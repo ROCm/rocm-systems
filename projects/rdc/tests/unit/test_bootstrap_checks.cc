@@ -22,11 +22,14 @@ THE SOFTWARE.
 
 // field_id_string(), get_rocm_path() and RDC_LOG, all from librdc_bootstrap.
 
+#include <fcntl.h>
 #include <gtest/gtest.h>
 #include <link.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -118,6 +121,48 @@ TEST(GetRocmPathTest, FindsAMappedLibrary) {
   ASSERT_GE(rocm.size(), 3u);
   EXPECT_EQ(rocm.substr(rocm.size() - 3), "/..") << rocm;
   EXPECT_EQ(canonical(rocm), canonical(dir + "/..")) << rocm;
+}
+
+// Any part of a mapped file's path finds it, and text that is in no path, such as the
+// permissions of a mapping, finds none. The path was cut where the text started:
+// ".../lib/lib.." for "rdc_bootstrap", and ".." for "r-xp".
+TEST(GetRocmPathTest, FindsAPartOfAPath) {
+  const std::string dir = loaded_library_dir("librdc_bootstrap.so");
+  ASSERT_FALSE(dir.empty()) << "librdc_bootstrap.so is not loaded";
+
+  ASSERT_EQ(unsetenv("ROCM_PATH"), 0);
+  for (const char* part : {"rdc_bootstrap", "bootstrap.so"}) {
+    const std::string rocm(get_rocm_path(part));
+    ASSERT_GE(rocm.size(), 3u) << part;
+    EXPECT_EQ(rocm.substr(rocm.size() - 3), "/..") << part << ": " << rocm;
+    EXPECT_EQ(canonical(rocm), canonical(dir + "/..")) << part << ": " << rocm;
+  }
+  EXPECT_STREQ(get_rocm_path("r-xp"), "/opt/rocm");
+}
+
+// A directory name finds a file too, in a path with spaces as well. The path was cut where
+// the name started, so "portable-rdc" in ".../portable-rdc/lib/librdc.so" gave ".../..".
+TEST(GetRocmPathTest, FindsADirectoryNameInAPathWithSpaces) {
+  char root[] = "/tmp/rdc rocm path.XXXXXX";
+  ASSERT_NE(mkdtemp(root), nullptr);
+  const std::string lib = std::string(root) + "/lib";
+  const std::string file = lib + "/mapped";
+  ASSERT_EQ(mkdir(lib.c_str(), 0700), 0);
+  const int fd = open(file.c_str(), O_RDWR | O_CREAT | O_EXCL, 0600);
+  ASSERT_GE(fd, 0);
+  ASSERT_EQ(write(fd, "x", 1), 1);
+  void* map = mmap(nullptr, 1, PROT_READ, MAP_PRIVATE, fd, 0);  // a line in /proc/self/maps
+  ASSERT_NE(map, MAP_FAILED);
+
+  ASSERT_EQ(unsetenv("ROCM_PATH"), 0);
+  const std::string name = strrchr(root, '/') + 1;  // "rdc rocm path.XXXXXX"
+  EXPECT_EQ(std::string(get_rocm_path(name.c_str())), lib + "/..");
+
+  munmap(map, 1);
+  close(fd);
+  unlink(file.c_str());
+  rmdir(lib.c_str());
+  rmdir(root);
 }
 
 // A null search string crashed in std::string::find(); it runs in a child process.
