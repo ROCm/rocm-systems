@@ -1069,6 +1069,44 @@ core::Blit* GpuAgent::CreateBlitKernel(core::Queue* queue) {
   return kernl;
 }
 
+void GpuAgent::ResetPcSamplingQueue() {
+  // This queue is created on every agent PC sampling is configured on, including agents the
+  // process never dispatches to. Such an agent does not need the utility queue that QueueCreate
+  // otherwise pre-creates, so suppress that for the duration of this construction.
+  queues_[QueuePCSampling].reset([this]() {
+    const bool prev = creating_pc_sampling_queue;
+    creating_pc_sampling_queue = true;
+    MAKE_SCOPE_GUARD([&]() { creating_pc_sampling_queue = prev; });
+
+    auto queue = CreateInterceptibleQueue(false);
+    if (queue == nullptr)
+      throw AMD::hsa_exception(HSA_STATUS_ERROR_OUT_OF_RESOURCES,
+                               "Internal queue creation failed.");
+
+    if (queue->SetPriority(HSA::HSA_AMD_QUEUE_PRIORITY_MAXIMUM) != HSA_STATUS_SUCCESS)
+      throw AMD::hsa_exception(HSA_STATUS_ERROR,
+                               "Failed to increase queue priority for PC Sampling");
+    return queue;
+  });
+}
+
+void GpuAgent::ResetPcsBlit() {
+  // Construct queues_[QueuePCSampling] first and arm the redirect only afterwards, so the
+  // redirected dereference cannot re-enter the queue's own construction.
+  pcs_blit_.reset([this]() {
+    core::Queue* pcs_queue = (*queues_[QueuePCSampling]).get();
+
+    const bool prev = assembling_pc_sampling_blit;
+    assembling_pc_sampling_blit = true;
+    MAKE_SCOPE_GUARD([&]() { assembling_pc_sampling_blit = prev; });
+
+    auto ret = CreateBlitKernel(pcs_queue);
+    if (ret == nullptr)
+      throw AMD::hsa_exception(HSA_STATUS_ERROR_OUT_OF_RESOURCES, "Blit creation failed.");
+    return ret;
+  });
+}
+
 void GpuAgent::InitDma() {
   // Setup lazy init pointers on queues and blits.
   auto queue_lambda = [this](HSA::hsa_amd_queue_priority_internal_t priority = HSA::HSA_AMD_QUEUE_PRIORITY_NORMAL) {
@@ -1103,15 +1141,7 @@ void GpuAgent::InitDma() {
   // Dedicated compute queue for PC Sampling CP-DMA commands. We need a dedicated queue that runs at
   // highest priority because we do not want the CP-DMA commands to be delayed/blocked due to
   // other dispatches/barriers that could be in the other AQL queues.
-  // This queue is created on every agent PC sampling is configured on, including agents the
-  // process never dispatches to. Such an agent does not need the utility queue that QueueCreate
-  // otherwise pre-creates, so suppress that for the duration of this construction.
-  queues_[QueuePCSampling].reset([queue_lambda]() {
-    const bool prev = creating_pc_sampling_queue;
-    creating_pc_sampling_queue = true;
-    MAKE_SCOPE_GUARD([&]() { creating_pc_sampling_queue = prev; });
-    return queue_lambda(HSA::HSA_AMD_QUEUE_PRIORITY_MAXIMUM);
-  });
+  ResetPcSamplingQueue();
 
   // Decide which engine to use for blits.
   auto blit_lambda = [this](bool prefer_xgmi, lazy_ptr<core::Queue>& queue, bool isHostToDev, uint32_t rec_eng) {
@@ -1190,21 +1220,8 @@ void GpuAgent::InitDma() {
         [blit_lambda, this, eng]() { return blit_lambda(true, queues_[QueueUtility], false, eng); });
   }
 
-  // Blit kernel for PC sampling setup copies. Construct queues_[QueuePCSampling] first and
-  // arm the redirect only afterwards, so the redirected dereference cannot re-enter the
-  // queue's own construction.
-  pcs_blit_.reset([this]() {
-    core::Queue* pcs_queue = (*queues_[QueuePCSampling]).get();
-
-    const bool prev = assembling_pc_sampling_blit;
-    assembling_pc_sampling_blit = true;
-    MAKE_SCOPE_GUARD([&]() { assembling_pc_sampling_blit = prev; });
-
-    auto ret = CreateBlitKernel(pcs_queue);
-    if (ret == nullptr)
-      throw AMD::hsa_exception(HSA_STATUS_ERROR_OUT_OF_RESOURCES, "Blit creation failed.");
-    return ret;
-  });
+  // Blit kernel for PC sampling setup copies.
+  ResetPcsBlit();
 
   // GWS queues.
   InitGWS();
@@ -4397,6 +4414,12 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
       system_deallocator()(pcs_data->staging_buffer);
       pcs_data->staging_buffer = nullptr;
     }
+
+    // This guard clears xcc_data for the failing method above, so a create that fails
+    // (including after UpdateTrapHandlerWithPCS) must also drop the PC sampling queue
+    // and blit here, or they stay allocated with no running session until the next
+    // successful Destroy or process exit.
+    ReleasePcsSamplingQueueIfIdle();
   });
 
   // PM4 fallback requires PCSampling queue and per-XCC resources
@@ -4775,6 +4798,28 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
   return HSA_STATUS_SUCCESS;
 }
 
+// Both sampling methods share the single PC sampling queue/blit slot, so only release
+// it when neither still has an xcc_data array allocated. Called from PcSamplingDestroy
+// and from the PcSamplingCreateFromId failure-guard, since a failed create clears the
+// failing method's xcc_data without Destroy ever running, which otherwise left the
+// queue and blit allocated until a later successful Destroy or process exit.
+void GpuAgent::ReleasePcsSamplingQueueIfIdle() {
+  if (pcs_hosttrap_data_.xcc_data != nullptr || pcs_stochastic_data_.xcc_data != nullptr) return;
+
+  std::lock_guard<std::mutex> pm4_lock(pcs_pm4_mutex_);
+
+  // pcs_blit_ holds a raw Queue* into queues_[QueuePCSampling]. Tear it down and rearm
+  // it before the queue itself is released, so a later session rebuilds the blit on the
+  // queue it actually gets instead of dispatching through the freed one.
+  if (!pcs_blit_.empty()) {
+    [[maybe_unused]] hsa_status_t destroy_st = pcs_blit_->Destroy();
+    assert(destroy_st == HSA_STATUS_SUCCESS);
+  }
+  ResetPcsBlit();
+
+  ResetPcSamplingQueue();
+}
+
 hsa_status_t GpuAgent::PcSamplingDestroy(pcs::PcsRuntime::PcSamplingSession& session) {
   if (PcSamplingStop(session) != HSA_STATUS_SUCCESS) return HSA_STATUS_ERROR;
 
@@ -4858,6 +4903,13 @@ hsa_status_t GpuAgent::PcSamplingDestroy(pcs::PcsRuntime::PcSamplingSession& ses
     system_deallocator()(pcs_data->staging_buffer);
     pcs_data->staging_buffer = nullptr;
   }
+
+  // Release the dedicated PC sampling queue now that this session is gone. xcc_data is
+  // cleared on both the Destroy path above and the PcSamplingCreateFromId failure-guard
+  // path, so it reflects whether a method actually holds resources, as opposed to
+  // ->session, which is also cleared at the end of Stop() and would read as "gone" for a
+  // session that is merely stopped and can still be restarted.
+  ReleasePcsSamplingQueueIfIdle();
 
   return (retKmt == HSAKMT_STATUS_SUCCESS) ? HSA_STATUS_SUCCESS : HSA_STATUS_ERROR;
 }
