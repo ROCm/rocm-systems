@@ -906,7 +906,10 @@ void hipFileBatchIODestroy(hipFileBatchHandle_t batch_idp);
  *       finished. Synchronize `stream` before reading `bytes_read_p`, which then
  *       holds the number of bytes read, or a negative value if the read failed.
  *       Keep `size_p`, `file_offset_p`, `buffer_offset_p`, and `bytes_read_p`
- *       valid until then. If the call returns an error, nothing was queued.
+ *       valid until then. If the call returns an error, the read will not run and
+ *       hipFile no longer uses those pointers. The one exception: if a HIP error
+ *       interrupts queuing on an unregistered stream, or on a device without stream
+ *       wait values, part of the read may already have run.
  * @note On the default stream (a NULL handle, `hipStreamPerThread`, or
  *       `hipStreamLegacy`) the call is synchronous: it returns after the read
  *       has finished.
@@ -938,7 +941,10 @@ hipFileError_t hipFileReadAsync(hipFileHandle_t fh, void *buffer_base, size_t *s
  *       finished. Synchronize `stream` before reading `bytes_written_p`, which then
  *       holds the number of bytes written, or a negative value if the write failed.
  *       Keep `size_p`, `file_offset_p`, `buffer_offset_p`, and `bytes_written_p`
- *       valid until then. If the call returns an error, nothing was queued.
+ *       valid until then. If the call returns an error, the write will not run and
+ *       hipFile no longer uses those pointers. The one exception: if a HIP error
+ *       interrupts queuing on an unregistered stream, or on a device without stream
+ *       wait values, part of the write may already have run.
  * @note On the default stream (a NULL handle, `hipStreamPerThread`, or
  *       `hipStreamLegacy`) the call is synchronous: it returns after the write
  *       has finished.

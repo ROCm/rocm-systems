@@ -133,14 +133,37 @@ AsyncOp::AsyncOp(IoType _io_type, std::shared_ptr<IFile> _file, std::shared_ptr<
       bytes_transferred{_bytes_transferred}, bytes_transferred_internal{0}, signal_slot{stream->signalSlot()},
       offload_state{std::make_shared<AsyncOffloadState>()}
 {
+    offload_state->hold_work = signal_slot != nullptr;
+}
+
+AsyncCallback::AsyncCallback(AsyncOp &op) : state{op.offload_state}, is_live{false}
+{
+    std::unique_lock<std::mutex> lock{state->mutex};
+    state->changed.wait(lock, [this] { return !state->busy; });
+    if (state->phase != AsyncOffloadState::Phase::Abandoned) {
+        state->active++;
+        is_live = true;
+    }
+}
+
+AsyncCallback::~AsyncCallback()
+{
+    if (!is_live) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock{state->mutex};
+        state->active--;
+    }
+    state->changed.notify_all();
 }
 
 bool
 AsyncOp::join()
 {
     std::unique_lock<std::mutex> lock{offload_state->mutex};
-    offload_state->idle.wait(lock, [this] { return !offload_state->busy; });
-    return !offload_state->abandoned;
+    offload_state->changed.wait(lock, [this] { return !offload_state->busy; });
+    return offload_state->phase != AsyncOffloadState::Phase::Abandoned;
 }
 
 void
@@ -149,8 +172,8 @@ AsyncOp::offload(Work work)
     bool start{false};
     if (work) {
         std::unique_lock<std::mutex> lock{offload_state->mutex};
-        offload_state->idle.wait(lock, [this] { return !offload_state->busy; });
-        if (!offload_state->abandoned) {
+        offload_state->changed.wait(lock, [this] { return !offload_state->busy; });
+        if (offload_state->phase != AsyncOffloadState::Phase::Abandoned) {
             offload_state->busy = true;
             start               = true;
         }
@@ -162,35 +185,63 @@ AsyncOp::offload(Work work)
 
     // The stream is released before busy clears, so the stream, which owns the slot, is still alive: the
     // op holds it, and the op is only freed after a join(). The last step uses only the shared state.
-    auto task = [op = this, state = offload_state, slot = signal_slot, work] {
-        try {
-            work(op);
+    auto task = [op = this, state = offload_state, slot = signal_slot, work](bool may_hold) {
+        bool run{false};
+        {
+            std::unique_lock<std::mutex> lock{state->mutex};
+            if (may_hold) {
+                state->changed.wait(lock, [&state] {
+                    return !state->hold_work || state->phase != AsyncOffloadState::Phase::Submitting;
+                });
+            }
+            run = state->phase != AsyncOffloadState::Phase::Abandoned;
         }
-        catch (...) {
-            op->bytes_transferred_internal = -hipFileInternalError;
+        if (run) {
+            try {
+                work(op);
+            }
+            catch (...) {
+                op->bytes_transferred_internal = -hipFileInternalError;
+            }
         }
         releaseStream(slot);
         {
             std::lock_guard<std::mutex> lock{state->mutex};
             state->busy = false;
         }
-        state->idle.notify_all();
+        state->changed.notify_all();
     };
 
     try {
-        Context<AsyncMonitor>::get()->runTask(task);
+        Context<AsyncMonitor>::get()->runTask([task] { task(true); });
     }
     catch (...) {
-        task();
+        // This runs in the host function, which must not wait on the submitting thread.
+        task(false);
     }
+}
+
+void
+AsyncOp::markSubmitted()
+{
+    {
+        std::lock_guard<std::mutex> lock{offload_state->mutex};
+        if (offload_state->phase == AsyncOffloadState::Phase::Submitting) {
+            offload_state->phase = AsyncOffloadState::Phase::Submitted;
+        }
+    }
+    offload_state->changed.notify_all();
 }
 
 void
 AsyncOp::abandon()
 {
     std::unique_lock<std::mutex> lock{offload_state->mutex};
-    offload_state->abandoned = true;
-    offload_state->idle.wait(lock, [this] { return !offload_state->busy; });
+    offload_state->phase = AsyncOffloadState::Phase::Abandoned;
+    offload_state->changed.notify_all();
+    offload_state->changed.wait(lock, [this] { return !offload_state->busy && offload_state->active == 0; });
+    // Nothing else writes the op from here on. The copy kernels read this and do nothing.
+    bytes_transferred_internal = -hipFileInternalError;
 }
 
 void
@@ -209,7 +260,13 @@ AsyncOp::enqueueOffload(void (*fn)(void *), void *fn_arg)
             return;
         }
         catch (...) {
-            // Hold the stream with a blocking host function instead.
+            // Hold the stream with a blocking host function instead. That host function waits for the
+            // pool task, so the task can no longer wait for the submission to finish.
+            {
+                std::lock_guard<std::mutex> lock{offload_state->mutex};
+                offload_state->hold_work = false;
+            }
+            offload_state->changed.notify_all();
         }
     }
     try {
@@ -234,11 +291,18 @@ void
 async_io_cleanup(void *userargs)
 {
     using namespace hipFile;
-    auto     op                         = static_cast<AsyncOp *>(userargs);
-    bool     live                       = op->join();
-    ssize_t *bytes_transferred          = op->bytes_transferred;
-    ssize_t  bytes_transferred_internal = op->bytes_transferred_internal;
-    bool     publish                    = live && op->write_result && op->committed;
+    auto op = static_cast<AsyncOp *>(userargs);
+    // Held until the result is written, so that abandon() waits for it. It doesn't point into the op,
+    // which completeOp() hands off to be freed.
+    AsyncCallback callback{*op};
+    ssize_t      *bytes_transferred          = nullptr;
+    ssize_t       bytes_transferred_internal = 0;
+    bool          publish                    = false;
+    if (callback.live()) {
+        bytes_transferred          = op->bytes_transferred;
+        bytes_transferred_internal = op->bytes_transferred_internal;
+        publish                    = op->write_result && op->committed;
+    }
     try {
         Context<AsyncMonitor>::get()->completeOp(op);
     }

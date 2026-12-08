@@ -290,9 +290,12 @@ Fastpath::enqueueAsyncIo(IoType type, std::shared_ptr<IFile> file, std::shared_p
     try {
         op->enqueueOffload(async_fastpath_copy, op.get());
         Context<Hip>::get()->hipLaunchHostFunc(op->stream->getHipStream(), async_io_cleanup, op.get());
+        op->markSubmitted();
     }
     catch (...) {
-        // The op can't complete. Stop it, so that the stages already queued leave the caller's memory alone.
+        // The op can't complete. Stop it, so that the stages already queued do no IO and leave the
+        // caller's memory alone. On a stream held by a wait value, the IO has not started yet. On other
+        // streams, it may already have run.
         op->abandon();
         // If something threw, still try to enqueue cleanup function
         try {
@@ -414,8 +417,9 @@ extern "C" {
 void
 async_fastpath_copy(void *userArgs)
 {
-    auto op = static_cast<AsyncOp *>(userArgs);
-    if (!op->join()) {
+    auto          op = static_cast<AsyncOp *>(userArgs);
+    AsyncCallback callback{*op};
+    if (!callback.live()) {
         op->offload(nullptr);
         return;
     }
