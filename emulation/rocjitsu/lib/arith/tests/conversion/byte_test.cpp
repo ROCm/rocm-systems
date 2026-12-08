@@ -12,7 +12,6 @@
 #include <stdint.h>
 
 namespace {
-
 using namespace rocjitsu::arith::test;
 
 // Check selected-byte conversion and its gfx-specific modifiers for the supplied entry point.
@@ -100,7 +99,6 @@ void check_byte_pack(Call call) {
     }
   }
 }
-
 } // namespace
 
 // Check selected-byte conversion and its gfx-specific modifiers.
@@ -330,19 +328,18 @@ void check_pkaccum_u8_f32_cdna(W32Fn fn_w32, W64Fn fn_w64) {
             RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
       }
       EXPECT_EQ(dv[0], 0xdeadbeefU);
-      EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_ALU_CLAMP),
+      EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_ALU_CLAMP),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(dv[0], 0x11220244U);
 
       dv[0] = 0xdeadbeefU;
-      EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_ALU_ABS_B),
+      EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_ALU_ABS_B),
                 RJ_ARITH_ERROR_INVALID_FLAGS);
       EXPECT_EQ(dv[0], 0xdeadbeefU);
       EXPECT_EQ(status, 0x55U);
     }
   }
 }
-
 } // namespace
 
 // MI300X and MI350X captures: unmodified V_CVT_PKACCUM_U8_F32 honors guest FP32 rounding and
