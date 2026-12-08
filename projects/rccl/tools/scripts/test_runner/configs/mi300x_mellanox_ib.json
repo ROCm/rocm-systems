@@ -3722,6 +3722,11 @@
           "name": "CE_AllReduce_MinOp_2Ranks",
           "description": "128 MiB Min AllReduce: CE registered on the first call, CE 2-shot after, exact data and pipelined chunking",
           "test_filter": "CeMPI_AllReduce.MinOp128MiB"
+        },
+        {
+          "name": "CE_AllReduce_ProdOp_2Ranks",
+          "description": "128 MiB Prod AllReduce: CE registered on the first call, CE 2-shot after, exact data and pipelined chunking",
+          "test_filter": "CeMPI_AllReduce.ProdOp"
         }
       ]
     },
@@ -3881,6 +3886,15 @@
           "env_variables": {
             "RCCL_CE_REDUCE_PER_CHUNK": "1",
             "RCCL_CE_REDUCE_MAX_BLOCKS": "64"
+          }
+        },
+        {
+          "name": "CE_ReduceScatter_OneBlock_GroupedPipelinedBfloat16Average",
+          "description": "ReduceScatter CE multi-chunk BF16 Avg on a one-block reduce grid, so the block barrier runs with gridDim.x == 1 (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedPipelinedBfloat16Average",
+          "timeout": 300,
+          "env_variables": {
+            "RCCL_CE_REDUCE_MAX_BLOCKS": "1"
           }
         },
         {
