@@ -1,18 +1,27 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
-"""Count how many lanes land in the FP32 FMA scalar-repair mask.
+"""Count how many FP32 FMA lanes the AVX-512 value kernel sends to scalar repair.
 
-The mask reproduced here is the one the shipping AVX-512 value kernel already
-maintains, at lib/arith/src/fp/x86_64/fma_exact_x86_64_v4.h:
+The predicate reproduced here is fma_exact_x86_64_v4 in
+lib/arith/src/fp/x86_64/fma_exact_x86_64_v4.cpp and its helpers in
+fma_exact_x86_64_v4.h. The kernel has two input paths:
 
-  prepare_fma_input (line 43)  bad |= magnitude >= 0x7f800000          (Inf/NaN input)
-  prepare_fma_input (line 47)  bad |= nonzero subnormal input          (only when NOT flushing)
-  fma_result        (line 111) bad |= (magnitude <= 0x00800000) & ~exact_zero
-  fma_result        (line 112) bad |= magnitude >= 0x7f800000          (Inf/NaN result)
+  unmodified  no source modifiers, OMOD or CLAMP, guest nearest-even: the raw
+              inputs feed the FMA and any nonzero subnormal input is marked bad,
+              whether or not guest input flushing is enabled.
+  modified    any modifier or directed rounding (modelled here with CLAMP, which
+              leaves the operands unchanged): prepare_fma_input marks Inf/NaN
+              inputs bad and, with input flushing, flushes subnormals to signed
+              zero before the FMA instead of marking them.
 
-exact_fma_zeros (line 81) clears a zero result from the mask when the zero is
-exact cancellation rather than a rounded underflow.
+fma_result then marks a fused FP32 result that is Inf/NaN or no larger than the
+minimum normal, unless it is an exact zero (exact_fma_zeros). Finally
+fma_nan_operands resolves lanes with a NaN operand in vector code unless the
+product is zero times infinity; only the remaining lanes reach repair_fma.
+
+The fused result is classified from the exact rational a*b+c, so FP64 double
+rounding cannot move a lane across the overflow or minimum-normal boundary.
 
 WHAT THIS MEASURES, AND WHAT IT DOES NOT
 ----------------------------------------
@@ -25,15 +34,26 @@ No real-workload FP operand corpus exists on this machine, so a true frequency
 cannot be computed. This number is therefore used only as a ONE-SIDED UPPER
 BOUND: a corpus deliberately enriched in subnormal/Inf/NaN operands cannot
 understate how often real code hits them.
+
+Only the FMA capture feeds the repair counts: the ADD and MUL captures share
+the three-operand layout but their kernels have different repair predicates.
+The hardware status histogram still covers all three operations.
 """
 
 import json
 import os
 import struct
 import sys
+from fractions import Fraction
 
 CORPUS = "/home/yjha/scratch/trap-status/s1-valu/hw1201"
 MANIFEST = "/home/yjha/scratch/trap-status/s1-valu/manifest.json"
+
+MIN_NORMAL = Fraction(1, 2**126)
+# Nearest-even FP32 rounding of a magnitude at or above this gives infinity.
+OVERFLOW = Fraction(2**128 - 2**103)
+# Nearest-even FP32 rounding of a magnitude at or below this gives at most MIN_NORMAL.
+TINY = MIN_NORMAL + Fraction(1, 2**150)
 
 
 def load_words(path):
@@ -48,48 +68,67 @@ def classify_f32(bits):
     return magnitude >= 0x7F800000, 0 < magnitude < 0x00800000
 
 
-def fma_bad_lane(a, b, c, flush_inputs):
-    """Reproduce the AVX-512 value kernel's repair predicate for one lane."""
-    inputs_nonfinite = False
-    inputs_subnormal = False
-    for bits in (a, b, c):
+def is_nan(bits):
+    return (bits & 0x7FFFFFFF) > 0x7F800000
+
+
+def is_inf(bits):
+    return (bits & 0x7FFFFFFF) == 0x7F800000
+
+
+def exact_value(bits):
+    """Exact rational value of a finite FP32 encoding."""
+    magnitude = bits & 0x7FFFFFFF
+    exponent = magnitude >> 23
+    significand = magnitude & 0x7FFFFF
+    if exponent:
+        significand |= 0x800000
+    else:
+        exponent = 1
+    value = Fraction(significand) * Fraction(2) ** (exponent - 150)
+    return -value if bits & 0x80000000 else value
+
+
+def fma_repair_lane(a, b, c, flush_inputs, modified):
+    """Return True when the value kernel sends this lane to repair_fma."""
+    inputs = [a, b, c]
+    bad = False
+    for i, bits in enumerate(inputs):
         nonfinite, subnormal = classify_f32(bits)
-        inputs_nonfinite |= nonfinite
-        inputs_subnormal |= subnormal
-    bad = inputs_nonfinite or (inputs_subnormal and not flush_inputs)
+        if modified:
+            bad |= nonfinite
+            if subnormal and flush_inputs:
+                inputs[i] = bits & 0x80000000
+            elif subnormal:
+                bad = True
+        else:
+            bad |= subnormal
+    a, b, c = inputs
 
-    # The delivered result decides the remaining two terms. Use the host FMA,
-    # which matches the kernel's native fused result for these lanes.
-    fa, fb, fc = (struct.unpack("<f", struct.pack("<I", x))[0] for x in (a, b, c))
-    # Python floats are binary64, so fa*fb is the exact FP32 product and the
-    # addition rounds once to binary64 before narrowing -- close enough to the
-    # native fused result for a mask-population count, and never wrong about
-    # which of the three magnitude bands the result falls in.
-    result = fa * fb + fc
-    try:
-        packed = struct.unpack("<I", struct.pack("<f", result))[0]
-    except (OverflowError, ValueError):
-        # Overflows binary32: an Inf result, which the kernel flags via line 112.
-        packed = 0x7F800000
-    magnitude = packed & 0x7FFFFFFF
+    if any(is_nan(x) for x in inputs):
+        result_nonfinite = True
+    elif is_inf(a) or is_inf(b) or is_inf(c):
+        result_nonfinite = True
+    else:
+        exact = exact_value(a) * exact_value(b) + exact_value(c)
+        magnitude = abs(exact)
+        result_nonfinite = magnitude >= OVERFLOW
+        # A zero result is exempt only when the exact sum is zero.
+        bad |= exact != 0 and magnitude <= TINY
+    bad |= result_nonfinite
+    if not bad:
+        return False
 
-    if magnitude >= 0x7F800000:
-        bad = True
-    elif magnitude <= 0x00800000:
-        # exact_fma_zeros: a zero result is exempt when it is exact cancellation.
-        exact_zero = False
-        if magnitude == 0:
-            product_zero = (a & 0x7FFFFFFF) == 0 or (b & 0x7FFFFFFF) == 0
-            if product_zero and (c & 0x7FFFFFFF) == 0:
-                exact_zero = True
-            else:
-                exact_zero = (float(fa) * float(fb)) == -float(fc)
-        if not exact_zero:
-            bad = True
-    return bad
+    # fma_nan_operands resolves NaN operands in vector code, except zero times infinity.
+    def zero(bits):
+        magnitude = bits & 0x7FFFFFFF
+        return magnitude == 0 or (flush_inputs and magnitude < 0x00800000)
+
+    invalid_product = (zero(a) and is_inf(b)) or (zero(b) and is_inf(a))
+    return not (any(is_nan(x) for x in inputs) and not invalid_product)
 
 
-def census(name, flush_inputs):
+def census(name, flush_inputs, modified):
     path = os.path.join(CORPUS, name + ".in")
     if not os.path.exists(path):
         return None
@@ -100,7 +139,7 @@ def census(name, flush_inputs):
     nonfinite_in = 0
     subnormal_in = 0
     for i in range(lanes):
-        if fma_bad_lane(a[i], b[i], c[i], flush_inputs):
+        if fma_repair_lane(a[i], b[i], c[i], flush_inputs, modified):
             bad += 1
         for bits in (a[i], b[i], c[i]):
             nf, sn = classify_f32(bits)
@@ -145,30 +184,33 @@ def main():
     print("Repair-lane census over the DIRECTED gfx1201 capture corpus")
     print("(upper bound only; see module docstring)\n")
     for name in names:
-        for flush in (False, True):
-            result = census(name, flush)
-            if result is None:
-                continue
-            print(
-                "%-18s flush_inputs=%-5s lanes=%5d  repair=%5d  share=%6.2f%%"
-                % (
-                    name,
-                    flush,
-                    result["lanes"],
-                    result["bad"],
-                    100 * result["bad_share"],
+        if name == "v_fma_f32__e64":
+            for modified in (False, True):
+                for flush in (False, True):
+                    result = census(name, flush, modified)
+                    if result is None:
+                        continue
+                    print(
+                        "%-18s %-10s flush_inputs=%-5s lanes=%5d  repair=%5d  share=%6.2f%%"
+                        % (
+                            name,
+                            "modified" if modified else "unmodified",
+                            flush,
+                            result["lanes"],
+                            result["bad"],
+                            100 * result["bad_share"],
+                        )
+                    )
+            result = census(name, False, False)
+            if result:
+                print(
+                    "%-18s   operand mix: nonfinite %.2f%%  subnormal %.2f%%"
+                    % (
+                        name,
+                        100 * result["nonfinite_operand_share"],
+                        100 * result["subnormal_operand_share"],
+                    )
                 )
-            )
-        result = census(name, False)
-        if result:
-            print(
-                "%-18s   operand mix: nonfinite %.2f%%  subnormal %.2f%%"
-                % (
-                    name,
-                    100 * result["nonfinite_operand_share"],
-                    100 * result["subnormal_operand_share"],
-                )
-            )
         histogram = status_histogram(name, manifest)
         if histogram:
             total, counts = histogram
