@@ -12361,8 +12361,48 @@ class CodeGenerator:
                         public_members.append(
                             cgen.Statement('void execute_impl(amdgpu::Wavefront &wf)')
                         )
+                    mfma_blocks = 0
                     if inst_sem:
                         access_conditions = []
+                        if inst.name.startswith(('V_MFMA_F32_', 'V_MFMA_I32_')) and (
+                            'F8F6F4' not in inst.name.replace('_', '')
+                        ):
+                            shape = inst.name.split('_')[3]
+                            rows, cols = map(int, shape.split('X')[:2])
+                            mfma_blocks = (
+                                64 * (inst.operands[0].size // 32) // (rows * cols)
+                            )
+                            arch = self.isa_spec.arch_name
+                            gfx950_f32 = arch == 'cdna4' and inst.name.endswith('_F32')
+                            single_batch_gfx950_i8 = (
+                                arch == 'cdna4'
+                                and inst.name.startswith('V_MFMA_I32_')
+                                and mfma_blocks == 1
+                            )
+                            if single_batch_gfx950_i8:
+                                public_members.append(
+                                    cgen.Line(
+                                        'static constexpr amdgpu::MfmaBroadcast mfma_broadcast() { return {}; }'
+                                    )
+                                )
+                            else:
+                                adjacent_blocks = (
+                                    arch == 'cdna2'
+                                    or gfx950_f32
+                                    or (arch in ('cdna3', 'cdna4') and mfma_blocks > 1)
+                                )
+                                public_members.append(
+                                    cgen.Line(
+                                        'amdgpu::MfmaBroadcast mfma_broadcast() const {'
+                                        'return {static_cast<uint8_t>(inst_.cbsz), '
+                                        'static_cast<uint8_t>(inst_.abid), static_cast<uint8_t>(inst_.blgp), '
+                                        f'{rows if adjacent_blocks else 0}, {str(gfx950_f32).lower()}'
+                                        '};}'
+                                    )
+                                )
+                                access_conditions.append(
+                                    'modifiers.mfma = mfma_broadcast();'
+                                )
                         if dpp_routes_src1:
                             source = self._encoded_source_operands(inst)[1].name
                             access_conditions.append(
@@ -14554,18 +14594,12 @@ class CodeGenerator:
                         # the instruction block count and an ABID outside the
                         # selected group. CBSZ zero disables broadcasting, so
                         # ABID is deliberately ignored in that case.
-                        broadcast_shape = re.match(
-                            r'V_MFMA_(?:F32|I32)_(\d+)X(\d+)X', inst.name
-                        )
                         if (
                             self.isa_spec.arch_name in ('cdna3', 'cdna4')
-                            and broadcast_shape
-                            and 'F8F6F4' not in inst.name.replace('_', '')
+                            and mfma_blocks
                         ):
-                            rows, cols = map(int, broadcast_shape.groups())
-                            blocks = 64 * (inst.operands[0].size // 32) // (rows * cols)
                             ctor_body_parts.append(
-                                f'if ((1u << inst_.cbsz) > {blocks}u || '
+                                f'if ((1u << inst_.cbsz) > {mfma_blocks}u || '
                                 '(inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) '
                                 'flags_ |= INVALID_MFMA_BROADCAST;'
                             )
@@ -19483,9 +19517,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                 '  amdgpu::ConstVgprStoragePair64 simd_vgpr_storage64_impl(const amdgpu::Wavefront &wf) const override;\n'
                 '  amdgpu::VgprStoragePair64 simd_vgpr_storage64_mut_impl(amdgpu::Wavefront &wf) const override;\n'
                 '  void simd_notify_read_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask, uint8_t byte_mask) const override;\n'
-                '  void simd_notify_read_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask, uint8_t byte_mask) const override;\n'
                 '  void simd_notify_read64_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask, uint8_t byte_mask) const override;\n'
-                '  void simd_notify_read64_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask, uint8_t byte_mask) const override;\n'
                 '  void simd_notify_write_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask, uint8_t byte_mask) const override;\n'
                 '  void simd_notify_write64_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask, uint8_t byte_mask) const override;\n'
                 '  /// Same-image dispatch table populated by the execution TU before decode.\n'
@@ -19509,9 +19541,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                 '    amdgpu::ConstVgprStoragePair64 (Operand::*simd_vgpr_storage64)(const amdgpu::Wavefront &) const = nullptr;\n'
                 '    amdgpu::VgprStoragePair64 (Operand::*simd_vgpr_storage64_mut)(amdgpu::Wavefront &) const = nullptr;\n'
                 '    void (Operand::*simd_notify_read)(const amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;\n'
-                '    void (Operand::*simd_notify_read_mut)(amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;\n'
                 '    void (Operand::*simd_notify_read64)(const amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;\n'
-                '    void (Operand::*simd_notify_read64_mut)(amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;\n'
                 '    void (Operand::*simd_notify_write_mut)(amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;\n'
                 '    void (Operand::*simd_notify_write64_mut)(amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;\n'
                 '  };\n'
@@ -19534,9 +19564,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                 '  amdgpu::ConstVgprStoragePair64 simd_vgpr_storage64_exec(const amdgpu::Wavefront &) const;\n'
                 '  amdgpu::VgprStoragePair64 simd_vgpr_storage64_mut_exec(amdgpu::Wavefront &) const;\n'
                 '  void simd_notify_read_exec(const amdgpu::Wavefront &, uint64_t, uint8_t) const;\n'
-                '  void simd_notify_read_mut_exec(amdgpu::Wavefront &, uint64_t, uint8_t) const;\n'
                 '  void simd_notify_read64_exec(const amdgpu::Wavefront &, uint64_t, uint8_t) const;\n'
-                '  void simd_notify_read64_mut_exec(amdgpu::Wavefront &, uint64_t, uint8_t) const;\n'
                 '  void simd_notify_write_mut_exec(amdgpu::Wavefront &, uint64_t, uint8_t) const;\n'
                 '  void simd_notify_write64_mut_exec(amdgpu::Wavefront &, uint64_t, uint8_t) const;\n'
             )
@@ -19688,6 +19716,14 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
             + '  }\n'
         )
 
+        executable_scalar = (
+            '  if (execution_backend_) {\n'
+            '    initialize_scalar_encoding(is_immediate_type(opr_type), has_register_selector());\n'
+            '  }\n'
+            if self.isa_spec.profile.split_execution_sources
+            else ''
+        )
+
         def selector_ctor(signature, kind='opr_type', fields='', constants=''):
             return cgen.Line(
                 f'Operand::Operand({signature})\n'
@@ -19695,6 +19731,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                 f'{execution_backend_ctor_init}{fields} {{\n'
                 f'{constants}{selector_validation}'
                 '  is_vgpr_ = is_vgpr_operand_type(opr_type);\n'
+                f'{executable_scalar}'
                 '}'
             )
 
@@ -19978,13 +20015,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                         (this->*callback)(wf, lane_mask, byte_mask);
                     }
 
-                    void Operand::simd_notify_read_mut_impl(amdgpu::Wavefront &wf,
-                                                            uint64_t lane_mask,
-                                                            uint8_t byte_mask) const {
-                      if (decltype(ExecutionBackend::simd_notify_read_mut) callback =
-                              execution_backend_ ? execution_backend_->simd_notify_read_mut : nullptr)
-                        (this->*callback)(wf, lane_mask, byte_mask);
-                    }
+
 
                     void Operand::simd_notify_read64_impl(const amdgpu::Wavefront &wf,
                                                           uint64_t lane_mask,
@@ -19994,14 +20025,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                         (this->*callback)(wf, lane_mask, byte_mask);
                     }
 
-                    void Operand::simd_notify_read64_mut_impl(amdgpu::Wavefront &wf,
-                                                              uint64_t lane_mask,
-                                                              uint8_t byte_mask) const {
-                      if (decltype(ExecutionBackend::simd_notify_read64_mut) callback =
-                              execution_backend_ ? execution_backend_->simd_notify_read64_mut
-                                                 : nullptr)
-                        (this->*callback)(wf, lane_mask, byte_mask);
-                    }
+
 
                     void Operand::simd_notify_write_mut_impl(amdgpu::Wavefront &wf,
                                                              uint64_t lane_mask,
@@ -20720,15 +20744,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                   }
                 }
 
-                void Operand::simd_notify_read_mut_exec(amdgpu::Wavefront &wf,
-                                                        uint64_t lane_mask,
-                                                        uint8_t byte_mask) const {
-                  if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
-                    uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, vgpr_msb_role());
-                    raw_compute_unit(wf.cu()).notify_vgpr_read(
-                        &wf, wf.vgpr_alloc().base + voff, lane_mask, byte_mask);
-                  }
-                }
+
 
                 void Operand::simd_notify_read64_exec(const amdgpu::Wavefront &wf,
                                                       uint64_t lane_mask,
@@ -20741,16 +20757,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                   }
                 }
 
-                void Operand::simd_notify_read64_mut_exec(amdgpu::Wavefront &wf,
-                                                          uint64_t lane_mask,
-                                                          uint8_t byte_mask) const {
-                  if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
-                    uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, vgpr_msb_role());
-                    uint32_t reg = wf.vgpr_alloc().base + voff;
-                    raw_compute_unit(wf.cu()).notify_vgpr_read(&wf, reg, lane_mask, byte_mask);
-                    raw_compute_unit(wf.cu()).notify_vgpr_read(&wf, reg + 1, lane_mask, byte_mask);
-                  }
-                }
+
 
                 void Operand::simd_notify_write_mut_exec(amdgpu::Wavefront &wf,
                                                          uint64_t lane_mask,
@@ -20801,9 +20808,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                       &Operand::simd_vgpr_storage64_exec,
                       &Operand::simd_vgpr_storage64_mut_exec,
                       &Operand::simd_notify_read_exec,
-                      &Operand::simd_notify_read_mut_exec,
                       &Operand::simd_notify_read64_exec,
-                      &Operand::simd_notify_read64_mut_exec,
                       &Operand::simd_notify_write_mut_exec,
                       &Operand::simd_notify_write64_mut_exec,
                   };
@@ -20830,9 +20835,9 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                            backend.simd_vgpr_storage64 != nullptr &&
                            backend.simd_vgpr_storage64_mut != nullptr &&
                            backend.simd_notify_read != nullptr &&
-                           backend.simd_notify_read_mut != nullptr &&
+
                            backend.simd_notify_read64 != nullptr &&
-                           backend.simd_notify_read64_mut != nullptr &&
+
                            backend.simd_notify_write_mut != nullptr &&
                            backend.simd_notify_write64_mut != nullptr;
                   };

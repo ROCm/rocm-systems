@@ -158,8 +158,8 @@ CASE_SENSITIVE_PREFIXES = [
 ]
 # Arguments whose *entire* remaining value list (nargs="+") must keep case
 # -- e.g. --ampp-configure PROFILE_NAME KEY=VALUE [KEY=VALUE ...], where
-# the sysfs field names (KEY) are case-sensitive per the driver spec (e.g.
-# "PPT0_Limit", "MaxGfxclkFreq"). Unlike CASE_SENSITIVE_ARGS above, this
+# PROFILE_NAME is matched exactly and an @<path> value is a case-sensitive
+# filesystem path. Unlike CASE_SENSITIVE_ARGS above, this
 # must preserve case for *all* following tokens, not just the next one,
 # until the next flag (a token starting with "-") or end of argv.
 MULTI_VALUE_CASE_SENSITIVE_ARGS = ["--ampp-configure", "--power-stabilization-configure"]

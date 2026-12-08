@@ -805,9 +805,12 @@ int rj_arith_v_pk_fmac_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 // MI350X (gfx950) half MAD/MAC and packed FP16 FMA/FMAC, calibrated against MI350X captures.
 // MAD/MAC evaluate two separately rounded FP16 steps with mandatory input/output subnormal
 // flushing at both steps, IEEE-gated sNaN preservation, guest rounding, FP16_OVFL, and
-// MODE-gated OMOD/CLAMP on the final step. Supports Loose, bit_exact_best_effort, Compatibility,
-// and bit_exact_strict. SDWA on PK_FMAC accepts Loose, Compatibility, and bit_exact_best_effort;
-// bit_exact_strict_with_fp_status returns UNSUPPORTED_FP_STATUS.
+// MODE-gated OMOD/CLAMP on the final step, without raising TRAPSTS: rj_arith_v_mad{,_legacy}_f16
+// support Loose, bit_exact_best_effort, Compatibility, bit_exact_strict, and
+// bit_exact_strict_with_fp_status (leaving trapsts unchanged). Packed FP16 FMA/FMAC support
+// Loose, bit_exact_best_effort, Compatibility, and bit_exact_strict (SDWA on PK_FMAC accepts
+// Loose, Compatibility, and bit_exact_best_effort) and return UNSUPPORTED_FP_STATUS in
+// bit_exact_strict_with_fp_status.
 int rj_arith_v_mad_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, const uint32_t *const *c,
@@ -2132,13 +2135,11 @@ int rj_arith_v_mad_mixhi_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t in
                                  uint32_t *trapsts);
 
 // MI350X (gfx950) V_MAD_MIX_* / V_FMA_MIX_* matches single-rounded fused mixed FMA across
-// guest rounding, symmetric input/output and F16/F32 denormal flushing (all preserved or all
-// flushed), DX10_CLAMP_OFF and FP16_OVFL under IEEE=1. Compatibility and Loose retain the fast
-// FP32-intermediate SIMD approximation; qualified exact modes without FP status use the
-// single-rounded exact model, while uncaptured IEEE=0, input-only or output-only denormal
-// flushing, or split F16/F32 input-denormal flags return UNSUPPORTED_SEMANTICS in bit_exact_strict
-// and fall back to Loose in bit_exact_best_effort. bit_exact_strict_with_fp_status returns
-// UNSUPPORTED_FP_STATUS and DPP flags are rejected.
+// guest rounding, independent input/output and split F16/F32 input denormal flushing, IEEE=0/1
+// (preserving sNaN on FP32 output when IEEE=0 while quieting sNaN on FP16 output), DX10_CLAMP_OFF,
+// and FP16_OVFL, without raising TRAPSTS. Compatibility and Loose retain the fast
+// FP32-intermediate SIMD approximation; exact modes (including bit_exact_strict_with_fp_status,
+// leaving trapsts unchanged) use the single-rounded exact model, while DPP flags are rejected.
 int rj_arith_v_mad_mix_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,

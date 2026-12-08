@@ -134,6 +134,8 @@ foreach(_param
   rccl_assert_source_line("${CMAKE_CURRENT_LIST_DIR}/fakes/net_ib_cast_connect_fakes.cc"
     "${_param}" "the connect.cc default")
 endforeach()
+rccl_assert_source_line("${CMAKE_CURRENT_LIST_DIR}/diagnostics/diag-ib-write-bw-test.cc"
+  "NCCL_PARAM(IbCastQpsPerConn, \"IB_QPS_PER_CONNECTION\", 2)" "the net_ib_cast/connect.cc default")
 foreach(_param
     "RCCL_PARAM(IbCastQpSharingEnable, \"IB_QP_SHARING_ENABLE\", 0)"
     "RCCL_PARAM(IbCastCommNGroups, \"IB_COMM_NGROUPS\", 4)"
@@ -426,6 +428,7 @@ function(rccl_define_micro_source_lists)
     fakes/transport_net_ib_fakes.cc      # src/transport/net_ib/connect.cc GDR flush flag seams
     fakes/transport_net_ib_connect_net_fakes.cc  # the rest of net_ib's flag entry points (rcclIbGdrFlushOpsFor)
     fakes/net_ib_multiseg_fakes.cc       # src/transport/net_ib_multiseg: ncclNetIbMseg, GDR flush flag seams
+    fakes/rccl_mseg_fakes.cc             # src/rccl_dev_runtime.cc: rcclMultiSegOn
     fakes/bootstrap_stubs.cc
     fakes/topo_stubs.cc
     fakes/search_fakes.cc

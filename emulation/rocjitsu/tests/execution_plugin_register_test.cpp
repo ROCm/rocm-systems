@@ -30,7 +30,7 @@
 #include "rocjitsu/vm/amdgpu/memory_wait_scoreboard.h"
 #include "scoped_fp_environment.h"
 #include "util/host_target.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 #include "util/simd_test_hooks.h"
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
@@ -79,6 +79,10 @@
 #include <tuple>
 #include <utility>
 #include <vector>
+
+#if RJ_HOST_ARCH_X86
+#include <xmmintrin.h>
+#endif
 
 namespace {
 
@@ -2346,12 +2350,12 @@ TEST(ExecutionPluginTest, SdwaPackedConversionPreservesRtzBitsWithClampBeforePla
     SCOPED_TRACE(arch_name);
     for (bool force_scalar : {false, true}) {
       ForceScalarOverride scalar_override(force_scalar);
-      PluginFixture fixture;
-      ASSERT_NO_FATAL_FAILURE(
-          fixture.initialize(/*num_wf_slots=*/1, arch_name, /*wavefront_size=*/32));
+      // The preserved RTZ bits are the exact GFX10 result; Loose keeps the legacy clamp.
+      Wave32PluginFixture fixture(arch);
+      ASSERT_NE(fixture.cu, nullptr);
       OrderingPlugin *plugin = fixture.attach_ordering_plugin();
-      amdgpu::ComputeUnitCore *cu = fixture.cu();
-      amdgpu::Wavefront *wave = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
+      amdgpu::ComputeUnitCore *cu = fixture.cu.get();
+      amdgpu::Wavefront *wave = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256, 32);
       ASSERT_NE(wave, nullptr);
       wave->set_mode_raw(0xF0u);
       const uint32_t base = wave->vgpr_alloc().base;

@@ -2655,7 +2655,7 @@ def gen_float64_word(ctx: ExecuteContext) -> str | None:
     rdna3_policy = older or arch in ('rdna3', 'rdna3_5', 'cdna3', 'cdna4')
     guard = (
         cdna4_qualification_guard()
-        if arch == 'cdna4'
+        if arch == 'cdna4' and ldexp
         else cdna_qualification_guard(arch) if ldexp else []
     )
     lines = guard + [

@@ -26,6 +26,7 @@ THE SOFTWARE.
 #include "graph/topo.h"
 #include "enqueue.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 #include "debug.h"
@@ -234,6 +235,72 @@ static const rcclArchThresholds* rcclBroadcastTotalByteTable(const struct ncclCo
   return t;
 }
 
+// x^(halves / 2): whole powers by multiplication, the odd half by one sqrt. IEEE rounds both exactly the same way on
+// every rank, so ranks given the same x and halves get the same bits. Unsigned halves: no negative powers.
+static double rcclHalfPow(int x, unsigned int halves) {
+  double v = 1.0;
+  for (unsigned int i = 0; i < halves / 2; ++i) {
+    v *= x;
+  }
+  if (halves % 2 != 0) {
+    v *= std::sqrt((double)x);
+  }
+  return v;
+}
+
+// Largest single-node rank count the Broadcast Ring LL ceilings were measured at (SPX nodes, one rank per GPU).
+static constexpr int kBcSingleNodeRingLLMaxRanks = 8;
+
+// True if any rank sits on a GPU partition. init.cc leaves mloPart undefined only on an unpartitioned GPU, so this
+// also sees partition 0, which comm->hasMloPart skips.
+static bool rcclCommHasPartitionRank(const struct ncclComm* comm) {
+  for (int i = 0; i < comm->nRanks; ++i) {
+    if (comm->peerInfo[i].mloPart != NCCL_TOPO_UNDEF) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool rcclCommHasSharedGpuRank(const struct ncclComm* comm) {
+  for (int rank = 1; rank < comm->nRanks; ++rank) {
+    for (int peer = 0; peer < rank; ++peer) {
+      if (comm->peerInfo[rank].hostHash == comm->peerInfo[peer].hostHash &&
+          comm->peerInfo[rank].busId == comm->peerInfo[peer].busId) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Single-node Broadcast Ring LL ceiling in total bytes (rcclArchThresholds::bcSingleNodeRingLL*); 0 = tuning model.
+// min(base x nChannels^(p / 2) x (nRanks - 1)^(q / 2), cap). Every input is uniform across ranks, so every rank
+// computes the same ceiling.
+// Measured domain: 2 to 8 ranks on SPX nodes, one rank per GPU, all-pairs XGMI with P2P on. A comm outside it keeps the
+// model. NCCL_PROTO remains the explicit protocol override for measurements outside this domain.
+static size_t rcclBcSingleNodeRingLLMaxBytes(const struct ncclComm* comm) {
+  const rcclArchThresholds* t = rcclRingTreeTable(comm, /*rankScaled=*/false);
+  if (t == nullptr || comm->nRanks < 2) {
+    return 0;
+  }
+  if (comm->nRanks > kBcSingleNodeRingLLMaxRanks || !(comm->topo->type & RCCL_TOPO_XGMI_ALL) ||
+      ncclParamP2pDisable() || comm->peerInfo == nullptr || rcclCommHasPartitionRank(comm) ||
+      rcclCommHasSharedGpuRank(comm)) {
+    return 0;
+  }
+  if (t->bcSingleNodeRingLLBaseBytes == 0 || t->bcSingleNodeRingLLCapBytes == 0) {
+    return 0;
+  }
+  const double formula = (double)t->bcSingleNodeRingLLBaseBytes *
+                         rcclHalfPow(comm->nChannels, t->bcSingleNodeRingLLChannelPowHalves) *
+                         rcclHalfPow(comm->nRanks - 1, t->bcSingleNodeRingLLHopPowHalves);
+  if (formula >= (double)t->bcSingleNodeRingLLCapBytes) {
+    return t->bcSingleNodeRingLLCapBytes;
+  }
+  return (size_t)formula;
+}
+
 // ReduceScatter Ring LL128 ceiling per rank for 2- and 4-byte types.
 static size_t rcclRsRingLL128MaxPerRank(const rcclArchThresholds* t, int nRanks) {
   if (rcclRsSmallComm(t, nRanks) && t->rsSmallCommRingLL128MaxPerRank != 0) return t->rsSmallCommRingLL128MaxPerRank;
@@ -289,7 +356,8 @@ static bool rcclRemoteFlushTuned(struct ncclComm* comm) {
          IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx950");
 }
 
-void rcclUpdateCollectiveProtocol(struct ncclComm* comm, size_t const& nBytes, struct ncclTaskColl* info) {
+void rcclUpdateCollectiveProtocol(struct ncclComm* comm, size_t const& nBytes, struct ncclTaskColl* info,
+                                  float (*table)[NCCL_NUM_PROTOCOLS]) {
   // Honor user input for protocol choice
   const bool userProtocolInput = rcclNcclProtoEnvIsSet();
   size_t sizePerRank = rcclGetSizePerRank(info->func, nBytes, comm->nRanks);
@@ -403,6 +471,15 @@ void rcclUpdateCollectiveProtocol(struct ncclComm* comm, size_t const& nBytes, s
         WARN("LL cutoff points not detected for a supported arch %s", comm->topo->nodes[GPU].nodes[0].gpu.gcn);
         failedWarn = true;
       }
+    }
+  }
+
+  // Single-node Broadcast: Ring Simple becomes Ring LL up to the per-arch ceiling when the cost table offers Ring LL.
+  if (!userProtocolInput && info->func == ncclFuncBroadcast && info->algorithm == NCCL_ALGO_RING &&
+      info->protocol == NCCL_PROTO_SIMPLE && table != nullptr && table[NCCL_ALGO_RING][NCCL_PROTO_LL] >= 0.0) {
+    const size_t llMax = rcclBcSingleNodeRingLLMaxBytes(comm);
+    if (nBytes > 0 && nBytes <= llMax) {
+      info->protocol = NCCL_PROTO_LL;
     }
   }
 }
@@ -1111,6 +1188,19 @@ inline size_t rcclSymMaxR2CapTab(const rcclArchThresholds* table, ncclFunc_t fun
   return funcThresholdFromTable(caps, func);
 }
 
+// AllReduce R2 symk cap, per rcclArchThresholds::arSymMaxR2PerRankElems.
+inline size_t rcclArSymMaxR2CapTab(const rcclArchThresholds* table, bool graphMode, int nRanks,
+                                   ncclDataType_t datatype) {
+  const size_t cap = rcclSymMaxR2CapTab(table, ncclFuncAllReduce, graphMode);
+  if (rcclParamSymKMaxBytes() >= 0 || table == nullptr || graphMode || nRanks < 1 ||
+      nRanks < table->arSymMaxR2MinRanks) {
+    return cap;
+  }
+  size_t perRankCap = (size_t)nRanks * table->arSymMaxR2PerRankElems * ncclTypeSize(datatype);
+  if (table->arSymMaxR2MaxBytes != 0) perRankCap = std::min(perRankCap, table->arSymMaxR2MaxBytes);
+  return std::max(cap, perRankCap);
+}
+
 // R2 symmetric-kernel lower-bound per collective.  Below this size DDA is
 // faster than symk; symk is suppressed so DDA can win.  0 = no suppression.
 inline size_t rcclSymMinR2CapTab(const rcclArchThresholds* table, ncclFunc_t func) {
@@ -1376,6 +1466,12 @@ inline bool rcclDdaArRegEagerShardFitsTab(const rcclArchThresholds* table, int n
 }
 bool rcclDdaArRegEagerShardFits(const ncclComm* comm, size_t bytes) {
   return rcclDdaArRegEagerShardFitsTab(extAlgoArchTable(comm), comm != nullptr ? comm->nRanks : 0, bytes);
+}
+size_t rcclArSymMaxR2Cap(const ncclComm* comm, bool graphMode, ncclDataType_t datatype) {
+  return rcclArSymMaxR2CapTab(extAlgoArchTable(comm), graphMode, comm != nullptr ? comm->nRanks : 0, datatype);
+}
+size_t rcclCeArRegMaxBytes(const ncclComm* comm) {
+  return rcclCeRegMaxTab(extAlgoArchTable(comm), ncclFuncAllReduce);
 }
 
 // Elements per CE-registered reduce launch: ncclCeAllReduce's chunk for the staging size ncclCeInit resolves.
@@ -2104,7 +2200,7 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
     // recvRegistered is not needed here: isSymmetricKernelRequestedWin requires
     // both windows to carry NCCL_WIN_COLL_SYMMETRIC, so symkRequested=true already
     // implies recv is registered; when symkRequested=false suppression is moot.
-    const size_t symMaxR2 = rcclSymMaxR2CapTab(archTable, ncclFuncAllReduce, ceCapturing);
+    const size_t symMaxR2 = rcclArSymMaxR2CapTab(archTable, ceCapturing, comm->nRanks, datatype);
     const size_t symMinR2 = rcclSymMinR2CapTab(archTable, ncclFuncAllReduce);
     const bool symSuppressedByMax = msgBytes > symMaxR2;
     const bool symSuppressedByMin = symMinR2 > 0 && msgBytes < symMinR2;

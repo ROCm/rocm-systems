@@ -93,13 +93,15 @@ class RequestMtypeResolver;
 /// always precedes the per-set mutex. Direct maintenance never acquires the
 /// reconciliation mutex. See L2MaintenanceMutex for admission and publication.
 class L2Cache : public simdojo::Component {
+  struct SetMutex;
+
 public:
   static constexpr uint32_t LINE_SIZE_BITS = kDeviceCacheLineBits;
   static constexpr uint32_t NUM_SETS = 2048;
   static constexpr uint32_t ASSOCIATIVITY = 16;
 
-  using CacheStore =
-      simdojo::Cache<LINE_SIZE_BITS, NUM_SETS, ASSOCIATIVITY, simdojo::IndexedLRU16<NUM_SETS>>;
+  using CacheStore = simdojo::Cache<LINE_SIZE_BITS, NUM_SETS, ASSOCIATIVITY,
+                                    simdojo::IndexedLRU16<NUM_SETS, SetMutex>>;
   static constexpr uint32_t LINE_SIZE = CacheStore::LINE_SIZE;
 
   /// @brief Construct an L2Cache component.
@@ -609,7 +611,7 @@ private:
   // exclusively. Only the first reader after an exclusive access needs the
   // admission mutex. A writer leaves the shared gate closed, so subsequent
   // writers can skip draining the reader counters.
-  struct alignas(64) SetMutex {
+  struct SetMutex {
     void lock_shared();
     void unlock_shared();
 
@@ -642,14 +644,13 @@ private:
     void release_reader(std::atomic<unsigned> &count);
   };
   struct SetReaders;
-  using SetMutexes = std::array<SetMutex, NUM_SETS>;
 
-  SetMutex &set_mutex(uint64_t addr) const { return set_mutexes_[CacheStore::set_index(addr)]; }
+  SetMutex &set_mutex(uint64_t addr) const { return cache_.set_mutex(CacheStore::set_index(addr)); }
 
   class SetRangeLocks {
   public:
-    SetRangeLocks(SetMutexes &mutexes, uint64_t line_start, uint64_t line_count)
-        : mutexes_(mutexes) {
+    SetRangeLocks(const CacheStore &cache, uint64_t line_start, uint64_t line_count)
+        : cache_(cache) {
       std::array<bool, NUM_SETS> seen{};
       for (uint64_t i = 0; i < line_count; ++i) {
         const uint64_t line_addr = line_start + i * LINE_SIZE;
@@ -662,7 +663,7 @@ private:
 
       std::ranges::sort(sets_.begin(), sets_.begin() + count_);
       for (size_t i = 0; i < count_; ++i) {
-        mutexes_[sets_[i]].lock();
+        cache_.set_mutex(sets_[i]).lock();
         ++locked_;
       }
     }
@@ -676,18 +677,18 @@ private:
     void unlock_all() {
       while (locked_ > 0) {
         --locked_;
-        mutexes_[sets_[locked_]].unlock();
+        cache_.set_mutex(sets_[locked_]).unlock();
       }
     }
 
-    SetMutexes &mutexes_;
+    const CacheStore &cache_;
     std::array<uint32_t, NUM_SETS> sets_{};
     size_t count_ = 0;
     size_t locked_ = 0;
   };
 
   SetRangeLocks lock_sets_for_range(uint64_t line_start, uint64_t line_count) const {
-    return SetRangeLocks(set_mutexes_, line_start, line_count);
+    return SetRangeLocks(cache_, line_start, line_count);
   }
 
   using MaintenanceMutex = L2MaintenanceMutex;
@@ -714,6 +715,7 @@ private:
                                    CacheStore::Allocation &line,
                                    const GpuVmAccess *borrowed = nullptr);
   [[nodiscard]] uint64_t current_cache_identity(uint32_t vmid) const;
+  void set_tag_identity(simdojo::CacheTag &tag, uint64_t identity);
   [[nodiscard]] bool direct_controlled_writeback(uint64_t address, uint32_t size,
                                                  uint32_t vmid) const noexcept;
   [[nodiscard]] bool retain_admitted_dirty_bytes(uint64_t line_addr, const simdojo::CacheTag &tag);
@@ -761,7 +763,6 @@ private:
   mutable MaintenanceMutex maintenance_mutex_;
   std::mutex epoch_reconcile_mutex_;
   std::unique_ptr<SetReaders> set_readers_;
-  mutable SetMutexes set_mutexes_;
   simdojo::Port *req_port_ = nullptr;
   GpuMemory *backing_memory_ = nullptr; ///< Direct writeback path (functional mode).
   GpuMemory *legacy_maintenance_memory_ = nullptr;
@@ -775,6 +776,11 @@ private:
   // Scoped invalidation must preserve SHARED lines. If none can remain
   // after writeback, it can use whole-cache invalidation.
   std::atomic<bool> may_have_shared_lines_{false};
+  // A completion that empties the cache establishes a possible sole owner.
+  // Fills from another owner or dirty writes clear the identity. Only
+  // exclusive maintenance can set a nonzero identity or change the VMID.
+  std::atomic<uint64_t> clean_owner_identity_{0};
+  uint32_t clean_owner_vmid_ = 0;
   std::vector<simdojo::Port *> cpl_ports_;
   struct alignas(64) DiagnosticCounters {
     std::atomic<uint64_t> writes{0};

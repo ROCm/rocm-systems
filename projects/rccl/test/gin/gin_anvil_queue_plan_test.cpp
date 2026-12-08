@@ -141,4 +141,73 @@ TEST(GinAnvilQueuePlan, NewGpuJoinsTheLeastSharedSet) {
   for (const auto& set : count) EXPECT_LE(set.second, 2) << "set " << std::hex << set.first;
 }
 
+// A queue table over nRanks slots where slot r uses queue owner[r] (-1 = no queue).
+std::vector<const void*> queueTable(const std::vector<int>& owner) {
+  std::vector<const void*> table;
+  for (int q : owner) table.push_back(q < 0 ? nullptr : reinterpret_cast<const void*>(uintptr_t(0x1000 + 0x100 * q)));
+  return table;
+}
+
+// 4P16G: 4 local GPUs plus 12 remote GPUs on 8 queues, so 16 ranks on 12 queues and 3 pieces per
+// put. Each distinct queue is named by the first slot that uses it.
+TEST(GinAnvilSplitPut, SharedQueuesSplitOverQueuesOverGcd) {
+  std::vector<int> owner;
+  for (int r = 0; r < 4; ++r) owner.push_back(r);
+  for (int r = 0; r < 12; ++r) owner.push_back(4 + r % 8);
+  std::vector<int> slots;
+  EXPECT_EQ(ginAnvilPlanSplitPut(queueTable(owner), 16, 1, 64, slots), 3);
+  EXPECT_EQ(slots, (std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}));
+}
+
+TEST(GinAnvilSplitPut, PiecesPerPutTable) {
+  const struct {
+    int nRanks;
+    int queues;
+    int expect;
+  } cases[] = {
+    {12, 12, 1},  // 4P12G: a queue per rank
+    {16, 8, 1},   // queues divide the ranks
+    {16, 12, 3},  // 4P16G
+    {13, 12, 4},  // 12 capped at kGinAnvilMaxSplitSegments
+    {6, 4, 2},
+    {9, 6, 2},
+    {2, 1, 1},  // one queue: nothing to split over
+  };
+  for (const auto& c : cases) {
+    std::vector<int> owner;
+    for (int r = 0; r < c.nRanks; ++r) owner.push_back(r % c.queues);
+    std::vector<int> slots;
+    EXPECT_EQ(ginAnvilPlanSplitPut(queueTable(owner), c.nRanks, 1, 64, slots), c.expect)
+      << c.nRanks << " ranks on " << c.queues << " queues";
+    EXPECT_EQ(slots.size(), c.expect > 1 ? size_t(c.queues) : 0u);
+  }
+}
+
+// Ranks without a queue (IPC only) are not pooled, but still count as ranks.
+TEST(GinAnvilSplitPut, RanksWithoutAQueueAreNotPooled) {
+  std::vector<int> owner = {0, -1, 1, 2, 0};
+  std::vector<int> slots;
+  EXPECT_EQ(ginAnvilPlanSplitPut(queueTable(owner), 5, 1, 64, slots), 3);
+  EXPECT_EQ(slots, (std::vector<int>{0, 2, 3}));
+}
+
+// The dirty bit of a pooled queue is its slot, which only holds with one channel and inside the mask.
+TEST(GinAnvilSplitPut, NoSplitWhenTheSlotIsNotTheDirtyBit) {
+  std::vector<int> owner;
+  for (int r = 0; r < 16; ++r) owner.push_back(r % 12);
+  std::vector<int> slots = {7};
+  EXPECT_EQ(ginAnvilPlanSplitPut(queueTable(owner), 16, 2, 64, slots), 1);
+  EXPECT_TRUE(slots.empty());
+  EXPECT_EQ(ginAnvilPlanSplitPut(queueTable(owner), 16, 1, 11, slots), 1);
+  EXPECT_TRUE(slots.empty());
+  EXPECT_EQ(ginAnvilPlanSplitPut(queueTable(owner), 16, 1, 12, slots), 3);
+}
+
+TEST(GinAnvilSplitPut, ShortTableIsNotSplit) {
+  std::vector<int> slots;
+  EXPECT_EQ(ginAnvilPlanSplitPut(queueTable({0, 1, 2}), 4, 1, 64, slots), 1);
+  EXPECT_TRUE(slots.empty());
+  EXPECT_EQ(ginAnvilPlanSplitPut({}, 1, 1, 64, slots), 1);
+}
+
 }  // namespace

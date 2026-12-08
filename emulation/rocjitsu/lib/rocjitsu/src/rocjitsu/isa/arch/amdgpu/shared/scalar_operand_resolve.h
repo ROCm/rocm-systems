@@ -162,6 +162,9 @@ inline uint32_t resolve_src_scalar_value(const Wavefront &wf, int ev, int m0_ev)
 }
 
 inline uint32_t resolve_src_scalar(const Wavefront &wf, int ev, int m0_ev) {
+  if (wf.has_direct_sgprs(static_cast<uint32_t>(ev), 1)) {
+    return RegisterAccess(wf).read_sgpr(wf.sgpr_alloc().base + static_cast<uint32_t>(ev));
+  }
   observe_scalar_selector_alias(wf, ev, 1, false);
   return resolve_src_scalar_value<[](const Wavefront &wave, uint32_t reg) {
     return RegisterAccess(wave).read_sgpr(wave.sgpr_alloc().base + reg);
@@ -219,6 +222,9 @@ inline bool can_resolve_src_scalar(int ev, rocjitsu::IsaFamily arch) {
 }
 
 inline uint64_t resolve_src_scalar64(const Wavefront &wf, int ev, int m0_ev) {
+  if (wf.has_direct_sgprs(static_cast<uint32_t>(ev), 2)) {
+    return RegisterAccess(wf).read_sgpr64(wf.sgpr_alloc().base + static_cast<uint32_t>(ev));
+  }
   observe_scalar_selector_alias(wf, ev, 2, false);
   if (scalar_pair_crosses_register_region(wf, ev)) {
     wf.report_undefined_behavior("64-bit scalar source crosses a register region");
@@ -311,6 +317,10 @@ inline uint64_t resolve_src_scalar64(const Wavefront &wf, int ev, int m0_ev) {
 }
 
 inline void resolve_dst_write(Wavefront &wf, int ev, uint32_t val, int m0_ev) {
+  if (wf.has_direct_sgprs(static_cast<uint32_t>(ev), 1)) {
+    (void)RegisterAccess(wf).write_sgpr(wf.sgpr_alloc().base + static_cast<uint32_t>(ev), val);
+    return;
+  }
   observe_scalar_selector_alias(wf, ev, 1, true);
   if (arch_uses_legacy_flat_scratch_sgprs(wf.cu().arch()) &&
       ev == static_cast<int>(kFlatScratchSelectorFirst)) {
@@ -367,6 +377,10 @@ inline void resolve_dst_write(Wavefront &wf, int ev, uint32_t val, int m0_ev) {
 }
 
 inline void resolve_dst_write64(Wavefront &wf, int ev, uint64_t val) {
+  if (wf.has_direct_sgprs(static_cast<uint32_t>(ev), 2)) {
+    (void)RegisterAccess(wf).write_sgpr64(wf.sgpr_alloc().base + static_cast<uint32_t>(ev), val);
+    return;
+  }
   observe_scalar_selector_alias(wf, ev, 2, true);
   if (scalar_pair_crosses_register_region(wf, ev)) {
     wf.report_undefined_behavior("64-bit scalar destination crosses a register region");

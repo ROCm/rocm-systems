@@ -96,6 +96,8 @@ class Vector16InlineConstantTest : public ::testing::TestWithParam<Vector16Targe
 protected:
   void SetUp() override {
     amdgpu::ComputeUnitCore::Config config{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
     config.arch = GetParam().arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 102;

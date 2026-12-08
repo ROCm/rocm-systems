@@ -111,7 +111,11 @@ preservation, negative quiet NaN on invalid FP16 operations, two-step flushed
 half MAD/MAC, `[31:16]` preservation on `V_FMA_F16`/`V_MAD_F16` vs zero-extension
 on `V_FMA_LEGACY_F16`/`V_MAD_LEGACY_F16`/`V_MAC_F16`/`V_MADMK_F16`/`V_MADAK_F16`,
 and the 1184-bit `TRIG_PREOP`
-table, while keeping `bit_exact_strict_with_fp_status` and uncaptured DPP/SDWA rejected in strict modes); gfx950 signed-byte dense MFMA and
+table; `v_trig_preop_f64_gfx950` accepts `bit_exact_strict_with_fp_status` in both the C API and decoded VM
+leaving `TRAPSTS` unchanged, and `v_mad{,_legacy}_f16_gfx950` accept `bit_exact_strict_with_fp_status` in the
+direct C API while decoded `V_MAD_F16`/`V_MAD_LEGACY_F16`/`V_MAC_F16`/`V_MADMK_F16`/
+`V_MADAK_F16` still report `UnsupportedOperandValue`, with the remaining VALU FP
+operations and uncaptured DPP/SDWA still rejected in `bit_exact_strict_with_fp_status` / strict modes); gfx950 signed-byte dense MFMA and
 sparse SMFMAC entry points saturate signed accumulation per hardware pass under
 `RJ_ARITH_FP16_OVFL` and ignore `CBSZ`/`ABID`/`BLGP` on single-batch dense forms
 while unsuffixed shared forms preserve gfx942 behavior.
@@ -606,12 +610,18 @@ semantics; strict bit-exact requests are not newly qualified.
 
 MI350X (gfx950) dense FP32 MFMA (`32x32x1_2b`, `16x16x1_4b`, `4x4x1_16b`,
 `32x32x2`, `16x16x4`) and FP64 MFMA (`16x16x4`, `4x4x4_4b`) have dedicated
-`_gfx950` Wave64 entry points calibrated against physical MI350X `wave2_3f`
-captures, keeping Compatibility on the fast Loose SIMD reductions. In empirical
-exact modes, FP32 MFMA uses sequential RNE fused multiply-add, honors symmetric
-`FP_DENORM_32` input/output subnormal flushing (`v_mfma_f32_4x4x1_16b_f32`:
-`0x806043d5 * 0xff000000 + 0x0046078c -> 0x3fc087aa` with subnormals kept vs
-`0x00000000` when flushed) while ignoring guest rounding and `FP16_OVFL`
+`_gfx950` Wave64 entry points calibrated against physical MI350X `wave2_3f` and
+`wave3c` captures, keeping Compatibility on the fast Loose SIMD reductions. In
+bit-exact modes, FP32 MFMA uses sequential RNE fused multiply-add, honors
+independent `FP_DENORM_32` input and output subnormal flushing at each step
+(`v_mfma_f32_4x4x1_16b_f32`: `0x806043d5 * 0xff000000 + 0x0046078c -> 0x3fc087aa`
+with input subnormals kept vs `0x00000000` when input-flushed, and
+`v_mfma_f32_16x16x4_f32` across all 20 asymmetric `MODE` presets, e.g. `wave3c`
+`w=2, row=4, col=15` `0x00000051` at `FP_DENORM_32=2` vs `0x000000a2` at `3` and
+`w=0, row=4, col=5` `0x8173c5a5` at `FP_DENORM_32=1` vs `0x8173bbab` at `3`,
+and `wave4c` isolated initial-`C` `A[0]=0x00800000, B[0]=3f800000,
+C[0][0]=0x00000001` returning `0x00800000` at `MODE=0x200`/`0x220` vs
+`0x00800001` at `0x210`/`0x230`) while ignoring guest rounding and `FP16_OVFL`
 (`0xdf800000 * 0xff000000 + 0xff7fffff -> 0x7f800000` under both `FP16_OVFL=0`
 and `1`), prioritizes `0 * Inf` (`0xffc00000`) ahead of `NaN(C)` while quieting
 `sNaN` in `A, B, C`, and applies CDNA4 adjacent-block `CBSZ`/`ABID` broadcasting
@@ -630,18 +640,16 @@ MI350X `v_dot2_f32_f16` and `v_dot2c_f32_f16` (`_gfx950`, Wave32/Wave64) retain
 fast pair-sum SIMD in Compatibility/Loose and use the 2-product 24-bit aligned
 fixed-point dot with nearest-even normalization and canonical `-qNaN`
 (`0xffc00000`) in exact modes without FP status, independent of guest `MODE` and
-`CLAMP`.
+`CLAMP`, returning `UNSUPPORTED_FP_STATUS` in `bit_exact_strict_with_fp_status`.
 MI350X `v_mad_mix_f32`, `v_mad_mixlo_f16`, and `v_mad_mixhi_f16` (`_gfx950`,
 Wave32/Wave64) retain the fast FP32-intermediate SIMD path in Compatibility/Loose
-and route exact modes to single-rounded mixed FMA across guest rounding,
-symmetric input/output and `F16`/`F32` denormal flushing (`wave2_3f` row 2:
-`0x80000000 * 0xa526e039 + 0x0052cc02 -> 0x0052cc02` with subnormals kept vs
-`0x00000000` when flushed), and `FP16_OVFL` under `MODE.IEEE=1` (`wave2_3f`
-row 32: `0x7f800005 * 0x7f800000 + 0xbf2a33e3 -> 0x7fc00005`), rejecting DPP
-flags and rejecting uncaptured `MODE.IEEE=0`, input-only or output-only denormal
-flushing (`FP_DENORM` `1` or `2`), or split `F16`/`F32` input-denormal flags in
-`bit_exact_strict` (falling back to Loose in `bit_exact_best_effort`). `bit_exact_strict_with_fp_status` returns
-`UNSUPPORTED_FP_STATUS` on the DOT2 and mixed FMA entry points.
+and route exact modes (including `bit_exact_strict_with_fp_status`, leaving
+`trapsts` unchanged because MI350X `V_MAD_MIX_*` never raises `TRAPSTS`) to
+single-rounded mixed FMA across guest rounding, independent input/output and
+split `F16`/`F32` input denormal flushing (`wave2_3f` row 2 and `wave3c` 20-mode
+sweep), `DX10_CLAMP_OFF`, `FP16_OVFL`, and `MODE.IEEE=0/1` (preserving `sNaN` on
+FP32 output under `IEEE=0` while quieting `sNaN` on FP16 output), rejecting DPP
+flags.
 
 ### RDNA3.5 decoded RCP_IFLAG/SQRT qualification
 

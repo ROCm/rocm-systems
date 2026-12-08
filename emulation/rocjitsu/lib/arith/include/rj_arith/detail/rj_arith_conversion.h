@@ -181,7 +181,9 @@ int rj_arith_v_cvt_off_f32_i4_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // guest IEEE and output-denormal flags have no numerical effect.
 // RDNA3 APIs take trapsts; RDNA4 APIs take excp_flag_user.
 // This operation contributes zero guest exceptions. Reporting and Compatibility preserve
-// every status bit and allow a null status pointer. CDNA has its own qualification.
+// every status bit and allow a null status pointer. On CDNA, bit_exact_strict_with_fp_status
+// is supported only on non-DPP _gfx950, where MI350X Wave 4A captures leave TRAPSTS
+// unchanged across all 8 guest MODE presets.
 int rj_arith_v_cvt_pk_u8_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, const uint32_t *const *c,
@@ -270,6 +272,9 @@ int rj_arith_v_cvt_pk_u16_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t i
 // unflushed subnormal. An encoded CLAMP or OMOD suppresses both. Before gfx12,
 // DX10_CLAMP also suppresses both. Strict-with-status requires writable storage
 // for an active unary operation. Compatibility(null) selects its numeric mode.
+// On CDNA, bit_exact_strict_with_fp_status is supported only on non-DPP _gfx950 packed
+// normalized conversions (v_cvt_pk_norm_{i16,u16}_{f16,f32}_w{32,64}_gfx950), where MI350X
+// Wave 4A captures leave TRAPSTS unchanged across all 8 guest MODE presets.
 
 int rj_arith_v_cvt_pk_norm_i16_f32_w32(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
@@ -1869,8 +1874,11 @@ int rj_arith_v_cvt_pkaccum_u8_f32_w64(uint64_t flags, uint64_t exec_mask,
                                       const uint32_t *const *c, uint32_t *trapsts);
 
 // MI300X (gfx942) and MI350X (gfx950) PKACCUM honor guest FP32 rounding and input-denormal
-// flushing like PK_U8_F32. Unmodified forms support bit-exact without FP status; VOP3
-// modifiers remain Loose-only.
+// flushing like PK_U8_F32. Unmodified forms support bit_exact_strict (bit-exact without FP status),
+// and unmodified _gfx950 also accepts bit_exact_strict_with_fp_status and preserves trapsts (zero
+// TRAPSTS across all 8 MI350X Wave 4A MODE presets), whereas _gfx942 returns
+// RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS in bit_exact_strict_with_fp_status; VOP3 modifiers remain
+// Loose-only.
 int rj_arith_v_cvt_pkaccum_u8_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a, const uint32_t *const *b,

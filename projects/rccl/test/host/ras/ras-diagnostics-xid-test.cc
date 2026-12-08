@@ -158,6 +158,108 @@ TEST(RasDiagnosticsXidMicrotest, SxidDetailAndMalformedLinesAreRejected) {
   }
 }
 
+TEST(RasDiagnosticsXidMicrotest, AmdgpuFaultLinesYieldTheKindAndBdf) {
+  struct {
+    const char* line;
+    uint32_t kind;
+  } cases[] = {
+    {"amdgpu 0000:08:00.0: amdgpu: GPU reset begin!. Source:  1", RAS_DIAG_AMDGPU_GPU_RESET},
+    {"amdgpu 0000:08:00.0: amdgpu: GPU reset(2) failed with error -110", RAS_DIAG_AMDGPU_GPU_RESET_FAILED},
+    {"amdgpu 0000:08:00.0: amdgpu: GPU Recovery Failed: -110", RAS_DIAG_AMDGPU_GPU_RESET_FAILED},
+    {"amdgpu 0000:08:00.0: amdgpu: ring gfx_0.0.0 timeout, signaled seq=1, emitted seq=3",
+     RAS_DIAG_AMDGPU_RING_TIMEOUT},
+    {"amdgpu 0000:08:00.0: amdgpu: ring sdma0 timeout, but soft recovered", RAS_DIAG_AMDGPU_RING_TIMEOUT},
+    {"amdgpu 0000:08:00.0: amdgpu: [gfxhub] no-retry page fault (src_id:0 ring:24 vmid:8 pasid:32769)",
+     RAS_DIAG_AMDGPU_PAGE_FAULT},
+    {"amdgpu 0000:08:00.0: amdgpu: [gfxhub0] retry page fault (src_id:0 ring:0 vmid:3 pasid:4337)",
+     RAS_DIAG_AMDGPU_PAGE_FAULT},
+    {"amdgpu 0000:08:00.0: amdgpu: {3}socket: 0, die: 1, 2 new uncorrectable hardware errors detected in umc block",
+     RAS_DIAG_AMDGPU_UNCORRECTABLE_ERROR},
+    {"amdgpu 0000:08:00.0: amdgpu: uncorrectable hardware error(ERREVENT_ATHUB_INTERRUPT) detected!",
+     RAS_DIAG_AMDGPU_UNCORRECTABLE_ERROR},
+    {"amdgpu 0000:08:00.0: amdgpu: {12}Uncorrectable hardware error(ERREVENT_ATHUB_INTERRUPT) detected!",
+     RAS_DIAG_AMDGPU_UNCORRECTABLE_ERROR},
+    {"amdgpu 0000:08:00.0: amdgpu: GPU reset for umc RAS poison consumption is issued!",
+     RAS_DIAG_AMDGPU_UNCORRECTABLE_ERROR},
+    {"amdgpu 0000:08:00.0: amdgpu: {7}Poison is created", RAS_DIAG_AMDGPU_UNCORRECTABLE_ERROR},
+  };
+  for (const auto& c : cases) {
+    bool ok;
+    rasDiagnosticsXidEvent e = Parse(c.line, &ok);
+    ASSERT_TRUE(ok) << c.line;
+    EXPECT_EQ(RAS_DIAG_EVENT_AMDGPU, e.type) << c.line;
+    EXPECT_EQ(c.kind, e.code) << c.line;
+    EXPECT_TRUE(e.bdfValid) << c.line;
+    EXPECT_EQ(Bdf(0, 8, 0, 0), e.bdf) << c.line;
+    EXPECT_EQ(-1, e.link) << c.line;
+    EXPECT_EQ(RAS_DIAG_SXID_CLASS_UNKNOWN, e.sxidClass) << c.line;
+  }
+}
+
+TEST(RasDiagnosticsXidMicrotest, AmdgpuLineWithoutDevicePrefixStillYieldsTheKind) {
+  bool ok;
+  rasDiagnosticsXidEvent e =
+    Parse("[drm:amdgpu_job_timedout [amdgpu]] *ERROR* ring gfx timeout, signaled seq=10, emitted seq=12", &ok);
+  ASSERT_TRUE(ok);
+  EXPECT_EQ(RAS_DIAG_EVENT_AMDGPU, e.type);
+  EXPECT_EQ((uint32_t)RAS_DIAG_AMDGPU_RING_TIMEOUT, e.code);
+  EXPECT_FALSE(e.bdfValid);
+}
+
+TEST(RasDiagnosticsXidMicrotest, AmdgpuSetupAndNonFaultLinesAreRejected) {
+  bool ok;
+  for (const char* line :
+       {"amdgpu 0000:08:00.0: amdgpu: RAS INFO: ras initialized successfully, hardware ability[65bff] ras_mask[65bff]",
+        "amdgpu 0000:98:00.0: amdgpu: RAS WARNING: ras status = 0xA002",
+        "amdgpu 0000:98:00.0: amdgpu: Failed to query RAS physical address for 0xffffffffffff",
+        "amdgpu 0000:08:00.0: amdgpu: GPU reset(2) succeeded!",
+        "amdgpu 0000:08:00.0: amdgpu: {3}socket: 0, die: 1, 5 uncorrectable hardware errors detected in total in umc "
+        "block",
+        "amdgpu 0000:08:00.0: amdgpu: 3 correctable hardware errors detected in umc block",
+        "amdgpu 0000:08:00.0: amdgpu: SMU timeout during ring buffer setup",
+        "amdgpu 0000:08:00.0: amdgpu: Wiring gfx timeout",
+        "[drm] amdgpu kernel modesetting enabled.",
+        "mlx5_core 0000:3b:00.0: ring 3 timeout, resetting",
+        "amdgpu: Virtual CRAT table created for CPU",
+        // Continuation lines of one page fault report; only its first line is an event.
+        "amdgpu 0000:f9:00.0: amdgpu: for process fault pid 3903338 thread fault pid 3903338)",
+        "amdgpu 0000:f9:00.0: amdgpu: in page starting at address 0x0000000000001000 from IH client 0x1b (UTCL2)",
+        "amdgpu 0000:f9:00.0: amdgpu: cookie node_id 1 fault from die AID0.XCD0",
+        "amdgpu 0000:f9:00.0: amdgpu: VM_L2_PROTECTION_FAULT_STATUS:0x00341050",
+        "amdgpu 0000:f9:00.0: amdgpu: \t Faulty UTCL2 client ID: TCP (0x8)"}) {
+    Parse(line, &ok);
+    EXPECT_FALSE(ok) << line;
+  }
+}
+
+TEST(RasDiagnosticsXidMicrotest, AmdgpuProcessDetailsAreNotEvents) {
+  bool ok;
+  for (const char* line : {"amdgpu 0000:08:00.0: amdgpu: for process GPU reset( pid 42 thread ) failed pid 43)",
+                           "amdgpu 0000:08:00.0: amdgpu:   for process worker pid 42 thread ring a timeout pid 43)",
+                           "amdgpu 0000:08:00.0: for process Xid 13 pid 42 thread worker pid 43)",
+                           "[drm:amdgpu_job_timedout [amdgpu]] *ERROR* Process information: process GPU reset( pid 42 "
+                           "thread ) failed pid 43",
+                           "amdgpu 0000:08:00.0:  Process worker pid 42 thread ring a timeout pid 43"}) {
+    Parse(line, &ok);
+    EXPECT_FALSE(ok) << line;
+  }
+}
+
+// A process name is at most 15 characters, so a segfault line can carry amdgpu text only after its own prefix.
+TEST(RasDiagnosticsXidMicrotest, AmdgpuTextAfterAProcessNameIsRejected) {
+  bool ok;
+  for (const char* line :
+       {"amdgpu 0000:08:[4242]: segfault at 0 error 4 in amdgpu 0000:08:00.0: GPU Recovery Failed[400000+1000]",
+        // "abcdef[1234]" has the length of a PCI address and is followed by the same ": " delimiter.
+        "amdgpu abcdef[1234]: segfault at 0 error 4 in GPU Recovery Failed[400000+1000]",
+        "amdgpu 0:0:0: [4242]: segfault at 0 ip 0 sp 0 error 4 in amdgpu: ring gfx timeout[400000+1000]",
+        "[drm:[amdgpu]] [4242]: segfault at 0 ip 0 sp 0 error 4 in ring gfx timeout[400000+1000]",
+        "a.out[4242]: segfault at 0 ip 0 sp 0 error 4 in amdgpu 0000:08:00.0: GPU reset begin![400000+1000]"}) {
+    Parse(line, &ok);
+    EXPECT_FALSE(ok) << line;
+  }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Event accumulation and timestamps
 // ---------------------------------------------------------------------------------------------------------------
@@ -273,6 +375,16 @@ TEST(RasDiagnosticsXidMicrotest, DmesgTimestampScalesToMicroseconds) {
   for (const char* line : {"no bracket", "[abc] x", "[1.5 x", "[18446744073709551615] x"}) {
     EXPECT_FALSE(rasDiagnosticsXidDmesgTimestamp(line, &usec, &message)) << line;
   }
+}
+
+TEST(RasDiagnosticsXidMicrotest, DmesgTextKeepsAmdgpuEvents) {
+  rasDiagnosticsXidScan scan{};
+  rasDiagnosticsXidWindow window = MonotonicWindow(10000000, 20000000);
+  rasDiagnosticsXidScanDmesgText("[   11.000000] amdgpu 0000:08:00.0: amdgpu: GPU reset begin!. Source:  1", &window,
+                                 &scan);
+  ASSERT_EQ(1, scan.nStored);
+  EXPECT_EQ(RAS_DIAG_EVENT_AMDGPU, scan.events[0].type);
+  EXPECT_EQ(Bdf(0, 8, 0, 0), scan.events[0].bdf);
 }
 
 TEST(RasDiagnosticsXidMicrotest, DmesgTextKeepsInWindowEventsAndFlagsOverlongLines) {
@@ -439,6 +551,21 @@ TEST_F(RasDiagnosticsXidLogFileMicrotest, KeepsEventsInsideTheInclusiveWallClock
   EXPECT_EQ(2, scan.events[0].count);
 }
 
+TEST_F(RasDiagnosticsXidLogFileMicrotest, AmdgpuLinesAreMatchedAfterTheSyslogPrefix) {
+  Write("2026-11-12T10:00:00Z host kernel: amdgpu 0000:08:00.0: amdgpu: GPU reset begin!. Source:  1\n"
+        "2026-11-12T10:00:01Z host kernel: [ 1234.567890] amdgpu 0000:18:00.0: amdgpu: GPU reset begin!. Source:  1\n"
+        "2026-11-12T10:00:02Z host kernel: a.out[4242]: segfault at 0 ip 0 sp 0 error 4 in amdgpu 0000:28:00.0: GPU "
+        "reset begin![400000+1000]\n");
+  rasDiagnosticsXidWindow window{};
+  window.realtimeStartSec = Utc(2026, 11, 12, 10, 0, 0);
+  window.realtimeEndSec = Utc(2026, 11, 12, 10, 5, 0);
+  rasDiagnosticsXidScan scan{};
+  ASSERT_TRUE(rasDiagnosticsXidScanLogFile(path_.c_str(), &window, &scan));
+  ASSERT_EQ(2, scan.nStored);
+  EXPECT_EQ(Bdf(0, 0x08, 0, 0), scan.events[0].bdf);
+  EXPECT_EQ(Bdf(0, 0x18, 0, 0), scan.events[1].bdf);
+}
+
 TEST_F(RasDiagnosticsXidLogFileMicrotest, OverlongLineIsSkippedAndMarksTruncation) {
   Write("2026-11-12T10:00:00Z " + std::string(RAS_DIAG_XID_LINE_BYTES * 2, 'x') +
         "\n2026-11-12T10:00:00Z host kernel: NVRM: Xid (PCI:0000:3b:00): 31\n");
@@ -521,6 +648,19 @@ class RasDiagnosticsXidSummarizeMicrotest : public ::testing::Test {
     d.event.value.count = 1;
     d.event.value.sxidClass = sxidClass;
     d.event.value.link = link;
+    records_.push_back(d);
+  }
+
+  void Amdgpu(uint64_t hostHash, uint32_t kind, uint16_t count, int64_t bdf) {
+    rasDiagnosticsXidData d{};
+    d.kind = RAS_DIAG_XID_RECORD_EVENT;
+    d.event.hostHash = hostHash;
+    d.event.value.type = RAS_DIAG_EVENT_AMDGPU;
+    d.event.value.code = kind;
+    d.event.value.count = count;
+    d.event.value.link = -1;
+    d.event.value.bdf = bdf >= 0 ? bdf : 0;
+    d.event.value.bdfValid = bdf >= 0;  // -1: the line did not name the device
     records_.push_back(d);
   }
 
@@ -643,6 +783,69 @@ TEST_F(RasDiagnosticsXidSummarizeMicrotest, SxidLinksAreGroupedPerFinding) {
   ASSERT_EQ(1u, state_.lines.size());
   EXPECT_TRUE(AnyLineContains("SXid 12028 detected 2 times"));
   EXPECT_TRUE(AnyLineContains("Non-fatal, link(s) {3,5}"));
+}
+
+TEST_F(RasDiagnosticsXidSummarizeMicrotest, AmdgpuFindingsAreGroupedPerHostAndKind) {
+  Host(1, "h1");
+  Host(2, "h2");
+  Amdgpu(1, RAS_DIAG_AMDGPU_GPU_RESET, 1, 0x100);
+  Amdgpu(1, RAS_DIAG_AMDGPU_GPU_RESET, 2, 0x200);  // another GPU: same finding
+  Amdgpu(2, RAS_DIAG_AMDGPU_PAGE_FAULT, 1, 0x100);
+  ASSERT_EQ(ncclSuccess, Summarize());
+  ASSERT_EQ(2u, state_.lines.size());
+  EXPECT_TRUE(AnyLineContains("[INFO] amdgpu: GPU reset detected 3 times on host h1 (GPUs 0000:00:10.0,0000:00:20.0). "
+                              "Restart the affected"));
+  EXPECT_TRUE(AnyLineContains("amdgpu: GPU page fault detected 1 time on host h2 (GPU 0000:00:10.0). "));
+  EXPECT_FALSE(AnyLineContains("[OK]"));
+}
+
+TEST_F(RasDiagnosticsXidSummarizeMicrotest, AmdgpuFindingsCarryTheAdviceOfTheirKind) {
+  Host(1, "h1");
+  Amdgpu(1, RAS_DIAG_AMDGPU_GPU_RESET_FAILED, 1, 0x100);
+  Amdgpu(1, RAS_DIAG_AMDGPU_RING_TIMEOUT, 1, 0x100);
+  Amdgpu(1, RAS_DIAG_AMDGPU_UNCORRECTABLE_ERROR, 4, 0x100);
+  ASSERT_EQ(ncclSuccess, Summarize());
+  ASSERT_EQ(3u, state_.lines.size());
+  EXPECT_TRUE(AnyLineContains("GPU reset failed 1 time on host h1 (GPU 0000:00:10.0). The GPU may stay unusable"));
+  EXPECT_TRUE(AnyLineContains("GPU ring timeout (hang) detected 1 time on host h1 (GPU 0000:00:10.0). Restart the "
+                              "affected"));
+  EXPECT_TRUE(AnyLineContains("uncorrectable hardware error reported 4 times on host h1 (GPU 0000:00:10.0). Check the "
+                              "GPU with amd-smi metric --ecc"));
+}
+
+TEST_F(RasDiagnosticsXidSummarizeMicrotest, AmdgpuFindingsListEachGpuOnceInBdfOrder) {
+  Host(1, "h1");
+  Amdgpu(1, RAS_DIAG_AMDGPU_RING_TIMEOUT, 1, Bdf(0, 0x18, 0, 0));
+  Amdgpu(1, RAS_DIAG_AMDGPU_RING_TIMEOUT, 2, Bdf(0, 0x08, 0, 0));
+  Amdgpu(1, RAS_DIAG_AMDGPU_RING_TIMEOUT, 1, Bdf(0, 0x18, 0, 0));
+  Amdgpu(1, RAS_DIAG_AMDGPU_RING_TIMEOUT, 1, Bdf(1, 0xc1, 0, 1));
+  ASSERT_EQ(ncclSuccess, Summarize());
+  ASSERT_EQ(1u, state_.lines.size());
+  EXPECT_TRUE(AnyLineContains("on host h1 (GPUs 0000:08:00.0,0000:18:00.0,0001:c1:00.1). Restart"));
+}
+
+TEST_F(RasDiagnosticsXidSummarizeMicrotest, AmdgpuFindingWithoutABdfNamesNoGpu) {
+  Host(1, "h1");
+  Amdgpu(1, RAS_DIAG_AMDGPU_GPU_RESET, 1, -1);
+  ASSERT_EQ(ncclSuccess, Summarize());
+  EXPECT_TRUE(AnyLineContains("GPU reset detected 1 time on host h1. Restart the affected"));
+}
+
+TEST_F(RasDiagnosticsXidSummarizeMicrotest, AmdgpuEventsKeepTheirAdviceOnPreAmpereHosts) {
+  Host(1, "h1", /*scanned=*/true, /*truncated=*/false, /*preAmpere=*/true);
+  Amdgpu(1, RAS_DIAG_AMDGPU_RING_TIMEOUT, 1, 0x100);
+  ASSERT_EQ(ncclSuccess, Summarize());
+  EXPECT_TRUE(AnyLineContains("GPU ring timeout"));
+  EXPECT_FALSE(AnyLineContains("pre-Ampere"));
+}
+
+TEST_F(RasDiagnosticsXidSummarizeMicrotest, AmdgpuEventWithAnUnknownKindIsAnError) {
+  for (uint32_t kind : {0u, (uint32_t)RAS_DIAG_AMDGPU_EVENT_MAX + 1}) {
+    records_.clear();
+    Host(1, "h1");
+    Amdgpu(1, kind, 1, 0x100);
+    EXPECT_EQ(ncclInternalError, Summarize()) << kind;
+  }
 }
 
 TEST_F(RasDiagnosticsXidSummarizeMicrotest, EventWithoutItsHostRecordIsAnError) {
@@ -917,6 +1120,28 @@ TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgRetriesInterruptedReadsAndKeepsRep
   EXPECT_EQ(2, Record(1).event.value.count);
   EXPECT_EQ(4, calls);
   EXPECT_EQ(1, close_.calls);
+  EXPECT_EQ(0, child_.calls);
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgAmdgpuFaultBecomesAnEventRecord) {
+  ScopedHook open(g_open, [](const char*, int, mode_t) { return kKmsgFd; });
+  int calls = 0;
+  ScopedHook read(g_read, [&](int, void* buffer, size_t) -> ssize_t {
+    static const char* lines[] = {
+      "6,900,12000000,-;amdgpu 0000:08:00.0: amdgpu: RAS INFO: ras initialized successfully",
+      "3,901,15000000,-;amdgpu 0000:18:00.0: amdgpu: ring gfx_0.0.0 timeout, signaled seq=1, emitted seq=3",
+      "6,902,15500000,-;amdgpu 0000:18:00.0: amdgpu: GPU reset begin!. Source:  1",
+    };
+    if (calls >= 3) { errno = EAGAIN; return -1; }
+    const char* line = lines[calls++];
+    memcpy(buffer, line, strlen(line));
+    return strlen(line);
+  });
+  ASSERT_NO_FATAL_FAILURE(Collect(2));
+  EXPECT_EQ(RAS_DIAG_EVENT_AMDGPU, Record(1).event.value.type);
+  EXPECT_EQ((uint32_t)RAS_DIAG_AMDGPU_RING_TIMEOUT, Record(1).event.value.code);
+  EXPECT_EQ(Bdf(0, 0x18, 0, 0), Record(1).event.value.bdf);
+  EXPECT_EQ((uint32_t)RAS_DIAG_AMDGPU_GPU_RESET, Record(2).event.value.code);
   EXPECT_EQ(0, child_.calls);
 }
 

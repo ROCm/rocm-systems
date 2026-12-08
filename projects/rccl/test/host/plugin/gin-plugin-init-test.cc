@@ -259,6 +259,40 @@ TEST_F(GinFinalizeTest, NeverConnected_NoBackendsIsANoOp) {
   EXPECT_EQ(pluginLibs[0].refCount, kInitialRefCount);
 }
 
+// NCCL 2.32.6 (b3314a2d): a splitShare child gets its parent's backends, plugin context included, but none of
+// the parent's connections, so it connects its own team.
+TEST_F(GinFinalizeTest, InitFromParent_CopiesBackendsWithoutConnections) {
+  void* const ctx = reinterpret_cast<void*>(0x1111);
+  void* const parentComms[2] = {reinterpret_cast<void*>(0x2222), reinterpret_cast<void*>(0x2223)};
+  addActiveBackend(ctx);
+  struct ncclGinState* parent = &comm_.ginState;
+  parent->supported = true;
+  parent->connected = true;
+  parent->backends[0].ginType = NCCL_GIN_TYPE_PROXY;
+  parent->backends[0].ginCommCount = 2;
+  parent->backends[0].ginComms[0] = parentComms[0];
+  parent->backends[0].ginComms[1] = parentComms[1];
+  auto child = std::make_unique<ncclComm>();
+  child->sharedRes = comm_.sharedRes;  // splitShare=1
+
+  ASSERT_EQ(ncclGinInitFromParent(child.get(), &comm_), ncclSuccess);
+
+  const struct ncclGinState* gs = &child->ginState;
+  EXPECT_TRUE(gs->supported);
+  EXPECT_FALSE(gs->connected);
+  ASSERT_EQ(gs->numActiveBackends, 1);
+  EXPECT_EQ(gs->backends[0].ncclGin, &gin_);
+  EXPECT_EQ(gs->backends[0].ginInstance, ctx);
+  EXPECT_EQ(gs->backends[0].ginType, NCCL_GIN_TYPE_PROXY);
+  EXPECT_EQ(gs->backends[0].ginCommCount, 0);
+  EXPECT_EQ(gs->backends[0].ginComms[0], nullptr);
+  EXPECT_EQ(gs->backends[0].ginComms[1], nullptr);
+  EXPECT_TRUE(parent->connected);
+  EXPECT_EQ(parent->backends[0].ginCommCount, 2);
+  EXPECT_EQ(parent->backends[0].ginComms[0], parentComms[0]);
+  EXPECT_EQ(parent->backends[0].ginComms[1], parentComms[1]);
+}
+
 // A new shared split after a sibling's host finalize must not re-arm supported
 // (that would let it reconnect through a ginInstance whose owning comm may be
 // freed), nor finalize the records early: ncclGinFinalize owns that.
