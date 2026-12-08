@@ -430,12 +430,9 @@ Examples:
     ## Roofline Command Line Options
     roofline_group.add_argument(
         "--roofline",
-        "--roof-only",
         dest="filter_blocks",
         const="4",
-        action=DeprecatedAction,
-        base_action="append_const",
-        deprecated_names=["--roof-only"],
+        action="append_const",
         help=(
             "Profile the roofline block. Same as -b 4.\n"
             "Used alone, only roofline data is profiled."
@@ -443,13 +440,10 @@ Examples:
     )
     roofline_group.add_argument(
         "--roofline-bench-only",
-        "--bench-only",
         dest="bench_only",
         required=False,
         default=False,
-        action=DeprecatedAction,
-        base_action="store_true",
-        deprecated_names=["--bench-only"],
+        action="store_true",
         help=(
             "Run roofline microbenchmark only.\n"
             "No application profiling or counter collection.\n"
@@ -460,15 +454,11 @@ Examples:
     )
     roofline_group.add_argument(
         "--roofline-device",
-        "--device",
         dest="device",
         metavar="<id>",
         required=False,
         default=0,
         type=int,
-        action=DeprecatedAction,
-        base_action="store",
-        deprecated_names=["--device"],
         help="Target GPU device ID per amd-smi for roofline benchmarking (Default: 0).",
     )
 
