@@ -65,8 +65,9 @@ private:
 // the size is documented to be aligned to 2). An empty display_rect stands for the coded width x height.
 bool IsTargetSizeSupported(int16_t left, int16_t top, int16_t right, int16_t bottom, uint32_t width, uint32_t height,
                            uint32_t target_width, uint32_t target_height) {
-    uint32_t disp_width = right > left ? right - left : width;
-    uint32_t disp_height = bottom > top ? bottom - top : height;
+    bool has_display_area = right > left && bottom > top;
+    uint32_t disp_width = has_display_area ? right - left : width;
+    uint32_t disp_height = has_display_area ? bottom - top : height;
     auto matches = [](uint32_t target, uint32_t disp) { return target == 0 || target == disp || target == ((disp + 1) & ~1u); };
     if (matches(target_width, disp_width) && matches(target_height, disp_height)) {
         return true;
