@@ -847,6 +847,9 @@ class Device : public NullDevice {
   //! Returns true if PM4 emulation is enabled
   bool IsPm4Emulation() const { return pm4_emulation_; }
 
+  //! Returns true if the loaded ROCr accepts hsa_amd_memory_async_batch_copy_v2
+  bool IsBatchCopyV2Supported() const { return batch_copy_v2_supported_; }
+
   //! Waits until all VirtualGPU QueuedAsyncHandlers are zero (30s timeout).
   void WaitForHsaAsyncHandlersIdle() override;
 
@@ -1005,6 +1008,8 @@ class Device : public NullDevice {
   bool isXgmi_;  //!< Flag to indicate if there is XGMI between CPU<->GPU
   bool isAPU_ = false;  //!< Flag to indicate the agent shares physical memory with the CPU
   bool pm4_emulation_ = false;  //!< Flag to indicate if PM4 emulation is enabled
+  //! Loaded ROCr resolved hsa_amd_memory_async_batch_copy_v2 and reports ext minor >= 42
+  bool batch_copy_v2_supported_ = false;
   uint32_t numHwPipes_;  //!< Number of hardware pipes
 
   //! SDMA engine allocator for per-stream affinity
