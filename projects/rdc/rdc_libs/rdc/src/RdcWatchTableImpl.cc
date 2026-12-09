@@ -1328,12 +1328,18 @@ void RdcWatchTableImpl::clean_up() {
   refresh_fields_to_watch();
 
   // Clean the cache and the fields_to_watch_ table
+  rdc_field_value latest;
   auto fite = fields_to_watch_.begin();
   while (fite != fields_to_watch_.end()) {
     cache_mgr_->evict_cache(fite->first.first, fite->first.second, fite->second.max_keep_samples,
                             fite->second.max_keep_age);
+    // An unwatched field leaves the table only once the cache holds none of its samples: only
+    // the samples of a field in the table are evicted, and the cache can date a sample later
+    // than the field's last update (rdc_update_cache).
     if (!fite->second.is_watching &&
-        fite->second.last_update_time + fite->second.max_keep_age * 1000 < now) {
+        fite->second.last_update_time + fite->second.max_keep_age * 1000 < now &&
+        cache_mgr_->rdc_field_get_latest_value(fite->first.first, fite->first.second, &latest) ==
+            RDC_ST_NOT_FOUND) {
       fite = fields_to_watch_.erase(fite);
     } else {
       ++fite;

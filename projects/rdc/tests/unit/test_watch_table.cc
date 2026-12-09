@@ -36,6 +36,7 @@ THE SOFTWARE.
 #include <initializer_list>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "rdc/rdc.h"
@@ -452,6 +453,31 @@ TEST_F(WatchTable, EventSamplesOfAnUnwatchedFieldStillAgeOut) {
   EXPECT_EQ(cached_events(0, RDC_EVNT_NOTIF_VMFAULT), (std::vector<std::string>{"new"}));
   // The telemetry module never watched the event field, so it is not told to stop.
   EXPECT_TRUE(modules_->telemetry->unwatched.empty());
+}
+
+TEST_F(WatchTable, EverySampleOfAnUnwatchedFieldAgesOut) {
+  const rdc_gpu_group_t gpus = group("gpus", {0});
+  const rdc_field_grp_t faults = field_group(RDC_EVNT_NOTIF_VMFAULT);
+  // Samples are kept for 1 s, and 1000 at most.
+  ASSERT_EQ(watch_table_.rdc_field_watch(gpus, faults, 1000000, 1, 1000), RDC_ST_OK);
+  // 400 events of one millisecond 1.2 s ago, the field's last update. The cache dates them a
+  // millisecond apart, the last one 399 ms later.
+  const uint64_t then = now_ms() - 1200;
+  for (int i = 0; i < 400; i++) {
+    deliver(0, RDC_EVNT_NOTIF_VMFAULT, "fault " + std::to_string(i), then);
+  }
+  while (!events_->queued.empty()) {
+    ASSERT_EQ(watch_table_.rdc_field_listen_notif(0), RDC_ST_OK);
+  }
+  ASSERT_EQ(watch_table_.rdc_field_unwatch(gpus, faults), RDC_ST_OK);
+
+  // The field's last update is more than 1 s old, but the cache dated its last samples less.
+  update_all();
+  ASSERT_FALSE(cached_events(0, RDC_EVNT_NOTIF_VMFAULT).empty());
+  // The next clean-up, a second later, evicts them too.
+  std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+  update_all();
+  EXPECT_TRUE(cached_events(0, RDC_EVNT_NOTIF_VMFAULT).empty());
 }
 
 TEST_F(WatchTable, EventFieldsAreNotWatchedByTheTelemetryModule) {
