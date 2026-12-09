@@ -765,6 +765,11 @@ public:
   /// @brief Return the packed architectural state of a split-barrier domain.
   uint32_t barrier_state(const Wavefront &wf, int32_t barrier_id) const;
 
+  /// @brief Execute S_GET_BARRIER_STATE: return barrier_state() and, when it
+  /// counts signals of a workgroup or named barrier's round in progress,
+  /// report the read to plugins with that round.
+  uint32_t read_barrier_state(Wavefront &wf, int32_t barrier_id);
+
   /// @brief Wait on the completion bit selected by a split-barrier ID.
   void barrier_wait(Wavefront &wf, int32_t barrier_id);
 
