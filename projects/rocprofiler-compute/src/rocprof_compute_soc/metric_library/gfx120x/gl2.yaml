@@ -6,14 +6,14 @@ gl2.atomic_req:
 gl2.ea_rd_req_dram:
   name: EA Read Requests (DRAM)
   formula: SUM(GL2C_EA_RDREQ_DRAM_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: (Requests + $normUnit)
   description: >-
     GL2 read requests over the Efficiency Arbiter destined for memory.
     Requests served by Infinity Cache are included.
 gl2.ea_wr_req_dram:
   name: EA Write Requests (DRAM)
   formula: SUM(GL2C_EA_WRREQ_DRAM_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: (Requests + $normUnit)
   description: >-
     GL2 write requests over the Efficiency Arbiter destined for memory.
     Requests absorbed by Infinity Cache are included.

@@ -12,8 +12,8 @@ from memory_chart.units import PLAIN, display_unit, format_value, panel_units
     ("unit", "value", "expected"),
     [
         ("Percent", 66.66, "66.7%"),
-        ("Bytes/s", 1.5e9, "1.500 GB/s"),
-        ("Bytes/s", 0, "0.000 GB/s"),
+        ("GB/s", 1.5, "1.500 GB/s"),
+        ("GB/s", 0, "0.000 GB/s"),
         ("Bytes per Work-item", 640, "640 B"),
         ("Bytes per Workgroup", 32768, "32768 B"),
         ("Cycles", 68.24, "68.2 cycles"),

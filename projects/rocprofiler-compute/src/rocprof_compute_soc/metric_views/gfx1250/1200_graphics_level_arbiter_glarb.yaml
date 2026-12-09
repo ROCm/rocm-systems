@@ -10,7 +10,6 @@ tables:
     unit: Unit
   metrics:
   - metric: glarb.glarba_util
-    label: Utilization
   - metric: glarb.glarba_req_bus_util
   - metric: glarb.glarba_return_bus_util
   - metric: glarb.glarba_req
@@ -24,7 +23,6 @@ tables:
     unit: Unit
   metrics:
   - metric: glarb.glarbc_util
-    label: Utilization
   - metric: glarb.glarbc_return_arbitration_lat
   - metric: glarb.glarbc_buffer_full_stall
 - title: GLARBC Request

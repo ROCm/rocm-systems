@@ -18,6 +18,7 @@ from utils.tty import (
     convert_time_columns,
     format_table_output,
     has_time_data,
+    process_table_data,
     show_all,
     show_pc_sampling,
 )
@@ -169,23 +170,29 @@ def test_show_pc_sampling_prints_heading_stall_link_and_table() -> None:
     assert text.index("Stall reason definitions:") < text.index("vecCopy")
 
 
-def test_format_table_output_scales_bytes_per_second() -> None:
+def test_process_table_data_scales_bandwidth_before_rounding() -> None:
     df = pd.DataFrame({
-        "Metric": ["DRAM Read Bandwidth"],
-        "Value": [1e9],
-        "Unit": ["Bytes/s"],
+        "Metric": ["sL1D-GL1 Read Bandwidth"],
+        "Value": [0.0505],
+        "Unit": ["GB/s"],
+        "Peak": [2866.176],
     })
+    runs = {"run": SimpleNamespace(dfs={1301: df})}
 
-    content = format_table_output(
-        make_args(),
-        {"id": 300, "title": "Memory Chart"},
-        df,
+    scaled = process_table_data(
+        make_args(time_unit=None),
+        runs,
+        {"id": 1301},
         "metric_table",
-        runs={"only": object()},
+        ["Value", "Peak"],
+        scale_bandwidth=True,
     )
 
-    assert "GB/s" in content
-    assert "1000000000" not in content
+    assert scaled.iloc[0][["Value", "Unit", "Peak"]].tolist() == [
+        50.5,
+        "MB/s",
+        2866176.0,
+    ]
 
 
 def test_has_time_data_detection() -> None:
