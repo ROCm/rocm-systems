@@ -18,9 +18,11 @@ from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from memory_chart.loader import Layouts, PanelConfigs
+from memory_chart.loader import Layouts
 from memory_chart.render import MemChart
 from memory_chart.units import PLAIN, display_unit, panel_units
+from rocprof_compute_soc.metric_views.analysis_views import arch_panel_configs
+from utils.utils_common import MEMORY_CHART_PANEL_ID
 
 # Values as shown on the chart, before the unit's scale is undone
 _PLACEHOLDERS = {"percent": 42.0, "bandwidth": 123.456, "count": 1234, "value": 12.5}
@@ -41,7 +43,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     if layout is None:
         parser.error(f"no layout for {args.arch!r}")
 
-    panel = PanelConfigs.for_arch(layout.archs[0])
+    panel = arch_panel_configs(layout.archs[0]).get(MEMORY_CHART_PANEL_ID)
     if panel is None:
         print(f"warning: no memory chart panel for {layout.archs[0]}; showing no units")
     units = panel_units(panel) if panel else {}

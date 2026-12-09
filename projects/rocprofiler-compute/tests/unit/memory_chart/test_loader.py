@@ -15,7 +15,6 @@ from memory_chart import loader
 from memory_chart.loader import (
     LayoutError,
     Layouts,
-    PanelConfigs,
     layout_files,
     load_layout,
 )
@@ -55,7 +54,7 @@ def panel_tables(arch):
     """The memory chart table configs of an arch."""
     return [
         table
-        for source in PanelConfigs.for_arch(arch)["data source"]
+        for source in common.MemoryChartPanels.for_arch(arch)["data source"]
         for table in source.values()
     ]
 
@@ -130,7 +129,7 @@ def test_layout_shows_every_panel_metric_and_no_other(path, arch):
 
 @pytest.mark.parametrize(("path", "arch"), LAYOUT_ARCHS, ids=LAYOUT_ARCH_IDS)
 def test_every_shown_unit_has_a_display_rule(path, arch):
-    units = panel_units(PanelConfigs.for_arch(arch))
+    units = panel_units(common.MemoryChartPanels.for_arch(arch))
     shown = load_layout(path).metrics()
     unknown = {m: units.get(m) for m in shown if display_unit(units.get(m)) is None}
     assert not unknown
@@ -139,7 +138,7 @@ def test_every_shown_unit_has_a_display_rule(path, arch):
 @pytest.mark.parametrize(("path", "arch"), LAYOUT_ARCHS, ids=LAYOUT_ARCH_IDS)
 def test_arrow_style_fits_the_metric_unit(path, arch):
     # A count reads best as one "title : value" line; a rate as title, value, arrow
-    units = panel_units(PanelConfigs.for_arch(arch))
+    units = panel_units(common.MemoryChartPanels.for_arch(arch))
     layout = load_layout(path)
     grid = {b.id for b in layout.blocks() if b.row == 0}
     wrong = [
@@ -154,7 +153,7 @@ def test_arrow_style_fits_the_metric_unit(path, arch):
 
 @pytest.mark.parametrize(("path", "arch"), LAYOUT_ARCHS, ids=LAYOUT_ARCH_IDS)
 def test_bars_are_only_on_percent_metrics(path, arch):
-    units = panel_units(PanelConfigs.for_arch(arch))
+    units = panel_units(common.MemoryChartPanels.for_arch(arch))
     wrong = [
         item.metric_id
         for block in load_layout(path).blocks()
