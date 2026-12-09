@@ -161,7 +161,7 @@ void KFDGraphicsInterop::RegisterForeignDmaBuf(int gpuNode) {
 
     int udmabufDev = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
     if (udmabufDev < 0) {
-        LOG() << "Skipping test: /dev/udmabuf is not available." << std::endl;
+        LOG() << "Skipping test: /dev/udmabuf is not available: " << strerror(errno) << std::endl;
         return;
     }
 

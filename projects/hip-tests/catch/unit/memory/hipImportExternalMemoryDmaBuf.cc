@@ -33,6 +33,7 @@
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -41,8 +42,6 @@ namespace {
 constexpr uint32_t kExporterPattern = 0xa5a5a5a5;
 constexpr size_t kSmallSize = size_t(2) << 20;
 constexpr size_t kFourGiB = size_t(4) << 30;
-constexpr char kNoUdmabuf[] =
-    "/dev/udmabuf is unavailable, or the size is above udmabuf size_limit_mb.";
 
 __global__ void AddToEach(uint32_t* p, size_t n, uint32_t v) {
   for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i < n;
@@ -82,22 +81,27 @@ size_t UdmabufSizeLimit() {
   return mb << 20;
 }
 
-// fd() < 0 when udmabuf is unavailable or refuses the size. No HIP calls,
-// so a forked child can use it.
+// fd() is -errno when udmabuf is unavailable or refuses the size. No HIP
+// calls, so a forked child can use it.
 class Udmabuf {
  public:
   Udmabuf(size_t size, uint32_t fill) : size_(size) {
     int dev = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
-    if (dev < 0) return;
+    if (dev < 0) {
+      fd_ = -errno;
+      return;
+    }
     memfd_ = memfd_create("hip-tests-udmabuf", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     // Required by udmabuf.
     if (memfd_ < 0 || ftruncate(memfd_, size_) != 0 ||
         fcntl(memfd_, F_ADD_SEALS, F_SEAL_SHRINK) != 0) {
+      fd_ = -errno;
       close(dev);
       return;
     }
     void* cpu = mmap(nullptr, size_, PROT_READ | PROT_WRITE, MAP_SHARED, memfd_, 0);
     if (cpu == MAP_FAILED) {
+      fd_ = -errno;
       close(dev);
       return;
     }
@@ -109,6 +113,7 @@ class Udmabuf {
     create.flags = UDMABUF_FLAGS_CLOEXEC;
     create.size = size_;
     fd_ = ioctl(dev, UDMABUF_CREATE, &create);
+    if (fd_ < 0) fd_ = -errno;
     close(dev);
   }
   ~Udmabuf() {
@@ -130,6 +135,10 @@ class Udmabuf {
   int fd_ = -1;
   uint32_t* cpu_ = nullptr;
 };
+
+void SkipNoUdmabuf(int fd) {
+  HIP_SKIP_TEST(std::string("udmabuf unavailable or refused the size: ") + std::strerror(-fd));
+}
 
 class Import {
  public:
@@ -232,7 +241,7 @@ int WaitForExit(pid_t pid) {
 HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_CpuGpuVisibility) {
   SkipWithoutForeignImport();
   Udmabuf buf(kSmallSize, kExporterPattern);
-  if (buf.fd() < 0) HIP_SKIP_TEST(kNoUdmabuf);
+  if (buf.fd() < 0) SkipNoUdmabuf(buf.fd());
   HIP_CHECK(hipSetDevice(0));
   Import imported(buf.fd(), buf.size());
 
@@ -272,7 +281,7 @@ HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_MultiGpu) {
   // Small enough that 64 CPX partitions fit the default size_limit_mb.
   constexpr size_t kSliceSize = size_t(64) << 10;
   Udmabuf buf(kSliceSize * deviceCount, 0);
-  if (buf.fd() < 0) HIP_SKIP_TEST(kNoUdmabuf);
+  if (buf.fd() < 0) SkipNoUdmabuf(buf.fd());
 
   const size_t sliceWords = kSliceSize / sizeof(uint32_t);
   std::vector<std::unique_ptr<Import>> imports;
@@ -313,7 +322,7 @@ HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_MultiGpu) {
  */
 HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_TwoProcesses) {
   SkipWithoutForeignImport();
-  if (Udmabuf(kSmallSize, 0).fd() < 0) HIP_SKIP_TEST(kNoUdmabuf);
+  if (const int fd = Udmabuf(kSmallSize, 0).fd(); fd < 0) SkipNoUdmabuf(fd);
   int socks[2];
   REQUIRE(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, socks) == 0);
   const pid_t pid = fork();
@@ -368,7 +377,7 @@ HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_CompactionDuringAccess)
   }
   constexpr size_t kSize = size_t(64) << 20;
   Udmabuf buf(kSize, 0);
-  if (buf.fd() < 0) HIP_SKIP_TEST(kNoUdmabuf);
+  if (buf.fd() < 0) SkipNoUdmabuf(buf.fd());
   HIP_CHECK(hipSetDevice(0));
   Import imported(buf.fd(), buf.size());
 
@@ -432,7 +441,7 @@ HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_CompactionDuringAccess)
 HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_Over4GiBTotal) {
   SkipWithoutForeignImport();
   const size_t chunk = std::min(UdmabufSizeLimit(), size_t(2) << 30);
-  if (chunk < kSmallSize) HIP_SKIP_TEST(kNoUdmabuf);
+  if (chunk < kSmallSize) HIP_SKIP_TEST("udmabuf size_limit_mb is below 2 MiB.");
   const size_t count = kFourGiB / chunk + 1;
 
   HIP_CHECK(hipSetDevice(0));
@@ -440,7 +449,7 @@ HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_Over4GiBTotal) {
   std::vector<std::unique_ptr<Import>> imports;
   for (size_t i = 0; i < count; ++i) {
     bufs.push_back(std::make_unique<Udmabuf>(chunk, kExporterPattern));
-    if (i == 0 && bufs.back()->fd() < 0) HIP_SKIP_TEST(kNoUdmabuf);
+    if (i == 0 && bufs.back()->fd() < 0) SkipNoUdmabuf(bufs.back()->fd());
     REQUIRE(bufs.back()->fd() >= 0);
     imports.push_back(std::make_unique<Import>(bufs.back()->fd(), chunk));
     LaunchAddToEach(imports.back()->ptr(), imports.back()->words(), 1);
