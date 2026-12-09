@@ -1098,14 +1098,25 @@ TEST_P(ProfilerKernelChSymMPITest, SymmetricKernelPhasesTileKernelCh)
     freeSymmetricBuffers();
 }
 
-// The AllReduce row is the original single case. The AllGather rows take each
+// The AllReduce rows take each type at an LL size (16 KiB) and a deep-loop size
+// (4 MiB), which a single-node gfx950 communicator runs as AllReduce_AGxLL_R and
+// AllReduce_RSxLD_AGxST. The AllGather rows take each
 // type at an LL size (4 KiB per rank) and a store-kernel size (1 MiB per rank,
 // 8 MiB on the bus at 8 ranks, past the gfx950 LL/ST switch at 1 MB). They
 // expect AllGather_LL and AllGather_ST, the kernels a single-node gfx950
 // communicator picks; elsewhere they still run and report the other kernel.
 INSTANTIATE_TEST_SUITE_P(
     Sym, ProfilerKernelChSymMPITest,
-    ::testing::Values(SymPhaseCase{"AllReduce_f32", ncclFuncAllReduce, ncclFloat32, ncclSum, 1 << 20, nullptr},
+    ::testing::Values(SymPhaseCase{"AllReduce_bf16_AGxLL_R", ncclFuncAllReduce, ncclBfloat16, ncclSum, 16 << 10, "AllReduce_AGxLL_R"},
+                      SymPhaseCase{"AllReduce_f16_AGxLL_R", ncclFuncAllReduce, ncclFloat16, ncclSum, 16 << 10, "AllReduce_AGxLL_R"},
+                      SymPhaseCase{"AllReduce_f32_AGxLL_R", ncclFuncAllReduce, ncclFloat32, ncclSum, 16 << 10, "AllReduce_AGxLL_R"},
+                      SymPhaseCase{"AllReduce_f8e4m3_AGxLL_R", ncclFuncAllReduce, ncclFloat8e4m3, ncclSum, 16 << 10, "AllReduce_AGxLL_R"},
+                      SymPhaseCase{"AllReduce_f8e5m2_AGxLL_R", ncclFuncAllReduce, ncclFloat8e5m2, ncclSum, 16 << 10, "AllReduce_AGxLL_R"},
+                      SymPhaseCase{"AllReduce_bf16_RSxLD_AGxST", ncclFuncAllReduce, ncclBfloat16, ncclSum, 4 << 20, "AllReduce_RSxLD_AGxST"},
+                      SymPhaseCase{"AllReduce_f16_RSxLD_AGxST", ncclFuncAllReduce, ncclFloat16, ncclSum, 4 << 20, "AllReduce_RSxLD_AGxST"},
+                      SymPhaseCase{"AllReduce_f32_RSxLD_AGxST", ncclFuncAllReduce, ncclFloat32, ncclSum, 4 << 20, "AllReduce_RSxLD_AGxST"},
+                      SymPhaseCase{"AllReduce_f8e4m3_RSxLD_AGxST", ncclFuncAllReduce, ncclFloat8e4m3, ncclSum, 4 << 20, "AllReduce_RSxLD_AGxST"},
+                      SymPhaseCase{"AllReduce_f8e5m2_RSxLD_AGxST", ncclFuncAllReduce, ncclFloat8e5m2, ncclSum, 4 << 20, "AllReduce_RSxLD_AGxST"},
                       SymPhaseCase{"AllGather_bf16_LL", ncclFuncAllGather, ncclBfloat16, ncclSum, 4 << 10, "AllGather_LL"},
                       SymPhaseCase{"AllGather_f16_LL", ncclFuncAllGather, ncclFloat16, ncclSum, 4 << 10, "AllGather_LL"},
                       SymPhaseCase{"AllGather_f32_LL", ncclFuncAllGather, ncclFloat32, ncclSum, 4 << 10, "AllGather_LL"},
