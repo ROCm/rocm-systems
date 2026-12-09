@@ -277,6 +277,11 @@ routed_flat_issue_info(const amdgpu::RoutedMemoryIssue &access,
 } // namespace
 
 util::FailureOr<MarkedInstruction> findConflict(const RaceViolation &v, RaceDetector &detector) {
+  // A possible writer keeps its instruction after its event is trimmed.
+  if (!v.possibleWriters.empty()) {
+    const LdsWriteRecord &newest = v.possibleWriters.front();
+    return MarkedInstruction{newest.instruction, newest.wave.value, -1};
+  }
   EventId event_id = v.conflictingEvent;
   if (!detector.events().contains(event_id)) {
     return util::Result::failure();
@@ -454,21 +459,21 @@ namespace {
 
 // Load events do not retain a reliable source memory space: FLAT lanes can
 // resolve differently, and scalar and direct-to-LDS loads can read scratch.
-util::FailureOr<std::string_view> event_description(const EventRegistry &events, EventId event,
-                                                    util::DiagnosticEmitter diagnostic) {
+util::FailureOr<std::string_view> operation_description(MemoryEventType type, bool barrierArrive,
+                                                        bool atomicUpdate,
+                                                        util::DiagnosticEmitter diagnostic) {
   // A barrier arrive is an atomic update that is kept as a read only.
-  if (events.barrierArrive(event)) {
-    return events.type(event) == MemoryEventType::LDS_TO_VGPR
+  if (barrierArrive) {
+    return type == MemoryEventType::LDS_TO_VGPR
                ? "arrival at an LDS barrier cell returning the cell to VGPRs"
                : "arrival at an LDS barrier cell";
   }
-  if (events.readsLds(event) && events.writesLds(event)) {
-    return events.type(event) == MemoryEventType::LDS_TO_VGPR
-               ? "atomic update of LDS returning values to VGPRs"
-               : "atomic update of LDS";
+  if (atomicUpdate) {
+    return type == MemoryEventType::LDS_TO_VGPR ? "atomic update of LDS returning values to VGPRs"
+                                                : "atomic update of LDS";
   }
   using enum MemoryEventType;
-  switch (events.type(event)) {
+  switch (type) {
   case LDS_TO_VGPR:
     return "transfer from LDS into VGPRs";
   case VGPR_TO_LDS:
@@ -487,6 +492,12 @@ util::FailureOr<std::string_view> event_description(const EventRegistry &events,
     break;
   }
   return diagnostic.emit() << "race event has an unknown memory operation";
+}
+
+util::FailureOr<std::string_view> event_description(const EventRegistry &events, EventId event,
+                                                    util::DiagnosticEmitter diagnostic) {
+  return operation_description(events.type(event), events.barrierArrive(event),
+                               events.readsLds(event) && events.writesLds(event), diagnostic);
 }
 
 } // namespace
@@ -530,14 +541,6 @@ util::FailureOr<std::string> formatRaceDescription(const RaceViolation &v,
                                                    rocjitsu::IsaFamily arch,
                                                    util::DiagnosticEmitter diagnostic,
                                                    uint64_t code_base) {
-  if (!events.contains(v.conflictingEvent)) {
-    return diagnostic.emit() << "race violation references an unavailable conflicting event";
-  }
-  const util::FailureOr<amdgpu::WaitcntModel> model = amdgpu::waitcnt_model(arch);
-  if (model.failed()) {
-    return diagnostic.emit() << "race report has an unsupported architecture";
-  }
-  const EventId event = v.conflictingEvent;
   std::ostringstream oss;
   oss << "Race on LDS byte " << v.index;
   oss << " [workgroup (" << v.workgroupId.x << ", " << v.workgroupId.y << ", " << v.workgroupId.z
@@ -548,6 +551,29 @@ util::FailureOr<std::string> formatRaceDescription(const RaceViolation &v,
   oss << "]: " << hazardDescription(ldsHazard(v)) << ".\n";
   oss << "  Current access: " << (v.isWrite ? "write" : "read") << " at PC "
       << formatCodePc(access_pc, code_base) << ".\n";
+  if (!v.possibleWriters.empty()) {
+    oss << "  Possible last writes, none ordered before another:\n";
+    for (const LdsWriteRecord &writer : v.possibleWriters) {
+      const util::FailureOr<std::string_view> writer_text = operation_description(
+          writer.type, /*barrierArrive=*/false, writer.readModifyWrite, diagnostic);
+      if (writer_text.failed()) {
+        return util::Result::failure();
+      }
+      oss << "    " << writer_text.value() << " at PC "
+          << formatCodePc(writer.instruction.pc(), code_base) << ", wave " << writer.wave.value
+          << ".\n";
+    }
+    oss << "  The read can return the bytes of any of them.\n";
+    return oss.str();
+  }
+  if (!events.contains(v.conflictingEvent)) {
+    return diagnostic.emit() << "race violation references an unavailable conflicting event";
+  }
+  const util::FailureOr<amdgpu::WaitcntModel> model = amdgpu::waitcnt_model(arch);
+  if (model.failed()) {
+    return diagnostic.emit() << "race report has an unsupported architecture";
+  }
+  const EventId event = v.conflictingEvent;
   std::string_view description;
   if (v.conflictsWithSrc2Read) {
     description = "read of LDS source operand";
@@ -1099,15 +1125,9 @@ void RaceDetectorPlugin::onAmdgpuMixedFlatLdsAccess(const Instruction &, amdgpu:
                               access.atomic_bytes);
       }
       if (writes) {
-        detector.validateWriteAfterRead(access.address, wave, access.lane, access.bytes,
-                                        pending.order, access.atomic_bytes);
+        detector.validateWrite(access.address, wave, access.lane, access.bytes, pending.order,
+                               access.atomic_bytes);
       }
-    }
-  }
-  if (writes && lds_waw_) {
-    for (const auto &access : pending.lanes) {
-      detector.validateWriteAfterWrite(access.address, wave, access.lane, access.bytes,
-                                       pending.order, access.atomic_bytes);
     }
   }
   if (pending.acquires_barrier_cells) {
@@ -1120,6 +1140,9 @@ void RaceDetectorPlugin::onAmdgpuMixedFlatLdsAccess(const Instruction &, amdgpu:
                              pending.flush_after);
   }
   detector.attachLdsIntervals(pending.event, std::move(pending.intervals));
+  if (pending.writes) {
+    rs.recordLdsWrite(pending.event, pending.order);
+  }
   s->mixed_lds.reset();
 }
 
@@ -1435,23 +1458,9 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
                                    atomicBytes);
           }
           if (checkWrites) {
-            detector->validateWriteAfterRead(address, waveId, static_cast<int>(lane), bytes,
-                                             ldsOrder, atomicBytes);
+            detector->validateWrite(address, waveId, static_cast<int>(lane), bytes, ldsOrder,
+                                    atomicBytes);
           }
-        }
-      }
-    }
-    // Finish WAR checks for the whole instruction before WAW can claim its PC.
-    if (checkWrites && lds_waw_) {
-      for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-        for (size_t set = 0; set < numAddressSets; ++set) {
-          const int bytes = static_cast<int>(laneBytes[set][lane]);
-          if (bytes == 0) {
-            continue;
-          }
-          const int address = static_cast<int>(addressSets[set][lane]);
-          detector->validateWriteAfterWrite(address, waveId, static_cast<int>(lane), bytes,
-                                            ldsOrder, atomicWidth(address, bytes));
         }
       }
     }
@@ -1495,6 +1504,9 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
     if (event.isValid() && d.ds_src2) {
       src2Reads.finalize();
       detector->attachSrc2Source(event, std::move(src2Reads));
+    }
+    if (event.isValid() && !defer_lds) {
+      rs->recordLdsWrite(event, ldsOrder);
     }
     if (defer_lds) {
       if (event.isValid()) {
@@ -1557,31 +1569,13 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
           }
           // An async barrier arrival, tracked as a read of its cell, stays in
           // order with the same wave's async loads to LDS (CDNA5 ISA 11.2.2).
-          detector->validateWriteAfterRead(static_cast<int>(ldsAddrs[lane]), waveId,
-                                           static_cast<int>(lane), static_cast<int>(bytes),
-                                           memoryOrder);
+          detector->validateWrite(static_cast<int>(ldsAddrs[lane]), waveId, static_cast<int>(lane),
+                                  static_cast<int>(bytes), memoryOrder);
         }
       }
       if (trace) {
         trace_ranges.finalize();
         writeLdsTrace(wf, waveId, inst, "write", trace_ranges);
-      }
-      if (lds_waw_) {
-        // Two async loads can write LDS out of order even though they decrement
-        // ASYNCcnt in order (CDNA5 ISA 10.8).
-        const auto ldsWriteOrder =
-            memoryOrder == MemoryOrderClass::ASYNC_LOAD ? MemoryOrderClass::UNORDERED : memoryOrder;
-        for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-          if (!(validLaneMask & (1ULL << lane))) {
-            continue;
-          }
-          const auto bytes = detector->ldsBytesInRange(ldsAddrs[lane], perLaneBytes, perLaneBytes);
-          if (bytes != 0) {
-            detector->validateWriteAfterWrite(static_cast<int>(ldsAddrs[lane]), waveId,
-                                              static_cast<int>(lane), static_cast<int>(bytes),
-                                              ldsWriteOrder);
-          }
-        }
       }
       if (lds_waw_ && detector->ldsFlush()) {
         IntervalSet flush_bytes;
@@ -1601,9 +1595,15 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
       if (obligations.empty()) {
         return;
       }
-      rs->registerLdsEvent(instruction, MemoryEventType::GLOBAL_TO_LDS, validLaneMask, wf.wf_size(),
-                           std::span<const uint32_t>(ldsAddrs, wf.wf_size()), perLaneBytes,
-                           obligations, memoryOrder);
+      const EventId event =
+          rs->registerLdsEvent(instruction, MemoryEventType::GLOBAL_TO_LDS, validLaneMask,
+                               wf.wf_size(), std::span<const uint32_t>(ldsAddrs, wf.wf_size()),
+                               perLaneBytes, obligations, memoryOrder);
+      // Two async loads can write LDS out of order even though they decrement
+      // ASYNCcnt in order (CDNA5 ISA 10.8).
+      const auto ldsWriteOrder =
+          memoryOrder == MemoryOrderClass::ASYNC_LOAD ? MemoryOrderClass::UNORDERED : memoryOrder;
+      rs->recordLdsWrite(event, ldsWriteOrder);
     } else if (d.lds_src) {
       // An async store reads its LDS source, which stays an LDS read until a
       // wait retires the store. Async copies may access LDS out of order with
@@ -1767,7 +1767,7 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
     ranges.push_back({.address = range.address, .bytes = static_cast<uint32_t>(bytes)});
     const int addr = static_cast<int>(range.address);
     if (issue.is_load) {
-      detector->validateWriteAfterRead(addr, waveId, -1, static_cast<int>(bytes), ldsAccessOrder);
+      detector->validateWrite(addr, waveId, -1, static_cast<int>(bytes), ldsAccessOrder);
     } else {
       detector->validateRead(addr, waveId, -1, static_cast<int>(bytes), ldsAccessOrder);
     }
@@ -1786,12 +1786,6 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
                              lds_ranges.empty() ? "[]" : lds_ranges,
                              disassembly.succeeded() ? disassembly.value() : "<unavailable>"));
   }
-  if (issue.is_load && lds_waw_) {
-    for (const auto &range : ranges) {
-      detector->validateWriteAfterWrite(static_cast<int>(range.address), waveId, -1,
-                                        static_cast<int>(range.bytes), ldsAccessOrder);
-    }
-  }
 
   // TENSORcnt counts each tensor instruction (CDNA5 ISA 10.11.1), so one that
   // moves no data, such as a gather with no valid indices or a store wholly
@@ -1807,6 +1801,9 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
       ranges, obligations, memoryOrder);
   if (detector->ldsFlush() && (!issue.is_load || lds_waw_) && s->tensor_transfer.isValid()) {
     check_lds_flush(wf, instruction, detector->events().ldsIntervals(s->tensor_transfer));
+  }
+  if (issue.is_load) {
+    rs->recordLdsWrite(s->tensor_transfer, ldsAccessOrder);
   }
 }
 
