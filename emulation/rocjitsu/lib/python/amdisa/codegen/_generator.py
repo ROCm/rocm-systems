@@ -2483,7 +2483,7 @@ class CodeGenerator:
             #include "{generated_arch}/execution_backend.h"
             #include "{generated_arch}/insts.h"
             #include "{generated_arch}/operand.h"
-            #include "rocjitsu/vm/amdgpu/wavefront.h"{memory_header}{destination_include}
+            #include "rocjitsu/vm/amdgpu/cu/wavefront.h"{memory_header}{destination_include}
 
             #include <array>{type_traits_header}
 
@@ -2918,7 +2918,7 @@ class CodeGenerator:
             ''')
         vopd_impl_includes = textwrap.dedent('''\
             #include "@GENERATED_ARCH@/vopd.h"
-            #include "rocjitsu/vm/amdgpu/wavefront.h"
+            #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
             #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h"
             #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vopd_exec.h"
             #include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
@@ -3421,8 +3421,8 @@ class CodeGenerator:
                 '// See lib/python/amdisa/README.md for regeneration instructions.\n\n'
                 f'#include "{self.config.generated_include(self.generated_dir_name, "vopd.h")}"\n'
                 '#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"\n'
-                '#include "rocjitsu/vm/amdgpu/register_access.h"\n'
-                '#include "rocjitsu/vm/amdgpu/wavefront.h"\n'
+                '#include "rocjitsu/vm/amdgpu/cu/register_access.h"\n'
+                '#include "rocjitsu/vm/amdgpu/cu/wavefront.h"\n'
                 '#include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h"\n'
                 '#include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vopd_exec.h"\n'
                 + '#include <algorithm>\n'
@@ -15552,13 +15552,7 @@ class CodeGenerator:
                                         f'  amdgpu::dpp::apply_source_modifiers({source}, dpp_src{index}_, wf,\n'
                                         f'      {sign}ull, dpp_modifiers_, {index}{source_lanes});\n'
                                     )
-                            if _clamped_constant and _dpp_source_setup:
-                                _dpp_preamble += (
-                                    '  if (amdgpu::gfx1150_constant_compare_reads_inputs(wf.cu().arithmetic_flags(), wf.dx10_clamp())) {\n'
-                                    + textwrap.indent(_dpp_source_setup, '  ')
-                                    + '  }\n'
-                                )
-                            else:
+                            if not _clamped_constant:
                                 _dpp_preamble += _dpp_source_setup
                             if not _semantic_stages_src0:
                                 _dpp_preamble += (
@@ -16505,8 +16499,8 @@ class CodeGenerator:
                         cpp_includes.append((cf_inc, False))
                     cpp_includes.extend(
                         [
-                            ('rocjitsu/vm/amdgpu/compute_unit.h', False),
-                            ('rocjitsu/vm/amdgpu/mem_state.h', False),
+                            ('rocjitsu/vm/amdgpu/cu/compute_unit.h', False),
+                            ('rocjitsu/vm/amdgpu/cu/mem_state.h', False),
                             ('cstring', True),
                             ('memory', True),
                         ]
@@ -16516,9 +16510,11 @@ class CodeGenerator:
                     'ENC_MTBUF',
                     'ENC_VBUFFER',
                 ):
-                    cpp_includes.append(('rocjitsu/vm/amdgpu/buffer_format.h', False))
+                    cpp_includes.append(
+                        ('rocjitsu/vm/amdgpu/cu/buffer_format.h', False)
+                    )
                 if any(i.name.upper().startswith('DS_BVH_STACK') for i in all_insts):
-                    cpp_includes.append(('rocjitsu/vm/amdgpu/lds_stack.h', False))
+                    cpp_includes.append(('rocjitsu/vm/amdgpu/cu/lds_stack.h', False))
                 if (
                     self.isa_spec.arch_name == 'rdna4'
                     and enc.enc_name.upper() == 'ENC_VSAMPLE'
@@ -16538,7 +16534,7 @@ class CodeGenerator:
                         ('rocjitsu/isa/arch/amdgpu/shared/image_transfer.h', False)
                     )
                     cpp_includes.append(
-                        ('rocjitsu/vm/graphics/bvh_intersection.h', False)
+                        ('rocjitsu/vm/amdgpu/cu/graphics/bvh_intersection.h', False)
                     )
                 if self.isa_spec.profile.gfx10_buffer_tfe and enc.enc_name in (
                     'ENC_MUBUF',
@@ -17467,7 +17463,7 @@ class CodeGenerator:
                     for i in all_insts
                 )
                 if requires_compute_unit:
-                    cpp_includes.append(('rocjitsu/vm/amdgpu/compute_unit.h', False))
+                    cpp_includes.append(('rocjitsu/vm/amdgpu/cu/compute_unit.h', False))
                 if any(
                     'amdgpu::arith::exec_dense_fp_matrix<' in str(impl)
                     or 'amdgpu::arith::exec_sparse_matrix<' in str(impl)
@@ -17537,7 +17533,7 @@ class CodeGenerator:
                 if has_sem:
                     cpp_includes.extend(
                         [
-                            ('rocjitsu/vm/amdgpu/wavefront.h', False),
+                            ('rocjitsu/vm/amdgpu/cu/wavefront.h', False),
                             ('util/data_types.h', False),
                             ('algorithm', True),
                             ('bit', True),
@@ -17585,7 +17581,9 @@ class CodeGenerator:
                         ('rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h', False)
                     )
                 if uses_register_access:
-                    cpp_includes.append(('rocjitsu/vm/amdgpu/register_access.h', False))
+                    cpp_includes.append(
+                        ('rocjitsu/vm/amdgpu/cu/register_access.h', False)
+                    )
                 has_tensor_dma = any(
                     self.semantics
                     and (s := self.semantics.instructions.get(i.name))
@@ -17637,7 +17635,7 @@ class CodeGenerator:
                 if has_hwreg_access and not is_mem_enc:
                     cpp_includes.extend(
                         [
-                            ('rocjitsu/vm/amdgpu/hwreg.h', False),
+                            ('rocjitsu/vm/amdgpu/cu/hwreg.h', False),
                             ('util/log.h', False),
                         ]
                     )
@@ -18138,10 +18136,6 @@ class CodeGenerator:
                     tokens = (tokens,)
                 if any(token in impl_text for token in tokens):
                     result.append((include, system))
-            if 'amdgpu::gfx1150_constant_compare_reads_inputs(' in impl_text:
-                result.append(
-                    ('rocjitsu/isa/arch/amdgpu/shared/gfx1150_compare_input.h', False)
-                )
             scalar_header = ('rj_arith/detail/rj_arith_scalar.h', False)
             if (
                 'amdgpu::arith::execute_pseudo_scalar(' in impl_text
@@ -18546,10 +18540,10 @@ class CodeGenerator:
             f'#ifndef {guard}',
             f'#define {guard}',
             '',
-            '#include "rocjitsu/vm/amdgpu/wavefront.h"',
-            '#include "rocjitsu/vm/amdgpu/compute_unit.h"',
-            '#include "rocjitsu/vm/amdgpu/mem_state.h"',
-            '#include "rocjitsu/vm/amdgpu/register_access.h"',
+            '#include "rocjitsu/vm/amdgpu/cu/wavefront.h"',
+            '#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"',
+            '#include "rocjitsu/vm/amdgpu/cu/mem_state.h"',
+            '#include "rocjitsu/vm/amdgpu/cu/register_access.h"',
             '#include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_scalar.h"',
             '#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"',
             '#include "rocjitsu/isa/arch/amdgpu/shared/scalar_f16_source.h"',
@@ -20900,10 +20894,10 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                         else []
                     ),
                     ('rocjitsu/isa/isa_operand_simd_inl.h', False),
-                    ('rocjitsu/vm/amdgpu/compute_unit.h', False),
-                    ('rocjitsu/vm/amdgpu/operand_execution_access.h', False),
-                    ('rocjitsu/vm/amdgpu/register_access.h', False),
-                    ('rocjitsu/vm/amdgpu/wavefront.h', False),
+                    ('rocjitsu/vm/amdgpu/cu/compute_unit.h', False),
+                    ('rocjitsu/vm/amdgpu/cu/operand_execution_access.h', False),
+                    ('rocjitsu/vm/amdgpu/cu/register_access.h', False),
+                    ('rocjitsu/vm/amdgpu/cu/wavefront.h', False),
                     *(
                         [('rocjitsu/isa/arch/amdgpu/shared/lds_direct.h', False)]
                         if gfx10_lds_direct
@@ -20937,9 +20931,9 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                         False,
                     ),
                     ('rocjitsu/isa/isa_operand_simd_inl.h', False),
-                    ('rocjitsu/vm/amdgpu/compute_unit.h', False),
-                    ('rocjitsu/vm/amdgpu/register_access.h', False),
-                    ('rocjitsu/vm/amdgpu/wavefront.h', False),
+                    ('rocjitsu/vm/amdgpu/cu/compute_unit.h', False),
+                    ('rocjitsu/vm/amdgpu/cu/register_access.h', False),
+                    ('rocjitsu/vm/amdgpu/cu/wavefront.h', False),
                     ('rocjitsu/isa/arch/amdgpu/shared/scalar_operand_resolve.h', False),
                     ('format', True),
                     ('optional', True),

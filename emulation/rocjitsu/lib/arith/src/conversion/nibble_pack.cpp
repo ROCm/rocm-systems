@@ -13,7 +13,6 @@ namespace {
 template <int Lanes, bool Signed>
 int run(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
         const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (mode >> 32) {
     if constexpr (Lanes == 32) {
       return rocjitsu::arith::execute_dpp(

@@ -13,8 +13,8 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_packed_f32_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vector_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include <algorithm>
@@ -1170,13 +1170,9 @@ void VMfmaF6416x16x4F64Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  const bool compatibility =
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  // Preserve legacy FP32 widening only in Compatibility.
   std::optional<uint64_t> inline_c;
   if (!src2.decoded_vgpr()) {
-    inline_c = compatibility ? std::bit_cast<uint64_t>(double(std::bit_cast<float>(const_acc)))
-                             : amdgpu::RegisterAccess(wf).read_scalar64(src2);
+    inline_c = amdgpu::RegisterAccess(wf).read_scalar64(src2);
   }
   amdgpu::arith::exec_dense_fp_matrix<2, 8, 64, 8, false, true>(
       wf, rj_arith_v_mfma_f64_16x16x4_f64_w64, cu.arithmetic_flags(), inst_.blgp, dst, src0_base,
@@ -1198,13 +1194,9 @@ void VMfmaF644x4x44bF64Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  const bool compatibility =
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  // Preserve legacy FP32 widening only in Compatibility.
   std::optional<uint64_t> inline_c;
   if (!src2.decoded_vgpr()) {
-    inline_c = compatibility ? std::bit_cast<uint64_t>(double(std::bit_cast<float>(const_acc)))
-                             : amdgpu::RegisterAccess(wf).read_scalar64(src2);
+    inline_c = amdgpu::RegisterAccess(wf).read_scalar64(src2);
   }
   amdgpu::arith::exec_dense_fp_matrix<2, 2, 64, 2, false, true>(
       wf, rj_arith_v_mfma_f64_4x4x4_4b_f64_w64, cu.arithmetic_flags(), inst_.blgp, dst, src0_base,
