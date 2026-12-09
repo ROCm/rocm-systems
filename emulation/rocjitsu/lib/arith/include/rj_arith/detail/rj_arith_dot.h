@@ -102,6 +102,25 @@ int rj_arith_v_dot2_f32_bf16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        const uint32_t *const *c, uint32_t *excp_flag_user);
 
+// RDNA2 (gfx1030) FP16 DOT2 / DOT2C: A/B hold two packed FP16 factors and C/D hold one FP32
+// value per lane. Exact modes 1 and 2 use the RX 6800 XT empirical model:
+// infinite-precision single-rounded IEEE-754 RNE (with full sticky bit), FP16 subnormals
+// preserved, subnormal FP32 C flushed to zero on input, exact zero -> +0.0, NaN priority
+// a0 > b0 > a1 > b1 > c (widening/quieting payloads) ahead of 0*Inf and Inf-Inf (0xffc00000),
+// independent of guest MODE and CLAMP. Mode 3 returns UNSUPPORTED_FP_STATUS. Loose retains
+// the pair-sum-then-C host model. Supports DPP8/DPP16 on A and all DOT2 sign/half modifiers.
+// The decoded gfx1030 DOT2C caller narrows an inline FP32 SRC0 into the low FP16 half
+// (high half zero); integer constants, literals and SGPR values reach this API as packed bits.
+int rj_arith_v_dot2_f32_f16_w32_gfx1030(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts);
+
+int rj_arith_v_dot2_f32_f16_w64_gfx1030(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts);
+
 // RDNA3 DOT2 has the same register layout, sign/half selection and ignored
 // CLAMP as qualified above, but different empirical accumulation. Exact result bits are supported;
 // bit_exact_strict_with_fp_status requests return UNSUPPORTED_FP_STATUS.
@@ -339,8 +358,10 @@ int rj_arith_v_dot2c_f32_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 
 // MI350X (gfx950) FP16 DOT2 retains fast pair-sum SIMD arithmetic in Loose, and uses the 2-product
 // 24-bit aligned fixed-point dot with nearest-even normalization and canonical -qNaN (0xffc00000)
-// in bit_exact_best_effort and bit_exact_strict. bit_exact_strict_with_fp_status returns
-// UNSUPPORTED_FP_STATUS without writing D.
+// in bit_exact_best_effort, bit_exact_strict, and bit_exact_strict_with_fp_status; FP status
+// (trapsts) is unchanged (measured on MI350X across 20 MODE presets for VOP3P v_dot2_f32_f16 and
+// plain VOP2 v_dot2c_f32_f16, separately in the 6-preset W3B probe for v_dot2c_f32_f16_dpp, and
+// across all 20 MODE presets for VOP3P, VOP2, VOP3, and DPP in W4B dot_enc).
 int rj_arith_v_dot2_f32_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,

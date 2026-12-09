@@ -22,12 +22,11 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/data_types.h"
-#include "util/simd_test_hooks.h"
 
 #include <gtest/gtest.h>
 
@@ -35,18 +34,14 @@
 #include <bit>
 #include <cstdint>
 #include <memory>
-#include <tuple>
 
 namespace rocjitsu {
 namespace {
-class LegacyMinMaxInstruction
-    : public testing::TestWithParam<std::tuple<rocjitsu::IsaFamily, bool>> {
+class LegacyMinMaxInstruction : public testing::TestWithParam<rocjitsu::IsaFamily> {
 protected:
   void SetUp() override {
-    saved_scalar_ = util::force_scalar();
-    util::set_force_scalar_for_testing(std::get<1>(GetParam()));
     amdgpu::ComputeUnitCore::Config config{};
-    config.arch = std::get<0>(GetParam());
+    config.arch = GetParam();
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
     config.vgprs_per_wf = 256;
@@ -63,7 +58,6 @@ protected:
     if (wave_) {
       wave_->halt();
     }
-    util::set_force_scalar_for_testing(saved_scalar_);
   }
 
   void put(unsigned reg, uint32_t value) {
@@ -92,7 +86,6 @@ protected:
             256u | (257u << 9) | (258u << 18) | (omod << 27)};
   }
 
-  bool saved_scalar_ = false;
   amdgpu::GpuMemory memory_{"numeric_memory"};
   amdgpu::L2Cache cache_{"numeric_cache"};
   std::unique_ptr<amdgpu::ComputeUnitCore> cu_;
@@ -119,7 +112,7 @@ TEST_P(LegacyMinMaxInstruction, MinMaxSignedZeroAndSignalingNanSelection) {
 }
 
 TEST_P(LegacyMinMaxInstruction, MinimumMaximumPropagateNanPayload) {
-  if (std::get<0>(GetParam()) != rocjitsu::IsaFamily::Cdna4) {
+  if (GetParam() != rocjitsu::IsaFamily::Cdna4) {
     GTEST_SKIP() << "MINIMUM3/MAXIMUM3 starts with CDNA4";
   }
   for (unsigned nan_source = 0; nan_source != 3; ++nan_source) {
@@ -174,7 +167,7 @@ TEST_P(LegacyMinMaxInstruction, DoubleSelectionPreservesEncodings) {
 }
 
 TEST_P(LegacyMinMaxInstruction, MedianNanThirdSourceUsesMinimum) {
-  const uint32_t f16_hi = std::get<0>(GetParam()) == rocjitsu::IsaFamily::Cdna4 ? 0xdead0000u : 0u;
+  const uint32_t f16_hi = GetParam() == rocjitsu::IsaFamily::Cdna4 ? 0xdead0000u : 0u;
   for (bool ieee : {false, true}) {
     wave_->set_mode_raw(ieee ? amdgpu::Wavefront::IEEE_BIT : 0);
     put(0, 0x3f800000);
@@ -193,7 +186,7 @@ TEST_P(LegacyMinMaxInstruction, MedianNanThirdSourceUsesMinimum) {
 }
 
 TEST_P(LegacyMinMaxInstruction, PackedHalfMinMaxSelectNanPayloads) {
-  const bool cdna4 = std::get<0>(GetParam()) == rocjitsu::IsaFamily::Cdna4;
+  const bool cdna4 = GetParam() == rocjitsu::IsaFamily::Cdna4;
   for (bool ieee : {false, true}) {
     wave_->set_mode_raw((3u << 6) | (ieee ? amdgpu::Wavefront::IEEE_BIT : 0));
     for (auto opcode : {cdna4::kVPkMinF16Vop3p, cdna4::kVPkMaxF16Vop3p}) {
@@ -214,16 +207,15 @@ TEST_P(LegacyMinMaxInstruction, PackedHalfMinMaxSelectNanPayloads) {
 // CDNA1-4, RDNA1/2 and RDNA3/3.5 each share the encodings used here.
 class LegacySelectionPolicy : public LegacyMinMaxInstruction {
 protected:
-  bool cdna4() const { return std::get<0>(GetParam()) == rocjitsu::IsaFamily::Cdna4; }
+  bool cdna4() const { return GetParam() == rocjitsu::IsaFamily::Cdna4; }
 
   bool rdna12() const {
-    return std::get<0>(GetParam()) == rocjitsu::IsaFamily::Rdna1 ||
-           std::get<0>(GetParam()) == rocjitsu::IsaFamily::Rdna2;
+    return GetParam() == rocjitsu::IsaFamily::Rdna1 || GetParam() == rocjitsu::IsaFamily::Rdna2;
   }
 
   bool rdna() const {
-    return rdna12() || std::get<0>(GetParam()) == rocjitsu::IsaFamily::Rdna3 ||
-           std::get<0>(GetParam()) == rocjitsu::IsaFamily::Rdna3_5;
+    return rdna12() || GetParam() == rocjitsu::IsaFamily::Rdna3 ||
+           GetParam() == rocjitsu::IsaFamily::Rdna3_5;
   }
 
   void check_vop3(uint32_t cdna_opcode, uint32_t rdna_opcode, uint32_t expected,
@@ -428,13 +420,11 @@ TEST_P(LegacySelectionPolicy, PackedHalfNanPriorityAndClamp) {
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    Legacy, LegacySelectionPolicy,
-    testing::Combine(testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
-                                     rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4,
-                                     rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
-                                     rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5),
-                     testing::Bool()));
+INSTANTIATE_TEST_SUITE_P(Legacy, LegacySelectionPolicy,
+                         testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
+                                         rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4,
+                                         rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
+                                         rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5));
 
 // Finite literals cover all newly migrated selections, both waves, aliases and
 // guest output controls; existing policy tests above cover NaN/zero precedence.
@@ -680,14 +670,12 @@ TEST_P(ScalarFloatMinMax, HalfAndFloatUseArchitecturePolicy) {
     }
   }
 }
-INSTANTIATE_TEST_SUITE_P(Rdna35, ScalarFloatMinMax,
-                         testing::Combine(testing::Values(rocjitsu::IsaFamily::Rdna3_5),
-                                          testing::Bool()));
+INSTANTIATE_TEST_SUITE_P(Rdna35, ScalarFloatMinMax, testing::Values(rocjitsu::IsaFamily::Rdna3_5));
 
 class RdnaMinMax : public LegacyMinMaxInstruction {};
 
-TEST_P(RdnaMinMax, NanSelectionAcrossScalarSimdAndDualIssue) {
-  const auto arch = std::get<0>(GetParam());
+TEST_P(RdnaMinMax, NanSelectionAcrossEncodings) {
+  const auto arch = GetParam();
   const bool number = arch == rocjitsu::IsaFamily::Rdna4;
   const bool legacy = arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
   // RDNA1-3 hardware prefers src0 when both sources are NaN; RDNA4 *_NUM
@@ -745,7 +733,7 @@ TEST_P(RdnaMinMax, NanSelectionAcrossScalarSimdAndDualIssue) {
 }
 
 TEST_P(RdnaMinMax, DoubleNanPayloadPriority) {
-  const auto arch = std::get<0>(GetParam());
+  const auto arch = GetParam();
   if (arch == rocjitsu::IsaFamily::Rdna4) {
     GTEST_SKIP() << "RDNA4 uses MIN_NUM/MAX_NUM rather than legacy selection";
   }
@@ -834,21 +822,15 @@ TEST_P(PackedNumberSelection, SignalingNanUsesNumberSemantics) {
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(Rdna4, PackedNumberSelection,
-                         testing::Combine(testing::Values(rocjitsu::IsaFamily::Rdna4),
-                                          testing::Bool()));
+INSTANTIATE_TEST_SUITE_P(Rdna4, PackedNumberSelection, testing::Values(rocjitsu::IsaFamily::Rdna4));
 
-INSTANTIATE_TEST_SUITE_P(
-    Rdna, RdnaMinMax,
-    testing::Combine(testing::Values(rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
-                                     rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
-                                     rocjitsu::IsaFamily::Rdna4),
-                     testing::Bool()));
+INSTANTIATE_TEST_SUITE_P(Rdna, RdnaMinMax,
+                         testing::Values(rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
+                                         rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
+                                         rocjitsu::IsaFamily::Rdna4));
 
-INSTANTIATE_TEST_SUITE_P(
-    Cdna, LegacyMinMaxInstruction,
-    testing::Combine(testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
-                                     rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4),
-                     testing::Bool()));
+INSTANTIATE_TEST_SUITE_P(Cdna, LegacyMinMaxInstruction,
+                         testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
+                                         rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4));
 } // namespace
 } // namespace rocjitsu

@@ -38,6 +38,7 @@ It exercises:
 | `test_nvls_host_mode_config.py` | `NCCLConfig.nvls_host_mode` and `NcclNvlsHostMode` reach the low-level `ncclConfig_t` struct unchanged (no library call) |
 | `test_gin_custom_peers.py` | Source-level `nccl.core` GIN peer pointer/count mapping and connection selection, using fake NumPy arrays and a fake resource allocator; does not inspect the installed wheel |
 | `test_version_check.py` | Source-level version guards reject older libraries, including patch versions, and accept matching or newer libraries (fake bindings) |
+| `test_struct_buffer_semantics.py` | Generated struct wrappers: `from_buffer` read-only flag, buffer-protocol `obj[0] = buf`, 2.32.4 GIN enums/fields |
 | `test_encryption.py` | `nccl.core.set_encryption()` reaches `ncclSetEncryption` (no GPU) |
 | `test_shim_surface.py` | HIP `cuda.core` shim (optional; self-skips without visible GPUs) |
 | `test_window_flags.py` | Python GIN_ONLY flag reaches RCCL window registration (1 GPU; isolated subprocesses) |
@@ -50,6 +51,20 @@ The harness also runs an out-of-process `import nccl.bindings` check against
 the uv env after the wheel is installed. The `test_loader_stubs.py` module
 under `bindings/nccl4py/tests` is RCCL-version-specific (it expects certain
 symbols to be absent) and is not part of this build-smoke suite.
+
+## Standalone bindings check (no uv / CMake / pytest)
+
+`run_bindings_semantics.sh [test-name-regex]` Cython-compiles only the
+generated `nccl.bindings` modules into a scratch package and runs
+`bindings/nccl4py/tests/test_struct_buffer_semantics.py` against it with plain
+Python. It needs Python headers, a C++ compiler and Cython>=3.1/numpy/
+setuptools (installed into a venv under `$RCCL_BUILD/nccl4py_standalone` when
+missing). Exit codes: 0 pass, 1 failure, 2 build error, 77 skipped.
+
+```bash
+./run_bindings_semantics.sh test_baseline          # pre-2.32.4 wrapper behaviour
+./run_bindings_semantics.sh 'test_(?!baseline)'    # 2.32.4 cybind semantics
+```
 
 ## Prerequisites
 

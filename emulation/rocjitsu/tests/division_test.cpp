@@ -114,7 +114,6 @@ Float div_fixup(Float a, Float b, Float c, uint32_t rounding, uint32_t denorm) {
 }
 
 // Expected instruction results were checked on physical gfx1100 and gfx1201.
-// Unlike scalar-vs-SIMD comparisons, these are independent numerical oracles.
 TEST(DivisionTest, ScaleUsesEncodedExponentBoundaries) {
   struct Case {
     float n, d, ns, ds;

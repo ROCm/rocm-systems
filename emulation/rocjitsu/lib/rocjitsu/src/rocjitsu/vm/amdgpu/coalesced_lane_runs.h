@@ -298,14 +298,8 @@ bool for_each_coalesced_lane_run(const uint64_t *addrs, uint64_t lane_mask, uint
   int prefix = 1;
   uint64_t leading_mask = uint64_t{1} << first;
   if (first + count == past_last) {
-    const uint64_t cpu = host_cpu_flags();
-    if (count >= 8 && (cpu & RJ_CPU_LEVEL_MASK) >= RJ_CPU_X86_64_V3) {
-      prefix = rj_array_strided_prefix_u64(cpu, addrs + first, count, stride);
-    } else {
-      while (prefix < count && addrs[first + prefix - 1] <= UINT64_MAX - stride &&
-             addrs[first + prefix] == addrs[first + prefix - 1] + stride) {
-        ++prefix;
-      }
+    if (count > 1) {
+      prefix = rj_array_strided_prefix_u64(host_cpu_flags(), addrs + first, count, stride);
     }
     if (prefix == count) {
       return fn(CoalescedLaneRun{.address = addrs[first],

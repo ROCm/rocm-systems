@@ -9,13 +9,13 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dpp_sdwa_ops.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_legacy_mul_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_sdwa_binary_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_sdwa_selection_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vector_exec.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include <algorithm>
@@ -89,11 +89,20 @@ void VDot2cF32F16Vop2::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  const uint64_t modifiers = 0;
-  const unsigned narrow_sources = 0;
+  const uint64_t modifiers =
+      ((inst_.src0 == amdgpu::SRC_DPP && (dpp_modifiers_.negate & 1)) ? RJ_ARITH_DOT_NEG_LO_A
+                                                                      : 0u) |
+      ((inst_.src0 == amdgpu::SRC_DPP && (dpp_modifiers_.absolute & 1)) ? RJ_ARITH_DOT_NEG_HI_A
+                                                                        : 0u) |
+      ((inst_.src0 == amdgpu::SRC_DPP && (dpp_modifiers_.negate & 2)) ? RJ_ARITH_DOT_NEG_LO_B
+                                                                      : 0u) |
+      ((inst_.src0 == amdgpu::SRC_DPP && (dpp_modifiers_.absolute & 2)) ? RJ_ARITH_DOT_NEG_HI_B
+                                                                        : 0u);
+  const unsigned narrow_sources =
+      (amdgpu::pk16_src_needs_narrowing(inst_.src0, src0.size_bits()) ? 1u : 0u);
   const unsigned replicate_sources = 0;
-  amdgpu::arith::execute_dot2_f32(wf, rj_arith_v_dot2_f32_f16_w32_gfx942,
-                                  rj_arith_v_dot2_f32_f16_w64_gfx942, wf.cu().arithmetic_flags(),
+  amdgpu::arith::execute_dot2_f32(wf, rj_arith_v_dot2_f32_f16_w32_gfx1030,
+                                  rj_arith_v_dot2_f32_f16_w64_gfx1030, wf.cu().arithmetic_flags(),
                                   modifiers, vdst, src0, vsrc1, vdst, false, narrow_sources,
                                   replicate_sources);
 }
@@ -117,11 +126,20 @@ RJ_NOINLINE void VDot2cF32F16Vop2::execute_modifier_impl(amdgpu::Wavefront &wf) 
     dpp_write_mask_scope_.bind(wf,
                                wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
   }
-  const uint64_t modifiers = 0;
-  const unsigned narrow_sources = 0;
+  const uint64_t modifiers =
+      ((inst_.src0 == amdgpu::SRC_DPP && (dpp_modifiers_.negate & 1)) ? RJ_ARITH_DOT_NEG_LO_A
+                                                                      : 0u) |
+      ((inst_.src0 == amdgpu::SRC_DPP && (dpp_modifiers_.absolute & 1)) ? RJ_ARITH_DOT_NEG_HI_A
+                                                                        : 0u) |
+      ((inst_.src0 == amdgpu::SRC_DPP && (dpp_modifiers_.negate & 2)) ? RJ_ARITH_DOT_NEG_LO_B
+                                                                      : 0u) |
+      ((inst_.src0 == amdgpu::SRC_DPP && (dpp_modifiers_.absolute & 2)) ? RJ_ARITH_DOT_NEG_HI_B
+                                                                        : 0u);
+  const unsigned narrow_sources =
+      (amdgpu::pk16_src_needs_narrowing(inst_.src0, src0.size_bits()) ? 1u : 0u);
   const unsigned replicate_sources = 0;
-  amdgpu::arith::execute_dot2_f32(wf, rj_arith_v_dot2_f32_f16_w32_gfx942,
-                                  rj_arith_v_dot2_f32_f16_w64_gfx942, wf.cu().arithmetic_flags(),
+  amdgpu::arith::execute_dot2_f32(wf, rj_arith_v_dot2_f32_f16_w32_gfx1030,
+                                  rj_arith_v_dot2_f32_f16_w64_gfx1030, wf.cu().arithmetic_flags(),
                                   modifiers, vdst, src0, vsrc1, vdst, false, narrow_sources,
                                   replicate_sources);
   dpp_write_mask_scope_.restore();

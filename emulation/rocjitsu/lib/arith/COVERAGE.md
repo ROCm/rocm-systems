@@ -52,9 +52,11 @@ have no FP-status output and are excluded from these denominators.
 FP64 ADD/MUL/FMA, TRUNC/CEIL/RNDNE/FLOOR, FRACT, FREXP_MANT and FREXP_EXP, the FP16/FP32 FRACT
 forms, the FP16/FP32/FP64 and normalized/packed/byte conversions, PACK_B32_F16 and VINTERP accept
 `bit_exact_strict` on RDNA3 and RDNA4 since the gfx1100 and gfx1201 captures match their single
-numeric model. The gfx1250 (`_gfx1250`) and older/RDNA (`_gfx10`) entry points of the shared
-conversion, PACK and FP64 kernels stay loose-only until their captures are reviewed per
-instruction.
+numeric model (and non-DPP `_gfx950` `CVT_PK_RTZ_F16_F32` additionally accepts
+`bit_exact_strict_with_fp_status`, leaving `TRAPSTS` unchanged, while `_gfx942` packed RTZ still
+rejects `bit_exact_strict_with_fp_status`). The gfx1250 (`_gfx1250`) and older/RDNA (`_gfx10`)
+entry points of the shared conversion, PACK and FP64 kernels stay loose-only until their captures
+are reviewed per instruction.
 
 RDNA3.5 (gfx1150/gfx1151) arithmetic, rounding, transcendentals, division helpers, packed FP16
 binary operations, DX9 multiply/FMA, MULLIT, and VOPD dual FP32 slots share RDNA3's unsuffixed
@@ -245,12 +247,24 @@ Floating-point DOT2 forms migrate as described below.
 
 ## Older host-model floating dots
 
-gfx908, gfx90a and gfx1030 FP16-input FP32-output DOT2/DOT2C use the same pair-sum-then-accumulate
-model as gfx942, including packed source selectors, modifiers, destination overlap and partial
-EXEC. Loose uses the existing scalar, AVX2 and AVX-512-v4 implementations; strict bit-exact modes
-remain unsupported. This transfers the inherited software model without new empirical
-qualification. gfx1150 uses the distinct model described below. The superseded HostF32 packed-dot
-and accumulating emitters have no remaining production users and are removed.
+gfx908 and gfx90a FP16-input FP32-output DOT2/DOT2C use the same pair-sum-then-accumulate model as
+gfx942, including packed source selectors, modifiers, destination overlap and partial EXEC. Loose
+uses the existing scalar, AVX2 and AVX-512-v4 implementations; strict bit-exact modes remain
+unsupported. This transfers the inherited software model without new empirical qualification.
+gfx1030 `v_dot2_f32_f16` and `v_dot2c_f32_f16` (`_gfx1030`, Wave32/Wave64) retain the pair-sum host
+model in Loose and use the RX 6800 XT empirical exact model in modes 1 and 2 without FP status
+(infinite-precision single-rounded IEEE-754 RNE with full sticky bit, FP16 subnormals preserved,
+subnormal FP32 `C` flushed to zero, exact zero `+0.0`, NaN priority `a0 > b0 > a1 > b1 > c`
+widening/quieting payloads ahead of `0*Inf` and `Inf - Inf` -> `0xffc00000`, independent of guest
+`MODE` and `CLAMP`, across scalar, AVX2 and AVX-512-v4); mode 3 returns `UNSUPPORTED_FP_STATUS`.
+gfx1150 uses the distinct model described below.
+On RX 6800 XT, decoded gfx1030 DOT2C DPP16 uses each source's encoded `NEG` bit to negate its low
+FP16 half and its encoded `ABS` bit to negate its high FP16 half, rather than taking an absolute
+value. The decoded binding forwards these as packed-half negations in Loose, mode 1 and mode 2.
+Captures from `dot2c-dpp-signs-20261204/probe.hip` cover all 16 modifier combinations, positive and
+negative halves, Wave32/64 and MODE `0`/`0x2f0`; an ordinary FP32 DPP ADD positive control confirms
+that its ABS bit still clears the sign. The superseded HostF32 packed-dot and accumulating emitters
+have no remaining production users and are removed.
 
 ## gfx1150 floating dots
 
@@ -509,8 +523,9 @@ DGEMM arithmetic exceptions have no `TRAPSTS` output on the matrix API.
 MI350X `v_dot2_f32_f16` and `v_dot2c_f32_f16` (`_gfx950`, Wave32/Wave64) retain
 fast pair-sum SIMD in Loose and use the 2-product 24-bit aligned
 fixed-point dot with nearest-even normalization and canonical `-qNaN`
-(`0xffc00000`) in exact modes without FP status, independent of guest `MODE` and
-`CLAMP`, returning `UNSUPPORTED_FP_STATUS` in `bit_exact_strict_with_fp_status`.
+(`0xffc00000`) in `bit_exact_best_effort`, `bit_exact_strict`, and
+`bit_exact_strict_with_fp_status` (preserving `TRAPSTS` in `bit_exact_strict_with_fp_status`),
+independent of guest `MODE` and `CLAMP`.
 MI350X `v_mad_mix_f32`, `v_mad_mixlo_f16`, and `v_mad_mixhi_f16` (`_gfx950`,
 Wave32/Wave64) retain the fast FP32-intermediate SIMD path in Loose
 and route exact modes (including `bit_exact_strict_with_fp_status`, leaving
@@ -597,3 +612,9 @@ qualifies product tininess after 24-bit rounding with an unbounded exponent:
 `3f7ffffe * 00800001 + 0` reaches `00800000` only in RNE/RTP. Separate product
 and final-add witnesses cover rounding and flush boundaries; CPU tests rotate
 these hardware literals across both wave halves and sparse EXEC masks.
+
+RX 6800 XT DOT2/DOT2C captures in `rdna-full-silicon-audit-1203/out3_gfx1030.txt`
+confirm the `2^28 + 2^-28 - 2^28 -> 2^-28` residual. The decoded RDNA2 DOT2C
+adapter narrows inline FP32 SRC0 constants into the low FP16 half (zero high
+half); inline integers, literals, and SGPR packed words retain their bit pattern.
+These are gfx1030 observations, not a shared architecture-wide DOT2 policy.

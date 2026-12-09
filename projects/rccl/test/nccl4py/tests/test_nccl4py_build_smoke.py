@@ -27,6 +27,7 @@ CPU_SMOKE_TESTS = (
     "tests/test_encryption.py",
     "tests/test_bindings_version.py",
     "tests/test_version_check.py",
+    "tests/test_struct_buffer_semantics.py",
 )
 
 GPU_SMOKE_TESTS = (
