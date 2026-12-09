@@ -49,8 +49,11 @@ INSTANTIATE_TEST_SUITE_P(Ainic, GraphTuningIndexMicrotest, ::testing::Bool(),
 TEST(GraphTuningIndexAinicMicrotest, Gfx942SwitchesToTheAinicModel) {
   g_rcclUseAinicValue = false;
   EXPECT_EQ(5, rcclGetTuningIndexForArch("gfx942"));
+  EXPECT_EQ(5, rcclGetTuningIndexForArch("gfx942:sramecc+:xnack-"));
   g_rcclUseAinicValue = true;
   EXPECT_EQ(8, rcclGetTuningIndexForArch("gfx942"));
+  EXPECT_EQ(8, rcclGetTuningIndexForArch("gfx942:sramecc+:xnack-"));
+  EXPECT_EQ(6, rcclGetTuningIndexForArch("gfx950"));
   g_rcclUseAinicValue = false;
 }
 
