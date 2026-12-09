@@ -250,6 +250,10 @@ class OmniSoC_Base:
         counters = self._profile_library().get_counters_for_metrics(
             list(dict.fromkeys(metric_ids))
         )
+        if not counters:
+            # Top Stats reads the dispatches of a counter pass, so a profile
+            # whose metric filter blocks read no counter still collects one.
+            counters = {"GRBM_GUI_ACTIVE"}
         counters = self._expand_tcc_template_counters(counters)
 
         return counters, filter_blocks
