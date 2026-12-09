@@ -55,6 +55,12 @@ void write_participant(std::ostream &out, const LdsRaceParticipant &value) {
   if (value.origin == AccessOrigin::GroupFlat) {
     out << ",\"origin\":\"group_flat\"";
     write_flat_confidence(out, value.assumption);
+  } else if (value.origin == AccessOrigin::DirectToLds) {
+    out << ",\"origin\":\"direct_to_lds\"";
+  } else if (value.origin == AccessOrigin::AsyncToLds) {
+    out << ",\"origin\":\"async_to_lds\"";
+  } else if (value.origin == AccessOrigin::AsyncFromLds) {
+    out << ",\"origin\":\"async_from_lds\"";
   }
   if (value.transpose_exec)
     out << ",\"mask_role\":\"transpose_source_lanes\",\"anchor_exec\":" << *value.transpose_exec;
@@ -149,8 +155,9 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
       << "\",\"scope\":\"" << (result.has_group_flat ? "native_and_group_flat_lds_" : "native_lds_")
       << (result.has_dual_ranges ? "multi_range_" : "single_range_")
       << (result.has_transpose ? "transpose_" : "")
-      << (result.scope != ScopeKind::NativeLdsNoSynchronization ? "epoch_workgroup_barriers"
-                                                                : "no_sync_bounded_1d")
+      << (!result.scope                                            ? "mixed_scopes"
+          : *result.scope != ScopeKind::NativeLdsNoSynchronization ? "epoch_workgroup_barriers"
+                                                                   : "no_sync_bounded_1d")
       << "\",\"lds_analysis\":\"" << (result.executions.empty() ? "not_performed" : "performed")
       << "\",\"run_identity\":\"" << hex_bytes(result.run_identity) << "\",\"original_sha256\":\""
       << hex_bytes(result.original.sha256) << "\",\"original_bytes\":" << result.original.bytes
@@ -178,6 +185,7 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
     if (entry.disposition == EntryDisposition::Selected) {
       out << ",\"cell_selection\":{\"stride\":" << entry.cell_selection.stride
           << ",\"offset\":" << entry.cell_selection.offset << '}';
+      out << ",\"address_groups_per_site\":" << entry.address_groups_per_site;
       out << ",\"site_selection\":{\"stride\":" << entry.site_selection.stride
           << ",\"offset\":" << entry.site_selection.offset << ",\"eligible_sites\":"
           << entry.selected_offsets.size() + entry.excluded_offsets.size();

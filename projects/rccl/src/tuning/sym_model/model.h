@@ -29,6 +29,20 @@ ncclResult_t ncclSymkLsaModel(struct ncclTuningInput_t* input, enum ncclSymkKern
 ncclResult_t ncclSymkLsaBaseModel(struct ncclTuningInput_t* input, enum ncclSymkKernelId kernelId, size_t nBytes,
                                   int nBlocks, struct ncclSymkLsaEstimate* estimate, bool* modeled);
 
+// The CTA-count-independent part of the LSA base model, so a CTA search computes it once rather than per candidate.
+struct ncclSymkLsaBaseParams {
+  double busBytes;
+  double busMultiplier;
+  double baseLat;
+  double smBw;
+  double peakBw;
+  double softMinExpM1; // ncclSoftMin's exp(peakBw / smBw) - 1
+};
+void ncclSymkLsaBaseParamsFor(struct ncclTuningInput_t* input, enum ncclSymkKernelId kernelId, size_t nBytes,
+                              struct ncclSymkLsaBaseParams* params);
+void ncclSymkLsaBaseEstimate(const struct ncclSymkLsaBaseParams* params, int nBlocks,
+                             struct ncclSymkLsaEstimate* estimate, bool* modeled);
+
 ncclResult_t ncclSymkLsaA2AModel(const struct ncclTuningInput_t* input, enum ncclSymkKernelId kernelId,
                                  int requestedCtas, float* timeUs, bool* modeled);
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)

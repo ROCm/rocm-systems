@@ -21,10 +21,10 @@
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/simd_test_hooks.h"
 
 #include <array>
@@ -38,7 +38,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 // Resolve the older profiles' MODE fields for the independent scalar reference.
 uint32_t reference(int operation, uint32_t raw, const Wavefront &wave, unsigned omod, bool clamp,
                    bool absolute, bool negate) {
@@ -151,7 +150,7 @@ TEST(OlderConversion32, Arithmetic) {
       }
       for (bool scalar : {false, true}) {
         util::set_force_scalar_for_testing(scalar);
-        for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+        for (auto semantics : {ArithmeticSemantics::Loose}) {
           ComputeUnitCore::Config config{};
           config.arch = family.arch;
           config.arithmetic = {semantics};
@@ -249,6 +248,5 @@ TEST(OlderConversion32, Arithmetic) {
     }
   }
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu

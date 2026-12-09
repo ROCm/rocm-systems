@@ -22,10 +22,10 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/data_types.h"
 #include "util/simd_test_hooks.h"
 
@@ -39,7 +39,6 @@
 
 namespace rocjitsu {
 namespace {
-
 class LegacyMinMaxInstruction
     : public testing::TestWithParam<std::tuple<rocjitsu::IsaFamily, bool>> {
 protected:
@@ -443,8 +442,8 @@ INSTANTIATE_TEST_SUITE_P(
 TEST(OlderFloatingSelection, RejectsUnqualifiedStrictModelsBeforeWrites) {
   for (auto arch : {IsaFamily::Cdna1, IsaFamily::Cdna2, IsaFamily::Rdna1, IsaFamily::Rdna2,
                     IsaFamily::Rdna3_5}) {
-    for (auto semantics : {amdgpu::ArithmeticSemantics::BitExactEmpiricalNoFpStatus,
-                           amdgpu::ArithmeticSemantics::BitExactEmpirical}) {
+    for (auto semantics : {amdgpu::ArithmeticSemantics::BitExactStrict,
+                           amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus}) {
       amdgpu::GpuMemory memory("selection_qualification");
       amdgpu::L2Cache cache("selection_qualification");
       amdgpu::ComputeUnitCore::Config config{};
@@ -472,6 +471,8 @@ TEST(OlderFloatingSelection, RejectsUnqualifiedStrictModelsBeforeWrites) {
         return rdna2::build_vop3(g10, {.vdst = 4, .src0 = 256, .src1 = 258, .src2 = 260});
       };
       const auto base = wave->vgpr_alloc().base;
+      const bool reject_active =
+          semantics == amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus || !gfx11;
       for (auto words :
            {std::array<uint32_t, 2>{
                 (uint32_t(cdna ? 10 : 15) << 25) | (4u << 17) | (2u << 9) | 256u, 0},
@@ -484,10 +485,12 @@ TEST(OlderFloatingSelection, RejectsUnqualifiedStrictModelsBeforeWrites) {
           wave->set_exec(exec_mask);
           cu->write_vgpr(base + 4, 0, 0xdeadbeef);
           cu->write_vgpr(base + 5, 0, 0xdeadbeef);
-          EXPECT_EQ(cu->execute_instruction(instruction.value().get(), *wave).failed(),
-                    exec_mask != 0);
-          EXPECT_EQ(cu->read_vgpr_storage(base + 4, 0), 0xdeadbeefU);
-          EXPECT_EQ(cu->read_vgpr_storage(base + 5, 0), 0xdeadbeefU);
+          const bool rejected = exec_mask != 0 && reject_active;
+          EXPECT_EQ(cu->execute_instruction(instruction.value().get(), *wave).failed(), rejected);
+          if (!exec_mask || rejected) {
+            EXPECT_EQ(cu->read_vgpr_storage(base + 4, 0), 0xdeadbeefU);
+            EXPECT_EQ(cu->read_vgpr_storage(base + 5, 0), 0xdeadbeefU);
+          }
         }
       }
       wave->halt();
@@ -509,8 +512,7 @@ TEST(OlderFloatingSelection, ControlsAliasesAndSdwa) {
       if (profile.cdna && lanes == 32) {
         continue;
       }
-      for (auto semantics :
-           {amdgpu::ArithmeticSemantics::Compatibility, amdgpu::ArithmeticSemantics::Loose}) {
+      {
         amdgpu::GpuMemory memory("older_selection");
         amdgpu::L2Cache cache("older_selection");
         amdgpu::ComputeUnitCore::Config config{};
@@ -519,7 +521,7 @@ TEST(OlderFloatingSelection, ControlsAliasesAndSdwa) {
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 16;
         config.lds_size_kb = 64;
-        config.arithmetic.semantics = semantics;
+        config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Loose;
         std::unique_ptr<amdgpu::ComputeUnitCore> cu;
         ASSERT_NO_FATAL_FAILURE(
             test::initialize_compute_unit(cu, "older_selection", config, &memory, &cache));
@@ -848,6 +850,5 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Combine(testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
                                      rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4),
                      testing::Bool()));
-
 } // namespace
 } // namespace rocjitsu

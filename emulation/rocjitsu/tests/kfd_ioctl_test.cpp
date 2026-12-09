@@ -27,15 +27,15 @@
 #include "rocjitsu/kmd/linux/simulated_kfd.h"
 #include "rocjitsu/vm/amdgpu/aql/aql_packet_types.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/hwreg.h"
-#include "rocjitsu/vm/amdgpu/instruction_cache.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/hwreg.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_cache.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/interrupt_sink.h"
 #include "rocjitsu/vm/amdgpu/iod.h"
 #include "rocjitsu/vm/amdgpu/l1_scalar_cache.h"
 #include "rocjitsu/vm/amdgpu/l1_vector_cache.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/memory_side_cache.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/peer_memory_fabric.h"
@@ -166,7 +166,7 @@ public:
     std::lock_guard set_lock(cache.set_mutex(line_address));
     simdojo::CacheTag *tag = cache.cache_.allocate(line_address, vmid);
     cache.cache_.write_line(line_address, bytes.data(), 0, L2Cache::LINE_SIZE, vmid);
-    tag->cache_identity = cache_identity;
+    cache.set_tag_identity(*tag, cache_identity);
     tag->admission_generation = generation;
     tag->dirty = true;
     tag->coherence = simdojo::CoherenceState::MODIFIED;
@@ -10175,6 +10175,7 @@ TEST_F(KfdCdna5PeerBindingTest, ControlledRequesterVectorStoreRefreshesCachedPee
   }
   auto *endpoint = machine_->peer_memory_fabric();
   ASSERT_NE(endpoint, nullptr);
+  // All three payloads are nonzero. Stop on a stale reply too, before issuing another load.
   const auto read_vector = [&](uint32_t expected) {
     reader_wave->pc = code_va;
     units[0]->write_sgpr(reader_wave->sgpr_alloc().base + 4, static_cast<uint32_t>(address));
@@ -10183,7 +10184,7 @@ TEST_F(KfdCdna5PeerBindingTest, ControlledRequesterVectorStoreRefreshesCachedPee
     units[0]->write_vgpr(reader_wave->vgpr_alloc().base + 1, 0, 0);
     units[0]->step();
     for (int attempt = 0;
-         attempt < 32 && units[0]->read_vgpr(reader_wave->vgpr_alloc().base + 1, 0) != expected;
+         attempt < 32 && units[0]->read_vgpr(reader_wave->vgpr_alloc().base + 1, 0) == 0;
          ++attempt) {
       (void)engine_.step();
       units[0]->step();
@@ -10253,6 +10254,18 @@ TEST_F(KfdCdna5PeerBindingTest, ControlledRequesterVectorStoreRefreshesCachedPee
 
   read_vector(kAfter);
   EXPECT_EQ(endpoint->diagnostics().effects, before_store.effects + 2);
+
+  // Model a direct backing write protected by device-wide maintenance.
+  // After V$ and L2 miss, no IOD may return the previous peer value.
+  constexpr uint32_t kExternal = 0x42434445u;
+  {
+    auto lease = machine_->soc(0)->cache_coherence()->acquire_cache_maintenance(
+        rocjitsu::amdgpu::DeviceCacheOperation::WritebackInvalidate);
+    ASSERT_FALSE(lease.failed());
+    std::memcpy(backing.backing.data() + kOffset, &kExternal, sizeof(kExternal));
+  }
+  read_vector(kExternal);
+  EXPECT_EQ(endpoint->diagnostics().effects, before_store.effects + 3);
   process->unmap_pages(code_va, kBytes);
 }
 
@@ -13553,6 +13566,11 @@ TEST_F(KfdIoctlTest, KfdGpuMapGrantsGatePinnedVmAccess) {
     ASSERT_TRUE(first_grant);
     const auto view = first->local_grant_view(allocation.va_addr, 1);
     EXPECT_TRUE(view.covers(allocation.va_addr, host.size()));
+    EXPECT_TRUE(view.covers(allocation.va_addr + host.size() - 1, 1));
+    EXPECT_FALSE(view.covers(allocation.va_addr - 1, 1));
+    EXPECT_FALSE(view.covers(allocation.va_addr + host.size(), 1));
+    EXPECT_FALSE(view.covers(UINT64_MAX, 1));
+    EXPECT_FALSE(view.covers(allocation.va_addr, SIZE_MAX));
     EXPECT_FALSE(view.covers(allocation.va_addr, 0));
     EXPECT_FALSE(view.covers(allocation.va_addr + host.size() - 1, 2));
     EXPECT_FALSE(first->local_admission(allocation.va_addr + host.size() - 1, 2));
@@ -19551,7 +19569,8 @@ TEST_F(KfdIoctlCdna5Test, RuntimeTrapInterruptSignalsQueueExceptionFromM0) {
   pending_peer.total_wgs = 1;
   pending_peer.kind = rocjitsu::amdgpu::DispatchPacketKind::Kernel;
   const uint64_t peer_workgroups = peer_cp->dispatched_workgroups();
-  peer_cp->accept_fanout_shard(std::move(pending_peer));
+  // GCC 13 warns about moving the vector in the disengaged enabled_cus optional.
+  peer_cp->accept_fanout_shard(pending_peer);
 
   cu->step(); // Enter the configured trap handler.
   cu->step(); // Load a doorbell-only M0 value.

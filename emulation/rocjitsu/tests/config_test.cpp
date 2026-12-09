@@ -18,6 +18,7 @@
 #include "rocjitsu/config/config_loader.h"
 #include "rocjitsu/config/dbt_guest_config.h"
 #include "rocjitsu/config/effective_config.h"
+#include "rocjitsu/config/json_fields.h"
 #include "rocjitsu/config/pci_device_config.h"
 #include "rocjitsu/config/system_graph.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna3/isa.h"
@@ -33,11 +34,11 @@
 #include "rocjitsu/kmd/linux/amdgpu_properties.h"
 #include "rocjitsu/kmd/linux/rpc.h"
 #include "rocjitsu/kmd/linux/simulated_kfd.h"
-#include "rocjitsu/vm/amdgpu/hwreg.h"
-#include "rocjitsu/vm/amdgpu/matrix_coexecution.h"
+#include "rocjitsu/vm/amdgpu/cu/hwreg.h"
+#include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device_spec.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/rj_vm.h"
 #include "rocjitsu/vm/rj_vm_impl.h"
@@ -66,7 +67,6 @@
 #include <vector>
 
 namespace rocjitsu::test {
-
 class SoCTestAccess {
 public:
   static uint32_t dispatch_pool_threads(const SoC &soc) {
@@ -77,11 +77,9 @@ public:
     return soc.dispatch_pool_.get();
   }
 };
-
 } // namespace rocjitsu::test
 
 namespace {
-
 const std::string CONFIG_DIR_PATH = CONFIG_DIR;
 
 class SerializedHotHookPlugin final : public rocjitsu::ExecutionPlugin {
@@ -3392,8 +3390,8 @@ TEST(ConfigLoaderTest, RoundTripsRuntimeConfigHandoff) {
   dbt.enabled = true;
   dbt.host.gpu_id = 28851;
 
-  ASSERT_TRUE(config::write_dbt_runtime_config_handoff(
-      "/tmp/config.json", dbt, rocjitsu::rpc_invocation_runtime_dir(getpid())));
+  const std::filesystem::path invocation_dir = rocjitsu::rpc_invocation_runtime_dir(getpid());
+  ASSERT_TRUE(config::write_dbt_runtime_config_handoff("/tmp/config.json", dbt, invocation_dir));
   std::ifstream handoff(rocjitsu::rpc_invocation_config_file_path(getpid()));
   const std::string contents((std::istreambuf_iterator<char>(handoff)),
                              std::istreambuf_iterator<char>());
@@ -3403,6 +3401,15 @@ TEST(ConfigLoaderTest, RoundTripsRuntimeConfigHandoff) {
   EXPECT_EQ(parsed->config_path, "/tmp/config.json");
   ASSERT_TRUE(parsed->resolved_gpu_id);
   EXPECT_EQ(*parsed->resolved_gpu_id, "28851");
+}
+
+TEST(EffectiveConfigTest, TopLevelFieldRemovalAcceptsEmptyObject) {
+  util::StringDiagnostic diagnostic;
+  auto stripped = config::json_without_top_level_fields("{}", config::kPluginOwnedTopLevelFields,
+                                                        diagnostic.emitter());
+
+  ASSERT_TRUE(stripped.succeeded()) << diagnostic.message();
+  EXPECT_EQ(stripped.value(), "{}");
 }
 
 TEST(EffectiveConfigTest, ReplacesTheBudgetAndLeavesEveryOtherFieldAsWritten) {
@@ -3501,6 +3508,179 @@ TEST(EffectiveConfigTest, CombinesWaitCheckingAndBudgetWithoutChangingOtherField
   EXPECT_TRUE(
       config::json_with_launch_overrides("[1]", {.wait_checking = config::WaitChecking::Off})
           .failed());
+}
+
+TEST(EffectiveConfigTest, DetectsRequiredExecutionPlugins) {
+  util::StringDiagnostic diagnostic;
+  auto none = config::json_requires_execution_plugins("{}", diagnostic.emitter());
+  ASSERT_TRUE(none.succeeded()) << diagnostic.message();
+  EXPECT_FALSE(none.value());
+
+  auto required = config::json_requires_execution_plugins(R"({"required_plugins":["race"]})",
+                                                          diagnostic.emitter());
+  ASSERT_TRUE(required.succeeded()) << diagnostic.message();
+  EXPECT_TRUE(required.value());
+
+  auto require_all = config::json_requires_execution_plugins(
+      R"({"require_all_plugins":true,"plugins":{"race":{}}})", diagnostic.emitter());
+  ASSERT_TRUE(require_all.succeeded()) << diagnostic.message();
+  EXPECT_TRUE(require_all.value());
+}
+
+TEST(EffectiveConfigTest, AppliesThreadLaunchOptionsWithoutChangingNestedNames) {
+  const std::string json =
+      R"({"num_threads":8,"cpu_dispatch_threads":17,"async_helper_threads":8,"vm":{"num_threads":4}})";
+
+  auto rewritten = config::json_with_launch_overrides(
+      json, {.num_threads = 2, .cpu_dispatch_threads = 3, .async_helper_threads = 0});
+  ASSERT_TRUE(rewritten.succeeded());
+  EXPECT_EQ(
+      rewritten.value(),
+      R"({"num_threads":2,"cpu_dispatch_threads":3,"async_helper_threads":0,"vm":{"num_threads":4}})");
+
+  auto automatic_helpers = config::json_with_launch_overrides(R"({"async_helper_threads":0})",
+                                                              {.async_helper_threads = -1});
+  ASSERT_TRUE(automatic_helpers.succeeded());
+  EXPECT_EQ(automatic_helpers.value(), R"({"async_helper_threads":-1})");
+}
+
+TEST(EffectiveConfigTest, AddsLaunchPluginsAndPreservesExistingRequirements) {
+  const std::string json =
+      R"({"require_all_plugins": false, "required_plugins": ["site-tracer"], "plugins": {"site-tracer": {"mode": "best_effort"}}})";
+  auto rewritten =
+      config::json_with_launch_overrides(json, {.plugins = {"race", "instruction-mix"}});
+  ASSERT_TRUE(rewritten.succeeded());
+  EXPECT_NE(rewritten.value().find(R"("site-tracer": {"mode": "best_effort"})"), std::string::npos);
+  EXPECT_NE(rewritten.value().find(R"("race": {})"), std::string::npos);
+  EXPECT_NE(rewritten.value().find(R"("instruction-mix": {})"), std::string::npos);
+  EXPECT_NE(
+      rewritten.value().find(R"("required_plugins": ["site-tracer", "race", "instruction-mix"])"),
+      std::string::npos);
+  EXPECT_NE(rewritten.value().find(R"("require_all_plugins": false)"), std::string::npos);
+  EXPECT_EQ(rewritten.value().find(R"("require_all_plugins": true)"), std::string::npos);
+}
+
+TEST(EffectiveConfigTest, KeepsExistingPluginConfigWhenLaunchPluginRepeatsIt) {
+  const std::string json = R"({"plugins":{"logging":{"interval":7}}})";
+  auto rewritten = config::json_with_launch_overrides(json, {.plugins = {"race", "logging"}});
+  ASSERT_TRUE(rewritten.succeeded());
+  EXPECT_NE(rewritten.value().find(R"("race": {})"), std::string::npos);
+  EXPECT_NE(rewritten.value().find(R"("logging":{"interval":7})"), std::string::npos);
+  EXPECT_EQ(rewritten.value().find(R"("logging": {})"), std::string::npos);
+  EXPECT_NE(rewritten.value().find(R"("required_plugins": ["race", "logging"])"),
+            std::string::npos);
+}
+
+TEST(EffectiveConfigTest, RejectsObjectRequiredPluginsForLaunchPlugins) {
+  util::StringDiagnostic diagnostic;
+  const std::string json = R"({"required_plugins":{"site-tracer":"race"},"plugins":{"race":{}}})";
+  auto rewritten = config::json_with_launch_overrides(json, {.plugins = {"instruction-mix"}},
+                                                      diagnostic.emitter());
+
+  EXPECT_TRUE(rewritten.failed());
+  EXPECT_THAT(diagnostic.message(),
+              testing::HasSubstr("top-level 'required_plugins' must be an array"));
+}
+
+TEST(EffectiveConfigTest, RejectsInvalidLaunchPluginName) {
+  util::StringDiagnostic diagnostic;
+  auto rewritten = config::json_with_launch_overrides(R"({"plugins":{}})", {.plugins = {"../race"}},
+                                                      diagnostic.emitter());
+  EXPECT_TRUE(rewritten.failed());
+  EXPECT_THAT(diagnostic.message(), testing::HasSubstr("invalid plugin name '../race'"));
+}
+
+TEST(EffectiveConfigTest, LaunchPluginsPreserveSystemManifestValidation) {
+  std::string fixture_json;
+  ASSERT_TRUE(system_graph_thread_test_config(fixture_json));
+  auto selected = config::json_with_local_node(fixture_json, "tray0");
+  ASSERT_TRUE(selected.succeeded());
+
+  config::LaunchOverrides overrides;
+  overrides.plugins = {"race"};
+  auto rewritten = config::json_with_launch_overrides(selected.value(), overrides);
+  ASSERT_TRUE(rewritten.succeeded());
+  rewritten.value().insert(rewritten.value().find('{') + 1, R"("sinks": {"types": ["stderr"]},)");
+
+  util::StringDiagnostic diagnostic;
+  auto graph = config::load_system_graph_from_string(rewritten.value(), rocjitsu::kEmbeddedSchema,
+                                                     diagnostic.emitter());
+  EXPECT_TRUE(graph.succeeded()) << diagnostic.message();
+}
+
+TEST(EffectiveConfigTest, SystemManifestRejectsTopLevelTypos) {
+  std::string fixture_json;
+  ASSERT_TRUE(system_graph_thread_test_config(fixture_json));
+  fixture_json.insert(fixture_json.find('{') + 1, R"("wait_cheking": "off",)");
+
+  util::StringDiagnostic diagnostic;
+  auto graph = config::load_system_graph_from_string(fixture_json, rocjitsu::kEmbeddedSchema,
+                                                     diagnostic.emitter());
+  EXPECT_TRUE(graph.failed());
+  EXPECT_THAT(diagnostic.message(), testing::HasSubstr("Failed to parse JSON config"));
+}
+
+TEST(EffectiveConfigTest, GpusPerNodeUsesConfiguredLocalNode) {
+  std::string fixture_json;
+  ASSERT_TRUE(system_graph_thread_test_config(fixture_json));
+  auto selected = config::json_with_local_node(fixture_json, "tray7");
+  ASSERT_TRUE(selected.succeeded());
+
+  config::LaunchOverrides overrides;
+  overrides.gpus_per_node = 2;
+  auto rewritten = config::json_with_launch_overrides(selected.value(), overrides);
+  ASSERT_TRUE(rewritten.succeeded());
+
+  util::StringDiagnostic diagnostic;
+  overrides.gpus_per_node = 1;
+  auto mismatch =
+      config::json_with_launch_overrides(selected.value(), overrides, diagnostic.emitter());
+  EXPECT_TRUE(mismatch.failed());
+  EXPECT_THAT(diagnostic.message(), testing::HasSubstr("selected system node has 2 GPUs"));
+}
+
+TEST(EffectiveConfigTest, GpusPerNodeRewritesLegacyConfigBeforeGraphValidation) {
+  config::LaunchOverrides overrides;
+  overrides.gpus_per_node = 1;
+
+  auto oversized = config::json_with_launch_overrides(
+      R"({"vm":{"arch":"cdna3","gpu":{"num_gpus":129,"device":{"gpu_id":1,"unique_id":1}}}})",
+      overrides);
+  ASSERT_TRUE(oversized.succeeded());
+  EXPECT_THAT(oversized.value(), testing::HasSubstr(R"("num_gpus":1)"));
+
+  auto missing_device = config::json_with_launch_overrides(
+      R"({"vm":{"arch":"cdna3","gpu":{"num_gpus":2}}})", overrides);
+  ASSERT_TRUE(missing_device.succeeded());
+  EXPECT_THAT(missing_device.value(), testing::HasSubstr(R"("num_gpus":1)"));
+}
+
+TEST(EffectiveConfigTest, GpusPerNodeRejectsLegacyConfigWithoutDeviceIdentity) {
+  config::LaunchOverrides overrides;
+  overrides.gpus_per_node = 2;
+  util::StringDiagnostic diagnostic;
+  auto rewritten = config::json_with_launch_overrides(R"({"vm":{"arch":"cdna3","gpu":{}}})",
+                                                      overrides, diagnostic.emitter());
+  EXPECT_TRUE(rewritten.failed());
+  EXPECT_THAT(diagnostic.message(), testing::HasSubstr("simulation config vm.gpu has no device"));
+}
+
+TEST(SystemGraphTest, RejectsUnsupportedLegacyGpuReplication) {
+  util::StringDiagnostic missing_device_diagnostic;
+  auto missing_device = config::load_system_graph_from_string(
+      R"({"vm":{"arch":"cdna3","gpu":{"num_gpus":2}}})", rocjitsu::kEmbeddedSchema,
+      missing_device_diagnostic.emitter());
+  EXPECT_TRUE(missing_device.failed());
+  EXPECT_THAT(missing_device_diagnostic.message(),
+              testing::HasSubstr("replication requires vm.gpu.device identity"));
+
+  util::StringDiagnostic too_many_diagnostic;
+  auto too_many = config::load_system_graph_from_string(
+      R"({"vm":{"arch":"cdna3","gpu":{"num_gpus":129,"device":{"gpu_id":1,"unique_id":1}}}})",
+      rocjitsu::kEmbeddedSchema, too_many_diagnostic.emitter());
+  EXPECT_TRUE(too_many.failed());
+  EXPECT_THAT(too_many_diagnostic.message(),
+              testing::HasSubstr("supports at most 128 GPU replicas"));
 }
 
 TEST(ConfigLoaderTest, WaitCheckingOverridesEveryCuAndGpu) {
@@ -3608,8 +3788,9 @@ TEST(EffectiveConfigTest, WritesTheLaunchCopyBesideTheInvocationHandoff) {
   ASSERT_TRUE(source_before_result.succeeded()) << source_before_diagnostic.message();
   const auto source_before = std::move(source_before_result).value();
 
+  const std::filesystem::path invocation_dir = rocjitsu::rpc_invocation_runtime_dir(getpid());
   FailureOr<std::string> copy = config::write_effective_config(
-      source, {.cpu_thread_budget = 12}, rocjitsu::rpc_invocation_runtime_dir(getpid()));
+      source, {.cpu_thread_budget = 12}, invocation_dir, config_diagnostic.emitter());
   ASSERT_TRUE(copy.succeeded());
 
   EXPECT_EQ(copy.value(),
@@ -3682,9 +3863,9 @@ TEST(EffectiveConfigTest, GraphFailureDoesNotPublishLaunchCopy) {
     test::ScopedEnvironmentVariable runtime_dir("ROCJITSU_RUNTIME_DIR", runtime.path());
     std::vector<std::string> messages;
     auto sink = [&](std::string_view message) { messages.emplace_back(message); };
+    const std::filesystem::path invocation_dir = rocjitsu::rpc_invocation_runtime_dir(getpid());
     const auto result = config::write_effective_config(
-        source.path(), {.local_node = "missing"}, rocjitsu::rpc_invocation_runtime_dir(getpid()),
-        util::DiagnosticEmitter(sink));
+        source.path(), {.local_node = "missing"}, invocation_dir, util::DiagnosticEmitter(sink));
     EXPECT_TRUE(result.failed());
     ASSERT_EQ(messages.size(), 1u);
     EXPECT_THAT(messages.front(), testing::HasSubstr(invalid_graph ? "duplicate system node id"
@@ -3717,9 +3898,10 @@ TEST(EffectiveConfigTest, ReportsAnUnwritableRuntimeDirectory) {
   test::ScopedEnvironmentVariable runtime_dir("ROCJITSU_RUNTIME_DIR", blocked_root.string());
 
   util::StringDiagnostic diagnostic;
+  const std::filesystem::path invocation_dir = rocjitsu::rpc_invocation_runtime_dir(getpid());
   FailureOr<std::string> written = config::write_effective_config(
-      test::config_path("gfx942_cdna3.json"), {.cpu_thread_budget = 12},
-      rocjitsu::rpc_invocation_runtime_dir(getpid()), diagnostic.emitter());
+      test::config_path("gfx942_cdna3.json"), {.cpu_thread_budget = 12}, invocation_dir,
+      diagnostic.emitter());
   EXPECT_TRUE(written.failed());
   EXPECT_THAT(diagnostic.message(), testing::HasSubstr("cannot create runtime directory"));
 }
@@ -3812,8 +3994,8 @@ TEST(ConfigLoaderTest, RejectsUnresolvedAutomaticDbtHandoffWrite) {
   config::DbtGuestConfig dbt;
   dbt.enabled = true;
 
-  EXPECT_FALSE(config::write_dbt_runtime_config_handoff(
-      "/tmp/config.json", dbt, rocjitsu::rpc_invocation_runtime_dir(getpid())));
+  const std::filesystem::path invocation_dir = rocjitsu::rpc_invocation_runtime_dir(getpid());
+  EXPECT_FALSE(config::write_dbt_runtime_config_handoff("/tmp/config.json", dbt, invocation_dir));
   EXPECT_FALSE(std::filesystem::exists(rocjitsu::rpc_invocation_config_file_path(getpid())));
 }
 
@@ -3827,8 +4009,8 @@ TEST(ConfigLoaderTest, RuntimeConfigHandoffReportsDirectoryCreationFailure) {
   dbt.enabled = true;
   dbt.host.gpu_id = 28851;
 
-  EXPECT_FALSE(config::write_dbt_runtime_config_handoff(
-      "/tmp/config.json", dbt, rocjitsu::rpc_invocation_runtime_dir(getpid())));
+  const std::filesystem::path invocation_dir = rocjitsu::rpc_invocation_runtime_dir(getpid());
+  EXPECT_FALSE(config::write_dbt_runtime_config_handoff("/tmp/config.json", dbt, invocation_dir));
 }
 
 TEST(ConfigLoaderTest, RejectsEmptyResolvedGpuIdLineForEnabledDbt) {
@@ -3992,6 +4174,84 @@ TEST(ConfigLoaderTest, RejectsMisspelledDbtExecutionBackend) {
   auto result = config::load_dbt_guest_config_from_file(file.path(), config_diagnostic.emitter());
   EXPECT_TRUE(result.failed());
   EXPECT_THAT(config_diagnostic.message(), testing::HasSubstr("Failed to parse JSON config"));
+}
+
+TEST(ConfigLoaderTest, AllowsPluginFieldsDuringStrictDbtValidation) {
+  test::ScopedTempFile file;
+  ASSERT_TRUE(write_temp_config(file, R"({
+        "plugins": {"race": {}},
+        "require_all_plugins": true,
+        "required_plugins": ["race"],
+        "sinks": {"types": ["stderr"]},
+        "dbt_guest": {
+          "enabled": false,
+          "execution_backend": "hardware"
+        }
+      })"));
+
+  util::StringDiagnostic diagnostic;
+  auto loaded = config::load_dbt_guest_config_from_file(file.path(), diagnostic.emitter());
+  EXPECT_TRUE(loaded.succeeded()) << diagnostic.message();
+}
+
+TEST(ConfigLoaderTest, RejectsMalformedJsonWhileIgnoringPluginFields) {
+  test::ScopedTempFile file;
+  ASSERT_TRUE(write_temp_config(file, R"({
+        "plugins": {"race": {}
+      )"));
+
+  util::StringDiagnostic diagnostic;
+  auto loaded = config::load_dbt_guest_config_from_file(file.path(), diagnostic.emitter());
+  EXPECT_TRUE(loaded.failed());
+}
+
+TEST(ConfigLoaderTest, AllowsEscapedPluginFieldsDuringStrictDbtValidation) {
+  const std::array<std::string, 2> configs{
+      R"({
+        "plugin\u0073": {"race": {}},
+        "require_all_plugin\u0073": true,
+        "required_plugin\u0073": ["race"],
+        "dbt_guest": {
+          "enabled": false,
+          "execution_backend": "hardware"
+        }
+      })",
+      std::string("\xef\xbb\xbf") + R"({
+        "plugin\x73": {"race": {}},
+        "require_all_plugin\x73": true,
+        "required_plugin\x73": ["race"],
+        "dbt_guest": {
+          "enabled": false,
+          "execution_backend": "hardware"
+        }
+      })"};
+  for (const std::string &config_json : configs) {
+    SCOPED_TRACE(config_json);
+    test::ScopedTempFile file;
+    ASSERT_TRUE(write_temp_config(file, config_json));
+
+    util::StringDiagnostic diagnostic;
+    auto loaded = config::load_dbt_guest_config_from_file(file.path(), diagnostic.emitter());
+    EXPECT_TRUE(loaded.succeeded()) << diagnostic.message();
+  }
+}
+
+TEST(ConfigLoaderTest, StillRejectsMisspelledDbtFieldsWithPluginFieldsPresent) {
+  test::ScopedTempFile file;
+  ASSERT_TRUE(write_temp_config(file, R"({
+        "plugins": {"race": {}},
+        "require_all_plugins": true,
+        "required_plugins": ["race"],
+        "dbt_guest": {
+          "enabled": false,
+          "execution_backed": "hardware"
+        }
+      })"));
+
+  util::StringDiagnostic diagnostic;
+  auto loaded = config::load_dbt_guest_config_from_file(file.path(), diagnostic.emitter());
+  EXPECT_TRUE(loaded.failed());
+  EXPECT_THAT(diagnostic.message(), testing::HasSubstr("Failed to parse JSON config"));
 }
 
 TEST(ConfigLoaderTest, ValidatesSimulatorDbtGuestDeviceLimits) {
@@ -5536,6 +5796,7 @@ TEST(CheckpointTest, RestoresScalarFloatingPointExceptionsReadByTheShader) {
   for (const std::string_view profile : {"rdna3_5", "rdna4"}) {
     SCOPED_TRACE(profile);
     auto json = functional_quantum_checkpoint_config(1, 1);
+    json.insert(json.find('{') + 1, R"("arithmetic":{"semantics":"bit_exact_best_effort"},)");
     ASSERT_TRUE(replace_exactly_once(json, "cdna3", profile));
     config::LoadedConfig source;
     ASSERT_TRUE(test::load_valid_config_from_string(json, source));
@@ -5555,9 +5816,8 @@ TEST(CheckpointTest, RestoresScalarFloatingPointExceptionsReadByTheShader) {
       wave->set_trapsts(1u << 8); // EXCP_FLAG_PRIV.MEM_VIOL
       wave->set_gfx12_trap_ctrl_raw(1u << 4);
     }
-    cu->write_sgpr(wave->sgpr_alloc().base, 0x7f800000);
-    cu->write_sgpr(wave->sgpr_alloc().base + 1, 0);
-    ASSERT_NO_FATAL_FAILURE(execute(0xa2020100)); // s_mul_f32 s2,s0,s1
+    // Seed sticky status independently of the arithmetic instruction set.
+    wave->set_trapsts(wave->trapsts() | 1U);
     const auto check_register = [&](unsigned id, uint32_t expected) {
       cu->write_sgpr(wave->sgpr_alloc().base + 3, ~0u);
       ASSERT_NO_FATAL_FAILURE(execute(0xb883f800u | id)); // s_getreg_b32 s3,hwreg(id,0,32)
@@ -8351,6 +8611,7 @@ TEST(CheckpointTest, Gfx11PreservesAqlFlagsAndPrefetchDistanceInIbSts2) {
 
 TEST(CheckpointTest, Rdna2AqlRegisterAllocationAndStickyExceptionsSurviveRestore) {
   auto json = functional_quantum_checkpoint_config(1, 1);
+  json.insert(json.find('{') + 1, R"("arithmetic":{"semantics":"bit_exact_best_effort"},)");
   ASSERT_TRUE(replace_exactly_once(json, "cdna3", "rdna2"));
   rj_vm_t *raw = nullptr;
   ASSERT_EQ(rj_vm_create_from_string(json.c_str(), RJ_VM_MODE_DEFAULT, &raw),
@@ -8384,14 +8645,7 @@ TEST(CheckpointTest, Rdna2AqlRegisterAllocationAndStickyExceptionsSurviveRestore
   cu->write_vgpr(wave->vgpr_alloc().base + 40, 5, 0xbeef);
   ASSERT_TRUE(cu->execute_instruction(readlane.value().get(), *wave).succeeded());
   ASSERT_EQ(cu->read_sgpr(wave->sgpr_alloc().base + 4), 0x12345678u);
-  cu->write_vgpr(wave->vgpr_alloc().base, 0, 0x7bff);
-  cu->write_vgpr(wave->vgpr_alloc().base + 1, 0, 0x7bff);
-  wave->set_exec(1);
-  auto add = decoder->decode_window(
-      rdna2::build_vop2(rdna2::kVAddF16Vop2, {.src0 = 256, .vsrc1 = 1, .vdst = 2}));
-  ASSERT_TRUE(add.succeeded());
-  ASSERT_TRUE(cu->execute_instruction(add.value().get(), *wave).succeeded());
-  ASSERT_EQ(wave->trapsts(), 0x28u);
+  wave->set_trapsts(0x28u);
   // A small direct dispatch still has the CU's fixed SGPR storage, including s80.
   auto *second = cu->dispatch_wf(1, address, 16, 16, 32);
   ASSERT_NE(second, nullptr);
@@ -9323,5 +9577,4 @@ TEST(ConfigTestUtilTest, FailurePreservesLoadedOutputAndDiagnostic) {
   EXPECT_EQ(loaded.engine_config.num_threads, engine_threads);
   EXPECT_EQ(loaded.target, target);
 }
-
 } // namespace

@@ -69,7 +69,10 @@ function(rj_configure_target target)
                 ${PROJECT_SOURCE_DIR}/lib/rocjitsu/include
                 ${PROJECT_SOURCE_DIR}/lib/rocjitsu/src
         )
-        target_link_libraries(${target} PRIVATE rocm_runtime::runtime_headers)
+        target_link_libraries(
+            ${target}
+            PRIVATE rocm_runtime::runtime_headers rocjitsu_host_arrays
+        )
     endif()
     if(ARG_GENERATED)
         target_include_directories(${target} PRIVATE ${GENERATED_DIR})
@@ -92,17 +95,23 @@ function(rj_configure_target target)
                     ${target}
                     PRIVATE -Wno-error=maybe-uninitialized
                 )
-                # ppc64le only: GCC 15's array-bounds analysis trips a
-                # false positive in libstdc++ std::uninitialized_* inlining
-                # of rocjitsu's SIMD/vector code (util::native<T>), which
-                # x86_64 does not hit. Demote from error on ppc64 targets
-                # only; the warning stays visible.
-                if(CMAKE_SYSTEM_PROCESSOR MATCHES "ppc64")
-                    target_compile_options(
-                        ${target}
-                        PRIVATE -Wno-error=array-bounds
-                    )
-                endif()
+            endif()
+            # ppc64le only: GCC 14/15 array-bounds analysis trips a false
+            # positive in libstdc++ std::uninitialized_* inlining of rocjitsu's
+            # SIMD/vector code (util::native<T>), which x86_64 does not hit.
+            # Demote from error on ppc64 targets only; the warning stays
+            # visible. maybe-uninitialized is left at GCC >= 15: the top-level
+            # CMake already disables it on ppc64 for GCC >= 14, and it should
+            # stay a hard error on x86_64.
+            if(
+                CMAKE_CXX_COMPILER_ID MATCHES "GNU"
+                AND CMAKE_SYSTEM_PROCESSOR MATCHES "ppc64"
+                AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 14
+            )
+                target_compile_options(
+                    ${target}
+                    PRIVATE -Wno-error=array-bounds
+                )
             endif()
         endif()
     endif()

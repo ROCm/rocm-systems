@@ -74,8 +74,9 @@ TEST(BvhIntersection, Arithmetic) {
                                                            rays, &controls)
                     : rj_arith_image_bvh_intersect_ray_w64(cpu | semantics, exec_mask, 0, d, nodes,
                                                            128, fetch_mask, rays, &controls);
-            const bool supported = semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL &&
-                                   semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+            const bool supported =
+                semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+                semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
             ASSERT_EQ(status, supported ? RJ_ARITH_SUCCESS : RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             for (int i = 0; i < 4; ++i) {
               for (int lane = 0; lane < lanes; ++lane) {
@@ -107,12 +108,12 @@ TEST(BvhIntersection, NaNVertices) {
   }
   const rj_arith_bvh_controls controls{0, 0, 1, 1, 0};
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE}) {
-      SCOPED_TRACE(testing::Message() << cpu << ":" << semantics);
+    {
+      SCOPED_TRACE(testing::Message() << cpu << ":" << RJ_ARITH_SEMANTICS_LOOSE);
       uint32_t output[4][32]{};
       uint32_t *d[] = {output[0], output[1], output[2], output[3]};
-      ASSERT_EQ(rj_arith_image_bvh_intersect_ray_w32(cpu | semantics, 1, 0, d, node, sizeof(node),
-                                                     1, rays, &controls),
+      ASSERT_EQ(rj_arith_image_bvh_intersect_ray_w32(cpu | RJ_ARITH_SEMANTICS_LOOSE, 1, 0, d, node,
+                                                     sizeof(node), 1, rays, &controls),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(output[0][0], 0x7f800000u);
       for (int word = 1; word < 4; ++word) {
@@ -121,5 +122,4 @@ TEST(BvhIntersection, NaNVertices) {
     }
   }
 }
-
 } // namespace

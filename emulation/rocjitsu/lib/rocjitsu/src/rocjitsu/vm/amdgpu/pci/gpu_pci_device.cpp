@@ -5,7 +5,7 @@
 #include "rocjitsu/isa/isa_family.h"
 
 #include "rocjitsu/stats/statistics.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/hsa_clock.h"
 #include "rocjitsu/vm/amdgpu/pci/graphics_block_model.h"
 #include "rocjitsu/vm/amdgpu/pci/interrupt_block_model.h"
@@ -206,7 +206,11 @@ GpuPciDevice::GpuPciDevice(std::string name, const GpuPciDeviceSpec &spec, BarAc
 
   // Video memory is a file so the guest can map it rather than trapping to us
   // for every access, which is the only way an aperture of this size is usable.
-  // It stays sparse until written.
+  // The file starts sparse. A page inside the mapped aperture is allocated on
+  // its first touch by either side, read or write, through this process's
+  // mapping or the VMM's: a fault on a hole in shared memory allocates a zero
+  // page. Pages past the aperture are reached by file offset and are allocated
+  // only when written.
   // The driver reads the capacity as a count of megabytes in a 32-bit register,
   // and treats zero and all-ones as "there is no usable memory here". A capacity
   // that cannot be said in those terms would produce a device that looks fine
@@ -233,10 +237,10 @@ GpuPciDevice::GpuPciDevice(std::string name, const GpuPciDeviceSpec &spec, BarAc
   }
   vram_megabytes_ = static_cast<uint32_t>(megabytes);
 
-  // The whole of memory is backed, sparsely, because the driver reaches past
-  // the window through the indirect registers; only the window is shared with
-  // the guest.
-  vram_.emplace(this->name(), spec_.vram_bytes, spec_.vram_aperture_bytes);
+  // The whole of memory is backed, sparsely at first, because the driver
+  // reaches past the window through the indirect registers; only the window is
+  // shared with the guest. See VramStore for when a page stops being a hole.
+  vram_.emplace(this->name(), spec_.vram_bytes, spec_.vram_aperture_bytes, spec_.vram_access);
   if (!vram_->usable()) {
     return;
   }
@@ -414,9 +418,13 @@ std::vector<simdojo::BarSpec> GpuPciDevice::bars() const {
   vram.mem = true;
   vram.prefetch = true;
   vram.is_64bit = true;
-  vram.backing_fd = vram_.has_value() ? vram_->fd() : -1;
+  // Shared only when this device reaches the aperture through its own mapping.
+  // A store that goes by file offset emulates its atomics under a mutex a peer
+  // mapping would not take, so its BAR traps instead.
+  const bool shared = vram_.has_value() && vram_->maps_aperture();
+  vram.backing_fd = shared ? vram_->fd() : -1;
   vram.backing_id = vram_.has_value() ? vram_->backing_id() : 0;
-  if (vram.backing_fd >= 0) {
+  if (shared) {
     vram.mmap_areas.push_back({.offset = 0, .length = spec_.vram_aperture_bytes});
   }
 

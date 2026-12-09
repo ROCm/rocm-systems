@@ -25,11 +25,11 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_pipeline.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
-#include "rocjitsu/vm/amdgpu/memory_pipeline.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 
@@ -118,7 +118,8 @@ struct SnapshotFixture {
                                                 .data0 = data});
     return issue_encoded(words);
   }
-  std::unique_ptr<Instruction> issue_encoded(const std::array<uint32_t, 2> &words) {
+  template <size_t N>
+  std::unique_ptr<Instruction> issue_encoded(const std::array<uint32_t, N> &words) {
     auto decoder = Decoder::create(arch);
     std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
     if (inst) {
@@ -670,6 +671,112 @@ TEST(DsMemorySnapshot, Cdna4BufferInvalidateScopesMatchL2Topology) {
       EXPECT_EQ(coherent_value, 7u);
     }
   }
+}
+
+// Seed the vector L1, the L2 and backing with 41, 42 and 43, run one cache
+// invalidate, and reload: 41 means nothing was invalidated, 42 that only the
+// vector L1 was, 43 that the L2 was discarded too.
+template <typename Load, typename Invalidate>
+uint32_t reload_after_invalidate(rocjitsu::IsaFamily arch, bool multiple_l2, Load load_words,
+                                 Invalidate invalidate_words) {
+  SnapshotFixture fx(32, arch, 32);
+  EXPECT_NE(fx.wf, nullptr);
+  if (!fx.wf)
+    return 0;
+  fx.wf->set_exec(1);
+  fx.l2.set_backing_memory(&fx.memory);
+  std::optional<L2Cache> peer;
+  if (multiple_l2) {
+    peer.emplace("peer_xcd_l2", fx.l2.coherence_domain());
+    peer->set_backing_memory(&fx.memory);
+  }
+  GlobalMemPipeline pipe(&fx.cu->l1_vector(), &fx.l2);
+  const auto base = fx.wf->vgpr_alloc().base;
+  constexpr uint32_t address = 0x4000;
+  fx.cu->write_vgpr(base, 0, address);
+  fx.cu->write_vgpr(base + 1, 0, 0u);
+  auto load = [&] {
+    auto inst = fx.issue_encoded(load_words);
+    EXPECT_NE(inst, nullptr);
+    if (inst) {
+      EXPECT_EQ(pipe.issue(inst.release(), *fx.wf), VmAccessOutcome::Complete);
+    }
+    return fx.cu->read_vgpr(base + 2, 0);
+  };
+  fx.memory.write32(address, 41);
+  EXPECT_EQ(load(), 41u);
+  const uint32_t l2_value = 42;
+  EXPECT_EQ(fx.l2.write(address, reinterpret_cast<const uint8_t *>(&l2_value), sizeof(l2_value)),
+            VmAccessOutcome::Complete);
+  if (peer) {
+    // An ordinary store on another XCD publishes to backing without
+    // updating the reader's cached copy.
+    const uint32_t peer_value = 43;
+    EXPECT_EQ(
+        peer->write(address, reinterpret_cast<const uint8_t *>(&peer_value), sizeof(peer_value)),
+        VmAccessOutcome::Complete);
+  } else {
+    fx.memory.write32(address, 43);
+  }
+  if (const auto words = invalidate_words()) {
+    EXPECT_NE(fx.issue_encoded(*words), nullptr);
+  }
+  const uint32_t value = load();
+  if (value == 41u) {
+    // An L1 hit would hide an unintended L2 invalidation at CU scope.
+    uint32_t cached = 0;
+    EXPECT_EQ(fx.l2.read(address, reinterpret_cast<uint8_t *>(&cached), sizeof(cached), Mtype::RW),
+              VmAccessOutcome::Complete);
+    EXPECT_EQ(cached, l2_value);
+  }
+  return value;
+}
+
+TEST(DsMemorySnapshot, Rdna3CacheInvalidatesKeepL2) {
+  const auto load =
+      rdna3::build_flat(rdna3::kFlatLoadB32Flat, {.seg = 2, .addr = 0, .saddr = 124, .vdst = 2});
+  for (bool multiple_l2 : {false, true}) {
+    SCOPED_TRACE(multiple_l2);
+    EXPECT_EQ(reload_after_invalidate(rocjitsu::IsaFamily::Rdna3, multiple_l2, load,
+                                      [] { return std::optional<std::array<uint32_t, 2>>{}; }),
+              41u);
+    for (const auto invalidate :
+         {rdna3::build_mubuf(rdna3::kBufferGl0InvMubuf),
+          rdna3::build_mubuf(rdna3::kBufferGl1InvMubuf), rdna3::build_smem(rdna3::kSGl1InvSmem)}) {
+      SCOPED_TRACE(invalidate[0]);
+      EXPECT_EQ(reload_after_invalidate(rocjitsu::IsaFamily::Rdna3, multiple_l2, load,
+                                        [&] { return std::optional{invalidate}; }),
+                42u);
+    }
+  }
+}
+
+// RDNA4 Table 16 and CDNA5 Table 13 leave both caches alone at scope 0.
+// On either target, separate modeled L2s can retain stale peer data.
+TEST(DsMemorySnapshot, Gfx12GlobalInvalidateScopesMatchL2Topology) {
+  const auto check = [](rocjitsu::IsaFamily arch, auto load, auto invalidate) {
+    for (bool multiple_l2 : {false, true}) {
+      // Reloaded values in CU/WGP, SE, DEV, SYS order.
+      const std::array expected{41u, 42u, multiple_l2 ? 43u : 42u, 43u};
+      for (uint8_t scope = 0; scope < expected.size(); ++scope) {
+        SCOPED_TRACE(::testing::Message() << "arch=" << int(arch) << " multiple_l2=" << multiple_l2
+                                          << " scope=" << int(scope));
+        EXPECT_EQ(reload_after_invalidate(arch, multiple_l2, load,
+                                          [&] { return std::optional{invalidate(scope)}; }),
+                  expected[scope]);
+      }
+    }
+  };
+  check(rocjitsu::IsaFamily::Rdna4,
+        rdna4::build_vglobal(rdna4::kGlobalLoadB32Vglobal, {.saddr = 124, .vdst = 2, .vaddr = 0}),
+        [](uint8_t scope) {
+          return rdna4::build_vglobal(rdna4::kGlobalInvVglobal, {.scope = scope});
+        });
+  check(rocjitsu::IsaFamily::Cdna5,
+        cdna5::build_vglobal(cdna5::kGlobalLoadB32Vglobal, {.saddr = 124, .vdst = 2, .vaddr = 0}),
+        [](uint8_t scope) {
+          return cdna5::build_vglobal(cdna5::kGlobalInvVglobal, {.scope = scope});
+        });
 }
 
 TEST(DsMemorySnapshot, RejectsUnimplementedGdsWithoutPreparingPayload) {

@@ -14,10 +14,10 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_encoding.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_resolve.h"
 #include "rocjitsu/isa/operand.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 
 #include <array>
 #include <bit>
@@ -141,7 +141,35 @@ public:
       data = values_.data();
       return;
     }
-    if (operand.simd_capable() && byte_mask == 0xF) {
+    if (byte_mask == 0xF) {
+      if (auto value = registers.try_read_uniform_word(operand)) {
+        values_.fill(*value);
+        data = values_.data();
+        return;
+      }
+    }
+    const bool simd = operand.decoded_simd_vgpr().has_value() || operand.simd_capable();
+    if (simd && byte_mask == 0xF) {
+      if (operand.size_bits() == 32 && !operand.delegate()) {
+        if (const auto reg = operand.decoded_vgpr()) {
+          // A word extracted from a tuple can retain the tuple's decoded base
+          // even after its selector advances. Resolve those words individually.
+          if (reg->width == 1 && !wave.gpr_idx_en() && !wave.vgpr_msb_mode() &&
+              wave.vgpr_bank(false).contains(reg->index)) {
+            data = registers.try_bulk_read_vgpr(wave.vgpr_alloc().base + reg->index);
+            if (data) {
+              return;
+            }
+          }
+        } else if (static_cast<uint32_t>(operand.encoding_value()) < 256 &&
+                   operand.has_register_selector()) {
+          // The scalar half of the source selector space is uniform. Resolve
+          // the lane value once, retaining SGPR observation and alias handling.
+          values_.fill(registers.read_lane(operand, 0));
+          data = values_.data();
+          return;
+        }
+      }
       if (auto region = registers.read_operand_region(operand, exec_mask)) {
         auto lanes = region->lanes(0);
         if (lanes.succeeded()) {
@@ -155,13 +183,10 @@ public:
         return;
       }
     }
-    if (operand.simd_capable()) {
+    if (simd) {
       auto view = registers.read_operand(operand, exec_mask, byte_mask);
-      RJ_REGISTER_NO_UNROLL
-      for (uint32_t lane = 0; lane < wave.wf_size();
-           lane += util::register_block_lanes_v<uint32_t>) {
-        view.load_native<uint32_t>(lane).copy_to(values_.data() + lane);
-      }
+      view.copy_to(values_.data(), 0, wave.wf_size());
+
     } else {
       values_.fill(0);
       registers.read_active_lanes(operand, exec_mask, values_.data());
@@ -202,7 +227,7 @@ public:
   const uint32_t *data;
 
 private:
-  std::array<uint32_t, 64> values_;
+  alignas(64) std::array<uint32_t, 64> values_;
 };
 
 // rj-arith represents each 64-bit lane as low/high words in two separate VGPRs.
@@ -212,21 +237,38 @@ public:
                 uint64_t exec_mask, bool packed_words = false,
                 ScalarPairMode scalar_mode = ScalarPairMode::Preserve) {
     if (!exec_mask) {
-      values_[0].fill(0);
-      values_[1].fill(0);
-      data = {values_[0].data(), values_[1].data()};
+      broadcast(0);
       return;
     }
-    region_ = registers.read_operand_region(operand, exec_mask, 2);
-    if (region_) {
-      auto lo = region_->lanes(0);
-      auto hi = region_->lanes(1);
+    if (!packed_words && operand.size_bits() == 64 &&
+        operand.decoded_scalar_encoding() == Operand::ScalarEncoding::Selector) {
+      const auto selector = static_cast<uint32_t>(operand.encoding_value());
+      if (selector < kFlatScratchSelectorFirst || (selector >= 128 && selector <= 208) ||
+          is_inline_float_src(selector)) {
+        // Keep numeric widening and register-pair observation in the ISA resolver.
+        broadcast(resolve_src_scalar64(wave, selector, scalar_m0_selector(wave.cu().arch())));
+        return;
+      }
+    }
+    if (auto reg = operand.decoded_simd_vgpr(); reg && operand.size_bits() == 64 &&
+                                                !wave.gpr_idx_en() && !wave.vgpr_msb_mode() &&
+                                                wave.vgpr_bank(false).contains(*reg, 2)) {
+      // Partial tuples may remap either word. Only borrow a complete, unobserved pair.
+      const auto base = wave.vgpr_alloc().base + *reg;
+      if (registers.owns_vgpr_range(base, 2)) {
+        data = {registers.try_bulk_read_vgpr(base), registers.try_bulk_read_vgpr(base + 1)};
+        if (data[0] && data[1]) {
+          return;
+        }
+      }
+    }
+    if (auto region = registers.read_operand_region(operand, exec_mask, 2)) {
+      auto lo = region->lanes(0);
+      auto hi = region->lanes(1);
       if (lo.succeeded() && hi.succeeded()) {
         data = {lo.value().data(), hi.value().data()};
       } else {
-        values_[0].fill(0);
-        values_[1].fill(0);
-        data = {values_[0].data(), values_[1].data()};
+        broadcast(0);
       }
       return;
     }
@@ -259,10 +301,7 @@ public:
     // A numeric 64-bit operand widens its scalar constant once; the packed
     // pair32 accessor instead repeats a 32-bit inline constant in both words.
     if (operand.const_value()) {
-      const uint64_t value = registers.read_lane64(operand, 0);
-      values_[0].fill(uint32_t(value));
-      values_[1].fill(uint32_t(value >> 32));
-      data = {values_[0].data(), values_[1].data()};
+      broadcast(registers.read_lane64(operand, 0));
       return;
     }
     if (operand.simd_capable()) {
@@ -270,16 +309,10 @@ public:
       // pairs.
       auto view = registers.read_operand64(operand, exec_mask);
       if (!view.has_storage()) {
-        const uint64_t value = view.lane(0);
-        values_[0].fill(static_cast<uint32_t>(value));
-        values_[1].fill(static_cast<uint32_t>(value >> 32));
-      } else {
-        for (uint32_t lane = 0; lane < wave.wf_size(); ++lane) {
-          const uint64_t value = view.lane(lane);
-          values_[0][lane] = uint32_t(value);
-          values_[1][lane] = uint32_t(value >> 32);
-        }
+        broadcast(view.lane(0));
+        return;
       }
+      view.copy_words_to(values_[0].data(), values_[1].data(), 0, wave.wf_size());
     } else {
       values_[0].fill(0);
       values_[1].fill(0);
@@ -298,7 +331,12 @@ public:
   std::array<const uint32_t *, 2> data;
 
 private:
-  std::optional<RegisterAccess::VgprReadRegion> region_;
+  void broadcast(uint64_t value) {
+    values_[0].fill(uint32_t(value));
+    values_[1].fill(uint32_t(value >> 32));
+    data = {values_[0].data(), values_[1].data()};
+  }
+
   std::array<std::array<uint32_t, 64>, 2> values_;
 };
 
@@ -371,12 +409,8 @@ inline bool write_vector32_result(Wavefront &wave, RegisterAccess &registers,
   }
   if (destination.simd_capable()) {
     auto output = registers.write_operand(destination, exec_mask, byte_mask);
-    RJ_REGISTER_NO_UNROLL
-    for (uint32_t lane = 0; lane < wave.wf_size(); lane += util::register_block_lanes_v<uint32_t>) {
-      if (output.store_native(lane, util::load<uint32_t>(result.data() + lane), exec_mask >> lane)
-              .failed()) {
-        return false;
-      }
+    if (output.copy_from(0, result.data(), wave.wf_size(), exec_mask).failed()) {
+      return false;
     }
   } else {
     for (uint32_t lane = 0; lane < wave.wf_size(); ++lane) {
@@ -516,14 +550,9 @@ inline bool write_vector64_result(Wavefront &wave, RegisterAccess &registers,
   }
   if (destination.simd_capable()) {
     auto output = registers.write_operand_pair32(destination, exec_mask);
-    RJ_REGISTER_NO_UNROLL
-    for (uint32_t lane = 0; lane < wave.wf_size(); lane += util::register_block_lanes_v<uint32_t>) {
-      if (output
-              .store_native_pair(lane, util::load<uint32_t>(result[0].data() + lane),
-                                 util::load<uint32_t>(result[1].data() + lane), exec_mask >> lane)
-              .failed()) {
-        return false;
-      }
+    if (output.copy_from(0, result[0].data(), result[1].data(), wave.wf_size(), exec_mask)
+            .failed()) {
+      return false;
     }
   } else {
     for (uint32_t lane = 0; lane < wave.wf_size(); ++lane) {
@@ -781,13 +810,8 @@ inline void execute_sdwa_carry32(Inst &inst, Wavefront &wave, Wave32 wave32, Wav
         }
         auto output = registers.write_operand(destination, write_mask,
                                               sdwa::sdwa_dst_byte_mask(selection, unused));
-        RJ_REGISTER_NO_UNROLL
-        for (uint32_t lane = 0; lane < wave.wf_size();
-             lane += util::register_block_lanes_v<uint32_t>) {
-          if (output.store_native(lane, util::load<uint32_t>(result + lane), write_mask >> lane)
-                  .failed()) {
-            return;
-          }
+        if (output.copy_from(0, result, wave.wf_size(), write_mask).failed()) {
+          return;
         }
       } else {
         for (uint32_t lane = 0; lane < wave.wf_size(); ++lane) {
@@ -887,15 +911,8 @@ inline void execute_qsad(Wavefront &wave, Ternary32Function wave32, Ternary64Fun
     word.encoding_value_ = destination.encoding_value_ + reg;
     if (word.simd_capable()) {
       auto output = registers.write_operand(word, exec_mask);
-      RJ_REGISTER_NO_UNROLL
-      for (uint32_t lane = 0; lane < wave.wf_size();
-           lane += util::register_block_lanes_v<uint32_t>) {
-        if (output
-                .store_native(lane, util::load<uint32_t>(result[reg].data() + lane),
-                              exec_mask >> lane)
-                .failed()) {
-          return;
-        }
+      if (output.copy_from(0, result[reg].data(), wave.wf_size(), exec_mask).failed()) {
+        return;
       }
     } else {
       for (uint32_t lane = 0; lane < wave.wf_size(); ++lane) {
@@ -956,14 +973,10 @@ inline bool try_execute_sdwa_integer32(Inst &inst, Wavefront &wave, Wave32 wave3
             }
             auto output = registers.write_operand(destination, exec_mask,
                                                   sdwa::sdwa_dst_byte_mask(selection, unused));
-            RJ_REGISTER_NO_UNROLL
-            for (uint32_t lane = 0; lane < wave.wf_size();
-                 lane += util::register_block_lanes_v<uint32_t>) {
-              if (output.store_native(lane, util::load<uint32_t>(result + lane), exec_mask >> lane)
-                      .failed()) {
-                return true;
-              }
+            if (output.copy_from(0, result, wave.wf_size(), exec_mask).failed()) {
+              return true;
             }
+
             return true;
           }
         }

@@ -17,8 +17,7 @@ namespace {
 void check(int op) {
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-          RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
       uint32_t values[32];
       for (auto &value : values) {
         value = 0x40003f80U;
@@ -63,13 +62,14 @@ TEST(PackedBf16, NumericSelection) {
                         {0x7f813f80U, 0x3f80ff82U, 0x3f803f80U, 0x3f803f80U},
                         {0x7fc17f81U, 0xff827fc2U, 0x7fc17fc1U, 0x7fc17fc1U}};
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    {
       for (auto function : {rj_arith_v_pk_min_num_bf16_w32, rj_arith_v_pk_max_num_bf16_w32}) {
         for (const auto &test : cases) {
           uint32_t a[32] = {test.a, 123}, b[32] = {test.b};
           uint32_t *d = a;
           const uint32_t *pa = a, *pb = b;
-          ASSERT_EQ(function(cpu | semantics, 1, 0, &d, &pa, &pb, nullptr), RJ_ARITH_SUCCESS);
+          ASSERT_EQ(function(cpu | RJ_ARITH_SEMANTICS_LOOSE, 1, 0, &d, &pa, &pb, nullptr),
+                    RJ_ARITH_SUCCESS);
           EXPECT_EQ(a[0], function == rj_arith_v_pk_min_num_bf16_w32 ? test.minimum : test.maximum);
           EXPECT_EQ(a[1], 123U);
         }

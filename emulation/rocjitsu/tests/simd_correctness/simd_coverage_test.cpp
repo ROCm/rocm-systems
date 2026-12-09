@@ -13,10 +13,10 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/operand.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
 #include "rocjitsu/isa/decoder.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 
 #include <gtest/gtest.h>
@@ -32,7 +32,6 @@
 #include <vector>
 
 namespace {
-
 using namespace rocjitsu;
 using namespace rocjitsu::amdgpu;
 using O = cdna5::Operand;
@@ -50,6 +49,8 @@ protected:
   void SetUp() override {
     util::set_force_scalar_for_testing(false);
     ComputeUnitCore::Config config{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     config.arch = rocjitsu::IsaFamily::Cdna5;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
@@ -181,6 +182,8 @@ TEST_F(SimdCoverage, DecodedPackedFmacPreservesDirectedZeroSigns) {
     std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words));
     ASSERT_NE(instruction, nullptr);
     ComputeUnitCore::Config config{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     config.arch = arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
@@ -312,6 +315,8 @@ TEST_F(SimdCoverage, DecodedTargetPathsMatchScalar) {
       std::vector<uint32_t> reference;
       for (bool force_scalar : {true, false}) {
         ComputeUnitCore::Config config{};
+        // Keep bitwise and FP-status checks independent of the application default.
+        config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
         config.arch = test.arch;
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 106;
@@ -371,6 +376,8 @@ TEST_F(SimdCoverage, DISABLED_InstructionTimings) {
     std::unique_ptr<Instruction> instruction(decode_valid(*decoder, test.words));
     ASSERT_NE(instruction, nullptr);
     ComputeUnitCore::Config config{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     config.arch = test.arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
@@ -416,5 +423,4 @@ TEST_F(SimdCoverage, DISABLED_InstructionTimings) {
     }
   }
 }
-
 } // namespace
