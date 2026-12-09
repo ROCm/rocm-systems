@@ -200,12 +200,13 @@ Notes:
   (`/opt/rocm/llvm/bin`). It writes `coverage-report.txt` (per file) and
   `coverage-lines.txt` (per line) in the build directory. CI's `amdclang++`
   C++20 jobs on Ubuntu put the report on the run's summary page.
-- **Python**: the bindings' tests ([python/tests](python/tests/README.md))
-  and the `ais-check` tests ([tools/ais-check/tests](tools/ais-check/tests/README.md))
-  are hermetic pytest suites that need no GPU or ROCm: `python3 -m pytest` in
-  either directory. `python/tests/main.py` is a separate end-to-end check
-  that needs a GPU and AIS-capable storage. See [Python](#python) for
-  building the bindings.
+- **Python**: the bindings' tests ([python/tests](python/tests/README.md)),
+  the `ais-check` tests ([tools/ais-check/tests](tools/ais-check/tests/README.md)),
+  and the tests of the scripts in `util` ([util/tests](util/tests/README.md))
+  are hermetic pytest suites that need no GPU or ROCm: `python3 -m pytest`
+  in any of those directories. `python/tests/main.py` is a separate
+  end-to-end check that needs a GPU and AIS-capable storage. See
+  [Python](#python) for building the bindings.
 
 ## Public API
 
@@ -262,11 +263,17 @@ Notes:
   the meaning doesn't.
 - **The library's version is set only by the `HIPFILE_VERSION_MAJOR`,
   `_MINOR`, and `_PATCH` macros in `hipfile.h`.** The top-level
-  `CMakeLists.txt` and `docs/conf.py` read them, so keep each a plain
-  `#define` of a number. The Python bindings report them as
-  `hipfile.__version__`. The Python package's own version, `version` in
-  [`python/pyproject.toml`](python/pyproject.toml), is set separately, with
-  a `.devN` suffix; keep the rest of it in step with the header.
+  `CMakeLists.txt`, `docs/conf.py`, and the changelog scripts in
+  [`util`](util/README.md) read them, and
+  [`util/hipfile-release.py`](util/hipfile-release.py) changes them, so keep
+  each a plain `#define` of a number. The newest release in `CHANGELOG.md`
+  has to name the same version, so change the version with the release
+  workflows, which change both (see
+  [`changelog.d/README.md`](changelog.d/README.md#releases)). The Python
+  bindings report them as `hipfile.__version__`. The Python package's own
+  version, `version` in [`python/pyproject.toml`](python/pyproject.toml), is
+  set separately, with a `.devN` suffix; keep the rest of it in step with the
+  header. The release workflow that starts a new version sets it.
 - **The examples in [`examples/`](examples/) show how consumers use the
   API.** The build compiles them as C++20 with the full warning set, but
   they're installed with `CMakeLists.install.cmake` files that build them as
@@ -807,20 +814,33 @@ Python code must run on **Python 3.10**. Don't use anything newer, such as
 
 ## Changelog
 
-**Every user-facing change needs an entry in [CHANGELOG.md](CHANGELOG.md),
-in the same change.** User-facing means anything someone building,
-installing, or calling hipFile could notice: the public API, what its
-documentation promises or requires (see [Public API](#public-api)), library
-behavior, environment variables, CMake options and variables, the installed
-files and packages, the tools (`ais-check`, `ais-stats`), dependencies and
-supported platforms, and the examples. CI-only, test-only, and internal
-refactoring changes don't need an entry. Changes to the Python bindings go in
+**Every user-facing change needs a changelog entry, in the same change.**
+User-facing means anything someone building, installing, or calling hipFile
+could notice: the public API, what its documentation promises or requires
+(see [Public API](#public-api)), library behavior, environment variables,
+CMake options and variables, the installed files and packages, the tools
+(`ais-check`, `ais-stats`), dependencies and supported platforms, and the
+examples. CI-only, test-only, and internal refactoring changes don't need an
+entry. Changes to the Python bindings go in
 [python/CHANGELOG.md](python/CHANGELOG.md) instead.
 
-Add the entry to the topmost (unreleased) version, under the matching
-heading: `Added`, `Changed`, `Fixed`, `Removed`, or `Known issues`.
-Write it for users, like the existing entries: say what changed, and what
-users have to do differently, if anything.
+Don't edit [CHANGELOG.md](CHANGELOG.md) for the entry. Add a fragment file to
+[`changelog.d`](changelog.d/README.md) instead, named `<name>.<section>.md`,
+where `<section>` is `added`, `changed`, `fixed`, `removed`, or `known`
+(Known issues); the README there has the rules. A workflow
+([hipfile-changelog-fragments.yml](../../.github/workflows/hipfile-changelog-fragments.yml))
+folds the fragments into the newest release in `CHANGELOG.md` on a bot PR,
+whenever develop's fragments or `CHANGELOG.md` change. Check the fragments
+with `python3 util/assemble-changelog.py --check`, and that the change adds
+no entries to `CHANGELOG.md` directly with
+`python3 util/assemble-changelog.py --check-entries "$(git merge-base HEAD develop)"`
+(CI:
+[hipfile-changelog-check.yml](../../.github/workflows/hipfile-changelog-check.yml)).
+Compare with the merge base, not `develop`: once develop starts the next
+version, it has moved entries out of the release, and the check would count
+them as added. Write the entry for users, like the existing entries in
+`CHANGELOG.md`: a bullet that says what changed, and what users have to do
+differently, if anything.
 
 ## Commits and pull requests
 
