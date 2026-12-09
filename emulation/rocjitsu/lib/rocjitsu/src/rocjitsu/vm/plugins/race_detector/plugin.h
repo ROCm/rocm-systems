@@ -15,19 +15,23 @@
 #include "rocjitsu/vm/plugins/race_detector/core/wave_race_state.h"
 #include "rocjitsu/vm/plugins/register_hazard_observation.h"
 
+#include <array>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <set>
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace rocjitsu::plugins::race_detector {
@@ -41,22 +45,86 @@ struct MarkedInstruction {
 /// Retains the last N pushed values. Elements are never default-constructed.
 template <typename T, size_t N> class RingBuffer {
 public:
-  void push(const T &val) {
-    if (data_.size() < N) {
-      data_.push_back(val);
-    } else {
-      data_[head_] = val;
+  RingBuffer() = default;
+  RingBuffer(const RingBuffer &other) {
+    for (size_t i = 0; i < other.size(); ++i) {
+      push(other[i]);
     }
-    head_ = (head_ + 1) % N;
+  }
+  RingBuffer &operator=(const RingBuffer &other) {
+    if (this != &other) {
+      clear();
+      for (size_t i = 0; i < other.size(); ++i) {
+        push(other[i]);
+      }
+    }
+    return *this;
+  }
+  ~RingBuffer() { clear(); }
+
+  void push(const T &val) {
+    if constexpr ((N & (N - 1)) == 0) {
+      T *ptr = slot(count_ & (N - 1));
+      if (count_ < N) {
+        std::construct_at(ptr, val);
+      } else {
+        *ptr = val;
+      }
+      ++count_;
+    } else {
+      if (data_.size() < N) {
+        data_.push_back(val);
+      } else {
+        data_[head_] = val;
+      }
+      head_ = (head_ + 1) % N;
+    }
   }
 
   /// Element i in insertion order; 0 is the oldest retained element.
   /// Entries start at index 0 while filling; once full, head_ is the oldest entry.
-  const T &operator[](size_t i) const { return data_[data_.size() < N ? i : (head_ + i) % N]; }
-  size_t size() const { return data_.size(); }
+  const T &operator[](size_t i) const {
+    if constexpr ((N & (N - 1)) == 0) {
+      return *slot(count_ <= N ? i : (count_ + i) & (N - 1));
+    } else {
+      return data_[data_.size() < N ? i : (head_ + i) % N];
+    }
+  }
+  size_t size() const {
+    if constexpr ((N & (N - 1)) == 0) {
+      return std::min(count_, N);
+    } else {
+      return data_.size();
+    }
+  }
 
 private:
+  void clear() {
+    if constexpr ((N & (N - 1)) == 0) {
+      if constexpr (!std::is_trivially_destructible_v<T>) {
+        const size_t n = std::min(count_, N);
+        for (size_t i = 0; i < n; ++i) {
+          std::destroy_at(slot(i));
+        }
+      }
+      count_ = 0;
+    } else {
+      data_.clear();
+      head_ = 0;
+    }
+  }
+
+  struct RawStorage {
+    alignas(T) std::byte bytes[N * sizeof(T)];
+  };
+  T *slot(size_t idx) { return std::launder(reinterpret_cast<T *>(raw_.bytes + idx * sizeof(T))); }
+  const T *slot(size_t idx) const {
+    return std::launder(reinterpret_cast<const T *>(raw_.bytes + idx * sizeof(T)));
+  }
+
+  [[no_unique_address]] std::conditional_t<(N & (N - 1)) == 0, RawStorage, std::monostate> raw_;
   std::vector<T> data_;
+  size_t count_ = 0;
   size_t head_ = 0;
 };
 
@@ -200,6 +268,8 @@ public:
 
   void onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Instruction &inst,
                                         amdgpu::Wavefront &wf) override;
+  void onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Instruction &inst, amdgpu::Wavefront &wf,
+                                        std::span<const uint32_t> fetch_window) override;
 
   void onAmdgpuAfterExecuteInstruction(uint64_t pc, const Instruction &inst,
                                        amdgpu::Wavefront &wf) override;

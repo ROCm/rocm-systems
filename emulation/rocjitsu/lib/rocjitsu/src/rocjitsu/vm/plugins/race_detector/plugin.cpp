@@ -1502,25 +1502,28 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
 
   // A transfer has no lanes; its violations report lane -1. The core takes
   // its own range type, independent of the observation protocol.
-  std::vector<LdsByteRange> ranges;
-  ranges.reserve(issue.lds_ranges.size());
+  IntervalSet intervals;
+  intervals.reserve(issue.lds_ranges.size());
   for (const auto &range : issue.lds_ranges) {
     const uint64_t bytes = detector->ldsBytesInRange(range.address, range.bytes, kByteGranularity);
     if (bytes == 0) {
       continue;
     }
-    ranges.push_back({.address = range.address, .bytes = static_cast<uint32_t>(bytes)});
     const int addr = static_cast<int>(range.address);
     if (issue.is_load) {
       detector->validateWriteAfterRead(addr, waveId, -1, static_cast<int>(bytes), ldsAccessOrder);
     } else {
       detector->validateRead(addr, waveId, -1, static_cast<int>(bytes), ldsAccessOrder);
     }
+    if (detector->validLdsRange(range.address, bytes) &&
+        range.address <= static_cast<uint32_t>(std::numeric_limits<int>::max() - bytes)) {
+      intervals.append(addr, addr + static_cast<int>(bytes));
+    }
   }
+  intervals.finalize();
   if (issue.is_load && lds_waw_) {
-    for (const auto &range : ranges) {
-      detector->validateWriteAfterWrite(static_cast<int>(range.address), waveId, -1,
-                                        static_cast<int>(range.bytes), ldsAccessOrder);
+    for (const Interval &iv : intervals) {
+      detector->validateWriteAfterWrite(iv.start, waveId, -1, iv.end - iv.start, ldsAccessOrder);
     }
   }
 
@@ -1533,9 +1536,9 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
   // established.
   const std::array obligations{
       amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::TENSORCNT, memoryOrder}};
-  s->tensor_transfer = rs->registerLdsRangeEvent(
+  s->tensor_transfer = rs->registerEventWithIntervals(
       instruction, issue.is_load ? MemoryEventType::GLOBAL_TO_LDS : MemoryEventType::LDS_TO_GLOBAL,
-      ranges, obligations, memoryOrder);
+      std::move(intervals), obligations, memoryOrder);
 }
 
 void RaceDetectorPlugin::onAmdgpuLdsBarrierArrived(
@@ -1591,6 +1594,12 @@ void RaceDetectorPlugin::onAmdgpuLdsBarrierArrived(
   detector->barrierCellArrived(waveId, arrival.cell_address, kind, arrival.phase_completed);
 }
 
+void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(
+    uint64_t pc, const Instruction &inst, amdgpu::Wavefront &wf,
+    std::span<const uint32_t> /*fetch_window*/) {
+  onAmdgpuBeforeExecuteInstruction(pc, inst, wf);
+}
+
 void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Instruction &inst,
                                                           amdgpu::Wavefront &wf) {
   util::FailureOr<InstructionSnapshot> instruction = capture_instruction(pc, inst, wf);
@@ -1601,6 +1610,17 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
   assert(s && s->race_state);
   s->race_state->finishRoutedIssue();
   s->trace.push(instruction.value());
+  if (!s->lds_operand_reads.empty()) {
+    s->lds_operand_reads.clear();
+  }
+  if (s->image_query_counter) {
+    s->image_query_counter.reset();
+  }
+  const uint64_t flags = inst.flags();
+  if ((flags & (MEMORY_OP | MEMORY_WAIT_PRODUCER | EMBEDDED_MEMORY_WAIT | SALU)) == 0 &&
+      inst.amdgpu_operation() != amdgpu::Operation::Unknown) {
+    return;
+  }
   if (inst.has_embedded_memory_wait() && !inst.is_waitcnt()) {
     const auto fields =
         waitcheck_detail::WaitcheckTarget::embedded_wait_fields(inst, wf.cu().arch());
@@ -1608,10 +1628,6 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
       apply_wait_fields(*s->race_state, *fields.value(), wf.cu().arch());
     }
   }
-  // Failed instructions skip the after-execute callback. A retried query
-  // starts a fresh capture and can publish only its own result.
-  s->lds_operand_reads.clear();
-  s->image_query_counter.reset();
   const auto arch = wf.cu().arch();
   const auto operation = inst.amdgpu_operation();
   // Inline queries reserve their issue slot before accessing mip/coordinate
