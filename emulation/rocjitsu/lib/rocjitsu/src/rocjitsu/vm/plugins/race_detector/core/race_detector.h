@@ -465,7 +465,7 @@ private:
   /// validation. Indexed by byte address / kCountGranularity. Conservative:
   /// may over-report conflicts for sub-chunk accesses. Vectors start empty
   /// and grow only within the CU backing capacity as LDS events arrive.
-  static constexpr int kCountGranularity = 16;
+  static constexpr int kCountGranularity = 64;
   /// Sole-owner tracking avoids rescanning a long loop's own ordered LDS
   /// history, using one wave ID per chunk rather than per-wave counters.
   /// Events remain live for other waves until a barrier retires them.

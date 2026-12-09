@@ -90,8 +90,8 @@ public:
     for (const auto &change : changes | std::views::reverse) {
       if (contains(change.id) && status(change.id) == EventStatus::ACTIVE) {
         auto &event = get(change.id);
-        const int delta = static_cast<int>(event.followingUnits[change.slot]) -
-                          static_cast<int>(change.previous);
+        const int delta =
+            static_cast<int>(event.followingUnits[change.slot]) - static_cast<int>(change.previous);
         if ((event.satisfiedCounterMask & (uint8_t{1} << change.slot)) == 0 && delta != 0) {
           onRestored(event.counterObligations[change.slot], delta);
         }
