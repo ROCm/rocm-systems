@@ -4,7 +4,8 @@
 """Load memory chart layouts and check them against the format rules in README.md.
 
 A layout states where every block goes and how every part is drawn, so loading only
-checks the file and groups its blocks for the renderer.
+checks the file and groups its blocks for the renderer. A layout file names each
+metric by its metric library id.
 """
 
 import json

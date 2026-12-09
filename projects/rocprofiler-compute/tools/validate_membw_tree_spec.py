@@ -29,8 +29,8 @@ from rocprof_compute_soc.metric_library.loader import (
 )
 from rocprof_compute_soc.metric_views.loader import (
     load_views,
+    metric_label,
     numbered_view_tables,
-    row_label,
 )
 from utils.utils_common import MEMBW_ANALYSIS_PANEL_ID
 
@@ -41,7 +41,7 @@ def load_view_metrics(arch: str) -> Dict[str, str]:
     view = load_views(arch).get(MEMBW_ANALYSIS_PANEL_ID, {"tables": []})
     metrics = MetricLibrary.load(default_metric_library_dir(), arch).metrics
     return {
-        row_label(row, metrics): metrics[row["metric"]]["formula"]
+        metric_label(row, metrics): metrics[row["metric"]]["formula"]
         for table_id, table in numbered_view_tables(MEMBW_ANALYSIS_PANEL_ID, view)
         if table_id in MEMBW_TABLE_IDS
         for row in table["metrics"]

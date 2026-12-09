@@ -30,13 +30,12 @@ Table fields: `title`, `header` (ordered column names), and optionally `render`
 CLI style field: its ID is its position in the panel, and the CLI derives its style from
 its header and panel.
 
-Row fields:
+Metric fields:
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `metric` | str | one of `metric`, `columns` | Metric library id |
-| `columns` | dict[str, str] | one of `metric`, `columns` | Column -> metric id, for per-channel rows |
-| `label` | str | with `columns` | Display name where it differs from the metric's `name` |
+| `metric` | str | yes | Metric library id. Each metric view entry shows one metric |
+| `label` | str | no | Display name where it differs from the metric's `name`, such as `Channel ::_1` in a per-channel table |
 | `round` | int | no | Decimal places the main column rounds to |
 | `peak` | `empirical` | no | Show the metric's `peak_empirical` instead of its `peak` |
 | `pct_of_peak` | bool | no | `false` to show no percent of peak |

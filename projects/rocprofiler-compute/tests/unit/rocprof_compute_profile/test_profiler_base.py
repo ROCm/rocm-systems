@@ -30,6 +30,9 @@ from utils.utils_exceptions import (
     PythonScriptNotFoundError,
 )
 
+# The SoC whose arch sanitize() reads the metric views of for -b
+GFX942_SOC = SimpleNamespace(get_arch=lambda: "gfx942")
+
 
 class ConsoleErrorRecorder:
     """Stand in for console_error: keep the message and exit with status 1."""
@@ -95,8 +98,11 @@ def _setup_test_files(tmp_path, remaining, setup):
     return remaining
 
 
-def run_pre_processing(tmp_path, selected_blocks, no_roof=False, trace_ml_api=None):
-    """Run pre_processing on a rocprofv3 profiler whose SoC selects the given blocks.
+def run_pre_processing(
+    tmp_path, selected_blocks, no_roof=False, trace_ml_api=None, roofline_selected=True
+):
+    """Run pre_processing on a rocprofv3 profiler whose SoC selects the given blocks
+    and answers roofline_selected().
 
     Returns the gen_sysinfo mock.
     """
@@ -111,6 +117,7 @@ def run_pre_processing(tmp_path, selected_blocks, no_roof=False, trace_ml_api=No
     mock_soc = Mock()
     mock_soc._mspec = SimpleNamespace()
     mock_soc.profiling_setup.return_value = selected_blocks
+    mock_soc.roofline_selected.return_value = roofline_selected
     profiler = rocprof_v3_profiler(
         profiling_args, profiler_mode="rocprofv3", soc=mock_soc
     )
@@ -273,7 +280,9 @@ def test_sanitize_pc_sampling_only_rejects_ml_api_tracing(
         pc_sampling=True,
         experimental=True,
     )
-    profiler = RocProfCompute_Base(args, profiler_mode="rocprofiler-sdk", soc=None)
+    profiler = RocProfCompute_Base(
+        args, profiler_mode="rocprofiler-sdk", soc=GFX942_SOC
+    )
     if expect_error:
         with pytest.raises(SystemExit) as error:
             profiler.sanitize()
@@ -753,6 +762,7 @@ def _make_profiler_with_args(args: argparse.Namespace) -> RocProfCompute_Base:
     instance = RocProfCompute_Base.__new__(RocProfCompute_Base)
     # Name-mangled private attribute consumed by sanitize().
     instance._RocProfCompute_Base__args = args
+    instance._soc = GFX942_SOC
     return instance
 
 
@@ -852,12 +862,28 @@ def test_sanitize_block_experimental_gating(
             ["30.13"],
             id="membw_analysis_with_block_30_sub_no_duplicate",
         ),
+        pytest.param(
+            _make_rpc_args(
+                filter_blocks=["toy.stall"], membw_analysis=True, experimental=True
+            ),
+            ["toy.stall"],
+            id="membw_analysis_with_block_30_metric_no_duplicate",
+        ),
+        pytest.param(
+            _make_rpc_args(
+                filter_blocks=["toy.hit"], membw_analysis=True, experimental=True
+            ),
+            ["toy.hit", "30"],
+            id="membw_analysis_with_metric_block_30_also_shows_appends_30",
+        ),
     ],
 )
 def test_sanitize_membw_analysis_injects_block_30(
     args, expected_filter_blocks, monkeypatch
 ):
-    """Block 30 is injected into filter_blocks when --membw-analysis is set."""
+    """--membw-analysis adds block 30 to filter_blocks unless a -b argument selects
+    only block 30."""
+    common.use_toy_views(monkeypatch)
     # sanitize() resolves the workload binary; the injection runs before that.
     monkeypatch.setattr(shutil, "which", lambda cmd: f"/usr/bin/{cmd}")
     instance = _make_profiler_with_args(args)
@@ -904,16 +930,18 @@ def test_pre_processing_persists_membw_analysis_config(
 
 
 @pytest.mark.parametrize(
-    ("selected_blocks", "no_roof", "skip_roof"),
-    [(["2"], False, True), (["2", "4"], False, False), ([], False, False),
-     ([], True, True)],
-    ids=["no_roofline_block", "roofline_block", "full_profile", "no_roof"],
+    ("roofline_selected", "no_roof", "skip_roof"),
+    [(False, False, True), (True, False, False), (True, True, True)],
+    ids=["not_selected", "selected", "no_roof"],
 )  # fmt: skip
 def test_pre_processing_records_roofline_in_sysinfo_only_when_selected(
-    tmp_path: Path, selected_blocks, no_roof, skip_roof
+    tmp_path: Path, roofline_selected, no_roof, skip_roof
 ) -> None:
-    """sysinfo.csv lists roofline only when the selected blocks collect it."""
-    gen_sysinfo = run_pre_processing(tmp_path, selected_blocks, no_roof=no_roof)
+    """sysinfo.csv lists roofline only when the SoC's selection runs the roofline
+    benchmark (OmniSoC_Base.roofline_selected()) and --no-roof is not given."""
+    gen_sysinfo = run_pre_processing(
+        tmp_path, ["2"], no_roof=no_roof, roofline_selected=roofline_selected
+    )
     assert gen_sysinfo.call_args.kwargs["skip_roof"] is skip_roof
 
 
