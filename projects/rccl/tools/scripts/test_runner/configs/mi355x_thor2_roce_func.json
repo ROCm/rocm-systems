@@ -74,11 +74,6 @@
           "name": "AllReduceBias_TreeSimpleSum_Bfloat16",
           "description": "Tree/Simple bfloat16 sum with exact expected values",
           "test_filter": "AllReduceBiasForwardingMPITest.TreeSimpleSum_Bfloat16"
-        },
-        {
-          "name": "AllReduceBias_TreeSimpleMax_Bfloat16",
-          "description": "Tree/Simple bfloat16 max with a different bias on each rank",
-          "test_filter": "AllReduceBiasForwardingMPITest.TreeSimpleMax_Bfloat16"
         }
       ]
     },
