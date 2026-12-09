@@ -1794,6 +1794,74 @@ TEST_F(GinAnvilPluginTest, RegMrSym_LsaTeamNarrowerThanDomain_PeerVasUseDomainSl
   plugin_.finalize(ictx);
 }
 
+TEST_F(GinAnvilPluginTest, RegMrSym_LsaZeroSizeFails) {
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll);
+
+  void* mhandle = nullptr;
+  void* ginHandle = nullptr;
+  const int hipAllocsBefore = GinAnvilPluginStubs::GetLiveHipAllocationCount();
+  EXPECT_EQ(plugin_.regMrSym(coll, reinterpret_cast<void*>(0x5000), 0, 0, 0, &mhandle, &ginHandle), ncclSystemError);
+  EXPECT_EQ(GinAnvilPluginStubs::GetLiveHipAllocationCount(), hipAllocsBefore);
+
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// An LSA domain of exactly kGinAnvilSingleHostMaxRanks ranks still registers windows.
+TEST_F(GinAnvilPluginTest, RegMrSym_LsaAtSingleHostCapRegisters) {
+  constexpr int kRanks = kGinAnvilSingleHostMaxRanks;
+  mockComm_.comm.nRanks = kRanks;
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = kRanks;
+  GinAnvilPluginStubs::SetLsaSelfAddr(reinterpret_cast<void*>(0x40000000));
+  GinAnvilPluginStubs::SetBootstrapNranks(kRanks);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll, kRanks);
+
+  void* mhandle = nullptr;
+  void* ginHandle = nullptr;
+  const int hipAllocsBefore = GinAnvilPluginStubs::GetLiveHipAllocationCount();
+  ASSERT_EQ(plugin_.regMrSym(coll, reinterpret_cast<void*>(0x5000), 4096, 0, 0, &mhandle, &ginHandle), ncclSuccess);
+  EXPECT_EQ(plugin_.deregMrSym(coll, mhandle), ncclSuccess);
+  EXPECT_EQ(GinAnvilPluginStubs::GetLiveHipAllocationCount(), hipAllocsBefore);
+
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// A single-host communicator of exactly kGinAnvilSingleHostMaxRanks ranks binds its signals.
+TEST_F(GinAnvilPluginTest, BindSignals_SingleHostAtCapBinds) {
+  constexpr int kRanks = kGinAnvilSingleHostMaxRanks;
+  void* rawDevLsa = nullptr;
+  ASSERT_EQ(hipMalloc(&rawDevLsa, sizeof(uint64_t) * kRanks), hipSuccess);
+  HipAllocation devLsa(rawDevLsa);
+  GinAnvilPluginStubs::SetLsaSelfAddr(devLsa.get());
+  mockComm_.comm.nRanks = kRanks;
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = kRanks;
+  GinAnvilPluginStubs::SetBootstrapNranks(kRanks);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll, kRanks);
+  ncclGinConfig_t cfg{};
+  cfg.nSignals = kRanks;
+  void* ginCtx = nullptr;
+  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
+
+  char arena[4096] = {};
+  ASSERT_EQ(ncclGinAnvilBindResourceWindowSignals(mockComm_.get(), arena, 0, 1, kRanks), ncclSuccess);
+  ncclGinAnvilSdmaGPUContext hostCtx{};
+  ASSERT_EQ(hipMemcpy(&hostCtx, devHandle->handle, sizeof(hostCtx), hipMemcpyDeviceToHost), hipSuccess);
+  EXPECT_NE(hostCtx.signal_remote_addrs, nullptr);
+
+  stopGin(ictx, coll, ginCtx);
+}
+
 // Anvil SDMA has not run past kGinAnvilSingleHostMaxRanks ranks on one host, so a
 // wider LSA domain fails window registration.
 TEST_F(GinAnvilPluginTest, RegMrSym_LsaWiderThanSingleHostCapFails) {

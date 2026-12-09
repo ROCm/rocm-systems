@@ -45,8 +45,7 @@ struct StandaloneSignalQuietParam {
 class GinAnvilSdmaStandaloneSignalQuietTest : public DeviceTestBase,
                                               public ::testing::WithParamInterface<StandaloneSignalQuietParam> {};
 
-// Where rank 0's peers keep the harness's windows and signals, each array indexed by peer. The tests
-// address peer 1 only, and its copies are local buffers.
+// Rank 0's per-peer window and signal addresses. Only peer 1 is used, and it maps to local buffers.
 struct PeerAddrs {
   uintptr_t window[2];   // a window handle's remote_vas
   uintptr_t signals[2];  // the context's signal_remote_addrs
@@ -108,8 +107,8 @@ static void mapPeerSrcWindow(TemplateHarness* host, DeviceBuffer<PeerAddrs>* d_p
   host->srcMh.remote_vas = peerWindowVas(d_peer);
 }
 
-// Peer 1's signal cells are the local `signals`. Clears fusedSdmaSignal, so an SDMA put signals
-// through signalPeer; a test of the fused signal sets it again. The caller uploads the harness.
+// Peer 1's signals are the local `signals`; clears fusedSdmaSignal so SDMA puts use signalPeer.
+// The caller uploads the harness.
 static void mapPeerSignals(TemplateHarness* host, DeviceBuffer<PeerAddrs>* d_peer, DeviceBuffer<uint64_t>* signals) {
   host->peer.signals[1] = reinterpret_cast<uintptr_t>(signals->ptr);
   d_peer->upload(host->peer);

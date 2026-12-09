@@ -1196,8 +1196,7 @@ static int ginAnvilFirstSignalPeerOutsideLsa(const struct ncclComm* comm, int nR
   return -1;
 }
 
-// Checks that this rank can signal every GIN peer of the span at spanLsaSelf. The device reaches the
-// peers' signals through each context's signal_remote_addrs (ginAnvilBindContextSignals).
+// Checks that this rank can signal every GIN peer of the span at spanLsaSelf through signal_remote_addrs.
 static ncclResult_t ginAnvilCheckSignalSpan(struct ncclComm* comm, void* spanLsaSelf, int nRanks, int ginRank) {
   struct ncclDevrState* devr = &comm->devrState;
 
