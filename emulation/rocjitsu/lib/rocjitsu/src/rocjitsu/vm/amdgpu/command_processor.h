@@ -30,7 +30,6 @@
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cpu_dispatch_pool.h"
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
-#include "rocjitsu/vm/amdgpu/dispatch_observer.h"
 #include "rocjitsu/vm/amdgpu/interrupt_sink.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4.h"
@@ -170,6 +169,42 @@ public:
   void set_scratch_backing_allocator(ScratchBackingAllocator cb) {
     scratch_allocator_ = std::move(cb);
   }
+
+  /// Returns the time to stamp now, in the GPU clock domain of gpu_timestamp()
+  /// (hsa_clock.h) for this CP's architecture.
+  using ProfilingClock = std::function<uint64_t()>;
+  /// @brief Take dispatch profiling timestamps from @p clock instead of the host clock.
+  ///
+  /// @details An extension point for out-of-tree models, such as a timing model
+  /// that reports simulated time. The clock supplies the start and end stamps of
+  /// completion signals, which HIP events and profilers read, and the timestamps
+  /// PM4 RELEASE_MEM and COPY_DATA write. Without one, these stamp gpu_timestamp().
+  ///
+  /// Threads: attach the clock before this CP's queues run and do not change it
+  /// while they do. The CP calls it from the thread that runs the CP, which is its
+  /// engine partition's thread, or the submitting thread while the CP has no
+  /// engine. Calls from one CP never overlap. CPs of other partitions or engines
+  /// call concurrently, so a clock shared between CPs must synchronize itself.
+  ///
+  /// Values: the CP writes them as returned; it does not rebase or clamp them,
+  /// except that a completion signal's end stamp is at least its start + 1.
+  /// - Return non-decreasing values on one CP. HIP and profilers report the
+  ///   difference of two stamps as elapsed time.
+  /// - Never return less than gpu_timestamp() read when the client that reads the
+  ///   stamp initialized. ROCr translates stamps with clock samples taken from the
+  ///   host clock (KFD get_clock_counters), and reports a dispatch whose stamps
+  ///   precede its client's first sample as having zero start and end times. A
+  ///   client samples before it creates queues, so a clock that never falls behind
+  ///   the host clock reading taken when the stamped queue was created is safe,
+  ///   including for a client that attaches long after the engine started.
+  /// - A clock shared between CPs of several engines or VMs owns their common time
+  ///   base. Starting or restarting one engine must not shift the stamps that
+  ///   another engine's queues are measuring.
+  void set_profiling_clock(ProfilingClock clock) { profiling_clock_ = std::move(clock); }
+
+  /// @brief The timestamp a dispatch profiling stamp taken now records: the
+  /// profiling clock's, or gpu_timestamp() without one.
+  uint64_t profiling_timestamp() const;
 
   /// @brief Number of shader engines per XCC (array_count / simd_arrays_per_engine).
   /// Used as the divisor when publishing COMPUTE_TMPRING_SIZE.WAVES so that
@@ -343,33 +378,6 @@ public:
   void startup() override;
   void shutdown() override;
   bool step() override;
-
-  /// @brief Report this CP's kernel dispatches to @p observer, which it shares.
-  /// @details Add observers during topology construction, before execution
-  /// starts. See DispatchObserver.
-  void add_dispatch_observer(std::shared_ptr<DispatchObserver> observer) {
-    dispatch_observers_.push_back(std::move(observer));
-  }
-
-  /// @brief The timestamp a dispatch profiling stamp taken now records.
-  /// @details In the GPU clock domain of gpu_timestamp() (hsa_clock.h), which
-  /// ROCr translates and HIP subtracts for event elapsed time. Functional
-  /// execution has no notion of device time, so it stamps the host clock.
-  /// Clocked execution stamps simulated time instead, so elapsed times are
-  /// the simulated durations:
-  ///
-  /// @code
-  ///   timestamp = gpu clock of (origin + simulated_ns)
-  ///   origin    = max(host clock, last stamp + 1) - simulated_ns,
-  ///               at the first clocked stamp after an engine starts up
-  /// @endcode
-  ///
-  /// One origin serves every CP of the process, so stamps of different queues
-  /// and XCDs compare. Rebasing it when an engine starts up keeps stamps from
-  /// going backwards when a rebuilt engine restarts its ticks at 0. A simulation
-  /// usually runs slower than real time, so stamps usually trail the host clock
-  /// that ROCr samples to translate them; idle skipping can move them ahead of it.
-  uint64_t profiling_timestamp() const;
   simdojo::Event *doorbell_event() { return &doorbell_event_; }
 
   /// @brief WG completion notification from CU refcount reaching zero.
@@ -690,12 +698,6 @@ private:
   uint64_t register_queue(ComputeQueueConfig queue, bool fanout_replica);
   [[nodiscard]] QueuePrepareCloseStatus
   prepare_close_queue_registration(uint64_t registration_id, QueueCloseMode mode) noexcept;
-  /// The simulated time of this CP's partition, or 0 before it joins an engine.
-  simdojo::Tick current_tick() const;
-  /// Tell every dispatch observer that @p info was admitted.
-  void notify_dispatch_admitted(const KernelDispatchInfo &info);
-  /// Tell every dispatch observer that dispatch @p dispatch_id has retired.
-  void notify_dispatch_retired(uint32_t dispatch_id);
   [[nodiscard]] QueuePrepareCloseStatus close_queue_registration(uint64_t registration_id,
                                                                  QueueCloseMode mode) noexcept;
 
@@ -1063,8 +1065,6 @@ private:
   size_t total_dispatched_ = 0;
   std::atomic<uint64_t> dispatched_workgroups_{0};
   simdojo::ExecMode exec_mode_ = simdojo::ExecMode::FUNCTIONAL;
-  /// Observers of this CP's kernel dispatches; fixed before execution starts.
-  std::vector<std::shared_ptr<DispatchObserver>> dispatch_observers_;
   uint32_t dispatch_threads_ = 1;
   /// Protected by hw_queue_mutex_; true only while the CU batch owns its workers.
   bool dispatch_workers_active_ = false;
@@ -1205,6 +1205,8 @@ private:
   std::chrono::milliseconds runtime_exception_ack_timeout_ = kRuntimeExceptionAckTimeout;
   ScratchBackingResolver scratch_resolver_;
   ScratchBackingAllocator scratch_allocator_;
+  /// Fixed while the CP's queues run; see set_profiling_clock().
+  ProfilingClock profiling_clock_;
   uint32_t scratch_wave_divisor_ = 1;
   uint32_t scratch_shader_engine_count_ = 1;
   uint32_t scratch_waves_per_se_ = 1;

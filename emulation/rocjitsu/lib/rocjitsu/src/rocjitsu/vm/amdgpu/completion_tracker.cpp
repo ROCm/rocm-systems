@@ -505,9 +505,6 @@ VmAccessOutcome CompletionTracker::advance_signal_publication(DispatchEntry &ent
     case CompletionPublicationPhase::ExecutionEnd:
       if (!entry.is_non_kernel()) {
         plugin_group_->onAmdgpuDispatchExecutionEnd(entry.dispatch_id);
-        if (execution_end_cb_) {
-          execution_end_cb_(entry);
-        }
       }
       state.phase = entry.completion_signal == 0 ? CompletionPublicationPhase::Complete
                                                  : CompletionPublicationPhase::CaptureAccess;

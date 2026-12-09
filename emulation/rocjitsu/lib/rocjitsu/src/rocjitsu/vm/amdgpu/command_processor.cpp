@@ -34,7 +34,6 @@ RJ_DIAGNOSTIC_POP
 #include <elf.h>
 #include <format>
 #include <limits>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <sys/mman.h>
@@ -581,7 +580,10 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
     return;
   }
 
-  const simdojo::Tick now = current_tick();
+  simdojo::Tick now = 0;
+  if (engine()) {
+    now = engine()->context(partition_id()).current_tick();
+  }
 
   if (pool_driven) {
     pooled_due_ticks_.clear();
@@ -1054,80 +1056,11 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
   return VmAccessOutcome::Complete;
 }
 
-namespace {
-
-/// @brief The clocked profiling timestamps of the whole process, in nanoseconds
-/// of the host clock domain; see CommandProcessor::profiling_timestamp().
-class ClockedTimestampClock {
-public:
-  /// @brief Start a generation of simulated time, whose ticks may restart at 0.
-  /// @details The next stamp rebases the origin so that it follows every stamp
-  /// issued before.
-  void start_generation() {
-    const std::lock_guard lock(mutex_);
-    rebase_pending_ = true;
-  }
-
-  /// @brief The stamp of @p simulated_ns in the current generation.
-  uint64_t stamp(uint64_t simulated_ns) {
-    const std::lock_guard lock(mutex_);
-    if (rebase_pending_) {
-      origin_ns_ = std::max(hsa_system_timestamp(), last_ns_ + 1) - simulated_ns;
-      rebase_pending_ = false;
-    }
-    const uint64_t stamp_ns = origin_ns_ + simulated_ns;
-    last_ns_ = std::max(last_ns_, stamp_ns);
-    return stamp_ns;
-  }
-
-private:
-  std::mutex mutex_;
-  uint64_t origin_ns_ = 0;
-  /// The latest stamp issued in any generation.
-  uint64_t last_ns_ = 0;
-  bool rebase_pending_ = true;
-};
-
-ClockedTimestampClock &clocked_timestamp_clock() {
-  static ClockedTimestampClock clock;
-  return clock;
-}
-
-} // namespace
-
-simdojo::Tick CommandProcessor::current_tick() const {
-  return engine() ? engine()->context(partition_id()).current_tick() : 0;
-}
-
 uint64_t CommandProcessor::profiling_timestamp() const {
-  const rocjitsu::IsaFamily arch =
-      cus_.empty() ? rocjitsu::IsaFamily::Invalid : cus_.front()->config().arch;
-  if (exec_mode_ != simdojo::ExecMode::CLOCKED || !engine()) {
-    return gpu_timestamp(arch);
+  if (profiling_clock_) {
+    return profiling_clock_();
   }
-  constexpr simdojo::Tick kTicksPerNanosecond = simdojo::TICKS_PER_SECOND / 1'000'000'000;
-  const uint64_t simulated_ns = current_tick() / kTicksPerNanosecond;
-  return gpu_clock_from_ns(clocked_timestamp_clock().stamp(simulated_ns), gpu_clock_mhz(arch));
-}
-
-void CommandProcessor::notify_dispatch_admitted(const KernelDispatchInfo &info) {
-  if (dispatch_observers_.empty()) {
-    return;
-  }
-  const simdojo::Tick tick = current_tick();
-  for (const auto &observer : dispatch_observers_) {
-    observer->dispatch_admitted(info, tick);
-  }
-}
-
-void CommandProcessor::notify_dispatch_retired(uint32_t dispatch_id) {
-  if (dispatch_observers_.empty()) {
-    return;
-  }
-  const simdojo::Tick tick = current_tick();
-  for (const auto &observer : dispatch_observers_) {
-    observer->dispatch_retired(dispatch_id, tick);
-  }
+  return gpu_timestamp(cus_.empty() ? rocjitsu::IsaFamily::Invalid : cus_.front()->config().arch);
 }
 
 void CommandProcessor::startup() {
@@ -1160,16 +1093,11 @@ void CommandProcessor::startup() {
     // Resume fetch after the blocking packet's completion is durable.
     if (entry.blocks_following && engine()) {
       stall_recheck_backoff_ = 1;
-      arm_stall_recheck(current_tick());
+      arm_stall_recheck(engine()->context(partition_id()).current_tick());
     }
   });
   completion_->set_grid_retired_callback([this](const DispatchEntry &) { wake_all_xcds(); });
-  completion_->set_execution_end_callback(
-      [this](const DispatchEntry &entry) { notify_dispatch_retired(entry.dispatch_id); });
-  completion_->set_timestamp_source([this]() { return profiling_timestamp(); });
-  if (exec_mode_ == simdojo::ExecMode::CLOCKED) {
-    clocked_timestamp_clock().start_generation();
-  }
+  completion_->set_timestamp_source([this] { return profiling_timestamp(); });
   // Waves admitted before engine attachment could not notify the pool driver.
   // Seed those CUs once; admission and resume callbacks maintain the set later.
   if (dispatch_threads_ > 1) {
@@ -3001,7 +2929,7 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
           // releasing these reservations left every CU idle. PM4 retains its
           // submission-failure path.
           if (engine()) {
-            arm_stall_recheck(current_tick());
+            arm_stall_recheck(engine()->context(partition_id()).current_tick());
           }
           return VmAccessOutcome::Unavailable;
         }
@@ -3209,7 +3137,7 @@ bool CommandProcessor::drain_completions() {
   }
 
   if (retry_pending) {
-    arm_stall_recheck(current_tick());
+    arm_stall_recheck(engine()->context(partition_id()).current_tick());
   }
   return !stop_processing;
 }
@@ -3354,7 +3282,7 @@ void CommandProcessor::on_cu_idle() {
       if (!e.is_non_kernel()) {
         break;
       }
-      if (!execute_aql_pm4(qs, e, current_tick())) {
+      if (!execute_aql_pm4(qs, e, engine()->context(partition_id()).current_tick())) {
         break;
       }
       const uint32_t queue_id = e.queue_id;
@@ -3366,7 +3294,7 @@ void CommandProcessor::on_cu_idle() {
       if (outcome == VmAccessOutcome::Unavailable) {
         qs.publication_retry_pending = true;
         if (engine()) {
-          arm_stall_recheck(current_tick());
+          arm_stall_recheck(engine()->context(partition_id()).current_tick());
         }
         break;
       }
@@ -3434,7 +3362,7 @@ void CommandProcessor::on_cu_pool_ready(ComputeUnitCore *cu) {
   }
 
   std::lock_guard<std::recursive_mutex> lock(hw_queue_mutex_);
-  const simdojo::Tick now = current_tick();
+  const simdojo::Tick now = engine()->context(partition_id()).current_tick();
   // schedule_work() also runs when a new wave joins an already-active CU. Keep
   // that CU's established due tick, just as the serial driver keeps its queued
   // tick while executing_, rather than pulling resident work forward.
@@ -3450,7 +3378,7 @@ bool CommandProcessor::step() {
 
 void CommandProcessor::process_queues() {
   if (engine()) {
-    service_command_streams(current_tick());
+    service_command_streams(engine()->context(partition_id()).current_tick());
   }
   for (ComputeQueueRecord &qs : compute_queues_) {
     if (qs.faulted || qs.suspended() || qs.publication_retry_pending) {
@@ -3464,7 +3392,7 @@ void CommandProcessor::process_queues() {
       }
 
       if (entry.is_non_kernel()) {
-        if (!execute_aql_pm4(qs, entry, current_tick())) {
+        if (!execute_aql_pm4(qs, entry, engine()->context(partition_id()).current_tick())) {
           break;
         }
         const uint32_t queue_id = entry.queue_id;
@@ -3476,7 +3404,7 @@ void CommandProcessor::process_queues() {
         if (outcome == VmAccessOutcome::Unavailable) {
           qs.publication_retry_pending = true;
           if (engine()) {
-            arm_stall_recheck(current_tick());
+            arm_stall_recheck(engine()->context(partition_id()).current_tick());
           }
           break;
         }
@@ -3702,7 +3630,6 @@ void CommandProcessor::service_command_streams(simdojo::Tick now) {
       if (entry.execution_begun) {
         plugin_group_->onAmdgpuDispatchExecutionEnd(entry.dispatch_id);
       }
-      notify_dispatch_retired(entry.dispatch_id);
       erase_cluster_workgroups(entry.dispatch_id);
       if (gws_device_) {
         gws_device_->retire_ordered_dispatch(entry.process_id, entry.queue_id, entry.dispatch_id);
@@ -4004,7 +3931,6 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
   info.sgprs_per_wf = dp.sgprs_per_wf;
   info.vgprs_per_wf = dp.vgprs_per_wf;
   plugin_group_->onAmdgpuDispatchPacketProcessed(info);
-  notify_dispatch_admitted(info);
   ++total_dispatched_;
   qs.push_entry(std::move(dp));
   return util::Result::success();
@@ -5082,7 +5008,6 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   dispatch_info.sgprs_per_wf = dp.sgprs_per_wf;
   dispatch_info.vgprs_per_wf = dp.vgprs_per_wf;
   plugin_group_->onAmdgpuDispatchPacketProcessed(dispatch_info);
-  notify_dispatch_admitted(dispatch_info);
 
   util::Logger::vm([&](auto &os) {
     os << std::format("dispatch #{} d={} \"{}\" symbol=\"{}\" grid=[{},{},{}] wg=[{},{},{}] wgs={} "
@@ -5225,7 +5150,7 @@ void CommandProcessor::arm_grid_wait_recheck() {
     }
     const auto &head = qs.entries.front();
     if (head.fully_completed() && !head.grid_fully_completed()) {
-      arm_stall_recheck(current_tick());
+      arm_stall_recheck(engine()->context(partition_id()).current_tick());
       return;
     }
   }

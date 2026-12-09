@@ -7,7 +7,6 @@
 #include "rocjitsu/config/config_loader.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
-#include "rocjitsu/vm/amdgpu/dispatch_observer.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/hsa_clock.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
@@ -106,9 +105,19 @@ public:
     return VmAccessOutcome::Complete;
   }
 
-  AtomicCompareExchangeResult compare_exchange(VmMemoryDomain, uint64_t, uint32_t, uint64_t,
-                                               uint64_t) override {
-    return {.outcome = VmAccessOutcome::Malformed};
+  AtomicCompareExchangeResult compare_exchange(VmMemoryDomain, uint64_t address, uint32_t width,
+                                               uint64_t expected, uint64_t desired) override {
+    if ((width != 4 && width != 8) || address % width != 0 || address > bytes_.size() ||
+        width > bytes_.size() - address) {
+      return {.outcome = VmAccessOutcome::Malformed};
+    }
+    uint64_t observed = 0;
+    std::memcpy(&observed, bytes_.data() + address, width);
+    const bool exchanged = observed == expected;
+    if (exchanged) {
+      std::memcpy(bytes_.data() + address, &desired, width);
+    }
+    return {.outcome = VmAccessOutcome::Complete, .observed = observed, .exchanged = exchanged};
   }
 
   template <typename T> void store(uint64_t address, T value) {
@@ -151,7 +160,7 @@ protected:
     ASSERT_TRUE(address_space);
     memory->store<uint32_t>(kReadPointer, 0);
     config::LoadedConfig loaded;
-    ASSERT_TRUE(test::load_valid_config_from_string("{" + engine_settings + R"(,
+    ASSERT_TRUE(test::load_valid_config_from_string(R"({"max_ticks":100000,"num_threads":1,
       "vm":{"arch":"cdna3"},"topology":{"root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},{"name":"xcd0","type":"xcd","children":[
       {"name":"l2","type":"l2_cache"},{"name":"cp","type":"command_processor"},
@@ -196,8 +205,6 @@ protected:
   L2Cache *l2 = nullptr;
   GpuMemory *gpu_memory = nullptr;
   uint32_t next_queue_id = 1;
-  /// The configuration's engine settings; a derived fixture may change them before SetUp().
-  std::string engine_settings = R"("max_ticks":100000,"num_threads":1)";
 };
 
 TEST_F(Pm4ComputeQueueTest, RejectsSubmissionsForUnknownQueueOrProcess) {
@@ -619,112 +626,98 @@ TEST_F(Pm4DispatchFlushTest, RetirementPublishesDirtyLineUnderWaveProcessId) {
   EXPECT_EQ(memory->load<uint32_t>(kDirtyLine), 0xababababu);
 }
 
-/// Records what a command processor reports of its dispatches, and its
-/// profiling timestamp at each report.
-class RecordingDispatchObserver final : public DispatchObserver {
-public:
-  struct Report {
-    uint32_t dispatch_id;
-    simdojo::Tick tick;
-    uint64_t timestamp;
+TEST_F(Pm4ComputeQueueTest, ProfilingTimestampReadsTheHostClockWithoutAProfilingClock) {
+  const uint64_t before = gpu_timestamp(rocjitsu::IsaFamily::Cdna3);
+  const uint64_t stamp = cp->profiling_timestamp();
+  EXPECT_LE(before, stamp);
+  EXPECT_LE(stamp, gpu_timestamp(rocjitsu::IsaFamily::Cdna3));
+}
+
+// An attached profiling clock supplies every dispatch profiling timestamp: the
+// start and end stamps of a kernel dispatch's and a PM4 IB's completion signals,
+// and the timestamps PM4 RELEASE_MEM and COPY_DATA write.
+TEST_F(Pm4DispatchFlushTest, ProfilingClockSuppliesSignalAndPm4Timestamps) {
+  constexpr uint64_t kClockStart = 1000;
+  uint64_t clock = kClockStart;
+  cp->set_profiling_clock([&] { return clock++; });
+
+  constexpr uint64_t kWritePointer = 0x210;
+  constexpr uint64_t kDoorbell = 0x218;
+  constexpr uint64_t kKernelSignal = 0x800;
+  constexpr uint64_t kIbSignal = 0x840;
+  constexpr uint32_t kIb = 0x900;
+  constexpr uint32_t kReleaseOutput = 0xb00;
+  constexpr uint32_t kCopyOutput = 0xb08;
+  constexpr uint64_t kKernelDescriptor = 0x3000;
+  constexpr uint64_t kKernelCode = 0x3100;
+  constexpr uint32_t kSignalValueOffset = 8;
+  constexpr uint32_t kSignalStartOffset = 32;
+  constexpr uint32_t kSignalEndOffset = 40;
+
+  // RELEASE_MEM with DATA_SEL 3 and COPY_DATA from source 9 both write the GPU
+  // clock, 64 bits wide.
+  const std::array words{0xc0064900u, 0x528u,
+                         3u << 29,    kReleaseOutput,
+                         0u,          0u,
+                         0u,          0u,
+                         0xc0044000u, 9u | (5u << 8) | (1u << 16),
+                         0u,          0u,
+                         kCopyOutput, 0u};
+  for (size_t index = 0; index < words.size(); ++index) {
+    memory->store<uint32_t>(kIb + index * 4, words[index]);
+  }
+  // An all-default kernel descriptor whose entry is a lone s_endpgm.
+  memory->store<int64_t>(kKernelDescriptor + 16, int64_t{kKernelCode - kKernelDescriptor});
+  memory->store<uint32_t>(kKernelCode, 0xbf810000u);
+  hsa_kernel_dispatch_packet_t kernel{};
+  kernel.header = HSA_PACKET_TYPE_KERNEL_DISPATCH;
+  kernel.setup = 1;
+  kernel.workgroup_size_x = kernel.workgroup_size_y = kernel.workgroup_size_z = 1;
+  kernel.grid_size_x = kernel.grid_size_y = kernel.grid_size_z = 1;
+  kernel.kernel_object = kKernelDescriptor;
+  kernel.completion_signal.handle = kKernelSignal;
+  memory->store(kRing, kernel);
+  memory->store(kRing + kAqlPacketBytes, test::make_pm4_ib_packet(kIb, words.size(), kIbSignal));
+  memory->store<uint64_t>(kKernelSignal + kSignalValueOffset, 1);
+  memory->store<uint64_t>(kIbSignal + kSignalValueOffset, 1);
+  memory->store<uint64_t>(kWritePointer, 2);
+  memory->store<uint64_t>(kDoorbell, 2);
+  ASSERT_NE(cp->register_queue({.address_space = address_space,
+                                .process_id = kProcessId,
+                                .queue_id = 1,
+                                .ring_base_va = kRing,
+                                .ring_size = 2 * kAqlPacketBytes,
+                                .read_ptr_va = kReadPointer,
+                                .write_ptr_va = kWritePointer,
+                                .doorbell_va = kDoorbell,
+                                .doorbell_mode = QueueDoorbellMode::VmPolled}),
+            0u);
+  engine->schedule_event_now(cp->doorbell_event());
+  const auto signalled = [&](uint64_t signal) {
+    return memory->load<uint64_t>(signal + kSignalValueOffset) == 0;
   };
-
-  explicit RecordingDispatchObserver(CommandProcessor &cp) : cp_(cp) {}
-
-  void dispatch_admitted(const KernelDispatchInfo &info, simdojo::Tick tick) override {
-    admitted.push_back({info.dispatch_id, tick, cp_.profiling_timestamp()});
-    grid_size_x = info.grid_size_x;
-  }
-  void dispatch_retired(uint32_t dispatch_id, simdojo::Tick tick) override {
-    retired.push_back({dispatch_id, tick, cp_.profiling_timestamp()});
-  }
-
-  std::vector<Report> admitted, retired;
-  uint32_t grid_size_x = 0;
-
-private:
-  CommandProcessor &cp_;
-};
-
-using Pm4DispatchObserverTest = Pm4DispatchFlushTest;
-
-TEST_F(Pm4DispatchObserverTest, ObserverHearsAdmissionAndRetirementOnce) {
-  auto observer = std::make_shared<RecordingDispatchObserver>(*cp);
-  cp->add_dispatch_observer(observer);
-  expected_success = true;
-  ASSERT_NO_FATAL_FAILURE(submit_dispatch(true));
-  for (uint32_t i = 0; i < 10000 && !completions; ++i) {
+  for (unsigned step = 0; step < 1000 && !(signalled(kKernelSignal) && signalled(kIbSignal));
+       ++step) {
     service();
   }
-  EXPECT_EQ(completions, 1u);
-  ASSERT_EQ(plugin->begins.size(), 1u);
-  ASSERT_EQ(observer->admitted.size(), 1u);
-  ASSERT_EQ(observer->retired.size(), 1u);
-  // The id is the one plugins and the dispatch's waves see.
-  EXPECT_EQ(observer->admitted.front().dispatch_id, plugin->begins.front());
-  EXPECT_EQ(observer->retired.front().dispatch_id, plugin->begins.front());
-  EXPECT_EQ(observer->grid_size_x, 1u);
-  EXPECT_LE(observer->admitted.front().tick, observer->retired.front().tick);
-}
+  ASSERT_TRUE(signalled(kKernelSignal));
+  ASSERT_TRUE(signalled(kIbSignal));
+  EXPECT_FALSE(cp->queue_faulted_for_test(1, kProcessId));
 
-/// A dispatch executed in clocked mode.
-class Pm4ClockedDispatchObserverTest : public Pm4DispatchFlushTest {
-protected:
-  static constexpr simdojo::Tick kTicksPerNanosecond = simdojo::TICKS_PER_SECOND / 1'000'000'000;
-
-  Pm4ClockedDispatchObserverTest() {
-    engine_settings = R"("max_ticks":1000000000,"num_threads":1,"exec_mode":"clocked")";
+  const auto expect_from_clock = [&](uint64_t address) {
+    SCOPED_TRACE(address);
+    const uint64_t stamp = memory->load<uint64_t>(address);
+    EXPECT_GE(stamp, kClockStart);
+    EXPECT_LT(stamp, clock);
+    return stamp;
+  };
+  for (const uint64_t signal : {kKernelSignal, kIbSignal}) {
+    const uint64_t start = expect_from_clock(signal + kSignalStartOffset);
+    const uint64_t end = expect_from_clock(signal + kSignalEndOffset);
+    EXPECT_LT(start, end);
   }
-
-  simdojo::Tick now() const { return engine->context(cp->partition_id()).current_tick(); }
-
-  /// Admit one dispatch, then let a simulated microsecond pass, however long the
-  /// host takes to simulate it. Returns the admission report.
-  RecordingDispatchObserver::Report admit_and_wait_a_microsecond() {
-    auto observer = std::make_shared<RecordingDispatchObserver>(*cp);
-    cp->add_dispatch_observer(observer);
-    submit_dispatch(true);
-    for (uint32_t i = 0; i < 10000 && observer->admitted.empty(); ++i) {
-      service();
-    }
-    EXPECT_EQ(observer->admitted.size(), 1u);
-    if (observer->admitted.empty()) {
-      return {};
-    }
-    const RecordingDispatchObserver::Report admitted = observer->admitted.front();
-    const simdojo::Tick until = admitted.tick + 1000 * kTicksPerNanosecond;
-    for (uint32_t i = 0; i < 10'000'000 && now() < until; ++i) {
-      service();
-    }
-    EXPECT_GE(now(), until);
-    return admitted;
-  }
-};
-
-TEST_F(Pm4ClockedDispatchObserverTest, ProfilingTimestampsFollowSimulatedTime) {
-  const RecordingDispatchObserver::Report admitted = admit_and_wait_a_microsecond();
-  ASSERT_FALSE(HasFailure());
-  const simdojo::Tick later = now();
-  // The stamps differ by the simulated time between them, in GPU clock ticks;
-  // each stamp rounds down to a whole tick.
-  const uint64_t stamp = cp->profiling_timestamp();
-  const double simulated_ns =
-      static_cast<double>(later / kTicksPerNanosecond - admitted.tick / kTicksPerNanosecond);
-  EXPECT_NEAR(static_cast<double>(stamp - admitted.timestamp),
-              simulated_ns * gpu_clock_mhz(rocjitsu::IsaFamily::Cdna3) / 1000.0, 1.0);
-}
-
-TEST_F(Pm4ClockedDispatchObserverTest, ProfilingTimestampsStayMonotonicAcrossEngineGenerations) {
-  ASSERT_NO_FATAL_FAILURE(admit_and_wait_a_microsecond());
-  const simdojo::Tick before_tick = now();
-  const uint64_t before = cp->profiling_timestamp();
-  // A rebuilt engine restarts its ticks; the stamps must not follow them back.
-  engine->shutdown();
-  util::StringDiagnostic diagnostic;
-  ASSERT_TRUE(engine->create(diagnostic.emitter()).succeeded()) << diagnostic.message();
-  service();
-  ASSERT_LT(now(), before_tick);
-  EXPECT_GE(cp->profiling_timestamp(), before);
+  expect_from_clock(kReleaseOutput);
+  expect_from_clock(kCopyOutput);
 }
 
 TEST_F(Pm4DispatchFlushTest, MismatchedProcessIdFaultsBeforeDispatch) {

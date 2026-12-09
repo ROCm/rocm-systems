@@ -50,9 +50,6 @@ public:
   /// every participating XCD can be woken: the owner to fire the completion
   /// signal, and any peer parked behind a barrier bit waiting on this dispatch.
   using GridRetiredCallback = std::function<void(const DispatchEntry &entry)>;
-  /// Called once per kernel dispatch, by the CP that read its packet, when the
-  /// whole grid has finished executing and before its completion is published.
-  using ExecutionEndCallback = std::function<void(const DispatchEntry &entry)>;
   /// Returns a timestamp in the GPU clock domain of gpu_timestamp() (see hsa_clock.h).
   using TimestampSource = std::function<uint64_t()>;
 
@@ -71,7 +68,6 @@ public:
     dispatch_retirement_gate_ = std::move(gate);
   }
   void set_grid_retired_callback(GridRetiredCallback cb) { grid_retired_cb_ = std::move(cb); }
-  void set_execution_end_callback(ExecutionEndCallback cb) { execution_end_cb_ = std::move(cb); }
   /// @brief Take dispatch profiling timestamps from @p source.
   /// @details Without one, they are gpu_timestamp() of the compute units' arch.
   /// The source must share the domain of DispatchEntry::profiling_start_timestamp.
@@ -120,7 +116,6 @@ private:
   DispatchRetirementGate dispatch_retirement_gate_;
   DispatchRetiredCallback dispatch_retired_cb_;
   GridRetiredCallback grid_retired_cb_;
-  ExecutionEndCallback execution_end_cb_;
   TimestampSource timestamp_source_;
   std::shared_ptr<ExecutionPluginGroup> plugin_group_ = ExecutionPluginGroup::empty_group();
 };
