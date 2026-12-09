@@ -14839,6 +14839,8 @@ TEST(WrapMicrotestIsolated, DdaIpcLLWideBlocks_AllGatherWindowThatEnvOnlyLowers)
       EXPECT_EQ(window(), on) << "RCCL_DDA_IPC_LL_THRESHOLD above the window";
       g_loadParam = IpcLLParams(96 * kKiB, /*ddaLL=*/-1, /*llThreshold=*/1 * kKiB);
       EXPECT_EQ(window(), (std::vector<uint32_t>{0, 16, 0, 0, 0})) << "RCCL_DDA_IPC_LL_THRESHOLD in it wins";
+      g_loadParam = IpcLLParams(64 * kKiB);
+      EXPECT_EQ(window(), (std::vector<uint32_t>{0, 16, 0, 0, 0})) << "RCCL_DDA_IPC_LL_THRESHOLD at the floor keeps it";
       g_loadParam = IpcLLParams(-1, /*ddaLL=*/-1, /*llThreshold=*/32 * kKiB);
       EXPECT_EQ(window(), off) << "RCCL_DDA_LL_THRESHOLD below it";
       g_loadParam = IpcLLParams(0, /*ddaLL=*/-1, /*llThreshold=*/1 * kMiB);
@@ -15014,6 +15016,14 @@ TEST(WrapMicrotestIsolated, SelectAlltoAll_Gfx942IpcLLInItsWideWindow) {
       }
       g_loadParam = IpcLLParams(0);
       EXPECT_EQ(kIpc, select(128, false).algo) << "RCCL_DDA_IPC_LL_THRESHOLD=0";
+      // RCCL_DDA_THRESHOLD=0 drops IPC Simple; the entry gate still admits the gfx942 window.
+      g_loadParam = IpcLLParams(-1, -1, -1, /*vmmThreshold=*/0);
+      const int noSimple = select(128, false).algo;
+      if (gfx942) {
+        EXPECT_EQ(kLL, noSimple) << "RCCL_DDA_THRESHOLD=0";
+      } else {
+        EXPECT_TRUE(noSimple != kLL && noSimple != kIpc) << "RCCL_DDA_THRESHOLD=0: algo " << noSimple;
+      }
       DeleteCommWithArch(comm);
     }
   });
