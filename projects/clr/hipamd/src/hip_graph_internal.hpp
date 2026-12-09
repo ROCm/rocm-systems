@@ -1399,6 +1399,9 @@ class GraphExecSegmented : public GraphExecBase {
     // 64-byte aligned so NT copies from this buffer can use aligned SIMD loads.
     amd::AlignedVector64<uint8_t> flatPacketData;
     std::vector<uint32_t> validPacketFullHeaders;
+    // Whether the flat buffer may hold format-4 packets, whose launch descriptor pointers the
+    // dispatch fills in per ring slot.
+    bool flatHasLaunchDescriptors = false;
 
     // Pre-built flat metadata buffer (kMetadataPktSize per AQL packet).
     std::vector<uint8_t> flatMetadataData;
@@ -1407,6 +1410,7 @@ class GraphExecSegmented : public GraphExecBase {
     // Allows the fast flat-dispatch path even in the partially-disabled case.
     amd::AlignedVector64<uint8_t> filteredFlatPacketData;
     std::vector<uint32_t> filteredValidPacketFullHeaders;
+    bool filteredHasLaunchDescriptors = false;
     std::vector<uint8_t> filteredFlatMetadataData;
     bool filteredCacheValid = false;
     // Slot of each dispatchPackets entry in the filtered buffers, or kNotFiltered when its

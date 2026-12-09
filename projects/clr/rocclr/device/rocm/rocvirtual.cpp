@@ -2767,7 +2767,8 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
                                             const std::vector<uint32_t>& validFullHeaders,
                                             amd::AccumulateCommand* vcmd, bool attach_signal,
                                             bool pre_patched, bool blocking,
-                                            const std::vector<uint8_t>* flatMetadataData) {
+                                            const std::vector<uint8_t>* flatMetadataData,
+                                            bool hasLaunchDescriptors) {
   // Both base and ext kernel dispatch packets place kernel_object at the same offset.
   static_assert(offsetof(hsa_kernel_dispatch_packet_t, kernel_object) ==
                     offsetof(hsa_amd_ext_kernel_dispatch_packet_t, kernel_object),
@@ -3009,7 +3010,8 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
   // pointer is filled in here, per replay, once the slot is known. Without a metadata ring
   // the field stays as captured (NULL = no launch descriptor).
   uint8_t* const metaBaseForLd =
-      (flatMetadataData != nullptr && metadata_preloader_.HasMetadataQueue())
+      (hasLaunchDescriptors && flatMetadataData != nullptr &&
+       metadata_preloader_.HasMetadataQueue())
           ? static_cast<uint8_t*>(metadata_preloader_.GetQueueBase())
           : nullptr;
   auto patchLaunchDescriptor = [&](hsa_kernel_dispatch_packet_t* pkt, size_t i, uint64_t slotIdx) {

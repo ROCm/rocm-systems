@@ -1456,7 +1456,8 @@ class VirtualDevice : public amd::ReferenceCountedObject {
                                           bool attach_signal = false,
                                           bool pre_patched = false,
                                           bool blocking = false,
-                                          const std::vector<uint8_t>* flatMetadataData = nullptr) {
+                                          const std::vector<uint8_t>* flatMetadataData = nullptr,
+                                          bool hasLaunchDescriptors = true) {
     return false;
   }
 

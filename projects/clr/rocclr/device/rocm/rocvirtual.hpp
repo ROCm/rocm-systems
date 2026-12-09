@@ -1093,7 +1093,8 @@ class VirtualGPU : public device::VirtualDevice {
                                   bool attach_signal = false,
                                   bool pre_patched = false,
                                   bool blocking = false,
-                                  const std::vector<uint8_t>* flatMetadataData = nullptr) override;
+                                  const std::vector<uint8_t>* flatMetadataData = nullptr,
+                                  bool hasLaunchDescriptors = true) override;
 
   template <typename AqlPacket> bool dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header,
                                                               uint16_t rest, bool blocking,
