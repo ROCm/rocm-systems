@@ -79,6 +79,7 @@ enum gpu_id_t
     GFX115X_GPU_ID,  // Gfx11.5x id
     GFX117X_GPU_ID,  // Gfx11.7x id
     GFX12_GPU_ID,    // generic Gfx12 id
+    GFX1251_GPU_ID,  // Gfx1251 GPU id
     MI450_GPU_ID,    // Mi450 GPU id
 };
 
@@ -343,6 +344,8 @@ private:
     static Pm4Factory* Mi300Create(const AgentInfo* agent_info);
     // Create MI350 factory
     static Pm4Factory* Mi350Create(const AgentInfo* agent_info);
+    // Create Gfx1251 factory
+    static Pm4Factory* Gfx1251Create(const AgentInfo* agent_info);
     // Create MI450 factory
     static Pm4Factory* Mi450Create(const AgentInfo* agent_info);
 
@@ -411,6 +414,7 @@ Pm4Factory::Create(const AgentInfo* agent_info, gpu_id_t gpu_id, bool concurrent
             case MI200_GPU_ID: it->second = Mi200Create(agent_info); break;
             case MI300_GPU_ID: it->second = Mi300Create(agent_info); break;
             case MI350_GPU_ID: it->second = Mi350Create(agent_info); break;
+            case GFX1251_GPU_ID: it->second = Gfx1251Create(agent_info); break;
             case MI450_GPU_ID: it->second = Mi450Create(agent_info); break;
             default: throw aql_profile_exc_val<gpu_id_t>("GPU id error", gpu_id);
         }
@@ -510,6 +514,7 @@ Pm4Factory::GetGpuId(std::string_view gfx_ip)
                                                                {"gfx115", GFX115X_GPU_ID},
                                                                {"gfx117", GFX117X_GPU_ID},
                                                                {"gfx11", GFX11_GPU_ID},
+                                                               {"gfx1251", GFX1251_GPU_ID},
                                                                {"gfx125", MI450_GPU_ID},
                                                                {"gfx12", GFX12_GPU_ID}};
 
