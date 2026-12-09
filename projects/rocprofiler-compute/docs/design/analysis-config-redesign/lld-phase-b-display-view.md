@@ -170,8 +170,9 @@ selection read the views, with each metric from the metric library:
 | Counter grouping inspector, membw tree spec check | `tools/` | The metrics of the views (`load_views()`, `metric_views/loader.py`) and the metric library |
 | Metric health report | `tools/` | `arch_panel_configs()` |
 
-A numeric `-b` id or numeric set id selects the row at that position in the views, the
-id analyze shows.
+A metric view id in `-b` selects the metric at that position in the views, the id
+analyze shows. `--set` selects the metric library ids of a library set
+(`metric_library/{arch}/sets.yaml`).
 
 **No fallback release:** the cutover release makes the new path the only path and removes
 the old one: `analysis_configs/` (the panel files, the config templates and
@@ -195,12 +196,12 @@ import `metric_views/analysis_views.py`.
 **`Collectables.of_arch()` in the metric library loader** -- returns the formulas of
 `MetricLibrary.collectables`; `analysis_configs/collectables/` is removed.
 
-**`-b` / `--filter-blocks`** (step 2) -- string metric IDs are the primary format. A
-numeric ID still selects the row at its position and prints a deprecation warning that
-names the row's string IDs:
+**`-b` / `--filter-blocks`** -- metric library ids are the primary format. A metric view
+id still selects the metric at its position and prints a deprecation warning that names
+its metric library id:
 
 ```
-WARNING Numeric metric id '11.2.2' is deprecated. Use 'compute.salu_util' instead.
+WARNING Metric view id '11.2.2' is deprecated. Use metric id 'compute.salu_util' instead.
 ```
 
 `convert_metric_id_to_panel_info()` remains during the deprecation window for
@@ -210,7 +211,7 @@ backward compatibility.
 
 | Tool | What changes |
 |---|---|
-| `validate_sets_metric_ids.py` | Checks the numeric set files against the views, and the library sets against the numeric set files, until `--set` reads the library sets; deleted with the numeric set files. `tools/validate_metric_library.py` checks the string-ID sets. |
+| `validate_sets_metric_ids.py` | Deleted with the numeric set files; `tools/validate_metric_library.py` checks the library sets. |
 | `verify_against_config_template.py`, `parse_config_template.py` | Deleted with the config templates. `tools/validate_metric_library.py` checks the library, and that the views show each of its metrics. |
 | `metric_description_manager.py` | Reads the views and the library. It writes a staging file per arch with `plain`, `rst` and `unit` (`tools/config_management/metric_descriptions/<arch>.yaml`), and a docs file per arch with `rst` and `unit` (`docs/data/metrics/<arch>_metrics.yaml`). A dict per arch gives the docs section of each table. |
 | `hash_manager.py`, `hash_checker.py`, `master_config_workflow_script.py` | `sync_metric_config.py` replaces `hash_manager.py` and `master_config_workflow_script.py`. It syncs the description files and writes `.config_hashes.json`, the MD5 hash of each library, view and description file. `hash_checker.py` (the `hash-check` pre-commit hook) compares the hashes. |
@@ -238,9 +239,9 @@ backward compatibility.
 Sets are defined in Layer 2 (see [Sets migration](lld-phase-a-metric-library.md#sets-migration)). What Layer 3 decides is how a
 set's results are shown:
 
-- **Which panels analyze shows after `profile --set`.** Today the set's numeric IDs are
-  saved as `filter_blocks` and select panels. A string ID such as `compute.salu_util`
-  appears in several panels (e.g. 2 and 11), so the views must decide. This is HLD OQ2.
-- **What `--list-sets` prints.** Today it prints numeric IDs.
-
-When `--set` switches to the Layer 2 sets, these display rules are in place.
+- **Which metrics analyze shows after `profile --set`.** The set's metric library ids
+  are saved as `filter_blocks`, and analyze filters metrics by them as `-b` does: each
+  id selects the metric in every table that shows it (`MetricIdMap.view_ids()`), so
+  `compute.salu_util` shows in both panels 2 and 11. A flat set view is HLD OQ2.
+- **What `--list-sets` prints.** Each set's option and title, and the name and metric
+  library id of each of its metrics.
