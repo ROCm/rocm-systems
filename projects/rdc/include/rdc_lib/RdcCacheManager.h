@@ -52,6 +52,8 @@ class RdcCacheManager {
   virtual rdc_status_t rdc_job_start_stats(const char job_id[64], const rdc_group_info_t& group,
                                            const rdc_field_group_info_t& finfo,
                                            const rdc_gpu_gauges_t& gpu_gauges) = 0;
+  // Called when the whole start of a job has worked; rdc_job_get_stats() finds it from then on.
+  virtual void rdc_job_start_done(const char job_id[64]) = 0;
   virtual rdc_status_t rdc_job_stop_stats(const char job_id[64],
                                           const rdc_gpu_gauges_t& gpu_gauge) = 0;
   virtual rdc_status_t rdc_update_job_stats(uint32_t gpu_index, const std::string& job_id,

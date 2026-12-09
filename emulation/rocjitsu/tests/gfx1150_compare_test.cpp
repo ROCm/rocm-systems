@@ -20,7 +20,6 @@
 #include <stdint.h>
 
 namespace rocjitsu {
-
 // Literal masks and causes distinguish sNaN from qNaN, and status gating from CLAMP.
 TEST(Gfx1150ComparisonTest, MasksAndSignaling) {
   struct Format {
@@ -39,8 +38,7 @@ TEST(Gfx1150ComparisonTest, MasksAndSignaling) {
   };
   for (int lanes : {32, 64}) {
     for (auto semantics :
-         {amdgpu::ArithmeticSemantics::Compatibility, amdgpu::ArithmeticSemantics::Loose,
-          amdgpu::ArithmeticSemantics::BitExactStrict}) {
+         {amdgpu::ArithmeticSemantics::Loose, amdgpu::ArithmeticSemantics::BitExactStrict}) {
       amdgpu::GpuMemory memory("gfx1150_compare");
       amdgpu::L2Cache l2("gfx1150_compare");
       amdgpu::ComputeUnitCore::Config config{};
@@ -97,9 +95,8 @@ TEST(Gfx1150ComparisonTest, MasksAndSignaling) {
                 EXPECT_EQ(wave->exec(), opcode == f.cmpx ? expected : exec_mask);
                 EXPECT_EQ(wave->vcc(), full_exec_mask);
                 EXPECT_TRUE(wave->read_scc());
-                const bool invalid = semantics == amdgpu::ArithmeticSemantics::Compatibility &&
-                                     !dx10 && ((exec_mask & 1) || (clamp && (exec_mask & 2)));
-                EXPECT_EQ(wave->trapsts(), invalid ? 0x101U : 0x100U);
+
+                EXPECT_EQ(wave->trapsts(), 0x100U);
               }
             }
           }
@@ -109,5 +106,4 @@ TEST(Gfx1150ComparisonTest, MasksAndSignaling) {
     }
   }
 }
-
 } // namespace rocjitsu

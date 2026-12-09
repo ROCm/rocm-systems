@@ -27,20 +27,22 @@ THE SOFTWARE.
 // - GPU parameters reports each GPU under its own entry, reads the critical
 //   voltage limits with the GPU's handle, compares no limit that reads as 0, and
 //   skips a GPU that compared nothing;
-// - compute processes asks AMD SMI for each process's GPUs with a real list
-//   (AMD SMI rejects a NULL one), retries a process list that grew between its
-//   count and its fill, bounds the count, reports only the group's GPUs, and
-//   leaves out the process that runs it;
+// - compute processes places each process through the slot each entity of the
+//   group maps to, so that a partition's processes are found as well, counts a
+//   process only on evidence that it uses a GPU (a vram_usage or a cu_occupancy
+//   above 0 that AMD SMI could read), asks AMD SMI for each process's GPUs with
+//   a real list (AMD SMI rejects a NULL one), retries a process list that grew
+//   between its count and its fill, bounds the count, reports only the group's
+//   GPUs, and leaves out the process that runs it;
 // - every text is cut after a whole sentence or entry and says how many are left out;
-// - a group without GPUs, and a module that returns without a result, give Skip;
+// - a group without GPUs, a group of which no GPU can be found, and a module
+//   that returns without a result, give Skip;
 // - the module bounds the test cases it gathers and the group size, and logs a
 //   custom-config run at debug level only.
 //
 // This binary builds RdcSmiDiagnosticImpl.cc and RdcDiagnosticModule.cc itself,
 // with the AMD SMI calls they make replaced by the fakes below, so it needs
-// neither a GPU nor librdc. It uses no symbol the files did not have before, so
-// it also builds against the old code. It is linked with --wrap=getpid (see
-// kOwnPid).
+// neither a GPU nor librdc. It is linked with --wrap=getpid (see kOwnPid).
 
 #include <gtest/gtest.h>
 #include <sys/mman.h>
@@ -53,6 +55,7 @@ THE SOFTWARE.
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
@@ -86,6 +89,59 @@ int gpu_of(amdsmi_processor_handle handle) {
     if (handle == &g_gpus[i]) return static_cast<int>(i);
   }
   return -1;
+}
+
+// Each partition entity a case built and the slot it holds. A physical GPU is
+// its own slot, because AMD SMI builds its GPUs in rocm_smi's order; a
+// partition's slot is the one its case gave it.
+std::map<uint32_t, uint32_t> g_partition_slots;
+int g_handle_calls = 0;  // calls of get_processor_handle_from_id
+int g_slot_calls = 0;    // calls of get_gpu_slot_from_entity
+
+// The slot a partition entity holds, and the id itself for every other entity.
+uint32_t slot_of_entity(uint32_t entity_id) {
+  const auto partition = g_partition_slots.find(entity_id);
+  return partition == g_partition_slots.end() ? entity_id : partition->second;
+}
+
+// The entity id of the partition (socket, processor), as RDC's lookups read
+// one. It maps to no slot, so the fakes answer NOT_FOUND for it.
+uint32_t partition_on_no_slot(uint32_t socket, uint32_t processor) {
+  rdc_entity_info_t info = {};
+  info.device_index = socket;
+  info.instance_index = processor;
+  info.entity_role = RDC_DEVICE_ROLE_PARTITION_INSTANCE;
+  info.device_type = RDC_DEVICE_TYPE_GPU;
+  return rdc_get_entity_index_from_info(info);
+}
+
+// The entity id of CPU `index`, which a group can hold next to GPUs.
+uint32_t cpu_entity(uint32_t index) {
+  rdc_entity_info_t info = {};
+  info.device_index = index;
+  info.entity_role = RDC_DEVICE_ROLE_PHYSICAL;
+  info.device_type = RDC_DEVICE_TYPE_CPU;
+  return rdc_get_entity_index_from_info(info);
+}
+
+// The same, on the given slot of the fake GPU table.
+uint32_t partition_on_slot(uint32_t socket, uint32_t processor, uint32_t slot) {
+  const uint32_t entity_id = partition_on_no_slot(socket, processor);
+  g_partition_slots[entity_id] = slot;
+  return entity_id;
+}
+
+// The entity id of a CPU with the partition role at (socket, processor), which RDC's lookup
+// reads as the GPU partition at that place, here the given slot.
+uint32_t cpu_partition_on_slot(uint32_t socket, uint32_t processor, uint32_t slot) {
+  rdc_entity_info_t info = {};
+  info.device_index = socket;
+  info.instance_index = processor;
+  info.entity_role = RDC_DEVICE_ROLE_PARTITION_INSTANCE;
+  info.device_type = RDC_DEVICE_TYPE_CPU;
+  const uint32_t entity_id = rdc_get_entity_index_from_info(info);
+  g_partition_slots[entity_id] = slot;
+  return entity_id;
 }
 
 // What one metric read returns. A key with no entry reads as NOT_SUPPORTED.
@@ -183,6 +239,9 @@ void add_process(uint32_t pid, std::vector<uint32_t> gpus) {
 
 void reset_fake(size_t gpus) {
   g_gpus.assign(gpus, FakeGpu{});
+  g_partition_slots.clear();
+  g_handle_calls = 0;
+  g_slot_calls = 0;
   g_temps.clear();
   g_volts.clear();
   g_volt_calls_without_handle = 0;
@@ -301,14 +360,46 @@ namespace amd {
 namespace rdc {
 amdsmi_status_t get_processor_handle_from_id(uint32_t gpu_id,
                                              amdsmi_processor_handle* processor_handle) {
-  if (gpu_id >= g_gpus.size() || !g_gpus[gpu_id].available) {
+  ++g_handle_calls;
+  // A partition's handle is its slot's, as AMD SMI gives both the same
+  // processor; every other id is a slot of its own. RDC's lookup does not read the type: a
+  // physical CPU names the slot of its index there, and a CPU partition the slot of its place.
+  const rdc_entity_info_t info = rdc_get_info_from_entity_index(gpu_id);
+  const bool physical_cpu = info.device_type == RDC_DEVICE_TYPE_CPU &&
+                            info.entity_role == RDC_DEVICE_ROLE_PHYSICAL &&
+                            info.instance_index == 0;
+  const uint32_t slot = physical_cpu ? info.device_index : slot_of_entity(gpu_id);
+  if (slot >= g_gpus.size() || !g_gpus[slot].available) {
     return AMDSMI_STATUS_NOT_FOUND;
   }
-  *processor_handle = &g_gpus[gpu_id];
+  *processor_handle = &g_gpus[slot];
   return AMDSMI_STATUS_SUCCESS;
 }
-rdc_status_t Smi2RdcError(amdsmi_status_t status) {
-  return status == AMDSMI_STATUS_SUCCESS ? RDC_ST_OK : RDC_ST_SMI_ERROR;
+// A physical GPU (type GPU, role physical, instance 0) is its own slot while the table holds it, a
+// partition is the slot its case gave it, and everything else maps to nothing. Availability is not
+// looked at.
+amdsmi_status_t get_gpu_slot_from_entity(uint32_t entity_id, uint32_t* slot) {
+  ++g_slot_calls;
+  if (slot == nullptr) {
+    return AMDSMI_STATUS_INVAL;
+  }
+  const rdc_entity_info_t info = rdc_get_info_from_entity_index(entity_id);
+  if (info.device_type != RDC_DEVICE_TYPE_GPU) {
+    return AMDSMI_STATUS_NOT_FOUND;
+  }
+  if (info.entity_role == RDC_DEVICE_ROLE_PHYSICAL && info.instance_index == 0) {
+    if (info.device_index >= g_gpus.size()) {
+      return AMDSMI_STATUS_NOT_FOUND;
+    }
+    *slot = info.device_index;
+    return AMDSMI_STATUS_SUCCESS;
+  }
+  const auto partition = g_partition_slots.find(entity_id);
+  if (partition == g_partition_slots.end()) {
+    return AMDSMI_STATUS_NOT_FOUND;
+  }
+  *slot = partition->second;
+  return AMDSMI_STATUS_SUCCESS;
 }
 }  // namespace rdc
 }  // namespace amd
@@ -435,11 +526,13 @@ TEST(SmiDiagTopology, NoAvailablePairToCheck) {
   EXPECT_TRUE(g_weight_calls.empty());
 }
 
+// An unreadable link weight keeps its Fail result, and the check returns RDC_ST_OK, so that rdcd
+// sends the result instead of dropping it.
 TEST(SmiDiagTopology, AWeightErrorNamesBothGpus) {
   reset_fake(3);
   g_failing_pair = {2, 1};
   auto r = topology({1, 2});
-  EXPECT_EQ(g_check_status, RDC_ST_SMI_ERROR);
+  EXPECT_EQ(g_check_status, RDC_ST_OK);
   EXPECT_EQ(r->status, RDC_DIAG_RESULT_FAIL);
   EXPECT_EQ(r->details.code, static_cast<uint32_t>(AMDSMI_STATUS_UNKNOWN_ERROR));
   EXPECT_EQ(text(r->details.msg), "amdsmi_topo_get_link_weight(2,1, &weight) fail");
@@ -482,6 +575,49 @@ TEST(SmiDiagTopology, SixtyFourGpusAreCutAfterAWholePair) {
     pos = end == std::string::npos ? kept.size() : end + 1;
   }
   EXPECT_EQ(pairs + static_cast<size_t>(dropped), 64u * 63u);
+}
+
+// A GPU and a partition on its slot are one processor: there is no link between them to check.
+TEST(SmiDiagTopology, AGpuAndAPartitionOnItsSlotAreNoPair) {
+  reset_fake(2);
+  const uint32_t partition = partition_on_slot(0, 1, 1);
+  g_failing_pair = {1, 1};  // what AMD SMI would answer for one processor twice
+  auto r = topology({1, partition, 0});
+  EXPECT_EQ(g_check_status, RDC_ST_OK);
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_PASS);
+  for (const auto& call : g_weight_calls) {
+    EXPECT_NE(call.first, call.second);
+  }
+}
+
+// Each position of the group is looked up once, before the pairs are walked.
+TEST(SmiDiagTopology, EachGpuIsLookedUpOnce) {
+  reset_fake(3);
+  auto r = topology({0, 1, 2});
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_PASS);
+  EXPECT_EQ(g_handle_calls, 3);
+}
+
+// A GPU that cannot be looked up has no link to check, so its pairs are left out and the others are
+// still checked.
+TEST(SmiDiagTopology, AnUnavailableGpuSkipsItsPairs) {
+  reset_fake(3);
+  g_gpus[1].available = false;
+  auto r = topology({0, 1, 2});
+  EXPECT_EQ(g_check_status, RDC_ST_OK);
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_PASS);
+  EXPECT_EQ(g_weight_calls, (std::vector<std::pair<int, int>>{{0, 2}, {2, 0}}));
+  EXPECT_EQ(info(*r), "0=>2 weight:15 2=>0 weight:15");
+}
+
+// A CPU of the group is no GPU: the lookup would read it as one, here GPU 0's slot.
+TEST(SmiDiagTopology, ACpuOfTheGroupIsNoGpuToPair) {
+  reset_fake(2);
+  auto r = topology({1, cpu_entity(0), cpu_partition_on_slot(0, 1, 0)});
+  EXPECT_EQ(g_check_status, RDC_ST_OK);
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_SKIP);
+  EXPECT_EQ(info(*r), "No pair of available GPUs to check.");
+  EXPECT_TRUE(g_weight_calls.empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -687,6 +823,25 @@ TEST(SmiDiagParameters, ALongInfoTextIsCutAfterAWholeSentence) {
   }
 }
 
+// A CPU of the group is no GPU to check, and gets no entry: the entries are the GPUs'.
+TEST(SmiDiagParameters, ACpuOfTheGroupGetsNoEntry) {
+  reset_fake(2);
+  auto r = parameters({0, cpu_entity(0), cpu_partition_on_slot(0, 1, 1), 1});
+  EXPECT_EQ(g_check_status, RDC_ST_OK);
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_PASS);
+  EXPECT_EQ(entries(*r), (std::vector<std::pair<uint32_t, std::string>>{{0, ""}, {1, ""}}));
+  EXPECT_EQ(info(*r), "GPU 0: 13 limits in range. GPU 1: 13 limits in range.");
+}
+
+TEST(SmiDiagParameters, AGroupOfCpusOnlyIsSkipped) {
+  reset_fake(2);
+  auto r = parameters({cpu_entity(0)});
+  EXPECT_EQ(g_check_status, RDC_ST_OK);
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_SKIP);
+  EXPECT_TRUE(entries(*r).empty());
+  EXPECT_EQ(info(*r), "No GPU of the group could be found.");
+}
+
 // ---------------------------------------------------------------------------
 // Compute processes
 // ---------------------------------------------------------------------------
@@ -754,12 +909,14 @@ TEST(SmiDiagProcesses, NoProcessIsAPass) {
   EXPECT_TRUE(g_fill_capacities.empty());
 }
 
+// A count call that fails keeps its Skip result and its text, and the check returns RDC_ST_OK, so
+// that rdcd sends the result.
 TEST(SmiDiagProcesses, AFailedCountIsSkippedWithItsText) {
   reset_fake(1);
   add_process(100, {0});
   g_plist.count_status = AMDSMI_STATUS_UNKNOWN_ERROR;
   auto r = processes({0});
-  EXPECT_EQ(g_check_status, RDC_ST_SMI_ERROR);
+  EXPECT_EQ(g_check_status, RDC_ST_OK);
   EXPECT_EQ(r->status, RDC_DIAG_RESULT_SKIP);
   EXPECT_EQ(info(*r), "Fail to retrieve process information from amd_smi_lib");
   EXPECT_TRUE(g_fill_capacities.empty());
@@ -847,8 +1004,8 @@ TEST(SmiDiagProcesses, ACountAboveTheBoundIsRefusedWithoutAFill) {
 }
 
 // A count of UINT32_MAX would size a 137 GB list (4294967295 x 32 bytes). The
-// child that runs it limits its address space first, so the old code's
-// allocation fails there instead of exhausting the host.
+// child that runs it limits its address space first, so that a check that sized
+// such a list would fail there instead of exhausting the host.
 TEST(SmiDiagProcesses, ACountOfUint32MaxIsRefusedWithoutAllocating) {
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
   GTEST_SKIP() << "ASan and TSan reserve terabytes of address space: no RLIMIT_AS can bound this";
@@ -905,12 +1062,14 @@ TEST(SmiDiagProcesses, ACountOfUint32MaxIsRefusedWithoutAllocating) {
       << "child status " << status << (WIFSIGNALED(status) ? " (signal)" : "");
 }
 
+// A fill that fails keeps its Skip result and its text, and the check returns RDC_ST_OK, so that
+// rdcd sends the result.
 TEST(SmiDiagProcesses, AFillThatFailsOtherwiseIsSkippedWithItsText) {
   reset_fake(1);
   add_process(100, {0});
   g_plist.fill_status = AMDSMI_STATUS_UNKNOWN_ERROR;
   auto r = processes({0});
-  EXPECT_EQ(g_check_status, RDC_ST_SMI_ERROR);
+  EXPECT_EQ(g_check_status, RDC_ST_OK);
   EXPECT_EQ(r->status, RDC_DIAG_RESULT_SKIP);
   EXPECT_EQ(info(*r), "Fail to retrieve process information from amd_smi_lib");
 }
@@ -934,7 +1093,7 @@ TEST(SmiDiagProcesses, TheProcessRunningTheCheckIsLeftOut) {
   const uint32_t self = kOwnPid;
   reset_fake(2);
   add_process(self, {1});
-  g_plist.procs[0].cu_occupancy = UINT32_MAX;  // not available, as on lsttdev6's GPUs
+  g_plist.procs[0].cu_occupancy = UINT32_MAX;  // not available
   auto r = processes({0, 1});
   EXPECT_EQ(g_check_status, RDC_ST_OK);
   EXPECT_EQ(r->status, RDC_DIAG_RESULT_PASS);
@@ -1088,21 +1247,35 @@ TEST(SmiDiagProcesses, NoReadableGpuListIsSkipped) {
   EXPECT_EQ(r->per_gpu_result_count, 0u);
 }
 
+// A process that holds memory is reported, and the values AMD SMI could not read print as "n/a".
 TEST(SmiDiagProcesses, ValuesAmdSmiCannotReadPrintAsNotAvailable) {
   reset_fake(1);
   add_process(100, {0});
-  g_plist.procs[0].cu_occupancy = UINT32_MAX;
-  g_plist.procs[0].vram_usage = UINT64_MAX;
+  g_plist.procs[0].vram_usage = 4096;
   g_plist.procs[0].sdma_usage = UINT64_MAX;
+  g_plist.procs[0].cu_occupancy = UINT32_MAX;
   auto r = processes({0});
   EXPECT_EQ(r->status, RDC_DIAG_RESULT_FAIL);
-  EXPECT_EQ(info(*r), "Process: 100, vram_usage: n/a, sdma_usage: n/a, cu_occupancy: n/a.");
+  EXPECT_EQ(info(*r), "Process: 100, vram_usage: 4096, sdma_usage: n/a, cu_occupancy: n/a.");
+}
+
+// A process that occupies CUs is reported, and a vram_usage AMD SMI could not read prints as "n/a".
+TEST(SmiDiagProcesses, AnUnreadableVramUsagePrintsAsNotAvailable) {
+  reset_fake(1);
+  add_process(100, {0});
+  g_plist.procs[0].vram_usage = UINT64_MAX;
+  g_plist.procs[0].sdma_usage = UINT64_MAX;
+  g_plist.procs[0].cu_occupancy = 7;
+  auto r = processes({0});
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_FAIL);
+  EXPECT_EQ(info(*r), "Process: 100, vram_usage: n/a, sdma_usage: n/a, cu_occupancy: 7.");
 }
 
 TEST(SmiDiagProcesses, AListReportedLongerThanWrittenAddsNoProcess) {
   // Hardening: a library that reports more than it wrote, or more than the room.
-  // An entry it did not write reads as process 0 with a CU occupancy of 0, which
-  // is skipped: were it not, the GPU list below would place it on GPU 0.
+  // An entry it did not write reads as process 0 with no memory and no CU
+  // occupancy, which is no evidence that it uses a GPU and is left out: were it
+  // not, the GPU list below would place it on GPU 0.
   reset_fake(1);
   add_process(100, {0});
   g_gpu_lists[0].gpus = {0};
@@ -1119,6 +1292,144 @@ TEST(SmiDiagProcesses, AListReportedLongerThanWrittenAddsNoProcess) {
   r = processes({0});
   EXPECT_EQ(entries(*r),
             (std::vector<std::pair<uint32_t, std::string>>{{0, "Running process: 100"}}));
+}
+
+// A partition's processes are found, because the process is placed through the slot the partition
+// entity maps to.
+TEST(SmiDiagProcesses, AProcessOnAPartitionIsReported) {
+  reset_fake(2);
+  const uint32_t partition = partition_on_slot(0, 1, 1);
+  add_process(100, {1});  // on rocm_smi index 1, which is slot 1
+  auto r = processes({partition});
+  EXPECT_EQ(g_check_status, RDC_ST_OK);
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_FAIL);
+  EXPECT_EQ(entries(*r),
+            (std::vector<std::pair<uint32_t, std::string>>{{partition, "Running process: 100"}}));
+  EXPECT_EQ(info(*r), "Process: 100, vram_usage: 4096, sdma_usage: 0, cu_occupancy: 1.");
+}
+
+// Two entities of one slot both get the row, each under its own entity id.
+TEST(SmiDiagProcesses, APhysicalGpuAndAPartitionOnOneSlotBothGetTheRow) {
+  reset_fake(2);
+  const uint32_t partition = partition_on_slot(0, 1, 1);
+  add_process(100, {1});
+  auto r = processes({1, partition});
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_FAIL);
+  EXPECT_EQ(entries(*r), (std::vector<std::pair<uint32_t, std::string>>{
+                             {1, "Running process: 100"}, {partition, "Running process: 100"}}));
+  EXPECT_EQ(info(*r), "Process: 100, vram_usage: 4096, sdma_usage: 0, cu_occupancy: 1.");
+}
+
+// A group that holds an entity twice maps it once, so that the slot lookup costs one call per
+// distinct entity.
+TEST(SmiDiagProcesses, EachDistinctEntityIsMappedOnce) {
+  reset_fake(2);
+  const uint32_t partition = partition_on_slot(0, 1, 1);
+  add_process(100, {1});
+  auto r = processes({0, 1, 1, partition, partition});
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_FAIL);
+  EXPECT_EQ(g_slot_calls, 3);  // 0, 1 and the partition
+}
+
+// A group of which no GPU can be found is skipped before the process list is read, so that its
+// result does not depend on processes elsewhere on the host.
+TEST(SmiDiagProcesses, AGroupWithNoGpuThatCanBeFoundIsSkippedWithoutReadingTheList) {
+  reset_fake(2);
+  const uint32_t missing = partition_on_no_slot(5, 1);
+  add_process(100, {0});  // on a GPU outside the group
+  auto r = processes({missing});
+  EXPECT_EQ(g_check_status, RDC_ST_OK);
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_SKIP);
+  EXPECT_EQ(info(*r), "No GPU of the group could be found.");
+  EXPECT_EQ(r->per_gpu_result_count, 0u);
+  EXPECT_EQ(g_plist_calls, 0);
+}
+
+// A process that holds GPU memory between kernels counts, whatever its CU occupancy.
+TEST(SmiDiagProcesses, AProcessHoldingMemoryWithoutOccupancyIsReported) {
+  reset_fake(1);
+  add_process(100, {0});
+  g_plist.procs[0].vram_usage = 4096;
+  g_plist.procs[0].cu_occupancy = 0;
+  auto r = processes({0});
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_FAIL);
+  EXPECT_EQ(entries(*r),
+            (std::vector<std::pair<uint32_t, std::string>>{{0, "Running process: 100"}}));
+  EXPECT_EQ(info(*r), "Process: 100, vram_usage: 4096, sdma_usage: 0, cu_occupancy: 0.");
+}
+
+// A process that holds no GPU memory and whose occupancy AMD SMI cannot read is no workload, such
+// as an idle server that keeps its GPUs open.
+TEST(SmiDiagProcesses, AProcessWithoutMemoryOrReadableOccupancyIsLeftOut) {
+  reset_fake(1);
+  add_process(100, {0});
+  g_plist.procs[0].vram_usage = 0;
+  g_plist.procs[0].cu_occupancy = UINT32_MAX;
+  auto r = processes({0});
+  EXPECT_EQ(g_check_status, RDC_ST_OK);
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_PASS);
+  EXPECT_EQ(info(*r), "No processes running on the group's GPUs.");
+  EXPECT_EQ(r->per_gpu_result_count, 0u);
+}
+
+// A field at its own type's maximum is a value AMD SMI could not read, not use of a GPU.
+TEST(SmiDiagProcesses, UnreadableValuesAreNoEvidence) {
+  reset_fake(1);
+  add_process(100, {0});
+  g_plist.procs[0].vram_usage = UINT64_MAX;
+  g_plist.procs[0].cu_occupancy = 0;
+  auto r = processes({0});
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_PASS);
+  EXPECT_EQ(info(*r), "No processes running on the group's GPUs.");
+
+  reset_fake(1);
+  add_process(101, {0});
+  g_plist.procs[0].vram_usage = UINT64_MAX;
+  g_plist.procs[0].cu_occupancy = UINT32_MAX;
+  r = processes({0});
+  EXPECT_EQ(g_check_status, RDC_ST_OK);
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_PASS);
+  EXPECT_EQ(info(*r), "No processes running on the group's GPUs.");
+  EXPECT_EQ(r->per_gpu_result_count, 0u);
+}
+
+// A GPU that AMD SMI cannot hand a handle for right now keeps its slot and its row.
+TEST(SmiDiagProcesses, AProcessOnAnUnavailablePhysicalGpuKeepsItsRow) {
+  reset_fake(2);
+  g_gpus[1].available = false;
+  add_process(100, {1});
+  auto r = processes({0, 1});
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_FAIL);
+  EXPECT_EQ(entries(*r),
+            (std::vector<std::pair<uint32_t, std::string>>{{1, "Running process: 100"}}));
+}
+
+// An entity that maps to nothing gets no row and no sentence, and the check goes on with the
+// others.
+TEST(SmiDiagProcesses, AGpuThatCannotBeFoundLeavesTheOthersChecked) {
+  reset_fake(2);
+  const uint32_t missing = partition_on_no_slot(5, 1);
+  add_process(100, {0});
+  auto r = processes({0, missing});
+  EXPECT_EQ(g_check_status, RDC_ST_OK);
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_FAIL);
+  EXPECT_EQ(entries(*r),
+            (std::vector<std::pair<uint32_t, std::string>>{{0, "Running process: 100"}}));
+  EXPECT_EQ(info(*r), "Process: 100, vram_usage: 4096, sdma_usage: 0, cu_occupancy: 1.");
+  EXPECT_GT(g_plist_calls, 0);
+}
+
+// A process that runs a kernel without memory of its own is reported.
+TEST(SmiDiagProcesses, AProcessRunningWithoutMemoryIsReported) {
+  reset_fake(1);
+  add_process(100, {0});
+  g_plist.procs[0].vram_usage = 0;
+  g_plist.procs[0].cu_occupancy = 5;
+  auto r = processes({0});
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_FAIL);
+  EXPECT_EQ(entries(*r),
+            (std::vector<std::pair<uint32_t, std::string>>{{0, "Running process: 100"}}));
+  EXPECT_EQ(info(*r), "Process: 100, vram_usage: 0, sdma_usage: 0, cu_occupancy: 5.");
 }
 
 // ---------------------------------------------------------------------------
@@ -1155,10 +1466,13 @@ class FakeModule : public amd::rdc::RdcDiagnostic {
     *test_case_count = reported_ != UINT32_MAX ? reported_ : static_cast<uint32_t>(cases_.size());
     return query_status_;
   }
-  rdc_status_t rdc_test_case_run(rdc_diag_test_cases_t, uint32_t*, uint32_t gpu_count, const char*,
-                                 size_t, rdc_diag_test_result_t*, rdc_diag_callback_t*) override {
+  rdc_status_t rdc_test_case_run(rdc_diag_test_cases_t, uint32_t* ids, uint32_t gpu_count,
+                                 const char*, size_t, rdc_diag_test_result_t* result,
+                                 rdc_diag_callback_t*) override {
     gpu_counts.push_back(gpu_count);
-    return RDC_ST_BAD_PARAMETER;  // like ROCr's checks for an empty group: nothing written
+    gpu_ids.emplace_back(ids, ids + gpu_count);
+    if (write_result) write_result(result);
+    return run_status;  // by default, like a module that cannot run the test: nothing written
   }
   rdc_status_t rdc_diagnostic_run(const rdc_group_info_t&, rdc_diag_level_t, const char*, size_t,
                                   rdc_diag_response_t*, rdc_diag_callback_t*) override {
@@ -1168,6 +1482,9 @@ class FakeModule : public amd::rdc::RdcDiagnostic {
   rdc_status_t rdc_diag_destroy() override { return RDC_ST_OK; }
 
   std::vector<uint32_t> gpu_counts;
+  std::vector<std::vector<uint32_t>> gpu_ids;  // the entities each run got
+  rdc_status_t run_status = RDC_ST_BAD_PARAMETER;
+  std::function<void(rdc_diag_test_result_t*)> write_result;  // what a run writes first
 
  private:
   std::vector<rdc_diag_test_cases_t> cases_;
@@ -1208,17 +1525,23 @@ TEST(SmiDiagModule, AnEntryAModuleDidNotWriteIsSkipped) {
     const rdc_diag_test_result_t& entry = response->diag_info[0];
     EXPECT_EQ(entry.test_case, RDC_DIAG_COMPUTE_QUEUE) << "fill " << fill;
     EXPECT_EQ(entry.status, RDC_DIAG_RESULT_SKIP) << "fill " << fill;
-    EXPECT_EQ(entry.info[0], '\0') << "fill " << fill;
+    EXPECT_EQ(text(entry.info), "The group has no GPU.") << "fill " << fill;
     EXPECT_EQ(entry.details.msg[0], '\0') << "fill " << fill;
     EXPECT_EQ(entry.per_gpu_result_count, 0u) << "fill " << fill;
 
+    // One test case on one GPU: the module writes nothing and returns an error, so the Skip
+    // result says that it could not run the test.
     auto result = std::make_unique<rdc_diag_test_result_t>();
     std::memset(result.get(), fill, sizeof(*result));
     uint32_t ids[RDC_MAX_NUM_DEVICES] = {};
-    diag.rdc_test_case_run(RDC_DIAG_COMPUTE_QUEUE, ids, 0, nullptr, 0, result.get(), nullptr);
+    EXPECT_EQ(
+        diag.rdc_test_case_run(RDC_DIAG_COMPUTE_QUEUE, ids, 1, nullptr, 0, result.get(), nullptr),
+        RDC_ST_OK);
     EXPECT_EQ(result->test_case, RDC_DIAG_COMPUTE_QUEUE) << "fill " << fill;
     EXPECT_EQ(result->status, RDC_DIAG_RESULT_SKIP) << "fill " << fill;
-    EXPECT_EQ(result->info[0], '\0') << "fill " << fill;
+    EXPECT_EQ(text(result->info),
+              "The diagnostic module that offers this test could not run it: Invalid parameters.")
+        << "fill " << fill;
     EXPECT_EQ(result->details.msg[0], '\0') << "fill " << fill;
     EXPECT_EQ(result->per_gpu_result_count, 0u) << "fill " << fill;
   }
@@ -1258,6 +1581,85 @@ TEST(SmiDiagModule, TheTestCasesGatheredStayInTheCallersArray) {
   for (auto g : out.guard) EXPECT_EQ(g, RDC_DIAG_TEST_LAST);
 }
 
+// Runs the diagnostics with a level as a client can send it: the value is copied into the
+// enum's bytes, not converted. Loading a value outside the enum is undefined, here as in such
+// a client, so UBSan's enum check is off for this call.
+__attribute__((no_sanitize("enum"))) static rdc_status_t run_with_level(
+    amd::rdc::RdcDiagnosticModule& diag, const rdc_group_info_t& gpus, uint32_t value,
+    rdc_diag_response_t* response) {
+  rdc_diag_level_t level;
+  static_assert(sizeof(level) == sizeof(value), "rdc_diag_level_t has 32 bits");
+  std::memcpy(&level, &value, sizeof(level));
+  return diag.rdc_diagnostic_run(gpus, level, nullptr, 0, response, nullptr);
+}
+
+// A level other than the three ran no test (RDC_DIAG_LVL_INVALID, or a value that does not
+// fit in a signed int) or the short run (above RDC_DIAG_LVL_LONG), and returned RDC_ST_OK.
+TEST(SmiDiagModule, ALevelOtherThanShortMediumOrLongIsABadParameter) {
+  auto module =
+      std::make_shared<FakeModule>(std::vector<rdc_diag_test_cases_t>{RDC_DIAG_COMPUTE_QUEUE});
+  amd::rdc::RdcDiagnosticModule diag({module});
+  auto response = std::make_unique<rdc_diag_response_t>();
+  rdc_group_info_t gpus = group_of(1);
+  for (uint32_t value : {0u, 4u, 99u, 0xFFFFFFFFu}) {
+    EXPECT_EQ(run_with_level(diag, gpus, value, response.get()), RDC_ST_BAD_PARAMETER)
+        << "level " << value;
+  }
+  EXPECT_TRUE(module->gpu_counts.empty());
+  for (rdc_diag_level_t level : {RDC_DIAG_LVL_SHORT, RDC_DIAG_LVL_MED, RDC_DIAG_LVL_LONG}) {
+    EXPECT_EQ(diag.rdc_diagnostic_run(gpus, level, nullptr, 0, response.get(), nullptr), RDC_ST_OK)
+        << "level " << level;
+    EXPECT_EQ(response->results_count, 1u) << "level " << level;
+  }
+}
+
+// A custom configuration ran no test and returned RDC_ST_OK. A configuration of 0 bytes is
+// none.
+TEST(SmiDiagModule, ACustomConfigurationIsNotSupported) {
+  auto module =
+      std::make_shared<FakeModule>(std::vector<rdc_diag_test_cases_t>{RDC_DIAG_COMPUTE_QUEUE});
+  amd::rdc::RdcDiagnosticModule diag({module});
+  auto response = std::make_unique<rdc_diag_response_t>();
+  rdc_group_info_t gpus = group_of(1);
+  EXPECT_EQ(diag.rdc_diagnostic_run(gpus, RDC_DIAG_LVL_SHORT, "abc", 3, response.get(), nullptr),
+            RDC_ST_NOT_SUPPORTED);
+  EXPECT_TRUE(module->gpu_counts.empty());
+  EXPECT_EQ(diag.rdc_diagnostic_run(gpus, RDC_DIAG_LVL_SHORT, "abc", 0, response.get(), nullptr),
+            RDC_ST_OK);
+  EXPECT_EQ(module->gpu_counts.size(), 1u);
+}
+
+namespace {
+
+// The progress messages that the callback got, with their cookies.
+std::vector<std::pair<void*, std::string>> g_progress;
+
+void record_progress(void* cookie, void* message) {
+  g_progress.emplace_back(cookie, static_cast<const char*>(message));
+}
+
+}  // namespace
+
+// The callback was not called when its cookie was NULL.
+TEST(SmiDiagModule, TheCallbackGetsItsCookieAlsoANullOne) {
+  auto module =
+      std::make_shared<FakeModule>(std::vector<rdc_diag_test_cases_t>{RDC_DIAG_COMPUTE_QUEUE});
+  amd::rdc::RdcDiagnosticModule diag({module});
+  auto response = std::make_unique<rdc_diag_response_t>();
+  rdc_group_info_t gpus = group_of(1);
+  int cookie = 0;
+  for (void* given : {static_cast<void*>(&cookie), static_cast<void*>(nullptr)}) {
+    g_progress.clear();
+    rdc_diag_callback_t callback = {record_progress, given};
+    EXPECT_EQ(
+        diag.rdc_diagnostic_run(gpus, RDC_DIAG_LVL_SHORT, nullptr, 0, response.get(), &callback),
+        RDC_ST_OK);
+    const std::vector<std::pair<void*, std::string>> want = {
+        {given, "DiagnosticRun started"}, {given, "Test 1 / 1"}, {given, "DiagnosticRun finished"}};
+    EXPECT_EQ(g_progress, want) << "cookie " << given;
+  }
+}
+
 TEST(SmiDiagModule, EntriesAModuleReportsButDoesNotWriteAreSkipped) {
   // Hardening: the first module reports 14 cases and writes 3; the second has
   // case 0, which an entry left at 0 would also name.
@@ -1284,8 +1686,9 @@ TEST(SmiDiagModule, EntriesAModuleReportsButDoesNotWriteAreSkipped) {
   uint32_t ids[RDC_MAX_NUM_DEVICES] = {};
   diag.rdc_test_case_run(RDC_DIAG_COMPUTE_PROCESS, ids, 1, nullptr, 0, result.get(), nullptr);
   EXPECT_EQ(second->gpu_counts.size(), 1u);
+  // A test case no module offers keeps its Skip result and the dispatcher returns RDC_ST_OK.
   EXPECT_EQ(diag.rdc_test_case_run(RDC_DIAG_TEST_LAST, ids, 1, nullptr, 0, result.get(), nullptr),
-            RDC_ST_NOT_SUPPORTED);
+            RDC_ST_OK);
   EXPECT_TRUE(first->gpu_counts.empty());
 }
 
@@ -1300,9 +1703,11 @@ TEST(SmiDiagModule, AModuleWhoseQueryFailsAddsNoTestCase) {
   EXPECT_EQ(cases[0], RDC_DIAG_COMPUTE_PROCESS);
   auto result = std::make_unique<rdc_diag_test_result_t>();
   uint32_t ids[RDC_MAX_NUM_DEVICES] = {};
+  // The failing module's test case is offered by no module, so it is skipped and the dispatcher
+  // returns RDC_ST_OK.
   EXPECT_EQ(
       diag.rdc_test_case_run(RDC_DIAG_COMPUTE_QUEUE, ids, 1, nullptr, 0, result.get(), nullptr),
-      RDC_ST_NOT_SUPPORTED);
+      RDC_ST_OK);
   EXPECT_TRUE(failing->gpu_counts.empty());
 }
 
@@ -1335,4 +1740,106 @@ TEST(SmiDiagModule, ACustomRunLogsNothingAtErrorLevel) {
   size_t errors = 0;
   for (size_t pos = 0; (pos = log.find(" ERROR ", pos)) != std::string::npos; ++pos) ++errors;
   EXPECT_EQ(errors, 0u) << log;
+}
+
+// A group with no GPU is skipped before any module runs, as each module's own checks skip it.
+TEST(SmiDiagModule, AnEmptyGroupIsSkippedBeforeTheModule) {
+  auto module =
+      std::make_shared<FakeModule>(std::vector<rdc_diag_test_cases_t>{RDC_DIAG_RVS_GST_TEST});
+  amd::rdc::RdcDiagnosticModule diag({module});
+  auto result = std::make_unique<rdc_diag_test_result_t>();
+  std::memset(result.get(), 0xA5, sizeof(*result));
+  uint32_t ids[RDC_MAX_NUM_DEVICES] = {};
+  EXPECT_EQ(
+      diag.rdc_test_case_run(RDC_DIAG_RVS_GST_TEST, ids, 0, nullptr, 0, result.get(), nullptr),
+      RDC_ST_OK);
+  EXPECT_EQ(result->test_case, RDC_DIAG_RVS_GST_TEST);
+  EXPECT_EQ(result->status, RDC_DIAG_RESULT_SKIP);
+  EXPECT_EQ(text(result->info), "The group has no GPU.");
+  EXPECT_EQ(result->per_gpu_result_count, 0u);
+  EXPECT_TRUE(module->gpu_counts.empty());
+}
+
+// A group can hold CPUs next to GPUs: a module gets the group's GPUs only, as its GPU lookups
+// would read a CPU as the GPU of the same index, and a group of CPUs only is skipped before any
+// module.
+TEST(SmiDiagModule, TheCpusOfAGroupDoNotReachTheModules) {
+  auto module =
+      std::make_shared<FakeModule>(std::vector<rdc_diag_test_cases_t>{RDC_DIAG_COMPUTE_QUEUE});
+  amd::rdc::RdcDiagnosticModule diag({module});
+  auto result = std::make_unique<rdc_diag_test_result_t>();
+  uint32_t ids[RDC_MAX_NUM_DEVICES] = {0, cpu_entity(0), 1, cpu_partition_on_slot(0, 1, 1)};
+  diag.rdc_test_case_run(RDC_DIAG_COMPUTE_QUEUE, ids, 4, nullptr, 0, result.get(), nullptr);
+  ASSERT_EQ(module->gpu_ids.size(), 1u);
+  EXPECT_EQ(module->gpu_ids[0], (std::vector<uint32_t>{0, 1}));
+  uint32_t cpus[RDC_MAX_NUM_DEVICES] = {cpu_entity(0), cpu_entity(1)};
+  EXPECT_EQ(
+      diag.rdc_test_case_run(RDC_DIAG_COMPUTE_QUEUE, cpus, 2, nullptr, 0, result.get(), nullptr),
+      RDC_ST_OK);
+  EXPECT_EQ(result->status, RDC_DIAG_RESULT_SKIP);
+  EXPECT_EQ(text(result->info), "The group has no GPU.");
+  EXPECT_EQ(module->gpu_ids.size(), 1u);
+}
+
+// A module that cannot run a test it offers, as RVS for a test that its configuration lacks (it
+// writes a Pass first, then returns RDC_ST_NOT_FOUND), gives a Skip result with RDC_ST_OK, so that
+// rdcd sends the result instead of dropping it.
+TEST(SmiDiagModule, ATestItsModuleCannotRunIsSkippedWithRdcStOk) {
+  auto module =
+      std::make_shared<FakeModule>(std::vector<rdc_diag_test_cases_t>{RDC_DIAG_RVS_GST_TEST});
+  module->run_status = RDC_ST_NOT_FOUND;
+  module->write_result = [](rdc_diag_test_result_t* result) {
+    *result = {};
+    result->test_case = RDC_DIAG_RVS_GST_TEST;
+    result->status = RDC_DIAG_RESULT_PASS;
+  };
+  amd::rdc::RdcDiagnosticModule diag({module});
+  auto result = std::make_unique<rdc_diag_test_result_t>();
+  std::memset(result.get(), 0xA5, sizeof(*result));
+  uint32_t ids[RDC_MAX_NUM_DEVICES] = {};
+  EXPECT_EQ(
+      diag.rdc_test_case_run(RDC_DIAG_RVS_GST_TEST, ids, 1, nullptr, 0, result.get(), nullptr),
+      RDC_ST_OK);
+  EXPECT_EQ(result->test_case, RDC_DIAG_RVS_GST_TEST);
+  EXPECT_EQ(result->status, RDC_DIAG_RESULT_SKIP);
+  EXPECT_EQ(text(result->info),
+            "The diagnostic module that offers this test could not run it: Cannot find the value.");
+  EXPECT_EQ(module->gpu_counts, std::vector<uint32_t>{1});
+}
+
+// The text that such a module wrote stays, as RVS's "Not supported yet" for a test it lists but
+// does not run.
+TEST(SmiDiagModule, TheTextOfAModuleThatCannotRunATestStays) {
+  auto module =
+      std::make_shared<FakeModule>(std::vector<rdc_diag_test_cases_t>{RDC_DIAG_RVS_CUSTOM});
+  module->write_result = [](rdc_diag_test_result_t* result) {
+    result->status = RDC_DIAG_RESULT_SKIP;
+    std::snprintf(result->info, MAX_DIAG_MSG_LENGTH, "%s", "Not supported yet");
+  };
+  amd::rdc::RdcDiagnosticModule diag({module});
+  auto result = std::make_unique<rdc_diag_test_result_t>();
+  uint32_t ids[RDC_MAX_NUM_DEVICES] = {};
+  EXPECT_EQ(diag.rdc_test_case_run(RDC_DIAG_RVS_CUSTOM, ids, 1, nullptr, 0, result.get(), nullptr),
+            RDC_ST_OK);
+  EXPECT_EQ(result->status, RDC_DIAG_RESULT_SKIP);
+  EXPECT_EQ(text(result->info), "Not supported yet");
+}
+
+// A test case no module offers is skipped, with its text, and the dispatcher returns RDC_ST_OK, so
+// that rdcd sends the result instead of dropping it.
+TEST(SmiDiagModule, ATestNoModuleOffersIsSkippedWithRdcStOk) {
+  auto module =
+      std::make_shared<FakeModule>(std::vector<rdc_diag_test_cases_t>{RDC_DIAG_COMPUTE_QUEUE});
+  amd::rdc::RdcDiagnosticModule diag({module});
+  auto result = std::make_unique<rdc_diag_test_result_t>();
+  std::memset(result.get(), 0xA5, sizeof(*result));
+  uint32_t ids[RDC_MAX_NUM_DEVICES] = {};
+  EXPECT_EQ(
+      diag.rdc_test_case_run(RDC_DIAG_NODE_TOPOLOGY, ids, 1, nullptr, 0, result.get(), nullptr),
+      RDC_ST_OK);
+  EXPECT_EQ(result->test_case, RDC_DIAG_NODE_TOPOLOGY);
+  EXPECT_EQ(result->status, RDC_DIAG_RESULT_SKIP);
+  EXPECT_EQ(text(result->info), "No diagnostic module on this host offers this test.");
+  EXPECT_EQ(result->per_gpu_result_count, 0u);
+  EXPECT_TRUE(module->gpu_counts.empty());
 }
