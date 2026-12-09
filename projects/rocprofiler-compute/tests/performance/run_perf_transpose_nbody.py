@@ -10,14 +10,12 @@ two or more times to print a comparison table with deltas vs the first path.
 import argparse
 import hashlib
 import os
-import re
 import shutil
-import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _TESTS_DIR = Path(__file__).resolve().parents[1]
@@ -31,12 +29,12 @@ if str(_TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(_TESTS_DIR))
 
 import common  # noqa: E402
+from integration.common import gpu_soc  # noqa: E402
 
-from utils.utils_common import (  # noqa: E402
-    PC_SAMPLING_BLOCK_IDS,
-    ROOFLINE_BLOCK_IDS,
+from rocprof_compute_soc.metric_views.loader import (  # noqa: E402
     get_arch_panel_id_to_alias,
 )
+from utils.utils_common import ROOFLINE_PANEL_ID  # noqa: E402
 
 
 @dataclass
@@ -88,44 +86,20 @@ def find_workload_dir(search_root: Path) -> Path:
     return matches[0].parent
 
 
-def detect_gpu_arch() -> str:
-    """Return the first gfx* Name from rocminfo."""
-    completed = subprocess.run(
-        ["rocminfo"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if completed.returncode != 0:
-        raise RuntimeError(f"rocminfo failed (rc={completed.returncode})")
-    for line in completed.stdout.splitlines():
-        match = re.search(r"^\s*Name:\s+(gfx[0-9a-zA-Z]+)", line)
-        if match:
-            return match.group(1).lower()
-    raise RuntimeError("could not detect GPU arch from rocminfo")
-
-
 def non_roofline_block_ids(arch: str) -> List[str]:
-    """Top-level block ids for arch, excluding roof / PC sampling / membw."""
+    """Top-level block ids for arch, excluding the roofline panel."""
     panels = get_arch_panel_id_to_alias(arch)
     if not panels:
-        raise RuntimeError(f"no analysis config template for arch {arch}")
-    excluded = set(ROOFLINE_BLOCK_IDS) | set(PC_SAMPLING_BLOCK_IDS) | {"30"}
-    block_ids = [
-        panel_id
-        for panel_id in panels
-        if panel_id not in excluded and not panel_id.startswith("4.")
-    ]
+        raise RuntimeError(f"no metric views for arch {arch}")
+    roof_block = str(ROOFLINE_PANEL_ID // 100)
+    block_ids = [panel_id for panel_id in panels if panel_id != roof_block]
     return sorted(block_ids, key=lambda panel_id: int(panel_id))
 
 
-def run_timed(
-    command: List[str],
-    env: Dict[str, str],
-    cwd: Path,
-) -> Tuple[float, int]:
+def run_timed(command: List[str]) -> Tuple[float, int]:
+    """Time command with tests.common.run_subprocess; return (seconds, rc)."""
     start = time.perf_counter()
-    completed = subprocess.run(command, env=env, cwd=str(cwd), check=False)
+    completed = common.run_subprocess(command)
     elapsed = time.perf_counter() - start
     return elapsed, completed.returncode
 
@@ -140,19 +114,16 @@ def run_instance(
     device: int,
     experimental: bool,
     no_native_tool: bool,
+    arch: str,
 ) -> PhaseTiming:
     label = label_for_path(rocprof_path, instance_index)
     instance_dir = work_parent / label
     instance_dir.mkdir(parents=True, exist_ok=True)
 
     rocprof_cmd = resolve_rocprof_compute_command(rocprof_path)
-    # Do not prepend this checkout's src onto PYTHONPATH: an installed
-    # entrypoint must load its own libexec modules, not this tree's.
-    env = os.environ.copy()
-
     experimental_args = ["--experimental"] if experimental else []
     native_tool_args = ["--no-native-tool"] if no_native_tool else []
-    block_ids = non_roofline_block_ids(detect_gpu_arch())
+    block_ids = non_roofline_block_ids(arch)
     profile_cmd = [
         *rocprof_cmd,
         "profile",
@@ -177,7 +148,7 @@ def run_instance(
         "--device",
         str(device),
     ]
-    profile_s, profile_rc = run_timed(profile_cmd, env=env, cwd=_REPO_ROOT)
+    profile_s, profile_rc = run_timed(profile_cmd)
     if profile_rc != 0:
         raise RuntimeError(
             f"profile failed (rc={profile_rc}) for {label}: {profile_cmd}"
@@ -192,7 +163,7 @@ def run_instance(
         str(workload_dir),
         "-q",
     ]
-    analyze_s, analyze_rc = run_timed(analyze_cmd, env=env, cwd=_REPO_ROOT)
+    analyze_s, analyze_rc = run_timed(analyze_cmd)
     if analyze_rc != 0:
         raise RuntimeError(
             f"analyze failed (rc={analyze_rc}) for {label}: {analyze_cmd}"
@@ -317,6 +288,10 @@ def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[List[str]] = None) -> int:
     args = _parse_args(argv)
     common.check_resource_allocation()
+    arch, _series = gpu_soc()
+    if not arch:
+        print("ERROR: no supported GPU detected", file=sys.stderr)
+        return 1
     paths = args.rocprof_compute or [_DEFAULT_ROCPROF]
     created_tmp = False
     if args.work_dir is None:
@@ -327,7 +302,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     work_parent.mkdir(parents=True, exist_ok=True)
 
     timings = []  # type: List[PhaseTiming]
+    previous_cwd = Path.cwd()
     try:
+        os.chdir(_REPO_ROOT)
         for instance_index, path in enumerate(paths):
             print(f"=== running {path} ===", flush=True)
             timings.append(
@@ -341,12 +318,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                     device=args.device,
                     experimental=args.experimental,
                     no_native_tool=args.no_native_tool,
+                    arch=arch,
                 )
             )
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     finally:
+        os.chdir(previous_cwd)
         if created_tmp and not args.keep:
             shutil.rmtree(work_parent, ignore_errors=True)
 
