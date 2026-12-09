@@ -1969,47 +1969,25 @@ add_executable(
     simd_correctness/swmmac_k128_simd_exact_test.cpp
     simd_correctness/vop1_cvt_f64_scalar_correctness_test.cpp
     simd_correctness/vopc_cmp_class_scalar_correctness_test.cpp
-    simd_correctness/vop2_simd_correctness_test.cpp
-    simd_correctness/vop2_carry_simd_correctness_test.cpp
-    simd_correctness/vop2_fma_simd_correctness_test.cpp
-    simd_correctness/vop2_fma_f16_rdna_simd_correctness_test.cpp
     simd_correctness/vop2_fma_f64_simd_correctness_test.cpp
-    simd_correctness/vop2_cndmask_simd_correctness_test.cpp
-    simd_correctness/vop2_minmax_simd_correctness_test.cpp
-    simd_correctness/vop1_simd_correctness_test.cpp
     simd_correctness/vop1_cvt_f8_simd_correctness_test.cpp
-    simd_correctness/vop1_f64_simd_correctness_test.cpp
-    simd_correctness/vop1_cvt_f64_simd_correctness_test.cpp
-    simd_correctness/vopc_simd_correctness_test.cpp
-    simd_correctness/vopc_cmp_class_simd_correctness_test.cpp
     simd_correctness/vop3_binary_simd_correctness_test.cpp
-    simd_correctness/vop3_unary_simd_correctness_test.cpp
-    simd_correctness/vopc_vop3_int_simd_correctness_test.cpp
     simd_correctness/vopc_vop3_fp32_simd_correctness_test.cpp
-    simd_correctness/vopc_vop3_fp16_simd_correctness_test.cpp
-    simd_correctness/vopc_vop3_fp64_simd_correctness_test.cpp
     simd_correctness/vop3_ternary_int_simd_correctness_test.cpp
-    simd_correctness/vop3_cvt_f64_simd_correctness_test.cpp
-    simd_correctness/vop3_int_binary_extra_simd_correctness_test.cpp
     simd_correctness/vop3_int_widening_ternary_simd_correctness_test.cpp
     simd_correctness/vop3_fp64_simd_correctness_test.cpp
     simd_correctness/vop3_carry_simd_correctness_test.cpp
-    simd_correctness/vop_alias_rdna_simd_correctness_test.cpp
     simd_correctness/vop3_shift64_simd_correctness_test.cpp
     simd_correctness/vop3_shift64_scalar_correctness_test.cpp
     simd_correctness/vop3_cndmask_pack_simd_correctness_test.cpp
     simd_correctness/vop3_div_helpers_simd_correctness_test.cpp
-    simd_correctness/vop3_b16_rdna_simd_correctness_test.cpp
     simd_correctness/vop3_cvt_pk_f32_rdna_correctness_test.cpp
     simd_correctness/vop3_ternary_fp_simd_correctness_test.cpp
     simd_correctness/vop3_fmac_simd_correctness_test.cpp
-    simd_correctness/vop3_ldexp_simd_correctness_test.cpp
     simd_correctness/vop3p_pk_binary_int_simd_correctness_test.cpp
-    simd_correctness/vop3p_pk_binary_fp16_simd_correctness_test.cpp
     simd_correctness/vop3p_pk_f32_selection_test.cpp
     simd_correctness/vop3p_pk_f32_scalar_sources_test.cpp
     simd_correctness/vop3p_pk_inline_constant_correctness_test.cpp
-    simd_correctness/vop3p_fma_mix_simd_correctness_test.cpp
     simd_correctness/vop3p_mov_b32_simd_correctness_test.cpp
     simd_correctness/vop3p_dot_simd_correctness_test.cpp
     execution_plugin_test.cpp

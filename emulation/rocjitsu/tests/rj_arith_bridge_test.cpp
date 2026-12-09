@@ -16766,6 +16766,7 @@ TEST(ArithBridgeTest, Cdna4Wave64IntegerOpcodeRouting) {
   check(cdna4::build_vop2(cdna4::kVMaxU16Vop2, binary), 0xfffeu);
   check(cdna4::build_vop2(cdna4::kVMaxI16Vop2, binary), 3u);
   check(cdna4::build_vop2(cdna4::kVMinI16Vop2, binary), 0xfffeu);
+  check(cdna4::build_vop3(cdna4::kVMovB32Vop3, {.vdst = 2, .src0 = 256}), a);
   const cdna4::Vop3BuilderFields extended{.vdst = 2, .src0 = 256, .src1 = 257};
   check(cdna4::build_vop3(cdna4::kVAddI16Vop3, extended), 1u);
   check(cdna4::build_vop3(cdna4::kVSubI16Vop3, extended), 0xfffbu);
