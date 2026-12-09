@@ -86,7 +86,8 @@ struct AdditionalRegisterUse {
 /// out of each instruction's def/use before the transfer function runs.
 struct BlockLiveness {
   // Align hot worklist fields without padding every RegisterSet in maps or events.
-  // This costs 32 bytes per block and avoids split AVX2 loads in repeated updates.
+  // This costs 32 bytes per block and keeps aligned 32-byte loads inside one cache line during
+  // repeated updates.
   alignas(32) RegisterSet live_in;
   alignas(32) RegisterSet live_out;
   alignas(32) RegisterSet gen;

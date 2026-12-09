@@ -787,7 +787,7 @@ def test_rdna4_operand_execution_backend_is_split_from_model_source(tmp_path):
     assert 'rocjitsu/vm/amdgpu/cu/wavefront.h' in operand_exec_cpp
 
 
-def test_cdna1_split_operand_emits_simd_dispatch_methods(tmp_path):
+def test_cdna1_split_operand_emits_bulk_access_methods(tmp_path):
     generator = CodeGenerator(
         SimpleNamespace(
             arch_name='cdna1',

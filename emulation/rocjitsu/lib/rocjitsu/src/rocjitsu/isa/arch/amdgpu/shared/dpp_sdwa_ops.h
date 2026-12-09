@@ -29,8 +29,8 @@ namespace rocjitsu {
 /// @brief Allocation-free operand backed by instruction-local staged lane values.
 ///
 /// @details DPP and SDWA construct this object only when staging is required.
-/// Its two inline VGPR-shaped buffers preserve native 32-bit and 64-bit SIMD
-/// source loads without adding storage to every decoded instruction or making
+/// Its two inline VGPR-shaped buffers provide contiguous lanes for 32-bit and 64-bit
+/// sources without adding storage to every decoded instruction or making
 /// a heap allocation on the execution path.
 class StagedOperand final : public Operand {
 public:
@@ -530,7 +530,7 @@ inline uint64_t dpp_source_suppressed_result(uint64_t new_result, uint64_t old_r
   return (new_result & ~preserve_mask) | (old_result & preserve_mask);
 }
 
-/// SIMD executes every active lane; architectural destination filtering occurs at commit.
+/// Evaluate every active lane; architectural destination filtering occurs at commit.
 template <typename Inst>
 inline uint64_t execution_lane_mask(const Inst &, const amdgpu::Wavefront &wf) {
   return wf.exec();
