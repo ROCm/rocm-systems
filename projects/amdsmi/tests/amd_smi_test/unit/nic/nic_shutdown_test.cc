@@ -2,56 +2,232 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The NIC debug-log sink points into the library. Once the library is shut down nothing may
- * still route NIC messages through it.
+ * What amdsmi_shut_down() releases on the NIC side: the debug-log sink, the NIC context, and every
+ * AI-NIC socket and handle, so the next init starts from nothing. NIC discovery reads a
+ * FakeNicDiscovery tree and GPU discovery a fake KFD topology, so no test needs a NIC or a GPU.
  */
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <string>
+#include <vector>
 
 #include "amd_smi/amdsmi.h"
+#include "amd_smi/impl/amd_smi_socket.h"
+#include "amd_smi/impl/amd_smi_system.h"
+#include "amd_smi/impl/nic/amd_smi_ainic_device.h"
 #include "nic_unit_fixture.h"
 #include "rocm_smi/rocm_smi.h"
 #include "smi_nic_log.h"
-
-#if defined(ENABLE_WSL_BACKEND)
-#include "amd_smi/impl/amd_smi_wsl_device.h"
-#endif
+#include "test_fixture_utils.h"
 
 namespace {
 
+using amd::smi::AMDSmiAINICDevice;
+using amd::smi::AMDSmiSocket;
+using amd::smi::AMDSmiSystem;
+using amd::smi::testing::CountedNic_t;
+using amd::smi::testing::ScopedProcessorRegistration;
+
+constexpr uint64_t kGpuAndNicFlags = AMDSMI_INIT_AMD_GPUS | AMDSMI_INIT_AMD_NICS;
+
+// The GPU of the GPU+NIC tests. Its render node, renderD<128 + kGpuCard>, exists on no host, so
+// libdrm cannot open a real GPU in its place.
+constexpr uint32_t kGpuNode = 1;
+constexpr uint32_t kGpuCard = 9876;
+constexpr uint64_t kGpuId = 4242;
+
+// Two AI NICs, each on a socket of its own.
+const std::vector<std::string> kAiNicBdfs = {"0000:a1:00.0", "0000:c1:00.0"};
+
+constexpr const char* kContextLeftBehind = "shut down left the NIC context behind";
+
 void discard_message(const std::string& /* message */) {}
 
+smi_nic_ctx_t NicContext() { return AMDSmiSystem::getInstance().get_ainic_ctx(); }
+
+// Each test starts from a shut down library: an earlier test that left it initialized would make
+// the test meaningless, and one that left a dangling NIC context would make it hang.
+void ExpectShutDown() {
+  uint32_t count = 0;
+  ASSERT_EQ(amdsmi_get_socket_handles(&count, nullptr), AMDSMI_STATUS_NOT_INIT)
+      << "An earlier test left the library initialized.";
+  ASSERT_EQ(NicContext(), nullptr) << "An earlier test left a NIC context behind.";
+}
+
+struct Topology_t {
+  std::vector<std::string> socket_ids;
+  size_t ai_nics = 0;
+};
+
+Topology_t ReadTopology() {
+  Topology_t topology;
+  uint32_t count = 0;
+  EXPECT_EQ(amdsmi_get_socket_handles(&count, nullptr), AMDSMI_STATUS_SUCCESS);
+  std::vector<amdsmi_socket_handle> sockets(count);
+  EXPECT_EQ(amdsmi_get_socket_handles(&count, sockets.data()), AMDSMI_STATUS_SUCCESS);
+  for (uint32_t i = 0; i < count; i++) {
+    char id[AMDSMI_MAX_STRING_LENGTH] = {};
+    EXPECT_EQ(amdsmi_get_socket_info(sockets[i], sizeof(id), id), AMDSMI_STATUS_SUCCESS);
+    topology.socket_ids.emplace_back(id);
+    uint32_t nics = 0;
+    EXPECT_EQ(amdsmi_get_processor_handles_by_type(sockets[i], AMDSMI_PROCESSOR_TYPE_AMD_NIC,
+                                                   nullptr, &nics),
+              AMDSMI_STATUS_SUCCESS);
+    topology.ai_nics += nics;
+  }
+  std::sort(topology.socket_ids.begin(), topology.socket_ids.end());
+  return topology;
+}
+
+// An AI NIC on a socket of its own, owned by the system the way discovery leaves one. Freed here
+// unless shut down freed it, so a shut down that stops freeing sockets fails only this test.
+class SyntheticNicSocket_t {
+ public:
+  SyntheticNicSocket_t() : m_socket(new AMDSmiSocket("FFFF:FF:1F")) {
+    m_socket->add_processor(new CountedNic_t(&m_num_destroyed));
+    AMDSmiSystem::getInstance().get_sockets().push_back(m_socket);
+  }
+  ~SyntheticNicSocket_t() {
+    if (m_num_destroyed != 0) {
+      return;
+    }
+    auto& sockets = AMDSmiSystem::getInstance().get_sockets();
+    sockets.erase(std::remove(sockets.begin(), sockets.end(), m_socket), sockets.end());
+    delete m_socket;
+  }
+
+  SyntheticNicSocket_t(const SyntheticNicSocket_t&) = delete;
+  SyntheticNicSocket_t& operator=(const SyntheticNicSocket_t&) = delete;
+
+  int num_destroyed() const { return m_num_destroyed; }
+
+ private:
+  int m_num_destroyed = 0;
+  AMDSmiSocket* m_socket;
+};
+
 TEST_F(NicUnit, ShutdownUninstallsTheNicLogSink) {
+  ASSERT_NO_FATAL_FAILURE(ExpectShutDown());
+  FakeSysfsTree tree;
+  const FakeNicDiscovery nics(tree, kStubGetters);
   amd::smi::nic::log::set_sink(&discard_message);
   ASSERT_EQ(amdsmi_init(AMDSMI_INIT_AMD_NICS), AMDSMI_STATUS_SUCCESS);
+  EXPECT_NE(NicContext(), nullptr);
 
   ASSERT_EQ(amdsmi_shut_down(), AMDSMI_STATUS_SUCCESS);
 
   EXPECT_FALSE(amd::smi::nic::log::is_enabled());
+  EXPECT_EQ(NicContext(), nullptr) << kContextLeftBehind;
 }
 
-// The GPU branch of the shutdown reports a failure only after the NIC branch has run.
+// The GPU branch of the shutdown reports a failure only after the NIC branch has run, so neither
+// the log sink nor the NIC context outlives it.
 TEST_F(NicUnit, ShutdownUninstallsTheNicLogSinkWhenTheGpuShutdownFails) {
+  ASSERT_NO_FATAL_FAILURE(ExpectShutDown());
+  FakeSysfsTree gpu_tree;
+  WriteGpuNode(gpu_tree, kGpuNode, kGpuCard, kGpuId);
+  FakeSysfsTree nic_tree;
+  const FakeNicDiscovery nics(nic_tree, kStubGetters);
+  const FakeGpuDiscovery gpus(gpu_tree);
   amd::smi::nic::log::set_sink(&discard_message);
-  if (amdsmi_init(AMDSMI_INIT_AMD_GPUS | AMDSMI_INIT_AMD_NICS) != AMDSMI_STATUS_SUCCESS) {
-    GTEST_SKIP() << "needs a host with a GPU";
-  }
+  ASSERT_EQ(amdsmi_init(kGpuAndNicFlags), AMDSMI_STATUS_SUCCESS);
+  EXPECT_NE(NicContext(), nullptr);
+
   // Close ROCm SMI first so the library's own rsmi_shut_down() fails and the GPU branch of
-  // amdsmi_shut_down() reports an error; the NIC branch must still uninstall the log sink.
-  // WSL never initializes ROCm SMI, so there the shutdown succeeds and only the sink is checked.
-#if defined(ENABLE_WSL_BACKEND)
-  if (amd::smi::WSLGPUBackend::IsActive()) {
-    EXPECT_EQ(amdsmi_shut_down(), AMDSMI_STATUS_SUCCESS);
-  } else
-#endif
-  {
-    ASSERT_EQ(rsmi_shut_down(), RSMI_STATUS_SUCCESS);
-    EXPECT_NE(amdsmi_shut_down(), AMDSMI_STATUS_SUCCESS);
-  }
+  // amdsmi_shut_down() reports an error.
+  EXPECT_EQ(rsmi_shut_down(), RSMI_STATUS_SUCCESS);
+  EXPECT_NE(amdsmi_shut_down(), AMDSMI_STATUS_SUCCESS);
 
   EXPECT_FALSE(amd::smi::nic::log::is_enabled());
+  EXPECT_EQ(NicContext(), nullptr) << kContextLeftBehind;
+}
+
+// A NIC-only init has no GPU or CPU teardown to free its sockets. Its shut down must still free
+// every socket and AI NIC and forget their handles, or the next init lists each AI NIC again.
+TEST_F(NicUnit, NicOnlyShutDownReleasesSocketsAndHandles) {
+  ASSERT_NO_FATAL_FAILURE(ExpectShutDown());
+  FakeSysfsTree tree;
+  for (const auto& bdf : kAiNicBdfs) {
+    WriteAiNic(tree, bdf);
+  }
+  const FakeNicDiscovery nics(tree, kStubGetters);
+  ASSERT_EQ(amdsmi_init(AMDSMI_INIT_AMD_NICS), AMDSMI_STATUS_SUCCESS);
+  const Topology_t discovered = ReadTopology();
+  EXPECT_EQ(discovered.ai_nics, kAiNicBdfs.size());
+
+  const SyntheticNicSocket_t synthetic;
+  // A handle the test keeps alive, to check that shut down forgets it. No AI NIC the next init
+  // creates can take its address.
+  AMDSmiAINICDevice kept_nic(AMDSmiAINICDevice::AINICInfo{});
+  const ScopedProcessorRegistration registration(&kept_nic);
+  amdsmi_processor_type_t type = AMDSMI_PROCESSOR_TYPE_UNKNOWN;
+  EXPECT_EQ(amdsmi_get_processor_type(registration.handle(), &type), AMDSMI_STATUS_SUCCESS);
+
+  EXPECT_EQ(amdsmi_shut_down(), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(synthetic.num_destroyed(), 1);
+  EXPECT_EQ(NicContext(), nullptr) << kContextLeftBehind;
+
+  ASSERT_EQ(amdsmi_init(AMDSMI_INIT_AMD_NICS), AMDSMI_STATUS_SUCCESS);
+  const Topology_t rediscovered = ReadTopology();
+  EXPECT_EQ(rediscovered.socket_ids, discovered.socket_ids);
+  EXPECT_EQ(rediscovered.ai_nics, discovered.ai_nics);
+  EXPECT_EQ(amdsmi_get_processor_type(registration.handle(), &type), AMDSMI_STATUS_NOT_FOUND);
+  EXPECT_EQ(amdsmi_shut_down(), AMDSMI_STATUS_SUCCESS);
+}
+
+// Every native GPU+NIC init starts with a cleanup() of the already shut down system, which must
+// free nothing a second time: destroying the NIC context again is a use-after-free that ASan
+// reports and a Release build hangs on, and deleting a socket again is a double free.
+TEST_F(NicUnit, CleanupAfterShutDownLeavesNicContextAlone) {
+  ASSERT_NO_FATAL_FAILURE(ExpectShutDown());
+  FakeSysfsTree tree;
+  WriteAiNic(tree, kAiNicBdfs[0]);
+  const FakeNicDiscovery nics(tree, kStubGetters);
+  ASSERT_EQ(amdsmi_init(AMDSMI_INIT_AMD_NICS), AMDSMI_STATUS_SUCCESS);
+  EXPECT_NE(NicContext(), nullptr);
+  ASSERT_EQ(amdsmi_shut_down(), AMDSMI_STATUS_SUCCESS);
+
+  // Fail fast: with a dangling context, the cleanup() below is a use-after-free that hangs in a
+  // Release build.
+  ASSERT_EQ(NicContext(), nullptr) << kContextLeftBehind << "; cleanup() would destroy it again";
+  EXPECT_EQ(AMDSmiSystem::getInstance().cleanup(), AMDSMI_STATUS_SUCCESS);
+}
+
+// An init whose GPU discovery fails also starts with a cleanup(), so the previous session's NIC
+// context must already be gone. The init after it then works as if nothing had failed.
+TEST_F(NicUnit, GpuAndNicInitAfterAFailedGpuDiscoverySucceeds) {
+  ASSERT_NO_FATAL_FAILURE(ExpectShutDown());
+  FakeSysfsTree gpu_tree;
+  WriteGpuNode(gpu_tree, kGpuNode, kGpuCard, kGpuId);
+  FakeSysfsTree nic_tree;
+  WriteAiNic(nic_tree, kAiNicBdfs[0]);
+  const FakeNicDiscovery nics(nic_tree, kStubGetters);
+  const FakeGpuDiscovery gpus(gpu_tree);
+
+  ASSERT_EQ(amdsmi_init(kGpuAndNicFlags), AMDSMI_STATUS_SUCCESS);
+  EXPECT_NE(NicContext(), nullptr);
+  ASSERT_EQ(amdsmi_shut_down(), AMDSMI_STATUS_SUCCESS);
+  // Fail fast: the failing init below would destroy a dangling context again and hang in Release.
+  ASSERT_EQ(NicContext(), nullptr) << kContextLeftBehind;
+
+  // GPU discovery needs every node's io_links directory, even an empty one.
+  const std::string io_links = std::to_string(kGpuNode) + "/io_links";
+  gpu_tree.RemoveFile(io_links + "/.keep");
+  gpu_tree.RemoveFile(io_links);
+  const amdsmi_status_t failed_init = amdsmi_init(kGpuAndNicFlags);
+  if (failed_init == AMDSMI_STATUS_SUCCESS) {
+    amdsmi_shut_down();  // Keep the unexpected session out of later tests.
+  }
+  ASSERT_NE(failed_init, AMDSMI_STATUS_SUCCESS) << "GPU discovery did not fail";
+
+  gpu_tree.WriteFile(io_links + "/.keep", "");
+  ASSERT_EQ(amdsmi_init(kGpuAndNicFlags), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(ReadTopology().ai_nics, size_t{1});
+  EXPECT_EQ(amdsmi_shut_down(), AMDSMI_STATUS_SUCCESS);
 }
 
 }  // namespace
