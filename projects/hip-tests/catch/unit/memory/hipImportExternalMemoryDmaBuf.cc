@@ -22,6 +22,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -29,6 +30,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <memory>
@@ -53,6 +55,17 @@ __global__ void AddToEach(uint32_t* p, size_t n, uint32_t v) {
 void LaunchAddToEach(uint32_t* p, size_t words, uint32_t v) {
   hipLaunchKernelGGL(AddToEach, dim3(1024), dim3(256), 0, 0, p, words, v);
   HIP_CHECK(hipGetLastError());
+}
+
+// Foreign dma-buf import needs Linux 6.4 or later. A DKMS backport on an
+// older kernel skips too; a KFD capability flag would be exact.
+void SkipWithoutForeignImport() {
+  utsname u{};
+  int major = 0, minor = 0;
+  uname(&u);
+  if (std::sscanf(u.release, "%d.%d", &major, &minor) != 2 || major * 100 + minor < 604) {
+    HIP_SKIP_TEST("foreign dma-buf import needs Linux 6.4 or later.");
+  }
 }
 
 // Samples large buffers so the check stays fast.
@@ -219,6 +232,7 @@ int WaitForExit(pid_t pid) {
  *    - /dev/udmabuf
  */
 HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_CpuGpuVisibility) {
+  SkipWithoutForeignImport();
   Udmabuf buf(kSmallSize, kExporterPattern);
   if (buf.fd() < 0) HIP_SKIP_TEST(kNoUdmabuf);
   HIP_CHECK(hipSetDevice(0));
@@ -253,6 +267,7 @@ HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_CpuGpuVisibility) {
  *    - Multi-device
  */
 HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_MultiGpu) {
+  SkipWithoutForeignImport();
   int deviceCount = 0;
   HIP_CHECK(hipGetDeviceCount(&deviceCount));
   if (deviceCount < 2) HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
@@ -299,6 +314,7 @@ HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_MultiGpu) {
  *    - /dev/udmabuf
  */
 HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_TwoProcesses) {
+  SkipWithoutForeignImport();
   if (Udmabuf(kSmallSize, 0).fd() < 0) HIP_SKIP_TEST(kNoUdmabuf);
   int socks[2];
   REQUIRE(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, socks) == 0);
@@ -346,6 +362,7 @@ HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_TwoProcesses) {
  *    - Two NUMA nodes, or root for /proc/sys/vm/compact_memory
  */
 HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_CompactionDuringAccess) {
+  SkipWithoutForeignImport();
   const bool canCompact = access("/proc/sys/vm/compact_memory", W_OK) == 0;
   const bool canMigrate = numa_available() >= 0 && numa_max_node() >= 1;
   if (!canCompact && !canMigrate) {
@@ -415,6 +432,7 @@ HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_CompactionDuringAccess)
  *    - /dev/udmabuf
  */
 HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_Over4GiBTotal) {
+  SkipWithoutForeignImport();
   const size_t chunk = std::min(UdmabufSizeLimit(), size_t(2) << 30);
   if (chunk < kSmallSize) HIP_SKIP_TEST(kNoUdmabuf);
   const size_t count = kFourGiB / chunk + 1;
