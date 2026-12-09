@@ -466,6 +466,36 @@ protocols, such as polling a publication flag or a necessary reduction of a
 named barrier's threshold by `s_barrier_leave`, can order LDS accesses but are
 not recognized as handoffs by this model.
 
+A wave can also observe signals without waiting. `s_get_barrier_state` returns
+the number of signals the round in progress has counted (CDNA5 ISA 5.6,
+Table 22). A wave that reads the count acquires what those signals released,
+as passing the wait acquires a completed round. This recognizes a consumer
+that polls for a producer's arrival before supplying its own:
+
+```asm
+; wave 0, producer                ; wave 1, consumer
+ds_store_b32 v0, v1               poll:
+s_wait_dscnt 0                      s_get_barrier_state s0, 1
+s_barrier_signal 1                  s_wait_kmcnt 0
+s_barrier_wait 1                    ; branch to poll until the count is 1
+                                  ds_load_b32 v2, v0  ; ordered
+                                  s_barrier_signal 1
+                                  s_barrier_wait 1
+```
+
+Named barrier 1 has member count two, so the round cannot complete, and the
+count cannot reset, until wave 1 signals after its load. A count of one
+therefore identifies wave 0's signal, which followed its completed store. If
+wave 0 signalled before `s_wait_dscnt 0`, the same count would not order the
+store, and the load is reported.
+
+Only the reading wave acquires, and only the signals counted when it reads.
+A count read before the producer's signal acquires nothing, and a signal
+from another producer counted after the read is not acquired. A read of a
+count that a completion has reset acquires nothing either. Reads of a cluster
+barrier's count do not acquire, because ordering between workgroups is not
+modeled.
+
 The ordering recorded by a counted barrier depends on which signals reached
 its threshold in this execution. For example, A and B each complete a write
 to a different LDS tile and signal a named barrier with member count one. C
@@ -962,6 +992,12 @@ The original
   mode except unaligned (CDNA5 ISA 3.3.4.1), but the ISA does not say whether
   async copies follow that rule, so neither the emulator nor the detector
   applies it to them.
+
+- **Barrier signal counts**: a wave acquires the counted signals when its
+  `s_get_barrier_state` executes, whether or not it then waits for the result
+  and tests the count. A wave that reads the count, ignores it and uses the
+  data is reported only if the read ran before the producer's signal, which
+  depends on how the simulator interleaves the waves.
 
 - **LDS barrier cells**:
   - A wave acquires a cell's completed phases when it reads the cell, whether

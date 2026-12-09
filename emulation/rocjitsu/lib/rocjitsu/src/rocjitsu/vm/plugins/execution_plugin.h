@@ -472,6 +472,15 @@ public:
   virtual void onAmdgpuBarrierSignaled(const amdgpu::Wavefront & /*wf*/,
                                        const BarrierRound & /*round*/) {}
 
+  /// Called when s_get_barrier_state reads a workgroup or named barrier while
+  /// `round` has counted signals, after onAmdgpuBarrierSignaled() for each of
+  /// them. The round has not completed: its completion resets the count. A
+  /// wave that sees the count has observed those signals, without passing a
+  /// wait. Reads of a cluster barrier, and of a count of zero, are not
+  /// reported. Same threading as onAmdgpuBarrierSignaled().
+  virtual void onAmdgpuBarrierStateRead(const amdgpu::Wavefront & /*wf*/,
+                                        const BarrierRound & /*round*/) {}
+
   /// Called when `round` completes. `notified` lists every wave the round
   /// notified, as onAmdgpuBarrierResolved() does. `armed` lists those whose
   /// completion bit the round set: the waves whose next wait on this barrier

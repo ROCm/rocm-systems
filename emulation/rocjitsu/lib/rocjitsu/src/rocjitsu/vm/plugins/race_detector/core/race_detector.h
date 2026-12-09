@@ -50,6 +50,9 @@ namespace rocjitsu::plugins::race_detector {
 ///     not signalled, which cannot complete until it ends (CDNA5 ISA 5.6). A
 ///     round it had signalled can complete without its end, and orders only
 ///     what that signal released.
+///   - A wave that reads the signal count of a round in progress (with
+///     S_GET_BARRIER_STATE) acquires what the signals counted so far released
+///     into it, as passing the wait acquires a completed round.
 ///   - Another wave's completed event is ordered for a wave that has acquired
 ///     its epoch; it is retired once every live wave has.
 /// A single s_barrier is reported as a round whose signals and waits coincide.
@@ -239,6 +242,10 @@ public:
 
   /// `wave` passed its wait for `round`: acquire everything released into it.
   void barrierWaitPassed(WaveId wave, BarrierRoundId round);
+
+  /// `wave` read the signal count of `round`, which has not completed: acquire
+  /// what the signals counted so far released into it.
+  void barrierStateRead(WaveId wave, BarrierRoundId round);
 
   /// `wave` ended. Its implicit end-of-program wait has already been applied.
   void waveEnded(WaveId wave);

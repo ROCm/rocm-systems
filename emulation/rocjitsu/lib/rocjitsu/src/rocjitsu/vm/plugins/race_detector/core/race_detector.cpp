@@ -281,6 +281,15 @@ void RaceDetector::barrierWaitPassed(WaveId wave, BarrierRoundId round) {
   stopAwaiting(wave, round.barrier);
 }
 
+void RaceDetector::barrierStateRead(WaveId wave, BarrierRoundId round) {
+  BarrierRoundState *state = findRound(round);
+  if (!state || state->completed) {
+    return;
+  }
+  refreshStaleCoverage();
+  acquire(wave, state->clock);
+}
+
 void RaceDetector::waveEnded(WaveId wave) {
   assert(!ended_[wave.value]);
   ended_[wave.value] = true;
