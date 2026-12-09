@@ -27,7 +27,6 @@
 #include <stdint.h>
 
 namespace rocjitsu::arith::test {
-
 // Permute the 32-entry golden table within each wave half and offset the upper
 // Wave64 half so corresponding lanes cannot repeat the lower half.
 template <int Lanes> constexpr int unary_golden_index(int scenario, int lane) {
@@ -284,8 +283,7 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
           }
           // SQRT status gets dedicated literal cases below; other semantics
           // must not access status even when supplied with valid storage.
-          if (semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
-              !(reporting && semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY)) {
+          if (semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             EXPECT_EQ(status, 0x80000040U);
           }
           uint32_t effective = uint32_t(mode);
@@ -426,8 +424,7 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
             ASSERT_EQ(
                 call(cpu | semantics, exec_mask, clamp ? RJ_ARITH_ALU_CLAMP : 0, r.v, r.v, &status),
                 RJ_ARITH_SUCCESS);
-            bool report = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
-                          semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY;
+            bool report = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
             bool exceptional = (exec_mask & 1) || (Gfx12 && ((exec_mask >> (Lanes - 1)) & 1));
             EXPECT_EQ(status,
                       0x80000000U | (report && exceptional && (!Gfx12 || !clamp) ? 0x40U : 0));
@@ -441,12 +438,11 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
 // CDNA's inherited rounding/decomposition quiets signaling NaNs even with
 // IEEE clear. Keep the existing arithmetic/aliasing checks and pin down that delta.
 template <int Lanes, bool Half, typename Call> void check_cdna_integral_unary(Call call, int op) {
-  // Exercise the inherited numeric model through Compatibility, without claiming
-  // empirical qualification. The direct strict rejection is checked below.
+  // The direct strict rejection is checked below.
   auto numeric = [call](uint64_t flags, WaveMask<Lanes> exec_mask, uint64_t mode,
                         uint32_t *const *d, const uint32_t *const *a, uint32_t *status) {
     if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-      flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_COMPATIBILITY;
+      flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
     }
     return call(flags, exec_mask, mode, d, a, status);
   };
@@ -475,5 +471,4 @@ template <int Lanes, bool Half, typename Call> void check_cdna_integral_unary(Ca
     }
   }
 }
-
 } // namespace rocjitsu::arith::test

@@ -15,7 +15,6 @@
 #include <stdint.h>
 
 namespace {
-
 using namespace rocjitsu::arith::test;
 
 enum class Conversion16 {
@@ -106,7 +105,6 @@ void check_float16(Call call, Conversion16 operation) {
       /*status_free=*/true,
       /*reports_status=*/Gfx12 && Exact && (op == 0 || op == 1));
 }
-
 } // namespace
 
 // Check FP16 conversion results, modifiers, and aliasing.
@@ -286,7 +284,7 @@ TEST(ConversionCvtF16F32Gfx942, SdwaPrescaling) {
   const uint32_t source_bits[] = {0x477fff00U, 0x7f800000U, 0x7fc00000U, 0x80000000U};
   const uint32_t expected[] = {0x7800U, 0x7c00U, 0x7e00U, 0};
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    {
       uint32_t source[64], result[64];
       for (int lane = 0; lane < 64; ++lane) {
         source[lane] = source_bits[lane % 4];
@@ -296,7 +294,7 @@ TEST(ConversionCvtF16F32Gfx942, SdwaPrescaling) {
       uint32_t *d = result;
       uint32_t status = 0x10;
       ASSERT_EQ(rj_arith_v_cvt_f16_f32_w64_gfx942(
-                    cpu | semantics | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, ~0ULL,
+                    cpu | RJ_ARITH_SEMANTICS_LOOSE | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, ~0ULL,
                     RJ_ARITH_CVT_SDWA | RJ_ARITH_ALU_OMOD_HALF, &d, &a, &status),
                 RJ_ARITH_SUCCESS);
       for (int lane = 0; lane < 64; ++lane) {
@@ -662,7 +660,7 @@ TEST(ConversionCvtF32F16W64Gfx11, SdwaOutput) {
   const uint32_t source_bits[] = {0x7c01U, 0xfc21U, 0x8000U, 1};
   const uint32_t expected[] = {0x7fc02000U, 0xffc42000U, 0, 0x34000000U};
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    {
       uint32_t source[64], result[64];
       for (int lane = 0; lane < 64; ++lane) {
         source[lane] = source_bits[lane % 4];
@@ -670,9 +668,9 @@ TEST(ConversionCvtF32F16W64Gfx11, SdwaOutput) {
       const uint32_t *a = source;
       uint32_t *d = result;
       uint32_t status = 0x10;
-      ASSERT_EQ(rj_arith_v_cvt_f32_f16_w64(cpu | semantics | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                                           ~0ULL, RJ_ARITH_CVT_SDWA | RJ_ARITH_ALU_OMOD_2, &d, &a,
-                                           &status),
+      ASSERT_EQ(rj_arith_v_cvt_f32_f16_w64(
+                    cpu | RJ_ARITH_SEMANTICS_LOOSE | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, ~0ULL,
+                    RJ_ARITH_CVT_SDWA | RJ_ARITH_ALU_OMOD_2, &d, &a, &status),
                 RJ_ARITH_SUCCESS);
       for (int lane = 0; lane < 64; ++lane) {
         EXPECT_EQ(result[lane], expected[lane % 4]);

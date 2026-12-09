@@ -145,6 +145,15 @@ jobs:
             --os-label "${{ matrix.os }}" \
             --test-results-dir "/tmp/test-results-${{ matrix.os }}"
 
+      # Report the compiler warnings in the build logs (logs/amdsmi, relative to
+      # the workspace). Report only: this step never fails the job.
+      - name: Build warnings
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
+        run: |
+          python3 "${{ env.PROJECT_DIR }}/tests/amdsmi_build/summarize_build_warnings.py" \
+            --log-dir logs/amdsmi \
+            --os-label "${{ matrix.os }}"
+
       # The previous step exits non-zero if any build/install/wheel-verify
       # stage failed; on failure we dump the per-stage result files for
       # quick triage in the GitHub Actions log. Full logs are still

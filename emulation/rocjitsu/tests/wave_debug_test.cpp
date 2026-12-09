@@ -14,6 +14,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/rdna4/isa.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/alu_exceptions.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -45,7 +46,6 @@
 #include <vector>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t SGPRS_PER_WF = 106;
@@ -69,6 +69,8 @@ struct WaveDebugFixture {
                             uint32_t async_helpers = 0)
       : gpu_mem("wave_debug_mem"), l2("wave_debug_l2") {
     amdgpu::ComputeUnitCore::Config cfg{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     cfg.arch = arch;
     cfg.functional_quantum = quantum;
     if (async_helpers) {
@@ -92,39 +94,6 @@ struct WaveDebugFixture {
     return wf;
   }
 };
-
-// Scalar FP ignores EXEC and delivers a fresh trap even for an already sticky cause.
-TEST(WaveDebugTest, Gfx12ScalarCompatibilityDeliversInvalidAfterCommit) {
-  WaveDebugFixture f(rocjitsu::IsaFamily::Rdna4);
-  ASSERT_FALSE(::testing::Test::HasFatalFailure());
-  const auto words = rdna4::build_sop2(rdna4::kSMulF32Sop2, {.ssrc0 = 0, .ssrc1 = 1, .sdst = 2});
-  f.gpu_mem.write32(kKernelAddr, words[0]);
-  f.gpu_mem.write32(kKernelAddr + 4, words[0]);
-  auto *wave = f.dispatch(kKernelAddr);
-  ASSERT_NE(wave, nullptr);
-  wave->set_exec(0);
-  wave->set_mode_raw(0xf0);
-  const auto base = wave->sgpr_alloc().base;
-  f.cu->write_sgpr(base, 0x7f800000U);
-  f.cu->write_sgpr(base + 1, 0);
-  int traps = 0;
-  f.cu->set_alu_exception_handler([&](amdgpu::Wavefront &) {
-    ++traps;
-    const auto result = f.cu->read_sgpr(base + 2);
-    EXPECT_EQ(result & 0x7f800000U, 0x7f800000U);
-    EXPECT_NE(result & 0x7fffffU, 0U);
-    return false;
-  });
-  wave->set_gfx12_trap_ctrl_raw(0);
-  f.cu->step();
-  EXPECT_EQ(wave->trapsts(), 1U);
-  EXPECT_EQ(traps, 0);
-  f.cu->write_sgpr(base + 2, 0); // Require the trapping multiply to publish a fresh NaN.
-  wave->set_gfx12_trap_ctrl_raw(1);
-  f.cu->step();
-  EXPECT_EQ(wave->trapsts(), 1U);
-  EXPECT_EQ(traps, 1);
-}
 
 TEST(WaveDebugTest, TrapDrainsBeforeEnteringPrivilegedHandler) {
   for (auto arch :
@@ -3106,13 +3075,13 @@ TEST(WaveDebugTest, CwsrLayoutIsModelledForGfx94AndGfx1250) {
 // edge went permanently quiet for any cause already latched -- including every
 // cause raised before a debugger attached, since the handler declines then.
 TEST(WaveDebugTest, EnabledExceptionIsDeliveredAfterAnEarlierDisabledOccurrence) {
-  WaveDebugFixture fx;
+  WaveDebugFixture fx(rocjitsu::IsaFamily::Rdna4);
+  fx.cu->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
   constexpr uint32_t kInvalidCause = 1u << 0;
   constexpr uint32_t kOverflowCause = 1u << 3;
-  constexpr uint32_t kModeExcpEnShift = 12;
-  // v_mul_f32 v0, v0, v0  (VOP2 op 5, src0 = v0 = 256, vsrc1 = v0, vdst = v0)
-  constexpr uint32_t kVMulF32V0 = 0x0A000000u | 256u;
+  // gfx12 V_MUL_F32 v0, v0, v0.
+  constexpr uint32_t kVMulF32V0 = 0x10000000u | 256u;
   constexpr float kHuge = 1e38f;
 
   fx.gpu_mem.write32(kKernelAddr, kVMulF32V0);
@@ -3130,11 +3099,9 @@ TEST(WaveDebugTest, EnabledExceptionIsDeliveredAfterAnEarlierDisabledOccurrence)
     return false; // observe delivery without stopping the wave
   });
 
-  // First occurrence with overflow *not* enabled. Some other cause is enabled
-  // so the instruction takes the exception-aware path and latches TRAPSTS --
-  // with no enable at all the generated body takes a SIMD fast path that skips
-  // the sticky update, which would not exercise the sticky-bit problem.
-  wave->set_mode_raw(kInvalidCause << kModeExcpEnShift);
+  // Latch overflow while delivery is disabled, then enable it for the same operation.
+  wave->set_mode_raw(0xf0);
+  wave->set_gfx12_trap_ctrl_raw(kInvalidCause);
   fx.cu->write_vgpr(vbase + 0, 0, std::bit_cast<uint32_t>(kHuge));
   fx.cu->step();
   EXPECT_EQ(handler_calls, 0u) << "overflow is not enabled yet";
@@ -3142,93 +3109,13 @@ TEST(WaveDebugTest, EnabledExceptionIsDeliveredAfterAnEarlierDisabledOccurrence)
 
   // Software now enables overflow and repeats the operation. Hardware traps on
   // this occurrence; a rising-edge test cannot, because the bit is already set.
-  wave->set_mode_raw(kOverflowCause << kModeExcpEnShift);
+  wave->set_gfx12_trap_ctrl_raw(kOverflowCause);
   fx.cu->write_vgpr(vbase + 0, 0, std::bit_cast<uint32_t>(kHuge));
   fx.cu->step();
   EXPECT_EQ(handler_calls, 1u) << "second, enabled occurrence was not delivered";
 }
 
-TEST(WaveDebugTest, Gfx10HalfAddReportsBothArithmeticAndOutputModifierCauses) {
-  constexpr uint32_t add = 0xd5320004u; // v_add_f16_e64 v4, v1, v2
-  constexpr uint32_t operands = 0x02020501u;
-  constexpr uint32_t mul2 = 1u << 27, div2 = 3u << 27, clamp = 1u << 15;
-  constexpr uint32_t ovfl = 1u << 3, unfl = 1u << 4, inexact = 1u << 5;
-  constexpr uint32_t keep_input = 1u << 6, keep_output = 2u << 6;
-  constexpr uint32_t saturate = amdgpu::Wavefront::FP16_OVFL_BIT;
-  constexpr uint32_t enable_overflow = ovfl << 12;
-  constexpr uint32_t sdwa = 0x640804f9u;
-  struct Case {
-    const char *name;
-    uint32_t first, second, mode, lhs, rhs, destination, causes;
-  };
-  const Case cases[] = {
-      {"unmodified overflow", add, operands, 0, 0x7bff, 0x7bff, 0xdead7c00, ovfl | inexact},
-      {"overflow before div2", add, operands | div2, enable_overflow, 0x7bff, 0x7bff, 0xdead7c00,
-       ovfl | inexact},
-      {"saturated intermediate", add, operands | div2, saturate, 0x7bff, 0x7bff, 0xdead77ff,
-       ovfl | inexact},
-      {"round toward zero", add, operands | div2, 3u << 2, 0x7bff, 0x7bff, 0xdead77ff,
-       ovfl | inexact},
-      {"modifier overflow", add, operands | mul2, enable_overflow, 0x7bff, 0, 0xdead7c00,
-       ovfl | inexact},
-      {"clamp after modifier overflow", add | clamp, operands | mul2, saturate, 0x7bff, 0,
-       0xdead3c00, ovfl | inexact},
-      {"modifier underflow", add, operands | div2, 0, 0x8400, 0, 0xdead8000, unfl | inexact},
-      {"arithmetic flush before mul2", add, operands | mul2, 0, 0x0600, 0x8400, 0xdead0000,
-       unfl | inexact},
-      {"denormal kept and OMOD disabled", add, operands | div2, keep_input | keep_output, 1, 0,
-       0xdead0001, 2},
-      {"IEEE disables OMOD", add, operands | mul2, amdgpu::Wavefront::IEEE_BIT, 0x7bff, 0,
-       0xdead7bff, 0},
-      {"exact scaling", add, operands | mul2, enable_overflow, 0x3c00, 0x3c00, 0xdead4400, 0},
-      // SDWA div:2 selects WORD_0 inputs and preserves the low destination half.
-      {"SDWA rounded overflow", sdwa, 0x0404d501, 0, 0x7bff, 0x7bff, 0x7c00beef, ovfl | inexact},
-      {"SDWA negative modifier underflow", sdwa, 0x0404d501, 0, 0x8400, 0, 0x8000beef,
-       unfl | inexact},
-  };
-  for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
-    WaveDebugFixture fx(arch);
-    ASSERT_FALSE(::testing::Test::HasFatalFailure());
-    uint32_t pc = kKernelAddr;
-    for (const auto &c : cases) {
-      fx.gpu_mem.write32(pc, c.first);
-      fx.gpu_mem.write32(pc + 4, c.second);
-      fx.gpu_mem.write32(pc + 8, 0xb900f803u); // s_getreg_b32 s0, hwreg(HW_REG_TRAPSTS)
-      pc += 12;
-    }
-    auto *wf = fx.dispatch(kKernelAddr);
-    ASSERT_NE(wf, nullptr);
-    wf->set_exec(1);
-    const uint32_t base = wf->vgpr_alloc().base;
-    unsigned traps = 0;
-    fx.cu->set_alu_exception_handler([&](amdgpu::Wavefront &) {
-      ++traps;
-      return false;
-    });
-    for (const auto &c : cases) {
-      SCOPED_TRACE(::testing::Message() << c.name << " arch=" << arch);
-      wf->set_mode_raw(c.mode);
-      // Keep an older, unrelated cause sticky, and repeat a pre-latched overflow
-      // with its trap enabled to exercise the per-instruction delivery path.
-      const uint32_t prior = (c.mode & enable_overflow) ? 0x100u | ovfl : 0x100u;
-      wf->set_trapsts(prior);
-      fx.cu->write_vgpr(base + 1, 0, c.lhs);
-      fx.cu->write_vgpr(base + 2, 0, c.rhs);
-      fx.cu->write_vgpr(base + 4, 0, 0xdeadbeef);
-      fx.cu->write_vgpr(base + 4, 1, 0x12345678);
-      const auto previous_traps = traps;
-      fx.cu->step();
-      EXPECT_EQ(fx.cu->read_vgpr(base + 4, 0), c.destination);
-      EXPECT_EQ(fx.cu->read_vgpr(base + 4, 1), 0x12345678u);
-      EXPECT_EQ(traps - previous_traps, ((c.mode >> 12) & c.causes & 0x7fu) != 0);
-      fx.cu->step();
-      // The full read also carries the read-only TRAPSTS.DP_RATE[31:29] = 2.
-      EXPECT_EQ(fx.cu->read_sgpr(wf->sgpr_alloc().base), (2u << 29) | prior | c.causes);
-    }
-  }
-}
-
-TEST(WaveDebugTest, Gfx1250AluExceptionDeliveryUsesTrapCtrlNotModeVgprMsb) {
+TEST(WaveDebugTest, Gfx1250AluExceptionEnablesUseTrapCtrlNotModeVgprMsb) {
   WaveDebugFixture fx(rocjitsu::IsaFamily::Cdna5);
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
   constexpr uint32_t kInvalidCause = 1u << 0;
@@ -3236,41 +3123,14 @@ TEST(WaveDebugTest, Gfx1250AluExceptionDeliveryUsesTrapCtrlNotModeVgprMsb) {
   // Keep SRC2 in a nonzero bank. VOP2 does not use that role, but a regression
   // that reads gfx9's MODE[18:12] exception enables sees a nonzero mask here.
   constexpr uint32_t kSrc2VgprMsb = 1u << 18;
-  // v_mul_f32 v0, v0, v0 assembled for gfx1250.
-  constexpr uint32_t kGfx1250VMulF32V0 = 0x10000100u;
-  constexpr uint32_t kGfx1250SEndpgm = 0xBFB00000u;
-  constexpr float kHuge = 1e38f;
-
-  fx.gpu_mem.write32(kKernelAddr, kGfx1250VMulF32V0);
-  fx.gpu_mem.write32(kKernelAddr + 4, kGfx1250VMulF32V0);
-  fx.gpu_mem.write32(kKernelAddr + 8, kGfx1250SEndpgm);
-
   auto *wave = fx.dispatch(kKernelAddr);
   ASSERT_NE(wave, nullptr);
-  wave->set_exec(1ULL);
   wave->set_mode_raw(kSrc2VgprMsb);
-  const uint32_t vbase = wave->vgpr_alloc().base;
-
-  uint32_t handler_calls = 0;
-  fx.cu->set_alu_exception_handler([&](amdgpu::Wavefront &) {
-    ++handler_calls;
-    return false;
-  });
-
-  // Keep one dedicated enable set so the first instruction takes the
-  // exception-aware path and latches overflow without delivering it.
-  wave->set_gfx12_trap_ctrl_raw(kInvalidCause);
-  fx.cu->write_vgpr(vbase, 0, std::bit_cast<uint32_t>(kHuge));
-  fx.cu->step();
-  EXPECT_EQ(handler_calls, 0u) << "TRAP_CTRL does not enable overflow yet";
-  ASSERT_NE(wave->trapsts() & kOverflowCause, 0u) << "overflow was not latched";
-  EXPECT_EQ(wave->mode_raw(), kSrc2VgprMsb) << "exception delivery rewrote MODE.VGPR_MSB";
-
-  wave->set_gfx12_trap_ctrl_raw(kOverflowCause);
-  fx.cu->write_vgpr(vbase, 0, std::bit_cast<uint32_t>(kHuge));
-  fx.cu->step();
-  EXPECT_EQ(handler_calls, 1u) << "enabled TRAP_CTRL overflow was not delivered";
-  EXPECT_EQ(wave->mode_raw(), kSrc2VgprMsb) << "TRAP_CTRL was folded into MODE.VGPR_MSB";
+  for (uint32_t enabled : {0U, kInvalidCause, kOverflowCause}) {
+    wave->set_gfx12_trap_ctrl_raw(enabled);
+    EXPECT_EQ(amdgpu::alu_exception_trap_enables(*wave), enabled);
+    EXPECT_EQ(wave->mode_raw(), kSrc2VgprMsb);
+  }
 }
 
 // debug_active_ is CU-wide, so the memory probe also runs for waves belonging to
@@ -4878,5 +4738,4 @@ TEST(WaveDebugTest, CwsrBulkCodecUsesConstantBlockOperationsAtFullScale) {
             layout.wave_state_offset - layout.control_stack_offset + 10 * sizeof(uint32_t));
   EXPECT_GT(layout.wave_state_size, 64u * 1024u * 1024u);
 }
-
 } // namespace

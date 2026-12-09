@@ -139,8 +139,12 @@ test_categories:
       - "RasClientHelpers.*"
       - "UniqueIdHex.*"
       - "ProfilerApiEventRank.*"
+      - "ProfilerMultiPlugin.*"
+      - "InspectorUserTag.*"
       - "Diagnostics.*"
       - "HipProbe.*"
+      - "NonuniformHostLayout.*"
+      - "P2pMaxCtas.*"
     exclude_windows:
       - "*"
     labels:

@@ -34,7 +34,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 // Restore test-only dispatch overrides even when an assertion exits early.
 struct ScalarGuard {
   bool saved = util::force_scalar();
@@ -45,7 +44,8 @@ struct ScalarGuard {
 float reference(float value, int operation, bool quiet) {
   const rocjitsu::test::Unary32 calls[] = {rj_arith_v_rcp_f32_w32, rj_arith_v_rsq_f32_w32,
                                            rj_arith_v_sqrt_f32_w32, rj_arith_v_rcp_f32_w32};
-  const uint64_t flags = RJ_ARITH_SEMANTICS_COMPATIBILITY | (quiet ? RJ_ARITH_FP_IEEE_MODE : 0);
+  const uint64_t flags =
+      RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (quiet ? RJ_ARITH_FP_IEEE_MODE : 0);
   return std::bit_cast<float>(uint32_t(rocjitsu::test::evaluate_unary32(
       calls[operation], flags, 0, std::bit_cast<uint32_t>(value))));
 }
@@ -126,7 +126,7 @@ TEST(LegacyNativeF32, Arithmetic) {
       }
       for (bool scalar : {true, false}) {
         util::set_force_scalar_for_testing(scalar);
-        for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+        for (auto semantics : {ArithmeticSemantics::Loose}) {
           ComputeUnitCore::Config config{};
           config.arch = family.arch;
           config.arithmetic = {semantics};
@@ -196,43 +196,14 @@ TEST(LegacyNativeF32, Arithmetic) {
                 for (int lane = 0; lane < lanes; ++lane) {
                   uint32_t expected = aliasing_offset == 0 ? input[lane] : 0xdeadbeef;
                   uint32_t raw = sample.scalar ? 0x40800000U : input[lane];
-                  const uint32_t unmodified = raw;
+
                   if (sample.absolute) {
                     raw &= 0x7fffffffU;
                   }
                   if (sample.negate) {
                     raw ^= 0x80000000U;
                   }
-                  // The GFX10 SQRT binding uses the qualified public cause model on
-                  // destination lanes after EXEC, DPP and write suppression.
-                  if (!cdna && operation == 2 && semantics == ArithmeticSemantics::Compatibility &&
-                      (write_mask >> lane & 1)) {
-                    const uint64_t flags =
-                        RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                        (wave->ieee_mode() ? RJ_ARITH_FP_IEEE_MODE : 0) |
-                        (!wave->dx10_clamp() ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0) |
-                        (!(sample.mode & 0x10) ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0) |
-                        (!(sample.mode & 0x20) ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0);
-                    const uint64_t mods =
-                        (sample.absolute ? RJ_ARITH_ALU_ABS_A : 0) |
-                        (sample.negate ? RJ_ARITH_ALU_NEG_A : 0) |
-                        (sample.clamp ? RJ_ARITH_ALU_CLAMP : 0) |
-                        (sample.extension == 1 ? RJ_ARITH_ALU_SDWA | RJ_ARITH_ALU_OMOD_2
-                                               : sample.omod * RJ_ARITH_ALU_OMOD_2);
-                    rocjitsu::test::evaluate_unary32(rj_arith_v_sqrt_f32_w32_gfx10, flags, mods,
-                                                     unmodified, &causes);
-                  }
-                  if ((exec_mask >> lane & 1) && semantics == ArithmeticSemantics::Compatibility) {
-                    if (cdna && operation == 2 && (raw >> 31) && (raw & 0x7fffffffU) != 0 &&
-                        (raw & 0x7fffffffU) <= 0x7f800000U) {
-                      causes |= 1;
-                    }
-                    // IFLAG classifies the original source before ABS/NEG and destination
-                    // suppression.
-                    if (operation == 3 && !(unmodified & 0x7fffffffU)) {
-                      causes |= 64;
-                    }
-                  }
+
                   if (write_mask >> lane & 1) {
                     float value = reference(std::bit_cast<float>(raw), operation,
                                             operation == 3 || wave->ieee_mode());
@@ -276,6 +247,5 @@ TEST(LegacyNativeF32, Arithmetic) {
     }
   }
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu

@@ -28,7 +28,6 @@
 #include <stdint.h>
 
 namespace rocjitsu {
-
 TEST(Gfx950ComparisonTest, MasksDx10ClampTrapstsAndBitExactStrictWithFpStatus) {
   struct Format {
     int bits;
@@ -50,8 +49,7 @@ TEST(Gfx950ComparisonTest, MasksDx10ClampTrapstsAndBitExactStrictWithFpStatus) {
   for (auto semantics :
        {amdgpu::ArithmeticSemantics::Loose, amdgpu::ArithmeticSemantics::BitExactBestEffort,
         amdgpu::ArithmeticSemantics::BitExactStrict,
-        amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus,
-        amdgpu::ArithmeticSemantics::Compatibility}) {
+        amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus}) {
     amdgpu::GpuMemory memory("gfx950_compare");
     amdgpu::L2Cache l2("gfx950_compare");
     amdgpu::ComputeUnitCore::Config config{};
@@ -88,8 +86,7 @@ TEST(Gfx950ComparisonTest, MasksDx10ClampTrapstsAndBitExactStrictWithFpStatus) {
       }
 
       const bool reports_mode =
-          semantics == amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus ||
-          semantics == amdgpu::ArithmeticSemantics::Compatibility;
+          semantics == amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
 
       // Modes covering IEEE (0x200), DX10_CLAMP (0x100), and denormal preserve/flush:
       // 0x2f0 (IEEE=1, DX10=0, preserve), 0x200 (IEEE=1, DX10=0, flush),
@@ -151,8 +148,6 @@ TEST(Gfx950ComparisonTest, MasksDx10ClampTrapstsAndBitExactStrictWithFpStatus) {
         }
       }
 
-      // Also verify VOPC SDWA comparison (FP16/FP32) under BitExactStrictWithFpStatus /
-      // Compatibility.
       if (f.bits != 64) {
         cdna4::VopcVopSdwaSdstEncMachineInst raw{};
         raw.src0 = amdgpu::SRC_SDWA;
@@ -256,5 +251,4 @@ TEST(Gfx950ComparisonTest, PackedF32BridgeCommitsCausesAndRejectsCleanly) {
   EXPECT_EQ(wave->pending_alu_causes(), 0U);
   wave->halt();
 }
-
 } // namespace rocjitsu

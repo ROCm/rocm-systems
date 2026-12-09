@@ -1,0 +1,299 @@
+System Speed-of-Light:
+  VALU Issue Rate:
+    rst: Vector ALU instruction issues, including floating-point and integer instructions. This is not a floating-point operation count and does not account for active lanes.
+    unit: GInstructions/s
+  WMMA FLOPs (F16->F32 16x16x16):
+    rst: Estimated matrix floating-point operations from Wave Matrix Multiply Accumulate instructions. Each instruction counts as 8192 floating-point operations for a 16x16x16 operation from 16-bit to 32-bit floating point.
+    unit: GFLOP/s
+  FP64 VALU Issue Rate:
+    rst: Double-precision vector ALU instruction issues. This is not a floating-point operation count and does not account for active lanes.
+    unit: GInstructions/s
+  IPC:
+    rst: User instructions executed per Sequencer busy cycle, excluding internal Sequencer instructions.
+    unit: Instructions per Cycle
+  Wavefront Occupancy:
+    rst: Average number of wavefronts resident during GPU-active cycles.
+    unit: Wavefronts
+  GL2 Cache Hit Rate:
+    rst: Percentage of GL2 lookups that hit.
+    unit: Percent
+  LDS Bank Conflicts:
+    rst: Cycles LDS stalled on conflicting bank addresses, averaged per dispatch.
+    unit: Cycles
+  GL0 Cache Hit Rate (TCP Cache):
+    rst: Percentage of GL0 vector cache requests that hit in cache.
+    unit: Percent
+  Scalar Data Cache Hit Rate:
+    rst: Percentage of scalar data cache accesses that hit in cache.
+    unit: Percent
+  Scalar Data Cache BW:
+    rst: The load bandwidth of scalar memory instructions from the scalar data cache.
+    unit: Bytes/s
+  Instruction Cache Hit Rate:
+    rst: Percentage of instruction cache requests that hit.
+    unit: Percent
+Memory chart - Instruction Cache:
+  ICache Requests:
+    rst: Instruction cache requests from the Sequencer.
+    unit: Requests per Normalization Unit
+  ICache Hit Rate:
+    rst: Percentage of instruction cache requests that hit.
+    unit: Percent
+Memory chart - Scalar Data Cache:
+  DCache Requests:
+    rst: Scalar data cache requests after bank serialization.
+    unit: Requests per Normalization Unit
+  DCache Hit Rate:
+    rst: Percentage of scalar data cache accesses that hit in cache.
+    unit: Percent
+  DCache Load Bandwidth:
+    rst: The load bandwidth of scalar memory instructions from the scalar data cache.
+    unit: Bytes/s
+Memory chart - GL0 Cache (Vector L0):
+  GL0 Hit Rate:
+    rst: Percentage of GL0 vector cache requests that hit in cache.
+    unit: Percent
+Memory chart - LDS (Local Data Share):
+  LDS Instructions:
+    rst: LDS instructions issued, including flat-addressed instructions that resolve to LDS. This counts instructions, not bytes, and does not distinguish reads from writes.
+    unit: Instructions per Normalization Unit
+  LDS Utilization:
+    rst: Percentage of GPU-active cycles, across all CUs, spent on indexed LDS accesses.
+    unit: Percent
+  LDS Bank Conflict Rate:
+    rst: Percentage of indexed-access LDS cycles spent stalled on bank conflicts.
+    unit: Percent
+  LDS Bandwidth:
+    rst: The bandwidth between the WGP and LDS for loads, stores, and atomics.
+    unit: Bytes/s
+Memory chart - GL2 Cache (L2):
+  GL2 Hit Rate:
+    rst: Percentage of GL2 lookups that hit.
+    unit: Percent
+Memory chart - L2 to Memory:
+  Memory Read Requests:
+    rst: GL2 read requests over the Efficiency Arbiter destined for memory. Requests served by Infinity Cache are included.
+    unit: Requests per Normalization Unit
+  Memory Write Requests:
+    rst: GL2 write requests over the Efficiency Arbiter destined for memory. Requests absorbed by Infinity Cache are included.
+    unit: Requests per Normalization Unit
+  Memory Read Bandwidth:
+    rst: The read bandwidth from GL2 toward memory over the Efficiency Arbiter. Each counted request is 32 bytes. Requests served by Infinity Cache are included.
+    unit: Bytes/s
+  Memory Write Bandwidth:
+    rst: The write bandwidth from GL2 toward memory over the Efficiency Arbiter. Each counted request is 32 bytes. Requests absorbed by Infinity Cache are included.
+    unit: Bytes/s
+Memory chart - Workgroup Processors (WGPs):
+  Wavefront Occupancy:
+    rst: Resident :ref:`wavefronts <desc-wavefront>` per WGP as a percentage of the maximum wavefronts per WGP, averaged over GPU-active cycles.
+    unit: Percent
+  VGPRs:
+    rst: Architected vector general-purpose registers allocated for the kernel. Allocation granularity can increase this above the compiler request.
+    unit: Registers
+  SGPRs:
+    rst: Scalar general-purpose registers allocated for the kernel. Allocation granularity can increase this above the compiler request.
+    unit: Registers
+  LDS Allocation:
+    rst: Bytes of LDS allocated per :ref:`workgroup <desc-workgroup>`. Allocation granularity and dynamic per-dispatch allocations can increase this above the compile-time request.
+    unit: Bytes per Workgroup
+  Scratch Allocation:
+    rst: Bytes of scratch memory requested per :ref:`work-item <desc-work-item>` for stack memory and register spills and restores.
+    unit: Bytes per Work-item
+  Workgroups:
+    rst: Number of :ref:`workgroups <desc-workgroup>` in the launch for each WGP.
+    unit: Workgroups per WGP
+Roofline Performance Rates:
+  VALU FLOPs:
+    rst: Estimated floating-point operations on the vector ALU, excluding Wave Matrix Multiply Accumulate. Each vector ALU instruction counts as wavefront-size floating-point operations.
+    unit: GFLOP/s
+  WMMA FLOPs (FP16):
+    rst: Estimated matrix floating-point operations from Wave Matrix Multiply Accumulate instructions of every data type (FP16, BF16, FP8, and BF8). Each instruction counts as 8192 floating-point operations. This is not an FP16-only count.
+    unit: GFLOP/s
+  VALU FLOPs (F64):
+    rst: Estimated 64-bit floating-point operations on the vector ALU. Each double-precision vector ALU instruction counts as wavefront-size floating-point operations.
+    unit: GFLOP/s
+  GL0 Cache BW (TCP Cache):
+    rst: The lookup bandwidth between the WGP and GL0.
+    unit: Bytes/s
+  LDS BW:
+    rst: The bandwidth between the WGP and LDS for indexed accesses after bank-conflict stalls.
+    unit: Bytes/s
+  L2 to Memory BW:
+    rst: The read and write bandwidth from GL2 toward memory over the Efficiency Arbiter. Each counted request is 32 bytes. Requests served by Infinity Cache are included.
+    unit: Bytes/s
+Roofline Plot Points:
+  AI L0:
+    rst: Floating-point operations per byte requested between the WGP and GL0.
+    unit: FLOPs/Byte
+  AI LDS:
+    rst: Floating-point operations per byte transferred between the WGP and LDS for indexed accesses after bank-conflict stalls.
+    unit: FLOPs/Byte
+  AI VRAM:
+    rst: Floating-point operations per byte requested from GL2 toward memory over the Efficiency Arbiter. Requests served by Infinity Cache are included.
+    unit: FLOPs/Byte
+  Performance (GFLOPs):
+    rst: Estimated floating-point operations on the vector ALU and Wave Matrix Multiply Accumulate combined.
+    unit: GFLOP/s
+Wave Dispatch Statistics:
+  Compute Wave Dispatches:
+    rst: Wavefronts dispatched.
+    unit: Count per Normalization Unit
+  Wave Dispatch Rate:
+    rst: Average wavefronts launched per GPU-active cycle.
+    unit: Wavefronts per Cycle
+WGP Scalar Data Cache:
+  Dcache Hit Rate:
+    rst: Percentage of scalar data cache accesses that hit in cache.
+    unit: Percent
+WGP Wavefront Dispatch:
+  Dispatched Threads:
+    rst: Work-items dispatched.
+    unit: Threads
+  Dispatched Waves:
+    rst: Wavefronts dispatched.
+    unit: Wavefronts
+WGP Wavefront Launch Stats:
+  Grid Size:
+    rst: Work-items in the dispatch grid, from dispatch metadata.
+    unit: Work-items
+  LDS Allocation:
+    rst: Bytes of LDS allocated per workgroup, from dispatch metadata.
+    unit: Bytes
+  SGPRs:
+    rst: Scalar general-purpose registers allocated for the kernel, from dispatch metadata. Allocation granularity can increase this above the compiler request.
+    unit: Registers
+  Scratch Allocation:
+    rst: Bytes of scratch memory allocated per work-item, from dispatch metadata.
+    unit: Bytes per Work-item
+  VGPRs:
+    rst: Architected vector general-purpose registers allocated for the kernel, from dispatch metadata. Allocation granularity can increase this above the compiler request.
+    unit: Registers
+  Workgroup Size:
+    rst: Work-items per workgroup, from dispatch metadata.
+    unit: Work-items
+WGP Instruction Cache:
+  Icache Hit Rate:
+    rst: Percentage of instruction cache requests that hit.
+    unit: Percent
+WGP VMEM Instruction Mix:
+  Instructions - Flat Load:
+    rst: Issued flat-addressed load instructions.
+    unit: Count per Normalization Unit
+  Instructions - Flat Store:
+    rst: Issued flat-addressed store instructions.
+    unit: Count per Normalization Unit
+  Instructions - TEX Load:
+    rst: Issued buffer loads, image loads, samples, and atomics with a return value.
+    unit: Count per Normalization Unit
+  Instructions - TEX Store:
+    rst: Issued buffer stores, image stores, and atomics without a return value.
+    unit: Count per Normalization Unit
+  Instructions - VMEM Flat:
+    rst: Issued flat-addressed vector memory instructions.
+    unit: Count per Normalization Unit
+WGP Wavefront Instruction Mix:
+  Instructions - Internal:
+    rst: Internal Sequencer instructions. This is bookkeeping work, not user code.
+    unit: Count per Normalization Unit
+  Instructions - LDS:
+    rst: LDS instructions executed.
+    unit: Count per Normalization Unit
+  Instructions - SALU:
+    rst: Scalar ALU instructions executed.
+    unit: Count per Normalization Unit
+  Instructions - SMEM:
+    rst: Scalar memory instructions executed.
+    unit: Count per Normalization Unit
+  Instructions - Transcendental:
+    rst: Transcendental vector ALU instructions, such as sin, cos, and log.
+    unit: Count per Normalization Unit
+  Instructions - VALU:
+    rst: Vector ALU instructions executed.
+    unit: Count per Normalization Unit
+  Instructions - VMEM:
+    rst: Vector memory instructions executed, including global, buffer, and texture operations.
+    unit: Count per Normalization Unit
+  Total Instructions:
+    rst: Instructions executed across all wavefronts.
+    unit: Count per Normalization Unit
+WGP LDS Instruction Mix:
+  LDS Direct Load Instructions:
+    rst: Direct LDS load instructions.
+    unit: Count per Normalization Unit
+  LDS Parameter Load Instructions:
+    rst: LDS parameter load instructions.
+    unit: Count per Normalization Unit
+WGP VALU Instruction Mix:
+  SQ_INSTS_VALU:
+    rst: Vector ALU instructions, including integer and floating-point. This is not a floating-point operation count.
+    unit: Instructions
+  SQ_INST_CYCLES_VALU:
+    rst: Sequencer cycles of work for vector ALU instructions. This is not elapsed time.
+    unit: Cycles
+WGP WMMA Instruction FLOPs and IOPs Counting:
+  SQ_INST_CYCLES_VALU_WMMA:
+    rst: Sequencer cycles of work for Wave Matrix Multiply Accumulate instructions.
+    unit: Cycles
+  SQ_WMMA_VALU_INSTS:
+    rst: Wave Matrix Multiply Accumulate instructions issued.
+    unit: Instructions
+WGP Utilization:
+  WGP Utilization:
+    rst: Percentage of GPU-active cycles that are Sequencer busy cycles.
+    unit: Percent
+WGP Wavefront Life:
+  Wave Life:
+    rst: Average Sequencer cycles from wavefront creation to completion.
+    unit: Cycles
+GL0 Cache Performance:
+  Hit Rate:
+    rst: Percentage of GL0 vector cache requests that hit in cache.
+    unit: Percent
+GL0 Request Statistics:
+  Miss Requests:
+    rst: GL0 requests that missed and were sent toward GL1.
+    unit: Count per Normalization Unit
+  Total Requests:
+    rst: Requests to GL0, including reads, writes, and atomics.
+    unit: Count per Normalization Unit
+GL0 Stalls:
+  TA Req Stall:
+    rst: Cycles the Texture Addresser was stalled waiting for GL0 to accept requests.
+    unit: Cycles per Normalization Unit
+GL1 Cache Request Statistics:
+  Total Requests:
+    rst: Requests received by GL1 from GL0.
+    unit: Count per Normalization Unit
+GL2 Cache Request Statistics:
+  Total Requests:
+    rst: Requests to GL2.
+    unit: Count per Normalization Unit
+  Read Requests:
+    rst: Read requests to GL2.
+    unit: Count per Normalization Unit
+  Write Requests:
+    rst: Write requests to GL2, including stores and writebacks from GL1.
+    unit: Count per Normalization Unit
+  Atomic Requests:
+    rst: Atomic requests processed by GL2.
+    unit: Count per Normalization Unit
+  EA Read Requests (Memory):
+    rst: GL2 read requests over the Efficiency Arbiter destined for memory. Requests served by Infinity Cache are included.
+    unit: Count per Normalization Unit
+  EA Write Requests (Memory):
+    rst: GL2 write requests over the Efficiency Arbiter destined for memory. Requests absorbed by Infinity Cache are included.
+    unit: Count per Normalization Unit
+GL2 Cache Performance:
+  GL2 Cache Hit Rate:
+    rst: Percentage of GL2 lookups that hit.
+    unit: Percent
+  GL2 Cache Hits:
+    rst: GL2 requests that hit.
+    unit: Count per Normalization Unit
+  GL2 Cache Misses:
+    rst: GL2 requests that missed and were sent through the Efficiency Arbiter.
+    unit: Count per Normalization Unit
+GRBM Metrics:
+  GPU Busy:
+    rst: Percentage of Graphics Register Bus Manager cycles the GPU was active.
+    unit: Percent

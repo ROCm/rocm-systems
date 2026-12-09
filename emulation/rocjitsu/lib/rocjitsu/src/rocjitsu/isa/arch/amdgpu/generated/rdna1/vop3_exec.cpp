@@ -481,10 +481,9 @@ void VRcpIflagF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const uint64_t modifiers =
       ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) | ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
       (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_float_unary32(wf, rj_arith_v_rcp_iflag_f32_w32_gfx942,
-                                       rj_arith_v_rcp_iflag_f32_w64_gfx942,
-                                       wf.cu().arithmetic_flags(), modifiers, vdst, src0, true,
-                                       /*guest_rounding=*/false, /*compatibility_all_exec=*/true);
+  amdgpu::arith::execute_float_unary32(
+      wf, rj_arith_v_rcp_iflag_f32_w32_gfx942, rj_arith_v_rcp_iflag_f32_w64_gfx942,
+      wf.cu().arithmetic_flags(), modifiers, vdst, src0, true, /*guest_rounding=*/false);
 }
 
 void VRsqF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -1157,7 +1156,7 @@ void VAddF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
       (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_float_binary32(wf, rj_arith_v_add_f32_w32, rj_arith_v_add_f32_w64,
                                         wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1,
-                                        /*rdna3=*/true, /*compatibility_mul=*/false);
+                                        /*rdna3=*/true);
 }
 
 void VSubF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -1167,7 +1166,7 @@ void VSubF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
       (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_float_binary32(wf, rj_arith_v_sub_f32_w32, rj_arith_v_sub_f32_w64,
                                         wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1,
-                                        /*rdna3=*/true, /*compatibility_mul=*/false);
+                                        /*rdna3=*/true);
 }
 
 void VSubrevF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -1177,7 +1176,7 @@ void VSubrevF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
       (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_float_binary32(wf, rj_arith_v_subrev_f32_w32, rj_arith_v_subrev_f32_w64,
                                         wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1,
-                                        /*rdna3=*/true, /*compatibility_mul=*/false);
+                                        /*rdna3=*/true);
 }
 
 void VMacLegacyF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -1207,7 +1206,7 @@ void VMulF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
       (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_float_binary32(wf, rj_arith_v_mul_f32_w32, rj_arith_v_mul_f32_w64,
                                         wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1,
-                                        /*rdna3=*/true, /*compatibility_mul=*/true);
+                                        /*rdna3=*/true);
 }
 
 void VMulI32I24Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -1249,7 +1248,7 @@ void VMinF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
       (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_float_binary32(wf, rj_arith_v_min_f32_w32, rj_arith_v_min_f32_w64,
                                         wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1,
-                                        /*rdna3=*/true, /*compatibility_mul=*/false);
+                                        /*rdna3=*/true);
 }
 
 void VMaxF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -1269,7 +1268,7 @@ void VMaxF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
       (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_float_binary32(wf, rj_arith_v_max_f32_w32, rj_arith_v_max_f32_w64,
                                         wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1,
-                                        /*rdna3=*/true, /*compatibility_mul=*/false);
+                                        /*rdna3=*/true);
 }
 
 void VMinI32Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -2490,7 +2489,7 @@ void VLdexpF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_float_binary32(wf, rj_arith_v_ldexp_f32_w32_gfx942,
                                         rj_arith_v_ldexp_f32_w64_gfx942, wf.cu().arithmetic_flags(),
                                         modifiers, vdst, src0, src1,
-                                        /*rdna3=*/true, /*compatibility_mul=*/false);
+                                        /*rdna3=*/true);
 }
 
 void VBfmB32Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -2632,10 +2631,8 @@ void VCmpFF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_float_compare<32>(
       wf, rj_arith_v_cmp_f_f32_w32_gfx10, rj_arith_v_cmp_f_f32_w64_gfx10,
       wf.cu().arithmetic_flags(), modifiers, src0, src1,
-      !(inst_.clamp && ((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_COMPATIBILITY ||
-                        (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)),
+      !(inst_.clamp && (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
+                           RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS),
       commit_result, exec_mask);
 }
 
@@ -2862,10 +2859,8 @@ void VCmpTruF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_float_compare<32>(
       wf, rj_arith_v_cmp_t_f32_w32_gfx10, rj_arith_v_cmp_t_f32_w64_gfx10,
       wf.cu().arithmetic_flags(), modifiers, src0, src1,
-      !(inst_.clamp && ((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_COMPATIBILITY ||
-                        (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)),
+      !(inst_.clamp && (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
+                           RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS),
       commit_result, exec_mask);
 }
 
@@ -2882,10 +2877,8 @@ void VCmpxFF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_float_compare<32>(
       wf, rj_arith_v_cmpx_f_f32_w32_gfx10, rj_arith_v_cmpx_f_f32_w64_gfx10,
       wf.cu().arithmetic_flags(), modifiers, src0, src1,
-      !(inst_.clamp && ((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_COMPATIBILITY ||
-                        (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)),
+      !(inst_.clamp && (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
+                           RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS),
       commit_result, exec_mask);
 }
 
@@ -3112,10 +3105,8 @@ void VCmpxTruF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_float_compare<32>(
       wf, rj_arith_v_cmpx_t_f32_w32_gfx10, rj_arith_v_cmpx_t_f32_w64_gfx10,
       wf.cu().arithmetic_flags(), modifiers, src0, src1,
-      !(inst_.clamp && ((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_COMPATIBILITY ||
-                        (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)),
+      !(inst_.clamp && (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
+                           RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS),
       commit_result, exec_mask);
 }
 
@@ -3132,10 +3123,8 @@ void VCmpFF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_float_compare<64>(
       wf, rj_arith_v_cmp_f_f64_w32_gfx10, rj_arith_v_cmp_f_f64_w64_gfx10,
       wf.cu().arithmetic_flags(), modifiers, src0, src1,
-      !(inst_.clamp && ((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_COMPATIBILITY ||
-                        (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)),
+      !(inst_.clamp && (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
+                           RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS),
       commit_result, exec_mask);
 }
 
@@ -3362,10 +3351,8 @@ void VCmpTruF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_float_compare<64>(
       wf, rj_arith_v_cmp_t_f64_w32_gfx10, rj_arith_v_cmp_t_f64_w64_gfx10,
       wf.cu().arithmetic_flags(), modifiers, src0, src1,
-      !(inst_.clamp && ((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_COMPATIBILITY ||
-                        (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)),
+      !(inst_.clamp && (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
+                           RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS),
       commit_result, exec_mask);
 }
 
@@ -3382,10 +3369,8 @@ void VCmpxFF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_float_compare<64>(
       wf, rj_arith_v_cmpx_f_f64_w32_gfx10, rj_arith_v_cmpx_f_f64_w64_gfx10,
       wf.cu().arithmetic_flags(), modifiers, src0, src1,
-      !(inst_.clamp && ((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_COMPATIBILITY ||
-                        (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)),
+      !(inst_.clamp && (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
+                           RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS),
       commit_result, exec_mask);
 }
 
@@ -3612,10 +3597,8 @@ void VCmpxTruF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_float_compare<64>(
       wf, rj_arith_v_cmpx_t_f64_w32_gfx10, rj_arith_v_cmpx_t_f64_w64_gfx10,
       wf.cu().arithmetic_flags(), modifiers, src0, src1,
-      !(inst_.clamp && ((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_COMPATIBILITY ||
-                        (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)),
+      !(inst_.clamp && (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
+                           RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS),
       commit_result, exec_mask);
 }
 
@@ -4398,10 +4381,8 @@ void VCmpFF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_float_compare<16>(
       wf, rj_arith_v_cmp_f_f16_w32_gfx10, rj_arith_v_cmp_f_f16_w64_gfx10,
       wf.cu().arithmetic_flags(), modifiers, src0, src1,
-      !(inst_.clamp && ((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_COMPATIBILITY ||
-                        (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)),
+      !(inst_.clamp && (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
+                           RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS),
       commit_result, exec_mask);
 }
 
@@ -4603,10 +4584,8 @@ void VCmpxFF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_float_compare<16>(
       wf, rj_arith_v_cmpx_f_f16_w32_gfx10, rj_arith_v_cmpx_f_f16_w64_gfx10,
       wf.cu().arithmetic_flags(), modifiers, src0, src1,
-      !(inst_.clamp && ((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_COMPATIBILITY ||
-                        (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)),
+      !(inst_.clamp && (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
+                           RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS),
       commit_result, exec_mask);
 }
 
@@ -4913,10 +4892,8 @@ void VCmpTruF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_float_compare<16>(
       wf, rj_arith_v_cmp_t_f16_w32_gfx10, rj_arith_v_cmp_t_f16_w64_gfx10,
       wf.cu().arithmetic_flags(), modifiers, src0, src1,
-      !(inst_.clamp && ((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_COMPATIBILITY ||
-                        (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)),
+      !(inst_.clamp && (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
+                           RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS),
       commit_result, exec_mask);
 }
 
@@ -5118,10 +5095,8 @@ void VCmpxTruF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_float_compare<16>(
       wf, rj_arith_v_cmpx_t_f16_w32_gfx10, rj_arith_v_cmpx_t_f16_w64_gfx10,
       wf.cu().arithmetic_flags(), modifiers, src0, src1,
-      !(inst_.clamp && ((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_COMPATIBILITY ||
-                        (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
-                            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)),
+      !(inst_.clamp && (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
+                           RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS),
       commit_result, exec_mask);
 }
 
