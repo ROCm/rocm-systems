@@ -10,6 +10,7 @@
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
 #include "rocjitsu/kmd/linux/linux_kfd.h"
+#include "rocjitsu/kmd/linux/private_kfd_fd.h"
 #include "rocjitsu/kmd/linux/sysfs.h"
 #include "rocjitsu/vm/amdgpu/cu/instruction_compute_unit_view.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
@@ -498,13 +499,10 @@ public:
   const Sysfs &topology() const { return topology_; }
   std::string topology_path() const override { return topology_.path(); }
   std::string drm_path() const override { return topology_.drm_path(); }
-  [[nodiscard]] int fd() const override { return fd_.load(std::memory_order_acquire); }
+  [[nodiscard]] int fd() const override { return fd_.get(); }
   [[nodiscard]] uint32_t local_process_id() const { return local_process_id_; }
 
-  // Covers private eventfds even before a new driver is ready for dispatch.
-  static bool owns_primary_fd(int fd);
   [[nodiscard]] int open_app_backing() override { return open(); }
-  bool invalidate_primary_fd(int fd) override;
 
   /// @brief Open-reference count of the local process, or 0 if none is alive.
   /// @details Each live KFD fd (the primary plus every dup) holds one reference;
@@ -1245,10 +1243,7 @@ private:
   bool allocate_scratch_backing(uint32_t process_id, uint64_t gpu_va, size_t size);
 
   /// @brief Lazily create the pollable KFD event descriptor across racing opens.
-  /// @details CAS-publishes fd_ so concurrent open()/open_process() callers agree
-  /// on a single eventfd; losers close their own and adopt the winner's.
-  /// @retval true fd_ holds a valid descriptor. @retval false eventfd failed.
-  [[nodiscard]] bool ensure_fd_created();
+  [[nodiscard]] int ensure_fd_created();
 
   /// @brief One-time per-GPU CP setup: apertures + interrupt/scratch callbacks.
   /// @details Idempotent per GpuDevice via the cps_initialized flag. The caller
@@ -1261,7 +1256,7 @@ private:
   /// @brief Serializes each per-GPU unsupported-CWSR warning latch and log.
   std::mutex cwsr_layout_warning_mutex_;
   bool daemon_mode_ = false;
-  std::atomic<int> fd_{-1};
+  PrivateKfdFd fd_;
   std::atomic<bool> fail_next_doorbell_monitor_mmap_{false};
   mutable std::atomic<bool> fail_next_mmap_memfd_dup_{false};
   std::atomic<void *> next_doorbell_monitor_mmap_addr_{nullptr};
