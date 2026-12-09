@@ -102,9 +102,15 @@ buffer_packets_json(const att_buffer_packets& record)
 {
     ordered_json result{
         {"shader_engine", record.shader_engine},
+        {"capacity", record.capacity},
         {"status", status_json(record.status)},
     };
-    if(record.status != HSA_STATUS_SUCCESS) return result;
+    if(record.status != HSA_STATUS_SUCCESS)
+    {
+        result["num_buffer_packets_written"] = record.num_buffer_packets_written;
+        result["header_written"]             = record.header_written;
+        return result;
+    }
 
     std::vector<std::string> ids(record.allocations.size());
     const auto               name = [&ids](size_t index, std::string id) {

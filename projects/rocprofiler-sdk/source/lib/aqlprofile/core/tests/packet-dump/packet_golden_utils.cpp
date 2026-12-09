@@ -665,37 +665,43 @@ take_buffer_packet(const packet_capture&               capture,
 }
 
 att_buffer_packets
-capture_buffer_packets(const packet_capture& capture,
-                       aqlprofile_handle_t   handle,
-                       uint32_t              shader_engine)
+capture_buffer_packets(const packet_capture&         capture,
+                       aqlprofile_handle_t           handle,
+                       const att_buffer_packet_call& call)
 {
-    constexpr uint64_t capacity = 64;
+    constexpr uint64_t unwritten_header = std::numeric_limits<uint64_t>::max();
+    const uint64_t     capacity         = call.capacity;
 
     std::vector<hsa_ext_amd_aql_pm4_packet_t>  swaps(capacity);
     std::vector<hsa_ext_amd_aql_pm4_packet_t*> swap_pointers{};
     for(auto& swap : swaps)
         swap_pointers.push_back(&swap);
     hsa_ext_amd_aql_pm4_packet_t status_packet{};
-    uint64_t                     header = 0;
+    uint64_t                     header = unwritten_header;
     uint64_t                     count  = capacity;
 
     att_buffer_packets result{};
-    result.shader_engine          = shader_engine;
+    result.shader_engine          = call.shader_engine;
+    result.capacity               = capacity;
     const size_t first_allocation = capture.allocation_records.size();
     result.status                 = aqlprofile_att_get_buffer_packets(&header,
                                                       &status_packet,
                                                       swap_pointers.data(),
                                                       &count,
                                                       handle,
-                                                      static_cast<int>(shader_engine),
+                                                      static_cast<int>(call.shader_engine),
                                                       0);
     if(result.status != HSA_STATUS_SUCCESS)
     {
         if(capture.allocation_records.size() != first_allocation)
             throw std::runtime_error{"failed get_buffer_packets call allocated memory"};
+        result.num_buffer_packets_written = count != capacity;
+        result.header_written             = header != unwritten_header;
         return result;
     }
     if(count > capacity) throw std::runtime_error{"get_buffer_packets reported too many packets"};
+    result.num_buffer_packets_written = true;
+    result.header_written             = true;
 
     result.header = header;
     for(size_t index = first_allocation; index < capture.allocation_records.size(); ++index)
@@ -719,7 +725,7 @@ att_packet_streams
 generate_att_packet_streams(aqlprofile_agent_handle_t                      agent,
                             const std::vector<aqlprofile_att_parameter_t>& parameters,
                             uintptr_t                                      allocation_base,
-                            uint32_t                                       buffer_packet_engines)
+                            const std::vector<att_buffer_packet_call>&     buffer_packet_calls)
 {
     if(parameters.size() > std::numeric_limits<uint32_t>::max())
         throw std::invalid_argument{"ATT parameter list is too large"};
@@ -761,8 +767,8 @@ generate_att_packet_streams(aqlprofile_agent_handle_t                      agent
         result.memory_copies = std::move(layout.memory_copies);
         result.start = take_phase_stream(capture, result.memory_copies, packet_phase::start);
         result.stop  = take_phase_stream(capture, result.memory_copies, packet_phase::stop);
-        for(uint32_t shader_engine = 0; shader_engine < buffer_packet_engines; ++shader_engine)
-            result.buffer_packets.push_back(capture_buffer_packets(capture, handle, shader_engine));
+        for(const auto& call : buffer_packet_calls)
+            result.buffer_packets.push_back(capture_buffer_packets(capture, handle, call));
 
         aqlprofile_att_delete_packets(handle);
         packets_deleted = true;

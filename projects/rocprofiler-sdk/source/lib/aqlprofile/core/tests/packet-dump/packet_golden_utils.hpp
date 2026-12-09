@@ -122,12 +122,21 @@ struct att_buffer_packet
     std::vector<uint8_t>         stream{};
 };
 
+struct att_buffer_packet_call
+{
+    uint32_t shader_engine = 0;
+    uint64_t capacity      = 0;
+};
+
 // One aqlprofile_att_get_buffer_packets call; allocation indices are into this record's list.
 struct att_buffer_packets
 {
-    uint32_t                       shader_engine = 0;
-    hsa_status_t                   status        = HSA_STATUS_SUCCESS;
-    uint64_t                       header        = 0;
+    uint32_t                       shader_engine              = 0;
+    uint64_t                       capacity                   = 0;
+    hsa_status_t                   status                     = HSA_STATUS_SUCCESS;
+    bool                           num_buffer_packets_written = false;
+    bool                           header_written             = false;
+    uint64_t                       header                     = 0;
     std::vector<packet_allocation> allocations{};
     att_buffer_packet              status_packet{};
     std::vector<att_buffer_packet> swap_packets{};
@@ -182,13 +191,13 @@ generate_spm_packet_streams(aqlprofile_agent_handle_t                      agent
                             const std::vector<aqlprofile_spm_parameter_t>& parameters,
                             uintptr_t                                      allocation_base);
 
-// With buffer_packet_engines > 0, also calls aqlprofile_att_get_buffer_packets for shader
-// engines 0 to buffer_packet_engines - 1 before deleting the packets.
+// Makes buffer_packet_calls with aqlprofile_att_get_buffer_packets, in order, before deleting
+// the packets.
 att_packet_streams
 generate_att_packet_streams(aqlprofile_agent_handle_t                      agent,
                             const std::vector<aqlprofile_att_parameter_t>& parameters,
                             uintptr_t                                      allocation_base,
-                            uint32_t buffer_packet_engines = 0);
+                            const std::vector<att_buffer_packet_call>& buffer_packet_calls = {});
 
 att_codeobj_marker_packet
 generate_att_codeobj_marker(const aqlprofile_att_codeobj_data_t& data, uintptr_t allocation_base);

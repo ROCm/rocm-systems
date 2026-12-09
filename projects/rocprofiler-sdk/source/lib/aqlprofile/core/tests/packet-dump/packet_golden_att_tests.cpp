@@ -29,13 +29,22 @@ struct att_case
     std::string                             name{};
     std::vector<aqlprofile_att_parameter_t> parameters{};
     bool                                    buffer_packets = false;
+    // Adds a shader engine 0 call with room for one packet, fewer than any ring returns.
+    bool short_packet_array = false;
 };
 
 // get_buffer_packets only succeeds with NUM_BUFFERS > 1, so other cases skip it.
-uint32_t
-buffer_packet_engines(const std::string& gfx, const att_case& test_case)
+std::vector<att_buffer_packet_call>
+buffer_packet_calls(const std::string& gfx, const att_case& test_case)
 {
-    return test_case.buffer_packets ? packet_agent_info(gfx).se_num : 0;
+    constexpr uint64_t capacity = 64;
+
+    std::vector<att_buffer_packet_call> calls{};
+    if(!test_case.buffer_packets) return calls;
+    for(uint32_t shader_engine = 0; shader_engine < packet_agent_info(gfx).se_num; ++shader_engine)
+        calls.push_back({shader_engine, capacity});
+    if(test_case.short_packet_array) calls.push_back({0, 1});
+    return calls;
 }
 
 aqlprofile_att_parameter_t
@@ -91,7 +100,10 @@ att_cases(const std::string& gfx)
         {"rt_timestamp_disabled",
          {att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_RT_TIMESTAMP,
                         AQLPROFILE_ATT_PARAMETER_RT_TIMESTAMP_DISABLE)}},
-        {"num_buffers_2", {att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 2)}, true},
+        {"num_buffers_2",
+         {att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 2)},
+         true,
+         true},
         {"num_buffers_3", {att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 3)}, true},
         {"se_mask_all_num_buffers_2",
          {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SE_MASK, ~0u),
@@ -374,7 +386,10 @@ expect_same_buffer_packets(const std::vector<att_buffer_packets>& lhs,
         const auto& actual   = rhs.at(index);
         SCOPED_TRACE("shader_engine=" + std::to_string(expected.shader_engine));
         EXPECT_EQ(actual.shader_engine, expected.shader_engine);
+        EXPECT_EQ(actual.capacity, expected.capacity);
         EXPECT_EQ(actual.status, expected.status);
+        EXPECT_EQ(actual.num_buffer_packets_written, expected.num_buffer_packets_written);
+        EXPECT_EQ(actual.header_written, expected.header_written);
         EXPECT_EQ(actual.header, expected.header);
         EXPECT_EQ(actual.allocations, expected.allocations);
         expect_same_buffer_packet(expected.status_packet, actual.status_packet);
@@ -396,7 +411,10 @@ expect_buffer_packets_follow_allocations(const att_packet_streams&              
         const auto& lhs = baseline.buffer_packets.at(index);
         const auto& rhs = moved.buffer_packets.at(index);
         SCOPED_TRACE("shader_engine=" + std::to_string(lhs.shader_engine));
+        EXPECT_EQ(rhs.capacity, lhs.capacity);
         ASSERT_EQ(rhs.status, lhs.status);
+        EXPECT_EQ(rhs.num_buffer_packets_written, lhs.num_buffer_packets_written);
+        EXPECT_EQ(rhs.header_written, lhs.header_written);
         if(lhs.status != HSA_STATUS_SUCCESS) continue;
         EXPECT_EQ(rhs.header, lhs.header);
         ASSERT_EQ(rhs.allocations.size(), lhs.allocations.size());
@@ -449,7 +467,7 @@ TEST_F(aqlprofile_att_packet_golden_test, dump_att_packets)
                 generate_att_packet_streams(agent,
                                             test_case.parameters,
                                             deterministic_address_base,
-                                            buffer_packet_engines(architecture.gfx, test_case)));
+                                            buffer_packet_calls(architecture.gfx, test_case)));
         }
         write_att_json(output_directory / "create.json", document);
     }
@@ -466,11 +484,11 @@ TEST_F(aqlprofile_att_packet_golden_test, repeated_creates_are_identical)
         for(const auto& test_case : att_cases(architecture.gfx))
         {
             SCOPED_TRACE(test_case.name);
-            const uint32_t engines = buffer_packet_engines(architecture.gfx, test_case);
-            const auto     first   = generate_att_packet_streams(
-                agent, test_case.parameters, deterministic_address_base, engines);
+            const auto calls = buffer_packet_calls(architecture.gfx, test_case);
+            const auto first = generate_att_packet_streams(
+                agent, test_case.parameters, deterministic_address_base, calls);
             const auto second = generate_att_packet_streams(
-                agent, test_case.parameters, deterministic_address_base, engines);
+                agent, test_case.parameters, deterministic_address_base, calls);
             EXPECT_EQ(second.start, first.start);
             EXPECT_EQ(second.stop, first.stop);
             EXPECT_EQ(std::memcmp(&second.aql, &first.aql, sizeof(first.aql)), 0);
@@ -497,14 +515,14 @@ TEST_F(aqlprofile_att_packet_golden_test, allocation_bases_only_change_address_f
         for(const auto& test_case : att_cases(architecture.gfx))
         {
             SCOPED_TRACE(test_case.name);
-            const uint32_t engines  = buffer_packet_engines(architecture.gfx, test_case);
-            const auto     baseline = generate_att_packet_streams(
-                agent, test_case.parameters, deterministic_address_base, engines);
+            const auto calls    = buffer_packet_calls(architecture.gfx, test_case);
+            const auto baseline = generate_att_packet_streams(
+                agent, test_case.parameters, deterministic_address_base, calls);
             for(const uintptr_t allocation_base : allocation_bases)
             {
                 SCOPED_TRACE("allocation_base=" + std::to_string(allocation_base));
                 const auto moved = generate_att_packet_streams(
-                    agent, test_case.parameters, allocation_base, engines);
+                    agent, test_case.parameters, allocation_base, calls);
                 expect_buffer_packets_follow_allocations(baseline, moved, base_registers);
 
                 ASSERT_EQ(moved.allocations.size(), baseline.allocations.size());

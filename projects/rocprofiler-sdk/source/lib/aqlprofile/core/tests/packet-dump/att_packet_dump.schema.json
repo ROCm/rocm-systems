@@ -384,10 +384,11 @@
     },
     "buffer_packets": {
       "type": "object",
-      "description": "One get_buffer_packets call. On failure only shader_engine and status are recorded, and the call allocated nothing.",
+      "description": "One get_buffer_packets call. A failed call allocated nothing and records only its arguments, status, and whether it wrote the packet count or the header.",
       "additionalProperties": false,
       "required": [
         "shader_engine",
+        "capacity",
         "status"
       ],
       "properties": {
@@ -396,8 +397,21 @@
           "description": "shader_engine_id argument.",
           "minimum": 0
         },
+        "capacity": {
+          "type": "integer",
+          "description": "Swap packets the caller's array holds, passed in *num_buffer_packets.",
+          "minimum": 0
+        },
         "status": {
           "$ref": "#/$defs/status"
+        },
+        "num_buffer_packets_written": {
+          "type": "boolean",
+          "description": "Failed calls only: whether *num_buffer_packets changed from the capacity."
+        },
+        "header_written": {
+          "type": "boolean",
+          "description": "Failed calls only: whether *header changed from the harness's sentinel."
         },
         "header": {
           "description": "64-bit header to insert before the trace data; 0 when none is needed.",
