@@ -212,8 +212,8 @@ backward compatibility.
 |---|---|
 | `validate_sets_metric_ids.py` | Checks the numeric set files against the views, and the library sets against the numeric set files, until `--set` reads the library sets; deleted with the numeric set files. `tools/validate_metric_library.py` checks the string-ID sets. |
 | `verify_against_config_template.py`, `parse_config_template.py` | Deleted with the config templates. `tools/validate_metric_library.py` checks the library, and that the views show each of its metrics. |
-| `metric_description_manager.py` | Reads the views and the library, and writes one description file per arch, `docs/data/metrics/<arch>_metrics.yaml`, with a section per view table named after its title. |
-| `hash_manager.py`, `hash_checker.py`, `master_config_workflow_script.py` | Replaced by the metric lock: `check_metric_config.py` (the `metric-config-check` pre-commit hook) runs the checks and regenerates `metric_lock/<arch>.yaml` and the description files. |
+| `metric_description_manager.py` | Reads the views and the library. It writes a staging file per arch with `plain`, `rst` and `unit` (`tools/config_management/metric_descriptions/<arch>.yaml`), and a docs file per arch with `rst` and `unit` (`docs/data/metrics/<arch>_metrics.yaml`). A dict per arch gives the docs section of each table. |
+| `hash_manager.py`, `hash_checker.py`, `master_config_workflow_script.py` | `sync_metric_config.py` replaces `hash_manager.py` and `master_config_workflow_script.py`. It syncs the description files and writes `.config_hashes.json`, the MD5 hash of each library, view and description file. `hash_checker.py` (the `hash-check` pre-commit hook) compares the hashes. |
 | `format_yaml.py` | Checks the metric library's formulas only. |
 
 ### Validation

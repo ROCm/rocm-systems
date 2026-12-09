@@ -420,11 +420,11 @@ Customers read `docs/how-to/`, `CHANGELOG.md`, and the CLI help.
 
 ## Metrics Management
 
-If your PR modifies **metric configurations** — panel YAMLs under `src/rocprof_compute_soc/analysis_configs/gfx<arch>/*.yaml` or metric descriptions in `tools/per_arch_metric_definitions/gfx<arch>_metrics_description.yaml` — follow the metric management workflow:
+If your PR changes a metric (`src/rocprof_compute_soc/metric_library/<arch>/*.yaml`), what a table shows (`src/rocprof_compute_soc/metric_views/<arch>/*.yaml`), or the text the docs show for a metric (`tools/config_management/metric_descriptions/<arch>.yaml`), follow these steps:
 
-1. Edit the relevant panel YAMLs.
-2. Validate them with `python tools/config_management/master_config_workflow_script.py --validate-only`.
-3. Refresh the hash DB with `python tools/config_management/hash_manager.py --compute-all src/rocprof_compute_soc/analysis_configs` and confirm CI tests pass.
+1. Make the edit.
+2. Run `python3 tools/config_management/sync_metric_config.py`.
+3. Stage the files that the sync changed. The `hash-check` pre-commit hook fails until they are current.
 
 For full details, see the [metric config management README](./tools/config_management/README.md).
 
