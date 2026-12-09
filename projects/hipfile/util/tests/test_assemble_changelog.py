@@ -397,6 +397,21 @@ def test_a_fragment_that_is_not_committed_comes_last(assemble, tmp_path):
     assert _merge_ordered_names(assemble, repo) == ["2-b.added.md", "1-a.added.md"]
 
 
+def test_a_fragment_that_is_not_committed_comes_after_a_reused_name(assemble, tmp_path):
+    repo = _repo(tmp_path)
+    _commit(repo, {Path("changelog.d/3-a.added.md"): "* A.\n"}, "merge #3")
+    _git(repo, "rm", "-q", "changelog.d/3-a.added.md")
+    _git(repo, "commit", "-m", "fold")
+    _commit(repo, {Path("changelog.d/2-b.added.md"): "* B.\n"}, "merge #2")
+    _commit(repo, {Path("changelog.d/3-a.added.md"): "* A again.\n"}, "merge #4")
+    (repo / "changelog.d" / "1-c.added.md").write_text("* C.\n", encoding="utf-8")
+    assert _merge_ordered_names(assemble, repo) == [
+        "2-b.added.md",
+        "3-a.added.md",
+        "1-c.added.md",
+    ]
+
+
 def test_the_merge_order_ignores_commits_outside_the_first_parent_line(
     assemble, tmp_path
 ):

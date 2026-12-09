@@ -217,10 +217,13 @@ def in_merge_order(root: Path, fragments: list[Fragment]) -> list[Fragment]:
     Fragments that no commit added come last, in file-name order.
     """
     order = _merge_order(root)
+    # A reused name keeps only its newest position, so len(order) can be at
+    # or below a committed fragment's position.
+    last = max(order.values(), default=-1) + 1
 
     def key(fragment: Fragment) -> tuple[int, str]:
         path = (FRAGMENTS / fragment.path.name).as_posix()
-        return (order.get(path, len(order)), fragment.path.name)
+        return (order.get(path, last), fragment.path.name)
 
     return sorted(fragments, key=key)
 
