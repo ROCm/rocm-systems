@@ -21,6 +21,7 @@
 #include "rocjitsu/config/json_fields.h"
 #include "rocjitsu/config/pci_device_config.h"
 #include "rocjitsu/config/system_graph.h"
+#include "rocjitsu/config/topology_compute_unit.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna3/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
@@ -9876,6 +9877,29 @@ TEST(ConfigLoaderTest, WgpsThatContradictHwId1LeaveShaderArrayWidthUnknown) {
       wf->halt();
     }
   }
+}
+
+TEST(ConfigLoaderTest, TopologyComputeUnitSettingsAreEachComputeUnitsOwn) {
+  // A compute unit placed directly in a shader engine and those of a WGP
+  // report the settings they were built with; other components report none.
+  config::LoadedConfig loaded;
+  ASSERT_TRUE(test::load_valid_config_from_string(
+      wgp_topology(wgp_test_cu("cu1") + "," + wgp("wgp0", "cu[2:4]")), loaded));
+  amdgpu::Xcd *xcd = loaded.soc()->xcd(0);
+  amdgpu::ShaderEngine *se1 = xcd->shader_engine(1);
+  ASSERT_EQ(se1->num_compute_units(), 3u);
+  for (uint32_t index = 0; index < 3; ++index) {
+    amdgpu::ComputeUnitCore *cu = se1->compute_unit(index);
+    SCOPED_TRACE(cu->full_path());
+    const amdgpu::ComputeUnitCore::Config *settings = config::topology_compute_unit_settings(*cu);
+    ASSERT_EQ(settings, &cu->config());
+    EXPECT_EQ(settings->num_wf_slots, 4u);
+  }
+  auto *wgp = dynamic_cast<amdgpu::WorkgroupProcessor *>(se1->compute_unit(1)->parent());
+  ASSERT_NE(wgp, nullptr);
+  EXPECT_EQ(config::topology_compute_unit_settings(*wgp), nullptr);
+  EXPECT_EQ(config::topology_compute_unit_settings(*se1), nullptr);
+  EXPECT_EQ(config::topology_compute_unit_settings(*xcd->l2_cache()), nullptr);
 }
 
 } // namespace

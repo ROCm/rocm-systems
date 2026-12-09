@@ -11,6 +11,7 @@
 
 #include "rocjitsu/config/config_common.h"
 #include "rocjitsu/config/system_graph.h"
+#include "rocjitsu/config/topology_compute_unit.h"
 #include "rocjitsu/isa/target_registry.h"
 #include "rocjitsu/vm/virtual_machine.h"
 
@@ -2248,6 +2249,11 @@ util::FailureOr<LoadedConfig> load_config_from_string(
                                                  BuildMode::Full,
                                                  std::optional{std::move(async_resources)});
                           });
+}
+
+const amdgpu::ComputeUnitCore::Config *
+topology_compute_unit_settings(const simdojo::Component &component) {
+  return topology_compute_unit_config(&component);
 }
 
 void for_each_shader_engine_compute_unit(simdojo::CompositeComponent &shader_engine,
