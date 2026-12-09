@@ -2685,7 +2685,15 @@ GlobalMemPipeline::complete_access(Instruction &inst, Wavefront &wf,
   if (d.transpose != 0) {
     transpose_response(d);
   }
-  return vector_complete(d, wf, wf.raw_cu(), d.lane_mask, take_completion);
+  const MemoryAccessCompletion completion =
+      vector_complete(d, wf, wf.raw_cu(), d.lane_mask, take_completion);
+  // A load into LDS has now written its bytes, unless a cluster multicast
+  // handed them to the multicast engine.
+  if (d.lds_dst && completion == MemoryAccessCompletion::Complete &&
+      !(d.cluster_multicast && wf.cluster_size() > 1)) {
+    wf.raw_cu().plugin_group().onAmdgpuLdsDestinationWritten(inst, wf);
+  }
+  return completion;
 }
 
 bool prepare_ordered_count(Wavefront &wf, VectorMemState &d, uint32_t offset0, uint32_t offset1,
