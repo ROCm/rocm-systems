@@ -885,7 +885,10 @@ TEST(RaceDetector, LdsWaw_ReportsTheFirstByteThatCanDiffer) {
   ASSERT_FALSE(b.hasRace());
   b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/4, /*bytes=*/4);
   ASSERT_EQ(b.raceCount(), 1);
-  EXPECT_EQ(b.violations().front().index, 5);
+  const RaceViolation &violation = b.violations().front();
+  EXPECT_EQ(violation.index, 5);
+  EXPECT_EQ(violation.readAddress, 4);
+  EXPECT_EQ(violation.readBytes, 4);
 }
 
 TEST(RaceDetector, LdsStoredBytes_LaterBytesReplaceEarlierOnesAtTheSameAddress) {

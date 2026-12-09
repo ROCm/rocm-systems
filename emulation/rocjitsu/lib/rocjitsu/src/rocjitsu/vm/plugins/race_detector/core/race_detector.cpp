@@ -842,14 +842,17 @@ void RaceDetector::reportObservedWrites(int addr, WaveId wave, int lane, int nBy
         })) {
       continue;
     }
+    const int start = std::max(range->first, addr);
     const int end = std::min(range->second.end, addr + nBytes);
-    for (int byte = std::max(range->first, addr); byte < end; ++byte) {
+    for (int byte = start; byte < end; ++byte) {
       if (sameStoredByte(writers, byte)) {
         continue;
       }
       RaceViolation violation(byte, wave.value, lane, /*isWrite=*/false, LdsHazard::WriteAfterWrite,
                               workgroupId, writers.front().event);
       violation.possibleWriters = writers;
+      violation.readAddress = start;
+      violation.readBytes = end - start;
       raceHandler(violation);
       // One report per access, at its first byte whose value can differ.
       return;

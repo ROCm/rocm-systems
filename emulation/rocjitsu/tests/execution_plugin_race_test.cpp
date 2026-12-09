@@ -676,7 +676,15 @@ TEST_F(TensorDmaRaceTest, ZeroFillOverAZeroStoreIsNotReported) {
   wait_tensorcnt(1, 0);
   barrier();
   EXPECT_FALSE(ds_read(0, 0));
+  const size_t previous = sink->str().size();
   EXPECT_TRUE(ds_read(0, 64));
+  // The report shows what each write stores over the bytes read.
+  const std::string report = sink->str().substr(previous);
+  EXPECT_NE(report.find("load into LDS at PC 0x"), std::string::npos) << report;
+  EXPECT_NE(report.find(", wave 1, storing 00 00 00 00 at bytes 64-67.\n"), std::string::npos)
+      << report;
+  EXPECT_NE(report.find(", wave 0, storing 01 00 00 00 at bytes 64-67.\n"), std::string::npos)
+      << report;
 }
 
 // A cancelled routed write leaves no possible writer behind; its retry leaves

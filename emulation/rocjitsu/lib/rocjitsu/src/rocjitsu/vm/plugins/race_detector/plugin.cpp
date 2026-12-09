@@ -482,7 +482,22 @@ util::FailureOr<std::string> formatRaceDescription(const RaceViolation &v,
         return util::Result::failure();
       }
       oss << "    " << writer_text.value() << " at PC 0x" << std::hex << writer.instruction.pc()
-          << std::dec << ", wave " << writer.wave.value << ".\n";
+          << std::dec << ", wave " << writer.wave.value << ", storing";
+      // The bytes the write stores over what the read covers, in address
+      // order; ?? marks a byte whose value is unknown, such as a load's.
+      constexpr int kMaxShownBytes = 16;
+      const int shown = std::min(v.readBytes, kMaxShownBytes);
+      for (int byte = v.readAddress; byte < v.readAddress + shown; ++byte) {
+        const std::optional<uint8_t> stored =
+            writer.storedBytes ? writer.storedBytes->at(byte) : std::nullopt;
+        oss << (stored ? std::format(" {:02x}", *stored) : std::string(" ??"));
+      }
+      oss << (shown < v.readBytes ? " ..." : "") << " at byte" << (shown > 1 ? "s " : " ")
+          << v.readAddress;
+      if (shown > 1) {
+        oss << "-" << v.readAddress + v.readBytes - 1;
+      }
+      oss << ".\n";
     }
     oss << "  The read can return the bytes of any of them.\n";
     return oss.str();
