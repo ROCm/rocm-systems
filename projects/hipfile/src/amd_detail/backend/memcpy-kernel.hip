@@ -12,6 +12,10 @@
 
 namespace hipFile {
 
+// A machine word with no alignment requirement. The device region can start at any byte, since buffer
+// offsets and chunk sizes are in bytes, so it can't be accessed as size_t.
+typedef size_t __attribute__((aligned(1))) unaligned_word_t;
+
 __global__ void
 hipFileMemcpyKernel(AsyncOpFallback *op)
 {
@@ -67,7 +71,7 @@ hipFileMemcpyKernel(AsyncOpFallback *op)
         op->chunk_bytes_copied = size;
     }
 
-    size_t *const gpu_buffer_region = reinterpret_cast<size_t *>(
+    unaligned_word_t *const gpu_buffer_region = reinterpret_cast<unaligned_word_t *>(
         reinterpret_cast<uintptr_t>(op->gpu_buffer) + static_cast<uintptr_t>(buffer_offset) + bytes_completed);
     const size_t num_chunks = size / sizeof(size_t);
 
