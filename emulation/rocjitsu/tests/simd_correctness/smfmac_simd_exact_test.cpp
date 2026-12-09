@@ -583,42 +583,63 @@ TEST(SmfmacSimdExact, SparseGatherMatchesIndependentPhysicalLayoutOracle) {
 }
 
 TEST(SmfmacSimdExact, Cdna4IgnoresPartialExecAndUpdatesFullWave) {
-  const auto &test = CDNA4_CASES[0];
-  SmfmacFixture fx(test.arch);
-  ASSERT_NE(fx.wf, nullptr);
-  restore(fx, std::vector<uint32_t>(static_cast<size_t>(STATE_REGS) * WF_SIZE, 0));
-
-  constexpr uint32_t packed_f16_ones = 0x3C003C00u;
-  for (uint32_t reg = 0; reg < test.a_regs; ++reg) {
-    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-      fx.cu->write_vgpr(fx.vbase + A_OFF + reg, lane, packed_f16_ones);
+  auto packed_ones = [](Fmt fmt) -> uint32_t {
+    switch (fmt) {
+    case Fmt::F16:
+      return 0x3c003c00u;
+    case Fmt::BF16:
+      return 0x3f803f80u;
+    case Fmt::FP8:
+      return 0x38383838u;
+    case Fmt::BF8:
+      return 0x3c3c3c3cu;
+    default:
+      ADD_FAILURE() << "unexpected sparse operand format";
+      return 0;
     }
-  }
-  for (uint32_t reg = 0; reg < test.b_regs; ++reg) {
-    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-      fx.cu->write_vgpr(fx.vbase + B_OFF + reg, lane, packed_f16_ones);
-    }
-  }
-  for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-    fx.cu->write_vgpr(fx.vbase + INDEX_OFF, lane, 0x44444444u);
-  }
+  };
+  for (const auto &test : CDNA4_CASES) {
+    SCOPED_TRACE(test.name);
+    SmfmacFixture fx(test.arch);
+    ASSERT_NE(fx.wf, nullptr);
+    restore(fx, std::vector<uint32_t>(static_cast<size_t>(STATE_REGS) * WF_SIZE, 0));
 
-  auto instruction = decode(test, A_OFF, B_OFF, INDEX_OFF);
-  ASSERT_NE(instruction, nullptr);
-  const auto initial = fx.snapshot(0, STATE_REGS);
-  const std::vector<uint32_t> expected(static_cast<size_t>(test.dst_regs) * WF_SIZE,
-                                       std::bit_cast<uint32_t>(32.0f));
-  constexpr uint64_t partial_exec = 0xAAAAAAAAAAAAAAAAULL;
-  ForceScalarGuard force_scalar_guard;
-  for (bool force_scalar : {true, false}) {
-    restore(fx, initial);
-    fx.wf->set_exec(partial_exec);
-    util::set_force_scalar_for_testing(force_scalar);
-    ASSERT_TRUE(fx.cu->execute_instruction(instruction.get(), *fx.wf).succeeded())
-        << (force_scalar ? "scalar execution failed" : "default execution failed");
-    EXPECT_EQ(fx.snapshot(DST_OFF, test.dst_regs), expected)
-        << (force_scalar ? "scalar result" : "default result");
-    EXPECT_EQ(fx.wf->exec(), partial_exec);
+    const uint32_t a = packed_ones(test.a_fmt), b = packed_ones(test.b_fmt);
+    for (uint32_t reg = 0; reg < test.a_regs; ++reg) {
+      for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+        fx.cu->write_vgpr(fx.vbase + A_OFF + reg, lane, a);
+      }
+    }
+    for (uint32_t reg = 0; reg < test.b_regs; ++reg) {
+      for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+        fx.cu->write_vgpr(fx.vbase + B_OFF + reg, lane, b);
+      }
+    }
+    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+      fx.cu->write_vgpr(fx.vbase + INDEX_OFF, lane, 0x44444444u);
+    }
+
+    auto instruction = decode(test, A_OFF, B_OFF, INDEX_OFF);
+    ASSERT_NE(instruction, nullptr);
+    const auto initial = fx.snapshot(0, STATE_REGS);
+    // A holds the retained half of each sparse row. Every retained product is 1.
+    const unsigned rows = test.dst_regs == 4 ? 16 : 32;
+    const unsigned per_word = (test.a_fmt == Fmt::F16 || test.a_fmt == Fmt::BF16) ? 2 : 4;
+    const float products_per_row = float(test.a_regs * WF_SIZE * per_word / rows);
+    const std::vector<uint32_t> expected(static_cast<size_t>(test.dst_regs) * WF_SIZE,
+                                         std::bit_cast<uint32_t>(products_per_row));
+    constexpr uint64_t partial_exec = 0xAAAAAAAAAAAAAAAAULL;
+    ForceScalarGuard force_scalar_guard;
+    for (bool force_scalar : {true, false}) {
+      restore(fx, initial);
+      fx.wf->set_exec(partial_exec);
+      util::set_force_scalar_for_testing(force_scalar);
+      ASSERT_TRUE(fx.cu->execute_instruction(instruction.get(), *fx.wf).succeeded())
+          << (force_scalar ? "scalar execution failed" : "default execution failed");
+      EXPECT_EQ(fx.snapshot(DST_OFF, test.dst_regs), expected)
+          << (force_scalar ? "scalar result" : "default result");
+      EXPECT_EQ(fx.wf->exec(), partial_exec);
+    }
   }
 }
 

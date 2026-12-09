@@ -82,15 +82,16 @@ constexpr void vop3p_encode_dot(uint32_t op, uint32_t vdst, uint32_t src0, uint3
 struct IntCase {
   const char *name;
   uint32_t opcode;
+  uint32_t lane_zero;
 };
 
 const std::array<IntCase, 6> kIntCases = {{
-    {"v_dot4_i32_i8_vop3p", 40},
-    {"v_dot4_u32_u8_vop3p", 41},
-    {"v_dot8_i32_i4_vop3p", 42},
-    {"v_dot8_u32_u4_vop3p", 43},
-    {"v_dot2_i32_i16_vop3p", 38},
-    {"v_dot2_u32_u16_vop3p", 39},
+    {"v_dot4_i32_i8_vop3p", 40, 1000 - 113 * 3 + 2},
+    {"v_dot4_u32_u8_vop3p", 41, 1000 + 143 * 3 + 2},
+    {"v_dot8_i32_i4_vop3p", 42, 1000 - 3 + 2},
+    {"v_dot8_u32_u4_vop3p", 43, 1000 + 15 * 3 + 2},
+    {"v_dot2_i32_i16_vop3p", 38, 1000 - 369 * 3 + 258},
+    {"v_dot2_u32_u16_vop3p", 39, 1000 + 65167 * 3 + 258},
 }};
 
 // Byte/nibble/half-varied 32-bit words; src2 (the accumulator) is seeded from
@@ -152,6 +153,11 @@ void check_int_case(const IntCase &c, uint64_t exec, uint32_t clamp) {
       cu->write_vgpr(vb + 2, lane, kVals[(lane + 2 * rot + 5) % kVals.size()]);
       cu->write_vgpr(vb + kDstVgpr, lane, DST_SENTINEL);
     }
+    // Only fields 0 and 16/bits contribute. The low nibble, byte and halfword
+    // of A have different signed values, distinguishing all six opcodes.
+    cu->write_vgpr(vb, 0, 0x0102fe8f);
+    cu->write_vgpr(vb + 1, 0, 0x00010003);
+    cu->write_vgpr(vb + 2, 0, 1000);
     wf->set_exec(exec);
     EXPECT_TRUE(cu->execute_instruction(inst, *wf).succeeded());
     std::array<uint32_t, WF_SIZE> out{};
@@ -171,6 +177,7 @@ void check_int_case(const IntCase &c, uint64_t exec, uint32_t clamp) {
     EXPECT_EQ(scalar_out, simd_out) << c.name << " clamp=" << clamp << " rot=" << rot
                                     << ": SIMD path diverged from scalar body";
 
+    EXPECT_EQ(simd_out[0], (exec & 1) ? c.lane_zero : DST_SENTINEL) << c.name;
     for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
       const bool active = (exec >> lane) & 1ULL;
       if (!active) {

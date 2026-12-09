@@ -196,27 +196,30 @@ template <int WaveSize> struct WaveFixture {
   }
 };
 
+enum class CarryOperation { Add, Subtract, ReverseSubtract };
+
 struct CarryCase {
   const char *label;
   uint32_t opcode;
+  CarryOperation operation;
   bool has_cin; ///< true for addc/subb/subbrev / add_co_ci / sub_co_ci / subrev_co_ci
 };
 
 const CarryCase kCdna4Cases[] = {
     // no-cin
-    {"v_add_co_u32_vop3", 281, false},
-    {"v_sub_co_u32_vop3", 282, false},
-    {"v_subrev_co_u32_vop3", 283, false},
+    {"v_add_co_u32_vop3", 281, CarryOperation::Add, false},
+    {"v_sub_co_u32_vop3", 282, CarryOperation::Subtract, false},
+    {"v_subrev_co_u32_vop3", 283, CarryOperation::ReverseSubtract, false},
     // src2-cin
-    {"v_addc_co_u32_vop3", 284, true},
-    {"v_subb_co_u32_vop3", 285, true},
-    {"v_subbrev_co_u32_vop3", 286, true},
+    {"v_addc_co_u32_vop3", 284, CarryOperation::Add, true},
+    {"v_subb_co_u32_vop3", 285, CarryOperation::Subtract, true},
+    {"v_subbrev_co_u32_vop3", 286, CarryOperation::ReverseSubtract, true},
 };
 
 const CarryCase kRdnaCases[] = {
-    {"v_add_co_ci_u32_vop3", 288, true},
-    {"v_sub_co_ci_u32_vop3", 289, true},
-    {"v_subrev_co_ci_u32_vop3", 290, true},
+    {"v_add_co_ci_u32_vop3", 288, CarryOperation::Add, true},
+    {"v_sub_co_ci_u32_vop3", 289, CarryOperation::Subtract, true},
+    {"v_subrev_co_ci_u32_vop3", 290, CarryOperation::ReverseSubtract, true},
 };
 
 // Restores the process force-scalar gate on scope exit so flipping it for an
@@ -292,6 +295,16 @@ void check_case(const char *mem_label, const char *l2_label, const char *cu_labe
               << c.label << ": clobbered inactive dst lane " << lane;
           EXPECT_EQ(scalar_out.dst[lane], DST_SENTINEL)
               << c.label << ": clobbered inactive dst lane " << lane;
+        } else if (lane < kEdgePairs.size()) {
+          const auto [a, b] = kEdgePairs[lane];
+          const int64_t carry_in = (cin_word >> lane) & 1;
+          const int64_t wide = c.operation == CarryOperation::Add ? int64_t(a) + b + carry_in
+                               : c.operation == CarryOperation::Subtract
+                                   ? int64_t(a) - b - carry_in
+                                   : int64_t(b) - a - carry_in;
+          EXPECT_EQ(simd_out.dst[lane], uint32_t(wide)) << c.label << " lane " << lane;
+          EXPECT_EQ((simd_out.sdst >> lane) & 1, wide < 0 || wide > UINT32_MAX)
+              << c.label << " lane " << lane;
         }
       }
     }

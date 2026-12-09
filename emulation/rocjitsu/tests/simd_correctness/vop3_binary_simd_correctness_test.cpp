@@ -417,7 +417,14 @@ TEST(Vop3BinarySimdCorrectness, SubtractionModesAndHostStateAcrossTargets) {
           EXPECT_EQ(actual.first[0], expected);
         }
         if (variant == 17) {
-          EXPECT_FALSE(actual.second.empty());
+          const auto host = SubtractionHostEnvironment::snapshot();
+          decltype(observed_coverage(actual.second)) expected;
+          for (auto [write, reg] :
+               {std::pair{false, base}, std::pair{false, base + 1}, std::pair{true, base + dst}}) {
+            expected[{uint64_t(write), reg, 0xfu, uint64_t(host[0]), 0,
+                      uint64_t(host[2]) & ~uint64_t{0x3f}}] = exec;
+          }
+          EXPECT_EQ(observed_coverage(actual.second), expected);
         }
       }
     }
