@@ -72,6 +72,9 @@ kernel:
   Unit_hipExtLaunchKernelGGL:
     <<: *level_default
     tags: [launch, P0]
+  Unit_hipExtLaunchKernelGGL_StartEvent_NoMemoryGrowth:
+    <<: *level_default
+    tags: [launch, memory, P1]
   Unit_hipSetupArgument_Simple:
     <<: *level_default
     tags: [launch, P1]
