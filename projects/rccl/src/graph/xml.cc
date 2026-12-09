@@ -1477,15 +1477,8 @@ ncclResult_t ncclTopoFillNet(struct ncclXml* xml, const char* tagName, const cha
       NCCLCHECK(xmlSetAttrIfUnset(parent, "class", "0x02"));
       NCCLCHECK(ncclTopoGetXmlFromSys(parent, xml));
     } else {
-      // [RCCL] Virtual NIC, no PCI device. A <gin>/<rma> node goes beside the same-name <net> already in the
-      // topology (e.g. one named by NCCL_TOPO_FILE); otherwise attach to the first CPU.
-      struct ncclXmlNode* sibling = NULL;
-      if (strcmp(tagName, "net") != 0) NCCLCHECK(xmlFindTagKv(xml, "net", &sibling, "name", netName));
-      if (sibling != NULL && sibling->parent != NULL && sibling->parent->parent != NULL) {
-        parent = sibling->parent->parent;
-      } else {
-        NCCLCHECK(xmlFindTag(xml, "cpu", &parent));
-      }
+      // Virtual NIC, no PCI device, attach to first CPU
+      NCCLCHECK(xmlFindTag(xml, "cpu", &parent));
     }
   }
 

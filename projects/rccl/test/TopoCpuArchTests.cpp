@@ -42,12 +42,12 @@ struct ScopedTempFile {
 // The leading <cpu> (numaid 98, no real NUMA node) holds nothing, so RCCL never fills it in and
 // trims it before building the system. lo sits under a complete second <cpu>, where RCCL finds it
 // by name: a NIC without a PCI device, like lo, would otherwise be attached to the first <cpu>.
-// RMA/Socket initializes on AMD with NCCL_NET=Socket and adds an <rma> node for lo; it must land beside
-// lo's <net>, not on the leading <cpu>, which has no vendor.
+// The same goes for lo's <rma> node, which the RMA/Socket backend adds next to <net> (that backend
+// initializes on AMD with NCCL_NET=Socket), so the file names both.
 std::string topoXml(const char* leadingCpuAttrs) {
   return std::string("<system version=\"2\">\n  <cpu numaid=\"98\"") + leadingCpuAttrs + "/>\n" +
          "  <cpu numaid=\"99\" arch=\"x86_64\" vendor=\"AuthenticAMD\" familyid=\"25\" modelid=\"17\">\n"
-         "    <nic>\n      <net name=\"lo\"/>\n    </nic>\n  </cpu>\n</system>\n";
+         "    <nic>\n      <net name=\"lo\"/>\n      <rma name=\"lo\"/>\n    </nic>\n  </cpu>\n</system>\n";
 }
 
 // Inits a 1-rank communicator on a topology file whose leading <cpu> carries leadingCpuAttrs.
