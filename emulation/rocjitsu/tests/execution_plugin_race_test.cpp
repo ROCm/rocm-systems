@@ -13645,6 +13645,21 @@ TEST(RaceDetectorPluginOutputTest, CapturesWaitBarrierControlFlowAndNopMetadata)
   EXPECT_TRUE(state->trace[state->trace.size() - 1].is_nop());
 }
 
+TEST(RaceDetectorPluginOutputTest, EncodingCaptureOmitsOnlyTraceMetadata) {
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(decoder, nullptr);
+  const auto words = cdna5::build_sopp(cdna5::kSBarrierWaitSopp);
+  auto wait = decoder->decode_window(words);
+  ASSERT_TRUE(wait.succeeded());
+  const auto full = InstructionSnapshot::capture(0x10, *wait.value());
+  const auto bare = InstructionSnapshot::capture_encoding(0x10, *wait.value());
+  ASSERT_TRUE(full && bare);
+  EXPECT_TRUE(full->preserve_in_trace());
+  EXPECT_FALSE(bare->preserve_in_trace());
+  EXPECT_FALSE(bare->is_nop());
+  EXPECT_EQ(*full, *bare);
+}
+
 TEST(RaceDetectorPluginOutputTest, KeepsDecodedSynchronizationInsideElidedSpan) {
   const std::array<uint32_t, 1> signal_words = cdna5::build_sop1(
       cdna5::kSBarrierSignalSop1, {.ssrc0 = cdna5::OPR_SSRC_BARRIER_ID_NEG_INT_MIN});
