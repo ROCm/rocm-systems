@@ -213,7 +213,15 @@ AsyncOp::offload(Work work)
         Context<AsyncMonitor>::get()->runTask(task);
     }
     catch (...) {
-        task();
+        // The work can't be handed to the pool. Don't run it here: this is a host function, which must
+        // not make HIP calls, and the work may. Fail the transfer and release the stream.
+        bytes_transferred_internal = -hipFileInternalError;
+        releaseStream(signal_slot);
+        {
+            std::lock_guard<std::mutex> lock{offload_state->mutex};
+            offload_state->busy = false;
+        }
+        offload_state->changed.notify_all();
     }
 }
 

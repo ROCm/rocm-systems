@@ -129,7 +129,8 @@ public:
 
     /// @brief Run work on the async pool, then release the stream wait that follows this host function.
     ///        An offloading host function calls this exactly once, while it holds an AsyncCallback.
-    /// @param work Null releases the stream at once, as does an abandoned op.
+    /// @param work Null releases the stream at once, as does an abandoned op. If the work can't be
+    ///             handed to the pool, it isn't run, and the transfer fails.
     void offload(Work work);
 
     /// @brief Queue a host function that offloads work, followed by something that holds the stream
