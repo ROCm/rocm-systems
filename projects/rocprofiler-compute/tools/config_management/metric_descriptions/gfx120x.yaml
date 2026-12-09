@@ -1,44 +1,70 @@
-System Speed-of-Light:
-  VALU Issue Rate:
-    plain: Vector ALU instruction issues, including floating-point and integer instructions. This is not a floating-point operation count and does not account for active lanes.
-    rst: Vector ALU instruction issues, including floating-point and integer instructions. This is not a floating-point operation count and does not account for active lanes.
-    unit: GInstructions/s
+GPU Speed-of-Light:
+  Theoretical LDS Bandwidth:
+    plain: The bandwidth between the WGP and LDS for indexed accesses after bank-conflict stalls.
+    rst: The bandwidth between the WGP and LDS for indexed accesses after bank-conflict stalls.
+    unit: GB/s
+  GL0 Cache Bandwidth:
+    plain: The lookup bandwidth between the WGP and GL0.
+    rst: The lookup bandwidth between the WGP and GL0.
+    unit: GB/s
+  Memory Read Bandwidth:
+    plain: The read bandwidth from GL2 toward memory over the Efficiency Arbiter. Each counted request is 32 bytes. Requests served by Infinity Cache are included.
+    rst: The read bandwidth from GL2 toward memory over the Efficiency Arbiter. Each counted request is 32 bytes. Requests served by Infinity Cache are included.
+    unit: GB/s
+  Memory Write Bandwidth:
+    plain: The write bandwidth from GL2 toward memory over the Efficiency Arbiter. Each counted request is 32 bytes. Requests absorbed by Infinity Cache are included.
+    rst: The write bandwidth from GL2 toward memory over the Efficiency Arbiter. Each counted request is 32 bytes. Requests absorbed by Infinity Cache are included.
+    unit: GB/s
+  WGP Utilization:
+    plain: Percentage of GPU-active cycles that are Sequencer busy cycles.
+    rst: Percentage of GPU-active cycles that are Sequencer busy cycles.
+    unit: Percent
+Compute Throughput:
+  VALU FLOPs:
+    plain: Estimated floating-point operations on the vector ALU, excluding Wave Matrix Multiply Accumulate. Each vector ALU instruction counts as wavefront-size floating- point operations.
+    rst: Estimated floating-point operations on the vector ALU, excluding Wave Matrix Multiply Accumulate. Each vector ALU instruction counts as wavefront-size floating- point operations.
+    unit: GFLOP/s
   WMMA FLOPs (F16->F32 16x16x16):
     plain: Estimated matrix floating-point operations from Wave Matrix Multiply Accumulate instructions of every data type (FP16, BF16, FP8, and BF8). Each instruction counts as 8192 floating-point operations. This is not an FP16-only count.
     rst: Estimated matrix floating-point operations from Wave Matrix Multiply Accumulate instructions of every data type (FP16, BF16, FP8, and BF8). Each instruction counts as 8192 floating-point operations. This is not an FP16-only count.
     unit: GFLOP/s
-  FP64 VALU Issue Rate:
-    plain: Double-precision vector ALU instruction issues. This is not a floating-point operation count and does not account for active lanes.
-    rst: Double-precision vector ALU instruction issues. This is not a floating-point operation count and does not account for active lanes.
-    unit: GInstructions/s
   IPC:
     plain: User instructions executed per Sequencer busy cycle, excluding internal Sequencer instructions.
     rst: User instructions executed per Sequencer busy cycle, excluding internal Sequencer instructions.
     unit: Instructions per Cycle
-  Wavefront Occupancy:
-    plain: Average number of wavefronts resident during GPU-active cycles.
-    rst: Average number of wavefronts resident during GPU-active cycles.
-    unit: Wavefronts
+Memory Throughput:
+  GL0 Cache Bandwidth:
+    plain: The lookup bandwidth between the WGP and GL0.
+    rst: The lookup bandwidth between the WGP and GL0.
+    unit: GB/s
+  Theoretical LDS Bandwidth:
+    plain: The bandwidth between the WGP and LDS for indexed accesses after bank-conflict stalls.
+    rst: The bandwidth between the WGP and LDS for indexed accesses after bank-conflict stalls.
+    unit: GB/s
+  LDS Utilization:
+    plain: Percentage of GPU-active cycles, across all CUs, spent on indexed LDS accesses.
+    rst: Percentage of GPU-active cycles, across all CUs, spent on indexed LDS accesses.
+    unit: Percent
   GL2 Cache Hit Rate:
     plain: Percentage of GL2 lookups that hit.
     rst: Percentage of GL2 lookups that hit.
     unit: Percent
-  LDS Bank Conflicts:
-    plain: Cycles LDS stalled on conflicting bank addresses, averaged per dispatch.
-    rst: Cycles LDS stalled on conflicting bank addresses, averaged per dispatch.
-    unit: Conflicts
-  GL0 Hit Rate:
-    plain: Percentage of GL0 vector cache requests that hit in cache.
-    rst: Percentage of GL0 vector cache requests that hit in cache.
-    unit: Percent
-  sL1D Hit Rate:
-    plain: Percentage of scalar data cache accesses that hit in cache.
-    rst: Percentage of scalar data cache accesses that hit in cache.
-    unit: Percent
+  Memory Read Bandwidth:
+    plain: The read bandwidth from GL2 toward memory over the Efficiency Arbiter. Each counted request is 32 bytes. Requests served by Infinity Cache are included.
+    rst: The read bandwidth from GL2 toward memory over the Efficiency Arbiter. Each counted request is 32 bytes. Requests served by Infinity Cache are included.
+    unit: GB/s
+  Memory Write Bandwidth:
+    plain: The write bandwidth from GL2 toward memory over the Efficiency Arbiter. Each counted request is 32 bytes. Requests absorbed by Infinity Cache are included.
+    rst: The write bandwidth from GL2 toward memory over the Efficiency Arbiter. Each counted request is 32 bytes. Requests absorbed by Infinity Cache are included.
+    unit: GB/s
   sL1D Load Bandwidth:
     plain: The load bandwidth of scalar memory instructions from the scalar data cache.
     rst: The load bandwidth of scalar memory instructions from the scalar data cache.
     unit: GB/s
+  sL1D Hit Rate:
+    plain: Percentage of scalar data cache accesses that hit in cache.
+    rst: Percentage of scalar data cache accesses that hit in cache.
+    unit: Percent
   L1I Hit Rate:
     plain: Percentage of instruction cache requests that hit.
     rst: Percentage of instruction cache requests that hit.
