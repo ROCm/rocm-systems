@@ -8,9 +8,12 @@
 #include "rocjitsu/code/amdgpu_elf.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
 #include "rocjitsu/code/consan/encoding.h"
+#include "rocjitsu/code/consan/image/artifact.h"
 #include "rocjitsu/code/patch/code_object_patcher.h"
 #include "rocjitsu/code/patch/consan/local_helper.h"
 #include "rocjitsu/code/patch/instrumentor.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3/opcodes.h"
@@ -108,6 +111,131 @@ TEST(ConSanInput, DirectToLdsRequiresBoundedAnchorAndOriginalCompletion) {
            InputErrorCode::UnsupportedSynchronization); // vmcnt(1)
   mutation(b32.original_completion_wait, 0xbf8cc07f,
            InputErrorCode::UnsupportedSynchronization); // lgkmcnt(0)
+}
+
+TEST(ConSanInput, Gfx942DirectToLdsMasksM0To16BitsAndAdmitsOnlyDword) {
+  const auto path = test::target_fixture_path({"gfx942", 64}, "direct_lds_correct");
+  if (path.empty())
+    GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+  const auto image = test::read_fixture(path);
+  const TargetProfile &target = *target_profile(942);
+  InputError error;
+  const auto input = build_input_program(image, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(input.succeeded()) << error.message;
+  ASSERT_EQ(input.value().accesses.size(), 2u);
+  const auto &site = input.value().accesses.front();
+  ASSERT_EQ(site.origin, AccessOrigin::DirectToLds);
+  EXPECT_EQ(site.width, 4u);
+  EXPECT_EQ(site.immediate_bytes, 0); // The fixture writes M0 bit 16.
+  const auto prepared = prepare(image, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(prepared.succeeded()) << error.message;
+  auto manifest = prepared.value().manifest;
+  manifest.sites.front().width = 16;
+  EXPECT_TRUE(validate_manifest(manifest).failed());
+
+  // CDNA3 limits buffer loads to LDS to one dword of payload per lane.
+  // Exercise raw DWORDX4 bytes independently of assembler validation.
+  const uint64_t pc = input.value().text_file_offset + site.original_offset;
+  std::vector<uint8_t> wide = image;
+  constexpr auto words =
+      cdna3::build_mubuf(cdna3::kBufferLoadDwordx4Mubuf,
+                         {.offen = 1, .lds = 1, .vaddr = 2, .srsrc = 1, .soffset = 128});
+  ASSERT_LE(pc + sizeof(words), wide.size());
+  std::memcpy(wide.data() + pc, words.data(), sizeof(words));
+  EXPECT_TRUE(build_input_program(wide, target, "lds_producer_consumer", error).failed());
+  EXPECT_EQ(error.code, InputErrorCode::DecodeFailure);
+  EXPECT_NE(error.message.find("buffer_load_dwordx4 does not support LDS"), std::string::npos);
+
+  // Keeping the same high bit but adding four bytes pushes lane 63 past
+  // the fixed 256-byte allocation, despite the first 63 lanes fitting.
+  std::vector<uint8_t> overrun = image;
+  constexpr uint32_t past_end = 0x10004;
+  ASSERT_GE(site.original_offset, 8u);
+  std::memcpy(overrun.data() + pc - 8, &past_end, sizeof(past_end));
+  EXPECT_TRUE(build_input_program(overrun, target, "lds_producer_consumer", error).failed());
+  EXPECT_EQ(error.code, InputErrorCode::UnsupportedAccess);
+  EXPECT_EQ(error.text_offset, site.original_offset);
+}
+
+TEST(ConSanInput, AsyncToLdsUsesVdstAndRequiresOriginalAsyncDrain) {
+  const std::filesystem::path path =
+      test::target_fixture_path({"gfx1250", 32}, "async_to_lds_correct");
+  if (path.empty())
+    GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+  const std::vector<uint8_t> image = test::read_fixture(path);
+  const TargetProfile &target = *target_profile(1250);
+  InputError error;
+  const FailureOr<InputProgram> input =
+      build_input_program(image, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(input.succeeded()) << error.message;
+  ASSERT_GE(input.value().accesses.size(), 4u);
+  constexpr std::array<uint32_t, 4> widths = {1, 4, 8, 16};
+  const FailureOr<PreparedArtifact> artifact =
+      prepare(image, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(artifact.succeeded()) << error.message;
+  const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(artifact.value().manifest);
+  ASSERT_TRUE(encoded.succeeded());
+  const FailureOr<Manifest> decoded = decode_manifest(encoded.value());
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value(), artifact.value().manifest);
+  const AmdGpuCodeObject prepared(artifact.value().image.data(), artifact.value().image.size());
+  ASSERT_TRUE(prepared.is_valid());
+  ASSERT_EQ(prepared.text_sections().size(), 1u);
+  const Section &text = *prepared.text_sections().front();
+  for (size_t i = 0; i < widths.size(); ++i) {
+    const NativeLdsAccess &site = input.value().accesses[i];
+    EXPECT_EQ(site.origin, AccessOrigin::AsyncToLds);
+    EXPECT_EQ(site.kind, AccessKind::Write);
+    EXPECT_EQ(site.width, widths[i]);
+    EXPECT_EQ(site.guest_size, 12u);
+    EXPECT_EQ(site.address_vgpr, 2u); // The global address is a separate operand.
+    EXPECT_EQ(site.original_completion_wait, site.original_offset + 12);
+    const SiteFacts &saved = decoded.value().sites[i];
+    EXPECT_EQ(saved.prepared_guest_size, 12u);
+    EXPECT_NE(saved.prepared_guest_offset, saved.original_offset);
+    EXPECT_EQ(std::memcmp(image.data() + input.value().text_file_offset + saved.original_offset,
+                          artifact.value().image.data() + text.sectionOffset() +
+                              saved.prepared_guest_offset,
+                          12),
+              0);
+  }
+
+  const NativeLdsAccess &first = input.value().accesses.front();
+  const auto reject_word = [&](uint64_t pc, uint32_t word, InputErrorCode code) {
+    std::vector<uint8_t> changed = image;
+    std::memcpy(changed.data() + input.value().text_file_offset + pc, &word, sizeof(word));
+    EXPECT_TRUE(build_input_program(changed, target, "lds_producer_consumer", error).failed());
+    EXPECT_EQ(error.code, code) << error.message;
+  };
+  // Preserve VADDR in the low byte of the third dword and set IOFFSET to one.
+  reject_word(first.original_offset + 8, (1u << 8) | 3u, InputErrorCode::UnsupportedAccess);
+  for (const uint32_t other :
+       {cdna5::build_sopp(cdna5::kSNopSopp)[0], cdna5::build_sopp(cdna5::kSWaitDscntSopp)[0],
+        cdna5::build_sopp(cdna5::kSWaitAsynccntSopp, {.simm16 = 1})[0]})
+    reject_word(first.original_completion_wait, other, InputErrorCode::UnsupportedSynchronization);
+  Manifest malformed = decoded.value();
+  // A plausible aligned PC past the issue still has to name the real ASYNC
+  // drain in both executable images. Here it points to the next address setup.
+  malformed.sites.front().original_completion_wait += 4;
+  EXPECT_TRUE(validate_manifest(malformed).succeeded());
+  util::StringDiagnostic image_error;
+  EXPECT_TRUE(
+      verify_artifact_images(malformed, image, artifact.value().image, image_error.emitter())
+          .failed());
+  EXPECT_EQ(image_error.message(), "LDS transfer completion does not map to the original drain");
+  malformed = decoded.value();
+  malformed.sites.front().access = AccessKind::Read;
+  EXPECT_TRUE(validate_manifest(malformed).failed());
+  malformed = decoded.value();
+  malformed.sites.front().original_completion_wait = malformed.barriers.front().original_wait;
+  EXPECT_TRUE(validate_manifest(malformed).failed());
+  malformed = decoded.value();
+  BarrierFacts &barrier = malformed.barriers.front();
+  barrier.drain_proof = BarrierDrainProof::NoOutstandingLds;
+  barrier.original_drain = 0;
+  EXPECT_TRUE(validate_manifest(malformed).succeeded());
+  malformed.sites.front().original_completion_wait = barrier.original_signal;
+  EXPECT_TRUE(validate_manifest(malformed).failed());
 }
 
 TEST(ConSanInput, UniformStoreProofRequiresTwoLocalBroadcastsCoveringActiveLanes) {

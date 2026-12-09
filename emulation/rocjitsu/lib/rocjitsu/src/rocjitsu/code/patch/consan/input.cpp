@@ -4,9 +4,10 @@
 #include "rocjitsu/code/patch/consan/input.h"
 #include "rocjitsu/code/consan/encoding.h"
 #include "rocjitsu/code/consan/image/metadata.h"
+#include "rocjitsu/code/consan/transfer_wait.h"
 #include "rocjitsu/code/patch/consan/local_helper.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/operand_types.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/operand_types.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/isa_family.h"
 
 #include "rocjitsu/code/amdgpu_code_object.h"
@@ -521,9 +522,11 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
       const bool direct = program.accesses.size() != previous_accesses &&
                           program.accesses.back().origin == AccessOrigin::DirectToLds;
       if (direct) {
-        // CDNA4 requires a wait state between the M0 write and LDS DMA.
+        // These CDNA targets require a wait state between the M0 write and LDS DMA.
         // A gap after the last non-NOP in this same block consists only of
         // scalar NOPs. A branch into the gap starts a new block and loses proof.
+        static_assert(static_cast<unsigned>(cdna3::OPR_SDST_M0) ==
+                      static_cast<unsigned>(cdna4::OPR_SDST_M0));
         NativeLdsAccess &site = program.accesses.back();
         if (!last_non_nop || last_non_nop->src_loc() + last_non_nop->size() == offset ||
             last_non_nop->amdgpu_operation() != amdgpu::Operation::S_MOV_B32 ||
@@ -534,7 +537,8 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
               error, InputErrorCode::UnsupportedAccess,
               "direct-to-LDS requires a same-block constant M0 write followed by a scalar NOP",
               offset);
-        const uint32_t base = *last_non_nop->src_operand(0)->const_value() & 0x3ffffu;
+        const uint32_t m0_mask = program.target->arch == IsaFamily::Cdna3 ? 0xffffu : 0x3ffffu;
+        const uint32_t base = *last_non_nop->src_operand(0)->const_value() & m0_mask;
         if (base % site.width || base + program.wave_size * site.width >
                                      program.kernel.descriptor.group_segment_fixed_size)
           return reject(error, InputErrorCode::UnsupportedAccess,
@@ -549,19 +553,25 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
                           offset);
         }
         site.immediate_bytes = base;
-        pending_transfers.push_back(previous_accesses);
       }
+      const bool async = program.accesses.size() != previous_accesses &&
+                         program.accesses.back().origin == AccessOrigin::AsyncToLds;
+      if (async && !pending_transfers.empty())
+        return reject(
+            error, InputErrorCode::UnsupportedSynchronization,
+            "async-to-LDS requires an intervening asynccnt(0) between dynamic destinations",
+            offset);
+      if (direct || async)
+        pending_transfers.push_back(previous_accesses);
       if (!pending_transfers.empty()) {
-        if ((!direct && instruction.is_memory_op()) || instruction.is_barrier() ||
+        if ((!direct && !async && instruction.is_memory_op()) || instruction.is_barrier() ||
             call.is_transfer(instruction))
-          return reject(
-              error, InputErrorCode::UnsupportedSynchronization,
-              "direct-to-LDS requires original vmcnt(0) before other memory or synchronization",
-              offset);
-        if (operation == amdgpu::Operation::S_WAITCNT &&
-            amdgpu::decode_legacy_waitcnt(instruction.raw_encoding()[0] & 0xffff,
-                                          program.target->arch)
-                    .vmcnt == 0) {
+          return reject(error, InputErrorCode::UnsupportedSynchronization,
+                        "LDS transfer requires its original zero counter wait before other memory "
+                        "or synchronization",
+                        offset);
+        if (instruction.size() == 4 &&
+            is_transfer_drain(program.target->arch, instruction.raw_encoding()[0])) {
           for (const size_t site : pending_transfers)
             program.accesses[site].original_completion_wait = offset;
           pending_transfers.clear();
@@ -605,7 +615,7 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
     }
     if (!pending_transfers.empty())
       return reject(error, InputErrorCode::UnsupportedSynchronization,
-                    "direct-to-LDS requires an original vmcnt(0) in the issuing block",
+                    "LDS transfer requires its original zero counter wait in the issuing block",
                     program.accesses[pending_transfers.front()].original_offset);
     outgoing.emplace(block, std::move(aperture));
     for (const BasicBlock *successor : call.successors(*block)) {

@@ -16,7 +16,6 @@
 
 namespace rocjitsu::multiplexer_fuzz {
 namespace {
-
 constexpr std::array kTargets = {
     TargetDescriptor{FuzzTarget::Decode, "decode"},
     TargetDescriptor{FuzzTarget::Execution, "execution"},
@@ -85,7 +84,6 @@ util::FailureOr<uint64_t> run_concurrent_dispatch(std::span<const uint8_t> paylo
   }
   return result.value().instructions;
 }
-
 } // namespace
 
 std::span<const TargetDescriptor> targets() { return kTargets; }
@@ -147,7 +145,7 @@ util::FailureOr<std::vector<std::vector<uint8_t>>> seed_corpus(util::DiagnosticE
     return util::Result::failure();
   }
   std::vector<uint8_t> execution_seed = std::move(maybe_execution_seed).value();
-  // Use compatibility semantics so the seed executes its CDNA5 WMMA prefix.
+  // Use Loose semantics so the seed executes its CDNA5 WMMA prefix.
   execution_seed[0] &= execution_fuzz::kTargetMask;
   execution_seed.insert(execution_seed.begin(), static_cast<uint8_t>(FuzzTarget::Execution));
   seeds.push_back(std::move(execution_seed));
@@ -177,5 +175,4 @@ util::FailureOr<std::vector<std::vector<uint8_t>>> seed_corpus(util::DiagnosticE
   seeds.push_back(std::move(concurrent_seed));
   return seeds;
 }
-
 } // namespace rocjitsu::multiplexer_fuzz

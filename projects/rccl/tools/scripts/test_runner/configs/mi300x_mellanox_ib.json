@@ -32,6 +32,39 @@
     "env_variables": {}
   },
   "test_configurations": {
+    "dda_ipc_banked_mixed": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 8,
+      "num_nodes": 1,
+      "num_gpus": 8,
+      "timeout": 240,
+      "env_variables": {
+        "RCCL_DDA_ENABLE": "1",
+        "RCCL_DDA_LL": "0",
+        "RCCL_DDA_IPC_LL_THRESHOLD": "0",
+        "NCCL_CUMEM_ENABLE": "0"
+      },
+      "tests": [
+        {
+          "name": "DDA_IpcBankedMixed_8Ranks",
+          "description": "Interleave four DDA IPC collectives with an unbanked tree and an above-bank call; check fresh results, guards, counters, and graph replays in both placements",
+          "test_filter": "DdaIpcMPI_BankedScratch.*",
+          "env_variables": {
+            "RCCL_DDA_IPC_BANKED_SCRATCH": "1"
+          }
+        },
+        {
+          "name": "DDA_IpcUnbankedMixed_8Ranks",
+          "description": "Interleave four DDA IPC collectives with an unbanked tree and an above-bank call; check fresh results, guards, counters, and graph replays in both placements",
+          "test_filter": "DdaIpcMPI_BankedScratch.*",
+          "env_variables": {
+            "RCCL_DDA_IPC_BANKED_SCRATCH": "0"
+          }
+        }
+      ]
+    },
     "default": {
       "env_variables": {
       },
@@ -1573,10 +1606,13 @@
         {"name": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedCpuClock", "description": "Verify a v8 profiler plugin that selects CLOCK_MONOTONIC gets host API events stamped by RCCL on that clock", "test_filter": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedCpuClock"},
         {"name": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedRealtimeClock", "description": "Verify a v8 profiler plugin that selects CLOCK_REALTIME gets host API events stamped on that clock, not on CLOCK_MONOTONIC", "test_filter": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedRealtimeClock"},
         {"name": "ProfilerV8Timestamp.KernelChannelEventsMapOntoSelectedCpuClock", "description": "Verify gpuClockSync maps GPU-timed KernelCh events onto the selected CPU clock, scaling the AMD wall_clock64 counter", "test_filter": "ProfilerV8Timestamp.KernelChannelEventsMapOntoSelectedCpuClock"},
+        {"name": "IbTypedParam", "description": "NCCL_IB_* connection settings are typed params: AUTO/-1 named values, out-of-range rejection, boolean spellings", "test_filter": "IbTypedParam.*"},
+        {"name": "ProfilerMultiPlugin", "description": "Verify independent plugin masks, contexts and parent handles with each plugin receiving child events", "test_filter": "ProfilerMultiPlugin.*"},
         {"name": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost", "description": "NCCL 71ef2f4: init peer checks run for every rank after hosts turn out nonuniform", "test_filter": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost"},
         {"name": "NonuniformHostLayout.DuplicateGpuUniformHosts", "description": "Duplicate GPU on one host is refused with uniform hosts", "test_filter": "NonuniformHostLayout.DuplicateGpuUniformHosts"},
         {"name": "InspectorUserTag.WritesCollRecords", "description": "Verify the Inspector plugin writes coll_perf records for AllReduces issued with a per-call profiler tag", "test_filter": "InspectorUserTag.WritesCollRecords"},
-        {"name": "InspectorUserTag.CollRecordsCarryUserTag", "description": "Verify Inspector coll_perf records carry the per-call ncclCollConfig_t userProfilerTag as coll_user_tag (NCCL 2.32.6)", "test_filter": "InspectorUserTag.CollRecordsCarryUserTag"}
+        {"name": "InspectorUserTag.CollRecordsCarryUserTag", "description": "Verify Inspector coll_perf records carry the per-call ncclCollConfig_t userProfilerTag as coll_user_tag (NCCL 2.32.6)", "test_filter": "InspectorUserTag.CollRecordsCarryUserTag"},
+        {"name": "ProfilerBatchedBroadcast.CollEventKeepsApiParent", "description": "A batched single-root broadcast keeps its profiler activation mask, user tag and API event handles when it becomes a Broadcast task", "test_filter": "ProfilerBatchedBroadcast.CollEventKeepsApiParent"}
       ]
     },
     "collimplinfo_symmetric_cumem": {
@@ -4096,6 +4132,30 @@
           "test_filter": "DdaIpcMPI_IndexData.ReduceScatter*"
         },
         {
+          "name": "DDA_IpcBroadcastLLIndexData_8Ranks",
+          "description": "DDA Broadcast LL one-shot over the IPC scratch at the arch table caps, and its banks are not misread from stale Simple staging; needs RCCL_DDA_LL and RCCL_DDA_LL_THRESHOLD unset",
+          "test_filter": "DdaIpcMPI_IndexData.BroadcastLL*:DdaIpcMPI_IndexData.LLIgnoresStaleSimpleScratch:DdaIpcMPI_IndexData.InitSetsLLEpochCells"
+        },
+        {
+          "name": "DDA_IpcBroadcastLL_8Ranks",
+          "description": "DDA Broadcast LL one-shot over the IPC scratch: every root, in-place, unaligned and back-to-back calls up to the LL cap; the caps are cached per process",
+          "test_filter": "DdaMPI_BroadcastLL.*",
+          "env_variables": {
+            "UT_DDA_FABRIC_REQUIRE_INIT": "1",
+            "RCCL_DDA_BC": "1",
+            "RCCL_DDA_LL_THRESHOLD": "262144",
+            "RCCL_DDA_LL128_THRESHOLD": "4194304"
+          }
+        },
+        {
+          "name": "DDA_IpcLLOneShots_8Ranks",
+          "description": "DDA IPC LL one-shot AllReduce and ReduceScatter over the IPC LL region, interleaved with Broadcast LL and graph replays, plus AllReduce, ReduceScatter and Broadcast LL revoke while a peer flag is pending; the IPC LL cap is cached per process and leaves Broadcast at its table cap",
+          "test_filter": "DdaIpcMPI_LL.*:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLAllReduce:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLReduceScatter:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLBroadcast",
+          "env_variables": {
+            "RCCL_DDA_IPC_LL_THRESHOLD": "2097152"
+          }
+        },
+        {
           "name": "DDA_IpcCommLifecycle_8Ranks",
           "description": "DDA IPC must come up, with no HIP error pending, on communicators created after another one is destroyed; needs cuMem, which is cached per process",
           "test_filter": "DdaIpcMPI_CommLifecycle.*",
@@ -4700,6 +4760,21 @@
           "name": "Gin_BackToBackTimeouts",
           "description": "GIN rail device barrier over IB: 4 sequential stuck barriers each yield ncclTimeout",
           "test_filter": "GinBarrierTimeoutMPITest.BackToBackTimeouts"
+        },
+        {
+          "name": "Hybrid_HealthyBarrierReturnsSuccess",
+          "description": "Hybrid LSA+rail GIN barrier timeout overload: all peers arrive -> ncclSuccess",
+          "test_filter": "HybridBarrierTimeoutMPITest.HealthyBarrierReturnsSuccess"
+        },
+        {
+          "name": "Hybrid_AbsentLsaPeerStillSignalsRail",
+          "description": "Hybrid barrier: LSA peer absent -> LSA stage times out but rail stage still signals its peer",
+          "test_filter": "HybridBarrierTimeoutMPITest.AbsentLsaPeerStillSignalsRail"
+        },
+        {
+          "name": "Hybrid_AbsentLsaAndRailPeersShareOneBudget",
+          "description": "Hybrid barrier: LSA and rail peers absent -> both stages time out within one budget",
+          "test_filter": "HybridBarrierTimeoutMPITest.AbsentLsaAndRailPeersShareOneBudget"
         }
       ]
     },
@@ -5584,6 +5659,15 @@
           "name": "GIN_ReduceScatter_Symmetric",
           "description": "Symmetric-memory ReduceScatter (RailA2A_LsaLD) sum + avg; requires >=2 ranks/node across >=2 nodes",
           "test_filter": "GinMPIDeviceTests.ReduceScatter_Symmetric*"
+        },
+        {
+          "name": "GIN_ReduceScatter_RailA2AChunkRemainder",
+          "description": "Symmetric ReduceScatter (RailA2A_LsaLD) over several 2048-float chunks ending in a partial chunk, one CTA, two rounds with fresh data and recv guards",
+          "test_filter": "GinMPIDeviceTests.ReduceScatter_RailA2AChunkRemainder",
+          "env_variables": {
+            "NCCL_SYM_RS_GIN_CHUNK_SIZE": "4096",
+            "NCCL_SYM_CTAS": "1"
+          }
         }
       ]
     },
@@ -6393,9 +6477,53 @@
           "test_filter": "RmaMultiSegmentPostMPITest.*:-RmaMultiSegmentPostMPITest.IPutSignalSendQueueOversubscribe"
         }
       ]
+    },
+    "symmetric_kernel_mpi_odd_ranks": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 3,
+      "num_nodes": 1,
+      "num_gpus": 3,
+      "timeout": 300,
+      "description": "Symmetric AllReduce deep-loop peer rotation at rank counts that are not a multiple of its peer batch.",
+      "env_variables": {
+        "NCCL_CUMEM_ENABLE": "1",
+        "HSA_NO_SCRATCH_RECLAIM": "1",
+        "NCCL_SYM_CTAS": "2"
+      },
+      "tests": [
+        {
+          "name": "Symk_AllReduceDeepRotation_3Ranks",
+          "description": "Forced AllReduce_RSxLD_AGxST on 2 blocks, 16-byte and 4-byte deep tiers, rank-distinct sums at 3 ranks",
+          "test_filter": "SymmetricKernelCorruptionTest.AllReduceDeep_PeerRotationTail",
+          "num_ranks": 3,
+          "num_gpus": 3
+        },
+        {
+          "name": "Symk_AllReduceDeepRotation_5Ranks",
+          "description": "Forced AllReduce_RSxLD_AGxST on 2 blocks, 16-byte and 4-byte deep tiers, rank-distinct sums at 5 ranks",
+          "test_filter": "SymmetricKernelCorruptionTest.AllReduceDeep_PeerRotationTail",
+          "num_ranks": 5,
+          "num_gpus": 5
+        },
+        {
+          "name": "Symk_AllReduceDeepRotation_7Ranks",
+          "description": "Forced AllReduce_RSxLD_AGxST on 2 blocks, 16-byte and 4-byte deep tiers, rank-distinct sums at 7 ranks",
+          "test_filter": "SymmetricKernelCorruptionTest.AllReduceDeep_PeerRotationTail",
+          "num_ranks": 7,
+          "num_gpus": 7
+        }
+      ]
     }
   },
   "test_suites": [
+    {
+      "name": "DDA IPC Mixed Scratch - Eight Ranks",
+      "description": "Real mixed-collective calls with banking explicitly enabled and disabled on one node",
+      "config": "dda_ipc_banked_mixed",
+      "enabled": true
+    },
     {
       "name": "NET - Device Count Mismatch (AICOMRCCL-1213)",
       "description": "Per-rank Net device-count mismatch detection and NCCL_IGNORE_NET_MISMATCH abort (single node, 2 ranks)",
@@ -7522,6 +7650,12 @@
       "name": "NET IB - RMA Multi-Segment Post Path (2 nodes x 4 ranks)",
       "description": "Multi-segment RMA post-path tests on 8 ranks across 2 nodes",
       "config": "net_ib_rma_multisegment_scale_2x4",
+      "enabled": true
+    },
+    {
+      "name": "Symmetric Kernels (odd ranks)",
+      "description": "Symmetric AllReduce deep-loop peer rotation on 3, 5 and 7 co-located ranks (NCCL_CUMEM_ENABLE=1, NCCL_SYM_CTAS=2)",
+      "config": "symmetric_kernel_mpi_odd_ranks",
       "enabled": true
     }
   ]
