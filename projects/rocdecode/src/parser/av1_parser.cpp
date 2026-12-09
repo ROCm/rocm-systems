@@ -137,7 +137,10 @@ ParserResult Av1VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
                 if (seen_frame_header_ != 0) {
                     ErrorLog(g_rocdec_logger, "If obu_type is equal to OBU_FRAME, it is a requirement of bitstream conformance that SeenFrameHeader is equal to 0.");
                     // Drop the frame left open, so the next frame OBU parses its own frame header.
+                    // Clearing is_received keeps a tile group that follows from completing the
+                    // dropped frame, which is the only check ParseTileGroupObu() makes.
                     seen_frame_header_ = 0;
+                    frame_header_.is_received = 0;
                     memset(&tile_group_data_, 0, sizeof(Av1TileGroupDataInfo));
                     FunctionExitLog(g_rocdec_logger);
                     return PARSER_INVALID_ARG;
@@ -154,6 +157,7 @@ ParserResult Av1VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
                         ErrorLog(g_rocdec_logger, "Error occurred in ParseTileGroupObu(). Skip this OBU.");
                         // A frame OBU carries the whole frame, so drop it rather than leave it open.
                         seen_frame_header_ = 0;
+                        frame_header_.is_received = 0;
                         memset(&tile_group_data_, 0, sizeof(Av1TileGroupDataInfo));
                         break;
                     }
