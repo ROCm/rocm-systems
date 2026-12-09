@@ -119,15 +119,8 @@ private:
 /// A clocked component that records the tick and clock_cycle() of each edge.
 class EdgeRecorder : public Clocked<Component> {
 public:
-  /// @param start_clock Start the clock at startup; otherwise only resume_clock() does.
-  EdgeRecorder(const ClockDomain &domain, int edges, bool start_clock)
-      : Clocked<Component>("edge_recorder", domain), remaining_(edges), start_clock_(start_clock) {}
-
-  void startup() override {
-    if (start_clock_) {
-      Clocked<Component>::startup();
-    }
-  }
+  EdgeRecorder(const ClockDomain &domain, int edges)
+      : Clocked<Component>("edge_recorder", domain), remaining_(edges) {}
 
   bool advance(Tick now) override {
     ticks.push_back(now);
@@ -139,8 +132,7 @@ public:
   std::vector<uint64_t> cycles; ///< clock_cycle() at each edge it saw.
 
 private:
-  int remaining_;    ///< Edges left to clock.
-  bool start_clock_; ///< Whether startup() starts the clock.
+  int remaining_; ///< Edges left to clock.
 };
 
 /// A component whose clock starts only when resume_clock() is called, not at
@@ -233,18 +225,19 @@ TEST(ClockDomainTest, WholeTickPeriodKeepsItsEdges) {
 }
 
 TEST(ClockedTest, ClocksOnExactEdgesAndNumbersThem) {
-  // A clock started at startup and one resumed later both land on their
-  // domain's edges and count them from the phase offset.
+  // A clock started at startup and one resumed before it both land on their
+  // domain's edges and count them from the phase offset. startup() keeps the
+  // resumed clock's pending edge rather than restarting it at edge 1.
   util::StringDiagnostic diagnostic;
   auto maybe_domain = ClockDomain::create("clk", 3'000'000'000, 0, diagnostic.emitter());
   ASSERT_TRUE(maybe_domain.succeeded()) << diagnostic.message();
   const ClockDomain &domain = maybe_domain.value();
   SimulationEngine engine({.num_threads = 1});
   auto root = std::make_unique<CompositeComponent>("root");
-  auto *started = static_cast<EdgeRecorder *>(
-      root->add_child(std::make_unique<EdgeRecorder>(domain, 6, /*start_clock=*/true)));
-  auto *resumed = static_cast<EdgeRecorder *>(
-      root->add_child(std::make_unique<EdgeRecorder>(domain, 2, /*start_clock=*/false)));
+  auto *started =
+      static_cast<EdgeRecorder *>(root->add_child(std::make_unique<EdgeRecorder>(domain, 6)));
+  auto *resumed =
+      static_cast<EdgeRecorder *>(root->add_child(std::make_unique<EdgeRecorder>(domain, 2)));
   engine.topology().set_root(std::move(root));
   ASSERT_TRUE(engine.create(diagnostic.emitter()).succeeded()) << diagnostic.message();
   resumed->resume_clock(2001);
@@ -267,8 +260,8 @@ TEST(ClockedTest, ClockResumedAtTickMaxStaysThere) {
   const ClockDomain &domain = maybe_domain.value();
   SimulationEngine engine({.num_threads = 1});
   auto root = std::make_unique<CompositeComponent>("root");
-  auto *recorder = static_cast<EdgeRecorder *>(
-      root->add_child(std::make_unique<EdgeRecorder>(domain, 2, /*start_clock=*/false)));
+  auto *recorder =
+      static_cast<EdgeRecorder *>(root->add_child(std::make_unique<EdgeRecorder>(domain, 2)));
   engine.topology().set_root(std::move(root));
   ASSERT_TRUE(engine.create(diagnostic.emitter()).succeeded()) << diagnostic.message();
   recorder->resume_clock(TICK_MAX);

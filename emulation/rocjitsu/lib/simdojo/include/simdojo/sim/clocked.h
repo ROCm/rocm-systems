@@ -35,12 +35,12 @@ public:
   /// @param domain Clock domain that provides period and phase.
   Clocked(std::string name, const ClockDomain &domain) : Base(std::move(name)), domain_(domain) {}
 
-  /// @brief Schedule the first clock-edge event when the simulation starts.
+  /// @brief Start the clock on its first edge when the simulation starts.
+  /// @details A clock that resume_clock() already started, for example from
+  /// a parent's startup(), keeps its pending edge.
   void startup() override {
     assert(this->engine() && "Clocked component must be added to a topology before startup()");
-    running_ = true;
-    edge_ = 1;
-    this->schedule_event(&clock_event_, domain_.edge(edge_));
+    resume_clock(0);
   }
 
   /// @brief Stop clocking when the simulation ends.
@@ -72,7 +72,10 @@ public:
   /// from the domain's phase offset, not from when this clock started, so
   /// components of one domain agree on the cycle of a tick. The index
   /// saturates at UINT64_MAX, an edge at TICK_MAX, so a clock that reaches it
-  /// keeps clocking at TICK_MAX rather than wrapping back to tick zero.
+  /// keeps clocking at TICK_MAX rather than wrapping back to tick zero. Only a
+  /// single-threaded engine delivers edges at TICK_MAX: a multi-threaded
+  /// engine takes TICK_MAX as having no events pending, so it can finish with
+  /// such an edge undelivered and running() still true.
   /// @returns Edge index.
   uint64_t clock_cycle() const { return edge_; }
 
