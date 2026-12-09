@@ -1093,6 +1093,45 @@ TEST_F(SymWin_ReduceScatter, OnlySendWindow)
     TEST_INFO("Rank %d: ReduceScatter OnlySendWindow passed (relaxed path)", rank);
 }
 
+// ncclReduceScatterConfig enqueues without RCCL's selector, so the symmetric scheduler may take the call
+// with only the send window, and the kernel writes its output through ncclSymPtr::localPtr() with no window.
+TEST_F(SymWin_ReduceScatter, OnlySendWindow_Config)
+{
+    if (!setupForSymmetric()) {
+        GTEST_SKIP() << "Requires symmetric support with 2+ ranks";
+    }
+
+    using T = float;
+    const size_t countPerRank = DEFAULT_COUNT;
+
+    ncclComm_t comm = getActiveCommunicator();
+    hipStream_t stream = getActiveStream();
+    int rank, nRanks;
+    ncclCommUserRank(comm, &rank);
+    ncclCommCount(comm, &nRanks);
+
+    const size_t sendSize = countPerRank * nRanks * sizeof(T);
+    const size_t recvSize = countPerRank * sizeof(T);
+
+    void* sendBuf = allocNcclBuf(sendSize);
+    void* recvBuf = allocNcclBuf(recvSize);
+    ASSERT_MPI_NE(sendBuf, nullptr);
+    ASSERT_MPI_NE(recvBuf, nullptr);
+
+    // Only send buffer registered
+    ncclWindow_t sendWin = registerWindow(comm, sendBuf, sendSize);
+    ASSERT_MPI_NE(sendWin, nullptr);
+
+    initSendBuffer<T>(sendBuf, countPerRank * nRanks, rank);
+
+    ASSERT_MPI_EQ(ncclSuccess,
+        ncclReduceScatterConfig(sendBuf, recvBuf, countPerRank, ncclFloat, ncclSum, comm, stream, /*config=*/nullptr));
+    ASSERT_EQ(hipSuccess, hipStreamSynchronize(stream));
+
+    ASSERT_TRUE(checkReduceScatterResult<T>(recvBuf, countPerRank, nRanks));
+    TEST_INFO("Rank %d: ReduceScatter OnlySendWindow_Config passed", rank);
+}
+
 TEST_F(SymWin_ReduceScatter, NoWindows)
 {
     if (!setupForSymmetric()) {
@@ -1268,6 +1307,45 @@ TEST_F(SymWin_AllGather, OnlyRecvWindow)
 
     ASSERT_TRUE(checkAllGatherResult<T>(recvBuf, countPerRank, nRanks));
     TEST_INFO("Rank %d: AllGather OnlyRecvWindow passed (relaxed path)", rank);
+}
+
+// ncclAllGatherConfig enqueues without RCCL's selector, so the symmetric scheduler may take the call with
+// only the receive window, and the kernel reads its input through ncclSymPtr::localPtr() with no window.
+TEST_F(SymWin_AllGather, OnlyRecvWindow_Config)
+{
+    if (!setupForSymmetric()) {
+        GTEST_SKIP() << "Requires symmetric support with 2+ ranks";
+    }
+
+    using T = float;
+    const size_t countPerRank = DEFAULT_COUNT;
+
+    ncclComm_t comm = getActiveCommunicator();
+    hipStream_t stream = getActiveStream();
+    int rank, nRanks;
+    ncclCommUserRank(comm, &rank);
+    ncclCommCount(comm, &nRanks);
+
+    const size_t sendSize = countPerRank * sizeof(T);
+    const size_t recvSize = countPerRank * nRanks * sizeof(T);
+
+    void* sendBuf = allocNcclBuf(sendSize);
+    void* recvBuf = allocNcclBuf(recvSize);
+    ASSERT_MPI_NE(sendBuf, nullptr);
+    ASSERT_MPI_NE(recvBuf, nullptr);
+
+    // Only recv buffer registered
+    ncclWindow_t recvWin = registerWindow(comm, recvBuf, recvSize);
+    ASSERT_MPI_NE(recvWin, nullptr);
+
+    initSendBuffer<T>(sendBuf, countPerRank, rank);
+
+    ASSERT_MPI_EQ(ncclSuccess,
+        ncclAllGatherConfig(sendBuf, recvBuf, countPerRank, ncclFloat, comm, stream, /*config=*/nullptr));
+    ASSERT_EQ(hipSuccess, hipStreamSynchronize(stream));
+
+    ASSERT_TRUE(checkAllGatherResult<T>(recvBuf, countPerRank, nRanks));
+    TEST_INFO("Rank %d: AllGather OnlyRecvWindow_Config passed", rank);
 }
 
 TEST_F(SymWin_AllGather, NoWindows)

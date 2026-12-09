@@ -6570,6 +6570,11 @@
           "test_filter": "SymWin_ReduceScatter.OnlySendWindow"
         },
         {
+          "name": "SymWin_ReduceScatter_OnlySendWindow_Config",
+          "description": "ReduceScatter through ncclReduceScatterConfig with only the send window: symmetric kernel writes through a null-window ncclSymPtr",
+          "test_filter": "SymWin_ReduceScatter.OnlySendWindow_Config"
+        },
+        {
           "name": "SymWin_ReduceScatter_NoWindows",
           "description": "ReduceScatter without windows (fallback)",
           "test_filter": "SymWin_ReduceScatter.NoWindows"
@@ -6583,6 +6588,11 @@
           "name": "SymWin_AllGather_OnlyRecvWindow",
           "description": "AllGather with only recv window (relaxed path)",
           "test_filter": "SymWin_AllGather.OnlyRecvWindow"
+        },
+        {
+          "name": "SymWin_AllGather_OnlyRecvWindow_Config",
+          "description": "AllGather through ncclAllGatherConfig with only the recv window: symmetric kernel reads through a null-window ncclSymPtr",
+          "test_filter": "SymWin_AllGather.OnlyRecvWindow_Config"
         },
         {
           "name": "SymWin_AllGather_NoWindows",
@@ -6905,7 +6915,7 @@
         {
           "name": "DeviceApiMPI_GroupB_FixedReduceCopy",
           "description": "Group B: LSA fixed overloads and in-place reduce-copy",
-          "test_filter": "DeviceApiMPITests.Lsa_ReduceSum_SymPtr:DeviceApiMPITests.Lsa_Copy_NonZeroOffset:DeviceApiMPITests.Lsa_ReduceSum_DevCommOverload:DeviceApiMPITests.ReduceCopy_*"
+          "test_filter": "DeviceApiMPITests.Lsa_ReduceSum_SymPtr:DeviceApiMPITests.Lsa_ReduceSum_SymPtr_UnsignedOffset:DeviceApiMPITests.Lsa_Copy_NonZeroOffset:DeviceApiMPITests.Lsa_ReduceSum_DevCommOverload:DeviceApiMPITests.ReduceCopy_*"
         },
         {
           "name": "DeviceApiMPI_GroupC_LambdaLayouts",
