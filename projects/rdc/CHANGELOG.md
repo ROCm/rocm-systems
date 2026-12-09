@@ -395,6 +395,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - `rdc_test_case_run()` returns `RDC_ST_OK` and a Skip or Fail result that says why when a test cannot run: no diagnostic module on the host offers it, its module cannot run it (such as an RVS test without a configuration), the group has no GPU, or the compute process or node topology check cannot read what it needs from AMD SMI.
   - It returned an error status, and through `rdcd` no result.
 
+- **The job calls return `RDC_ST_BAD_PARAMETER` for a job ID that is not valid UTF-8, in both modes**, and through `rdcd` the group calls do the same for such a name.
+  - Through `rdcd`, these calls returned `RDC_ST_CLIENT_ERROR`, and embedded RDC accepted such a job ID. A job ID with a control character from U+0080 to U+009F is refused too, as such a name already was.
+
 ## RDC 1.4.0 for ROCm 10.2.0
 
 ### Resolved Issues

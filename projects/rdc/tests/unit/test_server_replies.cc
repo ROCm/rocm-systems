@@ -618,12 +618,18 @@ TEST(ServerReplies, LinksOfANegativeGpuCountAreNone) {
   g_negative_links = false;
 }
 
-// Job IDs the C API takes (char job_id[64]) and names that fit RDC's buffers, without
+// Job IDs the C API takes (char job_id[64]) and names that fit RDC's buffers, valid UTF-8 without
 // control characters, reach the library; others fail with RDC_ST_BAD_PARAMETER before it.
 TEST(ServerReplies, JobCallsTakeOnlyJobIdsThatFitTheCApi) {
   const std::string longest(63, 'j');
-  const std::string rejected[] = {std::string(64, 'j'), "a\nb", "tab\there",
-                                  std::string("nul\0in", 6), "del\x7f"};
+  const std::string rejected[] = {std::string(64, 'j'),
+                                  "a\nb",
+                                  "tab\there",
+                                  std::string("nul\0in", 6),
+                                  "del\x7f",
+                                  "caf\xe9_job",
+                                  "csi\xc2\x9b"
+                                  "31m"};
   auto run = [&](auto handler, auto request, auto reply) {
     for (const std::string& job_id : rejected) {
       in_child([&] {
@@ -658,8 +664,14 @@ TEST(ServerReplies, JobCallsTakeOnlyJobIdsThatFitTheCApi) {
 
 TEST(ServerReplies, GroupsTakeOnlyNamesThatFitRdcsBuffers) {
   const std::string longest(RDC_MAX_STR_LENGTH - 1, 'g');
-  const std::string rejected[] = {std::string(RDC_MAX_STR_LENGTH, 'g'), std::string("nul\0in", 6),
-                                  "a\nb", "esc\x1b[31m", "del\x7f"};
+  const std::string rejected[] = {std::string(RDC_MAX_STR_LENGTH, 'g'),
+                                  std::string("nul\0in", 6),
+                                  "a\nb",
+                                  "esc\x1b[31m",
+                                  "del\x7f",
+                                  "caf\xe9",
+                                  "csi\xc2\x9b"
+                                  "31m"};
   for (const std::string& name : rejected) {
     in_child([&] {
       RdcAPIServiceImpl service;
