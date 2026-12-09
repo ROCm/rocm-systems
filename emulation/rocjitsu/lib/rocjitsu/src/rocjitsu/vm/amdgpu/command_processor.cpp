@@ -1386,10 +1386,18 @@ void CommandProcessor::fan_out_dispatch(DispatchEntry &dp,
     return;
   }
 
-  // A masked queue may have no usable CU on its owning XCD. Only eligible
-  // XCDs receive work; the owner still tracks whole-grid completion.
+  // Work is shared only among XCDs that could hold one of the dispatch's
+  // workgroups or clusters once idle: a CU mask or narrow register blocks can
+  // leave an XCD, including the owner, without such room. The owner still
+  // tracks whole-grid completion. If no XCD has room, every XCD the mask
+  // enables takes a share, and each reports that it cannot place it.
   std::vector<uint32_t> participants;
-  if (dp.enabled_cus) {
+  for (uint32_t rank = 0; rank < num_xcds; ++rank) {
+    if (xcd_peers_[rank]->fits_when_idle(dp)) {
+      participants.push_back(rank);
+    }
+  }
+  if (participants.empty()) {
     for (uint32_t rank = 0; rank < num_xcds; ++rank) {
       if (std::ranges::any_of(xcd_peers_[rank]->cus_,
                               [&](const auto *cu) { return dp.allows_cu(cu); })) {
@@ -1397,8 +1405,7 @@ void CommandProcessor::fan_out_dispatch(DispatchEntry &dp,
       }
     }
   }
-  const uint32_t participant_count =
-      dp.enabled_cus ? static_cast<uint32_t>(participants.size()) : num_xcds;
+  const auto participant_count = static_cast<uint32_t>(participants.size());
   assert(participant_count != 0);
 
   const uint32_t grid_wgs = dp.total_wgs;
@@ -1406,10 +1413,6 @@ void CommandProcessor::fan_out_dispatch(DispatchEntry &dp,
   grid->grid_wgs = grid_wgs;
 
   const auto apply_share = [&](DispatchEntry &entry, uint32_t physical_rank) {
-    if (!entry.enabled_cus) {
-      entry.apply_shard(XcdShard(physical_rank, num_xcds));
-      return;
-    }
     const auto participant = std::ranges::find(participants, physical_rank);
     if (participant == participants.end()) {
       entry.total_wgs = 0;
@@ -1437,6 +1440,36 @@ void CommandProcessor::fan_out_dispatch(DispatchEntry &dp,
 
   dp.grid_completion = std::move(grid);
   apply_share(dp, xcd_rank_);
+}
+
+bool CommandProcessor::fits_when_idle(const DispatchEntry &entry) const {
+  const auto usable = [&](const ComputeUnitCore *cu) { return dispatch_may_use_cu(entry, *cu); };
+  if (entry.wgp_mode) {
+    // A WGP-mode workgroup spans a CU pair, which the SPI checks when placing it.
+    return std::ranges::any_of(cus_, usable);
+  }
+  const uint32_t needed = entry.has_workgroup_clusters() ? entry.cluster_size() : 1;
+  const auto capacity = [&](const std::vector<ComputeUnitCore *> &cus) {
+    uint64_t workgroups = 0;
+    for (const ComputeUnitCore *cu : cus) {
+      if (usable(cu)) {
+        workgroups +=
+            cu->idle_workgroup_capacity(entry.wfs_per_workgroup, entry.group_segment_fixed_size,
+                                        entry.scratch_wave_limit_per_se);
+      }
+    }
+    return workgroups;
+  };
+  // A cluster never spans shader engines, so one SPI's CUs must hold it whole.
+  if (entry.has_workgroup_clusters() && !spis_.empty()) {
+    for (size_t spi_index = 0; spi_index < spis_.size(); ++spi_index) {
+      if (capacity(spi_visible_cus(spi_index)) >= needed) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return capacity(cus_) >= needed;
 }
 
 void CommandProcessor::replicate_non_kernel_entry(const DispatchEntry &dp) {

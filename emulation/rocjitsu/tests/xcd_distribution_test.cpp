@@ -1327,6 +1327,43 @@ TEST(XcdDistributionTest, ClustersWrapWithinTheirShaderEngine) {
   expect_clusters_rotate_across_shader_engines(/*overflow=*/true);
 }
 
+// A queue's CU mask can enable CUs on an XCD that cannot hold a whole cluster.
+// Fan-out must leave that XCD an empty share rather than give it a cluster it
+// can never place: here only XCD 1 has a shader engine with room for eight
+// workgroups of 64 KiB LDS each.
+TEST(XcdDistributionTest, ClustersSkipXcdsWhereNoShaderEngineFitsThem) {
+  for (bool mask_xcd0 : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "mask_xcd0=" << mask_xcd0);
+    Cdna5ScratchTopologyFixture fx;
+    ASSERT_NO_FATAL_FAILURE(fx.initialize());
+    auto *owner = fx.soc->xcd(0)->command_processor();
+    auto queue = test::make_fanout_queue(fx.memory, owner);
+    amdgpu::QueueCuSelection selected(std::in_place);
+    if (mask_xcd0) {
+      // One CU on each of XCD 0's shader engines: five workgroups per engine.
+      selected->push_back(fx.soc->xcd(0)->shader_engine(0)->compute_unit(0));
+      selected->push_back(fx.soc->xcd(0)->shader_engine(1)->compute_unit(0));
+    }
+    // Two CUs on one of XCD 1's shader engines: ten workgroups.
+    selected->push_back(fx.soc->xcd(1)->shader_engine(0)->compute_unit(0));
+    selected->push_back(fx.soc->xcd(1)->shader_engine(0)->compute_unit(8));
+    owner->set_queue_cu_selection(/*queue_id=*/1, /*process_id=*/0, selected);
+
+    constexpr uint8_t kClusterSize = 8;
+    queue->dispatch_clustered(kCdna5PlainKdAddr, 1, kClusterSize, kCdna5WavefrontSize, 0,
+                              64 * 1024);
+    fx.engine->run();
+
+    const auto counts = fx.soc->dispatched_workgroups_per_xcd();
+    for (uint32_t xi = 0; xi < fx.soc->num_xcds(); ++xi) {
+      EXPECT_EQ(counts[xi], xi == 1 ? kClusterSize : 0u) << "xcd" << xi;
+      EXPECT_FALSE(fx.soc->xcd(xi)->command_processor()->queue_faulted_for_test(
+          /*queue_id=*/1, /*process_id=*/0))
+          << "xcd" << xi;
+    }
+  }
+}
+
 // A dispatch too small to reach every XCD still has to hold up a following
 // barrier'd packet on the XCDs it never touched. Those XCDs only know the packet
 // exists because fan-out gives them an empty share of it, so this is the case

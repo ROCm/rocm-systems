@@ -1645,6 +1645,27 @@ bool ComputeUnitCore::can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes,
   return true;
 }
 
+uint32_t ComputeUnitCore::idle_workgroup_capacity(uint32_t num_wfs, uint32_t lds_bytes,
+                                                  uint32_t scratch_wave_limit_per_se) const {
+  assert(num_wfs != 0 && "a workgroup has at least one wavefront");
+  uint64_t slots = wfs_.size();
+  if (scratch_wave_limit_per_se != UINT32_MAX) {
+    const size_t slot_limit = std::min<size_t>(wfs_.size(), scratch_slots_per_cu_);
+    slots = 0;
+    for (size_t slot = 0; slot < slot_limit; ++slot) {
+      if (static_cast<uint64_t>(scratch_scoreboard_base_) + slot < scratch_wave_limit_per_se) {
+        ++slots;
+      }
+    }
+  }
+  uint64_t capacity = slots / num_wfs;
+  if (lds_bytes > 0) {
+    const uint64_t aligned = lds_allocation_bytes(arch(), lds_bytes);
+    capacity = std::min(capacity, uint64_t{config_.lds_size_kb} * 1024u / aligned);
+  }
+  return static_cast<uint32_t>(capacity);
+}
+
 void ComputeUnitCore::retry_paused_queue_memory(uint32_t process_id, uint32_t queue_id,
                                                 bool replay_loads) {
   WaveStateGuard guard(*this);
