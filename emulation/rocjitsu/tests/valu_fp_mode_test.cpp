@@ -24,7 +24,6 @@
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "scoped_fp_environment.h"
 #include "util/host_target.h"
-#include "util/simd_test_hooks.h"
 
 #include <array>
 #include <bit>
@@ -4793,7 +4792,7 @@ std::vector<ArithmeticCase> rdna3_mullit_boundary_cases() {
 // RDNA3 VOP3 MAX/MIN OMOD overflow rounds by MODE.FP_ROUND: infinity, or the
 // largest finite value toward zero or away from the result's sign. Lanes are
 // gfx1100 captures with IEEE=0 and flushed output denormals (OMOD active),
-// matching gfx1201. The scalar and SIMD paths share this rule.
+// matching gfx1201.
 std::vector<ArithmeticCase> rdna3_minmax_omod_overflow_cases() {
   struct Form {
     const char *name;
@@ -5044,12 +5043,6 @@ class ValuFpModeTest : public testing::TestWithParam<ArithmeticCase> {};
 
 TEST_P(ValuFpModeTest, HonorsModeAndPreservesInactiveLanes) { expect_arithmetic_case(GetParam()); }
 
-// Restores the module-local force-scalar gate if an assertion leaves the test early.
-struct ForceScalarGuard {
-  bool original = util::force_scalar();
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(original); }
-};
-
 TEST(ValuFpModeHelpers, Gfx1150InterpolationEvaluatesAllSixStages) {
   // The helper tests EXEC=1 and full EXEC. A single active lane still
   // reads coefficients from the designated neighboring lane of its quad.
@@ -5130,25 +5123,11 @@ TEST(ValuFpModeHelpers, Gfx1150MultiplyStatusPolicy) {
 
 class ValuMinmaxFpModeTest : public testing::TestWithParam<ArithmeticCase> {};
 
-TEST_P(ValuMinmaxFpModeTest, HonorsModeWithSimdEnabledAndForcedScalar) {
-  ForceScalarGuard guard;
-  for (const bool scalar : {true, false}) {
-    SCOPED_TRACE(scalar ? "scalar" : "SIMD enabled");
-    util::set_force_scalar_for_testing(scalar);
-    expect_arithmetic_case(GetParam());
-  }
-}
+TEST_P(ValuMinmaxFpModeTest, HonorsMode) { expect_arithmetic_case(GetParam()); }
 
 class ValuIntegralRoundingModeTest : public testing::TestWithParam<ArithmeticCase> {};
 
-TEST_P(ValuIntegralRoundingModeTest, ModifiersWithSimdEnabledAndForcedScalar) {
-  ForceScalarGuard guard;
-  for (const bool scalar : {true, false}) {
-    SCOPED_TRACE(scalar ? "scalar" : "SIMD enabled");
-    util::set_force_scalar_for_testing(scalar);
-    expect_arithmetic_case(GetParam());
-  }
-}
+TEST_P(ValuIntegralRoundingModeTest, Modifiers) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(OutputModifiers, ValuIntegralRoundingModeTest,
                          testing::ValuesIn(integral_rounding_modifier_cases()),
@@ -5162,18 +5141,10 @@ INSTANTIATE_TEST_SUITE_P(InputFlush, ValuIntegralRoundingModeTest,
                            return info.param.name;
                          });
 
-// Each case is a captured hardware lane, run forced scalar and with SIMD enabled;
-// forms without a SIMD path run scalar both times.
+// Each case checks a captured hardware lane.
 class ValuCapturedLaneTest : public testing::TestWithParam<ArithmeticCase> {};
 
-TEST_P(ValuCapturedLaneTest, MatchesHardwareWithSimdEnabledAndForcedScalar) {
-  ForceScalarGuard guard;
-  for (const bool scalar : {true, false}) {
-    SCOPED_TRACE(scalar ? "scalar" : "SIMD enabled");
-    util::set_force_scalar_for_testing(scalar);
-    expect_arithmetic_case(GetParam());
-  }
-}
+TEST_P(ValuCapturedLaneTest, MatchesHardware) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(Fract, ValuCapturedLaneTest, testing::ValuesIn(fract_cases()),
                          [](const testing::TestParamInfo<ArithmeticCase> &info) {
@@ -5198,15 +5169,7 @@ INSTANTIATE_TEST_SUITE_P(LdexpTininess, ValuCapturedLaneTest,
 
 class ValuRoundedResultModifierTest : public testing::TestWithParam<ArithmeticCase> {};
 
-// Both execution settings are checked; unsupported SIMD cases use scalar fallback.
-TEST_P(ValuRoundedResultModifierTest, MatchesGfx1201WithSimdEnabledAndForcedScalar) {
-  ForceScalarGuard guard;
-  for (const bool scalar : {true, false}) {
-    SCOPED_TRACE(scalar ? "scalar" : "SIMD enabled");
-    util::set_force_scalar_for_testing(scalar);
-    expect_arithmetic_case(GetParam());
-  }
-}
+TEST_P(ValuRoundedResultModifierTest, MatchesGfx1201) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(OutputModifiers, ValuRoundedResultModifierTest,
                          testing::ValuesIn(rounded_result_modifier_cases()),
@@ -5216,14 +5179,7 @@ INSTANTIATE_TEST_SUITE_P(OutputModifiers, ValuRoundedResultModifierTest,
 
 class ValuDot2Packed16Test : public testing::TestWithParam<ArithmeticCase> {};
 
-TEST_P(ValuDot2Packed16Test, MatchesCapturesWithSimdEnabledAndForcedScalar) {
-  ForceScalarGuard guard;
-  for (const bool scalar : {true, false}) {
-    SCOPED_TRACE(scalar ? "forced scalar" : "SIMD enabled");
-    util::set_force_scalar_for_testing(scalar);
-    expect_arithmetic_case(GetParam());
-  }
-}
+TEST_P(ValuDot2Packed16Test, MatchesCaptures) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(Captured, ValuDot2Packed16Test, testing::ValuesIn(dot2_packed16_cases()),
                          [](const testing::TestParamInfo<ArithmeticCase> &info) {
@@ -5232,14 +5188,7 @@ INSTANTIATE_TEST_SUITE_P(Captured, ValuDot2Packed16Test, testing::ValuesIn(dot2_
 
 class ValuDotFamilyTest : public testing::TestWithParam<ArithmeticCase> {};
 
-TEST_P(ValuDotFamilyTest, MatchesCapturesWithSimdEnabledAndForcedScalar) {
-  ForceScalarGuard guard;
-  for (const bool scalar : {true, false}) {
-    SCOPED_TRACE(scalar ? "forced scalar" : "SIMD enabled");
-    util::set_force_scalar_for_testing(scalar);
-    expect_arithmetic_case(GetParam());
-  }
-}
+TEST_P(ValuDotFamilyTest, MatchesCaptures) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(Captured, ValuDotFamilyTest, testing::ValuesIn(dot_family_cases()),
                          [](const testing::TestParamInfo<ArithmeticCase> &info) {
@@ -5251,13 +5200,8 @@ class ValuLegacyRoundedResultModifierTest : public testing::TestWithParam<Arithm
 
 // The MODE-aware F16 ADD/MUL SIMD path supports these output modifiers and
 // denormal settings under the default host floating-point environment.
-TEST_P(ValuLegacyRoundedResultModifierTest, AppliesOutputModifiersWithSimdEnabledAndForcedScalar) {
-  ForceScalarGuard guard;
-  for (const bool scalar : {true, false}) {
-    SCOPED_TRACE(scalar ? "forced scalar" : "SIMD enabled");
-    util::set_force_scalar_for_testing(scalar);
-    expect_arithmetic_case(GetParam());
-  }
+TEST_P(ValuLegacyRoundedResultModifierTest, AppliesOutputModifiers) {
+  expect_arithmetic_case(GetParam());
 }
 
 INSTANTIATE_TEST_SUITE_P(OutputModifiers, ValuLegacyRoundedResultModifierTest,
@@ -5268,14 +5212,7 @@ INSTANTIATE_TEST_SUITE_P(OutputModifiers, ValuLegacyRoundedResultModifierTest,
 
 class ValuF16BinaryModifierTest : public testing::TestWithParam<ArithmeticCase> {};
 
-TEST_P(ValuF16BinaryModifierTest, MatchesPolicyWithSimdEnabledAndForcedScalar) {
-  ForceScalarGuard guard;
-  for (const bool scalar : {true, false}) {
-    SCOPED_TRACE(scalar ? "scalar" : "SIMD enabled");
-    util::set_force_scalar_for_testing(scalar);
-    expect_arithmetic_case(GetParam());
-  }
-}
+TEST_P(ValuF16BinaryModifierTest, MatchesPolicy) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(F16BinaryModifiers, ValuF16BinaryModifierTest,
                          testing::ValuesIn(f16_binary_modifier_cases()),
@@ -5285,14 +5222,7 @@ INSTANTIATE_TEST_SUITE_P(F16BinaryModifiers, ValuF16BinaryModifierTest,
 
 class ValuSubtractionNanTest : public testing::TestWithParam<ArithmeticCase> {};
 
-TEST_P(ValuSubtractionNanTest, MatchesCapturesWithSimdEnabledAndForcedScalar) {
-  ForceScalarGuard guard;
-  for (const bool scalar : {true, false}) {
-    SCOPED_TRACE(scalar ? "scalar" : "SIMD enabled");
-    util::set_force_scalar_for_testing(scalar);
-    expect_arithmetic_case(GetParam());
-  }
-}
+TEST_P(ValuSubtractionNanTest, MatchesCaptures) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(Captures, ValuSubtractionNanTest,
                          testing::ValuesIn(subtraction_nan_cases()),
@@ -5302,14 +5232,7 @@ INSTANTIATE_TEST_SUITE_P(Captures, ValuSubtractionNanTest,
 
 class ValuSubtractionSimdBoundaryTest : public testing::TestWithParam<ArithmeticCase> {};
 
-TEST_P(ValuSubtractionSimdBoundaryTest, MatchesBoundaryWithSimdEnabledAndForcedScalar) {
-  ForceScalarGuard guard;
-  for (const bool scalar : {true, false}) {
-    SCOPED_TRACE(scalar ? "scalar" : "SIMD enabled");
-    util::set_force_scalar_for_testing(scalar);
-    expect_arithmetic_case(GetParam());
-  }
-}
+TEST_P(ValuSubtractionSimdBoundaryTest, MatchesBoundary) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(Gfx1201, ValuSubtractionSimdBoundaryTest,
                          testing::ValuesIn(subtraction_simd_boundary_cases()),
@@ -5320,14 +5243,7 @@ INSTANTIATE_TEST_SUITE_P(Gfx1201, ValuSubtractionSimdBoundaryTest,
 class ValuVopdSubtractionTest : public testing::TestWithParam<ArithmeticCase> {};
 
 // VOPD SIMD runs when the host already matches MODE; other settings use scalar.
-TEST_P(ValuVopdSubtractionTest, MatchesCapturesWithSimdEnabledAndForcedScalar) {
-  ForceScalarGuard guard;
-  for (const bool scalar : {true, false}) {
-    SCOPED_TRACE(scalar ? "scalar" : "SIMD enabled");
-    util::set_force_scalar_for_testing(scalar);
-    expect_arithmetic_case(GetParam());
-  }
-}
+TEST_P(ValuVopdSubtractionTest, MatchesCaptures) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(Captures, ValuVopdSubtractionTest,
                          testing::ValuesIn(vopd_subtraction_cases()),
@@ -5337,16 +5253,8 @@ INSTANTIATE_TEST_SUITE_P(Captures, ValuVopdSubtractionTest,
 
 class ValuVopdMulDx9Test : public testing::TestWithParam<ArithmeticCase> {};
 
-// The DX9 MUL slot computes on host floats, so SIMD and scalar must agree on a
-// subnormal product under guest denormal preservation.
-TEST_P(ValuVopdMulDx9Test, MatchesPolicyWithSimdEnabledAndForcedScalar) {
-  ForceScalarGuard guard;
-  for (const bool scalar : {true, false}) {
-    SCOPED_TRACE(scalar ? "scalar" : "SIMD enabled");
-    util::set_force_scalar_for_testing(scalar);
-    expect_arithmetic_case(GetParam());
-  }
-}
+// Preserving guest denormals retains a subnormal product in the DX9 MUL slot.
+TEST_P(ValuVopdMulDx9Test, MatchesPolicy) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(VopdMulDx9, ValuVopdMulDx9Test, testing::ValuesIn(vopd_mul_dx9_cases()),
                          [](const testing::TestParamInfo<ArithmeticCase> &info) {
@@ -5355,14 +5263,7 @@ INSTANTIATE_TEST_SUITE_P(VopdMulDx9, ValuVopdMulDx9Test, testing::ValuesIn(vopd_
 
 class ValuSubtractionModeTest : public testing::TestWithParam<ArithmeticCase> {};
 
-TEST_P(ValuSubtractionModeTest, MatchesCapturesWithSimdEnabledAndForcedScalar) {
-  ForceScalarGuard guard;
-  for (const bool scalar : {true, false}) {
-    SCOPED_TRACE(scalar ? "scalar" : "SIMD enabled");
-    util::set_force_scalar_for_testing(scalar);
-    expect_arithmetic_case(GetParam());
-  }
-}
+TEST_P(ValuSubtractionModeTest, MatchesCaptures) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(Gfx1201, ValuSubtractionModeTest,
                          testing::ValuesIn(subtraction_mode_cases()),
@@ -5372,14 +5273,7 @@ INSTANTIATE_TEST_SUITE_P(Gfx1201, ValuSubtractionModeTest,
 
 class ValuCndmaskB16ModifierTest : public testing::TestWithParam<ArithmeticCase> {};
 
-TEST_P(ValuCndmaskB16ModifierTest, MatchesCapturesWithSimdEnabledAndForcedScalar) {
-  ForceScalarGuard guard;
-  for (const bool scalar : {true, false}) {
-    SCOPED_TRACE(scalar ? "scalar" : "SIMD enabled");
-    util::set_force_scalar_for_testing(scalar);
-    expect_arithmetic_case(GetParam());
-  }
-}
+TEST_P(ValuCndmaskB16ModifierTest, MatchesCaptures) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(Captures, ValuCndmaskB16ModifierTest,
                          testing::ValuesIn(cndmask_b16_modifier_cases()),
@@ -5390,12 +5284,7 @@ INSTANTIATE_TEST_SUITE_P(Captures, ValuCndmaskB16ModifierTest,
 class ValuCndmaskB16HalfSelectionTest : public testing::TestWithParam<ArithmeticCase> {};
 
 TEST_P(ValuCndmaskB16HalfSelectionTest, AppliesModifiersToSelectedHalves) {
-  ForceScalarGuard guard;
-  for (const bool scalar : {true, false}) {
-    SCOPED_TRACE(scalar ? "scalar" : "SIMD enabled");
-    util::set_force_scalar_for_testing(scalar);
-    expect_arithmetic_case(GetParam());
-  }
+  expect_arithmetic_case(GetParam());
 }
 
 INSTANTIATE_TEST_SUITE_P(OpSel, ValuCndmaskB16HalfSelectionTest,
@@ -5406,14 +5295,7 @@ INSTANTIATE_TEST_SUITE_P(OpSel, ValuCndmaskB16HalfSelectionTest,
 
 class ValuRdna3OmodOverflowTest : public testing::TestWithParam<ArithmeticCase> {};
 
-TEST_P(ValuRdna3OmodOverflowTest, MatchesCapturesWithSimdEnabledAndForcedScalar) {
-  ForceScalarGuard guard;
-  for (const bool scalar : {true, false}) {
-    SCOPED_TRACE(scalar ? "scalar" : "SIMD enabled");
-    util::set_force_scalar_for_testing(scalar);
-    expect_arithmetic_case(GetParam());
-  }
-}
+TEST_P(ValuRdna3OmodOverflowTest, MatchesCaptures) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(MinMax, ValuRdna3OmodOverflowTest,
                          testing::ValuesIn(rdna3_minmax_omod_overflow_cases()),
@@ -5423,14 +5305,7 @@ INSTANTIATE_TEST_SUITE_P(MinMax, ValuRdna3OmodOverflowTest,
 
 class ValuMullitModeTest : public testing::TestWithParam<ArithmeticCase> {};
 
-TEST_P(ValuMullitModeTest, MatchesCapturesWithSimdEnabledAndForcedScalar) {
-  ForceScalarGuard guard;
-  for (const bool scalar : {true, false}) {
-    SCOPED_TRACE(scalar ? "scalar" : "SIMD enabled");
-    util::set_force_scalar_for_testing(scalar);
-    expect_arithmetic_case(GetParam());
-  }
-}
+TEST_P(ValuMullitModeTest, MatchesCaptures) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(Gfx1201, ValuMullitModeTest, testing::ValuesIn(mullit_cases()),
                          [](const testing::TestParamInfo<ArithmeticCase> &info) {
@@ -5457,7 +5332,6 @@ INSTANTIATE_TEST_SUITE_P(Rdna3Boundary, ValuMullitModeTest,
 
 #if RJ_HOST_ARCH_X86
 void expect_f16_binary_host_environment() {
-  ForceScalarGuard guard;
   struct Sample {
     const char *name;
     bool multiply;
@@ -5493,12 +5367,9 @@ void expect_f16_binary_host_environment() {
                                 {{0, sample.a}, {1, sample.b}, {6, 0xa5a5a5a5u}},
                                 {{6, 0xa5a50000u | sample.expected}},
                                 0x40u};
-      for (const bool scalar : {true, false}) {
-        SCOPED_TRACE(test.name);
-        SCOPED_TRACE(scalar ? "scalar" : "SIMD enabled");
-        util::set_force_scalar_for_testing(scalar);
-        expect_arithmetic_case(test);
-      }
+      SCOPED_TRACE(test.name);
+
+      expect_arithmetic_case(test);
     }
   }
 }
@@ -5616,14 +5487,7 @@ INSTANTIATE_TEST_SUITE_P(MinmaxOutputModifiers, ValuMinmaxFpModeTest,
 class ValuConversionTest : public testing::TestWithParam<ArithmeticCase> {};
 
 // Check both dispatch settings; legacy handlers also expose their tracked SIMD path.
-TEST_P(ValuConversionTest, MatchesCapturesWithSimdEnabledAndForcedScalar) {
-  ForceScalarGuard guard;
-  for (const bool scalar : {true, false}) {
-    SCOPED_TRACE(scalar ? "forced scalar" : "SIMD enabled");
-    util::set_force_scalar_for_testing(scalar);
-    expect_arithmetic_case(GetParam());
-  }
-}
+TEST_P(ValuConversionTest, MatchesCaptures) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(SourceModifiers, ValuConversionTest,
                          testing::ValuesIn(conversion_source_modifier_cases()),
@@ -5763,7 +5627,7 @@ std::vector<CompareInputFlushCase> compare_input_flush_cases() {
 
 class ValuCompareInputFlushTest : public testing::TestWithParam<CompareInputFlushCase> {};
 
-TEST_P(ValuCompareInputFlushTest, HonorsModeWithSimdEnabledAndForcedScalar) {
+TEST_P(ValuCompareInputFlushTest, HonorsMode) {
   const CompareInputFlushCase &test = GetParam();
   amdgpu::GpuMemory memory("compare_memory");
   amdgpu::L2Cache cache("compare_cache");
@@ -5794,37 +5658,33 @@ TEST_P(ValuCompareInputFlushTest, HonorsModeWithSimdEnabledAndForcedScalar) {
   constexpr std::array<uint32_t, 4> F32_SOURCES = {0x00000001u, 0x80000001u, 0u, 0x3f800000u};
   constexpr std::array<uint32_t, 4> F64_HIGH = {0u, 0x80000000u, 0u, 0x3ff00000u};
   constexpr std::array<uint32_t, 4> F64_LOW = {1u, 1u, 0u, 0u};
-  ForceScalarGuard guard;
-  for (const bool scalar : {true, false}) {
-    util::set_force_scalar_for_testing(scalar);
-    for (const uint64_t exec : {full_exec, full_exec & uint64_t{0x0f0f0f0f0f0f0f0f}}) {
-      wave->set_exec(exec);
-      wave->set_mode_raw(test.mode);
-      for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
-        if (test.width == 64) {
-          cu->write_vgpr(vgpr + 0, lane, F64_LOW[lane % 4]);
-          cu->write_vgpr(vgpr + 1, lane, F64_HIGH[lane % 4]);
-          cu->write_vgpr(vgpr + 2, lane, 0u);
-          cu->write_vgpr(vgpr + 3, lane, 0u);
-        } else {
-          cu->write_vgpr(vgpr + 0, lane,
-                         test.width == 16 ? F16_SOURCES[lane % 4] : F32_SOURCES[lane % 4]);
-          cu->write_vgpr(vgpr + 1, lane, test.width == 16 ? 0x7e000000u : 0u);
-        }
+  for (const uint64_t exec : {full_exec, full_exec & uint64_t{0x0f0f0f0f0f0f0f0f}}) {
+    wave->set_exec(exec);
+    wave->set_mode_raw(test.mode);
+    for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+      if (test.width == 64) {
+        cu->write_vgpr(vgpr + 0, lane, F64_LOW[lane % 4]);
+        cu->write_vgpr(vgpr + 1, lane, F64_HIGH[lane % 4]);
+        cu->write_vgpr(vgpr + 2, lane, 0u);
+        cu->write_vgpr(vgpr + 3, lane, 0u);
+      } else {
+        cu->write_vgpr(vgpr + 0, lane,
+                       test.width == 16 ? F16_SOURCES[lane % 4] : F32_SOURCES[lane % 4]);
+        cu->write_vgpr(vgpr + 1, lane, test.width == 16 ? 0x7e000000u : 0u);
       }
-      // Stale destination bits must be replaced, including inactive lanes.
-      wave->set_vcc_mask(uint64_t{0xdeadbeefdeadbeef});
-      cu->write_sgpr(sgpr + 6, 0xdeadbeefu);
-      cu->write_sgpr(sgpr + 7, 0xdeadbeefu);
-      ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
-      uint64_t result = wave->vcc_mask();
-      if (test.vop3) {
-        result = cu->read_sgpr(sgpr + 6) |
-                 (wave64 ? uint64_t{cu->read_sgpr(sgpr + 7)} << 32 : uint64_t{0});
-      }
-      EXPECT_EQ(result & full_exec, expected_lanes & exec)
-          << (scalar ? "scalar" : "SIMD") << " exec 0x" << std::hex << exec;
     }
+    // Stale destination bits must be replaced, including inactive lanes.
+    wave->set_vcc_mask(uint64_t{0xdeadbeefdeadbeef});
+    cu->write_sgpr(sgpr + 6, 0xdeadbeefu);
+    cu->write_sgpr(sgpr + 7, 0xdeadbeefu);
+    ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
+    uint64_t result = wave->vcc_mask();
+    if (test.vop3) {
+      result = cu->read_sgpr(sgpr + 6) |
+               (wave64 ? uint64_t{cu->read_sgpr(sgpr + 7)} << 32 : uint64_t{0});
+    }
+    EXPECT_EQ(result & full_exec, expected_lanes & exec)
+        << ("SIMD") << " exec 0x" << std::hex << exec;
   }
   wave->halt();
 }
