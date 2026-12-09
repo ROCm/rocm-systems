@@ -7587,7 +7587,7 @@ TEST(RaceDetectorPluginTest, Cdna4DsFootprintsRespectEachAllocationBound) {
     auto *cu = f.cu();
     auto *wave = cu->dispatch_wf(0, 0x100, 104, 32, 64);
     ASSERT_NE(wave, nullptr);
-    wave->set_exec(1);
+    wave->set_exec(3);
     cu->allocate_lds(256);
     const uint32_t base = cu->allocate_lds(256);
     wave->set_lds_base(base);
@@ -7596,6 +7596,7 @@ TEST(RaceDetectorPluginTest, Cdna4DsFootprintsRespectEachAllocationBound) {
     std::array<Wavefront *, 1> waves{wave};
     f.plugin_group_->onAmdgpuWorkgroupDispatched(1, 0, 32, 104, waves);
     cu->write_vgpr(wave->vgpr_alloc().base, 0, 248);
+    cu->write_vgpr(wave->vgpr_alloc().base, 1, 256);
     const bool load = test.opcode == cdna4::kDsRead2B32Ds;
     const auto words = cdna4::build_ds(test.opcode, {.offset0 = test.offset0,
                                                      .offset1 = test.offset1,
@@ -7610,8 +7611,8 @@ TEST(RaceDetectorPluginTest, Cdna4DsFootprintsRespectEachAllocationBound) {
     test::ComputeUnitTestAccess::route_memory_inst(*cu, std::move(inst), *wave);
     ASSERT_EQ(observations->accesses.size(), 1u);
     const auto &observed = observations->accesses.front();
-    EXPECT_EQ(observed.ds_suppressed_lanes, test.first_valid ? 0u : 1u);
-    EXPECT_EQ(observed.ds2_suppressed_lanes, load && !test.second_valid ? 1u : 0u);
+    EXPECT_EQ(observed.ds_suppressed_lanes, test.first_valid ? 2u : 3u);
+    EXPECT_EQ(observed.ds2_suppressed_lanes, load ? (test.second_valid ? 2u : 3u) : 0u);
     const auto *state =
         static_cast<RaceWavefrontState *>(wave->plugin_state(plugin_ptr->slot_index()));
     const auto &events = state->race_state->getDetector()->events();
@@ -7627,6 +7628,8 @@ TEST(RaceDetectorPluginTest, Cdna4DsFootprintsRespectEachAllocationBound) {
       EXPECT_EQ(wave->debug_read_vgpr(8, 0), test.first_valid ? 41u : 0u);
       EXPECT_EQ(wave->debug_read_vgpr(9, 0),
                 test.second_valid || (test.first_valid && test.offset0 == test.offset1) ? 41u : 0u);
+      EXPECT_EQ(wave->debug_read_vgpr(8, 1), 0u);
+      EXPECT_EQ(wave->debug_read_vgpr(9, 1), 0u);
     }
     EXPECT_EQ(sink.str().find("RACE "), std::string::npos);
   }

@@ -163,7 +163,9 @@ public:
   bool observes_vgpr_reads() const override { return false; }
   bool observes_vgpr_writes() const override { return false; }
   bool observes_scalar_register_writes() const override { return false; }
+  uint64_t after_execute_instruction_flags() const override { return WAITCNT | SOFTWARE_TRAP; }
   bool observes_memory_routing() const override { return true; }
+  bool observes_memory_routing_traffic_details() const override { return false; }
   bool observes_tensor_dma_issue() const override { return true; }
   bool observes_lds_barrier_arrival() const override { return true; }
   /// Skip waves without race state, including slots between a halt and the

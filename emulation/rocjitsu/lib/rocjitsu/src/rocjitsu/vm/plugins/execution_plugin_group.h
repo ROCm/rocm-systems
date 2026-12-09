@@ -129,6 +129,8 @@ public:
     p->slot_index_ = static_cast<uint32_t>(plugins_.size());
     const bool observes_before_execute_instruction = p->observes_before_execute_instruction();
     const bool observes_after_execute_instruction = p->observes_after_execute_instruction();
+    const uint64_t after_execute_instruction_flags =
+        observes_after_execute_instruction ? p->after_execute_instruction_flags() : 0;
     const bool observes_async_instruction_issued = p->observes_async_instruction_issued();
     const bool observes_memory_instruction_routing = p->observes_memory_instruction_routing();
     const bool observes_vgpr_reads = p->observes_vgpr_reads();
@@ -136,6 +138,8 @@ public:
     const bool observes_sgpr_reads = p->observes_sgpr_reads();
     const bool observes_scalar_register_writes = p->observes_scalar_register_writes();
     const bool observes_memory_routing = p->observes_memory_routing();
+    const bool observes_memory_routing_traffic_details =
+        observes_memory_routing && p->observes_memory_routing_traffic_details();
     const bool observes_lds_direct_reads = p->observes_lds_direct_reads();
     const bool observes_tensor_dma_memory_access = p->observes_tensor_dma_memory_access();
     const bool observes_tensor_dma_issue = p->observes_tensor_dma_issue();
@@ -145,13 +149,26 @@ public:
     if (auto *configured_sink = sink.get()) {
       p->sink_ = configured_sink;
     }
-    plugins_.push_back(PluginEntry{
-        std::move(sink), observes_before_execute_instruction, observes_after_execute_instruction,
-        observes_async_instruction_issued, observes_memory_instruction_routing, observes_vgpr_reads,
-        observes_vgpr_writes, observes_sgpr_reads, observes_scalar_register_writes,
-        observes_memory_routing, observes_tensor_dma_memory_access, observes_tensor_dma_issue,
-        observes_lds_direct_reads, observes_lds_barrier_arrival, p->requires_serial_hot_hooks(),
-        p->supports_async_instructions(), hazards, std::move(p)});
+    plugins_.push_back(PluginEntry{std::move(sink),
+                                   observes_before_execute_instruction,
+                                   observes_after_execute_instruction,
+                                   after_execute_instruction_flags,
+                                   observes_async_instruction_issued,
+                                   observes_memory_instruction_routing,
+                                   observes_vgpr_reads,
+                                   observes_vgpr_writes,
+                                   observes_sgpr_reads,
+                                   observes_scalar_register_writes,
+                                   observes_memory_routing,
+                                   observes_memory_routing_traffic_details,
+                                   observes_tensor_dma_memory_access,
+                                   observes_tensor_dma_issue,
+                                   observes_lds_direct_reads,
+                                   observes_lds_barrier_arrival,
+                                   p->requires_serial_hot_hooks(),
+                                   p->supports_async_instructions(),
+                                   hazards,
+                                   std::move(p)});
     include_hook_policy(plugins_.back());
     return true;
   }
@@ -177,6 +194,7 @@ public:
     serialize_hot_hooks_ = false;
     observes_before_execute_instruction_ = false;
     observes_after_execute_instruction_ = false;
+    after_execute_instruction_flags_ = 0;
     observes_async_instruction_issued_ = false;
     observes_memory_instruction_routing_ = false;
     observes_register_hazards_ = false;
@@ -185,6 +203,7 @@ public:
     observes_sgpr_reads_ = false;
     observes_scalar_register_writes_ = false;
     observes_memory_routing_ = false;
+    observes_memory_routing_traffic_details_ = false;
     observes_tensor_dma_memory_access_ = false;
     observes_tensor_dma_issue_ = false;
     observes_lds_direct_reads_ = false;
@@ -209,6 +228,7 @@ public:
 
   bool observes_before_execute_instruction() const { return observes_before_execute_instruction_; }
   bool observes_after_execute_instruction() const { return observes_after_execute_instruction_; }
+  uint64_t after_execute_instruction_flags() const { return after_execute_instruction_flags_; }
   bool observes_async_instruction_issued() const { return observes_async_instruction_issued_; }
   bool observes_memory_instruction_routing() const { return observes_memory_instruction_routing_; }
   bool observes_vgpr_reads() const { return observes_vgpr_reads_; }
@@ -218,6 +238,9 @@ public:
   /// @brief Whether any contained plugin consumes the routed-memory hook.
   /// @details False for an empty group, so the caller's guard covers both.
   bool observes_memory_routing() const { return observes_memory_routing_; }
+  bool observes_memory_routing_traffic_details() const {
+    return observes_memory_routing_traffic_details_;
+  }
 
   /// @brief Whether any contained plugin consumes the tensor-DMA memory hook.
   /// @details False for an empty group, so the caller's guard covers both.
@@ -914,12 +937,14 @@ private:
   bool serialize_hot_hooks_ = false;
   bool observes_before_execute_instruction_ = false;
   bool observes_after_execute_instruction_ = false;
+  uint64_t after_execute_instruction_flags_ = 0;
   bool observes_async_instruction_issued_ = false;
   bool observes_memory_instruction_routing_ = false;
   bool observes_register_hazards_ = false;
   bool observes_vgpr_reads_ = false;
   bool observes_vgpr_writes_ = false;
   bool observes_memory_routing_ = false;
+  bool observes_memory_routing_traffic_details_ = false;
   bool observes_lds_direct_reads_ = false;
   bool observes_tensor_dma_memory_access_ = false;
   bool observes_tensor_dma_issue_ = false;
@@ -1009,6 +1034,7 @@ private:
     SinkBundle sink;
     bool observes_before_execute_instruction = true;
     bool observes_after_execute_instruction = true;
+    uint64_t after_execute_instruction_flags = ~uint64_t{0};
     bool observes_async_instruction_issued = true;
     bool observes_memory_instruction_routing = true;
     bool observes_vgpr_reads = true;
@@ -1016,6 +1042,7 @@ private:
     bool observes_sgpr_reads = true;
     bool observes_scalar_register_writes = true;
     bool observes_memory_routing = false;
+    bool observes_memory_routing_traffic_details = false;
     bool observes_tensor_dma_memory_access = false;
     bool observes_tensor_dma_issue = false;
     bool observes_lds_direct_reads = false;
@@ -1031,6 +1058,7 @@ private:
     serialize_hot_hooks_ |= entry.requires_serial_hot_hooks;
     observes_before_execute_instruction_ |= entry.observes_before_execute_instruction;
     observes_after_execute_instruction_ |= entry.observes_after_execute_instruction;
+    after_execute_instruction_flags_ |= entry.after_execute_instruction_flags;
     observes_async_instruction_issued_ |= entry.observes_async_instruction_issued;
     observes_memory_instruction_routing_ |= entry.observes_memory_instruction_routing;
     observes_vgpr_reads_ |= entry.observes_vgpr_reads;
@@ -1038,6 +1066,7 @@ private:
     observes_sgpr_reads_ |= entry.observes_sgpr_reads;
     observes_scalar_register_writes_ |= entry.observes_scalar_register_writes;
     observes_memory_routing_ |= entry.observes_memory_routing;
+    observes_memory_routing_traffic_details_ |= entry.observes_memory_routing_traffic_details;
     observes_tensor_dma_memory_access_ |= entry.observes_tensor_dma_memory_access;
     observes_tensor_dma_issue_ |= entry.observes_tensor_dma_issue;
     observes_lds_direct_reads_ |= entry.observes_lds_direct_reads;
