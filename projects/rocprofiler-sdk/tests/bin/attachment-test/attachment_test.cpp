@@ -24,13 +24,15 @@
 #include <rocprofiler-sdk-roctx/roctx.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -79,16 +81,10 @@ simple_kernel(float* data, int size)
 }
 
 void
-execute_kernels(const size_t tid, const size_t device_id)
+execute_kernels(const size_t                    tid,
+                const size_t                    device_id,
+                const std::chrono::milliseconds iteration_delay)
 {
-    // Lifecycle tests can tighten the dispatch cadence without changing the default workload used
-    // by the other attachment fixtures.
-    const auto iteration_delay = std::chrono::milliseconds{[]() {
-        if(const auto* value = std::getenv("ROCPROFILER_ATTACH_TEST_DELAY_MSEC"))
-            return std::max(0, std::atoi(value));
-        return 50;
-    }()};
-
     // Set device
     HIP_ASSERT(hipSetDevice(device_id));
     // Workaround for MI325: ensure device ready before allocations
@@ -204,25 +200,46 @@ main(int argc, char** argv)
     std::signal(SIGINT, attachment_test_signal_handler);
     std::signal(SIGWINCH, attachment_test_signal_handler);
 
+    constexpr auto default_iteration_delay = std::chrono::milliseconds{50};
+    auto           iteration_delay         = default_iteration_delay;
+
     size_t nthreads{8};
     int    ndevices{0};
     bool   fork_child{false};
     int    positional{0};
     for(int i = 1; i < argc; ++i)
     {
-        auto _arg = std::string{argv[i]};
-        if(_arg == "--fork-child")
+        auto arg = std::string_view{argv[i]};
+        if(arg == "--fork-child")
         {
             fork_child = true;
         }
-        else if(_arg == "?" || _arg == "-h" || _arg == "--help")
+        else if(arg == "--delay-msec")
         {
-            fprintf(
-                stderr,
-                "usage: attachment-test [--fork-child] [NUM_THREADS (%zu)] [NUM_DEVICES (%d)]\n",
-                nthreads,
-                ndevices);
-            exit(EXIT_SUCCESS);
+            if(++i == argc)
+            {
+                std::cerr << "--delay-msec requires a non-negative integer\n";
+                return EXIT_FAILURE;
+            }
+            auto                           value = std::string_view{argv[i]};
+            std::chrono::milliseconds::rep delay = 0;
+            const auto                     end   = value.data() + value.size();
+            auto [ptr, error]                    = std::from_chars(value.data(), end, delay);
+            if(error != std::errc{} || ptr != end || delay < 0)
+            {
+                std::cerr << "Invalid --delay-msec value '" << value
+                          << "': expected a non-negative integer\n";
+                return EXIT_FAILURE;
+            }
+            iteration_delay = std::chrono::milliseconds{delay};
+        }
+        else if(arg == "?" || arg == "-h" || arg == "--help")
+        {
+            std::cerr << "usage: attachment-test [--fork-child] [--delay-msec N] [NUM_THREADS ("
+                      << nthreads << ")] [NUM_DEVICES (" << ndevices << ")]\n"
+                      << "  --delay-msec N  Delay between iterations in milliseconds (default: "
+                      << default_iteration_delay.count() << ")\n";
+            return EXIT_SUCCESS;
         }
         else if(positional == 0)
         {
@@ -273,7 +290,7 @@ main(int argc, char** argv)
     _threads.reserve(nthreads);
 
     for(size_t i = 0; i < nthreads; ++i)
-        _threads.emplace_back(execute_kernels, i, i % ndevices);
+        _threads.emplace_back(execute_kernels, i, i % ndevices, iteration_delay);
     for(auto& itr : _threads)
         itr.join();
 

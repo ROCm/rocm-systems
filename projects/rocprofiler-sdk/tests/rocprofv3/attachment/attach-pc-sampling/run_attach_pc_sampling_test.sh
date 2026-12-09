@@ -97,8 +97,8 @@ wait_for_attach_ready() {
     return 1
 }
 
-ROCPROFILER_ATTACH_TEST_DELAY_MSEC=1 \
-    LD_PRELOAD="${ROCPROF_PRELOAD:-}" "${TEST_APP}" >"${APP_LOG}" 2>&1 &
+# A tighter dispatch cadence increases the chance that dispatches overlap attachment.
+LD_PRELOAD="${ROCPROF_PRELOAD:-}" "${TEST_APP}" --delay-msec 1 >"${APP_LOG}" 2>&1 &
 APP_PID=$!
 wait_for_attach_ready "${APP_PID}"
 
