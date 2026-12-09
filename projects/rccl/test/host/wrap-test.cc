@@ -1263,8 +1263,8 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx120xP2pBlockedForcesSimp
         comm->p2pBlocked = true;
         ncclTaskColl info{};
         info.func = ncclFuncAllGather;
-        info.protocol = NCCL_PROTO_SIMPLE;
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info);
+        info.protocol = NCCL_PROTO_LL;
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info, nullptr);
         EXPECT_EQ(NCCL_PROTO_SIMPLE, info.protocol);
         DeleteCommWithArch(comm);
       });
