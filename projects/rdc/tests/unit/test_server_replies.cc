@@ -25,7 +25,8 @@ THE SOFTWARE.
 // data, counts within the arrays they count and strings within their buffers;
 // requests whose job IDs or names do not fit the C API fail before the library
 // sees them. Through the client (librdc_client), job statistics reach the
-// caller whole.
+// caller whole. Compile-time checks fail on a change to the rdc.h enums and
+// structures that rdc.proto mirrors, so that the change is carried over the wire.
 
 #include <grpcpp/grpcpp.h>
 #include <gtest/gtest.h>
@@ -557,6 +558,104 @@ TEST(ServerReplies, ProcessNamesStayWithinTheirBuffers) {
         EXPECT_EQ(reply.processes(0).process_name(), all_a(MAX_PROCESS_NAME));
       });
 }
+
+// rdcd and the client copy these structures member by member into and out of
+// rdc.proto's messages. A change to one of them (a member added, removed or
+// retyped, an array resized) fails its check: carry the change through
+// rdc.proto, rdcd (server/src/rdc_api_service.cc) and the client
+// (rdc_libs/rdc_client/src/RdcStandaloneHandler.cc), and for
+// rdc_gpu_usage_info_t through expect_same_usage() below; then update the size.
+// A member added where the structure had padding does not change its size
+// (expect_same_usage() still catches one in rdc_gpu_usage_info_t).
+#define WIRE_SIZE(type, size) static_assert(sizeof(type) == (size), #type " changed")
+WIRE_SIZE(rdc_device_attributes_t, 280);
+WIRE_SIZE(rdc_component_version_t, 60);
+WIRE_SIZE(rdc_group_info_t, 516);
+WIRE_SIZE(rdc_field_group_info_t, 772);
+WIRE_SIZE(rdc_stats_summary_t, 32);
+WIRE_SIZE(rdc_gpu_usage_info_t, 360);
+WIRE_SIZE(rdc_process_status_info_t, 280);
+WIRE_SIZE(rdc_job_info_t, 24056);
+WIRE_SIZE(rdc_field_value, 280);
+WIRE_SIZE(rdc_diag_detail_t, 4100);
+WIRE_SIZE(rdc_diag_per_gpu_result_t, 4104);
+WIRE_SIZE(rdc_diag_test_result_t, 533520);
+WIRE_SIZE(rdc_diag_response_t, 7469284);
+WIRE_SIZE(rdc_policy_condition_t, 16);
+WIRE_SIZE(rdc_policy_t, 24);
+WIRE_SIZE(rdc_policy_callback_response_t, 48);
+WIRE_SIZE(rdc_topology_link_info_t, 48);
+WIRE_SIZE(rdc_device_topology_t, 6160);
+WIRE_SIZE(rdc_gpu_link_status_t, 76);
+WIRE_SIZE(rdc_link_status_t, 9732);
+WIRE_SIZE(rdc_health_detail_t, 4100);
+WIRE_SIZE(rdc_health_incidents_t, 4112);
+WIRE_SIZE(rdc_health_response_t, 263176);
+WIRE_SIZE(rdc_config_setting_t, 16);
+WIRE_SIZE(rdc_config_setting_list_t, 520);
+WIRE_SIZE(rdc_resource_profile_t, 12);
+#undef WIRE_SIZE
+
+// rdcd and the client cast these enums of rdc.proto to and from rdc.h's, so
+// each value must be the value of the rdc.h name it stands for.
+template <typename Proto, typename C>
+constexpr bool same_value(Proto proto, C c) {
+  return static_cast<int64_t>(proto) == static_cast<int64_t>(c);
+}
+#define SAME_VALUE(proto, c) static_assert(same_value(::rdc::proto, c), #proto " is not " #c)
+#define SAME_TEST_CASE(name)                               \
+  SAME_VALUE(DiagnosticTestResult::name, RDC_DIAG_##name); \
+  SAME_VALUE(DiagnosticTestCaseRunRequest::name, RDC_DIAG_##name)
+SAME_VALUE(CreateGpuGroupRequest::RDC_GROUP_DEFAULT, RDC_GROUP_DEFAULT);
+SAME_VALUE(CreateGpuGroupRequest::RDC_GROUP_EMPTY, RDC_GROUP_EMPTY);
+SAME_VALUE(GetLatestFieldValueResponse::INTEGER, INTEGER);
+SAME_VALUE(GetLatestFieldValueResponse::DOUBLE, DOUBLE);
+SAME_VALUE(GetLatestFieldValueResponse::STRING, STRING);
+SAME_VALUE(GetLatestFieldValueResponse::BLOB, BLOB);
+SAME_VALUE(GetFieldSinceResponse::INTEGER, INTEGER);
+SAME_VALUE(GetFieldSinceResponse::DOUBLE, DOUBLE);
+SAME_VALUE(GetFieldSinceResponse::STRING, STRING);
+SAME_VALUE(GetFieldSinceResponse::BLOB, BLOB);
+SAME_TEST_CASE(COMPUTE_PROCESS);
+SAME_TEST_CASE(COMPUTE_QUEUE);
+SAME_TEST_CASE(SYS_MEM_CHECK);
+SAME_TEST_CASE(NODE_TOPOLOGY);
+SAME_TEST_CASE(GPU_PARAMETERS);
+SAME_TEST_CASE(RVS_GST_TEST);
+SAME_TEST_CASE(RVS_MEMBW_TEST);
+SAME_TEST_CASE(RVS_H2DD2H_TEST);
+SAME_TEST_CASE(RVS_IET_TEST);
+SAME_TEST_CASE(RVS_GST_LONG_TEST);
+SAME_TEST_CASE(RVS_MEMBW_LONG_TEST);
+SAME_TEST_CASE(RVS_H2DD2H_LONG_TEST);
+SAME_TEST_CASE(RVS_IET_LONG_TEST);
+SAME_TEST_CASE(RVS_CUSTOM);
+SAME_VALUE(DiagnosticTestResult::DiagnosticTestCase_ARRAYSIZE, RDC_DIAG_TEST_LAST);
+SAME_VALUE(DiagnosticTestCaseRunRequest::TestCaseType_ARRAYSIZE, RDC_DIAG_TEST_LAST);
+SAME_VALUE(Policy::ACTION_NONE, RDC_POLICY_ACTION_NONE);
+SAME_VALUE(Policy::ACTION_GPU_RESET, RDC_POLICY_ACTION_GPU_RESET);
+SAME_VALUE(PolicyCondition::COND_MAX_PAGE_RETRIED, RDC_POLICY_COND_MAX_PAGE_RETRIED);
+SAME_VALUE(PolicyCondition::COND_THERMAL, RDC_POLICY_COND_THERMAL);
+SAME_VALUE(PolicyCondition::COND_POWER, RDC_POLICY_COND_POWER);
+SAME_VALUE(PolicyCondition::Type_ARRAYSIZE, RDC_POLICY_COND_MAX);
+SAME_VALUE(DeletePolicyRequest::RDC_POLICY_COND_MAX_PAGE_RETRIED, RDC_POLICY_COND_MAX_PAGE_RETRIED);
+SAME_VALUE(DeletePolicyRequest::RDC_POLICY_COND_THERMAL, RDC_POLICY_COND_THERMAL);
+SAME_VALUE(DeletePolicyRequest::RDC_POLICY_COND_POWER, RDC_POLICY_COND_POWER);
+SAME_VALUE(DeletePolicyRequest::PolicyConditionType_ARRAYSIZE, RDC_POLICY_COND_MAX);
+SAME_VALUE(TopologyLinkInfo::RDC_IOLINK_TYPE_UNDEFINED, RDC_IOLINK_TYPE_UNDEFINED);
+SAME_VALUE(TopologyLinkInfo::RDC_IOLINK_TYPE_PCIEXPRESS, RDC_IOLINK_TYPE_PCIEXPRESS);
+SAME_VALUE(TopologyLinkInfo::RDC_IOLINK_TYPE_XGMI, RDC_IOLINK_TYPE_XGMI);
+SAME_VALUE(GpuLinkStatus::RDC_IOLINK_TYPE_UNDEFINED, RDC_IOLINK_TYPE_UNDEFINED);
+SAME_VALUE(GpuLinkStatus::RDC_IOLINK_TYPE_PCIEXPRESS, RDC_IOLINK_TYPE_PCIEXPRESS);
+SAME_VALUE(GpuLinkStatus::RDC_IOLINK_TYPE_XGMI, RDC_IOLINK_TYPE_XGMI);
+SAME_VALUE(GpuLinkStatus::RDC_LINK_STATE_DOWN, RDC_LINK_STATE_DOWN);
+SAME_VALUE(GpuLinkStatus::RDC_LINK_STATE_UP, RDC_LINK_STATE_UP);
+SAME_VALUE(GpuLinkStatus::RDC_LINK_STATE_DISABLED, RDC_LINK_STATE_DISABLED);
+SAME_VALUE(RDC_CFG_GFX_CLOCK_LIMIT, ::RDC_CFG_GFX_CLOCK_LIMIT);
+SAME_VALUE(RDC_CFG_MEMORY_CLOCK_LIMIT, ::RDC_CFG_MEMORY_CLOCK_LIMIT);
+SAME_VALUE(RDC_CFG_POWER_LIMIT, ::RDC_CFG_POWER_LIMIT);
+#undef SAME_TEST_CASE
+#undef SAME_VALUE
 
 namespace {
 
