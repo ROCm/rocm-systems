@@ -2573,9 +2573,54 @@
       },
       "tests": [
         {
-          "name": "ProfilerKernelChSym_AllReduce_f32",
-          "description": "AllReduce f32 sum, 1 MiB, any symmetric kernel; KernelPhase children tile each KernelCh",
-          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f32"
+          "name": "ProfilerKernelChSym_AllReduce_bf16_AGxLL_R",
+          "description": "AllReduce bf16 sum, 16 KiB, must take AllReduce_AGxLL_R; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_bf16_AGxLL_R"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f16_AGxLL_R",
+          "description": "AllReduce f16 sum, 16 KiB, must take AllReduce_AGxLL_R; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f16_AGxLL_R"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f32_AGxLL_R",
+          "description": "AllReduce f32 sum, 16 KiB, must take AllReduce_AGxLL_R; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f32_AGxLL_R"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f8e4m3_AGxLL_R",
+          "description": "AllReduce f8e4m3 sum, 16 KiB, must take AllReduce_AGxLL_R; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f8e4m3_AGxLL_R"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f8e5m2_AGxLL_R",
+          "description": "AllReduce f8e5m2 sum, 16 KiB, must take AllReduce_AGxLL_R; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f8e5m2_AGxLL_R"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_bf16_RSxLD_AGxST",
+          "description": "AllReduce bf16 sum, 4 MiB, must take AllReduce_RSxLD_AGxST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_bf16_RSxLD_AGxST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f16_RSxLD_AGxST",
+          "description": "AllReduce f16 sum, 4 MiB, must take AllReduce_RSxLD_AGxST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f16_RSxLD_AGxST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f32_RSxLD_AGxST",
+          "description": "AllReduce f32 sum, 4 MiB, must take AllReduce_RSxLD_AGxST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f32_RSxLD_AGxST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f8e4m3_RSxLD_AGxST",
+          "description": "AllReduce f8e4m3 sum, 4 MiB, must take AllReduce_RSxLD_AGxST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f8e4m3_RSxLD_AGxST"
+        },
+        {
+          "name": "ProfilerKernelChSym_AllReduce_f8e5m2_RSxLD_AGxST",
+          "description": "AllReduce f8e5m2 sum, 4 MiB, must take AllReduce_RSxLD_AGxST; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllReduce_f8e5m2_RSxLD_AGxST"
         },
         {
           "name": "ProfilerKernelChSym_AllGather_bf16_LL",
