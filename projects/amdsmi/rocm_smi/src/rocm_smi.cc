@@ -4735,6 +4735,13 @@ rsmi_status_t rsmi_utilization_count_get(uint32_t dv_ind,
   rsmi_gpu_metrics_t gpu_metrics;
   uint16_t val_counter(0);
 
+  // The firmware's accumulators are 32 bits and the field is 64 bits wide, so its all-ones
+  // "not available" marker arrives as 0xFFFFFFFF, not as the 64-bit maximum.
+  auto is_unavailable = [](uint64_t acc) {
+    return acc == std::numeric_limits<uint32_t>::max() ||
+           acc == std::numeric_limits<uint64_t>::max();
+  };
+
   ret = rsmi_dev_gpu_metrics_info_get(dv_ind, &gpu_metrics);
   if (ret != RSMI_STATUS_SUCCESS) {
     return ret;
@@ -4744,34 +4751,32 @@ rsmi_status_t rsmi_utilization_count_get(uint32_t dv_ind,
     switch (utilization_counters[index].type) {
       case RSMI_COARSE_GRAIN_GFX_ACTIVITY:
       case RSMI_FINE_GRAIN_GFX_ACTIVITY:
+        if (utilization_counters[index].type == RSMI_COARSE_GRAIN_GFX_ACTIVITY &&
+            is_unavailable(gpu_metrics.gfx_activity_acc)) {
+          return RSMI_STATUS_NOT_SUPPORTED;
+        }
         val_counter = 1;
         utilization_counters[index].value = gpu_metrics.gfx_activity_acc;
-        utilization_counters[index].fine_value[0] =
-            (gpu_metrics.gfx_activity_acc !=
-             std::numeric_limits<decltype(gpu_metrics.gfx_activity_acc)>::max())
-                ? gpu_metrics.gfx_activity_acc
-                : std::numeric_limits<uint64_t>::max();
+        utilization_counters[index].fine_value[0] = is_unavailable(gpu_metrics.gfx_activity_acc)
+                                                        ? std::numeric_limits<uint64_t>::max()
+                                                        : gpu_metrics.gfx_activity_acc;
         utilization_counters[index].fine_value_count =
-            (gpu_metrics.gfx_activity_acc ==
-             std::numeric_limits<decltype(gpu_metrics.gfx_activity_acc)>::max())
-                ? 0
-                : val_counter;
+            is_unavailable(gpu_metrics.gfx_activity_acc) ? 0 : val_counter;
         break;
 
       case RSMI_COARSE_GRAIN_MEM_ACTIVITY:
       case RSMI_FINE_GRAIN_MEM_ACTIVITY:
+        if (utilization_counters[index].type == RSMI_COARSE_GRAIN_MEM_ACTIVITY &&
+            is_unavailable(gpu_metrics.mem_activity_acc)) {
+          return RSMI_STATUS_NOT_SUPPORTED;
+        }
         val_counter = 1;
         utilization_counters[index].value = gpu_metrics.mem_activity_acc;
-        utilization_counters[index].fine_value[0] =
-            (gpu_metrics.mem_activity_acc !=
-             std::numeric_limits<decltype(gpu_metrics.mem_activity_acc)>::max())
-                ? gpu_metrics.mem_activity_acc
-                : std::numeric_limits<uint64_t>::max();
+        utilization_counters[index].fine_value[0] = is_unavailable(gpu_metrics.mem_activity_acc)
+                                                        ? std::numeric_limits<uint64_t>::max()
+                                                        : gpu_metrics.mem_activity_acc;
         utilization_counters[index].fine_value_count =
-            (gpu_metrics.mem_activity_acc ==
-             std::numeric_limits<decltype(gpu_metrics.mem_activity_acc)>::max())
-                ? 0
-                : val_counter;
+            is_unavailable(gpu_metrics.mem_activity_acc) ? 0 : val_counter;
         break;
 
       case RSMI_COARSE_DECODER_ACTIVITY:
