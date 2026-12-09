@@ -11,6 +11,9 @@ at the top level. This also applies to a separate simulator file referenced by
 `dbt_guest.simulator_config`. rocjitsu rejects a missing version or any value
 other than the integer `1`.
 
+Each build accepts exactly one config version. Run `rocjitsu --version` to
+see it, or read the integer `config_version` from `rocjitsu backends --json`.
+
 The version identifies the JSON format and its defaults independently of the
 rocjitsu build number. Increment it when removing a setting or changing its
 meaning or default. To update an unversioned file, review its settings and

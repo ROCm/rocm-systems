@@ -3130,6 +3130,8 @@ TEST(ConfigLoaderTest, DbtGuestRequiresConfigVersion) {
   util::StringDiagnostic diagnostic;
   EXPECT_TRUE(config::load_dbt_guest_config_from_file(file.path(), diagnostic.emitter()).failed());
   EXPECT_THAT(diagnostic.message(), testing::HasSubstr("missing required config_version"));
+  EXPECT_THAT(diagnostic.message(), testing::HasSubstr("only integer 1 is supported"));
+  EXPECT_THAT(diagnostic.message(), testing::HasSubstr(std::string(config::kConfigVersionGuide)));
 }
 
 TEST(ConfigLoaderTest, MissingDbtGuestConfigReturnsDefaults) {
@@ -3215,11 +3217,13 @@ TEST(ConfigHelperTest, ParserFailuresDoNotInvokeCallback) {
         Case{"{}", kEmbeddedSchema, "missing required config_version"},
         Case{R"({"vm":{"config_version":1}})", kEmbeddedSchema, "missing required config_version"},
         Case{R"({"config_version":0})", kEmbeddedSchema, "config_version 0"},
-        Case{R"({"config_version":2})", kEmbeddedSchema, "config_version 2"},
-        Case{R"({"config_version":"1"})", kEmbeddedSchema, "expected integer 1"},
-        Case{R"({"config_version":true})", kEmbeddedSchema, "expected integer 1"},
-        Case{R"({"config_version":1.0})", kEmbeddedSchema, "expected integer 1"},
-        Case{R"({"config_version":null})", kEmbeddedSchema, "expected integer 1"},
+        Case{R"({"config_version":2})", kEmbeddedSchema,
+             "config_version 2 (only integer 1 is supported). See "
+             "https://rocm.github.io/rocm-systems/rocjitsu/configuration/#config-version"},
+        Case{R"({"config_version":"1"})", kEmbeddedSchema, "only integer 1 is supported"},
+        Case{R"({"config_version":true})", kEmbeddedSchema, "only integer 1 is supported"},
+        Case{R"({"config_version":1.0})", kEmbeddedSchema, "only integer 1 is supported"},
+        Case{R"({"config_version":null})", kEmbeddedSchema, "only integer 1 is supported"},
         Case{R"({"config_version":1,"config_version":2})", kEmbeddedSchema, "config_version"}}) {
     SCOPED_TRACE(test_case.message);
     util::StringDiagnostic diagnostic;
