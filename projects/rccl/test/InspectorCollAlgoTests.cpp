@@ -37,6 +37,10 @@ constexpr int kNumGpus = 2;         // a one-rank AllReduce is a local copy with
 constexpr int kIterations = 4;
 constexpr size_t kCount = 1 << 16;  // 256 KiB of floats, above the 8 KiB tracking floor
 
+// MAX_STR_LEN in src/plugin/plugin_open.cc: NCCL_PROFILER_PLUGIN is copied into a buffer of this
+// size, so a longer path is silently truncated and never loads.
+constexpr size_t kPluginPathLimit = 255;
+
 // Dump periodically, so the test can wait for a record instead of guessing at a sleep.
 constexpr char kDumpIntervalUsecs[] = "50000";  // 50 ms
 constexpr useconds_t kPollUsecs = 50 * 1000;
@@ -127,11 +131,18 @@ void runInspector(InspectorRun& run) {
   char tmpl[] = "/tmp/rccl_inspector_algo_XXXXXX";
   ASSERT_NE(mkdtemp(tmpl), nullptr);
   const std::filesystem::path dir(tmpl), dump = dir / "dump", plugin = dir / "inspector.so";
-  // NCCL_PROFILER_PLUGIN is cut at 254 bytes; a short link loads the plugin from any build path.
+  // RCCL gets the real path: the plugin resolves $ORIGIN, and so the libamdhip64 it dlopens by
+  // name, from the path it was opened by, and a packaged plugin (RUNPATH=$ORIGIN) has no HIP next
+  // to a link in /tmp. A path over the limit gets the short link anyway, which loads only where
+  // the plugin finds HIP without $ORIGIN, as in a build tree.
   std::error_code ec;
-  std::filesystem::create_symlink(pluginPath, plugin, ec);
-  ASSERT_FALSE(ec) << ec.message();
-  setenv("NCCL_PROFILER_PLUGIN", plugin.c_str(), 1);
+  std::string pluginEnv = pluginPath;
+  if (pluginPath.size() >= kPluginPathLimit) {
+    pluginEnv = plugin.string();
+    std::filesystem::create_symlink(pluginPath, plugin, ec);
+    ASSERT_FALSE(ec) << ec.message();
+  }
+  setenv("NCCL_PROFILER_PLUGIN", pluginEnv.c_str(), 1);
   setenv("NCCL_INSPECTOR_ENABLE", "1", 1);
   setenv("NCCL_INSPECTOR_DUMP_DIR", dump.c_str(), 1);
   setenv("NCCL_INSPECTOR_DUMP_THREAD_INTERVAL_MICROSECONDS", kDumpIntervalUsecs, 1);
