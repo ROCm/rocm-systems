@@ -3,6 +3,9 @@
 
 // Tests for packed FP16 fused multiply-accumulate.
 
+#include "common/cpu.h"
+#include "common/registers.h"
+#include "common/semantics.h"
 #include "fp/fma_reference.h"
 #include "fp/half_fma_test.h"
 #include "rj_arith/detail/rj_arith_fp.h"
@@ -11,7 +14,6 @@
 #include <stdint.h>
 
 namespace {
-
 // FP exception contributions from the inherited rocjitsu model and the
 // old suite's gfx1201-validated cases. Test each cause alone, then accumulated;
 // an inactive exceptional lane must not contribute. No host flags are read.
@@ -25,7 +27,6 @@ const StatusCase status_cases[] = {
     {0x1U, 0x3800U, 0x0U,
      RJ_ARITH_EXCEPTION_INPUT_DENORM | RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT},
 };
-
 } // namespace
 
 // Check FP16 fused arithmetic, halfword selection, aliases, and FP-status cases.
@@ -57,7 +58,6 @@ TEST(FpPkFmacF16W64Gfx11, Arithmetic) {
 }
 
 namespace {
-
 // CDNA packed accumulation reuses the inherited half model, with MODE gating OMOD.
 template <int Lanes, typename Call> void check_cdna_fmac(Call entry) {
   using namespace rocjitsu::arith::test;
@@ -69,8 +69,7 @@ template <int Lanes, typename Call> void check_cdna_fmac(Call entry) {
                                   {0, RJ_ARITH_ALU_OMOD_2, RJ_ARITH_ALU_OMOD_4,
                                    RJ_ARITH_ALU_OMOD_HALF,
                                    RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_CLAMP},
-                                  /*check_register_input_flush=*/true,
-                                  {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY});
+                                  /*check_register_input_flush=*/true, {RJ_ARITH_SEMANTICS_LOOSE});
   const auto cpus = supported_cpu_levels();
   for (auto cpu : cpus) {
     for (auto semantics : semantics_modes()) {
@@ -83,10 +82,10 @@ template <int Lanes, typename Call> void check_cdna_fmac(Call entry) {
         uint32_t status = 0x80000000U;
         int result = entry(cpu | semantics | fp, Mask(1), RJ_ARITH_ALU_OMOD_2, r.v + 2, r.v,
                            r.v + 1, &status);
-        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
           EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
           r.expect_preserved(before, 0, 0);
-        } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+        } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
           EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
           r.expect_preserved(before, 0, 0);
         } else {
@@ -100,9 +99,51 @@ template <int Lanes, typename Call> void check_cdna_fmac(Call entry) {
     }
   }
 }
-
 } // namespace
 
 TEST(FpPkFmacF16W32Gfx942, Arithmetic) { check_cdna_fmac<32>(rj_arith_v_pk_fmac_f16_w32_gfx942); }
 
 TEST(FpPkFmacF16W64Gfx942, Arithmetic) { check_cdna_fmac<64>(rj_arith_v_pk_fmac_f16_w64_gfx942); }
+
+// Finalize negative zeros after packed arithmetic; ordinary FMAC keeps its existing model.
+TEST(FpPkFmacF16W64Gfx942, SdwaOutput) {
+  using namespace rocjitsu::arith::test;
+  const uint32_t a[] = {0xf37529a7U, 0x3c003c00U, 0x7e017c00U, 0x80000000U};
+  const uint32_t b[] = {0x0a999662U, 0x40004000U, 0x3c003c00U, 0x3c003c00U};
+  const uint32_t c[] = {0x934d0042U, 0, 0, 0x80000000U};
+  const uint32_t golden[] = {0xbe270000U, 0x3c003c00U, 0x7e017c00U, 0};
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t semantics : semantics_modes()) {
+      Registers<3, 64> regs;
+      for (int lane = 0; lane < 64; ++lane) {
+        regs.v[0][lane] = a[lane % 4];
+        regs.v[1][lane] = b[lane % 4];
+        regs.v[2][lane] = c[lane % 4];
+      }
+      const auto before = regs;
+      uint32_t status = 0x100U;
+      const int error = rj_arith_v_pk_fmac_f16_w64_gfx942(
+          cpu | semantics | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, ~0ULL,
+          RJ_ARITH_ALU_SDWA | RJ_ARITH_ALU_OMOD_HALF, regs.v + 2, regs.v, regs.v + 1, &status);
+      if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+        EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+        regs.expect_preserved(before, 0, 0);
+      } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+        EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+        regs.expect_preserved(before, 0, 0);
+      } else {
+        ASSERT_EQ(error, RJ_ARITH_SUCCESS);
+        for (int lane = 0; lane < 64; ++lane) {
+          EXPECT_EQ(regs.v[2][lane], golden[lane % 4]) << cpu << ':' << semantics << ':' << lane;
+        }
+      }
+      EXPECT_EQ(status, 0x100U);
+    }
+  }
+  EXPECT_EQ(rj_arith_v_pk_fmac_f16_w64_gfx942(0, 0, RJ_ARITH_ALU_SDWA | RJ_ARITH_DPP16, nullptr,
+                                              nullptr, nullptr, nullptr),
+            RJ_ARITH_ERROR_INVALID_FLAGS);
+  EXPECT_EQ(
+      rj_arith_v_pk_fmac_f16_w64_gfx12(0, 0, RJ_ARITH_ALU_SDWA, nullptr, nullptr, nullptr, nullptr),
+      RJ_ARITH_ERROR_INVALID_FLAGS);
+}

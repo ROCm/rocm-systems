@@ -53,8 +53,8 @@ using namespace DdaMPITestHelpers;
 
 namespace
 {
-constexpr char kOneShotLogNeedle[] = "taking DDA fabric LL one-shot path";
-constexpr char kTwoShotLogNeedle[] = "taking DDA fabric LL two-shot path";
+constexpr char kOneShotLogNeedle[] = "taking DDA LL one-shot path";
+constexpr char kTwoShotLogNeedle[] = "taking DDA LL two-shot path";
 
 constexpr char kLL128OneShotLogNeedle[] = "taking DDA fabric LL128 one-shot path";
 constexpr char kLL128TwoShotLogNeedle[] = "taking DDA fabric LL128 two-shot path";
@@ -1175,7 +1175,7 @@ TEST_F(DdaMPI_AllReduce, CapturedOnGraphOriginJoinsSerialEvent)
 namespace
 {
 constexpr size_t kMiB = 1024 * 1024;
-constexpr char   kDdaArTakenNeedle[] = "AllReduce: taking DDA fabric";
+constexpr char   kDdaArTakenNeedle[] = "AllReduce: taking DDA ";
 constexpr char   kRerouteOffReason[] = "the arch table keeps this re-route off (DPX or RCCL_IGNORE_ARCH_TABLE=1)";
 
 // Grid and block of the last DDA fabric AllReduce kernel launch logged in `log`; false when there is none.
@@ -1371,8 +1371,11 @@ TEST_F(DdaMPI_AllReduceRegistered, CapturedSumsWithinRingGrid)
 }
 
 // Eager: 1 MiB shards, where the DDA LL128 two-shot replaces CE-registered within CE's reduce grid.
+// The gfx1250 CE-registered window ends at 4 MiB, so the test opens it to 256 MiB. RCCL_PARAM caches the
+// value on first read, so this takes effect only when nothing earlier in the process read it.
 TEST_F(DdaMPI_AllReduceRegistered, EagerSumsWithinCeGrid)
 {
+    MPIHelpers::MpiEnvGuard ceWindowGuard("RCCL_CE_AR_REG_MAX_MSG_BYTES", "268435456");
     setUpRegistered(8, "Need at least 8 MPI ranks: 1 MiB shards reach the 8 MiB symMinR2 from 8 ranks");
     if(IsSkipped() || HasFatalFailure())
     {
@@ -1393,6 +1396,14 @@ TEST_F(DdaMPI_AllReduceRegistered, EagerSumsWithinCeGrid)
     if(!offSkip.empty())
     {
         GTEST_SKIP() << offSkip;
+    }
+    const std::string windowSkip = mpiCoordinatedSkipReason(
+        rcclCeArRegMaxBytes(comm) < static_cast<size_t>(nRanks) * kMiB,
+        "the CE-registered window ends below 1 MiB shards (RCCL_CE_AR_REG_MAX_MSG_BYTES was read before this test "
+        "set it; run it in its own process), so there is no CE-registered call to re-route");
+    if(!windowSkip.empty())
+    {
+        GTEST_SKIP() << windowSkip;
     }
     runRegistered(static_cast<size_t>(nRanks) * kMiB, /*capture=*/false,
                   "DdaMPI_AllReduceRegistered/EagerSumsWithinCeGrid");

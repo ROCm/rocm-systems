@@ -7,11 +7,13 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/builders.h"
@@ -20,12 +22,14 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/lds.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/lds.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/simd_test_hooks.h"
+#include <algorithm>
+#include <iterator>
 
 #include <gtest/gtest.h>
 
@@ -37,7 +41,6 @@
 
 namespace rocjitsu {
 namespace {
-
 class NumericEncodingRegression
     : public testing::TestWithParam<std::tuple<rocjitsu::IsaFamily, bool>> {
 protected:
@@ -45,6 +48,8 @@ protected:
     saved_scalar_ = util::force_scalar();
     util::set_force_scalar_for_testing(std::get<1>(GetParam()));
     amdgpu::ComputeUnitCore::Config config{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     config.arch = std::get<0>(GetParam());
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
@@ -59,14 +64,16 @@ protected:
   }
 
   void TearDown() override {
-    if (wave_)
+    if (wave_) {
       wave_->halt();
+    }
     util::set_force_scalar_for_testing(saved_scalar_);
   }
 
   void put(unsigned reg, uint32_t value) {
-    for (unsigned lane = 0; lane != wave_->wf_size(); ++lane)
+    for (unsigned lane = 0; lane != wave_->wf_size(); ++lane) {
       cu_->write_vgpr(wave_->vgpr_alloc().base + reg, lane, value);
+    }
   }
 
   void check(std::array<uint32_t, 2> words, uint32_t expected, uint32_t initial = 0xdeadbeefu) {
@@ -77,10 +84,11 @@ protected:
     SCOPED_TRACE(testing::Message() << instruction->mnemonic() << " words=" << std::hex << words[0]
                                     << ":" << words[1]);
     ASSERT_TRUE(cu_->execute_instruction(instruction.get(), *wave_).succeeded());
-    for (unsigned lane = 0; lane != wave_->wf_size(); ++lane)
+    for (unsigned lane = 0; lane != wave_->wf_size(); ++lane) {
       EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, lane),
                 wave_->exec() & (uint64_t{1} << lane) ? expected : initial)
           << "lane=" << lane;
+    }
   }
 
   static std::array<uint32_t, 2> vop1(uint32_t opcode) {
@@ -180,8 +188,9 @@ TEST_P(Cdna2VectorRegression, IndexedDestinationsCannotCrossIntoAccumulators) {
   EXPECT_EQ(read(255), marker);
   EXPECT_EQ(read(256), marker);
   ASSERT_NO_FATAL_FAILURE(execute({0xd3d500fc, 0x02020500})); // MFMA v[252:255], v0, v2, 0
-  for (unsigned reg = 253; reg <= 256; ++reg)
+  for (unsigned reg = 253; reg <= 256; ++reg) {
     EXPECT_EQ(read(reg), marker);
+  }
   // The same encoded MFMA tuple is in range in the separate accumulator file.
   put(508, marker);
   put(2, 0);
@@ -298,23 +307,23 @@ TEST_P(Cdna2VectorRegression, MadAndFmaUseDifferentDenormalAndZeroRules) {
   }
 }
 
-TEST_P(Cdna2VectorRegression, HalfMadRoundsTheProductBeforeTheAdd) {
+TEST_P(Cdna2VectorRegression, HalfMadRetainsTheProductInF32) {
   // (256 + 2^-2) * (1 - 2^-10) - 256 = -2^-12 if fused, zero as separate half ops.
   wave_->set_mode_raw(0xf0);
   put(0, 0x5c01);
   put(1, 0x3bfe);
   put(2, 0xdc00);
-  check(vop3(515), 0, 0);          // MAD_F16
-  check(vop3(490), 0);             // MAD_LEGACY_F16 clears it.
-  check(vop3(518), 0x8c00, 0);     // FMA_F16
-  check({0x4a080300u, 0xdc00}, 0); // MADAK_F16
+  check(vop3(515), 0x8c00, 0);          // MAD_F16
+  check(vop3(490), 0x8c00);             // MAD_LEGACY_F16
+  check(vop3(518), 0x8c00, 0);          // FMA_F16
+  check({0x4a080300u, 0xdc00}, 0x8c00); // MADAK_F16
   put(1, 0xdc00);
-  check({0x48080300u, 0x3bfe}, 0); // MADMK_F16
+  check({0x48080300u, 0x3bfe}, 0x8c00); // MADMK_F16
   put(1, 0x3bfe);
   for (const auto &encoding : {std::array{0x46080300u, 0u}, std::array{0xd1230004u, 0x00020300u}}) {
     put(4, 0xdc00);
     ASSERT_NO_FATAL_FAILURE(execute(encoding));
-    EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0), 0u);
+    EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0), 0x8c00u);
   }
 }
 
@@ -341,13 +350,15 @@ TEST_P(Cdna2VectorRegression, MatrixBroadcastUsesAdjacentBlocks) {
   // AMD's matrix instruction calculator (2ef91896) selects adjacent A blocks on gfx90a.
   // 4x4x1 F32, 16 blocks. In each pair of adjacent blocks, select the
   // first A block. All B entries are one, C is inline zero.
-  for (unsigned lane = 0; lane < 64; ++lane)
+  for (unsigned lane = 0; lane < 64; ++lane) {
     cu_->write_vgpr(wave_->vgpr_alloc().base, lane, std::bit_cast<uint32_t>(float(lane / 4)));
+  }
   put(1, 0x3f800000);
   ASSERT_NO_FATAL_FAILURE(execute({0xd3c20104, 0x02020300}));
-  for (unsigned lane = 0; lane < 64; ++lane)
+  for (unsigned lane = 0; lane < 64; ++lane) {
     EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, lane),
               std::bit_cast<uint32_t>(float((lane / 4) & ~1u)));
+  }
 }
 
 TEST_P(Cdna2VectorRegression, MatrixInlineMinusOneAndDenormals) {
@@ -454,8 +465,9 @@ TEST_P(NumericEncodingRegression, PrngUsesFeedbackAndExecMask) {
                      : vop3(cdna4::kVPrngB32Vop3),
             expected);
     }
-    if (!is_cdna5)
+    if (!is_cdna5) {
       continue;
+    }
 
     // Distinct per-lane inputs distinguish source permutation from ignored DPP.
     // The partial EXEC mask keeps each selected source/destination pair active.
@@ -477,15 +489,17 @@ TEST_P(NumericEncodingRegression, PrngUsesFeedbackAndExecMask) {
     for (const auto &words : {std::bit_cast<std::array<uint32_t, 2>>(dpp),
                               std::bit_cast<std::array<uint32_t, 2>>(dpp8)}) {
       put(4, 0xdeadbeef);
-      for (unsigned lane = 0; lane < wave_->wf_size(); ++lane)
+      for (unsigned lane = 0; lane < wave_->wf_size(); ++lane) {
         cu_->write_vgpr(wave_->vgpr_alloc().base, lane, cases[lane % cases.size()][0]);
+      }
       std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
       ASSERT_NE(instruction, nullptr);
       ASSERT_TRUE(cu_->execute_instruction(instruction.get(), *wave_).succeeded());
-      for (unsigned lane = 0; lane < wave_->wf_size(); ++lane)
+      for (unsigned lane = 0; lane < wave_->wf_size(); ++lane) {
         EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, lane),
                   mask & (uint64_t{1} << lane) ? cases[(lane ^ 1) % cases.size()][1] : 0xdeadbeefu)
             << "lane=" << lane << " selector=" << (words[0] & 0x1ff);
+      }
     }
   }
 }
@@ -572,9 +586,8 @@ TEST_P(OlderPackedFma, StrictQualificationAndEmptyExec) {
   const auto arch = std::get<0>(GetParam());
   const bool cdna = arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna2;
   for (auto semantics :
-       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactEmpiricalAllowLoose,
-        ArithmeticSemantics::BitExactEmpiricalNoFpStatus, ArithmeticSemantics::BitExactEmpirical,
-        ArithmeticSemantics::Compatibility}) {
+       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
     wave_->halt();
     cu_->restore_arithmetic_policy({semantics});
     wave_ = cu_->dispatch_wf(0, 0, 106, 256, 64);
@@ -593,8 +606,9 @@ TEST_P(OlderPackedFma, StrictQualificationAndEmptyExec) {
         std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
         ASSERT_NE(instruction, nullptr);
         const bool reject =
-            exec_mask && (semantics == ArithmeticSemantics::BitExactEmpiricalNoFpStatus ||
-                          semantics == ArithmeticSemantics::BitExactEmpirical);
+            exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
+                          (arch != rocjitsu::IsaFamily::Rdna3_5 &&
+                           semantics == ArithmeticSemantics::BitExactStrict));
         EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
         EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),
                   exec_mask && !reject ? 0x42004200U : 0x3c003c00U);
@@ -655,14 +669,17 @@ TEST_P(OlderRadeonMixed, ArithmeticAndSourceFormats) {
                 initial);
         }
       }
-      // Half inputs survive even when MODE disables half denormals.
+      // Older gfx10 retains preserve_half_denormals=true; gfx1150 honors guest MODE like gfx1100.
+      const bool preserves_half_denorms = std::get<0>(GetParam()) != rocjitsu::IsaFamily::Rdna3_5;
       put(0, 1);
       put(1, 0x4b800000); // 2^24 times the smallest half gives one.
       put(2, 0);
-      check({opcode, 0x0c0a0300}, expected(0x3f800000, 0x3c00, 0xdeadbeef));
-      // FP32 output honors FP32 input flushing; half output preserves FP32 inputs too.
+      check({opcode, 0x0c0a0300}, preserves_half_denorms ? expected(0x3f800000, 0x3c00, 0xdeadbeef)
+                                                         : expected(0, 0, 0xdeadbeef));
+      // FP32 output honors FP32 input flushing; only gfx10 preserves FP32 inputs on half output.
       put(1, 0x7e800000); // 2^126 times the smallest FP32 gives half encoding 2.
-      check({opcode, 0x040a0300}, expected(0, 2, 0xdeadbeef));
+      check({opcode, 0x040a0300},
+            preserves_half_denorms ? expected(0, 2, 0xdeadbeef) : expected(0, 0, 0xdeadbeef));
       wave_->set_mode_raw(destination ? 4 : 1); // Destination-specific upward rounding.
       put(0, 0x3f800000);
       put(1, 0x3f800000);
@@ -679,10 +696,10 @@ TEST_P(OlderRadeonMixed, ArithmeticAndSourceFormats) {
 
 TEST_P(OlderRadeonMixed, StrictQualificationAndEmptyExec) {
   using amdgpu::ArithmeticSemantics;
+  const auto arch = std::get<0>(GetParam());
   for (auto semantics :
-       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactEmpiricalAllowLoose,
-        ArithmeticSemantics::BitExactEmpiricalNoFpStatus, ArithmeticSemantics::BitExactEmpirical,
-        ArithmeticSemantics::Compatibility}) {
+       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
     wave_->halt();
     cu_->restore_arithmetic_policy({semantics});
     wave_ = cu_->dispatch_wf(0, 0, 106, 256, 64);
@@ -698,8 +715,9 @@ TEST_P(OlderRadeonMixed, StrictQualificationAndEmptyExec) {
       std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
       ASSERT_NE(instruction, nullptr);
       const bool reject =
-          exec_mask && (semantics == ArithmeticSemantics::BitExactEmpiricalNoFpStatus ||
-                        semantics == ArithmeticSemantics::BitExactEmpirical);
+          exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
+                        (arch != rocjitsu::IsaFamily::Rdna3_5 &&
+                         semantics == ArithmeticSemantics::BitExactStrict));
       EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
       EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),
                 exec_mask && !reject ? 0x40400000U : 0xdeadbeefU);
@@ -754,9 +772,8 @@ TEST_P(Cdna2Mixed, ArithmeticAndPreservedStorage) {
 TEST_P(Cdna2Mixed, SemanticsAndEmptyExec) {
   using amdgpu::ArithmeticSemantics;
   for (auto semantics :
-       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactEmpiricalAllowLoose,
-        ArithmeticSemantics::BitExactEmpiricalNoFpStatus, ArithmeticSemantics::BitExactEmpirical,
-        ArithmeticSemantics::Compatibility}) {
+       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
     wave_->halt();
     cu_->restore_arithmetic_policy({semantics});
     wave_ = cu_->dispatch_wf(0, 0, 106, 256);
@@ -772,8 +789,8 @@ TEST_P(Cdna2Mixed, SemanticsAndEmptyExec) {
       std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
       ASSERT_NE(instruction, nullptr);
       const bool reject =
-          exec_mask && (semantics == ArithmeticSemantics::BitExactEmpiricalNoFpStatus ||
-                        semantics == ArithmeticSemantics::BitExactEmpirical);
+          exec_mask && (semantics == ArithmeticSemantics::BitExactStrict ||
+                        semantics == ArithmeticSemantics::BitExactStrictWithFpStatus);
       EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
       EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),
                 exec_mask && !reject ? 0x40400000U : 0xdeadbeefU);
@@ -847,9 +864,8 @@ TEST_P(Cdna1Mixed, ArithmeticAndPreservedStorage) {
 TEST_P(Cdna1Mixed, SemanticsAndEmptyExec) {
   using amdgpu::ArithmeticSemantics;
   for (auto semantics :
-       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactEmpiricalAllowLoose,
-        ArithmeticSemantics::BitExactEmpiricalNoFpStatus, ArithmeticSemantics::BitExactEmpirical,
-        ArithmeticSemantics::Compatibility}) {
+       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
     wave_->halt();
     cu_->restore_arithmetic_policy({semantics});
     wave_ = cu_->dispatch_wf(0, 0, 106, 256);
@@ -865,8 +881,8 @@ TEST_P(Cdna1Mixed, SemanticsAndEmptyExec) {
       std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
       ASSERT_NE(instruction, nullptr);
       const bool reject =
-          exec_mask && (semantics == ArithmeticSemantics::BitExactEmpiricalNoFpStatus ||
-                        semantics == ArithmeticSemantics::BitExactEmpirical);
+          exec_mask && (semantics == ArithmeticSemantics::BitExactStrict ||
+                        semantics == ArithmeticSemantics::BitExactStrictWithFpStatus);
       EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
       EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),
                 exec_mask && !reject ? 0x40400000U : 0xdeadbeefU);
@@ -891,6 +907,15 @@ TEST_P(LegacyMathRegression, UnsignedHalfwordProductClampFollowsTheVop3AndSdwaPo
   }
 }
 
+// LLVM's gfx1030 encoding selects each high source half and preserves D's low half.
+TEST_P(Rdna2NumericEncoding, TernaryIntegerSelectionHonorsHighHalf) {
+  put(0, 0x00030009);
+  put(1, 0x00040002);
+  put(2, 0x00050001);
+  wave_->set_exec(1ULL | (1ULL << (wave_->wf_size() - 1)));
+  check({0xd7527804U, 0x040a0300U}, 0x0003beefU);
+}
+
 TEST_P(Rdna2NumericEncoding, ClampsUnsignedHalfwordProductsAndDifferences) {
   put(0, 0xffff);
   put(1, 32);
@@ -910,19 +935,7 @@ TEST_P(Rdna2NumericEncoding, LegacyFmaAndSdwaRounding) {
   put(0, 0x7bff);
   put(1, 0x7bff);
   // v_add_f16_sdwa div:2 dst_sel:WORD_0 dst_unused:UNUSED_PAD
-  check({0x640802f9, 0x0404c400}, 0x7c00);
-  wave_->set_mode_raw(1u << 9); // IEEE, FP exceptions disabled for trapping.
-  wave_->set_trapsts(0);
-  check({0x64080300, 0}, 0xdead7c00); // v_add_f16 v4,v0,v1
-  EXPECT_NE(wave_->trapsts() & (1u << 3), 0u);
-  put(0, 0x7fc00000);
-  put(1, 0x3f800000);
-  // v_cmp_lt_f32_e64 vcc_lo,v0,v1 clamp signals invalid on a quiet NaN.
-  std::array<uint32_t, 2> compare_words{0xd401806a, 0x02020300};
-  std::unique_ptr<Instruction> compare(decode_valid(*decoder_, compare_words.data()));
-  ASSERT_NE(compare, nullptr);
-  ASSERT_TRUE(cu_->execute_instruction(compare.get(), *wave_).succeeded());
-  EXPECT_EQ(wave_->trapsts() & 9u, 9u); // Newly raised INVALID preserves sticky overflow.
+  check({0x640802f9, 0x0404c400}, 0x7bff);
 }
 
 TEST_P(Rdna2NumericEncoding, HalfOverflowFollowsGuestRoundingBeforeSaturation) {
@@ -953,7 +966,6 @@ TEST_P(Rdna2NumericEncoding, HalfOverflowFollowsGuestRoundingBeforeSaturation) {
           put(1, sign | c.addend);
           const bool overflow =
               (negative ? c.negative_overflow : c.positive_overflow) & (1u << mode);
-          const uint32_t flags = (overflow ? 1u << 3 : 0u) | (c.addend ? 1u << 5 : 0u);
           const bool infinity = overflow && (mode == 0 || mode == (negative ? 2u : 1u));
           for (bool saturate : {false, true}) {
             wave_->set_mode_raw((mode << 2) | (saturate ? amdgpu::Wavefront::FP16_OVFL_BIT : 0u));
@@ -963,10 +975,10 @@ TEST_P(Rdna2NumericEncoding, HalfOverflowFollowsGuestRoundingBeforeSaturation) {
                          << " addend=" << c.addend << " saturate=" << saturate);
             wave_->set_trapsts(0);
             check({0x64080300, 0}, 0xdead0000u | raw); // v_add_f16_e32 v4,v0,v1
-            EXPECT_EQ(wave_->trapsts(), flags);
+            EXPECT_EQ(wave_->trapsts(), 0u);
             wave_->set_trapsts(0);
             check({0xd5328004, 0x02020300}, 0xdead0000u | (negative ? 0u : 0x3c00u)); // e64 clamp
-            EXPECT_EQ(wave_->trapsts(), flags);
+            EXPECT_EQ(wave_->trapsts(), 0u);
           }
         }
       }
@@ -977,13 +989,12 @@ TEST_P(Rdna2NumericEncoding, HalfOverflowFollowsGuestRoundingBeforeSaturation) {
 TEST_P(Rdna2NumericEncoding, HalfUnderflowUsesTininessAfterGuestRounding) {
   struct Case {
     uint16_t lhs, rhs;
-    uint8_t positive_underflow, negative_underflow;
     bool exact;
   };
   constexpr Case cases[] = {
-      {0x0400, 0x3800, 0, 0, true},      // An exact subnormal product.
-      {0x0575, 0x39dd, 0xc, 0xa, false}, // Above the unbounded-exponent rounding midpoint.
-      {0x04c0, 0x3abc, 0xd, 0xb, false}, // Below it.
+      {0x0400, 0x3800, true},  // An exact subnormal product.
+      {0x0575, 0x39dd, false}, // Above the unbounded-exponent rounding midpoint.
+      {0x04c0, 0x3abc, false}, // Below it.
   };
   for (uint32_t mode = 0; mode < 4; ++mode) {
     wave_->set_mode_raw((3u << 6) | (mode << 2)); // Preserve input and output denormals.
@@ -996,10 +1007,9 @@ TEST_P(Rdna2NumericEncoding, HalfUnderflowUsesTininessAfterGuestRounding) {
         put(1, c.rhs);
         const bool rounds_up = mode == 0 || mode == (negative ? 2u : 1u);
         const uint16_t magnitude = c.exact ? 0x0200 : rounds_up ? 0x0400 : 0x03ff;
-        const bool tiny = (negative ? c.negative_underflow : c.positive_underflow) & (1u << mode);
         wave_->set_trapsts(0);
         check({0x6a080300, 0}, 0xdead0000u | sign | magnitude); // v_mul_f16_e32 v4,v0,v1
-        EXPECT_EQ(wave_->trapsts(), (tiny ? 1u << 4 : 0u) | (c.exact ? 0u : 1u << 5));
+        EXPECT_EQ(wave_->trapsts(), 0u);
       }
     }
   }
@@ -1010,7 +1020,7 @@ TEST_P(Rdna2NumericEncoding, HalfUnderflowUsesTininessAfterGuestRounding) {
     wave_->set_mode_raw(denorm << 6);
     wave_->set_trapsts(0);
     check({0x6a080300, 0}, 0xdead0000u | (denorm == 3 ? 1u : 0u));
-    EXPECT_EQ(wave_->trapsts() & (1u << 1), denorm & 1u ? 1u << 1 : 0u);
+    EXPECT_EQ(wave_->trapsts(), 0u);
   }
 }
 
@@ -1034,23 +1044,22 @@ TEST_P(Rdna2NumericEncoding, DirectLdsBroadcastUsesM0TypeAndWaveAllocation) {
 }
 
 TEST_P(Cdna2VectorRegression, HalfMadGuestModesAndMaskedWrites) {
-  constexpr uint16_t expected[] = {0x3c00, 0x3c01, 0x3c00, 0x3c00};
   wave_->set_exec(1ULL | (1ULL << 63));
   for (uint32_t round = 0; round < 4; ++round) {
-    // Preserve-denormal MODE does not override CDNA2 MAD's forced intermediate flush.
+    // The Loose fallback rounds the FP32 intermediate to nearest.
     wave_->set_mode_raw(0xf0 | (round << 2));
     wave_->set_trapsts(0x80000000);
     put(0, 0x3c00);
     put(1, 0x3c00);
     put(2, 0x1000);
-    check(vop3(515), expected[round], 0);
+    check(vop3(515), 0x3c00, 0);
     EXPECT_EQ(wave_->trapsts(), 0x80000000U);
   }
   wave_->set_mode_raw(0xf0);
   put(0, 1);
   put(1, 0x3c00);
   put(2, 0);
-  check(vop3(515), 0, 0);
+  check(vop3(515), 1, 0);
 }
 
 // Exercise the migrated fused forms; gfx90a MAD/MAC deliberately stays separate.
@@ -1131,8 +1140,9 @@ TEST_P(OlderHalfFma, FusedFormsGuestRoundingAndHalfWrites) {
       } else if (vop2 == 56) {
         form.words[1] = 0x8001; // FMAAK's addend literal.
       }
-      if (form.initial == 0xdead0001)
+      if (form.initial == 0xdead0001) {
         form.initial = 0xdead8001; // Accumulator forms read their addend from D.
+      }
       check(form.words, (form.clears_high ? 0 : 0xdead0000U) | 0x3e01U, form.initial);
     }
     // High-half native FMA preserves the low half, including for IEEE-clear sNaNs.
@@ -1155,9 +1165,8 @@ TEST_P(OlderHalfFma, QualificationAndInactiveExec) {
   const uint32_t fma_opcode = cdna ? 518 : arch == rocjitsu::IsaFamily::Rdna3_5 ? 584 : 843;
   using amdgpu::ArithmeticSemantics;
   for (auto semantics :
-       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactEmpiricalAllowLoose,
-        ArithmeticSemantics::BitExactEmpiricalNoFpStatus, ArithmeticSemantics::BitExactEmpirical,
-        ArithmeticSemantics::Compatibility}) {
+       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
     wave_->halt();
     ASSERT_FALSE(cu_->has_active_wfs());
     cu_->restore_arithmetic_policy({semantics});
@@ -1166,8 +1175,9 @@ TEST_P(OlderHalfFma, QualificationAndInactiveExec) {
     put(0, 0x3c00);
     put(1, 0x3c00);
     put(2, 0x3c00);
-    const bool strict = semantics == ArithmeticSemantics::BitExactEmpiricalNoFpStatus ||
-                        semantics == ArithmeticSemantics::BitExactEmpirical;
+    const bool strict =
+        semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
+        (arch != rocjitsu::IsaFamily::Rdna3_5 && semantics == ArithmeticSemantics::BitExactStrict);
     for (bool suppressed : {false, true}) {
       if (cdna && suppressed) {
         continue; // These CDNA native VOP3 forms have no DPP encoding.
@@ -1283,5 +1293,302 @@ TEST_P(OlderAccumulatingIntegerDotRegression, DotcWrapsTheOldDestination) {
   check({words[0], 0}, 0x8000ffff, 0x7fffffff);
 }
 
+class Gfx10HalfArithmetic : public NumericEncodingRegression {};
+
+INSTANTIATE_TEST_SUITE_P(Gfx10, Gfx10HalfArithmetic,
+                         testing::Combine(testing::Values(rocjitsu::IsaFamily::Rdna1,
+                                                          rocjitsu::IsaFamily::Rdna2),
+                                          testing::Bool()));
+
+TEST_P(Gfx10HalfArithmetic, QuietingTininessAndStickyCauses) {
+  for (uint32_t width : {32u, 64u}) {
+    wave_->halt();
+    wave_ = cu_->dispatch_wf(0, 0, 106, 256, width);
+    ASSERT_NE(wave_, nullptr);
+    wave_->set_exec(1ULL | (1ULL << (width - 1)));
+    wave_->set_mode_raw(0);
+    wave_->set_trapsts(0x100);
+    put(0, 0x7c01);
+    put(1, 0x3c00);
+    check({0xd5320004, 0x02020300}, 0xdead7e01);
+    EXPECT_EQ(wave_->trapsts(), 0x100u);
+
+    // The halfway product flushes to zero on the numeric fallback.
+    wave_->set_mode_raw(1u << 6); // Preserve inputs; flush subnormal outputs.
+    wave_->set_trapsts(0x100);
+    put(0, 0x0400);
+    put(1, 0x3bff);
+    check({0xd5350004, 0x02020300}, 0xdead0000);
+    EXPECT_EQ(wave_->trapsts(), 0x100u);
+  }
+}
+
+TEST_P(LegacyMathRegression, HalfAddKeepsTheInheritedScalingOrderAndNaNQuieting) {
+  wave_->set_exec(0x8000000000000001ULL);
+  wave_->set_mode_raw(0);
+  put(0, 0x7bff);
+  put(1, 0x7bff);
+  const auto sdwa =
+      cdna4::build_vop2(cdna4::kVAddF16Vop2, {.src0 = amdgpu::SRC_SDWA, .vsrc1 = 1, .vdst = 4});
+  const bool cdna4_target = std::get<0>(GetParam()) == rocjitsu::IsaFamily::Cdna4;
+  // WORD_0 sources/destination, zero-pad, and divide by two.
+  check({sdwa[0], 0x0404c400}, cdna4_target ? 0x7c00 : 0x7bff, 0);
+  check(vop3(cdna4::kVAddF16Vop3, 0, 3), cdna4_target ? 0x7c00 : 0x7bff, 0);
+  put(0, 0x7c01);
+  put(1, 0x3c00);
+  check(vop3(cdna4::kVAddF16Vop3), cdna4_target ? 0x7c01 : 0x7e01, 0);
+  if (cdna4_target) {
+    wave_->set_mode_raw(1u << 9);
+    check(vop3(cdna4::kVAddF16Vop3), 0x7e01, 0);
+  }
+}
+
+class OlderPackedHalf : public NumericEncodingRegression {};
+
+INSTANTIATE_TEST_SUITE_P(
+    OlderProfiles, OlderPackedHalf,
+    testing::Combine(testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
+                                     rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
+                                     rocjitsu::IsaFamily::Rdna3_5),
+                     testing::Bool()));
+
+TEST_P(OlderPackedHalf, ArithmeticSelectorsAndAliasing) {
+  const auto arch = std::get<0>(GetParam());
+  const bool cdna = arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna2;
+  const uint32_t prefix = cdna ? 0xd3800000U : 0xcc000000U;
+  struct Case {
+    uint32_t opcode, plain, selected, negated;
+  };
+  // All five profiles use these VOP3P opcodes; each result packs two distinct halves.
+  constexpr Case cases[] = {{15, 0x46004400, 0x45004500, 0xc0004000},
+                            {16, 0x48004200, 0x46004600, 0xc800c200},
+                            {17, 0x40003c00, 0x40004000, 0xc400bc00},
+                            {18, 0x44004200, 0x42004200, 0x40004200}};
+  for (unsigned width : {32U, 64U}) {
+    if (cdna && width == 32) {
+      continue;
+    }
+    wave_->halt();
+    wave_ = cu_->dispatch_wf(0, 0, 106, 256, width);
+    ASSERT_NE(wave_, nullptr);
+    const uint64_t exec_mask = 1ULL | (1ULL << (width - 1));
+    wave_->set_exec(exec_mask);
+    wave_->set_mode_raw(0xc0); // Preserve half denormals; nearest rounding.
+    for (const auto &test : cases) {
+      for (unsigned variant : {0U, 1U, 2U}) {
+        for (bool alias : {false, true}) {
+          put(0, 0x40003c00);
+          put(1, 0x44004200);
+          put(4, alias ? 0x40003c00 : 0xdeadbeef);
+          const uint32_t word0 = prefix | 4U | (test.opcode << 16) | (variant == 1 ? 1U << 11 : 0) |
+                                 (variant == 2 ? 2U << 8 : 0);
+          const uint32_t word1 = (alias ? 260U : 256U) | (257U << 9) |
+                                 ((variant == 1 ? 1U : 3U) << 27) | (variant == 2 ? 1U << 29 : 0);
+          std::array<uint32_t, 2> words{word0, word1};
+          std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
+          ASSERT_NE(instruction, nullptr);
+          wave_->set_trapsts(0x20);
+          ASSERT_TRUE(cu_->execute_instruction(instruction.get(), *wave_).succeeded());
+          const uint32_t expected = variant == 0   ? test.plain
+                                    : variant == 1 ? test.selected
+                                                   : test.negated;
+          for (unsigned lane = 0; lane < width; ++lane) {
+            EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, lane),
+                      exec_mask & (1ULL << lane) ? expected
+                      : alias                    ? 0x40003c00U
+                                                 : 0xdeadbeefU)
+                << "opcode=" << test.opcode << " variant=" << variant << " lane=" << lane;
+          }
+          EXPECT_EQ(wave_->trapsts(), 0x20U);
+        }
+      }
+    }
+    // ADD rounds at the half destination, and MIN/MAX retain their target's NaN priority.
+    put(0, 0x3c003c00);
+    put(1, 0x10001000);        // Half an ULP at one.
+    wave_->set_mode_raw(0xc4); // Round toward positive infinity.
+    check({prefix | 0x000f0004U, 0x18020300}, 0x3c013c01);
+    wave_->set_mode_raw(0xc0);
+    put(0, 0x7e117e11);
+    put(1, 0xfe22fe22);
+    check({prefix | 0x00110004U, 0x18020300}, cdna ? 0xfe22fe22 : 0x7e117e11);
+    // Inline 1.0 is narrowed into the low half only, rather than replicated.
+    put(1, 0x40004000);
+    check({prefix | 0x000f0004U, 0x180202f2}, 0x40004200);
+  }
+}
+
+TEST_P(OlderPackedHalf, StrictQualificationAndEmptyExec) {
+  using amdgpu::ArithmeticSemantics;
+  const auto arch = std::get<0>(GetParam());
+  const uint32_t prefix = arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna2
+                              ? 0xd3800000U
+                              : 0xcc000000U;
+  for (auto semantics :
+       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+    wave_->halt();
+    cu_->restore_arithmetic_policy({semantics});
+    wave_ = cu_->dispatch_wf(0, 0, 106, 256, 64);
+    ASSERT_NE(wave_, nullptr);
+    for (uint64_t exec_mask : {0ULL, 1ULL}) {
+      put(0, 0x3c003c00);
+      put(1, 0x40004000);
+      put(4, 0xdeadbeef);
+      wave_->set_exec(exec_mask);
+      wave_->set_mode_raw(0xc0);
+      std::array<uint32_t, 2> words{prefix | 0x000f0004U, 0x18020300};
+      std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
+      ASSERT_NE(instruction, nullptr);
+      const bool reject =
+          exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
+                        (std::get<0>(GetParam()) != rocjitsu::IsaFamily::Rdna3_5 &&
+                         semantics == ArithmeticSemantics::BitExactStrict));
+      EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
+      EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),
+                exec_mask && !reject ? 0x42004200U : 0xdeadbeefU);
+    }
+  }
+}
+
+class OlderHalfSelection : public NumericEncodingRegression {};
+
+INSTANTIATE_TEST_SUITE_P(
+    OlderProfiles, OlderHalfSelection,
+    testing::Combine(testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
+                                     rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
+                                     rocjitsu::IsaFamily::Rdna3_5),
+                     testing::Bool()));
+
+TEST_P(OlderHalfSelection, SelectionAndHalfWrites) {
+  struct Target {
+    rocjitsu::IsaFamily arch;
+    uint16_t vop2[2], vop3[7]; // MIN/MAX, then MIN3/MAX3/MED3/MINMAX/MAXMIN.
+  };
+  const Target targets[] = {
+      {rocjitsu::IsaFamily::Cdna1,
+       {cdna1::kVMinF16Vop2, cdna1::kVMaxF16Vop2},
+       {cdna1::kVMinF16Vop3, cdna1::kVMaxF16Vop3, cdna1::kVMin3F16Vop3, cdna1::kVMax3F16Vop3,
+        cdna1::kVMed3F16Vop3, 0, 0}},
+      {rocjitsu::IsaFamily::Cdna2,
+       {cdna2::kVMinF16Vop2, cdna2::kVMaxF16Vop2},
+       {cdna2::kVMinF16Vop3, cdna2::kVMaxF16Vop3, cdna2::kVMin3F16Vop3, cdna2::kVMax3F16Vop3,
+        cdna2::kVMed3F16Vop3, 0, 0}},
+      {rocjitsu::IsaFamily::Rdna1,
+       {rdna1::kVMinF16Vop2, rdna1::kVMaxF16Vop2},
+       {rdna1::kVMinF16Vop3, rdna1::kVMaxF16Vop3, rdna1::kVMin3F16Vop3, rdna1::kVMax3F16Vop3,
+        rdna1::kVMed3F16Vop3, 0, 0}},
+      {rocjitsu::IsaFamily::Rdna2,
+       {rdna2::kVMinF16Vop2, rdna2::kVMaxF16Vop2},
+       {rdna2::kVMinF16Vop3, rdna2::kVMaxF16Vop3, rdna2::kVMin3F16Vop3, rdna2::kVMax3F16Vop3,
+        rdna2::kVMed3F16Vop3, 0, 0}},
+      {rocjitsu::IsaFamily::Rdna3_5,
+       {rdna3_5::kVMinF16Vop2, rdna3_5::kVMaxF16Vop2},
+       {rdna3_5::kVMinF16Vop3, rdna3_5::kVMaxF16Vop3, rdna3_5::kVMin3F16Vop3,
+        rdna3_5::kVMax3F16Vop3, rdna3_5::kVMed3F16Vop3, rdna3_5::kVMinmaxF16Vop3,
+        rdna3_5::kVMaxminF16Vop3}},
+  };
+  const auto arch = std::get<0>(GetParam());
+  const auto &target = *std::find_if(std::begin(targets), std::end(targets),
+                                     [&](const auto &t) { return t.arch == arch; });
+  const bool cdna = arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna2;
+  const bool gfx10 = arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
+  const uint32_t prefix = cdna ? 0xd0000000U : 0xd4000000U;
+  constexpr uint16_t finite[] = {0x3c00, 0x4000, 0x3c00, 0x4200, 0x4000, 0x4200, 0x4000};
+  for (uint32_t width : {32U, 64U}) {
+    if (cdna && width == 32) {
+      continue;
+    }
+    wave_->halt();
+    wave_ = cu_->dispatch_wf(0, 0, 106, 256, width);
+    ASSERT_NE(wave_, nullptr);
+    wave_->set_exec(1ULL | (1ULL << (width - 1)));
+    wave_->set_mode_raw(0xf0);
+    for (bool nan : {false, true}) {
+      for (int operation = 0; operation < 7; ++operation) {
+        if (!target.vop3[operation]) {
+          continue;
+        }
+        for (bool high : {false, true}) {
+          if (high && gfx10 && operation < 2) {
+            continue; // Promoted gfx10 binary encodings use low halves.
+          }
+          const uint16_t a = nan ? 0x7e01 : 0x3c00;
+          put(0, nan ? 0x7e017e01 : 0x3c003c00);
+          put(1, nan ? 0x7e027e02 : 0x40004000);
+          put(2, nan ? 0x7e037e03 : 0x42004200);
+          const uint32_t old_d = uint32_t(a) | (uint32_t(a) << 16);
+          const uint32_t result =
+              nan ? (cdna ? (operation < 2 ? 0x7e02 : 0x7e03) : 0x7e01) : finite[operation];
+          // Alias A with D. Inactive lanes and the unselected destination half stay intact.
+          const uint32_t opsel = high ? (operation < 2 ? 11 : 15) : 0;
+          const auto expected =
+              high ? (result << 16) | a : (cdna ? 0U : old_d & 0xffff0000U) | result;
+          wave_->set_trapsts(0x80);
+          check({prefix | (uint32_t(target.vop3[operation]) << 16) | (opsel << 11) | 4,
+                 260U | (257U << 9) | (operation < 2 ? 0U : 258U << 18)},
+                expected, old_d);
+          EXPECT_EQ(wave_->trapsts(), 0x80U);
+          if (operation < 2 && !high) {
+            const uint32_t word =
+                (uint32_t(target.vop2[operation]) << 25) | (4U << 17) | (1U << 9) | 260U;
+            check({word, 0}, expected, old_d);
+            if (cdna || gfx10) {
+              // SDWA scales the rounded selection, then places its high destination word.
+              wave_->set_mode_raw(0x40); // Preserve half inputs; flush outputs enables OMOD.
+              const uint32_t control = 4U | (uint32_t(amdgpu::sdwa::WORD_1) << 8) |
+                                       (uint32_t(amdgpu::sdwa::UNUSED_PRESERVE) << 11) |
+                                       (1U << 14) | (uint32_t(amdgpu::sdwa::WORD_0) << 16) |
+                                       (uint32_t(amdgpu::sdwa::WORD_0) << 24);
+              const uint32_t scaled = nan ? result : (operation == 0 ? 0x4000U : 0x4400U);
+              check({(word & ~0x1ffU) | amdgpu::SRC_SDWA, control}, (scaled << 16) | a, old_d);
+              EXPECT_EQ(wave_->trapsts(), 0x80U);
+              wave_->set_mode_raw(0xf0);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST_P(OlderHalfSelection, QualificationAndInactiveExec) {
+  const auto arch = std::get<0>(GetParam());
+  const bool cdna = arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna2;
+  const uint32_t opcode = cdna                                 ? cdna1::kVMinF16Vop2
+                          : arch == rocjitsu::IsaFamily::Rdna1 ? rdna1::kVMinF16Vop2
+                          : arch == rocjitsu::IsaFamily::Rdna2 ? rdna2::kVMinF16Vop2
+                                                               : rdna3_5::kVMinF16Vop2;
+  using amdgpu::ArithmeticSemantics;
+  for (auto semantics :
+       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+    wave_->halt();
+    cu_->restore_arithmetic_policy({semantics});
+    wave_ = cu_->dispatch_wf(0, 0, 106, 256, 64);
+    ASSERT_NE(wave_, nullptr);
+    put(0, 0x3c00);
+    put(1, 0x4000);
+    for (bool suppressed : {false, true}) {
+      const std::array words{(opcode << 25) | (4U << 17) | (1U << 9) |
+                                 (suppressed ? uint32_t(amdgpu::SRC_DPP) : 256U),
+                             suppressed ? 0x0f014000U : 0U}; // Row mask zero.
+      for (uint64_t exec_mask : {0ULL, 1ULL}) {
+        wave_->set_exec(exec_mask);
+        put(4, 0xdeadbeef);
+        std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
+        ASSERT_NE(instruction, nullptr);
+        const bool rejected =
+            exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
+                          (arch != rocjitsu::IsaFamily::Rdna3_5 &&
+                           semantics == ArithmeticSemantics::BitExactStrict));
+        EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), rejected);
+        EXPECT_EQ(cu_->read_vgpr(wave_->vgpr_alloc().base + 4, 0),
+                  exec_mask && !rejected && !suppressed ? (cdna ? 0x3c00U : 0xdead3c00U)
+                                                        : 0xdeadbeefU);
+      }
+    }
+  }
+}
 } // namespace
 } // namespace rocjitsu

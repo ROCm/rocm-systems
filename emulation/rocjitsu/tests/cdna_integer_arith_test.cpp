@@ -30,11 +30,11 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include <array>
 #include <bit>
 #include <gtest/gtest.h>
@@ -125,7 +125,7 @@ TEST(CdnaIntegerArith, OlderProfilesMasksAliasesAndSelectors) {
     const auto &target = families[family];
     SCOPED_TRACE(family);
     ScopedIsaExecutionBackend backend(target.backend);
-    for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::Compatibility}) {
+    for (auto semantics : {ArithmeticSemantics::Loose}) {
       for (unsigned lanes : {32u, 64u}) {
         if (family < 2 && lanes == 32) {
           continue;
@@ -224,9 +224,10 @@ TEST(CdnaIntegerArith, OlderProfilesMasksAliasesAndSelectors) {
               const unsigned selected = (0x04030201U >> (8 * (selector & 3))) & 0xff;
               const unsigned count = (selected & (bytes ? 3u : 31u)) * (bytes ? 8 : 1);
               const uint32_t expected = uint32_t(0x123456789abcdef0ULL >> count);
-              for (unsigned lane = 0; lane < lanes; ++lane)
+              for (unsigned lane = 0; lane < lanes; ++lane) {
                 EXPECT_EQ(cu->read_vgpr(base, lane),
                           (wave->exec() >> lane) & 1 ? expected : 0x12345678U);
+              }
             }
           }
         }
@@ -263,9 +264,10 @@ TEST(CdnaIntegerArith, OlderProfilesMasksAliasesAndSelectors) {
           decoded = decoder->decode_window(std::bit_cast<std::array<uint32_t, 2>>(raw));
           ASSERT_TRUE(decoded.succeeded());
           ASSERT_TRUE(cu->execute_instruction(decoded.value().get(), *wave).succeeded());
-          for (unsigned lane = 0; lane < lanes; ++lane)
+          for (unsigned lane = 0; lane < lanes; ++lane) {
             EXPECT_EQ(cu->read_vgpr(base, lane),
                       (wave->exec() >> lane) & 1 ? 0x12f6f678U : 0x1234f678U);
+          }
         }
       }
     }
@@ -309,8 +311,8 @@ TEST(CdnaIntegerArith, DecodedMasksAliasesAndCarry) {
        true},
   };
   for (int arch = 0; arch < 3; ++arch) {
-    for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactEmpirical,
-                           ArithmeticSemantics::Compatibility}) {
+    for (auto semantics :
+         {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
       ScopedIsaExecutionBackend backend(arch == 0   ? &cdna3::execution_backend()
                                         : arch == 1 ? &cdna4::execution_backend()
                                                     : &cdna5::execution_backend());

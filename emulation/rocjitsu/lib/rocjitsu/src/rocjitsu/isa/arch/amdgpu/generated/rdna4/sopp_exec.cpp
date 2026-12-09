@@ -7,9 +7,10 @@
 #include "rj_arith/detail/rj_arith_scalar.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/sopp.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include <algorithm>
@@ -61,8 +62,9 @@ void STrapSopp::execute_impl(amdgpu::Wavefront &wf) { amdgpu::execute_s_trap_sop
 
 void SRoundModeSopp::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t mode = wf.mode_raw();
-  if (wf.instruction_execution_failed())
+  if (wf.instruction_execution_failed()) {
     return;
+  }
   const int status = rj_arith_s_round_mode(wf.cu().arithmetic_flags(), 0,
                                            uint16_t(simm16.encoding_value()), &mode);
   if (status != RJ_ARITH_SUCCESS) {
@@ -75,8 +77,9 @@ void SRoundModeSopp::execute_impl(amdgpu::Wavefront &wf) {
 
 void SDenormModeSopp::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t mode = wf.mode_raw();
-  if (wf.instruction_execution_failed())
+  if (wf.instruction_execution_failed()) {
     return;
+  }
   const int status = rj_arith_s_denorm_mode(wf.cu().arithmetic_flags(), 0,
                                             uint16_t(simm16.encoding_value()), &mode);
   if (status != RJ_ARITH_SUCCESS) {

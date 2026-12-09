@@ -167,6 +167,11 @@ fn initialization_retries_only_pending_native_rollback() {
 #[test]
 fn abnormal_preparation_retains_ownership_but_timeout_remains_resumable() {
     let mut lifecycle = active(NativeSession::new(DriverContextLifetime::Session).unwrap());
+    let runtime = lifecycle.as_mut().unwrap();
+    runtime
+        .memory_state
+        .submit_copy(Box::new(|| {}), &runtime.control.stop_workers)
+        .unwrap();
     lifecycle.begin_shutdown().unwrap();
     lifecycle.pause_shutdown(1).unwrap();
     // An old executor's guard cannot consume a paused, safely owned checkpoint.
@@ -175,11 +180,18 @@ fn abnormal_preparation_retains_ownership_but_timeout_remains_resumable() {
         lifecycle.state,
         LifecycleState::PendingShutdown { .. }
     ));
+    assert!(!lifecycle.as_mut().unwrap().memory_state.workers[0].is_finished());
     lifecycle.begin_shutdown().unwrap();
     lifecycle.retain_failed_transition(TransitionPhase::Preparing, 1);
-    assert!(
-        matches!(&lifecycle.state, LifecycleState::Retained { _session: session } if session.number == 1)
-    );
+    let LifecycleState::Retained { _session: session } = &lifecycle.state else {
+        panic!("failed preparation must retain its session");
+    };
+    assert_eq!(session.number, 1);
+    let start = std::time::Instant::now();
+    while !session.state.memory_state.workers[0].is_finished() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        std::thread::yield_now();
+    }
     assert!(lifecycle.as_ref().is_none());
     assert_eq!(lifecycle.begin_init().err(), Some(INVALID_RUNTIME_STATE));
     assert_eq!(

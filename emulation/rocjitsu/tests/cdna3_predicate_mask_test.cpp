@@ -13,10 +13,10 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_encoding.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 
 #include <gtest/gtest.h>
 
@@ -25,7 +25,6 @@
 #include <memory>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t WF_SIZE = 64;
@@ -43,14 +42,17 @@ struct Fixture {
   explicit Fixture(unsigned sgprs = SGPRS_PER_WF, unsigned wave_slots = 1)
       : gpu_mem("cdna3_predicate_mask_mem"), l2("cdna3_predicate_mask_l2") {
     amdgpu::ComputeUnitCore::Config cfg{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     cfg.arch = rocjitsu::IsaFamily::Cdna3;
     cfg.num_wf_slots = wave_slots;
     cfg.sgprs_per_wf = SGPRS_PER_WF;
     cfg.vgprs_per_wf = VGPRS_PER_WF;
     cfg.lds_size_kb = 64;
     rocjitsu::test::initialize_compute_unit(cu, "cu_cdna3_predicate_mask", cfg, &gpu_mem, &l2);
-    if (!cu)
+    if (!cu) {
       return;
+    }
     decoder = Decoder::create(rocjitsu::IsaFamily::Cdna3);
     wf = cu->dispatch_wf(0, 0, sgprs, VGPRS_PER_WF);
   }
@@ -221,12 +223,14 @@ TEST(Cdna3ScalarControlTest, WakeupOnlyInterruptsSleepInTheIssuingWorkgroup) {
   ASSERT_NE(other_group, nullptr);
   ASSERT_NE(other_dispatch, nullptr);
   other_dispatch->set_dispatch_id(fx.wf->dispatch_id() + 1);
-  for (auto *wave : {peer, other_group, other_dispatch})
+  for (auto *wave : {peer, other_group, other_dispatch}) {
     wave->set_sleep_cycles(64);
+  }
   fx.execute({0xbf830000, 0}); // s_wakeup without IN_TG
   EXPECT_EQ(peer->sleep_cycles(), 64u);
-  for (auto *wave : {fx.wf, peer})
+  for (auto *wave : {fx.wf, peer}) {
     wave->set_workgroup_dispatch(fx.wf->dispatch_id(), 2);
+  }
   fx.execute({0xbf830000, 0});
   EXPECT_EQ(peer->sleep_cycles(), 0u);
   EXPECT_EQ(other_group->sleep_cycles(), 64u);
@@ -267,10 +271,12 @@ struct ForceScalarGuard {
 uint64_t expected_ge_mask(uint64_t exec, const Fixture &fx, uint32_t lhs_reg, uint32_t rhs_reg) {
   uint64_t mask = 0;
   for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-    if (((exec >> lane) & 1ULL) == 0)
+    if (((exec >> lane) & 1ULL) == 0) {
       continue;
-    if (fx.read_vgpr(lhs_reg, lane) >= fx.read_vgpr(rhs_reg, lane))
+    }
+    if (fx.read_vgpr(lhs_reg, lane) >= fx.read_vgpr(rhs_reg, lane)) {
       mask |= 1ULL << lane;
+    }
   }
   return mask;
 }
@@ -363,8 +369,7 @@ TEST(Cdna3VectorStateTest, F8WideningSdwaUsesOnlySourceSelection) {
   }
 }
 
-TEST(Cdna3VectorStateTest, HalfArithmeticAndSignalingCompareReportOnlyActiveCauses) {
-  constexpr uint32_t invalid = 1u, overflow = 1u << 3, inexact = 1u << 5;
+TEST(Cdna3VectorStateTest, HalfArithmeticAndSignalingComparePreserveStatus) {
   ForceScalarGuard guard;
   for (bool force_scalar : {false, true}) {
     util::set_force_scalar_for_testing(force_scalar);
@@ -387,8 +392,8 @@ TEST(Cdna3VectorStateTest, HalfArithmeticAndSignalingCompareReportOnlyActiveCaus
       fx.wf->clear_pending_alu_causes();
       fx.execute(word);
       EXPECT_EQ(fx.read_vgpr(8, 0), 0x7c00u);
-      EXPECT_EQ(fx.wf->trapsts(), (1u << 7) | overflow | inexact);
-      EXPECT_EQ(fx.wf->pending_alu_causes(), overflow | inexact);
+      EXPECT_EQ(fx.wf->trapsts(), 1u << 7);
+      EXPECT_EQ(fx.wf->pending_alu_causes(), 0U);
     }
     fx.wf->set_trapsts(0);
     fx.wf->clear_pending_alu_causes();
@@ -401,8 +406,8 @@ TEST(Cdna3VectorStateTest, HalfArithmeticAndSignalingCompareReportOnlyActiveCaus
     fx.execute({0xd0410006u, 0x00020902u});
     EXPECT_EQ(fx.wf->trapsts(), 0u);
     fx.execute({0xd0518006u, 0x00020902u}); // CMPX LT, CLAMP, explicit s[6:7].
-    EXPECT_EQ(fx.wf->trapsts(), invalid);
-    EXPECT_EQ(fx.wf->pending_alu_causes(), invalid);
+    EXPECT_EQ(fx.wf->trapsts(), 0U);
+    EXPECT_EQ(fx.wf->pending_alu_causes(), 0U);
     EXPECT_EQ(fx.wf->exec(), 1ULL << 63);
     EXPECT_EQ(fx.read_sgpr_pair(6), 1ULL << 63);
     EXPECT_EQ(fx.wf->vcc(), 0x12345678u);
@@ -414,7 +419,7 @@ TEST(Cdna3VectorStateTest, HalfArithmeticAndSignalingCompareReportOnlyActiveCaus
   }
 }
 
-TEST(Cdna3VectorStateTest, HalfExceptionsFollowDppBankAndSdwaSourceSelection) {
+TEST(Cdna3VectorStateTest, HalfDppAndSdwaSourceSelection) {
   ForceScalarGuard guard;
   for (bool force_scalar : {false, true}) {
     util::set_force_scalar_for_testing(force_scalar);
@@ -435,8 +440,8 @@ TEST(Cdna3VectorStateTest, HalfExceptionsFollowDppBankAndSdwaSourceSelection) {
       // bank_mask:1 enables lane 3 but suppresses lane 4.
       fx.execute({0x3e1008fau, 0xf1010102u});
       const uint32_t invalid = snan_lane == 4;
-      EXPECT_EQ(fx.wf->trapsts(), 0x80u | invalid);
-      EXPECT_EQ(fx.wf->pending_alu_causes(), invalid);
+      EXPECT_EQ(fx.wf->trapsts(), 0x80u);
+      EXPECT_EQ(fx.wf->pending_alu_causes(), 0U);
       EXPECT_EQ(fx.read_vgpr(8, 2), sentinel);
       EXPECT_EQ(fx.read_vgpr(8, 4), sentinel);
       EXPECT_EQ(fx.read_vgpr(8, 5), sentinel);
@@ -455,8 +460,8 @@ TEST(Cdna3VectorStateTest, HalfExceptionsFollowDppBankAndSdwaSourceSelection) {
       fx.wf->clear_pending_alu_causes();
       // src0_sel:WORD_1, src1_sel:WORD_0, dst_sel:WORD_0, dst_unused:PRESERVE.
       fx.execute({0x3e1008f9u, 0x04051402u});
-      EXPECT_EQ(fx.wf->trapsts(), 0x80u | uint32_t(high_snan));
-      EXPECT_EQ(fx.wf->pending_alu_causes(), uint32_t(high_snan));
+      EXPECT_EQ(fx.wf->trapsts(), 0x80u);
+      EXPECT_EQ(fx.wf->pending_alu_causes(), 0U);
       EXPECT_EQ(fx.read_vgpr(8, 1), sentinel);
       EXPECT_EQ(fx.read_vgpr(8, 0) >> 16, sentinel >> 16);
       if (!high_snan) {
@@ -521,8 +526,9 @@ TEST(Cdna3VectorStateTest, Xf32MfmaQuantizesMultiplicandsBeforeAccumulation) {
           fx.write_vgpr(item, lane, sample.a[k]);
           fx.write_vgpr(2 + item, lane, sample.b[k]);
         }
-        for (uint32_t reg = 0; reg < sample.size * sample.size / WF_SIZE; ++reg)
+        for (uint32_t reg = 0; reg < sample.size * sample.size / WF_SIZE; ++reg) {
           fx.write_vgpr(32 + reg, lane, 0x3f693ce1u);
+        }
       }
       fx.execute({0xd3800010u | (sample.opcode << 16), 0x04820500u});
       EXPECT_EQ(fx.read_vgpr(16, 0), sample.result);
@@ -579,8 +585,9 @@ TEST(Cdna3PredicateMaskTest, Vop3CndmaskReadsArbitrarySgprPair) {
   Fixture fx;
   ASSERT_NE(fx.wf, nullptr);
 
-  for (uint32_t lane = 0; lane < WF_SIZE; ++lane)
+  for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
     fx.write_vgpr(33, lane, DST_SENTINEL);
+  }
   fx.wf->set_exec(kExec);
   fx.write_sgpr_pair(2, kSel);
 
@@ -649,8 +656,9 @@ TEST(Cdna3PredicateMaskTest, Vop3CompareU64WithScalarSource) {
 
   uint64_t expected = 0;
   for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-    if (((kExec >> lane) & 1ULL) && (lane % 4 == 0))
+    if (((kExec >> lane) & 1ULL) && (lane % 4 == 0)) {
       expected |= 1ULL << lane;
+    }
   }
 
   fx.execute(kCmpEqU64S0);
@@ -688,8 +696,9 @@ TEST(Cdna3PredicateMaskTest, VopcGtU64E32ScalarSourceWritesExpectedVcc) {
 
     uint64_t expected = 0;
     for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-      if (((kExec >> lane) & 1ULL) && kModulus > fx.read_vgpr64(8, lane))
+      if (((kExec >> lane) & 1ULL) && kModulus > fx.read_vgpr64(8, lane)) {
         expected |= 1ULL << lane;
+      }
     }
 
     fx.execute(kCmpGtU64Vcc);
@@ -736,8 +745,9 @@ TEST(Cdna3PredicateMaskTest, AddmodCompareCndmaskLshlAddSequence) {
     fx.wf->set_vcc(0);
     fx.write_sgpr_pair(2, kModulus);
     fx.write_vgpr(1, 0, static_cast<uint32_t>(kNegMod));
-    for (uint32_t lane = 1; lane < WF_SIZE; ++lane)
+    for (uint32_t lane = 1; lane < WF_SIZE; ++lane) {
       fx.write_vgpr(1, lane, static_cast<uint32_t>(kNegMod));
+    }
 
     fx.execute(kCmpGtU64Vcc);
     fx.execute(kCndHigh);
@@ -802,8 +812,9 @@ TEST(Cdna3PredicateMaskTest, AddmodFullLshlAddReductionSequence) {
     fx.wf->set_exec(kExec);
     fx.wf->set_vcc(0);
     fx.write_sgpr_pair(2, kModulus);
-    for (uint32_t lane = 0; lane < WF_SIZE; ++lane)
+    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
       fx.write_vgpr(1, lane, static_cast<uint32_t>(kNegMod));
+    }
 
     fx.execute(kAddInputs);
     fx.execute(kCmpGtU64Vcc);
@@ -825,5 +836,4 @@ TEST(Cdna3PredicateMaskTest, AddmodFullLshlAddReductionSequence) {
     }
   }
 }
-
 } // namespace

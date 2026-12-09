@@ -7,16 +7,20 @@
 #ifndef ROCJITSU_ISA_OPERAND_H_
 #define ROCJITSU_ISA_OPERAND_H_
 
+#include "rj_array/rj_array.h"
+#include "rocjitsu/base/host_cpu.h"
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
 #include "rocjitsu/isa/register_set.h"
 #include "rocjitsu/result.h"
+#include "util/bit.h"
 #include "util/diagnostic.h"
-#include "util/simd.h"
 
+#include <bit>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <string>
 
@@ -36,53 +40,104 @@ class Wavefront;
 /// @brief Non-owning mutable view of one physical VGPR.
 /// @details The view keeps SIMD execution independent of the ISA-specific
 /// physical register width. gfx1250 stores 32 lanes while RDNA and CDNA store
-/// up to 64; both use the same native SIMD load/store path.
+/// up to 64; both use the same whole-array transport interface.
 class VgprStorage {
 public:
   VgprStorage() = default;
-  VgprStorage(uint32_t *data, uint32_t lane_count) : data_(data), lane_count_(lane_count) {}
+  VgprStorage(uint32_t *data, uint32_t lane_count, bool shared = false)
+      : data_(data), lane_count_(lane_count), shared_(shared) {}
 
   explicit operator bool() const { return data_ != nullptr; }
   uint32_t lane_count() const { return lane_count_; }
-  uint32_t &operator[](size_t lane) const {
+  uint32_t operator[](size_t lane) const {
     assert(lane < lane_count_);
     return data_[lane];
   }
 
-  template <typename T> util::native<T> simd_load(size_t lane_base) const {
-    assert(lane_base + util::native_width_v<T> <= lane_count_);
-    return util::load<T>(data_ + lane_base);
+  // Keep both halves addressable by the ordinary wave-wide SIMD read views.
+  void set_lane(size_t lane, uint32_t value) const {
+    assert(lane < lane_count_);
+    data_[lane] = value;
+    if (shared_) {
+      data_[lane ^ 32] = value;
+    }
   }
-  template <typename T>
-  void simd_store(size_t lane_base, util::native<T> value, uint64_t mask) const {
-    assert(lane_base + util::native_width_v<T> <= lane_count_);
-    util::masked_store<T>(data_ + lane_base, value, mask);
+
+  // Copy one checked lane window into caller-owned scratch storage.
+  void copy_to(uint32_t *values, uint32_t lane_base, uint32_t count,
+               uint32_t bit_mask = UINT32_MAX) const {
+    assert(lane_base <= lane_count_ && count <= lane_count_ - lane_base);
+    if (count == 0) {
+      return;
+    }
+    rj_array_copy_u32(host_cpu_flags(), values, data_ + lane_base, static_cast<int>(count),
+                      bit_mask);
   }
-  template <typename T> util::narrow32<T> simd_load_narrow(size_t lane_base) const {
-    assert(lane_base + util::native_width64 <= lane_count_);
-    return util::load_narrow<T>(data_ + lane_base);
-  }
-  template <typename T>
-  void simd_store_narrow(size_t lane_base, util::narrow32<T> value, uint64_t mask) const {
-    assert(lane_base + util::native_width64 <= lane_count_);
-    util::masked_store_narrow<T>(data_ + lane_base, value, mask);
-  }
-  template <typename T> util::native<T> simd_load64(const VgprStorage &hi, size_t lane_base) const {
-    assert(lane_count_ == hi.lane_count_);
-    assert(lane_base + util::native_width64 <= lane_count_);
-    return util::load64<T>(data_ + lane_base, hi.data_ + lane_base);
-  }
-  template <typename T>
-  void simd_store64(const VgprStorage &hi, size_t lane_base, util::native<T> value,
-                    uint64_t mask) const {
-    assert(lane_count_ == hi.lane_count_);
-    assert(lane_base + util::native_width64 <= lane_count_);
-    util::masked_store64<T>(data_ + lane_base, hi.data_ + lane_base, value, mask);
+
+  // Publish a complete window, retaining shared-register mirroring in this owner.
+  [[gnu::always_inline]] void store_chunk(uint32_t lane_base, uint32_t count,
+                                          const uint32_t *values, uint64_t mask,
+                                          uint32_t bit_mask = UINT32_MAX) const {
+    assert(lane_base <= lane_count_ && count <= lane_count_ - lane_base);
+    if (!count || !bit_mask) {
+      return;
+    }
+    if (!shared_) {
+      // Single-lane and small tuple writes are cheaper inline than dispatching.
+      if (count <= 4) {
+        for (uint32_t i = 0; i < count; ++i) {
+          if ((mask >> i) & 1) {
+            data_[lane_base + i] = (data_[lane_base + i] & ~bit_mask) | (values[i] & bit_mask);
+          }
+        }
+        return;
+      }
+      rj_array_copy_masked_u32(host_cpu_flags(), data_ + lane_base, values, static_cast<int>(count),
+                               mask, bit_mask);
+      return;
+    }
+    assert(lane_count_ == 64);
+    mask &= util::mask<uint64_t>(static_cast<int>(count));
+    if (!mask) {
+      return;
+    }
+    // Preserve ordered alias behavior, and avoid two bulk calls for sparse writes.
+    const uintptr_t source = reinterpret_cast<uintptr_t>(values);
+    const uintptr_t storage = reinterpret_cast<uintptr_t>(data_);
+    const bool aliases = source < storage + lane_count_ * sizeof(uint32_t) &&
+                         storage < source + count * sizeof(uint32_t);
+    if (aliases || std::popcount(mask) <= 2) {
+      for (; mask; mask &= mask - 1) {
+        const unsigned i = std::countr_zero(mask);
+        const auto lane = lane_base + i;
+        set_lane(lane, (data_[lane] & ~bit_mask) | (values[i] & bit_mask));
+      }
+      return;
+    }
+    // A later whole-word write of the high half supersedes its mirrored low write.
+    if (count == 64 && bit_mask == UINT32_MAX) {
+      mask &= ~(mask >> 32);
+    }
+    const auto cpu = host_cpu_flags();
+    for (uint32_t offset = 0; offset < count;) {
+      const uint32_t lane = lane_base + offset;
+      const uint32_t chunk = std::min(count - offset, 32U - lane % 32);
+      const uint64_t selected = (mask >> offset) & util::mask<uint64_t>(chunk);
+      if (selected) {
+        rj_array_copy_masked_u32(cpu, data_ + lane, values + offset, static_cast<int>(chunk),
+                                 selected, bit_mask);
+        // Mirror the complete updated word, including preserved bytes.
+        rj_array_copy_masked_u32(cpu, data_ + (lane ^ 32), data_ + lane, static_cast<int>(chunk),
+                                 selected, UINT32_MAX);
+      }
+      offset += chunk;
+    }
   }
 
 private:
   uint32_t *data_ = nullptr;
   uint32_t lane_count_ = 0;
+  bool shared_ = false;
 };
 
 /// @brief Non-owning read-only view of one physical VGPR.
@@ -98,19 +153,15 @@ public:
     assert(lane < lane_count_);
     return data_[lane];
   }
-  template <typename T> util::native<T> simd_load(size_t lane_base) const {
-    assert(lane_base + util::native_width_v<T> <= lane_count_);
-    return util::load<T>(data_ + lane_base);
-  }
-  template <typename T> util::narrow32<T> simd_load_narrow(size_t lane_base) const {
-    assert(lane_base + util::native_width64 <= lane_count_);
-    return util::load_narrow<T>(data_ + lane_base);
-  }
-  template <typename T>
-  util::native<T> simd_load64(const ConstVgprStorage &hi, size_t lane_base) const {
-    assert(lane_count_ == hi.lane_count_);
-    assert(lane_base + util::native_width64 <= lane_count_);
-    return util::load64<T>(data_ + lane_base, hi.data_ + lane_base);
+  // Copy a lane window without exposing the physical storage pointer.
+  void copy_to(uint32_t *values, uint32_t lane_base, uint32_t count,
+               uint32_t bit_mask = UINT32_MAX) const {
+    assert(lane_base <= lane_count_ && count <= lane_count_ - lane_base);
+    if (count == 0) {
+      return;
+    }
+    rj_array_copy_u32(host_cpu_flags(), values, data_ + lane_base, static_cast<int>(count),
+                      bit_mask);
   }
 
 private:
@@ -173,8 +224,9 @@ public:
   /// Validate encoding constraints deferred until the complete instruction is
   /// decoded. Literal sentinels may replace their provisional operands first.
   Result validate_encoding(const util::DiagnosticEmitter &emit_error = {}) const {
-    if (encoding_error_ == EncodingError::None) [[likely]]
+    if (encoding_error_ == EncodingError::None) [[likely]] {
       return Result::success();
+    }
     return emit_encoding_error(emit_error);
   }
 
@@ -291,6 +343,8 @@ public:
            "fieldless caps: writable/is_vgpr require reads_value");
     fieldless_ = true;
     decoded_vgpr_width_ = 0;
+    scalar_encoding_ = ScalarEncoding::None;
+    simd_vgpr_ = false;
     reads_value_ = reads_value;
     writable_ = writable;
     is_vgpr_ = is_vgpr;
@@ -326,21 +380,45 @@ public:
   /// @details Maps AMDGPU encoding ranges to a unified index space:
   ///   VGPRs 0-255, AccVGPRs 256-511. Only valid when is_vgpr() is true.
   [[nodiscard]] uint16_t unified_vgpr_index() const {
-    if (encoding_value_ >= 768)
+    if (encoding_value_ >= 768) {
       return static_cast<uint16_t>(encoding_value_ - 512);
-    if (encoding_value_ >= 512)
+    }
+    if (encoding_value_ >= 512) {
       return static_cast<uint16_t>(encoding_value_ - 256);
-    if (encoding_value_ >= 256)
+    }
+    if (encoding_value_ >= 256) {
       return static_cast<uint16_t>(encoding_value_ - 256);
+    }
     return static_cast<uint16_t>(encoding_value_);
   }
 
   /// @brief Decoded VGPR identity, with ACC in the unified 256+ register range.
   /// @details The current wave's MSB/GPR_IDX state is deliberately not applied here.
   [[nodiscard]] std::optional<RegisterRef> decoded_vgpr() const {
-    if (!decoded_vgpr_width_)
+    if (!decoded_vgpr_width_) {
       return std::nullopt;
+    }
     return RegisterRef{RegClass::VGPR, decoded_vgpr_index_, decoded_vgpr_width_};
+  }
+
+  enum class ScalarEncoding : uint8_t { None, Selector, Immediate };
+
+  /// Executable scalar selectors and word immediates can share the same raw bits.
+  /// A delegate supplies its own values regardless of the original encoding.
+  [[nodiscard]] ScalarEncoding decoded_scalar_encoding() const {
+    return delegate_ ? ScalarEncoding::None : scalar_encoding_;
+  }
+
+  /// Ordinary whole VGPRs with an execution backend support SIMD access.
+  /// Check the original selector and width because tuple extraction can adjust
+  /// either without changing the decoded reference. Dynamic indexing and
+  /// allocation bounds still have to be resolved against the issuing wave.
+  [[nodiscard]] std::optional<uint32_t> decoded_simd_vgpr() const {
+    if (!simd_vgpr_ || delegate_ || size_bits_ != 32 * decoded_vgpr_width_ ||
+        encoding_value_ != decoded_vgpr_index_ + (biased_vgpr_selector_ ? 256 : 0)) {
+      return std::nullopt;
+    }
+    return decoded_vgpr_index_;
   }
 
   /// @brief Number of consecutive VGPRs this operand spans.
@@ -432,8 +510,9 @@ public:
   /// delegated operands). Kernels gate SIMD fast paths on this predicate; if
   /// any source/dest reports false, the kernel falls back to its scalar loop.
   virtual bool simd_capable() const {
-    if (delegate_)
+    if (delegate_) {
       return delegate_->simd_capable();
+    }
     return false;
   }
 
@@ -452,17 +531,20 @@ private:
       delegate_->read_lane_chunk(wf, lane_base, count, out);
       return;
     }
-    for (uint32_t i = 0; i < count; ++i)
+    for (uint32_t i = 0; i < count; ++i) {
       out[i] = read_lane(wf, lane_base + i);
+    }
   }
 
   /// @brief Apply masked write of `vals[0..count)` to lanes
   /// `[lane_base, lane_base + count)`. Bit `i` of `mask` enables lane `i`.
   virtual void write_lane_chunk(amdgpu::Wavefront &wf, uint32_t lane_base, uint32_t count,
                                 const uint32_t *vals, uint64_t mask) const {
-    for (uint32_t i = 0; i < count; ++i)
-      if (mask & (1ULL << i))
+    for (uint32_t i = 0; i < count; ++i) {
+      if (mask & (1ULL << i)) {
         write_lane(wf, lane_base + i, vals[i]);
+      }
+    }
   }
 
 public:
@@ -491,11 +573,25 @@ protected:
 
   void defer_encoding_error(EncodingError error) { encoding_error_ = error; }
 
+  /// Called only with a captured AMDGPU execution backend. Keep the kind,
+  /// since a copy extracted from a wider operand can advance its selector.
+  void initialize_scalar_encoding(bool immediate, bool selector) {
+    if (immediate) {
+      scalar_encoding_ = ScalarEncoding::Immediate;
+    } else if (selector && static_cast<uint32_t>(encoding_value_) < 256) {
+      scalar_encoding_ = ScalarEncoding::Selector;
+    }
+  }
+
   /// Construction-only normalization of a selector into its decoded register.
   void initialize_vgpr_reference(uint16_t index) {
     decoded_vgpr_index_ = index;
     assert(size_bits_ >= 0);
     decoded_vgpr_width_ = static_cast<uint8_t>(std::max(1u, unsigned(size_bits_) / 32));
+    biased_vgpr_selector_ = encoding_value_ == index + 256;
+    simd_vgpr_ = index < 256 && size_bits_ == 32 * decoded_vgpr_width_ &&
+                 (encoding_value_ == index || biased_vgpr_selector_) &&
+                 execution_backend_available();
   }
 
   /// @brief Capability/role flags, immutable after decoded operands are ready.
@@ -517,7 +613,10 @@ protected:
   LaneInlineFloatFormat lane_inline_float_format_ : 2 = LaneInlineFloatFormat::F16;
   bool preserve_unwritten_bytes_ : 1 = false;
   EncodingError encoding_error_ = EncodingError::None;
-  bool vopd_source_ = false;
+  bool vopd_source_ : 1 = false;
+  ScalarEncoding scalar_encoding_ : 2 = ScalarEncoding::None;
+  bool simd_vgpr_ : 1 = false;
+  bool biased_vgpr_selector_ : 1 = false;
 
 private:
   // Private SIMD fast-path backend for RegisterAccess.
@@ -528,8 +627,9 @@ private:
   // as the operand-specific storage/notification backend for that facade.
 
   std::optional<uint32_t> simd_vgpr_base(const amdgpu::Wavefront &wf) const {
-    if (delegate_)
+    if (delegate_) {
       return delegate_->simd_vgpr_base(wf);
+    }
     return simd_vgpr_base_impl(wf);
   }
 
@@ -538,8 +638,9 @@ private:
   }
 
   amdgpu::ConstVgprStorage simd_vgpr_storage(const amdgpu::Wavefront &wf) const {
-    if (delegate_)
+    if (delegate_) {
       return delegate_->simd_vgpr_storage(wf);
+    }
     return simd_vgpr_storage_impl(wf);
   }
 
@@ -555,10 +656,6 @@ private:
     simd_notify_read_impl(wf, lane_mask, byte_mask);
   }
 
-  void simd_notify_read_mut(amdgpu::Wavefront &wf, uint64_t lane_mask, uint8_t byte_mask) const {
-    simd_notify_read_mut_impl(wf, lane_mask, byte_mask);
-  }
-
   void simd_notify_read64(const amdgpu::Wavefront &wf, uint64_t lane_mask,
                           uint8_t byte_mask) const {
     if (delegate_) {
@@ -566,10 +663,6 @@ private:
       return;
     }
     simd_notify_read64_impl(wf, lane_mask, byte_mask);
-  }
-
-  void simd_notify_read64_mut(amdgpu::Wavefront &wf, uint64_t lane_mask, uint8_t byte_mask) const {
-    simd_notify_read64_mut_impl(wf, lane_mask, byte_mask);
   }
 
   void simd_notify_write_mut(amdgpu::Wavefront &wf, uint64_t lane_mask, uint8_t byte_mask) const {
@@ -581,8 +674,9 @@ private:
   }
 
   amdgpu::ConstVgprStoragePair64 simd_vgpr_storage64(const amdgpu::Wavefront &wf) const {
-    if (delegate_)
+    if (delegate_) {
       return delegate_->simd_vgpr_storage64(wf);
+    }
     return simd_vgpr_storage64_impl(wf);
   }
 
@@ -632,19 +726,10 @@ private:
   virtual void simd_notify_read_impl(const amdgpu::Wavefront & /*wf*/, uint64_t /*lane_mask*/,
                                      uint8_t /*byte_mask*/) const {}
 
-  /// @brief Notify a read through a mutable destination operand, used by
-  /// dst-accumulate forms where vdst is both source and destination.
-  virtual void simd_notify_read_mut_impl(amdgpu::Wavefront & /*wf*/, uint64_t /*lane_mask*/,
-                                         uint8_t /*byte_mask*/) const {}
-
   /// @brief 64-bit counterpart of `simd_notify_read`; a per-lane f64/i64 read
   /// consumes two consecutive VGPRs, so VGPR operands notify both halves.
   virtual void simd_notify_read64_impl(const amdgpu::Wavefront & /*wf*/, uint64_t /*lane_mask*/,
                                        uint8_t /*byte_mask*/) const {}
-
-  /// @brief 64-bit counterpart of `simd_notify_read_mut`.
-  virtual void simd_notify_read64_mut_impl(amdgpu::Wavefront & /*wf*/, uint64_t /*lane_mask*/,
-                                           uint8_t /*byte_mask*/) const {}
 
   /// @brief Notify that this mutable destination operand's VGPR was written.
   /// No-op for non-VGPR operands.
@@ -685,8 +770,9 @@ private:
 /// decoded width.
 [[nodiscard]] inline RegisterRef wave_sized_register(const Operand &op, RegisterRef ref,
                                                      uint32_t wave_size) {
-  if (wave_size == 32 && ref.cls == RegClass::SGPR && op.is_wave_mask())
+  if (wave_size == 32 && ref.cls == RegClass::SGPR && op.is_wave_mask()) {
     ref.width = 1;
+  }
   return ref;
 }
 
@@ -756,12 +842,8 @@ private:
   amdgpu::VgprStoragePair64 simd_vgpr_storage64_mut_impl(amdgpu::Wavefront &wf) const override;
   void simd_notify_read_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask,
                              uint8_t byte_mask) const override;
-  void simd_notify_read_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
-                                 uint8_t byte_mask) const override;
   void simd_notify_read64_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask,
                                uint8_t byte_mask) const override;
-  void simd_notify_read64_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
-                                   uint8_t byte_mask) const override;
   void simd_notify_write_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
                                   uint8_t byte_mask) const override;
   void simd_notify_write64_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
@@ -778,8 +860,9 @@ private:
 class ScopedOperandDelegate {
 public:
   ScopedOperandDelegate(Operand &operand, Operand *delegate) noexcept {
-    if (!delegate)
+    if (!delegate) {
       return;
+    }
     operand_ = &operand;
     previous_ = operand.delegate();
     operand.set_delegate(delegate);
@@ -798,8 +881,9 @@ public:
 
 private:
   void restore() noexcept {
-    if (!operand_)
+    if (!operand_) {
       return;
+    }
     operand_->set_delegate(previous_);
     --active_count();
     operand_ = nullptr;

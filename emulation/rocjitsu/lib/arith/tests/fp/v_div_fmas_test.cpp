@@ -12,7 +12,6 @@
 #include <type_traits>
 
 namespace {
-
 // Literal exception contributions from the inherited rocjitsu model and the
 // old suite's gfx1201-validated cases. Test each cause alone, then accumulated;
 // an inactive exceptional lane must not contribute. No host flags are read.
@@ -52,7 +51,6 @@ const StatusCase status_cases_f64[] = {
      RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT},
     {0x0010000000000000ULL, 0x3feffffffffffffeULL, 0, 0},
 };
-
 } // namespace
 
 // Check division FMA results, conditional scaling, and supported FP status.
@@ -112,8 +110,7 @@ template <int Width, int Lanes, typename Call> static void check_rdna3_nan(Call 
   constexpr uint64_t snan = Width == 32 ? 0x7f800001ULL : 0x7ff0000000000001ULL;
   constexpr uint64_t quiet = Width == 32 ? 0x00400000ULL : 0x0008000000000000ULL;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    {
       for (uint64_t ieee : {uint64_t(0), RJ_ARITH_FP_IEEE_MODE}) {
         for (int operand : {0, 1, 2}) {
           Registers<8, Lanes> r;
@@ -121,8 +118,8 @@ template <int Width, int Lanes, typename Call> static void check_rdna3_nan(Call 
             write_fp(r.v + 2 * i, Lanes - 1, Width, i == operand ? snan : one);
           }
           uint32_t status = 0x80000000U;
-          ASSERT_EQ(call(cpu | semantics | ieee, Mask(1) << (Lanes - 1), 0, r.v + 6, r.v, r.v + 2,
-                         r.v + 4, Mask(0), &status),
+          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | ieee, Mask(1) << (Lanes - 1),
+                         0, r.v + 6, r.v, r.v + 2, r.v + 4, Mask(0), &status),
                     RJ_ARITH_SUCCESS);
           EXPECT_EQ(status, 0x80000000U);
           EXPECT_EQ(read_fp(r.v + 6, Lanes - 1, Width), snan | (ieee ? quiet : 0));
@@ -139,8 +136,29 @@ TEST(FpDivFmasGfx11, SignalingNan) {
   check_rdna3_nan<64, 64>(rj_arith_v_div_fmas_f64_w64);
 }
 
-namespace {
+TEST(FpDivFmasGfx950, SignalingNanAndGuards) {
+  check_rdna3_nan<32, 32>(rj_arith_v_div_fmas_f32_w32_gfx950);
+  check_rdna3_nan<32, 64>(rj_arith_v_div_fmas_f32_w64_gfx950);
+  check_rdna3_nan<64, 32>(rj_arith_v_div_fmas_f64_w32_gfx950);
+  check_rdna3_nan<64, 64>(rj_arith_v_div_fmas_f64_w64_gfx950);
+  using namespace rocjitsu::arith::test;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    Registers<8, 32> r;
+    write_fp(r.v, 0, 32, 0x3f800000U);
+    write_fp(r.v + 2, 0, 32, 0x3f800000U);
+    write_fp(r.v + 4, 0, 32, 0U);
+    EXPECT_EQ(rj_arith_v_div_fmas_f32_w32_gfx950(
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                  1U, RJ_ARITH_ALU_OMOD_2, r.v + 6, r.v, r.v + 2, r.v + 4, 0U, nullptr),
+              RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+    EXPECT_EQ(
+        rj_arith_v_div_fmas_f32_w32_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                                           1U, 0, r.v + 6, r.v, r.v + 2, r.v + 4, 0U, nullptr),
+        RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+  }
+}
 
+namespace {
 // Smallest-normal boundary captures with VCC clear. Tininess is judged after rounding at normal
 // precision: a value that reaches the smallest normal only on the subnormal grid still flushes
 // when MODE flushes outputs. C is the negative subnormal next to the smallest normal; the negative
@@ -198,8 +216,9 @@ void check_tiny(Call call, const Cases &cases) {
         write_fp(r.v + 2, lane, Width, sample.b);
         write_fp(r.v + 4, lane, Width, sample.c);
       }
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | sample.flags, ~Mask(0), 0, r.v + 6,
-                     r.v, r.v + 2, r.v + 4, sample.post_scale ? ~Mask(0) : Mask(0), nullptr),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | sample.flags, ~Mask(0), 0,
+                     r.v + 6, r.v, r.v + 2, r.v + 4, sample.post_scale ? ~Mask(0) : Mask(0),
+                     nullptr),
                 RJ_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         EXPECT_EQ(read_fp(r.v + 6, lane, Width), sample.expected) << lane;
@@ -207,7 +226,6 @@ void check_tiny(Call call, const Cases &cases) {
     }
   }
 }
-
 } // namespace
 
 // gfx1201 and gfx1100 give these results for both RDNA3 and gfx12 entry points.
@@ -222,8 +240,105 @@ TEST(FpDivFmas, TininessAfterRounding) {
   check_tiny<64, 64>(rj_arith_v_div_fmas_f64_w64, tiny_cases_f64);
 }
 
-namespace {
+// Compare backend policies on deterministic full-range operands and inherited gradual rounding.
+template <int Width, int Lanes, bool Older, typename Call> static void check_cdna_fmas(Call call) {
+  using namespace rocjitsu::arith::test;
+  using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
+  const auto input = make_fp_inputs<Width, Lanes>();
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (int sample = 0; sample < 64; ++sample) {
+      constexpr uint64_t semantics[] = {RJ_ARITH_SEMANTICS_LOOSE,
+                                        RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT};
+      uint64_t flags = semantics[sample % std::size(semantics)] | (uint64_t(sample & 3) << 24) |
+                       (sample & 4 ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0) |
+                       (sample & 8 ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0) |
+                       (sample & 16 ? RJ_ARITH_FP_IEEE_MODE : 0);
+      if (Older && (sample & 32)) {
+        flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+      }
+      const uint64_t mode = uint64_t((sample >> 2) & 3) * RJ_ARITH_ALU_OMOD_2 |
+                            (sample & 32 ? RJ_ARITH_ALU_CLAMP : 0) |
+                            (sample & 16 ? RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_ABS_C : 0);
+      const Mask exec_mask = Mask(0xaaaaaaaaaaaaaaaaULL) | 1;
+      const Mask condition = Mask(0xccccccccccccccccULL);
+      const int destination = sample & 1 ? 0 : 6;
+      auto expected = input, actual = input;
+      uint32_t status = 0x55;
+      ASSERT_EQ(call(flags, exec_mask, mode, expected.v + destination, expected.v, expected.v + 2,
+                     expected.v + 4, condition, nullptr),
+                0);
+      ASSERT_EQ(call(flags | cpu, exec_mask, mode, actual.v + destination, actual.v, actual.v + 2,
+                     actual.v + 4, condition, &status),
+                0);
+      EXPECT_EQ(status, 0x55U);
+      actual.expect_preserved(input, destination, Width / 32);
+      for (int reg = 0; reg < Width / 32; ++reg) {
+        for (int lane = 0; lane < Lanes; ++lane) {
+          EXPECT_EQ(actual.v[destination + reg][lane], expected.v[destination + reg][lane]);
+        }
+      }
+    }
+    // Cancellation and overflow expose the directed-rounding choices independently
+    // of the pseudorandom scalar/SIMD comparisons above.
+    constexpr uint64_t sign = 1ULL << (Width - 1);
+    constexpr uint64_t one = Width == 32 ? 0x3f800000ULL : 0x3ff0000000000000ULL;
+    constexpr uint64_t infinity = Width == 32 ? 0x7f800000ULL : 0x7ff0000000000000ULL;
+    for (unsigned rounding = 0; rounding < 4; ++rounding) {
+      for (int scenario = 0; scenario < 3; ++scenario) {
+        Registers<8, Lanes> boundary;
+        const uint64_t mode = scenario == 2 ? RJ_ARITH_ALU_OMOD_2 : 0;
+        for (int lane = 0; lane < Lanes; ++lane) {
+          const uint64_t negative = lane & 1 ? sign : 0;
+          write_fp(boundary.v, lane, Width, (scenario ? infinity - 1 : one) | negative);
+          write_fp(boundary.v + 2, lane, Width,
+                   scenario == 1 ? one + (1ULL << (Width == 32 ? 23 : 52)) : one);
+          write_fp(boundary.v + 4, lane, Width, scenario ? negative : one | (negative ^ sign));
+        }
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+                           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | (uint64_t(rounding) << 24),
+                       Mask(~Mask(0)), mode, boundary.v + 6, boundary.v, boundary.v + 2,
+                       boundary.v + 4, Mask(0), nullptr),
+                  0);
+        for (int lane = 0; lane < Lanes; ++lane) {
+          const uint64_t negative = lane & 1 ? sign : 0;
+          const bool to_infinity = rounding == 0 || rounding == (negative ? 2U : 1U);
+          const uint64_t expected = scenario ? negative | (to_infinity ? infinity : infinity - 1)
+                                    : rounding == 2 ? sign
+                                                    : 0;
+          EXPECT_EQ(read_fp(boundary.v + 6, lane, Width), expected);
+        }
+      }
+    }
+    // Half a minimum subnormal plus maximum subnormal rounds to minimum normal
+    // before OMOD. Rounding at normal precision and flushing first would return zero.
+    Registers<8, Lanes> boundary;
+    constexpr uint64_t hidden = 1ULL << (Width == 32 ? 23 : 52);
+    constexpr uint64_t half = Width == 32 ? 0x3f000000ULL : 0x3fe0000000000000ULL;
+    write_fp(boundary.v, 0, Width, half);
+    write_fp(boundary.v + 2, 0, Width, 1);
+    write_fp(boundary.v + 4, 0, Width, hidden - 1);
+    ASSERT_EQ(
+        call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+             Mask(1), RJ_ARITH_ALU_OMOD_2, boundary.v + 6, boundary.v, boundary.v + 2,
+             boundary.v + 4, Mask(0), nullptr),
+        0);
+    EXPECT_EQ(read_fp(boundary.v + 6, 0, Width), 2 * hidden);
+  }
+  EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, Mask(0), 0, nullptr, nullptr,
+                 nullptr, nullptr, Mask(0), nullptr),
+            RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+}
 
+TEST(CdnaDivFmas, Arithmetic) {
+  check_cdna_fmas<32, 32, true>(rj_arith_v_div_fmas_f32_w32_gfx942);
+  check_cdna_fmas<32, 64, true>(rj_arith_v_div_fmas_f32_w64_gfx942);
+  check_cdna_fmas<64, 32, true>(rj_arith_v_div_fmas_f64_w32_gfx942);
+  check_cdna_fmas<64, 64, true>(rj_arith_v_div_fmas_f64_w64_gfx942);
+  check_cdna_fmas<32, 32, false>(rj_arith_v_div_fmas_f32_w32_gfx1250);
+  check_cdna_fmas<64, 32, false>(rj_arith_v_div_fmas_f64_w32_gfx1250);
+}
+
+namespace {
 using rocjitsu::arith::test::DivOmodGfx11;
 
 // W7900 (gfx1100, ROCm 7.2) wave32 lanes captured on 2026-11-18 with the omod3 probe: the hardware
@@ -348,7 +463,6 @@ const DivOmodGfx11 omod_lanes_f64[] = {
     {"mul2 clamp keeps a NaN without DX10_CLAMP", 0x000, 0x7ff0000000000001, 0x3ff0000000000000, 0,
      0x7ff0000000000001, RJ_ARITH_ALU_OMOD_2 | RJ_ARITH_ALU_CLAMP},
 };
-
 } // namespace
 
 // Active RDNA3 OMOD is accepted in strict exact and reproduces the W7900 lanes at every CPU level.
@@ -366,22 +480,22 @@ TEST(FpDivFmasGfx11, CapturedOutputModifiers) {
 template <int Lanes, typename Call> static void check_omod_flushed_lane(Call call) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    {
       Registers<8, Lanes> r;
       for (int lane = 0; lane < Lanes; ++lane) {
         r.v[0][lane] = lane % 32 == 19 ? 0x00800000U : 0x3f800000U;
         r.v[2][lane] = 0x3f800000U;
         r.v[4][lane] = 0;
       }
-      ASSERT_EQ(call(cpu | semantics | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
                          RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
                      ~WaveMask<Lanes>(0), RJ_ARITH_ALU_OMOD_HALF, r.v + 6, r.v, r.v + 2, r.v + 4,
                      WaveMask<Lanes>(0), nullptr),
                 RJ_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         EXPECT_EQ(r.v[6][lane], lane % 32 == 19 ? 0x00000000U : 0x3f000000U)
-            << std::hex << cpu << '/' << semantics << " lane " << std::dec << lane;
+            << std::hex << cpu << '/' << RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT << " lane " << std::dec
+            << lane;
       }
     }
   }

@@ -270,10 +270,14 @@ amdsmi_status_t amdsmi_shut_down() {
   return amd::smi::AMDSmiSystem::getInstance().cleanup();
 }
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic error "-Wswitch"
 amdsmi_status_t amdsmi_status_code_to_string(amdsmi_status_t status, const char** status_string) {
   if (status_string == nullptr) {
     return AMDSMI_STATUS_INVAL;
   }
+  *status_string = nullptr;
+  // Add a case for every new amdsmi_status_t; a missing case fails the build (-Wswitch).
   switch (status) {
     case AMDSMI_STATUS_SUCCESS:
       *status_string = "AMDSMI_STATUS_SUCCESS: Call succeeded.";
@@ -298,6 +302,9 @@ amdsmi_status_t amdsmi_status_code_to_string(amdsmi_status_t status, const char*
       break;
     case AMDSMI_STATUS_API_FAILED:
       *status_string = "AMDSMI_STATUS_API_FAILED: API call failed.";
+      break;
+    case AMDSMI_STATUS_TIMEOUT:
+      *status_string = "AMDSMI_STATUS_TIMEOUT: Timeout in API call.";
       break;
     case AMDSMI_STATUS_RETRY:
       *status_string = "AMDSMI_STATUS_RETRY: Retry operation.";
@@ -362,6 +369,11 @@ amdsmi_status_t amdsmi_status_code_to_string(amdsmi_status_t status, const char*
       break;
     case AMDSMI_STATUS_DRIVER_NOT_LOADED:
       *status_string = "AMDSMI_STATUS_DRIVER_NOT_LOADED: Processor driver not loaded.";
+      break;
+    case AMDSMI_STATUS_MORE_DATA:
+      *status_string =
+          "AMDSMI_STATUS_MORE_DATA: There is more data than the buffer"
+          " size the user passed.";
       break;
     case AMDSMI_STATUS_NO_DATA:
       *status_string = "AMDSMI_STATUS_NO_DATA: No data was found for a given input.";
@@ -428,22 +440,15 @@ amdsmi_status_t amdsmi_status_code_to_string(amdsmi_status_t status, const char*
     case AMDSMI_STATUS_UNKNOWN_ERROR:
       *status_string = "AMDSMI_STATUS_UNKNOWN_ERROR: An unknown error occurred.";
       break;
-    default:
-      // The case above didn't have a match, so look up the amdsmi status in the rsmi
-      // status map
-      // If found, get the rsmi status string.  If not, return unknown error string
-      for (auto& iter : amd::smi::rsmi_status_map) {
-        if (iter.second == status) {
-          rsmi_status_string(iter.first, status_string);
-          return AMDSMI_STATUS_SUCCESS;
-        }
-      }
-      // Not found
-      *status_string = "An unknown error occurred";
-      return AMDSMI_STATUS_UNKNOWN_ERROR;
+  }
+  // A value outside the enum matches no case.
+  if (*status_string == nullptr) {
+    *status_string = "An unknown error occurred";
+    return AMDSMI_STATUS_UNKNOWN_ERROR;
   }
   return AMDSMI_STATUS_SUCCESS;
 }
+#pragma GCC diagnostic pop
 
 amdsmi_status_t amdsmi_get_socket_handles(uint32_t* socket_count,
                                           amdsmi_socket_handle* socket_handles) {
@@ -610,6 +615,37 @@ bool is_registered_node_handle(amdsmi_node_handle node_handle) {
   std::lock_guard<std::mutex> lk(g_node_mu);
   return g_node_registered_pointers.find(node_handle) != g_node_registered_pointers.end();
 }
+
+// amdgpu pm_dev_attr capability bit: this device is the node power manager
+// (enum amdgpu_pm_dev_attr, AMDGPU_PM_DEV_ATTR_NODE_MANAGER). Keep the bit
+// numbering in sync with PM_DEV_ATTR_SYS_METRICS_MANAGER in
+// amdsmi_cli/amdsmi_helpers.py.
+constexpr uint64_t kPmDevAttrNodeManager = 1ULL << 0;
+
+// Outcome of reading a device's pm_dev_attr capability bitmask from sysfs.
+// kAbsent means the file does not exist (older ASICs). kError means the file
+// exists but could not be read or parsed -- a driver problem, not an older
+// ASIC, so callers must not fall back to the legacy OAM-0 heuristic.
+enum class PmDevAttrRead { kAbsent, kOk, kError };
+
+PmDevAttrRead read_pm_dev_attr(const std::filesystem::path& device_dir, uint64_t* attr) {
+  const std::filesystem::path attr_path = device_dir / "pm_dev_attr";
+  std::error_code ec;
+  if (!std::filesystem::exists(attr_path, ec)) {
+    return PmDevAttrRead::kAbsent;
+  }
+  std::ifstream file(attr_path);
+  std::string line;
+  if (!file.is_open() || !std::getline(file, line)) {
+    return PmDevAttrRead::kError;
+  }
+  try {
+    *attr = std::stoull(line, nullptr, 0);
+  } catch (...) {
+    return PmDevAttrRead::kError;
+  }
+  return PmDevAttrRead::kOk;
+}
 }  // namespace
 
 amdsmi_status_t amdsmi_get_node_handle(amdsmi_processor_handle processor_handle,
@@ -620,20 +656,9 @@ amdsmi_status_t amdsmi_get_node_handle(amdsmi_processor_handle processor_handle,
     return AMDSMI_STATUS_INVAL;
   }
 
-  // Check if OAM ID is 0
-  amdsmi_asic_info_t asic_info;
-  amdsmi_status_t r = amdsmi_get_gpu_asic_info(processor_handle, &asic_info);
-  if (r != AMDSMI_STATUS_SUCCESS) {
-    return r;
-  }
-
-  if (asic_info.oam_id != 0) {
-    return AMDSMI_STATUS_NOT_SUPPORTED;
-  }
-
   // Get renderPath
   amdsmi_enumeration_info_t enumeration_info;
-  r = amdsmi_get_gpu_enumeration_info(processor_handle, &enumeration_info);
+  amdsmi_status_t r = amdsmi_get_gpu_enumeration_info(processor_handle, &enumeration_info);
   if (r != AMDSMI_STATUS_SUCCESS) {
     return r;
   }
@@ -643,6 +668,32 @@ amdsmi_status_t amdsmi_get_node_handle(amdsmi_processor_handle processor_handle,
   // Construct the path from /sys/class/drm/renderD* device
   fs::path drm_device_path = fs::path(amd::smi::test_hooks::SysfsDrmRoot()) /
                              ("renderD" + std::to_string(enumeration_info.drm_render)) / "device";
+
+  // Newer ASICs mark the node power manager via pm_dev_attr; on older ASICs
+  // the file is absent and the OAM-0 device is the node manager.
+  uint64_t pm_dev_attr = 0;
+  switch (read_pm_dev_attr(drm_device_path, &pm_dev_attr)) {
+    case PmDevAttrRead::kOk:
+      if (!(pm_dev_attr & kPmDevAttrNodeManager)) {
+        return AMDSMI_STATUS_NOT_SUPPORTED;
+      }
+      break;
+    case PmDevAttrRead::kError:
+      return AMDSMI_STATUS_FILE_ERROR;
+    case PmDevAttrRead::kAbsent: {
+      amdsmi_asic_info_t asic_info;
+      r = amdsmi_get_gpu_asic_info(processor_handle, &asic_info);
+      if (r != AMDSMI_STATUS_SUCCESS) {
+        return r;
+      }
+
+      if (asic_info.oam_id != 0) {
+        return AMDSMI_STATUS_NOT_SUPPORTED;
+      }
+      break;
+    }
+  }
+
   fs::path found_board;
 
   try {
@@ -1518,9 +1569,9 @@ amdsmi_status_t fill_cuid_info(const amdcuid_id_t& handle, amdsmi_cuid_info_t* i
   // The handle is the derived CUID.
   copy_cuid_string(handle, info->derived, sizeof(info->derived));
 
-  // The primary is CAP_SYS_ADMIN-gated at the source because its payload embeds
-  // the raw serial number. An unprivileged caller gets an empty string and a
-  // successful call: the derived CUID is what it is supposed to be reading.
+  // A temporary CUID has no primary, for any caller; a permanent one is
+  // root-only because its payload embeds the raw serial number. If a primary
+  // is available, copy it; otherwise leave the primary field empty.
   amdcuid_id_t primary = {};
   uint32_t length = sizeof(primary);
   const amdcuid_status_t primary_status =
@@ -1540,7 +1591,7 @@ amdsmi_status_t fill_cuid_info(const amdcuid_id_t& handle, amdsmi_cuid_info_t* i
   }
 
   // The auxiliary flag has no "unknown" encoding, so keeping the zero on a
-  // failed query would present an unestablished value as canonical. Fail with
+  // failed query would present an unestablished value as permanent. Fail with
   // the reason instead: an absent primary can say so with an empty string,
   // this cannot.
   bool temporary = false;
@@ -1552,7 +1603,7 @@ amdsmi_status_t fill_cuid_info(const amdcuid_id_t& handle, amdsmi_cuid_info_t* i
     return cuid_status_to_amdsmi(auxiliary_status);
   }
 
-  // A canonical CUID was keyed from its primary or published beside it, so a
+  // A permanent CUID was keyed from its primary or published beside it, so a
   // caller allowed to read the primary and not getting it has hit a fault. A
   // temporary CUID may have no primary behind it at all.
   if (primary_status != AMDCUID_STATUS_SUCCESS &&
@@ -6094,7 +6145,7 @@ amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle processor
   // The loop below only adds to *ec; without this it returns garbage for any
   // caller whose struct wasn't already zeroed (or is being reused).
   *ec = {};
-
+  amdsmi_status_t first_failure = AMDSMI_STATUS_SUCCESS;
   // Iterate through the ecc blocks
   for (auto block = AMDSMI_GPU_BLOCK_FIRST; block <= AMDSMI_GPU_BLOCK_LAST;
        block = (amdsmi_gpu_block_t)(block * 2)) {
@@ -6110,11 +6161,9 @@ amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle processor
       ec->uncorrectable_count += block_ec.uncorrectable_count;
       ec->deferred_count += block_ec.deferred_count;
     } else {
-      // Not propagated to the overall return status: AMDSMI_STATUS_NOT_SUPPORTED
-      // here is ambiguous (covers both "block genuinely unsupported" and "GPU
-      // mid-reset," both benign) and any other status would mean *ec below is a
-      // real undercount with no caller-visible signal -- tracked as a follow-up
-      // to properly distinguish and propagate the latter case.
+      // AMDSMI_STATUS_NOT_SUPPORTED is skipped: it covers both "block genuinely
+      // unsupported" and "GPU mid-reset," both benign. Any other status means
+      // *ec is an undercount, so the first such status is returned.
       std::ostringstream ss;
       ss << __PRETTY_FUNCTION__ << " | block 0x" << std::hex << block << std::dec << " ("
          << get_gpu_block_name(block) << ")"
@@ -6125,11 +6174,13 @@ amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle processor
         LOG_DEBUG(ss);
       } else {
         LOG_ERROR(ss);
+        if (first_failure == AMDSMI_STATUS_SUCCESS) {
+          first_failure = status;
+        }
       }
     }
   }
-
-  return AMDSMI_STATUS_SUCCESS;
+  return first_failure;
 }
 
 amdsmi_status_t amdsmi_get_gpu_cper_entries(amdsmi_processor_handle processor_handle,
@@ -6535,6 +6586,66 @@ amdsmi_status_t amdsmi_get_gpu_driver_info(amdsmi_processor_handle processor_han
   ss << __PRETTY_FUNCTION__ << " | Driver version: " << info->driver_version << "\n"
      << " | Driver date: " << info->driver_date << "\n"
      << " | Driver name: " << info->driver_name << "\n"
+     << " | Returning: " << smi_amdgpu_get_status_string(status, false);
+  LOG_INFO(ss);
+  return status;
+}
+
+// rpm is slow to start, so the amdgpu-kmod versions of the running kernel are kept. A failed
+// lookup is asked again after kKmodRetryInterval.
+static KmodVersionCache g_kmod_version_cache{kRpmPath};
+
+static std::vector<std::string> amdgpu_kmod_versions(std::string_view release) {
+  return g_kmod_version_cache.versions(release);
+}
+
+amdsmi_status_t amdsmi_get_gpu_driver_info_v2(amdsmi_processor_handle processor_handle,
+                                              amdsmi_driver_info_v2_t* info) {
+  AMDSMI_CHECK_INIT();
+
+  amd::smi::AMDSmiGPUDevice* gpu_device = nullptr;
+  amdsmi_status_t status = get_gpu_device_from_handle(processor_handle, &gpu_device);
+  if (status != AMDSMI_STATUS_SUCCESS) return status;
+#ifdef ENABLE_WSL_BACKEND
+  // Check feature support before nullptr so NOT_SUPPORTED takes priority over INVAL.
+  if (auto* b = gpu_device->backend()) return b->GetDriverInfoV2(info);
+#endif
+
+  if (info == nullptr) {
+    return AMDSMI_STATUS_INVAL;
+  }
+  std::memset(info, 0, sizeof(*info));
+
+  amdsmi_driver_info_t base{};
+  status = amdsmi_get_gpu_driver_info(processor_handle, &base);
+  if (status != AMDSMI_STATUS_SUCCESS) {
+    return status;
+  }
+  std::memcpy(info->driver_version, base.driver_version, sizeof(info->driver_version));
+  std::memcpy(info->driver_date, base.driver_date, sizeof(info->driver_date));
+  std::memcpy(info->driver_name, base.driver_name, sizeof(info->driver_name));
+
+  // The package lookup is best effort: when it fails, the package fields stay empty.
+  utsname uts{};
+  if (uname(&uts) != 0) {
+    uts = utsname{};
+  }
+  status = smi_amdgpu_get_driver_versions(base.driver_version, kAmdgpuDkmsRoot, uts,
+                                          amdgpu_kmod_versions, info);
+
+  const char* package_name = "none";
+  if (info->driver_package == AMDSMI_DRIVER_PACKAGE_DKMS) {
+    package_name = "amdgpu-dkms";
+  } else if (info->driver_package == AMDSMI_DRIVER_PACKAGE_KMOD) {
+    package_name = "amdgpu-kmod";
+  }
+  std::ostringstream ss;
+  ss << __PRETTY_FUNCTION__ << " | Driver version: " << info->driver_version << "\n"
+     << " | Driver kernel version: " << info->driver_kernel_version << "\n"
+     << " | amdgpu driver version: " << info->amdgpu_driver_version << "\n"
+     << " | Driver build version: " << info->driver_build_version << "\n"
+     << " | Driver full version: " << info->driver_full_version << "\n"
+     << " | Driver package: " << package_name << "\n"
      << " | Returning: " << smi_amdgpu_get_status_string(status, false);
   LOG_INFO(ss);
   return status;
