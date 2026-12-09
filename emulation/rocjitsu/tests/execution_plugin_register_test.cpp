@@ -3799,6 +3799,55 @@ TEST(ExecutionPluginTest, MfmaSnapshotsReadBeforeFullWaveWritesAndSkipConstantAc
   }
 }
 
+TEST(ExecutionPluginTest, Gfx950WideI8MfmaReadsAllBLanesRegardlessOfBlgp) {
+  PluginFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*num_wf_slots=*/1, "cdna4"));
+  auto *cu = fixture.cu();
+  auto *wave = cu->dispatch_wf(0, 0, 104, 256);
+  ASSERT_NE(wave, nullptr);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
+  ASSERT_NE(decoder, nullptr);
+  constexpr uint32_t A = 0, B = 16, C = 32, D = 64;
+  const uint32_t base = wave->vgpr_alloc().base;
+  for (uint32_t reg = 0; reg < 4; ++reg) {
+    for (uint32_t lane = 0; lane < 64; ++lane) {
+      wave->debug_write_vgpr(A + reg, lane, 0x01010101u);
+      wave->debug_write_vgpr(B + reg, lane, lane < 32 ? 0x01010101u : 0x03030303u);
+    }
+  }
+  auto *plugin = fixture.attach_ordering_plugin();
+  for (const auto &[opcode, k, result_regs] :
+       {std::tuple{cdna4::kVMfmaI3216x16x64I8Vop3pMfma, 64u, 4u},
+        std::tuple{cdna4::kVMfmaI3232x32x32I8Vop3pMfma, 32u, 16u}}) {
+    for (uint16_t src2 : {uint16_t{128}, uint16_t{256 + C}}) {
+      for (uint8_t blgp = 0; blgp < 8; ++blgp) {
+        SCOPED_TRACE(std::format("k={} src2={} blgp={}", k, src2, blgp));
+        const auto words = cdna4::build_vop3p_mfma(
+            opcode, {.vdst = D, .src0 = 256 + A, .src1 = 256 + B, .src2 = src2, .blgp = blgp});
+        auto inst = decoder->decode_window(words);
+        ASSERT_TRUE(inst.succeeded());
+        plugin->events.clear();
+        ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wave).succeeded());
+        // Half the products use B=1 and half use B=3, even with a broadcast encoded.
+        EXPECT_EQ(cu->read_vgpr_storage(base + D, 0), 2 * k);
+        std::vector<uint32_t> reads{A, A + 1, A + 2, A + 3, B, B + 1, B + 2, B + 3};
+        if (src2 == 256 + C) {
+          for (uint32_t reg = 0; reg < result_regs; ++reg) {
+            reads.push_back(C + reg);
+          }
+        }
+        expect_vgpr_read_set(vgpr_read_events(*plugin), base, reads, UINT64_MAX);
+        const auto writes = vgpr_write_events(*plugin);
+        ASSERT_EQ(writes.size(), result_regs);
+        for (uint32_t reg = 0; reg < result_regs; ++reg) {
+          EXPECT_EQ(writes[reg].physical_reg, base + D + reg);
+          EXPECT_EQ(writes[reg].lane_mask, UINT64_MAX);
+        }
+      }
+    }
+  }
+}
+
 // Register observers, such as the race detector, must see the same (register, lane) reads and
 // writes from the snapshot path as from the per-element forced-scalar path, including when
 // cbsz/abid or blgp broadcast part of a register. The snapshot path writes each destination
@@ -3809,26 +3858,33 @@ TEST(ExecutionPluginTest, MfmaSnapshotObservationsMatchForcedScalar) {
   using Run = std::function<void(ComputeUnitCore &, uint32_t)>;
   struct Case {
     std::string name;
+    uint32_t result_regs;
+    uint32_t blgp;
     Run run;
     bool uses_snapshot = true;
   };
+  // BLGP selects all lanes, a half-wave, or a quarter-wave of the B operand.
+  constexpr uint64_t b_lanes[] = {
+      UINT64_MAX, 0xffffffffu, UINT64_C(0xffffffff00000000), UINT64_MAX,
+      0xffffu,    0xffff0000u, UINT64_C(0xffff00000000),     UINT64_C(0xffff000000000000)};
   std::vector<Case> cases;
   for (uint32_t acc : {ACC_FROM_VGPR, 0u}) {
     for (const auto &[m, k, batch] : {std::tuple{16u, 4u, 1u}, std::tuple{4u, 4u, 4u}}) {
       cases.push_back({std::format("f64 {}x{}x{}x{} acc={}", m, m, k, batch, acc),
-                       [=](ComputeUnitCore &cu, uint32_t vb) {
+                       2 * m * m * batch / 64, 0, [=](ComputeUnitCore &cu, uint32_t vb) {
                          rocjitsu::test::execute_mfma_f64_shape(cu, m, m, k, batch, vb + D, vb + A,
                                                                 vb + B, vb + C, acc, 7);
                        }});
     }
     for (const auto &[m, k, batch] :
-         {std::tuple{16u, 64u, 1u}, std::tuple{32u, 32u, 1u}, std::tuple{32u, 16u, 1u},
-          std::tuple{16u, 32u, 1u}, std::tuple{16u, 16u, 1u}, std::tuple{32u, 8u, 1u},
-          std::tuple{32u, 4u, 2u}, std::tuple{16u, 4u, 4u}, std::tuple{4u, 4u, 16u}}) {
+         {std::tuple{32u, 16u, 1u}, std::tuple{16u, 32u, 1u}, std::tuple{16u, 16u, 1u},
+          std::tuple{32u, 8u, 1u}, std::tuple{32u, 4u, 2u}, std::tuple{16u, 4u, 4u},
+          std::tuple{4u, 4u, 16u}}) {
       for (uint32_t cbsz = 0; (1u << cbsz) <= batch; ++cbsz) {
         for (uint32_t blgp = 0; blgp < 8; ++blgp) {
           cases.push_back({std::format("i8 {}x{}x{}x{} acc={} cbsz={} blgp={}", m, m, k, batch, acc,
                                        cbsz, blgp),
+                           m * m * batch / 64, blgp,
                            [=](ComputeUnitCore &cu, uint32_t vb) {
                              rocjitsu::test::execute_mfma_i8(cu, m, m, k, batch, vb + D, vb + A,
                                                              vb + B, vb + C, acc, cbsz,
@@ -3839,11 +3895,11 @@ TEST(ExecutionPluginTest, MfmaSnapshotObservationsMatchForcedScalar) {
         }
       }
     }
-    for (const auto &[k, bits] : {std::pair{1u, 32u}, std::pair{2u, 16u}, std::pair{4u, 16u}}) {
+    for (const auto &[k, bits] : {std::pair{1u, 32u}, std::pair{4u, 16u}}) {
       for (uint32_t cbsz = 0; cbsz <= 4; ++cbsz) {
         for (uint32_t blgp = 0; blgp < 8; ++blgp) {
           cases.push_back({std::format("f32 4x4x{}x16 acc={} cbsz={} blgp={}", k, acc, cbsz, blgp),
-                           [=](ComputeUnitCore &cu, uint32_t vb) {
+                           4, blgp, [=](ComputeUnitCore &cu, uint32_t vb) {
                              if (bits == 32) {
                                rocjitsu::test::execute_mfma_f32_shape<4, 4, 1, 16>(
                                    cu, vb + D, vb + A, vb + B, vb + C, acc, cbsz, 1, blgp);
@@ -3859,7 +3915,7 @@ TEST(ExecutionPluginTest, MfmaSnapshotObservationsMatchForcedScalar) {
       for (const auto &[a_fmt, b_fmt] :
            {std::pair{0U, 0U}, std::pair{0U, 4U}, std::pair{2U, 3U}, std::pair{4U, 1U}}) {
         cases.push_back({std::format("f8f6f4 {}x{} acc={} a={} b={}", m, m, acc, a_fmt, b_fmt),
-                         [=](ComputeUnitCore &cu, uint32_t vb) {
+                         m * m / 64, 0, [=](ComputeUnitCore &cu, uint32_t vb) {
                            if (m == 16) {
                              rocjitsu::test::execute_mfma_mixed_shape<16>(
                                  cu, vb + D, vb + A, vb + B, vb + C, acc, a_fmt, b_fmt);
@@ -3901,7 +3957,12 @@ TEST(ExecutionPluginTest, MfmaSnapshotObservationsMatchForcedScalar) {
         observe(test.run, true, scalar_reads, scalar_writes, scalar_write_counts));
     EXPECT_EQ(snapshot_reads, scalar_reads);
     EXPECT_EQ(snapshot_writes, scalar_writes);
-    ASSERT_FALSE(snapshot_write_counts.empty());
+    EXPECT_EQ(snapshot_reads[B], b_lanes[test.blgp]);
+    ASSERT_EQ(snapshot_write_counts.size(), test.result_regs);
+    for (uint32_t reg = 0; reg < test.result_regs; ++reg) {
+      EXPECT_EQ(snapshot_writes[D + reg], UINT64_MAX) << "v" << D + reg;
+      EXPECT_EQ(snapshot_write_counts[D + reg], 1u) << "v" << D + reg;
+    }
     for (const auto &[reg, count] : snapshot_write_counts) {
       if (test.uses_snapshot) {
         EXPECT_EQ(count, 1u) << "v" << reg;
