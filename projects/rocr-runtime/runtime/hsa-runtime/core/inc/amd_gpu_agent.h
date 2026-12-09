@@ -325,6 +325,15 @@ class GpuAgent : public GpuAgentInt {
     return rocr::os::Ffs(m);
   }
 
+  // @brief First idle engine in a preferred-engine mask, else 0.
+  inline uint32_t FirstFreeSdmaEngine(uint32_t engine_mask) {
+    for (uint32_t m = engine_mask; m; m &= m - 1) {
+      const uint32_t idx = rocr::os::Ffs(m);
+      if (DmaEngineIsFree(idx)) return idx;
+    }
+    return 0;
+  }
+
   // @brief Override from core::Agent.
   hsa_status_t DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
                             uint32_t num_ops,

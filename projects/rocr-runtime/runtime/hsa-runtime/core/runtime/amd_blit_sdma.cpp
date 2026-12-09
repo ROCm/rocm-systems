@@ -3389,6 +3389,10 @@ template <bool useGCR, bool scopeFields> uint64_t BlitSdma<useGCR, scopeFields>:
   return bytes_queued_ - bytes_written_[WrapIntoRing(hw_read_index)];
 }
 
+template <bool useGCR, bool scopeFields> bool BlitSdma<useGCR, scopeFields>::Idle() {
+  return atomic::Load(&cached_commit_index_, std::memory_order_acquire) == *queue_rptr_;
+}
+
 template class BlitSdma<false, false>;  // BlitSdmaV4
 template class BlitSdma<true, false>;   // BlitSdmaV5
 template class BlitSdma<false, true>;   // BlitSdmaV6
