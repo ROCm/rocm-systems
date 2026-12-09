@@ -19,10 +19,12 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "common/IsolatedChildSkip.hpp"
@@ -95,12 +97,38 @@ RcclProfV8SnapshotFn loadPlugin(uint32_t cpuClock, bool gpuClockSync) {
   return snapshot;
 }
 
+// A synchronized stream only means the kernels finished: the profiler thread observes the
+// device's KernelCh counters asynchronously, so one snapshot taken right after the loop can
+// see none of them. ProfilerKernelChMPITests::waitForDrain polls for the same reason. Wait
+// for the count to stop growing rather than for a fixed number, since how many channels a
+// collective uses is not fixed here.
+void drainGpuEvents(RcclProfV8SnapshotFn snapshot, RcclProfV8Stats* out) {
+  constexpr auto kTimeout = std::chrono::seconds(5);
+  constexpr auto kQuiet = std::chrono::milliseconds(50);
+  const auto deadline = std::chrono::steady_clock::now() + kTimeout;
+  uint64_t seen = 0;
+  auto lastChange = std::chrono::steady_clock::now();
+  for (;;) {
+    snapshot(out);
+    const auto now = std::chrono::steady_clock::now();
+    if (out->gpuEvents != seen) {
+      seen = out->gpuEvents;
+      lastChange = now;
+    } else if (seen > 0 && now - lastChange >= kQuiet) {
+      return;
+    }
+    if (now >= deadline) return;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
+
 // One grouped AllReduce per rank, repeated iters times, with the stats taken before teardown.
 // Returns false when a fatal assertion already failed.
-// loopStart, when asked for, is sampled after setup so a caller can measure the iteration
-// loop alone: *before covers ncclCommInitAll, which is long enough to hide a compressed span.
+// drainGpu waits for the asynchronous KernelCh events instead of snapshotting once.
+// pauseMs, when set, sleeps that long on the host at the half-way point, so the collectives
+// before and after it are separated by an interval this process timed itself.
 bool runGroupedAllReduce(int ranks, int iters, RcclProfV8SnapshotFn snapshot, RcclProfV8Stats* out, uint64_t* before,
-                         uint64_t* after, clockid_t clk, uint64_t* loopStart = nullptr) {
+                         uint64_t* after, clockid_t clk, bool drainGpu = false, int pauseMs = 0) {
   constexpr size_t kCount = 1024;
   std::vector<ncclComm_t> comms(ranks);
   std::vector<hipStream_t> streams(ranks);
@@ -116,8 +144,8 @@ bool runGroupedAllReduce(int ranks, int iters, RcclProfV8SnapshotFn snapshot, Rc
     EXPECT_EQ(hipStreamCreate(&streams[r]), hipSuccess);
     EXPECT_EQ(hipMalloc(&bufs[r], kCount * sizeof(float)), hipSuccess);
   }
-  if (loopStart != nullptr) *loopStart = clockNs(clk);
   for (int i = 0; i < iters; ++i) {
+    if (pauseMs > 0 && i == iters / 2) std::this_thread::sleep_for(std::chrono::milliseconds(pauseMs));
     EXPECT_EQ(ncclGroupStart(), ncclSuccess);
     for (int r = 0; r < ranks; ++r)
       EXPECT_EQ(ncclAllReduce(bufs[r], bufs[r], kCount, ncclFloat, ncclSum, comms[r], streams[r]), ncclSuccess);
@@ -125,7 +153,11 @@ bool runGroupedAllReduce(int ranks, int iters, RcclProfV8SnapshotFn snapshot, Rc
     for (int r = 0; r < ranks; ++r) EXPECT_EQ(hipStreamSynchronize(streams[r]), hipSuccess);
   }
   *after = clockNs(clk);
-  snapshot(out);
+  if (drainGpu) {
+    drainGpuEvents(snapshot, out);
+  } else {
+    snapshot(out);
+  }
   for (int r = 0; r < ranks; ++r) {
     EXPECT_EQ(ncclCommDestroy(comms[r]), ncclSuccess);
     EXPECT_EQ(hipStreamDestroy(streams[r]), hipSuccess);
@@ -195,13 +227,17 @@ TEST(ProfilerV8Timestamp, KernelChannelEventsMapOntoSelectedCpuClock) {
     // The anchor is taken on the profiler thread and refreshed about once a second, so the
     // first KernelCh events can arrive before it is valid: iterate rather than ask for one.
     constexpr int kIters = 64;
+    // Long enough that an unscaled wall_clock64() span could not reach half of it on any
+    // supported tick rate, short enough not to lengthen the test noticeably.
+    constexpr int kPauseMs = 200;
     if (!hasGpus(kRanks)) return;
     RcclProfV8SnapshotFn snapshot = loadPlugin(kCpuClockMonotonic, /*gpuClockSync=*/true);
     if (snapshot == nullptr) return;
 
     RcclProfV8Stats s;
-    uint64_t before = 0, after = 0, loopStart = 0;
-    ASSERT_TRUE(runGroupedAllReduce(kRanks, kIters, snapshot, &s, &before, &after, CLOCK_MONOTONIC, &loopStart));
+    uint64_t before = 0, after = 0;
+    ASSERT_TRUE(runGroupedAllReduce(kRanks, kIters, snapshot, &s, &before, &after, CLOCK_MONOTONIC,
+                                    /*drainGpu=*/true, /*pauseMs=*/kPauseMs));
 
     EXPECT_EQ(s.gpuClockSync, 1u) << "the plugin did not ask for gpuClockSync";
     ASSERT_GT(s.gpuEvents, 0u) << "no KernelCh events delivered, so the mapping was never exercised"
@@ -219,13 +255,17 @@ TEST(ProfilerV8Timestamp, KernelChannelEventsMapOntoSelectedCpuClock) {
         << "KernelCh tsCpu far after the collectives that produced it: not mapped onto CLOCK_MONOTONIC";
     // Containment on its own also holds when the counter is left in raw wall_clock64() ticks:
     // that only shrinks each event's offset from the anchor, and the 0.95-1.05 slope clamp in
-    // profilerClockCalibUpdate() rejects the correction. Requiring the span to track the loop
-    // is what fails if the hipDeviceAttributeWallClockRate scaling is dropped.
+    // profilerClockCalibUpdate() rejects the correction. What catches an unscaled counter is
+    // the span, which shrinks by the same tick rate. Compare it against the pause this process
+    // timed, not against the whole loop: the first iteration carries channel setup and
+    // dominates the loop, and the device publishes into a MAX_PROFILER_EVENTS_PER_CHANNEL ring
+    // the profiler thread may not drain in time, so the span covers only part of the loop.
+    // Half the pause leaves room for events lost from either side of it.
     ASSERT_GT(s.gpuMaxTs, s.gpuMinTs) << "every KernelCh event mapped onto a single instant";
-    const uint64_t loopNs = after - loopStart;
-    EXPECT_GE(s.gpuMaxTs - s.gpuMinTs, loopNs / 2)
-        << "KernelCh span " << (s.gpuMaxTs - s.gpuMinTs) << " ns covers under half of the " << loopNs
-        << " ns iteration loop: the GPU counter was not scaled onto the CPU clock";
+    const uint64_t pauseNs = (uint64_t)kPauseMs * 1000000ull;
+    EXPECT_GE(s.gpuMaxTs - s.gpuMinTs, pauseNs / 2)
+        << "KernelCh span " << (s.gpuMaxTs - s.gpuMinTs) << " ns does not cover half the " << pauseNs
+        << " ns pause the collectives straddle: the GPU counter was not scaled onto the CPU clock";
   });
 }
 

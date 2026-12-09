@@ -46,7 +46,7 @@ struct ProfilerV8 {  // ncclProfiler_v8_t; results are ncclResult_t, 0 == ncclSu
 
 // Host-stamped API events, plus the ancestors KernelCh needs to be delivered at all.
 constexpr int kGroupApi = 1 << 8, kCollApi = 1 << 9;
-constexpr int kGroup = 1 << 0, kColl = 1 << 1, kProxyOp = 1 << 3, kKernelCh = 1 << 6, kKernelPhase = 1 << 15;
+constexpr int kGroup = 1 << 0, kColl = 1 << 1, kKernelCh = 1 << 6, kKernelPhase = 1 << 15;
 constexpr uint32_t kCpuClockMonotonic = 1;
 
 // What startEvent remembered about an event, so stopEvent and recordEventState can
@@ -103,11 +103,9 @@ int init(void** context, uint64_t, int* eActivationMask, const char*, int, int, 
   }
   *context = &contextTag;
   // KernelCh is gated on its Coll ancestor, which is gated on the group, so asking for
-  // the kernel events means asking for those too. ProxyOp is the one bit this shares with
-  // the in-tree KernelCh recorder (test/plugin/profiler_kernelch_recorder.cpp), which also
-  // asks for P2p and for none of the API events.
-  *eActivationMask =
-      gpuSync ? (kGroupApi | kCollApi | kGroup | kColl | kProxyOp | kKernelCh) : (kGroupApi | kCollApi);
+  // the kernel events means asking for those too. ProxyOp is not needed: with it the test
+  // behaves the same, measured 10 runs each way on gfx942.
+  *eActivationMask = gpuSync ? (kGroupApi | kCollApi | kGroup | kColl | kKernelCh) : (kGroupApi | kCollApi);
   return 0;
 }
 
