@@ -32,9 +32,13 @@ if(
             OUTPUT_STRIP_TRAILING_WHITESPACE
             ERROR_QUIET
         )
-        if(HIPCONFIG_PATH)
+        # hipconfig still prints a path that no longer exists, for example a
+        # stale HIP_PATH; then ROCm counts as absent and PATH is searched.
+        if(IS_DIRECTORY "${HIPCONFIG_PATH}")
             set(_AMDSMI_ROCM_PATH "${HIPCONFIG_PATH}")
             message(STATUS "Found ROCm via hipconfig: ${_AMDSMI_ROCM_PATH}")
+        elseif(HIPCONFIG_PATH)
+            message(WARNING "hipconfig reports ROCm at ${HIPCONFIG_PATH}, which is not a directory; searching PATH")
         endif()
     endif()
 

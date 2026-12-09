@@ -53,8 +53,9 @@ AMD SMI selects a Clang compiler in the following priority order:
 
 The build uses **`hipconfig --path`** for tool-based ROCm discovery.
 
-**If ROCm is installed** (hipconfig found), only ROCm's LLVM directories,
-`<rocm-path>/lib/llvm/bin` and then `<rocm-path>/llvm/bin`, are searched:
+**If ROCm is installed** (hipconfig found, and the path it reports is a
+directory), only ROCm's LLVM directories, `<rocm-path>/lib/llvm/bin` and then
+`<rocm-path>/llvm/bin`, are searched:
 
 1. `amdclang++` and `amdclang`
 2. `clang++` and `clang`
@@ -62,8 +63,9 @@ The build uses **`hipconfig --path`** for tool-based ROCm discovery.
 There is no fallback to the system clang++, so ROCm and system toolchains are
 not mixed.
 
-**If ROCm is not installed** (hipconfig not found), PATH is searched for
-`clang++` and `clang` (for example `/usr/bin/clang++`).
+**If ROCm is not installed** (hipconfig not found, or the path it reports is not
+a directory, as with a stale `HIP_PATH`), PATH is searched for `clang++` and
+`clang` (for example `/usr/bin/clang++`).
 
 Both compilers of a pair must run (`--version`): a name on PATH can be a ccache
 link with no compiler behind it.
@@ -151,6 +153,10 @@ make -j $(nproc)
 ```
 
 ### Troubleshooting compiler detection
+
+**If cmake warns "hipconfig reports ROCm at ..., which is not a directory":**
+`HIP_PATH` most likely points to a removed ROCm installation. Fix or unset it,
+or the build uses clang++ from PATH instead of ROCm's.
 
 **If cmake fails with "No suitable C++ compiler found (amdclang++ or clang++)":**
 

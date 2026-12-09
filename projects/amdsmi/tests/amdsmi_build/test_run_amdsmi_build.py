@@ -232,8 +232,20 @@ class ClangToolchainPresentTests(unittest.TestCase):
     def test_cc_cxx_from_environment_skip_the_search(self):
         self.assertTrue(self._present(CC="gcc", CXX="g++"))
 
+    def test_hipconfig_path_that_is_not_a_directory_searches_path(self):
+        # A stale HIP_PATH makes hipconfig print a directory that is gone.
+        _write_tool(self.bin, "clang++")
+        _write_tool(self.bin, "clang")
+        a_file = Path(self.tmpdir.name) / "file"
+        a_file.write_text("", encoding="utf-8")
+        for path in (Path(self.tmpdir.name) / "gone", a_file):
+            with self.subTest(path=path):
+                _write_tool(self.bin, "hipconfig", f"echo {path}")
+                self.assertTrue(self._present())
+
     def test_rocm_install_searches_only_rocm_llvm(self):
         rocm = Path(self.tmpdir.name) / "rocm"
+        rocm.mkdir()
         _write_tool(self.bin, "hipconfig", f"echo {rocm}")
         _write_tool(self.bin, "clang++")
         _write_tool(self.bin, "clang")
@@ -289,8 +301,13 @@ class InstallClangTests(unittest.TestCase):
 
     def test_skips_install_when_rocm_lacks_llvm(self):
         # CMake searches only ROCm's LLVM once hipconfig finds ROCm.
+        (Path(self.tmpdir.name) / "rocm").mkdir()
         _write_tool(self.bin, "hipconfig", f"echo {self.tmpdir.name}/rocm")
         self._install().assert_not_called()
+
+    def test_installs_clang_when_hipconfig_path_is_not_a_directory(self):
+        _write_tool(self.bin, "hipconfig", f"echo {self.tmpdir.name}/gone")
+        self._install().assert_called_once()
 
 
 class SummarizeTests(unittest.TestCase):

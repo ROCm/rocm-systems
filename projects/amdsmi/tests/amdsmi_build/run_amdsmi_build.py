@@ -537,19 +537,23 @@ def _compiler_runs(path: Optional[str]) -> bool:
 
 
 def _hipconfig_rocm_path() -> str:
-    """ROCm path from `hipconfig --path`, as CMakeLists.txt finds it; "" if none."""
+    """ROCm path from `hipconfig --path`, as CMakeLists.txt finds it; "" if none.
+
+    Like CMake, ignore a path that is not a directory (a stale HIP_PATH).
+    """
     hipconfig = shutil.which("hipconfig")
     if not hipconfig:
         return ""
     try:
-        return subprocess.run(
+        path = subprocess.run(
             [hipconfig, "--path"],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             universal_newlines=True,
-        ).stdout.strip()
+        ).stdout.rstrip()
     except OSError:
         return ""
+    return path if os.path.isdir(path) else ""
 
 
 def clang_toolchain_present() -> bool:
