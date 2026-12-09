@@ -113,9 +113,6 @@ overhead by dropping the device and layout wraps; see
 Tracing cannot be combined with attaching to a running process, and cannot be
 combined with a PC-sampling-only profile.
 
-Profile preserves each pass's raw marker and counter CSVs with the
-`ml_api_trace` prefix.
-
 ### Collect only what the question needs
 
 Never run a full profile. It replays the application once per counter pass and

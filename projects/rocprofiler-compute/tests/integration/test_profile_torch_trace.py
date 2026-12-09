@@ -594,15 +594,14 @@ def test_torch_trace_user_range_and_backward_thread_in_marker_csv(
             app_name="simple_net_user_range_backward_thread",
         )
         assert returncode == 0
-        marker_files = list(Path(workload_dir).glob("**/*marker_api_trace.csv.gz"))
-        assert marker_files
+        marker_files = sorted(Path(workload_dir).glob("markers_*.csv.gz"))
+        assert marker_files, "No markers CSV from the native tool"
         functions = []
         thread_ids = set()
         for marker_file in marker_files:
-            with csv_compression.open_gzip_csv_read(marker_file) as f:
-                for row in csv.DictReader(f):
-                    functions.append(row["Function"])
-                    thread_ids.add(row["Thread_Id"])
+            for row in read_native_csv(marker_file, NATIVE_MARKER_COLUMNS):
+                functions.append(row["message"])
+                thread_ids.add(row["tid"])
         assert any(fn == "Fc1_UserDefinedMarker" for fn in functions)
         assert any("torch.Tensor.backward" in fn for fn in functions)
         assert len(thread_ids) >= 2

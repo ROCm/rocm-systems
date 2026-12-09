@@ -15,8 +15,7 @@ already does.
 
 The tree has two type-naming styles. `pc_sampling_collector/` uses `*_t` snake
 case, following rocprofiler-sdk's own style, and so do some types in
-`rocprofiler_compute_tool/` that sit directly on the sdk's API. Everything
-written since uses PascalCase.
+`rocprofiler_compute_tool/` that sit directly on the sdk's API.
 
 Both styles are accepted, so nothing existing has to move. A new type reads best
 when it matches the types around it. Do not rename existing types, and do not

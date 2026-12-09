@@ -247,11 +247,11 @@ TEST_F(TestRocprofilerComputeTool, DISABLED_ProvidedIntersectingRanges_Throws)
     EXPECT_THROW(rocprofiler_configure(1, "", 1, &m_client_id), std::runtime_error);
 }
 
-TEST_F(TestRocprofilerComputeTool, OnToolInit_CreatesContext)
+TEST_F(TestRocprofilerComputeTool, OnToolInit_CreatesPostHsaAndPreHsaContexts)
 {
     const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
     cfg->initialize(nullptr, cfg->tool_data);
-    EXPECT_EQ(m_sdk_wrapper->get_created_contexts().size(), 1u);
+    EXPECT_EQ(m_sdk_wrapper->get_created_contexts().size(), 2u);
 }
 
 TEST_F(TestRocprofilerComputeTool, OnToolInit_ConfiguresDispatchCountingService)
@@ -327,12 +327,13 @@ TEST_F(TestRocprofilerComputeTool, OnFiniWithNonEmptyCountersAndKernelFiltering_
 // sees it before HSA loads. The HSA-touching start_context must stay deferred
 // to the intercept callback (regression guard for the fork deadlock when the
 // tool is preloaded into non-GPU processes).
-TEST_F(TestRocprofilerComputeTool, ToolInit_ConfiguresCountingServiceButDoesNotStartContext)
+TEST_F(TestRocprofilerComputeTool, ToolInit_ConfiguresCountingServiceButStartsOnlyThePreHsaContext)
 {
     const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
     ASSERT_EQ(cfg->initialize(nullptr, cfg->tool_data), 0);
     EXPECT_EQ(m_sdk_wrapper->get_dispatch_counting_service_info().size(), 1u);
-    EXPECT_TRUE(m_sdk_wrapper->get_started_contexts().empty());
+    EXPECT_EQ(m_sdk_wrapper->get_started_contexts(),
+              std::vector<uint64_t>{m_sdk_wrapper->get_created_contexts()[1]});
 }
 
 // Without requested counters there is nothing to collect, so tool_init must not
@@ -343,7 +344,8 @@ TEST_F(TestRocprofilerComputeTool, ToolInit_WithoutRequestedCounters_DoesNotConf
     const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
     ASSERT_EQ(cfg->initialize(nullptr, cfg->tool_data), 0);
     EXPECT_TRUE(m_sdk_wrapper->get_dispatch_counting_service_info().empty());
-    EXPECT_TRUE(m_sdk_wrapper->get_started_contexts().empty());
+    EXPECT_EQ(m_sdk_wrapper->get_started_contexts(),
+              std::vector<uint64_t>{m_sdk_wrapper->get_created_contexts()[1]});
 }
 
 TEST_F(TestRocprofilerComputeTool, ToolInit_WithoutRequestedCounters_StillTracesKernelDispatches)
@@ -358,7 +360,7 @@ TEST_F(TestRocprofilerComputeTool, ToolInit_WithoutRequestedCounters_StillTraces
                             { return service.kind == ROCPROFILER_CALLBACK_TRACING_KERNEL_DISPATCH; }));
 }
 
-TEST_F(TestRocprofilerComputeTool, ToolInit_WithMlApiTrace_TracesRoctxRangesAndMarks)
+TEST_F(TestRocprofilerComputeTool, ToolInit_WithMlApiTrace_TracesRoctxRangesBeforeHsaLoads)
 {
     m_input_parameters->set_ml_api_trace("1");
     const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
@@ -378,6 +380,9 @@ TEST_F(TestRocprofilerComputeTool, ToolInit_WithMlApiTrace_TracesRoctxRangesAndM
                   ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxThreadRangeA,
                   ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxProcessRangeA}));
     EXPECT_EQ(markers->callback_args, cfg->tool_data);
+    EXPECT_EQ(markers->context, m_sdk_wrapper->get_created_contexts()[1]);
+    EXPECT_EQ(m_sdk_wrapper->get_started_contexts(),
+              std::vector<uint64_t>{m_sdk_wrapper->get_created_contexts()[1]});
 }
 
 TEST_F(TestRocprofilerComputeTool, ToolInit_WithoutMlApiTrace_DoesNotTraceMarkers)
@@ -415,9 +420,8 @@ TEST_F(TestRocprofilerComputeTool, HsaInterceptCallback_StartsContext)
     ASSERT_EQ(m_sdk_wrapper->get_hsa_intercept_registration_info().size(), 1u);
     const auto reg = m_sdk_wrapper->get_hsa_intercept_registration_info()[0];
     reg.callback(ROCPROFILER_HSA_TABLE, 0, 0, nullptr, 0, reg.user_data);
-    EXPECT_EQ(m_sdk_wrapper->get_started_contexts().size(), 1u);
-    compare_counter_config_ids(m_sdk_wrapper->get_created_contexts(),
-                               m_sdk_wrapper->get_started_contexts());
+    const auto& created = m_sdk_wrapper->get_created_contexts();
+    compare_counter_config_ids({created[1], created[0]}, m_sdk_wrapper->get_started_contexts());
 }
 
 // The SDK may fire the HSA intercept callback more than once. Context start
@@ -430,7 +434,7 @@ TEST_F(TestRocprofilerComputeTool, HsaInterceptCallback_IsIdempotent)
     const auto reg = m_sdk_wrapper->get_hsa_intercept_registration_info()[0];
     reg.callback(ROCPROFILER_HSA_TABLE, 0, 0, nullptr, 0, reg.user_data);
     reg.callback(ROCPROFILER_HSA_TABLE, 0, 0, nullptr, 0, reg.user_data);
-    EXPECT_EQ(m_sdk_wrapper->get_started_contexts().size(), 1u);
+    EXPECT_EQ(m_sdk_wrapper->get_started_contexts().size(), 2u);
 }
 
 // If HSA loads after tool_fini has run, the callback must not start a context
@@ -443,7 +447,8 @@ TEST_F(TestRocprofilerComputeTool, HsaInterceptCallback_AfterToolFini_IsNoOp)
     cfg->finalize(cfg->tool_data);
     const auto reg = m_sdk_wrapper->get_hsa_intercept_registration_info()[0];
     reg.callback(ROCPROFILER_HSA_TABLE, 0, 0, nullptr, 0, reg.user_data);
-    EXPECT_TRUE(m_sdk_wrapper->get_started_contexts().empty());
+    EXPECT_EQ(m_sdk_wrapper->get_started_contexts(),
+              std::vector<uint64_t>{m_sdk_wrapper->get_created_contexts()[1]});
 }
 
 TEST_F(TestRocprofilerComputeTool, RocprofilerConfigure_NamesTheAgentsFile)
@@ -488,7 +493,7 @@ TEST_F(TestRocprofilerComputeTool, HsaInterceptCallback_AgentQueryFails_StillSta
     reg.callback(ROCPROFILER_HSA_TABLE, 0, 0, nullptr, 0, reg.user_data);
 
     EXPECT_TRUE(get_tool_data(cfg)->agents.empty());
-    EXPECT_EQ(m_sdk_wrapper->get_started_contexts().size(), 1u);
+    EXPECT_EQ(m_sdk_wrapper->get_started_contexts().size(), 2u);
 }
 
 TEST_F(TestRocprofilerComputeTool, PcSamplingWithoutCounters_InitializesDispatchTracing)

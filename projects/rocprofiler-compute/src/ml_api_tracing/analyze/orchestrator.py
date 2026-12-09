@@ -61,9 +61,8 @@ def process_ml_api_trace_output(
         pairs = load_ml_api_trace_pairs(Path(workload_dir))
         if not pairs:
             console_warning(
-                "No marker files with corresponding counter files found. "
-                "Ensure profiling was done with ML API tracing enabled "
-                "(e.g., via '--trace-ml-api')."
+                "No ROCTX ranges were found. Check that the application opens "
+                "ROCTX ranges or runs an ML framework named in '--trace-ml-api'."
             )
             return
         _build_ml_api_call_trees(workload, pairs)

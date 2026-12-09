@@ -101,7 +101,7 @@ def test_load_pairs_prefers_the_markers_and_dispatches_from_the_native_tool(
     )
 
 
-def test_load_pairs_skips_a_native_tool_pass_without_markers(
+def test_load_pairs_keeps_a_native_tool_pass_without_markers_with_no_ranges(
     tmp_path, write_native_tool_ml_api_pass
 ):
     write_native_tool_ml_api_pass(tmp_path, "pmc_perf_0", dispatches=[(1, 5, 20, 30)])
@@ -114,7 +114,23 @@ def test_load_pairs_skips_a_native_tool_pass_without_markers(
 
     pairs = load_ml_api_trace_pairs(tmp_path)
 
-    assert [pair.counter_df["Correlation_ID"].tolist() for pair in pairs] == [[7]]
+    assert [len(pair.marker_df) for pair in pairs] == [0, 1]
+    assert [pair.counter_df["Correlation_ID"].tolist() for pair in pairs] == [[5], [7]]
+
+
+def test_load_pairs_keeps_an_empty_range_name_from_the_native_tool(
+    tmp_path, write_native_tool_ml_api_pass
+):
+    write_native_tool_ml_api_pass(
+        tmp_path,
+        "pmc_perf_0",
+        dispatches=[(1, 7, 20, 30)],
+        markers=[(4, 7, 10, 100, "")],
+    )
+
+    pairs = load_ml_api_trace_pairs(tmp_path)
+
+    assert pairs[0].marker_df["Function"].tolist() == [""]
 
 
 def test_load_pairs_reads_the_rocpd_conversion_without_markers_from_the_native_tool(

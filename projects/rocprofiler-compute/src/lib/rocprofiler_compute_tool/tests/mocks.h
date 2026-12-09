@@ -75,7 +75,8 @@ public:
 
     struct callback_tracing_service_info
     {
-        rocprofiler_callback_tracing_kind_t          kind = ROCPROFILER_CALLBACK_TRACING_NONE;
+        uint64_t                                     context = 0;
+        rocprofiler_callback_tracing_kind_t          kind    = ROCPROFILER_CALLBACK_TRACING_NONE;
         std::vector<rocprofiler_tracing_operation_t> operations;
         void*                                        callback_args = nullptr;
     };

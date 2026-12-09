@@ -67,12 +67,17 @@ def load_ml_api_trace_pairs(workload_dir: Path) -> List[MlApiTracePair]:
             for artifact in pass_artifacts
             if artifact.markers is not None
         ]
-        if not marker_frames:
-            continue
+        # A pass without ranges keeps an empty marker table, so analyze still
+        # checks its kernels and compares it with the other passes.
+        marker_df = (
+            pd.concat(marker_frames, ignore_index=True)
+            if marker_frames
+            else pd.DataFrame(columns=list(_REQUIRED_MARKER_COLUMNS))
+        )
         counter_rows = file_io.read_native_counter_rows(workload_dir, pass_artifacts)
         pairs.append(
             MlApiTracePair(
-                marker_df=pd.concat(marker_frames, ignore_index=True),
+                marker_df=marker_df,
                 counter_df=_normalize_counter_trace_dataframe(
                     counter_rows, f"from the native tool for pass {fbase}"
                 ),
@@ -93,7 +98,8 @@ def _read_native_tool_marker_csv(pid: int, marker_path: Path) -> pd.DataFrame:
     fills GUID, as it does for the counters from the native tool."""
     marker_df = (
         pd
-        .read_csv(marker_path, dtype={"message": str})
+        # An empty range name stays an empty string rather than a missing value.
+        .read_csv(marker_path, dtype={"message": str}, keep_default_na=False)
         .rename(columns=_NATIVE_TOOL_MARKER_COLUMNS)
         .assign(GUID=pid)
         # The tool writes ranges as they close; analyze expects them by start.

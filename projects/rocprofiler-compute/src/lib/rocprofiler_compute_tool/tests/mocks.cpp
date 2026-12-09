@@ -121,6 +121,7 @@ void MockInputParameters::unset_kernel_filter_range()
 // MockSdkWrapper
 void MockSdkWrapper::create_context(rocprofiler_context_id_t* context_id)
 {
+    context_id->handle = m_created_contexts.size() + 1;
     m_created_contexts.push_back(context_id->handle);
 }
 
@@ -147,7 +148,10 @@ void MockSdkWrapper::configure_callback_tracing_service(rocprofiler_context_id_t
                                                         void* callback_args)
 {
     m_callback_tracing_service_info.push_back(
-        callback_tracing_service_info{kind, {operations, operations + operations_count}, callback_args});
+        callback_tracing_service_info{context_id.handle,
+                                      kind,
+                                      {operations, operations + operations_count},
+                                      callback_args});
 }
 
 void MockSdkWrapper::start_context(rocprofiler_context_id_t context_id)
