@@ -2505,6 +2505,125 @@ TEST_F(AsyncOffload, poolWorkDoesNotWaitForTheSubmittingThread)
     ASSERT_EQ(slot, 1U);
 }
 
+// An abandoned op must be marked failed before its stream is released: the stream may reach a copy kernel
+// next, and the kernel only does nothing if it sees the failure. These tests hold abandon() back with a
+// running host function, so the marker they see can only have come from the release path.
+struct AsyncOffloadAbandonRace : public AsyncOffload {
+    // Starts abandon() on another thread and waits until it has set the flag and is waiting.
+    void startAbandon()
+    {
+        abandoner = std::thread{[this] {
+            op->abandon();
+            abandon_returned = true;
+        }};
+        std::this_thread::sleep_for(100ms);
+        ASSERT_FALSE(abandon_returned);
+    }
+    void TearDown() override
+    {
+        if (abandoner.joinable()) {
+            abandoner.join();
+        }
+    }
+    std::thread       abandoner;
+    std::atomic<bool> abandon_returned{false};
+};
+
+TEST_F(AsyncOffloadAbandonRace, queuedTaskMarksFailureBeforeReleasingTheStream)
+{
+    makeOp(&slot);
+    {
+        AsyncCallback host_function{*op};
+        holdNextTask();
+        op->offload(work);
+        startAbandon();
+
+        // The task skips its work. By the time it has released the stream, the op is marked failed.
+        held();
+        EXPECT_EQ(slot, 1U);
+        EXPECT_EQ(op->bytes_transferred_internal, -hipFileInternalError);
+        EXPECT_FALSE(abandon_returned);
+    }
+    abandoner.join();
+}
+
+TEST_F(AsyncOffloadAbandonRace, taskAbandonedDuringItsWorkMarksFailureBeforeReleasingTheStream)
+{
+    static std::atomic<bool> in_work;
+    static std::atomic<bool> finish_work;
+    in_work     = false;
+    finish_work = false;
+    makeOp(&slot);
+    std::thread worker;
+    {
+        AsyncCallback host_function{*op};
+        EXPECT_CALL(masync_monitor, runTask).WillOnce([&worker](auto task) {
+            worker = std::thread{std::move(task)};
+        });
+        op->offload([](AsyncOp *running_op) {
+            in_work = true;
+            while (!finish_work) {
+                std::this_thread::sleep_for(1ms);
+            }
+            running_op->bytes_transferred_internal = 42;
+        });
+        while (!in_work) {
+            std::this_thread::sleep_for(1ms);
+        }
+        startAbandon();
+
+        finish_work = true;
+        worker.join();
+        EXPECT_EQ(slot, 1U);
+        EXPECT_EQ(op->bytes_transferred_internal, -hipFileInternalError);
+        EXPECT_FALSE(abandon_returned);
+    }
+    abandoner.join();
+}
+
+TEST_F(AsyncOffloadAbandonRace, stageWithoutWorkMarksFailureBeforeReleasingTheStream)
+{
+    makeOp(&slot);
+    op->bytes_transferred_internal = 4096;
+    {
+        AsyncCallback host_function{*op};
+        startAbandon();
+
+        op->offload(nullptr);
+        EXPECT_EQ(slot, 1U);
+        EXPECT_EQ(op->bytes_transferred_internal, -hipFileInternalError);
+        EXPECT_FALSE(abandon_returned);
+    }
+    abandoner.join();
+}
+
+TEST_F(AsyncOffloadAbandonRace, stageWithWorkMarksFailureBeforeReleasingTheStream)
+{
+    makeOp(&slot);
+    op->bytes_transferred_internal = 4096;
+    {
+        AsyncCallback host_function{*op};
+        startAbandon();
+
+        EXPECT_CALL(masync_monitor, runTask).Times(0);
+        op->offload(work);
+        EXPECT_EQ(slot, 1U);
+        EXPECT_EQ(op->bytes_transferred_internal, -hipFileInternalError);
+        EXPECT_FALSE(abandon_returned);
+    }
+    abandoner.join();
+}
+
+// A stage of an op that wasn't abandoned leaves its result alone when it has no work to do.
+TEST_F(AsyncOffload, stageWithoutWorkKeepsTheResultOfALiveOp)
+{
+    makeOp(&slot);
+    op->bytes_transferred_internal = 4096;
+    op->offload(nullptr);
+    ASSERT_EQ(slot, 1U);
+    ASSERT_EQ(op->bytes_transferred_internal, 4096);
+}
+
 // A host function may be reading or writing the caller's memory, so a failed submission must not
 // return to the caller while one is running.
 TEST_F(AsyncOffload, abandonWaitsForRunningHostFunction)
