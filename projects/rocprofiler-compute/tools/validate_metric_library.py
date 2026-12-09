@@ -35,11 +35,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 # Make src/ importable.
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 from rocprof_compute_soc.metric_library import loader
-from rocprof_compute_soc.metric_views.loader import (
-    iter_view_rows,
-    load_views,
-    row_metric_ids,
-)
+from rocprof_compute_soc.metric_views.loader import load_views, view_metric_ids
 from utils.metrics.expression import build_eval_string
 from utils.mi_gpu_spec import mi_gpu_specs
 from utils.utils_common import canonical_config_arch
@@ -159,11 +155,7 @@ def unshown_metric_errors(metric_dir: Path) -> List[str]:
     errors = []
     for arch in loader.METRIC_LIBRARY_PARENT_ARCH:
         library = loader.MetricLibrary.load(metric_dir, arch)
-        shown = {
-            metric_id
-            for _, row in iter_view_rows(load_views(arch))
-            for metric_id in row_metric_ids(row)
-        }
+        shown = set(view_metric_ids(load_views(arch)))
         errors.extend(
             f"[{arch}] {metric_id}: no metric view shows it"
             for metric_id in library.metrics

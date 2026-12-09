@@ -17,9 +17,11 @@ from threading import Thread
 from typing import Set
 from unittest.mock import Mock
 
-from memory_chart.loader import Layouts, PanelConfigs
+from memory_chart.loader import Layouts
 from rocprof_compute_soc.metric_library import loader
+from rocprof_compute_soc.metric_views.analysis_views import arch_panel_configs
 from utils import csv_compression
+from utils.utils_common import MEMORY_CHART_PANEL_ID
 
 ROOT = os.path.dirname(os.path.dirname(__file__))
 src_candidate = os.path.join(ROOT, "src")
@@ -35,7 +37,7 @@ def memory_chart_archs() -> list[str]:
     return sorted(
         arch
         for arch in loader.METRIC_LIBRARY_PARENT_ARCH
-        if PanelConfigs.for_arch(arch)
+        if MemoryChartPanels.for_arch(arch)
     )
 
 
@@ -247,3 +249,18 @@ def normalize_kernel_name(name: str) -> str:
 def normalize_kernel_names(names: Set[str]) -> Set[str]:
     """Return the normalized form of each name in ``names``."""
     return {normalize_kernel_name(name) for name in names}
+
+
+class MemoryChartPanels:
+    """The memory chart panel config of each arch, built once from its metric views
+    and metric library."""
+
+    _by_arch = {}
+
+    @classmethod
+    def for_arch(cls, arch):
+        """Return the memory chart panel config of arch, or None if its views have no
+        memory chart."""
+        if arch not in cls._by_arch:
+            cls._by_arch[arch] = arch_panel_configs(arch).get(MEMORY_CHART_PANEL_ID)
+        return cls._by_arch[arch]
