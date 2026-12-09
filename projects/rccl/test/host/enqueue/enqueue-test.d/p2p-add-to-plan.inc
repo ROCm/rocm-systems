@@ -637,10 +637,10 @@ TEST_F(EnqueueMicrotest, AddP2pToPlan_Gfx94ChunkSize_BoundsTheWiden) {
   ExpectGfx94RecvProtoLL(large, 128 << 10, 0);
 }
 
-// AlltoAll NET receive-peer hint envelope (enqueue.cc:1864). The stages either side are
-// covered elsewhere -- derivation in init-test.cc, the minPeers merge in proxy-test.cc, the
-// handoff to the plugin in net-test.cc -- so a regression in this link alone would leave all
-// of them green.
+// AlltoAll NET receive-peer hint envelope (enqueue.cc:1864), the cases either side of
+// AddP2pToPlan_AlltoAllProxyOpsCarryA2aPeerEnvelope above: it pins that an AlltoAll round
+// carries the envelope, these pin which half of the round decides and that a non-AlltoAll
+// round carries nothing.
 
 namespace {
 
@@ -724,12 +724,6 @@ void ExpectA2aEnvelope(ncclFunc_t recvCollAPI, ncclFunc_t sendCollAPI, int expec
 
 }  // namespace
 
-// The envelope reaches both directions' ops: the recv hint bounds the plugin's receive side, and the send op
-// travels the same NET connection, so it carries the same concurrency the schedule promises.
-TEST_F(EnqueueMicrotest, AddP2pToPlan_AlltoAll_ProxyOpsCarryTheCommsA2aPeerEnvelope) {
-  ExpectA2aEnvelope(ncclFuncAlltoAll, ncclFuncAlltoAll, /*expectMin=*/2, /*expectMax=*/5);
-}
-
 // Control: SendRecv leaves the hint unset, so the plugin keeps the per-comm envelope
 // populateCommNetAttrs installed at connect time instead of a per-transfer AlltoAll one.
 TEST_F(EnqueueMicrotest, AddP2pToPlan_SendRecv_ProxyOpsLeaveThePeerEnvelopeUndefined) {
@@ -743,8 +737,9 @@ TEST_F(EnqueueMicrotest, AddP2pToPlan_AlltoAllOnTheRecvHalfOnly_LeavesThePeerEnv
 }
 
 // The other half of that asymmetry: the send task alone decides, so an AlltoAll send half carries the
-// envelope even when the recv half is a plain Recv. A gate that required both halves would pass the
-// three cases above and fail only this one.
+// envelope even when the recv half is a plain Recv. A gate that required both halves to be AlltoAll
+// would pass the two controls above and AddP2pToPlan_AlltoAllProxyOpsCarryA2aPeerEnvelope, and fail
+// only this one.
 TEST_F(EnqueueMicrotest, AddP2pToPlan_AlltoAllOnTheSendHalfOnly_ProxyOpsCarryThePeerEnvelope) {
   ExpectA2aEnvelope(ncclFuncSend, ncclFuncAlltoAll, /*expectMin=*/2, /*expectMax=*/5);
 }
