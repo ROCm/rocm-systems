@@ -7798,6 +7798,200 @@ InstrumentationOptions callable_capability_options(const KernelDescriptorInfo &k
           .cdna5_spacing = Cdna5CallableSpacing::ConservativeKnownProducers};
 }
 
+struct Fp32BoundaryFixture {
+  std::vector<uint32_t> words;
+  uint64_t first_wmma_offset;
+  uint64_t interior_offset;
+  uint64_t second_wmma_offset;
+};
+
+Fp32BoundaryFixture fp32_boundary_fixture(uint8_t reuse) {
+  constexpr IsaFamily arch = IsaFamily::Cdna5;
+  Fp32BoundaryFixture fixture;
+  fixture.words.push_back(build_s_nop(0, arch).value());
+  for (uint16_t reg = 8; reg < 16; ++reg)
+    fixture.words.push_back(build_v_mov_b32_src(reg, 128, arch).value());
+  for (const uint16_t reg : {16, 17, 24, 25})
+    fixture.words.push_back(build_v_mov_b32_src(reg, 242, arch).value()); // Float 1.0.
+  const auto append_wmma = [&](uint8_t controls) {
+    const std::array<uint32_t, 2> words =
+        cdna5::build_vop3p(cdna5::kVWmmaF3216x16x4F32Vop3p,
+                           {.vdst = 8,
+                            .opsel = static_cast<uint8_t>((controls & 1) ? 4 : 0),
+                            .opsel_hi_2 = static_cast<uint8_t>((controls & 2) ? 1 : 0),
+                            .src0 = 272,
+                            .src1 = 280,
+                            .src2 = 264,
+                            .opsel_hi = 3});
+    fixture.words.insert(fixture.words.end(), words.begin(), words.end());
+  };
+  fixture.first_wmma_offset = fixture.words.size() * sizeof(uint32_t);
+  append_wmma(0);
+  fixture.interior_offset = fixture.words.size() * sizeof(uint32_t);
+  fixture.words.push_back(build_s_nop(0, arch).value());
+  fixture.second_wmma_offset = fixture.words.size() * sizeof(uint32_t);
+  // Reused A/B values and their producer stay untouched between both WMMAs.
+  append_wmma(reuse);
+  fixture.words.push_back(cdna5::build_vop1(cdna5::kVNopVop1)[0]);
+  fixture.words.push_back(build_s_endpgm(arch).value());
+  return fixture;
+}
+
+TEST(InstrumentorCallableCapability, Fp32WmmaBoundariesKeepReuseSequencesAndGuestRegisters) {
+  constexpr IsaFamily arch = IsaFamily::Cdna5;
+  constexpr uint32_t machine = EF_AMDGPU_MACH_AMDGCN_GFX1250;
+  std::vector<uint32_t> probe_words;
+  for (uint16_t reg = 8; reg < 18; ++reg)
+    probe_words.push_back(build_v_mov_b32_src(reg, 128, arch).value());
+  for (const uint16_t reg : {24, 25})
+    probe_words.push_back(build_v_mov_b32_src(reg, 128, arch).value());
+  probe_words.push_back(build_s_setpc_b64(30, arch).value());
+  const std::vector<uint8_t> body = make_amdgpu_probe_elf("fp32_boundary", probe_words, machine);
+  const AmdGpuCodeObject probe(body.data(), body.size());
+  for (const uint8_t reuse : {0, 1, 2, 3}) {
+    SCOPED_TRACE(reuse);
+    const Fp32BoundaryFixture fixture = fp32_boundary_fixture(reuse);
+    const std::vector<uint8_t> image = test::with_resource_metadata(
+        make_kernarg_kernel_elf(fixture.words, 0, machine, kTestKernargSize, true, 3, 0, 3),
+        {{"test_kernel", kTestKernargSize, 32, 64, 0}});
+    const AmdGpuCodeObject object(image.data(), image.size());
+    ASSERT_TRUE(object.is_valid());
+    const Section &text = *object.text_sections().front();
+    const std::vector<KernelDescriptorInfo> kernels =
+        scan_kernel_descriptors(image, text.sectionOffset(), text.size());
+    ASSERT_EQ(kernels.size(), 1u);
+    for (const bool explicit_entry : {false, true}) {
+      for (const InstrumentationKind kind :
+           {InstrumentationKind::KernelEntry, InstrumentationKind::KernelExit}) {
+        SCOPED_TRACE(explicit_entry);
+        SCOPED_TRACE(static_cast<unsigned>(kind));
+        Instrumentor instrumentor(object, arch,
+                                  callable_capability_options(kernels.front(), explicit_entry));
+        instrumentor.add_point(
+            {.anchor_offset = kind == InstrumentationKind::KernelEntry
+                                  ? 0
+                                  : fixture.words.size() * sizeof(uint32_t) - sizeof(uint32_t),
+             .kind = kind,
+             .probe_obj = &probe,
+             .probe_symbol = "fp32_boundary",
+             .probe_args = kind == InstrumentationKind::KernelExit ? std::vector{probe_arg_vgpr(8)}
+                                                                   : std::vector<ProbeArgValue>{}});
+        const Instrumentor::ValidationResult validation = instrumentor.validate_points();
+        ASSERT_TRUE(validation.errors.empty()) << validation.errors.front();
+        EXPECT_FALSE(validation.callable_capability_error);
+        ASSERT_EQ(validation.sites.size(), 1u);
+        const InstrumentedCodeObject result = instrumentor.patch();
+        ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+        EXPECT_FALSE(result.callable_capability_error);
+        ASSERT_EQ(result.sites.size(), 1u);
+        ASSERT_FALSE(result.elf_bytes.empty());
+        const AmdGpuCodeObject prepared(result.elf_bytes.data(), result.elf_bytes.size());
+        const std::vector<uint32_t> words = section_words(prepared, ".text");
+        for (const uint64_t offset : {fixture.first_wmma_offset, fixture.second_wmma_offset}) {
+          ASSERT_GE(words.size() * sizeof(uint32_t), offset + 2 * sizeof(uint32_t));
+          EXPECT_EQ(std::memcmp(words.data() + offset / sizeof(uint32_t),
+                                fixture.words.data() + offset / sizeof(uint32_t),
+                                2 * sizeof(uint32_t)),
+                    0);
+        }
+        const InstrumentedSite &site = result.sites.front();
+        ASSERT_LE(site.instrumentation_offset + site.instrumentation_size,
+                  words.size() * sizeof(uint32_t));
+        const std::span<const uint32_t> envelope(words.data() +
+                                                     site.instrumentation_offset / sizeof(uint32_t),
+                                                 site.instrumentation_size / sizeof(uint32_t));
+        EXPECT_EQ(std::ranges::count(envelope, cdna5::build_vop1(cdna5::kVNopVop1)[0]), 8);
+
+        // The simulator checks represented VGPR preservation, not hardware
+        // source-cache coherence. Boundary placement leaves reuse uninterrupted.
+        const Section &prepared_text = *prepared.text_sections().front();
+        const std::vector<KernelDescriptorInfo> prepared_kernels = scan_kernel_descriptors(
+            result.elf_bytes, prepared_text.sectionOffset(), prepared_text.size());
+        ASSERT_EQ(prepared_kernels.size(), 1u);
+        test::DbiSim sim;
+        ASSERT_NO_FATAL_FAILURE(sim.initialize("cdna5", 32));
+        sim.set_wave32_dispatch();
+        sim.set_entry_offset(prepared_kernels.front().entry_text_offset);
+        const std::vector<std::vector<uint32_t>> values =
+            sim.run_and_read_vgprs(words, 0, {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 24, 25});
+        ASSERT_EQ(values.size(), 12u);
+        for (size_t index = 0; index < values.size(); ++index) {
+          ASSERT_EQ(values[index].size(), 32u);
+          for (const uint32_t value : values[index])
+            EXPECT_EQ(value, index < 8 ? 0x41000000u : 0x3f800000u); // D=8, A/B=1.
+        }
+      }
+    }
+  }
+}
+
+TEST(InstrumentorCallableCapability,
+     Fp32WmmaInteriorCallbacksKeepAdmissionGuardsAndPublishNothing) {
+  constexpr IsaFamily arch = IsaFamily::Cdna5;
+  constexpr uint32_t machine = EF_AMDGPU_MACH_AMDGCN_GFX1250;
+  const std::vector<uint8_t> body =
+      make_amdgpu_probe_elf("fp32_interior", {build_s_setpc_b64(30, arch).value()}, machine);
+  const AmdGpuCodeObject probe(body.data(), body.size());
+  for (const uint8_t reuse : {0, 1, 2, 3}) {
+    SCOPED_TRACE(reuse);
+    const Fp32BoundaryFixture fixture = fp32_boundary_fixture(reuse);
+    const std::vector<uint8_t> image = test::with_resource_metadata(
+        make_kernarg_kernel_elf(fixture.words, 0, machine, kTestKernargSize, true, 3, 0, 3),
+        {{"test_kernel", kTestKernargSize, 32, 64, 0}});
+    const AmdGpuCodeObject object(image.data(), image.size());
+    ASSERT_TRUE(object.is_valid());
+    const Section &text = *object.text_sections().front();
+    const std::vector<KernelDescriptorInfo> kernels =
+        scan_kernel_descriptors(image, text.sectionOffset(), text.size());
+    ASSERT_EQ(kernels.size(), 1u);
+    for (const bool explicit_entry : {false, true}) {
+      for (const InstrumentationKind kind :
+           {InstrumentationKind::BeforeInst, InstrumentationKind::AfterInst}) {
+        for (const uint64_t anchor : {fixture.first_wmma_offset, fixture.interior_offset}) {
+          SCOPED_TRACE(explicit_entry);
+          SCOPED_TRACE(static_cast<unsigned>(kind));
+          SCOPED_TRACE(anchor);
+          Instrumentor instrumentor(object, arch,
+                                    callable_capability_options(kernels.front(), explicit_entry));
+          instrumentor.add_point({.kind = InstrumentationKind::KernelEntry,
+                                  .probe_obj = &probe,
+                                  .probe_symbol = "fp32_interior",
+                                  .probe_args = {}});
+          instrumentor.add_point({.anchor_offset = anchor,
+                                  .kind = kind,
+                                  .probe_obj = &probe,
+                                  .probe_symbol = "fp32_interior",
+                                  .probe_args = {}});
+          // Direct AfterInst still fails in the existing anchor validator,
+          // before the object-wide typed callable-capability qualification.
+          const bool direct_after =
+              kind == InstrumentationKind::AfterInst && anchor == fixture.first_wmma_offset;
+          const std::string_view diagnostic = direct_after
+                                                  ? "AfterInst requires proven VALU spacing for "
+                                                    "CDNA5 matrix or transcendental anchors"
+                                                  : "CDNA5 FP32 WMMA callable preservation "
+                                                    "requires kernel boundary instrumentation";
+          const std::optional<CallableCapabilityError> capability =
+              direct_after ? std::nullopt
+                           : std::optional{CallableCapabilityError::UnsupportedSpacing};
+          const Instrumentor::ValidationResult validation = instrumentor.validate_points();
+          ASSERT_EQ(validation.errors.size(), 1u);
+          EXPECT_EQ(validation.callable_capability_error, capability);
+          EXPECT_NE(validation.errors.front().find(diagnostic), std::string::npos);
+          EXPECT_TRUE(validation.sites.empty());
+          const InstrumentedCodeObject result = instrumentor.patch();
+          ASSERT_EQ(result.errors.size(), 1u);
+          EXPECT_EQ(result.callable_capability_error, capability);
+          EXPECT_NE(result.errors.front().find(diagnostic), std::string::npos);
+          EXPECT_TRUE(result.elf_bytes.empty());
+          EXPECT_TRUE(result.sites.empty());
+          EXPECT_TRUE(result.entries.empty());
+        }
+      }
+    }
+  }
+}
+
 TEST(InstrumentorCallableCapability, KnownProducerControlsRetainSuccessfulAdmission) {
   constexpr rocjitsu::IsaFamily kArch = rocjitsu::IsaFamily::Cdna5;
   const std::array<uint32_t, 2> dense =

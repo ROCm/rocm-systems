@@ -2175,6 +2175,9 @@ public:
         has_mfma_producer_ |= inst.is_mfma();
         has_cdna5_producer_ |=
             arch == rocjitsu::IsaFamily::Cdna5 && may_require_cdna5_valu_spacing(inst);
+        has_cdna5_fp32_wmma_ |=
+            arch == rocjitsu::IsaFamily::Cdna5 &&
+            inst.amdgpu_operation() == amdgpu::Operation::V_WMMA_F32_16X16X4_F32;
         unknown_cdna5_producer_ |=
             arch == rocjitsu::IsaFamily::Cdna5 && is_unsupported_cdna5_valu_producer(inst);
         has_cdna5_packed_permute_ |=
@@ -2227,6 +2230,7 @@ public:
 
   [[nodiscard]] bool has_mfma_producer() const { return has_mfma_producer_; }
   [[nodiscard]] bool has_cdna5_producer() const { return has_cdna5_producer_; }
+  [[nodiscard]] bool has_cdna5_fp32_wmma() const { return has_cdna5_fp32_wmma_; }
   [[nodiscard]] bool unknown_cdna5_producer() const { return unknown_cdna5_producer_; }
   [[nodiscard]] bool has_cdna5_packed_permute() const { return has_cdna5_packed_permute_; }
 
@@ -2252,6 +2256,7 @@ private:
   bool missing_firmware_entry_ = false;
   bool has_mfma_producer_ = false;
   bool has_cdna5_producer_ = false;
+  bool has_cdna5_fp32_wmma_ = false;
   bool unknown_cdna5_producer_ = false;
   bool has_cdna5_packed_permute_ = false;
 
@@ -3653,6 +3658,17 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
           out.errors.emplace_back(
               "CDNA5 callable spacing does not admit an unknown matrix producer");
           record_capability(CallableCapabilityError::UnsupportedProducer);
+          continue;
+        }
+        // The FP32 form is non-XDL, but spacing alone does not prove that an
+        // interior callback preserves matrix operand reuse. Boundary callbacks
+        // leave every original producer/reuse sequence uninterrupted.
+        if (cdna5_spacing && callable_state_analysis_->has_cdna5_fp32_wmma() &&
+            pt.kind != InstrumentationKind::KernelEntry &&
+            pt.kind != InstrumentationKind::KernelExit) {
+          out.errors.emplace_back(
+              "CDNA5 FP32 WMMA callable preservation requires kernel boundary instrumentation");
+          record_capability(CallableCapabilityError::UnsupportedSpacing);
           continue;
         }
         if (pt.kind == InstrumentationKind::AfterInst &&

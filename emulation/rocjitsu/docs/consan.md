@@ -491,7 +491,12 @@ is proven, including CDNA3/4 forms using only ordinary VGPR operands. Best-effor
 preparation retains those kernels natively with an owning skip reason.
 
 CDNA5 uses the shared bounded callable policy for dense F16 WMMA and decoded
-TRANS producers. Unknown matrix families and packed-permute adjacency produce a
+TRANS producers. Execution tracing also admits the exact non-XDL
+`v_wmma_f32_16x16x4_f32` form at kernel boundaries. The original WMMA instructions
+and operand-reuse flags remain unchanged, and no callback splits their sequence.
+The shared policy rejects interior callbacks in code objects containing this
+FP32 form; it does not claim preservation of hidden operand-cache state across
+such callbacks. Other matrix families and packed-permute adjacency produce a
 typed unsupported-instruction reason. The shared DBI check remains object-wide,
 so an unsupported unselected sibling can conservatively leave selected entries
 native too. Invalid callbacks, ABI or preservation plans remain hard errors.
@@ -823,8 +828,10 @@ in-flight counters. LDS-transfer buffer forms remain unsupported.
 
 ConSan opts into shared CDNA5 callable spacing: eight full-mask `v_nop`
 instructions precede every envelope VGPR access, including backups and argument
-copies. This conservatively covers the supported WMMA/TRANS hazard table;
-unknown matrix families and packed-permute adjacency remain rejected. Copied
+copies. This conservatively covers the supported F16 WMMA/TRANS hazard table.
+The same envelope is retained for boundary-only FP32 WMMA qualification;
+spacing is not used as a proof of operand-cache preservation at interior sites.
+Other matrix families and packed-permute adjacency remain rejected. Copied
 probe bodies still cannot contain matrix/TRANS producers. Memory waits alone
 would not establish this register spacing. A terminal `MSG_DEALLOC_VGPRS` and
 immediately adjacent `s_endpgm` are replayed together after the exit callback,

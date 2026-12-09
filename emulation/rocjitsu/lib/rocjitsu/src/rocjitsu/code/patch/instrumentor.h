@@ -232,8 +232,10 @@ enum class GuestStatePreservation { LiveRegisters, DeclaredRegisters };
 
 /// @brief Opt-in spacing before callable envelopes on CDNA5.
 /// ConservativeKnownProducers admits dense F16 WMMA and decoded TRANS producers,
-/// with eight independent V_NOPs before any envelope VGPR access. Unknown matrix
-/// families and packed-permute adjacency remain excluded.
+/// with eight independent V_NOPs before any envelope VGPR access. The non-XDL
+/// FP32 16x16x4 WMMA is admitted at kernel boundaries only, leaving original
+/// operand-reuse sequences uninterrupted. Other matrix families and
+/// packed-permute adjacency remain excluded.
 enum class Cdna5CallableSpacing { Default, ConservativeKnownProducers };
 
 /// @brief A recognized guest capability unsupported by callable preservation.
