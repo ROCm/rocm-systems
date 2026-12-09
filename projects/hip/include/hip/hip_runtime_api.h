@@ -10697,6 +10697,18 @@ hipError_t hipMemExportToShareableHandle(void* shareableHandle,
 /**
  * @brief Get the access flags set for the given location and ptr.
  *
+ * The location can be a device or a host location:
+ * - #hipMemLocationTypeDevice: location.id is the device index.
+ * - #hipMemLocationTypeHost: location.id is ignored.
+ * - #hipMemLocationTypeHostNuma: location.id is the host NUMA node id.
+ * - #hipMemLocationTypeHostNumaCurrent: location.id is ignored; the NUMA node of the
+ *   calling thread is used.
+ *
+ * The flags returned for a location are the ones hipMemSetAccess() granted to that same
+ * location. A location that was never granted access reports #hipMemAccessFlagsProtNone.
+ *
+ * @note Host locations are not supported on Windows and return #hipErrorInvalidValue.
+ *
  * @param [out] flags - flags for this location.
  * @param [in] location - target location.
  * @param [in] ptr - address to check the access flags.
