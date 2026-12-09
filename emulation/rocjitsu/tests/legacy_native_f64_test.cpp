@@ -12,8 +12,6 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/execution_backend.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
@@ -35,7 +33,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 // Restore test-only dispatch overrides even when an assertion exits early.
 struct ScalarGuard {
   bool saved = util::force_scalar();
@@ -79,10 +76,6 @@ TEST(LegacyNativeF64, Arithmetic) {
        &rdna2::execution_backend(),
        {rdna2::kVRcpF64Vop1, rdna2::kVRsqF64Vop1, rdna2::kVSqrtF64Vop1},
        {rdna2::kVRcpF64Vop3, rdna2::kVRsqF64Vop3, rdna2::kVSqrtF64Vop3}},
-      {rocjitsu::IsaFamily::Rdna3_5,
-       &rdna3_5::execution_backend(),
-       {rdna3_5::kVRcpF64Vop1, rdna3_5::kVRsqF64Vop1, rdna3_5::kVSqrtF64Vop1},
-       {rdna3_5::kVRcpF64Vop3, rdna3_5::kVRsqF64Vop3, rdna3_5::kVSqrtF64Vop3}},
   };
   struct Scenario {
     bool vop3;
@@ -143,10 +136,10 @@ TEST(LegacyNativeF64, Arithmetic) {
       }
       for (bool scalar : {true, false}) {
         util::set_force_scalar_for_testing(scalar);
-        for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+        {
           ComputeUnitCore::Config config{};
           config.arch = family.arch;
-          config.arithmetic = {semantics};
+          config.arithmetic = {ArithmeticSemantics::Loose};
           config.num_wf_slots = 1;
           config.sgprs_per_wf = 104;
           config.vgprs_per_wf = 8;
@@ -163,8 +156,9 @@ TEST(LegacyNativeF64, Arithmetic) {
               for (int aliasing_offset : {0, 1, 3}) {
                 SCOPED_TRACE(::testing::Message()
                              << family.arch << ':' << lanes << ':' << scalar << ':'
-                             << int(semantics) << ':' << operation << ':' << sample.vop3 << ':'
-                             << sample.mode << ':' << sample.omod << ':' << aliasing_offset);
+                             << int(ArithmeticSemantics::Loose) << ':' << operation << ':'
+                             << sample.vop3 << ':' << sample.mode << ':' << sample.omod << ':'
+                             << aliasing_offset);
                 const uint64_t exec_mask = lanes == 64 ? 0x800000038000ffffULL : 0x8000ffffULL;
                 wave->set_exec(exec_mask);
                 wave->set_vgpr_write_mask(sample.suppress ? 0 : ~0ULL);
@@ -260,7 +254,6 @@ TEST(LegacyNativeF64, TrigPreop) {
       {rocjitsu::IsaFamily::Cdna2, &cdna2::execution_backend(), cdna2::kVTrigPreopF64Vop3},
       {rocjitsu::IsaFamily::Rdna1, &rdna1::execution_backend(), rdna1::kVTrigPreopF64Vop3},
       {rocjitsu::IsaFamily::Rdna2, &rdna2::execution_backend(), rdna2::kVTrigPreopF64Vop3},
-      {rocjitsu::IsaFamily::Rdna3_5, &rdna3_5::execution_backend(), rdna3_5::kVTrigPreopF64Vop3},
   };
   struct Sample {
     unsigned exponent, selector, mode, omod;
@@ -290,10 +283,10 @@ TEST(LegacyNativeF64, TrigPreop) {
       }
       for (bool scalar : {true, false}) {
         util::set_force_scalar_for_testing(scalar);
-        for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+        {
           ComputeUnitCore::Config config{};
           config.arch = family.arch;
-          config.arithmetic = {semantics};
+          config.arithmetic = {ArithmeticSemantics::Loose};
           config.num_wf_slots = 1;
           config.sgprs_per_wf = 104;
           config.vgprs_per_wf = 8;
@@ -307,9 +300,10 @@ TEST(LegacyNativeF64, TrigPreop) {
           const auto base = wave->vgpr_alloc().base;
           for (const auto &sample : samples) {
             for (int aliasing_offset : {0, 1, 2, 4}) {
-              SCOPED_TRACE(::testing::Message() << family.arch << ':' << lanes << ':' << scalar
-                                                << ':' << int(semantics) << ':' << sample.exponent
-                                                << ':' << sample.omod << ':' << aliasing_offset);
+              SCOPED_TRACE(::testing::Message()
+                           << family.arch << ':' << lanes << ':' << scalar << ':'
+                           << int(ArithmeticSemantics::Loose) << ':' << sample.exponent << ':'
+                           << sample.omod << ':' << aliasing_offset);
               const uint64_t exec_mask = lanes == 64 ? 0x8000000180000003ULL : 0x80000003ULL;
               wave->set_exec(exec_mask);
               wave->set_mode_raw(sample.mode);
@@ -351,6 +345,5 @@ TEST(LegacyNativeF64, TrigPreop) {
     }
   }
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu

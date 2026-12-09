@@ -42,7 +42,7 @@
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
 
-#include "util/simd.h"
+#include "util/simd_control.h"
 
 #include <array>
 #include <cstdint>
@@ -328,6 +328,19 @@ TEST(Vop3pPkInlineConstantCorrectness, AddF16LiteralValuedLikeInlineConstantIsVe
   expect_all_active(out, 0x08790879u, "v_pk_add_f16 v4, v0, lit(0xF2) op_sel_hi:[1,0]");
 }
 
+TEST(Vop3pPkInlineConstantCorrectness, Gfx10PackedFmacUsesTheEncodedHighHalf) {
+  // v_pk_fmac_f16 v4, 2.0, v1. LLVM encodes 0x00004000 inline here,
+  // while 0x40004000 requires the 32-bit literal extension.
+  constexpr std::array words{0x780802f4u};
+  for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2}) {
+    Fixture fx(arch);
+    ASSERT_NE(fx.wf, nullptr);
+    const auto result = fx.run(words.data(), 0, 0x3c003c00u);
+    // 0xcdcd is -23.203125h. Only the low half accumulates 2.0.
+    expect_all_active(result, 0xcdcdcd4du, "GFX10 packed FMAC inline 2.0");
+  }
+}
+
 // Control: inline INTEGER constants are not float constants. v_pk_add_i16 with
 // inline 1 keeps reading 1 from the low half of the resolved value.
 TEST(Vop3pPkInlineConstantCorrectness, AddI16InlineIntegerConstantIsUnchanged) {
@@ -474,6 +487,64 @@ TEST(Vop3pPkInlineConstantCorrectness, Dot2F32Bf16InlineOneNarrowsAndSimdAgrees)
       EXPECT_EQ(scalar_out[lane], DST_SENTINEL) << "clobbered inactive lane " << lane;
     }
   }
+}
+
+// gfx950 scaled packed conversions read src0 as two F16 or BF16 halves. An
+// inline float constant fills the low half and leaves 0 in the high half, so
+// inline 2.0 is 0x00004000 for both types. With scale 1.0 and op_sel 0, fp8
+// and bf8 write bytes 0-1 and fp4 writes byte 0. Unnarrowed, the low half reads
+// 0 and the high half reads the top of the f32 pattern, so fp8 of 2.0 gives
+// 0xCDCD4000.
+//
+// Control: inline integer -1 is 0xFFFFFFFF, an F16 NaN in both halves, and
+// fp8 of NaN is 0xFF. Verbatim this gives 0xCDCDFFFF. A narrowed NaN would
+// give 0xCDCD00FF.
+TEST(Vop3pPkInlineConstantCorrectness, Gfx950ScaledConversionsNarrowPackedInlineSource) {
+  constexpr uint16_t kInlineTwoFloat = 244;
+  constexpr uint16_t kInlineMinusOneInt = 193;
+  constexpr uint32_t kScaleOne = 0x3F800000u;
+  struct Case {
+    uint16_t opcode;
+    const char *mnemonic;
+    bool seeded;
+    uint32_t with_two;
+    uint32_t with_one;
+  };
+  constexpr std::array<Case, 8> cases = {{
+      {cdna4::kVCvtScalef32PkFp8F16Vop3, "v_cvt_scalef32_pk_fp8_f16", false, 0xCDCD0040u,
+       0xCDCD0038u},
+      {cdna4::kVCvtScalef32PkFp8Bf16Vop3, "v_cvt_scalef32_pk_fp8_bf16", false, 0xCDCD0040u,
+       0xCDCD0038u},
+      {cdna4::kVCvtScalef32PkBf8F16Vop3, "v_cvt_scalef32_pk_bf8_f16", false, 0xCDCD0040u,
+       0xCDCD003Cu},
+      {cdna4::kVCvtScalef32PkBf8Bf16Vop3, "v_cvt_scalef32_pk_bf8_bf16", false, 0xCDCD0040u,
+       0xCDCD003Cu},
+      {cdna4::kVCvtScalef32PkFp4F16Vop3, "v_cvt_scalef32_pk_fp4_f16", false, 0xCDCDCD04u,
+       0xCDCDCD02u},
+      {cdna4::kVCvtScalef32PkFp4Bf16Vop3, "v_cvt_scalef32_pk_fp4_bf16", false, 0xCDCDCD04u,
+       0xCDCDCD02u},
+      {cdna4::kVCvtScalef32SrPkFp4F16Vop3, "v_cvt_scalef32_sr_pk_fp4_f16", true, 0xCDCDCD04u,
+       0xCDCDCD02u},
+      {cdna4::kVCvtScalef32SrPkFp4Bf16Vop3, "v_cvt_scalef32_sr_pk_fp4_bf16", true, 0xCDCDCD04u,
+       0xCDCDCD02u},
+  }};
+  Fixture fx(rocjitsu::IsaFamily::Cdna4);
+  ASSERT_NE(fx.cu, nullptr);
+  ASSERT_NE(fx.wf, nullptr);
+  const auto check = [&](const Case &test, uint16_t selector, uint32_t expected) {
+    SCOPED_TRACE(::testing::Message() << "selector " << selector);
+    const auto words = cdna4::build_vop3(
+        test.opcode,
+        {.vdst = kDstVgpr, .src0 = selector, .src1 = 256, .src2 = uint16_t(test.seeded ? 257 : 0)});
+    const auto out = test.seeded ? fx.run(words.data(), 0xFFFFFFFFu, kScaleOne)
+                                 : fx.run(words.data(), kScaleOne);
+    expect_all_active(out, expected, test.mnemonic);
+  };
+  for (const Case &test : cases) {
+    check(test, kInlineTwoFloat, test.with_two);
+    check(test, kInlineOneFloat, test.with_one);
+  }
+  check(cases[0], kInlineMinusOneInt, 0xCDCDFFFFu);
 }
 
 } // namespace

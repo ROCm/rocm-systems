@@ -29,22 +29,19 @@ int rj_arith_v_wmma_i32_16x16x64_iu8_w32(uint64_t flags, uint64_t controls, uint
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          const uint32_t *const *c);
 
-// gfx1250 FP32 16x16x4 WMMA on all 32 lanes, ignoring EXEC. A/B each use two
-// VGPRs, C/D eight; NEG_C/ABS_C modify C, while unused source modifiers are ignored.
-// Guest FP controls are ignored. Loose, allow-Loose and Compatibility are approximate;
-// strict modes return UNSUPPORTED_SEMANTICS. Inputs may overlap D.
+// gfx1250 FP32 16x16x4 WMMA on all 32 lanes, ignoring EXEC. A/B each use two VGPRs, C/D eight;
+// NEG_C/ABS_C modify C, while unused source modifiers are ignored. Guest FP controls are ignored.
+// Strict modes return UNSUPPORTED_SEMANTICS. Inputs may overlap D.
 int rj_arith_v_wmma_f32_16x16x4_f32_w32(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         const uint32_t *const *c);
 
-// gfx1250 Wave32 16x16x32 half-input WMMA with FP32 C/D: eight VGPRs per operand.
-// Supports Loose, allow-Loose and Compatibility; strict exact modes are unsupported.
-// Native BF16 pair-dot rounding/flushing is allowed in Loose. Compatibility
-// retains the legacy FMA and NaN priority where different.
-// BF16 adds C after reducing the dot; FP16 starts the reduction at C. ABS_C then
-// NEG_C modify C; A/B NEG bits are accepted but ignored, as in the legacy executor.
-// Guest FP controls are ignored. EXEC is irrelevant: all 32 lanes participate.
-// Inputs are read before ascending D stores, permitting overlap. Errors leave D unchanged.
+// gfx1250 Wave32 16x16x32 half-input WMMA with FP32 C/D: eight VGPRs per operand. Bit_exact_strict
+// and bit_exact_strict_with_fp_status are unsupported. Native BF16 pair-dot rounding/flushing is
+// allowed in Loose. BF16 adds C after reducing the dot; FP16 starts the reduction at C. ABS_C then
+// NEG_C modify C; A/B NEG bits are accepted but ignored, as in the legacy executor. Guest FP
+// controls are ignored. EXEC is irrelevant: all 32 lanes participate. Inputs are read before
+// ascending D stores, permitting overlap. Errors leave D unchanged.
 int rj_arith_v_wmma_f32_16x16x32_f16_w32(uint64_t flags, uint64_t instruction_flags,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b, const uint32_t *const *c);
@@ -53,18 +50,13 @@ int rj_arith_v_wmma_f32_16x16x32_bf16_w32(uint64_t flags, uint64_t instruction_f
                                           uint32_t *const *d, const uint32_t *const *a,
                                           const uint32_t *const *b, const uint32_t *const *c);
 
-// gfx1250 packed-result forms: A/B eight VGPRs, D four. Same-type C uses four
-// packed VGPRs; BF16F32 C uses eight FP32 VGPRs. Narrow only after FP32 accumulation:
-// FP16 rounds to nearest-even; BF16 truncates in both semantics. Loose FP16/BF16
-// saturate overflow and signed infinities to signed max finite when FP16_OVFL is
-// set, including infinite C inputs; Compatibility ignores that bit.
-// Loose may use native NaN selection; deterministic NaN priority applies only
-// to Compatibility. Same-type forms start at C; Loose
-// applies ABS_C then NEG_C, while Compatibility ignores them. BF16F32 reduces
-// the dot before C, honors ABS_C/NEG_C and
-// retains the legacy deterministic NaN priority in Compatibility. Semantics/alias/error rules above
-// apply. For packed C forms, INLINE_C broadcasts c[0][0]: a low-half F16/BF16 encoding in
-// Loose/allow-Loose, or the inherited FP32 encoding in Compatibility.
+// gfx1250 packed-result forms: A/B eight VGPRs, D four. Same-type C uses four packed VGPRs; BF16F32
+// C uses eight FP32 VGPRs. Narrow only after FP32 accumulation: FP16 rounds to nearest-even; BF16
+// truncates in both semantics. Loose FP16/BF16 saturate overflow and signed infinities to signed
+// max finite when FP16_OVFL is set, including infinite C inputs. Loose may use native NaN
+// selection. Same-type forms start at C. Loose applies ABS_C then NEG_C. Semantics/alias/error
+// rules above apply. For same-type F16/BF16, INLINE_C broadcasts the low 16 bits
+// of c[0][0] in Loose and Best Effort. Encode +1 as 0x3c00 (F16) or 0x3f80 (BF16).
 constexpr uint32_t RJ_ARITH_WMMA_INLINE_C = 1U << 10;
 int rj_arith_v_wmma_f16_16x16x32_f16_w32(uint64_t flags, uint64_t instruction_flags,
                                          uint32_t *const *d, const uint32_t *const *a,
@@ -90,7 +82,7 @@ constexpr uint32_t RJ_ARITH_SWMMAC_INDEX_KEY_2 = 1U << 8;
 // of two product groups: compressed positions 0..7 then 8..15 for K=32; positions 0..7 and 16..23,
 // then 8..15 and 24..31 for K=64. Without CLAMP results wrap modulo 2^32. K=32 accepts
 // RJ_ARITH_SWMMAC_INDEX_KEY_1; K=64 consumes all 32 metadata bits and rejects it. Supports loose
-// and empirical exact semantics; host FP state is preserved. Guest rounding, denormal,
+// and bit-exact semantics; host FP state is preserved. Guest rounding, denormal,
 // IEEE and DX10 controls are rejected; RJ_ARITH_FP16_OVFL is ignored. All
 // inputs and D are read before ascending destination-register stores; last store wins aliases. EXEC
 // is ignored; every lane is read and written, and operand pointers must be valid. Errors leave
@@ -237,16 +229,13 @@ int rj_arith_v_swmmac_bf16_16x16x32_bf16_w64(uint64_t flags, uint64_t instructio
                                              const uint32_t *const *b,
                                              const uint32_t *const *index);
 
-// Floating WMMA and SWMMAC accept but ignore guest rounding, input/output denormal flush,
-// and IEEE controls in all semantics. DX10_CLAMP_OFF is accepted and ignored only on gfx11;
-// gfx12 rejects it. Packed FP16 still honors RJ_ARITH_FP16_OVFL.
-// The mixed-format FP16 input-denormal override flags are rejected.
-// All semantics assume the default host FP environment. Loose permits native
-// BF16 flushing of factors, accumulators and intermediate results, and native NaN
-// selection. Exact/Compatibility retain their instruction-specific policies.
-//
-// WMMA modifier layout follows neg_lo[0:2], then neg_hi[0:2]. For C,
-// neg_hi means absolute value, applied before neg_lo negation.
+// Floating WMMA and SWMMAC accept but ignore guest rounding, input/output denormal flush, and IEEE
+// controls in all semantics. DX10_CLAMP_OFF is accepted and ignored only on gfx11; gfx12 rejects
+// it. Packed FP16 still honors RJ_ARITH_FP16_OVFL. The mixed-format FP16 input-denormal override
+// flags are rejected. All semantics assume the default host FP environment. Loose permits native
+// BF16 flushing of factors, accumulators and intermediate results, and native NaN selection. WMMA
+// modifier layout follows neg_lo[0:2], then neg_hi[0:2]. For C, neg_hi means absolute value,
+// applied before neg_lo negation.
 constexpr uint32_t RJ_ARITH_WMMA_NEG_LO_A = 1U << 0;
 constexpr uint32_t RJ_ARITH_WMMA_NEG_LO_B = 1U << 1;
 constexpr uint32_t RJ_ARITH_WMMA_NEG_C = 1U << 2;
@@ -255,14 +244,13 @@ constexpr uint32_t RJ_ARITH_WMMA_NEG_HI_B = 1U << 4;
 constexpr uint32_t RJ_ARITH_WMMA_ABS_C = 1U << 5;
 
 // gfx1251 FP64 WMMA: four A/B VGPRs and sixteen C/D VGPRs, each with 32 lane words.
-// A[row][k]/B[col][k] use pair 2*(k%2), lane row-or-col+16*(k/2).
-// C/D[row][col] use pair 2*(row%8), lane col+16*(row/8). All inputs precede stores.
-// NEG_LO_A/B, ABS_C then NEG_C are supported; other instruction flags are rejected.
-// Common guest rounding, denormal, IEEE, DX10 and FP16_OVFL flags are ignored.
-// Four ordered nearest-even FMA steps preserve subnormals under the default host environment.
-// Loose, allow-Loose and Compatibility share this inherited model; strict empirical modes are
-// unsupported. There is no EXEC argument: this computes the whole tile; decoded execution requires
-// Wave32 with full EXEC. Overlap is supported; errors leave D unchanged.
+// A[row][k]/B[col][k] use pair 2*(k%2), lane row-or-col+16*(k/2). C/D[row][col] use pair 2*(row%8),
+// lane col+16*(row/8). All inputs precede stores. NEG_LO_A/B, ABS_C then NEG_C are supported; other
+// instruction flags are rejected. Common guest rounding, denormal, IEEE, DX10 and FP16_OVFL flags
+// are ignored. Four ordered nearest-even FMA steps preserve subnormals under the default host
+// environment. Bit_exact_strict and bit_exact_strict_with_fp_status are unsupported. There is no
+// EXEC argument: this computes the whole tile; decoded execution requires Wave32 with full EXEC.
+// Overlap is supported; errors leave D unchanged.
 int rj_arith_v_wmma_f64_16x16x4_f64_w32(uint64_t flags, uint64_t instruction_flags,
                                         uint32_t *const *d, const uint32_t *const *a,
                                         const uint32_t *const *b, const uint32_t *const *c);
@@ -278,17 +266,15 @@ constexpr uint32_t RJ_ARITH_WMMA_SIGNED_A = 1U << 0;
 constexpr uint32_t RJ_ARITH_WMMA_SIGNED_B = 1U << 1;
 constexpr uint32_t RJ_ARITH_WMMA_CLAMP = 1U << 6;
 
-// gfx11 dense FP16 matrix multiply-accumulate. A/B each use eight packed VGPRs;
-// C/D use eight FP32 VGPRs in Wave32 and four in Wave64. A[row][k] and B[k][col]
-// map to [k / 2][row or col + 16 * group], half k % 2, replicated across every
-// 16-lane group. Results are unspecified without this replication.
-// C/D[row][col] maps to [row / 2][col + 16 * (row % 2)] in Wave32 and
-// [row / 4][col + 16 * (row % 4)] in Wave64. Whole-VGPR aliases are supported.
-// These gfx11 entry points support modes 0..3 without an FP-status output.
-// Mixed-format FP16 input-denormal overrides are rejected.
-// The six source/accumulator modifiers above are supported. Common guest denormal and
-// IEEE, rounding and DX10 controls are accepted but ignored; compatibility resolves to mode 2.
-// FP16_OVFL has no effect on these FP32 results.
+// gfx11 dense FP16 matrix multiply-accumulate. A/B each use eight packed VGPRs; C/D use eight FP32
+// VGPRs in Wave32 and four in Wave64. A[row][k] and B[k][col] map to [k / 2][row or col + 16 *
+// group], half k % 2, replicated across every 16-lane group. Results are unspecified without this
+// replication. C/D[row][col] maps to [row / 2][col + 16 * (row % 2)] in Wave32 and [row / 4][col +
+// 16 * (row % 4)] in Wave64. Whole-VGPR aliases are supported. These gfx11 entry points support
+// modes 0..3 without an FP-status output. Mixed-format FP16 input-denormal overrides are rejected.
+// The six source/accumulator modifiers above are supported. Common guest denormal and IEEE,
+// rounding and DX10 controls are accepted but ignored. FP16_OVFL has no effect on these FP32
+// results.
 int rj_arith_v_wmma_f32_16x16x16_f16_w32(uint64_t flags, uint64_t instruction_flags,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b, const uint32_t *const *c);
@@ -305,17 +291,14 @@ int rj_arith_v_wmma_f32_16x16x16_bf16_w64(uint64_t flags, uint64_t instruction_f
                                           uint32_t *const *d, const uint32_t *const *a,
                                           const uint32_t *const *b, const uint32_t *const *c);
 
-// RDNA3 packed-output and integer WMMA use the same interleaved C/D layout
-// above: 8 VGPRs in Wave32, 4 in Wave64. Packed A/B use 8 VGPRs each;
-// IU8 uses 4 each and IU4 uses 2 each. All lanes participate and whole VGPRs may alias.
-// Packed forms support all six NEG/NEG_HI bits and RJ_ARITH_WMMA_HIGH_C_D.
-// Exact/Compatibility narrow after each DOT2; Loose narrows only at the end.
-// RJ_ARITH_FP16_OVFL saturates finite FP16 overflow.
-// Integer forms support SIGNED_A/B and CLAMP (signed saturation after each
-// two IU8 or four IU4 products); without CLAMP they wrap modulo 2^32. Both semantics are
-// supported. Integer forms reject guest rounding, denormal, IEEE and DX10 controls;
-// FP16_OVFL is accepted and ignored. No path changes host FP controls; ordinary
-// Loose arithmetic may raise sticky exception flags.
+// RDNA3 packed-output and integer WMMA use the same interleaved C/D layout above: 8 VGPRs in
+// Wave32, 4 in Wave64. Packed A/B use 8 VGPRs each; IU8 uses 4 each and IU4 uses 2 each. All lanes
+// participate and whole VGPRs may alias. Packed forms support all six NEG/NEG_HI bits and
+// RJ_ARITH_WMMA_HIGH_C_D. Loose narrows only at the end. RJ_ARITH_FP16_OVFL saturates finite FP16
+// overflow. Integer forms support SIGNED_A/B and CLAMP (signed saturation after each two IU8 or
+// four IU4 products); without CLAMP they wrap modulo 2^32. Both semantics are supported. Integer
+// forms reject guest rounding, denormal, IEEE and DX10 controls; FP16_OVFL is accepted and ignored.
+// No path changes host FP controls; ordinary Loose arithmetic may raise sticky exception flags.
 int rj_arith_v_wmma_f16_16x16x16_f16_w32(uint64_t flags, uint64_t instruction_flags,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b, const uint32_t *const *c);
@@ -348,15 +331,14 @@ int rj_arith_v_wmma_i32_16x16x16_iu4_w64(uint64_t flags, uint64_t instruction_fl
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b, const uint32_t *const *c);
 
-// gfx12 Wave32 dense FP16 matrix multiply-accumulate: four A/B VGPRs and eight C/D.
-// A[row][k] and B[k][col] map to [(k % 8) / 2][row or col + 16 * (k / 8)], half k % 2.
-// C/D[row][col] maps to [row % 8][col + 16 * (row / 8)]. Whole-VGPR aliases are supported.
-// The six source/accumulator modifiers above are accepted; other instruction bits are rejected.
-// Mixed-format FP16 input-denormal overrides are rejected.
-// Guest rounding, common denormal and IEEE controls are accepted but ignored by the fixed
-// matrix model. DX10_CLAMP_OFF is rejected on gfx12. FP16_OVFL has no effect on FP32 results.
-// Compatibility selects mode 2. There is no FP-status output: mode 3 has the same numeric contract
-// as mode 2.
+// gfx12 Wave32 dense FP16 matrix multiply-accumulate: four A/B VGPRs and eight C/D. A[row][k] and
+// B[k][col] map to [(k % 8) / 2][row or col + 16 * (k / 8)], half k % 2. C/D[row][col] maps to [row
+// % 8][col + 16 * (row / 8)]. Whole-VGPR aliases are supported. The six source/accumulator
+// modifiers above are accepted; other instruction bits are rejected. Mixed-format FP16
+// input-denormal overrides are rejected. Guest rounding, common denormal and IEEE controls are
+// accepted but ignored by the fixed matrix model. DX10_CLAMP_OFF is rejected on gfx12. FP16_OVFL
+// has no effect on FP32 results. There is no FP-status output: bit_exact_strict_with_fp_status has
+// the same numeric contract as bit_exact_strict.
 int rj_arith_v_wmma_f32_16x16x16_f16_w32_gfx12(uint64_t flags, uint64_t instruction_flags,
                                                uint32_t *const *d, const uint32_t *const *a,
                                                const uint32_t *const *b, const uint32_t *const *c);
@@ -379,11 +361,9 @@ int rj_arith_v_wmma_f32_16x16x16_bf16_w64_gfx12(uint64_t flags, uint64_t instruc
                                                 uint32_t *const *d, const uint32_t *const *a,
                                                 const uint32_t *const *b, const uint32_t *const *c);
 
-// Packed-output WMMA: A/B hold 4 VGPRs (wave32) or 2 (wave64);
-// C/D hold 4 or 2 VGPRs respectively, with adjacent rows in low/high halves.
-// Both semantics and all six floating WMMA modifiers are supported. Packed
-// results narrow after each DOT4 in exact/Compatibility and only once in Loose;
-// RJ_ARITH_FP16_OVFL controls FP16 overflow. Native BF16 may flush subnormals in Loose.
+// Packed-output WMMA: A/B hold 4 VGPRs (wave32) or 2 (wave64); C/D hold 4 or 2 VGPRs respectively,
+// with adjacent rows in low/high halves. Both semantics and all six floating WMMA modifiers are
+// supported. RJ_ARITH_FP16_OVFL controls FP16 overflow. Native BF16 may flush subnormals in Loose.
 int rj_arith_v_wmma_f16_16x16x16_f16_w32_gfx12(uint64_t flags, uint64_t instruction_flags,
                                                uint32_t *const *d, const uint32_t *const *a,
                                                const uint32_t *const *b, const uint32_t *const *c);
@@ -486,15 +466,13 @@ int rj_arith_v_wmma_i32_16x16x32_iu4_w64_gfx12(uint64_t flags, uint64_t instruct
                                                uint32_t *const *d, const uint32_t *const *a,
                                                const uint32_t *const *b, const uint32_t *const *c);
 
-// gfx1250 OCP FP8/BF8 Wave32 WMMA: A/B each consume K/8 VGPRs.
-// FP32 C/D consume eight VGPRs; packed FP16 C/D consume four. No EXEC or FP-status output.
-// Supports Loose, allow-Loose and Compatibility; strict exact modes are unsupported.
-// Native BF16 pair-dot rounding/flushing and NaN selection are permitted in Loose.
-// FP32 C accepts ABS then NEG. Packed C in Loose/allow-Loose also applies ABS then NEG;
-// INLINE_C uses the low-half F16 bits of c[0][0]. Compatibility ignores packed C
-// modifiers and uses the inherited full FP32 inline word instead.
-// FP16_OVFL saturates finite overflow and infinite results.
-// Guest rounding, denormal, IEEE and DX10 controls are ignored. Operand VGPRs may alias.
+// gfx1250 OCP FP8/BF8 Wave32 WMMA: A/B each consume K/8 VGPRs. FP32 C/D consume eight VGPRs; packed
+// FP16 C/D consume four. No EXEC or FP-status output. Bit_exact_strict and
+// bit_exact_strict_with_fp_status are unsupported. Native BF16 pair-dot rounding/flushing and NaN
+// selection are permitted in Loose. FP32 C accepts ABS then NEG. Packed C in
+// Loose/bit_exact_best_effort also applies ABS then NEG; INLINE_C uses the low-half F16 bits of
+// c[0][0]. FP16_OVFL saturates finite overflow and infinite results. Guest rounding, denormal, IEEE
+// and DX10 controls are ignored. Operand VGPRs may alias.
 int rj_arith_v_wmma_f32_16x16x64_fp8_fp8_w32(uint64_t flags, uint64_t instruction_flags,
                                              uint32_t *const *d, const uint32_t *const *a,
                                              const uint32_t *const *b, const uint32_t *const *c);
@@ -563,12 +541,11 @@ int rj_arith_v_wmma_f16_16x16x128_bf8_bf8_w32(uint64_t flags, uint64_t instructi
 constexpr uint64_t RJ_ARITH_WMMA_MIXED_NEG_C = 1ULL << 6;
 constexpr uint64_t RJ_ARITH_WMMA_MIXED_ABS_C = 1ULL << 7;
 
-// Compute D=A*B+C across Wave32, ignoring EXEC. Each pointer addresses 32 words.
-// 16-row A/B consume 16/12/8 VGPRs for 8/6/4-bit formats; C/D consume 8.
-// The 32-row FP4 form consumes A=16, B=8, C/D=16 VGPRs and accepts only C modifiers.
-// ABS_C precedes NEG_C. All inputs precede stores; aliases are supported.
-// Loose/allow-Loose/Compatibility retain scalar unfused and SIMD fused arithmetic;
-// strict empirical modes are unsupported. FP modes are ignored; errors leave D unchanged.
+// Compute D=A*B+C across Wave32, ignoring EXEC. Each pointer addresses 32 words. 16-row A/B consume
+// 16/12/8 VGPRs for 8/6/4-bit formats; C/D consume 8. The 32-row FP4 form consumes A=16, B=8,
+// C/D=16 VGPRs and accepts only C modifiers. ABS_C precedes NEG_C. All inputs precede stores;
+// aliases are supported. Bit_exact_strict and bit_exact_strict_with_fp_status are unsupported. FP
+// modes are ignored; errors leave D unchanged.
 int rj_arith_v_wmma_f32_16x16x128_f8f6f4_w32(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                              const uint32_t *const *a, const uint32_t *const *b,
                                              const uint32_t *const *c);
@@ -610,17 +587,15 @@ int rj_arith_v_wmma_scale16_f32_32x16x128_f4_w32(uint64_t flags, uint64_t contro
                                                  const uint32_t *const *b, const uint32_t *const *c,
                                                  const uint32_t *const *scale_a,
                                                  const uint32_t *const *scale_b);
-// INDEX_KEY_1 follows LLVM's metadata >> 16 folding: shift each metadata word
-// logically by 16 before decoding positions. Other instruction controls are unchanged.
-// gfx1250 sparse D += A*B, Wave32, ignoring EXEC. A uses eight VGPRs, B sixteen;
-// index uses one VGPR for half inputs and two for FP8. Each VGPR has 32 lanes.
-// F32 D occupies eight VGPRs; packed D four. BF16F32 requires eight D pointers,
-// reads all eight as FP32 and writes only the first four as BF16. The only control
-// is RJ_ARITH_SWMMAC_INDEX_KEY_1, described above.
-// Compatibility preserves ordered FMA and NaN priority; Loose uses native NaN
-// selection without payload repair. Packed outputs round once
-// to nearest-even and honor FP16_OVFL, including infinite inputs. Other FP modes
-// are ignored; strict empirical semantics are unsupported. Aliases are supported.
+// INDEX_KEY_1 follows LLVM's metadata >> 16 folding: shift each metadata word logically by 16
+// before decoding positions. Other instruction controls are unchanged. gfx1250 sparse D += A*B,
+// Wave32, ignoring EXEC. A uses eight VGPRs, B sixteen; index uses one VGPR for half inputs and two
+// for FP8. Each VGPR has 32 lanes. F32 D occupies eight VGPRs; packed D four. BF16F32 requires
+// eight D pointers, reads all eight as FP32 and writes only the first four as BF16. The only
+// control is RJ_ARITH_SWMMAC_INDEX_KEY_1, described above. Loose uses native NaN selection without
+// payload repair. Packed outputs round once to nearest-even and honor FP16_OVFL, including infinite
+// inputs. Other FP modes are ignored; bit_exact_strict and bit_exact_strict_with_fp_status are
+// unsupported. Aliases are supported.
 int rj_arith_v_swmmac_f32_16x16x64_f16_w32(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                            const uint32_t *const *a, const uint32_t *const *b,
                                            const uint32_t *const *index);

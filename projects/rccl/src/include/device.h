@@ -415,6 +415,10 @@ struct alignas(16) ncclDevWorkP2p {
   // Channel owning first part of the recv. Equal to channelBase unless the send and the recv
   // belong to collectives with different part counts on a halved single-node comm.
   uint8_t recvChannelBase;
+  // From the part index, nP2pChannels, and channelBase the device code can
+  // calculate which part of the transfer a channel is responsible for.
+  uint8_t nP2pChannels; // Always equal to comm->p2pnChannels
+  uint8_t channelBase; // Round base passed to ncclP2pChannelForPart; not necessarily the channel of part 0.
   // Zero channels indicates no work in that direction.
   uint8_t nSendChannels, nRecvChannels;
   // Chunk size stored in 8 bits via u32fp8Encode/Decode.
@@ -469,8 +473,8 @@ inline __host__ int ncclP2pChannelForPart(int nP2pChannels, int base, int part, 
     return (base * nParts + part) & (nP2pChannels - 1);
   }
 }
-inline __device__ int ncclP2pChannelToPart(int nP2pChannels, int base, int channel, int nParts, int nNodes,
-                                           int shiftSize) {
+inline __host__ __device__ int ncclP2pChannelToPart(int nP2pChannels, int base, int channel, int nParts, int nNodes,
+                                                    int shiftSize) {
   if (shiftSize == -1 && nNodes > 2) {
     // use bit-reversal
     // Only works because nP2pChannels is pow2
@@ -484,6 +488,12 @@ inline __device__ int ncclP2pChannelToPart(int nP2pChannels, int base, int chann
   } else {
     return (channel - base * nParts) & (nP2pChannels - 1);
   }
+}
+// Whether `channel` runs part 0 of a P2P work: exactly one of the channels running the work does, so it is the
+// one that counts the work's completion. That channel need not be `base` (see ncclP2pChannelForPart).
+inline __host__ __device__ bool ncclP2pChannelRunsFirstPart(int nP2pChannels, int base, int channel, int nParts,
+                                                            int nNodes, int shiftSize) {
+  return ncclP2pChannelToPart(nP2pChannels, base, channel, nParts, nNodes, shiftSize) == 0;
 }
 
 struct alignas(16) ncclDevWorkColl {
@@ -709,11 +719,26 @@ struct ncclDevProfilerPhases {
 
 // Shared layout for device progress counters and their pinned host mirror.
 // Each channel owns one active-slot bitmask to avoid inter-channel atomics.
+// completedTimeNs is in nanoseconds on the GPU timer; adding gpuTimerOffsetNs maps it onto clockNano().
 struct ncclProgressCountersBlock {
   uint64_t completedWorkCount[NCCL_NUM_PROGRESS_COUNTERS];
   uint64_t completedTimeNs[NCCL_NUM_PROGRESS_COUNTERS];
   uint64_t collOpActive[MAXCHANNELS];
 };
+
+// [RCCL] Scale of the device globaltimer() to nanoseconds. On AMD it reads wall_clock64(), which ticks at
+// hipDeviceAttributeWallClockRate; on NVIDIA %globaltimer already counts nanoseconds and the scale is {1, 0}.
+struct ncclGpuTimerScale {
+  uint32_t nsPerTick;     // integer part of the nanoseconds per tick
+  uint32_t nsPerTickFrac; // fractional part, in units of 2^-32 ns
+};
+
+// ticks * (nsPerTick + nsPerTickFrac / 2^32), rounded down. Splitting ticks into 32-bit halves keeps every
+// partial product within 64 bits, so this is exact for any result below 2^64 ns (~584 years).
+inline __host__ __device__ uint64_t ncclGpuTimerTicksToNs(uint64_t ticks, struct ncclGpuTimerScale scale) {
+  uint64_t fracNs = (ticks >> 32) * scale.nsPerTickFrac + (((ticks & 0xffffffffull) * scale.nsPerTickFrac) >> 32);
+  return ticks * scale.nsPerTick + fracNs;
+}
 
 struct ncclKernelComm {
   int rank;
@@ -754,6 +779,8 @@ struct ncclKernelComm {
 
   // GPU-resident progress-counter block; null when GPU progress counters are disabled.
   struct ncclProgressCountersBlock* progressCounters;
+  // Converts globaltimer() to progressCounters->completedTimeNs; set only when progressCounters is.
+  struct ncclGpuTimerScale progressTimerScale;
 
 #ifdef ENABLE_FAULT_INJECTION
   uint64_t faults;

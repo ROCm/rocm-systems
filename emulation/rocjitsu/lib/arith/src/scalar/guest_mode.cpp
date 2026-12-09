@@ -10,7 +10,6 @@
 #include <stdint.h>
 
 namespace {
-
 // Update selected guest MODE fields. Reject invalid controls before changing outputs.
 template <unsigned Shift>
 int set_mode(uint64_t flags, uint64_t instruction_flags, uint16_t immediate, uint32_t *mode) {
@@ -26,15 +25,12 @@ int set_mode(uint64_t flags, uint64_t instruction_flags, uint16_t immediate, uin
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Update guest MODE rounding controls.
 // Return errors before changing outputs.
 int rj_arith_s_round_mode(uint64_t flags, uint64_t instruction_flags, uint16_t immediate,
                           uint32_t *mode) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -45,8 +41,6 @@ int rj_arith_s_round_mode(uint64_t flags, uint64_t instruction_flags, uint16_t i
 // Return errors before changing outputs.
 int rj_arith_s_denorm_mode(uint64_t flags, uint64_t instruction_flags, uint16_t immediate,
                            uint32_t *mode) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

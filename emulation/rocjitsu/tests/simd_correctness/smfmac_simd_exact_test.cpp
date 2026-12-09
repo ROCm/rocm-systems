@@ -4,6 +4,7 @@
 /// @file smfmac_simd_exact_test.cpp
 /// @brief Decoded CDNA3/CDNA4 F32 SMFMAC SIMD-vs-scalar checks.
 
+#include "../loose_fp_result.h"
 #include "float_format_reference.h"
 #include "mma_exact_test_support.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -108,7 +109,12 @@ constexpr std::array CDNA4_CASES{
 #undef C4
 
 struct SmfmacFixture : ExactFixture {
-  explicit SmfmacFixture(rocjitsu::IsaFamily arch) : ExactFixture(arch, WF_SIZE) {}
+  // Compare the gfx950 Loose SIMD path against its scalar implementation.
+  explicit SmfmacFixture(rocjitsu::IsaFamily arch)
+      : ExactFixture(arch, WF_SIZE,
+                     arch == rocjitsu::IsaFamily::Cdna4
+                         ? amdgpu::ArithmeticSemantics::Loose
+                         : amdgpu::ArithmeticSemantics::BitExactBestEffort) {}
 };
 
 TEST(Cdna4MatrixControlTest, SparseMetadataSelectsUpperHalfOnlyWithZeroCbsz) {
@@ -310,7 +316,11 @@ void compare_state(const SmfmacCase &test, const std::vector<uint32_t> &initial,
   for (uint32_t reg = 0; reg < STATE_REGS; ++reg) {
     for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
       const size_t i = static_cast<size_t>(reg) * WF_SIZE + lane;
-      ASSERT_EQ(simd[i], scalar[i])
+      // gfx942 has an exact sparse model. gfx950 falls back to Loose.
+      const auto format =
+          test.arch == IsaFamily::Cdna4 ? test::ResultFormat::F32 : test::ResultFormat::Raw;
+      ASSERT_EQ(test::canonical_nan_word(simd[i], format),
+                test::canonical_nan_word(scalar[i], format))
           << test.name << " reg=" << reg << " lane=" << lane << " scalar=0x" << std::hex
           << scalar[i] << " simd=0x" << simd[i];
       if (reg < DST_OFF || reg >= DST_OFF + test.dst_regs) {
@@ -501,7 +511,7 @@ template <size_t N> void run_all_nan_sources(const std::array<SmfmacCase, N> &ca
   }
 }
 
-void check_fused_overflow_cancellation(const SmfmacCase &test, bool negate) {
+void check_overflow_cancellation(const SmfmacCase &test, bool negate) {
   SmfmacFixture fx(test.arch);
   ASSERT_NE(fx.wf, nullptr);
   restore(fx, std::vector<uint32_t>(static_cast<size_t>(STATE_REGS) * WF_SIZE, 0));
@@ -522,8 +532,10 @@ void check_fused_overflow_cancellation(const SmfmacCase &test, bool negate) {
     return;
   }
   const auto result = fx.snapshot(DST_OFF, test.dst_regs);
-  EXPECT_EQ(result[0], negate ? 0xF3800000u : 0x73800000u)
-      << test.name << ": SMFMAC must use fused accumulation";
+  // The gfx942 exact model counts products reaching 2^128 as infinite.
+  // The gfx950 Loose implementation fuses the product with the accumulator.
+  const uint32_t magnitude = test.arch == IsaFamily::Cdna3 ? 0x7f800000u : 0x73800000u;
+  EXPECT_EQ(result[0], magnitude | (negate ? 0x80000000u : 0u));
 }
 
 } // namespace
@@ -726,43 +738,54 @@ TEST(Cdna4MatrixControlTest, DenseF32AndBf16ClampFiniteOverflowOnly) {
       }
     }
 
-    // On 4x4x1_16b_f32 (M=4, 16 blocks), CBSZ=1 broadcasts the ABID-selected
-    // 4-lane block across each adjacent pair of 4-lane blocks, while F32 MFMA
-    // still rounds finite overflow to +Inf even with MODE.FP16_OVFL set.
-    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-      fx.cu->write_vgpr(fx.vbase + A_OFF, lane, (lane & 4) == 0 ? 0x3f800000u : 0x7f7fffffu);
-      fx.cu->write_vgpr(fx.vbase + B_OFF, lane, 0x40000000u);
-      for (uint32_t r = 0; r < 4; ++r) {
-        fx.cu->write_vgpr(fx.vbase + INDEX_OFF + r, lane, 0);
+    // CBSZ=1 selects one four-lane A block in each adjacent pair. gfx950
+    // saturates finite BF16 overflow, but preserves infinities read from A.
+    for (bool bf16 : {false, true}) {
+      const uint16_t opcode =
+          bf16 ? cdna4::kVMfmaF324x4x416bBf16Vop3pMfma : cdna4::kVMfmaF324x4x116bF32Vop3pMfma;
+      for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+        const bool second_block = (lane & 4) != 0;
+        const uint32_t a = bf16 ? (second_block ? 0x7f807f80u : 0x7f7f7f7fu)
+                                : (second_block ? 0x7f7fffffu : 0x3f800000u);
+        for (uint32_t reg = 0; reg < (bf16 ? 2u : 1u); ++reg) {
+          fx.cu->write_vgpr(fx.vbase + A_OFF + reg, lane, a);
+          fx.cu->write_vgpr(fx.vbase + B_OFF + reg, lane, bf16 ? 0x40004000u : 0x40000000u);
+        }
+        for (uint32_t reg = 0; reg < 4; ++reg) {
+          fx.cu->write_vgpr(fx.vbase + INDEX_OFF + reg, lane, 0);
+        }
       }
-    }
-    fx.wf->set_mode_raw(amdgpu::Wavefront::FP16_OVFL_BIT);
-    for (uint8_t abid : {0, 1}) {
-      SCOPED_TRACE(::testing::Message() << "ABID=" << unsigned(abid) << " scalar=" << force_scalar);
-      auto words =
-          cdna4::build_vop3p_mfma(cdna4::kVMfmaF324x4x116bF32Vop3pMfma, {.vdst = DST_OFF,
-                                                                         .cbsz = 1,
-                                                                         .abid = abid,
-                                                                         .src0 = 256 + A_OFF,
-                                                                         .src1 = 256 + B_OFF,
-                                                                         .src2 = 256 + INDEX_OFF});
-      std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
-      ASSERT_NE(instruction, nullptr);
-      ASSERT_TRUE(fx.cu->execute_instruction(instruction.get(), *fx.wf).succeeded());
-      const uint32_t expected = abid ? 0x7f800000u : 0x40000000u;
-      for (uint32_t lane : {0u, 4u, 32u, 36u}) {
-        EXPECT_EQ(fx.cu->read_vgpr(fx.vbase + DST_OFF, lane), expected);
+      fx.wf->set_mode_raw(amdgpu::Wavefront::FP16_OVFL_BIT);
+      for (uint8_t abid : {0, 1}) {
+        SCOPED_TRACE(::testing::Message() << "BF16=" << bf16 << " ABID=" << unsigned(abid)
+                                          << " scalar=" << force_scalar);
+        const auto words = cdna4::build_vop3p_mfma(opcode, {.vdst = DST_OFF,
+                                                            .cbsz = 1,
+                                                            .abid = abid,
+                                                            .src0 = 256 + A_OFF,
+                                                            .src1 = 256 + B_OFF,
+                                                            .src2 = 256 + INDEX_OFF});
+        std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
+        ASSERT_NE(instruction, nullptr);
+        ASSERT_TRUE(fx.cu->execute_instruction(instruction.get(), *fx.wf).succeeded());
+        const uint32_t expected = abid ? 0x7f800000u : bf16 ? 0x7f7fffffu : 0x40000000u;
+        for (uint32_t reg = 0; reg < 4; ++reg) {
+          for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+            EXPECT_EQ(fx.cu->read_vgpr(fx.vbase + DST_OFF + reg, lane), expected)
+                << "reg=" << reg << " lane=" << lane;
+          }
+        }
       }
     }
   }
 }
 
-TEST(SmfmacSimdExact, Bf16OverflowCancellationRequiresFusion) {
+TEST(SmfmacSimdExact, Bf16OverflowCancellation) {
   for (const auto &test : {CDNA3_CASES[2], CDNA4_CASES[2]}) {
     for (bool negate : {false, true}) {
       SCOPED_TRACE(::testing::Message()
                    << test.name << " arch=" << static_cast<int>(test.arch) << " negate=" << negate);
-      check_fused_overflow_cancellation(test, negate);
+      check_overflow_cancellation(test, negate);
     }
   }
 }

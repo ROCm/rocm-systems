@@ -62,15 +62,15 @@ void check(Call call, int kind) {
         uint32_t status = 0x80000000;
         const int result = call(cpu | semantics | (uint64_t(rounding) << 24), ~0U, 0, output.v + 3,
                                 input.v, input.v + 1, input.v + 2, &status);
-        const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                            semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+        const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                            semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
         EXPECT_EQ(result, strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
         EXPECT_EQ(status, 0x80000000U);
         for (int lane = 0; lane < 32; ++lane) {
           const auto &g = goldens[lane % 6];
           uint32_t expected = std::bit_cast<uint32_t>(std::fma(
               std::bit_cast<float>(g.a), std::bit_cast<float>(g.b), std::bit_cast<float>(g.c)));
-          const bool loose = !strict && semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY;
+          const bool loose = !strict;
           if (kind) {
             const auto bits = g.result[loose ? 0 : rounding];
             expected = kind == 1 ? 0x12340000U | bits : (uint32_t(bits) << 16) | 0x5678U;
@@ -105,7 +105,7 @@ void check(Call call, int kind) {
     const int aliasing_offset = sample % 4;
     const uint32_t exec_mask = sample & 1 ? 0xa5a55a5aU : ~0U;
     const uint64_t semantics =
-        sample & 4 ? RJ_ARITH_SEMANTICS_COMPATIBILITY : RJ_ARITH_SEMANTICS_LOOSE;
+        sample & 4 ? RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT : RJ_ARITH_SEMANTICS_LOOSE;
     const uint64_t flags = semantics | (uint64_t((sample / 8) % 4) << 24);
     auto expected = input;
     ASSERT_EQ(call(flags, exec_mask, mode, expected.v + aliasing_offset, expected.v, expected.v + 1,
@@ -119,8 +119,7 @@ void check(Call call, int kind) {
                 RJ_ARITH_SUCCESS);
       for (int reg = 0; reg < 4; ++reg) {
         for (int lane = 0; lane < 32; ++lane) {
-          if (semantics == RJ_ARITH_SEMANTICS_LOOSE && reg == aliasing_offset &&
-              ((exec_mask >> lane) & 1)) {
+          if (reg == aliasing_offset && ((exec_mask >> lane) & 1)) {
             expect_loose(output.v[reg][lane], expected.v[reg][lane], input.v[reg][lane], kind);
           } else {
             EXPECT_EQ(output.v[reg][lane], expected.v[reg][lane]);

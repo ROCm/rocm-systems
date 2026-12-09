@@ -35,7 +35,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 // Carry input/output aliases SGPR0; wide results overlap vector inputs.
 TEST(OlderCarryWideInteger, ArithmeticAndAliases) {
   struct Family {
@@ -142,7 +141,7 @@ TEST(OlderCarryWideInteger, ArithmeticAndAliases) {
                           family.arch == rocjitsu::IsaFamily::Cdna2)) {
         continue;
       }
-      for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::Compatibility}) {
+      for (auto semantics : {ArithmeticSemantics::Loose}) {
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
         config.arithmetic = {semantics};
@@ -293,6 +292,5 @@ TEST(OlderCarryWideInteger, Cdna2MqsadAccumulatorFallback) {
     }
   }
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu
