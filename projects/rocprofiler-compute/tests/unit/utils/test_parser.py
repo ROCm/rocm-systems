@@ -216,10 +216,21 @@ class TestBuildDfs:
         assert len(df) == 3
         assert set(df["Metric"]) == {"Channel_0", "Channel_1", "Channel_2"}
 
-    def test_metric_level_filter_drops_siblings_keeps_headers(self):
+    @pytest.mark.parametrize(
+        ("filter_metrics", "profiling_config"),
+        [(["2.1.0"], {}), (None, {"filter_blocks": ["2.1.0"]})],
+    )
+    def test_metric_level_filter_drops_siblings_keeps_headers(
+        self, filter_metrics, profiling_config
+    ):
+        """Only metric 2.1.0 stays, for analyze -b 2.1.0 and for a saved profile
+        -b 2.1.0."""
         ac = _two_block_config()
         build_dfs(
-            ac, filter_metrics=["2.1.0"], sys_info=_sys_info(), profiling_config={}
+            ac,
+            filter_metrics=filter_metrics,
+            sys_info=_sys_info(),
+            profiling_config=profiling_config,
         )
 
         df = ac.dfs[201]
@@ -246,6 +257,34 @@ class TestBuildDfs:
             assert tables, metric_id
             for table in tables:
                 assert list(ac.dfs[table]["Metric_ID"]) == [metric_id] * channels
+
+    def test_analyze_of_set_workload_matches_block_option(self, monkeypatch):
+        """Analyze after profile --set shows the same metrics as analyze --block with
+        the same metric library ids, and prints no warning."""
+        warning = common.patch_console(
+            monkeypatch, "rocprof_compute_soc.metric_views.loader", "warning"
+        )
+        saved_arch_config, typed_arch_config = schema.ArchConfig(), schema.ArchConfig()
+        for arch_config, filter_metrics, profiling_config in (
+            (saved_arch_config, None, {"filter_blocks": ["compute.salu_util"]}),
+            (typed_arch_config, ["compute.salu_util"], {}),
+        ):
+            arch_config.panel_configs = arch_panel_configs("gfx942")
+            build_dfs(
+                arch_config,
+                filter_metrics=filter_metrics,
+                sys_info=_sys_info(),
+                profiling_config=profiling_config,
+                arch="gfx942",
+            )
+        table_ids = _tables_of_view_ids(
+            MetricIdMap.for_arch("gfx942").view_ids("compute.salu_util")
+        )
+        assert all(len(saved_arch_config.dfs[table_id]) == 1 for table_id in table_ids)
+        assert {
+            table_id: df.to_dict() for table_id, df in saved_arch_config.dfs.items()
+        } == {table_id: df.to_dict() for table_id, df in typed_arch_config.dfs.items()}
+        assert warning["warning"].call_count == 0
 
     def test_whole_block_filter_keeps_every_metric_in_block(self):
         ac = _two_block_config()
