@@ -145,6 +145,9 @@ public:
   /// it cannot write.
   void refuse_stores() { refusing_.store(true, std::memory_order_release); }
 
+  /// @brief Close the connection on the next store instead of answering it.
+  void hang_up_on_stores() { hanging_up_.store(true, std::memory_order_release); }
+
   /// @brief The stores performed so far, oldest first.
   [[nodiscard]] std::vector<Store> performed() const {
     const std::lock_guard lock(mutex_);
@@ -241,14 +244,20 @@ private:
       }
       const bool performs = is_store && body.size() == sizeof(access) + access.count &&
                             !refusing_.load(std::memory_order_acquire);
+      const bool hangs_up = is_store && hanging_up_.load(std::memory_order_acquire);
       {
         const std::lock_guard lock(mutex_);
         asked_ += is_store ? 1 : 0;
-        if (performs) {
+        if (performs && !hangs_up) {
           performed_.push_back(
               {.addr = access.addr,
                .bytes = {body.begin() + static_cast<std::ptrdiff_t>(sizeof(access)), body.end()}});
         }
+      }
+      if (hangs_up) {
+        // The descriptor stays open for the destructor to close.
+        (void)::shutdown(fd_, SHUT_RDWR);
+        return;
       }
       if (!performs) {
         reply.flags |= kFlagError;
@@ -264,6 +273,7 @@ private:
   int fd_ = -1;
   uint16_t next_id_ = 1;
   std::atomic<bool> refusing_{false};
+  std::atomic<bool> hanging_up_{false};
   mutable std::mutex mutex_;
   std::vector<Store> performed_;
   std::size_t asked_ = 0;
@@ -274,20 +284,44 @@ private:
 /// @brief A standalone host with a client that announced one peer BAR.
 class VfioDeviceHostMessageStore : public testing::Test {
 protected:
+  /// @brief Whether the host is asked to send stores as messages.
+  [[nodiscard]] virtual bool message_stores() const { return true; }
+
   void SetUp() override {
-    ASSERT_TRUE(directory_.initialize("rj-vfu-message-store"));
-    const std::string socket_path = directory_.path() + "/host.sock";
-    host_.emplace(socket_path, device_);
+    ASSERT_TRUE(rocjitsu::test::initialize_runtime_directory(directory_, "rj-vfu-message-store"));
+    socket_path_ = directory_.path() + "/host.sock";
+    host_.emplace(socket_path_, device_);
+    if (message_stores()) {
+      ASSERT_TRUE(host_->enable_message_stores());
+    }
     ASSERT_TRUE(host_->build());
     server_ = std::jthread([this](const std::stop_token &stop) { served_ = host_->run(stop); });
-    ASSERT_TRUE(client_.connect(socket_path));
-    const auto deadline = std::chrono::steady_clock::now() + kDeadline;
-    while (!host_->client_snapshot().attached && std::chrono::steady_clock::now() < deadline) {
-      std::this_thread::yield();
-    }
-    ASSERT_TRUE(host_->client_snapshot().attached);
+    ASSERT_TRUE(attach(client_));
     ASSERT_TRUE(client_.announce(kPeerBar, kPeerBarLength));
     client_.answer_stores();
+  }
+
+  /// @brief Connect @p client and wait for the host to take it.
+  [[nodiscard]] testing::AssertionResult attach(Client &client) {
+    if (const testing::AssertionResult connected = client.connect(socket_path_); !connected) {
+      return connected;
+    }
+    if (!wait_for([this] { return host_->client_snapshot().attached; })) {
+      return testing::AssertionFailure() << "the host never attached the client";
+    }
+    return testing::AssertionSuccess();
+  }
+
+  /// @brief Wait for @p reached, for as long as either side is given to answer.
+  template <typename Predicate> [[nodiscard]] static bool wait_for(Predicate reached) {
+    const auto deadline = std::chrono::steady_clock::now() + kDeadline;
+    while (!reached()) {
+      if (std::chrono::steady_clock::now() >= deadline) {
+        return false;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
   }
 
   void TearDown() override {
@@ -303,6 +337,7 @@ protected:
   }
 
   rocjitsu::test::ScopedTempDirectory directory_;
+  std::string socket_path_;
   rocjitsu::ScratchPciDevice device_{"scratch", kTestId, nullptr};
   std::optional<VfioDeviceHost> host_;
   Client client_;
@@ -363,6 +398,49 @@ TEST_F(VfioDeviceHostMessageStore, AStoreTheClientRefusesIsAFault) {
   EXPECT_FALSE(store(kDoorbell, std::as_bytes(std::span(&value, 1))));
   EXPECT_EQ(client_.asked(), 1u);
   EXPECT_TRUE(client_.performed().empty());
+}
+
+// The library resets a connection it finds lost while it waits for the reply,
+// on the thread that sent the store, and that reset calls back into the host.
+// The store must come back as a fault, and the serving loop must finish the
+// reset and go on to serve the next client.
+TEST_F(VfioDeviceHostMessageStore, AClientLostBeforeItsReplyFaultsTheStoreAndIsReset) {
+  client_.hang_up_on_stores();
+  const uint32_t value = 1;
+  EXPECT_FALSE(store(kDoorbell, std::as_bytes(std::span(&value, 1))));
+  EXPECT_EQ(client_.asked(), 1u);
+  EXPECT_TRUE(client_.performed().empty());
+
+  ASSERT_TRUE(wait_for([this] { return host_->client_snapshot().completed_disconnects == 1; }));
+  EXPECT_FALSE(host_->client_snapshot().attached);
+  // Nothing is sent to a client that is gone.
+  EXPECT_FALSE(store(kDoorbell, std::as_bytes(std::span(&value, 1))));
+
+  Client next;
+  ASSERT_TRUE(attach(next));
+  ASSERT_TRUE(next.announce(kPeerBar, kPeerBarLength));
+  next.answer_stores();
+  EXPECT_TRUE(store(kDoorbell, std::as_bytes(std::span(&value, 1))));
+  EXPECT_EQ(next.performed().size(), 1u);
+}
+
+// The choice is made before the host is built and is a standalone host's.
+TEST_F(VfioDeviceHostMessageStore, MessageStoresCannotBeEnabledOnceBuilt) {
+  EXPECT_FALSE(host_->enable_message_stores());
+}
+
+/// @brief The same host and client, with message stores left off.
+class VfioDeviceHostWithoutMessageStores : public VfioDeviceHostMessageStore {
+protected:
+  [[nodiscard]] bool message_stores() const override { return false; }
+};
+
+// A store and a client's own command share one socket until the client
+// negotiates twin_socket, so a host that was not asked sends nothing.
+TEST_F(VfioDeviceHostWithoutMessageStores, ARegisterStoreStaysAFaultUnlessAskedFor) {
+  const uint32_t value = 1;
+  EXPECT_FALSE(store(kDoorbell, std::as_bytes(std::span(&value, 1))));
+  EXPECT_EQ(client_.asked(), 0u);
 }
 
 } // namespace

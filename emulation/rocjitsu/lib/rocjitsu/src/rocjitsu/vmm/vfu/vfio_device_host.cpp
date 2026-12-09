@@ -140,7 +140,9 @@ struct PreparedMappedSpan {
 enum class MessageStore {
   NotARegister, ///< Not a store this path carries; the caller decides it.
   Delivered,    ///< The client performed the store.
-  Refused       ///< The client was asked and did not perform it.
+  Refused,      ///< The client was asked and did not report it performed.
+  Disconnected  ///< The connection was lost while asking; the library has
+                ///< already reset the context and called the reset callback.
 };
 
 /// @brief Send a register-width store to a window the client shared no
@@ -153,6 +155,10 @@ enum class MessageStore {
 /// holds. Only a naturally aligned store of one, two, four or eight bytes that
 /// lies in a single such window is sent. Anything else, and every window that
 /// can be mapped, is left to the caller.
+///
+/// The caller must not hold the host's state mutex. A connection the library
+/// finds lost while it waits for the reply is reset before this returns, and
+/// that reset runs the unregister and reset callbacks, which take that mutex.
 /// @param[in] ctx Context of the attached client; the caller holds its lock.
 /// @param[in] guest_phys Guest address of the register.
 /// @param[in] data Bytes to store.
@@ -177,8 +183,14 @@ MessageStore store_by_message(vfu_ctx_t *ctx, uint64_t guest_phys, void *data, s
     return MessageStore::NotARegister;
   }
   if (vfu_sgl_write(ctx, sgl, 1, data, 0) != 0) {
+    const int error = errno;
+    if (error == ENOTCONN) {
+      util::Logger::warn(std::format("vfu: the client disconnected during a {}-byte store to {:#x}",
+                                     length, guest_phys));
+      return MessageStore::Disconnected;
+    }
     util::Logger::warn(std::format("vfu: the client refused a {}-byte store to {:#x}: {}", length,
-                                   guest_phys, std::strerror(errno)));
+                                   guest_phys, std::strerror(error)));
     return MessageStore::Refused;
   }
   return MessageStore::Delivered;
@@ -480,7 +492,7 @@ bool VfioDeviceHost::enable_target_grants(VfioTargetGrants &grants, uint32_t ord
   // refusal below and build()'s reading of the binding see each other.
   const std::lock_guard vfu_lock(vfu_mutex_);
   const std::lock_guard lock(state_mutex_);
-  if (ctx_ != nullptr || target_grants_ != nullptr || quiesce_wake_->fd() < 0 ||
+  if (ctx_ != nullptr || target_grants_ != nullptr || message_stores_ || quiesce_wake_->fd() < 0 ||
       !grants.bind(ordinal, *this, gpu_id)) {
     return false;
   }
@@ -488,6 +500,16 @@ bool VfioDeviceHost::enable_target_grants(VfioTargetGrants &grants, uint32_t ord
   target_ordinal_ = ordinal;
   target_gpu_id_ = gpu_id;
   fabric_ = fabric;
+  return true;
+}
+
+bool VfioDeviceHost::enable_message_stores() {
+  const std::lock_guard vfu_lock(vfu_mutex_);
+  const std::lock_guard lock(state_mutex_);
+  if (ctx_ != nullptr || target_grants_ != nullptr) {
+    return false;
+  }
+  message_stores_ = true;
   return true;
 }
 
@@ -991,9 +1013,15 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
   while (!stop_token.stop_requested()) {
     int poll_fd = -1;
     bool needs_attach = false;
+    bool reset_waiting = false;
     {
       const std::lock_guard lock(state_mutex_);
       needs_attach = !attached_;
+      // Only a message store leaves a reset here: the library resets a lost
+      // connection on the thread that was waiting for the reply. The socket
+      // that would have reported the loss is closed by then, so nothing below
+      // would wake for it.
+      reset_waiting = pending_reset_ == simdojo::ResetKind::LostConnection;
     }
     {
       const std::lock_guard lock(vfu_mutex_);
@@ -1033,7 +1061,7 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
       uint64_t completed = 0;
       (void)::read(quiesce_wake_->fd(), &completed, sizeof(completed));
     }
-    if (ready <= 0 && !quiesce_pending_) {
+    if (ready <= 0 && !quiesce_pending_ && !reset_waiting) {
       continue;
     }
 
@@ -1093,7 +1121,15 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
     std::shared_ptr<simdojo::PciTransportSession> closing_session;
     {
       const std::lock_guard lock(vfu_mutex_);
-      if (quiesce_pending_) {
+      bool already_reset = false;
+      {
+        const std::lock_guard state_lock(state_mutex_);
+        already_reset = pending_reset_ == simdojo::ResetKind::LostConnection;
+      }
+      if (already_reset) {
+        // The library detached the client while a message store waited for
+        // its reply. There is no connection to run; finish the reset below.
+      } else if (quiesce_pending_) {
         run_result = vfu_device_quiesced(ctx_, 0);
         end_target_quiesce();
       } else {
@@ -1478,8 +1514,11 @@ simdojo::DmaAccessOutcome VfioDeviceHost::copy_guest_memory(uint64_t guest_phys,
   }
 
   const std::lock_guard lock(vfu_mutex_);
-  const std::lock_guard state_lock(state_mutex_);
-  if (ctx_ == nullptr || !attached_ || quiescing_) {
+  std::unique_lock state_lock(state_mutex_);
+  // A connection lost during a message store stays attached_ until the serving
+  // loop finishes its reset, but the library has already let the client go.
+  if (ctx_ == nullptr || !attached_ || quiescing_ ||
+      pending_reset_ == simdojo::ResetKind::LostConnection) {
     return simdojo::DmaAccessOutcome::Unavailable;
   }
 
@@ -1489,15 +1528,29 @@ simdojo::DmaAccessOutcome VfioDeviceHost::copy_guest_memory(uint64_t guest_phys,
     return simdojo::DmaAccessOutcome::Faulted;
   }
 
-  // A grouped host reaches another function's registers through its target
-  // grants, and what those refuse stays refused.
-  if (to_guest && target_grants_ == nullptr) {
-    switch (store_by_message(ctx_, guest_phys, data, length)) {
+  // Off unless asked for: see enable_message_stores(). A grouped host cannot
+  // ask, so what its target grants refuse stays refused.
+  if (to_guest && message_stores_) {
+    // The library resets a connection it finds lost while waiting for the
+    // reply, and that reset calls back into request_reset() and
+    // forget_guest_region(). Both take the state mutex, so it is released for
+    // the exchange. The library lock stays held, which keeps the context alive
+    // and every other caller out of the library.
+    state_lock.unlock();
+    const MessageStore sent = store_by_message(ctx_, guest_phys, data, length);
+    state_lock.lock();
+    switch (sent) {
     case MessageStore::Delivered:
       return simdojo::DmaAccessOutcome::Complete;
     case MessageStore::Refused:
       return simdojo::DmaAccessOutcome::Faulted;
+    case MessageStore::Disconnected:
+      return simdojo::DmaAccessOutcome::Unavailable;
     case MessageStore::NotARegister:
+      // detach() needs only the state mutex and may have run meanwhile.
+      if (!attached_) {
+        return simdojo::DmaAccessOutcome::Unavailable;
+      }
       break;
     }
   }

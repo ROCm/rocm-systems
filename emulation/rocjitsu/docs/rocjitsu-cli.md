@@ -119,6 +119,7 @@ Usage: rocjitsu [options] -- <app> [args...]
 | `--daemon` | Run in daemon mode: fork a daemon process hosting the simulation engine, then launch the application with the interposer. Without `-- <app>`, runs the daemon server only. |
 | `--attach <id_or_path>` | Attach to a running daemon. Use `default` for the current runtime directory, a daemon ID under that runtime directory, a runtime directory path, or a `daemon.sock` path. |
 | `--vfio-socket <path>` | Serve a local GPU as a PCI function over VFIO-user. Repeat once per local GPU in ordinal order for a multi-GPU node. The number of sockets must match the selected node's local GPU count, and paths must be distinct. The VMM must share guest RAM through mmap-able file descriptors. |
+| `--vfio-experimental-message-stores` | With exactly one `--vfio-socket`, send a register-width store to a DMA window the VMM announced without a descriptor as a VFIO-user message. Experimental and off by default: until the VMM negotiates `twin_socket`, a store that crosses one of the VMM's own commands is reported as a fault, may already have been performed, and ends the connection. See [QEMU VFIO-user compute](qemu-vfio.md). |
 | `--check-vfio-user` | Exit successfully only when this binary was built with VFIO-user support. |
 | `--help`, `-h` | Print usage and exit. |
 | `--version`, `-v` | Print version, Git revision, commit date, and commit title, then exit. |
