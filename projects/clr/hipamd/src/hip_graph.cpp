@@ -160,10 +160,10 @@ hipError_t ihipGraphAddKernelNode(
     return hipErrorInvalidConfiguration;
   }
 
-  auto* kernelNode =
-      new hip::GraphKernelNode(pNodeParams, pNodeEvents, coopKernel, globalWorkSizeX_remainder,
-                               globalWorkSizeY_remainder, globalWorkSizeZ_remainder, clusterDim,
-                               clusterDimsSpecified, launchFlags);
+  auto* kernelNode = new hip::GraphKernelNode(pNodeParams, pNodeEvents, deviceId, coopKernel,
+                                              globalWorkSizeX_remainder, globalWorkSizeY_remainder,
+                                              globalWorkSizeZ_remainder, clusterDim,
+                                              clusterDimsSpecified, launchFlags);
   status = kernelNode->GetParamCopyStatus();
   if (status != hipSuccess) {
     delete kernelNode;

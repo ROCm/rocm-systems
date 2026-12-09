@@ -167,10 +167,11 @@ hipError_t hipFuncGetAttribute(int* value, hipFunction_attribute attrib, hipFunc
     HIP_RETURN(hipErrorInvalidValue);
   }
 
-  amd::Kernel* kernel = hip::asKernel(hfunc);
-  if (kernel == nullptr) {
+  if (hfunc == nullptr) {
     HIP_RETURN(hipErrorInvalidResourceHandle);
   }
+  HIP_RETURN_ONFAIL(ResolveLibraryKernelIfCast(hfunc, ihipGetDevice()));
+  amd::Kernel* kernel = hip::asKernel(hfunc);
 
   const device::Kernel* device_kernel =
       kernel->getDeviceKernel(*(hip::getCurrentDevice()->devices()[0]));
@@ -244,6 +245,7 @@ inline hipError_t GetDeviceKernel(const void* func, device::Kernel** d_kernel) {
   if (h_func == nullptr) {
     if (PlatformState::Instance().IsValidFuncHandle(func)) {
       h_func = reinterpret_cast<hipFunction_t>(const_cast<void*>(func));
+      IHIP_RETURN_ONFAIL(ResolveLibraryKernelIfCast(h_func, ihipGetDevice()));
     } else {
       return hipErrorInvalidDeviceFunction;
     }
@@ -275,6 +277,7 @@ hipError_t hipFuncSetAttribute(const void* func, hipFuncAttribute attr, int valu
   if (h_func == nullptr) {
     if (PlatformState::Instance().IsValidFuncHandle((func))) {
       h_func = reinterpret_cast<hipFunction_t>(const_cast<void*>(func));
+      HIP_RETURN_ONFAIL(ResolveLibraryKernelIfCast(h_func, ihipGetDevice()));
     } else {
       HIP_RETURN(hipErrorInvalidDeviceFunction);
     }
@@ -822,6 +825,7 @@ hipError_t hipModuleLaunchKernel(hipFunction_t f, uint32_t gridDimX, uint32_t gr
   int deviceId = hip::Stream::DeviceId(hStream);
   const amd::Device* device = g_devices[deviceId]->devices()[0];
 
+  HIP_RETURN_ONFAIL(ResolveLibraryKernelIfCast(f, deviceId));
   STREAM_CAPTURE(hipModuleLaunchKernel, hStream, f, gridDimX, gridDimY, gridDimZ, blockDimX,
                  blockDimY, blockDimZ, sharedMemBytes, kernelParams, extra);
 
@@ -868,6 +872,7 @@ hipError_t hipExtModuleLaunchKernel(hipFunction_t f, uint32_t globalWorkSizeX,
   int deviceId = hip::Stream::DeviceId(hStream);
   const amd::Device* device = g_devices[deviceId]->devices()[0];
 
+  HIP_RETURN_ONFAIL(ResolveLibraryKernelIfCast(f, deviceId));
   STREAM_CAPTURE(hipExtModuleLaunchKernel, hStream, f, globalWorkSizeX, globalWorkSizeY,
                  globalWorkSizeZ, localWorkSizeX, localWorkSizeY, localWorkSizeZ, sharedMemBytes,
                  kernelParams, extra, startEvent, stopEvent, flags);
@@ -917,6 +922,7 @@ hipError_t hipHccModuleLaunchKernel(hipFunction_t f, uint32_t globalWorkSizeX,
                                   blockDimY, blockDimZ, sharedMemBytes, *device, 1, 1, 1, 1, 1, 1,
                                   false);
 
+  HIP_RETURN_ONFAIL(ResolveLibraryKernelIfCast(f, deviceId));
   HIP_RETURN(ihipModuleLaunchKernel(f, launch_params, hStream, kernelParams, extra, startEvent,
                                     stopEvent));
 }
@@ -937,6 +943,7 @@ hipError_t hipModuleLaunchCooperativeKernel(hipFunction_t f, unsigned int gridDi
   int deviceId = hip::Stream::DeviceId(stream);
   const amd::Device* device = g_devices[deviceId]->devices()[0];
 
+  HIP_RETURN_ONFAIL(ResolveLibraryKernelIfCast(f, deviceId));
   STREAM_CAPTURE(hipModuleLaunchCooperativeKernel, stream, f, gridDimX, gridDimY, gridDimZ,
                  blockDimX, blockDimY, blockDimZ, sharedMemBytes, kernelParams);
 
@@ -984,6 +991,7 @@ hipError_t ihipModuleLaunchCooperativeKernelMultiDevice(hipFunctionLaunchParams*
 
   uint64_t allGridSize = 0;
   std::vector<const amd::Device*> mgpu_list(numDevices);
+  std::vector<hipFunction_t> functions(numDevices);
 
   for (uint32_t i = 0; i < numDevices; ++i) {
     uint32_t blockDims = 0;
@@ -1005,6 +1013,8 @@ hipError_t ihipModuleLaunchCooperativeKernelMultiDevice(hipFunctionLaunchParams*
         }
       }
       mgpu_list[i] = device;
+      functions[i] = launch.function;
+      IHIP_RETURN_ONFAIL(ResolveLibraryKernelIfCast(functions[i], hip_stream->DeviceId()));
     } else {
       return hipErrorInvalidResourceHandle;
     }
@@ -1061,7 +1071,7 @@ hipError_t ihipModuleLaunchCooperativeKernelMultiDevice(hipFunctionLaunchParams*
       return hipErrorInvalidConfiguration;
     }
 
-    result = ihipModuleLaunchKernel(launch.function, launch_params, launch.hStream,
+    result = ihipModuleLaunchKernel(functions[i], launch_params, launch.hStream,
                                     launch.kernelParams, nullptr, nullptr, nullptr, flags, extFlags,
                                     i, numDevices, prevGridSize, allGridSize, firstDevice);
     if (result != hipSuccess) {
@@ -1316,15 +1326,11 @@ hipError_t hipModuleGetTexRef(textureReference** texRef, hipModule_t hmod, const
     HIP_RETURN(hipErrorInvalidResourceHandle);
   }
 
-  amd::Device* device = hip::getCurrentDevice()->devices()[0];
-  const device::Info& info = device->info();
-  if (!info.imageSupport_) {
-    LogPrintfError("Texture not supported on the device %s", info.name_);
-    HIP_RETURN(hipErrorNotSupported);
+  const hipError_t status = PlatformState::Instance().GetDynTexRef(name, hmod, texRef);
+  if (status == hipErrorNotSupported) {
+    HIP_RETURN(status);
   }
-
-  /* Get address and size for the global symbol */
-  if (hipSuccess != PlatformState::Instance().GetDynTexRef(name, hmod, texRef)) {
+  if (status != hipSuccess) {
     LogPrintfError("Cannot get texRef for name: %s at module:0x%x", name, hmod);
     HIP_RETURN(hipErrorNotFound);
   }
@@ -1337,9 +1343,7 @@ hipError_t hipModuleGetTexRef(textureReference** texRef, hipModule_t hmod, const
   (*texRef)->format = HIP_AD_FORMAT_FLOAT;
   (*texRef)->numChannels = 1;
 
-  hipError_t err = PlatformState::Instance().RegisterTexRef(*texRef, hmod, std::string(name));
-
-  HIP_RETURN(err);
+  HIP_RETURN(hipSuccess);
 }
 
 
@@ -1648,9 +1652,10 @@ hipError_t hipDrvLaunchKernelEx(const HIP_LAUNCH_CONFIG* config, hipFunction_t f
   }
   CHECK_STREAM_DETACHED_API(hStream);
 
+  int drvDeviceId = hip::Stream::DeviceId(hStream);
+  HIP_RETURN_ONFAIL(ResolveLibraryKernelIfCast(f, drvDeviceId));
   STREAM_CAPTURE(hipDrvLaunchKernelEx, hStream, config, f, kernelParams, extra);
 
-  int drvDeviceId = hip::Stream::DeviceId(hStream);
   const amd::Device* drvDevice = g_devices[drvDeviceId]->devices()[0];
   amd::HIPLaunchParams launch_params(config->gridDimX, config->gridDimY, config->gridDimZ,
                                      config->blockDimX, config->blockDimY, config->blockDimZ,

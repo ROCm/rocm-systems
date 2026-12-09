@@ -174,13 +174,23 @@ Var::~Var() {
   for (int device_id = 0; device_id < static_cast<int>(dMem_.size()); ++device_id) {
     releaseDeviceVar(device_id);
   }
-  if (shadowVptr != nullptr) {
-    textureReference* texRef = reinterpret_cast<textureReference*>(shadowVptr);
-    (void)ihipUnbindTexture(texRef);
-    delete texRef;
-    shadowVptr = nullptr;
+  for (int device_id = 0; device_id < static_cast<int>(texture_refs_.size()); ++device_id) {
+    if (auto& ref = texture_refs_[device_id]; ref != nullptr) {
+      (void)ihipUnbindTexture(ref.get(), device_id);
+    }
   }
   modules_ = nullptr;
+}
+
+textureReference* Var::GetTextureRef(int device) {
+  if (texture_refs_.empty()) {
+    texture_refs_.resize(dMem_.size());
+  }
+  auto& ref = texture_refs_[device];
+  if (ref == nullptr) {
+    ref = std::make_unique<texture<char>>();
+  }
+  return ref.get();
 }
 
 // ================================================================================================

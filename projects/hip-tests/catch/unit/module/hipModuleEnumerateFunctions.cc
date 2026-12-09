@@ -46,6 +46,8 @@ HIP_TEST_CASE(Unit_hipModuleEnumerateFunctions_PartialFill) {
 }
 
 HIP_TEST_CASE(Unit_hipModuleEnumerateFunctions_HandlesUsable) {
+  int load_device = 0;
+  HIP_CHECK(hipGetDevice(&load_device));
   hipModule_t module = nullptr;
   HIP_CHECK(hipModuleLoad(&module, "vcpy_kernel.code"));
 
@@ -73,6 +75,16 @@ HIP_TEST_CASE(Unit_hipModuleEnumerateFunctions_HandlesUsable) {
   HIP_CHECK(hipFuncGetAttribute(&maxThreads, HIP_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK,
                                 functions[0]));
   REQUIRE(maxThreads > 0);
+
+  int device_count = 0;
+  HIP_CHECK(hipGetDeviceCount(&device_count));
+  if (device_count > 1) {
+    HIP_CHECK(hipSetDevice((load_device + 1) % device_count));
+    std::vector<hipFunction_t> functions_after_switch(count);
+    HIP_CHECK(hipModuleEnumerateFunctions(functions_after_switch.data(), count, module));
+    REQUIRE(functions_after_switch == functions);
+    HIP_CHECK(hipSetDevice(load_device));
+  }
 
   HIP_CHECK(hipModuleUnload(module));
 }

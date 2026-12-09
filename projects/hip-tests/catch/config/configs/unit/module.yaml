@@ -336,6 +336,12 @@ module:
       targets: [amd_windows, nvidia_windows, amd_wsl]
       reason: "AIRUNTIME-2744 - disabled on nvidia_windows where these tests no longer behave the same on the nvidia platform (needs re-triage there); gfx1201 (amd_wsl) self-skips because texture/image is not supported on this device. amd_windows re-disabled (AIRUNTIME-2892): test passes but the full suite exceeds the 120min CI timeout with these tests enabled; improve test runtimes or raise the TheRock total timeout."
     tags: [resource, image]
+  Unit_hipModuleGetTexRef_CrossDeviceImageSupport:
+    <<: *level_default
+    tags: [multigpu, resource]
+  Unit_hipModuleGetTexRef_LibraryModulesHaveSeparateBindings:
+    <<: *level_default
+    tags: [multigpu, resource, image]
   Unit_hipModuleGetTexRef_Negative_Parameters:
     <<: *level_default
     disabled:

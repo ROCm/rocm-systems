@@ -81,9 +81,15 @@ HIP_TEST_CASE(Unit_hipModuleGetFunction_DiffDevice) {
     HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
   }
 
-  auto mg = ModuleGuard::InitModule("get_function_module.code");
-  hipFunction_t kernel = nullptr;
   HIP_CHECK(hipSetDevice(1));
-  HIP_CHECK(hipModuleGetFunction(&kernel, mg.module(), "GlobalKernel"));
-  REQUIRE(kernel != nullptr);
+  auto mg = ModuleGuard::InitModule("get_function_module.code");
+  hipFunction_t load_device_kernel = nullptr;
+  HIP_CHECK(hipModuleGetFunction(&load_device_kernel, mg.module(), "GlobalKernel"));
+  REQUIRE(load_device_kernel != nullptr);
+
+  HIP_CHECK(hipSetDevice(0));
+  hipFunction_t other_device_kernel = nullptr;
+  HIP_CHECK(hipModuleGetFunction(&other_device_kernel, mg.module(), "GlobalKernel"));
+  REQUIRE(other_device_kernel == load_device_kernel);
+  HIP_CHECK(hipSetDevice(0));
 }

@@ -66,6 +66,9 @@ library:
   Unit_hipKernelGetFunction_Positive_CrossDevice:
     <<: *level_default
     tags: [module, multigpu]
+  Unit_hipKernelGetFunction_Positive_ConcurrentCrossDeviceFirstUse:
+    <<: *level_default
+    tags: [module, multigpu]
   Unit_hipKernelGetFunction_Positive_CrossDeviceManagedGlobal:
     <<: *level_default
     tags: [module, multigpu, managed_memory]
@@ -81,6 +84,9 @@ library:
   Unit_hipLibraryGetGlobal_Positive:
     <<: *level_default
     tags: [module]
+  Unit_hipLibraryGetGlobal_Positive_CrossDevice:
+    <<: *level_default
+    tags: [module, multigpu]
   Unit_hipLibraryGetGlobal_OneNullParam:
     <<: *level_default
     tags: [module]
@@ -141,6 +147,12 @@ library:
   Unit_hipLibraryGetModule_Positive_Basic:
     <<: *level_2
     tags: [module]
+  Unit_hipLibraryGetModule_Positive_CrossDevice:
+    <<: *level_default
+    tags: [module, multigpu]
+  Unit_hipLibraryKernel_CastAcrossDevices:
+    <<: *level_default
+    tags: [module, multigpu, graph]
   Unit_hipLibraryGetModule_Positive_BuildsOnFirstUse:
     <<: *level_2
     tags: [module]

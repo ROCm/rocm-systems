@@ -31,7 +31,7 @@ class PlatformState {
 
   //! Publishes a library-owned DynCO under its module handle so the
   //! hipModuleGet*() functions can use handle returned by hipLibraryGetModule().
-  hipError_t RegisterLibraryModule(hipModule_t hmod, hip::DynCO* dynCO);
+  hipError_t RegisterLibraryModule(hipModule_t hmod, hip::DynCO* dynCO, int device_id);
   void UnregisterLibraryModule(hipModule_t hmod);
 
   //! Tracks kernel handles from creation to release, so IsValidFuncHandle() can
@@ -59,7 +59,6 @@ class PlatformState {
                              size_t* size_ptr);
   hipError_t GetDynTexRef(const char* hostVar, hipModule_t hmod, textureReference** texRef);
 
-  hipError_t RegisterTexRef(textureReference* texRef, hipModule_t hmod, std::string name);
   hipError_t GetDynTexGlobalVar(textureReference* texRef, hipDeviceptr_t* dev_ptr,
                                 size_t* size_ptr);
 
@@ -91,17 +90,17 @@ class PlatformState {
   friend hipError_t hipExtSetLoggingParams(size_t log_level, size_t log_size, size_t log_mask);
 
   inline bool RegisterLibraryFunction(const hipKernel_t f, const hipLibrary_t l) {
-    std::scoped_lock lock(lock_);
+    std::scoped_lock lock(funcHandleLock_);
     return library_functions_.try_emplace(f, l).second;
   }
 
   inline bool UnregisterLibraryFunction(const hipKernel_t f) {
-    std::scoped_lock lock(lock_);
+    std::scoped_lock lock(funcHandleLock_);
     return library_functions_.erase(f) > 0;
   }
 
   inline bool GetFunctionLibrary(const hipKernel_t f, hipLibrary_t* lib) {
-    std::scoped_lock lock(lock_);
+    std::scoped_lock lock(funcHandleLock_);
     auto it = library_functions_.find(f);
     if (it != library_functions_.end()) {
       *lib = it->second;
@@ -124,10 +123,23 @@ class PlatformState {
   std::recursive_mutex lg_lock_;    //!< Lock for logging operations
   static PlatformState* platform_;  //!< Singleton instance
 
-  //! Dynamic Code Object map, keyin module to get the corresponding object
-  std::unordered_map<hipModule_t, hip::DynCO*> dynCO_map_;
-  //! Subset of dynCO_map_ keys whose DynCO is owned by a LibraryContainer.
-  std::unordered_set<hipModule_t> library_modules_;
+  // Identifies which API is responsible for destroying the module's DynCO.
+  enum class ModuleOwner {
+    Standalone,  //!< PlatformState destroys it through hipModuleUnload
+    Library,     //!< LibraryContainer destroys it through hipLibraryUnload
+  };
+
+  // Information needed to dispatch a module API to the correct code object and device.
+  struct ModuleEntry {
+    hip::DynCO* code_object;  //!< DynCO containing this device's loaded module
+    int device_id;  //!< Ordinal of the module's device, which may not be the current device.
+    ModuleOwner owner;
+  };
+  // A library uses one DynCO for modules loaded on several devices. Each hipModule_t names one
+  // device's module, so several entries may share code_object; device_id selects that module and
+  // owner decides whether hipModuleUnload or hipLibraryUnload destroys it.
+  std::unordered_map<hipModule_t, ModuleEntry> module_registry_;
+  //! Guards funcHandles_ and library_functions_. Kept separate from module teardown.
   std::mutex funcHandleLock_;
   std::unordered_set<const void*> funcHandles_;
   hip::StatCO statCO_;              //!< Static Code object var

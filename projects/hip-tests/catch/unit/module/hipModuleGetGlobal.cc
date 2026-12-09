@@ -139,11 +139,19 @@ HIP_TEST_CASE(Unit_hipModuleGetGlobal_DiffDevice) {
   if (numDevices < 2) {
     HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
   }
-  auto module = GetModule();
   HIP_CHECK(hipSetDevice(1));
-  hipDeviceptr_t global;
-  size_t global_size = 0;
-  HIP_CHECK(hipModuleGetGlobal(&global, &global_size, module, "int_var"));
-  REQUIRE(global != 0);
-  REQUIRE(sizeof(int) == global_size);
+  auto module = GetModule();
+  hipDeviceptr_t load_device_global = 0;
+  size_t load_device_size = 0;
+  HIP_CHECK(hipModuleGetGlobal(&load_device_global, &load_device_size, module, "int_var"));
+  REQUIRE(load_device_global != 0);
+
+  HIP_CHECK(hipSetDevice(0));
+  hipDeviceptr_t other_device_global = 0;
+  size_t other_device_size = 0;
+  HIP_CHECK(hipModuleGetGlobal(&other_device_global, &other_device_size, module, "int_var"));
+  REQUIRE(other_device_global == load_device_global);
+  REQUIRE(other_device_size == load_device_size);
+  REQUIRE(sizeof(int) == other_device_size);
+  HIP_CHECK(hipSetDevice(0));
 }

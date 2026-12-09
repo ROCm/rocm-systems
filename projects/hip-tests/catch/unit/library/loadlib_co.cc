@@ -224,5 +224,17 @@ HIP_TEST_CASE(Unit_hipKernelGetParamInfo_Negative) {
     HIP_CHECK_ERROR(hipKernelGetParamInfo(function, 0, nullptr, &paramsize), hipErrorInvalidValue);
   }
 
-  HIP_CHECK(hipLibraryUnload(library));
+  SECTION("stale kernel") {
+    HIP_CHECK(hipLibraryUnload(library));
+    library = nullptr;
+    HIP_CHECK_ERROR(hipKernelGetParamInfo(function, 0, &offset, &paramsize), hipErrorInvalidValue);
+  }
+
+  if (library != nullptr) {
+    HIP_CHECK(hipLibraryUnload(library));
+  }
+  (void)hipGetLastError();
+#if HT_AMD
+  (void)hipExtGetLastError();
+#endif
 }

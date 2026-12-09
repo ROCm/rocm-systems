@@ -351,7 +351,7 @@ HIP_TEST_CASE(Unit_hipKernelSetAttributeForDevice_Negative_Parameters) {
 
   HIP_CHECK_ERROR(
       hipKernelSetAttributeForDevice(nullptr, hipFuncAttributeMaxDynamicSharedMemorySize, 0, 0),
-      hipErrorInvalidResourceHandle);
+      hipErrorInvalidDeviceFunction);
 
   int device_count = 0;
   HIP_CHECK(hipGetDeviceCount(&device_count));
@@ -391,6 +391,9 @@ HIP_TEST_CASE(Unit_hipKernelSetAttributeForDevice_Negative_Parameters) {
       hipKernelSetAttributeForDevice(kernel, hipFuncAttributeMaxDynamicSharedMemorySize, 0, 0),
       hipErrorInvalidDeviceFunction);
   (void)hipGetLastError();
+#if HT_AMD
+  (void)hipExtGetLastError();
+#endif
 }
 
 #endif

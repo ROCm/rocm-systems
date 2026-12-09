@@ -34,18 +34,14 @@ class LibraryContainer {
 
   // Load and build the library
   hipError_t BuildIt();
-  int DeviceId() const { return dynco_ != nullptr ? dynco_->getDeviceId() : -1; }
 
   // Get the total Kernel count in Library
   size_t KernelCount();
 
-  // Get the Kernel from name
-  hipError_t Kernel(hipKernel_t* k, const std::string &name);
-  // Resolve an internal kernel for a specific device without changing the current device.
-  hipError_t ResolveKernelByNameForDevice(hipKernel_t* k, const std::string& name, int device);
-
-  // Register the kernel function, make an entry in global state
-  void Register(const std::string &name, int device, hipKernel_t k);
+  // Return the public kernel handle, which stays the same across devices.
+  hipError_t GetKernel(hipKernel_t* k, const std::string& name);
+  // Load the device's module if needed and return the function for this library kernel.
+  hipError_t GetFunctionForKernel(hipFunction_t* function, hipKernel_t kernel, int device);
 
   // Enumerate atmost maxKernels kernel handles in this library
   hipError_t EnumerateKernels(hipKernel_t* k, unsigned int maxKernels);
@@ -55,9 +51,8 @@ class LibraryContainer {
   hipError_t GetGlobal(const std::string& name, void** dptr, size_t* bytes);
   hipError_t GetManaged(const std::string& name, void** dptr, size_t* bytes);
 
-  // Module handle of the underlying DynCO, for hipLibraryGetModule. It returns
-  // the module for the device the library was built on.
-  hipError_t Module(hipModule_t* module);
+  // Return the library-owned module for the current device.
+  hipError_t GetModule(hipModule_t* module);
 
  private:
   LibraryContainer() = delete;
@@ -66,17 +61,25 @@ class LibraryContainer {
   LibraryContainer& operator=(const LibraryContainer&) = delete;
   LibraryContainer& operator=(const LibraryContainer&&) = delete;
 
+  // Load the requested device's module on first use. The library must already be built.
+  hipError_t EnsureDeviceLoaded(int device);
+
+  struct KernelDeleter {
+    void operator()(amd::Kernel* kernel) const;
+  };
+  // Existing code expects hipKernel_t to point to amd::Kernel. This is a stable public handle
+  // built from one loaded module. Device-specific APIs replace it with that device's actual kernel.
+  using KernelHandle = std::unique_ptr<amd::Kernel, KernelDeleter>;
+
   std::mutex lib_mutex_;
   std::atomic_bool built_ = false;
   std::string filename_;              // empty when loading from image
   const char* input_image_ = nullptr; // caller-owned image, used only when filename_ is empty
   std::vector<char> image_storage_;   // image copy needed for lazy-load of secondary devices
   std::unique_ptr<hip::DynCO> dynco_;
-  // Set once Module() has registered dynco_ into PlatformState.
-  bool module_registered_ = false;
-  // Secondary code objects keyed by device ID; dynco_ owns the primary full load.
-  std::map<int, std::unique_ptr<hip::DynCO>> code_objects_by_device_;
-  // Cache of hipKernel_t handles keyed by (name, device).
-  std::map<std::pair<std::string /* name */, int /* device */>, hipKernel_t> kernels_;
+  // Module handles registered with PlatformState, indexed by device.
+  std::vector<hipModule_t> registered_modules_;
+  // Public kernel handles by name, stable across device switches.
+  std::map<std::string, KernelHandle> kernels_;
 };
 }  // namespace hip

@@ -1869,13 +1869,10 @@ class GraphKernelNode : public GraphNode {
 
   static hipFunction_t getFunc(const hipKernelNodeParams& params, unsigned int device) {
     hipFunction_t func = nullptr;
-    hipError_t status = PlatformState::Instance().StatCO().GetFunc(&func, params.func, device);
-    if (status == hipErrorInvalidSymbol) {
-      // capturehipExtModuleLaunchKernel() mixes host function with hipFunction_t, so we convert
-      // here. If it's wrong, later functions will fail
-      func = static_cast<hipFunction_t>(params.func);
-    } else if (status != hipSuccess) {
-      ClPrint(amd::LOG_ERROR, amd::LOG_CODE, "[hipGraph] getStatFunc() failed with err %d", status);
+    const hipError_t status = GetFunctionFromHandle(&func, params.func, device);
+    if (status != hipSuccess) {
+      ClPrint(amd::LOG_ERROR, amd::LOG_CODE, "[hipGraph] Could not resolve kernel: %d", status);
+      return nullptr;
     }
     return func;
   }
@@ -1990,14 +1987,12 @@ class GraphKernelNode : public GraphNode {
   }
 
   GraphKernelNode(const hipKernelNodeParams* pNodeParams, const ihipExtKernelEvents* pEvents,
-                  int coopKernel = 0,
-                  int globalWorkSizeX_remainder = 0,
-                  int globalWorkSizeY_remainder = 0,
-                  int globalWorkSizeZ_remainder = 0,
-                  dim3 clusterDim = {1, 1, 1},
-                  bool clusterDimsSpecified = false,
+                  int device, int coopKernel = 0, int globalWorkSizeX_remainder = 0,
+                  int globalWorkSizeY_remainder = 0, int globalWorkSizeZ_remainder = 0,
+                  dim3 clusterDim = {1, 1, 1}, bool clusterDimsSpecified = false,
                   uint32_t launchFlags = 0)
       : GraphNode(hipGraphNodeTypeKernel, "bold", "octagon", "KERNEL") {
+    SetDeviceId(device);
     kernelEvents_ = {0};
     if (pEvents != nullptr) {
       kernelEvents_ = *pEvents;
