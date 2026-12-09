@@ -2074,10 +2074,11 @@ configuration alongside the JSONL file to retain topology and device settings.</
 <h3 id="device-resets">Device resets<a class="headerlink" href="#device-resets" title="Permanent link">&para;</a></h3>
 <p>The current producer accumulates across resets for the lifetime of the VM and
 emits only epoch <code>0</code>. The run's <code>accumulation_scope</code> is <code>session</code>. Each registered
-GPU has attempt, completed, failed, and overflow fields for function-level, bus,
-and lost-connection resets, independently of metric and scope filters. An
-unfinished reset marks output incomplete. A completed reset failure is recorded
-as a failure even if the VM subsequently recovers.</p>
+GPU reports <code>attempts</code>, <code>completed</code>, <code>failed</code>, and <code>overflow</code> for function-level,
+bus, lost-connection, and driver-requested SMU MODE2 resets, independently of
+metric and scope filters. The <code>mode2</code> entry counts accepted reset commands,
+including failed attempts and successful retries on the same PCI connection.
+An unfinished reset marks output incomplete.</p>
 <p>PCI reset drains frontend operations and owned queues but can preserve other
 queues and does not establish a barrier for every producer. Consequently it
 does not clear counters, replace handles, or claim a coherent boundary snapshot.
