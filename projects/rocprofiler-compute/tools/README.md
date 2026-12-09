@@ -20,5 +20,4 @@ tree, and `tests/test_categories.yaml` keeps them out of CI.
 | `schema_visualizer.py` | Draws the analysis database schema diagrams. | |
 | `validate_membw_tree_spec.py` | Checks the metric names of the memory bandwidth analysis tree. | `membw-tree-spec-check` |
 | `validate_metric_library.py` | Checks the metric library files, and that the metric views show each metric. | `metric-library-check` |
-| `validate_sets_metric_ids.py` | Checks the profiling set files. | `sets-metric-id-check` |
 | `config_management/` | Writes the metric description files and their hashes, and checks the hashes. See its [README](config_management/README.md). | `hash-check` |
