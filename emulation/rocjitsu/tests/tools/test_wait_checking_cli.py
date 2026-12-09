@@ -2,10 +2,11 @@
 # Copyright (c) 2026 Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-"""Exercise wait-checking and CPU-budget overrides through the native launcher."""
+"""Exercise per-launch CPU policy and resource overrides through the native launcher."""
 
 import json
 import os
+import select
 from pathlib import Path
 import subprocess
 import sys
@@ -107,6 +108,68 @@ class WaitCheckingCliTest(unittest.TestCase):
                         )
                         self.check_handoff(
                             flags, mode, 6 if order == "wait-only" else 4
+                        )
+
+    def test_bit_exact_as_the_only_launch_override(self):
+        config = json.loads(self.source.read_text())
+        config["arithmetic"] = {"semantics": "bit_exact_strict"}
+        self.source.write_text(json.dumps(config))
+        for flags, expected in [
+            ([], "bit_exact_strict"),
+            (["--bit-exact"], "bit_exact_best_effort"),
+            (["--bit-exact=false"], "bit_exact_strict"),
+        ]:
+            with self.subTest(flags=flags):
+                result = self.run_cli(
+                    *flags, "--", sys.executable, "-c", PROBE, "local"
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                actual = json.loads(result.stdout)["config"]["arithmetic"]["semantics"]
+                self.assertEqual(actual, expected)
+
+    @unittest.skipUnless(os.environ.get("RJ_TEST_VFIO") == "1", "requires vfio-user")
+    def test_vfio_reports_installed_policy_once_at_info(self):
+        for level in ("info", "warn"):
+            with self.subTest(level=level):
+                read_fd, write_fd = os.pipe()
+                with os.fdopen(read_fd, "rb") as ready, os.fdopen(
+                    write_fd, "wb"
+                ) as writer:
+                    proc = subprocess.Popen(
+                        [
+                            self.cli,
+                            "--config",
+                            str(self.source),
+                            "--bit-exact",
+                            "--vfio-socket",
+                            str(self.root / f"{level}.sock"),
+                            "--vfio-ready-fd",
+                            str(writer.fileno()),
+                        ],
+                        pass_fds=(writer.fileno(),),
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        env={**self.env, "RJ_LOG": level},
+                    )
+                    writer.close()
+                    try:
+                        self.assertTrue(select.select([ready], [], [], 15)[0])
+                        self.assertEqual(ready.read(1), b"\x01")
+                    finally:
+                        proc.terminate()
+                        try:
+                            _, log = proc.communicate(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.communicate()
+                            raise
+                    self.assertEqual(proc.returncode, 0, log)
+                    self.assertEqual(
+                        log.count("CPU arithmetic semantics:"), int(level == "info")
+                    )
+                    if level == "info":
+                        self.assertIn(
+                            "CPU arithmetic semantics: bit_exact_best_effort", log
                         )
 
     def test_omission_preserves_json_with_and_without_cpu_budget(self):

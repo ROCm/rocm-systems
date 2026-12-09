@@ -32,7 +32,6 @@
 #include <utility>
 
 namespace {
-
 using namespace rocjitsu;
 
 template <typename Fields, auto Build>
@@ -96,6 +95,8 @@ class Vector16InlineConstantTest : public ::testing::TestWithParam<Vector16Targe
 protected:
   void SetUp() override {
     amdgpu::ComputeUnitCore::Config config{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     config.arch = GetParam().arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 102;
@@ -634,5 +635,4 @@ INSTANTIATE_TEST_SUITE_P(LegacyRdna, PackedSatDestinationTest,
 INSTANTIATE_TEST_SUITE_P(Bf16Targets, Bf16InlineConstantTest,
                          ::testing::Values(kTargets[3], kTargets[6], kTargets[8], kTargets[9]),
                          [](const auto &info) { return std::string(info.param.name); });
-
 } // namespace

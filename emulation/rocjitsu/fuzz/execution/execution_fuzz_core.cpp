@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "execution_fuzz_core.h"
+#include "rj_cpu/rj_cpu.h"
 #include "rocjitsu/isa/isa_family.h"
 
 #include "embedded_schema.h"
@@ -69,20 +70,19 @@
 
 namespace rocjitsu::execution_fuzz {
 namespace {
-
 constexpr uint64_t kCodeBase = 0x10000;
 constexpr uint64_t kDataBase = 0x20000;
 
 using amdgpu::ArithmeticSemantics;
 
+// Preserve the meaning of existing corpus selectors; zero now uses the default.
 constexpr std::array kArithmeticSemantics = {
-    ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose,
-    ArithmeticSemantics::BitExactEmpiricalAllowLoose,
-    ArithmeticSemantics::BitExactEmpiricalNoFpStatus, ArithmeticSemantics::BitExactEmpirical};
+    ArithmeticSemantics::Loose, ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+    ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus};
 // The generated CDNA5 WMMA prefix supports the first three semantics.
 constexpr size_t kWmmaSemanticsCount = 3;
-constexpr std::array kArithmeticCpuLimits = {RJ_ARITH_CPU_X86_64_ZEN4, RJ_ARITH_CPU_BASELINE,
-                                             RJ_ARITH_CPU_X86_64_V3, RJ_ARITH_CPU_X86_64_V4};
+constexpr std::array kArithmeticCpuLimits = {RJ_CPU_X86_64_ZEN4, RJ_CPU_BASELINE, RJ_CPU_X86_64_V3,
+                                             RJ_CPU_X86_64_V4};
 
 struct TargetInfo {
   std::string_view name;
@@ -278,7 +278,6 @@ const util::FailureOr<std::vector<std::vector<uint8_t>>> &instruction_seeds(Fuzz
       };
   return seeds[static_cast<size_t>(target)];
 }
-
 } // namespace
 
 uint32_t terminating_instruction(FuzzTarget target) {
@@ -544,7 +543,7 @@ run_input(std::span<const uint8_t> input, std::optional<FuzzTarget> target,
   const FuzzTarget resolved_target = *selected;
   const auto semantics = semantics_selector < kArithmeticSemantics.size()
                              ? kArithmeticSemantics[semantics_selector]
-                             : ArithmeticSemantics::Compatibility;
+                             : ArithmeticSemantics::Loose;
   const uint8_t control = has_header ? input[1] : 0;
   const std::span<const uint8_t> instructions = input.subspan(std::min(kHeaderSize, input.size()));
   const auto arch = target_info(resolved_target).arch;
@@ -739,5 +738,4 @@ util::FailureOr<std::vector<uint8_t>> random_input(uint64_t seed, size_t size,
   }
   return result;
 }
-
 } // namespace rocjitsu::execution_fuzz

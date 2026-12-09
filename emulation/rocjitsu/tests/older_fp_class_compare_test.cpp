@@ -91,10 +91,10 @@ TEST(OlderClassCompare, MasksAndAliasing) {
         continue;
       }
       const uint64_t lane_mask = lanes == 64 ? ~0ULL : 0xffffffffULL;
-      for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::Compatibility}) {
+      {
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = {ArithmeticSemantics::Loose};
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 16;
@@ -188,6 +188,5 @@ TEST(OlderClassCompare, Gfx1150DppRowMask) {
   ASSERT_TRUE(cu->execute_instruction(decoded.value().get(), *wave).succeeded());
   EXPECT_EQ(wave->exec(), 2U);
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu

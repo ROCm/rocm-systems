@@ -35,7 +35,7 @@ jobs:
     permissions:
       id-token: write
     container:
-      image: ghcr.io/rocm/therock_build_manylinux_x86_64@sha256:cf4f6d9909056906e4a1c0bc4c245658a0af4c6a6174082a86adfa2d518b7aeb # 2026-08-18
+      image: ghcr.io/rocm/therock_build_manylinux_x86_64@sha256:f1f9dd9b20404c239f01a02ffec61d6c2e80abcafe7fdac854f06169828e53ce # 2026-10-30
     strategy:
       fail-fast: true
     env:
@@ -52,7 +52,7 @@ jobs:
         with:
           repository: "ROCm/TheRock"
           path: "TheRock"
-          ref: ca768a2d07f0166d586de37b5460edca63512b24 # 2026-11-27
+          ref: 7247b7439e10036268e1a5ecd6fe54a52587f98c # 2026-12-08
 
       - name: Install python deps
         run: |

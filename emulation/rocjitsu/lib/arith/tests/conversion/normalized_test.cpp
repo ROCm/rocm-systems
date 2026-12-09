@@ -28,7 +28,8 @@ enum class Normalized {
 
 // Check normalized conversion results and destination preservation for the supplied entry point.
 // Exact is false for entry points that stay loose-only until their captures are reviewed.
-template <int Lanes, int Operands, bool Cdna = false, bool Exact = true, typename Call>
+template <int Lanes, int Operands, bool Cdna = false, bool Exact = true, bool Gfx950Mode3 = false,
+          typename Call>
 void check_normalized(Call call, Normalized operation) {
   int op = int(operation);
   auto input = conversion_inputs<Lanes>(op < 2 ? 32 : 16);
@@ -58,33 +59,62 @@ void check_normalized(Call call, Normalized operation) {
       (op >= 2 ? RJ_ARITH_ALU_HIGH_A : 0) |
       (op >= 4 ? RJ_ARITH_ALU_HIGH_D | RJ_ARITH_ALU_OMOD_HALF
                : RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_B | (op >= 2 ? RJ_ARITH_ALU_HIGH_B : 0));
-  check_conversion<Lanes, Operands, 1, 1, true>(
-      call, input,
-      [=](uint64_t a, uint32_t b, uint32_t, uint32_t d, uint64_t flags, uint32_t mode) {
-        if (op >= 2 && (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
-          auto flush = [](uint32_t word) {
-            for (int shift : {0, 16}) {
-              if (((word >> shift) & 0x7fff) < 0x400) {
-                word &= ~(0x7fffU << shift);
-              }
-            }
-            return word;
-          };
-          a = flush(uint32_t(a));
-          b = flush(b);
-        }
-        uint32_t result = normalized_reference(op, uint32_t(a), b, d, mode);
-        if constexpr (Cdna) {
-          if (!(mode & RJ_ARITH_ALU_HIGH_D)) {
-            result &= 0xffffU;
+  auto ref = [=](uint64_t a, uint32_t b, uint32_t, uint32_t d, uint64_t flags, uint32_t mode) {
+    if (op >= 2 && (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
+      auto flush = [](uint32_t word) {
+        for (int shift : {0, 16}) {
+          if (((word >> shift) & 0x7fff) < 0x400) {
+            word &= ~(0x7fffU << shift);
           }
         }
-        return result;
-      },
-      conversion_bits, modifiers, Exact,
+        return word;
+      };
+      a = flush(uint32_t(a));
+      b = flush(b);
+    }
+    uint32_t result = normalized_reference(op, uint32_t(a), b, d, mode);
+    if constexpr (Cdna) {
+      if (!(mode & RJ_ARITH_ALU_HIGH_D)) {
+        result &= 0xffffU;
+      }
+    }
+    return result;
+  };
+  check_conversion<Lanes, Operands, 1, 1, true>(
+      call, input, ref, conversion_bits, modifiers, Exact,
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-      /*separately_tested_modifiers=*/0, /*status_free=*/false);
+      /*separately_tested_modifiers=*/0, /*status_free=*/false,
+      /*status_noop_exact=*/Gfx950Mode3);
+  if constexpr (Gfx950Mode3) {
+    using Mask = WaveMask<Lanes>;
+    for (uint64_t cpu : supported_cpu_levels()) {
+      for (uint64_t guest :
+           {uint64_t(0), RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, RJ_ARITH_FP_IEEE_MODE}) {
+        for (uint64_t mode : {uint64_t(0), modifiers}) {
+          for (uint32_t init_ts : {0U, 0x80000055U}) {
+            auto r = input;
+            uint32_t ts = init_ts;
+            const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | guest;
+            int err = invoke_conversion(call, flags, ~Mask(0), mode, r.v + 6, &ts, r.v, r.v + 2);
+            ASSERT_EQ(err, RJ_ARITH_SUCCESS);
+            EXPECT_EQ(ts, init_ts);
+            for (int lane = 0; lane < Lanes; ++lane) {
+              EXPECT_EQ(r.v[6][lane], ref(input.v[0][lane], input.v[2][lane], 0, input.v[6][lane],
+                                          flags, uint32_t(mode)));
+            }
+          }
+        }
+      }
+      auto r = input;
+      uint32_t ts = 0x55U;
+      EXPECT_EQ(invoke_conversion(call, cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                                  ~Mask(0), RJ_ARITH_DPP8, r.v + 6, &ts, r.v, r.v + 2),
+                RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+      r.expect_preserved(input, 0, 0);
+      EXPECT_EQ(ts, 0x55U);
+    }
+  }
 }
 
 } // namespace
@@ -339,45 +369,46 @@ TEST(ConversionCvtPkNormU16F32W64Gfx942, Arithmetic) {
                                        Normalized::UnsignedPackedFloat);
 }
 
-// gfx950 shares the RDNA3/gfx942 model and matches MI350X captures.
+// gfx950 shares the RDNA3/gfx942 model and matches MI350X captures (including TRAPSTS == 0
+// across all 8 Wave 4A MODE presets in mode 3).
 TEST(ConversionCvtPkNormI16F16W32Gfx950, Arithmetic) {
-  check_normalized<32, 2, false, true>(rj_arith_v_cvt_pk_norm_i16_f16_w32_gfx950,
-                                       Normalized::SignedPackedHalf);
+  check_normalized<32, 2, false, true, true>(rj_arith_v_cvt_pk_norm_i16_f16_w32_gfx950,
+                                             Normalized::SignedPackedHalf);
 }
 
 TEST(ConversionCvtPkNormI16F16W64Gfx950, Arithmetic) {
-  check_normalized<64, 2, false, true>(rj_arith_v_cvt_pk_norm_i16_f16_w64_gfx950,
-                                       Normalized::SignedPackedHalf);
+  check_normalized<64, 2, false, true, true>(rj_arith_v_cvt_pk_norm_i16_f16_w64_gfx950,
+                                             Normalized::SignedPackedHalf);
 }
 
 TEST(ConversionCvtPkNormU16F16W32Gfx950, Arithmetic) {
-  check_normalized<32, 2, false, true>(rj_arith_v_cvt_pk_norm_u16_f16_w32_gfx950,
-                                       Normalized::UnsignedPackedHalf);
+  check_normalized<32, 2, false, true, true>(rj_arith_v_cvt_pk_norm_u16_f16_w32_gfx950,
+                                             Normalized::UnsignedPackedHalf);
 }
 
 TEST(ConversionCvtPkNormU16F16W64Gfx950, Arithmetic) {
-  check_normalized<64, 2, false, true>(rj_arith_v_cvt_pk_norm_u16_f16_w64_gfx950,
-                                       Normalized::UnsignedPackedHalf);
+  check_normalized<64, 2, false, true, true>(rj_arith_v_cvt_pk_norm_u16_f16_w64_gfx950,
+                                             Normalized::UnsignedPackedHalf);
 }
 
 TEST(ConversionCvtPkNormI16F32W32Gfx950, Arithmetic) {
-  check_normalized<32, 2, false, true>(rj_arith_v_cvt_pk_norm_i16_f32_w32_gfx950,
-                                       Normalized::SignedPackedFloat);
+  check_normalized<32, 2, false, true, true>(rj_arith_v_cvt_pk_norm_i16_f32_w32_gfx950,
+                                             Normalized::SignedPackedFloat);
 }
 
 TEST(ConversionCvtPkNormI16F32W64Gfx950, Arithmetic) {
-  check_normalized<64, 2, false, true>(rj_arith_v_cvt_pk_norm_i16_f32_w64_gfx950,
-                                       Normalized::SignedPackedFloat);
+  check_normalized<64, 2, false, true, true>(rj_arith_v_cvt_pk_norm_i16_f32_w64_gfx950,
+                                             Normalized::SignedPackedFloat);
 }
 
 TEST(ConversionCvtPkNormU16F32W32Gfx950, Arithmetic) {
-  check_normalized<32, 2, false, true>(rj_arith_v_cvt_pk_norm_u16_f32_w32_gfx950,
-                                       Normalized::UnsignedPackedFloat);
+  check_normalized<32, 2, false, true, true>(rj_arith_v_cvt_pk_norm_u16_f32_w32_gfx950,
+                                             Normalized::UnsignedPackedFloat);
 }
 
 TEST(ConversionCvtPkNormU16F32W64Gfx950, Arithmetic) {
-  check_normalized<64, 2, false, true>(rj_arith_v_cvt_pk_norm_u16_f32_w64_gfx950,
-                                       Normalized::UnsignedPackedFloat);
+  check_normalized<64, 2, false, true, true>(rj_arith_v_cvt_pk_norm_u16_f32_w64_gfx950,
+                                             Normalized::UnsignedPackedFloat);
 }
 
 // gfx10/gfx115x/gfx908/gfx90a share the RDNA3/gfx942 models via loose-only _gfx10 wrappers.

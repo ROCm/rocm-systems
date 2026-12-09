@@ -159,7 +159,7 @@ template <int Lanes, int Op, bool Gfx950 = false, typename Call> void check(Call
         };
         return rounded(uint32_t(a)) | (rounded(b) << 16);
       },
-      conversion_bits, mode, Gfx950 || Op == 2, guest_flags);
+      conversion_bits, mode, Gfx950 || Op == 2, guest_flags, 0, !Gfx950);
 }
 } // namespace
 
@@ -191,24 +191,36 @@ TEST(ConversionF16StochasticW64Gfx950, Arithmetic) {
   check<64, 2, true>(rj_arith_v_cvt_sr_f16_f32_w64_gfx950);
 }
 
-TEST(ConversionF16PackGfx950, GuestRoundingModes) {
+TEST(ConversionF16PackGfx950, GuestRoundingModesAndFpStatusRejection) {
   constexpr uint32_t expected_by_round[] = {0xbc023c02U, 0xbc013c02U, 0xbc023c01U, 0xbc013c01U};
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t sem : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                         RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+    for (uint64_t sem : semantics_modes()) {
       for (uint64_t round = 0; round < 4; ++round) {
         uint32_t d32[32]{}, d64[64]{}, a[64]{}, b[64]{};
+        d32[0] = 0xdeadbeefU;
+        d64[0] = 0xdeadbeefU;
         a[0] = 0x3f803000U;
         b[0] = 0xbf803000U;
         uint32_t *dp32 = d32, *dp64 = d64;
         const uint32_t *ap = a, *bp = b;
         const uint64_t flags = cpu | sem | (round << 24);
-        ASSERT_EQ(rj_arith_v_cvt_pk_f16_f32_w32_gfx950(flags, 1U, 0, &dp32, &ap, &bp),
-                  RJ_ARITH_SUCCESS);
-        ASSERT_EQ(rj_arith_v_cvt_pk_f16_f32_w64_gfx950(flags, 1ULL, 0, &dp64, &ap, &bp),
-                  RJ_ARITH_SUCCESS);
-        EXPECT_EQ(d32[0], expected_by_round[round]);
-        EXPECT_EQ(d64[0], expected_by_round[round]);
+        if (sem == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+          EXPECT_EQ(rj_arith_v_cvt_pk_f16_f32_w32_gfx950(flags, 1U, 0, &dp32, &ap, &bp),
+                    RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+          EXPECT_EQ(rj_arith_v_cvt_pk_f16_f32_w64_gfx950(flags, 1ULL, 0, &dp64, &ap, &bp),
+                    RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+          EXPECT_EQ(rj_arith_v_cvt_pk_f16_f32_w32_gfx950(flags, 0U, 0, nullptr, nullptr, nullptr),
+                    RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+          EXPECT_EQ(d32[0], 0xdeadbeefU);
+          EXPECT_EQ(d64[0], 0xdeadbeefU);
+        } else {
+          ASSERT_EQ(rj_arith_v_cvt_pk_f16_f32_w32_gfx950(flags, 1U, 0, &dp32, &ap, &bp),
+                    RJ_ARITH_SUCCESS);
+          ASSERT_EQ(rj_arith_v_cvt_pk_f16_f32_w64_gfx950(flags, 1ULL, 0, &dp64, &ap, &bp),
+                    RJ_ARITH_SUCCESS);
+          EXPECT_EQ(d32[0], expected_by_round[round]);
+          EXPECT_EQ(d64[0], expected_by_round[round]);
+        }
       }
     }
   }

@@ -39,7 +39,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 // Evaluate the inherited double-product/RNE model under the default host FP
 // environment, independently of API dispatch.
 uint16_t reference(uint32_t raw, bool half, bool is_unsigned, bool absolute, bool negate,
@@ -159,7 +158,7 @@ TEST(OlderNormalizedConversion, Arithmetic) {
       }
       for (bool scalar : {false, true}) {
         util::set_force_scalar_for_testing(scalar);
-        for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+        for (auto semantics : {ArithmeticSemantics::Loose}) {
           ComputeUnitCore::Config config{};
           config.arch = family.arch;
           config.arithmetic = {semantics};
@@ -291,6 +290,5 @@ TEST(OlderNormalizedConversion, Arithmetic) {
     }
   }
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu

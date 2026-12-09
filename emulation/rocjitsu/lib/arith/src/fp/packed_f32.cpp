@@ -10,11 +10,11 @@
 #include "fp/binary.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
 namespace {
-
 enum class Operation { Add, Mul, Fma };
 
 #if defined(RJ_ARITH_HAVE_X86_64_V3) || defined(RJ_ARITH_HAVE_X86_64_V4)
@@ -24,7 +24,7 @@ template <Operation Op>
 bool try_loose_simd(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
                     const uint32_t *a, const uint32_t *b, const uint32_t *c) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     if constexpr (Op == Operation::Fma) {
       rocjitsu::arith::fma_x86_64_v4(flags, exec_mask, mode, d, a, b, c);
     } else {
@@ -36,7 +36,7 @@ bool try_loose_simd(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t 
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     if constexpr (Op == Operation::Fma) {
       rocjitsu::arith::fma_x86_64_v3(flags, exec_mask, mode, d, a, b, c);
     } else {
@@ -52,16 +52,11 @@ bool try_loose_simd(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t 
 
 #endif
 
-// Evaluate both selected FP32 results without changing host FP controls. Compatibility
-// retains guest rounding and the inherited per-operation denormal/NaN policy.
+// Evaluate both selected FP32 results without changing host FP controls.
 template <int Lanes, bool OldCdna, Operation Op = Operation::Fma, bool Gfx950 = false>
 int packed_arithmetic(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
                       const uint32_t *const *a, const uint32_t *const *b,
                       const uint32_t *const *c) {
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags,
-      Gfx950 ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS : RJ_ARITH_SEMANTICS_LOOSE);
   constexpr uint64_t guest =
       rocjitsu::arith::kFmaGuestFpFlags | (OldCdna ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
   constexpr uint32_t all_modifiers =
@@ -79,17 +74,14 @@ int packed_arithmetic(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_
     if (rocjitsu::arith::reports_fp_status(flags)) {
       return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
     }
-  } else if ((flags & RJ_ARITH_SEMANTICS_MASK) >=
-             RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  } else if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
   if constexpr (!Gfx950) {
-    flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) |
-            (compatibility ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
-                           : RJ_ARITH_SEMANTICS_LOOSE);
+    flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | (RJ_ARITH_SEMANTICS_LOOSE);
   }
   const bool flush_output = flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   if constexpr (Op != Operation::Fma) {
@@ -114,7 +106,7 @@ int packed_arithmetic(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_
       int error;
       const uint32_t *z = Op == Operation::Fma ? c[(selected >> 2) & 1] + first : nullptr;
 #if defined(RJ_ARITH_HAVE_X86_64_V3) || defined(RJ_ARITH_HAVE_X86_64_V4)
-      if (!compatibility && !rocjitsu::arith::is_exact(flags) &&
+      if (!rocjitsu::arith::is_exact(flags) &&
           try_loose_simd<Op>(flags, block_exec_mask, arithmetic, *out, *x, *y, z)) {
         error = RJ_ARITH_SUCCESS;
       } else
@@ -156,7 +148,6 @@ int packed_arithmetic(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Evaluate selected packed FP32 results, preserving inactive lanes and input aliases.
