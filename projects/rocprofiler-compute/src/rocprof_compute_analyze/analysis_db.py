@@ -85,7 +85,11 @@ from utils.metrics.aggregation import (
     to_std,
     to_sum,
 )
-from utils.metrics.common import EVAL_BUILTINS, ValuDualIssueDetector
+from utils.metrics.common import (
+    EVAL_BUILTINS,
+    ValuDualIssueDetector,
+    dual_issue_candidates,
+)
 from utils.metrics.expression import transform_expression
 from utils.metrics.metric_evaluator import collectables_per_table, counter_table_index
 from utils.mi_gpu_spec import mi_gpu_specs, roofline_column
@@ -1199,22 +1203,7 @@ class db_analysis(OmniAnalyze_Base):
             raw_pmc_df=pmc_df,
         )
 
-        candidates: list[tuple[str, str, str]] = []
-        for df_id, df in arch_config.dfs.items():
-            if arch_config.dfs_type.get(df_id) != "metric_table":
-                continue
-            if "Metric" not in df.columns or "Value" not in df.columns:
-                continue
-            if "Peak (Empirical)" in df.columns:
-                peak_col = "Peak (Empirical)"
-            elif "Peak" in df.columns:
-                peak_col = "Peak"
-            else:
-                continue
-            for metric_id, row in df.iterrows():
-                metric_name = row.get("Metric", "")
-                if metric_name in ValuDualIssueDetector.candidate_metrics:
-                    candidates.append((metric_id, metric_name, peak_col))
+        candidates = list(dual_issue_candidates(arch_config.dfs, arch_config.dfs_type))
         if not candidates:
             return
 
@@ -1223,16 +1212,13 @@ class db_analysis(OmniAnalyze_Base):
             for metric_id, group in workload_values_df.groupby("metric_id")
         }
 
-        for metric_id, metric_name, peak_col in candidates:
+        for metric_id, metric, peak_column in candidates:
             values = values_by_metric_id.get(metric_id)
             if values is None:
                 continue
-            try:
-                value = float(values.get("Value", 0))
-                peak = float(values.get(peak_col, 0))
-            except (ValueError, TypeError):
-                continue
-            detector.check(metric_name, value, peak)
+            detector.check(
+                metric["Metric"], values.get("Value"), values.get(peak_column)
+            )
 
     def calc_expressions(
         self,
