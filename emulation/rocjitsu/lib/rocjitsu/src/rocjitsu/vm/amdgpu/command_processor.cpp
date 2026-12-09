@@ -4557,8 +4557,7 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   // CDNA3/CDNA4 preload kernargs through the firmware compatibility window:
   // firmware that writes the preload SGPRs, as init_wf() does, enters
   // kKernargPreloadSkipBytes past the descriptor entry and skips the code's
-  // s_load fallback. The binary translator makes the same decision from the
-  // guest arch of the code object, which is assumed to match this device's.
+  // s_load fallback.
   if (kernarg_preload_length(kd) != 0 && uses_kernarg_preload_firmware_skip(arch)) {
     entry_pc += kKernargPreloadSkipBytes;
   }

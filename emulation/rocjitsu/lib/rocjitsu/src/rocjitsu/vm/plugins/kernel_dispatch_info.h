@@ -16,12 +16,6 @@ inline constexpr char kUnknownKernelIdentity[] = "?";
 struct KernelDispatchInfo {
   uint32_t dispatch_id = 0;
   uint64_t kernel_object = 0;
-  /// First PC the dispatch's waves execute. For an AQL dispatch this is the
-  /// descriptor entry (kernel_object + kernel_code_entry_byte_offset), except
-  /// that a CDNA3/CDNA4 kernel that preloads kernargs enters
-  /// kKernargPreloadSkipBytes (kernel_descriptor_scan.h) past it, after the
-  /// kernarg-loading compatibility code. For a PM4 dispatch it is the program
-  /// address the packet stream sets.
   uint64_t entry_pc = 0;
   std::string kernel_symbol;
   std::string kernel_name;
