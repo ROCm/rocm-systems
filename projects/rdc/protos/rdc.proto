@@ -472,6 +472,9 @@ message GpuUsageInfo {
   JobStatsSummary memory_clock = 14;
   JobStatsSummary gpu_temperature = 15;
   JobStatsSummary pcie_total = 16;
+  uint32 pcie_lc_perf_other_end_recovery_count = 17;
+  uint32 pcie_nak_sent_count_acc = 18;
+  uint32 pcie_nak_rcvd_count_acc = 19;
 }
 
 message RdcProcessStatsInfo {
