@@ -4,12 +4,12 @@
  * LL-protocol all-reduce device kernel for the DDA path. Each 16-byte line
  * holds 8 bytes of payload and two 4-byte flags; the flags carry cross-rank
  * sync, so no GPU barrier is needed. Staging uses the LL region
- * (nccl_dda_detail::ddaLLRegion): the scratch on fabric; on IPC the top
+ * (nccl_dda_detail::DdaLLRegion): the scratch on fabric; on IPC the top
  * kDdaIpcLLRegionBytes of the scratch, peer-table entries [kDdaNranks, 2*kDdaNranks).
  *
  * This is the all-reduce analogue of all_gather_dda_ll.h. The kernel is
  * codepath-agnostic (it only needs the peer LL region table), so the same kernel
- * backs the fabric and the IPC launches in dda_all_reduce_fabric_ll.cu.
+ * backs the fabric and the IPC launchers through dda_ll_launch.h.
  *
  * See LICENSE.txt for license information.
  ************************************************************************/
@@ -99,14 +99,14 @@ template <typename T, int NRANKS_CT, bool kInPlace = false>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
-  __global__ void ddaAllReduceFlatLL(T* const* __restrict__ peerScratch,    // ddaLLRegion: nRanks LL region bases
+  __global__ void ddaAllReduceFlatLL(T* const* __restrict__ peerScratch,    // DdaLLRegion: nRanks LL region bases
                                      T* __restrict__ recvbuff,              // local user output
                                      const T* __restrict__ sendbuff,        // local user input
                                      size_t count,                          // full-message element count
                                      int selfRank, int nRanksRt,
                                      uint32_t* __restrict__ epochDev,       // per-block LL epoch cells (all LL tiers)
                                      int epochLen,                          // number of cells in epochDev
-                                     size_t bankSize,                       // LL bank size (ddaLLRegion)
+                                     size_t bankSize,                       // LL bank size (DdaLLRegion)
                                      DdaKernelParams params) {
 
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;

@@ -2489,12 +2489,12 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
         // Single-node IPC: the LL one-shot (no barrier, no staging copy) up to its cap, then the Simple kernels.
         const size_t arDdaLLMax = rcclDdaLLThreshold(comm, ncclFuncAllReduce);
         if (arDdaLLMax > 0 && msgBytes <= arDdaLLMax &&
-            ncclAllReduceDdaFabricLLEligible(comm, sendbuff, recvbuff, count, datatype, op)) {
+            ncclAllReduceDdaIpcLLEligible(comm, sendbuff, recvbuff, count, datatype, op)) {
           rcclCollDecision cand = *decision;
           cand.algo = RCCL_DDA_FABRIC_LL;
           cand.protocol = NCCL_PROTO_LL;
           cand.ddaCap = ddaCap;
-          cand.nMaxChannels = ncclAllReduceDdaFabricLLBlocks(comm, count, datatype, ddaCap);
+          cand.nMaxChannels = ncclAllReduceDdaIpcLLBlocks(comm, count, datatype, ddaCap);
           rcclCandSearchRecord(cs, RCCL_BACKEND_DDA, cand);
           if (!query) {
             INFO(NCCL_TUNING, "AR cand DDA-LL(IPC): inWindow=1 preferred=%d fallback=%d", (int)cs.bestPreferredFound,
@@ -2713,11 +2713,11 @@ ncclResult_t rcclSelectAllGather(struct ncclComm* comm, const void* sendbuff, vo
           return rcclSelectDone("AG", query, decision);
         }
       } else if (rcclDdaIpcLLWideBlocks(comm, ncclFuncAllGather, totalBytes) > 0 &&
-                 ncclAllGatherDdaFabricLLEligible(comm, sendbuff, recvbuff, sendcount, datatype)) {
+                 ncclAllGatherDdaIpcLLEligible(comm, sendbuff, recvbuff, sendcount, datatype)) {
         // Single-node IPC LL one-shot in its wide window (also checked by the eligibility, which owns the grid).
         decision->algo = RCCL_DDA_FABRIC_LL;
         decision->protocol = NCCL_PROTO_LL;
-        decision->nMaxChannels = ncclAllGatherDdaFabricLLBlocks(comm, sendcount, datatype);
+        decision->nMaxChannels = ncclAllGatherDdaIpcLLBlocks(comm, sendcount, datatype);
         return rcclSelectDone("AG", query, decision);
       } else if (agDdaVmmMax != 0 && totalBytes <= agDdaVmmMax &&
                  ncclAllGatherDdaIpcEligible(comm, sendbuff, recvbuff, sendcount, datatype)) {
@@ -2921,10 +2921,13 @@ ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataTy
 
   const size_t llMax = rcclDdaLLThresholdTab(archTable, ncclFuncBroadcast, comm->nRanks);
   const size_t ll128Max = rcclDdaLL128ThresholdTab(archTable, ncclFuncBroadcast, comm->nRanks);
-  if (llMax > 0 && bytes <= llMax && ncclBroadcastDdaFabricLLEligible(comm, count, datatype)) {
+  if (llMax > 0 && bytes <= llMax &&
+      (fabric ? ncclBroadcastDdaFabricLLEligible(comm, count, datatype) :
+                ncclBroadcastDdaIpcLLEligible(comm, count, datatype))) {
     decision->algo = RCCL_DDA_FABRIC_LL;
     decision->protocol = NCCL_PROTO_LL;
-    decision->nMaxChannels = ncclBroadcastDdaFabricLLBlocks(comm, count, datatype);
+    decision->nMaxChannels = fabric ? ncclBroadcastDdaFabricLLBlocks(comm, count, datatype) :
+                                      ncclBroadcastDdaIpcLLBlocks(comm, count, datatype);
     return rcclSelectDone("BC", query, decision);
   }
   if (fabric && ll128Max > 0 && bytes <= ll128Max && ncclBroadcastDdaFabricLL128Eligible(comm, count, datatype)) {
@@ -3045,11 +3048,11 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
         }
       } else if (((rsIpcLLMax > 0 && totalBytes <= rsIpcLLMax) ||
                   rcclDdaIpcLLWideBlocks(comm, ncclFuncReduceScatter, totalBytes) > 0) &&
-                 ncclReduceScatterDdaFabricLLEligible(comm, sendbuff, recvbuff, recvcount, datatype, op)) {
+                 ncclReduceScatterDdaIpcLLEligible(comm, sendbuff, recvbuff, recvcount, datatype, op)) {
         // Single-node IPC LL one-shot up to its cap or in its table wide window: no barrier, no staging copy.
         decision->algo = RCCL_DDA_FABRIC_LL;
         decision->protocol = NCCL_PROTO_LL;
-        decision->nMaxChannels = ncclReduceScatterDdaFabricLLBlocks(comm, recvcount, datatype);
+        decision->nMaxChannels = ncclReduceScatterDdaIpcLLBlocks(comm, recvcount, datatype);
         return rcclSelectDone("RS", query, decision);
       } else if (rsDdaVmmMax != 0 && totalBytes <= rsDdaVmmMax &&
                  ncclReduceScatterDdaIpcEligible(comm, sendbuff, recvbuff, recvcount, datatype, op)) {
@@ -3267,12 +3270,12 @@ ncclResult_t rcclSelectAlltoAll(struct ncclComm* comm, const void* sendbuff, voi
         return rcclSelectDone("A2A", query, decision);
       }
     } else if (rcclDdaIpcLLWideBlocks(comm, ncclFuncAlltoAll, totalBytes) > 0 &&
-               ncclAllToAllDdaFabricLLEligible(comm, sendbuff, recvbuff, count, datatype)) {
+               ncclAllToAllDdaIpcLLEligible(comm, sendbuff, recvbuff, count, datatype)) {
       // Single-node IPC LL one-shot in its wide window, in place too (also checked by the eligibility, which owns the
       // grid): no barrier, no staging copy.
       decision->algo = RCCL_DDA_FABRIC_LL;
       decision->protocol = NCCL_PROTO_LL;
-      decision->nMaxChannels = ncclAllToAllDdaFabricLLBlocks(comm, count, datatype);
+      decision->nMaxChannels = ncclAllToAllDdaIpcLLBlocks(comm, count, datatype);
       return rcclSelectDone("A2A", query, decision);
     } else if (a2aDdaMax != 0 && totalBytes <= a2aDdaMax &&
                ncclAllToAllDdaIpcEligible(comm, sendbuff, recvbuff, count, datatype)) {

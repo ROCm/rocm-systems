@@ -1,7 +1,8 @@
 /*************************************************************************
  * Copyright (c) 2026, Advanced Micro Devices, Inc. All rights reserved.
  *
- * Where the DDA LL tiers stage their lines, on the fabric handler and on the single-node IPC handler alike.
+ * Where the DDA LL tiers stage their lines: the fabric accessors serve the fabric launchers (gfx1250), the IPC ones the
+ * single-node IPC launchers (gfx942, gfx950).
  *
  * See LICENSE.txt for license information.
  ************************************************************************/
@@ -11,7 +12,6 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <type_traits>
 
 #include "algorithms/dda/dda_init_detail.h"
 #include "archinfo.h"
@@ -19,50 +19,43 @@
 
 namespace nccl_dda_detail {
 
-template <typename Pick>
-inline auto ddaLLPickRanksCt(int nRanks, Pick pick) {
-  switch (nRanks) {
-  case 4:
-    return pick(std::integral_constant<int, 4>{});
-  case 8:
-    return pick(std::integral_constant<int, 8>{});
-  default:
-    return pick(std::integral_constant<int, 0>{});
-  }
-}
-
-// The comm runs DDA on the single-node IPC handler (gfx942, gfx950), not on the fabric one.
+// The comm runs DDA on the single-node IPC handler (gfx942, gfx950), not on the fabric one. For the selectors; each
+// LL launcher serves one transport and takes its region below.
 inline bool ddaLLOnIpc(const ncclComm* comm) {
   return comm->ddaFabricMemHandler == nullptr && comm->ddaIpcMemHandler != nullptr;
 }
 
-// What an LL tier needs: scratch, the peer table; on IPC also the LL epoch cells, the 8-rank single-node comm and
+// What a fabric LL tier needs: the fabric handler, its scratch and the peer table.
+inline bool ddaFabricLLRegionReady(const ncclComm* comm) {
+  return comm->ddaFabricMemHandler != nullptr && comm->ddaScratch != nullptr && comm->ddaPeerPtrsDev != nullptr;
+}
+
+// What an IPC LL tier needs: scratch, the peer table, the LL epoch cells, the 8-rank single-node comm and
 // gfx942/gfx950, the arches whose selectors key the IPC LL caps (gfx1250 selects by its fabric caps).
-inline bool ddaLLRegionReady(const ncclComm* comm) {
+inline bool ddaIpcLLRegionReady(const ncclComm* comm) {
   if (comm->ddaScratch == nullptr || comm->ddaPeerPtrsDev == nullptr) {
     return false;
-  }
-  if (comm->ddaFabricMemHandler != nullptr) {
-    return true;
   }
   const bool ipcArch = IsArchMatch(comm->archName, "gfx942") || IsArchMatch(comm->archName, "gfx950");
   return ipcArch && comm->ddaIpcMemHandler != nullptr && comm->ddaLLEpochDev != nullptr && comm->ddaLLEpochLen > 0 &&
          comm->nNodes == 1 && comm->nRanks == kDdaNranks;
 }
 
-// Rank r's LL lines: two banks of `bank` bytes from peers[r], bank = flag & 1. Fabric: the whole scratch; IPC: the
-// region at its top.
+// Rank r's LL lines: two banks of `bank` bytes from peers[r], bank = flag & 1.
 struct DdaLLRegion {
   void** peers;
   size_t bank;
 };
 
-inline DdaLLRegion ddaLLRegion(const ncclComm* comm) {
-  void** peers = static_cast<void**>(comm->ddaPeerPtrsDev);
-  if (ddaLLOnIpc(comm)) {
-    return {peers + kDdaNranks, dda::common::ddaBankSize(dda::common::kDdaIpcLLRegionBytes)};
-  }
-  return {peers, dda::common::ddaBankSize(comm->ddaScratchBytes)};
+// Fabric: the whole scratch.
+inline DdaLLRegion ddaFabricLLRegion(const ncclComm* comm) {
+  return {static_cast<void**>(comm->ddaPeerPtrsDev), dda::common::ddaBankSize(comm->ddaScratchBytes)};
+}
+
+// IPC: the region at the scratch top, peer-table entries [kDdaNranks, 2 * kDdaNranks).
+inline DdaLLRegion ddaIpcLLRegion(const ncclComm* comm) {
+  return {static_cast<void**>(comm->ddaPeerPtrsDev) + kDdaNranks,
+          dda::common::ddaBankSize(dda::common::kDdaIpcLLRegionBytes)};
 }
 
 // Grid of an IPC LL launch over unitBytes, a thread per packet: within the IPC Simple grid for those bytes, or

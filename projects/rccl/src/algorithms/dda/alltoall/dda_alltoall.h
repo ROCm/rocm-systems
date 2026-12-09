@@ -33,6 +33,7 @@ uint32_t ncclAllToAllDdaIpcBlocks(ncclComm* comm, size_t count, ncclDataType_t d
 uint32_t ncclAllToAllDdaFabricBlocks(ncclComm* comm, size_t count, ncclDataType_t datatype);
 uint32_t ncclAllToAllDdaFabricLLBlocks(ncclComm* comm, size_t count, ncclDataType_t datatype);
 uint32_t ncclAllToAllDdaFabricLL128Blocks(ncclComm* comm, size_t count, ncclDataType_t datatype);
+uint32_t ncclAllToAllDdaIpcLLBlocks(ncclComm* comm, size_t count, ncclDataType_t datatype);
 
 /**
  * Check if DDA alltoall is eligible for the fabric/VMM path (runtime nRanks
@@ -53,6 +54,13 @@ bool ncclAllToAllDdaFabricLLEligible(ncclComm* comm, const void* sendbuff, void*
 
 ncclResult_t ncclAllToAllDdaFabricLL(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype,
                                      ncclComm* comm, cudaStream_t stream);
+
+// LL-protocol single-node IPC path (gfx942, gfx950), in the table's wide window, in place too.
+bool ncclAllToAllDdaIpcLLEligible(ncclComm* comm, const void* sendbuff, void* recvbuff, size_t count,
+                                  ncclDataType_t datatype);
+
+ncclResult_t ncclAllToAllDdaIpcLL(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype,
+                                  ncclComm* comm, cudaStream_t stream);
 
 // LL128-protocol fabric path (mid-chunk fast lane, 2 KiB register-packed slices, no barrier).
 bool ncclAllToAllDdaFabricLL128Eligible(ncclComm* comm, const void* sendbuff, void* recvbuff, size_t count,

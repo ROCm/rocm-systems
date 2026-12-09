@@ -35,20 +35,26 @@ set(SRC_FILES
   algorithms/dda/all_gather/dda_all_gather_fabric_ll.cu
   algorithms/dda/all_gather/dda_all_gather_fabric_ll128.cu
   algorithms/dda/all_gather/dda_all_gather_ipc.cu
+  algorithms/dda/all_gather/dda_all_gather_ipc_ll.cu
   algorithms/dda/all_reduce/dda_all_reduce_fabric.cu
   algorithms/dda/all_reduce/dda_all_reduce_fabric_ll.cu
   algorithms/dda/all_reduce/dda_all_reduce_fabric_ll128.cu
   algorithms/dda/all_reduce/dda_all_reduce_ipc.cu
+  algorithms/dda/all_reduce/dda_all_reduce_ipc_ll.cu
   algorithms/dda/alltoall/dda_alltoall_fabric.cu
   algorithms/dda/alltoall/dda_alltoall_fabric_ll.cu
   algorithms/dda/alltoall/dda_alltoall_fabric_ll128.cu
   algorithms/dda/alltoall/dda_alltoall_ipc.cu
+  algorithms/dda/alltoall/dda_alltoall_ipc_ll.cu
   algorithms/dda/broadcast/dda_broadcast_fabric_ll.cu
   algorithms/dda/broadcast/dda_broadcast_fabric_ll128.cu
+  algorithms/dda/broadcast/dda_broadcast_ipc_ll.cu
+  algorithms/dda/dda_ll_launch.cu
   algorithms/dda/reduce_scatter/dda_reduce_scatter_fabric.cu
   algorithms/dda/reduce_scatter/dda_reduce_scatter_fabric_ll.cu
   algorithms/dda/reduce_scatter/dda_reduce_scatter_fabric_ll128.cu
   algorithms/dda/reduce_scatter/dda_reduce_scatter_ipc.cu
+  algorithms/dda/reduce_scatter/dda_reduce_scatter_ipc_ll.cu
   debug.cc
   dev_runtime.cc
   dev_runtime_internal.h
@@ -231,6 +237,7 @@ set(SRC_FILES
   algorithms/dda/broadcast/dda_broadcast.h
   algorithms/dda/broadcast/broadcast_dda_fabric_ll128_twoshot.h
   algorithms/dda/dda_init_detail.h
+  algorithms/dda/dda_ll_launch.h
   algorithms/dda/dda_ll_region.h
   algorithms/dda/reduce_scatter/dda_reduce_scatter.h
   include/debug.h
@@ -1077,6 +1084,13 @@ if(ENABLE_DEVICE_LINKER)
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_reduce_scatter_ipc\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_gather_ipc\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_alltoall_ipc\\.cu\\.cpp$")
+  list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_reduce_ipc_ll\\.cu\\.cpp$")
+  list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_reduce_scatter_ipc_ll\\.cu\\.cpp$")
+  list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_gather_ipc_ll\\.cu\\.cpp$")
+  list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_alltoall_ipc_ll\\.cu\\.cpp$")
+  list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_broadcast_ipc_ll\\.cu\\.cpp$")
+  # The LL kernels the fabric and IPC launchers share (dda_ll_launch.h).
+  list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_ll_launch\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "gin_all_gather_sdma\\.cu\\.cpp$")
   # Contains the GIN-SDMA alltoall __global__ kernel and its launch site, so it
   # needs full HIP compilation rather than --offload-host-only.

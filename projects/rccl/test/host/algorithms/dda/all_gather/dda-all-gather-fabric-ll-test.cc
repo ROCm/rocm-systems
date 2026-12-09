@@ -17,7 +17,10 @@
 #include "../common/DdaFabricTestHelpers.hpp"
 #include "algorithms/dda/DdaCollSeams.h"
 
+#include "fakes/param_redirect.h"
+
 #include DDA_ALL_GATHER_FABRIC_LL_CC_PATH
+#include DDA_LL_LAUNCH_CC_PATH
 
 #undef hipExtLaunchKernelGGL
 
@@ -229,89 +232,17 @@ TEST_F(DdaAllGatherFabricLLMicrotest, Blocks_SizedOnBytesNotElements) {
   EXPECT_EQ(ncclAllGatherDdaFabricLLBlocks(mock_.get(), 1024, ncclFloat32), 16u);
 }
 
-// IPC: the 8-rank single-node LL region with its epoch cells, the table's wide window for the gathered total (not the
-// LL cap), and the shard within a 4 MiB bank's 256 KiB slot whatever the Simple scratch holds. No pointer is read.
-TEST_F(DdaAllGatherFabricLLMicrotest, Eligible_IpcNeedsTheLLRegionAndTheWideWindow) {
-  mock_.setIpcResourcesPresent();
-  g_rcclDdaLLThreshold = [](const ncclComm*, ncclFunc_t) { return size_t{0}; };
-  size_t seenTotal = 0;
-  g_rcclDdaIpcLLWideBlocks = [&](const ncclComm* c, ncclFunc_t func, size_t totalBytes) -> uint32_t {
-    EXPECT_EQ(c, mock_.get());
-    EXPECT_EQ(func, ncclFuncAllGather);
-    seenTotal = totalBytes;
-    return totalBytes >= (64u << 10) && totalBytes <= (4u << 20) ? 16 : 0;
-  };
-  EXPECT_TRUE(Eligible((64u << 10) / 32));
-  EXPECT_EQ(seenTotal, 64u << 10);
-  EXPECT_FALSE(Eligible((64u << 10) / 32 - 4)) << "below the window";
-  comm().ddaScratchBytes = 4096;
-  EXPECT_TRUE(Eligible((256u << 10) / 4));
-  EXPECT_FALSE(Eligible((256u << 10) / 4 + 4)) << "past the 256 KiB slot";
-  EXPECT_TRUE(ncclAllGatherDdaFabricLLEligible(mock_.get(), reinterpret_cast<void*>(0x1002),
-                                               reinterpret_cast<void*>(0x1002), 4096, ncclBfloat16));
-  for (int missing = 0; missing < 5; ++missing) {
-    mock_.setIpcResourcesPresent();
-    comm().ddaLLEpochDev = missing == 0 ? nullptr : comm().ddaLLEpochDev;
-    comm().nRanks = missing == 1 ? 4 : comm().nRanks;
-    comm().nNodes = missing == 2 ? 2 : comm().nNodes;
-    comm().ddaIpcMemHandler = missing == 3 ? nullptr : comm().ddaIpcMemHandler;
-    comm().ddaLLEpochLen = missing == 4 ? 0 : comm().ddaLLEpochLen;
-    EXPECT_FALSE(Eligible((64u << 10) / (sizeof(float) * comm().nRanks))) << "missing " << missing;
-  }
-}
-
-TEST_F(DdaAllGatherFabricLLMicrotest, Launch_IpcPassesTheLLRegionPeersAndBank) {
+// The IPC comm (gfx942, gfx950, IPC handler) is the IPC launcher's (dda_all_gather_ipc_ll.cu), never this one's.
+TEST_F(DdaAllGatherFabricLLMicrotest, Eligible_NeverOnAnIpcComm) {
+  EXPECT_TRUE(Eligible(4));
   mock_.setIpcResourcesPresent();
   g_rcclDdaIpcLLWideBlocks = [](const ncclComm*, ncclFunc_t, size_t) { return 16u; };
-  ASSERT_EQ(Run((64u << 10) / 32), ncclSuccess);
-  ASSERT_EQ(g_ddaLaunches.size(), 1u);
-  const DdaLaunch& launch = g_ddaLaunches[0];
-  EXPECT_EQ(launch.kernel, Kernel<8>());
-  EXPECT_EQ(launch.block.x, 512u);
-  ASSERT_EQ(launch.args.size(), 10u);
-  EXPECT_EQ(launch.Arg<int8_t**>(0), mock_.ipcLLPeers<int8_t>());
-  EXPECT_EQ(launch.Arg<size_t>(3), 8u << 10);
-  EXPECT_EQ(launch.Arg<int>(5), 8);
-  EXPECT_EQ(launch.Arg<uint32_t*>(6), comm().ddaLLEpochDev);
-  EXPECT_EQ(launch.Arg<size_t>(8), dda::common::kDdaIpcLLRegionBytes / 2);
-}
-
-// IPC grid: a 512-thread block column per peer, rows for the shard within the window's blocks per peer and at most
-// kDdaLLAgMaxBlocksPerPeer; the reporter agrees, and the blocks are asked for the gathered total.
-TEST_F(DdaAllGatherFabricLLMicrotest, Launch_IpcGridIsAColumnPerPeerWithinTheWindowBlocks) {
-  mock_.setIpcResourcesPresent();
-  uint32_t budget = 16;
-  size_t seenTotal = 0;
-  g_rcclDdaIpcLLWideBlocks = [&](const ncclComm*, ncclFunc_t, size_t totalBytes) {
-    seenTotal = totalBytes;
-    return budget;
-  };
-  struct Case {
-    uint32_t budget;
-    size_t shard;
-    unsigned rows;
-  };
-  // 64 KiB and 128 KiB total on 16 blocks; a smaller shard keeps one row; budgets under 8 still keep a column per peer.
-  const Case cases[] = {{16, 8u << 10, 2}, {16, 16u << 10, 2}, {16, 4u << 10, 1}, {64, 16u << 10, 4},
-                        {1024, 256u << 10, 8}, {8, 16u << 10, 1}, {4, 16u << 10, 1}, {0, 16u << 10, 1}};
-  for (const Case& c : cases) {
-    budget = c.budget;
-    g_ddaLaunches.clear();
-    ASSERT_EQ(Run(c.shard / 4), ncclSuccess);
-    ASSERT_EQ(g_ddaLaunches.size(), 1u);
-    EXPECT_EQ(seenTotal, c.shard * 8) << "shard " << c.shard;
-    EXPECT_EQ(g_ddaLaunches[0].grid.x, 8u) << "shard " << c.shard;
-    EXPECT_EQ(g_ddaLaunches[0].grid.y, c.rows) << "budget " << c.budget << " shard " << c.shard;
-    EXPECT_EQ(ncclAllGatherDdaFabricLLBlocks(mock_.get(), c.shard / 4, ncclFloat32), 8 * c.rows);
-  }
-  // A column per peer still, but no more rows than the epoch cells hold.
-  budget = 16;
-  comm().ddaLLEpochLen = 8;
-  EXPECT_EQ(ncclAllGatherDdaFabricLLBlocks(mock_.get(), (16u << 10) / 4, ncclFloat32), 8u);
+  EXPECT_FALSE(Eligible(4));
+  EXPECT_FALSE(Eligible((64u << 10) / 32));
 }
 
 // sendbuff at recvbuff's self slot takes the kInPlace kernel, which reads that slot through recvbuff; sendbuff at
-// another rank's slot, at recvbuff itself (rank != 0) or elsewhere takes the plain one. IPC and fabric alike.
+// another rank's slot, at recvbuff itself (rank != 0) or elsewhere takes the plain one.
 TEST_F(DdaAllGatherFabricLLMicrotest, Launch_InPlaceTakesTheInPlaceKernel) {
   ASSERT_NE(Kernel<8>(), InPlaceKernel<8>());
   constexpr size_t kCount = 4;
@@ -337,12 +268,6 @@ TEST_F(DdaAllGatherFabricLLMicrotest, Launch_InPlaceTakesTheInPlaceKernel) {
   comm().nRanks = 8;
   comm().rank = 0;
   EXPECT_EQ(RunOneOn(kRecvbuff, kRecvbuff, kCount, ncclFloat32).kernel, InPlaceKernel<8>());
-  mock_.setIpcResourcesPresent();
-  g_rcclDdaIpcLLWideBlocks = [](const ncclComm*, ncclFunc_t, size_t) { return 16u; };
-  comm().rank = 7;
-  EXPECT_EQ(RunOneOn(recv + 7 * shard, kRecvbuff, kCount, ncclFloat32).kernel, InPlaceKernel<8>());
-  EXPECT_EQ(RunOneOn(recv + 7 * shard, kRecvbuff, 2 * kCount, ncclBfloat16).kernel, InPlaceKernel<8>());
-  EXPECT_EQ(RunOneOn(kSendbuff, kRecvbuff, 2 * kCount, ncclBfloat16).kernel, Kernel<8>());
 }
 
 TEST_F(DdaAllGatherFabricLLMicrotest, Launch_LaunchErrorIsReported) {

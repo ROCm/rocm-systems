@@ -3,13 +3,15 @@
  *
  * Host launcher + eligibility for the LL-protocol DDA fabric reduce-scatter.
  * Reduce-scatter analogue of dda_all_reduce_fabric_ll.cu. Launches the shard
- * kernel ddaReduceScatterFabricLL below kDdaLLRsSpreadMinRanks ranks and the
- * spread kernel ddaReduceScatterFabricSpreadLL from there.
+ * kernel ddaReduceScatterFabricLL below kDdaLLRsSpreadMinRanks ranks, through the
+ * launch it shares with the IPC launcher (dda_ll_launch.h), and the spread kernel
+ * ddaReduceScatterFabricSpreadLL from there.
  * See LICENSE.txt for license information.
  ************************************************************************/
 
 #include "algorithms/dda/reduce_scatter/dda_reduce_scatter.h"
 
+#include "algorithms/dda/dda_ll_launch.h"
 #include "algorithms/dda/dda_ll_region.h"
 #include "algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll_spread.h"
 #include "algorithms/dda/reduce_scatter/reduce_scatter_dda_ll.h"
@@ -36,15 +38,7 @@ struct DdaLLRsGeom {
 };
 
 // The grid ncclReduceScatterDdaFabricLLBlocks reports: a thread per packet of a shard, or of the message when spread.
-// IPC, never spread: ddaIpcLLBlocks, on the table's wide grid inside its window. Past the window, where an env-raised
-// RCCL_DDA_IPC_LL_THRESHOLD keeps RS on LL, it is the IPC Simple grid again, as below the window.
 static inline DdaLLRsGeom ddaReduceScatterFabricLLGeom(const ncclComm* comm, size_t shardBytes) {
-  if (nccl_dda_detail::ddaLLOnIpc(comm)) {
-    const unsigned threads = dda::common::kDdaSimpleThreads;
-    const uint32_t wide = rcclDdaIpcLLWideBlocks(comm, ncclFuncReduceScatter, shardBytes * (size_t)comm->nRanks);
-    return {dim3(nccl_dda_detail::ddaIpcLLBlocks(comm, shardBytes, threads, /*capBlocks=*/0, wide)), dim3(threads),
-            false};
-  }
   const bool spread = comm->nRanks >= dda::common::kDdaLLRsSpreadMinRanks;
   const size_t nPk = shardBytes >> 3; // 8 payload bytes per packet
   const unsigned threads = (unsigned)dda::common::kDdaLLRsSpreadThreads;
@@ -78,50 +72,27 @@ static ncclResult_t ncclReduceScatterDdaFabricLLTyped(const void* sendbuff, void
   const size_t nPk = bytes >> 3;              // 8 payload bytes per packet
 
   const DdaLLRsGeom geom = ddaReduceScatterFabricLLGeom(comm, bytes);
-  const dim3 grid = geom.grid;
-  const dim3 block = geom.block;
+  // The fabric LL region; bank 1 starts at its bank size, matching the other LL tiers there.
+  const nccl_dda_detail::DdaLLLaunch launch{geom.grid, geom.block, nccl_dda_detail::ddaFabricLLRegion(comm)};
 
-  // The LL region of either handler; bank 1 starts at its bank size, matching the other LL tiers there.
-  const nccl_dda_detail::DdaLLRegion region = nccl_dda_detail::ddaLLRegion(comm);
-  T** peers = reinterpret_cast<T**>(region.peers);
+  INFO(NCCL_COLL, "DDA fabric ReduceScatter LL: nRanks=%d shardBytes=%zu nPk=%zu grid=%u block=%u bankSize=%zu%s",
+       nRanks, bytes, nPk, launch.grid.x, launch.block.x, launch.region.bank, geom.spread ? " (spread)" : "");
+
+  if (!geom.spread) {
+    return nccl_dda_detail::ddaReduceScatterLLLaunch<T>(sendbuff, recvbuff, recvcount, comm, launch, stream);
+  }
+
+  T** peers = reinterpret_cast<T**>(launch.region.peers);
   uint32_t* epochDev = comm->ddaLLEpochDev;
   const int epochLen = comm->ddaLLEpochLen;
-  const size_t bankSize = region.bank;
-
-  INFO(NCCL_COLL, "DDA fabric ReduceScatter LL: nRanks=%d shardBytes=%zu nPk=%zu grid=%u block=%u bankSize=%zu%s%s",
-       nRanks, bytes, nPk, grid.x, block.x, bankSize, geom.spread ? " (spread)" : "",
-       nccl_dda_detail::ddaLLOnIpc(comm) ? " (IPC)" : "");
-
+  const size_t bankSize = launch.region.bank;
   const dda::common::DdaKernelParams params{comm->abortFlagDev};
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
-  if (geom.spread) {
-    hipExtLaunchKernelGGL((dda::common::ddaReduceScatterFabricSpreadLL<T, 0>), grid, block, 0, stream,
-                          /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff),
-                          static_cast<const T*>(sendbuff), recvcount, comm->rank, nRanks, epochDev, epochLen,
-                          bankSize, params);
-    CUDACHECK(cudaGetLastError());
-    return ncclSuccess;
-  }
-  // Every instance takes the same arguments; only NRANKS_CT and kInPlace differ.
-  auto launch = [&](auto kernel) {
-    hipExtLaunchKernelGGL(kernel, grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers,
-                          static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff), recvcount, comm->rank, nRanks,
-                          epochDev, epochLen, bankSize, params);
-  };
-  // In place (recvbuff is sendbuff's self chunk), the kInPlace instance reads that chunk through recvbuff
-  // (reduce_scatter_dda_ll.h).
-  const bool inPlace = static_cast<const char*>(sendbuff) + (size_t)comm->rank * bytes == recvbuff;
-  // NRANKS_CT 4/8: unrolled reduce loop; 0: runtime fallback.
-  nccl_dda_detail::ddaLLPickRanksCt(nRanks, [&](auto ranks) {
-    if (inPlace) {
-      launch(dda::common::ddaReduceScatterFabricLL<T, decltype(ranks)::value, true>);
-    } else {
-      launch(dda::common::ddaReduceScatterFabricLL<T, decltype(ranks)::value>);
-    }
-  });
-
+  hipExtLaunchKernelGGL((dda::common::ddaReduceScatterFabricSpreadLL<T, 0>), launch.grid, launch.block, 0, stream,
+                        /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff),
+                        static_cast<const T*>(sendbuff), recvcount, comm->rank, nRanks, epochDev, epochLen, bankSize,
+                        params);
   CUDACHECK(cudaGetLastError());
-
   return ncclSuccess;
 }
 
@@ -134,8 +105,7 @@ bool ncclReduceScatterDdaFabricLLEligible(ncclComm* comm, const void* sendbuff, 
   if (comm == nullptr || comm->bootstrap == nullptr) {
     return false;
   }
-  // The fabric or the IPC LL region. Nothing below reads the buffers, so every rank decides alike.
-  if (!nccl_dda_detail::ddaLLRegionReady(comm)) {
+  if (!nccl_dda_detail::ddaFabricLLRegionReady(comm)) {
     return false;
   }
   if (comm->nRanks < 2 || comm->nRanks > dda::common::kDdaMaxNranks) {
@@ -159,10 +129,6 @@ bool ncclReduceScatterDdaFabricLLEligible(ncclComm* comm, const void* sendbuff, 
   // Slot holds kDdaLLRsMaxBytes of payload (stride = cap/8 packets).
   if (bytes > dda::common::kDdaLLRsMaxBytes) {
     return false;
-  }
-  // IPC: the shard fits the per-rank slot of the 4 MiB LL bank (dda::common::ddaLLRsSlotPkts).
-  if (nccl_dda_detail::ddaLLOnIpc(comm)) {
-    return (bytes >> 3) <= dda::common::ddaLLRsSlotPkts(nccl_dda_detail::ddaLLRegion(comm).bank, comm->nRanks);
   }
   // Bank 0 is [0, bankBytes). Bank 1 is [bankSize, bankSize + bankBytes).
   const size_t bankBytes = dda::common::ddaLLRsBankBytes(comm->nRanks);

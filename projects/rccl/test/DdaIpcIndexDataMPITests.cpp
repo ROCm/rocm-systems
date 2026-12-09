@@ -258,7 +258,7 @@ protected:
     ncclComm* comm = getActiveCommunicator();
     const size_t total = sendCount * elem;
     const bool ll = (total <= rcclDdaLLThreshold(comm, func) || rcclDdaIpcLLWideBlocks(comm, func, total) > 0) &&
-                    (rs ? ncclReduceScatterDdaFabricLLEligible : ncclAllReduceDdaFabricLLEligible)(
+                    (rs ? ncclReduceScatterDdaIpcLLEligible : ncclAllReduceDdaIpcLLEligible)(
                       comm, sendBuf, recvBuf, c.count, c.dtype, ncclSum);
     expectAlgo(func, c.count, c.dtype, sendBuf, recvBuf, rank0Last || ll ? RCCL_DDA_FABRIC_LL : RCCL_DDA_IPC, tag);
     if (HasFailure() || IsSkipped()) {

@@ -807,6 +807,11 @@ foreach(_proto _ll _ll128)
   dl_add_fat_object(dda_broadcast_fabric${_proto}
     ${_dda_dir}/broadcast/dda_broadcast_fabric${_proto}.cu.cpp SUPPRESS_WARNINGS)
 endforeach()
+foreach(_coll all_reduce reduce_scatter all_gather alltoall broadcast)
+  dl_add_fat_object(dda_${_coll}_ipc_ll ${_dda_dir}/${_coll}/dda_${_coll}_ipc_ll.cu.cpp)
+endforeach()
+# The LL kernels the fabric and IPC launchers share (dda_ll_launch.h).
+dl_add_fat_object(dda_ll_launch ${_dda_dir}/dda_ll_launch.cu.cpp SUPPRESS_WARNINGS)
 
 # ===========================================================================
 # Symmetric kernels: per-instantiation device TUs from gensrc/symmetric/.

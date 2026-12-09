@@ -48,6 +48,15 @@ ncclResult_t ncclReduceScatterDdaFabricLL(const void* sendbuff, void* recvbuff, 
 // operands. Mirrors the launch grid math so reporting reflects real occupancy.
 uint32_t ncclReduceScatterDdaFabricLLBlocks(ncclComm* comm, size_t recvcount, ncclDataType_t datatype);
 
+// LL-protocol single-node IPC path (gfx942, gfx950): the shard kernel on the IPC LL region.
+bool ncclReduceScatterDdaIpcLLEligible(ncclComm* comm, const void* sendbuff, void* recvbuff, size_t recvcount,
+                                       ncclDataType_t datatype, ncclRedOp_t op);
+
+ncclResult_t ncclReduceScatterDdaIpcLL(const void* sendbuff, void* recvbuff, size_t recvcount, ncclDataType_t datatype,
+                                       ncclRedOp_t op, ncclComm* comm, cudaStream_t stream);
+
+uint32_t ncclReduceScatterDdaIpcLLBlocks(ncclComm* comm, size_t recvcount, ncclDataType_t datatype);
+
 // LL128-protocol fabric path (mid-shard fast lane, 128B lines, no barrier).
 bool ncclReduceScatterDdaFabricLL128Eligible(ncclComm* comm, const void* sendbuff, void* recvbuff, size_t recvcount,
                                              ncclDataType_t datatype, ncclRedOp_t op);

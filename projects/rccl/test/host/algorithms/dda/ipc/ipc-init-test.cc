@@ -404,7 +404,7 @@ TEST_F(IpcInitMicrotest, CommInit_EpochFillFails_PublishesItAndDropsOnlyTheCells
   ExpectDdaWithoutEpochCells();
 }
 
-// The peer table holds each rank's LL region base after its scratch base; ddaLLRegion addresses them, region-sized.
+// The peer table holds each rank's LL region base after its scratch base; ddaIpcLLRegion addresses them, region-sized.
 TEST_F(IpcInitMicrotest, CommInit_PeerTableAddsTheLLRegionBases) {
   EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
 
@@ -418,7 +418,7 @@ TEST_F(IpcInitMicrotest, CommInit_PeerTableAddsTheLLRegionBases) {
     EXPECT_EQ(base, static_cast<char*>(comm_->ddaPeerPtrsHost[r])) << "rank " << r;
     EXPECT_EQ(base + (DDA_IPC_BUFFER_SIZE - dda::common::kDdaIpcLLRegionBytes), table[kNRanks + r]) << "rank " << r;
   }
-  const nccl_dda_detail::DdaLLRegion region = nccl_dda_detail::ddaLLRegion(comm_.get());
+  const nccl_dda_detail::DdaLLRegion region = nccl_dda_detail::ddaIpcLLRegion(comm_.get());
   EXPECT_EQ(static_cast<void**>(comm_->ddaPeerPtrsDev) + kNRanks, region.peers);
   EXPECT_EQ(dda::common::ddaBankSize(dda::common::kDdaIpcLLRegionBytes), region.bank);
 }

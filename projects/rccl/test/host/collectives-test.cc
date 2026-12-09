@@ -632,6 +632,11 @@ struct SharedHooks {
   ADDON_OP_HOOK(reduceScatterDdaIpc, "ncclReduceScatterDdaIpc")
   ADDON_ROOT_HOOK(broadcastDdaFabricLL, "ncclBroadcastDdaFabricLL")
   ADDON_ROOT_HOOK(broadcastDdaFabricLL128, "ncclBroadcastDdaFabricLL128")
+  ADDON_HOOK(allGatherDdaIpcLL, "ncclAllGatherDdaIpcLL")
+  ADDON_HOOK(allToAllDdaIpcLL, "ncclAllToAllDdaIpcLL")
+  ADDON_CAPPED_HOOK(allReduceDdaIpcLL, "ncclAllReduceDdaIpcLL")
+  ADDON_OP_HOOK(reduceScatterDdaIpcLL, "ncclReduceScatterDdaIpcLL")
+  ADDON_ROOT_HOOK(broadcastDdaIpcLL, "ncclBroadcastDdaIpcLL")
 
   // src/hier_host.cc
   ADDON_OP_HOOK(hostHierAllReduce, "rcclHostHierAllReduce")
@@ -2312,6 +2317,22 @@ TEST_F(CollectivesMicrotest, ReduceScatter_DdaArmsLaunchAsAddons) {
                    {RCCL_DDA_FABRIC_VMM, "ncclReduceScatterDdaFabric"},
                    {RCCL_DDA_IPC, "ncclReduceScatterDdaIpc"}},
                   [&] { return ReduceScatter(); }, ncclMin, "ReduceScatter");
+}
+
+// On the single-node IPC handler the DDA LL arm launches the IPC LL launcher of each collective.
+TEST_F(CollectivesMicrotest, DdaLLArmOnTheIpcHandlerLaunchesTheIpcLauncher) {
+  comm_->rank = 0;
+  comm_->ddaIpcMemHandler = reinterpret_cast<ncclIpcMemHandler*>(0x1);
+  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclAllGatherDdaIpcLL"}}, [&] { return AllGather(); }, ncclNumOps,
+                  "AllGather");
+  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclAllToAllDdaIpcLL"}}, [&] { return AlltoAll(); }, ncclNumOps, "AlltoAll");
+  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclAllReduceDdaIpcLL"}}, [&] { return AllReduce(); }, ncclProd,
+                  "AllReduce");
+  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclReduceScatterDdaIpcLL"}}, [&] { return ReduceScatter(); }, ncclMin,
+                  "ReduceScatter");
+  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclBroadcastDdaIpcLL"}}, [&] { return Broadcast(); }, ncclNumOps,
+                  "Broadcast");
+  comm_->ddaIpcMemHandler = nullptr;
 }
 
 TEST_F(CollectivesMicrotest, ReduceScatter_DdaArmsRunInsideAProfilerEvent) {

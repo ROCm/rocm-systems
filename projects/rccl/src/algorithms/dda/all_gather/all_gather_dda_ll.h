@@ -47,14 +47,14 @@ template <typename T, int NRANKS_CT, bool kInPlace = false>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
-  __global__ void ddaAllGatherFabricLL(T* const* __restrict__ peerScratch,    // ddaLLRegion: nRanks LL region bases
+  __global__ void ddaAllGatherFabricLL(T* const* __restrict__ peerScratch,    // DdaLLRegion: nRanks LL region bases
                                        T* __restrict__ recvbuff,              // local user output
                                        const T* __restrict__ sendbuff,        // local user input; unread in place
                                        size_t perRankBytes,                   // per-rank payload; multiple of 16
                                        int selfRank, int nRanksRt,
                                        uint32_t* __restrict__ epochDev,       // per-block LL epoch cells
                                        int epochLen,                          // number of cells in epochDev
-                                       size_t bankSize,                     // LL bank size (ddaLLRegion)
+                                       size_t bankSize,                     // LL bank size (DdaLLRegion)
                                        DdaKernelParams params) {
 
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;

@@ -4,7 +4,7 @@
  * LL-protocol reduce-scatter device kernel for the DDA path, shared by the fabric (gfx1250) and the single-node IPC
  * (gfx942, gfx950) launchers. Each 16-byte line holds 8 bytes of payload and two 4-byte flags; the
  * flags carry cross-rank sync, so no GPU barrier is needed. Staging uses the LL
- * region (nccl_dda_detail::ddaLLRegion): the scratch on fabric; on IPC the top
+ * region (nccl_dda_detail::DdaLLRegion): the scratch on fabric; on IPC the top
  * kDdaIpcLLRegionBytes of the scratch, peer-table entries [kDdaNranks, 2*kDdaNranks).
  *
  * Reduce-scatter combines the personalized scatter of all-to-all with the fold
@@ -76,14 +76,14 @@ template <typename T, int NRANKS_CT, bool kInPlace = false>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
-  __global__ void ddaReduceScatterFabricLL(T* const* __restrict__ peerScratch, // ddaLLRegion: nRanks LL region bases
+  __global__ void ddaReduceScatterFabricLL(T* const* __restrict__ peerScratch, // DdaLLRegion: nRanks LL region bases
                                            T* __restrict__ recvbuff, // local user output (recvcount elems)
                                            const T* __restrict__ sendbuff, // local user input (recvcount*nRanks)
                                            size_t recvcount, // per-rank shard element count
                                            int selfRank, int nRanksRt,
                                            uint32_t* __restrict__ epochDev, // per-block LL epoch cells
                                            int epochLen, // number of cells in epochDev
-                                           size_t bankSize, // LL bank size (ddaLLRegion)
+                                           size_t bankSize, // LL bank size (DdaLLRegion)
                                            DdaKernelParams params) {
 
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;

@@ -12295,6 +12295,7 @@ TEST(WrapMicrotestIsolated, SelectBroadcast_NoDdaHandler_NeverChecksTiers) {
     g_loadParam = BroadcastDdaParams(INT64_MAX, INT64_MAX);
     int calls = 0;
     ScopedHook ll(g_broadcastDdaFabricLLEligible, [&](ncclComm*, size_t, ncclDataType_t) { return ++calls > 0; });
+    ScopedHook ipcLL(g_broadcastDdaIpcLLEligible, [&](ncclComm*, size_t, ncclDataType_t) { return ++calls > 0; });
     ScopedHook ll128(g_broadcastDdaFabricLL128Eligible,
                      [&](ncclComm*, size_t, ncclDataType_t) { return ++calls > 0; });
     ncclComm* comm = MakeBroadcastComm("gfx950");
@@ -12306,38 +12307,41 @@ TEST(WrapMicrotestIsolated, SelectBroadcast_NoDdaHandler_NeverChecksTiers) {
   });
 }
 
-// An IPC handler alone admits the LL tier, on any arch; LL128 stays fabric-only.
+// An IPC handler alone admits the IPC LL tier, on any arch; the fabric LL and LL128 tiers stay fabric-only.
 TEST(WrapMicrotestIsolated, SelectBroadcast_IpcHandler_PicksLLAndNeverChecksLL128) {
   RUN_ISOLATED_TEST("Wrap_SelectBroadcast_IpcHandler_PicksLLAndNeverChecksLL128", []() {
     g_loadParam = BroadcastDdaParams(INT64_MAX, INT64_MAX);
-    int ll128Calls = 0;
+    int fabricCalls = 0;
     ScopedHook ll128(g_broadcastDdaFabricLL128Eligible,
-                     [&](ncclComm*, size_t, ncclDataType_t) { return ++ll128Calls > 0; });
+                     [&](ncclComm*, size_t, ncclDataType_t) { return ++fabricCalls > 0; });
+    ScopedHook fabricLL(g_broadcastDdaFabricLLEligible,
+                        [&](ncclComm*, size_t, ncclDataType_t) { return ++fabricCalls > 0; });
     for (const char* arch : {"gfx950", "gfx1250"}) {
       SCOPED_TRACE(arch);
-      ScopedHook ll(g_broadcastDdaFabricLLEligible, [](ncclComm*, size_t, ncclDataType_t) { return true; });
+      ScopedHook ll(g_broadcastDdaIpcLLEligible, [](ncclComm*, size_t, ncclDataType_t) { return true; });
       ncclComm* comm = MakeBroadcastComm(arch);
       comm->ddaFabricMemHandler = nullptr;
       comm->ddaIpcMemHandler = reinterpret_cast<ncclIpcMemHandler*>(0x1);
       rcclCollDecision d = PoisonedDecision();
       EXPECT_EQ(ncclSuccess, rcclSelectBroadcast(comm, 8, ncclFloat32, 0, false, &d));
       EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, d.algo);
+      EXPECT_EQ(153u, d.nMaxChannels);  // ncclBroadcastDdaIpcLLBlocks
 
-      ScopedHook llOff(g_broadcastDdaFabricLLEligible, [](ncclComm*, size_t, ncclDataType_t) { return false; });
+      ScopedHook llOff(g_broadcastDdaIpcLLEligible, [](ncclComm*, size_t, ncclDataType_t) { return false; });
       d = PoisonedDecision();
       EXPECT_EQ(ncclSuccess, rcclSelectBroadcast(comm, 8, ncclFloat32, 0, false, &d));
       EXPECT_EQ(NCCL_ALGO_RING, d.algo);
       comm->ddaIpcMemHandler = nullptr;
       DeleteCommWithArch(comm);
     }
-    EXPECT_EQ(0, ll128Calls);
+    EXPECT_EQ(0, fabricCalls);
   });
 }
 
 // The gfx950 and gfx942 tables turn DDA Broadcast LL on over the IPC scratch up to 256 KiB; RCCL_DDA_BC=0 turns it off.
 TEST(WrapMicrotestIsolated, SelectBroadcast_Gfx950AndGfx942TablesRunIpcLLTo256KiB) {
   RUN_ISOLATED_TEST("Wrap_SelectBroadcast_Gfx950AndGfx942TablesRunIpcLLTo256KiB", []() {
-    ScopedHook ll(g_broadcastDdaFabricLLEligible, [](ncclComm*, size_t, ncclDataType_t) { return true; });
+    ScopedHook ll(g_broadcastDdaIpcLLEligible, [](ncclComm*, size_t, ncclDataType_t) { return true; });
     const size_t kCap = 256 * kKiB;
     for (const char* arch : {"gfx950", "gfx942"}) {
       SCOPED_TRACE(arch);
@@ -14899,7 +14903,7 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_IpcLLWithinItsCapThenIpcSimple) {
   RUN_ISOLATED_TEST("Wrap_SelectAllReduce_IpcLLWithinItsCapThenIpcSimple", []() {
     ScopedHook shouldTakeDda(g_allReduceShouldTakeDdaPath,
                              [](const struct ncclComm*, size_t, ncclDataType_t, bool, bool) { return true; });
-    ScopedHook llEligible(g_allReduceDdaFabricLLEligible,
+    ScopedHook llEligible(g_allReduceDdaIpcLLEligible,
                           [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
     ScopedHook ipcEligible(g_allReduceDdaIpcEligible,
                            [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
@@ -14917,7 +14921,7 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_IpcLLWithinItsCapThenIpcSimple) {
       rcclCollDecision d = select(1024);
       EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, d.algo);
       EXPECT_EQ(NCCL_PROTO_LL, d.protocol);
-      EXPECT_EQ(113u, d.nMaxChannels);  // ncclAllReduceDdaFabricLLBlocks
+      EXPECT_EQ(115u, d.nMaxChannels);  // ncclAllReduceDdaIpcLLBlocks
       d = select(1028);
       EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_IPC, d.algo);
       EXPECT_EQ(111u, d.nMaxChannels);  // ncclAllReduceDdaIpcBlocks
@@ -14995,7 +14999,7 @@ TEST(WrapMicrotestIsolated, DdaIpcLLWideBlocks_AllGatherWindowThatEnvOnlyLowers)
 // AllGather on the IPC comm, by total bytes: the LL one-shot in its wide window, IPC Simple around it.
 TEST(WrapMicrotestIsolated, SelectAllGather_IpcLLInItsWindowIpcSimpleAroundIt) {
   RUN_ISOLATED_TEST("Wrap_SelectAllGather_IpcLLInItsWindowIpcSimpleAroundIt", []() {
-    ScopedHook llEligible(g_allGatherDdaFabricLLEligible,
+    ScopedHook llEligible(g_allGatherDdaIpcLLEligible,
                           [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
     ScopedHook ipcEligible(g_allGatherDdaIpcEligible,
                            [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
@@ -15014,7 +15018,7 @@ TEST(WrapMicrotestIsolated, SelectAllGather_IpcLLInItsWindowIpcSimpleAroundIt) {
       rcclCollDecision d = select(2048);
       EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, d.algo);
       EXPECT_EQ(NCCL_PROTO_LL, d.protocol);
-      EXPECT_EQ(123u, d.nMaxChannels);  // ncclAllGatherDdaFabricLLBlocks
+      EXPECT_EQ(125u, d.nMaxChannels);  // ncclAllGatherDdaIpcLLBlocks
       EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, select(4096).algo);
       d = select(2044);
       EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_IPC, d.algo);
@@ -15056,7 +15060,7 @@ TEST(WrapMicrotestIsolated, DdaIpcLLWideBlocks_ReduceScatterWindow) {
 // Simple again.
 TEST(WrapMicrotestIsolated, SelectReduceScatter_IpcLLInItsWideWindow) {
   RUN_ISOLATED_TEST("Wrap_SelectReduceScatter_IpcLLInItsWideWindow", []() {
-    ScopedHook llEligible(g_reduceScatterDdaFabricLLEligible,
+    ScopedHook llEligible(g_reduceScatterDdaIpcLLEligible,
                           [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
     ScopedHook ipcEligible(g_reduceScatterDdaIpcEligible,
                            [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
@@ -15110,7 +15114,7 @@ TEST(WrapMicrotestIsolated, DdaIpcLLWideBlocks_Gfx942AlltoAllWindow) {
 // IPC Simple around it; gfx950 has no window.
 TEST(WrapMicrotestIsolated, SelectAlltoAll_Gfx942IpcLLInItsWideWindow) {
   RUN_ISOLATED_TEST("Wrap_SelectAlltoAll_Gfx942IpcLLInItsWideWindow", []() {
-    ScopedHook llEligible(g_allToAllDdaFabricLLEligible,
+    ScopedHook llEligible(g_allToAllDdaIpcLLEligible,
                           [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
     ScopedHook ipcEligible(g_allToAllDdaIpcEligible,
                            [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
@@ -15134,7 +15138,7 @@ TEST(WrapMicrotestIsolated, SelectAlltoAll_Gfx942IpcLLInItsWideWindow) {
       for (bool inPlace : {false, true}) {
         const rcclCollDecision d = select(128, inPlace);
         EXPECT_EQ(gfx942 ? kLL : kIpc, d.algo) << "inPlace " << inPlace;
-        EXPECT_EQ(gfx942 ? 143u : 141u, d.nMaxChannels) << "inPlace " << inPlace;  // the LL or IPC Blocks fake
+        EXPECT_EQ(gfx942 ? 145u : 141u, d.nMaxChannels) << "inPlace " << inPlace;  // the IPC LL or IPC Blocks fake
         EXPECT_EQ(gfx942 ? kLL : kIpc, select(256, inPlace).algo) << "inPlace " << inPlace;
         EXPECT_EQ(kIpc, select(64, inPlace).algo) << "inPlace " << inPlace;
         EXPECT_EQ(kIpc, select(260, inPlace).algo) << "inPlace " << inPlace;
@@ -15157,7 +15161,7 @@ TEST(WrapMicrotestIsolated, SelectAlltoAll_Gfx942IpcLLInItsWideWindow) {
 // ReduceScatter on the IPC comm, by total bytes: LL up to its cap, then Simple; the entry gate admits the IPC cap.
 TEST(WrapMicrotestIsolated, SelectReduceScatter_IpcLLWithinItsCapThenIpcSimple) {
   RUN_ISOLATED_TEST("Wrap_SelectReduceScatter_IpcLLWithinItsCapThenIpcSimple", []() {
-    ScopedHook llEligible(g_reduceScatterDdaFabricLLEligible,
+    ScopedHook llEligible(g_reduceScatterDdaIpcLLEligible,
                           [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
     ScopedHook ipcEligible(g_reduceScatterDdaIpcEligible,
                            [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
@@ -15175,7 +15179,7 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_IpcLLWithinItsCapThenIpcSimple) 
       rcclCollDecision d = select(1024);
       EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, d.algo);
       EXPECT_EQ(NCCL_PROTO_LL, d.protocol);
-      EXPECT_EQ(133u, d.nMaxChannels);  // ncclReduceScatterDdaFabricLLBlocks
+      EXPECT_EQ(135u, d.nMaxChannels);  // ncclReduceScatterDdaIpcLLBlocks
       EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_IPC, select(1028).algo);
       // 1536 floats x 8 ranks = 48 KiB, between the IPC LL cap and the wide window.
       g_loadParam = IpcLLParams(48 * kKiB);
@@ -15196,18 +15200,24 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_IpcLLWithinItsCapThenIpcSimple) 
 }
 
 // gfx1250 selects AllReduce and ReduceScatter DDA by its fabric caps, so an IPC handler there must not reach the IPC LL
-// one-shot. The LL hooks keep the production region gate; on gfx950 the same comm takes the one-shot.
+// one-shot. The LL hooks keep the production region gates; on gfx950 the same comm takes the one-shot.
 TEST(WrapMicrotestIsolated, SelectAllReduceAndReduceScatter_Gfx1250IpcHandlerSkipsIpcLL) {
   RUN_ISOLATED_TEST("Wrap_SelectAllReduceAndReduceScatter_Gfx1250IpcHandlerSkipsIpcLL", []() {
     int llCalls = 0;
-    const auto regionGate = [&llCalls](ncclComm* comm, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) {
+    const auto fabricGate = [&llCalls](ncclComm* comm, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) {
       ++llCalls;
-      return nccl_dda_detail::ddaLLRegionReady(comm);
+      return nccl_dda_detail::ddaFabricLLRegionReady(comm);
+    };
+    const auto ipcGate = [&llCalls](ncclComm* comm, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) {
+      ++llCalls;
+      return nccl_dda_detail::ddaIpcLLRegionReady(comm);
     };
     ScopedHook shouldTakeDda(g_allReduceShouldTakeDdaPath,
                              [](const struct ncclComm*, size_t, ncclDataType_t, bool, bool) { return true; });
-    ScopedHook arLL(g_allReduceDdaFabricLLEligible, regionGate);
-    ScopedHook rsLL(g_reduceScatterDdaFabricLLEligible, regionGate);
+    ScopedHook arLL(g_allReduceDdaFabricLLEligible, fabricGate);
+    ScopedHook rsLL(g_reduceScatterDdaFabricLLEligible, fabricGate);
+    ScopedHook arIpcLL(g_allReduceDdaIpcLLEligible, ipcGate);
+    ScopedHook rsIpcLL(g_reduceScatterDdaIpcLLEligible, ipcGate);
     g_loadParam = IpcLLParams(-1);
     for (const char* arch : {"gfx950", "gfx1250"}) {
       SCOPED_TRACE(arch);
@@ -15337,16 +15347,16 @@ int WalkIpcLLWantedAgainstSelectors(const std::vector<IpcLLWalkEnv>& envs) {
                              return !symEligible && rcclDdaEnabled(comm, count * ncclTypeSize(dt),
                                                                    rcclDdaEntryThreshold(comm, ncclFuncAllReduce));
                            });
-  ScopedHook arLL(g_allReduceDdaFabricLLEligible,
+  ScopedHook arLL(g_allReduceDdaIpcLLEligible,
                   [](ncclComm* comm, const void*, void*, size_t count, ncclDataType_t dt, ncclRedOp_t) {
                     const size_t bytes = count * ncclTypeSize(dt);
                     return bytes % 16 == 0 && bytes <= rcclDdaLLOneShotThreshold(comm);
                   });
-  ScopedHook rsLL(g_reduceScatterDdaFabricLLEligible,
+  ScopedHook rsLL(g_reduceScatterDdaIpcLLEligible,
                   [](ncclComm*, const void*, void*, size_t recvcount, ncclDataType_t dt, ncclRedOp_t) {
                     return recvcount * ncclTypeSize(dt) % 16 == 0;
                   });
-  ScopedHook bcLL(g_broadcastDdaFabricLLEligible, [](ncclComm* comm, size_t count, ncclDataType_t dt) {
+  ScopedHook bcLL(g_broadcastDdaIpcLLEligible, [](ncclComm* comm, size_t count, ncclDataType_t dt) {
     const size_t bytes = count * ncclTypeSize(dt);
     return bytes % 16 == 0 && bytes <= rcclDdaLLThreshold(comm, ncclFuncBroadcast);
   });
