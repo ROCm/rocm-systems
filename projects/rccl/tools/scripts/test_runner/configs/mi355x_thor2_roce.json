@@ -6098,6 +6098,14 @@
           }
         },
         {
+          "name": "SymmetricKernel_LLA2A_EpochWraparound",
+          "description": "LL A2A header seeded to -4u on one block: two forced ReduceScatter_LL calls cross the -2u/-1u wrap; checks data, header 0 and cleared slots",
+          "test_filter": "SymmetricKernelCorruptionTest.LLA2A_EpochWraparound",
+          "env_variables": {
+            "NCCL_SYM_CTAS": "1"
+          }
+        },
+        {
           "name": "Symk_GroupedAllGatherVaryingSizes",
           "description": "Four AllGathers of different sizes fused in one group, exercising the work-range split; skips without cuMem",
           "test_filter": "SymmetricKernelCorruptionTest.GroupedAllGather_VaryingSizes"
