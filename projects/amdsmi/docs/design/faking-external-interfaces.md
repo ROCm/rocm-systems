@@ -206,9 +206,14 @@ Some regressions show only in how many times product code opens a file, not in a
 ``amdsmi_get_gpu_total_ecc_count()`` must read ``ras/features`` once per call, not once per RAS
 block (up to ``39`` reads before the fix).
 
-``test_hooks::RasFeaturesOpenCount()`` (``amd_smi_test_overrides.h``) is an in-process counter that
-``smi_amdgpu_get_enabled_blocks()`` increments after each successful open. A test reads it before and
-after the call and asserts on the difference, as ``RAS_FEATURES__ReadsMaskExactlyOncePerCall`` does.
+``test_hooks::RasFeaturesOpenCounts()`` (``amd_smi_test_overrides.h``) reads two in-process
+counters, opens attempted and opens that succeeded. Both readers of ``ras/features`` record each open
+through ``RecordRasFeaturesOpen()``: ``smi_amdgpu_get_enabled_blocks()``, and ROCm SMI's
+``Device::openSysfsFileStream()``, which ``rsmi_dev_ecc_enabled_get()`` and
+``rsmi_dev_ecc_status_get()`` go through. A test reads the counters before and after the call and
+asserts on the difference, as ``RAS_FEATURES__ReadsMaskExactlyOncePerCall`` does. A failed or refused
+open counts as attempted only, which ``RAS_FEATURES__MissingFileNeverWrittenIsNotSupported`` and
+``RAS_FEATURES__PermissionDeniedIsNotSupported`` check.
 
 ### Why not an ``inotify`` watch
 
@@ -220,24 +225,29 @@ one ``IN_OPEN``, so the count is no longer exact. This failed unit tests on some
 
 ### Limits of the counter
 
-- It counts only the instrumented call site. Other readers of ``ras/features``, such as
-  ``rsmi_dev_ecc_enabled_get()`` and ``rsmi_dev_ecc_status_get()``, are not counted unless they
-  increment the counter too.
+- It counts only the instrumented sites. A new reader of ``ras/features`` that opens the file some
+  other way is not counted until it calls ``RecordRasFeaturesOpen()`` too.
 - It is one global count, so it cannot separate devices.
-- It lives in the test process, so opens made by a ``fork()``ed child do not reach the parent.
-  ``RAS_FEATURES__PermissionDeniedIsNotSupported`` therefore asserts on the returned status only. The
-  unprivileged child cannot open a mode ``000`` file, and a root read would return
-  ``AMDSMI_STATUS_SUCCESS`` instead of ``AMDSMI_STATUS_NOT_SUPPORTED``.
+- It lives in the process that makes the call, so a test reads it there.
+  ``RAS_FEATURES__PermissionDeniedIsNotSupported`` asserts inside the call it passes to
+  ``RunAsUnprivilegedUser()``, which runs in a forked child when the suite runs as root. A failed
+  assertion there turns the child's status into ``AMDSMI_STATUS_UNKNOWN_ERROR``, which fails the test.
 
 ### Alternatives considered for counting file operations
 
 The inotify watch is covered above. The rest:
 
-- **A bespoke global counter** incremented inside the one function under test. This is the approach
-  taken. It cannot separate multiple devices, and each new function to monitor needs its own counter.
+- **A bespoke global counter** incremented at each site that opens the file. This is the approach
+  taken. It cannot separate multiple devices, and each new file to monitor needs its own counter.
 - **A path-keyed in-process seam** (a ``std::map<path, count>`` plus a ``record_...()`` call at each
   production read or write site). It counts failed attempts and separates devices, but every new call
   site needs manual instrumentation.
+- **Tracing the call's own opens** with ``ptrace`` and a ``seccomp`` filter that stops on ``open``,
+  ``openat`` and ``creat`` in a forked child. It needs no product change and counts every reader,
+  including ROCm SMI. It is x86_64 only, needs ``ptrace`` to be allowed, and turns into a skip
+  where tracing is unavailable (for example under ``strace``).
+- **Excluding the fake tree from the host scanner.** It needs no code change, but depends on a
+  scanner policy outside this repo and leaves the count exposed to any other process.
 - **A centralized "open" wrapper / dependency-injected stream factory** that
   every read/write site is migrated onto — general once migrated, but a much
   bigger upfront diff, and still bypassable by a future author writing a raw
@@ -256,9 +266,6 @@ The inotify watch is covered above. The rest:
 - Migrating the other ~15 `"/sys/class/drm/" + device->get_gpu_path()` call sites in
   `amd_smi_utils.cc` to the sysfs-root seam. Structure supports it; not done
   now.
-- Propagating a failed per-block `amdsmi_get_gpu_ecc_count()` on a mask-enabled
-  block. It is logged but the total still returns `AMDSMI_STATUS_SUCCESS` and can
-  undercount.
 - Full success-path coverage of `amdsmi_get_gpu_total_ecc_count()` through the
   public API for every RAS block. Only UMC
   (`RAS_FEATURES__ValidMaskOverwritesStaleOutput`) and UMC plus SDMA

@@ -3,17 +3,20 @@
 
 #include "amd_smi/impl/amd_smi_test_overrides.h"
 
+#include <atomic>
+
 namespace amd::smi::test_hooks {
 
 namespace {
 // Not thread-safe for tests: only single-threaded tests mutate these (via
 // amd::smi::testing::ScopedOverride), never while another thread may be using the library.
-// Production only reads the paths, possibly from several threads. The atomic open counter is the
-// one value production also writes.
+// Production only reads the paths, possibly from several threads. The atomic open counters are the
+// values production also writes.
 std::string g_sysfs_drm_root = "/sys/class/drm";
 std::string g_app_tmp_dir = "/tmp";
 std::string g_kfd_nodes_path_root = "/sys/class/kfd/kfd/topology/nodes";
-std::atomic<uint32_t> g_ras_features_open_count{0};
+std::atomic<uint32_t> g_ras_features_opens_attempted{0};
+std::atomic<uint32_t> g_ras_features_opens_succeeded{0};
 }  // namespace
 
 // The setters are declared only in the tests (test_fixture_utils.h), not in the header above.
@@ -31,6 +34,15 @@ const std::string& AppTmpDir() { return g_app_tmp_dir; }
 
 AMDSMI_TEST_HOOK void SetAppTmpDir(const std::string& dir) { g_app_tmp_dir = dir; }
 
-std::atomic<uint32_t>& RasFeaturesOpenCount() { return g_ras_features_open_count; }
+void RecordRasFeaturesOpen(bool opened) {
+  ++g_ras_features_opens_attempted;
+  if (opened) {
+    ++g_ras_features_opens_succeeded;
+  }
+}
+
+RasFeaturesOpens RasFeaturesOpenCounts() {
+  return {g_ras_features_opens_attempted.load(), g_ras_features_opens_succeeded.load()};
+}
 
 }  // namespace amd::smi::test_hooks
