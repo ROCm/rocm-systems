@@ -4169,6 +4169,9 @@ hipError_t hipGraphNodeGetParams(hipGraphNode_t node, hipGraphNodeParams* nodePa
       break;
     case hipGraphNodeTypeGraph:
       params.graph.graph = reinterpret_cast<hipGraph_t>(n->GetChildGraph());
+      // a query reports Invalid so the params can't be passed straight back to a
+      // create call with the node's own graph.
+      params.graph.ownership = hipGraphChildGraphOwnershipInvalid;
       break;
     case hipGraphNodeTypeWaitEvent:
       reinterpret_cast<hip::GraphEventWaitNode*>(n)->GetParams(&params.eventWait.event);
