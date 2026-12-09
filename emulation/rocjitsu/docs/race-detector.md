@@ -192,7 +192,13 @@ instruction is not a universal fix for every reported hazard.
 
 Register reports include `producer_pc`, `consumer_pc`, and `counter` in the
 `RACE` header. `reg` is the first register in the overlap, `width` is its
-length in 32-bit register words, and `lanes` and `bytes` are overlap masks.
+length in 32-bit register words, and `bytes` usually gives the byte overlap.
+On CDNA5, an **opposite-half write after TRANS** affects disjoint halves of a
+VGPR. For this scheduling hazard, `bytes` identifies the half written by the
+consumer and `producer_bytes` identifies the half written by TRANS.
+`lanes` usually gives the lane overlap. On GFX11, VALU can conflict with a load
+even in lanes the load left untouched. If the masks are disjoint, `lanes`
+identifies the lanes accessing the pending register.
 `required_wait` is the largest threshold that would clear this dependency
 immediately before the consumer executes. Earlier waits may need a lower
 threshold because additional operations can issue before the consumer.

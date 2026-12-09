@@ -531,6 +531,103 @@ TEST_F(Gfx1250RegisterCapacityTest, PartialLoadcntWaitCountsExecZeroBufferLoad) 
   EXPECT_FALSE(vgpr_read(0));
 }
 
+TEST_F(Gfx1250RegisterCapacityTest, ExpertVmVsrcReportsDsAddressOverwriteAsWar) {
+  program.emit(std::array{0xb980081au, 2u}); // WAVE_SCHED_MODE = expert.
+  program.emit(cdna5::build_vglobal(cdna5::kGlobalLoadB32Vglobal,
+                                    {.saddr = kModernNullSelector, .vdst = 22, .vaddr = 16}));
+  const auto producer =
+      program.emit(cdna5::build_vds(cdna5::kDsLoadB32Vds, {.addr = 6, .vdst = 2}));
+  program.emit(cdna5::build_vds(cdna5::kDsLoadB32Vds, {.addr = 7, .vdst = 3}));
+  program.emit(cdna5::build_sopp(cdna5::kSWaitAluSopp, {.simm16 = 0xff8b})); // VM_VSRC(2).
+  const auto consumer =
+      program.emit(cdna5::build_vds(cdna5::kDsLoadB32Vds, {.addr = 7, .vdst = 6}));
+  wait_dscnt(0);
+  program.emit(cdna5::build_sopp(cdna5::kSEndpgmSopp));
+  ASSERT_NO_FATAL_FAILURE(harness.run(program.words, 32, 32, 256));
+  const auto output = reports(harness.sink->str());
+  ASSERT_EQ(output.size(), 1u) << harness.sink->str();
+  const auto &report = output.front();
+  EXPECT_EQ(report.fields.at("producer_pc"), std::format("{:#x}", producer));
+  EXPECT_EQ(report.fields.at("consumer_pc"), std::format("{:#x}", consumer));
+  EXPECT_EQ(report.fields.at("reg"), "6");
+  EXPECT_EQ(report.fields.at("counter"), "depctr_vm_vsrc");
+  EXPECT_EQ(report.fields.at("required_wait"), "1");
+  EXPECT_NE(report.trace.find("write-after-read (WAR)"), std::string::npos);
+  EXPECT_NE(report.trace.find("Conflict: VM_VSRC source read"), std::string::npos);
+}
+
+TEST_F(Gfx1250RegisterCapacityTest, ExpertValuSourceAndResultReportDistinctConflicts) {
+  program.emit(std::array{0xb980081au, 2u}); // WAVE_SCHED_MODE = expert.
+  const auto producer =
+      program.emit(cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = vgpr_src(6), .vdst = 6}));
+  const auto consumer =
+      program.emit(cdna5::build_vds(cdna5::kDsLoadB32Vds, {.addr = 7, .vdst = 6}));
+  wait_dscnt(0);
+  program.emit(cdna5::build_sopp(cdna5::kSEndpgmSopp));
+  ASSERT_NO_FATAL_FAILURE(harness.run(program.words, 32, 32, 256));
+  const auto output = reports(harness.sink->str());
+  ASSERT_EQ(output.size(), 2u) << harness.sink->str();
+  unsigned sources = 0;
+  for (const auto &report : output) {
+    EXPECT_EQ(report.fields.at("producer_pc"), std::format("{:#x}", producer));
+    EXPECT_EQ(report.fields.at("consumer_pc"), std::format("{:#x}", consumer));
+    EXPECT_EQ(report.fields.at("reg"), "6");
+    EXPECT_EQ(report.fields.at("counter"), "wait_va_vdst");
+    EXPECT_EQ(report.fields.at("required_wait"), "0");
+    if (report.trace.find("Conflict: VALU source read") != std::string::npos) {
+      ++sources;
+      EXPECT_NE(report.trace.find("write-after-read (WAR)"), std::string::npos);
+    } else {
+      EXPECT_NE(report.trace.find("Conflict: pending VALU result"), std::string::npos);
+      EXPECT_NE(report.trace.find("write-after-write (WAW)"), std::string::npos);
+    }
+  }
+  EXPECT_EQ(sources, 1u);
+}
+
+TEST_F(Gfx1250RegisterCapacityTest, PartialTransReportsOppositeHalvesInNormalMode) {
+  const auto producer = program.emit(std::array{0x7f06a904u}); // v_rcp_f16 v3.h, v4.l
+  const auto consumer = program.emit(std::array{0x7e063905u}); // v_mov_b16 v3.l, v5.l
+  program.emit(cdna5::build_sopp(cdna5::kSEndpgmSopp));
+  ASSERT_NO_FATAL_FAILURE(harness.run(program.words, 32, 32));
+  const auto output = reports(harness.sink->str());
+  ASSERT_EQ(output.size(), 1u) << harness.sink->str();
+  const auto &report = output.front();
+  EXPECT_EQ(report.fields.at("producer_pc"), std::format("{:#x}", producer));
+  EXPECT_EQ(report.fields.at("consumer_pc"), std::format("{:#x}", consumer));
+  EXPECT_EQ(report.fields.at("reg"), "3");
+  EXPECT_EQ(report.fields.at("access"), "write");
+  EXPECT_EQ(report.fields.at("bytes"), "0x3");
+  EXPECT_EQ(report.fields.at("producer_bytes"), "0xc");
+  EXPECT_NE(report.trace.find("opposite-half write after TRANS"), std::string::npos);
+}
+
+TEST_F(Gfx1250RegisterCapacityTest, ExpertPartialTransPreservesResultForStore) {
+  program.emit(std::array{0xb980081au, 2u});                   // WAVE_SCHED_MODE = expert.
+  const auto producer = program.emit(std::array{0x7f06a904u}); // v_rcp_f16 v3.h, v4.l
+  const auto move = program.emit(std::array{0x7e063905u});     // v_mov_b16 v3.l, v5.l
+  const auto store = program.emit(cdna5::build_vglobal(
+      cdna5::kGlobalStoreD16HiB16Vglobal, {.saddr = kModernNullSelector, .vsrc = 3, .vaddr = 16}));
+  program.emit(cdna5::build_sopp(cdna5::kSWaitStorecntSopp, {.simm16 = 0}));
+  program.emit(cdna5::build_sopp(cdna5::kSEndpgmSopp));
+  ASSERT_NO_FATAL_FAILURE(harness.run(program.words, 32, 32));
+  const auto output = reports(harness.sink->str());
+  ASSERT_EQ(output.size(), 2u) << harness.sink->str();
+  for (const auto &report : output) {
+    EXPECT_EQ(report.fields.at("producer_pc"), std::format("{:#x}", producer));
+    EXPECT_EQ(report.fields.at("reg"), "3");
+    EXPECT_EQ(report.fields.at("counter"), "wait_va_vdst");
+  }
+  EXPECT_EQ(output[0].fields.at("consumer_pc"), std::format("{:#x}", move));
+  EXPECT_EQ(output[0].fields.at("access"), "write");
+  EXPECT_EQ(output[0].fields.at("bytes"), "0x3");
+  EXPECT_EQ(output[0].fields.at("producer_bytes"), "0xc");
+  EXPECT_FALSE(output[1].fields.contains("producer_bytes"));
+  EXPECT_EQ(output[1].fields.at("consumer_pc"), std::format("{:#x}", store));
+  EXPECT_EQ(output[1].fields.at("access"), "read");
+  EXPECT_EQ(output[1].fields.at("bytes"), "0xc");
+}
+
 TEST_F(Gfx950RegisterCapacityTest, MessageAdvancesLgkmcnt) {
   load(/*lds=*/true, /*vgpr=*/0);
   for (int index = 0; index < kLgkmcntCapacity - 1; ++index)

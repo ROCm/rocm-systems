@@ -13,10 +13,19 @@
 namespace rocjitsu::amdgpu {
 
 /// Register indices are relative to the wave's architectural register bank (e.g. ACC_VGPR 4 for
-/// acc4). Masks describe the overlapping lanes and bytes. Captured instructions own their
-/// encodings. Synthetic events may carry only a PC.
+/// acc4). Masks describe affected lanes and overlapping bytes. For OppositeHalfTrans,
+/// byte_mask denotes the consumer half (0x3 or 0xc). The producer wrote the other half.
+/// Captured instructions own their encodings. Synthetic events may carry only a PC.
 struct RegisterHazardObservation {
-  enum class Dependency { MemoryResult, GdsSource, ExportSource };
+  enum class Dependency {
+    MemoryResult,
+    GdsSource,
+    ExportSource,
+    VmSource,
+    ValuSource,
+    ValuResult,
+    OppositeHalfTrans,
+  };
   Dependency dependency;
   uint64_t producer_pc;
   uint64_t consumer_pc;

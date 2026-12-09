@@ -307,6 +307,7 @@ SBarrierLeaveSopp::SBarrierLeaveSopp(const MachineInst *inst)
   num_src_ = 0;
   num_dst_ = 1;
   scc.apply_fieldless_caps(false, false, false);
+  flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::S_BARRIER_LEAVE);
 }
 

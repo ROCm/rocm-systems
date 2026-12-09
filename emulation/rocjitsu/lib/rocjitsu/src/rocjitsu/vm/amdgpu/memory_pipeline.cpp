@@ -27,6 +27,7 @@
 #include "rocjitsu/vm/amdgpu/lds_stack.h"
 #include "rocjitsu/vm/amdgpu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/ordered_count.h"
+#include "rocjitsu/vm/amdgpu/runtime_wait_target.h"
 #include "rocjitsu/vm/amdgpu/texel_byte_range.h"
 #include "rocjitsu/vm/amdgpu/translated_local_cache_policy.h"
 #include "rocjitsu/vm/graphics/bvh_intersection.h"
@@ -198,7 +199,8 @@ VmAccessOutcome MemoryPipeline::complete_entry(const PipelineEntry &entry,
 }
 
 VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, Wavefront &wf,
-                                           bool retain_unavailable, bool routing_observed) {
+                                           bool retain_unavailable, bool routing_observed,
+                                           bool vm_source_issued) {
   begin_statistics(inst.get(), wf);
   const WaitCounterTokens counters = issue_counters(*inst);
   acquire_wait_counters(wf, counters);
@@ -211,7 +213,8 @@ VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, W
                   .counters = counters,
                   .wave_generation = wf.dispatch_generation(),
                   .issue_pc = wf.pc,
-                  .routing_observed = routing_observed});
+                  .routing_observed = routing_observed,
+                  .vm_source_issued = vm_source_issued});
     statistics_.retry_depth(issued_.size());
     wf.set_state(WfState::VM_RETRY);
     wf.cu().request_functional_yield();
@@ -231,7 +234,8 @@ VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, W
                                    .counters = counters,
                                    .wave_generation = wf.dispatch_generation(),
                                    .issue_pc = wf.pc,
-                                   .routing_observed = routing_observed});
+                                   .routing_observed = routing_observed,
+                                   .vm_source_issued = vm_source_issued});
       assert(cancelled && "Faulted memory issue has no matching wait-check producer");
     }
     release_wait_counters(wf, counters);
@@ -246,24 +250,25 @@ VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, W
                          .counters = counters,
                          .wave_generation = wf.dispatch_generation(),
                          .issue_pc = wf.pc,
-                         .routing_observed = routing_observed},
+                         .routing_observed = routing_observed,
+                         .vm_source_issued = vm_source_issued},
                         inst);
 }
 
 VmAccessOutcome MemoryPipeline::issue(Instruction *inst, Wavefront &wf) {
   std::unique_ptr<Instruction> owner(inst);
-  return issue_impl(owner, wf, false, false);
+  return issue_impl(owner, wf, false, false, false);
 }
 
 VmAccessOutcome MemoryPipeline::issue_deferred(Instruction *inst, Wavefront &wf,
-                                               bool routing_observed) {
+                                               bool routing_observed, bool vm_source_issued) {
   std::unique_ptr<Instruction> owner(inst);
-  return issue_impl(owner, wf, true, routing_observed);
+  return issue_impl(owner, wf, true, routing_observed, vm_source_issued);
 }
 
 VmAccessOutcome MemoryPipeline::issue_deferred(std::unique_ptr<Instruction> &inst, Wavefront &wf,
-                                               bool routing_observed) {
-  return issue_impl(inst, wf, true, routing_observed);
+                                               bool routing_observed, bool vm_source_issued) {
+  return issue_impl(inst, wf, true, routing_observed, vm_source_issued);
 }
 
 void MemoryPipeline::defer_unavailable(Instruction *inst, Wavefront &wf) {
@@ -348,14 +353,17 @@ bool MemoryPipeline::cancel_wait_check_issue(const PipelineEntry &entry) {
     // position. MODE gates VMEM groups; scalar loads always use their X group.
     if (scoreboard->outstanding(WaitCounterKind::X)) {
       const auto events =
-          waitcheck_detail::WaitcheckTarget::classify_events(*entry.inst, wf.cu().arch());
+          waitcheck_detail::RuntimeWaitTarget::classify_events(*entry.inst, wf.cu().arch());
       if (events.failed()) {
         return false;
       }
       const auto xevent = std::ranges::find(events.value(), WaitCounterKind::X,
                                             &waitcheck_detail::ClassifiedEvent::counter);
+      // Async LDS replay sources use the transfer's ASYNC position. Cancelling
+      // a separate X position here would erase an older VMEM translation.
       xcnt =
           xevent != events.value().end() &&
+          !waitcheck_detail::RuntimeWaitTarget::is_async_transfer_kind(xevent->kind) &&
           (xevent->kind == waitcheck_detail::WaitEventKind::Smem || (wf.mode_raw() & (1u << 25)));
     }
     WaitCounterTokens issued = entry.counters;
@@ -376,7 +384,7 @@ bool MemoryPipeline::cancel_wait_check_issue(const PipelineEntry &entry) {
       }
     }
     if (!scoreboard->cancel_last_issue(entry.issue_pc, std::span(issued.types).first(issued.size),
-                                       wf.cu().arch(), xcnt)) {
+                                       wf.cu().arch(), xcnt, entry.vm_source_issued)) {
       return false;
     }
   }
@@ -2399,8 +2407,8 @@ VmAccessOutcome GlobalMemPipeline::initiate_global_access(VectorMemState &d, Wav
 
 VmAccessOutcome GlobalMemPipeline::initiate_texel_access(VectorMemState &d, Wavefront &wf,
                                                          uint64_t request_lanes) {
-  if (d.requires_scratch_backing && (d.scratch_lane_mask & request_lanes) &&
-      wf.scratch_base() == 0) {
+  if (d.requires_scratch_backing && !d.scratch_backing_from_address &&
+      (d.scratch_lane_mask & request_lanes) && wf.scratch_base() == 0) {
     wf.set_unreported_memory_failure("private access without scratch backing");
     return VmAccessOutcome::Faulted;
   }

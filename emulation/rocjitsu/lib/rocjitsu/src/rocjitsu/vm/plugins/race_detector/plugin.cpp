@@ -140,14 +140,21 @@ bool omits_buffer_counter(const Instruction &inst, const amdgpu::Wavefront &wf) 
   }
   amdgpu::RegisterModifiers modifiers;
   inst.amdgpu_register_modifiers(modifiers);
-  return amdgpu::addr_calc::cdna5_ignores_buffer_resource(modifiers, wf);
+  return amdgpu::addr_calc::modern_ignores_buffer_resource(modifiers, wf);
 }
 
 /// Record a counter position without LDS bytes.
 void register_counter_slot(WaveRaceState &race, const InstructionSnapshot &instruction,
                            std::span<const amdgpu::MemoryCounterObligation> obligations,
-                           MemoryOrderClass memoryOrder, bool is_load) {
+                           MemoryOrderClass memoryOrder, bool is_load, bool unused_flat = false) {
   if (obligations.empty()) {
+    return;
+  }
+  if (unused_flat) {
+    for (const auto &obligation : obligations) {
+      race.registerEvent(instruction, MemoryEventType::UNUSED_FLAT, std::span(&obligation, 1),
+                         obligation.completion_class());
+    }
     return;
   }
   race.registerEvent(instruction,
@@ -211,6 +218,23 @@ void drain_wave_counters(WaveRaceState &state, rocjitsu::IsaFamily arch) {
   amdgpu::WaitFields drained;
   drained.fill(0);
   apply_wait_fields(state, drained, arch);
+}
+
+// On GFX11 an empty FLAT can skip once VM/VS drains, even with native LDS
+// work pending. In that case older VM/VS work is complete. A VM/VS position
+// can therefore prove progress, but a DS position cannot.
+std::optional<amdgpu::MemoryIssueInfo>
+gfx11_empty_flat_issue(const Instruction &inst, const amdgpu::Wavefront &wf,
+                       const amdgpu::MemoryIssueInfo &decoded, const WaveRaceState &race) {
+  const auto arch = wf.cu().arch();
+  if ((arch != rocjitsu::IsaFamily::Rdna3 && arch != rocjitsu::IsaFamily::Rdna3_5) ||
+      inst.amdgpu_memory_addressing() != amdgpu::MemoryAddressing::Flat ||
+      (wf.exec() && amdgpu::RegisterAccess(wf).vgpr_results_fit_allocation(inst))) {
+    return std::nullopt;
+  }
+  const bool vm_pending = race.hasPendingCounter(amdgpu::WaitCounterType::VMCNT) ||
+                          race.hasPendingCounter(amdgpu::WaitCounterType::VSCNT);
+  return decoded.for_flat_memory_domains(vm_pending, false);
 }
 
 std::optional<amdgpu::MemoryIssueInfo>
@@ -430,6 +454,7 @@ util::FailureOr<std::string_view> event_description(const EventRegistry &events,
   case GLOBAL_TO_SGPR:
   case GLOBAL_TO_TTMP:
   case SCALAR_TO_GLOBAL:
+  case UNUSED_FLAT:
     break;
   }
   return diagnostic.emit() << "race event has an unknown memory operation";
@@ -684,11 +709,19 @@ void RaceDetectorPlugin::onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObse
     target += std::format(" {}{}", prefix, hazard.reg.index);
   }
   using Dependency = amdgpu::RegisterHazardObservation::Dependency;
-  const auto direction = !hazard.write                                   ? "read-after-write (RAW)"
-                         : hazard.dependency == Dependency::MemoryResult ? "write-after-write (WAW)"
-                                                                         : "write-after-read (WAR)";
+  const bool result =
+      hazard.dependency == Dependency::MemoryResult || hazard.dependency == Dependency::ValuResult;
+  const bool opposite_half = hazard.dependency == Dependency::OppositeHalfTrans;
+  const auto direction = opposite_half   ? "opposite-half write after TRANS"
+                         : !hazard.write ? "read-after-write (RAW)"
+                         : result        ? "write-after-write (WAW)"
+                                         : "write-after-read (WAR)";
   const auto previous = hazard.dependency == Dependency::GdsSource      ? "GDS source read"
                         : hazard.dependency == Dependency::ExportSource ? "export source read"
+                        : hazard.dependency == Dependency::VmSource     ? "VM_VSRC source read"
+                        : hazard.dependency == Dependency::ValuSource   ? "VALU source read"
+                        : hazard.dependency == Dependency::ValuResult   ? "pending VALU result"
+                        : opposite_half                                 ? "16-bit TRANS result"
                                                                         : "pending register result";
   const auto model = amdgpu::waitcnt_model(wf.cu().arch());
   if (model.failed()) {
@@ -696,11 +729,14 @@ void RaceDetectorPlugin::onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObse
     return;
   }
   const auto counter = amdgpu::wait_counter_name(hazard.counter, model.value());
-  const auto fields =
+  auto fields =
       std::format(" producer_pc={:#x} consumer_pc={:#x} checker=core counter={} required_wait={} "
                   "width={} lanes={:#x} bytes={:#x}",
                   hazard.producer_pc, hazard.consumer_pc, counter, hazard.required_wait,
                   hazard.reg.width, hazard.lane_mask, hazard.byte_mask);
+  if (opposite_half) {
+    fields += std::format(" producer_bytes={:#x}", 0xf ^ hazard.byte_mask);
+  }
   const auto description =
       std::format("Race on {} [workgroup ({}, {}, {}), wave {}{}]: {}.\n"
                   "  Current access: {} at PC {:#x}.\n  Conflict: {} at PC {:#x}, wave {}.\n"
@@ -913,23 +949,39 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
     return;
   }
   const auto arch = wf.cu().arch();
+  if (const auto empty = gfx11_empty_flat_issue(inst, wf, *decoded, *rs)) {
+    const auto obligations = empty->counter_obligations();
+    register_counter_slot(*rs, instruction, obligations, memoryOrderForObligations(obligations),
+                          access.is_load, /*unused_flat=*/true);
+    return;
+  }
   const bool issue_both = amdgpu::flat_issues_both_counter_domains(arch, wf.exec());
   auto routed = routed_flat_issue_info(access, *decoded, inst, issue_both);
   const uint64_t shared_lanes = access.flat_local_lane_mask | access.flat_dds_lane_mask;
   const bool split_flat = routed && issue_both && (access.is_load || shared_lanes != 0) &&
                           !inst.data_as<amdgpu::VectorMemState>()->lds_dst;
   const bool gfx10 = arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
+  const bool separate_unused = routed && arch != rocjitsu::IsaFamily::Cdna5;
+  if (gfx10 && routed && !access.request_lane_mask &&
+      !(access.is_load && access.active_lane_mask)) {
+    // An issue without requests or a returned value occupies unordered
+    // positions. GFX10 discards counter-only events of that class because
+    // they cannot retire older accesses through an explicit partial wait.
+    return;
+  }
   if (split_flat) {
     const auto &state = *inst.data_as<amdgpu::VectorMemState>();
     // Only the LDS pipeline carries LDS bytes, but both pipelines occupy a counter position.
     const auto vmem = decoded->for_flat_memory_domains(true, false);
     register_counter_slot(*rs, instruction, vmem.counter_obligations(),
-                          memoryOrderForObligations(vmem.counter_obligations()), access.is_load);
+                          memoryOrderForObligations(vmem.counter_obligations()), access.is_load,
+                          separate_unused && !(access.request_lane_mask & ~shared_lanes));
     routed = decoded->for_flat_memory_domains(false, true);
     if (!(state.exec_mask & shared_lanes)) {
       const auto obligations = routed->counter_obligations();
-      const auto type =
-          access.is_load ? MemoryEventType::LDS_TO_VGPR : MemoryEventType::VGPR_TO_LDS;
+      const auto type = separate_unused  ? MemoryEventType::UNUSED_FLAT
+                        : access.is_load ? MemoryEventType::LDS_TO_VGPR
+                                         : MemoryEventType::VGPR_TO_LDS;
       rs->registerEvent(instruction, type, obligations, memoryOrderForObligations(obligations));
       return;
     }
@@ -996,8 +1048,11 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
           }
           const bool returns =
               d.is_load && obligation.wait_counter_type() != amdgpu::WaitCounterType::EXPCNT;
-          rs->registerEvent(instruction, returns ? reg_load : reg_store, std::span(&obligation, 1),
-                            obligation.completion_class());
+          rs->registerEvent(instruction,
+                            separate_unused ? MemoryEventType::UNUSED_FLAT
+                            : returns       ? reg_load
+                                            : reg_store,
+                            std::span(&obligation, 1), obligation.completion_class());
         }
       }
       return;
@@ -1008,10 +1063,8 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
         if (std::ranges::find(obligations, counter,
                               &amdgpu::MemoryCounterObligation::wait_counter_type) ==
             obligations.end()) {
-          rs->registerEvent(instruction,
-                            d.is_load ? MemoryEventType::GLOBAL_TO_VGPR
-                                      : MemoryEventType::VGPR_TO_GLOBAL,
-                            std::span(&obligation, 1), obligation.completion_class());
+          register_counter_slot(*rs, instruction, std::span(&obligation, 1),
+                                obligation.completion_class(), d.is_load, separate_unused);
         }
       }
     }
@@ -1569,7 +1622,9 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
     assert(info && "memory instruction reached the race detector without issue metadata");
     util::Result admitted = util::Result::success();
     if (info && !omits_buffer_counter(inst, wf)) {
-      if (!info->exec_masked || wf.exec() != 0 || arch_is_rdna(arch)) {
+      if (const auto empty = gfx11_empty_flat_issue(inst, wf, *info, *s->race_state)) {
+        admitted = s->race_state->prepareForMemoryIssue(*empty);
+      } else if (!info->exec_masked || wf.exec() != 0 || arch_is_rdna(arch)) {
         admitted = s->race_state->prepareForMemoryIssue(*info);
       } else if (exec_zero_memory_issue_counts(arch)) {
         admitted = s->race_state->prepareForMemoryIssue(info->for_exec_zero(arch, inst.mnemonic()));

@@ -92,21 +92,35 @@ EventId WaveRaceState::registerEventWithIntervals(
     InstructionSnapshot instruction, MemoryEventType type, IntervalSet ldsIntervals,
     std::span<const amdgpu::MemoryCounterObligation> counterObligations,
     MemoryOrderClass memoryOrder, LdsAccess ldsAccess, bool pendingLdsAccess) {
-  if (counterCapacities.compact_counter_only_issues && ldsIntervals.empty() && !pendingLdsAccess) {
+  const bool compact = counterCapacities.compact_counter_only_issues;
+  const bool unusedFlat = type == MemoryEventType::UNUSED_FLAT;
+  if ((compact || unusedFlat) && ldsIntervals.empty() && !pendingLdsAccess) {
+    // Consecutive unused positions have no capacity bound of their own.
+    // Coalesce these positions even where each actual request has its own event.
+    assert(!unusedFlat || counterObligations.size() == 1);
+    bool appended = false;
     // Unordered positions cannot prove any earlier data ready at a partial
     // wait. For an ordered position only an older event in its own FIFO matters.
     for (const auto obligation : counterObligations) {
-      if (obligation.completion_class() == MemoryOrderClass::UNORDERED) {
+      if (compact && obligation.completion_class() == MemoryOrderClass::UNORDERED) {
         continue;
       }
       for (auto eventId : waveMemoryEvents | std::views::reverse) {
+        if (!compact && detector->events().type(eventId) != MemoryEventType::UNUSED_FLAT &&
+            detector->events().hasPendingWaitCounter(
+                eventId, architecturalCounter(obligation.wait_counter_type()))) {
+          break;
+        }
         if (detector->appendCounterOnly(eventId, obligation,
-                                        routedInstruction ? &routedChanges : nullptr)) {
+                                        routedInstruction ? &routedChanges : nullptr, unusedFlat)) {
+          appended = true;
           break;
         }
       }
     }
-    return {};
+    if (compact || appended) {
+      return {};
+    }
   }
   auto eventId = detector->allocateEventId(waveId, instruction, type, std::move(ldsIntervals),
                                            counterObligations, memoryOrder, ldsAccess);
@@ -185,16 +199,17 @@ util::Result WaveRaceState::prepareForCounterIncrement(amdgpu::WaitCounterType t
 
   int pending_tokens = 0;
   for (const EventId event_id : waveMemoryEvents) {
-    pending_tokens += detector->events().pendingCounterIncrement(event_id, type);
+    pending_tokens +=
+        detector->events().pendingCounterIncrement(event_id, type, CounterConstraint::Admission);
   }
   if (pending_tokens + increment <= capacity) {
     return util::Result::success();
   }
 
   // An instruction cannot issue if adding its counter token would overflow the
-  // finite counter. Once participation is known, admission establishes the
-  // same upper bound as an implicit partial wait.
-  applyCounterConstraint(type, capacity - increment, /*includeUnordered=*/false);
+  // finite counter. An unused FLAT position can finish early, so only
+  // eligible requests can prove completion through backpressure.
+  applyCounterConstraint(type, capacity - increment, CounterConstraint::Admission);
   return util::Result::success();
 }
 
@@ -265,7 +280,7 @@ EventId WaveRaceState::registerLdsRangeEvent(
 
 template <typename Pred>
 void WaveRaceState::satisfyOldestCounterObligations(int count, amdgpu::WaitCounterType waitCounter,
-                                                    Pred matches) {
+                                                    CounterConstraint constraint, Pred matches) {
   if (count <= 0) {
     return;
   }
@@ -278,7 +293,7 @@ void WaveRaceState::satisfyOldestCounterObligations(int count, amdgpu::WaitCount
     if (matches(eventId) && satisfied < count) {
       const auto &events = detector->events();
       const bool ldsWasComplete = events.ldsAccessComplete(eventId);
-      satisfied += events.pendingCounterIncrement(eventId, waitCounter);
+      satisfied += events.pendingCounterIncrement(eventId, waitCounter, constraint);
       eventComplete = detector->satisfyEventWaitCounter(eventId, waitCounter);
       if (eventComplete) {
         detector->markEventWaveComplete(eventId);
@@ -311,7 +326,7 @@ void WaveRaceState::satisfyOldestCounterObligations(int count, amdgpu::WaitCount
 }
 
 void WaveRaceState::applyCounterConstraint(amdgpu::WaitCounterType type, int maximumRemaining,
-                                           bool includeUnordered) {
+                                           CounterConstraint constraint) {
   auto targetsCounter = [&](EventId eventId) {
     return detector->events().hasPendingWaitCounter(eventId, type);
   };
@@ -319,13 +334,14 @@ void WaveRaceState::applyCounterConstraint(amdgpu::WaitCounterType type, int max
     int total = 0;
     for (const EventId event_id : waveMemoryEvents) {
       if (matches(event_id)) {
-        total += detector->events().pendingCounterIncrement(event_id, type);
+        total += detector->events().pendingCounterIncrement(event_id, type, constraint);
       }
     }
     return total;
   };
-  if (includeUnordered) {
-    satisfyOldestCounterObligations(pending_tokens(targetsCounter), type, targetsCounter);
+  if (constraint == CounterConstraint::Wait && !maximumRemaining) {
+    satisfyOldestCounterObligations(pending_tokens(targetsCounter), type, constraint,
+                                    targetsCounter);
     return;
   }
 
@@ -339,7 +355,7 @@ void WaveRaceState::applyCounterConstraint(amdgpu::WaitCounterType type, int max
       return detector->events().pendingCompletionClass(eventId, type) == order;
     };
     const int pending = pending_tokens(belongsToOrder);
-    satisfyOldestCounterObligations(pending - maximumRemaining, type, belongsToOrder);
+    satisfyOldestCounterObligations(pending - maximumRemaining, type, constraint, belongsToOrder);
   }
 }
 
@@ -379,12 +395,7 @@ void WaveRaceState::applyWaitCounter(amdgpu::WaitCounterType type, int threshold
     return;
   }
 
-  if (threshold == 0) {
-    applyCounterConstraint(type, 0, /*includeUnordered=*/true);
-    return;
-  }
-
-  applyCounterConstraint(type, threshold, /*includeUnordered=*/false);
+  applyCounterConstraint(type, threshold, CounterConstraint::Wait);
 }
 
 void WaveRaceState::recordLdsOperandRead(InstructionSnapshot instruction, uint32_t address,

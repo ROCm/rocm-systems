@@ -204,7 +204,8 @@ std::optional<std::string_view> deferred_reason(const Instruction &inst,
   return std::nullopt;
 }
 
-RegisterSet registers_for_event(const ClassifiedEvent &event, const RegisterEffects &effects) {
+RegisterSet registers_for_event(const ClassifiedEvent &event, const RegisterEffects &effects,
+                                const Instruction &inst) {
   switch (event.registers) {
   case TrackedRegisterSource::None:
     return {};
@@ -213,7 +214,22 @@ RegisterSet registers_for_event(const ClassifiedEvent &event, const RegisterEffe
   case TrackedRegisterSource::Uses:
     return effects.uses;
   case TrackedRegisterSource::VectorUses:
-    return (effects.uses).vector_only();
+    return effects.uses.vector_only();
+  case TrackedRegisterSource::VectorDefs:
+    return effects.defs.vector_only();
+  case TrackedRegisterSource::StoreDataUses: {
+    const auto name = inst.mnemonic();
+    const int index = name.starts_with("buffer_") || name.starts_with("tbuffer_") ? 0 : 1;
+    RegisterSet regs;
+    if (inst.tracks_explicit_source(index)) {
+      if (const auto *op = inst.src_operand(index)) {
+        if (auto ref = op->to_register_ref()) {
+          regs.expand(*ref);
+        }
+      }
+    }
+    return regs;
+  }
   }
   return {};
 }
@@ -282,8 +298,9 @@ public:
     }
     RegisterSet async_defs;
     for (const auto &event : events) {
-      if (event.registers == TrackedRegisterSource::Defs) {
-        async_defs |= registers_for_event(event, effects);
+      if (event.registers == TrackedRegisterSource::Defs ||
+          event.registers == TrackedRegisterSource::VectorDefs) {
+        async_defs |= registers_for_event(event, effects, inst);
       }
       if (add_event(event, effects, inst, offset).failed()) {
         return util::Result::failure();
@@ -345,9 +362,10 @@ private:
     PendingEvent event;
     event.counter = classification.counter;
     event.kind = classification.kind;
-    event.regs = registers_for_event(classification, effects);
+    event.regs = registers_for_event(classification, effects, inst);
     event.produces_regs = has_committed_generations(arch_) &&
-                          classification.registers == TrackedRegisterSource::Defs &&
+                          (classification.registers == TrackedRegisterSource::Defs ||
+                           classification.registers == TrackedRegisterSource::VectorDefs) &&
                           event.regs == (event.regs).vector_only();
     if (event.produces_regs) {
       event.old_value_regs = event.regs & (state_.ready_regs | local_ready_);
@@ -516,12 +534,12 @@ util::FailureOr<WaitcheckStreamReport> analyze_stream(std::span<const uint32_t> 
       report.incomplete = WaitcheckStreamStop{offset, inst.disassemble(), std::string(*reason)};
       break;
     }
-    // Classification describes target capability; the driver applies the entry mode.
-    if (!options.expert_scheduling) {
-      std::erase_if(events.value(), [](const auto &event) {
-        return event.counter == WaitCounterKind::VmVsrc || event.counter == WaitCounterKind::VaVdst;
-      });
-    }
+    // Expert mode adds memory source checks. VALU sources and results share
+    // an issue position, which this memory-only driver cannot represent.
+    std::erase_if(events.value(), [&](const auto &event) {
+      return event.counter == WaitCounterKind::VaVdst ||
+             (!options.expert_scheduling && event.counter == WaitCounterKind::VmVsrc);
+    });
     if (analyzer.analyze(inst, events.value(), offset).failed()) {
       return emit_error.emit() << "waitcheck transfer failed at byte " << offset;
     }

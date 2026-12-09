@@ -4,16 +4,17 @@
 #pragma once
 
 #include "rocjitsu/base/rj_compiler.h"
-#include "rocjitsu/code/analysis/waitcheck/target.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna3/sgpr_layout.h"
 #include "rocjitsu/isa/instruction_snapshot.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/register_set.h"
+#include "rocjitsu/vm/amdgpu/runtime_wait_target.h"
 
 #include <array>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -21,7 +22,6 @@
 
 namespace rocjitsu {
 class Instruction;
-class Operand;
 namespace amdgpu {
 class Wavefront;
 enum class WaitCounterType : uint8_t;
@@ -164,6 +164,7 @@ public:
   explicit MemoryWaitScoreboard(MemoryWaitShadow &shadow, const Wavefront *wave = nullptr)
       : pending_(shadow), wave_(wave) {
     last_order_.fill(kUnordered);
+    last_capacity_eligible_.fill(false);
   }
   class Event {
   public:
@@ -184,15 +185,52 @@ public:
     bool gds_source_lock = false;
     bool export_source = false; // EXP reads its original VGPR and EXEC values at completion.
     uint64_t order_sequence = 0;
-    // GFX11 FLAT reads need both counters, while an ordered incoming memory
-    // write competes only with lanes written by this counter's pipeline.
+    // An ordered incoming memory write competes only with lanes written by
+    // this counter's pipeline.
     uint64_t writeback_lanes = ~uint64_t{0};
     std::optional<InstructionSnapshot> instruction = std::nullopt;
-    bool holds_source() const {
-      return gds_source_lock || export_source || counter == WaitCounterKind::X;
+    bool holds_source() const { return protects_source(); }
+    uint64_t capacity_order_sequence = 0;
+    bool valu_source = false;
+    // CDNA5 two-cycle TRANS operands stop needing a VA register wait after
+    // one subsequently issued independent VALU or V_NOP. The output remains
+    // pending for non-VALU consumers until an explicit VA wait.
+    bool short_trans = false;
+    bool trans_valu_ready = false;
+    uint8_t wmma_wait_states = 0;
+    uint8_t early_matrices = 0;
+    // On RDNA3 a TRANS result needs VA_VDST zero for a nearby VALU read.
+    uint8_t rdna3_trans_slots = 0;
+    uint8_t partial_trans_slots = 0;
+    bool can_inherit_window = false;
+    waitcheck_detail::DenseWmmaOperands wmma_operands{};
+    // A later full ordinary VALU write can replace the old TRANS output for
+    // reads on the lanes it wrote. The old VA event remains for later writes.
+    uint64_t trans_use_superseded_lanes = 0;
+    // Canceling an ordered issue must undo the window update it supplied.
+    uint64_t window_update_xdl = 0;
+    uint64_t preceding_core_valu = 0;
+    // GFX11 VALU must also wait when accessing lanes untouched by the load.
+    bool gfx11_memory_result = false;
+    // An async transfer's possible replay source uses its ASYNC completion
+    // position. It contributes no proven credit to the ordered X queue.
+    bool async_replay_source = false;
+    bool atomic_replay_source = false;
+    // A GFX10 scalar source may also retire when its primary counter drains.
+    // Keep candidate requests separate until issue is confirmed.
+    WaitCounterKind gfx10_source_primary = WaitCounterKind::VmVsrc;
+    // Load, Store and Ds bits are set only after issue confirmation.
+    uint8_t gfx10_pending_drains = 0;
+    bool gfx10_flat_load = false; // This primary requires both VM and LGKM completion.
+    bool protects_replay_source() const {
+      return counter == WaitCounterKind::X || async_replay_source;
     }
-    uint8_t shadow_kind() const {
-      return holds_source() ? MemoryWaitShadow::kSource : MemoryWaitShadow::kResult;
+    bool protects_source() const {
+      return gds_source_lock || protects_replay_source() || export_source ||
+             counter == WaitCounterKind::VmVsrc || valu_source;
+    }
+    uint8_t shadow_bits() const {
+      return protects_source() ? MemoryWaitShadow::kSource : MemoryWaitShadow::kResult;
     }
   };
   struct DeferredWrite {
@@ -222,24 +260,52 @@ public:
   /// Cancel the latest instruction's dependency and counter positions before
   /// debugger replay, preserving older producers and coalesced source records.
   bool cancel_last_issue(uint64_t pc, std::span<const WaitCounterType> counters,
-                         rocjitsu::IsaFamily arch, bool xcnt);
-  using IssueSnapshot = std::array<uint64_t, static_cast<size_t>(WaitCounterKind::Count)>;
+                         rocjitsu::IsaFamily arch, bool xcnt, bool vm_vsrc = false);
+  struct IssueSnapshot {
+    std::array<uint64_t, static_cast<size_t>(WaitCounterKind::Count)> issued;
+    uint64_t ordered_xdl_issued;
+  };
   /// Capture positions before tracking one instruction. No further instruction
   /// may issue before cancelling that instruction with this snapshot.
-  IssueSnapshot issue_snapshot() const { return issued_; }
+  IssueSnapshot issue_snapshot() const { return {issued_, ordered_xdl_issued_}; }
   bool cancel_last_issue(uint64_t pc, const IssueSnapshot &before);
   /// Whether an ordered class could force progress on admission.
   bool may_need_backpressure() const { return may_need_backpressure_; }
   /// Apply counter capacity for the given EXEC mask and any explicit instruction waits.
-  void before(const Instruction &inst, rocjitsu::IsaFamily arch, uint64_t exec = ~uint64_t{0});
+  void before(const Instruction &inst, rocjitsu::IsaFamily arch, uint64_t exec = ~uint64_t{0},
+              Wavefront *wf = nullptr);
   /// Whether an instruction issued with EXEC zero can count toward this classified counter.
   static bool counts_with_zero_exec(const Instruction &inst, rocjitsu::IsaFamily arch,
                                     WaitCounterKind counter);
+  bool issues_flat_counter(const Instruction &inst, Wavefront &wf, uint64_t requests,
+                           uint64_t returned_without_request, WaitCounterKind counter) const;
+
+  void track_gfx10_scalar_sources(const Instruction &inst, Wavefront &wf,
+                                  const waitcheck_detail::ClassifiedEvent &source,
+                                  WaitCounterKind vmem_primary);
+  void confirm_gfx10_source_issue(uint64_t pc, WaitCounterKind primary);
   /// Return whether address preparation can change which lanes supply VDATA.
   static bool needs_prepared_payload_lanes(const Instruction &inst, rocjitsu::IsaFamily arch);
   void check_instruction(const Instruction &inst, Wavefront &wf);
-  /// Check the GFX11/12 image store's payload after addressing has selected the requested lanes.
-  void check_image_store_payload(const Instruction &inst, const Wavefront &wf);
+  struct SourceRoute {
+    WaitCounterKind counter = WaitCounterKind::Count;
+    uint64_t sequence = 0;
+    uint64_t lanes = 0;
+    uint16_t order = kUnordered;
+    uint64_t order_sequence = 0;
+    uint64_t capacity_order_sequence = 0;
+  };
+  [[nodiscard]] SourceRoute source_route(WaitCounterKind counter, uint64_t sequence,
+                                         uint64_t lanes) const;
+  void track_expert_vm_sources(const Instruction &inst, Wavefront &wf,
+                               const waitcheck_detail::ClassifiedEvent &event,
+                               std::span<const SourceRoute> routes);
+  void leave_expert_scheduling();
+  void track_rdna3_trans(const Instruction &inst, Wavefront &wf);
+  bool has_partial_trans() const { return !partial_trans_.empty(); }
+  void track_partial_trans(const Instruction &inst, Wavefront &wf);
+  void track_expert_valu(const Instruction &inst, Wavefront &wf,
+                         waitcheck_detail::WaitEventKind kind, rj_code_target_id_t target);
   struct MemoryLanes {
     uint64_t issue;
     uint64_t result;
@@ -250,20 +316,28 @@ public:
   struct FlatLanes {
     uint64_t requests;
     uint64_t shared;
+    uint64_t private_oob_results;
   };
   static FlatLanes flat_lanes(const Instruction &inst, Wavefront &wf, uint64_t shared_base,
                               uint64_t shared_limit);
   /// X has one translation group at a time, independent of completion queues.
+  void check_prefetch_xcnt() const;
+  void check_atomic_xcnt() const;
   void xcnt_group(bool scalar);
   /// Map translation to this instruction's completion position, if it received one.
   uint64_t issue_xcnt(std::optional<WaitCounterKind> completion, bool scalar);
   /// A VMEM destination orders translation of older overlapping VMEM sources.
   void xcnt_ordered_write(RegisterRef reg, uint64_t lanes, uint8_t bytes);
+  /// Query the implicit wait before checking independently completing FLAT lanes.
+  std::optional<uint32_t> xcnt_ordered_threshold(RegisterRef reg, uint64_t lanes,
+                                                 uint8_t bytes) const;
+  /// Apply VMEM translation progress without draining asynchronous replay sources.
+  void wait_ordered_xcnt(uint32_t threshold);
   /// Count every operation, including stores without a register destination.
   uint64_t issue(WaitCounterKind counter, bool unordered = false, uint32_t ordering_kind = 0,
-                 uint32_t units = 1, bool backpressure_ordered = true);
+                 uint32_t units = 1, bool capacity_eligible = true);
   uint64_t issue(const waitcheck_detail::ClassifiedEvent &event, rocjitsu::IsaFamily arch,
-                 uint32_t units = 1);
+                 uint32_t units = 1, bool capacity_eligible = true);
   /// Use the same decoded counter units for admission and issue accounting.
   static uint32_t issue_units(const Instruction &inst,
                               const waitcheck_detail::ClassifiedEvent &event,
@@ -278,7 +352,7 @@ public:
   std::unique_ptr<DeferredWrite> defer_write(RegisterRef reg) const;
   void complete_deferred_write(DeferredWrite &write, uint64_t lanes, const Wavefront &wave);
   void wait(WaitCounterKind counter, uint32_t threshold);
-  void wait(const WaitFields &fields);
+  void wait(const WaitFields &fields, rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Invalid);
   uint64_t outstanding(WaitCounterKind counter) const {
     const auto i = static_cast<size_t>(counter);
     return issued_[i] - retired_[i];
@@ -314,23 +388,26 @@ private:
   static constexpr size_t kRegisters = MemoryWaitShadow::kRegisters;
   static size_t index(RegisterRef reg) { return MemoryWaitShadow::index(reg); }
 
+  template <typename Visit>
+  void visit_register_accesses(const Instruction &inst, Wavefront &wf, Visit &&visit,
+                               bool check_result = true);
   [[gnu::cold]] RJ_NOINLINE void check_instruction_pending(const Instruction &inst, Wavefront &wf);
   void check_memory_result(const Instruction &inst, Wavefront &wf, uint64_t vector_lanes,
                            const RegisterModifiers &modifiers);
   void access_pending(RegisterRef reg, uint64_t lanes, uint8_t bytes, bool write,
                       WriteOrder ordered_write_order);
   void check_pending(RegisterRef reg, uint64_t lanes, uint8_t bytes, bool write,
-                     WriteOrder ordered_write_order, const DeferredWrite *deferred);
+                     WriteOrder ordered_write_order, const DeferredWrite *deferred,
+                     uint8_t excluded_bytes = 0);
   void rebuild_mask();
   void clear_destination(const Event &event);
   void record_event(Event &event, bool ordered_native_result);
-  void check_image_atomic_payload(const Instruction &inst, const Operand &payload,
-                                  const Wavefront &wf, uint64_t lanes);
   void retire_completed();
   void supersede_flat_result(const Event &replacement);
+  bool drain_async_replay();
   bool apply_wait(WaitCounterKind counter, uint32_t threshold);
   bool completed(WaitCounterKind counter, uint64_t sequence, uint16_t order,
-                 uint64_t order_sequence) const;
+                 uint64_t order_sequence, uint64_t capacity_order_sequence) const;
   void stamp_order(Event &event) const;
   uint32_t required_wait(const Event &event) const;
 
@@ -359,22 +436,48 @@ private:
     uint32_t kind;
     uint64_t issued = 0;
     uint64_t retired = 0;
+    uint64_t capacity_issued = 0;
+    uint64_t capacity_retired = 0;
+    // A VA_VDST position counting this pipe and later ordered XDLs.
+    // Keep the native counts separate for the WMMA-to-core overlap proof.
+    uint64_t retired_with_xdl = 0;
+    // Completed positions in this projection plus the native core FIFO.
+    uint64_t retired_with_core = 0;
   };
-  // Counter membership is not completion order. Only operations in the same
-  // ordered class can prove that an old result must have completed.
+  // Keep a separate completion order for each pipeline on a shared counter.
+  const Order *expert_core_valu_order() const;
+  uint64_t order_position(const Order &order) const;
+  uint64_t ordered_xdl_issued_ = 0;
+  std::optional<uint8_t> core_scalar_result_;
+  uint64_t core_scalar_position_ = 0;
+  uint64_t core_scalar_sequence_ = 0;
   std::vector<Order> orders_;
   std::array<uint16_t, kCounters> last_order_{};
+  std::array<bool, kCounters> last_capacity_eligible_{};
   bool xcnt_scalar_ = false;
+  uint64_t async_replay_drained_ = 0;
   struct Translation {
     uint64_t sequence;
     uint64_t completion_sequence;
     WaitCounterKind completion;
     uint16_t order;
     uint64_t order_sequence;
+    uint64_t capacity_order_sequence;
   };
   std::vector<Translation> translations_;
   // Reuse classification storage for consecutive pending-result and counter-capacity checks.
   std::vector<waitcheck_detail::ClassifiedEvent> classification_scratch_;
+  std::map<uint64_t, std::array<SourceRoute, 2>> expert_source_completions_;
+  // CDNA5 partial writes have their own issue window, independent of the
+  // expert VA queue and its co-execution and completion rules.
+  std::vector<Event> partial_trans_;
+  bool checking_valu_ = false;
+  bool checking_trans_ = false;
+
+  // Once two events share a shadow slot, retirement must restore overlapping
+  // entries until the wave has no pending events. Lane/byte disjointness does
+  // not make their shared register byte independently clearable.
+
   struct SupersededEvent {
     Event event;
     WaitCounterKind replacement_counter;

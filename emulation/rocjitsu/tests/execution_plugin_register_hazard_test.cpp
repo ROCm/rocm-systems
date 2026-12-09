@@ -148,6 +148,44 @@ TEST(RegisterHazardPluginTest, IdentifiesGfx942Acc4AndGfx1250V260) {
   }
 }
 
+TEST(RegisterHazardPluginTest, FirstRdna1ScalarSourceRetainsProducerEncoding) {
+  PluginFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize(1, "rdna1", 32, 106, 32));
+  fixture.plugin_group_ = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  auto plugin = std::make_unique<HazardProbe>();
+  auto *probe = plugin.get();
+  ASSERT_TRUE(fixture.plugin_group_->add(std::move(plugin)));
+  fixture.soc->set_plugin_group(fixture.plugin_group_);
+  auto *wave = fixture.cu()->dispatch_wf(0, Program::kEntry, 106, 32, 32);
+  ASSERT_NE(wave, nullptr);
+  wave->set_exec(1);
+  wave->debug_write_sgpr(24, 0x8000);
+  wave->debug_write_sgpr(25, 0);
+  wave->debug_write_vgpr(0, 0, 0);
+  fixture.mem->write32(0x8000, 42);
+  const std::array load{0xdc308000u, 0x02180000u}; // global_load_dword v2, v0, s[24:25]
+  const std::array overwrite{0xbe980387u};         // s_mov_b32 s24, 7
+  Program program;
+  const auto producer = program.emit(load);
+  const auto consumer = program.emit(overwrite);
+  program.emit(std::array{S_ENDPGM});
+  fixture.mem->load_image(reinterpret_cast<const uint8_t *>(program.words.data()),
+                          program.words.size() * sizeof(uint32_t), wave->pc);
+  fixture.run_until_idle();
+  ASSERT_EQ(probe->findings.size(), 1u);
+  const auto &hazard = probe->findings.front();
+  EXPECT_EQ(hazard.dependency, RegisterHazardObservation::Dependency::VmSource);
+  EXPECT_EQ(hazard.reg.cls, RegClass::SGPR);
+  EXPECT_EQ(hazard.reg.index, 24u);
+  EXPECT_TRUE(hazard.write);
+  ASSERT_TRUE(hazard.producer_instruction);
+  ASSERT_TRUE(hazard.consumer_instruction);
+  EXPECT_EQ(hazard.producer_instruction->pc(), producer);
+  EXPECT_EQ(hazard.consumer_instruction->pc(), consumer);
+  EXPECT_TRUE(std::ranges::equal(hazard.producer_instruction->encoding(), load));
+  EXPECT_TRUE(std::ranges::equal(hazard.consumer_instruction->encoding(), overwrite));
+}
+
 TEST(RegisterHazardPluginTest, Gfx10SplitLoadKeepsProducerForPrivateAndSharedVgprs) {
   PluginFixture fixture;
   ASSERT_NO_FATAL_FAILURE(fixture.initialize(1, "rdna2", 64, 106, 32));

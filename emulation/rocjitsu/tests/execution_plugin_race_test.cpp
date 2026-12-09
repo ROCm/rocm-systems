@@ -4371,6 +4371,139 @@ TEST(RaceDetectorPluginTest, SharedFlatStorePublishesAfterItsLdsCounterRetires) 
   }
 }
 
+TEST(RaceDetectorPluginTest, Gfx11EmptyFlatCannotCompleteNativeLdsStore) {
+  for (auto [name, arch] :
+       {std::pair{"rdna3", IsaFamily::Rdna3}, std::pair{"rdna3_5", IsaFamily::Rdna3_5}}) {
+    for (bool full : {false, true}) {
+      for (auto [active, dst] : {std::pair{false, 8}, std::pair{true, 8}, std::pair{true, 32}}) {
+        SCOPED_TRACE(testing::Message()
+                     << name << " full=" << full << " active=" << active << " dst=" << dst);
+        RoutedRaceControl r;
+        ASSERT_NO_FATAL_FAILURE(r.initialize(name, arch));
+        r.set(0, 0, 64);
+        r.set(0, 1, 11);
+        ASSERT_NO_FATAL_FAILURE(
+            r.issue(0, rdna3::build_ds(rdna3::kDsStoreB32Ds, {.addr = 0, .data0 = 1})));
+        if (full) {
+          r.set(0, 2, 68);
+          for (unsigned i = 0; i < 62; ++i) {
+            ASSERT_NO_FATAL_FAILURE(
+                r.issue(0, rdna3::build_ds(rdna3::kDsLoadB32Ds, {.addr = 2, .vdst = 9})));
+          }
+        }
+        r.set(0, 4, 0x9000);
+        r.set(0, 5, 0);
+        r.waves[0]->set_exec(active);
+        ASSERT_NO_FATAL_FAILURE(r.issue(
+            0, rdna3::build_flat(rdna3::kFlatLoadB32Flat,
+                                 {.addr = 4, .saddr = kModernNullSelector, .vdst = uint8_t(dst)})));
+        // At capacity the incoming DS slot can retire the store on admission.
+        // Otherwise LGKMCNT(1) needs a younger DS position to retire it.
+        if (!full) {
+          ASSERT_NO_FATAL_FAILURE(r.issue(0, std::array{legacy_wait_word(arch, 63, 1)}));
+        }
+        report_workgroup_barrier(*r.fixture.plugin_group_, r.waves);
+        r.set(1, 4, 64);
+        ASSERT_NO_FATAL_FAILURE(
+            r.issue(1, rdna3::build_ds(rdna3::kDsLoadB32Ds, {.addr = 4, .vdst = 8})));
+        EXPECT_EQ(r.sink->str().find("Race on LDS") != std::string::npos, !active || dst >= 32)
+            << r.sink->str();
+      }
+    }
+  }
+}
+
+TEST(RaceDetectorPluginTest, Gfx10EmptyFlatCannotSupplyOrderedLdsCredit) {
+  enum class Form { Active, Empty, Unallocated, ClippedLoad, ClippedStore };
+  for (auto [name, arch] :
+       {std::pair{"rdna1", IsaFamily::Rdna1}, std::pair{"rdna2", IsaFamily::Rdna2}}) {
+    for (auto form :
+         {Form::Active, Form::Empty, Form::Unallocated, Form::ClippedLoad, Form::ClippedStore}) {
+      SCOPED_TRACE(testing::Message() << name << " form=" << int(form));
+      RoutedRaceControl r;
+      ASSERT_NO_FATAL_FAILURE(r.initialize(name, arch));
+      r.set(0, 0, 64);
+      r.set(0, 1, 11);
+      ASSERT_NO_FATAL_FAILURE(
+          r.issue(0, rdna1::build_ds(rdna1::kDsWriteB32Ds, {.addr = 0, .data0 = 1})));
+      const bool clipped = form == Form::ClippedLoad || form == Form::ClippedStore;
+      constexpr uint64_t private_base = uint64_t{8} << 32;
+      r.waves[0]->set_apertures(0, 0, private_base, private_base + UINT32_MAX, true);
+      r.waves[0]->set_scratch_base(0x400000);
+      r.waves[0]->set_scratch_lane_size(4);
+      r.set(0, 4, clipped ? 1024 : 0x9000);
+      r.set(0, 5, clipped ? private_base >> 32 : 0);
+      r.waves[0]->set_exec(form != Form::Empty);
+      const uint8_t dst = form == Form::Unallocated ? 255 : 8;
+      const auto op =
+          form == Form::ClippedStore
+              ? rdna1::build_flat(rdna1::kFlatStoreDwordFlat, {.addr = 4, .data = 1, .saddr = 125})
+              : rdna1::build_flat(rdna1::kFlatLoadDwordFlat,
+                                  {.addr = 4, .saddr = 125, .vdst = dst});
+      ASSERT_NO_FATAL_FAILURE(r.issue(0, op));
+      ASSERT_NO_FATAL_FAILURE(r.issue(0, std::array{legacy_wait_word(arch, 63, 1)}));
+      report_workgroup_barrier(*r.fixture.plugin_group_, r.waves);
+      r.set(1, 4, 64);
+      ASSERT_NO_FATAL_FAILURE(
+          r.issue(1, rdna1::build_ds(rdna1::kDsReadB32Ds, {.addr = 4, .vdst = 8})));
+      // A private out-of-bounds load still returns zero. A dropped store
+      // and a load with no effective EXEC have no ordered position.
+      const bool ordered = form == Form::Active || form == Form::ClippedLoad;
+      EXPECT_EQ(r.sink->str().find("Race on LDS") != std::string::npos, !ordered) << r.sink->str();
+    }
+  }
+}
+
+TEST(RaceDetectorPluginTest, UnusedFlatSlotsCannotProveLdsCapacity) {
+  for (auto [name, arch] :
+       {std::pair{"rdna1", IsaFamily::Rdna1}, std::pair{"rdna2", IsaFamily::Rdna2},
+        std::pair{"rdna3", IsaFamily::Rdna3}, std::pair{"rdna3_5", IsaFamily::Rdna3_5},
+        std::pair{"rdna4", IsaFamily::Rdna4}}) {
+    for (unsigned younger : {62u, 63u}) {
+      SCOPED_TRACE(testing::Message() << name << " younger=" << younger);
+      RoutedRaceControl r;
+      ASSERT_NO_FATAL_FAILURE(r.initialize(name, arch));
+      r.set(0, 0, 64);
+      r.set(0, 1, 11);
+      ASSERT_NO_FATAL_FAILURE(r.issue(0, std::array{0xd8340000u, 0x00000100u})); // DS store.
+      r.set(0, 4, 0x9000);
+      r.set(0, 5, 0);
+      // Both FLATs issue before the queue is full and route only to global.
+      if (arch == IsaFamily::Rdna1 || arch == IsaFamily::Rdna2) {
+        ASSERT_NO_FATAL_FAILURE(r.issue(
+            0, rdna1::build_flat(rdna1::kFlatLoadDwordFlat, {.addr = 4, .saddr = 125, .vdst = 8})));
+        ASSERT_NO_FATAL_FAILURE(
+            r.issue(0, rdna1::build_flat(rdna1::kFlatStoreDwordFlat,
+                                         {.addr = 4, .data = 1, .saddr = 125})));
+      } else if (arch == IsaFamily::Rdna4) {
+        ASSERT_NO_FATAL_FAILURE(
+            r.issue(0, rdna4::build_vflat(rdna4::kFlatLoadB32Vflat,
+                                          {.saddr = kModernNullSelector, .vdst = 8, .vaddr = 4})));
+        ASSERT_NO_FATAL_FAILURE(
+            r.issue(0, rdna4::build_vflat(rdna4::kFlatStoreB32Vflat,
+                                          {.saddr = kModernNullSelector, .vsrc = 1, .vaddr = 4})));
+      } else {
+        ASSERT_NO_FATAL_FAILURE(
+            r.issue(0, rdna3::build_flat(rdna3::kFlatLoadB32Flat,
+                                         {.addr = 4, .saddr = kModernNullSelector, .vdst = 8})));
+        ASSERT_NO_FATAL_FAILURE(
+            r.issue(0, rdna3::build_flat(rdna3::kFlatStoreB32Flat,
+                                         {.addr = 4, .data = 1, .saddr = kModernNullSelector})));
+      }
+      // Only the 64th real LDS request forces the older store to complete.
+      r.set(0, 2, 68);
+      for (unsigned i = 0; i < younger; ++i) {
+        ASSERT_NO_FATAL_FAILURE(r.issue(0, std::array{0xd8d80000u, 0x09000002u})); // DS load.
+      }
+      report_workgroup_barrier(*r.fixture.plugin_group_, r.waves);
+      r.set(1, 4, 64);
+      ASSERT_NO_FATAL_FAILURE(r.issue(1, std::array{0xd8d80000u, 0x08000004u}));
+      EXPECT_EQ(r.sink->str().find("Race on LDS") != std::string::npos, younger == 62)
+          << r.sink->str();
+    }
+  }
+}
+
 TEST(RaceDetectorPluginTest, EndedPeerPublishesCompletedLdsOnlyAfterWorkgroupBarrier) {
   struct Code {
     const char *arch;
@@ -4803,8 +4936,10 @@ TEST(RaceDetectorPluginTest, Rdna2FlatIssuesBothCountersAcrossRoutedDomains) {
         queue.dispatch(kernel, width, width);
         f.run_until_idle();
         ASSERT_TRUE(f.cu()->is_idle());
-        const bool vm_pending = store || form == Form::Nop;
-        const bool ds_pending = form == Form::Nop;
+        // Empty positions cannot prove progress in an ordered completion class.
+        const bool empty_flat = form == Form::ZeroExec || form == Form::InvalidReturn;
+        const bool vm_pending = store || form == Form::Nop || empty_flat;
+        const bool ds_pending = form == Form::Nop || empty_flat;
         EXPECT_EQ(sink.str().find("Race on VGPR v2 [") != std::string::npos, vm_pending);
         EXPECT_EQ(sink.str().find("Race on VGPR v3 [") != std::string::npos, ds_pending);
         EXPECT_EQ(sink.str().find("Race on VGPR v4 ["), std::string::npos);
@@ -5205,8 +5340,9 @@ TEST(RaceDetectorPluginTest, Rdna2FlatAdmitsBothCountersBeforeReadingAddress) {
     queue.dispatch(kernel, 64, 64);
     f.run_until_idle();
     ASSERT_TRUE(f.cu()->is_idle());
-    EXPECT_EQ(sink.str().find("Race on VGPR v8 [") != std::string::npos, younger == 61);
-    EXPECT_EQ(f.cu()->memory_wait_diagnostic_count(), younger == 61 ? 1u : 0u);
+    // Empty FLAT positions do not discharge an older native LDS result.
+    EXPECT_NE(sink.str().find("Race on VGPR v8 ["), std::string::npos);
+    EXPECT_EQ(f.cu()->memory_wait_diagnostic_count(), 1u);
   }
 }
 
@@ -5264,6 +5400,7 @@ static void check_gfx10_gds_exec_locks(const char *arch) {
                                  ds[0],
                                  ds[1],
                                  wait,
+                                 std::string_view(arch) == "rdna1" ? 0xbfa3ff03u : nop,
                                  c.condition,
                                  c.probe,
                                  c.next,
@@ -5474,11 +5611,13 @@ static void check_gfx10_gds_waits(const char *arch) {
                            : c.probe == Probe::WriteHighData ? 0x7e1a0280u
                            : c.probe == Probe::CompareExec   ? 0x7da40d06u
                                                              : 0xbefe0481u;
-    const uint32_t code[] = {
-        0xbefc03ff, 0x00800004, 0x7e100280,
-        0x7e180280, 0x7e1a0280, c.form == Form::EmptyRead ? 0xbefe0480u : 0xbefe0481u,
-        ds[0],      ds[1],      c.wait,
-        probe,      both,       0xbf810000};
+    const uint32_t code[] = {0xbefc03ff, 0x00800004,
+                             0x7e100280, 0x7e180280,
+                             0x7e1a0280, c.form == Form::EmptyRead ? 0xbefe0480u : 0xbefe0481u,
+                             ds[0],      ds[1],
+                             c.wait,     std::string_view(arch) == "rdna1" ? 0xbfa3ff03u : no_wait,
+                             probe,      both,
+                             0xbf810000};
     const auto kernel = f.write_kernel(0x1000, code, std::size(code), 12, 1024);
     using namespace amdhsa;
     auto fields = f.mem->read32(kernel + offsetof(kernel_descriptor_t, compute_pgm_rsrc1));
@@ -7854,7 +7993,7 @@ TEST(RaceDetectorPluginTest, MixedFlatAccessesLdsOnlyAfterItsGlobalLanesSucceed)
       const auto flat =
           op == Access::Load
               ? cdna5::build_vflat(cdna5::kFlatLoadB32Vflat,
-                                   {.saddr = kModernNullSelector, .vdst = 32, .vaddr = 4})
+                                   {.saddr = kModernNullSelector, .vdst = 31, .vaddr = 4})
               : cdna5::build_vflat(op == Access::Store ? cdna5::kFlatStoreB32Vflat
                                                        : cdna5::kFlatAtomicAddU32Vflat,
                                    {.saddr = kModernNullSelector, .vsrc = 6, .vaddr = 4});
@@ -9602,10 +9741,10 @@ TEST(RaceDetectorPluginTest, Gfx10IssuedEmptyFetchCountsTowardsPartialVmcnt) {
                                                            {Younger::Empty, 0, false},
                                                            {Younger::NotIssued, 1, true},
                                                            {Younger::Store, 1, true},
-                                                           {Younger::EmptyFlat, 1, false},
+                                                           {Younger::EmptyFlat, 1, true},
                                                            {Younger::EmptyFlat, -1, true},
                                                            {Younger::EmptyFlat, 0, false},
-                                                           {Younger::SuppressedFlat, 1, false},
+                                                           {Younger::SuppressedFlat, 1, true},
                                                            {Younger::EmptyFlatStore, 1, true}}}) {
         SCOPED_TRACE(testing::Message() << image << "/" << int(younger) << "/" << wait);
         const auto a = fetch(8);
@@ -9828,9 +9967,11 @@ TEST(RaceDetectorPluginTest, Gfx10IssuedEmptyDsOperationCountsInItsOwnLgkmOrder)
           const bool active = lanes == Lanes::Active;
           EXPECT_EQ(events.size(), unsigned(!first_gds) + unsigned(active && !second_gds));
           if (!first_gds) {
+            // Only an empty native LDS issue folds into the first event's ordered count.
+            // Empty FLAT still occupies a physical slot on the scoreboard below.
             EXPECT_EQ(state.getDetector()->events().pendingCounterIncrement(
                           events.front(), WaitCounterType::LGKMCNT),
-                      !active && !second_gds ? 2 : 1);
+                      !active && second_op == Second::Lds ? 2 : 1);
           }
           const auto &scoreboard = wave->ensure_memory_wait_scoreboard();
           EXPECT_EQ(scoreboard.outstanding(WaitCounterKind::Ds), 2u);
@@ -9840,7 +9981,7 @@ TEST(RaceDetectorPluginTest, Gfx10IssuedEmptyDsOperationCountsInItsOwnLgkmOrder)
           const auto warnings = cu->memory_wait_diagnostic_count();
           const auto before = sink.str().size();
           ASSERT_NO_FATAL_FAILURE(advance(7));
-          const bool hazard = lgkm < 0 || (lgkm == 1 && first_gds != second_gds);
+          const bool hazard = lgkm < 0 || (lgkm == 1 && (first_gds != second_gds || flat));
           EXPECT_EQ(cu->memory_wait_diagnostic_count() != warnings, hazard);
           EXPECT_EQ(sink.str().find("RACE ", before) != std::string::npos, hazard);
           ASSERT_NO_FATAL_FAILURE(advance(9));
@@ -10608,12 +10749,14 @@ TEST(RaceDetectorPluginTest, FlatResultsRequireTargetCompletionCounters) {
             f.plugin_group_->onInit();
 
             constexpr uint64_t kShared = 0x0001'0000'0000'0000ULL;
-            constexpr uint64_t kPrivate = 0x0002'0000'0000'0000ULL;
+            const bool gfx1250 = arch == "cdna5";
+            const uint64_t kPrivate = gfx1250 ? uint64_t{1} << 60 : uint64_t{2} << 48;
+            const uint64_t private_size = gfx1250 ? uint64_t{1} << 57 : 0x10000;
             constexpr uint64_t kGlobal = 0x400000;
             constexpr uint64_t kScratch = 0x800000;
             constexpr uint32_t kCanary = 0xBAD0BAD0;
             auto *cu = f.cu();
-            cu->set_apertures(kShared, kShared + 0xFFFF, kPrivate, kPrivate + 0xFFFF);
+            cu->set_apertures(kShared, kShared + 0xFFFF, kPrivate, kPrivate + private_size - 1);
             auto *wf = cu->dispatch_wf(0, 0x100, sgprs, 256, wave_size);
             ASSERT_NE(wf, nullptr);
             wf->set_exec(exec);
@@ -10631,7 +10774,7 @@ TEST(RaceDetectorPluginTest, FlatResultsRequireTargetCompletionCounters) {
               // CDNA5 embeds the lane in the pointer; older targets use the
               // private aperture and obtain the lane from the issuing thread.
               const uint64_t private_address =
-                  arch == "cdna5" ? kScratch + (uint64_t{lane} << 52) + 0x20 : kPrivate + 0x20;
+                  kPrivate + 0x20 + (gfx1250 ? kScratch / 32 + (uint64_t{lane} << 52) : 0);
               const uint64_t address = space == Space::Lds ? kShared + lane * 16
                                        : scratch           ? private_address
                                                            : kGlobal + lane * 16;
@@ -10934,7 +11077,10 @@ TEST(RaceDetectorPluginTest, EmptyMemoryIssuesOrderOlderResultsOnGfx11AndGfx12) 
           const auto diagnostics = cu->memory_wait_diagnostic_count();
           const auto output = sink.str().size();
           ASSERT_NO_FATAL_FAILURE(advance(code.size()));
-          const bool hazard = younger == Younger::None && threshold == 1;
+          const bool gfx11_empty_ds_hazard =
+              !split && route == Route::Flat &&
+              (younger == Younger::EmptyLoad || younger == Younger::EmptyStore);
+          const bool hazard = threshold == 1 && (younger == Younger::None || gfx11_empty_ds_hazard);
           EXPECT_EQ(cu->memory_wait_diagnostic_count() != diagnostics, hazard);
           EXPECT_EQ(sink.str().find("Race on VGPR v8", output) != std::string::npos, hazard);
           EXPECT_EQ(wf->debug_read_vgpr(3, 0), 10u);
@@ -11037,7 +11183,8 @@ TEST(RaceDetectorPluginTest, Gfx10FlatReturnedBytesFollowTheirCounter) {
             const auto output = sink.str().size();
             ASSERT_NO_FATAL_FAILURE(advance(7));
             const auto count = reader == 0 ? wait.vm : wait.lgkm;
-            const bool pending = count != 0 && (count != 1 || !wait.younger);
+            // The younger FLAT has no participating lanes in either domain.
+            const bool pending = count != 0;
             const bool hazard = pending && reader < 2 && (atomic || high_result == read_high);
             EXPECT_EQ(cu->memory_wait_diagnostic_count() != warnings, hazard);
             EXPECT_EQ(sink.str().find("RACE ", output) != std::string::npos, hazard);
@@ -12549,7 +12696,7 @@ TEST(RaceDetectorPluginTest, Cdna4FlatReservesBothCountersBeforeRouting) {
         std::unique_ptr<Instruction> flat(decode_valid(*decoder, words.data()));
         ASSERT_NE(flat, nullptr);
         f.plugin_group_->onAmdgpuBeforeExecuteInstruction(0x100, *flat, *wf);
-        core.before(*flat, arch, wf->exec());
+        core.before(*flat, arch, wf->exec(), wf);
 
         // Admission frees an older ordered result on either full counter,
         // before the FLAT address or route is known.

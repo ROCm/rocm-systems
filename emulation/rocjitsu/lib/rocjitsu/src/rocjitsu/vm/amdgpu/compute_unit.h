@@ -173,6 +173,8 @@ public:
     /// Opt in to gfx1250 replay-source overwrite diagnostics independently.
     MemoryWaitDiagnostics xcnt_diagnostics = MemoryWaitDiagnostics::Off;
 
+    /// GFX10.1 cache invalidations issue without retaining EXEC in this model.
+    bool assume_gfx101x_scalar_invalidations = false;
     ArithmeticPolicy arithmetic{};
 
     /// @brief Whether gfx1250 replay-source diagnostics are enabled.
@@ -1306,7 +1308,8 @@ public:
 private:
   static bool nullify_unallocated_memory_result(Instruction &inst, const Wavefront &wf);
   VmAccessOutcome route_prepared_memory_inst(std::unique_ptr<Instruction> &inst, Wavefront &wf,
-                                             uint64_t deferred_gds_sources = 0);
+                                             uint64_t deferred_gds_sources = 0,
+                                             bool vm_source_issued = false);
 
   // RegisterAccess is the instruction-facing register boundary. These
   // ownership and SGPR access helpers validate the complete operation, fire
@@ -1739,7 +1742,8 @@ private:
     // The decoded instruction already selects its ISA execution callback.
     inst->execute(*inst, &wf);
     if (inst->data()) {
-      if (config_.arch == rocjitsu::IsaFamily::Rdna4) {
+      if (config_.arch == rocjitsu::IsaFamily::Rdna4 ||
+          config_.arch == rocjitsu::IsaFamily::Cdna5) {
         nullify_unallocated_memory_result(*inst, wf);
       } else if ((config_.arch == rocjitsu::IsaFamily::Rdna3 ||
                   config_.arch == rocjitsu::IsaFamily::Rdna3_5) &&
@@ -1871,7 +1875,7 @@ protected:
   VmAccessOutcome route_memory_inst(std::unique_ptr<Instruction> &inst, Wavefront &wf,
                                     uint64_t deferred_gds_sources = 0);
   void bind_memory_wait(MemoryWaitScoreboard &scoreboard, const Instruction &inst, Wavefront &wf);
-  void track_memory_wait(Instruction &inst, Wavefront &wf, uint64_t *deferred_gds_sources);
+  bool track_memory_wait(Instruction &inst, Wavefront &wf, uint64_t *deferred_gds_sources);
   void lock_gds_sources(const Instruction &inst, Wavefront &wf, uint64_t sequence);
 
   [[nodiscard]] bool owns_memory_result_vgprs(const Wavefront &wf, uint32_t base,

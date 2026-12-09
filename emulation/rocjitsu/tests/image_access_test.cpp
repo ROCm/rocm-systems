@@ -1972,6 +1972,62 @@ TEST_F(Rdna4ImageMemoryTest, OutOfBoundsAtomicSeparatesPayloadReadsFromResultOve
   ASSERT_NO_FATAL_FAILURE(check_out_of_bounds_atomic_payload());
 }
 
+TEST_F(Rdna4ImageMemoryTest, ExpertReturningAtomicKeepsTheResultPendingAfterCapturingVdata) {
+  bind(kR32Uint);
+  wf_->set_wave_sched_mode_raw(2);
+  memory_.write32(kBase, 17);
+  cu_->write_vgpr(vb_ + 8, 0, 5);
+  const auto atomic =
+      rdna4::build_vimage(rdna4::kImageAtomicAddUintVimage,
+                          {.dim = 1, .dmask = 1, .vdata = 8, .th = 1, .tfe = 1, .vaddr1 = 1});
+  const auto read = rdna4::build_vop1(rdna4::kVMovB32Vop1, {.src0 = 256 + 8, .vdst = 10});
+  constexpr uint64_t pc = 0x40000;
+  memory_.load_image(reinterpret_cast<const uint8_t *>(atomic.data()), sizeof(atomic), pc);
+  memory_.write32(pc + sizeof(atomic), read[0]);
+  wf_->pc = pc;
+
+  cu_->step();
+  ASSERT_EQ(wf_->pc, pc + sizeof(atomic));
+  EXPECT_EQ(cu_->memory_wait_diagnostic_count(), 0u);
+  const auto &events = wf_->ensure_memory_wait_scoreboard().events();
+  EXPECT_TRUE(std::ranges::any_of(events, [](const auto &event) {
+    return event.counter == amdgpu::WaitCounterKind::VmVsrc &&
+           event.reg == RegisterRef{RegClass::VGPR, 8, 1};
+  }));
+  cu_->step();
+  ASSERT_EQ(wf_->pc, pc + sizeof(atomic) + 4);
+  EXPECT_EQ(cu_->memory_wait_diagnostic_count(), 1u);
+}
+
+TEST_F(Rdna4ImageMemoryTest, ExpertStoreProtectsThePreparedVdataLanesAndBytes) {
+  bind(kRgba32Uint);
+  wf_->set_wave_sched_mode_raw(2);
+  wf_->set_exec(3);
+  write_coordinates(1, {3, 0, 0}); // Lane 1 is outside the three-texel row.
+  const auto store = rdna4::build_vimage(rdna4::kImageStoreVimage,
+                                         {.dim = 1, .d16 = 1, .dmask = 7, .vdata = 8, .vaddr1 = 1});
+  const auto overwrite = rdna4::build_vop1(rdna4::kVMovB32Vop1, {.src0 = 256 + 11, .vdst = 9});
+  constexpr uint64_t pc = 0x40000;
+  memory_.load_image(reinterpret_cast<const uint8_t *>(store.data()), sizeof(store), pc);
+  memory_.write32(pc + sizeof(store), overwrite[0]);
+  wf_->pc = pc;
+
+  cu_->step();
+  ASSERT_EQ(wf_->pc, pc + sizeof(store));
+  EXPECT_EQ(cu_->memory_wait_diagnostic_count(), 0u);
+  const auto &events = wf_->ensure_memory_wait_scoreboard().events();
+  const auto payload = std::ranges::find_if(events, [](const auto &event) {
+    return event.counter == amdgpu::WaitCounterKind::VmVsrc &&
+           event.reg == RegisterRef{RegClass::VGPR, 9, 1};
+  });
+  ASSERT_NE(payload, events.end());
+  EXPECT_EQ(payload->lanes, 1u);
+  EXPECT_EQ(payload->bytes, 0x3);
+  cu_->step();
+  ASSERT_EQ(wf_->pc, pc + sizeof(store) + 4);
+  EXPECT_EQ(cu_->memory_wait_diagnostic_count(), 1u);
+}
+
 TEST_F(Rdna4ImageMemoryTest, AtomicTfeReportsOnlyTheNonresidentReturningLane) {
   for (uint32_t level : {0u, 1u}) {
     ASSERT_NO_FATAL_FAILURE(check_atomic_prt_access(/*compare_swap=*/false, level));
@@ -9181,6 +9237,10 @@ TEST_P(ImageSamplerControlTest, Gfx12VolumeSampleFeedbackUsesActualHelperReads) 
   }
   auto decoder = Decoder::create(arch());
   auto &scoreboard = wf_->ensure_memory_wait_scoreboard();
+  auto overwrite =
+      decoder->decode_window(rdna4::build_vop1(rdna4::kVMovB32Vop1, {.src0 = 128, .vdst = 0}));
+  ASSERT_TRUE(overwrite.succeeded());
+  const auto report = [](void *ptr, const auto &) { ++*static_cast<unsigned *>(ptr); };
   for (unsigned flags : {0u, 1u, 2u, 3u}) {
     for (bool mip_filter : {false, true}) {
       SCOPED_TRACE(testing::Message() << "feedback=" << flags << " mip-filter=" << mip_filter);
@@ -9201,8 +9261,7 @@ TEST_P(ImageSamplerControlTest, Gfx12VolumeSampleFeedbackUsesActualHelperReads) 
       scoreboard.clear();
       const auto kind = amdgpu::WaitCounterKind::Ds;
       scoreboard.add({scoreboard.issue(kind), 0x100, 2, {RegClass::VGPR, 0, 1}, kind, 0xf});
-      scoreboard.bind(0x200, &warnings,
-                      [](void *ptr, const auto &) { ++*static_cast<unsigned *>(ptr); });
+      scoreboard.bind(0x200, &warnings, report);
       scoreboard.check_instruction(*decoded.value(), *wf_);
       reads->read_lanes = 0;
       ASSERT_TRUE(cu_->execute_instruction(decoded.value().get(), *wf_).succeeded());
@@ -9212,8 +9271,7 @@ TEST_P(ImageSamplerControlTest, Gfx12VolumeSampleFeedbackUsesActualHelperReads) 
       auto consume =
           decoder->decode_window(rdna4::build_vop1(rdna4::kVMovB32Vop1, {.src0 = 256, .vdst = 12}));
       ASSERT_TRUE(consume.succeeded());
-      scoreboard.bind(0x204, &warnings,
-                      [](void *ptr, const auto &) { ++*static_cast<unsigned *>(ptr); });
+      scoreboard.bind(0x204, &warnings, report);
       scoreboard.check_instruction(*consume.value(), *wf_);
       reads->read_lanes = 0;
       ASSERT_TRUE(cu_->execute_instruction(consume.value().get(), *wf_).succeeded());
@@ -9222,6 +9280,31 @@ TEST_P(ImageSamplerControlTest, Gfx12VolumeSampleFeedbackUsesActualHelperReads) 
       EXPECT_EQ(sample_reads, mip_filter ? 7u : 1u);
       EXPECT_EQ(sample_warnings, unsigned(bool(sample_reads & 2)));
       EXPECT_EQ(consumer_warnings, unsigned(!(sample_reads & 2)));
+
+      // A later overwrite on lane 1 must respect the same physical reads in expert mode.
+      wf_->set_wave_sched_mode_raw(2);
+      for (bool waited : {false, true}) {
+        wf_->set_exec(1);
+        scoreboard.clear();
+        cu_->track_memory_wait(*decoded.value(), *wf_);
+        const auto &events = scoreboard.events();
+        const auto source = std::ranges::find_if(events, [](const auto &event) {
+          return event.counter == amdgpu::WaitCounterKind::VmVsrc &&
+                 event.reg == RegisterRef{RegClass::VGPR, 0, 1};
+        });
+        ASSERT_NE(source, events.end());
+        EXPECT_EQ(source->lanes, sample_reads);
+        if (waited) {
+          scoreboard.wait(amdgpu::WaitCounterKind::Sample, 0);
+          EXPECT_TRUE(scoreboard.empty());
+        }
+        wf_->set_exec(2);
+        warnings = 0;
+        scoreboard.bind(0x204, &warnings, report);
+        scoreboard.check_instruction(*overwrite.value(), *wf_);
+        EXPECT_EQ(warnings, unsigned(!waited && (sample_reads & 2)));
+      }
+      wf_->set_wave_sched_mode_raw(0);
     }
   }
 }
