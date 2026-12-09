@@ -66,6 +66,68 @@ def write_config(tmp_path, relative_path, text):
     return path
 
 
+def test_unparseable_equation_reported(tmp_path):
+    """A broken equation is reported by key; the other equations are still fixed."""
+    panel = write_config(
+        tmp_path,
+        "analysis_configs/gfx942/0400_roofline.yaml",
+        PANEL_WITH_BROKEN_EQUATION,
+    )
+
+    is_valid, issues = check_file(panel, fix=True)
+
+    assert not is_valid
+    assert issues[0].startswith(
+        "  Panel Config.data source[0].metric_table.metric.AI LDS.value: "
+        "cannot parse equation: "
+    )
+    content = panel.read_text(encoding="utf-8")
+    assert "value: 2 * SUM(TCC_HIT_sum)" in content
+    assert "MOPS_F64 * 512 + ) /" in content
+
+
+def test_std_dev_and_expr_checked_but_not_headers(tmp_path):
+    """std dev and simple-box expr values are equations; header text is not."""
+    panel = write_config(
+        tmp_path,
+        "analysis_configs/gfx942/1800_l2_cache_per_channel.yaml",
+        PANEL_WITH_STD_DEV_AND_EXPR,
+    )
+    _, issues = check_file(panel)
+    assert [issue.split(": cannot parse")[0] for issue in issues] == [
+        "  Panel Config.data source[0].metric_table.metric.L2 Cache Hit Rate.std dev",
+        "  Panel Config.data source[1].metric_table.metric.Stalled on L2 Data.expr",
+    ]
+
+
+def test_unformatted_library_formula_reported(tmp_path):
+    """A metric library formula is checked like a panel equation."""
+    path = write_config(
+        tmp_path,
+        "metric_library/gfx908/l2.yaml",
+        "l2.ai:\n  formula: ( SUM( (a * 2) ) / SUM(b) )\n",
+    )
+    is_valid, issues = check_file(path)
+    assert not is_valid
+    assert "l2.ai.formula: equation needs normalization" in issues[0]
+
+
+def test_panel_collectables_fixed_in_place(tmp_path):
+    """Each top-level value of a panel collectables file is an equation."""
+    path = write_config(
+        tmp_path, "analysis_configs/collectables/gfx942_collectables.yaml", COLLECTABLES
+    )
+    check_file(path, fix=True)
+    assert path.read_text(encoding="utf-8") == COLLECTABLES.replace(
+        "((TCC_EA0_WRREQ_sum-TCC_EA0_WRREQ_64B_sum)*32)",
+        "(TCC_EA0_WRREQ_sum - TCC_EA0_WRREQ_64B_sum) * 32",
+    )
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])
+
+
 class TestCriticalCorrectness:
     """Rewrites that would change the value of an equation."""
 
@@ -180,6 +242,11 @@ class TestErrorHandling:
             "a +",  # an operator without its right operand
             "SUM()",  # a call without an argument
             "TCC_HIT[0]",  # a single channel, which no equation names
+            "a ** b",  # Python syntax outside the equation grammar
+            "a if b else c",
+            "a < b",
+            "$x(1)",  # a call of a variable
+            "a$b",  # a $ inside a name
         ],
     )
     def test_unparseable_equation_raises(self, equation):
@@ -192,68 +259,8 @@ class TestErrorHandling:
         assert normalize_equation("a  +  b") == "a + b"
 
     def test_empty_and_simple_cases(self):
-        """A single number or name stays as written."""
+        """A single number or name stays as written, also None, which a panel
+        writes for a column without a value."""
         assert normalize_equation("42") == "42"
         assert normalize_equation("x") == "x"
-
-
-def test_unparseable_equation_reported(tmp_path):
-    """A broken equation is reported by key; the other equations are still fixed."""
-    panel = write_config(
-        tmp_path,
-        "analysis_configs/gfx942/0400_roofline.yaml",
-        PANEL_WITH_BROKEN_EQUATION,
-    )
-
-    is_valid, issues = check_file(panel, fix=True)
-
-    assert not is_valid
-    assert issues[0].startswith(
-        "  Panel Config.data source[0].metric_table.metric.AI LDS.value: "
-        "cannot parse equation: "
-    )
-    content = panel.read_text(encoding="utf-8")
-    assert "value: 2 * SUM(TCC_HIT_sum)" in content
-    assert "MOPS_F64 * 512 + ) /" in content
-
-
-def test_std_dev_and_expr_checked_but_not_headers(tmp_path):
-    """std dev and simple-box expr values are equations; header text is not."""
-    panel = write_config(
-        tmp_path,
-        "analysis_configs/gfx942/1800_l2_cache_per_channel.yaml",
-        PANEL_WITH_STD_DEV_AND_EXPR,
-    )
-    _, issues = check_file(panel)
-    assert [issue.split(": cannot parse")[0] for issue in issues] == [
-        "  Panel Config.data source[0].metric_table.metric.L2 Cache Hit Rate.std dev",
-        "  Panel Config.data source[1].metric_table.metric.Stalled on L2 Data.expr",
-    ]
-
-
-def test_unformatted_library_formula_reported(tmp_path):
-    """A metric library formula is checked like a panel equation."""
-    path = write_config(
-        tmp_path,
-        "metric_library/gfx908/l2.yaml",
-        "l2.ai:\n  formula: ( SUM( (a * 2) ) / SUM(b) )\n",
-    )
-    is_valid, issues = check_file(path)
-    assert not is_valid
-    assert "l2.ai.formula: equation needs normalization" in issues[0]
-
-
-def test_panel_collectables_fixed_in_place(tmp_path):
-    """Each top-level value of a panel collectables file is an equation."""
-    path = write_config(
-        tmp_path, "analysis_configs/collectables/gfx942_collectables.yaml", COLLECTABLES
-    )
-    check_file(path, fix=True)
-    assert path.read_text(encoding="utf-8") == COLLECTABLES.replace(
-        "((TCC_EA0_WRREQ_sum-TCC_EA0_WRREQ_64B_sum)*32)",
-        "(TCC_EA0_WRREQ_sum - TCC_EA0_WRREQ_64B_sum) * 32",
-    )
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+        assert normalize_equation("None") == "None"

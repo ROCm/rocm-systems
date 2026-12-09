@@ -122,7 +122,7 @@ class RocProfCompute_Base:
         """Perform sanitization of inputs"""
         args = self.get_args()
 
-        # Block 30 and block 21 require their respective experimental flags.
+        # Block 30 requires its experimental flags.
         for block_input in args.filter_blocks or []:
             if block_input.startswith("30") and (
                 len(block_input) == 2 or block_input[2] == "."
@@ -136,41 +136,26 @@ class RocProfCompute_Base:
                         f'To use "-b {block_input}", you must also specify: '
                         "--experimental --membw-analysis"
                     )
-            if block_input in ("21", "pc_sampling"):
-                if not getattr(args, "pc_sampling", False) or not getattr(
-                    args, "experimental", False
-                ):
-                    console_error(
-                        "Block 21 (PC Sampling) is an experimental feature.\n"
-                        f'To use "-b {block_input}", you must also specify: '
-                        "--experimental --pc-sampling"
-                    )
 
-        # --set replaces filter_blocks, which would drop the PC sampling block
-        if getattr(args, "pc_sampling", False) and args.set_selected:
+        pc_sampling = getattr(args, "pc_sampling", False)
+        # A set is one profiling run, and PC sampling adds a run of its own.
+        if pc_sampling and args.set_selected:
             console_error("--pc-sampling cannot be used with --set.")
 
-        # When --pc-sampling is set, inject "21" into filter_blocks so the
-        # profiling config yaml records it and downstream code is unchanged.
-        if getattr(args, "pc_sampling", False):
-            current = list(args.filter_blocks or [])
-            if "21" not in current:
-                current.append("21")
-            args.filter_blocks = current
-
-        # Collect block 30 alongside explicitly requested blocks.
+        # Collect block 30 alongside explicitly requested blocks. --pc-sampling
+        # alone collects no counters, so it gets block 30 only.
         if getattr(args, "membw_analysis", False):
             current = list(args.filter_blocks or [])
             has_block_30 = any(
                 block == "30" or block.startswith("30.") for block in current
             )
-            if current and not has_block_30:
+            if (current or pc_sampling) and not has_block_30:
                 current.append("30")
                 args.filter_blocks = current
 
         frameworks = select_traced_frameworks(args.trace_ml_api)
         validate_ml_api_trace_pc_sampling(
-            frameworks, is_only_pc_sampling(args.filter_blocks)
+            frameworks, is_only_pc_sampling(pc_sampling, args.filter_blocks)
         )
 
         if args.no_native_tool and args.iteration_multiplexing:
@@ -376,7 +361,9 @@ class RocProfCompute_Base:
         )
         total_runs = len(input_files)
 
-        if total_runs == 0 and is_only_pc_sampling(args.filter_blocks):
+        if total_runs == 0 and is_only_pc_sampling(
+            getattr(args, "pc_sampling", False), args.filter_blocks
+        ):
             console_log(
                 "profiling",
                 "No performance counters to collect -- PC sampling only mode",

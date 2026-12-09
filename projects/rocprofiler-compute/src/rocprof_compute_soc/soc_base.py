@@ -359,7 +359,9 @@ class OmniSoC_Base:
         """Filter default performance counter set based on user arguments"""
         counters, filter_blocks = self.detect_counters()
 
-        if is_only_pc_sampling(filter_blocks):
+        if is_only_pc_sampling(
+            getattr(self.get_args(), "pc_sampling", False), filter_blocks
+        ):
             console_log(
                 "profiling",
                 "PC sampling only mode -- skipping counter collection setup",

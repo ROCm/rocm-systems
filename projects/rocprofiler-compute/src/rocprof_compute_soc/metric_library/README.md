@@ -56,6 +56,21 @@ compute.salu_util:
 | `peak` | Optional. The theoretical peak. |
 | `peak_empirical` | Optional. The roofline benchmark's ceiling, as `$<ceiling>_empirical_peak`. |
 
+## Formulas
+
+Formulas and peaks are written in one form:
+
+- One space on each side of `+`, `-`, `*` and `/`, as in `SUM(x) / SUM(y)`.
+- A constant factor of `SUM`, `AVG`, `MIN` or `MAX` goes in front of the call, so
+  `SUM(x * 128)` is written `128 * SUM(x)`.
+- Only the parentheses that the order of evaluation needs: `(a + b) + c` is written
+  `a + b + c`, while `a - (b - c)`, `a + (b + c)`, `(a + b) * c` and `-(a + b)` keep
+  theirs.
+- A per-channel template such as `TCC_HIT[::_1]` stays as written.
+
+The `yaml-format-fix` pre-commit hook runs `tools/format_yaml.py --fix`, which rewrites
+a formula into this form.
+
 ## Descriptions
 
 A description says what the metric counts. It follows the
@@ -142,9 +157,13 @@ A file missing from the child comes from its nearest ancestor.
 
 `tools/validate_metric_library.py` runs as a pre-commit hook on changes here. It checks
 the fields, the ids and their files, names, units, sorted keys, that every formula
-parses, that a formula has one id on every arch, the roofline ceilings, and that each set
-fits in one pass. Its module docstring lists every check. The `check-yaml` hook rejects
-duplicate keys.
+parses, that a formula has one id on every arch, the roofline ceilings, that each set
+fits in one pass, and that a metric view of the arch shows each metric. Its module
+docstring lists every check. The `check-yaml` hook rejects duplicate keys.
+
+Only metric values show that a formula is correct. For a new or changed formula, add a
+value case to `tests/integration/test_metric_validation.py`. Don't add checks that read
+the formula text to judge whether it is correct.
 
 While production reads `analysis_configs/`,
 `tools/test_metric_library_sync.py` checks that

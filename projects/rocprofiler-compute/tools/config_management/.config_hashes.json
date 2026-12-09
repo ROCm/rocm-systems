@@ -51,8 +51,7 @@
         "1400_efficiency_arbiter_ea.yaml": "8c35efc92ff917caed8d890602ad1f34",
         "1500_central_hub_ch.yaml": "9b1e57ac44aa4e743a2f1184c9a6f550",
         "1600_translation_cache_l1_utcl1.yaml": "cac83845f3570cc2055d0204c65e2ba8",
-        "1700_graphics_register_bus_manager_grbm.yaml": "4df89106a4999ada1a5f10ce68a1ed0c",
-        "2100_pc_sampling.yaml": "747495973d39ec700ebb2e104d377dc6"
+        "1700_graphics_register_bus_manager_grbm.yaml": "4df89106a4999ada1a5f10ce68a1ed0c"
       }
     },
     "gfx908": {
@@ -73,8 +72,7 @@
         "1500_address_processing_unit_and_data_return_path_ta_td.yaml": "24fda9a43a579a83e294521c369a28a2",
         "1600_vector_l1_data_cache.yaml": "8c9c7bb8d1e52174b476c7fdd8cfe57d",
         "1700_l2_cache.yaml": "60175fb9383e24a0ed769ec20b1d300e",
-        "1800_l2_cache_per_channel.yaml": "2d8da32f0da77a3027dfe866c87c50b0",
-        "2100_pc_sampling.yaml": "b619c63a95e91c5aed25a927977e6a47"
+        "1800_l2_cache_per_channel.yaml": "2d8da32f0da77a3027dfe866c87c50b0"
       }
     },
     "gfx90a": {
@@ -95,8 +93,7 @@
         "1500_address_processing_unit_and_data_return_path_ta_td.yaml": "4ea308ff3f09498ad22e60af008dc0d9",
         "1600_vector_l1_data_cache.yaml": "8c9c7bb8d1e52174b476c7fdd8cfe57d",
         "1700_l2_cache.yaml": "e8d7fd6250f208f4c200c0dd19fc6664",
-        "1800_l2_cache_per_channel.yaml": "2d8da32f0da77a3027dfe866c87c50b0",
-        "2100_pc_sampling.yaml": "b619c63a95e91c5aed25a927977e6a47"
+        "1800_l2_cache_per_channel.yaml": "2d8da32f0da77a3027dfe866c87c50b0"
       }
     },
     "gfx942": {
@@ -117,8 +114,7 @@
         "1500_address_processing_unit_and_data_return_path_ta_td.yaml": "504a5a2b3ea3d6800962ab2761891091",
         "1600_vector_l1_data_cache.yaml": "c24bfa57693933c45f70199aeb8fec34",
         "1700_l2_cache.yaml": "4bbeef7004bdb3e1b8628ffff5c0206b",
-        "1800_l2_cache_per_channel.yaml": "0e47e74208e7dd88549d40d3e91c409c",
-        "2100_pc_sampling.yaml": "b619c63a95e91c5aed25a927977e6a47"
+        "1800_l2_cache_per_channel.yaml": "0e47e74208e7dd88549d40d3e91c409c"
       }
     },
     "gfx950": {
@@ -140,7 +136,6 @@
         "1600_vector_l1_data_cache.yaml": "33b65e2fc840b788a9e455c48734b2cf",
         "1700_l2_cache.yaml": "bd630d1c98e678aec93dacd8ea27ea77",
         "1800_l2_cache_per_channel.yaml": "2de76e8a54f59a210f04b06cc67aabff",
-        "2100_pc_sampling.yaml": "b619c63a95e91c5aed25a927977e6a47",
         "3000_mem_bw.yaml": "6467e3a9ad9c95a885193025155c2562"
       }
     }

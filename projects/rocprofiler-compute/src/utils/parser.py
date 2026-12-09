@@ -140,19 +140,6 @@ def build_dfs(
                     else:
                         df = pd.DataFrame([data_config["source"]], columns=["from_csv"])
 
-                elif table_type == "pc_sampling_table":
-                    if not _metric_passes_filter(
-                        metric_id=file_data_source_idx,
-                        panel_id=panel_id,
-                        data_source_idx=file_data_source_idx,
-                        user_metric_filter=user_metric_filter,
-                        profile_panel_filter=profile_panel_filter,
-                    ):
-                        continue
-                    # Only the column name is read downstream; the value is a
-                    # placeholder to keep the marker frame non-empty.
-                    df = pd.DataFrame([True], columns=["from_pc_sampling"])
-
                 else:
                     df = pd.DataFrame()
 
@@ -525,20 +512,15 @@ def nullify_unevaluated_metric_values(
 
 
 @demarcate
-def load_non_mertrics_table(
-    workload: schema.Workload,
-    dir_path: str,
-    args: argparse.Namespace,
-    pc_sampling_tool_data: Optional[list[dict[str, Any]]] = None,
-) -> None:
+def load_non_mertrics_table(workload: schema.Workload, dir_path: str) -> None:
     # NB:
     #   - Do pmc_kernel_top.csv loading before eval_metric because we need the
     #     kernel names.
     #   - There might be a better way/timing to load raw_csv_table.
 
     # NB:
-    #   "from_csv", "from_csv_columnwise", and "from_pc_sampling"
-    #   are 3 internal symbols converted in build_dfs() for non-metrics table.
+    #   "from_csv" and "from_csv_columnwise"
+    #   are 2 internal symbols converted in build_dfs() for non-metrics table.
     #   There might be better way to store these info without the orginal entry.
     tmp = {}
     for df_id, df in workload.dfs.items():
@@ -567,12 +549,6 @@ def load_non_mertrics_table(
                     f"Couldn't load {csv_file.name}. "
                     "This may result in missing analysis data."
                 )
-        elif "from_pc_sampling" in df.columns:
-            tmp[df_id] = load_pc_sampling_data(
-                workload,
-                pc_sampling_tool_data,
-                num_rows=args.pc_sampling_rows,
-            )
 
     workload.dfs.update(tmp)
 
@@ -583,14 +559,12 @@ def load_table_data(
     dir_path: str,
     args: argparse.Namespace,
     dfs_expressions: dict[int, list[str]],
-    pc_sampling_tool_data: Optional[list[dict[str, Any]]] = None,
 ) -> None:
     """
     - Load data for all "raw_csv_table"
-    - Load data for "pc_sampling_table"
     - Calculate mertric value for all "metric_table"
     """
-    load_non_mertrics_table(workload, dir_path, args, pc_sampling_tool_data)
+    load_non_mertrics_table(workload, dir_path)
 
     filtered_pmc = apply_filters(workload, args.debug_metric_expression)
     eval_metric(

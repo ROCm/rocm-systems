@@ -329,56 +329,24 @@ ruff format .
 
 ### YAML Metric Equation Formatting
 
-Metric equations in YAML config files follow a canonical format. The canonical
-implementation is [`tools/format_yaml.py`](tools/format_yaml.py).
+Metric equations in the YAML files under `src/rocprof_compute_soc/` must pass
+`tools/format_yaml.py --check`. The
+[metric library README](src/rocprof_compute_soc/metric_library/README.md#formulas)
+describes the form they are written in.
 
-**Scope.** The formatter checks these YAML files under `src/rocprof_compute_soc/`:
-
-- `analysis_configs/gfx*/*.yaml` (panel configs)
-- `metric_library/<arch>/*.yaml`, including `collectables.yaml`
-- `analysis_configs/collectables/<arch>_collectables.yaml` (panel collectables)
-
-It skips template files (`*_template.yaml`) and build artifacts. In the panel configs
-and metric library files, the equations are the values of these keys: `value`, `avg`,
-`min`, `max`, `std dev`, `expr`, `peak`, `formula` and `peak_empirical`. Table headers
-use the same keys for column titles, so the formatter skips them. In the panel
-collectables files, every top-level value is an equation.
-
-**Rules.**
-
-- Operator spacing: each binary operator (`+`, `-`, `*`, `/`) has one space on each
-  side, as in `SUM(x) / SUM(y)`.
-- Constant factoring: a number that multiplies the single argument of an aggregation
-  (`SUM`, `AVG`, `MIN`, `MAX`) moves out of the call, so `SUM(x * 128)` becomes
-  `128 * SUM(x)`. A sum or a quotient inside an aggregation stays as written.
-- Minimal parentheses: the formatter removes parentheses that operator precedence
-  makes redundant, so `(a + b) + c` becomes `a + b + c`. A right operand of the same
-  precedence keeps its parentheses, and so does an operand whose parentheses change
-  the order of evaluation. `a - (b - c)`, `a + (b + c)` and `(a + b) * c` stay as
-  written.
-- Unary minus: a minus sign before an operation keeps its parentheses, so `-(a + b)`
-  does not become `-a + b`.
-- Left as written: the formatter does not parse per-channel templates such as
-  `TCC_HIT[::_1]`. A cell without a value is written `None`.
-
-The formatter reports each equation that it cannot parse, such as one with an
-unknown character, an unmatched parenthesis or a missing operand. The report gives
-the key of the equation and the parser message. The formatter leaves the equation
-unchanged, so fix it by hand.
-
-**Enforcement.** The `yaml-format-fix` pre-commit hook runs
-`tools/format_yaml.py --fix` on staged config files and auto-corrects equations
-in place. Re-stage the modified files and commit again.
+The `yaml-format-fix` pre-commit hook runs `tools/format_yaml.py --fix` on staged
+files and rewrites each equation in place. Re-stage the files and commit again. An
+equation that does not parse is reported with its key, and you fix it by hand.
 
 ```bash
 # Report equations that need formatting
-python tools/format_yaml.py --check src/rocprof_compute_soc/analysis_configs/gfx950/*.yaml
+python tools/format_yaml.py --check src/rocprof_compute_soc/metric_library/gfx950/*.yaml
 
 # Show proposed changes
 python tools/format_yaml.py --diff src/rocprof_compute_soc/metric_library/gfx950/*.yaml
 
-# Auto-fix in place
-python tools/format_yaml.py --fix src/rocprof_compute_soc/analysis_configs/collectables/*.yaml
+# Rewrite in place
+python tools/format_yaml.py --fix src/rocprof_compute_soc/metric_library/gfx950/*.yaml
 ```
 
 `tools/test_format_yaml.py` tests the formatter.

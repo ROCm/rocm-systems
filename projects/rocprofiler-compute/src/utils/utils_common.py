@@ -1,6 +1,8 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
+"""Utilities that profile and analyze share."""
+
 import argparse
 import csv
 import errno
@@ -42,7 +44,6 @@ from vendored import yaml
 # Global constants
 NS_TO_MS = 1.0 / 1_000_000.0
 METRIC_ID_RE = re.compile(pattern=r"^\d{1,2}(?:\.\d{1,2}){0,2}$")
-PC_SAMPLING_BLOCK_IDS = ("21", "pc_sampling")
 # Block 4 and its alias; ids such as 4.1 are roofline metrics
 ROOFLINE_BLOCK_IDS = ("4", "roof")
 PROFILE_OUTPUT_FORMAT = "rocpd"
@@ -60,6 +61,8 @@ MEMORY_CHART_PANEL_ID: int = 300
 ROOFLINE_PANEL_ID: int = 400
 # --list-metrics value that lists every metric
 LIST_ALL_METRICS = "all"
+# The metric_table key that repeats one row for each channel, such as each L2 channel
+PLACEHOLDER_RANGE_KEY = "placeholder_range"
 # Narrowest the --list-metrics Description column gets on a narrow terminal
 DESCRIPTION_WIDTH_MIN = 40
 
@@ -528,12 +531,10 @@ def selects_roofline(filter_blocks: Optional[List[str]]) -> bool:
     )
 
 
-def is_only_pc_sampling(filter_blocks: List[str]) -> bool:
-    """Return True if all requested blocks are PC sampling (block 21 or the
-    ``pc_sampling`` alias)."""
-    return bool(filter_blocks) and all(
-        block in PC_SAMPLING_BLOCK_IDS for block in filter_blocks
-    )
+def is_only_pc_sampling(pc_sampling: bool, filter_blocks: List[str]) -> bool:
+    """Return True if a profile collects PC sampling and no counters: --pc-sampling
+    without -b."""
+    return pc_sampling and not filter_blocks
 
 
 def format_time(seconds: float) -> str:
@@ -629,7 +630,7 @@ def expand_placeholder_ranges(
                     continue
                 if "metric" not in data_config:
                     continue
-                if "placeholder_range" not in data_config["metric"]:
+                if PLACEHOLDER_RANGE_KEY not in data_config["metric"]:
                     continue
                 if sys_info is None:
                     data_config["metric"] = {}
@@ -637,7 +638,7 @@ def expand_placeholder_ranges(
 
                 # Resolved here (not in eval_metric) because the range may
                 # itself be a built-in var. Single placeholder only.
-                p_range = data_config["metric"].pop("placeholder_range")
+                p_range = data_config["metric"].pop(PLACEHOLDER_RANGE_KEY)
                 metric, metric_expr = data_config["metric"].popitem()
                 new_metrics: dict[str, Any] = {}
                 for p, r in p_range.items():
@@ -1277,7 +1278,7 @@ def _iter_metric_list_rows(
             for type_key, data_config in data_source.items():
                 if type_key == "metric_table":
                     yield from _iter_metric_table_rows(panel, data_config)
-                elif type_key in ("raw_csv_table", "pc_sampling_table"):
+                elif type_key == "raw_csv_table":
                     yield str(data_config["id"] // 100), (panel["title"], "", "")
 
 

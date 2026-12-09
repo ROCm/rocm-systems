@@ -121,7 +121,9 @@ class cli_analysis(OmniAnalyze_Base):
                 dir_path=path_info[0],
                 args=args,
                 dfs_expressions=self._arch_configs[gpu_arch].dfs_expressions,
-                pc_sampling_tool_data=pc_sampling_data,
+            )
+            workload.pc_sampling = parser.load_pc_sampling_data(
+                workload, pc_sampling_data, num_rows=args.pc_sampling_rows
             )
 
             if self.membw_analysis_collected():

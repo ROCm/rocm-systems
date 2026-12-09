@@ -19,6 +19,7 @@ from utils.tty import (
     format_table_output,
     has_time_data,
     show_all,
+    show_pc_sampling,
 )
 from utils.utils_common import strip_ansi
 
@@ -61,6 +62,7 @@ def make_membw_panel(*, include_panel: bool = True) -> SimpleNamespace:
     arch_configs = SimpleNamespace(panel_configs=panel_configs)
     runs = {
         "fixture": SimpleNamespace(
+            pc_sampling=pd.DataFrame(),
             dfs={3013: metric_dataframe},
             sys_info=pd.DataFrame([{"gpu_arch": "gfx950"}]),
         )
@@ -89,6 +91,7 @@ def make_roofline_panel(*, html_path: Optional[str] = None) -> SimpleNamespace:
     )
     runs = {
         "fixture": SimpleNamespace(
+            pc_sampling=pd.DataFrame(),
             dfs={401: metric_dataframe},
             sys_info=pd.DataFrame([{"gpu_arch": "gfx950"}]),
             roofline_peaks=pd.DataFrame([{"peak": 1.0}]),
@@ -137,7 +140,7 @@ def original_ns_values() -> dict[str, float]:
 
 
 def test_format_table_output_suppresses_empty_column() -> None:
-    """A non-PC-sampling table with an all-'N/A' column is suppressed."""
+    """A table with an all-'N/A' column is suppressed."""
     df = pd.DataFrame({"Metric": ["a", "b"], "Value": ["N/A", "N/A"]})
     content = format_table_output(
         make_args(),
@@ -149,23 +152,21 @@ def test_format_table_output_suppresses_empty_column() -> None:
     assert content == ""
 
 
-def test_format_table_output_keeps_pc_sampling_table_21_1() -> None:
-    """PC sampling table 21.1 is shown even with an all-'N/A' percentage column."""
-    df = pd.DataFrame({
-        "Kernel_Name": ["vecCopy", "vecAdd"],
-        "count": [3, 1],
-        "wave_occupancy_percent": ["N/A", "N/A"],
-    })
-    content = format_table_output(
-        make_args(),
-        {"id": 2101, "title": "PC Sampling"},
-        df,
-        "pc_sampling_table",
-        runs={"only": object()},
+def test_show_pc_sampling_prints_heading_stall_link_and_table() -> None:
+    """The PC sampling table follows its heading and the stall reason link."""
+    workload = SimpleNamespace(
+        pc_sampling=pd.DataFrame({
+            "Kernel_Name": ["vecCopy", "vecAdd"],
+            "count": [3, 1],
+        })
     )
-    assert content != ""
-    assert "vecCopy" in content
-    assert content.index("Stall reason definitions:") < content.index("vecCopy")
+    rendered_output = StringIO()
+
+    show_pc_sampling(make_args(), workload, rendered_output)
+
+    text = rendered_output.getvalue()
+    assert text.index("PC Sampling") < text.index("Stall reason definitions:")
+    assert text.index("Stall reason definitions:") < text.index("vecCopy")
 
 
 def test_format_table_output_scales_bytes_per_second() -> None:
@@ -413,6 +414,7 @@ def test_show_all_membw_analysis_panel_gate(
     )
     runs = {
         "fixture": SimpleNamespace(
+            pc_sampling=pd.DataFrame(),
             dfs={3013: metric_dataframe} if membw_analysis else {},
             sys_info=pd.DataFrame([{"gpu_arch": "gfx950"}]),
         )
@@ -492,6 +494,7 @@ def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
     )
     runs = {
         "fixture": SimpleNamespace(
+            pc_sampling=pd.DataFrame(),
             dfs={301: metric_dataframe},
             sys_info=pd.DataFrame([{"gpu_arch": "gfx1250"}]),
         )
@@ -637,6 +640,7 @@ def test_show_all_debug_table_view_replaces_memory_chart_panel(
     )
     runs = {
         "fixture": SimpleNamespace(
+            pc_sampling=pd.DataFrame(),
             dfs={301: df},
             sys_info=pd.DataFrame([{"gpu_arch": gpu_arch}]),
         )
