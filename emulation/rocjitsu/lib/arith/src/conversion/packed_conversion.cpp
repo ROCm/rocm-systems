@@ -436,21 +436,44 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
   return rj_arith_v_cvt_pk_rtz_f16_f32_w64(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
-// gfx950 shares the gfx942 numeric model; empirically exact on MI350X.
+// gfx950 shares the gfx942 numeric model and leaves TRAPSTS unchanged on MI350X; DPP has no CDNA4
+// encoding and returns UNSUPPORTED_FP_STATUS in bit_exact_strict_with_fp_status.
 int rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a, const uint32_t *const *b,
-                                             uint32_t *trapsts) {
-  return rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx942(flags, exec_mask, instruction_flags, d, a, b,
-                                                  trapsts);
+                                             [[maybe_unused]] uint32_t *trapsts) {
+  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+    return error;
+  }
+  const uint64_t numeric_flags = rocjitsu::arith::without_fp_status(flags);
+  if ((instruction_flags >> 32) && rocjitsu::arith::reports_fp_status(flags)) {
+    if (int error = rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx942(numeric_flags, 0, instruction_flags,
+                                                             nullptr, nullptr, nullptr, nullptr)) {
+      return error;
+    }
+    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
+  return rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx942(numeric_flags, exec_mask, instruction_flags, d, a,
+                                                  b, nullptr);
 }
 
 int rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a, const uint32_t *const *b,
-                                             uint32_t *trapsts) {
-  return rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx942(flags, exec_mask, instruction_flags, d, a, b,
-                                                  trapsts);
+                                             [[maybe_unused]] uint32_t *trapsts) {
+  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+    return error;
+  }
+  const uint64_t numeric_flags = rocjitsu::arith::without_fp_status(flags);
+  if ((instruction_flags >> 32) && rocjitsu::arith::reports_fp_status(flags)) {
+    if (int error = rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx942(numeric_flags, 0, instruction_flags,
+                                                             nullptr, nullptr, nullptr, nullptr)) {
+      return error;
+    }
+    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
+  return rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx942(numeric_flags, exec_mask, instruction_flags, d, a,
+                                                  b, nullptr);
 }
 
 // Older CDNA (gfx908/gfx90a) and RDNA1/2/3.5 inherit the RDNA3 numeric model; strict exact

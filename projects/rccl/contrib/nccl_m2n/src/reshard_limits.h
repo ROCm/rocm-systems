@@ -111,7 +111,11 @@ inline constexpr size_t CTRL_FIELD_CURSOR_HEAD = 40;
 inline constexpr size_t CTRL_FIELD_PIPE_READY = 48;
 inline constexpr size_t CTRL_FIELD_PIPE_READY_SHADOW = 56;
 
-inline constexpr int MAX_STAGING_BUFFER_ENTRIES = 16;
+/* The staging pool is process-global, but single-process multi-GPU runs keep one communicator per GPU in it, so
+ * the cap is per GPU. */
+inline constexpr int MAX_STAGING_BUFFER_ENTRIES_PER_GPU = 16;
+inline constexpr int MAX_STAGING_BUFFER_GPUS = 8;
+inline constexpr int MAX_STAGING_BUFFER_ENTRIES = MAX_STAGING_BUFFER_ENTRIES_PER_GPU * MAX_STAGING_BUFFER_GPUS;
 
 /* Placement classifiers — operate on the int placement value stored
  * in ncclDistTensor_t::placements[i] (NCCL_RESHARD_REPLICATE or

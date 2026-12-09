@@ -725,11 +725,14 @@ typedef enum {
   RDC_DIAG_TEST_FIRST = 0,
   //! No compute process runs on the group's GPUs. The process that runs the check (rdcd, or the
   //! program that embeds RDC) is left out, so an embedding program's own GPU work is not reported.
+  //! A process counts when AMD SMI reports that it holds GPU memory or occupies compute units (a
+  //! value that AMD SMI cannot read is no evidence), and it is then reported on each of the
+  //! group's GPUs that it has open. A group none of whose GPUs can be found is skipped.
   RDC_DIAG_COMPUTE_PROCESS = RDC_DIAG_TEST_FIRST,
   RDC_DIAG_COMPUTE_QUEUE,         //!< The Compute Queue is ready
   RDC_DIAG_SYS_MEM_CHECK,         //!< Check System memory
-  RDC_DIAG_NODE_TOPOLOGY,         //!< Report node topology
-  RDC_DIAG_GPU_PARAMETERS,        //!< GPU parameters in range
+  RDC_DIAG_NODE_TOPOLOGY,         //!< Report node topology of the group's GPUs (not its CPUs)
+  RDC_DIAG_GPU_PARAMETERS,        //!< GPU parameters in range (the group's GPUs, not its CPUs)
   RDC_DIAG_RVS_GST_TEST,          //!< RVS GST test
   RDC_DIAG_RVS_MEMBW_TEST,        //!< RVS bandwidth test
   RDC_DIAG_RVS_H2DD2H_TEST,       //!< RVS Host<->Device transfer speed test
@@ -1065,7 +1068,12 @@ rdc_status_t rdc_stop_embedded(rdc_handle_t p_rdc_handle);
  *  @brief Connect to rdcd daemon
  *
  *  @details This method is used to connect to a remote stand-alone
- *  rdcd daemon.
+ *  rdcd daemon. A call through the handle fails with ::RDC_ST_CLIENT_ERROR
+ *  if rdcd does not answer it within 120 seconds, or 30 minutes for
+ *  rdc_diagnostic_run(). rdc_test_case_run(), which runs a test for as long
+ *  as its configuration sets, and the stream that rdc_policy_register()
+ *  opens have no deadline. rdcd can still complete a call after the call
+ *  failed at its deadline.
  *
  *  @param[in] ipAndPort The IP and port of the remote rdcd. The ipAndPort
  *  can be specified in this x.x.x.x:yyyy format, where x.x.x.x is the
@@ -1184,7 +1192,7 @@ rdc_status_t rdc_job_start_stats(rdc_handle_t p_rdc_handle, rdc_gpu_group_t grou
  *  @retval ::RDC_ST_MAX_LIMIT is returned if the job has more than
  *  ::RDC_MAX_NUM_GPUS_PER_JOB GPUs.
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if job_id is NULL, has no NUL in
- *  its first 64 bytes, or has a control character.
+ *  its first 64 bytes, or has a control character, or if p_job_info is NULL.
  */
 rdc_status_t rdc_job_get_stats(rdc_handle_t p_rdc_handle, const char job_id[64],
                                rdc_job_info_t* p_job_info);
@@ -1278,6 +1286,8 @@ rdc_status_t rdc_field_update_all(rdc_handle_t p_rdc_handle, uint32_t wait_for_u
  *  ::RDC_MAX_NUM_DEVICES.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_BAD_PARAMETER On a handle from rdc_connect(): rdcd sent
+ *  more GPUs than gpu_index_list holds.
  */
 rdc_status_t rdc_device_get_all(rdc_handle_t p_rdc_handle,
                                 uint32_t gpu_index_list[RDC_MAX_NUM_DEVICES], uint32_t* count);
@@ -1344,7 +1354,8 @@ rdc_status_t rdc_device_get_component_version(rdc_handle_t p_rdc_handle, rdc_com
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if group_name is NULL, has no NUL
- *  in its first RDC_MAX_STR_LENGTH bytes, or is not such a name.
+ *  in its first RDC_MAX_STR_LENGTH bytes or is not such a name, or if
+ *  p_rdc_group_id is NULL.
  *  @retval For RDC_GROUP_DEFAULT, the first error from listing the GPUs or adding one
  *  of them to the group. No group is created then.
  */
@@ -1481,6 +1492,9 @@ rdc_status_t rdc_group_field_add_field(rdc_handle_t p_rdc_handle,
  *  @details Get detail information about a field group created by
  *  rdc_group_field_create
  *
+ *  On a handle from rdc_connect(), a field that this library does not know,
+ *  such as one that a newer rdcd added, reads as ::RDC_FI_INVALID.
+ *
  *  @param[in] p_rdc_handle The RDC handler.
  *
  *  @param[in] rdc_field_group_id The field group handler created by
@@ -1491,6 +1505,7 @@ rdc_status_t rdc_group_field_add_field(rdc_handle_t p_rdc_handle,
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_FLDGROUP_NOT_FOUND is returned if the field group does not exist.
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned if field_group_info is NULL.
  */
 rdc_status_t rdc_group_field_get_info(rdc_handle_t p_rdc_handle, rdc_field_grp_t rdc_field_group_id,
                                       rdc_field_group_info_t* field_group_info);
@@ -1536,7 +1551,11 @@ rdc_status_t rdc_group_field_destroy(rdc_handle_t p_rdc_handle, rdc_field_grp_t 
  *
  *  @details Note that the first update of the field will not occur
  *  until the next field update cycle. To force a field update cycle,
- *  user must call rdc_field_update_all(1)
+ *  user must call rdc_field_update_all(1). Notification event fields
+ *  (RDC_EVNT_NOTIF_*) are not read: RDC caches their events, within these
+ *  limits, while a watch holds them. RDC caches no new event of a field that
+ *  no watch holds; the events already cached stay until these limits drop
+ *  them.
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *
@@ -1584,6 +1603,9 @@ rdc_status_t rdc_field_watch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id
  *  @param[out] value  The field value got from cache.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_CLIENT_ERROR On a handle from rdc_connect(): rdcd cannot
+ *  be reached, does not answer in time, or sent a value of another field or
+ *  of a type that rdc_field_type_t does not have.
  */
 rdc_status_t rdc_field_get_latest_value(rdc_handle_t p_rdc_handle, uint32_t gpu_index,
                                         rdc_field_t field, rdc_field_value* value);
@@ -1603,11 +1625,17 @@ rdc_status_t rdc_field_get_latest_value(rdc_handle_t p_rdc_handle, uint32_t gpu_
  *  milliseconds since 1970.
  *
  *  @param[out] next_since_time_stamp Timestamp to use for sinceTimestamp
- *  on next call to this function
+ *  on next call to this function, later than the returned value's
+ *  timestamp. It is valid only when the call returns ::RDC_ST_OK. Each cached
+ *  sample of a field has a later timestamp than the one before, so a loop
+ *  that passes it back gets every cached sample once.
  *
  *  @param[out] value  The field value got from cache.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_CLIENT_ERROR On a handle from rdc_connect(): rdcd cannot
+ *  be reached, does not answer in time, or sent a value of another field or
+ *  of a type that rdc_field_type_t does not have.
  */
 rdc_status_t rdc_field_get_value_since(rdc_handle_t p_rdc_handle, uint32_t gpu_index,
                                        rdc_field_t field, uint64_t since_time_stamp,
@@ -1636,7 +1664,7 @@ rdc_status_t rdc_field_unwatch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_
  *  from rdc_connect(), rdcd runs at most two diagnostics at a time,
  *  rdc_diagnostic_run() and rdc_test_case_run() together, for all of its
  *  clients. A run keeps its place until it ends, also after its client has
- *  gone away.
+ *  gone away or its call has reached its deadline.
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *
@@ -1670,7 +1698,9 @@ rdc_status_t rdc_field_unwatch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_
  *  @retval ::RDC_ST_MAX_LIMIT On a handle from rdc_connect(): rdcd already
  *  runs two diagnostics.
  *  @retval ::RDC_ST_CLIENT_ERROR On a handle from rdc_connect(): rdcd cannot
- *  be reached, or the connection failed during the run.
+ *  be reached, does not finish the run within 30 minutes, the connection
+ *  failed during the run, or rdcd ended the run without its results. If the
+ *  connection failed after rdcd sent the results, response holds them.
  *  @retval ::RDC_ST_BAD_PARAMETER response is NULL, level is none of the three
  *  levels, or, on a handle from rdc_connect(), the run reported more test cases
  *  or GPU results than rdc_diag_response_t holds.
@@ -1684,7 +1714,11 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
  *
  *  @details Run a specific diagnostic test case. On a handle from
  *  rdc_connect(), it counts as one of the two diagnostics that rdcd runs at a
- *  time (see rdc_diagnostic_run()).
+ *  time (see rdc_diagnostic_run()). It returns ::RDC_ST_OK with a Skip or
+ *  Fail result that says why when no diagnostic module offers the test, its
+ *  module cannot run it (for example an RVS test without a configuration),
+ *  the group has no GPU, or an AMD SMI check cannot read what it needs. The
+ *  checks leave out the group's CPUs.
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *
@@ -1705,13 +1739,15 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
  *  @param[inout] callback  Callback for realtime communication, or NULL, as in
  *  rdc_diagnostic_run().
  *
- *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_OK result->status holds the test's outcome, which is not
+ *  always a pass: a Skip, Warn or Fail result says why in result->info.
  *  @retval ::RDC_ST_GROUP_NOT_FOUND The GPU group does not exist.
  *  @retval ::RDC_ST_MAX_LIMIT On a handle from rdc_connect(): rdcd already
  *  runs two diagnostics.
  *  @retval ::RDC_ST_CLIENT_ERROR On a handle from rdc_connect(): rdcd cannot
- *  be reached, the connection failed during the run, or the configuration is
- *  not valid UTF-8.
+ *  be reached, the connection failed during the run, rdcd ended the run
+ *  without its result, or the configuration is not valid UTF-8. If the
+ *  connection failed after rdcd sent the result, result holds it.
  *  @retval ::RDC_ST_BAD_PARAMETER result is NULL, or, on a handle from
  *  rdc_connect(), the run reported more GPU results than rdc_diag_test_result_t
  *  holds.
@@ -1806,6 +1842,7 @@ rdc_status_t rdc_policy_set(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
  *
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned if count or policies is NULL.
  */
 rdc_status_t rdc_policy_get(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id, uint32_t* count,
                             rdc_policy_t policies[RDC_MAX_POLICY_SETTINGS]);
@@ -1951,6 +1988,7 @@ rdc_status_t rdc_health_set(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_GROUP_NOT_FOUND is returned if the GPU group does not exist.
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned if components is NULL.
  */
 rdc_status_t rdc_health_get(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                             unsigned int* components);
@@ -1970,6 +2008,8 @@ rdc_status_t rdc_health_get(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
  *  @param[inout] response  The detail results of the health.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned if response is NULL, or, on a
+ *  handle from rdc_connect(), if rdcd sent more incidents than response holds.
  *  @retval ::RDC_ST_NOT_FOUND is returned if no health watches are set for the group.
  *  @retval ::RDC_ST_MAX_LIMIT is returned if the incidents fill the response
  *  (::HEALTH_MAX_ERROR_ITEMS); it holds the incidents found until then, and the
@@ -2011,6 +2051,8 @@ rdc_status_t rdc_health_clear(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_i
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_NOT_FOUND gpu_index, its NUMA node or another GPU cannot be found.
  *  @retval ::RDC_ST_MAX_LIMIT the system has more GPUs than link_infos can hold.
+ *  @retval ::RDC_ST_BAD_PARAMETER On a handle from rdc_connect(): rdcd sent
+ *  more GPUs than results holds.
  *
  *  Other failures, such as an invalid handle or an error from rdcd, return their own
  *  status. On any error, results is not valid.
@@ -2026,10 +2068,11 @@ rdc_status_t rdc_device_topology_get(rdc_handle_t p_rdc_handle, uint32_t gpu_ind
  *  @param[in] p_rdc_handle The RDC handler.
  *
  *
- *  @param[out] results
- * lts  The link up or down status
+ *  @param[out] results The link up or down status of each GPU.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_BAD_PARAMETER On a handle from rdc_connect(): rdcd sent
+ *  more GPUs, or links of a GPU, than results holds.
  */
 rdc_status_t rdc_link_status_get(rdc_handle_t p_rdc_handle, rdc_link_status_t* results);
 /**
@@ -2258,6 +2301,9 @@ rdc_status_t rdc_instance_profile_get(rdc_handle_t p_rdc_handle, uint32_t entity
  * it can identify another partition of the same GPU (see rdc_device_get_all()),
  * and for an index that names no GPU or GPU partition of this machine, such as a
  * partition instance index of a physical GPU that does not exist.
+ * @retval ::RDC_ST_CLIENT_ERROR On a handle from rdc_connect(): rdcd cannot be
+ * reached, does not answer in time, or reported more partitions than a
+ * uint16_t holds.
  */
 rdc_status_t rdc_get_num_partition(rdc_handle_t p_rdc_handle, uint32_t index,
                                    uint16_t* num_partition);

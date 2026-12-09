@@ -253,12 +253,13 @@ class AnalysisDriver(Driver):
             if case == 'wide_collision'
             else (1 if case == 'collision' else 0)
         )
-        if case.startswith('direct_lds_'):
-            transfer_count = 1 if self.args.target == 'gfx942' else 2
-            pairs = transfer_count * {
-                'direct_lds_racy': 64,
-                'direct_lds_overlap': 1,
-            }.get(case, 0)
+        transfer_case = case.startswith(('direct_lds_', 'async_to_lds_'))
+        if transfer_case:
+            transfer_count = {'gfx942': 1, 'gfx950': 2, 'gfx1250': 4}[self.args.target]
+            scenario = case.rsplit('_', 1)[1]
+            pairs = transfer_count * {'racy': self.args.wave_size, 'overlap': 1}.get(
+                scenario, 0
+            )
         if case.startswith('uniform_'):
             pairs = collisions = 1
         if case.startswith('atomic_') and case.endswith(('_read', '_write')):
@@ -268,6 +269,9 @@ class AnalysisDriver(Driver):
         rejected = int(
             transpose and self.args.target == 'gfx950' and case.endswith('_partial')
         )
+        if case == 'async_to_lds_bounds':
+            rejected = 1
+            pairs = 3
         transpose_loss = 0
         if transpose and case.endswith(('_full', '_empty', '_partial')):
             transpose_loss = (
@@ -385,14 +389,18 @@ class AnalysisDriver(Driver):
             )
             assert analyzed['rejected_records'] == rejected
             if rejected:
+                reason, site = {
+                    'flat_load_alternate': (
+                        'invalid_or_out_of_bounds_effective_range',
+                        1,
+                    ),
+                    'async_to_lds_bounds': (
+                        'invalid_or_out_of_bounds_effective_range',
+                        3,
+                    ),
+                }.get(case, ('partial_exec_lds_transpose', 1))
                 assert any(
-                    issue['reason']
-                    == (
-                        'invalid_or_out_of_bounds_effective_range'
-                        if case == 'flat_load_alternate'
-                        else 'partial_exec_lds_transpose'
-                    )
-                    and issue['site'] == 1
+                    issue['reason'] == reason and issue['site'] == site
                     for issue in analyzed['issues']
                 )
             assert analyzed['lost_occurrences'] == (
@@ -426,10 +434,10 @@ class AnalysisDriver(Driver):
             )
             assert analyzed['cross_wave_pairs'] == per_launch_pairs
             assert analyzed['collision_groups'] == collisions
-            if case.startswith('direct_lds_'):
+            if transfer_case:
                 ordered = case.endswith('_correct')
                 assert analyzed['ordered_pairs'] == (
-                    64 * transfer_count if ordered else 0
+                    self.args.wave_size * transfer_count if ordered else 0
                 )
                 assert analyzed['ordering_unresolved_pairs'] == 0
                 assert (
@@ -442,7 +450,11 @@ class AnalysisDriver(Driver):
                 ):
                     transfer, peer = finding['first'], finding['second']
                     assert (transfer['origin'], transfer['access'], peer['access']) == (
-                        'direct_to_lds',
+                        (
+                            'async_to_lds'
+                            if case.startswith('async_to_lds_')
+                            else 'direct_to_lds'
+                        ),
                         'write',
                         'read',
                     )
@@ -454,6 +466,13 @@ class AnalysisDriver(Driver):
                     endpoints = {(148, 4, 148, 4)}
                     if transfer_count == 2:
                         endpoints.add((848, 16, 860, 4))
+                    if case.startswith('async_to_lds_'):
+                        endpoints = {
+                            (116, 1, 116, 1),
+                            (244, 4, 247, 1),
+                            (488, 8, 495, 1),
+                            (976, 16, 991, 1),
+                        }
                     assert {
                         (
                             f['first']['offset'],

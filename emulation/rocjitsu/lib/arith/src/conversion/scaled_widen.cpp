@@ -48,6 +48,13 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   if (int error = validate(flags, mode & ~modifiers, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
     return error;
   }
+  // MI350X Wave 4A: F32/F16 scaled widening latches OVERFLOW/UNDERFLOW/INEXACT in TRAPSTS,
+  // whereas BF16 scaled widening leaves TRAPSTS unchanged across all 8 guest MODE presets.
+  if constexpr (Dst != Destination::Bf16) {
+    if (reports_fp_status(flags)) {
+      return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    }
+  }
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
