@@ -334,13 +334,15 @@ protected:
 
   /// Issue one tensor DMA instruction, as execution does, and return whether it
   /// produced a race.
-  bool transfer(int wave, bool is_load, std::span<const TensorDmaLdsRange> ranges) {
+  /// `instruction`, if given, identifies the transfer when it lands.
+  bool transfer(int wave, bool is_load, std::span<const TensorDmaLdsRange> ranges,
+                const Instruction *instruction = nullptr) {
     // Each access gets a distinct PC so reports are not deduplicated.
     waves[wave]->pc += 16;
     record_tensor_instruction(wave, is_load);
     const size_t previous = sink->str().size();
-    fixture.plugin_group_->onAmdgpuTensorDmaIssued({.is_load = is_load, .lds_ranges = ranges},
-                                                   *waves[wave]);
+    fixture.plugin_group_->onAmdgpuTensorDmaIssued(
+        {.is_load = is_load, .lds_ranges = ranges, .instruction = instruction}, *waves[wave]);
     return sink->str().find("RACE ", previous) != std::string::npos;
   }
 
@@ -685,6 +687,28 @@ TEST_F(TensorDmaRaceTest, ZeroFillOverAZeroStoreIsNotReported) {
       << report;
   EXPECT_NE(report.find(", wave 0, storing 01 00 00 00 at bytes 64-67.\n"), std::string::npos)
       << report;
+}
+
+// A tensor load's copied bytes are known once it writes them to LDS. Wave 0's
+// load lands 7 in one dword and 8 in another, over wave 1's stores of 7, so
+// only the read of the second dword is reported.
+TEST_F(TensorDmaRaceTest, TensorLoadBytesAreKnownOnceTheyLand) {
+  const std::array<uint32_t, 3> words{0xd0710001u, 0x7c000000u, 0x7c7c0c00u};
+  auto load = decoder->decode_window(words);
+  ASSERT_TRUE(load.succeeded());
+  EXPECT_FALSE(ds_store(1, 0, 7));
+  EXPECT_FALSE(ds_store(1, 64, 7));
+  const std::array ranges{TensorDmaLdsRange{.address = 0, .bytes = 4},
+                          TensorDmaLdsRange{.address = 64, .bytes = 4}};
+  EXPECT_FALSE(transfer(0, true, ranges, load.value().get()));
+  waves[0]->lds().write32(0, 7);
+  waves[0]->lds().write32(64, 8);
+  fixture.plugin_group_->onAmdgpuLdsDestinationWritten(*load.value(), *waves[0]);
+  wait_dscnt(1);
+  wait_tensorcnt(0, 0);
+  barrier();
+  EXPECT_FALSE(ds_read(0, 0));
+  EXPECT_TRUE(ds_read(0, 64));
 }
 
 // A cancelled routed write leaves no possible writer behind; its retry leaves

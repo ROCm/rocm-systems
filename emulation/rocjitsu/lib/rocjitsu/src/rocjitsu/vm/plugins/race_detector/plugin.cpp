@@ -904,7 +904,8 @@ void RaceDetectorPlugin::onAmdgpuLdsDestinationWritten(const Instruction &inst,
     return;
   }
   // The load has just written exactly its registered LDS bytes, and nothing
-  // else on the CU has run since, so LDS now holds the bytes it stored.
+  // else on the CU has run since, so LDS now holds the bytes it stored,
+  // replacing any it was already known to store, such as a tensor load's zeros.
   const EventRegistry &events = s->race_state->getDetector()->events();
   if (events.contains(load->second.event)) {
     LdsStoredBytes &stored = *load->second.stored_bytes;
@@ -1552,6 +1553,11 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
   if (issue.is_load) {
     if (storedBytes) {
       storedBytes->finalize();
+      // The copied bytes become known when the load writes its tile to LDS,
+      // which onAmdgpuLdsDestinationWritten() reports for this instruction.
+      if (issue.instruction && s->tensor_transfer.isValid()) {
+        s->lds_loads_in_flight[issue.instruction] = {s->tensor_transfer, storedBytes};
+      }
     }
     rs->recordLdsWrite(s->tensor_transfer, ldsAccessOrder, std::move(storedBytes));
   }
