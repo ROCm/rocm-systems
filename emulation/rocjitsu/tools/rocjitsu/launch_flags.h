@@ -280,6 +280,13 @@ struct LaunchFlags {
           ucli::FlagInfo{
               "--vfio-ready-fd", {}, "Write readiness to this nonnegative file descriptor"},
           std::numeric_limits<int>::max());
+  std::shared_ptr<ucli::BoolFlag> vfio_experimental_message_stores =
+      std::make_shared<ucli::BoolFlag>(
+          ucli::FlagInfo{"--vfio-experimental-message-stores",
+                         {},
+                         "Send register stores to descriptorless DMA windows as VFIO-user "
+                         "messages. Experimental; requires exactly one --vfio-socket",
+                         ucli::ValueMode::Switch});
   std::shared_ptr<ucli::BoolFlag> check_vfio_user =
       std::make_shared<ucli::BoolFlag>(ucli::FlagInfo{"--check-vfio-user",
                                                       {},
@@ -300,7 +307,8 @@ struct LaunchFlags {
         command
             .add_flags("Launch modes",
                        {daemon, attach, fabric_effect_trace, num_nodes, nproc_per_node, env,
-                        clear_env_vars, workdir, gdb, gdb_ex, vfio_socket, vfio_ready_fd},
+                        clear_env_vars, workdir, gdb, gdb_ex, vfio_socket, vfio_ready_fd,
+                        vfio_experimental_message_stores},
                        diagnostic)
             .failed()) {
       return util::Result::failure();
