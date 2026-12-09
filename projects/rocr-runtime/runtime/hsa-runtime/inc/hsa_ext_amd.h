@@ -2764,8 +2764,28 @@ hsa_status_t HSA_API
  * operation type except LINEAR_INDIRECT_*, LINEAR_BROADCAST and RECT, which
  * keep their v1 bounds of 65535. Not a guarantee: OUT_OF_RESOURCES can still
  * be returned below this depending on the GPU and entry layout.
+ *
+ * LINEAR and LINEAR_SWAP route each entry to one SDMA engine. When that
+ * engine's share does not fit one ring reservation, the runtime splits it
+ * into several sequential reservations on the same engine instead of
+ * refusing the call; the op still completes once on completion_signal, after
+ * every entry is done. The call then waits for the engine to consume the
+ * earlier reservations before it returns. Those can wait on work queued
+ * earlier by other calls, on that engine or on the engine that starts the
+ * op; if that work waits on a signal the caller sets only after this call
+ * returns, this call does not return. The split is not used, and
+ * OUT_OF_RESOURCES is returned, when the call carries dep_signals or when any
+ * op of the same call carries a wait other than
+ * HSA_AMD_MEMORY_COPY_WAIT_ALWAYS.
+ *
+ * With async-copy profiling enabled on gfx125+, the engine that starts the op
+ * always uses several sequential reservations, regardless of share size, and
+ * is subject to the same wait on earlier calls' work described above. When
+ * the call carries dep_signals or a wait other than
+ * HSA_AMD_MEMORY_COPY_WAIT_ALWAYS, that engine's share is refused with
+ * OUT_OF_RESOURCES once it needs more than about half of one ring reservation.
  */
-#define HSA_AMD_MEMORY_COPY_OP_V2_MAX_ENTRIES 262144
+#define HSA_AMD_MEMORY_COPY_OP_V2_MAX_ENTRIES 1048576
 
 /**
  * @brief Upper bound on hsa_amd_memory_copy_op_v2_t::num_entries for the
