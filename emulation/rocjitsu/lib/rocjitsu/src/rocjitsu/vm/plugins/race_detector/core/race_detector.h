@@ -307,15 +307,14 @@ private:
   }
 
   /// Whether `matches` holds for any event an LDS access by `accessor` in
-  /// `currentMemoryOrder` has to be checked against: the events whose LDS
-  /// access is in flight, except the accessor's own that are ordered with the
-  /// access, and each event of another wave whose LDS access completed in an
-  /// epoch `accessor` has not acquired. A wave's history is in epoch order, so
-  /// those are a suffix of it, and the events a barrier has ordered before the
-  /// access are never visited, nor is a history whose bounds are disjoint
-  /// from [start, end), which must cover the access. Checks earlier writes
-  /// or reads as selected by pendingWrites, exempting matching atomics. Stops at the first event
-  /// for which `matches` returns true.
+  /// `currentMemoryOrder` has to be checked against, as unorderedWith decides:
+  /// the events whose LDS access is in flight, and each event of another wave
+  /// whose LDS access completed in an epoch `accessor` has not acquired. A
+  /// wave's history is in epoch order, so those are a suffix of it, and the
+  /// events a barrier has ordered before the access are never visited, nor is
+  /// a history whose bounds are disjoint from [start, end), which must cover
+  /// the access. Checks earlier writes or reads as selected by pendingWrites.
+  /// Stops at the first event for which `matches` returns true.
   template <typename Matches>
   bool anyCheckedLdsEvent(WaveId accessor, bool pendingWrites, MemoryOrderClass currentMemoryOrder,
                           int start, int end, uint8_t atomicBytes, Matches matches) const;
@@ -339,6 +338,17 @@ private:
   /// LDS barrier arrival, which orders the event's LDS access before
   /// `accessor`'s whether or not that access has completed.
   bool handedOffTo(WaveId accessor, EventId) const;
+
+  /// Whether an LDS access by `accessor` in `currentMemoryOrder` must be
+  /// checked against the live LDS bytes of an event: the event is not an
+  /// atomic matching an access whose lanes are all atomics of `atomicBytes`,
+  /// and is not ordered before the access. The accessor's own event is ordered
+  /// once its LDS access has completed or when both share a non-UNORDERED
+  /// class. Another wave's is ordered once the accessor has acquired the epoch
+  /// in which its LDS access completed, or its handoff at an LDS barrier
+  /// arrival.
+  bool unorderedWith(EventId, WaveId accessor, MemoryOrderClass currentMemoryOrder,
+                     uint8_t atomicBytes) const;
 
   BarrierRoundState *findRound(BarrierRoundId round);
   /// The open slot for `round`, opening one if needed.
@@ -423,9 +433,11 @@ private:
                                       MemoryOrderClass currentMemoryOrder);
   bool mayConflictWith(const IntervalSet &accessed, WaveId wave, bool pendingWrites,
                        MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes) const;
-  void reportUnorderedOverlaps(bool pendingWrites, int addr, WaveId wave, int lane, int nBytes,
-                               bool isWrite, MemoryOrderClass currentMemoryOrder,
-                               uint8_t atomicBytes) const;
+  /// Report every unordered event overlapping the access: pending writes for a
+  /// read-after-write or write-after-write hazard, pending reads for a
+  /// write-after-read hazard.
+  void reportUnorderedOverlaps(LdsHazard hazard, int addr, WaveId wave, int lane, int nBytes,
+                               MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes) const;
 
   /// LDS bytes an event reads besides its own intervals: the source operand of
   /// an SRC2 instruction, or the barrier cell a tensor transfer arrives at.
