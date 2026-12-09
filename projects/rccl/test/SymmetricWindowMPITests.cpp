@@ -1103,9 +1103,9 @@ protected:
             viaConfig ? ncclReduceScatterConfig(sendBuf, recvBuf, countPerRank, ncclFloat, ncclSum, comm, stream,
                                                 /*config=*/nullptr)
                       : ncclReduceScatter(sendBuf, recvBuf, countPerRank, ncclFloat, ncclSum, comm, stream));
-        ASSERT_EQ(hipSuccess, hipStreamSynchronize(stream));
+        ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
 
-        ASSERT_TRUE(checkReduceScatterResult<T>(recvBuf, countPerRank, nRanks));
+        ASSERT_MPI_TRUE(checkReduceScatterResult<T>(recvBuf, countPerRank, nRanks));
         if (viaConfig) expectOneSymmetricColl(from, "ReduceScatter");
         TEST_INFO("Rank %d: ReduceScatter OnlySendWindow%s passed", rank, viaConfig ? "_Config" : " (relaxed path)");
     }
@@ -1307,9 +1307,9 @@ protected:
             viaConfig ? ncclAllGatherConfig(sendBuf, recvBuf, countPerRank, ncclFloat, comm, stream,
                                             /*config=*/nullptr)
                       : ncclAllGather(sendBuf, recvBuf, countPerRank, ncclFloat, comm, stream));
-        ASSERT_EQ(hipSuccess, hipStreamSynchronize(stream));
+        ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
 
-        ASSERT_TRUE(checkAllGatherResult<T>(recvBuf, countPerRank, nRanks));
+        ASSERT_MPI_TRUE(checkAllGatherResult<T>(recvBuf, countPerRank, nRanks));
         if (viaConfig) expectOneSymmetricColl(from, "AllGather");
         TEST_INFO("Rank %d: AllGather OnlyRecvWindow%s passed", rank, viaConfig ? "_Config" : " (relaxed path)");
     }
