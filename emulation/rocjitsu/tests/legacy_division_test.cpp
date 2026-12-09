@@ -18,10 +18,10 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/simd_test_hooks.h"
 
 #include <array>
@@ -31,7 +31,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 // Restore the test-only CPU dispatch override after each test.
 struct ScalarGuard {
   bool saved = util::force_scalar();
@@ -57,7 +56,7 @@ void check_family(rocjitsu::IsaFamily arch, const IsaExecutionBackend &backend, 
     }
     for (bool scalar : {true, false}) {
       util::set_force_scalar_for_testing(scalar);
-      for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+      for (auto semantics : {ArithmeticSemantics::Loose}) {
         ComputeUnitCore::Config config{};
         config.arch = arch;
         config.arithmetic = {semantics};
@@ -158,9 +157,6 @@ void check_family(rocjitsu::IsaFamily arch, const IsaExecutionBackend &backend, 
                   }
                 }
                 EXPECT_EQ(wave->vcc(), operation == 1 ? 0U : 0x55U);
-                if (semantics == ArithmeticSemantics::Compatibility) {
-                  EXPECT_EQ(wave->trapsts(), 0x100U | ((operation == 2 && exec_mask) ? 4U : 0U));
-                }
               }
             }
           }
@@ -253,6 +249,5 @@ TEST(LegacyDivision, Arithmetic) {
        rdna2::kVDivFmasF64Vop3, rdna2::kVDivFixupF32Vop3, rdna2::kVDivFixupF64Vop3,
        rdna2::kVDivFixupF16Vop3});
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu

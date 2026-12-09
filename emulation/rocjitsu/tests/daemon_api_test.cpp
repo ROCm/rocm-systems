@@ -6,7 +6,10 @@
 #include "rocjitsu/kmd/linux/linux_kfd.h"
 #include "rocjitsu/kmd/linux/remote_driver.h"
 #include "rocjitsu/kmd/linux/rpc.h"
+#include "rocjitsu/kmd/linux/simulated_kfd.h"
 #include "rocjitsu/rocjitsu.h"
+#include "rocjitsu/vm/rj_vm_impl.h"
+#include "rocjitsu/vm/virtual_machine.h"
 #include "scoped_temp.h"
 
 #include <array>
@@ -742,6 +745,92 @@ TEST(DaemonApi, RemoteUserptrUsesCpuAddressIndependentOfGpuVa) {
   EXPECT_EQ(client.ioctl(AMDKFD_IOC_FREE_MEMORY_OF_GPU, &freed), 0);
   EXPECT_EQ(::munmap(view, kPage), 0);
   EXPECT_EQ(::munmap(cpu, kPage), 0);
+  EXPECT_EQ(client.close(), 0);
+  close(kfd_fd);
+}
+
+TEST(DaemonApi, RejectedRemoteReplacementLeavesBackingAndLocalDoorbellIntact) {
+  ScopedTempDirectory directory;
+  ASSERT_TRUE(initialize_runtime_directory(directory, "rj-da-"));
+  const auto socket_path = std::filesystem::path(directory.path()) / "daemon.sock";
+  TestDaemon daemon(socket_path);
+  ASSERT_EQ(daemon.start_status(), ROCJITSU_STATUS_SUCCESS);
+  const int connection = connect_to(socket_path);
+  ASSERT_GE(connection, 0);
+  RemoteDriver client(connection);
+  const int kfd_fd = client.open();
+  ASSERT_GE(kfd_fd, 0);
+  const auto *gpu = client.gpu_info_for_render_minor(128);
+  ASSERT_NE(gpu, nullptr);
+
+  rj_vm_t *handle = nullptr;
+  const auto config = std::filesystem::path(CONFIG_DIR) / "gfx950_mi350x_kmd.json";
+  ASSERT_EQ(rj_vm_create(config.c_str(), RJ_VM_MODE_LOCAL, &handle), ROCJITSU_STATUS_SUCCESS);
+  std::shared_ptr<rj_vm_t> vm(handle, &rj_vm_destroy);
+  std::shared_ptr<LinuxKfd> local(vm, vm->vm->driver());
+  const auto current = [&] { return local; };
+  constexpr int rw = PROT_READ | PROT_WRITE;
+  const auto page = static_cast<size_t>(::getpagesize());
+  auto *dst =
+      static_cast<char *>(::mmap(nullptr, 2 * page, rw, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  ASSERT_NE(dst, MAP_FAILED);
+  const auto offset = static_cast<off_t>((uint64_t{3} << 62) | (uint64_t{gpu->gpu_id} << 46));
+  ASSERT_EQ(local->mmap(dst + page, page, rw, MAP_SHARED | MAP_FIXED, offset), dst + page);
+  dst[0] = 'Z';
+  dst[page] = 'D';
+
+  kfd_ioctl_alloc_memory_of_gpu_args alloc{};
+  alloc.va_addr = 0x500000000ULL;
+  alloc.size = 2 * page;
+  alloc.gpu_id = gpu->gpu_id;
+  alloc.flags = KFD_IOC_ALLOC_MEM_FLAGS_GTT | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
+  ASSERT_EQ(client.ioctl(AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &alloc), 0);
+  auto *view =
+      static_cast<char *>(client.mmap(nullptr, 2 * page, rw, MAP_SHARED, alloc.mmap_offset));
+  ASSERT_NE(view, MAP_FAILED);
+  view[0] = 'X';
+  view[page] = 'Y';
+  EXPECT_EQ(client.mmap(dst, 2 * page, rw, MAP_SHARED | MAP_FIXED, alloc.mmap_offset, current),
+            MAP_FAILED);
+  EXPECT_EQ(errno, EPERM);
+  EXPECT_EQ(view[0], 'X');
+  EXPECT_EQ(view[page], 'Y');
+  kfd_ioctl_free_memory_of_gpu_args freed{};
+  freed.handle = alloc.handle;
+  EXPECT_EQ(client.ioctl(AMDKFD_IOC_FREE_MEMORY_OF_GPU, &freed), 0);
+  EXPECT_EQ(::munmap(view, 2 * page), 0);
+
+  alignas(kfd_ioctl_svm_args)
+      std::array<std::byte, sizeof(kfd_ioctl_svm_args) + sizeof(kfd_ioctl_svm_attribute)>
+          buffer{};
+  auto *svm = reinterpret_cast<kfd_ioctl_svm_args *>(buffer.data());
+  const unsigned long request =
+      (AMDKFD_IOC_SVM & ~(_IOC_SIZEMASK << _IOC_SIZESHIFT)) | (buffer.size() << _IOC_SIZESHIFT);
+  svm->start_addr = reinterpret_cast<uint64_t>(dst);
+  svm->size = page;
+  svm->op = KFD_IOCTL_SVM_OP_SET_ATTR;
+  svm->nattr = 1;
+  svm->attrs[0] = {KFD_IOCTL_SVM_ATTR_NO_ACCESS, gpu->gpu_id};
+  ASSERT_EQ(client.ioctl(request, svm), 0);
+  alloc.va_addr = svm->start_addr;
+  alloc.handle = 0;
+  alloc.flags = KFD_IOC_ALLOC_MEM_FLAGS_USERPTR | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
+  alloc.mmap_offset = reinterpret_cast<uint64_t>(dst);
+  ASSERT_EQ(client.ioctl(AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &alloc, current), -EPERM);
+  EXPECT_EQ(alloc.handle, 0u);
+  EXPECT_EQ(alloc.mmap_offset, reinterpret_cast<uint64_t>(dst));
+  svm->op = KFD_IOCTL_SVM_OP_GET_ATTR;
+  svm->attrs[0] = {KFD_IOCTL_SVM_ATTR_ACCESS, gpu->gpu_id};
+  ASSERT_EQ(client.ioctl(request, svm), 0);
+  EXPECT_EQ(svm->attrs[0].type, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
+  EXPECT_EQ(dst[page], 'D');
+  ASSERT_EQ(local->munmap(dst + page, page), 0);
+  ASSERT_EQ(::mmap(dst + page, page, rw, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0),
+            dst + page);
+  ASSERT_EQ(client.ioctl(AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &alloc, current), 0);
+  freed.handle = alloc.handle;
+  EXPECT_EQ(client.ioctl(AMDKFD_IOC_FREE_MEMORY_OF_GPU, &freed), 0);
+  EXPECT_EQ(::munmap(dst, 2 * page), 0);
   EXPECT_EQ(client.close(), 0);
   close(kfd_fd);
 }

@@ -8,9 +8,9 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/simd_test_hooks.h"
 
 #include <gtest/gtest.h>
@@ -19,7 +19,6 @@
 #include <memory>
 
 namespace {
-
 using namespace rocjitsu;
 
 // Restore the test override even when an assertion leaves the current scope.
@@ -47,8 +46,7 @@ TEST(OlderGraphics, Mullit) {
        {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3_5}) {
     for (bool scalar : {false, true}) {
       ScalarGuard guard(scalar);
-      for (auto semantics :
-           {amdgpu::ArithmeticSemantics::Compatibility, amdgpu::ArithmeticSemantics::Loose}) {
+      {
         amdgpu::GpuMemory memory("mullit_memory");
         amdgpu::L2Cache l2("mullit_l2");
         amdgpu::ComputeUnitCore::Config cfg{};
@@ -57,7 +55,7 @@ TEST(OlderGraphics, Mullit) {
         cfg.sgprs_per_wf = 106;
         cfg.vgprs_per_wf = 16;
         cfg.lds_size_kb = 64;
-        cfg.arithmetic.semantics = semantics;
+        cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::Loose;
         std::unique_ptr<amdgpu::ComputeUnitCore> cu;
         ASSERT_NO_FATAL_FAILURE(test::initialize_compute_unit(cu, "mullit_cu", cfg, &memory, &l2));
         auto decoder = Decoder::create(arch);
@@ -65,22 +63,7 @@ TEST(OlderGraphics, Mullit) {
         ASSERT_NE(wave, nullptr);
         const uint32_t base = wave->vgpr_alloc().base;
         // CLAMP preserves the NaN unless DX10_CLAMP requests conversion to zero.
-        if (semantics == amdgpu::ArithmeticSemantics::Compatibility) {
-          const uint32_t opcode = arch == rocjitsu::IsaFamily::Rdna3_5 ? 536 : 336;
-          const uint32_t words[] = {0xd4008000U | (opcode << 16) | 3U,
-                                    256U | (257U << 9) | (258U << 18)};
-          std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words));
-          ASSERT_NE(instruction, nullptr);
-          for (uint32_t mode : {0x0f0U, 0x1f0U}) {
-            wave->set_mode_raw(mode);
-            wave->set_exec(1);
-            cu->write_vgpr(base, 0, 0x7fc00000U);
-            cu->write_vgpr(base + 1, 0, 0x3f800000U);
-            cu->write_vgpr(base + 2, 0, 0x3f800000U);
-            ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
-            EXPECT_EQ(cu->read_vgpr(base + 3, 0), mode == 0x0f0U ? 0x7fc00000U : 0U);
-          }
-        }
+
         for (int aliasing_offset : {0, 1, 2, 3}) {
           const uint32_t opcode = arch == rocjitsu::IsaFamily::Rdna3_5 ? 536 : 336;
           const uint32_t words[] = {0xd4000000U | (opcode << 16) | uint32_t(aliasing_offset),
@@ -116,5 +99,4 @@ TEST(OlderGraphics, Mullit) {
     }
   }
 }
-
 } // namespace

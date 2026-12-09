@@ -9,8 +9,8 @@
 /// that stay exact through every product and partial sum (max |prod| 64, max
 /// K-sum 8192 < 2^24); boundary modes drive the rounding-free corners directly
 /// (NaN, +/-Inf, +/-0, denormals, max-finite overflow, +1/-1 cancellation).
-/// Under those inputs SIMD and scalar must be bit-identical, and the suites
-/// assert word-for-word EXPECT_EQ on the dst.
+/// Exact modes compare raw bits. Loose fallbacks can choose a different NaN
+/// encoding for the same output element.
 
 #pragma once
 
@@ -20,10 +20,10 @@
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/simd_control.h"
 #include "util/simd_test_hooks.h"
 
@@ -36,7 +36,6 @@
 #include <vector>
 
 namespace mma_exact {
-
 using namespace rocjitsu;
 
 // Input element formats the executors consume.
@@ -217,11 +216,12 @@ struct ExactFixture {
   uint32_t vbase = 0;
   uint32_t wf_size;
 
-  explicit ExactFixture(rocjitsu::IsaFamily arch, uint32_t wave_size)
+  explicit ExactFixture(
+      rocjitsu::IsaFamily arch, uint32_t wave_size,
+      amdgpu::ArithmeticSemantics semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort)
       : gpu_mem("mma_exact_mem"), l2("mma_exact_l2"), wf_size(wave_size) {
     amdgpu::ComputeUnitCore::Config cfg{};
-    // Keep bitwise and FP-status checks independent of the application default.
-    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
+    cfg.arithmetic.semantics = semantics;
     cfg.arch = arch;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = SGPRS;
@@ -339,5 +339,4 @@ inline std::vector<std::pair<Mode, uint32_t>> trials_for(Fmt fmt) {
   }
   return t;
 }
-
 } // namespace mma_exact

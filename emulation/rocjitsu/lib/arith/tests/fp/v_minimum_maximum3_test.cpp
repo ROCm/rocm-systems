@@ -82,7 +82,7 @@ TEST(FpMaximum3F32W64, Arithmetic) {
 }
 
 // Propagating ternary selection retains A's NaN payload through both selections.
-TEST(FpMinimumMaximum3, CompatibilityFirstNaN) {
+TEST(FpMinimumMaximum3, StrictFirstNaN) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (auto call : {rj_arith_v_minimum3_f32_w32, rj_arith_v_maximum3_f32_w32}) {
@@ -90,8 +90,8 @@ TEST(FpMinimumMaximum3, CompatibilityFirstNaN) {
       r.v[0][0] = 0xff800004U;
       r.v[1][0] = 0x7fc00001U;
       r.v[2][0] = 0x7f800002U;
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, 1, 0, r.v + 3, r.v, r.v + 1, r.v + 2,
-                     nullptr),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1, 0, r.v + 3, r.v, r.v + 1,
+                     r.v + 2, nullptr),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], 0xffc00004U);
     }

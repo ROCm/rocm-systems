@@ -23,10 +23,10 @@
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/simd_test_hooks.h"
 
 #include <array>
@@ -40,7 +40,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 // Widening and integer destinations use independent standard arithmetic. FP64-to-FP32
 // checks decoder/API binding; its numerical rules have separate lib/arith conversion tests.
 uint64_t reference(int operation, uint64_t raw, const Wavefront &wave, unsigned omod, bool clamp,
@@ -78,7 +77,8 @@ uint64_t reference(int operation, uint64_t raw, const Wavefront &wave, unsigned 
   if (operation == 3) {
     // Build controls independently of the VM's flag translator. Scalar API evaluation
     // also checks the decoded SIMD and Wave64 paths against the same public contract.
-    uint64_t flags = RJ_ARITH_SEMANTICS_COMPATIBILITY | (uint64_t(wave.fp_round_mode_f32()) << 24);
+    uint64_t flags =
+        RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(wave.fp_round_mode_f32()) << 24);
     flags |= wave.ieee_mode() ? RJ_ARITH_FP_IEEE_MODE : 0;
     flags |= wave.dx10_clamp() ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF;
     flags |= (wave.fp_denorm_mode_f16_f64() & 1) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
@@ -216,10 +216,10 @@ TEST(OlderConversion64, Arithmetic) {
       }
       for (bool scalar : {false, true}) {
         util::set_force_scalar_for_testing(scalar);
-        for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+        {
           ComputeUnitCore::Config config{};
           config.arch = family.arch;
-          config.arithmetic = {semantics};
+          config.arithmetic = {ArithmeticSemantics::Loose};
           config.num_wf_slots = 1;
           config.sgprs_per_wf = 104;
           config.vgprs_per_wf = 8;
@@ -249,9 +249,10 @@ TEST(OlderConversion64, Arithmetic) {
             const bool source_pair = operation >= 3;
             const bool dest_pair = operation < 3;
             for (const auto &sample : scenarios) {
-              SCOPED_TRACE(::testing::Message() << family.arch << ':' << lanes << ':' << scalar
-                                                << ':' << int(semantics) << ':' << operation << ':'
-                                                << sample.mode << ':' << sample.aliasing_offset);
+              SCOPED_TRACE(::testing::Message()
+                           << family.arch << ':' << lanes << ':' << scalar << ':'
+                           << int(ArithmeticSemantics::Loose) << ':' << operation << ':'
+                           << sample.mode << ':' << sample.aliasing_offset);
               const uint32_t destination = sample.aliasing_offset;
               const uint64_t all = lanes == 64 ? ~0ULL : 0xffffffffULL;
               const uint64_t exec_mask = all & 0x800000038000ffffULL;
@@ -312,6 +313,5 @@ TEST(OlderConversion64, Arithmetic) {
     }
   }
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu

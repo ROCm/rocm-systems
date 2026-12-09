@@ -22,11 +22,11 @@
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "unary_binding.h"
 #include "util/data_types.h"
 #include "util/simd_control.h"
@@ -251,7 +251,7 @@ TEST(OlderHalfUnary, Bindings) {
       if ((cdna && lanes == 32) || (gfx1250 && lanes == 64)) {
         continue;
       }
-      for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+      for (auto semantics : {ArithmeticSemantics::Loose}) {
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
         config.arithmetic = {semantics};
@@ -354,11 +354,11 @@ TEST(OlderHalfUnary, Bindings) {
                   result = uint16_t(exponent);
                 } else {
                   const unsigned denorm = wave->fp_denorm_mode_f16_f64();
-                  // Compare the same semantics: Loose may ignore directed intermediate
-                  // rounding. Native half math also ignores guest ROUND in Compatibility.
+                  // Compare the same semantics: Loose may ignore directed intermediate rounding.
                   uint64_t flags =
-                      (semantics == ArithmeticSemantics::Loose ? RJ_ARITH_SEMANTICS_LOOSE
-                                                               : RJ_ARITH_SEMANTICS_COMPATIBILITY) |
+                      (semantics == ArithmeticSemantics::Loose
+                           ? RJ_ARITH_SEMANTICS_LOOSE
+                           : RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) |
                       (op >= 6 && op <= 12 ? 0 : uint64_t(wave->fp_round_mode_f16_f64()) << 24);
                   flags |= (denorm & 1) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
                   flags |= (denorm & 2) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
