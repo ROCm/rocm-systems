@@ -751,6 +751,58 @@ template <int Lanes, typename Call> void check_vcc_witnesses(Call call, uint64_t
 
 } // namespace
 
+// VCC can bring an overflowing FMA back into range, even when rounding toward zero.
+TEST(FpDivFmasGfx12, StrictScalingBoundaries) {
+  using namespace rocjitsu::arith::test;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    Registers<8, 32> r{};
+    for (auto reg : r.v) {
+      reg[0] = reg[12] = 0;
+    }
+    const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    for (uint64_t rounding : {uint64_t{0}, RJ_ARITH_FP_ROUND_ZERO}) {
+      r.v[0][12] = (127u + 100) << 23;
+      r.v[2][12] = (127u + 50) << 23;
+      ASSERT_EQ(rj_arith_v_div_fmas_f32_w32_gfx12(flags | rounding, 1u << 12, 0, r.v + 6, r.v,
+                                                  r.v + 2, r.v + 4, 1u << 12, nullptr),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(r.v[6][12], (127u + 86) << 23);
+      r.v[0][12] = r.v[2][12] = 0;
+      r.v[1][12] = (1023u + 800) << 20;
+      r.v[3][12] = (1023u + 300) << 20;
+      ASSERT_EQ(rj_arith_v_div_fmas_f64_w32_gfx12(flags | rounding, 1u << 12, 0, r.v + 6, r.v,
+                                                  r.v + 2, r.v + 4, 1u << 12, nullptr),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(r.v[7][12], (1023u + 972) << 20);
+      EXPECT_EQ(r.v[6][12], 0u);
+    }
+    r.v[1][0] = r.v[3][0] = 0x3ff00000;
+    struct Case {
+      uint32_t a_hi, b_hi, b_lo;
+      uint64_t state;
+      uint32_t mode, expected_hi;
+    };
+    const Case cases[] = {
+        {0x3ff00000, 0x3ff00000, 0, 0, 0, (1023u - 128) << 20},
+        {(1023u - 894) << 20, 0x3fefffff, UINT32_MAX, 0, 0, 0x00100000},
+        {(1023u - 894) << 20, 0x3fefffff, UINT32_MAX, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 0, 0},
+        {(1023u - 894) << 20, 0x3ff80000, 0, 0, RJ_ARITH_ALU_OMOD_HALF, 0},
+    };
+    for (const auto &row : cases) {
+      r.v[1][12] = row.a_hi;
+      r.v[3][12] = row.b_hi;
+      r.v[2][12] = row.b_lo;
+      ASSERT_EQ(rj_arith_v_div_fmas_f64_w32_gfx12(flags | row.state, 1u | (1u << 12), row.mode,
+                                                  r.v + 6, r.v, r.v + 2, r.v + 4, 1u << 12,
+                                                  nullptr),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(r.v[7][0], row.mode ? 0x3fe00000u : 0x3ff00000u);
+      EXPECT_EQ(r.v[7][12], row.expected_hi);
+      EXPECT_EQ(r.v[6][12], 0u);
+    }
+  }
+}
+
 TEST(FpDivFmasGfx12, ConditionalScalingWitnesses) {
   check_vcc_witnesses<32>(rj_arith_v_div_fmas_f32_w32_gfx12, 0);
   check_vcc_witnesses<64>(rj_arith_v_div_fmas_f32_w64_gfx12, 0);
