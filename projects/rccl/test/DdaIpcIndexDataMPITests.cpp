@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <initializer_list>
 #include <string>
 #include <utility>
@@ -874,6 +875,67 @@ protected:
     ops.emplace_back(ncclFuncAllReduce, ncclFloat32, 4);
     return runLL(ops);
   }
+
+  // Captures the prepared ops into one graph and replays it `replays` times on fresh inputs, checking every op after
+  // each replay and running `between` after the even ones. Stops on every rank at the first failure.
+  void runGraphReplays(std::vector<LLOp>& ops, int replays, const std::function<bool()>& between) {
+    hipStream_t stream = getActiveStream();
+    hipGraph_t graph = nullptr;
+    hipGraphExec_t graphExec = nullptr;
+    auto graphGuard = makeScopeGuard([&]() {
+      if (graph != nullptr) {
+        EXPECT_EQ(hipSuccess, hipGraphDestroy(graph));
+      }
+    });
+    auto graphExecGuard = makeScopeGuard([&]() {
+      if (graphExec != nullptr) {
+        // Best effort: a replay may still run after a failed check, and its sync error is already reported.
+        (void)hipStreamSynchronize(stream);
+        EXPECT_EQ(hipSuccess, hipGraphExecDestroy(graphExec));
+      }
+    });
+    const hipError_t beginCapture = hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal);
+    bool capturing = beginCapture == hipSuccess;
+    auto captureGuard = makeScopeGuard([&]() {
+      if (capturing) {
+        EXPECT_EQ(hipSuccess, hipStreamEndCapture(stream, &graph));
+      }
+    });
+    ASSERT_MPI_EQ(hipSuccess, beginCapture);
+    ncclResult_t launchStatus = ncclSuccess;
+    for (const LLOp& op : ops) {
+      const ncclResult_t status = launch(op);
+      if (launchStatus == ncclSuccess) {
+        launchStatus = status;
+      }
+    }
+    const hipError_t endCapture = hipStreamEndCapture(stream, &graph);
+    capturing = false;
+    ASSERT_MPI_EQ(ncclSuccess, launchStatus);
+    ASSERT_MPI_EQ(hipSuccess, endCapture);
+    ASSERT_MPI_EQ(hipSuccess, hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
+    for (int replay = 0; replay < replays; ++replay) {
+      for (LLOp& op : ops) {
+        op.generation = ++generation_;
+        ASSERT_MPI_EQ(hipSuccess, hipMemset(op.recvBuf, 0xFF, recvCount(op) * elemBytes(op.dtype)));
+        fillSend(op);
+        if (!allRanksGoOn(op)) {
+          return;
+        }
+      }
+      ASSERT_MPI_EQ(hipSuccess, hipGraphLaunch(graphExec, stream));
+      ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
+      for (LLOp& op : ops) {
+        verify(op);
+      }
+      if (!allRanksGoOn(ops.back())) {
+        return;
+      }
+      if (replay % 2 == 0 && !between()) {
+        return;
+      }
+    }
+  }
 };
 
 // One-shot grids of 1, 2, 4, 8 and 24 blocks (2 KiB to 256 KiB, the LL slot), both banks through the case order.
@@ -918,59 +980,7 @@ TEST_F(DdaIpcMPI_LL, GraphReplays) {
   if (!prepareAll(ops, /*capturing=*/1)) {
     return;
   }
-  hipGraph_t graph = nullptr;
-  hipGraphExec_t graphExec = nullptr;
-  auto graphGuard = makeScopeGuard([&]() {
-    if (graph != nullptr) {
-      EXPECT_EQ(hipSuccess, hipGraphDestroy(graph));
-    }
-  });
-  auto graphExecGuard = makeScopeGuard([&]() {
-    if (graphExec != nullptr) {
-      EXPECT_EQ(hipSuccess, hipGraphExecDestroy(graphExec));
-    }
-  });
-  const hipError_t beginCapture = hipStreamBeginCapture(getActiveStream(), hipStreamCaptureModeThreadLocal);
-  bool capturing = beginCapture == hipSuccess;
-  auto captureGuard = makeScopeGuard([&]() {
-    if (capturing) {
-      (void)hipStreamEndCapture(getActiveStream(), &graph);
-    }
-  });
-  ASSERT_MPI_EQ(hipSuccess, beginCapture);
-  ncclResult_t launchStatus = ncclSuccess;
-  for (const LLOp& op : ops) {
-    const ncclResult_t status = launch(op);
-    if (launchStatus == ncclSuccess) {
-      launchStatus = status;
-    }
-  }
-  const hipError_t endCapture = hipStreamEndCapture(getActiveStream(), &graph);
-  capturing = false;
-  ASSERT_MPI_EQ(ncclSuccess, launchStatus);
-  ASSERT_MPI_EQ(hipSuccess, endCapture);
-  ASSERT_MPI_EQ(hipSuccess, hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
-  for (int replay = 0; replay < 5; ++replay) {
-    for (LLOp& op : ops) {
-      op.generation = ++generation_;
-      ASSERT_MPI_EQ(hipSuccess, hipMemset(op.recvBuf, 0xFF, recvCount(op) * elemBytes(op.dtype)));
-      fillSend(op);
-      if (!allRanksGoOn(op)) {
-        return;
-      }
-    }
-    ASSERT_MPI_EQ(hipSuccess, hipGraphLaunch(graphExec, getActiveStream()));
-    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
-    for (LLOp& op : ops) {
-      verify(op);
-    }
-    if (!allRanksGoOn(ops.back())) {
-      break;
-    }
-    if (replay % 2 == 0 && !stepEpoch()) {
-      break;
-    }
-  }
+  runGraphReplays(ops, /*replays=*/5, [this]() { return stepEpoch(); });
 }
 
 constexpr int kTierLL = static_cast<int>(RCCL_DDA_FABRIC_LL);
@@ -1192,63 +1202,11 @@ TEST_F(DdaIpcMPI_WideLL, GraphReplays) {
   if (!prepareAll(ops, /*capturing=*/1)) {
     return;
   }
-  hipGraph_t graph = nullptr;
-  hipGraphExec_t graphExec = nullptr;
-  auto graphGuard = makeScopeGuard([&]() {
-    if (graph != nullptr) {
-      EXPECT_EQ(hipSuccess, hipGraphDestroy(graph));
-    }
+  runGraphReplays(ops, /*replays=*/4, [this, perRank]() {
+    std::vector<LLOp> step;
+    step.emplace_back(ncclFuncAllGather, ncclFloat32, perRank);
+    return runLL(step);
   });
-  auto graphExecGuard = makeScopeGuard([&]() {
-    if (graphExec != nullptr) {
-      EXPECT_EQ(hipSuccess, hipGraphExecDestroy(graphExec));
-    }
-  });
-  const hipError_t beginCapture = hipStreamBeginCapture(getActiveStream(), hipStreamCaptureModeThreadLocal);
-  bool capturing = beginCapture == hipSuccess;
-  auto captureGuard = makeScopeGuard([&]() {
-    if (capturing) {
-      (void)hipStreamEndCapture(getActiveStream(), &graph);
-    }
-  });
-  ASSERT_MPI_EQ(hipSuccess, beginCapture);
-  ncclResult_t launchStatus = ncclSuccess;
-  for (const LLOp& op : ops) {
-    const ncclResult_t status = launch(op);
-    if (launchStatus == ncclSuccess) {
-      launchStatus = status;
-    }
-  }
-  const hipError_t endCapture = hipStreamEndCapture(getActiveStream(), &graph);
-  capturing = false;
-  ASSERT_MPI_EQ(ncclSuccess, launchStatus);
-  ASSERT_MPI_EQ(hipSuccess, endCapture);
-  ASSERT_MPI_EQ(hipSuccess, hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
-  for (int replay = 0; replay < 4; ++replay) {
-    for (LLOp& op : ops) {
-      op.generation = ++generation_;
-      ASSERT_MPI_EQ(hipSuccess, hipMemset(op.recvBuf, 0xFF, recvCount(op) * elemBytes(op.dtype)));
-      fillSend(op);
-      if (!allRanksGoOn(op)) {
-        return;
-      }
-    }
-    ASSERT_MPI_EQ(hipSuccess, hipGraphLaunch(graphExec, getActiveStream()));
-    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
-    for (LLOp& op : ops) {
-      verify(op);
-    }
-    if (!allRanksGoOn(ops.back())) {
-      break;
-    }
-    if (replay % 2 == 0) {
-      std::vector<LLOp> step;
-      step.emplace_back(ncclFuncAllGather, ncclFloat32, perRank);
-      if (!runLL(step)) {
-        break;
-      }
-    }
-  }
 }
 
 class DdaIpcMPI_CommLifecycle : public MPITestBase {
