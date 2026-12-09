@@ -114,8 +114,10 @@ flowchart LR
 ```
 
 The interface contract is the `OrderedDict[int, dict]` shape that `build_dfs()` expects.
-`build_dfs()`, `eval_metric()` and `show_all()` keep that structure; `show_all()` changes
-only to scale the library's GB/s metrics, where the panel files showed Bytes/s.
+`build_dfs()`, `eval_metric()` and `show_all()` keep that structure. `build_dfs()`
+filters metrics by the metric ids in `-b` or in the saved selection. `show_all()` also
+scales the GB/s metrics of the library. The panel files showed these metrics in
+Bytes/s. `show_all()` reads the memory chart values by metric library id.
 
 ### Profile mode
 
@@ -159,9 +161,10 @@ built-in views (top stats, system info) have fixed panel IDs.
 `views_to_panel_configs()` uses these IDs to build the numeric `OrderedDict[int, dict]`
 that `build_dfs()` expects, and analyze `-b`, `profile -b`, `--list-metrics` and the
 deprecated database `metric_id` all read the same run-time positions, so profile and
-analyze agree by construction. A numeric ID typed in `-b` means the ID analyze shows.
-The memory chart layouts name each metric by its string ID, and the database gives each
-metric definition its string ID (`metric_library_id` of `metric_definition`).
+analyze agree by construction. A metric view id typed in `-b` means the id analyze
+shows, and prints a deprecation warning naming the metric library id. The memory chart
+layouts name each metric by its metric library id, and the database gives each metric
+definition its metric library id (`metric_library_id` of `metric_definition`).
 
 A numeric ID changes when a view moves its row; string IDs do not. Numeric IDs are
 removed in a later release, so no positions lock keeps them stable.
