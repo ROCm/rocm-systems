@@ -5952,15 +5952,14 @@ amdsmi_status_t amdsmi_get_clock_info(amdsmi_processor_handle processor_handle,
   }
   int max_freq;
   int min_freq;
-  int sleep_state_freq;
-  status =
-      smi_amdgpu_get_ranges(gpu_device, clk_type, &max_freq, &min_freq, NULL, &sleep_state_freq);
+  bool in_deep_sleep = false;
+  status = smi_amdgpu_get_ranges(gpu_device, clk_type, &max_freq, &min_freq, NULL, &in_deep_sleep);
   if (status != AMDSMI_STATUS_SUCCESS) {
     return status;
   }
   info->max_clk = static_cast<uint32_t>(max_freq);
   info->min_clk = static_cast<uint32_t>(min_freq);
-  info->clk_deep_sleep = static_cast<uint8_t>(sleep_state_freq);
+  info->clk_deep_sleep = in_deep_sleep ? 1 : 0;
 
   // gpu_metrics marks an unavailable clock with UINT16_MAX. Widen it to the uint32
   // marker the DF case returns, so every clk_type reports unavailable the same way.

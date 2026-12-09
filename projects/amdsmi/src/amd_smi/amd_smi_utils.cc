@@ -370,6 +370,7 @@ amdsmi_status_t smi_amdgpu_parse_dpm_ranges(std::istream& dpm_stream,
   unsigned int dpm = 0;
   unsigned int sleep_freq = UINT_MAX;
   unsigned int current_freq = 0;
+  bool in_deep_sleep = false;
   char str[10];
   char single_char;
   for (std::string line; getline(dpm_stream, line);) {
@@ -380,6 +381,7 @@ amdsmi_status_t smi_amdgpu_parse_dpm_ranges(std::istream& dpm_stream,
       if (sscanf(line.c_str(), "%c: %u%9s", &single_char, &sleep_freq, str) <= 2) {
         return AMDSMI_STATUS_NO_DATA;
       }
+      in_deep_sleep = line.back() == '*';
     } else {
       /**
        * if the first line contains '*', then
@@ -425,12 +427,13 @@ amdsmi_status_t smi_amdgpu_parse_dpm_ranges(std::istream& dpm_stream,
   ranges.min_freq = static_cast<int>(min);
   ranges.num_dpm = static_cast<int>(dpm);
   ranges.sleep_state_freq = static_cast<int>(sleep_freq);
+  ranges.in_deep_sleep = in_deep_sleep;
   return AMDSMI_STATUS_SUCCESS;
 }
 
 amdsmi_status_t smi_amdgpu_get_ranges(amd::smi::AMDSmiGPUDevice* device, amdsmi_clk_type_t domain,
                                       int* max_freq, int* min_freq, int* num_dpm,
-                                      int* sleep_state_freq) {
+                                      bool* in_deep_sleep) {
   SMIGPUDEVICE_MUTEX(device->get_mutex())
   std::string fullpath =
       amd::smi::test_hooks::SysfsDrmRoot() + "/" + device->get_gpu_path() + "/device";
@@ -495,7 +498,7 @@ amdsmi_status_t smi_amdgpu_get_ranges(amd::smi::AMDSmiGPUDevice* device, amdsmi_
   if (max_freq) *max_freq = parsed.max_freq;
   if (min_freq) *min_freq = parsed.min_freq;
   if (num_dpm) *num_dpm = parsed.num_dpm;
-  if (sleep_state_freq) *sleep_state_freq = parsed.sleep_state_freq;
+  if (in_deep_sleep) *in_deep_sleep = parsed.in_deep_sleep;
   return AMDSMI_STATUS_SUCCESS;
 }
 
