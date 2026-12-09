@@ -20888,6 +20888,30 @@ TEST(ArithBridgeTest, Gfx950ConversionModeAndInfinityPinning) {
       EXPECT_EQ(f.cu->read_vgpr(f.base() + 3, 0), expected_bf8);
     }
   }
+
+  // MI350X Wave 4A captures (w4a_scalef32_cvt_trapsts.bin) establish that
+  // v_cvt_{pk,sr}_{f16,bf16}_f32 raise architectural TRAPSTS (0x3b on pk_f16, 0x03 on pk_bf16, and
+  // 0x03 even under DX10_CLAMP=1 on sr_{f16,bf16}), so decoded cdna4 execution rejects
+  // BitExactStrictWithFpStatus while preserving destination VGPRs and TRAPSTS.
+  for (uint16_t op : {cdna4::kVCvtPkF16F32Vop3, cdna4::kVCvtPkBf16F32Vop3, cdna4::kVCvtSrF16F32Vop3,
+                      cdna4::kVCvtSrBf16F32Vop3}) {
+    BridgeFixture f(rocjitsu::IsaFamily::Cdna4, 64,
+                    {ArithmeticSemantics::BitExactStrictWithFpStatus});
+    f.wave->set_exec(1);
+    f.wave->set_mode_raw(0x3f0U);
+    f.wave->set_trapsts(0x100U);
+    f.cu->write_vgpr(f.base(), 0, 0xff803700U);
+    f.cu->write_vgpr(f.base() + 1, 0, 0xd13e96c4U);
+    f.cu->write_vgpr(f.base() + 2, 0, 0x5a5a0000U);
+    auto inst =
+        f.decoder->decode_window(cdna4::build_vop3(op, {.vdst = 2, .src0 = 256, .src1 = 257}));
+    ASSERT_TRUE(inst.succeeded());
+    EXPECT_FALSE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+    EXPECT_EQ(f.wave->instruction_execution_error(),
+              InstructionExecutionError::UnsupportedOperandValue);
+    EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x5a5a0000U);
+    EXPECT_EQ(f.wave->trapsts(), 0x100U);
+  }
 }
 
 TEST(ArithBridgeTest, Bf16SdwaOutput) {
@@ -20945,65 +20969,67 @@ TEST(ArithBridgeTest, Bf16SdwaOutput) {
     }
   }
 
+  // MI350X Wave 4B captures (w4b_kuhar_sdwa_dpp_legacy.bin, 81,920 lanes across all 10 MODE
+  // presets including 0x000 and 0x0ff) establish that v_cvt_f32_bf16_sdwa ignores OMOD across all
+  // guest MODEs while honoring FP32 input/output denormal flushing, sNaN quieting, and DX10-gated
+  // CLAMP with zero TRAPSTS across all semantics including BitExactStrict and
+  // BitExactStrictWithFpStatus.
   const uint32_t inputs[] = {0x007fU, 0x807fU, 0x7f81U, 0xff81U,
                              0x8000U, 0x0080U, 0x7f7fU, 0xff7fU};
-  const uint32_t doubled[] = {0x00fe0000U, 0x80fe0000U, 0x7fc10000U, 0xffc10000U,
-                              0,           0x01000000U, 0x7f800000U, 0xff800000U};
-  {
-    for (uint32_t mode : {0U, 3U, 0xf0U, 0x100U, 0x200U}) {
-      for (bool clamped : {false, true}) {
-        for (int aliasing_offset : {0, 2}) {
-          ArithmeticPolicy policy{};
-          policy.semantics = ArithmeticSemantics::Loose;
-          BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, policy);
-          ASSERT_NE(fixture.wave, nullptr);
-          fixture.wave->set_mode_raw(mode);
-          fixture.wave->set_trapsts(0x100U);
-          const uint64_t exec_mask = 0x80000003000000ffULL;
-          fixture.wave->set_exec(exec_mask);
-          for (int lane = 0; lane < 64; ++lane) {
-            fixture.cu->write_vgpr(fixture.base() + aliasing_offset, lane, 0xdeadbeefU);
-            fixture.cu->write_vgpr(fixture.base(), lane, inputs[lane % 8]);
-          }
-          const auto first = cdna4::build_vop1(
-              cdna4::kVCvtF32Bf16Vop1, {.src0 = SRC_SDWA, .vdst = uint8_t(aliasing_offset)});
-          const std::array<uint32_t, 2> words{first[0], (6U << 8) | (6U << 16) | (1U << 14) |
-                                                            (clamped ? 1U << 13 : 0U)};
-          auto instruction = fixture.decoder->decode_window(words);
-          ASSERT_TRUE(instruction.succeeded());
-          ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
-                          .succeeded());
-          EXPECT_EQ(fixture.wave->trapsts(), 0x100U);
-          for (int lane = 0; lane < 64; ++lane) {
-            const int index = lane % 8;
-            uint32_t expected = inputs[index] << 16;
-            // IEEE or preserved output denormals disable OMOD and follow MI350X widen_bf16_gfx950
-            // (sNaN quieting and guest FP32 denormal flushing).
-            if (!(mode & (Wavefront::IEEE_BIT | 0x20U))) {
-              expected = doubled[index];
-              if (mode == 3 && index >= 6) {
-                expected -= 1; // Toward zero overflows to signed maximum finite.
-              }
-            } else {
+  for (auto semantics :
+       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+    for (uint32_t mode : {0U, 3U, 0xf0U, 0x100U, 0x200U, 0x300U, 0x3f0U}) {
+      for (uint32_t omod : {1U, 3U}) {
+        for (bool clamped : {false, true}) {
+          for (int aliasing_offset : {0, 2}) {
+            ArithmeticPolicy policy{};
+            policy.semantics = semantics;
+            BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, policy);
+            ASSERT_NE(fixture.wave, nullptr);
+            fixture.wave->set_mode_raw(mode);
+            fixture.wave->set_trapsts(0x100U);
+            const uint64_t exec_mask = 0x80000003000000ffULL;
+            fixture.wave->set_exec(exec_mask);
+            for (int lane = 0; lane < 64; ++lane) {
+              fixture.cu->write_vgpr(fixture.base() + aliasing_offset, lane, 0xdeadbeefU);
+              fixture.cu->write_vgpr(fixture.base(), lane, inputs[lane % 8]);
+            }
+            const auto first = cdna4::build_vop1(
+                cdna4::kVCvtF32Bf16Vop1, {.src0 = SRC_SDWA, .vdst = uint8_t(aliasing_offset)});
+            const std::array<uint32_t, 2> words{first[0], (6U << 8) | (6U << 16) | (omod << 14) |
+                                                              (clamped ? 1U << 13 : 0U)};
+            auto instruction = fixture.decoder->decode_window(words);
+            ASSERT_TRUE(instruction.succeeded());
+            ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
+                            .succeeded());
+            EXPECT_EQ(fixture.wave->trapsts(), 0x100U);
+            for (int lane = 0; lane < 64; ++lane) {
+              const int index = lane % 8;
+              uint32_t expected = inputs[index] << 16;
               if (!(mode & 0x10U) && index <= 1) {
                 expected &= 0x80000000U;
               }
               if (index == 2 || index == 3) {
                 expected |= 0x00400000U;
               }
+              if (clamped) {
+                const uint32_t magnitude = expected & 0x7fffffffU;
+                expected = magnitude > 0x7f800000U
+                               ? (mode & Wavefront::DX10_CLAMP_BIT ? 0 : expected)
+                           : (expected & 0x80000000U) || magnitude == 0U ? 0
+                           : expected > 0x3f800000U                      ? 0x3f800000U
+                                                                         : expected;
+              }
+              if (!(mode & 0x20U) && (expected & 0x7f800000U) == 0U) {
+                expected &= 0x80000000U;
+              }
+              if (!(exec_mask >> lane & 1)) {
+                expected = aliasing_offset ? 0xdeadbeefU : inputs[index];
+              }
+              EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + aliasing_offset, lane), expected)
+                  << mode << ':' << omod << ':' << clamped << ':' << aliasing_offset << ':' << lane;
             }
-            if (clamped) {
-              const uint32_t magnitude = expected & 0x7fffffffU;
-              expected = magnitude > 0x7f800000U ? (mode & Wavefront::DX10_CLAMP_BIT ? 0 : expected)
-                         : expected & 0x80000000U ? 0
-                         : expected > 0x3f800000U ? 0x3f800000U
-                                                  : expected;
-            }
-            if (!(exec_mask >> lane & 1)) {
-              expected = aliasing_offset ? 0xdeadbeefU : inputs[index];
-            }
-            EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + aliasing_offset, lane), expected)
-                << mode << ':' << clamped << ':' << aliasing_offset << ':' << lane;
           }
         }
       }

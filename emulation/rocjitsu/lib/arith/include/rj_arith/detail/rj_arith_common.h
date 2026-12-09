@@ -202,7 +202,8 @@ constexpr uint32_t RJ_ARITH_ALU_HIGH_D = 1U << 12;
 // gfx942/gfx950 FP16 destinations accept inherited SDWA prescaling before rounding.
 // Unsuffixed F16-to-F32 accepts it for NaN quieting under active OMOD.
 // Source selection and destination byte placement remain separate.
-// BF16 widening accepts inherited output scaling and clamp.
+// Unsuffixed BF16 widening accepts inherited output scaling and clamp; _gfx950 BF16
+// widening ignores SDWA OMOD while honoring CLAMP in all semantics modes.
 // Packed RTZ finalizes already-rounded halves without a second multiplier.
 constexpr uint32_t RJ_ARITH_CVT_SDWA = 1U << 16;
 // Select inherited SDWA output processing where the entry point documents support.
