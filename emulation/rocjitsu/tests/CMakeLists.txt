@@ -4082,6 +4082,22 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             RJ_VM_API_LIBRARY
             "$<TARGET_FILE:${_embedding_library}>"
         )
+        rj_add_test_path(
+            vm_embedding_api_test
+            RJ_VM_API_MEMORY_HELPER
+            "$<TARGET_FILE:rocjitsu_memory>"
+        )
+        file(
+            RELATIVE_PATH
+            _rj_embed_keeper_install_path
+            "${CMAKE_INSTALL_FULL_LIBDIR}"
+            "${CMAKE_INSTALL_FULL_LIBEXECDIR}/rocjitsu-embed/rocjitsu-memory"
+        )
+        rj_add_test_path(
+            vm_embedding_api_test
+            RJ_VM_API_KEEPER_INSTALL_PATH
+            "${_rj_embed_keeper_install_path}"
+        )
         add_dependencies(
             vm_embedding_api_test
             ${_embedding_library}
@@ -4091,6 +4107,24 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             vm_embedding_api_test
             PROPERTIES ENVIRONMENT "LD_PRELOAD=" TIMEOUT 30
         )
+        if(TARGET rocjitsu_embed)
+            add_test(
+                NAME VmEmbeddingApi.RelocatedComponentLifecycle
+                COMMAND
+                    ${CMAKE_COMMAND} "-DTEST_CMAKE_COMMAND=${CMAKE_COMMAND}"
+                    "-DTEST_BUILD_DIR=${PROJECT_BINARY_DIR}"
+                    "-DTEST_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/relocated-embed-component"
+                    "-DTEST_LIBRARY_RELDIR=${CMAKE_INSTALL_LIBDIR}"
+                    "-DTEST_LIBRARY_NAME=$<TARGET_FILE_NAME:rocjitsu_embed>"
+                    "-DTEST_HELPER_RELPATH=${CMAKE_INSTALL_LIBEXECDIR}/rocjitsu-embed/rocjitsu-memory"
+                    "-DTEST_EXECUTABLE=$<TARGET_FILE:vm_embedding_api_test>" -P
+                    ${CMAKE_CURRENT_SOURCE_DIR}/vm_embedding_relocated_install_test.cmake
+            )
+            set_tests_properties(
+                VmEmbeddingApi.RelocatedComponentLifecycle
+                PROPERTIES RUN_SERIAL TRUE TIMEOUT 60
+            )
+        endif()
     endif()
 endif()
 

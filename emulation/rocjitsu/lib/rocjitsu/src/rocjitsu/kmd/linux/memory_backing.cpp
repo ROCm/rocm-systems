@@ -184,40 +184,52 @@ struct AllocationFlagsXattr {
   uint32_t flags = 0;
 };
 
-std::string keeper_path() {
+std::filesystem::path resolve_module_directory() {
   Dl_info info{};
-  if (dladdr(reinterpret_cast<void *>(&create_memory_backing), &info) && info.dli_fname) {
-    const std::filesystem::path library = util::canonical_host_path(info.dli_fname);
-    if (!library.empty()) {
-      const std::filesystem::path library_dir = library.parent_path();
-      // Only the regular KMD objects are also linked into the CLI and tests.
-      // The embedding image resolves the helper in its own component.
-      const char *const installed_paths[] = {
-          RJ_MEMORY_KEEPER_INSTALL_PATH,
+  if (dladdr(reinterpret_cast<void *>(&resolve_module_directory), &info) && info.dli_fname) {
+    const std::filesystem::path module = util::canonical_host_path(info.dli_fname);
+    if (!module.empty()) {
+      return module.parent_path();
+    }
+  }
+  return {};
+}
+
+// dladdr preserves the spelling passed to dlopen, including relative paths.
+// Capture the canonical origin while the loader still runs in the caller's
+// loading directory; the process may change its working directory before the
+// first backing allocation.
+const std::filesystem::path kModuleDirectory = resolve_module_directory();
+
+std::string keeper_path() {
+  if (!kModuleDirectory.empty()) {
+    // Only the regular KMD objects are also linked into the CLI and tests.
+    // The embedding image resolves the helper in its own component.
+    const char *const installed_paths[] = {
+        RJ_MEMORY_KEEPER_INSTALL_PATH,
 #ifdef RJ_MEMORY_KEEPER_BIN_INSTALL_PATH
-          RJ_MEMORY_KEEPER_BIN_INSTALL_PATH,
-          RJ_MEMORY_KEEPER_TEST_INSTALL_PATH,
+        RJ_MEMORY_KEEPER_BIN_INSTALL_PATH,
+        RJ_MEMORY_KEEPER_TEST_INSTALL_PATH,
 #endif
-      };
-      for (const char *relative : installed_paths) {
-        const auto installed = library_dir / relative;
-        if (host_call(libc_passthrough().access, ::access, installed.c_str(), X_OK) == 0) {
-          return installed.string();
-        }
+    };
+    for (const char *relative : installed_paths) {
+      const auto installed = kModuleDirectory / relative;
+      if (host_call(libc_passthrough().access, ::access, installed.c_str(), X_OK) == 0) {
+        return installed.string();
       }
-      // Match actual build output directories, not arbitrary descendants: an
-      // install staging prefix may itself live beneath the build directory.
-      const char *const build_directories[] = {
-          RJ_MEMORY_KEEPER_BUILD_LIBDIR,
+    }
+    // Match actual build output directories, not arbitrary descendants: an
+    // install staging prefix may itself live beneath the build directory.
+    const char *const build_directories[] = {
+        RJ_MEMORY_KEEPER_BUILD_LIBDIR,
 #ifdef RJ_MEMORY_KEEPER_BUILD_BINDIR
-          RJ_MEMORY_KEEPER_BUILD_BINDIR,
-          RJ_MEMORY_KEEPER_BUILD_TESTDIR,
+        RJ_MEMORY_KEEPER_BUILD_BINDIR,
+        RJ_MEMORY_KEEPER_BUILD_TESTDIR,
 #endif
-      };
-      for (const char *directory : build_directories) {
-        if (*directory && library_dir == util::canonical_host_path(directory)) {
-          return RJ_MEMORY_KEEPER_BUILD_PATH;
-        }
+    };
+    for (const char *directory : build_directories) {
+      if (*directory && kModuleDirectory == util::canonical_host_path(directory)) {
+        return RJ_MEMORY_KEEPER_BUILD_PATH;
       }
     }
   }
