@@ -1385,7 +1385,8 @@ hsa_status_t HSA_API hsa_amd_agent_preload(hsa_agent_t agent, uint64_t flags);
  * completion of the profiled dispatch packet.
  *
  * @param[out] time Packet processing timestamps in the HSA system clock
- * domain.
+ * domain.  Both time stamps are set to 0 if they cannot be translated because
+ * the agent's clock counter does not advance.
  *
  * @retval ::HSA_STATUS_SUCCESS The function has been executed successfully.
  *
@@ -1412,7 +1413,8 @@ hsa_status_t HSA_API hsa_amd_profiling_get_dispatch_time(
  * hsa_amd_memory_async_copy.
  *
  * @param[out] time Async copy processing timestamps in the HSA system clock
- * domain.
+ * domain.  Both time stamps are set to 0 if they cannot be translated because
+ * the agent's clock counter does not advance.
  *
  * @retval ::HSA_STATUS_SUCCESS The function has been executed successfully.
  *
@@ -1437,6 +1439,8 @@ hsa_status_t HSA_API hsa_amd_profiling_get_async_copy_time(
  * @param[in] agent_tick The tick count retrieved from the specified @p agent.
  *
  * @param[out] system_tick The translated HSA system domain clock counter tick.
+ * Set to 0 if the agent's clock counter does not advance, so that no
+ * translation is possible.
  *
  * @retval ::HSA_STATUS_SUCCESS The function has been executed successfully.
  *
