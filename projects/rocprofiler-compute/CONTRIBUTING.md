@@ -493,6 +493,23 @@ This project uses AI coding assistants (Claude Code, Cursor, GitHub Copilot). Al
 
 To add or update AI guidelines, edit the appropriate file under `.ai/` and add a reference in `AGENTS.md`.
 
+## Workload Compatibility
+
+Analyze supports only workloads that the same ROCm Compute Profiler version
+profiled.
+
+- Don't add fallbacks for workload files from other versions, and don't version
+  the workload format.
+- Don't add CHANGELOG entries, known issues or docs about what fails when
+  analyze reads a workload from another version.
+- The analysis database is the exception, because ROCm Optiq reads it.
+  Rename its tables or columns only with the Optiq owners' agreement.
+
+When you bump `VERSION`, set `version` in each stored test workload
+(`tests/workloads/**/sysinfo.csv`) to the new version. The
+`workload-version-check` pre-commit hook (`tools/validate_workload_versions.py`)
+fails until they match.
+
 ## Profile Mode Dependency Policy
 
 Profile mode code should not use non-standard Python libraries.
