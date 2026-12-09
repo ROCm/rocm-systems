@@ -1771,7 +1771,9 @@
         {
           "name": "ProfilerV8Timestamp.KernelChannelEventsMapOntoSelectedCpuClock",
           "description": "Verify gpuClockSync maps GPU-timed KernelCh events onto the selected CPU clock, scaling the AMD wall_clock64 counter",
-          "test_filter": "ProfilerV8Timestamp.KernelChannelEventsMapOntoSelectedCpuClock",
+          "test_filter": "ProfilerV8Timestamp.KernelChannelEventsMapOntoSelectedCpuClock"
+        },
+        {
           "name": "IbTypedParam",
           "description": "NCCL_IB_* connection settings are typed params: AUTO/-1 named values, out-of-range rejection, boolean spellings",
           "test_filter": "IbTypedParam.*"
