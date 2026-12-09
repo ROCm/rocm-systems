@@ -16,7 +16,11 @@ from unittest.mock import MagicMock, patch
 import common
 import pytest
 
-from rocprof_compute_soc.metric_library.loader import Collectables
+from rocprof_compute_soc.metric_library.loader import (
+    Collectables,
+    MetricLibrary,
+    default_metric_library_dir,
+)
 from rocprof_compute_soc.metric_views.loader import (
     iter_view_metrics,
     load_views,
@@ -508,6 +512,24 @@ def test_every_metric_reads_one_pass(gpu_arch: str) -> None:
         f"{gpu_arch}: split these metrics into collectables "
         "(see the metric library README and tools/counter_grouping_inspector.py)"
     )
+
+
+@pytest.mark.parametrize("gpu_arch", CONFIG_ARCHS)
+def test_set_selects_its_library_metric_ids(gpu_arch: str) -> None:
+    """--set selects the metric library ids of its set, and profile saves them."""
+    library = MetricLibrary.load(default_metric_library_dir(), gpu_arch)
+    for set_option, profiling_set in library.sets.items():
+        soc = offline_soc(gpu_arch, [], False, set_option)
+        counters, saved_metric_ids = soc.detect_counters()
+        assert saved_metric_ids == list(profiling_set["metrics"]), set_option
+        assert counters, set_option
+
+
+def test_set_missing_from_the_library_is_an_error() -> None:
+    """gfx908 has no compute_thruput_flops set: MI100 lacks its counters."""
+    soc = offline_soc("gfx908", [], False, "compute_thruput_flops")
+    with pytest.raises(SystemExit):
+        soc.detect_counters()
 
 
 def _metrics_to_select(gpu_arch: str) -> List[str]:
