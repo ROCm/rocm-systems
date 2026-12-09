@@ -506,3 +506,52 @@ TEST(Dot2F32F16Gfx1030, HardwareEdgeCasesAndContracts) {
   run_wave.template operator()<32>(rj_arith_v_dot2_f32_f16_w32_gfx1030);
   run_wave.template operator()<64>(rj_arith_v_dot2_f32_f16_w64_gfx1030);
 }
+
+// gfx1030 capture, 2026-12-09: identical under MODE 0xf0/0x00/0x30/0xc0, with and without CLAMP.
+TEST(Dot2F32F16Gfx1030, CapturedSignedZeroSums) {
+  const Dot2Case cases[] = {
+      {0x80008000u, 0x3c003c00u, 0x80000000u, 0x80000000u},
+      {0x80008000u, 0x3c003c00u, 0x807fffffu, 0x80000000u},
+      {0x80008000u, 0x3c003c00u, 0x00000000u, 0x00000000u},
+      {0x80008000u, 0x3c003c00u, 0x007fffffu, 0x00000000u},
+      {0x00000000u, 0x3c003c00u, 0x80000000u, 0x00000000u},
+      {0x00000000u, 0x3c003c00u, 0x807fffffu, 0x00000000u},
+      {0x80000000u, 0x3c003c00u, 0x80000000u, 0x00000000u},
+      {0xbc003c00u, 0x3c003c00u, 0x80000000u, 0x00000000u},
+      {0x80008000u, 0x3c003c00u, 0xbf800000u, 0xbf800000u},
+  };
+  constexpr int kCases = sizeof(cases) / sizeof(cases[0]);
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t semantics :
+         {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+      for (uint64_t instruction_flags : {uint64_t(0), uint64_t(RJ_ARITH_DOT_CLAMP)}) {
+        for (int lanes : {32, 64}) {
+          uint32_t a[64], b[64], c[64], d[64];
+          for (int lane = 0; lane < 64; ++lane) {
+            const Dot2Case &tc = cases[lane % kCases];
+            a[lane] = tc.a;
+            b[lane] = tc.b;
+            c[lane] = tc.c;
+            d[lane] = 0xdeadbeefu;
+          }
+          const uint32_t *ap = a, *bp = b, *cp = c;
+          uint32_t *dp = d;
+          uint32_t status = 0x55;
+          const uint64_t flags = cpu | semantics;
+          const int result =
+              lanes == 32
+                  ? rj_arith_v_dot2_f32_f16_w32_gfx1030(flags, ~0u, instruction_flags, &dp, &ap,
+                                                        &bp, &cp, &status)
+                  : rj_arith_v_dot2_f32_f16_w64_gfx1030(flags, ~UINT64_C(0), instruction_flags, &dp,
+                                                        &ap, &bp, &cp, &status);
+          ASSERT_EQ(result, RJ_ARITH_SUCCESS);
+          EXPECT_EQ(status, 0x55u);
+          for (int lane = 0; lane < 64; ++lane) {
+            EXPECT_EQ(d[lane], lane < lanes ? cases[lane % kCases].expected : 0xdeadbeefu)
+                << cpu << '/' << semantics << '/' << instruction_flags << "/lane=" << lane;
+          }
+        }
+      }
+    }
+  }
+}

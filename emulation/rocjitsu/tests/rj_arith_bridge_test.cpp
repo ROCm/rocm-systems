@@ -20447,6 +20447,59 @@ TEST(ArithBridgeTest, Rdna2Dot2cDppNanSignControlsHardwareCaptures) {
   }
 }
 
+// gfx1030 capture, 2026-12-09: VOP3P DOT2 and VOP2 DOT2C, MODE 0xf0 and 0x00.
+TEST(ArithBridgeTest, Rdna2Dot2SignedZeroHardwareCaptures) {
+  struct LaneCase {
+    uint32_t a, c, expected;
+  };
+  const LaneCase cases[] = {
+      {0x80008000u, 0x80000000u, 0x80000000u}, // (-0,-0) + -0 -> -0
+      {0x80008000u, 0x807fffffu, 0x80000000u}, // (-0,-0) + -subnormal -> -0
+      {0x80000000u, 0x80000000u, 0x00000000u}, // (+0,-0) + -0 -> +0
+  };
+  for (uint32_t lanes : {32u, 64u}) {
+    for (uint32_t mode : {0xf0u, 0x00u}) {
+      for (bool dot2c : {false, true}) {
+        BridgeFixture f(rocjitsu::IsaFamily::Rdna2, lanes, {ArithmeticSemantics::BitExactStrict});
+        ASSERT_NE(f.wave, nullptr);
+        const uint32_t lane_ids[] = {0u, 1u, lanes - 1u};
+        uint64_t exec = 0;
+        for (uint32_t lane : lane_ids) {
+          exec |= UINT64_C(1) << lane;
+        }
+        f.wave->set_exec(exec);
+        f.wave->set_mode_raw(mode);
+        f.wave->set_trapsts(0x20u);
+        for (int i = 0; i < 3; ++i) {
+          f.cu->write_vgpr(f.base(), lane_ids[i], cases[i].a);
+          f.cu->write_vgpr(f.base() + 1, lane_ids[i], 0x3c003c00u);
+          f.cu->write_vgpr(f.base() + 2, lane_ids[i], cases[i].c);
+          f.cu->write_vgpr(f.base() + 3, lane_ids[i], 0xdeadbeefu);
+        }
+        std::vector<uint32_t> words;
+        if (dot2c) {
+          const auto enc =
+              rdna2::build_vop2(rdna2::kVDot2cF32F16Vop2, {.src0 = 256, .vsrc1 = 1, .vdst = 2});
+          words.assign(enc.begin(), enc.end());
+        } else {
+          const auto enc = rdna2::build_vop3p(
+              rdna2::kVDot2F32F16Vop3p,
+              {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258, .op_sel_hi = 3});
+          words.assign(enc.begin(), enc.end());
+        }
+        auto inst = f.decoder->decode_window(words);
+        ASSERT_TRUE(inst.succeeded());
+        ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+        for (int i = 0; i < 3; ++i) {
+          EXPECT_EQ(f.cu->read_vgpr(f.base() + (dot2c ? 2 : 3), lane_ids[i]), cases[i].expected)
+              << lanes << '/' << mode << '/' << dot2c << '/' << i;
+        }
+        EXPECT_EQ(f.wave->trapsts(), 0x20u);
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, Gfx1150BucketCMatchesRdna3InStrictNumeric) {
   const auto run_pair =
       [](uint32_t lanes, const std::array<uint32_t, 2> &rdna3_words,
