@@ -211,4 +211,33 @@ TEST_F(DevCommCacheTest, StagingPoolCapsEntriesPerGpu) {
   EXPECT_EQ(cudaSuccess, cudaStreamSynchronize(stream));
 }
 
+// A zeroed pool slot already reads as GPU 0, so only a comm on another GPU shows that real entries count against
+// their own GPU.
+TEST_F(DevCommCacheTest, StagingPoolCountsRealEntriesOnTheirGpu) {
+  int deviceCount = 0;
+  ASSERT_EQ(cudaSuccess, cudaGetDeviceCount(&deviceCount));
+  if (deviceCount < 2) GTEST_SKIP() << "needs two GPUs";
+
+  ncclComm_t comm1 = nullptr;
+  cudaStream_t stream1 = nullptr;
+  int devices[] = {1};
+  ASSERT_EQ(ncclSuccess, ncclCommInitAll(&comm1, 1, devices));
+  ASSERT_EQ(cudaSuccess, cudaSetDevice(1));
+  ASSERT_EQ(cudaSuccess, cudaStreamCreateWithFlags(&stream1, cudaStreamNonBlocking));
+
+  StagingBufferState* state = nullptr;
+  EXPECT_EQ(ncclSuccess, ensureStagingBufferPool(comm1, 1, stream1, 1, 1, 1, &state));
+  EXPECT_EQ(ncclSuccess, stagingBufferPoolRecordEvent(comm1, 1, stream1));
+  for (int i = 1; i < MAX_STAGING_BUFFER_ENTRIES_PER_GPU; ++i) stagingBufferPoolAddPlaceholderForTest(1);
+  state = nullptr;
+  EXPECT_EQ(ncclSystemError, ensureStagingBufferPool(comm1, 2, stream1, 1, 1, 1, &state));
+  EXPECT_EQ(nullptr, state);
+
+  EXPECT_EQ(cudaSuccess, cudaStreamSynchronize(stream1));
+  cacheFinalize();
+  EXPECT_EQ(cudaSuccess, cudaStreamDestroy(stream1));
+  EXPECT_EQ(ncclSuccess, ncclCommDestroy(comm1));
+  EXPECT_EQ(cudaSuccess, cudaSetDevice(0));
+}
+
 } // namespace
