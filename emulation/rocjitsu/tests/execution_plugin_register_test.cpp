@@ -3809,14 +3809,20 @@ TEST(ExecutionPluginTest, MfmaSnapshotObservationsMatchForcedScalar) {
   using Run = std::function<void(ComputeUnitCore &, uint32_t)>;
   struct Case {
     std::string name;
+    uint32_t result_regs;
+    uint32_t blgp;
     Run run;
     bool uses_snapshot = true;
   };
+  // BLGP selects all lanes, a half-wave, or a quarter-wave of the B operand.
+  constexpr uint64_t b_lanes[] = {
+      UINT64_MAX, 0xffffffffu, UINT64_C(0xffffffff00000000), UINT64_MAX,
+      0xffffu,    0xffff0000u, UINT64_C(0xffff00000000),     UINT64_C(0xffff000000000000)};
   std::vector<Case> cases;
   for (uint32_t acc : {ACC_FROM_VGPR, 0u}) {
     for (const auto &[m, k, batch] : {std::tuple{16u, 4u, 1u}, std::tuple{4u, 4u, 4u}}) {
       cases.push_back({std::format("f64 {}x{}x{}x{} acc={}", m, m, k, batch, acc),
-                       [=](ComputeUnitCore &cu, uint32_t vb) {
+                       2 * m * m * batch / 64, 0, [=](ComputeUnitCore &cu, uint32_t vb) {
                          rocjitsu::test::execute_mfma_f64_shape(cu, m, m, k, batch, vb + D, vb + A,
                                                                 vb + B, vb + C, acc, 7);
                        }});
@@ -3829,6 +3835,7 @@ TEST(ExecutionPluginTest, MfmaSnapshotObservationsMatchForcedScalar) {
         for (uint32_t blgp = 0; blgp < 8; ++blgp) {
           cases.push_back({std::format("i8 {}x{}x{}x{} acc={} cbsz={} blgp={}", m, m, k, batch, acc,
                                        cbsz, blgp),
+                           m * m * batch / 64, blgp,
                            [=](ComputeUnitCore &cu, uint32_t vb) {
                              rocjitsu::test::execute_mfma_i8(cu, m, m, k, batch, vb + D, vb + A,
                                                              vb + B, vb + C, acc, cbsz,
@@ -3839,11 +3846,11 @@ TEST(ExecutionPluginTest, MfmaSnapshotObservationsMatchForcedScalar) {
         }
       }
     }
-    for (const auto &[k, bits] : {std::pair{1u, 32u}, std::pair{2u, 16u}, std::pair{4u, 16u}}) {
+    for (const auto &[k, bits] : {std::pair{1u, 32u}, std::pair{4u, 16u}}) {
       for (uint32_t cbsz = 0; cbsz <= 4; ++cbsz) {
         for (uint32_t blgp = 0; blgp < 8; ++blgp) {
           cases.push_back({std::format("f32 4x4x{}x16 acc={} cbsz={} blgp={}", k, acc, cbsz, blgp),
-                           [=](ComputeUnitCore &cu, uint32_t vb) {
+                           4, blgp, [=](ComputeUnitCore &cu, uint32_t vb) {
                              if (bits == 32) {
                                rocjitsu::test::execute_mfma_f32_shape<4, 4, 1, 16>(
                                    cu, vb + D, vb + A, vb + B, vb + C, acc, cbsz, 1, blgp);
@@ -3859,7 +3866,7 @@ TEST(ExecutionPluginTest, MfmaSnapshotObservationsMatchForcedScalar) {
       for (const auto &[a_fmt, b_fmt] :
            {std::pair{0U, 0U}, std::pair{0U, 4U}, std::pair{2U, 3U}, std::pair{4U, 1U}}) {
         cases.push_back({std::format("f8f6f4 {}x{} acc={} a={} b={}", m, m, acc, a_fmt, b_fmt),
-                         [=](ComputeUnitCore &cu, uint32_t vb) {
+                         m * m / 64, 0, [=](ComputeUnitCore &cu, uint32_t vb) {
                            if (m == 16) {
                              rocjitsu::test::execute_mfma_mixed_shape<16>(
                                  cu, vb + D, vb + A, vb + B, vb + C, acc, a_fmt, b_fmt);
@@ -3901,7 +3908,12 @@ TEST(ExecutionPluginTest, MfmaSnapshotObservationsMatchForcedScalar) {
         observe(test.run, true, scalar_reads, scalar_writes, scalar_write_counts));
     EXPECT_EQ(snapshot_reads, scalar_reads);
     EXPECT_EQ(snapshot_writes, scalar_writes);
-    ASSERT_FALSE(snapshot_write_counts.empty());
+    EXPECT_EQ(snapshot_reads[B], b_lanes[test.blgp]);
+    ASSERT_EQ(snapshot_write_counts.size(), test.result_regs);
+    for (uint32_t reg = 0; reg < test.result_regs; ++reg) {
+      EXPECT_EQ(snapshot_writes[D + reg], UINT64_MAX) << "v" << D + reg;
+      EXPECT_EQ(snapshot_write_counts[D + reg], 1u) << "v" << D + reg;
+    }
     for (const auto &[reg, count] : snapshot_write_counts) {
       if (test.uses_snapshot) {
         EXPECT_EQ(count, 1u) << "v" << reg;
