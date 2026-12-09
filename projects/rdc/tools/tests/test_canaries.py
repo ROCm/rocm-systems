@@ -98,14 +98,8 @@ def test_the_first_changelog_section_has_one_added_heading():
     # not start these tests (test_workflow.py), so a change to this layout, like the heading
     # #14397 added, fails here when they next run.
     text = (REPO / c.CHANGELOG).read_text()
-    first = text.index("\n## RDC ")
-    nxt = text.find("\n## RDC ", first + 1)
-    lines = text[first : nxt if nxt != -1 else len(text)].split("\n")
-    at = [i for i, line in enumerate(lines) if line == "### Added"]
-    assert len(at) == 1 and lines[at[0] + 1 : at[0] + 2] == [""], (
-        "the first release section of the CHANGELOG needs one `### Added` heading followed by a "
-        "blank line: update restore_field() in tests/s2.py for its new layout"
-    )
+    at = s2.changelog_entry_at(text)  # raises, naming the fixture, on another layout
+    assert text[:at].endswith("\n### Added\n\n")
 
 
 def test_a_queued_read_keeps_the_status_g11_expects():

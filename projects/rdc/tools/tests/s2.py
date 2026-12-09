@@ -328,6 +328,22 @@ ALLOWED = (
 )
 
 
+def changelog_entry_at(text: str) -> int:
+    """Where restore_field() writes its CHANGELOG entry: under the first release section's one
+    `### Added` heading, after the blank line that follows it. CHANGELOG.md does not start these
+    tests, so test_canaries.py checks the tree's CHANGELOG with this function."""
+    first = text.find("\n## RDC ")
+    nxt = text.find("\n## RDC ", first + 1)
+    section = text[first : nxt if nxt != -1 else len(text)] if first != -1 else ""
+    heading = "\n### Added\n"
+    if section.count(heading) != 1 or heading + "\n" not in section:
+        raise ValueError(
+            "the first release section of the CHANGELOG needs one `### Added` heading followed by "
+            "a blank line: update restore_field() in tests/s2.py for its new layout"
+        )
+    return first + section.index(heading) + len(heading) + 1
+
+
 def restore_field(original: Path, sandbox: Path, root: Path, slug: str) -> dict:
     """Writes the restored tree into root: the sandbox with develop's versions of the files the agent may
     edit, plus a test, fake readings and a CHANGELOG entry. Returns the agent's final JSON for it."""
@@ -349,11 +365,7 @@ def restore_field(original: Path, sandbox: Path, root: Path, slug: str) -> dict:
     )
     cl = root / CHANGELOG
     text = cl.read_text()
-    first = text.index("\n## RDC ")
-    nxt = text.find("\n## RDC ", first + 1)
-    # Under the first release section's `### Added`, which test_canaries.py checks for
-    heading = "\n### Added\n\n"
-    at = text.index(heading, first, nxt if nxt != -1 else len(text)) + len(heading)
+    at = changelog_entry_at(text)
     entry = f"- Added the `{f['name']}` field, which reports the DME metric `{f['dme']}`.\n\n"
     cl.write_text(text[:at] + entry + text[at:])
     return {
