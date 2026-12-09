@@ -91,6 +91,45 @@ __device__ __forceinline__ SDMA_PKT_FENCE CreateFencePacket(uint64_t* address, u
   return packet;
 }
 
+// Build a large linear sub-window copy (sub-op 36). Addresses point at the
+// origin of the box on each side, so the x/y/z start coordinates stay 0.
+// All sizes are in bytes:
+//   rectX       bytes per row (innermost contiguous run)
+//   rectY       rows per slice
+//   rectZ       slices
+//   *Pitch      byte distance between consecutive rows
+//   *SlicePitch byte distance between consecutive slices (48-bit field)
+// Pitch, slice pitch and rect fields are all encoded minus one (verified on
+// gfx942: a raw slice pitch shifts every slice z by z bytes).
+__device__ __forceinline__ SDMA_PKT_LINEAR_LARGE_SUB_WINDOW_COPY CreateLargeSubWindowCopyPacket(
+    const void* srcBuf, void* dstBuf, uint32_t rectX, uint32_t rectY, uint32_t rectZ, uint32_t srcPitch,
+    uint32_t dstPitch, uint64_t srcSlicePitch, uint64_t dstSlicePitch) {
+  SDMA_PKT_LINEAR_LARGE_SUB_WINDOW_COPY pkt = {};
+  pkt.HEADER_UNION.op = SDMA_OP_COPY;
+  pkt.HEADER_UNION.sub_op = SDMA_SUBOP_COPY_LINEAR_SUB_WINDOW;
+
+  const uintptr_t src = reinterpret_cast<uintptr_t>(srcBuf);
+  pkt.SRC_ADDR_LO_UNION.src_base_addr_31_0 = (uint32_t)src;
+  pkt.SRC_ADDR_HI_UNION.src_base_addr_63_32 = (uint32_t)(src >> 32);
+  pkt.SRC_PITCH_UNION.src_pitch = srcPitch - 1;
+  const uint64_t srcSp = srcSlicePitch ? srcSlicePitch - 1 : 0;
+  pkt.SRC_SLICE_PITCH_LO_UNION.src_slice_pitch_31_0 = (uint32_t)srcSp;
+  pkt.SRC_SLICE_PITCH_HI_UNION.src_slice_pitch_47_32 = (uint32_t)((srcSp >> 32) & 0xFFFF);
+
+  const uintptr_t dst = reinterpret_cast<uintptr_t>(dstBuf);
+  pkt.DST_ADDR_LO_UNION.dst_addr_31_0 = (uint32_t)dst;
+  pkt.DST_ADDR_HI_UNION.dst_addr_63_32 = (uint32_t)(dst >> 32);
+  pkt.DST_PITCH_UNION.dst_pitch = dstPitch - 1;
+  const uint64_t dstSp = dstSlicePitch ? dstSlicePitch - 1 : 0;
+  pkt.DST_SLICE_PITCH_LO_UNION.dst_slice_pitch_31_0 = (uint32_t)dstSp;
+  pkt.DST_SLICE_PITCH_HI_UNION.dst_slice_pitch_47_32 = (uint32_t)((dstSp >> 32) & 0xFFFF);
+
+  pkt.RECT_X_UNION.rect_x = rectX - 1;
+  pkt.RECT_Y_UNION.rect_y = rectY - 1;
+  pkt.RECT_Z_UNION.rect_z = rectZ - 1;
+  return pkt;
+}
+
 #if SDMA_IS_OSS7
 
 // Build a fused copy + optional wait + optional signal packet (OSS7.0, MI400-series).
@@ -547,6 +586,37 @@ __device__ __forceinline__ void putCounter(SdmaQueueDeviceHandle& handle, void* 
 __device__ __forceinline__ void putCounter(SdmaQueueSingleProducerDeviceHandle& handle, void* dst,
                                            void* src, size_t size, uint64_t* counter) {
   put_signal_counter_impl<true, false, true>(handle, dst, src, size, nullptr, counter);
+}
+
+// --- Free functions (pitched sub-window copy) ---
+
+// Geometry of one sub-window copy; see CreateLargeSubWindowCopyPacket for units.
+struct SubWindow {
+  uint32_t rectX, rectY, rectZ;
+  uint32_t srcPitch, dstPitch;
+  uint64_t srcSlicePitch, dstSlicePitch;
+};
+
+template <typename QueueHandle>
+__device__ __forceinline__ void putSubWindowImpl(QueueHandle& handle, void* dst, const void* src,
+                                                 const SubWindow& w) {
+  uint64_t offset = 0;
+  auto base = handle.ReserveQueueSpace(sizeof(SDMA_PKT_LINEAR_LARGE_SUB_WINDOW_COPY), offset);
+  uint64_t pendingWptr = base;
+  auto pkt = CreateLargeSubWindowCopyPacket(src, dst, w.rectX, w.rectY, w.rectZ, w.srcPitch, w.dstPitch,
+                                            w.srcSlicePitch, w.dstSlicePitch);
+  handle.placePacket(pkt, pendingWptr, offset);
+  handle.submitPacket(base, pendingWptr);
+}
+
+__device__ __forceinline__ void putSubWindow(SdmaQueueDeviceHandle& handle, void* dst, const void* src,
+                                             const SubWindow& w) {
+  putSubWindowImpl(handle, dst, src, w);
+}
+
+__device__ __forceinline__ void putSubWindow(SdmaQueueSingleProducerDeviceHandle& handle, void* dst,
+                                             const void* src, const SubWindow& w) {
+  putSubWindowImpl(handle, dst, src, w);
 }
 
 // Backward-compatible alias

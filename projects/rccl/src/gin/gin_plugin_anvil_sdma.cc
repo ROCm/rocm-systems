@@ -483,6 +483,23 @@ static uint32_t ginAnvilIpcSignalPeerFromEnv() {
   return atoi(e) != 0 ? 1u : 0u;
 }
 
+static bool ginAnvilEnvFlagOn(const char* name, bool defaultVal) {
+  const char* e = getenv(name);
+  if (!e || !e[0]) return defaultVal;
+  if (e[0] == '0' && e[1] == '\0') return false;
+  return atoi(e) != 0;
+}
+
+// NCCL_GIN_ANVIL_SDMA_TILE (default 1): native putTile/getTile path.
+// NCCL_GIN_ANVIL_SDMA_TILE_SUBWINDOW (default 1): LINEAR_LARGE_SUB_WINDOW packets
+// for SDMA tiles; 0 posts one linear copy per contiguous run.
+static uint32_t ginAnvilTileDisableFromEnv() {
+  uint32_t bits = 0;
+  if (!ginAnvilEnvFlagOn("NCCL_GIN_ANVIL_SDMA_TILE", true)) bits |= NCCL_GIN_ANVIL_SDMA_TILE_DISABLE_NATIVE;
+  if (!ginAnvilEnvFlagOn("NCCL_GIN_ANVIL_SDMA_TILE_SUBWINDOW", true)) bits |= NCCL_GIN_ANVIL_SDMA_TILE_DISABLE_SUBWINDOW;
+  return bits;
+}
+
 static bool ginAnvilConnCheckEnabledFromEnv() {
   const char* e = getenv("NCCL_GIN_ANVIL_SDMA_CONN_CHECK");
   if (!e || !e[0]) return true;
@@ -1546,6 +1563,7 @@ static ncclResult_t ginAnvilCreateContext(void* collComm, ncclGinConfig_t* confi
     gpuCtx->splitSegments = ctx->splitSegments;
     gpuCtx->splitPeers = ctx->splitPeers;
     gpuCtx->splitMinBytes = splitMinBytes;
+    gpuCtx->tileDisable = ginAnvilTileDisableFromEnv();
     gpuCtx->counters =
         ctx->counters != nullptr ? ctx->counters + (size_t)contextId * (size_t)config->nCounters : nullptr;
     ncclGinAnvilIpcTableGetDevice(&gpuCtx->ipcTable, &gpuCtx->ipcTableCount);
@@ -1573,10 +1591,11 @@ static ncclResult_t ginAnvilCreateContext(void* collComm, ncclGinConfig_t* confi
   *outDevHandle = ctx->devHandle;
   INFO(NCCL_INIT,
        "GIN anvil-sdma: context created (v%d, %d logical contexts, %d signals, %d counters, sdmaThreshold=%u, "
-       "%d channels, spread=%d, fusedSignal=%u, split=%d of %d queues from %u bytes)",
+       "%d channels, spread=%d, fusedSignal=%u, split=%d of %d queues from %u bytes, tileDisable=0x%x)",
        NCCL_GIN_ANVIL_SDMA_NET_VERSION, ctx->nContexts, config->nSignals, config->nCounters,
        ctx->gpuCtxHost[0].sdmaThreshold, ctx->numChannels, ctx->gpuCtxHost[0].sdmaChannelStride,
-       ctx->gpuCtxHost[0].fusedSdmaSignal, ctx->splitSegments, ctx->splitQueueCount, splitMinBytes);
+       ctx->gpuCtxHost[0].fusedSdmaSignal, ctx->splitSegments, ctx->splitQueueCount, splitMinBytes,
+       ctx->gpuCtxHost[0].tileDisable);
   return ncclSuccess;
 
 fail:

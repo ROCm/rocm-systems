@@ -12,6 +12,8 @@
 #include "../net_device.h"
 #include "../utility.h"
 #include "gin_device_host_common.h"
+#include "gin_tile.h"
+#include "../coop.h"
 
 #if CUDA_VERSION >= 12080 && __CUDA_ARCH__ >= 900
 #define NCCL_GIN_HAS_FENCE_ACQUIRE_RELEASE_PTX 1
@@ -186,6 +188,94 @@ struct ncclGinApi_PutValue {
                                       bool hasDescriptor, ncclGinDescriptorSmem* descriptor,
                                       cuda::thread_scope required, cuda::thread_scope given,
                                       uint32_t optFlags = ncclGinOptFlagsDefault);
+};
+
+// Tile put/get (ncclGin::putTile / getTile). Unlike the other ops these
+// primary templates carry a generic implementation, used by every backend that
+// does not specialize them: thread 0 of the Coop issues one ncclGinApi_Put/Get
+// per contiguous run of the tile. The remote signal and local counter ride on
+// the last run only (same contract as the multi-segment put), and the release
+// fence requested by the caller is applied to the first run.
+//
+// All Coop threads enter call(); a specialization may use them to parallelize.
+// Offsets are byte offsets of the tile origin within the backend windows.
+template <ncclNetDeviceType backend, typename Coop>
+NCCL_DEVICE_INLINE void ncclGinPutTileGeneric(ncclGinCtx ctx, Coop coop, int peer, ncclGinWindow_t dstWin,
+                                              size_t dstOff, ncclGinWindow_t srcWin, size_t srcOff,
+                                              const ncclGinTileDesc& tile, ncclGinSignalDescriptor signal,
+                                              ncclGinSignalOp_t signalOp, uint64_t signalOpArg, bool hasCounter,
+                                              ncclGinCounter_t counterId, bool hasDescriptor,
+                                              ncclGinDescriptorSmem* descriptor, cuda::thread_scope required,
+                                              cuda::thread_scope given, uint32_t optFlags) {
+  if (coop.thread_rank() != 0) return;
+  const size_t nRuns = ncclGinTileNumRuns(tile);
+  const bool hasSignal = signal.type != NCCL_GIN_SIGNAL_TYPE_NONE;
+  if (nRuns == 0) {
+    // Empty tile: still deliver the completion actions.
+    if (hasSignal || hasCounter) {
+      ncclGinApi_Put<backend>::call(ctx, ncclCoopThread(), peer, /*hasWins=*/false, nullptr, 0, nullptr, 0, 0, signal,
+                                    signalOp, signalOpArg, hasCounter, counterId, hasDescriptor, descriptor, required,
+                                    given, optFlags);
+    }
+    return;
+  }
+  ncclGinSignalDescriptor noSignal = signal;
+  noSignal.type = NCCL_GIN_SIGNAL_TYPE_NONE;
+  cuda::thread_scope runRequired = required;
+  for (size_t r = 0; r < nRuns; r++) {
+    size_t dRun, sRun;
+    ncclGinTileRunAt(tile, r, &dRun, &sRun);
+    const bool last = (r + 1 == nRuns);
+    ncclGinApi_Put<backend>::call(ctx, ncclCoopThread(), peer, /*hasWins=*/true, dstWin, dstOff + dRun, srcWin,
+                                  srcOff + sRun, tile.unitBytes, last ? signal : noSignal, signalOp, signalOpArg,
+                                  last ? hasCounter : false, counterId, hasDescriptor, descriptor, runRequired, given,
+                                  optFlags);
+    runRequired = cuda::thread_scope_thread;
+  }
+}
+
+// tile.dstStride describes the local side, tile.srcStride the remote side.
+template <ncclNetDeviceType backend, typename Coop>
+NCCL_DEVICE_INLINE void ncclGinGetTileGeneric(ncclGinCtx ctx, Coop coop, int peer, ncclGinWindow_t remoteWin,
+                                              size_t remoteOff, ncclGinWindow_t localWin, size_t localOff,
+                                              const ncclGinTileDesc& tile, bool hasDescriptor,
+                                              ncclGinDescriptorSmem* descriptor, uint32_t optFlags) {
+  if (coop.thread_rank() != 0) return;
+  const size_t nRuns = ncclGinTileNumRuns(tile);
+  for (size_t r = 0; r < nRuns; r++) {
+    size_t lRun, rRun;
+    ncclGinTileRunAt(tile, r, &lRun, &rRun);
+    ncclGinApi_Get<backend>::call(ctx, ncclCoopThread(), peer, remoteWin, remoteOff + rRun, localWin, localOff + lRun,
+                                  tile.unitBytes, hasDescriptor, descriptor, optFlags);
+  }
+}
+
+template <ncclNetDeviceType backend>
+struct ncclGinApi_PutTile {
+  template <typename Coop>
+  NCCL_DEVICE_INLINE static void call(ncclGinCtx ctx, Coop coop, int peer, ncclGinWindow_t dstWin, size_t dstOff,
+                                      ncclGinWindow_t srcWin, size_t srcOff, const ncclGinTileDesc& tile,
+                                      ncclGinSignalDescriptor signal, ncclGinSignalOp_t signalOp,
+                                      uint64_t signalOpArg, bool hasCounter, ncclGinCounter_t counterId,
+                                      bool hasDescriptor, ncclGinDescriptorSmem* descriptor,
+                                      cuda::thread_scope required, cuda::thread_scope given,
+                                      uint32_t optFlags = ncclGinOptFlagsDefault) {
+    ncclGinPutTileGeneric<backend>(ctx, coop, peer, dstWin, dstOff, srcWin, srcOff, tile, signal, signalOp,
+                                   signalOpArg, hasCounter, counterId, hasDescriptor, descriptor, required, given,
+                                   optFlags);
+  }
+};
+
+template <ncclNetDeviceType backend>
+struct ncclGinApi_GetTile {
+  template <typename Coop>
+  NCCL_DEVICE_INLINE static void call(ncclGinCtx ctx, Coop coop, int peer, ncclGinWindow_t remoteWin,
+                                      size_t remoteOff, ncclGinWindow_t localWin, size_t localOff,
+                                      const ncclGinTileDesc& tile, bool hasDescriptor,
+                                      ncclGinDescriptorSmem* descriptor, uint32_t optFlags = ncclGinOptFlagsDefault) {
+    ncclGinGetTileGeneric<backend>(ctx, coop, peer, remoteWin, remoteOff, localWin, localOff, tile, hasDescriptor,
+                                   descriptor, optFlags);
+  }
 };
 
 struct ncclGinOffsetPtr {

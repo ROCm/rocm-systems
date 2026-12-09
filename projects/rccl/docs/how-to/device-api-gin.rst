@@ -259,6 +259,54 @@ Do not issue a strong action from a device communicator created with
 deprecated. Their strength is selected globally by
 ``ginStrongSignalsRequired``; new code should use an explicit type.
 
+Transfer strided tiles
+======================
+
+``putTile`` and ``getTile`` move a 1- to 4-dimensional strided sub-array in a
+single call, instead of one ``put`` per row. They follow the rocSHMEM tile API
+(``rocshmem_tile_put``): dimension ``ndim-1`` is the innermost, extents and
+strides are counted in elements, and each side has its own strides.
+``dstOffset`` and ``srcOffset`` are byte offsets of the tile origin within the
+windows, as for ``put``.
+
+.. code-block:: cpp
+
+   // Send a 64 x 32 float block from a 40-column source array into a
+   // 48-column destination array on the peer.
+   const size_t extents[2]    = {64, 32};
+   const size_t dstStrides[2] = {48, 1};
+   const size_t srcStrides[2] = {40, 1};
+   gin.putTile(team, peer,
+               dstWin, dstOffset, dstStrides,
+               srcWin, srcOffset, srcStrides,
+               extents, /*ndim=*/2, sizeof(float),
+               ncclGin_WeakSignalInc{/*signal=*/0}, ncclGin_None{},
+               ncclCoopCta());
+   gin.flush(ncclCoopCta());
+
+Completion matches ``put``. The remote action is delivered after the whole
+tile has landed, and the local action fires once the whole source tile has
+been consumed. ``getTile`` completes on ``flush``, as ``get`` does. All
+threads of ``coop`` must make the call with the same arguments. The stride and
+extent arrays only need to be readable by those threads, so registers, LDS or
+global memory all work.
+
+Dimensions with extent 1 are dropped. Dimensions that are packed on both sides
+are merged into longer contiguous runs, so a fully packed tile becomes a
+single ``put``. How the remaining runs are moved depends on the backend:
+
+* **Anvil SDMA (type 7)**. Tiles at or below ``NCCL_GIN_ANVIL_SDMA_THRESHOLD``
+  bytes are copied with IPC stores spread over every ``coop`` thread. Larger
+  tiles are sent as SDMA ``LINEAR_LARGE_SUB_WINDOW`` packets, one per 2-D or
+  3-D box (a 4-D tile loops over its outermost dimension). Boxes are capped
+  at 128 MiB each. When there is more than one box, the ``coop`` threads post
+  them in parallel.
+* **Other backends**. Thread 0 of ``coop`` issues one ``put`` or ``get`` per
+  contiguous run. The signal and counter are attached to the last run only.
+
+Windows backed by host memory (``ncclGin_SegmentMixed`` or
+``ncclGin_SegmentHostNuma``) always take the per-run path through ``put``.
+
 Stream capture
 ==============
 

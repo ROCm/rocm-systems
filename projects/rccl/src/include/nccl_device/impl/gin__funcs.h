@@ -12,6 +12,7 @@
 #ifdef __CUDACC__
 #include "nccl_device/gin/gin_device_api.h"
 #include <new>
+#include <type_traits>
 
 namespace nccl {
 namespace gin {
@@ -1041,6 +1042,95 @@ NCCL_DEVICE_INLINE void ncclGin_BackendMask<beMask>::resetSignal(ncclWindow_t si
   ncclGinCall<ncclGinApi_ResetSignal>(this->_makeCtx(), signal);
 }
 
+#endif
+
+#ifdef __CUDACC__
+template <unsigned beMask>
+template <typename RemoteAction, typename LocalAction, typename Coop, typename DescriptorSmem, typename SegmentType>
+NCCL_DEVICE_INLINE void ncclGin_BackendMask<beMask>::putTile(
+  ncclTeam team, int peer, ncclWindow_t dstWin, size_t dstOffset, const size_t* dstStrides, ncclWindow_t srcWin,
+  size_t srcOffset, const size_t* srcStrides, const size_t* extents, int ndim, size_t elemSize,
+  RemoteAction remoteAction, LocalAction localAction, Coop coop, DescriptorSmem descriptor,
+  cuda::thread_scope givenRelease, cuda::thread_scope requiredRelease, uint32_t optFlags, SegmentType bufType) const {
+  using nccl::utility::loadConst;
+  using nccl::gin::internal::teamRankToGinRank;
+  ncclGinTileDesc tile;
+  coop.sync();
+  if (!ncclGinTileMake(&tile, dstStrides, srcStrides, extents, ndim, elemSize)) __builtin_trap();
+
+  const bool singleSegment = ncclGin_isDeviceOnly(bufType) || (srcWin->numSegments == 1 && dstWin->numSegments == 1);
+  if (singleSegment) {
+    ncclGinCall<ncclGinApi_PutTile>(
+      this->_makeCtx(), coop, teamRankToGinRank(this->comm, team, peer),
+      nccl::gin::internal::getGinWindow(dstWin, this->comm.backendIndex, this->connectionId),
+      4096 * size_t(loadConst(&dstWin->ginOffset4K)) + dstOffset,
+      nccl::gin::internal::getGinWindow(srcWin, this->comm.backendIndex, this->connectionId),
+      4096 * size_t(loadConst(&srcWin->ginOffset4K)) + srcOffset, tile,
+      ncclGin_getSignalDescriptor(*this, remoteAction), ncclGin_getSignalOp(remoteAction),
+      ncclGin_getSignalOpArg(remoteAction), ncclGin_isCounter(localAction), ncclGin_getCounterId(*this, localAction),
+      ncclGin_isDescriptor(descriptor), ncclGin_getDescriptor(descriptor),
+      ncclGin_isDeviceOnly(bufType) ? requiredRelease : cuda::thread_scope_system, givenRelease, optFlags);
+  } else if (coop.thread_rank() == 0) {
+    // Multi-segment windows: issue one segment-aware put() per contiguous run;
+    // the completion actions ride on the last run.
+    const size_t nRuns = ncclGinTileNumRuns(tile);
+    if (nRuns == 0) {
+      // Empty tile: only the remote action can be delivered without data.
+      if constexpr (!std::is_same<RemoteAction, ncclGin_None>::value) {
+        this->signal(team, peer, remoteAction, ncclCoopThread(), descriptor, givenRelease, requiredRelease, optFlags);
+      }
+    }
+    cuda::thread_scope runRequired = requiredRelease;
+    for (size_t r = 0; r < nRuns; r++) {
+      size_t dRun, sRun;
+      ncclGinTileRunAt(tile, r, &dRun, &sRun);
+      if (r + 1 == nRuns) {
+        this->put(team, peer, dstWin, dstOffset + dRun, srcWin, srcOffset + sRun, tile.unitBytes, remoteAction,
+                  localAction, ncclCoopThread(), descriptor, givenRelease, runRequired, optFlags, bufType);
+      } else {
+        this->put(team, peer, dstWin, dstOffset + dRun, srcWin, srcOffset + sRun, tile.unitBytes, ncclGin_None{},
+                  ncclGin_None{}, ncclCoopThread(), descriptor, givenRelease, runRequired, optFlags, bufType);
+      }
+      runRequired = cuda::thread_scope_thread;
+    }
+  }
+  coop.sync();
+}
+
+template <unsigned beMask>
+template <typename Coop, typename DescriptorSmem, typename SegmentType>
+NCCL_DEVICE_INLINE void ncclGin_BackendMask<beMask>::getTile(
+  ncclTeam team, int peer, ncclWindow_t remoteWnd, size_t remoteOffset, const size_t* remoteStrides,
+  ncclWindow_t localWnd, size_t localOffset, const size_t* localStrides, const size_t* extents, int ndim,
+  size_t elemSize, Coop coop, DescriptorSmem descriptor, uint32_t optFlags, SegmentType bufType) const {
+  using nccl::utility::loadConst;
+  using nccl::gin::internal::teamRankToGinRank;
+  // Descriptor "dst" side is the local buffer, "src" side the remote buffer.
+  ncclGinTileDesc tile;
+  coop.sync();
+  if (!ncclGinTileMake(&tile, localStrides, remoteStrides, extents, ndim, elemSize)) __builtin_trap();
+
+  const bool singleSegment =
+    ncclGin_isDeviceOnly(bufType) || (remoteWnd->numSegments == 1 && localWnd->numSegments == 1);
+  if (singleSegment) {
+    ncclGinCall<ncclGinApi_GetTile>(
+      this->_makeCtx(), coop, teamRankToGinRank(this->comm, team, peer),
+      nccl::gin::internal::getGinWindow(remoteWnd, this->comm.backendIndex, this->connectionId),
+      4096 * size_t(loadConst(&remoteWnd->ginOffset4K)) + remoteOffset,
+      nccl::gin::internal::getGinWindow(localWnd, this->comm.backendIndex, this->connectionId),
+      4096 * size_t(loadConst(&localWnd->ginOffset4K)) + localOffset, tile, ncclGin_isDescriptor(descriptor),
+      ncclGin_getDescriptor(descriptor), optFlags);
+  } else if (coop.thread_rank() == 0) {
+    const size_t nRuns = ncclGinTileNumRuns(tile);
+    for (size_t r = 0; r < nRuns; r++) {
+      size_t lRun, rRun;
+      ncclGinTileRunAt(tile, r, &lRun, &rRun);
+      this->get(team, peer, remoteWnd, remoteOffset + rRun, localWnd, localOffset + lRun, tile.unitBytes,
+                ncclCoopThread(), descriptor, optFlags, bufType);
+    }
+  }
+  coop.sync();
+}
 #endif
 
 #endif // _NCCL_DEVICE_GIN_SESSION__FUNCS_H_

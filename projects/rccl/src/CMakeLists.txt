@@ -307,6 +307,7 @@ set(SRC_FILES
   include/nccl_device/gin/gin_device_api.h
   include/nccl_device/gin/gin_device_common.h
   include/nccl_device/gin/gin_device_host_common.h
+  include/nccl_device/gin/gin_tile.h
   include/nccl_device/gin/proxy/gin_proxy.h
   include/nccl_device/gin/proxy/gin_proxy_device_host_common.h
   # rocshmem GDA + Anvil SDMA device headers are GIN-only: appended in the
@@ -734,6 +735,7 @@ if(ENABLE_ROCSHMEM_GIN)
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_ipc_table_device.h
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_sdma.h
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_sdma_put_policy.h
+    src/include/nccl_device/gin/anvil_sdma/gin_anvil_sdma_tile.h
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_sdma_device_host_common.h
     src/include/nccl_device/gin/rocshmem_gda/gin_rocshmem_device_host_common_gda.h
     src/include/nccl_device/gin/rocshmem_gda/gin_rocshmem_gda.h

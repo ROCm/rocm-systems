@@ -709,5 +709,145 @@ TEST_F(GinBackendMaskDispatchTest, DevicePutUsesWindowOfItsBackendIndex) {
   }
 }
 
+// ---- putTile: front end + generic per-run fallback (ncclGinApi_PutTile primary template) ----
+
+struct TileArgs {
+  size_t ext[4];
+  size_t dstStrides[4];
+  size_t srcStrides[4];
+  int ndim;
+  size_t elemSize;
+};
+
+template <typename Segment, typename RemoteAction, typename LocalAction>
+__global__ void kernelBackendMaskPutTile(ncclDevComm comm, ncclWindow_t dstWin, ncclWindow_t srcWin, PutArgs args,
+                                         TileArgs tile, RemoteAction remoteAction, LocalAction localAction) {
+  if (blockIdx.x != 0) {
+    return;
+  }
+  ncclGin net(comm, 0);
+  // All threads of the block form the Coop: the generic fallback must still issue each run exactly once.
+  net.putTile(ncclTeamWorld(comm), args.peer, dstWin, args.dstOff, tile.dstStrides, srcWin, args.srcOff,
+              tile.srcStrides, tile.ext, tile.ndim, tile.elemSize, remoteAction, localAction, ncclCoopCta{},
+              ncclGin_None{}, args.given, args.required, args.optFlags, Segment{});
+}
+
+class GinBackendMaskPutTileTest : public GinBackendMaskDispatchTest {
+protected:
+  template <typename Segment, typename RemoteAction, typename LocalAction>
+  std::vector<PutRecord> runPutTile(const ncclDevComm& comm, const PutArgs& args, const TileArgs& tile,
+                                    RemoteAction remote, LocalAction local) {
+    d_records_.zero();
+    kernelBackendMaskPutTile<Segment><<<1, 64>>>(comm, d_dstWin_.ptr, d_srcWin_.ptr, args, tile, remote, local);
+    syncAndCheck();
+    if (HasFatalFailure()) {
+      return std::vector<PutRecord>(kNumRecords);
+    }
+    return d_records_.copyTo();
+  }
+};
+
+// A strided 2-D tile becomes one backend put per row, signal and counter on the last row only, and the caller's
+// release scope on the first row only.
+TEST_F(GinBackendMaskPutTileTest, StridedTileIssuesOnePutPerRow) {
+  const PutArgs args = defaultArgs();
+  const TileArgs tile{{3, 8}, {32, 1}, {16, 1}, 2, 4};  // rows of 32 B, 128 B apart on dst, 64 B apart on src
+  std::vector<ExpectedChunk> chunks;
+  for (size_t r = 0; r < 3; ++r) {
+    chunks.push_back({kDstToken, ginOffset(kDstOffset4K, args.dstOff) + r * 128, kSrcToken,
+                      ginOffset(kSrcOffset4K, args.srcOff) + r * 64, 32,
+                      r == 0 ? args.required : cuda::thread_scope_thread});
+  }
+  expectChunks(runPutTile<ncclGin_SegmentDevice>(makeComm(NCCL_NET_DEVICE_GIN_GPI), args, tile,
+                                                 ncclGin_SignalInc{args.signalId}, ncclGin_CounterInc{args.counterId}),
+               kGpiSlot, args, chunks, NCCL_GIN_SIGNAL_TYPE_INDEXED, ncclGinSignalInc, /*signalOpArg=*/1,
+               /*strongSignals=*/true, /*lastHasCounter=*/true);
+}
+
+// Packed dims fold into one run: a fully packed tile is a single put of the whole tile, and a 4-D tile whose two
+// outer dims are mutually packed issues one put per merged row.
+TEST_F(GinBackendMaskPutTileTest, PackedDimsMerge) {
+  const PutArgs args = defaultArgs();
+  {
+    SCOPED_TRACE("contiguous");
+    const TileArgs tile{{2, 1, 8}, {8, 8, 1}, {8, 8, 1}, 3, 2};
+    expectChunks(runPutTile<ncclGin_SegmentDevice>(makeComm(NCCL_NET_DEVICE_GIN_EFA_GDA), args, tile,
+                                                   ncclGin_SignalInc{args.signalId}, ncclGin_None{}),
+                 kEfaSlot, args,
+                 {{kDstToken, ginOffset(kDstOffset4K, args.dstOff), kSrcToken, ginOffset(kSrcOffset4K, args.srcOff),
+                   32, args.required}},
+                 NCCL_GIN_SIGNAL_TYPE_INDEXED, ncclGinSignalInc, 1, true, false);
+  }
+  {
+    SCOPED_TRACE("4-D, outer dims merge");
+    // dims (2, 2, 2, 4) elem 1: the innermost dim is packed (4 B runs) but dim 2 is padded on dst (stride 8 > 4);
+    // dims 0..2 are mutually packed on both sides and merge into one dim of 8 runs.
+    const TileArgs tile{{2, 2, 2, 4}, {32, 16, 8, 1}, {16, 8, 4, 1}, 4, 1};
+    const std::vector<PutRecord> rec = runPutTile<ncclGin_SegmentDevice>(makeComm(NCCL_NET_DEVICE_GIN_GPI), args,
+                                                                         tile, ncclGin_None{}, ncclGin_None{});
+    expectOnlyCalled(rec, kGpiSlot, 8);
+    for (int r = 0; r < 8; ++r) {
+      const PutRecord& p = rec[logIndex(kGpiSlot, r)];
+      EXPECT_EQ(p.bytes, 4u) << r;
+      EXPECT_EQ(p.dstOff, ginOffset(kDstOffset4K, args.dstOff) + size_t(r) * 8) << r;
+      EXPECT_EQ(p.srcOff, ginOffset(kSrcOffset4K, args.srcOff) + size_t(r) * 4) << r;
+    }
+  }
+}
+
+// An empty tile still delivers the remote signal, as a data-less put.
+TEST_F(GinBackendMaskPutTileTest, EmptyTileStillSignals) {
+  const PutArgs args = defaultArgs();
+  const TileArgs tile{{0, 8}, {8, 1}, {8, 1}, 2, 4};
+  const std::vector<PutRecord> rec = runPutTile<ncclGin_SegmentDevice>(
+      makeComm(NCCL_NET_DEVICE_GIN_GPI), args, tile, ncclGin_SignalInc{args.signalId}, ncclGin_None{});
+  expectOnlyCalled(rec, kGpiSlot, 1);
+  EXPECT_EQ(rec[kGpiSlot].bytes, 0u);
+  EXPECT_EQ(rec[kGpiSlot].dstWin, nullptr);
+  EXPECT_EQ(rec[kGpiSlot].signalType, NCCL_GIN_SIGNAL_TYPE_INDEXED);
+  EXPECT_EQ(rec[kGpiSlot].signalId, args.signalId);
+}
+
+// Multi-segment windows route each row through the segment-aware put(); a row may land in a later segment.
+TEST_F(GinBackendMaskPutTileTest, MultiSegmentRoutesRowsThroughPut) {
+  constexpr uintptr_t kS0 = 0x5C6100, kS1 = 0x5C6200, kD0 = 0xD56100, kD1 = 0xD56200;
+  ASSERT_NO_FATAL_FAILURE(uploadMultiSegmentWindow(d_srcWin_, d_srcSegs_, kSrcToken, 0,
+                                                   {{kS0, 256, kDev}, {kS1, 256, kDev}}));
+  ASSERT_NO_FATAL_FAILURE(uploadMultiSegmentWindow(d_dstWin_, d_dstSegs_, kDstToken, 0,
+                                                   {{kD0, 256, kDev}, {kD1, 256, kDev}}));
+  PutArgs args = defaultArgs();
+  args.dstOff = 0;
+  args.srcOff = 0;
+  const TileArgs tile{{3, 8}, {25, 1}, {50, 1}, 2, 4};  // rows of 32 B; dst 100 B apart, src 200 B apart
+  const std::vector<ExpectedChunk> chunks = {
+      {kD0, 0, kS0, 0, 32, args.required},
+      {kD0, 100, kS0, 200, 32, cuda::thread_scope_thread},
+      {kD0, 200, kS1, 144, 32, cuda::thread_scope_thread},
+  };
+  const std::vector<PutRecord> rec =
+      runPutTile<ncclGin_SegmentMixed>(makeComm(NCCL_NET_DEVICE_GIN_EFA_GDA), args, tile,
+                                       ncclGin_SignalInc{args.signalId}, ncclGin_CounterInc{args.counterId});
+  expectOnlyCalled(rec, kEfaSlot, 3);
+  for (size_t i = 0; i < chunks.size(); ++i) {
+    SCOPED_TRACE(::testing::Message() << "row " << i);
+    const PutRecord& p = rec[logIndex(kEfaSlot, static_cast<int>(i))];
+    const bool last = i + 1 == chunks.size();
+    EXPECT_EQ(p.dstWin, reinterpret_cast<ncclGinWindow_t>(chunks[i].dstToken));
+    EXPECT_EQ(p.dstOff, chunks[i].dstOff);
+    EXPECT_EQ(p.srcWin, reinterpret_cast<ncclGinWindow_t>(chunks[i].srcToken));
+    EXPECT_EQ(p.srcOff, chunks[i].srcOff);
+    EXPECT_EQ(p.bytes, chunks[i].bytes);
+    EXPECT_EQ(p.required, chunks[i].required);
+    // Intermediate rows go through put(..., ncclGin_None, ncclGin_None): no signal, no counter.
+    EXPECT_EQ(p.signalType, last ? NCCL_GIN_SIGNAL_TYPE_INDEXED : NCCL_GIN_SIGNAL_TYPE_NONE);
+    EXPECT_EQ(p.hasCounter, last);
+    if (last) {
+      EXPECT_EQ(p.signalId, args.signalId);
+      EXPECT_EQ(p.signalOp, ncclGinSignalInc);
+      EXPECT_EQ(p.counterId, args.counterId);
+    }
+  }
+}
+
 }  // namespace
 }  // namespace RcclUnitTesting

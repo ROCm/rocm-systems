@@ -2990,6 +2990,320 @@ TEST_F(GinAnvilSdmaTemplateTest, OwnedDirtyMask_SplitsPeersAcrossWords) {
   }
 }
 
+// ---- PutTile / GetTile (gin_anvil_sdma_tile.h) ----
+
+struct TileSpec {
+  size_t ext[4];
+  size_t dstStrides[4];
+  size_t srcStrides[4];
+  int ndim;
+  size_t elemSize;
+  size_t dstOff;
+  size_t srcOff;
+};
+
+constexpr size_t kTileBuf = 1024;
+
+// Byte-level reference copy of a tile; returns the expected destination buffer.
+static std::vector<uint8_t> tileReference(const TileSpec& t, const std::vector<uint8_t>& src,
+                                          std::vector<uint8_t> dst) {
+  size_t total = 1;
+  for (int i = 0; i < t.ndim; ++i) total *= t.ext[i];
+  for (size_t e = 0; e < total; ++e) {
+    size_t rem = e, dOff = t.dstOff, sOff = t.srcOff;
+    for (int k = t.ndim - 1; k >= 0; --k) {
+      const size_t idx = rem % t.ext[k];
+      rem /= t.ext[k];
+      dOff += idx * t.dstStrides[k] * t.elemSize;
+      sOff += idx * t.srcStrides[k] * t.elemSize;
+    }
+    for (size_t b = 0; b < t.elemSize; ++b) dst[dOff + b] = src[sOff + b];
+  }
+  return dst;
+}
+
+static std::vector<uint8_t> tilePattern() {
+  std::vector<uint8_t> v(kTileBuf);
+  for (size_t i = 0; i < kTileBuf; ++i) v[i] = static_cast<uint8_t>(i * 7 + 3);
+  return v;
+}
+
+// Put: dst resolves through the IPC table, signals[1] is the remote signal cell. Get: the remote (src) window
+// resolves through remote_vas[peer 1].
+struct TileEnv {
+  DeviceBuffer<uint8_t> src{kTileBuf};
+  DeviceBuffer<uint8_t> dst{kTileBuf};
+  DeviceBuffer<uint64_t> signals{2};
+  DeviceBuffer<uint64_t> dirty{1};
+  DeviceBuffer<uint64_t> counters{1};
+  DeviceBuffer<uintptr_t> remoteVas{2};
+  DeviceBuffer<ncclGinAnvilIpcBufEntry> entry{2};
+  DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> q{1};
+  DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> row{2};
+  DeviceBuffer<TemplateHarness> h{1};
+  TemplateHarness host{};
+  std::vector<uint8_t> srcHost = tilePattern();
+
+  TileEnv(uint32_t threshold, uint32_t tileDisable = 0) {
+    src.copyFrom(srcHost);
+    dst.zero();
+    signals.zero();
+    dirty.zero();
+    counters.zero();
+    uploadHarness(&h, &host, &src, &dst, &entry, &q, &row, static_cast<int>(threshold));
+    host.ctx.fusedSdmaSignal = 0;
+    host.ctx.tileDisable = tileDisable;
+    host.ctx.signals = signals.ptr;
+    host.ctx.nSignals = 2;
+    host.ctx.sdmaDirty = dirty.ptr;
+    host.ctx.counters = counters.ptr;
+    mapIpcToTwo(&host, &entry, &dst, kTileBuf, &signals, 2 * sizeof(uint64_t));
+    remoteVas.copyFrom(std::vector<uintptr_t>{0, reinterpret_cast<uintptr_t>(src.ptr)});
+    host.srcMh.remote_vas = remoteVas.ptr;
+    h.upload(host);
+    resetQuietCount();
+  }
+};
+
+__global__ void kernelPutTile(TemplateHarness* h, TileSpec t, bool signal, bool counter) {
+  ncclGinCtx ginCtx{};
+  ginCtx.handle = &h->ctx;
+  ginCtx.nRanks = 2;
+  ncclGinTileDesc tile;
+  ncclGinTileMake(&tile, t.dstStrides, t.srcStrides, t.ext, t.ndim, t.elemSize);
+  ncclGinSignalDescriptor sig{};
+  sig.type = signal ? NCCL_GIN_SIGNAL_TYPE_INDEXED : NCCL_GIN_SIGNAL_TYPE_NONE;
+  sig.indexedSignal.signalId = 1;
+  ncclGinApi_PutTile<NCCL_NET_DEVICE_GIN_ANVIL_SDMA>::call(
+      ginCtx, ncclCoopCta{}, 1, reinterpret_cast<ncclGinWindow_t>(&h->dstMh), t.dstOff,
+      reinterpret_cast<ncclGinWindow_t>(&h->srcMh), t.srcOff, tile, sig, ncclGinSignalInc, 0, counter, 0, false,
+      nullptr, cuda::thread_scope_device, cuda::thread_scope_thread);
+}
+
+// For get, TileSpec.dst* is the local side and src* the remote side.
+__global__ void kernelGetTile(TemplateHarness* h, TileSpec t) {
+  ncclGinCtx ginCtx{};
+  ginCtx.handle = &h->ctx;
+  ginCtx.nRanks = 2;
+  ncclGinTileDesc tile;
+  ncclGinTileMake(&tile, t.dstStrides, t.srcStrides, t.ext, t.ndim, t.elemSize);
+  ncclGinApi_GetTile<NCCL_NET_DEVICE_GIN_ANVIL_SDMA>::call(ginCtx, ncclCoopCta{}, 1,
+                                                          reinterpret_cast<ncclGinWindow_t>(&h->srcMh), t.srcOff,
+                                                          reinterpret_cast<ncclGinWindow_t>(&h->dstMh), t.dstOff,
+                                                          tile, false, nullptr);
+}
+
+// 2-D, rows of 24 B: dst pitch 40 B, src pitch 28 B.
+static TileSpec tile2D() {
+  return TileSpec{{5, 6}, {10, 1}, {7, 1}, 2, 4, 16, 8};
+}
+
+// 4-D with padding at every level: unit 8 B; dims (2, 3, 4) remain -> two 8x4x3 sub-window boxes.
+static TileSpec tile4D() {
+  return TileSpec{{2, 3, 4, 8}, {200, 50, 10, 1}, {120, 40, 8, 1}, 4, 1, 0, 0};
+}
+
+static void expectTileData(TileEnv& env, const TileSpec& t) {
+  const std::vector<uint8_t> want = tileReference(t, env.srcHost, std::vector<uint8_t>(kTileBuf, 0));
+  const std::vector<uint8_t> got = env.dst.copyTo();
+  for (size_t i = 0; i < kTileBuf; ++i) {
+    ASSERT_EQ(got[i], want[i]) << "byte " << i;
+  }
+}
+
+// Small tiles (<= sdmaThreshold) use IPC loads/stores spread over the Coop; no SDMA, no quiet, data lands.
+TEST_F(GinAnvilSdmaTemplateTest, PutTile_IpcPathSmallTile) {
+  for (const unsigned threads : {1u, 64u, 256u}) {
+    SCOPED_TRACE(::testing::Message() << "threads=" << threads);
+    TileEnv env(/*threshold=*/4096);
+    const TileSpec t = tile2D();
+    kernelPutTile<<<1, threads>>>(env.h.ptr, t, /*signal=*/true, /*counter=*/true);
+    syncAndCheck();
+    expectTileData(env, t);
+    EXPECT_EQ(env.signals.copyTo()[1], 1ULL);
+    EXPECT_EQ(env.counters.download(), 1ULL);
+    EXPECT_EQ(env.dirty.download(), 0ULL);
+    EXPECT_EQ(readQuietCount(), 0ULL);
+  }
+}
+
+// Above the threshold a 2-D tile is a single LINEAR_LARGE_SUB_WINDOW packet, then the unfused signal quiets.
+TEST_F(GinAnvilSdmaTemplateTest, PutTile_SubWindow2DOnePacket) {
+  TileEnv env(/*threshold=*/0);
+  const TileSpec t = tile2D();
+  sdma_anvil::SdmaStubLog log{};
+  {
+    StubRecordOnlyScope recordOnly;
+    ASSERT_TRUE(readStubLog().recordOnly);
+    kernelPutTile<<<1, 64>>>(env.h.ptr, t, /*signal=*/true, /*counter=*/false);
+    syncAndCheck();
+    log = readStubLog();
+  }
+  ASSERT_EQ(log.count, 2U);
+  const sdma_anvil::SdmaStubCall& c = log.calls[0];
+  EXPECT_EQ(c.op, sdma_anvil::kSdmaStubPutSubWindow);
+  EXPECT_EQ(c.dst, static_cast<void*>(env.dst.ptr + t.dstOff));
+  EXPECT_EQ(c.src, static_cast<void*>(env.src.ptr + t.srcOff));
+  EXPECT_EQ(c.size, 24u);
+  EXPECT_EQ(c.rectY, 5u);
+  EXPECT_EQ(c.rectZ, 1u);
+  EXPECT_EQ(c.dstPitch, 40u);
+  EXPECT_EQ(c.srcPitch, 28u);
+  EXPECT_EQ(log.calls[1].op, sdma_anvil::kSdmaStubQuiet);
+  EXPECT_EQ(env.dirty.download(), kPeer1DirtyBit);
+  EXPECT_EQ(env.signals.copyTo()[1], 1ULL);
+}
+
+// A 4-D tile splits on its outermost dim; with a CTA Coop the boxes are posted by different threads.
+TEST_F(GinAnvilSdmaTemplateTest, PutTile_4DSplitsOuterDimAcrossThreads) {
+  for (const unsigned threads : {1u, 64u}) {
+    SCOPED_TRACE(::testing::Message() << "threads=" << threads);
+    TileEnv env(/*threshold=*/0);
+    const TileSpec t = tile4D();
+    sdma_anvil::SdmaStubLog log{};
+    {
+      StubRecordOnlyScope recordOnly;
+      ASSERT_TRUE(readStubLog().recordOnly);
+      kernelPutTile<<<1, threads>>>(env.h.ptr, t, /*signal=*/true, /*counter=*/false);
+      syncAndCheck();
+      log = readStubLog();
+    }
+    ASSERT_EQ(log.count, 3U);
+    std::vector<uintptr_t> dsts;
+    for (int i = 0; i < 2; ++i) {
+      const sdma_anvil::SdmaStubCall& c = log.calls[i];
+      EXPECT_EQ(c.op, sdma_anvil::kSdmaStubPutSubWindow);
+      EXPECT_EQ(c.size, 8u);
+      EXPECT_EQ(c.rectY, 4u);
+      EXPECT_EQ(c.rectZ, 3u);
+      EXPECT_EQ(c.dstPitch, 10u);
+      EXPECT_EQ(c.srcPitch, 8u);
+      EXPECT_EQ(c.dstSlicePitch, 50u);
+      EXPECT_EQ(c.srcSlicePitch, 40u);
+      EXPECT_EQ(reinterpret_cast<uintptr_t>(c.src) - reinterpret_cast<uintptr_t>(env.src.ptr),
+                (reinterpret_cast<uintptr_t>(c.dst) - reinterpret_cast<uintptr_t>(env.dst.ptr)) / 200 * 120);
+      dsts.push_back(reinterpret_cast<uintptr_t>(c.dst) - reinterpret_cast<uintptr_t>(env.dst.ptr));
+    }
+    std::sort(dsts.begin(), dsts.end());
+    EXPECT_EQ(dsts, (std::vector<uintptr_t>{0, 200}));
+    EXPECT_EQ(log.calls[2].op, sdma_anvil::kSdmaStubQuiet) << "the signal fence follows every packet";
+    EXPECT_EQ(env.signals.copyTo()[1], 1ULL);
+  }
+}
+
+// With the stub copying, the SDMA sub-window path moves exactly the tile (2-D, 3-D, 4-D).
+TEST_F(GinAnvilSdmaTemplateTest, PutTile_SubWindowDataLands) {
+  const TileSpec specs[] = {
+      tile2D(),
+      tile4D(),
+      TileSpec{{3, 4, 5}, {60, 12, 2}, {25, 6, 1}, 3, 2, 2, 6},  // strided innermost: 2 B rows
+  };
+  for (const TileSpec& t : specs) {
+    SCOPED_TRACE(::testing::Message() << "ndim=" << t.ndim);
+    TileEnv env(/*threshold=*/0);
+    kernelPutTile<<<1, 64>>>(env.h.ptr, t, /*signal=*/true, /*counter=*/true);
+    syncAndCheck();
+    expectTileData(env, t);
+    EXPECT_EQ(env.signals.copyTo()[1], 1ULL);
+    EXPECT_EQ(env.counters.download(), 1ULL);
+    EXPECT_EQ(env.dirty.download(), kPeer1DirtyBit);
+  }
+}
+
+// NCCL_GIN_ANVIL_SDMA_TILE_SUBWINDOW=0: one linear SDMA copy per run above the threshold, IPC at or below it.
+TEST_F(GinAnvilSdmaTemplateTest, PutTile_SubWindowDisabledUsesLinearRuns) {
+  const TileSpec t = tile2D();
+  {
+    TileEnv env(/*threshold=*/0, NCCL_GIN_ANVIL_SDMA_TILE_DISABLE_SUBWINDOW);
+    sdma_anvil::SdmaStubLog log{};
+    {
+      StubRecordOnlyScope recordOnly;
+      ASSERT_TRUE(readStubLog().recordOnly);
+      kernelPutTile<<<1, 64>>>(env.h.ptr, t, /*signal=*/true, /*counter=*/false);
+      syncAndCheck();
+      log = readStubLog();
+    }
+    ASSERT_EQ(log.count, 6U);
+    std::vector<uintptr_t> dsts;
+    for (int i = 0; i < 5; ++i) {
+      EXPECT_EQ(log.calls[i].op, sdma_anvil::kSdmaStubPut) << i;
+      EXPECT_EQ(log.calls[i].size, 24u) << i;
+      dsts.push_back(reinterpret_cast<uintptr_t>(log.calls[i].dst) - reinterpret_cast<uintptr_t>(env.dst.ptr));
+    }
+    std::sort(dsts.begin(), dsts.end());
+    EXPECT_EQ(dsts, (std::vector<uintptr_t>{16, 56, 96, 136, 176}));
+    EXPECT_EQ(log.calls[5].op, sdma_anvil::kSdmaStubQuiet);
+  }
+  {
+    TileEnv env(/*threshold=*/24, NCCL_GIN_ANVIL_SDMA_TILE_DISABLE_SUBWINDOW);
+    kernelPutTile<<<1, 64>>>(env.h.ptr, t, /*signal=*/true, /*counter=*/false);
+    syncAndCheck();
+    expectTileData(env, t);
+    EXPECT_EQ(env.dirty.download(), 0ULL) << "24 B runs are at the threshold: IPC";
+    EXPECT_EQ(readQuietCount(), 0ULL);
+  }
+}
+
+// NCCL_GIN_ANVIL_SDMA_TILE=0 falls back to one regular Put per run (signal on the last), and a contiguous tile is a
+// single regular Put either way.
+TEST_F(GinAnvilSdmaTemplateTest, PutTile_GenericAndContiguousUseRegularPut) {
+  {
+    TileEnv env(/*threshold=*/0, NCCL_GIN_ANVIL_SDMA_TILE_DISABLE_NATIVE);
+    const TileSpec t = tile2D();
+    kernelPutTile<<<1, 64>>>(env.h.ptr, t, /*signal=*/true, /*counter=*/true);
+    syncAndCheck();
+    expectTileData(env, t);
+    EXPECT_EQ(env.signals.copyTo()[1], 1ULL);
+    EXPECT_EQ(env.counters.download(), 1ULL);
+    EXPECT_EQ(readQuietCount(), 1ULL) << "only the last run carries the signal";
+  }
+  {
+    TileEnv env(/*threshold=*/0);
+    const TileSpec t{{4, 8}, {8, 1}, {8, 1}, 2, 1, 32, 64};
+    sdma_anvil::SdmaStubLog log{};
+    {
+      StubRecordOnlyScope recordOnly;
+      ASSERT_TRUE(readStubLog().recordOnly);
+      kernelPutTile<<<1, 64>>>(env.h.ptr, t, /*signal=*/true, /*counter=*/false);
+      syncAndCheck();
+      log = readStubLog();
+    }
+    ASSERT_EQ(log.count, 2U);
+    EXPECT_EQ(log.calls[0].op, sdma_anvil::kSdmaStubPut);
+    EXPECT_EQ(log.calls[0].size, 32u);
+    EXPECT_EQ(log.calls[0].dst, static_cast<void*>(env.dst.ptr + 32));
+    EXPECT_EQ(log.calls[0].src, static_cast<void*>(env.src.ptr + 64));
+    EXPECT_EQ(log.calls[1].op, sdma_anvil::kSdmaStubQuiet);
+  }
+}
+
+// An empty tile moves nothing but still delivers the signal.
+TEST_F(GinAnvilSdmaTemplateTest, PutTile_EmptyTileSignals) {
+  TileEnv env(/*threshold=*/0);
+  const TileSpec t{{0, 8}, {8, 1}, {8, 1}, 2, 1, 0, 0};
+  kernelPutTile<<<1, 64>>>(env.h.ptr, t, /*signal=*/true, /*counter=*/false);
+  syncAndCheck();
+  EXPECT_EQ(env.signals.copyTo()[1], 1ULL);
+  EXPECT_EQ(env.dirty.download(), 0ULL);
+  const std::vector<uint8_t> got = env.dst.copyTo();
+  EXPECT_TRUE(std::all_of(got.begin(), got.end(), [](uint8_t b) { return b == 0; }));
+}
+
+// GetTile pulls the tile from the peer's window, over IPC below the threshold and SDMA sub-windows above it.
+TEST_F(GinAnvilSdmaTemplateTest, GetTile_IpcAndSdmaDataLands) {
+  for (const uint32_t threshold : {0u, 4096u}) {
+    for (const TileSpec& t : {tile2D(), tile4D()}) {
+      SCOPED_TRACE(::testing::Message() << "threshold=" << threshold << " ndim=" << t.ndim);
+      TileEnv env(threshold);
+      kernelGetTile<<<1, 64>>>(env.h.ptr, t);
+      syncAndCheck();
+      expectTileData(env, t);
+      EXPECT_EQ(env.dirty.download(), threshold == 0 ? kPeer1DirtyBit : 0ULL);
+    }
+  }
+}
+
+
 #endif  // NCCL_GIN_ANVIL_SDMA_ENABLE
 
 }  // namespace RcclUnitTesting

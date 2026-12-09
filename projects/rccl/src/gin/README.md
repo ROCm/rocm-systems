@@ -53,6 +53,8 @@ enable GIN plugins.
 | `NCCL_GIN_ANVIL_SDMA_THRESHOLD` | `128` | Minimum message size (bytes) to use SDMA; smaller messages fall back to the IB proxy |
 | `NCCL_GIN_ANVIL_SDMA_FUSED_SIGNAL` | `0` | Enable fused signal mode for SDMA (experimental) |
 | `NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES` | `4194304` | Once ranks share SDMA queues (more peers than engines, e.g. 4P16G), split SDMA puts of at least this many bytes across the shared queues; `0` disables. Fused-signal puts stay on one queue: like every put over 128 MiB, they are still cut into segments, posted in order on that queue |
+| `NCCL_GIN_ANVIL_SDMA_TILE` | `1` | `ncclGin::putTile`/`getTile` on Anvil SDMA: `0` replaces the native tile path with one regular put/get per contiguous run |
+| `NCCL_GIN_ANVIL_SDMA_TILE_SUBWINDOW` | `1` | Native tile path: `1` sends each 2-D/3-D box as one SDMA `LINEAR_LARGE_SUB_WINDOW` packet; `0` sends one linear SDMA copy per contiguous run (runs at or below `NCCL_GIN_ANVIL_SDMA_THRESHOLD` use IPC stores) |
 | `NCCL_GIN_ANVIL_SDMA_CONN_CHECK` | `1` | Validate LSA signal connectivity on first bind (LSA team only; skipped under `NCCL_GIN_CONNECTION_RAIL`); set exactly `0` to bypass |
 | `RCCL_GIN_ALLREDUCE_FORCE_ENABLE` | `0` | GIN AllReduce is used only for messages >= 256 MiB by default on gfx950 (smaller sizes use DDA). Set to `1` to also use GIN AllReduce for smaller messages (LSA one-shot / LSA two-shot). |
 | `NCCL_GIN_ALLREDUCE_GFX1250_ENABLE` | `0` | Opt in to GinScatter AllReduce on gfx1250 for symmetric `ncclSum` fp32/fp16/bf16 messages from 64 MiB through 4 GiB. `0` leaves gfx1250 on the pre-existing selectors. |

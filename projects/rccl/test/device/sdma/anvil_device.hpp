@@ -31,15 +31,19 @@ extern __device__ int g_sdmaStubHoldQuiet;
 extern __device__ int g_sdmaStubReleaseQuiet;
 
 // Opt-in call log: with recordOnly set, put/putSignal/quiet append here and put/putSignal skip the copy.
-enum SdmaStubOp : int { kSdmaStubPut = 1, kSdmaStubPutSignal = 2, kSdmaStubQuiet = 3 };
+enum SdmaStubOp : int { kSdmaStubPut = 1, kSdmaStubPutSignal = 2, kSdmaStubQuiet = 3, kSdmaStubPutSubWindow = 4 };
 
 struct SdmaStubCall {
   SdmaStubOp op;
   void* dst;
   void* src;
-  size_t size;
+  size_t size;  // bytes, or rectX for kSdmaStubPutSubWindow
   uint64_t* signal;
   int tag;  // SdmaQueueDeviceHandle::tag of the queue the call went to
+  // kSdmaStubPutSubWindow geometry only.
+  uint32_t rectY, rectZ;
+  uint32_t dstPitch, srcPitch;
+  uint64_t dstSlicePitch, srcSlicePitch;
 };
 
 constexpr int kSdmaStubLogCap = 8;
@@ -100,6 +104,37 @@ __device__ __forceinline__ void putSignal(SdmaQueueDeviceHandle& handle, void* d
     return;
   }
   memcpyDevice(dst, src, size);
+}
+
+// Mirrors the real anvil_device.hpp sub-window API (LINEAR_LARGE_SUB_WINDOW packet).
+struct SubWindow {
+  uint32_t rectX, rectY, rectZ;
+  uint32_t srcPitch, dstPitch;
+  uint64_t srcSlicePitch, dstSlicePitch;
+};
+
+__device__ __forceinline__ void putSubWindow(SdmaQueueDeviceHandle& handle, void* dst, const void* src,
+                                             const SubWindow& w) {
+  if (g_sdmaStubLog.recordOnly) {
+    const unsigned int idx = atomicAdd(&g_sdmaStubLog.count, 1U);
+    if (idx < static_cast<unsigned int>(kSdmaStubLogCap)) {
+      SdmaStubCall c{kSdmaStubPutSubWindow, dst, const_cast<void*>(src), w.rectX, nullptr, handle.tag};
+      c.rectY = w.rectY;
+      c.rectZ = w.rectZ;
+      c.dstPitch = w.dstPitch;
+      c.srcPitch = w.srcPitch;
+      c.dstSlicePitch = w.dstSlicePitch;
+      c.srcSlicePitch = w.srcSlicePitch;
+      g_sdmaStubLog.calls[idx] = c;
+    }
+    return;
+  }
+  for (uint32_t z = 0; z < w.rectZ; ++z) {
+    for (uint32_t y = 0; y < w.rectY; ++y) {
+      memcpyDevice(static_cast<char*>(dst) + z * w.dstSlicePitch + (size_t)y * w.dstPitch,
+                   static_cast<const char*>(src) + z * w.srcSlicePitch + (size_t)y * w.srcPitch, w.rectX);
+    }
+  }
 }
 
 __device__ __forceinline__ void quiet(SdmaQueueDeviceHandle& handle) {

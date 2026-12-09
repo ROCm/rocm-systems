@@ -67,6 +67,16 @@ static constexpr int kSdmaSnapBits = 16;
 static constexpr uint64_t kSdmaSnapMask = (1ULL << kSdmaSnapBits) - 1;
 static constexpr int kSdmaSnapParts = 64 / kSdmaSnapBits;
 
+// Agent-scope release before an SDMA engine reads the source: needed when the call has to publish
+// the caller's earlier writes (required >= device) and the caller has not already done so at device
+// scope or wider (given < device). A caller that wrote its source with write-through stores and
+// waited on them passes givenRelease = thread_scope_device and skips the L2 writeback this fence
+// compiles to on gfx942 (buffer_wbl2 sc1). The system-scope case is handled separately by the
+// callers (they add a system fence when required == system && given < required).
+NCCL_DEVICE_INLINE constexpr bool needAgentReleaseFence(cuda::thread_scope required, cuda::thread_scope given) {
+  return required >= cuda::thread_scope_device && given < cuda::thread_scope_device;
+}
+
 NCCL_DEVICE_INLINE bool anvilCtxValid(ncclGinAnvilSdmaGPUContext* rsCtx) {
   return rsCtx != nullptr && loadConst(&rsCtx->layoutMagic) == NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC;
 }
@@ -392,6 +402,26 @@ NCCL_DEVICE_INLINE void maybeFenceBeforeSignal(ncclGinAnvilSdmaGPUContext* rsCtx
   }
 }
 
+// Completion tail of an unfused put: fence (quiet the queue if this call posted
+// SDMA), then deliver the remote signal and the local counter. Shared by Put
+// and PutTile.
+NCCL_DEVICE_INLINE void emitPutCompletion(ncclGinAnvilSdmaGPUContext* rsCtx, int peer, int blockId,
+                                          ::sdma_anvil::SdmaQueueDeviceHandle** handle, bool issuedSdmaThisCall,
+                                          const ncclGinSignalDescriptor& signal, ncclGinSignalOp_t signalOp,
+                                          uint64_t signalOpArg, bool hasCounter, ncclGinCounter_t counterId) {
+  const bool hasSignal = signal.type != NCCL_GIN_SIGNAL_TYPE_NONE;
+  if (!hasSignal && !hasCounter) return;
+  maybeFenceBeforeSignal(rsCtx, peer, blockId, handle, issuedSdmaThisCall, hasSignal, hasCounter,
+                         hasSignal && signal.isStrong);
+  if (hasSignal) {
+    if (signalOp == ncclGinSignalInc) signalOpArg = 1;
+    signalPeer(rsCtx, peer, signal, signalOpArg);
+  }
+  if (hasCounter) {
+    atomicAdd((unsigned long long*)&loadConst(&rsCtx->counters)[counterId], 1ULL);
+  }
+}
+
 // Bits of mask word `word` this thread owns, given its stride over the peer list.
 // Peers past the mask width are skipped because markSdmaDirty never set them.
 NCCL_DEVICE_INLINE uint64_t ownedSdmaDirtyMask(int nRanks, int numCh, int threadRank, int stride, int word = 0) {
@@ -596,6 +626,7 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
                                       cuda::thread_scope given, uint32_t optFlags = ncclGinOptFlagsDefault) {
     using nccl::gin::anvil::detail::anvilCtxValid;
     using nccl::gin::anvil::detail::effectiveChannel;
+    using nccl::gin::anvil::detail::emitPutCompletion;
     using nccl::gin::anvil::detail::fenceBeforeStrongFusedSignal;
     using nccl::gin::anvil::detail::remoteSdmaFusedSignalAddr;
     using nccl::gin::anvil::detail::useSdmaFusedSignal;
@@ -685,16 +716,9 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
       }
     }
 
-    if ((hasSignal || hasCounter) && !sdmaFusedSignal) {
-      maybeFenceBeforeSignal(rsCtx, peer, blockId, &handle, issuedSdmaThisCall, hasSignal, hasCounter, strongSignal);
-
-      if (hasSignal) {
-        if (signalOp == ncclGinSignalInc) signalOpArg = 1;
-        signalPeer(rsCtx, peer, signal, signalOpArg);
-      }
-      if (hasCounter) {
-        atomicAdd((unsigned long long*)&loadConst(&rsCtx->counters)[counterId], 1ULL);
-      }
+    if (!sdmaFusedSignal) {
+      emitPutCompletion(rsCtx, peer, blockId, &handle, issuedSdmaThisCall, signal, signalOp, signalOpArg, hasCounter,
+                        counterId);
     }
   }
 };
@@ -1043,5 +1067,7 @@ struct ncclGinApi_BarrierOptions<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
     return NCCL_GIN_BARRIER_DEFAULT;
   }
 };
+
+#include "gin_anvil_sdma_tile.h"
 
 #endif

@@ -754,6 +754,7 @@ class GinMPIDeviceTests : public MPITestBase {
   void runPutBasicAndOffsets(int nContexts);
   void runExplicitSignalSemantics(bool strong);
   void runPutValueInline(int nContexts);
+  void runTileCases(bool get, int coopMode);
   void runWaitCounterAndSignal(int nContexts);
   void runVASignalPut(int nContexts);
   void runBarrierFenceVisibility(BarrierFenceOperation operation, bool allContexts, bool defaultFence,
@@ -1795,6 +1796,220 @@ void GinMPIDeviceTests::runPutValueInline(int nContexts) {
       }
     }
   }
+}
+
+// ---- putTile / getTile ----------------------------------------------------
+
+// One strided tile. Strides/extents in elements (dimension ndim-1 innermost),
+// offsets in bytes. Every case fits in kGinTileBufBytes on both sides.
+struct GinTileCase {
+  const char* name;
+  int ndim;
+  size_t ext[4];
+  size_t dstStrides[4];
+  size_t srcStrides[4];
+  size_t elemSize;
+  size_t dstOff;
+  size_t srcOff;
+};
+
+constexpr size_t kGinTileBufBytes = 8u << 20;
+constexpr int kGinTileThreads = 256;  // >= one wavefront on every target, so ncclCoopWarp is well formed.
+
+enum GinTileCoop : int { kTileCoopThread = 0, kTileCoopWarp = 1, kTileCoopCta = 2 };
+
+static const GinTileCase kGinTileCases[] = {
+    // Sub-block of a row-major 2-D array, both sides padded.
+    {"RowMajor2D", 2, {64, 32}, {48, 1}, {40, 1}, 4, 256, 128},
+    // One column: extent-1 innermost dim leaves strided 4 B elements.
+    {"ColumnSlice", 2, {256, 1}, {16, 1}, {64, 1}, 4, 0, 4},
+    // Strided innermost on the destination (every other element).
+    {"StridedInnermost", 2, {16, 32}, {64, 2}, {32, 1}, 2, 8, 0},
+    {"ThreeD", 3, {4, 8, 16}, {200, 24, 1}, {160, 20, 1}, 8, 64, 32},
+    {"FourD", 4, {2, 3, 4, 8}, {200, 50, 10, 1}, {120, 40, 8, 1}, 4, 0, 0},
+    // 64 B total: at or below the default Anvil SDMA threshold (IPC path).
+    {"SmallBelowThreshold", 2, {4, 4}, {8, 1}, {6, 1}, 4, 16, 8},
+    // 2 MiB in 512 rows of 4 KiB: well above the threshold.
+    {"LargeAboveThreshold", 2, {512, 4096}, {8192, 1}, {4096 + 256, 1}, 1, 0, 64},
+};
+
+// Host reference: byte-exact result of copying tile tc from src into dst.
+static void ginTileReference(const GinTileCase& tc, const std::vector<uint8_t>& src, std::vector<uint8_t>& dst) {
+  size_t total = 1;
+  for (int i = 0; i < tc.ndim; i++) total *= tc.ext[i];
+  for (size_t e = 0; e < total; e++) {
+    size_t rem = e, d = tc.dstOff, s = tc.srcOff;
+    for (int k = tc.ndim - 1; k >= 0; k--) {
+      const size_t idx = rem % tc.ext[k];
+      rem /= tc.ext[k];
+      d += idx * tc.dstStrides[k] * tc.elemSize;
+      s += idx * tc.srcStrides[k] * tc.elemSize;
+    }
+    for (size_t b = 0; b < tc.elemSize; b++) dst[d + b] = src[s + b];
+  }
+}
+
+template <typename Coop>
+__device__ void putTileAs(ncclGin& gin, ncclTeam team, int peer, ncclWindow_t dstWin, ncclWindow_t srcWin,
+                          const GinTileCase& tc, ncclGinSignal_t sigIdx, Coop coop) {
+  gin.putTile(team, peer, dstWin, tc.dstOff, tc.dstStrides, srcWin, tc.srcOff, tc.srcStrides, tc.ext, tc.ndim,
+              tc.elemSize, ncclGin_SignalInc{sigIdx}, ncclGin_None{}, coop);
+}
+
+// Producer: the chosen Coop of block 0 issues one putTile with a SignalInc.
+__global__ void putTileProducerKernel(ncclWindow_t srcWin, ncclWindow_t dstWin, GinTileCase tc,
+                                      ncclGinSignal_t sigIdx, int peer, int coopMode, struct ncclDevComm devComm) {
+  ncclGin gin{devComm, /*ginContext=*/0};
+  const ncclTeam team = ncclTeamWorld(devComm);
+  if (coopMode == kTileCoopCta) {
+    putTileAs(gin, team, peer, dstWin, srcWin, tc, sigIdx, ncclCoopCta());
+  } else if (coopMode == kTileCoopWarp) {
+    if (threadIdx.x < WARP_SIZE) putTileAs(gin, team, peer, dstWin, srcWin, tc, sigIdx, ncclCoopWarp());
+  } else if (threadIdx.x == 0) {
+    putTileAs(gin, team, peer, dstWin, srcWin, tc, sigIdx, ncclCoopThread());
+  }
+  gin.flush(ncclCoopCta());
+}
+
+__global__ void getTileKernel(ncclWindow_t remoteWin, ncclWindow_t localWin, GinTileCase tc, int peer, int coopMode,
+                              struct ncclDevComm devComm) {
+  ncclGin gin{devComm, /*ginContext=*/0};
+  const ncclTeam team = ncclTeamWorld(devComm);
+  // tc.src* describes the remote buffer, tc.dst* the local one.
+  if (coopMode == kTileCoopCta) {
+    gin.getTile(team, peer, remoteWin, tc.srcOff, tc.srcStrides, localWin, tc.dstOff, tc.dstStrides, tc.ext,
+                tc.ndim, tc.elemSize, ncclCoopCta());
+  } else if (coopMode == kTileCoopWarp) {
+    if (threadIdx.x < WARP_SIZE)
+      gin.getTile(team, peer, remoteWin, tc.srcOff, tc.srcStrides, localWin, tc.dstOff, tc.dstStrides, tc.ext,
+                  tc.ndim, tc.elemSize, ncclCoopWarp());
+  } else if (threadIdx.x == 0) {
+    gin.getTile(team, peer, remoteWin, tc.srcOff, tc.srcStrides, localWin, tc.dstOff, tc.dstStrides, tc.ext,
+                tc.ndim, tc.elemSize, ncclCoopThread());
+  }
+  // get() completes on flush.
+  gin.flush(ncclCoopCta());
+}
+
+static uint8_t ginTilePattern(size_t i, int rank) {
+  return static_cast<uint8_t>((i * 7 + 3 + rank * 101) & 0xFF);
+}
+
+// Runs every kGinTileCases entry on one communicator / devComm / window pair.
+// put: rank 0 putTiles into rank 1 with a SignalInc per case (signal value =
+// case index + 1); rank 1 waits on it. get: rank 0 getTiles from rank 1.
+// The checking rank compares its whole buffer byte for byte (tile copied,
+// padding untouched); the verdict is agreed across ranks after every case so a
+// failure never leaves the other rank waiting in a barrier.
+void GinMPIDeviceTests::runTileCases(bool get, int coopMode) {
+  if (auto reason = ginProxyTestSkipReason(); !reason.empty()) GTEST_SKIP() << reason;
+  if (get) {
+    if (auto reason = getBackendSkipReason(); !reason.empty()) GTEST_SKIP() << reason;
+  }
+  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2)) GTEST_SKIP() << "Requires exactly 2 ranks";
+
+  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  SKIP_IF_GIN_UNSUPPORTED();
+  ncclComm_t comm = getActiveCommunicator();
+  hipStream_t stream = getActiveStream();
+  int rank = -1, nRanks = -1;
+  ncclCommUserRank(comm, &rank);
+  ncclCommCount(comm, &nRanks);
+  ASSERT_EQ(2, nRanks);
+  constexpr ncclGinSignal_t kSigIdx = 1;
+
+  void* dSrc = nullptr;
+  void* dDst = nullptr;
+  ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&dSrc, kGinTileBufBytes));
+  ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&dDst, kGinTileBufBytes));
+  auto memCleanup = makeScopeGuard([&]() {
+    if (dSrc) (void)ncclMemFree(dSrc);
+    if (dDst) (void)ncclMemFree(dDst);
+  });
+  ncclWindow_t srcWin = nullptr, dstWin = nullptr;
+  ASSERT_MPI_EQ(ncclSuccess, ncclCommWindowRegister(comm, dSrc, kGinTileBufBytes, &srcWin, NCCL_WIN_COLL_SYMMETRIC));
+  ASSERT_MPI_EQ(ncclSuccess, ncclCommWindowRegister(comm, dDst, kGinTileBufBytes, &dstWin, NCCL_WIN_COLL_SYMMETRIC));
+  auto winCleanup = makeScopeGuard([&]() {
+    if (srcWin) (void)ncclCommWindowDeregister(comm, srcWin);
+    if (dstWin) (void)ncclCommWindowDeregister(comm, dstWin);
+  });
+
+  ncclDevCommRequirements reqs = defaultGinReqs();
+  reqs.railGinBarrierCount = 1;
+  reqs.ginSignalCount = 2;
+  ncclDevComm devComm{};
+  ASSERT_MPI_EQ(ncclSuccess, ncclDevCommCreate(comm, &reqs, &devComm));
+  auto devCommCleanup = makeScopeGuard([&]() { (void)ncclDevCommDestroy(comm, &devComm); });
+
+  // Each rank's source carries a rank-salted pattern; it never changes.
+  std::vector<uint8_t> hostSrc(kGinTileBufBytes);
+  for (size_t i = 0; i < kGinTileBufBytes; i++) hostSrc[i] = ginTilePattern(i, rank);
+  ASSERT_MPI_EQ(hipSuccess, hipMemcpy(dSrc, hostSrc.data(), kGinTileBufBytes, hipMemcpyHostToDevice));
+  // The checking rank reads the other rank's pattern.
+  const int checkRank = get ? 0 : 1;
+  std::vector<uint8_t> otherSrc(kGinTileBufBytes);
+  for (size_t i = 0; i < kGinTileBufBytes; i++) otherSrc[i] = ginTilePattern(i, 1 - checkRank);
+
+  uint64_t signalValue = 0;
+  for (const GinTileCase& tc : kGinTileCases) {
+    SCOPED_TRACE(::testing::Message() << tc.name << " coop=" << coopMode << (get ? " get" : " put"));
+    ASSERT_MPI_EQ(hipSuccess, hipMemset(dDst, 0, kGinTileBufBytes));
+    ASSERT_MPI_EQ(hipSuccess, hipDeviceSynchronize());
+    MPI_Barrier(MPI_COMM_WORLD);
+
+    if (get) {
+      if (rank == 0) {
+        getTileKernel<<<1, kGinTileThreads, 0, stream>>>(srcWin, dstWin, tc, /*peer=*/1, coopMode, devComm);
+      }
+    } else {
+      signalValue++;
+      if (rank == 0) {
+        putTileProducerKernel<<<1, kGinTileThreads, 0, stream>>>(srcWin, dstWin, tc, kSigIdx, /*peer=*/1, coopMode,
+                                                                 devComm);
+      } else {
+        putBasicConsumerKernel<<<1, kGinKernelThreads, 0, stream>>>(kSigIdx, signalValue, devComm);
+      }
+    }
+    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
+    // get: rank 1 keeps its source untouched until rank 0 has read it.
+    MPI_Barrier(MPI_COMM_WORLD);
+
+    int ok = 1;
+    if (rank == checkRank) {
+      std::vector<uint8_t> want(kGinTileBufBytes, 0), got(kGinTileBufBytes);
+      ginTileReference(tc, otherSrc, want);
+      EXPECT_EQ(hipSuccess, hipMemcpy(got.data(), dDst, kGinTileBufBytes, hipMemcpyDeviceToHost));
+      for (size_t i = 0; i < kGinTileBufBytes; i++) {
+        if (want[i] != got[i]) {
+          ADD_FAILURE() << "byte " << i << ": want " << int(want[i]) << " got " << int(got[i]);
+          ok = 0;
+          break;
+        }
+      }
+    }
+    MPI_Allreduce(MPI_IN_PLACE, &ok, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
+    if (!ok) return;
+  }
+}
+
+TEST_F(GinMPIDeviceTests, PutTile_AllShapes_Thread) {
+  runTileCases(/*get=*/false, kTileCoopThread);
+}
+
+TEST_F(GinMPIDeviceTests, PutTile_AllShapes_Warp) {
+  runTileCases(/*get=*/false, kTileCoopWarp);
+}
+
+TEST_F(GinMPIDeviceTests, PutTile_AllShapes_Cta) {
+  runTileCases(/*get=*/false, kTileCoopCta);
+}
+
+TEST_F(GinMPIDeviceTests, GetTile_AllShapes_Thread) {
+  runTileCases(/*get=*/true, kTileCoopThread);
+}
+
+TEST_F(GinMPIDeviceTests, GetTile_AllShapes_Cta) {
+  runTileCases(/*get=*/true, kTileCoopCta);
 }
 
 TEST_F(GinMPIDeviceTests, PutValue_Inline) {

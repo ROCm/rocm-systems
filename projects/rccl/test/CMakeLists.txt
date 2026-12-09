@@ -762,9 +762,10 @@ if(BUILD_TESTS)
   add_executable(rccl-UnitTestsGinSdmaPolicy
     gin/gin_sdma_policy_test.cpp
     gin/gin_all_reduce_policy_test.cpp
-    gin/gin_anvil_queue_plan_test.cpp)
+    gin/gin_anvil_queue_plan_test.cpp
+    gin/gin_tile_desc_test.cpp)
   set_source_files_properties(gin/gin_sdma_policy_test.cpp gin/gin_all_reduce_policy_test.cpp
-    gin/gin_anvil_queue_plan_test.cpp PROPERTIES LANGUAGE CXX)
+    gin/gin_anvil_queue_plan_test.cpp gin/gin_tile_desc_test.cpp PROPERTIES LANGUAGE CXX)
   target_include_directories(rccl-UnitTestsGinSdmaPolicy PRIVATE
     ${PROJECT_SOURCE_DIR}/src/include
     ${PROJECT_SOURCE_DIR}/src)

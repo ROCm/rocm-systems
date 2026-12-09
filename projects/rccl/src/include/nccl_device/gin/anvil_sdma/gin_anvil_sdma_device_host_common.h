@@ -24,6 +24,13 @@ struct ncclGinAnvilIpcBufEntry;
 /** Default off until SDMA signal VA bind is stable on MI355; opt-in via NCCL_GIN_ANVIL_SDMA_FUSED_SIGNAL=1. */
 #define NCCL_GIN_ANVIL_SDMA_FUSED_SIGNAL_DEFAULT 0u
 
+/** putTile/getTile: use the generic per-run put/get loop instead of the native tile path
+ *  (NCCL_GIN_ANVIL_SDMA_TILE=0). */
+#define NCCL_GIN_ANVIL_SDMA_TILE_DISABLE_NATIVE 0x1u
+/** putTile/getTile: post one linear SDMA copy per contiguous run instead of
+ *  LINEAR_LARGE_SUB_WINDOW packets (NCCL_GIN_ANVIL_SDMA_TILE_SUBWINDOW=0). */
+#define NCCL_GIN_ANVIL_SDMA_TILE_DISABLE_SUBWINDOW 0x2u
+
 /** Smallest put split across shared SDMA queues; NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES, 0 = never split. */
 #define NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES_DEFAULT (4u << 20)
 
@@ -58,6 +65,7 @@ struct ncclGinAnvilSdmaGPUContext {
   uint32_t splitMinBytes;          // smallest put that is split; 0 = never split
   uint64_t* splitPeers;            // bit per peer a split put has gone to, NCCL_GIN_ANVIL_SDMA_DIRTY_WORDS words;
                                    // never cleared, nullptr = never split
+  uint32_t tileDisable;            // NCCL_GIN_ANVIL_SDMA_TILE_DISABLE_* bits; 0 = all fast paths on
 };
 
 struct ncclGinAnvilSdmaMemHandle {

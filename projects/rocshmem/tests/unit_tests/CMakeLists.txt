@@ -92,6 +92,14 @@ if (USE_IPC AND (USE_TDM OR USE_LDS_STAGE))
 endif()
 
 
+if (USE_SDMA)
+  target_sources(
+    ${PROJECT_NAME}
+    PRIVATE
+      sdma_sub_window_gtest.cpp
+  )
+endif()
+
 if (USE_GDA)
   target_sources(
     ${PROJECT_NAME}

@@ -224,6 +224,40 @@ struct ncclGin_BackendMask {
                                    cuda::thread_scope requiredRelease = cuda::thread_scope_device,
                                    uint32_t optFlags = ncclGinOptFlagsDefault) const;
 
+  // Tile put: copy an up-to-4-D strided sub-array from srcWnd to peer's dstWnd.
+  //   extents[ndim]      tile extents in elements; dimension ndim-1 is innermost
+  //   dstStrides[ndim]   element strides of the destination array per dimension
+  //   srcStrides[ndim]   element strides of the source array per dimension
+  //   dstOffset/srcOffset byte offsets of the tile origin within the windows
+  //   elemSize           bytes per element
+  // The pointer arguments only need to be readable by the calling threads (registers, LDS or global).
+  // Completion semantics match put(): RemoteAction is delivered after the whole tile has landed,
+  // LocalAction when the whole source tile has been consumed. All threads in Coop must call with the
+  // same arguments; backends may use them to parallelize the transfer.
+  template <typename RemoteAction = ncclGin_None, typename LocalAction = ncclGin_None,
+            typename Coop = ncclCoopThread, typename DescriptorSmem = ncclGin_None,
+            typename SegmentType = ncclGin_SegmentDevice>
+  NCCL_DEVICE_INLINE void putTile(ncclTeam, int peer, ncclWindow_t dstWnd, size_t dstOffset, const size_t* dstStrides,
+                                  ncclWindow_t srcWnd, size_t srcOffset, const size_t* srcStrides,
+                                  const size_t* extents, int ndim, size_t elemSize,
+                                  RemoteAction remoteAction = ncclGin_None{}, LocalAction localAction = ncclGin_None{},
+                                  Coop coop = ncclCoopThread{}, DescriptorSmem descriptor = ncclGin_None{},
+                                  cuda::thread_scope givenRelease = cuda::thread_scope_thread,
+                                  cuda::thread_scope requiredRelease = cuda::thread_scope_device,
+                                  uint32_t optFlags = ncclGinOptFlagsDefault,
+                                  SegmentType bufType = ncclGin_SegmentDevice{}) const;
+
+  // Tile get: copy an up-to-4-D strided sub-array from peer's remoteWnd into localWnd.
+  // Argument conventions as for putTile(). Completion as for get().
+  template <typename Coop = ncclCoopThread, typename DescriptorSmem = ncclGin_None,
+            typename SegmentType = ncclGin_SegmentDevice>
+  NCCL_DEVICE_INLINE void getTile(ncclTeam, int peer, ncclWindow_t remoteWnd, size_t remoteOffset,
+                                  const size_t* remoteStrides, ncclWindow_t localWnd, size_t localOffset,
+                                  const size_t* localStrides, const size_t* extents, int ndim, size_t elemSize,
+                                  Coop coop = ncclCoopThread{}, DescriptorSmem descriptor = ncclGin_None{},
+                                  uint32_t optFlags = ncclGinOptFlagsDefault,
+                                  SegmentType bufType = ncclGin_SegmentDevice{}) const;
+
   template <typename RemoteAction, typename Coop = ncclCoopThread, typename DescriptorSmem = ncclGin_None>
   NCCL_DEVICE_INLINE void signal(ncclTeam, int peer, RemoteAction remoteAction, Coop coop = ncclCoopThread(),
                                  DescriptorSmem descriptor = ncclGin_None{},
