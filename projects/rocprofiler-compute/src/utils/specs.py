@@ -299,14 +299,13 @@ def _detect_gpu_chip_id(rocminfo_lines: List[str]) -> Optional[str]:
 def _reconstruct_specs_from_sysinfo(sysinfo: Dict[str, Any]) -> "MachineSpecs":
     """Reconstruct MachineSpecs from saved sysinfo dictionary."""
     try:
-        sysinfo_ver = str(sysinfo["version"])
+        workload_version = str(sysinfo["version"])
         version = get_version(config.rocprof_compute_home)["version"]
-        curr_ver = version[: version.find(".")]
-
-        if sysinfo_ver != curr_ver:
+        if workload_version != version:
             console_warning(
-                "Detected mismatch in sysinfo versioning. "
-                "You need to reprofile to update data."
+                f"ROCm Compute Profiler {workload_version} profiled this workload, "
+                f"and this is version {version}. Analyze supports only workloads "
+                "from the same version."
             )
 
         gpu_arch = sysinfo.get("gpu_arch")
@@ -336,7 +335,6 @@ def _probe_live_machine_specs(args: Optional[argparse.Namespace]) -> "MachineSpe
     timestamp = f"{now.strftime('%c')} ({local_tzname})"
 
     version = get_version(config.rocprof_compute_home)["version"]
-    specs_version = version[: version.find(".")]
 
     machine_info = _extract_machine_info()
     soc_info = _extract_soc_info()
@@ -345,7 +343,7 @@ def _probe_live_machine_specs(args: Optional[argparse.Namespace]) -> "MachineSpe
 
     with amdsmi_interface.amdsmi_ctx():
         specs = spec_family_for_arch(soc_info["gpu_arch"])(
-            version=specs_version,
+            version=version,
             timestamp=timestamp,
             rocminfo_lines=soc_info["rocminfo_lines"],
             hostname=socket.gethostname(),
