@@ -61,17 +61,14 @@ ncclResult_t ncclRmaSocketProxyGdrPtr(struct ncclRmaSocketProxyMrHandle* handle,
 }
 
 #if NCCL_RMA_SOCKET_HIP_DEVICE_COPY
-/* [RCCL] HIP has no CPU mapping of user device buffers, so the range is checked against the MR
- * and the bytes move through a synchronous device<->host copy instead of a GDRCopy BAR pointer. */
+/* [RCCL] HIP: range-check against the MR, then copy synchronously (see NCCL_RMA_SOCKET_HIP_DEVICE_COPY). */
 static ncclResult_t ncclRmaSocketProxyCheckDeviceRange(struct ncclRmaSocketProxyMrHandle* handle, const void* ptr,
                                                        size_t size) {
   if (handle == NULL) return ncclInternalError;
   uintptr_t base = (uintptr_t)handle->data;
   uintptr_t addr = (uintptr_t)ptr;
   if (addr < base) return ncclInvalidArgument;
-  size_t offset = addr - base;
-  if (offset > handle->size || size > handle->size - offset) return ncclInvalidArgument;
-  return ncclSuccess;
+  return ncclRmaSocketProxyValidateRange(handle->size, addr - base, size, "device MR");
 }
 
 static ncclResult_t ncclRmaSocketProxyDeviceCopy(void* dst, const void* src, size_t size) {
@@ -144,7 +141,7 @@ ncclResult_t ncclRmaSocketProxyRegMrSym(void* collComm, void* data, size_t size,
   /* Collective, ordered registration assigns the same collComm-local ID on every rank. */
   handle->mrId = comm->nextMrId;
 #if !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
-  /* NVIDIA: pin and map the device buffer. HIP copies through the host staging chunk instead (see Copy). */
+  /* NVIDIA: pin and map the device buffer (HIP: see NCCL_RMA_SOCKET_HIP_DEVICE_COPY). */
   if (handle->type == NCCL_PTR_CUDA && handle->size > 0) {
     gdr_info_t info;
     NCCLCHECKGOTO(ncclGdrCudaMapPointer(handle->data, handle->size, &handle->gdr.mh, &handle->gdr.map,

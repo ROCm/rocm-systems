@@ -236,11 +236,12 @@ static void initPluginLibsOnceFunc() {
     const char* envNetPlugin = ncclGetEnv("NCCL_NET_PLUGIN");
     const bool extNetPluginRequested = envNetPlugin && envNetPlugin[0] != '\0' && strcasecmp(envNetPlugin, "none") != 0;
     const char* envNet = rcclCanonicalNetName(ncclGetEnv("NCCL_NET"));
-    // [RCCL] NCCL_NET=Socket or NCCL_IB_DISABLE=1 selects sockets only: do not register any IB-family RMA backend, so
-    // RMA/Socket is assigned directly instead of after a failed IB init. An external NET plugin overrides the check.
+    // [RCCL] NCCL_NET=Socket or a non-zero NCCL_IB_DISABLE (the IB inits treat any non-zero value as disabled)
+    // selects sockets only: do not register any IB-family RMA backend, so RMA/Socket is assigned directly instead
+    // of after a failed IB init. An external NET plugin overrides the check.
     const char* envIbDisable = ncclGetEnv("NCCL_IB_DISABLE");
     socketOnly = !extNetPluginRequested && ((envNet && strcasecmp(envNet, "Socket") == 0) ||
-                                            (envIbDisable && strtol(envIbDisable, nullptr, 0) == 1));
+                                            (envIbDisable && strtol(envIbDisable, nullptr, 0) != 0));
     const bool useCast =
         !socketOnly && !extNetPluginRequested && (envNet ? strcasecmp(envNet, "IB-CAST") == 0 : rcclUseAinic());
     if (useCast) {

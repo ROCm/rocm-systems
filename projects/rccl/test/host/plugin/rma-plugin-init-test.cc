@@ -406,6 +406,12 @@ TEST_F(RmaInternalBackendTest, IbDisableRegistersOnlySocketRma) {
   EXPECT_EQ(Internal("IB-CAST", /*ainic=*/true, nullptr, 0, "1"), kSocket);
 }
 
+// The IB inits treat any non-zero NCCL_IB_DISABLE as disabled, so socket-only selection must too.
+TEST_F(RmaInternalBackendTest, IbDisableAnyNonZeroValueRegistersOnlySocketRma) {
+  EXPECT_EQ(Internal(nullptr, /*ainic=*/false, nullptr, 0, "2"), kSocket);
+  EXPECT_EQ(Internal(nullptr, /*ainic=*/true, nullptr, 0, "0x10"), kSocket);
+}
+
 TEST_F(RmaInternalBackendTest, IbDisableZeroKeepsTheIbBackends) {
   EXPECT_EQ(Internal(nullptr, /*ainic=*/false, nullptr, 0, "0"), kIb);
   EXPECT_EQ(pluginInternalCount, 2);

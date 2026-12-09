@@ -12,6 +12,7 @@
 #include <array>
 #include <cstring>
 #include <limits>
+#include <thread>
 #include <vector>
 
 #include "ScopedHook.h"
@@ -1078,6 +1079,58 @@ TEST_F(RmaSocketMicrotest, ProgressComm_SendFailureRecordsLastError) {
   EXPECT_EQ(ncclRmaSocketProxyProgressComm(&scene.comm), ncclRemoteError);
   EXPECT_EQ(scene.comm.lastError, ncclRemoteError);
 }
+
+#if NCCL_RMA_SOCKET_HIP_DEVICE_COPY
+// The progress thread starts on the default device. ProgressComm must bind it to the comm's device once per
+// thread (not per call) and rebind when the comm's device differs, or the staging copies miss the pooled side
+// stream. boundDev is thread_local, so each case runs on a fresh thread.
+TEST_F(RmaSocketMicrotest, ProgressComm_BindsProgressThreadToSideStreamDeviceOncePerThread) {
+  Scene scene(/*nranks=*/1);
+  scene.receivers[0].recvState = ncclRmaSocketProxyRecvStateClosed;
+  scene.comm.sideStreamHeld = true;
+  scene.comm.sideStreamDev = 3;
+  std::vector<int> devices;
+  ScopedHook setDevice(g_hipSetDevice, [&devices](int dev) {
+    devices.push_back(dev);
+    return hipSuccess;
+  });
+
+  ncclResult_t results[4] = {ncclInternalError, ncclInternalError, ncclInternalError, ncclInternalError};
+  std::thread([&] {
+    results[0] = ncclRmaSocketProxyProgressComm(&scene.comm);
+    results[1] = ncclRmaSocketProxyProgressComm(&scene.comm);
+    scene.comm.sideStreamDev = 5;
+    results[2] = ncclRmaSocketProxyProgressComm(&scene.comm);
+    results[3] = ncclRmaSocketProxyProgressComm(&scene.comm);
+  }).join();
+
+  for (ncclResult_t r : results) EXPECT_EQ(r, ncclSuccess);
+  EXPECT_EQ(devices, (std::vector<int>{3, 5}));
+}
+
+TEST_F(RmaSocketMicrotest, ProgressComm_SetDeviceFailureIsReturned) {
+  Scene scene(/*nranks=*/1);
+  scene.comm.sideStreamHeld = true;
+  scene.comm.sideStreamDev = 7;
+  ScopedHook setDevice(g_hipSetDevice, [](int) { return hipErrorInvalidDevice; });
+
+  ncclResult_t res = ncclSuccess;
+  std::thread([&] { res = ncclRmaSocketProxyProgressComm(&scene.comm); }).join();
+  EXPECT_EQ(res, ncclUnhandledCudaError);
+}
+
+TEST_F(RmaSocketMicrotest, ProgressComm_WithoutSideStreamDoesNotBindDevice) {
+  Scene scene(/*nranks=*/1);
+  scene.receivers[0].recvState = ncclRmaSocketProxyRecvStateClosed;
+  scene.comm.sideStreamHeld = false;
+  ScopedHook setDevice(g_hipSetDevice, [](int) { return hipSuccess; });
+
+  ncclResult_t res = ncclInternalError;
+  std::thread([&] { res = ncclRmaSocketProxyProgressComm(&scene.comm); }).join();
+  EXPECT_EQ(res, ncclSuccess);
+  EXPECT_EQ(setDevice.calls, 0);
+}
+#endif
 
 TEST_F(RmaSocketMicrotest, Progress_NullContextIsNoOpAndValidContextUsesOwningComm) {
   EXPECT_EQ(ncclRmaSocketProxyProgress(nullptr), ncclSuccess);

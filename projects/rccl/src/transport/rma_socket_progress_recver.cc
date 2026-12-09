@@ -74,9 +74,8 @@ static ncclResult_t ncclRmaSocketProxyApplySignal(struct ncclRmaSocketProxyPeerR
   }
 
 #if NCCL_RMA_SOCKET_HIP_DEVICE_COPY
-  /* [RCCL] No CPU mapping of the device signal word on HIP: read-modify-write it with synchronous
-   * 8-byte copies. The progress thread is the only writer, and the preceding payload copies are
-   * synchronous too, so the signal still lands after the data it publishes. */
+  /* [RCCL] HIP: read-modify-write the signal word with synchronous 8-byte copies. The progress thread is
+   * the only writer and the payload copies are synchronous too, so the signal lands after its data. */
   if (((uintptr_t)receiver->signalPtr % sizeof(uint64_t)) != 0) {
     WARN("RMA/Socket : misaligned signal address %p", receiver->signalPtr);
     return ncclInternalError;

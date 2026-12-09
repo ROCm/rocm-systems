@@ -29,7 +29,7 @@ ncclResult_t ncclRmaSocketProxyInit(void** ctx, uint64_t commId, ncclDebugLogger
   }
 #if !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
   // NVIDIA: ncclGdrCopy was initialized during comm init. If it is not available, it means that GDRCopy is not supported/enabled.
-  // [RCCL] AMD does not need GDRCopy: device buffers are copied through the host staging chunks with hipMemcpy.
+  // (HIP does not need it: see NCCL_RMA_SOCKET_HIP_DEVICE_COPY in rma_socket.h.)
   if (ncclGdrCopy == NULL) {
     WARN("RMA/Socket : rma_socket requires GDRCopy; and GDR Copy is not available");
     return ncclInternalError;
@@ -53,7 +53,7 @@ ncclResult_t ncclRmaSocketProxyGetRmaProperties(void* collComm, ncclRmaPropertie
 
 ncclResult_t ncclRmaSocketProxyGetProperties(int dev, ncclNetProperties_t* props) {
   NCCLCHECK(ncclNetSocket.getProperties(dev, props));
-  // RMA/Socket accepts device MRs (GDRCopy mapping on NVIDIA, hipMemcpy staging on AMD).
+  // Device MRs are accepted on both platforms (see NCCL_RMA_SOCKET_HIP_DEVICE_COPY).
   props->ptrSupport = NCCL_PTR_HOST | NCCL_PTR_CUDA;
   props->netDeviceType = NCCL_NET_DEVICE_GIN_PROXY;
   return ncclSuccess;

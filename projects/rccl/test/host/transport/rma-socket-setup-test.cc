@@ -395,7 +395,7 @@ TEST_F(RmaSocketSetupMicrotest, Connect_SideStreamCreationFailureFailsConnectWit
   ScopedHook create(g_hipStreamCreateWithPriority, [](hipStream_t*, unsigned, int) { return hipErrorOutOfMemory; });
   void* opaque = reinterpret_cast<void*>(0x1);
 
-  EXPECT_NE(ncclRmaSocketProxyConnect(nullptr, handles, 1, 0, &listen, &opaque, nullptr), ncclSuccess);
+  EXPECT_EQ(ncclRmaSocketProxyConnect(nullptr, handles, 1, 0, &listen, &opaque, nullptr), ncclUnhandledCudaError);
   EXPECT_EQ(opaque, nullptr);
   EXPECT_EQ(create.calls, 1);
   EXPECT_EQ(handshake.connect.calls, 0);

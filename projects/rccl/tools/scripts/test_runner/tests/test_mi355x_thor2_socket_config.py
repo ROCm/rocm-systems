@@ -18,9 +18,11 @@ _CONFIG = Path(__file__).resolve().parents[1] / "configs" / "mi355x_thor2_socket
 
 # Suites that exercise GIN / RMA and so must select the PROXY backend (NCCL_GIN_TYPE=2).
 _GIN_SUITE_PREFIX = "Sockets GIN - "
-# Within the GIN suites, tests that are deliberately not GIN (LSA-only barrier) or that turn GIN off.
+_COLLECTIVES_SUITE_PREFIX = "Sockets - rccl-tests Collectives"
+# Within the GIN suites, the one test that is LSA-only (intra-node barrier, no GIN) and so sets no GIN type.
 _GIN_TYPE_EXEMPT_TESTS = {"GIN_BarrierSession_LsaOnly"}
-# GIN backends other than PROXY, and the IB-only IB-message-cap suite, have no meaning over sockets.
+# GIN backends other than PROXY that must not be selected here: 6 = ROCSHMEM_GDA and 7 = ANVIL_SDMA
+# (see NCCL_GIN_TYPE_* in nccl_device/core.h); neither can run over sockets.
 _FORBIDDEN_GIN_TYPES = {"6", "7"}
 
 
@@ -33,6 +35,9 @@ class Mi355xThor2SocketConfigTest(unittest.TestCase):
 
     def env(self, suite, test):
         return {**self.proc.get_env_variables(), **suite.get("env_variables", {}), **test.get("env_variables", {})}
+
+    def suite(self, name_prefix):
+        return next(s for s in self.suites if s["suite_details"]["name"].startswith(name_prefix))
 
     def each_test(self):
         for suite in self.suites:
@@ -73,7 +78,7 @@ class Mi355xThor2SocketConfigTest(unittest.TestCase):
             self.assertIn(f"benic{i}p1", default)
 
     def test_net_rccl_tests_disable_gin(self):
-        suite = next(s for s in self.suites if s["suite_details"]["name"].startswith("Sockets - rccl-tests Collectives"))
+        suite = self.suite(_COLLECTIVES_SUITE_PREFIX)
         names = set()
         for test in suite["tests"]:
             names.add(test["name"])
@@ -85,14 +90,14 @@ class Mi355xThor2SocketConfigTest(unittest.TestCase):
         )
 
     def test_net_rccl_tests_cap_message_size_at_1g(self):
-        suite = next(s for s in self.suites if s["suite_details"]["name"].startswith("Sockets - rccl-tests Collectives"))
+        suite = self.suite(_COLLECTIVES_SUITE_PREFIX)
         args = suite["command_args"]
         self.assertRegex(args, r"(^|\s)-e 1G(\s|$)")
         for test in suite["tests"]:
             self.assertNotIn("command_args", test, test["name"])
 
     def test_all_net_variant_forces_intra_node_traffic_onto_sockets(self):
-        suite = next(s for s in self.suites if s["suite_details"]["name"].startswith("Sockets - rccl-tests Collectives"))
+        suite = self.suite(_COLLECTIVES_SUITE_PREFIX)
         test = next(t for t in suite["tests"] if t["name"] == "Socket_AllReduce_2x8_AllNet")
         env = self.env(suite, test)
         self.assertEqual(env.get("NCCL_P2P_DISABLE"), "1")
