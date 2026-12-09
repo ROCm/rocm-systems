@@ -383,8 +383,7 @@ NCCL_HOST_DEVICE_INLINE constexpr cuda::memory_order releaseOrderOf(cuda::memory
 #endif
 #endif
 
-// RCCL: fenceAcquireGpu/fenceReleaseGpu have no caller in RCCL, so they are not built on HIP.
-// If a later NCCL sync adds a caller, the HIP build fails here and an AMD implementation is needed.
+// RCCL: no RCCL caller, so not built on HIP; a future NCCL caller needs an AMD implementation.
 #if NCCL_CHECK_CUDACC && !defined(__HIP_PLATFORM_AMD__)
 NCCL_DEVICE_INLINE void fenceAcquireGpu() {
   static __device__ int dummy;
