@@ -164,8 +164,8 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **`amdsmi_configure_ampp_profile()` / `--ampp-configure` now match field names case-insensitively**.  
   - `amd-smi static --ampp` displays field names uppercased (e.g. `PPT0_LIMIT`) but the driver's own names are typically lowercase (`ppt0_limit`); either casing is now accepted.
 
-- **`amdsmi_get_clock_info()` now always writes `clk_locked`** (breaking).  
-  - `clk_locked` was never written on Linux, so a zeroed struct (as the Python and Rust bindings pass) always read 0/`False`; it is now the GFX clock lock state when the driver reports one and `UINT8_MAX` (`N/A` in Python) otherwise.
+- **`clk_locked` from `amdsmi_get_clock_info()` now reports a defined value on Linux bare metal** (breaking).  
+  - It is the GFX clock lock state (instance 0) when the driver provides one, otherwise `UINT8_MAX` (`N/A` in Python), so compare the value instead of truth-testing it. Python previously always returned `False`.
 
 ### Removed
 
