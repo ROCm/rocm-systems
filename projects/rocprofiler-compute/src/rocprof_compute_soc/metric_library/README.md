@@ -155,11 +155,20 @@ A file missing from the child comes from its nearest ancestor.
 
 ## Checks
 
-`tools/validate_metric_library.py` runs as a pre-commit hook on changes here. It checks
-the fields, the ids and their files, names, units, sorted keys, that every formula
-parses, that a formula has one id on every arch, the roofline ceilings, that each set
-fits in one pass, and that a metric view of the arch shows each metric. Its module
-docstring lists every check. The `check-yaml` hook rejects duplicate keys.
+The `metric-library-check` pre-commit hook runs `tools/validate_metric_library.py` on
+changes here. It checks:
+
+- The fields, the ids and their files, the names, the units and the key order.
+- That every formula parses, and that a formula has one id on every arch.
+- The roofline ceilings.
+- That each set fits in one profiling pass.
+- That a metric view of the arch shows each metric.
+
+Its module docstring lists every check. The `check-yaml` hook rejects duplicate keys.
+
+After a change here, run `tools/config_management/sync_metric_config.py`. It updates the
+metric descriptions that the docs show, as the
+[metric config management README](../../../tools/config_management/README.md) explains.
 
 Only metric values show that a formula is correct. For a new or changed formula, add a
 value case to `tests/integration/test_metric_validation.py`. Don't add checks that read

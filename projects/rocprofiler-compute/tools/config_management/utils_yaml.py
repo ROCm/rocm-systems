@@ -1,6 +1,8 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
+"""Load and save YAML files. A save keeps the quotes and does not wrap long lines."""
+
 from pathlib import Path
 from typing import Any, Union
 
