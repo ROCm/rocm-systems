@@ -294,7 +294,6 @@ test_categories:
       - "Share/ProfilerKernelChSplitMPITest.*"
     exclude:
       - "ProfilerKernelChMPITest.ShmTransportIsTimed"
-      - "ProfilerKernelChMPITest.SymmetricKernelPhasesTileKernelCh"
     exclude_windows: *mpi_exclude_windows
     labels: *mpi_quick_labels
     env_variables:
@@ -376,7 +375,7 @@ test_categories:
   quick_env_profiler_kernelch_sym:
     description: "KernelPhase events from the symmetric kernels, which are the only ones that stamp phase boundaries. A communicator only gets symmetric support with cuMem on, and NCCL_CUMEM_ENABLE is cached for the process lifetime, so it is set before launch. DDA is disabled as in quick_env_profiler_kernelch."
     test_patterns:
-      - "ProfilerKernelChMPITest.SymmetricKernelPhasesTileKernelCh"
+      - "Sym/ProfilerKernelChSymMPITest.*"
     exclude_windows: *mpi_exclude_windows
     labels: *mpi_quick_labels
     env_variables:
