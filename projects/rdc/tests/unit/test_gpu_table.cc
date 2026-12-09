@@ -23,15 +23,16 @@ THE SOFTWARE.
 // The flat GPU table in SmiUtils.cc and RDC's AMD SMI session, against the fake
 // AMD SMI functions below: a slot per GPU, a placeholder for a processor AMD SMI
 // cannot identify, the retries that fill placeholders in place, partition
-// instances, groups, and the session's reference count. SmiUtils.cc,
-// RdcGroupSettingsImpl.cc and RdcPartitionImpl.cc are compiled into this binary,
-// so it needs neither librdc nor a GPU.
+// instances, groups, the slot an entity id maps to, and the session's reference
+// count. SmiUtils.cc, RdcGroupSettingsImpl.cc and RdcPartitionImpl.cc are
+// compiled into this binary, so it needs neither librdc nor a GPU.
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <map>
 #include <stdexcept>
 #include <vector>
 
@@ -45,6 +46,9 @@ THE SOFTWARE.
 namespace {
 
 using amd::rdc::get_flat_gpu_table;
+using amd::rdc::get_gpu_slot_from_entity;
+using amd::rdc::get_kfd_node_id;
+using amd::rdc::get_kfd_partition_id;
 using amd::rdc::get_processor_handle_from_id;
 using amd::rdc::reset_flat_gpu_table;
 using amd::rdc::set_flat_gpu_table_retry_period;
@@ -69,6 +73,10 @@ amdsmi_status_t g_init_status = AMDSMI_STATUS_SUCCESS;
 bool g_init_fails_with_cpus = false;
 uint64_t g_init_flags = 0;          // of the last amdsmi_init() call
 uint32_t g_profile_partitions = 0;  // the partition count AMD SMI reports; 0: not supported
+// What amdsmi_get_gpu_kfd_info answers: a node id per processor id (its own id plus 100 when the
+// case names none), and a status it fails with.
+std::map<uintptr_t, uint32_t> g_kfd_nodes;
+amdsmi_status_t g_kfd_status = AMDSMI_STATUS_SUCCESS;
 
 FakeProcessor gpu(uintptr_t id) { return {id, AMDSMI_PROCESSOR_TYPE_AMD_GPU, false}; }
 FakeProcessor cpu(uintptr_t id) { return {id, AMDSMI_PROCESSOR_TYPE_AMD_CPU, false}; }
@@ -81,6 +89,13 @@ std::vector<std::vector<FakeProcessor>> gpus(uintptr_t n) {
     sockets.push_back({gpu(i)});
   }
   return sockets;
+}
+
+// A system where a slot is not its socket's index: two GPUs on socket 0 (slots 0 and 1), a GPU
+// and a processor AMD SMI cannot identify on socket 1 (slot 2 and the placeholder slot 3), and a
+// CPU socket, which gets no slot at all.
+void two_gpu_sockets_and_a_cpu() {
+  g_sockets = {{gpu(1), gpu(2)}, {gpu(3), unknown(4)}, {cpu(10)}};
 }
 
 const FakeProcessor* find_processor(amdsmi_processor_handle handle) {
@@ -96,6 +111,16 @@ const FakeProcessor* find_processor(amdsmi_processor_handle handle) {
 
 amdsmi_processor_handle handle_of(uintptr_t id) {
   return reinterpret_cast<amdsmi_processor_handle>(id);
+}
+
+// The encoded entity index of a CPU, which the GPU table holds no slot for.
+uint32_t CpuEntityIndex(uint32_t index) {
+  rdc_entity_info_t info = {};
+  info.device_index = index;
+  info.instance_index = 0;
+  info.entity_role = RDC_DEVICE_ROLE_PHYSICAL;
+  info.device_type = RDC_DEVICE_TYPE_CPU;
+  return rdc_get_entity_index_from_info(info);
 }
 
 // The handle RDC GPU `index` resolves to, or nullptr with the status in *status.
@@ -138,6 +163,8 @@ class GpuTable : public ::testing::Test {
     g_init_fails_with_cpus = false;
     g_init_flags = 0;
     g_profile_partitions = 0;
+    g_kfd_nodes.clear();
+    g_kfd_status = AMDSMI_STATUS_SUCCESS;
     set_flat_gpu_table_retry_period(milliseconds(0));  // retry at every use
     reset_flat_gpu_table();
   }
@@ -233,9 +260,23 @@ amdsmi_status_t amdsmi_get_gpu_accelerator_partition_profile_config(
   return AMDSMI_STATUS_NOT_SUPPORTED;
 }
 
-// Other helpers in SmiUtils.cc call these; no test here does.
-amdsmi_status_t amdsmi_get_gpu_kfd_info(amdsmi_processor_handle, amdsmi_kfd_info_t*) {
-  return AMDSMI_STATUS_NOT_SUPPORTED;
+// The KFD information of a processor, which get_kfd_node_id() and get_kfd_partition_id() read.
+amdsmi_status_t amdsmi_get_gpu_kfd_info(amdsmi_processor_handle processor_handle,
+                                        amdsmi_kfd_info_t* info) {
+  if (g_kfd_status != AMDSMI_STATUS_SUCCESS) {
+    return g_kfd_status;
+  }
+  const FakeProcessor* proc = find_processor(processor_handle);
+  if (proc == nullptr) {
+    return AMDSMI_STATUS_NOT_FOUND;
+  }
+  const auto known = g_kfd_nodes.find(proc->id);
+  *info = {};
+  info->kfd_id = proc->id;
+  info->node_id =
+      known == g_kfd_nodes.end() ? static_cast<uint32_t>(proc->id) + 100 : known->second;
+  info->current_partition_id = 0;
+  return AMDSMI_STATUS_SUCCESS;
 }
 amdsmi_status_t amdsmi_get_gpu_metrics_info(amdsmi_processor_handle, amdsmi_gpu_metrics_t*) {
   return AMDSMI_STATUS_NOT_SUPPORTED;
@@ -431,6 +472,71 @@ TEST_F(GpuTable, PartitionCountFallbackCountsPlaceholders) {
   EXPECT_EQ(partitions, 1);
 }
 
+TEST_F(GpuTable, ListedPartitionCountsOne) {
+  // DPX: GPUs 0-3 are the two partitions of the GPUs on sockets 0 and 1.
+  g_sockets = {{gpu(1), gpu(2)}, {gpu(3), gpu(4)}};
+  g_profile_partitions = 2;
+  amd::rdc::RdcPartitionImpl partitions;
+  uint16_t count = 0;
+  for (uint32_t index = 0; index < 4; index++) {
+    ASSERT_EQ(partitions.rdc_get_num_partition_impl(index, &count), RDC_ST_OK) << "GPU " << index;
+    EXPECT_EQ(count, 1) << "GPU " << index;
+  }
+  // A partition instance index counts the partitions of the GPU on its socket.
+  ASSERT_EQ(partitions.rdc_get_num_partition_impl(instance(1, 0), &count), RDC_ST_OK);
+  EXPECT_EQ(count, 2);
+  EXPECT_EQ(partitions.rdc_get_num_partition_impl(instance(2, 0), &count), RDC_ST_NOT_FOUND)
+      << "there is no GPU on socket 2";
+  // get_num_partition(), which RDC_FI_GPU_PARTITION_COUNT reads, counts the GPU's partitions.
+  ASSERT_EQ(amd::rdc::get_num_partition(3, &count), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(count, 2);
+}
+
+TEST_F(GpuTable, ListedPartitionAmdSmiCannotIdentifyCountsOne) {
+  g_sockets = {{gpu(1), unknown(2)}};
+  g_profile_partitions = 2;
+  uint16_t count = 0;
+  ASSERT_EQ(amd::rdc::RdcPartitionImpl().rdc_get_num_partition_impl(1, &count), RDC_ST_OK);
+  EXPECT_EQ(count, 1);
+}
+
+TEST_F(GpuTable, ListedPartitionCountsOneWithoutAValidPartitionCount) {
+  // With no valid count from AMD SMI, a GPU has as many partitions as its socket has slots.
+  g_sockets = {{gpu(1), unknown(2), gpu(3)}, {gpu(4)}};
+  g_profile_partitions = UINT32_MAX;
+  amd::rdc::RdcPartitionImpl partitions;
+  uint16_t count = 0;
+  ASSERT_EQ(partitions.rdc_get_num_partition_impl(2, &count), RDC_ST_OK);
+  EXPECT_EQ(count, 1);
+  ASSERT_EQ(partitions.rdc_get_num_partition_impl(instance(0, 0), &count), RDC_ST_OK);
+  EXPECT_EQ(count, 3);
+  ASSERT_EQ(partitions.rdc_get_num_partition_impl(3, &count), RDC_ST_OK);
+  EXPECT_EQ(count, 1);
+}
+
+TEST_F(GpuTable, GpuListedOnceKeepsItsPartitionCount) {
+  // A partitioned GPU that AMD SMI lists as one processor.
+  g_sockets = gpus(2);
+  g_profile_partitions = 4;
+  uint16_t count = 0;
+  ASSERT_EQ(amd::rdc::RdcPartitionImpl().rdc_get_num_partition_impl(1, &count), RDC_ST_OK);
+  EXPECT_EQ(count, 4);
+}
+
+TEST_F(GpuTable, GroupTakesThePartitionInstancesOfAPartitionedGpu) {
+  g_sockets = {{gpu(1), gpu(2)}, {gpu(3), gpu(4)}};
+  g_profile_partitions = 2;
+  amd::rdc::RdcGroupSettingsImpl groups(std::make_shared<amd::rdc::RdcPartitionImpl>());
+  rdc_gpu_group_t group = 0;
+  ASSERT_EQ(groups.rdc_group_gpu_create("group", &group), RDC_ST_OK);
+  EXPECT_EQ(groups.rdc_group_gpu_add(group, 3), RDC_ST_OK);
+  EXPECT_EQ(groups.rdc_group_gpu_add(group, instance(1, 1)), RDC_ST_OK);
+  EXPECT_EQ(groups.rdc_group_gpu_add(group, instance(1, 2)), RDC_ST_BAD_PARAMETER)
+      << "the GPU on socket 1 has two partitions";
+  EXPECT_EQ(groups.rdc_group_gpu_add(group, instance(3, 0)), RDC_ST_NOT_FOUND)
+      << "there is no GPU on socket 3";
+}
+
 TEST_F(GpuTable, SessionCountsItsReferences) {
   g_sockets = gpus(2);
   {
@@ -497,4 +603,191 @@ TEST_F(GpuTable, SessionListsTheGpusAgain) {
   }
   g_sockets = {{gpu(201)}, {gpu(202)}};
   EXPECT_EQ(lookup(1), handle_of(202)) << "the table outlived the last session";
+}
+
+// The KFD node of a GPU, which is what the ROCr diagnostic module finds its agent by.
+TEST_F(GpuTable, KfdNodeOfAFlatId) {
+  g_sockets = gpus(3);
+  g_kfd_nodes[2] = 7;
+  uint32_t node = 0;
+  EXPECT_EQ(get_kfd_node_id(1, &node), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(node, 7u);
+}
+
+TEST_F(GpuTable, KfdNodeOfAPartitionId) {
+  g_sockets = {{gpu(1), gpu(2)}, {gpu(3)}};
+  g_kfd_nodes[2] = 11;
+  uint32_t node = 0;
+  EXPECT_EQ(get_kfd_node_id(instance(0, 1), &node), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(node, 11u);
+}
+
+TEST_F(GpuTable, PartitionsOfOneSocketHaveTheirOwnNodes) {
+  g_sockets = {{gpu(1), gpu(2)}};
+  g_kfd_nodes[1] = 4;
+  g_kfd_nodes[2] = 5;
+  uint32_t first = 0;
+  uint32_t second = 0;
+  EXPECT_EQ(get_kfd_node_id(instance(0, 0), &first), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(get_kfd_node_id(instance(0, 1), &second), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(first, 4u);
+  EXPECT_EQ(second, 5u);
+}
+
+// A GPU AMD SMI cannot identify is one RDC cannot name a node for.
+TEST_F(GpuTable, AnUnavailableGpuHasNoKfdNode) {
+  g_sockets = gpus(3);
+  g_sockets[1][0].type_fails = true;
+  uint32_t node = 9;
+  EXPECT_EQ(get_kfd_node_id(1, &node), AMDSMI_STATUS_NOT_FOUND);
+  EXPECT_EQ(node, 9u);
+}
+
+TEST_F(GpuTable, AFlatIdPastTheTableHasNoKfdNode) {
+  g_sockets = gpus(2);
+  uint32_t node = 0;
+  EXPECT_EQ(get_kfd_node_id(5, &node), AMDSMI_STATUS_NOT_FOUND);
+}
+
+TEST_F(GpuTable, APartitionIdOutOfRangeHasNoKfdNode) {
+  g_sockets = {{gpu(1), gpu(2)}};
+  uint32_t node = 0;
+  EXPECT_EQ(get_kfd_node_id(instance(3, 0), &node), AMDSMI_STATUS_NOT_FOUND);
+  EXPECT_EQ(get_kfd_node_id(instance(0, 4), &node), AMDSMI_STATUS_NOT_FOUND);
+}
+
+// An AMD SMI that cannot report KFD information is told apart from an id it does not know, so
+// that each gets its own sentence in the check's result.
+TEST_F(GpuTable, KfdInfoThatIsNotSupportedIsNotSupported) {
+  g_sockets = gpus(2);
+  g_kfd_status = AMDSMI_STATUS_NOT_SUPPORTED;
+  uint32_t node = 0;
+  EXPECT_EQ(get_kfd_node_id(0, &node), AMDSMI_STATUS_NOT_SUPPORTED);
+}
+
+TEST_F(GpuTable, AFailingKfdInfoCallGivesItsStatus) {
+  g_sockets = gpus(2);
+  g_kfd_status = AMDSMI_STATUS_UNKNOWN_ERROR;
+  uint32_t node = 0;
+  EXPECT_EQ(get_kfd_node_id(0, &node), AMDSMI_STATUS_UNKNOWN_ERROR);
+}
+
+TEST_F(GpuTable, AKfdInfoCallThatFindsNothingIsNotSupported) {
+  g_sockets = gpus(2);
+  g_kfd_status = AMDSMI_STATUS_NOT_FOUND;
+  uint32_t node = 0;
+  EXPECT_EQ(get_kfd_node_id(0, &node), AMDSMI_STATUS_NOT_SUPPORTED);
+}
+
+TEST_F(GpuTable, ANodeIdAmdSmiCannotReadIsNotSupported) {
+  g_sockets = gpus(2);
+  g_kfd_nodes[1] = 0xFFFFFFFF;
+  uint32_t node = 0;
+  EXPECT_EQ(get_kfd_node_id(0, &node), AMDSMI_STATUS_NOT_SUPPORTED);
+  EXPECT_EQ(node, 0u);
+}
+
+TEST_F(GpuTable, ANullNodeIdIsRefused) {
+  g_sockets = gpus(2);
+  EXPECT_EQ(get_kfd_node_id(0, nullptr), AMDSMI_STATUS_INVAL);
+}
+
+TEST_F(GpuTable, ANullPartitionIdIsRefused) {
+  g_sockets = gpus(2);
+  EXPECT_EQ(get_kfd_partition_id(handle_of(1), nullptr), AMDSMI_STATUS_INVAL);
+}
+
+// The slot an entity id maps to, which is also its rocm_smi device index and so the number AMD SMI
+// reports a process's GPUs by.
+
+TEST_F(GpuTable, SlotOfAPhysicalEntityIsItsIndex) {
+  two_gpu_sockets_and_a_cpu();
+  ASSERT_EQ(availability(), (std::vector<bool>{true, true, true, false}));
+  uint32_t slot = 99;
+  EXPECT_EQ(get_gpu_slot_from_entity(0, &slot), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(slot, 0u);
+  EXPECT_EQ(get_gpu_slot_from_entity(1, &slot), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(slot, 1u);
+  // Socket 1's GPU is slot 2, not slot 1: a physical id is its slot, not a socket index.
+  EXPECT_EQ(get_gpu_slot_from_entity(2, &slot), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(slot, 2u);
+}
+
+TEST_F(GpuTable, SlotOfAPlaceholderEntityIsItsIndex) {
+  // A GPU AMD SMI cannot identify right now keeps its slot, so a process on it keeps its row.
+  two_gpu_sockets_and_a_cpu();
+  uint32_t slot = 99;
+  EXPECT_EQ(get_gpu_slot_from_entity(3, &slot), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(slot, 3u);
+}
+
+TEST_F(GpuTable, APhysicalEntityPastTheTableHasNoSlot) {
+  two_gpu_sockets_and_a_cpu();
+  uint32_t slot = 99;
+  EXPECT_EQ(get_gpu_slot_from_entity(4, &slot), AMDSMI_STATUS_NOT_FOUND);
+  EXPECT_EQ(get_gpu_slot_from_entity(RDC_MAX_NUM_DEVICES, &slot), AMDSMI_STATUS_NOT_FOUND);
+  EXPECT_EQ(slot, 99u);
+}
+
+TEST_F(GpuTable, SlotOfAPartitionEntityIsItsSocketsProcessor) {
+  two_gpu_sockets_and_a_cpu();
+  uint32_t slot = 99;
+  EXPECT_EQ(get_gpu_slot_from_entity(instance(0, 1), &slot), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(slot, 1u);
+  EXPECT_EQ(get_gpu_slot_from_entity(instance(1, 0), &slot), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(slot, 2u);
+  // Socket 1's second processor is the placeholder, which is a slot like any other.
+  EXPECT_EQ(get_gpu_slot_from_entity(instance(1, 1), &slot), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(slot, 3u);
+}
+
+TEST_F(GpuTable, SlotOfAPartitionEntityIsTheAvailableOneInItsPlace) {
+  // As in RetryFindsEachSlotByItsHandle: GPU 1 has GPU 0's old place now, and GPU 0 keeps its
+  // slot, unavailable. A partition entity of that place maps to GPU 1's slot, as its handle does.
+  g_sockets = {{gpu(1), gpu(2)}, {unknown(3)}};  // the placeholder keeps the table retrying
+  ASSERT_EQ(availability(), (std::vector<bool>{true, true, false}));
+  g_sockets[0] = {gpu(2)};
+  EXPECT_EQ(lookup(0), nullptr);
+  ASSERT_EQ(availability(), (std::vector<bool>{false, true, false}));
+  uint32_t slot = 99;
+  EXPECT_EQ(get_gpu_slot_from_entity(instance(0, 0), &slot), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(slot, 1u);
+}
+
+TEST_F(GpuTable, APartitionEntityWithNoEntryHasNoSlot) {
+  two_gpu_sockets_and_a_cpu();
+  uint32_t slot = 99;
+  EXPECT_EQ(get_gpu_slot_from_entity(instance(0, 2), &slot), AMDSMI_STATUS_NOT_FOUND);
+  EXPECT_EQ(get_gpu_slot_from_entity(instance(5, 0), &slot), AMDSMI_STATUS_NOT_FOUND);
+  // The CPU socket holds no slot of the table, so no partition of it maps to one.
+  EXPECT_EQ(get_gpu_slot_from_entity(instance(2, 0), &slot), AMDSMI_STATUS_NOT_FOUND);
+  EXPECT_EQ(slot, 99u);
+}
+
+TEST_F(GpuTable, APhysicalRoleWithAnInstanceIsReadAsSocketAndProcessor) {
+  // Only instance 0 of the physical role is a physical GPU's id. get_processor_handle_from_id reads
+  // any other as a socket index and a processor index, so the slot is read that way too.
+  two_gpu_sockets_and_a_cpu();
+  rdc_entity_info_t info = {};
+  info.device_index = 0;
+  info.instance_index = 1;
+  info.entity_role = RDC_DEVICE_ROLE_PHYSICAL;
+  info.device_type = RDC_DEVICE_TYPE_GPU;
+  uint32_t slot = 99;
+  EXPECT_EQ(get_gpu_slot_from_entity(rdc_get_entity_index_from_info(info), &slot),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(slot, 1u);
+}
+
+TEST_F(GpuTable, ACpuEntityHasNoSlot) {
+  // The table holds GPUs only, so a CPU names none of its slots.
+  two_gpu_sockets_and_a_cpu();
+  uint32_t slot = 99;
+  EXPECT_EQ(get_gpu_slot_from_entity(CpuEntityIndex(0), &slot), AMDSMI_STATUS_NOT_FOUND);
+  EXPECT_EQ(slot, 99u);
+}
+
+TEST_F(GpuTable, ANullSlotIsRefused) {
+  two_gpu_sockets_and_a_cpu();
+  EXPECT_EQ(get_gpu_slot_from_entity(0, nullptr), AMDSMI_STATUS_INVAL);
 }

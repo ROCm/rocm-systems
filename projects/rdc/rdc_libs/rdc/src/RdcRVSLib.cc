@@ -102,8 +102,9 @@ rdc_status_t RdcRVSLib::rdc_test_case_run(rdc_diag_test_cases_t test_case,
 
   rdc_status_t status =
       test_case_run_(test_case, gpu_index, gpu_count, config, config_size, result, callback);
+  // The size only: the configuration need not end with a NUL.
   RDC_LOG(RDC_DEBUG, "Run " << test_case << " test case from RVS: " << rdc_status_string(status)
-                            << " config[" << config_size << "]: " << config);
+                            << " config[" << config_size << "]");
   return status;
 }
 

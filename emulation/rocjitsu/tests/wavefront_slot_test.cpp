@@ -55,9 +55,24 @@ InstructionTiming classify_rdna4(Decoder &decoder, std::array<uint32_t, 4> encod
                                  uint8_t wave_size = 32) {
   auto decoded = decoder.decode(encoding.data());
   EXPECT_TRUE(decoded.succeeded());
-  if (!decoded.succeeded())
+  if (!decoded.succeeded()) {
     return {};
+  }
   auto timing = InstructionTiming::classify(std::move(decoded.value()), 0x100, wave_size);
+  EXPECT_TRUE(timing.has_value());
+  return timing ? std::move(*timing) : InstructionTiming{};
+}
+
+/// Decode @p encoding as gfx1250 and classify it for a Wave32 wave whose VGPR
+/// banks before the instruction are @p banks.
+InstructionTiming classify_gfx1250(Decoder &decoder, std::array<uint32_t, 4> encoding,
+                                   const VgprMsbBanks *banks) {
+  auto decoded = decoder.decode(encoding.data());
+  EXPECT_TRUE(decoded.succeeded());
+  if (!decoded.succeeded()) {
+    return {};
+  }
+  auto timing = InstructionTiming::classify(std::move(decoded.value()), 0x100, 32, banks);
   EXPECT_TRUE(timing.has_value());
   return timing ? std::move(*timing) : InstructionTiming{};
 }
@@ -69,13 +84,16 @@ MemoryPipeline::WaitCounterTokens routed_flat_counters(const InstructionTiming &
   MemoryPipeline::WaitCounterTokens tokens;
   const auto *issue = flat.instruction().amdgpu_memory_issue_info();
   EXPECT_NE(issue, nullptr);
-  if (!issue)
+  if (!issue) {
     return tokens;
+  }
   // Hold the routed info: counter_obligations() is a view into it.
   const MemoryIssueInfo routed = issue->for_flat_memory_domains(global, lds);
-  for (const auto obligation : routed.counter_obligations())
-    for (uint8_t i = 0; i < obligation.counter_increment(); ++i)
+  for (const auto obligation : routed.counter_obligations()) {
+    for (uint8_t i = 0; i < obligation.counter_increment(); ++i) {
       tokens.types[tokens.size++] = obligation.wait_counter_type();
+    }
+  }
   return tokens;
 }
 
@@ -117,6 +135,21 @@ TEST_F(InstructionTimingTest, ClassifiesBlocksAndSerialization) {
   EXPECT_TRUE(wait.serializing());
 }
 
+TEST_F(InstructionTimingTest, CopyRelocatedToOtherCodeSharesTheInstruction) {
+  ASSERT_NE(decoder, nullptr);
+  const InstructionTiming timing = classify({kAddV2V1V0, 0, 0, 0});
+  ASSERT_NE(timing.inst, nullptr);
+  // The same code words at another address: copy the record, rewrite its pc.
+  InstructionTiming copy = timing;
+  copy.pc = 0x200;
+  EXPECT_EQ(copy.inst, timing.inst);
+  EXPECT_EQ(copy.pc, 0x200u);
+  EXPECT_EQ(timing.pc, 0x100u);
+  EXPECT_EQ(copy.block(), ExecutionBlock::VALU);
+  EXPECT_EQ(copy.hazards, timing.hazards);
+  EXPECT_EQ(copy.writes, timing.writes);
+}
+
 TEST_F(InstructionTimingTest, WaveMaskOperandsFollowTheWaveSize) {
   ASSERT_NE(decoder, nullptr);
   // The mask is s4 in Wave32 and s[4:5] in Wave64: a fixed width would add a
@@ -128,6 +161,40 @@ TEST_F(InstructionTimingTest, WaveMaskOperandsFollowTheWaveSize) {
   const auto wave64 = classify({kCndmaskMaskS4[0], kCndmaskMaskS4[1], 0, 0}, 64);
   EXPECT_TRUE(wave64.hazards.contains({RegClass::SGPR, 4, 1}));
   EXPECT_TRUE(wave64.hazards.contains({RegClass::SGPR, 5, 1}));
+}
+
+TEST(InstructionTimingVgprMsbTest, BanksSeparateTheSameEncodedIndex) {
+  std::unique_ptr<Decoder> decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(decoder, nullptr);
+  // v_wmma_f32_16x16x32_f16 v[0:7], v[8:15], v[16:23], v[0:7] (llvm-mc -mcpu=gfx1250).
+  const std::array<uint32_t, 4> wmma = {0xCC600000u, 0x1C022108u, 0, 0};
+  const auto classify = [&](const VgprMsbBanks *banks) {
+    return classify_gfx1250(*decoder, wmma, banks);
+  };
+  // S_SET_VGPR_MSB order: src0, src1, src2, dst, two bits each.
+  const VgprMsbBanks low = unpack_vgpr_msb_banks(0x00);
+  const VgprMsbBanks high = unpack_vgpr_msb_banks(0x50); // src2 and dst in bank 1
+  VgprMsbBanks unknown_dst = low;
+  unknown_dst[3].reset();
+
+  const auto encoded = classify(nullptr);
+  const auto bank0 = classify(&low);
+  const auto bank1 = classify(&high);
+  const auto unknown = classify(&unknown_dst);
+  EXPECT_TRUE(encoded.writes.contains({RegClass::VGPR, 0, 8}));
+  EXPECT_TRUE(bank0.writes.contains({RegClass::VGPR, 0, 8}));
+  EXPECT_FALSE(bank0.writes.intersects(RegisterRef{RegClass::VGPR, 256, 8}));
+  // Bank 1's accumulator is v[256:263]; srcA and srcB stay in bank 0.
+  EXPECT_TRUE(bank1.writes.contains({RegClass::VGPR, 256, 8}));
+  EXPECT_TRUE(bank1.hazards.contains({RegClass::VGPR, 256, 8}));
+  EXPECT_TRUE(bank1.hazards.contains({RegClass::VGPR, 8, 16}));
+  EXPECT_FALSE(bank1.hazards.intersects(RegisterRef{RegClass::VGPR, 0, 8}));
+  EXPECT_FALSE(bank1.writes.intersects(bank0.writes));
+  // A definition of unknown bank may be any of the four.
+  for (uint16_t bank = 0; bank < 4; ++bank) {
+    EXPECT_TRUE(unknown.writes.contains({RegClass::VGPR, static_cast<uint16_t>(bank * 256), 8}))
+        << bank;
+  }
 }
 
 TEST_F(InstructionTimingTest, CountsMemoryCounterIncrements) {
@@ -178,8 +245,9 @@ public:
       : Instruction(name, nullptr) {
     flags_ = flags;
     set_amdgpu_operation(operation);
-    if (kind != MemoryKind::None)
+    if (kind != MemoryKind::None) {
       set_amdgpu_memory(MemoryAddressing::Global, kind);
+    }
   }
 };
 
@@ -230,9 +298,11 @@ protected:
   }
 
   void TearDown() override {
-    for (uint32_t slot = 0; cu && slot < cu->num_wf_slots(); ++slot)
-      if (Wavefront *wave = cu->wf(slot); wave && !wave->is_halted())
+    for (uint32_t slot = 0; cu && slot < cu->num_wf_slots(); ++slot) {
+      if (Wavefront *wave = cu->wf(slot); wave && !wave->is_halted()) {
         wave->halt();
+      }
+    }
   }
 
   Wavefront *dispatch(uint64_t pc = kProgram) { return cu->dispatch_wf(0, pc, 104, 256); }
@@ -439,18 +509,20 @@ void expect_flat_charges_only_its_route(WavefrontSlot &slot, const InstructionTi
 
   // A wait on the other domain's counter does not stall behind this load.
   WaitTarget other;
-  if (global)
+  if (global) {
     other.dscnt = 0;
-  else
+  } else {
     other.vmcnt = 0;
+  }
   slot.waiting = other;
   EXPECT_FALSE(slot.waiting_on_counters());
 
   WaitTarget own;
-  if (global)
+  if (global) {
     own.vmcnt = 0;
-  else
+  } else {
     own.dscnt = 0;
+  }
   slot.waiting = own;
   EXPECT_TRUE(slot.waiting_on_counters());
 

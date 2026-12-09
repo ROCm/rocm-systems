@@ -38,13 +38,13 @@ TEST(MathRcpIflagF32Gfx11, CapturedOmodWithIeeeClear) {
                {RJ_ARITH_ALU_OMOD_4, {0x7f800000, 0x40800000, 0, 0x402aaaaa}},
                {RJ_ARITH_ALU_OMOD_HALF, {0x7e000000, 0x3f000000, 0, 0x3eaaaaaa}}};
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    {
       for (uint32_t m : {0xf0u, 0x00u, 0xffu, 0x50u, 0xa0u}) {
         for (const auto &sample : cases) {
           for (bool wide : {false, true}) {
-            SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << std::hex << m
-                                              << '/' << sample.omod << '/' << wide);
+            SCOPED_TRACE(::testing::Message()
+                         << cpu << '/' << RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT << '/' << std::hex
+                         << m << '/' << sample.omod << '/' << wide);
             uint32_t a[64], d[64], status = 0;
             for (int lane = 0; lane < 64; ++lane) {
               a[lane] = inputs[lane % 4];
@@ -53,7 +53,8 @@ TEST(MathRcpIflagF32Gfx11, CapturedOmodWithIeeeClear) {
             const uint32_t *source[] = {a};
             // Translate the F32 denormal fields (the entry point takes no rounding control);
             // the capture leaves DX10_CLAMP and IEEE clear.
-            const uint64_t flags = cpu | semantics | RJ_ARITH_FP_DX10_CLAMP_OFF |
+            const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                                   RJ_ARITH_FP_DX10_CLAMP_OFF |
                                    (m & 0x10 ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) |
                                    (m & 0x20 ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
             ASSERT_EQ(
@@ -78,21 +79,22 @@ TEST(MathRcpIflagF32Gfx11, CapturedOmodIgnoredWithIeeeSet) {
   const uint32_t inputs[] = {0x00800000, 0x3f800000, 0xff800000, 0x3fc00000};
   const uint32_t expected[] = {0x7e800000, 0x3f800000, 0x80000000, 0x3f2aaaaa};
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    {
       for (uint32_t m : {0xf0u, 0x00u, 0xffu, 0x50u, 0xa0u}) {
         for (uint64_t omod : {uint64_t(RJ_ARITH_ALU_OMOD_2), uint64_t(RJ_ARITH_ALU_OMOD_4),
                               uint64_t(RJ_ARITH_ALU_OMOD_HALF)}) {
           for (bool wide : {false, true}) {
-            SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << std::hex << m
-                                              << '/' << omod << '/' << wide);
+            SCOPED_TRACE(::testing::Message()
+                         << cpu << '/' << RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT << '/' << std::hex
+                         << m << '/' << omod << '/' << wide);
             uint32_t a[64], d[64], status = 0;
             for (int lane = 0; lane < 64; ++lane) {
               a[lane] = inputs[lane % 4];
             }
             uint32_t *dest[] = {d};
             const uint32_t *source[] = {a};
-            const uint64_t flags = cpu | semantics | RJ_ARITH_FP_IEEE_MODE |
+            const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                                   RJ_ARITH_FP_IEEE_MODE |
                                    (m & 0x10 ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) |
                                    (m & 0x20 ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
             ASSERT_EQ(wide ? rj_arith_v_rcp_iflag_f32_w64(flags, ~0ULL, omod, dest, source, &status)

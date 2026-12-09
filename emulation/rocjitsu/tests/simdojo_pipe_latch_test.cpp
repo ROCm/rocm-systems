@@ -93,16 +93,19 @@ public:
 
 private:
   void source() {
-    if (next_ < count_)
+    if (next_ < count_) {
       source_to_double_.write(next_++);
+    }
   }
   void double_stage() {
-    if (source_to_double_.valid())
+    if (source_to_double_.valid()) {
       double_to_sink_.write(2 * source_to_double_.take());
+    }
   }
   void sink() {
-    if (double_to_sink_.valid())
+    if (double_to_sink_.valid()) {
       arrivals.emplace_back(cycle_, double_to_sink_.take());
+    }
   }
 
   PipeLatch<int> source_to_double_;
@@ -113,12 +116,34 @@ private:
   bool back_to_front_;
 };
 
+/// A component whose clock starts only when resume_clock() is called, not at
+/// startup. It counts its edges.
+class ResumeOnlyClocked : public Clocked<Component> {
+public:
+  ResumeOnlyClocked(const ClockDomain &domain, int edges)
+      : Clocked<Component>("resume_only", domain), edges_(edges), remaining_(edges) {}
+
+  void startup() override { remaining_ = edges_; }
+
+  bool advance(Tick now) override {
+    ticks.push_back(now);
+    return --remaining_ > 0;
+  }
+
+  std::vector<Tick> ticks; ///< The tick of each edge it saw.
+
+private:
+  int edges_;     ///< Edges to clock in each engine generation.
+  int remaining_; ///< Edges left to clock in this generation.
+};
+
 std::vector<std::pair<uint64_t, int>> run_pipeline(int count, bool back_to_front) {
   util::StringDiagnostic diagnostic;
   auto maybe_domain = ClockDomain::create("clk", 1'000'000'000, 0, diagnostic.emitter());
   EXPECT_TRUE(maybe_domain.succeeded()) << diagnostic.message();
-  if (maybe_domain.failed())
+  if (maybe_domain.failed()) {
     return {};
+  }
   const auto &domain = maybe_domain.value();
   SimulationEngine engine({.num_threads = 1});
   auto root = std::make_unique<CompositeComponent>("root");
@@ -127,11 +152,35 @@ std::vector<std::pair<uint64_t, int>> run_pipeline(int count, bool back_to_front
   engine.topology().set_root(std::move(root));
   const auto created = engine.create(diagnostic.emitter());
   EXPECT_TRUE(created.succeeded()) << diagnostic.message();
-  if (created.failed())
+  if (created.failed()) {
     return {};
+  }
   const ExitStatus exit = engine.run();
   EXPECT_EQ(exit.reason, ExitReason::COMPLETED);
   return pipeline->arrivals;
+}
+
+TEST(ClockedTest, ResumedClockRestartsInANewEngineGeneration) {
+  // Resume the clock before the first run, shut the engine down without
+  // running, recreate it and resume again: the component must clock in the
+  // new generation.
+  util::StringDiagnostic diagnostic;
+  auto maybe_domain = ClockDomain::create("clk", 500'000'000, 0, diagnostic.emitter());
+  ASSERT_TRUE(maybe_domain.succeeded()) << diagnostic.message();
+  SimulationEngine engine({.num_threads = 1});
+  auto root = std::make_unique<CompositeComponent>("root");
+  auto *clocked = static_cast<ResumeOnlyClocked *>(
+      root->add_child(std::make_unique<ResumeOnlyClocked>(maybe_domain.value(), 2)));
+  engine.topology().set_root(std::move(root));
+  ASSERT_TRUE(engine.create(diagnostic.emitter()).succeeded()) << diagnostic.message();
+  clocked->resume_clock(0);
+  EXPECT_TRUE(clocked->running());
+  engine.shutdown();
+  EXPECT_FALSE(clocked->running()) << "shutdown discarded the queued clock edge";
+  ASSERT_TRUE(engine.create(diagnostic.emitter()).succeeded()) << diagnostic.message();
+  clocked->resume_clock(0);
+  EXPECT_EQ(engine.run().reason, ExitReason::COMPLETED);
+  EXPECT_EQ(clocked->ticks.size(), 2u);
 }
 
 TEST(PipeLatchTest, ClockedPipelineMovesOneStagePerCycleInEitherOrder) {
