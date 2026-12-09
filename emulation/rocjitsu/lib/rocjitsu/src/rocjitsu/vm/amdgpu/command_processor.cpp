@@ -1801,7 +1801,8 @@ QueuePrepareCloseStatus CommandProcessor::close_queue_registration(uint64_t regi
     }
     if (mode != QueueCloseMode::ForceCancel) {
       if (queue->publication_faulted || queue->command_fault_pending ||
-          (queue->faulted && (!queue->entries.empty() || !queue->dispatches.entries.empty()))) {
+          (queue->faulted && (!queue->entries.empty() || !queue->dispatches.entries.empty() ||
+                              queue->scratch_request.publication_pending()))) {
         return QueuePrepareCloseStatus::Faulted;
       }
       const bool destroy = mode == QueueCloseMode::Destroy;

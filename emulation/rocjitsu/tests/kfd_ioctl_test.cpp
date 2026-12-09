@@ -18920,6 +18920,113 @@ TEST_F(KfdIoctlCdna5Test, ZeroRingSizeNormalizesAndNullBaseSuspendsAql) {
   process->unmap_pages(reinterpret_cast<uint64_t>(&queue_descriptor), sizeof(queue_descriptor));
 }
 
+enum class ScratchNotificationFault { MissingSignal, StatusStore, MailboxStore };
+
+class KfdScratchNotificationFaultTest
+    : public KfdIoctlCdna5Test,
+      public ::testing::WithParamInterface<ScratchNotificationFault> {};
+
+TEST_P(KfdScratchNotificationFaultTest, DestroyReturnsEioAndReleasesDoorbell) {
+  using namespace rocjitsu::amdhsa;
+  constexpr uint64_t kKernelAddress = 0x10000;
+  constexpr uint64_t kSignalAddress = 0x20000;
+  constexpr uint64_t kUnmappedAddress = 0x30000;
+  constexpr uint32_t kPrivateBytes = 288;
+  const uint32_t pid = driver_->local_process_id();
+  auto process = driver_->find_process(pid);
+  ASSERT_NE(process, nullptr);
+
+  alignas(4096) std::array<uint8_t, 4096> code{};
+  kernel_descriptor_t descriptor{};
+  descriptor.private_segment_fixed_size = kPrivateBytes;
+  descriptor.kernel_code_entry_byte_offset = sizeof(descriptor);
+  std::memcpy(code.data(), &descriptor, sizeof(descriptor));
+  process->map_pages(kKernelAddress, code.data(), code.size());
+
+  // The scratch status can be written, but its mailbox points to an unmapped page.
+  alignas(4096) std::array<uint64_t, 8> signal{};
+  signal[2] = kUnmappedAddress;
+  process->map_pages(kSignalAddress, signal.data(), sizeof(signal));
+
+  alignas(4096) std::array<hsa_kernel_dispatch_packet_t, 64> ring{};
+  alignas(4096) amd_queue_v2_t queue_descriptor{};
+  if (GetParam() == ScratchNotificationFault::StatusStore) {
+    queue_descriptor.queue_inactive_signal.handle = kUnmappedAddress;
+  } else if (GetParam() == ScratchNotificationFault::MailboxStore) {
+    queue_descriptor.queue_inactive_signal.handle = kSignalAddress;
+  }
+  process->map_pages(reinterpret_cast<uint64_t>(&queue_descriptor), &queue_descriptor,
+                     sizeof(queue_descriptor));
+  kfd_ioctl_create_queue_args create{};
+  create.gpu_id = kCdna5GpuId;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = sizeof(ring);
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&queue_descriptor.read_dispatch_id);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&queue_descriptor.write_dispatch_id);
+  create.queue_percentage = 100;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+  const uint64_t doorbell_offset = create.doorbell_offset;
+  void *doorbell = driver_->mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
+                                 static_cast<off_t>(doorbell_offset));
+  ASSERT_NE(doorbell, MAP_FAILED);
+
+  auto &packet = ring.front();
+  packet.setup = 1;
+  packet.workgroup_size_x = packet.grid_size_x = 64;
+  packet.workgroup_size_y = packet.workgroup_size_z = 1;
+  packet.grid_size_y = packet.grid_size_z = 1;
+  packet.private_segment_size = kPrivateBytes;
+  packet.kernel_object = kKernelAddress;
+  packet.header = HSA_PACKET_TYPE_KERNEL_DISPATCH;
+  __atomic_store_n(&queue_descriptor.write_dispatch_id, 1, __ATOMIC_RELEASE);
+  std::atomic_ref<uint64_t>(*static_cast<uint64_t *>(doorbell)).store(1, std::memory_order_release);
+
+  const auto faulted = [&] {
+    bool found = false;
+    soc_->for_each_cp([&](rocjitsu::amdgpu::CommandProcessor *cp) {
+      found |= cp->queue_faulted_for_test(create.queue_id, pid);
+    });
+    return found;
+  };
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!faulted() && std::chrono::steady_clock::now() < deadline) {
+    (void)engine_->step();
+    std::this_thread::sleep_for(std::chrono::microseconds(50));
+  }
+  ASSERT_TRUE(faulted());
+  EXPECT_EQ(__atomic_load_n(&queue_descriptor.read_dispatch_id, __ATOMIC_ACQUIRE), 0u);
+  if (GetParam() == ScratchNotificationFault::MailboxStore) {
+    EXPECT_NE(signal[1], 0u);
+  }
+
+  kfd_ioctl_destroy_queue_args destroy{};
+  destroy.queue_id = create.queue_id;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), -EIO);
+  EXPECT_EQ(soc_->queue_registry().active_queues(), 0u);
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), -EINVAL);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+  EXPECT_EQ(create.doorbell_offset, doorbell_offset);
+  destroy.queue_id = create.queue_id;
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
+}
+
+INSTANTIATE_TEST_SUITE_P(ScratchNotification, KfdScratchNotificationFaultTest,
+                         ::testing::Values(ScratchNotificationFault::MissingSignal,
+                                           ScratchNotificationFault::StatusStore,
+                                           ScratchNotificationFault::MailboxStore),
+                         [](const ::testing::TestParamInfo<ScratchNotificationFault> &test) {
+                           switch (test.param) {
+                           case ScratchNotificationFault::MissingSignal:
+                             return "MissingSignal";
+                           case ScratchNotificationFault::StatusStore:
+                             return "StatusStore";
+                           case ScratchNotificationFault::MailboxStore:
+                             return "MailboxStore";
+                           }
+                           return "";
+                         });
+
 TEST_F(KfdIoctlCdna5Test, UpdateQueueValidatesRingAndRejectsMissingQueue) {
   kfd_ioctl_update_queue_args update{};
   update.queue_id = 0xdeadbeef;
