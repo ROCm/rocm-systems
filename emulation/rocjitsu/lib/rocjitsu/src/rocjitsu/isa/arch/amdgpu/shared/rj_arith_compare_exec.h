@@ -7,14 +7,13 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/fp_format.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vector_exec.h"
 #include "rocjitsu/isa/operand.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include <bit>
 #include <cstdint>
 
 namespace rocjitsu::amdgpu::arith {
-
 using Compare32Function = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *, const uint32_t *const *,
                                   const uint32_t *const *);
 using Compare64Function = int (*)(uint64_t, uint64_t, uint64_t, uint64_t *, const uint32_t *const *,
@@ -90,8 +89,7 @@ using FloatCompare64Function = int (*)(uint64_t, uint64_t, uint64_t, uint64_t *,
 // Gfx950 constant predicates (F/TRU) read operands when reporting TRAPSTS with DX10_CLAMP == 0.
 inline bool gfx950_constant_compare_reads_inputs(uint64_t flags, bool dx10_clamp) {
   const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
-  return !dx10_clamp && (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY ||
-                         semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
+  return !dx10_clamp && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
 }
 
 // Report fresh causes separately from sticky state so repeated exceptions still
@@ -155,5 +153,4 @@ inline void execute_float_compare_wave64(Wavefront &wave, FloatCompare64Function
   execute_float_compare<Bits>(wave, nullptr, function, flags, modifiers, source_a, source_b,
                               constant, commit, exec_mask);
 }
-
 } // namespace rocjitsu::amdgpu::arith

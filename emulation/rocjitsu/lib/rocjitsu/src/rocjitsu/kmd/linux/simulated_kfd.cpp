@@ -14,18 +14,18 @@
 #include "rocjitsu/kmd/linux/private_gtt_copy_source_gate.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/gws_device.h"
+#include "rocjitsu/vm/amdgpu/cu/hwreg.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm_access.h"
-#include "rocjitsu/vm/amdgpu/gws_device.h"
 #include "rocjitsu/vm/amdgpu/hsa_clock.h"
-#include "rocjitsu/vm/amdgpu/hwreg.h"
 #include "rocjitsu/vm/amdgpu/iod.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/legacy_address_space.h"
 #include "rocjitsu/vm/amdgpu/memory_side_cache.h"
 #include "rocjitsu/vm/amdgpu/sdma_queue_binding_factory.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "rocjitsu/vm/peer_memory_fabric.h"
 
 #include "rocjitsu/base/rj_compiler.h"
@@ -6254,24 +6254,10 @@ void *SimulatedKfd::dispatch_mmap(KfdProcess &proc, void *addr, size_t length, i
       if (alloc.user_va && (flags & MAP_FIXED) && addr != nullptr) {
         auto prot_rc = safe_mprotect(addr, length, PROT_READ | PROT_WRITE);
         if (prot_rc == 0) {
-          constexpr size_t page_size = 4096;
-          size_t num_pages = (length + page_size - 1) / page_size;
-          std::vector<uint8_t> page_resident(num_pages);
-          auto mc_rc = mincore(addr, length, page_resident.data());
-
           auto *temp_mapping = static_cast<uint8_t *>(
               safe_mmap(nullptr, length, PROT_WRITE, MAP_SHARED, alloc.backing_fd, 0));
           if (temp_mapping != MAP_FAILED) {
-            if (mc_rc == 0) {
-              auto *source = static_cast<uint8_t *>(addr);
-              for (size_t i = 0; i < num_pages; ++i) {
-                if (page_resident[i] & 1) {
-                  size_t off = i * page_size;
-                  size_t copy_len = std::min(page_size, length - off);
-                  std::memcpy(temp_mapping + off, source + off, copy_len);
-                }
-              }
-            }
+            (void)copy_resident_host_pages(temp_mapping, addr, length);
             safe_munmap(temp_mapping, length);
           }
         }

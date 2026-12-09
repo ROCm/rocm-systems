@@ -403,16 +403,13 @@ TEST(ScalarBinaryGfx1250, ArithmeticAndPolicy) {
           }
           if (sample == 100) {
             a = b = inf - 1;
-          } // Finite overflow despite FP16_OVFL in Compatibility.
-          const bool compatibility = semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-          const bool flush = sample % 2 == 0;
-          const bool effective_flush = flush && (op >= 3 || !compatibility);
-          uint64_t flags = semantics | (flush ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
-          if (compatibility) {
-            flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP16_OVFL;
           }
+
+          const bool flush = sample % 2 == 0;
+          uint64_t flags = semantics | (flush ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
+
           const uint32_t raw_a = a, raw_b = b;
-          if (effective_flush) {
+          if (flush) {
             if (!(a & inf)) {
               a &= sign;
             }
@@ -508,7 +505,7 @@ TEST(ScalarFmaGfx1250, ArithmeticAndPolicy) {
     }
     for (int denorm = 0; denorm < 4; ++denorm) {
       uint32_t d = 0, status = 0;
-      uint64_t flags = RJ_ARITH_SEMANTICS_COMPATIBILITY |
+      uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                        (denorm & 1 ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) |
                        (denorm & 2 ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
       ASSERT_EQ(call(flags, 0, &d, 1, 0x3f800000, 0, &status), RJ_ARITH_SUCCESS);
@@ -554,10 +551,7 @@ TEST(ScalarFmaGfx1250, ArithmeticAndPolicy) {
         EXPECT_EQ(expected, 0xe5a2U);
       }
       uint64_t flags = semantics;
-      if (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY) {
-        flags |= RJ_ARITH_FP16_OVFL | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
-                 RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
-      }
+
       bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
                     semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
       ASSERT_EQ(rj_arith_s_fmac_f16_gfx1250(flags, 0, &d, a, b, &status),
@@ -1261,39 +1255,4 @@ TEST(s_maximum_f16, Gfx1201Captures) {
         return rj_arith_s_maximum_f16(f, 0, d, a, b, status);
       },
       s_maximum_f16_captures, 16, 16, /*rounded=*/false);
-}
-
-// Literal causes come from the inherited shared/scalar_fp.h model. Numerical
-// capture tests above independently cover its rounding and exceptional results.
-TEST(ScalarCompatibility, PreservesAndAccumulatesStatus) {
-  using Binary = int (*)(uint64_t, uint64_t, uint32_t *, uint32_t, uint32_t, uint32_t *);
-  struct Case {
-    Binary call;
-    uint32_t a, b, result, causes;
-  };
-  const Case cases[] = {
-      {rj_arith_s_add_f32, 0x3f800000, 0x33800000, 0x3f800000, 0x20},
-      {rj_arith_s_add_f32, 1, 0x3f800000, 0x3f800000, 0x22},
-      {rj_arith_s_mul_f32, 0x7f7fffff, 0x40000000, 0x7f800000, 0x28},
-      {rj_arith_s_sub_f32, 0, 0x7f800001, 0xffc00001, 1},
-      {rj_arith_s_min_num_f32, 0x7f800000, 1, 1, 0},
-      {rj_arith_s_add_f16, 0x3c00, 0x1000, 0x3c00, 0x20},
-      {rj_arith_s_mul_f16, 0x7bff, 0x4000, 0x7c00, 0x28},
-      {rj_arith_s_cmp_eq_f32, 0x7fc00001, 1, 0, 0},
-      {rj_arith_s_cmp_eq_f16, 0x7c01, 0x3c00, 0, 1},
-  };
-  for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (const auto &test : cases) {
-      uint32_t d = 0xdeadbeef, status = 0x80;
-      ASSERT_EQ(test.call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, 0, &d, test.a, test.b, &status),
-                RJ_ARITH_SUCCESS);
-      EXPECT_EQ(d, test.result);
-      EXPECT_EQ(status, 0x80U | test.causes);
-      status = 0x80;
-      ASSERT_EQ(
-          test.call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, &d, test.a, test.b, &status),
-          RJ_ARITH_SUCCESS);
-      EXPECT_EQ(status, 0x80U);
-    }
-  }
 }

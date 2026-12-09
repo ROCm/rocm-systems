@@ -143,6 +143,27 @@ private:
   bool start_clock_; ///< Whether startup() starts the clock.
 };
 
+/// A component whose clock starts only when resume_clock() is called, not at
+/// startup. It counts its edges.
+class ResumeOnlyClocked : public Clocked<Component> {
+public:
+  ResumeOnlyClocked(const ClockDomain &domain, int edges)
+      : Clocked<Component>("resume_only", domain), edges_(edges), remaining_(edges) {}
+
+  void startup() override { remaining_ = edges_; }
+
+  bool advance(Tick now) override {
+    ticks.push_back(now);
+    return --remaining_ > 0;
+  }
+
+  std::vector<Tick> ticks; ///< The tick of each edge it saw.
+
+private:
+  int edges_;     ///< Edges to clock in each engine generation.
+  int remaining_; ///< Edges left to clock in this generation.
+};
+
 std::vector<std::pair<uint64_t, int>> run_pipeline(int count, bool back_to_front) {
   util::StringDiagnostic diagnostic;
   auto maybe_domain = ClockDomain::create("clk", 1'000'000'000, 0, diagnostic.emitter());
@@ -255,6 +276,29 @@ TEST(ClockedTest, ClockResumedAtTickMaxStaysThere) {
   EXPECT_EQ(engine.run().reason, ExitReason::COMPLETED);
   EXPECT_EQ(recorder->ticks, (std::vector<Tick>{TICK_MAX, TICK_MAX}));
   EXPECT_EQ(recorder->cycles, (std::vector<uint64_t>{UINT64_MAX, UINT64_MAX}));
+}
+
+TEST(ClockedTest, ResumedClockRestartsInANewEngineGeneration) {
+  // Resume the clock before the first run, shut the engine down without
+  // running, recreate it and resume again: the component must clock in the
+  // new generation.
+  util::StringDiagnostic diagnostic;
+  auto maybe_domain = ClockDomain::create("clk", 500'000'000, 0, diagnostic.emitter());
+  ASSERT_TRUE(maybe_domain.succeeded()) << diagnostic.message();
+  SimulationEngine engine({.num_threads = 1});
+  auto root = std::make_unique<CompositeComponent>("root");
+  auto *clocked = static_cast<ResumeOnlyClocked *>(
+      root->add_child(std::make_unique<ResumeOnlyClocked>(maybe_domain.value(), 2)));
+  engine.topology().set_root(std::move(root));
+  ASSERT_TRUE(engine.create(diagnostic.emitter()).succeeded()) << diagnostic.message();
+  clocked->resume_clock(0);
+  EXPECT_TRUE(clocked->running());
+  engine.shutdown();
+  EXPECT_FALSE(clocked->running()) << "shutdown discarded the queued clock edge";
+  ASSERT_TRUE(engine.create(diagnostic.emitter()).succeeded()) << diagnostic.message();
+  clocked->resume_clock(0);
+  EXPECT_EQ(engine.run().reason, ExitReason::COMPLETED);
+  EXPECT_EQ(clocked->ticks.size(), 2u);
 }
 
 TEST(PipeLatchTest, ClockedPipelineMovesOneStagePerCycleInEitherOrder) {

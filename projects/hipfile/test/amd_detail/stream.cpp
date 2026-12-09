@@ -698,4 +698,24 @@ TEST_F(HipFileStreamImplicit, async_write_with_a_null_pointer_argument_is_invali
               HipFileOpError(hipFileInvalidValue));
 }
 
+TEST_F(HipFileStreamImplicit, async_io_past_the_buffer_is_invalid_without_scoring_the_backends)
+{
+    // Every backend's score() reads the configuration, so no configuration
+    // read means no backend was scored.
+    EXPECT_CALL(mconfig, fastpath()).Times(0);
+    EXPECT_CALL(mconfig, fallback()).Times(0);
+    EXPECT_CALL(mconfig, host()).Times(0);
+    EXPECT_CALL(mhip, hipLaunchHostFunc).Times(0);
+    EXPECT_CALL(mhip, hipExtMallocWithFlags).Times(0);
+
+    size_t  size{4096};
+    hoff_t  file_offset{0};
+    hoff_t  buf_offset{1};
+    ssize_t bytes{0};
+    EXPECT_EQ(hipFileReadAsync(fh, buf, &size, &file_offset, &buf_offset, &bytes, nonnull_stream),
+              HipFileOpError(hipFileInvalidValue));
+    EXPECT_EQ(hipFileWriteAsync(fh, buf, &size, &file_offset, &buf_offset, &bytes, nonnull_stream),
+              HipFileOpError(hipFileInvalidValue));
+}
+
 HIPFILE_WARN_NO_GLOBAL_CTOR_ON

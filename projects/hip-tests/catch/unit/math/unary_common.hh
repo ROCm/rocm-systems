@@ -131,15 +131,17 @@ void UnarySinglePrecisionRangeTest(kernel_sig<T, float> kernel, ref_sig<RT, RTAr
   const auto [grid_size, block_size] = GetOccupancyMaxPotentialBlockSize(kernel);
   const auto reduction_factor = GetTestReductionFactor();
   const auto max_batch_size = GetMaxAllowedDeviceMemoryUsage() / (sizeof(float) + sizeof(T));
-  LinearAllocGuard<float> values{LinearAllocs::hipHostMalloc, max_batch_size * sizeof(float)};
+  const auto capped_batch_size =
+      std::min<uint64_t>(max_batch_size, SinglePrecisionReducedRunMaxBatch(a, b, reduction_factor));
+  LinearAllocGuard<float> values{LinearAllocs::hipHostMalloc, capped_batch_size * sizeof(float)};
 
-  MathTest math_test(kernel, max_batch_size);
+  MathTest math_test(kernel, capped_batch_size);
 
   const auto run = [&, gs = grid_size, bs = block_size](size_t inserted) {
     math_test.Run(validator_builder, gs, bs, ref_func, inserted, values.ptr());
   };
 
-  SinglePrecisionReducedRun(run, values, a, b, reduction_factor, max_batch_size);
+  SinglePrecisionReducedRun(run, values, a, b, reduction_factor, capped_batch_size);
 }
 
 template <typename T, typename RT, typename RTArg, typename ValidatorBuilder>

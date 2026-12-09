@@ -174,11 +174,6 @@ def gen_float_compare(ctx: ExecuteContext) -> str | None:
     if arch == 'rdna3_5':
         api = 'rj_arith_' + mnemonic.lower() + '_gfx1150'
         skip_inputs = str(constant).lower()
-        if constant:
-            skip_inputs = (
-                '!amdgpu::gfx1150_constant_compare_reads_inputs('
-                'wf.cu().arithmetic_flags(), wf.dx10_clamp())'
-            )
         lines += [
             f'  amdgpu::arith::execute_float_compare<{bits}>(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
             '      wf.cu().arithmetic_flags() | (wf.dx10_clamp() ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF),',
@@ -219,12 +214,9 @@ def gen_float_compare(ctx: ExecuteContext) -> str | None:
     if arch == 'cdna1' or gfx10:
         # Signaling constant predicates still need operands when reporting FP status.
         skip_inputs = str(constant).lower()
-        if constant and is_vop3:
+        if constant and is_vop3 and gfx10:
             semantics = '(wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK)'
-            reports = f'{semantics} == RJ_ARITH_SEMANTICS_COMPATIBILITY'
-            if arch in ('rdna1', 'rdna2'):
-                reports += f' || {semantics} == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS'
-            skip_inputs = f'!(inst_.clamp && ({reports}))'
+            skip_inputs = f'!(inst_.clamp && {semantics} == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)'
         if arch == 'cdna1':
             call = (
                 f'execute_float_compare_wave64<{bits}>(wf, {wave_api(api, 64)}_gfx908,'
