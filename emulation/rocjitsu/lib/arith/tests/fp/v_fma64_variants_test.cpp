@@ -5,6 +5,7 @@
 #include "common/cpu.h"
 #include "common/semantics.h"
 #include "fp/fp64_impl.h"
+#include "fp/reference.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 
@@ -13,7 +14,6 @@
 #include <type_traits>
 
 namespace {
-
 // Check the low/high VGPR mapping, masked stores and target semantics support.
 template <int Lanes, bool Exact = false, typename Call> void check_variant(Call call) {
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
@@ -32,17 +32,20 @@ template <int Lanes, bool Exact = false, typename Call> void check_variant(Call 
         uint32_t status = 0x1234;
         const int result = call(cpu | semantics | (uint64_t(rounding) << 24),
                                 Mask(1) << (Lanes - 1), d, a, b, &status);
-        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
           EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
           continue;
         }
-        if (!Exact && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+        if (!Exact && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
           EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
           continue;
         }
         ASSERT_EQ(result, RJ_ARITH_SUCCESS);
-        EXPECT_EQ(dv[0][Lanes - 1], rounding == 1 ? 1U : 0U);
-        EXPECT_EQ(dv[1][Lanes - 1], 0x3ff00000U);
+        // Loose may retain host nearest rounding; other modes retain the guest result.
+        rocjitsu::arith::test::expect_fp(
+            uint64_t(dv[0][Lanes - 1]) | (uint64_t(dv[1][Lanes - 1]) << 32),
+            0x3ff0000000000000ULL | (rounding == 1 ? 1U : 0U), 64, semantics,
+            /*atol=*/0, /*rtol=*/1e-15);
         EXPECT_EQ(status, 0x1234U);
         for (int lane = 0; lane < Lanes - 1; ++lane) {
           EXPECT_EQ(dv[0][lane], 0x12345678U);
@@ -77,7 +80,7 @@ template <int Lanes, typename Call> void check_accumulator_alias(Call call) {
     uint32_t *d[] = {words[0], words[1]};
     const uint32_t *a[] = {words[0], words[1]};
     uint32_t state = 0;
-    const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY;
+    const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
     ASSERT_EQ(call(flags, Mask(1), RJ_ARITH_ALU_ABS_C, d, a, a, &state),
               RJ_ARITH_ERROR_INVALID_FLAGS);
     EXPECT_EQ(words[1][0], 0x3ff00000U);
@@ -99,8 +102,8 @@ template <int Lanes, typename Call> void check_min_normal(Call call) {
       const uint32_t *a[] = {av[0], av[1]}, *b[] = {bv[0], bv[1]};
       uint32_t *d[] = {dv[0], dv[1]};
       uint32_t status = 0;
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
-                         (uint64_t(rounding) << 24),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+                         RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | (uint64_t(rounding) << 24),
                      1, 0, d, a, b, &status),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(dv[0][0], 0U);
@@ -216,7 +219,7 @@ TEST(FpF64Cdna, ExactAndLooseOnlyQualification) {
 
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
-      const int expected_942 = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+      const int expected_942 = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                                    ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                                    : RJ_ARITH_SUCCESS;
       const int expected_950 = expected_942;

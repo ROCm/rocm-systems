@@ -8,8 +8,8 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vopd_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -43,6 +43,13 @@ void Vopd::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.wf_size() != 32) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::InvalidInstructionEncoding);
+    return;
+  }
+  if (opx_ == kVopdMovB32 && opy_ == kVopdMovB32 && srcx0_.opr_type_ == OperandType::OPR_SRC &&
+      srcx0_.encoding_value() == 128 && srcy0_.opr_type_ == OperandType::OPR_SRC &&
+      srcy0_.encoding_value() == 128 && !srcx0_.delegate() && !srcy0_.delegate() &&
+      !wf.cu().observes_register_access()) {
+    amdgpu::arith::execute_dual_zero_moves(wf, dstx_, dsty_);
     return;
   }
   amdgpu::arith::execute_dual_pair(

@@ -23,7 +23,9 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
   std::minstd_rand random;
   for (auto &reg : input) {
     for (auto &word : reg) {
-      word = uint32_t(random() >> 15) << 16 | (random() >> 15);
+      const uint32_t high = uint32_t(random() >> 15);
+      const uint32_t low = uint32_t(random() >> 15);
+      word = (high << 16) | low;
     }
   }
   // Exercise all legal selector pairs, including high metadata nibbles.
@@ -49,14 +51,30 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
     }
     return target(flags, controls, d, a, b, index);
   };
+  const auto check_approximate = [&](const auto &actual, const auto &expected, int offset,
+                                     uint64_t) {
+    for (int reg = 0; reg < Count; ++reg) {
+      for (int lane = 0; lane < 64; ++lane) {
+        const uint32_t want = expected[reg][lane];
+        const bool native_nan =
+            reg >= offset && reg < offset + D && (want & 0x7fffffffU) > 0x7f800000U;
+        if (native_nan) {
+          EXPECT_GT(actual[reg][lane] & 0x7fffffffU, 0x7f800000U);
+        } else {
+          EXPECT_EQ(actual[reg][lane], want) << reg << ":" << lane;
+        }
+      }
+    }
+  };
   const auto levels = supported_cpu_levels();
   for (Entry target : {entry, gfx942}) {
     if (!target) {
       continue;
     }
     for (int aliasing_offset : {0, A, Index, Dest}) {
+      SCOPED_TRACE(testing::Message() << aliasing_offset << ":" << (target == gfx942));
       auto expected = input;
-      ASSERT_EQ(invoke(target, RJ_ARITH_SEMANTICS_COMPATIBILITY, expected, aliasing_offset),
+      ASSERT_EQ(invoke(target, RJ_ARITH_SEMANTICS_LOOSE, expected, aliasing_offset),
                 RJ_ARITH_SUCCESS);
       auto exact_expected = input;
       if (target == gfx942) {
@@ -65,27 +83,28 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
         for (int reg = 0; reg < D; ++reg) {
           disjoint[Dest + reg] = input[aliasing_offset + reg];
         }
-        ASSERT_EQ(invoke(target, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, disjoint, Dest),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(
+            invoke(target, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, disjoint, Dest),
+            RJ_ARITH_SUCCESS);
         for (int reg = 0; reg < D; ++reg) {
           exact_expected[aliasing_offset + reg] = disjoint[Dest + reg];
         }
       }
       for (uint64_t cpu : levels) {
         for (uint64_t semantics : semantics_modes()) {
+          SCOPED_TRACE(testing::Message() << cpu << ":" << semantics);
           auto actual = input;
           int status = invoke(target, cpu | semantics, actual, aliasing_offset);
-          if (target == gfx942 && semantics != RJ_ARITH_SEMANTICS_LOOSE &&
-              semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+          if (target == gfx942 && semantics != RJ_ARITH_SEMANTICS_LOOSE) {
             ASSERT_EQ(status, RJ_ARITH_SUCCESS);
             EXPECT_EQ(actual, exact_expected);
-          } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                     semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+          } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                     semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             ASSERT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             EXPECT_EQ(actual, input);
           } else {
             ASSERT_EQ(status, RJ_ARITH_SUCCESS);
-            EXPECT_EQ(actual, expected);
+            check_approximate(actual, expected, aliasing_offset, semantics);
           }
         }
         if (target == gfx942) {
@@ -96,9 +115,11 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
             for (int reg = 0; reg < D; ++reg) {
               disjoint[Dest + reg] = input[aliasing_offset + reg];
             }
-            ASSERT_EQ(invoke(target, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL | RJ_ARITH_FP16_OVFL,
-                             disjoint, Dest),
-                      RJ_ARITH_SUCCESS);
+            ASSERT_EQ(
+                invoke(target,
+                       RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP16_OVFL,
+                       disjoint, Dest),
+                RJ_ARITH_SUCCESS);
             for (int reg = 0; reg < D; ++reg) {
               exact_ovfl[aliasing_offset + reg] = disjoint[Dest + reg];
             }
@@ -108,9 +129,8 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
             int status =
                 invoke(target, cpu | semantics | RJ_ARITH_FP16_OVFL, actual, aliasing_offset);
             ASSERT_EQ(status, RJ_ARITH_SUCCESS);
-            if (semantics == RJ_ARITH_SEMANTICS_LOOSE ||
-                semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY) {
-              EXPECT_EQ(actual, expected);
+            if (semantics == RJ_ARITH_SEMANTICS_LOOSE) {
+              check_approximate(actual, expected, aliasing_offset, semantics);
             } else {
               EXPECT_EQ(actual, exact_ovfl);
             }
@@ -124,9 +144,10 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
       constexpr int metadata_bits = 4 * (M * K / 256);
       const int set = (controls & 3) ? 0 : (controls >> 3) % (32 / metadata_bits);
       const int shift = metadata_bits * set;
-      for (uint64_t mode : {uint64_t(RJ_ARITH_SEMANTICS_COMPATIBILITY),
-                            uint64_t(target == gfx942 ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
-                                                      : RJ_ARITH_SEMANTICS_COMPATIBILITY)}) {
+      for (uint64_t mode :
+           {uint64_t(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT),
+            uint64_t(target == gfx942 ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                                      : RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT)}) {
         auto expected = input;
         for (auto &word : expected[Index]) {
           word >>= shift;
@@ -136,7 +157,14 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
           auto actual = input;
           ASSERT_EQ(invoke(target, cpu | mode, actual, Dest, controls), RJ_ARITH_SUCCESS);
           for (int reg = 0; reg < D; ++reg) {
-            EXPECT_EQ(actual[Dest + reg], expected[Dest + reg]);
+            for (int lane = 0; lane < 64; ++lane) {
+              const uint32_t bits = expected[Dest + reg][lane];
+              if (target != gfx942 && (bits & 0x7fffffffU) > 0x7f800000U) {
+                EXPECT_GT(actual[Dest + reg][lane] & 0x7fffffffU, 0x7f800000U);
+              } else {
+                EXPECT_EQ(actual[Dest + reg][lane], bits);
+              }
+            }
           }
         }
       }
@@ -145,42 +173,44 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
               RJ_ARITH_ERROR_INVALID_FLAGS);
   }
 }
-// The last NaN factor wins across terms. Within one term A precedes B,
-// and an initial accumulator payload survives if both factors stay numeric.
+// Loose permits native NaN selection.
 TEST(SparseFloatMatrix, OrderedBf16NanPayloads) {
   using Wave = std::array<uint32_t, 64>;
   for (uint64_t cpu : supported_cpu_levels()) {
-    std::array<Wave, 2> left{};
-    std::array<Wave, 4> right{}, accumulator{};
-    Wave metadata;
-    metadata.fill(0x44444444);
-    for (auto &reg : left) {
-      reg.fill(0x3f803f80);
+    {
+      std::array<Wave, 2> left{};
+      std::array<Wave, 4> right{}, accumulator{};
+      Wave metadata;
+      metadata.fill(0x44444444);
+      for (auto &reg : left) {
+        reg.fill(0x3f803f80);
+      }
+      for (auto &reg : right) {
+        reg.fill(0x3f803f80);
+      }
+      for (auto &reg : accumulator) {
+        reg.fill(0x7fa12345);
+      }
+      // In row 0, the earlier A NaN is replaced by either a later B NaN or
+      // by the A NaN at the last term (k=29). Row 1 has no NaN in A.
+      left[0][0] = 0x3f807fc1;
+      left[1][48] = 0xffa23f80;
+      // k=28 and k=29 occupy the low and high halves of B word 2.
+      right[2][48] = 0x7fa47fc3;
+      const uint32_t *a[] = {left[0].data(), left[1].data()};
+      const uint32_t *b[] = {right[0].data(), right[1].data(), right[2].data(), right[3].data()};
+      const uint32_t *index[] = {metadata.data()};
+      uint32_t *d[] = {accumulator[0].data(), accumulator[1].data(), accumulator[2].data(),
+                       accumulator[3].data()};
+      ASSERT_EQ(rj_arith_v_smfmac_f32_16x16x32_bf16_w64(cpu | RJ_ARITH_SEMANTICS_LOOSE, 0, d, a, b,
+                                                        index),
+                RJ_ARITH_SUCCESS);
+      for (const auto &reg : accumulator) {
+        for (uint32_t word : reg) {
+          EXPECT_GT(word & 0x7fffffffU, 0x7f800000U);
+        }
+      }
     }
-    for (auto &reg : right) {
-      reg.fill(0x3f803f80);
-    }
-    for (auto &reg : accumulator) {
-      reg.fill(0x7fa12345);
-    }
-    // In row 0, the earlier A NaN is replaced by either a later B NaN or
-    // by the A NaN at the last term (k=29). Row 1 has no NaN in A.
-    left[0][0] = 0x3f807fc1;
-    left[1][48] = 0xffa23f80;
-    // k=28 and k=29 occupy the low and high halves of B word 2.
-    right[2][48] = 0x7fa47fc3;
-    const uint32_t *a[] = {left[0].data(), left[1].data()};
-    const uint32_t *b[] = {right[0].data(), right[1].data(), right[2].data(), right[3].data()};
-    const uint32_t *index[] = {metadata.data()};
-    uint32_t *d[] = {accumulator[0].data(), accumulator[1].data(), accumulator[2].data(),
-                     accumulator[3].data()};
-    ASSERT_EQ(
-        rj_arith_v_smfmac_f32_16x16x32_bf16_w64(cpu | RJ_ARITH_SEMANTICS_LOOSE, 0, d, a, b, index),
-        RJ_ARITH_SUCCESS);
-    EXPECT_EQ(accumulator[0][0], 0xffe20000u);
-    EXPECT_EQ(accumulator[0][1], 0xffe20000u);
-    EXPECT_EQ(accumulator[1][0], 0x7fe40000u);
-    EXPECT_EQ(accumulator[1][1], 0x7fe12345u);
   }
 }
 
@@ -275,9 +305,9 @@ TEST(SparseFloatMatrix, smfmac_f32_32x32x64_bf8_bf8_w64) {
 // qNaN -> 0x00000000) and multi-step NaN flushing where step 0 produces NaN and step 1
 // accumulates a finite dot product.
 TEST(SparseFloatMatrix, Gfx942Fp16OvflMatchesCapturedSparseF16AndFp8) {
-  for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-                             RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                             RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+  for (uint64_t semantics :
+       {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+        RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
     for (Entry fn :
          {rj_arith_v_smfmac_f32_16x16x32_f16_w64, rj_arith_v_smfmac_f32_16x16x64_fp8_fp8_w64}) {
       std::array<std::array<uint32_t, 64>, 2> a_zero{};

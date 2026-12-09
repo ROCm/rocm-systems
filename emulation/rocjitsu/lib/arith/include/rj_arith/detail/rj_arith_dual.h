@@ -14,30 +14,23 @@
 extern "C" {
 #endif
 
-// One decoded VOPD operation, Wave32 only. Operand layouts, numerical semantics,
-// CPU paths follow the corresponding ordinary instruction. Unimplemented
-// FP-status reporting returns UNSUPPORTED_FP_STATUS; loose calls skip it.
-// These entry points model RDNA VOPDXY, not CDNA5 VOPD3.
-// instruction_flags must be zero: RDNA VOPDXY encodes no modifiers or DPP.
-// FMAC/DOT2ACC read old D as the accumulator. Literal FMA parameters contain raw
-// FP32 bits. RDNA VOPDXY CNDMASK's condition is the wave's VCC mask. Source operands must
-// already be decoded, including scalar/inline-constant replication for DOT2ACC.
-// Legal VOPD register-bank, destination-parity and pair-dependency constraints
-// are preconditions. Each call executes one operation, not the whole X/Y pair.
-// Supply pre-pair source values when either slot overwrites the other's source;
-// This applies to both RDNA3 and RDNA4: X-then-Y execution against live registers
-// is valid only after checking that X does not overwrite any Y source.
-// No Wave64 forms exist. Shared floating arithmetic uses RDNA3 APIs without _gfx12
-// with TRAPSTS and _gfx12 APIs with EXCP_FLAG_USER, including architecture-specific
-// NaN/IEEE behavior. DOT2ACC additionally has different accumulation models.
-// FMAC and literal FMA retain exact fused results on both architectures but reject
-// FP status reporting in mode 3.
-// DUAL_MUL inherits ordinary MUL's strict nearest-even FP-status reporting contract.
-// Gfx12 Compatibility additionally reports the inherited FMA-style causes under
-// guest rounding/denormal controls, with valid status storage required. Other
-// numeric-only modes leave the pointer unused. Other dual operations retain
-// their separately documented Compatibility policies.
-// Invalid calls preserve the outputs.
+// One decoded VOPD operation, Wave32 only. Operand layouts, numerical semantics, CPU paths follow
+// the corresponding ordinary instruction. Unimplemented FP-status reporting returns
+// UNSUPPORTED_FP_STATUS; loose calls skip it. These entry points model RDNA VOPDXY, not CDNA5
+// VOPD3. instruction_flags must be zero: RDNA VOPDXY encodes no modifiers or DPP. FMAC/DOT2ACC read
+// old D as the accumulator. Literal FMA parameters contain raw FP32 bits. RDNA VOPDXY CNDMASK's
+// condition is the wave's VCC mask. Source operands must already be decoded, including
+// scalar/inline-constant replication for DOT2ACC. Legal VOPD register-bank, destination-parity and
+// pair-dependency constraints are preconditions. Each call executes one operation, not the whole
+// X/Y pair. Supply pre-pair source values when either slot overwrites the other's source; This
+// applies to both RDNA3 and RDNA4: X-then-Y execution against live registers is valid only after
+// checking that X does not overwrite any Y source. No Wave64 forms exist. Shared floating
+// arithmetic uses RDNA3 APIs without _gfx12 with TRAPSTS and _gfx12 APIs with EXCP_FLAG_USER,
+// including architecture-specific NaN/IEEE behavior. DOT2ACC additionally has different
+// accumulation models. FMAC and literal FMA retain exact fused results on both architectures but
+// reject FP status reporting in bit_exact_strict_with_fp_status. DUAL_MUL inherits ordinary MUL's
+// strict nearest-even FP-status reporting contract. Other numeric-only modes leave the pointer
+// unused. Invalid calls preserve the outputs.
 int rj_arith_v_dual_fmac_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *trapsts);
@@ -94,7 +87,6 @@ int rj_arith_v_dual_subrev_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          uint32_t *excp_flag_user);
 
-// Compatibility uses the ordinary MUL underflow model: flush before rounding.
 // The minimum-normal boundary matches gfx1201, improving on legacy host rounding.
 int rj_arith_v_dual_mul_dx9_zero_f32_w32(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
@@ -189,8 +181,8 @@ int rj_arith_v_dual_fma_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                         const uint32_t *const *c, uint32_t *excp_flag_user);
 
 // gfx1250 FP32 slots accept encoded source NEG flags, but no ABS/CLAMP/OMOD.
-// MUL returns UNSUPPORTED_FP_STATUS in mode 3 pending gfx1250 qualification.
-// The additional integer slots have no modifiers. BITOP2 uses bits 0..7 of
+// MUL returns UNSUPPORTED_FP_STATUS in bit_exact_strict_with_fp_status pending gfx1250
+// qualification. The additional integer slots have no modifiers. BITOP2 uses bits 0..7 of
 // instruction_flags as the BITOP3 truth table evaluated with C=0.
 int rj_arith_v_dual_add_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
@@ -266,48 +258,8 @@ int rj_arith_v_dual_cndmask_b32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a, const uint32_t *const *b,
                                             uint32_t condition);
-// gfx1150 shares the ordinary inherited arithmetic, CPU paths and guest controls.
-// No instruction fields are accepted. Compatibility with FP_DX10_CLAMP_OFF accumulates
-// legacy FP causes for FMA-based slots; DX9 multiplication leaves status unused.
-// DX9 retains native post-round output flushing; strict empirical modes are unqualified.
-// Its legacy two-NaN payload priority remains backend-dependent.
-// FMAC reads old D. Literal FMA arguments contain raw FP32 bits. Pair-wide source
-// staging and Wave32 register-bank constraints remain the caller's preconditions.
-int rj_arith_v_dual_add_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        uint32_t *trapsts);
-
-int rj_arith_v_dual_sub_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        uint32_t *trapsts);
-
-int rj_arith_v_dual_subrev_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b,
-                                           uint32_t *trapsts);
-
-int rj_arith_v_dual_mul_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        uint32_t *trapsts);
-
-int rj_arith_v_dual_fmac_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         uint32_t *trapsts);
-
-int rj_arith_v_dual_fmaak_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, const uint32_t *const *b,
-                                          uint32_t literal, uint32_t *trapsts);
-
-int rj_arith_v_dual_fmamk_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, uint32_t literal,
-                                          const uint32_t *const *b, uint32_t *trapsts);
-
+// This legacy helper flushes after rounding; the gfx1150 VM uses the shared RDNA3 path.
+// Only Loose and Best Effort are supported.
 int rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                                  uint64_t instruction_flags, uint32_t *const *d,
                                                  const uint32_t *const *a, const uint32_t *const *b,

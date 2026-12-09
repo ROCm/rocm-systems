@@ -615,6 +615,37 @@ bool is_registered_node_handle(amdsmi_node_handle node_handle) {
   std::lock_guard<std::mutex> lk(g_node_mu);
   return g_node_registered_pointers.find(node_handle) != g_node_registered_pointers.end();
 }
+
+// amdgpu pm_dev_attr capability bit: this device is the node power manager
+// (enum amdgpu_pm_dev_attr, AMDGPU_PM_DEV_ATTR_NODE_MANAGER). Keep the bit
+// numbering in sync with PM_DEV_ATTR_SYS_METRICS_MANAGER in
+// amdsmi_cli/amdsmi_helpers.py.
+constexpr uint64_t kPmDevAttrNodeManager = 1ULL << 0;
+
+// Outcome of reading a device's pm_dev_attr capability bitmask from sysfs.
+// kAbsent means the file does not exist (older ASICs). kError means the file
+// exists but could not be read or parsed -- a driver problem, not an older
+// ASIC, so callers must not fall back to the legacy OAM-0 heuristic.
+enum class PmDevAttrRead { kAbsent, kOk, kError };
+
+PmDevAttrRead read_pm_dev_attr(const std::filesystem::path& device_dir, uint64_t* attr) {
+  const std::filesystem::path attr_path = device_dir / "pm_dev_attr";
+  std::error_code ec;
+  if (!std::filesystem::exists(attr_path, ec)) {
+    return PmDevAttrRead::kAbsent;
+  }
+  std::ifstream file(attr_path);
+  std::string line;
+  if (!file.is_open() || !std::getline(file, line)) {
+    return PmDevAttrRead::kError;
+  }
+  try {
+    *attr = std::stoull(line, nullptr, 0);
+  } catch (...) {
+    return PmDevAttrRead::kError;
+  }
+  return PmDevAttrRead::kOk;
+}
 }  // namespace
 
 amdsmi_status_t amdsmi_get_node_handle(amdsmi_processor_handle processor_handle,
@@ -625,20 +656,9 @@ amdsmi_status_t amdsmi_get_node_handle(amdsmi_processor_handle processor_handle,
     return AMDSMI_STATUS_INVAL;
   }
 
-  // Check if OAM ID is 0
-  amdsmi_asic_info_t asic_info;
-  amdsmi_status_t r = amdsmi_get_gpu_asic_info(processor_handle, &asic_info);
-  if (r != AMDSMI_STATUS_SUCCESS) {
-    return r;
-  }
-
-  if (asic_info.oam_id != 0) {
-    return AMDSMI_STATUS_NOT_SUPPORTED;
-  }
-
   // Get renderPath
   amdsmi_enumeration_info_t enumeration_info;
-  r = amdsmi_get_gpu_enumeration_info(processor_handle, &enumeration_info);
+  amdsmi_status_t r = amdsmi_get_gpu_enumeration_info(processor_handle, &enumeration_info);
   if (r != AMDSMI_STATUS_SUCCESS) {
     return r;
   }
@@ -648,6 +668,32 @@ amdsmi_status_t amdsmi_get_node_handle(amdsmi_processor_handle processor_handle,
   // Construct the path from /sys/class/drm/renderD* device
   fs::path drm_device_path = fs::path(amd::smi::test_hooks::SysfsDrmRoot()) /
                              ("renderD" + std::to_string(enumeration_info.drm_render)) / "device";
+
+  // Newer ASICs mark the node power manager via pm_dev_attr; on older ASICs
+  // the file is absent and the OAM-0 device is the node manager.
+  uint64_t pm_dev_attr = 0;
+  switch (read_pm_dev_attr(drm_device_path, &pm_dev_attr)) {
+    case PmDevAttrRead::kOk:
+      if (!(pm_dev_attr & kPmDevAttrNodeManager)) {
+        return AMDSMI_STATUS_NOT_SUPPORTED;
+      }
+      break;
+    case PmDevAttrRead::kError:
+      return AMDSMI_STATUS_FILE_ERROR;
+    case PmDevAttrRead::kAbsent: {
+      amdsmi_asic_info_t asic_info;
+      r = amdsmi_get_gpu_asic_info(processor_handle, &asic_info);
+      if (r != AMDSMI_STATUS_SUCCESS) {
+        return r;
+      }
+
+      if (asic_info.oam_id != 0) {
+        return AMDSMI_STATUS_NOT_SUPPORTED;
+      }
+      break;
+    }
+  }
+
   fs::path found_board;
 
   try {
@@ -6099,7 +6145,7 @@ amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle processor
   // The loop below only adds to *ec; without this it returns garbage for any
   // caller whose struct wasn't already zeroed (or is being reused).
   *ec = {};
-
+  amdsmi_status_t first_failure = AMDSMI_STATUS_SUCCESS;
   // Iterate through the ecc blocks
   for (auto block = AMDSMI_GPU_BLOCK_FIRST; block <= AMDSMI_GPU_BLOCK_LAST;
        block = (amdsmi_gpu_block_t)(block * 2)) {
@@ -6115,11 +6161,9 @@ amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle processor
       ec->uncorrectable_count += block_ec.uncorrectable_count;
       ec->deferred_count += block_ec.deferred_count;
     } else {
-      // Not propagated to the overall return status: AMDSMI_STATUS_NOT_SUPPORTED
-      // here is ambiguous (covers both "block genuinely unsupported" and "GPU
-      // mid-reset," both benign) and any other status would mean *ec below is a
-      // real undercount with no caller-visible signal -- tracked as a follow-up
-      // to properly distinguish and propagate the latter case.
+      // AMDSMI_STATUS_NOT_SUPPORTED is skipped: it covers both "block genuinely
+      // unsupported" and "GPU mid-reset," both benign. Any other status means
+      // *ec is an undercount, so the first such status is returned.
       std::ostringstream ss;
       ss << __PRETTY_FUNCTION__ << " | block 0x" << std::hex << block << std::dec << " ("
          << get_gpu_block_name(block) << ")"
@@ -6130,11 +6174,13 @@ amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle processor
         LOG_DEBUG(ss);
       } else {
         LOG_ERROR(ss);
+        if (first_failure == AMDSMI_STATUS_SUCCESS) {
+          first_failure = status;
+        }
       }
     }
   }
-
-  return AMDSMI_STATUS_SUCCESS;
+  return first_failure;
 }
 
 amdsmi_status_t amdsmi_get_gpu_cper_entries(amdsmi_processor_handle processor_handle,

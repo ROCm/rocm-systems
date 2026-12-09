@@ -12,10 +12,10 @@
 #define ROCJITSU_ISA_ISA_OPERAND_SIMD_INL_H_
 
 #include "rocjitsu/isa/operand.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/operand_execution_access.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/operand_execution_access.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include <algorithm>
 #include <cstring>
@@ -107,17 +107,9 @@ void AmdgpuIsaOperand<Isa>::write_lane_chunk(amdgpu::Wavefront &wf, uint32_t lan
   if (!wf.cu().raw_cu().owns_vgpr_range(wf, reg, 1)) {
     return;
   }
-  uint64_t full_mask = util::mask<uint64_t>(static_cast<int>(count));
-  uint8_t *dst = amdgpu::OperandExecutionAccess::raw_compute_unit(wf.cu()).raw_vgpr_data(reg);
-  if ((mask & full_mask) == full_mask) {
-    std::memcpy(dst + lane_base * sizeof(uint32_t), vals, count * sizeof(uint32_t));
-    return;
-  }
-  for (uint32_t i = 0; i < count; ++i) {
-    if (mask & (1ULL << i)) {
-      std::memcpy(dst + (lane_base + i) * sizeof(uint32_t), &vals[i], sizeof(uint32_t));
-    }
-  }
+  amdgpu::OperandExecutionAccess::raw_compute_unit(wf.cu())
+      .writable_vgpr_storage(wf, reg)
+      .store_chunk(lane_base, count, vals, mask);
 }
 
 namespace detail {
@@ -170,8 +162,7 @@ amdgpu::VgprStorage AmdgpuIsaOperand<Isa>::simd_vgpr_storage_mut_impl(amdgpu::Wa
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, detail::write_vgpr_role(*this));
     auto &cu = wf.cu().raw_cu();
-    return {reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(wf.vgpr_alloc().base + voff)),
-            cu.vgpr_storage_lane_count()};
+    return cu.writable_vgpr_storage(wf, wf.vgpr_alloc().base + voff);
   }
   return {};
 }
@@ -187,29 +178,8 @@ void AmdgpuIsaOperand<Isa>::simd_notify_read_impl(const amdgpu::Wavefront &wf, u
 }
 
 template <typename Isa>
-void AmdgpuIsaOperand<Isa>::simd_notify_read_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
-                                                      uint8_t byte_mask) const {
-  if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
-    uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, this->vgpr_msb_role());
-    uint32_t physical_reg = wf.vgpr_alloc().base + voff;
-    wf.cu().raw_cu().notify_vgpr_read(&wf, physical_reg, lane_mask, byte_mask);
-  }
-}
-
-template <typename Isa>
 void AmdgpuIsaOperand<Isa>::simd_notify_read64_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask,
                                                     uint8_t byte_mask) const {
-  if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
-    uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, this->vgpr_msb_role());
-    uint32_t physical_reg = wf.vgpr_alloc().base + voff;
-    wf.cu().raw_cu().notify_vgpr_read(&wf, physical_reg, lane_mask, byte_mask);
-    wf.cu().raw_cu().notify_vgpr_read(&wf, physical_reg + 1, lane_mask, byte_mask);
-  }
-}
-
-template <typename Isa>
-void AmdgpuIsaOperand<Isa>::simd_notify_read64_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
-                                                        uint8_t byte_mask) const {
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, this->vgpr_msb_role());
     uint32_t physical_reg = wf.vgpr_alloc().base + voff;
@@ -261,9 +231,7 @@ AmdgpuIsaOperand<Isa>::simd_vgpr_storage64_mut_impl(amdgpu::Wavefront &wf) const
     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, detail::write_vgpr_role(*this));
     uint32_t reg = wf.vgpr_alloc().base + voff;
     auto &cu = wf.cu().raw_cu();
-    return {
-        {reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(reg)), cu.vgpr_storage_lane_count()},
-        {reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(reg + 1)), cu.vgpr_storage_lane_count()}};
+    return {cu.writable_vgpr_storage(wf, reg), cu.writable_vgpr_storage(wf, reg + 1)};
   }
   return {};
 }

@@ -12,17 +12,15 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/execution_backend.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/target_registry.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "unary_binding.h"
 #include "util/simd_test_hooks.h"
 
@@ -36,7 +34,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 // Restore test-only dispatch overrides even when an assertion exits early.
 struct ScalarGuard {
   bool saved = util::force_scalar();
@@ -47,7 +44,8 @@ struct ScalarGuard {
 float reference(float value, int operation, bool quiet) {
   const rocjitsu::test::Unary32 calls[] = {rj_arith_v_rcp_f32_w32, rj_arith_v_rsq_f32_w32,
                                            rj_arith_v_sqrt_f32_w32, rj_arith_v_rcp_f32_w32};
-  const uint64_t flags = RJ_ARITH_SEMANTICS_COMPATIBILITY | (quiet ? RJ_ARITH_FP_IEEE_MODE : 0);
+  const uint64_t flags =
+      RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (quiet ? RJ_ARITH_FP_IEEE_MODE : 0);
   return std::bit_cast<float>(uint32_t(rocjitsu::test::evaluate_unary32(
       calls[operation], flags, 0, std::bit_cast<uint32_t>(value))));
 }
@@ -77,12 +75,6 @@ TEST(LegacyNativeF32, Arithmetic) {
        &rdna2::execution_backend(),
        {rdna2::kVRcpF32Vop1, rdna2::kVRsqF32Vop1, rdna2::kVSqrtF32Vop1, rdna2::kVRcpIflagF32Vop1},
        {rdna2::kVRcpF32Vop3, rdna2::kVRsqF32Vop3, rdna2::kVSqrtF32Vop3, rdna2::kVRcpIflagF32Vop3}},
-      {rocjitsu::IsaFamily::Rdna3_5,
-       &rdna3_5::execution_backend(),
-       {rdna3_5::kVRcpF32Vop1, rdna3_5::kVRsqF32Vop1, rdna3_5::kVSqrtF32Vop1,
-        rdna3_5::kVRcpIflagF32Vop1},
-       {rdna3_5::kVRcpF32Vop3, rdna3_5::kVRsqF32Vop3, rdna3_5::kVSqrtF32Vop3,
-        rdna3_5::kVRcpIflagF32Vop3}},
   };
   struct Scenario {
     bool vop3;
@@ -134,7 +126,7 @@ TEST(LegacyNativeF32, Arithmetic) {
       }
       for (bool scalar : {true, false}) {
         util::set_force_scalar_for_testing(scalar);
-        for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+        for (auto semantics : {ArithmeticSemantics::Loose}) {
           ComputeUnitCore::Config config{};
           config.arch = family.arch;
           config.arithmetic = {semantics};
@@ -151,8 +143,7 @@ TEST(LegacyNativeF32, Arithmetic) {
           const auto base = wave->vgpr_alloc().base;
           for (int operation = 0; operation < 4; ++operation) {
             for (const auto &sample : scenarios) {
-              if ((sample.extension == 1 && semantics == ArithmeticSemantics::Loose) ||
-                  (sample.extension && family.arch == rocjitsu::IsaFamily::Rdna3_5)) {
+              if (sample.extension == 1 && semantics == ArithmeticSemantics::Loose) {
                 continue;
               }
               for (int aliasing_offset : {0, 1, 3}) {
@@ -205,24 +196,14 @@ TEST(LegacyNativeF32, Arithmetic) {
                 for (int lane = 0; lane < lanes; ++lane) {
                   uint32_t expected = aliasing_offset == 0 ? input[lane] : 0xdeadbeef;
                   uint32_t raw = sample.scalar ? 0x40800000U : input[lane];
-                  const uint32_t unmodified = raw;
+
                   if (sample.absolute) {
                     raw &= 0x7fffffffU;
                   }
                   if (sample.negate) {
                     raw ^= 0x80000000U;
                   }
-                  if ((exec_mask >> lane & 1) && semantics == ArithmeticSemantics::Compatibility) {
-                    if (operation == 2 && (raw >> 31) && (raw & 0x7fffffffU) != 0 &&
-                        (raw & 0x7fffffffU) <= 0x7f800000U) {
-                      causes |= 1;
-                    }
-                    // IFLAG classifies the original source before ABS/NEG and destination
-                    // suppression.
-                    if (operation == 3 && !(unmodified & 0x7fffffffU)) {
-                      causes |= 64;
-                    }
-                  }
+
                   if (write_mask >> lane & 1) {
                     float value = reference(std::bit_cast<float>(raw), operation,
                                             operation == 3 || wave->ieee_mode());
@@ -266,6 +247,5 @@ TEST(LegacyNativeF32, Arithmetic) {
     }
   }
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu

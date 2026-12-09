@@ -18,6 +18,15 @@ if(NOT _nm_result EQUAL 0)
     message(FATAL_ERROR "nm failed: ${_nm_error}")
 endif()
 
+# The FlatBuffers accessor reads a configuration field, even in model-only hooks.
+string(
+    REPLACE
+    "rocjitsu::fb::DbtGuestConfig::execution_backend() const"
+    ""
+    _symbols
+    "${_symbols}"
+)
+
 set(_forbidden_symbols
     "::execute_impl("
     "::execution_backend()"

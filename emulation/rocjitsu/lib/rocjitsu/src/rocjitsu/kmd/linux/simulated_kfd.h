@@ -11,12 +11,11 @@
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
 #include "rocjitsu/kmd/linux/linux_kfd.h"
 #include "rocjitsu/kmd/linux/sysfs.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_compute_unit_view.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
-#include "rocjitsu/vm/amdgpu/instruction_compute_unit_view.h"
 #include "rocjitsu/vm/amdgpu/interrupt_sink.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4.h"
 #include "rocjitsu/vm/amdgpu/prepared_canonical_writeback.h"
-#include "rocjitsu/vm/canonical_line_freshness.h"
 #include "rocjitsu/vm/soc.h"
 
 #include "simdojo/sim/simulation.h"
@@ -48,8 +47,7 @@ RJ_DIAGNOSTIC_POP
 
 namespace rocjitsu {
 
-class FabricEndpoint;
-class FabricBacking;
+class PeerMemoryFabric;
 class VirtualMachine;
 
 namespace amdgpu {
@@ -338,6 +336,8 @@ public:
   void set_runtime_exception_result_hook_for_testing(std::function<void(bool)> hook) {
     runtime_exception_result_hook_for_testing_ = std::move(hook);
   }
+
+  void set_process_passthrough_for_testing(uint32_t process_id, bool passthrough);
 
   /// @brief Inject an errno for debugger-notifier duplication.
   void set_debug_notifier_dup_error_for_testing(std::optional<int> error) {
@@ -660,12 +660,12 @@ public:
                                    const amdgpu::GpuVmAccess &expected, uint64_t address,
                                    size_t size);
   /// @brief Probe or optionally fill one cacheable peer read under KFD authority.
-  /// @details A null stamp probes only resident bytes. A completed stamp may
-  /// fill after exact ingress, PTE, route, namespace, and version rechecks.
+  /// @details A null fill probes resident bytes. Installation requires current
+  /// ingress, PTE, route, namespace and a live fill in the requester cache domain.
   [[nodiscard]] bool try_gpu_peer_cache_read(uint32_t process_id, uint32_t gpu_id,
                                              const amdgpu::GpuVmAccess &expected, uint64_t address,
                                              std::span<std::byte> bytes,
-                                             const CanonicalLineFreshness::ReadStamp *stamp,
+                                             const amdgpu::PendingCacheFill *pending_fill,
                                              amdgpu::ComputeUnitCore &cu, SoC &soc, bool scalar);
   /// @brief Prepare retained local or canonical dirty writeback before cache locks.
   /// @details The requested range is expanded to 128-byte cache lines. Every
@@ -858,9 +858,9 @@ private:
   /// endpoint child can be destroyed.
   struct PeerEndpointAccess {
     std::mutex mutex;
-    FabricEndpoint *endpoint = nullptr;
+    PeerMemoryFabric *endpoint = nullptr;
   };
-  void attach_fabric_endpoint(FabricEndpoint *endpoint) {
+  void attach_peer_memory_fabric(PeerMemoryFabric *endpoint) {
     std::lock_guard lock(peer_endpoint_access_->mutex);
     peer_endpoint_access_->endpoint = endpoint;
   }
@@ -902,10 +902,9 @@ private:
     std::shared_ptr<LivePeerEffectLease> lease;
   };
 
-  [[nodiscard]] std::optional<LivePeerAliasSelection>
-  try_select_live_peer_aliases(const KfdProcess::GpuAliasRecord &requester,
-                               const FabricBacking &backing, amdgpu::MemoryIngressPermit driver_pin,
-                               bool allow_cacheable_aliases, bool &busy);
+  [[nodiscard]] std::optional<LivePeerAliasSelection> try_select_live_peer_aliases(
+      const KfdProcess::GpuAliasRecord &requester, const simdojo::RetainedMemoryRange &backing,
+      amdgpu::MemoryIngressPermit driver_pin, bool allow_cacheable_aliases, bool &busy);
 
   std::shared_ptr<CuIngressAccess> cu_ingress_access_ = std::make_shared<CuIngressAccess>();
   std::shared_ptr<GpuAliasIngressGate> alias_ingress_gate_ =

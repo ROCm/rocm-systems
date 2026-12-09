@@ -21,12 +21,12 @@
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/gws_device.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
-#include "rocjitsu/vm/amdgpu/gws_device.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
@@ -603,7 +603,7 @@ private:
 };
 
 TEST(WorkgroupInfoDispatchTest, Cdna3AndCdna4IncludeWaveId) {
-  for (const char *config : {"gfx942_cdna3.json", "gfx950_mi355x.json"}) {
+  for (const char *config : {"gfx942_cdna3.json", "gfx950_mi350x.json"}) {
     SCOPED_TRACE(config);
     XcdDistributionFixture fx;
     ASSERT_NO_FATAL_FAILURE(fx.initialize(Threading::Single, 1, test::config_path(config)));
@@ -630,7 +630,7 @@ TEST(WorkgroupInfoDispatchTest, Cdna3AndCdna4IncludeWaveId) {
 }
 
 TEST(WorkgroupInfoDispatchTest, ZeroUserSgprsPutInfoFirstInBothAqlQueuePaths) {
-  for (const char *config : {"gfx942_cdna3.json", "gfx950_mi355x.json"}) {
+  for (const char *config : {"gfx942_cdna3.json", "gfx950_mi350x.json"}) {
     const rocjitsu::IsaFamily arch = std::string_view(config).starts_with("gfx942")
                                          ? rocjitsu::IsaFamily::Cdna3
                                          : rocjitsu::IsaFamily::Cdna4;

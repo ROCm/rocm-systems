@@ -4,6 +4,7 @@
 /// @file mfma_register_paths_test.cpp
 /// @brief Wave64 MFMA layouts, aliases and chunk boundaries against scalar execution.
 
+#include "mfma_f32_test_dispatch.h"
 #include "mfma_f64_test_dispatch.h"
 #include "mfma_f8_test_dispatch.h"
 #include "mfma_half_test_dispatch.h"
@@ -12,6 +13,7 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "simdojo/components/register_file.h"
 #include "simdojo/components/vector_reg.h"
+#include "util/data_types.h"
 
 #include <gtest/gtest.h>
 
@@ -372,6 +374,76 @@ TEST(MfmaRegisterPathsTest, I8SingleRegisterShapesMatchScalarWithLanePermutation
       }
     }
   }
+}
+
+template <uint32_t M> void expect_batched_broadcast_paths() {
+  constexpr uint32_t cbsz = M == 4 ? 2 : 1;
+  ForceScalarGuard guard;
+  for (auto arch : {IsaFamily::Cdna2, IsaFamily::Cdna3, IsaFamily::Cdna4}) {
+    ExactFixture fixture(arch, WF_SIZE);
+    ASSERT_NE(fixture.wf, nullptr);
+    for (bool scalar : {false, true}) {
+      util::set_force_scalar_for_testing(scalar);
+      for (Fmt format : {Fmt::F32, Fmt::F16, Fmt::BF16, Fmt::I8}) {
+        SCOPED_TRACE(
+            std::format("M={} arch={} scalar={} format={}", M, int(arch), scalar, int(format)));
+        const uint32_t k = format == Fmt::F32 ? 1 : 4;
+        const auto encode = [=](uint32_t value) {
+          if (format == Fmt::F32)
+            return std::bit_cast<uint32_t>(float(value));
+          if (format == Fmt::F16)
+#if defined(__FLT16_MANT_DIG__)
+            return uint32_t(std::bit_cast<uint16_t>(_Float16(value))) * 0x10001u;
+#else
+            return uint32_t(util::f32_to_f16(float(value))) * 0x10001u;
+#endif
+          if (format == Fmt::BF16)
+            return (std::bit_cast<uint32_t>(float(value)) >> 16) * 0x10001u;
+          return value * 0x01010101u;
+        };
+        for (uint32_t lane = 0; lane < 64; ++lane) {
+          for (uint32_t reg = 0; reg < k * fmt_bits(format) / 32; ++reg) {
+            fixture.cu->write_vgpr(fixture.vbase + kSourceA + reg, lane, encode(lane + 1));
+            fixture.cu->write_vgpr(fixture.vbase + kSourceB + reg, lane, encode(1));
+          }
+          for (uint32_t reg = 0; reg < M; ++reg)
+            fixture.cu->write_vgpr(fixture.vbase + kDestination + reg, lane, 0xdeadbeef);
+        }
+        auto &cu = *fixture.cu;
+        const uint32_t dst = fixture.vbase + kDestination;
+        const uint32_t a = fixture.vbase + kSourceA, b = fixture.vbase + kSourceB;
+        if (format == Fmt::F32)
+          rocjitsu::test::execute_mfma_f32_shape<M, M, 1, 64 / M>(cu, dst, a, b, 0, 0, cbsz, 1, 0);
+        else if (format == Fmt::F16)
+          rocjitsu::test::execute_mfma_half_shape<false, M, M, 4, 64 / M>(cu, dst, a, b, 0, 0, cbsz,
+                                                                          1, 0);
+        else if (format == Fmt::BF16)
+          rocjitsu::test::execute_mfma_half_shape<true, M, M, 4, 64 / M>(cu, dst, a, b, 0, 0, cbsz,
+                                                                         1, 0);
+        else
+          rocjitsu::test::execute_mfma_i8(cu, M, M, 4, 64 / M, dst, a, b, 0, 0, cbsz, 1, 0);
+        const auto result = fixture.snapshot(kDestination, M);
+        for (uint32_t lane = 0; lane < 64; ++lane) {
+          for (uint32_t reg = 0; reg < M; ++reg) {
+            const uint32_t batch = M == 4 ? lane / 4 : reg / (M * M / 64);
+            const uint32_t row =
+                M == 4 ? reg : (reg % (M * M / 64) / 4) * (256 / M) + 4 * (lane / M) + reg % 4;
+            const uint32_t source = ((batch >> cbsz << cbsz) + 1) * M + row;
+            const uint32_t value = k * (source + 1);
+            ASSERT_EQ(result[reg * 64 + lane],
+                      format == Fmt::I8 ? value : std::bit_cast<uint32_t>(float(value)))
+                << "reg=" << reg << " lane=" << lane;
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST(MfmaRegisterPathsTest, BatchedBroadcastPathsMatchHardware) {
+  expect_batched_broadcast_paths<4>();
+  expect_batched_broadcast_paths<16>();
+  expect_batched_broadcast_paths<32>();
 }
 
 } // namespace

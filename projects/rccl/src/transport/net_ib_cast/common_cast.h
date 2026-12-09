@@ -85,7 +85,7 @@ enum struct ncclIbCastUDMAPolicy : int {
   // starting pipeline and consecutive per-device QP indexes alternate. The default
   // NCCL_IB_QPS_PER_CONNECTION of 2 is enough. With one QP per device per connection
   // (NCCL_IB_QPS_PER_CONNECTION=1, or RCCL_IB_QPS_PER_P2P=1 for P2P) every QP has
-  // qpIdx 0 and this reduces to channel-id popcount parity. RMA comms also use one QP.
+  // qpIdx 0 and this reduces to channel-id popcount parity.
   SplitConnection = 3,
   // New values go before Count; First/Last bound the RCCL_IB_UDMA_POLICY range
   // check, so update the static_asserts below when adding one.
@@ -222,7 +222,7 @@ extern bool IbCastUseInline;
  *
  *  reqIdx : receiver-side request index
  *  SD     : split-data flag (set when data spans >1 QPs)
- *  The receiver takes a one-request size from the completion byte count.
+ *  The receiver takes a one-request size from the completion byte count, unless the size record has it.
  */
 #define WR_IMM_RX_REQ_IDX_BITS  8
 #define WR_IMM_RX_REQ_IDX_BIT_POS 24
@@ -536,6 +536,9 @@ struct ncclIbQp {
   int8_t ctsQpSlot;
   int channelId;
   bool isDataQp;
+  // RMA QPs pick their uDMA pipeline from rmaIdx; kept so recovery recreates them on the same one.
+  bool isRMA;
+  uint16_t rmaIdx;
 
   // Resolved telemetry slot (NULL if untracked); the pointer keeps a posted WQE
   // to one slot resolution. Reuses padding, so ncclIbQp keeps its size.

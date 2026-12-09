@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <fcntl.h>
+#include <format>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
 #include <string>
@@ -88,7 +89,7 @@ public:
     void SetUp() override
     {
         HipAsync::SetUp();
-        HipFileDataOps::zeroFileRegion(tf.fd, file_size);
+        HipFileDataOps::zeroMemoryRegion(dev_ptr, 0, buffer_size);
         ASSERT_EQ(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), hipSuccess);
         ASSERT_EQ(hipFileStreamRegister(stream, 0xf), HIPFILE_SUCCESS);
     }
@@ -111,6 +112,7 @@ TEST_F(HipAsyncStreamFixed, readRegionPastEndOfFile)
     HipFileDataOps::assertFileAndMemoryRegionsMatch(dev_ptr, buffer_offset, tf.fd, file_offset,
                                                     file_size - 4_KiB);
     ASSERT_EQ(bytes_transferred, file_size - 4_KiB);
+    HipFileDataOps::assertZeroedMemRegion(dev_ptr, static_cast<hoff_t>(file_size - 4_KiB), 4_KiB);
 }
 
 class HipAsyncReadWriteStreamFixedWithParams : public HipAsync,
@@ -333,6 +335,7 @@ TEST_P(HipAsyncReadWriteParamsUnchanged, zeroSized)
     bytes_transferred = 1;
     ASSERT_EQ(io_op(fh, dev_ptr, &io_size, &file_offset, &buffer_offset, &bytes_transferred, stream),
               HIPFILE_SUCCESS);
+    ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
     ASSERT_EQ(bytes_transferred, 0);
 }
 
@@ -398,7 +401,7 @@ INSTANTIATE_TEST_SUITE_P(
     [](const testing::TestParamInfo<HipAsyncReadWriteParamsUnchanged::ParamType> &param_info) {
         auto params = param_info.param;
         auto flags  = std::get<1>(params) | std::get<2>(params) | std::get<3>(params);
-        return std::get<0>(param_info.param).name + "_" + std::to_string(flags);
+        return std::format("{}_{}", std::get<0>(param_info.param).name, flags);
     });
 
 // HIPFILE_FORCE_BLOCKING_ASYNC (an AIS_TESTING-only hook) makes a stream take the blocking

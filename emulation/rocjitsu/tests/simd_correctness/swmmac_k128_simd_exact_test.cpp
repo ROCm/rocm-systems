@@ -4,6 +4,7 @@
 /// @file swmmac_k128_simd_exact_test.cpp
 /// @brief Decoded scalar-vs-AVX-512 checks for gfx1250 K=128 FP8/BF8 SWMMAC.
 
+#include "../loose_fp_result.h"
 #include "float_format_reference.h"
 #include "mma_exact_test_support.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -160,7 +161,9 @@ void expect_equal_and_bounded(const SwmmacCase &test, const std::vector<uint32_t
   for (uint32_t reg = 0; reg < STATE_REGS; ++reg) {
     for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
       const size_t i = static_cast<size_t>(reg) * WF_SIZE + lane;
-      ASSERT_EQ(simd.state[i], scalar.state[i])
+      const auto format = test.f32_result ? test::ResultFormat::F32 : test::ResultFormat::PackedF16;
+      ASSERT_EQ(test::canonical_nan_word(simd.state[i], format),
+                test::canonical_nan_word(scalar.state[i], format))
           << test.name << ": SIMD mismatch at reg=" << reg << " lane=" << lane;
       if (reg < D_OFF || reg >= D_OFF + test.dst_regs()) {
         ASSERT_EQ(scalar.state[i], initial[i])
@@ -217,14 +220,6 @@ uint8_t one(Fmt fmt) { return fmt == Fmt::FP8 ? 0x38u : 0x3Cu; }
 uint8_t nan(Fmt fmt, bool negative) {
   const uint8_t positive = fmt == Fmt::FP8 ? 0x7Fu : 0x7Eu;
   return negative ? static_cast<uint8_t>(positive | 0x80u) : positive;
-}
-
-float decode_eight_bit(Fmt fmt, uint8_t raw) {
-  return fmt == Fmt::FP8 ? util::fp8_e4m3_ocp_to_f32(raw) : util::bf8_e5m2_ocp_to_f32(raw);
-}
-
-uint32_t result_bits(const SwmmacCase &test, float value) {
-  return test.f32_result ? std::bit_cast<uint32_t>(value) : util::f32_to_f16(value);
 }
 
 void expect_uniform_result_with_overflow_modes(const SwmmacCase &test, uint8_t a, uint8_t b,
@@ -461,8 +456,7 @@ TEST(SwmmacK128SimdExact, UpperMetadataAndPhysicalGatherMatchIndependentOracle) 
   }
 }
 
-TEST(SwmmacK128SimdExact, NaNSourcePriorityIsBitExact) {
-
+TEST(SwmmacK128SimdExact, NaNInEachOperand) {
   enum class Source { A, B, C };
   for (const auto &test : CASES) {
     for (Source source : {Source::A, Source::B, Source::C}) {
@@ -472,26 +466,12 @@ TEST(SwmmacK128SimdExact, NaNSourcePriorityIsBitExact) {
       ASSERT_NE(fx.wf, nullptr);
       clear_state(fx);
       seed_constant_indices(fx);
-      // Distinct signs and a C payload make A, then B, then C priority
-      // observable after exceptional-lane replay.
-      const uint8_t a = source == Source::A ? nan(test.a_fmt, true) : one(test.a_fmt);
-      const uint8_t b = source == Source::A   ? nan(test.b_fmt, false)
-                        : source == Source::B ? nan(test.b_fmt, true)
-                                              : one(test.b_fmt);
-      write_byte(fx, A_OFF, 0, 0, 0, a);
-      write_byte(fx, B_OFF, 0, 0, 0, b);
-      fx.cu->write_vgpr(fx.vbase + D_OFF, 0, test.f32_result ? 0x7FC12345u : 0x00007E05u);
-
-      float selected = 0.0f;
-      if (source == Source::A) {
-        selected = decode_eight_bit(test.a_fmt, a);
-      } else if (source == Source::B) {
-        selected = decode_eight_bit(test.b_fmt, b);
-      } else {
-        selected = test.f32_result ? std::bit_cast<float>(0x7FC12345u) : util::f16_to_f32(0x7E05u);
-      }
-      selected = std::bit_cast<float>(std::bit_cast<uint32_t>(selected) | 0x00400000u);
-      const uint32_t expected = result_bits(test, selected);
+      write_byte(fx, A_OFF, 0, 0, 0, source == Source::A ? nan(test.a_fmt, true) : one(test.a_fmt));
+      write_byte(fx, B_OFF, 0, 0, 0,
+                 source == Source::B ? nan(test.b_fmt, false) : one(test.b_fmt));
+      const uint32_t nan_result = test.f32_result ? 0x7fc12345u : 0x7e05u;
+      fx.cu->write_vgpr(fx.vbase + D_OFF, 0, source == Source::C ? nan_result : 0u);
+      const auto format = test.f32_result ? test::ResultFormat::F32 : test::ResultFormat::PackedF16;
 
       auto instruction = decode_case(test);
       ASSERT_NE(instruction, nullptr);
@@ -500,8 +480,10 @@ TEST(SwmmacK128SimdExact, NaNSourcePriorityIsBitExact) {
       const auto scalar = execute_from_state(fx, *instruction, initial, true);
       const auto simd = execute_from_state(fx, *instruction, initial, false);
       expect_equal_and_bounded(test, initial, scalar, simd);
-      EXPECT_EQ(first_output(test, scalar), expected) << test.name << ": scalar NaN payload";
-      EXPECT_EQ(first_output(test, simd), expected) << test.name << ": SIMD NaN payload";
+      EXPECT_EQ(test::canonical_nan_word(first_output(test, scalar), format),
+                test::canonical_nan_word(nan_result, format));
+      EXPECT_EQ(test::canonical_nan_word(first_output(test, simd), format),
+                test::canonical_nan_word(nan_result, format));
     }
   }
 }

@@ -295,3 +295,31 @@ TEST(common, environment_optional_distinguishes_unset_from_empty)
     unsetenv(test_var);
     unsetenv(test_var2);
 }
+
+TEST(common, environment_bool_large_number)
+{
+    using rocprofiler::common::env_config;
+    using rocprofiler::common::get_env;
+
+    constexpr auto* test_var = "ROCPROFILER_ENV_TEST_BOOL_LARGE";
+
+    // all-digit values larger than INT_MAX must not throw
+    for(const auto* value : {"2147483648", "99999999999", "100000000000000000000000000000"})
+    {
+        SCOPED_TRACE(value);
+        env_config{test_var, value, 1}();
+        EXPECT_NO_THROW(EXPECT_TRUE(get_env(test_var, false)));
+    }
+
+    // any number of zeros is false; leading zeros do not change a non-zero value
+    for(const auto* value : {"00", "00000000000000000000000000000"})
+    {
+        SCOPED_TRACE(value);
+        env_config{test_var, value, 1}();
+        EXPECT_NO_THROW(EXPECT_FALSE(get_env(test_var, true)));
+    }
+    env_config{test_var, "007", 1}();
+    EXPECT_TRUE(get_env(test_var, false));
+
+    unsetenv(test_var);
+}

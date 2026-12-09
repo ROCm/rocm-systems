@@ -68,7 +68,7 @@ int rj_arith_v_alignbyte_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t in
 // C/D use low/high pairs. The scalar output contains bit 64 of the full sum:
 // unsigned carry for U64, or the sign of the mathematical 65-bit sum for I64.
 // CLAMP saturates to the unsigned/signed 64-bit range without changing that mask.
-// Supports CLAMP only, loose and empirical exact semantics, every EXEC mask and
+// Supports CLAMP only, loose and bit-exact semantics, every EXEC mask and
 // whole-register alias. All inputs are read before D0, then D1, then carry are
 // written; D1 wins if D0/D1 alias. Inactive scalar bits are cleared, even for zero
 // EXEC. carry must always be writable; zero EXEC permits null VGPR pointers.
@@ -99,7 +99,7 @@ int rj_arith_v_mad_i64_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_t inst
 // CLAMP saturates overflow to UINT32_MAX for addition and underflow to zero for
 // subtraction; carry/borrow bits still describe the unsaturated result.
 // Supports CLAMP and DPP8/DPP16: ADD/SUB permute A, SUBREV permutes B. Input
-// carry bits stay in their original lanes. Supports loose and empirical exact
+// carry bits stay in their original lanes. Supports loose and bit-exact
 // semantics, all EXEC masks and whole-register aliases. Inactive and DPP-filtered
 // scalar output bits are cleared, even at zero
 // EXEC. The scalar output must always be writable and is written after VGPR D;
@@ -138,6 +138,11 @@ int rj_arith_v_subrev_co_ci_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 int rj_arith_v_lshl_add_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, const uint32_t *const *c);
+
+// (A + B) << 2 with a uniform A. B and D may be the same whole register.
+// The inactive destination lanes are preserved.
+int rj_arith_v_add_lshl_u32_s_v_2_w32(uint64_t flags, uint32_t exec_mask, uint32_t *d, uint32_t a,
+                                      const uint32_t *b);
 
 // (A + B) << (C & 31).
 int rj_arith_v_add_lshl_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,

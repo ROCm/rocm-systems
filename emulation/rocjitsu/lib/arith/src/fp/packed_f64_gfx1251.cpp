@@ -6,6 +6,7 @@
 #include "fp/fp64.h"
 #include "fp/packed_f64.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 namespace {
 // Canonicalize two-NaN selection results and guest-flush subnormals without FP operations.
 void publish_scalar(bool selection, uint64_t flags, uint32_t exec_mask, uint32_t mode,
@@ -49,7 +50,7 @@ int packed(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d
   constexpr uint64_t supported = RJ_ARITH_PK_NEG_LO_A | RJ_ARITH_PK_NEG_LO_B |
                                  RJ_ARITH_PK_NEG_HI_A | RJ_ARITH_PK_NEG_HI_B | RJ_ARITH_PK_CLAMP |
                                  (fma ? RJ_ARITH_PK_NEG_LO_C | RJ_ARITH_PK_NEG_HI_C : 0);
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   if (int error =
           validate(flags, mode & ~supported,
                    RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_IEEE_MODE |
@@ -59,7 +60,7 @@ int packed(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d
   if (reports_fp_status(flags)) {
     return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (!exec_mask) {
@@ -67,6 +68,7 @@ int packed(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d
   }
   // The inherited model is not newly empirically qualified; mode1 uses its allowed Loose fallback.
   flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_LOOSE;
+  const uint64_t numeric_flags = flags;
   uint32_t words[4][32];
   uint32_t *result[] = {words[0], words[1], words[2], words[3]};
   uint32_t ignored = 0;
@@ -78,33 +80,33 @@ int packed(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d
     // uninitialized inactive scratch. The public result is still strictly EXEC-masked.
     int status;
     if constexpr (Op == Fp64::Add) {
-      status = rj_arith_v_add_f64_w32_gfx12(flags, ~0U, modifiers, result + reg, a + reg, b + reg,
-                                            &ignored);
+      status = rj_arith_v_add_f64_w32_gfx12(numeric_flags, ~0U, modifiers, result + reg, a + reg,
+                                            b + reg, &ignored);
     } else if constexpr (Op == Fp64::Mul) {
-      status = rj_arith_v_mul_f64_w32_gfx1250(flags, ~0U, modifiers, result + reg, a + reg, b + reg,
-                                              &ignored);
+      status = rj_arith_v_mul_f64_w32_gfx1250(numeric_flags, ~0U, modifiers, result + reg, a + reg,
+                                              b + reg, &ignored);
     } else if constexpr (fma) {
-      status = rj_arith_v_fma_f64_w32_gfx1250(flags, ~0U, modifiers, result + reg, a + reg, b + reg,
-                                              c + reg, &ignored);
+      status = rj_arith_v_fma_f64_w32_gfx1250(numeric_flags, ~0U, modifiers, result + reg, a + reg,
+                                              b + reg, c + reg, &ignored);
     } else if constexpr (Op == Fp64::MinNum) {
-      status = rj_arith_v_min_num_f64_w32(flags, ~0U, modifiers, result + reg, a + reg, b + reg,
-                                          &ignored);
+      status = rj_arith_v_min_num_f64_w32(numeric_flags, ~0U, modifiers, result + reg, a + reg,
+                                          b + reg, &ignored);
     } else {
-      status = rj_arith_v_max_num_f64_w32(flags, ~0U, modifiers, result + reg, a + reg, b + reg,
-                                          &ignored);
+      status = rj_arith_v_max_num_f64_w32(numeric_flags, ~0U, modifiers, result + reg, a + reg,
+                                          b + reg, &ignored);
     }
     if (status != RJ_ARITH_SUCCESS) {
       return status;
     }
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     publish_packed_f64_x86_64_v4(selection, flags, exec_mask, uint32_t(mode), d, result, a, b);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     publish_packed_f64_x86_64_v3(selection, flags, exec_mask, uint32_t(mode), d, result, a, b);
     return RJ_ARITH_SUCCESS;
   }
