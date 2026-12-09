@@ -1806,6 +1806,16 @@ protected:
   ///   SIMD 0 file: num_vgprs(slot 0) + num_vgprs(slot 4) + ... <= capacity
   /// @endcode
   ///
+  /// The sum is each wavefront's VGPR count as dispatched, from the kernel
+  /// descriptor, so it equals the file's occupancy only when every wavefront
+  /// has the width the capacity is counted in and its count is already
+  /// rounded up to the hardware allocation granule. Otherwise the CU admits
+  /// more wavefronts than fit: on a file of 1024 VGPRs per Wave32 lane, a
+  /// Wave64 wavefront of 256 VGPRs fills half the file, not a quarter, and
+  /// where the granule is 16, a wavefront of 72 VGPRs holds 80. A CU model
+  /// whose architecture mixes wave widths or allocates in coarser granules
+  /// than the descriptor encodes should not rely on this sum.
+  ///
   /// 0, the default, admits wavefronts by wave slots and register blocks
   /// alone, each slot owning a block of the largest allocation.
   virtual uint32_t simd_vgpr_capacity() const { return 0; }
