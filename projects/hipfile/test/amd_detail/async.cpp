@@ -45,6 +45,7 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <syslog.h>
 #include <system_error>
 #include <sys/types.h>
 #include <thread>
@@ -60,16 +61,7 @@ HIPFILE_WARN_NO_GLOBAL_CTOR_OFF
 
 using namespace hipFile;
 using std::shared_ptr;
-using ::testing::_;
-using ::testing::AnyNumber;
-using ::testing::Combine;
-using ::testing::Eq;
-using ::testing::Return;
-using ::testing::StrictMock;
-using ::testing::Test;
-using ::testing::Throw;
-using ::testing::Values;
-using ::testing::WithParamInterface;
+using namespace testing;
 
 static std::shared_ptr<void>
 make_shared_void(std::size_t num_bytes)
@@ -2580,6 +2572,8 @@ TEST_F(AsyncOffload, enqueueOffloadBlocksInHostFunctionWhenWaitValueFails)
         EXPECT_CALL(mhip, hipLaunchHostFunc(hip_stream, Eq(&hostFn), &arg));
         EXPECT_CALL(*mstream, nextSignalTarget).WillOnce(Return(1));
         EXPECT_CALL(mhip, hipStreamWaitValue64).WillOnce(Throw(Hip::RuntimeError(hipErrorNotSupported)));
+        // The degraded path is logged, since it makes transfers on the stream run one at a time.
+        EXPECT_CALL(msys, syslog(LOG_WARNING, _));
         EXPECT_CALL(mhip, hipLaunchHostFunc(hip_stream, Eq(&async_io_join), op.get()));
     }
     op->enqueueOffload(hostFn, &arg);

@@ -264,7 +264,8 @@ AsyncOp::enqueueOffload(void (*fn)(void *), void *fn_arg)
             return;
         }
         catch (...) {
-            // Hold the stream with a blocking host function instead.
+            Context<Sys>::get()->syslog(
+                LOG_WARNING, "Unable to queue a stream wait value; holding the stream with a host function.");
         }
     }
     try {

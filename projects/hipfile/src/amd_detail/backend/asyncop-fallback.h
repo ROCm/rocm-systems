@@ -52,7 +52,9 @@ struct AsyncOpFallback : AsyncOp {
     void *devPtr();
 
     /// @brief Start timing the transfer, once its parameters are bound. Does nothing if already started.
-    void startStats();
+    /// @return False if the record couldn't be made. The transfer then isn't counted in the stats.
+    /// @note A stream host function calls this, so it must not throw.
+    bool startStats() noexcept;
     void finish() override;
 
     virtual ~AsyncOpFallback() override;

@@ -110,7 +110,7 @@ public:
             memset(op->bounce_buffer_host_ptr, 0, io_size);
         }
         op_dev_ptr            = op->devPtr();
-        kernel_args[0]        = {&op_dev_ptr};
+        kernel_args[0]        = static_cast<void *>(&op_dev_ptr);
         max_threads_per_block = Context<Hip>::get()->hipDeviceGetAttribute(
             hipDeviceAttributeMaxThreadsPerBlock, buffer->getGpuId());
     }

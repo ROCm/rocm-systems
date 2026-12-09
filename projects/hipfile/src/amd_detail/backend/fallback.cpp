@@ -287,7 +287,7 @@ Fallback::enqueueAsyncIo(IoType type, std::shared_ptr<IFile> file, std::shared_p
     // Resolve the device pointer before the monitor takes the op: nothing would clean the op up if this threw
     // afterwards.
     auto  op_dev_ptr     = op->devPtr();
-    void *kernel_args[1] = {&op_dev_ptr};
+    void *kernel_args[1] = {static_cast<void *>(&op_dev_ptr)};
     Context<AsyncMonitor>::get()->addOp(op);
 
     try {
@@ -356,7 +356,11 @@ Fallback::driver_state_teardown()
 static void
 cpuCopyWork(AsyncOp *base_op)
 {
-    auto         op                = static_cast<AsyncOpFallback *>(base_op);
+    auto *op = dynamic_cast<AsyncOpFallback *>(base_op);
+    if (!op) {
+        base_op->bytes_transferred_internal = -hipFileInternalError;
+        return;
+    }
     size_t       bytes_transferred = 0;
     const size_t size              = std::get<size_t>(op->size);
     const hoff_t file_offset       = std::get<const hoff_t>(op->file_offset);
@@ -451,17 +455,16 @@ async_io_cpu_copy(void *userargs)
     bool          run = callback.live() && op->bytes_transferred_internal >= 0;
     if (callback.live()) {
         // A write is flushed once, by its last file IO stage.
-        bool last_chunk       = op->chunks_left > 0 && --op->chunks_left == 0;
+        bool last_chunk = false;
+        if (op->chunks_left > 0) {
+            op->chunks_left--;
+            last_chunk = op->chunks_left == 0;
+        }
         op->flush_after_chunk = last_chunk && op->io_type == IoType::Write;
     }
     if (run) {
-        try {
-            op->startStats();
-        }
-        catch (...) {
-            // The transfer still runs; it just isn't recorded. Nothing may escape into the HIP runtime,
-            // and offload() below must run to release the stream.
-        }
+        // If the record can't be made, the transfer still runs; it just isn't counted.
+        (void)op->startStats();
     }
     op->offload(run ? cpuCopyWork : nullptr);
 }
@@ -474,9 +477,11 @@ async_io_advance(void *userargs)
     if (!callback.live() || op->bytes_transferred_internal < 0) {
         return;
     }
-    if (op->chunk_bytes_copied > 0) {
-        op->bytes_transferred_internal += op->chunk_bytes_copied;
+    if (!std::in_range<ssize_t>(op->chunk_bytes_copied)) {
+        op->bytes_transferred_internal = -hipFileInternalError;
+        return;
     }
+    op->bytes_transferred_internal += static_cast<ssize_t>(op->chunk_bytes_copied);
 }
 
 void

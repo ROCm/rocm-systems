@@ -378,8 +378,14 @@ fastpathWork(AsyncOp *op)
         // thread's current device is not the buffer's.
         DeviceGuard device_guard{gpu_id};
 
+        // score() rejects files without an unbuffered fd, so this only fails if
+        // the IO was sent here without being scored
+        const optional<int> unbuffered_fd{op->file->unbufferedFd()};
+        if (!unbuffered_fd) {
+            throw std::logic_error("Fastpath IO requires an unbuffered file descriptor");
+        }
         hipAmdFileHandle_t handle{};
-        handle.fd = op->file->unbufferedFd().value();
+        handle.fd = *unbuffered_fd;
         void *devptr =
             reinterpret_cast<void *>(reinterpret_cast<intptr_t>(op->buffer->getBuffer()) + buffer_offset);
 
