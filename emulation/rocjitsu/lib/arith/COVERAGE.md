@@ -107,8 +107,8 @@ gfx950 FP16 SFU (`v_{rcp,rsq,sqrt,exp,log,sin,cos}_f16_gfx950`), FP32 SFU
 hardware captures and accept `bit_exact_strict` across register, non-`row_newbcast`
 `DPP16`, and non-prescaled `SDWA` encodings (plus active register `OMOD` on
 `v_{rcp,exp}_f32_gfx950`, active `SDWA` `OMOD` with preserved FP32 subnormals on `v_{rcp,rsq}_f32_gfx950`, and
-`bit_exact_strict_with_fp_status` on unmodified `DIV_SCALE`, which has no architectural FP-status output),
-while legacy `V_{EXP,LOG}_LEGACY_F32`, `DIV_SCALE` `OMOD`/`CLAMP`,
+`bit_exact_strict_with_fp_status` on `DIV_SCALE` including `OMOD`/`CLAMP`, which raises no architectural FP-status output),
+while legacy `V_{EXP,LOG}_LEGACY_F32`,
 `row_newbcast` `DPP16`, and uncaptured effective `OMOD` paths remain rejected
 in `bit_exact_strict`.
 

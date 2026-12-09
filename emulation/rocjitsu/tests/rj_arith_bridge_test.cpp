@@ -14880,6 +14880,60 @@ TEST(ArithBridgeTest, CdnaSdwaHalfwordAndCarryPlacement) {
   }
 }
 
+TEST(ArithBridgeTest, Cdna4DivScaleOmodAndClampExact) {
+  // MI350X Wave 4A captures (w4a_scalef32_cvt_trapsts.bin) establish that V_DIV_SCALE_{F32,F64}
+  // clamp numeric results to [0, 1] under CLAMP (with MODE.DX10_CLAMP selecting whether NaN
+  // becomes +0.0 or is preserved), gate OMOD on !MODE.IEEE && FLUSH_OUTPUT_DENORMALS, and raise
+  // zero TRAPSTS across all guest MODE presets across all four semantics modes.
+  for (auto sem :
+       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+    for (uint32_t mode : {0x000U, 0x0f0U, 0x200U, 0x2f0U, 0x3f0U}) {
+      BridgeFixture f(rocjitsu::IsaFamily::Cdna4, 64, {sem});
+      f.wave->set_exec(1);
+      f.wave->set_mode_raw(mode);
+      f.wave->set_trapsts(0x100U);
+      f.cu->write_vgpr(f.base() + 0, 0, 0xfe813801U);
+      f.cu->write_vgpr(f.base() + 1, 0, 0xeb944b14U);
+      f.cu->write_vgpr(f.base() + 2, 0, 0xebc4e8a2U);
+      auto mul2_inst = f.decoder->decode_window(cdna4::build_vop3_sdst_enc(
+          cdna4::kVDivScaleF32Vop3SdstEnc,
+          {.vdst = 3, .sdst = 4, .src0 = 256, .src1 = 257, .src2 = 258, .omod = 1}));
+      ASSERT_TRUE(mul2_inst.succeeded());
+      ASSERT_TRUE(f.cu->execute_instruction(mul2_inst.value().get(), *f.wave).succeeded());
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 3, 0), mode == 0x000U ? 0xff013801U : 0xfe813801U);
+      EXPECT_EQ(f.wave->trapsts(), 0x100U);
+
+      f.cu->write_vgpr(f.base() + 0, 0, 0xff803700U);
+      f.cu->write_vgpr(f.base() + 1, 0, 0xf28d440dU);
+      f.cu->write_vgpr(f.base() + 2, 0, 0xd13e96c4U);
+      auto clamp_inst = f.decoder->decode_window(cdna4::build_vop3_sdst_enc(
+          cdna4::kVDivScaleF32Vop3SdstEnc,
+          {.vdst = 3, .sdst = 4, .clamp = 1, .src0 = 256, .src1 = 257, .src2 = 258}));
+      ASSERT_TRUE(clamp_inst.succeeded());
+      ASSERT_TRUE(f.cu->execute_instruction(clamp_inst.value().get(), *f.wave).succeeded());
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 3, 0), mode == 0x3f0U ? 0x00000000U : 0xff803700U);
+      EXPECT_EQ(f.wave->trapsts(), 0x100U);
+
+      // F64 Wave 4A s2 idx=0: A=0x3f800000ff803700 -> mul:2 active only at MODE=0x000.
+      f.cu->write_vgpr(f.base() + 0, 0, 0xff803700U);
+      f.cu->write_vgpr(f.base() + 1, 0, 0x3f800000U);
+      f.cu->write_vgpr(f.base() + 2, 0, 0x1e526987U);
+      f.cu->write_vgpr(f.base() + 3, 0, 0xeb770fd5U);
+      f.cu->write_vgpr(f.base() + 4, 0, 0x32fbbbf8U);
+      f.cu->write_vgpr(f.base() + 5, 0, 0x68ae174fU);
+      auto f64_inst = f.decoder->decode_window(cdna4::build_vop3_sdst_enc(
+          cdna4::kVDivScaleF64Vop3SdstEnc,
+          {.vdst = 6, .sdst = 4, .src0 = 256, .src1 = 258, .src2 = 260, .omod = 1}));
+      ASSERT_TRUE(f64_inst.succeeded());
+      ASSERT_TRUE(f.cu->execute_instruction(f64_inst.value().get(), *f.wave).succeeded());
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 6, 0), 0xff803700U);
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, 0), mode == 0x000U ? 0x3f900000U : 0x3f800000U);
+      EXPECT_EQ(f.wave->trapsts(), 0x100U);
+    }
+  }
+}
+
 TEST(ArithBridgeTest, CdnaFp32ArithmeticAndMulStatus) {
   for (auto arch :
        {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5}) {
@@ -18032,9 +18086,21 @@ TEST(ArithBridgeTest, CdnaDivisionScaleGuestModesAndCondition) {
             }
             // The minimum-normal numerator scales up by 64/128 exponent bits;
             // the unit numerator is unchanged. Both remain normal in every MODE.
-            expected[lane] = lane ? (wide ? 0x0810000000000001ULL : 0x20800001ULL) : one;
+            uint64_t value = lane ? (wide ? 0x0810000000000001ULL : 0x20800001ULL) : one;
             const bool condition = lane != 0;
             if (exec_mask & (1ULL << lane)) {
+              if (architecture == rocjitsu::IsaFamily::Cdna4) {
+                const unsigned omod = sample & 3;
+                if ((denorm & 2) == 0 && omod != 0) {
+                  const unsigned exp_shift = wide ? 52 : 23;
+                  value = omod == 3 ? value - (1ULL << exp_shift)
+                                    : value + (uint64_t(omod) << exp_shift);
+                }
+                if (value > one) {
+                  value = one;
+                }
+              }
+              expected[lane] = value;
               expected_condition =
                   (expected_condition & ~(1ULL << lane)) | (uint64_t(condition) << lane);
             } else {
@@ -21283,7 +21349,7 @@ TEST(ArithBridgeTest, Cdna4MxfpMfmaExactAndFp16Ovfl) {
 
 TEST(ArithBridgeTest, Cdna4SfuAndDivisionExactAndGuards) {
   // 1. VOP1/VOP3 FP16, FP32, FP64 SFU and division succeed in mode 2 on CDNA4 and reject mode 3
-  // (except DIV_SCALE without OMOD/CLAMP, which has no architectural FP-status output).
+  // (except DIV_SCALE, which has no architectural FP-status output).
   for (auto semantics :
        {ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
     BridgeFixture f(rocjitsu::IsaFamily::Cdna4, 64, {semantics});
@@ -21348,7 +21414,7 @@ TEST(ArithBridgeTest, Cdna4SfuAndDivisionExactAndGuards) {
     ASSERT_TRUE(leg_inst.succeeded());
     EXPECT_FALSE(f.cu->execute_instruction(leg_inst.value().get(), *f.wave).succeeded());
 
-    // DIV_SCALE_F32 succeeds in mode 2/3 without OMOD/CLAMP and rejects nonzero OMOD/CLAMP.
+    // DIV_SCALE_F32 succeeds in mode 2/3 both unmodified and with calibrated OMOD/CLAMP.
     f.wave->clear_instruction_execution_error();
     f.cu->write_vgpr(f.base() + 0, 0, 0x1f800000U);
     f.cu->write_vgpr(f.base() + 2, 0, 0x7f7fffffU);
@@ -21367,7 +21433,8 @@ TEST(ArithBridgeTest, Cdna4SfuAndDivisionExactAndGuards) {
         {.vdst = 6, .sdst = 4, .clamp = 1, .src0 = 256, .src1 = 258, .src2 = 260});
     auto scale_omod_inst = f.decoder->decode_window(scale_omod);
     ASSERT_TRUE(scale_omod_inst.succeeded());
-    EXPECT_FALSE(f.cu->execute_instruction(scale_omod_inst.value().get(), *f.wave).succeeded());
+    EXPECT_TRUE(f.cu->execute_instruction(scale_omod_inst.value().get(), *f.wave).succeeded());
+    EXPECT_EQ(f.cu->read_vgpr(f.base() + 6, 0), 0x3f800000U);
   }
 }
 
