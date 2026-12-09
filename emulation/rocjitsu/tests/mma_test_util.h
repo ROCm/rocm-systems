@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /// @file mma_test_util.h
-/// @brief Shared generators for the MFMA/WMMA SIMD test
+/// @brief Shared generators for the decoded MFMA/WMMA test
 /// suites and benchmarks.
 
 #pragma once
@@ -37,7 +37,7 @@ constexpr uint32_t MFMA_WF_SIZE = 64; // CDNA MFMA is wave64.
 constexpr uint32_t WMMA_WF_SIZE = 32; // gfx1250 / RDNA WMMA is wave32.
 
 // Register-file dimensions and iteration count shared verbatim by the MFMA and
-// WMMA SIMD benchmarks.
+// WMMA benchmarks.
 constexpr uint32_t SGPRS_PER_WF = 106;
 constexpr uint32_t VGPRS_PER_WF = 256;
 constexpr int BENCH_ITERATIONS = 4000;

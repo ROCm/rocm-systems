@@ -116,7 +116,7 @@ endif()
 unset(_rj_sanitizer_runtime_values)
 option(
     RJ_ENABLE_EXPENSIVE_CHECKS
-    "Enable expensive exhaustive test suites (MFMA/WMMA SIMD bit-exactness)"
+    "Enable expensive tests of overlapping MFMA register tuples"
     OFF
 )
 option(RJ_INSTALL_TESTS "Install rocjitsu test binaries" OFF)
