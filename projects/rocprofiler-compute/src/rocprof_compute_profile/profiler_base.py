@@ -17,6 +17,7 @@ from ml_api_tracing.profiling.orchestrator import (
 )
 from ml_api_tracing.profiling.trace_selection import select_traced_frameworks
 from pc_sampling.pc_sampling_profile import PCSamplingProfile
+from rocprof_compute_soc.metric_views.loader import selected_panel_ids
 from rocprof_compute_soc.soc_base import OmniSoC_Base
 from utils.logger import (
     console_debug,
@@ -29,12 +30,12 @@ from utils.mi_gpu_spec import MIGPUSpecs
 from utils.native_tool_finder import NativeToolFinder
 from utils.specs import MachineSpecs
 from utils.utils_common import (
+    MEMBW_ANALYSIS_PANEL_ID,
     PROFILE_OUTPUT_FORMAT,
     format_time,
     get_job_rank_and_size,
     is_only_pc_sampling,
     print_status,
-    selects_roofline,
 )
 from utils.utils_exceptions import (
     ExecutableNotFoundError,
@@ -122,55 +123,41 @@ class RocProfCompute_Base:
         """Perform sanitization of inputs"""
         args = self.get_args()
 
-        # Block 30 and block 21 require their respective experimental flags.
-        for block_input in args.filter_blocks or []:
-            if block_input.startswith("30") and (
-                len(block_input) == 2 or block_input[2] == "."
+        # The -b arguments that select only block 30, which requires its
+        # experimental flags
+        block_30_args = [
+            block_input
+            for block_input in args.filter_blocks or []
+            if selected_panel_ids([block_input], self._soc.get_arch())
+            == {MEMBW_ANALYSIS_PANEL_ID}
+        ]
+        for block_input in block_30_args:
+            if not getattr(args, "membw_analysis", False) or not getattr(
+                args, "experimental", False
             ):
-                if not getattr(args, "membw_analysis", False) or not getattr(
-                    args, "experimental", False
-                ):
-                    console_error(
-                        "Block 30 (Memory Bandwidth Analysis) is an experimental "
-                        "feature.\n"
-                        f'To use "-b {block_input}", you must also specify: '
-                        "--experimental --membw-analysis"
-                    )
-            if block_input in ("21", "pc_sampling"):
-                if not getattr(args, "pc_sampling", False) or not getattr(
-                    args, "experimental", False
-                ):
-                    console_error(
-                        "Block 21 (PC Sampling) is an experimental feature.\n"
-                        f'To use "-b {block_input}", you must also specify: '
-                        "--experimental --pc-sampling"
-                    )
+                console_error(
+                    "Block 30 (Memory Bandwidth Analysis) is an experimental "
+                    "feature.\n"
+                    f'To use "-b {block_input}", you must also specify: '
+                    "--experimental --membw-analysis"
+                )
 
-        # --set replaces filter_blocks, which would drop the PC sampling block
-        if getattr(args, "pc_sampling", False) and args.set_selected:
+        pc_sampling = getattr(args, "pc_sampling", False)
+        # A set is one profiling run, and PC sampling adds a run of its own.
+        if pc_sampling and args.set_selected:
             console_error("--pc-sampling cannot be used with --set.")
 
-        # When --pc-sampling is set, inject "21" into filter_blocks so the
-        # profiling config yaml records it and downstream code is unchanged.
-        if getattr(args, "pc_sampling", False):
-            current = list(args.filter_blocks or [])
-            if "21" not in current:
-                current.append("21")
-            args.filter_blocks = current
-
-        # Collect block 30 alongside explicitly requested blocks.
+        # Collect block 30 alongside explicitly requested blocks. --pc-sampling
+        # alone collects no counters, so it gets block 30 only.
         if getattr(args, "membw_analysis", False):
             current = list(args.filter_blocks or [])
-            has_block_30 = any(
-                block == "30" or block.startswith("30.") for block in current
-            )
-            if current and not has_block_30:
+            if (current or pc_sampling) and not block_30_args:
                 current.append("30")
                 args.filter_blocks = current
 
         frameworks = select_traced_frameworks(args.trace_ml_api)
         validate_ml_api_trace_pc_sampling(
-            frameworks, is_only_pc_sampling(args.filter_blocks)
+            frameworks, is_only_pc_sampling(pc_sampling, args.filter_blocks)
         )
 
         if args.no_native_tool and args.iteration_multiplexing:
@@ -282,7 +269,7 @@ class RocProfCompute_Base:
         gen_sysinfo(
             workload_dir=args.output_directory,
             app_cmd=args.remaining,
-            skip_roof=args.no_roof or not selects_roofline(args.filter_blocks),
+            skip_roof=args.no_roof or not self._soc.roofline_selected(),
             mspec=self._soc._mspec,
         )
 
@@ -376,7 +363,9 @@ class RocProfCompute_Base:
         )
         total_runs = len(input_files)
 
-        if total_runs == 0 and is_only_pc_sampling(args.filter_blocks):
+        if total_runs == 0 and is_only_pc_sampling(
+            getattr(args, "pc_sampling", False), args.filter_blocks
+        ):
             console_log(
                 "profiling",
                 "No performance counters to collect -- PC sampling only mode",

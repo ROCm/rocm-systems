@@ -22,11 +22,11 @@
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include <array>
 #include <gtest/gtest.h>
 
@@ -141,7 +141,7 @@ TEST(OlderPackedInteger, Arithmetic) {
                           family.arch == rocjitsu::IsaFamily::Cdna2)) {
         continue;
       }
-      for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::Compatibility}) {
+      for (auto semantics : {ArithmeticSemantics::Loose}) {
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
         config.arithmetic = {semantics};
@@ -266,10 +266,10 @@ TEST(OlderPackedInteger, Arithmetic) {
 TEST(OlderPackedInteger, Gfx1150MovePreservesRawHalves) {
   ScopedIsaExecutionBackend backend(&rdna3_5::execution_backend());
   for (unsigned lanes : {32U, 64U}) {
-    for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::Compatibility}) {
+    {
       ComputeUnitCore::Config config{};
       config.arch = rocjitsu::IsaFamily::Rdna3_5;
-      config.arithmetic = {semantics};
+      config.arithmetic = {ArithmeticSemantics::Loose};
       config.num_wf_slots = 1;
       config.sgprs_per_wf = 104;
       config.vgprs_per_wf = 8;

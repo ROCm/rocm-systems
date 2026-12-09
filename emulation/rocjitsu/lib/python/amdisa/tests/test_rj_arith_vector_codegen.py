@@ -434,7 +434,7 @@ def test_widening_integer_keeps_full_word_accumulator_and_destination(arch):
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4'])
-def test_packed_integer_selector_mapping_and_compatibility(arch):
+def test_packed_integer_selector_mapping_and_arithmetic_flags(arch):
     from amdisa.codegen.execute.rj_arith_vector import (
         PACKED_INTEGER_NAMES,
         CDNA5_PACKED_TERNARY,

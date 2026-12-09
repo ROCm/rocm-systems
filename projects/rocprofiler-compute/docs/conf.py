@@ -88,7 +88,9 @@ cdna_section_map = {
     "spi-resc-util": "Workgroup Manager - Resource Allocation",
     "cpf-metrics": "Command processor fetcher (CPF)",
     "cpc-metrics": "Command processor packet processor (CPC)",
-    "sys-sol": "System Speed-of-Light",
+    "sys-sol-gpu": "GPU Speed-of-Light",
+    "sys-sol-compute": "Compute Throughput",
+    "sys-sol-memory": "Memory Throughput",
 }
 
 # Generate per-arch CDNA jinja contexts
@@ -111,10 +113,11 @@ gfx120x_metrics = rdna_metrics["gfx120x"]
 
 # RDNA gfx115x section mapping: jinja context id -> YAML section name
 rdna_gfx115x_section_map = {
-    "sys-sol-gfx115x": "System Speed-of-Light",
+    "sys-sol-gpu-gfx115x": "GPU Speed-of-Light",
+    "sys-sol-compute-gfx115x": "Compute Throughput",
+    "sys-sol-memory-gfx115x": "Memory Throughput",
     "rdna115x-roofline-performance-rates-gfx115x": "Roofline Performance Rates",
     "rdna115x-roofline-plot-points-gfx115x": "Roofline Plot Points",
-    "rdna115x-wgp-utilization-gfx115x": "WGP Utilization",
     "rdna115x-wavefront-launch-stats-gfx115x": "Wavefront Launch Stats",
     "rdna115x-wave-dispatch-gfx115x": "Wave Dispatch",
     "rdna115x-wave-life-gfx115x": "Wave Life",
@@ -180,7 +183,9 @@ for context_name, section_name in rdna_gfx115x_section_map.items():
 rdna_gfx120x_section_map = {
     "rdna4-gl2-request-statistics-gfx120x": "GL2 Cache Request Statistics",
     "rdna4-gl2-cache-performance-gfx120x": "GL2 Cache Performance",
-    "rdna4-sys-sol-gfx120x": "System Speed-of-Light",
+    "rdna4-sys-sol-gpu-gfx120x": "GPU Speed-of-Light",
+    "rdna4-sys-sol-compute-gfx120x": "Compute Throughput",
+    "rdna4-sys-sol-memory-gfx120x": "Memory Throughput",
     "rdna4-gl0-cache-performance-gfx120x": "GL0 Cache Performance",
     "rdna4-gl0-request-statistics-gfx120x": "GL0 Request Statistics",
     "rdna4-gl0-stalls-gfx120x": "GL0 Stalls",

@@ -1,6 +1,0 @@
-# Each key is a collectable: a named formula that metric formulas use as $name.
-# - Analyze computes a collectable from the first profiling pass that collects
-#   all of its counters.
-# - A collectable with SUM has one value for all dispatches.
-# - A collectable without SUM has one value for each dispatch.
-# - A collectable may use other collectables.

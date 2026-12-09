@@ -14,7 +14,6 @@
 #include <stdint.h>
 
 namespace {
-
 // Evaluate scalar/default or directed fallback arithmetic. Inputs may alias D;
 // both rounded stages finish before masked publication. Requires validated flags.
 template <bool Legacy, typename Mask>
@@ -112,7 +111,7 @@ template <bool Legacy, typename Mask>
 int run(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *const *d,
         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+
   if (int error = validate(flags, instruction_flags & ~uint64_t(kFma32InstructionFlags),
                            kFmaGuestFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
@@ -160,7 +159,7 @@ template <bool Legacy, typename Mask>
 int run_gfx1010(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *const *d,
                 const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+
   if (int error = validate(flags, instruction_flags & ~uint64_t(kFma32InstructionFlags),
                            kFmaGuestFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
@@ -227,7 +226,6 @@ int run_gfx1010(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint
     return rj_arith_v_mov_b32_w64(move_flags, exec_mask, 0, d, &out);
   }
 }
-
 } // namespace
 
 // Compute separately rounded A*B+C, preserving inactive lanes; FP status is unsupported.

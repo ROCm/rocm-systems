@@ -1,8 +1,3 @@
-compute.inst_cache_fetch_lat:
-  name: Instruction Cache Fetch Latency
-  formula: SUM(SQ_IFETCH_LEVEL_ACCUM) / SUM(SQ_IFETCH_REQS_sum)
-  unit: Cycles
-  description: Average latency to fetch instruction from GL1 to Instruction Cache.
 compute.insts_async_load:
   name: Instructions - Async Load
   formula: AVG(SQ_INSTS_ASYNC_LOAD_sum)
@@ -69,7 +64,7 @@ compute.insts_internal:
 compute.insts_lds:
   name: Instructions - LDS
   formula: AVG(SQ_INSTS_LDS_sum)
-  unit: Count
+  unit: Instructions
   description: >-
     Number of LDS instructions issued, including FLAT instructions that resolve to LDS.
     It counts instructions, not data movement, so it does not distinguish reads from

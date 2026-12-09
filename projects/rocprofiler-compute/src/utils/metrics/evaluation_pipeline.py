@@ -9,9 +9,10 @@ from typing import Any, Dict, List, Optional, Set, Union
 import numpy as np
 import pandas as pd
 
+from rocprof_compute_soc.metric_library.loader import Collectables
 from utils.logger import console_error, console_warning, demarcate
 from utils.metrics.aggregation import calc_pct_of_peak
-from utils.metrics.common import ValuDualIssueDetector
+from utils.metrics.common import ValuDualIssueDetector, dual_issue_candidates
 from utils.metrics.debug_row_tracker import DebugRowTracker, debug_row_tracker
 from utils.metrics.expression import build_eval_string
 from utils.metrics.metric_evaluator import (
@@ -22,7 +23,7 @@ from utils.metrics.metric_evaluator import (
 from utils.mi_gpu_spec import mi_gpu_specs
 from utils.utils_analysis import PEAK_COL_PREFERENCE, VALUE_COL_PREFERENCE
 from utils.utils_common import SUPPORTED_FIELD
-from utils.utils_counter_defs import Collectables, extract_counters_and_variables
+from utils.utils_counter_defs import extract_counters_and_variables
 
 
 def create_empirical_peaks_dict(empirical_peaks_df: pd.DataFrame) -> Dict[str, float]:
@@ -271,26 +272,5 @@ def validate_dual_issue_metrics(
         raw_pmc_df=raw_pmc_df,
     )
 
-    for df_id, df in dfs.items():
-        if dfs_type[df_id] != "metric_table":
-            continue
-        if "Metric" not in df.columns or "Value" not in df.columns:
-            continue
-        if "Peak (Empirical)" in df.columns:
-            peak_col = "Peak (Empirical)"
-        elif "Peak" in df.columns:
-            peak_col = "Peak"
-        else:
-            continue
-
-        for _, row in df.iterrows():
-            metric_name = row.get("Metric", "")
-            if metric_name not in ValuDualIssueDetector.candidate_metrics:
-                continue
-            try:
-                value = float(row.get("Value", 0))
-                peak = float(row.get(peak_col, 0))
-            except (ValueError, TypeError):
-                # DB cells may be non-numeric (e.g. "N/A"); skip those.
-                continue
-            detector.check(metric_name, value, peak)
+    for _, metric, peak_column in dual_issue_candidates(dfs, dfs_type):
+        detector.check(metric["Metric"], metric["Value"], metric[peak_column])

@@ -10,8 +10,9 @@ on a chart has a unit with no rule here.
 
 import math
 from dataclasses import dataclass
-from typing import Any, Literal, Optional, Union
+from typing import Any, Dict, Literal, Optional, Union
 
+from rocprof_compute_soc.metric_views.loader import MetricIdMap
 from utils.utils_common import metric_ids_by_name
 
 UnitKind = Literal["percent", "bandwidth", "count", "value"]
@@ -35,7 +36,7 @@ _BYTES = DisplayUnit("value", " B", 0)
 
 _DISPLAY_UNITS: dict[str, DisplayUnit] = {
     "Percent": PERCENT,
-    "Bytes/s": DisplayUnit("bandwidth", " GB/s", 3, 1e-9),
+    "GB/s": DisplayUnit("bandwidth", " GB/s", 3),
     "Bytes per Work-item": _BYTES,
     "Bytes per Workgroup": _BYTES,
     "Cycles": DisplayUnit("value", " cycles"),
@@ -52,15 +53,17 @@ def display_unit(unit: Optional[str]) -> Optional[DisplayUnit]:
     return _DISPLAY_UNITS.get(unit)
 
 
-def panel_units(panel_config: dict[str, Any]) -> dict[str, str]:
-    """Metric id -> unit, from a panel config."""
+def panel_units(panel_config: Dict[str, Any], id_map: MetricIdMap) -> Dict[str, str]:
+    """Return the unit of each metric of the memory chart metric view, by metric
+    library id. These are the units of the metric view, before the chart picks a
+    display unit."""
     tables = [
         table for source in panel_config["data source"] for table in source.values()
     ]
     return {
-        metric_id: table["metric"][name]["unit"]
+        id_map.library_id(view_id): table["metric"][name]["unit"]
         for table in tables
-        for name, metric_id in metric_ids_by_name(table).items()
+        for name, view_id in metric_ids_by_name(table).items()
         if table["metric"][name].get("unit")
     }
 

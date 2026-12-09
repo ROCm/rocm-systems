@@ -16,7 +16,7 @@ launch_stats:
 mem_thruput:
   title: Memory Throughput
   metrics:
-  - lds.bank_conflicts
+  - lds.bank_conflict_rate
   - lds.theoretical_bw
   - gl1.util
   - gl2.util

@@ -1,0 +1,176 @@
+name: "hipFile valgrind"
+run-name: Run hipFile's unit tests under valgrind's memcheck
+
+# Runs the unit tests under valgrind's memcheck, which finds reads of
+# uninitialized memory that the sanitizers don't look for. A test fails if
+# valgrind finds an error, such as a read of uninitialized memory or of memory
+# that isn't allocated, or a leak that's definitely or possibly lost. Valgrind
+# doesn't report memory that's still reachable at exit, such as the HIP
+# runtime's, so no suppression file is needed.
+#
+# It builds with GCC, without the sanitizers. Valgrind can't run a program
+# built with ASan or TSan, and the Clang build adds
+# -ftrivial-auto-var-init=pattern, with which optimized Clang code can use x87
+# instructions that valgrind emulates with too few bits.
+#
+# It runs nightly rather than on every pull request, since each test loads the
+# HIP runtime under valgrind, which makes the job take about an hour.
+
+env:
+  # The CI image for the stable ROCm release, which hipfile-image-update.yml
+  # publishes. Unlike the nightly ROCm image, it doesn't depend on that day's
+  # nightly image refresh having succeeded. Keep the version in step with the
+  # stable release in hipfile-ci-toplevel.yml and hipfile-image-update.yml.
+  AIS_CI_IMAGE: ghcr.io/${{ github.repository_owner }}/hipfile/ais_ci_ubuntu:latest-rocm10.2.0
+  # The unit tests don't run the HIP kernel, so it's built for one target
+  # only, to save time
+  AIS_HIP_ARCHITECTURES: gfx942
+
+on:
+  schedule:
+    # ~06:00 UTC daily
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  valgrind:
+    name: valgrind memcheck
+    runs-on: [ubuntu-26.04]
+    steps:
+      - name: Set AIS CI container name
+        # On non-pull_request triggering workflows, AIS_PR_NUMBER may be empty.
+        run: |
+          echo "AIS_PR_NUMBER=${GITHUB_REF//[^0-9]/}" >> "${GITHUB_ENV}"
+      - name: Compute container name
+        run: |
+          echo "AIS_CONTAINER_NAME=${AIS_PR_NUMBER:=${GITHUB_RUN_ID}}_${GITHUB_JOB}_valgrind" >> "${GITHUB_ENV}"
+      - name: Fetching code repository...
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: rocm-systems
+          sparse-checkout: |
+            projects/hipfile
+            .github/workflows
+          persist-credentials: false
+      - name: Authenticating to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Starting Docker Container
+        # Image names must be lowercase, and the owner's name may not be.
+        run: |
+          docker run \
+            -dt \
+            --rm \
+            --pull always \
+            -v "${GITHUB_WORKSPACE}:/mnt/ais:ro" \
+            --name "${AIS_CONTAINER_NAME}" \
+            "${AIS_CI_IMAGE,,}"
+      - name: Make copy of the code repository and create build directories
+        # Single quotes necessary to ensure string/command substitutions happen
+        # in the container and not on the host.
+        run: |
+          docker exec \
+            -t \
+            "${AIS_CONTAINER_NAME}" \
+            /bin/bash -c '
+              cp -R /mnt/ais /ais
+              mkdir -p /ais/build/hipfile
+            '
+      - name: Install valgrind
+        # Installed here rather than baked into the CI image because this is the
+        # only job that needs it. The image keeps the package lists from when it
+        # was built, and AMD can change a ROCm repo's release info (its Label,
+        # for example) after that, which apt-get update rejects without
+        # --allow-releaseinfo-change.
+        run: |
+          docker exec \
+            -t \
+            "${AIS_CONTAINER_NAME}" \
+            /bin/bash -c '
+              set -e
+              apt-get update --allow-releaseinfo-change
+              apt-get install -y --no-install-recommends valgrind
+              valgrind --version
+            '
+      - name: Generate build files for hipFile with GCC
+        # RelWithDebInfo, the default build type, so valgrind checks optimized
+        # code, with the debug information that its reports need.
+        #
+        # HIPFILE_WERROR is off: the build workflow checks for warnings, and
+        # this job is only about valgrind.
+        run: |
+          docker exec \
+            -t \
+            -w /ais/build/hipfile \
+            -e AIS_HIP_ARCHITECTURES \
+            "${AIS_CONTAINER_NAME}" \
+            /bin/bash -c '
+              cmake \
+                -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+                -DCMAKE_CXX_COMPILER=g++ \
+                -DCMAKE_HIP_ARCHITECTURES="${AIS_HIP_ARCHITECTURES}" \
+                -DCMAKE_HIP_PLATFORM=amd \
+                ../../rocm-systems/projects/hipfile
+            '
+      - name: Build hipFile with GCC
+        run: |
+          docker exec \
+            -t \
+            -w /ais/build/hipfile \
+            "${AIS_CONTAINER_NAME}" \
+            /bin/bash -c '
+              cmake --build . --parallel
+            '
+      - name: Run unit tests under valgrind
+        # The excluded tests run CMake scripts, so valgrind would only check
+        # CMake. Valgrind writes its reports to a log for each test, not to
+        # ctest's output, so the logs of the tests with a report are printed
+        # here. MemoryChecker.<n>.log is test #<n> in ctest's output.
+        run: |
+          docker exec \
+            -t \
+            -w /ais/build/hipfile \
+            "${AIS_CONTAINER_NAME}" \
+            /bin/bash -c '
+              status=0
+              ctest -L unit -T memcheck --output-on-failure --no-tests=error \
+                --parallel "$(nproc)" \
+                -E "^hipfile_(ais_compat|ais_compat_clean|fortify_source|fortify_source_other_generator)$" \
+                --overwrite "MemoryCheckCommand=$(command -v valgrind)" \
+                --overwrite "MemoryCheckCommandOptions=--leak-check=full --track-origins=yes --num-callers=40 --error-exitcode=1" \
+                || status=$?
+              shopt -s nullglob
+              for log in Testing/Temporary/MemoryChecker.*.log; do
+                if grep -q "ERROR SUMMARY: 0 errors" "${log}"; then
+                  continue
+                fi
+                n="${log##*/MemoryChecker.}"
+                n="${n%.log}"
+                if grep -q "ERROR SUMMARY:" "${log}"; then
+                  echo "::error::valgrind reported errors in test #${n} (${log})"
+                else
+                  echo "::error::test #${n} was killed before valgrind wrote a summary; see the ctest output above for a timeout (${log})"
+                fi
+                cat "${log}"
+              done
+              exit "${status}"
+            '
+      - name: Cleanup & Stop the Docker container
+        if: ${{ always() }}
+        run: |
+          if docker inspect "${AIS_CONTAINER_NAME}" >/dev/null 2>&1; then
+            docker stop "${AIS_CONTAINER_NAME}"
+          else
+            echo "Container ${AIS_CONTAINER_NAME} does not exist; skipping stop"
+          fi

@@ -11,9 +11,10 @@ import common
 import pytest
 
 from membw_analysis.models import BottleneckNode, MemBwAnalysisResult, SupportingMetric
-from memory_chart.loader import Layouts, PanelConfigs, load_layout
+from memory_chart.loader import Layouts, load_layout
 from memory_chart.render import MemChart, plot_mem_chart, progress_bar
 from memory_chart.units import display_unit, panel_units
+from rocprof_compute_soc.metric_views.loader import MetricIdMap
 from utils.utils_common import strip_ansi
 
 DEFAULT_TITLE = "3. Memory Chart"
@@ -23,23 +24,28 @@ MEMORY_CHART_ARCHS = common.memory_chart_archs()
 def sample_values(arch: str) -> dict[str, float]:
     """A distinct, plausible value for every memory chart metric of an arch."""
     values = {}
-    for metric_id, unit in panel_units(PanelConfigs.for_arch(arch)).items():
+    units = panel_units(
+        common.MemoryChartPanels.for_arch(arch), MetricIdMap.for_arch(arch)
+    )
+    for metric_id, unit in units.items():
         seed = zlib.crc32(metric_id.encode()) % 97
         kind = display_unit(unit).kind
         if kind == "percent":
             values[metric_id] = 1.5 + seed
         elif kind == "bandwidth":
-            values[metric_id] = (seed + 1) * 4.25e9
+            values[metric_id] = (seed + 1) * 4.25
         else:
             values[metric_id] = seed + 2.0
     return values
 
 
 def render(arch, values=None, membw=None):
-    """Plain-text chart for an analysis-config arch (gfx115x stands for its family)."""
+    """Plain-text chart for a config arch (gfx115x stands for its family)."""
     if values is None:
         values = sample_values(arch)
-    units = panel_units(PanelConfigs.for_arch(arch))
+    units = panel_units(
+        common.MemoryChartPanels.for_arch(arch), MetricIdMap.for_arch(arch)
+    )
     return strip_ansi(
         plot_mem_chart(
             values, chart_title=DEFAULT_TITLE, gpu_arch=arch, units=units, membw=membw
@@ -57,7 +63,9 @@ def make_membw(*nodes):
 
 
 def make_chart(arch, values, membw=None):
-    units = panel_units(PanelConfigs.for_arch(arch))
+    units = panel_units(
+        common.MemoryChartPanels.for_arch(arch), MetricIdMap.for_arch(arch)
+    )
     return MemChart(Layouts.for_arch(arch), values, units, membw)
 
 
@@ -65,7 +73,9 @@ def chart_from_layout(tmp_path, arch, data):
     """The chart of *arch* drawn from the layout *data*."""
     path = tmp_path / "layout.json"
     path.write_text(json.dumps(data), encoding="utf-8")
-    units = panel_units(PanelConfigs.for_arch(arch))
+    units = panel_units(
+        common.MemoryChartPanels.for_arch(arch), MetricIdMap.for_arch(arch)
+    )
     return MemChart(load_layout(path), sample_values(arch), units)
 
 
@@ -245,7 +255,7 @@ def test_drawn_arrows_sit_between_the_box_borders(gpu_arch, box, outer, side):
 
 
 def test_gfx950_shows_io_bandwidth_above_and_below_the_grid():
-    output = render("gfx950", {"3.1.35": 2e9, "3.1.40": 3e9})  # xGMI Read, PCIe Atomic
+    output = render("gfx950", {"fabric.xgmi_rd_bw": 2.0, "fabric.pcie_atomic_bw": 3.0})
     assert re.search(r"\|\|  Read BW\s+2\.000 GB/s", output)
     assert re.search(r"\|\|  Atomic BW\s+3\.000 GB/s", output)
     assert output.index("xGMI") < output.index("Compute Units") < output.index("PCIe")
@@ -280,7 +290,7 @@ def test_stall_metrics_get_a_bar(gpu_arch, label):
 
 def test_item_bar_follows_the_layout(tmp_path):
     data = common.memory_chart_layout_data("gfx942")
-    no_bar = common.with_metric_change(data, "3.1.25", bar=False)  # L2 Hit
+    no_bar = common.with_metric_change(data, "l2.hit_rate", bar=False)
     assert count_bars(render_layout(tmp_path, "gfx942", no_bar)) == (
         count_bars(render("gfx942")) - 1
     )
@@ -288,8 +298,7 @@ def test_item_bar_follows_the_layout(tmp_path):
 
 def test_arrow_style_follows_the_layout(tmp_path):
     data = common.memory_chart_layout_data("gfx942")
-    # 3.1.16 is the vL1D -> L2 Read BW arrow
-    inline = common.with_metric_change(data, "3.1.16", style="inline")
+    inline = common.with_metric_change(data, "vl1d.l2_rd_bw", style="inline")
     assert not re.search(r"Read BW\s+: ", render("gfx942"))
     assert re.search(r"Read BW\s+: ", render_layout(tmp_path, "gfx942", inline))
 
