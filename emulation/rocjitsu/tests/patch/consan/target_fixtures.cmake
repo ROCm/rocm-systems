@@ -116,6 +116,16 @@ foreach(
             list(APPEND _target_recording_cases recording_full_wave)
         endif()
         set(_publication_cases)
+        if(_gfx12)
+            set(_publication_cases
+                publication
+                publication_no_release
+                publication_wrong_token
+                publication_vcc_store
+                publication_addend_load
+                publication_outcome_load
+            )
+        endif()
         set(_pipeline_cases)
         set(_tensor_cases)
         set(_transfer_cases)
@@ -127,16 +137,11 @@ foreach(
                 direct_lds_adjacent
             )
         elseif(_gpu STREQUAL "gfx1250")
-            set(_publication_cases
-                publication
-                publication_no_release
+            list(
+                APPEND _publication_cases
                 publication_earlier_ds_wait
-                publication_wrong_token
-                publication_vcc_store
-                publication_addend_load
                 publication_wmma_addend
                 publication_wmma_addend_spaced
-                publication_outcome_load
             )
             set(_pipeline_cases
                 tensor_pipeline_full
