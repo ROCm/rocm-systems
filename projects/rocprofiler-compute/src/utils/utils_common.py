@@ -1,6 +1,8 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
+"""Utilities that profile and analyze share."""
+
 import argparse
 import csv
 import errno
@@ -18,10 +20,9 @@ import uuid
 from pathlib import Path
 from typing import (
     Any,
+    Callable,
     Dict,
-    Iterator,
     List,
-    Mapping,
     Match,
     Optional,
     OrderedDict,
@@ -30,7 +31,6 @@ from typing import (
     Union,
 )
 
-import config
 from utils.logger import (
     console_debug,
     console_error,
@@ -42,9 +42,9 @@ from vendored import yaml
 # Global constants
 NS_TO_MS = 1.0 / 1_000_000.0
 METRIC_ID_RE = re.compile(pattern=r"^\d{1,2}(?:\.\d{1,2}){0,2}$")
-PC_SAMPLING_BLOCK_IDS = ("21", "pc_sampling")
-# Block 4 and its alias; ids such as 4.1 are roofline metrics
-ROOFLINE_BLOCK_IDS = ("4", "roof")
+# Metric library id format: {category}.{subcategory}_{name}, in lowercase with
+# underscores.
+METRIC_LIBRARY_ID_RE = re.compile(r"^[a-z][a-z0-9]*\.[a-z0-9]+(_[a-z0-9]+)*$")
 PROFILE_OUTPUT_FORMAT = "rocpd"
 # Profile names the native tool's per-pid CSVs <prefix>_<fbase>_<pid>.csv.gz
 # in the workload directory, and analyze reads them back by these prefixes.
@@ -64,6 +64,8 @@ MEMORY_CHART_PANEL_ID: int = 300
 ROOFLINE_PANEL_ID: int = 400
 # --list-metrics value that lists every metric
 LIST_ALL_METRICS = "all"
+# The metric_table key that repeats one row for each channel, such as each L2 channel
+PLACEHOLDER_RANGE_KEY = "placeholder_range"
 # Narrowest the --list-metrics Description column gets on a narrow terminal
 DESCRIPTION_WIDTH_MIN = 40
 
@@ -84,7 +86,8 @@ def is_gfx120x(gpu_arch: Optional[str]) -> bool:
 
 
 def canonical_config_arch(gpu_arch: Optional[str]) -> Optional[str]:
-    """Map GPU architectures to the shared analysis-config directory name."""
+    """Map a GPU arch to the directory name its metric library and views use, gfx115x
+    for gfx1150 to gfx1153."""
     if gpu_arch is None:
         return None
     if is_gfx115x(gpu_arch):
@@ -524,20 +527,10 @@ def parse_pmc_perf(pmc_perf_file: str) -> List[str]:
     return jobs[0].get("pmc") or []
 
 
-def selects_roofline(filter_blocks: Optional[List[str]]) -> bool:
-    """Return True if nothing is selected (everything) or a block is 4, 4.x or roof."""
-    return not filter_blocks or any(
-        str(block) in ROOFLINE_BLOCK_IDS or str(block).startswith("4.")
-        for block in filter_blocks
-    )
-
-
-def is_only_pc_sampling(filter_blocks: List[str]) -> bool:
-    """Return True if all requested blocks are PC sampling (block 21 or the
-    ``pc_sampling`` alias)."""
-    return bool(filter_blocks) and all(
-        block in PC_SAMPLING_BLOCK_IDS for block in filter_blocks
-    )
+def is_only_pc_sampling(pc_sampling: bool, filter_blocks: List[str]) -> bool:
+    """Return True if a profile collects PC sampling and no counters: --pc-sampling
+    without -b."""
+    return pc_sampling and not filter_blocks
 
 
 def format_time(seconds: float) -> str:
@@ -564,55 +557,6 @@ def strip_ansi(text: str) -> str:
     return re.sub(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])", "", text)
 
 
-def parse_sets_yaml(arch: str) -> Dict[str, Any]:
-    config_arch = canonical_config_arch(arch) or arch
-    filename = (
-        config.rocprof_compute_home
-        / "rocprof_compute_soc"
-        / "profile_configs"
-        / "sets"
-        / f"{config_arch}_sets.yaml"
-    )
-    with open(filename, encoding="utf-8") as file:
-        content = file.read()
-    data = yaml.safe_load(content)
-
-    sets_data = data.get("sets", [])
-
-    sets_info: dict[str, Any] = {}
-    for set_item in sets_data:
-        set_option = set_item.get("set_option", "")
-        if set_option:
-            sets_info[set_option] = set_item
-    return sets_info
-
-
-def load_panel_configs(
-    dirs: List[str],
-) -> OrderedDict[int, Dict[str, Any]]:
-    """
-    Load all panel configs from yaml file.
-    """
-    configs: dict[int, dict[str, Any]] = {}
-    for dir_path in dirs:
-        for yaml_file in Path(dir_path).glob("*.yaml"):
-            with open(yaml_file, encoding="utf-8") as file:
-                config_yml = yaml.safe_load(file)
-                # metric key can be None due to some metric-
-                # tables not having any metrics
-                # metric key should be empty dict instead of None
-                panel_config = config_yml["Panel Config"]
-                for data_source in panel_config["data source"]:
-                    metric_table = data_source.get("metric_table")
-                    if metric_table and metric_table.get("metric") is None:
-                        metric_table["metric"] = {}
-                configs[panel_config["id"]] = panel_config
-
-    # TODO: sort metrics as the header order in case they-
-    # are not defined in the same order
-    return OrderedDict(sorted(configs.items()))
-
-
 def expand_placeholder_ranges(
     panel_configs: OrderedDict[int, Dict[str, Any]],
     sys_info: Optional[Dict[str, Any]],
@@ -633,7 +577,7 @@ def expand_placeholder_ranges(
                     continue
                 if "metric" not in data_config:
                     continue
-                if "placeholder_range" not in data_config["metric"]:
+                if PLACEHOLDER_RANGE_KEY not in data_config["metric"]:
                     continue
                 if sys_info is None:
                     data_config["metric"] = {}
@@ -641,7 +585,7 @@ def expand_placeholder_ranges(
 
                 # Resolved here (not in eval_metric) because the range may
                 # itself be a built-in var. Single placeholder only.
-                p_range = data_config["metric"].pop("placeholder_range")
+                p_range = data_config["metric"].pop(PLACEHOLDER_RANGE_KEY)
                 metric, metric_expr = data_config["metric"].popitem()
                 new_metrics: dict[str, Any] = {}
                 for p, r in p_range.items():
@@ -662,30 +606,9 @@ def expand_placeholder_ranges(
     return panel_configs
 
 
-def _metric_has_valid_expr(entries: dict, data_config: dict) -> bool:
-    """
-    Return True if a metric entry has at least one evaluatable expression field
-    that is not None and not the string "None".
-
-    Expression fields are identified by matching the header display name against
-    SUPPORTED_FIELD, excluding Peak-prefixed fields which are empirical values.
-    """
-    for header_key, header_display in data_config["header"].items():
-        if header_display in SUPPORTED_FIELD and not header_display.startswith("Peak"):
-            expr_value = entries.get(header_key)
-            if expr_value is not None and expr_value != "None":
-                return True
-    return False
-
-
-def build_metric_details(
-    panel_configs: Mapping[int, Dict[str, Any]],
-    sys_info: Optional[Dict[str, Any]],
-) -> Dict[str, Tuple[str, str, str]]:
-    """Map panel, table and metric ids to (name, unit, description). Without
-    sys_info, per-channel tables have no metrics."""
-    expanded_configs = expand_placeholder_ranges(panel_configs, sys_info)
-    return dict(_iter_metric_list_rows(expanded_configs))
+def format_block_id(config_id: int) -> str:
+    """Return the block id of a panel or table config id, e.g. "18" for 1800 or 1802."""
+    return str(config_id // 100)
 
 
 def format_table_id(config_id: int) -> str:
@@ -765,16 +688,20 @@ def format_metric_tables(
     metric_details: Dict[str, Tuple[str, str, str]],
     listed_ids: List[str],
     block_aliases: Dict[str, str],
+    library_id_of: Callable[[str], Optional[str]],
     terminal_width: int,
 ) -> str:
-    """Format a heading per listed block and a table per listed table."""
+    """Format a heading per listed block and a table per listed table. Each metric
+    shows its metric library id (library_id_of) and its metric view id."""
     lines: List[str] = []
     for block_id in [metric_id for metric_id in listed_ids if "." not in metric_id]:
         heading = f"{block_id}. {metric_details[block_id][0]}"
         if block_aliases.get(block_id):
             heading += f" (alias: {block_aliases[block_id]})"
         block_tables = [
-            _format_listed_table(table_id, metric_details, listed_ids, terminal_width)
+            _format_listed_table(
+                table_id, metric_details, listed_ids, library_id_of, terminal_width
+            )
             for table_id in listed_ids
             if table_id.count(".") == 1 and table_id.split(".")[0] == block_id
         ]
@@ -785,28 +712,6 @@ def format_metric_tables(
 
 def get_uuid() -> str:
     return uuid.uuid4().hex[:8]
-
-
-def convert_filter_blocks_to_panel_ids(
-    filter_blocks: List[str], arch: Optional[str] = None
-) -> Set[int]:
-    """Inverse of convert_metric_id_to_panel_info: map metric ids like
-    "2" or "11.1" to the set of file_id integers (e.g. {200, 1100}).
-    Tokens that are not metric ids are looked up as panel aliases (e.g.
-    "lds", "roofline") for the given arch.
-    """
-    alias_map: dict[str, str] = (
-        get_arch_alias_to_panel_id(arch)
-        if arch and any(not METRIC_ID_RE.match(str(bid)) for bid in filter_blocks)
-        else {}
-    )
-    resolved: set[int] = set()
-    for bid in filter_blocks:
-        metric_id = resolve_block_token(str(bid), alias_map)
-        if metric_id is None:
-            console_error(f"Invalid --block value {str(bid)!r}.{INVALID_BLOCK_HINT}")
-        resolved.add(int(convert_metric_id_to_panel_info(metric_id)[0]))
-    return resolved
 
 
 def convert_metric_id_to_panel_info(
@@ -861,45 +766,6 @@ def load_yaml(filepath: Union[str, os.PathLike]) -> Dict[str, Any]:
     """Load YAML file and return as dictionary."""
     with open(filepath, encoding="utf-8") as f:
         return yaml.safe_load(f)
-
-
-def config_template_path_for_arch(
-    arch: str, configs_dir: Optional[Path] = None
-) -> Optional[Path]:
-    """Return the config template whose filename prefix matches arch.
-
-    Returns None when no template prefix matches.
-    """
-    directory = configs_dir if configs_dir is not None else config.analysis_configs_dir
-    for template_path in sorted(directory.glob("*_config_template.yaml")):
-        match = re.match(r"(gfx\d+)_config_template\.yaml$", template_path.name)
-        if match and arch.startswith(match.group(1)):
-            return template_path
-    return None
-
-
-def get_arch_panel_id_to_alias(arch: str) -> Dict[str, str]:
-    """Return panel_id_str -> alias from the config template for arch.
-
-    Empty or missing aliases stay as "". Returns {} when no template matches.
-    """
-    template_path = config_template_path_for_arch(arch)
-    if template_path is None:
-        return {}
-    panel_yaml = load_yaml(template_path) or {}
-    panels = panel_yaml.get("panels") or []
-    return {
-        str(panel["panel_id"]): (panel.get("panel_alias") or "") for panel in panels
-    }
-
-
-def get_arch_alias_to_panel_id(arch: str) -> Dict[str, str]:
-    """Inverse of get_arch_panel_id_to_alias for resolving --block
-    <alias> tokens: alias -> panel_id_str. Skips panels with empty or
-    None aliases so unknown aliases naturally raise KeyError on lookup."""
-    return {
-        alias: pid for pid, alias in get_arch_panel_id_to_alias(arch).items() if alias
-    }
 
 
 def get_job_rank_and_size() -> Tuple[Optional[str], Optional[int]]:
@@ -1272,39 +1138,6 @@ def format_table_ascii(
     return "\n".join(result)
 
 
-def _iter_metric_list_rows(
-    panel_configs: Mapping[int, Dict[str, Any]],
-) -> Iterator[Tuple[str, Tuple[str, str, str]]]:
-    """Yield (id, (name, unit, description)) for each block, table and metric."""
-    for panel in panel_configs.values():
-        for data_source in panel["data source"]:
-            for type_key, data_config in data_source.items():
-                if type_key == "metric_table":
-                    yield from _iter_metric_table_rows(panel, data_config)
-                elif type_key in ("raw_csv_table", "pc_sampling_table"):
-                    yield str(data_config["id"] // 100), (panel["title"], "", "")
-
-
-def _iter_metric_table_rows(
-    panel: Dict[str, Any], data_config: Dict[str, Any]
-) -> Iterator[Tuple[str, Tuple[str, str, str]]]:
-    """Yield the block, table and metric rows of one metric_table."""
-    block_id = str(data_config["id"] // 100)
-    if block_id != "0":
-        yield block_id, (panel["title"], "", "")
-
-    yield format_table_id(data_config["id"]), (data_config["title"], "", "")
-
-    descriptions = panel.get("metrics_description") or {}
-    metric_ids = metric_ids_by_name(data_config)
-    for name, entries in data_config["metric"].items():
-        if not _metric_has_valid_expr(entries, data_config):
-            continue
-        unit = entries.get("unit")
-        description = " ".join(str(descriptions.get(name) or "").split())
-        yield metric_ids[name], (name, str(unit or ""), description)
-
-
 def _is_same_id_branch(metric_id: str, selected_id: str) -> bool:
     """Return True if metric_id is selected_id, or above or below it."""
     return (
@@ -1318,14 +1151,20 @@ def _format_listed_table(
     table_id: str,
     metric_details: Dict[str, Tuple[str, str, str]],
     listed_ids: List[str],
+    library_id_of: Callable[[str], Optional[str]],
     terminal_width: int,
 ) -> str:
     """Format one table with its heading, or "" if it lists no metrics."""
-    columns = ["Metric_ID", "Metric", "Unit", "Description"]
+    columns = ["Metric_ID", "Metric_View_ID", "Metric", "Unit", "Description"]
     rows = [
-        dict(zip(columns, [metric_id, *metric_details[metric_id]]))
-        for metric_id in listed_ids
-        if metric_id.count(".") == 2 and metric_id.rsplit(".", 1)[0] == table_id
+        dict(
+            zip(
+                columns,
+                [library_id_of(view_id) or "", view_id, *metric_details[view_id]],
+            )
+        )
+        for view_id in listed_ids
+        if view_id.count(".") == 2 and view_id.rpartition(".")[0] == table_id
     ]
     if not rows:
         return ""

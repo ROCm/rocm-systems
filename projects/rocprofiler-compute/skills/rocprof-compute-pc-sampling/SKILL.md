@@ -56,6 +56,10 @@ version matches these skills. Activate that environment with
 script, note the full path of its Python before you activate, and run the
 script with that path.
 
+Profile and analyze with the same rocprof-compute version. If the user has a
+workload from another version, profile the application again with this
+version.
+
 ## 1. Check what the hardware supports
 
 ```bash

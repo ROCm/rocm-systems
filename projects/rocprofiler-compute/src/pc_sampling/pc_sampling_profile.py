@@ -14,7 +14,6 @@ from utils.logger import console_debug, console_error, console_log
 from utils.utils_common import (
     NATIVE_PC_SAMPLES_PREFIX,
     NATIVE_PC_SAMPLING_FBASE,
-    PC_SAMPLING_BLOCK_IDS,
     capture_subprocess_output,
     get_rocprof_cmd,
 )
@@ -116,8 +115,8 @@ class PCSamplingProfile:
         self._native_tool_used = native_tool_used
 
     def is_requested(self) -> bool:
-        """Return True if a PC sampling block (21 / pc_sampling) was requested."""
-        return any(block in PC_SAMPLING_BLOCK_IDS for block in self._args.filter_blocks)
+        """Return True if --pc-sampling was given."""
+        return bool(getattr(self._args, "pc_sampling", False))
 
     def run(
         self,

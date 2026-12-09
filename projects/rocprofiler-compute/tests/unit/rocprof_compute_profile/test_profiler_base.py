@@ -30,6 +30,9 @@ from utils.utils_exceptions import (
     PythonScriptNotFoundError,
 )
 
+# The SoC whose arch sanitize() reads the metric views of for -b
+GFX942_SOC = SimpleNamespace(get_arch=lambda: "gfx942")
+
 
 class ConsoleErrorRecorder:
     """Stand in for console_error: keep the message and exit with status 1."""
@@ -95,8 +98,11 @@ def _setup_test_files(tmp_path, remaining, setup):
     return remaining
 
 
-def run_pre_processing(tmp_path, selected_blocks, no_roof=False, trace_ml_api=None):
-    """Run pre_processing on a rocprofv3 profiler whose SoC selects the given blocks.
+def run_pre_processing(
+    tmp_path, selected_blocks, no_roof=False, trace_ml_api=None, roofline_selected=True
+):
+    """Run pre_processing on a rocprofv3 profiler whose SoC selects the given blocks
+    and answers roofline_selected().
 
     Returns the gen_sysinfo mock.
     """
@@ -111,6 +117,7 @@ def run_pre_processing(tmp_path, selected_blocks, no_roof=False, trace_ml_api=No
     mock_soc = Mock()
     mock_soc._mspec = SimpleNamespace()
     mock_soc.profiling_setup.return_value = selected_blocks
+    mock_soc.roofline_selected.return_value = roofline_selected
     profiler = rocprof_v3_profiler(
         profiling_args, profiler_mode="rocprofv3", soc=mock_soc
     )
@@ -245,16 +252,16 @@ def test_sanitize_trace_ml_api_torch(tmp_path, remaining, expected_exception, se
 @pytest.mark.parametrize(
     "filter_blocks, raw_selection, expect_error",
     [
-        pytest.param(["21"], ["torch"], True, id="pc_only_torch_errors"),
-        pytest.param(["pc_sampling"], [], True, id="pc_only_bare_errors"),
+        pytest.param([], ["torch"], True, id="pc_only_torch_errors"),
+        pytest.param([], [], True, id="pc_only_bare_errors"),
         pytest.param(
-            ["21"],
+            [],
             ["triton", "torch", "triton"],
             True,
             id="pc_only_reordered_dedup_errors",
         ),
-        pytest.param(["2", "21"], ["torch"], False, id="mixed_trace_ml_api_preserved"),
-        pytest.param(["21"], None, False, id="pc_only_no_trace_flag"),
+        pytest.param(["2"], ["torch"], False, id="mixed_trace_ml_api_preserved"),
+        pytest.param([], None, False, id="pc_only_no_trace_flag"),
     ],
 )
 def test_sanitize_pc_sampling_only_rejects_ml_api_tracing(
@@ -273,7 +280,9 @@ def test_sanitize_pc_sampling_only_rejects_ml_api_tracing(
         pc_sampling=True,
         experimental=True,
     )
-    profiler = RocProfCompute_Base(args, profiler_mode="rocprofiler-sdk", soc=None)
+    profiler = RocProfCompute_Base(
+        args, profiler_mode="rocprofiler-sdk", soc=GFX942_SOC
+    )
     if expect_error:
         with pytest.raises(SystemExit) as error:
             profiler.sanitize()
@@ -731,7 +740,7 @@ def test_v3_pc_sampling_options(
 
 
 # ---------------------------------------------------------------------------
-# RocProfCompute.sanitize(): block 21 / block 30 experimental-gating
+# RocProfCompute.sanitize(): block 30 experimental-gating and --set
 # ---------------------------------------------------------------------------
 def _make_rpc_args(
     *,
@@ -796,6 +805,7 @@ def _make_profiler_with_args(args: argparse.Namespace) -> RocProfCompute_Base:
     instance = RocProfCompute_Base.__new__(RocProfCompute_Base)
     # Name-mangled private attribute consumed by sanitize().
     instance._RocProfCompute_Base__args = args
+    instance._soc = GFX942_SOC
     return instance
 
 
@@ -812,45 +822,14 @@ def _fake_pc_sampling_limits(method: str, _sdk_tool_path=None) -> PCSamplingLimi
     "args, expect_error, expected_filter_blocks",
     [
         pytest.param(
-            _make_rpc_args(filter_blocks=["21"]),
-            True,
-            None,
-            id="block21_without_pc_sampling_errors",
-        ),
-        pytest.param(
-            _make_rpc_args(filter_blocks=["21"], pc_sampling=True),
-            True,
-            None,
-            id="pc_sampling_without_experimental_errors",
-        ),
-        pytest.param(
-            _make_rpc_args(filter_blocks=["pc_sampling"]),
-            True,
-            None,
-            id="block_alias_without_pc_sampling_errors",
-        ),
-        pytest.param(
-            _make_rpc_args(pc_sampling=True, experimental=True, filter_blocks=[]),
-            False,
-            ["21"],
-            id="pc_sampling_with_experimental_injects_21",
-        ),
-        pytest.param(
             _make_rpc_args(
                 pc_sampling=True,
-                experimental=True,
                 filter_blocks=[],
                 set_selected="launch_stats",
             ),
             True,
             None,
             id="pc_sampling_with_set_errors",
-        ),
-        pytest.param(
-            _make_rpc_args(filter_blocks=["21"], pc_sampling=True, experimental=True),
-            False,
-            ["21"],
-            id="block21_with_pc_sampling_experimental_passes",
         ),
         pytest.param(
             _make_rpc_args(filter_blocks=["30"]),
@@ -877,7 +856,7 @@ def _fake_pc_sampling_limits(method: str, _sdk_tool_path=None) -> PCSamplingLimi
 def test_sanitize_block_experimental_gating(
     args, expect_error, expected_filter_blocks, monkeypatch
 ):
-    """Unit test: block 21 and block 30 require their experimental flags."""
+    """Unit test: block 30 needs its experimental flags; --set rejects --pc-sampling."""
     # sanitize() resolves the workload binary; the gating runs before that.
     monkeypatch.setattr(shutil, "which", lambda cmd: f"/usr/bin/{cmd}")
     instance = _make_profiler_with_args(args)
@@ -898,6 +877,16 @@ def test_sanitize_block_experimental_gating(
             id="membw_analysis_empty_filter_stays_empty",
         ),
         pytest.param(
+            _make_rpc_args(
+                pc_sampling=True,
+                membw_analysis=True,
+                experimental=True,
+                filter_blocks=[],
+            ),
+            ["30"],
+            id="membw_analysis_with_pc_sampling_only_adds_30",
+        ),
+        pytest.param(
             _make_rpc_args(filter_blocks=["3"], membw_analysis=True, experimental=True),
             ["3", "30"],
             id="membw_analysis_with_existing_blocks_appends_30",
@@ -916,12 +905,28 @@ def test_sanitize_block_experimental_gating(
             ["30.13"],
             id="membw_analysis_with_block_30_sub_no_duplicate",
         ),
+        pytest.param(
+            _make_rpc_args(
+                filter_blocks=["toy.stall"], membw_analysis=True, experimental=True
+            ),
+            ["toy.stall"],
+            id="membw_analysis_with_block_30_metric_no_duplicate",
+        ),
+        pytest.param(
+            _make_rpc_args(
+                filter_blocks=["toy.hit"], membw_analysis=True, experimental=True
+            ),
+            ["toy.hit", "30"],
+            id="membw_analysis_with_metric_block_30_also_shows_appends_30",
+        ),
     ],
 )
 def test_sanitize_membw_analysis_injects_block_30(
     args, expected_filter_blocks, monkeypatch
 ):
-    """Block 30 is injected into filter_blocks when --membw-analysis is set."""
+    """--membw-analysis adds block 30 to filter_blocks unless a -b argument selects
+    only block 30."""
+    common.use_toy_views(monkeypatch)
     # sanitize() resolves the workload binary; the injection runs before that.
     monkeypatch.setattr(shutil, "which", lambda cmd: f"/usr/bin/{cmd}")
     instance = _make_profiler_with_args(args)
@@ -968,16 +973,18 @@ def test_pre_processing_persists_membw_analysis_config(
 
 
 @pytest.mark.parametrize(
-    ("selected_blocks", "no_roof", "skip_roof"),
-    [(["2"], False, True), (["2", "4"], False, False), ([], False, False),
-     ([], True, True)],
-    ids=["no_roofline_block", "roofline_block", "full_profile", "no_roof"],
+    ("roofline_selected", "no_roof", "skip_roof"),
+    [(False, False, True), (True, False, False), (True, True, True)],
+    ids=["not_selected", "selected", "no_roof"],
 )  # fmt: skip
 def test_pre_processing_records_roofline_in_sysinfo_only_when_selected(
-    tmp_path: Path, selected_blocks, no_roof, skip_roof
+    tmp_path: Path, roofline_selected, no_roof, skip_roof
 ) -> None:
-    """sysinfo.csv lists roofline only when the selected blocks collect it."""
-    gen_sysinfo = run_pre_processing(tmp_path, selected_blocks, no_roof=no_roof)
+    """sysinfo.csv lists roofline only when the SoC's selection runs the roofline
+    benchmark (OmniSoC_Base.roofline_selected()) and --no-roof is not given."""
+    gen_sysinfo = run_pre_processing(
+        tmp_path, ["2"], no_roof=no_roof, roofline_selected=roofline_selected
+    )
     assert gen_sysinfo.call_args.kwargs["skip_roof"] is skip_roof
 
 
@@ -1027,7 +1034,9 @@ def test_pre_processing_pmc_power_gating_warning(
 # ---------------------------------------------------------------------------
 # run_profiling(): PC sampling gating / increment / delegation
 # ---------------------------------------------------------------------------
-def _make_run_profiling_profiler(tmp_path, filter_blocks, perfmon_files=0):
+def _make_run_profiling_profiler(
+    tmp_path, filter_blocks, perfmon_files=0, pc_sampling=False
+):
     """Build a RocProfCompute_Base ready to drive run_profiling() in isolation.
 
     Uses the rocprofv3 profiler mode so the native-tool path resolves to None
@@ -1043,6 +1052,7 @@ def _make_run_profiling_profiler(tmp_path, filter_blocks, perfmon_files=0):
     args = _make_sanitize_args(
         ["./app"],
         filter_blocks=filter_blocks,
+        pc_sampling=pc_sampling,
         output_directory=str(tmp_path),
         no_native_tool=True,
     )
@@ -1058,10 +1068,10 @@ def _make_run_profiling_profiler(tmp_path, filter_blocks, perfmon_files=0):
     "filter_blocks, perfmon_files, is_requested, ranks, "
     "expect_run, expect_skip_warning, expect_multirank_warning",
     [
-        # A requested PC sampling block delegates to PCSamplingProfile.run()
-        # and suppresses the skip warning.
+        # --pc-sampling delegates to PCSamplingProfile.run() and suppresses
+        # the skip warning.
         pytest.param(
-            ["pc_sampling"],
+            [],
             0,
             True,
             (None, None),
@@ -1070,7 +1080,7 @@ def _make_run_profiling_profiler(tmp_path, filter_blocks, perfmon_files=0):
             False,
             id="delegates_when_requested",
         ),
-        # No PC sampling block requested -> skip warning, run() never called.
+        # --pc-sampling not given -> skip warning, run() never called.
         pytest.param(
             ["2"],
             1,
@@ -1084,7 +1094,7 @@ def _make_run_profiling_profiler(tmp_path, filter_blocks, perfmon_files=0):
         # Requested PC sampling adds a workload run, so 1 counter pass + 1 PC
         # sampling pass = 2 runs with >=2 ranks -> multi-rank warning.
         pytest.param(
-            ["21", "2"],
+            ["2"],
             1,
             True,
             ("0", 2),
@@ -1117,12 +1127,12 @@ def test_run_profiling_pc_sampling_gating(
     expect_skip_warning,
     expect_multirank_warning,
 ):
-    """run_profiling() delegates to PCSamplingProfile.run() only when a PC
-    sampling block is requested, emits the skip warning otherwise, and counts a
+    """run_profiling() delegates to PCSamplingProfile.run() only when
+    --pc-sampling is given, emits the skip warning otherwise, and counts a
     requested PC sampling pass as an extra workload run for the multi-rank
     warning."""
     profiler = _make_run_profiling_profiler(
-        tmp_path, filter_blocks, perfmon_files=perfmon_files
+        tmp_path, filter_blocks, perfmon_files=perfmon_files, pc_sampling=is_requested
     )
     base = "rocprof_compute_profile.profiler_base"
 
@@ -1262,6 +1272,7 @@ def _make_sdk_run_profiling_profiler(
     no_native_tool=False,
     attach_pid=None,
     native_finder_raises=False,
+    pc_sampling=True,
 ):
     """Drive run_profiling() on the sdk native-tool path; returns (profiler, mocks)."""
     if perfmon_files:
@@ -1273,6 +1284,7 @@ def _make_sdk_run_profiling_profiler(
     args = _make_sanitize_args(
         ["./app"],
         filter_blocks=filter_blocks,
+        pc_sampling=pc_sampling,
         output_directory=str(tmp_path),
         no_native_tool=no_native_tool,
         attach_pid=attach_pid,
@@ -1289,9 +1301,7 @@ def _make_sdk_run_profiling_profiler(
     base = "rocprof_compute_profile.profiler_base"
 
     mock_pc_cls = Mock()
-    mock_pc_cls.return_value.is_requested.return_value = any(
-        block in ("21", "pc_sampling") for block in filter_blocks
-    )
+    mock_pc_cls.return_value.is_requested.return_value = pc_sampling
 
     mock_finder_cls = Mock()
     finder_instance = mock_finder_cls.return_value
@@ -1345,17 +1355,17 @@ def _pc_native_tool_path(mock_pc_options):
 @pytest.mark.parametrize(
     "kwargs, expect_native_path, expect_profile_called, expect_error",
     [
-        # PC-sampling-only: native tool threaded, no counter pass.
+        # --pc-sampling without -b: native tool threaded, no counter pass.
         pytest.param(
-            dict(filter_blocks=["21"], perfmon_files=0),
+            dict(filter_blocks=[], perfmon_files=0),
             True,
             False,
             None,
             id="pc_only_threads_path_no_counter_pass",
         ),
-        # Mixed blocks: native tool threaded and the counter pass runs.
+        # --pc-sampling with -b: native tool threaded and the counter pass runs.
         pytest.param(
-            dict(filter_blocks=["2", "21"], perfmon_files=1),
+            dict(filter_blocks=["2"], perfmon_files=1),
             True,
             True,
             None,
@@ -1363,7 +1373,7 @@ def _pc_native_tool_path(mock_pc_options):
         ),
         # --no-native-tool: native tool not threaded.
         pytest.param(
-            dict(filter_blocks=["21"], perfmon_files=0, no_native_tool=True),
+            dict(filter_blocks=[], perfmon_files=0, no_native_tool=True),
             False,
             None,
             None,
@@ -1371,7 +1381,7 @@ def _pc_native_tool_path(mock_pc_options):
         ),
         # Live attach: native tool not threaded.
         pytest.param(
-            dict(filter_blocks=["2", "21"], perfmon_files=1, attach_pid="123"),
+            dict(filter_blocks=["2"], perfmon_files=1, attach_pid="123"),
             False,
             None,
             None,
@@ -1379,7 +1389,7 @@ def _pc_native_tool_path(mock_pc_options):
         ),
         # ROCm major < 7: native tool not threaded.
         pytest.param(
-            dict(filter_blocks=["2", "21"], perfmon_files=1, rocm_version="6.4.0"),
+            dict(filter_blocks=["2"], perfmon_files=1, rocm_version="6.4.0"),
             False,
             None,
             None,
@@ -1387,7 +1397,7 @@ def _pc_native_tool_path(mock_pc_options):
         ),
         # rocprofv3 backend: native tool not threaded.
         pytest.param(
-            dict(filter_blocks=["2", "21"], perfmon_files=1, profiler_mode="rocprofv3"),
+            dict(filter_blocks=["2"], perfmon_files=1, profiler_mode="rocprofv3"),
             False,
             None,
             None,
@@ -1395,7 +1405,7 @@ def _pc_native_tool_path(mock_pc_options):
         ),
         # Native finder failure: console_error fires.
         pytest.param(
-            dict(filter_blocks=["2", "21"], perfmon_files=1, native_finder_raises=True),
+            dict(filter_blocks=["2"], perfmon_files=1, native_finder_raises=True),
             None,
             None,
             True,

@@ -72,7 +72,7 @@ def test_pc_sampling_host_trap(
     binary_handler_profile_rocprof_compute, monkeypatch, soc
 ):
     """
-    Test that PC sampling works with --block 21 and --pc-sampling-method host_trap.
+    Test that PC sampling works with --pc-sampling-method host_trap.
     """
     integration_common.require_pc_sampling_gpu(soc)
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
@@ -80,8 +80,6 @@ def test_pc_sampling_host_trap(
     options = [
         "--experimental",
         "--pc-sampling",
-        "--block",
-        "21",
         "--pc-sampling-method",
         "host_trap",
     ]
@@ -112,7 +110,7 @@ def test_pc_sampling_stochastic(
     binary_handler_profile_rocprof_compute, monkeypatch, soc
 ):
     """
-    Test that PC sampling works with --block 21 and --pc-sampling-method stochastic.
+    Test that PC sampling works with --pc-sampling-method stochastic.
     """
     integration_common.require_pc_sampling_gpu(soc, is_stochastic=True)
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
@@ -120,8 +118,6 @@ def test_pc_sampling_stochastic(
     options = [
         "--experimental",
         "--pc-sampling",
-        "--block",
-        "21",
         "--pc-sampling-method",
         "stochastic",
     ]
@@ -252,7 +248,7 @@ def test_multi_rank_pc_sampling_only(
 ):
     """
     Test that no multi-rank warning is printed when running with only
-    --block 21 (PC sampling only mode requires a single pass) with multi-rank.
+    --pc-sampling (PC sampling only mode requires a single pass) with multi-rank.
     """
     integration_common.require_pc_sampling_gpu(soc)
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
@@ -265,8 +261,6 @@ def test_multi_rank_pc_sampling_only(
     options = [
         "--experimental",
         "--pc-sampling",
-        "--block",
-        "21",
         "--pc-sampling-method",
         "host_trap",
     ]
@@ -293,8 +287,8 @@ def test_multi_rank_warning_pc_sampling_with_counters(
     binary_handler_profile_rocprof_compute, monkeypatch, soc
 ):
     """
-    Test that a multi-rank warning is printed when running with --block 21
-    and another block (PC sampling with counters mode requires multiple passes)
+    Test that a multi-rank warning is printed when running with --pc-sampling
+    and a block (PC sampling with counters mode requires multiple passes)
     with multi-rank.
     """
     integration_common.require_pc_sampling_gpu(soc)
@@ -309,7 +303,6 @@ def test_multi_rank_warning_pc_sampling_with_counters(
         "--experimental",
         "--pc-sampling",
         "--block",
-        "21",
         "2",
         "--pc-sampling-method",
         "host_trap",
@@ -354,8 +347,6 @@ def test_pc_sampling_profile_then_analyze(
     options = [
         "--experimental",
         "--pc-sampling",
-        "--block",
-        "21",
         "--pc-sampling-method",
         "host_trap",
     ]
@@ -384,8 +375,6 @@ def test_pc_sampling_profile_then_analyze(
             "analyze",
             "--path",
             workload_dir,
-            "--block",
-            "21",
         ],
     )
     assert code == 0
@@ -415,8 +404,6 @@ def test_pc_sampling_profile_then_analyze(
             "analyze",
             "--path",
             workload_dir,
-            "--block",
-            "21",
             "--kernel",
             "0",
         ],
@@ -426,7 +413,7 @@ def test_pc_sampling_profile_then_analyze(
     captured = capsys.readouterr()
     assert "0.1 Top Kernels" in captured.out
     assert "0.2 Dispatch List" in captured.out
-    assert "21. PC Sampling" in captured.out
+    assert "PC Sampling" in captured.out
 
     common.clean_output_dir(config["cleanup"], workload_dir)
 
@@ -439,8 +426,9 @@ def test_pc_sampling_with_sol_block(
     soc,
 ):
     """
-    PC sampling with counter collection (--block 21 2): profiling produces the
-    expected artifacts and analyze renders both counter and PC sampling panels.
+    PC sampling with counter collection (--pc-sampling --block 2): profiling
+    produces the expected artifacts and analyze renders both counter and PC
+    sampling panels.
     """
     integration_common.require_pc_sampling_gpu(soc)
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
@@ -449,7 +437,6 @@ def test_pc_sampling_with_sol_block(
         "--experimental",
         "--pc-sampling",
         "--block",
-        "21",
         "2",
         "--pc-sampling-method",
         "host_trap",
@@ -474,7 +461,9 @@ def test_pc_sampling_with_sol_block(
     file_dict = integration_common.check_csv_files(workload_dir, num_devices, 1)
     _assert_pc_sampling_files(workload_dir, file_dict)
 
-    assert common.check_file_pattern("- '21'", f"{workload_dir}/profiling_config.yaml")
+    assert common.check_file_pattern(
+        "pc_sampling: true", f"{workload_dir}/profiling_config.yaml"
+    )
     assert common.check_file_pattern("- '2'", f"{workload_dir}/profiling_config.yaml")
 
     # Analyze with a single kernel so the detailed PC sampling table renders.
@@ -490,8 +479,8 @@ def test_pc_sampling_with_sol_block(
     assert code == 0
 
     captured = capsys.readouterr()
-    assert "2.1 System Speed-of-Light" in captured.out
-    assert "21. PC Sampling" in captured.out
+    assert "2.1 GPU Speed-of-Light" in captured.out
+    assert "PC Sampling" in captured.out
     # A PC sampling column header only renders when the table has rows.
     assert "active_thread_percent" in captured.out
 

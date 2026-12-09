@@ -22,7 +22,6 @@ from common import (
 
 from pc_sampling import pc_sampling_analysis
 from pc_sampling.pc_samples import (
-    PcSamples,
     load_pc_sample_records,
     pc_samples_from_sdk_json,
 )
@@ -38,9 +37,7 @@ from utils.file_io import load_pc_sampling_results
 from utils.parser import (
     PMC_DISPATCH_INFO_TABLE_ID,
     PMC_KERNEL_TOP_TABLE_ID,
-    load_non_mertrics_table,
     load_pc_sampling_data,
-    load_table_data,
     nullify_unevaluated_metric_values,
 )
 from utils.utils_common import is_only_pc_sampling
@@ -174,38 +171,36 @@ def make_pc_sampling_workload(kernel_name: str = "vecCopy") -> schema.Workload:
 
 
 @pytest.mark.parametrize(
-    "filter_blocks, expected",
+    "pc_sampling, filter_blocks, expected",
     [
-        ([], False),
-        (["21"], True),
-        (["pc_sampling"], True),
-        (["21", "pc_sampling"], True),
-        (["21", "2"], False),
-        (["2"], False),
+        (True, [], True),
+        (True, ["2"], False),
+        (False, [], False),
+        (False, ["2"], False),
     ],
 )
-def test_is_only_pc_sampling(filter_blocks: List[str], expected: bool) -> None:
-    """True only when every requested block is PC sampling (21 / pc_sampling)."""
-    assert is_only_pc_sampling(filter_blocks) is expected
+def test_is_only_pc_sampling(
+    pc_sampling: bool, filter_blocks: List[str], expected: bool
+) -> None:
+    """True only for --pc-sampling without any -b."""
+    assert is_only_pc_sampling(pc_sampling, filter_blocks) is expected
 
 
 @pytest.mark.parametrize(
-    "filter_blocks, expected",
+    "profiling_config, expected",
     [
-        ([], False),
-        (["21"], True),
-        (["pc_sampling"], True),
-        (["21", "pc_sampling"], True),
-        (["21", "2"], True),
-        (["2"], False),
+        ({"pc_sampling": True, "filter_blocks": []}, True),
+        ({"pc_sampling": True, "filter_blocks": ["2"]}, True),
+        ({"pc_sampling": False, "filter_blocks": ["2"]}, False),
+        ({"filter_blocks": ["2"]}, False),
     ],
 )
 def test_pc_sampling_collected(
-    filter_blocks: List[str], expected: bool, tmp_path: Path
+    profiling_config: dict, expected: bool, tmp_path: Path
 ) -> None:
-    """True when any collected block is PC sampling, including mixed runs."""
+    """True when the workload was profiled with --pc-sampling, mixed or not."""
     instance = make_db_analysis(str(tmp_path))
-    instance._profiling_config = {"filter_blocks": filter_blocks}
+    instance._profiling_config = profiling_config
     assert instance.pc_sampling_collected() is expected
 
 
@@ -1659,13 +1654,13 @@ def test_load_pc_sampling_gate(tmp_path: Path) -> None:
     )
     instance = make_db_analysis(str(tmp_path))
 
-    instance._profiling_config = {"filter_blocks": ["21", "2"]}  # mixed
+    instance._profiling_config = {"pc_sampling": True, "filter_blocks": ["2"]}  # mixed
     assert instance.pc_sampling_collected() is True
     assert instance.pc_sampling_only() is False
     mixed = instance.load_collected_pc_samples(str(tmp_path))
     assert [process_samples.pid for process_samples in mixed] == [42]
 
-    instance._profiling_config = {"filter_blocks": ["21"]}  # pc sampling only
+    instance._profiling_config = {"pc_sampling": True, "filter_blocks": []}  # only
     assert instance.pc_sampling_only() is True
     sampling_only = instance.load_collected_pc_samples(str(tmp_path))
     assert [process_samples.pid for process_samples in sampling_only] == [42]
@@ -1680,7 +1675,7 @@ def test_pc_sampling_multiprocess_dispatch_statistics_include_every_row(
 ) -> None:
     """Include every process-local dispatch in workload statistics."""
     workload = schema.Workload()
-    args = argparse.Namespace(time_unit="ns")
+    args = argparse.Namespace(time_unit="ns", pc_sampling_rows=10)
     instance = make_db_analysis(str(tmp_path))
 
     instance.build_pc_sampling_only_workload(
@@ -1709,7 +1704,7 @@ def test_pc_sampling_dispatch_filter_selects_one_process(
 ) -> None:
     """Resolve a filtered dispatch ID to exactly one process's dispatch."""
     workload = schema.Workload(filter_dispatch_ids=["3"])
-    args = argparse.Namespace(time_unit="ns")
+    args = argparse.Namespace(time_unit="ns", pc_sampling_rows=10)
     instance = make_db_analysis(str(tmp_path))
 
     instance.build_pc_sampling_only_workload(
@@ -1733,55 +1728,23 @@ def test_pc_sampling_dispatch_filter_selects_one_process(
     assert dispatch_info["PID"].tolist() == [202]
 
 
-def test_load_table_data_forwards_pc_sampling_tool_data() -> None:
-    """load_table_data forwards tool data to load_non_mertrics_table."""
-    sentinel: List[PcSamples] = []
-    args = argparse.Namespace(debug_metric_expression=False)
-    workload = schema.Workload()
-    workload.sys_info = pd.DataFrame([{"gpu_arch": "gfx942"}])
-    with patch("utils.parser.load_non_mertrics_table") as mock_load_non_metrics:
-        with patch("utils.parser.eval_metric"):
-            with patch("utils.parser.apply_filters"):
-                load_table_data(
-                    workload=workload,
-                    dir_path="dir",
-                    args=args,
-                    dfs_expressions={},
-                    pc_samples=sentinel,
-                    pc_sampling_method="stochastic",
-                )
-    mock_load_non_metrics.assert_called_once()
-    assert mock_load_non_metrics.call_args.args[3] is sentinel
-    assert mock_load_non_metrics.call_args.args[4] == "stochastic"
-
-
-def test_load_non_mertrics_table_populates_pc_sampling_from_tool_data(
+def test_build_pc_sampling_only_workload_fills_pc_sampling_table(
     tmp_path: Path,
 ) -> None:
-    """A ``from_pc_sampling`` table is populated when tool data is provided."""
-    args = argparse.Namespace(pc_sampling_rows=10)
+    """The PC sampling table is stored on the workload."""
     workload = schema.Workload()
-    workload.dfs = {2101: pd.DataFrame({"from_pc_sampling": [True]})}
-    tool_data = make_tool_data(**sample_tool_data_kwargs())
-    load_non_mertrics_table(
+    args = argparse.Namespace(time_unit="ns", pc_sampling_rows=10)
+    instance = make_db_analysis(str(tmp_path))
+
+    instance.build_pc_sampling_only_workload(
         workload,
         str(tmp_path),
         args,
-        pc_samples=[pc_samples_from_sdk_json(tool_data, [])],
-        pc_sampling_method="stochastic",
+        [pc_samples_from_sdk_json(make_tool_data(**sample_tool_data_kwargs()), [])],
+        "stochastic",
     )
-    assert not workload.dfs[2101].empty
 
-
-def test_load_non_mertrics_table_pc_sampling_empty_without_tool_data(
-    tmp_path: Path,
-) -> None:
-    """Without tool data the ``from_pc_sampling`` table stays empty (no crash)."""
-    args = argparse.Namespace(pc_sampling_rows=10)
-    workload = schema.Workload()
-    workload.dfs = {2101: pd.DataFrame({"from_pc_sampling": [True]})}
-    load_non_mertrics_table(workload, str(tmp_path), args)
-    assert workload.dfs[2101].empty
+    assert not workload.pc_sampling.empty
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -1955,7 +1918,7 @@ def test_calc_dispatch_data_uses_provided_tool_data(tmp_path: Path) -> None:
         agents=[make_agent(handle=20, node_id=2, agent_type=2)],
     )
     instance = make_db_analysis(str(tmp_path))
-    instance._profiling_config = {"filter_blocks": ["21"]}  # pc_sampling_only -> True
+    instance._profiling_config = {"pc_sampling": True, "filter_blocks": []}
     result = instance.calc_dispatch_data({
         str(tmp_path): [pc_samples_from_sdk_json(tool_data, [])]
     })
@@ -1976,7 +1939,7 @@ def test_calc_dispatch_data_warns_for_empty_pc_sampling_results(
 ) -> None:
     """An empty collection emits the missing-results warning."""
     instance = make_db_analysis(str(tmp_path))
-    instance._profiling_config = {"filter_blocks": ["21"]}
+    instance._profiling_config = {"pc_sampling": True, "filter_blocks": []}
 
     with patch("pc_sampling.pc_samples.console_warning") as warning:
         result = instance.calc_dispatch_data({str(tmp_path): []})
@@ -1992,7 +1955,7 @@ def test_calc_dispatch_data_stitches_pc_sampling_tool_records(
 ) -> None:
     """Combine dispatch rows from all PC sampling tool records."""
     instance = make_db_analysis(str(tmp_path))
-    instance._profiling_config = {"filter_blocks": ["21"]}
+    instance._profiling_config = {"pc_sampling": True, "filter_blocks": []}
 
     result = instance.calc_dispatch_data({
         str(tmp_path): [

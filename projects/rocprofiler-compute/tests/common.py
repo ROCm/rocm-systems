@@ -18,8 +18,12 @@ from typing import Dict, List, Optional, Set
 from unittest.mock import Mock
 
 import config
-from memory_chart.loader import Layouts, PanelConfigs
+from memory_chart.loader import Layouts
+from rocprof_compute_soc.metric_library import loader
+from rocprof_compute_soc.metric_views.analysis_views import arch_panel_configs
+from rocprof_compute_soc.metric_views.loader import BUILT_IN_VIEWS, MetricIdMap
 from utils import csv_compression
+from utils.utils_common import MEMORY_CHART_PANEL_ID, canonical_config_arch
 
 ROOT = os.path.dirname(os.path.dirname(__file__))
 src_candidate = os.path.join(ROOT, "src")
@@ -29,15 +33,120 @@ if SRC not in sys.path:
 
 SINGLE_PASS_SET = "launch_stats"
 
+# Made-up metric views of one arch for the -b tests. toy.flops is in Speed of Light
+# (2.1.1) and Roofline (4.1.1), toy.busy in Speed of Light (2.1.0) and Compute
+# (11.1.0), toy.hit in Per Channel (18.1.0) and Memory Bandwidth Analysis (30.1.1),
+# and table 18.2 repeats its metric toy.chan_rd for each channel.
+_TOY_HEADER = {"metric": "Metric", "avg": "Avg", "unit": "Unit"}
+TOY_VIEWS = {
+    200: {
+        "view": "Speed of Light",
+        "alias": "sol",
+        "tables": [
+            {
+                "title": "Speed of Light",
+                "header": _TOY_HEADER,
+                "metrics": [{"metric": "toy.busy"}, {"metric": "toy.flops"}],
+            }
+        ],
+    },
+    400: {
+        "view": "Roofline",
+        "alias": "roof",
+        "tables": [
+            {
+                "title": "Roofline Rates",
+                "header": _TOY_HEADER,
+                "metrics": [{"metric": "toy.bw"}, {"metric": "toy.flops"}],
+            }
+        ],
+    },
+    1100: {
+        "view": "Compute",
+        "alias": "cu",
+        "tables": [
+            {
+                "title": "Pipeline",
+                "header": _TOY_HEADER,
+                "metrics": [{"metric": "toy.busy"}],
+            },
+            {
+                "title": "Per Unit",
+                "header": _TOY_HEADER,
+                "metrics": [{"metric": "toy.unit_avg"}, {"metric": "toy.unit_max"}],
+            },
+        ],
+    },
+    1800: {
+        "view": "Per Channel",
+        "alias": "per_channel",
+        "tables": [
+            {
+                "title": "Aggregate",
+                "header": _TOY_HEADER,
+                "metrics": [{"metric": "toy.hit"}],
+            },
+            {
+                "title": "Read Requests per Channel",
+                "header": {"metric": "Metric", "expr": "Expression"},
+                "placeholder_range": {"::_1": "$total_l2_chan"},
+                "metrics": [{"metric": "toy.chan_rd", "label": "Channel ::_1"}],
+            },
+        ],
+    },
+    3000: {
+        "view": "Memory Bandwidth Analysis",
+        "alias": "membw",
+        "tables": [
+            {
+                "title": "Stalls",
+                "header": _TOY_HEADER,
+                "metrics": [{"metric": "toy.stall"}, {"metric": "toy.hit"}],
+            }
+        ],
+    },
+}
+
+
+def use_views(monkeypatch, views: dict, arch: str = "gfx942") -> None:
+    """Make the metric id lookups of arch read views."""
+    key = (canonical_config_arch(arch), config.metric_views_dir)
+    monkeypatch.setattr(MetricIdMap, "_by_arch", {key: MetricIdMap(views)})
+
+
+def use_toy_views(monkeypatch, arch: str = "gfx942") -> None:
+    """Make the metric id lookups of arch read TOY_VIEWS."""
+    use_views(monkeypatch, with_built_in_views(TOY_VIEWS), arch)
+
+
+def use_toy_memory_chart_view(monkeypatch, arch: str, *metric_ids: str) -> None:
+    """Make the metric id lookups of arch read a memory chart metric view whose
+    metrics 3.1.0, 3.1.1 and so on are metric_ids."""
+    view = {
+        "view": "Memory Chart",
+        "tables": [
+            {
+                "title": "Memory Chart",
+                "header": {"metric": "Metric", "value": "Value", "unit": "Unit"},
+                "metrics": [{"metric": metric_id} for metric_id in metric_ids],
+            }
+        ],
+    }
+    use_views(monkeypatch, with_built_in_views({300: view}), arch)
+
+
+def with_built_in_views(views: dict) -> dict:
+    """Return views with the built-in views that load_views() adds, sorted by panel
+    id."""
+    return dict(sorted({**copy.deepcopy(BUILT_IN_VIEWS), **views}.items()))
+
 
 def memory_chart_archs() -> list[str]:
-    """Analysis-config archs that have a memory chart panel."""
+    """Metric library archs whose views have a memory chart panel."""
     return sorted(
-        path.name
-        for path in config.analysis_configs_dir.iterdir()
-        if path.is_dir()
-        and path.name.startswith("gfx")
-        and PanelConfigs.for_arch(path.name)
+        arch
+        for arch in loader.METRIC_LIBRARY_PARENT_ARCH
+        if MemoryChartPanels.for_arch(arch)
     )
 
 
@@ -404,3 +513,18 @@ def make_multiprocess_dispatch_tool_data() -> List[Dict]:
         pid=202,
     )
     return [first_tool_data, second_tool_data]
+
+
+class MemoryChartPanels:
+    """The memory chart panel config of each arch, built once from its metric views
+    and metric library."""
+
+    _by_arch = {}
+
+    @classmethod
+    def for_arch(cls, arch):
+        """Return the memory chart panel config of arch, or None if its views have no
+        memory chart."""
+        if arch not in cls._by_arch:
+            cls._by_arch[arch] = arch_panel_configs(arch).get(MEMORY_CHART_PANEL_ID)
+        return cls._by_arch[arch]

@@ -32,6 +32,11 @@ For using profiling options for PC sampling the configuration needed are:
 
 ``--set`` can't be used with ``--pc-sampling``.
 
+``--pc-sampling`` on its own collects PC samples and no counters. To also
+collect counters, select their blocks with ``-b``, for example ``-b 2``.
+Analyze shows the PC sampling table after the other blocks, under the
+``PC Sampling`` heading.
+
 **Sample command:**
 
 .. code-block:: shell
@@ -56,8 +61,7 @@ documentation, and the analysis output prints a link to it above the table:
 .. code-block:: shell-session
 
    --------------------------------------------------------------------------------
-   21. PC Sampling
-   21.1 PC Sampling
+   PC Sampling
    Stall reason definitions: https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/cdna3-cdna4-pc-sampling.html#stall-reasons
 
 Analysis options

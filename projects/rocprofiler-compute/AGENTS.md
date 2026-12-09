@@ -40,6 +40,10 @@ one, changing one, reviewing one, or answering questions about one.
 
 ## Tooling
 
+`src/` is production code. `tools/` holds developer tools only, and code that only a
+tool uses lives there, never in `src/`. **[`tools/README.md`](tools/README.md)** lists
+the tools and the pre-commit hooks that run them.
+
 Scripts under `tools/` generate committed artifacts that must never be
 hand-edited. **[`CONTRIBUTING.md`](CONTRIBUTING.md)** says which change
 requires which script.

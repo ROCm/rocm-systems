@@ -16,6 +16,11 @@ from pc_sampling.pc_sampling_analysis import (
     aggregate_instruction_lines,
     load_aggregated_pc_sampling,
 )
+from rocprof_compute_soc.metric_views.loader import (
+    MetricIdMap,
+    check_block_args,
+    selected_view_ids,
+)
 from utils import schema
 from utils.file_io import validate_kernel_filter_ids
 from utils.logger import console_error, console_warning, demarcate
@@ -24,10 +29,7 @@ from utils.specs import MachineSpecs
 from utils.utils_analysis import pass_tables_on_rows
 from utils.utils_common import (
     MEMBW_ANALYSIS_PANEL_ID,
-    METRIC_ID_RE,
     SUPPORTED_FIELD,
-    convert_filter_blocks_to_panel_ids,
-    convert_metric_id_to_panel_info,
     expand_placeholder_ranges,
     format_table_id,
     metric_ids_by_name,
@@ -63,10 +65,11 @@ def build_dfs(
     profiling_config: dict[str, Any],
     arch: Optional[str] = None,
 ) -> None:
-    """Build a dataframe template for each table in each panel. Analyze-mode
-    filter_metrics overrides profile-mode filter_blocks; tables that fail the
-    active filter are omitted from arch_configs.dfs. Alias tokens (e.g. "lds",
-    "roofline") in either filter are resolved against arch's panel aliases.
+    """Build a dataframe template for each table in each panel. The selection that
+    profile saved (-b or --set) picks the metrics, unless analyze -b replaces it.
+    Tables that fail the filter are left out of arch_configs.dfs. A block alias
+    selects its block, and a metric id such as compute.salu_util selects each metric
+    that shows it.
     """
 
     simple_box = {
@@ -81,18 +84,12 @@ def build_dfs(
     dfs_type: dict[int, str] = {}
     dfs_expressions: dict[int, list[str]] = {}
 
-    if filter_metrics:
-        numeric_tokens = [t for t in filter_metrics if METRIC_ID_RE.match(str(t))]
-        alias_tokens = [t for t in filter_metrics if not METRIC_ID_RE.match(str(t))]
-        user_metric_filter: Optional[list[str]] = numeric_tokens or None
-        profile_panel_filter: set[int] = convert_filter_blocks_to_panel_ids(
-            alias_tokens, arch
-        )
-    else:
-        user_metric_filter = None
-        profile_panel_filter = convert_filter_blocks_to_panel_ids(
-            profiling_config.get("filter_blocks", []), arch
-        )
+    id_map = MetricIdMap.for_arch(arch) if arch else None
+    if filter_metrics and arch:
+        check_block_args(filter_metrics, arch)
+    block_args = filter_metrics or profiling_config.get("filter_blocks", [])
+    # A saved selection with no metric left in the views selects every block.
+    user_metric_filter = selected_view_ids(block_args, arch) or None
 
     arch_configs.panel_configs = expand_placeholder_ranges(
         arch_configs.panel_configs, sys_info
@@ -116,7 +113,7 @@ def build_dfs(
                         simple_box=simple_box,
                         panel_id=panel_id,
                         user_metric_filter=user_metric_filter,
-                        profile_panel_filter=profile_panel_filter,
+                        id_map=id_map,
                     )
                     # Filter excluded every metric in this panel; skip the empty table.
                     if data_config["metric"] and df.empty:
@@ -129,7 +126,6 @@ def build_dfs(
                         panel_id=panel_id,
                         data_source_idx=file_data_source_idx,
                         user_metric_filter=user_metric_filter,
-                        profile_panel_filter=profile_panel_filter,
                     ):
                         continue
                     if data_config.get("columnwise"):
@@ -139,19 +135,6 @@ def build_dfs(
                         )
                     else:
                         df = pd.DataFrame([data_config["source"]], columns=["from_csv"])
-
-                elif table_type == "pc_sampling_table":
-                    if not _metric_passes_filter(
-                        metric_id=file_data_source_idx,
-                        panel_id=panel_id,
-                        data_source_idx=file_data_source_idx,
-                        user_metric_filter=user_metric_filter,
-                        profile_panel_filter=profile_panel_filter,
-                    ):
-                        continue
-                    # Only the column name is read downstream; the value is a
-                    # placeholder to keep the marker frame non-empty.
-                    df = pd.DataFrame([True], columns=["from_pc_sampling"])
 
                 else:
                     df = pd.DataFrame()
@@ -169,7 +152,6 @@ def _metric_passes_filter(
     panel_id: int,
     data_source_idx: str,
     user_metric_filter: Optional[list[str]],
-    profile_panel_filter: set[int],
 ) -> bool:
     """Return True if a metric or table identified by metric_id passes the
     active filter. metric_id is the file-level id for raw_csv / pc_sampling
@@ -177,18 +159,13 @@ def _metric_passes_filter(
     """
     if panel_id <= 100 or data_source_idx == "0":
         return True
-    if user_metric_filter is None and not profile_panel_filter:
+    if user_metric_filter is None:
         return True
-    if user_metric_filter and (
+    return (
         metric_id in user_metric_filter
         or data_source_idx in user_metric_filter
         or str(panel_id // 100) in user_metric_filter
-    ):
-        return True
-    if profile_panel_filter:
-        file_id, _, _ = convert_metric_id_to_panel_info(metric_id)
-        return int(file_id) in profile_panel_filter
-    return False
+    )
 
 
 def _build_metric_table_df(
@@ -196,16 +173,22 @@ def _build_metric_table_df(
     simple_box: dict[str, list[str]],
     panel_id: int,
     user_metric_filter: Optional[list[str]],
-    profile_panel_filter: set[int],
+    id_map: Optional[MetricIdMap],
 ) -> tuple[pd.DataFrame, list[str]]:
     """Build the metric_table dataframe and its list of formula strings for
-    data_config, dropping rows the active filter excludes.
+    data_config, without the metrics that the filter leaves out. Each metric gets
+    its metric view id as the index and its metric library id (id_map) in the
+    Metric_ID column.
     """
     table_id = data_config["id"]
     table_data_source_idx = format_table_id(table_id)
     is_simple_box = is_simple_box_table(data_config)
 
-    headers: list[str] = ["Metric_ID", data_config["header"]["metric"]]
+    headers: list[str] = [
+        "Metric_View_ID",
+        "Metric_ID",
+        data_config["header"]["metric"],
+    ]
     value_keys = metric_value_keys(data_config)
     if is_simple_box:
         headers.extend(simple_box)
@@ -225,11 +208,11 @@ def _build_metric_table_df(
             panel_id=panel_id,
             data_source_idx=table_data_source_idx,
             user_metric_filter=user_metric_filter,
-            profile_panel_filter=profile_panel_filter,
         ):
             continue
 
-        values: list[Any] = [metric_idx, key]
+        library_id = id_map.library_id(metric_idx) if id_map else None
+        values: list[Any] = [metric_idx, library_id, key]
         for k, v in entries.items():
             if is_simple_box and k == "expr":
                 values.extend(
@@ -242,7 +225,7 @@ def _build_metric_table_df(
         rows.append(values)
 
     df = pd.DataFrame(rows, columns=headers)
-    df.set_index("Metric_ID", inplace=True)
+    df.set_index("Metric_View_ID", inplace=True)
     return df, expressions
 
 
@@ -506,21 +489,15 @@ def nullify_unevaluated_metric_values(
 
 
 @demarcate
-def load_non_mertrics_table(
-    workload: schema.Workload,
-    dir_path: str,
-    args: argparse.Namespace,
-    pc_samples: Optional[List[PcSamples]] = None,
-    pc_sampling_method: Optional[str] = None,
-) -> None:
+def load_non_mertrics_table(workload: schema.Workload, dir_path: str) -> None:
     # NB:
     #   - Do pmc_kernel_top.csv loading before eval_metric because we need the
     #     kernel names.
     #   - There might be a better way/timing to load raw_csv_table.
 
     # NB:
-    #   "from_csv", "from_csv_columnwise", and "from_pc_sampling"
-    #   are 3 internal symbols converted in build_dfs() for non-metrics table.
+    #   "from_csv" and "from_csv_columnwise"
+    #   are 2 internal symbols converted in build_dfs() for non-metrics table.
     #   There might be better way to store these info without the orginal entry.
     tmp = {}
     for df_id, df in workload.dfs.items():
@@ -549,13 +526,6 @@ def load_non_mertrics_table(
                     f"Couldn't load {csv_file.name}. "
                     "This may result in missing analysis data."
                 )
-        elif "from_pc_sampling" in df.columns:
-            tmp[df_id] = load_pc_sampling_data(
-                workload,
-                pc_samples,
-                pc_sampling_method,
-                num_rows=args.pc_sampling_rows,
-            )
 
     workload.dfs.update(tmp)
 
@@ -566,15 +536,12 @@ def load_table_data(
     dir_path: str,
     args: argparse.Namespace,
     dfs_expressions: dict[int, list[str]],
-    pc_samples: Optional[List[PcSamples]] = None,
-    pc_sampling_method: Optional[str] = None,
 ) -> None:
     """
     - Load data for all "raw_csv_table"
-    - Load data for "pc_sampling_table"
     - Calculate mertric value for all "metric_table"
     """
-    load_non_mertrics_table(workload, dir_path, args, pc_samples, pc_sampling_method)
+    load_non_mertrics_table(workload, dir_path)
 
     filtered_pmc = apply_filters(workload, args.debug_metric_expression)
     eval_metric(

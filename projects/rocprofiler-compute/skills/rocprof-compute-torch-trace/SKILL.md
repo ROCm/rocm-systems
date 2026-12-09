@@ -56,6 +56,10 @@ version matches these skills. Activate that environment with
 script, note the full path of its Python before you activate, and run the
 script with that path.
 
+Profile and analyze with the same rocprof-compute version. If the user has a
+workload from another version, profile the application again with this
+version.
+
 ## 1. Check the requirements
 
 Torch tracing needs PyTorch installed against a matching ROCm. PyTorch 2.13
@@ -122,7 +126,8 @@ also runs the roofline benchmarks.
   block's metrics with `rocprof-compute --list-metrics <alias>`. On ROCm 10.2
   and earlier, use `--list-blocks <gfx_arch>` and `--list-metrics <gfx_arch>`.
   Pass `-b` only the block aliases, block ids, or metric ids (for example
-  `2.1.0`) the question needs. Aliases differ by architecture.
+  `lds.util`) the question needs. Aliases differ by architecture. On ROCm 10.3
+  and earlier, metric ids are numeric, such as `2.1.0`.
 - `--set <set_name>` collects a predefined topic in one pass.
   `rocprof-compute profile --list-sets` lists the sets.
 - Add `-k <kernel_name>` when the user names the kernels that matter.

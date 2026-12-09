@@ -25,25 +25,80 @@ For RDNA3.5 (gfx115x) and RDNA4 (gfx120x), see :doc:`../rdna/system-speed-of-lig
    Instinct MI-Series GPUs. For more detail on how operations are
    counted, see the :ref:`metrics-flop-count` section.
 
+GPU Speed-of-Light
+==================
+
 .. tab-set::
 
    .. tab-item:: CDNA
 
-      .. jinja:: sys-sol-gfx908
+      .. jinja:: sys-sol-gpu-gfx908
          :file: _templates/metrics_table.j2
 
    .. tab-item:: CDNA 2
 
-      .. jinja:: sys-sol-gfx90a
+      .. jinja:: sys-sol-gpu-gfx90a
          :file: _templates/metrics_table.j2
 
    .. tab-item:: CDNA 3
 
-      .. jinja:: sys-sol-gfx942
+      .. jinja:: sys-sol-gpu-gfx942
          :file: _templates/metrics_table.j2
 
    .. tab-item:: CDNA 4
       :selected:
 
-      .. jinja:: sys-sol-gfx950
+      .. jinja:: sys-sol-gpu-gfx950
+         :file: _templates/metrics_table.j2
+
+Compute Throughput
+==================
+
+.. tab-set::
+
+   .. tab-item:: CDNA
+
+      .. jinja:: sys-sol-compute-gfx908
+         :file: _templates/metrics_table.j2
+
+   .. tab-item:: CDNA 2
+
+      .. jinja:: sys-sol-compute-gfx90a
+         :file: _templates/metrics_table.j2
+
+   .. tab-item:: CDNA 3
+
+      .. jinja:: sys-sol-compute-gfx942
+         :file: _templates/metrics_table.j2
+
+   .. tab-item:: CDNA 4
+      :selected:
+
+      .. jinja:: sys-sol-compute-gfx950
+         :file: _templates/metrics_table.j2
+
+Memory Throughput
+=================
+
+.. tab-set::
+
+   .. tab-item:: CDNA
+
+      .. jinja:: sys-sol-memory-gfx908
+         :file: _templates/metrics_table.j2
+
+   .. tab-item:: CDNA 2
+
+      .. jinja:: sys-sol-memory-gfx90a
+         :file: _templates/metrics_table.j2
+
+   .. tab-item:: CDNA 3
+
+      .. jinja:: sys-sol-memory-gfx942
+         :file: _templates/metrics_table.j2
+
+   .. tab-item:: CDNA 4
+      :selected:
+
+      .. jinja:: sys-sol-memory-gfx950
          :file: _templates/metrics_table.j2
