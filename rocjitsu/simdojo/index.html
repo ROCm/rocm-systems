@@ -2706,7 +2706,7 @@ event loop via the <code>Functional&lt;Base&gt;</code> CRTP mixin.</p>
 </tr>
 <tr>
 <td><code>components/vector_reg.h</code></td>
-<td><code>VectorReg&lt;N, T&gt;</code> - SIMD-width vector register type</td>
+<td><code>VectorReg&lt;N, T&gt;</code> - Simulated vector register with one element per guest lane</td>
 </tr>
 <tr>
 <td><em>(uses <code>util/debug_print.h</code>)</em></td>
@@ -2866,7 +2866,7 @@ Construction assigns it a nonzero ID. A mapping or subview copies that
 number and its backing offset so cache maintenance can recognize aliases.</p>
 <p><strong>RegisterFile</strong> (<code>register_file.h</code>) provides typed register storage with
 indexed read/write access. <strong>VectorReg</strong> (<code>vector_reg.h</code>) models a
-SIMD-width vector register with per-element access.</p>
+guest vector register with one element per lane.</p>
 <h3 id="register-file-storage">Register-file storage<a class="headerlink" href="#register-file-storage" title="Permanent link">&para;</a></h3>
 <p>The functional GPU model provisions vector-register storage for every fixed
 wavefront slot in each simulated compute unit. Slots are independent of

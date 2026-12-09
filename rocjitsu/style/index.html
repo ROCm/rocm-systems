@@ -1170,10 +1170,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#register-transport-and-arithmetic-simd" class="md-nav__link">
+  <a href="#register-transport-and-arithmetic" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Register transport and arithmetic SIMD
+        Register transport and arithmetic
       
     </span>
   </a>
@@ -1902,10 +1902,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#register-transport-and-arithmetic-simd" class="md-nav__link">
+  <a href="#register-transport-and-arithmetic" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Register transport and arithmetic SIMD
+        Register transport and arithmetic
       
     </span>
   </a>
@@ -2111,13 +2111,12 @@ consistency over cleverness.</p>
   diagnostics that must survive a log-groups-OFF build, plus an
   async-signal-safe <code>::write</code> backtrace path).</li>
 </ul>
-<h2 id="register-transport-and-arithmetic-simd">Register transport and arithmetic SIMD<a class="headerlink" href="#register-transport-and-arithmetic-simd" title="Permanent link">&para;</a></h2>
+<h2 id="register-transport-and-arithmetic">Register transport and arithmetic<a class="headerlink" href="#register-transport-and-arithmetic" title="Permanent link">&para;</a></h2>
 <p>Use the register views (<code>copy_to</code>, <code>copy_words_to</code>, <code>copy_from</code>) for whole-wave
 transport. Pass the guest lane count, as <code>write_vector32_result</code> does with
 <code>wave.wf_size()</code>. The views preserve observer and shared-register semantics;
-<code>lib/array</code> selects the host SIMD implementation for raw word transfers.
-Arithmetic SIMD backends use explicit ISA intrinsics and names that identify
-their CPU feature level, as described in the rj-arith design.</p>
+<code>lib/array</code> selects the implementation for raw word transfers.
+See the <a href="../cpu-design/">rj-cpu design</a> for the library backend rules.</p>
 <h2 id="error-handling">Error Handling<a class="headerlink" href="#error-handling" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Expected failures such as a rejected instruction encoding return <code>Result</code> or
