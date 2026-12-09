@@ -79,8 +79,11 @@ class _Args(types.SimpleNamespace):
 class _NullLogger:
     format = "human"
 
+    def __init__(self):
+        self.outputs = {}
+
     def store_output(self, device, key, value):
-        pass
+        self.outputs[device] = value
 
     def print_output(self, *args, **kwargs):
         pass
@@ -147,7 +150,7 @@ class TestResetGpuresetHiveGrouping(unittest.TestCase):
         self.interface.amdsmi_reset_gpu = reset_calls.append
 
         cmd = self.module.ResetCommands()
-        cmd.logger = _NullLogger()
+        cmd.logger = self.logger = _NullLogger()
         cmd.helpers = _StubHelpers()
         cmd.helpers.device_has_ualink = lambda h: fabric_types.get(h) in {"UALINK", "UALOE"}
         cmd.group_check_printed = True
@@ -177,3 +180,9 @@ class TestResetGpuresetHiveGrouping(unittest.TestCase):
     def test_gpus_without_hive_are_each_reset(self):
         hive_ids = {"gpu0": 7, "gpu1": 7, "gpu2": 0, "gpu3": 0}
         self.assertEqual(self._reset_all(hive_ids, {}), ["gpu0", "gpu2", "gpu3"])
+
+    def test_xgmi_hive_reset_reports_whole_hive(self):
+        self._reset_all(dict.fromkeys(self.GPUS, 7), {})
+        self.assertEqual(
+            self.logger.outputs["gpu0"], "Successfully reset GPU and all GPUs in its XGMI hive"
+        )

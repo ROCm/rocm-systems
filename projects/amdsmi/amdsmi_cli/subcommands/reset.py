@@ -195,9 +195,18 @@ class ResetCommands:
         if self.helpers.is_baremetal():
             if args.gpureset:
                 if self.helpers.is_amd_device(args.gpu):
+                    # amdgpu mode-1 resets the whole XGMI hive (UALink resets per device).
+                    # Read the hive ID before the reset; the GPU is busy right after it.
+                    hive_note = ""
+                    if not self.helpers.device_has_ualink(args.gpu):
+                        try:
+                            if amdsmi_interface.amdsmi_get_xgmi_info(args.gpu)["xgmi_hive_id"]:
+                                hive_note = " and all GPUs in its XGMI hive"
+                        except (amdsmi_exception.AmdSmiLibraryException, KeyError, TypeError):
+                            pass
                     try:
                         amdsmi_interface.amdsmi_reset_gpu(args.gpu)
-                        result = "Successfully reset GPU"
+                        result = "Successfully reset GPU" + hive_note
                     except amdsmi_exception.AmdSmiLibraryException as e:
                         if (
                             e.get_error_code()

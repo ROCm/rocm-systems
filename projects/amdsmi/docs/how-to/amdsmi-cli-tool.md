@@ -926,7 +926,8 @@ Requires 'sudo' privileges.
 
 Reset Arguments:
   -h, --help               show this help message and exit
-  -G, --gpureset           Reset the specified GPU
+  -G, --gpureset           Reset the specified GPU. On XGMI-connected GPUs, every GPU in
+                           the same XGMI hive is also reset.
   -c, --clocks             Reset clocks and overdrive to default
   -f, --fans               Reset fans to automatic (driver) control
   -p, --profile            Reset power profile back to default
