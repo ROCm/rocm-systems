@@ -17,6 +17,17 @@ from pc_sampling.pc_sampling_profile import (
     PC_SAMPLING_DEFAULT_INTERVALS,
     pc_sampling_interval_limits,
 )
+from rocprof_compute_soc.metric_library.loader import (
+    METRIC_LIBRARY_PARENT_ARCH,
+    MetricLibrary,
+    default_metric_library_dir,
+)
+from rocprof_compute_soc.metric_views.loader import (
+    get_arch_alias_to_panel_id,
+    get_arch_panel_id_to_alias,
+    load_views,
+    metric_details,
+)
 from rocprof_compute_soc.soc_base import OmniSoC_Base
 from roofline.run_benchmark import BENCHMARKING_SUPPORTED, run_roofline_benchmark
 from utils.logger import (
@@ -37,17 +48,13 @@ from utils.specs import (
     generate_machine_specs,
 )
 from utils.utils_common import (
-    build_metric_details,
     canonical_config_arch,
     detect_rocprof,
     format_block_table,
     format_metric_tables,
-    get_arch_alias_to_panel_id,
-    get_arch_panel_id_to_alias,
     get_job_rank_and_size,
     get_version,
     get_version_display,
-    load_panel_configs,
     parse_sets_yaml,
     reconfigure_stdio_utf8,
     replace_env,
@@ -387,19 +394,16 @@ class RocProfCompute:
         arch: str,
         sys_info: Optional[Dict[str, Any]],
     ) -> Dict[str, Tuple[str, str, str]]:
-        """Map the ids of arch's panel configs to (name, unit, description)."""
-        config_root = config.analysis_configs_dir / (
-            canonical_config_arch(arch) or arch
-        )
-        if arch not in self.__supported_archs and not config_root.is_dir():
+        """Map the block, table and metric ids of arch's views to (name, unit,
+        description)."""
+        if canonical_config_arch(arch) not in METRIC_LIBRARY_PARENT_ARCH:
             console_error("Unsupported arch")
-        panel_configs = load_panel_configs([str(config_root)])
+        library = MetricLibrary.load(default_metric_library_dir(), arch)
+        details = metric_details(load_views(arch), library.metrics, sys_info)
         # Converted here: utils.metrics.expression imports utils_common.
         return {
             metric_id: (name, update_normal_unit_string(unit, "per_normUnit"), text)
-            for metric_id, (name, unit, text) in build_metric_details(
-                panel_configs, sys_info
-            ).items()
+            for metric_id, (name, unit, text) in details.items()
         }
 
     @demarcate
@@ -704,11 +708,11 @@ class RocProfCompute:
         if self.__analyze_mode == "cli":
             from rocprof_compute_analyze.analysis_cli import cli_analysis
 
-            analyzer = cli_analysis(self.__args, self.__supported_archs)
+            analyzer = cli_analysis(self.__args)
         elif self.__analyze_mode == "db":
             from rocprof_compute_analyze.analysis_db import db_analysis
 
-            analyzer = db_analysis(self.__args, self.__supported_archs)
+            analyzer = db_analysis(self.__args)
         else:
             console_error(f"Unsupported analysis mode -> {self.__analyze_mode}")
 

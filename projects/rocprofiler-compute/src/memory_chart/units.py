@@ -36,7 +36,7 @@ _BYTES = DisplayUnit("value", " B", 0)
 
 _DISPLAY_UNITS: dict[str, DisplayUnit] = {
     "Percent": PERCENT,
-    "Bytes/s": DisplayUnit("bandwidth", " GB/s", 3, 1e-9),
+    "GB/s": DisplayUnit("bandwidth", " GB/s", 3),
     "Bytes per Work-item": _BYTES,
     "Bytes per Workgroup": _BYTES,
     "Cycles": DisplayUnit("value", " cycles"),
