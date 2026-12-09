@@ -64,7 +64,7 @@ Copy a pre-built config and modify the fields that matter for your workload. The
 }
 ```
 
-Keep `config_version` set to the integer `1`. rocjitsu rejects configs that omit it.
+Set `config_version` to the integer reported by `rocjitsu --version` for your build.
 
 ### `max_ticks`
 

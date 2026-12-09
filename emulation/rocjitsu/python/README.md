@@ -65,8 +65,9 @@ print(first, second)
 stem, with no aliases: `gfx1250_mi455x` selects `gfx1250_mi455x.json`.
 Use `rocjitsu.config.names()` or tab completion to discover them. Strings such
 as `"gfx1250_mi455x"` also select installed presets. Custom JSON files and
-Python mappings must include `"config_version": 1` at the top level. An
-existing local file takes precedence over a string preset name.
+Python mappings must include a top-level integer `config_version` matching
+the config version reported by `rocjitsu --version`. An existing local file
+takes precedence over a string preset name.
 
 Each session starts a fresh Python interpreter, using the caller's Python
 executable by default. The caller's first local import directory is forwarded;

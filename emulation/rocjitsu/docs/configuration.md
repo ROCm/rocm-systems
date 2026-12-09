@@ -6,13 +6,13 @@ DBT guest configs select the guest and host targets and execution backend.
 
 ## Config version
 
-Every simulator and DBT guest JSON config must include `"config_version": 1`
-at the top level. This also applies to a separate simulator file referenced by
-`dbt_guest.simulator_config`. rocjitsu rejects a missing version or any value
-other than the integer `1`.
+Every simulator and DBT guest JSON config must include a top-level integer
+`config_version`. This also applies to a separate simulator file referenced by
+`dbt_guest.simulator_config`.
 
-Each build accepts exactly one config version. Run `rocjitsu --version` to
-see it, or read the integer `config_version` from `rocjitsu backends --json`.
+The value must match the config version reported by the rocjitsu build you run.
+Check it with `rocjitsu --version` or read `config_version` from
+`rocjitsu backends --json`. The current config version is `1`.
 
 The version identifies the JSON format and its defaults independently of the
 rocjitsu build number. Increment it when removing a setting or changing its
