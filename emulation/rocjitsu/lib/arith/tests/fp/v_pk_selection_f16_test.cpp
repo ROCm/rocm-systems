@@ -4,6 +4,7 @@
 // Tests for packed FP16 selection operations.
 
 #include "common/cpu.h"
+#include "common/wave.h"
 #include "fp/reference.h"
 #include "fp/selection_test.h"
 #include "rj_arith/detail/rj_arith_fp.h"
@@ -190,10 +191,26 @@ void check_packed_ternary(Call call, bool maximum, bool propagate) {
     input.v[reg][0] = 0xfc010001U + reg;
     input.v[reg][1] = 0x7e230000U | (reg == 1 ? 0x8000U : 0U);
   }
-  const uint64_t modes_to_test[] = {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT};
+  const uint64_t modes_to_test[] = {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                    RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                                    RJ_ARITH_SEMANTICS_LOOSE};
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : modes_to_test) {
       if (!Gfx950 && propagate && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+        using Mask = WaveMask<Lanes>;
+        constexpr Mask active = Mask(1) << (Lanes - 1);
+        Registers<4, Lanes> r;
+        r.v[0][0] = 0x7e007e00; // Inactive.
+        r.v[0][Lanes - 1] = 0xfc013c00;
+        r.v[1][Lanes - 1] = r.v[2][Lanes - 1] = 0x40004000;
+        const uint64_t flags = cpu | semantics;
+        ASSERT_EQ(
+            call(flags, active, RJ_ARITH_PK_HI_A_LOW, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+            RJ_ARITH_SUCCESS);
+        const uint32_t saved = r.v[3][Lanes - 1];
+        EXPECT_EQ(call(flags, active, 0, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+                  RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+        EXPECT_EQ(r.v[3][Lanes - 1], saved);
         continue;
       }
       for (uint64_t state : {uint64_t(0), RJ_ARITH_FP_FLUSH_INPUT_DENORMALS,
@@ -230,10 +247,6 @@ void check_packed_ternary(Call call, bool maximum, bool propagate) {
                 if ((mode & RJ_ARITH_PK_CLAMP) && !(nan && (state & RJ_ARITH_FP_DX10_CLAMP_OFF))) {
                   value = nan || (value & 0x8000U) ? 0 : value > 0x3c00U ? 0x3c00U : value;
                 }
-                if (propagate && !Gfx950 && (state & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
-                    !(value & 0x7c00U)) {
-                  value &= 0x8000U;
-                }
                 expected |= uint32_t(value) << (16 * half);
               }
               EXPECT_EQ(r.v[alias][lane],
@@ -247,6 +260,37 @@ void check_packed_ternary(Call call, bool maximum, bool propagate) {
   }
 }
 } // namespace
+
+// Strict gfx1250 qualification depends only on the selected halves of active lanes.
+template <int Lanes, typename Call> void check_strict_nan_gate(Call call) {
+  using namespace rocjitsu::arith::test;
+  using Mask = WaveMask<Lanes>;
+  constexpr Mask exec = Mask(1) << (Lanes - 1);
+  for (auto cpu : supported_cpu_levels()) {
+    const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    uint32_t status = 0x80;
+    ASSERT_EQ(call(flags, 0, RJ_ARITH_PK_HI_A_LOW, nullptr, nullptr, nullptr, &status),
+              RJ_ARITH_SUCCESS);
+    for (uint32_t mode : {0u, RJ_ARITH_PK_HI_A_LOW}) {
+      Registers<3, Lanes> r{};
+      r.v[0][0] = 0x7e007e00; // Inactive.
+      r.v[0][Lanes - 1] = mode ? 0x7e003c00 : 0x3c003c00;
+      ASSERT_EQ(call(flags, exec, mode, r.v + 2, r.v, r.v + 1, &status), RJ_ARITH_SUCCESS);
+      r.v[2][Lanes - 1] = 0xdeadbeef;
+      r.v[0][Lanes - 1] = 0x3c007e00;
+      EXPECT_EQ(call(flags, exec, mode, r.v + 2, r.v, r.v + 1, &status),
+                RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+      EXPECT_EQ(r.v[2][Lanes - 1], 0xdeadbeefu);
+    }
+    EXPECT_EQ(status, 0x80u);
+  }
+}
+TEST(FpPackedSelection, StrictGfx1250NaNs) {
+  check_strict_nan_gate<32>(rj_arith_v_pk_minimum_f16_w32_gfx1250);
+  check_strict_nan_gate<32>(rj_arith_v_pk_maximum_f16_w32_gfx1250);
+  check_strict_nan_gate<64>(rj_arith_v_pk_minimum_f16_w64_gfx1250);
+  check_strict_nan_gate<64>(rj_arith_v_pk_maximum_f16_w64_gfx1250);
+}
 
 TEST(FpPkTernarySelection, Wave32) {
   check_packed_ternary<32>(rj_arith_v_pk_minimum3_f16_w32, false, true);
