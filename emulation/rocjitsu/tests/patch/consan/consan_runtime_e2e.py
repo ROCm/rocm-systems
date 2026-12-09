@@ -66,10 +66,11 @@ WORKGROUP_SELECTION = {
 CASES = (
     *(
         f'{prefix}_{case}'
-        for prefix in ('direct_lds', 'async_to_lds')
+        for prefix in ('direct_lds', 'async_to_lds', 'async_from_lds')
         for case in ('correct', 'racy', 'overlap', 'adjacent')
     ),
     'async_to_lds_bounds',
+    'async_from_lds_readread',
     *CELL_CASES,
     *WORKGROUP_SELECTION,
     *SITE_SELECTION,
@@ -490,7 +491,7 @@ class Driver:
             )
         if fixture_name.startswith(('uniform_store_', 'recording_')):
             mode = 'defined'
-        if fixture_name.startswith(('direct_lds_', 'async_to_lds_')):
+        if fixture_name.startswith(('direct_lds_', 'async_to_lds_', 'async_from_lds_')):
             mode = (
                 fixture_name
                 if fixture_name.endswith('_correct')
@@ -550,6 +551,7 @@ class Driver:
                     'recording_',
                     'direct_lds_',
                     'async_to_lds_',
+                    'async_from_lds_',
                 )
             )
             or fixture_name == 'mixed_barrier'
@@ -631,20 +633,27 @@ class Driver:
             self.inputs[name] = identity(artifact / name)
             if args.case in ('preset_higher', 'preset_high_empty'):
                 assert (artifact / name).read_bytes() == (explicit / name).read_bytes()
-        if fixture_name.startswith('async_to_lds_'):
+        if fixture_name.startswith(('async_to_lds_', 'async_from_lds_')):
             guest_image = original.read_bytes()
             prepared_image = (artifact / 'prepared.hsaco').read_bytes()
-            # All four VGLOBAL anchors use LDS v2. B32 uses global v[8:9],
-            # and the other widths use global v3 + s[4:5].
             # Each original 12-byte issue is immediately followed by ASYNC=0.
             wait = struct.pack('<I', 0xBFCA0000)
-            for opcode, vaddr in (
-                (0xEE17C004, 3),
-                (0xEE18007C, 8),
-                (0xEE184004, 3),
-                (0xEE188004, 3),
-            ):
-                issue = struct.pack('<III', opcode, 2, vaddr)
+            if fixture_name.startswith('async_from_lds_'):
+                # Stores use LDS v2 in VSRC and global v3 + s[4:5].
+                issues = tuple(
+                    (0xEE18C004 + index * 0x4000, 2 << 23, 3) for index in range(4)
+                )
+            else:
+                # Loads use LDS v2 in VDST. B32 uses global v[8:9],
+                # and the other widths use global v3 + s[4:5].
+                issues = (
+                    (0xEE17C004, 2, 3),
+                    (0xEE18007C, 2, 8),
+                    (0xEE184004, 2, 3),
+                    (0xEE188004, 2, 3),
+                )
+            for words in issues:
+                issue = struct.pack('<III', *words)
                 assert guest_image.count(issue + wait) == 1
                 assert prepared_image.count(issue) == 1
         capture = self.directory / 'capture.bin'
@@ -1048,10 +1057,11 @@ class Driver:
             )
 
     def assert_transfer_observations(self, decoded, fixture):
-        sparse = fixture.endswith(('_overlap', '_adjacent', '_bounds'))
+        sparse = fixture.endswith(('_overlap', '_adjacent', '_bounds', '_readread'))
         ordered = fixture.endswith('_correct')
         adjacent = fixture.endswith('_adjacent')
-        async_copy = fixture.startswith('async_to_lds_')
+        from_lds = fixture.startswith('async_from_lds_')
+        async_copy = from_lds or fixture.startswith('async_to_lds_')
         # Each tuple is the LDS array base, slot stride and transfer width.
         if async_copy:
             arrays = [(0, 4, 1), (128, 4, 4), (256, 8, 8), (512, 16, 16)]
@@ -1062,8 +1072,10 @@ class Driver:
         peer_width = 1 if async_copy else 4
         high_lane = 29 if async_copy else 37
         lanes = [high_lane] if sparse else range(self.args.wave_size)
-        sites = [(2, width) for _, _, width in arrays]
-        sites.extend((1, peer_width if sparse else width) for _, _, width in arrays)
+        transfer = [(1 if from_lds else 2, width) for _, _, width in arrays]
+        peer_kind = 2 if from_lds and not fixture.endswith('_readread') else 1
+        peer = [(peer_kind, peer_width if sparse else width) for _, _, width in arrays]
+        sites = peer + transfer if from_lds else transfer + peer
         assert [(s['access'], s['width']) for s in decoded['sites']] == sites
         (execution,) = decoded['executions']
         writer, reader = execution['rows']
@@ -1084,7 +1096,7 @@ class Driver:
                     offset = base + stride * lane
                     if fixture.endswith('_bounds') and not wave and width == 16:
                         offset += 0x10000
-                    if wave and sparse:
+                    if wave == int(not from_lds) and sparse:
                         offset += width if adjacent else width - peer_width
                     expected.append((index + wave * len(arrays), offset, 1 << lane))
             assert sorted(
@@ -1093,7 +1105,7 @@ class Driver:
             assert all(r['phase'] == int(ordered and wave) for r in row['records'])
 
     def assert_observations(self, decoded, fixture):
-        if fixture.startswith(('direct_lds_', 'async_to_lds_')):
+        if fixture.startswith(('direct_lds_', 'async_to_lds_', 'async_from_lds_')):
             self.assert_transfer_observations(decoded, fixture)
             return
         if fixture.startswith('recording_'):
@@ -1700,7 +1712,7 @@ def parse_target_arguments(parser, argv=None):
     if (args.address_groups_per_site or 4) > args.wave_size:
         parser.error('--address-groups-per-site must not exceed --wave-size')
     two_waves = args.case.startswith(
-        ('atomic_', 'flat_', 'direct_lds_', 'async_to_lds_')
+        ('atomic_', 'flat_', 'direct_lds_', 'async_to_lds_', 'async_from_lds_')
     )
     if args.threads is None:
         args.threads = 2 * args.wave_size if two_waves else 64

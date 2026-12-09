@@ -130,6 +130,11 @@ foreach(
                 async_to_lds_overlap
                 async_to_lds_adjacent
                 async_to_lds_bounds
+                async_from_lds_correct
+                async_from_lds_racy
+                async_from_lds_overlap
+                async_from_lds_adjacent
+                async_from_lds_readread
             )
         endif()
         foreach(
@@ -184,7 +189,9 @@ foreach(
                 set(_case_number 1)
                 set(_includes fixtures/lds_fixture_macros.s)
                 set(_fixture_name ${_case})
-                if(_gpu STREQUAL "gfx1250")
+                if(_case MATCHES "^async_from_lds_")
+                    set(_source fixtures/async_from_lds.s)
+                elseif(_gpu STREQUAL "gfx1250")
                     set(_source fixtures/async_to_lds.s)
                 else()
                     set(_source fixtures/direct_lds.s)
@@ -198,10 +205,12 @@ foreach(
                 endif()
                 if(_case MATCHES "_correct$")
                     set(_layout_options -DCONSAN_ORDERED=1)
-                elseif(_case MATCHES "_(overlap|adjacent|bounds)$")
+                elseif(_case MATCHES "_(overlap|adjacent|bounds|readread)$")
                     set(_layout_options -DCONSAN_SPARSE=1)
                     if(_case MATCHES "_adjacent$")
                         list(APPEND _layout_options -DCONSAN_ADJACENT=1)
+                    elseif(_case MATCHES "_readread$")
+                        list(APPEND _layout_options -DCONSAN_READ_PEER=1)
                     elseif(_case MATCHES "_bounds$")
                         list(APPEND _layout_options -DCONSAN_ASYNC_BOUNDS=1)
                     endif()
