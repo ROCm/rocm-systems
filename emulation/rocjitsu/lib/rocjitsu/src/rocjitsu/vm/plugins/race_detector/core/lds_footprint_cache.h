@@ -49,8 +49,7 @@ public:
     void appendTo(IntervalSet &intervals, uint64_t base) const {
       if (intervals.empty()) {
         intervals.assignFinalizedShifted(
-            std::span<const Interval>(relative_.begin(), relative_.size()),
-            static_cast<int>(base));
+            std::span<const Interval>(relative_.begin(), relative_.size()), static_cast<int>(base));
         return;
       }
       intervals.reserve(intervals.size() + relative_.size());

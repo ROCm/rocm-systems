@@ -328,8 +328,7 @@ void WaveRaceState::satisfyOldestCounterObligations(int count, amdgpu::WaitCount
       const bool ldsWasComplete = events.ldsAccessComplete(eventId);
       satisfied += events.pendingCounterIncrement(eventId, waitCounter);
       eventComplete = detector->satisfyEventWaitCounter(
-          eventId, waitCounter,
-          [&](amdgpu::MemoryCounterObligation obligation, uint8_t following) {
+          eventId, waitCounter, [&](amdgpu::MemoryCounterObligation obligation, uint8_t following) {
             subPendingObligation(obligation, following);
           });
       if (eventComplete) {
