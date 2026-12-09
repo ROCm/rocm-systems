@@ -1,4 +1,5 @@
 #include "inspector_json.h"
+#include "inspector_event_pool.h"
 #include "inspector_ring.h"
 
 #include <inttypes.h>
@@ -60,10 +61,16 @@ static inspectorResult_t inspectorCommInfoHeader(jsonFileOutput* jfo,
 static inspectorResult_t inspectorCommInfoMetaHeader(jsonFileOutput* jfo) {
   JSON_CHK(jsonStartObject(jfo));
   {
-    JSON_CHK(jsonKey(jfo, "inspector_output_format_version")); JSON_CHK(jsonStr(jfo, "v4.3"));
+    JSON_CHK(jsonKey(jfo, "inspector_output_format_version")); JSON_CHK(jsonStr(jfo, "v4.4"));
     JSON_CHK(jsonKey(jfo, "git_rev")); JSON_CHK(jsonStr(jfo, get_git_version_info()));
     JSON_CHK(jsonKey(jfo, "rec_mechanism")); JSON_CHK(jsonStr(jfo, "nccl_profiler_interface"));
     JSON_CHK(jsonKey(jfo, "dump_timestamp_us")); JSON_CHK(jsonUint64(jfo, inspectorGetTime()));
+    // Collectives missing from this output because their channel count arrived as the profiler
+    // descriptor's cap, which only means "that many or more", so their completion cannot be
+    // determined. Carried here rather than only logged: a log message is filtered out unless the
+    // run raised its debug level, and these collectives are absent from the records either way.
+    JSON_CHK(jsonKey(jfo, "unreported_colls_capped_nchannels"));
+    JSON_CHK(jsonUint64(jfo, inspectorEventPoolHeldCollCount()));
     char hostname[256];
     gethostname(hostname, 255);
     JSON_CHK(jsonKey(jfo, "hostname")); JSON_CHK(jsonStr(jfo, hostname));
