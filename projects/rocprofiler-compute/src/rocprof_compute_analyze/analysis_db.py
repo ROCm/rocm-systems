@@ -184,6 +184,7 @@ def filter_dispatch_frame(
 class MetricInfoRow(NamedTuple):
     name: str
     metric_id: str
+    metric_library_id: Optional[str]
     description: Optional[str]
     unit: Optional[str]
     pct_of_peak: bool
@@ -601,6 +602,7 @@ class db_analysis(OmniAnalyze_Base):
                 metric_objs[value.metric_id] = orm.MetricDefinition(
                     name=metric_info.name,
                     metric_id=metric_info.metric_id,
+                    metric_library_id=metric_info.metric_library_id,
                     description=metric_info.description,
                     unit=metric_info.unit,
                     table_name=metric_info.table_name,
@@ -1365,6 +1367,7 @@ class db_analysis(OmniAnalyze_Base):
 
         non_expression_columns = {
             "Metric",
+            "Metric_ID",
             "Unit",
             "Type",
             "Xfer",
@@ -1410,6 +1413,7 @@ class db_analysis(OmniAnalyze_Base):
                 MetricInfoRow(
                     name=row["Metric"],
                     metric_id=metric_id,
+                    metric_library_id=row.get("Metric_ID"),
                     description=descriptions.get(row["Metric"]),
                     unit=row.get("Unit"),
                     pct_of_peak=row.get("Percent of Peak") is True,

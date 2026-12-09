@@ -17,6 +17,12 @@ import utils.utils_common as utils_common
 from utils.utils_common import canonical_config_arch
 
 LISTED_METRIC_IDS = ["0", "2", "2.1", "2.1.0", "2.1.1", "18", "18.1", "18.1.0", "18.2"]
+# The metric library id of each metric of LISTED_METRIC_IDS
+LISTED_LIBRARY_IDS = {
+    "2.1.0": "compute.valu_util",
+    "2.1.1": "compute.valu_insts",
+    "18.1.0": "toy.a",
+}
 LISTED_METRIC_DETAILS = {
     "0": ("Top Stats", "", ""),
     "2": ("System Speed-of-Light", "", ""),
@@ -1064,8 +1070,13 @@ def test_select_listed_ids_rejects_invalid_selection(selection):
 
 
 def test_format_metric_tables():
+    """Each metric shows its metric library id, then its metric view id."""
     output = utils_common.format_metric_tables(
-        LISTED_METRIC_DETAILS, LISTED_METRIC_IDS, {"2": "sol"}, terminal_width=100
+        LISTED_METRIC_DETAILS,
+        LISTED_METRIC_IDS,
+        {"2": "sol"},
+        LISTED_LIBRARY_IDS.get,
+        terminal_width=120,
     )
     lines = output.splitlines()
 
@@ -1075,9 +1086,13 @@ def test_format_metric_tables():
     assert "18.1 Aggregate Stats" in lines
     assert not any(line.startswith("18.2") for line in lines)
     # The long description wraps to fit the terminal width
-    assert max(len(line) for line in lines) <= 100
-    row_start = next(i for i, line in enumerate(lines) if line.startswith("| 2.1.0 "))
-    assert lines[row_start + 1].startswith("|           | ")
+    assert max(len(line) for line in lines) <= 120
+    row_start = next(i for i, line in enumerate(lines) if " | 2.1.0 " in line)
+    cells = [line.split("|")[1:3] for line in lines[row_start : row_start + 2]]
+    assert [[cell.strip() for cell in row] for row in cells] == [
+        ["compute.valu_util", "2.1.0"],
+        ["", ""],
+    ]
 
 
 # =============================================================================
@@ -1194,31 +1209,3 @@ def test_canonical_config_arch_maps_variants_to_shared_dir():
     assert canonical_config_arch("gfx1200") == "gfx120x"
     assert canonical_config_arch("gfx1201") == "gfx120x"
     assert canonical_config_arch("gfx942") == "gfx942"
-
-
-@pytest.mark.parametrize(
-    ("filter_blocks", "selects"),
-    [
-        (None, True),
-        ([], True),
-        (["4"], True),
-        (["roof"], True),
-        (["4.1.1"], True),
-        (["2", "4"], True),
-        (["2", "sol"], False),
-        (["40"], False),
-    ],
-    ids=[
-        "none",
-        "empty",
-        "block_4",
-        "alias",
-        "roofline_metric",
-        "with_other_block",
-        "no_roofline",
-        "block_40",
-    ],
-)
-def test_roofline_selection(filter_blocks, selects):
-    """4, 4.x and the roof alias all count as roofline."""
-    assert utils_common.selects_roofline(filter_blocks) is selects

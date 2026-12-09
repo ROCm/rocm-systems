@@ -856,13 +856,14 @@ def test_calc_metrics_data_builds_rows_and_preserves_schema():
     workload_path = "/fake/workload"
     metric_df = pd.DataFrame(
         {
+            "Metric_ID": ["dispatch.grid_size"],
             "Metric": ["Grid Size"],
             "Avg": [" 10 "],
             "Min": [" 5 "],
             "Max": [" 20 "],
             "Unit": ["Work items"],
         },
-        index=pd.Index(["7.1.0"], name="Metric_ID"),
+        index=pd.Index(["7.1.0"], name="Metric_View_ID"),
     )
     arch_config = schema.ArchConfig()
     # Table 1 has no Metric column and is skipped; table 701 maps to
@@ -894,6 +895,7 @@ def test_calc_metrics_data_builds_rows_and_preserves_schema():
     info = metrics_info[workload_path]
     assert "pct_of_peak" in info.columns
     assert list(info["metric_id"]) == ["7.1.0"]
+    assert list(info["metric_library_id"]) == ["dispatch.grid_size"]
     assert list(info["name"]) == ["Grid Size"]
     assert list(info["table_name"]) == ["Wavefront"]
     assert list(info["sub_table_name"]) == ["Wavefront Launch Stats"]
@@ -1902,6 +1904,7 @@ def test_run_analysis_keeps_mixed_counter_and_pc_sampling_ownership(
             {
                 "name": "Counter metric",
                 "metric_id": "1.1",
+                "metric_library_id": "toy.counter",
                 "description": "Counter-derived value",
                 "unit": "cycles",
                 "table_name": "Counter",
@@ -3705,3 +3708,52 @@ def test_run_analysis_stores_null_for_an_arch_without_a_layout(db_session, tmp_p
     # Also covers a layout file skipped as broken
     workload = run_memory_chart_workload(tmp_path, "gfx1030")
     assert workload.memory_chart_layout_extdata is None
+
+
+# =============================================================================
+# Metric library ids
+# =============================================================================
+
+
+def test_metric_views_show_the_metric_library_id_of_each_value(db_session, tmp_path):
+    """Each kernel and workload value shows the metric library id of its metric."""
+    expected = {
+        ("18.1.0", "Avg"): "toy.hit",
+        ("18.2.5", "Expression"): "toy.chan_rd",
+    }
+    library_ids = {"18.1.0": "toy.hit", "18.2.5": "toy.chan_rd"}
+    workload_path = str(tmp_path)
+    analyzer = make_counter_backed_database_analyzer(workload_path, [], [])
+    analyzer._metrics_info_data_per_workload = {
+        workload_path: pd.DataFrame([
+            {
+                "name": "Channel 5",
+                "metric_id": metric_id,
+                "metric_library_id": library_id,
+                "description": None,
+                "unit": None,
+                "table_name": "L2 Cache (per Channel)",
+                "sub_table_name": "L2 Requests",
+            }
+            for metric_id, library_id in library_ids.items()
+        ])
+    }
+    values = [
+        {"metric_id": metric_id, "value_name": value_name, "value": 1.0}
+        for metric_id, value_name in expected
+    ]
+    analyzer._kernel_values_data_per_workload = {
+        workload_path: pd.DataFrame(values).assign(kernel_name="vecCopy")
+    }
+    analyzer._workload_values_data_per_workload = {workload_path: pd.DataFrame(values)}
+
+    run_analysis_with_existing_database(analyzer)
+    orm.Database.create_views()
+
+    for view in ("compute_kernel_metric_view", "compute_workload_metric_view"):
+        rows = db_session.execute(
+            text(f"SELECT metric_id, value_name, metric_library_id FROM {view}")
+        ).all()
+        assert {(view_id, name): library_id for view_id, name, library_id in rows} == (
+            expected
+        )

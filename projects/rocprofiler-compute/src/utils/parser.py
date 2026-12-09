@@ -16,7 +16,12 @@ from pc_sampling.pc_sampling_analysis import (
     detect_pc_sampling_method,
     load_aggregated_pc_sampling,
 )
-from rocprof_compute_soc.metric_views.loader import convert_filter_blocks_to_panel_ids
+from rocprof_compute_soc.metric_views.loader import (
+    MetricIdMap,
+    check_block_args,
+    selected_panel_ids,
+    selected_view_ids,
+)
 from utils import schema
 from utils.file_io import validate_kernel_filter_ids
 from utils.logger import console_error, console_warning, demarcate
@@ -25,7 +30,6 @@ from utils.specs import MachineSpecs
 from utils.utils_analysis import pass_tables_on_rows
 from utils.utils_common import (
     MEMBW_ANALYSIS_PANEL_ID,
-    METRIC_ID_RE,
     SUPPORTED_FIELD,
     convert_metric_id_to_panel_info,
     expand_placeholder_ranges,
@@ -63,10 +67,10 @@ def build_dfs(
     profiling_config: dict[str, Any],
     arch: Optional[str] = None,
 ) -> None:
-    """Build a dataframe template for each table in each panel. Analyze-mode
-    filter_metrics overrides profile-mode filter_blocks; tables that fail the
-    active filter are omitted from arch_configs.dfs. Alias tokens (e.g. "lds",
-    "roofline") in either filter are resolved against arch's panel aliases.
+    """Build a dataframe template for each table in each panel. Analyze -b
+    overrides the -b that the workload saved, and tables that fail the filter are
+    left out of arch_configs.dfs. A block alias selects its block, and a metric id
+    such as compute.salu_util selects each metric that shows it.
     """
 
     simple_box = {
@@ -81,16 +85,16 @@ def build_dfs(
     dfs_type: dict[int, str] = {}
     dfs_expressions: dict[int, list[str]] = {}
 
-    if filter_metrics:
-        numeric_tokens = [t for t in filter_metrics if METRIC_ID_RE.match(str(t))]
-        alias_tokens = [t for t in filter_metrics if not METRIC_ID_RE.match(str(t))]
-        user_metric_filter: Optional[list[str]] = numeric_tokens or None
-        profile_panel_filter: set[int] = convert_filter_blocks_to_panel_ids(
-            alias_tokens, arch
-        )
+    id_map = MetricIdMap.for_arch(arch) if arch else None
+    user_metric_filter: Optional[list[str]] = None
+    profile_panel_filter: set[int] = set()
+    if filter_metrics and arch:
+        check_block_args(filter_metrics, arch)
+        user_metric_filter = selected_view_ids(filter_metrics, arch)
+    elif filter_metrics:
+        user_metric_filter = list(map(str, filter_metrics))
     else:
-        user_metric_filter = None
-        profile_panel_filter = convert_filter_blocks_to_panel_ids(
+        profile_panel_filter = selected_panel_ids(
             profiling_config.get("filter_blocks", []), arch
         )
 
@@ -117,6 +121,7 @@ def build_dfs(
                         panel_id=panel_id,
                         user_metric_filter=user_metric_filter,
                         profile_panel_filter=profile_panel_filter,
+                        id_map=id_map,
                     )
                     # Filter excluded every metric in this panel; skip the empty table.
                     if data_config["metric"] and df.empty:
@@ -184,15 +189,22 @@ def _build_metric_table_df(
     panel_id: int,
     user_metric_filter: Optional[list[str]],
     profile_panel_filter: set[int],
+    id_map: Optional[MetricIdMap],
 ) -> tuple[pd.DataFrame, list[str]]:
     """Build the metric_table dataframe and its list of formula strings for
-    data_config, dropping rows the active filter excludes.
+    data_config, without the metrics that the filter leaves out. Each metric gets
+    its metric view id as the index and its metric library id (id_map) in the
+    Metric_ID column.
     """
     table_id = data_config["id"]
     table_data_source_idx = format_table_id(table_id)
     is_simple_box = is_simple_box_table(data_config)
 
-    headers: list[str] = ["Metric_ID", data_config["header"]["metric"]]
+    headers: list[str] = [
+        "Metric_View_ID",
+        "Metric_ID",
+        data_config["header"]["metric"],
+    ]
     value_keys = metric_value_keys(data_config)
     if is_simple_box:
         headers.extend(simple_box)
@@ -216,7 +228,8 @@ def _build_metric_table_df(
         ):
             continue
 
-        values: list[Any] = [metric_idx, key]
+        library_id = id_map.library_id(metric_idx) if id_map else None
+        values: list[Any] = [metric_idx, library_id, key]
         for k, v in entries.items():
             if is_simple_box and k == "expr":
                 values.extend(
@@ -229,7 +242,7 @@ def _build_metric_table_df(
         rows.append(values)
 
     df = pd.DataFrame(rows, columns=headers)
-    df.set_index("Metric_ID", inplace=True)
+    df.set_index("Metric_View_ID", inplace=True)
     return df, expressions
 
 

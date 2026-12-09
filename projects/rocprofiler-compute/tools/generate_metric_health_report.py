@@ -47,7 +47,7 @@ if str(SRC) not in sys.path:
 
 from rocprof_compute_soc.metric_views.analysis_views import arch_panel_configs
 from rocprof_compute_soc.metric_views.loader import (
-    iter_view_rows,
+    iter_view_metrics,
     load_views,
     view_metric_ids,
 )
@@ -710,7 +710,7 @@ def count_view_metric_entries(config_arch: str) -> Tuple[int, int]:
     """Return the number of metric table entries in the arch's views, and the
     number of distinct metrics they show."""
     views = load_views(config_arch)
-    return sum(1 for _ in iter_view_rows(views)), len(view_metric_ids(views))
+    return sum(1 for _ in iter_view_metrics(views)), len(view_metric_ids(views))
 
 
 def build_total_note(

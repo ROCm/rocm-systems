@@ -3,12 +3,13 @@
 
 """Unit tests for metric_views/loader.py: reading the view files of an arch."""
 
+import common
 import pytest
 
 import config
 from rocprof_compute_soc.metric_views import loader
 
-# A view file with a metric table and a table with a metric per column.
+# A view file with a metric table and a per-channel table.
 VIEW_TEXT = """\
 view: Compute
 tables:
@@ -22,13 +23,10 @@ tables:
 - title: Per Channel
   header:
     metric: Metric
-    read: Read
-    write: Write
+    expr: Expression
   metrics:
-  - label: Channel ::_1
-    columns:
-      read: toy.rd
-      write: null
+  - metric: toy.rd
+    label: Channel ::_1
 """
 
 
@@ -53,7 +51,7 @@ LISTED_VIEWS = {
                 "title": "Per Channel",
                 "header": {"metric": "Metric", "read": "Read"},
                 "placeholder_range": {"::_1": "$total_l2_chan"},
-                "metrics": [{"label": "Channel ::_1", "columns": {"read": "toy.rd"}}],
+                "metrics": [{"label": "Channel ::_1", "metric": "toy.rd"}],
             },
         ],
     },
@@ -77,8 +75,8 @@ def write_view(views_dir, file_name):
 
 
 def test_load_views_numbers_rows_by_position(tmp_path, monkeypatch):
-    """The built-in views come first, the file name gives the panel id, and a row
-    id is its table's position and its own."""
+    """The built-in views come first, the file name gives the panel id, and a metric
+    view id is the position of the table and of the metric."""
     monkeypatch.setattr(config, "metric_views_dir", tmp_path)
     write_view(tmp_path, "1100_compute.yaml")
 
@@ -86,12 +84,11 @@ def test_load_views_numbers_rows_by_position(tmp_path, monkeypatch):
 
     assert list(views) == [0, 100, 1100]
     assert [
-        (row_id, loader.row_metric_ids(row))
-        for row_id, row in loader.iter_view_rows(views)
+        (view_id, entry["metric"]) for view_id, entry in loader.iter_view_metrics(views)
     ] == [
-        ("11.1.0", ["toy.ipc"]),
-        ("11.1.1", ["toy.busy"]),
-        ("11.2.0", ["toy.rd"]),
+        ("11.1.0", "toy.ipc"),
+        ("11.1.1", "toy.busy"),
+        ("11.2.0", "toy.rd"),
     ]
 
 
@@ -106,8 +103,12 @@ def test_load_views_rejects_a_file_name_without_a_panel_id(tmp_path, monkeypatch
 def test_get_arch_alias_to_panel_id_maps_view_aliases_to_block_ids(monkeypatch):
     """A view without an alias has none, and an arch without a metric library has
     no aliases."""
-    views = {0: {"alias": "topstats"}, 1100: {"alias": "pipe"}, 1200: {}}
-    monkeypatch.setattr(loader, "load_views", lambda arch: views)
+    views = {
+        0: {"alias": "topstats", "tables": []},
+        1100: {"alias": "pipe", "tables": []},
+        1200: {"tables": []},
+    }
+    common.use_views(monkeypatch, views)
 
     assert loader.get_arch_alias_to_panel_id("gfx942") == {
         "topstats": "0",
@@ -135,6 +136,104 @@ def test_metric_details_lists_a_metric_per_channel_with_sys_info():
 
     channels = {key: value for key, value in details.items() if key.startswith("11.2.")}
     assert channels == {
-        "11.2.0": ("Channel 0", "", ""),
-        "11.2.1": ("Channel 1", "", ""),
+        "11.2.0": ("Channel 0", "", "Read bandwidth."),
+        "11.2.1": ("Channel 1", "", "Read bandwidth."),
     }
+
+
+@pytest.mark.parametrize(
+    ("block_args", "selects"),
+    [
+        pytest.param(None, True, id="none"),
+        pytest.param([], True, id="empty"),
+        pytest.param(["4"], True, id="block_4"),
+        pytest.param(["4.1"], True, id="table"),
+        pytest.param(["roof"], True, id="alias"),
+        pytest.param(["toy.bw"], True, id="metric_only_roofline_shows"),
+        pytest.param(["toy.flops"], True, id="metric_roofline_also_shows"),
+        pytest.param(["2.1.1"], False, id="metric_view_id_of_another_block"),
+        pytest.param(["2", "sol"], False, id="no_roofline"),
+        pytest.param(["40"], False, id="block_40"),
+    ],
+)
+def test_roofline_selection(monkeypatch, block_args, selects):
+    common.use_toy_views(monkeypatch)
+    assert loader.selects_roofline(block_args, "gfx942") is selects
+
+
+@pytest.mark.parametrize(
+    ("block_args", "panel_ids"),
+    [
+        (["30"], {3000}),
+        (["30.1"], {3000}),
+        (["30.1.0"], {3000}),
+        (["membw"], {3000}),
+        (["toy.stall"], {3000}),
+        (["toy.busy"], {200, 1100}),
+        (["2.1.5", "cu"], {200, 1100}),
+        (["toy.none", "bogus"], set()),
+    ],
+)
+def test_selected_panel_ids_skip_unknown_ids(monkeypatch, block_args, panel_ids):
+    """A metric view id selects its panel even when the metric views no longer
+    have it, and unknown metric ids and aliases select nothing."""
+    common.use_toy_views(monkeypatch)
+    assert loader.selected_panel_ids(block_args, "gfx942") == panel_ids
+
+
+def test_metric_id_map_maps_both_ways(monkeypatch):
+    """A metric view id may have leading zeros, and each channel of a per-channel
+    table shows the metric of its table."""
+    common.use_toy_views(monkeypatch)
+    id_map = loader.MetricIdMap.for_arch("gfx942")
+    assert id_map.library_ids("02.1") == ["toy.busy", "toy.flops"]
+    assert id_map.library_id("18.2.7") == "toy.chan_rd"
+    assert id_map.view_ids("toy.flops") == ["2.1.1", "4.1.1"]
+    assert id_map.view_ids("toy.chan_rd") == ["18.2"]
+
+
+def test_selected_view_ids(monkeypatch):
+    common.use_toy_views(monkeypatch)
+    block_args = ["toy.flops", "sol", "11.1.0", "bogus"]
+    assert loader.selected_view_ids(block_args, "gfx942") == [
+        "2.1.1",
+        "4.1.1",
+        "2",
+        "11.1.0",
+    ]
+
+
+def test_selected_library_ids(monkeypatch):
+    common.use_toy_views(monkeypatch)
+    block_args = ["11", "2.1.1", "sol", "toy.busy", "18.2.3"]
+    assert loader.selected_library_ids(block_args, "gfx942") == [
+        "toy.busy",
+        "toy.unit_avg",
+        "toy.unit_max",
+        "toy.flops",
+        "toy.chan_rd",
+    ]
+
+
+def test_unknown_metric_id_names_the_id_and_arch(monkeypatch):
+    common.use_toy_views(monkeypatch, "gfx1151")
+    error = common.patch_console(
+        monkeypatch, "rocprof_compute_soc.metric_views.loader", "error"
+    )["error"]
+    loader.check_block_args(["sol", "toy.busy", "toy.none"], "gfx1151")
+    message = error.call_args.args[0]
+    assert "'toy.none'" in message and "gfx115x" in message
+
+
+def test_metric_view_ids_of_metrics_are_deprecated(monkeypatch):
+    """Block and table ids are not deprecated. A metric view id of a metric is,
+    also for one channel of a per-channel table."""
+    common.use_toy_views(monkeypatch)
+    warning = common.patch_console(
+        monkeypatch, "rocprof_compute_soc.metric_views.loader", "warning"
+    )
+    loader.check_block_args(["11", "11.2", "2.1.1", "18.2.5", "sol"], "gfx942")
+    assert [call.args[0] for call in warning["warning"].call_args_list] == [
+        "Metric view id '2.1.1' is deprecated. Use metric id 'toy.flops' instead.",
+        "Metric view id '18.2.5' is deprecated. Use metric id 'toy.chan_rd' instead.",
+    ]
