@@ -686,6 +686,16 @@ public:
 
   bool observes_register_hazards() const { return observes_register_hazards_; }
 
+  bool observes_register_hazards_fast(const amdgpu::Wavefront &wf) const {
+    if (!observes_register_hazards_) {
+      return false;
+    }
+    if (has_hot_hook_subscription_cache(&wf)) {
+      return wf.hot_hook_observes_register_hazards_;
+    }
+    return observes_register_hazards(wf);
+  }
+
   [[gnu::cold]] RJ_NOINLINE bool observes_register_hazards(const amdgpu::Wavefront &wf) const {
     if (!observes_register_hazards_) {
       return false;
@@ -847,17 +857,21 @@ private:
   static void invalidate_hot_hook_subscription_cache(amdgpu::Wavefront &wf) {
     wf.hot_hook_subscriptions_valid_ = false;
     wf.hot_hook_observer_count_ = 0;
+    wf.hot_hook_observes_register_hazards_ = false;
   }
 
   void publish_hot_hook_subscription_cache(amdgpu::Wavefront &wf) const {
     wf.hot_hook_subscriptions_.resize(plugins_.size());
     uint32_t observers = 0;
+    bool hazard_observers = false;
     for (size_t index = 0; index != plugins_.size(); ++index) {
       const bool observes = plugins_[index].plugin->observes_hot_hooks_for_wavefront(&wf);
       wf.hot_hook_subscriptions_[index] = static_cast<uint8_t>(observes);
       observers += static_cast<uint32_t>(observes);
+      hazard_observers |= observes && plugins_[index].hazards != nullptr;
     }
     wf.hot_hook_observer_count_ = observers;
+    wf.hot_hook_observes_register_hazards_ = hazard_observers;
     wf.hot_hook_subscriptions_valid_ = true;
   }
 
