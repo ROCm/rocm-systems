@@ -44,8 +44,9 @@ RUN set -euo pipefail; \
         # GCC 13 (libstdc++ 13) provides <format>, which hipFILE needs. Ubuntu 22.04 only ships
         # up to GCC 12, so take it from the toolchain PPA. amdclang++ selects the newest GCC
         # installation, so ROCm clang builds use libstdc++ 13; g++ stays at the version the
-        # workflow selects with update-alternatives.
-        add-apt-repository -y ppa:ubuntu-toolchain-r/test && \
+        # workflow selects with update-alternatives. Retry because adding a PPA queries Launchpad,
+        # which sometimes answers with a gateway timeout.
+        for i in 1 2 3 4 5; do add-apt-repository -y ppa:ubuntu-toolchain-r/test && break; [ $i -lt 5 ] && sleep 30; done && \
         apt-get update && \
         apt-get install -y g++-13 && \
         # Remove git 2.17.1 from base image before installing new version.
@@ -83,7 +84,19 @@ RUN set -euo pipefail; \
         dnf install -y libsqlite3x-devel openmpi-devel elfutils-devel; \
         # gcc-toolset-13 provides libstdc++ 13 with <format>, which hipFILE needs. amdclang++
         # finds /opt/rh/gcc-toolset-* and selects the newest; PATH keeps gcc-toolset-11 for g++.
-        dnf install -y gcc-toolset-13-gcc-c++; \
+        # The image is not registered and cannot reach the internal RHEL mirror, so install it
+        # from Red Hat's public UBI repositories, for this command only. Exclude glibc so that
+        # the image keeps the glibc of its RHEL minor release; gcc-toolset-13 does not need a
+        # newer one.
+        RHEL_MAJOR=$(source /etc/os-release; echo ${VERSION_ID%%.*}); \
+        UBI_URL=https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi${RHEL_MAJOR}/${RHEL_MAJOR}/x86_64; \
+        RH_KEY=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-redhat-release; \
+        dnf install -y --setopt=install_weak_deps=False --exclude='glibc*' \
+            --repofrompath=ubi-baseos-gcc13,${UBI_URL}/baseos/os \
+            --repofrompath=ubi-appstream-gcc13,${UBI_URL}/appstream/os \
+            --setopt=ubi-baseos-gcc13.gpgcheck=1 --setopt=ubi-baseos-gcc13.gpgkey=${RH_KEY} \
+            --setopt=ubi-appstream-gcc13.gpgcheck=1 --setopt=ubi-appstream-gcc13.gpgkey=${RH_KEY} \
+            gcc-toolset-13-gcc-c++; \
         python3 -m pip install -U awscli pipx; \
         python3 -m venv rocprofiler-sdk; \
         source rocprofiler-sdk/bin/activate; \
