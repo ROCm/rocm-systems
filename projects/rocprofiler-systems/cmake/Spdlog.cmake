@@ -78,14 +78,3 @@ else()
         INTERFACE spdlog::spdlog rocprofiler-systems::rocprofiler-systems-fmt
     )
 endif()
-
-# an external spdlog archive may not be built with hidden visibility, so keep its
-# symbols out of the dynamic symbol table of every shared library that links it
-get_target_property(_spdlog_type spdlog::spdlog TYPE)
-if(_spdlog_type STREQUAL "STATIC_LIBRARY")
-    target_link_options(
-        rocprofiler-systems-spdlog
-        INTERFACE
-            $<BUILD_INTERFACE:LINKER:--exclude-libs,$<TARGET_LINKER_FILE_NAME:spdlog::spdlog>>
-    )
-endif()
