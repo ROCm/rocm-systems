@@ -104,7 +104,10 @@ ParserResult Av1VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
                 break;
             }
             case kObuSequenceHeader: {
-                ParseSequenceHeaderObu(pic_data_buffer_ptr_ + obu_byte_offset_, obu_size_);
+                if ((ret = ParseSequenceHeaderObu(pic_data_buffer_ptr_ + obu_byte_offset_, obu_size_)) != PARSER_OK) {
+                    FunctionExitLog(g_rocdec_logger);
+                    return ret;
+                }
                 break;
             }
             case kObuFrameHeader: {
@@ -827,11 +830,13 @@ ParserResult Av1VideoParser::ParseSequenceHeaderObu(uint8_t *p_stream, size_t si
     Av1SequenceHeader *p_seq_header = &seq_header_;
     size_t offset = 0;  // current bit offset
 
+    obu_data_size_in_bits_ = size * 8;
+    bitstream_overrun_ = false;
     memset(p_seq_header, 0, sizeof(Av1SequenceHeader));
-    p_seq_header->seq_profile = Parser::ReadBits(p_stream, offset, 3);
+    p_seq_header->seq_profile = ReadBitsChecked(p_stream, offset, 3);
     CHECK_ALLOWED_MAX("seq_profile", p_seq_header->seq_profile, 2);
-    p_seq_header->still_picture = Parser::GetBit(p_stream, offset);
-    p_seq_header->reduced_still_picture_header = Parser::GetBit(p_stream, offset);
+    p_seq_header->still_picture = GetBitChecked(p_stream, offset);
+    p_seq_header->reduced_still_picture_header = GetBitChecked(p_stream, offset);
     if (p_seq_header->reduced_still_picture_header == 1 && p_seq_header->still_picture != 1) {
         ErrorLog(g_rocdec_logger, "If reduced_still_picture_header is 1, still_picture is required to be 1.");
         return PARSER_WRONG_STATE;
@@ -843,44 +848,44 @@ ParserResult Av1VideoParser::ParseSequenceHeaderObu(uint8_t *p_stream, size_t si
         p_seq_header->initial_display_delay_present_flag = 0;
         p_seq_header->operating_points_cnt_minus_1 = 0;
         p_seq_header->operating_point_idc[0] = 0;
-        p_seq_header->seq_level_idx[0] = Parser::ReadBits(p_stream, offset, 5);
+        p_seq_header->seq_level_idx[0] = ReadBitsChecked(p_stream, offset, 5);
         p_seq_header->seq_tier[0] = 0;
         p_seq_header->decoder_model_present_for_this_op[0] = 0;
         p_seq_header->initial_display_delay_present_for_this_op[0] = 0;
     } else {
-        p_seq_header->timing_info_present_flag = Parser::GetBit(p_stream, offset);
+        p_seq_header->timing_info_present_flag = GetBitChecked(p_stream, offset);
         if (p_seq_header->timing_info_present_flag) {
             // timing_info()
-            p_seq_header->timing_info.num_units_in_display_tick = Parser::ReadBits(p_stream, offset, 32);
+            p_seq_header->timing_info.num_units_in_display_tick = ReadBitsChecked(p_stream, offset, 32);
             if (p_seq_header->timing_info.num_units_in_display_tick == 0) {
                 ErrorLog(g_rocdec_logger, "num_units_in_display_tick is 0.");
                 return PARSER_WRONG_STATE;
             }
-            p_seq_header->timing_info.time_scale = Parser::ReadBits(p_stream, offset, 32);
+            p_seq_header->timing_info.time_scale = ReadBitsChecked(p_stream, offset, 32);
             if (p_seq_header->timing_info.time_scale == 0) {
                 ErrorLog(g_rocdec_logger, "time_scale is 0.");
                 return PARSER_WRONG_STATE;
             }
-            p_seq_header->timing_info.equal_picture_interval = Parser::GetBit(p_stream, offset);
+            p_seq_header->timing_info.equal_picture_interval = GetBitChecked(p_stream, offset);
             if (p_seq_header->timing_info.equal_picture_interval) {
                 p_seq_header->timing_info.num_ticks_per_picture_minus_1 = ReadUVLC(p_stream, offset);
             }
 
-            p_seq_header->decoder_model_info_present_flag = Parser::GetBit(p_stream, offset);
+            p_seq_header->decoder_model_info_present_flag = GetBitChecked(p_stream, offset);
             if (p_seq_header->decoder_model_info_present_flag) {
-                p_seq_header->decoder_model_info.buffer_delay_length_minus_1 = Parser::ReadBits(p_stream, offset, 5);
-                p_seq_header->decoder_model_info.num_units_in_decoding_tick = Parser::ReadBits(p_stream, offset, 32);
-                p_seq_header->decoder_model_info.buffer_removal_time_length_minus_1 = Parser::ReadBits(p_stream, offset, 5);
-                p_seq_header->decoder_model_info.frame_presentation_time_length_minus_1 = Parser::ReadBits(p_stream, offset, 5);
+                p_seq_header->decoder_model_info.buffer_delay_length_minus_1 = ReadBitsChecked(p_stream, offset, 5);
+                p_seq_header->decoder_model_info.num_units_in_decoding_tick = ReadBitsChecked(p_stream, offset, 32);
+                p_seq_header->decoder_model_info.buffer_removal_time_length_minus_1 = ReadBitsChecked(p_stream, offset, 5);
+                p_seq_header->decoder_model_info.frame_presentation_time_length_minus_1 = ReadBitsChecked(p_stream, offset, 5);
             }
         } else {
             p_seq_header->decoder_model_info_present_flag = 0;
         }
 
-        p_seq_header->initial_display_delay_present_flag = Parser::GetBit(p_stream, offset);
-        p_seq_header->operating_points_cnt_minus_1 = Parser::ReadBits(p_stream, offset, 5);
+        p_seq_header->initial_display_delay_present_flag = GetBitChecked(p_stream, offset);
+        p_seq_header->operating_points_cnt_minus_1 = ReadBitsChecked(p_stream, offset, 5);
         for (int i = 0; i < p_seq_header->operating_points_cnt_minus_1 + 1; i++) {
-            p_seq_header->operating_point_idc[i] = Parser::ReadBits(p_stream, offset, 12);
+            p_seq_header->operating_point_idc[i] = ReadBitsChecked(p_stream, offset, 12);
             if (i > 0) {
                 for (int j = 0; j < i - 1; j++) {
                     if (p_seq_header->operating_point_idc[i] == p_seq_header->operating_point_idc[j]) {
@@ -889,28 +894,28 @@ ParserResult Av1VideoParser::ParseSequenceHeaderObu(uint8_t *p_stream, size_t si
                     }
                 }
             }
-            p_seq_header->seq_level_idx[i] = Parser::ReadBits(p_stream, offset, 5);
+            p_seq_header->seq_level_idx[i] = ReadBitsChecked(p_stream, offset, 5);
             if (p_seq_header->seq_level_idx[i] > 7) {
-                p_seq_header->seq_tier[i] = Parser::GetBit(p_stream, offset);
+                p_seq_header->seq_tier[i] = GetBitChecked(p_stream, offset);
             } else {
                 p_seq_header->seq_tier[i] = 0;
             }
 
             if (p_seq_header->decoder_model_info_present_flag) {
-                p_seq_header->decoder_model_present_for_this_op[i] = Parser::GetBit(p_stream, offset);
+                p_seq_header->decoder_model_present_for_this_op[i] = GetBitChecked(p_stream, offset);
                 if (p_seq_header->decoder_model_present_for_this_op[i]) {
-                    p_seq_header->operating_parameters_info[i].decoder_buffer_delay = Parser::ReadBits(p_stream, offset, p_seq_header->decoder_model_info.buffer_delay_length_minus_1 + 1);
-                    p_seq_header->operating_parameters_info[i].encoder_buffer_delay = Parser::ReadBits(p_stream, offset, p_seq_header->decoder_model_info.buffer_delay_length_minus_1 + 1);
-                    p_seq_header->operating_parameters_info[i].low_delay_mode_flag = Parser::GetBit(p_stream, offset);
+                    p_seq_header->operating_parameters_info[i].decoder_buffer_delay = ReadBitsChecked(p_stream, offset, p_seq_header->decoder_model_info.buffer_delay_length_minus_1 + 1);
+                    p_seq_header->operating_parameters_info[i].encoder_buffer_delay = ReadBitsChecked(p_stream, offset, p_seq_header->decoder_model_info.buffer_delay_length_minus_1 + 1);
+                    p_seq_header->operating_parameters_info[i].low_delay_mode_flag = GetBitChecked(p_stream, offset);
                 }
             } else {
                 p_seq_header->decoder_model_present_for_this_op[i] = 0;
             }
 
             if (p_seq_header->initial_display_delay_present_flag) {
-                p_seq_header->initial_display_delay_present_for_this_op[i] = Parser::GetBit(p_stream, offset);
+                p_seq_header->initial_display_delay_present_for_this_op[i] = GetBitChecked(p_stream, offset);
                 if (p_seq_header->initial_display_delay_present_for_this_op[i]) {
-                    p_seq_header->initial_display_delay_minus_1[i] = Parser::ReadBits(p_stream, offset, 4);
+                    p_seq_header->initial_display_delay_minus_1[i] = ReadBitsChecked(p_stream, offset, 4);
                 }
             }
         }
@@ -918,22 +923,22 @@ ParserResult Av1VideoParser::ParseSequenceHeaderObu(uint8_t *p_stream, size_t si
 
     // Todo: Choose operating point.
 
-    p_seq_header->frame_width_bits_minus_1 = Parser::ReadBits(p_stream, offset, 4);
-    p_seq_header->frame_height_bits_minus_1 = Parser::ReadBits(p_stream, offset, 4);
-    p_seq_header->max_frame_width_minus_1 = Parser::ReadBits(p_stream, offset, p_seq_header->frame_width_bits_minus_1 + 1);
-    p_seq_header->max_frame_height_minus_1 = Parser::ReadBits(p_stream, offset, p_seq_header->frame_height_bits_minus_1 + 1);
+    p_seq_header->frame_width_bits_minus_1 = ReadBitsChecked(p_stream, offset, 4);
+    p_seq_header->frame_height_bits_minus_1 = ReadBitsChecked(p_stream, offset, 4);
+    p_seq_header->max_frame_width_minus_1 = ReadBitsChecked(p_stream, offset, p_seq_header->frame_width_bits_minus_1 + 1);
+    p_seq_header->max_frame_height_minus_1 = ReadBitsChecked(p_stream, offset, p_seq_header->frame_height_bits_minus_1 + 1);
     if (p_seq_header->reduced_still_picture_header) {
         p_seq_header->frame_id_numbers_present_flag = 0;
     } else {
-        p_seq_header->frame_id_numbers_present_flag = Parser::GetBit(p_stream, offset);
+        p_seq_header->frame_id_numbers_present_flag = GetBitChecked(p_stream, offset);
     }
     if (p_seq_header->frame_id_numbers_present_flag) {
-        p_seq_header->delta_frame_id_length_minus_2 = Parser::ReadBits(p_stream, offset, 4);
-        p_seq_header->additional_frame_id_length_minus_1 = Parser::ReadBits(p_stream, offset, 3);
+        p_seq_header->delta_frame_id_length_minus_2 = ReadBitsChecked(p_stream, offset, 4);
+        p_seq_header->additional_frame_id_length_minus_1 = ReadBitsChecked(p_stream, offset, 3);
     }
-    p_seq_header->use_128x128_superblock = Parser::GetBit(p_stream, offset);
-    p_seq_header->enable_filter_intra = Parser::GetBit(p_stream, offset);
-    p_seq_header->enable_intra_edge_filter = Parser::GetBit(p_stream, offset);
+    p_seq_header->use_128x128_superblock = GetBitChecked(p_stream, offset);
+    p_seq_header->enable_filter_intra = GetBitChecked(p_stream, offset);
+    p_seq_header->enable_intra_edge_filter = GetBitChecked(p_stream, offset);
 
     if (p_seq_header->reduced_still_picture_header) {
         p_seq_header->enable_interintra_compound = 0;
@@ -947,51 +952,57 @@ ParserResult Av1VideoParser::ParseSequenceHeaderObu(uint8_t *p_stream, size_t si
         p_seq_header->seq_force_integer_mv = SELECT_INTEGER_MV;
         p_seq_header->order_hint_bits = 0;
     } else {
-        p_seq_header->enable_interintra_compound = Parser::GetBit(p_stream, offset);
-        p_seq_header->enable_masked_compound = Parser::GetBit(p_stream, offset);
-        p_seq_header->enable_warped_motion = Parser::GetBit(p_stream, offset);
-        p_seq_header->enable_dual_filter = Parser::GetBit(p_stream, offset);
-        p_seq_header->enable_order_hint = Parser::GetBit(p_stream, offset);
+        p_seq_header->enable_interintra_compound = GetBitChecked(p_stream, offset);
+        p_seq_header->enable_masked_compound = GetBitChecked(p_stream, offset);
+        p_seq_header->enable_warped_motion = GetBitChecked(p_stream, offset);
+        p_seq_header->enable_dual_filter = GetBitChecked(p_stream, offset);
+        p_seq_header->enable_order_hint = GetBitChecked(p_stream, offset);
         if (p_seq_header->enable_order_hint) {
-            p_seq_header->enable_jnt_comp = Parser::GetBit(p_stream, offset);
-            p_seq_header->enable_ref_frame_mvs = Parser::GetBit(p_stream, offset);
+            p_seq_header->enable_jnt_comp = GetBitChecked(p_stream, offset);
+            p_seq_header->enable_ref_frame_mvs = GetBitChecked(p_stream, offset);
         } else {
             p_seq_header->enable_jnt_comp = 0;
             p_seq_header->enable_ref_frame_mvs = 0;
         }
 
-        p_seq_header->seq_choose_screen_content_tools = Parser::GetBit(p_stream, offset);
+        p_seq_header->seq_choose_screen_content_tools = GetBitChecked(p_stream, offset);
         if (p_seq_header->seq_choose_screen_content_tools) {
             p_seq_header->seq_force_screen_content_tools = SELECT_SCREEN_CONTENT_TOOLS;
         } else {
-            p_seq_header->seq_force_screen_content_tools = Parser::GetBit(p_stream, offset);
+            p_seq_header->seq_force_screen_content_tools = GetBitChecked(p_stream, offset);
         }
         if (p_seq_header->seq_force_screen_content_tools > 0) {
-            p_seq_header->seq_choose_integer_mv = Parser::GetBit(p_stream, offset);
+            p_seq_header->seq_choose_integer_mv = GetBitChecked(p_stream, offset);
             if (p_seq_header->seq_choose_integer_mv) {
                 p_seq_header->seq_force_integer_mv = SELECT_INTEGER_MV;
             } else {
-                p_seq_header->seq_force_integer_mv = Parser::GetBit(p_stream, offset);
+                p_seq_header->seq_force_integer_mv = GetBitChecked(p_stream, offset);
             }
         } else {
             p_seq_header->seq_force_integer_mv = SELECT_INTEGER_MV;
         }
 
         if (p_seq_header->enable_order_hint) {
-            p_seq_header->order_hint_bits_minus_1 = Parser::ReadBits(p_stream, offset, 3);
+            p_seq_header->order_hint_bits_minus_1 = ReadBitsChecked(p_stream, offset, 3);
             p_seq_header->order_hint_bits = p_seq_header->order_hint_bits_minus_1 + 1;
         } else {
             p_seq_header->order_hint_bits = 0;
         }
     }
 
-    p_seq_header->enable_superres = Parser::GetBit(p_stream, offset);
-    p_seq_header->enable_cdef = Parser::GetBit(p_stream, offset);
-    p_seq_header->enable_restoration = Parser::GetBit(p_stream, offset);
+    p_seq_header->enable_superres = GetBitChecked(p_stream, offset);
+    p_seq_header->enable_cdef = GetBitChecked(p_stream, offset);
+    p_seq_header->enable_restoration = GetBitChecked(p_stream, offset);
 
     ParseColorConfig(p_stream, offset, p_seq_header);
 
-    p_seq_header->film_grain_params_present = Parser::GetBit(p_stream, offset);
+    p_seq_header->film_grain_params_present = GetBitChecked(p_stream, offset);
+    if (bitstream_overrun_) {
+        ErrorLog(g_rocdec_logger, "Sequence header extends past the OBU size (" + ROCDEC_TOSTR(size) + ").");
+        FunctionExitLog(g_rocdec_logger);
+        // The memset above left is_received at 0, so a frame header that follows is rejected too.
+        return PARSER_OUT_OF_RANGE;
+    }
     // Increase decode/display pool size for film grain synthesis output store
     if (p_seq_header->film_grain_params_present) {
         CheckAndAdjustDecBufPoolSize(BUFFER_POOL_MAX_SIZE * 2);
@@ -1036,7 +1047,7 @@ ParserResult Av1VideoParser::ParseUncompressedHeader(uint8_t *p_stream, size_t s
     uint32_t all_frames = (1 << NUM_REF_FRAMES) - 1;
     int i;
 
-    frame_data_size_in_bits_ = size * 8;
+    obu_data_size_in_bits_ = size * 8;
     bitstream_overrun_ = false;
     p_frame_header->is_received = 0;
     if (p_seq_header->is_received == 0) {
@@ -1393,6 +1404,9 @@ ParserResult Av1VideoParser::ParseTileGroupObu(uint8_t *p_stream, size_t size) {
     uint8_t *p_tg_buf = p_stream;
     uint32_t tg_size = size;
 
+    obu_data_size_in_bits_ = size * 8;
+    bitstream_overrun_ = false;
+
     if (p_frame_header->is_received == 0) {
         ErrorLog(g_rocdec_logger, "No valid frame header received before tile group.");
         return PARSER_WRONG_STATE;
@@ -1405,7 +1419,7 @@ ParserResult Av1VideoParser::ParseTileGroupObu(uint8_t *p_stream, size_t size) {
     // First parse the header
     p_tile_group->num_tiles = tile_cols * tile_rows;
     if (p_tile_group->num_tiles > 1) {
-        tile_start_and_end_present_flag = Parser::GetBit(p_stream, offset);
+        tile_start_and_end_present_flag = GetBitChecked(p_stream, offset);
         if (obu_header_.obu_type == kObuFrame && tile_start_and_end_present_flag != 0) {
             ErrorLog(g_rocdec_logger, "If obu_type is equal to OBU_FRAME, it is a requirement of bitstream conformance that the value of tile_start_and_end_present_flag is equal to 0.");
             return PARSER_WRONG_STATE;
@@ -1416,18 +1430,23 @@ ParserResult Av1VideoParser::ParseTileGroupObu(uint8_t *p_stream, size_t size) {
         p_tile_group->tg_end = p_tile_group->num_tiles - 1;
     } else {
         uint32_t tile_bits = p_frame_header->tile_info.tile_cols_log2 + p_frame_header->tile_info.tile_rows_log2;
-        p_tile_group->tg_start = Parser::ReadBits(p_stream, offset, tile_bits);
+        p_tile_group->tg_start = ReadBitsChecked(p_stream, offset, tile_bits);
         if (p_tile_group->tg_start != p_tile_group->num_tiles_parsed) {
             ErrorLog(g_rocdec_logger, "It is a requirement of bitstream conformance that the value of tg_start (" + ROCDEC_TOSTR(p_tile_group->tg_start) + ") is equal to the value of TileNum (" + ROCDEC_TOSTR(p_tile_group->num_tiles_parsed) + ") at the point that tile_group_obu is invoked.");
             return PARSER_WRONG_STATE;
         }
-        p_tile_group->tg_end = Parser::ReadBits(p_stream, offset, tile_bits);
+        p_tile_group->tg_end = ReadBitsChecked(p_stream, offset, tile_bits);
         if (p_tile_group->tg_end < p_tile_group->tg_start) {
             ErrorLog(g_rocdec_logger, "It is a requirement of bitstream conformance that the value of tg_end (" + ROCDEC_TOSTR(p_tile_group->tg_end) + ") is greater than or equal to tg_start (" + ROCDEC_TOSTR(p_tile_group->tg_start) + ").");
             return PARSER_WRONG_STATE;
         }
     }
 
+    if (bitstream_overrun_) {
+        ErrorLog(g_rocdec_logger, "Tile group header extends past the OBU size (" + ROCDEC_TOSTR(size) + ").");
+        FunctionExitLog(g_rocdec_logger);
+        return PARSER_OUT_OF_RANGE;
+    }
     header_bytes = ((offset + 7) >> 3);
     CHECK_ALLOWED_MAX("Tile group header bytes", header_bytes, tg_size);
     p_tg_buf += header_bytes;
@@ -1473,9 +1492,9 @@ ParserResult Av1VideoParser::ParseTileGroupObu(uint8_t *p_stream, size_t size) {
 void Av1VideoParser::ParseColorConfig(const uint8_t *p_stream, size_t &offset, Av1SequenceHeader *p_seq_header) {
     p_seq_header->color_config.bit_depth = 8;
     
-    p_seq_header->color_config.high_bitdepth = Parser::GetBit(p_stream, offset);
+    p_seq_header->color_config.high_bitdepth = GetBitChecked(p_stream, offset);
     if (p_seq_header->seq_profile == 2 && p_seq_header->color_config.high_bitdepth) {
-        p_seq_header->color_config.twelve_bit = Parser::GetBit(p_stream, offset);
+        p_seq_header->color_config.twelve_bit = GetBitChecked(p_stream, offset);
         p_seq_header->color_config.bit_depth = p_seq_header->color_config.twelve_bit ? 12 : 10;
     } else if (p_seq_header->seq_profile <= 2) {
         p_seq_header->color_config.bit_depth = p_seq_header->color_config.high_bitdepth ? 10 : 8;
@@ -1484,15 +1503,15 @@ void Av1VideoParser::ParseColorConfig(const uint8_t *p_stream, size_t &offset, A
     if (p_seq_header->seq_profile == 1) {
         p_seq_header->color_config.mono_chrome = 0;
     } else {
-        p_seq_header->color_config.mono_chrome = Parser::GetBit(p_stream, offset);
+        p_seq_header->color_config.mono_chrome = GetBitChecked(p_stream, offset);
     }
     p_seq_header->color_config.num_planes = p_seq_header->color_config.mono_chrome ? 1 : 3;
 
-    p_seq_header->color_config.color_description_present_flag = Parser::GetBit(p_stream, offset);
+    p_seq_header->color_config.color_description_present_flag = GetBitChecked(p_stream, offset);
     if (p_seq_header->color_config.color_description_present_flag) {
-        p_seq_header->color_config.color_primaries = Parser::ReadBits(p_stream, offset, 8);
-        p_seq_header->color_config.transfer_characteristics = Parser::ReadBits(p_stream, offset, 8);
-        p_seq_header->color_config.matrix_coefficients = Parser::ReadBits(p_stream, offset, 8);
+        p_seq_header->color_config.color_primaries = ReadBitsChecked(p_stream, offset, 8);
+        p_seq_header->color_config.transfer_characteristics = ReadBitsChecked(p_stream, offset, 8);
+        p_seq_header->color_config.matrix_coefficients = ReadBitsChecked(p_stream, offset, 8);
     } else {
         p_seq_header->color_config.color_primaries = CP_UNSPECIFIED;
         p_seq_header->color_config.transfer_characteristics = TC_UNSPECIFIED;
@@ -1500,7 +1519,7 @@ void Av1VideoParser::ParseColorConfig(const uint8_t *p_stream, size_t &offset, A
     }
 
     if (p_seq_header->color_config.mono_chrome) {
-        p_seq_header->color_config.color_range = Parser::GetBit(p_stream, offset);
+        p_seq_header->color_config.color_range = GetBitChecked(p_stream, offset);
         p_seq_header->color_config.subsampling_x = 1;
         p_seq_header->color_config.subsampling_y = 1;
         p_seq_header->color_config.chroma_sample_position = CSP_UNKNOWN;
@@ -1511,7 +1530,7 @@ void Av1VideoParser::ParseColorConfig(const uint8_t *p_stream, size_t &offset, A
         p_seq_header->color_config.subsampling_x = 0;
         p_seq_header->color_config.subsampling_y = 0;
     } else {
-        p_seq_header->color_config.color_range = Parser::GetBit(p_stream, offset);
+        p_seq_header->color_config.color_range = GetBitChecked(p_stream, offset);
         if (p_seq_header->seq_profile == 0) {
             p_seq_header->color_config.subsampling_x = 1;
             p_seq_header->color_config.subsampling_y = 1;
@@ -1520,9 +1539,9 @@ void Av1VideoParser::ParseColorConfig(const uint8_t *p_stream, size_t &offset, A
             p_seq_header->color_config.subsampling_y = 0;
         } else {
             if (p_seq_header->color_config.bit_depth == 12) {
-                p_seq_header->color_config.subsampling_x = Parser::GetBit(p_stream, offset);
+                p_seq_header->color_config.subsampling_x = GetBitChecked(p_stream, offset);
                 if (p_seq_header->color_config.subsampling_x) {
-                    p_seq_header->color_config.subsampling_y = Parser::GetBit(p_stream, offset);
+                    p_seq_header->color_config.subsampling_y = GetBitChecked(p_stream, offset);
                 } else {
                     p_seq_header->color_config.subsampling_y = 0;
                 }
@@ -1532,10 +1551,10 @@ void Av1VideoParser::ParseColorConfig(const uint8_t *p_stream, size_t &offset, A
             }
         }
         if (p_seq_header->color_config.subsampling_x && p_seq_header->color_config.subsampling_y) {
-            p_seq_header->color_config.chroma_sample_position = Parser::ReadBits(p_stream, offset, 2);
+            p_seq_header->color_config.chroma_sample_position = ReadBitsChecked(p_stream, offset, 2);
         }
     }
-    p_seq_header->color_config.separate_uv_delta_q = Parser::GetBit(p_stream, offset);
+    p_seq_header->color_config.separate_uv_delta_q = GetBitChecked(p_stream, offset);
 }
 
 void Av1VideoParser::MarkRefFrames(Av1SequenceHeader *p_seq_header, Av1FrameHeader *p_frame_header, uint32_t id_len) {

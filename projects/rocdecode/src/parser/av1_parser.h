@@ -112,12 +112,12 @@ public:
     } DecodedPictureBuffer;
 
 protected:
-    size_t frame_data_size_in_bits_ = 0; // bit limit of the frame header being parsed
-    bool bitstream_overrun_ = false; // set when a header read was refused for passing that limit
+    size_t obu_data_size_in_bits_ = 0; // bit limit of the OBU payload being parsed
+    bool bitstream_overrun_ = false; // set when a read was refused for passing that limit
 
-    /*! \brief Size checked ReadBits(): a read passing the frame header limit is refused, sets bitstream_overrun_ and yields 0. */
+    /*! \brief Size checked ReadBits(): a read passing the OBU payload limit is refused, sets bitstream_overrun_ and yields 0. */
     inline uint32_t ReadBitsChecked(const uint8_t *p_stream, size_t &bit_offset, size_t num_bits) {
-        if (num_bits > frame_data_size_in_bits_ || bit_offset > frame_data_size_in_bits_ - num_bits) {
+        if (num_bits > obu_data_size_in_bits_ || bit_offset > obu_data_size_in_bits_ - num_bits) {
             bitstream_overrun_ = true;
             return 0;
         }
@@ -126,7 +126,7 @@ protected:
 
     /*! \brief Size checked GetBit(), see ReadBitsChecked(). */
     inline bool GetBitChecked(const uint8_t *p_stream, size_t &bit_offset) {
-        if (bit_offset >= frame_data_size_in_bits_) {
+        if (bit_offset >= obu_data_size_in_bits_) {
             bitstream_overrun_ = true;
             return false;
         }
@@ -588,7 +588,12 @@ protected:
      */
     inline uint32_t ReadUVLC(const uint8_t *p_stream, size_t &bit_offset) {
         int leading_zeros = 0;
-        while (!Parser::GetBit(p_stream, bit_offset)) {
+        // A refused read yields 0, which this loop would count as another leading zero, so the
+        // overrun has to end it. The count is bounded below only after the loop.
+        while (!GetBitChecked(p_stream, bit_offset)) {
+            if (bitstream_overrun_) {
+                return 0;
+            }
             ++leading_zeros;
         }
         // Maximum 32 bits.
@@ -596,7 +601,7 @@ protected:
             return 0xFFFFFFFF;
         }
         uint32_t base = (1u << leading_zeros) - 1;
-        uint32_t value = Parser::ReadBits(p_stream, bit_offset, leading_zeros);
+        uint32_t value = ReadBitsChecked(p_stream, bit_offset, leading_zeros);
         return base + value;
     }
 
