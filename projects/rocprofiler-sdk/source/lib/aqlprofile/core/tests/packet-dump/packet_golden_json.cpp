@@ -179,6 +179,21 @@ allocation_ids(const std::vector<packet_allocation>& allocations)
 }  // namespace
 
 ordered_json
+allocation_flags_json(aqlprofile_buffer_desc_flags_t flags)
+{
+    return {
+        {"raw", hex_dword(flags.raw)},
+        {"host_access", flags.host_access != 0},
+        {"device_access", flags.device_access != 0},
+        {"memory_hint",
+         {
+             {"name", memory_hint_name(flags.memory_hint)},
+             {"value", static_cast<uint32_t>(flags.memory_hint)},
+         }},
+    };
+}
+
+ordered_json
 allocations_json(const std::vector<packet_allocation>& allocations)
 {
     const auto ids    = allocation_ids(allocations);
@@ -191,17 +206,7 @@ allocations_json(const std::vector<packet_allocation>& allocations)
             {"observed_call_index", allocation.observed_call_index},
             {"base", hex_address(allocation.base)},
             {"size_bytes", allocation.size_bytes},
-            {"flags",
-             {
-                 {"raw", hex_dword(allocation.flags.raw)},
-                 {"host_access", allocation.flags.host_access != 0},
-                 {"device_access", allocation.flags.device_access != 0},
-                 {"memory_hint",
-                  {
-                      {"name", memory_hint_name(allocation.flags.memory_hint)},
-                      {"value", allocation.flags.memory_hint},
-                  }},
-             }},
+            {"flags", allocation_flags_json(allocation.flags)},
         });
     }
     return result;

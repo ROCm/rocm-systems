@@ -7,6 +7,7 @@
 
 #include <stdexcept>
 #include <string>
+#include <optional>
 #include <string_view>
 #include <utility>
 
@@ -18,7 +19,7 @@ namespace
 {
 using ordered_json = nlohmann::ordered_json;
 
-std::string_view
+std::optional<std::string_view>
 parameter_name(uint32_t name)
 {
     switch(name)
@@ -61,7 +62,7 @@ parameter_name(uint32_t name)
             return "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME";
         default: break;
     }
-    throw std::runtime_error{"unknown ATT parameter name " + std::to_string(name)};
+    return std::nullopt;
 }
 
 ordered_json
@@ -70,9 +71,12 @@ att_request_json(const std::vector<aqlprofile_att_parameter_t>& parameters)
     auto request_parameters = ordered_json::array();
     for(const auto& parameter : parameters)
     {
-        const auto name = static_cast<uint32_t>(parameter.parameter_name);
+        const auto   name    = static_cast<uint32_t>(parameter.parameter_name);
+        const auto   known   = parameter_name(name);
+        ordered_json name_id = {{"name", nullptr}, {"value", name}};
+        if(known) name_id["name"] = *known;
         request_parameters.push_back({
-            {"name", {{"name", parameter_name(name)}, {"value", name}}},
+            {"name", std::move(name_id)},
             {"value", hex_dword(parameter.value)},
         });
     }
@@ -188,6 +192,69 @@ codeobj_marker_response_json(const att_codeobj_marker_packet& marker)
     };
 }
 
+std::string_view
+callback_name(packet_callback callback)
+{
+    switch(callback)
+    {
+        case packet_callback::allocate: return "allocate";
+        case packet_callback::copy: return "copy";
+        case packet_callback::free: return "free";
+    }
+    throw std::runtime_error{"unknown packet callback"};
+}
+
+ordered_json
+create_failure_request_json(const std::vector<aqlprofile_att_parameter_t>& parameters,
+                            const std::optional<att_injected_failure>&     injected_failure)
+{
+    auto request = att_request_json(parameters);
+    if(injected_failure)
+        request["injected_failure"] = {
+            {"callback", callback_name(injected_failure->callback)},
+            {"call_index", injected_failure->call_index},
+            {"status", status_json(injected_failure->status)},
+        };
+    return request;
+}
+
+// Allocations are named by call order because a failed create leaves no copies to infer roles.
+ordered_json
+callbacks_json(const std::vector<att_callback_event>& events)
+{
+    auto result = ordered_json::array();
+    for(const auto& event : events)
+    {
+        ordered_json entry{{"call", callback_name(event.call)}};
+        if(event.allocation)
+            entry["allocation"] = "allocation_" + std::to_string(*event.allocation);
+        else if(event.call != packet_callback::allocate)
+            throw std::runtime_error{"packet callback outside every allocation"};
+        if(event.call == packet_callback::copy)
+            entry["offset_bytes"] = hex_offset(event.offset_bytes);
+        if(event.call != packet_callback::free) entry["size_bytes"] = event.size_bytes;
+        if(event.call == packet_callback::allocate)
+            entry["flags"] = allocation_flags_json(event.flags);
+        if(event.status != HSA_STATUS_SUCCESS) entry["status"] = status_json(event.status);
+        result.push_back(std::move(entry));
+    }
+    return result;
+}
+
+ordered_json
+create_failure_json(const att_create_failure& failure)
+{
+    auto written_packets = ordered_json::array();
+    if(failure.start_packet_written) written_packets.push_back("start_packet");
+    if(failure.stop_packet_written) written_packets.push_back("stop_packet");
+    return {
+        {"status", status_json(failure.status)},
+        {"handle_written", failure.handle_written},
+        {"written_packets", std::move(written_packets)},
+        {"callbacks", callbacks_json(failure.callbacks)},
+    };
+}
+
 ordered_json
 att_document(const std::string& gfx, const char* cases)
 {
@@ -204,7 +271,8 @@ void
 append_case(ordered_json&      cases,
             const std::string& case_name,
             ordered_json       request,
-            ordered_json       response)
+            const char*        outcome,
+            ordered_json       result)
 {
     for(const auto& existing : cases)
         if(existing.at("name") == case_name)
@@ -213,7 +281,7 @@ append_case(ordered_json&      cases,
     cases.push_back({
         {"name", case_name},
         {"request", std::move(request)},
-        {"response", std::move(response)},
+        {outcome, std::move(result)},
     });
 }
 }  // namespace
@@ -230,14 +298,23 @@ make_att_codeobj_marker_json_document(const std::string& gfx)
     return att_document(gfx, "codeobj_marker");
 }
 
+ordered_json
+make_att_create_failure_json_document(const std::string& gfx)
+{
+    return att_document(gfx, "create_failure");
+}
+
 void
 append_att_json(ordered_json&                                  document,
                 const std::string&                             case_name,
                 const std::vector<aqlprofile_att_parameter_t>& parameters,
                 const att_packet_streams&                      streams)
 {
-    append_case(
-        document.at("att"), case_name, att_request_json(parameters), att_response_json(streams));
+    append_case(document.at("att"),
+                case_name,
+                att_request_json(parameters),
+                "response",
+                att_response_json(streams));
 }
 
 void
@@ -249,13 +326,28 @@ append_att_codeobj_marker_json(ordered_json&                        document,
     append_case(document.at("codeobj_marker"),
                 case_name,
                 codeobj_marker_request_json(data),
+                "response",
                 codeobj_marker_response_json(marker));
+}
+
+void
+append_att_create_failure_json(ordered_json&                                  document,
+                               const std::string&                             case_name,
+                               const std::vector<aqlprofile_att_parameter_t>& parameters,
+                               const std::optional<att_injected_failure>&     injected_failure,
+                               const att_create_failure&                      failure)
+{
+    append_case(document.at("create_failure"),
+                case_name,
+                create_failure_request_json(parameters, injected_failure),
+                "failure",
+                create_failure_json(failure));
 }
 
 void
 write_att_json(const std::filesystem::path& path, const ordered_json& document)
 {
-    for(const char* cases : {"att", "codeobj_marker"})
+    for(const char* cases : {"att", "codeobj_marker", "create_failure"})
         if(document.contains(cases) && document.at(cases).empty())
             throw std::runtime_error{"ATT dump contains no cases"};
     write_json(path, document);

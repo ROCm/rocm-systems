@@ -719,6 +719,108 @@ capture_buffer_packets(const packet_capture&         capture,
     result.status_packet = take_buffer_packet(capture, first_allocation, status_packet);
     return result;
 }
+
+struct traced_capture
+{
+    traced_capture(uintptr_t base, std::optional<att_injected_failure> failure)
+    : capture{base}
+    , injected_failure{failure}
+    {}
+
+    packet_capture                      capture;
+    std::optional<att_injected_failure> injected_failure{};
+    size_t                              allocate_calls  = 0;
+    size_t                              copy_calls      = 0;
+    bool                                failure_reached = false;
+    bool                                trace_failed    = false;
+    std::vector<att_callback_event>     events{};
+};
+
+bool
+take_injected_failure(traced_capture& trace, packet_callback callback, size_t call_index)
+{
+    const auto& failure = trace.injected_failure;
+    if(!failure || failure->callback != callback || failure->call_index != call_index) return false;
+    trace.failure_reached = true;
+    return true;
+}
+
+hsa_status_t
+traced_allocate(void**                         ptr,
+                uint64_t                       size,
+                aqlprofile_buffer_desc_flags_t flags,
+                void*                          userdata) noexcept
+{
+    auto& trace = *static_cast<traced_capture*>(userdata);
+    try
+    {
+        att_callback_event event{packet_callback::allocate};
+        event.size_bytes = size;
+        event.flags      = flags;
+        if(take_injected_failure(trace, packet_callback::allocate, trace.allocate_calls++))
+            event.status = trace.injected_failure->status;
+        else
+            event.status = allocate_memory(ptr, size, flags, &trace.capture);
+        if(event.status == HSA_STATUS_SUCCESS)
+            event.allocation = trace.capture.allocation_records.size() - 1;
+        trace.events.push_back(std::move(event));
+        return trace.events.back().status;
+    } catch(...)
+    {
+        trace.trace_failed = true;
+        return HSA_STATUS_ERROR;
+    }
+}
+
+void
+traced_deallocate(void* ptr, void* userdata) noexcept
+{
+    auto& trace = *static_cast<traced_capture*>(userdata);
+    try
+    {
+        att_callback_event event{packet_callback::free};
+        const auto&        records = trace.capture.allocation_records;
+        const auto record = std::find_if(records.begin(), records.end(), [ptr](const auto& entry) {
+            return entry.pointer == ptr;
+        });
+        if(record != records.end())
+            event.allocation = static_cast<size_t>(record - records.begin());
+        trace.events.push_back(std::move(event));
+    } catch(...)
+    {
+        trace.trace_failed = true;
+    }
+    deallocate_memory(ptr, &trace.capture);
+}
+
+hsa_status_t
+traced_copy(void* dst, const void* src, size_t size, void* userdata) noexcept
+{
+    auto& trace = *static_cast<traced_capture*>(userdata);
+    try
+    {
+        att_callback_event event{packet_callback::copy};
+        const auto         location = locate_allocation(trace.capture, dst, size);
+        if(location)
+        {
+            event.allocation   = location->first;
+            event.offset_bytes = location->second;
+        }
+        event.size_bytes  = size;
+        const auto* bytes = static_cast<const uint8_t*>(src);
+        if(bytes) event.bytes.assign(bytes, bytes + size);
+        if(take_injected_failure(trace, packet_callback::copy, trace.copy_calls++))
+            event.status = trace.injected_failure->status;
+        else
+            event.status = memcpy_memory(dst, src, size, &trace.capture);
+        trace.events.push_back(std::move(event));
+        return trace.events.back().status;
+    } catch(...)
+    {
+        trace.trace_failed = true;
+        return HSA_STATUS_ERROR;
+    }
+}
 }  // namespace
 
 att_packet_streams
@@ -824,6 +926,54 @@ generate_att_codeobj_marker(const aqlprofile_att_codeobj_data_t& data, uintptr_t
         if(!packets_deleted) aqlprofile_att_delete_packets(handle);
         throw;
     }
+}
+
+att_create_failure
+generate_att_create_failure(aqlprofile_agent_handle_t                      agent,
+                            const std::vector<aqlprofile_att_parameter_t>& parameters,
+                            uintptr_t                                      allocation_base,
+                            const std::optional<att_injected_failure>&     injected_failure)
+{
+    if(parameters.size() > std::numeric_limits<uint32_t>::max())
+        throw std::invalid_argument{"ATT parameter list is too large"};
+
+    traced_capture                 trace{allocation_base, injected_failure};
+    const aqlprofile_att_profile_t profile{
+        agent,
+        parameters.empty() ? nullptr : parameters.data(),
+        static_cast<uint32_t>(parameters.size()),
+    };
+
+    constexpr uint64_t                   unassigned_handle = std::numeric_limits<uint64_t>::max();
+    constexpr int                        unwritten_byte    = 0xA5;
+    aqlprofile_handle_t                  handle{unassigned_handle};
+    aqlprofile_att_control_aql_packets_t packets{};
+    std::memset(&packets, unwritten_byte, sizeof(packets));
+    const auto unwritten = packets;
+
+    const hsa_status_t status = aqlprofile_att_create_packets(
+        &handle, &packets, profile, traced_allocate, traced_deallocate, traced_copy, &trace);
+    if(status == HSA_STATUS_SUCCESS)
+    {
+        aqlprofile_att_delete_packets(handle);
+        throw std::runtime_error{"aqlprofile_att_create_packets succeeded"};
+    }
+    if(trace.trace_failed) throw std::runtime_error{"failed to trace a packet callback"};
+    if(injected_failure && !trace.failure_reached)
+        throw std::runtime_error{
+            "aqlprofile_att_create_packets never reached the injected failure"};
+    verify_allocations_released(trace.capture);
+
+    att_create_failure result{};
+    result.status         = status;
+    result.handle_written = handle.handle != unassigned_handle;
+    result.start_packet_written =
+        std::memcmp(&packets.start_packet, &unwritten.start_packet, sizeof(packets.start_packet)) !=
+        0;
+    result.stop_packet_written =
+        std::memcmp(&packets.stop_packet, &unwritten.stop_packet, sizeof(packets.stop_packet)) != 0;
+    result.callbacks = std::move(trace.events);
+    return result;
 }
 
 bool

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "att_packet_dump.schema.json",
   "title": "AQLProfile ATT packet golden dump",
-  "description": "Schema for deterministic ATT packet dumps: aqlprofile_att_create_packets with its aqlprofile_att_get_buffer_packets calls (att/create.json) and aqlprofile_att_codeobj_marker (att/codeobj_marker.json). The functions that read GPU-written memory are not captured.",
+  "description": "Schema for deterministic ATT packet dumps: aqlprofile_att_create_packets with its aqlprofile_att_get_buffer_packets calls (att/create.json) aqlprofile_att_codeobj_marker (att/codeobj_marker.json), and failing aqlprofile_att_create_packets calls (att/create_failures.json). The functions that read GPU-written memory are not captured.",
   "$ref": "#/$defs/att_dump",
   "$defs": {
     "uint32_hex": {
@@ -56,8 +56,11 @@
           ],
           "properties": {
             "name": {
-              "type": "string",
-              "description": "Symbolic hsa_ven_amd_aqlprofile_parameter_name_t or aqlprofile_att_parameter_name_ext_t name.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Symbolic hsa_ven_amd_aqlprofile_parameter_name_t or aqlprofile_att_parameter_name_ext_t name; null for a value neither enum defines.",
               "pattern": "^(HSA_VEN_AMD_AQLPROFILE|AQLPROFILE_ATT)_PARAMETER_NAME_[A-Z0-9_]+$"
             },
             "value": {
@@ -534,6 +537,220 @@
         }
       }
     },
+    "callback_name": {
+      "description": "Harness callback: allocate (alloc_cb), copy (copy_fn) or free (dealloc_cb).",
+      "enum": [
+        "allocate",
+        "copy",
+        "free"
+      ]
+    },
+    "callback_allocation": {
+      "type": "string",
+      "description": "Allocation named by the order of the successful allocate calls.",
+      "pattern": "^allocation_[0-9]+$"
+    },
+    "injected_failure": {
+      "type": "object",
+      "description": "The harness callback that returns status instead of running.",
+      "additionalProperties": false,
+      "required": [
+        "callback",
+        "call_index",
+        "status"
+      ],
+      "properties": {
+        "callback": {
+          "$ref": "#/$defs/callback_name"
+        },
+        "call_index": {
+          "type": "integer",
+          "description": "0-based count among calls of that callback.",
+          "minimum": 0
+        },
+        "status": {
+          "$ref": "#/$defs/status"
+        }
+      }
+    },
+    "create_failure_request": {
+      "type": "object",
+      "description": "Exact aqlprofile_att_profile_t input other than the agent, plus any injected callback failure.",
+      "additionalProperties": false,
+      "required": [
+        "parameters"
+      ],
+      "properties": {
+        "parameters": {
+          "type": "array",
+          "description": "aqlprofile_att_parameter_t entries in call order. An empty list selects aqlprofile's defaults.",
+          "items": {
+            "$ref": "#/$defs/request_parameter"
+          }
+        },
+        "injected_failure": {
+          "$ref": "#/$defs/injected_failure"
+        }
+      }
+    },
+    "callback": {
+      "type": "object",
+      "description": "One harness callback in call order. Copies record their destination and size, not their bytes. status appears only when the call failed; a failed allocate has no allocation.",
+      "additionalProperties": false,
+      "required": [
+        "call"
+      ],
+      "properties": {
+        "call": {
+          "$ref": "#/$defs/callback_name"
+        },
+        "allocation": {
+          "$ref": "#/$defs/callback_allocation"
+        },
+        "offset_bytes": {
+          "$ref": "#/$defs/offset_hex"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "flags": {
+          "$ref": "#/$defs/allocation_flags"
+        },
+        "status": {
+          "$ref": "#/$defs/status"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "call": {
+              "const": "allocate"
+            }
+          },
+          "required": [
+            "size_bytes",
+            "flags"
+          ],
+          "not": {
+            "required": [
+              "offset_bytes"
+            ]
+          }
+        },
+        {
+          "properties": {
+            "call": {
+              "const": "copy"
+            }
+          },
+          "required": [
+            "allocation",
+            "offset_bytes",
+            "size_bytes"
+          ],
+          "not": {
+            "required": [
+              "flags"
+            ]
+          }
+        },
+        {
+          "properties": {
+            "call": {
+              "const": "free"
+            }
+          },
+          "required": [
+            "allocation"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "offset_bytes"
+                ]
+              },
+              {
+                "required": [
+                  "size_bytes"
+                ]
+              },
+              {
+                "required": [
+                  "flags"
+                ]
+              },
+              {
+                "required": [
+                  "status"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "create_failure": {
+      "type": "object",
+      "description": "What a failed aqlprofile_att_create_packets call returned, wrote and called.",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "handle_written",
+        "written_packets",
+        "callbacks"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "handle_written": {
+          "type": "boolean",
+          "description": "Whether the handle output changed from the harness's sentinel."
+        },
+        "written_packets": {
+          "type": "array",
+          "description": "Output AQL packets that changed from the harness's fill byte.",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "start_packet",
+              "stop_packet"
+            ]
+          }
+        },
+        "callbacks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/callback"
+          }
+        }
+      }
+    },
+    "create_failure_case": {
+      "type": "object",
+      "description": "One failing aqlprofile_att_create_packets request and what it did.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "request",
+        "failure"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Harness label for the case, unique within the document.",
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "request": {
+          "$ref": "#/$defs/create_failure_request"
+        },
+        "failure": {
+          "$ref": "#/$defs/create_failure"
+        }
+      }
+    },
     "att_dump": {
       "type": "object",
       "description": "ATT packet cases of one API for one architecture.",
@@ -553,6 +770,11 @@
         {
           "required": [
             "codeobj_marker"
+          ]
+        },
+        {
+          "required": [
+            "create_failure"
           ]
         }
       ],
@@ -589,6 +811,14 @@
           "minItems": 1,
           "items": {
             "$ref": "#/$defs/codeobj_marker_case"
+          }
+        },
+        "create_failure": {
+          "type": "array",
+          "description": "aqlprofile_att_create_packets calls that fail, in generation order.",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/create_failure_case"
           }
         }
       }

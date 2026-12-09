@@ -37,6 +37,9 @@ std::string_view
 allocation_role_name(packet_allocation_role role);
 
 nlohmann::ordered_json
+allocation_flags_json(aqlprofile_buffer_desc_flags_t flags);
+
+nlohmann::ordered_json
 allocations_json(const std::vector<packet_allocation>& allocations);
 
 nlohmann::ordered_json

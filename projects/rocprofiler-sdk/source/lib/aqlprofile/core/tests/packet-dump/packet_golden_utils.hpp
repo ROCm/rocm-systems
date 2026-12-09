@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -160,6 +161,43 @@ struct att_packet_streams
     std::vector<att_buffer_packets>      buffer_packets{};
 };
 
+enum class packet_callback
+{
+    allocate,
+    copy,
+    free,
+};
+
+// The call_index-th call of callback (0-based) returns status instead of running.
+struct att_injected_failure
+{
+    packet_callback callback   = packet_callback::allocate;
+    size_t          call_index = 0;
+    hsa_status_t    status     = HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+};
+
+// allocation indexes the successful allocations in call order; a failed allocation has none.
+// bytes holds what aqlprofile asked a copy to write, whether or not the copy ran.
+struct att_callback_event
+{
+    packet_callback                call = packet_callback::allocate;
+    std::optional<size_t>          allocation{};
+    uint64_t                       offset_bytes = 0;
+    uint64_t                       size_bytes   = 0;
+    aqlprofile_buffer_desc_flags_t flags{};
+    hsa_status_t                   status = HSA_STATUS_SUCCESS;
+    std::vector<uint8_t>           bytes{};
+};
+
+struct att_create_failure
+{
+    hsa_status_t                    status               = HSA_STATUS_SUCCESS;
+    bool                            handle_written       = false;
+    bool                            start_packet_written = false;
+    bool                            stop_packet_written  = false;
+    std::vector<att_callback_event> callbacks{};
+};
+
 struct packet_block
 {
     hsa_ven_amd_aqlprofile_block_name_t id{};
@@ -201,6 +239,13 @@ generate_att_packet_streams(aqlprofile_agent_handle_t                      agent
 
 att_codeobj_marker_packet
 generate_att_codeobj_marker(const aqlprofile_att_codeobj_data_t& data, uintptr_t allocation_base);
+
+// Throws if aqlprofile_att_create_packets succeeds or leaves an allocation unreleased.
+att_create_failure
+generate_att_create_failure(aqlprofile_agent_handle_t                      agent,
+                            const std::vector<aqlprofile_att_parameter_t>& parameters,
+                            uintptr_t                                      allocation_base,
+                            const std::optional<att_injected_failure>&     injected_failure);
 
 uint32_t
 load_le_dword(const uint8_t* bytes);

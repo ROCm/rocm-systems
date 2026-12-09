@@ -142,6 +142,70 @@ att_cases(const std::string& gfx)
     return cases;
 }
 
+struct att_failure_case
+{
+    std::string                             name{};
+    std::vector<aqlprofile_att_parameter_t> parameters{};
+    std::optional<att_injected_failure>     injected_failure{};
+};
+
+// Injected failures cover every allocation of a create without extra trace buffers (defaults)
+// and with two (NUM_BUFFERS 3), and both copies; other parameters only change sizes.
+std::vector<att_failure_case>
+att_failure_cases(const std::string& gfx)
+{
+    constexpr uint32_t unknown_parameter_name = AQLPROFILE_ATT_PARAMETER_NAME_EXEC_MASK_TRACE + 1;
+
+    std::vector<att_failure_case> cases = {
+        {"unknown_parameter_name", {att_parameter(unknown_parameter_name, 0)}},
+        {"vm_id_mask", {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_VM_ID_MASK, 0)}},
+        {"mask", {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_MASK, 0)}},
+        {"token_mask", {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_TOKEN_MASK, 0)}},
+        {"token_mask2", {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_TOKEN_MASK2, 0)}},
+        {"sample_rate", {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SAMPLE_RATE, 0)}},
+        {"k_concurrent", {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_K_CONCURRENT, 0)}},
+        {"num_buffers_0", {att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 0)}},
+        {"target_cu_16",
+         {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_COMPUTE_UNIT_TARGET, 16)}},
+        {"se_mask_0", {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SE_MASK, 0)}},
+        {"buffer_size_below_128kib",
+         {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_ATT_BUFFER_SIZE, (1u << 17) - 1)}},
+    };
+
+    std::vector<aqlprofile_att_parameter_t> counters{};
+    for(const uint32_t event : {13u, 77u, 104u, 103u, 102u, 108u, 105u, 107u, 14u})
+        counters.push_back(att_perfcounter(event, 0xF));
+    cases.push_back({"ninth_perfcounter", std::move(counters)});
+
+    // SE_MASK is ANDed with the agent's shader engines: gfx1201 has four, so 0x10 becomes 0.
+    // gfx942 splits 1 MiB over 32 shader engines, below the 128 KiB minimum per engine.
+    if(gfx == "gfx1201")
+        cases.push_back(
+            {"se_mask_0x10", {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SE_MASK, 0x10)}});
+    else if(gfx == "gfx942")
+        cases.push_back(
+            {"se_mask_all_buffer_size_1mib",
+             {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SE_MASK, ~0u),
+              att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_ATT_BUFFER_SIZE, 1u << 20)}});
+
+    const auto inject = [](packet_callback callback, size_t call_index) {
+        return att_injected_failure{callback, call_index, HSA_STATUS_ERROR_OUT_OF_RESOURCES};
+    };
+    for(size_t call = 0; call < 3; ++call)
+        cases.push_back({"defaults_allocation_" + std::to_string(call) + "_fails",
+                         {},
+                         inject(packet_callback::allocate, call)});
+    for(size_t call = 0; call < 2; ++call)
+        cases.push_back({"defaults_copy_" + std::to_string(call) + "_fails",
+                         {},
+                         inject(packet_callback::copy, call)});
+    for(size_t call = 0; call < 5; ++call)
+        cases.push_back({"num_buffers_3_allocation_" + std::to_string(call) + "_fails",
+                         {att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 3)},
+                         inject(packet_callback::allocate, call)});
+    return cases;
+}
+
 // relocated_allocation_bases() keeps address bits 44 and up at the dump base's 0b010; these flip
 // bit 44 and bits 45-46. The sanitizer allocators occupy 0x5000... and 0x6000....
 constexpr uintptr_t relocation_base_bit_44     = 0x300000000000;
@@ -636,6 +700,120 @@ TEST_F(aqlprofile_att_packet_golden_test, codeobj_marker_allocation_bases_only_m
                 EXPECT_EQ(moved.packet.stream, baseline.packet.stream);
             }
         }
+    }
+}
+
+// Copied bytes can hold allocation addresses, so compare them only between runs at one base.
+void
+expect_same_create_failure(const att_create_failure& lhs,
+                           const att_create_failure& rhs,
+                           bool                      compare_copied_bytes)
+{
+    EXPECT_EQ(rhs.status, lhs.status);
+    EXPECT_EQ(rhs.handle_written, lhs.handle_written);
+    EXPECT_EQ(rhs.start_packet_written, lhs.start_packet_written);
+    EXPECT_EQ(rhs.stop_packet_written, lhs.stop_packet_written);
+    ASSERT_EQ(rhs.callbacks.size(), lhs.callbacks.size());
+    for(size_t index = 0; index < lhs.callbacks.size(); ++index)
+    {
+        const auto& expected = lhs.callbacks.at(index);
+        const auto& actual   = rhs.callbacks.at(index);
+        SCOPED_TRACE("callback=" + std::to_string(index));
+        EXPECT_EQ(actual.call, expected.call);
+        EXPECT_EQ(actual.allocation, expected.allocation);
+        EXPECT_EQ(actual.offset_bytes, expected.offset_bytes);
+        EXPECT_EQ(actual.size_bytes, expected.size_bytes);
+        EXPECT_EQ(actual.flags.raw, expected.flags.raw);
+        EXPECT_EQ(actual.status, expected.status);
+        if(compare_copied_bytes)
+        {
+            EXPECT_EQ(actual.bytes, expected.bytes);
+        }
+    }
+}
+
+TEST_F(aqlprofile_att_packet_golden_test, dump_att_create_failures)
+{
+    for(const auto& architecture : get_packet_test_options().att)
+    {
+        SCOPED_TRACE(architecture.gfx);
+        select_fixture(architecture.gfx);
+        const aqlprofile_agent_handle_t agent = register_packet_agent(architecture.gfx);
+
+        const fs::path output_directory = packet_dump_path_ / architecture.gfx / "att";
+        ASSERT_TRUE(fs::create_directories(output_directory) || fs::is_directory(output_directory));
+
+        auto document = make_att_create_failure_json_document(architecture.gfx);
+        for(const auto& failure_case : att_failure_cases(architecture.gfx))
+        {
+            SCOPED_TRACE(failure_case.name);
+            append_att_create_failure_json(
+                document,
+                failure_case.name,
+                failure_case.parameters,
+                failure_case.injected_failure,
+                generate_att_create_failure(agent,
+                                            failure_case.parameters,
+                                            deterministic_address_base,
+                                            failure_case.injected_failure));
+        }
+        write_att_json(output_directory / "create_failures.json", document);
+    }
+}
+
+TEST_F(aqlprofile_att_packet_golden_test, repeated_create_failures_are_identical)
+{
+    for(const auto& architecture : get_packet_test_options().att)
+    {
+        SCOPED_TRACE(architecture.gfx);
+        select_fixture(architecture.gfx);
+        const aqlprofile_agent_handle_t agent = register_packet_agent(architecture.gfx);
+
+        for(const auto& failure_case : att_failure_cases(architecture.gfx))
+        {
+            SCOPED_TRACE(failure_case.name);
+            const auto generate = [&](uintptr_t allocation_base) {
+                return generate_att_create_failure(
+                    agent, failure_case.parameters, allocation_base, failure_case.injected_failure);
+            };
+            const auto first = generate(deterministic_address_base);
+            expect_same_create_failure(first, generate(deterministic_address_base), true);
+            expect_same_create_failure(first, generate(relocation_base_bit_44), false);
+        }
+    }
+}
+
+TEST_F(aqlprofile_att_packet_golden_test, failed_create_copies_match_successful_create)
+{
+    for(const auto& architecture : get_packet_test_options().att)
+    {
+        SCOPED_TRACE(architecture.gfx);
+        select_fixture(architecture.gfx);
+        const aqlprofile_agent_handle_t agent = register_packet_agent(architecture.gfx);
+
+        size_t compared = 0;
+        for(const auto& failure_case : att_failure_cases(architecture.gfx))
+        {
+            SCOPED_TRACE(failure_case.name);
+            const auto                             failure = generate_att_create_failure(agent,
+                                                             failure_case.parameters,
+                                                             deterministic_address_base,
+                                                             failure_case.injected_failure);
+            std::vector<const att_callback_event*> copies{};
+            for(const auto& event : failure.callbacks)
+                if(event.call == packet_callback::copy) copies.push_back(&event);
+            if(copies.empty()) continue;
+
+            const auto success = generate_att_packet_streams(
+                agent, failure_case.parameters, deterministic_address_base);
+            const std::vector<const std::vector<uint8_t>*> streams = {&success.start,
+                                                                      &success.stop};
+            ASSERT_LE(copies.size(), streams.size());
+            for(size_t index = 0; index < copies.size(); ++index)
+                EXPECT_EQ(copies.at(index)->bytes, *streams.at(index));
+            ++compared;
+        }
+        EXPECT_GT(compared, 0u);
     }
 }
 
