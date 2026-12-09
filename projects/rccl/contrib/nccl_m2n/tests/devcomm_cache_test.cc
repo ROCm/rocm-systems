@@ -250,13 +250,13 @@ TEST_F(DevCommCacheTest, MultiBucketFallbackReturnsBeforeSplitSetup) {
 TEST_F(DevCommCacheTest, StagingPoolCapsEntriesPerGpu) {
   StagingBufferState* state = nullptr;
   for (int i = 0; i < MAX_STAGING_BUFFER_ENTRIES_PER_GPU; ++i) stagingBufferPoolAddPlaceholderForTest(0);
-  EXPECT_EQ(ncclSystemError, ensureStagingBufferPool(comm, 1, stream, 1, 1, 1, &state));
+  EXPECT_EQ(ncclSystemError, ensureStagingBufferPool(comm, 1, stream, 1, 1, 1, false, &state));
   EXPECT_EQ(nullptr, state);
 
   // The same number of entries on another GPU leaves room on this one.
   cacheFinalize();
   for (int i = 0; i < MAX_STAGING_BUFFER_ENTRIES_PER_GPU; ++i) stagingBufferPoolAddPlaceholderForTest(1);
-  ASSERT_EQ(ncclSuccess, ensureStagingBufferPool(comm, 1, stream, 1, 1, 1, &state));
+  ASSERT_EQ(ncclSuccess, ensureStagingBufferPool(comm, 1, stream, 1, 1, 1, false, &state));
   EXPECT_NE(nullptr, state);
   EXPECT_EQ(ncclSuccess, stagingBufferPoolRecordEvent(comm, 1, stream));
   EXPECT_EQ(cudaSuccess, cudaStreamSynchronize(stream));
@@ -288,7 +288,8 @@ TEST_F(DevCommCacheTest, HostRmaChannelSizePoolIgnoresCallOrder) {
     for (int active : {manyFirst ? many : few, manyFirst ? few : many}) {
       StagingBufferState* state = nullptr;
       const ncclResult_t r =
-        ensureStagingBufferPool(comm, 1, stream, active, stagingPoolCapacityChannels(true, true, active), 1, &state);
+        ensureStagingBufferPool(comm, 1, stream, active, stagingPoolCapacityChannels(true, true, active), 1, false,
+                                &state);
       if (active == many) {
         EXPECT_NE(ncclSuccess, r);
         EXPECT_EQ(nullptr, state);
@@ -324,11 +325,11 @@ TEST_F(DevCommCacheTest, StagingPoolCountsRealEntriesOnTheirGpu) {
   ASSERT_EQ(cudaSuccess, cudaStreamCreateWithFlags(&stream1, cudaStreamNonBlocking));
 
   StagingBufferState* state = nullptr;
-  EXPECT_EQ(ncclSuccess, ensureStagingBufferPool(comm1, 1, stream1, 1, 1, 1, &state));
+  EXPECT_EQ(ncclSuccess, ensureStagingBufferPool(comm1, 1, stream1, 1, 1, 1, false, &state));
   EXPECT_EQ(ncclSuccess, stagingBufferPoolRecordEvent(comm1, 1, stream1));
   for (int i = 1; i < MAX_STAGING_BUFFER_ENTRIES_PER_GPU; ++i) stagingBufferPoolAddPlaceholderForTest(1);
   state = nullptr;
-  EXPECT_EQ(ncclSystemError, ensureStagingBufferPool(comm1, 2, stream1, 1, 1, 1, &state));
+  EXPECT_EQ(ncclSystemError, ensureStagingBufferPool(comm1, 2, stream1, 1, 1, 1, false, &state));
   EXPECT_EQ(nullptr, state);
 
   EXPECT_EQ(cudaSuccess, cudaStreamSynchronize(stream1));
