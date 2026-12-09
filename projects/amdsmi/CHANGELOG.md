@@ -334,6 +334,8 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed the `amd-smi-lib` log directory keeping loose permissions after an upgrade**.  
   - Install and upgrade now make the log directory and log writable by root only and remove links, directories and files owned by other users there. A group- or world-writable log from an earlier release is replaced and its current contents are lost (rotated copies are kept). A symlinked log directory is left untouched with a warning and gets no log or rotation setup. A non-root run with `RSMI_LOGGING` set prints its log lines to the console with warnings mixed in.
+- **Fixed `clk_deep_sleep` from `amdsmi_get_clock_info()` not being a true/false value** (breaking).  
+  - It held 255, or the deep-sleep clock in MHz cut to 8 bits, so it could read as true under load and as false in deep sleep. It is now 1 while the clock is in deep sleep and 0 otherwise (`True` / `False` in Python, which returned a number or `N/A` before).
 
 - **Fixed `PHYSICAL_ACC_ID` reporting `N/A` on GPUs with no UALink fabric**.  
   - `amd-smi static --asic`, `amd-smi list --enumeration`, `amdsmi_get_gpu_asic_info()` and `amdsmi_get_gpu_enumeration_info()` now fall back to `oam_id` for `physical_acc_id` when a GPU has no UALink fabric, so it reports the same physical identifier as UALink-equipped hardware. A UALink-equipped GPU with no active UALoE session still reports `N/A`. GPUs without OAM numbering can report the same `physical_acc_id` as each other.
