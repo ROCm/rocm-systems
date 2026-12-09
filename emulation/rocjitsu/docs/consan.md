@@ -812,12 +812,21 @@ NOPs provide the M0-to-LDS-DMA wait state. The LDS base uses M0 bits 15:0
 on gfx942 and bits 17:0 on gfx950. The base must be width-aligned, and the
 fixed group allocation must cover all 64 lanes at that base, even when the
 runtime EXEC is sparse. The recorder computes `base + lane * width` before
-cell selection. A zero EXEC
-produces no range. The original issuing block must drain VM to zero before
-other memory, synchronization or control flow. Disjoint transfers may share
-a drain. The saved site facts identify the original VM drain PC. Cross-wave
-ordering still requires a qualified workgroup barrier and the peer completion
-records.
+cell selection. A zero EXEC produces no range. The original issuing block
+must drain VM to zero before other memory, synchronization or control flow.
+Disjoint transfers may share a drain. The saved site facts identify the original
+VM drain PC. Cross-wave ordering still requires a qualified workgroup barrier
+and the peer completion records.
+
+On gfx1250 wave32, `global_load_async_to_lds_b8/b32/b64/b128` with
+a zero encoded offset record an LDS Write at each active lane's explicit
+destination. An original `s_wait_asynccnt 0` must follow each transfer in
+the issuing block before further memory, synchronization or control flow.
+The guest wait completes the transfer, and the saved site facts identify its
+original PC. Cross-wave ordering requires a qualified workgroup barrier and
+the peer completion records.
+Replay rejects a recorded range outside the dispatch's LDS allocation
+and marks coverage incomplete.
 
 The gfx1250 application subset also admits the specific dense F16 WMMA,
 integer VOP3/VOPD address arithmetic, and ordinary buffer load/store forms used
