@@ -19,7 +19,7 @@
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/data_types.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 #include "util/simd_test_hooks.h"
 
 #include <gtest/gtest.h>

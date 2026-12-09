@@ -41,8 +41,16 @@
 #include <unordered_map>
 #include <vector>
 
-static_assert(kGinAnvilIpcMaxRanks == NCCL_GIN_ANVIL_IPC_MAX_RANKS,
-              "the cross-host rank cap must match Anvil's IPC peer table");
+static_assert(kGinAnvilMaxRanks <= NCCL_GIN_ANVIL_SDMA_DIRTY_BITS,
+              "the cross-host rank cap must fit the GIN context's dirty mask");
+
+// Anvil's IPC table holds NCCL_GIN_ANVIL_IPC_MAX_RANKS peers per buffer. A wider
+// fabric pod leaves its signal span out: the device reaches its signals through
+// signal_remote_addrs, and its windows never use the table. A single-host
+// communicator still registers in it, and fails past that width.
+static bool ginAnvilSkipsIpcTable(struct ncclComm* comm, int nRanks) {
+  return nRanks > NCCL_GIN_ANVIL_IPC_MAX_RANKS && ginAnvilSdmaReachCapable(comm) == GinAnvilSdmaReach::FabricPod;
+}
 
 #if defined(GIN_ANVIL_PLUGIN_UNIT_TEST)
 namespace GinAnvilPluginTestHooks {
@@ -659,9 +667,9 @@ static ncclResult_t ginAnvilRegMrSymFabric(ginAnvilCollCtx* cctx, void* data, si
     if (ag != ncclSuccess) return ag;
   }
 
-  // Everything from here to the publish vote below is collective, so a local
-  // failure is carried in publishOk rather than returned: a one-sided return
-  // leaves the peers blocked in ginAnvilAllgatherOk instead of failing with us.
+  // exchangeMemPtrs is collective, so the setup vote stays in front of it.
+  // Later failures are local: carry them in publishOk to the one vote below,
+  // and roll back what this rank published when that vote fails.
   int publishOk = 1;
   bool refTaken = false;
 
@@ -702,15 +710,12 @@ static ncclResult_t ginAnvilRegMrSymFabric(ginAnvilCollCtx* cctx, void* data, si
     if (guard.handler == nullptr || !guard.retained || !setupOk) return ncclSystemError;
 
     // Do not hold pluginMutex across exchangeMemPtrs (bootstrapAllGather).
+    // A failed exchange must still reach the publish vote: peers that already
+    // exported their buffer roll their own state back when that vote fails.
     ret = guard.handler->exchangeMemPtrs();
-    {
-      const int exchangeOk = (ret == ncclSuccess) ? 1 : 0;
-      ncclResult_t ag = ginAnvilAllgatherOk(comm, exchangeOk);
-      if (ag != ncclSuccess) return ag;
-    }
-    if (ret != ncclSuccess) return ret;
+    if (ret != ncclSuccess) publishOk = 0;
 
-    {
+    if (publishOk) {
       std::lock_guard<std::mutex> lock(pluginMutex);
       auto refIt = fabricBuffers.emplace(key, GinAnvilFabricBuf{}).first;
       GinAnvilFabricBuf& buf = refIt->second;
@@ -945,7 +950,7 @@ static ncclResult_t ginAnvilCheckSignalConnectivity(ginAnvilGinCtx* ctx, void* l
   const int nRanks = ctx->nRanks;
   const int lsaTeamSize = devr->lsaTeamSize;
   const int rank = ctx->rank;
-  constexpr int kMaxConnCheckRanks = gin_anvil::conn_check::kMaxConnCheckHostRanks;
+  constexpr int kMaxConnCheckRanks = gin_anvil::conn_check::kMaxConnCheckKernelRanks;
   if (nRanks < 2) return ncclSuccess;
   if (nRanks > kMaxConnCheckRanks) {
     WARN("GIN anvil-sdma: conn-check supports at most %d ranks (got %d)", kMaxConnCheckRanks, nRanks);
@@ -968,8 +973,8 @@ static ncclResult_t ginAnvilCheckSignalConnectivity(ginAnvilGinCtx* ctx, void* l
   bool markedComm = false;
   hipStream_t connStream = nullptr;
   int* missingDev = nullptr;
-  int missingHost[kMaxConnCheckRanks] = {};
-  int gathered[kMaxConnCheckRanks];
+  std::vector<int> missingHost(static_cast<size_t>(nRanks), 0);
+  std::vector<int> gathered(static_cast<size_t>(lsaTeamSize), -1);
   constexpr int MAX_ATTEMPTS = 3;
   int injRank = -1;
   bool ok = false;
@@ -1018,9 +1023,9 @@ static ncclResult_t ginAnvilCheckSignalConnectivity(ginAnvilGinCtx* ctx, void* l
     return bootstrapIntraNodeBarrier(comm->bootstrap, devr->lsaTeamRankList, lsaTeamRank, lsaTeamSize, tag);
   };
 
-  std::fill_n(gathered, lsaTeamSize, -1);
+  std::fill(gathered.begin(), gathered.end(), -1);
   gathered[lsaTeamRank] = setupState;
-  ret = lsaAllgatherInts(gathered);
+  ret = lsaAllgatherInts(gathered.data());
   if (ret != ncclSuccess) {
     WARN("GIN anvil-sdma: conn-check setup allgather failed (rank %d)", rank);
     goto cleanup;
@@ -1122,7 +1127,7 @@ static ncclResult_t ginAnvilCheckSignalConnectivity(ginAnvilGinCtx* ctx, void* l
         failAt(kConnCheckVerify);
       } else if (hipStreamSynchronize(connStream) != hipSuccess) {
         failAt(kConnCheckVerify);
-      } else if (hipMemcpy(missingHost, missingDev, sizeof(int) * (size_t)nRanks, hipMemcpyDeviceToHost) !=
+      } else if (hipMemcpy(missingHost.data(), missingDev, sizeof(int) * (size_t)nRanks, hipMemcpyDeviceToHost) !=
                  hipSuccess) {
         failAt(kConnCheckD2H);
       } else {
@@ -1137,9 +1142,9 @@ static ncclResult_t ginAnvilCheckSignalConnectivity(ginAnvilGinCtx* ctx, void* l
     }
 
     if (localFail) localMissing = lsaTeamSize;
-    std::fill_n(gathered, lsaTeamSize, -1);
+    std::fill(gathered.begin(), gathered.end(), -1);
     gathered[lsaTeamRank] = localMissing;
-    ret = lsaAllgatherInts(gathered);
+    ret = lsaAllgatherInts(gathered.data());
     if (ret != ncclSuccess) {
       warnStep(kConnCheckAllgather);
       goto cleanup;
@@ -1253,14 +1258,20 @@ static ncclResult_t ginAnvilRegisterSignalSpan(struct ncclComm* comm, void* span
     return ncclInvalidUsage;
   }
 
-  uintptr_t* hostAddrs = ginAnvilBuildSignalPeerAddrs(spanLsaSelf, nRanks, ginRank, (ptrdiff_t)devr->bigSize);
-  if (!hostAddrs) return ncclSystemError;
+  if (ginAnvilSkipsIpcTable(comm, nRanks)) {
+    INFO(NCCL_INIT,
+         "GIN anvil-sdma: %d pod ranks exceed the IPC table's %d; signals resolve through signal_remote_addrs", nRanks,
+         NCCL_GIN_ANVIL_IPC_MAX_RANKS);
+  } else {
+    uintptr_t* hostAddrs = ginAnvilBuildSignalPeerAddrs(spanLsaSelf, nRanks, ginRank, (ptrdiff_t)devr->bigSize);
+    if (!hostAddrs) return ncclSystemError;
 
-  int rc = ncclGinAnvilIpcTableRegisterExplicit(spanLsaSelf, hostAddrs, nRanks, spanBytes);
-  free(hostAddrs);
-  if (rc != 0) {
-    WARN("GIN anvil-sdma: LSA signal span IPC table register failed for %p size %zu", spanLsaSelf, spanBytes);
-    return ncclSystemError;
+    int rc = ncclGinAnvilIpcTableRegisterExplicit(spanLsaSelf, hostAddrs, nRanks, spanBytes);
+    free(hostAddrs);
+    if (rc != 0) {
+      WARN("GIN anvil-sdma: LSA signal span IPC table register failed for %p size %zu", spanLsaSelf, spanBytes);
+      return ncclSystemError;
+    }
   }
 
   // Probe the span base once. Every logical context's slot is a constant offset

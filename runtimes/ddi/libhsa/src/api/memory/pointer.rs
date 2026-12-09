@@ -34,7 +34,7 @@ pub unsafe extern "C" fn hsa_amd_pointer_info(
         if input_size == 0 {
             return INVALID_ARGUMENT;
         }
-        let description = {
+        let (agents, allocator) = {
             let guard = match lock() {
                 Ok(guard) => guard,
                 Err(status) => return status,
@@ -43,33 +43,30 @@ pub unsafe extern "C" fn hsa_amd_pointer_info(
                 Some(runtime) => runtime,
                 None => return NOT_INITIALIZED,
             };
-            pointer_info_description(runtime, pointer as usize)
+            let description = pointer_info_description(runtime, pointer as usize);
+            // SAFETY: The caller supplies input_size writable bytes at info.
+            unsafe { write_pointer_info(info, input_size, description.as_deref()) };
+            let (Some(description), Some(allocator)) = (description, allocator) else {
+                return SUCCESS;
+            };
+            if num_agents_accessible.is_null() || accessible.is_null() {
+                return SUCCESS;
+            }
+            // Only the agent list crosses the caller's allocator callback.
+            (description.into_owned().accessible, allocator)
         };
-        // SAFETY: The caller supplies input_size writable bytes at info.
-        unsafe { write_pointer_info(info, input_size, description.as_ref()) };
-
-        let (Some(description), Some(allocator)) = (description, allocator) else {
-            return SUCCESS;
-        };
-        if num_agents_accessible.is_null() || accessible.is_null() {
-            return SUCCESS;
-        }
-        let count = match u32::try_from(description.accessible.len()) {
+        let count = match u32::try_from(agents.len()) {
             Ok(count) => count,
             Err(_) => return OUT_OF_RESOURCES,
         };
         // SAFETY: Both output pointers were checked above.
         unsafe { num_agents_accessible.write(count) };
-        if description.accessible.is_empty() {
+        if agents.is_empty() {
             // SAFETY: The caller supplied writable pointer storage.
             unsafe { accessible.write(std::ptr::null_mut()) };
             return SUCCESS;
         }
-        let Some(bytes) = description
-            .accessible
-            .len()
-            .checked_mul(size_of::<HsaAgent>())
-        else {
+        let Some(bytes) = agents.len().checked_mul(size_of::<HsaAgent>()) else {
             return OUT_OF_RESOURCES;
         };
         // SAFETY: The allocator is supplied by the caller for this exact purpose.
@@ -80,11 +77,7 @@ pub unsafe extern "C" fn hsa_amd_pointer_info(
         // SAFETY: The allocator returned storage for every accessible handle and
         // the caller supplied writable output pointer storage.
         unsafe {
-            std::ptr::copy_nonoverlapping(
-                description.accessible.as_ptr(),
-                storage,
-                description.accessible.len(),
-            );
+            std::ptr::copy_nonoverlapping(agents.as_ptr(), storage, agents.len());
             accessible.write(storage);
         }
         SUCCESS
@@ -213,6 +206,7 @@ pub unsafe extern "C" fn hsa_amd_agents_allow_access(
         let Some(memory) = runtime.memory_state.allocations.get_mut(&key) else {
             return ERROR;
         };
+        memory.reuse = None;
         match memory.allocation.set_device_access(origin, &devices) {
             Ok(()) => {
                 memory.description.accessible = desired;

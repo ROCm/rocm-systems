@@ -45,8 +45,7 @@ void broadcast_banks_and_denormals(int format) {
     ScopedIsaExecutionBackend backend(arch == rocjitsu::IsaFamily::Cdna1
                                           ? &cdna1::execution_backend()
                                           : &cdna2::execution_backend());
-    for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
-                           ArithmeticSemantics::Compatibility}) {
+    for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort}) {
       ComputeUnitCore::Config config{};
       config.arch = arch;
       config.arithmetic = {semantics};
@@ -179,7 +178,6 @@ void broadcast_banks_and_denormals(int format) {
                       const uint32_t actual = cu->read_vgpr(base + bank * 256 + reg, lane);
                       const bool native_bf16 =
                           format == 2 && arch == rocjitsu::IsaFamily::Cdna1 &&
-                          semantics != ArithmeticSemantics::Compatibility &&
                           (cu->arithmetic_flags() & RJ_CPU_LEVEL_MASK) >= RJ_CPU_X86_64_ZEN4;
                       const bool written =
                           bank == 1 && reg >= destination && reg < destination + 4U;

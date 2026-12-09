@@ -51,6 +51,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - **The RDC job and group calls reject IDs and names that do not fit their buffers.** `rdc_job_start_stats()`, `rdc_job_get_stats()`, `rdc_job_stop_stats()` and `rdc_job_remove()` return `RDC_ST_BAD_PARAMETER` for a job ID of 64 bytes or more or with a control character, and `rdc_group_gpu_create()` and `rdc_group_field_create()` for a name of 256 bytes or more or with a control character; `rdcd` rejects the same, and IDs or names with a NUL inside, from any gRPC client.
   - The job ID parameter is a `char[64]`, but RDC accepted longer job IDs and stored them whole, and cut longer names. `rdci stats` with such a job ID, and `rdci group -c` and `rdci fieldgroup -c` with such a name, now fail.
 
+- **RDC client calls to `rdcd` fail with `RDC_ST_CLIENT_ERROR` after 120 seconds**, or 30 minutes for `rdc_diagnostic_run()`, instead of waiting forever for an `rdcd` that does not answer. `rdc_test_case_run()`, which runs a test for as long as its configuration sets, and the stream of a policy registration have no deadline.
+  - `rdcd` can still complete a call after the call failed at its deadline, and keeps running a diagnostic, which holds one of the two places for diagnostics, until it ends; meanwhile a new diagnostic can fail with `RDC_ST_MAX_LIMIT`.
+
 - **`rdc_get_num_partition()` returns 1 for each GPU that RDC lists in a partition mode such as DPX or CPX**, so programs that add the partitions of every listed GPU, such as dynolog, no longer fail. `RDC_FI_GPU_PARTITION_COUNT` still reports how many partitions the GPU is split into.
   - With this `rdcd`, an `rdci` from ROCm 10.1 or 10.2 rejects `rdci dmon -i gS.P` for P above 0 and shows no partitions in `rdci discovery -i`.
 
@@ -63,6 +66,12 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - **`rdc_diagnostic_run()` refuses a level or a configuration that it cannot run**. It returns `RDC_ST_BAD_PARAMETER` for a level other than short, medium and long, and `RDC_ST_NOT_SUPPORTED` for a custom configuration. It returned `RDC_ST_OK` and ran no test, or the short run.
 
 - **The diagnostic calls treat their configuration and progress callback the same way through rdcd as in embedded mode**. Through rdcd, they read at most `config_size` bytes of the configuration, and pass progress messages to the callback instead of printing them. A callback with a NULL cookie is called.
+
+- `rdci dmon -e` and `rdci fieldgroup -f` check a numeric field ID before they use it.
+  - An ID that RDC does not know fails with `RDC_ST_BAD_PARAMETER` ("Field <ID> is not supported"); `rdci fieldgroup` ended with "Unhandled exception." for an ID above 2147483647. `rdci fieldgroup -g` adds the IDs before the unknown one.
+
+- `rdcd`, and the RDC libraries, check a field ID that a caller passes as a number before they use it as an `rdc_field_t`.
+  - An ID that RDC does not know still returns `RDC_ST_NOT_SUPPORTED`, without loading it as an `rdc_field_t`, which is undefined behavior for a value that the enum does not define.
 
 - `rdci config -m` sets the memory clock limit instead of failing, and `rdci config` accepts `--host`.
 
@@ -85,6 +94,14 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - rdcd logs a diagnostic client that goes away once, at debug level, instead of an error for each progress line.
 
 - `rdci policy --help` and `rdci topo --help` print their help and exit successfully, and the topo help lists the options `rdci topo` accepts.
+
+- A failed counter sample of a GPU no longer gives its profiling fields the values of an earlier read, which could be another GPU's or another field's. The fields keep their last good value until it ages out.
+
+- The profiling FLOPS percent fields (`RDC_FI_PROF_EVAL_FLOPS_16_PERCENT`, `RDC_FI_PROF_EVAL_FLOPS_32_PERCENT` and `RDC_FI_PROF_EVAL_FLOPS_64_PERCENT`) have no value on a GPU that reports no SIMD per compute unit, instead of 0.
+
+- `rdcd` no longer crashes at its first read of a profiling field when the profiler finds no GPU, and a profiler that fails to start fails each profiling field instead of stopping the updates of every field.
+
+- A profiler module, `librdc_rocp.so`, that needs a function the installed RDC does not have, such as a module from another RDC build, now fails to load with an error in the log, instead of stopping `rdcd` when it first calls that function.
 
 - **`rdc_health_set()` clears the health watch when it gets no component, and refuses a mask with a bit that names no component**. It refused 0, which `rdc.h` documents as the way to clear the watch. A mask with a bit that names no component, such as `0xFFFFFFFF` for every component, was accepted: next to a known bit, the unknown bits were kept and reported by `rdc_health_get()`; without one, the call cleared the existing watch and failed. Such a mask now returns `RDC_ST_BAD_PARAMETER` and leaves the watch as it was, so a caller that passed one must pass the `RDC_HEALTH_WATCH_*` values it wants instead.
 
@@ -119,6 +136,18 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - `rdcd` no longer sends uninitialized memory, or memory past a buffer, in its replies when the RDC library returns less than a reply holds: device names, component versions, group and field group information, field values, job statistics, policies, health checks, topology, link status and diagnostic results. It sends counts no larger than the entries it sends, and strings no longer than their buffers.
 
 - `rdc_field_get_latest_value()` and `rdc_field_get_value_since()` set the `status` of the value they return, and `rdc_field_get_value_since()` returns all of a `BLOB` value instead of its first 8 bytes. Through `rdcd`, a string or `BLOB` value since a time is sent without its trailing spaces and without a NUL in place of the first of them.
+
+- With `rdcd`, `rdc_device_topology_get()`, `rdc_link_status_get()`, `rdc_health_check()`, `rdc_diagnostic_run()` and `rdc_test_case_run()` no longer report more GPUs, links, incidents or results than `rdcd` sent, which made them read past the end of its reply. A reply with more entries than the C API holds returns `RDC_ST_BAD_PARAMETER` and changes nothing.
+  - `rdc_diagnostic_run()` and `rdc_test_case_run()` return `RDC_ST_CLIENT_ERROR`, instead of `RDC_ST_OK` with nothing written, when `rdcd` ends a run without its results, as an `rdcd` of an earlier release does for a diagnostic that it cannot run.
+
+- With `rdcd`, `rdc_field_get_latest_value()` and `rdc_field_get_value_since()` return `RDC_ST_CLIENT_ERROR` for a value of a type RDC does not have, and `rdc_get_num_partition()` for a partition count that does not fit, instead of an unset or cut value.
+
+- `rdc_policy_get()` with NULL `policies` returns `RDC_ST_BAD_PARAMETER`. It crashed when the group had a policy.
+
+- With `rdcd`, `rdc_group_field_get_info()` returns `RDC_FI_INVALID` for a field that the client does not know, such as one that a newer `rdcd` added.
+  - `rdci fieldgroup -i` and `-l` show such a field as 0, and `rdci dmon -f` shows it as `INVALID` with `N/A` values.
+
+- With `rdcd`, `rdc_field_get_latest_value()` and `rdc_field_get_value_since()` return `RDC_ST_CLIENT_ERROR` for a value of another field than the one requested.
 
 - **RDC drops the configuration settings of a destroyed GPU group**. `rdc_config_get()` or `rdc_config_clear()` returns `RDC_ST_GROUP_NOT_FOUND` if it finds and drops the group's cached settings. If another call or the settings monitor has already dropped them, get returns `RDC_ST_NOT_FOUND` and clear returns `RDC_ST_OK`. Previously, get reported the settings as set, and clear failed and kept them.
   - `rdc_config_get()` sets `total_settings` to 0 when it fails. It left the caller's value. A NULL settings pointer now returns `RDC_ST_BAD_PARAMETER`, not `RDC_ST_INVALID_HANDLER`.
@@ -218,6 +247,18 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - `rdci diag`'s System memory check reports a value mismatch as its GPU's failure; `rdcd` logs it at debug level instead of always printing it to its standard output.
 
 - The `rdc_diag_kernel_tests` program of the RDC test package also checks the diagnostic kernels installed under `lib/rdc/hsaco`; before, it checked only the build machine's source tree and reported its checks as skipped when that tree was absent.
+
+- The compute process check of `rdci diag` now finds the processes on GPU partitions.
+
+- The compute process check of `rdci diag` is now skipped, instead of passed, when it can find none of the group's GPUs.
+
+- The compute process check of `rdci diag` now reports a process that holds GPU memory while it runs no kernel.
+  - A process that holds no GPU memory and runs no kernel, or whose use of the GPU AMD SMI cannot read, is no longer reported.
+
+- In a build with CPU support, the checks of `rdci diag` and `rdc_test_case_run()` no longer check a GPU in place of a CPU of the group, and they skip a group of CPUs only.
+
+- `rdc_test_case_run()` returns `RDC_ST_OK` and a Skip or Fail result that says why when a test cannot run: no diagnostic module on the host offers it, its module cannot run it (such as an RVS test without a configuration), the group has no GPU, or the compute process or node topology check cannot read what it needs from AMD SMI.
+  - It returned an error status, and through `rdcd` no result.
 
 - `rdci -v`, `rdcd -v` and the rdcd version that `rdci discovery -v` shows are the RDC version of the build. They were 1.3.0 for every RDC version.
 

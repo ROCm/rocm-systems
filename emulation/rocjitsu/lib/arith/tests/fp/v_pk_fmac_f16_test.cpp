@@ -14,7 +14,6 @@
 #include <stdint.h>
 
 namespace {
-
 // FP exception contributions from the inherited rocjitsu model and the
 // old suite's gfx1201-validated cases. Test each cause alone, then accumulated;
 // an inactive exceptional lane must not contribute. No host flags are read.
@@ -28,7 +27,6 @@ const StatusCase status_cases[] = {
     {0x1U, 0x3800U, 0x0U,
      RJ_ARITH_EXCEPTION_INPUT_DENORM | RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT},
 };
-
 } // namespace
 
 // Check FP16 fused arithmetic, halfword selection, aliases, and FP-status cases.
@@ -60,7 +58,6 @@ TEST(FpPkFmacF16W64Gfx11, Arithmetic) {
 }
 
 namespace {
-
 // CDNA packed accumulation reuses the inherited half model, with MODE gating OMOD.
 template <int Lanes, typename Call> void check_cdna_fmac(Call entry) {
   using namespace rocjitsu::arith::test;
@@ -72,8 +69,7 @@ template <int Lanes, typename Call> void check_cdna_fmac(Call entry) {
                                   {0, RJ_ARITH_ALU_OMOD_2, RJ_ARITH_ALU_OMOD_4,
                                    RJ_ARITH_ALU_OMOD_HALF,
                                    RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_CLAMP},
-                                  /*check_register_input_flush=*/true,
-                                  {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY});
+                                  /*check_register_input_flush=*/true, {RJ_ARITH_SEMANTICS_LOOSE});
   const auto cpus = supported_cpu_levels();
   for (auto cpu : cpus) {
     for (auto semantics : semantics_modes()) {
@@ -103,7 +99,6 @@ template <int Lanes, typename Call> void check_cdna_fmac(Call entry) {
     }
   }
 }
-
 } // namespace
 
 TEST(FpPkFmacF16W32Gfx942, Arithmetic) { check_cdna_fmac<32>(rj_arith_v_pk_fmac_f16_w32_gfx942); }

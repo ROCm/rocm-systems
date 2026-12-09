@@ -73,6 +73,8 @@ struct Machine {
 
   explicit Machine(rocjitsu::IsaFamily arch, std::shared_ptr<ExecutionPluginGroup> plugins = {}) {
     amdgpu::ComputeUnitCore::Config config{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     config.arch = arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
@@ -207,7 +209,12 @@ protected:
     const auto simd = machine.run(*inst, false, mode, exec, dst);
     for (uint32_t lane = 0; lane < machine.wave->wf_size(); ++lane) {
       for (uint32_t half = 0; half < 2; ++half) {
-        ASSERT_EQ(simd[lane][half], scalar[lane][half]) << "lane=" << lane << " half=" << half;
+        // The Loose fallback leaves NaN payload selection to the backend.
+        if ((exec & (uint64_t{1} << lane)) && is_nan(scalar[lane][half])) {
+          ASSERT_TRUE(is_nan(simd[lane][half]));
+        } else {
+          ASSERT_EQ(simd[lane][half], scalar[lane][half]) << "lane=" << lane << " half=" << half;
+        }
         // CDNA2-4 can preserve signaling NaNs with IEEE mode disabled.
         if ((exec & (uint64_t{1} << lane)) && operation == 2 && is_nan(scalar[lane][half]) &&
             (arch == rocjitsu::IsaFamily::Cdna5 || (mode & 0x200u))) {

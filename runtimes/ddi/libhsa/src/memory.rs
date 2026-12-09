@@ -30,8 +30,8 @@ pub(crate) mod virtual_memory;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::mem::{align_of, size_of};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering, fence};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -155,10 +155,57 @@ enum HostLockState {
     Retiring,
 }
 
+/// One asynchronous submission, including its own admission and retention.
+type CopyJob = Box<dyn FnOnce() + Send>;
+
+/// Bound sleeping threads after a burst without limiting independent submissions.
+const MAX_RETAINED_COPY_WORKERS: usize = 8;
+
+/// An empty channel can still have a busy worker. Claim its idle flag before
+/// handing off one job so independent copies can satisfy a blocked dependency.
+struct CopySender {
+    /// The worker grants one handoff only after its previous job returns.
+    idle: Arc<AtomicBool>,
+    /// Holds the accepted job even if shutdown disconnects the sender.
+    sender: mpsc::SyncSender<CopyJob>,
+}
+
+impl CopySender {
+    /// Returns the original job when an independent worker must run it.
+    fn handoff(&self, job: CopyJob) -> Result<(), CopyJob> {
+        if !self.idle.swap(false, Ordering::Acquire) {
+            return Err(job);
+        }
+        self.sender.try_send(job).map_err(|error| match error {
+            mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job) => job,
+        })
+    }
+}
+
+/// Poll briefly for back-to-back copies, then sleep until work or shutdown.
+fn next_copy(receiver: &mpsc::Receiver<CopyJob>) -> Option<CopyJob> {
+    // A short poll avoids a wakeup on back-to-back small transfers.
+    const POLL_LIMIT: Duration = Duration::from_micros(2);
+    let start = std::time::Instant::now();
+    while start.elapsed() < POLL_LIMIT {
+        match receiver.try_recv() {
+            Ok(job) => return Some(job),
+            Err(mpsc::TryRecvError::Disconnected) => return None,
+            Err(mpsc::TryRecvError::Empty) => std::hint::spin_loop(),
+        }
+    }
+    receiver.recv().ok()
+}
+
 /// HSA memory handles and metadata around rocddi allocation owners.
 pub(crate) struct MemoryState {
     /// Ordinary HSA allocations keyed by host address.
     pub(crate) allocations: HashMap<usize, Memory>,
+    /// Sorted public bases accelerate interior pointers. This optional index
+    /// never owns storage. Distinct device aliases and misses use the map.
+    allocation_bases: Vec<usize>,
+    /// Whole small GPU allocations with no outstanding aliases or callbacks.
+    pub(crate) idle_vram: Vec<Memory>,
     /// Imported IPC memory keyed by host address.
     pub(crate) ipc_allocations: HashMap<usize, Memory>,
     /// External memory imports keyed by host address.
@@ -181,6 +228,8 @@ pub(crate) struct MemoryState {
     pub(crate) vmem_mappings: BTreeMap<usize, VmemMapping>,
     /// Most recently issued prefetch destinations until native work retires.
     pub(crate) pending_prefetches: prefetch::PendingPrefetches,
+    /// Bounded handoff channels, most recently used first.
+    copy_senders: Vec<CopySender>,
     /// Prefetch and copy workers joined before memory owners are released.
     pub(crate) workers: Vec<thread::JoinHandle<()>>,
 }
@@ -190,6 +239,8 @@ impl MemoryState {
     pub(crate) fn new(health: Arc<crate::session::SessionHealth>) -> Self {
         Self {
             allocations: HashMap::new(),
+            allocation_bases: Vec::new(),
+            idle_vram: Vec::new(),
             ipc_allocations: HashMap::new(),
             interop_allocations: HashMap::new(),
             locked_allocations: Vec::new(),
@@ -201,8 +252,55 @@ impl MemoryState {
             vmem_handles: HashMap::new(),
             vmem_mappings: BTreeMap::new(),
             pending_prefetches: prefetch::PendingPrefetches::default(),
+            copy_senders: Vec::new(),
             workers: Vec::new(),
         }
+    }
+
+    /// Try idle workers before spawning. A busy worker may depend on this job,
+    /// so the retention limit must never block a submission.
+    pub(crate) fn submit_copy(
+        &mut self,
+        mut job: CopyJob,
+        stop_workers: &AtomicBool,
+    ) -> Result<(), Status> {
+        for (index, sender) in self.copy_senders.iter().enumerate() {
+            match sender.handoff(job) {
+                Ok(()) => {
+                    self.copy_senders[..=index].rotate_right(1);
+                    return Ok(());
+                }
+                Err(returned) => job = returned,
+            }
+        }
+        self.workers.try_reserve(1).map_err(|_| OUT_OF_RESOURCES)?;
+        let (sender, receiver) = mpsc::sync_channel::<CopyJob>(1);
+        let idle = Arc::new(AtomicBool::new(false));
+        let ready = idle.clone();
+        let worker = thread::Builder::new()
+            .name("rocddi-hsa-copy".into())
+            .spawn(move || {
+                let mut pending = Some(job);
+                while let Some(job) = pending {
+                    job();
+                    ready.store(true, Ordering::Release);
+                    pending = next_copy(&receiver);
+                }
+            })
+            .map_err(|_| OUT_OF_RESOURCES)?;
+        self.workers.push(worker);
+        // Late tool cleanup runs after shutdown detached the workers. Leave
+        // those jobs one-shot, as nobody will wake an idle receiver.
+        if !stop_workers.load(Ordering::Acquire) {
+            if self.copy_senders.len() == MAX_RETAINED_COPY_WORKERS {
+                // The displaced worker drains its accepted job before exiting.
+                self.copy_senders.pop();
+            }
+            if self.copy_senders.try_reserve(1).is_ok() {
+                self.copy_senders.insert(0, CopySender { idle, sender });
+            }
+        }
+        Ok(())
     }
 
     /// Checks whether the current thread is an asynchronous memory worker.
@@ -234,8 +332,14 @@ impl MemoryState {
         }
     }
 
+    /// Wake idle receivers without joining workers or releasing their owners.
+    pub(crate) fn disconnect_copy_workers(&mut self) {
+        self.copy_senders.clear();
+    }
+
     /// Detaches workers so shutdown can join them outside the lifecycle lock.
     pub(crate) fn take_workers(&mut self) -> Vec<JoinHandle<()>> {
+        self.disconnect_copy_workers();
         std::mem::take(&mut self.workers)
     }
 
@@ -251,6 +355,8 @@ impl MemoryState {
         self.vmem_reservations.clear();
         self.ipc_allocations.clear();
         self.interop_allocations.clear();
+        self.idle_vram.clear();
+        self.allocation_bases.clear();
         self.allocations.clear();
         self.async_copy_borrows.clear();
     }
@@ -338,6 +444,9 @@ impl PointerDescription {
 
 /// HsaSession-owned allocation plus callbacks registered for its destruction.
 pub(crate) struct Memory {
+    /// Original pool and page-rounded size, only while eligible for reuse.
+    /// Export and access changes permanently disqualify the backing.
+    pub(crate) reuse: Option<(HsaMemoryPool, usize)>,
     /// Native backing and its mapping lifetime.
     pub(crate) allocation: Allocation,
     /// Canonical metadata for every public address alias.
@@ -396,6 +505,7 @@ impl Memory {
                 user_data: 0,
                 accessible,
             },
+            reuse: None,
             deallocation_callbacks: Vec::new(),
         }
     }
@@ -429,6 +539,7 @@ impl Memory {
                 user_data: 0,
                 accessible,
             },
+            reuse: None,
             deallocation_callbacks: Vec::new(),
         }
     }
@@ -461,6 +572,7 @@ impl Memory {
                 user_data: 0,
                 accessible,
             },
+            reuse: None,
             deallocation_callbacks: Vec::new(),
         }
     }
