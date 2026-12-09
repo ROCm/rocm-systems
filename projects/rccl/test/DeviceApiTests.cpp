@@ -12,15 +12,20 @@
 
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
+
+#include <unistd.h>
 
 #include "nccl_device/host.h"  // ncclDevCommRequirements_t / ncclDevCommCreate (moved out of core.h in NCCL 2.32)
 #include "nccl_device/impl/core__funcs.h"
 #include "nccl_device/impl/lsa_barrier__funcs.h"
 
+#include "common/IsolatedChildSkip.hpp"
 #include "common/ProcessIsolatedTestRunner.hpp"
 
 // `cuda::memory_order` and `cuda::atomic_ref` are polyfilled on HIP via
@@ -40,6 +45,11 @@ constexpr int    kBlocksPerRank    = 1;
 constexpr int    kThreadsPerBlock  = 64;
 constexpr size_t kBufferBytes      = sizeof(int);
 constexpr int    kNegativeTestSeed = 7;
+constexpr int    kUnwrittenValue   = -1;
+
+// The parent scores a GTEST_SKIP in its isolated child as a pass, so a child
+// that uses this hands its skip reason back through the file named here.
+constexpr char kSkipFileEnv[] = "RCCL_UT_DEVICE_API_SKIP_FILE";
 
 // Each rank reads one integer from its peer through a symmetric window.
 __global__ void
@@ -94,15 +104,9 @@ __global__ void findWindowReadPeerValueKernel(void*         localInputPtr,
     barrier.sync(ncclCoopCta(), cuda::memory_order_release);
 }
 
-// Each rank writes its own value into its symmetric window from the kernel and
-// reads the peer's after an LSA barrier with memory_order_seq_cst. The host
-// fills both windows with kUnwrittenValue first, so reading the peer's value
-// shows the seq_cst barrier published the kernel's store. seq_cst is the one
-// order no library barrier passes: releaseOrderOf(seq_cst) stays seq_cst, so
-// the barrier's fence takes atomic_thread_fence's seq_cst arm.
-// The thread-scope fence after the store is the CUDA idiom for ordering a
-// thread's own accesses; on AMD it is a compiler-only fence. It must not
-// change what the peer reads.
+// Store own value, sync a seq_cst LSA barrier, read the peer's slot (pre-filled with kUnwrittenValue).
+// releaseOrderOf(seq_cst) stays seq_cst, so the barrier fence takes atomic_thread_fence's seq_cst arm.
+// The thread-scope fence is compiler-only on AMD and must not change what the peer reads.
 __global__ void lsaSeqCstWriteReadPeerKernel(ncclWindow_t  window,
                                              int           localValue,
                                              int*          outputValue,
@@ -366,13 +370,47 @@ static void setUpSymmetricDevComms(DeviceApiResources& resources, std::string* s
     ASSERT_EQ(groupResult, ncclSuccess);
 }
 
-static void runPositiveLsaRemoteReadTest()
+// Why the 2-rank positive tests cannot run on this host, or "" when they can.
+static std::string positiveRanksUnavailableReason()
 {
     if(getVisibleGpuCount() < kPositiveRanks)
-        GTEST_SKIP() << "This test requires at least 2 visible GPUs.";
-
+        return "This test requires at least 2 visible GPUs.";
     if(!hasFullDirectP2p(kPositiveRanks))
-        GTEST_SKIP() << "This test requires direct P2P access between the first 2 GPUs.";
+        return "This test requires direct P2P access between the first 2 GPUs.";
+    return "";
+}
+
+static void synchronizeRankStreams(DeviceApiResources& resources)
+{
+    for(auto& rank : resources.ranks)
+    {
+        ASSERT_EQ(hipSetDevice(rank.device), hipSuccess);
+        ASSERT_EQ(hipStreamSynchronize(rank.stream), hipSuccess);
+    }
+}
+
+// Each rank's output buffer must hold the value its peer contributed.
+static void expectPeerValues(DeviceApiResources&                    resources,
+                             const std::array<int, kPositiveRanks>& peerValues)
+{
+    for(size_t rankIdx = 0; rankIdx < resources.ranks.size(); ++rankIdx)
+    {
+        auto& rank       = resources.ranks[rankIdx];
+        int   hostOutput = 0;
+
+        ASSERT_EQ(hipSetDevice(rank.device), hipSuccess);
+        ASSERT_EQ(hipMemcpy(&hostOutput, rank.outputBuffer, kBufferBytes, hipMemcpyDeviceToHost),
+                  hipSuccess);
+        EXPECT_EQ(hostOutput, peerValues[(rankIdx + 1) % kPositiveRanks])
+            << "rank " << rankIdx << " read the wrong value from its peer";
+    }
+}
+
+static void runPositiveLsaRemoteReadTest()
+{
+    const std::string unavailable = positiveRanksUnavailableReason();
+    if(!unavailable.empty())
+        GTEST_SKIP() << unavailable;
 
     DeviceApiResources resources(kPositiveRanks);
     ASSERT_NO_FATAL_FAILURE(initializeCommunicators(resources));
@@ -403,46 +441,32 @@ static void runPositiveLsaRemoteReadTest()
                                            << rank.device << ": " << hipGetErrorString(launchError);
     }
 
-    for(auto& rank : resources.ranks)
-    {
-        ASSERT_EQ(hipSetDevice(rank.device), hipSuccess);
-        ASSERT_EQ(hipStreamSynchronize(rank.stream), hipSuccess);
-    }
-
-    const std::array<int, kPositiveRanks> expectedOutputs = {inputValues[1], inputValues[0]};
-
-    for(size_t rankIdx = 0; rankIdx < resources.ranks.size(); ++rankIdx)
-    {
-        auto& rank       = resources.ranks[rankIdx];
-        int   hostOutput = 0;
-
-        ASSERT_EQ(hipSetDevice(rank.device), hipSuccess);
-        ASSERT_EQ(hipMemcpy(&hostOutput, rank.outputBuffer, kBufferBytes, hipMemcpyDeviceToHost),
-                  hipSuccess);
-        EXPECT_EQ(hostOutput, expectedOutputs[rankIdx]);
-    }
+    ASSERT_NO_FATAL_FAILURE(synchronizeRankStreams(resources));
+    expectPeerValues(resources, inputValues);
 }
 
 static void runLsaBarrierSeqCstAndThreadFenceTest()
 {
-    if(getVisibleGpuCount() < kPositiveRanks)
-        GTEST_SKIP() << "This test requires at least 2 visible GPUs.";
-
-    if(!hasFullDirectP2p(kPositiveRanks))
-        GTEST_SKIP() << "This test requires direct P2P access between the first 2 GPUs.";
+    const std::string unavailable = positiveRanksUnavailableReason();
+    if(!unavailable.empty())
+    {
+        SkipOrHandToParent(kSkipFileEnv, unavailable);
+        return;
+    }
 
     DeviceApiResources resources(kPositiveRanks);
     ASSERT_NO_FATAL_FAILURE(initializeCommunicators(resources));
 
-    // The windows start out unwritten; the kernel writes them.
-    constexpr int                         kUnwrittenValue = -1;
-    const std::array<int, kPositiveRanks> unwritten       = {kUnwrittenValue, kUnwrittenValue};
+    const std::array<int, kPositiveRanks> unwritten = {kUnwrittenValue, kUnwrittenValue};
     ASSERT_NO_FATAL_FAILURE(allocatePositiveBuffers(resources, unwritten));
 
     std::string skipReason;
     ASSERT_NO_FATAL_FAILURE(setUpSymmetricDevComms(resources, &skipReason));
     if(!skipReason.empty())
-        GTEST_SKIP() << skipReason;
+    {
+        SkipOrHandToParent(kSkipFileEnv, skipReason);
+        return;
+    }
 
     const std::array<int, kPositiveRanks> kernelValues = {31, 37};
 
@@ -467,25 +491,8 @@ static void runLsaBarrierSeqCstAndThreadFenceTest()
             << hipGetErrorString(launchError);
     }
 
-    for(auto& rank : resources.ranks)
-    {
-        ASSERT_EQ(hipSetDevice(rank.device), hipSuccess);
-        ASSERT_EQ(hipStreamSynchronize(rank.stream), hipSuccess);
-    }
-
-    const std::array<int, kPositiveRanks> expectedOutputs = {kernelValues[1], kernelValues[0]};
-
-    for(size_t rankIdx = 0; rankIdx < resources.ranks.size(); ++rankIdx)
-    {
-        auto& rank       = resources.ranks[rankIdx];
-        int   hostOutput = 0;
-
-        ASSERT_EQ(hipSetDevice(rank.device), hipSuccess);
-        ASSERT_EQ(hipMemcpy(&hostOutput, rank.outputBuffer, kBufferBytes, hipMemcpyDeviceToHost),
-                  hipSuccess);
-        EXPECT_EQ(hostOutput, expectedOutputs[rankIdx])
-            << "rank " << rankIdx << " did not see its peer's kernel store after the seq_cst barrier";
-    }
+    ASSERT_NO_FATAL_FAILURE(synchronizeRankStreams(resources));
+    expectPeerValues(resources, kernelValues);
 }
 
 // Exercises the device-side window registry lookup (ncclFindWindow): each rank
@@ -498,11 +505,9 @@ static void runLsaBarrierSeqCstAndThreadFenceTest()
 // null terminator of the table list and faults, so it never yields nullptr.
 static void runFindWindowRemoteReadTest()
 {
-    if(getVisibleGpuCount() < kPositiveRanks)
-        GTEST_SKIP() << "This test requires at least 2 visible GPUs.";
-
-    if(!hasFullDirectP2p(kPositiveRanks))
-        GTEST_SKIP() << "This test requires direct P2P access between the first 2 GPUs.";
+    const std::string unavailable = positiveRanksUnavailableReason();
+    if(!unavailable.empty())
+        GTEST_SKIP() << unavailable;
 
     DeviceApiResources resources(kPositiveRanks);
     ASSERT_NO_FATAL_FAILURE(initializeCommunicators(resources));
@@ -548,11 +553,7 @@ static void runFindWindowRemoteReadTest()
             << hipGetErrorString(launchError);
     }
 
-    for(auto& rank : resources.ranks)
-    {
-        ASSERT_EQ(hipSetDevice(rank.device), hipSuccess);
-        ASSERT_EQ(hipStreamSynchronize(rank.stream), hipSuccess);
-    }
+    ASSERT_NO_FATAL_FAILURE(synchronizeRankStreams(resources));
 
     const std::array<int, kPositiveRanks> expectedOutputs = {inputValues[1], inputValues[0]};
 
@@ -697,14 +698,20 @@ static void runDevCommCreateRejectedAfterCopyTest()
 //     negative tests run 1 rank but still hipSetDevice / hipMalloc / call
 //     ncclCommInitAll on a real GPU, so they declare 1 slot too.
 static ProcessIsolatedTestRunner::TestConfig
-    makeDeviceApiEnabledConfig(const std::string& name, std::function<void()> testFn)
+    makeDeviceApiEnabledConfig(const std::string&    name,
+                               std::function<void()> testFn,
+                               const std::string&    skipFile = "")
 {
+    std::unordered_map<std::string, std::string> env = {
+        { "NCCL_CUMEM_ENABLE",  "1"},
+        {   "NCCL_WIN_ENABLE",  "1"},
+        {"NCCL_SOCKET_IFNAME", "lo"}
+    };
+    if(!skipFile.empty())
+        env[kSkipFileEnv] = skipFile;
+
     return ProcessIsolatedTestRunner::TestConfig(name, testFn)
-        .withEnvironment({
-            { "NCCL_CUMEM_ENABLE",  "1"},
-            {   "NCCL_WIN_ENABLE",  "1"},
-            {"NCCL_SOCKET_IFNAME", "lo"}
-    })
+        .withEnvironment(env)
         .withTimeout(std::chrono::seconds(60))
         .withNumGpus(kPositiveRanks);
 }
@@ -770,8 +777,17 @@ TEST(DeviceApi, LsaRemoteRead)
 
 TEST(DeviceApi, LsaBarrierSeqCstAndThreadFence)
 {
+    // The child hands its skips back through skipFile (see kSkipFileEnv), so
+    // gtest reports a skip here instead of a pass.
+    const std::string skipFile
+        = "/tmp/rccl_ut_device_api_skip_" + std::to_string(getpid());
+    std::remove(skipFile.c_str());
     RUN_ISOLATED_TESTS(makeDeviceApiEnabledConfig("DeviceApi.LsaBarrierSeqCstAndThreadFence",
-                                                  []() { runLsaBarrierSeqCstAndThreadFenceTest(); }));
+                                                  []() { runLsaBarrierSeqCstAndThreadFenceTest(); },
+                                                  skipFile));
+    const std::string reason = TakeHandedSkip(skipFile);
+    if(!reason.empty())
+        GTEST_SKIP() << reason;
 }
 
 TEST(DeviceApi, FindWindowRemoteRead)
