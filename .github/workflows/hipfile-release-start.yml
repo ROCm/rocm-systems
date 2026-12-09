@@ -1,0 +1,189 @@
+# Start the next hipFile version, after ROCm's snap, on a PR to develop. The
+# release branch made at the snap has the release that
+# hipfile-release-ready.yml marked ready. This workflow adds an
+# "## (Unreleased) hipFile N" heading to projects/hipfile/CHANGELOG.md, sets
+# the HIPFILE_VERSION_* macros in hipfile.h to N, sets the Python bindings'
+# version, and adds a heading for it to the bindings' changelog, so that the
+# changelog and the code always name the same version.
+#
+# It also sorts the ready release on develop by what the release branch has:
+# entries merged after the snap move to N, and fragments the branch has
+# unfolded are folded into the release, so that develop's changelog is
+# complete, and listed in the PR. An entry added to one of those fragments
+# after the snap moves to N like any other. Entries that look like reworded
+# entries on the branch stay, and are listed to check by hand. Nothing changes
+# the release branch. If the release wasn't marked ready before the snap, the
+# rocm-version input marks it ready too. Run it soon after the snap; until
+# then, the fold workflow keeps folding into the ready release.
+#
+# The PR is a snapshot of develop. While it's open, the fold workflow doesn't
+# run, and this workflow closes the fold PR, so that no fold merges under it.
+# If develop's changelog or fragments change before the PR merges, run this
+# workflow again. The workflow fails while the mark-ready workflow's PR is
+# open.
+#
+# Like the fold workflow, this one pushes the branch and opens the PR with the
+# GitHub App token, so the PR runs the required checks; that workflow says why
+# the token needs each permission. The checkout keeps the token, because the
+# fetch of the release branch and the push use it.
+
+name: "hipFile release: start the next version"
+
+on:
+  workflow_dispatch:
+    inputs:
+      release-branch:
+        description: 'The release branch ROCm made at the snap, such as release/therock-10.3'
+        required: true
+        type: string
+      next-version:
+        description: 'The next hipFile version, such as 0.8.0'
+        required: true
+        type: string
+      python-version:
+        description: "The Python bindings' next version, in PEP 440's normalized form, which starts with the next version, such as 0.8.0.dev1 (default: the next version with .dev0)"
+        required: false
+        default: ''
+        type: string
+      allow-major:
+        description: 'Allow a new major version, which breaks the ABI'
+        required: false
+        default: false
+        type: boolean
+      rocm-version:
+        description: 'The ROCm release, such as 10.3.0, if the release was not marked ready before the snap'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+# The two release workflows change the same files, so they run one at a time.
+concurrency:
+  group: hipfile-release
+  cancel-in-progress: false
+
+env:
+  BRANCH: bot/hipfile-release-start
+  # gh pr list --head matches the branch name only, so drop fork PRs from a
+  # branch with the same name.
+  BOT_PR_NUMBERS: '.[] | select(.isCrossRepository | not) | .number'
+  # The branch of the fold workflow's PR (hipfile-changelog-fragments.yml).
+  FOLD_BRANCH: bot/hipfile-changelog-fragments
+  # The branch of the mark-ready workflow's PR (hipfile-release-ready.yml).
+  READY_BRANCH: bot/hipfile-release-ready
+
+jobs:
+  hipfile-release-start:
+    name: Start the next version
+    if: github.repository == 'ROCm/rocm-systems'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Create a GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          # client-id also takes the numeric App ID stored in APP_ID.
+          client-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: rocm-systems
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+
+      # Both PRs change the same release, and merging them in either order
+      # can leave it wrong: a mark-ready PR merged after this one can fold
+      # fragments merged after the snap into the old release. Left open, it
+      # would also stop the fold job. The two workflows run one at a time, so
+      # the other can't open its PR while this one runs.
+      - name: Check that no mark-ready PR is open
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$READY_BRANCH" --base develop --state open --json number,isCrossRepository --jq "$BOT_PR_NUMBERS")
+          if [ -n "$pr" ]; then
+            echo "::error::Mark-ready PR #$pr is open. Merge it, or close it and run this workflow again with the ROCm version, which marks the release ready."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: develop
+          # Folding orders the fragments by merge, so it needs full history.
+          fetch-depth: 0
+          filter: blob:none
+          # Cone mode also checks out the files directly in projects/hipfile,
+          # which include CHANGELOG.md.
+          sparse-checkout: |
+            projects/hipfile/changelog.d
+            projects/hipfile/include
+            projects/hipfile/python
+            projects/hipfile/util
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Fetch the release branch
+        env:
+          RELEASE_BRANCH: ${{ inputs.release-branch }}
+        run: >-
+          git fetch --no-tags --filter=blob:none origin
+          "+refs/heads/$RELEASE_BRANCH:refs/remotes/origin/$RELEASE_BRANCH"
+
+      - name: Start the next version
+        env:
+          RELEASE_BRANCH: ${{ inputs.release-branch }}
+          NEXT_VERSION: ${{ inputs.next-version }}
+          PYTHON_VERSION: ${{ inputs.python-version }}
+          ALLOW_MAJOR: ${{ inputs.allow-major }}
+          ROCM_VERSION: ${{ inputs.rocm-version }}
+        run: |
+          args=(start --release-ref "origin/$RELEASE_BRANCH" --next-version "$NEXT_VERSION")
+          if [ -n "$PYTHON_VERSION" ]; then
+            args+=(--python-version "$PYTHON_VERSION")
+          fi
+          if [ "$ALLOW_MAJOR" = true ]; then
+            args+=(--allow-major)
+          fi
+          if [ -n "$ROCM_VERSION" ]; then
+            args+=(--rocm-version "$ROCM_VERSION")
+          fi
+          python3 projects/hipfile/util/hipfile-release.py --report "$RUNNER_TEMP/report.md" "${args[@]}"
+
+      - name: Push the branch and open the PR
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          NEXT_VERSION: ${{ inputs.next-version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="chore(hipfile): Start hipFile $NEXT_VERSION"
+          git config user.name "systems-assistant[bot]"
+          git config user.email "systems-assistant[bot]@users.noreply.github.com"
+          git switch -C "$BRANCH"
+          git commit -a -m "$title"
+          git push --force origin "HEAD:refs/heads/$BRANCH"
+
+          body="$RUNNER_TEMP/report.md"
+          printf '\n%s\n' "The [hipFile release: start the next version]($RUN_URL) workflow opened this PR. This PR is a snapshot of develop, and the fold workflow doesn't run while it's open: if develop's changelog or fragments change before it merges, run the workflow again. Don't push to \`$BRANCH\`: the next run replaces it." >> "$body"
+          pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base develop --state open --json number,isCrossRepository --jq "$BOT_PR_NUMBERS")
+          if [ -z "$pr" ]; then
+            gh pr create --repo "$GITHUB_REPOSITORY" --base develop --head "$BRANCH" --title "$title" --body-file "$body"
+          else
+            gh pr edit "$pr" --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$body"
+          fi
+
+          # A fold that merged under this PR could put entries in the wrong
+          # release. The fold job doesn't run while this PR is open, and this
+          # closes the fold PR; the merge of this PR starts a new fold. The PR
+          # is looked up by number, since gh pr view "$BRANCH" could find a
+          # fork's PR.
+          pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base develop --state open --json number,isCrossRepository --jq "$BOT_PR_NUMBERS")
+          if [ -z "$pr" ]; then
+            echo "::error::Can't find the PR from $BRANCH, so the fold PR wasn't closed."
+            exit 1
+          fi
+          url=$(gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json url --jq .url)
+          gh pr list --repo "$GITHUB_REPOSITORY" --head "$FOLD_BRANCH" --base develop --state open --json number,isCrossRepository --jq "$BOT_PR_NUMBERS" \
+            | xargs -r -n1 gh pr close --repo "$GITHUB_REPOSITORY" --comment "Closed while the release PR $url is open. The fold workflow opens a new PR after it merges."
