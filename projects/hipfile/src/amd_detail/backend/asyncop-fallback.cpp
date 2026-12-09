@@ -52,15 +52,21 @@ AsyncOpFallback::~AsyncOpFallback()
 {
 }
 
-void
-AsyncOpFallback::startStats()
+bool
+AsyncOpFallback::startStats() noexcept
 {
     if (io_tracker) {
-        return;
+        return true;
     }
-    io_tracker = std::make_unique<StatsIoTracker>(io_type, StatsBackend::Fallback, file, buffer,
-                                                  std::get<size_t>(size), std::get<const hoff_t>(file_offset),
-                                                  std::get<const hoff_t>(buffer_offset));
+    try {
+        io_tracker = std::make_unique<StatsIoTracker>(
+            io_type, StatsBackend::Fallback, file, buffer, std::get<size_t>(size),
+            std::get<const hoff_t>(file_offset), std::get<const hoff_t>(buffer_offset));
+    }
+    catch (...) {
+        return false;
+    }
+    return true;
 }
 
 void
