@@ -8454,6 +8454,9 @@ amdsmi_status_t amdsmi_get_cpu_model_name(amdsmi_processor_handle processor_hand
   std::string model_name;
 
   if (processor_handle == nullptr) return AMDSMI_STATUS_INVAL;
+  if (cpu_info == nullptr) return AMDSMI_STATUS_INVAL;
+
+  *cpu_info = {};
 
   amdsmi_status_t r = amdsmi_get_processor_info(processor_handle, SIZE, proc_id);
   if (r != AMDSMI_STATUS_SUCCESS) return r;
@@ -8473,6 +8476,10 @@ amdsmi_status_t amdsmi_get_cpu_cores_per_socket(uint32_t sock_count,
   (void)(sock_count);
   amdsmi_status_t status;
   uint32_t core_num;
+  if (sock_info == nullptr) return AMDSMI_STATUS_INVAL;
+
+  *sock_info = {};
+
   status = amd::smi::AMDSmiSystem::getInstance().get_sys_cpu_cores_per_socket(&core_num);
   if (status != AMDSMI_STATUS_SUCCESS) return status;
 
@@ -8484,6 +8491,7 @@ amdsmi_status_t amdsmi_get_cpu_cores_per_socket(uint32_t sock_count,
 amdsmi_status_t amdsmi_get_cpu_socket_count(uint32_t* sock_count) {
   amdsmi_status_t status;
   uint32_t sock_num;
+  if (sock_count == nullptr) return AMDSMI_STATUS_INVAL;
   status = amd::smi::AMDSmiSystem::getInstance().get_sys_num_of_cpu_sockets(&sock_num);
   if (status != AMDSMI_STATUS_SUCCESS) return status;
 
