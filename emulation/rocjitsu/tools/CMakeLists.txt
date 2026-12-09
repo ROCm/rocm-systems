@@ -9,9 +9,8 @@ set(RJ_TOOL_OBJECT_LIBS
     rocjitsu_code_object
     rocjitsu_executable
     rocjitsu_isa
-    rocjitsu_amdgpu_isa_registry
-    simdojo
-    rocjitsu_vm_amdgpu
+    rocjitsu_amdgpu_isa_model_registry
+    simdojo_headers
 )
 
 add_library(rocjitsu_tooling STATIC dbt_translate.cpp)
