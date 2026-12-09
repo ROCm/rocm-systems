@@ -94,6 +94,45 @@ __global__ void findWindowReadPeerValueKernel(void*         localInputPtr,
     barrier.sync(ncclCoopCta(), cuda::memory_order_release);
 }
 
+// Each rank writes its own value into its symmetric window from the kernel and
+// reads the peer's after an LSA barrier with memory_order_seq_cst. The host
+// fills both windows with kUnwrittenValue first, so reading the peer's value
+// shows the seq_cst barrier published the kernel's store. seq_cst is the one
+// order no library barrier passes: releaseOrderOf(seq_cst) stays seq_cst, so
+// the barrier's fence takes atomic_thread_fence's seq_cst arm.
+// The thread-scope fence after the store is the CUDA idiom for ordering a
+// thread's own accesses; on AMD it is a compiler-only fence. It must not
+// change what the peer reads.
+__global__ void lsaSeqCstWriteReadPeerKernel(ncclWindow_t  window,
+                                             int           localValue,
+                                             int*          outputValue,
+                                             ncclDevComm_t devComm)
+{
+    ncclLsaBarrierSession<ncclCoopCta> barrier(ncclCoopCta(),
+                                               devComm,
+                                               ncclTeamLsa(devComm),
+                                               devComm.lsaBarrier,
+                                               blockIdx.x);
+
+    if(threadIdx.x == 0)
+    {
+        int* localSlot = reinterpret_cast<int*>(ncclGetLsaPointer(window, 0, devComm.lsaRank));
+        localSlot[0]   = localValue;
+        cuda::atomic_thread_fence(cuda::memory_order_seq_cst, cuda::thread_scope_thread);
+    }
+
+    barrier.sync(ncclCoopCta(), cuda::memory_order_seq_cst);
+
+    if(threadIdx.x == 0)
+    {
+        const int peer      = (devComm.lsaRank + 1) % devComm.lsaSize;
+        int*      peerInput = reinterpret_cast<int*>(ncclGetLsaPointer(window, 0, peer));
+        outputValue[0]      = peerInput[0];
+    }
+
+    barrier.sync(ncclCoopCta(), cuda::memory_order_seq_cst);
+}
+
 struct DeviceApiRankResources
 {
     int           device               = -1;
@@ -264,33 +303,29 @@ static void clearHipErrorState()
     (void)hipGetLastError();
 }
 
-static void runPositiveLsaRemoteReadTest()
+// Registers a symmetric window per rank, then creates a device communicator
+// with one LSA barrier per block. Both are preconditions, not the behavior
+// under test: an unsupported configuration (ncclInvalidUsage) or a missing
+// window sets *skipReason for the caller to skip on; any other error fails.
+static void setUpSymmetricDevComms(DeviceApiResources& resources, std::string* skipReason)
 {
-    if(getVisibleGpuCount() < kPositiveRanks)
-        GTEST_SKIP() << "This test requires at least 2 visible GPUs.";
+    skipReason->clear();
 
-    if(!hasFullDirectP2p(kPositiveRanks))
-        GTEST_SKIP() << "This test requires direct P2P access between the first 2 GPUs.";
-
-    DeviceApiResources resources(kPositiveRanks);
-    ASSERT_NO_FATAL_FAILURE(initializeCommunicators(resources));
-
-    const std::array<int, kPositiveRanks> inputValues = {7, 11};
-    ASSERT_NO_FATAL_FAILURE(allocatePositiveBuffers(resources, inputValues));
-
-    // Symmetric-window registration is a precondition for this test, not the
-    // behavior under test. If the runtime reports the configuration is
-    // unsupported (ncclInvalidUsage), skip rather than fail; any other error is
-    // unexpected and should fail hard.
     const ncclResult_t registerResult = tryRegisterInputWindows(resources);
     if(registerResult == ncclInvalidUsage)
-        GTEST_SKIP() << "Symmetric window registration is unsupported on this configuration.";
+    {
+        *skipReason = "Symmetric window registration is unsupported on this configuration.";
+        return;
+    }
     ASSERT_EQ(registerResult, ncclSuccess);
 
     for(const auto& rank : resources.ranks)
     {
         if(rank.inputWindow == nullptr)
-            GTEST_SKIP() << "Symmetric window registration is unavailable on this configuration.";
+        {
+            *skipReason = "Symmetric window registration is unavailable on this configuration.";
+            return;
+        }
     }
 
     ncclDevCommRequirements_t requirements = NCCL_DEV_COMM_REQUIREMENTS_INITIALIZER;
@@ -298,6 +333,9 @@ static void runPositiveLsaRemoteReadTest()
 
     ASSERT_EQ(ncclGroupStart(), ncclSuccess);
 
+    // Inside a group the per-call return is not yet the final status, so capture
+    // each ncclDevCommCreate result and validate it once ncclGroupEnd has
+    // flushed the group (skip on ncclInvalidUsage, assert ncclSuccess otherwise).
     std::vector<ncclResult_t> createResults(resources.ranks.size(), ncclSuccess);
     for(size_t rankIdx = 0; rankIdx < resources.ranks.size(); ++rankIdx)
     {
@@ -318,11 +356,34 @@ static void runPositiveLsaRemoteReadTest()
         unsupportedConfiguration |= (result == ncclInvalidUsage);
 
     if(unsupportedConfiguration)
-        GTEST_SKIP() << "Symmetric device API is unsupported on this configuration.";
+    {
+        *skipReason = "Symmetric device API is unsupported on this configuration.";
+        return;
+    }
 
     for(const auto& result : createResults)
         ASSERT_EQ(result, ncclSuccess);
     ASSERT_EQ(groupResult, ncclSuccess);
+}
+
+static void runPositiveLsaRemoteReadTest()
+{
+    if(getVisibleGpuCount() < kPositiveRanks)
+        GTEST_SKIP() << "This test requires at least 2 visible GPUs.";
+
+    if(!hasFullDirectP2p(kPositiveRanks))
+        GTEST_SKIP() << "This test requires direct P2P access between the first 2 GPUs.";
+
+    DeviceApiResources resources(kPositiveRanks);
+    ASSERT_NO_FATAL_FAILURE(initializeCommunicators(resources));
+
+    const std::array<int, kPositiveRanks> inputValues = {7, 11};
+    ASSERT_NO_FATAL_FAILURE(allocatePositiveBuffers(resources, inputValues));
+
+    std::string skipReason;
+    ASSERT_NO_FATAL_FAILURE(setUpSymmetricDevComms(resources, &skipReason));
+    if(!skipReason.empty())
+        GTEST_SKIP() << skipReason;
 
     for(auto& rank : resources.ranks)
     {
@@ -362,6 +423,71 @@ static void runPositiveLsaRemoteReadTest()
     }
 }
 
+static void runLsaBarrierSeqCstAndThreadFenceTest()
+{
+    if(getVisibleGpuCount() < kPositiveRanks)
+        GTEST_SKIP() << "This test requires at least 2 visible GPUs.";
+
+    if(!hasFullDirectP2p(kPositiveRanks))
+        GTEST_SKIP() << "This test requires direct P2P access between the first 2 GPUs.";
+
+    DeviceApiResources resources(kPositiveRanks);
+    ASSERT_NO_FATAL_FAILURE(initializeCommunicators(resources));
+
+    // The windows start out unwritten; the kernel writes them.
+    constexpr int                         kUnwrittenValue = -1;
+    const std::array<int, kPositiveRanks> unwritten       = {kUnwrittenValue, kUnwrittenValue};
+    ASSERT_NO_FATAL_FAILURE(allocatePositiveBuffers(resources, unwritten));
+
+    std::string skipReason;
+    ASSERT_NO_FATAL_FAILURE(setUpSymmetricDevComms(resources, &skipReason));
+    if(!skipReason.empty())
+        GTEST_SKIP() << skipReason;
+
+    const std::array<int, kPositiveRanks> kernelValues = {31, 37};
+
+    for(size_t rankIdx = 0; rankIdx < resources.ranks.size(); ++rankIdx)
+    {
+        auto& rank = resources.ranks[rankIdx];
+        ASSERT_EQ(hipSetDevice(rank.device), hipSuccess);
+        clearHipErrorState();
+
+        hipLaunchKernelGGL(lsaSeqCstWriteReadPeerKernel,
+                           dim3(kBlocksPerRank),
+                           dim3(kThreadsPerBlock),
+                           0,
+                           rank.stream,
+                           rank.inputWindow,
+                           kernelValues[rankIdx],
+                           rank.outputBuffer,
+                           rank.devComm);
+        const hipError_t launchError = hipGetLastError();
+        ASSERT_EQ(launchError, hipSuccess)
+            << "lsaSeqCstWriteReadPeerKernel launch failed on device " << rank.device << ": "
+            << hipGetErrorString(launchError);
+    }
+
+    for(auto& rank : resources.ranks)
+    {
+        ASSERT_EQ(hipSetDevice(rank.device), hipSuccess);
+        ASSERT_EQ(hipStreamSynchronize(rank.stream), hipSuccess);
+    }
+
+    const std::array<int, kPositiveRanks> expectedOutputs = {kernelValues[1], kernelValues[0]};
+
+    for(size_t rankIdx = 0; rankIdx < resources.ranks.size(); ++rankIdx)
+    {
+        auto& rank       = resources.ranks[rankIdx];
+        int   hostOutput = 0;
+
+        ASSERT_EQ(hipSetDevice(rank.device), hipSuccess);
+        ASSERT_EQ(hipMemcpy(&hostOutput, rank.outputBuffer, kBufferBytes, hipMemcpyDeviceToHost),
+                  hipSuccess);
+        EXPECT_EQ(hostOutput, expectedOutputs[rankIdx])
+            << "rank " << rankIdx << " did not see its peer's kernel store after the seq_cst barrier";
+    }
+}
+
 // Exercises the device-side window registry lookup (ncclFindWindow): each rank
 // hands the kernel only its local user pointer and the kernel resolves the
 // backing symmetric window on-device, then reads its peer's value through it.
@@ -396,52 +522,10 @@ static void runFindWindowRemoteReadTest()
         ASSERT_EQ(hipMemset(rank.resolvedWindowBuffer, 0, sizeof(ncclWindow_t)), hipSuccess);
     }
 
-    // Symmetric-window registration is a precondition, not the behavior under
-    // test; treat an unsupported configuration as a skip (see LsaRemoteRead).
-    const ncclResult_t registerResult = tryRegisterInputWindows(resources);
-    if(registerResult == ncclInvalidUsage)
-        GTEST_SKIP() << "Symmetric window registration is unsupported on this configuration.";
-    ASSERT_EQ(registerResult, ncclSuccess);
-
-    for(const auto& rank : resources.ranks)
-    {
-        if(rank.inputWindow == nullptr)
-            GTEST_SKIP() << "Symmetric window registration is unavailable on this configuration.";
-    }
-
-    ncclDevCommRequirements_t requirements = NCCL_DEV_COMM_REQUIREMENTS_INITIALIZER;
-    requirements.lsaBarrierCount           = kBlocksPerRank;
-
-    ASSERT_EQ(ncclGroupStart(), ncclSuccess);
-
-    // Inside a group the per-call return is not yet the final status, so capture
-    // each ncclDevCommCreate result and validate it below once ncclGroupEnd has
-    // flushed the group (skip on ncclInvalidUsage, assert ncclSuccess otherwise).
-    std::vector<ncclResult_t> createResults(resources.ranks.size(), ncclSuccess);
-    for(size_t rankIdx = 0; rankIdx < resources.ranks.size(); ++rankIdx)
-    {
-        auto& rank             = resources.ranks[rankIdx];
-        createResults[rankIdx] = ncclDevCommCreate(rank.comm, &requirements, &rank.devComm);
-    }
-
-    const ncclResult_t groupResult = ncclGroupEnd();
-
-    for(size_t rankIdx = 0; rankIdx < resources.ranks.size(); ++rankIdx)
-    {
-        if(createResults[rankIdx] == ncclSuccess)
-            resources.ranks[rankIdx].devCommCreated = true;
-    }
-
-    bool unsupportedConfiguration = (groupResult == ncclInvalidUsage);
-    for(const auto& result : createResults)
-        unsupportedConfiguration |= (result == ncclInvalidUsage);
-
-    if(unsupportedConfiguration)
-        GTEST_SKIP() << "Symmetric device API is unsupported on this configuration.";
-
-    for(const auto& result : createResults)
-        ASSERT_EQ(result, ncclSuccess);
-    ASSERT_EQ(groupResult, ncclSuccess);
+    std::string skipReason;
+    ASSERT_NO_FATAL_FAILURE(setUpSymmetricDevComms(resources, &skipReason));
+    if(!skipReason.empty())
+        GTEST_SKIP() << skipReason;
 
     for(size_t rankIdx = 0; rankIdx < resources.ranks.size(); ++rankIdx)
     {
@@ -682,6 +766,12 @@ TEST(DeviceApi, LsaRemoteRead)
 {
     RUN_ISOLATED_TESTS(makeDeviceApiEnabledConfig("DeviceApi.LsaRemoteRead",
                                                   []() { runPositiveLsaRemoteReadTest(); }));
+}
+
+TEST(DeviceApi, LsaBarrierSeqCstAndThreadFence)
+{
+    RUN_ISOLATED_TESTS(makeDeviceApiEnabledConfig("DeviceApi.LsaBarrierSeqCstAndThreadFence",
+                                                  []() { runLsaBarrierSeqCstAndThreadFenceTest(); }));
 }
 
 TEST(DeviceApi, FindWindowRemoteRead)
