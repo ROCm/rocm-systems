@@ -26,6 +26,7 @@ RJ_DIAGNOSTIC_POP
 #include <csignal>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
 #include <fstream>
@@ -38,6 +39,11 @@ RJ_DIAGNOSTIC_POP
 #include <vector>
 
 namespace {
+
+const char *vm_api_library_path() {
+  const char *override_path = std::getenv("RJ_VM_API_LIBRARY_OVERRIDE");
+  return override_path && override_path[0] ? override_path : RJ_VM_API_LIBRARY;
+}
 
 template <typename Function> Function load_function(void *library, const char *name) {
   auto function = reinterpret_cast<Function>(dlsym(library, name));
@@ -118,8 +124,8 @@ void exercise_lifecycle(Lifecycle lifecycle, Teardown teardown = Teardown::Comma
         expect_same_action(action, actions[index]);
       }
     };
-    std::unique_ptr<void, int (*)(void *)> library(dlopen(RJ_VM_API_LIBRARY, RTLD_NOW | RTLD_LOCAL),
-                                                   dlclose);
+    std::unique_ptr<void, int (*)(void *)> library(
+        dlopen(vm_api_library_path(), RTLD_NOW | RTLD_LOCAL), dlclose);
     ASSERT_NE(library, nullptr) << dlerror();
     ASSERT_EQ(dlsym(RTLD_DEFAULT, "rj_vm_create_from_string"), nullptr);
     ASSERT_NO_FATAL_FAILURE(check_actions());
@@ -374,7 +380,7 @@ void exercise_lifecycle(Lifecycle lifecycle, Teardown teardown = Teardown::Comma
     EXPECT_EQ(dlclose(library.release()), 0);
     EXPECT_EQ(keeper_lease_count(), initial_leases);
     std::unique_ptr<void, int (*)(void *)> retained(
-        dlopen(RJ_VM_API_LIBRARY, RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD), dlclose);
+        dlopen(vm_api_library_path(), RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD), dlclose);
     EXPECT_EQ(retained, nullptr) << "library retained after VM and worker teardown";
     ASSERT_NO_FATAL_FAILURE(check_actions());
   }
@@ -406,8 +412,8 @@ TEST(VmEmbeddingApi, ConcurrentLocalCreationAndSharedMappingInitializeLibc) {
   const size_t initial_leases = keeper_lease_count();
   for (unsigned cycle = 0; cycle < 2; ++cycle) {
     SCOPED_TRACE(cycle);
-    std::unique_ptr<void, int (*)(void *)> library(dlopen(RJ_VM_API_LIBRARY, RTLD_NOW | RTLD_LOCAL),
-                                                   dlclose);
+    std::unique_ptr<void, int (*)(void *)> library(
+        dlopen(vm_api_library_path(), RTLD_NOW | RTLD_LOCAL), dlclose);
     ASSERT_NE(library, nullptr) << dlerror();
     const auto create = load_function<decltype(&rj_vm_create_from_string)>(
         library.get(), "rj_vm_create_from_string");
@@ -472,14 +478,14 @@ TEST(VmEmbeddingApi, ConcurrentLocalCreationAndSharedMappingInitializeLibc) {
     EXPECT_EQ(dlclose(library.release()), 0);
     EXPECT_EQ(keeper_lease_count(), initial_leases);
     std::unique_ptr<void, int (*)(void *)> retained(
-        dlopen(RJ_VM_API_LIBRARY, RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD), dlclose);
+        dlopen(vm_api_library_path(), RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD), dlclose);
     EXPECT_EQ(retained, nullptr);
   }
 }
 
 TEST(VmEmbeddingApi, LeavesLibcEntryPointsInTheirHostLibraries) {
-  std::unique_ptr<void, int (*)(void *)> library(dlopen(RJ_VM_API_LIBRARY, RTLD_NOW | RTLD_LOCAL),
-                                                 dlclose);
+  std::unique_ptr<void, int (*)(void *)> library(
+      dlopen(vm_api_library_path(), RTLD_NOW | RTLD_LOCAL), dlclose);
   ASSERT_NE(library, nullptr) << dlerror();
   Dl_info simulator{};
   ASSERT_NE(dladdr(dlsym(library.get(), "rj_vm_create_from_string"), &simulator), 0);
@@ -575,8 +581,8 @@ void exercise_code_inspection(bool basic_blocks) {
   const size_t initial_leases = keeper_lease_count();
   for (unsigned cycle = 0; cycle < 2; ++cycle) {
     SCOPED_TRACE(cycle);
-    std::unique_ptr<void, int (*)(void *)> library(dlopen(RJ_VM_API_LIBRARY, RTLD_NOW | RTLD_LOCAL),
-                                                   dlclose);
+    std::unique_ptr<void, int (*)(void *)> library(
+        dlopen(vm_api_library_path(), RTLD_NOW | RTLD_LOCAL), dlclose);
     ASSERT_NE(library, nullptr) << dlerror();
     const auto create = load_function<decltype(&rj_code_executable_create)>(
         library.get(), "rj_code_executable_create");
@@ -626,7 +632,7 @@ void exercise_code_inspection(bool basic_blocks) {
     EXPECT_EQ(dlclose(library.release()), 0);
     EXPECT_EQ(keeper_lease_count(), initial_leases);
     std::unique_ptr<void, int (*)(void *)> retained(
-        dlopen(RJ_VM_API_LIBRARY, RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD), dlclose);
+        dlopen(vm_api_library_path(), RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD), dlclose);
     EXPECT_EQ(retained, nullptr) << "library retained after code inspection";
   }
 }

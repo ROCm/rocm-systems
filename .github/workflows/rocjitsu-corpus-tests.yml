@@ -492,8 +492,13 @@ jobs:
           if [[ -z "${{ matrix.cxx_compiler }}" || "${{ matrix.cxx_compiler }}" == *clang* ]]; then
             CXXFLAGS="-Wno-error=unknown-warning-option -Wno-error=nested-anon-types"
           fi
+          CMAKE_GENERATOR=Ninja
+          if [[ "${{ matrix.name }}" == release ]]; then
+            # Exercise the dependency model used by downstream Makefile builds.
+            CMAKE_GENERATOR="Unix Makefiles"
+          fi
           ROCM_PATH="${ROCM_PATH}" \
-            cmake -B "${ROCJITSU_BUILD_DIR}" -G Ninja \
+            cmake -B "${ROCJITSU_BUILD_DIR}" -G "${CMAKE_GENERATOR}" \
             -DCMAKE_BUILD_TYPE="${{ matrix.build_type }}" \
             -DROCJITSU_HOST_CPU_BASELINE="${ROCJITSU_HOST_CPU_BASELINE}" \
             -DCMAKE_C_FLAGS="${CFLAGS:-}" \
@@ -507,7 +512,27 @@ jobs:
             -DROCJITSU_ENABLE_PERFSIM_PLUGIN=ON \
             -DRJ_SANITIZER_RUNTIME=${{ matrix.sanitizer_runtime }}
 
-          # Let Ninja and CTest choose their default CPU parallelism.
+          if [[ "${{ matrix.name }}" == release ]]; then
+            # These leaves select different host-policy object variants. Build
+            # them before `all`, then reconfigure the regular library as an
+            # explicit embedder and prove that its policy objects are rebuilt.
+            cmake --build "${ROCJITSU_BUILD_DIR}" --target rocjitsu_shared -j
+            cmake --build "${ROCJITSU_BUILD_DIR}" --target rocjitsu_embed -j
+            cmake --build "${ROCJITSU_BUILD_DIR}" --target vm_embedding_api_test -j
+            cmake -S "${ROCJITSU_SOURCE_DIR}" -B "${ROCJITSU_BUILD_DIR}" \
+              -DROCJITSU_ENABLE_INTERPOSER=OFF \
+              -DRJ_ENABLE_HOST_FAULT_RECOVERY=OFF
+            cmake --build "${ROCJITSU_BUILD_DIR}" --target rocjitsu_shared -j
+            env -u LD_PRELOAD \
+              RJ_VM_API_LIBRARY_OVERRIDE="${ROCJITSU_BUILD_DIR}/librocjitsu.so" \
+              "${ROCJITSU_BUILD_DIR}/tests/vm_embedding_api_test" \
+              --gtest_filter='VmEmbeddingApi.UnloadsAfterExplicitLifecycleWithoutChangingHostActions:VmEmbeddingApi.UnloadsAfterSteppingAKernelOnALiveHostThread'
+            cmake -S "${ROCJITSU_SOURCE_DIR}" -B "${ROCJITSU_BUILD_DIR}" \
+              -DROCJITSU_ENABLE_INTERPOSER=ON \
+              -DRJ_ENABLE_HOST_FAULT_RECOVERY=ON
+          fi
+
+          # Let the selected build tool and CTest choose their default CPU parallelism.
           cmake --build "${ROCJITSU_BUILD_DIR}" -j
           echo "built=true" >> "${GITHUB_OUTPUT}"
 

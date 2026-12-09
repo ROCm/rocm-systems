@@ -79,17 +79,24 @@ function(rj_add_host_policy_sources owner)
             PRIVATE RJ_DISABLE_HOST_FAULT_RECOVERY
         )
     endif()
+    set(_policy_target ${owner}_host)
     set(_objects $<TARGET_OBJECTS:${owner}_host>)
     if(ROCJITSU_BUILD_EMBED_LIBRARY)
         target_compile_definitions(
             ${owner}_embed
             PRIVATE RJ_DISABLE_INTERPOSER RJ_DISABLE_HOST_FAULT_RECOVERY
         )
+        set(_policy_target
+            "$<IF:$<BOOL:$<TARGET_PROPERTY:RJ_EMBED_LIBRARY>>,${owner}_embed,${owner}_host>"
+        )
         set(_objects
             "$<IF:$<BOOL:$<TARGET_PROPERTY:RJ_EMBED_LIBRARY>>,$<TARGET_OBJECTS:${owner}_embed>,${_objects}>"
         )
     endif()
-    target_link_libraries(${owner} INTERFACE "${_objects}")
+    # The object expression adds files to the final image but does not create a
+    # build dependency on their producer. Propagate the selected object target
+    # as a link item as well, so targeted builds schedule exactly that policy.
+    target_link_libraries(${owner} INTERFACE "${_policy_target}" "${_objects}")
 endfunction()
 
 # Compile <sources> of <object-lib> without vptr checks as object library
