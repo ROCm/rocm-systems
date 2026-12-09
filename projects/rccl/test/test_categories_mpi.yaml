@@ -795,7 +795,7 @@ test_categories:
       - "RCCL_DDA_IPC_BANKED_SCRATCH=0"
       - "NCCL_CUMEM_ENABLE=0"
   standard_env_dda_ipc_ll_wide_top:
-    description: "DDA IPC LL calls mixed with the AllGather window while RCCL_DDA_IPC_LL_THRESHOLD sits between the AllGather and ReduceScatter window tops, so the ReduceScatter window calls are left out. Cached per process, so set before launch. Needs exactly 8 ranks on one node."
+    description: "DDA IPC LL calls mixed with the AllGather window while RCCL_DDA_IPC_LL_THRESHOLD lowers the ReduceScatter window top to 256 KiB, so its calls stay at or below it. Cached per process, so set before launch. Needs exactly 8 ranks on one node."
     test_patterns:
       - "DdaIpcMPI_WideLL.InterleavedWithTheOtherLLTiers"
     exclude_windows: *mpi_exclude_windows

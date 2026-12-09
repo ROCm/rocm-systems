@@ -1159,7 +1159,14 @@ TEST_F(DdaIpcMPI_WideLL, InterleavedWithTheOtherLLTiers) {
   ncclComm* comm = getActiveCommunicator();
   const bool others = !rcclCeAllReduceEnabled(comm) && rcclDdaLLThreshold(comm, ncclFuncAllReduce) >= (4u << 10) &&
                       rcclDdaLLThreshold(comm, ncclFuncReduceScatter) >= (32u << 10);
-  const bool rsWide = rcclDdaIpcLLWideBlocks(comm, ncclFuncReduceScatter, kRsWindow.maxBytes) > 0;
+  // The largest of the ReduceScatter window top and its halves still in the window on this env (an env cap only lowers
+  // the top, as with RCCL_DDA_IPC_LL_THRESHOLD=262144); 0: no window.
+  size_t rsTop = 0;
+  for (size_t total = kRsWindow.maxBytes; total >= kRsWindow.minBytes && rsTop == 0; total /= 2) {
+    if (rcclDdaIpcLLWideBlocks(comm, ncclFuncReduceScatter, total) > 0) {
+      rsTop = total;
+    }
+  }
   const bool a2aWide = rcclDdaIpcLLWideBlocks(comm, ncclFuncAlltoAll, kA2aWindow.minBytes) > 0;
   const size_t perRank = fp32Count(kAgWindow.minBytes);
   std::vector<LLOp> ops;
@@ -1169,10 +1176,10 @@ TEST_F(DdaIpcMPI_WideLL, InterleavedWithTheOtherLLTiers) {
       ops.emplace_back(ncclFuncAllReduce, ncclFloat32, 1024, round == 2);
       ops.emplace_back(ncclFuncReduceScatter, ncclFloat32, 1024 >> round, false);
     }
-    if (rsWide) {
-      ops.emplace_back(ncclFuncReduceScatter, ncclFloat32, fp32Count(kRsWindow.minBytes) << round, round == 1);
-      ops.emplace_back(ncclFuncReduceScatter, ncclBfloat16, 2 * fp32Count(kRsWindow.maxBytes), false, 0,
-                       /*offsetBytes=*/2);
+    if (rsTop != 0) {
+      ops.emplace_back(ncclFuncReduceScatter, ncclFloat32, fp32Count(std::min(kRsWindow.minBytes << round, rsTop)),
+                       round == 1);
+      ops.emplace_back(ncclFuncReduceScatter, ncclBfloat16, 2 * fp32Count(rsTop), false, 0, /*offsetBytes=*/2);
     }
     if (a2aWide) {
       ops.emplace_back(ncclFuncAlltoAll, ncclFloat32, fp32Count(kA2aWindow.minBytes) << (round & 1), round == 2);
@@ -1182,8 +1189,8 @@ TEST_F(DdaIpcMPI_WideLL, InterleavedWithTheOtherLLTiers) {
   runLL(ops);
 }
 
-// Captured AllGather, ReduceScatter and AlltoAll window calls take their flags from the epoch cells at replay, with eager
-// LL calls flipping the bank.
+// Captured AllGather, ReduceScatter and AlltoAll window calls take their flags from the epoch cells at replay, with
+// eager LL calls flipping the bank.
 TEST_F(DdaIpcMPI_WideLL, GraphReplays) {
   requireWindow(kAgWindow);
   if (HasFailure() || IsSkipped()) {

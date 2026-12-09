@@ -4171,7 +4171,7 @@
         },
         {
           "name": "DDA_IpcWideLL_LoweredTop_8Ranks",
-          "description": "DDA IPC LL calls mixed with the AllGather window while RCCL_DDA_IPC_LL_THRESHOLD sits between the AllGather and ReduceScatter window tops, so the ReduceScatter window calls are left out; the env is cached per process",
+          "description": "DDA IPC LL calls mixed with the AllGather window while RCCL_DDA_IPC_LL_THRESHOLD lowers the ReduceScatter window top to 256 KiB, so its calls stay at or below it; the env is cached per process",
           "test_filter": "DdaIpcMPI_WideLL.InterleavedWithTheOtherLLTiers",
           "env_variables": {
             "RCCL_DDA_IPC_LL_THRESHOLD": "262144"
