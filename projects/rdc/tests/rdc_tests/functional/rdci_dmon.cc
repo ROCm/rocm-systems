@@ -36,22 +36,6 @@ TestRdciDmon::TestRdciDmon() : TestBase() {
   set_description("\tThe Dmon tests verifies that the GPUs metrics are being monitored. ");
 }
 
-TestRdciDmon::~TestRdciDmon(void) {}
-
-void TestRdciDmon::SetUp(void) {
-  TestBase::SetUp();
-  rdc_status_t result = AllocateRDCChannel();
-  ASSERT_EQ(result, RDC_ST_OK);
-  return;
-}
-
-void TestRdciDmon::DisplayTestInfo(void) { TestBase::DisplayTestInfo(); }
-
-void TestRdciDmon::DisplayResults(void) const {
-  TestBase::DisplayResults();
-  return;
-}
-
 void TestRdciDmon::Close() {
   TestBase::Close();
   Disconnect();
