@@ -257,11 +257,23 @@ bool CommandProcessor::has_pending_aql_dispatch_work() const {
 
 bool CommandProcessor::has_pending_statistics_work(std::optional<uint32_t> process_id,
                                                    std::optional<uint32_t> queue_id) const {
+  // The owner publishes the AQL signal and ring cursor. An earlier peer
+  // can retain its copy of a barrier or a retired grid until its next wake.
+  // PM4 IBs publish one completion share per XCD and retain their IB length.
+  const auto pending = [](const DispatchEntry &entry) {
+    if (!entry.fanout_peer || entry.completion_signal)
+      return true;
+    if (entry.kind == DispatchPacketKind::NonKernel && !entry.aql_pm4_ib_dwords)
+      return entry.grid_faulted();
+    if (entry.kind != DispatchPacketKind::Kernel && entry.kind != DispatchPacketKind::NonKernel)
+      return true;
+    return !entry.grid_completion || !entry.grid_completion->grid_retired() || entry.grid_faulted();
+  };
   {
     std::lock_guard lock(fanout_inbox_mutex_);
     if (std::ranges::any_of(fanout_inbox_, [&](const DispatchEntry &entry) {
           return (!process_id || entry.process_id == *process_id) &&
-                 (!queue_id || entry.queue_id == *queue_id);
+                 (!queue_id || entry.queue_id == *queue_id) && pending(entry);
         }))
       return true;
   }
@@ -280,10 +292,10 @@ bool CommandProcessor::has_pending_statistics_work(std::optional<uint32_t> proce
     if ((process_id && queue.process_id != *process_id) ||
         (queue_id && queue.queue_id != *queue_id))
       return false;
-    if (queue.has_pending_commands() || queue.faulted || queue.command_fault_pending ||
-        queue.publication_faulted || queue.publication_retry_pending ||
-        queue.idle_publication.active() || queue.scratch_request.active() ||
-        queue.scratch_reclaim.active())
+    if (queue.has_pending_command_stream() || std::ranges::any_of(queue.entries, pending) ||
+        queue.faulted || queue.command_fault_pending || queue.publication_faulted ||
+        queue.publication_retry_pending || queue.idle_publication.active() ||
+        queue.scratch_request.active() || queue.scratch_reclaim.active())
       return true;
     if (queue.fanout_replica || queue.submission_queue)
       return false;

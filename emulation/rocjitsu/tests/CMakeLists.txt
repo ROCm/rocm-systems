@@ -4349,6 +4349,7 @@ foreach(_config IN ITEMS gfx1100_w7900 gfx1201_r9700 gfx950_mi350x_kmd_2gpu)
         _case
         IN
         ITEMS
+            PrivateSyncFileSurvivesInterposerFinalization
             BorrowedDisplayDescriptorUsesSimulatedIdentity
             DumpPolicyRetainsTheMappedFileAcrossDescriptorReuse
     )
@@ -4362,6 +4363,7 @@ foreach(_config IN ITEMS gfx1100_w7900 gfx1201_r9700 gfx950_mi350x_kmd_2gpu)
                 "--gtest_filter=InterposerDrmTest.${_case}"
             ENVIRONMENT
                 "LD_PRELOAD=${RJ_SANITIZER_PRELOAD_PREFIX}$<TARGET_FILE:host_drm_preload>"
+            SKIP_REGULAR_EXPRESSION "\\[  SKIPPED \\]"
             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
             INSTALL_COMMAND
                 "\${RJ_INSTALLED_BINDIR}/rocjitsu"

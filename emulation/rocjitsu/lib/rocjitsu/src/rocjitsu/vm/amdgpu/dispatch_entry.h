@@ -776,9 +776,13 @@ struct ComputeQueueRecord : ComputeQueueConfig {
   // A transient VM access is retried only on a later CP pass.
   bool command_retry_pending = false;
   bool command_fault_pending = false;
-  [[nodiscard]] bool has_pending_commands() const {
-    return !entries.empty() || !dispatches.entries.empty() || !commands.submissions.empty() ||
+  [[nodiscard]] bool has_pending_command_stream() const {
+    return !dispatches.entries.empty() || !commands.submissions.empty() ||
            command_access.has_value() || read_pointer_journal.publication_pending();
+  }
+
+  [[nodiscard]] bool has_pending_commands() const {
+    return !entries.empty() || has_pending_command_stream();
   }
 
   enum class Status { Idle, Active, Blocked };

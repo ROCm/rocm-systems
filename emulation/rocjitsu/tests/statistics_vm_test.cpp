@@ -257,6 +257,49 @@ TEST(StatisticsVmTest, UnreadComputeRingsMakeQuiescentRunIncompleteWithoutChangi
   }
 }
 
+TEST(StatisticsVmTest, PeerInboxPreservesIndependentExecutionWork) {
+  using namespace rocjitsu::amdgpu;
+  CommandProcessor peer("peer");
+  DispatchEntry entry{};
+  entry.process_id = 1;
+  entry.queue_id = 2;
+  entry.fanout_peer = true;
+  entry.kind = DispatchPacketKind::NonKernel;
+  peer.accept_fanout_shard(entry);
+  EXPECT_FALSE(peer.has_pending_statistics_work());
+
+  entry.queue_id = 3;
+  entry.aql_pm4_ib_dwords = 1;
+  peer.accept_fanout_shard(entry);
+  EXPECT_TRUE(peer.has_pending_statistics_work(1, 3));
+
+  // A retained PM4 IB is pending until every XCD has published its share.
+  entry.queue_id = 5;
+  entry.grid_completion = std::make_shared<GridCompletion>();
+  entry.grid_completion->grid_wgs = 2;
+  peer.accept_fanout_shard(entry);
+  ASSERT_FALSE(entry.grid_completion->publish_share(1));
+  EXPECT_TRUE(peer.has_pending_statistics_work(1, 5));
+  ASSERT_TRUE(entry.grid_completion->publish_share(1));
+  EXPECT_FALSE(peer.has_pending_statistics_work(1, 5));
+  entry.grid_completion->mark_faulted();
+  EXPECT_TRUE(peer.has_pending_statistics_work(1, 5));
+
+  // Even an empty kernel shard is pending until the whole grid retires.
+  entry.queue_id = 4;
+  entry.aql_pm4_ib_dwords = 0;
+  entry.kind = DispatchPacketKind::Kernel;
+  entry.grid_completion = std::make_shared<GridCompletion>();
+  entry.grid_completion->grid_wgs = 1;
+  peer.accept_fanout_shard(entry);
+  EXPECT_TRUE(peer.has_pending_statistics_work(1, 4));
+  ASSERT_TRUE(entry.grid_completion->publish_share(1));
+  EXPECT_FALSE(peer.has_pending_statistics_work(1, 4));
+  entry.grid_completion->mark_faulted();
+  EXPECT_TRUE(peer.has_pending_statistics_work(1, 4));
+  EXPECT_FALSE(peer.has_pending_statistics_work(1, 2));
+}
+
 TEST(StatisticsVmTest, KfdClosePreservesUnreadWorkBeforeCancellingQueues) {
   for (const std::string_view close_method : {"vm", "process", "queue", "drain"}) {
     for (const bool submitted : {false, true}) {

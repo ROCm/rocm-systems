@@ -1533,7 +1533,7 @@ public:
 
     static std::shared_ptr<PrivateDrmFd> duplicate(int source, bool require_readwrite = false) {
       auto result = std::make_shared<PrivateDrmFd>();
-      std::lock_guard lock(mutex_);
+      std::lock_guard lock(ctx.private_drm_fd_mutex_);
       // CPU access through a public dma-buf fd does not restrict the BO's GPU
       // mapping or the importing DRM file's GEM_MMAP view.
       int reopened = -1;
@@ -1553,33 +1553,33 @@ public:
         return {};
       }
       result->fd_ = fd;
-      owned_.emplace(fd, result.get());
+      ctx.private_drm_fds_.emplace(fd, result.get());
       return result;
     }
 
     ~PrivateDrmFd() {
-      std::lock_guard lock(mutex_);
+      std::lock_guard lock(ctx.private_drm_fd_mutex_);
       if (fd_ < 0) {
         return;
       }
-      owned_.erase(fd_);
+      ctx.private_drm_fds_.erase(fd_);
       real().close(fd_);
     }
 
     template <typename F> auto use(F &&operation) const {
-      std::lock_guard lock(mutex_);
+      std::lock_guard lock(ctx.private_drm_fd_mutex_);
       return operation(fd_);
     }
 
     static bool owns(int fd) {
-      std::lock_guard lock(mutex_);
-      return owned_.contains(fd);
+      std::lock_guard lock(ctx.private_drm_fd_mutex_);
+      return ctx.private_drm_fds_.contains(fd);
     }
 
     template <typename F> static int replace(int target, F &&operation) {
-      std::lock_guard lock(mutex_);
-      const auto it = owned_.find(target);
-      if (it == owned_.end()) {
+      std::lock_guard lock(ctx.private_drm_fd_mutex_);
+      const auto it = ctx.private_drm_fds_.find(target);
+      if (it == ctx.private_drm_fds_.end()) {
         return operation();
       }
       const int relocated = duplicate_backing(target);
@@ -1594,9 +1594,9 @@ public:
         errno = error;
         return result;
       }
-      auto node = owned_.extract(target);
+      auto node = ctx.private_drm_fds_.extract(target);
       node.key() = relocated;
-      owned_.insert(std::move(node));
+      ctx.private_drm_fds_.insert(std::move(node));
       owner->fd_ = relocated;
       return result;
     }
@@ -1611,8 +1611,6 @@ public:
     }
 
     int fd_ = -1;
-    static inline std::mutex mutex_;
-    static inline std::unordered_map<int, PrivateDrmFd *> owned_;
   };
 
   struct SyncFile {
@@ -4381,6 +4379,10 @@ private:
 
   std::mutex init_mutex_;
   std::mutex fd_mutex_;
+  // Other DSOs can call close during teardown after our static destructors run.
+  // Keep the backing descriptor registry and its lock in the process-lived context.
+  std::mutex private_drm_fd_mutex_;
+  std::unordered_map<int, PrivateDrmFd *> private_drm_fds_;
   std::unordered_map<int, std::shared_ptr<SyncFile>> sync_file_fds_;
   std::atomic<uint32_t> imported_syncobj_generation_{0};
   /// Serializes synthetic DRM fd-table operations with tracking updates. The

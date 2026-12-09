@@ -5,8 +5,13 @@
 /// @brief Supply a host DRM descriptor identity without requiring a physical GPU.
 /// @details Loaded after rocjitsu so its RTLD_NEXT stat calls see this identity.
 
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -18,6 +23,31 @@ thread_local dev_t host_device = 0;
 thread_local int swap_original = -1;
 thread_local int swap_replacement = -1;
 thread_local bool swapped = false;
+
+// This preload initializes before rocjitsu. Its static destructor runs after
+// rocjitsu's static destructors, just like a library closing files at exit.
+struct LateSyncFile {
+  int fd = -1;
+  int backing = -1;
+
+  ~LateSyncFile() {
+    if (fd < 0)
+      return;
+    // The exported fence is signaled. Reading its protected duplicate
+    // must consume the same event and leave the public descriptor empty.
+    pollfd exported{fd, POLLIN, 0};
+    pollfd duplicate{backing, POLLIN, 0};
+    eventfd_t value = 0;
+    if (close(backing) != 0 || fcntl(backing, F_GETFD) != FD_CLOEXEC ||
+        poll(&exported, 1, 0) != 1 || exported.revents != POLLIN || poll(&duplicate, 1, 0) != 1 ||
+        duplicate.revents != POLLIN || eventfd_read(backing, &value) != 0 || value != 1 ||
+        poll(&exported, 1, 0) != 0 || close(fd) != 0 || fcntl(backing, F_GETFD) != -1 ||
+        errno != EBADF) {
+      std::fputs("Failed to protect and release private sync file at exit\n", stderr);
+      _exit(EXIT_FAILURE);
+    }
+  }
+} late_sync_file;
 
 void *finish_mmap(void *mapped) {
   if (mapped != MAP_FAILED && swap_original >= 0) {
@@ -35,6 +65,12 @@ template <typename Stat> int finish_stat(int fd, Stat *info, int result) {
   return result;
 }
 } // namespace
+
+extern "C" __attribute__((visibility("default"))) void
+rj_test_close_sync_file_at_exit(int fd, int backing) {
+  late_sync_file.fd = fd;
+  late_sync_file.backing = backing;
+}
 
 extern "C" __attribute__((visibility("default"))) void rj_test_host_drm(int fd, dev_t device) {
   host_fd = fd;

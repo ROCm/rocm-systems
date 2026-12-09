@@ -1396,6 +1396,57 @@ TEST(CommandProcessorVmFault, FaultsEveryFanoutReplicaAndDropsPresentAndFutureWo
   EXPECT_TRUE(gpu_vm.unregister_address_space(address_space));
 }
 
+TEST(CommandProcessorStatistics, PeerQueueDistinguishesACompletedGridFromADrainedEntry) {
+  GpuVm gpu_vm;
+  CommandProcessor owner("owner");
+  CommandProcessor peer("peer");
+  constexpr uint32_t kProcessId = 7;
+  constexpr uint32_t kQueueId = 41;
+  constexpr uint32_t kDispatchId = 19;
+  const AddressSpaceHandle address_space = register_byte_address_space(gpu_vm, kProcessId, 0x11);
+  owner.set_gpu_vm(&gpu_vm);
+  peer.set_gpu_vm(&gpu_vm);
+  owner.set_xcd_topology(0, {&owner, &peer});
+  peer.set_xcd_topology(1, {&owner, &peer});
+  (void)owner.register_queue({.address_space = address_space,
+                              .process_id = kProcessId,
+                              .queue_id = kQueueId,
+                              .ring_base_va = 0x100,
+                              .ring_size = 4096,
+                              .read_ptr_va = 0x80,
+                              .write_ptr_va = 0x88,
+                              .xcd_fanout = true});
+
+  auto grid = std::make_shared<GridCompletion>();
+  grid->grid_wgs = 2;
+  DispatchEntry owner_entry{};
+  owner_entry.dispatch_id = kDispatchId;
+  owner_entry.queue_id = kQueueId;
+  owner_entry.process_id = kProcessId;
+  owner_entry.kind = DispatchPacketKind::Kernel;
+  owner_entry.total_wgs = 1;
+  owner_entry.grid_completion = grid;
+  DispatchEntry peer_entry = owner_entry;
+  peer_entry.fanout_peer = true;
+  owner.accept_fanout_shard(std::move(owner_entry));
+  peer.accept_fanout_shard(std::move(peer_entry));
+  peer.drain_fanout_inbox_for_test();
+
+  ASSERT_TRUE(peer.has_dispatch_for_test(kQueueId, kProcessId, kDispatchId));
+  ASSERT_FALSE(grid->publish_share(1));
+  EXPECT_TRUE(peer.has_pending_statistics_work(kProcessId, kQueueId));
+  ASSERT_TRUE(grid->publish_share(1));
+  EXPECT_FALSE(peer.has_pending_statistics_work(kProcessId, kQueueId));
+  // The owner still owes publication to the client.
+  EXPECT_TRUE(owner.has_pending_statistics_work(kProcessId, kQueueId));
+  grid->mark_faulted();
+  EXPECT_TRUE(peer.has_pending_statistics_work(kProcessId, kQueueId));
+
+  owner.unregister_queue(kQueueId, kProcessId);
+  peer.unregister_queue(kQueueId, kProcessId);
+  EXPECT_TRUE(gpu_vm.unregister_address_space(address_space));
+}
+
 TEST(CommandProcessorFailure, ShutdownCancelsUnprocessedFanoutFailure) {
   GpuVm gpu_vm;
   CommandProcessor owner("owner");

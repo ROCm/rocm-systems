@@ -5695,6 +5695,56 @@ TEST(InterposerDrmTest, RenderNodePathMetadataMatchesDescriptor) {
   EXPECT_EQ(close(kfd), 0);
 }
 
+TEST(InterposerDrmTest, PrivateSyncFileSurvivesInterposerFinalization) {
+  auto close_late =
+      reinterpret_cast<void (*)(int, int)>(dlsym(RTLD_DEFAULT, "rj_test_close_sync_file_at_exit"));
+  ASSERT_NE(close_late, nullptr);
+  const int drm = open_drm_render();
+  ASSERT_GE(drm, 0);
+  drm_syncobj_create create{};
+  create.flags = DRM_SYNCOBJ_CREATE_SIGNALED;
+  ASSERT_EQ(ioctl(drm, DRM_IOCTL_SYNCOBJ_CREATE, &create), 0);
+
+  drm_syncobj_handle sync_file{};
+  sync_file.handle = create.handle;
+  sync_file.flags = DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_EXPORT_SYNC_FILE;
+  ASSERT_EQ(ioctl(drm, DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD, &sync_file), 0);
+  ASSERT_EQ(close(drm), 0);
+
+  // Identify the duplicate after export. Runtime threads can allocate
+  // descriptors concurrently, so predicting the next free slot is unsafe.
+  const auto eventfd_id = [](int fd) {
+    std::ifstream info("/proc/self/fdinfo/" + std::to_string(fd));
+    std::string line;
+    while (std::getline(info, line)) {
+      if (line.starts_with("eventfd-id:"))
+        return line;
+    }
+    return std::string{};
+  };
+  ASSERT_GE(fcntl(sync_file.fd, F_GETFD), 0);
+  const auto id = eventfd_id(sync_file.fd);
+  if (id.empty()) {
+    ASSERT_EQ(close(sync_file.fd), 0);
+    GTEST_SKIP() << "Kernel fdinfo does not expose eventfd-id";
+  }
+  DIR *directory = opendir("/proc/self/fd");
+  ASSERT_NE(directory, nullptr);
+  std::vector<int> duplicates;
+  while (dirent *entry = readdir(directory)) {
+    if (entry->d_name[0] == '.')
+      continue;
+    const int fd = std::atoi(entry->d_name);
+    if (fd != sync_file.fd && eventfd_id(fd) == id)
+      duplicates.push_back(fd);
+  }
+  ASSERT_EQ(closedir(directory), 0);
+  ASSERT_EQ(duplicates.size(), 1u);
+  const int backing = duplicates.front();
+  ASSERT_EQ(fcntl(backing, F_GETFD), FD_CLOEXEC);
+  close_late(sync_file.fd, backing);
+}
+
 TEST(InterposerDrmTest, BorrowedDisplayDescriptorUsesSimulatedIdentity) {
   auto report_host =
       reinterpret_cast<void (*)(int, dev_t)>(dlsym(RTLD_DEFAULT, "rj_test_host_drm"));
