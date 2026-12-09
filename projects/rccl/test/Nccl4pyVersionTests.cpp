@@ -76,7 +76,7 @@ namespace RcclUnitTesting
       EXPECT_EQ(r.second, libVersion) << r.first << " records a version other than ncclGetVersion()";
   }
 
-  // The 2.32.6 release versioning: version.mk and every generated binding name 2.32.6 or later.
+  // The 2.32.6 release versioning: every generated binding name 2.32.6 or later.
   // Equality with the library is BindingsMatchLibrary's job, so the bindings are not
   // compared to the library again here.
   TEST_F(Nccl4pyVersion, RecordsAtLeast_2_32_6)
