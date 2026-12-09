@@ -2529,6 +2529,10 @@ typedef struct {
 
   /**
    * @brief XGMI accumulated data transfer size(KiloBytes)
+   *
+   * MI450 uses only element 0, its xGMI link to the CPU; the other elements
+   * are N/A. With amdgpu 7.1 drivers, MI450's element 0 holds the driver's
+   * raw count, not KB.
    */
   uint64_t xgmi_read_data_acc[AMDSMI_MAX_NUM_XGMI_LINKS];   //!< In KB
   uint64_t xgmi_write_data_acc[AMDSMI_MAX_NUM_XGMI_LINKS];  //!< In KB

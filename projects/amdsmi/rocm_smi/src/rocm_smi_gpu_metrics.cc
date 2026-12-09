@@ -2543,9 +2543,8 @@ AMGpuMetricsPublicLatestTupl_t GpuMetricsBaseDynamic_t::copy_internal_to_externa
         r.m_value);
   };
 
-  // Newer drivers publish the traffic of MI450's xGMI link to the CPU as bandwidth
-  // accumulators instead of data counters. A table with data counter rows keeps
-  // those, even unset ones.
+  // MI450 on newer drivers reports its CPU link as bandwidth accumulators. A data counter
+  // row, even one that is unset or unreadable, takes precedence.
   bool has_xgmi_read_data = false;
   bool has_xgmi_write_data = false;
   std::uint64_t xgmi_read_bandwidth_acc[RSMI_MAX_NUM_XGMI_LINKS];
