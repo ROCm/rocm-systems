@@ -22,6 +22,7 @@ THE SOFTWARE.
 #ifndef RDCI_INCLUDE_RDCISUBSYSTEM_H_
 #define RDCI_INCLUDE_RDCISUBSYSTEM_H_
 
+#include <iostream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -53,6 +54,26 @@ class RdciSubSystem {
   // optarg as a number; if it is not one, shows the help and throws message.
   int number_arg(const char* message) const;
   virtual void show_help() const = 0;
+  // One group of a group list: its id, name and members, as a table row or as a JSON object
+  // appended to *json, whose member list is called members_key.
+  template <typename Member>
+  void list_row(uint32_t id, const char* name, const Member* members, uint32_t count,
+                const char* members_key, std::string* json) const {
+    if (!is_json_output()) {
+      std::cout << id << "\t" << rdc_escape_text(name, false) << "\t\t";
+      for (uint32_t j = 0; j < count; j++) {
+        std::cout << (j == 0 ? "" : ",") << members[j];
+      }
+      std::cout << std::endl;
+      return;
+    }
+    *json += "{\"group_id\": \"" + std::to_string(id) + "\", \"group_name\": \"" +
+             rdc_escape_text(name, true) + "\", \"" + members_key + "\": [";
+    for (uint32_t j = 0; j < count; j++) {
+      *json += (j == 0 ? "" : ",") + std::to_string(members[j]);
+    }
+    *json += "]}";
+  }
   void set_json_output(bool is_json);
   std::vector<std::string> split_string(const std::string& s, char delimiter) const;
   void show_common_usage() const;
