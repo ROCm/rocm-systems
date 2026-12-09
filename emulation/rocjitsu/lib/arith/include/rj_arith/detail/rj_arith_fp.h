@@ -887,12 +887,9 @@ int rj_arith_v_pk_fmac_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 // the two results use original inputs even with aliases. Packed ADD/MUL do not support DPP.
 // ADD/MUL accept guest IEEE and input/output denormal flags. Flushing applies to each selected
 // input half and each output half that is tiny after rounding, including a product rounded to
-// minimum normal on the subnormal grid. In the RDNA3 scalar guest-mode path, IEEE controls NaN
-// quieting. Directed guest rounding uses scalar FP64 arithmetic and integer narrowing. RDNA3
-// RJ_ARITH_FP_DX10_CLAMP_OFF uses that scalar path to preserve NaNs under CLAMP. Loose is
-// supported; mode 1 may fall back to Loose. Both RDNA3 and RDNA4 variants also support exact
-// semantics (no FP status) through the scalar guest-mode path, which matches gfx1100 with IEEE set
-// and clear and gfx1201. IEEE mode quiets signaling NaNs. Loose permits approximate NaN results.
+// minimum normal on the subnormal grid. Exact calls honor guest rounding. IEEE mode quiets
+// signaling NaNs, and RDNA3 DX10_CLAMP_OFF preserves NaNs under CLAMP. Loose permits approximate
+// NaN results. Use RJ_CPU_BASELINE for a scalar reference when comparing CPU implementations.
 // ADD/MUL without _gfx12 take RDNA3 trapsts; RDNA4 variants take excp_flag_user. The unsuffixed
 // calls reject bit_exact_strict_with_fp_status. The _gfx11 and _gfx12/_gfx1201 calls report FP
 // status for both halves in that mode. All variants leave status untouched in numeric modes.

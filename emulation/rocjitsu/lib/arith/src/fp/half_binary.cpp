@@ -428,16 +428,12 @@ int half_binary(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, 
   if (exec_mask == 0) {
     return RJ_ARITH_SUCCESS;
   }
+  // Packed exact arithmetic uses the same SIMD backends as unpacked exact arithmetic.
+  const bool exact_mode =
+      exact || (Packed && arithmetic && exact_capable && rocjitsu::arith::is_exact(flags));
   // gfx11 keeps signaling NaN inputs when IEEE is clear.
   const bool preserve_input_snan =
-      !force_quiet_snan && Rdna3 && exact && !(flags & RJ_ARITH_FP_IEEE_MODE);
-  if constexpr (Packed && arithmetic && exact_capable) {
-    // Strict RDNA3 packed arithmetic needs the guest-mode model's rounding and NaN rules.
-    if (rocjitsu::arith::is_exact(flags)) {
-      return packed_arithmetic_modes<Op, Rdna3>(flags, exec_mask, uint32_t(instruction_flags), d, a,
-                                                b);
-    }
-  }
+      !force_quiet_snan && Rdna3 && exact_mode && !(flags & RJ_ARITH_FP_IEEE_MODE);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if constexpr (rocjitsu::arith::is_selection(Op)) {
     if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
@@ -450,7 +446,7 @@ int half_binary(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, 
     if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       rocjitsu::arith::half_binary_x86_64_v4<Op, Packed>(flags, exec_mask,
                                                          uint32_t(instruction_flags), d[0], a[0],
-                                                         b[0], exact, preserve_input_snan);
+                                                         b[0], exact_mode, preserve_input_snan);
       return RJ_ARITH_SUCCESS;
     }
   }
@@ -458,18 +454,18 @@ int half_binary(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, 
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::half_binary_x86_64_v3<Op, Packed>(flags, exec_mask, instruction_flags, d[0],
-                                                       a[0], b[0], exact, preserve_input_snan);
+                                                       a[0], b[0], exact_mode, preserve_input_snan);
     return RJ_ARITH_SUCCESS;
   }
 #endif
   if constexpr (!Packed && arithmetic) {
     if (flags & RJ_ARITH_FP_ROUND_MASK) {
       return arithmetic_modes<Op, Rdna3>(flags, exec_mask, uint32_t(instruction_flags), d, a, b,
-                                         exact, preserve_input_snan, negative_invalid_qnan);
+                                         exact_mode, preserve_input_snan, negative_invalid_qnan);
     }
   }
   if constexpr (Packed && arithmetic) {
-    if ((flags & RJ_ARITH_FP_ROUND_MASK) ||
+    if (exact_mode || (flags & RJ_ARITH_FP_ROUND_MASK) ||
         ((instruction_flags & RJ_ARITH_PK_CLAMP) && (flags & RJ_ARITH_FP_DX10_CLAMP_OFF))) {
       return packed_arithmetic_modes<Op, Rdna3>(flags, exec_mask, uint32_t(instruction_flags), d, a,
                                                 b);
