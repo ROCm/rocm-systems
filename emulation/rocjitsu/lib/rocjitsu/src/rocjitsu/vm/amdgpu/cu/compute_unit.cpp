@@ -2373,8 +2373,7 @@ void ComputeUnitCore::lock_gds_sources(const Instruction &inst, Wavefront &wf, u
 
 void ComputeUnitCore::bind_memory_wait(MemoryWaitScoreboard &scoreboard, const Instruction &inst,
                                        Wavefront &wf) {
-  const bool observe =
-      plugin_group_->observes_register_hazards() && plugin_group_->observes_register_hazards(wf);
+  const bool observe = plugin_group_->observes_register_hazards_fast(wf);
   scoreboard.bind(wf.pc, &wf, &ComputeUnitCore::report_memory_wait, observe ? &inst : nullptr);
 }
 

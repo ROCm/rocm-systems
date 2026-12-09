@@ -1759,6 +1759,7 @@ private:
   std::vector<uint8_t> hot_hook_subscriptions_;
   uint32_t hot_hook_observer_count_ = 0;
   bool hot_hook_subscriptions_valid_ = false;
+  bool hot_hook_observes_register_hazards_ = false;
   mutable bool observing_lds_direct_read_ = false;
   uint64_t ready_cycle_ = 0;
   uint64_t last_prefetch_line_ = ~uint64_t{0};

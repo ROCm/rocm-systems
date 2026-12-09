@@ -955,6 +955,7 @@ public:
         }
         wf->hot_hook_subscriptions_valid_ = false;
         wf->hot_hook_observer_count_ = 0;
+        wf->hot_hook_observes_register_hazards_ = false;
       }
     }
     plugin_group_ = std::move(replacement);

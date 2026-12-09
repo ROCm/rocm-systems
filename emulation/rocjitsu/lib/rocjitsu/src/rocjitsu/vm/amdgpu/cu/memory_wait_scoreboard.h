@@ -294,16 +294,17 @@ public:
     access_pending(pending_.canonical(reg), lanes, bytes, write, ordered_write_order);
   }
 
-  const std::optional<InstructionSnapshot> &bound_instruction() const { return instruction_; }
+  std::optional<InstructionSnapshot> bound_instruction() const {
+    return observed_ ? InstructionSnapshot::capture_encoding(pc_, *observed_) : std::nullopt;
+  }
 
   /// With an observer, retain ordinary dependencies until the modeled wait or completion.
   void bind(uint64_t pc, void *context, Reporter reporter, const Instruction *observed = nullptr) {
     pc_ = pc;
     context_ = context;
     reporter_ = reporter;
-    if (observed || observing_) [[unlikely]] {
-      bind_observation(observed);
-    }
+    observing_ = observed != nullptr;
+    observed_ = observed;
   }
   const std::vector<Event> &events() const { return events_; }
 
@@ -384,7 +385,7 @@ private:
   // Keep predecessors of only the newest coalescing issue in each counter,
   // without adding history work to the usual non-overlapping issue path.
   std::vector<SupersededEvent> superseded_;
-  std::optional<InstructionSnapshot> instruction_;
+  const Instruction *observed_ = nullptr;
 };
 
 } // namespace amdgpu

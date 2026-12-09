@@ -1927,11 +1927,11 @@ void MemoryWaitScoreboard::check_memory_result(const Instruction &inst, Wavefron
 
 void MemoryWaitScoreboard::bind_observation(const Instruction *observed) {
   observing_ = observed != nullptr;
-  instruction_ = observed ? InstructionSnapshot::capture(pc_, *observed) : std::nullopt;
+  observed_ = observed;
 }
 
 void MemoryWaitScoreboard::clear() {
-  instruction_.reset();
+  observed_ = nullptr;
   observing_ = false;
   events_.clear();
   superseded_.clear();
@@ -2283,8 +2283,8 @@ void MemoryWaitScoreboard::add(Event event, bool ordered_native_result) {
   if (!event.lanes || !event.bytes || !event.reg.width) {
     return;
   }
-  if (!event.instruction && instruction_ && event.pc == pc_) {
-    event.instruction = instruction_;
+  if (!event.instruction && observed_ && event.pc == pc_) {
+    event.instruction = bound_instruction();
   }
   if (event.reg.cls == RegClass::VGPR && wave_ && wave_->shared_vgprs().count) {
     const auto shared = wave_->logical_shared_vgprs();
@@ -2658,7 +2658,7 @@ void MemoryWaitScoreboard::check_pending(RegisterRef reg, uint64_t lanes, uint8_
       const RegisterRef overlap{reg.cls, first, static_cast<uint8_t>(end - first)};
       reporter_(context_, {event, deferred ? deferred->result.pc : pc_, overlap, write, threshold,
                            overlap_lanes, static_cast<uint8_t>(event.bytes & bytes),
-                           deferred ? deferred->result.instruction : instruction_});
+                           deferred ? deferred->result.instruction : bound_instruction()});
     }
     event.reported = true;
     retire_reported |= !observing_ || event.counter == WaitCounterKind::X;
