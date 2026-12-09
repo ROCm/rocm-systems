@@ -150,7 +150,18 @@ HIP_TEST_CASE(Unit_hipOccupancyMaxActiveBlocksPerMultiprocessor_Positive_NamedBa
                                                            kernWithNamedBarriers<1>,
                                                            threads, 0));
 
-    REQUIRE(blocksPerMultiprocessor == (threads / 4));
+    REQUIRE(blocksPerMultiprocessor == 16);
+  }
+
+  SECTION("multiple groups") {
+    constexpr int threads = 64;
+    int blocksPerMultiprocessor;
+
+    HIP_CHECK(hipOccupancyMaxActiveBlocksPerMultiprocessor(&blocksPerMultiprocessor,
+                                                           kernWithNamedBarriers<9>,
+                                                           threads, 0));
+
+    REQUIRE(blocksPerMultiprocessor == 5);
   }
 
   SECTION("inside limit")
