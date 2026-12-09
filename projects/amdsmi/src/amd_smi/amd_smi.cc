@@ -5962,8 +5962,8 @@ amdsmi_status_t amdsmi_get_clock_info(amdsmi_processor_handle processor_handle,
   info->min_clk = static_cast<uint32_t>(min_freq);
   info->clk_deep_sleep = static_cast<uint8_t>(sleep_state_freq);
 
-  // Only GFX has a lock state, and only from gpu_metrics v1.4 on. Bit 0 is
-  // instance 0, the one current_gfxclk reports.
+  // Only GFX has a lock state, and only when gpu_metrics carries
+  // gfxclk_lock_status. Bit 0 is instance 0, the one current_gfxclk reports.
   info->clk_locked = UINT8_MAX;
   if (clk_type == AMDSMI_CLK_TYPE_GFX && metrics.gfxclk_lock_status != UINT32_MAX) {
     info->clk_locked = static_cast<uint8_t>(metrics.gfxclk_lock_status & 0x1);

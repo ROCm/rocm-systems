@@ -164,6 +164,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **`amdsmi_configure_ampp_profile()` / `--ampp-configure` now match field names case-insensitively**.  
   - `amd-smi static --ampp` displays field names uppercased (e.g. `PPT0_LIMIT`) but the driver's own names are typically lowercase (`ppt0_limit`); either casing is now accepted.
 
+- **`amdsmi_get_clock_info()` now always writes `clk_locked`** (breaking).  
+  - `clk_locked` was never written on Linux, so a zeroed struct (as the Python and Rust bindings pass) always read 0/`False`; it is now the GFX clock lock state when the driver reports one and `UINT8_MAX` (`N/A` in Python) otherwise.
+
 ### Removed
 
 - **Removed the ``FW`` block from ``amd-smi static --nic``** (breaking).  
@@ -174,9 +177,6 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - The Python enum members ``AmdSmiDeviceType.BRCM_NIC_DEVICE``, ``AmdSmiDeviceType.BRCM_SWITCH_DEVICE``, ``AmdSmiProcessorType.AMD_BRCM_NIC`` and ``AmdSmiProcessorType.AMD_BRCM_SWITCH`` are removed, so code that still names them raises ``AttributeError``.
 
 ### Resolved Issues
-
-- **Fixed `amdsmi_get_clock_info()` leaving `clk_locked` unset** (breaking).  
-  - `clk_locked` held whatever was in the caller's buffer. It now reports the GFX clock lock state when the driver provides it and `UINT8_MAX` (`N/A` in Python) otherwise, so check for that value before treating the field as true or false.
 
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.

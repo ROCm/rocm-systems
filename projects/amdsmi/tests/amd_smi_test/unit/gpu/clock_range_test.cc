@@ -496,7 +496,7 @@ TEST(GpuUnit, DpmClockInfoLockStateUnavailableWithoutLockStatus) {
   }
 }
 
-// With gpu_metrics v1.4+, GFX reports bit 0 of gfxclk_lock_status (instance 0,
+// When gpu_metrics carries gfxclk_lock_status, GFX reports its bit 0 (instance 0,
 // the one current_gfxclk reports). Other clock types have no lock state.
 TEST(GpuUnit, DpmClockInfoGfxLockStateFollowsLockStatus) {
   struct Case {
