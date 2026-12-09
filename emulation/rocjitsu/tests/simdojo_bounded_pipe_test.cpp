@@ -63,18 +63,21 @@ TEST(BoundedPipeTest, RequestAcceptedAfterTheCyclesTickIsAdmittedNextCycle) {
 }
 
 TEST(BoundedPipeTest, CompletesOneRequestPerTickAfterSkippedCycles) {
-  BoundedPipe<int> pipe(2, 4);
+  BoundedPipe<int> pipe(3, 4);
   for (int request = 0; request < 3; ++request) {
     send(pipe, request);
   }
-  // Admit 0 (ready at 2) and 1 (ready at 3), leaving 2 queued.
+  // Admit 0 (ready at 3) and 1 (ready at 4), leaving 2 queued.
   EXPECT_FALSE(pipe.tick(0).has_value());
   EXPECT_FALSE(pipe.tick(1).has_value());
   // The owner skips to cycle 10. Both 0 and 1 are ready, but one tick
-  // completes only the oldest; 2 is admitted at 10 and ready at 12.
+  // completes only the oldest; 2 is admitted at 10, not before, and is ready
+  // at 13.
   EXPECT_EQ(pipe.tick(10), std::optional<int>(0));
   EXPECT_EQ(pipe.tick(11), std::optional<int>(1));
-  EXPECT_EQ(pipe.tick(12), std::optional<int>(2));
+  EXPECT_FALSE(pipe.tick(12).has_value());
+  EXPECT_FALSE(pipe.empty()) << "2 is still in flight";
+  EXPECT_EQ(pipe.tick(13), std::optional<int>(2));
   EXPECT_TRUE(pipe.empty());
 }
 
