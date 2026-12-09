@@ -177,8 +177,16 @@ public:
   /// capabilities once when the plugin is added.
   virtual bool observes_before_execute_instruction() const { return true; }
   virtual bool observes_after_execute_instruction() const { return true; }
+  /// Instruction flag mask selecting which instructions fire onAmdgpuAfterExecuteInstruction().
+  /// Wavefront::request_plugin_after_execute() can additionally request the hook dynamically
+  /// for the current instruction.
+  virtual uint64_t after_execute_instruction_flags() const { return ~uint64_t{0}; }
   virtual bool observes_async_instruction_issued() const { return true; }
   virtual bool observes_memory_instruction_routing() const { return true; }
+  /// Whether onAmdgpuMemoryAccessRouted() consumers read traffic-modeling fields
+  /// such as pre_routing_addresses, ds_suppressed_lanes, image_sample_footprints,
+  /// and per-element masks.
+  virtual bool observes_memory_routing_traffic_details() const { return true; }
   virtual bool observes_vgpr_reads() const { return true; }
   virtual bool observes_vgpr_writes() const { return true; }
   virtual bool observes_scalar_register_writes() const { return true; }

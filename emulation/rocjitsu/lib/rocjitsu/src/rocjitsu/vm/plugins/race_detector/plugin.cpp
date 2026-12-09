@@ -1385,6 +1385,7 @@ void RaceDetectorPlugin::onAmdgpuLdsDirectRead(const amdgpu::Wavefront &wf, uint
                                                uint32_t bytes, uint32_t lane) {
   auto *s = get_state(wf);
   assert(s && s->race_state);
+  wf.request_plugin_after_execute();
   // A broadcast can materialize once per lane. Keep one observation per range
   // and retain distinct interpolation coefficients from the same instruction.
   if (std::ranges::none_of(s->lds_operand_reads, [&](const auto &read) {
@@ -1560,6 +1561,7 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
       return;
     }
     s->image_query_counter = counter;
+    wf.request_plugin_after_execute();
   }
   // Fixed-domain FLAT reserves both slots before reading its address.
   // Other FLAT requests reserve their slots at routing.
@@ -1624,7 +1626,7 @@ void RaceDetectorPlugin::onAmdgpuAfterExecuteInstruction(uint64_t /*pc*/, const 
   auto *s = get_state(wf);
   assert(s && s->race_state);
   // S_TRAP reaches after-execute only after the CU enters the configured handler.
-  if (inst.mnemonic() == "s_trap" && wf.in_trap_handler()) {
+  if (wf.in_trap_handler() && ((inst.flags() & SOFTWARE_TRAP) || inst.mnemonic() == "s_trap")) {
     drain_wave_counters(*s->race_state, wf.cu().arch());
     return;
   }

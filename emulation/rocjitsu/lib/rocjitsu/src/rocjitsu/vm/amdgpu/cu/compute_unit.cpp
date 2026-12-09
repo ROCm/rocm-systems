@@ -2026,8 +2026,10 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
   }
   const bool observe_routed_access =
       observes_memory_routing_ && plugin_group_->observes_memory_routing(wf);
-  // The plugins and the CU's routed-memory listener share one observation.
   const bool build_routed_observation = observe_routed_access || routed_memory_listener_ != nullptr;
+  const bool full_traffic =
+      routed_memory_listener_ != nullptr ||
+      (observe_routed_access && observes_memory_routing_traffic_details_);
   const uint8_t decoded_route_tag = inst->data()->tag();
   bool normalized_to_local = false;
   uint64_t flat_local_lane_mask = 0;
@@ -2074,7 +2076,7 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
       d.flat_local_allocation_end = d.lds_allocation->end;
     }
     if (flat_shared_lane_mask != 0) {
-      if (build_routed_observation) {
+      if (full_traffic) {
         std::ranges::copy_n(d.per_lane_addr.begin(), wf_size, pre_routing_address_storage.begin());
         pre_routing_addresses = {pre_routing_address_storage.data(), wf_size};
       }
@@ -2905,12 +2907,16 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
                                            std::span<const uint64_t> pre_routing_addresses,
                                            uint64_t flat_local_lane_mask,
                                            uint64_t flat_dds_lane_mask, bool notify_plugins) {
+  const bool full_traffic = routed_memory_listener_ != nullptr ||
+                            (notify_plugins && observes_memory_routing_traffic_details_);
   std::vector<ImageSampleFootprint> image_footprints;
   std::array<uint64_t, 16> scalar_element_masks;
   MemoryAccessObservation access;
-  access.mnemonic = inst.mnemonic();
-  access.operation = inst.amdgpu_operation();
-  access.addressing = inst.amdgpu_memory_addressing();
+  if (full_traffic) {
+    access.mnemonic = inst.mnemonic();
+    access.operation = inst.amdgpu_operation();
+    access.addressing = inst.amdgpu_memory_addressing();
+  }
   access.pc = wf.pc;
   access.compute_unit_id = id();
   access.dispatch_id = wf.dispatch_id();
@@ -2946,7 +2952,8 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
     const bool accessed = !state.memviol && state.load_dword_mask != 0;
     access.valid_lane_mask = accessed;
     access.request_lane_mask = accessed;
-    if (accessed && state.atomic_op == AtomicOp::NONE && state.load_dword_mask != 0xffff) {
+    if (full_traffic && accessed && state.atomic_op == AtomicOp::NONE &&
+        state.load_dword_mask != 0xffff) {
       assert(state.num_dwords <= scalar_element_masks.size());
       auto masks = std::span(scalar_element_masks).first(state.num_dwords);
       for (size_t word = 0; word < masks.size(); ++word) {
@@ -2975,7 +2982,7 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
     access.element_size_bytes = state.elem_size;
     access.elements_per_lane = state.num_elems;
     access.active_lane_mask = state.exec_mask;
-    if (state.ordered_count) {
+    if (full_traffic && state.ordered_count) {
       access.ordered_count_result_lane_mask = state.ordered_count->result_lanes;
     }
     access.architectural_exec_lane_mask = wf.exec() & access.wavefront_lane_mask();
@@ -3013,14 +3020,20 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
         access.flat_local_allocation_end = access.lds_allocation->end;
       }
     }
-    if (decoded_route_tag == LOCAL_MEM && arch() == rocjitsu::IsaFamily::Cdna4 &&
+    if (full_traffic && decoded_route_tag == LOCAL_MEM && arch() == rocjitsu::IsaFamily::Cdna4 &&
         access.lds_allocation) {
       const uint32_t bytes = state.num_elems * state.elem_size;
+      const auto [begin, end] = *access.lds_allocation;
       const auto suppressed = [&](const auto &addresses, uint64_t lanes) {
         uint64_t mask = state.exec_mask;
+        if (bytes == 0 || bytes > end) {
+          return mask;
+        }
+        const uint64_t last = end - bytes;
         for (; lanes; lanes &= lanes - 1) {
           const unsigned lane = std::countr_zero(lanes);
-          if (access.lds_allocation->retained_bytes(addresses[lane], bytes, bytes)) {
+          const uint64_t address = addresses[lane];
+          if (address >= begin && address <= last) {
             mask &= ~(uint64_t{1} << lane);
           }
         }
@@ -3041,14 +3054,14 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
     access.non_temporal = state.non_temporal;
     access.force_l1_bypass = state.request_force_l1_bypass;
     access.lds_destination = state.lds_dst;
-    if (visit_image_sample_taps(state, [&](const auto &tap) {
+    if (full_traffic && visit_image_sample_taps(state, [&](const auto &tap) {
           image_footprints.push_back({std::span(tap.addresses).first(wf_size), tap.lane_mask});
         })) {
       access.image_sample_footprints = image_footprints;
     } else {
       access.addresses = std::span<const uint64_t>(state.per_lane_addr.data(), wf_size);
     }
-    if (!rejected) {
+    if (full_traffic && !rejected) {
       access.element_lane_masks = state.element_lane_masks.view();
     }
     if (state.has_second_ds_address(arch(), access.request_lane_mask) || state.ds_src2) {
@@ -4065,7 +4078,9 @@ template <bool EnableAsync, bool RetainedSync>
     }
   }
 
-  if (observes_after_execute_instruction_) [[unlikely]] {
+  if (observes_after_execute_instruction_ &&
+      ((inst->flags() & after_execute_instruction_flags_) != 0 ||
+       active->take_plugin_after_execute())) [[unlikely]] {
     plugin_group_->onAmdgpuAfterExecuteInstruction(active->pc, *inst, *active);
   }
   if (active->instruction_execution_failed()) [[unlikely]] {

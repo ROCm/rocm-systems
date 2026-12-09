@@ -961,6 +961,7 @@ public:
     plugin_group_ = std::move(replacement);
     observes_before_execute_instruction_ = plugin_group_->observes_before_execute_instruction();
     observes_after_execute_instruction_ = plugin_group_->observes_after_execute_instruction();
+    after_execute_instruction_flags_ = plugin_group_->after_execute_instruction_flags();
     observes_async_instruction_issued_ = plugin_group_->observes_async_instruction_issued();
     observes_memory_instruction_routing_ = plugin_group_->observes_memory_instruction_routing();
     observes_vgpr_reads_ = plugin_group_->observes_vgpr_reads();
@@ -968,6 +969,8 @@ public:
     observes_sgpr_reads_ = plugin_group_->observes_sgpr_reads();
     observes_scalar_register_writes_ = plugin_group_->observes_scalar_register_writes();
     observes_memory_routing_ = plugin_group_->observes_memory_routing();
+    observes_memory_routing_traffic_details_ =
+        plugin_group_->observes_memory_routing_traffic_details();
     observes_register_access_ = observes_vgpr_reads_ || observes_vgpr_writes_ ||
                                 observes_sgpr_reads_ || observes_scalar_register_writes_;
   }
@@ -2434,6 +2437,7 @@ protected:
   std::shared_ptr<ExecutionPluginGroup> plugin_group_ = ExecutionPluginGroup::empty_group();
   bool observes_before_execute_instruction_ = false;
   bool observes_after_execute_instruction_ = false;
+  uint64_t after_execute_instruction_flags_ = 0;
   bool observes_async_instruction_issued_ = false;
   bool observes_memory_instruction_routing_ = false;
   bool observes_vgpr_reads_ = false;
@@ -2442,6 +2446,7 @@ protected:
   bool observes_scalar_register_writes_ = false;
   bool pool_driven_ = false;
   bool observes_memory_routing_ = false;
+  bool observes_memory_routing_traffic_details_ = false;
   bool observes_register_access_ = false;
   RoutedMemoryListener *routed_memory_listener_ = nullptr;
   uint64_t memory_wait_diagnostic_count_ = 0;
