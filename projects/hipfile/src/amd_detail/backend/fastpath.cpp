@@ -287,10 +287,3 @@ Fastpath::is_fallback_eligible(std::exception_ptr e_ptr, ssize_t nbytes) const
         return false;
     }
 }
-
-void
-Fastpath::on_fallback() const
-{
-    // _io_impl() has already cleared the HIP error of a failed
-    // hipAmdFile{Read,Write}
-}
