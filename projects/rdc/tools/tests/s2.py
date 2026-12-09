@@ -351,13 +351,10 @@ def restore_field(original: Path, sandbox: Path, root: Path, slug: str) -> dict:
     text = cl.read_text()
     first = text.index("\n## RDC ")
     nxt = text.find("\n## RDC ", first + 1)
+    # Under the first release section's `### Added`, which test_canaries.py checks for
+    heading = "\n### Added\n\n"
+    at = text.index(heading, first, nxt if nxt != -1 else len(text)) + len(heading)
     entry = f"- Added the `{f['name']}` field, which reports the DME metric `{f['dme']}`.\n\n"
-    added = text.find("\n### Added\n\n", first, nxt if nxt != -1 else len(text))
-    if added != -1:
-        at = added + len("\n### Added\n\n")
-    else:
-        at = text.index("### Changed", first)
-        entry = "### Added\n\n" + entry
     cl.write_text(text[:at] + entry + text[at:])
     return {
         "metrics": [

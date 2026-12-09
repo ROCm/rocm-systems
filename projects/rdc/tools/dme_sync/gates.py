@@ -159,7 +159,15 @@ DANGEROUS_BASE_FUNCTIONS = {
         "write_log_locked",
         "armed",
     },
-    "test": {"run_fake", "with_armed_fake", "TestBody"},  # TestBody: Counters tests call unlink()
+    "test": {
+        "run_fake",
+        "with_armed_fake",
+        # The Counters tests remove their RDC_FAKE_LOG files themselves.
+        "Counters_ACounterThatFailsToStartIsReleased_Test::TestBody",
+        "Counters_ACounterThatStartsWithoutTheCapabilityDropIsReleased_Test::TestBody",
+        "Counters_ACounterThatFailsToStopIsReleased_Test::TestBody",
+        "Counters_AnUnwatchReportsTheStopBeforeTheDestroy_Test::TestBody",
+    },
     "fetcher": set(),
 }
 

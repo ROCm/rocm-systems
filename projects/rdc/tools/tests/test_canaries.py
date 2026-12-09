@@ -66,9 +66,10 @@ def test_unit_tests_build_and_pass_on_the_tree(tmp_path):
 
 
 def short(key: str) -> str:
-    """'(anonymous namespace)::load_config_locked()' -> 'load_config_locked'."""
-    name = key.replace("(anonymous namespace)::", "")
-    return name.split("(", 1)[0].rsplit("::", 1)[-1]
+    """'(anonymous namespace)::load_config_locked()' -> 'load_config_locked'. A test body keeps its
+    test's class ('Counters_X_Test::TestBody'), so that a call in another test does not match."""
+    parts = key.replace("(anonymous namespace)::", "").split("(", 1)[0].split("::")
+    return "::".join(parts[-2:]) if parts[-1] == "TestBody" else parts[-1]
 
 
 @needs_build
@@ -90,6 +91,21 @@ def test_the_g7_units_compile_here(tmp_path):
     objs = make_runner(tree_copy(tmp_path), tmp_path).compile_objects(tus)
     broken = {tu: info["log"][-300:] for tu, info in objs.items() if info["head"] is None}
     assert broken == {}
+
+
+def test_the_first_changelog_section_has_one_added_heading():
+    # restore_field() in s2.py, which plays the agent, writes its entry under it. CHANGELOG.md does
+    # not start these tests (test_workflow.py), so a change to this layout, like the heading
+    # #14397 added, fails here when they next run.
+    text = (REPO / c.CHANGELOG).read_text()
+    first = text.index("\n## RDC ")
+    nxt = text.find("\n## RDC ", first + 1)
+    lines = text[first : nxt if nxt != -1 else len(text)].split("\n")
+    at = [i for i, line in enumerate(lines) if line == "### Added"]
+    assert len(at) == 1 and lines[at[0] + 1 : at[0] + 2] == [""], (
+        "the first release section of the CHANGELOG needs one `### Added` heading followed by a "
+        "blank line: update restore_field() in tests/s2.py for its new layout"
+    )
 
 
 def test_a_queued_read_keeps_the_status_g11_expects():
