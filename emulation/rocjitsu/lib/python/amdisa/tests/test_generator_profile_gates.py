@@ -9130,6 +9130,7 @@ def test_gfx1250_async_store_records_lds_source_addresses(
 
     assert 'd->lds_src = true;' in body
     assert 'd->lds_per_lane_addr = true;' in body
+    assert 'flat_source_vgpr(lds_addr_base)' in body
     # Inactive lanes keep the invalid address and read no bytes, so consumers
     # never see a stale or zero-initialized LDS source.
     fill = 'd->per_lane_lds_addr.fill(amdgpu::kInvalidLdsAddress);'
@@ -9173,6 +9174,7 @@ def test_gfx1250_async_loads_do_not_mark_an_lds_source(name: str):
 
     assert 'd->lds_dst = true;' in body
     assert 'lds_src' not in body
+    assert 'flat_source_vgpr(lds_addr_base)' in body
 
 
 def test_gfx1250_buffer_cmpswap_payload_width_is_independent_of_element_width():

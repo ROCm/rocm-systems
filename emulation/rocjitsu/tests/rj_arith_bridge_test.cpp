@@ -17518,20 +17518,37 @@ TEST(ArithBridgeTest, WideFp6NarrowPreflightsAllRegisterTuples) {
     EXPECT_TRUE(fixture.recorder->reads.empty());
     EXPECT_TRUE(fixture.recorder->writes.empty());
   }
+}
+
+// These bridges receive physical indices after decoded VALU source resolution.
+TEST(ArithBridgeTest, Gfx1250WideFp6PreflightsPhysicalRegisterTuples) {
   for (bool invalid_destination : {false, true}) {
+    SCOPED_TRACE(invalid_destination);
     BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32);
     fixture.wave->set_exec(~0U);
-    uint32_t valid = fixture.base();
-    uint32_t invalid = valid + fixture.cu->vgpr_allocation_block_size() - 2;
+    const auto valid = fixture.base();
+    const auto invalid = valid + fixture.cu->vgpr_allocation_block_size() - 2;
+    const auto dst = invalid_destination ? invalid : valid;
+    const auto src = invalid_destination ? valid : invalid;
+    const uint32_t backed_words = invalid_destination ? 2 : 16;
+    constexpr uint32_t sentinel = 0xa5a5a5a5u;
+    for (uint32_t word = 0; word < backed_words; ++word) {
+      fixture.cu->write_vgpr(dst + word, 0, sentinel);
+    }
     cdna5::Operand scale(32, cdna5::OperandType::OPR_SRC, 304);
     fixture.recorder->reads.clear();
     fixture.recorder->writes.clear();
     arith::execute_wide_scaled_narrow<false, true>(
         *fixture.wave, rj_arith_v_cvt_scalef32_pk16_fp6_f32_w32_gfx1250, nullptr,
-        fixture.cu->arithmetic_flags(), invalid_destination ? invalid : valid,
-        invalid_destination ? valid : invalid, 0, 16, false, nullptr, scale);
+        fixture.cu->arithmetic_flags(), dst, src, 0, 16, false, nullptr, scale);
+    arith::execute_wide_scaled_widen<true>(*fixture.wave,
+                                           rj_arith_v_cvt_scale_pk16_f32_fp6_w32_gfx1250, nullptr,
+                                           fixture.cu->arithmetic_flags(), dst, src, scale, 16);
     EXPECT_TRUE(fixture.recorder->reads.empty());
     EXPECT_TRUE(fixture.recorder->writes.empty());
+    for (uint32_t word = 0; word < backed_words; ++word) {
+      EXPECT_EQ(fixture.cu->read_vgpr(dst + word, 0), sentinel);
+    }
   }
 }
 

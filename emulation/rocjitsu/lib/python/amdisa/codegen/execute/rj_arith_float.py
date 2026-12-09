@@ -1784,6 +1784,32 @@ def gen_float16_conversion(ctx: ExecuteContext) -> str | None:
     return '\n'.join(lines)
 
 
+def _wide_conversion_base(
+    label: str, operand: str, gfx1250: bool, input_words: int
+) -> list[str]:
+    failure = (
+        '{ wf.report_instruction_execution_error('
+        'amdgpu::InstructionExecutionError::UnsupportedOperandValue); return; }'
+    )
+    if gfx1250 and label != 'destination':
+        return [
+            f'  auto {label}_reg = amdgpu::RegisterAccess(wf).operand_region_base({operand}, {input_words});',
+            f'  if (!{label}_reg) {failure}',
+            f'  const uint32_t {label}_base = *{label}_reg;',
+        ]
+    args = f'{operand}.opr_type_, {operand}.encoding_value_'
+    offset = f'*{label}_offset'
+    if gfx1250:
+        args = f'wf, {args}, {operand}.vgpr_msb_role()'
+    else:
+        offset = f'amdgpu::apply_gpr_idx(wf, {offset}, {operand}.vgpr_msb_role())'
+    return [
+        f'  auto {label}_offset = Isa::resolved_vgpr_offset({args});',
+        f'  if (!{label}_offset) {failure}',
+        f'  const uint32_t {label}_base = wf.vgpr_alloc().base + {offset};',
+    ]
+
+
 def gen_wide_scaled_narrow(ctx: ExecuteContext) -> str | None:
     """Bind gfx950/gfx1250 narrowing with architecture-specific tuple resolution."""
     name = ctx.inst.name
@@ -1801,20 +1827,6 @@ def gen_wide_scaled_narrow(ctx: ExecuteContext) -> str | None:
     registers = [('destination', ctx.dst_ops[0]), ('source_a', ctx.src_ops[0])]
     if interleaved:
         registers.append(('source_b', ctx.src_ops[1]))
-    lines = []
-    for label, operand in registers:
-        if gfx1250:
-            lines += [
-                f'  auto {label}_offset = Isa::resolved_vgpr_offset(wf, {operand}.opr_type_, {operand}.encoding_value_, {operand}.vgpr_msb_role());',
-                f'  if (!{label}_offset) {{ wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue); return; }}',
-                f'  const uint32_t {label}_base = wf.vgpr_alloc().base + *{label}_offset;',
-            ]
-            continue
-        lines += [
-            f'  auto {label}_offset = Isa::resolved_vgpr_offset({operand}.opr_type_, {operand}.encoding_value_);',
-            f'  if (!{label}_offset) {{ wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue); return; }}',
-            f'  const uint32_t {label}_base = wf.vgpr_alloc().base + amdgpu::apply_gpr_idx(wf, *{label}_offset, {operand}.vgpr_msb_role());',
-        ]
     source_b = 'source_b_base' if interleaved else '0'
     pk8 = gfx1250 and '_PK8_' in name
     words = (
@@ -1822,6 +1834,9 @@ def gen_wide_scaled_narrow(ctx: ExecuteContext) -> str | None:
         if pk8
         else ((16 if f32 else 8) if gfx1250 else (32 if f32 and stochastic else 16))
     )
+    lines = []
+    for label, operand in registers:
+        lines += _wide_conversion_base(label, operand, gfx1250, words)
     seed = '&' + ctx.src_ops[1] if stochastic else 'nullptr'
     policy = ', true' if gfx1250 else ''
     if pk8:
@@ -1899,7 +1914,7 @@ def gen_scaled_narrow(ctx: ExecuteContext) -> str | None:
 
 
 def gen_wide_scaled_widen(ctx: ExecuteContext) -> str | None:
-    """Bind wide gfx950 conversions after resolving multi-VGPR operands."""
+    """Bind gfx950/gfx1250 widening with architecture-specific tuple resolution."""
     gfx1250 = ctx.arch_name == 'cdna5'
     names = WIDE_SCALED_WIDEN_GFX1250_NAMES if gfx1250 else SCALED_FP6_WIDEN_NAMES
     if (
@@ -1912,27 +1927,14 @@ def gen_wide_scaled_widen(ctx: ExecuteContext) -> str | None:
         return None
     dst, source, scale = ctx.dst_ops[0], ctx.src_ops[0], ctx.src_ops[1]
     api = 'rj_arith_' + ctx.inst.name.lower() + ('_gfx1250' if gfx1250 else '_gfx950')
-    lines = ['  auto &cu = wf.cu();']
-    for label, operand in (('destination', dst), ('source', source)):
-        resolver_args = f'{operand}.opr_type_, {operand}.encoding_value_'
-        if gfx1250:
-            # This overload applies gfx1250 VGPR bank selection before preflight.
-            resolver_args = f'wf, {resolver_args}, {operand}.vgpr_msb_role()'
-        offset = (
-            f'*{label}_offset'
-            if gfx1250
-            else f'amdgpu::apply_gpr_idx(wf, *{label}_offset, {operand}.vgpr_msb_role())'
-        )
-        lines += [
-            f'  auto {label}_offset = Isa::resolved_vgpr_offset({resolver_args});',
-            f'  if (!{label}_offset) {{ wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue); return; }}',
-            f'  const uint32_t {label}_base = wf.vgpr_alloc().base + {offset};',
-        ]
     pk8 = '_PK8_' in ctx.inst.name
     elements = (8 if pk8 else 16) if gfx1250 else 32
     input_words = (
         (1 if ctx.inst.name.endswith('_FP4') else 2) if pk8 else (3 if gfx1250 else 6)
     )
+    lines = ['  auto &cu = wf.cu();']
+    for label, operand in (('destination', dst), ('source', source)):
+        lines += _wide_conversion_base(label, operand, gfx1250, input_words)
     words = elements if '_F32_' in ctx.inst.name else elements // 2
     layout = 'f8' if ctx.inst.name.endswith(('_FP8', '_BF8')) else 'f4_f6'
     selection = f', amdgpu::CvtScaleSelection::{layout}(inst_.opsel)' if gfx1250 else ''

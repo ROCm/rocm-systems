@@ -2751,7 +2751,6 @@ class RdnaVopdExecutionSmokeTest : public ::testing::TestWithParam<RdnaVopdExecu
 
 TEST_P(RdnaVopdExecutionSmokeTest, HandlesWave64ExecutionAccordingToArchitecture) {
   const auto &tc = GetParam();
-  const auto words = make_vopdxy_pair(9, 8);
 
   amdgpu::GpuMemory gpu_mem(std::string(tc.arch_name) + "_vopd_wave64_mem");
   amdgpu::L2Cache l2(std::string(tc.arch_name) + "_vopd_wave64_l2");
@@ -2766,23 +2765,27 @@ TEST_P(RdnaVopdExecutionSmokeTest, HandlesWave64ExecutionAccordingToArchitecture
   auto cu = amdgpu::ComputeUnitCore::create(std::string(tc.arch_name) + "_vopd_wave64", cfg,
                                             &gpu_mem, &l2);
   ASSERT_NE(cu, nullptr);
-  auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf, 64);
+  auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, 16, 64);
   ASSERT_NE(wf, nullptr);
 
   auto decoder = Decoder::create(tc.arch);
   ASSERT_NE(decoder, nullptr);
-  std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
-  ASSERT_NE(inst, nullptr);
+  for (uint8_t dst : {0, 16}) {
+    SCOPED_TRACE(dst);
+    const auto words = make_vopdxy_pair(9, 8, vopd_src0_vgpr(1), 2, vopd_src0_vgpr(3), 4, dst);
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+    ASSERT_NE(inst, nullptr);
 
-  const auto result = cu->execute_instruction(inst.get(), *wf);
-  if (tc.arch == rocjitsu::IsaFamily::Rdna4) {
-    EXPECT_TRUE(result.failed());
-    EXPECT_EQ(wf->instruction_execution_error(),
-              amdgpu::InstructionExecutionError::InvalidInstructionEncoding);
-  } else {
-    // RDNA3 and RDNA3.5 explicitly skip VOPD when the wave is in wave64 mode.
-    EXPECT_TRUE(result.succeeded());
-    EXPECT_EQ(wf->instruction_execution_error(), amdgpu::InstructionExecutionError::None);
+    const auto result = cu->execute_instruction(inst.get(), *wf);
+    if (tc.arch == rocjitsu::IsaFamily::Rdna4) {
+      EXPECT_TRUE(result.failed());
+      EXPECT_EQ(wf->instruction_execution_error(),
+                amdgpu::InstructionExecutionError::InvalidInstructionEncoding);
+    } else {
+      // RDNA3 and RDNA3.5 explicitly skip VOPD when the wave is in wave64 mode.
+      EXPECT_TRUE(result.succeeded());
+      EXPECT_EQ(wf->instruction_execution_error(), amdgpu::InstructionExecutionError::None);
+    }
   }
 }
 

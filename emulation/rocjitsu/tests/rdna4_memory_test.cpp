@@ -337,6 +337,36 @@ TEST_F(Rdna4MemoryTest, DirectRouteSuppressesUnallocatedAtomicBeforeLdsUpdate) {
   EXPECT_EQ(wf_->exec(), 1u);
 }
 
+TEST_F(Rdna4MemoryTest, GlobalStoreReplacesEachUnallocatedDataWordWithVgprZero) {
+  constexpr uint32_t base = 0x30000;
+  constexpr uint32_t mask = 0x80000005u;
+  constexpr uint32_t canary = 0xdeadbeef;
+  wf_->set_exec(mask);
+  for (unsigned lane = 0; lane < 32; ++lane) {
+    write_vector(2, base + 16 * lane, lane);
+    write_vector(3, 0, lane);
+    // v32 and v33 are physically backed outside the wave's 32-VGPR allocation.
+    for (unsigned reg : {0u, 1u, 30u, 31u, 32u, 33u}) {
+      write_vector(reg, 100 * lane + reg + 1, lane);
+    }
+    for (unsigned word = 0; word < 4; ++word) {
+      memory_.write32(base + 16 * lane + 4 * word, canary);
+    }
+  }
+
+  // global_store_b128 v[2:3], v[30:33], off
+  issue(rdna4::build_vglobal(rdna4::kGlobalStoreB128, {.saddr = 124, .vsrc = 30, .vaddr = 2}));
+  cu_->flush_all();
+  constexpr unsigned sources[] = {30, 31, 0, 0};
+  for (unsigned lane = 0; lane < 32; ++lane) {
+    for (unsigned word = 0; word < 4; ++word) {
+      const uint32_t expected = (mask & (1u << lane)) ? 100 * lane + sources[word] + 1 : canary;
+      EXPECT_EQ(memory_.read32(base + 16 * lane + 4 * word), expected)
+          << "lane=" << lane << " word=" << word;
+    }
+  }
+}
+
 TEST_F(Rdna4MemoryTest, GlobalAddressesWrapIn64BitsAndKeepInactiveLanes) {
   for (unsigned size : {32u, 64u}) {
     wf_->halt();

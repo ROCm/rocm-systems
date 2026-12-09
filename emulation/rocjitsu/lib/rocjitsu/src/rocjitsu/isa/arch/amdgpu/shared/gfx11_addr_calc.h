@@ -69,11 +69,12 @@ std::optional<uint64_t> gfx11_smem_calculate_address(const Encoding &inst, Wavef
 
 template <typename Encoding>
 void gfx11_flat_calculate_addresses(const Encoding &inst, Wavefront &wf, VectorMemState &d) {
-  auto &cu = wf.cu();
-  uint64_t exec = wf.exec();
-  d.lane_mask = exec;
-  d.exec_mask = exec;
   d.wf_size = wf.wf_size();
+  d.exec_mask = d.lane_mask = wf.exec();
+  if (d.atomic_op == AtomicOp::NONE && nullify_unallocated_load_before_address(wf, d)) {
+    return;
+  }
+  uint64_t exec = d.exec_mask;
   const int64_t offset =
       inst.seg == 0 ? (inst.offset & 0xfffu) : gfx11_sign_extend(inst.offset, 13);
   if (inst.seg == 0) {
@@ -81,7 +82,6 @@ void gfx11_flat_calculate_addresses(const Encoding &inst, Wavefront &wf, VectorM
   }
 
   if (inst.seg == 1) {
-    RegisterAccess regs(cu);
     uint32_t saddr_val = 0;
     if (gfx11_has_saddr(inst.saddr)) {
       const uint32_t sb_sel = inst.saddr;
@@ -94,10 +94,10 @@ void gfx11_flat_calculate_addresses(const Encoding &inst, Wavefront &wf, VectorM
     }
     uint64_t scratch_base = wf.scratch_base();
     add_private_scratch_lanes(d, wf.wf_size(), exec);
-    std::optional<RegisterAccess::VgprReadRegion> vaddr_region;
+    FlatAddressRegisters address;
     if (inst.sve) {
       uint32_t vbase = wf.vgpr_alloc().base + inst.addr;
-      vaddr_region.emplace(regs.read_vgpr_region(vbase, 1, exec));
+      address = read_flat_address_registers(wf, d, vbase, 1, exec);
     }
     for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
       if (!(exec & (1ULL << lane))) {
@@ -105,7 +105,7 @@ void gfx11_flat_calculate_addresses(const Encoding &inst, Wavefront &wf, VectorM
       }
       uint32_t vaddr = 0;
       if (inst.sve) {
-        vaddr = vaddr_region->lane(0, lane);
+        vaddr = address.lo[lane];
       }
       const uint64_t private_offset = uint64_t{vaddr} + saddr_val + offset;
       d.per_lane_addr[lane] =
@@ -115,7 +115,6 @@ void gfx11_flat_calculate_addresses(const Encoding &inst, Wavefront &wf, VectorM
   }
 
   uint64_t saddr_val = 0;
-  RegisterAccess regs(cu);
   if (gfx11_has_saddr(inst.saddr)) {
     const uint32_t sb_sel = inst.saddr;
     auto saddr = try_read_scalar_selector64(wf, sb_sel);
@@ -126,12 +125,12 @@ void gfx11_flat_calculate_addresses(const Encoding &inst, Wavefront &wf, VectorM
     saddr_val = *saddr;
   }
   uint32_t vbase = wf.vgpr_alloc().base + inst.addr;
-  auto vaddr_region = regs.read_vgpr_region(vbase, gfx11_has_saddr(inst.saddr) ? 1 : 2, exec);
+  const auto address =
+      read_flat_address_registers(wf, d, vbase, gfx11_has_saddr(inst.saddr) ? 1 : 2, exec);
   if (inst.seg == 0) {
-    capture_vector_addresses<true>(wf, d, vaddr_region, saddr_val, d.flat_aperture_offset, exec);
+    capture_vector_addresses<true>(wf, d, address, saddr_val, d.flat_aperture_offset, exec);
   } else {
-    capture_vector_addresses<false>(wf, d, vaddr_region, saddr_val, static_cast<int32_t>(offset),
-                                    exec);
+    capture_vector_addresses<false>(wf, d, address, saddr_val, static_cast<int32_t>(offset), exec);
   }
 }
 

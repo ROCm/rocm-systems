@@ -110,10 +110,9 @@ std::optional<RegisterRef> RegisterAccess::source_register(const Operand &op, bo
   // Immediate encodings can overlap the numeric VGPR selector range.
   if (auto base = op.is_vgpr() ? op.simd_vgpr_base(wf) : std::nullopt) {
     if (auto mapped = remapped_valu_source(op, *base, width)) {
-      // GFX11.5 selects the base of the whole operand. CDNA1 can substitute
+      // GFX11+ selects the base of the whole operand. CDNA1 can substitute
       // individual words of a pair, which the per-word scanner handles.
-      if (cu_->arch() == rocjitsu::IsaFamily::Rdna3_5 ||
-          (width == 2 && mapped->hi == mapped->lo + 1)) {
+      if (uses_valu_tuple_fallback() || (width == 2 && mapped->hi == mapped->lo + 1)) {
         return RegisterRef{RegClass::VGPR, static_cast<uint16_t>(mapped->lo - wf.vgpr_alloc().base),
                            width};
       }
@@ -220,8 +219,8 @@ std::optional<RegisterRef> RegisterAccess::block_data_register(const Operand &op
   if (!base) {
     return std::nullopt;
   }
-  const uint32_t physical = write ? *base + word : block_store_source_vgpr(*base + word);
-  if (!owns_vgpr_range(physical, 1)) {
+  const uint32_t physical = write ? *base + word : flat_source_vgpr(*base + word);
+  if ((write && !wf.vgpr_alloc().contains(physical)) || !owns_vgpr_range(physical, 1)) {
     return std::nullopt;
   }
   return RegisterRef{RegClass::VGPR, static_cast<uint16_t>(physical - wf.vgpr_alloc().base), 1};
@@ -349,7 +348,25 @@ MemoryWaitScoreboard::FlatLanes MemoryWaitScoreboard::flat_lanes(const Instructi
   const auto address = vector_pointer32
                            ? registers.flat_pointer32_address_register(*modifiers.flat_address)
                            : registers.source_register(*modifiers.flat_address);
-  const auto view = address ? vector_control(*registers.cu_, wf, *address) : std::nullopt;
+  std::optional<VectorControl> view;
+  const auto &allocation = wf.vgpr_alloc();
+  if ((!address || !allocation.contains(allocation.base + address->index, address->width)) &&
+      registers.uses_flat_source_fallback(inst)) {
+    // A missing address word reads v0. A pair may therefore be noncontiguous
+    // or use v0 twice. Borrow each resolved word without notifying observers.
+    const auto word = [&](unsigned index) {
+      const auto reg = registers.block_data_register(*modifiers.flat_address, index, false);
+      return reg ? vector_control(*registers.cu_, wf, *reg) : std::nullopt;
+    };
+    view = word(0);
+    if (view && !modifiers.flat_scalar_address) {
+      if (const auto high = word(1)) {
+        view->hi = high->lo;
+      }
+    }
+  } else if (address) {
+    view = vector_control(*registers.cu_, wf, *address);
+  }
   uint64_t remaining = result.requests;
   while (remaining) {
     const unsigned lane = std::countr_zero(remaining);
@@ -2039,6 +2056,11 @@ void MemoryWaitScoreboard::visit_register_accesses(const Instruction &inst, Wave
           }
         }
       }
+      return;
+    }
+    if (!write && registers.visit_flat_source_fallback(inst, *op, [&](RegisterRef reg) {
+          access(reg, lanes, op->register_byte_mask(), false);
+        })) {
       return;
     }
     auto reg = resolve(*op, write);

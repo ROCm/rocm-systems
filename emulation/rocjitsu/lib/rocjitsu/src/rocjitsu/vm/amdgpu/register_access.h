@@ -778,8 +778,18 @@ public:
           cu_->arch() == rocjitsu::IsaFamily::Rdna3_5 && (inst.flags() & MATRIX_REGISTER_ACCESSES)
               ? gfx115_wmma_register(operand, true)
               : operand.decoded_vgpr();
-      if (reg && operand.size_bits() &&
-          !allocation.contains(allocation.base + reg->index, reg->width)) {
+      // CDNA5 applies each operand's own MODE bank before testing the allocation.
+      const auto bank = cu_->arch() == rocjitsu::IsaFamily::Cdna5
+                            ? wavefront().vgpr_msb_for_role(operand.vgpr_msb_role())
+                            : 0u;
+      if (!reg || !operand.size_bits()) {
+        continue;
+      }
+      const uint32_t width =
+          wavefront().wf_size() == 64 && (inst.flags() & COMPACT_WAVE64_MEMORY_RESULT)
+              ? std::max(1u, uint32_t{reg->width} / 2)
+              : reg->width;
+      if (!allocation.contains(allocation.base + reg->index + (bank << 8), width)) {
         return false;
       }
     }
@@ -897,14 +907,84 @@ public:
   /// also read V0 and must be checked with the same lane and byte masks.
   [[nodiscard]] std::optional<RegisterRef> gfx10_valu_source_vgpr(const Operand &op) const;
 
-  /// Resolve one block data word: unowned destinations are ignored, while
-  /// unowned sources use this wave's VGPR0, independently of the other words.
+  /// Resolve one block data word. Unowned destinations are ignored. Each
+  /// missing source uses VGPR0 of the issuing wave.
   [[nodiscard]] std::optional<RegisterRef> block_data_register(const Operand &op, uint32_t word,
                                                                bool write) const;
 
-  /// Physical source for a block-store word, including the architectural VGPR0 fallback.
-  [[nodiscard]] uint32_t block_store_source_vgpr(uint32_t physical_reg) const {
-    return owns_vgpr_range(physical_reg, 1) ? physical_reg : wavefront().vgpr_alloc().base;
+  /// GFX11+ FLAT, GLOBAL and SCRATCH source operands substitute VGPR0
+  /// independently for each word outside the wave's logical allocation.
+  [[nodiscard]] uint32_t flat_source_vgpr(uint32_t physical_reg) const {
+    const auto &allocation = wavefront().vgpr_alloc();
+    return allocation.contains(physical_reg) ? physical_reg : allocation.base;
+  }
+
+  /// Ordinary GFX11+ FLAT-family loads and stores resolve each source
+  /// word independently. Exclude atomics and non-FLAT memory operations.
+  [[nodiscard]] bool uses_flat_source_fallback(const Instruction &inst) const {
+    const auto arch = cu_->arch();
+    if (arch != rocjitsu::IsaFamily::Rdna3 && arch != rocjitsu::IsaFamily::Rdna3_5 &&
+        arch != rocjitsu::IsaFamily::Rdna4 && arch != rocjitsu::IsaFamily::Cdna5) {
+      return false;
+    }
+    const auto route = inst.amdgpu_memory_addressing();
+    const auto kind = inst.amdgpu_memory_kind();
+    // CDNA5 cluster loads use VGLOBAL addresses, including the LDS
+    // destination address supplied by VDST for an asynchronous load.
+    if (route == MemoryAddressing::Cluster) {
+      return arch == rocjitsu::IsaFamily::Cdna5 && kind == MemoryKind::Load;
+    }
+    return (kind == MemoryKind::Load || kind == MemoryKind::Store) &&
+           (route == MemoryAddressing::Global || route == MemoryAddressing::Flat ||
+            route == MemoryAddressing::Scratch);
+  }
+
+  template <typename F>
+  bool visit_flat_source_fallback(const Instruction &inst, const Operand &operand,
+                                  F &&visit) const {
+    if (!operand.is_vgpr() || !operand.size_bits() || !operand.reads_value() ||
+        !uses_flat_source_fallback(inst)) {
+      return false;
+    }
+    const auto &wf = wavefront();
+    const auto &allocation = wf.vgpr_alloc();
+    const auto first = operand.simd_vgpr_base(wf);
+    const auto words = operand.vgpr_count();
+    if (!first || allocation.contains(*first, words)) {
+      return false;
+    }
+    for (uint32_t word = 0; word < words; ++word) {
+      const auto physical = *first + word;
+      const auto source = flat_source_vgpr(physical);
+      visit(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(source - allocation.base), 1});
+      if (source != physical) {
+        break; // The remaining words all select this same VGPR0.
+      }
+    }
+    return true;
+  }
+
+  Result copy_flat_store_dwords(uint32_t first, uint32_t count, uint64_t lanes,
+                                std::span<uint8_t> destination) const {
+    const auto &wf = wavefront();
+    if (wf.vgpr_alloc().contains(first, count)) {
+      return read_vgpr_region(first, count, lanes).copy_dwords_lane_major(destination, lanes);
+    }
+    if (destination.size() < size_t(wf.wf_size()) * count * sizeof(uint32_t) ||
+        (wf.wf_size() < 64 && (lanes >> wf.wf_size()))) {
+      return reject(wf, "invalid flat store snapshot size or lane mask");
+    }
+    for (uint32_t word = 0; word < count; ++word) {
+      const auto source = flat_source_vgpr(first + word);
+      const auto data = read_vgpr_region(source, 1, lanes);
+      for (auto active = lanes; active; active &= active - 1) {
+        const uint32_t lane = std::countr_zero(active);
+        const uint32_t value = data.lane(0, lane);
+        const size_t index = size_t(lane) * count + word;
+        std::memcpy(destination.data() + index * sizeof(value), &value, sizeof(value));
+      }
+    }
+    return Result::success();
   }
 
   /// @brief Resolve consumed buffer descriptor words without reading their values.
@@ -1634,13 +1714,10 @@ public:
     write_vgpr_region(physical_reg, 2, uint64_t{1} << lane).set_lane64(0, lane, value);
   }
 
-  /// @brief Acquire observed storage for an undelegated VGPR operand.
-  /// reg_count is the number of consecutive logical source words consumed.
-  /// @returns No view for uniform/delegated operands or wordwise mappings that
-  /// cannot be represented by contiguous storage. Materialize those operands
-  /// through the logical per-word read APIs instead.
-  [[nodiscard]] std::optional<VgprReadRegion>
-  read_operand_region(const Operand &op, uint64_t lane_mask, uint32_t reg_count = 1) const {
+  /// Resolve a contiguous source tuple without observing a read. Uniform,
+  /// delegated and noncontiguous sources require per-word operand access.
+  [[nodiscard]] std::optional<uint32_t> operand_region_base(const Operand &op,
+                                                            uint32_t reg_count) const {
     if (op.delegate()) {
       return std::nullopt;
     }
@@ -1662,12 +1739,21 @@ public:
       return std::nullopt; // A partial tuple can require noncontiguous source registers.
     }
     if (auto mapped = remapped_valu_source(op, *base, reg_count)) {
-      if (reg_count != 1 && cu_->arch() != rocjitsu::IsaFamily::Rdna3_5) {
+      if (reg_count != 1 && !uses_valu_tuple_fallback()) {
         return std::nullopt; // CDNA1 can substitute nonconsecutive source words.
       }
-      return read_vgpr_region(mapped->lo, reg_count, lane_mask);
+      return mapped->lo;
     }
-    return read_vgpr_region(*base, reg_count, lane_mask);
+    return base;
+  }
+
+  /// Acquire observed storage for consecutive logical source words.
+  [[nodiscard]] std::optional<VgprReadRegion>
+  read_operand_region(const Operand &op, uint64_t lane_mask, uint32_t reg_count = 1) const {
+    if (const auto base = operand_region_base(op, reg_count)) {
+      return read_vgpr_region(*base, reg_count, lane_mask);
+    }
+    return std::nullopt;
   }
 
   [[nodiscard]] VgprReadRegion read_vgpr_region(uint32_t physical_base, uint32_t reg_count,
@@ -1844,7 +1930,7 @@ private:
 
   uint32_t read_remapped_valu_word(const Operand &op, uint32_t reg, uint32_t lane) const {
     // Compact true16 VGPRs return their selected half normalized to bits 15:0.
-    if (cu_->arch() == rocjitsu::IsaFamily::Rdna3_5 && op.size_bits() == 16 && !op.simd_capable()) {
+    if (uses_valu_tuple_fallback() && op.size_bits() == 16 && !op.simd_capable()) {
       const uint8_t bytes = op.register_byte_mask();
       const uint32_t value = read_vgpr(reg, lane, bytes);
       return (value >> (bytes == ExecutionPlugin::kHighHalfByteMask ? 16 : 0)) & 0xffffu;
@@ -1855,19 +1941,37 @@ private:
   struct SourceWords {
     uint32_t lo, hi;
   };
-  // VALU register-role tags identify the operands whose allocation bounds select VGPR0.
+  bool uses_valu_tuple_fallback() const {
+    const auto arch = cu_->arch();
+    return arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5 ||
+           arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5;
+  }
+
+  // GFX11+ VALU reads select a complete tuple starting at VGPR0.
+  // Memory operands have their own per-word rules.
   [[nodiscard]] std::optional<SourceWords> remapped_valu_source(const Operand &op, uint32_t reg,
                                                                 uint32_t words) const {
     const auto &wf = wavefront();
     const auto arch = cu_->arch();
+    const auto base = wf.vgpr_alloc().base;
+    if (uses_valu_tuple_fallback()) {
+      // GFX11.5 also tags matrix sources by role. On gfx1250 those
+      // bank selection roles apply to memory operands as well.
+      const bool tagged =
+          op.is_valu_source() || op.is_vopd_source() ||
+          (arch == rocjitsu::IsaFamily::Rdna3_5 && op.vgpr_msb_role() != VgprMsbRole::None);
+      if (!tagged || !wf.num_vgprs() || wf.vgpr_alloc().contains(reg, words)) {
+        return std::nullopt;
+      }
+      // VGPR_MSB contributes to the logical address before the allocation check.
+      const auto first = base + (op.is_vopd_source() ? (reg - base) % 4 : 0);
+      return SourceWords{first, first + 1};
+    }
     // CDNA2 resolves its unified VGPR/AccVGPR allocation in its operand backend.
     if ((arch != rocjitsu::IsaFamily::Cdna1 && arch != rocjitsu::IsaFamily::Cdna3 &&
-         arch != rocjitsu::IsaFamily::Cdna4 && arch != rocjitsu::IsaFamily::Rdna3_5) ||
-        op.vgpr_msb_role() == VgprMsbRole::None || !wf.num_vgprs()) {
-      return std::nullopt;
-    }
-    const auto base = wf.vgpr_alloc().base;
-    if (wf.vgpr_bank(false).contains(reg - base, words)) {
+         arch != rocjitsu::IsaFamily::Cdna4) ||
+        op.vgpr_msb_role() == VgprMsbRole::None || !wf.num_vgprs() ||
+        wf.vgpr_bank(false).contains(reg - base, words)) {
       return std::nullopt;
     }
     const auto ref = op.to_register_ref();
@@ -1878,12 +1982,6 @@ private:
     bank.base += base;
     if (bank.contains(reg, words)) {
       return std::nullopt;
-    }
-    // A GFX11.5 VALU operand outside the allocation selects VGPR0 as its tuple base.
-    if (cu_->arch() == rocjitsu::IsaFamily::Rdna3_5) {
-      // VOPD preserves the low two register-index bits.
-      const auto first = bank.base + (op.is_vopd_source() ? (reg - bank.base) % 4 : 0);
-      return SourceWords{first, first + 1};
     }
     return SourceWords{bank.contains(reg) ? reg : bank.base,
                        bank.contains(reg + 1) ? reg + 1 : bank.base};

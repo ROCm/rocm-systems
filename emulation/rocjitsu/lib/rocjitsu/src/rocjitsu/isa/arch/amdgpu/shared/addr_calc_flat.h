@@ -95,14 +95,38 @@ inline uint64_t capture_flat_private_address(Wavefront &wf, VectorMemState &d, u
   return translated.value;
 }
 
+/// GFX11+ VMEM substitutes VGPR0 for each missing source word (ISA section
+/// 3.3.2.2). Apply this to store addresses after bank selection. Load data is
+/// undefined for such sources, so use the same deterministic address rule.
+struct FlatAddressRegisters {
+  std::span<const uint32_t> lo;
+  std::span<const uint32_t> hi;
+};
+
+inline FlatAddressRegisters read_flat_address_registers(Wavefront &wf, const VectorMemState &d,
+                                                        uint32_t first, uint32_t count,
+                                                        uint64_t lanes) {
+  assert(count == 1 || count == 2);
+  const RegisterAccess regs(wf);
+  if (d.atomic_op == AtomicOp::NONE && !wf.vgpr_alloc().contains(first, count)) {
+    const auto word = [&](uint32_t physical) {
+      const auto source = regs.flat_source_vgpr(physical);
+      return regs.read_vgpr_region(source, 1, lanes).lanes().value();
+    };
+    return {word(first), count == 2 ? word(first + 1) : std::span<const uint32_t>{}};
+  }
+  const auto region = regs.read_vgpr_region(first, count, lanes);
+  return {region.lanes().value(),
+          count == 2 ? region.lanes(1).value() : std::span<const uint32_t>{}};
+}
+
 /// GFX11/GFX12 use a VGPR pair or unsigned offsets from a scalar base.
 /// Generic FLAT selects its segment before applying the instruction offset.
 template <bool Generic>
 inline void capture_vector_addresses(Wavefront &wf, VectorMemState &d,
-                                     const RegisterAccess::VgprReadRegion &region,
-                                     uint64_t scalar_base, int32_t offset, uint64_t lanes) {
-  const auto lo = region.lanes(0).value();
-  const auto hi = region.reg_count() == 1 ? std::span<const uint32_t>{} : region.lanes(1).value();
+                                     const FlatAddressRegisters &address_regs, uint64_t scalar_base,
+                                     int32_t offset, uint64_t lanes) {
+  const auto &[lo, hi] = address_regs;
   const uint32_t private_hi = wf.private_aperture_base() >> 32;
   uint32_t may_be_private = 0;
   const auto store = [&](unsigned lane) {

@@ -127,10 +127,14 @@ void Decoder::activate_pool(AllocFn alloc, DeallocFn dealloc, void *pool) {
   Instruction::alloc_pool_ = pool;
 }
 
-Result Decoder::validate_instruction_operands(const Instruction &inst,
+Result Decoder::finalize_instruction_operands(Instruction &inst,
                                               const DecodeErrorEmitter &emit_error) {
+  const bool valu = (inst.flags() & VALU) && !(inst.flags() & MATRIX_REGISTER_ACCESSES);
   for (int index = 0; index < inst.num_src_operands(); ++index) {
-    if (const Operand *operand = inst.src_operand(index)) {
+    if (Operand *operand = inst.src_operands_[index]) {
+      if (valu && operand->is_vgpr()) {
+        operand->set_valu_source();
+      }
       if (operand->validate_encoding(emit_error).failed()) [[unlikely]] {
         return Result::failure();
       }

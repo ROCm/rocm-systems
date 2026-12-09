@@ -111,7 +111,6 @@ bool byte_range_exceeds(int64_t offset, uint32_t size, uint64_t bound) {
 template <typename Inst>
 void flat_global_calculate_addresses(const Inst &inst, amdgpu::Wavefront &wf,
                                      amdgpu::VectorMemState &d, bool decode_flat_private) {
-  auto &cu = wf.cu();
   init_vector_mem_state(wf, d);
   // GFX1250 VGLOBAL transpose loads have OPF_EXEC_ALL_1 semantics: a nonzero
   // incoming EXEC enables every wave32 lane. Do this before reading address
@@ -139,8 +138,8 @@ void flat_global_calculate_addresses(const Inst &inst, amdgpu::Wavefront &wf,
   uint64_t saddr_val = *saddr;
   uint32_t scale = saddr_present && inst.scale_offset ? scaled_vaddr_factor(d) : 1;
   uint32_t vbase = resolved_vgpr_base(wf, inst.vaddr, amdgpu::VgprMsbRole::Src0);
-  amdgpu::RegisterAccess regs(cu);
-  auto vaddr_region = regs.read_vgpr_region(vbase, saddr_present ? 1 : 2, exec);
+  const auto address =
+      amdgpu::addr_calc::read_flat_address_registers(wf, d, vbase, saddr_present ? 1 : 2, exec);
   for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
     if (!(exec & (1ULL << lane))) {
       continue;
@@ -158,10 +157,10 @@ void flat_global_calculate_addresses(const Inst &inst, amdgpu::Wavefront &wf,
       // rather than nested so both signed conversions stay visible: the offset
       // is reinterpreted as signed before it is widened, and it is widened
       // before it is scaled, which is what keeps the multiply signed.
-      const int32_t voffset = static_cast<int32_t>(vaddr_region.lane(0, lane));
+      const int32_t voffset = static_cast<int32_t>(address.lo[lane]);
       vaddr = amdgpu::flat_vector_offset(static_cast<uint32_t>(voffset), true, scale);
     } else {
-      vaddr = vaddr_region.lane64(0, lane);
+      vaddr = address.lo[lane] | (uint64_t{address.hi[lane]} << 32);
     }
     uint64_t addr = saddr_val + vaddr + offset;
     if (decode_flat_private) {
@@ -295,7 +294,6 @@ void flat_calculate_addresses(const VscratchMachineInst &inst, amdgpu::Wavefront
                               amdgpu::VectorMemState &d) {
   // Scratch SGPR/VGPR offsets are signed 32-bit values. Widen before combining
   // them, including the optional payload scaling of the VGPR operand.
-  auto &cu = wf.cu();
   init_vector_mem_state(wf, d);
   if (amdgpu::addr_calc::nullify_unallocated_load_before_address(wf, d)) {
     return;
@@ -312,18 +310,14 @@ void flat_calculate_addresses(const VscratchMachineInst &inst, amdgpu::Wavefront
     }
     saddr_val = static_cast<int32_t>(*saddr);
   }
-  uint32_t vbase = 0;
+  amdgpu::addr_calc::FlatAddressRegisters address;
   uint32_t scale = 1;
   if (inst.sve) {
-    vbase = resolved_vgpr_base(wf, inst.vaddr, amdgpu::VgprMsbRole::Src0);
+    const uint32_t vbase = resolved_vgpr_base(wf, inst.vaddr, amdgpu::VgprMsbRole::Src0);
+    address = amdgpu::addr_calc::read_flat_address_registers(wf, d, vbase, 1, exec);
     if (inst.scale_offset) {
       scale = scaled_vaddr_factor(d);
     }
-  }
-  amdgpu::RegisterAccess regs(cu);
-  std::optional<amdgpu::RegisterAccess::VgprReadRegion> vaddr_region;
-  if (inst.sve) {
-    vaddr_region.emplace(regs.read_vgpr_region(vbase, 1, exec));
   }
   constexpr uint32_t kScratchInterleave = sizeof(uint32_t);
   const uint32_t lane_count = wf.wf_size();
@@ -337,7 +331,7 @@ void flat_calculate_addresses(const VscratchMachineInst &inst, amdgpu::Wavefront
     }
     uint64_t vaddr = 0;
     if (inst.sve) {
-      const int32_t voffset = static_cast<int32_t>(vaddr_region->lane(0, lane));
+      const int32_t voffset = static_cast<int32_t>(address.lo[lane]);
       vaddr = amdgpu::flat_vector_offset(static_cast<uint32_t>(voffset), true, scale);
     }
     const uint64_t private_offset = vaddr + saddr_val + offset;

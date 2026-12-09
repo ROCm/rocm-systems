@@ -1526,11 +1526,11 @@ class CodeGenerator:
         ):
             return 1 << 31
         if self.isa_spec.arch_name in ('rdna3', 'rdna4'):
-            if sem.name in ('V_MOV_B32', 'V_MOVRELD_B32', 'V_CNDMASK_B32'):
+            if sem.name in ('V_MOV_B32', 'V_CNDMASK_B32'):
                 return 1 << 31
             if sem.name == 'V_MOV_B16':
                 return 1 << 15
-            # Relative-source moves apply signs after resolving M0.
+            # Relative moves apply signs after resolving M0.
             if sem.semantic_class == 'vector_movrel':
                 return 0
         if sem.name == 'V_PK_FMAC_F16':
@@ -1960,7 +1960,11 @@ class CodeGenerator:
             and sem.semantic_class == 'vector_movrel'
             and (
                 sem.operation in ('src', 'srcdst', 'srcdst2')
-                or (sem.operation == 'dst' and self.isa_spec.arch_name == 'rdna3_5')
+                or (
+                    sem.operation == 'dst'
+                    and self.isa_spec.arch_name
+                    in ('rdna3', 'rdna3_5', 'rdna4', 'cdna5')
+                )
             )
         )
 
@@ -7219,6 +7223,7 @@ class CodeGenerator:
             arch_name=self.isa_spec.arch_name.lower(),
             enc_field_names=getattr(self, '_current_inst_fields', set()),
             encoding_map=self.isa_spec.encoding_map,
+            stages_src0=self._semantic_stages_src0(sem),
             supports_dpp=(
                 cls == 'vector_movrel'
                 and inst.available_encodings is not None
@@ -7462,7 +7467,7 @@ class CodeGenerator:
         if scalar_state is not None:
             return scalar_state
 
-        if ctx.supports_dpp8 and self._semantic_stages_src0(sem):
+        if ctx.supports_dpp8 and ctx.stages_src0:
             # MOVREL builds rel_src from the semantic src[0], which can differ
             # from the encoded source selected for ordinary DPP staging.
             assert (
@@ -9337,6 +9342,10 @@ class CodeGenerator:
             if block
             else f'  d->num_elems = {ne};'
         )
+        if block:
+            # Address calculation must preserve partial block loads. The
+            # per-word masks need the lane mask from that calculation.
+            L.append('  d->is_block_transfer = true;')
         L.append('  d->is_load = true;')
         self._append_wait_counter_type(L, sem, sem.semantic_class)
         if sem.sign_extend:
@@ -9406,7 +9415,7 @@ class CodeGenerator:
             L.append('  for (uint32_t i = 0; i < amdgpu::kBlockDwordCount; ++i) {')
             L.append('    if (!d->block_dword_enabled(i)) continue;')
             L.append(
-                '    const auto source = registers.block_store_source_vgpr(data_base + i);'
+                '    const auto source = registers.flat_source_vgpr(data_base + i);'
             )
             L.append(
                 '    auto data = registers.read_vgpr_region(source, 1, d->lane_mask);'
@@ -9421,11 +9430,28 @@ class CodeGenerator:
             L.append('  }')
             L.append('  set_data(std::move(d));')
             return '\n'.join(L)
+        return self._gen_flat_store_data(L, data_base, sem)
+
+    def _gen_flat_store_data(
+        self, L: list[str], data_base: str, sem: InstructionSemantics
+    ) -> str:
+        esz, ne = sem.elem_size, sem.num_elems
         L.append('  uint64_t exec = wf.exec();')
         L.append(f'  uint32_t data_base = {data_base};')
         data_regs = ne if esz == 4 else 1
         byte_mask = ((1 << esz) - 1) << (2 if sem.d16_hi else 0)
         mask_arg = f', {byte_mask:#x}' if esz < 4 else ''
+        if self.isa_spec.arch_name in ('rdna3', 'rdna3_5', 'rdna4', 'cdna5'):
+            if esz == 4:
+                L.append(f'  d->store_data.resize(wf.wf_size() * {esz * ne});')
+                L.append(
+                    f'  if (amdgpu::RegisterAccess(wf).copy_flat_store_dwords(data_base, {data_regs}, exec, d->store_data).failed()) return;'
+                )
+                L.append('  set_data(std::move(d));')
+                return '\n'.join(L)
+            L.append(
+                '  data_base = amdgpu::RegisterAccess(wf).flat_source_vgpr(data_base);'
+            )
         L.append(
             f'  auto data = amdgpu::RegisterAccess(wf).read_vgpr_region(data_base, {data_regs}, exec{mask_arg});'
         )
@@ -9490,6 +9516,9 @@ class CodeGenerator:
             '  // CDNA5 ISA 10.8.1 and expressions 95-102 and 106-109 add IOFFSET to global and LDS addresses.'
         )
         L.append(f"  uint32_t lds_addr_base = {self._vgpr_base_expr('vdst')};")
+        L.append(
+            '  lds_addr_base = amdgpu::RegisterAccess(wf).flat_source_vgpr(lds_addr_base);'
+        )
         L.append('  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {')
         L.append('    if (!(exec & (1ULL << lane))) continue;')
         L.append(
@@ -9531,6 +9560,9 @@ class CodeGenerator:
             '  // CDNA5 ISA 10.8.1 and expressions 95-102 and 106-109 add IOFFSET to global and LDS addresses.'
         )
         L.append(f"  uint32_t lds_addr_base = {self._vgpr_base_expr('vsrc')};")
+        L.append(
+            '  lds_addr_base = amdgpu::RegisterAccess(wf).flat_source_vgpr(lds_addr_base);'
+        )
         L.append(f'  d->store_data.resize(wf.wf_size() * {stride});')
         L.append('  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {')
         L.append('    if (!(exec & (1ULL << lane))) continue;')
@@ -9602,11 +9634,12 @@ class CodeGenerator:
         L.append(f'  {self._memory_cache_policy()}')
         L.append('  d->non_temporal = 0;')
         self._append_global_addtid_addresses(L)
+        data_base = self._vgpr_base_expr(self.isa_spec.profile.flat_store_src_field)
+        if sem.name == 'GLOBAL_STORE_ADDTID_B32':
+            return self._gen_flat_store_data(L, data_base, sem)
         L.append('  auto &cu = wf.cu();')
         L.append('  uint64_t exec = wf.exec();')
-        L.append(
-            f"  uint32_t data_base = {self._vgpr_base_expr(self.isa_spec.profile.flat_store_src_field)};"
-        )
+        L.append(f'  uint32_t data_base = {data_base};')
         L.append('  d->store_data.resize(wf.wf_size() * 4);')
         L.append('  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {')
         L.append('    if (!(exec & (1ULL << lane))) continue;')

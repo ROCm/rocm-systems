@@ -2641,10 +2641,8 @@ def test_scaled_fp6_widen_gfx1250_bindings_and_gates():
             context('cdna5', name, ['d'], ['a', 'b'], is_vop3=True)
         )
         assert 'execute_wide_scaled_widen<true>' in body
-        assert (
-            'resolved_vgpr_offset(wf, a.opr_type_, a.encoding_value_, a.vgpr_msb_role())'
-            in body
-        )
+        input_words = (1 if name.endswith('_FP4') else 2) if '_PK8_' in name else 3
+        assert f'operand_region_base(a, {input_words})' in body
         assert 'apply_gpr_idx' not in body
         assert 'CvtScaleSelection::' in body
         assert_routes_symbol(generated, 'rj_arith_' + name.lower() + '_w32_gfx1250')
@@ -2796,6 +2794,9 @@ def test_gfx1250_scaled_fp6_narrow_bindings():
         assert ('RJ_ARITH_FP16_OVFL' in body) == (
             '_PK8_' in name and '_FP4_' not in name
         )
+        elements = 8 if '_PK8_' in name else 16
+        input_words = elements if name.endswith('_F32') else elements // 2
+        assert f'operand_region_base(a, {input_words})' in body
         assert 'resolved_vgpr_offset(wf,' in body
         assert 'nullptr' in body
         assert_routes_symbol(generated, 'rj_arith_' + name.lower() + '_w32_gfx1250')

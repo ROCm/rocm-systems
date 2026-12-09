@@ -141,6 +141,9 @@ template <typename Op> inline Op e32_word_operand(const Op &op) {
   ScopedIsaExecutionBackend scope(&backend);
   Op word(32, Kind::OPR_VGPR, op.encoding_value() & 0x7f);
   word.set_vgpr_msb_role(op.vgpr_msb_role());
+  if (op.is_valu_source()) {
+    word.set_valu_source();
+  }
   return word;
 }
 

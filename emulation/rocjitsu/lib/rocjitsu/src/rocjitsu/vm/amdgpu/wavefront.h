@@ -562,9 +562,18 @@ public:
     if (valu_destination_check_ == ValuDestinationCheck::None || !(inst.flags() & VALU)) {
       return false;
     }
-    return valu_destination_check_ == ValuDestinationCheck::All
-               ? !valu_destinations_allocated(inst)
-               : !vgpr_destinations_allocated(inst);
+    // Matrix instructions need their execution-specific result widths.
+    // The decoded tuples suffice for ordinary VALU and both swap results.
+    if (valu_destination_check_ == ValuDestinationCheck::NonMatrixVgpr &&
+        (inst.flags() & MATRIX_REGISTER_ACCESSES)) {
+      return false;
+    }
+    if (valu_destination_check_ == ValuDestinationCheck::All) {
+      return !valu_destinations_allocated(inst);
+    }
+    // Let the target's VOPD backend handle Wave64 even when VDST is out of range.
+    return !vgpr_destinations_allocated(inst) &&
+           (wf_size() == 32 || inst.amdgpu_secondary_operation() == Operation::Unknown);
   }
 
   /// Active lanes for memory planning, including GFX10 destination suppression.
@@ -1560,7 +1569,7 @@ protected:
   uint8_t exec_written_words_ = 0;
   // The target is fixed for the lifetime of the slot. Register counts and
   // indexing still come from the issuing wave.
-  enum class ValuDestinationCheck : uint8_t { None, Vgpr, All };
+  enum class ValuDestinationCheck : uint8_t { None, Vgpr, All, NonMatrixVgpr };
   static ValuDestinationCheck valu_destination_check(IsaFamily arch);
   const ValuDestinationCheck valu_destination_check_;
   mutable const char *instruction_execution_error_detail_ = nullptr;

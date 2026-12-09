@@ -617,6 +617,49 @@ TEST(ExecutionPluginTest, Gfx115ValuAllocationSuppressesTheIssueOrSelectsTheWhol
   }
 }
 
+TEST(ExecutionPluginTest, MovreldChecksIndexedDestinationBeforeReadingDppFallback) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
+                    rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
+    SCOPED_TRACE(arch);
+    Wave32PluginFixture f(arch, amdgpu::MemoryWaitDiagnostics::Warn, 32);
+    auto *observer = f.attach_ordering_plugin();
+    auto *wave = f.cu->dispatch_wf(0, 0, 104, 16, 32);
+    ASSERT_NE(wave, nullptr);
+    auto decoder = Decoder::create(arch);
+    const auto base = wave->vgpr_alloc().base;
+    wave->set_exec(3);
+    f.cu->write_vgpr(base, 0, 40);
+    f.cu->write_vgpr(base, 1, 41);
+    for (bool vop3 : {false, true}) {
+      for (bool dpp8 : {false, true}) {
+        SCOPED_TRACE(testing::Message() << "vop3=" << vop3 << " dpp8=" << dpp8);
+        // v_movreld_b32 v4, v33 with row_shr:1 bound_ctrl:1 or identity DPP8.
+        const uint32_t selector = dpp8 ? 0xe9u : 0xfau;
+        const uint32_t ext = dpp8 ? 0xfac68821u : 0xff091121u;
+        const auto words = vop3 ? std::array{0xd5c20004u, selector, ext}
+                                : std::array{0x7e088400u | selector, ext, 0u};
+        auto inst = decoder->decode_window(words);
+        ASSERT_TRUE(inst.succeeded());
+        for (unsigned offset : {11u, 12u}) {
+          wave->set_m0(offset);
+          f.cu->write_vgpr(base + 4 + offset, 1, 99);
+          observer->events.clear();
+          ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
+          const auto reads = vgpr_read_events(*observer);
+          if (offset == 11) {
+            expect_vgpr_read_set(reads, base, {0}, dpp8 ? 3u : 1u);
+            EXPECT_EQ(f.cu->read_vgpr(base + 15, 1), dpp8 ? 41u : 40u);
+          } else {
+            EXPECT_TRUE(reads.empty());
+            EXPECT_EQ(f.cu->read_vgpr(base + 16, 1), 99u);
+          }
+        }
+      }
+    }
+    wave->halt();
+  }
+}
+
 TEST(ExecutionPluginTest, Gfx115M0RelativeDppReadsOnlyAnAdmittedDestination) {
   Wave32PluginFixture f(rocjitsu::IsaFamily::Rdna3_5, amdgpu::MemoryWaitDiagnostics::Warn, 32);
   auto *observer = f.attach_ordering_plugin();

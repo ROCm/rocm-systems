@@ -2323,7 +2323,111 @@ TEST(Rdna4MemoryExecutionHarness, BlockMaskGeneralCompletionMatchesFastPath) {
   check_block_transfer_masks<rdna4::Isa>(rocjitsu::IsaFamily::Rdna4, /*general_completion=*/true);
 }
 
-template <typename Isa> void check_block_transfer_ownership(rocjitsu::IsaFamily arch) {
+TEST(FlatMemoryExecutionTest, MissingAddressWordsReadVgprZero) {
+  for (auto arch : {IsaFamily::Rdna3, IsaFamily::Rdna3_5, IsaFamily::Rdna4, IsaFamily::Cdna5}) {
+    SCOPED_TRACE(arch);
+    amdgpu::GpuMemory memory("flat_address");
+    amdgpu::L2Cache l2("flat_address_l2");
+    l2.set_backing_memory(&memory);
+    amdgpu::ComputeUnitCore::Config config{};
+    config.arch = arch;
+    config.num_wf_slots = 1;
+    config.sgprs_per_wf = 128;
+    config.vgprs_per_wf = 64;
+    auto cu = amdgpu::ComputeUnitCore::create("flat_address", config, &memory, &l2);
+    auto decoder = Decoder::create(arch);
+    auto *wf = cu->dispatch_wf(0, 0, 128, 32, 32);
+    ASSERT_NE(wf, nullptr);
+    wf->set_exec(1);
+    wf->set_scratch_base(0x9000);
+    wf->set_scratch_lane_size(32);
+    cu->write_sgpr(wf->sgpr_alloc().base, 0x8000);
+    cu->write_sgpr(wf->sgpr_alloc().base + 1, 0);
+    const auto vb = wf->vgpr_alloc().base;
+    cu->write_vgpr(vb, 0, 4);
+    cu->write_vgpr(vb + 1, 0, 8);
+    cu->write_vgpr(vb + 31, 0, 12);
+    memory.write32(0x8000, 0xdeadbeef);
+
+    auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+    auto recorder = std::make_unique<Gfx1250VgprReadRecorder>();
+    auto &reads = recorder->read_registers;
+    group->add(std::move(recorder));
+    cu->set_plugin_group(group);
+
+    const auto check = [&](const auto &words, uint64_t address) {
+      SCOPED_TRACE(address);
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      reads.clear();
+      if (inst->amdgpu_memory_addressing() == amdgpu::MemoryAddressing::Flat) {
+        // Classify exactly this address as shared without observing any reads.
+        const auto plan = amdgpu::MemoryWaitScoreboard::flat_lanes(*inst, *wf, address, address);
+        EXPECT_EQ(plan.shared, 1u);
+        EXPECT_TRUE(reads.empty());
+      }
+      ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+      EXPECT_FALSE(reads.empty());
+      const bool load = inst->amdgpu_memory_kind() == amdgpu::MemoryKind::Load;
+      amdgpu::GlobalMemPipeline pipeline(&cu->l1_vector(), &l2);
+      ASSERT_EQ(pipeline.issue(inst.release(), *wf), amdgpu::VmAccessOutcome::Complete);
+      cu->flush_all();
+      EXPECT_EQ(load ? cu->read_vgpr(vb + 3, 0) : memory.read32(address), 4u);
+    };
+    const auto check_no_vaddr = [&](const auto &words, uint64_t lanes) {
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      reads.clear();
+      ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+      EXPECT_TRUE(reads.empty());
+      EXPECT_EQ(inst->data_as<amdgpu::VectorMemState>()->lane_mask, lanes);
+    };
+    // GLOBAL uses v32 for both offset and data. FLAT reads two address words,
+    // either both missing or just the high word. SCRATCH interleaves by lane.
+    if (arch == IsaFamily::Rdna3 || arch == IsaFamily::Rdna3_5) {
+      check(rdna3::build_flat(rdna3::kFlatStoreB32, {.seg = 2, .addr = 32, .data = 32}), 0x8004);
+      check(rdna3::build_flat(rdna3::kFlatLoadB32, {.seg = 2, .addr = 32, .vdst = 3}), 0x8004);
+      check_no_vaddr(rdna3::build_flat(rdna3::kFlatLoadB32, {.seg = 2, .addr = 32, .vdst = 32}), 0);
+      check_no_vaddr(rdna3::build_flat(rdna3::kFlatLoadB32, {.seg = 1, .saddr = 124, .vdst = 3}),
+                     1);
+      check(rdna3::build_flat(rdna3::kFlatStoreB32, {.addr = 32, .data = 32, .saddr = 124}),
+            0x4'00000004ULL);
+      check(rdna3::build_flat(rdna3::kFlatStoreB32, {.addr = 31, .data = 32, .saddr = 124}),
+            0x4'0000000cULL);
+      check(rdna3::build_flat(rdna3::kFlatStoreB32,
+                              {.seg = 1, .addr = 32, .data = 32, .saddr = 124, .sve = 1}),
+            0x9080);
+    } else {
+      check(rdna4::build_vglobal(rdna4::kGlobalStoreB32, {.vsrc = 32, .vaddr = 32}), 0x8004);
+      check(rdna4::build_vglobal(rdna4::kGlobalLoadB32, {.vdst = 3, .vaddr = 32}), 0x8004);
+      check_no_vaddr(rdna4::build_vglobal(rdna4::kGlobalLoadB32, {.vdst = 32, .vaddr = 32}), 0);
+      check_no_vaddr(rdna4::build_vscratch(rdna4::kScratchLoadB32, {.saddr = 124, .vdst = 3}), 1);
+      check(rdna4::build_vflat(rdna4::kFlatStoreB32, {.saddr = 124, .vsrc = 32, .vaddr = 32}),
+            0x4'00000004ULL);
+      check(rdna4::build_vscratch(rdna4::kScratchStoreB32,
+                                  {.saddr = 124, .sve = 1, .vsrc = 32, .vaddr = 32}),
+            0x9080);
+      if (arch == IsaFamily::Rdna4) {
+        check(rdna4::build_vflat(rdna4::kFlatStoreB32, {.saddr = 124, .vsrc = 32, .vaddr = 31}),
+              0x4'0000000cULL);
+      } else {
+        // CDNA5 requires aligned pairs. MODE can also move an offset out of range.
+        wf->set_vgpr_msb_mode(1); // SRC0 bank 1, so v1 selects v257.
+        check(cdna5::build_vglobal(cdna5::kGlobalStoreB32, {.vsrc = 32, .vaddr = 1, .ioffset = 4}),
+              0x8008);
+      }
+    }
+    EXPECT_EQ(memory.read32(0x8000), 0xdeadbeefu);
+    wf->halt();
+  }
+}
+
+template <typename Isa>
+void check_block_transfer_ownership(rocjitsu::IsaFamily arch, uint32_t vgpr_count) {
+  SCOPED_TRACE(vgpr_count);
+  // The upper half lies outside the allocation, either in the same wave
+  // slot or in the following one.
+  const uint32_t data_base = vgpr_count - 16;
   for (bool scratch : {false, true}) {
     for (bool load : {false, true}) {
       for (uint32_t mask : {0u, 1u, 0x10000u, 0x80010001u, 0xffffffffu}) {
@@ -2338,7 +2442,7 @@ template <typename Isa> void check_block_transfer_ownership(rocjitsu::IsaFamily 
         config.vgprs_per_wf = 256;
         MemoryTestCu<Isa> cu("block_ownership", config, &memory, &l2);
         auto *prefix = cu.dispatch_wf(0, 0, 128, 256);
-        auto *wave = cu.dispatch_wf(1, 0, 128, 256);
+        auto *wave = cu.dispatch_wf(1, 0, 128, vgpr_count);
         auto *neighbor = cu.dispatch_wf(2, 0, 128, 256);
         ASSERT_NE(prefix, nullptr);
         ASSERT_NE(wave, nullptr);
@@ -2370,7 +2474,7 @@ template <typename Isa> void check_block_transfer_ownership(rocjitsu::IsaFamily 
           cu.write_vgpr(vb + 3, lane, static_cast<uint32_t>(addr >> 32));
           for (uint32_t word = 0; word < 32; ++word) {
             memory.write32(address(lane, word), load ? value(lane, word) : canary);
-            cu.write_vgpr(vb + 240 + word, lane,
+            cu.write_vgpr(vb + data_base + word, lane,
                           word < 16 ? (load ? canary : value(lane, word)) : neighbor_canary);
           }
         }
@@ -2378,8 +2482,8 @@ template <typename Isa> void check_block_transfer_ownership(rocjitsu::IsaFamily 
             [&]<typename Fields>(std::array<uint32_t, 3> (*builder)(uint16_t, Fields),
                                  uint16_t opcode) {
               Fields fields{.saddr = 124,
-                            .vdst = uint8_t(load ? 240 : 0),
-                            .vsrc = uint8_t(load ? 0 : 240),
+                            .vdst = uint8_t(load ? data_base : 0),
+                            .vsrc = uint8_t(load ? 0 : data_base),
                             .vaddr = 2};
               if constexpr (requires { fields.sve; }) {
                 fields.sve = 1;
@@ -2410,9 +2514,10 @@ template <typename Isa> void check_block_transfer_ownership(rocjitsu::IsaFamily 
           for (uint32_t word = 0; word < 32; ++word) {
             const bool selected = lane != 1 && (mask & (uint32_t{1} << word));
             if (word >= 16) {
-              EXPECT_EQ(cu.read_vgpr(vb + 240 + word, lane), neighbor_canary);
+              EXPECT_EQ(cu.read_vgpr(vb + data_base + word, lane), neighbor_canary);
             } else if (load) {
-              EXPECT_EQ(cu.read_vgpr(vb + 240 + word, lane), selected ? value(lane, word) : canary);
+              EXPECT_EQ(cu.read_vgpr(vb + data_base + word, lane),
+                        selected ? value(lane, word) : canary);
             }
             if (!load) {
               EXPECT_EQ(memory.read32(address(lane, word)),
@@ -2430,11 +2535,13 @@ template <typename Isa> void check_block_transfer_ownership(rocjitsu::IsaFamily 
 }
 
 TEST(Gfx1250MemoryExecutionHarness, BlockTransfersCheckOwnershipPerDword) {
-  check_block_transfer_ownership<cdna5::Isa>(rocjitsu::IsaFamily::Cdna5);
+  check_block_transfer_ownership<cdna5::Isa>(rocjitsu::IsaFamily::Cdna5, 256);
+  check_block_transfer_ownership<cdna5::Isa>(rocjitsu::IsaFamily::Cdna5, 32);
 }
 
 TEST(Rdna4MemoryExecutionHarness, BlockTransfersCheckOwnershipPerDword) {
-  check_block_transfer_ownership<rdna4::Isa>(rocjitsu::IsaFamily::Rdna4);
+  check_block_transfer_ownership<rdna4::Isa>(rocjitsu::IsaFamily::Rdna4, 256);
+  check_block_transfer_ownership<rdna4::Isa>(rocjitsu::IsaFamily::Rdna4, 32);
 }
 
 TEST(Gfx1250MemoryExecutionHarness, SwizzledBufferIdxenOffenUsesScaledStride) {
@@ -4905,8 +5012,8 @@ TEST(PermlaneSwapExecutionTest, UnobservedRoutingMatchesObservedRouting) {
       // or indexes a later one.
       {rocjitsu::IsaFamily::Cdna4, "cdna4", 3},
       {rocjitsu::IsaFamily::Cdna5, "gfx1250", 1024},
-      // Bank 1 is partly allocated, and banks 2 and 3 are not allocated. Their
-      // registers remain backed by the wave's storage block and still swap.
+      // Bank 1 is partly allocated. Banks 2 and 3 are backed by storage but
+      // outside the allocation. Either invalid destination suppresses both writes.
       {rocjitsu::IsaFamily::Cdna5, "gfx1250", 300},
   };
   constexpr uint32_t kDstReg = 2;
@@ -4919,8 +5026,10 @@ TEST(PermlaneSwapExecutionTest, UnobservedRoutingMatchesObservedRouting) {
     // gfx1250 selects a bank per role with S_SET_VGPR_MSB bits: source 0 in
     // bits 1:0 and the destination in bits 7:6. CDNA4 offsets the roles in
     // M0's GPR_IDX mask: source 0 is bit 0 and the destination is bit 3.
-    const std::array<uint32_t, 4> modes = cdna5 ? std::array<uint32_t, 4>{0x00, 0x01, 0x40, 0x81}
-                                                : std::array<uint32_t, 4>{0, 1, 8, 9};
+    constexpr uint32_t cdna5_modes[] = {0x00, 0x01, 0x40, 0x81, 0x42, 0xc2};
+    constexpr uint32_t cdna4_modes[] = {0, 1, 8, 9};
+    const auto modes =
+        cdna5 ? std::span<const uint32_t>(cdna5_modes) : std::span<const uint32_t>(cdna4_modes);
     std::vector<uint32_t> regs;
     for (uint32_t bank = 0; bank < (cdna5 ? 4u : 1u); ++bank) {
       for (uint32_t reg = 0; reg < 6; ++reg) {
@@ -4941,7 +5050,9 @@ TEST(PermlaneSwapExecutionTest, UnobservedRoutingMatchesObservedRouting) {
       ASSERT_NE(cu, nullptr);
       ASSERT_NE(decoder, nullptr);
       auto plugins = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
-      plugins->add(std::make_unique<PermlaneSwapWriteRecorder>());
+      auto recorder = std::make_unique<PermlaneSwapWriteRecorder>();
+      auto *observed = recorder.get();
+      plugins->add(std::move(recorder));
       if (observe) {
         cu->set_plugin_group(plugins);
       }
@@ -4991,6 +5102,7 @@ TEST(PermlaneSwapExecutionTest, UnobservedRoutingMatchesObservedRouting) {
               }
               wf->set_exec(exec);
               wf->set_vgpr_write_mask(write_mask);
+              observed->writes.clear();
               ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
               std::vector<uint32_t> file;
               for (uint32_t reg : regs) {
@@ -5002,9 +5114,13 @@ TEST(PermlaneSwapExecutionTest, UnobservedRoutingMatchesObservedRouting) {
                 // Each role's MSBs select its bank, including one selector in two banks.
                 const uint32_t d = kDstReg + 256 * ((mode >> 6) & 3);
                 const uint32_t a = src_reg + 256 * (mode & 3);
+                const bool allocated = a < test_case.allocated && d < test_case.allocated;
+                if (!allocated) {
+                  EXPECT_TRUE(observed->writes.empty());
+                }
                 for (size_t i = 0; i < regs.size(); ++i) {
                   for (uint32_t lane = 0; lane < wave_size; ++lane) {
-                    const bool active = ((exec & write_mask) >> lane) & 1;
+                    const bool active = allocated && (((exec & write_mask) >> lane) & 1);
                     const bool upper = (lane & stride) != 0;
                     uint32_t expected = initial(regs[i], lane);
                     if (active && upper && regs[i] == d) {
@@ -9899,7 +10015,7 @@ TEST(Gfx1250CvtScaleTest, WideUnpackRejectsDestinationRangeBeforeWriting) {
   }
 }
 
-TEST(Gfx1250CvtScaleTest, WideRegionsRejectBoundariesBeforeCallbacksOrWrites) {
+TEST(Gfx1250CvtScaleTest, WideRegionsRemapSourcesAndDiscardDestinationsPastVgpr1023) {
   amdgpu::GpuMemory gpu_mem("gfx1250_cvt_scale_region_boundary_mem");
   amdgpu::L2Cache l2("gfx1250_cvt_scale_region_boundary_l2");
 
@@ -9926,16 +10042,33 @@ TEST(Gfx1250CvtScaleTest, WideRegionsRejectBoundariesBeforeCallbacksOrWrites) {
 
   const uint32_t vb = wf->vgpr_alloc().base;
   constexpr uint32_t kSentinel = 0xA5A5A5A5u;
-  cu->write_vgpr(vb + 10, 0, std::bit_cast<uint32_t>(1.0f));
+  constexpr uint32_t one = 0x3f800000u;
+  // Sixteen FP6 elements encoding 1.0.
+  constexpr std::array packed{0x08208208u, 0x82082082u, 0x20820820u};
+  const auto check_accesses = [&](uint32_t inputs, uint32_t destination, uint32_t outputs) {
+    std::vector<uint32_t> reads{vb + 18}; // Scale precedes the data tuple.
+    for (uint32_t i = 0; i < inputs; ++i) {
+      reads.push_back(vb + i);
+    }
+    EXPECT_EQ(recorder_ptr->read_registers, reads);
+    ASSERT_EQ(recorder_ptr->write_registers.size(), outputs);
+    for (uint32_t i = 0; i < outputs; ++i) {
+      EXPECT_EQ(recorder_ptr->write_registers[i], vb + destination + i);
+    }
+  };
 
-  // Unpack source v[1022:1024] does not fit. The valid destination must remain
-  // untouched instead of consuming zero/foreign source words.
+  // CDNA5 ISA sections 3.3.2.2 and 3.3.2.3 check both ends after bank selection.
+  // The entire unpack source v[1022:1024] therefore reads v[0:2].
+  cu->write_vgpr(vb + 18, 0, 0x7f7f7f7fu); // Unit E8M0 scale.
+  for (uint32_t reg = 0; reg < packed.size(); ++reg) {
+    cu->write_vgpr(vb + reg, 0, packed[reg]);
+  }
   wf->set_vgpr_msb_mode(0x03u); // Source 0 bank 3.
   for (uint32_t reg = 20; reg < 36; ++reg) {
     cu->write_vgpr(vb + reg, 0, kSentinel);
   }
   const auto unpack_words = cdna5::build_vop3(
-      cdna5::kVCvtScalePk16F32Fp6Vop3, {.vdst = 20, .src0 = vgpr_src(254), .src1 = vgpr_src(10)});
+      cdna5::kVCvtScalePk16F32Fp6Vop3, {.vdst = 20, .src0 = vgpr_src(254), .src1 = vgpr_src(18)});
   auto decoded_unpack = decoder->decode(unpack_words.data());
   ASSERT_TRUE(decoded_unpack.succeeded());
   std::unique_ptr<Instruction> unpack = std::move(decoded_unpack).value();
@@ -9945,20 +10078,21 @@ TEST(Gfx1250CvtScaleTest, WideRegionsRejectBoundariesBeforeCallbacksOrWrites) {
   recorder_ptr->write_registers.clear();
   EXPECT_TRUE(cu->execute_instruction(unpack.get(), *wf).succeeded());
   for (uint32_t reg = 20; reg < 36; ++reg) {
-    EXPECT_EQ(cu->read_vgpr_storage(vb + reg, 0), kSentinel) << "unpack dst vgpr=" << reg;
+    EXPECT_EQ(cu->read_vgpr_storage(vb + reg, 0), one) << "unpack dst vgpr=" << reg;
   }
-  EXPECT_TRUE(recorder_ptr->read_registers.empty());
-  EXPECT_TRUE(recorder_ptr->write_registers.empty());
+  check_accesses(3, 20, 16);
 
-  // Pack source v[1018:1033] does not fit. Its valid three-register
-  // destination must remain untouched.
-  wf->set_vgpr_msb_mode(0x03u); // Source 0 bank 3.
+  // The pack source v[1018:1033] reads v[0:15].
+  cu->write_vgpr(vb + 18, 0, one);
+  for (uint32_t reg = 0; reg < 16; ++reg) {
+    cu->write_vgpr(vb + reg, 0, one);
+  }
   for (uint32_t reg = 40; reg < 43; ++reg) {
     cu->write_vgpr(vb + reg, 0, kSentinel);
   }
   const auto pack_source_words =
       cdna5::build_vop3(cdna5::kVCvtScalef32Pk16Fp6F32Vop3,
-                        {.vdst = 40, .src0 = vgpr_src(250), .src1 = vgpr_src(10)});
+                        {.vdst = 40, .src0 = vgpr_src(250), .src1 = vgpr_src(18)});
   auto decoded_pack_source = decoder->decode(pack_source_words.data());
   ASSERT_TRUE(decoded_pack_source.succeeded());
   std::unique_ptr<Instruction> pack_source = std::move(decoded_pack_source).value();
@@ -9968,21 +10102,17 @@ TEST(Gfx1250CvtScaleTest, WideRegionsRejectBoundariesBeforeCallbacksOrWrites) {
   recorder_ptr->write_registers.clear();
   EXPECT_TRUE(cu->execute_instruction(pack_source.get(), *wf).succeeded());
   for (uint32_t reg = 40; reg < 43; ++reg) {
-    EXPECT_EQ(cu->read_vgpr_storage(vb + reg, 0), kSentinel) << "pack source dst vgpr=" << reg;
+    EXPECT_EQ(cu->read_vgpr_storage(vb + reg, 0), packed[reg - 40]);
   }
-  EXPECT_TRUE(recorder_ptr->read_registers.empty());
-  EXPECT_TRUE(recorder_ptr->write_registers.empty());
+  check_accesses(16, 40, 3);
 
   // Pack destination v[1022:1024] does not fit. The in-range portion must not
   // be modified.
   wf->set_vgpr_msb_mode(0xC0u); // Destination bank 3.
-  for (uint32_t reg = 0; reg < 16; ++reg) {
-    cu->write_vgpr(vb + reg, 0, std::bit_cast<uint32_t>(1.0f));
-  }
   cu->write_vgpr(vb + 1022, 0, kSentinel);
   cu->write_vgpr(vb + 1023, 0, kSentinel);
   const auto pack_destination_words = cdna5::build_vop3(
-      cdna5::kVCvtScalef32Pk16Fp6F32Vop3, {.vdst = 254, .src0 = vgpr_src(0), .src1 = vgpr_src(10)});
+      cdna5::kVCvtScalef32Pk16Fp6F32Vop3, {.vdst = 254, .src0 = vgpr_src(0), .src1 = vgpr_src(18)});
   auto decoded_pack_destination = decoder->decode(pack_destination_words.data());
   ASSERT_TRUE(decoded_pack_destination.succeeded());
   std::unique_ptr<Instruction> pack_destination = std::move(decoded_pack_destination).value();

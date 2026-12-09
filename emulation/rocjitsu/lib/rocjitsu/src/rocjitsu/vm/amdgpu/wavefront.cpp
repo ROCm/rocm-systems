@@ -60,6 +60,13 @@ bool Wavefront::valu_destinations_allocated(const Instruction &inst) const {
 }
 
 bool Wavefront::memory_destination_out_of_range(const Instruction &inst) const {
+  // Suppressed ordinary loads issue no address reads. Block instructions
+  // test each selected data word independently after reading the address.
+  if (inst.amdgpu_memory_kind() == MemoryKind::Load &&
+      RegisterAccess(*this).uses_flat_source_fallback(inst) &&
+      !inst.mnemonic().ends_with("_block")) {
+    return !RegisterAccess(*this).vgpr_results_fit_allocation(inst);
+  }
   const auto arch = cu_.arch();
   // On GFX11 a nullified FLAT result follows the empty-EXEC issue rule.
   if ((arch == IsaFamily::Rdna3 || arch == IsaFamily::Rdna3_5) &&
@@ -255,6 +262,10 @@ Wavefront::ValuDestinationCheck Wavefront::valu_destination_check(IsaFamily arch
   case IsaFamily::Rdna2:
   case IsaFamily::Rdna3_5:
     return ValuDestinationCheck::Vgpr;
+  case IsaFamily::Rdna3:
+  case IsaFamily::Rdna4:
+  case IsaFamily::Cdna5:
+    return ValuDestinationCheck::NonMatrixVgpr;
   default:
     return ValuDestinationCheck::None;
   }

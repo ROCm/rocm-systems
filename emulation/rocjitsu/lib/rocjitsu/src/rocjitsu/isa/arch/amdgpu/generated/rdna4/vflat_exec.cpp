@@ -152,6 +152,7 @@ void FlatStoreB8Vflat::execute_impl(amdgpu::Wavefront &wf) {
   flat_calculate_addresses(inst_, wf, *d);
   uint64_t exec = wf.exec();
   uint32_t data_base = wf.vgpr_alloc().base + 0u + inst_.vsrc;
+  data_base = amdgpu::RegisterAccess(wf).flat_source_vgpr(data_base);
   auto data = amdgpu::RegisterAccess(wf).read_vgpr_region(data_base, 1, exec, 0x1);
   d->store_data.resize(wf.wf_size() * 1);
   for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
@@ -176,6 +177,7 @@ void FlatStoreB16Vflat::execute_impl(amdgpu::Wavefront &wf) {
   flat_calculate_addresses(inst_, wf, *d);
   uint64_t exec = wf.exec();
   uint32_t data_base = wf.vgpr_alloc().base + 0u + inst_.vsrc;
+  data_base = amdgpu::RegisterAccess(wf).flat_source_vgpr(data_base);
   auto data = amdgpu::RegisterAccess(wf).read_vgpr_region(data_base, 1, exec, 0x3);
   d->store_data.resize(wf.wf_size() * 2);
   for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
@@ -200,9 +202,10 @@ void FlatStoreB32Vflat::execute_impl(amdgpu::Wavefront &wf) {
   flat_calculate_addresses(inst_, wf, *d);
   uint64_t exec = wf.exec();
   uint32_t data_base = wf.vgpr_alloc().base + 0u + inst_.vsrc;
-  auto data = amdgpu::RegisterAccess(wf).read_vgpr_region(data_base, 1, exec);
   d->store_data.resize(wf.wf_size() * 4);
-  if (data.copy_dwords_lane_major(d->store_data, exec).failed()) {
+  if (amdgpu::RegisterAccess(wf)
+          .copy_flat_store_dwords(data_base, 1, exec, d->store_data)
+          .failed()) {
     return;
   }
   set_data(std::move(d));
@@ -220,9 +223,10 @@ void FlatStoreB64Vflat::execute_impl(amdgpu::Wavefront &wf) {
   flat_calculate_addresses(inst_, wf, *d);
   uint64_t exec = wf.exec();
   uint32_t data_base = wf.vgpr_alloc().base + 0u + inst_.vsrc;
-  auto data = amdgpu::RegisterAccess(wf).read_vgpr_region(data_base, 2, exec);
   d->store_data.resize(wf.wf_size() * 8);
-  if (data.copy_dwords_lane_major(d->store_data, exec).failed()) {
+  if (amdgpu::RegisterAccess(wf)
+          .copy_flat_store_dwords(data_base, 2, exec, d->store_data)
+          .failed()) {
     return;
   }
   set_data(std::move(d));
@@ -240,9 +244,10 @@ void FlatStoreB96Vflat::execute_impl(amdgpu::Wavefront &wf) {
   flat_calculate_addresses(inst_, wf, *d);
   uint64_t exec = wf.exec();
   uint32_t data_base = wf.vgpr_alloc().base + 0u + inst_.vsrc;
-  auto data = amdgpu::RegisterAccess(wf).read_vgpr_region(data_base, 3, exec);
   d->store_data.resize(wf.wf_size() * 12);
-  if (data.copy_dwords_lane_major(d->store_data, exec).failed()) {
+  if (amdgpu::RegisterAccess(wf)
+          .copy_flat_store_dwords(data_base, 3, exec, d->store_data)
+          .failed()) {
     return;
   }
   set_data(std::move(d));
@@ -260,9 +265,10 @@ void FlatStoreB128Vflat::execute_impl(amdgpu::Wavefront &wf) {
   flat_calculate_addresses(inst_, wf, *d);
   uint64_t exec = wf.exec();
   uint32_t data_base = wf.vgpr_alloc().base + 0u + inst_.vsrc;
-  auto data = amdgpu::RegisterAccess(wf).read_vgpr_region(data_base, 4, exec);
   d->store_data.resize(wf.wf_size() * 16);
-  if (data.copy_dwords_lane_major(d->store_data, exec).failed()) {
+  if (amdgpu::RegisterAccess(wf)
+          .copy_flat_store_dwords(data_base, 4, exec, d->store_data)
+          .failed()) {
     return;
   }
   set_data(std::move(d));
@@ -372,6 +378,7 @@ void FlatStoreD16HiB8Vflat::execute_impl(amdgpu::Wavefront &wf) {
   flat_calculate_addresses(inst_, wf, *d);
   uint64_t exec = wf.exec();
   uint32_t data_base = wf.vgpr_alloc().base + 0u + inst_.vsrc;
+  data_base = amdgpu::RegisterAccess(wf).flat_source_vgpr(data_base);
   auto data = amdgpu::RegisterAccess(wf).read_vgpr_region(data_base, 1, exec, 0x4);
   d->store_data.resize(wf.wf_size() * 1);
   for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
@@ -397,6 +404,7 @@ void FlatStoreD16HiB16Vflat::execute_impl(amdgpu::Wavefront &wf) {
   flat_calculate_addresses(inst_, wf, *d);
   uint64_t exec = wf.exec();
   uint32_t data_base = wf.vgpr_alloc().base + 0u + inst_.vsrc;
+  data_base = amdgpu::RegisterAccess(wf).flat_source_vgpr(data_base);
   auto data = amdgpu::RegisterAccess(wf).read_vgpr_region(data_base, 1, exec, 0xc);
   d->store_data.resize(wf.wf_size() * 2);
   for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {

@@ -121,7 +121,7 @@ protected:
   using DeallocFn = void (*)(void *, void *);
 
   static void activate_pool(AllocFn alloc, DeallocFn dealloc, void *pool);
-  static Result validate_instruction_operands(const Instruction &inst,
+  static Result finalize_instruction_operands(Instruction &inst,
                                               const DecodeErrorEmitter &emit_error);
 
 private:
@@ -151,7 +151,7 @@ public:
       return emit_error.emit() << "instruction requires unavailable target ISA features (mask "
                                << missing_features << ")";
     }
-    if (validate_instruction_operands(*result.value(), emit_error).failed()) [[unlikely]] {
+    if (finalize_instruction_operands(*result.value(), emit_error).failed()) [[unlikely]] {
       return Result::failure();
     }
     return result;

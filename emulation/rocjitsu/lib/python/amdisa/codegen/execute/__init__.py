@@ -45,6 +45,7 @@ class ExecuteContext:
     supports_sdwa: bool = False
     result_writer: str | None = None
     uses_vop3_half_selectors: bool = False
+    stages_src0: bool = False
 
     @property
     def cls(self) -> str:
@@ -102,7 +103,7 @@ def _register_handlers() -> None:
         # Older profiles preserve the legacy bit-copy treatment of modifiers.
         is_vop3=c.is_vop3
         and c.arch_name in ('rdna3', 'rdna4', 'cdna3', 'cdna4', 'cdna5'),
-        stage_after_destination=c.arch_name == 'rdna3_5',
+        stage_after_destination=c.stages_src0,
         # Preserve legacy CDNA bit-move modifiers; RDNA treats signs as FP32.
         apply_dpp_source_modifiers=c.arch_name in ('rdna3', 'rdna4'),
     )

@@ -3,6 +3,7 @@
 
 #include "cdna5_sim_test_common.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna5/addr_calc.h"
+#include "rocjitsu/vm/amdgpu/register_access.h"
 
 namespace {
 
@@ -312,6 +313,69 @@ TEST(Gfx1250ExecutionTest, GlobalStoreAsyncFromLdsAppliesIoffsetToGlobalAndLdsSo
   std::memcpy(&lane1_value, &state->store_data[4], sizeof(lane1_value));
   EXPECT_EQ(lane0_value, kLane0Value);
   EXPECT_EQ(lane1_value, kLane1Value);
+}
+
+TEST(Gfx1250ExecutionTest, AsyncLdsAddressUsesVgprZeroOutsideAllocation) {
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *cu = sim.cu();
+  auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(0x5u);
+  wf->set_m0(1u);
+  wf->set_lds_base(cu->allocate_lds(256));
+  wf->set_lds_size(256);
+  constexpr uint32_t global_base = 0x190000u;
+  write_wave_sgpr(*cu, *wf, 0, global_base);
+  write_wave_sgpr(*cu, *wf, 1, 0u);
+  for (uint32_t lane : {0u, 2u}) {
+    cu->write_vgpr(wf->vgpr_alloc().base, lane, 128 + 8 * lane);
+    cu->write_vgpr(wf->vgpr_alloc().base + 1, lane, 192 + 8 * lane);
+    cu->lds().write32(wf->lds_base() + 64 + 8 * lane, 0x12345678u + lane);
+  }
+
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(decoder, nullptr);
+  for (auto opcode :
+       {cdna5::kGlobalStoreAsyncFromLdsB32Vglobal, cdna5::kGlobalLoadAsyncToLdsB32Vglobal,
+        cdna5::kClusterLoadAsyncToLdsB32Vglobal}) {
+    const bool store = opcode == cdna5::kGlobalStoreAsyncFromLdsB32Vglobal;
+    for (bool banked : {false, true}) {
+      SCOPED_TRACE(opcode);
+      SCOPED_TRACE(banked);
+      // First use unallocated v32 for both addresses. Then use v1 for VADDR
+      // and select v257 for the LDS address via the VSRC or VDST bank.
+      const uint8_t reg = banked ? 1 : 32;
+      wf->set_vgpr_msb_mode(banked ? (store ? 0x04u : 0x40u) : 0u);
+      cdna5::VglobalBuilderFields fields{.vaddr = reg, .ioffset = 0xffffc0u}; // -64
+      (store ? fields.vsrc : fields.vdst) = reg;
+      const auto words = cdna5::build_vglobal(opcode, fields);
+      auto decoded = decoder->decode(words.data());
+      ASSERT_TRUE(decoded.succeeded());
+      auto inst = std::move(decoded).value();
+      const auto *lds_address = inst->src_operand(store ? 1 : 0);
+      ASSERT_NE(lds_address, nullptr);
+      const amdgpu::RegisterAccess registers(*wf);
+      EXPECT_TRUE(registers.visit_flat_source_fallback(*inst, *lds_address, [](RegisterRef ref) {
+        EXPECT_EQ(ref, (RegisterRef{RegClass::VGPR, 0, 1}));
+      }));
+
+      inst->execute(*inst, wf);
+      auto *state = inst->data_as<amdgpu::VectorMemState>();
+      ASSERT_NE(state, nullptr);
+      EXPECT_EQ(state->lane_mask, 0x5u);
+      for (uint32_t lane : {0u, 2u}) {
+        EXPECT_EQ(state->per_lane_addr[lane], global_base + (banked ? 128u : 64u) + 8 * lane);
+        EXPECT_EQ(state->per_lane_lds_addr[lane], wf->lds_base() + 64 + 8 * lane);
+        if (store) {
+          ASSERT_GE(state->store_data.size(), (lane + 1) * sizeof(uint32_t));
+          uint32_t value = 0;
+          std::memcpy(&value, &state->store_data[lane * sizeof(value)], sizeof(value));
+          EXPECT_EQ(value, 0x12345678u + lane);
+        }
+      }
+    }
+  }
 }
 
 TEST(Gfx1250ExecutionTest, GlobalStoreAsyncFromOutOfRangeLdsSourceProducesZeroPayload) {

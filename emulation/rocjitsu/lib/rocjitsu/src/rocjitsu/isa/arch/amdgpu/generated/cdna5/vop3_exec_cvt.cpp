@@ -2309,14 +2309,13 @@ void VCvtScalef32SrPk8Fp4F32Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 8);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<true, true, 1>(
       wf, rj_arith_v_cvt_scalef32_sr_pk8_fp4_f32_w32_gfx1250, nullptr, wf.cu().arithmetic_flags(),
       destination_base, source_a_base, 0, 8, false, &src1, src2);
@@ -2331,14 +2330,13 @@ void VCvtScalef32SrPk8Fp8F32Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 8);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<true, true, 2>(
       wf, rj_arith_v_cvt_scalef32_sr_pk8_fp8_f32_w32_gfx1250, nullptr,
       wf.cu().arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), destination_base,
@@ -2354,14 +2352,13 @@ void VCvtScalef32SrPk8Bf8F32Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 8);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<true, true, 2>(
       wf, rj_arith_v_cvt_scalef32_sr_pk8_bf8_f32_w32_gfx1250, nullptr,
       wf.cu().arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), destination_base,
@@ -2378,14 +2375,13 @@ void VCvtScalePk8F16Fp4Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_offset) {
+  auto source_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 1);
+  if (!source_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_base = wf.vgpr_alloc().base + *source_offset;
+  const uint32_t source_base = *source_reg;
   uint64_t flags = cu.arithmetic_flags();
   if (wf.fp16_ovfl()) {
     flags |= RJ_ARITH_FP16_OVFL;
@@ -2405,14 +2401,13 @@ void VCvtScalePk8Bf16Fp4Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_offset) {
+  auto source_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 1);
+  if (!source_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_base = wf.vgpr_alloc().base + *source_offset;
+  const uint32_t source_base = *source_reg;
   uint64_t flags = cu.arithmetic_flags();
   if (wf.fp16_ovfl()) {
     flags |= RJ_ARITH_FP16_OVFL;
@@ -2432,14 +2427,13 @@ void VCvtScalePk8F32Fp4Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_offset) {
+  auto source_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 1);
+  if (!source_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_base = wf.vgpr_alloc().base + *source_offset;
+  const uint32_t source_base = *source_reg;
   uint64_t flags = cu.arithmetic_flags();
   if (wf.fp16_ovfl()) {
     flags |= RJ_ARITH_FP16_OVFL;
@@ -2459,14 +2453,13 @@ void VCvtScalePk8F16Fp8Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_offset) {
+  auto source_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 2);
+  if (!source_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_base = wf.vgpr_alloc().base + *source_offset;
+  const uint32_t source_base = *source_reg;
   uint64_t flags = cu.arithmetic_flags();
   if (wf.fp16_ovfl()) {
     flags |= RJ_ARITH_FP16_OVFL;
@@ -2486,14 +2479,13 @@ void VCvtScalePk8Bf16Fp8Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_offset) {
+  auto source_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 2);
+  if (!source_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_base = wf.vgpr_alloc().base + *source_offset;
+  const uint32_t source_base = *source_reg;
   uint64_t flags = cu.arithmetic_flags();
   if (wf.fp16_ovfl()) {
     flags |= RJ_ARITH_FP16_OVFL;
@@ -2513,14 +2505,13 @@ void VCvtScalePk8F32Fp8Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_offset) {
+  auto source_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 2);
+  if (!source_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_base = wf.vgpr_alloc().base + *source_offset;
+  const uint32_t source_base = *source_reg;
   uint64_t flags = cu.arithmetic_flags();
   if (wf.fp16_ovfl()) {
     flags |= RJ_ARITH_FP16_OVFL;
@@ -2540,14 +2531,13 @@ void VCvtScalePk8F16Bf8Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_offset) {
+  auto source_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 2);
+  if (!source_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_base = wf.vgpr_alloc().base + *source_offset;
+  const uint32_t source_base = *source_reg;
   uint64_t flags = cu.arithmetic_flags();
   if (wf.fp16_ovfl()) {
     flags |= RJ_ARITH_FP16_OVFL;
@@ -2567,14 +2557,13 @@ void VCvtScalePk8Bf16Bf8Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_offset) {
+  auto source_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 2);
+  if (!source_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_base = wf.vgpr_alloc().base + *source_offset;
+  const uint32_t source_base = *source_reg;
   uint64_t flags = cu.arithmetic_flags();
   if (wf.fp16_ovfl()) {
     flags |= RJ_ARITH_FP16_OVFL;
@@ -2594,14 +2583,13 @@ void VCvtScalePk8F32Bf8Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_offset) {
+  auto source_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 2);
+  if (!source_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_base = wf.vgpr_alloc().base + *source_offset;
+  const uint32_t source_base = *source_reg;
   uint64_t flags = cu.arithmetic_flags();
   if (wf.fp16_ovfl()) {
     flags |= RJ_ARITH_FP16_OVFL;
@@ -2620,14 +2608,13 @@ void VCvtScalef32Pk8Fp4F32Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 8);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<false, true, 1>(
       wf, rj_arith_v_cvt_scalef32_pk8_fp4_f32_w32_gfx1250, nullptr, wf.cu().arithmetic_flags(),
       destination_base, source_a_base, 0, 8, false, nullptr, src1);
@@ -2642,14 +2629,13 @@ void VCvtScalef32Pk8Fp4F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 4);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<false, true, 1>(
       wf, rj_arith_v_cvt_scalef32_pk8_fp4_f16_w32_gfx1250, nullptr, wf.cu().arithmetic_flags(),
       destination_base, source_a_base, 0, 4, false, nullptr, src1);
@@ -2664,14 +2650,13 @@ void VCvtScalef32Pk8Fp8Bf16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 4);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<false, true, 2>(
       wf, rj_arith_v_cvt_scalef32_pk8_fp8_bf16_w32_gfx1250, nullptr,
       wf.cu().arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), destination_base,
@@ -2687,14 +2672,13 @@ void VCvtScalef32Pk8Bf8Bf16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 4);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<false, true, 2>(
       wf, rj_arith_v_cvt_scalef32_pk8_bf8_bf16_w32_gfx1250, nullptr,
       wf.cu().arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), destination_base,
@@ -2710,14 +2694,13 @@ void VCvtScalef32Pk8Fp4Bf16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 4);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<false, true, 1>(
       wf, rj_arith_v_cvt_scalef32_pk8_fp4_bf16_w32_gfx1250, nullptr, wf.cu().arithmetic_flags(),
       destination_base, source_a_base, 0, 4, false, nullptr, src1);
@@ -2732,14 +2715,13 @@ void VCvtScalef32SrPk8Fp4F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 4);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<true, true, 1>(
       wf, rj_arith_v_cvt_scalef32_sr_pk8_fp4_f16_w32_gfx1250, nullptr, wf.cu().arithmetic_flags(),
       destination_base, source_a_base, 0, 4, false, &src1, src2);
@@ -2754,14 +2736,13 @@ void VCvtScalef32SrPk8Fp4Bf16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 4);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<true, true, 1>(
       wf, rj_arith_v_cvt_scalef32_sr_pk8_fp4_bf16_w32_gfx1250, nullptr, wf.cu().arithmetic_flags(),
       destination_base, source_a_base, 0, 4, false, &src1, src2);
@@ -2776,14 +2757,13 @@ void VCvtScalef32SrPk8Fp8F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 4);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<true, true, 2>(
       wf, rj_arith_v_cvt_scalef32_sr_pk8_fp8_f16_w32_gfx1250, nullptr,
       wf.cu().arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), destination_base,
@@ -2799,14 +2779,13 @@ void VCvtScalef32SrPk8Fp8Bf16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 4);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<true, true, 2>(
       wf, rj_arith_v_cvt_scalef32_sr_pk8_fp8_bf16_w32_gfx1250, nullptr,
       wf.cu().arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), destination_base,
@@ -2822,14 +2801,13 @@ void VCvtScalef32SrPk8Bf8F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 4);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<true, true, 2>(
       wf, rj_arith_v_cvt_scalef32_sr_pk8_bf8_f16_w32_gfx1250, nullptr,
       wf.cu().arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), destination_base,
@@ -2845,14 +2823,13 @@ void VCvtScalef32SrPk8Bf8Bf16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 4);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<true, true, 2>(
       wf, rj_arith_v_cvt_scalef32_sr_pk8_bf8_bf16_w32_gfx1250, nullptr,
       wf.cu().arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), destination_base,
@@ -2868,14 +2845,13 @@ void VCvtScalef32Pk8Fp8F32Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 8);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<false, true, 2>(
       wf, rj_arith_v_cvt_scalef32_pk8_fp8_f32_w32_gfx1250, nullptr,
       wf.cu().arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), destination_base,
@@ -2891,14 +2867,13 @@ void VCvtScalef32Pk8Fp8F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 4);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<false, true, 2>(
       wf, rj_arith_v_cvt_scalef32_pk8_fp8_f16_w32_gfx1250, nullptr,
       wf.cu().arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), destination_base,
@@ -2914,14 +2889,13 @@ void VCvtScalef32Pk8Bf8F32Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 8);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<false, true, 2>(
       wf, rj_arith_v_cvt_scalef32_pk8_bf8_f32_w32_gfx1250, nullptr,
       wf.cu().arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), destination_base,
@@ -2937,14 +2911,13 @@ void VCvtScalef32Pk8Bf8F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 4);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<false, true, 2>(
       wf, rj_arith_v_cvt_scalef32_pk8_bf8_f16_w32_gfx1250, nullptr,
       wf.cu().arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), destination_base,
@@ -2961,14 +2934,13 @@ void VCvtScalePk16F16Fp6Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_offset) {
+  auto source_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 3);
+  if (!source_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_base = wf.vgpr_alloc().base + *source_offset;
+  const uint32_t source_base = *source_reg;
   uint64_t flags = cu.arithmetic_flags();
   if (wf.fp16_ovfl()) {
     flags |= RJ_ARITH_FP16_OVFL;
@@ -2988,14 +2960,13 @@ void VCvtScalePk16Bf16Fp6Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_offset) {
+  auto source_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 3);
+  if (!source_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_base = wf.vgpr_alloc().base + *source_offset;
+  const uint32_t source_base = *source_reg;
   uint64_t flags = cu.arithmetic_flags();
   if (wf.fp16_ovfl()) {
     flags |= RJ_ARITH_FP16_OVFL;
@@ -3015,14 +2986,13 @@ void VCvtScalePk16F32Fp6Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_offset) {
+  auto source_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 3);
+  if (!source_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_base = wf.vgpr_alloc().base + *source_offset;
+  const uint32_t source_base = *source_reg;
   uint64_t flags = cu.arithmetic_flags();
   if (wf.fp16_ovfl()) {
     flags |= RJ_ARITH_FP16_OVFL;
@@ -3042,14 +3012,13 @@ void VCvtScalePk16F16Bf6Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_offset) {
+  auto source_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 3);
+  if (!source_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_base = wf.vgpr_alloc().base + *source_offset;
+  const uint32_t source_base = *source_reg;
   uint64_t flags = cu.arithmetic_flags();
   if (wf.fp16_ovfl()) {
     flags |= RJ_ARITH_FP16_OVFL;
@@ -3069,14 +3038,13 @@ void VCvtScalePk16Bf16Bf6Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_offset) {
+  auto source_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 3);
+  if (!source_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_base = wf.vgpr_alloc().base + *source_offset;
+  const uint32_t source_base = *source_reg;
   uint64_t flags = cu.arithmetic_flags();
   if (wf.fp16_ovfl()) {
     flags |= RJ_ARITH_FP16_OVFL;
@@ -3096,14 +3064,13 @@ void VCvtScalePk16F32Bf6Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_offset) {
+  auto source_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 3);
+  if (!source_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_base = wf.vgpr_alloc().base + *source_offset;
+  const uint32_t source_base = *source_reg;
   uint64_t flags = cu.arithmetic_flags();
   if (wf.fp16_ovfl()) {
     flags |= RJ_ARITH_FP16_OVFL;
@@ -3122,14 +3089,13 @@ void VCvtScalef32Pk16Fp6F32Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 16);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<false, true>(
       wf, rj_arith_v_cvt_scalef32_pk16_fp6_f32_w32_gfx1250, nullptr, wf.cu().arithmetic_flags(),
       destination_base, source_a_base, 0, 16, false, nullptr, src1);
@@ -3144,14 +3110,13 @@ void VCvtScalef32Pk16Bf6F32Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 16);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<false, true>(
       wf, rj_arith_v_cvt_scalef32_pk16_bf6_f32_w32_gfx1250, nullptr, wf.cu().arithmetic_flags(),
       destination_base, source_a_base, 0, 16, false, nullptr, src1);
@@ -3166,14 +3131,13 @@ void VCvtScalef32Pk16Fp6F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 8);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<false, true>(
       wf, rj_arith_v_cvt_scalef32_pk16_fp6_f16_w32_gfx1250, nullptr, wf.cu().arithmetic_flags(),
       destination_base, source_a_base, 0, 8, false, nullptr, src1);
@@ -3188,14 +3152,13 @@ void VCvtScalef32Pk16Bf6F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 8);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<false, true>(
       wf, rj_arith_v_cvt_scalef32_pk16_bf6_f16_w32_gfx1250, nullptr, wf.cu().arithmetic_flags(),
       destination_base, source_a_base, 0, 8, false, nullptr, src1);
@@ -3210,14 +3173,13 @@ void VCvtScalef32Pk16Fp6Bf16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 8);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<false, true>(
       wf, rj_arith_v_cvt_scalef32_pk16_fp6_bf16_w32_gfx1250, nullptr, wf.cu().arithmetic_flags(),
       destination_base, source_a_base, 0, 8, false, nullptr, src1);
@@ -3232,14 +3194,13 @@ void VCvtScalef32Pk16Bf6Bf16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 8);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<false, true>(
       wf, rj_arith_v_cvt_scalef32_pk16_bf6_bf16_w32_gfx1250, nullptr, wf.cu().arithmetic_flags(),
       destination_base, source_a_base, 0, 8, false, nullptr, src1);
@@ -3254,14 +3215,13 @@ void VCvtScalef32SrPk16Fp6F32Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 16);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<true, true>(
       wf, rj_arith_v_cvt_scalef32_sr_pk16_fp6_f32_w32_gfx1250, nullptr, wf.cu().arithmetic_flags(),
       destination_base, source_a_base, 0, 16, false, &src1, src2);
@@ -3276,14 +3236,13 @@ void VCvtScalef32SrPk16Bf6F32Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 16);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<true, true>(
       wf, rj_arith_v_cvt_scalef32_sr_pk16_bf6_f32_w32_gfx1250, nullptr, wf.cu().arithmetic_flags(),
       destination_base, source_a_base, 0, 16, false, &src1, src2);
@@ -3298,14 +3257,13 @@ void VCvtScalef32SrPk16Fp6F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 8);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<true, true>(
       wf, rj_arith_v_cvt_scalef32_sr_pk16_fp6_f16_w32_gfx1250, nullptr, wf.cu().arithmetic_flags(),
       destination_base, source_a_base, 0, 8, false, &src1, src2);
@@ -3320,14 +3278,13 @@ void VCvtScalef32SrPk16Bf6F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 8);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<true, true>(
       wf, rj_arith_v_cvt_scalef32_sr_pk16_bf6_f16_w32_gfx1250, nullptr, wf.cu().arithmetic_flags(),
       destination_base, source_a_base, 0, 8, false, &src1, src2);
@@ -3342,14 +3299,13 @@ void VCvtScalef32SrPk16Fp6Bf16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 8);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<true, true>(
       wf, rj_arith_v_cvt_scalef32_sr_pk16_fp6_bf16_w32_gfx1250, nullptr, wf.cu().arithmetic_flags(),
       destination_base, source_a_base, 0, 8, false, &src1, src2);
@@ -3364,14 +3320,13 @@ void VCvtScalef32SrPk16Bf6Bf16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint32_t destination_base = wf.vgpr_alloc().base + *destination_offset;
-  auto source_a_offset =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
-  if (!source_a_offset) {
+  auto source_a_reg = amdgpu::RegisterAccess(wf).operand_region_base(src0, 8);
+  if (!source_a_reg) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  const uint32_t source_a_base = wf.vgpr_alloc().base + *source_a_offset;
+  const uint32_t source_a_base = *source_a_reg;
   amdgpu::arith::execute_wide_scaled_narrow<true, true>(
       wf, rj_arith_v_cvt_scalef32_sr_pk16_bf6_bf16_w32_gfx1250, nullptr, wf.cu().arithmetic_flags(),
       destination_base, source_a_base, 0, 8, false, &src1, src2);

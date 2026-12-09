@@ -1803,19 +1803,125 @@ TEST(RegisterAccessTest, CdnaValuDiscardFollowsTheBankForEveryDestinationRegiste
 
 TEST(RegisterAccessTest, RdnaValuDiscardAtIssueDependsOnTargetAndAllocation) {
   for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2, IsaFamily::Rdna3, IsaFamily::Rdna3_5,
-                    IsaFamily::Rdna4}) {
+                    IsaFamily::Rdna4, IsaFamily::Cdna5}) {
     SCOPED_TRACE(arch);
     Fixture fx(arch, kSgprsPerWave, 1, 64, 32, 8);
     ASSERT_NE(fx.wf, nullptr);
     auto decoder = Decoder::create(arch);
     ASSERT_NE(decoder, nullptr);
-    const bool checks =
-        arch == IsaFamily::Rdna1 || arch == IsaFamily::Rdna2 || arch == IsaFamily::Rdna3_5;
     for (uint32_t reg : {7u, 8u}) {
       const uint32_t mov[] = {0x7e000300u | (reg << 17), 0}; // v_mov_b32 vREG, v0
       auto decoded = decoder->decode(mov);
       ASSERT_TRUE(decoded.succeeded());
-      EXPECT_EQ(fx.wf->discards_valu_result(*decoded.value()), checks && reg >= 8);
+      EXPECT_EQ(fx.wf->discards_valu_result(*decoded.value()), reg >= 8);
+    }
+  }
+}
+
+// Section 3.3.2.2 distinguishes VOPD's bank-preserving fallback from
+// ordinary VALU reads. Both instructions name v33 in a larger physical slot.
+TEST(RegisterAccessTest, UnallocatedDualAndTrue16SourcesUseDistinctFallbacks) {
+  for (auto arch : {IsaFamily::Rdna3, IsaFamily::Rdna3_5, IsaFamily::Rdna4, IsaFamily::Cdna5}) {
+    SCOPED_TRACE(arch);
+    Fixture fx(arch, kSgprsPerWave, 1, kVgprsPerWave, 32, 32);
+    ASSERT_NE(fx.wf, nullptr);
+    auto decoder = Decoder::create(arch);
+    ASSERT_NE(decoder, nullptr);
+    fx.wf->set_exec(5);
+    const auto base = fx.vgpr_base();
+    for (uint32_t lane = 0; lane < 3; ++lane) {
+      fx.cu->write_vgpr(base, lane, 0x3c00bc00u); // high 1.0, low -1.0
+      fx.cu->write_vgpr(base + 1, lane, 11 + lane);
+      fx.cu->write_vgpr(base + 2, lane, 22 + lane);
+      for (uint32_t reg : {4u, 5u, 6u, 33u, 34u}) {
+        fx.cu->write_vgpr(base + reg, lane, 0x40000000u);
+      }
+    }
+    // v_dual_mov_b32 v4, v33 :: v_dual_mov_b32 v5, v34
+    constexpr std::array dual_words{0xca100121u, 0x04040122u};
+    auto dual = decoder->decode_window(dual_words);
+    ASSERT_TRUE(dual.succeeded());
+    ASSERT_TRUE(fx.cu->execute_instruction(dual.value().get(), *fx.wf).succeeded());
+    // v_cvt_f32_f16_e32 v6, v33.h
+    constexpr std::array half_words{0x7e0c17a1u};
+    auto half = decoder->decode_window(half_words);
+    ASSERT_TRUE(half.succeeded());
+    ASSERT_TRUE(fx.cu->execute_instruction(half.value().get(), *fx.wf).succeeded());
+    for (uint32_t lane = 0; lane < 3; ++lane) {
+      EXPECT_EQ(fx.cu->read_vgpr(base + 4, lane), lane == 1 ? 0x40000000u : 11 + lane);
+      EXPECT_EQ(fx.cu->read_vgpr(base + 5, lane), lane == 1 ? 0x40000000u : 22 + lane);
+      EXPECT_EQ(fx.cu->read_vgpr(base + 6, lane), lane == 1 ? 0x40000000u : 0x3f800000u);
+    }
+  }
+}
+
+TEST(RegisterAccessTest, GlobalStoreAddtidSnapshotsV0ForUnallocatedData) {
+  for (auto arch : {IsaFamily::Rdna3, IsaFamily::Rdna3_5, IsaFamily::Rdna4, IsaFamily::Cdna5}) {
+    SCOPED_TRACE(arch);
+    Fixture fx(arch, kSgprsPerWave, 1, kVgprsPerWave, 32, 32);
+    ASSERT_NE(fx.wf, nullptr);
+    auto decoder = Decoder::create(arch);
+    ASSERT_NE(decoder, nullptr);
+    fx.wf->set_exec(5);
+    fx.cu->write_sgpr(fx.sgpr_base(), 0x4000);
+    fx.cu->write_sgpr(fx.sgpr_base() + 1, 0);
+    for (uint32_t lane : {0u, 2u}) {
+      fx.cu->write_vgpr(fx.vgpr_base(), lane, 0x1234u + lane);
+      fx.cu->write_vgpr(fx.vgpr_base() + 32, lane, 0x8765u + lane);
+    }
+    // global_store_addtid_b32 v32, s[0:1]
+    const auto words = arch == IsaFamily::Rdna3 || arch == IsaFamily::Rdna3_5
+                           ? std::array{0xdca60000u, 0x00002000u, 0u}
+                           : std::array{0xee0a4000u, 0x10000000u, 0u};
+    auto inst = decoder->decode_window(words);
+    ASSERT_TRUE(inst.succeeded());
+    ASSERT_TRUE(fx.cu->execute_instruction(inst.value().get(), *fx.wf).succeeded());
+    const auto *request = inst.value()->data_as<VectorMemState>();
+    ASSERT_NE(request, nullptr);
+    EXPECT_EQ(request->lane_mask, 5u);
+    ASSERT_GE(request->store_data.size(), 3 * sizeof(uint32_t));
+    for (uint32_t lane : {0u, 2u}) {
+      EXPECT_EQ(request->per_lane_addr[lane], 0x4000u + 4 * lane);
+      uint32_t value;
+      std::memcpy(&value, &request->store_data[4 * lane], sizeof(value));
+      EXPECT_EQ(value, 0x1234u + lane);
+    }
+  }
+}
+
+TEST(RegisterAccessTest, Gfx1250WideConversionsRemapTheCompleteDataTuple) {
+  Fixture fx(IsaFamily::Cdna5, kSgprsPerWave, 1, kVgprsPerWave, 32, 32);
+  ASSERT_NE(fx.wf, nullptr);
+  auto decoder = Decoder::create(IsaFamily::Cdna5);
+  ASSERT_NE(decoder, nullptr);
+  const auto base = fx.vgpr_base();
+  fx.wf->set_exec(5);
+  constexpr uint32_t canary = 0xdeadbeef;
+  constexpr uint32_t one = 0x3f800000u, two = 0x40000000u;
+  constexpr uint32_t packed_one = 0x38383838u, packed_two = 0x40404040u;
+  for (bool narrow : {false, true}) {
+    SCOPED_TRACE(narrow);
+    for (uint32_t lane = 0; lane < 3; ++lane) {
+      for (uint32_t word = 0; word < 8; ++word) {
+        fx.cu->write_vgpr(base + word, lane,
+                          narrow ? (word < 4 ? one : two) : (word == 0 ? packed_one : packed_two));
+        fx.cu->write_vgpr(base + 16 + word, lane, canary);
+        fx.cu->write_vgpr(base + 28 + word, lane, 0);
+      }
+      fx.cu->write_vgpr(base + 8, lane, narrow ? one : 0x7f7f7f7fu);
+    }
+    // v_cvt_scalef32_pk8_fp8_f32 v[16:17], v[28:35], v8 straddles the boundary.
+    // v_cvt_scale_pk8_f32_fp8 v[16:23], v[32:33], v8 starts beyond it.
+    const auto words =
+        narrow ? std::array{0xd6c30010u, 0x0202111cu} : std::array{0xd6aa0010u, 0x02021120u};
+    auto inst = decoder->decode_window(words);
+    ASSERT_TRUE(inst.succeeded());
+    ASSERT_TRUE(fx.cu->execute_instruction(inst.value().get(), *fx.wf).succeeded());
+    for (uint32_t lane = 0; lane < 3; ++lane) {
+      for (uint32_t word = 0; word < (narrow ? 2u : 8u); ++word) {
+        uint32_t expected = narrow ? (word == 0 ? packed_one : packed_two) : (word < 4 ? one : two);
+        EXPECT_EQ(fx.cu->read_vgpr(base + 16 + word, lane), lane == 1 ? canary : expected);
+      }
     }
   }
 }

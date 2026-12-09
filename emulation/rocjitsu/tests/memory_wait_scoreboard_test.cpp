@@ -6671,6 +6671,63 @@ TEST(MemoryWaitExecutionTest, ScratchAddressChecksDoNotObserveGlobalOrInactiveLa
   }
 }
 
+TEST(MemoryWaitExecutionTest, OutOfRangeVopdSourceUsesModuloFourRegister) {
+  // Y reads encoded v10 with only v0-v7 allocated. VOPD selects v2, not v0.
+  // v_dual_mov_b32 v3, s3 :: v_dual_add_nc_u32 v4, s1, v10
+  const uint32_t words[] = {0xca200003u, 0x03041401u};
+  for (auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
+                    rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
+    for (unsigned source_bank : {0u, 2u}) {
+      for (uint16_t pending_reg : {0u, 2u}) {
+        if (source_bank && arch != rocjitsu::IsaFamily::Cdna5) {
+          continue;
+        }
+        SCOPED_TRACE(std::format("arch={} source_bank={} pending=v{}", static_cast<unsigned>(arch),
+                                 source_bank, pending_reg));
+        GpuMemory memory("vopd_modulo_memory");
+        L2Cache l2("vopd_modulo_l2");
+        ComputeUnitCore::Config config{};
+        config.memory_wait_diagnostics = MemoryWaitDiagnostics::Warn;
+        config.arch = arch;
+        config.num_wf_slots = 1;
+        config.sgprs_per_wf = 128;
+        config.vgprs_per_wf = 32;
+        config.lds_size_kb = 64;
+        std::unique_ptr<ComputeUnitCore> cu;
+        ASSERT_NO_FATAL_FAILURE(
+            rocjitsu::test::initialize_compute_unit(cu, "vopd_modulo_cu", config, &memory, &l2));
+        auto *wf = cu->dispatch_wf(0, 0x200, 128, 8, 32);
+        ASSERT_NE(wf, nullptr);
+        ASSERT_EQ(wf->num_vgprs(), 8u);
+        wf->set_exec(1);
+        wf->set_vgpr_msb_mode(static_cast<uint8_t>(source_bank << 2));
+        cu->write_vgpr(wf->vgpr_alloc().base, 0, 29);
+        cu->write_vgpr(wf->vgpr_alloc().base + 2, 0, 17);
+        auto &state = wf->ensure_memory_wait_scoreboard();
+        std::vector<MemoryWaitScoreboard::Hazard> hazards;
+        state.bind(wf->pc, &hazards, [](void *p, const auto &hazard) {
+          static_cast<decltype(hazards) *>(p)->push_back(hazard);
+        });
+        state.add({state.issue(WaitCounterKind::Load),
+                   0x100,
+                   1,
+                   {RegClass::VGPR, pending_reg, 1},
+                   WaitCounterKind::Load,
+                   0xf});
+        auto decoder = Decoder::create(arch);
+        util::StringDiagnostic error;
+        auto decoded = decoder->decode_window(words, 0, error.emitter());
+        ASSERT_TRUE(decoded.succeeded()) << error.message();
+        auto &inst = *decoded.value();
+        state.check_instruction(inst, *wf);
+        inst.execute(inst, wf);
+        EXPECT_EQ(hazards.size(), pending_reg == 2 ? 1u : 0u);
+        EXPECT_EQ(cu->read_vgpr(wf->vgpr_alloc().base + 4, 0), 17u);
+      }
+    }
+  }
+}
+
 TEST(MemoryWaitExecutionTest, VopdMoveChecksOnlyItsConsumedSources) {
   // v_dual_mov_b32 v3, s3 :: v_dual_add_nc_u32 v2, s1, v6
   const uint32_t words[] = {0xca200003u, 0x03020c01u};
@@ -7280,7 +7337,8 @@ TEST(MemoryWaitExecutionTest, BlockDependenciesUseCapturedDwordMask) {
         if (!load && arch != rocjitsu::IsaFamily::Cdna5) {
           continue; // XCNT replay is currently qualified only for CDNA5.
         }
-        for (uint16_t data_base : {32, 240}) {
+        for (auto [data_base, allocated] :
+             {std::pair{32u, 256u}, std::pair{240u, 256u}, std::pair{16u, 32u}}) {
           for (uint32_t mask : {0u, 1u, 0x80000001u, 0x55555555u, 0xffffffffu}) {
             SCOPED_TRACE(testing::Message()
                          << "arch=" << arch << " scratch=" << scratch << " load=" << load
@@ -7298,7 +7356,7 @@ TEST(MemoryWaitExecutionTest, BlockDependenciesUseCapturedDwordMask) {
             std::unique_ptr<ComputeUnitCore> cu;
             ASSERT_NO_FATAL_FAILURE(
                 rocjitsu::test::initialize_compute_unit(cu, "block_wait_cu", config, &memory, &l2));
-            auto *wf = cu->dispatch_wf(0, 0x100, 128, 256, 32);
+            auto *wf = cu->dispatch_wf(0, 0x100, 128, allocated, 32);
             ASSERT_NE(wf, nullptr);
             wf->set_exec(1);
             wf->set_mode_raw(1u << 25);
@@ -7363,7 +7421,8 @@ TEST(MemoryWaitExecutionTest, BlockDependenciesUseCapturedDwordMask) {
                                 /*write=*/!load);
               const auto after =
                   load ? cu->memory_wait_diagnostic_count() : cu->xcnt_diagnostic_count();
-              EXPECT_EQ(after - before, (mask >> word) & 1u) << "word=" << word;
+              const bool selected = ((mask >> word) & 1u) && data_base + word < allocated;
+              EXPECT_EQ(after - before, selected) << "word=" << word;
             }
             scoreboard.wait(counter, 0);
             scoreboard.wait(WaitCounterKind::X, 0);
@@ -7477,12 +7536,25 @@ TEST(XcntExecutionTest, BlockStoreProtectsOwnedWordsAndVgpr0Fallback) {
     uint32_t mask;
     uint8_t overwritten;
     bool hazard;
+    uint32_t allocated = 256;
   };
-  constexpr Case cases[] = {
-      {32, 1, 32, true},          {32, 1, 33, false},         {240, 1, 240, true},
-      {240, 1, 241, false},       {240, 1, 0, false},         {240, 0x10000, 0, true},
-      {240, 0x10000, 240, false}, {240, 0xffffffff, 0, true}, {240, 0xffffffff, 255, true},
-      {240, 0, 0, false}};
+  constexpr Case cases[] = {{32, 1, 32, true},
+                            {32, 1, 33, false},
+                            {240, 1, 240, true},
+                            {240, 1, 241, false},
+                            {240, 1, 0, false},
+                            {240, 0x10000, 0, true},
+                            {240, 0x10000, 240, false},
+                            {240, 0xffffffff, 0, true},
+                            {240, 0xffffffff, 255, true},
+                            {240, 0, 0, false},
+                            // v32 has physical backing but is outside the wave's allocation.
+                            {16, 1, 0, false, 32},
+                            {16, 1, 16, true, 32},
+                            {16, 0x10000, 0, true, 32},
+                            {16, 0x10000, 16, false, 32},
+                            {16, 0x10001, 0, true, 32},
+                            {16, 0x10001, 16, true, 32}};
   for (bool scratch : {false, true}) {
     for (const auto &c : cases) {
       for (bool waited : {false, true}) {
@@ -7501,7 +7573,7 @@ TEST(XcntExecutionTest, BlockStoreProtectsOwnedWordsAndVgpr0Fallback) {
         ASSERT_NO_FATAL_FAILURE(
             rocjitsu::test::initialize_compute_unit(cu, "block_source_cu", config, &memory, &l2));
         ASSERT_NE(cu->dispatch_wf(0, 0x100, 128, 256, 32), nullptr);
-        auto *wave = cu->dispatch_wf(1, 0x100, 128, 256, 32);
+        auto *wave = cu->dispatch_wf(1, 0x100, 128, c.allocated, 32);
         ASSERT_NE(wave, nullptr);
         ASSERT_GT(wave->vgpr_alloc().base, 0u);
         wave->set_exec(1);
@@ -7530,7 +7602,7 @@ TEST(XcntExecutionTest, BlockStoreProtectsOwnedWordsAndVgpr0Fallback) {
           }
           uint32_t captured = 0;
           std::memcpy(&captured, &data.store_data[word * sizeof(uint32_t)], sizeof(captured));
-          EXPECT_EQ(captured, 0x12340000u + (c.source + word < 256 ? c.source + word : 0));
+          EXPECT_EQ(captured, 0x12340000u + (c.source + word < c.allocated ? c.source + word : 0));
         }
         wave->set_m0(~c.mask);
         auto &state = *wave->memory_wait_scoreboard();
@@ -7547,6 +7619,48 @@ TEST(XcntExecutionTest, BlockStoreProtectsOwnedWordsAndVgpr0Fallback) {
         EXPECT_EQ(cu->xcnt_diagnostic_count(), !waited && c.hazard);
         EXPECT_EQ(cu->memory_wait_diagnostic_count(), 0u);
       }
+    }
+  }
+}
+
+TEST(XcntExecutionTest, PartialStoreProtectsItsAllocatedWordsAndVgprZero) {
+  GpuMemory memory("partial_store_memory");
+  L2Cache l2("partial_store_l2");
+  ComputeUnitCore::Config config{};
+  config.arch = IsaFamily::Cdna5;
+  config.xcnt_diagnostics = MemoryWaitDiagnostics::Warn;
+  config.num_wf_slots = 1;
+  config.sgprs_per_wf = 96;
+  config.vgprs_per_wf = 128;
+  std::unique_ptr<ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(
+      rocjitsu::test::initialize_compute_unit(cu, "partial_store_cu", config, &memory, &l2));
+  auto *wf = cu->dispatch_wf(0, 0x100, 96, 32, 32);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(1);
+  wf->set_mode_raw(1u << 25);
+  auto &state = wf->ensure_memory_wait_scoreboard();
+  auto decoder = Decoder::create(config.arch);
+  util::StringDiagnostic error;
+  // global_store_b96 v2, v[30:32], s[4:5] reads v30, v31 and v0.
+  constexpr std::array store_words{0xee070004u, 0x0f000000u, 2u};
+  auto store = decoder->decode_window(store_words, 0, error.emitter());
+  ASSERT_TRUE(store.succeeded()) << error.message();
+  for (uint8_t dest : {0, 1, 30, 31}) {
+    for (bool waited : {false, true}) {
+      SCOPED_TRACE(testing::Message() << int(dest) << '/' << waited);
+      state.clear();
+      cu->track_memory_wait(*store.value(), *wf);
+      ASSERT_EQ(state.outstanding(WaitCounterKind::X), 1u);
+      if (waited) {
+        state.wait(WaitCounterKind::X, 0);
+      }
+      const auto words = cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 128, .vdst = dest});
+      auto overwrite = decoder->decode_window(words, 0, error.emitter());
+      ASSERT_TRUE(overwrite.succeeded()) << error.message();
+      const auto previous = cu->xcnt_diagnostic_count();
+      state.check_instruction(*overwrite.value(), *wf);
+      EXPECT_EQ(cu->xcnt_diagnostic_count() - previous, !waited && dest != 1);
     }
   }
 }
@@ -8151,6 +8265,183 @@ TEST(MemoryWaitFootprintTest, PackedConversionTracksSelectedScaleLanesAndBytes) 
   check_vector_footprints(rocjitsu::IsaFamily::Cdna5, 32, 24, cases);
 }
 
+enum class AllocatedRead {
+  Lane,
+  FirstLane,
+  Move,
+  Add,
+  DoubleAdd,
+  StorePair,
+  StoreTriple,
+  StoreAddtid,
+  LoadAddress,
+  StoreAddress
+};
+
+void check_allocation_fallback(std::initializer_list<AllocatedRead> operations) {
+  for (auto arch : {IsaFamily::Rdna3, IsaFamily::Rdna3_5, IsaFamily::Rdna4, IsaFamily::Cdna5}) {
+    const bool gfx11 = arch == IsaFamily::Rdna3 || arch == IsaFamily::Rdna3_5;
+    for (uint32_t count : {32u, 128u}) {
+      for (const auto op : operations) {
+        for (bool waited : {false, true}) {
+          SCOPED_TRACE(testing::Message()
+                       << int(arch) << '/' << count << '/' << int(op) << '/' << waited);
+          GpuMemory memory("memory");
+          L2Cache l2("l2");
+          l2.set_backing_memory(&memory);
+          ComputeUnitCore::Config config{};
+          config.arch = arch;
+          config.num_wf_slots = 1;
+          config.sgprs_per_wf = 106;
+          config.vgprs_per_wf = 128;
+          config.lds_size_kb = 64;
+          config.functional_quantum = 1;
+          config.memory_wait_diagnostics = MemoryWaitDiagnostics::Warn;
+          auto cu = ComputeUnitCore::create("valu_read", config, &memory, &l2);
+          ASSERT_NE(cu, nullptr);
+          constexpr uint64_t pc = 0x4000;
+          auto *wf = cu->dispatch_wf(0, pc, 106, count, 32);
+          ASSERT_NE(wf, nullptr);
+          wf->set_exec(2); // Lane 1 is the first active lane.
+          const auto sgprs = wf->sgpr_alloc().base;
+          const auto vgprs = wf->vgpr_alloc().base;
+          cu->write_sgpr(sgprs, 0x2000);
+          cu->write_sgpr(sgprs + 1, 0);
+          cu->write_sgpr(sgprs + 4, 0x3000);
+          cu->write_sgpr(sgprs + 5, 0);
+          cu->write_vgpr(vgprs + 30, 1, 0xffu);
+          cu->write_vgpr(vgprs + 31, 1, 0xabcdu);
+          cu->write_vgpr(vgprs + 2, 1, 0);
+          cu->write_vgpr(vgprs + 1, 1, 0x40000000u); // High word of a finite double.
+          const bool address =
+              op == AllocatedRead::LoadAddress || op == AllocatedRead::StoreAddress;
+          if (count == 128) {
+            cu->write_vgpr(vgprs + 32, 1, 0xd00du);
+            cu->write_vgpr(vgprs + 124, 1, address ? 0x90 : 0xd00d);
+            cu->write_vgpr(vgprs + 125, 1, 0x40100000u);
+          }
+          memory.write32(0x2000, address ? 0x80 : 0xcafe);
+          // global_load_b32 v0, v2, s[0:1]
+          auto program = gfx11 ? std::vector<uint32_t>{0xdc520000u, 2u}
+                               : std::vector<uint32_t>{0xee050000u, 0u, 2u};
+          if (waited) {
+            program.push_back(gfx11 ? 0xbf890000u : 0xbfc00000u); // s_waitcnt 0 / s_wait_loadcnt 0
+          }
+          switch (op) {
+          case AllocatedRead::Lane:
+            program.insert(program.end(),
+                           {0xd760000du, 0x0201037cu}); // v_readlane_b32 s13, v124, 1
+            break;
+          case AllocatedRead::FirstLane:
+            program.push_back(0x7e1a057cu); // v_readfirstlane_b32 s13, v124
+            break;
+          case AllocatedRead::Move:
+            program.push_back(0x7e06037cu); // v_mov_b32 v3, v124
+            break;
+          case AllocatedRead::Add:
+            program.push_back(0x4a06f881u); // v_add_nc_u32 v3, 1, v124
+            break;
+          case AllocatedRead::StorePair:
+            // global_store_b64 v2, v[124:125], s[4:5]
+            if (gfx11) {
+              program.insert(program.end(), {0xdc6e0000u, 0x00047c02u});
+            } else {
+              program.insert(program.end(), {0xee06c004u, 0x3e000000u, 2u});
+            }
+            break;
+          case AllocatedRead::StoreTriple:
+            // global_store_b96 v2, v[30:32], s[4:5]
+            if (gfx11) {
+              program.insert(program.end(), {0xdc720000u, 0x00041e02u});
+            } else {
+              program.insert(program.end(), {0xee070004u, 0x0f000000u, 2u});
+            }
+            break;
+          case AllocatedRead::StoreAddtid:
+            // global_store_addtid_b32 v124, s[4:5] has data in source 0.
+            if (gfx11) {
+              program.insert(program.end(), {0xdca60000u, 0x00047c00u});
+            } else {
+              program.insert(program.end(), {0xee0a4004u, 0x3e000000u, 0u});
+            }
+            break;
+          case AllocatedRead::LoadAddress:
+            // global_load_b32 v3, v124, s[4:5] has a vector offset in source 0.
+            memory.write32(0x3080, 0xcafe);
+            memory.write32(0x3090, 0xd00d);
+            if (gfx11) {
+              program.insert(program.end(), {0xdc520000u, 0x0304007cu});
+            } else {
+              program.insert(program.end(), {0xee050004u, 3u, 124u});
+            }
+            program.push_back(gfx11 ? 0xbf890000u : 0xbfc00000u);
+            break;
+          case AllocatedRead::StoreAddress:
+            // global_store_b32 v124, v124, s[4:5] uses the same VGPR for offset and data.
+            if (gfx11) {
+              program.insert(program.end(), {0xdc6a0000u, 0x00047c7cu});
+            } else {
+              program.insert(program.end(), {0xee068004u, 0x3e000000u, 124u});
+            }
+            break;
+          case AllocatedRead::DoubleAdd:
+            // v_add_f64 v[4:5], 0, v[124:125]
+            program.insert(program.end(), {gfx11 ? 0xd7270004u : 0xd5020004u, 0x0202f880u});
+            break;
+          }
+          const auto end = pc + program.size() * sizeof(uint32_t);
+          program.push_back(0xbfb00000u); // s_endpgm
+          memory.load_image(reinterpret_cast<const uint8_t *>(program.data()),
+                            program.size() * sizeof(uint32_t), pc);
+          for (unsigned i = 0; i < 64 && wf->pc != end; ++i) {
+            cu->step();
+          }
+          ASSERT_EQ(wf->pc, end);
+          const uint32_t low = count == 32 ? 0xcafeu : 0xd00du;
+          if (op == AllocatedRead::Lane || op == AllocatedRead::FirstLane) {
+            EXPECT_EQ(cu->read_sgpr(sgprs + 13), low);
+          } else if (op == AllocatedRead::StorePair) {
+            EXPECT_EQ(memory.read32(0x3000), low);
+            EXPECT_EQ(memory.read32(0x3004), count == 32 ? low : 0x40100000u);
+          } else if (op == AllocatedRead::StoreTriple) {
+            EXPECT_EQ(memory.read32(0x3000), 0xffu);
+            EXPECT_EQ(memory.read32(0x3004), 0xabcdu);
+            EXPECT_EQ(memory.read32(0x3008), low);
+          } else if (op == AllocatedRead::StoreAddtid) {
+            EXPECT_EQ(memory.read32(0x3004), low); // Lane 1.
+          } else if (op == AllocatedRead::StoreAddress) {
+            const uint32_t offset = count == 32 ? 0x80u : 0x90u;
+            EXPECT_EQ(memory.read32(0x3000 + offset), offset);
+          } else if (op == AllocatedRead::DoubleAdd) {
+            EXPECT_EQ(cu->read_vgpr(vgprs + 4, 1), low);
+            EXPECT_EQ(cu->read_vgpr(vgprs + 5, 1), count == 32 ? 0x40000000u : 0x40100000u);
+          } else {
+            EXPECT_EQ(cu->read_vgpr(vgprs + 3, 1), low + unsigned(op == AllocatedRead::Add));
+          }
+          EXPECT_EQ(cu->memory_wait_diagnostic_count(), count == 32 && !waited);
+        }
+      }
+    }
+  }
+}
+
+TEST(MemoryWaitExecutionTest, LaneReadsOutsideTheAllocationConsumeVgprZero) {
+  check_allocation_fallback({AllocatedRead::Lane, AllocatedRead::FirstLane});
+}
+
+TEST(MemoryWaitExecutionTest, ValuReadsOutsideTheAllocationSelectATupleAtVgprZero) {
+  check_allocation_fallback({AllocatedRead::Move, AllocatedRead::Add, AllocatedRead::DoubleAdd});
+}
+
+TEST(MemoryWaitExecutionTest, StoresOutsideTheAllocationSelectVgprZeroPerWord) {
+  check_allocation_fallback(
+      {AllocatedRead::StorePair, AllocatedRead::StoreTriple, AllocatedRead::StoreAddtid});
+}
+
+TEST(MemoryWaitExecutionTest, GlobalOffsetOutsideTheAllocationConsumesVgprZero) {
+  check_allocation_fallback({AllocatedRead::LoadAddress, AllocatedRead::StoreAddress});
+}
+
 TEST(MemoryWaitFootprintTest, WriteLaneChecksOnlyTheSelectedDestinationLane) {
   for (auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
                     rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
@@ -8478,6 +8769,106 @@ TEST(MemoryWaitFootprintTest, ValuPermutationsCheckConsumedLanesBeforeExecution)
       }
     }
   }
+}
+
+// A discarded VALU must preserve the load for the later independent read.
+void check_valu_allocation(IsaFamily arch, uint32_t op, uint32_t loaded, uint32_t bank = 0,
+                           std::optional<uint32_t> copy_dst = std::nullopt) {
+  const bool gfx11 = arch == IsaFamily::Rdna3 || arch == IsaFamily::Rdna3_5;
+  const uint32_t capacity = bank ? 512u : 128u;
+  for (uint32_t allocated : {32u, capacity}) {
+    for (bool waited : {false, true}) {
+      SCOPED_TRACE(testing::Message()
+                   << int(arch) << '/' << op << '/' << bank << '/' << allocated << '/' << waited);
+      GpuMemory memory("swap_load");
+      L2Cache l2("swap_l2");
+      l2.set_backing_memory(&memory);
+      ComputeUnitCore::Config config{};
+      config.arch = arch;
+      config.memory_wait_diagnostics = MemoryWaitDiagnostics::Warn;
+      config.num_wf_slots = 1;
+      config.sgprs_per_wf = 96;
+      config.vgprs_per_wf = capacity;
+      config.functional_quantum = 1;
+      std::unique_ptr<ComputeUnitCore> cu;
+      ASSERT_NO_FATAL_FAILURE(
+          rocjitsu::test::initialize_compute_unit(cu, "swap_cu", config, &memory, &l2));
+      auto *wf = cu->dispatch_wf(0, 0x100, 96, allocated, 32);
+      ASSERT_NE(wf, nullptr);
+      wf->set_exec(0x10001);
+      cu->write_sgpr(wf->sgpr_alloc().base, 0x2000);
+      memory.write32(0x2000, 42);
+      uint64_t pc = 0x100;
+      auto emit = [&](uint32_t word) {
+        memory.write32(pc, word);
+        pc += 4;
+      };
+      // global_load_b32 v{loaded}, v2, s[0:1]
+      if (gfx11) {
+        emit(0xdc520000);
+        emit((loaded << 24) | 2);
+      } else {
+        emit(0xee050000);
+        emit(loaded);
+        emit(2);
+      }
+      if (waited) {
+        emit(gfx11 ? 0xbf890000u : 0xbfc00000u); // s_waitcnt 0 or s_wait_loadcnt 0
+      }
+      if (bank) {
+        emit(0xbf860000 | bank); // s_set_vgpr_msb
+      }
+      emit(op);
+      const uint64_t after_valu = pc;
+      if (bank) {
+        emit(0xbf860000); // s_set_vgpr_msb 0
+      }
+      emit(0x7e060300 | loaded); // v_mov_b32 v3, v{loaded}
+      memory.write32(pc, 0xbfb00000);
+      for (int i = 0; i < 32 && wf->pc != after_valu; ++i) {
+        cu->step();
+      }
+      ASSERT_EQ(wf->pc, after_valu);
+      EXPECT_EQ(cu->memory_wait_diagnostic_count(), !waited && allocated == capacity);
+      for (int i = 0; i < 32 && wf->pc != pc; ++i) {
+        cu->step();
+      }
+      ASSERT_EQ(wf->pc, pc);
+      EXPECT_EQ(cu->memory_wait_diagnostic_count(), !waited);
+      EXPECT_EQ(cu->read_vgpr(wf->vgpr_alloc().base + 3, loaded ? 0 : 16),
+                copy_dst || allocated == 32 ? 42u : 0u);
+      if (copy_dst) {
+        EXPECT_EQ(cu->read_vgpr(wf->vgpr_alloc().base + *copy_dst, 0),
+                  allocated == capacity ? 42u : 0u);
+      }
+    }
+  }
+}
+
+TEST(MemoryWaitExecutionTest, UnallocatedPermlaneSwapPreservesPendingLoad) {
+  // v_permlane16_swap_b32 v0, v1. Bank the first or second destination.
+  check_valu_allocation(IsaFamily::Cdna5, 0x7e009301, 1, 0x40);
+  check_valu_allocation(IsaFamily::Cdna5, 0x7e009301, 0, 0x01);
+}
+
+TEST(MemoryWaitExecutionTest, UnallocatedSwapPreservesPendingLoad) {
+  for (auto arch : {IsaFamily::Rdna3, IsaFamily::Rdna3_5, IsaFamily::Rdna4, IsaFamily::Cdna5}) {
+    for (uint32_t swap : {0x7e02cb7cu, 0x7ef8cb01u,    // v_swap_b32 v1, v124 and reverse
+                          0x7e02cdfcu, 0x7ff8cd01u}) { // v_swap_b16 v1.l, v124.h and reverse
+      check_valu_allocation(arch, swap, 1);
+    }
+  }
+}
+
+TEST(MemoryWaitExecutionTest, UnallocatedValuDestinationPreservesPendingLoad) {
+  for (auto arch : {IsaFamily::Rdna3, IsaFamily::Rdna3_5, IsaFamily::Rdna4, IsaFamily::Cdna5}) {
+    check_valu_allocation(arch, 0x7ef80301, 1, 0, 124); // v_mov_b32 v124, v1
+    check_valu_allocation(arch, 0x4af80280, 1, 0, 124); // v_add_nc_u32 v124, 0, v1
+  }
+  // A valid first word does not make a partially allocated tuple writable.
+  check_valu_allocation(IsaFamily::Rdna4, 0x3e3e0280, 1, 0,
+                        31); // v_lshlrev_b64 v[31:32], 0, v[1:2]
+  check_valu_allocation(IsaFamily::Cdna5, 0x7e000301, 1, 0x40, 256); // v_mov_b32 v256, v1
 }
 
 TEST(MemoryWaitFootprintTest, MixedPrecisionChecksOnlyConsumedAndWrittenHalves) {

@@ -102,14 +102,12 @@ std::optional<uint64_t> smem_calculate_address(const SmemMachineInst &inst, amdg
 void flat_calculate_addresses(const VflatMachineInst &inst, amdgpu::Wavefront &wf,
                               amdgpu::VectorMemState &d) {
   // GFX12 VFLAT: 24-bit signed offset, optional SGPR base via saddr.
-  auto &cu = wf.cu();
   init_vector_mem_state(wf, d);
   if (amdgpu::addr_calc::nullify_unallocated_load_before_address(wf, d)) {
     return;
   }
   uint64_t exec = d.exec_mask;
   d.flat_aperture_offset = static_cast<int32_t>(inst.ioffset << 8) >> 8;
-  amdgpu::RegisterAccess regs(cu);
   uint64_t saddr_val = 0;
   if (has_saddr(inst.saddr)) {
     const uint32_t sb_sel = inst.saddr;
@@ -121,15 +119,15 @@ void flat_calculate_addresses(const VflatMachineInst &inst, amdgpu::Wavefront &w
     saddr_val = *saddr;
   }
   uint32_t vbase = wf.vgpr_alloc().base + inst.vaddr;
-  auto vaddr_region = regs.read_vgpr_region(vbase, has_saddr(inst.saddr) ? 1 : 2, exec);
-  amdgpu::addr_calc::capture_vector_addresses<true>(wf, d, vaddr_region, saddr_val,
+  const auto address = amdgpu::addr_calc::read_flat_address_registers(
+      wf, d, vbase, has_saddr(inst.saddr) ? 1 : 2, exec);
+  amdgpu::addr_calc::capture_vector_addresses<true>(wf, d, address, saddr_val,
                                                     d.flat_aperture_offset, exec);
 }
 
 void flat_calculate_addresses(const VglobalMachineInst &inst, amdgpu::Wavefront &wf,
                               amdgpu::VectorMemState &d) {
   // GFX12 VGLOBAL: 24-bit signed offset, optional SGPR base via saddr.
-  auto &cu = wf.cu();
   init_vector_mem_state(wf, d);
   if (d.transpose && !d.exec_mask) {
     return;
@@ -139,7 +137,6 @@ void flat_calculate_addresses(const VglobalMachineInst &inst, amdgpu::Wavefront 
   }
   const uint64_t address_lanes = amdgpu::transpose_request_lane_mask(d, wf.wf_size());
   const int32_t offset = static_cast<int32_t>(inst.ioffset << 8) >> 8;
-  amdgpu::RegisterAccess regs(cu);
   uint64_t saddr_val = 0;
   const bool scalar_base = has_saddr(inst.saddr);
   if (scalar_base) {
@@ -152,8 +149,9 @@ void flat_calculate_addresses(const VglobalMachineInst &inst, amdgpu::Wavefront 
     saddr_val = *saddr;
   }
   const uint32_t vbase = wf.vgpr_alloc().base + inst.vaddr;
-  const auto region = regs.read_vgpr_region(vbase, scalar_base ? 1 : 2, address_lanes);
-  amdgpu::addr_calc::capture_vector_addresses<false>(wf, d, region, saddr_val, offset,
+  const auto address = amdgpu::addr_calc::read_flat_address_registers(
+      wf, d, vbase, scalar_base ? 1 : 2, address_lanes);
+  amdgpu::addr_calc::capture_vector_addresses<false>(wf, d, address, saddr_val, offset,
                                                      address_lanes);
 }
 
@@ -161,7 +159,6 @@ void flat_calculate_addresses(const VscratchMachineInst &inst, amdgpu::Wavefront
                               amdgpu::VectorMemState &d) {
   // GFX12 VSCRATCH interleaves each lane's DWORDs after adding the optional VGPR
   // (signed 32-bit) + optional signed saddr + signed 24-bit offset.
-  auto &cu = wf.cu();
   init_vector_mem_state(wf, d);
   if (amdgpu::addr_calc::nullify_unallocated_load_before_address(wf, d)) {
     return;
@@ -171,7 +168,6 @@ void flat_calculate_addresses(const VscratchMachineInst &inst, amdgpu::Wavefront
   uint64_t scratch_base = wf.scratch_base();
   amdgpu::addr_calc::add_private_scratch_lanes(d, wf.wf_size(), exec);
   int64_t saddr_val = 0;
-  amdgpu::RegisterAccess regs(cu);
   if (has_saddr(inst.saddr)) {
     const uint32_t sb_sel = inst.saddr;
     auto saddr = amdgpu::try_read_scalar_selector(wf, sb_sel);
@@ -182,17 +178,16 @@ void flat_calculate_addresses(const VscratchMachineInst &inst, amdgpu::Wavefront
     saddr_val = static_cast<int32_t>(*saddr);
   }
   uint32_t vbase = wf.vgpr_alloc().base + inst.vaddr;
-  std::optional<amdgpu::RegisterAccess::VgprReadRegion> vaddr_region;
+  amdgpu::addr_calc::FlatAddressRegisters address;
   if (inst.sve) {
-    vaddr_region.emplace(regs.read_vgpr_region(vbase, 1, exec));
+    address = amdgpu::addr_calc::read_flat_address_registers(wf, d, vbase, 1, exec);
   }
   for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
     if (!(exec & (1ULL << lane))) {
       continue;
     }
     const int64_t vaddr =
-        inst.sve ? amdgpu::flat_vector_offset(vaddr_region->lane(0, lane), /*signed_offset=*/true)
-                 : 0;
+        inst.sve ? amdgpu::flat_vector_offset(address.lo[lane], /*signed_offset=*/true) : 0;
     const uint64_t private_offset = static_cast<uint64_t>(vaddr + saddr_val + offset);
     d.per_lane_addr[lane] =
         amdgpu::scratch_lane_address(scratch_base, private_offset, lane, wf.wf_size());

@@ -370,6 +370,10 @@ public:
 
   /// @brief Assign the GFX12 VGPR high-bank role for this operand.
   void set_vgpr_msb_role(amdgpu::VgprMsbRole role) { vgpr_msb_role_ = role; }
+  /// Ordinary VALU and memory sources have different out-of-range tuple rules.
+  void set_valu_source() { valu_source_ = true; }
+  [[nodiscard]] bool is_valu_source() const { return valu_source_; }
+
   void set_vopd_source() { vopd_source_ = true; }
   [[nodiscard]] bool is_vopd_source() const { return vopd_source_; }
 
@@ -613,6 +617,7 @@ protected:
   LaneInlineFloatFormat lane_inline_float_format_ : 2 = LaneInlineFloatFormat::F16;
   bool preserve_unwritten_bytes_ : 1 = false;
   EncodingError encoding_error_ = EncodingError::None;
+  bool valu_source_ : 1 = false;
   bool vopd_source_ : 1 = false;
   ScalarEncoding scalar_encoding_ : 2 = ScalarEncoding::None;
   bool simd_vgpr_ : 1 = false;

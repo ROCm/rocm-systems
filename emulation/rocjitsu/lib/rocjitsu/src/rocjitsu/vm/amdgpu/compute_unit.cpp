@@ -1818,11 +1818,24 @@ bool ComputeUnitCore::nullify_unallocated_memory_result(Instruction &inst, const
     return false;
   }
   auto &d = *inst.data_as<VectorMemState>();
-  // Block transfers check each enabled DWORD against the allocation independently.
-  if (!d.is_load || d.lds_dst || d.is_block_transfer) {
+  if (!d.is_load || d.lds_dst) {
     return false;
   }
   const auto &allocation = wf.vgpr_alloc();
+  // Ignore only the unallocated words of a block load. Capture the narrowed
+  // mask before routing, even when the wave slot has more physical storage.
+  if (d.is_block_transfer) {
+    if (!allocation.contains(d.dst_reg_base, kBlockDwordCount)) {
+      uint32_t mask = d.block_dword_mask;
+      for (uint32_t word = 0; word < kBlockDwordCount; ++word) {
+        if (!allocation.contains(d.dst_reg_base + word)) {
+          mask &= ~(uint32_t{1} << word);
+        }
+      }
+      d.set_block_dword_mask(mask);
+    }
+    return false;
+  }
   uint32_t words = d.destination_vgpr_count() + d.buffer_tfe;
   // On GFX12 the VBUFFER status register still participates in allocation
   // when the data fits exactly. LDS and FLAT have no such encoded status.
@@ -2810,6 +2823,9 @@ bool ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
                 }
               }
             } else if (operand) {
+              if (registers.visit_flat_source_fallback(inst, *operand, add_source)) {
+                continue;
+              }
               if (auto reg = registers.source_register(*operand,
                                                        operand == modifiers.wordwise_source0 ||
                                                            operand == modifiers.wordwise_source1)) {
