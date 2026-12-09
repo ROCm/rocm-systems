@@ -32,13 +32,13 @@ namespace {
 template <rocjitsu::arith::Unary Op, bool QuietNan = false>
 [[gnu::noinline]] int unary_exact(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                   uint32_t *const *d, const uint32_t *const *a, FpArch arch,
-                                  uint32_t *state, bool inherited_sqrt = false) {
+                                  uint32_t *state) {
   const bool pre_gfx12 = arch == FpArch::PreGfx12;
   if (mode >> 32) {
     return rocjitsu::arith::execute_dpp(
         flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *const *source) {
-          return unary_exact<Op, QuietNan>(flags, exec_mask, uint32_t(mode), d, source, arch, state,
-                                           inherited_sqrt);
+          return unary_exact<Op, QuietNan>(flags, exec_mask, uint32_t(mode), d, source, arch,
+                                           state);
         });
   }
   const uint32_t known =
@@ -53,10 +53,9 @@ template <rocjitsu::arith::Unary Op, bool QuietNan = false>
     return RJ_ARITH_SUCCESS;
   }
   // A pre-GFX12 encoded OMOD suppresses SQRT causes even when IEEE disables its scaling.
-  const bool report = rocjitsu::arith::reports_fp_status(flags) &&
-                      (inherited_sqrt || (!(mode & RJ_ARITH_ALU_CLAMP) &&
-                                          (!pre_gfx12 || ((flags & RJ_ARITH_FP_DX10_CLAMP_OFF) &&
-                                                          !(mode & RJ_ARITH_ALU_OMOD_MASK)))));
+  const bool report =
+      rocjitsu::arith::reports_fp_status(flags) && !(mode & RJ_ARITH_ALU_CLAMP) &&
+      (!pre_gfx12 || ((flags & RJ_ARITH_FP_DX10_CLAMP_OFF) && !(mode & RJ_ARITH_ALU_OMOD_MASK)));
   if (pre_gfx12 &&
       ((flags & RJ_ARITH_FP_IEEE_MODE) || (!rocjitsu::arith::unary_flushes_f32<Op> &&
                                            !(flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)))) {
@@ -125,8 +124,7 @@ template <rocjitsu::arith::Unary Op, bool QuietNan = false>
   if constexpr (Op == rocjitsu::arith::Unary::Rsq || Op == rocjitsu::arith::Unary::Sqrt) {
     // RDNA SQRT status is classified only by the scalar loop below.
     [[maybe_unused]] const bool simd_root =
-        !(Op == rocjitsu::arith::Unary::Sqrt && !inherited_sqrt &&
-          rocjitsu::arith::reports_fp_status(flags));
+        !(Op == rocjitsu::arith::Unary::Sqrt && rocjitsu::arith::reports_fp_status(flags));
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
     if (simd_root && !((flags & RJ_ARITH_FP_ROUND_MASK) && (mode & RJ_ARITH_ALU_OMOD_MASK)) &&
         rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
@@ -183,24 +181,18 @@ template <rocjitsu::arith::Unary Op, bool QuietNan = false>
           input ^= 0x80000000U;
         }
         const uint32_t magnitude = input & 0x7fffffffU;
-        if (inherited_sqrt) {
-          if ((input >> 31) && magnitude != 0 && magnitude <= 0x7f800000U) {
+        if (magnitude > 0x7f800000U) {
+          if (!(magnitude & 0x400000U)) {
             causes |= RJ_ARITH_EXCEPTION_INVALID;
           }
-        } else {
-          if (magnitude > 0x7f800000U) {
-            if (!(magnitude & 0x400000U)) {
-              causes |= RJ_ARITH_EXCEPTION_INVALID;
-            }
-          } else if ((input >> 31) && magnitude >= 0x800000U) {
-            causes |= RJ_ARITH_EXCEPTION_INVALID;
-          } else if (!(input >> 31) && magnitude >= 0x800000U && magnitude < 0x7f800000U &&
-                     !(mode & RJ_ARITH_ALU_OMOD_MASK)) {
-            // Only powers of four have a clear INEXACT on silicon, even for exact roots.
-            const bool power_of_four = (magnitude & 0x00ffffffU) == 0x00800000U;
-            if (!power_of_four) {
-              causes |= RJ_ARITH_EXCEPTION_INEXACT;
-            }
+        } else if ((input >> 31) && magnitude >= 0x800000U) {
+          causes |= RJ_ARITH_EXCEPTION_INVALID;
+        } else if (!(input >> 31) && magnitude >= 0x800000U && magnitude < 0x7f800000U &&
+                   !(mode & RJ_ARITH_ALU_OMOD_MASK)) {
+          // Only powers of four have a clear INEXACT on silicon, even for exact roots.
+          const bool power_of_four = (magnitude & 0x00ffffffU) == 0x00800000U;
+          if (!power_of_four) {
+            causes |= RJ_ARITH_EXCEPTION_INEXACT;
           }
         }
       }
@@ -369,8 +361,7 @@ int unary_loose(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t
 template <rocjitsu::arith::Unary Op, FpArch Arch = FpArch::Gfx12, bool QuietNan = false,
           bool AcceptExact = false, bool AllowSdwa = false>
 int unary(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t *const *d,
-          const uint32_t *const *a, uint32_t *excp_flag_user = nullptr,
-          bool inherited_sqrt = false) {
+          const uint32_t *const *a, uint32_t *excp_flag_user = nullptr) {
   if (modifiers & RJ_ARITH_ALU_SDWA) {
     if constexpr (!AllowSdwa) {
       return RJ_ARITH_ERROR_INVALID_FLAGS;
@@ -389,8 +380,7 @@ int unary(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t *cons
   }
   if constexpr (Op != rocjitsu::arith::Unary::Fract) {
     if (QuietNan || rocjitsu::arith::is_exact(flags)) {
-      return unary_exact<Op, QuietNan>(flags, exec_mask, modifiers, d, a, Arch, excp_flag_user,
-                                       inherited_sqrt);
+      return unary_exact<Op, QuietNan>(flags, exec_mask, modifiers, d, a, Arch, excp_flag_user);
     }
   }
   if constexpr (Arch == FpArch::PreGfx12) {
@@ -417,11 +407,10 @@ int unary(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t *cons
 template <rocjitsu::arith::Unary Op, FpArch Arch = FpArch::Gfx12, bool QuietNan = false,
           bool AcceptExact = false, bool AllowSdwa = false>
 int unary_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-                 const uint32_t *const *a, uint32_t *excp_flag_user = nullptr,
-                 bool inherited_sqrt = false) {
+                 const uint32_t *const *a, uint32_t *excp_flag_user = nullptr) {
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
-  if (int error = unary<Op, Arch, QuietNan, AcceptExact, AllowSdwa>(
-          flags, 0, mode, nullptr, nullptr, excp_flag_user, inherited_sqrt)) {
+  if (int error = unary<Op, Arch, QuietNan, AcceptExact, AllowSdwa>(flags, 0, mode, nullptr,
+                                                                    nullptr, excp_flag_user)) {
     return error;
   }
   if (!exec_mask) {
@@ -439,7 +428,7 @@ int unary_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *co
     const uint32_t *source = a[0] + half * 32;
     if (int error = unary<Op, Arch, QuietNan, AcceptExact, AllowSdwa>(
             flags, uint32_t(exec_mask >> (half * 32)), half_instruction_flags, &dest, &source,
-            excp_flag_user, inherited_sqrt)) {
+            excp_flag_user)) {
       return error;
     }
   }
@@ -485,37 +474,6 @@ int gfx950_unary_f32(uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
       });
 }
 } // namespace
-
-// Preserve the historic CDNA SQRT classifier, including gfx1250.
-namespace rocjitsu::arith {
-int cdna_sqrt_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t *const *d,
-                      const uint32_t *const *a, uint32_t *status) {
-  if (int error = validate_semantics(flags)) {
-    return error;
-  }
-  return unary<Unary::Sqrt, FpArch::PreGfx12>(flags, exec_mask, modifiers, d, a, status,
-                                              /*inherited_sqrt=*/true);
-}
-
-int cdna_sqrt_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t modifiers,
-                            uint32_t *const *d, const uint32_t *const *a, uint32_t *status) {
-  if (int error = validate_semantics(flags)) {
-    return error;
-  }
-  return unary<Unary::Sqrt, FpArch::Gfx12>(flags, exec_mask, modifiers, d, a, status,
-                                           /*inherited_sqrt=*/true);
-}
-
-int cdna_sqrt_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t modifiers, uint32_t *const *d,
-                      const uint32_t *const *a, uint32_t *status) {
-  if (int error = validate_semantics(flags)) {
-    return error;
-  }
-  return unary_wave64<Unary::Sqrt, FpArch::PreGfx12>(flags, exec_mask, modifiers, d, a, status,
-                                                     /*inherited_sqrt=*/true);
-}
-
-} // namespace rocjitsu::arith
 
 // Evaluate the instruction under its inherited architecture policy.
 int rj_arith_v_trunc_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,

@@ -81,7 +81,7 @@ void check_float32(Call call, Conversion32 operation) {
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
       /*separately_tested_modifiers=*/0, /*status_free=*/false,
-      /*reports_status=*/Gfx12 && Exact && op < 2);
+      /*status_noop_exact=*/false, /*reports_status=*/Gfx12 && Exact && op < 2);
 }
 } // namespace
 
@@ -491,17 +491,15 @@ TEST(ConversionCvtF32IntGfx12, StatusRules) {
       {true, 0xffffffffU, RJ_ARITH_ALU_CLAMP, 0},
   };
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
-      for (const auto &sample : cases) {
-        Registers<2, 32> r;
-        r.v[0][0] = sample.input;
-        uint32_t status = 0x80U;
-        auto fn = sample.is_unsigned ? rj_arith_v_cvt_f32_u32_w32_gfx12
-                                     : rj_arith_v_cvt_f32_i32_w32_gfx12;
-        ASSERT_EQ(fn(cpu | semantics, 1U, sample.mode, r.v + 1, r.v, &status), RJ_ARITH_SUCCESS);
-        EXPECT_EQ(status, 0x80U | sample.causes);
-      }
+    const uint64_t semantics = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    for (const auto &sample : cases) {
+      Registers<2, 32> r;
+      r.v[0][0] = sample.input;
+      uint32_t status = 0x80U;
+      auto fn =
+          sample.is_unsigned ? rj_arith_v_cvt_f32_u32_w32_gfx12 : rj_arith_v_cvt_f32_i32_w32_gfx12;
+      ASSERT_EQ(fn(cpu | semantics, 1U, sample.mode, r.v + 1, r.v, &status), RJ_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x80U | sample.causes);
     }
   }
 }
@@ -510,16 +508,14 @@ TEST(ConversionCvtF32IntGfx12, StatusRules) {
 TEST(ConversionCvtF32I32W64Gfx12, Lane63Status) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
-      Registers<2, 64> r;
-      r.v[0][63] = 0x01000001U;
-      uint32_t status = 0x80U;
-      ASSERT_EQ(
-          rj_arith_v_cvt_f32_i32_w64_gfx12(cpu | semantics, 1ULL << 63, 0, r.v + 1, r.v, &status),
-          RJ_ARITH_SUCCESS);
-      EXPECT_EQ(r.v[1][63], 0x4b800000U);
-      EXPECT_EQ(status, 0xa0U);
-    }
+    const uint64_t semantics = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    Registers<2, 64> r;
+    r.v[0][63] = 0x01000001U;
+    uint32_t status = 0x80U;
+    ASSERT_EQ(
+        rj_arith_v_cvt_f32_i32_w64_gfx12(cpu | semantics, 1ULL << 63, 0, r.v + 1, r.v, &status),
+        RJ_ARITH_SUCCESS);
+    EXPECT_EQ(r.v[1][63], 0x4b800000U);
+    EXPECT_EQ(status, 0xa0U);
   }
 }

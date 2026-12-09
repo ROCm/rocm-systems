@@ -80,7 +80,7 @@ template <int Lanes, bool Gfx12, bool Exact = true, typename Call> void check_pa
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
       /*separately_tested_modifiers=*/0, /*status_free=*/true,
-      /*reports_status=*/Gfx12 && Exact);
+      /*status_noop_exact=*/false, /*reports_status=*/Gfx12 && Exact);
 }
 
 } // namespace
@@ -237,18 +237,16 @@ TEST(ConversionPackB32F16Gfx12, StatusRules) {
       {0x0001U, 0x7c00U, 0, 0},
   };
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
-      for (const auto &sample : cases) {
-        Registers<3, 32> r;
-        r.v[0][0] = sample.a;
-        r.v[1][0] = sample.b;
-        uint32_t status = 0x80U;
-        ASSERT_EQ(rj_arith_v_pack_b32_f16_w32_gfx12(cpu | semantics | sample.fp_flags, 1U, 0,
-                                                    r.v + 2, r.v, r.v + 1, &status),
-                  RJ_ARITH_SUCCESS);
-        EXPECT_EQ(status, 0x80U | sample.causes);
-      }
+    const uint64_t semantics = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    for (const auto &sample : cases) {
+      Registers<3, 32> r;
+      r.v[0][0] = sample.a;
+      r.v[1][0] = sample.b;
+      uint32_t status = 0x80U;
+      ASSERT_EQ(rj_arith_v_pack_b32_f16_w32_gfx12(cpu | semantics | sample.fp_flags, 1U, 0, r.v + 2,
+                                                  r.v, r.v + 1, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x80U | sample.causes);
     }
   }
 }

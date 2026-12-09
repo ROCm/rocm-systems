@@ -11,14 +11,6 @@ namespace rocjitsu::arith {
 
 enum class Unary { Trunc, Ceil, Rndne, Floor, Sqrt, Rcp, Rsq, Exp, Log, Fract, FrexpMant };
 
-// Historic CDNA SQRT Compatibility entry points. The suffix selects numeric policy.
-int cdna_sqrt_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t *const *d,
-                      const uint32_t *const *a, uint32_t *status);
-int cdna_sqrt_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t modifiers,
-                            uint32_t *const *d, const uint32_t *const *a, uint32_t *status);
-int cdna_sqrt_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t modifiers, uint32_t *const *d,
-                      const uint32_t *const *a, uint32_t *status);
-
 template <Unary Op>
 inline constexpr bool unary_flushes_f32 = Op == Unary::Sqrt || Op == Unary::Rcp ||
                                           Op == Unary::Rsq || Op == Unary::Exp || Op == Unary::Log;

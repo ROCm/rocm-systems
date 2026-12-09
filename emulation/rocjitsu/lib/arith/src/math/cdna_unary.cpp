@@ -6,7 +6,6 @@
 
 #include "common/sdwa_dispatch.h"
 #include "common/validation.h"
-#include "math/unary.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_math.h"
 
@@ -139,7 +138,7 @@ int rj_arith_v_sqrt_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t 
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *trapsts) {
   return sdwa_math<rocjitsu::arith::SdwaOutput::F32Nearest>(
-      rocjitsu::arith::cdna_sqrt_f32_w32, flags, exec_mask, instruction_flags, d, a, trapsts);
+      rj_arith_v_sqrt_f32_w32, flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 // Evaluate the inherited sqrt model for the selected lanes, preserving inactive outputs.
@@ -147,15 +146,15 @@ int rj_arith_v_sqrt_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t 
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *trapsts) {
   return sdwa_math<rocjitsu::arith::SdwaOutput::F32Nearest>(
-      rocjitsu::arith::cdna_sqrt_f32_w64, flags, exec_mask, instruction_flags, d, a, trapsts);
+      rj_arith_v_sqrt_f32_w64, flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 // Evaluate the inherited sqrt model for the selected lanes, preserving inactive outputs.
 int rj_arith_v_sqrt_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     uint32_t *excp_flag_user) {
-  return inherited_math(rocjitsu::arith::cdna_sqrt_f32_w32_gfx12, flags, exec_mask,
-                        instruction_flags, d, a, excp_flag_user);
+  return inherited_math(rj_arith_v_sqrt_f32_w32_gfx12, flags, exec_mask, instruction_flags, d, a,
+                        excp_flag_user);
 }
 
 // Evaluate the inherited exp model for the selected lanes, preserving inactive outputs.
@@ -302,15 +301,15 @@ int rj_arith_v_rsq_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t i
 int rj_arith_v_sqrt_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *trapsts) {
-  return gfx950_math<false, false, false, true>(rocjitsu::arith::cdna_sqrt_f32_w32, flags,
-                                                exec_mask, instruction_flags, d, a, trapsts);
+  return gfx950_math<false, false, false, true>(rj_arith_v_sqrt_f32_w32, flags, exec_mask,
+                                                instruction_flags, d, a, trapsts);
 }
 
 int rj_arith_v_sqrt_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *trapsts) {
-  return gfx950_math<false, false, false, true>(rocjitsu::arith::cdna_sqrt_f32_w64, flags,
-                                                exec_mask, instruction_flags, d, a, trapsts);
+  return gfx950_math<false, false, false, true>(rj_arith_v_sqrt_f32_w64, flags, exec_mask,
+                                                instruction_flags, d, a, trapsts);
 }
 
 int rj_arith_v_exp_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,

@@ -31,31 +31,27 @@ template <int Lanes, typename Call> void check_sqrt_null_status(Call sqrt, uint6
   using rocjitsu::arith::test::WaveMask;
   const auto exec = WaveMask<Lanes>(1) | (WaveMask<Lanes>(1) << (Lanes - 1));
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
-      SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics);
-      Registers<2, Lanes> r;
-      for (int lane = 0; lane < Lanes; ++lane) {
-        r.v[0][lane] = 0x41100000U;
-        r.v[1][lane] = 0xdeadbeefU;
-      }
-      const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
-      ASSERT_EQ(sqrt(cpu | semantics | guest, exec, 0, r.v + 1, r.v, nullptr),
-                strict ? RJ_ARITH_ERROR_INVALID_FLAGS : RJ_ARITH_SUCCESS);
-      for (int lane = 0; lane < Lanes; ++lane) {
-        const bool written = !strict && (lane == 0 || lane == Lanes - 1);
-        EXPECT_EQ(r.v[1][lane], written ? 0x40400000U : 0xdeadbeefU) << lane;
-        EXPECT_EQ(r.v[0][lane], 0x41100000U) << lane;
-      }
+    SCOPED_TRACE(::testing::Message() << cpu);
+    Registers<2, Lanes> r;
+    for (int lane = 0; lane < Lanes; ++lane) {
+      r.v[0][lane] = 0x41100000U;
+      r.v[1][lane] = 0xdeadbeefU;
+    }
+    ASSERT_EQ(sqrt(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | guest, exec, 0,
+                   r.v + 1, r.v, nullptr),
+              RJ_ARITH_ERROR_INVALID_FLAGS);
+    for (int lane = 0; lane < Lanes; ++lane) {
+      EXPECT_EQ(r.v[1][lane], 0xdeadbeefU) << lane;
+      EXPECT_EQ(r.v[0][lane], 0x41100000U) << lane;
     }
   }
 }
 
 } // namespace
 
-// Mode 3 rejects missing status storage; Compatibility without storage is numeric-only.
-// Pre-GFX12 entries get DX10_CLAMP_OFF so that Compatibility would otherwise report.
-TEST(RdnaSqrtF32, NullStatusRejectsMode3AndKeepsCompatibilityNumeric) {
+// Mode 3 rejects missing status storage before writing any destination lane.
+// Pre-GFX12 entries get DX10_CLAMP_OFF so that the lanes would otherwise report.
+TEST(RdnaSqrtF32, NullStatusRejectsMode3WithoutWrites) {
   check_sqrt_null_status<32>(rj_arith_v_sqrt_f32_w32, RJ_ARITH_FP_DX10_CLAMP_OFF);
   check_sqrt_null_status<32>(rj_arith_v_sqrt_f32_w32_gfx10, RJ_ARITH_FP_DX10_CLAMP_OFF);
   check_sqrt_null_status<32>(rj_arith_v_sqrt_f32_w32_gfx12, 0);
@@ -214,51 +210,48 @@ TEST(MathSqrtF32Gfx12, StatusRules) {
       {0x7fc00000U, 0, 0},
   };
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
-      for (const auto &sample : cases) {
-        Registers<2, 32> r;
-        r.v[0][0] = sample.input;
-        uint32_t status = 0x80U;
-        ASSERT_EQ(
-            rj_arith_v_sqrt_f32_w32_gfx12(cpu | semantics, 1U, sample.mode, r.v + 1, r.v, &status),
-            RJ_ARITH_SUCCESS);
-        EXPECT_EQ(status, 0x80U | sample.causes);
-      }
+    const uint64_t semantics = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    for (const auto &sample : cases) {
+      Registers<2, 32> r;
+      r.v[0][0] = sample.input;
+      uint32_t status = 0x80U;
+      ASSERT_EQ(
+          rj_arith_v_sqrt_f32_w32_gfx12(cpu | semantics, 1U, sample.mode, r.v + 1, r.v, &status),
+          RJ_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x80U | sample.causes);
     }
   }
 }
 
 // IEEE disables numerical scaling on pre-GFX12 RDNA. Its encoded OMOD still disables all causes.
+// CDNA SQRT entries do not inherit RDNA status and reject mode 3.
 TEST(MathSqrtF32, EncodedControlsAndCdnaIsolation) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (auto call :
          {rj_arith_v_sqrt_f32_w32_gfx10, rj_arith_v_sqrt_f32_w32, rj_arith_v_sqrt_f32_w32_gfx12}) {
       const bool gfx12 = call == rj_arith_v_sqrt_f32_w32_gfx12;
-      for (uint64_t semantics :
-           {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
-        for (bool dx10_off : {false, true}) {
-          if (gfx12 && dx10_off) {
-            continue;
-          }
-          const uint64_t flags =
-              cpu | semantics | RJ_ARITH_FP_IEEE_MODE | (dx10_off ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
-          for (uint32_t modifier : {0U, RJ_ARITH_ALU_OMOD_2, RJ_ARITH_ALU_CLAMP}) {
-            Registers<2, 32> r;
-            r.v[0][0] = 0x40000000U;
-            r.v[0][1] = 0x7f800001U;
-            r.v[0][2] = 0x80000001U;
-            uint32_t status = 0x80U;
-            ASSERT_EQ(call(flags, 7, modifier, r.v, r.v, &status), RJ_ARITH_SUCCESS);
-            const uint32_t causes = modifier == RJ_ARITH_ALU_CLAMP || (!gfx12 && !dx10_off) ? 0
-                                    : modifier == RJ_ARITH_ALU_OMOD_2 ? (gfx12 ? 1U : 0U)
-                                                                      : 0x21U;
-            EXPECT_EQ(status, 0x80U | causes);
-            EXPECT_EQ(r.v[0][0], modifier == RJ_ARITH_ALU_CLAMP ? 0x3f800000U
-                                 : gfx12 && modifier            ? 0x403504f3U
-                                                                : 0x3fb504f3U);
-          }
+      const uint64_t semantics = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      for (bool dx10_off : {false, true}) {
+        if (gfx12 && dx10_off) {
+          continue;
+        }
+        const uint64_t flags =
+            cpu | semantics | RJ_ARITH_FP_IEEE_MODE | (dx10_off ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
+        for (uint32_t modifier : {0U, RJ_ARITH_ALU_OMOD_2, RJ_ARITH_ALU_CLAMP}) {
+          Registers<2, 32> r;
+          r.v[0][0] = 0x40000000U;
+          r.v[0][1] = 0x7f800001U;
+          r.v[0][2] = 0x80000001U;
+          uint32_t status = 0x80U;
+          ASSERT_EQ(call(flags, 7, modifier, r.v, r.v, &status), RJ_ARITH_SUCCESS);
+          const uint32_t causes = modifier == RJ_ARITH_ALU_CLAMP || (!gfx12 && !dx10_off) ? 0
+                                  : modifier == RJ_ARITH_ALU_OMOD_2 ? (gfx12 ? 1U : 0U)
+                                                                    : 0x21U;
+          EXPECT_EQ(status, 0x80U | causes);
+          EXPECT_EQ(r.v[0][0], modifier == RJ_ARITH_ALU_CLAMP ? 0x3f800000U
+                               : gfx12 && modifier            ? 0x403504f3U
+                                                              : 0x3fb504f3U);
         }
       }
     }
@@ -268,10 +261,13 @@ TEST(MathSqrtF32, EncodedControlsAndCdnaIsolation) {
       r.v[0][0] = 0x80000001U;
       r.v[0][1] = 0x40000000U;
       uint32_t status = 0x80U;
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, 3, RJ_ARITH_ALU_CLAMP, r.v + 1, r.v,
+      EXPECT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 3, 0, r.v + 1, r.v,
                      &status),
-                RJ_ARITH_SUCCESS);
-      EXPECT_EQ(status, 0x81U);
+                call == rj_arith_v_sqrt_f32_w32_gfx950 ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                                                       : RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+      EXPECT_EQ(status, 0x80U);
+      EXPECT_EQ(r.v[1][0], 0xdeadbeefU);
+      EXPECT_EQ(r.v[1][1], 0xdeadbeefU);
     }
   }
 }
@@ -287,10 +283,9 @@ template <int Lanes, typename Call> void check_sqrt_dpp(Call call, bool gfx12) {
   constexpr uint32_t sentinel = 0x40400000;
   const unsigned last_row = 1u << (base / 16);
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-          RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
-      const bool report = semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                               RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      const bool report = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
       const uint64_t flags =
           cpu | semantics | RJ_ARITH_FP_IEEE_MODE | (gfx12 ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF);
       SCOPED_TRACE(::testing::Message() << Lanes << '/' << gfx12 << '/' << cpu << '/' << semantics);

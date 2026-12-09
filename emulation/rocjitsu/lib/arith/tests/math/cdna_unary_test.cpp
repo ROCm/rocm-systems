@@ -8,7 +8,6 @@
 #include "common/registers.h"
 #include "common/semantics.h"
 #include "common/wave.h"
-#include "math/unary.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_math.h"
 
@@ -159,9 +158,9 @@ TEST(CdnaMath, Rsq) {
 }
 
 TEST(CdnaMath, Sqrt) {
-  check_inherited<32>(rj_arith_v_sqrt_f32_w32_gfx942, rocjitsu::arith::cdna_sqrt_f32_w32);
-  check_inherited<64>(rj_arith_v_sqrt_f32_w64_gfx942, rocjitsu::arith::cdna_sqrt_f32_w64);
-  check_inherited<32>(rj_arith_v_sqrt_f32_w32_gfx1250, rocjitsu::arith::cdna_sqrt_f32_w32_gfx12);
+  check_inherited<32>(rj_arith_v_sqrt_f32_w32_gfx942, rj_arith_v_sqrt_f32_w32);
+  check_inherited<64>(rj_arith_v_sqrt_f32_w64_gfx942, rj_arith_v_sqrt_f32_w64);
+  check_inherited<32>(rj_arith_v_sqrt_f32_w32_gfx1250, rj_arith_v_sqrt_f32_w32_gfx12);
 }
 
 TEST(CdnaMath, Exp) {
@@ -406,10 +405,8 @@ TEST(CdnaMath, Gfx950ExactAndQualification) {
   check_gfx950<64, true, false>(rj_arith_v_rcp_f32_w64_gfx950, rj_arith_v_rcp_f32_w64);
   check_gfx950<32, false, false>(rj_arith_v_rsq_f32_w32_gfx950, rj_arith_v_rsq_f32_w32);
   check_gfx950<64, false, false>(rj_arith_v_rsq_f32_w64_gfx950, rj_arith_v_rsq_f32_w64);
-  check_gfx950<32, false, false>(rj_arith_v_sqrt_f32_w32_gfx950,
-                                 rocjitsu::arith::cdna_sqrt_f32_w32);
-  check_gfx950<64, false, false>(rj_arith_v_sqrt_f32_w64_gfx950,
-                                 rocjitsu::arith::cdna_sqrt_f32_w64);
+  check_gfx950<32, false, false>(rj_arith_v_sqrt_f32_w32_gfx950, rj_arith_v_sqrt_f32_w32);
+  check_gfx950<64, false, false>(rj_arith_v_sqrt_f32_w64_gfx950, rj_arith_v_sqrt_f32_w64);
   check_gfx950<32, true, false>(rj_arith_v_exp_f32_w32_gfx950, rj_arith_v_exp_f32_w32);
   check_gfx950<64, true, false>(rj_arith_v_exp_f32_w64_gfx950, rj_arith_v_exp_f32_w64);
   check_gfx950<32, false, false>(rj_arith_v_log_f32_w32_gfx950, rj_arith_v_log_f32_w32);
