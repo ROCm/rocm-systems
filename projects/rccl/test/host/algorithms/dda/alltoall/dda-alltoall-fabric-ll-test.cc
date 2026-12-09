@@ -247,7 +247,8 @@ TEST_F(DdaAlltoallFabricLLMicrotest, Eligible_IpcNeedsTheLLRegionAndTheWideWindo
     comm().nNodes = missing == 2 ? 2 : comm().nNodes;
     comm().ddaIpcMemHandler = missing == 3 ? nullptr : comm().ddaIpcMemHandler;
     comm().ddaLLEpochLen = missing == 4 ? 0 : comm().ddaLLEpochLen;
-    EXPECT_FALSE(Eligible(128)) << "missing " << missing;
+    // 4 KiB total at any rank count, so the window stub admits it and only the missing resource can refuse it.
+    EXPECT_FALSE(Eligible((4u << 10) / (sizeof(float) * comm().nRanks))) << "missing " << missing;
   }
 }
 
