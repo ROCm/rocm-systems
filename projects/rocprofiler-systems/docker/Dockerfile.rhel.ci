@@ -91,6 +91,7 @@ RUN if [ -n "${ROCM_VERSION}" ] && [ "${ROCM_VERSION}" != "0.0" ]; then \
             tar -xzf "/tmp/${TARBALL}" -C /tmp/rocm-extract && \
             rm -f "/tmp/${TARBALL}" && \
             if [ -d /tmp/rocm-extract/bin ] && [ -d /tmp/rocm-extract/lib ]; then \
+                rm -rf /opt/rocm && \
                 mv /tmp/rocm-extract /opt/rocm; \
             else \
                 echo "Error: unexpected TheRock tarball layout (expected bin/ and lib/ at the top level). Extracted:" >&2; \
