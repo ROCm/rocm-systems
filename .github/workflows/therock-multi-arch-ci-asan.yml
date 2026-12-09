@@ -9,8 +9,8 @@
 # normal runner (linux-gfx90a-1gpu-ossci-rocm). ci:gfx90a forces the gfx90a
 # tests on a pull request.
 #
-# The build covers every stage except math-libs (and fortran-bindings, which
-# wraps the math libraries). With no test:* label, TheRock tests every
+# The build covers every Linux stage except math-libs (and fortran-bindings,
+# which wraps the math libraries). With no test:* label, TheRock tests every
 # component the built stages provide. See ROCm/TheRock#7202.
 #
 # For scheduled nightly runs with full ASAN, see therock-multi-arch-ci-asan-nightly.yml.
@@ -75,8 +75,10 @@ jobs:
       run_rocm_tests: true
       pull_request_opt_out_label: "ci:no-host-asan"
       pull_request_opt_in_label: "ci:host-asan"
-      # Every stage in BUILD_TOPOLOGY.toml except math-libs and fortran-bindings.
-      build_stages: "compiler-runtime,emulation,wsl-rocdxg,runtime-tests,comm-libs,cv-libs,storage-libs,debug-tools,dctools-core,profiler-apps,media-libs"
+      # Every stage in BUILD_TOPOLOGY.toml except math-libs, fortran-bindings
+      # (wraps the math libraries) and wsl-rocdxg (WSL-only, builds on a
+      # Windows runner and has no tests).
+      build_stages: "compiler-runtime,emulation,runtime-tests,comm-libs,cv-libs,storage-libs,debug-tools,dctools-core,profiler-apps,media-libs"
       # Python/PyTorch/JAX builds are not supported with ASAN yet
       build_python_packages: false
       build_pytorch: false
