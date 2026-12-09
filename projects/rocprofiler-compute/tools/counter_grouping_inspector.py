@@ -43,11 +43,14 @@ if str(_SRC_DIR) not in sys.path:
 
 # Import from existing modules to maintain single source of truth
 import config
-from rocprof_compute_soc.soc_base import (
-    OmniSoC_Base,
-    is_tcc_channel_counter,
-    iter_analysis_config_metrics,
+from rocprof_compute_soc.metric_library.loader import (
+    METRIC_LIBRARY_PARENT_ARCH,
+    Collectables,
+    MetricLibrary,
+    default_metric_library_dir,
 )
+from rocprof_compute_soc.metric_views.loader import load_views, view_metric_ids
+from rocprof_compute_soc.soc_base import OmniSoC_Base, is_tcc_channel_counter
 from utils.counters.allocator import metric_counter_sets, reads_one_pass
 from utils.counters.counter_file import (
     CounterFile,
@@ -56,7 +59,7 @@ from utils.counters.counter_file import (
 from utils.logger import console_error
 from utils.mi_gpu_spec import mi_gpu_specs
 from utils.utils_common import canonical_config_arch
-from utils.utils_counter_defs import BLOCK_REMAP, Collectables
+from utils.utils_counter_defs import BLOCK_REMAP
 
 
 def _counter_display_ip_prefix(counter: str) -> str:
@@ -263,7 +266,6 @@ def _bucket_counter_sets(
 
 def generate_bucket_metrics(
     output_files: list[CounterFile],
-    config_dir: Path,
     arch: str,
 ) -> str:
     """Generate metrics that span multiple buckets as a string.
@@ -275,21 +277,21 @@ def generate_bucket_metrics(
     bucket_counters = _bucket_counter_sets(output_files)
     plan_counters = set().union(*bucket_counters.values())
 
-    multi_rows: list[tuple[str, str, int, str, int, str]] = []
-    single_rows: list[tuple[str, str, int, str, str]] = []
-    total_metrics = 0
+    multi_rows: list[tuple[str, str, int, str]] = []
+    single_rows: list[tuple[str, str, str]] = []
 
     collectables = Collectables.of_arch(arch)
     config_arch = canonical_config_arch(arch)
-    for metric in iter_analysis_config_metrics(config_dir / config_arch, set()):
-        total_metrics += 1
-        metric_sets = metric_counter_sets(
-            [metric.expressions], collectables, plan_counters
-        )
+    library = MetricLibrary.load(default_metric_library_dir(), arch)
+    metric_ids = view_metric_ids(load_views(arch))
+    total_metrics = len(metric_ids)
+    for metric_id in metric_ids:
+        expressions = library.counter_expressions(metric_id)
+        name = library.metrics[metric_id]["name"]
+        metric_sets = metric_counter_sets([expressions], collectables, plan_counters)
         if not metric_sets:
             continue
         metric_set = metric_sets[0]
-        panel_label = str(metric.table_id) if metric.table_id is not None else "-"
 
         # A counter can sit in several buckets, so a metric is single-pass
         # when one bucket holds all of its counters.
@@ -300,13 +302,11 @@ def generate_bucket_metrics(
         ]
         # A split metric reads each of its collectables from its own pass
         if holders or reads_one_pass(
-            metric.expressions, collectables, list(bucket_counters.values())
+            expressions, collectables, list(bucket_counters.values())
         ):
             single_rows.append((
-                metric.stem_id,
-                panel_label,
-                metric.metric_idx,
-                metric.metric_name,
+                metric_id,
+                name,
                 holders[0] if holders else "collectables",
             ))
             continue
@@ -315,14 +315,7 @@ def generate_bucket_metrics(
             for label, counters in bucket_counters.items()
             if metric_set & counters
         ]
-        multi_rows.append((
-            metric.stem_id,
-            panel_label,
-            metric.metric_idx,
-            metric.metric_name,
-            len(buckets),
-            ", ".join(buckets),
-        ))
+        multi_rows.append((metric_id, name, len(buckets), ", ".join(buckets)))
 
     multi_pct = (100.0 * len(multi_rows) / total_metrics) if total_metrics else 0.0
     single_pct = (100.0 * len(single_rows) / total_metrics) if total_metrics else 0.0
@@ -332,16 +325,16 @@ def generate_bucket_metrics(
         f"({len(multi_rows)} of {total_metrics} metrics, {multi_pct:.1f}%)\n"
     )
     buf.write(
-        "Lists every arch config metric that reads a collected counter. Buckets "
-        "are the ones holding any of its counters.\n"
+        "Lists every metric of the arch's views that reads a collected counter. "
+        "Buckets are the ones holding any of its counters.\n"
     )
-    buf.write(f"Config tree: {config_dir / config_arch}\n")
+    buf.write(f"Views: {config.metric_views_dir / config_arch}\n")
 
     if multi_rows:
         # Calculate column widths
-        headers = ["File", "Panel", "Idx", "Metric name", "#Bkts", "Buckets"]
+        headers = ["Metric id", "Metric name", "#Bkts", "Buckets"]
         widths = [len(h) for h in headers]
-        str_rows = [[r[0], r[1], str(r[2]), r[3], str(r[4]), r[5]] for r in multi_rows]
+        str_rows = [[r[0], r[1], str(r[2]), r[3]] for r in multi_rows]
         for row in str_rows:
             for i, cell in enumerate(row):
                 widths[i] = max(widths[i], len(cell))
@@ -368,14 +361,14 @@ def generate_bucket_metrics(
         f"({len(single_rows)} of {total_metrics} metrics, {single_pct:.1f}%)\n"
     )
     buf.write(
-        "Lists every arch config metric that reads a collected counter. Bucket "
-        "is the first one holding all of its counters.\n"
+        "Lists every metric of the arch's views that reads a collected counter. "
+        "Bucket is the first one holding all of its counters.\n"
     )
 
     if single_rows:
-        headers = ["File", "Panel", "Idx", "Metric name", "Bucket"]
+        headers = ["Metric id", "Metric name", "Bucket"]
         widths = [len(h) for h in headers]
-        str_rows = [[r[0], r[1], str(r[2]), r[3], r[4]] for r in single_rows]
+        str_rows = [list(r) for r in single_rows]
         for row in str_rows:
             for i, cell in enumerate(row):
                 widths[i] = max(widths[i], len(cell))
@@ -402,17 +395,15 @@ def generate_bucket_metrics(
 
 def print_bucket_metrics(
     output_files: list[CounterFile],
-    config_dir: Path,
     arch: str,
 ) -> None:
     """Print metrics that span multiple buckets."""
-    output = generate_bucket_metrics(output_files, config_dir, arch)
+    output = generate_bucket_metrics(output_files, arch)
     print(output, end="")
 
 
 def render_perfmon_plan_svg(
     output_files: list[CounterFile],
-    config_dir: Path,
     arch: str,
     title: str = "Perfmon Bucket Plan",
 ) -> str:
@@ -470,7 +461,7 @@ def render_perfmon_plan_svg(
     console.print(_format_display_column_comments())
     console.print()
 
-    metrics_output = generate_bucket_metrics(output_files, config_dir, arch)
+    metrics_output = generate_bucket_metrics(output_files, arch)
     console.print(metrics_output)
 
     return console.export_svg(title=title)
@@ -543,8 +534,6 @@ Examples:
     )
     args = parser.parse_args()
 
-    config_dir = config.analysis_configs_dir
-
     arch = args.arch
 
     # Get perfmon config from mi_gpu_specs (single source of truth)
@@ -552,11 +541,9 @@ Examples:
     if not perfmon_config:
         console_error(f"Error: No perfmon config found for architecture: {arch}")
 
-    config_arch_name = canonical_config_arch(arch)
-    config_arch_path = config_dir / config_arch_name
-    if not config_arch_path.is_dir():
+    if canonical_config_arch(arch) not in METRIC_LIBRARY_PARENT_ARCH:
         console_error(
-            f"Error: Architecture config directory not found: {config_arch_path}"
+            f"Error: No metric library or metric views for architecture: {arch}"
         )
 
     with tempfile.TemporaryDirectory(prefix="rocprof_counter_inspector_") as tmpdir:
@@ -581,13 +568,12 @@ Examples:
                     print(f"  - {name}")
                 print()
 
-        _emit_inspector_output(args, output_files, config_dir, arch)
+        _emit_inspector_output(args, output_files, arch)
 
 
 def _emit_inspector_output(
     args: argparse.Namespace,
     output_files: list[CounterFile],
-    config_dir: Path,
     arch: str,
 ) -> None:
     """Write or print bucket plan and multi-bucket metrics (stdout or --output)."""
@@ -598,7 +584,7 @@ def _emit_inspector_output(
 
         if suffix == ".svg":
             try:
-                svg_content = render_perfmon_plan_svg(output_files, config_dir, arch)
+                svg_content = render_perfmon_plan_svg(output_files, arch)
                 output_path.write_text(svg_content, encoding="utf-8")
             except OSError as exc:
                 console_error(
@@ -607,7 +593,7 @@ def _emit_inspector_output(
             print(f"SVG saved to {output_path}")
         elif suffix == ".txt":
             bucket_output = generate_bucket_plan(output_files, arch)
-            metrics_output = generate_bucket_metrics(output_files, config_dir, arch)
+            metrics_output = generate_bucket_metrics(output_files, arch)
             try:
                 output_path.write_text(
                     bucket_output + metrics_output,
@@ -626,10 +612,10 @@ def _emit_inspector_output(
             )
             print("Falling back to stdout output.\n", file=sys.stderr)
             print_bucket_plan(output_files, arch)
-            print_bucket_metrics(output_files, config_dir, arch)
+            print_bucket_metrics(output_files, arch)
     else:
         print_bucket_plan(output_files, arch)
-        print_bucket_metrics(output_files, config_dir, arch)
+        print_bucket_metrics(output_files, arch)
 
 
 if __name__ == "__main__":

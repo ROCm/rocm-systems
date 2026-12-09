@@ -9,12 +9,12 @@ gl2.atomic_req:
 gl2.ea_rd_req_dram:
   name: EA Read Requests (DRAM)
   formula: SUM(GL2C_EA_RDREQ_DRAM_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: (Requests + $normUnit)
   description: Number of GL2 read requests sent through the EA toward system memory.
 gl2.ea_wr_req_dram:
   name: EA Write Requests (DRAM)
   formula: SUM(GL2C_EA_WRREQ_DRAM_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: (Requests + $normUnit)
   description: Number of GL2 write requests sent through the EA toward system memory.
 gl2.fabric_rd_bw:
   name: GL2-Fabric Read Bandwidth
@@ -39,7 +39,6 @@ gl2.hit_rate:
   formula: 100 * SUM(GL2C_HIT_sum) / SUM(GL2C_HIT_sum + GL2C_MISS_sum)
   unit: Percent
   description: Percentage of GL2 cache requests that hit in the cache.
-  peak: 100
 gl2.hits:
   name: GL2 Cache Hits
   formula: SUM(GL2C_HIT_sum) / SUM($denom)
