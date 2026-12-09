@@ -64,7 +64,7 @@ function(generic_package)
         if("${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${BUILD_TYPE_UPPER}}" MATCHES "(^| )-O([1-3sgz]|fast)?( |$)")
             set(FORTIFY_FLAG " -D_FORTIFY_SOURCE=2")
         endif()
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}${FORTIFY_FLAG} -fstack-protector-all -Wcast-align" PARENT_SCOPE)
+        string(APPEND CMAKE_CXX_FLAGS "${FORTIFY_FLAG} -fstack-protector-all -Wcast-align")
         ## More security breach mitigation flags
         set(HARDENING_LDFLAGS "${HARDENING_LDFLAGS} -Wl,-z,noexecstack -Wl,-z,relro -Wl,-z,now")
         string(APPEND CMAKE_EXE_LINKER_FLAGS " ${HARDENING_LDFLAGS}")
@@ -73,12 +73,15 @@ function(generic_package)
         include(CheckCXXCompilerFlag)
         check_cxx_compiler_flag("-Wtrampolines" CXX_SUPPORTS_WTRAMPOLINES)
         if(CXX_SUPPORTS_WTRAMPOLINES)
-            set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wtrampolines" PARENT_SCOPE)
+            string(APPEND CMAKE_CXX_FLAGS " -Wtrampolines")
         endif()
         check_cxx_compiler_flag("-Werror=stringop-overflow" CXX_SUPPORTS_STRINGOP_OVERFLOW)
         if(CXX_SUPPORTS_STRINGOP_OVERFLOW)
-            set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Werror=stringop-overflow" PARENT_SCOPE)
+            string(APPEND CMAKE_CXX_FLAGS " -Werror=stringop-overflow")
         endif()
+        # Export once: set(... PARENT_SCOPE) leaves this function's copy
+        # unchanged, so a write per flag would keep only the last flag.
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}" PARENT_SCOPE)
     endif()
 
     # Clang does not set the build-id
@@ -87,9 +90,7 @@ function(generic_package)
         string(APPEND CMAKE_EXE_LINKER_FLAGS " -Wl,--build-id=sha1")
         string(APPEND CMAKE_SHARED_LINKER_FLAGS " -Wl,--build-id=sha1")
     endif()
-    # Export the linker flags once: set(... PARENT_SCOPE) leaves this
-    # function's copy unchanged, so per-block writes keep only the last one,
-    # as the CMAKE_CXX_FLAGS writes above still do.
+    # Export the linker flags once too, for the same reason.
     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS}" PARENT_SCOPE)
     set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS}" PARENT_SCOPE)
 
