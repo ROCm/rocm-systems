@@ -1289,8 +1289,7 @@ void VWmmaF1616x16x32F16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.neg_hi & 4) {
     controls |= RJ_ARITH_WMMA_ABS_C;
   }
-  if (!src2_off &&
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+  if (!src2_off) {
     const_acc = amdgpu::dot_packed16::inline_word<false>(const_acc, inst_.src2);
   }
   uint64_t flags = cu.arithmetic_flags();
@@ -1390,8 +1389,7 @@ void VWmmaBf1616x16x32Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.neg_hi & 4) {
     controls |= RJ_ARITH_WMMA_ABS_C;
   }
-  if (!src2_off &&
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+  if (!src2_off) {
     const_acc = amdgpu::dot_packed16::inline_word<true>(const_acc, inst_.src2);
   }
   uint64_t flags = cu.arithmetic_flags();
@@ -1912,8 +1910,7 @@ void VWmmaF1616x16x64Fp8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.neg_hi & 4) {
     controls |= RJ_ARITH_WMMA_ABS_C;
   }
-  if (!src2_off &&
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+  if (!src2_off) {
     const_acc = amdgpu::dot_packed16::inline_word<false>(const_acc, inst_.src2);
   }
   uint64_t flags = cu.arithmetic_flags();
@@ -1966,8 +1963,7 @@ void VWmmaF1616x16x64Fp8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.neg_hi & 4) {
     controls |= RJ_ARITH_WMMA_ABS_C;
   }
-  if (!src2_off &&
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+  if (!src2_off) {
     const_acc = amdgpu::dot_packed16::inline_word<false>(const_acc, inst_.src2);
   }
   uint64_t flags = cu.arithmetic_flags();
@@ -2020,8 +2016,7 @@ void VWmmaF1616x16x64Bf8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.neg_hi & 4) {
     controls |= RJ_ARITH_WMMA_ABS_C;
   }
-  if (!src2_off &&
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+  if (!src2_off) {
     const_acc = amdgpu::dot_packed16::inline_word<false>(const_acc, inst_.src2);
   }
   uint64_t flags = cu.arithmetic_flags();
@@ -2074,8 +2069,7 @@ void VWmmaF1616x16x64Bf8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.neg_hi & 4) {
     controls |= RJ_ARITH_WMMA_ABS_C;
   }
-  if (!src2_off &&
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+  if (!src2_off) {
     const_acc = amdgpu::dot_packed16::inline_word<false>(const_acc, inst_.src2);
   }
   uint64_t flags = cu.arithmetic_flags();
@@ -2734,8 +2728,7 @@ void VWmmaF1616x16x128Fp8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.neg_hi & 4) {
     controls |= RJ_ARITH_WMMA_ABS_C;
   }
-  if (!src2_off &&
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+  if (!src2_off) {
     const_acc = amdgpu::dot_packed16::inline_word<false>(const_acc, inst_.src2);
   }
   uint64_t flags = cu.arithmetic_flags();
@@ -2788,8 +2781,7 @@ void VWmmaF1616x16x128Fp8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.neg_hi & 4) {
     controls |= RJ_ARITH_WMMA_ABS_C;
   }
-  if (!src2_off &&
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+  if (!src2_off) {
     const_acc = amdgpu::dot_packed16::inline_word<false>(const_acc, inst_.src2);
   }
   uint64_t flags = cu.arithmetic_flags();
@@ -2842,8 +2834,7 @@ void VWmmaF1616x16x128Bf8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.neg_hi & 4) {
     controls |= RJ_ARITH_WMMA_ABS_C;
   }
-  if (!src2_off &&
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+  if (!src2_off) {
     const_acc = amdgpu::dot_packed16::inline_word<false>(const_acc, inst_.src2);
   }
   uint64_t flags = cu.arithmetic_flags();
@@ -2896,8 +2887,7 @@ void VWmmaF1616x16x128Bf8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.neg_hi & 4) {
     controls |= RJ_ARITH_WMMA_ABS_C;
   }
-  if (!src2_off &&
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+  if (!src2_off) {
     const_acc = amdgpu::dot_packed16::inline_word<false>(const_acc, inst_.src2);
   }
   uint64_t flags = cu.arithmetic_flags();

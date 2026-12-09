@@ -390,18 +390,9 @@ def gen_mfma(ctx: ExecuteContext) -> str:
         else:
             controls = 'inst_.blgp'
         outputs = M * N * B // 32
-        L.append(
-            '  const bool compatibility = (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK)'
-        )
-        L.append('      == RJ_ARITH_SEMANTICS_COMPATIBILITY;')
-        L.append('  // Preserve legacy FP32 widening only in Compatibility.')
         L.append('  std::optional<uint64_t> inline_c;')
         L.append(f'  if (!{s2}.decoded_vgpr()) {{')
-        L.append('    inline_c = compatibility')
-        L.append(
-            '        ? std::bit_cast<uint64_t>(double(std::bit_cast<float>(const_acc)))'
-        )
-        L.append(f'        : amdgpu::RegisterAccess(wf).read_scalar64({s2});')
+        L.append(f'    inline_c = amdgpu::RegisterAccess(wf).read_scalar64({s2});')
         L.append('  }')
         L.append(
             f'  amdgpu::arith::exec_dense_fp_matrix<2, {outputs}, 64, {outputs}, false, true>('
@@ -659,10 +650,7 @@ def gen_mfma(ctx: ExecuteContext) -> str:
         factors = 2 if is_split_f32 else K // 8 if is_split_f8 else 8
         if result_type in ('F16', 'BF16'):
             bf16 = 'true' if result_type == 'BF16' else 'false'
-            L.append('  if (!src2_off &&')
-            L.append(
-                '      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {'
-            )
+            L.append('  if (!src2_off) {')
             L.append(
                 f'    const_acc = amdgpu::dot_packed16::inline_word<{bf16}>(const_acc, inst_.src2);'
             )

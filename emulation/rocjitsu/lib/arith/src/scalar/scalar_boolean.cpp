@@ -16,7 +16,6 @@
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_and_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                        uint32_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -37,7 +36,6 @@ int rj_arith_s_and_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_and_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t a,
                        uint64_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -58,7 +56,6 @@ int rj_arith_s_and_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_or_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                       uint32_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -79,7 +76,6 @@ int rj_arith_s_or_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, u
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_or_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t a,
                       uint64_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -100,7 +96,6 @@ int rj_arith_s_or_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, u
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_xor_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                        uint32_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -121,7 +116,6 @@ int rj_arith_s_xor_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_xor_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t a,
                        uint64_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -142,7 +136,6 @@ int rj_arith_s_xor_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_nand_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                         uint32_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -163,7 +156,6 @@ int rj_arith_s_nand_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_nand_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t a,
                         uint64_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -184,7 +176,6 @@ int rj_arith_s_nand_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_nor_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                        uint32_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -205,7 +196,6 @@ int rj_arith_s_nor_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_nor_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t a,
                        uint64_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -226,7 +216,6 @@ int rj_arith_s_nor_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_xnor_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                         uint32_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -247,7 +236,6 @@ int rj_arith_s_xnor_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_xnor_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t a,
                         uint64_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -268,7 +256,6 @@ int rj_arith_s_xnor_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_and_not1_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                             uint32_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -289,7 +276,6 @@ int rj_arith_s_and_not1_b32(uint64_t flags, uint64_t instruction_flags, uint32_t
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_and_not1_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t a,
                             uint64_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -310,7 +296,6 @@ int rj_arith_s_and_not1_b64(uint64_t flags, uint64_t instruction_flags, uint64_t
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_or_not1_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                            uint32_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -331,7 +316,6 @@ int rj_arith_s_or_not1_b32(uint64_t flags, uint64_t instruction_flags, uint32_t 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_or_not1_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t a,
                            uint64_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -352,7 +336,6 @@ int rj_arith_s_or_not1_b64(uint64_t flags, uint64_t instruction_flags, uint64_t 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_not_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                        uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -373,7 +356,6 @@ int rj_arith_s_not_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_not_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t a,
                        uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -393,7 +375,6 @@ int rj_arith_s_not_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, 
 // Reverse the bits.
 // Return errors before changing outputs.
 int rj_arith_s_brev_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -411,7 +392,6 @@ int rj_arith_s_brev_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
 // Reverse the bits.
 // Return errors before changing outputs.
 int rj_arith_s_brev_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t a) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

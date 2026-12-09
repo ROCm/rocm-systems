@@ -579,4 +579,5 @@ hipGraphNodeGetLocalId
 hipGraphNodeGetToolsId
 hipGraphGetId
 hipGraphExecGetId
+hipGraphNodeGetParams
 @HSA_EXPORTS@

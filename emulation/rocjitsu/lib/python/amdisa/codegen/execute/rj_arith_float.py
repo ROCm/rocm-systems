@@ -62,7 +62,7 @@ CDNA_MATH_F32 = {
 }
 
 # These architectures inherit host FP64 reciprocal/root arithmetic, not an
-# empirically validated GPU model. Compatibility and Loose share that path.
+# empirically validated GPU model. Loose uses that path.
 CDNA_MATH_F64 = {'V_RCP_F64', 'V_RSQ_F64', 'V_SQRT_F64'}
 ROUNDING_F64 = {f'V_{op}_F64' for op in ('TRUNC', 'CEIL', 'RNDNE', 'FLOOR')}
 
@@ -648,12 +648,6 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         'RNDNE',
         'FRACT',
     }
-    # These legacy classifiers run on EXEC even when DPP suppresses the destination.
-    status_scope = (
-        ', /*compatibility_all_exec=*/true'
-        if mnemonic in {'V_RCP_IFLAG_F32', 'V_SQRT_F32'}
-        else ''
-    )
     helper = 'execute_float_unary32'
     receiver = 'wf'
     if arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2', 'cdna3', 'cdna4') and not is_vop3:
@@ -666,7 +660,7 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
     lines += [
         f'  amdgpu::arith::{helper}({receiver}, {wave_api(api, 32)}, {wave64},',
         f'      wf.cu().arithmetic_flags(), {modifiers},',
-        f'      {dst[0]}, {src[0]}, {str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()}, /*guest_rounding=*/{str(guest_rounding).lower()}{status_scope});',
+        f'      {dst[0]}, {src[0]}, {str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()}, /*guest_rounding=*/{str(guest_rounding).lower()});',
     ]
     return '\n'.join(lines)
 
@@ -721,16 +715,10 @@ def gen_float_unary32_rounding(ctx: ExecuteContext) -> str | None:
         'RNDNE',
         'FRACT',
     }
-    # These legacy classifiers run on EXEC even when DPP suppresses the destination.
-    status_scope = (
-        ', /*compatibility_all_exec=*/true'
-        if mnemonic in {'V_RCP_IFLAG_F32', 'V_SQRT_F32'}
-        else ''
-    )
     lines += [
         f'  amdgpu::arith::execute_float_unary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
         f'      wf.cu().arithmetic_flags(), {modifiers},',
-        f'      {dst[0]}, {src[0]}, {str((older and arch != "cdna5") or arch == "rdna3").lower()}, /*guest_rounding=*/{str(guest_rounding).lower()}{status_scope});',
+        f'      {dst[0]}, {src[0]}, {str((older and arch != "cdna5") or arch == "rdna3").lower()}, /*guest_rounding=*/{str(guest_rounding).lower()});',
     ]
     return '\n'.join(lines)
 
@@ -792,16 +780,10 @@ def gen_float_unary32_exponent(ctx: ExecuteContext) -> str | None:
         'RNDNE',
         'FRACT',
     }
-    # These legacy classifiers run on EXEC even when DPP suppresses the destination.
-    status_scope = (
-        ', /*compatibility_all_exec=*/true'
-        if mnemonic in {'V_RCP_IFLAG_F32', 'V_SQRT_F32'}
-        else ''
-    )
     lines += [
         f'  amdgpu::arith::execute_float_unary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
         f'      wf.cu().arithmetic_flags(), {modifiers},',
-        f'      {dst[0]}, {src[0]}, {str((inherited_exponent and arch != "cdna5") or arch == "rdna3").lower()}, /*guest_rounding=*/{str(guest_rounding).lower()}{status_scope});',
+        f'      {dst[0]}, {src[0]}, {str((inherited_exponent and arch != "cdna5") or arch == "rdna3").lower()}, /*guest_rounding=*/{str(guest_rounding).lower()});',
     ]
     return '\n'.join(lines)
 
@@ -867,16 +849,10 @@ def gen_float_unary32_mantissa(ctx: ExecuteContext) -> str | None:
         'RNDNE',
         'FRACT',
     }
-    # These legacy classifiers run on EXEC even when DPP suppresses the destination.
-    status_scope = (
-        ', /*compatibility_all_exec=*/true'
-        if mnemonic in {'V_RCP_IFLAG_F32', 'V_SQRT_F32'}
-        else ''
-    )
     lines += [
         f'  amdgpu::arith::execute_float_unary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
         f'      wf.cu().arithmetic_flags(), {modifiers},',
-        f'      {dst[0]}, {src[0]}, {str((legacy_mant and arch != "cdna5") or arch == "rdna3").lower()}, /*guest_rounding=*/{str(guest_rounding).lower()}{status_scope});',
+        f'      {dst[0]}, {src[0]}, {str((legacy_mant and arch != "cdna5") or arch == "rdna3").lower()}, /*guest_rounding=*/{str(guest_rounding).lower()});',
     ]
     return '\n'.join(lines)
 
@@ -946,16 +922,10 @@ def gen_float_unary32_fract(ctx: ExecuteContext) -> str | None:
         'RNDNE',
         'FRACT',
     }
-    # These legacy classifiers run on EXEC even when DPP suppresses the destination.
-    status_scope = (
-        ', /*compatibility_all_exec=*/true'
-        if mnemonic in {'V_RCP_IFLAG_F32', 'V_SQRT_F32'}
-        else ''
-    )
     lines += [
         f'  amdgpu::arith::execute_float_unary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
         f'      wf.cu().arithmetic_flags(), {modifiers},',
-        f'      {dst[0]}, {src[0]}, {str((legacy_fract and arch != "cdna5") or arch == "rdna3").lower()}, /*guest_rounding=*/{str(guest_rounding).lower()}{status_scope});',
+        f'      {dst[0]}, {src[0]}, {str((legacy_fract and arch != "cdna5") or arch == "rdna3").lower()}, /*guest_rounding=*/{str(guest_rounding).lower()});',
     ]
     return '\n'.join(lines)
 
@@ -1914,9 +1884,16 @@ def gen_scaled_narrow(ctx: ExecuteContext) -> str | None:
     pair_a = fp4 and stochastic and f32
     special_policy = f', false, true, {str(stochastic).lower()}' if fp4 else ''
     second = f'&{ctx.src_ops[1]}' if ternary else 'nullptr'
+    narrow = ''
+    if not f32 and source_bytes == '0xF':
+        bf16 = str(name.endswith('_BF16')).lower()
+        narrow = (
+            f', amdgpu::pk16_src_needs_narrowing(inst_.src0, '
+            f'{ctx.src_ops[0]}.size_bits()), {bf16}'
+        )
     lines += [
         f'  amdgpu::arith::execute_scaled_conversion<true, {str(ternary).lower()}, {str(pair_a).lower()}{special_policy}>(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
-        f'      flags, modifiers, {ctx.dst_ops[0]}, {ctx.src_ops[0]}, {second}, {ctx.src_ops[-1]}, {source_bytes or "0xF"}, destination_bytes);',
+        f'      flags, modifiers, {ctx.dst_ops[0]}, {ctx.src_ops[0]}, {second}, {ctx.src_ops[-1]}, {source_bytes or "0xF"}, destination_bytes{narrow});',
     ]
     return '\n'.join(lines)
 
@@ -2510,17 +2487,8 @@ def gen_older_ldexp32(ctx: ExecuteContext) -> str | None:
             '  amdgpu::arith::execute_float_binary32(wf, rj_arith_v_ldexp_f32_w32_gfx942,',
             '      rj_arith_v_ldexp_f32_w64_gfx942, wf.cu().arithmetic_flags(), modifiers,',
             f'      {ctx.dst_ops[0]}, {ctx.src_ops[0]}, {ctx.src_ops[1]},',
-            '      /*rdna3=*/true, /*compatibility_mul=*/false);',
+            '      /*rdna3=*/true);',
         ]
-    )
-
-
-def gfx1150_compatibility_api(api: str, width: int) -> str:
-    """Select the status wrapper only for Compatibility; retain shared exact numerics."""
-    return (
-        '((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) == '
-        'RJ_ARITH_SEMANTICS_COMPATIBILITY ? '
-        f'{wave_api(api + "_gfx1150", width)} : {wave_api(api, width)})'
     )
 
 
@@ -2635,10 +2603,9 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
                 f'      wf.cu().arithmetic_flags(), {modifiers}, {dst[0]}, {src[0]}, {src[1]});',
             ]
         )
-    gfx1150_status = arch == "rdna3_5" and mnemonic in ordinary
-    wave32 = gfx1150_compatibility_api(api, 32) if gfx1150_status else wave_api(api, 32)
-    wave64 = gfx1150_compatibility_api(api, 64) if gfx1150_status else wave_api(api, 64)
-    controls = f'/*rdna3=*/{str(arch in ("rdna3", "rdna3_5", "cdna1", "cdna3", "cdna4", *OLDER_BINARY_F32)).lower()}, /*compatibility_mul=*/{str(mnemonic == "V_MUL_F32" and not (gfx908 or gfx1150_status)).lower()}'
+    wave32 = wave_api(api, 32)
+    wave64 = wave_api(api, 64)
+    controls = f'/*rdna3=*/{str(arch in ("rdna3", "rdna3_5", "cdna1", "cdna3", "cdna4", *OLDER_BINARY_F32)).lower()}'
     helper, receiver = 'execute_float_binary32', 'wf'
     if arch in ('cdna3', 'cdna4') and not is_vop3:
         helper, receiver = 'execute_cdna_binary32', '*this, wf'
@@ -2791,9 +2758,8 @@ def gen_float_fma32(ctx: ExecuteContext) -> str | None:
             '      (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);',
         ]
         modifiers = 'modifiers'
-    gfx1150_status = arch == "rdna3_5" and mnemonic == "V_FMA_F32"
-    wave32 = gfx1150_compatibility_api(api, 32) if gfx1150_status else wave_api(api, 32)
-    wave64 = gfx1150_compatibility_api(api, 64) if gfx1150_status else wave_api(api, 64)
+    wave32 = wave_api(api, 32)
+    wave64 = wave_api(api, 64)
     lines += [
         f'  amdgpu::arith::execute_float_fma32<{str(dx9).lower()}>(wf,',
         f'      {wave32},',
