@@ -50,8 +50,8 @@ void WaveRaceState::beginRoutedIssue(const Instruction &inst) {
 void WaveRaceState::finishRoutedIssue() {
   routedInstruction = nullptr;
   routedChanges.clear();
-  for (const RoutedLdsWrite &write : routedLdsWrites) {
-    detector->recordLdsWrite(write.event, write.writeOrder);
+  for (RoutedLdsWrite &write : routedLdsWrites) {
+    detector->recordLdsWrite(write.event, write.writeOrder, std::move(write.storedBytes));
   }
   routedLdsWrites.clear();
 }
@@ -80,12 +80,13 @@ void WaveRaceState::cancelRoutedIssue(const Instruction &inst) {
   finishRoutedIssue();
 }
 
-void WaveRaceState::recordLdsWrite(EventId event, MemoryOrderClass writeOrder) {
+void WaveRaceState::recordLdsWrite(EventId event, MemoryOrderClass writeOrder,
+                                   std::shared_ptr<const LdsStoredBytes> storedBytes) {
   if (routedInstruction) {
-    routedLdsWrites.push_back({event, writeOrder});
+    routedLdsWrites.push_back({event, writeOrder, std::move(storedBytes)});
     return;
   }
-  detector->recordLdsWrite(event, writeOrder);
+  detector->recordLdsWrite(event, writeOrder, std::move(storedBytes));
 }
 
 void WaveRaceState::dispatch(const PendingWaitCount &wait_count) {
