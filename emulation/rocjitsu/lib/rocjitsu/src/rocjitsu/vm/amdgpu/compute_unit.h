@@ -212,10 +212,14 @@ public:
   static void report_memory_wait(void *context, const MemoryWaitScoreboard::Hazard &hazard);
 
   /// @brief Validate ISA support and CU resource limits without allocating execution state.
-  /// @details Shared with create() so validation-only callers apply the same checks.
+  /// @details Shared with create() so validation-only callers apply the same checks. The
+  /// architecture must be linked into the image with execution support: a concrete target
+  /// must implement execution, and without one the architecture's provider must support
+  /// execution, as must its default target when the architecture decodes per target.
   /// @param config CU configuration parameters.
   /// @param emit_error Destination for failure diagnostics. Omitting it discards the message.
-  /// @returns Success, or diagnosed failure for unsupported targets or resource limits.
+  /// @returns Success, or diagnosed failure for unsupported targets, architectures linked
+  /// only for decoding, or resource limits.
   static util::Result validate(const Config &config, util::DiagnosticEmitter emit_error = {});
 
   /// @brief Create a compute unit for the given architecture and execution mode.
