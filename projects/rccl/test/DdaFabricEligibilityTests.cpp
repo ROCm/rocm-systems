@@ -796,6 +796,7 @@ protected:
         if (!rcclParamDdaAgHier())
             GTEST_SKIP() << "hierarchical AllGather disabled (RCCL_DDA_AG_HIER=0)";
         mockComm_.comm.ddaHierScaleIn = 2;
+        mockComm_.comm.ddaHierNodeRanks = 8;
     }
     bool eligible(size_t sendcount, ncclDataType_t datatype = ncclFloat32)
     {
@@ -855,7 +856,8 @@ TEST_F(DdaFabricHierEligibilityTest, InPlace)
     EXPECT_TRUE(ncclAllGatherDdaFabricHierEligible(mockComm_.get(), recv + 3 * 16, recv, 4, ncclFloat32));
 }
 
-// The comm must split into two or more devices of 2 to 4 (kDdaAgHierMaxScaleIn) consecutive ranks.
+// The comm must split into nodes of consecutive ranks, each node into devices of 2 to 4 (kDdaAgHierMaxScaleIn)
+// consecutive ranks, with two or more devices in all.
 TEST_F(DdaFabricHierEligibilityTest, Topology)
 {
     constexpr int kMaxScaleIn = 4;
@@ -865,14 +867,39 @@ TEST_F(DdaFabricHierEligibilityTest, Topology)
     EXPECT_FALSE(eligible(4));
     mockComm_.comm.ddaHierScaleIn = kMaxScaleIn + 1;
     mockComm_.comm.nRanks = 2 * (kMaxScaleIn + 1);
+    mockComm_.comm.ddaHierNodeRanks = mockComm_.comm.nRanks;
     EXPECT_FALSE(eligible(4));
     mockComm_.comm.ddaHierScaleIn = kMaxScaleIn;
     mockComm_.comm.nRanks = 2 * kMaxScaleIn;
+    mockComm_.comm.ddaHierNodeRanks = mockComm_.comm.nRanks;
     EXPECT_TRUE(eligible(4));
     mockComm_.comm.nRanks = kMaxScaleIn;  // one device
+    mockComm_.comm.ddaHierNodeRanks = mockComm_.comm.nRanks;
     EXPECT_FALSE(eligible(4));
     mockComm_.comm.ddaHierScaleIn = 3;
     mockComm_.comm.nRanks = 8;  // not a whole number of devices
+    mockComm_.comm.ddaHierNodeRanks = 8;
+    EXPECT_FALSE(eligible(4));
+}
+
+// Eight ranks as four 2-rank devices, split into nodes of 8, 4 or 2 ranks.
+TEST_F(DdaFabricHierEligibilityTest, NodeLayout)
+{
+    mockComm_.comm.ddaHierScaleIn = 2;
+    mockComm_.comm.nRanks = 8;
+    mockComm_.comm.ddaHierNodeRanks = 8;  // one node
+    EXPECT_TRUE(eligible(4));
+    mockComm_.comm.ddaHierNodeRanks = 4;  // two nodes of two devices
+    EXPECT_TRUE(eligible(4));
+    mockComm_.comm.ddaHierNodeRanks = 2;  // four nodes of one device
+    EXPECT_TRUE(eligible(4));
+    mockComm_.comm.ddaHierNodeRanks = 0;  // node layout unknown
+    EXPECT_FALSE(eligible(4));
+    mockComm_.comm.ddaHierNodeRanks = 1;  // below one device
+    EXPECT_FALSE(eligible(4));
+    mockComm_.comm.ddaHierNodeRanks = 6;  // does not divide the comm
+    EXPECT_FALSE(eligible(4));
+    mockComm_.comm.ddaHierNodeRanks = 3;  // not a whole number of devices
     EXPECT_FALSE(eligible(4));
 }
 

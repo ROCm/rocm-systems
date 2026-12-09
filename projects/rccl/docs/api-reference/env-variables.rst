@@ -1868,8 +1868,12 @@ threshold table introduced for gfx1250.
     * - | ``RCCL_DDA_AG_HIER``
         | Controls the hierarchical DDA ``ncclAllGather`` on the gfx1250 fabric
           path in DPX mode. It handles unregistered buffers on communicators whose
-          ranks form two or more devices of consecutive ranks, and does not need
-          symmetric memory window registration. It runs ahead of the DDA LL128
+          ranks form nodes of consecutive ranks, each node a whole number of
+          devices of consecutive ranks, and does not need symmetric memory window
+          registration. It gathers in three levels: along the rails (the
+          same-position rank on every other node), then across the devices of the
+          node (scale-up), then across the virtual GPUs of each device (scale-in),
+          pipelined over chunks. It runs ahead of the DDA LL128
           tier inside the size window of the per-architecture table: from 32 MiB
           of total receive on communicators of up to 16 ranks and from 16 MiB
           above that, up to 1 GiB on communicators of fewer than 4 nodes and up

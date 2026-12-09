@@ -327,6 +327,49 @@ TEST(FabricInitHierScaleInMicrotest, TooFewRanksOrNoPeerInfo_ReturnsZero) {
 }
 
 // ---------------------------------------------------------------------------
+// ddaFabricHierNodeRanks
+// ---------------------------------------------------------------------------
+
+// Each entry is a rank's host hash; the node size is asked for the given ranks per device.
+int HierNodeRanksOf(const std::vector<uint64_t>& hosts, int scaleIn) {
+  std::vector<ncclPeerInfo> peers(hosts.size());
+  for (size_t r = 0; r < hosts.size(); ++r) peers[r].hostHash = hosts[r];
+  auto comm = std::make_unique<ncclComm>();
+  comm->nRanks = static_cast<int>(hosts.size());
+  comm->peerInfo = peers.data();
+  return ddaFabricHierNodeRanks(comm.get(), scaleIn);
+}
+
+TEST(FabricInitHierNodeRanksMicrotest, EqualNodesOfWholeDevices_ReturnsRanksPerNode) {
+  // Two nodes of four DPX devices (8 ranks each).
+  EXPECT_EQ(HierNodeRanksOf({1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2}, 2), 8);
+  // One node holds every rank.
+  EXPECT_EQ(HierNodeRanksOf({1, 1, 1, 1, 1, 1, 1, 1}, 2), 8);
+  // Three nodes of two devices of two ranks.
+  EXPECT_EQ(HierNodeRanksOf({1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3}, 2), 4);
+}
+
+TEST(FabricInitHierNodeRanksMicrotest, UnevenOrInterleavedNodes_ReturnsZero) {
+  // Nodes of unequal size.
+  EXPECT_EQ(HierNodeRanksOf({1, 1, 1, 1, 2, 2, 2, 2, 2, 2}, 2), 0);
+  // Node size not a whole number of devices.
+  EXPECT_EQ(HierNodeRanksOf({1, 1, 1, 2, 2, 2}, 2), 0);
+  // A node boundary inside a block of the first node's size.
+  EXPECT_EQ(HierNodeRanksOf({1, 1, 1, 1, 2, 2, 1, 1}, 2), 0);
+  EXPECT_EQ(HierNodeRanksOf({1, 1, 1, 1, 2, 2, 1, 1, 1, 1, 2, 2}, 2), 0);
+}
+
+TEST(FabricInitHierNodeRanksMicrotest, NoPeerInfoOrNoScaleIn_ReturnsZero) {
+  EXPECT_EQ(HierNodeRanksOf({1, 1, 1, 1}, 0), 0);
+  EXPECT_EQ(HierNodeRanksOf({1, 1, 1, 1}, 1), 0);
+  EXPECT_EQ(HierNodeRanksOf({1, 1, 1}, 2), 0);  // fewer than two devices
+  auto comm = std::make_unique<ncclComm>();
+  comm->nRanks = 8;
+  comm->peerInfo = nullptr;
+  EXPECT_EQ(ddaFabricHierNodeRanks(comm.get(), 2), 0);
+}
+
+// ---------------------------------------------------------------------------
 // ncclDdaFabricCommInit: success
 // ---------------------------------------------------------------------------
 

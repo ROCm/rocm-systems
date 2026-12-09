@@ -74,11 +74,13 @@ static inline size_t ddaAllGatherFabricHierWindowLines(const ncclComm* comm, siz
   return std::min(nLines, scratchLines / (2 * nRanks));
 }
 
-// The comm splits into two or more devices of scaleIn consecutive ranks each, and the kernel handles scaleIn.
+// The comm splits into nodes of nodeRanks consecutive ranks, each node into devices of scaleIn consecutive ranks, with
+// two or more devices in all, and the kernel handles scaleIn.
 static bool ddaAllGatherFabricHierTopologyOk(const ncclComm* comm) {
   const int scaleIn = comm->ddaHierScaleIn;
-  return scaleIn >= 2 && scaleIn <= kDdaAgHierMaxScaleIn && comm->nRanks % scaleIn == 0 &&
-         comm->nRanks / scaleIn >= 2;
+  const int nodeRanks = comm->ddaHierNodeRanks;
+  return scaleIn >= 2 && scaleIn <= kDdaAgHierMaxScaleIn && nodeRanks >= scaleIn && nodeRanks % scaleIn == 0 &&
+         comm->nRanks % nodeRanks == 0 && comm->nRanks / scaleIn >= 2;
 }
 
 static ncclResult_t ncclAllGatherDdaFabricHierBytes(const void* sendbuff, void* recvbuff, size_t bytes,
@@ -101,6 +103,8 @@ static ncclResult_t ncclAllGatherDdaFabricHierBytes(const void* sendbuff, void* 
   const auto& block = gridBlock.second;
   const size_t chunkLines = ddaAllGatherFabricHierChunkLines();
   const int scaleIn = comm->ddaHierScaleIn;
+  const int nodeRanks = comm->ddaHierNodeRanks;
+  const int nNodes = nRanks / nodeRanks;
   const size_t nLines = bytes / sizeof(uint4);
   const size_t nRounds = (nLines + windowLines - 1) / windowLines;
 
@@ -109,18 +113,18 @@ static ncclResult_t ncclAllGatherDdaFabricHierBytes(const void* sendbuff, void* 
   int8_t** d_ipcbuffs = reinterpret_cast<int8_t**>(comm->ddaPeerPtrsDev);
 
   INFO(NCCL_COLL,
-       "DDA fabric hierarchical AllGather: launching kernel: nRanks=%d devices=%d ranksPerDevice=%d bytes=%zu "
-       "grid=%u block=%u group0Blocks=%d groupBlocks=%d maxChunkBytes=%zu rounds=%zu windowBytes=%zu",
-       nRanks, nRanks / scaleIn, scaleIn, bytes, grid.x, block.x,
-       dda::common::ddaAgHierG0Blocks(static_cast<int>(grid.x), nRanks / scaleIn),
-       dda::common::ddaAgHierGroupBlocks(static_cast<int>(grid.x), nRanks / scaleIn), chunkLines * sizeof(uint4),
+       "DDA fabric hierarchical AllGather: launching kernel: nRanks=%d nodes=%d devicesPerNode=%d ranksPerDevice=%d "
+       "bytes=%zu grid=%u block=%u group0Blocks=%d groupBlocks=%d maxChunkBytes=%zu rounds=%zu windowBytes=%zu",
+       nRanks, nNodes, nodeRanks / scaleIn, scaleIn, bytes, grid.x, block.x,
+       dda::common::ddaAgHierG0Blocks(static_cast<int>(grid.x), nNodes),
+       dda::common::ddaAgHierGroupBlocks(static_cast<int>(grid.x), nNodes), chunkLines * sizeof(uint4),
        nRounds, windowLines * sizeof(uint4));
 
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
   hipExtLaunchKernelGGL((dda::common::ddaAllGatherFabricHier<int8_t>), grid, block, 0, stream,
                         /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<int8_t*>(recvbuff),
-                        static_cast<const int8_t*>(sendbuff), bytes, comm->rank, nRanks, scaleIn, chunkLines,
-                        windowLines, barrierHost);
+                        static_cast<const int8_t*>(sendbuff), bytes, comm->rank, nRanks, scaleIn, nodeRanks,
+                        chunkLines, windowLines, barrierHost);
   CUDACHECK(cudaGetLastError());
   return ncclSuccess;
 }
