@@ -112,6 +112,27 @@ public:
     } DecodedPictureBuffer;
 
 protected:
+    size_t frame_data_size_in_bits_ = 0; // bit limit of the frame header being parsed
+    bool bitstream_overrun_ = false; // set when a header read was refused for passing that limit
+
+    /*! \brief Size checked ReadBits(): a read passing the frame header limit is refused, sets bitstream_overrun_ and yields 0. */
+    inline uint32_t ReadBitsChecked(const uint8_t *p_stream, size_t &bit_offset, size_t num_bits) {
+        if (num_bits > frame_data_size_in_bits_ || bit_offset > frame_data_size_in_bits_ - num_bits) {
+            bitstream_overrun_ = true;
+            return 0;
+        }
+        return Parser::ReadBits(p_stream, bit_offset, num_bits);
+    }
+
+    /*! \brief Size checked GetBit(), see ReadBitsChecked(). */
+    inline bool GetBitChecked(const uint8_t *p_stream, size_t &bit_offset) {
+        if (bit_offset >= frame_data_size_in_bits_) {
+            bitstream_overrun_ = true;
+            return false;
+        }
+        return Parser::GetBit(p_stream, bit_offset);
+    }
+
     Av1ObuHeader obu_header_;
     uint64_t obu_size_; // current OBU size in byte, not including header and size bytes
     uint32_t obu_byte_offset_; // current OBU byte offset, not including header and obu_size syntax elements
@@ -632,7 +653,7 @@ protected:
      */
     inline int32_t ReadSigned(const uint8_t *p_stream, size_t &bit_offset, int num_bits) {
         int32_t value;
-        uint32_t u_value = Parser::ReadBits(p_stream, bit_offset, num_bits);
+        uint32_t u_value = ReadBitsChecked(p_stream, bit_offset, num_bits);
         uint32_t sign_mask = 1 << (num_bits - 1);
         if ( u_value & sign_mask ) {
             value = u_value - 2 * sign_mask;
@@ -654,11 +675,11 @@ protected:
     inline uint32_t ReadUnsignedNonSymmetic(const uint8_t *p_stream, size_t &bit_offset, int num_bits) {
         uint32_t w = FloorLog2(num_bits) + 1;
         uint32_t m = (1 << w) - num_bits;
-        uint32_t v = Parser::ReadBits(p_stream, bit_offset, w - 1);
+        uint32_t v = ReadBitsChecked(p_stream, bit_offset, w - 1);
         if (v < m) {
             return v;
         }
-        uint32_t extra_bit = Parser::GetBit(p_stream, bit_offset);
+        uint32_t extra_bit = GetBitChecked(p_stream, bit_offset);
         return (v << 1) - m + extra_bit;
     }
 
