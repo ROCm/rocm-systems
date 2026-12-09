@@ -37,7 +37,7 @@
   "src/rocprof_compute_soc/metric_library/gfx120x/wave.yaml": "ad0a2858b4744657585e899b8d3cebab",
   "src/rocprof_compute_soc/metric_library/gfx120x/wgp.yaml": "8af109ebc5db9fa265ed89e8b776717d",
   "src/rocprof_compute_soc/metric_library/gfx1250/ch.yaml": "ff629022ece7f6fc588532880878fc03",
-  "src/rocprof_compute_soc/metric_library/gfx1250/collectables.yaml": "7c4f55c59ff29995dc559c069fa2ea28",
+  "src/rocprof_compute_soc/metric_library/gfx1250/collectables.yaml": "287671f0d95921dff44453b997a99e86",
   "src/rocprof_compute_soc/metric_library/gfx1250/compute.yaml": "061e6f803004ef9dd5d7b8362338abf0",
   "src/rocprof_compute_soc/metric_library/gfx1250/cp.yaml": "cd9e3f6a0deaafa9f2609c965a011644",
   "src/rocprof_compute_soc/metric_library/gfx1250/dispatch.yaml": "59485d3b9c9f97ccdf8ac581e646abcf",
