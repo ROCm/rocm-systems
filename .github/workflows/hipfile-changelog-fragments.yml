@@ -48,10 +48,14 @@
 # release PR changes the changelog, which starts a new fold.
 #
 # The run skips the push when $BRANCH has one commit that develop doesn't,
-# that commit changes only the changelog, and that changelog matches this
+# that commit changes only the changelog and fragments, the changelog and
+# fragments it started from match develop's, and its result matches this
 # run's fold. $BRANCH can be based on an older develop. That saves restarting
-# CI on the PR when nothing in it would change. Any other commit on $BRANCH
-# makes the run push, which replaces it.
+# CI on the PR when nothing in it would change. The starting point has to
+# match too, since develop can change the fragments without changing the
+# fold, such as by renaming one: the old commit deletes the old name, which
+# conflicts with the rename. Any other commit on $BRANCH makes the run push,
+# which replaces it.
 
 name: "hipFile changelog fragments"
 
@@ -229,6 +233,7 @@ jobs:
           if git fetch --quiet origin "$BRANCH" \
             && [ "$(git rev-list --count HEAD~1..FETCH_HEAD)" = 1 ] \
             && git diff --quiet FETCH_HEAD~1 FETCH_HEAD -- . "${paths[@]/#/:(exclude)}" \
+            && git diff --quiet FETCH_HEAD~1 HEAD~1 -- "${paths[@]}" \
             && git diff --quiet FETCH_HEAD HEAD -- "${paths[@]}"; then
             echo "$BRANCH already has this changelog."
           else
