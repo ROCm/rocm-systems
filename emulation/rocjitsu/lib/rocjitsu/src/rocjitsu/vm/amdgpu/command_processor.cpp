@@ -3047,6 +3047,9 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       uint32_t local_wg_id = entry.cluster_base_local_wg_id_for_ordinal(cluster_ordinal);
       std::vector<PlannedWorkgroup> plan;
       bool planned = false;
+      // The SPI and cursor position after this cluster. They are committed only
+      // once every peer is set up, so a setup that must be retried keeps its turn.
+      std::optional<std::pair<size_t, size_t>> spi_after_cluster;
       if (spis_.empty()) {
         size_t planned_next_cu = next_cu_;
         planned =
@@ -3069,8 +3072,7 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
         planned =
             plan_cluster_workgroups(entry, local_wg_id, start_cu, visible, plan, planned_next_cu);
         if (planned) {
-          spi_cluster_cursors_[spi_index] = planned_next_cu;
-          next_spi_ = (spi_index + 1) % spis_.size();
+          spi_after_cluster.emplace(spi_index, planned_next_cu);
         }
       }
       if (!planned) {
@@ -3118,6 +3120,11 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
         }
         committed_peers.emplace_back(planned_workgroup.cu, planned_workgroup.global_wg_id);
       }
+      if (spi_after_cluster) {
+        const auto [spi_index, next_cu] = *spi_after_cluster;
+        spi_cluster_cursors_[spi_index] = next_cu;
+        next_spi_ = (spi_index + 1) % spis_.size();
+      }
       continue;
     }
 
@@ -3132,13 +3139,16 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     // starting after the SPI that accepted the previous workgroup and skipping
     // any that cannot fit it, so work spreads across shader engines rather than
     // filling the first one before the next receives any.
+    // The turn passes to the next SPI only once the workgroup is set up, so a
+    // setup that must be retried goes back to the same SPI.
     std::optional<ShaderProcessorInput::WorkgroupPlacement> placement;
+    std::optional<size_t> placed_spi;
     if (!spis_.empty()) {
       for (size_t attempt = 0; attempt < spis_.size(); ++attempt) {
         const size_t spi_index = (next_spi_ + attempt) % spis_.size();
         placement = spis_[spi_index]->allocate_workgroup(entry, global_wg_id);
         if (placement) {
-          next_spi_ = (spi_index + 1) % spis_.size();
+          placed_spi = spi_index;
           break;
         }
       }
@@ -3171,6 +3181,9 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
         dispatch_to_placement(local_wg_id, global_wg_id, *placement);
     if (placement_outcome != VmAccessOutcome::Complete) {
       return {.dispatched = dispatched, .outcome = placement_outcome};
+    }
+    if (placed_spi) {
+      next_spi_ = (*placed_spi + 1) % spis_.size();
     }
   }
   return {.dispatched = dispatched, .outcome = VmAccessOutcome::Complete};
