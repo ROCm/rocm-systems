@@ -526,7 +526,10 @@ int rj_arith_v_cvt_pk_norm_u16_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 // Packed APIs without _gfx12 use RDNA3 TRAPSTS; _gfx12 APIs use EXCP_FLAG_USER.
 // The FP16 RTZ form honors input and output-denormal flushing; integer forms
 // accept those controls without numerical effect. Guest IEEE has no effect.
-// FP status reporting (bit_exact_strict_with_fp_status) is unsupported.
+// FP status reporting (bit_exact_strict_with_fp_status) is unsupported except on
+// non-DPP _gfx950 RTZ FP16 packing, where MI350X trap32 captures leave TRAPSTS unchanged
+// across six guest FP MODE presets (0x2f0, 0x200, 0x0f0, 0x2ff, 0x2f0 + FP16_OVFL,
+// 0x3f0; IEEE=0 with denormal flushing is extrapolated from those presets).
 
 // Unsuffixed RTZ accepts CVT_SDWA: effective OMOD finalizes tiny/zero halves without
 // multiplying; CLAMP and guest IEEE/DX10 gates apply only to that encoding.
@@ -535,7 +538,8 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w32(uint64_t flags, uint32_t exec_mask,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *trapsts);
 
-// gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X).
+// gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X);
+// non-DPP _gfx950 also accepts bit_exact_strict_with_fp_status and leaves trapsts unchanged.
 int rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a, const uint32_t *const *b,
@@ -601,7 +605,8 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w64(uint64_t flags, uint64_t exec_mask,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *trapsts);
 
-// gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X).
+// gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X);
+// non-DPP _gfx950 also accepts bit_exact_strict_with_fp_status and leaves trapsts unchanged.
 int rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a, const uint32_t *const *b,
@@ -1890,14 +1895,19 @@ int rj_arith_v_cvt_sr_pk_f16_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_
                                      uint32_t *const *d, const uint32_t *const *a,
                                      const uint32_t *const *b, const uint32_t *const *c);
 
-// MI350X (gfx950) BF16/FP16 conversion entry points, calibrated for exact result semantics:
-// - v_cvt_f32_bf16_gfx950 honors HIGH_A, ABS_A, NEG_A, CDNA-gated OMOD, DX10-gated CLAMP,
-//   input/output denormal flushing, and unconditional sNaN quieting.
+// MI350X (gfx950) BF16/FP16 conversion entry points:
+// - v_cvt_f32_bf16_gfx950 honors HIGH_A, ABS_A, NEG_A, VOP3 CDNA-gated OMOD (while CVT_SDWA
+//   ignores OMOD across all guest MODE presets), CLAMP to [0, 1] (with MODE.DX10_CLAMP NaN
+//   handling), input/output denormal flushing, and unconditional sNaN quieting, raising no
+//   architectural TRAPSTS and accepting bit_exact_strict and bit_exact_strict_with_fp_status.
 // - v_cvt_{pk,sr}_bf16_f32_gfx950 honor FLUSH_INPUT_DENORMALS and quiet sNaNs while preserving
 //   upper payload bits; SR saturates +-infinity to +-max finite under FP16_OVFL.
 // - v_cvt_pk_f16_f32_gfx950 honors guest FP16 rounding, FLUSH_OUTPUT_DENORMALS, FP16_OVFL finite
 //   saturation, and quieted NaN payloads; v_cvt_sr_f16_f32_gfx950 quiets NaN payloads and
 //   saturates +-infinity under FP16_OVFL.
+// - All four narrowing families raise architectural TRAPSTS on MI350X without a status output
+//   parameter and therefore accept bit_exact_strict while rejecting
+//   bit_exact_strict_with_fp_status with RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS.
 int rj_arith_v_cvt_f32_bf16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                        uint32_t *const *d, const uint32_t *const *a);
 int rj_arith_v_cvt_f32_bf16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
@@ -2107,8 +2117,11 @@ int rj_arith_v_sat_pk4_u4_u8_w64(uint64_t flags, uint64_t exec_mask, uint64_t mo
 // writes one VGPR. Output subnormals honor FP_FLUSH_OUTPUT_DENORMALS, and RJ_ARITH_FP16_OVFL is
 // accepted and ignored; other guest FP controls in flags (such as rounding modes) or unsupported
 // instruction_flags (such as RJ_ARITH_ALU_CLAMP) return RJ_ARITH_ERROR_INVALID_FLAGS and leave D
-// unchanged. All semantics modes succeed (no FP-status output). Inactive lanes are preserved and
-// operands may overlap.
+// unchanged. Loose, bit_exact_best_effort, and bit_exact_strict succeed on all forms.
+// bit_exact_strict_with_fp_status succeeds on BF16 destinations (zero TRAPSTS across all 8 Wave 4A
+// MODE presets on MI350X) and returns RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS on F32/F16 destinations
+// (which latch OVERFLOW/UNDERFLOW/INEXACT in TRAPSTS without a status output parameter). Inactive
+// lanes are preserved and operands may overlap.
 int rj_arith_v_cvt_scalef32_pk_f32_fp8_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
                                                   const uint32_t *const *a,
@@ -2212,8 +2225,10 @@ int rj_arith_v_cvt_scalef32_pk_bf16_fp4_w64_gfx950(uint64_t flags, uint64_t exec
 // elements. Other scales multiply by 2^(exponent-127), round to nearest-even in the destination
 // format, and honor FP_FLUSH_OUTPUT_DENORMALS. RJ_ARITH_FP16_OVFL is accepted and ignored; other
 // guest FP controls in flags or non-zero instruction_flags return RJ_ARITH_ERROR_INVALID_FLAGS and
-// leave D unchanged. Source/destination register ranges may overlap. All semantics modes succeed
-// (no FP-status output).
+// leave D unchanged. Source/destination register ranges may overlap. Loose, bit_exact_best_effort,
+// and bit_exact_strict succeed on all forms; bit_exact_strict_with_fp_status succeeds on PK32 BF16
+// destinations (zero TRAPSTS across all 8 Wave 4A MODE presets on MI350X) and returns
+// RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS on F32/F16 destinations.
 int rj_arith_v_cvt_scalef32_pk32_f32_fp6_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                     uint64_t instruction_flags, uint32_t *const *d,
                                                     const uint32_t *const *a,
@@ -2340,7 +2355,10 @@ int rj_arith_v_cvt_scale_pk8_bf16_bf8_w32_gfx1250(uint64_t flags, uint32_t exec_
 // preserving the others. Each operand uses one VGPR. Source denormals honor
 // FP_FLUSH_INPUT_DENORMALS before scaling, and FP16_OVFL saturates finite overflow and +/-Inf to
 // max finite; other guest FP controls in flags or unsupported instruction_flags return
-// RJ_ARITH_ERROR_INVALID_FLAGS and leave D unchanged.
+// RJ_ARITH_ERROR_INVALID_FLAGS and leave D unchanged. bit_exact_strict_with_fp_status succeeds on
+// BF16-source PK/SR forms (zero TRAPSTS across all 8 Wave 4A MODE presets on MI350X) and returns
+// RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS on F32/F16-source forms (which latch raw TRAPSTS INVALID
+// 0x01 and INPUT_DENORM 0x02 when DX10_CLAMP is clear).
 int rj_arith_v_cvt_scalef32_pk_fp8_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
                                                   const uint32_t *const *a,
@@ -2464,6 +2482,10 @@ int rj_arith_v_cvt_scalef32_sr_bf8_bf16_w64_gfx950(uint64_t flags, uint64_t exec
 // FP_FLUSH_INPUT_DENORMALS before scaling, and RJ_ARITH_FP16_OVFL is accepted and ignored; other
 // guest FP controls in flags or unsupported instruction_flags (including RJ_ARITH_ALU_CLAMP; only
 // CVT_BYTE_* is accepted) return RJ_ARITH_ERROR_INVALID_FLAGS and leave D unchanged.
+// bit_exact_strict_with_fp_status succeeds only on PK_FP4_BF16 (zero TRAPSTS across all 8 Wave 4A
+// MODE presets on MI350X) and returns RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS on F32/F16-source forms
+// and SR_PK_FP4_BF16 (which latch raw TRAPSTS INVALID 0x01 and INPUT_DENORM 0x02 across all 8 MODE
+// presets, including when DX10_CLAMP is set).
 int rj_arith_v_cvt_scalef32_pk_fp4_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
                                                   const uint32_t *const *a,
@@ -2530,6 +2552,10 @@ int rj_arith_v_cvt_scalef32_sr_pk_fp4_bf16_w64_gfx950(uint64_t flags, uint64_t e
 // per element locally. Inactive lanes are preserved; source/destination ranges may overlap.
 // RJ_ARITH_FP16_OVFL is accepted and ignored; other guest FP controls in flags or non-zero
 // instruction_flags return RJ_ARITH_ERROR_INVALID_FLAGS and leave D unchanged.
+// bit_exact_strict_with_fp_status succeeds on BF16-source PK32/SR_PK32 forms (zero TRAPSTS across
+// all 8 Wave 4A MODE presets on MI350X) and returns RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS on
+// F32/F16-source forms (which latch raw TRAPSTS INVALID 0x01 and INPUT_DENORM 0x02 across all 8
+// MODE presets).
 int rj_arith_v_cvt_scalef32_2xpk16_fp6_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                       uint64_t instruction_flags,
                                                       uint32_t *const *d, const uint32_t *const *a,

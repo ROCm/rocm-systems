@@ -25,75 +25,10 @@ uint32_t input(uint32_t raw, uint32_t mode) {
   return raw ^ (mode & RJ_ARITH_ALU_NEG_A ? 0x80000000U : 0);
 }
 
-// Narrow finite FP64 bits to BF16 in the guest rounding mode. A round-to-odd
-// intermediate preserves discarded information across the final narrowing.
-
-// Invoke one mixed FMA, rejecting invalid controls or strict modes before writes.
-int run(rocjitsu::arith::MixedFma destination, uint64_t flags, uint32_t exec_mask, uint64_t mode,
-        uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-        const uint32_t *const *c) {
-  const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
-
-  const uint32_t known = RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C |
-                         RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_ABS_C |
-                         RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B |
-                         RJ_ARITH_ALU_HIGH_C | RJ_ARITH_MIX_BF16_A | RJ_ARITH_MIX_BF16_B |
-                         RJ_ARITH_MIX_BF16_C;
-  if (int error = rocjitsu::arith::validate(flags, uint32_t(mode) & ~known,
-                                            rocjitsu::arith::kFmaGuestFpFlags)) {
-    return error;
-  }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) > RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
-  // Loose may round through FP32.
-  flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | semantics;
-  if (mode >> 32) {
-    return rocjitsu::arith::execute_dpp(
-        flags, exec_mask, mode, a, [&](uint32_t active, const uint32_t *const *source) {
-          return run(destination, flags, active, uint32_t(mode), d, source, b, c);
-        });
-  }
-  if (!exec_mask) {
-    return RJ_ARITH_SUCCESS;
-  }
-#if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
-    rocjitsu::arith::mixed_bf16_x86_64_v4(destination, flags, exec_mask, uint32_t(mode), d[0], a[0],
-                                          b[0], c[0]);
-    return RJ_ARITH_SUCCESS;
-  }
-#endif
-#if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
-    rocjitsu::arith::mixed_bf16_x86_64_v3(destination, flags, exec_mask, uint32_t(mode), d[0], a[0],
-                                          b[0], c[0]);
-    return RJ_ARITH_SUCCESS;
-  }
-#endif
-  uint32_t result[32];
-  for (int lane = 0; lane < 32; ++lane) {
-    result[lane] = rocjitsu::arith::mixed_bf16_value(
-        destination, flags, mode & RJ_ARITH_ALU_CLAMP, input(a[0][lane], mode),
-        input(b[0][lane], mode >> 1), input(c[0][lane], mode >> 2));
-    if (destination != rocjitsu::arith::MixedFma::Float) {
-      const int shift = destination == rocjitsu::arith::MixedFma::High ? 16 : 0;
-      result[lane] = (d[0][lane] & ~(0xffffU << shift)) | (result[lane] << shift);
-    }
-  }
-  for (int lane = 0; lane < 32; ++lane) {
-    if ((exec_mask >> lane) & 1) {
-      d[0][lane] = result[lane];
-    }
-  }
-  return RJ_ARITH_SUCCESS;
-}
-} // namespace
-
-// Port of fp_mode::detail::fma_f32_to_bf16_nearest_environment. The required
-// default host environment supplies nearest arithmetic; no controls are written.
-uint32_t rocjitsu::arith::mixed_bf16_value(MixedFma destination, uint64_t, bool clamp, uint32_t a,
-                                           uint32_t b, uint32_t c) {
+// Evaluate a mixed FMA, then optionally narrow the FP32 result to BF16.
+uint32_t mixed_bf16_value(rocjitsu::arith::MixedFma destination, bool clamp, uint32_t a, uint32_t b,
+                          uint32_t c) {
+  using namespace rocjitsu::arith;
   const float x = as_float(a), y = as_float(b), z = as_float(c);
 
   float value = __builtin_fmaf(x, y, z);
@@ -110,6 +45,64 @@ uint32_t rocjitsu::arith::mixed_bf16_value(MixedFma destination, uint64_t, bool 
   }
   return float_to_bf16(value);
 }
+
+// Invoke one mixed FMA, rejecting invalid controls or strict modes before writes.
+int run(rocjitsu::arith::MixedFma destination, uint64_t flags, uint32_t exec_mask, uint64_t mode,
+        uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
+        const uint32_t *const *c) {
+
+  const uint32_t known = RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C |
+                         RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_ABS_C |
+                         RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B |
+                         RJ_ARITH_ALU_HIGH_C | RJ_ARITH_MIX_BF16_A | RJ_ARITH_MIX_BF16_B |
+                         RJ_ARITH_MIX_BF16_C;
+  if (int error = rocjitsu::arith::validate(flags, uint32_t(mode) & ~known,
+                                            rocjitsu::arith::kFmaGuestFpFlags)) {
+    return error;
+  }
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) > RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  }
+  if (mode >> 32) {
+    return rocjitsu::arith::execute_dpp(
+        flags, exec_mask, mode, a, [&](uint32_t active, const uint32_t *const *source) {
+          return run(destination, flags, active, uint32_t(mode), d, source, b, c);
+        });
+  }
+  if (!exec_mask) {
+    return RJ_ARITH_SUCCESS;
+  }
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+    rocjitsu::arith::mixed_bf16_x86_64_v4(destination, exec_mask, uint32_t(mode), d[0], a[0], b[0],
+                                          c[0]);
+    return RJ_ARITH_SUCCESS;
+  }
+#endif
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+    rocjitsu::arith::mixed_bf16_x86_64_v3(destination, exec_mask, uint32_t(mode), d[0], a[0], b[0],
+                                          c[0]);
+    return RJ_ARITH_SUCCESS;
+  }
+#endif
+  uint32_t result[32];
+  for (int lane = 0; lane < 32; ++lane) {
+    result[lane] = mixed_bf16_value(destination, mode & RJ_ARITH_ALU_CLAMP, input(a[0][lane], mode),
+                                    input(b[0][lane], mode >> 1), input(c[0][lane], mode >> 2));
+    if (destination != rocjitsu::arith::MixedFma::Float) {
+      const int shift = destination == rocjitsu::arith::MixedFma::High ? 16 : 0;
+      result[lane] = (d[0][lane] & ~(0xffffU << shift)) | (result[lane] << shift);
+    }
+  }
+  for (int lane = 0; lane < 32; ++lane) {
+    if ((exec_mask >> lane) & 1) {
+      d[0][lane] = result[lane];
+    }
+  }
+  return RJ_ARITH_SUCCESS;
+}
+} // namespace
 
 // Compute mixed FMA into FP32, preserving inactive lanes and returning errors before writes.
 int rj_arith_v_fma_mix_f32_bf16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,

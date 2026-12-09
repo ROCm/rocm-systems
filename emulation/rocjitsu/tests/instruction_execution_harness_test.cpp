@@ -56,12 +56,12 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/hwreg.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_pipeline.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
-#include "rocjitsu/vm/amdgpu/hwreg.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/memory_pipeline.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "test_encodings_util.h"
@@ -7877,7 +7877,11 @@ TEST(Gfx1250CvtFp8Test, F16DecodeAllOcpCodesAndByteSelectors) {
           const float e4m3 = exponent == 0 ? std::ldexp(float(fraction), -9)
                                            : std::ldexp(float(8 + fraction), int(exponent) - 10);
           const uint16_t expected =
+#if defined(__FLT16_MANT_DIG__)
               bf8 ? (sign | (magnitude << 8)) : (sign | std::bit_cast<uint16_t>(_Float16(e4m3)));
+#else
+              bf8 ? (sign | (magnitude << 8)) : (sign | util::f32_to_f16(e4m3));
+#endif
           EXPECT_EQ(half, expected);
         }
       }

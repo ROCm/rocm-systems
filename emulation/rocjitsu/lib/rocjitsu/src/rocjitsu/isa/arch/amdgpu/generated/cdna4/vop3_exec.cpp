@@ -18,8 +18,8 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vector_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_wide_conversion_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include <algorithm>
@@ -2600,7 +2600,8 @@ void VCvtScalef32PkFp8F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_scaled_conversion<true, false, false>(
       wf, rj_arith_v_cvt_scalef32_pk_fp8_f16_w32_gfx950,
       rj_arith_v_cvt_scalef32_pk_fp8_f16_w64_gfx950, flags, modifiers, vdst, src0, nullptr, src1,
-      0xF, destination_bytes);
+      0xF, destination_bytes, amdgpu::pk16_src_needs_narrowing(inst_.src0, src0.size_bits()),
+      false);
 }
 
 void VCvtScalef32PkBf8F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -2616,7 +2617,8 @@ void VCvtScalef32PkBf8F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_scaled_conversion<true, false, false>(
       wf, rj_arith_v_cvt_scalef32_pk_bf8_f16_w32_gfx950,
       rj_arith_v_cvt_scalef32_pk_bf8_f16_w64_gfx950, flags, modifiers, vdst, src0, nullptr, src1,
-      0xF, destination_bytes);
+      0xF, destination_bytes, amdgpu::pk16_src_needs_narrowing(inst_.src0, src0.size_bits()),
+      false);
 }
 
 void VCvtScalef32SrFp8F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -2666,7 +2668,7 @@ void VCvtScalef32PkFp8Bf16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_scaled_conversion<true, false, false>(
       wf, rj_arith_v_cvt_scalef32_pk_fp8_bf16_w32_gfx950,
       rj_arith_v_cvt_scalef32_pk_fp8_bf16_w64_gfx950, flags, modifiers, vdst, src0, nullptr, src1,
-      0xF, destination_bytes);
+      0xF, destination_bytes, amdgpu::pk16_src_needs_narrowing(inst_.src0, src0.size_bits()), true);
 }
 
 void VCvtScalef32PkBf8Bf16Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -2682,7 +2684,7 @@ void VCvtScalef32PkBf8Bf16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_scaled_conversion<true, false, false>(
       wf, rj_arith_v_cvt_scalef32_pk_bf8_bf16_w32_gfx950,
       rj_arith_v_cvt_scalef32_pk_bf8_bf16_w64_gfx950, flags, modifiers, vdst, src0, nullptr, src1,
-      0xF, destination_bytes);
+      0xF, destination_bytes, amdgpu::pk16_src_needs_narrowing(inst_.src0, src0.size_bits()), true);
 }
 
 void VCvtScalef32SrFp8Bf16Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -2801,7 +2803,8 @@ void VCvtScalef32PkFp4F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_scaled_conversion<true, false, false, false, true, false>(
       wf, rj_arith_v_cvt_scalef32_pk_fp4_f16_w32_gfx950,
       rj_arith_v_cvt_scalef32_pk_fp4_f16_w64_gfx950, flags, modifiers, vdst, src0, nullptr, src1,
-      0xF, destination_bytes);
+      0xF, destination_bytes, amdgpu::pk16_src_needs_narrowing(inst_.src0, src0.size_bits()),
+      false);
 }
 
 void VCvtScalef32PkFp4Bf16Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -2818,7 +2821,7 @@ void VCvtScalef32PkFp4Bf16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_scaled_conversion<true, false, false, false, true, false>(
       wf, rj_arith_v_cvt_scalef32_pk_fp4_bf16_w32_gfx950,
       rj_arith_v_cvt_scalef32_pk_fp4_bf16_w64_gfx950, flags, modifiers, vdst, src0, nullptr, src1,
-      0xF, destination_bytes);
+      0xF, destination_bytes, amdgpu::pk16_src_needs_narrowing(inst_.src0, src0.size_bits()), true);
 }
 
 void VCvtScalef32SrPkFp4F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -2835,7 +2838,8 @@ void VCvtScalef32SrPkFp4F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_scaled_conversion<true, true, false, false, true, true>(
       wf, rj_arith_v_cvt_scalef32_sr_pk_fp4_f16_w32_gfx950,
       rj_arith_v_cvt_scalef32_sr_pk_fp4_f16_w64_gfx950, flags, modifiers, vdst, src0, &src1, src2,
-      0xF, destination_bytes);
+      0xF, destination_bytes, amdgpu::pk16_src_needs_narrowing(inst_.src0, src0.size_bits()),
+      false);
 }
 
 void VCvtScalef32SrPkFp4Bf16Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -2852,7 +2856,7 @@ void VCvtScalef32SrPkFp4Bf16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_scaled_conversion<true, true, false, false, true, true>(
       wf, rj_arith_v_cvt_scalef32_sr_pk_fp4_bf16_w32_gfx950,
       rj_arith_v_cvt_scalef32_sr_pk_fp4_bf16_w64_gfx950, flags, modifiers, vdst, src0, &src1, src2,
-      0xF, destination_bytes);
+      0xF, destination_bytes, amdgpu::pk16_src_needs_narrowing(inst_.src0, src0.size_bits()), true);
 }
 
 void VCvtScalef32PkF16Fp4Vop3::execute_impl(amdgpu::Wavefront &wf) {

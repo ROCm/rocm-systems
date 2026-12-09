@@ -82,7 +82,7 @@ __m256 add(__m256 x, __m256 y, unsigned rounding) {
 template <Binary Op, bool Packed>
 void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
                            uint32_t *d, const uint32_t *a, const uint32_t *b, bool exact,
-                           bool preserve_input_snan, HalfOutputPolicy output) {
+                           bool preserve_input_snan) {
   const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
   constexpr bool arithmetic = rocjitsu::arith::is_arithmetic(Op);
   constexpr bool legacy = Op == Binary::MinLegacy || Op == Binary::MaxLegacy ||
@@ -151,13 +151,7 @@ void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruct
       auto tiny = _mm256_setzero_si256();
       if (arithmetic &&
           ((flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) || (m & RJ_ARITH_ALU_OMOD_MASK))) {
-        if (output.rounded_tininess) {
-          auto encoded = half_narrow(value, flags & RJ_ARITH_FP16_OVFL, rounding);
-          tiny = _mm256_cmpgt_epi32(_mm256_set1_epi32(0x400),
-                                    _mm256_and_si256(encoded, _mm256_set1_epi32(0x7fff)));
-        } else {
-          tiny = rounds_below(value, 0x38800000, rounding);
-        }
+        tiny = rounds_below(value, 0x38800000, rounding);
       }
       if (arithmetic && exact) {
         // Preserve source priority and the explicit subtraction sign flip on NaNs.
@@ -165,18 +159,17 @@ void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruct
         value = _mm256_blendv_ps(value, x, _mm256_cmp_ps(x, x, _CMP_UNORD_Q));
       }
       if (m & RJ_ARITH_ALU_OMOD_MASK) {
-        if (arithmetic && !output.scale_before_rounding) {
+        if (arithmetic) {
           value = _mm256_andnot_ps(_mm256_castsi256_ps(tiny), value);
         }
-        if (arithmetic && exact && !Packed && !output.scale_before_rounding) {
+        if (arithmetic && exact && !Packed) {
           // Narrow and widen in registers; ordinary Loose needs neither conversion.
           auto narrowed = half_narrow(value, flags & RJ_ARITH_FP16_OVFL, rounding);
           value = _mm256_cvtph_ps(_mm_packus_epi32(_mm256_castsi256_si128(narrowed),
                                                    _mm256_extracti128_si256(narrowed, 1)));
         }
         if constexpr (arithmetic) {
-          if (!output.scale_before_rounding &&
-              (m & RJ_ARITH_ALU_OMOD_MASK) == RJ_ARITH_ALU_OMOD_HALF) {
+          if ((m & RJ_ARITH_ALU_OMOD_MASK) == RJ_ARITH_ALU_OMOD_HALF) {
             auto underflow = rounds_below(value, 0x39000000, rounding);
             auto sign = _mm256_and_ps(value, _mm256_set1_ps(-0.0f));
             value = _mm256_blendv_ps(value, sign, _mm256_castsi256_ps(underflow));
@@ -228,18 +221,11 @@ void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruct
       }
       // Every subnormal result is tiny; OMOD has already zeroed tiny results.
       if (arithmetic && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
-        if (output.rounded_tininess) {
-          tiny = _mm256_cmpgt_epi32(_mm256_set1_epi32(0x400),
-                                    _mm256_and_si256(encoded, _mm256_set1_epi32(0x7fff)));
-        }
+
         auto sign = _mm256_and_si256(encoded, _mm256_set1_epi32(0x8000));
         encoded = _mm256_blendv_epi8(encoded, sign, tiny);
       }
-      if (output.scale_before_rounding && (m & RJ_ARITH_ALU_OMOD_MASK)) {
-        auto tiny_result = _mm256_cmpgt_epi32(_mm256_set1_epi32(0x400),
-                                              _mm256_and_si256(encoded, _mm256_set1_epi32(0x7fff)));
-        encoded = _mm256_andnot_si256(tiny_result, encoded);
-      }
+
       if constexpr (Packed) {
         result = _mm256_or_si256(result, _mm256_sll_epi32(encoded, _mm_cvtsi32_si128(16 * half)));
       } else {
@@ -257,78 +243,66 @@ void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruct
 }
 
 template void half_binary_x86_64_v3<Binary::Add>(uint64_t, uint32_t, uint32_t, uint32_t *,
-                                                 const uint32_t *, const uint32_t *, bool, bool,
-                                                 HalfOutputPolicy);
+                                                 const uint32_t *, const uint32_t *, bool, bool);
 template void half_binary_x86_64_v3<Binary::Sub>(uint64_t, uint32_t, uint32_t, uint32_t *,
-                                                 const uint32_t *, const uint32_t *, bool, bool,
-                                                 HalfOutputPolicy);
+                                                 const uint32_t *, const uint32_t *, bool, bool);
 template void half_binary_x86_64_v3<Binary::Subrev>(uint64_t, uint32_t, uint32_t, uint32_t *,
-                                                    const uint32_t *, const uint32_t *, bool, bool,
-                                                    HalfOutputPolicy);
+                                                    const uint32_t *, const uint32_t *, bool, bool);
 template void half_binary_x86_64_v3<Binary::Mul>(uint64_t, uint32_t, uint32_t, uint32_t *,
-                                                 const uint32_t *, const uint32_t *, bool, bool,
-                                                 HalfOutputPolicy);
+                                                 const uint32_t *, const uint32_t *, bool, bool);
 template void half_binary_x86_64_v3<Binary::MinNum>(uint64_t, uint32_t, uint32_t, uint32_t *,
-                                                    const uint32_t *, const uint32_t *, bool, bool,
-                                                    HalfOutputPolicy);
+                                                    const uint32_t *, const uint32_t *, bool, bool);
 template void half_binary_x86_64_v3<Binary::MaxNum>(uint64_t, uint32_t, uint32_t, uint32_t *,
-                                                    const uint32_t *, const uint32_t *, bool, bool,
-                                                    HalfOutputPolicy);
+                                                    const uint32_t *, const uint32_t *, bool, bool);
 template void half_binary_x86_64_v3<Binary::Minimum>(uint64_t, uint32_t, uint32_t, uint32_t *,
-                                                     const uint32_t *, const uint32_t *, bool, bool,
-                                                     HalfOutputPolicy);
+                                                     const uint32_t *, const uint32_t *, bool,
+                                                     bool);
 template void half_binary_x86_64_v3<Binary::Maximum>(uint64_t, uint32_t, uint32_t, uint32_t *,
-                                                     const uint32_t *, const uint32_t *, bool, bool,
-                                                     HalfOutputPolicy);
+                                                     const uint32_t *, const uint32_t *, bool,
+                                                     bool);
 
 template void half_binary_x86_64_v3<Binary::Add, true>(uint64_t, uint32_t, uint32_t, uint32_t *,
                                                        const uint32_t *, const uint32_t *, bool,
-                                                       bool, HalfOutputPolicy);
+                                                       bool);
 template void half_binary_x86_64_v3<Binary::Mul, true>(uint64_t, uint32_t, uint32_t, uint32_t *,
                                                        const uint32_t *, const uint32_t *, bool,
-                                                       bool, HalfOutputPolicy);
+                                                       bool);
 template void half_binary_x86_64_v3<Binary::MinNum, true>(uint64_t, uint32_t, uint32_t, uint32_t *,
                                                           const uint32_t *, const uint32_t *, bool,
-                                                          bool, HalfOutputPolicy);
+                                                          bool);
 template void half_binary_x86_64_v3<Binary::MaxNum, true>(uint64_t, uint32_t, uint32_t, uint32_t *,
                                                           const uint32_t *, const uint32_t *, bool,
-                                                          bool, HalfOutputPolicy);
+                                                          bool);
 template void half_binary_x86_64_v3<Binary::Minimum, true>(uint64_t, uint32_t, uint32_t, uint32_t *,
                                                            const uint32_t *, const uint32_t *, bool,
-                                                           bool, HalfOutputPolicy);
+                                                           bool);
 template void half_binary_x86_64_v3<Binary::Maximum, true>(uint64_t, uint32_t, uint32_t, uint32_t *,
                                                            const uint32_t *, const uint32_t *, bool,
-                                                           bool, HalfOutputPolicy);
+                                                           bool);
 
 template void half_binary_x86_64_v3<Binary::MinLegacy>(uint64_t, uint32_t, uint32_t, uint32_t *,
                                                        const uint32_t *, const uint32_t *, bool,
-                                                       bool, HalfOutputPolicy);
+                                                       bool);
 template void half_binary_x86_64_v3<Binary::MaxLegacy>(uint64_t, uint32_t, uint32_t, uint32_t *,
                                                        const uint32_t *, const uint32_t *, bool,
-                                                       bool, HalfOutputPolicy);
+                                                       bool);
 template void half_binary_x86_64_v3<Binary::MinLegacy, true>(uint64_t, uint32_t, uint32_t,
                                                              uint32_t *, const uint32_t *,
-                                                             const uint32_t *, bool, bool,
-                                                             HalfOutputPolicy);
+                                                             const uint32_t *, bool, bool);
 template void half_binary_x86_64_v3<Binary::MaxLegacy, true>(uint64_t, uint32_t, uint32_t,
                                                              uint32_t *, const uint32_t *,
-                                                             const uint32_t *, bool, bool,
-                                                             HalfOutputPolicy);
+                                                             const uint32_t *, bool, bool);
 
 template void half_binary_x86_64_v3<Binary::MinLegacyCdna, false>(uint64_t, uint32_t, uint32_t,
                                                                   uint32_t *, const uint32_t *,
-                                                                  const uint32_t *, bool, bool,
-                                                                  HalfOutputPolicy);
+                                                                  const uint32_t *, bool, bool);
 template void half_binary_x86_64_v3<Binary::MaxLegacyCdna, false>(uint64_t, uint32_t, uint32_t,
                                                                   uint32_t *, const uint32_t *,
-                                                                  const uint32_t *, bool, bool,
-                                                                  HalfOutputPolicy);
+                                                                  const uint32_t *, bool, bool);
 template void half_binary_x86_64_v3<Binary::MinLegacyCdna, true>(uint64_t, uint32_t, uint32_t,
                                                                  uint32_t *, const uint32_t *,
-                                                                 const uint32_t *, bool, bool,
-                                                                 HalfOutputPolicy);
+                                                                 const uint32_t *, bool, bool);
 template void half_binary_x86_64_v3<Binary::MaxLegacyCdna, true>(uint64_t, uint32_t, uint32_t,
                                                                  uint32_t *, const uint32_t *,
-                                                                 const uint32_t *, bool, bool,
-                                                                 HalfOutputPolicy);
+                                                                 const uint32_t *, bool, bool);
 } // namespace rocjitsu::arith

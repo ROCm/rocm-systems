@@ -52,9 +52,11 @@ have no FP-status output and are excluded from these denominators.
 FP64 ADD/MUL/FMA, TRUNC/CEIL/RNDNE/FLOOR, FRACT, FREXP_MANT and FREXP_EXP, the FP16/FP32 FRACT
 forms, the FP16/FP32/FP64 and normalized/packed/byte conversions, PACK_B32_F16 and VINTERP accept
 `bit_exact_strict` on RDNA3 and RDNA4 since the gfx1100 and gfx1201 captures match their single
-numeric model. The gfx1250 (`_gfx1250`) and older/RDNA (`_gfx10`) entry points of the shared
-conversion, PACK and FP64 kernels stay loose-only until their captures are reviewed per
-instruction.
+numeric model (and non-DPP `_gfx950` `CVT_PK_RTZ_F16_F32` additionally accepts
+`bit_exact_strict_with_fp_status`, leaving `TRAPSTS` unchanged, while `_gfx942` packed RTZ still
+rejects `bit_exact_strict_with_fp_status`). The gfx1250 (`_gfx1250`) and older/RDNA (`_gfx10`)
+entry points of the shared conversion, PACK and FP64 kernels stay loose-only until their captures
+are reviewed per instruction.
 
 RDNA3.5 (gfx1150/gfx1151) arithmetic, rounding, transcendentals, division helpers, packed FP16
 binary operations, DX9 multiply/FMA, MULLIT, and VOPD dual FP32 slots share RDNA3's unsuffixed
@@ -107,8 +109,8 @@ gfx950 FP16 SFU (`v_{rcp,rsq,sqrt,exp,log,sin,cos}_f16_gfx950`), FP32 SFU
 hardware captures and accept `bit_exact_strict` across register, non-`row_newbcast`
 `DPP16`, and non-prescaled `SDWA` encodings (plus active register `OMOD` on
 `v_{rcp,exp}_f32_gfx950`, active `SDWA` `OMOD` with preserved FP32 subnormals on `v_{rcp,rsq}_f32_gfx950`, and
-`bit_exact_strict_with_fp_status` on unmodified `DIV_SCALE`, which has no architectural FP-status output),
-while legacy `V_{EXP,LOG}_LEGACY_F32`, `DIV_SCALE` `OMOD`/`CLAMP`,
+`bit_exact_strict_with_fp_status` on `DIV_SCALE` including `OMOD`/`CLAMP`, which raises no architectural FP-status output),
+while legacy `V_{EXP,LOG}_LEGACY_F32`,
 `row_newbcast` `DPP16`, and uncaptured effective `OMOD` paths remain rejected
 in `bit_exact_strict`.
 
@@ -141,11 +143,22 @@ controls.
 
 ### Scaled low-precision conversions
 
-All 49 CDNA4 (`_gfx950`) `V_CVT_SCALEF32_*` instructions (short and wide `PK32` widening from
-FP8/BF8/FP6/BF6/FP4 to F32/F16/BF16, plus short and wide `PK`/`2XPK16`/`PK32`/`SR` narrowing to
-FP8/BF8/FP6/BF6/FP4) are calibrated against MI350X hardware captures across scalar, AVX2 and
-AVX-512-v4 and accept both strict modes. These instructions have no FP status output. The gfx1250 (`_gfx1250`) E8M0
-scaled `PK8`/`PK16` entry points remain loose-only.
+All 49 CDNA4 (`_gfx950`) `V_CVT_SCALEF32_*` instructions (short and wide `PK32`
+widening from FP8/BF8/FP6/BF6/FP4 to F32/F16/BF16, plus short and wide
+`PK`/`2XPK16`/`PK32`/`SR` narrowing to FP8/BF8/FP6/BF6/FP4) are calibrated
+against MI350X hardware captures across scalar, AVX2 and AVX-512-v4, accept
+`bit_exact_strict`, and honor guest denormal flushing
+(`FP_FLUSH_OUTPUT_DENORMALS` on widening and `FP_FLUSH_INPUT_DENORMALS` on
+narrowing). In Wave 4A MI350X captures across 8 `MODE` presets (`0x2f0`,
+`0x200`, `0x0f0`, `0x000`, `0x2ff`, `0x2f0` + `FP16_OVFL`, `0x3f0`, `0x300`),
+the 14 BF16 forms (`PK_BF16_{FP8,BF8,FP4}`, `PK32_BF16_{FP6,BF6}`,
+`PK_{FP8,BF8,FP4}_BF16`, `SR_{FP8,BF8}_BF16`, `PK32_{FP6,BF6}_BF16`,
+`SR_PK32_{FP6,BF6}_BF16`) leave `TRAPSTS` unchanged and accept
+`bit_exact_strict_with_fp_status`, while the 35 F32/F16 widening/narrowing forms
+and `SR_PK_FP4_BF16` latch `TRAPSTS` without a status output parameter and
+return `RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS` in
+`bit_exact_strict_with_fp_status`. The gfx1250 (`_gfx1250`) E8M0 scaled
+`PK8`/`PK16` entry points remain loose-only.
 
 ### Floating-point selection
 
@@ -323,11 +336,18 @@ Ordinary selection and its FP-status/qualification behavior are unchanged.
 
 ## BF16 SDWA widening
 
-BF16-to-FP32 widening accepts `CVT_SDWA` for inherited output scaling and clamp, including
-normalization of tiny inputs before scaling. Scalar, AVX2 and AVX-512 share this model.
-`bit_exact_strict` and `bit_exact_strict_with_fp_status` reject this unqualified encoding policy.
-Ordinary widening retains its existing qualification. The VM stages inputs and places output
-bytes.
+Unsuffixed BF16-to-FP32 widening accepts `CVT_SDWA` for inherited output scaling
+and clamp, including normalization of tiny inputs before scaling. Scalar, AVX2
+and AVX-512 share this model. Loose and `bit_exact_best_effort` support it;
+`bit_exact_strict` and `bit_exact_strict_with_fp_status` reject this unqualified
+encoding policy on the unsuffixed entry points. `_gfx950` BF16 widening
+(`v_cvt_f32_bf16_gfx950`) instead ignores SDWA `OMOD` across all guest `MODE`
+presets while honoring source modifiers, `CLAMP`, denormal flushing, and `sNaN`
+quieting across scalar, AVX2, and AVX-512, raising no architectural `TRAPSTS`
+and accepting both `bit_exact_strict` and `bit_exact_strict_with_fp_status`
+(whereas narrowing `v_cvt_{pk,sr}_{bf16,f16}_f32_gfx950` raise `TRAPSTS` and
+reject `bit_exact_strict_with_fp_status`). Ordinary widening retains its
+existing qualification. The VM stages inputs and places output bytes.
 
 Unsuffixed packed RTZ conversion also accepts `CVT_SDWA`. It finalizes already-
 rounded halves and applies inherited clamp without multiplying again; scalar,
@@ -491,8 +511,9 @@ DGEMM arithmetic exceptions have no `TRAPSTS` output on the matrix API.
 MI350X `v_dot2_f32_f16` and `v_dot2c_f32_f16` (`_gfx950`, Wave32/Wave64) retain
 fast pair-sum SIMD in Loose and use the 2-product 24-bit aligned
 fixed-point dot with nearest-even normalization and canonical `-qNaN`
-(`0xffc00000`) in exact modes without FP status, independent of guest `MODE` and
-`CLAMP`, returning `UNSUPPORTED_FP_STATUS` in `bit_exact_strict_with_fp_status`.
+(`0xffc00000`) in `bit_exact_best_effort`, `bit_exact_strict`, and
+`bit_exact_strict_with_fp_status` (preserving `TRAPSTS` in `bit_exact_strict_with_fp_status`),
+independent of guest `MODE` and `CLAMP`.
 MI350X `v_mad_mix_f32`, `v_mad_mixlo_f16`, and `v_mad_mixhi_f16` (`_gfx950`,
 Wave32/Wave64) retain the fast FP32-intermediate SIMD path in Loose
 and route exact modes (including `bit_exact_strict_with_fp_status`, leaving
@@ -516,8 +537,8 @@ restriction does not change the shared library APIs used by other targets.
 RDNA1 (`gfx1010`) separately rounded FP32 MAC/MAD (`V_MAC_F32`, `V_MAC_LEGACY_F32`, `V_MAD_F32`,
 `V_MAD_LEGACY_F32`, `V_MADAK_F32`, `V_MADMK_F32`) route to
 `rj_arith_v_mad_{f32,legacy_f32}_w{32,64}_gfx1010`, calibrated against RX 5700 XT (`gfx1010`)
-IEEE=1, IEEE=0, and SDWA captures across scalar, AVX2, and AVX-512-v4. Both mode 2
-(`BIT_EXACT_STRICT`) enforce unconditional input, intermediate product, and output denormal
+IEEE=1, IEEE=0, and SDWA captures across scalar, AVX2, and AVX-512-v4. Mode 2
+(`BIT_EXACT_STRICT`) enforces unconditional input, intermediate product, and output denormal
 flushing with unbounded-exponent tininess (`0x3f7fffff * 0x00800000 -> +0.0` across all rounding
 and denormal modes), guest FP32 directed rounding, legacy `0 * Inf = +0` / `0 * NaN = +0` after
 input flush, IEEE=0 signaling-NaN pass-through vs IEEE=1 quieting, IEEE=0 active `OMOD` regardless
@@ -553,7 +574,8 @@ numerical captures are separate from the later FP-status probes. The earlier
 `interp.hip` probe used five MODE settings (`0xf0`, `0x00`, `0xf3`, `0x3c`,
 `0x30`); the counts above refer to the expanded corpus.
 
-Mode 3 returns `RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS` except `_gfx1010` FP32 P1/P2, which accept
+Mode 2 succeeds across scalar, AVX2, and AVX-512. Mode 3 returns
+`RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS` except `_gfx1010` FP32 P1/P2, which accept
 mode 3 and preserve status. The retained no-status hardware probe covers Wave32 (64 MODE settings,
 seven inputs, three status seeds). The Dec 3 `rdna-full-silicon-audit-1203` probe5A adds
 normal-input product underflow, add-only overflow, addend signaling NaN/denormal and Inf
@@ -569,7 +591,7 @@ denormal flush threshold (`2^-14 - 2^-26` in RNE, `2^-14 - 2^-25` in RTP); `V_IN
 performs a raw bitwise copy in every semantics mode. On RDNA1, Loose retains fused arithmetic and,
 like mode 2, applies OMOD whenever IEEE is clear, even when guest MODE requests preserved output
 denormals. For example, at `MODE=0x0f0`, P1/P2 evaluating `2 * 1 + 0` with `mul:2` produce `4` in
-all three semantics modes. Unqualified `_gfx10` `V_INTERP_P1_F32`/`V_INTERP_P2_F32` remain
+both Loose and Strict. Unqualified `_gfx10` `V_INTERP_P1_F32`/`V_INTERP_P2_F32` remain
 loose-only.
 
 The RX 5700 XT capture `rdna-full-silicon-audit-1203/out4_gfx1010.txt`, probe4B,

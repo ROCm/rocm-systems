@@ -22,8 +22,6 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
   constexpr bool PackedC = Form == Wmma1250Form::F16 || Form == Wmma1250Form::Bf16;
   constexpr bool DotFirst = Bf16 && !PackedC;
 
-  const uint64_t packing_flags = flags;
-
   if (int error = validate(
           flags,
           controls & ~uint64_t(kWmmaInstructionFlags | (PackedC ? RJ_ARITH_WMMA_INLINE_C : 0)),
@@ -46,20 +44,20 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
 #if defined(RJ_ARITH_HAVE_X86_64_V4_BF16)
   if constexpr (Bf16) {
     if (cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4)) {
-      wmma_gfx1250_half_x86_64_v4_bf16<Form>(packing_flags, controls, d, a, b, c);
+      wmma_gfx1250_half_x86_64_v4_bf16<Form>(flags, controls, d, a, b, c);
       return RJ_ARITH_SUCCESS;
     }
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
-    wmma_gfx1250_half_x86_64_v4<Form>(packing_flags, controls, d, a, b, c);
+    wmma_gfx1250_half_x86_64_v4<Form>(flags, controls, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
-    wmma_gfx1250_half_x86_64_v3<Form>(packing_flags, controls, d, a, b, c);
+    wmma_gfx1250_half_x86_64_v3<Form>(flags, controls, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
@@ -87,12 +85,10 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
       if constexpr (DotFirst) {
         acc += initial;
       }
-      if constexpr (Form == Wmma1250Form::Bf16F32) {
-      }
       result[row][col] = acc;
     }
   }
-  gfx1250_write_result<Form>(packing_flags, d, result);
+  gfx1250_write_result<Form>(flags, d, result);
   return RJ_ARITH_SUCCESS;
 }
 } // namespace
