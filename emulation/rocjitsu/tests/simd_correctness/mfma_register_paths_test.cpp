@@ -13,6 +13,7 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "simdojo/components/register_file.h"
 #include "simdojo/components/vector_reg.h"
+#include "util/data_types.h"
 
 #include <gtest/gtest.h>
 
@@ -391,7 +392,11 @@ template <uint32_t M> void expect_batched_broadcast_paths() {
           if (format == Fmt::F32)
             return std::bit_cast<uint32_t>(float(value));
           if (format == Fmt::F16)
+#if defined(__FLT16_MANT_DIG__)
             return uint32_t(std::bit_cast<uint16_t>(_Float16(value))) * 0x10001u;
+#else
+            return uint32_t(util::f32_to_f16(float(value))) * 0x10001u;
+#endif
           if (format == Fmt::BF16)
             return (std::bit_cast<uint32_t>(float(value)) >> 16) * 0x10001u;
           return value * 0x01010101u;

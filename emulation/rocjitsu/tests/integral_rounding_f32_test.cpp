@@ -23,10 +23,10 @@
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/simd_test_hooks.h"
 
 #include <array>
@@ -38,7 +38,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 // Restore the test-only CPU dispatch override even after an assertion fails.
 struct ScalarGuard {
   bool saved = util::force_scalar();
@@ -139,7 +138,7 @@ TEST(IntegralRoundingF32, Arithmetic) {
       }
       for (bool scalar : {true, false}) {
         util::set_force_scalar_for_testing(scalar);
-        for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+        for (auto semantics : {ArithmeticSemantics::Loose}) {
           ComputeUnitCore::Config config{};
           config.arch = family.arch;
           config.arithmetic = {semantics};
@@ -262,6 +261,5 @@ TEST(IntegralRoundingF32, Arithmetic) {
     }
   }
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu

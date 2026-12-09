@@ -113,13 +113,13 @@ void TestRdciGroup::Run(void) {
 
   rdc_gpu_group_t group_id_list[RDC_MAX_NUM_GROUPS];
   result = rdc_group_get_all_ids(rdc_handle, group_id_list, NULL);
-  ASSERT_EQ(result, RDC_ST_INVALID_HANDLER);
+  ASSERT_EQ(result, RDC_ST_BAD_PARAMETER);
 
   result = rdc_group_get_all_ids(rdc_handle, group_id_list, &count);
   ASSERT_EQ(result, RDC_ST_OK);
   for (uint32_t i = 0; i < count; i++) {
     result = rdc_group_gpu_get_info(rdc_handle, group_id_list[i], NULL);
-    ASSERT_EQ(result, RDC_ST_INVALID_HANDLER);
+    ASSERT_EQ(result, RDC_ST_BAD_PARAMETER);
     result = rdc_group_gpu_get_info(rdc_handle, group_id_list[i], &group_info);
     ASSERT_EQ(result, RDC_ST_OK);
     std::cout << "\tGroupID\t"

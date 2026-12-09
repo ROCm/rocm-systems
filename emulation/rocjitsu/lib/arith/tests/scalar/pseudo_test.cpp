@@ -10,11 +10,10 @@
 namespace {
 using namespace rocjitsu::arith::test;
 
-// Check scalar-result special functions and semantics support for the supplied entry point.
-// Every RDNA4 entry accepts strict exact; the gfx1250 entries refuse it and run the same model
-// in Compatibility. Exact FP16 EXP/LOG are checked bit-exactly on exactly representable
-// identities (as the VALU tests do) and loosely elsewhere; the captured gfx1201 rows below pin
-// their remaining rules.
+// Check scalar-result special functions and semantics support for the supplied entry point. Every
+// RDNA4 entry accepts strict exact. Exact FP16 EXP/LOG are checked bit-exactly on exactly
+// representable identities (as the VALU tests do) and loosely elsewhere; the captured gfx1201 rows
+// below pin their remaining rules.
 template <bool Half, bool Gfx1250 = false, typename Call> void check_pseudo(Call call, int op) {
   const bool exp_log = op == 7 || op == 8;
   for (auto cpu : supported_cpu_levels()) {
@@ -38,8 +37,7 @@ template <bool Half, bool Gfx1250 = false, typename Call> void check_pseudo(Call
           uint32_t a =
               Half ? uint32_t(random_f16_bits(random)) | (uint32_t(random_f16_bits(random)) << 16)
                    : random_f32_bits(random);
-          bool precise = semantics != RJ_ARITH_SEMANTICS_LOOSE &&
-                         (!Gfx1250 || semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY);
+          bool precise = semantics != RJ_ARITH_SEMANTICS_LOOSE && (!Gfx1250);
           if (!Half && precise) {
             a = unary_inputs[sample % 32];
           }
@@ -148,7 +146,6 @@ TEST(v_s_rsq_f16, Arithmetic) { check_pseudo<true>(rj_arith_v_s_rsq_f16, 6); }
 TEST(v_s_sqrt_f16, Arithmetic) { check_pseudo<true>(rj_arith_v_s_sqrt_f16, 4); }
 
 namespace {
-
 // One captured gfx1201 scalar lane: the MODE word (FP16 denormals in bits 7:6, FP16_OVFL in
 // bit 23), the raw SGPR input (the high half is ignored) and the hardware result.
 struct CapturedScalar {
@@ -171,7 +168,6 @@ uint64_t scalar_guest_flags(uint32_t mode) {
   return flags;
 }
 
-// Compatibility and strict exact reproduce each lane at every CPU level.
 template <typename Call, size_t N>
 void check_captured_scalar(Call call, const CapturedScalar (&lanes)[N]) {
   for (const CapturedScalar &c : lanes) {
@@ -235,10 +231,8 @@ const CapturedScalar log_f16_lanes[] = {
     {"Mul2MinNormal", RJ_ARITH_ALU_OMOD_2, 0xf0, 0xe6ea0400, 0xcf00},
     {"Mul2One", RJ_ARITH_ALU_OMOD_2, 0xf0, 0xddce3c00, 0x0},
 };
-
 } // namespace
 
-// Compatibility and strict exact reproduce captured gfx1201 V_S_EXP_F16 and V_S_LOG_F16 lanes.
 TEST(v_s_exp_log_f16, CapturedGfx12) {
   check_captured_scalar(rj_arith_v_s_exp_f16, exp_f16_lanes);
   check_captured_scalar(rj_arith_v_s_log_f16, log_f16_lanes);
@@ -258,74 +252,17 @@ TEST(PseudoGfx1250, Arithmetic) {
   check_pseudo<false, true>(rj_arith_v_s_sqrt_f32_gfx1250, 4);
 }
 
-// Selected literal boundaries from the retired VM pseudo-scalar helpers.
-// Both families inherit this arithmetic; gfx1250 does not advertise new empirical qualification.
-TEST(PseudoMath, InheritedBoundaries) {
-  using Call = decltype(&rj_arith_v_s_rcp_f32);
-  const Call calls[][2] = {{rj_arith_v_s_rcp_f32, rj_arith_v_s_rcp_f32_gfx1250},
-                           {rj_arith_v_s_rsq_f32, rj_arith_v_s_rsq_f32_gfx1250},
-                           {rj_arith_v_s_sqrt_f32, rj_arith_v_s_sqrt_f32_gfx1250},
-                           {rj_arith_v_s_log_f32, rj_arith_v_s_log_f32_gfx1250},
-                           {rj_arith_v_s_exp_f32, rj_arith_v_s_exp_f32_gfx1250}};
-  const struct {
-    int operation;
-    uint32_t input, expected, modifiers = 0;
-  } cases[] = {{0, 0xff7fffff, 0x80000000},
-               {0, 0xff7fffff, 0, RJ_ARITH_ALU_OMOD_2},
-               {0, 0x00800000, 0x7f800000, RJ_ARITH_ALU_OMOD_4},
-               {0, 0x00800000, 0x3f800000, RJ_ARITH_ALU_OMOD_4 | RJ_ARITH_ALU_CLAMP},
-               {1, 0x3d5389d4, 0x418ccf83, RJ_ARITH_ALU_OMOD_4},
-               {1, 0x40400000, 0x3e93cd3a, RJ_ARITH_ALU_OMOD_HALF},
-               {2, 0x80000001, 0x80000000},
-               {2, 0xbf800000, 0xffc00000},
-               {2, 0x7fa00001, 0x7fe00001},
-               {3, 0, 0xff800000},
-               {4, 0x7f800000, 0x7f800000},
-               {4, 0xff800000, 0}};
-  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (const auto &sample : cases) {
-      for (Call call : calls[sample.operation]) {
-        uint32_t result = 0xdeadbeef, status = 0;
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, sample.modifiers, &result,
-                       sample.input, &status),
-                  RJ_ARITH_SUCCESS);
-        EXPECT_EQ(result, sample.expected) << "operation=" << sample.operation;
-      }
-    }
-  }
-}
-
-// Preserve selected half-RSQ literals from the retired VM helper's modifier test.
-TEST(PseudoMath, InheritedHalfRsq) {
-  const uint16_t cases[][5] = {{0x0401, 0x57ff, 0x5bff, 0x5fff, 0x53ff},
-                               {0x7c02, 0x7e02, 0x7e02, 0x7e02, 0x7e02},
-                               {0xbc00, 0xfe00, 0xfe00, 0xfe00, 0xfe00},
-                               {0x7bff, 0x1c00, 0x2000, 0x2400, 0x1800}};
-  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (auto call : {rj_arith_v_s_rsq_f16, rj_arith_v_s_rsq_f16_gfx1250}) {
-      for (const auto &sample : cases) {
-        for (int omod = 0; omod < 4; ++omod) {
-          uint32_t result = 0, status = 0;
-          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, uint64_t(omod) << 6, &result,
-                         sample[0], &status),
-                    RJ_ARITH_SUCCESS);
-          EXPECT_EQ(result, sample[omod + 1]);
-        }
-      }
-    }
-  }
-}
-
-// Loose scales in FP32 before narrowing; Compatibility retains the inherited FP16 overflow.
+// Loose scales in FP32 before narrowing.
 TEST(PseudoMath, LooseScalingBeforeNarrowing) {
   for (uint64_t cpu : supported_cpu_levels()) {
     for (auto call : {rj_arith_v_s_exp_f16, rj_arith_v_s_exp_f16_gfx1250}) {
-      for (auto semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+      {
         uint32_t result = 0xdeadbeefU, status = 0x80000000U;
-        ASSERT_EQ(call(cpu | semantics, RJ_ARITH_ALU_OMOD_HALF, &result, 0x4c00, &status),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(
+            call(cpu | RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_ALU_OMOD_HALF, &result, 0x4c00, &status),
+            RJ_ARITH_SUCCESS);
         // exp2(16) / 2 = 32768; narrowing exp2(16) first instead overflows to infinity.
-        EXPECT_EQ(result, semantics == RJ_ARITH_SEMANTICS_LOOSE ? 0x7800U : 0x7c00U);
+        EXPECT_EQ(result, 0x7800U);
         EXPECT_EQ(status, 0x80000000U);
       }
     }
@@ -344,7 +281,7 @@ TEST(PseudoMath, NaNModifiers) {
     for (const auto &sample : cases) {
       for (int i = 0; i < 2; ++i) {
         uint32_t d = 0, status = 0x80000000U;
-        ASSERT_EQ(sample.call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY,
+        ASSERT_EQ(sample.call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
                               modes[i] | RJ_ARITH_ALU_OMOD_HALF, &d, sample.input, &status),
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(d, sample.expected[i]);

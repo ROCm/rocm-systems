@@ -3,9 +3,10 @@
 
 #pragma once
 
+#include "rj_array/rj_array.h"
+#include "rocjitsu/base/host_cpu.h"
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/vm/amdgpu/memory_transaction.h"
-#include "rocjitsu/vm/amdgpu/strided_lane_addresses.h"
 
 #include <algorithm>
 #include <array>
@@ -290,37 +291,32 @@ bool for_each_coalesced_lane_run(const uint64_t *addrs, uint64_t lane_mask, uint
   }
   const bool full_wave =
       (wf_size == 32 && lane_mask == UINT32_MAX) || (wf_size == 64 && lane_mask == UINT64_MAX);
-  if constexpr (detail::kVectorizedStrideCheck) {
-    if (full_wave && detail::is_strided_lane_addresses(addrs, wf_size, stride)) {
-      return fn(CoalescedLaneRun{.address = addrs[0],
+  const uint32_t first = std::countr_zero(lane_mask);
+  const int count = std::popcount(lane_mask);
+  // A single lane-ordered run is possible only when every lane in the span is active.
+  const uint32_t past_last = std::bit_width(lane_mask);
+  int prefix = 1;
+  uint64_t leading_mask = uint64_t{1} << first;
+  if (first + count == past_last) {
+    if (count > 1) {
+      prefix = rj_array_strided_prefix_u64(host_cpu_flags(), addrs + first, count, stride);
+    }
+    if (prefix == count) {
+      return fn(CoalescedLaneRun{.address = addrs[first],
                                  .lane_mask = lane_mask,
-                                 .first_lane = 0,
-                                 .size = wf_size * stride,
+                                 .first_lane = first,
+                                 .size = uint32_t(count) * stride,
                                  .lane_ordered = true});
     }
-  }
-  const uint32_t first = std::countr_zero(lane_mask);
-  uint32_t last = first;
-  uint64_t remaining = lane_mask & ~(uint64_t{1} << first);
-  while (last + 1 < wf_size && (remaining & (uint64_t{1} << (last + 1))) &&
-         addrs[last] <= std::numeric_limits<uint64_t>::max() - stride &&
-         addrs[last + 1] == addrs[last] + stride) {
-    ++last;
-    remaining &= ~(uint64_t{1} << last);
-  }
-  if (!remaining) {
-    return fn(CoalescedLaneRun{.address = addrs[first],
-                               .lane_mask = lane_mask,
-                               .first_lane = first,
-                               .size = (last - first + 1) * stride,
-                               .lane_ordered = true});
+    leading_mask = ((uint64_t{1} << prefix) - 1) << first;
   }
   // Ordinary strided instructions also stay inline: validating monotonic,
   // non-overlapping operands needs no lane/run arrays or gather buffers. A
   // contiguous address across an inactive lane still needs the reordered path.
   // Overlap proven before sorting selects the same lane-ordered runs.
-  uint32_t previous = first;
-  for (uint64_t check = lane_mask & ~(uint64_t{1} << first); check; check &= check - 1) {
+  // The stride check already established ascending, disjoint addresses through this lane.
+  uint32_t previous = first + prefix - 1;
+  for (uint64_t check = lane_mask & ~leading_mask; check; check &= check - 1) {
     const uint32_t lane = std::countr_zero(check);
     if (addrs[previous] > std::numeric_limits<uint64_t>::max() - stride ||
         addrs[lane] < addrs[previous] + stride ||
@@ -352,6 +348,17 @@ bool for_each_coalesced_lane_run(const uint64_t *addrs, uint64_t lane_mask, uint
       break;
     }
     previous = lane;
+  }
+  // A mismatch ends the proven contiguous prefix. Emit it once, in lane order.
+  if (prefix > 1) {
+    if (!fn(CoalescedLaneRun{.address = addrs[first],
+                             .lane_mask = leading_mask,
+                             .first_lane = first,
+                             .size = uint32_t(prefix) * stride,
+                             .lane_ordered = true})) {
+      return false;
+    }
+    lane_mask &= ~leading_mask;
   }
   return detail::for_each_lane_ordered_run(addrs, lane_mask, wf_size, stride, fn);
 }

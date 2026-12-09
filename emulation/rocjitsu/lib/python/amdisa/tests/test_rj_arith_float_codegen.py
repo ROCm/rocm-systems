@@ -1359,7 +1359,6 @@ def test_binary32_architecture_argument(arch, expected, name, gfx12):
     suffix = '_gfx12' if arch == 'rdna4' and gfx12 else ''
     for wave in (32, 64):
         assert f'rj_arith_{name.lower()}_w{wave}{suffix},' in body
-    assert f'/*compatibility_mul=*/{str(name == "V_MUL_F32").lower()}' in body
     assert f'/*rdna3=*/{expected}' in body
 
 
@@ -1472,7 +1471,6 @@ def test_unary_status_scope_dispatch(arch, name):
         inst, derive_semantics(name, 'ENC_VOP1'), 'ENC_VOP1'
     )
     assert 'arith::execute_float_unary32' in body
-    assert ('/*compatibility_all_exec=*/true' in body) == (name != 'V_RCP_F32')
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4', 'cdna5'])
@@ -1933,8 +1931,6 @@ def test_cdna_fp32_arithmetic_routes_guest_modes_and_state(arch):
         assert 'arithmetic_flags()' in body
         if fma:
             assert ('d, a, b, d' if accumulate else 'd, a, b, c') in body
-        else:
-            assert 'compatibility_mul=*/' + str(name == 'V_MUL_F32').lower() in body
         if fma:
             assert body.endswith(str(arch != 'cdna5').lower() + ');')
         else:
@@ -2026,7 +2022,6 @@ def test_legacy_multiply_migration(arch, name, suffix):
     body = gen_float_binary32(context(arch, name, ['dst'], ['a', 'b'], is_vop3=True))
     assert_routes_to(body, f'rj_arith_{name.lower()}', suffix)
     assert 'RJ_ARITH_ALU_OMOD_2' in body
-    assert '/*compatibility_mul=*/false' in body
     assert f'/*rdna3=*/{str(arch != "cdna5").lower()}' in body
     assert gen_float_binary32(context('cdna2', name, ['dst'], ['a', 'b'])) is None
 
@@ -2711,6 +2706,13 @@ def test_scaled_narrow_gfx950_bindings_and_gates():
         assert other_denorm not in body
         source_bytes = '0x3' if stochastic and not f32 and not fp4 else '0xF'
         assert f'{source_bytes}, destination_bytes' in body
+        if not f32 and source_bytes == '0xF':
+            bf16 = str(name.endswith('_BF16')).lower()
+            assert (
+                f'pk16_src_needs_narrowing(inst_.src0, a.size_bits()), {bf16}' in body
+            )
+        else:
+            assert 'pk16_src_needs_narrowing' not in body
         assert (
             '(inst_.op_sel >> 2) & 3' in body
             if stochastic or fp4
@@ -2814,7 +2816,7 @@ def test_gfx1250_scaled_fp6_narrow_bindings():
 @pytest.mark.parametrize(
     'name', ['V_MIN_NUM_F32', 'V_MAX_NUM_F32', 'V_MINIMUM_F32', 'V_MAXIMUM_F32']
 )
-def test_gfx1250_selection_owns_its_numeric_only_compatibility_policy(name):
+def test_gfx1250_selection_uses_numeric_only_selection(name):
     body = gen_float_binary32(context('cdna5', name, ['d'], ['a', 'b'], is_vop3=True))
     for wave in (32, 64):
         assert f'rj_arith_{name.lower()}_w{wave}_gfx1250,' in body
@@ -3050,7 +3052,7 @@ def test_cdna2_half_mad_has_no_retired_evaluator():
         assert_routes_symbol(text, 'rj_arith_v_mad_f16_w64_gfx90a')
         assert 'execute_cdna2_mad_f16' not in text
         assert 'MadVop2::Accumulate, true' not in text
-    assert 'cdna2_mad_f16' not in (generated / 'shared/simd_glue.h').read_text()
+    assert 'cdna2_mad_f16' not in (generated / 'shared/operand_adapters.h').read_text()
 
 
 @pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna2', 'cdna3', 'cdna4'])
@@ -3370,8 +3372,6 @@ def test_cdna_math_preserves_destination_and_status_policy(arch, name, vop3):
     else:
         assert_routes_symbol(body, f'rj_arith_{name.lower()}_w64_{suffix}')
     assert 'guest_rounding=*/false' in body
-    if name in {'V_RCP_IFLAG_F32', 'V_SQRT_F32'}:
-        assert 'compatibility_all_exec=*/true' in body
     if arch != 'cdna5' and not vop3:
         assert 'execute_cdna_float_unary(' in body
         assert ('amdgpu::dpp::ROW_SHARE_BASE' in body) == (arch == 'cdna4')
@@ -4153,17 +4153,7 @@ def test_gfx1150_native_fp32_method_routes(name):
         for body in methods:
             api = 'v_fma_f32' if fused else name.lower()
             assert_routes_to(body, f'rj_arith_{api}', '')
-            if not fused or name == 'V_FMA_F32':
-                assert_routes_to(body, f'rj_arith_{api}', '_gfx1150')
-                for width in (32, 64):
-                    assert re.search(
-                        rf'RJ_ARITH_SEMANTICS_COMPATIBILITY\s*\?\s*'
-                        rf'rj_arith_{api}_w{width}_gfx1150\s*:\s*'
-                        rf'rj_arith_{api}_w{width}\b',
-                        body,
-                    )
-            else:
-                assert '_gfx1150' not in body
+            assert '_gfx1150' not in body
             assert 'wf.cu().arithmetic_flags()' in body
             if fused:
                 invoke = body.split('amdgpu::arith::execute_float_fma32<', 1)[1]
@@ -4171,8 +4161,6 @@ def test_gfx1150_native_fp32_method_routes(name):
             assert 'amdgpu::execute_v_' not in body
             assert 'try_execute_' not in body
             assert 'arithmetic_flags<' not in body
-            if name == 'V_MUL_F32':
-                assert 'compatibility_mul=*/false' in body
 
 
 @pytest.mark.parametrize('arch,count', [('cdna1', 6), ('cdna2', 6), ('rdna1', 8)])
@@ -4244,7 +4232,6 @@ def test_older_binary_fp32_routes(arch):
             assert 'arithmetic_flags()' in body
             assert 'amdgpu::execute_v_' not in body
             assert '/*rdna3=*/true' in body
-            assert ('/*compatibility_mul=*/true' in body) == (op == 'mul')
             assert ('execute_sdwa_binary32(*this, wf' in body) == (encoding == 'vop2')
             if encoding == 'vop3':
                 for operand in 'AB':
@@ -4330,7 +4317,6 @@ def test_gfx908_binary32_methods_forward_policy_and_scaling(name):
             for wave in (32, 64):
                 assert f'rj_arith_{name.lower()}_w{wave}{suffix},' in body
             assert 'wf.cu().arithmetic_flags()' in body
-            assert 'compatibility_mul=*/false' in body
             assert 'classify_binary_f32' not in body
             assert 'amdgpu::execute_v_' not in body
             assert 'try_execute_' not in body
@@ -4470,7 +4456,6 @@ def test_older_special_math_reuses_existing_policy(arch, name, vop3):
     assert f'rj_arith_{name.lower()}_w32_gfx942,' in body
     assert f'rj_arith_{name.lower()}_w64_gfx942,' in body
     assert 'guest_rounding=*/false' in body
-    assert 'compatibility_all_exec' not in body
     if not vop3:
         assert 'execute_cdna_float_unary(' in body
     else:
@@ -4531,9 +4516,6 @@ def test_older_roots_reuse_the_inherited_cdna_model(arch, name, vop3):
     assert f'rj_arith_{name.lower()}_w32_gfx942,' in body
     assert f'rj_arith_{name.lower()}_w64_gfx942,' in body
     assert 'guest_rounding=*/false' in body
-    assert ('compatibility_all_exec=*/true' in body) == (
-        name in {'V_RCP_IFLAG_F32', 'V_SQRT_F32'}
-    )
     if not vop3:
         assert 'execute_cdna_float_unary(' in body
     else:

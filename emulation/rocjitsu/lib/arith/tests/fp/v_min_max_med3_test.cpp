@@ -165,10 +165,10 @@ TEST(FpLegacyMedian, NanSourcePriority) {
       for (int reg = 0; reg < 3; ++reg) {
         r.v[reg][0] = sample[reg];
       }
-      ASSERT_EQ(
-          rj_arith_v_med3_f32_w32(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | RJ_ARITH_FP_IEEE_MODE, 1,
-                                  0, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
-          RJ_ARITH_SUCCESS);
+      ASSERT_EQ(rj_arith_v_med3_f32_w32(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+                                            RJ_ARITH_FP_IEEE_MODE,
+                                        1, 0, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+                RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], sample[3]);
     }
   }

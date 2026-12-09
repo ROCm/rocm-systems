@@ -9,7 +9,6 @@
 
 #include "util/bit.h"
 #include "util/meta_programming.h"
-#include "util/simd.h"
 
 #include <array>
 #include <cassert>
@@ -50,40 +49,6 @@ public:
   VecElem &operator[](size_t idx) {
     assert(idx < NUM_ELEMS && "VectorReg lane index out of range");
     return data_[idx];
-  }
-
-  /// SIMD load of `RegisterBlock<T>` from W contiguous lanes starting at `lane_base`.
-  /// The storage pointer never escapes the object. T is a 32-bit lane type.
-  template <typename T> util::RegisterBlock<T> simd_load(size_t lane_base) const {
-    static_assert(sizeof(T) == sizeof(VecElem), "simd_load: T must match element width");
-    return util::load<T>(reinterpret_cast<const uint32_t *>(&data_[lane_base]));
-  }
-
-  /// Masked SIMD store of `v` into W contiguous lanes at `lane_base`; bit i of
-  /// `mask` enables lane `lane_base + i`.
-  template <typename T> void simd_store(size_t lane_base, util::RegisterBlock<T> v, uint64_t mask) {
-    static_assert(sizeof(T) == sizeof(VecElem), "simd_store: T must match element width");
-    util::masked_store<T>(reinterpret_cast<uint32_t *>(&data_[lane_base]), v, mask);
-  }
-
-  /// 64-bit-lane SIMD load combining this register (lo, bits [31:0]) with `hi`
-  /// (bits [63:32]) over W = register_block_lanes64 lanes at `lane_base`. T is a 64-bit
-  /// lane type. The two storage pointers never escape the objects.
-  template <typename T>
-  util::RegisterBlock<T> simd_load64(const VectorReg &hi, size_t lane_base) const {
-    static_assert(sizeof(T) == sizeof(uint64_t), "simd_load64: T must be a 64-bit lane type");
-    return util::load64<T>(reinterpret_cast<const uint32_t *>(&data_[lane_base]),
-                           reinterpret_cast<const uint32_t *>(&hi.data_[lane_base]));
-  }
-
-  /// Masked 64-bit-lane SIMD store of `v` into this register (lo) + `hi` over W =
-  /// register_block_lanes64 lanes at `lane_base`; bit i of `mask` enables lane
-  /// `lane_base + i`. The two storage pointers never escape the objects.
-  template <typename T>
-  void simd_store64(VectorReg &hi, size_t lane_base, util::RegisterBlock<T> v, uint64_t mask) {
-    static_assert(sizeof(T) == sizeof(uint64_t), "simd_store64: T must be a 64-bit lane type");
-    util::masked_store64<T>(reinterpret_cast<uint32_t *>(&data_[lane_base]),
-                            reinterpret_cast<uint32_t *>(&hi.data_[lane_base]), v, mask);
   }
 
   template <size_t OtherN, typename OtherVecElem>

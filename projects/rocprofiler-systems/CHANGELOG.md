@@ -4,6 +4,28 @@
 
 Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.amd.com/projects/rocprofiler-systems/en/latest/](https://rocm.docs.amd.com/projects/rocprofiler-systems/en/latest/).
 
+## ROCm Systems Profiler 1.12.0 for ROCm 10.4 (unreleased)
+
+### Resolved issues
+
+- Fixed wrong values of derived GPU counters that are ratios, such as `MfmaUtil` and
+  `GPU_UTIL`, in `ROCPROFSYS_GPU_PERF_COUNTERS`. Each sample is now computed from the
+  counter's inputs over that sample interval, and constant counters such as `SIMD_NUM`
+  report their value. Derived counters that cannot be sampled this way are no longer
+  collected and are reported in the log: those that use `accumulate()` (for example
+  `LdsLatency`) and `RDC_OPS_16_PER_SIMDCYCLE`, `RDC_OPS_32_PER_SIMDCYCLE` and
+  `RDC_OPS_64_PER_SIMDCYCLE`. Use `ROCPROFSYS_ROCM_EVENTS` to collect them per kernel.
+- Fixed `rocprof-sys-run` and `rocprof-sys-sample` silently replacing options given together
+  with `--preset` (for example `-C/--cpu-events`, `--cpu`, `-E`, `--flat-profile`, and
+  `--output-format`) with the preset's values. Options now override the preset wherever
+  `--preset` appears on the command line.
+- Fixed the rocpd output silently dropping samples. Failures to look up the agent or
+  PMC info for a sample were logged as a warning and the sample was skipped, hiding
+  missing rows in the database. These errors now propagate and fail rocpd generation.
+  Kokkos events are attributed to CPU agent 0 so they resolve correctly.
+- Fixed `--export-config` omitting settings whose value matches a `ROCPROFSYS_*` variable
+  already set in the calling environment.
+
 ## ROCm Systems Profiler 1.11.0 for ROCm 10.3 (unreleased)
 
 ### Added
@@ -35,6 +57,11 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 - `rocsys` now requires a `--` separator between it's options and the application, even
   when no profiling options are provided. For example, `rocsys profile ./app`is now
   `rocsys profile -- ./app`.
+- `rocprof-sys-instrument` no longer instruments sanitizer runtimes (ASan, TSan, UBSan
+  and LSan from compiler-rt) or the OpenMP and Fortran runtimes (`libomp`, `libgomp`,
+  `libiomp5`, `libomptarget`, `flang-rt`, `libFortranRuntime`). These libraries are not
+  application code, instrumenting them is very slow, and OpenMP and Fortran runtime
+  activity is already traced through OMPT. The exclusions are reported at verbosity 3.
 
 ### Removed
 
@@ -63,13 +90,6 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   The operation (`READ`, `WRITE`, `PREFETCH`) and result (`ACCESS`, `MISS`) modifiers are now
   both honored, in any order, defaulting to `READ` and `MISS`; an unknown or repeated
   modifier is an error.
-- Fixed wrong values of derived GPU counters that are ratios, such as `MfmaUtil` and
-  `GPU_UTIL`, in `ROCPROFSYS_GPU_PERF_COUNTERS`. Each sample is now computed from the
-  counter's inputs over that sample interval, and constant counters such as `SIMD_NUM`
-  report their value. Derived counters that cannot be sampled this way are no longer
-  collected and are reported in the log: those that use `accumulate()` (for example
-  `LdsLatency`) and `RDC_OPS_16_PER_SIMDCYCLE`, `RDC_OPS_32_PER_SIMDCYCLE` and
-  `RDC_OPS_64_PER_SIMDCYCLE`. Use `ROCPROFSYS_ROCM_EVENTS` to collect them per kernel.
 - Fixed missing OpenMP (OMPT) events on non-main threads when a region was still open at
   finalization. Regions that never received their end callback are now emitted with the
   finalization timestamp and an `[incomplete]` name suffix instead of being dropped.
@@ -90,6 +110,17 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   could lower the state (for example from `Finalized` back to `Active`). The transition is
   now an atomic compare-and-swap. `push()` also no longer changes the state when recording
   the previous state in the history throws (for example `std::bad_alloc`).
+- Fixed `rocprof-sys-instrument` ending the tracing session before the application ran when
+  `main` ends with a tail call (a `jmp` to another function instead of a `ret`), which
+  optimized builds such as `llama-bench` produce. The finalize snippet is no longer
+  inserted at `main` exit points that are tail calls; every other exit point keeps it. Later
+  GPU buffer callbacks no longer throw `Trying to use buffered storage while it is not running`
+  and abort the process. In runtime instrumentation, the finalizer that pops the `main` region
+  no longer touches the destroyed thread-local region cache when it runs at process exit, which
+  could crash with a segmentation fault after the tracing session was finalized. A thread
+  that exits with regions still open now hands them to the region registry, so the finalization
+  flush still writes them. Before, the `main` region was missing from runtime-instrumented traces
+  of a `main` that ends with a tail call.
 - Fixed `rocprof-sys-run` and `rocprof-sys-sample` silently replacing options given together
   with `--preset` (for example `-C/--cpu-events`, `--cpu`, `-E`, `--flat-profile`, and
   `--output-format`) with the preset's values. Options now override the preset wherever
@@ -97,7 +128,7 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 - Fixed `--export-config` omitting settings whose value matches a `ROCPROFSYS_*` variable
   already set in the calling environment.
 
-## ROCm Systems Profiler 1.10.0 for ROCm 10.2 (unreleased)
+## ROCm Systems Profiler 1.10.0 for ROCm 10.2
 
 ### Added
 
@@ -139,7 +170,7 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   values) are no longer attached to Perfetto slices. They will be available through the
   timemory output formats.
 
-## ROCm Systems Profiler 1.9.0 for ROCm 10.1 (unreleased)
+## ROCm Systems Profiler 1.9.0 for ROCm 10.1
 
 ### Changed
 
@@ -156,22 +187,6 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 - Remove oneTBB as a Dyninst dependency by replacing TBB concurrent containers
   with C++ standard library equivalents; the bundled oneTBB submodule and the
   `ROCPROFSYS_BUILD_TBB` CMake option are removed.
-
-### Resolved issues
-
-- Fixed per-link XGMI and device-level JPEG AMD SMI metrics missing from rocpd output
-  because PMC metadata names did not match the sample insertion path.
-- `--trace-clock-id` no longer crashes the profiled process; the option is
-  now restricted to its two documented, supported values (realtime,
-  cputime), and an invalid value now fails cleanly at startup instead of
-  aborting mid-run.
-- Fix a deadlock that may occur in libunwind when call-stack sampling is enabled.
-  Timemory commit: [ROCm/timemory@8fefbca](https://github.com/ROCm/timemory/commit/8fefbca)
-
-## ROCm Systems Profiler 1.9.0 for ROCm 10.1
-
-### Changed
-
 - **rocpd is now the default output format.** When no output format is specified,
   profiling data is emitted as a rocpd SQLite database (`rocpd.db`). Perfetto (`.proto`)
   output must now be explicitly enabled via `--output-format proto`. Requires
@@ -192,19 +207,23 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ### Resolved issues
 
+- Fixed per-link XGMI and device-level JPEG AMD SMI metrics missing from rocpd output
+  because PMC metadata names did not match the sample insertion path.
+- `--trace-clock-id` no longer crashes the profiled process; the option is
+  now restricted to its two documented, supported values (realtime,
+  cputime), and an invalid value now fails cleanly at startup instead of
+  aborting mid-run.
+- Fix a deadlock that may occur in libunwind when call-stack sampling is enabled.
+  Timemory commit: [ROCm/timemory@8fefbca](https://github.com/ROCm/timemory/commit/8fefbca)
 - Fixed `rocprof-sys-python` ignoring the `-c`/`--config` flag. The configuration
   file is now applied to `ROCPROFSYS_CONFIG_FILE` before the profiler bindings are
   loaded, so its settings take effect. A configuration file already named by
   `ROCPROFSYS_CONFIG_FILE` is preserved, and the one given on the command line is
   appended to it.
-
 - Pausing sampling now stops the underlying per-thread timers instead of only
   discarding the samples they produce. Previously a paused sampler kept delivering
   timer signals, so the profiled application's sleeps were still interrupted
   throughout a window in which no data was being collected.
-
-### Fixed
-
 - `ROCPROFSYS_TRACE_DELAY`/`ROCPROFSYS_TRACE_DURATION` now actually gate GPU context
   startup, producing a real gap in cached GPU/RocPD data. Previously they only
   suppressed downstream category emission. For GPU-only tracing with no marker

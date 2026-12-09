@@ -150,7 +150,6 @@ TEST(MathFractF32W64Gfx942, Arithmetic) {
 }
 
 namespace {
-
 using UnaryFn = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
                         uint32_t *);
 
@@ -175,11 +174,8 @@ const FractCase fract_cases[] = {
     {rj_arith_v_fract_f16_w32_gfx12, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, 0x8001U, 0},
     {rj_arith_v_fract_f16_w32_gfx12, 0, 0x7c01U, 0x7e01U},
 };
-
 } // namespace
 
-// Pin the captured FRACT results in Compatibility and strict exact mode, so that a faster loose
-// path cannot change what default-mode RDNA4 execution returns.
 TEST(MathFractGfx12, ExactMatchesHardware) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
@@ -201,7 +197,6 @@ TEST(MathFractGfx12, ExactMatchesHardware) {
 }
 
 namespace {
-
 using rocjitsu::arith::test::CapturedGfx11;
 
 // gfx1100 (W7900, mkm2) FRACT lanes: hw1100-noieee (2026-09-25, MODE.IEEE clear) for 0x1f0 and
@@ -233,10 +228,8 @@ const CapturedGfx11 fract_f16_gfx11_lanes[] = {
     {"SignalingKeptIeeeClear", 0, 0x1f0, 0xc3957c01, 0, 0, 0xa5a57c01},
     {"SignalingQuietedIeee", 0, 0x3f0, 0xc3957c01, 0, 0, 0xa5a57e01},
 };
-
 } // namespace
 
-// Compatibility and strict exact reproduce the captured RDNA3 FRACT rules.
 TEST(MathFractGfx11, CapturedOmodRoundingAndNans) {
   using rocjitsu::arith::test::check_captured_gfx11_exact;
   check_captured_gfx11_exact<32, 32>(rj_arith_v_fract_f32_w32, fract_f32_gfx11_lanes);
@@ -260,7 +253,6 @@ TEST(MathOlderHalfFract, Arithmetic) {
 }
 
 namespace {
-
 // Check the inherited frexp model and legacy guest output controls, including NaN quieting.
 template <int Width, int Lanes, typename Call> void check_legacy_mantissa(Call call) {
   using namespace rocjitsu::arith::test;
@@ -304,8 +296,8 @@ template <int Width, int Lanes, typename Call> void check_legacy_mantissa(Call c
     write_fp(input.v, lane, Width, bits);
   }
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                               RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    for (uint64_t semantics :
+         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
       for (int scenario = 0; scenario < 16; ++scenario) {
         const uint64_t flags =
             cpu | semantics | (scenario & 1 ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0) |
@@ -377,7 +369,6 @@ template <int Width, int Lanes, typename Call> void check_legacy_mantissa(Call c
     }
   }
 }
-
 } // namespace
 
 // Exercise the public legacy-target policy on every supported CPU level.
@@ -403,8 +394,8 @@ TEST(MathMantissaF32Legacy, SdwaOutput) {
   const uint32_t input[] = {0x00ffffffU, 0x3fc00000U, 0x7f812345U, 0x7f800000U};
   const uint32_t golden[] = {0x3effffffU, 0x3ec00000U, 0x7fc12345U, 0x7f800000U};
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                               RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    for (uint64_t semantics :
+         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
       for (uint64_t rounding : {uint64_t(0), RJ_ARITH_FP_ROUND_UP, RJ_ARITH_FP_ROUND_ZERO}) {
         Registers<2, 64> regs;
         for (int lane = 0; lane < 64; ++lane) {
@@ -424,14 +415,13 @@ TEST(MathMantissaF32Legacy, SdwaOutput) {
       }
     }
   }
-  EXPECT_EQ(rj_arith_v_frexp_mant_f32_w64_gfx908(RJ_ARITH_SEMANTICS_COMPATIBILITY, 0,
+  EXPECT_EQ(rj_arith_v_frexp_mant_f32_w64_gfx908(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0,
                                                  RJ_ARITH_ALU_SDWA | RJ_ARITH_DPP16, nullptr,
                                                  nullptr, nullptr),
             RJ_ARITH_ERROR_INVALID_FLAGS);
 }
 
 namespace {
-
 // Selected checkpoints generated from Rocjitsu's already-validated integer FRACT model.
 constexpr uint64_t input32[] = {0,           0x80000000U, 1,           0x80000001U, 0x007fffffU,
                                 0x00800000U, 0x807fffffU, 0xbeffffffU, 0xbf000000U, 0xbf000001U,
@@ -600,8 +590,8 @@ template <int Width, int Lanes, typename Call> void check_legacy_fract(Call call
     write_fp(input.v, lane, Width, inputs[lane % 20]);
   }
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                               RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    for (uint64_t semantics :
+         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
       for (int scenario = 0; scenario < 16; ++scenario) {
         const unsigned rounding = scenario % 4;
         const uint64_t flags =
@@ -657,7 +647,6 @@ template <int Width, int Lanes, typename Call> void check_legacy_fract(Call call
     }
   }
 }
-
 } // namespace
 
 // Check legacy FP32 fractional parts and the uniform API contract.
@@ -683,8 +672,8 @@ TEST(MathFractF32Legacy, SdwaOutput) {
   const uint32_t input[] = {0x00ffffffU, 0x3fc00000U, 0x7f812345U, 0x7f800000U};
   const uint32_t golden[] = {0x00800000U, 0x3e800000U, 0x7fc12345U, 0xffc00000U};
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                               RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    for (uint64_t semantics :
+         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
       for (uint64_t rounding : {uint64_t(0), RJ_ARITH_FP_ROUND_UP, RJ_ARITH_FP_ROUND_ZERO}) {
         Registers<2, 64> regs;
         for (int lane = 0; lane < 64; ++lane) {
@@ -707,7 +696,7 @@ TEST(MathFractF32Legacy, SdwaOutput) {
       }
     }
   }
-  EXPECT_EQ(rj_arith_v_fract_f32_w64_gfx908(RJ_ARITH_SEMANTICS_COMPATIBILITY, 0,
+  EXPECT_EQ(rj_arith_v_fract_f32_w64_gfx908(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0,
                                             RJ_ARITH_ALU_SDWA | RJ_ARITH_DPP16, nullptr, nullptr,
                                             nullptr),
             RJ_ARITH_ERROR_INVALID_FLAGS);

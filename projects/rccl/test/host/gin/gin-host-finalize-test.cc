@@ -87,6 +87,8 @@ int ncclTeamRankToWorld(ncclComm_t, ncclTeam_t team, int rank) { return rank * t
 
 void ncclSetThreadName(std::thread&, const char*, ...) {}
 
+void rcclGinProxySetMultiSeg(void*, bool) {}
+
 // ncclGinDevCommSetup sizes NCCL's barrier requirements through src/dev_runtime.cc. These tests pass no
 // barrier requirements (nBarrierReqs == 0), so reaching this seam is a bug.
 ncclResult_t ncclGinBarrierSizeRequirement(struct ncclComm*, struct ncclGinBackendState const*,
@@ -474,6 +476,31 @@ TEST_F(GinHostFinalizeTest, AlreadyDisconnectedIsNoOp) {
   EXPECT_FALSE(backend()->closed);
   EXPECT_FALSE(ginState()->finalized);
   EXPECT_EQ(backend()->ginComms[0], ginComm0_);
+}
+
+// NCCL 2.32.6 (b3314a2d): a splitShare=1 child connects its own GIN comms rather than reusing its parent's.
+TEST_F(GinHostSplitShareTest, SplitShareChild_ConnectsItsOwnGinComms) {
+  makeChild(/*ownerNRanks=*/1, {0});
+  const int connectsBefore = fake_.connectCalls;
+
+  ASSERT_EQ(ncclGinConnectOnce(child_.get()), ncclSuccess);
+
+  EXPECT_GT(fake_.connectCalls, connectsBefore) << "child reused the parent's GIN connections";
+  EXPECT_NE(childGinState()->backends[0].ginComms[0], ginComm0_);
+  EXPECT_NE(childGinState()->backends[0].ginComms[0], nullptr);
+  expectOwnerConnectionsUntouched();
+}
+
+// Control: a fresh comm with its own sharedRes connects.
+TEST_F(GinHostFinalizeTest, NonSharedComm_ConnectsOnce) {
+  ginState()->connected = false;
+  backend()->ginComms[0] = nullptr;
+  backend()->ginComms[1] = nullptr;
+
+  ASSERT_EQ(ncclGinConnectOnce(&comm_), ncclSuccess);
+  EXPECT_GT(fake_.connectCalls, 0);
+  EXPECT_TRUE(ginState()->connected);
+  EXPECT_NE(backend()->ginComms[0], nullptr);
 }
 
 }  // namespace
