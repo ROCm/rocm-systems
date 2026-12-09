@@ -53,7 +53,14 @@ uint32_t hidden_argument_width(std::string_view kind) {
 }
 
 bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
-           MetadataResources &resources, MetadataPolicy policy) {
+           const amdhsa::MetadataDocument &document, MetadataResources &resources,
+           MetadataPolicy policy) {
+  const bool native_original = policy == MetadataPolicy::NativeOriginal;
+  if (!document.matches_image(image) ||
+      document.node_count() >
+          (native_original ? kNativeMetadataNodeLimit : amdhsa::kDefaultMetadataNodeLimit)) {
+    return false;
+  }
   Elf64_Ehdr header{};
   if (image.size() < sizeof(header)) {
     return false;
@@ -71,11 +78,7 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
   }
   const uint32_t wave_size = kernel_wavefront_size(target->arch, kernel.descriptor);
   const uint32_t granule = descriptor_vgpr_granularity_for_wavefront(target->arch, wave_size);
-  const FailureOr<amdhsa::MetadataDocument> document = amdhsa::MetadataDocument::parse(image);
-  if (document.failed()) {
-    return false;
-  }
-  const amdhsa::MetadataValue &root = document.value().root();
+  const amdhsa::MetadataValue &root = document.root();
   const FailureOr<amdhsa::CodeObjectVersion> version =
       amdhsa::inspect_code_object_version(image, root);
   if (version.failed() || !supports_code_object_version(version.value().number)) {
@@ -90,7 +93,8 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
   }
   const amdhsa::MetadataValue *kernels = root.field("amdhsa.kernels");
   if (kernels == nullptr || kernels->kind != amdhsa::MetadataValue::Kind::Array ||
-      kernels->array.empty() || kernels->array.size() > 1024) {
+      kernels->array.empty() ||
+      kernels->array.size() > (native_original ? kNativeImageEntryLimit : 1024)) {
     return false;
   }
   const amdhsa::MetadataValue *selected = nullptr;
@@ -137,20 +141,21 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
   const std::optional<uint32_t> vgprs = entry.integer_field(".vgpr_count");
   const uint32_t allocated_vgpr_units = 1 + (kernel.descriptor.compute_pgm_rsrc1 & 63);
   const bool valid_vgprs =
-      vgprs && (policy == MetadataPolicy::Native
+      vgprs && (policy != MetadataPolicy::Selected
                     ? *vgprs <= allocated_vgpr_units * granule
                     : *vgprs != 0 && (*vgprs + granule - 1) / granule == allocated_vgpr_units);
   const bool is_cdna =
       target->arch == rocjitsu::IsaFamily::Cdna3 || target->arch == rocjitsu::IsaFamily::Cdna4;
-  if (is_cdna && policy == MetadataPolicy::Native) {
+  if (is_cdna && policy != MetadataPolicy::Selected) {
     // Compiler metadata includes special SGPRs in the total allocation.
     const uint32_t allocated_sgprs =
         (RJ_AMDHSA_BITS_GET(kernel.descriptor.compute_pgm_rsrc1,
                             rocjitsu::amdhsa::COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT) +
          1) *
         8;
-    if (!sgprs || *sgprs > allocated_sgprs)
+    if (!sgprs || *sgprs > allocated_sgprs) {
       return false;
+    }
   }
   if (is_cdna && policy == MetadataPolicy::Selected) {
     const uint32_t accumulator_base =
@@ -248,8 +253,26 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
 FailureOr<MetadataResources> inspect_metadata(std::span<const uint8_t> image,
                                               const KernelDescriptorInfo &kernel,
                                               std::string *error, MetadataPolicy policy) {
+  const size_t node_limit = policy == MetadataPolicy::NativeOriginal
+                                ? kNativeMetadataNodeLimit
+                                : amdhsa::kDefaultMetadataNodeLimit;
+  const FailureOr<amdhsa::MetadataDocument> document =
+      amdhsa::MetadataDocument::parse(image, nullptr, node_limit);
+  if (document.failed()) {
+    if (error != nullptr) {
+      *error = "unsupported or inconsistent AMDHSA metadata/argument ABI for " + kernel.kernel_name;
+    }
+    return Result::failure();
+  }
+  return inspect_metadata(image, kernel, document.value(), error, policy);
+}
+
+FailureOr<MetadataResources> inspect_metadata(std::span<const uint8_t> image,
+                                              const KernelDescriptorInfo &kernel,
+                                              const amdhsa::MetadataDocument &document,
+                                              std::string *error, MetadataPolicy policy) {
   MetadataResources resources;
-  if (!parse(image, kernel, resources, policy)) {
+  if (!parse(image, kernel, document, resources, policy)) {
     if (error != nullptr) {
       *error = "unsupported or inconsistent AMDHSA metadata/argument ABI for " + kernel.kernel_name;
     }
