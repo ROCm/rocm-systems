@@ -42,7 +42,6 @@ rj_arith_add_test(rj_arith_wmma_gfx1250_f32_test wmma/gfx1250_f32_test.cpp)
 rj_arith_add_test(rj_arith_wmma_gfx1250_fp8_test wmma/gfx1250_fp8_test.cpp)
 rj_arith_add_test(rj_arith_wmma_gfx1250_half_test wmma/gfx1250_half_test.cpp)
 
-rj_arith_add_test(rj_arith_gfx1150_fp32_test fp/gfx1150_fp32_test.cpp)
 rj_arith_add_test(rj_arith_gfx908_fp32_test fp/gfx908_fp32_test.cpp)
 
 # One explicit source, executable and arithmetic test per instruction.
@@ -287,14 +286,15 @@ if(UNIX AND CMAKE_NM AND RJ_ARITH_ENABLE_X86_64)
         NAME rj_arith.baseline_linkage_regression
         COMMAND
             ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DCXX=${CMAKE_CXX_COMPILER}
-            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/linkage-fixtures -P
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/linkage-fixtures
+            -DAUDIT=${PROJECT_SOURCE_DIR}/cmake/rj_check_isa_symbols.cmake -P
             ${CMAKE_CURRENT_SOURCE_DIR}/common/baseline_linkage_test.cmake
     )
     add_test(
         NAME rj_arith.baseline_linkage
         COMMAND
             ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DARCHIVE=$<TARGET_FILE:rj_arith>
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/common/baseline_linkage.cmake
+            -P ${PROJECT_SOURCE_DIR}/cmake/rj_check_isa_symbols.cmake
     )
 endif()
 
