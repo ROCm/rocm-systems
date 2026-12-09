@@ -120,10 +120,9 @@ static constexpr size_t kAllGatherCtasUnset = (size_t)-1;
 //   * LSA-direct tier (chunk <= threshold): a grid-stride all-peers store that
 //     scales with threads; ~16 CTAs peaks on 8x MI355X (128 KiB 448% of 1-CTA;
 //     tiny sizes are latency-bound and CTA-indifferent).
-//   * GIN-put / Anvil-SDMA tier (chunk > threshold): peers are partitioned across
-//     CTAs (peer p -> CTA p % gridDim.x); only the receiving CTA waits on its
-//     signal. Four CTAs give one put slot per peer on 8-rank MI355X; extra CTAs
-//     beyond nRanks are unused for puts.
+//   * GIN-put / Anvil-SDMA tier (chunk > threshold): CTA 0 issues every put and
+//     waits on the signal (see ginAllGatherBody); the other CTAs only join the
+//     world barrier.
 // NCCL_GIN_ANVIL_SDMA_ALLGATHER_CTAS pins a fixed count for all sizes (diagnostic).
 // NCCL_GIN_ANVIL_AG_CTAS is a deprecated alias. The pin is
 // clamped to the launched barrier/lsaBarrier/signal pool (allGatherPoolCtas): the

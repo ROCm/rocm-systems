@@ -113,9 +113,8 @@ __device__ void AllGatherLsaDirect(ncclWindow_t sendwin, size_t sendoffset, nccl
 // Single-node hybrid AllGather body (-D 3), factored out so both the production
 // kernel and the device-timing kernel share one implementation:
 //   chunkBytes <= sdmaThreshold: direct LSA (all CTAs).
-//   chunkBytes >  sdmaThreshold: one GIN put per peer, issued by a single thread
-//     (peer p is sent by CTA p % gridDim.x, thread p / gridDim.x); only the
-//     receiving CTA waits on its signal (AllToAll pattern).
+//   chunkBytes >  sdmaThreshold: one GIN put per peer, peer p issued by thread p
+//     of CTA 0, which alone waits on signal 0 (GinAlltoAllKernel pattern).
 // Each invocation re-derives its entry barrier (LSA barrier for the small tier,
 // GIN world barrier + signal read for the large tier), so back-to-back calls are
 // self-synchronizing -- the timed kernel loops this body with no extra bookkeeping.
@@ -136,39 +135,34 @@ __device__ void ginAllGatherBody(ncclWindow_t sendwin, size_t sendoffset, ncclWi
   }
 
   const int ginContext = 0;
-  const unsigned int signalIndex = blockIdx.x;
-  // GPU-locked, NOT --gin_resource_sharing: unlike alltoall/broadcast, the puts
-  // here are spread across CTAs (peer r on CTA r%gridDim.x) and every CTA posts
-  // the world barrier, so qps[peer] is multi-poster -- THREAD's lock elision would
-  // race. Keep the SQ lock regardless of the CLI selection.
+  const unsigned int signalIndex = 0;
+  // GPU-locked, NOT --gin_resource_sharing: every CTA posts the world barrier, so
+  // qps[peer] is multi-poster -- THREAD's lock elision would race. Keep the SQ lock
+  // regardless of the CLI selection.
   ncclGin gin { devComm, ginContext, NCCL_GIN_RESOURCE_SHARING_GPU };
   const uint64_t signalValue = gin.readSignal(signalIndex);
 
   ncclBarrierSession<ncclCoopCta> bar { ncclCoopCta(), ncclTeamTagWorld(), gin, blockIdx.x };
   bar.sync(ncclCoopCta(), cuda::memory_order_acquire, ncclGinFenceLevel::Relaxed);
 
-  // One put per (sender rank, peer), issued by exactly ONE thread. gin.put()
-  // defaults to Coop = ncclCoopThread, i.e. it is a per-thread call: every thread
-  // that reaches it submits its own SDMA descriptor and its own SignalInc. Peer r
-  // is therefore owned by CTA (r % gridDim.x) -- so inbound completion for this
-  // rank lands on signal (rank % gridDim.x) and only that CTA calls waitSignal
-  // (the receivingCta idea from GinAlltoAllKernel) -- and, within that CTA, by
-  // thread (r / gridDim.x). Dropping the threadIdx.x term would submit blockDim.x
-  // duplicate puts per peer onto that peer's single SDMA queue and inflate its
-  // signal by blockDim.x, making waitSignal return before the data landed.
-  const int peerStride = gridDim.x;
-  for (int r = blockIdx.x + (int)threadIdx.x * peerStride; r < devComm.nRanks;
-       r += peerStride * (int)blockDim.x) {
-    gin.put(ncclTeamWorld(devComm), r,
-        recvwin, recvoffset + (size_t)devComm.rank * chunkBytes,
-        sendwin, sendoffset,
-        chunkBytes, TEST_GIN_WEAK_SIGNAL_INC(signalIndex));
+  // gin.put() is a per-thread call, so each peer gets exactly one thread. The
+  // Anvil backend orders the pieces of puts split over shared SDMA queues only
+  // across the lanes of one wave (ginSplitPostRound), so all puts come from CTA 0:
+  // spread over CTAs, each sender fills the shared queues in a different order,
+  // and the most loaded queues set the pace.
+  if (blockIdx.x == 0) {
+    for (int r = threadIdx.x; r < devComm.nRanks; r += blockDim.x) {
+      gin.put(ncclTeamWorld(devComm), r,
+          recvwin, recvoffset + (size_t)devComm.rank * chunkBytes,
+          sendwin, sendoffset,
+          chunkBytes, TEST_GIN_WEAK_SIGNAL_INC(signalIndex));
+    }
   }
   // The puts above are per-thread; the flush below is CTA-collective and must not
   // run until every issuing thread in this CTA has submitted.
   __syncthreads();
 
-  if (blockIdx.x == (devComm.rank % peerStride))
+  if (blockIdx.x == 0)
     gin.waitSignal(ncclCoopCta(), signalIndex, signalValue + devComm.nRanks);
   gin.flush(ncclCoopCta());
 
