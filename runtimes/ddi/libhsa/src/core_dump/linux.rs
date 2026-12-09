@@ -147,7 +147,7 @@ fn capture(writer: &mut dyn Write, size_limit: u64) -> io::Result<()> {
         }
     }
     for mapping in runtime.memory_state.vmem_mappings.values() {
-        memory.push(if let Some(host) = &mapping.host_mapping {
+        memory.push(if let Some(host) = mapping.readable_host_mapping() {
             host.diagnostic_memory().map_err(native)?
         } else {
             // SAFETY: No CPU address is read; the registry retains this GPU
@@ -738,6 +738,181 @@ mod tests {
                 .read(missing, 0, &mut [0])
                 .is_err()
         );
+    }
+
+    #[test]
+    #[ignore = "requires KFD queue wave snapshots on GFX1201; run in isolation"]
+    fn idle_queue_capture_matches_the_native_ring_and_owned_allocation() {
+        use crate::api::memory::allocation::{
+            hsa_amd_memory_pool_allocate, hsa_amd_memory_pool_free,
+        };
+        use crate::api::queue::core::{hsa_queue_create, hsa_queue_destroy};
+        use crate::ffi::*;
+        use std::ptr::null_mut;
+
+        assert_eq!(crate::hsa_init(), SUCCESS);
+        let gpu = HsaAgent {
+            handle: GPU_AGENT_BASE,
+        };
+        let pool = crate::agent::Agents::cpu_pool(0, crate::memory::CpuPoolKind::Fine);
+        let mut allocation = null_mut();
+        let mut queue = null_mut();
+        let payload = 0x1234_abcd_5678_90ef_u64;
+        // SAFETY: The writable outputs and CPU allocation remain live through
+        // capture. No producer ever submits to this scratch-backed queue.
+        let ring = unsafe {
+            assert_eq!(
+                hsa_amd_memory_pool_allocate(pool, 4096, 0, &raw mut allocation),
+                SUCCESS
+            );
+            allocation.cast::<u64>().write(payload);
+            assert_eq!(
+                hsa_queue_create(
+                    gpu,
+                    64,
+                    QUEUE_TYPE_SINGLE,
+                    None,
+                    null_mut(),
+                    16,
+                    0,
+                    &raw mut queue
+                ),
+                SUCCESS
+            );
+            (*queue).base_address as u64
+        };
+
+        // Exercise the actual capture path without a fatal event, an on-disk
+        // core, or any changes to the process resource limits.
+        let mut elf = Vec::new();
+        let error = capture(&mut elf, 1).unwrap_err();
+        assert!(error.to_string().contains("exceeding effective file limit"));
+        assert!(elf.is_empty());
+        capture(&mut elf, 256 << 20).unwrap();
+        // SAFETY: Capture stopped the queue and no reader outlives the call.
+        unsafe {
+            assert_eq!(hsa_queue_destroy(queue), SUCCESS);
+            assert_eq!(hsa_amd_memory_pool_free(allocation), SUCCESS);
+        }
+        assert_eq!(crate::hsa_shut_down(), SUCCESS);
+
+        // Read the ELF64 program headers independently of the layout helper.
+        let u32at = |i| u32::from_le_bytes(elf[i..i + 4].try_into().unwrap());
+        let u64at = |i| u64::from_le_bytes(elf[i..i + 8].try_into().unwrap());
+        let count = usize::from(u16::from_le_bytes(elf[56..58].try_into().unwrap()));
+        assert_eq!(u32at(64), 4); // PT_NOTE
+        let desc = u64at(72) as usize + 20;
+        let devices = u32at(desc + 24) as usize;
+        assert!(devices > 0);
+        assert_eq!(u32at(desc + 32), 1);
+        let record = desc + 40 + 16 + devices * 120;
+        assert_eq!(u64at(record + 8), ring);
+        assert_eq!(u32at(record + 48), 64 * 64);
+        let mut found = (false, false);
+        for i in 1..count {
+            let header = 64 + i * 56;
+            assert_eq!(u32at(header), 1); // PT_LOAD
+            let address = u64at(header + 16);
+            let offset = u64at(header + 8) as usize;
+            let size = u64at(header + 32) as usize;
+            assert!(offset + size <= elf.len());
+            if address == ring {
+                assert!(size >= 4096);
+                assert_eq!(elf[offset], 1); // First slot is still INVALID.
+                found.0 = true;
+            }
+            if address == allocation as u64 {
+                assert!(size >= 8);
+                assert_eq!(u64at(offset), payload);
+                found.1 = true;
+            }
+        }
+        assert_eq!(found, (true, true));
+    }
+
+    #[test]
+    #[ignore = "run alone on GFX1201 with hard RLIMIT_CORE and soft RLIMIT_FSIZE large enough for the ELF"]
+    fn configured_outputs_preserve_existing_files_and_agree_on_elf() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+        // The runtime samples configuration on initialization. Vary limits
+        // and output policy only in a child with a private working directory.
+        if let Ok(case) = std::env::var("LIBHSA_DUMP_OUTPUT_CHILD") {
+            let limit = match case.as_str() {
+                "zero" => 0,
+                "short" => 1,
+                _ => 16 << 20,
+            };
+            let mut limits = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: Both calls use a live structure and keep the hard limit.
+            unsafe {
+                assert_eq!(libc::getrlimit(libc::RLIMIT_CORE, &raw mut limits), 0);
+                limits.rlim_cur = limit.min(limits.rlim_max);
+                assert_eq!(libc::setrlimit(libc::RLIMIT_CORE, &raw const limits), 0);
+            }
+            assert_eq!(crate::hsa_init(), crate::ffi::SUCCESS);
+            let output = format!("capture-{}.gpu", std::process::id());
+            let result = dump();
+            match case.as_str() {
+                "short" => assert!(result.is_err()),
+                "disabled" | "zero" => result.unwrap(),
+                _ => {
+                    result.unwrap();
+                    let elf = std::fs::read(&output).unwrap();
+                    assert_eq!(&elf[..6], b"\x7fELF\x02\x01");
+                    assert_eq!(u16::from_le_bytes([elf[16], elf[17]]), 4); // ET_CORE
+                    assert_eq!(u32::from_le_bytes(elf[64..68].try_into().unwrap()), 4); // PT_NOTE
+                    if case == "file" {
+                        let mode = std::fs::metadata(&output).unwrap().permissions().mode();
+                        assert_eq!(mode & 0o077, 0);
+                        assert_eq!(dump().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+                        assert_eq!(std::fs::read(&output).unwrap(), elf);
+                    }
+                    std::fs::remove_file(&output).unwrap();
+                }
+            }
+            assert!(!std::path::Path::new(&output).exists());
+            assert_eq!(crate::hsa_shut_down(), crate::ffi::SUCCESS);
+            println!("checked output {case}");
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("libhsa-output-{}", std::process::id()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
+        for case in ["disabled", "zero", "short", "file", "pipe"] {
+            let pattern = if case == "pipe" {
+                "|/usr/bin/dd of=capture-%p.gpu status=none"
+            } else {
+                "capture-%p.gpu"
+            };
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--ignored",
+                    "configured_outputs_preserve_existing_files",
+                    "--nocapture",
+                ])
+                .current_dir(&path)
+                .env("LIBHSA_DUMP_OUTPUT_CHILD", case)
+                .env(
+                    "HSA_DISABLE_COREDUMP_ON_EXCEPTION",
+                    if case == "disabled" { "1" } else { "0" },
+                )
+                .env("HSA_COREDUMP_PATTERN", pattern)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout)
+                        .contains(&format!("checked output {case}")),
+                "{case}: {output:?}"
+            );
+        }
+        std::fs::remove_dir(path).unwrap();
     }
 
     #[test]

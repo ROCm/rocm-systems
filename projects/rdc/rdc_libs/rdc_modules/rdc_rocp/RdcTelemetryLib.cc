@@ -35,6 +35,7 @@ THE SOFTWARE.
 #include "rdc/rdc.h"
 #include "rdc_lib/RdcLogger.h"
 #include "rdc_lib/RdcTelemetryLibInterface.h"
+#include "rdc_lib/impl/SmiUtils.h"
 #include "rdc_lib/rdc_common.h"
 #include "rdc_modules/rdc_rocp/RdcRocpBase.h"
 
@@ -158,6 +159,9 @@ rdc_status_t rdc_module_init(uint64_t /*flags*/) {
   // Queues are created only during counter collection and destroyed immediately after.
   setenv("ROCPROFILER_ONDEMAND_QUEUE", "1", 0);
 
+  // The module keeps its own GPU table, which stays loaded across rdc_shutdown() and
+  // rdc_init(): list the GPUs again in this AMD SMI session.
+  amd::rdc::reset_flat_gpu_table();
   rocp_p = std::make_unique<amd::rdc::RdcRocpBase>();
   return RDC_ST_OK;
 }
@@ -220,9 +224,13 @@ rdc_status_t rdc_telemetry_fields_value_get(rdc_gpu_field_t* fields, const uint3
 
     status = rocp_p->rocp_lookup_bulk(gpu_fields, bulk_data, bulk_types, bulk_statuses);
     if (status != RDC_ST_OK) {
-      RDC_LOG(RDC_ERROR, "Error in bulk lookup for GPU " << gpu_index);
-      // Continue with next GPU even if this one failed
-      continue;
+      // The failure itself has been logged; a profiler that cannot start fails every poll.
+      RDC_LOG(RDC_DEBUG, "Bulk lookup for GPU " << gpu_index << " failed: " << status);
+      // Its fields still go to the callback, each with the failure, so that the caller gets a
+      // status for every field it asked for.
+      bulk_data.assign(gpu_fields.size(), rdc_field_value_data{});
+      bulk_types.assign(gpu_fields.size(), DOUBLE);
+      bulk_statuses.assign(gpu_fields.size(), status);
     }
 
     // Stamp this GPU's values with the time its sampling ended. The GPUs are sampled one after

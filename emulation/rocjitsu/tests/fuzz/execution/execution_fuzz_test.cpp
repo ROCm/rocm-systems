@@ -33,7 +33,6 @@
 
 namespace rocjitsu::execution_fuzz {
 namespace {
-
 constexpr size_t kMinKernelInputSize = kHeaderSize + kMinGeneratedKernelBytes;
 
 util::FailureOr<std::optional<uint64_t>> find_generated_kernel_seed(FuzzTarget target,
@@ -301,10 +300,9 @@ TEST(ExecutionFuzzInputTest, GeneratedInputsRespectEverySizeAndTarget) {
 }
 
 TEST(ExecutionFuzzInputTest, ReplaySelectsArithmeticSemanticsAndCompatibleCpuTiers) {
-  constexpr std::array semantics = {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE,
-                                    RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                                    RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                    RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS};
+  constexpr std::array semantics = {
+      RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+      RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS};
   constexpr std::array levels = {RJ_CPU_X86_64_ZEN4, RJ_CPU_BASELINE, RJ_CPU_X86_64_V3,
                                  RJ_CPU_X86_64_V4};
   const uint64_t detected = rj_cpu_init_flags();
@@ -870,6 +868,5 @@ TEST(ExecutionFuzzInputTest, ThreadedInputsKeepMigratedWmmaOnIssuers) {
   }
   EXPECT_EQ(async_executed, 0u);
 }
-
 } // namespace
 } // namespace rocjitsu::execution_fuzz

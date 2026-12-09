@@ -49,6 +49,7 @@ FailureOr<LdsRaceResult> analyze_capture(const Capture &capture, const AnalysisO
       result.flat_policy = saved_flat_policy(entry.selected->options);
       row.observed_sites = static_cast<uint32_t>(entry.selected->sites.size());
       row.cell_selection = entry.selected->cell_selection;
+      row.address_groups_per_site = entry.selected->address_groups_per_site;
       row.site_selection = entry.selected->site_selection;
       for (const ExcludedAccessSite &site : entry.selected->excluded_sites)
         row.excluded_offsets.push_back(site.original_offset);
