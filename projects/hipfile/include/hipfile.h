@@ -911,6 +911,12 @@ void hipFileBatchIODestroy(hipFileBatchHandle_t batch_idp);
  *       interrupts queuing, part of the read may already have run, and a copy that
  *       was under way may still be finishing. Synchronize `stream` before freeing or
  *       reusing `buffer_base` after such an error.
+ * @note Unless the stream was registered with `HIPFILE_STREAM_FIXED_FILE_SIZE`,
+ *       `*size_p` is read again when the read runs. Its value when this function
+ *       is called is an upper bound: work queued earlier on the stream may lower it
+ *       before the read runs, but not raise it. A larger value fails the read
+ *       with `-hipFileInvalidValue` in `bytes_read_p`. A read that starts on the
+ *       fastpath and falls back is held to the same bound.
  * @note On the default stream (a NULL handle, `hipStreamPerThread`, or
  *       `hipStreamLegacy`) the call is synchronous: it returns after the read
  *       has finished.
@@ -947,6 +953,12 @@ hipFileError_t hipFileReadAsync(hipFileHandle_t fh, void *buffer_base, size_t *s
  *       interrupts queuing, part of the write may already have run, and a copy that
  *       was under way may still be finishing. Synchronize `stream` before freeing or
  *       reusing `buffer_base` after such an error.
+ * @note Unless the stream was registered with `HIPFILE_STREAM_FIXED_FILE_SIZE`,
+ *       `*size_p` is read again when the write runs. Its value when this function
+ *       is called is an upper bound: work queued earlier on the stream may lower it
+ *       before the write runs, but not raise it. A larger value fails the write
+ *       with `-hipFileInvalidValue` in `bytes_written_p`. A write that starts on the
+ *       fastpath and falls back is held to the same bound.
  * @note On the default stream (a NULL handle, `hipStreamPerThread`, or
  *       `hipStreamLegacy`) the call is synchronous: it returns after the write
  *       has finished.
