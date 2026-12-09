@@ -323,11 +323,18 @@ Ordinary selection and its FP-status/qualification behavior are unchanged.
 
 ## BF16 SDWA widening
 
-BF16-to-FP32 widening accepts `CVT_SDWA` for inherited output scaling and clamp, including
-normalization of tiny inputs before scaling. Scalar, AVX2 and AVX-512 share this model.
-`bit_exact_strict` and `bit_exact_strict_with_fp_status` reject this unqualified encoding policy.
-Ordinary widening retains its existing qualification. The VM stages inputs and places output
-bytes.
+Unsuffixed BF16-to-FP32 widening accepts `CVT_SDWA` for inherited output scaling
+and clamp, including normalization of tiny inputs before scaling. Scalar, AVX2
+and AVX-512 share this model. Loose and `bit_exact_best_effort` support it;
+`bit_exact_strict` and `bit_exact_strict_with_fp_status` reject this unqualified
+encoding policy on the unsuffixed entry points. `_gfx950` BF16 widening
+(`v_cvt_f32_bf16_gfx950`) instead ignores SDWA `OMOD` across all guest `MODE`
+presets while honoring source modifiers, `CLAMP`, denormal flushing, and `sNaN`
+quieting across scalar, AVX2, and AVX-512, raising no architectural `TRAPSTS`
+and accepting both `bit_exact_strict` and `bit_exact_strict_with_fp_status`
+(whereas narrowing `v_cvt_{pk,sr}_{bf16,f16}_f32_gfx950` raise `TRAPSTS` and
+reject `bit_exact_strict_with_fp_status`). Ordinary widening retains its
+existing qualification. The VM stages inputs and places output bytes.
 
 Unsuffixed packed RTZ conversion also accepts `CVT_SDWA`. It finalizes already-
 rounded halves and applies inherited clamp without multiplying again; scalar,
