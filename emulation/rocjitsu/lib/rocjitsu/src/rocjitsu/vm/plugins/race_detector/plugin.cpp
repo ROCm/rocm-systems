@@ -1694,12 +1694,37 @@ BarrierRoundId roundId(const BarrierRound &round) {
 
 } // namespace
 
+void RaceDetectorPlugin::onNamedBarrierPlan(const std::shared_ptr<const NamedBarrierPlan> &plan,
+                                            std::span<amdgpu::Wavefront *> waves) {
+  if (!waves.empty()) {
+    if (auto *race = tracked_race_state(*waves.front()))
+      race->getDetector()->setNamedBarrierPlan(plan);
+  }
+}
+
+bool RaceDetectorPlugin::publishNamedRelease(const amdgpu::Wavefront &wf, WaveRaceState &race,
+                                             unsigned id) {
+  if (!race.getDetector()->hasNamedBarrierPlan())
+    return false;
+  if (auto *inst = current_instruction(*get_state(wf), wf))
+    race.getDetector()->namedReleaseAt({wf.wave_in_group(), inst->pc(), id});
+  return true;
+}
+
+void RaceDetectorPlugin::onNamedBarrierLeave(const amdgpu::Wavefront &wf, unsigned id) {
+  if (auto *race = tracked_race_state(wf))
+    publishNamedRelease(wf, *race, id);
+}
+
 void RaceDetectorPlugin::onAmdgpuBarrierSignaled(const amdgpu::Wavefront &wf,
                                                  const BarrierRound &round) {
   // The barrier hooks are not filtered by wave subscription, so a wave this
   // plugin does not track can reach them.
   WaveRaceState *race = tracked_race_state(wf);
   if (!race) {
+    return;
+  }
+  if (round.kind == BarrierKind::Named && publishNamedRelease(wf, *race, round.named_id)) {
     return;
   }
   race->getDetector()->barrierSignaled(race->getWaveId(), roundId(round));
@@ -1732,7 +1757,7 @@ void RaceDetectorPlugin::onAmdgpuBarrierRoundCompleted(std::span<amdgpu::Wavefro
         break;
       }
     }
-    if (!detector) {
+    if (!detector || (round.kind == BarrierKind::Named && detector->hasNamedBarrierPlan())) {
       return;
     }
     std::array<WaveId, RaceDetector::kMaxWaves> waves;
@@ -1778,6 +1803,11 @@ void RaceDetectorPlugin::onAmdgpuBarrierWaitPassed(const amdgpu::Wavefront &wf,
                                                    const BarrierRound &round) {
   WaveRaceState *race = tracked_race_state(wf);
   if (!race) {
+    return;
+  }
+  if (round.kind == BarrierKind::Named && race->getDetector()->hasNamedBarrierPlan()) {
+    if (auto *inst = current_instruction(*get_state(wf), wf))
+      race->getDetector()->namedWaitAt({wf.wave_in_group(), inst->pc(), round.named_id});
     return;
   }
   race->getDetector()->barrierWaitPassed(race->getWaveId(), roundId(round));

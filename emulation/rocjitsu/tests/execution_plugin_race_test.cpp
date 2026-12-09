@@ -3850,6 +3850,14 @@ TEST(RaceDetectorPluginTest, CancelledWorkgroupReleasesDetector) {
     const auto *state =
         static_cast<RaceWavefrontState *>(waves[0]->plugin_state(race->slot_index()));
     const std::weak_ptr<WaveRaceState> detector = state->race_state;
+    EXPECT_FALSE(state->race_state->getDetector()->hasNamedBarrierPlan());
+    std::weak_ptr<const NamedBarrierPlan> plan;
+    {
+      auto owned = std::make_shared<NamedBarrierPlan>();
+      plan = owned;
+      f.plugin_group_->onNamedBarrierPlan(owned, waves);
+    }
+    EXPECT_FALSE(plan.expired());
     EXPECT_FALSE(detector.expired());
     EXPECT_TRUE(state->race_state->getWaveMemoryEvents().empty());
 
@@ -3867,6 +3875,7 @@ TEST(RaceDetectorPluginTest, CancelledWorkgroupReleasesDetector) {
       EXPECT_TRUE(wave->is_halted());
       EXPECT_FALSE(wave->has_plugin_state(race->slot_index()));
     }
+    EXPECT_TRUE(plan.expired());
     EXPECT_TRUE(detector.expired());
   }
 }

@@ -461,10 +461,40 @@ workgroup barrier; ordering between workgroups is not modeled. The simulator
 reports each counted signal, each completed round and each passed wait to
 plugins.
 
-These rules describe the detector's explicit signal/wait model. Other
-protocols, such as polling a publication flag or a necessary reduction of a
-named barrier's threshold by `s_barrier_leave`, can order LDS accesses but are
-not recognized as handoffs by this model.
+For bounded gfx1250 AQL kernels, the race plugin can determine which wave
+steps a named wait requires across wave schedules. For example, A signals
+once, B drains a write and leaves, and the threshold starts at two. C can
+pass its wait only after B has lowered the threshold. The detector releases
+B's completed write at that LEAVE and acquires it at C's wait.
+If A and B can instead each signal a threshold of one, C can pass without
+either particular producer. A read of A's tile then reports in either signal
+order, even when C reads the value A wrote.
+
+The analysis follows fixed synchronization paths in full one-dimensional wave32
+workgroups. A full workgroup rendezvous orders earlier releases. A named
+barrier can still carry partial arrivals into the next interval, and each
+joined wave can carry one unread notification. Two earlier completions can
+therefore leave a wave with one notification to consume. A wave that leaves
+before a completion and rejoins afterwards misses that notification.
+
+For each named wait the analysis holds one potential source back while its
+peers advance. Counter changes from one wave retain their instruction order.
+Ordinary signals at a fixed threshold can be counted directly. For short
+sequences of competing changes the analysis considers their legal local orders
+using the emulator's counter operations. It bounds longer sequences and keeps
+a dispatch-wide limit on the number of transitions explored. These bounds and
+the possible incoming notifications can leave safe accesses unproved.
+
+The analysis uses bounded executable function bytes, supported scalar
+instructions and immutable kernel argument words. Unknown branches must agree
+on their barrier operations. Function size, workgroup size and analysis steps
+have fixed limits. Loops, unresolved state-dependent barrier paths and waves
+exiting before the closing workgroup rendezvous can prevent a proof.
+
+For those dispatches the detector follows the signals counted in the executed
+round. A necessary LEAVE can then produce a false report, and a threshold-one
+wait can miss a conflicting write when that writer signals first. Polling a
+publication flag can also order accesses beyond the handoffs modeled here.
 
 A wave can also observe signals without waiting. `s_get_barrier_state` returns
 the number of signals the round in progress has counted (CDNA5 ISA 5.6,
@@ -495,21 +525,6 @@ from another producer counted after the read is not acquired. A read of a
 count that a completion has reset acquires nothing either. Reads of a cluster
 barrier's count do not acquire, because ordering between workgroups is not
 modeled.
-
-The ordering recorded by a counted barrier depends on which signals reached
-its threshold in this execution. For example, A and B each complete a write
-to a different LDS tile and signal a named barrier with member count one. C
-has joined that barrier and waits once, then reads only A's tile. If A's
-signal completed the round C acquires, the read is ordered; if B's signal
-completed it, the detector reports a race with A. Reading both tiles exposes
-an unacquired producer in either order. Member count two orders both writes
-when each producer signals once and completes its write before signalling.
-
-The detector follows the executed rounds; it does not explore other legal
-signal orders. A clean run of a protocol whose contributing signals depend
-on scheduling therefore does not establish that its other schedules are
-race-free. This limitation can arise with ordinary signal/wait instructions,
-without polling or another unmodeled synchronization mechanism.
 
 A completed LDS event stays in the history, and is still checked, until every
 other live wave of the workgroup has acquired it. A workgroup in which some

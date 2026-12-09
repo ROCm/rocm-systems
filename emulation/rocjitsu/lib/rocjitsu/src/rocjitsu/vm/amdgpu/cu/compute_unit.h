@@ -14,6 +14,7 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/stats/compute_statistics.h"
 #include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/barrier_counter.h"
 #include "rocjitsu/vm/amdgpu/cu/cluster_lds_multicast.h"
 #include "rocjitsu/vm/amdgpu/cu/decoded_instruction_cache.h"
 #include "rocjitsu/vm/amdgpu/cu/gws_device.h"
@@ -2187,13 +2188,6 @@ protected:
 
   std::unordered_map<uint64_t, uint32_t> active_wgs_;
 
-  struct BarrierCounter {
-    uint32_t member_count = 0;
-    uint32_t signal_count = 0;
-    /// The current round. Advances when a round completes and on
-    /// S_BARRIER_INIT, which discards the signals counted so far.
-    uint64_t generation = 0;
-  };
   struct WorkgroupBarriers {
     uint32_t allocated_count = 0;
     std::array<BarrierCounter, kMaxNamedBarriers + 1> named{};

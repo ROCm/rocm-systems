@@ -3,6 +3,7 @@
 
 #pragma once
 #include "rocjitsu/vm/amdgpu/cu/lds_allocation.h"
+#include "rocjitsu/vm/amdgpu/named_barrier_plan.h"
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/event_registry.h"
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
@@ -225,6 +226,11 @@ public:
   bool isOnlyLiveWave(WaveId wave) const { return liveWaves_ == 1 && !ended_[wave.value]; }
 
   // -- Barrier ordering --
+
+  void setNamedBarrierPlan(std::shared_ptr<const NamedBarrierPlan> plan);
+  bool hasNamedBarrierPlan() const { return bool(namedProgress_); }
+  void namedReleaseAt(NamedBarrierSite site);
+  void namedWaitAt(NamedBarrierSite site);
 
   /// `wave`'s signal was counted toward `round`: release into the round
   /// everything the wave has completed or acquired.
@@ -499,6 +505,11 @@ private:
   int liveWaves_ = 0;
   /// The join of the clocks of the waves that ended.
   std::vector<uint32_t> exitClock_;
+  struct NamedProgress {
+    std::shared_ptr<const NamedBarrierPlan> plan;
+    std::vector<std::vector<uint32_t>> waitClocks;
+  };
+  std::unique_ptr<NamedProgress> namedProgress_;
   /// Bit per wave that ended.
   uint64_t endedWaves_ = 0;
   std::vector<bool> ended_;
