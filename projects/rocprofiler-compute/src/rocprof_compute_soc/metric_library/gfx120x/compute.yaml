@@ -125,20 +125,6 @@ compute.valu_insts:
   description: >-
     Vector ALU instructions, including integer and floating-point. This is not a
     floating-point operation count.
-compute.valu_issue_rate:
-  name: VALU Issue Rate
-  formula: SUM(SQ_INSTS_VALU_sum) / SUM(End_Timestamp - Start_Timestamp)
-  unit: GInstructions/s
-  description: >-
-    Vector ALU instruction issues, including floating-point and integer instructions.
-    This is not a floating-point operation count and does not account for active lanes.
-compute.valu_issue_rate_fp64:
-  name: FP64 VALU Issue Rate
-  formula: SUM(SQ_INSTS_VALU_DP_sum) / SUM(End_Timestamp - Start_Timestamp)
-  unit: GInstructions/s
-  description: >-
-    Double-precision vector ALU instruction issues. This is not a floating-point
-    operation count and does not account for active lanes.
 compute.wmma_flops_f16_16x16x16:
   name: WMMA FLOPs (F16->F32 16x16x16)
   formula: 8192 * SUM(SQ_WMMA_VALU_INSTS_sum) / SUM(End_Timestamp - Start_Timestamp)

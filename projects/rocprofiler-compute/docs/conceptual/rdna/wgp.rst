@@ -30,8 +30,7 @@ WGP utilization
       :sync: gfx115x
       :selected:
 
-      .. jinja:: rdna115x-wgp-utilization-gfx115x
-         :file: _templates/metrics_table.j2
+      RDNA3.5 has no WGP utilization table.
 
    .. tab-item:: RDNA4
       :sync: gfx120x
