@@ -251,13 +251,5 @@ def build_metric_value_string(dfs: dict, dfs_type: dict) -> None:
     """Apply the real eval string to its field in the metric_table df."""
     for table_id, df in dfs.items():
         if dfs_type[table_id] == "metric_table":
-            for expr in df.columns:
-                if expr in SUPPORTED_FIELD:
-                    # NB: there should be a faster way to do with single apply
-                    if not df.empty:
-                        for i in range(df.shape[0]):
-                            row_idx_label = df.index.to_list()[i]
-                            if expr.lower() != "alias":
-                                df.at[row_idx_label, expr] = build_eval_string(
-                                    df.at[row_idx_label, expr],
-                                )
+            for expr in df.columns.intersection(SUPPORTED_FIELD):
+                df[expr] = df[expr].map(build_eval_string)
