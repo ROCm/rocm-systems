@@ -103,8 +103,9 @@ int init(void** context, uint64_t, int* eActivationMask, const char*, int, int, 
   }
   *context = &contextTag;
   // KernelCh is gated on its Coll ancestor, which is gated on the group, so asking for
-  // the kernel events means asking for those too. ProxyOp matches the mask the in-tree
-  // KernelCh recorder asks for (test/plugin/profiler_kernelch_recorder.cpp).
+  // the kernel events means asking for those too. ProxyOp is the one bit this shares with
+  // the in-tree KernelCh recorder (test/plugin/profiler_kernelch_recorder.cpp), which also
+  // asks for P2p and for none of the API events.
   *eActivationMask =
       gpuSync ? (kGroupApi | kCollApi | kGroup | kColl | kProxyOp | kKernelCh) : (kGroupApi | kCollApi);
   return 0;
