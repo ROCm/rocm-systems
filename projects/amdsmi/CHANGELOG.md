@@ -287,7 +287,7 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - The counts were added to uninitialized memory, so the totals could be wrong. The Rust activity, power, clock and per-block ECC queries now also zero their output before the call.
 
 - **Fixed the `amd-smi-lib` log directory keeping loose permissions after an upgrade**.  
-  - After every install and upgrade, `/var/log/amd_smi_lib` is root-owned `0755` and `AMD-SMI-lib.log` is `0644`, so non-root users can no longer write to them and a non-root run with `RSMI_LOGGING` set logs to the console. The package scripts also remove links, files owned by other users and group- or world-writable files from that directory, so move any you want to keep first.
+  - Install and upgrade now make the log directory and log writable by root only and remove links, directories and files owned by other users there. A group- or world-writable log from an earlier release is replaced and its current contents are lost (rotated copies are kept). A symlinked log directory is left untouched with a warning and gets no log or rotation setup. A non-root run with `RSMI_LOGGING` set prints its log lines to the console with warnings mixed in.
 
 ### Upcoming Changes
 

@@ -22,6 +22,11 @@
  * whatever interface fits your needs.
  */
 
+// C System Header File(s)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 // C++ Header File(s)
 #include <cstdlib>
 #include <ctime>
@@ -451,6 +456,13 @@ void ROCmLogging::Logger::initialize_resources() {
 
   if (!m_loggingIsOn) {
     return;
+  }
+  // std::ofstream creates with 0666 & ~umask; create 0644 first so a umask of
+  // 0 cannot leave a world-writable log. An existing log keeps its mode.
+  const int fd = open(logFileName, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+                      S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
+  if (fd >= 0) {
+    close(fd);
   }
   m_File.open(logFileName, std::ios::out | std::ios::app);
   m_LogLevel = LOG_LEVEL_TRACE;

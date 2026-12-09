@@ -45,8 +45,8 @@ install(
 
 # test_log_dir_perms.py runs do_configureLogrotate() out of these maintainer
 # script templates, found relative to its REPO_ROOT (SHARE_INSTALL_PREFIX in the
-# installed layout), so they must ship with the tests. Without them every
-# subtest raises SkipTest and the log-permission guard never runs in CI.
+# installed layout), so they must ship with the tests. Without them the installed
+# tests fail instead of guarding the log permissions.
 install(
     FILES ${PROJECT_SOURCE_DIR}/DEBIAN/postinst.in
     DESTINATION ${SHARE_INSTALL_PREFIX}/DEBIAN/
