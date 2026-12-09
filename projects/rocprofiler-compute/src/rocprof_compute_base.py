@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import config
 from argparser import build_parser
@@ -23,6 +23,8 @@ from rocprof_compute_soc.metric_library.loader import (
     default_metric_library_dir,
 )
 from rocprof_compute_soc.metric_views.loader import (
+    MetricIdMap,
+    check_block_args,
     get_arch_alias_to_panel_id,
     get_arch_panel_id_to_alias,
     load_views,
@@ -48,6 +50,7 @@ from utils.specs import (
     generate_machine_specs,
 )
 from utils.utils_common import (
+    METRIC_LIBRARY_ID_RE,
     canonical_config_arch,
     detect_rocprof,
     format_block_table,
@@ -338,7 +341,14 @@ class RocProfCompute:
     ) -> None:
         """Print the --list-metrics output for arch and exit."""
         metric_details = self._build_arch_metric_details(arch, sys_info=None)
-        selection = self.__args.list_metrics
+        library_ids = [
+            arg for arg in self.__args.list_metrics if METRIC_LIBRARY_ID_RE.match(arg)
+        ]
+        check_block_args(library_ids, arch)
+        id_map = MetricIdMap.for_arch(arch)
+        selection: List[str] = []
+        for arg in self.__args.list_metrics:
+            selection.extend(id_map.view_ids(arg) if arg in library_ids else [arg])
         listed_ids = select_listed_ids(
             list(metric_details),
             selection,
@@ -357,6 +367,7 @@ class RocProfCompute:
                     metric_details,
                     listed_ids,
                     block_aliases,
+                    id_map.library_id,
                     shutil.get_terminal_size().columns,
                 )
             )

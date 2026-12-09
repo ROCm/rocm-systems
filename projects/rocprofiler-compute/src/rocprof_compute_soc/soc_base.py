@@ -20,11 +20,10 @@ import config
 from rocprof_compute_soc.metric_library import loader
 from rocprof_compute_soc.metric_library.loader import Collectables
 from rocprof_compute_soc.metric_views.loader import (
-    METRIC_TABLE,
-    get_arch_alias_to_panel_id,
+    check_block_args,
     load_views,
-    numbered_view_tables,
-    row_metric_ids,
+    selected_library_ids,
+    selects_roofline,
     view_metric_ids,
 )
 from roofline.run_benchmark import BENCHMARKING_SUPPORTED, run_roofline_benchmark
@@ -44,16 +43,12 @@ from utils.logger import (
 from utils.mi_gpu_spec import mi_gpu_specs
 from utils.specs import MachineSpecs
 from utils.utils_common import (
-    INVALID_BLOCK_HINT,
     MEMBW_ANALYSIS_PANEL_ID,
-    METRIC_ID_RE,
     add_counter_extra_config_input_yaml,
-    convert_metric_id_to_panel_info,
     create_temp_rocprofiler_metrics_path,
     is_only_pc_sampling,
     is_tcc_channel_counter,
     parse_sets_yaml,
-    selects_roofline,
     validate_roofline_csv,
 )
 from vendored import yaml
@@ -222,51 +217,13 @@ class OmniSoC_Base:
 
         return gpu_model
 
-    def _filter_token_metric_ids(self, raw_token: str) -> List[str]:
-        """Return the metric ids that a -b block alias, or a numeric block, table or
-        metric id, selects."""
-        block_id = raw_token
-        if METRIC_ID_RE.match(block_id):
-            pass
-        else:
-            alias = block_id
-            panel_alias_dict = get_arch_alias_to_panel_id(self._mspec.gpu_arch)
-            if alias not in panel_alias_dict:
-                console_error(f"Invalid --block value {alias!r}.{INVALID_BLOCK_HINT}")
-            block_id = str(panel_alias_dict[alias])
-            console_log(f"alias: {alias}, block id: {block_id}")
-
-        file_id, panel_id, metric_id = convert_metric_id_to_panel_info(block_id)
-        views = self._profile_views()
-        if int(file_id) not in views:
-            console_warning(f"Skipping {block_id}: panel {file_id} not found")
-            return []
-        if panel_id is None:
-            return view_metric_ids({int(file_id): views[int(file_id)]})
-
-        tables = {
-            table_id: table
-            for table_id, table in numbered_view_tables(
-                int(file_id), views[int(file_id)]
-            )
-            if table.get("render", METRIC_TABLE) == METRIC_TABLE
-        }
-        if panel_id not in tables:
-            console_warning(
-                f"Skipping {block_id}: metric table {panel_id} not found in "
-                f"panel {file_id}"
-            )
-            return []
-        rows = tables[panel_id]["metrics"]
-        if metric_id is None:
-            return [selected for row in rows for selected in row_metric_ids(row)]
-        if metric_id >= len(rows):
-            console_warning(
-                f"Skipping {block_id}: metric id {metric_id} not found in "
-                f"panel id {panel_id}"
-            )
-            return []
-        return row_metric_ids(rows[metric_id])
+    def roofline_selected(self) -> bool:
+        """Return True if the profile runs the roofline benchmark. It runs when -b
+        selects nothing or selects the roofline block, and never with --set."""
+        args = self.get_args()
+        return not getattr(args, "set_selected", None) and selects_roofline(
+            args.filter_blocks, self.__arch
+        )
 
     @demarcate
     def detect_counters(self) -> Tuple[Set[str], List[str]]:
@@ -275,6 +232,8 @@ class OmniSoC_Base:
         args = self.get_args()
 
         filter_blocks = args.filter_blocks
+        if filter_blocks and self.__arch:
+            check_block_args(filter_blocks, self.__arch)
         if args.set_selected and self.__arch:
             sets_info = parse_sets_yaml(self.__arch)
             if args.set_selected not in sets_info:
@@ -288,11 +247,7 @@ class OmniSoC_Base:
             ]
 
         if filter_blocks:
-            metric_ids = [
-                metric_id
-                for block_id in filter_blocks
-                for metric_id in self._filter_token_metric_ids(block_id)
-            ]
+            metric_ids = selected_library_ids(filter_blocks, self.__arch)
         else:
             metric_ids = self._default_metric_ids()
 
@@ -519,11 +474,10 @@ class OmniSoC_Base:
         console_debug("profiling", f"perform SoC post processing for {self.__arch}")
         # Roofline can be skipped via the deprecated --no-roof
         # Roofline not supported on MI 100
-        # If -b or --set selected blocks, roofline (block 4) must be one of them
         if (
             self.get_args().no_roof
             or self.__arch not in BENCHMARKING_SUPPORTED
-            or not selects_roofline(self.get_args().filter_blocks)
+            or not self.roofline_selected()
         ):
             console_log("roofline", "Skipping roofline")
         else:

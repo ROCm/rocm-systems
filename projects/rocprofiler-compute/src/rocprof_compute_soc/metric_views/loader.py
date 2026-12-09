@@ -8,20 +8,23 @@ so it uses only the standard library and project code."""
 import copy
 import re
 from collections import OrderedDict
+from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple, Union
 
 import config
 from rocprof_compute_soc.metric_library.loader import METRIC_LIBRARY_PARENT_ARCH
-from utils.logger import console_error
+from utils.logger import console_error, console_warning
 from utils.utils_common import (
     INVALID_BLOCK_HINT,
     METRIC_ID_RE,
+    METRIC_LIBRARY_ID_RE,
     PLACEHOLDER_RANGE_KEY,
+    ROOFLINE_PANEL_ID,
     canonical_config_arch,
     convert_metric_id_to_panel_info,
+    format_block_id,
     format_table_id,
     load_yaml,
-    resolve_block_token,
 )
 
 # Kinds of view tables, which are also the data source keys of the panel configs.
@@ -89,46 +92,36 @@ def numbered_view_tables(
         yield panel_id + index + 1, table
 
 
-def iter_view_rows(
+def iter_view_metrics(
     views: Dict[int, Dict[str, Any]],
 ) -> Iterator[Tuple[str, Dict[str, Any]]]:
-    """Yield each metric table row of the views with its numeric id, such as
-    "18.2.3"."""
+    """Yield each metric of the views with its metric view id, such as 18.2.3."""
+    for table_id, table in iter_metric_tables(views):
+        for index, entry in enumerate(table["metrics"]):
+            yield f"{format_table_id(table_id)}.{index}", entry
+
+
+def iter_metric_tables(
+    views: Dict[int, Dict[str, Any]],
+) -> Iterator[Tuple[int, Dict[str, Any]]]:
+    """Yield each metric table of an arch's views with its table id."""
     for panel_id, view in views.items():
         for table_id, table in numbered_view_tables(panel_id, view):
-            if table.get("render", METRIC_TABLE) != METRIC_TABLE:
-                continue
-            for index, row in enumerate(table["metrics"]):
-                yield f"{format_table_id(table_id)}.{index}", row
+            if table.get("render", METRIC_TABLE) == METRIC_TABLE:
+                yield table_id, table
 
 
 def view_metric_ids(views: Dict[int, Dict[str, Any]]) -> List[str]:
-    """Return the metric ids that the views show, once each, in view order."""
-    return list(
-        dict.fromkeys(
-            metric_id
-            for _, row in iter_view_rows(views)
-            for metric_id in row_metric_ids(row)
-        )
-    )
+    """Return the metric library ids that the views show, once each, in view
+    order."""
+    return list(dict.fromkeys(entry["metric"] for _, entry in iter_view_metrics(views)))
 
 
-def row_metric_ids(row: Dict[str, Any]) -> List[str]:
-    """Return the metric ids a row shows: its metric, or the metric of each
-    column."""
-    if "metric" in row:
-        return [row["metric"]]
-    return [metric_id for metric_id in row.get("columns", {}).values() if metric_id]
-
-
-def row_label(row: Dict[str, Any], metrics: Dict[str, Dict[str, Any]]) -> str:
-    """Return the name a row shows: its label, or its metric's name.
-
-    A row with a metric per column has no single metric name, so it needs a label.
-    """
-    if "label" in row:
-        return row["label"]
-    return metrics[row["metric"]]["name"]
+def metric_label(entry: Dict[str, Any], metrics: Dict[str, Dict[str, Any]]) -> str:
+    """Return the name a metric shows: its label, or its name in the library."""
+    if "label" in entry:
+        return entry["label"]
+    return metrics[entry["metric"]]["name"]
 
 
 def metric_details(
@@ -158,10 +151,7 @@ def get_arch_panel_id_to_alias(arch: str) -> Dict[str, str]:
     {} for an arch without a metric library, which has no views."""
     if canonical_config_arch(arch) not in METRIC_LIBRARY_PARENT_ARCH:
         return {}
-    return {
-        str(panel_id // 100): view.get("alias") or ""
-        for panel_id, view in load_views(arch).items()
-    }
+    return dict(MetricIdMap.for_arch(arch).panel_aliases)
 
 
 def get_arch_alias_to_panel_id(arch: str) -> Dict[str, str]:
@@ -171,26 +161,78 @@ def get_arch_alias_to_panel_id(arch: str) -> Dict[str, str]:
     }
 
 
-def convert_filter_blocks_to_panel_ids(
-    filter_blocks: List[str], arch: Optional[str] = None
-) -> Set[int]:
-    """Inverse of convert_metric_id_to_panel_info: map metric ids like
-    "2" or "11.1" to the set of file_id integers (e.g. {200, 1100}).
-    Tokens that are not metric ids are looked up as panel aliases (e.g.
-    "lds", "roofline") for the given arch.
-    """
-    alias_map: dict[str, str] = (
-        get_arch_alias_to_panel_id(arch)
-        if arch and any(not METRIC_ID_RE.match(str(bid)) for bid in filter_blocks)
-        else {}
-    )
-    resolved: set[int] = set()
-    for bid in filter_blocks:
-        metric_id = resolve_block_token(str(bid), alias_map)
-        if metric_id is None:
-            console_error(f"Invalid --block value {str(bid)!r}.{INVALID_BLOCK_HINT}")
-        resolved.add(int(convert_metric_id_to_panel_info(metric_id)[0]))
-    return resolved
+def check_block_args(block_args: List[str], arch: str) -> None:
+    """Check the -b arguments of a command. An unknown metric id or alias is an
+    error. A metric view id of a metric is deprecated and gets a warning."""
+    id_map = MetricIdMap.for_arch(arch)
+    aliases = get_arch_alias_to_panel_id(arch)
+    for arg in map(str, block_args):
+        if METRIC_LIBRARY_ID_RE.match(arg):
+            if not id_map.view_ids(arg):
+                console_error(
+                    f"Unknown metric id {arg!r} for {canonical_config_arch(arch)}."
+                    f"{INVALID_BLOCK_HINT}"
+                )
+        elif not METRIC_ID_RE.match(arg):
+            if arg not in aliases:
+                console_error(f"Invalid --block value {arg!r}.{INVALID_BLOCK_HINT}")
+        elif not id_map.is_view_id(arg):
+            console_warning(f"Skipping {arg}: not in the {arch} metric views")
+        elif arg.count(".") == 2:
+            console_warning(
+                f"Metric view id {arg!r} is deprecated. "
+                f"Use metric id {id_map.library_id(arg)!r} instead."
+            )
+
+
+def selected_library_ids(block_args: List[str], arch: str) -> List[str]:
+    """Return the metric library ids that -b arguments select, once each. A metric
+    id selects itself, and a block, table or metric view id or a block alias selects
+    the metrics it holds."""
+    id_map = MetricIdMap.for_arch(arch)
+    aliases = get_arch_alias_to_panel_id(arch)
+    library_ids: List[str] = []
+    for arg in map(str, block_args):
+        view_id = aliases.get(arg, arg)
+        if METRIC_LIBRARY_ID_RE.match(arg):
+            library_ids.append(arg)
+        elif METRIC_ID_RE.match(view_id):
+            library_ids.extend(id_map.library_ids(view_id))
+    return list(dict.fromkeys(library_ids))
+
+
+def selected_view_ids(block_args: List[str], arch: Optional[str]) -> List[str]:
+    """Return the metric view ids that -b arguments select. A metric id selects
+    each metric that shows it, and a block alias selects its block. Arguments
+    that select nothing are left out, and without an arch only metric view ids
+    select."""
+    aliases = get_arch_alias_to_panel_id(arch) if arch else {}
+    view_ids: List[str] = []
+    for arg in map(str, block_args):
+        if METRIC_LIBRARY_ID_RE.match(arg):
+            if arch:
+                view_ids.extend(MetricIdMap.for_arch(arch).view_ids(arg))
+        elif arg in aliases:
+            view_ids.append(aliases[arg])
+        elif METRIC_ID_RE.match(arg):
+            view_ids.append(arg)
+    return view_ids
+
+
+def selected_panel_ids(block_args: List[str], arch: Optional[str]) -> Set[int]:
+    """Return the panel ids that -b arguments select, such as {200, 1100}."""
+    if not block_args:
+        return set()
+    return {
+        int(convert_metric_id_to_panel_info(view_id)[0])
+        for view_id in selected_view_ids(block_args, arch)
+    }
+
+
+def selects_roofline(block_args: Optional[List[str]], arch: Optional[str]) -> bool:
+    """Return True if -b selects nothing, which means every block, or selects the
+    roofline block."""
+    return not block_args or ROOFLINE_PANEL_ID in selected_panel_ids(block_args, arch)
 
 
 def _table_details(
@@ -220,7 +262,7 @@ def _named_rows(
 ) -> List[Tuple[str, Dict[str, Any]]]:
     """Return each row of a metric table with the name it shows. A per-channel
     table has a row for each channel, and none without sys_info."""
-    rows = [(row_label(row, metrics), row) for row in table["metrics"]]
+    rows = [(metric_label(row, metrics), row) for row in table["metrics"]]
     channels = table.get(PLACEHOLDER_RANGE_KEY)
     if channels is None:
         return rows
@@ -242,3 +284,90 @@ def _channel_count(count: Union[int, str], sys_info: Dict[str, Any]) -> int:
     if count != TOTAL_L2_CHANNELS:
         console_error(f'Built-in var "{count}" is not supported')
     return int(sys_info["total_l2_chan"])
+
+
+def _normalized_view_id(view_id: str) -> str:
+    """Return a metric view id without leading zeros, such as 4.1.7 for 04.1.7."""
+    return ".".join(str(int(part)) for part in view_id.split("."))
+
+
+class MetricIdMap:
+    """The metric view ids of an arch and the metric library id of each metric.
+
+    A metric view id names a block such as 18, a table such as 18.4 or a metric such
+    as 18.4.0 by its place in the metric views. Metric view ids are deprecated.
+    for_arch() builds the map of each arch once.
+    """
+
+    _by_arch: Dict[Tuple[Optional[str], Path], "MetricIdMap"] = {}
+
+    def __init__(self, views: Dict[int, Dict[str, Any]]) -> None:
+        self.panel_aliases = {
+            format_block_id(panel_id): view.get("alias") or ""
+            for panel_id, view in views.items()
+        }
+        self._view_ids = set(self.panel_aliases)
+        # Metric view id of each metric -> its metric library id
+        self._library_id_of: Dict[str, str] = {}
+        # Metric library id -> the metric view ids that show it
+        self._view_ids_of: Dict[str, List[str]] = {}
+        # Tables that analyze repeats for each channel. Each shows one metric.
+        self._per_channel_tables: Set[str] = set()
+        for table_id, table in iter_metric_tables(views):
+            table_view_id = format_table_id(table_id)
+            self._view_ids.add(table_view_id)
+            if PLACEHOLDER_RANGE_KEY in table:
+                self._per_channel_tables.add(table_view_id)
+            for index, entry in enumerate(table["metrics"]):
+                view_id = f"{table_view_id}.{index}"
+                self._view_ids.add(view_id)
+                self._library_id_of[view_id] = entry["metric"]
+                # A per-channel metric is shown by its whole table
+                shown_by = (
+                    table_view_id
+                    if table_view_id in self._per_channel_tables
+                    else view_id
+                )
+                self._view_ids_of.setdefault(entry["metric"], []).append(shown_by)
+
+    @classmethod
+    def for_arch(cls, arch: str) -> "MetricIdMap":
+        """Return the map of arch, built from its metric views on first use."""
+        key = (canonical_config_arch(arch), config.metric_views_dir)
+        if key not in cls._by_arch:
+            cls._by_arch[key] = cls(load_views(arch))
+        return cls._by_arch[key]
+
+    def library_id(self, view_id: str) -> Optional[str]:
+        """Return the metric library id of a metric view id of a metric, or None.
+        Each channel of a per-channel table shows the metric of its table."""
+        table_view_id, _, _ = _normalized_view_id(view_id).rpartition(".")
+        if table_view_id in self._per_channel_tables:
+            return self._library_id_of[f"{table_view_id}.0"]
+        return self._library_id_of.get(_normalized_view_id(view_id))
+
+    def library_ids(self, view_id: str) -> List[str]:
+        """Return the metric library ids of a block, table or metric view id, once
+        each, in view order."""
+        view_id = _normalized_view_id(view_id)
+        if self.library_id(view_id) is not None:
+            return [self.library_id(view_id)]
+        return list(
+            dict.fromkeys(
+                library_id
+                for metric_view_id, library_id in self._library_id_of.items()
+                if metric_view_id.startswith(view_id + ".")
+            )
+        )
+
+    def view_ids(self, library_id: str) -> List[str]:
+        """Return the metric view ids that show a metric library id, in view
+        order."""
+        return list(self._view_ids_of.get(library_id, []))
+
+    def is_view_id(self, view_id: str) -> bool:
+        """Return True if the metric views have this block, table or metric."""
+        return (
+            _normalized_view_id(view_id) in self._view_ids
+            or self.library_id(view_id) is not None
+        )

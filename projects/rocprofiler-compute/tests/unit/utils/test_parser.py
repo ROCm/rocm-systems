@@ -7,14 +7,15 @@ utils_common.expand_placeholder_ranges."""
 
 from collections import OrderedDict
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, List
 
 import common
 import pandas as pd
 import pytest
 
 from pc_sampling.pc_sampling_analysis import load_pc_sample_records
-from rocprof_compute_soc.metric_views.loader import convert_filter_blocks_to_panel_ids
+from rocprof_compute_soc.metric_views.analysis_views import arch_panel_configs
+from rocprof_compute_soc.metric_views.loader import MetricIdMap
 from utils import schema
 from utils.parser import (
     apply_filters,
@@ -24,7 +25,10 @@ from utils.parser import (
     load_pc_sampling_data,
 )
 from utils.specs import MachineSpecsCDNA
-from utils.utils_common import expand_placeholder_ranges
+from utils.utils_common import (
+    convert_metric_id_to_panel_info,
+    expand_placeholder_ranges,
+)
 
 # =============================================================================
 # Helpers to build in-memory panel configs
@@ -68,6 +72,11 @@ def _make_arch_config(panels: list[tuple[int, dict[str, Any]]]) -> schema.ArchCo
     return ac
 
 
+def _tables_of_view_ids(view_ids: List[str]) -> List[int]:
+    """Return the table config ids of metric view ids, e.g. [202] for ["2.2.7"]."""
+    return sorted({convert_metric_id_to_panel_info(view_id)[1] for view_id in view_ids})
+
+
 def _sys_info() -> dict[str, Any]:
     return {"total_l2_chan": 4}
 
@@ -88,44 +97,6 @@ def make_mi350_machine_specs(monkeypatch: pytest.MonkeyPatch) -> MachineSpecsCDN
         total_l2_chan="128",
         num_xcd="8",
     )
-
-
-# =============================================================================
-# convert_filter_blocks_to_panel_ids
-# =============================================================================
-
-
-class TestResolveFilterBlocksToPanelIds:
-    def test_empty_list_returns_empty_set(self):
-        assert convert_filter_blocks_to_panel_ids([]) == set()
-
-    def test_numeric_ids_resolve_to_file_ids(self):
-        result = convert_filter_blocks_to_panel_ids(["2", "11.1", "11.1.5"])
-        assert result == {200, 1100}
-
-    def test_alias_tokens_resolve_via_arch_map(self, monkeypatch):
-        monkeypatch.setattr(
-            "rocprof_compute_soc.metric_views.loader.get_arch_alias_to_panel_id",
-            lambda arch: {"lds": "10", "roofline": "4"},
-        )
-        result = convert_filter_blocks_to_panel_ids(["lds", "roofline"], arch="gfx942")
-        assert result == {1000, 400}
-
-    def test_mixed_alias_and_numeric_tokens(self, monkeypatch):
-        monkeypatch.setattr(
-            "rocprof_compute_soc.metric_views.loader.get_arch_alias_to_panel_id",
-            lambda arch: {"lds": "10"},
-        )
-        result = convert_filter_blocks_to_panel_ids(["lds", "2", "11.1"], arch="gfx942")
-        assert result == {1000, 200, 1100}
-
-    def test_unknown_alias_raises(self, monkeypatch):
-        monkeypatch.setattr(
-            "rocprof_compute_soc.metric_views.loader.get_arch_alias_to_panel_id",
-            lambda arch: {"lds": "10"},
-        )
-        with pytest.raises(SystemExit):
-            convert_filter_blocks_to_panel_ids(["bogus"], arch="gfx942")
 
 
 # =============================================================================
@@ -194,6 +165,29 @@ class TestBuildDfs:
         # System panel always present; block 1100 in filter; block 200 dropped.
         assert set(ac.dfs.keys()) == {1, 101, 1101}
 
+    @pytest.mark.parametrize(
+        ("filter_blocks", "table_ids"),
+        [
+            (["11", "compute.dropped_metric"], {1, 101, 1101}),
+            (["compute.dropped_metric"], {1, 101, 201, 1101}),
+        ],
+    )
+    def test_saved_metric_id_the_views_dropped_is_skipped(
+        self, filter_blocks, table_ids
+    ):
+        """A saved -b argument that the gfx942 metric views don't show is skipped
+        silently, so a selection with nothing left selects every block."""
+        ac = _two_block_config()
+        build_dfs(
+            ac,
+            filter_metrics=None,
+            sys_info=_sys_info(),
+            profiling_config={"filter_blocks": filter_blocks},
+            arch="gfx942",
+        )
+
+        assert set(ac.dfs.keys()) == table_ids
+
     def test_system_panels_and_data_source_zero_always_present(self):
         ac = _two_block_config()
         build_dfs(
@@ -230,9 +224,28 @@ class TestBuildDfs:
 
         df = ac.dfs[201]
         # Headers preserved
-        assert list(df.columns) == ["Metric", "Avg"]
+        assert list(df.columns) == ["Metric_ID", "Metric", "Avg"]
         # Only the matching metric remains
         assert list(df["Metric"]) == ["M1"]
+
+    def test_metric_id_filter_keeps_each_metric_that_shows_it(self):
+        """On the shipped gfx942 metric views, -b compute.salu_util keeps that metric
+        in each table that shows it, and -b l2.chan_rd keeps every channel."""
+        id_map = MetricIdMap.for_arch("gfx942")
+        for metric_id, channels in (("compute.salu_util", 1), ("l2.chan_rd", 4)):
+            ac = schema.ArchConfig()
+            ac.panel_configs = arch_panel_configs("gfx942")
+            build_dfs(
+                ac,
+                filter_metrics=[metric_id],
+                sys_info=_sys_info(),
+                profiling_config={},
+                arch="gfx942",
+            )
+            tables = _tables_of_view_ids(id_map.view_ids(metric_id))
+            assert tables, metric_id
+            for table in tables:
+                assert list(ac.dfs[table]["Metric_ID"]) == [metric_id] * channels
 
     def test_whole_block_filter_keeps_every_metric_in_block(self):
         ac = _two_block_config()
