@@ -1911,6 +1911,31 @@ int rj_arith_v_pk_max_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_
 }
 
 namespace {
+// Pick the widest available packed NaN predicate. Kept out of the selection
+// wrapper below so that wrapper stays small enough for its entry points to
+// inline it rather than calling it indirectly through its Call parameter.
+bool packed_selection_has_nan([[maybe_unused]] uint64_t flags, uint64_t exec_mask, int lanes,
+                              uint32_t instruction_flags,
+                              const uint32_t *const *const (&inputs)[2]) {
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+    return rocjitsu::arith::packed_f16_has_nan_x86_64_v4(exec_mask, lanes, instruction_flags,
+                                                         inputs, 2);
+  }
+#endif
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+    return rocjitsu::arith::packed_f16_has_nan_x86_64_v3(exec_mask, lanes, instruction_flags,
+                                                         inputs, 2);
+  }
+#endif
+  // The portable predicate takes its lane count from the mask width.
+  if (lanes == 32) {
+    return rocjitsu::arith::packed_f16_has_nan(uint32_t(exec_mask), instruction_flags, inputs);
+  }
+  return rocjitsu::arith::packed_f16_has_nan(exec_mask, instruction_flags, inputs);
+}
+
 // Loose retains the common fast selection behavior.
 template <typename Mask, typename Call>
 int cdna_packed_selection(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
@@ -1922,7 +1947,8 @@ int cdna_packed_selection(Call call, uint64_t flags, Mask exec_mask, uint64_t in
     }
     // gfx1250 packed NaN selection is not yet hardware-qualified for exact numeric mode.
     const uint32_t *const *const inputs[] = {a, b};
-    if (rocjitsu::arith::packed_f16_has_nan(exec_mask, uint32_t(instruction_flags), inputs)) {
+    if (packed_selection_has_nan(flags, uint64_t(exec_mask), int(sizeof(Mask) * 8),
+                                 uint32_t(instruction_flags), inputs)) {
       return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
     }
   }
