@@ -556,9 +556,8 @@ hipFileError_t hipFileBufDeregister(const void *buffer_base);
  *
  * \max_io_size_note
  *
- * @note A failed read may leave the HIP Runtime's last error set, even when
- *       -1 is returned. The return value and `errno` describe the failure.
- *       Call hipGetLastError() to clear it.
+ * @note A failed read may cause the HIP Runtime's last error to be set,
+ *       unless -1 is returned (indicating a POSIX/system error).
  *
  * @return if >= 0: Number of bytes read
  * @return if -1:   System error (check `errno` for the specific error)
@@ -582,9 +581,8 @@ ssize_t hipFileRead(hipFileHandle_t fh, void *buffer_base, size_t size, hoff_t f
  *
  * \max_io_size_note
  *
- * @note A failed write may leave the HIP Runtime's last error set, even when
- *       -1 is returned. The return value and `errno` describe the failure.
- *       Call hipGetLastError() to clear it.
+ * @note A failed write may cause the HIP Runtime's last error to be set,
+ *       unless -1 is returned (indicating a POSIX/system error).
  *
  * @return if >= 0: Number of bytes written
  * @return if -1:   System error (check `errno` for the specific error)
