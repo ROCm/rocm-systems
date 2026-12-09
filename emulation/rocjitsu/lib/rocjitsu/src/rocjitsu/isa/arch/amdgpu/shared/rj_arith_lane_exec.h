@@ -153,7 +153,7 @@ inline void execute_swap(Wavefront &wave, uint64_t flags, const Operand &destina
   }
   // Packed half operands expose physical storage, but their logical writes also
   // apply the encoded half selector. Raw storage views must not bypass it.
-  if (!destination.simd_capable() || !source.simd_capable()) {
+  if (!destination.supports_bulk_access() || !source.supports_bulk_access()) {
     for (unsigned lane = 0; lane < wave.wf_size(); ++lane) {
       if ((exec_mask >> lane) & 1) {
         registers.write_lane(destination, lane, d_values[lane]);
