@@ -414,10 +414,9 @@ and VOP3 floating-point comparisons.
 | `bit_exact_best_effort` | 1 | Allowed | No |
 | `bit_exact_strict` | 2 | Forbidden | No |
 | `bit_exact_strict_with_fp_status` | 3 | Forbidden | Required |
-| `compatibility` (temporary) | 7 | Per instruction | Per instruction |
 
 These names map directly to the corresponding `RJ_ARITH_SEMANTICS_*` constants.
-Modes 4–6 are reserved and unavailable. For instructions handled by rj-arith, strict requests fail through the
+Modes 4–7 are reserved and unavailable. For instructions handled by rj-arith, strict requests fail through the
 instruction-execution error mechanism when exact arithmetic or required FP
 status is unavailable for that instruction or guest mode.
 
@@ -452,11 +451,10 @@ Loose permits numerical differences, including NaN handling and intermediate
 rounding, and skips FP status reporting. For instructions handled by rj-arith,
 strict modes reject unsupported requests rather than silently weakening their
 contract; FP status is required only for instructions to which it applies.
-Skipping FP status can also suppress debugger stops for guest-enabled exceptions.
-For example, RDNA4 `s_mul_f32` on infinity and zero triggers an enabled invalid-operation
-trap in `compatibility`. Loose and `--bit-exact` skip that status, and
-`bit_exact_strict_with_fp_status` rejects this instruction. Use `compatibility` to
-debug code that relies on this stop.
+For example, on RDNA4, multiplying infinity by zero with `s_mul_f32` used to
+stop the debugger when the guest enabled INVALID under `compatibility`.
+Modes 0–2 write NaN without that stop. Mode 3 reports an unsupported operand
+value because FP status is unavailable for this instruction.
 
 The shared rocjitsu library logs the effective arithmetic policies once per VM
 initialization at info level. This includes per-CU policies, checkpoint restores
@@ -473,17 +471,18 @@ only supported field. Unrelated objects retain their existing parsing policy.
 
 The effective per-CU semantics is preserved in checkpoints. Checkpoints without
 an arithmetic policy use mode 0.
+
+**Upgrading older checkpoints.** When `compatibility` was the default, saving
+a VM with no explicit arithmetic setting recorded `compatibility` in the CU
+template and state. Restoring that checkpoint now returns
+`ROCJITSU_STATUS_INVALID_FILE`, even for an idle VM. Resume it with a build
+that supports its saved policy. Checkpoints saved with explicit `loose`
+remain supported.
+
 CPU capabilities are detected during initialization and cached in each CU,
 without synchronized initialization during instruction execution.
 
 Modes 0–3 are totally ordered: larger values impose stricter requirements.
-Temporary compatibility mode 7 is excluded from that ordering. Handlers forward
-it unchanged to rj-arith, whose entry points choose the mode closest to old rocjitsu
-behavior. Exact arithmetic with/without reporting becomes mode 3/2; loose becomes
-mode 0. Old loose arithmetic with reporting also becomes mode 0, so it remains
-executable but may lose FP status. This mode exists only for the rj-arith transition.
-See [rj-arith's design](arith-design.md#compatibility-mode)
-for the instruction-dependent policy and remaining gaps.
 For migrated instructions with architectural FP status, mode 3 requires faithful reporting.
 Modes 0–2 leave FP status untouched; ordinary results such as comparison masks,
 SCC, EXEC and explicit register writes remain required in every mode. Matrix
@@ -510,8 +509,7 @@ It does not change semantics.
 Scalar F16/F32 add, subtract, multiply, FMAC and the rounding conversions follow the
 MODE rounding field of their destination format (MODE[1:0] for FP32, MODE[3:2] for FP16).
 For example, under guest rounding toward +infinity `S_CVT_F32_I32 0x01000001` produces
-`0x4b800001`, as on gfx1201, both in decoded RDNA4 Compatibility, which also records FP
-causes, and through the rj-arith entry points in the configured semantics.
+`0x4b800001`, as on gfx1201, with strict numerical semantics.
 
 
 ### Memory wait diagnostics

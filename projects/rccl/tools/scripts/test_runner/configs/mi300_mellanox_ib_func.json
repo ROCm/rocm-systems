@@ -34,6 +34,39 @@
     "parallel_jobs": 64
   },
   "test_configurations": {
+    "dda_ipc_banked_mixed": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 8,
+      "num_nodes": 1,
+      "num_gpus": 8,
+      "timeout": 240,
+      "env_variables": {
+        "RCCL_DDA_ENABLE": "1",
+        "RCCL_DDA_LL": "0",
+        "RCCL_DDA_IPC_LL_THRESHOLD": "0",
+        "NCCL_CUMEM_ENABLE": "0"
+      },
+      "tests": [
+        {
+          "name": "DDA_IpcBankedMixed_8Ranks",
+          "description": "Interleave four DDA IPC collectives with an unbanked tree and an above-bank call; check fresh results, guards, counters, and graph replays in both placements",
+          "test_filter": "DdaIpcMPI_BankedScratch.*",
+          "env_variables": {
+            "RCCL_DDA_IPC_BANKED_SCRATCH": "1"
+          }
+        },
+        {
+          "name": "DDA_IpcUnbankedMixed_8Ranks",
+          "description": "Interleave four DDA IPC collectives with an unbanked tree and an above-bank call; check fresh results, guards, counters, and graph replays in both placements",
+          "test_filter": "DdaIpcMPI_BankedScratch.*",
+          "env_variables": {
+            "RCCL_DDA_IPC_BANKED_SCRATCH": "0"
+          }
+        }
+      ]
+    },
     "default": {
       "env_variables": {},
       "rerun_env_variables": {
@@ -2137,6 +2170,11 @@
           "test_filter": "CollTraceUtilsTest.getSizeMbTest"
         },
         {
+          "name": "ProfilerMultiPlugin",
+          "description": "Verify independent plugin masks, contexts and parent handles with each plugin receiving child events",
+          "test_filter": "ProfilerMultiPlugin.*"
+        },
+        {
           "name": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost",
           "description": "NCCL 71ef2f4: init peer checks run for every rank after hosts turn out nonuniform",
           "test_filter": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost"
@@ -3090,6 +3128,21 @@
           "name": "IncompleteCollective_DdaIpcReduceScatter",
           "description": "Rank 7 skips DDA-IPC ReduceScatter so ranks 0-6 wait in IpcGpuBarrier; asserts DDA-IPC via rcclGetCollImplInfo; revoke must unblock stream sync then shrink",
           "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcReduceScatter"
+        },
+        {
+          "name": "IncompleteCollective_DdaIpcLLAllReduce",
+          "description": "Rank 7 skips a 4 KiB AllReduce at the IPC LL table cap so ranks 0-6 poll its LL flags; asserts DDA LL via rcclGetCollImplInfo; revoke must unblock stream sync then shrink",
+          "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLAllReduce"
+        },
+        {
+          "name": "IncompleteCollective_DdaIpcLLReduceScatter",
+          "description": "Rank 7 skips a 32 KiB ReduceScatter at the IPC LL table cap so ranks 0-6 poll its LL flags; asserts DDA LL via rcclGetCollImplInfo; revoke must unblock stream sync then shrink",
+          "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLReduceScatter"
+        },
+        {
+          "name": "IncompleteCollective_DdaIpcLLBroadcast",
+          "description": "Rank 7 skips a 256 KiB Broadcast at the IPC LL table cap so the root and ranks 1-6 poll for its start token; asserts DDA LL via rcclGetCollImplInfo; revoke must unblock stream sync then shrink",
+          "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLBroadcast"
         },
         {
           "name": "IncompleteCollective_DdaIpcAlltoAll",
@@ -4662,6 +4715,12 @@
     }
   },
   "test_suites": [
+    {
+      "name": "DDA IPC Mixed Scratch - Eight Ranks",
+      "description": "Real mixed-collective calls with banking explicitly enabled and disabled on one node",
+      "config": "dda_ipc_banked_mixed",
+      "enabled": true
+    },
     {
       "name": "SHM Tests - Complete Suite",
       "description": "All shared memory transport tests (single node)",

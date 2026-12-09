@@ -2389,6 +2389,11 @@
           "test_filter": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled"
         },
         {
+          "name": "ProfilerMultiPlugin",
+          "description": "Verify independent plugin masks, contexts and parent handles with each plugin receiving child events",
+          "test_filter": "ProfilerMultiPlugin.*"
+        },
+        {
           "name": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost",
           "description": "NCCL 71ef2f4: init peer checks run for every rank after hosts turn out nonuniform",
           "test_filter": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost"
@@ -5432,6 +5437,21 @@
           "name": "Gin_BackToBackTimeouts",
           "description": "GIN rail device barrier over IB: 4 sequential stuck barriers each yield ncclTimeout",
           "test_filter": "GinBarrierTimeoutMPITest.BackToBackTimeouts"
+        },
+        {
+          "name": "Hybrid_HealthyBarrierReturnsSuccess",
+          "description": "Hybrid LSA+rail GIN barrier timeout overload: all peers arrive -> ncclSuccess",
+          "test_filter": "HybridBarrierTimeoutMPITest.HealthyBarrierReturnsSuccess"
+        },
+        {
+          "name": "Hybrid_AbsentLsaPeerStillSignalsRail",
+          "description": "Hybrid barrier: LSA peer absent -> LSA stage times out but rail stage still signals its peer",
+          "test_filter": "HybridBarrierTimeoutMPITest.AbsentLsaPeerStillSignalsRail"
+        },
+        {
+          "name": "Hybrid_AbsentLsaAndRailPeersShareOneBudget",
+          "description": "Hybrid barrier: LSA and rail peers absent -> both stages time out within one budget",
+          "test_filter": "HybridBarrierTimeoutMPITest.AbsentLsaAndRailPeersShareOneBudget"
         }
       ]
     },
@@ -7142,6 +7162,31 @@
           "name": "Symk_ReduceScatterHierLsaLDSTData",
           "description": "Forced ReduceScatter_HierLsaLDST (sum, fp32 and bf16) with position-dependent data, in place and out of place, including per-rank sizes that make each block run several chunk rounds; own process so RCCL_SYM_K_MIN/MAX_BYTES are not read earlier; skips below four ranks or outside partition mode with two or more packages",
           "test_filter": "SymmetricKernelCorruptionTest.ReduceScatterHierLsaLDST_PositionDependentData"
+        },
+        {
+          "name": "Symk_AllReduceHierLsaLDSTData",
+          "description": "Forced AllReduce_HierLsaLDST (sum, fp32 and bf16) with position-dependent data, in place, out of place and misaligned, at counts either side of the 64 MiB switch to the pipelined roles; own process so RCCL_SYM_K_MIN/MAX_BYTES are not read earlier; skips below four ranks or outside partition mode with two or more packages",
+          "test_filter": "SymmetricKernelCorruptionTest.AllReduceHierLsaLDST_PositionDependentData"
+        },
+        {
+          "name": "Symk_AllReduceHierLsaLDSTPipelineOff",
+          "description": "Forced AllReduce_HierLsaLDST with NCCL_SYM_HIER_PIPELINE=0 and a count whose blocks run three rounds, so the unpipelined roles reuse slots and wait on credits; own process so RCCL_SYM_K_MIN/MAX_BYTES and NCCL_SYM_HIER_PIPELINE are not read earlier; skips below four ranks or outside partition mode with two or more packages",
+          "test_filter": "SymmetricKernelCorruptionTest.AllReduceHierLsaLDST_PipelineOff_MultiRound"
+        },
+        {
+          "name": "Symk_AllReduceHierLsaLDSTGrouped",
+          "description": "Forced AllReduce_HierLsaLDST on grouped works sharing a launch, launched twice; own process so RCCL_SYM_K_MIN/MAX_BYTES are not read earlier; skips below four ranks or outside partition mode with two or more packages",
+          "test_filter": "SymmetricKernelCorruptionTest.AllReduceHierLsaLDST_GroupedWorks"
+        },
+        {
+          "name": "Symk_AllReduceHierLsaLDSTPipelineOnGrouped",
+          "description": "Forced AllReduce_HierLsaLDST with NCCL_SYM_HIER_PIPELINE=1 on grouped works sharing a launch, launched twice; own process so RCCL_SYM_K_MIN/MAX_BYTES and NCCL_SYM_HIER_PIPELINE are not read earlier; skips below four ranks or outside partition mode with two or more packages",
+          "test_filter": "SymmetricKernelCorruptionTest.AllReduceHierLsaLDST_PipelineOn_GroupedWorks"
+        },
+        {
+          "name": "Symk_HierReduceScatterThenAllReduce",
+          "description": "Forced ReduceScatter_HierLsaLDST and AllReduce_HierLsaLDST alternated with no host sync, so they share round state; own process so RCCL_SYM_K_MIN/MAX_BYTES are not read earlier; skips below four ranks or outside partition mode with two or more packages",
+          "test_filter": "SymmetricKernelCorruptionTest.HierReduceScatterThenAllReduce_ShareRoundState"
         }
       ]
     },

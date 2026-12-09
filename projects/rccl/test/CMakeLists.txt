@@ -342,6 +342,7 @@ if(BUILD_TESTS)
     TransportEncryptionTests.cpp
     ProxyProtocolTests.cpp
     TopoCpuArchTests.cpp
+    ProfilerMultiPluginTests.cpp
     InspectorUserTagTests.cpp
     TeardownStressTests.cpp
     _RecorderTests.cpp
@@ -401,6 +402,17 @@ if(BUILD_TESTS)
   # keeps it linkable here but out of .dynsym, as rccl-UnitTestsFixturesDebug does below.
   target_compile_options(rccl-UnitTests PRIVATE
     -fvisibility=hidden -fvisibility-inlines-hidden)
+
+  # External test profiler, built from standalone plugin headers and installed beside the test.
+  add_library(rccl-test-profiler-multi SHARED plugin/profiler_multi_plugin.cpp)
+  target_include_directories(rccl-test-profiler-multi PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../plugins/profiler/example/nccl)
+  add_dependencies(rccl-UnitTests rccl-test-profiler-multi)
+  set_source_files_properties(ProfilerMultiPluginTests.cpp PROPERTIES COMPILE_DEFINITIONS
+    "RCCL_TEST_PROFILER_MULTI_NAME=\"$<TARGET_FILE_NAME:rccl-test-profiler-multi>\"")
+  install(TARGETS rccl-test-profiler-multi
+    LIBRARY DESTINATION ${CMAKE_INSTALL_BINDIR}
+    COMPONENT tests)
 
   # GinRmaPluginVersionTests' plugin: built beside rccl-UnitTests, installed to the library directory.
   add_library(rccl-test-gin-rma-latest-plugin SHARED plugin/gin_rma_latest_plugin.cpp)
@@ -1237,6 +1249,7 @@ if(BUILD_TESTS)
       DdaCollOpCountMPI_test.cpp
       DdaFabricSimpleMPITests.cpp
       DdaIpcIndexDataMPITests.cpp
+      DdaIpcBankedScratchMPITests.cpp
       DdaFp8MPITests.cpp
       DdaAlltoAllInPlaceMPITests.cpp
       DdaAlltoAllLLBankMPITests.cpp

@@ -24,7 +24,6 @@
 #include <vector>
 
 namespace rocjitsu::arith::test {
-
 // A/B/C each have two slots, followed by D. Edge encodings supplement arbitrary
 // high-bit draws, so narrow formats, rounding ties and saturation are not rare.
 template <int Lanes> Registers<8, Lanes> conversion_inputs(int source_width) {
@@ -122,12 +121,9 @@ int invoke_conversion(Call call, uint64_t flags, Mask exec_mask, uint64_t mode, 
   }
 }
 
-// Check one captured gfx1201 lane in Compatibility and strict exact mode on every CPU level,
-// so a faster loose path cannot change default-mode results. IEEE mode is set as on the
-// capture hardware. A may hold FP64 bits; B and C are passed only to multi-source
-// conversions; D seeds the destination bits a conversion preserves.
-// gfx1100 rows pass their own IEEE bit and instruction modifiers through
-// expect_captured_conversion_gfx11.
+// IEEE mode is set as on the capture hardware. A may hold FP64 bits; B and C are passed only to
+// multi-source conversions; D seeds the destination bits a conversion preserves. gfx1100 rows pass
+// their own IEEE bit and instruction modifiers through expect_captured_conversion_gfx11.
 template <int Operands, int OutputWords, typename Call>
 void expect_captured_conversion_lane(Call call, uint64_t flags_without_cpu, uint64_t modifiers,
                                      uint64_t a, uint32_t b, uint32_t c, uint64_t d,
@@ -359,5 +355,4 @@ inline void conversion_float(uint64_t actual, uint64_t expected, int width) {
     }
   }
 }
-
 } // namespace rocjitsu::arith::test

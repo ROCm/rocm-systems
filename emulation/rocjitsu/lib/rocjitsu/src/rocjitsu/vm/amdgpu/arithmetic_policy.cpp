@@ -10,7 +10,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 static_assert((uint64_t(ArithmeticSemantics::Loose) << 16) == RJ_ARITH_SEMANTICS_LOOSE);
 static_assert((uint64_t(ArithmeticSemantics::BitExactBestEffort) << 16) ==
               RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT);
@@ -19,23 +18,18 @@ static_assert((uint64_t(ArithmeticSemantics::BitExactStrict) << 16) ==
 static_assert((uint64_t(ArithmeticSemantics::BitExactStrictWithFpStatus) << 16) ==
               RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
 
-static_assert((uint64_t(ArithmeticSemantics::Compatibility) << 16) ==
-              RJ_ARITH_SEMANTICS_COMPATIBILITY);
-
 // Detect once during CU construction, including construction by static initializers.
 // Instruction execution reads the CU's cached word and never enters this guard.
 uint64_t detected_cpu_flags() {
   static const uint64_t flags = rj_cpu_init_flags();
   return flags;
 }
-
 } // namespace
 
 util::FailureOr<ArithmeticPolicy> parse_arithmetic_policy(std::string_view semantics) {
   for (auto mode :
        {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
-        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus,
-        ArithmeticSemantics::Compatibility}) {
+        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
     if (semantics == arithmetic_semantics_name(mode)) {
       return ArithmeticPolicy{mode};
     }
@@ -45,8 +39,6 @@ util::FailureOr<ArithmeticPolicy> parse_arithmetic_policy(std::string_view seman
 
 const char *arithmetic_semantics_name(ArithmeticSemantics semantics) {
   switch (semantics) {
-  case ArithmeticSemantics::Compatibility:
-    return "compatibility";
   case ArithmeticSemantics::Loose:
     return "loose";
   case ArithmeticSemantics::BitExactBestEffort:
@@ -69,5 +61,4 @@ void ArithmeticExecution::limit_cpu_level(uint64_t max_level) {
   flags_ = (flags_ & ~cpu_flags_mask) | rj_arith_limit_cpu_flags(detected_cpu_flags(), max_level);
   force_scalar_ = max_level == RJ_CPU_BASELINE;
 }
-
 } // namespace rocjitsu::amdgpu

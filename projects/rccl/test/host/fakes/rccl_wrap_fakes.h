@@ -173,6 +173,7 @@ extern std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaLLThre
 extern std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaLL128Threshold;  // 0
 extern std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaVmmThreshold;  // kDdaVmmBaseDefault, UNDRIVEN
 extern std::function<size_t(const struct ncclComm*)> g_rcclDdaScratchPayloadCap;
+extern std::function<bool(const struct ncclComm*)> g_rcclDdaIpcLLWanted;
 
 void ResetRcclWrapFakes();
 

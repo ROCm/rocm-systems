@@ -54,6 +54,39 @@
     "env_variables": {}
   },
   "test_configurations": {
+    "dda_ipc_banked_mixed": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 8,
+      "num_nodes": 1,
+      "num_gpus": 8,
+      "timeout": 240,
+      "env_variables": {
+        "RCCL_DDA_ENABLE": "1",
+        "RCCL_DDA_LL": "0",
+        "RCCL_DDA_IPC_LL_THRESHOLD": "0",
+        "NCCL_CUMEM_ENABLE": "0"
+      },
+      "tests": [
+        {
+          "name": "DDA_IpcBankedMixed_8Ranks",
+          "description": "Interleave four DDA IPC collectives with an unbanked tree and an above-bank call; check fresh results, guards, counters, and graph replays in both placements",
+          "test_filter": "DdaIpcMPI_BankedScratch.*",
+          "env_variables": {
+            "RCCL_DDA_IPC_BANKED_SCRATCH": "1"
+          }
+        },
+        {
+          "name": "DDA_IpcUnbankedMixed_8Ranks",
+          "description": "Interleave four DDA IPC collectives with an unbanked tree and an above-bank call; check fresh results, guards, counters, and graph replays in both placements",
+          "test_filter": "DdaIpcMPI_BankedScratch.*",
+          "env_variables": {
+            "RCCL_DDA_IPC_BANKED_SCRATCH": "0"
+          }
+        }
+      ]
+    },
     "default": {
       "env_variables": {},
       "rerun_env_variables": {
@@ -1724,6 +1757,11 @@
           "name": "CollTraceUtils.getSizeMb",
           "description": "CollTrace utils get size MB",
           "test_filter": "CollTraceUtilsTest.getSizeMbTest"
+        },
+        {
+          "name": "ProfilerMultiPlugin",
+          "description": "Verify independent plugin masks, contexts and parent handles with each plugin receiving child events",
+          "test_filter": "ProfilerMultiPlugin.*"
         },
         {
           "name": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost",
@@ -4376,6 +4414,30 @@
           "test_filter": "DdaIpcMPI_IndexData.ReduceScatter*"
         },
         {
+          "name": "DDA_IpcBroadcastLLIndexData_8Ranks",
+          "description": "DDA Broadcast LL one-shot over the IPC scratch at the arch table caps, and its banks are not misread from stale Simple staging; needs RCCL_DDA_LL and RCCL_DDA_LL_THRESHOLD unset",
+          "test_filter": "DdaIpcMPI_IndexData.BroadcastLL*:DdaIpcMPI_IndexData.LLIgnoresStaleSimpleScratch:DdaIpcMPI_IndexData.InitSetsLLEpochCells"
+        },
+        {
+          "name": "DDA_IpcBroadcastLL_8Ranks",
+          "description": "DDA Broadcast LL one-shot over the IPC scratch: every root, in-place, unaligned and back-to-back calls up to the LL cap; the caps are cached per process",
+          "test_filter": "DdaMPI_BroadcastLL.*",
+          "env_variables": {
+            "UT_DDA_FABRIC_REQUIRE_INIT": "1",
+            "RCCL_DDA_BC": "1",
+            "RCCL_DDA_LL_THRESHOLD": "262144",
+            "RCCL_DDA_LL128_THRESHOLD": "4194304"
+          }
+        },
+        {
+          "name": "DDA_IpcLLOneShots_8Ranks",
+          "description": "DDA IPC LL one-shot AllReduce and ReduceScatter over the IPC LL region, interleaved with Broadcast LL and graph replays, plus AllReduce, ReduceScatter and Broadcast LL revoke while a peer flag is pending; the IPC LL cap is cached per process and leaves Broadcast at its table cap",
+          "test_filter": "DdaIpcMPI_LL.*:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLAllReduce:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLReduceScatter:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLBroadcast",
+          "env_variables": {
+            "RCCL_DDA_IPC_LL_THRESHOLD": "2097152"
+          }
+        },
+        {
           "name": "DDA_IpcCommLifecycle_8Ranks",
           "description": "DDA IPC must come up, with no HIP error pending, on communicators created after another one is destroyed; needs cuMem, which is cached per process",
           "test_filter": "DdaIpcMPI_CommLifecycle.*",
@@ -4896,6 +4958,21 @@
           "name": "Gin_BackToBackTimeouts",
           "description": "GIN rail device barrier over IB: 4 sequential stuck barriers each yield ncclTimeout",
           "test_filter": "GinBarrierTimeoutMPITest.BackToBackTimeouts"
+        },
+        {
+          "name": "Hybrid_HealthyBarrierReturnsSuccess",
+          "description": "Hybrid LSA+rail GIN barrier timeout overload: all peers arrive -> ncclSuccess",
+          "test_filter": "HybridBarrierTimeoutMPITest.HealthyBarrierReturnsSuccess"
+        },
+        {
+          "name": "Hybrid_AbsentLsaPeerStillSignalsRail",
+          "description": "Hybrid barrier: LSA peer absent -> LSA stage times out but rail stage still signals its peer",
+          "test_filter": "HybridBarrierTimeoutMPITest.AbsentLsaPeerStillSignalsRail"
+        },
+        {
+          "name": "Hybrid_AbsentLsaAndRailPeersShareOneBudget",
+          "description": "Hybrid barrier: LSA and rail peers absent -> both stages time out within one budget",
+          "test_filter": "HybridBarrierTimeoutMPITest.AbsentLsaAndRailPeersShareOneBudget"
         }
       ]
     },
@@ -6776,6 +6853,12 @@
     }
   },
   "test_suites": [
+    {
+      "name": "DDA IPC Mixed Scratch - Eight Ranks",
+      "description": "Real mixed-collective calls with banking explicitly enabled and disabled on one node",
+      "config": "dda_ipc_banked_mixed",
+      "enabled": true
+    },
     {
       "name": "SHM Tests - Complete Suite",
       "description": "All shared memory transport tests (single node)",
