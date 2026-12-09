@@ -297,6 +297,7 @@ static void ResetP2pFakes()
     for (void* p : g_fakeAllocations) std::free(p);
     g_fakeAllocations.clear();
     g_freeCalls.clear();  // discard any recorded alloc.h free calls
+    rcclP2pBufferExportCache = -1;  // rcclCanExportP2pBuffer probes again
 }
 
 // ===========================================================================
@@ -1708,12 +1709,13 @@ TEST_F(FreshRegistrationMicrotest, LegacyIpcGetMemHandleFailureLeavesBufferUnreg
     InstallLegacyCudaRegisterHook();
     auto memGet = MakeDefaultMemGetHook();
     // The seam under test: legacy IPC export refuses.
+    StickyHipLastError lastError;
     ScopedHook ipcGet(g_hipIpcGetMemHandle,
         [&](hipIpcMemHandle_t*, void* devPtr) -> hipError_t {
             // Pin down the contract: called with the base address, not
             // the userbuff.
             EXPECT_EQ(devPtr, reinterpret_cast<void*>(kBaseAddr));
-            return hipErrorInvalidValue;
+            return lastError.Fail(hipErrorInvalidValue);
         });
     // If proxyCall is reached we've over-shot the failure point.
     ScopedHook proxy(g_proxyCallBlocking,
@@ -1745,6 +1747,7 @@ TEST_F(FreshRegistrationMicrotest, LegacyIpcGetMemHandleFailureLeavesBufferUnreg
 
     // Not registered, so the collective falls back to its copy path.
     EXPECT_EQ(r, ncclSuccess);
+    EXPECT_EQ(lastError.pending, hipSuccess);  // the expected failure doesn't reach the next HIP error check
     out.ExpectZeroed();
     EXPECT_EQ(regRecord.ipcInfos[kPeerLocalRank], nullptr);
     EXPECT_FALSE(regRecord.state & IPC_REG_COMPLETE);
@@ -2989,9 +2992,14 @@ TEST_F(FreshRegistrationMicrotest, CuMemRetryLegacyExportFailureLeavesBufferUnre
     ScopedHook cuMemEnable(g_cuMemEnable, [] { return 1; });
     InstallLegacyCudaRegisterHook();
     auto memGet = MakeDefaultMemGetHook();
-    ScopedHook retain(g_hipMemRetainAllocationHandle, FailRetainAllocationHandle());
+    StickyHipLastError lastError;
+    ScopedHook retain(g_hipMemRetainAllocationHandle,
+        [&](hipMemGenericAllocationHandle_t*, void*) -> hipError_t { return lastError.Fail(hipErrorInvalidValue); });
     ScopedHook ipcGet(g_hipIpcGetMemHandle,
-        [](hipIpcMemHandle_t*, void*) -> hipError_t { return hipErrorInvalidValue; });
+        [&](hipIpcMemHandle_t*, void*) -> hipError_t {
+            EXPECT_EQ(lastError.pending, hipSuccess) << "the failed retain was not drained";
+            return lastError.Fail(hipErrorInvalidValue);
+        });
     ScopedHook proxy(g_proxyCallBlocking,
         [](struct ncclComm*, struct ncclProxyConnector*, int,
            void*, int, void*, int) -> ncclResult_t {
@@ -3012,6 +3020,7 @@ TEST_F(FreshRegistrationMicrotest, CuMemRetryLegacyExportFailureLeavesBufferUnre
 
     EXPECT_EQ(r, ncclSuccess);
     EXPECT_EQ(ipcGet.calls, 1);
+    EXPECT_EQ(lastError.pending, hipSuccess);
     out.ExpectZeroed();
     EXPECT_EQ(regRecord.ipcInfos[kPeerLocalRank], nullptr);
 }
@@ -8883,9 +8892,10 @@ TEST_F(P2pMicrotest, ProbeP2pBufferExport_ExportFailsReportsNoExportAndFreesTheB
         *ptr = probeBuf;
         return hipSuccess;
     });
-    ScopedHook ipcGet(g_hipIpcGetMemHandle, [](hipIpcMemHandle_t*, void* devPtr) -> hipError_t {
+    StickyHipLastError lastError;
+    ScopedHook ipcGet(g_hipIpcGetMemHandle, [&](hipIpcMemHandle_t*, void* devPtr) -> hipError_t {
         EXPECT_EQ(devPtr, static_cast<void*>(probeBuf));
-        return hipErrorInvalidValue;
+        return lastError.Fail(hipErrorInvalidValue);
     });
     void* freed = nullptr;
     ScopedHook free(g_hipFree, [&](void* ptr) -> hipError_t {
@@ -8896,6 +8906,7 @@ TEST_F(P2pMicrotest, ProbeP2pBufferExport_ExportFailsReportsNoExportAndFreesTheB
     EXPECT_FALSE(rcclProbeP2pBufferExport());
     EXPECT_EQ(ipcGet.calls, 1);
     EXPECT_EQ(freed, static_cast<void*>(probeBuf));
+    EXPECT_EQ(lastError.pending, hipSuccess);  // the expected failure doesn't reach the next HIP error check
 }
 
 TEST_F(P2pMicrotest, ProbeP2pBufferExport_ExportSucceedsReportsExport)
@@ -8914,14 +8925,38 @@ TEST_F(P2pMicrotest, ProbeP2pBufferExport_ExportSucceedsReportsExport)
 
 TEST_F(P2pMicrotest, ProbeP2pBufferExport_AllocFailureKeepsP2p)
 {
+    StickyHipLastError lastError;
     ScopedHook alloc(g_hipExtMallocWithFlags,
-                     [](void**, std::size_t, unsigned) -> hipError_t { return hipErrorOutOfMemory; });
+                     [&](void**, std::size_t, unsigned) -> hipError_t { return lastError.Fail(hipErrorOutOfMemory); });
     ScopedHook ipcGet(g_hipIpcGetMemHandle, [](hipIpcMemHandle_t*, void*) -> hipError_t {
         ADD_FAILURE() << "nothing to export when the probe buffer was not allocated";
         return hipSuccess;
     });
 
     EXPECT_TRUE(rcclProbeP2pBufferExport());
+    EXPECT_EQ(lastError.pending, hipSuccess);
+}
+
+// rcclCanExportP2pBuffer without cuMem: probes once per process and caches the
+// result, so a failed export keeps reporting no export without probing again.
+TEST_F(P2pMicrotest, CanExportP2pBuffer_NoCuMemProbesOnceAndCachesTheResult)
+{
+    alignas(64) static char probeBuf[64];
+    ScopedHook cuMemEnable(g_cuMemEnable, [] { return 0; });
+    ScopedHook alloc(g_hipExtMallocWithFlags, [](void** ptr, std::size_t, unsigned) -> hipError_t {
+        *ptr = probeBuf;
+        return hipSuccess;
+    });
+    StickyHipLastError lastError;
+    ScopedHook ipcGet(g_hipIpcGetMemHandle,
+                      [&](hipIpcMemHandle_t*, void*) -> hipError_t { return lastError.Fail(hipErrorInvalidValue); });
+    ScopedHook free(g_hipFree, [](void*) -> hipError_t { return hipSuccess; });
+
+    EXPECT_FALSE(rcclCanExportP2pBuffer());
+    EXPECT_FALSE(rcclCanExportP2pBuffer());
+    EXPECT_EQ(alloc.calls, 1);
+    EXPECT_EQ(ipcGet.calls, 1);
+    EXPECT_EQ(lastError.pending, hipSuccess);
 }
 
 // rcclFillPeerAccess: lists, by busId, the visible GPUs this rank's GPU has no

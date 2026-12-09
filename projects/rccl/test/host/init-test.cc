@@ -7187,6 +7187,19 @@ TEST(InitP2pBlockedMicrotest, ReachableListBlocksTheGpusNotListed) {
   EXPECT_EQ("all", P2pBlocked(peers));
 }
 
+// A peer from another build (rejected later, by the version check) can carry any count: only the list itself is read.
+TEST(InitP2pBlockedMicrotest, PeerAccessCountBeyondTheListIsBounded) {
+  ncclPeerInfo info{};
+  constexpr size_t kPastList = offsetof(ncclPeerInfo, peerAccessBusIds) + sizeof(info.peerAccessBusIds);
+  static_assert(kPastList + sizeof(int64_t) <= sizeof(ncclPeerInfo), "peerAccessBusIds is not the last field");
+  info.nPeerAccessBusIds = RCCL_MAX_PEER_ACCESS_LIST + 1;
+  const int64_t past = 0x5000;  // what an unbounded loop reads as entry RCCL_MAX_PEER_ACCESS_LIST
+  std::memcpy(reinterpret_cast<unsigned char*>(&info) + kPastList, &past, sizeof(past));
+  EXPECT_FALSE(rcclListsNoPeerAccess(&info, 0x5000));
+  info.peerAccessBusIds[RCCL_MAX_PEER_ACCESS_LIST - 1] = 0x5000;
+  EXPECT_TRUE(rcclListsNoPeerAccess(&info, 0x5000));
+}
+
 TEST(InitP2pBlockedMicrotest, OnlyPairsThatShareShmDevCount) {
   auto peers = P2pBlockedPeers(2);
   peers[1].hasIpcExport = false;

@@ -684,8 +684,10 @@ struct ncclPeerInfo {
 
 static inline bool rcclListsNoPeerAccess(const struct ncclPeerInfo* info, int64_t busId) {
   if (info->nPeerAccessBusIds < 0) return true;
+  // Bounded: rcclP2pBlocked reads a peer's info before the version check rejects one from another build.
+  const int n = info->nPeerAccessBusIds < RCCL_MAX_PEER_ACCESS_LIST ? info->nPeerAccessBusIds : RCCL_MAX_PEER_ACCESS_LIST;
   bool listed = false;
-  for (int i = 0; i < info->nPeerAccessBusIds && !listed; i++) listed = info->peerAccessBusIds[i] == busId;
+  for (int i = 0; i < n && !listed; i++) listed = info->peerAccessBusIds[i] == busId;
   return listed != info->peerAccessListsReachable;
 }
 

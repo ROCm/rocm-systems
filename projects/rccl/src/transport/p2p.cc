@@ -18,6 +18,7 @@
 #include "mem_manager.h"
 #include "shm.h"
 #include "register_inline.h"
+#include <atomic>
 
 enum p2pType {
   P2P_DIRECT,
@@ -362,6 +363,10 @@ ncclResult_t ncclP2pFreeShareableBuffer(ncclIpcDesc* ipcDesc) {
 // Legacy-IPC export of a buffer allocated like p2pAllocateShareableBuffer's. hipIpcGetMemHandle fails for this
 // memory under HSA_ENABLE_IPC_MODE_LEGACY=1 when the kernel driver has no legacy KFD IPC ioctls (only
 // amdgpu-dkms has them). If the probe buffer can't be allocated, P2P keeps its previous behavior.
+// rcclProbeP2pBufferExport's result; -1 until probed. The IPC mode is per process, so one probe serves every comm (two
+// threads may both probe the first time).
+static std::atomic<int> rcclP2pBufferExportCache{-1};
+
 static bool rcclProbeP2pBufferExport() {
   void* ptr = nullptr;
 #if defined(HIP_UNCACHED_MEMORY)
@@ -390,8 +395,11 @@ bool rcclCanExportP2pBuffer() {
   // With cuMem, P2P buffers export through cuMem. The copy-engine staging buffers that force legacy IPC fall back to
   // cuMem when that export fails (p2pProxyAllocateShareableBuffer).
   if (ncclCuMemEnable()) return true;
-  // The IPC mode is per process.
-  static const bool canExport = rcclProbeP2pBufferExport();
+  int canExport = rcclP2pBufferExportCache.load(std::memory_order_relaxed);
+  if (canExport < 0) {
+    canExport = rcclProbeP2pBufferExport();
+    rcclP2pBufferExportCache.store(canExport, std::memory_order_relaxed);
+  }
   return canExport;
 #endif
 }
