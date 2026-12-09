@@ -257,3 +257,30 @@ TEST(MathHalfLogExp, CapturedDigests) {
     }
   }
 }
+
+TEST(MathLogF32, SimdMatchesScalarAtIntervalBoundaries) {
+  using namespace rocjitsu::arith::test;
+  const auto levels = supported_cpu_levels();
+  // Around each power of two, sample both neighboring floats and both signs.
+  // Fraction samples also straddle each lookup-table interval.
+  for (auto call : {rj_arith_v_log_f32_w32_gfx12}) {
+    for (unsigned exponent = 1; exponent < 255; ++exponent) {
+      for (unsigned bin = 0; bin < 64; bin += 4) {
+        Registers<3, 32> r{};
+        for (unsigned lane = 0; lane < 32; ++lane) {
+          const uint32_t center = (exponent << 23) + ((bin + lane / 8) << 17);
+          const uint32_t offsets[] = {UINT32_MAX, 0, 1, 0xffff};
+          r.v[0][lane] = (center + offsets[lane % 4]) | ((lane & 4) ? 0x80000000u : 0);
+        }
+        constexpr uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_ARITH_FP_IEEE_MODE;
+        ASSERT_EQ(call(flags, ~0u, 0, r.v + 1, r.v, nullptr), RJ_ARITH_SUCCESS);
+        for (auto cpu : levels) {
+          ASSERT_EQ(call(flags | cpu, ~0u, 0, r.v + 2, r.v, nullptr), RJ_ARITH_SUCCESS);
+          for (unsigned i = 0; i < 32; ++i) {
+            ASSERT_EQ(r.v[2][i], r.v[1][i]) << std::hex << r.v[0][i];
+          }
+        }
+      }
+    }
+  }
+}
