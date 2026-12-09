@@ -502,7 +502,7 @@ amdsmi_status_t amdsmi_get_processor_info(amdsmi_processor_handle processor_hand
   char proc_id[16] = {0};
   AMDSMI_CHECK_INIT();
 
-  if (processor_handle == nullptr || name == nullptr) {
+  if (processor_handle == nullptr || name == nullptr || len == 0) {
     return AMDSMI_STATUS_INVAL;
   }
 
@@ -513,6 +513,7 @@ amdsmi_status_t amdsmi_get_processor_info(amdsmi_processor_handle processor_hand
 
   snprintf(proc_id, sizeof(proc_id), "%d", processor->get_processor_index());
   snprintf(name, len, "%s", proc_id);
+  if (strlen(proc_id) >= len) return AMDSMI_STATUS_INSUFFICIENT_SIZE;
 
   return AMDSMI_STATUS_SUCCESS;
 }

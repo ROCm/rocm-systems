@@ -175,8 +175,8 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
-- **Fixed `amdsmi_get_gpu_vram_vendor()` and `amdsmi_get_socket_info()` returning success for a truncated string**.  
-  - A buffer too small for the whole string now returns `AMDSMI_STATUS_INSUFFICIENT_SIZE` and a zero length returns `AMDSMI_STATUS_INVAL`, as `amdsmi_get_gpu_vendor_name()` does.
+- **Fixed `amdsmi_get_gpu_vram_vendor()`, `amdsmi_get_socket_info()` and `amdsmi_get_processor_info()` returning success for a truncated string**.  
+  - A buffer too small for the whole string now returns `AMDSMI_STATUS_INSUFFICIENT_SIZE` instead of success, and a zero length returns `AMDSMI_STATUS_INVAL`, as `amdsmi_get_gpu_vendor_name()` does. The truncated, NUL-terminated string is still written.
 
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.

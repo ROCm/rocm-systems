@@ -3677,9 +3677,14 @@ amdsmi_status_t amdsmi_get_processor_type(amdsmi_processor_handle processor_hand
  *  @param[in] processor_handle a processor handle
  *
  *  @param[in] len The length of the caller-provided buffer @p name.
+ *  If @p len is 0, this function returns ::AMDSMI_STATUS_INVAL.
  *
  *  @param[out] name Buffer that receives the processor index as a decimal string.
  *  Must not be NULL.
+ *
+ *  @note ::AMDSMI_STATUS_INSUFFICIENT_SIZE is returned if @p len bytes is not
+ *  large enough to hold the entire index. In this case, the first @p len - 1
+ *  characters and a terminating NUL are written.
  *
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
  */
