@@ -3623,7 +3623,7 @@ bool VirtualGPU::allocConstantBuffers() {
 }
 
 #ifdef _WIN32
-class LlmPhaseMarker final : public amd::Marker {
+class LlmPhaseMarker final : public amd::Command {
  public:
   static void* operator new(size_t size) noexcept {
     try {
@@ -3634,7 +3634,7 @@ class LlmPhaseMarker final : public amd::Marker {
   }
 
   LlmPhaseMarker(amd::HostQueue& queue, amd::LlmPhase phase)
-      : amd::Marker(queue, true), phase_(phase) {}
+      : amd::Command(queue, ROCCLR_COMMAND_LLM_PHASE), phase_(phase) {}
 
   void submit(amd::device::VirtualDevice& target) override {
     if (!static_cast<VirtualGPU&>(target).setLlmPhase(phase_)) {
