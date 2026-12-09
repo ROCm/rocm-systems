@@ -34,10 +34,18 @@ on the stream:
   delays host functions queued on other streams.
 
 On the fallback path, the data passes through a host bounce buffer one chunk
-at a time (see ``HIPFILE_ASYNC_BUFFER_SIZE`` in
-:doc:`/reference/hipFile-environment-variables`). The copies between the
-bounce buffer and device memory run on the stream the transfer was queued on.
-Asynchronous I/O doesn't use any other stream.
+at a time. The copies between the bounce buffer and device memory run on the
+stream the transfer was queued on. Asynchronous I/O doesn't use any other
+stream.
+
+The bounce buffer is pinned host memory, ``HIPFILE_ASYNC_BUFFER_SIZE`` bytes
+long: 16 MiB by default (see :doc:`/reference/hipFile-environment-variables`).
+Its size doesn't depend on the size of the transfers. A registered stream has
+one, which every transfer on the stream shares, so an application with many
+registered streams pins that much host memory for each of them. A transfer on an
+unregistered stream allocates one for itself and frees it when the transfer has
+finished. The buffer is allocated for any transfer that can use the fallback
+path, including a fastpath transfer that turns out not to need it.
 
 If a fastpath transfer fails in a way the fallback path can handle, hipFile
 retries it on the fallback path, still in stream order.

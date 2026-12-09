@@ -8,13 +8,24 @@ Known issues
 
 This page documents known issues with hipFile.
 
-Asynchronous operations that use the fastpath backend will not retry on the fallback backend
-============================================================================================
+Synchronous fallback I/O can hang behind a stream the application has blocked
+=============================================================================
 
-If asynchronous operations satisfy fastpath prerequisites, they now run on the
-fastpath backend. If the fastpath device lookup fails or the p2pdma transfer
-is not supported between the devices, the asynchronous operation will now
-fail.
+On the fallback path, ``hipFileRead()`` and ``hipFileWrite()`` copy data through
+the GPU on streams that hipFile creates. The ROCm runtime runs all of a device's
+streams on a small number of hardware queues, so one of those copies can be
+queued behind a stream the application has blocked, for example with a stream
+wait value. If the application only unblocks that stream after the hipFile call
+returns, the call hangs.
+
+hipFile creates its streams at the device's greatest stream priority. On ROCm
+releases that give each priority its own hardware queues, only an application
+stream at that priority can block them. ROCm 10.2 ignores stream priorities, so
+there any blocked stream can.
+
+To work around this issue, don't block a stream until a synchronous hipFile call
+that may use the fallback path returns. Asynchronous I/O is not affected: it
+copies on the stream the transfer was queued on.
 
 Asynchronous operations on unregistered streams run one at a time
 =================================================================
