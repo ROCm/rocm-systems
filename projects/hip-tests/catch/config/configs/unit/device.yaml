@@ -397,6 +397,12 @@ device:
   Unit_hipInit_Positive:
     <<: *level_default
     tags: [init, smoke, P0]
+  Unit_hipExtLlmSetPhase_Windows:
+    <<: *level_default
+    unsupported:
+      targets: [amd_linux, amd_wsl, nvidia_linux, nvidia_windows]
+      reason: "The private phase extension is specific to the AMD Windows PAL runtime."
+    tags: [config, P1]
   Unit_hipInit_Positive_NoQueuesAtInit:
     <<: *level_default
     unsupported:

@@ -25,6 +25,7 @@
 #include "amd_hsa_queue.h"
 
 #include <atomic>
+#include <mutex>
 
 /*! \addtogroup PAL PAL Resource Implementation
  *  @{
@@ -179,6 +180,13 @@ class VirtualGPU : public device::VirtualDevice {
 
     bool flush();
 
+#ifdef _WIN32
+    bool flushIfPending() {
+      std::scoped_lock lock(*lock_);
+      return cmdCnt_ == 0 || flush();
+    }
+#endif
+
     bool waitForEvent(uint id);
 
     bool isDone(uint id);
@@ -205,6 +213,9 @@ class VirtualGPU : public device::VirtualDevice {
     uint cmdBufIdCurrent_;  //!< Current global command buffer ID
     uint cmbBufIdRetired_;  //!< The last retired command buffer ID
     uint cmdCnt_;           //!< Counter of commands
+#ifdef _WIN32
+    bool llmDecodeStarted_ = false;
+#endif
     std::unordered_map<GpuMemoryReference*, uint> memReferences_;
     Util::VirtualLinearAllocator vlAlloc_;
     std::vector<Pal::GpuMemoryRef> palMemRefs_;
@@ -717,6 +728,15 @@ class VirtualGPU : public device::VirtualDevice {
   Memory* hsaQueueMem_;               //!< Memory for the amd_queue_t object
   Pal::ICmdAllocator* cmdAllocator_;  //!< Command buffer allocator
   Queue* queues_[AllEngines];         //!< HW queues for all engines
+#ifdef _WIN32
+  friend class LlmPhaseMarker;
+  friend void pal::enqueueLlmPhase(amd::HostQueue&, amd::LlmPhase);
+  bool setLlmPhase(amd::LlmPhase phase);
+  std::mutex llmEnqueueLock_;
+  std::atomic<amd::LlmPhase> llmEnqueuedPhase_{amd::LlmPhase::NoHint};
+  std::atomic<bool> llmHintsDisabled_{false};
+  std::atomic<amd::LlmPhase> llmPhase_{amd::LlmPhase::NoHint};
+#endif
   MemoryRange sdmaRange_;             //!< SDMA memory range for write access
 
   void* hostcallBuffer_;  //!< Hostcall buffer

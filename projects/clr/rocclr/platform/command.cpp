@@ -396,6 +396,11 @@ void Command::releaseResources() {
 // ================================================================================================
 void Command::enqueue() {
   assert(queue_ != NULL && "Cannot be enqueued");
+#if defined(_WIN32) && defined(WITH_PAL_DEVICE)
+  if (IS_HIP && HIP_LLM_PHASE_ENABLE && !AMD_DIRECT_DISPATCH) {
+    pal::enqueueLlmPhase(*queue_, llmExplicitPhase_.load(std::memory_order_acquire));
+  }
+#endif
 
   if (Agent::shouldPostEventEvents() && type_ != 0) {
     Agent::postEventCreate(as_cl(static_cast<Event*>(this)), type_);

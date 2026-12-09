@@ -33,6 +33,16 @@
 
 namespace amd {
 
+#ifdef _WIN32
+enum class LlmPhase : uint8_t {
+  NoHint = 0,
+  PrefillOrDecodeStop = 1,
+  DecodeStart = 2,
+  PrefillStart = 3,
+};
+
+#endif
+
 // Compile-time upper bound for DynDataPrefetch region arrays.
 // The actual device limit is queried at runtime via hipDeviceAttributeMaxDynDataPrefetchRegions.
 constexpr uint32_t kDynDataPrefetchMaxRegions = 2;
@@ -66,6 +76,12 @@ struct DynDataPrefetchConfig {
 class Command;
 class HostQueue;
 union ComputeCommand;
+
+#if defined(_WIN32) && defined(WITH_PAL_DEVICE)
+namespace pal {
+void enqueueLlmPhase(HostQueue& queue, LlmPhase phase);
+}  // namespace pal
+#endif
 
 /*! \brief Encapsulates the status of a command.
  *
@@ -369,6 +385,9 @@ class Command : public Event {
   const Event* waitingEvent_;  //!< Waiting event associated with the marker
 
   bool packetCapturing_ = false;       //!< Flag to enable/disable graph gpu packet capture
+#ifdef _WIN32
+  inline static std::atomic<LlmPhase> llmExplicitPhase_{LlmPhase::NoHint};
+#endif
   GraphPacketCaptureContext* graphCapture_ = nullptr;  //!< Capture context, owned by the graph node
  protected:
   bool cpu_wait_ = false;  //!< If true, then the command was issued for CPU/GPU sync
@@ -538,6 +557,12 @@ class Command : public Event {
    *  \note This function will execute in the command queue thread.
    */
   virtual void submit(device::VirtualDevice& device) = 0;
+
+#ifdef _WIN32
+  static void SetLlmPhase(LlmPhase phase) {
+    llmExplicitPhase_.store(phase, std::memory_order_release);
+  }
+#endif
 
   //! True only for marker commands; lets the device layer keep its coalescing
   //! window across markers while resetting it for any other (intervening) command.

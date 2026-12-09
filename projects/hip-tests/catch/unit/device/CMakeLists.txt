@@ -52,6 +52,10 @@ if(HIP_PLATFORM MATCHES "amd" AND BUILD_SHARED_LIBS)
   set(TEST_SRC ${TEST_SRC} ${AMD_SRC})
 endif()
 
+if(HIP_PLATFORM MATCHES "amd" AND WIN32)
+  list(APPEND TEST_SRC hipExtLlmSetPhase.cc)
+endif()
+
 # Counts the process's KFD create-queue ioctls
 if(HIP_PLATFORM MATCHES "amd" AND UNIX)
   set(TEST_SRC ${TEST_SRC} hipInitQueues.cc)
@@ -140,6 +144,17 @@ if(HIP_PLATFORM MATCHES "amd" AND UNIX)
     add_dependencies(hipInitQueues hipInitQueues_Exe)
   endif()
   set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS hipInitQueues_Exe)
+endif()
+
+if(HIP_PLATFORM MATCHES "amd" AND WIN32)
+  add_executable(hipExtLlmSetPhase_Exe EXCLUDE_FROM_ALL hipExtLlmSetPhase_Exe.cc)
+  set_source_files_properties(hipExtLlmSetPhase_Exe.cc PROPERTIES LANGUAGE ${GPGPU_LANGUAGE})
+  target_link_libraries(hipExtLlmSetPhase_Exe ${GPGPU_LINKER_LIBRARIES})
+  add_dependencies(DeviceTest hipExtLlmSetPhase_Exe)
+  if(TARGET hipExtLlmSetPhase)
+    add_dependencies(hipExtLlmSetPhase hipExtLlmSetPhase_Exe)
+  endif()
+  set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS hipExtLlmSetPhase_Exe)
 endif()
 
 if(HIP_PLATFORM MATCHES "amd" AND BUILD_SHARED_LIBS AND UNIX)
