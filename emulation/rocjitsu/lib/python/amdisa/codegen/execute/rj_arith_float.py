@@ -1884,9 +1884,16 @@ def gen_scaled_narrow(ctx: ExecuteContext) -> str | None:
     pair_a = fp4 and stochastic and f32
     special_policy = f', false, true, {str(stochastic).lower()}' if fp4 else ''
     second = f'&{ctx.src_ops[1]}' if ternary else 'nullptr'
+    narrow = ''
+    if not f32 and source_bytes == '0xF':
+        bf16 = str(name.endswith('_BF16')).lower()
+        narrow = (
+            f', amdgpu::pk16_src_needs_narrowing(inst_.src0, '
+            f'{ctx.src_ops[0]}.size_bits()), {bf16}'
+        )
     lines += [
         f'  amdgpu::arith::execute_scaled_conversion<true, {str(ternary).lower()}, {str(pair_a).lower()}{special_policy}>(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
-        f'      flags, modifiers, {ctx.dst_ops[0]}, {ctx.src_ops[0]}, {second}, {ctx.src_ops[-1]}, {source_bytes or "0xF"}, destination_bytes);',
+        f'      flags, modifiers, {ctx.dst_ops[0]}, {ctx.src_ops[0]}, {second}, {ctx.src_ops[-1]}, {source_bytes or "0xF"}, destination_bytes{narrow});',
     ]
     return '\n'.join(lines)
 

@@ -1759,6 +1759,11 @@
           "test_filter": "CollTraceUtilsTest.getSizeMbTest"
         },
         {
+          "name": "ProfilerMultiPlugin",
+          "description": "Verify independent plugin masks, contexts and parent handles with each plugin receiving child events",
+          "test_filter": "ProfilerMultiPlugin.*"
+        },
+        {
           "name": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost",
           "description": "NCCL 71ef2f4: init peer checks run for every rank after hosts turn out nonuniform",
           "test_filter": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost"
