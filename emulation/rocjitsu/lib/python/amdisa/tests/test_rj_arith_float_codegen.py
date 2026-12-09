@@ -2706,6 +2706,13 @@ def test_scaled_narrow_gfx950_bindings_and_gates():
         assert other_denorm not in body
         source_bytes = '0x3' if stochastic and not f32 and not fp4 else '0xF'
         assert f'{source_bytes}, destination_bytes' in body
+        if not f32 and source_bytes == '0xF':
+            bf16 = str(name.endswith('_BF16')).lower()
+            assert (
+                f'pk16_src_needs_narrowing(inst_.src0, a.size_bits()), {bf16}' in body
+            )
+        else:
+            assert 'pk16_src_needs_narrowing' not in body
         assert (
             '(inst_.op_sel >> 2) & 3' in body
             if stochastic or fp4
@@ -3045,7 +3052,7 @@ def test_cdna2_half_mad_has_no_retired_evaluator():
         assert_routes_symbol(text, 'rj_arith_v_mad_f16_w64_gfx90a')
         assert 'execute_cdna2_mad_f16' not in text
         assert 'MadVop2::Accumulate, true' not in text
-    assert 'cdna2_mad_f16' not in (generated / 'shared/simd_glue.h').read_text()
+    assert 'cdna2_mad_f16' not in (generated / 'shared/operand_adapters.h').read_text()
 
 
 @pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna2', 'cdna3', 'cdna4'])

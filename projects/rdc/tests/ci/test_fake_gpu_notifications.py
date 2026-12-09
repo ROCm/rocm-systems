@@ -45,9 +45,20 @@ def _samples(base):
 class Dmon:
     """`rdci dmon` in the background, so that a test can act while it watches."""
 
-    def __init__(self, d, fields, gpus, samples):
-        self.timeout = samples * 0.25 + 10 * FACTOR
-        cmd = [d.rdci_path, "dmon", "-e", fields, "-i", gpus, "-c", str(samples), "-d", "250"]
+    def __init__(self, d, fields, gpus, samples, delay_ms=250):
+        self.timeout = samples * delay_ms / 1000 + 10 * FACTOR
+        cmd = [
+            d.rdci_path,
+            "dmon",
+            "-e",
+            fields,
+            "-i",
+            gpus,
+            "-c",
+            str(samples),
+            "-d",
+            str(delay_ms),
+        ]
         cmd += ["-u", "--host", f"127.0.0.1:{d.port}"]
         self.proc = subprocess.Popen(
             cmd, env=d.rdci_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
@@ -75,7 +86,7 @@ def _wait_for_call(d, api, gpu, since, timeout=10):
         time.sleep(0.05)
 
 
-def _watch_events(d, fields, gpus, base_samples=24, before_arm=None):
+def _watch_events(d, fields, gpus, base_samples=24, before_arm=None, samples=None, delay_ms=250):
     """`rdci dmon -e <fields> -i <gpus>`, arming the fake's events while it watches.
 
     dmon's first read, right after its watch, discards what the cache holds already, and an armed
@@ -84,7 +95,7 @@ def _watch_events(d, fields, gpus, base_samples=24, before_arm=None):
     between, while dmon watches.
     """
     since = len(d.calls())
-    dmon = Dmon(d, fields, gpus, _samples(base_samples))
+    dmon = Dmon(d, fields, gpus, samples or _samples(base_samples), delay_ms)
     _wait_for_call(d, MASK, int(gpus.split(",")[0]), since)
     time.sleep(1.5 * FACTOR)
     if before_arm is not None:
@@ -147,6 +158,15 @@ def test_two_events_of_one_kind_in_one_read_are_both_shown(tools, tmp_path):
     # first one forever, and dmon never ended.
     with _rdcd(tools, tmp_path, RDC_FAKE_EVENTS="1@0,1@0") as d:
         assert _watch_events(d, "2000", "0") == [(0, "VM_PAGE_FAULT", "fake event 1")] * 2
+
+
+def test_a_burst_of_events_is_all_shown_after_the_cache_is_trimmed(tools, tmp_path):
+    # 30 events of one field reach the cache in one listen, and RDC trims the cache to the
+    # watch's limits about once a second; dmon reads it once, seconds later. With dmon's old
+    # limit of 10 samples it showed the newest 10.
+    with _rdcd(tools, tmp_path, RDC_FAKE_EVENTS=",".join(["1@0"] * 30)) as d:
+        events = _watch_events(d, "2000", "0", samples=1, delay_ms=round(5000 * FACTOR))
+        assert events == [(0, "VM_PAGE_FAULT", "fake event 1")] * 30
 
 
 def test_a_job_keeps_its_process_events_after_a_watch_of_another_event(tools, tmp_path):

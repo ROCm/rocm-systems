@@ -2170,9 +2170,11 @@ int rj_arith_v_div_scale_f64_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                         uint64_t *condition, const uint32_t *const *a,
                                         const uint32_t *const *b, const uint32_t *const *c);
 
-// MI350X (gfx950) DIV_SCALE matches the non-gradual scale-down window and preserves source
-// signaling NaNs regardless of MODE.IEEE. Uncaptured OMOD/CLAMP controls are ignored in Loose/mode
-// 1 and rejected in strict modes 2 and 3.
+// MI350X (gfx950) DIV_SCALE matches the non-gradual scale-down window, preserves source
+// signaling NaNs regardless of MODE.IEEE, gates OMOD on !MODE.IEEE && FLUSH_OUTPUT_DENORMALS,
+// clamps numeric results to [0, 1] under CLAMP (with MODE.DX10_CLAMP selecting whether NaN
+// becomes +0.0 or is preserved), and raises no architectural TRAPSTS across all guest MODE
+// presets, accepting both bit_exact_strict and bit_exact_strict_with_fp_status.
 int rj_arith_v_div_scale_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         uint32_t *condition, const uint32_t *const *a,
@@ -3140,44 +3142,6 @@ int rj_arith_v_frexp_mant_f64_w64_gfx908(uint64_t flags, uint64_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, uint32_t *trapsts);
 
-// gfx1150 ordinary FP32 arithmetic: one VGPR per operand; inactive lanes are preserved. trapsts
-// must then be valid; otherwise it is unused. Numeric semantics reuse existing models. Explicit
-// FP-status semantics are unsupported. Sources may alias D. FMAC and literal forms retain their
-// existing numeric-only APIs.
-int rj_arith_v_add_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, uint32_t *trapsts);
-int rj_arith_v_add_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, uint32_t *trapsts);
-int rj_arith_v_sub_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, uint32_t *trapsts);
-int rj_arith_v_sub_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, uint32_t *trapsts);
-int rj_arith_v_subrev_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, const uint32_t *const *b,
-                                      uint32_t *trapsts);
-int rj_arith_v_subrev_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, const uint32_t *const *b,
-                                      uint32_t *trapsts);
-int rj_arith_v_mul_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, uint32_t *trapsts);
-int rj_arith_v_mul_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, uint32_t *trapsts);
-int rj_arith_v_fma_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, const uint32_t *const *c,
-                                   uint32_t *trapsts);
-int rj_arith_v_fma_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, const uint32_t *const *c,
-                                   uint32_t *trapsts);
 // gfx908 ADD/MUL: one VGPR per source and destination; inputs may alias D. FP status is
 // unsupported. Wave-sized batches share the same model; the gfx908 VM uses its native Wave64 form.
 // Inactive lanes are preserved.

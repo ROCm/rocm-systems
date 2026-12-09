@@ -84,30 +84,15 @@ TEST(FpDivScaleGfx11, SignalingNan) {
   check_rdna3_nan<64, 64>(rj_arith_v_div_scale_f64_w64);
 }
 
-TEST(FpDivScaleGfx950, ExactScaleAndOmodGuard) {
+TEST(FpDivScaleGfx950, ExactScaleAndOutputModifiers) {
+  rocjitsu::arith::test::check_div_scale<32, 32>(rj_arith_v_div_scale_f32_w32_gfx950);
+  rocjitsu::arith::test::check_div_scale<32, 64>(rj_arith_v_div_scale_f32_w64_gfx950);
+  rocjitsu::arith::test::check_div_scale<64, 32>(rj_arith_v_div_scale_f64_w32_gfx950);
+  rocjitsu::arith::test::check_div_scale<64, 64>(rj_arith_v_div_scale_f64_w64_gfx950);
   check_rdna3_nan<32, 32>(rj_arith_v_div_scale_f32_w32_gfx950);
   check_rdna3_nan<32, 64>(rj_arith_v_div_scale_f32_w64_gfx950);
   check_rdna3_nan<64, 32>(rj_arith_v_div_scale_f64_w32_gfx950);
   check_rdna3_nan<64, 64>(rj_arith_v_div_scale_f64_w64_gfx950);
-  using namespace rocjitsu::arith::test;
-  for (uint64_t cpu : supported_cpu_levels()) {
-    Registers<8, 32> r;
-    write_fp(r.v, 0, 32, 0x1f800000U);
-    write_fp(r.v + 2, 0, 32, 0x7f7fffffU);
-    write_fp(r.v + 4, 0, 32, 0x7f7fffffU);
-    uint32_t cond = 0xaaaaU;
-    ASSERT_EQ(rj_arith_v_div_scale_f32_w32_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1U, 0,
-                                                  r.v + 6, &cond, r.v, r.v + 2, r.v + 4),
-              RJ_ARITH_SUCCESS);
-    EXPECT_EQ(read_fp(r.v + 6, 0, 32), 0x7f800000U);
-    EXPECT_EQ(cond, 0U);
-    cond = 0xaaaaU;
-    EXPECT_EQ(rj_arith_v_div_scale_f32_w32_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1U,
-                                                  RJ_ARITH_ALU_OMOD_2, r.v + 6, &cond, r.v, r.v + 2,
-                                                  r.v + 4),
-              RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-    EXPECT_EQ(cond, 0xaaaaU);
-  }
 }
 
 namespace {
@@ -624,4 +609,52 @@ TEST(FpDivScaleGfx11, CapturedOutputModifiers) {
   check_div_scale_omod_gfx11<64, 32>(rj_arith_v_div_scale_f32_w64, omod_lanes_f32);
   check_div_scale_omod_gfx11<32, 64>(rj_arith_v_div_scale_f64_w32, omod_lanes_f64);
   check_div_scale_omod_gfx11<64, 64>(rj_arith_v_div_scale_f64_w64, omod_lanes_f64);
+}
+
+// MI350X (gfx950) Wave 4A captures (w4a_scalef32_cvt_trapsts.bin, 49,152 F32 and 24,576 F64 lanes
+// across all 8 MODE presets, TRAPSTS == 0x00 everywhere) match the RDNA3 OMOD/CLAMP contract.
+TEST(FpDivScaleGfx950, CapturedOutputModifiersAndFpStatus) {
+  using rocjitsu::arith::test::check_div_scale_omod_gfx11;
+  using rocjitsu::arith::test::DivOmodGfx11;
+  static const DivOmodGfx11 mi350x_f32[] = {
+      {"w4a idx=0 sNaN clamp DX10=0 preserves sNaN", 0x2f0, 0xff803700, 0xf28d440d, 0xd13e96c4,
+       0xff803700, RJ_ARITH_ALU_CLAMP},
+      {"w4a idx=0 sNaN clamp DX10=1 clamps to +0", 0x3f0, 0xff803700, 0xf28d440d, 0xd13e96c4,
+       0x00000000, RJ_ARITH_ALU_CLAMP},
+      {"w4a idx=1 mul2 active at 0x000", 0x000, 0xfe813801, 0xeb944b14, 0xebc4e8a2, 0xff013801,
+       RJ_ARITH_ALU_OMOD_2},
+      {"w4a idx=1 div2 active at 0x000", 0x000, 0xfe813801, 0xeb944b14, 0xebc4e8a2, 0xfe013801,
+       RJ_ARITH_ALU_OMOD_HALF},
+      {"w4a idx=1 mul2 ignored at 0x0f0 (output denorms kept)", 0x0f0, 0xfe813801, 0xeb944b14,
+       0xebc4e8a2, 0xfe813801, RJ_ARITH_ALU_OMOD_2},
+      {"w4a idx=1 mul2 ignored at 0x200 (IEEE=1)", 0x200, 0xfe813801, 0xeb944b14, 0xebc4e8a2,
+       0xfe813801, RJ_ARITH_ALU_OMOD_2},
+      {"w4a idx=272 max-finite mul2 overflows to +Inf at 0x000", 0x000, 0x7f7fffff, 0x03ff0400,
+       0x166bd15a, 0x7f800000, RJ_ARITH_ALU_OMOD_2},
+      {"w4a idx=272 max-finite clamp to 1.0f", 0x2f0, 0x7f7fffff, 0x03ff0400, 0x166bd15a,
+       0x3f800000, RJ_ARITH_ALU_CLAMP},
+  };
+  static const DivOmodGfx11 mi350x_f64[] = {
+      {"w4a s2 idx=0 mul2 active at 0x000", 0x000, 0x3f800000ff803700ULL, 0xeb770fd51e526987ULL,
+       0x68ae174f32fbbbf8ULL, 0x3f900000ff803700ULL, RJ_ARITH_ALU_OMOD_2},
+      {"w4a s2 idx=0 div2 active at 0x000", 0x000, 0x3f800000ff803700ULL, 0xeb770fd51e526987ULL,
+       0x68ae174f32fbbbf8ULL, 0x3f700000ff803700ULL, RJ_ARITH_ALU_OMOD_HALF},
+      {"w4a s2 idx=0 mul2 ignored at 0x2f0", 0x2f0, 0x3f800000ff803700ULL, 0xeb770fd51e526987ULL,
+       0x68ae174f32fbbbf8ULL, 0x3f800000ff803700ULL, RJ_ARITH_ALU_OMOD_2},
+      {"w4a s2 idx=2 scale-up + mul2 at 0x000", 0x000, 0x3f800001fd823902ULL, 0x6a6914a051426899ULL,
+       0x18ff5011514f3459ULL, 0x47900001fd823902ULL, RJ_ARITH_ALU_OMOD_2, true},
+      {"w4a s2 idx=2 scale-up + clamp to 1.0", 0x2f0, 0x3f800001fd823902ULL, 0x6a6914a051426899ULL,
+       0x18ff5011514f3459ULL, 0x3ff0000000000000ULL, RJ_ARITH_ALU_CLAMP, true},
+  };
+  // Reused W7900 rows exercise the shared Rdna3=true model (including directed-rounding OMOD
+  // overflow and asymmetric denormal settings not separately captured in MI350X Wave 4A);
+  // mi350x_f32 and mi350x_f64 check direct MI350X Wave 4A silicon witnesses.
+  check_div_scale_omod_gfx11<32, 32>(rj_arith_v_div_scale_f32_w32_gfx950, omod_lanes_f32);
+  check_div_scale_omod_gfx11<64, 32>(rj_arith_v_div_scale_f32_w64_gfx950, omod_lanes_f32);
+  check_div_scale_omod_gfx11<32, 64>(rj_arith_v_div_scale_f64_w32_gfx950, omod_lanes_f64);
+  check_div_scale_omod_gfx11<64, 64>(rj_arith_v_div_scale_f64_w64_gfx950, omod_lanes_f64);
+  check_div_scale_omod_gfx11<32, 32>(rj_arith_v_div_scale_f32_w32_gfx950, mi350x_f32);
+  check_div_scale_omod_gfx11<64, 32>(rj_arith_v_div_scale_f32_w64_gfx950, mi350x_f32);
+  check_div_scale_omod_gfx11<32, 64>(rj_arith_v_div_scale_f64_w32_gfx950, mi350x_f64);
+  check_div_scale_omod_gfx11<64, 64>(rj_arith_v_div_scale_f64_w64_gfx950, mi350x_f64);
 }

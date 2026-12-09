@@ -303,24 +303,20 @@ int binary_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags
   return RJ_ARITH_SUCCESS;
 }
 
-// ADD/SUB/SUBREV and selection keep the inherited gfx12 causes. Source classification precedes
-// aliased writes; DPP stores and MUL range causes use different masks when row/bank controls
-// suppress a destination.
+// Apply the target-specific qualification and SDWA output policy.
 template <rocjitsu::arith::Binary Op, bool Rdna3 = false, bool Gfx1250 = false>
 int binary_policy(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
-                  const uint32_t *const *a, const uint32_t *const *b, uint32_t *state,
-                  uint32_t allowed_writes = ~0U) {
+                  const uint32_t *const *a, const uint32_t *const *b, uint32_t *state) {
   using namespace rocjitsu::arith;
   if constexpr (Rdna3 && Op == Binary::Mul) {
     if (mode & RJ_ARITH_ALU_SDWA) {
       return with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
-          flags, exec_mask & allowed_writes, mode, d, [&](uint64_t core_mode) {
-            return binary_policy<Op, Rdna3>(flags, exec_mask, core_mode, d, a, b, state,
-                                            allowed_writes);
+          flags, exec_mask, mode, d, [&](uint64_t core_mode) {
+            return binary_policy<Op, Rdna3>(flags, exec_mask, core_mode, d, a, b, state);
           });
     }
   }
-  // gfx1250 inherits range-only MUL reporting and no ADD/SUB reporting.
+  // These gfx1250 operations have no qualified exact or FP-status model.
   if constexpr (Gfx1250) {
     if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
       return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
@@ -344,8 +340,7 @@ int binary_policy(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *c
 // Validate a whole Wave64 before execution and commit its accumulated causes last.
 template <rocjitsu::arith::Binary Op, bool Rdna3 = false, bool Gfx1250 = false>
 int binary_policy_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-                         const uint32_t *const *a, const uint32_t *const *b, uint32_t *state,
-                         uint64_t allowed_writes = ~0ULL) {
+                         const uint32_t *const *a, const uint32_t *const *b, uint32_t *state) {
   if (int error =
           binary_policy<Op, Rdna3, Gfx1250>(flags, 0, mode, nullptr, nullptr, nullptr, nullptr)) {
     return error;
@@ -359,8 +354,7 @@ int binary_policy_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint
     const uint32_t *x = a[0] + half * 32, *y = b[0] + half * 32;
     if (int error = binary_policy<Op, Rdna3, Gfx1250>(
             flags, uint32_t(exec_mask >> (half * 32)),
-            rocjitsu::arith::dpp_half_wave_instruction_flags(mode, half), &dest, &x, &y, &causes,
-            uint32_t(allowed_writes >> (half * 32)))) {
+            rocjitsu::arith::dpp_half_wave_instruction_flags(mode, half), &dest, &x, &y, &causes)) {
       return error;
     }
   }

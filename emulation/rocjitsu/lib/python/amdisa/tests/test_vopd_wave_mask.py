@@ -52,5 +52,6 @@ class TestVopdCndmaskWaveMask:
     @pytest.mark.parametrize('path', _vopd_exec_files(), ids=lambda p: p.parent.name)
     def test_generated_file_includes_the_helper(self, path):
         assert (
-            '#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"' in path.read_text()
+            '#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"'
+            in path.read_text()
         )
