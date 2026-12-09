@@ -354,18 +354,17 @@ void NullDevice::fillDeviceInfo(const Pal::DeviceProperties& palProp,
     localRAM = heaps[Pal::GpuHeapLocal].physicalSize + heaps[Pal::GpuHeapInvisible].physicalSize;
   }
 
-  dedicatedCapacity_ = (static_cast<uint64_t>(std::min(GPU_MAX_HEAP_SIZE, 100u)) *
-                        static_cast<uint64_t>(localRAM) / 100u);
-  info_.globalMemSize_ = dedicatedCapacity_;
+  info_.globalMemSize_ = (static_cast<uint64_t>(std::min(GPU_MAX_HEAP_SIZE, 100u)) *
+                          static_cast<uint64_t>(localRAM) / 100u);
 
   const uint64_t gartSize = static_cast<uint64_t>(heaps[Pal::GpuHeapGartUswc].logicalSize);
 
   // The aperture is host DRAM the GPU addresses directly, so discount it by at most
   // 25%, capped at 4 GiB, rather than the 50/75% heuristic. Applies to every APU.
-  const uint64_t gartCredit = gartSize - std::min<uint64_t>(gartSize / 4, 4 * Gi);
+  gartCredit_ = gartSize - std::min<uint64_t>(gartSize / 4, 4 * Gi);
 
   if (settings().apuSystem_) {
-    info_.globalMemSize_ += gartCredit;
+    info_.globalMemSize_ += gartCredit_;
   }
 
   // Find the largest heap form FB memory
@@ -2035,18 +2034,28 @@ bool Device::unbindExternalDevice(uint flags, void* const pDevice[], void* pCont
 }
 
 bool Device::canAllocateBacking(uint64_t size, bool host) const {
-  size_t freeMemory[2] = {};
   if (!PAL_ADMISSION_CHECK || !amd::IS_HIP || !settings().apuSystem_ ||
-      !settings().alwaysResident_ || !heapInitComplete_ || !globalFreeMemory(freeMemory)) {
+      !settings().alwaysResident_ || !heapInitComplete_) {
     return true;
   }
-  uint64_t available = static_cast<uint64_t>(freeMemory[0]) * Ki;
-  if (host) {
-    const uint64_t local = allocedMem[Pal::GpuHeapLocal] + allocedMem[Pal::GpuHeapInvisible];
-    const uint64_t dedicatedFree = (dedicatedCapacity_ > local) ? dedicatedCapacity_ - local : 0;
-    available = (available > dedicatedFree) ? available - dedicatedFree : 0;
+  const auto availableBytes = [this, host]() -> uint64_t {
+    size_t freeMemory[2] = {};
+    if (!globalFreeMemory(freeMemory)) {
+      return std::numeric_limits<uint64_t>::max();
+    }
+    uint64_t available = static_cast<uint64_t>(freeMemory[0]) * Ki;
+    if (host) {
+      const uint64_t local = allocedMem[Pal::GpuHeapLocal] + allocedMem[Pal::GpuHeapInvisible];
+      const uint64_t shared = available + gartCredit_ + local;
+      const uint64_t total = info().globalMemSize_;
+      available = std::min(available, (shared > total) ? shared - total : 0);
+    }
     const uint64_t cache = resourceCache().cacheSize();
-    available = (available > cache) ? available - cache : 0;
+    return (available > cache) ? available - cache : 0;
+  };
+  uint64_t available = availableBytes();
+  if (size > available && resourceCache().free()) {
+    available = availableBytes();
   }
   if (size > available) {
     LogPrintfError("%s backing admission: %llu bytes exceed available %llu bytes",

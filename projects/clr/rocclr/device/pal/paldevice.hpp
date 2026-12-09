@@ -190,7 +190,7 @@ class NullDevice : public amd::Device {
                       Pal::IDevice* pal_device        //!< PAL device for which info is filled
   );
 
-  uint64_t dedicatedCapacity_ = 0;
+  uint64_t gartCredit_ = 0;
 };
 
 //! Forward declarations
