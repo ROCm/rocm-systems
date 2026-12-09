@@ -513,6 +513,38 @@ TEST_F(GinAnvilPluginTest, CreateContext_SplitPlanAndMinBytes) {
   }
 }
 
+// A kernel built against the 144-byte layouts (magic 0xA6E17114 or 0xA6E17358) finds context k at
+// k * 144. Every such read must stay inside the array the plugin allocates and fail the magic check.
+TEST_F(GinAnvilPluginTest, CreateContext_OldLayoutStrideStaysInBoundsAndIsRejected) {
+  constexpr size_t kOldContextSize = 144;
+  constexpr uint32_t kOldMagics[] = {0xA6E17114u, 0xA6E17358u};
+  constexpr int kContexts = 16;
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll);
+  ncclGinConfig_t cfg{};
+  cfg.nContexts = kContexts;
+  void* ginCtx = nullptr;
+  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
+  ASSERT_EQ(devHandle->size, kContexts * sizeof(ncclGinAnvilSdmaGPUContext));
+
+  std::vector<unsigned char> bytes(devHandle->size);
+  ASSERT_EQ(hipMemcpy(bytes.data(), devHandle->handle, bytes.size(), hipMemcpyDeviceToHost), hipSuccess);
+  for (int k = 0; k < kContexts; k++) {
+    const size_t off = static_cast<size_t>(k) * kOldContextSize;
+    ASSERT_LE(off + sizeof(uint32_t), bytes.size()) << "context " << k;
+    uint32_t magic = 0;
+    std::memcpy(&magic, bytes.data() + off, sizeof(magic));
+    for (uint32_t oldMagic : kOldMagics) EXPECT_NE(magic, oldMagic) << "context " << k;
+  }
+
+  EXPECT_EQ(plugin_.destroyContext(ginCtx), ncclSuccess);
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
 // AICOMRCCL-2339: the counter span is allocated after the nContexts-slot GPU
 // context array, so its failure must take the array down with it.
 TEST_F(GinAnvilPluginTest, CreateContext_CounterAllocFailureReleasesContextArray) {

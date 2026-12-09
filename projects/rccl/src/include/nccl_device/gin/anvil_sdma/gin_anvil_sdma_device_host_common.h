@@ -46,6 +46,8 @@ struct ncclGinAnvilSdmaGPUContext {
   int numChannels;
   int sdmaChannel;
   int sdmaChannelStride;
+  const void* reserved0;  // unused; see NCCL_GIN_ANVIL_SDMA_GPU_CONTEXT_MIN_SIZE
+  int reserved1;          // unused
   uintptr_t* signal_remote_addrs;  // [nRanks] peer signal region bases (GDA signal_raddrs pattern)
   uint32_t ipcSignalPeer;          // 1=shader IPC atomic signalPeer, 0=SDMA ATOMIC packet (default)
   const int* splitSlots;           // [splitQueueCount] queueHandles index of each distinct queue
@@ -55,6 +57,13 @@ struct ncclGinAnvilSdmaGPUContext {
   uint64_t* splitPeers;            // bit per peer a split put has gone to, NCCL_GIN_ANVIL_SDMA_DIRTY_WORDS words;
                                    // never cleared, nullptr = never split
 };
+
+/** Device code built against an older header indexes the context array by that header's size, so the
+ *  context must not shrink below the largest earlier layout, or the layoutMagic read of a high context
+ *  index runs past the array before the check can reject the kernel. */
+#define NCCL_GIN_ANVIL_SDMA_GPU_CONTEXT_MIN_SIZE 144
+static_assert(sizeof(ncclGinAnvilSdmaGPUContext) >= NCCL_GIN_ANVIL_SDMA_GPU_CONTEXT_MIN_SIZE,
+              "ncclGinAnvilSdmaGPUContext must not shrink; see NCCL_GIN_ANVIL_SDMA_GPU_CONTEXT_MIN_SIZE");
 
 struct ncclGinAnvilSdmaMemHandle {
   uintptr_t baseAddr;     // Symmetric LSA flat VA for this rank
