@@ -1082,8 +1082,22 @@ TEST_F(DeviceApiMPITests, Barrier_Lsa_MultiCtaIndex) {
 }
 
 // ===========================================================================
-// Resource buffers: ncclGetResourceBufferLsaPointer and ncclGetResourceBuffer
+// Resource buffers: ncclGetResourceBufferLsaPointer, ncclGetResourceBuffer and
+// ncclGetResourceBufferPeerPointer
 // ===========================================================================
+
+// Creates a device communicator with one 4 KiB resource buffer and returns its handle.
+static ncclResult_t createResourceBufferDevComm(ncclComm_t comm, int lsaBarrierCount, ncclDevComm* devComm,
+                                                ncclDevResourceHandle_t* handle) {
+  ncclDevResourceRequirements_t resReq = {};
+  resReq.bufferSize = 4096;
+  resReq.bufferAlign = 128;
+  resReq.outBufferHandle = handle;
+  ncclDevCommRequirements reqs = NCCL_DEV_COMM_REQUIREMENTS_INITIALIZER;
+  reqs.lsaBarrierCount = lsaBarrierCount;
+  reqs.resourceRequirementsList = &resReq;
+  return ncclDevCommCreate(comm, &reqs, devComm);
+}
 
 // Each rank writes its world rank into its own copy of the resource buffer, then reads every LSA peer's copy through
 // ncclGetResourceBufferLsaPointer and through the symmetric pointer from ncclGetResourceBuffer.
@@ -1115,15 +1129,8 @@ TEST_F(DeviceApiMPITests, ResourceBuffer_LsaAndSymPtr) {
   hipStream_t stream = getActiveStream();
 
   ncclDevResourceHandle_t handle = 0;
-  ncclDevResourceRequirements_t resReq = {};
-  resReq.bufferSize = 4096;
-  resReq.bufferAlign = 128;
-  resReq.outBufferHandle = &handle;
-  ncclDevCommRequirements reqs = NCCL_DEV_COMM_REQUIREMENTS_INITIALIZER;
-  reqs.lsaBarrierCount = 1;
-  reqs.resourceRequirementsList = &resReq;
   ncclDevComm devComm{};
-  ASSERT_MPI_EQ(ncclSuccess, ncclDevCommCreate(comm, &reqs, &devComm));
+  ASSERT_MPI_EQ(ncclSuccess, createResourceBufferDevComm(comm, /*lsaBarrierCount=*/1, &devComm, &handle));
   auto devCommCleanup = makeScopeGuard([&]() { (void)ncclDevCommDestroy(comm, &devComm); });
 
   int rank = -1;
@@ -1178,14 +1185,8 @@ TEST_F(DeviceApiMPITests, ResourceBuffer_PeerPointerOutsideLsaTeam) {
   hipStream_t stream = getActiveStream();
 
   ncclDevResourceHandle_t handle = 0;
-  ncclDevResourceRequirements_t resReq = {};
-  resReq.bufferSize = 4096;
-  resReq.bufferAlign = 128;
-  resReq.outBufferHandle = &handle;
-  ncclDevCommRequirements reqs = NCCL_DEV_COMM_REQUIREMENTS_INITIALIZER;
-  reqs.resourceRequirementsList = &resReq;
   ncclDevComm devComm{};
-  ASSERT_MPI_EQ(ncclSuccess, ncclDevCommCreate(comm, &reqs, &devComm));
+  ASSERT_MPI_EQ(ncclSuccess, createResourceBufferDevComm(comm, /*lsaBarrierCount=*/0, &devComm, &handle));
   auto devCommCleanup = makeScopeGuard([&]() { (void)ncclDevCommDestroy(comm, &devComm); });
 
   // The LSA size is comm-wide, so every rank takes the same branch.
@@ -1196,6 +1197,7 @@ TEST_F(DeviceApiMPITests, ResourceBuffer_PeerPointerOutsideLsaTeam) {
   int* dOut = nullptr;
   ASSERT_MPI_EQ(hipSuccess, hipMalloc(&dOut, nRanks * sizeof(int)));
   auto outCleanup = makeScopeGuard([&]() { if (dOut) (void)hipFree(dOut); });
+  ASSERT_MPI_EQ(hipSuccess, hipMemset(dOut, -1, nRanks * sizeof(int)));
 
   // The LSA barrier only orders ranks inside one LSA team, so order the write and the reads across teams on the host.
   resourceBufferWriteRankKernel<<<1, 1, 0, stream>>>(handle, devComm);
