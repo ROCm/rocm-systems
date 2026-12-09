@@ -706,7 +706,8 @@ bool RaceDetector::writerOrderedBefore(const LdsWriteRecord &writer, WaveId acce
   return !unorderedWith(writer.event, accessor, currentMemoryOrder, atomicBytes);
 }
 
-void RaceDetector::recordLdsWrite(EventId event, MemoryOrderClass writeOrder) {
+void RaceDetector::recordLdsWrite(EventId event, MemoryOrderClass writeOrder,
+                                  std::shared_ptr<const LdsStoredBytes> storedBytes) {
   // An instruction that registers no event, such as one with no counter
   // obligations, leaves no possible writer.
   if (!checkLdsWaw_ || !events_.contains(event) || !events_.writesLds(event)) {
@@ -718,7 +719,8 @@ void RaceDetector::recordLdsWrite(EventId event, MemoryOrderClass writeOrder) {
                               .instruction = events_.instruction(event),
                               .type = events_.type(event),
                               .readModifyWrite = access.read_modify_write,
-                              .alignedAtomicBytes = access.aligned_atomic_bytes};
+                              .alignedAtomicBytes = access.aligned_atomic_bytes,
+                              .storedBytes = std::move(storedBytes)};
   for (const Interval &interval : events_.ldsIntervals(event)) {
     splitPossibleWritersAt(interval.start);
     splitPossibleWritersAt(interval.end);
@@ -818,6 +820,20 @@ bool RaceDetector::overlapsContested(int start, int end) const {
 void RaceDetector::reportObservedWrites(int addr, WaveId wave, int lane, int nBytes,
                                         MemoryOrderClass currentMemoryOrder,
                                         uint8_t atomicBytes) const {
+  // Whether every writer stores the same known value at `address`, so that
+  // their order cannot change what the read returns there.
+  const auto sameStoredByte = [](const std::vector<LdsWriteRecord> &writers, int address) {
+    std::optional<uint8_t> value;
+    for (const LdsWriteRecord &writer : writers) {
+      const std::optional<uint8_t> stored =
+          writer.storedBytes ? writer.storedBytes->at(address) : std::nullopt;
+      if (!stored || (value && *value != *stored)) {
+        return false;
+      }
+      value = stored;
+    }
+    return true;
+  };
   for (auto range = firstPossibleWritersAfter(addr);
        range != possibleWriters_.end() && range->first < addr + nBytes; ++range) {
     const std::vector<LdsWriteRecord> &writers = range->second.writers;
@@ -826,12 +842,18 @@ void RaceDetector::reportObservedWrites(int addr, WaveId wave, int lane, int nBy
         })) {
       continue;
     }
-    RaceViolation violation(std::max(range->first, addr), wave.value, lane, /*isWrite=*/false,
-                            LdsHazard::WriteAfterWrite, workgroupId, writers.front().event);
-    violation.possibleWriters = writers;
-    raceHandler(violation);
-    // One report per access, at its first contested byte.
-    return;
+    const int end = std::min(range->second.end, addr + nBytes);
+    for (int byte = std::max(range->first, addr); byte < end; ++byte) {
+      if (sameStoredByte(writers, byte)) {
+        continue;
+      }
+      RaceViolation violation(byte, wave.value, lane, /*isWrite=*/false, LdsHazard::WriteAfterWrite,
+                              workgroupId, writers.front().event);
+      violation.possibleWriters = writers;
+      raceHandler(violation);
+      // One report per access, at its first byte whose value can differ.
+      return;
+    }
   }
 }
 

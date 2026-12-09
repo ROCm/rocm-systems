@@ -60,6 +60,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <format>
 #include <functional>
 #include <iterator>
@@ -351,14 +352,20 @@ protected:
     return transfer(wave, false, std::span(ranges.begin(), ranges.size()));
   }
 
-  /// Issue a one-lane DS access and report whether it produced a race.
-  bool ds_access(Wavefront &wave, uint32_t address, bool is_load) {
+  /// Issue a one-lane DS access and report whether it produced a race. A store
+  /// with a `value` carries it as its payload, as an executed store does.
+  bool ds_access(Wavefront &wave, uint32_t address, bool is_load,
+                 std::optional<uint32_t> value = std::nullopt) {
     wave.pc += 16;
     const size_t previous = sink->str().size();
     auto state = std::make_unique<VectorMemState>(LOCAL_MEM);
     state->elem_size = sizeof(uint32_t);
     state->num_elems = 1;
     state->is_load = is_load;
+    if (value) {
+      state->store_data.resize(sizeof(uint32_t));
+      std::memcpy(state->store_data.data(), &*value, sizeof(uint32_t));
+    }
     state->wf_size = wave.wf_size();
     state->exec_mask = 1;
     state->lane_mask = 1;
@@ -377,6 +384,9 @@ protected:
 
   bool ds_read(int wave, uint32_t address) { return ds_access(wave, address, true); }
   bool ds_write(int wave, uint32_t address) { return ds_access(wave, address, false); }
+  bool ds_store(int wave, uint32_t address, uint32_t value) {
+    return ds_access(*waves[wave], address, false, value);
+  }
 
   /// Issue a one-lane Direct-to-LDS write of one dword, as an async load to LDS
   /// does, and report whether it produced a race. A nonzero `cluster_mcast_mask`
@@ -655,6 +665,20 @@ TEST_F(TensorDmaRaceTest, DsWritesOfTwoWavesRaceAtAReadOrderedAfterBoth) {
   EXPECT_FALSE(ds_read(1, 4));
 }
 
+// A load's zero fill over bytes another wave stored zero to leaves zeros in
+// either order, and is not reported; over a nonzero store, it is.
+TEST_F(TensorDmaRaceTest, ZeroFillOverAZeroStoreIsNotReported) {
+  EXPECT_FALSE(ds_store(0, 0, 0));
+  EXPECT_FALSE(ds_store(0, 64, 1));
+  EXPECT_FALSE(tensor_load(1, {{.address = 0, .bytes = 4, .zero_fill = true},
+                               {.address = 64, .bytes = 4, .zero_fill = true}}));
+  wait_dscnt(0);
+  wait_tensorcnt(1, 0);
+  barrier();
+  EXPECT_FALSE(ds_read(0, 0));
+  EXPECT_TRUE(ds_read(0, 64));
+}
+
 // A cancelled routed write leaves no possible writer behind; its retry leaves
 // one, as an uncancelled write does.
 TEST_F(TensorDmaRaceTest, CancelledDsWriteLeavesNoPossibleWriter) {
@@ -845,7 +869,7 @@ TEST(RaceDetectorPluginTest, LdsWawOptionControlsOnlyLdsWriteWriteReports) {
       ASSERT_NO_FATAL_FAILURE(ds(1, 0, later_value));
       ASSERT_EQ(report.find("RACE "), std::string::npos) << report;
       // Order both writes before a read, which observes whichever landed last.
-      // Values are not compared, so two stores of 7 are reported as well.
+      // Two stores of 7 leave the same value in either order and are not reported.
       for (Wavefront *wave : waves) {
         ASSERT_NO_FATAL_FAILURE(
             execute_wait(*fixture.plugin_group_, *wave, legacy_wait_word(cu.arch(), 63, 0)));
@@ -862,9 +886,9 @@ TEST(RaceDetectorPluginTest, LdsWawOptionControlsOnlyLdsWriteWriteReports) {
         fixture.plugin_group_->onAmdgpuBarrierWaitPassed(*wave, round);
       }
       ASSERT_NO_FATAL_FAILURE(ds(0, 0, std::nullopt));
-      EXPECT_EQ(report.find("write-after-write (WAW)") != std::string::npos, config.enabled)
-          << report;
-      EXPECT_EQ(report.find("RACE ") != std::string::npos, config.enabled) << report;
+      const bool reported = config.enabled && later_value != 7u;
+      EXPECT_EQ(report.find("write-after-write (WAW)") != std::string::npos, reported) << report;
+      EXPECT_EQ(report.find("RACE ") != std::string::npos, reported) << report;
 
       // Use fresh instructions and addresses so PC deduplication cannot hide
       // one hazard after reporting another.

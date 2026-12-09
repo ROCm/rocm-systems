@@ -907,7 +907,7 @@ void RaceDetectorPlugin::onAmdgpuMixedFlatLdsAccess(const Instruction &, amdgpu:
   }
   detector.attachLdsIntervals(pending.event, std::move(pending.intervals));
   if (pending.writes) {
-    rs.recordLdsWrite(pending.event, pending.order);
+    rs.recordLdsWrite(pending.event, pending.order, std::move(pending.stored_bytes));
   }
   s->mixed_lds.reset();
 }
@@ -1177,6 +1177,27 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       }
     }
     intervals.finalize();
+    // A store's payload was captured when it executed, before routing. Lanes
+    // are added in the order the LDS pipeline writes them, so where they
+    // overlap, the later lane's bytes are kept. An atomic's or SRC2 write's
+    // bytes depend on LDS and stay unknown.
+    std::shared_ptr<LdsStoredBytes> storedBytes;
+    if (lds_waw_ && !d.is_load && !ldsAccess.read_modify_write && !d.ds_src2 &&
+        !d.lds_stack_inputs) {
+      storedBytes = std::make_shared<LdsStoredBytes>();
+      for (size_t set = 0; set < numAddressSets; ++set) {
+        const std::vector<uint8_t> &payload = set == 0 ? d.store_data : d.ds2_store_data;
+        for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
+          const uint32_t bytes = laneBytes[set][lane];
+          const size_t offset = size_t{lane} * perLaneBytes;
+          if (bytes != 0 && offset + bytes <= payload.size()) {
+            storedBytes->add(static_cast<int>(addressSets[set][lane]),
+                             std::span(payload).subspan(offset, bytes));
+          }
+        }
+      }
+      storedBytes->finalize();
+    }
     // The global pipeline validates translations before touching mixed FLAT's LDS lanes.
     // Keep the counter positions at issue, and attach the LDS bytes at access.
     const bool defer_lds =
@@ -1184,6 +1205,7 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
     if (defer_lds) {
       auto &pending = s->mixed_lds.emplace(RaceWavefrontState::MixedLdsAccess{});
       pending.order = ldsOrder;
+      pending.stored_bytes = storedBytes;
       pending.reads = d.is_load || ldsAccess.read_modify_write;
       pending.writes = !d.is_load || ldsAccess.read_modify_write;
     }
@@ -1246,7 +1268,7 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       detector->attachSrc2Source(event, std::move(src2Reads));
     }
     if (event.isValid() && !defer_lds) {
-      rs->recordLdsWrite(event, ldsOrder);
+      rs->recordLdsWrite(event, ldsOrder, std::move(storedBytes));
     }
     if (defer_lds) {
       if (event.isValid()) {
@@ -1442,6 +1464,11 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
   // its own range type, independent of the observation protocol.
   std::vector<LdsByteRange> ranges;
   ranges.reserve(issue.lds_ranges.size());
+  // A load's zero-filled bytes are known when it issues; its copied bytes are not.
+  std::shared_ptr<LdsStoredBytes> storedBytes;
+  if (lds_waw_ && issue.is_load) {
+    storedBytes = std::make_shared<LdsStoredBytes>();
+  }
   for (const auto &range : issue.lds_ranges) {
     const uint64_t bytes = detector->ldsBytesInRange(range.address, range.bytes, kByteGranularity);
     if (bytes == 0) {
@@ -1449,6 +1476,9 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
     }
     ranges.push_back({.address = range.address, .bytes = static_cast<uint32_t>(bytes)});
     const int addr = static_cast<int>(range.address);
+    if (storedBytes && range.zero_fill) {
+      storedBytes->add(addr, std::vector<uint8_t>(bytes, 0));
+    }
     if (issue.is_load) {
       detector->validateWrite(addr, waveId, -1, static_cast<int>(bytes), ldsAccessOrder);
     } else {
@@ -1469,7 +1499,10 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
       instruction, issue.is_load ? MemoryEventType::GLOBAL_TO_LDS : MemoryEventType::LDS_TO_GLOBAL,
       ranges, obligations, memoryOrder);
   if (issue.is_load) {
-    rs->recordLdsWrite(s->tensor_transfer, ldsAccessOrder);
+    if (storedBytes) {
+      storedBytes->finalize();
+    }
+    rs->recordLdsWrite(s->tensor_transfer, ldsAccessOrder, std::move(storedBytes));
   }
 }
 

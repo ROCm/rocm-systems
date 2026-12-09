@@ -35,6 +35,7 @@
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <gtest/gtest.h>
 #include <initializer_list>
 #include <limits>
@@ -816,6 +817,97 @@ TEST(RaceDetector, LdsWaw_UnorderedReadReportsOnlyReadAfterWrite) {
   ASSERT_EQ(b.raceCount(), 2);
   for (const RaceViolation &violation : b.violations()) {
     EXPECT_EQ(violation.hazard, LdsHazard::ReadAfterWrite);
+  }
+}
+
+namespace {
+
+/// A DS store of the dword `value` at `addr`; returns its PC.
+uint64_t store(RaceTestBuilder &b, int wave, uint32_t value, int addr = 0) {
+  const uint64_t pc = b.nextPc();
+  std::array<uint8_t, 4> bytes;
+  std::memcpy(bytes.data(), &value, sizeof(value));
+  b.ldsStore(wave, addr, bytes);
+  return pc;
+}
+
+} // namespace
+
+// From the #15952 review: the stores that can land last both store 8.
+TEST(RaceDetector, LdsWaw_IdenticalPossibleWritersAreNotReported) {
+  RaceTestBuilder b(/*numWaves=*/2);
+  store(b, /*wave=*/0, 7);
+  store(b, /*wave=*/1, 8);
+  store(b, /*wave=*/1, 8);
+  store(b, /*wave=*/0, 8);
+  waitAndBarrier(b, 2);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  EXPECT_FALSE(b.hasRace());
+}
+
+// From the #15952 review: wave 0's 7 can still land after wave 1's final 8.
+TEST(RaceDetector, LdsWaw_DifferentPossibleWritersAreReported) {
+  RaceTestBuilder b(/*numWaves=*/2);
+  const uint64_t a = store(b, /*wave=*/0, 7);
+  store(b, /*wave=*/1, 8);
+  b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  b.clearViolations();
+  const uint64_t c = store(b, /*wave=*/1, 8);
+  waitAndBarrier(b, 2);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  ASSERT_EQ(b.raceCount(), 1);
+  EXPECT_EQ(b.violations().front().hazard, LdsHazard::WriteAfterWrite);
+  EXPECT_EQ(possibleWriterPcs(b.violations().front()), (std::vector<uint64_t>{c, a}));
+}
+
+// A write whose bytes are unknown, such as a load into LDS, can differ.
+TEST(RaceDetector, LdsWaw_UnknownBytesAreReported) {
+  RaceTestBuilder b(/*numWaves=*/2, /*waveSize=*/4);
+  store(b, /*wave=*/0, 0);
+  b.globalToLds(/*wave=*/1, /*ldsAddrs=*/{0, 4, 8, 12}, /*bytesPerLane=*/4, /*exec=*/1);
+  for (int wave : {0, 1}) {
+    b.waitcnt(wave, /*vmcnt=*/0, /*lgkmcnt=*/0);
+  }
+  b.barrier();
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  EXPECT_TRUE(b.hasLdsRace(0));
+}
+
+// Only bytes whose stored values differ are reported, at the first of them.
+TEST(RaceDetector, LdsWaw_ReportsTheFirstByteThatCanDiffer) {
+  RaceTestBuilder b(/*numWaves=*/2);
+  const std::array<uint8_t, 8> first{1, 2, 3, 4, 5, 6, 7, 8};
+  const std::array<uint8_t, 8> second{1, 2, 3, 4, 5, 0, 7, 8};
+  b.ldsStore(/*wave=*/0, /*addr=*/0, first);
+  b.ldsStore(/*wave=*/1, /*addr=*/0, second);
+  waitAndBarrier(b, 2);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  ASSERT_FALSE(b.hasRace());
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/4, /*bytes=*/4);
+  ASSERT_EQ(b.raceCount(), 1);
+  EXPECT_EQ(b.violations().front().index, 5);
+}
+
+TEST(RaceDetector, LdsStoredBytes_LaterBytesReplaceEarlierOnesAtTheSameAddress) {
+  for (bool ascending : {true, false}) {
+    SCOPED_TRACE(ascending);
+    LdsStoredBytes stored;
+    const std::array<uint8_t, 4> low{1, 2, 3, 4};
+    const std::array<uint8_t, 2> high{5, 6};
+    const std::array<uint8_t, 2> overlap{9, 9};
+    stored.add(0, low);
+    stored.add(8, high);
+    if (!ascending) {
+      stored.add(2, overlap);
+    }
+    stored.finalize();
+    EXPECT_EQ(stored.at(1), std::optional<uint8_t>{2});
+    EXPECT_EQ(stored.at(2), std::optional<uint8_t>{ascending ? 3 : 9});
+    EXPECT_EQ(stored.at(3), std::optional<uint8_t>{ascending ? 4 : 9});
+    EXPECT_EQ(stored.at(4), std::nullopt);
+    EXPECT_EQ(stored.at(9), std::optional<uint8_t>{6});
+    EXPECT_EQ(stored.at(10), std::nullopt);
+    EXPECT_EQ(stored.at(-1), std::nullopt);
   }
 }
 

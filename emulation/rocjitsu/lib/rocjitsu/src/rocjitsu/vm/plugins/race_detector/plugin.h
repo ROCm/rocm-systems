@@ -137,6 +137,8 @@ struct RaceWavefrontState : WavefrontState {
     bool acquires_barrier_cells = false;
     std::vector<Lane> lanes;
     IntervalSet intervals;
+    /// The bytes a store writes, captured at routing.
+    std::shared_ptr<const LdsStoredBytes> stored_bytes;
   };
   std::optional<MixedLdsAccess> mixed_lds;
 

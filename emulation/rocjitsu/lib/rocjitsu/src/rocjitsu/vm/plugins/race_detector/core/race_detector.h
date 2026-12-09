@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <utility>
@@ -170,9 +171,12 @@ public:
   /// can still supply its value. The write replaces those ordered before it,
   /// by the rules validateWrite applies for `writeOrder`, and joins those that
   /// are not. A read ordered after two or more possible writers is reported
-  /// as a write-after-write by validateRead. Writes that no read observes are
-  /// not reported. Values are not compared.
-  void recordLdsWrite(EventId event, MemoryOrderClass writeOrder);
+  /// as a write-after-write by validateRead, unless every one of them stores
+  /// the same known bytes there. Writes that no read observes are not
+  /// reported. `storedBytes` holds the bytes the write stores where they are
+  /// known; null means none are.
+  void recordLdsWrite(EventId event, MemoryOrderClass writeOrder,
+                      std::shared_ptr<const LdsStoredBytes> storedBytes = nullptr);
 
   /// Byte ranges whose value two or more unordered writes can supply.
   size_t contestedLdsRanges() const { return contestedRanges_; }
@@ -505,8 +509,9 @@ private:
   std::map<int, PossibleWriters>::const_iterator firstPossibleWritersAfter(int start) const;
   bool overlapsContested(int start, int end) const;
   /// Report a read of [addr, addr + nBytes) ordered after two or more possible
-  /// writers of a byte. A read unordered with a possible writer is left to the
-  /// read-after-write check.
+  /// writers of a byte that do not all store the same known value there. A
+  /// read unordered with a possible writer is left to the read-after-write
+  /// check.
   void reportObservedWrites(int addr, WaveId wave, int lane, int nBytes,
                             MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes) const;
 

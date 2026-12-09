@@ -273,28 +273,32 @@ races. Some examples:
 
 ## LDS write-after-write reporting
 
-LDS write-after-write checking is off by default because the current check
-does not compare stored values. It reports unordered writes even when both
-write identical bytes, so their order does not change the value left in LDS.
-We intend to add value-aware filtering for this case in a follow-up.
+LDS write-after-write checking is off by default. When enabled, the detector
+keeps, for each LDS byte, its possible last writers: the writes that can still
+supply its value. A write replaces the possible writers ordered before it and
+joins those that are not, under the existing LDS ordering, wait and barrier
+rules, including the exemption for matching LDS atomics. A read does not
+change them. A read ordered after two or more possible writers is reported as
+a write-after-write: whichever write landed last decides what it reads. The
+report names the possible writers. A read that is not ordered after a possible
+writer is reported as a read-after-write instead. Unordered writes that no
+read observes before the workgroup ends are not reported. An atomic reads the
+bytes it updates, so an atomic over such bytes is reported as well.
 
-When enabled, the detector keeps, for each LDS byte, its possible last
-writers: the writes that can still supply its value. A write replaces the
-possible writers ordered before it and joins those that are not, under the
-existing LDS ordering, wait and barrier rules, including the exemption for
-matching LDS atomics. A read does not change them. A read ordered after two or
-more possible writers is reported as a write-after-write: whichever write
-landed last decides what it reads. The report names the possible writers. A
-read that is not ordered after a possible writer is reported as a
-read-after-write instead. Unordered writes that no read observes before the
-workgroup ends are not reported. An atomic reads the bytes it updates, so an
-atomic over such bytes is reported as well.
+A read is not reported when every possible writer stores the same known value
+in the bytes it reads, since their order cannot change the result. The bytes
+of a DS or FLAT store are known from its payload, and a tensor load's
+zero-filled elements are known to be zero. The bytes of an atomic, a
+`ds_write_src2` and a load into LDS (Direct-to-LDS, async or the in-bounds
+elements of a tensor load) are unknown, so a possible writer of that kind is
+always taken to differ.
 
 For example, wave 0 and wave 1 each store to the same dword with no barrier
 between the stores, then both wait and reach a barrier. Neither store is
-reported. A later read of the dword by either wave is reported, since it can
-return either store's bytes. A store ordered after both, such as one issued
-after the barrier, replaces them, and reads after it are not reported.
+reported. A later read of the dword by either wave is reported if the stores
+write different values, since it can return either store's bytes. A store
+ordered after both, such as one issued after the barrier, replaces them, and
+reads after it are not reported.
 
 Enable LDS write-after-write checking with:
 
