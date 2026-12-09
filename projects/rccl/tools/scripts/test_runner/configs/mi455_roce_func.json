@@ -2351,6 +2351,11 @@
         },
         {"name": "ProfilerMultiPlugin", "description": "Verify independent plugin masks, contexts and parent handles with each plugin receiving child events", "test_filter": "ProfilerMultiPlugin.*"},
         {
+          "name": "IbTypedParam",
+          "description": "Verify net_ib typed parameters accept named values and reject out-of-range inputs",
+          "test_filter": "IbTypedParam.*"
+        },
+        {
           "name": "InspectorUserTag.WritesCollRecords",
           "description": "Verify the Inspector plugin writes coll_perf records for AllReduces issued with a per-call profiler tag",
           "test_filter": "InspectorUserTag.WritesCollRecords"

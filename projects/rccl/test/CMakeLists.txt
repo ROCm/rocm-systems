@@ -347,6 +347,7 @@ if(BUILD_TESTS)
     _RecorderTests.cpp
     IbvSymbolsEnvTests.cpp
     DiagnosticsNetBwTests.cpp
+    IbTypedParamTests.cpp
     common/main.cpp
     common/CallCollectiveForked.cpp
     common/CollectiveArgs.cpp
@@ -907,6 +908,7 @@ if(BUILD_TESTS)
       GinAllGatherEligibilityTests.cpp
       GinAlltoAllEligibilityTests.cpp
       GinAllReduceEligibilityTests.cpp
+      HostHierAllReduceTests.cpp
       EnqueueTests.cpp
       LL128RegVariantKernel_test.cpp
       IpcsocketTests.cpp
@@ -1238,6 +1240,7 @@ if(BUILD_TESTS)
       DdaFp8MPITests.cpp
       DdaAlltoAllInPlaceMPITests.cpp
       DdaAlltoAllLLBankMPITests.cpp
+      HostHierAllReduceMPITests.cpp
       SymmetricAbortCheckModeMPITests.cpp
     )
 

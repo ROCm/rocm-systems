@@ -110,6 +110,9 @@ struct CollectiveResources {
       if (comms[rank]) {
         EXPECT_EQ(completed ? ncclCommDestroy(comms[rank]) : ncclCommAbort(comms[rank]), ncclSuccess);
       }
+    }
+    for (int rank = 0; rank < kRanks; ++rank) {
+      EXPECT_EQ(hipSetDevice(rank), hipSuccess);
       if (streams[rank]) EXPECT_EQ(hipStreamDestroy(streams[rank]), hipSuccess);
       if (buffers[rank]) EXPECT_EQ(hipFree(buffers[rank]), hipSuccess);
     }

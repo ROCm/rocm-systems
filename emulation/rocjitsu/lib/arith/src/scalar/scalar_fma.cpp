@@ -13,7 +13,6 @@
 #include "fp/fma_scalar.h"
 #include "fp/half_fma_scalar.h"
 #include "rj_arith/detail/rj_arith_scalar.h"
-#include "scalar/fp_status.h"
 #include "scalar/gfx1150_policy.h"
 
 #include <stdint.h>
@@ -112,7 +111,7 @@ template <bool Half, bool Accumulate, bool Gfx1150 = false>
 int run_policy(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t b, uint32_t c,
                uint32_t *) {
   if constexpr (Gfx1150) {
-    if (int error = rocjitsu::arith::prepare_gfx1150_scalar(flags)) {
+    if (int error = rocjitsu::arith::validate_gfx1150_scalar(flags)) {
       return error;
     }
   }
@@ -148,8 +147,6 @@ int run_gfx1250(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t
   if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
       semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
-  if constexpr (Half) {
   }
   return run<Half, Accumulate, true>(flags, 0, d, a, b, c);
 }

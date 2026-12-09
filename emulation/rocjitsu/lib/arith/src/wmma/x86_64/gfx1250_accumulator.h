@@ -290,22 +290,5 @@ template <Wmma1250Form Form, bool Sparse = false>
   }
 }
 
-// Vectorized AVX-512 ordered FMA preserving Rocjitsu NaN priority (A, then B, then accumulator).
-inline __m512 gfx1250_matrix_nan_fma_v4(__m512 a, __m512 b, __m512 c) {
-  const __m512 res = _mm512_fmadd_ps(a, b, c);
-  const __mmask16 res_nan = _mm512_cmp_ps_mask(res, res, _CMP_UNORD_Q);
-  if (!res_nan) {
-    return res;
-  }
-  const __m512i quiet = _mm512_set1_epi32(0x00400000);
-  const __mmask16 c_nan = _mm512_cmp_ps_mask(c, c, _CMP_UNORD_Q);
-  const __mmask16 b_nan = _mm512_cmp_ps_mask(b, b, _CMP_UNORD_Q);
-  const __mmask16 a_nan = _mm512_cmp_ps_mask(a, a, _CMP_UNORD_Q);
-  __m512i fix = _mm512_set1_epi32(int(0xffc00000U));
-  fix = _mm512_mask_or_epi32(fix, c_nan, _mm512_castps_si512(c), quiet);
-  fix = _mm512_mask_or_epi32(fix, b_nan, _mm512_castps_si512(b), quiet);
-  fix = _mm512_mask_or_epi32(fix, a_nan, _mm512_castps_si512(a), quiet);
-  return _mm512_castsi512_ps(_mm512_mask_mov_epi32(_mm512_castps_si512(res), res_nan, fix));
-}
 #endif
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

@@ -144,6 +144,7 @@ test_categories:
       - "InspectorUserTag.*"
       - "Diagnostics.*"
       - "HipProbe.*"
+      - "IbTypedParam.*"
       - "NonuniformHostLayout.*"
       - "P2pMaxCtas.*"
     exclude_windows:

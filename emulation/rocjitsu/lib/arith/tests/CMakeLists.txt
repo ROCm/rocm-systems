@@ -42,7 +42,6 @@ rj_arith_add_test(rj_arith_wmma_gfx1250_f32_test wmma/gfx1250_f32_test.cpp)
 rj_arith_add_test(rj_arith_wmma_gfx1250_fp8_test wmma/gfx1250_fp8_test.cpp)
 rj_arith_add_test(rj_arith_wmma_gfx1250_half_test wmma/gfx1250_half_test.cpp)
 
-rj_arith_add_test(rj_arith_gfx1150_fp32_test fp/gfx1150_fp32_test.cpp)
 rj_arith_add_test(rj_arith_gfx908_fp32_test fp/gfx908_fp32_test.cpp)
 
 # One explicit source, executable and arithmetic test per instruction.

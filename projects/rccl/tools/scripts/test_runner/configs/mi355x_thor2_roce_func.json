@@ -2465,6 +2465,11 @@
           "test_filter": "ProfilerNetPluginEvents.NetPluginMaskStartsNoProxyEvents"
         },
         {
+          "name": "IbTypedParam",
+          "description": "NCCL_IB_* connection settings are typed params: AUTO/-1 named values, out-of-range rejection, boolean spellings",
+          "test_filter": "IbTypedParam.*"
+        },
+        {
           "name": "ProfilerMultiPlugin",
           "description": "Verify independent plugin masks, contexts and parent handles with each plugin receiving child events",
           "test_filter": "ProfilerMultiPlugin.*"
