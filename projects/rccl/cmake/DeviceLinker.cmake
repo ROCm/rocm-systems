@@ -793,8 +793,23 @@ endforeach()
 dl_add_fat_object(diagnostics_p2p ${HIPIFY_DIR}/src/diagnostics/device/p2p.cu.cpp)
 dl_add_fat_object(p2p_prime ${HIPIFY_DIR}/src/transport/p2p_prime.cu.cpp)
 
+# LLVM's AMDGPU SlotIndexes compaction (llvm-project #235806) changes register allocation in
+# ddaAllReduceFlatIpc so its peer-reduction loop keeps one fewer load in flight (about 0.35 us per small
+# single-node bf16 AllReduce on gfx950 with unbanked scratch). Compilers that predate the option reject it.
+execute_process(
+  COMMAND ${DL_CLANG} -x c++ -c /dev/null -o /dev/null -mllvm -greedy-compact-slot-indexes=false
+  RESULT_VARIABLE _dl_no_compact_rc
+  OUTPUT_QUIET ERROR_QUIET)
+set(DL_DDA_AR_IPC_FLAGS "")
+if(_dl_no_compact_rc EQUAL 0)
+  set(DL_DDA_AR_IPC_FLAGS -mllvm -greedy-compact-slot-indexes=false)
+endif()
+message(STATUS "Device Linker: dda_all_reduce_ipc extra flags: ${DL_DDA_AR_IPC_FLAGS}")
+
 set(_dda_dir ${HIPIFY_DIR}/src/algorithms/dda)
-foreach(_coll all_reduce reduce_scatter all_gather alltoall)
+dl_add_fat_object(dda_all_reduce_ipc ${_dda_dir}/all_reduce/dda_all_reduce_ipc.cu.cpp
+  EXTRA_FLAGS ${DL_DDA_AR_IPC_FLAGS})
+foreach(_coll reduce_scatter all_gather alltoall)
   dl_add_fat_object(dda_${_coll}_ipc ${_dda_dir}/${_coll}/dda_${_coll}_ipc.cu.cpp)
 endforeach()
 foreach(_coll all_reduce reduce_scatter all_gather alltoall)
