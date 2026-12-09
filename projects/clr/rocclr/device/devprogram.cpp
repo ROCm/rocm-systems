@@ -1770,12 +1770,12 @@ static amd_comgr_status_t getSymbolNameAndType(amd_comgr_symbol_t symbol, std::s
     return status;
   }
 
-  std::vector<char> buffer(nlen + 1, '\0');
-  status = amd::Comgr::symbol_get_info(symbol, AMD_COMGR_SYMBOL_INFO_NAME, buffer.data());
+  name->assign(nlen + 1, '\0');
+  status = amd::Comgr::symbol_get_info(symbol, AMD_COMGR_SYMBOL_INFO_NAME, name->data());
   if (status != AMD_COMGR_STATUS_SUCCESS) {
     return status;
   }
-  name->assign(buffer.data());
+  name->resize(nlen);
 
   return amd::Comgr::symbol_get_info(symbol, AMD_COMGR_SYMBOL_INFO_TYPE, type);
 }
