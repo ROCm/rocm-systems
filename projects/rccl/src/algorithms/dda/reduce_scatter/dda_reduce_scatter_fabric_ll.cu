@@ -11,8 +11,8 @@
 #include "algorithms/dda/reduce_scatter/dda_reduce_scatter.h"
 
 #include "algorithms/dda/dda_ll_region.h"
-#include "algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll.h"
 #include "algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll_spread.h"
+#include "algorithms/dda/reduce_scatter/reduce_scatter_dda_ll.h"
 #include "checks.h"
 #include "comm.h"
 #include "debug.h"
@@ -109,7 +109,7 @@ static ncclResult_t ncclReduceScatterDdaFabricLLTyped(const void* sendbuff, void
                           epochDev, epochLen, bankSize, params);
   };
   // In place (recvbuff is sendbuff's self chunk), the kInPlace instance reads that chunk through recvbuff
-  // (reduce_scatter_dda_fabric_ll.h).
+  // (reduce_scatter_dda_ll.h).
   const bool inPlace = static_cast<const char*>(sendbuff) + (size_t)comm->rank * bytes == recvbuff;
   // NRANKS_CT 4/8: unrolled reduce loop; 0: runtime fallback.
   nccl_dda_detail::ddaLLPickRanksCt(nRanks, [&](auto ranks) {

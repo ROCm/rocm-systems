@@ -3,13 +3,13 @@
  *
  * Host launcher + eligibility for the LL-protocol DDA fabric all-to-all.
  * Personalized analogue of dda_all_gather_fabric_ll.cu; reuses the codepath-
- * agnostic ddaAllToAllFabricLL kernel from alltoall_dda_fabric_ll.h.
+ * agnostic ddaAllToAllFabricLL kernel from alltoall_dda_ll.h.
  * See LICENSE.txt for license information.
  ************************************************************************/
 
 #include "algorithms/dda/alltoall/dda_alltoall.h"
 
-#include "algorithms/dda/alltoall/alltoall_dda_fabric_ll.h"
+#include "algorithms/dda/alltoall/alltoall_dda_ll.h"
 #include "checks.h"
 #include "comm.h"
 #include "algorithms/dda/dda_init_detail.h" // nccl_dda_detail::kDdaLLAgMaxBlocksPerPeer
@@ -85,7 +85,7 @@ static ncclResult_t ncclAllToAllDdaFabricLLTyped(
                           static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff), perChunkBytes, comm->rank, nRanks,
                           epochDev, epochLen, bankSize, params);
   };
-  // In place, the kInPlace instance reads every chunk through recvbuff (alltoall_dda_fabric_ll.h).
+  // In place, the kInPlace instance reads every chunk through recvbuff (alltoall_dda_ll.h).
   const bool inPlace = sendbuff == recvbuff;
   switch (nRanks) {
   case 4:

@@ -7,7 +7,7 @@
  * (nccl_dda_detail::ddaLLRegion): the scratch on fabric; on IPC the top
  * kDdaIpcLLRegionBytes of the scratch, peer-table entries [kDdaNranks, 2*kDdaNranks).
  *
- * This is the all-reduce analogue of all_gather_dda_fabric_ll.h. The kernel is
+ * This is the all-reduce analogue of all_gather_dda_ll.h. The kernel is
  * codepath-agnostic (it only needs the peer LL region table), so the same kernel
  * backs the fabric and the IPC launches in dda_all_reduce_fabric_ll.cu.
  *

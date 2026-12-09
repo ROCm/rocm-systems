@@ -7,7 +7,7 @@
 
 #include "algorithms/dda/broadcast/dda_broadcast.h"
 
-#include "algorithms/dda/broadcast/broadcast_dda_fabric_ll.h"
+#include "algorithms/dda/broadcast/broadcast_dda_ll.h"
 #include "algorithms/dda/dda_ll_region.h"
 #include "algorithms/dda/fabric/fabric_gpu_barrier.h" // dda::common::kDdaMaxNranks
 #include "checks.h"

@@ -22,8 +22,8 @@
 
 #include "DdaLLHostPeers.hpp"
 #include "DeviceTestBase.hpp"
-#include "algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll.h"
 #include "algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll_spread.h"
+#include "algorithms/dda/reduce_scatter/reduce_scatter_dda_ll.h"
 #include "gtest/gtest.h"
 
 namespace RcclUnitTesting {

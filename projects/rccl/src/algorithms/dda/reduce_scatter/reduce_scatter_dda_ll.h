@@ -1,8 +1,8 @@
 /*************************************************************************
  * Copyright (c) 2026, Advanced Micro Devices, Inc. All rights reserved.
  *
- * LL-protocol reduce-scatter device kernel for the DDA fabric and single-node IPC
- * paths. Each 16-byte line holds 8 bytes of payload and two 4-byte flags; the
+ * LL-protocol reduce-scatter device kernel for the DDA path, shared by the fabric (gfx1250) and the single-node IPC
+ * (gfx942, gfx950) launchers. Each 16-byte line holds 8 bytes of payload and two 4-byte flags; the
  * flags carry cross-rank sync, so no GPU barrier is needed. Staging uses the LL
  * region (nccl_dda_detail::ddaLLRegion): the scratch on fabric; on IPC the top
  * kDdaIpcLLRegionBytes of the scratch, peer-table entries [kDdaNranks, 2*kDdaNranks).

@@ -20,7 +20,7 @@
 
 #include "../common/DdaFabricTestHelpers.hpp"
 #include "algorithms/dda/DdaCollSeams.h"
-#include "algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll.h"
+#include "algorithms/dda/reduce_scatter/reduce_scatter_dda_ll.h"
 
 #include "fakes/param_redirect.h"
 

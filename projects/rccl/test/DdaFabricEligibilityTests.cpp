@@ -13,7 +13,7 @@
 #include "algorithms/dda/all_reduce/dda_all_reduce.h"
 #include "algorithms/dda/alltoall/dda_alltoall.h"
 #include "algorithms/dda/reduce_scatter/dda_reduce_scatter.h"
-#include "algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll.h"
+#include "algorithms/dda/reduce_scatter/reduce_scatter_dda_ll.h"
 #include "algorithms/dda/fabric/fabric_gpu_barrier.h"
 #include "graph.h"
 #include "gtest/gtest.h"
@@ -476,7 +476,7 @@ TEST_F(DdaFabricEligibilityTest, AllGather_InvalidDatatypeDispatch)
 
 namespace
 {
-// Mirrors ddaLLAgSlotPkts in all_gather_dda_fabric_ll.h: the bank splits across
+// Mirrors ddaLLAgSlotPkts in all_gather_dda_ll.h: the bank splits across
 // ranks, and each 16B packet of a slot carries 8B of payload.
 size_t ddaLLAgPerRankCapBytes(int nRanks, size_t scratchBytes)
 {

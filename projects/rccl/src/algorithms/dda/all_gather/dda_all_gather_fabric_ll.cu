@@ -7,7 +7,7 @@
 
 #include "algorithms/dda/all_gather/dda_all_gather.h"
 
-#include "algorithms/dda/all_gather/all_gather_dda_fabric_ll.h"
+#include "algorithms/dda/all_gather/all_gather_dda_ll.h"
 #include "checks.h"
 #include "comm.h"
 #include "rccl_common.h"
@@ -97,7 +97,7 @@ static ncclResult_t ncclAllGatherDdaFabricLLTyped(
                           epochDev, epochLen, bankSize, params);
   };
   // In place (sendbuff is recvbuff's self slot), the kInPlace instance reads it through recvbuff
-  // (all_gather_dda_fabric_ll.h).
+  // (all_gather_dda_ll.h).
   const bool inPlace = static_cast<const char*>(recvbuff) + (size_t)comm->rank * perRankBytes == sendbuff;
   // NRANKS_CT 4/8: unrolled; 0: runtime fallback.
   switch (nRanks) {

@@ -5,7 +5,7 @@
  ************************************************************************/
 
 // Host-only microtests for src/algorithms/dda/all_gather/dda_all_gather_fabric_ll.cu: eligibility against the LL
-// threshold and the per-rank slot of all_gather_dda_fabric_ll.h, the block-per-peer grid, and the launch.
+// threshold and the per-rank slot of all_gather_dda_ll.h, the block-per-peer grid, and the launch.
 
 #include <gtest/gtest.h>
 

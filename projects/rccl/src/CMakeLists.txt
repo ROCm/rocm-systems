@@ -167,8 +167,8 @@ set(SRC_FILES
   algorithms/dda/device/dda_kernel_params.h
   algorithms/dda/all_gather/all_gather_dda.h
   algorithms/dda/all_gather/all_gather_dda_fabric.h
-  algorithms/dda/all_gather/all_gather_dda_fabric_ll.h
   algorithms/dda/all_gather/all_gather_dda_fabric_ll128.h
+  algorithms/dda/all_gather/all_gather_dda_ll.h
   algorithms/dda/all_reduce/all_reduce_dda.h
   algorithms/dda/all_reduce/all_reduce_dda_fabric.h
   algorithms/dda/all_reduce/all_reduce_dda_fabric_ll128.h
@@ -181,14 +181,14 @@ set(SRC_FILES
   algorithms/dda/alltoall/alltoall_dda.h
   algorithms/dda/alltoall/alltoall_dda_fabric.h
   algorithms/dda/alltoall/alltoall_dda_fabric_tdm.h
-  algorithms/dda/alltoall/alltoall_dda_fabric_ll.h
   algorithms/dda/alltoall/alltoall_dda_fabric_ll128.h
-  algorithms/dda/broadcast/broadcast_dda_fabric_ll.h
+  algorithms/dda/alltoall/alltoall_dda_ll.h
   algorithms/dda/broadcast/broadcast_dda_fabric_ll128.h
+  algorithms/dda/broadcast/broadcast_dda_ll.h
   algorithms/dda/reduce_scatter/reduce_scatter_dda.h
   algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric.h
-  algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll.h
   algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll128.h
+  algorithms/dda/reduce_scatter/reduce_scatter_dda_ll.h
   algorithms/gin/gin_all_gather.h
   algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll128_peerpar.h
   algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll_spread.h

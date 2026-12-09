@@ -1,10 +1,10 @@
 /*************************************************************************
  * Copyright (c) 2026, Advanced Micro Devices, Inc. All rights reserved.
  *
- * LL-protocol all-gather device kernel for the DDA path. Each 16-byte line holds
- * 8 bytes of payload and two 4-byte flags; the flags carry cross-rank sync, so
- * no GPU barrier is needed. Staging uses the LL-region peer table: the main DDA
- * scratch on fabric, or the separate LL region after the Simple scratch on IPC.
+ * LL-protocol all-gather device kernel for the DDA path, shared by the fabric (gfx1250) and the single-node IPC
+ * (gfx942, gfx950) launchers. Each 16-byte line holds 8 bytes of payload and two 4-byte flags; the flags carry
+ * cross-rank sync, so no GPU barrier is needed. Staging uses the LL-region peer table: the main DDA scratch on
+ * fabric, or the separate LL region after the Simple scratch on IPC.
  *
  * See LICENSE.txt for license information.
  ************************************************************************/
