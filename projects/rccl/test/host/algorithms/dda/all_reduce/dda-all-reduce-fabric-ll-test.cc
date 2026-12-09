@@ -32,6 +32,7 @@ void* const kSendbuff = reinterpret_cast<void*>(0x1000);
 void* const kRecvbuff = reinterpret_cast<void*>(0x2000);
 const hipStream_t kStream = reinterpret_cast<hipStream_t>(0x88);
 const hipEvent_t kStopEvent = reinterpret_cast<hipEvent_t>(0x77);
+uint64_t* const kReadMarks = reinterpret_cast<uint64_t*>(0x3000);
 // An LL128 slice carries 1920 payload bytes in 2 KiB on the wire.
 constexpr size_t kSliceData = 1920;
 constexpr size_t kSliceWire = 2048;
@@ -1234,6 +1235,7 @@ class DdaAllReduceFabricLLGfx1250Microtest : public DdaAllReduceFabricLLMicrotes
     g_rcclDdaFabricNarrowThreads = [](const ncclComm* c) { return c->nRanks <= 16 ? 256 : 0; };
     comm().WarpSize = 32;
     comm().ddaScratchBytes = 1u << 30;
+    comm().ddaReadMarksDev = kReadMarks;
     // The gfx1250 tables' AllReduce LL128 tier: on at every rank count.
     g_rcclDdaLL128Threshold = [](const ncclComm*, ncclFunc_t func) {
       return func == ncclFuncAllReduce ? size_t{256} << 20 : 0;
@@ -1452,7 +1454,7 @@ TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParOneShotGridAndSplit) {
     EXPECT_EQ(Reported(c.nRanks, c.bytes), c.blocks) << c.nRanks << " " << c.bytes;
     EXPECT_EQ(launch.sharedMemBytes, c.threads / 32 * kSliceWire) << "a wire slice of LDS a warp";
     // The split-send kernel takes the team blocks after the one-shot's arguments; without a split they are the grid.
-    ASSERT_EQ(launch.args.size(), c.split ? 12u : 11u);
+    ASSERT_EQ(launch.args.size(), c.split ? 13u : 11u);
     EXPECT_EQ(launch.Arg<size_t>(3), c.bytes);
     EXPECT_EQ(launch.Arg<size_t>(8), (c.bytes + kSliceData - 1) / kSliceData);
     EXPECT_EQ(launch.Arg<size_t>(9), size_t{1} << 29);
@@ -1552,10 +1554,11 @@ TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParInPlaceLaunchesTheSplit
   EXPECT_EQ(inPlace.grid.x, 18u);  // 3 team blocks + 15 one-block columns
   EXPECT_EQ(inPlace.block.x, 512u);
   EXPECT_EQ(inPlace.sharedMemBytes, 512 / 32 * kSliceWire);
-  ASSERT_EQ(inPlace.args.size(), 12u);
+  ASSERT_EQ(inPlace.args.size(), 13u);
   EXPECT_EQ(inPlace.Arg<bf16*>(1), kRecvbuff);
   EXPECT_EQ(inPlace.Arg<const bf16*>(2), kRecvbuff);
   EXPECT_EQ(inPlace.Arg<int>(11), 3);
+  EXPECT_EQ(inPlace.Arg<uint64_t*>(12), kReadMarks);
   EXPECT_EQ(Reported(16, 4 << 10), 18u);
   EXPECT_EQ(Reported(32, 128 << 10), 224u);
 }
@@ -1598,7 +1601,7 @@ TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParUnalignedBuffersKeepThe
   const DdaLaunch& inPlace = RunOneLL((4 << 10) / sizeof(bf16), ncclBfloat16, {}, kRecvbuffOff8, kRecvbuffOff8);
   EXPECT_EQ(inPlace.kernel, (LL128SplitSendPP<bf16, 0, false>()));
   EXPECT_EQ(inPlace.grid.x, 18u);
-  ASSERT_EQ(inPlace.args.size(), 12u);
+  ASSERT_EQ(inPlace.args.size(), 13u);
   EXPECT_EQ(inPlace.Arg<int>(11), 3);
 }
 
@@ -1620,7 +1623,7 @@ TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParInPlaceTakesTheOutOfPla
     const DdaLaunch inPlace = RunBytesInPlace(p.nRanks, p.bytes);
     EXPECT_EQ(inPlace.kernel, (LL128SplitSendPP<bf16, 0>())) << p.nRanks << " " << p.bytes;
     EXPECT_EQ(inPlace.grid.x, p.blocks) << p.nRanks << " " << p.bytes;
-    ASSERT_EQ(inPlace.args.size(), 12u) << p.nRanks << " " << p.bytes;
+    ASSERT_EQ(inPlace.args.size(), 13u) << p.nRanks << " " << p.bytes;
     EXPECT_EQ(inPlace.Arg<int>(11), p.teamBlocks) << p.nRanks << " " << p.bytes;
     EXPECT_EQ(Reported(p.nRanks, p.bytes), p.blocks) << p.nRanks << " " << p.bytes;
   }
@@ -1710,7 +1713,7 @@ TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParOneShotTakesExactly4MiB
   const DdaLaunch& launch = RunBytes(17, 256 << 10);
   EXPECT_EQ(launch.kernel, (LL128SplitSendPP<bf16, 0>()));
   EXPECT_EQ(launch.grid.x, 281u);
-  ASSERT_EQ(launch.args.size(), 12u);
+  ASSERT_EQ(launch.args.size(), 13u);
   EXPECT_EQ(launch.Arg<int>(11), 137);
   EXPECT_EQ(RunBytes(17, (256 << 10) + 16).kernel, LLTypeTier(true, ncclBfloat16, 17));
 }

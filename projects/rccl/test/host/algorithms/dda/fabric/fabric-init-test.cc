@@ -112,6 +112,7 @@ void ExpectNoFabricResources(const ncclComm& comm) {
   EXPECT_EQ(comm.ddaFabricBarrierState, nullptr);
   EXPECT_EQ(comm.ddaLLEpochDev, nullptr);
   EXPECT_EQ(comm.ddaLLEpochLen, 0);
+  EXPECT_EQ(comm.ddaReadMarksDev, nullptr);
 }
 
 // Fini does not reset ddaFabricMaxBlocks, so Fini tests skip it.
@@ -408,7 +409,7 @@ TEST_F(FabricInitCommInitMicrotest, CommInit_AllSucceed_PeerTablesHoldOwnScratch
   EXPECT_EQ(peerSlots.size(), static_cast<size_t>(kNRanks - 1));
 }
 
-TEST_F(FabricInitCommInitMicrotest, CommInit_AllSucceed_ZeroesScratchAndEpochCells) {
+TEST_F(FabricInitCommInitMicrotest, CommInit_AllSucceed_ZeroesScratchEpochCellsAndReadMarks) {
   // ncclCuMemAlloc already zero-fills the new scratch and syncs its stream, and
   // the emulator returns one stream address for every create. Memsets and syncs
   // go in one list so both of init's fills must land on one stream after its
@@ -458,6 +459,11 @@ TEST_F(FabricInitCommInitMicrotest, CommInit_AllSucceed_ZeroesScratchAndEpochCel
     return step.step == Step::Memset && step.dst == comm_->ddaScratch && step.value == 0 &&
            step.bytes == static_cast<size_t>(kScratchBytes) && step.stream == epoch->stream;
   })) << "scratch not zeroed on the epoch stream within the synchronized fill";
+  ASSERT_NE(comm_->ddaReadMarksDev, nullptr);
+  EXPECT_TRUE(std::any_of(fillStart, fillSync, [&](const FillStep& step) {
+    return step.step == Step::Memset && step.dst == comm_->ddaReadMarksDev && step.value == 0 &&
+           step.bytes == dda::common::kDdaReadMarkBytes && step.stream == epoch->stream;
+  })) << "read marks not zeroed on the epoch stream within the synchronized fill";
 }
 
 TEST_F(FabricInitCommInitMicrotest, CommInit_AllSucceed_BarrierUsesCommGeometry) {
@@ -788,6 +794,21 @@ INSTANTIATE_TEST_SUITE_P(
                    FailWhen(
                        g_hipMemsetAsync,
                        [](void*, int, size_t bytes, hipStream_t) { return bytes == kEpochBytes; },
+                       hipErrorInvalidValue);
+                 },
+                 true},
+        FailCase{"ReadMarkAlloc",
+                 [] {
+                   FailWhen(
+                       g_hipMalloc, [](void**, size_t size) { return size == dda::common::kDdaReadMarkBytes; },
+                       hipErrorOutOfMemory);
+                 },
+                 true},
+        FailCase{"ReadMarkZeroing",
+                 [] {
+                   FailWhen(
+                       g_hipMemsetAsync,
+                       [](void*, int, size_t bytes, hipStream_t) { return bytes == dda::common::kDdaReadMarkBytes; },
                        hipErrorInvalidValue);
                  },
                  true},

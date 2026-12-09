@@ -144,7 +144,7 @@ __global__ void WriteMarks(uint64_t* marks, size_t count, uint64_t flag) {
 
 // The kernel of c over T: the NRANKS_CT N instance, with kAligned=false the one for buffers off 16 B.
 template <typename T, int N, bool kAligned>
-void launch(const Case& c, T** scratch, T* recv, const T* send, uint32_t* epoch, uint32_t* abortFlag,
+void launch(const Case& c, T** scratch, T* recv, const T* send, uint32_t* epoch, uint32_t* abortFlag, uint64_t* marks,
             hipStream_t stream) {
   const DdaKernelParams params{abortFlag};
   const size_t bank = bankBytes(c.kind, c.nRanks, c.bytes);
@@ -169,7 +169,7 @@ void launch(const Case& c, T** scratch, T* recv, const T* send, uint32_t* epoch,
     case Kind::kSplitSend:
       hipLaunchKernelGGL((dda::common::ddaAllReduceFlatLL128PeerParSplitSend<T, N, kAligned>), dim3(c.grid),
                          dim3(c.block), lds, stream, scratch, recv, send, c.bytes, c.self, c.nRanks, epoch,
-                         (int)kMaxGrid, n, bank, params, c.teamBlocks);
+                         (int)kMaxGrid, n, bank, params, c.teamBlocks, marks);
       break;
     default:
       hipLaunchKernelGGL((dda::common::ddaAllReduceTwoShotLL128PeerPar<T, N, kAligned>), dim3(c.grid), dim3(c.block),
@@ -228,6 +228,7 @@ class DdaAllReduceFabricLL128PeerPar : public DeviceTestBase {
     HIP_CHECK(hipMemset(recvBuf_->ptr, kUntouched, recvBuf_->count));
     epoch_.copyFrom(std::vector<uint32_t>(kMaxGrid, kFlag - 1));
     abort_.upload(abortFlag);
+    marks_.zero();
 
     uint64_t* self = reinterpret_cast<uint64_t*>(scratch_[(size_t)c_.self].ptr);
     publish(self, copies(), skip);
@@ -288,13 +289,13 @@ class DdaAllReduceFabricLL128PeerPar : public DeviceTestBase {
     const T* send = reinterpret_cast<const T*>(sendBuf_->ptr + sendOffset_);
     switch (c_.ct) {
       case 4:
-        launch<T, 4, kAligned>(c_, scratch, recv, send, epoch_.ptr, abort_.ptr, stream);
+        launch<T, 4, kAligned>(c_, scratch, recv, send, epoch_.ptr, abort_.ptr, marks_.ptr, stream);
         break;
       case 8:
-        launch<T, 8, kAligned>(c_, scratch, recv, send, epoch_.ptr, abort_.ptr, stream);
+        launch<T, 8, kAligned>(c_, scratch, recv, send, epoch_.ptr, abort_.ptr, marks_.ptr, stream);
         break;
       default:
-        launch<T, 0, kAligned>(c_, scratch, recv, send, epoch_.ptr, abort_.ptr, stream);
+        launch<T, 0, kAligned>(c_, scratch, recv, send, epoch_.ptr, abort_.ptr, marks_.ptr, stream);
         break;
     }
     HIP_CHECK(hipGetLastError());
@@ -386,13 +387,10 @@ class DdaAllReduceFabricLL128PeerPar : public DeviceTestBase {
     }
   }
 
-  // The split send's read marks in my own slot of my scratch, bank 0: word s * (nRanks - 1) + col.
+  // The split send's read marks: word s * (nRanks - 1) + col of the read-mark buffer.
   std::vector<uint64_t> readMarks() const {
-    const size_t words = slotWords(c_.kind, c_.nRanks, c_.bytes);
-    const std::vector<uint8_t> bytes = scratch_[(size_t)c_.self].copyTo();
-    std::vector<uint64_t> marks(slices(c_.bytes) * (size_t)(c_.nRanks - 1));
-    std::memcpy(marks.data(), bytes.data() + (size_t)c_.self * words * sizeof(uint64_t),
-                marks.size() * sizeof(uint64_t));
+    std::vector<uint64_t> marks = marks_.copyTo();
+    marks.resize(slices(c_.bytes) * (size_t)(c_.nRanks - 1));
     return marks;
   }
 
@@ -482,8 +480,6 @@ class DdaAllReduceFabricLL128PeerPar : public DeviceTestBase {
     c_.grid = (unsigned)c_.teamBlocks;
     reset(0);
     const size_t markCount = slices(c_.bytes) * (size_t)(c_.nRanks - 1);
-    uint64_t* marks = reinterpret_cast<uint64_t*>(scratch_[(size_t)c_.self].ptr) +
-                      (size_t)c_.self * slotWords(c_.kind, c_.nRanks, c_.bytes);
     std::vector<uint8_t> input(messageBytes(c_));
     hipStream_t kernelStream = nullptr;
     hipStream_t sideStream = nullptr;
@@ -501,7 +497,7 @@ class DdaAllReduceFabricLL128PeerPar : public DeviceTestBase {
                               sideStream));
     HIP_EXPECT(hipStreamSynchronize(sideStream));
     const uint64_t flag = ((uint64_t)kFlag << 32) | kFlag;
-    hipLaunchKernelGGL(WriteMarks, dim3(1), dim3(256), 0, sideStream, marks, markCount, flag);
+    hipLaunchKernelGGL(WriteMarks, dim3(1), dim3(256), 0, sideStream, marks_.ptr, markCount, flag);
     HIP_EXPECT(hipGetLastError());
     HIP_EXPECT(hipStreamSynchronize(sideStream));
     const bool finished = finishOrAbort(kernelStream, sideStream);
@@ -525,6 +521,7 @@ class DdaAllReduceFabricLL128PeerPar : public DeviceTestBase {
   std::unique_ptr<DeviceBuffer<uint8_t>> recvBuf_;
   DeviceBuffer<uint32_t> epoch_{kMaxGrid};
   DeviceBuffer<uint32_t> abort_{1};
+  DeviceBuffer<uint64_t> marks_{dda::common::kDdaReadMarkWords};  // the read marks, as fabric init sizes them
 };
 
 // Inexact float sums pin the fold order.

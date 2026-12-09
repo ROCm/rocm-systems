@@ -263,6 +263,10 @@ constexpr size_t kDdaArLL128PeerParMinEgress = 832 * 1024;
 constexpr size_t kDdaArLL128PeerParMaxSpreadShard = 16 * 1024;
 // Smallest shard the LL128 peer-parallel two-shot takes past kDdaArLL128PeerParMaxEgress; below it the spread wins.
 constexpr size_t kDdaArLL128PeerParTwoShotMinShard = 128 * 1024;
+// Split-send marks: slices * (nRanks - 1) <= egress / 1920 B + nRanks - 1, on at most two rounds of 16 ranks.
+static_assert(ddaLL128Slices(kDdaArLL128PeerParMaxEgress) + kDdaArLL128PeerParMaxRankRounds *
+                  (size_t)dda::common::kDdaLL128ArPeerMaxWarps <= dda::common::kDdaReadMarkWords,
+              "the split send's read marks must fit kDdaReadMarkBytes");
 
 // The LL128 tiers' kernel choice and grid (defined with their launchers below); the LL tier's LL128 picks reuse both.
 static bool ddaArLL128PeerPar(const ncclComm* comm, size_t bytes, bool oneShot, rcclDdaLaunchCap cap);
@@ -384,7 +388,7 @@ static DdaArLL128Kernel<T> ddaArLL128TwoShotKernel(int nRanks, int wire, bool pe
 // Signature of the LL128 peer-parallel one-shot with the split send.
 template <typename T>
 using DdaArLL128SplitKernel = void (*)(T* const*, T*, const T*, size_t, int, int, uint32_t*, int, size_t, size_t,
-                                       dda::common::DdaKernelParams, int);
+                                       dda::common::DdaKernelParams, int, uint64_t*);
 
 // This rank's split-send instance, aligned or any-address as the LL128 tiers pick theirs (ddaPickAligned).
 template <typename T>
@@ -423,7 +427,8 @@ static ncclResult_t ddaArLLTierLL128Launch(const DdaArLLTierLaunch& launch, cons
   if (launch.split) {
     hipExtLaunchKernelGGL(ddaArLL128SplitSendKernel<T>(nRanks, aligned), launch.grid, launch.block, lds, stream,
                           /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers, out, in, payload, comm->rank, nRanks,
-                          comm->ddaLLEpochDev, comm->ddaLLEpochLen, slices, bankSize, params, launch.teamBlocks);
+                          comm->ddaLLEpochDev, comm->ddaLLEpochLen, slices, bankSize, params, launch.teamBlocks,
+                          comm->ddaReadMarksDev);
   } else {
     const DdaArLL128Kernel<T> kernel =
       twoShot ? ddaArLL128TwoShotKernel<T>(nRanks, dda::common::kDdaLL128WireCoop, /*peerPar=*/true, aligned) :

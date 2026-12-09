@@ -96,8 +96,8 @@ __device__ __forceinline__ bool ddaLL128ArPeerPoll(const uint64_t* wire, uint64_
 }
 
 // The split send's in-place guard: a team block unpacks slice s over sendbuff bytes the sender columns read, so the
-// unpack waits for every column's read mark. Marks sit in my own slot of my own bank, which no rank sends to, at word
-// s * (nRanks - 1) + col with the call's flag; a stale mark holds an older epoch in both halves, so none needs a reset.
+// unpack waits for every column's read mark, word s * (nRanks - 1) + col of comm->ddaReadMarksDev. Only marks land
+// there, each with its call's flag, so an earlier call's mark never matches and none is reset.
 
 // Marks the slice this sender warp has just read. The release waits for the wave's loads, so all of its lanes' reads
 // of the slice are done before a team warp can see the mark.
@@ -233,7 +233,7 @@ template <typename T, int NRANKS_CT, bool kSplitSend, bool kAligned>
 __device__ __forceinline__ void ddaAllReduceFlatLL128PeerParBlock(
   T* const* __restrict__ peerScratch, T* __restrict__ recvbuff, const T* __restrict__ sendbuff, size_t bytes,
   int selfRank, int nRanksRt, uint32_t* __restrict__ epochDev, int epochLen, size_t slicesTotal, size_t bankSize,
-  DdaKernelParams params, int& aborted, int teamBlocks) {
+  DdaKernelParams params, int& aborted, int teamBlocks, uint64_t* __restrict__ readMarks) {
   // One wire slice per warp: the copy it parked this round.
   DdaLL128Pair (*lds)[kDdaLL128PairsPerSlice] = ddaLL128ArPeerLds();
 
@@ -273,8 +273,6 @@ __device__ __forceinline__ void ddaAllReduceFlatLL128PeerParBlock(
   // The split send's read marks, in place only. The buffers are __restrict__, so compare addresses, not pointers.
   const bool inPlace =
     kSplitSend && reinterpret_cast<uintptr_t>(sendbuff) == reinterpret_cast<uintptr_t>(recvbuff);
-  uint64_t* readMarks =
-    reinterpret_cast<uint64_t*>(peerScratch[selfRank]) + bankWords + (uint64_t)selfRank * (uint64_t)slotWords;
 
   if constexpr (kSplitSend) {
     // Sender column: skips phase 2's barriers. In place it marks a slice read before the slice's wire stores, so the
@@ -377,20 +375,22 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
   __shared__ int aborted;
   ddaAllReduceFlatLL128PeerParBlock<T, NRANKS_CT, false, kAligned>(peerScratch, recvbuff, sendbuff, bytes, selfRank,
                                                                    nRanksRt, epochDev, epochLen, slicesTotal, bankSize,
-                                                                   params, aborted, (int)gridDim.x);
+                                                                   params, aborted, (int)gridDim.x, nullptr);
 }
 
 // ddaAllReduceFlatLL128PeerPar with the split send: blocks [0, teamBlocks) fold, the rest are the sender columns.
+// readMarks: this rank's read marks, slicesTotal * (nRanks - 1) words.
 template <typename T, int NRANKS_CT, bool kAligned = true>
 __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
   void ddaAllReduceFlatLL128PeerParSplitSend(T* const* __restrict__ peerScratch, T* __restrict__ recvbuff,
                                              const T* __restrict__ sendbuff, size_t bytes, int selfRank, int nRanksRt,
                                              uint32_t* __restrict__ epochDev, int epochLen, size_t slicesTotal,
-                                             size_t bankSize, DdaKernelParams params, int teamBlocks) {
+                                             size_t bankSize, DdaKernelParams params, int teamBlocks,
+                                             uint64_t* __restrict__ readMarks) {
   __shared__ int aborted;
   ddaAllReduceFlatLL128PeerParBlock<T, NRANKS_CT, true, kAligned>(peerScratch, recvbuff, sendbuff, bytes, selfRank,
                                                                   nRanksRt, epochDev, epochLen, slicesTotal, bankSize,
-                                                                  params, aborted, teamBlocks);
+                                                                  params, aborted, teamBlocks, readMarks);
 }
 
 // LL128 peer-parallel two-shot all-reduce kernel. Same contract and scratch

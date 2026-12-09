@@ -334,6 +334,10 @@ constexpr size_t ddaBankSize(size_t bytes) {
   return (bytes / 2) / 128 * 128;
 }
 
+// The LL128 split send's read marks: a local buffer outside the scratch, where no LL, LL128, Simple or CE store lands.
+constexpr size_t kDdaReadMarkBytes = (size_t)32 * 1024;
+constexpr size_t kDdaReadMarkWords = kDdaReadMarkBytes / sizeof(uint64_t);
+
 // Per-rank slot carved out of a bank, counted in whatever unit the protocol
 // addresses the wire with -- 16B packets for LL, 8B words for LL128. `div` folds
 // the unit size, the rank count, and the number of staging areas the tier puts
