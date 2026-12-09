@@ -241,9 +241,8 @@ class EccLookupTest : public ::testing::Test {
 };
 
 TEST_F(EccLookupTest, AGpuThatIsNoLongerListedReadsNotFound) {
-  // RDC_FI_ECC_UMC_CE goes through get_ecc(), RDC_FI_ECC_UMC_DE through get_ecc_deferred(),
-  // RDC_FI_ECC_CORRECT_TOTAL through get_ecc_total() and RDC_FI_ECC_DEFERRED_TOTAL through
-  // get_ecc_deferred_total().
+  // RDC_FI_ECC_UMC_CE and RDC_FI_ECC_UMC_DE go through get_ecc(), RDC_FI_ECC_CORRECT_TOTAL and
+  // RDC_FI_ECC_DEFERRED_TOTAL through get_ecc_total().
   for (rdc_field_t field : {RDC_FI_ECC_UMC_CE, RDC_FI_ECC_UMC_DE, RDC_FI_ECC_CORRECT_TOTAL,
                             RDC_FI_ECC_DEFERRED_TOTAL}) {
     g_gpu_listed_until = INT_MAX;
