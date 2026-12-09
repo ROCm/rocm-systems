@@ -269,4 +269,6 @@ number.
 
   * PC sampling now only shows assembly instructions collected in our record of pc samples and not all instructions of compiled code are represented.
   * Source information requires the target app to be built with debug info (for example ``hipcc -g``). Without it, samples map to assembly only: profile mode captures no source files, and the ``Source`` column of the per-kernel CSV is empty.
+  * Profile an optimized build. ``-O0`` builds are not supported. Code built at ``-O0`` runs very differently from optimized code, so its hot instructions and stalls are not the ones to tune.
+  * At ``-O0``, the compiler keeps device functions such as ``__syncthreads`` as separate functions that the kernel calls. Samples in these functions count toward the kernel, and their counts are correct, but they have no instruction text or source line.
   * The ``Source`` column can show ``?`` instead of a line number, such as ``kernel.cpp:?``. The compiler does this when it builds one instruction from several source lines. To find the source of such an instruction, look at the source lines of the instructions it depends on. For example, a wait instruction such as ``s_waitcnt`` depends on earlier memory and LDS operations, such as ``global_*``, ``buffer_*``, ``s_load*`` or ``ds_*`` instructions.

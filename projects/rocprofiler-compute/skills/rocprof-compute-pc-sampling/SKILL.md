@@ -83,7 +83,12 @@ and must be a power of two. Host-trap intervals are in microseconds.
 Samples always map to the kernel's assembly. Mapping assembly back to a source
 line requires debug info in the application, for example `hipcc -g`. Without
 it, the `Source` column in CSV output is empty.
-Keep optimization flags on; profiling a `-O0` build measures the wrong program.
+Keep optimization flags on; profiling a `-O0` build measures the wrong program,
+and `-O0` is not supported. At `-O0`, device functions such as `__syncthreads`
+stay separate functions that the kernel calls. Their samples count toward the
+kernel with correct counts, but they have no ISA or source line. Before ROCm
+10.4, those samples had ISA and a source line, but their source file was not
+exported.
 
 Ask about the build before collecting, because rebuilding afterwards means
 re-profiling.
