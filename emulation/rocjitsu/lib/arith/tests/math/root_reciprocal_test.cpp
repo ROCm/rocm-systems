@@ -61,6 +61,55 @@ TEST(RdnaSqrtF32, NullStatusRejectsMode3WithoutWrites) {
   check_sqrt_null_status<64>(rj_arith_v_sqrt_f32_w64_gfx12, 0);
 }
 
+namespace {
+
+// The exact FP32 RCP/RSQ/SQRT backends skip the sparse correction lookup unless
+// a lane's polynomial residual falls inside a narrow guard window, and repair a
+// short list of single-multiply boundary deltas by hand. Both are claims about
+// the whole index space, which sampled keys cannot gate: sweep every index and
+// require each CPU level to reproduce the scalar model exactly.
+template <typename Call> void check_every_index(Call call, uint32_t indices) {
+  const std::vector<uint64_t> cpus = rocjitsu::arith::test::supported_cpu_levels();
+  if (cpus.size() < 2) {
+    GTEST_SKIP() << "no SIMD backend on this host";
+  }
+  for (uint32_t base = 0; base < indices; base += 32) {
+    uint32_t input[32], expected[32];
+    for (int lane = 0; lane < 32; ++lane) {
+      input[lane] = 0x3f800000U + base + uint32_t(lane);
+    }
+    const uint32_t *a = input;
+    uint32_t *d = expected;
+    ASSERT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, UINT32_MAX, 0, &d, &a, nullptr),
+              RJ_ARITH_SUCCESS);
+    for (uint64_t cpu : cpus) {
+      uint32_t actual[32];
+      uint32_t *out = actual;
+      ASSERT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | cpu, UINT32_MAX, 0, &out, &a, nullptr),
+                RJ_ARITH_SUCCESS);
+      for (int lane = 0; lane < 32; ++lane) {
+        ASSERT_EQ(actual[lane], expected[lane]) << std::hex << input[lane] << '/' << cpu;
+      }
+    }
+  }
+}
+
+} // namespace
+
+// RCP reads a 23-bit mantissa index.
+TEST(MathRcpF32W32Gfx12, EveryIndexMatchesModel) {
+  check_every_index(rj_arith_v_rcp_f32_w32_gfx12, 1U << 23);
+}
+
+// RSQ and SQRT read a 24-bit index: mantissa plus exponent parity.
+TEST(MathRsqF32W32Gfx12, EveryIndexMatchesModel) {
+  check_every_index(rj_arith_v_rsq_f32_w32_gfx12, 1U << 24);
+}
+
+TEST(MathSqrtF32W32Gfx12, EveryIndexMatchesModel) {
+  check_every_index(rj_arith_v_sqrt_f32_w32_gfx12, 1U << 24);
+}
+
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathSqrtF32W32Gfx11, Arithmetic) {
   rocjitsu::arith::test::check_unary<32, false, false>(rj_arith_v_sqrt_f32_w32, 4);

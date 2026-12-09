@@ -67,12 +67,10 @@ inline U8 scale_2_64(U8 magnitude) {
 }
 #endif
 
-// Round x / 2^shift to nearest, ties to even.
-template <typename V> V round_shift(V x, int shift) {
-  const uint64_t half = uint64_t{1} << (shift - 1);
-  V quotient = x >> shift, remainder = x & ((uint64_t{1} << shift) - 1);
-  return quotient +
-         ((V)((remainder > half) | ((remainder == half) & ((quotient & 1ULL) != 0ULL))) & 1ULL);
+// Round x / 2^shift to nearest, ties to even. Bounded inputs leave headroom for the bias.
+template <typename V> [[gnu::always_inline]] inline V round_shift(V x, int shift) {
+  const uint64_t half_m1 = (uint64_t{1} << (shift - 1)) - 1;
+  return (x + half_m1 + ((x >> shift) & 1ULL)) >> shift;
 }
 
 // trans_f64::higher_order; every product has 32-bit factors.
@@ -231,13 +229,26 @@ template <typename V> V output(V value, uint64_t flags, uint32_t mode) {
   return value;
 }
 
-// Evaluate the selected lanes, preserving inactive destination lanes. Sources
-// can alias either destination half, so every write waits for the last load.
+// Commit low 32-bit words of a 64-bit vector directly with an active-lane mask.
+[[gnu::always_inline]] inline void masked_store_words(uint32_t *d, U4 value, uint32_t mask) {
+  auto packed =
+      _mm256_permutevar8x32_epi32((__m256i)value, _mm256_setr_epi32(0, 2, 4, 6, 0, 0, 0, 0));
+  auto vmask = _mm_sllv_epi32(_mm_set1_epi32(int(mask)), _mm_setr_epi32(31, 30, 29, 28));
+  _mm_maskstore_epi32(reinterpret_cast<int *>(d), vmask, _mm256_castsi256_si128(packed));
+}
+#if defined(__AVX512F__)
+[[gnu::always_inline]] inline void masked_store_words(uint32_t *d, U8 value, uint32_t mask) {
+  _mm256_mask_storeu_epi32(d, __mmask8(mask), _mm512_cvtepi64_epi32((__m512i)value));
+}
+#endif
+
+// Evaluate the selected lanes, preserving inactive destination lanes. Both
+// source halves for the current chunk are loaded before either destination half
+// is written, so d[0]/d[1] may alias a[0]/a[1] in any register order.
 template <Fp64 Op, typename V, typename S>
 void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
          const uint32_t *const *a, bool quiet_snan) {
   constexpr int Lanes = sizeof(V) / sizeof(uint64_t);
-  uint32_t result[2][32];
   for (int base = 0; base < 32; base += Lanes) {
     V bits = load(a[0] + base, V{}) | (load(a[1] + base, V{}) << 32);
     if (mode & RJ_ARITH_ALU_ABS_A) {
@@ -250,17 +261,9 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
       bits = choose((V)((bits & ~kSign) < kMinNormal), bits & kSign, bits);
     }
     V value = output(evaluate<Op, V, S>(bits, quiet_snan), flags, mode);
-    store(result[0] + base, value);
-    store(result[1] + base, value >> 32);
-  }
-  for (int reg = 0; reg < 2; ++reg) {
-    for (int lane = 0; lane < 32; lane += 8) {
-      auto mask = _mm256_sllv_epi32(_mm256_set1_epi32(int(exec_mask >> lane)),
-                                    _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24));
-      _mm256_maskstore_epi32(
-          reinterpret_cast<int *>(d[reg] + lane), mask,
-          _mm256_loadu_si256(reinterpret_cast<const __m256i *>(result[reg] + lane)));
-    }
+    uint32_t chunk_mask = exec_mask >> base;
+    masked_store_words(d[0] + base, value, chunk_mask);
+    masked_store_words(d[1] + base, value >> 32, chunk_mask);
   }
 }
 
