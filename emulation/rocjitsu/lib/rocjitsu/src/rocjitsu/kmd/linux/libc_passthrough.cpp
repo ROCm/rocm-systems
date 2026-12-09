@@ -11,7 +11,6 @@
 
 #include <cassert>
 #include <cerrno>
-#include <cstring>
 #include <dlfcn.h>
 #include <sys/mman.h>
 
@@ -193,46 +192,6 @@ int create_scratch_fd(const char *name) {
     return -1;
   }
   return scratch;
-}
-
-int proc_stat_is_exited(int stat_fd) {
-  char buffer[4096];
-  ssize_t bytes;
-  do {
-    bytes = pread(stat_fd, buffer, sizeof(buffer) - 1, 0);
-  } while (bytes < 0 && errno == EINTR);
-  if (bytes < 0) {
-    return errno == ESRCH ? 1 : -errno;
-  }
-  buffer[bytes] = '\0';
-  // comm may itself contain spaces and parentheses. The state follows the final ')'.
-  const char *name_end = std::strrchr(buffer, ')');
-  if (name_end == nullptr || name_end[1] != ' ' || name_end[2] == '\0') {
-    return -EIO;
-  }
-  if (name_end[2] != 'Z' && name_end[2] != 'X') {
-    return 0;
-  }
-  // A thread-group leader can exit before its workers. Field 20 counts all
-  // threads, including the leader until it can be reaped.
-  const char *field = name_end + 2;
-  for (int number = 3; number < 20; ++number) {
-    field = std::strchr(field, ' ');
-    if (!field) {
-      return -EIO;
-    }
-    ++field;
-  }
-  return field[0] == '1' && field[1] == ' ';
-}
-
-int host_pidfd_open(pid_t pid, unsigned int flags) {
-  const auto &host = libc_passthrough();
-  if (host.pidfd_open) {
-    return host.pidfd_open(pid, flags);
-  }
-  auto call = host.syscall ? host.syscall : ::syscall;
-  return call(SYS_pidfd_open, static_cast<long>(pid), static_cast<unsigned long>(flags));
 }
 
 int host_close_range(unsigned int first, unsigned int last, int flags) {

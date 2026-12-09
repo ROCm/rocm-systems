@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <utility>
 
 namespace {
 
@@ -43,6 +44,43 @@ TEST(LdsTest, ZeroRangeMaterializesOnlyAWorkingPrefix) {
   lds.zero_range(512, 256);
   EXPECT_EQ(lds.read32(700), 0u);
   EXPECT_LT(lds.materialized_size_bytes(), lds.size_bytes());
+}
+
+TEST(LdsTest, GrowingReservationsPreserveOldBytesAndZeroEachNewGranule) {
+  Lds lds(21);
+  uint32_t previous = 0;
+  for (uint32_t end : {4096u, 8192u, 12288u, 16384u, 20480u, 21504u}) {
+    lds.materialize_range(previous, 1);
+    ASSERT_EQ(lds.materialized_size_bytes(), end);
+    if (previous != 0) {
+      EXPECT_EQ(lds.read32(previous - 4), previous);
+    }
+    EXPECT_EQ(lds.read32(previous), 0u);
+    EXPECT_EQ(lds.read32(end - 4), 0u);
+    lds.write32(end - 4, end);
+    previous = end;
+  }
+  lds.materialize_range(0, 8192);
+  EXPECT_EQ(lds.read32(4092), 4096u);
+  EXPECT_EQ(lds.read32(8188), 8192u);
+}
+
+TEST(LdsTest, StorageIsIndependentAfterCopyAndReusableAfterMove) {
+  Lds source(8);
+  source.write32(0, 42);
+  Lds copy(source);
+  source.clear();
+  ASSERT_EQ(copy.read32(0), 42u);
+  source = copy;
+  Lds moved(std::move(copy));
+  EXPECT_EQ(copy.materialized_size_bytes(), 0u);
+  copy.write32(0, 12);
+  EXPECT_EQ(moved.read32(0), 42u);
+  moved.clear();
+  EXPECT_EQ(source.read32(0), 42u);
+  source = std::move(copy);
+  EXPECT_EQ(source.read32(0), 12u);
+  EXPECT_EQ(copy.read32(0), 0u);
 }
 
 TEST(LdsTest, ReadsAcrossBackingBoundaryPreserveImplicitZeros) {

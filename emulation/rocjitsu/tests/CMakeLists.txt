@@ -74,6 +74,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(
         libc_passthrough_test
         libc_passthrough_test.cpp
+        ../lib/rocjitsu/src/rocjitsu/kmd/linux/host_calls.cpp
         ../lib/rocjitsu/src/rocjitsu/kmd/linux/libc_passthrough.cpp
     )
     target_include_directories(
