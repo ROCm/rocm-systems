@@ -1207,6 +1207,37 @@ HIP_TEST_CASE(Unit_hipGraphExecChildGraphNodeSetParams_MovedChildGraphOwnershipN
 
     HIP_CHECK(hipGraphDestroy(graph));
   }
+
+  SECTION("A destroyed graph handle is rejected before the ownership check reads it") {
+    // Create everything first, so no new graph can take the destroyed graph's address.
+    hipGraph_t parent, validGraph, staleGraph;
+    HIP_CHECK(hipGraphCreate(&parent, 0));
+    HIP_CHECK(hipGraphCreate(&validGraph, 0));
+    hipGraphExec_t graphExec;
+    HIP_CHECK(hipGraphInstantiate(&graphExec, validGraph, nullptr, nullptr, 0));
+    HIP_CHECK(hipGraphCreate(&staleGraph, 0));
+    HIP_CHECK(hipGraphDestroy(staleGraph));
+
+    hipGraphNode_t childNode;
+    HIP_CHECK_ERROR(hipGraphAddChildGraphNode(&childNode, parent, nullptr, 0, staleGraph),
+                    hipErrorInvalidValue);
+    hipGraphExec_t staleExec;
+    HIP_CHECK_ERROR(hipGraphInstantiate(&staleExec, staleGraph, nullptr, nullptr, 0),
+                    hipErrorInvalidValue);
+    HIP_CHECK_ERROR(hipGraphInstantiateWithFlags(&staleExec, staleGraph, 0),
+                    hipErrorInvalidValue);
+    hipGraphInstantiateParams instantiateParams{};
+    HIP_CHECK_ERROR(hipGraphInstantiateWithParams(&staleExec, staleGraph, &instantiateParams),
+                    hipErrorInvalidValue);
+    hipGraphNode_t errorNode;
+    hipGraphExecUpdateResult updateResult;
+    HIP_CHECK_ERROR(hipGraphExecUpdate(graphExec, staleGraph, &errorNode, &updateResult),
+                    hipErrorInvalidValue);
+
+    HIP_CHECK(hipGraphExecDestroy(graphExec));
+    HIP_CHECK(hipGraphDestroy(validGraph));
+    HIP_CHECK(hipGraphDestroy(parent));
+  }
   #endif  // HT_AMD
 }
 #endif  // HT_AMD || (HT_NVIDIA && CUDA_VERSION >= 12090)
