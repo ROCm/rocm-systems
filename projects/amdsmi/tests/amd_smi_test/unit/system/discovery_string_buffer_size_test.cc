@@ -8,16 +8,19 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
 #include "amd_smi/amdsmi.h"
+#include "amd_smi/impl/amd_smi_processor.h"
 #include "amd_smi/impl/amd_smi_socket.h"
 #include "amd_smi/impl/amd_smi_system.h"
 #include "test_fixture_utils.h"
 
 namespace {
 
+using amd::smi::AMDSmiProcessor;
 using amd::smi::AMDSmiSocket;
 using amd::smi::AMDSmiSystem;
 
@@ -52,6 +55,31 @@ std::vector<char> FilledBuffer() {
   return buf;
 }
 
+// Multi-digit so short buffers cut it. Only the CPU constructors set an index.
+constexpr uint32_t kProcessorIndex = 12345;
+
+// A CPU processor registered with AMDSmiSystem for the life of the object.
+class FakeProcessor {
+ public:
+  FakeProcessor()
+      : processor_(AMDSMI_PROCESSOR_TYPE_AMD_CPU, kProcessorIndex), registration_(&processor_) {}
+
+  amdsmi_processor_handle handle() const { return registration_.handle(); }
+
+ private:
+  ScopedAmdsmiInit init_;
+  AMDSmiProcessor processor_;
+  amd::smi::testing::ScopedProcessorRegistration registration_;
+};
+
+// Expected text comes from a full-size call, so these tests pin the buffer contract, not the
+// index format.
+std::string FullProcessorInfo(amdsmi_processor_handle handle) {
+  auto buf = FilledBuffer();
+  EXPECT_EQ(amdsmi_get_processor_info(handle, buf.size(), buf.data()), AMDSMI_STATUS_SUCCESS);
+  return buf.data();
+}
+
 }  // namespace
 
 TEST(SystemUnit, SocketInfoFitsExactly) {
@@ -78,6 +106,38 @@ TEST(SystemUnit, SocketInfoShortBufferIsInsufficientSize) {
               AMDSMI_STATUS_INSUFFICIENT_SIZE)
         << "truncated socket id reported as SUCCESS, len=" << len;
     EXPECT_EQ(std::string(buf.data()), std::string(kSocketId, len - 1))
+        << "expected a NUL-terminated prefix, len=" << len;
+    EXPECT_EQ(buf[len], kFill) << "wrote past len=" << len;
+  }
+}
+
+TEST(SystemUnit, ProcessorInfoFitsExactly) {
+  FakeProcessor fake;
+  const std::string full = FullProcessorInfo(fake.handle());
+  auto buf = FilledBuffer();
+  EXPECT_EQ(amdsmi_get_processor_info(fake.handle(), full.size() + 1, buf.data()),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(std::string(buf.data()), full);
+}
+
+TEST(SystemUnit, ProcessorInfoZeroLengthIsInval) {
+  FakeProcessor fake;
+  auto buf = FilledBuffer();
+  EXPECT_EQ(amdsmi_get_processor_info(fake.handle(), 0, buf.data()), AMDSMI_STATUS_INVAL)
+      << "len=0 must be rejected, not reported as SUCCESS with nothing written";
+  EXPECT_EQ(buf[0], kFill) << "len=0 must not write to the buffer";
+}
+
+TEST(SystemUnit, ProcessorInfoShortBufferIsInsufficientSize) {
+  FakeProcessor fake;
+  const std::string full = FullProcessorInfo(fake.handle());
+  ASSERT_GT(full.size(), 1U);
+  for (size_t len : {size_t{1}, size_t{2}, full.size()}) {
+    auto buf = FilledBuffer();
+    EXPECT_EQ(amdsmi_get_processor_info(fake.handle(), len, buf.data()),
+              AMDSMI_STATUS_INSUFFICIENT_SIZE)
+        << "truncated processor index reported as SUCCESS, len=" << len;
+    EXPECT_EQ(std::string(buf.data()), full.substr(0, len - 1))
         << "expected a NUL-terminated prefix, len=" << len;
     EXPECT_EQ(buf[len], kFill) << "wrote past len=" << len;
   }
