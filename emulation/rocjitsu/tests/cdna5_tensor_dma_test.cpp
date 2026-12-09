@@ -1475,6 +1475,8 @@ TEST(Gfx1250ExecutionTest, TensorDmaIssueReportsEveryIssuedInstruction) {
   ASSERT_NE(load, nullptr);
   ASSERT_NE(store, nullptr);
   const amdgpu::TensorDmaLdsRange first_element{.address = wf->lds_base(), .bytes = 4};
+  const amdgpu::TensorDmaLdsRange zero_filled_first_element{
+      .address = wf->lds_base(), .bytes = 4, .zero_fill = true};
 
   struct Case {
     const char *name;
@@ -1489,7 +1491,7 @@ TEST(Gfx1250ExecutionTest, TensorDmaIssueReportsEveryIssuedInstruction) {
       {"in-bounds load", 1, 1, false, {first_element}},
       {"in-bounds store", 1, 1, true, {first_element}},
       // A load wholly outside the tensor still zero-fills its tile.
-      {"load outside the tensor", 1, 0, false, {first_element}},
+      {"load outside the tensor", 1, 0, false, {zero_filled_first_element}},
       {"store outside the tensor", 1, 0, true, {}},
       {"NULL load", 0, 1, false, {}},
       {"NULL store", 0, 1, true, {}},
@@ -1523,8 +1525,8 @@ TEST(Gfx1250ExecutionTest, TensorDmaIssueReportsEveryIssuedInstruction) {
 }
 
 // A load covers every element of its tile, zero-filling those outside the
-// tensor; a store covers only in-bounds elements. Here a 3x2 tile overhangs a
-// 2x2 tensor by one column.
+// tensor in runs of their own; a store covers only in-bounds elements. Here a
+// 3x2 tile overhangs a 2x2 tensor by one column.
 TEST(Gfx1250ExecutionTest, TensorDmaIssueCoversTheWholeLoadTileButOnlyInBoundsStoreElements) {
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
@@ -1552,7 +1554,11 @@ TEST(Gfx1250ExecutionTest, TensorDmaIssueCoversTheWholeLoadTileButOnlyInBoundsSt
   }
   ASSERT_EQ(observer.issues.size(), 2u);
   EXPECT_EQ(observer.issues[0].lds_ranges,
-            (std::vector<amdgpu::TensorDmaLdsRange>{{.address = wf->lds_base(), .bytes = 24}}));
+            (std::vector<amdgpu::TensorDmaLdsRange>{
+                {.address = wf->lds_base(), .bytes = 8},
+                {.address = wf->lds_base() + 8, .bytes = 4, .zero_fill = true},
+                {.address = wf->lds_base() + 12, .bytes = 8},
+                {.address = wf->lds_base() + 20, .bytes = 4, .zero_fill = true}}));
   EXPECT_EQ(observer.issues[1].lds_ranges,
             (std::vector<amdgpu::TensorDmaLdsRange>{{.address = wf->lds_base(), .bytes = 8},
                                                     {.address = wf->lds_base() + 12, .bytes = 8}}));

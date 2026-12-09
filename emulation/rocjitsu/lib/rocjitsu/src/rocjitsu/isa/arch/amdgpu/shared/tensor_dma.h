@@ -781,9 +781,9 @@ inline bool materialize_observed_addresses(const void *context, std::span<uint64
 }
 
 /// @brief Merge the LDS bytes a transfer touches into runs, in element order.
-/// @details Loads write every element; out-of-tensor elements are zero-filled.
-/// Stores read only in-bounds elements. Bytes outside the wave's LDS allocation
-/// are omitted.
+/// @details Loads write every element; out-of-tensor elements are zero-filled,
+/// in runs marked zero_fill that do not merge with copied elements. Stores read
+/// only in-bounds elements. Bytes outside the wave's LDS allocation are omitted.
 inline std::vector<TensorDmaLdsRange> tensor_dma_lds_ranges(const TensorDmaState &state) {
   if (state.dense_lds_base) {
     return {
@@ -796,10 +796,13 @@ inline std::vector<TensorDmaLdsRange> tensor_dma_lds_ranges(const TensorDmaState
     if (lds_bytes == 0 || (state.store_from_lds && !element.in_bounds)) {
       continue;
     }
-    if (!ranges.empty() && ranges.back().address + ranges.back().bytes == element.lds_address) {
+    const bool zero_fill = !state.store_from_lds && !element.in_bounds;
+    if (!ranges.empty() && ranges.back().address + ranges.back().bytes == element.lds_address &&
+        ranges.back().zero_fill == zero_fill) {
       ranges.back().bytes += lds_bytes;
     } else {
-      ranges.push_back({.address = element.lds_address, .bytes = lds_bytes});
+      ranges.push_back(
+          {.address = element.lds_address, .bytes = lds_bytes, .zero_fill = zero_fill});
     }
   }
   return ranges;
