@@ -610,6 +610,17 @@ int stagingResolveNumChannelsForTransfer(const StagingTransferDescriptor* desc) 
   return clampNumChannels(STAGING_DEFAULT_NUM_CHANNELS);
 }
 
+int stagingPoolCapacityChannels(bool pipe, bool pipeHostRma, int requestedChannels) {
+  const ReshardStagingRuntimeConfig& config = reshardGetStagingRuntimeConfig();
+  if (pipeHostRma && !config.numChannelsExplicit) {
+    /* The adaptive layout adds only control regions past the default channel count. An explicit channel size
+     * makes every channel carry data, so the pool stays at the default count. */
+    return config.channelDataSizeExplicit ? STAGING_PIPE_HOST_RMA_DEFAULT_NUM_CHANNELS : STAGING_MAX_CHANNELS;
+  }
+  if (pipe && !config.numChannelsFixed) return STAGING_MAX_CHANNELS;
+  return requestedChannels;
+}
+
 /* ======================================================================
  * stagingPrepareTransfer
  * ====================================================================*/

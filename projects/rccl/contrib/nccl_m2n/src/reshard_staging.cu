@@ -2913,17 +2913,8 @@ extern "C" ncclResult_t ncclReshard(ncclM2nHandle_t handle, ncclComm_t comm, con
     desc.controlSlot = persistentControlSlot;
   }
   StagingBufferState* staging = nullptr;
-  const ReshardStagingRuntimeConfig& stagingConfig = reshardGetStagingRuntimeConfig();
-  /* The adaptive Host-RMA layout keeps its data capacity whatever the channel count, so it can hold every
-   * channel an edge coloring may need. */
-  const bool hostRmaAdaptive =
-    pipeHostRma && !stagingConfig.numChannelsExplicit && !stagingConfig.channelDataSizeExplicit;
   const int stagingPoolCapacityChannels =
-    hostRmaAdaptive ? STAGING_MAX_CHANNELS :
-    (pipeHostRma && !stagingConfig.numChannelsExplicit) ?
-                      std::max(STAGING_PIPE_HOST_RMA_DEFAULT_NUM_CHANNELS, requestedStagingNumCtas) :
-    (copyAlgo == RESHARD_COPY_ALGO_PIPE && !stagingConfig.numChannelsFixed) ? STAGING_MAX_CHANNELS :
-                                                                              requestedStagingNumCtas;
+    ::stagingPoolCapacityChannels(copyAlgo == RESHARD_COPY_ALGO_PIPE, pipeHostRma, requestedStagingNumCtas);
   /* PIPE reuses one staging allocation per communicator. Its persistent
    * control slots are shared across split and parent launches so cursor
    * slices cannot alias when a model mixes the two paths. */

@@ -17,6 +17,7 @@
 #include "nccl_device.h"
 #undef NCCL_HOSTLIB_ONLY
 #include "reshard_internal.h"
+#include "staging_buffer.h"
 #include "reshard_call_setup.h"
 #include "reshard_split.h"
 
@@ -209,6 +210,50 @@ TEST_F(DevCommCacheTest, StagingPoolCapsEntriesPerGpu) {
   EXPECT_NE(nullptr, state);
   EXPECT_EQ(ncclSuccess, stagingBufferPoolRecordEvent(comm, 1, stream));
   EXPECT_EQ(cudaSuccess, cudaStreamSynchronize(stream));
+}
+
+// An explicit channel size gives Host-RMA PIPE a non-adaptive pool, so its capacity must not come from the
+// first call: a plan with more edge colors than that capacity fails and a smaller one runs, in either order.
+TEST_F(DevCommCacheTest, HostRmaChannelSizePoolIgnoresCallOrder) {
+  const ReshardCopyAlgorithm savedCopy = gReshardCopyAlgorithm;
+  const ReshardPipeNetMode savedNetMode = gReshardPipeNetMode;
+  const char* savedSize = getenv("NCCL_RESHARD_STAGING_CHANNEL_SIZE");
+  const std::string savedSizeValue = savedSize != nullptr ? savedSize : "";
+  gReshardCopyAlgorithm = RESHARD_COPY_ALGO_PIPE;
+  gReshardPipeNetMode = RESHARD_PIPE_NET_HOST_RMA;
+  setenv("NCCL_RESHARD_STAGING_CHANNEL_SIZE", std::to_string(64ULL << 20).c_str(), 1);
+  resolveReshardStagingRuntimeConfig();
+
+  const int few = 4;
+  const int many = 16;
+  const int capacity = stagingPoolCapacityChannels(true, true, few);
+  EXPECT_EQ(capacity, stagingPoolCapacityChannels(true, true, many));
+  EXPECT_LT(capacity, many);
+  for (bool manyFirst : {false, true}) {
+    SCOPED_TRACE(manyFirst ? "16 channels first" : "4 channels first");
+    cacheFinalize();
+    for (int active : {manyFirst ? many : few, manyFirst ? few : many}) {
+      StagingBufferState* state = nullptr;
+      const ncclResult_t r =
+        ensureStagingBufferPool(comm, 1, stream, active, stagingPoolCapacityChannels(true, true, active), 1, &state);
+      if (active == many) {
+        EXPECT_NE(ncclSuccess, r);
+        EXPECT_EQ(nullptr, state);
+        continue;
+      }
+      ASSERT_EQ(ncclSuccess, r);
+      ASSERT_NE(nullptr, state);
+      EXPECT_EQ(few, state->numChannels);
+      EXPECT_EQ(ncclSuccess, stagingBufferPoolRecordEvent(comm, 1, stream));
+    }
+    EXPECT_EQ(cudaSuccess, cudaStreamSynchronize(stream));
+  }
+
+  if (savedSize != nullptr) setenv("NCCL_RESHARD_STAGING_CHANNEL_SIZE", savedSizeValue.c_str(), 1);
+  else unsetenv("NCCL_RESHARD_STAGING_CHANNEL_SIZE");
+  gReshardCopyAlgorithm = savedCopy;
+  gReshardPipeNetMode = savedNetMode;
+  resolveReshardStagingRuntimeConfig();
 }
 
 // A zeroed pool slot already reads as GPU 0, so only a comm on another GPU shows that real entries count against

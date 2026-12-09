@@ -266,10 +266,13 @@ TEST(PipeGraphPathPlannerTest, HostRmaChannelsCoverEdgeColors) {
     StagingTransferDescriptor desc = {};
     desc.peerGroupSizeBound = 1;
     desc.pipeEdgeColorCount = 16;
-    EXPECT_EQ(16, stagingResolveNumChannelsForTransfer(&desc));
+    const int activeChannels = stagingResolveNumChannelsForTransfer(&desc);
+    EXPECT_EQ(16, activeChannels);
+    const int capacityChannels = stagingPoolCapacityChannels(true, true, STAGING_PIPE_HOST_RMA_DEFAULT_NUM_CHANNELS);
+    EXPECT_GE(capacityChannels, activeChannels);
 
     StagingBufferState state = {};
-    ASSERT_EQ(ncclSuccess, stagingBufferInitWithNumChannelsAndControlSlots(&state, STAGING_MAX_CHANNELS, 1));
+    ASSERT_EQ(ncclSuccess, stagingBufferInitWithNumChannelsAndControlSlots(&state, capacityChannels, 1));
     EXPECT_EQ((size_t)STAGING_PIPE_HOST_RMA_DEFAULT_NUM_CHANNELS * STAGING_PIPE_HOST_RMA_DEFAULT_CHANNEL_DATA_SIZE,
               state.dataCapacity);
     EXPECT_EQ(ncclSuccess, stagingBufferConfigureActiveChannels(&state, 16));
