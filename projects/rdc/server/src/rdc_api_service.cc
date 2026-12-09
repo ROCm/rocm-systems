@@ -155,6 +155,28 @@ struct LogCookie {
   }
 };
 
+// A field value into a reply of GetLatestFieldValue or GetFieldSince. With trim, a string loses
+// its trailing spaces: an all-space string becomes empty, as find_last_not_of() then returns npos
+// and npos + 1 is 0.
+template <typename Reply>
+void copy_field_value(const rdc_field_value& value, bool trim, Reply* reply) {
+  reply->set_field_id(value.field_id);
+  reply->set_rdc_status(value.status);
+  reply->set_ts(value.ts);
+  reply->set_type(static_cast<decltype(reply->type())>(value.type));
+  if (value.type == INTEGER) {
+    reply->set_l_int(value.value.l_int);
+  } else if (value.type == DOUBLE) {
+    reply->set_dbl(value.value.dbl);
+  } else if (value.type == STRING || value.type == BLOB) {
+    std::string str = array_string(value.value.str);
+    if (trim) {
+      str.erase(str.find_last_not_of(' ') + 1);
+    }
+    reply->set_str(str);
+  }
+}
+
 }  // namespace
 
 std::mutex RdcAPIServiceImpl::policy_mutex_;
@@ -495,22 +517,9 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   rdc_status_t result = rdc_field_get_latest_value(
       rdc_handle_, request->gpu_index(), static_cast<rdc_field_t>(request->field_id()), &value);
   reply->set_status(result);
-  if (result != RDC_ST_OK) {
-    return ::grpc::Status::OK;
+  if (result == RDC_ST_OK) {
+    copy_field_value(value, false, reply);
   }
-
-  reply->set_field_id(value.field_id);
-  reply->set_rdc_status(value.status);
-  reply->set_ts(value.ts);
-  reply->set_type(static_cast<::rdc::GetLatestFieldValueResponse_FieldType>(value.type));
-  if (value.type == INTEGER) {
-    reply->set_l_int(value.value.l_int);
-  } else if (value.type == DOUBLE) {
-    reply->set_dbl(value.value.dbl);
-  } else if (value.type == STRING || value.type == BLOB) {
-    reply->set_str(array_string(value.value.str));
-  }
-
   return ::grpc::Status::OK;
 }
 
@@ -527,27 +536,10 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
       rdc_handle_, request->gpu_index(), static_cast<rdc_field_t>(request->field_id()),
       request->since_time_stamp(), &next_timestamp, &value);
   reply->set_status(result);
-  if (result != RDC_ST_OK) {
-    return ::grpc::Status::OK;
+  if (result == RDC_ST_OK) {
+    reply->set_next_since_time_stamp(next_timestamp);
+    copy_field_value(value, true, reply);
   }
-
-  reply->set_next_since_time_stamp(next_timestamp);
-  reply->set_field_id(value.field_id);
-  reply->set_rdc_status(value.status);
-  reply->set_ts(value.ts);
-  reply->set_type(static_cast<::rdc::GetFieldSinceResponse_FieldType>(value.type));
-  if (value.type == INTEGER) {
-    reply->set_l_int(value.value.l_int);
-  } else if (value.type == DOUBLE) {
-    reply->set_dbl(value.value.dbl);
-  } else if (value.type == STRING || value.type == BLOB) {
-    // Without its trailing spaces: an all-space string becomes empty, as
-    // find_last_not_of() then returns npos and npos + 1 is 0.
-    std::string val_str = array_string(value.value.str);
-    val_str.erase(val_str.find_last_not_of(' ') + 1);
-    reply->set_str(val_str);
-  }
-
   return ::grpc::Status::OK;
 }
 
