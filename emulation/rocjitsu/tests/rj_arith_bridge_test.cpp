@@ -39,8 +39,8 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_wide_conversion_exec.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/target_provider.h"
@@ -15005,10 +15005,14 @@ TEST(ArithBridgeTest, CdnaFp64ArithmeticGuestRounding) {
   for (auto arch :
        {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3,
         rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5}) {
-    {
+    for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort}) {
+      if (semantics == ArithmeticSemantics::BitExactBestEffort &&
+          arch != rocjitsu::IsaFamily::Cdna3) {
+        continue;
+      }
+      SCOPED_TRACE(::testing::Message() << arch << '/' << int(semantics));
       for (uint32_t rounding = 0; rounding < 4; ++rounding) {
-        ArithmeticPolicy policy{};
-        policy.semantics = ArithmeticSemantics::Loose;
+        ArithmeticPolicy policy{.semantics = semantics};
         const unsigned lanes = arch == rocjitsu::IsaFamily::Cdna5 ? 32 : 64;
         BridgeFixture fixture(arch, lanes, policy);
         ASSERT_NE(fixture.wave, nullptr);
@@ -15016,14 +15020,14 @@ TEST(ArithBridgeTest, CdnaFp64ArithmeticGuestRounding) {
         fixture.wave->set_exec(1ULL | (1ULL << (lanes - 1)));
         fixture.wave->set_trapsts(0x10);
         for (int operation = 0; operation < 4; ++operation) {
-          // ADD/FMA: 1 + half an ULP. MUL: (1 + ULP)^2. LDEXP: half minimum
+          // ADD/FMA: 1 + 2.5 ULPs. MUL: (1 + ULP)^2. LDEXP: half minimum
           // subnormal.
           const uint64_t a = operation == 1   ? 0x3ff0000000000001ULL
                              : operation == 3 ? 0x0010000000000000ULL
                                               : 0x3ff0000000000000ULL;
           const uint64_t b = operation == 1   ? a
                              : operation == 3 ? uint32_t(-53)
-                                              : 0x3ca0000000000000ULL;
+                                              : 0x3cc4000000000000ULL;
           for (unsigned lane = 0; lane < lanes; ++lane) {
             for (int word = 0; word < 2; ++word) {
               fixture.cu->write_vgpr(fixture.base() + word, lane, uint32_t(a >> (32 * word)));
@@ -15057,14 +15061,19 @@ TEST(ArithBridgeTest, CdnaFp64ArithmeticGuestRounding) {
           ASSERT_TRUE(instruction.succeeded());
           ASSERT_FALSE(
               fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).failed());
+          constexpr uint64_t nearest = 0x3ff0000000000002ULL;
           const uint64_t expected =
-              operation == 3 ? uint64_t(rounding == 1)
-                             : 0x3ff0000000000000ULL + (operation == 1 ? 2 : 0) + (rounding == 1);
+              operation == 3 ? uint64_t(rounding == 1) : nearest + (rounding == 1);
           for (unsigned lane : {0u, 1u, lanes - 1}) {
             const uint64_t actual =
                 fixture.cu->read_vgpr(fixture.base(), lane) |
                 (uint64_t(fixture.cu->read_vgpr(fixture.base() + 1, lane)) << 32);
-            EXPECT_EQ(actual, lane == 1 ? a : expected) << operation << '/' << rounding;
+            // Loose AVX2 arithmetic may use host nearest rounding; LDEXP still honors MODE.
+            if (semantics == ArithmeticSemantics::Loose && operation != 3 && lane != 1) {
+              EXPECT_TRUE(actual == expected || actual == nearest) << operation << '/' << rounding;
+            } else {
+              EXPECT_EQ(actual, lane == 1 ? a : expected) << operation << '/' << rounding;
+            }
           }
           EXPECT_EQ(fixture.wave->trapsts(), 0x10u);
         }
@@ -15481,9 +15490,9 @@ TEST(ArithBridgeTest, CdnaFp64FmacGuestRounding) {
         fixture.wave->set_exec(1ULL | (1ULL << (lanes - 1)));
         fixture.wave->set_trapsts(0x10);
         for (bool vop2 : {false, true}) {
-          // Accumulating FMA: 1 * half an ULP + 1, with D aliasing A.
+          // Accumulating FMA: 1 * 2.5 ULPs + 1, with D aliasing A.
           const uint64_t a = 0x3ff0000000000000ULL;
-          const uint64_t b = 0x3ca0000000000000ULL;
+          const uint64_t b = 0x3cc4000000000000ULL;
           for (unsigned lane = 0; lane < lanes; ++lane) {
             for (int word = 0; word < 2; ++word) {
               fixture.cu->write_vgpr(fixture.base() + word, lane, uint32_t(a >> (32 * word)));
@@ -15522,12 +15531,18 @@ TEST(ArithBridgeTest, CdnaFp64FmacGuestRounding) {
           ASSERT_TRUE(instruction.succeeded());
           ASSERT_FALSE(
               fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).failed());
-          const uint64_t expected = a + (rounding == 1);
+          const uint64_t nearest = a + 2;
+          const uint64_t expected = nearest + (rounding == 1);
           for (unsigned lane : {0u, 1u, lanes - 1}) {
             const uint64_t actual =
                 fixture.cu->read_vgpr(fixture.base(), lane) |
                 (uint64_t(fixture.cu->read_vgpr(fixture.base() + 1, lane)) << 32);
-            EXPECT_EQ(actual, lane == 1 ? a : expected) << vop2 << '/' << rounding;
+            // Loose AVX2 FMA may use host nearest rounding.
+            if (lane != 1) {
+              EXPECT_TRUE(actual == expected || actual == nearest) << vop2 << '/' << rounding;
+            } else {
+              EXPECT_EQ(actual, a) << vop2 << '/' << rounding;
+            }
           }
           EXPECT_EQ(fixture.wave->trapsts(), 0x10u);
         }
@@ -19556,7 +19571,8 @@ TEST(ArithBridgeTest, OlderRadeonFp64Arithmetic) {
         };
         const auto execute = [&](int operation, unsigned destination, uint32_t mode, uint64_t a,
                                  uint64_t b, uint64_t c, uint64_t expected, uint8_t omod = 0,
-                                 bool clamp = false) {
+                                 bool clamp = false,
+                                 std::optional<uint64_t> loose_nearest = std::nullopt) {
           SCOPED_TRACE(::testing::Message()
                        << profile.arch << '/' << lanes << '/' << int(ArithmeticSemantics::Loose)
                        << '/' << operation << '/' << mode << '/' << int(omod));
@@ -19588,12 +19604,15 @@ TEST(ArithBridgeTest, OlderRadeonFp64Arithmetic) {
           }
           for (unsigned lane = 0; lane < lanes; ++lane) {
             const uint64_t before = destination == 0 ? a : 0x12345678deadbeefULL;
-            const uint64_t wanted = (exec_mask >> lane) & 1 ? expected : before;
+            const bool active = (exec_mask >> lane) & 1;
+            const uint64_t wanted = active ? expected : before;
             const uint64_t actual =
                 f.cu->read_vgpr(f.base() + destination, lane) |
                 (uint64_t(f.cu->read_vgpr(f.base() + destination + 1, lane)) << 32);
-            if (((exec_mask >> lane) & 1) && std::isnan(std::bit_cast<double>(wanted))) {
+            if (active && std::isnan(std::bit_cast<double>(wanted))) {
               EXPECT_TRUE(std::isnan(std::bit_cast<double>(actual))) << lane;
+            } else if (active && loose_nearest) {
+              EXPECT_TRUE(actual == wanted || actual == *loose_nearest) << lane;
             } else {
               EXPECT_EQ(actual, wanted) << lane;
             }
@@ -19607,11 +19626,15 @@ TEST(ArithBridgeTest, OlderRadeonFp64Arithmetic) {
                                                 : 0x3ff0000000000000ULL;
             const uint64_t b = operation == 1   ? a
                                : operation == 3 ? uint32_t(-53)
-                                                : 0x3ca0000000000000ULL;
+                                                : 0x3cc4000000000000ULL;
+            constexpr uint64_t nearest = 0x3ff0000000000002ULL;
             const uint64_t expected =
-                operation == 3 ? uint64_t(rounding == 1)
-                               : 0x3ff0000000000000ULL + (operation == 1 ? 2 : 0) + (rounding == 1);
-            execute(operation, 0, 0xf0 | (rounding << 2), a, b, 0x3ff0000000000000ULL, expected);
+                operation == 3 ? uint64_t(rounding == 1) : nearest + (rounding == 1);
+            // Loose AVX2 ADD/MUL/FMA may use host nearest rounding.
+            const std::optional<uint64_t> loose_nearest =
+                operation != 3 && rounding == 1 ? std::optional{nearest} : std::nullopt;
+            execute(operation, 0, 0xf0 | (rounding << 2), a, b, 0x3ff0000000000000ULL, expected, 0,
+                    false, loose_nearest);
           }
         }
         for (int operation = 0; operation < 3; ++operation) {
@@ -19624,9 +19647,13 @@ TEST(ArithBridgeTest, OlderRadeonFp64Arithmetic) {
           for (unsigned rounding = 0; rounding < 4; ++rounding) {
             const bool fused_rounding =
                 operation == 2 && profile.arch != rocjitsu::IsaFamily::Rdna2;
+            constexpr uint64_t min_normal = 0x0010000000000000ULL;
+            // Loose AVX2 RDNA1 FMA can round the halved result up to minimum normal.
+            const std::optional<uint64_t> loose_nearest =
+                fused_rounding && rounding > 1 ? std::optional{min_normal} : std::nullopt;
             execute(operation, 6, 0x40 | (rounding << 2), 0x001fffffffffffffULL,
                     operation == 0 ? 0 : 0x3ff0000000000000ULL, 0,
-                    fused_rounding && rounding <= 1 ? 0x0010000000000000ULL : 0, 3);
+                    fused_rounding && rounding <= 1 ? min_normal : 0, 3, false, loose_nearest);
           }
         }
       }

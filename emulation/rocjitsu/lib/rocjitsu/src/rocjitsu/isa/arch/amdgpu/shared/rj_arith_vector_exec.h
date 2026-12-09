@@ -148,7 +148,7 @@ public:
         return;
       }
     }
-    const bool simd = operand.decoded_simd_vgpr().has_value() || operand.simd_capable();
+    const bool simd = operand.decoded_whole_vgpr().has_value() || operand.supports_bulk_access();
     if (simd && byte_mask == 0xF) {
       if (operand.size_bits() == 32 && !operand.delegate()) {
         if (const auto reg = operand.decoded_vgpr()) {
@@ -250,9 +250,9 @@ public:
         return;
       }
     }
-    if (auto reg = operand.decoded_simd_vgpr(); reg && operand.size_bits() == 64 &&
-                                                !wave.gpr_idx_en() && !wave.vgpr_msb_mode() &&
-                                                wave.vgpr_bank(false).contains(*reg, 2)) {
+    if (auto reg = operand.decoded_whole_vgpr(); reg && operand.size_bits() == 64 &&
+                                                 !wave.gpr_idx_en() && !wave.vgpr_msb_mode() &&
+                                                 wave.vgpr_bank(false).contains(*reg, 2)) {
       // Partial tuples may remap either word. Only borrow a complete, unobserved pair.
       const auto base = wave.vgpr_alloc().base + *reg;
       if (registers.owns_vgpr_range(base, 2)) {
@@ -304,7 +304,7 @@ public:
       broadcast(registers.read_lane64(operand, 0));
       return;
     }
-    if (operand.simd_capable()) {
+    if (operand.supports_bulk_access()) {
       // Numeric scalar sources (including SCC) are widened, not replicated
       // pairs.
       auto view = registers.read_operand64(operand, exec_mask);
@@ -407,7 +407,7 @@ inline bool write_vector32_result(Wavefront &wave, RegisterAccess &registers,
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return false;
   }
-  if (destination.simd_capable()) {
+  if (destination.supports_bulk_access()) {
     auto output = registers.write_operand(destination, exec_mask, byte_mask);
     if (output.copy_from(0, result.data(), wave.wf_size(), exec_mask).failed()) {
       return false;
@@ -548,7 +548,7 @@ inline bool write_vector64_result(Wavefront &wave, RegisterAccess &registers,
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return false;
   }
-  if (destination.simd_capable()) {
+  if (destination.supports_bulk_access()) {
     auto output = registers.write_operand_pair32(destination, exec_mask);
     if (output.copy_from(0, result[0].data(), result[1].data(), wave.wf_size(), exec_mask)
             .failed()) {
@@ -798,7 +798,7 @@ inline void execute_sdwa_carry32(Inst &inst, Wavefront &wave, Wave32 wave32, Wav
   if (!wave.instruction_execution_failed()) {
     const uint64_t write_mask = exec_mask & wave.vgpr_write_mask();
     if (write_mask) {
-      if (destination.is_vgpr() && destination.simd_capable() &&
+      if (destination.is_vgpr() && destination.supports_bulk_access() &&
           inst.dst_operand(0) == &destination) {
         // Resolve one write view for all lanes; selected-byte merging has no FP controls.
         const auto selection = inst.sdwa_dst_sel_;
@@ -909,7 +909,7 @@ inline void execute_qsad(Wavefront &wave, Ternary32Function wave32, Ternary64Fun
   }
   for (unsigned reg = 0; reg < 4; ++reg) {
     word.encoding_value_ = destination.encoding_value_ + reg;
-    if (word.simd_capable()) {
+    if (word.supports_bulk_access()) {
       auto output = registers.write_operand(word, exec_mask);
       if (output.copy_from(0, result[reg].data(), wave.wf_size(), exec_mask).failed()) {
         return;
@@ -960,7 +960,7 @@ inline bool try_execute_sdwa_integer32(Inst &inst, Wavefront &wave, Wave32 wave3
                         inst.sdwa_dst_unused_;
                         inst.dst_operand(0);
                       }) {
-          if (destination.is_vgpr() && destination.simd_capable() &&
+          if (destination.is_vgpr() && destination.supports_bulk_access() &&
               inst.dst_operand(0) == &destination) {
             // Place selected bytes in scratch, then resolve and observe the destination once.
             // NONE has no FP scaling/clamping; PRESERVE is handled by the write view's byte mask.
@@ -1333,7 +1333,7 @@ inline bool try_cdna4_perm_b32(Wavefront &wave, const OperandT &destination,
 inline bool try_add_shift2(Wavefront &wave, const Operand &destination, const Operand &scalar,
                            const Operand &source) {
   if (wave.wf_size() != 32 || wave.gpr_idx_en() || wave.cu().observes_register_access() ||
-      source.delegate() || !source.simd_capable() || wave.instruction_execution_failed())
+      source.delegate() || !source.supports_bulk_access() || wave.instruction_execution_failed())
     return false;
   const uint32_t active = static_cast<uint32_t>(wave.exec());
   if (!active)
@@ -1363,7 +1363,7 @@ inline bool try_add_shift2(Wavefront &wave, const Operand &destination, const Op
 inline bool try_cndmask_inplace_ones(Wavefront &wave, const Operand &destination,
                                      const Operand &source, uint64_t condition) {
   if (wave.wf_size() != 32 || wave.gpr_idx_en() || wave.cu().observes_register_access() ||
-      source.delegate() || !source.simd_capable() || wave.instruction_execution_failed())
+      source.delegate() || !source.supports_bulk_access() || wave.instruction_execution_failed())
     return false;
   RegisterAccess registers(wave);
   const uint32_t active = static_cast<uint32_t>(wave.exec());

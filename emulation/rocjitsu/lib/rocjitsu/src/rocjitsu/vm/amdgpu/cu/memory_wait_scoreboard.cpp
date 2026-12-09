@@ -105,7 +105,7 @@ std::optional<RegisterRef> RegisterAccess::source_register(const Operand &op, bo
   const auto &wf = wavefront();
   auto width = static_cast<uint8_t>(std::max(1, op.size_bits() / 32));
   // Immediate encodings can overlap the numeric VGPR selector range.
-  if (auto base = op.is_vgpr() ? op.simd_vgpr_base(wf) : std::nullopt) {
+  if (auto base = op.is_vgpr() ? op.vgpr_base(wf) : std::nullopt) {
     if (auto mapped = remapped_valu_source(op, *base, width)) {
       // GFX11.5 selects the base of the whole operand. CDNA1 can substitute
       // individual words of a pair, which the per-word scanner handles.
@@ -165,7 +165,7 @@ std::optional<RegisterRef> RegisterAccess::gfx10_valu_source_vgpr(const Operand 
   if (!op.reads_value() || !op.size_bits() || !allocation.count) {
     return std::nullopt;
   }
-  const auto base = op.simd_vgpr_base(wf);
+  const auto base = op.vgpr_base(wf);
   if (!base) {
     return std::nullopt;
   }
@@ -198,7 +198,7 @@ std::optional<RegisterRef> RegisterAccess::block_data_register(const Operand &op
                                                                bool write) const {
   assert(word < kBlockDwordCount);
   const auto &wf = wavefront();
-  const auto base = write ? op.simd_vgpr_base_mut(mutable_wavefront()) : op.simd_vgpr_base(wf);
+  const auto base = write ? op.vgpr_base_mut(mutable_wavefront()) : op.vgpr_base(wf);
   if (!base) {
     return std::nullopt;
   }

@@ -697,7 +697,7 @@ def test_gfx1250_model_sources_do_not_include_execution_headers(
         '#include "rocjitsu/isa/arch/amdgpu/cdna5/mma_exec.h"',
         '#include "rocjitsu/isa/arch/amdgpu/shared/dpp_sdwa_ops.h"',
         '#include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"',
-        '#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"',
+        '#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"',
         '#include "rocjitsu/isa/arch/amdgpu/shared/tensor_dma.h"',
     )
     model_sources = [
@@ -4012,10 +4012,12 @@ def test_single_isa_cdna1_sources_preprocess_with_source_includes(
     assert (shared_root / 'isa_properties.h').is_file()
     assert not (shared_root / 'execute_shared.h').exists()
 
-    simd_glue_include = '#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"'
+    operand_adapters_include = (
+        '#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"'
+    )
     for source_name in ('vop3_exec.cpp', 'vop3p_exec.cpp'):
         source = (generated_root / 'cdna1' / source_name).read_text()
-        assert source.count(simd_glue_include) == 1
+        assert source.count(operand_adapters_include) == 1
         assert 'shared/execute_shared.h' not in source
 
     subprocess.run(
