@@ -443,8 +443,9 @@ group divides hooks by frequency and synchronization cost:
   the default hot-hook policy, an infrequent callback can still overlap a
   high-frequency callback. Recursive acquisition lets a callback synchronously
   read registers and fire register-observation hooks without deadlocking.
-- The barrier signal and wait callbacks (`onAmdgpuBarrierSignaled` and
-  `onAmdgpuBarrierWaitPassed`) fire as instructions execute. Like the
+- The barrier signal, state-read and wait callbacks (`onAmdgpuBarrierSignaled`,
+  `onAmdgpuBarrierStateRead` and `onAmdgpuBarrierWaitPassed`) fire as
+  instructions execute. Like the
   high-frequency callbacks below, they take the mutex only when a plugin
   requires serial hot hooks, and otherwise can run concurrently across
   simulation partitions, with each other and with every other callback. A

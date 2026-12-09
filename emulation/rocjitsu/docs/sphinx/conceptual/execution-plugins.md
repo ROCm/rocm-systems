@@ -60,6 +60,9 @@ moment it passes its wait, so plugins that track inter-wave
 synchronization update each wave's ordering state there. A target with a
 single `s_barrier` instruction reports all three steps when the barrier
 resolves.
+A wave can also observe signals before the round completes:
+`onAmdgpuBarrierStateRead` reports an `s_get_barrier_state` that reads a
+nonzero signal count, with the round in progress that counted those signals.
 
 ### Waitcnt
 
