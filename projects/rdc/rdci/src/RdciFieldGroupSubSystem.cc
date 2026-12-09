@@ -269,38 +269,10 @@ void RdciFieldGroupSubSystem::process() {
                                                        std::to_string(group_id_list[i]));
         }
 
-        if (!is_json_output()) {
-          std::cout << group_id_list[i] << "\t" << rdc_escape_text(group_info.group_name, false)
-                    << "\t\t";
-        } else {
-          json_group_ids += "{\"group_id\": \"";
-          json_group_ids += std::to_string(group_id_list[i]);
-          json_group_ids += "\", \"group_name\": \"";
-          json_group_ids += rdc_escape_text(group_info.group_name, true);
-          json_group_ids += "\", \"field_ids\": [";
-        }
-
-        for (uint32_t j = 0; j < group_info.count; j++) {
-          if (!is_json_output()) {
-            std::cout << group_info.field_ids[j];
-          } else {
-            json_group_ids += std::to_string(group_info.field_ids[j]);
-          }
-          if (j < group_info.count - 1) {
-            if (!is_json_output()) {
-              std::cout << ",";
-            } else {
-              json_group_ids += ",";
-            }
-          }
-        }
-        if (!is_json_output()) {
-          std::cout << std::endl;
-        } else {
-          json_group_ids += "]}";
-          if (i != count - 1) {
-            json_group_ids += ",";
-          }
+        list_row(group_id_list[i], group_info.group_name, group_info.field_ids, group_info.count,
+                 "field_ids", &json_group_ids);
+        if (is_json_output() && i != count - 1) {
+          json_group_ids += ",";
         }
       }
       if (is_json_output()) {
