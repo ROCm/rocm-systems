@@ -1043,7 +1043,7 @@ static std::vector<AMD::AqlQueue*> suspend_all_unsuspended_queues() {
 }   //  namespace impl
 
 static std::mutex core_dump_lock;
-static bool core_dumped = false;
+static hsa_status_t core_dump_allowed = HSA_STATUS_SUCCESS;
 
 hsa_status_t dump_gpu_core(std::vector<AMD::AqlQueue*>* suspended_queues_out) {
   if (core::Runtime::runtime_singleton_->flag().core_dump_disable()) {
@@ -1056,9 +1056,10 @@ hsa_status_t dump_gpu_core(std::vector<AMD::AqlQueue*>* suspended_queues_out) {
   // Also avoid re-dumping the core when process lock
   // serialized.
   std::lock_guard<std::mutex> core_dump_guard(core_dump_lock);
-  if (core_dumped) {
-    return HSA_STATUS_SUCCESS;
+  if (core_dump_allowed != HSA_STATUS_SUCCESS) {
+    return core_dump_allowed;
   }
+  MAKE_SCOPE_GUARD([&]() { core_dump_allowed = HSA_STATUS_ERROR; });
 
   // Check ulimit -c
   struct rlimit rlimit;
@@ -1149,9 +1150,6 @@ hsa_status_t dump_gpu_core(std::vector<AMD::AqlQueue*>* suspended_queues_out) {
     }
     dump_status = impl::build_core_dump(filename, segments, rlimit.rlim_cur, show_progress);
   }
-
-  //Mark core as dumped.
-  core_dumped = true;
 
   return dump_status;
 }
