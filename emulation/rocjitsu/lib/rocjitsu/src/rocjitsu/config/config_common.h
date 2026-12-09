@@ -154,9 +154,22 @@ auto with_parsed_simulation_config_json(const std::string &json, const std::stri
   if (!parser.Parse(schema_text.c_str())) {
     return emit_error.emit() << "Failed to parse schema: " << parser.error_;
   }
+  // Check the original token before FlatBuffers can coerce a string or boolean to 1.
+  // The version applies to JSON inputs only, not to binary checkpoint restores.
+  constexpr std::string_view supported_version = "1";
+  const auto version = json_top_level_field(json, "config_version", emit_error);
+  if (version.failed())
+    return util::Result::failure();
+  if (!version.value().empty() && version.value() != supported_version)
+    return emit_error.emit() << "Unsupported config_version " << version.value()
+                             << " (expected integer " << supported_version << ")";
   if (!parser.Parse(json.c_str())) {
     return emit_error.emit() << "Failed to parse JSON config: " << parser.error_;
   }
+  // Preserve syntax errors for malformed documents with no version.
+  if (version.value().empty())
+    return emit_error.emit() << "missing required config_version (expected integer "
+                             << supported_version << ")";
   const fb::SimulationConfig *config =
       flatbuffers::GetRoot<fb::SimulationConfig>(parser.builder_.GetBufferPointer());
   return std::forward<Callback>(callback)(config);

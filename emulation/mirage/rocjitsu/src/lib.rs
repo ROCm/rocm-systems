@@ -1058,6 +1058,7 @@ fn resolve_sim_config(def: &EmulatorDef) -> Result<SimConfig> {
     // Each node's host process emulates the GPUs local to that node, so
     // the per-node `gpus_per_node` is what the config requests.
     let mut sim = serde_json::json!({
+        "config_version": 1,
         "max_ticks": 100000u64,
     });
     merge_config(

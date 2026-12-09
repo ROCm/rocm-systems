@@ -257,7 +257,7 @@ struct VmFixture {
       }
     }
 
-    std::string json = R"({"max_ticks":)" + std::to_string(max_ticks) +
+    std::string json = R"({"config_version":1,"max_ticks":)" + std::to_string(max_ticks) +
                        R"(,"num_threads":1,"vm":{"arch":")" + std::string(arch) +
                        R"("},)"
                        R"("topology":{"root":{"name":"soc","type":"soc","children":[)"
@@ -2440,6 +2440,7 @@ TEST(RdnaDispatchTest, Rdna4RejectsWorkgroupAbove64KiBInWgpMode) {
 TEST(RdnaDispatchTest, NestedXcdProcessorsRegisterOnlyTheirOwnShaderEngines) {
   config::LoadedConfig loaded;
   ASSERT_TRUE(test::load_valid_config_from_string(R"({
+    "config_version": 1,
     "num_threads": 1, "vm": {"arch": "rdna4"},
     "topology": {"root": {"name": "soc", "type": "soc", "children": [
       {"name": "vram", "type": "gpu_memory"},
@@ -7531,7 +7532,7 @@ TEST(GpuMemoryTest, RegisteredVmidBlockMissUsesClientMemory) {
 }
 
 TEST(VmLifecycleTest, CreateAndDestroy) {
-  std::string json = R"({"max_ticks":10000,"num_threads":1,
+  std::string json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,
     "vm":{"arch":"cdna3"},
     "topology":{
       "root":{
@@ -7587,13 +7588,13 @@ TEST(VmLifecycleTest, CreateAndDestroy) {
 }
 
 TEST(VmLifecycleTest, MissingArchFails) {
-  const char *json = R"({"vm":{"gpu":{"num_shader_engines":1}}})";
+  const char *json = R"({"config_version":1,"vm":{"gpu":{"num_shader_engines":1}}})";
   rj_vm_t *handle = nullptr;
   EXPECT_NE(rj_vm_create_from_string(json, RJ_VM_MODE_DEFAULT, &handle), ROCJITSU_STATUS_SUCCESS);
 }
 
 TEST(VmLifecycleTest, InvalidArchFails) {
-  const char *json = R"({"vm":{"arch":"bogus"}})";
+  const char *json = R"({"config_version":1,"vm":{"arch":"bogus"}})";
   rj_vm_t *handle = nullptr;
   EXPECT_NE(rj_vm_create_from_string(json, RJ_VM_MODE_DEFAULT, &handle), ROCJITSU_STATUS_SUCCESS);
 }
@@ -10518,7 +10519,8 @@ TEST_P(IsaTest, MultipleWavesPerWorkgroup) {
 }
 
 TEST_P(IsaTest, RunToCompletion) {
-  std::string json = R"({"max_ticks":10000,"num_threads":1,"vm":{"arch":")" + arch() +
+  std::string json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,"vm":{"arch":")" +
+                     arch() +
                      R"("},)"
                      R"("topology":{"root":{"name":"soc","type":"soc","children":[)"
                      R"({"name":"vram","type":"gpu_memory"},)"
@@ -11068,7 +11070,7 @@ TEST(AqlDispatchTest, PoolFindsWavesAdmittedBeforeEngineAttachment) {
 
 TEST(AqlDispatchTest, PoolContinuationLetsPeerCommandProcessorSatisfyPollingWave) {
   util::StringDiagnostic admission_diagnostic;
-  const char *json = R"({"max_ticks":10000,"num_threads":1,"vm":{"arch":"cdna4"},
+  const char *json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,"vm":{"arch":"cdna4"},
     "topology":{"root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},
       {"name":"xcd0","type":"xcd","children":[

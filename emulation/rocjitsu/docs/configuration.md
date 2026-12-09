@@ -4,6 +4,18 @@ rocjitsu behavior is configured declaratively in JSON. Simulator configs
 specify the component hierarchy, link connectivity, and simulation parameters;
 DBT guest configs select the guest and host targets and execution backend.
 
+## Config version
+
+Every simulator and DBT guest JSON config must include `"config_version": 1`
+at the top level. This also applies to a separate simulator file referenced by
+`dbt_guest.simulator_config`. rocjitsu rejects a missing version or any value
+other than the integer `1`.
+
+The version identifies the JSON format and its defaults independently of the
+rocjitsu build number. Increment it when removing a setting or changing its
+meaning or default. To update an unversioned file, review its settings and
+defaults against the current presets before adding the version.
+
 ## Simulator configs
 
 Pre-built simulator configs are in `configs/`:
@@ -83,6 +95,7 @@ The remaining sections describe simulator topology configs.
 
 ```json
 {
+  "config_version": 1,
   "max_ticks": 100000,
   "cpu_dispatch_threads": 1,
   "exec_mode": "functional",

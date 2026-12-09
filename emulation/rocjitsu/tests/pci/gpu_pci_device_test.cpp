@@ -4428,7 +4428,7 @@ TEST_F(GpuDevice, KeepsDoorbellWritesForTheCommandProcessorToFind) {
 
 // Build the small guest-shaped topology in the default test target.
 std::string shader_aperture_test_config() {
-  return R"({"num_threads":1,"cpu_dispatch_threads":1,"async_helper_threads":0,
+  return R"({"config_version":1,"num_threads":1,"cpu_dispatch_threads":1,"async_helper_threads":0,
     "exec_mode":"functional",
     "vm":{"arch":"cdna5","target":"gfx1250","gpu":{"num_gpus":1,"device":{
       "gpu_id":1250,"gfx_target_version":120500,"vendor_id":4098,

@@ -423,6 +423,8 @@ table SimulationConfig {
   profile_aliases: [string];
   // Appended to preserve the field IDs shared with checkpoints.
   statistics: StatisticsConfig;
+  // Required in JSON. Append to preserve the field IDs shared with binary checkpoints.
+  config_version: uint32;
 }
 
 root_type SimulationConfig;

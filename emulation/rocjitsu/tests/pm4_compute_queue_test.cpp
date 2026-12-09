@@ -149,14 +149,15 @@ protected:
     ASSERT_TRUE(address_space);
     memory->store<uint32_t>(kReadPointer, 0);
     config::LoadedConfig loaded;
-    ASSERT_TRUE(test::load_valid_config_from_string(R"({"max_ticks":100000,"num_threads":1,
+    ASSERT_TRUE(test::load_valid_config_from_string(
+        R"({"config_version":1,"max_ticks":100000,"num_threads":1,
       "vm":{"arch":"cdna3"},"topology":{"root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},{"name":"xcd0","type":"xcd","children":[
       {"name":"l2","type":"l2_cache"},{"name":"cp","type":"command_processor"},
       {"name":"se0","type":"shader_engine","children":[{"name":"cu0","type":"compute_unit"}]}]}]},
       "links":[{"src":"xcd0.cp.req_0","dst":"xcd0.se0.cu0.cpl","latency":1,"weight":2},
       {"src":"xcd0.se0.cu0.req","dst":"xcd0.l2.cpl_0","latency":1,"weight":10}]}})",
-                                                    loaded));
+        loaded));
     cp = loaded.soc()->xcd(0)->command_processor();
     l2 = loaded.soc()->xcd(0)->l2_cache();
     gpu_memory = loaded.soc()->memory();

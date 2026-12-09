@@ -176,7 +176,8 @@ uint32_t initial_value(uint64_t &seed) {
 
 std::string fuzz_config(FuzzTarget target, bool check_waits, ArithmeticSemantics semantics) {
   const TargetInfo &info = target_info(target);
-  std::string json = R"({"num_threads":1,"async_helper_threads":0,"vm":{"arch":")";
+  std::string json =
+      R"({"config_version":1,"num_threads":1,"async_helper_threads":0,"vm":{"arch":")";
   json += config::arch_to_string(info.arch);
   json += R"(","target":")";
   json += info.name;
