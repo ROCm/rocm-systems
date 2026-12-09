@@ -2928,6 +2928,44 @@ TEST_F(FreshRegistrationMicrotest, CuMemNullIsLegacyIpcPointerRetryArmSkipped)
     EXPECT_TRUE(regRecord.ipcInfos[kPeerLocalRank]->impInfo.legacyIpcCap);
 }
 
+// cuMem retry-as-legacy arm when the legacy export fails too (an IPC mode in
+// which rcclCanExportP2pBuffer would report no export; with cuMem it skips that
+// probe): the buffer stays unregistered and the collective uses its copy path.
+TEST_F(FreshRegistrationMicrotest, CuMemRetryLegacyExportFailureLeavesBufferUnregistered)
+{
+    cb.comm().gproxyConn[kPeerRank].initialized = true;
+    cb.comm().directMode = 0;
+
+    ScopedHook cuMemEnable(g_cuMemEnable, [] { return 1; });
+    InstallLegacyCudaRegisterHook();
+    auto memGet = MakeDefaultMemGetHook();
+    ScopedHook retain(g_hipMemRetainAllocationHandle, FailRetainAllocationHandle());
+    ScopedHook ipcGet(g_hipIpcGetMemHandle,
+        [](hipIpcMemHandle_t*, void*) -> hipError_t { return hipErrorInvalidValue; });
+    ScopedHook proxy(g_proxyCallBlocking,
+        [](struct ncclComm*, struct ncclProxyConnector*, int,
+           void*, int, void*, int) -> ncclResult_t {
+            ADD_FAILURE() << "ncclProxyCallBlocking must not be reached "
+                             "when the legacy export fails";
+            return ncclSystemError;
+        });
+
+    int peerRanks[] = {kPeerRank};
+    IpcRegOutputs out;
+    bool isLegacyIpc = false;
+
+    auto r = CallIpcRegisterBuffer(cb, kUserbuff,
+                                   /*buffSize=*/ 256,
+                                   peerRanks, 1,
+                                   NCCL_IPC_COLLECTIVE,
+                                   &regRecord, out, &isLegacyIpc);
+
+    EXPECT_EQ(r, ncclSuccess);
+    EXPECT_EQ(ipcGet.calls, 1);
+    out.ExpectZeroed();
+    EXPECT_EQ(regRecord.ipcInfos[kPeerLocalRank], nullptr);
+}
+
 // Branch 950:21 False -- `hipMemExportToShareableHandle(...) != hipSuccess`
 // False (export succeeds) on the fabric sub-arm. Sister to
 // CuMemFreshRegistrationFabricExportFailureReleasesHandle (which drives
@@ -8258,8 +8296,9 @@ TEST_F(P2pMicrotest, ProbeP2pBufferExport_AllocFailureKeepsP2p)
     EXPECT_TRUE(rcclProbeP2pBufferExport());
 }
 
-// rcclFillNoPeerAccess: lists, by busId, the visible GPUs this rank's GPU has no
-// peer access to. In a VM with passed-through GPUs that is every other GPU.
+// rcclFillPeerAccess: lists, by busId, the visible GPUs this rank's GPU has no
+// peer access to, or the ones it has access to when those are fewer than fit.
+// In a VM with passed-through GPUs it has access to none.
 static std::function<hipError_t(int*)> DeviceCount(int n) {
     return [n](int* count) -> hipError_t {
         *count = n;
@@ -8267,7 +8306,7 @@ static std::function<hipError_t(int*)> DeviceCount(int n) {
     };
 }
 
-TEST_F(P2pMicrotest, FillNoPeerAccess_AllGpusReachableListsNone)
+TEST_F(P2pMicrotest, FillPeerAccess_AllGpusReachableListsNone)
 {
     ScopedHook count(g_hipGetDeviceCount, DeviceCount(4));
     ScopedHook busid(g_hipDeviceGetPCIBusId, DeviceDistinctBusIds());
@@ -8278,13 +8317,15 @@ TEST_F(P2pMicrotest, FillNoPeerAccess_AllGpusReachableListsNone)
     ncclPeerInfo info{};
     info.busId = BusIdForDev(1);
 
-    rcclFillNoPeerAccess(1, &info);
+    rcclFillPeerAccess(1, &info);
 
-    EXPECT_EQ(info.nNoPeerAccess, 0);
+    EXPECT_EQ(info.nPeerAccessBusIds, 0);
+    EXPECT_FALSE(info.peerAccessListsReachable);
     EXPECT_EQ(canAccess.calls, 3);
+    EXPECT_FALSE(rcclListsNoPeerAccess(&info, BusIdForDev(0)));
 }
 
-TEST_F(P2pMicrotest, FillNoPeerAccess_ListsEveryOtherGpuWithoutAccess)
+TEST_F(P2pMicrotest, FillPeerAccess_ListsEveryOtherGpuWithoutAccess)
 {
     ScopedHook count(g_hipGetDeviceCount, DeviceCount(4));
     ScopedHook busid(g_hipDeviceGetPCIBusId, DeviceDistinctBusIds());
@@ -8297,16 +8338,40 @@ TEST_F(P2pMicrotest, FillNoPeerAccess_ListsEveryOtherGpuWithoutAccess)
     ncclPeerInfo info{};
     info.busId = BusIdForDev(1);
 
-    rcclFillNoPeerAccess(1, &info);
+    rcclFillPeerAccess(1, &info);
 
-    ASSERT_EQ(info.nNoPeerAccess, 2);
-    EXPECT_EQ(info.noPeerAccessBusIds[0], BusIdForDev(0));
-    EXPECT_EQ(info.noPeerAccessBusIds[1], BusIdForDev(3));
+    ASSERT_EQ(info.nPeerAccessBusIds, 2);
+    EXPECT_FALSE(info.peerAccessListsReachable);
+    EXPECT_EQ(info.peerAccessBusIds[0], BusIdForDev(0));
+    EXPECT_EQ(info.peerAccessBusIds[1], BusIdForDev(3));
+    EXPECT_TRUE(rcclListsNoPeerAccess(&info, BusIdForDev(3)));
+    EXPECT_FALSE(rcclListsNoPeerAccess(&info, BusIdForDev(2)));
 }
 
-TEST_F(P2pMicrotest, FillNoPeerAccess_TooManyToListMeansNone)
+TEST_F(P2pMicrotest, FillPeerAccess_TooManyUnreachableListsTheReachableOnes)
 {
-    ScopedHook count(g_hipGetDeviceCount, DeviceCount(RCCL_MAX_NO_PEER_ACCESS + 2));
+    constexpr int kDevs = RCCL_MAX_PEER_ACCESS_LIST + 4;
+    ScopedHook count(g_hipGetDeviceCount, DeviceCount(kDevs));
+    ScopedHook busid(g_hipDeviceGetPCIBusId, DeviceDistinctBusIds());
+    ScopedHook canAccess(g_hipDeviceCanAccessPeer, [](int* ok, int, int peer) -> hipError_t {
+        *ok = peer == 1;
+        return hipSuccess;
+    });
+    ncclPeerInfo info{};
+    info.busId = BusIdForDev(0);
+
+    rcclFillPeerAccess(0, &info);
+
+    ASSERT_EQ(info.nPeerAccessBusIds, 1);
+    EXPECT_TRUE(info.peerAccessListsReachable);
+    EXPECT_EQ(info.peerAccessBusIds[0], BusIdForDev(1));
+    EXPECT_FALSE(rcclListsNoPeerAccess(&info, BusIdForDev(1)));
+    EXPECT_TRUE(rcclListsNoPeerAccess(&info, BusIdForDev(kDevs - 1)));
+}
+
+TEST_F(P2pMicrotest, FillPeerAccess_NoGpuReachableListsNoneReachable)
+{
+    ScopedHook count(g_hipGetDeviceCount, DeviceCount(RCCL_MAX_PEER_ACCESS_LIST + 2));
     ScopedHook busid(g_hipDeviceGetPCIBusId, DeviceDistinctBusIds());
     ScopedHook canAccess(g_hipDeviceCanAccessPeer, [](int* ok, int, int) -> hipError_t {
         *ok = 0;
@@ -8315,18 +8380,55 @@ TEST_F(P2pMicrotest, FillNoPeerAccess_TooManyToListMeansNone)
     ncclPeerInfo info{};
     info.busId = BusIdForDev(0);
 
-    rcclFillNoPeerAccess(0, &info);
+    rcclFillPeerAccess(0, &info);
 
-    EXPECT_EQ(info.nNoPeerAccess, -1);
+    EXPECT_EQ(info.nPeerAccessBusIds, 0);
+    EXPECT_TRUE(info.peerAccessListsReachable);
+    EXPECT_TRUE(rcclListsNoPeerAccess(&info, BusIdForDev(1)));
 }
 
-TEST_F(P2pMicrotest, FillNoPeerAccess_DeviceCountFailureListsNone)
+TEST_F(P2pMicrotest, FillPeerAccess_BothListsTooLongMeansNoAccess)
+{
+    constexpr int kDevs = 2 * RCCL_MAX_PEER_ACCESS_LIST + 4;
+    ScopedHook count(g_hipGetDeviceCount, DeviceCount(kDevs));
+    ScopedHook busid(g_hipDeviceGetPCIBusId, DeviceDistinctBusIds());
+    ScopedHook canAccess(g_hipDeviceCanAccessPeer, [](int* ok, int, int peer) -> hipError_t {
+        *ok = peer % 2;
+        return hipSuccess;
+    });
+    ncclPeerInfo info{};
+    info.busId = BusIdForDev(0);
+
+    rcclFillPeerAccess(0, &info);
+
+    EXPECT_EQ(info.nPeerAccessBusIds, -1);
+    EXPECT_TRUE(rcclListsNoPeerAccess(&info, BusIdForDev(1)));
+}
+
+TEST_F(P2pMicrotest, FillPeerAccess_DeviceCountFailureListsNone)
 {
     ScopedHook count(g_hipGetDeviceCount, [](int*) -> hipError_t { return hipErrorNoDevice; });
     ncclPeerInfo info{};
-    info.nNoPeerAccess = 5;
+    info.nPeerAccessBusIds = 5;
+    info.peerAccessListsReachable = true;
 
-    rcclFillNoPeerAccess(0, &info);
+    rcclFillPeerAccess(0, &info);
 
-    EXPECT_EQ(info.nNoPeerAccess, 0);
+    EXPECT_EQ(info.nPeerAccessBusIds, 0);
+    EXPECT_FALSE(info.peerAccessListsReachable);
+}
+
+// rcclCanExportP2pBuffer: with cuMem, P2P buffers export through cuMem, so no
+// legacy probe runs, even with the copy-engine path (its staging buffers fall
+// back to cuMem when the legacy export fails).
+TEST_F(P2pMicrotest, CanExportP2pBuffer_CuMemSkipsTheLegacyProbe)
+{
+    ScopedHook cuMemEnable(g_cuMemEnable, [] { return 1; });
+    ScopedHook loadParam(g_loadParam, ForceP2pUseCudaMemcpy());
+    ScopedHook alloc(g_hipExtMallocWithFlags, [](void**, std::size_t, unsigned) -> hipError_t {
+        ADD_FAILURE() << "no legacy probe with cuMem";
+        return hipErrorOutOfMemory;
+    });
+
+    EXPECT_TRUE(rcclCanExportP2pBuffer());
 }

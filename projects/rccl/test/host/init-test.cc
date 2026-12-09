@@ -3156,6 +3156,7 @@ struct PeerSpec {
   int64_t busId = 0;    // equal values are the same PCI function, i.e. the same partition
   int compCap = -1;     // -1 = same as self
   int tuningPartition = -1;  // -1 = same as self
+  int ipcExport = -1;   // -1 = same as self; else hasIpcExport
   ncclComm* comm = nullptr;  // only read for same-process peers (:1527, :1549)
   const ncclPeerInfo* base = nullptr;  // non-null: start from this slot instead of zeros; the knobs above still apply
 };
@@ -3201,6 +3202,10 @@ void InstallPeerInfoAllGather(TransportsRankComm& c, std::vector<PeerSpec> specs
           static_cast<unsigned char>(s.uuidTag < 0 ? i + 1 : s.uuidTag);  // 1-based: never matches self's zeros
       info[i].cudaCompCap = s.compCap < 0 ? self.cudaCompCap : s.compCap;
       info[i].tuningPartition = s.tuningPartition < 0 ? self.tuningPartition : s.tuningPartition;
+      info[i].shmDev = self.shmDev;
+      info[i].hasIpcExport = s.ipcExport < 0 ? self.hasIpcExport : s.ipcExport != 0;
+      info[i].nPeerAccessBusIds = 0;
+      info[i].peerAccessListsReachable = false;
       info[i].comm = s.comm;
     }
     return ncclSuccess;
@@ -4522,6 +4527,31 @@ TEST_F(InitMicrotest, InitTransportsRank_Gfx110xP2pDisabledUses56RingChannels) {
   EXPECT_EQ(56, ring.nChannels);
   EXPECT_EQ(56, ring.maxChannels);
   EXPECT_EQ(56, c.get()->graphs[NCCL_ALGO_TREE].minChannels);
+}
+
+// IPC export: only when no pair of processes can use P2P does gfx110x size its rings as for NCCL_P2P_DISABLE.
+TEST_F(InitMicrotest, InitTransportsRank_Gfx110xIpcExportDecidesTheRingChannels) {
+  struct Case {
+    const char* name;
+    std::vector<int> noExportRanks;
+    bool some, all;
+    int nChannels;
+  };
+  for (const Case& k : {Case{"every rank exports", {}, false, false, 5},
+                        Case{"no peer exports", {1, 2, 3, 4, 5, 6, 7}, true, true, 56},
+                        Case{"one peer cannot export", {3}, true, false, 5}}) {
+    TransportsRankComm c(/*nRanks=*/8, /*rank=*/0);
+    ncclTopoSystem* topo = c.installTopo();
+    std::snprintf(topo->nodes[GPU].nodes[0].gpu.gcn, sizeof(topo->nodes[GPU].nodes[0].gpu.gcn), "gfx1100");
+    InstallTopoComputeSuccess(/*nChannels=*/5);
+    std::vector<PeerSpec> specs(8);
+    for (int r : k.noExportRanks) specs[r].ipcExport = 0;
+    InstallPeerInfoAllGather(c, specs);
+    EXPECT_EQ(ncclTimeout, initTransportsRank(c.get(), nullptr, c.timers())) << k.name;
+    EXPECT_EQ(k.some, c.get()->p2pBlocked) << k.name;
+    EXPECT_EQ(k.all, c.get()->p2pAllBlocked) << k.name;
+    EXPECT_EQ(k.nChannels, c.get()->graphs[NCCL_ALGO_RING].nChannels) << k.name;
+  }
 }
 
 TEST_F(InitMicrotest, InitTransportsRank_Gfx120xP2pDisabledHonorsExplicitChannelCount) {
@@ -6428,7 +6458,8 @@ TEST_F(InitMicrotest, FillInfo_AmdMnnvlCliqueOverride_NegativeTwoKeepsFabricValu
   EXPECT_EQ(5u, info.fabricInfo.cliqueId);
 }
 
-// rcclP2pBlocked: comm->p2pBlocked from every rank's AllGather1 info.
+// rcclP2pBlocked: comm->p2pBlocked (some same-host pair blocked) and comm->p2pAllBlocked (every one) from
+// every rank's AllGather1 info.
 namespace {
 std::vector<ncclPeerInfo> P2pBlockedPeers(int n) {
   std::vector<ncclPeerInfo> peers(n);
@@ -6440,38 +6471,81 @@ std::vector<ncclPeerInfo> P2pBlockedPeers(int n) {
   }
   return peers;
 }
+
+// "none", "some" or "all".
+std::string P2pBlocked(const std::vector<ncclPeerInfo>& peers) {
+  bool some = true, all = true;
+  rcclP2pBlocked(peers.data(), static_cast<int>(peers.size()), &some, &all);
+  if (all && !some) return "all without some";
+  return all ? "all" : some ? "some" : "none";
+}
 }  // namespace
 
 TEST(InitP2pBlockedMicrotest, ExportAndPeerAccessEverywhereIsNotBlocked) {
-  auto peers = P2pBlockedPeers(4);
-  EXPECT_FALSE(rcclP2pBlocked(peers.data(), 4));
+  EXPECT_EQ("none", P2pBlocked(P2pBlockedPeers(4)));
 }
 
 TEST(InitP2pBlockedMicrotest, NoExportBlocksOnlyWithAnotherProcessOnTheHost) {
   auto peers = P2pBlockedPeers(2);
   peers[1].hasIpcExport = false;
-  EXPECT_TRUE(rcclP2pBlocked(peers.data(), 2));
+  EXPECT_EQ("all", P2pBlocked(peers));
 
   peers[0].pidHash = peers[1].pidHash;
-  EXPECT_FALSE(rcclP2pBlocked(peers.data(), 2));
+  EXPECT_EQ("none", P2pBlocked(peers));
 
   peers[0].pidHash = 1;
   peers[0].hostHash = 2;
-  EXPECT_FALSE(rcclP2pBlocked(peers.data(), 2));
+  EXPECT_EQ("none", P2pBlocked(peers));
+}
+
+TEST(InitP2pBlockedMicrotest, NoExportOnOneOfSeveralProcessesBlocksSome) {
+  auto peers = P2pBlockedPeers(4);
+  peers[3].hasIpcExport = false;
+  EXPECT_EQ("some", P2pBlocked(peers));
+
+  for (auto& p : peers) p.hasIpcExport = false;
+  EXPECT_EQ("all", P2pBlocked(peers));
 }
 
 TEST(InitP2pBlockedMicrotest, NoPeerAccessBetweenRanksBlocksEvenInOneProcess) {
   auto peers = P2pBlockedPeers(3);
   for (auto& p : peers) p.pidHash = 1;
-  peers[2].nNoPeerAccess = 1;
-  peers[2].noPeerAccessBusIds[0] = 0x9000;  // a GPU outside the comm
-  EXPECT_FALSE(rcclP2pBlocked(peers.data(), 3));
+  peers[2].nPeerAccessBusIds = 1;
+  peers[2].peerAccessBusIds[0] = 0x9000;  // a GPU outside the comm
+  EXPECT_EQ("none", P2pBlocked(peers));
 
-  peers[2].noPeerAccessBusIds[0] = peers[0].busId;
-  EXPECT_TRUE(rcclP2pBlocked(peers.data(), 3));
+  peers[2].peerAccessBusIds[0] = peers[0].busId;
+  EXPECT_EQ("some", P2pBlocked(peers));
 
   peers[0].hostHash = 2;
-  EXPECT_FALSE(rcclP2pBlocked(peers.data(), 3));
+  EXPECT_EQ("none", P2pBlocked(peers));
+}
+
+TEST(InitP2pBlockedMicrotest, NoPeerAccessAnywhereBlocksAll) {
+  auto peers = P2pBlockedPeers(4);
+  for (auto& p : peers) p.nPeerAccessBusIds = -1;
+  EXPECT_EQ("all", P2pBlocked(peers));
+}
+
+TEST(InitP2pBlockedMicrotest, ReachableListBlocksTheGpusNotListed) {
+  auto peers = P2pBlockedPeers(3);
+  for (auto& p : peers) p.pidHash = 1;
+  peers[2].peerAccessListsReachable = true;
+  peers[2].nPeerAccessBusIds = 1;
+  peers[2].peerAccessBusIds[0] = peers[1].busId;
+  EXPECT_EQ("some", P2pBlocked(peers));
+
+  peers[2].peerAccessBusIds[0] = 0x9000;
+  peers[1].peerAccessListsReachable = true;
+  peers[0].peerAccessListsReachable = true;  // none listed: no access to any GPU
+  EXPECT_EQ("all", P2pBlocked(peers));
+}
+
+TEST(InitP2pBlockedMicrotest, OnlyPairsThatShareShmDevCount) {
+  auto peers = P2pBlockedPeers(2);
+  peers[1].hasIpcExport = false;
+  peers[1].shmDev = peers[0].shmDev + 1;  // a different container: SHM routes it, not P2P
+  EXPECT_EQ("none", P2pBlocked(peers));
 }
 
 // Comm teardown / lifecycle (init.cc:453-4100): commFree, setCommAbortFlags, destroy/finalize/revoke/abort.

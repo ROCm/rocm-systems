@@ -386,38 +386,49 @@ bool rcclCanExportP2pBuffer() {
 #if defined(NCCL_OS_WINDOWS)
   return true;
 #else
-  // With cuMem, only the copy-engine path exports with legacy IPC (forceLegacyIpc).
-  if (ncclCuMemEnable() && !ncclP2pUsesMemcpy()) return true;
+  // With cuMem, P2P buffers export through cuMem. The copy-engine staging buffers that force legacy IPC fall back to
+  // cuMem when that export fails (p2pProxyAllocateShareableBuffer).
+  if (ncclCuMemEnable()) return true;
   // The IPC mode is per process.
   static const bool canExport = rcclProbeP2pBufferExport();
   return canExport;
 #endif
 }
 
-void rcclFillNoPeerAccess(int cudaDev, struct ncclPeerInfo* info) {
-  info->nNoPeerAccess = 0;
+void rcclFillPeerAccess(int cudaDev, struct ncclPeerInfo* info) {
+  info->nPeerAccessBusIds = 0;
+  info->peerAccessListsReachable = false;
   int ndev;
   if (!CUDASUCCESS(cudaGetDeviceCount(&ndev))) return;
+  int nReachable = 0, nUnreachable = 0;
+  int64_t reachable[RCCL_MAX_PEER_ACCESS_LIST], unreachable[RCCL_MAX_PEER_ACCESS_LIST];
   for (int dev = 0; dev < ndev; dev++) {
     if (dev == cudaDev) continue;
-    // A failed query counts as no access, as in p2pCanConnect.
-    int canAccess = 0;
-    if (CUDASUCCESS(cudaDeviceCanAccessPeer(&canAccess, cudaDev, dev)) && canAccess) continue;
     char busIdStr[NVML_DEVICE_PCI_BUS_ID_BUFFER_SIZE];
     int64_t busId;
     if (!CUDASUCCESS(cudaDeviceGetPCIBusId(busIdStr, NVML_DEVICE_PCI_BUS_ID_BUFFER_SIZE, dev)) ||
         busIdToInt64(busIdStr, &busId) != ncclSuccess || busId == info->busId)
       continue;
-    if (info->nNoPeerAccess == RCCL_MAX_NO_PEER_ACCESS) {
-      info->nNoPeerAccess = -1;
-      break;
-    }
-    info->noPeerAccessBusIds[info->nNoPeerAccess++] = busId;
+    // A failed query counts as no access, as in p2pCanConnect.
+    int canAccess = 0;
+    bool reach = CUDASUCCESS(cudaDeviceCanAccessPeer(&canAccess, cudaDev, dev)) && canAccess;
+    int& n = reach ? nReachable : nUnreachable;
+    if (n < RCCL_MAX_PEER_ACCESS_LIST) (reach ? reachable : unreachable)[n] = busId;
+    n++;
   }
-  if (info->nNoPeerAccess != 0) {
-    INFO(NCCL_INIT | NCCL_P2P, "GPU %d (busId %lx) has no peer access to %d visible GPU(s)", cudaDev, info->busId,
-         info->nNoPeerAccess < 0 ? ndev - 1 : info->nNoPeerAccess);
+  if (nUnreachable == 0) return;
+  if (nUnreachable <= RCCL_MAX_PEER_ACCESS_LIST || nReachable <= RCCL_MAX_PEER_ACCESS_LIST) {
+    info->peerAccessListsReachable = nUnreachable > RCCL_MAX_PEER_ACCESS_LIST;
+    info->nPeerAccessBusIds = info->peerAccessListsReachable ? nReachable : nUnreachable;
+    memcpy(info->peerAccessBusIds, info->peerAccessListsReachable ? reachable : unreachable,
+           info->nPeerAccessBusIds * sizeof(int64_t));
+  } else {
+    info->nPeerAccessBusIds = -1;
+    WARN("GPU %d (busId %lx): %d GPUs with and %d without peer access are too many to list; P2P to all is disabled",
+         cudaDev, info->busId, nReachable, nUnreachable);
   }
+  INFO(NCCL_INIT | NCCL_P2P, "GPU %d (busId %lx) has no peer access to %d visible GPU(s)", cudaDev, info->busId,
+       nUnreachable);
 }
 
 static ncclResult_t p2pImportShareableBuffer(struct ncclComm* comm, int peer, size_t size, ncclIpcDesc* ipcDesc,

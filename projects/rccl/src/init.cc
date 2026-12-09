@@ -1389,18 +1389,27 @@ static void rcclFillSharedParentInfo(struct ncclPeerInfo* info, struct ncclComm*
   info->sharedP2pLl128BuffSize = parent->p2pLl128BuffSize;
 }
 
-// [RCCL] comm->p2pBlocked from the AllGather1 info, so every rank reaches the same answer.
-static bool rcclP2pBlocked(const struct ncclPeerInfo* peerInfo, int nranks) {
+// [RCCL] comm->p2pBlocked / p2pAllBlocked from the AllGather1 info, so every rank reaches the same answer.
+static void rcclP2pBlocked(const struct ncclPeerInfo* peerInfo, int nranks, bool* some, bool* all) {
+  *some = *all = false;
+  bool anyLimited = false;
+  for (int i = 0; i < nranks && !anyLimited; i++) {
+    const struct ncclPeerInfo* p = peerInfo + i;
+    anyLimited = !p->hasIpcExport || p->nPeerAccessBusIds != 0 || p->peerAccessListsReachable;
+  }
+  if (!anyLimited) return;
+  int pairs = 0, blocked = 0;
   for (int i = 0; i < nranks; i++) {
     const struct ncclPeerInfo* a = peerInfo + i;
-    if (a->hasIpcExport && a->nNoPeerAccess == 0) continue;
-    for (int j = 0; j < nranks; j++) {
+    for (int j = i + 1; j < nranks; j++) {
       const struct ncclPeerInfo* b = peerInfo + j;
-      if (j == i || b->hostHash != a->hostHash) continue;
-      if ((!a->hasIpcExport && b->pidHash != a->pidHash) || rcclNoPeerAccess(a, b)) return true;
+      if (b->hostHash != a->hostHash || b->shmDev != a->shmDev) continue;
+      pairs++;
+      blocked += rcclP2pPairBlocked(a, b);
     }
   }
-  return false;
+  *some = blocked > 0;
+  *all = pairs > 0 && blocked == pairs;
 }
 
 // Every rank sets up its net receives and picks algorithms on its own, so RCCL_IB_GDR_FLUSH_FLAG is on
@@ -1531,7 +1540,7 @@ static ncclResult_t fillInfo(struct ncclComm* comm, struct ncclPeerInfo* info, u
   }
   comm->hasFineGrain = info->hasFineGrain;
   info->hasIpcExport = rcclCanExportP2pBuffer();
-  rcclFillNoPeerAccess(comm->cudaDev, info);
+  rcclFillPeerAccess(comm->cudaDev, info);
 
   NCCLCHECK(ncclGpuCftSupport(comm, &info->gpuCftSupport, &info->gpuCftMulticastSupport, &info->gpuCftCountedSupport));
   info->comm = comm;
@@ -2054,7 +2063,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   rcclFillSharedParentInfo(comm->peerInfo + rank, parent);
   NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, comm->peerInfo, sizeof(struct ncclPeerInfo)), ret, fail);
   COMPILER_ATOMIC_STORE(&comm->peerInfoValid, true, std::memory_order_release);
-  comm->p2pBlocked = rcclP2pBlocked(comm->peerInfo, nranks);
+  rcclP2pBlocked(comm->peerInfo, nranks, &comm->p2pBlocked, &comm->p2pAllBlocked);
 
   comm->cuMemSupport = 1;
   comm->cuMemGdrSupport = 1;
@@ -2319,7 +2328,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     const bool isGfx_115x_117x = rcclIsGfx1151Gfx117x(comm->topo->nodes[GPU].nodes[0].gpu.gcn);
     const bool isGfx_110x_120x = IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx110") ||
                                  IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx120");
-    const bool p2pDisabled = ncclParamP2pDisable() || comm->p2pBlocked;
+    const bool p2pDisabled = rcclP2pOff(comm);
     /**
      * Identical with ncclTopoPreset() in connect.cc
      * We prefer intraGraphGen = true in case of p2pDisabled && isGfx_110x_120x for better performance

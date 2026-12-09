@@ -614,7 +614,7 @@ struct ncclKernelPlanner {
 
 #define NCCL_MAGIC 0x0280028002800280 // Nickel atomic number is 28.
 
-#define RCCL_MAX_NO_PEER_ACCESS 16
+#define RCCL_MAX_PEER_ACCESS_LIST 16
 
 struct ncclPeerInfo {
   int rank;
@@ -624,10 +624,12 @@ struct ncclPeerInfo {
   bool hasFineGrain;
   // Whether this process can export a P2P buffer to another process (see ncclTopoCheckP2p).
   bool hasIpcExport;
-  // Bus IDs of the visible GPUs this rank's GPU has no peer access to (hipDeviceCanAccessPeer), as in a VM with
-  // passed-through GPUs. -1: more than RCCL_MAX_NO_PEER_ACCESS, treat every other GPU so.
-  int nNoPeerAccess;
-  int64_t noPeerAccessBusIds[RCCL_MAX_NO_PEER_ACCESS];
+  // Peer access (hipDeviceCanAccessPeer) of this rank's GPU to the other visible GPUs; a VM with passed-through GPUs
+  // has none. Bus IDs of the GPUs it can't reach, or, when peerAccessListsReachable (more of those than fit), of the
+  // ones it can; GPUs not listed then count as unreachable. -1: neither fits, treat every other GPU as unreachable.
+  int nPeerAccessBusIds;
+  bool peerAccessListsReachable;
+  int64_t peerAccessBusIds[RCCL_MAX_PEER_ACCESS_LIST];
   uint64_t hostHash;
   uint64_t pidHash;
   dev_t shmDev;
@@ -680,16 +682,21 @@ struct ncclPeerInfo {
 };
 
 static inline bool rcclListsNoPeerAccess(const struct ncclPeerInfo* info, int64_t busId) {
-  if (info->nNoPeerAccess < 0) return true;
-  for (int i = 0; i < info->nNoPeerAccess; i++) {
-    if (info->noPeerAccessBusIds[i] == busId) return true;
-  }
-  return false;
+  if (info->nPeerAccessBusIds < 0) return true;
+  bool listed = false;
+  for (int i = 0; i < info->nPeerAccessBusIds && !listed; i++) listed = info->peerAccessBusIds[i] == busId;
+  return listed != info->peerAccessListsReachable;
 }
 
 // RCCL: whether either of two GPUs on one host reports no peer access to the other.
 static inline bool rcclNoPeerAccess(const struct ncclPeerInfo* a, const struct ncclPeerInfo* b) {
   return a->busId != b->busId && (rcclListsNoPeerAccess(a, b->busId) || rcclListsNoPeerAccess(b, a->busId));
+}
+
+// RCCL: whether ncclTopoCheckP2p refuses P2P between two ranks of one host (same hostHash and shmDev) for peer access
+// or IPC export.
+static inline bool rcclP2pPairBlocked(const struct ncclPeerInfo* a, const struct ncclPeerInfo* b) {
+  return rcclNoPeerAccess(a, b) || (a->pidHash != b->pidHash && (!a->hasIpcExport || !b->hasIpcExport));
 }
 
 typedef enum ncclGroupTaskType {
@@ -933,10 +940,11 @@ struct ncclComm {
   uint32_t p2pNet;
   uint32_t useIntraNet;
   bool hasFineGrain;
-  // RCCL: some ranks on a host can't use P2P with each other: their GPUs have no peer access (nNoPeerAccess), or
-  // they are in different processes and one can't export P2P buffers (hasIpcExport). Same for every rank; wherever
-  // NCCL_P2P_DISABLE is consulted, this must be too.
+  // RCCL: ranks of one host that can't use P2P with each other (rcclP2pPairBlocked): their GPUs have no peer access,
+  // or they are in different processes and one can't export P2P buffers. p2pBlocked: some such pair. p2pAllBlocked:
+  // every pair of ranks on a host is one. Same for every rank; read through rcclP2pOffSomewhere / rcclP2pOff.
   bool p2pBlocked;
+  bool p2pAllBlocked;
 
   // Device side of the communicator (for cudaFree's)
   struct ncclKernelComm* devComm; // actually = &ncclKernelCommAndChannels::comm
@@ -1183,6 +1191,17 @@ struct ncclComm {
 
   uint64_t endMagic;
 };
+
+// RCCL: no ranks of a host use P2P with each other, as with NCCL_P2P_DISABLE. gfx110x/gfx120x then generate their
+// own rings and skip the P2P channel policy.
+inline bool rcclP2pOff(const struct ncclComm* comm) {
+  return ncclParamP2pDisable() || comm->p2pAllBlocked;
+}
+
+// RCCL: some ranks of a host don't use P2P with each other. gfx120x then uses Simple.
+inline bool rcclP2pOffSomewhere(const struct ncclComm* comm) {
+  return ncclParamP2pDisable() || comm->p2pBlocked;
+}
 
 inline bool ncclNvlsTransportEnabled(const struct ncclComm* comm) {
   return comm->nvlsSupport && !(comm->config.nvlsHostMode & ncclNvlsHostModeDisableTransport);
