@@ -55,8 +55,7 @@ public:
   bool observes_memory_routing() const override { return true; }
   void onAmdgpuLdsDestinationWritten(const Instruction &inst, amdgpu::Wavefront &wf) override {
     uint32_t value = 0;
-    std::as_const(wf.lds()).read(lds_address, reinterpret_cast<uint8_t *>(&value),
-                                 sizeof(value));
+    std::as_const(wf.lds()).read(lds_address, reinterpret_cast<uint8_t *>(&value), sizeof(value));
     writes.push_back({&inst, value});
   }
 
