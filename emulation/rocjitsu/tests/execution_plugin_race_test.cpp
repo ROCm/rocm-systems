@@ -6768,6 +6768,65 @@ TEST(RaceDetectorPluginTest, Cdna1Src2TracksValidSourceReadsAndAtomicDestination
   }
 }
 
+TEST(RaceDetectorPluginTest, RoutedLdsLoadClipsToWholeElementsAtTheTighterBound) {
+  for (const bool allocation_limits : {false, true}) {
+    SCOPED_TRACE(allocation_limits);
+    PluginFixture fixture;
+    ASSERT_NO_FATAL_FAILURE(fixture.initialize(1, "rdna4", 32, 104));
+    auto plugin = std::make_unique<RaceDetectorPlugin>();
+    const auto *race_plugin = plugin.get();
+    fixture.plugin_group_ = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+    ASSERT_TRUE(fixture.plugin_group_->add(std::move(plugin)));
+    fixture.soc->set_plugin_group(fixture.plugin_group_);
+    fixture.plugin_group_->onInit();
+
+    auto *wave = fixture.cu()->dispatch_wf(0, 0x1000, 104, 128);
+    ASSERT_NE(wave, nullptr);
+    const uint64_t backing_end = wave->lds().size_bytes();
+    ASSERT_GT(backing_end, 128u);
+    constexpr uint32_t allocation_begin = 32;
+    const uint64_t allocation_end = allocation_limits ? 128 : backing_end + 16;
+    const auto limit = std::min(backing_end, allocation_end);
+    constexpr uint64_t exec = 0xf;
+    wave->set_exec(exec);
+    wave->set_lds_size(static_cast<uint32_t>(backing_end));
+    std::array waves{wave};
+    fixture.plugin_group_->onAmdgpuWorkgroupDispatched(1, 0, 128, 104, waves);
+
+    auto memory = std::make_unique<VectorMemState>(LOCAL_MEM);
+    memory->elem_size = 4;
+    memory->num_elems = 2;
+    memory->is_load = true;
+    memory->wf_size = wave->wf_size();
+    memory->exec_mask = memory->lane_mask = exec;
+    memory->wait_counter_type = WaitCounterType::DSCNT;
+    memory->dst_reg_base = wave->vgpr_alloc().base;
+    memory->per_lane_addr[0] = allocation_begin - 4;
+    memory->per_lane_addr[1] = allocation_begin;
+    memory->per_lane_addr[2] = limit - 6;
+    memory->per_lane_addr[3] = limit;
+    TestMemoryInstruction instruction(std::move(memory));
+    MemoryAccessObservation access;
+    access.lds_allocation = LdsAllocationRange{allocation_begin, allocation_end};
+    fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(wave->pc, instruction, *wave);
+    fixture.plugin_group_->onAmdgpuMemoryAccessRouted(access, instruction, *wave);
+
+    const auto *state =
+        static_cast<RaceWavefrontState *>(wave->plugin_state(race_plugin->slot_index()));
+    ASSERT_NE(state, nullptr);
+    const auto &events = state->race_state->getDetector()->events();
+    ASSERT_EQ(events.totalAllocated(), 1);
+    const EventId event{0};
+    const auto &intervals = events.ldsIntervals(event);
+    ASSERT_EQ(intervals.size(), 2);
+    EXPECT_EQ(intervals.begin()->start, allocation_begin);
+    EXPECT_EQ(intervals.begin()->end, allocation_begin + 8);
+    EXPECT_EQ(std::prev(intervals.end())->start, limit - 6);
+    EXPECT_EQ(std::prev(intervals.end())->end, limit - 2);
+    EXPECT_EQ(events.pendingCounterIncrement(event, WaitCounterType::DSCNT), 1);
+  }
+}
+
 TEST(RaceDetectorPluginTest, DualOffsetAccessValidatesSecondLdsRange) {
   const auto second_range_reports_race = [](bool dual_is_load) {
     PluginFixture f;

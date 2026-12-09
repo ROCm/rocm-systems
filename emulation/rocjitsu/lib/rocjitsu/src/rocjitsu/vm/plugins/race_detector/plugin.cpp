@@ -1088,8 +1088,15 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
     }
     const uint32_t perLaneBytes = d.num_elems * d.elem_size;
     const uint32_t elementBytes = d.atomic_op == amdgpu::AtomicOp::NONE ? granule : perLaneBytes;
+    const uint32_t wholeLaneBytes = elementBytes ? perLaneBytes / elementBytes * elementBytes : 0;
     const auto allocation = access.lds_allocation;
-    const auto end = allocation ? std::optional{allocation->end} : access.flat_local_allocation_end;
+    const uint64_t begin = allocation ? allocation->begin : 0;
+    const uint64_t allocationEnd =
+        allocation
+            ? allocation->end
+            : access.flat_local_allocation_end.value_or(std::numeric_limits<uint64_t>::max());
+    // Both limits use the same element size, so intersect them before rounding.
+    const uint64_t end = std::min<uint64_t>(wf.lds().size_bytes(), allocationEnd);
 
     const auto bounds =
         amdgpu::indexed_ds_access_bounds(d, wf.cu().arch(), wf.lds_base(), wf.lds_size());
@@ -1113,21 +1120,19 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
     // the previous interval before the final sort.
     IntervalSet intervals;
     for (size_t set = 0; set < numAddressSets; ++set) {
-      const uint64_t lanes = ldsMask & ~(set == 0 ? d.ds_oob_lane_mask : d.ds2_oob_lane_mask);
-      for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-        if (!(lanes & (1ULL << lane))) {
-          continue;
-        }
+      uint64_t lanes = ldsMask & ~(set == 0 ? d.ds_oob_lane_mask : d.ds2_oob_lane_mask);
+      if (wf.wf_size() < 64) {
+        lanes &= (1ULL << wf.wf_size()) - 1;
+      }
+      for (; lanes; lanes &= lanes - 1) {
+        const auto lane = static_cast<uint32_t>(std::countr_zero(lanes));
         const uint64_t address = addressSets[set][lane];
-        if ((allocation && address < allocation->begin) || (bounds && !bounds->contains(address))) {
+        if (address < begin || address >= end || (bounds && !bounds->contains(address))) {
           continue;
         }
-        auto bytes = detector->ldsBytesInRange(address, perLaneBytes, elementBytes);
-        if (allocation) {
-          bytes = allocation->retained_bytes(address, bytes, elementBytes);
-        } else if (end) {
-          bytes = amdgpu::whole_element_bytes_in_range(address, bytes, elementBytes, *end);
-        }
+        const uint64_t available = end - address;
+        const uint64_t bytes =
+            available >= wholeLaneBytes ? wholeLaneBytes : available / elementBytes * elementBytes;
         if (bytes == 0) {
           continue;
         }
