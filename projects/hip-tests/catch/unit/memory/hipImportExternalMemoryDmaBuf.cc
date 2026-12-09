@@ -424,7 +424,8 @@ HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_Over4GiBTotal) {
   std::vector<std::unique_ptr<Import>> imports;
   for (size_t i = 0; i < count; ++i) {
     bufs.push_back(std::make_unique<Udmabuf>(chunk, kExporterPattern));
-    if (bufs.back()->fd() < 0) HIP_SKIP_TEST(kNoUdmabuf);
+    if (i == 0 && bufs.back()->fd() < 0) HIP_SKIP_TEST(kNoUdmabuf);
+    REQUIRE(bufs.back()->fd() >= 0);
     imports.push_back(std::make_unique<Import>(bufs.back()->fd(), chunk));
     LaunchAddToEach(imports.back()->ptr(), imports.back()->words(), 1);
   }
