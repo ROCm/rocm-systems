@@ -358,7 +358,10 @@ cpuCopyWork(AsyncOp *base_op)
 {
     auto *op = dynamic_cast<AsyncOpFallback *>(base_op);
     if (!op) {
-        base_op->bytes_transferred_internal = -hipFileInternalError;
+        // Not a fallback op. The cast also yields null for a null pointer, so check before using it.
+        if (base_op) {
+            base_op->bytes_transferred_internal = -hipFileInternalError;
+        }
         return;
     }
     size_t       bytes_transferred = 0;
