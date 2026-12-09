@@ -1551,7 +1551,11 @@ rdc_status_t rdc_group_field_destroy(rdc_handle_t p_rdc_handle, rdc_field_grp_t 
  *
  *  @details Note that the first update of the field will not occur
  *  until the next field update cycle. To force a field update cycle,
- *  user must call rdc_field_update_all(1)
+ *  user must call rdc_field_update_all(1). Notification event fields
+ *  (RDC_EVNT_NOTIF_*) are not read: RDC caches their events, within these
+ *  limits, while a watch holds them. RDC caches no new event of a field that
+ *  no watch holds; the events already cached stay until these limits drop
+ *  them.
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *
@@ -1621,7 +1625,10 @@ rdc_status_t rdc_field_get_latest_value(rdc_handle_t p_rdc_handle, uint32_t gpu_
  *  milliseconds since 1970.
  *
  *  @param[out] next_since_time_stamp Timestamp to use for sinceTimestamp
- *  on next call to this function
+ *  on next call to this function, later than the returned value's
+ *  timestamp. It is valid only when the call returns ::RDC_ST_OK. Each cached
+ *  sample of a field has a later timestamp than the one before, so a loop
+ *  that passes it back gets every cached sample once.
  *
  *  @param[out] value  The field value got from cache.
  *
