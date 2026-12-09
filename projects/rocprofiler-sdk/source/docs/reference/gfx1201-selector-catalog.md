@@ -18,11 +18,31 @@ prove that the generic enumeration is wrong for every IP version.
 - The companion Compute counter-definition document describes the additional
   experimental selectors and their remaining public IP/RDL reference gaps.
 
+## Names absent from the generic catalog
+
+The gfx1201 catalog also declares GL1C_GL2_REQ_READ_64B, GL2C_EA_RDREQ,
+GL2C_EA_RDREQ_256B, GL2C_EA_WRREQ and GL2C_EA_WRREQ_STALL.
+The four GL2C IDs are present in the pinned historical SDK contract.
+GL1C_GL2_REQ_READ_64B uses the additional experimental Compute contract and
+retains its public IP/RDL reference gap. The MC_WRREQ_STALL compatibility
+spelling and EA_WRREQ_STALL both select 122 in that gfx1201 contract.
+
 ## IP/RDL review scope
 
 The seven selectors without a public chip-specific reference require
 maintainer IP/RDL review before a hardware semantic claim. The catalog
 describes the experimental configuration contract.
+
+## Runtime control evidence (2026-11-25)
+
+The author supplied 41 control results: 33 scoped model passes, 6 reference
+matches and 2 zero/unproven GL1C 32B classes. The
+[counter-specific validation summary](../../../../rocprofiler-compute/docs/reference/gfx1201-counter-definitions.md#runtime-validation-2026-11-25)
+records each model, measured mean and limit.
+
+These controls provide empirical support for the experimental configuration.
+The existing public chip-specific IP/RDL gaps remain documented. Results from
+different controls are independent entries, not one accounting window.
 
 ## Active component location
 
