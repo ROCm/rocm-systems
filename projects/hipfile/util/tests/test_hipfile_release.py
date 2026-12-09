@@ -11,8 +11,12 @@ import subprocess
 
 import pytest
 
+# Like CHANGELOG.md, the changelog has a note above its first release, which
+# nothing changes.
 IN_DEVELOPMENT = """\
 # Changelog for hipFile
+
+Recent changes may not be listed here. See [`changelog.d`](changelog.d/README.md).
 
 ## (Unreleased) hipFile 0.7.0
 
@@ -433,7 +437,8 @@ def test_start_moves_a_new_entry_unlike_any_on_the_branch(release, project, caps
     capsys.readouterr()
     assert _start(release, project) == 0
     assert project.read("CHANGELOG.md").startswith(
-        "# Changelog for hipFile\n\n## (Unreleased) hipFile 0.8.0\n\n### Fixed\n\n"
+        READY[: READY.index("## hipFile 0.7.0")]
+        + "## (Unreleased) hipFile 0.8.0\n\n### Fixed\n\n"
         + late
     )
     out = capsys.readouterr().out

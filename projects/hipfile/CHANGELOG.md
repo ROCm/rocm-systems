@@ -1,5 +1,7 @@
 # Changelog for hipFile
 
+Recent changes may not be listed here. Each change adds its entry as a file in [`changelog.d`](changelog.d/README.md), and a bot later moves the entries into this file, so check that directory for entries that haven't been moved.
+
 ## (Unreleased) hipFile 0.7.0 
 
 ### Added
