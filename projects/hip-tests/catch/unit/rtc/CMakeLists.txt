@@ -72,8 +72,6 @@ if(HIP_PLATFORM MATCHES "nvidia")
                       LINKER_LIBS nvrtc)
 elseif(HIP_PLATFORM MATCHES "amd")
   set(TEST_SRC ${TEST_SRC} ${AMD_TEST_SRC})
-  set_source_files_properties(hiprtc_TdmDescriptor.cc PROPERTIES
-    COMPILE_DEFINITIONS "TDM_HIP_INCLUDE_DIR=\"${HIP_INCLUDE_DIR}\"")
   hip_add_exe_to_target(NAME RTC
                       TEST_SRC ${TEST_SRC}
                       TEST_TARGET_NAME build_tests
