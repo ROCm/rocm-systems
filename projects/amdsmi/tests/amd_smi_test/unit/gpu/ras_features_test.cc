@@ -455,4 +455,21 @@ TEST(GpuUnit, RAS_FEATURES__EmptyBlockCountFileReturnsUnexpectedData) {
             AMDSMI_STATUS_UNEXPECTED_DATA);
 }
 
+// During a GPU reset the kernel writes this single line instead of the counts. The block must be
+// skipped like an unsupported one, so the other blocks still sum and the call succeeds.
+TEST(GpuUnit, RAS_FEATURES__BlockQueryInaccessibleDuringResetIsSkipped) {
+  ScopedAmdsmiInit smi_init;
+  FakeSysfsTree tree;
+  tree.WriteFile("card0/device/ras/features", kUmcSdmaMaskLine);
+  tree.WriteFile("card0/device/ras/umc_err_count", "Query currently inaccessible\n");
+  tree.WriteFile("card0/device/ras/sdma_err_count", kSdmaCountLine);
+  ScopedOverride<std::string> root_guard(test_hooks::SysfsDrmRoot, test_hooks::SetSysfsDrmRoot,
+                                         tree.root());
+
+  amdsmi_error_count_t ec = {};
+  EXPECT_EQ(CallTotalEccCount(tree, "card0", &ec, AMDSMI_STATUS_SUCCESS), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(ec.uncorrectable_count, 2u);
+  EXPECT_EQ(ec.correctable_count, 1u);
+}
+
 }  // namespace
