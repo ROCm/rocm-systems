@@ -7,7 +7,7 @@
 These tests drive ``MetricCommands.metric_cpu`` with the C library, logger and
 helpers stubbed, so they run without EPYC hardware or the compiled ``amdsmi``
 package. They pin the ``metric.py`` display logic for the three flags added for
-ROCm 10.2.0:
+ROCm 10.3.0:
 
 * ``--cpu-apb-status``      -> ``amdsmi_get_cpu_apb_status``
 * ``--cpu-xgmi-link-width`` -> ``amdsmi_get_cpu_xgmi_width``
@@ -227,10 +227,10 @@ class TestCliMetricCpuFlags(unittest.TestCase):
         self.assertEqual(captured["apb_status"], {"status": "N/A", "pstate": "N/A"})
 
     def test_xgmi_link_width_reports_min_max(self):
-        self.interface.amdsmi_get_cpu_xgmi_width = lambda _cpu: {"min_width": 2, "max_width": 16}
+        self.interface.amdsmi_get_cpu_xgmi_width = lambda _cpu: {"min_width": 0, "max_width": 2}
         captured = self._run_metric_cpu(cpu_xgmi_link_width=True)
         self.assertEqual(set(captured), {"xgmi_link_width"})
-        self.assertEqual(captured["xgmi_link_width"], {"min_width": 2, "max_width": 16})
+        self.assertEqual(captured["xgmi_link_width"], {"min_width": 0, "max_width": 2})
 
     def test_xgmi_link_width_failure_reports_na(self):
         def _raise(_cpu):

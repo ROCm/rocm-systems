@@ -1464,17 +1464,17 @@ def amdsmi_get_cpu_apb_status(processor_handle: processor_handle_t) -> dict:
     if not isinstance(processor_handle, amdsmi_wrapper.amdsmi_processor_handle):
         raise AmdSmiParameterException(processor_handle, amdsmi_wrapper.amdsmi_processor_handle)
 
-    apb_status = ctypes.c_uint8()
+    apb_disabled = ctypes.c_uint8()
     pstate = ctypes.c_uint8()
     _check_res(
         _amdsmi_entry_point("amdsmi_get_cpu_apb_status")(
-            processor_handle, ctypes.byref(apb_status), ctypes.byref(pstate)
+            processor_handle, ctypes.byref(apb_disabled), ctypes.byref(pstate)
         )
     )
 
-    # apb_status: 0 = APB enabled (auto P-state), 1 = APB disabled (fixed P-state)
-    # pstate is only meaningful when APB is disabled.
-    return {"apb_disabled": apb_status.value, "pstate": pstate.value}
+    # apb_disabled: 0 = APB enabled (auto P-state), 1 = APB disabled (fixed P-state)
+    # pstate is only meaningful when APB is disabled (0xFF when APB is enabled).
+    return {"apb_disabled": apb_disabled.value, "pstate": pstate.value}
 
 
 def amdsmi_get_cpu_fclk_mclk(processor_handle: processor_handle_t):

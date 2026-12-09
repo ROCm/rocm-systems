@@ -2150,14 +2150,14 @@ class AMDSMIParser(argparse.ArgumentParser):
         cpu_xgmi_link_width_help = (
             "Displays XGMI link width range, min and max values for the selected CPU. "
             "Values are encoded width levels (0-2), not lane counts: "
-            "0 = 4 lanes (family 19h model 10h) or 2 lanes (other models), 1 = 8 lanes, 2 = 16 lanes"
+            "0 = 2 lanes, 1 = 8 lanes, 2 = 16 lanes"
         )
         cpu_apb_help = "Displays APB status"
         cpu_freq_help = "Displays currentFclkMemclk frequencies and cclk frequency limit"
         cpu_c0_res_help = "Displays C0 residency"
         cpu_lclk_dpm_help = "Displays lclk dpm level range. Requires socket ID and NBOID as inputs"
         cpu_pwr_eff_mode_help = "Displays current power efficiency mode.\
-        \n For Family 1Ah Models 50h-57h onwards and MODE= 4 or 5, displays utilization percentage and PPT limit in Watts."
+        \n For Family 1Ah Models 50h-5Fh and MODE= 4 or 5, displays utilization percentage and PPT limit in Watts."
         cpu_df_pstate_range_help = (
             "Displays DF pstate range, min and max values for the selected CPU"
         )
@@ -2845,7 +2845,7 @@ class AMDSMIParser(argparse.ArgumentParser):
         set_cpu_lclk_dpm_level_help = f"Sets the min and max dpm level on a given NBIO.\
         \n Input parameters are die_index, min dpm, max dpm (MAX >= MIN, values {_cpu_set_range_label(CPU_LCLK_DPM_LEVEL_RANGE)})."
         set_cpu_pwr_eff_mode_help = "Sets the power efficiency mode policy. Input parameters,\
-        \n MODE(0=HighPerformance, 1=PowerEfficiency, 2=IOPerformance, 3=BalancedMemory, 4=BalancedCore, 5=BalancedCoreMemory),\n For Family 1Ah Models 50h-57h onwards, UTIL(%%)(0-100) and PPT_limit (in mW) required if MODE= 4 or 5"
+        \n MODE(0=HighPerformance, 1=PowerEfficiency, 2=IOPerformance, 3=BalancedMemory, 4=BalancedCore, 5=BalancedCoreMemory),\n For Family 1Ah Models 50h-5Fh, UTIL(%%)(0-100) and PPT_limit (in mW) required if MODE= 4 or 5"
         set_cpu_gmi3_link_width_help = f"Sets min and max gmi3 link width range (MAX >= MIN, values {_cpu_set_range_label(CPU_GMI3_LINK_WIDTH_RANGE)})"
         set_cpu_pcie_link_rate_help = "Sets pcie link rate"
         set_cpu_df_pstate_range_help = "Sets min and max df-pstates (MAX <= MIN)"

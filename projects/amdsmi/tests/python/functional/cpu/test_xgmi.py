@@ -10,34 +10,6 @@ import unittest
 import common.common as common
 from common.common import amdsmi
 
-_HSMP_WRITES_ENV = "AMDSMI_TEST_ALLOW_HSMP_WRITES"
-
-
-def _skip_unless_hsmp_writes_allowed(test):
-    """Skip a test that issues real HSMP writes unless explicitly opted in."""
-    if os.environ.get(_HSMP_WRITES_ENV) != "1":
-        test.skipTest(f"issues real HSMP writes; set {_HSMP_WRITES_ENV}=1 to run")
-
-
-def _hsmp_readback_unsupported(cpu):
-    """True when the HSMP read-back getters are expected to return NOT_SUPPORTED.
-
-    Read-back needs HSMP protocol >= 7 and Family 1Ah Model 50h-5Fh; on other
-    parts (e.g. Turin) the firmware only echoes the request.
-    """
-    try:
-        proto_ver = amdsmi.amdsmi_get_cpu_hsmp_proto_ver(cpu)
-    except amdsmi.AmdSmiLibraryException:
-        proto_ver = None
-    if proto_ver is not None and proto_ver < 7:
-        return True
-    try:
-        family = amdsmi.amdsmi_get_cpu_family()
-        model = amdsmi.amdsmi_get_cpu_model()
-    except amdsmi.AmdSmiLibraryException:
-        return False
-    return not (family == 0x1A and 0x50 <= model <= 0x5F)
-
 
 class TestCpuXgmi(unittest.TestCase):
     @classmethod
@@ -54,14 +26,21 @@ class TestCpuXgmi(unittest.TestCase):
     def setUp(self):
         self.raise_exception = None
         self.common.amdsmi_smart_init()
+        self.common.save_cpu_state(self)
         self.common.processors = amdsmi.amdsmi_get_processor_handles()
 
     def tearDown(self):
+        self.common.restore_cpu_state()
         amdsmi.amdsmi_shut_down()
 
     def test_set_cpu_xgmi_width(self):
         self.common.print_func_name("")
-        _skip_unless_hsmp_writes_allowed(self)
+        common.skip_unless_hsmp_writes_allowed(self)
+
+        # Requires exclusive access to the host: run one runner per host. The
+        # restore in the finally below does not run on a kill or CI timeout, and
+        # two jobs on one socket could record each other's temporary state as the
+        # original.
 
         # amdsmi_set_cpu_xgmi_width derives the socket index from the handle's
         # processor index and forwards it to ESMI; it does not validate that the
@@ -132,10 +111,9 @@ class TestCpuXgmi(unittest.TestCase):
                             cpu, current["min_width"], current["max_width"]
                         )
                         wrote = True
-                    # A rejected write must not read as success: re-read and
-                    # require the value to be unchanged.
-                    # Writes back the value just read, so this proves the call succeeds
-                    # and the value is unchanged, not that a new width took effect.
+                    # Writes back the value just read, so the re-read proves only that
+                    # the call succeeds and the width is unchanged. It cannot tell a
+                    # rejected or no-op write from an applied one.
                     if wrote:
                         self.assertEqual(
                             amdsmi.amdsmi_get_cpu_xgmi_width(cpu),
@@ -164,6 +142,11 @@ class TestCpuXgmi(unittest.TestCase):
 
         if failures:
             raise AssertionError("\n\n".join(str(f) for f in failures)) from failures[0]
+
+        # Nothing was written (no sockets, or the read-back getter is unsupported
+        # on every socket), so report a skip rather than a pass.
+        if not originals:
+            self.skipTest("XGMI width: no socket supports read-back, no writes were issued")
         return
 
     def test_get_cpu_xgmi_width(self):
@@ -220,7 +203,13 @@ class TestCpuXgmi(unittest.TestCase):
             with self.common.status_sweep():
                 for i, cpu in enumerate(cpu_handles):
                     msg = f"\t### amdsmi_get_cpu_xgmi_width(cpu={i}):"
-                    if _hsmp_readback_unsupported(cpu):
+                    expected = common.hsmp_readback_expected(cpu)
+                    if expected is None:
+                        self.common.print(
+                            f"\t### cpu={i}: HSMP protocol/family/model unreadable; skipping"
+                        )
+                        continue
+                    if not expected:
                         with self.assertRaises(amdsmi.AmdSmiLibraryException) as context:
                             amdsmi.amdsmi_get_cpu_xgmi_width(cpu)
                         self.assertEqual(
@@ -235,7 +224,7 @@ class TestCpuXgmi(unittest.TestCase):
         except Exception as e:
             failures.append(e)
 
-        # A SUCCESS must also carry sane data -- status alone would let
+        # A SUCCESS must also carry sane data; status alone would let
         # swapped or out-of-range min/max out-params pass. Per ESMI
         # (esmi_xgmi_width_get), the width is an encoded level in [0, 2]
         # with min <= max.

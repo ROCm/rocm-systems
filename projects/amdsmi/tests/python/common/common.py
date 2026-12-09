@@ -399,6 +399,46 @@ CpuStateEntry = collections.namedtuple("CpuStateEntry", "name scope read restore
 CpuStateEntry.__new__.__defaults__ = (None, None)
 
 
+# Policy of the library's check_hsmp_proto_ver_ge7(): the HSMP read-back getters
+# (APB status, XGMI width, DF P-state range) return NOT_SUPPORTED outside it.
+HSMP_WRITES_ENV = "AMDSMI_TEST_ALLOW_HSMP_WRITES"
+HSMP_READBACK_MIN_PROTO = 7
+HSMP_READBACK_FAMILY = 0x1A
+HSMP_READBACK_MODEL_MIN = 0x50
+HSMP_READBACK_MODEL_MAX = 0x5F
+
+
+def skip_unless_hsmp_writes_allowed(test):
+    """Skip a test that issues real HSMP writes unless explicitly opted in."""
+    if os.environ.get(HSMP_WRITES_ENV) != "1":
+        test.skipTest(f"issues real HSMP writes; set {HSMP_WRITES_ENV}=1 to run")
+
+
+def hsmp_readback_supported(proto_ver, family, model):
+    """Pure form of the library's read-back policy (protocol, family, model)."""
+    return (
+        proto_ver >= HSMP_READBACK_MIN_PROTO
+        and family == HSMP_READBACK_FAMILY
+        and HSMP_READBACK_MODEL_MIN <= model <= HSMP_READBACK_MODEL_MAX
+    )
+
+
+def hsmp_readback_expected(cpu):
+    """True or False when the read-back getters should succeed or return NOT_SUPPORTED.
+
+    None when the protocol, family or model cannot be read. The library then
+    returns that lookup error, not NOT_SUPPORTED, so the caller should not assert
+    either outcome.
+    """
+    try:
+        proto_ver = amdsmi.amdsmi_get_cpu_hsmp_proto_ver(cpu)
+        family = amdsmi.amdsmi_get_cpu_family()
+        model = amdsmi.amdsmi_get_cpu_model()
+    except amdsmi.AmdSmiLibraryException:
+        return None
+    return hsmp_readback_supported(proto_ver, family, model)
+
+
 def _is_family_1ah_model_50h_5fh(cpu):
     return cpu is not None and cpu[0] == 0x1A and 0x50 <= cpu[1] <= 0x5F
 

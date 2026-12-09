@@ -8143,8 +8143,8 @@ Input parameters:
 - `processor_handle` (amdsmi_processor_handle): CPU socket handle to configure
 - `power_efficiency_mode` (int): Power efficiency mode to be set (0-5):
 - `utilization` (int, optional): Utilization for balanced core modes (0-100)(%).
-                          Valid only if mode is 4 or 5 and Family 1Ah Models 50h-57h onwards
-- `ppt_limit` (int, optional): PPT limit in mW. Valid only if mode is 4 or 5 and Family 1Ah Models 50h-57h onwards
+                          Valid only if mode is 4 or 5 and Family 1Ah Models 50h-5Fh
+- `ppt_limit` (int, optional): PPT limit in mW. Valid only if mode is 4 or 5 and Family 1Ah Models 50h-5Fh
 
 Output: Dictionary containing the power efficiency mode information:
 - `power_efficiency_mode` (int): Mode value
@@ -8213,8 +8213,8 @@ Input parameters:
 Output: Dictionary containing the power efficiency mode information:
 - `power_efficiency_mode` (int): Power efficiency mode (0-5):
 - `utilization` (int, optional): Utilization point for balanced core modes (0-100)(%).
-                          Valid only if mode is set as 4 or 5 and Family 1Ah Models 50h-57h onwards
-- `ppt_limit` (int, optional): PPT limit in Watts. Valid only if mode is set as 4 or 5 and Family 1Ah Models 50h-57h onwards
+                          Valid only if mode is set as 4 or 5 and Family 1Ah Models 50h-5Fh
+- `ppt_limit` (int, optional): PPT limit in Watts. Valid only if mode is set as 4 or 5 and Family 1Ah Models 50h-5Fh
 
 Exceptions that can be thrown by `amdsmi_get_cpu_pwr_efficiency_mode` function:
 
@@ -8664,7 +8664,7 @@ Input: processor handle
 
 Output: dictionary with fields `min_width` and `max_width`
 
-Note: `min_width` and `max_width` are ESMI-encoded width levels (range 0-2), not a count of lanes: `0` => 4 lanes on family 19h model 10h and 2 lanes on other models, `1` => 8 lanes, `2` => 16 lanes.
+Note: `min_width` and `max_width` are ESMI-encoded width levels (range 0-2), not a count of lanes: `0` => 2 lanes, `1` => 8 lanes, `2` => 16 lanes.
 
 Exceptions that can be thrown by `amdsmi_get_cpu_xgmi_width` function:
 
@@ -8672,7 +8672,7 @@ Exceptions that can be thrown by `amdsmi_get_cpu_xgmi_width` function:
 
 #### Possible Library Exceptions
 
-- `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported
+- `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported (requires HSMP protocol 7 or later and Family 1Ah Model 50h-5Fh)
 - `AMDSMI_STATUS_NOT_YET_IMPLEMENTED` - Feature not yet implemented
 - `AMDSMI_STATUS_NO_HSMP_MSG_SUP` - HSMP message/feature not supported
 - `AMDSMI_STATUS_INVAL` - Invalid parameters
@@ -8819,7 +8819,7 @@ Description:  Get APB status.
 
 Input: processor handle
 
-Output: dictionary with fields `apb_disabled` (0 = APB enabled/automatic P-state, 1 = APB disabled/fixed P-state) and `pstate` (DF P-state value, only meaningful when APB is disabled)
+Output: dictionary with fields `apb_disabled` (0 = APB enabled/automatic P-state, 1 = APB disabled/fixed P-state) and `pstate` (DF P-state value, only meaningful when APB is disabled; 0xFF when APB is enabled)
 
 Exceptions that can be thrown by `amdsmi_get_cpu_apb_status` function:
 
@@ -8827,7 +8827,7 @@ Exceptions that can be thrown by `amdsmi_get_cpu_apb_status` function:
 
 #### Possible Library Exceptions
 
-- `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported
+- `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported (requires HSMP protocol 7 or later and Family 1Ah Model 50h-5Fh)
 - `AMDSMI_STATUS_NOT_YET_IMPLEMENTED` - Feature not yet implemented
 - `AMDSMI_STATUS_NO_HSMP_MSG_SUP` - HSMP message/feature not supported
 - `AMDSMI_STATUS_INVAL` - Invalid parameters
@@ -9014,7 +9014,7 @@ Description:  Get df pstate range.
 
 Input: processor handle
 
-Output: dictionary with fields `min_pstate` and `max_pstate`
+Output: dictionary with fields `min_pstate` and `max_pstate`. DF P-state 0 is the highest performance, so `max_pstate` <= `min_pstate` (for example `min_pstate=2`, `max_pstate=0` is valid)
 
 Exceptions that can be thrown by `amdsmi_get_cpu_df_pstate_range` function:
 
@@ -9022,7 +9022,7 @@ Exceptions that can be thrown by `amdsmi_get_cpu_df_pstate_range` function:
 
 #### Possible Library Exceptions
 
-- `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported
+- `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported (requires HSMP protocol 7 or later and Family 1Ah Model 50h-5Fh)
 - `AMDSMI_STATUS_NOT_YET_IMPLEMENTED` - Feature not yet implemented
 - `AMDSMI_STATUS_NO_HSMP_MSG_SUP` - HSMP message/feature not supported
 - `AMDSMI_STATUS_INVAL` - Invalid parameters
