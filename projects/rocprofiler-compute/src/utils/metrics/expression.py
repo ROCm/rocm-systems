@@ -5,7 +5,7 @@
 
 import ast
 import re
-from typing import Dict, FrozenSet, Set
+from typing import Dict, FrozenSet, Set, Union
 
 from utils.logger import console_warning
 from utils.utils_common import SUPPORTED_FIELD
@@ -136,7 +136,7 @@ class CodeTransformer(ast.NodeTransformer):
     #     in correct way or work around.
     #   - The 'raw_pmc_df' is hack code. For other data sources, like wavefront
     #     data,We need to think about template or pass it as a parameter.
-    def visit_Name(self, node: ast.Name) -> ast.Name | ast.Subscript:
+    def visit_Name(self, node: ast.Name) -> Union[ast.Name, ast.Subscript]:
         self.generic_visit(node)
         if (not node.id.startswith("ammolite__")) and (not node.id in SUPPORTED_CALL):
             return ast.Subscript(
