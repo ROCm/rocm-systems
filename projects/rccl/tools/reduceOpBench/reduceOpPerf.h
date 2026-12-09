@@ -438,52 +438,108 @@ enum ReduceOpKind {
 static const char* const kReduceOpKindName[REDUCE_OP_NUM_KINDS] = {"sum", "min",
                                                                    "max"};
 
-#define REDUCE_OP_VARIANTS(X)                                                  \
-  X(OpF32Pk2E4m3, REDUCE_OP_SUM, "e4m3 sum: f32 pk2",                          \
-    "cvt_pk_f32_fp8 -> v_pk_add_f32 -> cvt_pk_fp8_f32", 4)                     \
-  X(OpF32Pk2E5m2, REDUCE_OP_SUM, "e5m2 sum: f32 pk2",                          \
-    "cvt_pk_f32_bf8 -> v_pk_add_f32 -> cvt_pk_bf8_f32", 4)                     \
-  X(OpF16ScaleE4m3, REDUCE_OP_SUM, "e4m3 sum: f16 scalef32",                   \
-    "cvt_scalef32_pk_f16_fp8 -> v_pk_add_f16 -> cvt_scalef32_pk_fp8_f16", 4)   \
-  X(OpF16ScaleE5m2, REDUCE_OP_SUM, "e5m2 sum: f16 scalef32",                   \
-    "cvt_scalef32_pk_f16_bf8 -> v_pk_add_f16 -> cvt_scalef32_pk_bf8_f16", 4)   \
-  X(OpHipTypeE4m3, REDUCE_OP_SUM, "e4m3 sum: __hip_fp8_e4m3",                  \
-    "compiler-generated conversion, no explicit intrinsics", 4)                \
-  X(OpHipTypeE5m2, REDUCE_OP_SUM, "e5m2 sum: __hip_fp8_e5m2",                  \
-    "compiler-generated conversion, no explicit intrinsics", 4)                \
-  X(OpF16AddOnly, REDUCE_OP_SUM, "reference: f16 add, no convert",             \
-    "no conversion, shows the add cost alone", 2)                              \
-  X(OpMinPk2E4m3, REDUCE_OP_MIN, "e4m3 min: f32 pk2",                          \
-    "cvt_pk_f32_fp8 -> v_min_f32 -> cvt_pk_fp8_f32", 4)                        \
-  X(OpMinPk2E5m2, REDUCE_OP_MIN, "e5m2 min: f32 pk2",                          \
-    "cvt_pk_f32_bf8 -> v_min_f32 -> cvt_pk_bf8_f32", 4)                        \
-  X(OpMinF16E4m3, REDUCE_OP_MIN, "e4m3 min: f16 scalef32",                     \
-    "cvt_scalef32_pk_f16_fp8 -> v_pk_min_f16 -> cvt_scalef32_pk_fp8_f16", 4)    \
-  X(OpMinF16E5m2, REDUCE_OP_MIN, "e5m2 min: f16 scalef32",                     \
-    "cvt_scalef32_pk_f16_bf8 -> v_pk_min_f16 -> cvt_scalef32_pk_bf8_f16", 4)    \
-  X(OpMinScalarE4m3, REDUCE_OP_MIN, "e4m3 min: __hip_fp8_e4m3",                \
-    "compiler-generated conversion, no explicit intrinsics", 4)                \
-  X(OpMinScalarE5m2, REDUCE_OP_MIN, "e5m2 min: __hip_fp8_e5m2",                \
-    "compiler-generated conversion, no explicit intrinsics", 4)                \
-  X(OpF16MinOnly, REDUCE_OP_MIN, "reference: f16 min, no convert",             \
-    "no conversion, shows the min cost alone", 2)                              \
-  X(OpMaxPk2E4m3, REDUCE_OP_MAX, "e4m3 max: f32 pk2",                          \
-    "cvt_pk_f32_fp8 -> v_max_f32 -> cvt_pk_fp8_f32", 4)                        \
-  X(OpMaxPk2E5m2, REDUCE_OP_MAX, "e5m2 max: f32 pk2",                          \
-    "cvt_pk_f32_bf8 -> v_max_f32 -> cvt_pk_bf8_f32", 4)                        \
-  X(OpMaxF16E4m3, REDUCE_OP_MAX, "e4m3 max: f16 scalef32",                     \
-    "cvt_scalef32_pk_f16_fp8 -> v_pk_max_f16 -> cvt_scalef32_pk_fp8_f16", 4)    \
-  X(OpMaxF16E5m2, REDUCE_OP_MAX, "e5m2 max: f16 scalef32",                     \
-    "cvt_scalef32_pk_f16_bf8 -> v_pk_max_f16 -> cvt_scalef32_pk_bf8_f16", 4)    \
-  X(OpMaxScalarE4m3, REDUCE_OP_MAX, "e4m3 max: __hip_fp8_e4m3",                \
-    "compiler-generated conversion, no explicit intrinsics", 4)                \
-  X(OpMaxScalarE5m2, REDUCE_OP_MAX, "e5m2 max: __hip_fp8_e5m2",                \
-    "compiler-generated conversion, no explicit intrinsics", 4)                \
-  X(OpF16MaxOnly, REDUCE_OP_MAX, "reference: f16 max, no convert",             \
-    "no conversion, shows the max cost alone", 2)
+// Each row carries what the path does and the builtins it actually calls.
+// -i prints both under the measured figure. Both describe source, so neither
+// can drift from the hardware. ROP_MIN2/ROP_MAX2 track the fallback in
+// ropCmp2, so the printed name matches what this toolchain compiled.
+#if REDUCE_OP_HAVE_MINNUM
+#define ROP_MIN2 "__builtin_elementwise_minnum"
+#define ROP_MAX2 "__builtin_elementwise_maxnum"
+#else
+#define ROP_MIN2 "__builtin_elementwise_min"
+#define ROP_MAX2 "__builtin_elementwise_max"
+#endif
 
+#define REDUCE_OP_VARIANTS(X) \
+  X(OpF32Pk2E4m3, REDUCE_OP_SUM, "e4m3 sum: f32 pk2", \
+    "unpack 4 e4m3 to f32 -> v_pk_add_f32 -> pack back to e4m3", \
+"__builtin_amdgcn_cvt_pk_f32_fp8\n" \
+    "+" \
+    "\n__builtin_amdgcn_cvt_pk_fp8_f32", 4) \
+  X(OpF32Pk2E5m2, REDUCE_OP_SUM, "e5m2 sum: f32 pk2", \
+    "unpack 4 e5m2 to f32 -> v_pk_add_f32 -> pack back to e5m2", \
+"__builtin_amdgcn_cvt_pk_f32_bf8\n" \
+    "+" \
+    "\n__builtin_amdgcn_cvt_pk_bf8_f32", 4) \
+  X(OpF16ScaleE4m3, REDUCE_OP_SUM, "e4m3 sum: f16 scalef32", \
+    "unpack 4 e4m3 to f16 -> v_pk_add_f16 -> pack back to e4m3", \
+"__builtin_amdgcn_cvt_scalef32_pk_f16_fp8\n" \
+    "+" \
+    "\n__builtin_amdgcn_cvt_scalef32_pk_fp8_f16", 4) \
+  X(OpF16ScaleE5m2, REDUCE_OP_SUM, "e5m2 sum: f16 scalef32", \
+    "unpack 4 e5m2 to f16 -> v_pk_add_f16 -> pack back to e5m2", \
+"__builtin_amdgcn_cvt_scalef32_pk_f16_bf8\n" \
+    "+" \
+    "\n__builtin_amdgcn_cvt_scalef32_pk_bf8_f16", 4) \
+  X(OpHipTypeE4m3, REDUCE_OP_SUM, "e4m3 sum: __hip_fp8_e4m3", \
+    "plain C++ on __hip_fp8_e4m3, no intrinsic written by hand", \
+"none, the compiler picks the sequence", 4) \
+  X(OpHipTypeE5m2, REDUCE_OP_SUM, "e5m2 sum: __hip_fp8_e5m2", \
+    "plain C++ on __hip_fp8_e5m2, no intrinsic written by hand", \
+"none, the compiler picks the sequence", 4) \
+  X(OpF16AddOnly, REDUCE_OP_SUM, "reference: f16 add, no convert", \
+    "f16 already in registers, v_pk_add_f16 only", \
+"none, plain + on a half2 vector", 2) \
+  X(OpMinPk2E4m3, REDUCE_OP_MIN, "e4m3 min: f32 pk2", \
+    "unpack 4 e4m3 to f32 -> v_min_f32 -> pack back to e4m3", \
+"__builtin_amdgcn_cvt_pk_f32_fp8\n" \
+    "fminf" \
+    "\n__builtin_amdgcn_cvt_pk_fp8_f32", 4) \
+  X(OpMinPk2E5m2, REDUCE_OP_MIN, "e5m2 min: f32 pk2", \
+    "unpack 4 e5m2 to f32 -> v_min_f32 -> pack back to e5m2", \
+"__builtin_amdgcn_cvt_pk_f32_bf8\n" \
+    "fminf" \
+    "\n__builtin_amdgcn_cvt_pk_bf8_f32", 4) \
+  X(OpMinF16E4m3, REDUCE_OP_MIN, "e4m3 min: f16 scalef32", \
+    "unpack 4 e4m3 to f16 -> v_pk_min_f16 -> pack back to e4m3", \
+"__builtin_amdgcn_cvt_scalef32_pk_f16_fp8\n" \
+    ROP_MIN2 \
+    "\n__builtin_amdgcn_cvt_scalef32_pk_fp8_f16", 4) \
+  X(OpMinF16E5m2, REDUCE_OP_MIN, "e5m2 min: f16 scalef32", \
+    "unpack 4 e5m2 to f16 -> v_pk_min_f16 -> pack back to e5m2", \
+"__builtin_amdgcn_cvt_scalef32_pk_f16_bf8\n" \
+    ROP_MIN2 \
+    "\n__builtin_amdgcn_cvt_scalef32_pk_bf8_f16", 4) \
+  X(OpMinScalarE4m3, REDUCE_OP_MIN, "e4m3 min: __hip_fp8_e4m3", \
+    "plain C++ on __hip_fp8_e4m3, no intrinsic written by hand", \
+"none, the compiler picks the sequence", 4) \
+  X(OpMinScalarE5m2, REDUCE_OP_MIN, "e5m2 min: __hip_fp8_e5m2", \
+    "plain C++ on __hip_fp8_e5m2, no intrinsic written by hand", \
+"none, the compiler picks the sequence", 4) \
+  X(OpF16MinOnly, REDUCE_OP_MIN, "reference: f16 min, no convert", \
+    "f16 already in registers, v_pk_min_f16 only", \
+ROP_MIN2, 2) \
+  X(OpMaxPk2E4m3, REDUCE_OP_MAX, "e4m3 max: f32 pk2", \
+    "unpack 4 e4m3 to f32 -> v_max_f32 -> pack back to e4m3", \
+"__builtin_amdgcn_cvt_pk_f32_fp8\n" \
+    "fmaxf" \
+    "\n__builtin_amdgcn_cvt_pk_fp8_f32", 4) \
+  X(OpMaxPk2E5m2, REDUCE_OP_MAX, "e5m2 max: f32 pk2", \
+    "unpack 4 e5m2 to f32 -> v_max_f32 -> pack back to e5m2", \
+"__builtin_amdgcn_cvt_pk_f32_bf8\n" \
+    "fmaxf" \
+    "\n__builtin_amdgcn_cvt_pk_bf8_f32", 4) \
+  X(OpMaxF16E4m3, REDUCE_OP_MAX, "e4m3 max: f16 scalef32", \
+    "unpack 4 e4m3 to f16 -> v_pk_max_f16 -> pack back to e4m3", \
+"__builtin_amdgcn_cvt_scalef32_pk_f16_fp8\n" \
+    ROP_MAX2 \
+    "\n__builtin_amdgcn_cvt_scalef32_pk_fp8_f16", 4) \
+  X(OpMaxF16E5m2, REDUCE_OP_MAX, "e5m2 max: f16 scalef32", \
+    "unpack 4 e5m2 to f16 -> v_pk_max_f16 -> pack back to e5m2", \
+"__builtin_amdgcn_cvt_scalef32_pk_f16_bf8\n" \
+    ROP_MAX2 \
+    "\n__builtin_amdgcn_cvt_scalef32_pk_bf8_f16", 4) \
+  X(OpMaxScalarE4m3, REDUCE_OP_MAX, "e4m3 max: __hip_fp8_e4m3", \
+    "plain C++ on __hip_fp8_e4m3, no intrinsic written by hand", \
+"none, the compiler picks the sequence", 4) \
+  X(OpMaxScalarE5m2, REDUCE_OP_MAX, "e5m2 max: __hip_fp8_e5m2", \
+    "plain C++ on __hip_fp8_e5m2, no intrinsic written by hand", \
+"none, the compiler picks the sequence", 4) \
+  X(OpF16MaxOnly, REDUCE_OP_MAX, "reference: f16 max, no convert", \
+    "f16 already in registers, v_pk_max_f16 only", \
+ROP_MAX2, 2)
 enum {
-#define X(Op, kind, name, desc, n) REDUCE_OP_IDX_##Op,
+#define X(Op, kind, name, desc, uses, n) REDUCE_OP_IDX_##Op,
   REDUCE_OP_VARIANTS(X)
 #undef X
       REDUCE_OP_NUM_VARIANTS
@@ -491,7 +547,7 @@ enum {
 
 __global__ void reduceOpAvailKernel(int* out) {
   if (threadIdx.x != 0 || blockIdx.x != 0) return;
-#define X(Op, kind, name, desc, n) \
+#define X(Op, kind, name, desc, uses, n) \
   out[REDUCE_OP_IDX_##Op] = Op::available() ? 1 : 0;
   REDUCE_OP_VARIANTS(X)
 #undef X
@@ -542,13 +598,15 @@ void reduceOpLaunch(const uint32_t* in, uint32_t* out, int iters, int blocks,
 struct ReduceOpVariant {
   const char* name;
   const char* detail;
+  const char* uses;
   ReduceOpKind kind;
   int elemsPerStep;
   ReduceOpLaunchFn launch;
 };
 
 static const ReduceOpVariant kReduceOpVariants[REDUCE_OP_NUM_VARIANTS] = {
-#define X(Op, kind, name, desc, n) {name, desc, kind, n, &reduceOpLaunch<Op>},
+#define X(Op, kind, name, desc, uses, n) \
+  {name, desc, uses, kind, n, &reduceOpLaunch<Op>},
     REDUCE_OP_VARIANTS(X)
 #undef X
 };

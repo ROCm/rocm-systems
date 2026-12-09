@@ -77,7 +77,7 @@ static const int kBenchReps = 7;
 
 static void printUsage(const char* prog) {
   std::printf(
-      "Usage: %s [-d DEVICE] [-a] [-f] [-b] [--op OP] [--iters N] [-h]\n"
+      "Usage: %s [-d DEVICE] [-a] [-f] [-b] [-i] [--op OP] [--iters N] [-h]\n"
       "\n"
       "Probe FP8 hardware intrinsics on each GPU. Three modes answer three\n"
       "questions: what the toolchain can emit here, what executes correctly,\n"
@@ -106,6 +106,9 @@ static void printUsage(const char* prog) {
       "\n"
       "OPTIONS\n"
       "  -d DEVICE         Probe one GPU by index (default: every visible GPU)\n"
+      "  -i, --info        Under each benchmarked row, print what the path\n"
+      "                    does and the builtins it calls. Both describe the\n"
+      "                    source, so neither goes stale on new hardware.\n"
       "      --op OP       Which reduce operation to time:\n"
       "                      sum   packed add\n"
       "                      min   packed minimum\n"
@@ -122,6 +125,7 @@ static void printUsage(const char* prog) {
       "  ./reduceOpBench                   every GPU, benchmark\n"
       "  ./reduceOpBench -d 0              one GPU, benchmark\n"
       "  ./reduceOpBench -d 0 --op min     one GPU, time the min paths\n"
+      "  ./reduceOpBench -d 0 --op min -i  same, with the code path per row\n"
       "  ./reduceOpBench -a                every GPU, availability only\n"
       "  ./reduceOpBench -a -f             availability and correctness, no\n"
       "                                    timing\n"
@@ -292,8 +296,45 @@ struct BenchResult {
   double msBest;
 };
 
+// Wraps a long explanation under a fixed-width label, keeping continuation
+// lines aligned with the first.
+static void printWrapped(const char* label, const char* text) {
+  const size_t indent = std::strlen(label);
+  const size_t width = 78;
+  size_t col = indent;
+  std::printf("%s", label);
+  for (const char* w = text; *w;) {
+    const char* end = std::strchr(w, ' ');
+    const size_t len = end ? (size_t)(end - w) : std::strlen(w);
+    if (col > indent && col + 1 + len > width) {
+      std::printf("\n%*s", (int)indent, "");
+      col = indent;
+    } else if (col > indent) {
+      std::printf(" ");
+      ++col;
+    }
+    std::printf("%.*s", (int)len, w);
+    col += len;
+    w = end ? end + 1 : w + len;
+  }
+  std::printf("\n");
+}
+
+// One newline-separated entry per line, aligned under the label.
+static void printLines(const char* label, const char* text) {
+  const size_t indent = std::strlen(label);
+  std::printf("%s", label);
+  for (const char* l = text; *l;) {
+    const char* end = std::strchr(l, '\n');
+    const size_t len = end ? (size_t)(end - l) : std::strlen(l);
+    std::printf("%.*s\n", (int)len, l);
+    l = end ? end + 1 : l + len;
+    if (*l) std::printf("%*s", (int)indent, "");
+  }
+}
+
 // opFilter < 0 means every operation.
-static void runBench(int device, int iters, int opFilter) {
+static void runBench(int device, int iters, int opFilter, bool info) {
   HIPCHECK(hipSetDevice(device));
 
   hipDeviceProp_t prop;
@@ -390,15 +431,18 @@ static void runBench(int device, int iters, int opFilter) {
     std::printf("  %-30s %10s %9s %8s\n", "path", "Gelem/s", "ms", "rel");
     const double top = results.empty() ? 1.0 : results[0].gelemPerSec;
     for (const auto& r : results) {
-      std::printf("  %-30s %10.1f %9.3f %7.2fx%s\n",
-                  kReduceOpVariants[r.idx].name, r.gelemPerSec, r.msBest,
-                  r.gelemPerSec / top, &r == &results[0] ? "  <- fastest" : "");
+      const ReduceOpVariant& var = kReduceOpVariants[r.idx];
+      std::printf("  %-30s %10.1f %9.3f %7.2fx%s\n", var.name, r.gelemPerSec,
+                  r.msBest, r.gelemPerSec / top,
+                  &r == &results[0] ? "  <- fastest" : "");
+      if (!info) continue;
+      printWrapped("      does:  ", var.detail);
+      printLines("      uses:  ", var.uses);
+      if (&r != &results.back()) std::printf("\n");
     }
 
-    std::printf("\n");
-    for (const auto& r : results)
-      std::printf("  %-30s %s\n", kReduceOpVariants[r.idx].name,
-                  kReduceOpVariants[r.idx].detail);
+    if (!info)
+      std::printf("  (-i shows what each row does and the builtins it calls)\n");
     std::printf("\n");
   }
 
@@ -413,6 +457,7 @@ int main(int argc, char** argv) {
   bool avail = false;
   bool functional = false;
   bool bench = false;
+  bool info = false;
   int iters = kDefaultIters;
   int opFilter = -1;
 
@@ -432,6 +477,10 @@ int main(int argc, char** argv) {
     if (!std::strcmp(argv[i], "-b") || !std::strcmp(argv[i], "--bench") ||
         !std::strcmp(argv[i], "--benchmark")) {
       bench = true;
+      continue;
+    }
+    if (!std::strcmp(argv[i], "-i") || !std::strcmp(argv[i], "--info")) {
+      info = true;
       continue;
     }
     if (!std::strcmp(argv[i], "--op") && i + 1 < argc) {
@@ -492,7 +541,7 @@ int main(int argc, char** argv) {
   auto runOne = [&](int d) {
     if (avail) probeAuto(d);
     if (functional) probeFunctional(d);
-    if (bench) runBench(d, iters, opFilter);
+    if (bench) runBench(d, iters, opFilter, info);
   };
 
   if (device >= 0) {
