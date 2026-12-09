@@ -6,9 +6,11 @@
 #include "rocjitsu/isa/instruction_snapshot.h"
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/dim3d.h"
+#include "rocjitsu/vm/plugins/race_detector/core/lds_stored_bytes.h"
 #include <algorithm>
 #include <compare>
 #include <cstdint>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -113,6 +115,8 @@ struct LdsWriteRecord {
   MemoryEventType type;
   bool readModifyWrite;
   uint8_t alignedAtomicBytes;
+  /// The bytes the write stores where they are known, or null when none are.
+  std::shared_ptr<const LdsStoredBytes> storedBytes;
 
   friend bool operator==(const LdsWriteRecord &lhs, const LdsWriteRecord &rhs) {
     return lhs.event == rhs.event;

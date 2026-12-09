@@ -219,6 +219,25 @@ public:
   /// The PC the next registered instruction will have.
   uint64_t nextPc() const { return pc_; }
 
+  /// A DS store by lane 0 of `bytes` at `addr`, on LGKMCNT, whose stored
+  /// values are known, as the plugin records a store's payload.
+  void ldsStore(int wave, int addr, std::span<const uint8_t> bytes) {
+    constexpr MemoryOrderClass order = MemoryOrderClass::LDS;
+    constexpr amdgpu::WaitCounterType counter = amdgpu::WaitCounterType::LGKMCNT;
+    const int size = static_cast<int>(bytes.size());
+    ASSERT_TRUE(waves_[wave]->prepareForCounterIncrement(counter).succeeded());
+    detector_->validateWrite(addr, WaveId{wave}, /*lane=*/0, size, order);
+    std::vector<uint32_t> ldsAddrs(waveSize_, 0);
+    ldsAddrs[0] = static_cast<uint32_t>(addr);
+    const EventId event = waves_[wave]->registerLdsEvent(
+        testInstruction(pc_++), MemoryEventType::VGPR_TO_LDS, /*execMask=*/1, waveSize_, ldsAddrs,
+        size, CounterObligations{counter, order}, order);
+    auto stored = std::make_shared<LdsStoredBytes>();
+    stored->add(addr, bytes);
+    stored->finalize();
+    waves_[wave]->recordLdsWrite(event, order, std::move(stored));
+  }
+
   /// Register a routed FLAT read of LDS. Its LDS access completes with
   /// lgkmcnt, before the destination VGPR's writeback completes with vmcnt.
   void flatLdsRead(int wave, int lane, int addr, int bytes) {

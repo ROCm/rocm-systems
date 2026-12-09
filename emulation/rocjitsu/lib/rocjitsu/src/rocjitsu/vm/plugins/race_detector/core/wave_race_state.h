@@ -12,6 +12,7 @@
 #include "util/result.h"
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <unordered_map>
@@ -130,7 +131,8 @@ public:
   /// Record that `event` wrote its LDS bytes, as RaceDetector::recordLdsWrite
   /// does. During a routed issue, the record waits until the issue finishes,
   /// so a cancelled issue leaves no possible writer behind.
-  void recordLdsWrite(EventId event, MemoryOrderClass writeOrder);
+  void recordLdsWrite(EventId event, MemoryOrderClass writeOrder,
+                      std::shared_ptr<const LdsStoredBytes> storedBytes = nullptr);
 
   /// An empty-EXEC ordinary memory operation can skip a counter that is already idle.
   [[nodiscard]] bool hasPendingCounter(amdgpu::WaitCounterType) const;
@@ -301,6 +303,7 @@ private:
   struct RoutedLdsWrite {
     EventId event;
     MemoryOrderClass writeOrder;
+    std::shared_ptr<const LdsStoredBytes> storedBytes;
   };
   std::vector<RoutedLdsWrite> routedLdsWrites;
 
