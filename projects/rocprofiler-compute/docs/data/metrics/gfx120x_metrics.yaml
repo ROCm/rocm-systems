@@ -1,34 +1,54 @@
-System Speed-of-Light:
-  VALU Issue Rate:
-    rst: Vector ALU instruction issues, including floating-point and integer instructions. This is not a floating-point operation count and does not account for active lanes.
-    unit: GInstructions/s
+GPU Speed-of-Light:
+  Theoretical LDS Bandwidth:
+    rst: The bandwidth between the WGP and LDS for indexed accesses after bank-conflict stalls.
+    unit: GB/s
+  GL0 Cache Bandwidth:
+    rst: The lookup bandwidth between the WGP and GL0.
+    unit: GB/s
+  Memory Read Bandwidth:
+    rst: The read bandwidth from GL2 toward memory over the Efficiency Arbiter. Each counted request is 32 bytes. Requests served by Infinity Cache are included.
+    unit: GB/s
+  Memory Write Bandwidth:
+    rst: The write bandwidth from GL2 toward memory over the Efficiency Arbiter. Each counted request is 32 bytes. Requests absorbed by Infinity Cache are included.
+    unit: GB/s
+  WGP Utilization:
+    rst: Percentage of GPU-active cycles that are Sequencer busy cycles.
+    unit: Percent
+Compute Throughput:
+  VALU FLOPs:
+    rst: Estimated floating-point operations on the vector ALU, excluding Wave Matrix Multiply Accumulate. Each vector ALU instruction counts as wavefront-size floating- point operations.
+    unit: GFLOP/s
   WMMA FLOPs (F16->F32 16x16x16):
     rst: Estimated matrix floating-point operations from Wave Matrix Multiply Accumulate instructions of every data type (FP16, BF16, FP8, and BF8). Each instruction counts as 8192 floating-point operations. This is not an FP16-only count.
     unit: GFLOP/s
-  FP64 VALU Issue Rate:
-    rst: Double-precision vector ALU instruction issues. This is not a floating-point operation count and does not account for active lanes.
-    unit: GInstructions/s
   IPC:
     rst: User instructions executed per Sequencer busy cycle, excluding internal Sequencer instructions.
     unit: Instructions per Cycle
-  Wavefront Occupancy:
-    rst: Average number of wavefronts resident during GPU-active cycles.
-    unit: Wavefronts
+Memory Throughput:
+  GL0 Cache Bandwidth:
+    rst: The lookup bandwidth between the WGP and GL0.
+    unit: GB/s
+  Theoretical LDS Bandwidth:
+    rst: The bandwidth between the WGP and LDS for indexed accesses after bank-conflict stalls.
+    unit: GB/s
+  LDS Utilization:
+    rst: Percentage of GPU-active cycles, across all CUs, spent on indexed LDS accesses.
+    unit: Percent
   GL2 Cache Hit Rate:
     rst: Percentage of GL2 lookups that hit.
     unit: Percent
-  LDS Bank Conflicts:
-    rst: Cycles LDS stalled on conflicting bank addresses, averaged per dispatch.
-    unit: Conflicts
-  GL0 Hit Rate:
-    rst: Percentage of GL0 vector cache requests that hit in cache.
-    unit: Percent
-  sL1D Hit Rate:
-    rst: Percentage of scalar data cache accesses that hit in cache.
-    unit: Percent
+  Memory Read Bandwidth:
+    rst: The read bandwidth from GL2 toward memory over the Efficiency Arbiter. Each counted request is 32 bytes. Requests served by Infinity Cache are included.
+    unit: GB/s
+  Memory Write Bandwidth:
+    rst: The write bandwidth from GL2 toward memory over the Efficiency Arbiter. Each counted request is 32 bytes. Requests absorbed by Infinity Cache are included.
+    unit: GB/s
   sL1D Load Bandwidth:
     rst: The load bandwidth of scalar memory instructions from the scalar data cache.
     unit: GB/s
+  sL1D Hit Rate:
+    rst: Percentage of scalar data cache accesses that hit in cache.
+    unit: Percent
   L1I Hit Rate:
     rst: Percentage of instruction cache requests that hit.
     unit: Percent
