@@ -38,6 +38,7 @@
 #include <vector>
 
 namespace rocjitsu {
+struct NamedBarrierPlan;
 namespace amdgpu {
 
 class ComputeUnitCore;
@@ -382,6 +383,7 @@ struct DispatchEntry {
   uint32_t pm4_scratch_slots = 0;        ///< Device-wide COMPUTE_TMPRING_SIZE wave capacity.
   std::shared_ptr<Pm4ScratchPool> pm4_scratch_pool{}; ///< Resident-wave slot allocator.
   uint32_t num_named_barriers = 0;
+  std::shared_ptr<const NamedBarrierPlan> named_barrier_plan{};
   /// Architectural wave size selected by the kernel descriptor and used by
   /// the dispatched wavefront.
   uint8_t kernel_wave_size = 0;
