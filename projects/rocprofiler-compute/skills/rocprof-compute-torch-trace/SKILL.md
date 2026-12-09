@@ -167,8 +167,8 @@ rocprof-compute analyze \
 This prints the operators as a call tree sorted by GPU duration, with
 `file:line` on each node that recorded a source location, plus kernel
 launch statistics, so it also shows which operators are worth opening.
-Each node also shows the arguments of its calls as `args=(...)`, or as an
-`args variants` block when the calls differ. On ROCm 10.2 and earlier, no
+Torch and Triton nodes also show the arguments of their calls as `args=(...)`,
+or as an `args variants` block when the calls differ. On ROCm 10.2 and earlier, no
 node shows arguments. On ROCm 10.3, only torch nodes do.
 
 The Triton equivalent is `--list-operators triton`.
