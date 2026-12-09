@@ -32,21 +32,22 @@ THE SOFTWARE.
 #include <vector>
 
 #include "amd_smi/amdsmi.h"
+#include "rdc/rdc.h"
 #include "rdc_lib/RdcGroupSettings.h"
 #include "rdc_lib/RdcMetricFetcher.h"
-#include "rdc_lib/RdcTopologyLink.h"
+#include "rdc_lib/rdc_common.h"
 
 namespace amd {
 namespace rdc {
 
-class RdcTopologyLinkImpl : public RdcTopologyLink {
+class RdcTopologyLinkImpl {
  public:
   RdcTopologyLinkImpl(const RdcGroupSettingsPtr& group_settings,
                       RdcMetricFetcherPtr metric_fetcher);
   ~RdcTopologyLinkImpl();
 
-  rdc_status_t rdc_device_topology_get(uint32_t gpu_index, rdc_device_topology_t* results) override;
-  rdc_status_t rdc_link_status_get(rdc_link_status_t* results) override;
+  rdc_status_t rdc_device_topology_get(uint32_t gpu_index, rdc_device_topology_t* results);
+  rdc_status_t rdc_link_status_get(rdc_link_status_t* results);
 
  private:
   RdcGroupSettingsPtr group_settings_;
