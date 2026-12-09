@@ -123,13 +123,19 @@ hipError_t ihipOccupancyMaxActiveBlocksPerMultiprocessor(
   // rounding error where floor(2N/W) > 2*floor(N/W).  Then scale to the
   // kernel's scheduling unit (WGP or CU).
   const uint32_t waves_per_block = aligned_input_size / wrkGrpInfo->wavefrontSize_;
-  const uint32_t named_bars_groups_per_block = waves_per_block * wrkGrpInfo->namedBarGroups_;
   const size_t phys_simds = device.isa().simdPerCU();  // per physical CU, not WGP-doubled
   const size_t phys_occ = phys_simds * std::min(MaxWavesPerSimd, GprWaves);
   int wave_slot_limit_per_cu = waves_per_block > 0
       ? static_cast<int>(phys_occ / waves_per_block) : INT_MAX;
-  int named_barriers_limit_per_cu = named_bars_groups_per_block != 0?
-    static_cast<int>(16u / named_bars_groups_per_block) : INT_MAX;
+  int named_barriers_limit_per_cu;
+
+  if (wrkGrpInfo->namedBarGroups_ == 0)
+    named_barriers_limit_per_cu = INT_MAX;
+  else if (wrkGrpInfo->namedBarGroups_ > 4) {
+    named_barriers_limit_per_cu = 0;
+  } else {
+    named_barriers_limit_per_cu = static_cast<int>(16u / wrkGrpInfo->namedBarGroups_);
+  }
 
   // Scale to WGP if the kernel uses WGP mode (2 physical CUs per scheduling unit)
   if (wrkGrpInfo->isWGPMode_) {
