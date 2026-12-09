@@ -5225,8 +5225,8 @@ HSAKMT_STATUS hsakmt_fmm_register_memory(HsaKFDContext *ctx,
 /*
  * GET_DMABUF_INFO describes only amdgpu exports, but IMPORT_DMABUF also takes
  * system-memory dma-bufs (udmabuf, dma-heap). Returns their size, or 0 for a
- * non-dma-buf or a DRM PRIME export ("drm"), such as an amdgpu buffer that
- * GET_DMABUF_INFO rejected.
+ * non-dma-buf or a DRM PRIME export ("drm", amdgpu included), which fails as
+ * before.
  */
 static uint64_t fmm_foreign_dmabuf_size(int dmabuf_fd)
 {
@@ -5291,12 +5291,15 @@ HSAKMT_STATUS hsakmt_fmm_register_graphics_handle(HsaKFDContext *ctx,
 		r = hsakmt_ioctl(ctx->fd, AMDKFD_IOC_GET_DMABUF_INFO, (void *)&infoArgs);
 	}
 
-	if (r && fmm_ctx->first_gpu_mem) {
+	/*
+	 * One GPU only: under IOMMU translation, KFD can't map an imported SG BO
+	 * on a peer GPU. Callers import once per GPU, as HIP does. Lift this once
+	 * kfd_mem_attach() handles imported SG BOs.
+	 */
+	if (r && gpu_id_array_size == sizeof(uint32_t)) {
 		infoArgs.size = fmm_foreign_dmabuf_size((int)GraphicsResourceHandle);
 		if (infoArgs.size) {
-			/* Mapping it on a peer GPU needs IOMMU passthrough. */
-			infoArgs.gpu_id = gpu_id_array_size ? gpu_id_array[0] :
-					  fmm_ctx->first_gpu_mem->gpu_id;
+			infoArgs.gpu_id = gpu_id_array[0];
 			infoArgs.flags = KFD_IOC_ALLOC_MEM_FLAGS_GTT |
 					 KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
 			infoArgs.metadata_size = 0;

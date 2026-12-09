@@ -192,6 +192,14 @@ void KFDGraphicsInterop::RegisterForeignDmaBuf(int gpuNode) {
     HsaGraphicsResourceInfo info;
     HSAKMT_STATUS status = HSAKMT_CALL(hsaKmtRegisterGraphicsHandleToNodes, m_hsakmt_current_ctx, dmabufFd,
                                        &info, 1, nodes);
+    // Two GPUs are refused: the second couldn't map the import under IOMMU translation.
+    const std::vector<int> gpuNodes = Get_NodeInfo()->GetNodesWithGPU();
+    if (gpuNodes.size() > 1) {
+        HSAuint32 twoNodes[2] = {(HSAuint32)gpuNodes[0], (HSAuint32)gpuNodes[1]};
+        HsaGraphicsResourceInfo twoInfo;
+        EXPECT_NE_GPU(HSAKMT_STATUS_SUCCESS, HSAKMT_CALL(hsaKmtRegisterGraphicsHandleToNodes,
+                      m_hsakmt_current_ctx, dmabufFd, &twoInfo, 2, twoNodes), gpuNode);
+    }
     // KFD keeps its own reference.
     EXPECT_EQ_GPU(0, close(dmabufFd), gpuNode);
     ASSERT_SUCCESS_GPU(status, gpuNode);

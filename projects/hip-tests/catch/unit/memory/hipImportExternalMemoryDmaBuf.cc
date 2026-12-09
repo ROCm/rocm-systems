@@ -14,6 +14,7 @@
  */
 
 #include <hip_test_common.hh>
+#include <utils.hh>
 
 #include <fcntl.h>
 #include <linux/kfd_ioctl.h>
@@ -27,14 +28,11 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
 #include <memory>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace {
@@ -43,15 +41,8 @@ constexpr uint32_t kExporterPattern = 0xa5a5a5a5;
 constexpr size_t kSmallSize = size_t(2) << 20;
 constexpr size_t kFourGiB = size_t(4) << 30;
 
-__global__ void AddToEach(uint32_t* p, size_t n, uint32_t v) {
-  for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i < n;
-       i += size_t(gridDim.x) * blockDim.x) {
-    p[i] += v;
-  }
-}
-
 void LaunchAddToEach(uint32_t* p, size_t words, uint32_t v) {
-  hipLaunchKernelGGL(AddToEach, dim3(1024), dim3(256), 0, 0, p, words, v);
+  hipLaunchKernelGGL(VectorIncrement<uint32_t>, dim3(1024), dim3(256), 0, 0, p, v, words);
   HIP_CHECK(hipGetLastError());
 }
 
@@ -63,22 +54,6 @@ void SkipWithoutForeignImport() {
                          (version.major_version > 1 || version.minor_version >= 12);
   if (kfd >= 0) close(kfd);
   if (!supported) HIP_SKIP_TEST("foreign dma-buf import needs KFD ioctl version 1.12 or later.");
-}
-
-// Samples large buffers so the check stays fast.
-bool AllEqual(const uint32_t* p, size_t words, uint32_t v) {
-  const size_t stride = words > (size_t(1) << 24) ? 1021 : 1;
-  for (size_t i = 0; i < words; i += stride) {
-    if (p[i] != v) return false;
-  }
-  return p[words - 1] == v;
-}
-
-size_t UdmabufSizeLimit() {
-  std::ifstream f("/sys/module/udmabuf/parameters/size_limit_mb");
-  size_t mb = 0;
-  f >> mb;
-  return mb << 20;
 }
 
 // fd() is -errno when udmabuf is unavailable or refuses the size. No HIP
@@ -211,19 +186,6 @@ int RecvFd(int sock) {
   return fd;
 }
 
-// Stands in for a server with no GPU runtime. It runs in a forked child, so
-// it makes no HIP calls or Catch assertions.
-[[noreturn]] void RunExporter(int sock) {
-  Udmabuf buf(kSmallSize, kExporterPattern);
-  _exit(SendFd(sock, buf.fd()) ? 0 : 2);
-}
-
-int WaitForExit(pid_t pid) {
-  int status = 0;
-  if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) return -1;
-  return WEXITSTATUS(status);
-}
-
 }  // namespace
 
 /**
@@ -246,17 +208,17 @@ HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_CpuGpuVisibility) {
   Import imported(buf.fd(), buf.size());
 
   const auto gpuRead = imported.ReadThroughGpu();
-  REQUIRE(AllEqual(gpuRead.data(), gpuRead.size(), kExporterPattern));
+  ArrayFindIfNot(gpuRead.begin(), gpuRead.end(), kExporterPattern);
 
   LaunchAddToEach(imported.ptr(), imported.words(), 1);
   HIP_CHECK(hipDeviceSynchronize());
-  REQUIRE(AllEqual(buf.cpu(), buf.words(), kExporterPattern + 1));
+  ArrayFindIfNot(buf.cpu(), buf.cpu() + buf.words(), kExporterPattern + 1);
 
   std::fill_n(buf.cpu(), buf.words(), 7u);
   LaunchAddToEach(imported.ptr(), imported.words(), 1);
   HIP_CHECK(hipDeviceSynchronize());
   const auto afterCpuWrite = imported.ReadThroughGpu();
-  REQUIRE(AllEqual(afterCpuWrite.data(), afterCpuWrite.size(), 8u));
+  ArrayFindIfNot(afterCpuWrite.begin(), afterCpuWrite.end(), 8u);
 }
 
 /**
@@ -297,7 +259,8 @@ HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_MultiGpu) {
 
   for (int dev = 0; dev < deviceCount; ++dev) {
     INFO("slice written by device " << dev);
-    REQUIRE(AllEqual(buf.cpu() + dev * sliceWords, sliceWords, dev + 1));
+    ArrayFindIfNot(buf.cpu() + dev * sliceWords, buf.cpu() + (dev + 1) * sliceWords,
+                   uint32_t(dev + 1));
   }
   for (int dev = 0; dev < deviceCount; ++dev) {
     INFO("read through device " << dev);
@@ -328,27 +291,32 @@ HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_TwoProcesses) {
   const pid_t pid = fork();
   REQUIRE(pid >= 0);
   if (pid == 0) {
+    // The exporter stands in for a server with no GPU runtime: no HIP calls or
+    // Catch assertions after fork.
     close(socks[0]);
-    RunExporter(socks[1]);
+    Udmabuf buf(kSmallSize, kExporterPattern);
+    _exit(SendFd(socks[1], buf.fd()) ? 0 : 2);
   }
   close(socks[1]);
   const int fd = RecvFd(socks[0]);
   close(socks[0]);
-  REQUIRE(WaitForExit(pid) == 0);
+  int status = 0;
+  REQUIRE(waitpid(pid, &status, 0) == pid);
+  REQUIRE((WIFEXITED(status) && WEXITSTATUS(status) == 0));
   REQUIRE(fd >= 0);
 
   HIP_CHECK(hipSetDevice(0));
   {
     Import imported(fd, kSmallSize);
     const auto gpuRead = imported.ReadThroughGpu();
-    REQUIRE(AllEqual(gpuRead.data(), gpuRead.size(), kExporterPattern));
+    ArrayFindIfNot(gpuRead.begin(), gpuRead.end(), kExporterPattern);
     LaunchAddToEach(imported.ptr(), imported.words(), 1);
     HIP_CHECK(hipDeviceSynchronize());
 
     void* cpu = mmap(nullptr, kSmallSize, PROT_READ, MAP_SHARED, fd, 0);
     REQUIRE(cpu != MAP_FAILED);
-    REQUIRE(AllEqual(static_cast<const uint32_t*>(cpu), kSmallSize / sizeof(uint32_t),
-                     kExporterPattern + 1));
+    const auto* words = static_cast<const uint32_t*>(cpu);
+    ArrayFindIfNot(words, words + kSmallSize / sizeof(uint32_t), kExporterPattern + 1);
     munmap(cpu, kSmallSize);
   }
   close(fd);
@@ -386,44 +354,31 @@ HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_CompactionDuringAccess)
   for (int i = 0; i < kPages; ++i) {
     pages[i] = reinterpret_cast<char*>(buf.cpu()) + (kSize / kPages) * i;
   }
-  std::atomic<bool> stop{false};
-  std::atomic<int> pressureRounds{0};
-  std::thread trigger([&] {
-    std::vector<int> nodes(kPages), status(kPages);
-    for (int round = 0; round < 10; ++round) {
-      bool applied = false;
-      if (canCompact) {
-        applied |= (std::ofstream("/proc/sys/vm/compact_memory") << 1 << std::flush).good();
-      }
-      if (canMigrate) {
-        // A moved page shows up as a lost GPU update, so the move count isn't checked.
-        std::fill(nodes.begin(), nodes.end(), round & 1);
-        applied |=
-            move_pages(0, kPages, pages.data(), nodes.data(), status.data(), MPOL_MF_MOVE) >= 0;
-      }
-      pressureRounds += applied;
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    stop = true;
-  });
-
+  std::vector<int> nodes(kPages), status(kPages);
   uint32_t launches = 0;
-  {
-    // Joins even when a HIP_CHECK throws; a joinable std::thread would terminate.
-    struct Joiner {
-      std::thread& thread;
-      ~Joiner() { thread.join(); }
-    } joiner{trigger};
-    while (!stop) {
+  int pressureRounds = 0;
+  for (int round = 0; round < 10; ++round) {
+    // Queue GPU work first, so the pressure below overlaps it.
+    for (int i = 0; i < 20; ++i, ++launches) {
       LaunchAddToEach(imported.ptr(), imported.words(), 1);
-      HIP_CHECK(hipDeviceSynchronize());
-      ++launches;
     }
+    bool applied = false;
+    if (canCompact) {
+      applied |= (std::ofstream("/proc/sys/vm/compact_memory") << 1 << std::flush).good();
+    }
+    if (canMigrate) {
+      // A moved page shows up as a lost GPU update, so the move count isn't checked.
+      std::fill(nodes.begin(), nodes.end(), round & 1);
+      applied |=
+          move_pages(0, kPages, pages.data(), nodes.data(), status.data(), MPOL_MF_MOVE) >= 0;
+    }
+    pressureRounds += applied;
+    HIP_CHECK(hipDeviceSynchronize());
   }
   if (pressureRounds == 0) HIP_SKIP_TEST("neither move_pages nor compaction could run.");
 
   INFO("kernel launches: " << launches);
-  REQUIRE(AllEqual(buf.cpu(), buf.words(), launches));
+  ArrayFindIfNot(buf.cpu(), buf.cpu() + buf.words(), launches);
 }
 
 /**
@@ -440,9 +395,9 @@ HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_CompactionDuringAccess)
  */
 HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_Over4GiBTotal) {
   SkipWithoutForeignImport();
-  const size_t chunk = std::min(UdmabufSizeLimit(), size_t(2) << 30);
-  if (chunk < kSmallSize) HIP_SKIP_TEST("udmabuf size_limit_mb is below 2 MiB.");
-  const size_t count = kFourGiB / chunk + 1;
+  // The default udmabuf size_limit_mb before Linux 7.3.
+  constexpr size_t chunk = size_t(64) << 20;
+  constexpr size_t count = kFourGiB / chunk + 1;
 
   HIP_CHECK(hipSetDevice(0));
   std::vector<std::unique_ptr<Udmabuf>> bufs;
@@ -457,7 +412,7 @@ HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_Over4GiBTotal) {
   HIP_CHECK(hipDeviceSynchronize());
   for (size_t i = 0; i < count; ++i) {
     INFO("dma-buf " << i << " of " << count);
-    REQUIRE(AllEqual(bufs[i]->cpu(), bufs[i]->words(), kExporterPattern + 1));
+    ArrayFindIfNot(bufs[i]->cpu(), bufs[i]->cpu() + bufs[i]->words(), kExporterPattern + 1);
   }
 }
 
