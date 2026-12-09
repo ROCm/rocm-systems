@@ -458,8 +458,6 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_TemporalHints) {
   HIP_CHECK(hipFree(d_C));
 }
 
-#if HT_AMD && HT_LINUX
-
 #include <hip_test_aqllog.hh>
 
 #include <algorithm>
@@ -751,10 +749,10 @@ std::vector<std::string> DispatchLines(const std::string& log, uint32_t workgrou
  * ------------------------
  *  - Internal child workload (only runs when driven by a parent case). On one stream,
  *    launches a kernel with a prefetch region, then captures two such launches, with
- *    different regions, into a graph and launches the graph several times, so the AQL trace holds both paths. Then
- *    updates two launched graphs with hipGraphExecUpdate, one dropping and one adding the
- *    prefetch, and launches each again. Last, adds the prefetch by update to the second
- *    branch of a fork.
+ *    different regions, into a graph and launches the graph several times, so the AQL
+ *    trace holds both paths. Then updates two launched graphs with hipGraphExecUpdate, one
+ *    dropping and one adding the prefetch, and launches each again. Last, adds the prefetch
+ *    by update to the second branch of a fork.
  * Test source
  * ------------------------
  *  - catch/unit/kernel/hipExtDynDataPrefetch.cc
@@ -825,7 +823,7 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_AqlLog_ChildWorkload) {
  *  - catch/unit/kernel/hipExtDynDataPrefetch.cc
  * Test requirements
  * ------------------------
- *  - Device supports dynamic data prefetch, Linux
+ *  - Device supports dynamic data prefetch, ROCr backend
  */
 HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_GraphCaptureKeepsLaunchDescriptor) {
   if (aqllog::RunningAsChild()) {
@@ -836,6 +834,11 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_GraphCaptureKeepsLaunchDescriptor) {
   HIP_CHECK(hipDeviceGetAttribute(&maxRegions, hipDeviceAttributeMaxDynDataPrefetchRegions, 0));
   if (maxRegions < 1) {
     HIP_SKIP_TEST("Device does not support prefetch regions");
+    return;
+  }
+  // The test reads AQL packets from the runtime trace; only the ROCr backend dispatches AQL.
+  if (HipTest::ActiveBackend() != HipTest::Backend::kRocr) {
+    HIP_SKIP_TEST("Needs the ROCr backend for AQL packet tracing");
     return;
   }
 
@@ -928,7 +931,6 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_GraphCaptureKeepsLaunchDescriptor) {
   REQUIRE(WaitsOn(log, producer[1], consumer[1]));
 }
 
-#endif  // HT_AMD && HT_LINUX
 
 /**
  * End doxygen group KernelTest.
