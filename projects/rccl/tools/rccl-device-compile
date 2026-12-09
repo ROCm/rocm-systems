@@ -170,8 +170,6 @@ def extract_device_function(asm_lines):
         if in_skip_range(i):
             continue
         stripped = line.strip()
-        if '__hip_cuid' in stripped:
-            continue
         if kernel_sym and re.match(r'\s*\.globl\s+' + re.escape(kernel_sym), stripped):
             continue
         # Drop .no_dead_strip directives that reference a local-only symbol
