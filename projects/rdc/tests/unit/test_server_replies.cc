@@ -627,7 +627,7 @@ TEST(ServerReplies, JobCallsTakeOnlyJobIdsThatFitTheCApi) {
                                   "tab\there",
                                   std::string("nul\0in", 6),
                                   "del\x7f",
-                                  "caf\xe9_job",
+                                  "calf\xe9_job",
                                   "csi\xc2\x9b"
                                   "31m"};
   auto run = [&](auto handler, auto request, auto reply) {
@@ -669,7 +669,7 @@ TEST(ServerReplies, GroupsTakeOnlyNamesThatFitRdcsBuffers) {
                                   "a\nb",
                                   "esc\x1b[31m",
                                   "del\x7f",
-                                  "caf\xe9",
+                                  "calf\xe9",
                                   "csi\xc2\x9b"
                                   "31m"};
   for (const std::string& name : rejected) {

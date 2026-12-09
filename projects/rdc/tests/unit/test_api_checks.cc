@@ -77,7 +77,7 @@ TEST(ApiChecks, JobCallsRejectJobIdsThatDoNotFit) {
                             "a\nb",
                             "tab\there",
                             "del\x7f",
-                            "caf\xe9_job",
+                            "calf\xe9_job",
                             "cut\xe2\x82",
                             "csi\xc2\x9b"
                             "31m",
@@ -105,7 +105,7 @@ TEST(ApiChecks, GroupsRejectNamesThatDoNotFit) {
     rdc_field_grp_t field_group_id = 0;
     EXPECT_EQ(rdc_group_field_create(kBadHandle, 1, fields, too_long.c_str(), &field_group_id),
               RDC_ST_BAD_PARAMETER);
-    for (const char* name : {"a\nb", "esc\x1b[31m", "del\x7f", "caf\xe9", "cut\xe2\x82",
+    for (const char* name : {"a\nb", "esc\x1b[31m", "del\x7f", "calf\xe9", "cut\xe2\x82",
                              "csi\xc2\x9b"
                              "31m"}) {
       EXPECT_EQ(rdc_group_gpu_create(kBadHandle, RDC_GROUP_EMPTY, name, &group_id),
