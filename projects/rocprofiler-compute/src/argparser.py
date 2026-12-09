@@ -545,7 +545,7 @@ Examples:
         action=ExperimentalAction,
         experimental_enabled=experimental_enabled,
         feature_label="PC Sampling",
-        help="Enable PC sampling (block 21) for profile mode.",
+        help="Enable PC sampling in profile mode. Without -b, collect no counters.",
     )
     profile_group.add_argument(
         "--pc-sampling-method",

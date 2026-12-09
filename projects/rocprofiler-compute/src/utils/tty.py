@@ -43,8 +43,6 @@ _GUIDANCE_PANEL_MIN_WIDTH = 100
 
 KERNEL_NAME_WRAP_WIDTH = 40
 
-PC_SAMPLING_TABLE_ID = "21.1"
-
 PC_SAMPLING_STALL_REASON_REFERENCE = (
     "Stall reason definitions: https://rocm.docs.amd.com/projects/"
     "rocprofiler-sdk/en/latest/how-to/cdna3-cdna4-pc-sampling.html#stall-reasons"
@@ -396,16 +394,13 @@ def format_table_output(
     )
 
     # Do not print the table if any column is empty.
-    if is_empty_columns_exist and table_id_str != PC_SAMPLING_TABLE_ID:
+    if is_empty_columns_exist:
         title = table_config.get("title", "")
         console_log(f"Not showing table with empty column(s): {table_id_str} {title}")
         return content
 
     if table_config.get("title"):
         content += f"{table_id_str} {table_config['title']}\n"
-
-    if table_id_str == PC_SAMPLING_TABLE_ID:
-        content += f"{PC_SAMPLING_STALL_REASON_REFERENCE}\n"
 
     # Only show top N kernels (as specified in --max-kernel-num)
     # in "Top Stats" section
@@ -715,6 +710,26 @@ def show_all(
                 if panel_id == ROOFLINE_PANEL_ID:
                     _print_roofline_html_path(runs, output)
                 print(panel_content, file=output)
+
+    show_pc_sampling(args, first_run, output)
+
+
+def show_pc_sampling(
+    args: argparse.Namespace, workload: schema.Workload, output: Optional[TextIO]
+) -> None:
+    """Show the PC sampling table of a workload profiled with --pc-sampling."""
+    if workload.pc_sampling.empty:
+        return
+    content = (
+        f"{PC_SAMPLING_STALL_REASON_REFERENCE}\n"
+        + get_table_string(workload.pc_sampling, decimal=args.debug_table_decimal)
+        + "\n"
+    )
+    if not hasattr(output, "isatty") or not output.isatty():
+        content = strip_ansi(content)
+    print(f"\n{'-' * 80}", file=output)
+    print("PC Sampling", file=output)
+    print(content, file=output)
 
 
 def show_kernel_stats(

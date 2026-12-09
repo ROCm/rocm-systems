@@ -165,7 +165,7 @@ def make_pc_sampling_database_analyzer(
         for workload_path in tool_data_per_workload
     }
     analyzer._roofline_ceilings_per_workload = {}
-    analyzer._profiling_config = {"filter_blocks": ["pc_sampling"]}
+    analyzer._profiling_config = {"pc_sampling": True, "filter_blocks": []}
     analyzer._pc_sampling_tool_data_per_workload = tool_data_per_workload
     analyzer._dispatch_data_per_workload = {
         workload_path: analyzer._build_pc_sampling_dispatch_data(
@@ -195,6 +195,7 @@ def make_counter_backed_database_analyzer(
     workload_path,
     filter_blocks,
     tool_data_records,
+    pc_sampling=False,
 ):
     """Build a counter-backed analyzer with optional sampling records."""
     analyzer = db_analysis(
@@ -207,7 +208,10 @@ def make_counter_backed_database_analyzer(
         )
     }
     analyzer._roofline_ceilings_per_workload = {}
-    analyzer._profiling_config = {"filter_blocks": filter_blocks}
+    analyzer._profiling_config = {
+        "pc_sampling": pc_sampling,
+        "filter_blocks": filter_blocks,
+    }
     analyzer._pc_sampling_tool_data_per_workload = {workload_path: tool_data_records}
     analyzer._dispatch_data_per_workload = {
         workload_path: pd.DataFrame([
@@ -1524,7 +1528,7 @@ def test_run_analysis_scopes_pc_sampling_uuids_by_process(db_session):
     )
     analyzer._runs = {workload_path: workload}
     analyzer._roofline_ceilings_per_workload = {}
-    analyzer._profiling_config = {"filter_blocks": ["pc_sampling"]}
+    analyzer._profiling_config = {"pc_sampling": True, "filter_blocks": []}
     analyzer._pc_sampling_tool_data_per_workload = {workload_path: tool_data_records}
     analyzer._dispatch_data_per_workload = {
         workload_path: analyzer._build_pc_sampling_dispatch_data(
@@ -1888,8 +1892,9 @@ def test_run_analysis_keeps_mixed_counter_and_pc_sampling_ownership(
 
     analyzer = make_counter_backed_database_analyzer(
         workload_path,
-        ["1", "pc_sampling"],
+        ["1"],
         tool_data_records,
+        pc_sampling=True,
     )
     analyzer._roofline_data_per_kernel = {
         workload_path: pd.DataFrame([{"kernel_name": "vecCopy", "total_flops": 64.0}])
@@ -2012,8 +2017,9 @@ def test_run_analysis_does_not_register_filtered_pc_sampling_symbols(
     workload_path = str(tmp_path)
     analyzer = make_counter_backed_database_analyzer(
         workload_path,
-        ["1", "pc_sampling"],
+        ["1"],
         [make_pc_sampling_tool_data()],
+        pc_sampling=True,
     )
 
     run_analysis_with_existing_database(analyzer)

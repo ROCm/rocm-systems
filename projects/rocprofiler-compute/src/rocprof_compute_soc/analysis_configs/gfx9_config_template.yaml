@@ -249,14 +249,6 @@ panels:
   - type: metric_table
     id: 12
     title: L2-Fabric (128B read requests per normUnit)
-- file: pc_sampling.yaml
-  panel_id: 21
-  panel_title: PC Sampling
-  panel_alias: pc_sampling
-  data_sources:
-  - type: pc_sampling_table
-    id: 1
-    title: PC Sampling
 - file: mem_bw.yaml
   panel_id: 30
   panel_title: Memory Bandwidth Analysis
