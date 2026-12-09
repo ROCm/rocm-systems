@@ -26,6 +26,7 @@
 #include "rocjitsu/vm/plugins/memory_access_observation.h"
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
+#include "rocjitsu/vm/plugins/race_detector/core/lds_footprint_cache.h"
 #include "rocjitsu/vm/plugins/race_detector/core/race_detector.h"
 #include "rocjitsu/vm/plugins/race_detector/core/wave_race_state.h"
 #include "rocjitsu/vm/plugins/tensor_dma_issue_observation.h"
@@ -1114,31 +1115,72 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
     }
     const std::array<std::span<const uint64_t>, 2> addressSets{d.per_lane_addr, secondAddresses};
     const size_t numAddressSets = secondAccess || d.ds_src2 ? 2 : 1;
+    std::array<uint64_t, 2> setLanes{};
+    for (size_t set = 0; set < numAddressSets; ++set) {
+      setLanes[set] = ldsMask & ~(set == 0 ? d.ds_oob_lane_mask : d.ds2_oob_lane_mask);
+      if (wf.wf_size() < 64) {
+        setLanes[set] &= (1ULL << wf.wf_size()) - 1;
+      }
+    }
     // Retain each address set's own in-bounds lanes and bytes within the LDS allocation.
-    std::array<std::array<uint32_t, 64>, 2> laneBytes{};
+    std::array<std::array<uint32_t, 64>, 2> laneBytes;
+    bool laneBytesKnown = false;
+    IntervalSet intervals;
+    const bool wholeElements = perLaneBytes != 0 && wholeLaneBytes == perLaneBytes;
+    // Allocate on first use so static TLS stays small on preloaded host threads.
+    thread_local std::unique_ptr<LdsFootprintCache> footprintCache;
+    if (!footprintCache) {
+      footprintCache = std::make_unique<LdsFootprintCache>();
+    }
+    LdsFootprintCache &footprints = *footprintCache;
+    const LdsFootprintCache::Access footprint{instruction.pc(), perLaneBytes, wf.wf_size(),
+                                              setLanes, addressSets};
+    const bool cacheable = wholeElements && !d.ds_src2 && !ldsAccess.read_modify_write &&
+                           std::ranges::all_of(std::array{size_t{0}, size_t{1}}, [&](size_t set) {
+                             return !setLanes[set] || addressSets[set].size() >= wf.wf_size();
+                           });
+    const std::optional<uint64_t> base =
+        cacheable ? LdsFootprintCache::base(footprint) : std::nullopt;
+    const LdsFootprintCache::Shape *shape = base ? footprints.find(footprint, *base) : nullptr;
+    if (shape) {
+      const uint64_t lowest = *base + shape->lowest();
+      const uint64_t highest = *base + shape->highest();
+      const bool fits = lowest >= begin &&
+                        (!bounds || (bounds->contains(lowest) && bounds->contains(highest))) &&
+                        highest < end && end - highest >= perLaneBytes &&
+                        highest + perLaneBytes <= std::numeric_limits<int>::max();
+      if (fits) {
+        shape->appendTo(intervals, *base);
+      } else {
+        shape = nullptr;
+      }
+    }
     // Appending one address set at a time lets neighboring lanes merge into
     // the previous interval before the final sort.
-    IntervalSet intervals;
-    for (size_t set = 0; set < numAddressSets; ++set) {
-      uint64_t lanes = ldsMask & ~(set == 0 ? d.ds_oob_lane_mask : d.ds2_oob_lane_mask);
-      if (wf.wf_size() < 64) {
-        lanes &= (1ULL << wf.wf_size()) - 1;
+    bool everyLaneKeepsAllBytes = true;
+    for (size_t set = 0; !shape && set < numAddressSets; ++set) {
+      if (set == 0) {
+        laneBytes = {};
+        laneBytesKnown = true;
       }
-      for (; lanes; lanes &= lanes - 1) {
+      for (uint64_t lanes = setLanes[set]; lanes; lanes &= lanes - 1) {
         const auto lane = static_cast<uint32_t>(std::countr_zero(lanes));
         const uint64_t address = addressSets[set][lane];
         if (address < begin || address >= end || (bounds && !bounds->contains(address))) {
+          everyLaneKeepsAllBytes = false;
           continue;
         }
         const uint64_t available = end - address;
         const uint64_t bytes =
             available >= wholeLaneBytes ? wholeLaneBytes : available / elementBytes * elementBytes;
         if (bytes == 0) {
+          everyLaneKeepsAllBytes = false;
           continue;
         }
         // Interval endpoints use signed indices even when the configured LDS
         // backing is larger. Keep its counter position below.
         if (address + bytes > std::numeric_limits<int>::max()) {
+          everyLaneKeepsAllBytes = false;
           continue;
         }
         if (set == 1 && d.ds_src2) {
@@ -1149,11 +1191,29 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
         if (ldsAccess.aligned_atomic_bytes && !atomicWidth(address, bytes)) {
           ldsAccess.aligned_atomic_bytes = 0;
         }
+        everyLaneKeepsAllBytes &= bytes == perLaneBytes;
         laneBytes[set][lane] = static_cast<uint32_t>(bytes);
         intervals.append(static_cast<int>(address), static_cast<int>(address + bytes));
       }
     }
-    intervals.finalize();
+    if (!shape) {
+      intervals.finalize();
+      if (base && everyLaneKeepsAllBytes && !intervals.empty()) {
+        footprints.store(footprint, *base, intervals);
+      }
+    }
+    const auto knownLaneBytes = [&]() -> const std::array<std::array<uint32_t, 64>, 2> & {
+      if (!laneBytesKnown) {
+        laneBytes = {};
+        for (size_t set = 0; set < numAddressSets; ++set) {
+          for (uint64_t lanes = setLanes[set]; lanes; lanes &= lanes - 1) {
+            laneBytes[set][std::countr_zero(lanes)] = perLaneBytes;
+          }
+        }
+        laneBytesKnown = true;
+      }
+      return laneBytes;
+    };
     // The global pipeline validates translations before touching mixed FLAT's LDS lanes.
     // Keep the counter positions at issue, and attach the LDS bytes at access.
     const bool defer_lds =
@@ -1176,9 +1236,10 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
                              detector->mayConflict(intervals, waveId, /*isWrite=*/true, ldsOrder,
                                                    ldsAccess.aligned_atomic_bytes);
     if (defer_lds || checkReads || checkWrites) {
+      const auto &bytesByLane = knownLaneBytes();
       for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
         for (size_t set = 0; set < numAddressSets; ++set) {
-          const int bytes = static_cast<int>(laneBytes[set][lane]);
+          const int bytes = static_cast<int>(bytesByLane[set][lane]);
           if (bytes == 0) {
             continue;
           }
@@ -1201,9 +1262,10 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
     }
     // Finish WAR checks for the whole instruction before WAW can claim its PC.
     if (checkWrites && lds_waw_) {
+      const auto &bytesByLane = knownLaneBytes();
       for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
         for (size_t set = 0; set < numAddressSets; ++set) {
-          const int bytes = static_cast<int>(laneBytes[set][lane]);
+          const int bytes = static_cast<int>(bytesByLane[set][lane]);
           if (bytes == 0) {
             continue;
           }

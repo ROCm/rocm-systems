@@ -377,6 +377,36 @@ protected:
   bool ds_read(int wave, uint32_t address) { return ds_access(wave, address, true); }
   bool ds_write(int wave, uint32_t address) { return ds_access(wave, address, false); }
 
+  /// Issue a 64-lane dword DS access at `pc` with lane i at `address(i)` and
+  /// report whether it produced a race. Reusing a PC exercises repeated
+  /// executions of one instruction. `allocation` bounds the workgroup's LDS.
+  template <typename Address>
+  bool ds_lanes(int wave, uint64_t pc, bool is_load, Address address,
+                std::optional<LdsAllocationRange> allocation = std::nullopt) {
+    waves[wave]->pc = pc;
+    const size_t previous = sink->str().size();
+    auto state = std::make_unique<VectorMemState>(LOCAL_MEM);
+    state->elem_size = sizeof(uint32_t);
+    state->num_elems = 1;
+    state->is_load = is_load;
+    state->wf_size = waves[wave]->wf_size();
+    const uint64_t lanes =
+        waves[wave]->wf_size() >= 64 ? ~uint64_t{0} : (uint64_t{1} << waves[wave]->wf_size()) - 1;
+    state->exec_mask = lanes;
+    state->lane_mask = lanes;
+    state->dst_reg_base = waves[wave]->vgpr_alloc().base;
+    for (uint32_t lane = 0; lane < waves[wave]->wf_size(); ++lane) {
+      state->per_lane_addr[lane] = address(lane);
+    }
+    TestMemoryInstruction inst(std::move(state),
+                               {{WaitCounterType::DSCNT, MemoryCompletionClass::LDS}});
+    fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(pc, inst, *waves[wave]);
+    MemoryAccessObservation access = local_access(lanes);
+    access.lds_allocation = allocation;
+    fixture.plugin_group_->onAmdgpuMemoryAccessRouted(access, inst, *waves[wave]);
+    return sink->str().find("RACE ", previous) != std::string::npos;
+  }
+
   /// Issue a one-lane Direct-to-LDS write of one dword, as an async load to LDS
   /// does, and report whether it produced a race. A nonzero `cluster_mcast_mask`
   /// makes it a cluster load with that M0 multicast mask.
@@ -638,6 +668,48 @@ TEST_F(TensorDmaRaceTest, DsWriteOverAnotherWavesWriteRacesUntilWaitAndBarrier) 
   wait_dscnt(1);
   barrier();
   EXPECT_FALSE(ds_write(0, 4));
+}
+
+namespace {
+
+auto strided_lanes(uint32_t base, uint32_t stride) {
+  return [base, stride](uint32_t lane) { return base + stride * lane; };
+}
+
+} // namespace
+
+TEST_F(TensorDmaRaceTest, RepeatedDsLanePatternCoversTheNewAddresses) {
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(0, 4)));
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(1024, 4)));
+  EXPECT_FALSE(ds_read(1, 1024 + 128));
+  EXPECT_FALSE(ds_read(1, 512));
+  EXPECT_TRUE(ds_read(1, 1024 + 124));
+}
+
+TEST_F(TensorDmaRaceTest, RepeatedDsLanePatternKeepsTheEarlierAccess) {
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(0, 4)));
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(1024, 4)));
+  EXPECT_FALSE(ds_read(1, 128));
+  EXPECT_TRUE(ds_read(1, 64));
+}
+
+TEST_F(TensorDmaRaceTest, ChangedDsLanePatternAtOnePcFollowsTheNewOffsets) {
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(0, 4)));
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(2048, 8)));
+  EXPECT_FALSE(ds_read(1, 2048 + 4));
+  EXPECT_FALSE(ds_read(1, 2048 + 8 * 32));
+  EXPECT_TRUE(ds_read(1, 2048 + 8 * 31));
+}
+
+TEST_F(TensorDmaRaceTest, RepeatedDsLanePatternPastTheAllocationDropsThoseLanes) {
+  constexpr uint32_t kSize = 1024;
+  const auto allocation = LdsAllocationRange::from_size(0, kSize);
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(0, 4), allocation));
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(kSize - 64, 4), allocation));
+  EXPECT_FALSE(ds_read(1, kSize - 68));
+  EXPECT_FALSE(ds_read(1, kSize));
+  EXPECT_FALSE(ds_read(1, kSize + 60));
+  EXPECT_TRUE(ds_read(1, kSize - 4));
 }
 
 TEST_F(TensorDmaRaceTest, LdsWawPreservesThePendingReadDiagnostic) {
