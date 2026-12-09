@@ -85,13 +85,38 @@ void half_fma_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instr
       }
       values[operand] = _mm512_cvt_roundph_ps(_mm512_cvtepi32_epi16(bits), _MM_FROUND_NO_EXC);
     }
+    __m256i h;
+    __m512i odd;
     __m512 down, up;
-    auto odd = half_fma_odd(values, rounding, down, up);
-    auto different = _mm512_cmp_ps_mask(down, up, _CMP_NEQ_OQ);
-    auto h = narrow_half(_mm512_castsi512_ps(odd), rounding);
+    // Status reporting always keeps the round-to-odd staging below, because the status rules
+    // read its directed bounds, which the native route does not produce.
+    bool used_odd = true;
+    if (rounding == 0 && !report) {
+      auto rf = _mm512_fmadd_round_ps(values[0], values[1], values[2],
+                                      _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+      auto ri = _mm512_castps_si512(rf);
+      auto rmag = _mm512_and_si512(ri, _mm512_set1_epi32(0x7fffffff));
+      auto low13 = _mm512_and_si512(ri, _mm512_set1_epi32(0x1fff));
+      // 0x38800000 is 2^-14, the smallest FP16 normal; 0x1000 is the low-13-bit pattern of an
+      // exact FP16 midpoint. Away from both, the single-rounded FP32 result is a full ulp32
+      // from any midpoint and the exact product-sum is within half an ulp32 of it, so the
+      // second rounding cannot resolve a tie differently than the exact value would.
+      __mmask16 need = _mm512_cmple_epu32_mask(rmag, _mm512_set1_epi32(0x38800000)) |
+                       _mm512_cmpeq_epi32_mask(low13, _mm512_set1_epi32(0x1000));
+      if (!need) {
+        odd = ri;
+        h = _mm512_cvt_roundps_ph(rf, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+        used_odd = false;
+      }
+    }
+    if (used_odd) {
+      odd = half_fma_odd(values, rounding, down, up);
+      h = narrow_half(_mm512_castsi512_ps(odd), rounding);
+    }
     auto half = _mm512_cvtepu16_epi32(h);
     if (report) {
       const __mmask16 active = __mmask16(exec_mask >> lane) & ~bad;
+      auto different = _mm512_cmp_ps_mask(down, up, _CMP_NEQ_OQ);
       auto rounded = _mm512_cvt_roundph_ps(h, _MM_FROUND_NO_EXC);
       auto inexact = active & (different | _mm512_cmp_ps_mask(rounded, down, _CMP_NEQ_OQ));
       auto magnitude = _mm512_and_si512(odd, _mm512_set1_epi32(0x7fffffff));
@@ -155,11 +180,161 @@ void half_fma_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instr
   }
 }
 
+namespace {
+
+// Replace infinity/NaN input halves with the scalar half-FMA model, which owns the special-value
+// and NaN-quieting rules. Indexed by packed half so each half uses its own mode. The contiguous
+// packed route runs only without status reporting, so no causes are accumulated here.
+[[gnu::noinline]] __m256i repair_packed_half_fma(__m256i result, __mmask16 bad_halves, int base,
+                                                 uint64_t flags, const uint32_t modes[2],
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c, bool rdna3) {
+  alignas(32) uint16_t repaired[16];
+  _mm256_store_si256(reinterpret_cast<__m256i *>(repaired), result);
+  for (unsigned m = bad_halves; m; m &= m - 1) {
+    const int hidx = __builtin_ctz(m);
+    const int lane = base + (hidx >> 1);
+    const int half = hidx & 1;
+    const uint32_t mode = modes[half];
+    uint16_t x = uint16_t(a[lane] >> (mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0));
+    uint16_t y = uint16_t(b[lane] >> (mode & RJ_ARITH_ALU_HIGH_B ? 16 : 0));
+    uint16_t z = uint16_t(c[lane] >> (mode & RJ_ARITH_ALU_HIGH_C ? 16 : 0));
+    repaired[hidx] = repair_fma_f16(x, y, z, flags, mode, rdna3);
+  }
+  return _mm256_load_si256(reinterpret_cast<const __m256i *>(repaired));
+}
+
+// Expand 8 lane-active bits into 16 half-active bits (each bit duplicated for lo/hi half).
+inline __mmask16 dup_8_to_16(uint32_t mask8) {
+  uint32_t x = mask8 & 0xffu;
+  x = (x | (x << 4)) & 0x0f0fu;
+  x = (x | (x << 2)) & 0x3333u;
+  x = (x | (x << 1)) & 0x5555u;
+  return __mmask16(x | (x << 1));
+}
+
+} // namespace
+
 // Preserve original sources until both packed halves are computed, including
 // when D aliases an input selected by the second half.
 void packed_fma_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, const uint32_t modes[2],
                                 uint32_t *d, const uint32_t *a, const uint32_t *b,
                                 const uint32_t *c, uint32_t *state, bool rdna3) {
+  constexpr uint32_t kHighABC = RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B | RJ_ARITH_ALU_HIGH_C;
+  const bool identity_opsel = !(modes[0] & kHighABC) && ((modes[1] & kHighABC) == kHighABC);
+  const bool uniform_omod_clamp = ((modes[0] & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP)) ==
+                                   (modes[1] & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP)));
+  const unsigned omod = (modes[0] >> 6) & 3;
+  // FP status stays on the two-pass route, which derives it from the round-to-odd model.
+  if (!reports_fp_status(flags) && identity_opsel && uniform_omod_clamp && !omod &&
+      !(modes[0] & RJ_ARITH_ALU_SDWA)) {
+    // Process 8 packed lanes (16 contiguous FP16 values) per ZMM in one pass.
+    const uint32_t common_mode = modes[0] & RJ_ARITH_ALU_CLAMP;
+    const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+    const bool ftz_in = (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) != 0;
+    const uint32_t abs_m[3] = {
+        ((modes[0] & RJ_ARITH_ALU_ABS_A) ? 0x00007fffU : 0x0000ffffU) |
+            ((modes[1] & RJ_ARITH_ALU_ABS_A) ? 0x7fff0000U : 0xffff0000U),
+        ((modes[0] & RJ_ARITH_ALU_ABS_B) ? 0x00007fffU : 0x0000ffffU) |
+            ((modes[1] & RJ_ARITH_ALU_ABS_B) ? 0x7fff0000U : 0xffff0000U),
+        ((modes[0] & RJ_ARITH_ALU_ABS_C) ? 0x00007fffU : 0x0000ffffU) |
+            ((modes[1] & RJ_ARITH_ALU_ABS_C) ? 0x7fff0000U : 0xffff0000U),
+    };
+    const uint32_t neg_m[3] = {
+        ((modes[0] & RJ_ARITH_ALU_NEG_A) ? 0x00008000U : 0U) |
+            ((modes[1] & RJ_ARITH_ALU_NEG_A) ? 0x80000000U : 0U),
+        ((modes[0] & RJ_ARITH_ALU_NEG_B) ? 0x00008000U : 0U) |
+            ((modes[1] & RJ_ARITH_ALU_NEG_B) ? 0x80000000U : 0U),
+        ((modes[0] & RJ_ARITH_ALU_NEG_C) ? 0x00008000U : 0U) |
+            ((modes[1] & RJ_ARITH_ALU_NEG_C) ? 0x80000000U : 0U),
+    };
+    const uint32_t *srcs[3] = {a, b, c};
+    __m256i out[4];
+    for (int chunk = 0; chunk < 4; ++chunk) {
+      const int lane = 8 * chunk;
+      __m512 values[3];
+      __mmask16 bad = 0;
+      RJ_ARITH_UNROLL(3)
+      for (int op = 0; op < 3; ++op) {
+        auto bits = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(srcs[op] + lane));
+        if (abs_m[op] != 0xffffffffU) {
+          bits = _mm256_and_si256(bits, _mm256_set1_epi32(int(abs_m[op])));
+        }
+        if (neg_m[op]) {
+          bits = _mm256_xor_si256(bits, _mm256_set1_epi32(int(neg_m[op])));
+        }
+        auto mag = _mm256_and_si256(bits, _mm256_set1_epi16(0x7fff));
+        bad |= _mm256_cmpge_epu16_mask(mag, _mm256_set1_epi16(0x7c00));
+        if (ftz_in) {
+          auto den = _mm256_cmplt_epu16_mask(_mm256_sub_epi16(mag, _mm256_set1_epi16(1)),
+                                             _mm256_set1_epi16(0x3ff));
+          bits = _mm256_mask_mov_epi16(bits, den,
+                                       _mm256_and_si256(bits, _mm256_set1_epi16(short(0x8000))));
+        }
+        values[op] = _mm512_cvt_roundph_ps(bits, _MM_FROUND_NO_EXC);
+      }
+      __mmask16 active_halves = dup_8_to_16(exec_mask >> lane);
+      __m256i h;
+      __m512i odd;
+      bool used_odd = true;
+      if (rounding == 0) {
+        auto rf = _mm512_fmadd_round_ps(values[0], values[1], values[2],
+                                        _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+        auto ri = _mm512_castps_si512(rf);
+        auto rmag = _mm512_and_si512(ri, _mm512_set1_epi32(0x7fffffff));
+        auto low13 = _mm512_and_si512(ri, _mm512_set1_epi32(0x1fff));
+        // 0x38800000 is 2^-14, the smallest FP16 normal; 0x1000 is the low-13-bit pattern of an
+        // exact FP16 midpoint. Away from both, the single-rounded FP32 result is a full ulp32
+        // from any midpoint and the exact product-sum is within half an ulp32 of it, so the
+        // second rounding cannot resolve a tie differently than the exact value would.
+        __mmask16 need = _mm512_cmple_epu32_mask(rmag, _mm512_set1_epi32(0x38800000)) |
+                         _mm512_cmpeq_epi32_mask(low13, _mm512_set1_epi32(0x1000));
+        if (!need) {
+          odd = ri;
+          h = _mm512_cvt_roundps_ph(rf, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+          used_odd = false;
+        }
+      }
+      if (used_odd) {
+        __m512 down, up;
+        odd = half_fma_odd(values, rounding, down, up);
+        h = narrow_half(_mm512_castsi512_ps(odd), rounding);
+      }
+      if (flags & RJ_ARITH_FP16_OVFL) {
+        auto inf16 = _mm256_cmpeq_epi16_mask(_mm256_and_si256(h, _mm256_set1_epi16(0x7fff)),
+                                             _mm256_set1_epi16(0x7c00));
+        h = _mm256_mask_sub_epi16(h, inf16, h, _mm256_set1_epi16(1));
+      }
+      // half_fma_tiny_mask reads odd. The native route runs only when every lane is above 2^-14,
+      // so no lane is tiny there; the output flush is skipped outright rather than computed.
+      if ((flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) && used_odd) {
+        auto half32 = _mm512_cvtepu16_epi32(h);
+        auto flush = half_fma_tiny_mask(half32, odd, rounding);
+        h = _mm256_mask_mov_epi16(h, flush, _mm256_and_si256(h, _mm256_set1_epi16(short(0x8000))));
+      }
+      if (common_mode) {
+        h = _mm256_max_epi16(_mm256_setzero_si256(),
+                             _mm256_min_epi16(h, _mm256_set1_epi16(0x3c00)));
+      }
+      if (bad & active_halves) {
+        h = repair_packed_half_fma(h, bad & active_halves, lane, flags, modes, a, b, c, rdna3);
+      }
+      out[chunk] = h;
+    }
+    for (int chunk = 0; chunk < 4; ++chunk) {
+      auto result = out[chunk];
+      if (modes[0] & RJ_ARITH_ALU_SDWA) {
+        auto widened = _mm512_castsi256_si512(result);
+        result =
+            _mm512_castsi512_si256(sdwa_finalize_packed_f16(conversion_simd::Lanes<32>(widened),
+                                                            sdwa_output_policy(flags, modes[0]))
+                                       .bits);
+      }
+      _mm256_mask_storeu_epi32(d + 8 * chunk, __mmask8(exec_mask >> (8 * chunk)), result);
+    }
+    return;
+  }
+
   uint32_t staged[32], causes = 0;
   for (int lane = 0; lane < 32; lane += 16) {
     _mm512_storeu_si512(staged + lane, _mm512_loadu_si512(d + lane));
