@@ -218,7 +218,7 @@ void IbCastSetUseSqCmb() {
     return;
   }
   IbCastUseSqCmb = value;
-  INFO(NCCL_INIT | NCCL_NET, "NET/IB : RCCL_AINIC_SQ_CMB=%d: AINIC send queues in %s", IbCastUseSqCmb,
+  INFO(NCCL_INIT | NCCL_NET, "NET/IB : RCCL_AINIC_SQ_CMB=%d: AINIC allocates send queues in %s", IbCastUseSqCmb,
        IbCastUseSqCmb ? "CMB" : "host memory");
 }
 
