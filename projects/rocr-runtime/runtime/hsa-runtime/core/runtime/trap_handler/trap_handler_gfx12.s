@@ -52,6 +52,12 @@
   .set HAVE_VOP3PX_FIXUP                           , 0
 .endif
 
+// DRM direct-write signal address offset in L2 TMA.
+// When non-zero, the trap handler writes the exception code directly to this
+// address via s_store instead of using s_sendmsg(MSG_INTERRUPT).
+// SetTrapSignalAddress() writes the signal address at this offset.
+.set TMA_DRM_SIGNAL_ADDR_OFFSET                    , 0x20
+
 .set DOORBELL_ID_SIZE                              , 10
 .set DOORBELL_ID_MASK                              , ((1 << DOORBELL_ID_SIZE) - 1)
 .set EC_QUEUE_WAVE_ABORT_M0                        , (1 << (DOORBELL_ID_SIZE + 0))
@@ -425,6 +431,44 @@
   s_cbranch_scc1    .exit_trap
 
 .send_interrupt:
+  // Check if DRM direct-write signal address is set in TMA.
+  // If so, write exception code directly to the signal address and skip
+  // s_sendmsg (which the kernel drops for DRM userqueue VMIDs).
+  s_load_dwordx2    [ttmp4, ttmp5], [ttmp14, ttmp15], TMA_DRM_SIGNAL_ADDR_OFFSET scope:SCOPE_SYS
+  s_wait_kmcnt      0
+  s_and_b64         [ttmp4, ttmp5], [ttmp4, ttmp5], [ttmp4, ttmp5]
+  s_cbranch_scc0    .kfd_interrupt_path
+
+  // DRM path: write exception code directly to the signal address via
+  // global_store_b32 (SMEM stores are not available on GFX12).
+  // Uses v[2:3] for address, v0 for data (same pattern as .send_signal).
+  //
+  // At this point:
+  //   ttmp3 = exception_code bits (shifted by DOORBELL_ID_SIZE, no doorbell yet)
+  //   ttmp[4:5] = signal address (from s_load_dwordx2 above, still valid)
+  //
+  // Save user VGPRs we need to borrow.
+  v_readlane_b32    ttmp10, v0, 0                                // save v0
+  v_readlane_b32    ttmp13, v2, 0                                // save v2
+  v_readlane_b32    ttmp2, v3, 0                                 // save v3
+
+  // Set up: v[2:3] = signal address, v0 = exception code
+  s_lshr_b32        ttmp3, ttmp3, DOORBELL_ID_SIZE               // raw exception code bits
+  v_mov_b32         v0, ttmp3                                    // v0 = exception code (data)
+  v_writelane_b32   v2, ttmp4, 0                                 // v2 = signal_addr_lo
+  v_writelane_b32   v3, ttmp5, 0                                 // v3 = signal_addr_hi
+
+  global_store_b32  v[2:3], v0, off, scope:SCOPE_SYS
+  s_wait_storecnt   0
+
+  // Restore user VGPRs.
+  v_writelane_b32   v0, ttmp10, 0
+  v_writelane_b32   v2, ttmp13, 0
+  v_writelane_b32   v3, ttmp2, 0
+  s_branch          .halt_wave
+
+.kfd_interrupt_path:
+  // KFD path: send interrupt through the kernel.
   // Fetch doorbell id for our queue.
   s_sendmsg_rtn_b32 ttmp2, sendmsg(MSG_RTN_GET_DOORBELL)
   s_wait_kmcnt      0
