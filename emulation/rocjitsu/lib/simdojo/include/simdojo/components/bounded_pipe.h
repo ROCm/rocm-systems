@@ -36,8 +36,10 @@ namespace simdojo {
 ///                   +---------------+     +------------+
 /// @endcode
 ///
-/// Cycles count the owning component's clock and never decrease. A request
-/// admitted in cycle c completes in c + latency at the earliest. tick()
+/// Cycles count the owning component's clock. The owner tick()s the pipe at
+/// most once per cycle, so successive tick() calls pass strictly increasing
+/// cycles; a second tick() in one cycle would admit a request a cycle early.
+/// A request admitted in cycle c completes in c + latency at the earliest. tick()
 /// admits after it completes, so the earliest cycle a request accepted in
 /// cycle c can be admitted is c if it was accepted before that cycle's tick(),
 /// or c + 1 if after it. These are lower bounds: each tick() admits only the
@@ -79,6 +81,7 @@ public:
   /// @brief Run one cycle: complete one request, then admit one.
   /// @details At most one request completes per call, even when several are
   /// ready because the owner skipped cycles; the rest complete in later calls.
+  /// @param cycle The owner's current cycle, greater than the previous call's.
   /// @returns The request whose latency elapsed by @p cycle, oldest first, if any.
   std::optional<T> tick(uint64_t cycle) {
     std::optional<T> completed;
