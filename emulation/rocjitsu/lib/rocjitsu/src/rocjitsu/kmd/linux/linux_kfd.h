@@ -20,6 +20,8 @@
 
 namespace rocjitsu {
 
+struct FixedMappingExtent;
+
 /// @brief The only WAIT_EVENTS timeout the KFD ABI treats as "wait forever".
 ///
 /// @details Exactly this value, not a range. The next value down, 0xFFFFFFFE, is
@@ -144,8 +146,12 @@ public:
   /// @brief Perform an ordinary fixed mmap while retiring replaced client doorbell views.
   /// @details Simulator-backed drivers remove overlapping client views from KFD ownership before
   /// the mapping is replaced. Drivers without simulated execution pass the mmap through unchanged.
-  virtual void *mmap_replacing_client_doorbell_views(void *addr, size_t length, int prot, int flags,
-                                                     int fd, off_t offset) = 0;
+  void *mmap_replacing_client_doorbell_views(void *addr, size_t length, int prot, int flags, int fd,
+                                             off_t offset);
+
+  /// The caller pins the file used to compute the extent through the mapping callback.
+  virtual void *replace_client_views(void *addr, const FixedMappingExtent &extent,
+                                     const std::function<void *()> &map) = 0;
 
   /// @brief Run one bare host VMA change and forget SVM policy on replaced bytes.
   /// @details On entry, ranges cover all mappings the syscall could disturb.

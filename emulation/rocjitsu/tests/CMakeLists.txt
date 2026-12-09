@@ -4226,7 +4226,10 @@ set(_rj_interposer_dup_tests
     ConstructorPreparesTopologyBeforeFileLimitDrops
     TrackedMunmapFailureUsesLibcErrno
     BareRemapsPreserveDoorbellViews
+    FixedMappingPinsTheInspectedFile
     HugeRemapsPreserveDoorbellViews
+    HugeSystemVRemapPreservesDoorbellView
+    ShortHugeReplacementClearsSvmTail
     ClientHostChangesClearOnlyReplacedSvmPolicy
     LiveSvmDenialEndsOnHostVmaReplacement
     FinalKfdCloseReportsDeferredWritebackFailure
@@ -6331,6 +6334,7 @@ if(RJ_ENABLE_HIP_TESTS)
             DaemonTest.InterposerDupKeepsRoutingAfterPrimaryCloseRemote
             DaemonTest.InterposerDup2OverPrimaryInvalidatesRemote
             DaemonTest.InterposerProcMapsNamesRemoteKfdMarker
+            DaemonTest.ShortHugeReplacementClearsSvmTail
             DaemonTest.ClientHostChangesClearOnlyReplacedSvmPolicy
             DaemonTest.RemotePrimeImportRetainsExportedBacking
             TokenBackingDaemonTest.RemotePrimeImportRetainsExportedBacking

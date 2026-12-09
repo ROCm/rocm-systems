@@ -64,6 +64,7 @@ RJ_DIAGNOSTIC_POP
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
 #include <thread>
 #include <time.h>
@@ -383,6 +384,60 @@ TEST(InterposerDupTest, BareRemapsPreserveDoorbellViews) {
   EXPECT_EQ(close(kfd), 0);
 }
 
+// Replace the caller's file immediately after the extent probe, before
+// the host mmap. Use the raw syscall to avoid re-entering a driver lock.
+namespace {
+thread_local int swap_target = -1;
+thread_local int swap_source = -1;
+} // namespace
+
+extern "C" __attribute__((visibility("default"))) int fstatfs(int fd, struct statfs *fs) noexcept {
+  const int result = static_cast<int>(syscall(SYS_fstatfs, fd, fs));
+  if (result == 0 && swap_target >= 0) {
+    const int target = std::exchange(swap_target, -1);
+    if (syscall(SYS_dup3, swap_source, target, O_CLOEXEC) < 0) {
+      return -1;
+    }
+  }
+  return result;
+}
+
+TEST(InterposerDupTest, FixedMappingPinsTheInspectedFile) {
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  const size_t page = static_cast<size_t>(getpagesize());
+  const int file = make_sized_memfd(page);
+  const int other = make_sized_memfd(page);
+  ASSERT_GE(file, 0);
+  ASSERT_GE(other, 0);
+  ASSERT_EQ(pwrite(file, "a", 1, 0), 1);
+  ASSERT_EQ(pwrite(other, "b", 1, 0), 1);
+  void *addr = mmap(nullptr, page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  ASSERT_NE(addr, MAP_FAILED);
+  swap_source = other;
+  swap_target = file;
+  void *mapped = mmap(addr, page, PROT_READ, MAP_SHARED | MAP_FIXED, file, 0);
+  ASSERT_EQ(std::exchange(swap_target, -1), -1);
+  ASSERT_EQ(mapped, addr);
+  EXPECT_EQ(*static_cast<char *>(mapped), 'a');
+  char byte;
+  ASSERT_EQ(pread(file, &byte, 1, 0), 1);
+  EXPECT_EQ(byte, 'b');
+  // Dump advice is optional, but replacing this VMA with an unpinned
+  // file must fail before removing the original mapping.
+  std::thread exhausted([&] {
+    rocjitsu::test::set_syscall_error(SYS_fcntl, EMFILE);
+    ASSERT_EQ(mmap(addr, page, PROT_READ, MAP_SHARED | MAP_FIXED, other, 0), MAP_FAILED);
+    EXPECT_EQ(errno, EMFILE);
+  });
+  exhausted.join();
+  EXPECT_EQ(*static_cast<char *>(mapped), 'a');
+  EXPECT_EQ(munmap(addr, page), 0);
+  EXPECT_EQ(close(file), 0);
+  EXPECT_EQ(close(other), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
 TEST(InterposerDupTest, HugeRemapsPreserveDoorbellViews) {
   constexpr size_t huge = 2 * 1024 * 1024;
   const size_t page = static_cast<size_t>(getpagesize());
@@ -411,6 +466,14 @@ TEST(InterposerDupTest, HugeRemapsPreserveDoorbellViews) {
   ASSERT_EQ(mmap(view, page, rw, MAP_SHARED | MAP_FIXED, kfd, offset), view);
   ASSERT_EQ(mremap(src, page, page, MREMAP_FIXED | MREMAP_MAYMOVE, dst), MAP_FAILED);
   EXPECT_EQ(errno, EPERM);
+
+  // Exercise the smaps parser even on a kernel with PROCMAP_QUERY.
+  std::thread fallback([&] {
+    rocjitsu::test::set_syscall_error(SYS_ioctl, ENOTTY);
+    ASSERT_EQ(mremap(src, page, page, MREMAP_FIXED | MREMAP_MAYMOVE, dst), MAP_FAILED);
+    EXPECT_EQ(errno, EPERM);
+  });
+  fallback.join();
 
   const int drm = open_drm_render();
   ASSERT_GE(drm, 0);
@@ -454,18 +517,98 @@ TEST(InterposerDupTest, HugeRemapsPreserveDoorbellViews) {
   EXPECT_EQ(shmctl(small, IPC_RMID, nullptr), 0);
   ASSERT_EQ(mapped, dst);
   EXPECT_EQ(shmdt(mapped), 0);
-  const int big = shmget(IPC_PRIVATE, page, SHM_HUGETLB | SHM_NORESERVE | 0600);
-  if (big >= 0) {
-    mapped = shmat(big, dst, SHM_REMAP);
-    const int error = errno;
-    EXPECT_EQ(shmctl(big, IPC_RMID, nullptr), 0);
-    ASSERT_EQ(mapped, MAP_FAILED);
-    EXPECT_EQ(error, EPERM);
-  }
   EXPECT_EQ(munmap(view, page), 0);
   EXPECT_EQ(munmap(reservation, 2 * huge), 0);
   EXPECT_EQ(munmap(src, huge), 0);
   EXPECT_EQ(close(fd), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
+TEST(InterposerDupTest, HugeSystemVRemapPreservesDoorbellView) {
+  constexpr size_t huge = 2 * 1024 * 1024;
+  const size_t page = static_cast<size_t>(getpagesize());
+  constexpr int rw = PROT_READ | PROT_WRITE;
+  const int big =
+      shmget(IPC_PRIVATE, page, SHM_HUGETLB | SHM_NORESERVE | 0600 | (21 << MAP_HUGE_SHIFT));
+  if (big < 0) {
+    GTEST_SKIP() << "2 MiB System V segment unavailable: " << strerror(errno);
+  }
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  uint32_t gpu_id = 0;
+  ASSERT_TRUE(read_gpu_id(gpu_id));
+  void *reservation = mmap(nullptr, 2 * huge, rw, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  ASSERT_NE(reservation, MAP_FAILED);
+  auto *dst = reinterpret_cast<std::byte *>((reinterpret_cast<uintptr_t>(reservation) + huge - 1) &
+                                            ~(huge - 1));
+  auto *view = dst + page;
+  const auto offset = static_cast<off_t>((uint64_t{3} << 62) | (uint64_t{gpu_id} << 46));
+  ASSERT_EQ(mmap(view, page, rw, MAP_SHARED | MAP_FIXED, kfd, offset), view);
+  void *mapped = shmat(big, dst, SHM_REMAP);
+  const int error = errno;
+  EXPECT_EQ(shmctl(big, IPC_RMID, nullptr), 0);
+  ASSERT_EQ(mapped, MAP_FAILED);
+  EXPECT_EQ(error, EPERM);
+  unsigned char resident = 0;
+  EXPECT_EQ(mincore(view, page, &resident), 0);
+  EXPECT_EQ(munmap(view, page), 0);
+  EXPECT_EQ(munmap(reservation, 2 * huge), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
+TEST(InterposerDupTest, ShortHugeReplacementClearsSvmTail) {
+  constexpr size_t huge = 2 * 1024 * 1024;
+  const size_t page = static_cast<size_t>(getpagesize());
+  constexpr int rw = PROT_READ | PROT_WRITE;
+  const int backing = memfd_create("huge", MFD_CLOEXEC | MFD_HUGETLB | MFD_HUGE_2MB);
+  if (backing < 0) {
+    GTEST_SKIP() << "2 MiB hugetlb memfd unavailable: " << strerror(errno);
+  }
+  ASSERT_EQ(ftruncate(backing, huge), 0);
+  void *probe = mmap(nullptr, huge, rw, MAP_SHARED | MAP_NORESERVE, backing, 0);
+  if (probe == MAP_FAILED) {
+    const int error = errno;
+    close(backing);
+    GTEST_SKIP() << "hugetlb mapping unavailable: " << strerror(error);
+  }
+  ASSERT_EQ(munmap(probe, huge), 0);
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  uint32_t gpu_id = 0;
+  ASSERT_TRUE(read_gpu_id(gpu_id));
+  void *reservation = mmap(nullptr, 2 * huge + page, rw, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  ASSERT_NE(reservation, MAP_FAILED);
+  auto *dst = reinterpret_cast<std::byte *>((reinterpret_cast<uintptr_t>(reservation) + huge - 1) &
+                                            ~(huge - 1));
+  // Deny the last base page and its neighbor. Only the first belongs to
+  // the rounded replacement. MAP_NORESERVE works without physical pages.
+  auto *base = dst + huge - page;
+  alignas(kfd_ioctl_svm_args)
+      std::array<std::byte, sizeof(kfd_ioctl_svm_args) + sizeof(kfd_ioctl_svm_attribute)>
+          buffer{};
+  auto *svm = reinterpret_cast<kfd_ioctl_svm_args *>(buffer.data());
+  const unsigned long request =
+      (AMDKFD_IOC_SVM & ~(_IOC_SIZEMASK << _IOC_SIZESHIFT)) | (buffer.size() << _IOC_SIZESHIFT);
+  svm->start_addr = reinterpret_cast<uintptr_t>(base);
+  svm->size = 2 * page;
+  svm->op = KFD_IOCTL_SVM_OP_SET_ATTR;
+  svm->nattr = 1;
+  svm->attrs[0] = {KFD_IOCTL_SVM_ATTR_NO_ACCESS, gpu_id};
+  ASSERT_EQ(ioctl(kfd, request, svm), 0);
+  const auto expect_access = [&](std::byte *address, uint32_t expected) {
+    svm->start_addr = reinterpret_cast<uintptr_t>(address);
+    svm->size = page;
+    svm->op = KFD_IOCTL_SVM_OP_GET_ATTR;
+    svm->attrs[0] = {KFD_IOCTL_SVM_ATTR_ACCESS, gpu_id};
+    ASSERT_EQ(ioctl(kfd, request, svm), 0);
+    EXPECT_EQ(svm->attrs[0].type, expected);
+  };
+  expect_access(base, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
+  ASSERT_EQ(mmap(dst, page, rw, MAP_SHARED | MAP_FIXED | MAP_NORESERVE, backing, 0), dst);
+  expect_access(base, KFD_IOCTL_SVM_ATTR_ACCESS);
+  expect_access(base + page, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
+  EXPECT_EQ(munmap(reservation, 2 * huge + page), 0);
+  EXPECT_EQ(close(backing), 0);
   EXPECT_EQ(close(kfd), 0);
 }
 

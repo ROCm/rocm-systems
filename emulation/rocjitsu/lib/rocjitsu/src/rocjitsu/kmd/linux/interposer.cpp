@@ -50,6 +50,7 @@ RJ_DIAGNOSTIC_POP
 #include "util/dynamic_loader.h"
 #include "util/log.h"
 
+#include "rocjitsu/base/procmap_query.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -69,7 +70,6 @@ RJ_DIAGNOSTIC_POP
 #include <fcntl.h>
 #include <format>
 #include <limits>
-#include <linux/fs.h>
 #include <linux/futex.h>
 #include <linux/memfd.h>
 #include <linux/sync_file.h>
@@ -6617,7 +6617,8 @@ RJ_INTERPOSER_EXPORT int fcntl64(int fd, int cmd, ...) {
 // those calls bypass the child real-GPU refusal, local/remote KFD routing, per-file
 // DRM lease routing, and doorbell/daemon shared-memory handling. Both symbols share
 // one implementation so the two can never drift.
-static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
+static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, off_t offset,
+                       int pin_error);
 
 static void *mmap_with_dump_policy(void *addr, size_t length, int prot, int flags, int fd,
                                    off_t offset);
@@ -6637,7 +6638,8 @@ RJ_INTERPOSER_EXPORT void *mmap64(void *addr, size_t length, int prot, int flags
   return mmap_with_dump_policy(addr, length, prot, flags, fd, static_cast<off_t>(offset));
 }
 
-static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, off_t offset) {
+static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, off_t offset,
+                       int pin_error) {
   if (!InterposerContext::real().ready() || !InterposerContext::real().mmap) {
     return raw_mmap_syscall(addr, length, prot, flags, fd, offset);
   }
@@ -6773,46 +6775,47 @@ static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, o
       }
     }
   }
-  size_t remote_extent = length;
-  if ((flags & MAP_FIXED) && InterposerContext::ctx.remote()) {
-    const auto extent = rocjitsu::fixed_mapping_extent(length, flags, fd);
-    if (!extent) {
-      return MAP_FAILED;
-    }
-    remote_extent = extent->length;
-  }
-  if ((flags & MAP_FIXED) && addr) {
-    if (auto driver = InterposerContext::ctx.driver()) {
-      if (auto remote = InterposerContext::ctx.remote()) {
-        const std::array replaced{
-            std::pair{reinterpret_cast<uint64_t>(addr), static_cast<uint64_t>(remote_extent)}};
-        void *mapped = MAP_FAILED;
-        remote->run_host_vma_replacement(replaced, [&] {
-          mapped =
-              driver->mmap_replacing_client_doorbell_views(addr, length, prot, flags, fd, offset);
-          return mapped != MAP_FAILED;
-        });
-        return mapped;
-      }
-      return driver->mmap_replacing_client_doorbell_views(addr, length, prot, flags, fd, offset);
-    }
-  }
-  if (!(flags & MAP_FIXED)) {
+  auto map = [&] {
     return with_host_mapping_held(
         [&] { return rocjitsu::map_memory_backing(addr, length, prot, flags, fd, offset); });
+  };
+  if (!(flags & MAP_FIXED)) {
+    return map();
   }
-  const std::array replaced{
-      std::pair{reinterpret_cast<uint64_t>(addr), static_cast<uint64_t>(remote_extent)}};
-  return with_svm_host_vma_update(replaced, MAP_FAILED, [&] {
-    return rocjitsu::map_memory_backing(addr, length, prot, flags, fd, offset);
+  auto local = InterposerContext::ctx.driver();
+  auto remote = InterposerContext::ctx.remote();
+  if (!local && !remote) {
+    return map();
+  }
+
+  // mmap_with_dump_policy keeps the file pinned through this call. The pin
+  // is mandatory when replacement depends on the backing's page size.
+  if (pin_error) {
+    errno = pin_error;
+    return MAP_FAILED;
+  }
+  const auto extent = rocjitsu::fixed_mapping_extent(length, flags, fd);
+  if (!extent) {
+    return MAP_FAILED;
+  }
+  auto replace = [&] { return local ? local->replace_client_views(addr, *extent, map) : map(); };
+  if (!remote) {
+    return replace();
+  }
+  const std::array replaced{std::pair{reinterpret_cast<uint64_t>(addr), uint64_t{extent->length}}};
+  void *mapped = MAP_FAILED;
+  remote->run_host_vma_replacement(replaced, [&] {
+    mapped = replace();
+    return mapped != MAP_FAILED;
   });
+  return mapped;
 }
 
 static void *mmap_with_dump_policy(void *addr, size_t length, int prot, int flags, int fd,
                                    off_t offset) {
   if (fd < 0 || (flags & MAP_ANONYMOUS) || !InterposerContext::real().ready() ||
       !rj_owns_interposer_state()) {
-    return mmap_impl(addr, length, prot, flags, fd, offset);
+    return mmap_impl(addr, length, prot, flags, fd, offset, 0);
   }
 
   // Pin both the file object and its simulated-driver metadata for the whole
@@ -6820,12 +6823,11 @@ static void *mmap_with_dump_policy(void *addr, size_t length, int prot, int flag
   // enters the kernel; classification must still describe the mapped file.
   const int pinned = fcntl_impl(fd, F_DUPFD_CLOEXEC, nullptr, 0);
   if (pinned < 0) {
-    // Dump advice is best effort, like madvise itself. Descriptor exhaustion
-    // must not turn an otherwise valid application mapping into a failure;
-    // without a pin, skip classification rather than inspect a reused fd.
-    return mmap_impl(addr, length, prot, flags, fd, offset);
+    // Advice can be skipped under descriptor exhaustion. Pass the error
+    // through so a fixed mapping that needs the file's extent can refuse.
+    return mmap_impl(addr, length, prot, flags, fd, offset, errno);
   }
-  void *mapped = mmap_impl(addr, length, prot, flags, pinned, offset);
+  void *mapped = mmap_impl(addr, length, prot, flags, pinned, offset, 0);
   const int mmap_errno = errno;
   if (mapped != MAP_FAILED && rocjitsu::kmd::is_device_memory_backing(pinned)) {
     // Device memory belongs in ROCr's GPU core, whose filter decides which
@@ -6885,7 +6887,6 @@ static size_t host_mapping_page_size(uintptr_t address) {
   if (!may_start_hugetlb(address)) {
     return static_cast<size_t>(::getpagesize());
   }
-#ifdef PROCMAP_QUERY
   const int fd = syscall(SYS_openat, AT_FDCWD, "/proc/self/maps", O_RDONLY | O_CLOEXEC);
   if (fd >= 0) {
     struct procmap_query query {};
@@ -6897,33 +6898,50 @@ static size_t host_mapping_page_size(uintptr_t address) {
       return query.vma_page_size;
     }
   }
-#endif
   // Older kernels expose the same kernel page size in smaps. Avoid the
   // interposed procfs paths while holding the host mapping lock.
   const int smaps = syscall(SYS_openat, AT_FDCWD, "/proc/self/smaps", O_RDONLY | O_CLOEXEC);
   if (smaps < 0) {
     return 0;
   }
-  FILE *stream = ::fdopen(smaps, "r");
-  if (!stream) {
-    syscall(SYS_close, smaps);
-    return 0;
-  }
+  // Only the prefix of each line is relevant. Do not allocate (including
+  // stdio buffers) here: allocator mmap can re-enter the host mapping lock.
+  char chunk[4096], prefix[128];
+  size_t used = 0;
   size_t kib = 0;
-  char line[256];
   bool match = false;
-  while (std::fgets(line, sizeof(line), stream)) {
-    unsigned long lo, hi;
-    if (std::sscanf(line, "%lx-%lx", &lo, &hi) == 2) {
-      match = address >= lo && address < hi;
-    } else if (match && std::sscanf(line, "KernelPageSize: %zu kB", &kib) == 1) {
+  while (!kib) {
+    const auto n = syscall(SYS_read, smaps, chunk, sizeof(chunk));
+    if (n < 0 && errno == EINTR) {
+      continue;
+    }
+    if (n <= 0) {
       break;
     }
-    // A long file name can span several reads. Ignore its continuation.
-    while (!std::strchr(line, '\n') && std::fgets(line, sizeof(line), stream)) {
+    for (long i = 0; i < n; ++i) {
+      if (chunk[i] != '\n') {
+        if (used < sizeof(prefix)) {
+          prefix[used++] = chunk[i];
+        }
+        continue;
+      }
+      std::string_view line(prefix, used);
+      const char *end = prefix + used;
+      used = 0;
+      uintptr_t lo, hi;
+      auto start = std::from_chars(prefix, end, lo, 16);
+      if (start.ec == std::errc{} && start.ptr != end && *start.ptr == '-') {
+        auto stop = std::from_chars(start.ptr + 1, end, hi, 16);
+        match = stop.ec == std::errc{} && lo <= address && address < hi;
+      } else if (match && line.starts_with("KernelPageSize:")) {
+        const auto digit = line.find_first_of("0123456789");
+        if (digit != line.npos && std::from_chars(prefix + digit, end, kib).ec == std::errc{}) {
+          break;
+        }
+      }
     }
   }
-  std::fclose(stream);
+  syscall(SYS_close, smaps);
   if (!kib || kib > SIZE_MAX / 1024) {
     errno = EFAULT;
     return 0;

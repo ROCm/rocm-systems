@@ -3362,18 +3362,13 @@ void SimulatedKfd::clear_host_svm_policy_after_change_locked(
   }
 }
 
-void *SimulatedKfd::mmap_replacing_client_doorbell_views(void *addr, size_t length, int prot,
-                                                         int flags, int fd, off_t offset) {
+void *SimulatedKfd::replace_client_views(void *addr, const FixedMappingExtent &extent,
+                                         const std::function<void *()> &map) {
   auto proc = find_process(local_process_id_);
   if (!proc) {
-    return safe_mmap(addr, length, prot, flags, fd, offset);
+    return map();
   }
-
-  const auto extent = fixed_mapping_extent(length, flags, fd);
-  if (!extent) {
-    return MAP_FAILED;
-  }
-  const size_t mapped_span = extent->length;
+  const size_t mapped_span = extent.length;
   const uintptr_t start = reinterpret_cast<uintptr_t>(addr);
   if (start > UINTPTR_MAX - mapped_span) {
     errno = EINVAL;
@@ -3387,7 +3382,7 @@ void *SimulatedKfd::mmap_replacing_client_doorbell_views(void *addr, size_t leng
   std::lock_guard alloc_lock(proc->alloc_mutex_);
   // A failed huge mapping can remove the old VMA before reporting ENOMEM.
   // Restoring the bookkeeping alone cannot recover a doorbell in that VMA.
-  if (extent->hugetlb && overlaps_doorbell_locked(*proc, addr, mapped_span)) {
+  if (extent.hugetlb && overlaps_doorbell_locked(*proc, addr, mapped_span)) {
     errno = EPERM;
     return MAP_FAILED;
   }
@@ -3488,14 +3483,14 @@ void *SimulatedKfd::mmap_replacing_client_doorbell_views(void *addr, size_t leng
     ++removed_doorbells;
   }
 
-  void *mapped = safe_mmap(addr, length, prot, flags, fd, offset);
+  void *mapped = map();
   if (mapped == MAP_FAILED) {
     const int mmap_errno = errno;
     errno = restore() ? mmap_errno : EIO;
     return MAP_FAILED;
   }
   reconcile_host_mapping_records(proc->allocations_, start, end);
-  clear_host_svm_policy_after_change_locked(*proc, reinterpret_cast<uint64_t>(mapped), length,
+  clear_host_svm_policy_after_change_locked(*proc, reinterpret_cast<uint64_t>(mapped), mapped_span,
                                             &va_transaction);
   for (const auto &entry : retired_doorbells) {
     auto &views = proc->gpu_state_[entry.gpu_ordinal].doorbell_views;
