@@ -33,8 +33,6 @@ docs/data/metrics/<arch>_metrics.yaml    rst and unit of each metric (docs)
 | `metric_descriptions/<arch>.yaml` | The staging files. Each metric has `plain` (the library text), `rst` (the text the docs show) and `unit`. |
 | `hash_checker.py` | The `hash-check` pre-commit hook. |
 | `.config_hashes.json` | The MD5 hash of each metric library, metric view, staging and docs file. |
-| `utils_yaml.py` | Loads and saves YAML files. |
-| `parse_config_template.py`, `verify_against_config_template.py` | Check the panel files in `analysis_configs/` against their templates. |
 
 ## After you edit a metric or a view
 

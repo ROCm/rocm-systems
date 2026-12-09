@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Dict, Tuple
 
 import yaml
-from config_management import utils_yaml as cm_utils
+from ruamel.yaml import YAML
 
 from rocprof_compute_soc.metric_library.loader import (
     MetricLibrary,
@@ -26,6 +26,11 @@ STAGING_DIR = Path(__file__).resolve().parent / "metric_descriptions"
 DOCS_DIR = Path(__file__).resolve().parents[2] / "docs" / "data" / "metrics"
 # A unit such as "(Requests + $normUnit)" reads "Requests per Normalization Unit".
 NORM_UNIT = re.compile(r"\((.+) \+ \$normUnit\)")
+# Writes the description files with their quotes and without wrapping long lines.
+ROUND_TRIP_YAML = YAML(typ="rt")
+ROUND_TRIP_YAML.preserve_quotes = True
+ROUND_TRIP_YAML.width = 4096
+ROUND_TRIP_YAML.indent(mapping=2, sequence=2, offset=0)
 
 # The docs section of each table, by the table id that analyze shows. The docs leave
 # out the tables not listed.
@@ -266,8 +271,8 @@ def sync_arch(arch: str, staging_dir: Path, docs_dir: Path) -> None:
         }
         for section, metrics in descriptions.items()
     }
-    cm_utils.save_yaml(descriptions, staging_file)
-    cm_utils.save_yaml(docs, docs_dir / f"{arch}_metrics.yaml")
+    _save_yaml(descriptions, staging_file)
+    _save_yaml(docs, docs_dir / f"{arch}_metrics.yaml")
 
 
 def describe_metrics(
@@ -300,3 +305,9 @@ def describe_metrics(
             entry["unit"] = NORM_UNIT.sub(r"\1 per Normalization Unit", unit)
         metrics[name] = entry
     return descriptions
+
+
+def _save_yaml(data: Any, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        ROUND_TRIP_YAML.dump(data, f)

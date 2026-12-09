@@ -12,7 +12,6 @@ test_categories:
       - test_utils_counter_defs
       - test_metric_library_loader
       - test_metric_description_manager
-      - test_metric_library_sync
       - test_counter_grouping_inspector
       - test_format_yaml
       - test_generate_metric_health_report
@@ -22,6 +21,7 @@ test_categories:
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
+      - test_validate_sets_metric_ids
       - test_metric_views_loader
       - test_analysis_views
       - test_parser
@@ -107,10 +107,10 @@ test_categories:
       - test_memory_chart_layout_format
       - test_memory_chart_preview
       - test_metric_description_manager
-      - test_metric_library_sync
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
+      - test_validate_sets_metric_ids
     rocprofiler_compute_ci_exclude:
       - test_profile_live_attach_detach
       - test_counter_grouping_inspector
@@ -120,10 +120,10 @@ test_categories:
       - test_memory_chart_layout_format
       - test_memory_chart_preview
       - test_metric_description_manager
-      - test_metric_library_sync
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
+      - test_validate_sets_metric_ids
     labels:
       - "quick"
       - "pre-commit"
@@ -148,7 +148,6 @@ test_categories:
       - test_utils_counter_defs
       - test_metric_library_loader
       - test_metric_description_manager
-      - test_metric_library_sync
       - test_counter_grouping_inspector
       - test_format_yaml
       - test_generate_metric_health_report
@@ -158,6 +157,7 @@ test_categories:
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
+      - test_validate_sets_metric_ids
       - test_metric_views_loader
       - test_analysis_views
       - test_parser
@@ -260,10 +260,10 @@ test_categories:
       - test_memory_chart_layout_format
       - test_memory_chart_preview
       - test_metric_description_manager
-      - test_metric_library_sync
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
+      - test_validate_sets_metric_ids
     rocprofiler_compute_ci_exclude:
       - test_profile_live_attach_detach
       - test_counter_grouping_inspector
@@ -273,10 +273,10 @@ test_categories:
       - test_memory_chart_layout_format
       - test_memory_chart_preview
       - test_metric_description_manager
-      - test_metric_library_sync
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
+      - test_validate_sets_metric_ids
     labels:
       - "standard"
       - "pr"
@@ -309,7 +309,6 @@ test_categories:
       - test_utils_counter_defs
       - test_metric_library_loader
       - test_metric_description_manager
-      - test_metric_library_sync
       - test_counter_grouping_inspector
       - test_format_yaml
       - test_generate_metric_health_report
@@ -319,6 +318,7 @@ test_categories:
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
+      - test_validate_sets_metric_ids
       - test_metric_views_loader
       - test_analysis_views
       - test_parser
@@ -421,10 +421,10 @@ test_categories:
       - test_memory_chart_layout_format
       - test_memory_chart_preview
       - test_metric_description_manager
-      - test_metric_library_sync
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
+      - test_validate_sets_metric_ids
     rocprofiler_compute_ci_exclude:
       - test_profile_live_attach_detach
       - test_counter_grouping_inspector
@@ -434,10 +434,10 @@ test_categories:
       - test_memory_chart_layout_format
       - test_memory_chart_preview
       - test_metric_description_manager
-      - test_metric_library_sync
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
+      - test_validate_sets_metric_ids
     labels:
       - "comprehensive"
       - "nightly"
@@ -470,7 +470,6 @@ test_categories:
       - test_utils_counter_defs
       - test_metric_library_loader
       - test_metric_description_manager
-      - test_metric_library_sync
       - test_counter_grouping_inspector
       - test_format_yaml
       - test_generate_metric_health_report
@@ -480,6 +479,7 @@ test_categories:
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
+      - test_validate_sets_metric_ids
       - test_metric_views_loader
       - test_analysis_views
       - test_parser
@@ -582,10 +582,10 @@ test_categories:
       - test_memory_chart_layout_format
       - test_memory_chart_preview
       - test_metric_description_manager
-      - test_metric_library_sync
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
+      - test_validate_sets_metric_ids
     rocprofiler_compute_ci_exclude:
       - test_profile_live_attach_detach
       - test_counter_grouping_inspector
@@ -595,10 +595,10 @@ test_categories:
       - test_memory_chart_layout_format
       - test_memory_chart_preview
       - test_metric_description_manager
-      - test_metric_library_sync
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
+      - test_validate_sets_metric_ids
     labels:
       - "full"
       - "weekly"
