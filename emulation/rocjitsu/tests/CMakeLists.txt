@@ -7032,10 +7032,7 @@ if(RJ_INSTALL_TESTS)
         "include(\"rocjitsu_coalesced_lane_runs_test.cmake\")\n"
     )
 endif()
-if(
-    CMAKE_SYSTEM_NAME STREQUAL Linux
-    AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"
-)
+if(TARGET rj_array_test_dispatch)
     target_link_libraries(
         rocjitsu_coalesced_lane_runs_test
         PRIVATE rj_array_test_dispatch
