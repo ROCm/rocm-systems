@@ -102,6 +102,9 @@ public:
     std::shared_ptr<AsyncFailoverState>  failover{};
     bool                                 write_result{true};
     bool                                 committed{true};
+    // The size when the op was submitted. A size that isn't fixed can be lowered before the op runs, but
+    // not raised past this.
+    const size_t submitted_size;
 
     AsyncOp(const AsyncOp &)            = delete;
     AsyncOp &operator=(const AsyncOp &) = delete;

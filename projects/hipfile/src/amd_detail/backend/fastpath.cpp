@@ -433,7 +433,9 @@ async_fastpath_copy(void *userArgs)
         op->file_offset.emplace<const hoff_t>(file_offset);
         op->size = size;
 
-        if (paramsValid(op->buffer, size, file_offset, buffer_offset)) {
+        // The size may have been lowered since the op was submitted, but not raised, as on the fallback
+        // path, which this transfer may still fall back to.
+        if (size <= op->submitted_size && paramsValid(op->buffer, size, file_offset, buffer_offset)) {
             work = fastpathWork;
         }
         else {

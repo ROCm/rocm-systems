@@ -487,6 +487,18 @@ TEST_P(HipFileAsyncDefaultStream, parametersAreReadAfterTheStreamIsSynchronized)
     ASSERT_EQ(bytes, 256);
 }
 
+// The submitted size is an upper bound on every path: it can be lowered before the transfer runs, but
+// not raised, even when the buffer has room.
+TEST_P(HipFileAsyncDefaultStream, sizeRaisedByEarlierWorkFailsTheTransfer)
+{
+    expectLookup();
+    expectStreamDevice(0);
+    EXPECT_CALL(mhip, hipStreamSynchronize(GetParam())).WillOnce([this](hipStream_t) { size = 1024; });
+    // No IO: mbackend is a strict mock.
+    ASSERT_EQ(read(), HIPFILE_SUCCESS);
+    ASSERT_EQ(bytes, -hipFileInvalidValue);
+}
+
 TEST_P(HipFileAsyncDefaultStream, parametersMadeInvalidByEarlierWorkFailTheTransfer)
 {
     expectLookup();
@@ -2015,9 +2027,10 @@ TEST_P(AsyncFastpathCopyOp, hipExceptionSetsError)
 
 TEST_P(AsyncFastpathCopyOp, sizeClampedToMaxRwCount)
 {
-    // Overwrite the size variant directly so both fixed and non-fixed cases
-    // present the large size to async_fastpath_copy.
-    op->size = hipFile::getMaxRwCount() + 1;
+    // Submit the op with the large size, so that it is within what the op was submitted for.
+    size = hipFile::getMaxRwCount() + 1;
+    op   = std::make_shared<AsyncOp>(io_type, mfile, mbuffer, mstream, &size, &file_offset, &buffer_offset,
+                                     &bytes_transferred);
     EXPECT_CALL(*mbuffer, getLength).WillOnce(Return(hipFile::getMaxRwCount() + 1));
     EXPECT_CALL(*mfile, unbufferedFd).WillOnce(Return(42));
     if (io_type == IoType::Read) {
@@ -2115,6 +2128,39 @@ TEST_P(AsyncFastpathCopyOp, ioRunsOnThePoolWithParamsBoundOnTheStream)
     pool_task();
     ASSERT_TRUE(op->join());
     ASSERT_EQ(op->bytes_transferred_internal, static_cast<ssize_t>(submitted_size));
+}
+
+// The submitted size is an upper bound on the fastpath too: it can be lowered before the transfer runs,
+// but not raised, even when the buffer has room.
+TEST_P(AsyncFastpathCopyOp, sizeRaisedAfterSubmissionFailsTheTransfer)
+{
+    if (fixed_io_size) {
+        return;
+    }
+    size *= 2;
+    // No IO and no buffer lookup: mhip, mfile, and mbuffer are strict mocks.
+    async_fastpath_copy(op.get());
+    ASSERT_EQ(op->bytes_transferred_internal, -hipFileInvalidValue);
+    ASSERT_TRUE(op->join());
+}
+
+TEST_P(AsyncFastpathCopyOp, sizeLoweredAfterSubmissionIsUsed)
+{
+    if (fixed_io_size) {
+        return;
+    }
+    const size_t lowered = size / 2;
+    size                 = lowered;
+    EXPECT_CALL(*mbuffer, getLength).WillOnce(Return(1_MiB));
+    EXPECT_CALL(*mfile, unbufferedFd).WillOnce(Return(42));
+    if (io_type == IoType::Read) {
+        EXPECT_CALL(mhip, hipAmdFileRead(_, _, lowered, _)).WillOnce(Return(lowered));
+    }
+    else {
+        EXPECT_CALL(mhip, hipAmdFileWrite(_, _, lowered, _)).WillOnce(Return(lowered));
+    }
+    async_fastpath_copy(op.get());
+    ASSERT_EQ(op->bytes_transferred_internal, static_cast<ssize_t>(lowered));
 }
 
 // The fastpath work makes HIP calls, which a host function must not. If it can't be handed to the pool,
