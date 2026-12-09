@@ -915,6 +915,11 @@ internal slot.
           of an AINIC. Applies only to AINIC with the ``IB-CAST`` transport.
           With QP sharing enabled, the sharing groups choose the pipeline in
           place of the per-channel assignment of ``0`` and ``1``.
+        | With every value except ``2``, RMA comms, which carry GIN proxy
+          traffic over one QP each, pick their pipelines apart from all other
+          QPs: each connection of a GIN context moves to the next pipeline,
+          separately for send and receive QPs, so the peers of one context use
+          every pipeline.
       - | ``0``: Pin each channel's send QPs, and separately its receive QPs,
           to one pipeline per device, alternating pipelines as each is first
           used (default).
@@ -923,9 +928,8 @@ internal slot.
         | ``2``: Leave the pipeline choice to the driver.
         | ``3``: Split each connection across both pipelines. The default
           ``NCCL_IB_QPS_PER_CONNECTION`` of 2 is enough. Splitting is lost with
-          ``NCCL_IB_QPS_PER_CONNECTION=1`` or ``RCCL_IB_QPS_PER_P2P=1``, and on
-          RMA comms, which use one QP; every QP of a channel then uses the same
-          pipeline.
+          ``NCCL_IB_QPS_PER_CONNECTION=1`` or ``RCCL_IB_QPS_PER_P2P=1``; every
+          QP of a channel then uses the same pipeline.
         | Other values log a warning and fall back to ``0``.
 
     * - | ``NCCL_NCHANNELS_PER_NET_PEER``
