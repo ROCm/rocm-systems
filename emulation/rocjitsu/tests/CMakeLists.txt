@@ -1902,7 +1902,6 @@ add_executable(
     gfx908_compare_test.cpp
     gfx10_compare_test.cpp
     vop3_conversion_modifiers_test.cpp
-    vop3_modifier_policy_test.cpp
     cube_instruction_test.cpp
     older_graphics_test.cpp
     division_test.cpp

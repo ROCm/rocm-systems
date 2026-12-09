@@ -98,7 +98,7 @@ def test_dual_routes_every_slot_and_removes_old_execution(
     assert (
         '#include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vopd_exec.h"' in monolithic
     )
-    assert '#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"' in monolithic
+    assert '#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"' in monolithic
     assert 'execute_dual_pair' in monolithic
 
 
