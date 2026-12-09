@@ -99,6 +99,9 @@ rtc:
   Unit_Rtc_VectorTypes_header:
     <<: *level_default
     tags: [header]
+  Unit_hiprtc_TdmDescriptorHeader:
+    <<: *level_default
+    tags: [header]
   Unit_Rtc_MathFunctions_header:
     <<: *level_default
     tags: [header]
