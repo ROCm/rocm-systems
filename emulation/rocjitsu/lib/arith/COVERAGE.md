@@ -52,9 +52,11 @@ have no FP-status output and are excluded from these denominators.
 FP64 ADD/MUL/FMA, TRUNC/CEIL/RNDNE/FLOOR, FRACT, FREXP_MANT and FREXP_EXP, the FP16/FP32 FRACT
 forms, the FP16/FP32/FP64 and normalized/packed/byte conversions, PACK_B32_F16 and VINTERP accept
 `bit_exact_strict` on RDNA3 and RDNA4 since the gfx1100 and gfx1201 captures match their single
-numeric model. The gfx1250 (`_gfx1250`) and older/RDNA (`_gfx10`) entry points of the shared
-conversion, PACK and FP64 kernels stay loose-only until their captures are reviewed per
-instruction.
+numeric model (and non-DPP `_gfx950` `CVT_PK_RTZ_F16_F32` additionally accepts
+`bit_exact_strict_with_fp_status`, leaving `TRAPSTS` unchanged, while `_gfx942` packed RTZ still
+rejects `bit_exact_strict_with_fp_status`). The gfx1250 (`_gfx1250`) and older/RDNA (`_gfx10`)
+entry points of the shared conversion, PACK and FP64 kernels stay loose-only until their captures
+are reviewed per instruction.
 
 RDNA3.5 (gfx1150/gfx1151) arithmetic, rounding, transcendentals, division helpers, packed FP16
 binary operations, DX9 multiply/FMA, MULLIT, and VOPD dual FP32 slots share RDNA3's unsuffixed
@@ -509,8 +511,9 @@ DGEMM arithmetic exceptions have no `TRAPSTS` output on the matrix API.
 MI350X `v_dot2_f32_f16` and `v_dot2c_f32_f16` (`_gfx950`, Wave32/Wave64) retain
 fast pair-sum SIMD in Loose and use the 2-product 24-bit aligned
 fixed-point dot with nearest-even normalization and canonical `-qNaN`
-(`0xffc00000`) in exact modes without FP status, independent of guest `MODE` and
-`CLAMP`, returning `UNSUPPORTED_FP_STATUS` in `bit_exact_strict_with_fp_status`.
+(`0xffc00000`) in `bit_exact_best_effort`, `bit_exact_strict`, and
+`bit_exact_strict_with_fp_status` (preserving `TRAPSTS` in `bit_exact_strict_with_fp_status`),
+independent of guest `MODE` and `CLAMP`.
 MI350X `v_mad_mix_f32`, `v_mad_mixlo_f16`, and `v_mad_mixhi_f16` (`_gfx950`,
 Wave32/Wave64) retain the fast FP32-intermediate SIMD path in Loose
 and route exact modes (including `bit_exact_strict_with_fp_status`, leaving
