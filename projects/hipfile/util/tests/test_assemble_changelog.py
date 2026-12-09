@@ -13,8 +13,12 @@ from pathlib import Path
 
 import pytest
 
+# Like CHANGELOG.md, the changelog has a note above its first release, which
+# nothing changes.
 CHANGELOG = """\
 # Changelog for hipFile
+
+Recent changes may not be listed here. See [`changelog.d`](changelog.d/README.md).
 
 ## (Unreleased) hipFile 0.7.0
 
