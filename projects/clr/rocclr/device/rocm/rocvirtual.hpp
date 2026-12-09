@@ -1139,8 +1139,10 @@ class VirtualGPU : public device::VirtualDevice {
   //! the ring has room for all \p packet_count slots, so the write index never leads the read
   //! index by a full ring and the reserved slots are free to write on return.
   AqlSlotReservation ReserveAqlSlots(size_t packet_count);
-  //! Must be called after the doorbell on every path that reserved slots, or producers deadlock.
-  void CompleteAqlPublication(const AqlSlotReservation& reservation);
+  //! Debug option: blocks until every earlier reservation on this physical queue has released.
+  void AcquireAqlPublishTurn(const AqlSlotReservation& reservation);
+  //! Debug option: flushes this reservation's header writes, then releases the turn.
+  void ReleaseAqlPublishTurn(const AqlSlotReservation& reservation);
 
   //! Clear a caller-requested barrier when prior queue state already preserves stream ordering.
   void OptimizeStreamOrderingBarrier(uint16_t& header,
@@ -1288,7 +1290,8 @@ class VirtualGPU : public device::VirtualDevice {
   volatile uint64_t* doorbell_ptr_ = nullptr;
   //! Largest barrier-bit slot shared by every VirtualGPU using the physical HW queue.
   std::shared_ptr<std::atomic<uint64_t>> largest_aql_barrier_bit_slot_;
-  std::shared_ptr<std::atomic<uint64_t>> next_aql_slot_to_publish_;
+  //! Publication turn shared by every VirtualGPU using the physical HW queue.
+  std::shared_ptr<std::atomic<uint64_t>> aql_publish_turn_;
   //! Final AQL slot submitted by this stream, or kInvalidAqlSlot before its first packet.
   uint64_t last_aql_packet_slot_ = kInvalidAqlSlot;
   alignas(64) hsa_barrier_and_packet_t barrier_packet_ {};
