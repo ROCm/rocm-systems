@@ -16,9 +16,9 @@ using amdgpu::MemoryAddressing;
 using amdgpu::MemoryKind;
 using amdgpu::Operation;
 
-// On gfx942 the named FLAT_SCRATCH dwords have no ordinary register ref.
+// On GFX9 the named FLAT_SCRATCH dwords have no ordinary register ref.
 // A VGPR operand encoding the same number must stay in its own class.
-uint8_t WaitcheckTarget::gfx942_scratch_halves(const Operand *op) {
+uint8_t WaitcheckTarget::legacy_scratch_halves(const Operand *op) {
   if (!op || !op->has_register_selector()) {
     return 0;
   }
@@ -99,6 +99,9 @@ bool WaitcheckTarget::flat_issues_both_counters(rocjitsu::IsaFamily arch) {
 
 uint32_t WaitcheckTarget::issue_units(const Instruction &inst, const ClassifiedEvent &event,
                                       rocjitsu::IsaFamily arch) {
+  if (event.conditional_issue) {
+    return 0;
+  }
   if (event.counter == WaitCounterKind::VaVdst &&
       event.registers == TrackedRegisterSource::VectorUses) {
     return 0;
@@ -925,8 +928,9 @@ util::Result WaitcheckTarget::classify_memory_events_into(const Instruction &ins
 
   if (is_scalar_memory_op(inst)) {
     const bool produces_result =
-        has_register_result() || (arch == rocjitsu::IsaFamily::Cdna3 && inst.num_dst_operands() &&
-                                  gfx942_scratch_halves(inst.dst_operand(0)));
+        has_register_result() ||
+        (arch_uses_legacy_flat_scratch_sgprs(arch) && inst.num_dst_operands() &&
+         legacy_scratch_halves(inst.dst_operand(0)));
     events.emplace_back(amdgpu::smem_wait_counter(model.value()), WaitEventKind::Smem,
                         produces_result ? TrackedRegisterSource::Defs : TrackedRegisterSource::None,
                         /*check_uses=*/produces_result, /*check_defs=*/produces_result);

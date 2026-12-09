@@ -204,6 +204,8 @@ jobs:
             libclang-rt-dev \
             libdrm-dev \
             libfdt1 \
+            libzstd-dev \
+            zlib1g-dev \
             ninja-build \
             tini \
             clang

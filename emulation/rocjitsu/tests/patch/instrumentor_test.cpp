@@ -2763,11 +2763,13 @@ std::vector<uint8_t> make_preload_kernel_elf(const std::vector<uint32_t> &words,
   return with_descriptor_metadata(image, arch);
 }
 
+constexpr std::array kPreloadTargets = {std::pair{IsaFamily::Cdna2, EF_AMDGPU_MACH_AMDGCN_GFX90A},
+                                        std::pair{IsaFamily::Cdna3, EF_AMDGPU_MACH_AMDGCN_GFX942},
+                                        std::pair{IsaFamily::Cdna4, EF_AMDGPU_MACH_AMDGCN_GFX950}};
+
 TEST(InstrumentorProbePatch, VskipProofSupportsPreloadFirmwareEntryInsideABlock) {
   constexpr uint64_t kFirmwareEntry = 256;
-  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
-    const uint32_t machine = arch == rocjitsu::IsaFamily::Cdna3 ? EF_AMDGPU_MACH_AMDGCN_GFX942
-                                                                : EF_AMDGPU_MACH_AMDGCN_GFX950;
+  for (const auto &[arch, machine] : kPreloadTargets) {
     const util::FailureOr<std::array<uint32_t, 2>> load = build_s_load_dwordx2(2, 0, 0, arch);
     const util::FailureOr<std::vector<uint32_t>> wait = build_wait_all_loads_complete(arch);
     const util::FailureOr<uint32_t> nop = build_s_nop(0, arch);
@@ -2831,10 +2833,8 @@ TEST(InstrumentorProbePatch, VskipProofSupportsPreloadFirmwareEntryInsideABlock)
 TEST(InstrumentorProbePatch, PreloadFirmwareEntryDoesNotInheritPrefixCallTarget) {
   constexpr uint64_t kFirmwareEntry = 256;
   constexpr size_t kBuilderWords = 4; // getpc, add + literal, addc
-  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+  for (const auto &[arch, machine] : kPreloadTargets) {
     SCOPED_TRACE(::testing::Message() << "arch=" << static_cast<int>(arch));
-    const uint32_t machine = arch == rocjitsu::IsaFamily::Cdna3 ? EF_AMDGPU_MACH_AMDGCN_GFX942
-                                                                : EF_AMDGPU_MACH_AMDGCN_GFX950;
     const util::FailureOr<std::array<uint32_t, 2>> load = build_s_load_dwordx2(2, 0, 0, arch);
     const util::FailureOr<std::vector<uint32_t>> wait = build_wait_all_loads_complete(arch);
     const util::FailureOr<uint32_t> nop = build_s_nop(0, arch);
@@ -2939,9 +2939,7 @@ TEST(InstrumentorProbePatch, PreloadFirmwareEntryDoesNotInheritPrefixCallTarget)
 
 TEST(InstrumentorProbePatch, PreloadFirmwareEntryMergesVskipEnabledBackedges) {
   constexpr uint64_t kFirmwareEntry = 256;
-  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
-    const uint32_t machine = arch == rocjitsu::IsaFamily::Cdna3 ? EF_AMDGPU_MACH_AMDGCN_GFX942
-                                                                : EF_AMDGPU_MACH_AMDGCN_GFX950;
+  for (const auto &[arch, machine] : kPreloadTargets) {
     const util::FailureOr<std::array<uint32_t, 2>> load = build_s_load_dwordx2(2, 0, 0, arch);
     const util::FailureOr<std::vector<uint32_t>> wait = build_wait_all_loads_complete(arch);
     const util::FailureOr<uint32_t> nop = build_s_nop(0, arch);

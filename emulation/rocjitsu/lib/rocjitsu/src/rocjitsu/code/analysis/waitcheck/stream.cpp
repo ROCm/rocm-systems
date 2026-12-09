@@ -6,6 +6,8 @@
 
 #include "rocjitsu/code/analysis/control_flow.h"
 #include "rocjitsu/code/analysis/waitcheck/state.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/target_registry.h"
@@ -21,10 +23,6 @@ using Ops = WaitcheckStateOps;
 using amdgpu::MemoryAddressing;
 using amdgpu::MemoryKind;
 using amdgpu::Operation;
-
-bool has_committed_generations(rocjitsu::IsaFamily arch) {
-  return arch == rocjitsu::IsaFamily::Cdna3 || arch == rocjitsu::IsaFamily::Cdna4;
-}
 
 // Reuse the original checker's whole-register view, including selector-encoded
 // special registers. Liveness deliberately omits those singleton aliases, so
@@ -115,9 +113,13 @@ RegisterEffects register_effects(const Instruction &inst, rocjitsu::IsaFamily ar
   return effects;
 }
 
-std::optional<std::string_view> deferred_reason(const Instruction &inst,
+std::optional<std::string_view> deferred_reason(const Instruction &inst, rocjitsu::IsaFamily arch,
                                                 std::span<const ClassifiedEvent> events) {
   const Operation operation = inst.amdgpu_operation();
+  const auto name = inst.mnemonic();
+  if (arch == rocjitsu::IsaFamily::Cdna5 && Ops::is_scalar_prefetch(name)) {
+    return "scalar prefetch requires mode and memory-order analysis";
+  }
   // RegisterSet deliberately omits trap temporaries. Stop before silently
   // dropping either a pending result or one of its consumers.
   for (int i = 0; i < inst.num_src_operands() + inst.num_dst_operands(); ++i) {
@@ -134,15 +136,24 @@ std::optional<std::string_view> deferred_reason(const Instruction &inst,
     if (ref && ref->cls == RegClass::TTMP) {
       return "trap-temporary registers are not tracked";
     }
-    // Selector-encoded VCC, FLAT_SCRATCH and XNACK_MASK destinations are
-    // not all represented by the ordinary-register operand projection.
-    if (destination && inst.is_memory_op() && (inst.flags() & (SALU | SMEM)) &&
-        !op->is_fieldless() && op->size_bits() > 0 && !ref) {
+    if (destination && ref && ref->cls == RegClass::EXEC &&
+        (operation == Operation::S_SENDMSG_RTN_B32 || operation == Operation::S_SENDMSG_RTN_B64)) {
+      return "an asynchronous EXEC result requires word-level and implicit operand tracking";
+    }
+    // Scalar-memory event classification currently tracks ordinary SGPR
+    // destinations. Decoders can also expose VCC and FLAT_SCRATCH as explicit
+    // special-register refs; recognizing them must not silently drop the load.
+    if (destination && inst.is_memory_op() && name.starts_with("s_") && !op->is_fieldless() &&
+        op->size_bits() > 0 && (!ref || ref->cls != RegClass::SGPR)) {
       return "scalar-memory destination is not represented by register tracking";
     }
   }
-  if (is_control_flow_transfer(inst) && !is_program_path_terminator(inst)) {
+  if (is_control_flow_transfer(inst) &&
+      !is_program_path_terminator(inst, arch, /*assume_trap_two_aborts=*/false)) {
     return "control flow requires CFG analysis";
+  }
+  if (name == "s_alloc_vgpr") {
+    return "dynamic VGPR allocation requires dispatch state";
   }
   switch (operation) {
   case Operation::S_SET_VGPR_MSB:
@@ -181,7 +192,12 @@ std::optional<std::string_view> deferred_reason(const Instruction &inst,
     return "image and atomic operand semantics are not analyzed";
   }
   for (const auto &event : events) {
-    if (event.check_counter_parity_order) {
+    // The stream already ages BUFFER_WBL2 as a counter-only VM_CNT ACK. Its
+    // parity flag retains a source identity only in the CFG checker.
+    const bool legacy_wbl2_ack =
+        name == "buffer_wbl2" && event.kind == WaitEventKind::GlobalWb &&
+        (arch == rocjitsu::IsaFamily::Cdna3 || arch == rocjitsu::IsaFamily::Cdna4);
+    if (event.check_counter_parity_order && !legacy_wbl2_ack) {
       return "counter parity ordering is not analyzed";
     }
     if (event.counter == WaitCounterKind::Async || event.counter == WaitCounterKind::Tensor ||
@@ -196,7 +212,7 @@ std::optional<std::string_view> deferred_reason(const Instruction &inst,
     return "memory instruction has no event policy";
   }
   if ((inst.flags() & (SALU | SMEM)) && events.empty() && !inst.is_waitcnt() &&
-      !is_program_path_terminator(inst) && operation != Operation::S_NOP &&
+      !is_program_path_terminator(inst, arch) && operation != Operation::S_NOP &&
       operation != Operation::S_DELAY_ALU && inst.num_src_operands() == 0 &&
       inst.num_dst_operands() == 0) {
     return "unmodeled scalar control instruction";
@@ -234,46 +250,11 @@ RegisterSet registers_for_event(const ClassifiedEvent &event, const RegisterEffe
   return {};
 }
 
-bool ordered_waw(const PendingEvent &event, std::span<const ClassifiedEvent> current,
-                 rocjitsu::IsaFamily arch) {
-  if (amdgpu::has_ordered_lds_direct_writeback(arch) && event.counter == WaitCounterKind::Exp &&
-      event.kind == WaitEventKind::LdsDirect) {
-    return std::ranges::any_of(current, [](const auto &other) {
-      return other.counter == WaitCounterKind::Exp && other.kind == WaitEventKind::LdsDirect;
-    });
-  }
-  // LDS instructions stay in order with other LDS instructions from the same
-  // wave. GDS and SMEM are separate event kinds that are not ordered with LDS.
-  // Only DS-counter results qualify: expert scheduling also tracks DS sources
-  // on VmVsrc, and result ordering does not end those source lifetimes.
-  if (event.counter == WaitCounterKind::Ds && event.kind == WaitEventKind::Ds) {
-    return std::ranges::any_of(current, [](const auto &other) {
-      return other.counter == WaitCounterKind::Ds && other.kind == WaitEventKind::Ds;
-    });
-  }
-  if (!amdgpu::has_ordered_vmem_writeback(arch)) {
-    return false;
-  }
-  if (event.kind == WaitEventKind::FlatLoad) {
-    if (event.counter != WaitCounterKind::Load) {
-      return false;
-    }
-    return std::ranges::any_of(current, [](const auto &other) {
-      return other.counter == WaitCounterKind::Load &&
-             other.kind == WaitEventKind::VmemNoSamplerLoad;
-    });
-  }
-  if (event.kind != WaitEventKind::VmemNoSamplerLoad) {
-    return false;
-  }
-  return std::ranges::any_of(current, [&](const auto &other) { return other.kind == event.kind; });
-}
-
 class StreamAnalyzer {
 public:
-  StreamAnalyzer(rocjitsu::IsaFamily arch, WaitcheckStreamOptions options,
-                 WaitcheckStreamReport &report)
-      : arch_(arch), options_(options), report_(report) {
+  StreamAnalyzer(rocjitsu::IsaFamily arch, rj_code_target_id_t target,
+                 WaitcheckStreamOptions options, WaitcheckStreamReport &report)
+      : arch_(arch), target_(target), options_(options), report_(report) {
     state_.expert_scheduling.enabled = options.expert_scheduling;
   }
 
@@ -285,51 +266,63 @@ public:
 
   util::Result analyze(const Instruction &inst, std::span<const ClassifiedEvent> events,
                        uint64_t offset) {
+    const auto effects = register_effects(inst, arch_, options_.wave_size);
     if (inst.is_waitcnt()) {
       return Ops::apply_waitcnt(state_, inst, arch_);
     }
     if (Ops::apply_embedded_waitcnt(state_, inst, arch_).failed()) {
       return util::Result::failure();
     }
-    const auto effects = register_effects(inst, arch_, options_.wave_size);
-    apply_translation_ordering(effects, events);
+    Ops::apply_admission(state_, inst, events, arch_, false);
+    apply_translation_ordering(inst, effects, events);
     if (check_dependencies(inst, effects, events, offset).failed()) {
       return util::Result::failure();
     }
-    RegisterSet async_defs;
+    Ops::apply_admission(state_, inst, events, arch_, true);
     for (const auto &event : events) {
-      if (event.registers == TrackedRegisterSource::Defs ||
-          event.registers == TrackedRegisterSource::VectorDefs) {
-        async_defs |= registers_for_event(event, effects, inst);
-      }
       if (add_event(event, effects, inst, offset).failed()) {
         return util::Result::failure();
       }
     }
-    update_committed_registers(effects, async_defs);
+    const bool writes_exec = effects.defs.contains({RegClass::EXEC, 0, 1});
+    if (options_.expert_scheduling && amdgpu::supports_expert_scheduling(arch_)) {
+      Ops::update_expert_valu_mask(state_, inst, effects.defs, options_.wave_size,
+                                   amdgpu::kVccSelectorFirst, writes_exec);
+    }
+    if (writes_exec) {
+      const bool preserves = options_.expert_scheduling && Ops::preserves_exec_lanes(inst);
+      for (auto &event : state_.pending[Ops::counter_index(WaitCounterKind::VmVsrc)]) {
+        event.implies_active_exec &= preserves;
+        event.crossed_exec_expansion = event.implies_active_exec;
+      }
+    }
     return util::Result::success();
   }
 
 private:
   rocjitsu::IsaFamily arch_;
+  rj_code_target_id_t target_;
   WaitcheckStreamOptions options_;
   PendingState state_;
-  RegisterSet local_ready_;
   WaitcheckStreamReport &report_;
 
   util::Result check_dependencies(const Instruction &inst, const RegisterEffects &effects,
                                   std::span<const ClassifiedEvent> current, uint64_t offset) {
     for (const auto &pending : state_.pending) {
       for (const auto &event : pending) {
+        if ((event.counter == WaitCounterKind::VaVdst && (inst.flags() & VALU)) ||
+            !Ops::checks_scalar_source(event.kind, inst)) {
+          continue;
+        }
         std::optional<RegisterRef> reg;
         auto access = WaitcheckAccess::Read;
         if (event.check_uses) {
-          reg = event.regs.first_intersection(effects.uses, &event.old_value_regs);
+          reg = event.regs.first_intersection(effects.uses);
         }
         if (!reg && event.check_defs) {
-          // A visible old value can satisfy a read, but an outstanding memory
-          // response can still overwrite a newer synchronous definition.
-          if (!ordered_waw(event, current, arch_)) {
+          // Outstanding results also protect their physical destinations
+          // from unordered writes, regardless of earlier register contents.
+          if (!Ops::ordered_waw(event, current, arch_)) {
             reg = event.regs.first_intersection(effects.defs);
           }
           access = WaitcheckAccess::Write;
@@ -362,18 +355,24 @@ private:
     PendingEvent event;
     event.counter = classification.counter;
     event.kind = classification.kind;
+    if (event.kind == WaitEventKind::ValuMatrix) {
+      event.wmma_wait_states = WaitcheckTarget::wmma_valu_wait_states(inst, arch_, target_);
+    }
     event.regs = registers_for_event(classification, effects, inst);
-    event.produces_regs = has_committed_generations(arch_) &&
-                          (classification.registers == TrackedRegisterSource::Defs ||
-                           classification.registers == TrackedRegisterSource::VectorDefs) &&
-                          event.regs == (event.regs).vector_only();
-    if (event.produces_regs) {
-      event.old_value_regs = event.regs & (state_.ready_regs | local_ready_);
+    if (event.counter == WaitCounterKind::VmVsrc &&
+        event.kind != WaitEventKind::Gfx10ScalarSource) {
+      if (state_.expert_exec_empty) {
+        event.regs = {};
+      }
+      event.implies_active_exec = !event.regs.none();
     }
     event.check_uses = classification.check_uses;
     event.check_defs = classification.check_defs;
     event.check_exec_defs = classification.check_exec_defs;
     event.special_reg = classification.special_reg;
+    if (event.special_reg) {
+      event.regs.expand(*event.special_reg);
+    }
     event.section_offset = offset;
     event.instruction = inst.disassemble();
     const auto idx = Ops::counter_index(event.counter);
@@ -384,29 +383,19 @@ private:
     if (max_wait.failed()) {
       return util::Result::failure();
     }
-    auto &ages = state_.pending_event_ages[idx].values;
-    for (auto &age : ages) {
-      if (age != kNoPendingEventAge && age < max_wait.value()) {
-        ++age;
-      }
+    const auto units = Ops::track_issue_units(state_, inst, classification, effects.defs, arch_,
+                                              options_.wave_size);
+    if (!units) {
+      return util::Result::success();
     }
-    ages[static_cast<size_t>(event.kind)] = 0;
-    const bool ordered_exp =
-        event.counter == WaitCounterKind::Exp && amdgpu::has_typed_export_waits(arch_) &&
-        (event.kind == WaitEventKind::ExportMrt || event.kind == WaitEventKind::ExportZ ||
-         event.kind == WaitEventKind::ExportPosition ||
-         event.kind == WaitEventKind::ExportPrimitive ||
-         event.kind == WaitEventKind::ExportDualSourceBlend ||
-         event.kind == WaitEventKind::LdsDirect);
-    for (auto &pending : state_.pending[idx]) {
-      if (pending.min_younger < max_wait.value()) {
-        ++pending.min_younger;
-      }
-      if (ordered_exp && pending.kind == event.kind &&
-          pending.min_younger_in_fifo < max_wait.value()) {
-        ++pending.min_younger_in_fifo;
-      }
-    }
+    const bool vm_source = event.counter == WaitCounterKind::VmVsrc && options_.expert_scheduling;
+    // This API has no descriptor. Mode changes and S_ALLOC_VGPR end stream analysis.
+    const auto floor =
+        descriptor_vgpr_count_granule_for_wavefront(arch_, options_.wave_size).value_or(0);
+    const bool allocated = !vm_source || Ops::vm_source_results_allocated(inst, arch_, {}, floor);
+    Ops::age_events(state_, event, arch_, max_wait.value(), *units,
+                    vm_source && Ops::dedicated_source_issues(inst), allocated,
+                    Ops::ordered_xdl(inst, event.kind, target_, options_.wave_size));
     // Counter-only operations must age older requests without accumulating a
     // dependency record of their own (notably long sequences of stores).
     if (!event.regs.none() || event.check_exec_defs || event.special_reg) {
@@ -415,50 +404,7 @@ private:
     return util::Result::success();
   }
 
-  void update_committed_registers(const RegisterEffects &effects, const RegisterSet &async_defs) {
-    if (!has_committed_generations(arch_)) {
-      return;
-    }
-    const auto defs = effects.defs.vector_words();
-    const auto uses = effects.uses.vector_words();
-    const auto async = async_defs.vector_words();
-    auto ready = state_.ready_regs.vector_words();
-    // With no pending events, both sets can be updated directly.
-    if (std::ranges::all_of(state_.pending, [](const auto &bucket) { return bucket.empty(); })) {
-      auto local = local_ready_.vector_words();
-      for (size_t i = 0; i < defs.size(); ++i) {
-        ready[i] |= defs[i] & ~async[i];
-        local[i] |= uses[i];
-      }
-      return;
-    }
-    std::array<uint64_t, decltype(defs)::extent> synchronous;
-    std::array<uint64_t, decltype(defs)::extent> available_uses;
-    for (size_t i = 0; i < synchronous.size(); ++i) {
-      synchronous[i] = defs[i] & ~async[i];
-      ready[i] |= synchronous[i];
-      available_uses[i] = uses[i];
-    }
-    for (auto &pending : state_.pending) {
-      for (auto &event : pending) {
-        if (event.produces_regs) {
-          const auto produced = event.regs.vector_words();
-          auto old = event.old_value_regs.vector_words();
-          for (size_t i = 0; i < synchronous.size(); ++i) {
-            // Test the old generation before publishing this instruction's definitions.
-            available_uses[i] &= ~(produced[i] & ~old[i]);
-            old[i] |= produced[i] & synchronous[i];
-          }
-        }
-      }
-    }
-    auto local = local_ready_.vector_words();
-    for (size_t i = 0; i < available_uses.size(); ++i) {
-      local[i] |= available_uses[i];
-    }
-  }
-
-  void apply_translation_ordering(const RegisterEffects &effects,
+  void apply_translation_ordering(const Instruction &inst, const RegisterEffects &effects,
                                   std::span<const ClassifiedEvent> current) {
     const bool vmem = std::ranges::any_of(current, [](const auto &event) {
       return event.counter == WaitCounterKind::X && Ops::is_xcnt_vmem_kind(event.kind);
@@ -468,10 +414,12 @@ private:
     });
     if ((vmem && Ops::has_xcnt_smem(state_)) || (smem && Ops::has_xcnt_vmem(state_))) {
       // Switching translation groups implicitly drains the old group.
-      Ops::apply_xcnt_wait(state_, 0);
+      Ops::apply_xcnt_group_wait(state_, 0);
       return;
     }
-    if (!vmem) {
+    // A generic FLAT result may write through LDS independently of VMEM
+    // translation. The stream does not track address values to exclude LDS.
+    if (!vmem || inst.amdgpu_memory_addressing() == MemoryAddressing::Flat) {
       return;
     }
     std::optional<uint32_t> count;
@@ -483,13 +431,14 @@ private:
     // A newer VMEM result cannot overwrite an older VMEM translation input
     // before that translation completes. Other outstanding inputs remain live.
     if (count) {
-      Ops::apply_xcnt_wait(state_, *count);
+      Ops::apply_xcnt_group_wait(state_, *count);
     }
   }
 };
 
 util::FailureOr<WaitcheckStreamReport> analyze_stream(std::span<const uint32_t> words,
-                                                      rocjitsu::IsaFamily arch, Decoder &decoder,
+                                                      rocjitsu::IsaFamily arch,
+                                                      rj_code_target_id_t target, Decoder &decoder,
                                                       WaitcheckStreamOptions options,
                                                       const util::DiagnosticEmitter &emit_error) {
   // Runtime diagnostics share the counter model but also support older GPUs.
@@ -506,14 +455,15 @@ util::FailureOr<WaitcheckStreamReport> analyze_stream(std::span<const uint32_t> 
     return emit_error.emit() << "unsupported waitcheck architecture";
   }
   if ((options.wave_size != 32 && options.wave_size != 64) ||
-      (has_committed_generations(arch) && options.wave_size != 64)) {
+      ((arch == rocjitsu::IsaFamily::Cdna3 || arch == rocjitsu::IsaFamily::Cdna4) &&
+       options.wave_size != 64)) {
     return emit_error.emit() << "invalid waitcheck wave size";
   }
   if (options.expert_scheduling && !amdgpu::supports_expert_scheduling(arch)) {
     return emit_error.emit() << "expert scheduling is unavailable on this architecture";
   }
   WaitcheckStreamReport report;
-  StreamAnalyzer analyzer{arch, options, report};
+  StreamAnalyzer analyzer{arch, target, options, report};
   size_t index = 0;
   while (index < words.size()) {
     const uint64_t offset = index * sizeof(uint32_t);
@@ -526,7 +476,7 @@ util::FailureOr<WaitcheckStreamReport> analyze_stream(std::span<const uint32_t> 
     if (events.failed()) {
       return util::Result::failure();
     }
-    if (auto reason = deferred_reason(inst, events.value())) {
+    if (auto reason = deferred_reason(inst, arch, events.value())) {
       if (is_control_flow_transfer(inst) &&
           analyzer.check_control_flow_operands(inst, offset).failed()) {
         return emit_error.emit() << "waitcheck dependency check failed at byte " << offset;
@@ -534,18 +484,17 @@ util::FailureOr<WaitcheckStreamReport> analyze_stream(std::span<const uint32_t> 
       report.incomplete = WaitcheckStreamStop{offset, inst.disassemble(), std::string(*reason)};
       break;
     }
-    // Expert mode adds memory source checks. VALU sources and results share
-    // an issue position, which this memory-only driver cannot represent.
-    std::erase_if(events.value(), [&](const auto &event) {
-      return event.counter == WaitCounterKind::VaVdst ||
-             (!options.expert_scheduling && event.counter == WaitCounterKind::VmVsrc);
-    });
+    // Classification describes target capability; the driver applies the entry mode.
+    if (!options.expert_scheduling) {
+      std::erase_if(events.value(),
+                    [](const auto &event) { return event.requires_expert_scheduling(); });
+    }
     if (analyzer.analyze(inst, events.value(), offset).failed()) {
       return emit_error.emit() << "waitcheck transfer failed at byte " << offset;
     }
     ++report.instructions_analyzed;
     index += static_cast<size_t>(inst.size()) / sizeof(uint32_t);
-    if (is_program_path_terminator(inst)) {
+    if (is_program_path_terminator(inst, arch, /*assume_trap_two_aborts=*/false)) {
       break;
     }
   }
@@ -565,7 +514,7 @@ analyze_waitcheck_stream(std::span<const uint32_t> words, const IsaTargetRegistr
   if (!decoder) {
     return emit_error.emit() << "missing waitcheck ISA decoder";
   }
-  return analyze_stream(words, descriptor->family, *decoder, options, emit_error);
+  return analyze_stream(words, descriptor->family, target, *decoder, options, emit_error);
 }
 
 util::FailureOr<WaitcheckStreamReport>
@@ -576,6 +525,6 @@ analyze_waitcheck_stream(std::span<const uint32_t> words, rocjitsu::IsaFamily ar
   if (!decoder) {
     return emit_error.emit() << "missing waitcheck ISA decoder";
   }
-  return analyze_stream(words, arch, *decoder, options, emit_error);
+  return analyze_stream(words, arch, ROCJITSU_CODE_TARGET_INVALID, *decoder, options, emit_error);
 }
 } // namespace rocjitsu

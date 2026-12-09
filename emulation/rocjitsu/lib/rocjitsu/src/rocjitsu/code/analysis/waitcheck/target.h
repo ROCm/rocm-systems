@@ -142,6 +142,9 @@ struct ClassifiedEvent {
   bool check_counter_parity_order = false;
   // May use ordinary VMEM writeback while keeping the sample's counter order.
   bool point_sample_accel = false;
+  // An allocation-dependent issue can produce a result without guaranteeing
+  // a younger position for older events on every path.
+  bool conditional_issue = false;
 
   // An operandless cache operation may apply to the entire wave. Keep the
   // issue position and all dependencies except its implicit EXEC read.
@@ -168,7 +171,7 @@ struct DenseWmmaOperands {
 // Each fallible entry point independently rejects unsupported architectures.
 // Successful empty optionals/vectors represent absent counters, waits, or events.
 struct WaitcheckTarget : WaitCounterPolicy {
-  [[nodiscard]] static uint8_t gfx942_scratch_halves(const Operand *operand);
+  [[nodiscard]] static uint8_t legacy_scratch_halves(const Operand *operand);
 
   [[nodiscard]] static std::optional<RegisterRef> register_operand(const Operand &operand,
                                                                    rocjitsu::IsaFamily arch);

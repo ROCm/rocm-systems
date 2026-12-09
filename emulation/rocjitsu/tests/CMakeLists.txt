@@ -2797,6 +2797,226 @@ target_link_libraries(
 )
 rj_configure_target(rj_log_test WARNINGS)
 rj_add_gtest_tests(rj_log_test)
+add_executable(waitcheck_c_header_test analysis/waitcheck_c_header_test.c)
+target_link_libraries(waitcheck_c_header_test PRIVATE rocjitsu_waitcheck)
+# The SDK may bundle its own librocjitsu.so. This ABI test must load the
+# library it was linked against, before CMake's inferred SDK search paths.
+set_property(
+    TARGET waitcheck_c_header_test
+    PROPERTY BUILD_RPATH "$<TARGET_FILE_DIR:rocjitsu_waitcheck>"
+)
+rj_configure_target(waitcheck_c_header_test PRIVATE_INCLUDES WARNINGS)
+rj_add_test(NAME RjWaitcheck.CHeader COMMAND waitcheck_c_header_test LABELS waitcheck)
+set_tests_properties(
+    RjWaitcheck.CHeader
+    PROPERTIES
+        ENVIRONMENT_MODIFICATION
+            "LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:rocjitsu_waitcheck>"
+)
+
+add_executable(waitcheck_main_c_header_test analysis/waitcheck_c_header_test.c)
+target_link_libraries(waitcheck_main_c_header_test PRIVATE rocjitsu_shared)
+rj_configure_target(waitcheck_main_c_header_test PRIVATE_INCLUDES WARNINGS)
+rj_add_test(NAME RjWaitcheck.MainCHeader COMMAND waitcheck_main_c_header_test LABELS waitcheck)
+set_tests_properties(
+    RjWaitcheck.MainCHeader
+    PROPERTIES
+        ENVIRONMENT_MODIFICATION
+            "LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:rocjitsu_shared>"
+)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(waitcheck_dlopen_test analysis/waitcheck_dlopen_test.cpp)
+    target_link_libraries(
+        waitcheck_dlopen_test
+        PRIVATE ${CMAKE_DL_LIBS} Threads::Threads GTest::gtest_main
+    )
+    target_compile_definitions(
+        waitcheck_dlopen_test
+        PRIVATE
+            ROCJITSU_WAITCHECK_LIBRARY_PATH="$<TARGET_FILE:rocjitsu_waitcheck>"
+    )
+    add_dependencies(waitcheck_dlopen_test rocjitsu_waitcheck)
+    rj_configure_target(waitcheck_dlopen_test PRIVATE_INCLUDES WARNINGS)
+    rj_add_test(
+        NAME RjWaitcheck.DlopenUnload
+        COMMAND waitcheck_dlopen_test
+        ENVIRONMENT
+            "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1"
+            "LSAN_OPTIONS=exitcode=23"
+        LABELS waitcheck
+    )
+endif()
+add_executable(waitcheck_c_api_test analysis/waitcheck_c_api_test.cpp)
+target_link_libraries(
+    waitcheck_c_api_test
+    PRIVATE rocjitsu_waitcheck util simdojo_headers GTest::gtest_main
+)
+rj_configure_target(waitcheck_c_api_test PRIVATE_INCLUDES WARNINGS)
+rj_add_gtest_tests(waitcheck_c_api_test)
+if(RJ_INSTALL_TESTS)
+    file(
+        APPEND "${RJ_INSTALL_CTEST_FILE}"
+        "include(\"waitcheck_c_api_test.cmake\")\n"
+    )
+    file(
+        RELATIVE_PATH
+        _waitcheck_test_libdir
+        "${CMAKE_INSTALL_FULL_DATADIR}/rocjitsu/tests/bin"
+        "${CMAKE_INSTALL_FULL_LIBDIR}"
+    )
+    set_target_properties(
+        waitcheck_c_api_test
+        PROPERTIES INSTALL_RPATH "$ORIGIN/${_waitcheck_test_libdir}"
+    )
+endif()
+
+add_library(
+    waitcheck_prior_queue_tool_stub
+    SHARED
+    tools/waitcheck_prior_queue_tool_stub.cpp
+)
+target_link_libraries(
+    waitcheck_prior_queue_tool_stub
+    PRIVATE rocjitsu_hsa_tools_headers
+)
+rj_configure_target(waitcheck_prior_queue_tool_stub PRIVATE_INCLUDES WARNINGS HIDDEN)
+
+add_executable(waitcheck_hooks_unit_test tools/waitcheck_hooks_unit_test.cpp)
+target_link_libraries(
+    waitcheck_hooks_unit_test
+    PRIVATE
+        rocjitsu_waitcheck_hooks
+        waitcheck_prior_queue_tool_stub
+        rocjitsu_waitcheck_internal
+        rocjitsu_amdgpu_isa_model_registry
+        rocjitsu_hsa_tools_headers
+        GTest::gtest_main
+)
+rj_configure_target(waitcheck_hooks_unit_test PRIVATE_INCLUDES WARNINGS)
+rj_add_gtest_tests(waitcheck_hooks_unit_test)
+if(RJ_INSTALL_TESTS)
+    file(
+        APPEND "${RJ_INSTALL_CTEST_FILE}"
+        "include(\"waitcheck_hooks_unit_test.cmake\")\n"
+    )
+    install(
+        TARGETS waitcheck_prior_queue_tool_stub
+        LIBRARY DESTINATION ${RJ_INSTALL_TEST_BIN_DIR}
+    )
+    file(
+        RELATIVE_PATH
+        _waitcheck_hooks_test_libdir
+        "${CMAKE_INSTALL_FULL_DATADIR}/rocjitsu/tests/bin"
+        "${CMAKE_INSTALL_FULL_LIBDIR}"
+    )
+    set_target_properties(
+        waitcheck_hooks_unit_test
+        PROPERTIES
+            INSTALL_RPATH "$ORIGIN;$ORIGIN/${_waitcheck_hooks_test_libdir}"
+    )
+endif()
+add_executable(rj_waitcheck_smoke_test tools/rj_waitcheck_smoke_test.cpp)
+add_test(
+    NAME RjWaitcheck.SampleRejectsAliases
+    COMMAND
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sample_waitcheck_diagnostics_test.py
+        ${PROJECT_SOURCE_DIR}/scripts/sample_waitcheck_diagnostics.py
+)
+target_link_libraries(
+    rj_waitcheck_smoke_test
+    PRIVATE GTest::gtest ZLIB::ZLIB zstd::libzstd
+)
+rj_configure_target(rj_waitcheck_smoke_test TEST)
+add_dependencies(rj_waitcheck_smoke_test rj_waitcheck)
+if(RJ_INSTALL_TESTS)
+    rj_install_test_target(rj_waitcheck_smoke_test)
+    install(
+        FILES
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_waitcheck_llvm_kernel.cmake
+        DESTINATION ${RJ_INSTALL_TEST_DIR}
+    )
+endif()
+rj_add_test(
+    NAME "RjWaitcheck.Smoke"
+    COMMAND $<TARGET_FILE:rj_waitcheck_smoke_test> $<TARGET_FILE:rj_waitcheck>
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    INSTALL_COMMAND
+        "bin/rj_waitcheck_smoke_test"
+        "\${RJ_INSTALLED_BINDIR}/rj_waitcheck"
+)
+
+if(HAS_DEVICE_KERNELS)
+    add_dependencies(
+        rj_waitcheck_smoke_test
+        kernel_vector_add_gfx942
+        kernel_vector_add_gfx1100
+        kernel_waitcheck_missing_wait_gfx942
+        kernel_waitcheck_missing_wait_gfx1100
+    )
+    add_test(
+        NAME RjWaitcheck.InventoryExtractsHipBundle
+        COMMAND
+            ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/inventory_waitcheck_corpus_test.py
+            ${PROJECT_SOURCE_DIR}/scripts/inventory_waitcheck_corpus.py
+            $<TARGET_FILE:rj_waitcheck> ${KERNEL_OUTPUT_DIR}/vector_add_gfx942.o
+    )
+    function(rj_add_waitcheck_llvm_kernel_test name target input expect_hazard)
+        rj_add_test(
+            NAME "RjWaitcheck.LlvmKernel.${name}"
+            COMMAND
+                ${CMAKE_COMMAND} -DWAITCHECK=$<TARGET_FILE:rj_waitcheck>
+                -DINPUT=${KERNEL_OUTPUT_DIR}/${input} -DTARGET=${target}
+                -DEXPECT_HAZARD=${expect_hazard} -P
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_waitcheck_llvm_kernel.cmake
+            INSTALL_COMMAND
+                "${CMAKE_COMMAND}"
+                "-DWAITCHECK=\${RJ_INSTALLED_BINDIR}/rj_waitcheck"
+                "-DINPUT=\${RJ_INSTALLED_KERNEL_DIR}/${input}"
+                "-DTARGET=${target}"
+                "-DEXPECT_HAZARD=${expect_hazard}"
+                -P
+                "check_waitcheck_llvm_kernel.cmake"
+        )
+    endfunction()
+
+    rj_add_waitcheck_llvm_kernel_test(Gfx942Clean gfx942 vector_add_gfx942.o OFF)
+    rj_add_waitcheck_llvm_kernel_test(
+        Gfx942PerturbedWait
+        gfx942
+        waitcheck_missing_wait_gfx942.o
+        ON
+    )
+    rj_add_waitcheck_llvm_kernel_test(Gfx1100Clean gfx1100 vector_add_gfx1100.o OFF)
+    rj_add_waitcheck_llvm_kernel_test(
+        Gfx1100PerturbedWait
+        gfx1100
+        waitcheck_missing_wait_gfx1100.o
+        ON
+    )
+endif()
+
+add_executable(
+    waitcheck_object_test
+    analysis/waitcheck_test.cpp
+    analysis/waitcheck_gfx10_plus_test.cpp
+)
+target_include_directories(
+    waitcheck_object_test
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+)
+target_link_libraries(
+    waitcheck_object_test
+    PRIVATE
+        rocjitsu_waitcheck_internal
+        rocjitsu_dbt_internal
+        rocjitsu_amdgpu_isa_model_registry
+        GTest::gtest_main
+)
+rj_configure_target(waitcheck_object_test PRIVATE_INCLUDES WARNINGS)
+rj_add_gtest_tests(waitcheck_object_test)
 
 add_executable(waitcheck_stream_test analysis/waitcheck_stream_test.cpp)
 target_link_libraries(
@@ -2808,6 +3028,13 @@ target_link_libraries(
 )
 rj_configure_target(waitcheck_stream_test WARNINGS)
 rj_add_gtest_tests(waitcheck_stream_test)
+if(RJ_INSTALL_TESTS)
+    file(
+        APPEND "${RJ_INSTALL_CTEST_FILE}"
+        "include(\"waitcheck_object_test.cmake\")\n"
+        "include(\"waitcheck_stream_test.cmake\")\n"
+    )
+endif()
 if(CMAKE_NM AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(
         NAME WaitcheckStream.SymbolBoundary
@@ -5989,7 +6216,7 @@ if(RJ_ENABLE_HIP_TESTS)
         cmake_parse_arguments(
             ARG
             ""
-            "CONFIG;INSTALL_CONFIG;NAME;TIMEOUT"
+            "CONFIG;INSTALL_CONFIG;NAME;TIMEOUT;REQUIRED_OUTPUT"
             "ENVIRONMENT"
             ${ARGN}
         )
@@ -6068,6 +6295,15 @@ if(RJ_ENABLE_HIP_TESTS)
                 else()
                     list(APPEND _install_env "${_env_entry}")
                 endif()
+            elseif(
+                _env_entry
+                    STREQUAL
+                    "HSA_TOOLS_LIB=$<TARGET_FILE:rocjitsu_waitcheck_hooks>"
+            )
+                list(
+                    APPEND _install_env
+                    "HSA_TOOLS_LIB=\${RJ_INSTALLED_LIBDIR}/${CMAKE_SHARED_LIBRARY_PREFIX}rocjitsu_waitcheck_hooks${CMAKE_SHARED_LIBRARY_SUFFIX}"
+                )
             elseif(_env_entry STREQUAL "${RJ_HIP_TSAN_ENV}")
                 list(APPEND _install_env "${RJ_HIP_TSAN_INSTALL_ENV}")
             else()
@@ -6081,6 +6317,7 @@ if(RJ_ENABLE_HIP_TESTS)
             ${CMAKE_COMMAND}
             "-DTEST_EXECUTABLE=${CMAKE_CURRENT_BINARY_DIR}/${TEST_BIN}"
             "-DTEST_FILTER=${TEST_CASE}"
+            "-DREQUIRED_OUTPUT=${ARG_REQUIRED_OUTPUT}"
             "-DTEST_LAUNCHER=${RJ_CLI}"
             "-DTEST_CONFIG=${ARG_CONFIG}"
             -P
@@ -6089,6 +6326,7 @@ if(RJ_ENABLE_HIP_TESTS)
             "${CMAKE_COMMAND}"
             "-DTEST_EXECUTABLE=bin/${TEST_BIN}"
             "-DTEST_FILTER=${TEST_CASE}"
+            "-DREQUIRED_OUTPUT=${ARG_REQUIRED_OUTPUT}"
             "-DTEST_LAUNCHER=\${RJ_INSTALLED_BINDIR}/rocjitsu"
             "-DTEST_CONFIG=${_install_config}"
             "-P"
@@ -6190,6 +6428,243 @@ if(RJ_ENABLE_HIP_TESTS)
             )
         endif()
         if(RJ_HIP_TEST_ARCH MATCHES "^(gfx942|gfx950)$")
+            set(_waitcheck_env
+                "HSA_TOOLS_DISABLE_REGISTER=1"
+                "HSA_TOOLS_LIB=$<TARGET_FILE:rocjitsu_waitcheck_hooks>"
+                "ROCJITSU_WAITCHECK=1"
+                "ROCJITSU_WAITCHECK_FAIL=1"
+                "ROCJITSU_WAITCHECK_SUMMARY=1"
+            )
+            set(_waitcheck_dispatch_env
+                ${_waitcheck_env}
+                "DEBUG_CLR_AQL_DEV_QUEUE=0"
+            )
+            add_dependencies(
+                hip_vector_add_test_target
+                rocjitsu_waitcheck_hooks
+            )
+            rj_add_hip_test_case(
+                hip_vector_add_test "HipVectorAddTest.CorrectResult"
+                NAME WaitcheckHsaToolsHipTest.CleanVectorAdd
+                CONFIG ${RJ_HIP_TEST_CONFIG}
+                ENVIRONMENT ${_waitcheck_dispatch_env}
+                REQUIRED_OUTPUT "summary loads=[1-9][0-9]* dispatches=[1-9][0-9]* checked=[1-9][0-9]*"
+            )
+            rj_add_hip_test_case(
+                hip_vector_add_test "HipVectorAddTest.CorrectResult"
+                NAME WaitcheckHsaToolsHipTest.DirectDoorbellVectorAdd
+                CONFIG ${RJ_HIP_TEST_CONFIG}
+                ENVIRONMENT ${_waitcheck_dispatch_env} "DEBUG_CLR_DIRECT_DOORBELL=1"
+                REQUIRED_OUTPUT "summary loads=[1-9][0-9]* dispatches=[1-9][0-9]* checked=[1-9][0-9]*"
+                TIMEOUT 30
+            )
+            set(_waitcheck_disabled_env ${_waitcheck_env})
+            list(REMOVE_ITEM _waitcheck_disabled_env "ROCJITSU_WAITCHECK=1")
+            list(APPEND _waitcheck_disabled_env "ROCJITSU_WAITCHECK=0")
+            rj_add_hip_test_case(
+                hip_vector_add_test "HipVectorAddTest.CorrectResult"
+                NAME WaitcheckHsaToolsHipTest.DisabledDirectDoorbellVectorAdd
+                CONFIG ${RJ_HIP_TEST_CONFIG}
+                ENVIRONMENT ${_waitcheck_disabled_env} "DEBUG_CLR_DIRECT_DOORBELL=1"
+                REQUIRED_OUTPUT "summary loads=[1-9][0-9]* dispatches=0 checked=0"
+            )
+            rj_add_hip_test(hip_waitcheck_hazard_test ARCH ${RJ_HIP_TEST_ARCH}
+                EXTRA_LIBS ${HSA_RUNTIME64}
+            )
+            set(_waitcheck_hazard_fixture
+                ${CMAKE_CURRENT_BINARY_DIR}/hip_waitcheck_hazard_fixture.hsaco
+            )
+            set(_waitcheck_hazard_bundle
+                ${CMAKE_CURRENT_BINARY_DIR}/hip_waitcheck_hazard_fixture.bundle.o
+            )
+            add_custom_command(
+                OUTPUT ${_waitcheck_hazard_fixture}
+                BYPRODUCTS ${_waitcheck_hazard_bundle}
+                COMMAND
+                    ${AMDCXX} -x hip --offload-device-only
+                    --offload-arch=${RJ_HIP_TEST_ARCH} --rocm-path=${ROCM_PATH}
+                    -std=c++20 -O2 -c -o ${_waitcheck_hazard_bundle}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/hip_waitcheck_hazard_fixture.hip
+                COMMAND
+                    ${ROCM_PATH}/lib/llvm/bin/clang-offload-bundler --unbundle
+                    --type=o
+                    --targets=hipv4-amdgcn-amd-amdhsa--${RJ_HIP_TEST_ARCH}
+                    --input=${_waitcheck_hazard_bundle}
+                    --output=${_waitcheck_hazard_fixture}
+                DEPENDS
+                    ${CMAKE_CURRENT_SOURCE_DIR}/hip_waitcheck_hazard_fixture.hip
+                    ${AMDCXX}
+                VERBATIM
+            )
+            add_custom_target(
+                hip_waitcheck_hazard_fixture_target
+                DEPENDS ${_waitcheck_hazard_fixture}
+            )
+            set(_waitcheck_clean_fixture
+                ${CMAKE_CURRENT_BINARY_DIR}/hip_waitcheck_clean_fixture.hsaco
+            )
+            set(_waitcheck_clean_bundle
+                ${CMAKE_CURRENT_BINARY_DIR}/hip_waitcheck_clean_fixture.bundle.o
+            )
+            add_custom_command(
+                OUTPUT ${_waitcheck_clean_fixture}
+                BYPRODUCTS ${_waitcheck_clean_bundle}
+                COMMAND
+                    ${AMDCXX} -x hip --offload-device-only
+                    --offload-arch=${RJ_HIP_TEST_ARCH} --rocm-path=${ROCM_PATH}
+                    -std=c++20 -O2 -c -o ${_waitcheck_clean_bundle}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/hip_waitcheck_clean_fixture.hip
+                COMMAND
+                    ${ROCM_PATH}/lib/llvm/bin/clang-offload-bundler --unbundle
+                    --type=o
+                    --targets=hipv4-amdgcn-amd-amdhsa--${RJ_HIP_TEST_ARCH}
+                    --input=${_waitcheck_clean_bundle}
+                    --output=${_waitcheck_clean_fixture}
+                DEPENDS
+                    ${CMAKE_CURRENT_SOURCE_DIR}/hip_waitcheck_clean_fixture.hip
+                    ${AMDCXX}
+                VERBATIM
+            )
+            add_custom_target(
+                hip_waitcheck_clean_fixture_target
+                DEPENDS ${_waitcheck_clean_fixture}
+            )
+            if(
+                RJ_HIP_TEST_ARCH STREQUAL "gfx950"
+                AND TARGET probe_rj_nop_probe_gfx950
+            )
+                set(_waitcheck_descriptorless_fixture
+                    ${CMAKE_CURRENT_BINARY_DIR}/hip_waitcheck_descriptorless_fixture.hsaco
+                )
+                add_custom_command(
+                    OUTPUT ${_waitcheck_descriptorless_fixture}
+                    COMMAND
+                        ${CMAKE_COMMAND} -E copy_if_different
+                        ${KERNEL_OUTPUT_DIR}/rj_nop_probe_gfx950.hsaco
+                        ${_waitcheck_descriptorless_fixture}
+                    DEPENDS
+                        probe_rj_nop_probe_gfx950
+                        ${KERNEL_OUTPUT_DIR}/rj_nop_probe_gfx950.hsaco
+                    VERBATIM
+                )
+                add_custom_target(
+                    hip_waitcheck_descriptorless_fixture_target
+                    DEPENDS ${_waitcheck_descriptorless_fixture}
+                )
+                add_dependencies(
+                    hip_waitcheck_hazard_test_target
+                    hip_waitcheck_descriptorless_fixture_target
+                )
+            endif()
+            add_dependencies(
+                hip_waitcheck_hazard_test_target
+                rocjitsu_waitcheck_hooks
+                hip_waitcheck_hazard_fixture_target
+                hip_waitcheck_clean_fixture_target
+            )
+            if(RJ_INSTALL_TESTS)
+                install(
+                    FILES
+                        ${_waitcheck_hazard_fixture}
+                        ${_waitcheck_clean_fixture}
+                    DESTINATION ${RJ_INSTALL_TEST_BIN_DIR}
+                )
+                if(
+                    RJ_HIP_TEST_ARCH STREQUAL "gfx950"
+                    AND TARGET probe_rj_nop_probe_gfx950
+                )
+                    install(
+                        FILES ${_waitcheck_descriptorless_fixture}
+                        DESTINATION ${RJ_INSTALL_TEST_BIN_DIR}
+                    )
+                endif()
+            endif()
+            rj_add_hip_test_case(
+                hip_waitcheck_hazard_test "HipWaitcheckHazardTest.FailClosedRejectsKernelCodeObject"
+                NAME WaitcheckHsaToolsHipTest.FailClosedRejectsHazard
+                CONFIG ${RJ_HIP_TEST_CONFIG}
+                ENVIRONMENT ${_waitcheck_env} "ROCJITSU_WAITCHECK_MODE=eager"
+                REQUIRED_OUTPUT "summary loads=[1-9][0-9]* dispatches=0 checked=[1-9][0-9]* cache_hits=0 passed=[0-9]+ hazards=[1-9][0-9]*"
+            )
+            rj_add_hip_test_case(
+                hip_waitcheck_hazard_test "HipWaitcheckHazardTest.ModuleLoadsWithoutChecking"
+                NAME WaitcheckHsaToolsHipTest.HazardModuleLoadsWhenDisabled
+                CONFIG ${RJ_HIP_TEST_CONFIG}
+                ENVIRONMENT ${_waitcheck_disabled_env} "ROCJITSU_WAITCHECK_MODE=eager"
+            )
+            rj_add_hip_test_case(
+                hip_waitcheck_hazard_test
+                "HipWaitcheckHazardTest.SameSizeLoaderSubstitutionDoesNotReadTemporaryImage"
+                NAME WaitcheckHsaToolsHipTest.LoaderSubstitutionUsesReaderLifetime
+                CONFIG ${RJ_HIP_TEST_CONFIG}
+                ENVIRONMENT
+                    "HSA_TOOLS_DISABLE_REGISTER=1"
+                    "HSA_TOOLS_LIB=$<TARGET_FILE:rocjitsu_waitcheck_hooks>"
+                    "ROCJITSU_WAITCHECK=1"
+                    "ROCJITSU_WAITCHECK_FAIL=0"
+                    "ROCJITSU_WAITCHECK_MODE=eager"
+                REQUIRED_OUTPUT "loaded code object image is unavailable; check unavailable"
+            )
+            foreach(_waitcheck_mode eager dispatch)
+                rj_add_hip_test_case(
+                    hip_waitcheck_hazard_test
+                    "HipWaitcheckHazardTest.CleanFileReaderLoadsWithWaitChecking"
+                    NAME "WaitcheckHsaToolsHipTest.CleanFileReader.${_waitcheck_mode}"
+                    CONFIG ${RJ_HIP_TEST_CONFIG}
+                    ENVIRONMENT ${_waitcheck_env}
+                        "ROCJITSU_WAITCHECK_MODE=${_waitcheck_mode}"
+                    REQUIRED_OUTPUT "summary loads=[1-9][0-9]*.*unavailable=0"
+                )
+                rj_add_hip_test_case(
+                    hip_waitcheck_hazard_test
+                    "HipWaitcheckHazardTest.CleanEmbeddedFileRangeLoadsWithWaitChecking"
+                    NAME "WaitcheckHsaToolsHipTest.CleanEmbeddedFileRange.${_waitcheck_mode}"
+                    CONFIG ${RJ_HIP_TEST_CONFIG}
+                    ENVIRONMENT ${_waitcheck_env}
+                        "ROCJITSU_WAITCHECK_MODE=${_waitcheck_mode}"
+                    REQUIRED_OUTPUT "summary loads=[1-9][0-9]*.*unavailable=0"
+                )
+                rj_add_hip_test_case(
+                    hip_waitcheck_hazard_test
+                    "HipWaitcheckHazardTest.CleanPathModuleLoadsWithWaitChecking"
+                    NAME "WaitcheckHsaToolsHipTest.CleanPathModule.${_waitcheck_mode}"
+                    CONFIG ${RJ_HIP_TEST_CONFIG}
+                    ENVIRONMENT ${_waitcheck_env}
+                        "ROCJITSU_WAITCHECK_MODE=${_waitcheck_mode}"
+                    REQUIRED_OUTPUT "summary loads=[1-9][0-9]*.*unavailable=0"
+                )
+                rj_add_hip_test_case(
+                    hip_waitcheck_hazard_test
+                    "HipWaitcheckHazardTest.FileReaderSubstitutionIsUnavailable"
+                    NAME "WaitcheckHsaToolsHipTest.FileReaderSubstitution.${_waitcheck_mode}"
+                    CONFIG ${RJ_HIP_TEST_CONFIG}
+                    ENVIRONMENT
+                        "HSA_TOOLS_DISABLE_REGISTER=1"
+                        "HSA_TOOLS_LIB=$<TARGET_FILE:rocjitsu_waitcheck_hooks>"
+                        "ROCJITSU_WAITCHECK=1"
+                        "ROCJITSU_WAITCHECK_FAIL=0"
+                        "ROCJITSU_WAITCHECK_MODE=${_waitcheck_mode}"
+                    REQUIRED_OUTPUT "loaded code object image is unavailable; check unavailable"
+                )
+            endforeach()
+            rj_add_hip_test_case(
+                hip_waitcheck_hazard_test "HipWaitcheckHazardTest.DispatchRejectsBeforeSubmission"
+                NAME WaitcheckHsaToolsHipTest.DispatchRejectsBeforeSubmission
+                CONFIG ${RJ_HIP_TEST_CONFIG}
+                ENVIRONMENT ${_waitcheck_dispatch_env}
+            )
+            if(
+                RJ_HIP_TEST_ARCH STREQUAL "gfx950"
+                AND TARGET probe_rj_nop_probe_gfx950
+            )
+                rj_add_hip_test_case(
+                    hip_waitcheck_hazard_test
+                    "HipWaitcheckHazardTest.DescriptorlessReaderSubstitutionAborts"
+                    NAME WaitcheckHsaToolsHipTest.DescriptorlessReaderSubstitution
+                    CONFIG ${RJ_HIP_TEST_CONFIG}
+                    ENVIRONMENT ${_waitcheck_dispatch_env}
+                )
+            endif()
             rj_add_hip_test(
                 hip_instruction_failure_test
                 ARCH ${RJ_HIP_TEST_ARCH}
@@ -7021,5 +7496,13 @@ if(
     target_link_options(
         rocjitsu_coalesced_lane_runs_test
         PRIVATE -Wl,--wrap=rj_array_strided_prefix_u64
+    )
+endif()
+
+# Catch foreign exceptions at the waitcheck C callback boundary.
+if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+    set_source_files_properties(
+        analysis/waitcheck_c_api_test.cpp
+        PROPERTIES COMPILE_OPTIONS "-fexceptions"
     )
 endif()

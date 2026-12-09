@@ -14,6 +14,10 @@ rocjitsu requires:
     `ROCJITSU_ENABLE_VFIO=ON`)
 -   **C++20 compiler**: GCC 13 or later, or Clang 16 or later
 -   **pthreads** (found automatically by CMake `find_package(Threads)`)
+-   **zlib development package** (for example, `zlib1g-dev` on Debian or
+    Ubuntu)
+-   **zstd development package** (for example, `libzstd-dev` on Debian or
+    Ubuntu)
 
 Optional prerequisites:
 
@@ -97,7 +101,7 @@ This installs:
 -   Public headers to `<prefix>/include/rocjitsu/`
 -   Shared libraries (`librocjitsu.so`, `librocjitsu_hooks.so`,
     `librocjitsu_kmd.so` on Linux) to `<prefix>/lib/`
--   The `rocjitsu` CLI binary to `<prefix>/bin/` (Linux only)
+-   The `rocjitsu` and `rj_waitcheck` CLI binaries to `<prefix>/bin/` (Linux only)
 -   GPU topology JSON configuration files to
     `<prefix>/share/rocjitsu/configs/`
 -   FlatBuffers schema files to `<prefix>/share/rocjitsu/schemas/`

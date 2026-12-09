@@ -88,6 +88,7 @@ nav:
       - QEMU VFIO-user compute: qemu-vfio.md
       - Vulkan compute: vulkan-compute.md
       - Memory wait diagnostics: memory-wait-diagnostics.md
+      - Static wait checking: waitcheck/README.md
       - ISA diagnostics: isa-diagnostics.md
   - Developer guide:
       - Architecture: architecture.md
@@ -113,6 +114,8 @@ nav:
       - MMA lookahead admission: mma-admission.md
       - Concurrent dispatch: concurrent-dispatch.md
       - Memory wait coverage: memory-wait-counter-coverage.md
+      - Waitcheck LLVM parity: waitcheck-llvm-parity.md
+      - gfx1250 XCNT investigation: waitcheck/gfx1250-pytorch-xcnt-llvm-repros.md
   - Project:
       - Blog: blog/index.md
 extra:
