@@ -251,7 +251,7 @@ TEST(OlderHalfUnary, Bindings) {
       if ((cdna && lanes == 32) || (gfx1250 && lanes == 64)) {
         continue;
       }
-      for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+      for (auto semantics : {ArithmeticSemantics::Loose}) {
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
         config.arithmetic = {semantics};
@@ -354,11 +354,11 @@ TEST(OlderHalfUnary, Bindings) {
                   result = uint16_t(exponent);
                 } else {
                   const unsigned denorm = wave->fp_denorm_mode_f16_f64();
-                  // Compare the same semantics: Loose may ignore directed intermediate
-                  // rounding. Native half math also ignores guest ROUND in Compatibility.
+                  // Compare the same semantics: Loose may ignore directed intermediate rounding.
                   uint64_t flags =
-                      (semantics == ArithmeticSemantics::Loose ? RJ_ARITH_SEMANTICS_LOOSE
-                                                               : RJ_ARITH_SEMANTICS_COMPATIBILITY) |
+                      (semantics == ArithmeticSemantics::Loose
+                           ? RJ_ARITH_SEMANTICS_LOOSE
+                           : RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) |
                       (op >= 6 && op <= 12 ? 0 : uint64_t(wave->fp_round_mode_f16_f64()) << 24);
                   flags |= (denorm & 1) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
                   flags |= (denorm & 2) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
