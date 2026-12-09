@@ -126,6 +126,11 @@ public:
   void finishRoutedIssue();
   void cancelRoutedIssue(const Instruction &inst);
 
+  /// Record that `event` wrote its LDS bytes, as RaceDetector::recordLdsWrite
+  /// does. During a routed issue, the record waits until the issue finishes,
+  /// so a cancelled issue leaves no possible writer behind.
+  void recordLdsWrite(EventId event, MemoryOrderClass writeOrder);
+
   /// An empty-EXEC ordinary memory operation can skip a counter that is already idle.
   [[nodiscard]] bool hasPendingCounter(amdgpu::WaitCounterType) const;
 
@@ -292,6 +297,11 @@ private:
   const Instruction *routedInstruction = nullptr;
   int firstRoutedEvent = 0;
   EventRegistry::RoutedChanges routedChanges;
+  struct RoutedLdsWrite {
+    EventId event;
+    MemoryOrderClass writeOrder;
+  };
+  std::vector<RoutedLdsWrite> routedLdsWrites;
 
   std::vector<EventId> waveMemoryEvents;
   std::vector<EventId> barrierPendingEvents;

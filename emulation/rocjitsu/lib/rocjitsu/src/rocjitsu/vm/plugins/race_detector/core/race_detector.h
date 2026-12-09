@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <span>
 #include <utility>
@@ -94,7 +95,8 @@ public:
   /// @pre nWaves is nonnegative and passes validate_wave_count().
   /// ldsSizeBytes is the CU backing capacity, independent of workgroup
   /// allocation metadata and the lazily materialized byte count.
-  /// checkLdsWaw controls only LDS write-after-write reporting.
+  /// checkLdsWaw controls only LDS write-after-write reporting, and with it
+  /// the tracking of each byte's possible last writers (recordLdsWrite).
   RaceDetector(int nWaves, Dim3d workgroupId, std::function<void(RaceViolation)> raceHandler,
                CounterCapacities, size_t ldsSizeBytes, bool checkLdsWaw = false);
 
@@ -154,15 +156,26 @@ public:
                     MemoryOrderClass currentMemoryOrder = MemoryOrderClass::LDS,
                     uint8_t atomicBytes = 0) const;
 
-  /// @brief Check one LDS range for WAR and WAW hazards.
+  /// @brief Check one LDS range for WAR hazards.
   /// @details Uses the same LDS access ordering as validateRead.
-  /// If checkLdsWaw is enabled at construction, WAW is reported at the write,
-  /// independent of values or later reads.
   /// An arrival at an LDS barrier cell updates the cell atomically, so it
   /// races with no read and is not checked here.
   void validateWrite(int addr, WaveId, int lane, int nBytes,
                      MemoryOrderClass currentMemoryOrder = MemoryOrderClass::LDS,
                      uint8_t atomicBytes = 0) const;
+
+  /// @brief Record that `event` wrote its LDS intervals, when checkLdsWaw is
+  /// enabled. Call once per writing instruction, after validateWrite.
+  /// @details Each LDS byte keeps its possible last writers: the writes that
+  /// can still supply its value. The write replaces those ordered before it,
+  /// by the rules validateWrite applies for `writeOrder`, and joins those that
+  /// are not. A read ordered after two or more possible writers is reported
+  /// as a write-after-write by validateRead. Writes that no read observes are
+  /// not reported. Values are not compared.
+  void recordLdsWrite(EventId event, MemoryOrderClass writeOrder);
+
+  /// Byte ranges whose value two or more unordered writes can supply.
+  size_t contestedLdsRanges() const { return contestedRanges_; }
 
   /// @brief Check an instruction's LDS intervals for conflicts, once for all
   /// its lanes.
@@ -269,15 +282,6 @@ public:
 
 private:
   friend class RaceDetectorPlugin;
-
-  // The plugin checks every written range for WAR before starting WAW checks,
-  // so a WAW cannot hide a WAR when only one conflict is reported per instruction.
-  void validateWriteAfterRead(int addr, WaveId, int lane, int nBytes,
-                              MemoryOrderClass currentMemoryOrder = MemoryOrderClass::LDS,
-                              uint8_t atomicBytes = 0) const;
-  void validateWriteAfterWrite(int addr, WaveId, int lane, int nBytes,
-                               MemoryOrderClass currentMemoryOrder = MemoryOrderClass::LDS,
-                               uint8_t atomicBytes = 0) const;
 
   void indexLdsIntervals(EventId event);
 
@@ -434,8 +438,7 @@ private:
   bool mayConflictWith(const IntervalSet &accessed, WaveId wave, bool pendingWrites,
                        MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes) const;
   /// Report every unordered event overlapping the access: pending writes for a
-  /// read-after-write or write-after-write hazard, pending reads for a
-  /// write-after-read hazard.
+  /// read-after-write hazard, pending reads for a write-after-read hazard.
   void reportUnorderedOverlaps(LdsHazard hazard, int addr, WaveId wave, int lane, int nBytes,
                                MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes) const;
 
@@ -478,6 +481,34 @@ private:
   size_t ldsSizeBytes_;
   bool checkLdsWaw_;
   EventRegistry events_;
+
+  /// The possible last writers of LDS bytes, newest first, in disjoint ranges
+  /// keyed by their first byte. Adjacent ranges with the same writers merge.
+  /// Bytes never written while checkLdsWaw is enabled have no range.
+  struct PossibleWriters {
+    int end;
+    std::vector<LdsWriteRecord> writers;
+  };
+  std::map<int, PossibleWriters> possibleWriters_;
+  /// Ranges with two or more possible writers.
+  size_t contestedRanges_ = 0;
+
+  /// Whether `writer` is ordered before an access by `accessor`: its LDS bytes
+  /// have been published to every wave, or unorderedWith does not hold.
+  bool writerOrderedBefore(const LdsWriteRecord &writer, WaveId accessor,
+                           MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes) const;
+  /// Split the range containing `at`, if any, so that a range starts there.
+  void splitPossibleWritersAt(int at);
+  /// Insert a range, merging it with an adjacent range of the same writers.
+  void insertPossibleWriters(int start, PossibleWriters range);
+  /// The first possible-writer range that ends after `start`.
+  std::map<int, PossibleWriters>::const_iterator firstPossibleWritersAfter(int start) const;
+  bool overlapsContested(int start, int end) const;
+  /// Report a read of [addr, addr + nBytes) ordered after two or more possible
+  /// writers of a byte. A read unordered with a possible writer is left to the
+  /// read-after-write check.
+  void reportObservedWrites(int addr, WaveId wave, int lane, int nBytes,
+                            MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes) const;
 
   Dim3d workgroupId;
   std::function<void(RaceViolation)> raceHandler;

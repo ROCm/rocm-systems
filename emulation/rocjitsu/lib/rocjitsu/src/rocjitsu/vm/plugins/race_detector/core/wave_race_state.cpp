@@ -49,12 +49,17 @@ void WaveRaceState::beginRoutedIssue(const Instruction &inst) {
 void WaveRaceState::finishRoutedIssue() {
   routedInstruction = nullptr;
   routedChanges.clear();
+  for (const RoutedLdsWrite &write : routedLdsWrites) {
+    detector->recordLdsWrite(write.event, write.writeOrder);
+  }
+  routedLdsWrites.clear();
 }
 
 void WaveRaceState::cancelRoutedIssue(const Instruction &inst) {
   if (routedInstruction != &inst) {
     return;
   }
+  routedLdsWrites.clear();
   detector->restoreRoutedChanges(routedChanges);
   while (!waveMemoryEvents.empty() && waveMemoryEvents.back().value >= firstRoutedEvent) {
     const EventId event = waveMemoryEvents.back();
@@ -69,6 +74,14 @@ void WaveRaceState::cancelRoutedIssue(const Instruction &inst) {
     return true;
   });
   finishRoutedIssue();
+}
+
+void WaveRaceState::recordLdsWrite(EventId event, MemoryOrderClass writeOrder) {
+  if (routedInstruction) {
+    routedLdsWrites.push_back({event, writeOrder});
+    return;
+  }
+  detector->recordLdsWrite(event, writeOrder);
 }
 
 void WaveRaceState::dispatch(const PendingWaitCount &wait_count) {

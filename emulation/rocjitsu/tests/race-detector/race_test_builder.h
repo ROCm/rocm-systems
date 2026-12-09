@@ -29,7 +29,8 @@ namespace rocjitsu::plugins::race_detector {
 
 class RaceTestBuilder {
 public:
-  // Enable LDS WAW by default here so core tests exercise all race checks.
+  // Enable LDS WAW by default here so core tests exercise all race checks,
+  // including the possible last writers each recorded write leaves.
   RaceTestBuilder(
       int numWaves, int waveSize = 64, Dim3d wgId = Dim3d(0),
       CounterCapacities counterCapacities = counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna4),
@@ -77,9 +78,10 @@ public:
                                  memoryOrder);
       }
     }
-    waves_[wave]->registerLdsEvent(
+    const EventId event = waves_[wave]->registerLdsEvent(
         testInstruction(pc_++), MemoryEventType::GLOBAL_TO_LDS, exec, waveSize_, ldsAddrs,
         bytesPerLane, CounterObligations{amdgpu::WaitCounterType::VMCNT, memoryOrder}, memoryOrder);
+    waves_[wave]->recordLdsWrite(event, memoryOrder);
   }
 
   /// Register a tensor DMA load into LDS (tracked by tensorcnt). The load
@@ -132,7 +134,11 @@ public:
       }
     }
     const std::array obligations{amdgpu::MemoryCounterObligation{counter, order}};
-    waves_[wave]->registerLdsRangeEvent(testInstruction(pc_++), type, ranges, obligations, order);
+    const EventId event = waves_[wave]->registerLdsRangeEvent(testInstruction(pc_++), type, ranges,
+                                                              obligations, order);
+    if (type == MemoryEventType::GLOBAL_TO_LDS) {
+      waves_[wave]->recordLdsWrite(event, MemoryOrderClass::UNORDERED);
+    }
   }
 
   /// Dispatch a wait on one counter, such as s_wait_loadcnt.
@@ -155,9 +161,10 @@ public:
     std::vector<uint32_t> ldsAddrs(waveSize_, 0);
     ldsAddrs[lane] = addr;
     uint64_t laneMask = 1ULL << lane;
-    waves_[wave]->registerLdsEvent(
+    const EventId event = waves_[wave]->registerLdsEvent(
         testInstruction(pc_++), MemoryEventType::VGPR_TO_LDS, laneMask, waveSize_, ldsAddrs, bytes,
         CounterObligations{waitCounterType, memoryOrder, additionalWaitCounterType}, memoryOrder);
+    waves_[wave]->recordLdsWrite(event, memoryOrder);
   }
 
   /// Register an LDS read and validate against outstanding writes.
@@ -189,6 +196,28 @@ public:
     ldsWrite(wave, lane, addr, bytes, MemoryOrderClass::UNORDERED, amdgpu::WaitCounterType::VMCNT,
              amdgpu::WaitCounterType::LGKMCNT);
   }
+
+  /// A naturally aligned LDS atomic of `bytes` bytes at `addr`, on LGKMCNT: it
+  /// reads and writes the bytes, and matches other atomics of its width.
+  void ldsAtomic(int wave, int addr, int bytes) {
+    constexpr MemoryOrderClass order = MemoryOrderClass::LDS;
+    constexpr amdgpu::WaitCounterType counter = amdgpu::WaitCounterType::LGKMCNT;
+    ASSERT_TRUE(waves_[wave]->prepareForCounterIncrement(counter).succeeded());
+    const auto atomicBytes = static_cast<uint8_t>(bytes);
+    detector_->validateRead(addr, WaveId{wave}, /*lane=*/0, bytes, order, atomicBytes);
+    detector_->validateWrite(addr, WaveId{wave}, /*lane=*/0, bytes, order, atomicBytes);
+    IntervalSet intervals;
+    intervals.append(addr, addr + bytes);
+    intervals.finalize();
+    const std::array obligations{amdgpu::MemoryCounterObligation{counter, order}};
+    const EventId event = waves_[wave]->registerEventWithIntervals(
+        testInstruction(pc_++), MemoryEventType::VGPR_TO_LDS, std::move(intervals), obligations,
+        order, LdsAccess{.read_modify_write = true, .aligned_atomic_bytes = atomicBytes});
+    waves_[wave]->recordLdsWrite(event, order);
+  }
+
+  /// The PC the next registered instruction will have.
+  uint64_t nextPc() const { return pc_; }
 
   /// Register a routed FLAT read of LDS. Its LDS access completes with
   /// lgkmcnt, before the destination VGPR's writeback completes with vmcnt.
@@ -439,6 +468,9 @@ private:
         amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::TENSORCNT, memoryOrder}};
     tensorTransfers_[wave] = waves_[wave]->registerLdsRangeEvent(testInstruction(pc_++), type,
                                                                  ranges, obligations, memoryOrder);
+    if (type == MemoryEventType::GLOBAL_TO_LDS) {
+      waves_[wave]->recordLdsWrite(tensorTransfers_[wave], ldsAccessOrder);
+    }
   }
 
   std::unique_ptr<RaceDetector> detector_;
