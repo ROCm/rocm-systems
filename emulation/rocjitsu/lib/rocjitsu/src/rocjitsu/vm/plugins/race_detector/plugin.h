@@ -143,6 +143,14 @@ struct RaceWavefrontState : WavefrontState {
   };
   std::optional<MixedLdsAccess> mixed_lds;
 
+  /// Loads into LDS that have issued but not yet written LDS, with the event
+  /// each registered and the stored bytes it fills in when they land.
+  struct LdsLoadInFlight {
+    EventId event;
+    std::shared_ptr<LdsStoredBytes> stored_bytes;
+  };
+  std::unordered_map<const Instruction *, LdsLoadInFlight> lds_loads_in_flight;
+
   // An inline image query takes a counter position only after execution succeeds.
   std::optional<amdgpu::WaitCounterType> image_query_counter;
 };
@@ -153,7 +161,8 @@ class RaceDetectorPlugin : public ExecutionPlugin,
                            public AmdgpuRegisterHazardObserver,
                            public AmdgpuRoutedMemoryIssueObserver,
                            public AmdgpuMixedFlatLdsObserver,
-                           public AmdgpuMemoryCancellationObserver {
+                           public AmdgpuMemoryCancellationObserver,
+                           public AmdgpuLdsDestinationWriteObserver {
 public:
   RaceDetectorPlugin();
   /// @param config_json Plugin JSON with an optional integer trace_context in
@@ -192,6 +201,7 @@ public:
   void onAmdgpuMemoryAccessCancelled(const Instruction &inst, amdgpu::Wavefront &wf) override;
   void onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIssue &access, const Instruction &inst,
                                  amdgpu::Wavefront &wf) override;
+  void onAmdgpuLdsDestinationWritten(const Instruction &inst, amdgpu::Wavefront &wf) override;
 
   bool observes_lds_direct_reads() const override { return true; }
   void onAmdgpuLdsDirectRead(const amdgpu::Wavefront &wf, uint32_t address, uint32_t bytes,
