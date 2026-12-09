@@ -349,7 +349,9 @@ write_outputs(const tool::output_config& cfg, tool::metadata& metadata)
                     hip_graph_output.get_generator(),
                     rocshmem_output.get_generator(),
                     hipfile_output.get_generator(),
-                    hip_event_output.get_generator());
+                    hip_event_output.get_generator(),
+                    pc_sampling_host_trap_output.get_generator(),
+                    pc_sampling_stochastic_output.get_generator());
     }
 
     if(cfg.otf2_output)
