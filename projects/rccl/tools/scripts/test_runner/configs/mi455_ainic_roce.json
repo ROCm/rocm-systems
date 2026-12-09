@@ -7021,6 +7021,35 @@
           "name": "DeviceApiMPI_GroupD_CustomRedOp",
           "description": "Group D: ncclLsaReduceLsaCopy with test-local Min/Max functors (OpSum-only in headers)",
           "test_filter": "DeviceApiMPITests.Lsa_ReduceLsaCopy_OpMax:DeviceApiMPITests.Lsa_ReduceLsaCopy_OpMin"
+        },
+        {
+          "name": "DeviceApiMPI_ResourceBuffer",
+          "description": "Device resource buffer: ncclGetResourceBufferLsaPointer and ncclGetResourceBuffer(...).lsaPtr per LSA peer (ResourceBuffer_PeerPointerOutsideLsaTeam skips here: one LSA team spans the node; see device_api_mpi_split_lsa)",
+          "test_filter": "DeviceApiMPITests.ResourceBuffer_*"
+        }
+      ]
+    },
+    "device_api_mpi_split_lsa": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 4,
+      "num_nodes": 1,
+      "num_gpus": 4,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "HSA_NO_SCRATCH_RECLAIM": "1",
+        "NCCL_LSA_TEAM_SIZE": "2"
+      },
+      "tests": [
+        {
+          "name": "DeviceApiMPI_ResourceBuffer_SplitLsaTeam",
+          "description": "One node, 4 ranks, LSA team of 2: ncclGetResourceBufferPeerPointer reaches peers outside the LSA team through lsaPeerDelta4G. Filtered to ResourceBuffer_*: other DeviceApiMPITests take the LSA base from the node-local rank count",
+          "test_filter": "DeviceApiMPITests.ResourceBuffer_*",
+          "timeout": 300
         }
       ]
     },
@@ -9548,6 +9577,12 @@
       "name": "Device API MPI - ReduceSumCopy Different Teams [5.1e]",
       "description": "ncclLsaReduceSumCopy with different LSA sub-teams (full LSA src, innerFactor dst) on 4 co-located ranks, single node (NCCL_CUMEM_ENABLE=1)",
       "config": "device_api_mpi_different_teams",
+      "enabled": true
+    },
+    {
+      "name": "Device API MPI - Resource Buffer, Split LSA Team",
+      "description": "ncclGetResourceBufferPeerPointer to peers outside the LSA team (lsaPeerDelta4G lookup) on 4 co-located ranks with NCCL_LSA_TEAM_SIZE=2 (NCCL_CUMEM_ENABLE=1)",
+      "config": "device_api_mpi_split_lsa",
       "enabled": true
     },
     {
