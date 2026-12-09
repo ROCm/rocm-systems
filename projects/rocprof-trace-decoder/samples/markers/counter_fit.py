@@ -363,9 +363,18 @@ def main() -> int:
             executions.append((time, realtime, site, None))
 
     if not executions:
+        seen = defaultdict(int)
+        for trace in traces:
+            for marker in trace.records.markers:
+                seen[marker.name or f"marker#{marker.marker_id}"] += 1
+        total = sum(seen.values())
+        top = sorted(seen.items(), key=lambda kv: -kv[1])[:5]
         raise SystemExit(
-            "No markers found for the selected sites. Build the kernel with the "
-            "sqtt-marker pass and SQTT_TRACE_SITES=lds (cheap) or SQTT_TRACE_ADDRESSES=lds."
+            "No markers found for the selected sites. counter_fit only reads address "
+            "markers (SQTT_TRACE_ADDRESSES=lds|memory) and site markers (SQTT_TRACE_SITES=lds|"
+            "memory, named 'site_*'); ordinary named push/pop ranges are not supported here "
+            "(see flamegraph.py). "
+            + (f"Capture had {total} markers, e.g. {top}." if total else "Capture had no markers at all.")
         )
 
     # Give every distinct site a column in A, and keep per-site totals.
@@ -435,11 +444,6 @@ def main() -> int:
         if edges[-1] != stamps[-1]:
             edges.append(stamps[-1])
     windows = len(edges) - 1
-    if windows < len(sites):
-        raise SystemExit(
-            f"Only {windows} windows for {len(sites)} sites; lower --samples-per-window "
-            "or the SPM sample interval."
-        )
 
     def window_of(realtime: float) -> int | None:
         # bisect_left finds the first edge >= t; the window ends at that edge.
@@ -492,8 +496,17 @@ def main() -> int:
             scale = Y[args.normalize_counter][k] / traced if traced else 0.0
             A[k] = [value * scale for value in row]
 
-    # Only windows with traced activity can constrain the fit.
+    # Only windows with traced activity can constrain the fit; the rest still
+    # hold real counter activity (e.g. untraced CUs, or a stray capture with no
+    # overlap at all), so their totals are kept separately and reported, not
+    # silently dropped from the "unexplained" percentage.
     used = [k for k in range(windows) if any(A[k])]
+    dropped = [k for k in range(windows) if k not in used]
+    if not used:
+        raise SystemExit(
+            f"No overlap between marker and SPM timestamps ({outside}/{len(executions)} "
+            "markers landed outside the SPM span). Capture markers and SPM in the same run."
+        )
     print(
         f"{len(executions)} traced executions ({outside} outside the SPM span), "
         f"{len(sites)} sites, {len(used)}/{windows} windows of "
@@ -524,13 +537,22 @@ def main() -> int:
                 f"{len(sites)} sites merged into {len(groups)} groups that run together "
                 f"(cosine >= {args.group_threshold})"
             )
+    if len(rows[0]) > len(used):
+        raise SystemExit(
+            f"Only {len(used)} usable windows for {len(rows[0])} sites/groups after merging; "
+            "lower --samples-per-window or the SPM sample interval."
+        )
 
     for name in counters:
         y = [Y[name][k] for k in used]
+        untraced = sum(Y[name][k] for k in dropped)
         x = solve_least_squares(rows, y)
+        total = sum(Y[name])
+        unexplained = relative_residual(rows, y, x) * sum(v * v for v in y) ** 0.5 + untraced
         print(
-            f"\n{name}: {sum(Y[name]):.0f} total, fit leaves "
-            f"{100 * relative_residual(rows, y, x):.1f}% unexplained"
+            f"\n{name}: {total:.0f} total, fit leaves "
+            f"{100 * unexplained / total if total else 0.0:.1f}% unexplained"
+            + (f" ({untraced:.0f} in {len(dropped)} untraced windows)" if untraced else "")
         )
         print_table(columns, counts, x, references, "fit/exec")
     return 0
