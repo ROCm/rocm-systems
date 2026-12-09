@@ -2036,9 +2036,10 @@ Models the GPU hardware pipeline:</p>
   workgroups to CUs. It does not own or execute SDMA queues.</li>
 <li><strong>ComputeUnit</strong> — Executes wavefronts. Manages SGPR/VGPR register
   files, LDS, and scratch memory. Supports functional and cycle-accurate
-  modes.</li>
+  modes. The <code>rocjitsu_cu_execution</code> CMake target supplies the CU, memory
+  services, and AMDGPU execution ISA to standalone drivers.</li>
 <li><strong>Image addressing and completion</strong> — The AMDGPU VM owns the texture helpers under
-  <code>vm/graphics/</code> and builds them into <code>rocjitsu_vm_amdgpu</code>. The ISA decoder
+  <code>vm/amdgpu/cu/graphics/</code> and builds them into <code>rocjitsu_cu_execution</code>. The ISA decoder
   prepares image requests against AMDGPU descriptors and the CU's address
   configuration. These helpers calculate texel footprints, access metadata
   through the VM, and publish sampled values and feedback through AMDGPU
