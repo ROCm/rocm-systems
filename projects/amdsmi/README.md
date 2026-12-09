@@ -139,7 +139,8 @@ To build the AMD SMI library, the following components are required. Note that t
 during development; earlier versions are not guaranteed to work.
 
 * CMake (v3.20.0 or later) -- `python3 -m pip install cmake`
-* g++ (v5.4.0 or later)
+* amdclang++ from ROCm, or clang++ -- see [Build AMD SMI from source](./docs/install/build.md)
+* g++ (v5.4.0 or later) -- Clang also uses its C++ standard library
 * libdrm-dev (for Ubuntu and Debian)
 * libssl-dev (for Ubuntu and Debian)
 * libdrm-devel (for RPM-based distributions)
