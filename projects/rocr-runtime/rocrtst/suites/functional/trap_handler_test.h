@@ -25,6 +25,8 @@ struct TrapTestData {
   // HSA_AMD_QUEUE_INFO_EXCEPTION_REASON queried inside the callback
   std::atomic<uint32_t> exception_reason{0};
   std::atomic<bool> reason_query_failed{false};
+  // The runtime reported HSA_STATUS_ERROR_NOT_SUPPORTED for the reason query
+  std::atomic<bool> reason_unsupported{false};
   std::atomic<bool> queue_mismatch{false};
   hsa_queue_t** queue_pointer{nullptr};
 };

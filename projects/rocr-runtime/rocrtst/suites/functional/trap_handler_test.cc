@@ -51,9 +51,12 @@ static void TrapErrorCallback(hsa_status_t status, hsa_queue_t* source, void* da
   // Ask the queue which wave exception fired. Query the queue handed to the
   // callback (it may be an intercept queue when a tool is loaded).
   uint32_t reason = 0;
-  if (source == nullptr ||
-      hsa_amd_queue_get_info(source, HSA_AMD_QUEUE_INFO_EXCEPTION_REASON, &reason) !=
-          HSA_STATUS_SUCCESS) {
+  hsa_status_t query = source == nullptr
+      ? HSA_STATUS_ERROR_INVALID_QUEUE
+      : hsa_amd_queue_get_info(source, HSA_AMD_QUEUE_INFO_EXCEPTION_REASON, &reason);
+  if (query == static_cast<hsa_status_t>(HSA_STATUS_ERROR_NOT_SUPPORTED)) {
+    test_data->reason_unsupported.store(true, std::memory_order_release);
+  } else if (query != HSA_STATUS_SUCCESS) {
     test_data->reason_query_failed.store(true, std::memory_order_release);
   }
   test_data->exception_reason.store(reason, std::memory_order_release);
@@ -403,8 +406,13 @@ bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
           std::cout << "PASSED (alternate status 0x" << std::hex << received << std::dec << ")"
                     << std::endl;
         }
+      } else if (expected_reason != 0 &&
+                 test_data.reason_unsupported.load(std::memory_order_acquire)) {
+        // The runtime cannot identify wave exceptions here (no KFD or firmware support
+        // for exception debugging), so only the callback status can be checked.
+        std::cout << "PASSED (exception reason not supported; status checked only)"
+                  << std::endl;
       } else if (expected_reason != 0) {
-        // Needs a KFD with exception debugging support; otherwise the reason is 0.
         uint32_t reason = test_data.exception_reason.load(std::memory_order_acquire);
         if (test_data.reason_query_failed.load(std::memory_order_acquire)) {
           std::cout << "FAILED (HSA_AMD_QUEUE_INFO_EXCEPTION_REASON query failed)" << std::endl;
@@ -432,7 +440,9 @@ bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
       // A queue that completed normally must not report a wave exception.
       uint32_t reason = 0;
       err = hsa_amd_queue_get_info(queue, HSA_AMD_QUEUE_INFO_EXCEPTION_REASON, &reason);
-      if (err != HSA_STATUS_SUCCESS) {
+      if (err == static_cast<hsa_status_t>(HSA_STATUS_ERROR_NOT_SUPPORTED)) {
+        std::cout << "PASSED (exception reason not supported)" << std::endl;
+      } else if (err != HSA_STATUS_SUCCESS) {
         std::cout << "FAILED (HSA_AMD_QUEUE_INFO_EXCEPTION_REASON query failed)" << std::endl;
         test_passed = false;
       } else if (reason != 0) {

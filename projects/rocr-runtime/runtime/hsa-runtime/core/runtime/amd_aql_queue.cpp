@@ -582,6 +582,10 @@ hsa_status_t AqlQueue::GetInfo(hsa_queue_info_attribute_t attribute, void* value
       *reinterpret_cast<uint32_t*>(value) = vm_fault_reason_;
       break;
     case HSA_AMD_QUEUE_INFO_EXCEPTION_REASON:
+      // Without exception debugging, exceptions arrive through the legacy queue event
+      // path, which cannot tell abort, trap and math errors apart.
+      if (!core::Runtime::runtime_singleton_->KfdVersion().supports_exception_debugging)
+        return static_cast<hsa_status_t>(HSA_STATUS_ERROR_NOT_SUPPORTED);
       *static_cast<uint32_t*>(value) = exception_reason_.load(std::memory_order_acquire);
       break;
     case HSA_AMD_QUEUE_INFO_ENGINE_TYPE:

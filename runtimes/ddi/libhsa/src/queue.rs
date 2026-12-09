@@ -300,6 +300,8 @@ pub(crate) struct Queue {
     pub(crate) vm_fault_address: u64,
     /// Last observed native fault reason flags.
     pub(crate) vm_fault_reason: u32,
+    /// Public wave exception flags from the KFD exception that stopped the queue.
+    pub(crate) exception_reason: u32,
     /// Native destruction has begun and can only be resumed.
     teardown_started: bool,
 }

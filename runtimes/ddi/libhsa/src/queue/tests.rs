@@ -545,6 +545,30 @@ fn kfd_queue_exceptions_preserve_public_status_codes() {
 }
 
 #[test]
+/// Verifies that KFD wave exception codes map to the public reason flags.
+fn kfd_wave_exceptions_map_to_public_reason_flags() {
+    for (code, reason) in [
+        (1, AMD_QUEUE_EXCEPTION_WAVE_ABORT),
+        (2, AMD_QUEUE_EXCEPTION_WAVE_TRAP),
+        (3, AMD_QUEUE_EXCEPTION_WAVE_MATH_ERROR),
+        (4, AMD_QUEUE_EXCEPTION_WAVE_ILLEGAL_INSTRUCTION),
+        (5, AMD_QUEUE_EXCEPTION_WAVE_MEMORY_VIOLATION),
+        (6, AMD_QUEUE_EXCEPTION_WAVE_APERTURE_VIOLATION),
+    ] {
+        assert_eq!(event::wave_exception_reason(1 << (code - 1)), reason);
+    }
+    // Several waves can raise different exceptions; the flags accumulate.
+    assert_eq!(
+        event::wave_exception_reason((1 << 0) | (1 << 2)),
+        AMD_QUEUE_EXCEPTION_WAVE_ABORT | AMD_QUEUE_EXCEPTION_WAVE_MATH_ERROR
+    );
+    // Dispatch and device errors are not wave exceptions.
+    for code in [16, 17, 18, 20, 21, 22, 23, 30, 33, 34, 35, 36, 49] {
+        assert_eq!(event::wave_exception_reason(1 << (code - 1)), 0);
+    }
+}
+
+#[test]
 /// Verifies that base atomic entry points preserve queue indices.
 fn base_atomic_entry_points_preserve_queue_indices() {
     let mut storage = PublicQueueStorage([0; 256]);

@@ -1073,6 +1073,9 @@ pub unsafe extern "C" fn hsa_amd_queue_get_info(
                     value.cast::<u64>().write(record.vm_fault_address)
                 }
                 AMD_QUEUE_INFO_VM_FAULT_REASON => value.cast::<u32>().write(record.vm_fault_reason),
+                AMD_QUEUE_INFO_EXCEPTION_REASON => {
+                    value.cast::<u32>().write(record.exception_reason)
+                }
                 AMD_QUEUE_INFO_ENGINE_TYPE => value
                     .cast::<u32>()
                     .write(u32::from(AMD_QUEUE_ENGINE_COMPUTE)),

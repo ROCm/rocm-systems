@@ -114,7 +114,7 @@ pub unsafe extern "C" fn hsa_system_get_info(attribute: u32, value: *mut c_void)
                     )
                 }
                 AMD_SYSTEM_INFO_EXT_VERSION_MAJOR => write_value(value, 1_u16),
-                AMD_SYSTEM_INFO_EXT_VERSION_MINOR => write_value(value, 41_u16),
+                AMD_SYSTEM_INFO_EXT_VERSION_MINOR => write_value(value, 42_u16),
                 AMD_SYSTEM_INFO_VIRTUAL_MEM_API_SUPPORTED => write_value(
                     value,
                     !runtime.agents.gpus.is_empty()

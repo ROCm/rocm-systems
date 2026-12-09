@@ -125,6 +125,24 @@ pub(super) fn queue_exception_status(error: u64) -> Status {
     exception_status(decode_kfd_queue_exception(error))
 }
 
+/// Maps the KFD wave exception codes in an error-event payload to the public
+/// `hsa_amd_queue_exception_t` flags. The callback status is the same for abort,
+/// trap and math errors, so clients read these flags to tell them apart.
+pub(super) fn wave_exception_reason(error: u64) -> u32 {
+    let waves = [
+        (1, AMD_QUEUE_EXCEPTION_WAVE_ABORT),
+        (2, AMD_QUEUE_EXCEPTION_WAVE_TRAP),
+        (3, AMD_QUEUE_EXCEPTION_WAVE_MATH_ERROR),
+        (4, AMD_QUEUE_EXCEPTION_WAVE_ILLEGAL_INSTRUCTION),
+        (5, AMD_QUEUE_EXCEPTION_WAVE_MEMORY_VIOLATION),
+        (6, AMD_QUEUE_EXCEPTION_WAVE_APERTURE_VIOLATION),
+    ];
+    waves
+        .iter()
+        .filter(|(code, _)| error & (1 << (code - 1)) != 0)
+        .fold(0, |reason, (_, flag)| reason | flag)
+}
+
 /// Translates a decoded native queue exception into the public HSA ABI.
 fn exception_status(exception: AqlQueueException) -> Status {
     match exception {
@@ -566,9 +584,11 @@ pub(super) fn queue_event_worker(
                 let Some(runtime) = guard.as_mut() else {
                     return std::ops::ControlFlow::Break(());
                 };
-                if !runtime.queue_state.queues.contains_key(&key) {
+                let Some(queue) = runtime.queue_state.queues.get_mut(&key) else {
                     return std::ops::ControlFlow::Break(());
-                }
+                };
+                // Record the reason before the callback so it can query it.
+                queue.exception_reason = wave_exception_reason(error as u64);
                 let callback =
                     pending_error_callback(runtime, key, queue_exception_status(error as u64));
                 signal.release_error();

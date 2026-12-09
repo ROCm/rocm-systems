@@ -5390,10 +5390,12 @@ typedef enum {
    * change afterwards. A memory violation is reported through the system
    * memory-fault event rather than the queue error callback, but its bit is still
    * set here. The value is zero if no wave exception has been reported on this
-   * queue, if the KFD does not support exception debugging, or on WSL, where wave
-   * exceptions are not currently delivered to the runtime. Only AQL compute queues
-   * support this attribute; other queue types return
-   * HSA_STATUS_ERROR_INVALID_ARGUMENT. The type of this attribute is uint32_t.
+   * queue. On WSL, wave exceptions are not currently delivered to the runtime, so
+   * the value stays zero. Returns HSA_STATUS_ERROR_NOT_SUPPORTED if the runtime
+   * cannot identify wave exceptions on this system, e.g. because the KFD or the GPU
+   * firmware does not support exception debugging. Only AQL compute queues support
+   * this attribute; other queue types return HSA_STATUS_ERROR_INVALID_ARGUMENT.
+   * The type of this attribute is uint32_t.
    */
   HSA_AMD_QUEUE_INFO_EXCEPTION_REASON,
 } hsa_queue_info_attribute_t;
