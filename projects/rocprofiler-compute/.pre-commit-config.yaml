@@ -103,6 +103,17 @@ repos:
         pass_filenames: false
         stages: [pre-commit]
 
+  # Local hook: the stored test workloads hold the version in VERSION
+  - repo: local
+    hooks:
+      - id: workload-version-check
+        name: Stored workload version check
+        entry: bash -lc 'cd projects/rocprofiler-compute && python3 tools/validate_workload_versions.py'
+        language: system
+        files: ^projects/rocprofiler-compute/(VERSION|tests/workloads/.*/sysinfo\.csv|tools/validate_workload_versions\.py)$
+        pass_filenames: false
+        stages: [pre-commit]
+
   # Local hook: YAML and metric equation formatting
   - repo: local
     hooks:
