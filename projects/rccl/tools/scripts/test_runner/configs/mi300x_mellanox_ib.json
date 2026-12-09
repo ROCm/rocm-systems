@@ -1571,6 +1571,7 @@
         {"name": "LaunchCompletionEvent.SecondEventInGroupIsInvalidUsage", "description": "LaunchCompletionEvent second event in a group is rejected and the communicators stay usable", "test_filter": "LaunchCompletionEvent.SecondEventInGroupIsInvalidUsage"},
         {"name": "LaunchCompletionEvent.OneRankCopyRecordsNoEvent", "description": "LaunchCompletionEvent is not recorded by a one-rank ncclSum copy", "test_filter": "LaunchCompletionEvent.OneRankCopyRecordsNoEvent"},
         {"name": "LaunchCompletionEvent.ControlTestRecordedEvent", "description": "LaunchCompletionEvent control: an event the test records after the collective stays pending", "test_filter": "LaunchCompletionEvent.ControlTestRecordedEvent"},
+        {"name": "CeBatchCaptureRma.PutSignalGraphCapturesPerOpCopies", "description": "Captured ncclPutSignal/ncclWaitSignal graph keeps one memcpy node per copy and replays correctly for NCCL_CE_BATCH_CAPTURE_ENABLE unset, 0 and 1", "test_filter": "CeBatchCaptureRma.PutSignalGraphCapturesPerOpCopies"},
         {"name": "Recorder.ParseBinary", "description": "Recorder parse binary trace", "test_filter": "Recorder.ParseBinary"},
         {"name": "Recorder.ParseJson", "description": "Recorder parse JSON trace", "test_filter": "Recorder.ParseJson"},
         {"name": "Recorder.VerifyMultithread", "description": "Recorder multithreaded verification", "test_filter": "Recorder.VerifyMultithread"},

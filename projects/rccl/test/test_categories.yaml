@@ -111,6 +111,7 @@ test_categories:
       - "GraphCaptureStreamOrdering.*"
       - "LaunchCompletionEvent.*"
       - "Register.*"
+      - "CeBatchCaptureRma.*"
       - "Recorder.*"
       - "ProxyTraceTestFixture.*"
       - "ProxyProtocol.*"
