@@ -38,7 +38,11 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Removed the PC Sampling block (`-b 21` and `-b pc_sampling`). `--pc-sampling` alone turns on PC sampling, and analyze shows the PC sampling table after the other blocks.
 
+* Removed the gfx908 `compute_thruput_flops` set. gfx908 has no counters for the metrics in this set.
+
 ### Optimized
+
+* Some profiles take fewer passes on gfx908, gfx90a, gfx942 and gfx950.
 
 ### Resolved issues
 

@@ -11,7 +11,7 @@ import common
 import pytest
 
 from membw_analysis.models import BottleneckNode, MemBwAnalysisResult, SupportingMetric
-from memory_chart.loader import Layouts, PanelConfigs, load_layout
+from memory_chart.loader import Layouts, load_layout
 from memory_chart.render import MemChart, plot_mem_chart, progress_bar
 from memory_chart.units import display_unit, panel_units
 from utils.utils_common import strip_ansi
@@ -23,7 +23,7 @@ MEMORY_CHART_ARCHS = common.memory_chart_archs()
 def sample_values(arch: str) -> dict[str, float]:
     """A distinct, plausible value for every memory chart metric of an arch."""
     values = {}
-    for metric_id, unit in panel_units(PanelConfigs.for_arch(arch)).items():
+    for metric_id, unit in panel_units(common.MemoryChartPanels.for_arch(arch)).items():
         seed = zlib.crc32(metric_id.encode()) % 97
         kind = display_unit(unit).kind
         if kind == "percent":
@@ -36,10 +36,10 @@ def sample_values(arch: str) -> dict[str, float]:
 
 
 def render(arch, values=None, membw=None):
-    """Plain-text chart for an analysis-config arch (gfx115x stands for its family)."""
+    """Plain-text chart for a config arch (gfx115x stands for its family)."""
     if values is None:
         values = sample_values(arch)
-    units = panel_units(PanelConfigs.for_arch(arch))
+    units = panel_units(common.MemoryChartPanels.for_arch(arch))
     return strip_ansi(
         plot_mem_chart(
             values, chart_title=DEFAULT_TITLE, gpu_arch=arch, units=units, membw=membw
@@ -57,7 +57,7 @@ def make_membw(*nodes):
 
 
 def make_chart(arch, values, membw=None):
-    units = panel_units(PanelConfigs.for_arch(arch))
+    units = panel_units(common.MemoryChartPanels.for_arch(arch))
     return MemChart(Layouts.for_arch(arch), values, units, membw)
 
 
@@ -65,7 +65,7 @@ def chart_from_layout(tmp_path, arch, data):
     """The chart of *arch* drawn from the layout *data*."""
     path = tmp_path / "layout.json"
     path.write_text(json.dumps(data), encoding="utf-8")
-    units = panel_units(PanelConfigs.for_arch(arch))
+    units = panel_units(common.MemoryChartPanels.for_arch(arch))
     return MemChart(load_layout(path), sample_values(arch), units)
 
 
