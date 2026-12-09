@@ -311,6 +311,41 @@ LDS read-after-write and write-after-read checks and register race checks
 remain enabled regardless of this option. The detector continues tracking
 LDS writes for those checks.
 
+### When a load's bytes become known
+
+A load into LDS joins the possible writers when it issues, before its data
+arrives, so its bytes start out unknown. The emulator notifies the plugin
+(`AmdgpuLdsDestinationWriteObserver`) right after the load writes LDS, and
+the plugin reads the load's bytes back from LDS then. That is the only time
+LDS is known to hold this load's bytes: a later write can replace them before
+any wait or barrier.
+
+The notification comes before the load's counter completes. A read is ordered
+after the load only through that counter, so a read that compares values
+always sees the load's bytes. A read that runs before the load lands is not
+ordered after it, and is reported as a read-after-write instead:
+
+```asm
+; wave 0                     ; wave 1                          ; wave 2
+ds_write_b32 [X], 7          buffer_load_dword ... lds
+s_waitcnt lgkmcnt(0)
+s_barrier                    s_barrier                         s_barrier
+                                                               ds_read_b32 [X]
+; racy: wave 1 did not wait on vmcnt, so the load may land before or after
+; the read. Reported as read-after-write against the load; no values compared.
+
+; wave 0                     ; wave 1                          ; wave 2
+ds_write_b32 [X], 7          buffer_load_dword ... lds  ; lands, bytes known
+s_waitcnt lgkmcnt(0)         s_waitcnt vmcnt(0)
+s_barrier                    s_barrier                         s_barrier
+                                                               ds_read_b32 [X]
+; ordered after both writers, both bytes known: write-after-write is reported
+; only if the load did not store 7.
+```
+
+Bytes that never become known (atomics, `ds_write_src2`, cluster multicast
+loads) count as different, which can only add reports.
+
 ## What this plugin detects
 
 - **VGPR races**: a vector register is read or overwritten by an instruction
