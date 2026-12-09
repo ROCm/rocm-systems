@@ -25,7 +25,9 @@
 ///
 /// The behaviour is selected at run time by the @c RJ_HOST_SIGNAL_WAIT
 /// environment variable: @c sleep (the default) or @c spin (forward every wait
-/// to ROCr's own wait, which spins for GPU-only signals).
+/// to ROCr's own wait, which spins for GPU-only signals). Waits are also
+/// forwarded while ROCr's signal wait watchdog, @c HSA_SIGNAL_WAIT_ABORT_TIMEOUT,
+/// is enabled, because only ROCr's own wait can abort the process when it fires.
 
 #include "util/diagnostic.h"
 #include "util/result.h"
@@ -44,6 +46,16 @@ namespace rocjitsu {
 
 /// @brief Environment variable selecting the host signal wait mode.
 inline constexpr const char *kHostSignalWaitEnv = "RJ_HOST_SIGNAL_WAIT";
+
+/// @brief ROCr's environment variable that bounds a signal wait, in seconds,
+/// before ROCr aborts the process.
+inline constexpr const char *kHsaSignalWaitAbortTimeoutEnv = "HSA_SIGNAL_WAIT_ABORT_TIMEOUT";
+
+/// @brief Whether a @c HSA_SIGNAL_WAIT_ABORT_TIMEOUT value enables ROCr's watchdog.
+/// @details ROCr reads the value with atoi() and enables the watchdog for any
+/// nonzero result.
+/// @param value The raw environment value, or nullptr when unset.
+[[nodiscard]] bool hsa_signal_wait_abort_timeout_enabled(const char *value);
 
 /// @brief Soname of the HSA runtime whose signal waits the interposer overrides.
 inline constexpr const char *kHsaRuntimeLibrary = "libhsa-runtime64.so.1";
@@ -103,6 +115,9 @@ public:
 
   /// @brief Unregister a sleeper registered with begin_wait().
   void end_wait() { waiters_.fetch_sub(1, std::memory_order_seq_cst); }
+
+  /// @brief Sleepers registered with begin_wait() and not yet unregistered.
+  [[nodiscard]] uint32_t waiters() const { return waiters_.load(std::memory_order_seq_cst); }
 
   /// @brief Sleep while the generation equals @p observed, until @p deadline.
   /// @details May return early on a spurious wake; callers re-check.

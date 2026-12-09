@@ -4,8 +4,10 @@
 #include "rocjitsu/kmd/linux/host_signal_wait.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <dlfcn.h>
 #include <limits>
+#include <pthread.h>
 
 namespace rocjitsu {
 namespace {
@@ -19,6 +21,50 @@ struct HsaSignalLoadContext {
 int64_t load_hsa_signal(void *context) {
   const auto *load = static_cast<const HsaSignalLoadContext *>(context);
   return load->load(load->signal);
+}
+
+/// @brief Cleanup handler that releases a sleeper's lock if its thread exits mid-wait.
+void unlock_wake_mutex(void *lock) {
+  auto *held = static_cast<std::unique_lock<std::mutex> *>(lock);
+  if (held->owns_lock()) {
+    held->unlock();
+  }
+}
+
+/// @brief Cleanup handler that unregisters a sleeper; see HostSignalWaitNotifier::end_wait().
+void end_notifier_wait(void *notifier) {
+  static_cast<HostSignalWaitNotifier *>(notifier)->end_wait();
+}
+
+/// @brief The sample-and-sleep loop of sleep_until_signal(), for a registered waiter.
+HostSignalWaitResult
+poll_until_signal(HostSignalWaitNotifier &notifier, HostSignalLoad load, void *context,
+                  HostSignalCondition condition, int64_t compare,
+                  std::optional<std::chrono::steady_clock::time_point> deadline,
+                  std::chrono::nanoseconds poll_interval) {
+  const std::chrono::nanoseconds interval = std::max(poll_interval, std::chrono::nanoseconds(1));
+  for (;;) {
+    // Generation before value: a completion published after this read either
+    // changes the generation (the sleep returns at once) or happened
+    // before the load below.
+    const uint32_t observed = notifier.generation();
+    HostSignalWaitResult result;
+    result.value = load(context);
+    // An invalid condition violates the precondition; end the wait rather than hang.
+    result.satisfied = host_signal_condition_met(condition, result.value, compare).value_or(true);
+    if (result.satisfied) {
+      return result;
+    }
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    if (deadline && now >= *deadline) {
+      return result;
+    }
+    std::chrono::steady_clock::time_point wake = now + interval;
+    if (deadline && *deadline < wake) {
+      wake = *deadline;
+    }
+    notifier.sleep_until(observed, wake);
+  }
 }
 
 } // namespace
@@ -43,6 +89,10 @@ host_signal_wait_mode_from_value(const char *value, util::DiagnosticEmitter diag
   return parse_host_signal_wait_mode(value, diagnostic);
 }
 
+bool hsa_signal_wait_abort_timeout_enabled(const char *value) {
+  return value != nullptr && std::atoi(value) != 0;
+}
+
 HostSignalWaitNotifier &HostSignalWaitNotifier::instance() {
   // Never destroyed: usable from completions that arrive before main() or
   // after static destructors have started.
@@ -65,9 +115,15 @@ void HostSignalWaitNotifier::notify() {
 void HostSignalWaitNotifier::sleep_until(uint32_t observed,
                                          std::chrono::steady_clock::time_point deadline) {
   std::unique_lock<std::mutex> lock(wake_mutex_);
+  // The condition wait is a cancellation point. Cancellation, or a signal
+  // handler that calls pthread_exit(), reacquires the mutex before the thread
+  // exits, and -fno-exceptions skips the lock's destructor; release the mutex
+  // from a native cleanup handler so the next notify() does not block on it.
+  pthread_cleanup_push(unlock_wake_mutex, &lock);
   static_cast<void>(wake_.wait_until(lock, deadline, [this, observed] {
     return generation_.load(std::memory_order_seq_cst) != observed;
   }));
+  pthread_cleanup_pop(0);
 }
 
 std::optional<bool> host_signal_condition_met(HostSignalCondition condition, int64_t value,
@@ -90,43 +146,15 @@ sleep_until_signal(HostSignalWaitNotifier &notifier, HostSignalLoad load, void *
                    HostSignalCondition condition, int64_t compare,
                    std::optional<std::chrono::steady_clock::time_point> deadline,
                    std::chrono::nanoseconds poll_interval) {
-  // Registered for the whole wait, before the first generation() read.
-  class WaiterRegistration {
-  public:
-    explicit WaiterRegistration(HostSignalWaitNotifier &registered) : registered_(registered) {
-      registered_.begin_wait();
-    }
-    ~WaiterRegistration() { registered_.end_wait(); }
-    WaiterRegistration(const WaiterRegistration &) = delete;
-    WaiterRegistration &operator=(const WaiterRegistration &) = delete;
-
-  private:
-    HostSignalWaitNotifier &registered_;
-  } registration(notifier);
-
-  const std::chrono::nanoseconds interval = std::max(poll_interval, std::chrono::nanoseconds(1));
-  for (;;) {
-    // Generation before value: a completion published after this read either
-    // changes the generation (the sleep returns at once) or happened
-    // before the load below.
-    const uint32_t observed = notifier.generation();
-    HostSignalWaitResult result;
-    result.value = load(context);
-    // An invalid condition violates the precondition; end the wait rather than hang.
-    result.satisfied = host_signal_condition_met(condition, result.value, compare).value_or(true);
-    if (result.satisfied) {
-      return result;
-    }
-    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-    if (deadline && now >= *deadline) {
-      return result;
-    }
-    std::chrono::steady_clock::time_point wake = now + interval;
-    if (deadline && *deadline < wake) {
-      wake = *deadline;
-    }
-    notifier.sleep_until(observed, wake);
-  }
+  // Registered for the whole wait, before the first generation() read. A
+  // thread cancelled or exited in the sleep runs no C++ destructors under
+  // -fno-exceptions, so a native cleanup handler unregisters it instead.
+  notifier.begin_wait();
+  HostSignalWaitResult result;
+  pthread_cleanup_push(end_notifier_wait, &notifier);
+  result = poll_until_signal(notifier, load, context, condition, compare, deadline, poll_interval);
+  pthread_cleanup_pop(1);
+  return result;
 }
 
 std::optional<std::chrono::steady_clock::time_point>

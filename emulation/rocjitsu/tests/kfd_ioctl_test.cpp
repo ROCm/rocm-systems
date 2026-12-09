@@ -18710,6 +18710,38 @@ TEST_F(KfdIoctlCdna5Test, Pm4InterruptSignalsAnUnmarkedNamedEvent) {
   EXPECT_EQ(driver_->munmap(process_id, page, 4096), 0);
 }
 
+// HIP waits for a kernel on a signal without an event (event id zero), so the
+// command processor interrupt after that dispatch's signal decrement must
+// still wake sleeping host signal waits.
+TEST_F(KfdPeerBindingTest, GpuOnlyAqlDispatchWakesHostSignalWaits) {
+  const auto process = driver_->find_process(process_id_);
+  ASSERT_NE(process, nullptr);
+  blocked_arena_ = std::make_unique<KfdPeerAqlArena>();
+  kfd_ioctl_create_queue_args queue{};
+  void *doorbell_page = nullptr;
+  ASSERT_TRUE(prepare_aql_queue(process_id_, process, *blocked_arena_, queue, doorbell_page));
+  // AMD signal layout: kind, value, event mailbox pointer, event id.
+  const auto *signal =
+      reinterpret_cast<const uint64_t *>(blocked_arena_->bytes.data() + kAqlSignalOffset);
+  ASSERT_EQ(signal[kAqlSignalValueIndex + 1], 0u);
+  ASSERT_EQ(signal[kAqlSignalValueIndex + 2], 0u);
+
+  const rocjitsu::HostSignalWaitNotifier &notifier = rocjitsu::HostSignalWaitNotifier::instance();
+  const uint32_t notifications_before = notifier.generation();
+  submit_aql_one_wave(*blocked_arena_, queue, doorbell_page);
+  for (unsigned attempt = 0; attempt < 10000 && (aql_signal_value(*blocked_arena_) != 0 ||
+                                                 notifier.generation() == notifications_before);
+       ++attempt) {
+    (void)engine_.step();
+  }
+  ASSERT_EQ(aql_signal_value(*blocked_arena_), 0u);
+  EXPECT_NE(notifier.generation(), notifications_before);
+
+  kfd_ioctl_destroy_queue_args destroy{};
+  destroy.queue_id = queue.queue_id;
+  EXPECT_EQ(driver_->ioctl(process_id_, AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
+}
+
 TEST_F(KfdIoctlCdna5Test, SdmaCreateNormalizesSmallRingsAndRejectsNonPowersOfTwo) {
   alignas(4096) std::array<std::byte, 4096> ring{};
   alignas(4096) std::array<std::byte, 4096> replacement_ring{};

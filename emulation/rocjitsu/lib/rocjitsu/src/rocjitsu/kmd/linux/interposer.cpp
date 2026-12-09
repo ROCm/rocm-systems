@@ -7744,9 +7744,10 @@ RJ_INTERPOSER_EXPORT int __lxstat64(int ver, const char *path, struct stat64 *bu
 // (libamdhip64 imports them from libhsa-runtime64 through the PLT), and for the
 // GPU-only signals it creates ROCr spins in user space without a syscall. With
 // the simulator in-process that spin costs a host core for the whole simulated
-// kernel. While a local SimulatedKfd is active and RJ_HOST_SIGNAL_WAIT is not
-// "spin", sleep on the notifier the simulated KFD bumps on every simulated
-// completion instead; otherwise forward to ROCr unchanged. ROCr's internal
+// kernel. While a local SimulatedKfd is active, RJ_HOST_SIGNAL_WAIT is not
+// "spin" and HSA_SIGNAL_WAIT_ABORT_TIMEOUT does not enable ROCr's watchdog,
+// sleep on the notifier the simulated KFD bumps on every simulated completion
+// instead; otherwise forward to ROCr unchanged. ROCr's internal
 // waits (async handler, internal blit copies) call its own C++ methods directly
 // and keep ROCr's own wait, as do hsa_amd_signal_wait_any and
 // hsa_amd_signal_wait_all, which are not overridden.
@@ -7818,9 +7819,21 @@ uint64_t hsa_timestamp_frequency(const RocrSignalEntryPoints &rocr) {
   return frequency;
 }
 
+/// @brief Whether ROCr's signal wait watchdog is enabled, read once like ROCr's own flags.
+bool rocr_signal_wait_watchdog_enabled() {
+  static const bool enabled = rocjitsu::hsa_signal_wait_abort_timeout_enabled(
+      std::getenv(rocjitsu::kHsaSignalWaitAbortTimeoutEnv));
+  return enabled;
+}
+
 /// @brief True when HSA signal waits should sleep on the simulated-completion notifier.
 bool sleeping_host_signal_wait_applies() {
   if (host_signal_wait_mode() != rocjitsu::HostSignalWaitMode::Sleep) {
+    return false;
+  }
+  // Only ROCr's own wait checks its watchdog, so a sleeping wait would let a
+  // stalled dispatch hang past the abort timeout the client asked for.
+  if (rocr_signal_wait_watchdog_enabled()) {
     return false;
   }
   // Remote (daemon) and guest drivers complete signals in another process and

@@ -5,14 +5,19 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <dlfcn.h>
 #include <limits>
 #include <optional>
+#include <pthread.h>
 #include <string>
+#include <sys/wait.h>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -25,12 +30,27 @@ using rocjitsu::HostSignalWaitNotifier;
 /// A signal stand-in that counts how often the waiter sampled it.
 struct FakeSignal {
   std::atomic<int64_t> value{1};
+  /// Samples taken, each counted after its value was read.
   std::atomic<uint64_t> loads{0};
 
   static int64_t load(void *context) {
     FakeSignal *signal = static_cast<FakeSignal *>(context);
-    signal->loads.fetch_add(1, std::memory_order_relaxed);
-    return signal->value.load(std::memory_order_acquire);
+    const int64_t value = signal->value.load(std::memory_order_acquire);
+    signal->loads.fetch_add(1, std::memory_order_release);
+    return value;
+  }
+
+  /// Wait until @p count samples have read the value, for at most @p limit.
+  /// @returns False if the waiter took fewer samples within the limit.
+  bool wait_for_loads(uint64_t count, std::chrono::steady_clock::duration limit = 10s) const {
+    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + limit;
+    while (loads.load(std::memory_order_acquire) < count) {
+      if (std::chrono::steady_clock::now() >= deadline) {
+        return false;
+      }
+      std::this_thread::sleep_for(100us);
+    }
+    return true;
   }
 };
 
@@ -61,6 +81,17 @@ TEST(HostSignalWaitModeTest, RejectsUnknownValueWithReason) {
         << text;
     EXPECT_NE(diagnostic.message().find(rocjitsu::kHostSignalWaitEnv), std::string::npos);
     EXPECT_NE(diagnostic.message().find("'sleep' or 'spin'"), std::string::npos);
+  }
+}
+
+// ROCr enables its watchdog for any value that atoi() reads as nonzero.
+TEST(HostSignalWaitModeTest, DetectsRocrAbortTimeout) {
+  for (const char *disabled : {static_cast<const char *>(nullptr), "", "0", "off"}) {
+    EXPECT_FALSE(rocjitsu::hsa_signal_wait_abort_timeout_enabled(disabled))
+        << (disabled ? disabled : "unset");
+  }
+  for (const char *enabled : {"1", "30", "-1", "5s"}) {
+    EXPECT_TRUE(rocjitsu::hsa_signal_wait_abort_timeout_enabled(enabled)) << enabled;
   }
 }
 
@@ -153,42 +184,55 @@ TEST(HostSignalWaitTest, NotifyWakesSleepingWaiter) {
   EXPECT_LE(signal.loads.load(), 8u);
 }
 
-// Notifications for unrelated completions wake the waiter, which re-checks
-// and goes back to sleep until its own signal changes.
+// A notification for an unrelated completion wakes the waiter, which
+// re-checks and goes back to sleep until its own signal changes. The
+// completer follows the waiter's samples, so the notification arrives after
+// an unsatisfied sample and the store after a second one.
 TEST(HostSignalWaitTest, UnrelatedNotificationsDoNotEndWait) {
   HostSignalWaitNotifier notifier;
   FakeSignal signal;
+  bool sampled = false;
+  bool woken = false;
   std::thread completer([&] {
-    for (int notification = 0; notification < 5; ++notification) {
-      std::this_thread::sleep_for(5ms);
-      notifier.notify();
-    }
+    sampled = signal.wait_for_loads(1);
+    notifier.notify();
+    woken = signal.wait_for_loads(2);
     signal.value.store(7, std::memory_order_release);
     notifier.notify();
   });
   const rocjitsu::HostSignalWaitResult result = rocjitsu::sleep_until_signal(
       notifier, FakeSignal::load, &signal, HostSignalCondition::Eq, 7, std::nullopt, 1h);
   completer.join();
+  EXPECT_TRUE(sampled) << "the waiter never sampled the signal";
+  EXPECT_TRUE(woken) << "the unrelated notification did not wake the waiter";
   EXPECT_TRUE(result.satisfied);
   EXPECT_EQ(result.value, 7);
-  EXPECT_GE(signal.loads.load(), 2u);
+  EXPECT_EQ(signal.loads.load(), 3u);
 }
 
 // A host thread that stores the signal never notifies; the poll interval
-// bounds how long the waiter can miss it.
+// bounds how long the waiter can miss it. The store follows the waiter's
+// first unsatisfied sample, so only a later poll can observe it, well before
+// the deadline.
 TEST(HostSignalWaitTest, PollIntervalObservesHostStoreWithoutNotify) {
   HostSignalWaitNotifier notifier;
   FakeSignal signal;
+  bool sampled = false;
+  std::chrono::steady_clock::time_point stored;
   std::thread storer([&] {
-    std::this_thread::sleep_for(20ms);
+    sampled = signal.wait_for_loads(1);
+    stored = std::chrono::steady_clock::now();
     signal.value.store(0, std::memory_order_release);
   });
   const rocjitsu::HostSignalWaitResult result =
       rocjitsu::sleep_until_signal(notifier, FakeSignal::load, &signal, HostSignalCondition::Lt, 1,
-                                   std::chrono::steady_clock::now() + 60s, 2ms);
+                                   std::chrono::steady_clock::now() + 20s, 2ms);
+  const std::chrono::steady_clock::time_point returned = std::chrono::steady_clock::now();
   storer.join();
+  EXPECT_TRUE(sampled) << "the waiter never sampled the signal";
   EXPECT_TRUE(result.satisfied);
   EXPECT_EQ(result.value, 0);
+  EXPECT_LT(returned - stored, 5s) << "the waiter did not poll before the deadline";
 }
 
 TEST(HostSignalWaitTest, DeadlineReturnsLastValueUnsatisfied) {
@@ -218,27 +262,108 @@ TEST(HostSignalWaitTest, ZeroTimeoutSamplesOnce) {
   EXPECT_EQ(signal.loads.load(), 1u);
 }
 
+// One notification wakes every sleeper. Each waiter has its own signal and
+// takes an unsatisfied sample before the completer stores them all and
+// notifies once. The poll interval is far longer than the bound on the wake,
+// so a waiter the notification misses fails the bound.
 TEST(HostSignalWaitTest, ManyWaitersAllWake) {
   HostSignalWaitNotifier notifier;
-  FakeSignal signal;
-  std::atomic<int> satisfied{0};
+  std::array<FakeSignal, 4> signals;
+  std::atomic<size_t> satisfied{0};
   std::vector<std::thread> waiters;
-  for (int waiter_index = 0; waiter_index < 4; ++waiter_index) {
-    waiters.emplace_back([&] {
+  for (FakeSignal &signal : signals) {
+    waiters.emplace_back([&notifier, &signal, &satisfied] {
       if (rocjitsu::sleep_until_signal(notifier, FakeSignal::load, &signal, HostSignalCondition::Lt,
-                                       1, std::nullopt, 1h)
+                                       1, std::nullopt, 20s)
               .satisfied) {
         ++satisfied;
       }
     });
   }
-  std::this_thread::sleep_for(20ms);
-  signal.value.store(0, std::memory_order_release);
+  bool sampled = true;
+  for (const FakeSignal &signal : signals) {
+    sampled = signal.wait_for_loads(1) && sampled;
+  }
+  for (FakeSignal &signal : signals) {
+    signal.value.store(0, std::memory_order_release);
+  }
+  const std::chrono::steady_clock::time_point notified = std::chrono::steady_clock::now();
   notifier.notify();
   for (std::thread &waiter : waiters) {
     waiter.join();
   }
-  EXPECT_EQ(satisfied.load(), 4);
+  const std::chrono::steady_clock::duration elapsed = std::chrono::steady_clock::now() - notified;
+  EXPECT_TRUE(sampled) << "a waiter never sampled its signal";
+  EXPECT_EQ(satisfied.load(), signals.size());
+  EXPECT_LT(elapsed, 5s) << "a waiter slept until its poll instead of waking on the notification";
+}
+
+/// The child process of CancelledSleeperReleasesTheNotifier.
+/// @returns 0 when a wait after the cancellation completes, the failed step otherwise.
+int cancel_sleeper_then_wait_again() {
+  HostSignalWaitNotifier notifier;
+  FakeSignal cancelled;
+  struct Sleeper {
+    HostSignalWaitNotifier *notifier;
+    FakeSignal *signal;
+  } sleeper{&notifier, &cancelled};
+  const auto sleep = +[](void *argument) -> void * {
+    const Sleeper &sleeper = *static_cast<const Sleeper *>(argument);
+    static_cast<void>(rocjitsu::sleep_until_signal(*sleeper.notifier, FakeSignal::load,
+                                                   sleeper.signal, HostSignalCondition::Lt, 1,
+                                                   std::nullopt, 1h));
+    return nullptr;
+  };
+  pthread_t thread;
+  if (pthread_create(&thread, nullptr, sleep, &sleeper) != 0) {
+    return 1;
+  }
+  // Cancellation is deferred, and the condition wait is the wait's only
+  // cancellation point, so the sleeper is cancelled there.
+  const bool sampled = cancelled.wait_for_loads(1);
+  void *exit_value = nullptr;
+  if (pthread_cancel(thread) != 0 || pthread_join(thread, &exit_value) != 0) {
+    return 2;
+  }
+  if (!sampled || exit_value != PTHREAD_CANCELED) {
+    return 3;
+  }
+  if (notifier.waiters() != 0) {
+    return 4;
+  }
+
+  FakeSignal next;
+  std::thread completer([&] {
+    static_cast<void>(next.wait_for_loads(1));
+    next.value.store(0, std::memory_order_release);
+    notifier.notify();
+  });
+  const rocjitsu::HostSignalWaitResult result = rocjitsu::sleep_until_signal(
+      notifier, FakeSignal::load, &next, HostSignalCondition::Lt, 1, std::nullopt, 1h);
+  completer.join();
+  return result.satisfied && notifier.waiters() == 0 ? 0 : 5;
+}
+
+// A thread cancelled while asleep in a wait exits without C++ destructors, but
+// must still release the notifier's lock and its registration, or the next
+// wait or notify() blocks for the rest of the process. The child process
+// bounds that hang with an alarm.
+TEST(HostSignalWaitTest, CancelledSleeperReleasesTheNotifier) {
+  const pid_t child = ::fork();
+  ASSERT_GE(child, 0);
+  if (child == 0) {
+    ::alarm(30);
+    ::_exit(cancel_sleeper_then_wait_again());
+  }
+  int status = 0;
+  pid_t waited = -1;
+  do {
+    waited = ::waitpid(child, &status, 0);
+  } while (waited < 0 && errno == EINTR);
+  ASSERT_EQ(waited, child);
+  ASSERT_TRUE(WIFEXITED(status)) << "the child hung or crashed: signal "
+                                 << (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+  EXPECT_EQ(WEXITSTATUS(status), 0) << "failed at step " << WEXITSTATUS(status);
 }
 
 TEST(HostSignalWaitNotifierTest, ProcessInstanceIsStable) {
