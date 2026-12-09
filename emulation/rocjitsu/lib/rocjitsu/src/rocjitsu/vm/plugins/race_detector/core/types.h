@@ -138,6 +138,10 @@ struct RaceViolation {
   /// For a write-after-write, the writes that can supply the bytes read,
   /// newest first. None of them is ordered before another.
   std::vector<LdsWriteRecord> possibleWriters;
+  /// For a write-after-write, the bytes of the read that every possible
+  /// writer writes.
+  int readAddress = 0;
+  int readBytes = 0;
 
   bool conflictsWithSrc2Read = false; ///< The conflicting bytes are the LDS source operand.
   /// The conflicting bytes are the barrier cell a tensor transfer arrives at.
