@@ -80,13 +80,16 @@ public:
   virtual void onAmdgpuMixedFlatLdsAccess(const Instruction &inst, amdgpu::Wavefront &wf) = 0;
 };
 
-/// @brief Observes a load into LDS (buffer or global with LDS destination, or an
-/// async load) right after it has written its bytes to the wave's LDS.
+/// @brief Observes a load into LDS (buffer or global with LDS destination, an
+/// async load, or a tensor load) right after it has written its bytes to the
+/// wave's LDS.
 /// @details Requires memory-routing observation and a matching wave hot-hook
 /// subscription. Delivered for the instruction previously reported by
-/// onAmdgpuMemoryAccessRouted(), before its counters complete, and not for a
-/// cluster multicast that writes through the multicast engine. The instruction
-/// and wavefront are borrowed for the duration of the callback.
+/// onAmdgpuMemoryAccessRouted(), or for a tensor load by
+/// ExecutionPlugin::onAmdgpuTensorDmaIssued(), before its counters
+/// complete, and not for a cluster multicast that writes through the multicast
+/// engine. The instruction and wavefront are borrowed for the duration of the
+/// callback.
 class AmdgpuLdsDestinationWriteObserver {
 public:
   virtual ~AmdgpuLdsDestinationWriteObserver() = default;

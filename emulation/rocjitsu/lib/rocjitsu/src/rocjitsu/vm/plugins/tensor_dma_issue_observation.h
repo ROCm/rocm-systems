@@ -9,6 +9,10 @@
 #include <cstdint>
 #include <span>
 
+namespace rocjitsu {
+class Instruction;
+} // namespace rocjitsu
+
 namespace rocjitsu::amdgpu {
 
 /// @brief One contiguous run of LDS bytes touched by a tensor DMA transfer.
@@ -55,6 +59,10 @@ struct TensorDmaLdsRange {
 struct TensorDmaIssueObservation {
   bool is_load = true; ///< True for a global-to-LDS load, false for an LDS-to-global store.
   std::span<const TensorDmaLdsRange> lds_ranges{}; ///< LDS bytes the transfer will touch.
+  /// The issuing instruction. A load's later
+  /// AmdgpuLdsDestinationWriteObserver::onAmdgpuLdsDestinationWritten() names
+  /// the same instruction, once its LDS bytes are written.
+  const Instruction *instruction = nullptr;
 };
 
 } // namespace rocjitsu::amdgpu
