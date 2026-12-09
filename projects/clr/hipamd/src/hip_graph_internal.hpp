@@ -3673,13 +3673,17 @@ class GraphMemAllocNode final : public GraphNode {
         amd::Device& owner = queue()->device();
         void* mapped_va = vaddr_sub_obj->getSvmPtr();
         if (!owner.SetMemAccess(mapped_va, aligned_size, amd::Device::VmmAccess::kReadWrite)) {
-          LogError("Graph MemAlloc node failed to set memory access on the owning device");
+          LogPrintfError("Graph MemAlloc node failed SetMemAccess on device %u, %p (%zu bytes)",
+                         owner.index(), mapped_va, aligned_size);
           setStatus(CL_INVALID_OPERATION);
           static_cast<hip::Stream*>(queue())->SetAsyncError(hipErrorMapFailed);
-        }
-        for (amd::Device* peer : owner.P2PAccessDevices()) {
-          if (!peer->SetMemAccess(mapped_va, aligned_size, amd::Device::VmmAccess::kReadWrite)) {
-            LogError("Graph MemAlloc node failed to set peer memory access");
+        } else {
+          // Peer access is best effort, the node still runs on the owning device without it.
+          for (amd::Device* peer : owner.P2PAccessDevices()) {
+            if (!peer->SetMemAccess(mapped_va, aligned_size, amd::Device::VmmAccess::kReadWrite)) {
+              LogPrintfError("Graph MemAlloc node failed peer SetMemAccess on device %u, %p",
+                             peer->index(), mapped_va);
+            }
           }
         }
 

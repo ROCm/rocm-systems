@@ -1800,6 +1800,9 @@ graph:
   Unit_hipGraphAddMemAllocNode_Positive_FreeSeparateGraph:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphAddMemAllocNode_PeerDeviceAccess:
+    <<: *level_default
+    tags: [multigpu, node]
   Unit_hipGraphAddMemAllocNode_Functional_1:
     <<: *level_default
     tags: [node]
