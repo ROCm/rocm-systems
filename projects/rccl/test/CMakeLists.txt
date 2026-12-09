@@ -813,7 +813,7 @@ if(BUILD_TESTS)
     add_executable(rccl-UnitTestsGinSdmaAllGatherPolicy gin/gin_sdma_allgather_policy_test.cpp)
     set_source_files_properties(gin/gin_sdma_allgather_policy_test.cpp PROPERTIES LANGUAGE CXX)
     target_include_directories(rccl-UnitTestsGinSdmaAllGatherPolicy PRIVATE
-      "${_gin_sdma_ag_hdr_dir}")
+      "${_gin_sdma_ag_hdr_dir}" "${PROJECT_SOURCE_DIR}/src/include")
     target_compile_definitions(rccl-UnitTestsGinSdmaAllGatherPolicy PRIVATE GIN_SDMA_HOST_ONLY)
     target_link_libraries(rccl-UnitTestsGinSdmaAllGatherPolicy PRIVATE ${GTEST_BOTH_LIBRARIES} Threads::Threads)
     set_target_properties(rccl-UnitTestsGinSdmaAllGatherPolicy PROPERTIES

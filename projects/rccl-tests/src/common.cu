@@ -175,6 +175,7 @@ std::string rccl_output_format;
 static int report_cputime = 0;
 static int report_timestamps = 0;
 int deviceImpl = 0;  // non-static: per-collective device-timing hooks read this to pick the matching timed kernel
+int commSpansHosts = 0;
 int deviceTimingMode = 0;
 int devtimeLoop = 10;
 int devtimeSkip = 10;
@@ -2576,6 +2577,13 @@ testResult_t run() {
   MPI_Comm_split(MPI_COMM_WORLD, color, proc, &mpi_comm);
   MPI_Comm_size(mpi_comm, &ncclProcs);
   MPI_Comm_rank(mpi_comm, &ncclProc);
+
+  std::vector<uint64_t> commHostHashs(ncclProcs);
+  commHostHashs[ncclProc] = hostHashs[proc];
+  MPI_Allgather(MPI_IN_PLACE, 0, MPI_DATATYPE_NULL, commHostHashs.data(), sizeof(uint64_t), MPI_BYTE, mpi_comm);
+  for (int p=0; p<ncclProcs; p++) {
+    if (commHostHashs[p] != commHostHashs[ncclProc]) commSpansHosts = 1;
+  }
 
   for (int p=0; p<totalProcs; p++) {
     if (hostHashs[p] == hostHashs[proc]) localSize++;
