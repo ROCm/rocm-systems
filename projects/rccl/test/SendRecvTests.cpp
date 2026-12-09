@@ -560,23 +560,27 @@ namespace RcclUnitTesting
   // Runs one intranode 8 KiB int8 send/recv on two GPUs with the legacy-LL selection scene pinned,
   // and reports whether each direction logged `protocol` at nChannels=1.
   //
-  // The scene fixes every input the extension reads. NCCL_MAX_P2P_NCHANNELS=4 pins the channel
-  // bound, so the 8 KiB payload is inside the cap (4 * 4 KiB) but still above the per-channel
-  // cutoff: the SIMPLE step is >= 128 KiB, so minPartSize >= 16 KiB and the SIMPLE plan is one
-  // channel. Without the pin the bound is whatever the arch's P2P channel policy gives, and a comm
-  // with one channel per peer puts 8 KiB outside the cap and selects SIMPLE.
+  // The scene fixes every input the extension reads, so one env change at a time isolates one
+  // condition. NCCL_MAX_P2P_NCHANNELS=4 pins the pool and RCCL_SATURATE_P2P_NCHANNELS=0 keeps
+  // p2pnChannelsPerPeer from being recomputed from it -- saturation defaults on for gfx1250
+  // (paths.cc), where two ranks would otherwise reduce the bound to 2 and leave the cap exactly
+  // equal to the payload. Together they make the channel bound 4 on every arch, so the 8 KiB
+  // payload sits strictly inside the cap (4 * 4 KiB) while still failing the per-channel cutoff:
+  // the SIMPLE step is >= 128 KiB, so minPartSize >= 16 KiB and the SIMPLE plan is one channel.
   //
   // nChannels=1 is part of the needle on purpose: it is the proof that the per-channel cutoff
   // (bytes <= nChannels * threshold) did not fire, so a reported LL can only have come from the
-  // extension. llBuffSize, when non-null, pins NCCL_LL_BUFFSIZE.
+  // extension. llThreshold pins NCCL_P2P_LL_THRESHOLD; llBuffSize, when non-null, pins
+  // NCCL_LL_BUFFSIZE, which sets the LL step (buffer / NCCL_STEPS) and its payload (step / 2).
   // Returns false when the node has fewer than two GPUs; the caller must then SKIP.
-  static bool RunLegacyLLSelectionScene(char const* llBuffSize, char const* protocol,
-                                        bool& sawSend, bool& sawRecv)
+  static bool RunLegacyLLSelectionScene(char const* llThreshold, char const* llBuffSize,
+                                        char const* protocol, bool& sawSend, bool& sawRecv)
   {
     setenv("NCCL_ALLOC_P2P_NET_LL_BUFFERS", "0", 1); // no LL128 on gfx942/gfx950
     setenv("NCCL_P2P_LL128_ENABLE", "0", 1);         // no LL128 on gfx1250
-    setenv("NCCL_P2P_LL_THRESHOLD", "4096", 1);      // per-channel cutoff below the 8 KiB transfer
-    setenv("NCCL_MAX_P2P_NCHANNELS", "4", 1);        // pin the channel bound the cap is derived from
+    setenv("NCCL_P2P_LL_THRESHOLD", llThreshold, 1); // per-channel cutoff and the cap's multiplier
+    setenv("NCCL_MAX_P2P_NCHANNELS", "4", 1);        // pin the channel pool the bound comes from
+    setenv("RCCL_SATURATE_P2P_NCHANNELS", "0", 1);   // keep gfx1250 from recomputing the per-peer bound
     if (llBuffSize) setenv("NCCL_LL_BUFFSIZE", llBuffSize, 1);
     std::string const debugGlob = "/tmp/rccl_ll_extend_" + std::to_string(getpid()) + ".*";
     RemoveGlobbedFiles(debugGlob);
@@ -624,6 +628,7 @@ namespace RcclUnitTesting
     unsetenv("NCCL_DEBUG_SUBSYS");
     unsetenv("NCCL_DEBUG");
     if (llBuffSize) unsetenv("NCCL_LL_BUFFSIZE");
+    unsetenv("RCCL_SATURATE_P2P_NCHANNELS");
     unsetenv("NCCL_MAX_P2P_NCHANNELS");
     unsetenv("NCCL_P2P_LL_THRESHOLD");
     unsetenv("NCCL_P2P_LL128_ENABLE");
@@ -636,7 +641,7 @@ namespace RcclUnitTesting
   TEST(SendRecv, LegacyLLExtendsPastPerChannelThreshold)
   {
     bool sawLLSend = false, sawLLRecv = false;
-    if (!RunLegacyLLSelectionScene(nullptr, "LL", sawLLSend, sawLLRecv))
+    if (!RunLegacyLLSelectionScene("4096", nullptr, "LL", sawLLSend, sawLLRecv))
       GTEST_SKIP() << "Skipping... extended LL selection needs 2 GPUs.";
     EXPECT_TRUE(sawLLSend) << "8 KiB send above the 4 KiB per-channel threshold should extend to legacy LL";
     EXPECT_TRUE(sawLLRecv) << "8 KiB recv above the 4 KiB per-channel threshold should extend to legacy LL";
@@ -650,10 +655,49 @@ namespace RcclUnitTesting
   TEST(SendRecv, LegacyLLStaysSimpleAboveOneLLStep)
   {
     bool sawSimpleSend = false, sawSimpleRecv = false;
-    if (!RunLegacyLLSelectionScene("16384", "Simple", sawSimpleSend, sawSimpleRecv))
+    if (!RunLegacyLLSelectionScene("4096", "16384", "Simple", sawSimpleSend, sawSimpleRecv))
       GTEST_SKIP() << "Skipping... extended LL selection needs 2 GPUs.";
     EXPECT_TRUE(sawSimpleSend) << "8 KiB send past one 1 KiB LL step payload must stay SIMPLE";
     EXPECT_TRUE(sawSimpleRecv) << "8 KiB recv past one 1 KiB LL step payload must stay SIMPLE";
+  }
+
+  // The extension is capped at the channel bound * NCCL_P2P_LL_THRESHOLD. A 1 KiB threshold puts
+  // that cap at 4 KiB, below the 8 KiB payload, while the default LL buffer still fits the payload
+  // in one step -- so the cap is the only thing that can reject it. Without the cap the fit check
+  // passes and this would reach LL.
+  TEST(SendRecv, LegacyLLStaysSimpleAboveChannelBoundCap)
+  {
+    bool sawSimpleSend = false, sawSimpleRecv = false;
+    if (!RunLegacyLLSelectionScene("1024", nullptr, "Simple", sawSimpleSend, sawSimpleRecv))
+      GTEST_SKIP() << "Skipping... extended LL selection needs 2 GPUs.";
+    EXPECT_TRUE(sawSimpleSend) << "8 KiB send above the 4 KiB channel-bound cap must stay SIMPLE";
+    EXPECT_TRUE(sawSimpleRecv) << "8 KiB recv above the 4 KiB channel-bound cap must stay SIMPLE";
+  }
+
+  // The fit check measures the payload against the LL plan's own channel count, not the SIMPLE
+  // plan's. A 64 KiB LL buffer gives an 8 KiB step and a 4 KiB payload per channel, and the LL plan
+  // recount lands on 2 channels, so the plan carries exactly 8 KiB. Selecting LL here needs both
+  // the recount (the SIMPLE plan's single channel would carry only 4 KiB) and the check's `<=`.
+  TEST(SendRecv, LegacyLLExtendsWhenLLPlanExactlyFits)
+  {
+    bool sawLLSend = false, sawLLRecv = false;
+    if (!RunLegacyLLSelectionScene("4096", "65536", "LL", sawLLSend, sawLLRecv))
+      GTEST_SKIP() << "Skipping... extended LL selection needs 2 GPUs.";
+    EXPECT_TRUE(sawLLSend) << "8 KiB send exactly filling the 2-channel LL plan should extend to legacy LL";
+    EXPECT_TRUE(sawLLRecv) << "8 KiB recv exactly filling the 2-channel LL plan should extend to legacy LL";
+  }
+
+  // Half the buffer of the case above: a 32 KiB LL buffer gives a 4 KiB step, and legacy LL spends
+  // half of every step on flag words, so the plan carries 2 KiB per channel and 4 KiB in total --
+  // short of the payload. This pins the step/2 payload conversion; dropping the halving would make
+  // the plan appear to carry 8 KiB and wrongly select LL.
+  TEST(SendRecv, LegacyLLStaysSimpleWhenLLPlanCarriesHalfThePayload)
+  {
+    bool sawSimpleSend = false, sawSimpleRecv = false;
+    if (!RunLegacyLLSelectionScene("4096", "32768", "Simple", sawSimpleSend, sawSimpleRecv))
+      GTEST_SKIP() << "Skipping... extended LL selection needs 2 GPUs.";
+    EXPECT_TRUE(sawSimpleSend) << "8 KiB send against a 4 KiB LL plan must stay SIMPLE";
+    EXPECT_TRUE(sawSimpleRecv) << "8 KiB recv against a 4 KiB LL plan must stay SIMPLE";
   }
 
   // NCCL_ALLOC_P2P_NET_LL_BUFFERS=0: exercises the branch of the net.cc staging-buffer allocation
