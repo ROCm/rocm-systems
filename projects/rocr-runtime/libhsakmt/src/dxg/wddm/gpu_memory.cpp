@@ -119,6 +119,9 @@ GpuMemory::~GpuMemory() {
   // Release the Lock2 pin before tearing down the allocation handles, since
   // DestroyAllocation invalidates the handles Unlock2 needs.
   UnlockSystemMemory();
+  // Unlock2 munmaps cpu_lock_addr_, not cpu_view_va_. Drop a live grant through the path
+  // that uncommits the view, or it outlives the allocation as a writable mapping.
+  if (cpu_view_va_ != nullptr) CpuUnmapFromVa(cpu_view_va_, desc_.size);
   CpuUnmap();
   // A peer view maps the owner's VA. The owner frees that reservation.
   if (owner_ == nullptr) {
@@ -401,6 +404,13 @@ ErrorCode GpuMemory::CreatePhysicalMemory() {
   assert(!IsVirtual() && NumChunks() > 0);
 
   const auto num_allocations = NumChunks();
+
+  // FreePhysicalMemory repoints at the single-element alloc_handle_ but leaves
+  // num_allocations_ alone, so reuse after a free would write N handles into one slot.
+  if (num_allocations > 1 && alloc_handles_ptr_ == &alloc_handle_) {
+    alloc_handles_ptr_ = new WinAllocationHandle[num_allocations];
+    memset(alloc_handles_ptr_, 0, num_allocations * sizeof(WinAllocationHandle));
+  }
   void *priv_drv_data;
   void *priv_alloc_data;
   int priv_drv_data_size;
@@ -420,26 +430,31 @@ ErrorCode GpuMemory::CreatePhysicalMemory() {
 
   const auto &device_info = GetDevice()->DeviceInfo();
 
-  // Host-accessible local mem: try GPU-local visible FB on large-BAR parts, fall back to GART.
-  // Some stacks refuse a lockable FB allocation outright: latch it instead of retrying forever.
-  static std::atomic<bool> visible_fb_refused(false);
-  const bool try_visible_fb =
-      IsLocal() && (desc_.mem_flags & Wkmi::kHostAccess) &&
-      GetDevice()->LocalVisibleHeapSize() != 0 &&
-      !visible_fb_refused.load(std::memory_order_relaxed);
+  // Host-accessible device memory wants lockable, CPU-visible FB; a KMD that refuses that
+  // combination gets GART instead, via the kSystem path. Deliberately not latched -- caching
+  // one refusal would demote every later allocation -- so skip the attempt entirely where
+  // there is no visible FB to land in.
+  const bool host_access_local = IsLocal() && (desc_.mem_flags & Wkmi::kHostAccess);
+  const int first_attempt =
+      (host_access_local && GetDevice()->LocalVisibleHeapSize() == 0) ? 1 : 0;
 
   auto status = ErrorCode::Success;
-  for (int attempt = 0; attempt < (try_visible_fb ? 2 : 1); ++attempt) {
-    uint32_t attempt_flags = desc_.mem_flags;
-    if (try_visible_fb && attempt == 0) attempt_flags |= Wkmi::kHostAccessVisibleFB;
+  for (int attempt = first_attempt; attempt < (host_access_local ? 2 : 1); ++attempt) {
+    // Attempt 1 requests wkmi's kSystem (GART) placement. desc_.domain stays kLocal: this is
+    // still device memory above, and hsaKmtMemoryCpuMapToVa gates the host grant on IsLocal().
+    const bool gart_fallback = (attempt == 1);
 
-    // SetAllocationInfo ORs flags in, so reset the private data before each attempt.
+    // SetAllocationInfo ORs flags into the descriptor, so reset the private data each attempt.
     memset(priv_drv_data, 0, total_size);
     Wkmi::FillinAllocPrivDrvData(priv_drv_data, priv_alloc_data_size);
 
     size_t size = desc_.size;
     uint64_t addr = desc_.gpu_addr;
     char *cpu_addr = static_cast<char *>(desc_.cpu_addr);
+    const auto wkmi_domain = gart_fallback ? Wkmi::AllocDomain::kSystem : desc_.domain;
+    // No pages of our own, so the KMD must allocate them (clears ExistingSysMem).
+    const uint32_t wkmi_flags =
+        gart_fallback ? (desc_.mem_flags | Wkmi::kKmdOwnedPages) : desc_.mem_flags;
 
     for (size_t i = 0; i < num_allocations; i++) {
 
@@ -447,11 +462,11 @@ ErrorCode GpuMemory::CreatePhysicalMemory() {
       size_t block_size = std::min(size, WDDMDevice::GpuMemoryChunkSize);
 
       if (IsUserMemory() || IsSystem()) {
-        Wkmi::SetAllocationInfo(priv_data, block_size, desc_.domain, 0, attempt_flags, desc_.engine_flag, device_info);
+        Wkmi::SetAllocationInfo(priv_data, block_size, wkmi_domain, 0, wkmi_flags, desc_.engine_flag, device_info);
         alloc_info[i].pSystemMem = static_cast<void *>(cpu_addr);
         cpu_addr += block_size;
       } else {
-        Wkmi::SetAllocationInfo(priv_data, block_size, desc_.domain, addr, attempt_flags, desc_.engine_flag, device_info);
+        Wkmi::SetAllocationInfo(priv_data, block_size, wkmi_domain, addr, wkmi_flags, desc_.engine_flag, device_info);
       }
 
       size -= block_size;
@@ -480,7 +495,7 @@ ErrorCode GpuMemory::CreatePhysicalMemory() {
       shared_info.domain = desc_.domain;
       shared_info.adapter_luid = desc_.adapter_luid;
       shared_info.flags = static_cast<uint32_t>(desc_.flags.reserved);
-      shared_info.mem_flags = attempt_flags;
+      shared_info.mem_flags = desc_.mem_flags;
       shared_info.pid = dxg_runtime->parent_pid;
       shared_info.gpu_addr = desc_.gpu_addr;
       args.pPrivateRuntimeData = &shared_info;
@@ -501,19 +516,23 @@ ErrorCode GpuMemory::CreatePhysicalMemory() {
       resource_ = args.hResource;
       is_phymem_created = 1;
       break;
+    } else if (!gart_fallback && host_access_local) {
+      // Expected where the KMD refuses lockable FB; the GART retry handles it. Report once
+      // so the demotion is visible. pr_err on purpose: pr_warn is a no-op under NDEBUG.
+      static std::atomic<bool> reported(false);
+      if (!reported.exchange(true, std::memory_order_relaxed))
+        pr_err("[alloc] lockable visible-FB placement refused (NTSTATUS=0x%08x, code=%d, "
+               "size=%zu, visible_fb=%llu); host-accessible device memory falls back to GART\n",
+               static_cast<unsigned>(raw), static_cast<int>(status), desc_.size,
+               static_cast<unsigned long long>(GetDevice()->LocalVisibleHeapSize()));
+    } else {
+      pr_err("[alloc] CreateAllocation failed: NTSTATUS=0x%08x code=%d domain=%d mem_flags=0x%x "
+             "size=%zu chunks=%zu gart_fallback=%d priv_drv=%d priv_alloc=%d\n",
+             static_cast<unsigned>(raw), static_cast<int>(status),
+             static_cast<int>(desc_.domain), static_cast<unsigned>(desc_.mem_flags),
+             desc_.size, num_allocations, static_cast<int>(gart_fallback),
+             priv_drv_data_size, priv_alloc_data_size);
     }
-
-    // The visible-FB placement is an optimization; on any failure retry with the known-good GART.
-    if (!(try_visible_fb && attempt == 0))
-      break;
-
-    // pr_err on purpose: pr_warn expands to nothing under NDEBUG. Reported once.
-    if (!visible_fb_refused.exchange(true, std::memory_order_relaxed))
-      pr_err("[host-alloc] visible-FB placement refused by KMD "
-             "(NTSTATUS=0x%08x, code=%d, size=%zu, visible_heap=%llu); "
-             "using GART for host-accessible device memory from here on\n",
-             static_cast<unsigned>(raw), static_cast<int>(status), desc_.size,
-             static_cast<unsigned long long>(GetDevice()->LocalVisibleHeapSize()));
   }
 
   free(priv_drv_data);
@@ -624,8 +643,11 @@ ErrorCode GpuMemory::CpuMap(void** out_cpu_addr) {
     return ErrorCode::Success;
   }
 
-  // The caller relocates the mapping, so drop any earlier one.
-  if (is_cpu_mapped_)
+  // Drop any earlier mapping. A relocated one lives at cpu_view_va_, which CpuUnmap() clears
+  // without unmapping -- that would strand it over memory the Lock2 below can reissue.
+  if (cpu_view_va_ != nullptr)
+    CpuUnmapFromVa(cpu_view_va_, desc_.size);
+  else if (is_cpu_mapped_)
     CpuUnmap();
 
   // Lock2 maps one handle, so chunks cannot form a contiguous CPU range.

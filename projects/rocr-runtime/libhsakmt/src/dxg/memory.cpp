@@ -258,7 +258,8 @@ HSAKMT_STATUS hsaKmtAllocMemoryAlignInternal(HSAuint32 PreferredNode,
   if (!MemFlags.ui32.CoarseGrain)
     create_info.mem_flags = Wkmi::kFineGrain;
 
-  /* VidMm refuses a Lockable FB allocation, so this forces the handle to GART: never add it. */
+  /* CreatePhysicalMemory asks for lockable visible FB first, then retries through the
+     kSystem (GART) path if the KMD refuses that placement. */
 #if defined(__linux__)  // WSL only: native Windows builds these same sources.
   if (MemFlags.ui32.NoAddress && MemFlags.ui32.HostAccess)
     create_info.mem_flags |= Wkmi::kHostAccess;

@@ -72,7 +72,15 @@ hsa_status_t Driver::ProtectHostMemory(const core::DriverMemoryHandle& handle, v
                                        bool* view_retained) {
   if (!rocr::os::ProtectMemory(va, size, PermissionsToMemProt(perms))) return HSA_STATUS_ERROR;
 
-  if (view_retained) *view_retained = true;
+  if (view_retained) {
+    /* POSIX mprotect(PROT_NONE) keeps the mapping; the Win32 path decommits, leaving no view
+       to unmap. Reporting it retained would strand host_mapped true on a dead mapping. */
+#if defined(_WIN32)
+    *view_retained = (perms != HSA_ACCESS_PERMISSION_NONE);
+#else
+    *view_retained = true;
+#endif
+  }
   return HSA_STATUS_SUCCESS;
 }
 

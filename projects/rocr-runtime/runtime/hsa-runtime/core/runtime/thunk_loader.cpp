@@ -637,8 +637,16 @@ LOAD_ERROR:
       HSAKMT_PFN(hsaKmtMemoryGetCpuAddr) = (HSAKMT_DEF(hsaKmtMemoryGetCpuAddr)*)(&hsaKmtMemoryGetCpuAddr);
       HSAKMT_PFN(hsaKmtGetAmdGPUDeviceFd) = (HSAKMT_DEF(hsaKmtGetAmdGPUDeviceFd)*)(&hsaKmtGetAmdGPUDeviceFd);
       HSAKMT_PFN(hsaKmtMemoryCpuMap) = (HSAKMT_DEF(hsaKmtMemoryCpuMap)*)(&hsaKmtMemoryCpuMap);
+#if defined(_WIN32)
+      // A WSL/DXG notion, bound through librocdxg on the dynamic branch. Taking the address
+      // here would fail to link if the native thunk does not export them; KfdDriver guards
+      // each call on a null pfn, exactly as for HSAKMT_STATUS_NOT_IMPLEMENTED.
+      HSAKMT_PFN(hsaKmtMemoryCpuMapToVa) = nullptr;
+      HSAKMT_PFN(hsaKmtMemoryCpuUnmapFromVa) = nullptr;
+#else
       HSAKMT_PFN(hsaKmtMemoryCpuMapToVa) = (HSAKMT_DEF(hsaKmtMemoryCpuMapToVa)*)(&hsaKmtMemoryCpuMapToVa);
       HSAKMT_PFN(hsaKmtMemoryCpuUnmapFromVa) = (HSAKMT_DEF(hsaKmtMemoryCpuUnmapFromVa)*)(&hsaKmtMemoryCpuUnmapFromVa);
+#endif
       HSAKMT_PFN(hsaKmtGetNodeWallclockFrequency) = (HSAKMT_DEF(hsaKmtGetNodeWallclockFrequency)*)(&hsaKmtGetNodeWallclockFrequency);
 
       DRM_PFN(amdgpu_device_initialize) = (DRM_DEF(amdgpu_device_initialize)*)(&amdgpu_device_initialize);
