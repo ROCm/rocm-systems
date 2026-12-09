@@ -5,6 +5,7 @@
  */
 
 #include <cstring>
+#include <optional>
 #include <type_traits>
 
 #include <hip/hip_runtime.h>
@@ -3091,6 +3092,24 @@ static bool validateBatchWaitSignal(const hipExtMemcpyWait* wait,
 }
 
 // ================================================================================================
+// Returns the ID of the device that runs a peer-to-peer copy of a batch: the stream device, else
+// the owner of either buffer. The device must reach both buffers.
+// Returns std::nullopt if no device reaches both buffers, so the copy needs the staged path.
+static std::optional<int> SelectPeerCopyDevice(hip::Stream& stream, amd::Memory& src,
+                                               amd::Memory& dst) {
+  const amd::Device& src_owner = *src.GetDeviceById();
+  const amd::Device& dst_owner = *dst.GetDeviceById();
+  for (int device_id :
+       {stream.DeviceId(), src.getUserData().deviceId, dst.getUserData().deviceId}) {
+    const amd::Device& device = *g_devices[device_id]->devices()[0];
+    if (device.CanAccessMemoryOf(src_owner) && device.CanAccessMemoryOf(dst_owner)) {
+      return device_id;
+    }
+  }
+  return std::nullopt;
+}
+
+// ================================================================================================
 hipError_t ihipValidateMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* sizesDst,
                                    hipExtMemcpyWait* waits, hipExtMemcpySignal* signals,
                                    size_t count, hipExtMemcpyAttributes* attrs,
@@ -3208,6 +3227,16 @@ struct BatchCopyRun {
   std::vector<std::vector<amd::BatchReadMemoryOp>> read_ops;
 };
 
+// A peer-to-peer entry of a batch that no device reaches on both sides, so the copy goes through
+// the staging buffer.
+struct StagedPeerCopy {
+  size_t index;
+  amd::Memory* src;
+  amd::Memory* dst;
+  size_t src_offset;
+  size_t dst_offset;
+};
+
 // A batch sorted into the operation lists of the devices whose queues will run it. An unordered
 // batch is a single run; an ordered one (any entry waits) is a sequence of runs, each of one kind
 // on one device, that must execute in order.
@@ -3215,6 +3244,7 @@ struct BatchCopyClassification {
   std::vector<BatchCopyRun> runs;
   bool ordered = false;
   std::vector<size_t> host_to_host_indices;
+  std::vector<StagedPeerCopy> staged_peer_copies;
 };
 
 // Classifies every entry of a batch that passed ihipValidateMemcpyBatch. Shared by the immediate
@@ -3443,7 +3473,22 @@ static hipError_t ClassifyMemcpyBatch(void** dsts, void** srcs, size_t* sizes, s
         case hipCopyBufferP2P: {
           int device_id;
           if (type == hipCopyBufferP2P) {
-            device_id = stream.DeviceId();
+            if (!srcMemories[i]->AllowPeerAccess() || !dstMemories[i]->AllowPeerAccess()) {
+              return fail(i, hipErrorInvalidValue);
+            }
+            const std::optional<int> peer_device_id =
+                SelectPeerCopyDevice(stream, *srcMemories[i], *dstMemories[i]);
+            if (!peer_device_id.has_value()) {
+              // The staged path copies linear bytes only and runs no wait or signal.
+              if ((copyFlags & kExtOpFlagMask) || hasWaitSignal ||
+                  stream.device().P2PStage() == nullptr) {
+                return fail(i, hipErrorNotSupported);
+              }
+              classification.staged_peer_copies.push_back(
+                  {i, srcMemories[i], dstMemories[i], srcOffsets[i], dstOffsets[i]});
+              break;
+            }
+            device_id = *peer_device_id;
           } else {
             const hipMemoryType src_memory_type = getMemoryType(srcMemories[i]);
             const hipMemoryType dst_memory_type = getMemoryType(dstMemories[i]);
@@ -3576,6 +3621,23 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
     }
   }
 
+  // Staging waits for the work queued on the stream, which may include an entry that waits on the
+  // data of a staged copy. So the staged copies run before the rest of the batch.
+  for (const StagedPeerCopy& copy : classification.staged_peer_copies) {
+    amd::Command* command = nullptr;
+    status = ihipMemcpyCommand(command, copy.dst, copy.src, sizes[copy.index], hipMemcpyDefault,
+                               stream, copy.dst_offset, copy.src_offset, isAsync);
+    if (status != hipSuccess) {
+      if (failIdx != nullptr) *failIdx = copy.index;
+      return status;
+    }
+    command->enqueue();
+    if (!isAsync) {
+      command->queue()->finishCommand(command);
+    }
+    command->release();
+  }
+
   amd::Command::EventWaitList marker_wait_list;
   amd::Command* stream_wait_cmd = stream.getLastQueuedCommand(true);
 
@@ -3646,8 +3708,10 @@ hipError_t ihipMemcpyBatchCreateCommands(void** dsts, void** srcs, size_t* sizes
 
   // A graph node is a set of commands on one stream. The two shapes the immediate path handles
   // outside that model - a CPU memcpy after draining the stream, and submissions to another
-  // device's null stream joined by a marker - have no equivalent here.
-  if (!classification.host_to_host_indices.empty()) {
+  // device's null stream joined by a marker - have no equivalent here. A peer-to-peer entry that
+  // the stream device cannot run, on a buffer owner or through the staging buffer, is rejected too.
+  if (!classification.host_to_host_indices.empty() ||
+      !classification.staged_peer_copies.empty()) {
     return hipErrorNotSupported;
   }
   const size_t stream_device = static_cast<size_t>(stream.DeviceId());
@@ -3897,9 +3961,23 @@ static hipError_t ihipMemcpy3DBatch(size_t numOps, struct hipMemcpy3DBatchOp* op
         break;
       }
       case hipCopyBufferP2P: {
-        const int device_id = hip_stream->DeviceId();
-        copy_ops_by_device[device_id].emplace_back(src_memory, dst_memory, src_rect, dst_rect,
-                                                   copy_region);
+        if (!src_memory->AllowPeerAccess() || !dst_memory->AllowPeerAccess()) {
+          *failIdx = i;
+          return hipErrorInvalidValue;
+        }
+        const std::optional<int> device_id =
+            SelectPeerCopyDevice(*hip_stream, *src_memory, *dst_memory);
+        if (device_id.has_value()) {
+          copy_ops_by_device[*device_id].emplace_back(src_memory, dst_memory, src_rect, dst_rect,
+                                                      copy_region);
+          break;
+        }
+        if (hip_stream->device().P2PStage() == nullptr) {
+          *failIdx = i;
+          return hipErrorNotSupported;
+        }
+        // The single-copy path stages the copy.
+        per_entry_copies.emplace_back(i, desc);
         break;
       }
       case hipHostToHost:

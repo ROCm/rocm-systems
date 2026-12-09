@@ -1272,6 +1272,11 @@ bool Device::disableP2P(amd::Device* ptrDev) {
   return true;
 }
 
+bool Device::CanAccessMemoryOf(const Device& owner) const {
+  const std::vector<Device*>& peers = owner.P2PAccessDevices();
+  return this == &owner || std::find(peers.begin(), peers.end(), this) != peers.end();
+}
+
 bool Device::UpdateStackSize(uint64_t stackSize) {
   if (stackSize > maxStackSize_) {
     return false;
