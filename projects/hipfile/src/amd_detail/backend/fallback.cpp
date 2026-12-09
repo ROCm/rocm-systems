@@ -264,15 +264,16 @@ Fallback::enqueueAsyncIo(IoType type, std::shared_ptr<IFile> file, std::shared_p
         *bytes_transferred_p = 0;
     }
 
-    if (*size_p == 0) {
-        return;
+    // A zero-byte request has no file IO stages, but it is still queued, so that its result is published
+    // at its place in the stream. It needs no bounce buffer or signal slot.
+    size_t chunk_count = 0;
+    if (limited_size > 0) {
+        stream->ensureSignalSlot();
+        stream->ensureAsyncBuffer();
+
+        size_t chunk_size = stream->asyncBufferSize();
+        chunk_count       = (limited_size + chunk_size - 1) / chunk_size;
     }
-
-    stream->ensureSignalSlot();
-    stream->ensureAsyncBuffer();
-
-    size_t chunk_size  = stream->asyncBufferSize();
-    size_t chunk_count = (limited_size + chunk_size - 1) / chunk_size;
 
     auto op = std::shared_ptr<AsyncOpFallback>(new AsyncOpFallback(
         type, std::move(file), buffer, stream, size_p, file_offset_p, buffer_offset_p, bytes_transferred_p));

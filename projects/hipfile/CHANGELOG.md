@@ -35,6 +35,7 @@
 
 ### Fixed
 
+* A zero-byte `hipFileReadAsync()` or `hipFileWriteAsync()` on the fallback path now writes its result when the stream reaches the request, like any other transfer. Previously, it wrote the result when the request was submitted, so earlier work on the stream that used the same result variable could overwrite it.
 * `hipFileWriteAsync()` on the fallback path now flushes the file with `fdatasync()` after the last chunk is written, before the stream is released. Previously, the stream could report the write as finished while the data was still in the page cache, and a writeback error was not reported.
 * `hipFileReadAsync()` and `hipFileWriteAsync()` on the fallback path now work when the stream's device is not the calling thread's current device. Previously, queuing the transfer failed with a HIP error.
 * `hipFileReadAsync()`, `hipFileWriteAsync()`, `hipFileStreamRegister()`, and `hipFileStreamDeregister()` no longer crash when given `hipStreamLegacy`. hipFile now treats it as the default stream, like a null stream handle and `hipStreamPerThread`: asynchronous I/O on it runs synchronously, and registering or deregistering it does nothing and returns success.

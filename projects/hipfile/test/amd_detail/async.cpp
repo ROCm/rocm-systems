@@ -891,6 +891,81 @@ TEST_P(FallbackAsyncIO, failoverPartialEnqueueRethrows)
     std::this_thread::sleep_for(500ms);
 }
 
+// What a zero-byte request needs from the mocks: an op, but no bounce buffer and no file IO stages.
+static void *
+expectZeroByteOp(StrictMock<MHip> &mhip, StrictMock<MBuffer> &mbuffer, StrictMock<MStream> &mstream)
+{
+    auto op_data = malloc(sizeof(AsyncOpFallback));
+    EXPECT_CALL(mbuffer, getLength).WillOnce(Return(1024 * 1024));
+    EXPECT_CALL(mbuffer, getGpuId).Times(AnyNumber()).WillRepeatedly(Return(0));
+    EXPECT_CALL(mbuffer, getBuffer).WillOnce(Return(reinterpret_cast<hipStream_t>(0xBADBADBB)));
+    EXPECT_CALL(mstream, getHipDevice).WillOnce(Return(0));
+    EXPECT_CALL(mstream, getHipStream).Times(AnyNumber());
+    EXPECT_CALL(mstream, ensureAsyncBuffer).Times(0);
+    EXPECT_CALL(mstream, ensureSignalSlot).Times(0);
+    EXPECT_CALL(mstream, asyncBufferHostPtr).WillOnce(Return(nullptr));
+    EXPECT_CALL(mstream, asyncBufferDevPtr).WillOnce(Return(nullptr));
+    EXPECT_CALL(mstream, asyncBufferSize).WillOnce(Return(0));
+    EXPECT_CALL(mhip, hipHostMalloc).WillOnce(Return(op_data));
+    EXPECT_CALL(mhip, hipHostGetDevicePointer(Eq(op_data), _))
+        .WillOnce(Return(reinterpret_cast<void *>(0xDE000000)));
+    EXPECT_CALL(mhip, hipHostFree(Eq(op_data))).WillOnce([](void *ptr) { free(ptr); });
+    EXPECT_CALL(mhip, hipDeviceGetAttribute).WillOnce(Return(1024));
+    EXPECT_CALL(mhip, hipLaunchKernel).Times(0);
+    return op_data;
+}
+
+// A zero-byte request is still queued, so that its result is published at its place in the stream, after
+// whatever earlier work on the stream wrote to the same result.
+TEST_P(FallbackAsyncIO, zeroByteResultIsPublishedInStreamOrder)
+{
+    size = 0;
+    EXPECT_CALL(*mstream, fixedIOSize).Times(AnyNumber()).WillRepeatedly(Return(true));
+    EXPECT_CALL(*mstream, fixedFileOffset).Times(AnyNumber()).WillRepeatedly(Return(true));
+    EXPECT_CALL(*mstream, fixedBufferOffset).Times(AnyNumber()).WillRepeatedly(Return(true));
+    auto op_data = expectZeroByteOp(mhip, *mbuffer, *mstream);
+    // NOLINTNEXTLINE(clang-analyzer-unix.Malloc): freed via mocked hipHostFree on cleanup
+    ASSERT_NE(op_data, nullptr);
+    // The cleanup stage is the whole chain.
+    EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_cleanup), _));
+
+    Fallback().async_io(io_type, mfile, mbuffer, &size, &file_offset, &buffer_offset, &bytes_written,
+                        mstream);
+
+    // An earlier transfer on the stream that shares the result finishes and writes its own count.
+    bytes_written = 4096;
+    // Then this request's cleanup stage runs.
+    async_io_cleanup(op_data);
+    ASSERT_EQ(bytes_written, 0);
+    std::this_thread::sleep_for(500ms);
+}
+
+// With a size that isn't fixed at submission, a request that was zero bytes then can't grow later.
+TEST_P(FallbackAsyncIO, zeroByteRequestRejectsALargerSizeSetLater)
+{
+    size = 0;
+    EXPECT_CALL(*mstream, fixedIOSize).Times(AnyNumber()).WillRepeatedly(Return(false));
+    EXPECT_CALL(*mstream, fixedFileOffset).Times(AnyNumber()).WillRepeatedly(Return(true));
+    EXPECT_CALL(*mstream, fixedBufferOffset).Times(AnyNumber()).WillRepeatedly(Return(true));
+    auto op_data = expectZeroByteOp(mhip, *mbuffer, *mstream);
+    // NOLINTNEXTLINE(clang-analyzer-unix.Malloc): freed via mocked hipHostFree on cleanup
+    ASSERT_NE(op_data, nullptr);
+    {
+        ::testing::InSequence seq;
+        EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_bind_params), _));
+        EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_cleanup), _));
+    }
+
+    Fallback().async_io(io_type, mfile, mbuffer, &size, &file_offset, &buffer_offset, &bytes_written,
+                        mstream);
+
+    size = 4096;
+    async_io_bind_params(op_data);
+    async_io_cleanup(op_data);
+    ASSERT_EQ(bytes_written, -hipFileInvalidValue);
+    std::this_thread::sleep_for(500ms);
+}
+
 TEST_P(FallbackAsyncIO, chunkFileIoHoldsStreamOnWaitValue)
 {
     uint64_t slot{0};
