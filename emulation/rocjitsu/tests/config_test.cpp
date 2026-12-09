@@ -9674,6 +9674,39 @@ TEST(ConfigLoaderTest, WgpComputeUnitsBelongToTheirShaderEngine) {
   }
 }
 
+TEST(ConfigLoaderTest, WgpComputeUnitsCountTowardTheAdvertisedCwsrCapacity) {
+  // An XCD advertising two CUs accepts two single-CU WGPs but not three, the
+  // same way in validation and loading.
+  for (const uint32_t num_wgps : {2u, 3u}) {
+    SCOPED_TRACE(num_wgps);
+    std::string wgps;
+    for (uint32_t index = 0; index < num_wgps; ++index) {
+      wgps += (index ? "," : "") + wgp("wgp" + std::to_string(index), "cu" + std::to_string(index));
+    }
+    const std::string json = R"({"num_threads":1,"vm":{"arch":"cdna5","gpu":{"device":{
+        "gfx_target_version":120500,"num_sdma_engines":0,"simd_count":8,"simd_per_cu":4,
+        "num_shader_engines":1,"num_shader_arrays_per_engine":1,"num_cu_per_sh":2}}},
+      "topology":{"root":{"name":"soc","type":"soc","children":[
+        {"name":"vram","type":"gpu_memory"},
+        {"name":"xcd0","type":"xcd","children":[
+          {"name":"l2","type":"l2_cache"},
+          {"name":"cp","type":"command_processor"},
+          {"name":"se0","type":"shader_engine","children":[)" +
+                             wgps + "]}]}]}}}";
+    util::StringDiagnostic validated;
+    const bool valid = validate_json(json, validated).succeeded();
+    util::StringDiagnostic loaded;
+    const bool loads =
+        config::load_config_from_string(json, kEmbeddedSchema, loaded.emitter()).succeeded();
+    EXPECT_EQ(valid, num_wgps == 2) << validated.message();
+    EXPECT_EQ(loads, num_wgps == 2) << loaded.message();
+    if (num_wgps == 3) {
+      EXPECT_EQ(validated.message(), "CWSR CU count exceeds advertised device CU capacity");
+      EXPECT_EQ(loaded.message(), validated.message());
+    }
+  }
+}
+
 TEST(ConfigLoaderTest, WgpDeclarationErrorsMatchInValidationAndLoading) {
   const std::pair<std::string, std::string> cases[] = {
       {wgp_topology(wgp("wgp0", "cu[1:4]")), "soc.xcd0.se1.wgp0: a wgp holds one or two compute "
