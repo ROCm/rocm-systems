@@ -520,6 +520,27 @@ collected in the following table.
         | Default: ``16``
         | ``0``: No lower bound.
 
+    * - | ``RCCL_HOST_HIER_ALLREDUCE``
+        | Runs ``ncclAllReduce`` as a ReduceScatter within each physical host,
+          an AllReduce across hosts, and an AllGather within each host. Hosts
+          are told apart by host hash, so this also works where a scale-up
+          fabric reports the whole job as one node. Each stage picks its own
+          algorithm. Needs the same number of ranks, at least two, on every
+          host, a count divisible by that number, and a built-in reduction
+          operation (``ncclAvg`` only on floating-point types). It is not used
+          inside a group or a graph capture, while ``NCCL_ALGO`` is set, or
+          while a backend is forced. The first eligible call splits the
+          communicator, so all ranks must use the same value.
+      - | ``-1``: Auto (default). On gfx1250 when every rank is in one MNNVL
+          clique and the communicator set up DDA fabric (communicators made
+          by ``ncclCommSplit`` do not), used for ``ncclFloat32`` ``ncclSum``
+          on buffers outside registered windows, with eight ranks per host on
+          the DPX tuning table and these message sizes: above 1 MiB to 16 MiB
+          and 64 to 128 MiB on two hosts, 2 to 256 MiB on four hosts, and 2 to 512 MiB on
+          eight hosts. Not used with other host counts.
+        | ``0``: Disabled.
+        | ``1``: Enabled for every eligible AllReduce.
+
     * - | ``NCCL_TREE_COMPACT``
         | Builds the inter-node trees with a half-interleave node remapping.
           Intended for jobs whose nodes are ordered by network domain. Both
@@ -894,6 +915,11 @@ internal slot.
           of an AINIC. Applies only to AINIC with the ``IB-CAST`` transport.
           With QP sharing enabled, the sharing groups choose the pipeline in
           place of the per-channel assignment of ``0`` and ``1``.
+        | With every value except ``2``, RMA comms, which carry GIN proxy
+          traffic over one QP each, pick their pipelines apart from all other
+          QPs: each connection of a GIN context moves to the next pipeline,
+          separately for send and receive QPs, so the peers of one context use
+          every pipeline.
       - | ``0``: Pin each channel's send QPs, and separately its receive QPs,
           to one pipeline per device, alternating pipelines as each is first
           used (default).
@@ -902,9 +928,8 @@ internal slot.
         | ``2``: Leave the pipeline choice to the driver.
         | ``3``: Split each connection across both pipelines. The default
           ``NCCL_IB_QPS_PER_CONNECTION`` of 2 is enough. Splitting is lost with
-          ``NCCL_IB_QPS_PER_CONNECTION=1`` or ``RCCL_IB_QPS_PER_P2P=1``, and on
-          RMA comms, which use one QP; every QP of a channel then uses the same
-          pipeline.
+          ``NCCL_IB_QPS_PER_CONNECTION=1`` or ``RCCL_IB_QPS_PER_P2P=1``; every
+          QP of a channel then uses the same pipeline.
         | Other values log a warning and fall back to ``0``.
 
     * - | ``NCCL_NCHANNELS_PER_NET_PEER``
@@ -1780,6 +1805,18 @@ threshold table introduced for gfx1250.
       - | ``0``: Resolved from the per-arch table at runtime (default).
         | ``N``: Use ``N`` threads per block, overriding the table. ``N`` must be a
           multiple of 32 from 32 to 1024. Pre-table default: ``512``.
+
+    * - | ``RCCL_DDA_LL128_AG_ASYNC_WIRE_MIN_BYTES``
+        | Payload bytes per block from which the DDA LL128 ``ncclAllGather`` stages
+          its wire slices in LDS and sends them with gfx1250 async LDS stores. A
+          block's payload is the per-rank bytes times ``nRanks - 1``, divided by the
+          blocks in the launch grid. Only gfx1250 communicators with one LL128 warp
+          per wavefront (wave32) and 512-thread blocks stage; they take two 2 KiB
+          windows per warp of dynamic LDS. This is a byte threshold, not the on/off
+          switch ``RCCL_DDA_LL128_ASYNC_WIRE``, which applies to ``ncclAllReduce`` only.
+      - | ``81920``: Stage from 80 KiB of payload per block (default).
+        | ``0`` or negative: Never stage.
+        | ``N`` (bytes): Stage from ``N`` bytes of payload per block.
 
     * - | ``RCCL_DDA_LL128_ASYNC_WIRE``
         | Opts in to the LDS-staged writer for the DDA LL128 two-shot ``ncclAllReduce``

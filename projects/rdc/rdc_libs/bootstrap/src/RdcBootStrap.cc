@@ -604,6 +604,9 @@ rdc_status_t rdc_policy_set(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
 
 rdc_status_t rdc_policy_get(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id, uint32_t* count,
                             rdc_policy_t policies[RDC_MAX_POLICY_SETTINGS]) {
+  if (!count || !policies) {
+    return RDC_ST_BAD_PARAMETER;  // a NULL argument, not a bad handle
+  }
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }

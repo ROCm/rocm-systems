@@ -977,6 +977,42 @@ graph:
   Unit_hipGraphBatchMemOpNodeGetParams_NegativeTsts:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphMemcpyBatchNode_Positive_Basic:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphMemcpyBatchNode_Positive_GetParams:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphMemcpyBatchNode_Positive_CaptureJoinedStream:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphMemcpyBatchNode_Positive_DisabledCopies:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphMemcpyBatchNode_Positive_DisabledCopyAtAttributeBoundary:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphMemcpyBatchNode_Positive_NodeSetParams:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphMemcpyBatchNode_Positive_ExecNodeSetParams:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphMemcpyBatchNode_Positive_ExecUpdate:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphMemcpyBatchNode_Negative_Parameters:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphMemcpyBatchNode_Positive_DebugDotPrint:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphNodeGetParams_Positive_NodeTypes:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphNodeGetParams_Negative_Parameters:
+    <<: *level_default
+    tags: [node]
   Unit_hipDrvGraphExecMemcpyNodeSetParams_Negative:
     <<: *level_default
     tags: [exec]
