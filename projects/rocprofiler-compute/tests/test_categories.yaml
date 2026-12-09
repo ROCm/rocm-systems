@@ -21,7 +21,6 @@ test_categories:
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
       - test_metric_views_loader
       - test_analysis_views
       - test_parser
@@ -110,7 +109,6 @@ test_categories:
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
     rocprofiler_compute_ci_exclude:
       - test_profile_live_attach_detach
       - test_counter_grouping_inspector
@@ -123,7 +121,6 @@ test_categories:
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
     labels:
       - "quick"
       - "pre-commit"
@@ -157,7 +154,6 @@ test_categories:
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
       - test_metric_views_loader
       - test_analysis_views
       - test_parser
@@ -263,7 +259,6 @@ test_categories:
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
     rocprofiler_compute_ci_exclude:
       - test_profile_live_attach_detach
       - test_counter_grouping_inspector
@@ -276,7 +271,6 @@ test_categories:
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
     labels:
       - "standard"
       - "pr"
@@ -318,7 +312,6 @@ test_categories:
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
       - test_metric_views_loader
       - test_analysis_views
       - test_parser
@@ -424,7 +417,6 @@ test_categories:
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
     rocprofiler_compute_ci_exclude:
       - test_profile_live_attach_detach
       - test_counter_grouping_inspector
@@ -437,7 +429,6 @@ test_categories:
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
     labels:
       - "comprehensive"
       - "nightly"
@@ -479,7 +470,6 @@ test_categories:
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
       - test_metric_views_loader
       - test_analysis_views
       - test_parser
@@ -585,7 +575,6 @@ test_categories:
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
     rocprofiler_compute_ci_exclude:
       - test_profile_live_attach_detach
       - test_counter_grouping_inspector
@@ -598,7 +587,6 @@ test_categories:
       - test_hash_checker
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
     labels:
       - "full"
       - "weekly"

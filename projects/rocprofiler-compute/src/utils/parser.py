@@ -19,7 +19,6 @@ from pc_sampling.pc_sampling_analysis import (
 from rocprof_compute_soc.metric_views.loader import (
     MetricIdMap,
     check_block_args,
-    selected_panel_ids,
     selected_view_ids,
 )
 from utils import schema
@@ -31,7 +30,6 @@ from utils.utils_analysis import pass_tables_on_rows
 from utils.utils_common import (
     MEMBW_ANALYSIS_PANEL_ID,
     SUPPORTED_FIELD,
-    convert_metric_id_to_panel_info,
     expand_placeholder_ranges,
     format_table_id,
     metric_ids_by_name,
@@ -67,10 +65,11 @@ def build_dfs(
     profiling_config: dict[str, Any],
     arch: Optional[str] = None,
 ) -> None:
-    """Build a dataframe template for each table in each panel. Analyze -b
-    overrides the -b that the workload saved, and tables that fail the filter are
-    left out of arch_configs.dfs. A block alias selects its block, and a metric id
-    such as compute.salu_util selects each metric that shows it.
+    """Build a dataframe template for each table in each panel. The selection that
+    profile saved (-b or --set) picks the metrics, unless analyze -b replaces it.
+    Tables that fail the filter are left out of arch_configs.dfs. A block alias
+    selects its block, and a metric id such as compute.salu_util selects each metric
+    that shows it.
     """
 
     simple_box = {
@@ -86,17 +85,11 @@ def build_dfs(
     dfs_expressions: dict[int, list[str]] = {}
 
     id_map = MetricIdMap.for_arch(arch) if arch else None
-    user_metric_filter: Optional[list[str]] = None
-    profile_panel_filter: set[int] = set()
     if filter_metrics and arch:
         check_block_args(filter_metrics, arch)
-        user_metric_filter = selected_view_ids(filter_metrics, arch)
-    elif filter_metrics:
-        user_metric_filter = list(map(str, filter_metrics))
-    else:
-        profile_panel_filter = selected_panel_ids(
-            profiling_config.get("filter_blocks", []), arch
-        )
+    block_args = filter_metrics or profiling_config.get("filter_blocks", [])
+    # A saved selection with no metric left in the views selects every block.
+    user_metric_filter = selected_view_ids(block_args, arch) or None
 
     arch_configs.panel_configs = expand_placeholder_ranges(
         arch_configs.panel_configs, sys_info
@@ -120,7 +113,6 @@ def build_dfs(
                         simple_box=simple_box,
                         panel_id=panel_id,
                         user_metric_filter=user_metric_filter,
-                        profile_panel_filter=profile_panel_filter,
                         id_map=id_map,
                     )
                     # Filter excluded every metric in this panel; skip the empty table.
@@ -134,7 +126,6 @@ def build_dfs(
                         panel_id=panel_id,
                         data_source_idx=file_data_source_idx,
                         user_metric_filter=user_metric_filter,
-                        profile_panel_filter=profile_panel_filter,
                     ):
                         continue
                     if data_config.get("columnwise"):
@@ -161,7 +152,6 @@ def _metric_passes_filter(
     panel_id: int,
     data_source_idx: str,
     user_metric_filter: Optional[list[str]],
-    profile_panel_filter: set[int],
 ) -> bool:
     """Return True if a metric or table identified by metric_id passes the
     active filter. metric_id is the file-level id for raw_csv / pc_sampling
@@ -169,18 +159,13 @@ def _metric_passes_filter(
     """
     if panel_id <= 100 or data_source_idx == "0":
         return True
-    if user_metric_filter is None and not profile_panel_filter:
+    if user_metric_filter is None:
         return True
-    if user_metric_filter and (
+    return (
         metric_id in user_metric_filter
         or data_source_idx in user_metric_filter
         or str(panel_id // 100) in user_metric_filter
-    ):
-        return True
-    if profile_panel_filter:
-        file_id, _, _ = convert_metric_id_to_panel_info(metric_id)
-        return int(file_id) in profile_panel_filter
-    return False
+    )
 
 
 def _build_metric_table_df(
@@ -188,7 +173,6 @@ def _build_metric_table_df(
     simple_box: dict[str, list[str]],
     panel_id: int,
     user_metric_filter: Optional[list[str]],
-    profile_panel_filter: set[int],
     id_map: Optional[MetricIdMap],
 ) -> tuple[pd.DataFrame, list[str]]:
     """Build the metric_table dataframe and its list of formula strings for
@@ -224,7 +208,6 @@ def _build_metric_table_df(
             panel_id=panel_id,
             data_source_idx=table_data_source_idx,
             user_metric_filter=user_metric_filter,
-            profile_panel_filter=profile_panel_filter,
         ):
             continue
 
