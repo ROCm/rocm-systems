@@ -608,6 +608,7 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_InPlaceTakesTheInPlaceOneShot) {
     EXPECT_EQ(RunOneLLOn(kSendbuff, kRecvbuff, 64, ncclFloat32).kernel, kernels.first) << "nRanks " << nRanks;
   }
   // Overlapping but distinct buffers are not an in-place call.
+  comm().nRanks = 8;
   void* shifted = static_cast<char*>(kRecvbuff) + 16;
   EXPECT_EQ(RunOneLLOn(kRecvbuff, shifted, 64, ncclFloat32).kernel, (LLOneShot<float, 8>()));
 }

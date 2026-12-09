@@ -87,6 +87,12 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllGatherIpc all_gather/dda-all-
   KERNELS
   SOURCES ${_MICRO_DDA_COLL_SOURCES})
 
+rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllGatherIpcLl all_gather/dda-all-gather-ipc-ll-test.cc
+  KERNELS
+  SOURCES
+    ${_MICRO_DDA_COLL_SOURCES}
+    ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
+
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllReduceFabric all_reduce/dda-all-reduce-fabric-test.cc
   KERNELS
   SOURCES ${_MICRO_DDA_COLL_SOURCES})
@@ -104,6 +110,12 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllReduceFabricLl128 all_reduce/
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllReduceIpc all_reduce/dda-all-reduce-ipc-test.cc
   KERNELS
   SOURCES ${_MICRO_DDA_COLL_SOURCES})
+
+rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllReduceIpcLl all_reduce/dda-all-reduce-ipc-ll-test.cc
+  KERNELS
+  SOURCES
+    ${_MICRO_DDA_COLL_SOURCES}
+    ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAlltoallFabric alltoall/dda-alltoall-fabric-test.cc
   KERNELS
@@ -125,6 +137,12 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAlltoallIpc alltoall/dda-alltoal
   KERNELS
   SOURCES ${_MICRO_DDA_COLL_SOURCES})
 
+rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAlltoallIpcLl alltoall/dda-alltoall-ipc-ll-test.cc
+  KERNELS
+  SOURCES
+    ${_MICRO_DDA_COLL_SOURCES}
+    ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
+
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaBroadcastFabricLl broadcast/dda-broadcast-fabric-ll-test.cc
   KERNELS
   SOURCES ${_MICRO_DDA_COLL_SOURCES})
@@ -134,6 +152,10 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaBroadcastFabricLl128 broadcast/d
   SOURCES
     ${_MICRO_DDA_COLL_SOURCES}
     ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
+
+rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaBroadcastIpcLl broadcast/dda-broadcast-ipc-ll-test.cc
+  KERNELS
+  SOURCES ${_MICRO_DDA_COLL_SOURCES})
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaReduceScatterFabric reduce_scatter/dda-reduce-scatter-fabric-test.cc
   KERNELS
@@ -154,6 +176,12 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaReduceScatterFabricLl128
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaReduceScatterIpc reduce_scatter/dda-reduce-scatter-ipc-test.cc
   KERNELS
   SOURCES ${_MICRO_DDA_COLL_SOURCES})
+
+rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaReduceScatterIpcLl reduce_scatter/dda-reduce-scatter-ipc-ll-test.cc
+  KERNELS
+  SOURCES
+    ${_MICRO_DDA_COLL_SOURCES}
+    ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaFabricGpuBarrier fabric/fabric-gpu-barrier-test.cc
   SOURCES
