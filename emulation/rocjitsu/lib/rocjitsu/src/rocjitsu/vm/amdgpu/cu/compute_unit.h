@@ -2418,6 +2418,9 @@ inline void
 InstructionComputeUnitView::report_tensor_dma_issue(const TensorDmaIssueObservation &issue) {
   raw_cu().plugin_group().onAmdgpuTensorDmaIssued(issue, raw_wavefront());
 }
+inline void InstructionComputeUnitView::report_lds_destination_written(const Instruction &inst) {
+  raw_cu().plugin_group().onAmdgpuLdsDestinationWritten(inst, raw_wavefront());
+}
 inline bool InstructionComputeUnitView::observes_lds_barrier_arrival() const {
   return raw_cu().plugin_group().observes_lds_barrier_arrival(raw_wavefront());
 }
