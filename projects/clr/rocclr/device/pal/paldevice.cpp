@@ -2034,17 +2034,28 @@ bool Device::unbindExternalDevice(uint flags, void* const pDevice[], void* pCont
 }
 
 bool Device::canAllocateBacking(uint64_t size, bool host) const {
-  size_t freeMemory[2] = {};
-  uint64_t sharedUsage = std::numeric_limits<uint64_t>::max();
   if (!PAL_ADMISSION_CHECK || !amd::IS_HIP || !settings().apuSystem_ ||
-      !settings().alwaysResident_ || !heapInitComplete_ ||
-      !globalFreeMemory(freeMemory, &sharedUsage)) {
+      !settings().alwaysResident_ || !heapInitComplete_) {
     return true;
   }
-  uint64_t available = static_cast<uint64_t>(freeMemory[0]) * Ki;
-  if (host && sharedUsage != std::numeric_limits<uint64_t>::max()) {
-    const uint64_t hostFree = (gartCredit_ > sharedUsage) ? gartCredit_ - sharedUsage : 0;
-    available = std::min(available, hostFree);
+  const auto availableBytes = [this, host]() -> uint64_t {
+    size_t freeMemory[2] = {};
+    uint64_t sharedUsage = std::numeric_limits<uint64_t>::max();
+    if (!globalFreeMemory(freeMemory, &sharedUsage)) {
+      return std::numeric_limits<uint64_t>::max();
+    }
+    uint64_t available = static_cast<uint64_t>(freeMemory[0]) * Ki;
+    const uint64_t cache = resourceCache().cacheSize();
+    available = (available > cache) ? available - cache : 0;
+    if (host && sharedUsage != std::numeric_limits<uint64_t>::max()) {
+      const uint64_t hostFree = (gartCredit_ > sharedUsage) ? gartCredit_ - sharedUsage : 0;
+      available = std::min(available, hostFree);
+    }
+    return available;
+  };
+  uint64_t available = availableBytes();
+  if (size > available && resourceCache().free()) {
+    available = availableBytes();
   }
   if (size > available) {
     LogPrintfError("%s backing admission: %llu bytes exceed available %llu bytes",
@@ -2102,7 +2113,8 @@ bool Device::globalFreeMemory(size_t* freeMemory, uint64_t* sharedUsage) const {
       os_cached = resourceCache().cacheSize();
       uint64_t localUsage = 0;
       uint64_t gpuSharedUsage = 0;
-      if (amd::Os::getGpuMemUsage(properties().osProperties.luidHighPart,
+      if ((sharedUsage != nullptr || PAL_REPORT_ADAPTER_MEMORY) &&
+          amd::Os::getGpuMemUsage(properties().osProperties.luidHighPart,
                                   properties().osProperties.luidLowPart, &localUsage,
                                   &gpuSharedUsage)) {
         os_alloced = std::max<Pal::gpusize>(os_alloced, localUsage + gpuSharedUsage);

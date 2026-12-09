@@ -555,8 +555,16 @@ size_t Os::getPhysicalMemSize() {
 
 bool Os::getGpuMemUsage(int32_t luidHighPart, uint32_t luidLowPart, uint64_t* localUsage,
                         uint64_t* sharedUsage) {
-  static const auto query = reinterpret_cast<PFND3DKMT_QUERYSTATISTICS>(
-      GetProcAddress(GetModuleHandleW(L"gdi32.dll"), "D3DKMTQueryStatistics"));
+  static const auto query = []() {
+    const auto entry = reinterpret_cast<PFND3DKMT_QUERYSTATISTICS>(GetProcAddress(
+        LoadLibraryExW(L"gdi32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32),
+        "D3DKMTQueryStatistics"));
+    if (entry == nullptr) {
+      ClPrint(amd::LOG_WARNING, amd::LOG_INIT,
+              "D3DKMTQueryStatistics is unavailable, adapter memory usage is not queried");
+    }
+    return entry;
+  }();
   if (query == nullptr) {
     return false;
   }

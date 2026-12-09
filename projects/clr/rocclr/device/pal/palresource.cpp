@@ -83,7 +83,7 @@ GpuMemoryReference* GpuMemoryReference::Create(const Device& dev,
 // ================================================================================================
 GpuMemoryReference* GpuMemoryReference::Create(const Device& dev,
                                                const Pal::PinnedGpuMemoryCreateInfo& createInfo) {
-  if (!dev.canAllocateBacking(createInfo.size)) return nullptr;
+  if (!dev.canAllocateBacking(createInfo.size, true)) return nullptr;
   Pal::Result result;
   size_t gpuMemSize = dev.iDev()->GetPinnedGpuMemorySize(createInfo, &result);
   if (result != Pal::Result::Success) {
