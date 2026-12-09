@@ -123,23 +123,25 @@ int half_exponent(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags
     return RJ_ARITH_SUCCESS;
   }
   if constexpr (Ldexp) {
-    // V4's integer scaling also beats the older Loose AVX2 widening route.
+    // Integer scaling beats the older Loose AVX2 widening route on both v3 and v4.
     if (rocjitsu::arith::is_exact(flags) || (flags & RJ_ARITH_FP_ROUND_MASK) ||
-        rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+        rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       // gfx11 exact semantics keep signaling NaNs when IEEE is clear.
       const bool quiet_snan = force_quiet_snan || !rdna3 || (flags & RJ_ARITH_FP_IEEE_MODE) ||
                               !rocjitsu::arith::is_exact(flags);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
       if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
-        rocjitsu::arith::half_ldexp_exact_x86_64_v4(flags, exec_mask, uint32_t(instruction_flags),
-                                                    d[0], a[0], b[0], quiet_snan);
+        rocjitsu::arith::half_ldexp_exact_x86_64_v4(
+            rocjitsu::arith::pack_ldexp_flags(flags, quiet_snan), exec_mask,
+            uint32_t(instruction_flags), d[0], a[0], b[0]);
         return RJ_ARITH_SUCCESS;
       }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
       if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
-        rocjitsu::arith::half_ldexp_exact_x86_64_v3(flags, exec_mask, uint32_t(instruction_flags),
-                                                    d[0], a[0], b[0], quiet_snan);
+        rocjitsu::arith::half_ldexp_exact_x86_64_v3(
+            rocjitsu::arith::pack_ldexp_flags(flags, quiet_snan), exec_mask,
+            uint32_t(instruction_flags), d[0], a[0], b[0]);
         return RJ_ARITH_SUCCESS;
       }
 #endif
