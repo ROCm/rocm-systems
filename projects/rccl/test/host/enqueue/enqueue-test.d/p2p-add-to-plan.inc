@@ -683,11 +683,14 @@ struct A2aNetHintScene {
     }
     c->channels[0].peers = peerSlots.data();
 
+    // p2pTaskAppend (enqueue.cc:4308) always sets func to Send/Recv and carries the API in
+    // collAPI, so func must stay Send/Recv here. Setting it to the API too would let a gate
+    // that reads func instead of collAPI pass every test below.
     recvTask.collAPI = recvCollAPI;
-    recvTask.func = recvCollAPI;
+    recvTask.func = ncclFuncRecv;
     recvTask.root = 1;
     sendTask.collAPI = sendCollAPI;
-    sendTask.func = sendCollAPI;
+    sendTask.func = ncclFuncSend;
     sendTask.root = 1;
     // The queued ops are what the test reads; without this the transport declines them all.
     g_proxySaveOpJustInquire = true;
@@ -737,6 +740,13 @@ TEST_F(EnqueueMicrotest, AddP2pToPlan_SendRecv_ProxyOpsLeaveThePeerEnvelopeUndef
 // though its recv half is: the two halves of a p2p round are independent tasks and need not agree.
 TEST_F(EnqueueMicrotest, AddP2pToPlan_AlltoAllOnTheRecvHalfOnly_LeavesThePeerEnvelopeUndefined) {
   ExpectA2aEnvelope(ncclFuncAlltoAll, ncclFuncSend, NCCL_NET_ATTR_UNDEF, NCCL_NET_ATTR_UNDEF);
+}
+
+// The other half of that asymmetry: the send task alone decides, so an AlltoAll send half carries the
+// envelope even when the recv half is a plain Recv. A gate that required both halves would pass the
+// three cases above and fail only this one.
+TEST_F(EnqueueMicrotest, AddP2pToPlan_AlltoAllOnTheSendHalfOnly_ProxyOpsCarryThePeerEnvelope) {
+  ExpectA2aEnvelope(ncclFuncSend, ncclFuncAlltoAll, /*expectMin=*/2, /*expectMax=*/5);
 }
 
 // Protocol-specific channel planning end to end (enqueue.cc:1662, :1691, :1780). The plan the

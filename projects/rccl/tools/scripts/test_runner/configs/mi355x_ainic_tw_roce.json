@@ -626,6 +626,9 @@
 
     "a2a_net_peer_envelope": {
       "extends": "gtest_base",
+      "num_ranks": 16,
+      "num_nodes": 2,
+      "num_gpus": 8,
       "timeout": 300,
       "description": "AlltoAll NET receive-peer hint envelope (comm->p2pA2a{Min,Max}Peers) on a real two-node communicator, which is the only place the envelope is derived from a real schedule rather than hand-built comm state. Also runs a real AlltoAll over the NET path on the communicator that carries it. No bandwidth assertion: every in-tree setNetAttr is a no-op stub, so the hint cannot move throughput on an in-tree path.",
       "tests": [
@@ -635,9 +638,9 @@
           "test_filter": "A2aNetPeerEnvelopeMPITest.MultiNode_EnvelopeIsPositiveOrderedAndBounded"
         },
         {
-          "name": "A24_A2aEnvelope_AlltoAllStillCorrect",
-          "description": "The collective the hint exists for runs correctly over the NET path on the communicator carrying the envelope.",
-          "test_filter": "A2aNetPeerEnvelopeMPITest.MultiNode_CommunicatorWithEnvelopeRunsAlltoAllCorrectly"
+          "name": "A24_A2aEnvelope_AlltoAllSmokeOverNetPath",
+          "description": "Smoke only: a real AlltoAll over the NET path on a communicator carrying an envelope. Asserts the collective, not the envelope - every in-tree setNetAttr is a no-op stub.",
+          "test_filter": "A2aNetPeerEnvelopeMPITest.MultiNode_AlltoAllOverTheNetPathIsCorrect"
         }
       ]
     },

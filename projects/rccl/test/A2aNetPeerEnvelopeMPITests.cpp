@@ -135,11 +135,17 @@ TEST_F(A2aNetPeerEnvelopeMPITest, MultiNode_EnvelopeIsPositiveOrderedAndBounded)
     // group is remote the minimum is positive.
     ASSERT_MPI_TRUE(min_peers > 0);
     ASSERT_MPI_TRUE(max_peers >= min_peers);
-    ASSERT_MPI_TRUE(max_peers <= comm->nRanks);
+    // Only remote ranks are NET receive peers, and PXN only aggregates them further, so the
+    // envelope cannot reach the local ranks. This is the bound that fails if the NET
+    // classification is inverted and local groups start being counted.
+    ASSERT_MPI_TRUE(max_peers <= comm->nRanks - comm->localRanks);
 }
 
-// The collective the hint exists for must still be correct on the communicator carrying it.
-TEST_F(A2aNetPeerEnvelopeMPITest, MultiNode_CommunicatorWithEnvelopeRunsAlltoAllCorrectly)
+// A smoke run, named as one: a real AlltoAll over the NET path on a communicator that carries an
+// envelope. It does NOT assert the envelope. Every in-tree setNetAttr is a no-op stub, so this
+// passes with the envelope stamping reverted; its only job is that the collective the hint exists
+// for still works end to end on >= 2 nodes.
+TEST_F(A2aNetPeerEnvelopeMPITest, MultiNode_AlltoAllOverTheNetPathIsCorrect)
 {
     if(!validateTestPrerequisites(kMinProcessesForMPI,
                                   kNoProcessLimit,

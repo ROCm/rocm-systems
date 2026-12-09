@@ -460,6 +460,13 @@ TEST_F(EnqueueMicrotest, ComputeP2pChannels_MinPartSizeCapsSmallTransfersAndIsNo
 TEST_F(EnqueueMicrotest, ComputeP2pChannels_DoublingStopsAtTheChannelCap) {
   EXPECT_EQ(8, computeP2pChannels(/*bytes=*/1 << 20, /*min=*/1, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/1));
   EXPECT_EQ(4, computeP2pChannels(/*bytes=*/1 << 20, /*min=*/1, /*max=*/4, /*stepSize=*/1024, /*nNodes=*/1));
+  // Multi-node caps maxPartSize at stepSize instead of stepSize * 32, so the same step size doubles
+  // on a payload that needs no doubling at all on one node.
+  EXPECT_EQ(4, computeP2pChannels(/*bytes=*/4096, /*min=*/1, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/2));
+  EXPECT_EQ(1, computeP2pChannels(/*bytes=*/4096, /*min=*/1, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/1));
+  // And the multi-node minimum part is stepSize / 2, so a sub-part payload still takes one channel
+  // however high nChannelsMin is.
+  EXPECT_EQ(1, computeP2pChannels(/*bytes=*/512, /*min=*/8, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/2));
 }
 
 // NCCL_CHUNK_SIZE is taken verbatim, except on a CE connector whose step buffer is sized
