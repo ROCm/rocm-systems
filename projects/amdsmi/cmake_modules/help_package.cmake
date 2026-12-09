@@ -59,9 +59,15 @@ function(generic_package)
         ## Security breach mitigation flags
         # _FORTIFY_SOURCE needs optimization: glibc warns without it, which the
         # -Werror NIC library fails on (no -O when CMAKE_BUILD_TYPE is empty).
+        # Flags that already set it, as packagers' do, keep their own: a second
+        # definition with another value fails that library too.
         string(TOUPPER "${CMAKE_BUILD_TYPE}" BUILD_TYPE_UPPER)
+        set(_AMDSMI_ALL_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${BUILD_TYPE_UPPER}}")
         set(FORTIFY_FLAG "")
-        if("${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${BUILD_TYPE_UPPER}}" MATCHES "(^| )-O([1-3sgz]|fast)?( |$)")
+        if(
+            _AMDSMI_ALL_CXX_FLAGS MATCHES "(^| )-O([1-3sgz]|fast)?( |$)"
+            AND NOT _AMDSMI_ALL_CXX_FLAGS MATCHES "_FORTIFY_SOURCE"
+        )
             set(FORTIFY_FLAG " -D_FORTIFY_SOURCE=2")
         endif()
         string(APPEND CMAKE_CXX_FLAGS "${FORTIFY_FLAG} -fstack-protector-all -Wcast-align")
