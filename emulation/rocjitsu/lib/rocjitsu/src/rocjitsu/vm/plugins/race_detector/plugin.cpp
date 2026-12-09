@@ -888,8 +888,36 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessCancelled(const Instruction &inst,
   if (wf.has_plugin_state(slot_index())) {
     auto *state = get_state(wf);
     state->mixed_lds.reset();
+    state->lds_loads_in_flight.erase(&inst);
     state->race_state->cancelRoutedIssue(inst);
   }
+}
+
+void RaceDetectorPlugin::onAmdgpuLdsDestinationWritten(const Instruction &inst,
+                                                       amdgpu::Wavefront &wf) {
+  if (!wf.has_plugin_state(slot_index())) {
+    return;
+  }
+  auto *s = get_state(wf);
+  const auto load = s->lds_loads_in_flight.find(&inst);
+  if (load == s->lds_loads_in_flight.end()) {
+    return;
+  }
+  // The load has just written exactly its registered LDS bytes, and nothing
+  // else on the CU has run since, so LDS now holds the bytes it stored.
+  const EventRegistry &events = s->race_state->getDetector()->events();
+  if (events.contains(load->second.event)) {
+    LdsStoredBytes &stored = *load->second.stored_bytes;
+    std::vector<uint8_t> bytes;
+    for (const Interval &interval : events.ldsIntervals(load->second.event)) {
+      bytes.resize(static_cast<size_t>(interval.end - interval.start));
+      std::as_const(wf.lds()).read(static_cast<uint32_t>(interval.start), bytes.data(),
+                                   static_cast<uint32_t>(bytes.size()));
+      stored.add(interval.start, bytes);
+    }
+    stored.finalize();
+  }
+  s->lds_loads_in_flight.erase(load);
 }
 
 void RaceDetectorPlugin::onAmdgpuMixedFlatLdsAccess(const Instruction &, amdgpu::Wavefront &wf) {
@@ -1356,7 +1384,15 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       // ASYNCcnt in order (CDNA5 ISA 10.8).
       const auto ldsWriteOrder =
           memoryOrder == MemoryOrderClass::ASYNC_LOAD ? MemoryOrderClass::UNORDERED : memoryOrder;
-      rs->recordLdsWrite(event, ldsWriteOrder);
+      // The loaded bytes are unknown until the load writes them to LDS, when
+      // onAmdgpuLdsDestinationWritten() fills them in. A cluster multicast
+      // writes through the multicast engine and stays unknown.
+      std::shared_ptr<LdsStoredBytes> storedBytes;
+      if (lds_waw_ && event.isValid() && !(d.cluster_multicast && wf.cluster_size() > 1)) {
+        storedBytes = std::make_shared<LdsStoredBytes>();
+        s->lds_loads_in_flight[&inst] = {event, storedBytes};
+      }
+      rs->recordLdsWrite(event, ldsWriteOrder, std::move(storedBytes));
     } else if (d.lds_src) {
       // An async store reads its LDS source, which stays an LDS read until a
       // wait retires the store. Async copies may access LDS out of order with

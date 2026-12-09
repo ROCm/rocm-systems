@@ -1131,11 +1131,15 @@ TEST_F(TensorDmaRaceTest, AsyncLoadOverAPendingAsyncStoreSourceRaces) {
   EXPECT_TRUE(async_load(0, 4));
 }
 
-class AsyncLoadWawTest : public TensorDmaRaceTest, public ::testing::WithParamInterface<int> {};
+class AsyncLoadWawTest : public TensorDmaRaceTest,
+                         public ::testing::WithParamInterface<std::tuple<int, bool>> {};
 
 // CDNA5 ISA 10.8 permits the LDS writes to occur out of order, although ASYNCcnt
 // decrements in order. Only a wait that completes the first load orders this pair.
+// The loads' bytes are known once they land in LDS, so loads of the same value
+// are not reported.
 TEST_P(AsyncLoadWawTest, DecodedLoadsToTheSameLdsDword) {
+  const auto [threshold, same_value] = GetParam();
   auto &cu = *fixture.cu();
   auto &wave = *waves[0];
   const uint32_t lds_base = cu.allocate_lds(256);
@@ -1146,6 +1150,8 @@ TEST_P(AsyncLoadWawTest, DecodedLoadsToTheSameLdsDword) {
   cu.write_sgpr(sgprs + 1, 0);
   const uint32_t vgprs = wave.vgpr_alloc().base;
   cu.write_vgpr(vgprs + 1, 0, 0); // v1: both loads' LDS destination.
+  fixture.mem->write32(0x10000, 1);
+  fixture.mem->write32(0x10004, same_value ? 1 : 2);
   const auto words = cdna5::build_vglobal(cdna5::kGlobalLoadAsyncToLdsB32Vglobal,
                                           {.saddr = 0, .vdst = 1, .vaddr = 0});
   auto load = [&](uint32_t global_offset) {
@@ -1160,8 +1166,8 @@ TEST_P(AsyncLoadWawTest, DecodedLoadsToTheSameLdsDword) {
 
   ASSERT_NO_FATAL_FAILURE(load(0));
   ASSERT_EQ(sink->str().find("RACE "), std::string::npos) << sink->str();
-  if (GetParam() >= 0) {
-    ASSERT_NO_FATAL_FAILURE(wait_asynccnt(0, GetParam()));
+  if (threshold >= 0) {
+    ASSERT_NO_FATAL_FAILURE(wait_asynccnt(0, threshold));
   }
   ASSERT_NO_FATAL_FAILURE(load(4));
   ASSERT_EQ(sink->str().find("RACE "), std::string::npos) << sink->str();
@@ -1169,11 +1175,17 @@ TEST_P(AsyncLoadWawTest, DecodedLoadsToTheSameLdsDword) {
   const size_t previous = sink->str().size();
   ds_read(0, lds_base);
   const std::string report = sink->str().substr(previous);
-  EXPECT_EQ(report.find("RACE ") != std::string::npos, GetParam() != 0) << report;
-  EXPECT_EQ(report.find("write-after-write (WAW)") != std::string::npos, GetParam() != 0) << report;
+  const bool reported = threshold != 0 && !same_value;
+  EXPECT_EQ(report.find("RACE ") != std::string::npos, reported) << report;
+  EXPECT_EQ(report.find("write-after-write (WAW)") != std::string::npos, reported) << report;
+  if (reported) {
+    EXPECT_NE(report.find("storing 02 00 00 00"), std::string::npos) << report;
+    EXPECT_NE(report.find("storing 01 00 00 00"), std::string::npos) << report;
+  }
 }
 
-INSTANTIATE_TEST_SUITE_P(WaitThresholds, AsyncLoadWawTest, ::testing::Values(-1, 0, 1));
+INSTANTIATE_TEST_SUITE_P(WaitThresholds, AsyncLoadWawTest,
+                         ::testing::Combine(::testing::Values(-1, 0, 1), ::testing::Bool()));
 
 TEST_F(TensorDmaRaceTest, AsyncLoadWawPartialWaitCompletesOnlyTheOlderLoad) {
   ASSERT_FALSE(async_load(0, 0));

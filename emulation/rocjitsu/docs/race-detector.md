@@ -288,10 +288,11 @@ bytes it updates, so an atomic over such bytes is reported as well.
 A read is not reported when every possible writer stores the same known value
 in the bytes it reads, since their order cannot change the result. The bytes
 of a DS or FLAT store are known from its payload, and a tensor load's
-zero-filled elements are known to be zero. The bytes of an atomic, a
-`ds_write_src2` and a load into LDS (Direct-to-LDS, async or the in-bounds
-elements of a tensor load) are unknown, so a possible writer of that kind is
-always taken to differ.
+zero-filled elements are known to be zero. A Direct-to-LDS or async load's
+bytes become known when it writes them to LDS, before a read can be ordered
+after it. The bytes of an atomic, a `ds_write_src2`, a cluster multicast load
+and the in-bounds elements of a tensor load are unknown, so a possible writer
+of that kind is always taken to differ.
 
 For example, wave 0 and wave 1 each store to the same dword with no barrier
 between the stores, then both wait and reach a barrier. Neither store is
