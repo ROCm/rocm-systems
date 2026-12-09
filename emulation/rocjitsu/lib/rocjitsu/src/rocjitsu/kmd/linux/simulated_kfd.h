@@ -1155,6 +1155,18 @@ private:
                                          uint64_t exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_TRAP),
                                          bool retain_on_rejection = true,
                                          bool *runtime_failure_debuggable = nullptr);
+  /// @brief Publish a stop a CU queued under its wave-state lock
+  /// (ComputeUnitCore::DebugStopHandler).
+  /// @details Runs with no wave-state lock held, so serializing the queue can
+  /// take every CU's lock without closing an AB-BA cycle with a peer CU whose
+  /// wave stops at the same time. Reads the queue context afresh: the queue can
+  /// be destroyed, and its id reused, after the claim.
+  bool publish_debug_stop(const amdgpu::PendingDebugStop &stop, bool &runtime_failure_debuggable);
+  /// @brief Undo a stop no debugger accepted, under the claiming CU's wave-state lock.
+  /// @param wave Null if queue teardown or a debugger resume took the wave
+  ///        after the claim; only the runtime reservation is released then.
+  void reject_debug_stop(amdgpu::Wavefront *wave, const amdgpu::PendingDebugStop &stop,
+                         bool runtime_failure_debuggable);
 
   /// @brief Whether a wave stop on @p gpu_id could be published to a debugger.
   /// @details Checked *before* a handler claims a stop. The CWSR codec models
@@ -1369,6 +1381,17 @@ private:
     uint64_t mask = 0;
     std::vector<uint64_t> events;
   };
+  /// Installed on every CU; publishes debugger stops after the wave-state lock drops.
+  const amdgpu::ComputeUnitCore::DebugStopHandler debug_stop_handler_{
+      .publish =
+          [this](const amdgpu::PendingDebugStop &stop, bool &runtime_failure_debuggable) {
+            return publish_debug_stop(stop, runtime_failure_debuggable);
+          },
+      .reject =
+          [this](amdgpu::Wavefront *wave, const amdgpu::PendingDebugStop &stop,
+                 bool runtime_failure_debuggable) {
+            reject_debug_stop(wave, stop, runtime_failure_debuggable);
+          }};
   mutable std::mutex debug_process_events_mutex_;
   std::unordered_map<pid_t, std::unordered_map<uint32_t, DebugProcessException>>
       debug_process_events_;

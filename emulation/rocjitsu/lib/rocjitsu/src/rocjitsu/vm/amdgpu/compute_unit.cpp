@@ -60,6 +60,7 @@
 #include <cstdint>
 #include <format>
 #include <ios>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -821,11 +822,13 @@ void ComputeUnitCore::flush_execution_notifications() {
     std::vector<PendingDispatchFailure> failures;
     std::vector<PendingQueueException> exceptions;
     std::vector<RetiredWorkgroup> ready;
+    std::vector<PendingDebugStop> debug_stops;
     {
       std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
       if (!has_pending_execution_notifications()) {
         return;
       }
+      debug_stops.swap(pending_debug_stops_);
       failures.swap(pending_dispatch_failures_);
       execution_failures.swap(pending_execution_failures_);
       exceptions.swap(pending_queue_exceptions_);
@@ -834,6 +837,30 @@ void ComputeUnitCore::flush_execution_notifications() {
     }
     // The lock is released here, so taking hw_queue_mutex_ below cannot invert
     // against the CP's dispatch path.
+    //
+    // Debugger stops go first: they were published inline, ahead of anything
+    // else the same instruction queued, before publication moved out from
+    // under the lock. Publishing takes every CU's wave-state lock of the queue.
+    for (const PendingDebugStop &stop : debug_stops) {
+      assert(debug_stop_handler_ && "debug stops are only claimed with a handler bound");
+      bool runtime_failure_debuggable = false;
+      if (debug_stop_handler_->publish(stop, runtime_failure_debuggable)) {
+        continue;
+      }
+      std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
+      // Queue teardown can reclaim the slot, and a debugger woken by a peer's
+      // stop can resume the wave, while the stop is published unlocked. Roll
+      // back only a stop the claiming wave still holds.
+      Wavefront *wave = stop.wave;
+      const bool claimed =
+          wave->process_id() == stop.process_id && wave->queue_id() == stop.queue_id &&
+          wave->dispatch_generation() == stop.dispatch_generation && wave->debug_stopped();
+      debug_stop_handler_->reject(claimed ? wave : nullptr, stop, runtime_failure_debuggable);
+      // A rollback hands the exception to the runtime. Deliver it in this pass,
+      // ahead of the completions below, as it was when queued inline.
+      std::ranges::move(pending_queue_exceptions_, std::back_inserter(exceptions));
+      pending_queue_exceptions_.clear();
+    }
     if (queue_fault_sink_) {
       for (const auto &failure : execution_failures)
         queue_fault_sink_->execution_failure(failure.queue_id, failure.process_id, failure.reason);
