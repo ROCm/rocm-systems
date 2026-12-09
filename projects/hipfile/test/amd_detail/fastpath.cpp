@@ -3,10 +3,14 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include "async.h"
+#include "backend.h"
 #include "backend/fallback.h"
 #include "backend/fastpath.h"
+#include "batch/batch.h"
 #include "hip.h"
 #include "hipfile.h"
+#include "hipfile-private.h"
 #include "hipfile-test.h"
 #include "hipfile-warnings.h"
 #include "io.h"
@@ -15,7 +19,9 @@
 #include "mbackend.h"
 #include "mfile.h"
 #include "mhip.h"
+#include "mstate.h"
 #include "mstats.h"
+#include "mstream.h"
 #include "msys.h"
 
 #include <array>
@@ -34,6 +40,7 @@
 #include <system_error>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 using namespace hipFile;
 using namespace testing;
@@ -613,7 +620,8 @@ TEST_P(FastpathIoParam, IoFallsBackIfFastpathDisabledAfterScore)
               SCORE_ACCEPT);
 
     EXPECT_CALL(mcfg, fastpath()).WillOnce(Return(false));
-    EXPECT_CALL(mhip, hipGetLastError).Times(1);
+    // HIP Runtime error should be left alone.
+    EXPECT_CALL(mhip, hipGetLastError).Times(0);
     EXPECT_CALL(*m_fallback,
                 score(Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET))
         .WillOnce(Return(SCORE_ACCEPT));
@@ -862,10 +870,11 @@ TEST_P(FastpathIoParam, IoRecordsErrorForBufferGpu)
                  Hip::RuntimeError);
 }
 
-// Ensure hip errors thrown by Hip::hipAmdFileRead/Hip::hipAmdFileWrite are not masked
+// Ensure HIP errors thrown by Hip::hipAmdFileRead/Hip::hipAmdFileWrite are not masked.
 TEST_P(FastpathIoParam, IoDoesNotMaskHipRuntimeError)
 {
     expect_io();
+    EXPECT_CALL(mhip, hipGetLastError).Times(0);
     EXPECT_CALL(mstats, error).Times(1);
     switch (GetParam()) {
         case IoType::Read:
@@ -883,10 +892,12 @@ TEST_P(FastpathIoParam, IoDoesNotMaskHipRuntimeError)
                  Hip::RuntimeError);
 }
 
-// Ensure hip errors thrown by Hip::hipAmdFileRead/Hip::hipAmdFileWrite are not masked
+// Ensure system errors thrown by Hip::hipAmdFileRead/Hip::hipAmdFileWrite are not masked.
+// System/POSIX errors should clear the HIP Runtime error.
 TEST_P(FastpathIoParam, IoDoesNotMaskSystemError)
 {
     expect_io();
+    EXPECT_CALL(mhip, hipGetLastError).WillOnce(Return(hipErrorUnknown));
     EXPECT_CALL(mstats, error).Times(1);
     switch (GetParam()) {
         case IoType::Read:
@@ -935,7 +946,7 @@ TEST_P(FastpathIoParam, IoWithFallbackThrowsAFallbackIneligibleException)
     backend->register_fallback_backend(m_fallback);
 
     expect_io();
-    EXPECT_CALL(mhip, hipGetLastError).Times(0);
+    EXPECT_CALL(mhip, hipGetLastError).Times(1);
     EXPECT_CALL(mstats, error).Times(1);
 
     switch (GetParam()) {
@@ -962,6 +973,7 @@ TEST_P(FastpathIoParam, IoWithFallbackThrowsHipRuntimeException)
     backend->register_fallback_backend(m_fallback);
 
     expect_io();
+    EXPECT_CALL(mhip, hipGetLastError).Times(0);
     EXPECT_CALL(mstats, error).Times(1);
 
     switch (GetParam()) {
@@ -1096,7 +1108,7 @@ TEST_P(FastpathIoParam, FallbackRejectsIoRequest)
     EXPECT_CALL(*m_fallback,
                 score(Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET))
         .WillOnce(Return(SCORE_REJECT));
-    EXPECT_CALL(mhip, hipGetLastError).Times(0);
+    EXPECT_CALL(mhip, hipGetLastError).Times(1);
     EXPECT_CALL(mstats, error).Times(1);
 
     switch (GetParam()) {
@@ -1124,5 +1136,88 @@ TEST_P(FastpathIoParam, FallbackRejectsIoRequest)
 }
 
 INSTANTIATE_TEST_SUITE_P(FastpathTest, FastpathIoParam, Values(IoType::Read, IoType::Write));
+
+// Assert that all I/O APIS that run fastpath I/O through Backend::io() clear
+// the HIP Runtime error that is recorded when the kernel fails the I/O, but can
+// be reported as a POSIX/system error.
+// Regression test for the PyTorch `test_gds_async_failure_reported` failure.
+struct FastpathFailedIoHipError : public Test {
+    static constexpr size_t IO_SIZE{1024 * 1024};
+
+    NiceMock<MHip>                mhip;
+    NiceMock<MConfiguration>      mcfg;
+    NiceMock<MStatsCollection>    mstats;
+    shared_ptr<NiceMock<MFile>>   mfile{make_shared<NiceMock<MFile>>()};
+    shared_ptr<NiceMock<MBuffer>> mbuffer{make_shared<NiceMock<MBuffer>>()};
+    void                         *bufptr{reinterpret_cast<void *>(FastpathTestBase::DEFAULT_BUFFER_ADDR)};
+    shared_ptr<Fastpath>          fastpath{make_shared<Fastpath>()};
+    vector<shared_ptr<Backend>>   backends{fastpath};
+
+    void SetUp() override
+    {
+        ON_CALL(mcfg, fastpath()).WillByDefault(Return(true));
+        ON_CALL(*mfile, handle).WillByDefault(Return(mfile.get()));
+        ON_CALL(*mfile, unbufferedFd).WillByDefault(Return(FastpathTestBase::DEFAULT_UNBUFFERED_FD));
+        ON_CALL(*mfile, isRegularFile).WillByDefault(Return(true));
+        ON_CALL(*mfile, onExt4Ordered).WillByDefault(Return(true));
+        ON_CALL(*mfile, dioOffsetAlign).WillByDefault(Return(DEFAULT_OFFSET_ALIGN));
+        ON_CALL(*mfile, dioMemAlign).WillByDefault(Return(DEFAULT_MEM_ALIGN));
+        ON_CALL(*mbuffer, getBuffer).WillByDefault(Return(bufptr));
+        ON_CALL(*mbuffer, getLength).WillByDefault(Return(IO_SIZE));
+        ON_CALL(*mbuffer, getType).WillByDefault(Return(hipMemoryTypeDevice));
+        ON_CALL(*mbuffer, getGpuId).WillByDefault(Return(0));
+
+        // The kernel fails the write, and the HIP error it leaves is cleared
+        // once, by getting it.
+        InSequence seq;
+        EXPECT_CALL(mhip, hipAmdFileWrite).WillOnce(Throw(system_error(EBADF, generic_category())));
+        EXPECT_CALL(mhip, hipGetLastError).WillOnce(Return(hipErrorUnknown));
+    }
+};
+
+TEST_F(FastpathFailedIoHipError, SyncIoReportsErrnoAndClearsHipError)
+{
+    errno = 0;
+    ASSERT_EQ(hipFileIo(IoType::Write, mfile, mbuffer, IO_SIZE, 0, 0, backends), -1);
+    ASSERT_EQ(errno, EBADF);
+}
+
+// The null stream runs the IO on the calling thread, so that is the thread
+// whose HIP error is set and cleared.
+TEST_F(FastpathFailedIoHipError, AsyncIoOnTheNullStreamClearsHipError)
+{
+    auto    mstream = make_shared<NiceMock<MStream>>();
+    size_t  size{IO_SIZE};
+    hoff_t  file_offset{0};
+    hoff_t  buffer_offset{0};
+    ssize_t bytes_written{0};
+
+    enqueueAsync(fastpath, IoType::Write, mfile, mbuffer, &size, &file_offset, &buffer_offset, &bytes_written,
+                 mstream);
+    ASSERT_LT(bytes_written, 0);
+}
+
+TEST_F(FastpathFailedIoHipError, BatchIoReportsNegativeErrnoAndClearsHipError)
+{
+    NiceMock<MDriverState> mstate;
+    ON_CALL(mstate, getBackends).WillByDefault(Return(backends));
+
+    int  cookie{};
+    auto params                 = make_unique<hipFileIOParams_t>();
+    params->mode                = hipFileBatch;
+    params->opcode              = hipFileBatchWrite;
+    params->fh                  = mfile.get();
+    params->u.batch.devPtr_base = bufptr;
+    params->u.batch.size        = IO_SIZE;
+    params->cookie              = &cookie;
+
+    BatchOperation op{std::move(params), mbuffer, mfile};
+    op.markPending();
+    op.run();
+
+    hipFileIOEvents_t event = op.event();
+    ASSERT_EQ(event.status, hipFileFailed);
+    ASSERT_EQ(event.ret, static_cast<size_t>(-EBADF));
+}
 
 HIPFILE_WARN_NO_GLOBAL_CTOR_ON

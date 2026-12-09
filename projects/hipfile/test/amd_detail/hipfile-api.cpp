@@ -709,8 +709,13 @@ TEST_P(HipFileIoParam, HipFileIoHandlesInvalidFileHandle)
     ASSERT_EQ(hipFileIo(GetParam(), invalid_handle, bufptr, 0, 0, 0, mbackends), -hipFileHandleNotRegistered);
 }
 
+// Only the fastpath clears the HIP error, and only for a failure that the HIP
+// Runtime recorded one for. A system error from anywhere else must leave a HIP
+// error that the caller already had: the mocked HIP Runtime is a StrictMock
+// with no expectations, so getting the HIP error here fails the test.
 TEST_P(HipFileIoParam, HipFileIoHandlesSysRuntimeError)
 {
+    StrictMock<MHip> mhip; // assert no HIP errors are cleared.
     EXPECT_CALL(*mbackend, score).WillOnce(Return(1));
     EXPECT_CALL(*mbackend, io).WillOnce(Throw(std::system_error(EBADFD, std::generic_category())));
     errno = 0;
