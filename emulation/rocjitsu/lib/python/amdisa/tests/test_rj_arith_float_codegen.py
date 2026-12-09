@@ -3078,12 +3078,40 @@ def test_host_model_float_dot_bindings(arch):
                 if arch != 'cdna4' and fmt == 'BF16':
                     assert body is None
                     continue
-                suffix = 'gfx950' if arch == 'cdna4' else 'gfx942'
-                assert f'rj_arith_v_dot2_f32_{fmt.lower()}_w64_{suffix},' in body
+                suffix = (
+                    'gfx950'
+                    if arch == 'cdna4'
+                    else 'gfx1030' if arch == 'rdna2' else 'gfx942'
+                )
+                assert re.search(
+                    rf'\brj_arith_v_dot2_f32_{fmt.lower()}_w32_{suffix}\b', body
+                )
+                assert re.search(
+                    rf'\brj_arith_v_dot2_f32_{fmt.lower()}_w64_{suffix}\b', body
+                )
+                if arch == 'rdna2':
+                    assert not re.search(
+                        r'\brj_arith_v_dot2_f32_f16_w(?:32|64)_gfx942\b', body
+                    )
                 assert 'const unsigned replicate_sources = 0;' in body
                 if accumulate:
-                    assert 'const unsigned narrow_sources = 0;' in body
-                    assert 'const uint64_t modifiers = 0;' in body
+                    if arch == 'rdna2':
+                        assert (
+                            'pk16_src_needs_narrowing(inst_.src0, a.size_bits())'
+                            in body
+                        )
+                        assert 'pk16_src_needs_narrowing(inst_.src1' not in body
+                    else:
+                        assert 'const unsigned narrow_sources = 0;' in body
+                    if arch == 'rdna2' and encoding == 'ENC_VOP2':
+                        assert 'inst_.src0 == amdgpu::SRC_DPP' in body
+                        for index, source in enumerate('AB'):
+                            assert f'dpp_modifiers_.negate & {1 << index}' in body
+                            assert f'dpp_modifiers_.absolute & {1 << index}' in body
+                            assert f'RJ_ARITH_DOT_NEG_LO_{source}' in body
+                            assert f'RJ_ARITH_DOT_NEG_HI_{source}' in body
+                    else:
+                        assert 'const uint64_t modifiers = 0;' in body
                     assert ', d, ' in body
                 else:
                     assert 'pk16_src_needs_narrowing' in body
@@ -3097,6 +3125,7 @@ def test_older_float_dot_generated_routes(arch):
         / arch
     )
     checked = 0
+    suffix = 'gfx1030' if arch == 'rdna2' else 'gfx942'
     for source in root.glob('*_exec.cpp'):
         text = source.read_text()
         for match in re.finditer(
@@ -3108,7 +3137,12 @@ def test_older_float_dot_generated_routes(arch):
                 depth += (text[end] == '{') - (text[end] == '}')
                 end += 1
             body = text[match.end() : end - 1]
-            assert_routes_symbol(body, 'rj_arith_v_dot2_f32_f16_w64_gfx942', match[1])
+            assert_routes_symbol(
+                body, f'rj_arith_v_dot2_f32_f16_w32_{suffix}', match[1]
+            )
+            assert_routes_symbol(
+                body, f'rj_arith_v_dot2_f32_f16_w64_{suffix}', match[1]
+            )
             assert 'arith::execute_dot2_f32' in body, match[1]
 
             assert 'amdgpu::execute_v_dot' not in body, match[1]

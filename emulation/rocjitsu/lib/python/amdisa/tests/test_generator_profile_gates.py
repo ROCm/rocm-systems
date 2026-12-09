@@ -10593,3 +10593,30 @@ def test_generated_rdna1_fp32_mac_mad_uses_gfx1010_and_leaves_cdna_guarded(
             assert re.search(rf'\b{expected_stem}_w64\b', cdna_body)
             assert '_gfx1010' not in cdna_body
             assert 'UnsupportedOperandValue' in cdna_body
+
+
+def test_rdna2_dot2_f32_f16_routes_to_gfx1030_exact_entries():
+    generated = (
+        Path(__file__).resolve().parents[3]
+        / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated'
+    )
+    rdna2_vop3p = (generated / 'rdna2/vop3p_exec.cpp').read_text()
+    rdna2_vop2 = (generated / 'rdna2/vop2_exec.cpp').read_text()
+    for body in (
+        _generated_function_body(rdna2_vop3p, 'void VDot2F32F16Vop3p::execute_impl('),
+        _generated_function_body(rdna2_vop2, 'void VDot2cF32F16Vop2::execute_impl('),
+        _generated_function_body(
+            rdna2_vop2, 'void VDot2cF32F16Vop2::execute_modifier_impl('
+        ),
+    ):
+        assert re.search(r'\brj_arith_v_dot2_f32_f16_w32_gfx1030\b', body)
+        assert re.search(r'\brj_arith_v_dot2_f32_f16_w64_gfx1030\b', body)
+        assert not re.search(r'\brj_arith_v_dot2_f32_f16_w(?:32|64)_gfx942\b', body)
+
+    cdna3_vop3p = (generated / 'cdna3/vop3p_exec.cpp').read_text()
+    cdna3_body = _generated_function_body(
+        cdna3_vop3p, 'void VDot2F32F16Vop3p::execute_impl('
+    )
+    assert re.search(r'\brj_arith_v_dot2_f32_f16_w32_gfx942\b', cdna3_body)
+    assert re.search(r'\brj_arith_v_dot2_f32_f16_w64_gfx942\b', cdna3_body)
+    assert not re.search(r'\brj_arith_v_dot2_f32_f16_w(?:32|64)_gfx1030\b', cdna3_body)
