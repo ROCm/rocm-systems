@@ -411,14 +411,10 @@ struct alignas(16) ncclDevWorkP2p {
   uint64_t sendOpCount, recvOpCount;
   // From the part index, the pool size (nP2pChannelsLog2), and the direction's base the device code
   // can calculate which part of the transfer a channel is responsible for.
-  uint8_t channelBase; // Channel owning first part of the send.
-  // Channel owning first part of the recv. Equal to channelBase unless the send and the recv
+  uint8_t channelBase; // Send round base passed to ncclP2pChannelForPart; not necessarily the channel of part 0.
+  // Recv round base, with the same meaning. Equal to channelBase unless the send and the recv
   // belong to collectives with different part counts on a halved single-node comm.
   uint8_t recvChannelBase;
-  // From the part index, nP2pChannels, and channelBase the device code can
-  // calculate which part of the transfer a channel is responsible for.
-  uint8_t nP2pChannels; // Always equal to comm->p2pnChannels
-  uint8_t channelBase; // Round base passed to ncclP2pChannelForPart; not necessarily the channel of part 0.
   // Zero channels indicates no work in that direction.
   uint8_t nSendChannels, nRecvChannels;
   // Chunk size stored in 8 bits via u32fp8Encode/Decode.
