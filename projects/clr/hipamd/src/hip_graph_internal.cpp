@@ -60,6 +60,10 @@ std::atomic<bool> GraphExecBase::hasDeferredStreams_{false};
 namespace {
 thread_local bool tls_in_launch_complete = false;
 
+//! Launches whose OnLaunchComplete() hasn't finished, per device whose state their exec holds
+std::mutex launch_callbacks_lock;
+std::unordered_map<const hip::Device*, uint32_t> pending_launch_callbacks;
+
 void DestroyInternalStream(hip::Stream* stream) {
   stream->finish();
   stream->vdev()->UnpinQueue();
@@ -1986,7 +1990,28 @@ bool GraphExecSegmented::ShouldCollapseToSingleStream() const {
 struct GraphLaunchCleanup {
   GraphExecBase* exec;
   std::vector<GraphLaunchSignalSet> signal_sets;
+  //! Devices this launch counts as pending in pending_launch_callbacks
+  std::vector<hip::Device*> devices;
 };
+
+// ================================================================================================
+GraphLaunchCleanup* GraphExecBase::NewLaunchCleanup() {
+  auto* cleanup = new GraphLaunchCleanup();
+  cleanup->exec = this;
+  cleanup->devices.push_back(Device());
+  for (const auto& [dev_id, streams] : parallel_streams_) {
+    hip::Device* device = g_devices[dev_id];
+    if (!streams.empty() && std::find(cleanup->devices.begin(), cleanup->devices.end(), device) ==
+                                cleanup->devices.end()) {
+      cleanup->devices.push_back(device);
+    }
+  }
+  std::scoped_lock lock(launch_callbacks_lock);
+  for (auto* device : cleanup->devices) {
+    ++pending_launch_callbacks[device];
+  }
+  return cleanup;
+}
 
 // ================================================================================================
 // GraphExecClassic — PAL/Windows path: classic topological enqueue, no AQL capture.
@@ -2124,8 +2149,7 @@ hipError_t GraphExecClassic::Run(hip::Stream* launch_stream) {
   marker->setCommandEntryScope(amd::Device::kCacheStateIgnore);
   amd::Event& event = marker->event();
   constexpr bool kBlocking = false;
-  auto* cleanup = new GraphLaunchCleanup();
-  cleanup->exec = this;
+  auto* cleanup = NewLaunchCleanup();
   if (!event.setCallback(CL_COMPLETE, GraphExecBase::OnLaunchComplete, cleanup, kBlocking)) {
     launch_stream->finish();
     GraphExecBase::OnLaunchComplete(nullptr, CL_COMPLETE, cleanup);
@@ -3080,10 +3104,34 @@ void GraphExecBase::OnLaunchComplete(cl_event event, cl_int command_exec_status,
   for (auto& signal_set : cleanup->signal_sets) {
     signal_set.manager->ReleaseSet(signal_set.device, signal_set.signals);
   }
-  delete cleanup;
   tls_in_launch_complete = true;
   execBase->release();
   tls_in_launch_complete = false;
+  // After the release, a reset of these devices proceeds once the count drops, and must
+  // find the streams the deleted exec deferred
+  {
+    std::scoped_lock lock(launch_callbacks_lock);
+    for (auto* device : cleanup->devices) {
+      auto it = pending_launch_callbacks.find(device);
+      assert(it != pending_launch_callbacks.end() && "Launch callback was not counted");
+      if (--it->second == 0) {
+        pending_launch_callbacks.erase(it);
+      }
+    }
+  }
+  delete cleanup;
+}
+
+// ================================================================================================
+void GraphExecBase::WaitForLaunchCallbacks(const hip::Device* device) {
+  auto pending = [device]() {
+    std::scoped_lock lock(launch_callbacks_lock);
+    return pending_launch_callbacks.count(device) != 0;
+  };
+
+  while (pending() && !amd::Device::IsGPUInError()) {
+    amd::Os::yield();
+  }
 }
 
 // ================================================================================================
@@ -3109,15 +3157,23 @@ void GraphExecBase::DestroyStreams() {
 }
 
 // ================================================================================================
-void GraphExecBase::DestroyDeferredStreams() {
+void GraphExecBase::DestroyDeferredStreams(const hip::Device* device) {
   if (!hasDeferredStreams_.load(std::memory_order_acquire)) {
     return;
   }
   std::vector<hip::Stream*> pending;
   {
     std::scoped_lock lock(deferredStreamsLock_);
-    pending.swap(deferredStreams_);
-    hasDeferredStreams_.store(false, std::memory_order_relaxed);
+    auto first = deferredStreams_.begin();
+    if (device != nullptr) {
+      first = std::partition(deferredStreams_.begin(), deferredStreams_.end(),
+                             [device](hip::Stream* stream) {
+                               return stream->GetDevice() != device;
+                             });
+    }
+    pending.assign(first, deferredStreams_.end());
+    deferredStreams_.erase(first, deferredStreams_.end());
+    hasDeferredStreams_.store(!deferredStreams_.empty(), std::memory_order_relaxed);
   }
   for (auto* stream : pending) {
     DestroyInternalStream(stream);
@@ -3956,8 +4012,7 @@ hipError_t GraphExecSegmented::Run(hip::Stream* launch_stream) {
   }
   amd::Event& event = CallbackCommand->event();
   constexpr bool kBlocking = false;
-  auto* cleanup = new GraphLaunchCleanup();
-  cleanup->exec = this;
+  auto* cleanup = NewLaunchCleanup();
   cleanup->signal_sets = std::move(launch_signal_sets);
   if (!event.setCallback(CL_COMPLETE, GraphExecBase::OnLaunchComplete, cleanup, kBlocking)) {
     // setCallback essentially never fails, but if it does the launch's GPU work

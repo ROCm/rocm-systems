@@ -499,6 +499,7 @@ hipError_t hipStreamSynchronize_common(hipStream_t stream) {
     constexpr bool kBlockingOnly = true;
     auto* device = getCurrentDevice();
     device->SyncAllStreams(false, kBlockingOnly);
+    hip::GraphExecBase::DestroyDeferredStreams();
     return device->GetAndClearBlockingStreamsAsyncError();
   }
 
@@ -511,6 +512,7 @@ hipError_t hipStreamSynchronize_common(hipStream_t stream) {
   constexpr bool wait = false;
   auto hip_stream = hip::getStream(stream, wait);
   hip_stream->finish();
+  hip::GraphExecBase::DestroyDeferredStreams();
   hip_stream->GetDevice()->ReleaseFreedMemory();
   return hip_stream->GetAndClearAsyncError();
 }
