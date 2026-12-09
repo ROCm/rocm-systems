@@ -330,17 +330,17 @@ rj_consan_transpose(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workg
                       mask_low, mask_high, width, access_flags);
 }
 
-#if defined(__gfx1250__) && CONSAN_PROBE_WAVE_SIZE == 32
+#if defined(__gfx1201__) || defined(__gfx1250__)
 extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
 rj_consan_publication(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup,
-                      u32 address_lo, u32 address_hi, u32 old, u32 guest_exec) {
-  GlobalWords output = row(context(low, high), uniform(first_workitem) / 32, stride, workgroup);
+                      u32 address_lo, u32 address_hi, u32 old, u32 exec_low, u32 exec_high) {
+  GlobalWords output = row(context(low, high), uniform(first_workitem) / CONSAN_PROBE_WAVE_SIZE, stride, workgroup);
   GlobalWords record = output + (uniform(stride) - rocjitsu::consan::kPublicationBytes) / 4;
   if (lane_id() == 0) {
     if (record[wire::kPublicationCommit / 4]) {
       publish(record, wire::kPublicationOverflow);
     } else {
-      record[wire::kPublicationMask / 4] = guest_exec;
+      record[wire::kPublicationMask / 4] = exec_high ? 0 : exec_low;
       record[wire::kPublicationAddress / 4] = address_lo;
       record[wire::kPublicationAddress / 4 + 1] = address_hi;
       record[wire::kPublicationOld / 4] = old;

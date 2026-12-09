@@ -118,20 +118,56 @@ TEST(ConSanPublication, EarlierCombinedWaitsCanDrainTheLdsWrite) {
 }
 
 TEST(ConSanPublication, OverwrittenVccCannotProveGlobalStoreBounds) {
-  const TargetProfile &target = *target_profile("gfx1250");
-  const std::vector<uint8_t> bytes =
-      test::read_fixture(test::target_fixture_path({"gfx1250", 32}, "publication_vcc_store"));
-  InputError error;
-  const FailureOr<InputProgram> result =
-      build_input_program(bytes, target, "lds_producer_consumer", error);
-  ASSERT_TRUE(result.succeeded()) << error.message;
-  ASSERT_TRUE(result.value().publication);
-  const PublicationFacts &site = *result.value().publication;
-  ASSERT_EQ(site.possible_stores.size(), 5u);
-  EXPECT_LT(site.possible_stores[0], site.atomic_offset);
-  EXPECT_GT(site.possible_stores[1], site.atomic_offset);
-  EXPECT_EQ(site.store_extent, 0u);
+  for (const auto &mode :
+       std::array{test::TargetMode{"gfx1250", 32}, test::TargetMode{"gfx1201", 32},
+                  test::TargetMode{"gfx1201", 64}}) {
+    SCOPED_TRACE(mode.target);
+    SCOPED_TRACE(mode.wave_size);
+    const auto &target = *target_profile(mode.target);
+    const auto bytes = test::read_fixture(test::target_fixture_path(mode, "publication_vcc_store"));
+    InputError error;
+    const auto result = build_input_program(bytes, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(result.succeeded()) << error.message;
+    ASSERT_TRUE(result.value().publication);
+    const auto &site = *result.value().publication;
+    ASSERT_EQ(site.possible_stores.size(), 5u);
+    EXPECT_LT(site.possible_stores[0], site.atomic_offset);
+    EXPECT_GT(site.possible_stores[1], site.atomic_offset);
+    EXPECT_EQ(site.store_extent, 0u);
+  }
 }
+
+TEST(ConSanPublication, Rdna4RequiresOriginalReadyWaitAndFullWave64ExecForBoundedStores) {
+  const TargetProfile &target = *target_profile("gfx1201");
+  for (const uint32_t wave_size : {32u, 64u}) {
+    const std::vector<uint8_t> bytes =
+        test::read_fixture(test::target_fixture_path({"gfx1201", wave_size}, "publication"));
+    InputError error;
+    const FailureOr<InputProgram> original =
+        build_input_program(bytes, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(original.succeeded()) << error.message;
+    const InputProgram &program = original.value();
+    ASSERT_TRUE(program.publication);
+    EXPECT_EQ(program.publication->store_extent, 31u);
+    const size_t ready = program.text_file_offset + program.publication_ready_offset;
+    std::vector<uint8_t> changed = bytes;
+    ASSERT_EQ(wire::read_u32(bytes, ready), 0xbfc00000u);
+    wire::write_u32(changed, ready, 0xbfc00001u);
+    EXPECT_TRUE(build_input_program(changed, target, "lds_producer_consumer", error).failed());
+    if (wave_size == 64) {
+      // A low-half write leaves the upper 32 lanes active on entry.
+      const size_t mask = program.text_file_offset + program.kernel.entry_text_offset + 28;
+      ASSERT_EQ(wire::read_u32(bytes, mask), 0xbefe0181u);
+      changed = bytes;
+      wire::write_u32(changed, mask, 0xbefe0081u);
+      const FailureOr<InputProgram> partial =
+          build_input_program(changed, target, "lds_producer_consumer", error);
+      ASSERT_TRUE(partial.succeeded()) << error.message;
+      EXPECT_EQ(partial.value().publication->store_extent, 0u);
+    }
+  }
+}
+
 #endif
 
 #ifdef CONSAN_MULTI_ENTRY_FIXTURE

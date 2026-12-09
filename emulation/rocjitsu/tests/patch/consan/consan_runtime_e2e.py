@@ -715,17 +715,21 @@ class Driver:
             wb = [0xEE0B007C, 0x00080000, 0]
             earlier_ds_wait = fixture_name == 'publication_earlier_ds_wait'
             weak = fixture_name == 'publication_no_release' or earlier_ds_wait
-            prefix = struct.pack(
-                '<9I',
-                load,
-                store,
-                *([nop] * 3 if weak else wb),
-                store,
-                load,
-                nop if weak else ds,
-                xcnt,
-            )
-            assert guest[pc - 36 : pc] == prepared[final - 36 : final] == prefix
+            if args.target == 'gfx1201':
+                prefix = struct.pack('<2I', store, nop if weak else 0xBFC80000)
+                acquire = struct.pack('<3I', 0xEE0AC07C, 0x00080000, 0)
+            else:
+                prefix = struct.pack(
+                    '<9I',
+                    load,
+                    store,
+                    *([nop] * 3 if weak else wb),
+                    store,
+                    load,
+                    nop if weak else ds,
+                    xcnt,
+                )
+                acquire = struct.pack('<5I', 0xEE0AC07C, 0x00080000, 0, load, ds)
             if earlier_ds_wait:
                 # The original LDS drain precedes the addend definition.
                 assert (
@@ -733,9 +737,17 @@ class Driver:
                     == prepared[final - 44 : final - 40]
                     == struct.pack('<I', ds)
                 )
-            acquire = struct.pack('<5I', 0xEE0AC07C, 0x00080000, 0, load, ds)
             assert (
-                guest[pc + 16 : pc + 36] == prepared[final + 16 : final + 36] == acquire
+                guest[pc - len(prefix) : pc]
+                == prepared[final - len(prefix) : final]
+                == prefix
+            )
+            start = pc + 16
+            relocated = final + 16
+            assert (
+                guest[start : start + len(acquire)]
+                == prepared[relocated : relocated + len(acquire)]
+                == acquire
             )
             branch, opcode = struct.unpack_from('<hH', prepared, final + 12)
             assert opcode == 0xBFA0

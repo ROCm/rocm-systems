@@ -89,6 +89,11 @@ inline constexpr const TargetProfile *target_profile(std::string_view name) {
   return nullptr;
 }
 
+inline constexpr bool supports_publication(uint32_t target, uint32_t wave_size) {
+  return (target == 1250 && wave_size == 32) ||
+         (target == 1201 && (wave_size == 32 || wave_size == 64));
+}
+
 inline constexpr bool supports_wave(const TargetProfile &target, uint32_t wave_size) {
   return wave_size == target.default_wave_size || (target.wave64 && wave_size == 64);
 }
