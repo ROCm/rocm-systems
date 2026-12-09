@@ -205,7 +205,7 @@ data_ready_callback(void*                                client_callback_data,
 
 rocprofiler::hsa::rocprofiler_packet
 generate_marker_packet_for_kernel(
-    const context::correlation_id*                correlation_id,
+    context::correlation_id*                      correlation_id,
     const tracing::external_correlation_id_map_t& external_correlation_ids,
     const rocprofiler_dispatch_id_t               dispatch_id)
 {
@@ -242,6 +242,8 @@ generate_marker_packet_for_kernel(
         if(external_corr_it != external_correlation_ids.end())
             external_corr = external_corr_it->second;
         marker_pkt.user_data[1] = external_corr.value;
+
+        correlation_id->add_ref_count();
     }
     else
     {
