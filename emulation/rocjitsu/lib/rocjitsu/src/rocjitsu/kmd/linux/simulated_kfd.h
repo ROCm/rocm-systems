@@ -364,6 +364,8 @@ public:
   /// @brief Publish a process/device debug event without a runtime transition.
   /// @details This narrow seam exercises retained process-event notification
   /// and subscription races through the production retry helper.
+  /// @brief Deliver queued VM faults now, as the session reaper would.
+  void deliver_pending_device_faults_for_testing() { deliver_pending_device_faults(); }
   void raise_process_debug_event_for_testing(pid_t target_pid, uint64_t exception_mask) {
     raise_process_debug_event(target_pid, exception_mask, /*invoke_result_hook=*/true);
   }
@@ -1094,8 +1096,24 @@ private:
                         kfd_ioctl_dbg_trap_query_debug_event_args &args);
   int debug_query_exception_info(pid_t target_pid,
                                  kfd_ioctl_dbg_trap_query_exception_info_args &args);
+  int debug_query_device_exception_info(pid_t target_pid,
+                                        kfd_ioctl_dbg_trap_query_exception_info_args &args);
   void raise_process_debug_event(pid_t target_pid, uint64_t exception_mask,
                                  bool invoke_result_hook = false);
+  /// @brief Latch a device exception for an attached debugger, like kfd_dbg_ev_raise().
+  /// @param fault Data for EC_DEVICE_MEMORY_VIOLATION. Only the first is kept
+  ///        until the debugger clears it, as KFD keeps vm_fault_exc_data.
+  /// @returns True if a subscribed debugger was notified and now owns delivery
+  ///          of the exception to the runtime.
+  bool raise_device_debug_event(pid_t target_pid, uint32_t gpu_id, uint64_t exception_mask,
+                                const MemoryFault *fault = nullptr);
+  /// @brief Signal the runtime's KFD_IOC_EVENT_MEMORY events with @p fault.
+  void signal_runtime_memory_fault(KfdProcess &proc, const MemoryFault &fault);
+  /// @brief Deliver VM faults queued by report_memory_fault() while a debug
+  /// session may exist: to a subscribed debugger, otherwise to the runtime.
+  /// @details Called with no CU, VM or debug-session lock held.
+  void deliver_pending_device_faults();
+  bool has_pending_device_faults();
   /// @brief Report an EC_PROCESS_RUNTIME transition to the attached debugger.
   /// @param enabling True to block for the debugger's ack under the liveness
   ///        deadline. A disable transition is reported and returns immediately:
@@ -1369,17 +1387,35 @@ private:
   DebugIdentityValidationHook debug_identity_validation_hook_;
   std::optional<uint64_t> debug_event_claim_mask_for_testing_;
   bool debug_event_claim_detach_for_testing_ = false;
+  /// A VM fault waiting for the session reaper; see report_memory_fault().
+  struct PendingDeviceFault {
+    std::weak_ptr<KfdProcess> process;
+    uint32_t gpu_id = 0;
+    MemoryFault fault;
+  };
+  /// Set once any debug session is enabled; VM faults are then delivered by
+  /// the session reaper instead of from under the VM's lock.
+  std::atomic<bool> debug_sessions_seen_{false};
+  std::mutex device_fault_delivery_mutex_;
+  /// Leaf lock: taken under the VM's lock when a fault is reported.
+  std::mutex pending_device_faults_mutex_;
+  std::vector<PendingDeviceFault> pending_device_faults_;
   std::condition_variable_any debug_sessions_cv_;
   std::jthread debug_session_reaper_;
 
   /// @brief Pending non-queue debug exceptions per target and source.
   /// @details Queue exceptions live in QueueSnapshotInfo::exception_status,
   /// matching KFD's single authoritative status word. This table retains
-  /// process and device exceptions for KFD_IOC_DBG_TRAP_QUERY_DEBUG_EVENT.
+  /// process (key 0) and device (key gpu_id) exception status for
+  /// KFD_IOC_DBG_TRAP_QUERY_DEBUG_EVENT.
   struct DebugProcessException {
     uint32_t gpu_id = 0;
     uint64_t mask = 0;
     std::vector<uint64_t> events;
+    /// Held EC_DEVICE_MEMORY_VIOLATION data, kept like KFD's vm_fault_exc_data
+    /// until QUERY_EXCEPTION_INFO clears it. A QUERY_DEBUG_EVENT clear removes
+    /// only the status bit, so SEND_RUNTIME_EVENT can still forward the fault.
+    std::optional<MemoryFault> memory_fault;
   };
   /// Installed on every CU; publishes debugger stops after the wave-state lock drops.
   const amdgpu::ComputeUnitCore::DebugStopHandler debug_stop_handler_{

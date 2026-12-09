@@ -3223,7 +3223,8 @@ void SimulatedKfd::reap_exited_debug_sessions(std::stop_token stop) {
   std::unique_lock<std::mutex> lock(debug_sessions_mutex_);
   while (!stop.stop_requested()) {
     if (debug_sessions_.empty()) {
-      debug_sessions_cv_.wait(lock, stop, [&] { return !debug_sessions_.empty(); });
+      debug_sessions_cv_.wait(
+          lock, stop, [&] { return !debug_sessions_.empty() || has_pending_device_faults(); });
     } else {
       debug_sessions_cv_.wait_for(lock, stop, std::chrono::milliseconds(10), [] { return false; });
     }
@@ -3277,6 +3278,7 @@ void SimulatedKfd::reap_exited_debug_sessions(std::stop_token stop) {
       [[maybe_unused]] const int notification_result =
           retry_debug_notifications(pid, /*invoke_result_hook=*/true);
     }
+    deliver_pending_device_faults();
     lock.lock();
   }
 }
@@ -4228,12 +4230,61 @@ void SimulatedKfd::report_memory_fault(const std::shared_ptr<KfdProcess> &proc, 
   fault.not_present = cause == amdgpu::MemoryFaultCause::NotPresent;
   fault.read_only = cause == amdgpu::MemoryFaultCause::ReadOnly;
 
+  // Like kfd_set_dbg_ev_from_interrupt(): a subscribed debugger takes the fault
+  // as EC_DEVICE_MEMORY_VIOLATION and the runtime's memory event is held back
+  // until the debugger forwards it with SEND_RUNTIME_EVENT. The event wakes
+  // ROCr's VM fault handler, which aborts the process within 50 ms, so raising
+  // it here would kill a process whose faulting waves the debugger is still
+  // inspecting.
+  //
+  // Faults are reported under the VM's lock, and debugger state is guarded by
+  // debug_sessions_mutex_, which ioctls hold while they access the VM. Once any
+  // session exists, queue the fault for the session reaper to deliver, as KFD
+  // hands interrupts to a worker. Without one, the runtime is told at once.
+  if (debug_sessions_seen_.load(std::memory_order_acquire)) {
+    {
+      std::lock_guard<std::mutex> lock(pending_device_faults_mutex_);
+      pending_device_faults_.push_back({.process = proc, .gpu_id = gpu_id, .fault = fault});
+    }
+    debug_sessions_cv_.notify_one();
+    return;
+  }
+  signal_runtime_memory_fault(*proc, fault);
+}
+
+bool SimulatedKfd::has_pending_device_faults() {
+  std::lock_guard<std::mutex> lock(pending_device_faults_mutex_);
+  return !pending_device_faults_.empty();
+}
+
+void SimulatedKfd::deliver_pending_device_faults() {
+  // Serializes delivery, so a caller that returns has seen every fault queued
+  // before it was called delivered, whichever thread delivered it.
+  std::lock_guard<std::mutex> delivery(device_fault_delivery_mutex_);
+  std::vector<PendingDeviceFault> faults;
+  {
+    std::lock_guard<std::mutex> lock(pending_device_faults_mutex_);
+    faults.swap(pending_device_faults_);
+  }
+  for (const PendingDeviceFault &pending : faults) {
+    auto proc = pending.process.lock();
+    if (!proc) {
+      continue;
+    }
+    if (!raise_device_debug_event(proc->client_pid(), pending.gpu_id,
+                                  KFD_EC_MASK(EC_DEVICE_MEMORY_VIOLATION), &pending.fault)) {
+      signal_runtime_memory_fault(*proc, pending.fault);
+    }
+  }
+}
+
+void SimulatedKfd::signal_runtime_memory_fault(KfdProcess &proc, const MemoryFault &fault) {
   // Reporting is best effort by design: a process that never created a
   // memory-exception event has no channel for this, exactly as on hardware,
   // and the warning is the only remaining place the violation can surface.
-  if (!proc->event_state_.signal_memory_fault(fault)) {
-    util::Logger::warn("GPU memory violation at 0x", std::hex, addr, std::dec, " (process ",
-                       proc->process_id(),
+  if (!proc.event_state_.signal_memory_fault(fault)) {
+    util::Logger::warn("GPU memory violation at 0x", std::hex, fault.va, std::dec, " (process ",
+                       proc.process_id(),
                        ") has no registered memory-exception event to report it on");
   }
 }
@@ -12388,22 +12439,27 @@ int SimulatedKfd::debug_query_event(pid_t target_pid, KfdProcess *target_proc,
   if (process == debug_process_events_.end()) {
     return -EAGAIN;
   }
-  auto &queues = process->second;
-  for (auto queue = queues.begin(); queue != queues.end(); ++queue) {
-    if ((queue->second.mask & session.exception_enable_mask) == 0) {
+  // Process (key 0) and device (key gpu_id) sources share the session's
+  // notification mask. A debugger drains QUERY_DEBUG_EVENT until -EAGAIN, so a
+  // second GPU's event raised while the first is pending is still reported.
+  auto &sources = process->second;
+  for (auto source = sources.begin(); source != sources.end(); ++source) {
+    if ((source->second.mask & session.exception_enable_mask) == 0) {
       continue;
     }
-    args.exception_mask = queue->second.mask;
+    args.exception_mask = source->second.mask;
     session.consume_process_notification(clear_mask & args.exception_mask);
-    args.queue_id = queue->first;
-    args.gpu_id = queue->second.gpu_id;
-    queue->second.mask &= ~clear_mask;
-    for (uint64_t &event : queue->second.events) {
+    // Neither a process nor a device event names a queue.
+    args.queue_id = 0;
+    args.gpu_id = source->second.gpu_id;
+    source->second.mask &= ~clear_mask;
+    for (uint64_t &event : source->second.events) {
       event &= ~clear_mask;
     }
-    std::erase(queue->second.events, uint64_t{0});
-    if (queue->second.mask == 0) {
-      queues.erase(queue);
+    std::erase(source->second.events, uint64_t{0});
+    // Held fault data outlives the status bit, as KFD's vm_fault_exc_data does.
+    if (source->second.mask == 0 && !source->second.memory_fault) {
+      sources.erase(source);
     }
     return 0;
   }
@@ -12429,6 +12485,37 @@ void SimulatedKfd::raise_process_debug_event(pid_t target_pid, uint64_t exceptio
   [[maybe_unused]] const int notification_result =
       retry_debug_notifications(target_pid, invoke_result_hook);
   debug_sessions_cv_.notify_one();
+}
+
+bool SimulatedKfd::raise_device_debug_event(pid_t target_pid, uint32_t gpu_id,
+                                            uint64_t exception_mask, const MemoryFault *fault) {
+  {
+    std::lock_guard<std::mutex> lk(debug_sessions_mutex_);
+    auto session = debug_sessions_.find(target_pid);
+    if (session == debug_sessions_.end() || !session->second.enabled) {
+      return false;
+    }
+    // Status is latched whenever debugging is enabled, like kfd_dbg_ev_raise(),
+    // so a later SET_EXCEPTIONS_ENABLED or QUERY can still observe it.
+    std::lock_guard<std::mutex> event_lock(debug_process_events_mutex_);
+    auto &event = debug_process_events_[target_pid][gpu_id];
+    event.gpu_id = gpu_id;
+    event.mask |= exception_mask;
+    if (std::find(event.events.begin(), event.events.end(), exception_mask) == event.events.end()) {
+      event.events.push_back(exception_mask);
+    }
+    if (fault != nullptr && !event.memory_fault) {
+      event.memory_fault = *fault;
+    }
+    if ((session->second.exception_enable_mask & exception_mask) == 0) {
+      return false;
+    }
+  }
+  // Delivered from the session reaper, with no CU or VM lock held.
+  [[maybe_unused]] const int notification_result =
+      retry_debug_notifications(target_pid, /*invoke_result_hook=*/false);
+  debug_sessions_cv_.notify_one();
+  return true;
 }
 
 void SimulatedKfd::cancel_runtime_handshake(pid_t target_pid) {
@@ -12540,6 +12627,9 @@ void SimulatedKfd::runtime_debugger_handshake(pid_t target_pid, bool enabling) {
 
 int SimulatedKfd::debug_query_exception_info(pid_t target_pid,
                                              kfd_ioctl_dbg_trap_query_exception_info_args &args) {
+  if (KFD_DBG_EC_TYPE_IS_DEVICE(args.exception_code)) {
+    return debug_query_device_exception_info(target_pid, args);
+  }
   if (args.exception_code != EC_PROCESS_RUNTIME) {
     return -EINVAL;
   }
@@ -12581,6 +12671,53 @@ int SimulatedKfd::debug_query_exception_info(pid_t target_pid,
           process->second.erase(event);
         }
       }
+    }
+  }
+  return 0;
+}
+
+int SimulatedKfd::debug_query_device_exception_info(
+    pid_t target_pid, kfd_ioctl_dbg_trap_query_exception_info_args &args) {
+  // Mirrors kfd_dbg_trap_query_exception_info(): validate before touching any
+  // state, and copy the data out before a clear can discard it.
+  if (args.info_ptr == 0 || find_gpu(args.source_id) == nullptr) {
+    return -EINVAL;
+  }
+  const uint64_t exception = KFD_EC_MASK(args.exception_code);
+  std::lock_guard<std::mutex> lk(debug_process_events_mutex_);
+  auto process = debug_process_events_.find(target_pid);
+  if (process == debug_process_events_.end()) {
+    return -ENODATA;
+  }
+  auto source = process->second.find(args.source_id);
+  if (source == process->second.end() || (source->second.mask & exception) == 0) {
+    return -ENODATA;
+  }
+  auto &event = source->second;
+  const uint32_t capacity = args.info_size;
+  args.info_size = 0;
+  if (args.exception_code == EC_DEVICE_MEMORY_VIOLATION && event.memory_fault) {
+    const kfd_hsa_memory_exception_data data = to_kfd_memory_exception_data(*event.memory_fault);
+    args.info_size = sizeof(data);
+    std::memcpy(reinterpret_cast<void *>(static_cast<uintptr_t>(args.info_ptr)), &data,
+                std::min<size_t>(capacity, sizeof(data)));
+    if (args.clear_exception) {
+      event.memory_fault.reset();
+    }
+  }
+  if (args.clear_exception) {
+    // Callers hold debug_sessions_mutex_ for every DBG_TRAP query.
+    auto session = debug_sessions_.find(target_pid);
+    if (session != debug_sessions_.end()) {
+      session->second.consume_process_notification(event.mask & exception);
+    }
+    event.mask &= ~exception;
+    for (uint64_t &mask : event.events) {
+      mask &= ~exception;
+    }
+    std::erase(event.events, uint64_t{0});
+    if (event.mask == 0 && !event.memory_fault) {
+      process->second.erase(source);
     }
   }
   return 0;
@@ -12981,6 +13118,7 @@ int SimulatedKfd::debug_trap_ioctl(KfdProcess &caller, void *arg, int *target_me
       *target_mem_fd = -1;
     }
     auto [inserted, _] = debug_sessions_.emplace(target_pid, std::move(sess));
+    debug_sessions_seen_.store(true, std::memory_order_release);
     if (target_proc != nullptr && inserted->second.target_mem_fd) {
       for (uint32_t ordinal = 0; ordinal < gpus_.size(); ++ordinal) {
         GpuDevice &gpu = gpus_[ordinal];
@@ -13050,8 +13188,33 @@ int SimulatedKfd::debug_trap_ioctl(KfdProcess &caller, void *arg, int *target_me
     return debug_query_exception_info(target_pid, args->query_exception_info);
   case KFD_IOC_DBG_TRAP_SEND_RUNTIME_EVENT: {
     const auto &event = args->send_runtime_event;
-    if (event.exception_mask != 0 &&
-        (event.exception_mask & KFD_EC_MASK(EC_PROCESS_RUNTIME)) == 0) {
+    uint64_t exception_mask = event.exception_mask;
+    constexpr uint64_t kDeviceMemoryViolation = KFD_EC_MASK(EC_DEVICE_MEMORY_VIOLATION);
+    if ((exception_mask & kDeviceMemoryViolation) != 0) {
+      // Like kfd_dbg_send_exception_to_runtime(): signal the runtime's memory
+      // event that report_memory_fault() held back for the debugger.
+      if (target_proc == nullptr || find_gpu(event.gpu_id) == nullptr) {
+        return -ENODEV;
+      }
+      // With no held data KFD signals an imprecise fault at address 0.
+      MemoryFault fault{.gpu_id = event.gpu_id, .not_present = false, .imprecise = true};
+      {
+        std::lock_guard<std::mutex> event_lock(debug_process_events_mutex_);
+        auto process = debug_process_events_.find(target_pid);
+        if (process != debug_process_events_.end()) {
+          auto device = process->second.find(event.gpu_id);
+          if (device != process->second.end() && device->second.memory_fault) {
+            fault = *device->second.memory_fault;
+          }
+        }
+      }
+      signal_runtime_memory_fault(*target_proc, fault);
+      exception_mask &= ~kDeviceMemoryViolation;
+      if (exception_mask == 0) {
+        return 0;
+      }
+    }
+    if (exception_mask != 0 && (exception_mask & KFD_EC_MASK(EC_PROCESS_RUNTIME)) == 0) {
       // Forwarding a queue exception needs the target's live GPU state, which
       // only exists once it has opened /dev/kfd. A debugger may be attached
       // before that, or still attached after the target closed the device, so
@@ -13072,7 +13235,7 @@ int SimulatedKfd::debug_trap_ioctl(KfdProcess &caller, void *arg, int *target_me
       // handler after a fatal error, so later waves forwarding their aborts
       // cannot satisfy such a wait. A debugger can also have the host stopped.
       const bool published = signal_runtime_queue_exception(
-          event.gpu_id, event.queue_id, target_proc->process_id(), event.exception_mask,
+          event.gpu_id, event.queue_id, target_proc->process_id(), exception_mask,
           /*wait_for_ack=*/false);
       if (published) {
         return 0;

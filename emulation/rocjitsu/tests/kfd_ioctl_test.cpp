@@ -31444,6 +31444,273 @@ TEST_F(KfdDebugStopTest, ConcurrentMemoryViolationStopsOnTwoCusDoNotDeadlock) {
       ::testing::ExitedWithCode(0), "");
 }
 
+// The debugged queue of KfdDebugStopTest, plus a page the GPU VM cannot
+// translate and the KFD memory event ROCr parks its VM fault handler on.
+class KfdDebugFaultTest : public KfdDebugStopTest {
+protected:
+  static constexpr uint64_t kStatus = 0x600a00000ULL;
+  static constexpr uint32_t kStatusEventId = 83;
+  static constexpr uint64_t kDeviceMemViol = KFD_EC_MASK(EC_DEVICE_MEMORY_VIOLATION);
+
+  void SetUp() override {
+    KfdDebugStopTest::SetUp();
+    if (HasFatalFailure()) {
+      return;
+    }
+    process_->map_pages(kStatus, status_.data(), status_.size());
+    // ROCr's exception-status VA and event id, so queue faults have a runtime owner.
+    std::memcpy(cwsr_.data() + 24, &kStatus, sizeof(kStatus));
+    std::memcpy(cwsr_.data() + 32, &kStatusEventId, sizeof(kStatusEventId));
+    // Reserved but inaccessible, so it faults even with host passthrough.
+    hole_ = ::mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    ASSERT_NE(hole_, MAP_FAILED);
+    fault_va_ = reinterpret_cast<uint64_t>(hole_) + 0x40;
+  }
+
+  void TearDown() override {
+    KfdDebugStopTest::TearDown();
+    if (hole_ != MAP_FAILED) {
+      ::munmap(hole_, 4096);
+    }
+  }
+
+  void disable_debugger() {
+    kfd_ioctl_dbg_trap_args disable{};
+    disable.pid = static_cast<uint32_t>(getpid());
+    disable.op = KFD_IOC_DBG_TRAP_DISABLE;
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &disable), 0);
+  }
+
+  uint32_t create_memory_event() {
+    kfd_ioctl_create_event_args event{};
+    event.event_type = KFD_IOC_EVENT_MEMORY;
+    EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_EVENT, &event), 0);
+    return event.event_id;
+  }
+
+  /// Non-blocking WAIT_EVENTS that consumes the memory event if it fired.
+  std::optional<kfd_hsa_memory_exception_data> take_memory_event(uint32_t event_id) {
+    kfd_event_data data{};
+    data.event_id = event_id;
+    kfd_ioctl_wait_events_args wait{};
+    wait.events_ptr = reinterpret_cast<uint64_t>(&data);
+    wait.num_events = 1;
+    wait.wait_for_all = 1;
+    wait.timeout = 0;
+    EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_WAIT_EVENTS, &wait), 0);
+    if (wait.wait_result != KFD_IOC_WAIT_RESULT_COMPLETE) {
+      return std::nullopt;
+    }
+    return data.memory_exception_data;
+  }
+
+  /// What a GPU access to an untranslatable address reports through the VM.
+  /// With a debug session the session reaper delivers the fault; deliver it
+  /// now so the test sees its outcome deterministically.
+  void raise_vm_fault(uint64_t va) {
+    const auto access = soc_->gpu_vm().snapshot_vmid(driver_->local_process_id());
+    ASSERT_TRUE(access);
+    uint32_t ignored = 0;
+    ASSERT_EQ(access->read(va, std::as_writable_bytes(std::span(&ignored, 1))),
+              rocjitsu::amdgpu::VmAccessOutcome::Faulted);
+    driver_->deliver_pending_device_faults_for_testing();
+  }
+
+  int query_debug_event(kfd_ioctl_dbg_trap_query_debug_event_args &out, uint64_t clear_mask) {
+    kfd_ioctl_dbg_trap_args query{};
+    query.pid = static_cast<uint32_t>(getpid());
+    query.op = KFD_IOC_DBG_TRAP_QUERY_DEBUG_EVENT;
+    query.query_debug_event.exception_mask = clear_mask;
+    const int rc = driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &query);
+    out = query.query_debug_event;
+    return rc;
+  }
+
+  int query_device_fault(kfd_hsa_memory_exception_data *data, uint32_t &size, bool clear,
+                         uint32_t gpu_id = kGpuId) {
+    kfd_ioctl_dbg_trap_args query{};
+    query.pid = static_cast<uint32_t>(getpid());
+    query.op = KFD_IOC_DBG_TRAP_QUERY_EXCEPTION_INFO;
+    query.query_exception_info.exception_code = EC_DEVICE_MEMORY_VIOLATION;
+    query.query_exception_info.source_id = gpu_id;
+    query.query_exception_info.clear_exception = clear ? 1 : 0;
+    query.query_exception_info.info_ptr = reinterpret_cast<uint64_t>(data);
+    query.query_exception_info.info_size = size;
+    const int rc = driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &query);
+    size = query.query_exception_info.info_size;
+    return rc;
+  }
+
+  int send_runtime_event(uint64_t exception_mask, uint32_t queue_id = 0) {
+    kfd_ioctl_dbg_trap_args forward{};
+    forward.pid = static_cast<uint32_t>(getpid());
+    forward.op = KFD_IOC_DBG_TRAP_SEND_RUNTIME_EVENT;
+    forward.send_runtime_event.gpu_id = kGpuId;
+    forward.send_runtime_event.queue_id = queue_id;
+    forward.send_runtime_event.exception_mask = exception_mask;
+    return driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &forward);
+  }
+
+  alignas(4096) std::array<uint8_t, 4096> status_{};
+  void *hole_ = MAP_FAILED;
+  uint64_t fault_va_ = 0;
+};
+
+// Like kfd_set_dbg_ev_from_interrupt(): a subscribed debugger owns the VM fault
+// until it forwards it. The memory event wakes ROCr's VM fault handler, which
+// aborts the process, so it must not fire while the debugger inspects waves.
+TEST_F(KfdDebugFaultTest, DeviceMemoryViolationIsHeldForASubscribedDebugger) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  ASSERT_NO_FATAL_FAILURE(raise_vm_fault(fault_va_));
+  EXPECT_GE(read_notifications(), 1u);
+  EXPECT_FALSE(take_memory_event(event));
+
+  kfd_ioctl_dbg_trap_query_debug_event_args raised{};
+  ASSERT_EQ(query_debug_event(raised, /*clear_mask=*/0), 0);
+  EXPECT_EQ(raised.queue_id, 0u);
+  EXPECT_EQ(raised.gpu_id, kGpuId);
+  EXPECT_EQ(raised.exception_mask & kDeviceMemViol, kDeviceMemViol);
+
+  kfd_hsa_memory_exception_data data{};
+  uint32_t size = sizeof(data);
+  ASSERT_EQ(query_device_fault(&data, size, /*clear=*/false), 0);
+  EXPECT_EQ(size, sizeof(data));
+  EXPECT_EQ(data.va, fault_va_);
+  EXPECT_EQ(data.gpu_id, kGpuId);
+  EXPECT_EQ(data.failure.NotPresent, 1u);
+  EXPECT_FALSE(take_memory_event(event));
+
+  ASSERT_EQ(send_runtime_event(kDeviceMemViol), 0);
+  const auto forwarded = take_memory_event(event);
+  ASSERT_TRUE(forwarded);
+  EXPECT_EQ(forwarded->va, fault_va_);
+  EXPECT_EQ(forwarded->gpu_id, kGpuId);
+}
+
+// Debugging is on but not subscribed: kfd_dbg_ev_raise() still latches the
+// status and data, and the runtime is signalled at once.
+TEST_F(KfdDebugFaultTest, UnsubscribedDeviceMemoryViolationSignalsTheRuntimeAtOnce) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kQueueMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  ASSERT_NO_FATAL_FAILURE(raise_vm_fault(fault_va_));
+  const auto signalled = take_memory_event(event);
+  ASSERT_TRUE(signalled);
+  EXPECT_EQ(signalled->va, fault_va_);
+  kfd_ioctl_dbg_trap_query_debug_event_args raised{};
+  EXPECT_EQ(query_debug_event(raised, 0), -EAGAIN);
+  kfd_hsa_memory_exception_data data{};
+  uint32_t size = sizeof(data);
+  EXPECT_EQ(query_device_fault(&data, size, false), 0);
+  EXPECT_EQ(data.va, fault_va_);
+}
+
+TEST_F(KfdDebugFaultTest, DeviceMemoryViolationWithoutADebuggerSignalsTheRuntimeAtOnce) {
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  ASSERT_NO_FATAL_FAILURE(raise_vm_fault(fault_va_));
+  auto signalled = take_memory_event(event);
+  ASSERT_TRUE(signalled);
+  EXPECT_EQ(signalled->va, fault_va_);
+
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(disable_debugger());
+  ASSERT_NO_FATAL_FAILURE(raise_vm_fault(fault_va_ + 0x100));
+  signalled = take_memory_event(event);
+  ASSERT_TRUE(signalled);
+  EXPECT_EQ(signalled->va, fault_va_ + 0x100);
+}
+
+// A QUERY_DEBUG_EVENT clear removes only the status bit; the held data is
+// still what SEND_RUNTIME_EVENT forwards, as with KFD's vm_fault_exc_data.
+TEST_F(KfdDebugFaultTest, ClearedDeviceEventStillForwardsTheFaultData) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  ASSERT_NO_FATAL_FAILURE(raise_vm_fault(fault_va_));
+  kfd_ioctl_dbg_trap_query_debug_event_args raised{};
+  ASSERT_EQ(query_debug_event(raised, kDeviceMemViol), 0);
+  EXPECT_EQ(query_debug_event(raised, kDeviceMemViol), -EAGAIN);
+  kfd_hsa_memory_exception_data data{};
+  uint32_t size = sizeof(data);
+  EXPECT_EQ(query_device_fault(&data, size, false), -ENODATA);
+  ASSERT_EQ(send_runtime_event(kDeviceMemViol), 0);
+  const auto forwarded = take_memory_event(event);
+  ASSERT_TRUE(forwarded);
+  EXPECT_EQ(forwarded->va, fault_va_);
+}
+
+// QUERY_EXCEPTION_INFO follows kfd_dbg_trap_query_exception_info(): the first
+// fault is kept, a clear frees it, and a forward without it is imprecise.
+TEST_F(KfdDebugFaultTest, QueryExceptionInfoClearConsumesTheFirstFault) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  ASSERT_NO_FATAL_FAILURE(raise_vm_fault(fault_va_));
+  ASSERT_NO_FATAL_FAILURE(raise_vm_fault(fault_va_ + 0x100));
+  kfd_hsa_memory_exception_data data{};
+  uint32_t size = 0;
+  ASSERT_EQ(query_device_fault(&data, size, false), 0);
+  EXPECT_EQ(size, sizeof(data));
+  size = sizeof(data);
+  EXPECT_EQ(query_device_fault(nullptr, size, true), -EINVAL);
+  EXPECT_EQ(query_device_fault(&data, size, false, /*gpu_id=*/0xdead), -EINVAL);
+  ASSERT_EQ(query_device_fault(&data, size, /*clear=*/true), 0);
+  EXPECT_EQ(data.va, fault_va_);
+  size = sizeof(data);
+  EXPECT_EQ(query_device_fault(&data, size, true), -ENODATA);
+  ASSERT_EQ(send_runtime_event(kDeviceMemViol), 0);
+  const auto forwarded = take_memory_event(event);
+  ASSERT_TRUE(forwarded);
+  EXPECT_EQ(forwarded->gpu_id, kGpuId);
+  EXPECT_EQ(forwarded->va, 0u);
+  EXPECT_EQ(forwarded->failure.imprecise, 1u);
+  EXPECT_EQ(forwarded->failure.NotPresent, 0u);
+}
+
+// With a debugger attached the CU checks an access before issuing it and the
+// claim replaces it, so nothing used to report the VM fault and ROCr waited
+// for it forever. The claim must report the fault the access would have.
+TEST_F(KfdDebugFaultTest, DebuggerClaimedWaveFaultReportsTheVmFault) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kQueueMemViol | kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  auto *wave = fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id,
+                                             all_cus().front(), fault_va_);
+  ASSERT_NE(wave, nullptr);
+  driver_->deliver_pending_device_faults_for_testing();
+  EXPECT_TRUE(wave->debug_stopped());
+  EXPECT_FALSE(take_memory_event(event));
+  kfd_hsa_memory_exception_data data{};
+  uint32_t size = sizeof(data);
+  ASSERT_EQ(query_device_fault(&data, size, false), 0);
+  EXPECT_EQ(data.va, fault_va_);
+  ASSERT_EQ(send_runtime_event(kDeviceMemViol), 0);
+  const auto forwarded = take_memory_event(event);
+  ASSERT_TRUE(forwarded);
+  EXPECT_EQ(forwarded->va, fault_va_);
+}
+
+// The access check is CU-wide, so a process with no debug session can have its
+// fault claimed for the runtime on a CU another process is debugged on. That
+// claim also replaces the access and must still raise the memory event.
+TEST_F(KfdDebugFaultTest, RuntimeClaimedWaveFaultOnADebugActiveCuReportsTheVmFault) {
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  auto *cu = all_cus().front();
+  cu->set_debug_active(true);
+  auto *wave =
+      fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id, cu, fault_va_);
+  cu->set_debug_active(false);
+  ASSERT_NE(wave, nullptr);
+  driver_->deliver_pending_device_faults_for_testing();
+  const auto signalled = take_memory_event(event);
+  ASSERT_TRUE(signalled);
+  EXPECT_EQ(signalled->va, fault_va_);
+}
+
 // Between MSG_INTERRUPT and s_rfe, ROCr runs with the handler's EXEC while
 // the debugger inspects the interrupted EXEC through CWSR. A debugger edit
 // takes effect when the handler returns. An unchanged CWSR preserves its live EXEC.
