@@ -37,6 +37,18 @@ static void
 consumer(std::shared_ptr<class spm_state_t> s,
          aqlprofile_spm_data_callback_t     callback,
          void*                              userdata);
+bool
+has_drained_past_end_timestamps(uint32_t                       num_xcc,
+                                const SpmControl*              controls,
+                                const std::array<uint64_t, 8>& consumer_last_ts);
+size_t
+trim_spm_segments(const SpmBufferDesc& desc,
+                  const void*          spm_data,
+                  size_t               size,
+                  uint64_t             begin_ts,
+                  uint64_t             end_ts,
+                  bool                 allow_post_end_segment,
+                  size_t*              offset_out);
 
 #define CHECKHSA(x, action)                                                                        \
     {                                                                                              \
@@ -60,7 +72,8 @@ struct spm_set_dest_buffer_args
 
 struct spm_state_t : public spm_set_dest_buffer_args
 {
-    static constexpr auto kDrainTimeout = std::chrono::seconds{1};
+    static constexpr auto     kDrainTimeout = std::chrono::seconds{1};
+    static constexpr uint32_t kMaxXcc       = 8;
 
     aqlprofile_agent_handle_t aql_agent{};
     std::thread*              manager_thread{nullptr};
@@ -77,36 +90,132 @@ struct spm_state_t : public spm_set_dest_buffer_args
     uint32_t           num_xcc{0};
     size_t             buf_size_xcc{0};
 
-    SpmBufferDesc*                                         desc{nullptr};
-    SpmControl*                                            controls{nullptr};
-    bool                                                   wait_mode{false};
     void*                                                  output_buffer_ptr{nullptr};
     size_t                                                 output_buffer_size{0};
     std::unique_ptr<SPMMemoryManager>                      memory{nullptr};
     std::array<size_t, AQLPROFILE_SPM_PARAMETER_TYPE_LAST> parameters;
-    std::array<std::atomic<uint64_t>, 8>                   consumer_last_ts{};
-    std::array<std::atomic<bool>, 8>                       post_end_segment_emitted{};
+
+    void configure_runtime_state(SpmBufferDesc* _desc, SpmControl* _controls, bool _wait_mode)
+    {
+        desc      = _desc;
+        controls  = _controls;
+        wait_mode = _wait_mode;
+    }
+
+    bool runtime_state_ready() const { return num_xcc != 0 && controls != nullptr; }
+
+    static constexpr uint32_t max_xcc_capacity() { return kMaxXcc; }
+
+    void reset_control_state()
+    {
+        if(controls == nullptr) return;
+
+        for(uint32_t xcc = 0; xcc < num_xcc; ++xcc)
+            controls[xcc] = {};
+
+        for(auto& ts : consumer_last_ts)
+            ts.store(0, std::memory_order_relaxed);
+
+        for(auto& emitted : post_end_segment_emitted)
+            emitted.store(false, std::memory_order_relaxed);
+    }
+
+    bool drained_past_end_timestamps() const
+    {
+        std::array<uint64_t, 8> last_ts{};
+        for(uint32_t xcc_index = 0; xcc_index < num_xcc; ++xcc_index)
+            last_ts.at(xcc_index) = consumer_last_ts.at(xcc_index).load(std::memory_order_acquire);
+
+        return has_drained_past_end_timestamps(num_xcc, controls, last_ts);
+    }
+
+    void release_ready_signals() const
+    {
+        if(!wait_mode || controls == nullptr) return;
+        for(uint32_t xcc = 0; xcc < num_xcc; ++xcc)
+            controls[xcc].ready_signal = 1;
+    }
+
+    void release_ready_signal_if_past_end(int xcc_index, uint64_t timestamp) const
+    {
+        if(wait_mode && controls && controls[xcc_index].end_ts > controls[xcc_index].begin_ts &&
+           timestamp > controls[xcc_index].end_ts)
+        {
+            controls[xcc_index].ready_signal = 1;
+        }
+    }
+
+    bool should_continue_drain_wait(std::chrono::steady_clock::time_point& drain_start) const
+    {
+        if(!wait_mode) return false;
+        if(drained_past_end_timestamps()) return false;
+
+        if(drain_start == std::chrono::steady_clock::time_point{})
+            drain_start = std::chrono::steady_clock::now();
+
+        if(std::chrono::steady_clock::now() - drain_start < kDrainTimeout) return true;
+
+        ROCP_WARNING << "SPM stop drain timed out, forcing ready_signal release";
+        release_ready_signals();
+        return false;
+    }
+
+    void emit_trimmed_callback(int                            xcc_index,
+                               kfd_ioctl_spm_buffer_header*   buf_info,
+                               int                            flags,
+                               aqlprofile_spm_data_callback_t callback,
+                               void*                          userdata)
+    {
+        size_t     trimmed_offset = 0;
+        const bool allow_post_end_segment =
+            !post_end_segment_emitted.at(xcc_index).load(std::memory_order_relaxed);
+        const size_t trimmed_size = trim_spm_segments(*desc,
+                                                      (void*) (buf_info + 1),
+                                                      buf_info->bytes_copied,
+                                                      controls ? controls[xcc_index].begin_ts : 0,
+                                                      controls ? controls[xcc_index].end_ts : 0,
+                                                      allow_post_end_segment,
+                                                      &trimmed_offset);
+
+        if(trimmed_size == 0) return;
+
+        if(controls && controls[xcc_index].end_ts > controls[xcc_index].begin_ts)
+        {
+            const auto seg_size = (desc->global_num_line + desc->se_num_line * desc->num_se) * 32;
+            if(seg_size > 0)
+            {
+                auto* trimmed_base = static_cast<uint8_t*>((void*) (buf_info + 1)) + trimmed_offset;
+                const auto* last_segment   = trimmed_base + trimmed_size - seg_size;
+                const auto  last_timestamp = *reinterpret_cast<const uint64_t*>(last_segment);
+                if(last_timestamp > controls[xcc_index].end_ts)
+                    post_end_segment_emitted.at(xcc_index).store(true, std::memory_order_relaxed);
+            }
+        }
+
+        callback(xcc_index,
+                 static_cast<uint8_t*>((void*) (buf_info + 1)) + trimmed_offset,
+                 trimmed_size,
+                 flags,
+                 userdata);
+    }
+
+    void store_consumer_last_timestamp(int xcc_index, uint64_t timestamp)
+    {
+        consumer_last_ts.at(xcc_index).store(timestamp, std::memory_order_release);
+    }
+
+private:
+    SpmBufferDesc*                       desc{nullptr};
+    SpmControl*                          controls{nullptr};
+    bool                                 wait_mode{false};
+    std::array<std::atomic<uint64_t>, 8> consumer_last_ts{};
+    std::array<std::atomic<bool>, 8>     post_end_segment_emitted{};
 };
 
 static uint64_t
 load_timestamp_slot(const void* base, uint32_t xcc_index)
 {
     return static_cast<const uint64_t*>(base)[xcc_index];
-}
-
-static void
-reset_spm_control_state(spm_state_t& state)
-{
-    if(state.controls == nullptr) return;
-
-    for(uint32_t xcc = 0; xcc < state.num_xcc; ++xcc)
-        state.controls[xcc] = {};
-
-    for(auto& ts : state.consumer_last_ts)
-        ts.store(0, std::memory_order_relaxed);
-
-    for(auto& emitted : state.post_end_segment_emitted)
-        emitted.store(false, std::memory_order_relaxed);
 }
 
 uint64_t
@@ -137,19 +246,6 @@ has_drained_past_end_timestamps(uint32_t                       num_xcc,
         if(consumer_last_ts.at(xcc_index) <= end_ts) return false;
     }
     return true;
-}
-
-bool
-has_drained_past_end_timestamps(const spm_state_t& state)
-{
-    if(state.num_xcc == 0) return true;
-
-    std::array<uint64_t, 8> consumer_last_ts{};
-    for(uint32_t xcc_index = 0; xcc_index < state.num_xcc; ++xcc_index)
-        consumer_last_ts.at(xcc_index) =
-            state.consumer_last_ts.at(xcc_index).load(std::memory_order_acquire);
-
-    return has_drained_past_end_timestamps(state.num_xcc, state.controls, consumer_last_ts);
 }
 
 size_t
@@ -204,88 +300,6 @@ trim_spm_segments(const SpmBufferDesc& desc,
 
     *offset_out = first_keep * seg_size;
     return (last_keep - first_keep) * seg_size;
-}
-
-static void
-release_ready_signals(const spm_state_t& state)
-{
-    if(!state.wait_mode || state.controls == nullptr) return;
-    for(uint32_t xcc = 0; xcc < state.num_xcc; ++xcc)
-        state.controls[xcc].ready_signal = 1;
-}
-
-static void
-release_ready_signal_if_past_end(bool        wait_mode,
-                                 SpmControl* controls,
-                                 int         xcc_index,
-                                 uint64_t    timestamp)
-{
-    if(wait_mode && controls && controls[xcc_index].end_ts > controls[xcc_index].begin_ts &&
-       timestamp > controls[xcc_index].end_ts)
-    {
-        controls[xcc_index].ready_signal = 1;
-    }
-}
-
-static bool
-should_continue_drain_wait(std::shared_ptr<spm_state_t>           state,
-                           std::chrono::steady_clock::time_point& drain_start)
-{
-    if(!state->wait_mode) return false;
-    if(has_drained_past_end_timestamps(*state)) return false;
-
-    if(drain_start == std::chrono::steady_clock::time_point{})
-        drain_start = std::chrono::steady_clock::now();
-
-    if(std::chrono::steady_clock::now() - drain_start < spm_state_t::kDrainTimeout) return true;
-
-    ROCP_WARNING << "SPM stop drain timed out, forcing ready_signal release";
-    release_ready_signals(*state);
-    return false;
-}
-
-static void
-emit_trimmed_spm_callback(std::shared_ptr<spm_state_t>   state,
-                          const SpmBufferDesc&           desc,
-                          SpmControl*                    controls,
-                          int                            xcc_index,
-                          kfd_ioctl_spm_buffer_header*   buf_info,
-                          int                            flags,
-                          aqlprofile_spm_data_callback_t callback,
-                          void*                          userdata)
-{
-    size_t     trimmed_offset = 0;
-    const bool allow_post_end_segment =
-        !state->post_end_segment_emitted.at(xcc_index).load(std::memory_order_relaxed);
-    const size_t trimmed_size = trim_spm_segments(desc,
-                                                  (void*) (buf_info + 1),
-                                                  buf_info->bytes_copied,
-                                                  controls ? controls[xcc_index].begin_ts : 0,
-                                                  controls ? controls[xcc_index].end_ts : 0,
-                                                  allow_post_end_segment,
-                                                  &trimmed_offset);
-
-    if(trimmed_size == 0) return;
-
-    if(controls && controls[xcc_index].end_ts > controls[xcc_index].begin_ts)
-    {
-        const auto seg_size = (desc.global_num_line + desc.se_num_line * desc.num_se) * 32;
-        if(seg_size > 0)
-        {
-            auto* trimmed_base = static_cast<uint8_t*>((void*) (buf_info + 1)) + trimmed_offset;
-            const auto* last_segment   = trimmed_base + trimmed_size - seg_size;
-            const auto  last_timestamp = *reinterpret_cast<const uint64_t*>(last_segment);
-            if(last_timestamp > controls[xcc_index].end_ts)
-                state->post_end_segment_emitted.at(xcc_index).store(true,
-                                                                    std::memory_order_relaxed);
-        }
-    }
-
-    callback(xcc_index,
-             static_cast<uint8_t*>((void*) (buf_info + 1)) + trimmed_offset,
-             trimmed_size,
-             flags,
-             userdata);
 }
 
 inline static hsa_status_t
@@ -794,7 +808,8 @@ _internal_aqlprofile_spm_create_packets(aqlprofile_handle_t*          handle,
         trace_config.spm_emit_wait_before_stop =
             rocprofiler::common::get_env("AQLPROFILE_SPM_EMIT_WAIT_BEFORE_STOP", true);
 
-        if(trace_config.xcc_number == 0 || trace_config.xcc_number > s->consumer_last_ts.size())
+        if(trace_config.xcc_number == 0 ||
+           trace_config.xcc_number > spm_state_t::max_xcc_capacity())
             return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
         trace_config.data_buffer_ptr  = memory->GetOutputBuf();
@@ -810,7 +825,7 @@ _internal_aqlprofile_spm_create_packets(aqlprofile_handle_t*          handle,
             return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
         }
 
-        reset_spm_control_state(*s);
+        s->reset_control_state();
 
         pm4_builder::CmdBuffer start_cmd;
         pm4_builder::CmdBuffer stop_cmd;
@@ -886,7 +901,7 @@ aqlprofile_spm_start(aqlprofile_handle_t            handle,
     auto s = aqlprofile::spm::spm_state_map()->query(handle);
     if(!s) return HSA_STATUS_ERROR_NOT_INITIALIZED;
 
-    reset_spm_control_state(*s);
+    s->reset_control_state();
 
     // The first page of output_buffer is reserved for SpmBufferDesc
     char*          buf_ptr  = (char*) (s->output_buffer_ptr) + SPM_DESC_SIZE;
@@ -914,11 +929,11 @@ aqlprofile_spm_start(aqlprofile_handle_t            handle,
     s->cons_buf     = buf_ptr + buf_size * 2;
     s->num_xcc      = desc->num_xcc;
     s->buf_size_xcc = s->buf_size / desc->num_xcc;
-    s->desc         = desc;
-    s->controls     = s->memory ? s->memory->GetControlBuf<SpmControl>() : nullptr;
-    s->wait_mode    = s->memory && s->memory->config.spm_emit_wait_before_stop;
+    s->configure_runtime_state(desc,
+                               s->memory ? s->memory->GetControlBuf<SpmControl>() : nullptr,
+                               s->memory && s->memory->config.spm_emit_wait_before_stop);
 
-    if(s->num_xcc == 0 || s->controls == nullptr) return HSA_STATUS_ERROR_NOT_INITIALIZED;
+    if(!s->runtime_state_ready()) return HSA_STATUS_ERROR_NOT_INITIALIZED;
 
     try
     {
@@ -983,7 +998,7 @@ struct consumer_thread_handle_t
     : s(std::move(_s)){};
     ~consumer_thread_handle_t()
     {
-        release_ready_signals(*s);
+        s->release_ready_signals();
         std::unique_lock<std::mutex> lock(s->work_mutex);
         s->stop_cons_thread = true;
         s->work_cond.notify_one();
@@ -1059,7 +1074,7 @@ producer(std::shared_ptr<spm_state_t> s)
 
         if(exiting)
         {
-            if(should_continue_drain_wait(s, drain_start)) continue;
+            if(s->should_continue_drain_wait(drain_start)) continue;
             // We cannot directly use s->stop_prod_thread here, otherwise we might miss the last
             // HsaSpmSetDestBuffer() call if s->stop_prod_thread is set after the
             // HsaSpmSetDestBuffer() call from this loop!
@@ -1098,12 +1113,11 @@ consumer(std::shared_ptr<spm_state_t> s, aqlprofile_spm_data_callback_t callback
                     buf_info->bytes_copied);
                 if(i < static_cast<int>(s->num_xcc))
                 {
-                    s->consumer_last_ts.at(i).store(timestamp, std::memory_order_release);
-                    release_ready_signal_if_past_end(s->wait_mode, s->controls, i, timestamp);
+                    s->store_consumer_last_timestamp(i, timestamp);
+                    s->release_ready_signal_if_past_end(i, timestamp);
                 }
 
-                emit_trimmed_spm_callback(
-                    s, *s->desc, s->controls, i, buf_info, flags, callback, userdata);
+                s->emit_trimmed_callback(i, buf_info, flags, callback, userdata);
             }
 
             base += s->buf_size_xcc;
