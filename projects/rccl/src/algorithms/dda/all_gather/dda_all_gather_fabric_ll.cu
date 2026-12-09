@@ -7,21 +7,21 @@
 
 #include "algorithms/dda/all_gather/dda_all_gather.h"
 
+#include "algorithms/dda/all_gather/all_gather_dda_fabric_ll.h"
+#include "checks.h"
+#include "comm.h"
+#include "rccl_common.h"
+#include "algorithms/dda/dda_init_detail.h" // nccl_dda_detail::kDdaLLAgMaxBlocksPerPeer
+#include "debug.h"
+#include "algorithms/dda/fabric/fabric_gpu_barrier.h" // dda::common::kDdaMaxNranks
+#include "algorithms/dda/dda_ll_region.h"
+
 #include <cuda_runtime.h>
 #include <hip/hip_ext.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <utility>
-
-#include "algorithms/dda/all_gather/all_gather_dda_fabric_ll.h"
-#include "algorithms/dda/dda_init_detail.h" // nccl_dda_detail::kDdaLLAgMaxBlocksPerPeer
-#include "algorithms/dda/dda_ll_region.h"
-#include "algorithms/dda/fabric/fabric_gpu_barrier.h" // dda::common::kDdaMaxNranks
-#include "checks.h"
-#include "comm.h"
-#include "debug.h"
-#include "rccl_common.h"
 
 namespace {
 
