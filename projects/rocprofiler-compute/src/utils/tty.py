@@ -24,7 +24,11 @@ from membw_analysis.summary import (
 from memory_chart.loader import Layouts
 from memory_chart.render import format_mem_chart_heading, plot_mem_chart
 from memory_chart.units import panel_units
-from rocprof_compute_soc.metric_views.loader import convert_filter_blocks_to_panel_ids
+from rocprof_compute_soc.metric_views.loader import (
+    MetricIdMap,
+    selected_panel_ids,
+    selects_roofline,
+)
 from utils import parser, schema
 from utils.logger import console_log, console_warning
 from utils.metrics.aggregation import calc_pct_of_peak
@@ -35,9 +39,6 @@ from utils.utils_common import (
     MEMORY_CHART_PANEL_ID,
     ROOFLINE_PANEL_ID,
     format_table_id,
-    is_gfx115x,
-    is_gfx120x,
-    selects_roofline,
     strip_ansi,
 )
 
@@ -199,11 +200,12 @@ def show_roofline(
     args: argparse.Namespace,
     runs: dict[str, Any],
     output: Optional[TextIO],
+    gpu_arch: Optional[str],
 ) -> None:
     """Print the roofline section: its heading, the HTML path, and the per-kernel
     4.1 and 4.2 tables. Print nothing if the filter skips roofline or no run has
     roofline data."""
-    if not selects_roofline(args.filter_metrics):
+    if not selects_roofline(args.filter_metrics, gpu_arch):
         return
 
     # Check if any run has valid roofline data (already validated in analysis_base.py)
@@ -541,7 +543,7 @@ def show_all(
         if hasattr(first_run, "sys_info") and not first_run.sys_info.empty
         else None
     )
-    filter_panel_ids = convert_filter_blocks_to_panel_ids(
+    filter_panel_ids = selected_panel_ids(
         profiling_config.get("filter_blocks", []), gpu_arch
     )
 
@@ -555,7 +557,7 @@ def show_all(
     # True if roofline (block 4) is in the active filter
     # or no filter is applied
     roofline_in_filter = (
-        selects_roofline(args.filter_metrics)
+        selects_roofline(args.filter_metrics, gpu_arch)
         if args.filter_metrics
         else (not filter_panel_ids or ROOFLINE_PANEL_ID in filter_panel_ids)
     )
@@ -564,7 +566,7 @@ def show_all(
         # The roofline panel has its own per-kernel layout.
         # With --debug-table-view, tables 401/402 render as normal tables.
         if panel_id == ROOFLINE_PANEL_ID and not args.debug_table_view:
-            show_roofline(args, runs, output)
+            show_roofline(args, runs, output, gpu_arch)
 
         panel_content = ""  # store content of all data_source from one panel
         # Metric id -> value from every table in this panel, drawn as one chart
@@ -649,25 +651,23 @@ def show_all(
 
                 if is_mem_chart and len(runs) == 1:
                     # The chart rounds each value when it draws it.
-                    # Metric tables are indexed by Metric_ID.
+                    # The chart finds each value by its metric library id.
                     table_df = first_run.dfs[table_config["id"]]
                     if (
                         not table_df.empty
-                        and table_df.index.name == "Metric_ID"
+                        and "Metric_ID" in table_df.columns
                         and "Value" in table_df.columns
                     ):
-                        mem_chart_data.update(zip(table_df.index, table_df["Value"]))
+                        mem_chart_data.update(
+                            zip(table_df["Metric_ID"], table_df["Value"])
+                        )
                     # Skip individual table output; merged chart emitted below
                     continue
 
-                # A single run shows the GB/s metrics of gfx115x and gfx120x tables,
-                # and of the memory chart on every GPU, in readable units. Other
-                # tables, and comparisons of runs, show GB/s.
-                scale_bandwidth = len(runs) == 1 and (
-                    is_gfx115x(gpu_arch)
-                    or is_gfx120x(gpu_arch)
-                    or panel_id == MEMORY_CHART_PANEL_ID
-                )
+                # One run shows bandwidth in readable units such as MB/s. A
+                # comparison of runs keeps GB/s so that every run shows the same
+                # unit and the values compare directly.
+                scale_bandwidth = len(runs) == 1
                 processed_df = process_table_data(
                     args,
                     runs,
@@ -696,7 +696,7 @@ def show_all(
                 mem_chart_data,
                 chart_title=heading,
                 gpu_arch=gpu_arch,
-                units=panel_units(panel),
+                units=panel_units(panel, MetricIdMap.for_arch(gpu_arch)),
                 membw=membw_result,
             )
             panel_content += chart_output + "\n"

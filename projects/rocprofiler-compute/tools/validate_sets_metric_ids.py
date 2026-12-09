@@ -36,9 +36,8 @@ from rocprof_compute_soc.metric_library.loader import Collectables
 from rocprof_compute_soc.metric_views.analysis_views import arch_panel_configs
 from rocprof_compute_soc.metric_views.loader import (
     METRIC_TABLE,
-    iter_view_rows,
+    iter_view_metrics,
     load_views,
-    row_metric_ids,
 )
 from utils.utils_counter_defs import (
     counter_to_block,
@@ -81,7 +80,7 @@ def load_view_tables(arch: str) -> Dict[int, Dict[str, Any]]:
 def library_set_errors(arch: str, sets: List[Dict[str, Any]]) -> List[str]:
     """Report each metric library set of arch that lacks the title of its set in
     sets, or the metrics its metric IDs select (check 3)."""
-    rows = dict(iter_view_rows(load_views(arch)))
+    view_metrics = dict(iter_view_metrics(load_views(arch)))
     numeric_sets = {
         entry["set_option"]: {
             "title": entry["title"],
@@ -89,8 +88,8 @@ def library_set_errors(arch: str, sets: List[Dict[str, Any]]) -> List[str]:
                 metric_id
                 for item in entry["metric"]
                 for position in item
-                if str(position) in rows
-                for metric_id in row_metric_ids(rows[str(position)])
+                if str(position) in view_metrics
+                for metric_id in [view_metrics[str(position)]["metric"]]
             ],
         }
         for entry in sets

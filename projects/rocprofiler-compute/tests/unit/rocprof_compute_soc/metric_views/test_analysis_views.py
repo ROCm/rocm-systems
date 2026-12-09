@@ -39,12 +39,12 @@ FIELDS_VIEW = {
         },
         {
             "title": "Fabric",
-            "header": {"metric": "Metric", "xfer": "Xfer", "read": "Read"},
+            "header": {"metric": "Metric", "xfer": "Xfer", "value": "Value"},
             "metrics": [
                 {
                     "label": "HBM",
                     "values": {"xfer": "HBM"},
-                    "columns": {"read": "toy.rd"},
+                    "metric": "toy.rd",
                 }
             ],
         },
@@ -141,7 +141,7 @@ def test_rows_show_their_metric_as_the_view_asks():
                 "pct_of_peak": False,
             }
         },
-        {"HBM": {"xfer": "HBM", "read": "RD"}},
+        {"HBM": {"xfer": "HBM", "value": "RD"}},
     ]
 
 
