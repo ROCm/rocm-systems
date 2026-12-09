@@ -7,6 +7,34 @@ requests edit that file, and their edits conflict.
 to the Python bindings still go in
 [`../python/CHANGELOG.md`](../python/CHANGELOG.md).
 
+## In short
+
+- **Every pull request** that needs an entry adds a fragment here, and
+  leaves `CHANGELOG.md` alone ([Adding an entry](#adding-an-entry)).
+- **A bot folds the fragments** into `CHANGELOG.md` on one rolling pull
+  request. Merge it promptly, but after a push to `develop` that changes a
+  fragment or `CHANGELOG.md`, wait for the bot to update it first
+  ([Folding the fragments](#folding-the-fragments)).
+- **About a week before the snap,** run `hipFile release: mark ready` with
+  the ROCm version, and merge its pull request right away. Keep merging the
+  fold pull request until the snap: the release branch gets `CHANGELOG.md`
+  exactly as `develop` has it then.
+- **Soon after the snap,** run `hipFile release: start the next version`
+  with the release branch and the next version. Its pull request sets the
+  new version everywhere and moves entries merged after the snap to it.
+  Check the entries it lists to check by hand, move any that landed after
+  the snap, and merge it. If the snap came before the release was marked
+  ready, give this workflow the ROCm version too.
+- **While a release pull request is open,** the fold doesn't run. If
+  `develop`'s changelog or fragments change before you merge it, run its
+  workflow again.
+- **Never change a release branch.** Nothing is cherry-picked onto it, so
+  its changelog is complete only if `develop`'s was complete at the snap.
+
+[Releases](#releases) has the details, and
+[Running a release workflow](#running-a-release-workflow) says how to start
+one.
+
 ## Adding an entry
 
 ### File name
@@ -116,8 +144,10 @@ only the person who merged it.
 ROCm makes its release branches at a snap, whose date can move by about a
 week. A release branch gets whatever is on `develop` at the snap, so the
 release's changelog has to be finished before then, and the next version can
-only start after it. Two workflows, run by hand, take hipFile from one release
-to the next, with [`util/hipfile-release.py`](../util/hipfile-release.py):
+only start after it. Two workflows, run by hand
+([Running a release workflow](#running-a-release-workflow) says how), take
+hipFile from one release to the next, with
+[`util/hipfile-release.py`](../util/hipfile-release.py):
 
 1. **About a week before the announced snap,** run `hipFile release: mark
    ready` with the ROCm version, such as `10.3.0`. Its pull request renames
@@ -148,12 +178,13 @@ to the next, with [`util/hipfile-release.py`](../util/hipfile-release.py):
    instead, for you to check: an entry that's like one in the same section
    on the release branch, but not the same, which is probably that entry
    reworded after the snap, and an entry in a section other than the five
-   standard ones, which the workflow can't move. Its description lists the moved, folded, and
-   to-check entries; move any of the to-check entries that were really
-   merged after the snap to `0.8.0` by hand. If the release wasn't marked
-   ready before the snap, give this workflow the ROCm version too, and it
-   marks the release ready as well. If the first workflow's pull request is
-   still open, merge or close it first; this workflow fails until you do.
+   standard ones, which the workflow can't move. Its description lists the
+   moved, folded, and to-check entries; move any of the to-check entries
+   that were really merged after the snap to `0.8.0` by hand. If the release
+   wasn't marked ready before the snap, give this workflow the ROCm version
+   too, and it marks the release ready as well. If the first workflow's pull
+   request is still open, merge or close it first; this workflow fails until
+   you do.
 
 Each workflow's pull request is a snapshot of `develop`. While one is open,
 the fold workflow doesn't run, and the release workflow closes the fold pull
@@ -172,6 +203,35 @@ names the ROCm release once it's ready. The check fails a pull request that
 breaks the rule, even one without fragments. The fold fails too, once there
 are fragments to fold, until it's fixed. The second workflow changes the
 version in both files at once.
+
+### Running a release workflow
+
+The release workflows run only when someone starts them, and only in
+ROCm/rocm-systems. Starting one takes write access to the repository. On
+GitHub:
+
+1. Open the repository's **Actions** tab, and pick the workflow, such as
+   `hipFile release: mark ready`, from the list on the left.
+2. Click **Run workflow**, leave **Use workflow from** set to `develop`, fill
+   in the inputs, and click the **Run workflow** button under them.
+3. When the run finishes, find its pull request, from
+   `bot/hipfile-release-ready` or `bot/hipfile-release-start`, among the
+   repository's pull requests.
+
+Or with the GitHub CLI, from any directory:
+
+```bash
+gh workflow run hipfile-release-ready.yml --repo ROCm/rocm-systems \
+  --ref develop -f rocm-version=10.3.0
+gh workflow run hipfile-release-start.yml --repo ROCm/rocm-systems \
+  --ref develop -f release-branch=release/therock-10.3 -f next-version=0.8.0
+```
+
+The start workflow also takes `python-version`, `allow-major` (as
+`-f allow-major=true`), and `rocm-version`, which are optional.
+**Use workflow from**, or `--ref`, only selects the copy of the workflow that
+runs. Whichever you pick, the workflow works on `develop` and opens its pull
+request against it.
 
 ### Release branches
 
