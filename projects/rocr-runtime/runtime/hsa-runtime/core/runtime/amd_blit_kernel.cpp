@@ -49,7 +49,9 @@
 #include <atomic>
 
 #include "core/inc/amd_gpu_agent.h"
+#include "core/inc/default_signal.h"
 #include "core/inc/hsa_internal.h"
+#include "core/util/timer.h"
 #include "core/util/utils.h"
 
 namespace rocr {
@@ -530,7 +532,8 @@ BlitKernel::BlitKernel(core::Queue* queue)
       queue_(queue),
       kernarg_async_(NULL),
       kernarg_async_mask_(0),
-      kernarg_async_counter_(0),
+      kernarg_segment_size_(0),
+      kernarg_seq_(0),
       bytes_queued_(0),
       last_queued_(0),
       pending_search_index_(0),
@@ -553,11 +556,27 @@ hsa_status_t BlitKernel::Initialize(const core::Agent& agent) {
   }
 
   const AMD::GpuAgent* gpuAgent = static_cast<const AMD::GpuAgent*>(agent_);
+
+  // Kernarg ring is kKernargSegments_ segments of one AQL-queue-size each, so
+  // a slot is reused only once every kKernargSegments_ laps of this object's
+  // own dispatch sequence.
+  kernarg_segment_size_ = queue_->public_handle()->size;
+  const uint32_t kernarg_ring_size = kernarg_segment_size_ * kKernargSegments_;
+  kernarg_async_mask_ = kernarg_ring_size - 1;
+
   kernarg_async_ = reinterpret_cast<KernelArgs*>(
-      gpuAgent->system_allocator()(queue_->public_handle()->size * AlignUp(sizeof(KernelArgs), 16),
+      gpuAgent->system_allocator()(kernarg_ring_size * AlignUp(sizeof(KernelArgs), 16),
                                   16, core::MemoryRegion::AllocateNoFlags));
 
-  kernarg_async_mask_ = queue_->public_handle()->size - 1;
+  // One retirement-gate signal per kernarg-ring segment, initially already
+  // retired (0) so the first lap through each segment never waits.
+  kernarg_segment_epoch_.resize(kKernargSegments_);
+  for (auto& epoch : kernarg_segment_epoch_) {
+    status = HSA::hsa_signal_create(0, 0, NULL, &epoch);
+    if (HSA_STATUS_SUCCESS != status) {
+      return status;
+    }
+  }
 
   // Obtain the number of compute units in the underlying agent.
   num_cus_ = gpuAgent->properties().NumFComputeCores / 4;
@@ -590,13 +609,66 @@ hsa_status_t BlitKernel::Destroy() {
 
   const AMD::GpuAgent* gpuAgent = static_cast<const AMD::GpuAgent*>(agent_);
 
-  for (auto kernel_pair : kernels_) {
-    gpuAgent->ReleaseShader(kernel_pair.second.code_buf_,
-                           kernel_pair.second.code_buf_size_);
+  // The shared AQL queue is still live here, and a segment-entry epoch
+  // marker never covers dispatches issued after the last one, so publish one
+  // more barrier-bit marker on its own signal and wait for it, bounded, to
+  // prove this queue is fully drained before freeing anything it still names.
+  // hsa_signal_create and a public wait both check IS_OPEN, which is already
+  // false this late in hsa_shut_down (the latter silently waits zero time
+  // instead of failing), so build and poll the signal directly instead.
+  core::Signal* flush = new core::DefaultSignal(1);
+
+  bool published = false;
+  {
+    std::lock_guard<std::mutex> res_lock(reservation_lock_);
+    const uint64_t read_index = queue_->LoadReadIndexRelaxed();
+    const uint64_t write_index = queue_->LoadWriteIndexRelaxed();
+    if (write_index + 1 - read_index <= queue_->public_handle()->size) {
+      const uint64_t reserved = queue_->AddWriteIndexAcqRel(1);
+      PublishBarrierMarker(core::Signal::Convert(flush), reserved);
+      ReleaseWriteIndex(reserved, 1);
+      published = true;
+    }
+    // Else the queue has no room for even one more packet; fall through to
+    // the same timeout handling below rather than spin for space that may
+    // never open up.
   }
 
-  if (kernarg_async_ != NULL) {
-    gpuAgent->system_deallocator()(kernarg_async_);
+  bool drained = false;
+  if (published) {
+    const timer::fast_clock::time_point deadline =
+        timer::fast_clock::now() + std::chrono::seconds(1);
+    do {
+      if (flush->LoadRelaxed() == 0) {
+        drained = true;
+        break;
+      }
+      os::YieldThread();
+    } while (timer::fast_clock::now() < deadline);
+  }
+  if (!drained) {
+    log_warning_n(0,
+                  "BlitKernel::Destroy: could not drain this queue before teardown; "
+                  "leaking its shader code, kernarg ring and segment markers.\n");
+  }
+
+  // An unpublished or already-retired marker cannot be written by the CP
+  // again; only a published-but-unretired one can.
+  if (!published || drained) {
+    flush->DestroySignal();
+  }
+
+  if (drained) {
+    for (auto kernel_pair : kernels_) {
+      gpuAgent->ReleaseShader(kernel_pair.second.code_buf_,
+                             kernel_pair.second.code_buf_size_);
+    }
+    if (kernarg_async_ != NULL) {
+      gpuAgent->system_deallocator()(kernarg_async_);
+    }
+    for (auto& epoch : kernarg_segment_epoch_) {
+      if (epoch.handle != 0) core::Signal::Convert(epoch)->DestroySignal();
+    }
   }
 
   if (completion_signal_.handle != 0) {
@@ -664,18 +736,36 @@ hsa_status_t BlitKernel::SubmitLinearCopyCommand(
     return HSA_STATUS_SUCCESS;
   }
 
-  // Reserve write index for barrier(s) + dispatch packet.
+  // Reserve write index for a kernarg-ring segment marker (rare), barrier(s)
+  // and dispatch packet. out_signal is the dispatch's own completion signal,
+  // unchanged from base; the marker below gates kernarg-slot reuse separately.
   const uint32_t num_barrier_packet = uint32_t((dep_signals.size() + 4) / 5);
-  const uint32_t total_num_packet = num_barrier_packet + 1;
+  if (num_barrier_packet + 1 + 1 > queue_->public_handle()->size) {
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+  uint32_t total_num_packet = num_barrier_packet + 1;
 
   uint64_t write_index;
+  uint32_t kernarg_slot;
+  uint32_t segment_marker = 0;
+  uint32_t num_segment_markers;
   {
     std::lock_guard<std::mutex> lock(reservation_lock_);
+    num_segment_markers = ReserveKernargSlot(&kernarg_slot, &segment_marker);
+    total_num_packet += num_segment_markers;
     write_index = AcquireWriteIndex(total_num_packet);
     RecordBlitHistory(size, write_index + total_num_packet - 1);
   }
 
   uint64_t write_index_temp = write_index;
+
+  hsa_barrier_and_packet_t* queue_buffer =
+      reinterpret_cast<hsa_barrier_and_packet_t*>(
+          queue_->public_handle()->base_address);
+
+  // Publish the rare segment-entry marker first, ahead of this call's own
+  // barrier/dispatch packets.
+  PublishKernargSegmentMarkers(&segment_marker, num_segment_markers, &write_index);
 
   // Insert barrier packets to handle dependent signals.
   // Barrier bit keeps signal checking traffic from competing with a copy.
@@ -685,10 +775,6 @@ hsa_status_t BlitKernel::SubmitLinearCopyCommand(
 
   hsa_barrier_and_packet_t barrier_packet = {0};
   barrier_packet.header = HSA_PACKET_TYPE_INVALID;
-
-  hsa_barrier_and_packet_t* queue_buffer =
-      reinterpret_cast<hsa_barrier_and_packet_t*>(
-          queue_->public_handle()->base_address);
 
   const size_t dep_signal_count = dep_signals.size();
   for (size_t i = 0; i < dep_signal_count; ++i) {
@@ -731,7 +817,7 @@ hsa_status_t BlitKernel::SubmitLinearCopyCommand(
   }
 
   // Insert dispatch packet for copy kernel.
-  KernelArgs* args = ObtainAsyncKernelCopyArg();
+  KernelArgs* args = ObtainAsyncKernelCopyArg(kernarg_slot);
   KernelCode* kernel_code = nullptr;
   int num_workitems = 0;
 
@@ -800,7 +886,7 @@ hsa_status_t BlitKernel::SubmitLinearCopyCommand(
   PopulateQueue(write_index, uintptr_t(kernel_code->code_buf_), args,
                 num_workitems, signal);
 
-  // Submit barrier(s) and dispatch packets.
+  // Submit marker(s), barrier(s) and dispatch packet.
   ReleaseWriteIndex(write_index_temp, total_num_packet);
 
   return HSA_STATUS_SUCCESS;
@@ -826,27 +912,36 @@ hsa_status_t BlitKernel::SubmitLinearFillCommand(void* ptr, uint32_t value,
       num_workitems * sizeof(uint32_t) * kFillUnroll() * kFillVecWidth();
   uint64_t phase1_size = (fill_size / phase1_block) * phase1_block;
 
-  KernelArgs* args = ObtainAsyncKernelCopyArg();
+  // Submit dispatch packet.
+  HSA::hsa_signal_store_relaxed(completion_signal_, 1);
+
+  uint64_t write_index;
+  uint32_t kernarg_slot;
+  uint32_t segment_marker = 0;
+  uint32_t num_segment_markers;
+  uint32_t total_num_packet = 1;
+  {
+    std::lock_guard<std::mutex> lock(reservation_lock_);
+    num_segment_markers = ReserveKernargSlot(&kernarg_slot, &segment_marker);
+    total_num_packet += num_segment_markers;
+    write_index = AcquireWriteIndex(total_num_packet);
+    RecordBlitHistory(fill_size, write_index + total_num_packet - 1);
+  }
+
+  uint64_t write_index_temp = write_index;
+  PublishKernargSegmentMarkers(&segment_marker, num_segment_markers, &write_index);
+
+  KernelArgs* args = ObtainAsyncKernelCopyArg(kernarg_slot);
   args->fill.phase1_dst_start = dst_start;
   args->fill.phase2_dst_start = dst_start + phase1_size;
   args->fill.phase2_dst_end = dst_start + fill_size;
   args->fill.fill_value = value;
   args->fill.num_workitems = num_workitems;
 
-  // Submit dispatch packet.
-  HSA::hsa_signal_store_relaxed(completion_signal_, 1);
-
-  uint64_t write_index;
-  {
-    std::lock_guard<std::mutex> lock(reservation_lock_);
-    write_index = AcquireWriteIndex(1);
-    RecordBlitHistory(fill_size, write_index);
-  }
-
   PopulateQueue(write_index, uintptr_t(kernels_[KernelType::Fill].code_buf_),
                 args, num_workitems, completion_signal_);
 
-  ReleaseWriteIndex(write_index, 1);
+  ReleaseWriteIndex(write_index_temp, total_num_packet);
 
   // Wait for the packet to finish.
   if (HSA::hsa_signal_wait_scacquire(completion_signal_, HSA_SIGNAL_CONDITION_LT, 1, uint64_t(-1),
@@ -861,6 +956,56 @@ hsa_status_t BlitKernel::SubmitLinearFillCommand(void* ptr, uint32_t value,
 hsa_status_t BlitKernel::EnableProfiling(bool enable) {
   queue_->SetProfiling(enable);
   return HSA_STATUS_SUCCESS;
+}
+
+uint32_t BlitKernel::ReserveKernargSlot(uint32_t* out_slot, uint32_t* out_segment) {
+  // Called under reservation_lock_: this object's own dispatch sequence, not
+  // the shared queue's write index, which other writers also advance.
+  const uint64_t seq = kernarg_seq_++;
+  *out_slot = static_cast<uint32_t>(seq & kernarg_async_mask_);
+  if ((seq & (kernarg_segment_size_ - 1)) != 0) return 0;
+  const uint32_t segment = static_cast<uint32_t>((seq / kernarg_segment_size_) % kKernargSegments_);
+  *out_segment = segment;
+
+  // epoch[(segment+2) % kKernargSegments_]'s marker follows every prior occupant
+  // of this segment. Waiting under reservation_lock_ keeps every later call in
+  // this generation from getting a slot before the wait is satisfied.
+  const uint32_t wait_segment = (segment + 2) % kKernargSegments_;
+  HSA::hsa_signal_wait_scacquire(kernarg_segment_epoch_[wait_segment], HSA_SIGNAL_CONDITION_EQ, 0,
+                                 UINT64_MAX, HSA_WAIT_STATE_BLOCKED);
+  HSA::hsa_signal_store_relaxed(kernarg_segment_epoch_[segment], 1);
+  return 1;
+}
+
+void BlitKernel::PublishBarrierMarker(hsa_signal_t completion_signal, uint64_t write_index) {
+  // Barrier bit (not the BARRIER_AND dep_signal wait) forces this packet to
+  // wait for every packet submitted before it on this queue, so its
+  // completion proves everything before it has retired.
+  static const uint16_t kEpochMarkerHeader = (HSA_PACKET_TYPE_BARRIER_AND << HSA_PACKET_HEADER_TYPE) |
+      (1 << HSA_PACKET_HEADER_BARRIER) |
+      (HSA_FENCE_SCOPE_NONE << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
+      (HSA_FENCE_SCOPE_NONE << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
+
+  hsa_barrier_and_packet_t* queue_buffer =
+      reinterpret_cast<hsa_barrier_and_packet_t*>(queue_->public_handle()->base_address);
+
+  hsa_barrier_and_packet_t marker = {0};
+  marker.header = HSA_PACKET_TYPE_INVALID;
+  marker.completion_signal = completion_signal;
+  std::atomic_thread_fence(std::memory_order_acquire);
+  queue_buffer[write_index & queue_bitmask_] = marker;
+  std::atomic_thread_fence(std::memory_order_release);
+  queue_buffer[write_index & queue_bitmask_].header = kEpochMarkerHeader;
+}
+
+void BlitKernel::PublishKernargSegmentMarkers(const uint32_t* segments, uint32_t count,
+                                              uint64_t* write_index_inout) {
+  uint64_t write_index = *write_index_inout;
+  for (uint32_t i = 0; i < count; ++i) {
+    PublishBarrierMarker(kernarg_segment_epoch_[segments[i]], write_index);
+    ++write_index;
+  }
+  *write_index_inout = write_index;
 }
 
 uint64_t BlitKernel::AcquireWriteIndex(uint32_t num_packet) {
@@ -949,11 +1094,10 @@ void BlitKernel::PopulateQueue(uint64_t index, uint64_t code_handle, void* args,
     completion_signal.handle, queue_->LoadReadIndexRelaxed(), index);
 }
 
-BlitKernel::KernelArgs* BlitKernel::ObtainAsyncKernelCopyArg() {
-  const uint32_t index =
-      atomic::Add(&kernarg_async_counter_, 1U, std::memory_order_acquire) & kernarg_async_mask_;
-
-  KernelArgs* arg = &kernarg_async_[index];
+BlitKernel::KernelArgs* BlitKernel::ObtainAsyncKernelCopyArg(uint32_t kernarg_slot) {
+  // No wait here: this generation's entry call already waited, under
+  // reservation_lock_, for this slot's prior occupant to retire.
+  KernelArgs* arg = &kernarg_async_[kernarg_slot];
   assert(IsMultipleOf(arg, 16));
   return arg;
 }
