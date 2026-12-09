@@ -1529,7 +1529,8 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, IPutSignal_SignalOnly_PostsWriteWithImmNo
             ncclSuccess);
   ASSERT_EQ(posted_.size(), 1u);
   EXPECT_EQ(Posted(0).opcode, IBV_WR_RDMA_WRITE_WITH_IMM);
-  EXPECT_EQ(be32toh(Posted(0).imm_data), IBCAST_GIN_IMM_ATOMIC);
+  EXPECT_EQ(be32toh(Posted(0).imm_data), IBCAST_GIN_IMM_DUMMY);  // the type is in the slot, not in the immediate
+  EXPECT_EQ(staging_[0].op, IBCAST_GIN_OP_ATOMIC);
   EXPECT_EQ(Posted(0).wr.rdma.remote_addr, 0x9000u);
   EXPECT_EQ(Posted(0).wr.rdma.rkey, 0x81u);
   EXPECT_EQ(Posted(0).send_flags, (unsigned)IBV_SEND_SIGNALED);
@@ -1547,7 +1548,8 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, IPutSignal_WithData_ChainsAnUnsignaledWri
   EXPECT_EQ(Posted(0).opcode, IBV_WR_RDMA_WRITE);
   EXPECT_EQ(Posted(0).send_flags, 0u);
   EXPECT_EQ(Posted(1).opcode, IBV_WR_RDMA_WRITE_WITH_IMM);
-  EXPECT_EQ(be32toh(Posted(1).imm_data), IBCAST_GIN_IMM_ATOMIC);
+  EXPECT_EQ(be32toh(Posted(1).imm_data), IBCAST_GIN_IMM_DUMMY);
+  EXPECT_EQ(staging_[0].op, IBCAST_GIN_OP_ATOMIC);
   EXPECT_EQ(staging_[0].addend, 5u);
 }
 
@@ -1556,7 +1558,8 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, IGet_PostsWriteWithImmNotRead) {
   ASSERT_EQ(IbCastRmaIbProxy.iget(proxyCtx_, 0, 4, &dst_, 32, 12, &src_, 1, 0, &request), ncclSuccess);
   ASSERT_EQ(posted_.size(), 1u);
   EXPECT_EQ(Posted(0).opcode, IBV_WR_RDMA_WRITE_WITH_IMM);
-  EXPECT_EQ(be32toh(Posted(0).imm_data), IBCAST_GIN_IMM_GET);
+  EXPECT_EQ(be32toh(Posted(0).imm_data), IBCAST_GIN_IMM_DUMMY);
+  EXPECT_EQ(staging_[0].op, IBCAST_GIN_OP_GET);
   EXPECT_EQ(Posted(0).wr_id, NCCL_IB_RECV_WR_ID_DUMMY);
   EXPECT_EQ(staging_[0].size, 32u);
   EXPECT_EQ(staging_[0].srcAddr, 0x20u + 0x10000 + 4);
@@ -1583,9 +1586,10 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, IFlush_PostsNoReadAndCompletesOnTheFirstT
   EXPECT_TRUE(posted_.empty());
 }
 
-TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_AtomicImm_AddsOnTheHostCell) {
+TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_AtomicSlot_AddsOnTheHostCell) {
   uint64_t cell = 10;
   IbCastGinMailboxSlot rx[IBCAST_GIN_MAILBOX_DEPTH] {};
+  rx[0].op = IBCAST_GIN_OP_ATOMIC;
   rx[0].cellAddr = (uint64_t)(uintptr_t)&cell;
   rx[0].addend = 3;
   peers_[1].rxMailbox = rx;
@@ -1594,7 +1598,7 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_AtomicImm_AddsOnTheHostCell) {
     memset(wc, 0, sizeof(*wc));
     wc->status = IBV_WC_SUCCESS;
     wc->opcode = IBV_WC_RECV_RDMA_WITH_IMM;
-    wc->imm_data = htobe32(IBCAST_GIN_IMM_ATOMIC);
+    wc->imm_data = htobe32(IBCAST_GIN_IMM_DUMMY);
     wc->wr_id = NCCL_IB_RECV_WR_ID_DUMMY;
     return 1;
   });
@@ -1603,8 +1607,63 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_AtomicImm_AddsOnTheHostCell) {
   EXPECT_EQ(peers_[1].readPos, 1u);
 }
 
-TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_GetImm_PostsReverseWriteWithGetDataOnTheLastChunk) {
+// Which operation a slot holds is decided by slot->op alone. Whatever the NIC puts in imm_data, including a value that
+// equals another operation's old tag, must not change it.
+TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_TheImmValueIsNeverRead) {
+  for (uint32_t imm : {0u, 1u, 2u, 3u, 0xFFFFFFFFu}) {
+    SCOPED_TRACE(::testing::Message() << "imm=" << imm);
+    uint64_t cell = 10;
+    IbCastGinMailboxSlot rx[IBCAST_GIN_MAILBOX_DEPTH] {};
+    rx[0].op = IBCAST_GIN_OP_ATOMIC;
+    rx[0].cellAddr = (uint64_t)(uintptr_t)&cell;
+    rx[0].addend = 3;
+    peers_[1].rxMailbox = rx;
+    peers_[1].readPos = 0;
+    peers_[1].lastPublished = 0;
+    pollCalls_ = 0;
+    ScopedHook poll(g_fakePollCq, [&](struct ibv_cq*, int, struct ibv_wc* wc) {
+      if (pollCalls_++) return 0;
+      memset(wc, 0, sizeof(*wc));
+      wc->status = IBV_WC_SUCCESS;
+      wc->opcode = IBV_WC_RECV_RDMA_WITH_IMM;
+      wc->imm_data = htobe32(imm);
+      wc->wr_id = NCCL_IB_RECV_WR_ID_DUMMY;
+      return 1;
+    });
+    ASSERT_EQ(IbCastRmaIbProxy.rmaProgress(proxyCtx_), ncclSuccess);
+    EXPECT_EQ(cell, 13u);
+    EXPECT_EQ(peers_[1].readPos, 1u);
+  }
+}
+
+// A slot that was never written (op 0) or holds a garbage op is an error, not a silent no-op.
+TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_UnknownOp_IsRejected) {
+  for (uint32_t op : {0u, 4u, 0xFFFFFFFFu}) {
+    SCOPED_TRACE(::testing::Message() << "op=" << op);
+    IbCastGinMailboxSlot rx[IBCAST_GIN_MAILBOX_DEPTH] {};
+    rx[0].op = op;
+    peers_[1].rxMailbox = rx;
+    peers_[1].readPos = 0;
+    pollCalls_ = 0;
+    ScopedHook poll(g_fakePollCq, [&](struct ibv_cq*, int, struct ibv_wc* wc) {
+      if (pollCalls_++) return 0;
+      memset(wc, 0, sizeof(*wc));
+      wc->status = IBV_WC_SUCCESS;
+      wc->opcode = IBV_WC_RECV_RDMA_WITH_IMM;
+      wc->imm_data = htobe32(IBCAST_GIN_IMM_DUMMY);
+      wc->wr_id = NCCL_IB_RECV_WR_ID_DUMMY;
+      return 1;
+    });
+    EXPECT_EQ(IbCastRmaIbProxy.rmaProgress(proxyCtx_), ncclInternalError);
+    EXPECT_EQ(peers_[1].readPos, 0u);  // the slot was not consumed
+  }
+}
+
+// A get request is served with plain data writes. The origin is told by a GET_DATA slot that follows them on the same
+// QP, so the data is placed before the slot.
+TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_GetSlot_PostsPlainDataWritesThenAGetDataSlot) {
   IbCastGinMailboxSlot rx[IBCAST_GIN_MAILBOX_DEPTH] {};
+  rx[0].op = IBCAST_GIN_OP_GET;
   rx[0].srcAddr = 0x20;
   rx[0].dstAddr = 0xABC0;
   rx[0].size = 64;
@@ -1615,23 +1674,74 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_GetImm_PostsReverseWriteWithGetD
     memset(wc, 0, sizeof(*wc));
     wc->status = IBV_WC_SUCCESS;
     wc->opcode = IBV_WC_RECV_RDMA_WITH_IMM;
-    wc->imm_data = htobe32(IBCAST_GIN_IMM_GET);
+    wc->imm_data = htobe32(IBCAST_GIN_IMM_DUMMY);
     wc->wr_id = NCCL_IB_RECV_WR_ID_DUMMY;
     return 1;
   });
   ASSERT_EQ(IbCastRmaIbProxy.rmaProgress(proxyCtx_), ncclSuccess);
-  ASSERT_FALSE(posted_.empty());
-  EXPECT_EQ(Posted(posted_.size() - 1).opcode, IBV_WR_RDMA_WRITE_WITH_IMM);
-  EXPECT_EQ(be32toh(Posted(posted_.size() - 1).imm_data), IBCAST_GIN_IMM_GET_DATA);
+  ASSERT_EQ(posted_.size(), 2u);
+  // The payload: a plain write, no immediate.
+  EXPECT_EQ(Posted(0).opcode, IBV_WR_RDMA_WRITE);
   EXPECT_EQ(Posted(0).wr.rdma.remote_addr, 0xABC0u);
   EXPECT_EQ(Posted(0).wr.rdma.rkey, 0x99u);
+  // Then the notification: a mailbox slot toward the origin with the GET_DATA op.
+  EXPECT_EQ(Posted(1).opcode, IBV_WR_RDMA_WRITE_WITH_IMM);
+  EXPECT_EQ(be32toh(Posted(1).imm_data), IBCAST_GIN_IMM_DUMMY);
+  EXPECT_EQ(Posted(1).wr.rdma.remote_addr, 0x9000u);
+  EXPECT_EQ(Posted(1).wr.rdma.rkey, 0x81u);
+  EXPECT_EQ(staging_[0].op, IBCAST_GIN_OP_GET_DATA);
+  EXPECT_EQ(peers_[1].pendingGetData, 0u);
+  EXPECT_EQ(peers_[1].writePos, 1u);
 }
 
-TEST_F(NetIbCastGinWriteOnlyMicrotest, Test_GetCompletesOnGetDataRecvNotTheRequestSend) {
+// The GET_DATA slot needs ring space toward the origin. The handler must not wait for it (it runs inside the progress
+// loop that frees the space): the data goes out at once and the slot is sent by a later pass when the credit arrives.
+TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_GetSlot_WithAFullRing_DefersTheGetDataSlotUntilCredit) {
+  IbCastGinMailboxSlot rx[IBCAST_GIN_MAILBOX_DEPTH] {};
+  rx[0].op = IBCAST_GIN_OP_GET;
+  rx[0].srcAddr = 0x20;
+  rx[0].dstAddr = 0xABC0;
+  rx[0].size = 64;
+  rx[0].dstRkey = 0x99;
+  peers_[1].rxMailbox = rx;
+  peers_[1].writePos = IBCAST_GIN_MAILBOX_DEPTH;  // outbound ring full: nothing is acknowledged yet
+  peers_[1].remoteReadPos = 0;
+  ScopedHook poll(g_fakePollCq, [&](struct ibv_cq*, int, struct ibv_wc* wc) {
+    if (pollCalls_++) return 0;
+    memset(wc, 0, sizeof(*wc));
+    wc->status = IBV_WC_SUCCESS;
+    wc->opcode = IBV_WC_RECV_RDMA_WITH_IMM;
+    wc->imm_data = htobe32(IBCAST_GIN_IMM_DUMMY);
+    wc->wr_id = NCCL_IB_RECV_WR_ID_DUMMY;
+    return 1;
+  });
+  ASSERT_EQ(IbCastRmaIbProxy.rmaProgress(proxyCtx_), ncclSuccess);  // returns: it did not wait for space
+  ASSERT_EQ(posted_.size(), 1u);
+  EXPECT_EQ(Posted(0).opcode, IBV_WR_RDMA_WRITE);  // the data
+  EXPECT_EQ(peers_[1].pendingGetData, 1u);
+  EXPECT_EQ(peers_[1].writePos, (uint64_t)IBCAST_GIN_MAILBOX_DEPTH);
+
+  ASSERT_EQ(IbCastRmaIbProxy.rmaProgress(proxyCtx_), ncclSuccess);  // still no credit: still held back
+  EXPECT_EQ(posted_.size(), 1u);
+  EXPECT_EQ(peers_[1].pendingGetData, 1u);
+
+  peers_[1].remoteReadPos = 1;  // the origin acknowledged one slot
+  ASSERT_EQ(IbCastRmaIbProxy.rmaProgress(proxyCtx_), ncclSuccess);
+  ASSERT_EQ(posted_.size(), 2u);
+  EXPECT_EQ(Posted(1).opcode, IBV_WR_RDMA_WRITE_WITH_IMM);
+  EXPECT_EQ(staging_[0].op, IBCAST_GIN_OP_GET_DATA);  // position DEPTH wraps to slot 0
+  EXPECT_EQ(peers_[1].pendingGetData, 0u);
+  EXPECT_EQ(peers_[1].writePos, (uint64_t)IBCAST_GIN_MAILBOX_DEPTH + 1);
+}
+
+TEST_F(NetIbCastGinWriteOnlyMicrotest, Test_GetCompletesOnGetDataSlotNotTheRequestSend) {
   void* request = nullptr;
   ASSERT_EQ(IbCastRmaIbProxy.iget(proxyCtx_, 0, 4, &dst_, 32, 12, &src_, 1, 0, &request), ncclSuccess);
   auto* req = static_cast<struct ncclIbRequest*>(request);
   posted_.clear();
+  IbCastGinMailboxSlot rx[IBCAST_GIN_MAILBOX_DEPTH] {};
+  rx[0].op = IBCAST_GIN_OP_GET_DATA;
+  peers_[1].rxMailbox = rx;
   int done = -1;
   int emitGetData = 0;
   ScopedHook poll(g_fakePollCq, [&](struct ibv_cq*, int, struct ibv_wc* wc) {
@@ -1639,7 +1749,7 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, Test_GetCompletesOnGetDataRecvNotTheReque
     memset(wc, 0, sizeof(*wc));
     wc->status = IBV_WC_SUCCESS;
     wc->opcode = IBV_WC_RECV_RDMA_WITH_IMM;
-    wc->imm_data = htobe32(IBCAST_GIN_IMM_GET_DATA);
+    wc->imm_data = htobe32(IBCAST_GIN_IMM_DUMMY);
     wc->wr_id = NCCL_IB_RECV_WR_ID_DUMMY;
     return 1;
   });
@@ -1669,6 +1779,7 @@ class NetIbCastGinCreditMicrotest : public NetIbCastGinWriteOnlyMicrotest {
   void SetUp() override {
     NetIbCastGinWriteOnlyMicrotest::SetUp();
     for (auto& s : rx_) {
+      s.op = IBCAST_GIN_OP_ATOMIC;
       s.cellAddr = (uint64_t)(uintptr_t)&cell_;
       s.addend = 1;
     }
@@ -1710,6 +1821,7 @@ class NetIbCastGinCreditMicrotest : public NetIbCastGinWriteOnlyMicrotest {
       for (; wr; wr = wr->next) {
         const uint64_t addr = wr->wr.rdma.remote_addr;
         if (wr->opcode == IBV_WR_RDMA_WRITE_WITH_IMM) {
+          EXPECT_EQ(be32toh(wr->imm_data), IBCAST_GIN_IMM_DUMMY);
           // Free by the producer's own view and by the consumer's true head, and the producer's view of the head is
           // never more than one batch behind the true head.
           EXPECT_LT(peers_[1].writePos - peers_[1].remoteReadPos, kDepth);
@@ -1776,7 +1888,7 @@ class NetIbCastGinCreditMicrotest : public NetIbCastGinWriteOnlyMicrotest {
           memset(&wc[i], 0, sizeof(wc[i]));
           wc[i].status = IBV_WC_SUCCESS;
           wc[i].opcode = IBV_WC_RECV_RDMA_WITH_IMM;
-          wc[i].imm_data = htobe32(IBCAST_GIN_IMM_ATOMIC);
+          wc[i].imm_data = htobe32(IBCAST_GIN_IMM_DUMMY);
           wc[i].wr_id = NCCL_IB_RECV_WR_ID_DUMMY;
         }
         idlePolls_ = i ? 0 : idlePolls_ + 1;
@@ -1834,7 +1946,7 @@ TEST_F(NetIbCastGinCreditMicrotest, Ring_ProducerOutrunningTheConsumerStallsAndR
     for (; wr; wr = wr->next) {
       const uint64_t addr = wr->wr.rdma.remote_addr;
       if (wr->opcode == IBV_WR_RDMA_WRITE_WITH_IMM) {
-        EXPECT_EQ(be32toh(wr->imm_data), IBCAST_GIN_IMM_ATOMIC);
+        EXPECT_EQ(be32toh(wr->imm_data), IBCAST_GIN_IMM_DUMMY);
         // The producer posts only into a slot that is free by its own view and by the consumer's true head.
         EXPECT_LT(peers_[1].writePos - peers_[1].remoteReadPos, kDepth);
         EXPECT_LT(peers_[1].writePos - peers_[1].readPos, kDepth);
@@ -1914,6 +2026,29 @@ TEST_F(NetIbCastGinCreditMicrotest, Skew_Sweep_EveryTailResidueAtEveryConsumerRa
       }
     }
   }
+}
+
+// GET_DATA slots travel in the ring like signals and get requests, so they are consumed in order and acknowledged by the
+// same credit return.
+TEST_F(NetIbCastGinCreditMicrotest, GetDataSlots_AreConsumedAndAcknowledgedLikeAnyOtherSlot) {
+  std::vector<struct ncclIbRequest> reqs(kBatch);
+  for (uint64_t i = 0; i < kBatch; i++) {
+    rx_[i].op = IBCAST_GIN_OP_GET_DATA;
+    reqs[i].events[0] = 1;
+    peers_[1].getFifo[i] = &reqs[i];
+  }
+  peers_[1].getFifoCount = (int)kBatch;
+  peers_[1].outstandingGetData = (uint32_t)kBatch;
+  inbox_ = (int)kBatch;
+  Drain();
+  for (uint64_t i = 0; i < kBatch; i++) EXPECT_EQ(reqs[i].events[0], 0) << i;
+  EXPECT_EQ(peers_[1].getFifoCount, 0);
+  EXPECT_EQ(peers_[1].outstandingGetData, 0u);
+  EXPECT_EQ(peers_[1].readPos, kBatch);
+  EXPECT_EQ(peers_[1].lastPublished, kBatch);
+  ASSERT_EQ(posted_.size(), 1u);  // the one credit write
+  EXPECT_EQ(Posted(0).opcode, IBV_WR_RDMA_WRITE);
+  EXPECT_EQ(Posted(0).wr.rdma.remote_addr, kReadPosAddr);
 }
 
 TEST_F(NetIbCastGinContextMicrotest, CreateContext_MixedWriteOnlyPrefs_AreRejected) {

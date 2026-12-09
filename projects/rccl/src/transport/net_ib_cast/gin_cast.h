@@ -13,16 +13,25 @@
 #include "nccl.h"
 #include "plugin/nccl_net.h"
 
-// WRITE_WITH_IMM type tags. Operands live in the mailbox slot, not in imm_data.
-#define IBCAST_GIN_IMM_ATOMIC 1u
-#define IBCAST_GIN_IMM_GET 2u
-#define IBCAST_GIN_IMM_GET_DATA 3u
+// Operation types, carried in IbCastGinMailboxSlot::op. 0 is not a valid operation, so a slot that was never written
+// is rejected.
+#define IBCAST_GIN_OP_ATOMIC 1u    // signal: add 'addend' to the u64 cell at 'cellAddr'
+#define IBCAST_GIN_OP_GET 2u       // get request: reverse-write [srcAddr, size) to dstAddr
+#define IBCAST_GIN_OP_GET_DATA 3u  // get response: the payload of the oldest outstanding get has landed
+
+// imm_data of every mailbox WRITE_WITH_IMM. The receiver only uses the completion itself to learn that a slot has
+// arrived, never this value: some NICs do not deliver imm_data reliably. It must be nonzero: a zero immediate selects a
+// plain RDMA WRITE when the work request is built, which raises no completion on the receiver.
+#define IBCAST_GIN_IMM_DUMMY 0xCA57u
+static_assert(IBCAST_GIN_IMM_DUMMY != 0, "a zero immediate would post a plain write");
 
 // Mailbox ring depth: GIN proxy queue size is capped by NCCL_NET_MAX_REQUESTS.
 #define IBCAST_GIN_MAILBOX_DEPTH NCCL_NET_MAX_REQUESTS
 
-// One cache-line slot. Origin fills it, then WRITE_WITH_IMM to the peer ring.
+// One cache-line slot. The sender fills it, then WRITE_WITH_IMM to the peer ring.
 struct IbCastGinMailboxSlot {
+  uint32_t op;        // IBCAST_GIN_OP_*
+  uint32_t _pad0;
   uint64_t cellAddr;  // ATOMIC: target VA of the u64 signal cell
   uint64_t addend;
   uint64_t srcAddr;  // GET: target VA of the source window
@@ -31,8 +40,7 @@ struct IbCastGinMailboxSlot {
   uint32_t dstRkey;
   uint32_t signalOp;
   uint32_t isCuda;
-  uint32_t _pad0;
-  uint64_t _pad1;
+  uint32_t _pad1;
 };
 static_assert(sizeof(struct IbCastGinMailboxSlot) == 64, "mailbox slot is one cache line");
 

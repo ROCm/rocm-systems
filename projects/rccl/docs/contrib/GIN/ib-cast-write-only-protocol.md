@@ -26,23 +26,30 @@ that READ as well, so in write-only mode `iflush` posts no work request. See
 |---|---|---|
 | Put | `IBV_WR_RDMA_WRITE` | unchanged |
 | Signal / putSignal | unsignaled WRITE (payload) + `ATOMIC_FETCH_AND_ADD` | unsignaled WRITE (payload) + `WRITE_WITH_IMM` mailbox `ATOMIC`; target CPU `atomic_fetch_add` |
-| Get | `IBV_WR_RDMA_READ` | `WRITE_WITH_IMM` mailbox `GET`; target reverse-WRITEs payload; last chunk `WRITE_WITH_IMM` `GET_DATA` |
+| Get | `IBV_WR_RDMA_READ` | `WRITE_WITH_IMM` mailbox `GET`; target reverse-WRITEs the payload with plain writes, then sends a `GET_DATA` mailbox slot |
 | Flush | loopback `IBV_WR_RDMA_READ` of the signals MR | no work request; one-byte device-to-host copy of the local GPU window on a private stream (see [Flush](#flush)) |
 
 All-or-nothing: if **either** remote READ **or** FETCH_ADD is missing on any
 rank, **both** Get and Signal take the write-only path. Do not mix native
 atomics with emulated Get.
 
-## IMM opcodes
+## Operations and the immediate
 
-The 32-bit immediate is only a type tag (host endian via `htobe32`, same as
-IB-CAST P2P). Operands live in the mailbox slot.
+The operation type is part of the payload: `IbCastGinMailboxSlot::op`, next to
+the operands. The 32-bit immediate is **not** read. Every mailbox
+`WRITE_WITH_IMM` carries the same dummy value, `IBCAST_GIN_IMM_DUMMY`, because
+some NICs do not deliver `imm_data` reliably. The receive completion only tells
+the target that the next slot in ring order has arrived. The dummy must be
+nonzero, since a zero immediate makes the work request a plain `RDMA_WRITE`,
+which raises no completion on the receiver.
 
-| Tag | Value | Meaning |
+| `op` | Value | Slot holds |
 |---|---|---|
-| `IBCAST_GIN_IMM_ATOMIC` | 1 | mailbox holds signal cell VA + addend |
-| `IBCAST_GIN_IMM_GET` | 2 | mailbox holds reverse-write operands |
-| `IBCAST_GIN_IMM_GET_DATA` | 3 | last Get payload chunk has landed (no mailbox slot) |
+| `IBCAST_GIN_OP_ATOMIC` | 1 | signal cell VA + addend |
+| `IBCAST_GIN_OP_GET` | 2 | reverse-write operands (source VA, destination VA, size, rkey) |
+| `IBCAST_GIN_OP_GET_DATA` | 3 | nothing: the payload of the oldest outstanding get has landed |
+
+`op == 0` (a slot that was never written) and any other value are an error.
 
 ## Mailbox
 
@@ -66,7 +73,17 @@ They piggyback a credit *count*; we WRITE the tail itself.
 
 Post iff `(writePos - remoteReadPos) < N`. Occupancy `== N` ⇒ stall the GFD
 and progress incoming IMMs (do not return a NULL request). Get also keeps
-`outstandingGetData < N` so last-chunk `GET_DATA` cannot hit an empty origin RQ.
+`outstandingGetData < N`, which bounds the origin's `getFifo`.
+
+`GET_DATA` is an ordinary slot on the target-to-origin ring, so it follows the
+same flow control. The target cannot wait for ring space from inside the
+handler, because the handler runs in the loop that consumes slots and returns
+credit. It posts the data writes at once and counts the response in
+`pendingGetData`. The progress loop sends the `GET_DATA` slots whenever
+`writePos - remoteReadPos < N` and leaves the rest for a later pass. This cannot
+deadlock: the origin consumes and publishes independently of what the target is
+waiting for. The data writes precede the slot on the same QP, so RC ordering
+places the data first.
 
 Publish `readPos` into the origin's `remoteReadPos` once `readPos - lastPublished
 >= N/4` (8 for N = 32). The check runs after each consumed slot, and progress does
@@ -104,9 +121,9 @@ sequenceDiagram
   participant Tn as TargetNIC
   participant Tp as TargetProxy
   participant Tg as TargetGPU
-  Op->>On: WRITE_WITH_IMM mailbox ATOMIC
-  On->>Tn: WRITE slot then IMM
-  Tn-->>Tp: RECV_RDMA_WITH_IMM ATOMIC
+  Op->>On: WRITE_WITH_IMM mailbox slot op=ATOMIC
+  On->>Tn: WRITE slot then IMM (dummy value)
+  Tn-->>Tp: RECV_RDMA_WITH_IMM (slot at readPos says ATOMIC)
   On-->>Op: send CQE
   Tp->>Tg: CPU atomic_fetch_add on signal cell
   Tp->>Tn: silent RDMA WRITE remoteReadPos (once per N/4 consumed slots)
@@ -123,12 +140,13 @@ sequenceDiagram
   participant On as OriginNIC
   participant Tn as TargetNIC
   participant Tp as TargetProxy
-  Op->>On: WRITE_WITH_IMM mailbox GET
-  On->>Tn: WRITE reverse-write operands then IMM
-  Tn-->>Tp: RECV_RDMA_WITH_IMM GET
+  Op->>On: WRITE_WITH_IMM mailbox slot op=GET
+  On->>Tn: WRITE reverse-write operands then IMM (dummy value)
+  Tn-->>Tp: RECV_RDMA_WITH_IMM (slot at readPos says GET)
   Note over Op: GET send CQE does not complete test
-  Tp->>Tn: RDMA WRITE chunks, last WRITE_WITH_IMM GET_DATA
-  Tn-->>Op: RECV_RDMA_WITH_IMM GET_DATA
+  Tp->>Tn: plain RDMA WRITE chunks into the origin buffer
+  Tp->>Tn: WRITE_WITH_IMM mailbox slot op=GET_DATA (held back while the ring is full)
+  Tn-->>Op: RECV_RDMA_WITH_IMM (slot at readPos says GET_DATA)
   Op->>Op: complete oldest get
 ```
 

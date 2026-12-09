@@ -431,6 +431,9 @@ struct IbCastGinPeerCtrl {
   uint64_t peerReadPosAddr;
   uint32_t peerReadPosRkey;
   uint32_t outstandingGetData;
+  // Target side: get responses whose data is already posted but whose GET_DATA slot has not been sent because the
+  // ring toward the origin was full. Flushed by the progress loop; never waited on from inside a handler.
+  uint32_t pendingGetData;
   struct ncclIbRequest* getFifo[IBCAST_GIN_MAILBOX_DEPTH];
   int getFifoHead;
   int getFifoCount;
@@ -1289,36 +1292,38 @@ static ncclResult_t IbCastRmaHandleGet(struct IbCastRmaIbProxyCtx* gc, int origi
   wr_template.wr.rdma.rkey = slot->dstRkey;
   wr_template.sg_list = NULL;
   wr_template.num_sge = 1;
-  return IbCastPostDataChunks(comm->base.qps[0].qp, &wr_template, srcMr->mrHandle->mrs[0]->lkey,
-                              (uintptr_t)slot->srcAddr, slot->dstAddr, slot->size, IBV_SEND_SIGNALED, NULL,
-                              htobe32(IBCAST_GIN_IMM_GET_DATA));
+  // The payload goes out as plain writes. The origin learns that it has landed from the GET_DATA slot that follows on
+  // the same QP, so RC ordering puts the data first. That slot is sent by IbCastRmaPostPendingGetData, which cannot
+  // wait for ring space from inside this handler.
+  NCCLCHECK(IbCastPostDataChunks(comm->base.qps[0].qp, &wr_template, srcMr->mrHandle->mrs[0]->lkey,
+                                 (uintptr_t)slot->srcAddr, slot->dstAddr, slot->size, IBV_SEND_SIGNALED, NULL));
+  gc->peers[originRank].pendingGetData++;
+  return ncclSuccess;
 }
 
-static ncclResult_t IbCastRmaHandleImm(struct IbCastRmaIbProxyCtx* gc, int peerRank, uint32_t immHost) {
+// A completion on the receive CQ means one mailbox slot has arrived, in ring order. What it is comes from the slot.
+static ncclResult_t IbCastRmaHandleSlot(struct IbCastRmaIbProxyCtx* gc, int peerRank) {
   struct IbCastGinPeerCtrl* peer = &gc->peers[peerRank];
   struct ncclIbRecvComm* rComm = (struct ncclIbRecvComm*)gc->fullRecvComm[peerRank];
-  if (immHost == IBCAST_GIN_IMM_GET_DATA) {
-    struct ncclIbRequest* req = NULL;
+  struct IbCastGinMailboxSlot* slot = &peer->rxMailbox[peer->readPos % IBCAST_GIN_MAILBOX_DEPTH];
+  const uint32_t op = slot->op;
+  if (op == IBCAST_GIN_OP_ATOMIC) {
+    NCCLCHECK(IbCastRmaCpuSignalAdd(slot->cellAddr, slot->addend, slot->isCuda));
+  } else if (op == IBCAST_GIN_OP_GET) {
+    NCCLCHECK(IbCastRmaHandleGet(gc, peerRank, slot));
+  } else if (op == IBCAST_GIN_OP_GET_DATA) {
     if (peer->getFifoCount == 0) {
       WARN("NET/IB/GIN: GET_DATA with no outstanding get from peer %d", peerRank);
       return ncclInternalError;
     }
-    req = peer->getFifo[peer->getFifoHead];
+    struct ncclIbRequest* req = peer->getFifo[peer->getFifoHead];
     peer->getFifoHead = (peer->getFifoHead + 1) % IBCAST_GIN_MAILBOX_DEPTH;
     peer->getFifoCount--;
     if (peer->outstandingGetData) peer->outstandingGetData--;
     if (req && req->events[0] > 0) req->events[0]--;
-    if (rComm && rComm->base.qps[0].qp)
-      NCCLCHECK(IbCastPostRecvWorkRequest(rComm->base.qps[0].qp, &rComm->ibRecvWorkRequest));
-    return ncclSuccess;
-  }
-  struct IbCastGinMailboxSlot* slot = &peer->rxMailbox[peer->readPos % IBCAST_GIN_MAILBOX_DEPTH];
-  if (immHost == IBCAST_GIN_IMM_ATOMIC) {
-    NCCLCHECK(IbCastRmaCpuSignalAdd(slot->cellAddr, slot->addend, slot->isCuda));
-  } else if (immHost == IBCAST_GIN_IMM_GET) {
-    NCCLCHECK(IbCastRmaHandleGet(gc, peerRank, slot));
   } else {
-    WARN("NET/IB/GIN: unknown write-only IMM %u from peer %d", immHost, peerRank);
+    WARN("NET/IB/GIN: unknown write-only op %u in mailbox slot %lu from peer %d", op,
+         (unsigned long)(peer->readPos % IBCAST_GIN_MAILBOX_DEPTH), peerRank);
     return ncclInternalError;
   }
   if (rComm && rComm->base.qps[0].qp)
@@ -1340,7 +1345,7 @@ static ncclResult_t IbCastRmaPollOneCq(struct IbCastRmaIbProxyCtx* gc, int peerR
       return ncclRemoteError;
     }
     if (recvCq && wc[i].opcode == IBV_WC_RECV_RDMA_WITH_IMM) {
-      NCCLCHECK(IbCastRmaHandleImm(gc, peerRank, be32toh(wc[i].imm_data)));
+      NCCLCHECK(IbCastRmaHandleSlot(gc, peerRank));
       continue;
     }
     if (wc[i].wr_id == NCCL_IB_RECV_WR_ID_DUMMY) continue;
@@ -1353,6 +1358,8 @@ static ncclResult_t IbCastRmaPollOneCq(struct IbCastRmaIbProxyCtx* gc, int peerR
   return ncclSuccess;
 }
 
+static ncclResult_t IbCastRmaPostPendingGetData(struct IbCastRmaIbProxyCtx* gc, int peerRank);
+
 static ncclResult_t IbCastRmaProgressContext(struct IbCastRmaIbProxyCtx* gc) {
   if (gc == NULL || gc->peers == NULL) return ncclSuccess;
   for (int p = 0; p < gc->nranks; p++) {
@@ -1363,6 +1370,7 @@ static ncclResult_t IbCastRmaProgressContext(struct IbCastRmaIbProxyCtx* gc) {
     if (gc->fullSendComm[p]) {
       struct ncclIbSendComm* sComm = (struct ncclIbSendComm*)gc->fullSendComm[p];
       NCCLCHECK(IbCastRmaPollOneCq(gc, p, sComm->devs[0].base.cq, false));
+      NCCLCHECK(IbCastRmaPostPendingGetData(gc, p));
     }
   }
   return ncclSuccess;
@@ -1384,8 +1392,10 @@ static ncclResult_t IbCastRmaWaitMailbox(struct IbCastRmaIbProxyCtx* gc, int pee
   return ncclSuccess;
 }
 
+// Post 'slot' (slot->op already set) to the next ring position toward 'rank'. The immediate only raises a completion
+// on the receiver; the receiver reads the operation from the slot.
 static ncclResult_t IbCastRmaFillAndPostMailbox(struct IbCastRmaIbProxyCtx* gc, int rank,
-                                                struct IbCastGinMailboxSlot* slot, uint32_t immTag, uint64_t wrId) {
+                                                struct IbCastGinMailboxSlot* slot, uint64_t wrId) {
   struct IbCastGinPeerCtrl* peer = &gc->peers[rank];
   NCCLCHECK(IbCastRmaWaitMailbox(gc, rank));
   uint64_t slotIdx = peer->writePos % IBCAST_GIN_MAILBOX_DEPTH;
@@ -1393,8 +1403,24 @@ static ncclResult_t IbCastRmaFillAndPostMailbox(struct IbCastRmaIbProxyCtx* gc, 
   struct ncclIbSendComm* comm = (struct ncclIbSendComm*)gc->fullSendComm[rank];
   uint64_t remote = peer->peerMailboxAddr + slotIdx * sizeof(*slot);
   NCCLCHECK(IbCastRmaPostCtrlWrite(comm, (uint64_t)(uintptr_t)&peer->txStaging[slotIdx], peer->txMr->lkey,
-                                   sizeof(*slot), remote, peer->peerMailboxRkey, wrId, htobe32(immTag), true));
+                                   sizeof(*slot), remote, peer->peerMailboxRkey, wrId,
+                                   htobe32(IBCAST_GIN_IMM_DUMMY), true));
   peer->writePos++;
+  return ncclSuccess;
+}
+
+// Send the GET_DATA slots that were held back for lack of ring space. Called only from the progress loop, and it
+// never waits: it posts while the ring has room and leaves the rest for the next pass, by which time the origin's
+// credit may have arrived. The origin keeps consuming independently, so this cannot deadlock. The data writes were
+// posted before, and the slot follows on the same QP, so the origin sees the data first.
+static ncclResult_t IbCastRmaPostPendingGetData(struct IbCastRmaIbProxyCtx* gc, int peerRank) {
+  struct IbCastGinPeerCtrl* peer = &gc->peers[peerRank];
+  while (peer->pendingGetData > 0 && (peer->writePos - peer->remoteReadPos) < IBCAST_GIN_MAILBOX_DEPTH) {
+    struct IbCastGinMailboxSlot slot = {};
+    slot.op = IBCAST_GIN_OP_GET_DATA;
+    NCCLCHECK(IbCastRmaFillAndPostMailbox(gc, peerRank, &slot, NCCL_IB_RECV_WR_ID_DUMMY));
+    peer->pendingGetData--;
+  }
   return ncclSuccess;
 }
 
@@ -1441,11 +1467,12 @@ ncclResult_t IbCastRmaIbProxyIPutSignalWriteOnly(void* ginCtx, int context, uint
   }
 
   struct IbCastGinMailboxSlot slot = {};
+  slot.op = IBCAST_GIN_OP_ATOMIC;
   slot.cellAddr = signalMrHandle->base_vas[rank] + signalOff;
   slot.addend = signalOp == NCCL_NET_SIGNAL_OP_INC ? 1 : signalValue;
   slot.signalOp = signalOp;
   slot.isCuda = (signalMrHandle->type == NCCL_PTR_CUDA);
-  NCCLCHECK(IbCastRmaFillAndPostMailbox(ginProxyCtx, rank, &slot, IBCAST_GIN_IMM_ATOMIC, req - comm->base.reqs));
+  NCCLCHECK(IbCastRmaFillAndPostMailbox(ginProxyCtx, rank, &slot, req - comm->base.reqs));
   IbCastAddEvent(req, qp->devIndex);
   *request = req;
   return ncclSuccess;
@@ -1476,11 +1503,12 @@ ncclResult_t IbCastRmaIbProxyIGetWriteOnly(void* ginCtx, int context, uint64_t r
   req->events[0] = 1;
 
   struct IbCastGinMailboxSlot slot = {};
+  slot.op = IBCAST_GIN_OP_GET;
   slot.srcAddr = remoteMrHandle->base_vas[rank] + remoteOffset;
   slot.dstAddr = localMrHandle->base_vas[ginProxyCtx->rank] + localOffset;
   slot.size = size;
   slot.dstRkey = localMrHandle->rkeys[ginProxyCtx->rank];
-  NCCLCHECK(IbCastRmaFillAndPostMailbox(ginProxyCtx, rank, &slot, IBCAST_GIN_IMM_GET, NCCL_IB_RECV_WR_ID_DUMMY));
+  NCCLCHECK(IbCastRmaFillAndPostMailbox(ginProxyCtx, rank, &slot, NCCL_IB_RECV_WR_ID_DUMMY));
   peer->getFifo[(peer->getFifoHead + peer->getFifoCount) % IBCAST_GIN_MAILBOX_DEPTH] = req;
   peer->getFifoCount++;
   peer->outstandingGetData++;
