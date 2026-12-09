@@ -1243,6 +1243,66 @@ set_tests_properties(
     PROPERTIES TIMEOUT 30 LABELS "consan;required-consan"
 )
 
+add_test(
+    NAME ConSanTensileHarness.Guards
+    COMMAND
+        ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/test_tensile_e2e.py
+)
+set_tests_properties(
+    ConSanTensileHarness.Guards
+    PROPERTIES TIMEOUT 30 LABELS "consan;required-consan"
+)
+
+if(
+    TARGET consan_hsa_runner
+    AND TARGET hsa_consan
+    AND TARGET rj_consan_prepare
+    AND TARGET rj_consan_analyze
+    AND TARGET rocjitsu_bin
+)
+    foreach(_environment IN ITEMS Sim Physical)
+        set(_tensile_test ConSan${_environment}TensileE2E.gfx1250.wave32.fp32)
+        set(_tensile_execution)
+        if(_environment STREQUAL "Sim")
+            list(
+                APPEND _tensile_execution
+                --launcher
+                $<TARGET_FILE:rocjitsu_bin>
+                --config
+                ${PROJECT_SOURCE_DIR}/configs/gfx1250_mi455x.json
+                --require-agent
+            )
+        endif()
+        add_test(
+            NAME ${_tensile_test}
+            COMMAND
+                ${Python3_EXECUTABLE} -B
+                ${CMAKE_CURRENT_SOURCE_DIR}/consan_tensile_e2e.py --source
+                ${PROJECT_SOURCE_DIR} --build ${PROJECT_BINARY_DIR} --root
+                ${PROJECT_BINARY_DIR}/Testing/ConSanTensile --readelf
+                ${ROCM_PATH}/lib/llvm/bin/llvm-readelf ${_tensile_execution}
+        )
+        set_tests_properties(${_tensile_test} PROPERTIES TIMEOUT 180)
+        if(_environment STREQUAL "Sim")
+            rj_test_runtime_dir_env(_runtime ${_tensile_test})
+            set_tests_properties(
+                ${_tensile_test}
+                PROPERTIES
+                    LABELS "consan;simulator;required-consan"
+                    ENVIRONMENT "${_runtime}"
+            )
+        else()
+            set_tests_properties(
+                ${_tensile_test}
+                PROPERTIES
+                    LABELS "consan;physical-gpu"
+                    SKIP_RETURN_CODE 77
+                    RESOURCE_LOCK consan-gfx1250
+            )
+        endif()
+    endforeach()
+endif()
+
 if(TARGET consan_multi_entry_runner AND TARGET rj_consan_analyze)
     foreach(_groups IN ITEMS 1 16 512)
         set(_test ConSanExecutionTraceSim.Groups${_groups})

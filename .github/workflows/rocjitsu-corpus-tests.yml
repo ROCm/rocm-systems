@@ -58,6 +58,7 @@ env:
   ROCJITSU_VULKAN_PREBUILT_REF: 263ddeb038a37e3b29afea46aee0871759ce7f60
   ROCJITSU_PREFILL_SUITE: ${{ github.workspace }}/iree-test-suites/sharktank_models/llama3.1
   ROCJITSU_PREFILL_VENV: ${{ github.workspace }}/consan-prefill-venv-${{ github.run_id }}-${{ github.run_attempt }}
+  ROCJITSU_TENSILE_VENV: ${{ github.workspace }}/consan-tensile-venv-${{ github.run_id }}-${{ github.run_attempt }}
   ROCJITSU_DBT_VENV: ${{ github.workspace }}/gfx1250-dbt-venv-${{ github.run_id }}-${{ github.run_attempt }}
   ROCJITSU_HSACO_CORPUS: ${{ github.workspace }}/gfx1250-packaged-hsacos-${{ github.run_id }}-${{ github.run_attempt }}
   # Pins HIP, race, file-limit, and DBT tests; keep equal to the corpus_ref default.
@@ -322,6 +323,43 @@ jobs:
             "rocm[devel,libraries]==${ROCM_SDK_VERSION}"
           ROCM_LIB="$(rocm-sdk path --root)"/lib
           echo "LD_LIBRARY_PATH=${ROCM_LIB}:${LD_LIBRARY_PATH:-}" >> "${GITHUB_ENV}"
+
+      - name: Set up isolated ConSan Tensile environment
+        id: setup_consan_tensile
+        if: matrix.name == 'release' || matrix.name == 'ubsan-gcc'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          tensile_evidence="${ROCJITSU_BUILD_DIR}/Testing/ConSanTensile"
+          mkdir -p "${tensile_evidence}"
+          tensile_torch_version=$(
+            python3 -c \
+              'import runpy, sys; print(runpy.run_path(sys.argv[1])["TORCH_VERSION"])' \
+              "${ROCJITSU_SOURCE_DIR}/tests/patch/consan/consan_tensile_driver.py"
+          )
+          uv venv --python "$(command -v python3)" "${ROCJITSU_TENSILE_VENV}" \
+            2>&1 | tee "${tensile_evidence}/venv.log"
+          uv pip install --python "${ROCJITSU_TENSILE_VENV}/bin/python" \
+            --prerelease allow \
+            --index-url https://rocm.nightlies.amd.com/whl-multi-arch/ \
+            "torch[device-gfx1250]==${tensile_torch_version}" \
+            "rocm[devel,libraries]==${ROCM_SDK_VERSION}" \
+            2>&1 | tee "${tensile_evidence}/install.log"
+          uv pip install --python "${ROCJITSU_TENSILE_VENV}/bin/python" \
+            --index-url https://pypi.org/simple/ 'numpy==2.5.5' \
+            2>&1 | tee -a "${tensile_evidence}/install.log"
+          "${ROCJITSU_TENSILE_VENV}/bin/rocm-sdk" init \
+            2>&1 | tee "${tensile_evidence}/sdk-init.log"
+          tensile_rocm_root=$("${ROCJITSU_TENSILE_VENV}/bin/rocm-sdk" path --root)
+          test -d "${tensile_rocm_root}/lib/hipblaslt/library/gfx1250"
+          test -d "${tensile_rocm_root}/lib/rocblas/library"
+          uv pip freeze --python "${ROCJITSU_TENSILE_VENV}/bin/python" \
+            > "${tensile_evidence}/requirements.txt"
+          # Only the Tensile harness consumes these inputs. It scopes the SDK
+          # and library paths to its own processes, leaving other targets alone.
+          printf 'RJ_CONSAN_TENSILE_PYTHON=%s\nRJ_CONSAN_TENSILE_ROCM_ROOT=%s\n' \
+            "${ROCJITSU_TENSILE_VENV}/bin/python" "${tensile_rocm_root}" \
+            >> "${GITHUB_ENV}"
 
       - name: Build rocjitsu
         id: build_rocjitsu
@@ -590,6 +628,15 @@ jobs:
             ${{ env.ROCJITSU_BUILD_DIR }}/Testing/ConSanRequired
             ${{ env.ROCJITSU_BUILD_DIR }}/Testing/ConSan
           if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload ConSan Tensile evidence
+        if: always() && (matrix.name == 'release' || matrix.name == 'ubsan-gcc')
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: consan-tensile-${{ matrix.name }}
+          path: ${{ env.ROCJITSU_BUILD_DIR }}/Testing/ConSanTensile
+          if-no-files-found: warn
           retention-days: 7
 
       - name: Test Python API
