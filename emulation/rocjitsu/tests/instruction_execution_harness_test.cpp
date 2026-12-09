@@ -7877,7 +7877,11 @@ TEST(Gfx1250CvtFp8Test, F16DecodeAllOcpCodesAndByteSelectors) {
           const float e4m3 = exponent == 0 ? std::ldexp(float(fraction), -9)
                                            : std::ldexp(float(8 + fraction), int(exponent) - 10);
           const uint16_t expected =
+#if defined(__FLT16_MANT_DIG__)
               bf8 ? (sign | (magnitude << 8)) : (sign | std::bit_cast<uint16_t>(_Float16(e4m3)));
+#else
+              bf8 ? (sign | (magnitude << 8)) : (sign | util::f32_to_f16(e4m3));
+#endif
           EXPECT_EQ(half, expected);
         }
       }
