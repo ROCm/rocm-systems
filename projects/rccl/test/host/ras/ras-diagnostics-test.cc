@@ -128,8 +128,14 @@ void rasCollFree(struct rasCollective* coll) {
 
 void rasCollReqInit(struct rasCollRequest* req) { req->rootId = ++g_collReqLastRootId; }
 
-std::vector<struct rasCommId> g_diagInitFinished;
-void rasDiagInitFinished(const struct rasCommId& filter, uint32_t) { g_diagInitFinished.push_back(filter); }
+struct DiagInitFinishedCall {
+  rasCommId filter;
+  uint32_t generation;
+};
+std::vector<DiagInitFinishedCall> g_diagInitFinished;
+void rasDiagInitFinished(const struct rasCommId& filter, uint32_t generation) {
+  g_diagInitFinished.push_back({filter, generation});
+}
 
 ncclResult_t rasNetSendCollReq(const struct rasCollRequest* req, bool* pAllDone, struct rasCollective** pColl,
                                struct rasConnection* fromConn) {
@@ -1069,6 +1075,7 @@ TEST_F(RasDiagnosticsMicrotest, Resume_CommScopedReportsCommNRanks) {
   ctx.hasCommFilter = true;
   ctx.commNRanks = 7;
   ctx.commFilter.commHash = 0x99;
+  ctx.generation = 17;
   auto* client = MakeDiagClient(ctx, &reporter, true);
   ASSERT_NE(nullptr, client);
   client->coll->nPeers = 999;  // Should be ignored in favor of ctx.commNRanks.
@@ -1082,7 +1089,8 @@ TEST_F(RasDiagnosticsMicrotest, Resume_CommScopedReportsCommNRanks) {
   EXPECT_TRUE(g_checkHooks[RAS_DIAG_CHECK_GPU_MODEL].lastSummarizeCtx.hasCommFilter);
   EXPECT_EQ(7, g_checkHooks[RAS_DIAG_CHECK_GPU_MODEL].lastSummarizeCtx.commNRanks);
   ASSERT_EQ(1u, g_diagInitFinished.size());
-  EXPECT_EQ(0x99u, g_diagInitFinished.front().commHash);
+  EXPECT_EQ(0x99u, g_diagInitFinished.front().filter.commHash);
+  EXPECT_EQ(ctx.generation, g_diagInitFinished.front().generation);
   free(client);
 }
 
