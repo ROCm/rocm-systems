@@ -20,6 +20,7 @@ import uuid
 from pathlib import Path
 from typing import (
     Any,
+    Callable,
     Dict,
     List,
     Match,
@@ -42,8 +43,9 @@ from vendored import yaml
 # Global constants
 NS_TO_MS = 1.0 / 1_000_000.0
 METRIC_ID_RE = re.compile(pattern=r"^\d{1,2}(?:\.\d{1,2}){0,2}$")
-# Block 4 and its alias; ids such as 4.1 are roofline metrics
-ROOFLINE_BLOCK_IDS = ("4", "roof")
+# Metric library id format: {category}.{subcategory}_{name}, in lowercase with
+# underscores.
+METRIC_LIBRARY_ID_RE = re.compile(r"^[a-z][a-z0-9]*\.[a-z0-9]+(_[a-z0-9]+)*$")
 PROFILE_OUTPUT_FORMAT = "rocpd"
 # Profile names the native tool's per-pid CSVs <prefix>_<fbase>_<pid>.csv.gz
 # in the workload directory, and analyze reads them back by these prefixes.
@@ -522,14 +524,6 @@ def parse_pmc_perf(pmc_perf_file: str) -> List[str]:
     return jobs[0].get("pmc") or []
 
 
-def selects_roofline(filter_blocks: Optional[List[str]]) -> bool:
-    """Return True if nothing is selected (everything) or a block is 4, 4.x or roof."""
-    return not filter_blocks or any(
-        str(block) in ROOFLINE_BLOCK_IDS or str(block).startswith("4.")
-        for block in filter_blocks
-    )
-
-
 def is_only_pc_sampling(pc_sampling: bool, filter_blocks: List[str]) -> bool:
     """Return True if a profile collects PC sampling and no counters: --pc-sampling
     without -b."""
@@ -632,6 +626,11 @@ def expand_placeholder_ranges(
     return panel_configs
 
 
+def format_block_id(config_id: int) -> str:
+    """Return the block id of a panel or table config id, e.g. "18" for 1800 or 1802."""
+    return str(config_id // 100)
+
+
 def format_table_id(config_id: int) -> str:
     """Return the "block.table" id of a table config id, e.g. 1802 -> "18.2"."""
     return f"{config_id // 100}.{config_id % 100}"
@@ -709,16 +708,20 @@ def format_metric_tables(
     metric_details: Dict[str, Tuple[str, str, str]],
     listed_ids: List[str],
     block_aliases: Dict[str, str],
+    library_id_of: Callable[[str], Optional[str]],
     terminal_width: int,
 ) -> str:
-    """Format a heading per listed block and a table per listed table."""
+    """Format a heading per listed block and a table per listed table. Each metric
+    shows its metric library id (library_id_of) and its metric view id."""
     lines: List[str] = []
     for block_id in [metric_id for metric_id in listed_ids if "." not in metric_id]:
         heading = f"{block_id}. {metric_details[block_id][0]}"
         if block_aliases.get(block_id):
             heading += f" (alias: {block_aliases[block_id]})"
         block_tables = [
-            _format_listed_table(table_id, metric_details, listed_ids, terminal_width)
+            _format_listed_table(
+                table_id, metric_details, listed_ids, library_id_of, terminal_width
+            )
             for table_id in listed_ids
             if table_id.count(".") == 1 and table_id.split(".")[0] == block_id
         ]
@@ -1168,14 +1171,20 @@ def _format_listed_table(
     table_id: str,
     metric_details: Dict[str, Tuple[str, str, str]],
     listed_ids: List[str],
+    library_id_of: Callable[[str], Optional[str]],
     terminal_width: int,
 ) -> str:
     """Format one table with its heading, or "" if it lists no metrics."""
-    columns = ["Metric_ID", "Metric", "Unit", "Description"]
+    columns = ["Metric_ID", "Metric_View_ID", "Metric", "Unit", "Description"]
     rows = [
-        dict(zip(columns, [metric_id, *metric_details[metric_id]]))
-        for metric_id in listed_ids
-        if metric_id.count(".") == 2 and metric_id.rsplit(".", 1)[0] == table_id
+        dict(
+            zip(
+                columns,
+                [library_id_of(view_id) or "", view_id, *metric_details[view_id]],
+            )
+        )
+        for view_id in listed_ids
+        if view_id.count(".") == 2 and view_id.rpartition(".")[0] == table_id
     ]
     if not rows:
         return ""
