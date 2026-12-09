@@ -2149,7 +2149,9 @@ typedef enum hipGraphChildGraphNodeOwnership {
                                             ///< independently instantiated or destroyed,
                                             ///< added to a second parent, or passed to
                                             ///< hipGraphExecUpdate.
-  hipGraphChildGraphOwnershipInvalid = -1   ///< Reserved; not accepted on creation.
+  hipGraphChildGraphOwnershipInvalid = -1   ///< Returned by hipGraphNodeGetParams so the
+                                            ///< node's graph can't be reused by accident;
+                                            ///< not accepted on creation.
 } hipGraphChildGraphNodeOwnership;
 /**
  * Child graph node params
