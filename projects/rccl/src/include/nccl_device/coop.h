@@ -420,8 +420,8 @@ NCCL_DEVICE_INLINE T ncclCoopBcast(ncclCoopLanes coop, T value, int root, bool e
     T v;
   };
   v = value;
-  NVCC_PRAGMA_UNROLL_AUTO
   // The 32-bit mask keeps the hip_compat.h shim, which ignores it on AMD.
+  NVCC_PRAGMA_UNROLL_AUTO
   for (int i = 0; i < n; i++) u[i] = __shfl_sync(static_cast<uint32_t>(m), u[i], r);
   return v;
 }

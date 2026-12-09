@@ -109,12 +109,7 @@ TEST_F(CoopApplicationBuildTest, CoopLanesSyncIsNotBlockBarrier) {
   runCase<CoopLanesCase>();
 }
 
-// ---------------------------------------------------------------------------
-// Rank, size and lane-mask queries on every coop kind, as an application
-// kernel makes them. Results are per thread; the host derives the expected
-// values from the device's wave size, so the same checks run on wave32 and
-// wave64 parts.
-// ---------------------------------------------------------------------------
+// Expected values come from the device wave size, so these run on wave32 and wave64.
 
 using Mask = unsigned long long;
 static_assert(sizeof(ncclCoopMask_t) == sizeof(Mask), "AMD coop masks are 64-bit");
@@ -247,9 +242,7 @@ __global__ void kernelCoopAny(AnyRow* out) {
   if (tid < 2 * warpSize) r[kAnyWarpSpan] = queryThroughAny(ncclCoopWarpSpan(0, 2, 1, slots), true);
 }
 
-// Each lane in the mask reports its rank among the mask's lanes. The full and
-// upper-lane masks are the wave64 cases: lanes 32-63 must count lanes 32 up to
-// themselves, not stop at lane 31.
+// The full and upper-lane masks check wave64 lanes 32-63.
 TEST_F(CoopApplicationBuildTest, CoopLanesRankSizeAndMask) {
   constexpr int kThreads = 64;
   const Mask window = laneWindow(warpSize_);
@@ -322,9 +315,7 @@ TEST_F(CoopApplicationBuildTest, CoopCoalescedUnderDivergence) {
   }
 }
 
-// Every participant gets the root's value. Lanes roots are ranks within the
-// mask; the masks with lanes past 31 are the wave64 cases and are skipped on
-// wave32 parts, where those lanes do not exist.
+// Lanes masks past lane 31 are wave64-only and skipped on wave32.
 TEST_F(CoopApplicationBuildTest, CoopBcastAllKinds) {
   constexpr int kThreads = 128;
   struct LanesCase {
