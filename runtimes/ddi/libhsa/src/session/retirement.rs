@@ -207,6 +207,13 @@ impl HsaSession {
                 state,
             };
         }
+        for gpu in &mut state.agents.gpus {
+            if let Some(dispatch) = gpu.copy_dispatch.take() {
+                // SAFETY: Queue shutdown above retired the private queue and
+                // joined callbacks. The signal registry owns its completion.
+                unsafe { dispatch.release_after_queue_shutdown() };
+            }
+        }
         // HSA queues are stopped; foreign queues may still execute the shared
         // normal trap. Release only HSA handles, leaving its native owner live.
         state.debugger = None;

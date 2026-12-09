@@ -806,8 +806,6 @@ def test_analyze_per_kernel_export_output_format(
         "analyze",
         "--path",
         str(workload_path),
-        "--block",
-        "21",
         "--output-format",
         output_format,
         "--output-name",

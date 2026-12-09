@@ -5,7 +5,7 @@
 #include "rj_cpu/rj_cpu.h"
 
 #include "rj_arith/detail/rj_arith_common.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 
 #include <algorithm>

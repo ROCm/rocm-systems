@@ -12,7 +12,7 @@ from typing import Any, Optional, Set, TextIO
 
 import pandas as pd
 
-import config
+from rocprof_compute_soc.metric_views.analysis_views import arch_panel_configs
 from rocprof_compute_soc.soc_base import OmniSoC_Base
 from utils import file_io, parser, schema
 from utils.logger import (
@@ -25,12 +25,9 @@ from utils.logger import (
 from utils.metrics.expression import build_metric_value_string
 from utils.utils_analysis import validate_workload
 from utils.utils_common import (
-    PC_SAMPLING_BLOCK_IDS,
     ROOFLINE_PANEL_ID,
-    canonical_config_arch,
     get_uuid,
     is_only_pc_sampling,
-    load_panel_configs,
     validate_roofline_csv,
 )
 
@@ -60,13 +57,10 @@ TOP_STATS_BUILD_IN_CONFIG: OrderedDict[int, dict[str, Any]] = OrderedDict([
 
 
 class OmniAnalyze_Base:
-    def __init__(
-        self, args: argparse.Namespace, supported_archs: dict[str, str]
-    ) -> None:
+    def __init__(self, args: argparse.Namespace) -> None:
         self.__args = args
         self._runs: OrderedDict[str, schema.Workload] = OrderedDict()
         self._arch_configs: dict[str, schema.ArchConfig] = {}
-        self.__supported_archs = supported_archs
         self._output: Optional[TextIO] = None
         self.__socs: Optional[dict[str, OmniSoC_Base]] = None
 
@@ -77,11 +71,9 @@ class OmniAnalyze_Base:
         return self._profiling_config
 
     def pc_sampling_collected(self) -> bool:
-        """True when PC sampling is among the collected blocks."""
+        """True when the workload was profiled with --pc-sampling."""
         config = getattr(self, "_profiling_config", {})
-        return any(
-            block in PC_SAMPLING_BLOCK_IDS for block in config.get("filter_blocks", [])
-        )
+        return bool(config.get("pc_sampling", False))
 
     def listable_block_ids(
         self, arch: str, sys_info: pd.Series, workload_dir: str
@@ -99,14 +91,14 @@ class OmniAnalyze_Base:
         }
         if not validate_roofline_csv(workload_dir)[0]:
             block_ids.discard(str(ROOFLINE_PANEL_ID // 100))
-        if not self.pc_sampling_collected():
-            block_ids.discard(PC_SAMPLING_BLOCK_IDS[0])
         return block_ids
 
     def pc_sampling_only(self) -> bool:
-        """True when every collected block is PC sampling."""
+        """True when the workload has PC sampling and no counters."""
         config = getattr(self, "_profiling_config", {})
-        return is_only_pc_sampling(config.get("filter_blocks", []))
+        return is_only_pc_sampling(
+            self.pc_sampling_collected(), config.get("filter_blocks", [])
+        )
 
     def load_pc_sampling_tool_data(self, workload_path: str) -> list[dict[str, Any]]:
         """Return parsed PC sampling tool records, or an empty list."""
@@ -135,8 +127,9 @@ class OmniAnalyze_Base:
         )
         workload.dfs[parser.PMC_KERNEL_TOP_TABLE_ID] = kernel_top_df
         workload.dfs[parser.PMC_DISPATCH_INFO_TABLE_ID] = dispatch_info_df
-        parser.load_non_mertrics_table(
-            workload, dir_path, args, pc_sampling_tool_data=tool_data
+        parser.load_non_mertrics_table(workload, dir_path)
+        workload.pc_sampling = parser.load_pc_sampling_data(
+            workload, tool_data, num_rows=args.pc_sampling_rows
         )
         parser.nullify_unevaluated_metric_values(workload)
 
@@ -164,10 +157,7 @@ class OmniAnalyze_Base:
         if list_stats:
             ac.panel_configs = TOP_STATS_BUILD_IN_CONFIG
         else:
-            config_arch = canonical_config_arch(arch) or arch
-            ac.panel_configs = load_panel_configs([
-                str(config.analysis_configs_dir / config_arch)
-            ])
+            ac.panel_configs = arch_panel_configs(arch)
 
         parser.build_dfs(
             arch_configs=ac,

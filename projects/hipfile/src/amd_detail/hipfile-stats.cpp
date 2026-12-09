@@ -6,7 +6,7 @@
 #include "include_internal/hipfile-stats.h"
 #include "stats.h"
 
-#include <sstream>
+#include <string>
 #include <unistd.h>
 
 using namespace hipFile;
@@ -88,11 +88,10 @@ try {
         return hipFileStatsInvalidArgument;
     }
     const IStatsClient *client{from_stats_context(context)};
-    std::ostringstream  stream;
-    if (!client->generateReport(stream)) {
+    std::string         report;
+    if (!client->generateReport(report)) {
         return hipFileStatsReportGenerationFailed;
     }
-    std::string report{stream.str()};
     const char *data{report.c_str()};
     size_t      total_size{report.size()};
     size_t      written{0};

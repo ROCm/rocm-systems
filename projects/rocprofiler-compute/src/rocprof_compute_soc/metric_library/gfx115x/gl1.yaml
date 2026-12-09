@@ -16,7 +16,7 @@ gl1.gl2_bw:
     peak may indicate GL1 cache pressure or poor data locality at the GL1 level.
   peak_empirical: $L2Bw_empirical_peak
 gl1.gl2_rd_128b_req:
-  name: GL2 Read 128B Requests
+  name: GL1-GL2 Read Requests (128B)
   formula: SUM(GL1C_GL2_REQ_READ_128B_sum) / SUM($denom)
   unit: (Requests + $normUnit)
   description: Number of 128-byte read requests from GL1 to the GL2 cache.
@@ -59,7 +59,6 @@ gl1.hit_rate:
     Percentage of L1 cache (GL1C) requests that hit in cache. GL1C is shared across
     multiple workgroup processors within a shader engine. Higher hit rates reduce
     traffic to the L2 cache and improve performance.
-  peak: 100
 gl1.lfifo_full_stall:
   name: GL1 LFIFO Full Stall
   formula: SUM(GL1C_STALL_LFIFO_FULL_sum) / SUM($denom)

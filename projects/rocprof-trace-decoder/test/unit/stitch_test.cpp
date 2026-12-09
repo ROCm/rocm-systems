@@ -768,6 +768,65 @@ TEST(StitcherElaborateMatchTest, BarrierExclusionLookaheadUsesElaborateMatch)
     EXPECT_GT(wave.instructions.size(), orig_size);
 }
 
+// An excluded s_barrier_wait followed by an IMMED-class instruction: the IMMED token belongs to
+// that instruction.
+TEST(StitcherElaborateMatchTest, BarrierExclusionKeepsImmedWithFollowingInstruction)
+{
+    auto mock = std::make_shared<MockCodeServicer>();
+
+    auto make_line = [](const char* text, InstCategory cat, uint64_t addr, uint64_t next)
+    {
+        assemblyLine line{};
+        line.line = text;
+        line.cat = cat;
+        line.addr = {addr, 1};
+        line.next = {next, next ? 1u : 0u};
+        return line;
+    };
+
+    const std::vector<assemblyLine> lines = {
+        make_line("v_add_f32 v0, v1, v2", InstCategory::VALU, 0x100, 0x104),
+        make_line("s_barrier_wait 0xffff", InstCategory::IMMED, 0x104, 0x108),
+        make_line("s_nop 0", InstCategory::IMMED, 0x108, 0x10C),
+        make_line("ds_load_b32 v7, v7", InstCategory::LDS, 0x10C, 0x110),
+        make_line("v_add_nc_u32_e32 v8, 3, v4", InstCategory::VALU, 0x110, 0x114),
+        make_line("v_mov_b32 v1, 1", InstCategory::VALU, 0x114, 0),
+    };
+
+    ON_CALL(*mock, GetInstruction(testing::_, testing::_))
+        .WillByDefault(
+            [&](pcinfo_t addr, int) -> assemblyLine
+            {
+                for (const auto& line : lines)
+                    if (line.addr.address == addr.address) return line;
+                throw std::runtime_error("unknown address");
+            }
+        );
+
+    Stitcher stitcher(mock, noop_stitch_cb, nullptr);
+    stitcher.setgfxip(12);
+
+    pcinfo_t start_pc{0x100, 1};
+    WaveDataInternal wave(0, 0, 0, 0, start_pc, true);
+    wave.bIsComplete = true;
+
+    // One token per line, and none for the barrier wait.
+    wave.instructions.push_back(Instruction(0, WaveInstCategory::VALU, 4, 0));
+    wave.instructions.push_back(Instruction(4, WaveInstCategory::IMMED, 4, 0));
+    wave.instructions.push_back(Instruction(8, WaveInstCategory::LDS, 4, 0));
+    wave.instructions.push_back(Instruction(12, WaveInstCategory::VALU, 4, 0));
+    wave.instructions.push_back(Instruction(16, WaveInstCategory::VALU, 4, 0));
+
+    size_t orig_size = wave.instructions.size();
+    stitcher.stitch(wave);
+
+    // The barrier wait gets its own inserted instruction and the IMMED token stays with s_nop.
+    ASSERT_EQ(wave.instructions.size(), orig_size + 1);
+    EXPECT_EQ(wave.instructions.at(1).pc.address, 0x104u);
+    EXPECT_EQ(wave.instructions.at(2).category, WaveInstCategory::IMMED);
+    EXPECT_EQ(wave.instructions.at(2).pc.address, 0x108u);
+}
+
 // Tests for PCTranslator::try_match_swapped
 TEST(PCTranslatorTest, TryMatchSwapped)
 {

@@ -1,6 +1,6 @@
 cp.cpc_busy:
   name: CPC Busy
-  formula: 100 * SUM(CPC_STAT_BUSY) / SUM(CPC_ALWAYS_COUNT)
+  formula: 100 * SUM(CPC_CPC_STAT_BUSY) / SUM(CPC_ALWAYS_COUNT)
   unit: Percent
   description: >-
     Percentage of time the Command Processor Compute is actively processing commands.
@@ -8,7 +8,7 @@ cp.cpc_busy:
     indicate gaps in workload submission or dispatch bottlenecks.
 cp.cpc_idle:
   name: CPC Idle
-  formula: 100 * SUM(CPC_STAT_IDLE) / SUM(CPC_ALWAYS_COUNT)
+  formula: 100 * SUM(CPC_CPC_STAT_IDLE) / SUM(CPC_ALWAYS_COUNT)
   unit: Percent
   description: >-
     Percentage of time the Command Processor Compute has no work to process. High idle
@@ -16,7 +16,7 @@ cp.cpc_idle:
     insufficient workload to keep the GPU busy.
 cp.cpc_stalled:
   name: CPC Stalled
-  formula: 100 * SUM(CPC_STAT_STALL) / SUM(CPC_ALWAYS_COUNT)
+  formula: 100 * SUM(CPC_CPC_STAT_STALL) / SUM(CPC_ALWAYS_COUNT)
   unit: Percent
   description: >-
     Percentage of time the Command Processor Compute is stalled waiting for resources.
@@ -98,7 +98,7 @@ cp.me1_stall_on_roq_data:
     stall counts may indicate command stream processing bottlenecks.
 cp.tciu_busy:
   name: TCIU Busy
-  formula: 100 * SUM(CPC_TCIU_BUSY) / SUM(CPC_ALWAYS_COUNT)
+  formula: 100 * SUM(CPC_CPC_TCIU_BUSY) / SUM(CPC_ALWAYS_COUNT)
   unit: Percent
   description: >-
     Percentage of time the Texture Cache Interface Unit is busy handling command
@@ -120,7 +120,7 @@ cp.tciu_wr_req:
     interface. These handle completion signals and status updates.
 cp.utcl2_busy:
   name: UTCL2 Busy
-  formula: 100 * SUM(CPC_UTCL2IU_BUSY) / SUM(CPC_ALWAYS_COUNT)
+  formula: 100 * SUM(CPC_CPC_UTCL2IU_BUSY) / SUM(CPC_ALWAYS_COUNT)
   unit: Percent
   description: >-
     Percentage of time the Unified Translation Cache L2 interface is busy handling

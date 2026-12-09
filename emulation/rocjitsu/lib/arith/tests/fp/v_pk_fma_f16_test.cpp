@@ -11,7 +11,6 @@
 #include <stdint.h>
 
 namespace {
-
 // FP exception contributions from the inherited rocjitsu model and the
 // old suite's gfx1201-validated cases. Test each cause alone, then accumulated;
 // an inactive exceptional lane must not contribute. No host flags are read.
@@ -25,7 +24,6 @@ const StatusCase status_cases[] = {
     {0x1U, 0x3800U, 0x0U,
      RJ_ARITH_EXCEPTION_INPUT_DENORM | RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT},
 };
-
 } // namespace
 
 // Check FP16 fused arithmetic, halfword selection, aliases, and FP-status cases.
@@ -79,7 +77,7 @@ TEST(FpPackedFma, GuestRounding) {
         r.v[1][lane] = uint32_t(test.b) * 0x10001U;
         r.v[2][lane] = uint32_t(test.c) * 0x10001U;
       }
-      const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY |
+      const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                              (uint64_t(test.rounding) << 24) |
                              (test.flush_output ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0);
       ASSERT_EQ(rj_arith_v_pk_fma_f16_w32(flags, ~0U, 0, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),

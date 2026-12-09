@@ -516,106 +516,6 @@ def test_run_prof_with_yaml_config(tmp_path, monkeypatch):
     assert "TCC_HIT" in merged_counters
 
 
-def test_run_prof_adds_generated_gfx115_expression_to_installed_config(
-    tmp_path, monkeypatch
-):
-    fname = tmp_path / "pmc_perf_test.yaml"
-    fname.write_text("jobs:\n  - pmc:\n    - TCC_HIT[0]\n", encoding="utf-8")
-    # run_prof pairs pmc_perf_<suffix>.yaml with counter_def_<suffix>.yaml.
-    extra_counter = {
-        "name": "TCC_HIT[0]",
-        "description": "TCC_HIT on channel zero",
-        "properties": [],
-        "definitions": [
-            {
-                "architectures": ["gfx1151"],
-                "expression": (
-                    "select(TCC_HIT,[DIMENSION_XCC=[0], DIMENSION_INSTANCE=[0]])"
-                ),
-            }
-        ],
-    }
-    (tmp_path / "counter_def_test.yaml").write_text(
-        utils_profile.yaml.dump({
-            "rocprofiler-sdk": {
-                "counters-schema-version": 1,
-                "counters": [extra_counter],
-            }
-        }),
-        encoding="utf-8",
-    )
-    installed_config = {
-        "rocprofiler-sdk": {
-            "counters-schema-version": 1,
-            "counters": [
-                {
-                    "name": "SQ_WAVES",
-                    "description": "Waves",
-                    "properties": [],
-                    "definitions": [
-                        {
-                            "architectures": ["gfx1151"],
-                            "block": "SQ",
-                            "event": 4,
-                        }
-                    ],
-                },
-                {
-                    "name": "TCC_HIT",
-                    "description": "TCC hits",
-                    "properties": [],
-                    "definitions": [
-                        {
-                            "architectures": ["gfx1151"],
-                            "block": "TCC",
-                            "event": 1,
-                        }
-                    ],
-                },
-            ],
-        }
-    }
-    captured_config = {}
-
-    def fake_metrics_path(sdk_config, arch=None, parent_dir=None):
-        captured_config["sdk_config"] = sdk_config
-        return str(tmp_path / "metrics_path")
-
-    monkeypatch.setattr("utils.utils_common._rocprof_cmd", "rocprofv3")
-    monkeypatch.setattr(
-        "utils.utils_profile.capture_subprocess_output",
-        lambda *a, **k: (True, "success"),
-    )
-    monkeypatch.setattr(
-        "utils.utils_profile.create_temp_rocprofiler_metrics_path", fake_metrics_path
-    )
-    monkeypatch.setattr(
-        "utils.utils_profile.installed_sdk_counter_config",
-        lambda sdk_tool_path: installed_config,
-    )
-    monkeypatch.setattr(
-        "utils.utils_profile.rocpd_data.convert_dbs_to_csv", lambda *a, **k: None
-    )
-    monkeypatch.setattr("utils.utils_profile.console_debug", lambda *a, **k: None)
-    monkeypatch.setattr("utils.utils_profile.console_log", lambda *a, **k: None)
-    monkeypatch.setattr("utils.utils_profile.console_warning", lambda *a, **k: None)
-
-    utils_profile.run_prof(
-        str(fname),
-        ["--arg"],
-        str(tmp_path / "workload"),
-        agent_arch="gfx1151",
-        sdk_tool_path="/opt/rocm/lib/rocprofiler-sdk/tool.so",
-    )
-
-    counters = captured_config["sdk_config"]["rocprofiler-sdk"]["counters"]
-    assert [counter["name"] for counter in counters] == [
-        "SQ_WAVES",
-        "TCC_HIT",
-        "TCC_HIT[0]",
-    ]
-
-
 @pytest.mark.parametrize(
     "rocprof_cmd, profiler_options",
     [
@@ -764,10 +664,19 @@ def test_run_prof_success_ignores_outdated_firmware_warning(tmp_path, monkeypatc
     assert errors == []
 
 
-def test_run_prof_rocprofv3_builds_command_and_env(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("arch", "metrics_path"),
+    [
+        pytest.param(FAKE_ARCH, "/tmp/metrics_path", id="local_definitions"),
+        pytest.param("gfx1151", None, id="gfx115x_sdk_definitions"),
+    ],
+)
+def test_run_prof_rocprofv3_builds_command_and_env(
+    tmp_path, monkeypatch, arch, metrics_path
+):
     """run_prof (rocprofv3 backend) assembles the command with an absolute agent
-    index, the input file, and the passed-through options, and seeds the
-    counter-definition env var."""
+    index, the input file, and the passed-through options. It points the
+    counter-definition env var at the local definitions, except on gfx115x."""
     fname = tmp_path / "pmc_perf_test.yaml"
     fname.write_text("jobs:\n  - pmc:\n    - SQ_WAVES\n")
     workload_dir = str(tmp_path / "workload")
@@ -779,6 +688,7 @@ def test_run_prof_rocprofv3_builds_command_and_env(tmp_path, monkeypatch):
         captured["env"] = new_env
         return (True, "success")
 
+    monkeypatch.delenv("ROCPROFILER_METRICS_PATH", raising=False)
     monkeypatch.setattr("utils.utils_common._rocprof_cmd", "rocprofv3")
     monkeypatch.setattr("utils.utils_profile.capture_subprocess_output", fake_capture)
     monkeypatch.setattr(
@@ -791,7 +701,7 @@ def test_run_prof_rocprofv3_builds_command_and_env(tmp_path, monkeypatch):
     monkeypatch.setattr("utils.utils_profile.console_debug", lambda *a, **k: None)
     monkeypatch.setattr("utils.utils_profile.console_warning", lambda *a, **k: None)
 
-    utils_profile.run_prof(str(fname), ["--arg"], workload_dir, FAKE_ARCH)
+    utils_profile.run_prof(str(fname), ["--arg"], workload_dir, arch)
 
     assert captured["cmd"] == [
         "rocprofv3",
@@ -801,7 +711,7 @@ def test_run_prof_rocprofv3_builds_command_and_env(tmp_path, monkeypatch):
         str(fname),
         "--arg",
     ]
-    assert "ROCPROFILER_METRICS_PATH" in captured["env"]
+    assert captured["env"].get("ROCPROFILER_METRICS_PATH") == metrics_path
 
 
 @mock.patch("importlib.import_module", return_value=SUBMODULE_DISCOVERY_PACKAGE)

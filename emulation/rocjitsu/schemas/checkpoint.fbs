@@ -198,7 +198,7 @@ table ComputeUnitState {
   // Unpaused CU steps without process instruction progress; zero disables the budget.
   // Absent legacy values keep the CU configuration default.
   gws_wait_limit: uint32 = null;
-  // Omission inherits the CU template policy, which need not be Compatibility.
+  // Omission inherits the CU template policy.
   arithmetic: ArithmeticPolicyConfig;
   gfx10_resources: Gfx10CuResources;
   // Shared SGPR/VGPR physical block ordinal for each RDNA2 record in wavefronts order.

@@ -8,17 +8,21 @@ import io
 import logging
 import os
 import tempfile
-from collections import OrderedDict
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
 import utils.utils_common as utils_common
-from utils.mi_gpu_spec import mi_gpu_specs
 from utils.utils_common import canonical_config_arch
 
 LISTED_METRIC_IDS = ["0", "2", "2.1", "2.1.0", "2.1.1", "18", "18.1", "18.1.0", "18.2"]
+# The metric library id of each metric of LISTED_METRIC_IDS
+LISTED_LIBRARY_IDS = {
+    "2.1.0": "compute.valu_util",
+    "2.1.1": "compute.valu_insts",
+    "18.1.0": "toy.a",
+}
 LISTED_METRIC_DETAILS = {
     "0": ("Top Stats", "", ""),
     "2": ("System Speed-of-Light", "", ""),
@@ -34,42 +38,6 @@ LISTED_METRIC_DETAILS = {
     "18.1.0": ("L2 Cache Hit Rate", "Percent", ""),
     "18.2": ("L2 Cache Hit Rate (Percent)", "", ""),
 }
-
-
-def build_listing_panel_configs():
-    """Return panel_configs with a plain table and a per-channel table."""
-    unit_table = {
-        "id": 1801,
-        "title": "Aggregate Stats",
-        "header": {"metric": "Metric", "avg": "Avg", "unit": "Unit"},
-        "metric": {
-            "Hit Rate": {"avg": "AVG(TCC_HIT)", "unit": "Percent"},
-            "Requests": {"avg": "AVG(TCC_REQ)", "unit": "(Req + $normUnit)"},
-            "No Unit": {"avg": "AVG(TCC_MISS)"},
-        },
-    }
-    channel_table = {
-        "id": 1802,
-        "title": "Hit Rate (per Channel)",
-        "header": {"metric": "Metric", "expr": "Expression"},
-        "metric": {
-            "Channel ::_1": {"expr": "TCC_HIT[::_1]"},
-            "placeholder_range": {"::_1": "$total_l2_chan"},
-        },
-    }
-    panel_configs = OrderedDict()
-    panel_configs[1800] = {
-        "id": 1800,
-        "title": "L2 Cache (per Channel)",
-        "data source": [
-            {"metric_table": unit_table},
-            {"metric_table": channel_table},
-        ],
-        "metrics_description": {
-            "Hit Rate": "The percent of L2\n  requests that hit.",
-        },
-    }
-    return panel_configs
 
 
 class MockArgs:
@@ -736,11 +704,6 @@ def test_convert_metric_id_to_panel_info_edge_case_dot_only():
         utils_common.convert_metric_id_to_panel_info(".02")
 
 
-@pytest.mark.parametrize("gpu_arch", sorted(mi_gpu_specs.get_gpu_series_dict()))
-def test_get_arch_alias_to_panel_id_finds_template_aliases(gpu_arch):
-    assert utils_common.get_arch_alias_to_panel_id(gpu_arch)
-
-
 # =============================================================================
 # --- New test functions for add_counter_extra_config_input_yaml ---
 # =============================================================================
@@ -867,16 +830,6 @@ def test_detect_rocprof_calls_console_error_if_sdk_path_invalid(
 
     mock_path_constructor.assert_called_once_with(fake_library_path)
     mock_path_instance.exists.assert_called_once()
-
-
-def test_set_parser():
-    result = utils_common.parse_sets_yaml("gfx90a")
-    assert "compute_thruput_util" in result
-    assert result["compute_thruput_util"]["title"] == "Compute Throughput Utilization"
-
-    shared = utils_common.parse_sets_yaml("gfx1152")
-    assert "compute_thruput_flops" in shared
-    assert shared["launch_stats"]["title"] == "Launch Stats"
 
 
 # =============================================================================
@@ -1084,127 +1037,6 @@ def test_select_arch_counter_definitions_keeps_only_target_arch():
 # =============================================================================
 
 
-class TestBuildMetricDetails:
-    """Tests for build_metric_details and _metric_has_valid_expr."""
-
-    # Maps YAML metric expression keys to their SUPPORTED_FIELD display names.
-    _EXPR_KEY_TO_HEADER_DISPLAY = {
-        "value": "Value",
-        "avg": "Avg",
-        "min": "Min",
-        "max": "Max",
-        "expr": "Expression",
-        "median": "Median",
-        "count": "Count",
-    }
-
-    @classmethod
-    def setup_class(cls):
-        from utils.utils_common import build_metric_details
-
-        cls.build_metric_details = staticmethod(build_metric_details)
-
-    def _build_test_panel_configs_for_single_metric(
-        self, metric_name: str, expression_values: dict
-    ):
-        """
-        Build panel_configs containing a single metric for testing.
-        """
-        from collections import OrderedDict
-
-        header = {"metric": "Metric"}
-        for key in expression_values:
-            if key in self._EXPR_KEY_TO_HEADER_DISPLAY:
-                header[key] = self._EXPR_KEY_TO_HEADER_DISPLAY[key]
-
-        table = {
-            "id": 201,
-            "title": "Test Table",
-            "header": header,
-            "metric": {metric_name: expression_values},
-        }
-
-        panel_configs = OrderedDict()
-        panel_configs[200] = {
-            "id": 200,
-            "title": "Test Panel",
-            "data source": [{"metric_table": table}],
-        }
-
-        return panel_configs
-
-    @staticmethod
-    def _extract_leaf_metric_entries(metric_details):
-        """Return the names of leaf metrics whose ID has format 'panel.table.index'."""
-        return {k: v[0] for k, v in metric_details.items() if k.count(".") == 2}
-
-    def test_given_metric_with_valid_value__it_presents_in_metric_list(self):
-        panel_configs = self._build_test_panel_configs_for_single_metric(
-            "Valid Metric A", {"value": "AVG(COUNTER_A)"}
-        )
-        metric_list = self.build_metric_details(panel_configs, None)
-        leaf_entries = self._extract_leaf_metric_entries(metric_list)
-        assert "Valid Metric A" in leaf_entries.values()
-
-    def test_given_metric_with_python_none__it_doesnt_present_in_metric_list(self):
-        panel_configs = self._build_test_panel_configs_for_single_metric(
-            "Unsupported Metric B", {"value": None}
-        )
-        metric_list = self.build_metric_details(panel_configs, None)
-        leaf_entries = self._extract_leaf_metric_entries(metric_list)
-        assert "Unsupported Metric B" not in leaf_entries.values()
-
-    def test_given_metric_with_string_none__it_doesnt_present_in_metric_list(self):
-        panel_configs = self._build_test_panel_configs_for_single_metric(
-            "Unsupported Metric C", {"value": "None"}
-        )
-        metric_list = self.build_metric_details(panel_configs, None)
-        leaf_entries = self._extract_leaf_metric_entries(metric_list)
-        assert "Unsupported Metric C" not in leaf_entries.values()
-
-    def test_given_expr_metric__it_presents_in_metric_list(self):
-        panel_configs = self._build_test_panel_configs_for_single_metric(
-            "Expr Metric", {"expr": "(100 * COUNTER_B / COUNTER_C)"}
-        )
-        metric_list = self.build_metric_details(panel_configs, None)
-        leaf_entries = self._extract_leaf_metric_entries(metric_list)
-        assert "Expr Metric" in leaf_entries.values()
-
-    def test_given_metric_with_partial_avg_min_max__it_presents_in_metric_list(self):
-        panel_configs = self._build_test_panel_configs_for_single_metric(
-            "Partial Metric", {"avg": "AVG(COUNTER_E)", "min": None, "max": None}
-        )
-        metric_list = self.build_metric_details(panel_configs, None)
-        leaf_entries = self._extract_leaf_metric_entries(metric_list)
-        assert "Partial Metric" in leaf_entries.values()
-
-    def test_given_metric_with_all_none_avg_min_max__it_doesnt_present_in_metric_list(
-        self,
-    ):
-        panel_configs = self._build_test_panel_configs_for_single_metric(
-            "All None Metric", {"avg": None, "min": None, "max": None}
-        )
-        metric_list = self.build_metric_details(panel_configs, None)
-        leaf_entries = self._extract_leaf_metric_entries(metric_list)
-        assert "All None Metric" not in leaf_entries.values()
-
-
-def test_build_metric_details():
-    """Rows carry the unit and a one-line description; per-channel tables have
-    no metric rows without sys_info."""
-    metric_details = utils_common.build_metric_details(
-        build_listing_panel_configs(), None
-    )
-    assert metric_details == {
-        "18": ("L2 Cache (per Channel)", "", ""),
-        "18.1": ("Aggregate Stats", "", ""),
-        "18.1.0": ("Hit Rate", "Percent", "The percent of L2 requests that hit."),
-        "18.1.1": ("Requests", "(Req + $normUnit)", ""),
-        "18.1.2": ("No Unit", "", ""),
-        "18.2": ("Hit Rate (per Channel)", "", ""),
-    }
-
-
 @pytest.mark.parametrize(
     ("selection", "expected_ids"),
     [
@@ -1228,8 +1060,13 @@ def test_select_listed_ids_rejects_invalid_selection(selection):
 
 
 def test_format_metric_tables():
+    """Each metric shows its metric library id, then its metric view id."""
     output = utils_common.format_metric_tables(
-        LISTED_METRIC_DETAILS, LISTED_METRIC_IDS, {"2": "sol"}, terminal_width=100
+        LISTED_METRIC_DETAILS,
+        LISTED_METRIC_IDS,
+        {"2": "sol"},
+        LISTED_LIBRARY_IDS.get,
+        terminal_width=120,
     )
     lines = output.splitlines()
 
@@ -1239,9 +1076,13 @@ def test_format_metric_tables():
     assert "18.1 Aggregate Stats" in lines
     assert not any(line.startswith("18.2") for line in lines)
     # The long description wraps to fit the terminal width
-    assert max(len(line) for line in lines) <= 100
-    row_start = next(i for i, line in enumerate(lines) if line.startswith("| 2.1.0 "))
-    assert lines[row_start + 1].startswith("|           | ")
+    assert max(len(line) for line in lines) <= 120
+    row_start = next(i for i, line in enumerate(lines) if " | 2.1.0 " in line)
+    cells = [line.split("|")[1:3] for line in lines[row_start : row_start + 2]]
+    assert [[cell.strip() for cell in row] for row in cells] == [
+        ["compute.valu_util", "2.1.0"],
+        ["", ""],
+    ]
 
 
 # =============================================================================
@@ -1358,225 +1199,3 @@ def test_canonical_config_arch_maps_variants_to_shared_dir():
     assert canonical_config_arch("gfx1200") == "gfx120x"
     assert canonical_config_arch("gfx1201") == "gfx120x"
     assert canonical_config_arch("gfx942") == "gfx942"
-
-
-@pytest.mark.parametrize(
-    ("filter_blocks", "selects"),
-    [
-        (None, True),
-        ([], True),
-        (["4"], True),
-        (["roof"], True),
-        (["4.1.1"], True),
-        (["2", "4"], True),
-        (["2", "sol"], False),
-        (["40"], False),
-    ],
-    ids=[
-        "none",
-        "empty",
-        "block_4",
-        "alias",
-        "roofline_metric",
-        "with_other_block",
-        "no_roofline",
-        "block_40",
-    ],
-)
-def test_roofline_selection(filter_blocks, selects):
-    """4, 4.x and the roof alias all count as roofline."""
-    assert utils_common.selects_roofline(filter_blocks) is selects
-
-
-@pytest.mark.misc
-def test_gfx115_merge_keeps_sdk_counters_and_generated_extras():
-    config_path = (
-        Path(utils_common.config.rocprof_compute_home)
-        / "rocprof_compute_soc/profile_configs/sdk_config.yaml"
-    )
-    local_config = utils_common.yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    extra_counter = {
-        "name": "TCC_HIT[0]",
-        "definitions": [
-            {
-                "architectures": ["gfx1151"],
-                "expression": (
-                    "select(TCC_HIT,[DIMENSION_XCC=[0], DIMENSION_INSTANCE=[0]])"
-                ),
-            }
-        ],
-    }
-    local_config["rocprofiler-sdk"]["counters"].append(extra_counter)
-    installed_config = {
-        "rocprofiler-sdk": {
-            "counters-schema-version": 1,
-            "counters": [
-                {
-                    "name": "SQ_WAVES",
-                    "definitions": [
-                        {
-                            "architectures": ["gfx1151"],
-                            "block": "SQ",
-                            "event": 4,
-                        }
-                    ],
-                },
-                {
-                    "name": "TCC_HIT",
-                    "definitions": [
-                        {
-                            "architectures": ["gfx1151"],
-                            "block": "TCC",
-                            "event": 1,
-                        }
-                    ],
-                },
-            ],
-        }
-    }
-
-    limited = utils_common.definitions_limited_to_agent(
-        local_config,
-        "gfx1151",
-        installed_config,
-    )
-
-    names = [counter["name"] for counter in limited["rocprofiler-sdk"]["counters"]]
-    assert names == ["SQ_WAVES", "TCC_HIT", "TCC_HIT[0]"]
-
-
-@pytest.mark.misc
-def test_definitions_limited_to_agent_appends_generated_gfx115_extras():
-    extra_counter = {
-        "name": "TCC_HIT[0]",
-        "definitions": [
-            {
-                "architectures": ["gfx1151"],
-                "expression": (
-                    "select(TCC_HIT,[DIMENSION_XCC=[0], DIMENSION_INSTANCE=[0]])"
-                ),
-            }
-        ],
-    }
-    local_config = {"rocprofiler-sdk": {"counters": [extra_counter]}}
-    installed_counter = {
-        "name": "TCC_HIT",
-        "definitions": [
-            {
-                "architectures": ["gfx1151"],
-                "block": "TCC",
-                "event": 1,
-            }
-        ],
-    }
-    installed_config = {
-        "rocprofiler-sdk": {
-            "counters-schema-version": 1,
-            "counters": [installed_counter],
-        }
-    }
-
-    limited = utils_common.definitions_limited_to_agent(
-        local_config,
-        "gfx1151",
-        installed_config,
-    )
-
-    counters = limited["rocprofiler-sdk"]["counters"]
-    assert [counter["name"] for counter in counters] == ["TCC_HIT", "TCC_HIT[0]"]
-
-
-@pytest.mark.misc
-def test_definitions_limited_to_agent_keeps_local_gfx115_without_install():
-    extra_counter = {
-        "name": "LOCAL_GFX115_COUNTER",
-        "definitions": [
-            {
-                "architectures": ["gfx1151", "gfx942"],
-                "block": "SQ",
-                "event": 1,
-            }
-        ],
-    }
-    other_arch_counter = {
-        "name": "LOCAL_GFX942_COUNTER",
-        "definitions": [
-            {
-                "architectures": ["gfx942"],
-                "block": "SQ",
-                "event": 2,
-            }
-        ],
-    }
-    local_config = {
-        "rocprofiler-sdk": {
-            "counters": [extra_counter, other_arch_counter],
-        }
-    }
-
-    limited = utils_common.definitions_limited_to_agent(
-        local_config,
-        "gfx1151",
-        None,
-    )
-
-    counters = limited["rocprofiler-sdk"]["counters"]
-    assert [counter["name"] for counter in counters] == ["LOCAL_GFX115_COUNTER"]
-    assert counters[0]["definitions"][0]["architectures"] == ["gfx1151"]
-
-
-@pytest.mark.parametrize("filename", ["config.yaml", "counter_defs.yaml"])
-def test_installed_sdk_counter_config_supports_sdk_filenames(
-    filename, tmp_path, monkeypatch
-):
-    rocm_path = tmp_path / "rocm"
-    share_path = rocm_path / "share/rocprofiler-sdk"
-    share_path.mkdir(parents=True)
-    expected = {
-        "rocprofiler-sdk": {
-            "counters-schema-version": 1,
-            "counters": [],
-        }
-    }
-    (share_path / filename).write_text(
-        utils_common.yaml.dump(expected),
-        encoding="utf-8",
-    )
-    tool_path = rocm_path / "lib/rocprofiler-sdk/librocprofiler-sdk-tool.so"
-    monkeypatch.setenv("ROCM_PATH", str(tmp_path / "absent"))
-
-    assert utils_common.installed_sdk_counter_config(str(tool_path)) == expected
-
-
-def test_installed_sdk_counter_config_prefers_current_filename(tmp_path, monkeypatch):
-    rocm_path = tmp_path / "rocm"
-    share_path = rocm_path / "share/rocprofiler-sdk"
-    share_path.mkdir(parents=True)
-    current = {"rocprofiler-sdk": {"counters": [{"name": "CURRENT"}]}}
-    legacy = {"rocprofiler-sdk": {"counters": [{"name": "LEGACY"}]}}
-    (share_path / "config.yaml").write_text(
-        utils_common.yaml.dump(current),
-        encoding="utf-8",
-    )
-    (share_path / "counter_defs.yaml").write_text(
-        utils_common.yaml.dump(legacy),
-        encoding="utf-8",
-    )
-    tool_path = rocm_path / "lib/rocprofiler-sdk/librocprofiler-sdk-tool.so"
-    monkeypatch.setenv("ROCM_PATH", str(tmp_path / "absent"))
-
-    assert utils_common.installed_sdk_counter_config(str(tool_path)) == current
-
-
-def test_installed_sdk_counter_config_uses_rocm_path_legacy_file(tmp_path, monkeypatch):
-    rocm_path = tmp_path / "rocm"
-    share_path = rocm_path / "share/rocprofiler-sdk"
-    share_path.mkdir(parents=True)
-    expected = {"rocprofiler-sdk": {"counters": [{"name": "LEGACY"}]}}
-    (share_path / "counter_defs.yaml").write_text(
-        utils_common.yaml.dump(expected),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("ROCM_PATH", str(rocm_path))
-
-    assert utils_common.installed_sdk_counter_config(None) == expected

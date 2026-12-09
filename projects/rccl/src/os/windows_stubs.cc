@@ -46,6 +46,14 @@ ncclResult_t ncclRunRasDiagnostics(struct ncclComm* comm) {
   return ncclSuccess;
 }
 
+void ncclRasCommExpectDiagnostics(struct ncclComm* comm) {
+  (void)comm;
+}
+
+void ncclRasCommWaitDiagnostics(const struct ncclComm* comm) {
+  (void)comm;
+}
+
 ncclResult_t ncclRasCommFini(const struct ncclComm* comm) {
   (void)comm;
   return ncclSuccess;
