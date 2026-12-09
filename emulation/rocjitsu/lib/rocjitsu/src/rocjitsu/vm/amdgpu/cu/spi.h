@@ -40,8 +40,11 @@ namespace amdgpu {
 /// @brief Shader Processor Input — queues workgroups and dispatches to CUs.
 class ShaderProcessorInput {
 public:
-  /// Initialize each wave before execution. The callback must set the wave's
-  /// MODE register with wf->set_mode_raw(entry.initial_mode_raw).
+  /// Initialize each wave before execution. try_dispatch sets EXEC from the
+  /// grid shape. The callback supplies the kernel ABI's workgroup and work-item
+  /// ID registers, sets MODE with wf->set_mode_raw(entry.initial_mode_raw), and
+  /// loads any gfx11 IB_STS2 launch flags with wf->set_ib_sts2_gfx11(entry.initial_ib_sts2).
+  /// See CommandProcessor::init_wavefront_regs and its caller for the ABI setup.
   using WfInitFn = std::function<void(ComputeUnitCore *, Wavefront *, const DispatchEntry &,
                                       uint32_t wg_id, uint32_t wf_idx)>;
   using WgDispatchFn =
