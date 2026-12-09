@@ -37,6 +37,13 @@
 namespace rocjitsu {
 namespace amdgpu {
 
+/// @brief Test whether a dispatch may place workgroups on @p cu.
+/// @details The queue's CU mask must enable @p cu, and its register blocks must
+/// be wide enough for the registers each of the dispatch's waves may address.
+inline bool dispatch_may_use_cu(const DispatchEntry &entry, const ComputeUnitCore &cu) {
+  return entry.allows_cu(&cu) && cu.fits_wave_registers(entry.sgprs_per_wf, entry.vgprs_per_wf);
+}
+
 /// @brief Shader Processor Input — queues workgroups and dispatches to CUs.
 class ShaderProcessorInput {
 public:
@@ -273,7 +280,7 @@ public:
     for (size_t attempt = 0; attempt < cus_.size(); ++attempt) {
       size_t idx = (next_cu_ + attempt) % cus_.size();
       auto *cu = cus_[idx];
-      if (!entry.allows_cu(cu)) {
+      if (!dispatch_may_use_cu(entry, *cu)) {
         continue;
       }
       const size_t wgp_index = cu_to_wgp_[idx];
@@ -312,7 +319,7 @@ public:
       size_t wgp_index = (next_wgp_ + attempt) % wgps_.size();
       auto &wgp = *wgps_[wgp_index];
 
-      if (!entry.allows_cu(wgp.cu0) || !entry.allows_cu(wgp.cu1)) {
+      if (!dispatch_may_use_cu(entry, *wgp.cu0) || !dispatch_may_use_cu(entry, *wgp.cu1)) {
         continue;
       }
 

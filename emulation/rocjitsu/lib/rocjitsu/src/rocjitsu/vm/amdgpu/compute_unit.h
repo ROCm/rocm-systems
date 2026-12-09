@@ -1588,6 +1588,14 @@ public:
   /// @brief Number of physical VGPR registers in one allocation block.
   uint32_t vgpr_allocation_block_size() const { return vgpr_allocation_block_size_; }
 
+  /// @brief Test whether this CU's register blocks are wide enough for a wave.
+  /// @param sgprs SGPRs each wave of the dispatch may address.
+  /// @param vgprs VGPRs each wave of the dispatch may address.
+  /// @returns true if both counts fit in one SGPR and one VGPR allocation block.
+  bool fits_wave_registers(uint32_t sgprs, uint32_t vgprs) const {
+    return sgprs <= sgpr_allocation_block_size() && vgprs <= vgpr_allocation_block_size();
+  }
+
   /// @brief Number of physically stored lanes in each VGPR.
   uint32_t vgpr_storage_lane_count() const { return vgpr_storage_lane_count_; }
   VgprStorage writable_vgpr_storage(const Wavefront &wf, uint32_t reg) {

@@ -35,6 +35,7 @@ RJ_DIAGNOSTIC_POP
 #include <format>
 #include <limits>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <sys/mman.h>
 #include <thread>
@@ -433,7 +434,7 @@ bool plan_cluster_workgroups(const DispatchEntry &entry, uint32_t cluster_base_l
     for (size_t attempt = 0; attempt < cus.size(); ++attempt) {
       size_t cu_idx = (next_cu + rank + attempt) % cus.size();
       auto *cu = cus[cu_idx];
-      if (!entry.allows_cu(cu)) {
+      if (!dispatch_may_use_cu(entry, *cu)) {
         continue;
       }
 
@@ -464,6 +465,36 @@ bool plan_cluster_workgroups(const DispatchEntry &entry, uint32_t cluster_base_l
 
   planned_next_cu = (last_cu_idx + 1) % cus.size();
   return true;
+}
+
+/// Widest SGPR allocation block among @p cus, or @p fallback if there are none.
+uint32_t widest_sgpr_block(const std::vector<ComputeUnitCore *> &cus, uint32_t fallback) {
+  if (cus.empty()) {
+    return fallback;
+  }
+  return std::ranges::max(cus | std::views::transform([](const ComputeUnitCore *cu) {
+                            return cu->sgpr_allocation_block_size();
+                          }));
+}
+
+/// Narrowest SGPR allocation block among @p cus, or @p fallback if there are none.
+uint32_t narrowest_sgpr_block(const std::vector<ComputeUnitCore *> &cus, uint32_t fallback) {
+  if (cus.empty()) {
+    return fallback;
+  }
+  return std::ranges::min(cus | std::views::transform([](const ComputeUnitCore *cu) {
+                            return cu->sgpr_allocation_block_size();
+                          }));
+}
+
+/// Widest VGPR allocation block among @p cus, or @p fallback if there are none.
+uint32_t widest_vgpr_block(const std::vector<ComputeUnitCore *> &cus, uint32_t fallback) {
+  if (cus.empty()) {
+    return fallback;
+  }
+  return std::ranges::max(cus | std::views::transform([](const ComputeUnitCore *cu) {
+                            return cu->vgpr_allocation_block_size();
+                          }));
 }
 
 bool sgpr_count_is_descriptor_encoded(rocjitsu::IsaFamily arch, uint32_t sgpr_gran) {
@@ -3081,7 +3112,7 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     } else if (!entry.wgp_mode) {
       for (size_t attempt = 0; attempt < cus_.size(); ++attempt) {
         size_t cu_idx = (next_cu_ + attempt) % cus_.size();
-        if (!entry.allows_cu(cus_[cu_idx])) {
+        if (!dispatch_may_use_cu(entry, *cus_[cu_idx])) {
           continue;
         }
         if (cus_[cu_idx]->can_accept_workgroup(entry.wfs_per_workgroup,
@@ -3823,7 +3854,9 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
   dp.pm4_failure = queue.commands.submissions.front().failure;
   std::ranges::copy_n(regs.begin() + kPm4ComputeUserData0, dp.num_user_sgprs,
                       dp.user_sgprs.begin());
-  dp.sgprs_per_wf = cus_[0]->config().sgprs_per_wf;
+  // The PM4 registers carry no SGPR count, so each wave gets the block that
+  // every CU can provide.
+  dp.sgprs_per_wf = narrowest_sgpr_block(cus_, cus_[0]->config().sgprs_per_wf);
   const auto granule = descriptor_vgpr_count_granule_for_wavefront(arch, dp.kernel_wave_size);
   if (!granule) {
     return emit_error.emit() << "unsupported PM4 wave size";
@@ -3843,7 +3876,7 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
     }
     dp.vgprs_per_wf += dp.shared_vgpr_count;
   }
-  if (dp.vgprs_per_wf > cus_[0]->vgpr_allocation_block_size()) {
+  if (dp.vgprs_per_wf > widest_vgpr_block(cus_, cus_[0]->vgpr_allocation_block_size())) {
     return emit_error.emit() << "PM4 launch exceeds available VGPRs";
   }
   dp.initial_mode_raw = initial_mode_from_compute_pgm_rsrc1(rsrc1, arch);
@@ -4586,7 +4619,7 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
     shared_vgprs = 8 * RJ_AMDHSA_BITS_GET(kd.compute_pgm_rsrc3,
                                           COMPUTE_PGM_RSRC3_GFX10_PLUS_SHARED_VGPR_COUNT);
     if (shared_vgprs && (wave_size != 64 || vgprs + shared_vgprs > 256 ||
-                         vgprs + shared_vgprs > cus_[0]->vgpr_allocation_block_size())) {
+                         vgprs + shared_vgprs > widest_vgpr_block(cus_, 256))) {
       return {.status = AqlAdmissionStatus::Malformed,
               .diagnostic = AqlPacketDiagnostic::InvalidSharedVgprAllocation};
     }
@@ -4854,9 +4887,13 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   dp.dispatched_wgs = 0;
   dp.completed_wgs = 0;
   dp.wfs_per_workgroup = wfs_per_wg;
-  uint32_t sgpr_limit = cus_.empty() ? 112 : cus_[0]->config().sgprs_per_wf;
-  uint32_t vgpr_limit = cus_.empty() ? 256 : cus_[0]->vgpr_allocation_block_size();
-  uint32_t required_sgprs = sgprs > 0 ? sgprs : sgpr_limit;
+  // Blocks may differ between CUs. A request is capped at the widest block, and
+  // placement skips CUs whose blocks are narrower than the capped request. A
+  // kernel whose descriptor carries no SGPR count gets the narrowest block, which
+  // every CU can provide.
+  uint32_t sgpr_limit = widest_sgpr_block(cus_, 112);
+  uint32_t vgpr_limit = widest_vgpr_block(cus_, 256);
+  uint32_t required_sgprs = sgprs > 0 ? sgprs : narrowest_sgpr_block(cus_, 112);
   // gfx942 places VCC and FLAT_SCRATCH relative to the descriptor allocation.
   // A kernel using the stack ABI must itself request s32 and s33.
   if (arch == rocjitsu::IsaFamily::Cdna4) {
