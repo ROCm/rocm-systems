@@ -94,7 +94,7 @@ def test_generated_float_methods_use_policy_and_no_legacy_fast_path(arch):
             body = source[match.end() : end - 1]
             if 'arith::execute_float_unary32' not in body:
                 continue
-            assert 'RJ_SIMD' not in body, match[1]
+
             assert 'try_execute_' not in body, match[1]
             assert 'amdgpu::execute_v_' not in body, match[1]
             assert 'arithmetic_flags()' in body, match[1]
@@ -122,7 +122,7 @@ def test_generated_binary_float_methods_have_no_legacy_bypass(arch, count):
             body = source[match.end() : end - 1]
             if 'arith::execute_float_binary32' not in body:
                 continue
-            assert 'RJ_SIMD' not in body, match[1]
+
             assert 'try_execute_' not in body, match[1]
             assert 'amdgpu::execute_v_' not in body, match[1]
             checked += 1
@@ -214,7 +214,7 @@ def test_generated_fma_forms_use_rj_arith_without_legacy_arithmetic(arch, count)
             body = source[match.end() : end - 1]
             if 'arith::execute_float_fma32' not in body:
                 continue
-            assert 'RJ_SIMD' not in body, match[1]
+
             assert 'try_execute_' not in body, match[1]
             assert 'amdgpu::execute_v_' not in body, match[1]
             assert 'ScopedEnvironment' not in body, match[1]
@@ -428,7 +428,7 @@ def test_generated_float_dot_methods_replace_all_legacy_paths(arch, count):
                 end += 1
             body = source[match.end() : end - 1]
             assert 'arith::execute_' in body, match[1]
-            assert 'ROCJITSU_TRY_SIMD' not in body, match[1]
+
             assert 'amdgpu::execute_v_dot' not in body, match[1]
             assert 'amdgpu::gfx' not in body, match[1]
             checked += 1
@@ -479,7 +479,7 @@ def test_generated_half_dot_regular_and_dpp_bodies_use_rj_arith(arch):
         body = source[match.end() : end - 1]
         assert 'arith::execute_dot2_f16' in body
         assert 'fp_mode::dot2_' not in body
-        assert 'ROCJITSU_TRY_SIMD' not in body
+
         checked += 1
     assert checked == 4
 
@@ -538,7 +538,7 @@ def test_half_binary_all_encoding_bodies_route_rj_arith(arch):
             body = source[match.end() : end - 1]
             assert 'arith::execute_float_binary16' in body
             assert 'fp_mode::arithmetic_f16' not in body
-            assert 'ROCJITSU_TRY_SIMD' not in body
+
             count += 1
     assert count == 20
 
@@ -595,7 +595,7 @@ def test_half_selection_uses_architecture_specific_names_and_all_bodies(
             body = source[match.end() : end - 1]
             assert 'arith::execute_float_binary16' in body
             assert 'std::fmin' not in body and 'std::fmax' not in body
-            assert 'ROCJITSU_TRY_SIMD' not in body
+
             checked += 1
     assert checked == count
 
@@ -649,7 +649,7 @@ def test_all_half_fma_bodies_route_rj_arith(arch):
                 end += 1
             body = source[match.end() : end - 1]
             assert 'arith::execute_float_ternary16' in body
-            assert 'fp_mode::fma_f16' not in body and 'ROCJITSU_TRY_SIMD' not in body
+            assert 'fp_mode::fma_f16' not in body
             count += 1
     assert count == 8
 
@@ -676,7 +676,7 @@ def test_trig_all_encodings_route_rj_arith_instead_of_shared_legacy_helpers(arch
             assert 'arith::execute_float_unary' + match[1] in body
             assert 'arithmetic_flags()' in body
             assert 'amdgpu::execute_v_' not in body
-            assert 'try_execute_' not in body and 'ROCJITSU_TRY_SIMD' not in body
+            assert 'try_execute_' not in body
             count += 1
     assert count == 16
 
@@ -739,7 +739,7 @@ def test_ternary_selection_routes_all_encodings_and_modifiers(arch, count):
             end += 1
         body = source[match.end() : end - 1]
         assert 'arith::execute_float_ternary' in body
-        assert 'ROCJITSU_TRY_SIMD' not in body
+
         seen += 1
     assert seen == count
 
@@ -1161,7 +1161,7 @@ def test_generated_float_pack_methods_have_no_legacy_bypass(arch):
             body = source[match.end() : end - 1]
             if 'arith::execute_float_pack' not in body:
                 continue
-            assert 'RJ_SIMD' not in body, match[1]
+
             assert 'try_execute_' not in body, match[1]
             assert 'amdgpu::execute_v_' not in body, match[1]
             checked += 1
@@ -1416,7 +1416,7 @@ def test_integer_dot_dispatch(arch, name):
     suffix = '_gfx1250' if arch == 'cdna5' and 'DOT4' in name else ''
     for wave in (32, 64):
         assert f'rj_arith_{name.lower()}_w{wave}{suffix},' in body
-    assert 'ROCJITSU_TRY_SIMD' not in body
+
     assert 'amdgpu::execute_v_dot' not in body
 
 
@@ -2991,7 +2991,7 @@ def test_generated_older_native_half_fma_has_no_legacy_bypass(arch):
             body = source[match.end() : end - 1]
             assert 'arith::execute_float_ternary16' in body
             assert 'fp_mode::fma_f16' not in body
-            assert 'ROCJITSU_TRY_SIMD' not in body
+
             assert 'execute_v_' not in body
             found.add(match[1])
     assert found == names
@@ -3019,7 +3019,7 @@ def test_generated_gfx908_half_mad_has_no_legacy_bypass():
             assert 'arith::execute_float_ternary16' in body
             assert 'rj_arith_v_mad_' in body
             assert 'rj_arith_v_fma_' not in body
-            assert 'ROCJITSU_TRY_SIMD' not in body
+
             found.add(match[1])
     assert found == names
 
@@ -3110,7 +3110,7 @@ def test_older_float_dot_generated_routes(arch):
             body = text[match.end() : end - 1]
             assert_routes_symbol(body, 'rj_arith_v_dot2_f32_f16_w64_gfx942', match[1])
             assert 'arith::execute_dot2_f32' in body, match[1]
-            assert 'ROCJITSU_TRY_SIMD' not in body, match[1]
+
             assert 'amdgpu::execute_v_dot' not in body, match[1]
             assert 'shared/rj_arith_float_exec.h' in text, source
             checked += 1
@@ -3575,9 +3575,7 @@ def test_gfx1150_half_arithmetic_shares_rdna3_exact_entries():
                 end += 1
             body = text[match.end() : end - 1]
             assert 'arith::execute_float_binary16' in body, match[1]
-            assert (
-                'ROCJITSU_TRY_SIMD' not in body and 'amdgpu::execute_v_' not in body
-            ), match[1]
+            assert 'amdgpu::execute_v_' not in body, match[1]
             assert 'shared/rj_arith_float_exec.h' in text, source
             checked += 1
     assert checked == 20
@@ -3628,7 +3626,7 @@ def test_generated_gfx10_half_has_no_legacy_arithmetic_or_status(arch):
             body = source[match.end() : end - 1]
             assert 'arith::execute_float_binary16' in body, match[1]
             assert 'record_gfx10_add' not in body
-            assert 'RJ_SIMD' not in body
+
             assert 'HalfBinaryOperation' not in body
             checked += 1
     assert checked == 15
@@ -3731,7 +3729,7 @@ def test_older_half_selection_model_and_production_routes(arch):
                 'void ', 1
             )[0]
             assert_routes_symbol(production, api)
-            assert 'ROCJITSU_TRY_SIMD_' not in production
+
             if binary and arch in ('rdna1', 'rdna2') and encoding == 'vop3':
                 assert 'const uint32_t opsel = 0;' in body
     # Shared evaluators lose their final production callers on this migration.

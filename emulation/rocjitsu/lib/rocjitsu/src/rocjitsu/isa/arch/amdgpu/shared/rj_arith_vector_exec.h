@@ -63,8 +63,8 @@ inline bool try_move_vgpr_half(Wavefront &wave, const Operand &destination, cons
 }
 
 // Plain VOP2 has a one-word count or mask and a one- or two-VGPR value.
-// Borrow allocated registers, and broadcast a uniform operand once into aligned
-// storage so rj-arith can use its wide SIMD backend even for an inline count.
+// Borrow allocated registers, and broadcast a uniform operand once for the whole
+// wave, including when the count is an inline constant.
 template <size_t Words, bool HasVgprMsb = false, typename Wave32, typename Wave64>
 inline bool try_vop2_logic(Wavefront &wave, uint32_t selector, const Operand &source,
                            const Operand &value, const Operand &destination, Wave32 wave32,
@@ -148,8 +148,8 @@ public:
         return;
       }
     }
-    const bool simd = operand.decoded_whole_vgpr().has_value() || operand.supports_bulk_access();
-    if (simd && byte_mask == 0xF) {
+    const bool bulk = operand.decoded_whole_vgpr().has_value() || operand.supports_bulk_access();
+    if (bulk && byte_mask == 0xF) {
       if (operand.size_bits() == 32 && !operand.delegate()) {
         if (const auto reg = operand.decoded_vgpr()) {
           // A word extracted from a tuple can retain the tuple's decoded base
@@ -183,7 +183,7 @@ public:
         return;
       }
     }
-    if (simd) {
+    if (bulk) {
       auto view = registers.read_operand(operand, exec_mask, byte_mask);
       view.copy_to(values_.data(), 0, wave.wf_size());
 

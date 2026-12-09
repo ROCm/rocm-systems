@@ -648,8 +648,7 @@ class CodeGenerator:
         self.shared_plan = shared_plan
         # Keyed by (mnemonic, enc_name) to avoid cross-encoding conflicts.
         self._shared_execute_bodies: dict[tuple[str, str], tuple] = {}
-        # Preflight must see scalar candidates even when a local SIMD probe
-        # later replaces the shared call for this ISA.
+        # Preflight collects candidates before selecting ISA-specific bodies.
         self._shared_execute_candidates: dict[tuple[str, str], tuple] = {}
         # Canonical fixed encoding value per fieldless operand type, computed
         # lazily from the spec's selectors on first use (see
@@ -6911,8 +6910,7 @@ class CodeGenerator:
         # A few VOP3 f16 special bodies must still use true16 OP_SEL selection
         # even though their semantic operand model is not a plain 16-bit
         # value op. Keep that body classification separate from the profile
-        # gate above so the generated scalar body and shared SIMD probe use
-        # the same true16 policy.
+        # gate above when deriving the true16 policy for each body.
         body_uses_true16 = enabled or (
             bool(is_vop3) and (force_div_fixup or force_cmp_class or force_cvt_pk_src)
         )
@@ -15787,7 +15785,7 @@ class CodeGenerator:
                         can_share = self._can_share_execute(
                             inst.mnemonic, inst, enc.enc_name
                         )
-                        # rj-arith owns arithmetic and SIMD policy. Keep the
+                        # rj-arith owns arithmetic. Keep the
                         # architecture-specific register/status wrappers local.
                         from amdisa.codegen.execute.rj_arith_compare import (
                             FLOAT_COMPARISONS,
@@ -15992,7 +15990,7 @@ class CodeGenerator:
                                     'shared execute true16 metadata collision: '
                                     f'mnemonic={inst.mnemonic!r} '
                                     f'enc={enc.enc_name!r} produced the same shared '
-                                    'body with different VOP3 true16 SIMD probe '
+                                    'body with different VOP3 true16 operand selection '
                                     'requirements.'
                                 )
                         else:

@@ -529,7 +529,7 @@ FLOAT_NAMES = (
 
 
 class RjArithBody(str):
-    """An emitted body whose arithmetic and SIMD dispatch belong to rj-arith."""
+    """An emitted body whose arithmetic belongs to rj-arith."""
 
 
 def gen_pseudo_scalar(ctx: ExecuteContext) -> str | None:
@@ -1500,7 +1500,7 @@ def gen_conversion16(ctx: ExecuteContext) -> str | None:
             ]
     elif not legacy_e32:
         # E32 true16 selectors combine the register and half. Expose the word
-        # to SIMD access and pass half selection separately; staged operands
+        # to bulk access and pass half selection separately; staged operands
         # already contain the selected half and must remain untouched.
         for operand, fmt, flag in ((src[0], source, 'A'), (dst[0], output, 'D')):
             if fmt != 'F32':

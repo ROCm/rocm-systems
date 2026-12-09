@@ -389,7 +389,7 @@ inline void execute_permlane16(Wavefront &wave, Wave32 wave32, Wave64 wave64, ui
                  : wave64(flags, exec_mask, modifiers, d, &a.data, lo, hi);
     }
   };
-  // Unobserved ordinary destinations keep rj-arith's direct SIMD masked stores.
+  // Unobserved ordinary destinations keep direct masked writes from rj-arith.
   if ((exec_mask & wave.vgpr_write_mask()) == exec_mask) {
     auto status = registers.try_bulk_write_operand(
         destination, exec_mask, [&](uint32_t *const *d, uint64_t) { return invoke(d); });
