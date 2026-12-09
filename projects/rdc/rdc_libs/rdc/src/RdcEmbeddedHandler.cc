@@ -167,7 +167,7 @@ rdc_status_t RdcEmbeddedHandler::get_gpu_gauges(rdc_gpu_gauges_t* gpu_gauges) {
     return status;
   }
 
-  // Fetch total memory and current ecc errors
+  // Fetch total memory and the counters whose growth a job's statistics report
   for (uint32_t i = 0; i < count; i++) {
     rdc_field_value value;
     status = metric_fetcher_->fetch_smi_field(gpu_index_list[i], RDC_FI_GPU_MEMORY_TOTAL, &value);
@@ -181,16 +181,14 @@ rdc_status_t RdcEmbeddedHandler::get_gpu_gauges(rdc_gpu_gauges_t* gpu_gauges) {
     gpu_gauges->insert(
         {{gpu_index_list[i], RDC_FI_GPU_MEMORY_TOTAL}, static_cast<uint64_t>(value.value.l_int)});
 
-    status = metric_fetcher_->fetch_smi_field(gpu_index_list[i], RDC_FI_ECC_CORRECT_TOTAL, &value);
-    if (status == RDC_ST_OK) {
-      gpu_gauges->insert({{gpu_index_list[i], RDC_FI_ECC_CORRECT_TOTAL},
-                          static_cast<uint64_t>(value.value.l_int)});
-    }
-    status =
-        metric_fetcher_->fetch_smi_field(gpu_index_list[i], RDC_FI_ECC_UNCORRECT_TOTAL, &value);
-    if (status == RDC_ST_OK) {
-      gpu_gauges->insert({{gpu_index_list[i], RDC_FI_ECC_UNCORRECT_TOTAL},
-                          static_cast<uint64_t>(value.value.l_int)});
+    for (const rdc_field_t counter :
+         {RDC_FI_ECC_CORRECT_TOTAL, RDC_FI_ECC_UNCORRECT_TOTAL,
+          RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY, RDC_FI_PCIE_NAK_SENT_COUNT_ACC,
+          RDC_FI_PCIE_NAK_RCVD_COUNT_ACC}) {
+      if (metric_fetcher_->fetch_smi_field(gpu_index_list[i], counter, &value) == RDC_ST_OK) {
+        gpu_gauges->insert(
+            {{gpu_index_list[i], counter}, static_cast<uint64_t>(value.value.l_int)});
+      }
     }
   }
   return RDC_ST_OK;
