@@ -1049,7 +1049,7 @@ operator that ran at least one GPU kernel. Time cells auto-switch between
 milliseconds and microseconds per cell; missing values render as ``N/A``.
 
 * **Operator** — the operator's full call path (for example
-  ``nn.Module.Net.forward/aten::addmm``).
+  ``nn.Module.SimpleNet.forward/nn.Module.Linear.forward``).
 * **Calls** — how many times the operator was called.
 * **Dispatches** — how many GPU kernels ran while the operator was on the
   call stack (kernels launched by operators it called also count).
@@ -1073,7 +1073,7 @@ Filtering by Operator
 
 ``--operator`` selects operators with shell-style glob patterns. Matching is
 case-sensitive. A pattern can match an operator's name or its full call path,
-such as ``nn.Module.Net.forward/aten::addmm``.
+such as ``nn.Module.SimpleNet.forward/nn.Module.Linear.forward``.
 
 Put a group name and a colon before a pattern to limit it to that group, as
 in ``torch:*relu*``.
