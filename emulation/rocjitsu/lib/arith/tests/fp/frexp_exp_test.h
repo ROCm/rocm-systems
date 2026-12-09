@@ -24,7 +24,6 @@
 #include <vector>
 
 namespace rocjitsu::arith::test {
-
 // Fill active destination elements from the independent arithmetic reference.
 template <int Width, int Lanes>
 void compute_frexp_exp_expected(const rocjitsu::arith::test::Registers<10, Lanes> &input,
@@ -111,8 +110,7 @@ template <int Width, int Lanes, typename Call> void check_frexp_exp(Call call) {
   const auto cpu_levels = rocjitsu::arith::test::supported_cpu_levels();
   if constexpr (Width == 16) {
     for (uint64_t cpu : cpu_levels) {
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                 RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
         for (bool flush : {false, true}) {
           Registers r;
           r.v[0][0] = 0x0001U;
@@ -156,5 +154,4 @@ template <int Width, int Lanes, typename Call> void check_frexp_exp(Call call) {
     }
   }
 }
-
 } // namespace rocjitsu::arith::test

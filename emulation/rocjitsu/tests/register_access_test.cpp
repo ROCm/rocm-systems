@@ -51,19 +51,19 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/operand.h"
 #include "rocjitsu/isa/arch/amdgpu/rdna4/addr_calc.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dpp_sdwa_ops.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vector_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_resolve.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_compute_unit_view.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_pipeline.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
-#include "rocjitsu/vm/amdgpu/instruction_compute_unit_view.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
-#include "rocjitsu/vm/amdgpu/memory_pipeline.h"
-#include "rocjitsu/vm/amdgpu/memory_wait_scoreboard.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "util/simd_control.h"
@@ -304,8 +304,8 @@ void check_derived_operand_rejections(Fixture &fx, const IsaExecutionBackend &ba
     ScopedIsaExecutionBackend model_scope(nullptr);
     OperandT op(32, Kind::OPR_VGPR, 0);
     EXPECT_FALSE(op.execution_backend_available());
-    EXPECT_FALSE(op.simd_capable());
-    EXPECT_FALSE(op.decoded_simd_vgpr());
+    EXPECT_FALSE(op.supports_bulk_access());
+    EXPECT_FALSE(op.decoded_whole_vgpr());
     uint32_t out[] = {sentinel, sentinel};
     const uint32_t values[] = {1, 2};
     const auto missing = InstructionExecutionError::MissingExecutionBackend;
@@ -2693,7 +2693,7 @@ TEST(RegisterAccessTest, DecodedBulkDestinationFollowsWriteMaskSelectorAndBank) 
   RegisterAccess regs(*fx.wf);
   cdna5::Operand dst(32, cdna5::OperandType::OPR_VGPR, 3);
   dst.set_vgpr_msb_role(VgprMsbRole::Dst);
-  ASSERT_EQ(dst.decoded_simd_vgpr(), 3u);
+  ASSERT_EQ(dst.decoded_whole_vgpr(), 3u);
   auto write = [](uint32_t *const *data, uint64_t mask) {
     EXPECT_EQ(mask, 2u);
     data[0][1] = 42;
@@ -2712,7 +2712,7 @@ TEST(RegisterAccessTest, DecodedBulkDestinationFollowsWriteMaskSelectorAndBank) 
   cdna5::Operand tuple(64, cdna5::OperandType::OPR_VGPR, 3);
   tuple.size_bits_ = 32;
   ++tuple.encoding_value_;
-  EXPECT_FALSE(tuple.decoded_simd_vgpr());
+  EXPECT_FALSE(tuple.decoded_whole_vgpr());
   ASSERT_EQ(regs.try_bulk_write_operand(tuple, 3, write), 0);
   EXPECT_EQ(fx.cu->read_vgpr(fx.vgpr_base() + 4, 1), 42u);
 }

@@ -9,15 +9,15 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vop3p.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dpp_sdwa_ops.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_dense_matrix_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_packed_f32_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_packed_f64_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_packed_u64_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vector_exec.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include <algorithm>
@@ -1289,8 +1289,7 @@ void VWmmaF1616x16x32F16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.neg_hi & 4) {
     controls |= RJ_ARITH_WMMA_ABS_C;
   }
-  if (!src2_off &&
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+  if (!src2_off) {
     const_acc = amdgpu::dot_packed16::inline_word<false>(const_acc, inst_.src2);
   }
   uint64_t flags = cu.arithmetic_flags();
@@ -1390,8 +1389,7 @@ void VWmmaBf1616x16x32Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.neg_hi & 4) {
     controls |= RJ_ARITH_WMMA_ABS_C;
   }
-  if (!src2_off &&
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+  if (!src2_off) {
     const_acc = amdgpu::dot_packed16::inline_word<true>(const_acc, inst_.src2);
   }
   uint64_t flags = cu.arithmetic_flags();
@@ -1912,8 +1910,7 @@ void VWmmaF1616x16x64Fp8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.neg_hi & 4) {
     controls |= RJ_ARITH_WMMA_ABS_C;
   }
-  if (!src2_off &&
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+  if (!src2_off) {
     const_acc = amdgpu::dot_packed16::inline_word<false>(const_acc, inst_.src2);
   }
   uint64_t flags = cu.arithmetic_flags();
@@ -1966,8 +1963,7 @@ void VWmmaF1616x16x64Fp8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.neg_hi & 4) {
     controls |= RJ_ARITH_WMMA_ABS_C;
   }
-  if (!src2_off &&
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+  if (!src2_off) {
     const_acc = amdgpu::dot_packed16::inline_word<false>(const_acc, inst_.src2);
   }
   uint64_t flags = cu.arithmetic_flags();
@@ -2020,8 +2016,7 @@ void VWmmaF1616x16x64Bf8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.neg_hi & 4) {
     controls |= RJ_ARITH_WMMA_ABS_C;
   }
-  if (!src2_off &&
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+  if (!src2_off) {
     const_acc = amdgpu::dot_packed16::inline_word<false>(const_acc, inst_.src2);
   }
   uint64_t flags = cu.arithmetic_flags();
@@ -2074,8 +2069,7 @@ void VWmmaF1616x16x64Bf8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.neg_hi & 4) {
     controls |= RJ_ARITH_WMMA_ABS_C;
   }
-  if (!src2_off &&
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+  if (!src2_off) {
     const_acc = amdgpu::dot_packed16::inline_word<false>(const_acc, inst_.src2);
   }
   uint64_t flags = cu.arithmetic_flags();
@@ -2734,8 +2728,7 @@ void VWmmaF1616x16x128Fp8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.neg_hi & 4) {
     controls |= RJ_ARITH_WMMA_ABS_C;
   }
-  if (!src2_off &&
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+  if (!src2_off) {
     const_acc = amdgpu::dot_packed16::inline_word<false>(const_acc, inst_.src2);
   }
   uint64_t flags = cu.arithmetic_flags();
@@ -2788,8 +2781,7 @@ void VWmmaF1616x16x128Fp8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.neg_hi & 4) {
     controls |= RJ_ARITH_WMMA_ABS_C;
   }
-  if (!src2_off &&
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+  if (!src2_off) {
     const_acc = amdgpu::dot_packed16::inline_word<false>(const_acc, inst_.src2);
   }
   uint64_t flags = cu.arithmetic_flags();
@@ -2842,8 +2834,7 @@ void VWmmaF1616x16x128Bf8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.neg_hi & 4) {
     controls |= RJ_ARITH_WMMA_ABS_C;
   }
-  if (!src2_off &&
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+  if (!src2_off) {
     const_acc = amdgpu::dot_packed16::inline_word<false>(const_acc, inst_.src2);
   }
   uint64_t flags = cu.arithmetic_flags();
@@ -2896,8 +2887,7 @@ void VWmmaF1616x16x128Bf8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.neg_hi & 4) {
     controls |= RJ_ARITH_WMMA_ABS_C;
   }
-  if (!src2_off &&
-      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+  if (!src2_off) {
     const_acc = amdgpu::dot_packed16::inline_word<false>(const_acc, inst_.src2);
   }
   uint64_t flags = cu.arithmetic_flags();

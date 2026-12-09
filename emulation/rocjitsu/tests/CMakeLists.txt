@@ -131,6 +131,7 @@ set(RJ_OBJECT_LIBS
     rocjitsu_kmd
     rocjitsu_vm
     rocjitsu_vm_amdgpu
+    rocjitsu_cu_execution
     rocjitsu_plugin_logging
     rocjitsu_plugin_race_detector
     rocjitsu_plugin_throughput
@@ -145,6 +146,15 @@ set(RJ_OBJECT_LIBS
 if(ROCJITSU_ENABLE_PERFSIM_PLUGIN)
     list(APPEND RJ_OBJECT_LIBS rocjitsu_plugin_perfsim)
 endif()
+
+# Exercise the same CU entry points available to a standalone execution driver.
+add_executable(rocjitsu_cu_execution_test wavefront_slot_test.cpp)
+target_link_libraries(
+    rocjitsu_cu_execution_test
+    PRIVATE rocjitsu_cu_execution GTest::gtest_main
+)
+rj_configure_target(rocjitsu_cu_execution_test WARNINGS)
+rj_add_gtest_tests(rocjitsu_cu_execution_test)
 
 # --- Unit / integration test suite ---
 
@@ -1428,19 +1438,20 @@ if(
     set_tests_properties(cmake.build_path_cache PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    # Exercise the native runtime resolved by the configured Python environment.
-    # Reinstall native changes first, or put an uninstalled build on PATH when
-    # that interpreter has no native runtime installed in its prefix.
+    # Let source-tree tests find the built launcher when Python has no installed runtime.
     add_test(
         NAME PythonApiTest
         COMMAND
-            ${CMAKE_COMMAND} -E env "PYTHONPATH=${PROJECT_SOURCE_DIR}/python"
             ${Python3_EXECUTABLE} -B
-            ${PROJECT_SOURCE_DIR}/python/tests/test_api.py -v
+            ${PROJECT_SOURCE_DIR}/python/tests/run_build_tree.py
     )
     set_tests_properties(
         PythonApiTest
-        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120
+        PROPERTIES
+            ENVIRONMENT_MODIFICATION
+                "PYTHONPATH=unset:;PATH=path_list_prepend:$<TARGET_FILE_DIR:rocjitsu_bin>"
+            SKIP_RETURN_CODE 77
+            TIMEOUT 120
     )
 endif()
 add_test(
@@ -1891,7 +1902,6 @@ add_executable(
     gfx908_compare_test.cpp
     gfx10_compare_test.cpp
     vop3_conversion_modifiers_test.cpp
-    vop3_modifier_policy_test.cpp
     cube_instruction_test.cpp
     older_graphics_test.cpp
     division_test.cpp
@@ -1926,7 +1936,6 @@ add_executable(
     cbranch_fork_join_test.cpp
     isa_diagnostics_test.cpp
     clocked_issue_cycle_test.cpp
-    wavefront_slot_test.cpp
     cdna3_predicate_mask_test.cpp
     scoped_temp_test.cpp
     wave_debug_test.cpp
@@ -1935,6 +1944,7 @@ add_executable(
     util_distributed_shared_mutex_test.cpp
     util_intrusive_list_test.cpp
     util_observable_shared_mutex_test.cpp
+    util_spinlock_test.cpp
     host_mapping_lock_test.cpp
     util_result_test.cpp
     statistics_test.cpp
@@ -2196,6 +2206,10 @@ endforeach()
 foreach(_cache_lock_case IN LISTS _rj_cache_lock_cases)
     string(APPEND _rj_gtest_exclusions ":${_cache_lock_case}")
 endforeach()
+string(
+    APPEND _rj_gtest_exclusions
+    ":SpinlockWakeupTest.ReleaseWakesAWaiterThatJustParked"
+)
 if(RJ_ENABLE_TSAN)
     # These KFD alias and mapping cases can enter scoped maintenance. The
     # one-page IPC-import mmap reaches the ordinary mapping drain on a single
@@ -2290,13 +2304,15 @@ endif()
 # Benchmarks are timing tools, not correctness tests; keep them out of the
 # default ctest run (invoke them directly via
 # ./rocjitsu_tests --gtest_filter='*Benchmark*'). The idle-wakeup, request-exit,
-# SharedPool handoff, concurrent-close, and L2 mutex tests are registered separately so
-# CTest can bound a deadlocked child process, including helper destruction.
+# SharedPool handoff, concurrent-close, L2 mutex, and Spinlock wakeup tests are
+# registered separately so CTest can bound a deadlocked child process, including
+# helper destruction.
 rj_add_gtest_tests(rocjitsu_tests TEST_FILTER "${_rj_gtest_exclusions}")
 if(RJ_INSTALL_TESTS)
     file(
         APPEND "${RJ_INSTALL_CTEST_FILE}"
         "include(\"rocjitsu_tests.cmake\")\n"
+        "include(\"rocjitsu_cu_execution_test.cmake\")\n"
     )
 endif()
 
@@ -2400,6 +2416,19 @@ foreach(_cache_lock_case IN LISTS _rj_cache_lock_cases)
             "--gtest_filter=${_cache_lock_case}"
     )
 endforeach()
+
+# A lost Spinlock wakeup parks a worker for good, and the test's own recovery
+# cannot bound every join. Give the case its own timeout in both CTest trees.
+rj_add_test(
+    NAME "SpinlockWakeupTest.ReleaseWakesAWaiterThatJustParked"
+    COMMAND
+        $<TARGET_FILE:rocjitsu_tests>
+        "--gtest_filter=SpinlockWakeupTest.ReleaseWakesAWaiterThatJustParked"
+    TIMEOUT 30
+    INSTALL_COMMAND
+        "bin/rocjitsu_tests"
+        "--gtest_filter=SpinlockWakeupTest.ReleaseWakesAWaiterThatJustParked"
+)
 
 # GoogleTest registers every parameter before applying its filter. Keep the FP
 # matrices in their own executable so unrelated tests do not pay that cost.
@@ -2939,6 +2968,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             endif()
         endif()
     endif()
+    foreach(_binary IN ITEMS rj_dbt_translate rocjitsu_hooks)
+        add_test(
+            NAME ${_binary}.SymbolBoundary
+            COMMAND
+                ${CMAKE_COMMAND} -DNM=${CMAKE_NM}
+                -DMODEL_BINARY=$<TARGET_FILE:${_binary}>
+                -DREQUIRED_MODEL_ARCHES=cdna1,cdna2,cdna3,cdna4,cdna5,rdna1,rdna2,rdna3,rdna3_5,rdna4
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/check_model_only_symbols.cmake
+        )
+    endforeach()
     add_test(
         NAME ModelOnlyIsaTest.SymbolBoundary
         COMMAND
@@ -4205,6 +4244,12 @@ set(_rj_interposer_dup_tests
     ConstructorPreservesDescriptorLimit
     ConstructorPreparesTopologyBeforeFileLimitDrops
     TrackedMunmapFailureUsesLibcErrno
+    BareRemapsPreserveDoorbellViews
+    FixedMappingPinsTheInspectedFile
+    HugeRemapsPreserveDoorbellViews
+    HugeSystemVRemapPreservesDoorbellView
+    ShortHugeReplacementClearsSvmTail
+    ClientHostChangesClearOnlyReplacedSvmPolicy
     LiveSvmDenialEndsOnHostVmaReplacement
     FinalKfdCloseReportsDeferredWritebackFailure
     FinalDrmCloseReportsDeferredWritebackFailure
@@ -6308,7 +6353,8 @@ if(RJ_ENABLE_HIP_TESTS)
             DaemonTest.InterposerDupKeepsRoutingAfterPrimaryCloseRemote
             DaemonTest.InterposerDup2OverPrimaryInvalidatesRemote
             DaemonTest.InterposerProcMapsNamesRemoteKfdMarker
-            DaemonTest.ClientMunmapClearsOnlyReplacedSvmPolicy
+            DaemonTest.ShortHugeReplacementClearsSvmTail
+            DaemonTest.ClientHostChangesClearOnlyReplacedSvmPolicy
             DaemonTest.RemotePrimeImportRetainsExportedBacking
             TokenBackingDaemonTest.RemotePrimeImportRetainsExportedBacking
             DaemonTest.RemoteGemVaPartialClearKeepsRemainingRange
@@ -6986,10 +7032,7 @@ if(RJ_INSTALL_TESTS)
         "include(\"rocjitsu_coalesced_lane_runs_test.cmake\")\n"
     )
 endif()
-if(
-    CMAKE_SYSTEM_NAME STREQUAL Linux
-    AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"
-)
+if(TARGET rj_array_test_dispatch)
     target_link_libraries(
         rocjitsu_coalesced_lane_runs_test
         PRIVATE rj_array_test_dispatch

@@ -162,3 +162,51 @@ HIP_TEST_CASE(Contract_DriverArray_HipArray3DGetDescriptor_Default_RoundTripsDep
   REQUIRE(returned_desc.NumChannels == desc.NumChannels);
   REQUIRE(returned_desc.Flags == desc.Flags);
 }
+
+// BACKEND-DIFF: the NVIDIA backend reports memory requirements only for arrays created for
+// deferred mapping, and rejects other arrays with hipErrorInvalidValue.
+#if HT_AMD
+// @asserts: hipArrayGetMemoryRequirements - reports a power-of-two alignment and a size covering the array's texels, or hipErrorNotSupported
+HIP_TEST_CASE(Contract_DriverArray_HipArrayGetMemoryRequirements_Default_ReportsSizeAndAlignment) {
+  CHECK_IMAGE_SUPPORT;
+  EnsureContext();
+
+  hip::contract::ContractCleanup cleanup;
+  hipArray_t array = nullptr;
+  auto desc = Array2DDesc();
+  HIP_CHECK(hipArrayCreate(&array, &desc));
+  cleanup.Add([array] { (void)hipArrayDestroy(array); });
+
+  int device = 0;
+  HIP_CHECK(hipGetDevice(&device));
+  hipArrayMemoryRequirements requirements{};
+  const hipError_t status = hipArrayGetMemoryRequirements(&requirements, array, device);
+  if (status == hipErrorNotSupported) {
+    HIP_SKIP_TEST("This device does not report image memory requirements.");
+  }
+  HIP_CHECK(status);
+  REQUIRE(requirements.alignment != 0);
+  REQUIRE((requirements.alignment & (requirements.alignment - 1)) == 0);
+  REQUIRE(requirements.size >= desc.Width * desc.Height);
+}
+#endif  // HT_AMD
+
+// @asserts: hipArrayGetMemoryRequirements - rejects a null output pointer or null array handle with a non-success error
+HIP_TEST_CASE(Contract_DriverArray_HipArrayGetMemoryRequirements_InvalidArgs_AreRejected) {
+  CHECK_IMAGE_SUPPORT;
+  EnsureContext();
+
+  hip::contract::ContractCleanup cleanup;
+  hipArray_t array = nullptr;
+  auto desc = Array2DDesc();
+  HIP_CHECK(hipArrayCreate(&array, &desc));
+  cleanup.Add([array] { (void)hipArrayDestroy(array); });
+
+  int device = 0;
+  HIP_CHECK(hipGetDevice(&device));
+  hipArrayMemoryRequirements requirements{};
+  REQUIRE(hipArrayGetMemoryRequirements(nullptr, array, device) != hipSuccess);
+  (void)hipGetLastError();
+  REQUIRE(hipArrayGetMemoryRequirements(&requirements, nullptr, device) != hipSuccess);
+  (void)hipGetLastError();
+}

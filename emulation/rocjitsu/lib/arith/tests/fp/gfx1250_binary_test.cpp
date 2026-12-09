@@ -1,8 +1,6 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// gfx1250 binary numerics, inherited Compatibility causes and strict qualification.
-
 #include "common/cpu.h"
 #include "common/semantics.h"
 #include "rj_arith/detail/rj_arith_fp.h"
@@ -56,14 +54,14 @@ TEST(FpBinaryF32Gfx1250, Arithmetic) {
                                          ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                                          : RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS)
                                   : RJ_ARITH_SUCCESS);
-          const bool compatible = semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-          if (!strict && !compatible && (c.result & 0x7fffffffU) > 0x7f800000U) {
+
+          if (!strict && (c.result & 0x7fffffffU) > 0x7f800000U) {
             EXPECT_GT(a[0] & 0x7fffffffU, 0x7f800000U);
           } else {
             EXPECT_EQ(a[0], strict ? c.a : c.result);
           }
           EXPECT_EQ(a[1], 0x3f800000U);
-          EXPECT_EQ(status, 0x80U | (compatible ? c.causes : 0U));
+          EXPECT_EQ(status, 0x80U | (0U));
         }
       }
     }

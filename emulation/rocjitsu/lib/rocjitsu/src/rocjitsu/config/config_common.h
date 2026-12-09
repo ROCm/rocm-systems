@@ -10,7 +10,7 @@
 #include "rocjitsu/config/json_fields.h"
 #include "rocjitsu/config/kfd_device_config.h"
 #include "rocjitsu/config/pci_device_config.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
 
 #include "flatbuffers/idl.h"
 #include "simulation_config_generated.h"
@@ -29,16 +29,15 @@
 
 namespace rocjitsu {
 namespace config {
-
 /// Parse arithmetic settings through the configuration diagnostic channel.
 inline util::FailureOr<amdgpu::ArithmeticPolicy>
 parse_arithmetic_config(std::string_view semantics, util::DiagnosticEmitter emit_error,
                         std::string_view field = "arithmetic.semantics") {
   auto policy = amdgpu::parse_arithmetic_policy(semantics);
   if (policy.failed()) {
-    return emit_error.emit()
-           << field << ": Arithmetic semantics must be loose, bit_exact_best_effort, "
-           << "bit_exact_strict, bit_exact_strict_with_fp_status, or compatibility";
+    return emit_error.emit() << field
+                             << ": Arithmetic semantics must be loose, bit_exact_best_effort, "
+                             << "bit_exact_strict, or bit_exact_strict_with_fp_status";
   }
   return policy;
 }
@@ -312,7 +311,6 @@ inline util::FailureOr<KfdDeviceConfig> kfd_device_from_fb(const fb::KfdDeviceIn
   }
   return config;
 }
-
 } // namespace config
 } // namespace rocjitsu
 
