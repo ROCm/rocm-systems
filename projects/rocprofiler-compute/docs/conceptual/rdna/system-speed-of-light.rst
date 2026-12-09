@@ -28,6 +28,9 @@ For AMD Instinct GPUs (CDNA-CDNA4), see :doc:`../cdna/system-speed-of-light`.
      lower clocks, so the percentage of peak reads lower. See
      :ref:`profiling power-gating requirements <profile-rdna-power-gating>`.
 
+GPU Speed-of-Light
+==================
+
 .. tab-set::
    :sync-group: rdna-arch
 
@@ -35,13 +38,51 @@ For AMD Instinct GPUs (CDNA-CDNA4), see :doc:`../cdna/system-speed-of-light`.
       :sync: gfx115x
       :selected:
 
-      .. jinja:: sys-sol-gfx115x
+      .. jinja:: sys-sol-gpu-gfx115x
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
       :sync: gfx120x
 
-      .. jinja:: rdna4-sys-sol-gfx120x
+      .. jinja:: rdna4-sys-sol-gpu-gfx120x
+         :file: _templates/metrics_table.j2
+
+Compute Throughput
+==================
+
+.. tab-set::
+   :sync-group: rdna-arch
+
+   .. tab-item:: RDNA3.5
+      :sync: gfx115x
+      :selected:
+
+      .. jinja:: sys-sol-compute-gfx115x
+         :file: _templates/metrics_table.j2
+
+   .. tab-item:: RDNA4
+      :sync: gfx120x
+
+      .. jinja:: rdna4-sys-sol-compute-gfx120x
+         :file: _templates/metrics_table.j2
+
+Memory Throughput
+=================
+
+.. tab-set::
+   :sync-group: rdna-arch
+
+   .. tab-item:: RDNA3.5
+      :sync: gfx115x
+      :selected:
+
+      .. jinja:: sys-sol-memory-gfx115x
+         :file: _templates/metrics_table.j2
+
+   .. tab-item:: RDNA4
+      :sync: gfx120x
+
+      .. jinja:: rdna4-sys-sol-memory-gfx120x
          :file: _templates/metrics_table.j2
 
 RDNA3.5 metrics

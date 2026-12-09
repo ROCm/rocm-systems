@@ -35,7 +35,9 @@ ROUND_TRIP_YAML.indent(mapping=2, sequence=2, offset=0)
 # The docs section of each table, by the table id that analyze shows. The docs leave
 # out the tables not listed.
 CDNA_SECTIONS: Dict[str, str] = {
-    "2.1": "System Speed-of-Light",
+    "2.1": "GPU Speed-of-Light",
+    "2.2": "Compute Throughput",
+    "2.3": "Memory Throughput",
     "3.1": "Memory chart",
     "4.1": "Roofline Performance Rates",
     "4.2": "Roofline Plot Points",
@@ -74,7 +76,9 @@ CDNA_SECTIONS: Dict[str, str] = {
     "17.6": "L2 - Fabric interface detailed metrics",
 }
 GFX115X_SECTIONS: Dict[str, str] = {
-    "2.1": "System Speed-of-Light",
+    "2.1": "GPU Speed-of-Light",
+    "2.2": "Compute Throughput",
+    "2.3": "Memory Throughput",
     "3.1": "Memory chart - Instruction Cache",
     "3.2": "Memory chart - Scalar Data Cache",
     "3.3": "Memory chart - TCP Cache",
@@ -124,7 +128,9 @@ GFX115X_SECTIONS: Dict[str, str] = {
     "17.2": "Shader Engine Utilization",
 }
 GFX120X_SECTIONS: Dict[str, str] = {
-    "2.1": "System Speed-of-Light",
+    "2.1": "GPU Speed-of-Light",
+    "2.2": "Compute Throughput",
+    "2.3": "Memory Throughput",
     "3.1": "Memory chart - Instruction Cache",
     "3.2": "Memory chart - Scalar Data Cache",
     "3.3": "Memory chart - GL0 Cache (Vector L0)",
@@ -155,7 +161,9 @@ GFX120X_SECTIONS: Dict[str, str] = {
     "17.1": "GRBM Metrics",
 }
 GFX1250_SECTIONS: Dict[str, str] = {
-    "2.1": "System Speed-of-Light",
+    "2.1": "GPU Speed-of-Light",
+    "2.2": "Compute Throughput",
+    "2.3": "Memory Throughput",
     "3.1": "Memory chart - Instruction Cache",
     "3.2": "Memory chart - Scalar Data Cache",
     "3.3": "Memory chart - GL0 Cache (Vector L0)",
