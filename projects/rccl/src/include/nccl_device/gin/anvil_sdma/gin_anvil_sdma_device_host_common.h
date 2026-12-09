@@ -13,7 +13,7 @@
 #define NCCL_GIN_ANVIL_SDMA_NET_VERSION 115
 
 /** Must match host plugin and device kernel build; checked on device. */
-#define NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC 0xA6E17359u
+#define NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC 0xA6E17902u
 
 /** Default SDMA threshold (bytes). Transfers of at most this size use inlined IPC flat stores;
  *  larger transfers use direct Anvil SDMA. */
