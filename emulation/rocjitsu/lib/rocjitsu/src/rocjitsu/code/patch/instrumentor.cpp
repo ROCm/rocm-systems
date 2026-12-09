@@ -2019,6 +2019,7 @@ std::optional<Instrumentor::EntryProloguePatch> Instrumentor::plan_entry_prologu
       padding_for_residue(cave_offset, entry_offset % kKernelEntryAlignment, kKernelEntryAlignment);
   patch.stub_offset = cave_offset + patch.padding_bytes;
   if (planned) {
+    patch.prepared_user_sgpr_count = planned->prologue.prepared_user_sgpr_count;
     patch.original_kernarg_size = planned->prologue.original_kernarg_size;
     patch.storage_base = planned->storage.persistent_base;
     patch.words = planned->prologue.words;
@@ -3745,7 +3746,9 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
   std::unordered_set<uint64_t> entry_offsets;
   std::unordered_set<std::string> kernel_names;
   for (const KernelDescriptorInfo &kernel : kernels) {
-    if (kernarg_preload_length(kernel.descriptor) != 0) {
+    // gfx1250 preload has one descriptor entry. Other preload targets have
+    // unqualified firmware entries outside this disjoint ownership proof.
+    if (kernarg_preload_length(kernel.descriptor) != 0 && arch_ != rocjitsu::IsaFamily::Cdna5) {
       result.errors.emplace_back("entry requests do not admit kernarg preload hardware entries");
       return result;
     }
@@ -4052,6 +4055,11 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
       }
       plan.resources.kernarg_bytes = wrapper->wrapper_size;
       descriptor.kernarg_size = wrapper->wrapper_size;
+      if (plan.prologue->prepared_user_sgpr_count) {
+        descriptor.kernarg_preload = 0;
+        set_kernel_descriptor_user_sgpr_count(arch_, descriptor,
+                                              *plan.prologue->prepared_user_sgpr_count);
+      }
     }
     if (request.register_growth) {
       const uint32_t granule = descriptor_vgpr_granularity_for_wavefront(
@@ -5006,6 +5014,11 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
       }
       result.resources.kernarg_bytes = wrapper->wrapper_size;
       descriptor.kernarg_size = wrapper->wrapper_size;
+      if (entry_patch->prepared_user_sgpr_count) {
+        descriptor.kernarg_preload = 0;
+        set_kernel_descriptor_user_sgpr_count(arch_, descriptor,
+                                              *entry_patch->prepared_user_sgpr_count);
+      }
     }
     if (options_.register_growth) {
       const uint32_t granule = descriptor_vgpr_granularity_for_wavefront(
