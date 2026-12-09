@@ -2644,6 +2644,11 @@
           "test_filter": "SendRecv.LegacyLLExtendsPastPerChannelThreshold"
         },
         {
+          "name": "SendRecv.LegacyLLStaysSimpleAboveOneLLStep",
+          "description": "Legacy LL stays SIMPLE when the payload no longer fits one LL step (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLStaysSimpleAboveOneLLStep"
+        },
+        {
           "name": "SendRecv.SingleRankGroupedSendRecvToSelf",
           "description": "1-rank grouped send/recv to self, default env and forced 256 P2P channels per peer",
           "test_filter": "SendRecv.SingleRankGroupedSendRecvToSelf"
