@@ -243,8 +243,10 @@ void add_program_points(Instrumentor &instrumentor, const InputProgram &program,
     args.push_back(probe_arg_vgpr(program.publication_address + 1));
     args.push_back(probe_arg_vgpr(program.publication_result));
     args.push_back({ProbeArgSource::AnchorExecLo});
-    add(program.publication->atomic_offset + 12, InstrumentationKind::AfterInst,
-        "rj_consan_publication", std::move(args));
+    args.push_back(program.wave_size == 64 ? ProbeArgValue{ProbeArgSource::AnchorExecHi}
+                                           : probe_arg_imm(0));
+    add(program.publication_ready_offset, InstrumentationKind::AfterInst, "rj_consan_publication",
+        std::move(args));
   }
   // Advance phase only after the unchanged guest wait completes. Recording at
   // the signal or before the wait could certify ordering before synchronization.
@@ -299,7 +301,7 @@ Result append_program_facts(const InputProgram &program, const std::vector<Instr
   if (program.publication) {
     const auto mapping = std::ranges::find_if(sites, [&](const InstrumentedSite &site) {
       return site.kind == InstrumentationKind::AfterInst &&
-             site.original_offset == program.publication->atomic_offset + 12;
+             site.original_offset == program.publication_ready_offset;
     });
     if (mapping == sites.end() || mapping->guest_size != 4 ||
         mapping->instrumentation_offset != mapping->guest_offset + 4 ||

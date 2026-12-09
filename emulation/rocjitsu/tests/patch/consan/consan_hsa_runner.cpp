@@ -314,11 +314,12 @@ int run(int argc, char **argv) {
       threads > 1024 || workgroups == 0 || workgroups > 32 || dynamic_group_bytes > 65536) {
     return 3;
   }
-  if (publication && launches != 1)
+  if (publication && (launches != 1 || workgroups != 1 || threads != wave_size * 2 ||
+                      (target != "gfx1250" && target != "gfx1201")))
     return 3;
   if (direct_lds && (threads != 128 || wave_size != 64 || workgroups != 1))
     return 3;
-  if ((publication || async_transfer || tensor_width || pipeline) &&
+  if ((async_transfer || tensor_width || pipeline) &&
       (target != "gfx1250" || threads != (pipeline ? 96u : 64u) || wave_size != 32 ||
        workgroups != 1))
     return 3;
@@ -662,8 +663,9 @@ int run(int argc, char **argv) {
               ? total == 1 && static_cast<uint32_t *>(counter)[1] == 2 && last_output[0] == 0
               : total == 2;
       if (!valid_counter || last_output[0] > 1 || last_output[1] != 1 - last_output[0] ||
-          (mode == "publication" && last_output[2] != 52) || last_output[3] != 0x12500001 ||
-          last_output[4] != 0x12500001 || last_output[5] != 1 || last_output[6] != 1)
+          (mode == "publication" && last_output[2] != 20 + wave_size) ||
+          last_output[3] != 0x12500001 || last_output[4] != 0x12500001 || last_output[5] != 1 ||
+          last_output[6] != 1)
         result = 23;
     }
     if (pipeline) {

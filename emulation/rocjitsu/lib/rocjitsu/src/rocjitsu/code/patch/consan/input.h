@@ -95,6 +95,8 @@ struct InputProgram {
   std::vector<FlatExclusion> flat_exclusions;
   std::vector<BarrierFacts> barriers;
   std::optional<PublicationFacts> publication = {};
+  uint64_t publication_ready_offset = 0;
+  std::vector<uint64_t> publication_global_offsets;
   uint8_t publication_address = 0;
   uint8_t publication_result = 0;
   bool repeated = false;

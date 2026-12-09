@@ -982,11 +982,12 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
       if (program.publication && operation == amdgpu::Operation::GLOBAL_ATOMIC_ADD_U32) {
         ++returning_adds;
         if (instruction.src_loc() != program.publication->atomic_offset ||
-            instruction.size() != 12 ||
+            static_cast<uint64_t>(instruction.size()) !=
+                program.publication_ready_offset - program.publication->atomic_offset ||
             std::memcmp(instruction.raw_encoding(),
                         program.image.data() + program.text_file_offset +
                             program.publication->atomic_offset,
-                        12) != 0)
+                        instruction.size()) != 0)
           return reject(error, "prepared returning atomic differs from original");
       }
       if (operation == amdgpu::Operation::S_BARRIER ||
