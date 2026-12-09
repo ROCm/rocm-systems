@@ -68,7 +68,7 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 ### Resolved issues
 
-* Fixed a `num_xcd` warning in analyze with `--output-format csv` or `db` on gfx115x and gfx120x.
+* Fixed a `num_xcd` warning in analyze with `--output-format csv` or `db` on gfx115x and gfx120x, which have no XCDs.
 
 * Fixed vL1D cache bandwidth on gfx942 and gfx950, which showed twice the actual
   value.
