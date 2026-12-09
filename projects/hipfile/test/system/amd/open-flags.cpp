@@ -17,6 +17,7 @@
 
 #include <cerrno>
 #include <fcntl.h>
+#include <format>
 #include <gtest/gtest.h>
 #include <ostream>
 #include <string>
@@ -31,8 +32,7 @@ namespace {
 // closes it on destruction
 class ReopenedFd {
 public:
-    ReopenedFd(int fd, int flags)
-        : m_fd{open(("/proc/self/fd/" + std::to_string(fd)).c_str(), flags | O_CLOEXEC)}
+    ReopenedFd(int fd, int flags) : m_fd{open(std::format("/proc/self/fd/{}", fd).c_str(), flags | O_CLOEXEC)}
     {
         if (m_fd == -1) {
             throw std::system_error(errno, std::generic_category(), "open");

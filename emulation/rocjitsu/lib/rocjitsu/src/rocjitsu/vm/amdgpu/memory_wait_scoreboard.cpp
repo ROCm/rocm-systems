@@ -9,7 +9,6 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/branch_stack.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dpp_sdwa_ops.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/gfx1150_compare_input.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_resource.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/memory_issue.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mfma_lane_permutation.h"
@@ -39,7 +38,6 @@
 #include <vector>
 
 namespace rocjitsu::amdgpu {
-
 std::optional<uint32_t> RegisterAccess::scalar_control_value(uint32_t selector) const {
   const auto &wf = wavefront();
   const auto m0 = scalar_m0_selector(wf.cu().arch());
@@ -1652,8 +1650,7 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
       }
     }
   };
-  if (!modifiers.constant_float_compare ||
-      gfx1150_constant_compare_reads_inputs(wf.cu().arithmetic_flags(), wf.dx10_clamp())) {
+  if (!modifiers.constant_float_compare) {
     for (int i = 0; i < inst.num_src_operands(); ++i) {
       if (!inst.tracks_explicit_source(i)) {
         continue;

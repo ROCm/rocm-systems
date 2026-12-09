@@ -61,7 +61,13 @@ bool LegacyAddressSpace::local_ingress_mapped(
     }
   }
 
-  auto request = acquire_page_table_request(vmid, expected);
+  // L2 can probe coverage with maintenance and set locks held. A request
+  // writer may be waiting for maintenance. Leave a cold probe to ordinary
+  // translation if we cannot pin this registration immediately.
+  if (!expected) {
+    return false;
+  }
+  auto request = borrow_page_table_request(vmid, *expected, /*try_only=*/true);
   if (!request.owns_lock()) {
     return false;
   }

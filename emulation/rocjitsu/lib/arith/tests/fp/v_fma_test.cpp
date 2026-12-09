@@ -21,7 +21,6 @@
 #include <type_traits>
 
 namespace {
-
 // FP exception contributions from the inherited rocjitsu model and the
 // old suite's gfx1201-validated cases. Test each cause alone, then accumulated;
 // an inactive exceptional lane must not contribute. No host flags are read.
@@ -35,7 +34,6 @@ const StatusCase status_cases_f16[] = {
     {0x1U, 0x3800U, 0x0U,
      RJ_ARITH_EXCEPTION_INPUT_DENORM | RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT},
 };
-
 } // namespace
 
 // Check FP16 fused arithmetic, halfword selection, aliases, and FP-status cases.
@@ -393,7 +391,7 @@ void check_fma16_exact_encodings(Call call) {
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
          {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-          RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+          RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       if (Rdna3 && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
         continue;
       }
@@ -485,7 +483,6 @@ TEST(FpFmaF32W64Gfx11, ExactEncodings) {
 // Literal OMOD boundaries: directed overflow, signed zero, and FP16 saturation.
 // gfx11 shares this model when output flushing enables OMOD and IEEE is clear.
 namespace {
-
 struct OmodCase {
   uint32_t a, b, c, expected;
   uint32_t instruction_flags;
@@ -550,7 +547,6 @@ void check_omod_rounding(Call call, bool gfx12, const OmodCase (&cases)[N]) {
     }
   }
 }
-
 } // namespace
 
 TEST(FpFmaF16, GuestOmodRounding) {
@@ -766,7 +762,7 @@ TEST(FpFmaF64, GuestRounding) {
           r.v[2 * operand][31] = uint32_t(bits);
           r.v[2 * operand + 1][31] = uint32_t(bits >> 32);
         }
-        ASSERT_EQ(rj_arith_v_fma_f64_w32_gfx12(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY |
+        ASSERT_EQ(rj_arith_v_fma_f64_w32_gfx12(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                                                    (uint64_t(rounding) << 24),
                                                0x80000000U, sample.instruction_flags, r.v + 6, r.v,
                                                r.v + 2, r.v + 4, nullptr),
@@ -849,9 +845,7 @@ TEST(FpFmaF64, RoundedMinimumNormal) {
 }
 
 // gfx1201 captures: an invalid FP64 FMA product (0 * infinity, after input flushing) gives the
-// default NaN even when the addend is a NaN; otherwise the first NaN source is quieted. Check
-// under every guest rounding mode, in every lane and alone in the first lane (others 1 * 1 + 1),
-// in Compatibility and strict exact mode.
+// default NaN even when the addend is a NaN; otherwise the first NaN source is quieted.
 template <int Lanes, typename Call> void check_fma_f64_nan(Call call) {
   using namespace rocjitsu::arith::test;
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
@@ -905,7 +899,6 @@ TEST(FpFmaF64, NanPriority) {
 }
 
 namespace {
-
 using rocjitsu::arith::test::CapturedGfx11;
 
 // gfx1100 FMA_F64 lanes from the MODE.IEEE-clear corpus (hw1100-noieee): the first NaN source is
@@ -925,10 +918,8 @@ const CapturedGfx11 fma_f64_lanes[] = {
     {"IeeeSetInvalidProductQuietAddend", 0, 0x300, 0x0, 0x7ff0000000000000, 0x7ff8000000000000,
      0xfff8000000000000},
 };
-
 } // namespace
 
-// Compatibility and strict exact reproduce captured gfx1100 FP64 FMA lanes.
 TEST(FpFmaF64Gfx11, CapturedNans) {
   using rocjitsu::arith::test::check_captured_gfx11_exact;
   check_captured_gfx11_exact<32, 64>(rj_arith_v_fma_f64_w32, fma_f64_lanes);
@@ -936,7 +927,6 @@ TEST(FpFmaF64Gfx11, CapturedNans) {
 }
 
 namespace {
-
 // gfx1100 (W7900, mkm2) hw1100-noieee lanes (2026-09-25, MODE.IEEE clear): with input denormals
 // kept and output denormals flushed (0x150), a tiny product added to min normal keeps min normal
 // while 1.0 * min normal + min normal doubles it; with all denormals flushed (0x100) the tiny
@@ -951,10 +941,8 @@ const CapturedGfx11 fma_f64_rules[] = {
     {"MaxPlusTinyProductRoundZero", 0, 0x1ff, 0x3ff8000000000000, 0x0010000000000000,
      0x7fefffffffffffff, 0x7fefffffffffffff},
 };
-
 } // namespace
 
-// Compatibility and strict exact reproduce the captured RDNA3 FMA tininess rules.
 TEST(FpFmaF64Gfx11, CapturedTininess) {
   using rocjitsu::arith::test::check_captured_gfx11_exact;
   check_captured_gfx11_exact<32, 64>(rj_arith_v_fma_f64_w32, fma_f64_rules);
@@ -978,7 +966,7 @@ TEST(FpFmaF64Cdna, ScaledMinimumNormal) {
         r.v[2][0] = 0;
         r.v[3][0] = 0x3ff00000U;
         r.v[4][0] = r.v[5][0] = 0;
-        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY |
+        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                                (flush_core ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0);
         ASSERT_EQ(call(flags, 1, flush_core ? RJ_ARITH_ALU_OMOD_2 : RJ_ARITH_ALU_OMOD_HALF, r.v + 6,
                        r.v, r.v + 2, r.v + 4, nullptr),
@@ -993,7 +981,7 @@ TEST(FpFmaF64Cdna, ScaledMinimumNormal) {
         r.v[2][0] = 0;
         r.v[3][0] = 0x3ff00000U;
         r.v[4][0] = r.v[5][0] = 0;
-        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY |
+        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                                RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | (uint64_t(rounding) << 24);
         ASSERT_EQ(call(flags, 1, RJ_ARITH_ALU_OMOD_HALF, r.v + 6, r.v, r.v + 2, r.v + 4, nullptr),
                   RJ_ARITH_SUCCESS);
