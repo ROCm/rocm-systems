@@ -178,10 +178,19 @@ TEST(pc_sampling_queue_hooks, dispatch_provenance_controls_reference_retirement)
             });
         }};
 
+    // Both dispatches complete with sampling configured. The unmarked one models a dispatch
+    // submitted before late attachment opened the configuration gate.
+    auto&      hsa_ready  = rocprofiler::pc_sampling::is_hsa_initialized();
+    const bool prev_ready = hsa_ready.exchange(true);
+    auto       ready_cleanup =
+        rocprofiler::common::scope_destructor{[&]() { hsa_ready.store(prev_ready); }};
+    ASSERT_TRUE(rocprofiler::pc_sampling::is_configured_on_agent(rocp_agent->id));
+
     auto queue =
         rocprofiler::hsa::PCSamplingQueueHooksFakeQueue(agent, rocprofiler_queue_id_t{.handle = 1});
 
     const auto run_case = [&](bool marked, uint64_t internal_id) {
+        SCOPED_TRACE(marked ? "marked dispatch" : "unmarked dispatch submitted before attachment");
         auto correlation_id =
             rocprofiler::context::correlation_id{1, rocprofiler_thread_id_t{1}, internal_id};
         auto packet = rocprofiler::hsa::packet_data_t{};
