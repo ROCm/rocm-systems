@@ -113,7 +113,8 @@ using AttrType = amd::smi::details::AMDGpuMetricAttributeType_t;
 using TypedAttr = std::tuple<AttrId, AttrType, std::vector<uint64_t>>;
 
 // Serializes a dynamic (v1.9) gpu_metrics table, laid out as the driver emits
-// it: header, attribute count, then each attribute's encoded id and its values.
+// it: header, attribute count, then each attribute's encoded id and its values,
+// each as wide as the attribute's type.
 auto BuildMixedTypeDynamicBlob(const std::vector<TypedAttr>& attrs) -> std::vector<std::byte> {
   std::vector<std::byte> blob;
   auto put = [&blob](const auto& v) {
@@ -126,12 +127,22 @@ auto BuildMixedTypeDynamicBlob(const std::vector<TypedAttr>& attrs) -> std::vect
     put(amd::smi::details::amdgpu_metrics_encode_attr(0, static_cast<uint64_t>(type),
                                                       static_cast<uint64_t>(id), values.size()));
     for (const auto v : values) {
-      if (type == AttrType::TYPE_UINT16) {
-        put(static_cast<uint16_t>(v));
-      } else if (type == AttrType::TYPE_UINT32) {
-        put(static_cast<uint32_t>(v));
-      } else {
-        put(v);
+      switch (type) {
+        case AttrType::TYPE_UINT8:
+        case AttrType::TYPE_INT8:
+          put(static_cast<uint8_t>(v));
+          break;
+        case AttrType::TYPE_UINT16:
+        case AttrType::TYPE_INT16:
+          put(static_cast<uint16_t>(v));
+          break;
+        case AttrType::TYPE_UINT32:
+        case AttrType::TYPE_INT32:
+          put(static_cast<uint32_t>(v));
+          break;
+        default:
+          put(v);
+          break;
       }
     }
   }
@@ -403,6 +414,27 @@ TEST(GpuUnit, DynamicMetricsPerLinkValueTooLargeForTheFieldStaysUnset) {
   EXPECT_EQ(out.xgmi_link_status[1], 1u);
 }
 
+// A uint8 row converts element by element too; its all-ones stays unset.
+TEST(GpuUnit, DynamicMetricsXgmiPerLinkUint8RowConverts) {
+  const auto out = ToPublicMetrics(
+      BuildDynamicBlob({{AttrId::XGMI_READ_DATA_ACC, {UINT8_MAX, 7}}}, AttrType::TYPE_UINT8));
+  EXPECT_EQ(out.xgmi_read_data_acc[0], UINT64_MAX);
+  EXPECT_EQ(out.xgmi_read_data_acc[1], 7u);
+}
+
+// A data counter row that cannot be read, here a signed one, still takes precedence over the
+// bandwidth accumulator, in both directions.
+TEST(GpuUnit, DynamicMetricsXgmiUnreadableDataRowStillWinsOverTheAccumulator) {
+  const auto out = ToPublicMetrics(BuildMixedTypeDynamicBlob({
+      {AttrId::XGMI_READ_DATA_ACC, AttrType::TYPE_INT64, {5}},
+      {AttrId::XGMI_READ_BANDWIDTH_ACC, AttrType::TYPE_UINT64, {7}},
+      {AttrId::XGMI_WRITE_DATA_ACC, AttrType::TYPE_INT32, {5}},
+      {AttrId::XGMI_WRITE_BANDWIDTH_ACC, AttrType::TYPE_UINT64, {7}},
+  }));
+  EXPECT_EQ(out.xgmi_read_data_acc[0], UINT64_MAX);
+  EXPECT_EQ(out.xgmi_write_data_acc[0], UINT64_MAX);
+}
+
 // A per-link row longer than the field fills the field and stops there.
 TEST(GpuUnit, DynamicMetricsPerLinkRowLongerThanTheFieldStopsAtTheField) {
   const auto out = ToPublicMetrics(BuildDynamicBlob(
@@ -415,6 +447,24 @@ TEST(GpuUnit, DynamicMetricsPerLinkRowLongerThanTheFieldStopsAtTheField) {
   EXPECT_EQ(out.xgmi_write_data_acc[1], UINT64_MAX);
 }
 
+// The same for rows of the field's own width, uint64, which are copied without conversion: a data
+// counter row, and the accumulator rows, which go through local arrays (an overflow there shows
+// only under ASan or as a crash).
+TEST(GpuUnit, DynamicMetricsPerLinkRowOfTheFieldWidthStopsAtTheField) {
+  const std::vector<uint64_t> ten{1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+  const auto data = ToPublicMetrics(BuildDynamicBlob({{AttrId::XGMI_READ_DATA_ACC, ten}}));
+  EXPECT_EQ(data.xgmi_read_data_acc[7], 8u);
+  // The field after it in the struct is untouched.
+  EXPECT_EQ(data.xgmi_write_data_acc[0], UINT64_MAX);
+  EXPECT_EQ(data.xgmi_write_data_acc[1], UINT64_MAX);
+  const auto accumulators = ToPublicMetrics(BuildDynamicBlob({
+      {AttrId::XGMI_READ_BANDWIDTH_ACC, ten},
+      {AttrId::XGMI_WRITE_BANDWIDTH_ACC, ten},
+  }));
+  EXPECT_EQ(accumulators.xgmi_read_data_acc[7], 8000u);
+  EXPECT_EQ(accumulators.xgmi_write_data_acc[7], 8000u);
+}
+
 // A row with one SOCCLK per MID fills the per-MID field whatever width the driver declares.
 TEST(GpuUnit, DynamicMetricsPerMidSocclkRowOfAnotherWidthFillsTheMidField) {
   const auto out = ToPublicMetrics(
@@ -422,6 +472,19 @@ TEST(GpuUnit, DynamicMetricsPerMidSocclkRowOfAnotherWidthFillsTheMidField) {
   EXPECT_EQ(out.current_socclks_mid[0], 500u);
   EXPECT_EQ(out.current_socclks_mid[1], 600u);
   EXPECT_EQ(out.current_socclks[0], UINT16_MAX);
+}
+
+// The same at the field's own width, uint16. A row of another length fills the other field.
+TEST(GpuUnit, DynamicMetricsPerMidSocclkRowOfTheFieldWidthFillsTheMidField) {
+  const auto mid = ToPublicMetrics(
+      BuildDynamicBlob({{AttrId::CURRENT_SOCCLK, {500, 600}}}, AttrType::TYPE_UINT16));
+  EXPECT_EQ(mid.current_socclks_mid[0], 500u);
+  EXPECT_EQ(mid.current_socclks_mid[1], 600u);
+  EXPECT_EQ(mid.current_socclks[0], UINT16_MAX);
+  const auto three = ToPublicMetrics(
+      BuildDynamicBlob({{AttrId::CURRENT_SOCCLK, {500, 600, 700}}}, AttrType::TYPE_UINT16));
+  EXPECT_EQ(three.current_socclks[2], 700u);
+  EXPECT_EQ(three.current_socclks_mid[0], UINT16_MAX);
 }
 
 // The per-attribute metrics table keeps the driver's raw counts.
