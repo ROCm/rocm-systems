@@ -130,7 +130,8 @@ AsyncOp::AsyncOp(IoType _io_type, std::shared_ptr<IFile> _file, std::shared_ptr<
                                             : std::variant<const hoff_t, hoff_t *>{_file_offset}},
       buffer_offset{stream->fixedBufferOffset() ? std::variant<const hoff_t, hoff_t *>{*_buffer_offset}
                                                 : std::variant<const hoff_t, hoff_t *>{_buffer_offset}},
-      bytes_transferred{_bytes_transferred}, bytes_transferred_internal{0}, signal_slot{stream->signalSlot()},
+      bytes_transferred{_bytes_transferred}, bytes_transferred_internal{0},
+      submitted_size{std::min(*_size, hipFile::getMaxRwCount())}, signal_slot{stream->signalSlot()},
       offload_state{std::make_shared<AsyncOffloadState>()}
 {
 }

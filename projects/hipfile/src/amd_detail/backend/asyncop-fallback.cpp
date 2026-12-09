@@ -36,8 +36,8 @@ AsyncOpFallback::AsyncOpFallback(IoType _io_type, std::shared_ptr<IFile> _file,
                                  ssize_t *_bytes_transferred)
     : AsyncOp{_io_type, std::move(_file), std::move(_buffer), std::move(_stream),
               _size,    _file_offset,     _buffer_offset,     _bytes_transferred},
-      submitted_size{std::min(*_size, hipFile::getMaxRwCount())}, chunk_bytes_copied{},
-      gpu_buffer{buffer->getBuffer()}, bounce_buffer_host_ptr{stream->asyncBufferHostPtr()},
+      chunk_bytes_copied{}, gpu_buffer{buffer->getBuffer()},
+      bounce_buffer_host_ptr{stream->asyncBufferHostPtr()},
       bounce_buffer_dev_ptr{stream->asyncBufferDevPtr()}, bounce_buffer_size{stream->asyncBufferSize()}
 {
 }

@@ -29,7 +29,6 @@ class StatsIoTracker;
 namespace hipFile {
 
 struct AsyncOpFallback : AsyncOp {
-    size_t      submitted_size;
     size_t      chunk_bytes_copied;
     void *const gpu_buffer;
     void       *bounce_buffer_host_ptr;
