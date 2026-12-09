@@ -245,6 +245,10 @@ public:
   [[nodiscard]] QueuePrepareCloseStatus
   prepare_preempt_queue_registration(uint64_t registration_id) noexcept;
 
+  /// @brief Remove one registration under the binding's close policy.
+  [[nodiscard]] QueuePrepareCloseStatus
+  prepare_close_queue_registration(uint64_t registration_id, QueueCloseMode mode) noexcept;
+
   /// @brief Register one DRM indirect-buffer submission queue.
   [[nodiscard]] bool register_drm_queue(ComputeQueueConfig config);
   /// @brief Cancel DRM work before its frontend revokes the process VM binding.
@@ -664,8 +668,6 @@ private:
   };
 
   uint64_t register_queue(ComputeQueueConfig queue, bool fanout_replica);
-  [[nodiscard]] QueuePrepareCloseStatus
-  prepare_close_queue_registration(uint64_t registration_id, QueueCloseMode mode) noexcept;
   [[nodiscard]] QueuePrepareCloseStatus close_queue_registration(uint64_t registration_id,
                                                                  QueueCloseMode mode) noexcept;
 

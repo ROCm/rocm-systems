@@ -28,8 +28,10 @@ struct KmdQueueProperties {
   uint32_t control_stack_size = 0;
 };
 
-/// Device choices for one queue. The factory sees the final doorbell and
-/// placement only after the driver validates them and the registry retains the VM.
+/// The factory receives the validated doorbell and SDMA engine ID after the
+/// registry retains the VM. For compute, prepare_queue must capture the command
+/// processor for xcc_id in the factory. The driver records xcc_id for debugging,
+/// but create_binding receives no XCC ID and its engine_id is zero.
 struct KmdQueuePlan {
   std::shared_ptr<amdgpu::QueueBindingFactory> binding_factory;
   /// Byte offset in the process/GPU doorbell slice. Absent requests any free slot.

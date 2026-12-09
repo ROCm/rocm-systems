@@ -26,27 +26,15 @@ public:
   }
 
   QueuePrepareCloseStatus prepare_close() noexcept override {
-    if (registration_id_ == 0) {
-      return QueuePrepareCloseStatus::Ready;
-    }
-    const QueuePrepareCloseStatus status =
-        command_processor_.prepare_unregister_queue_registration(registration_id_);
-    if (status == QueuePrepareCloseStatus::Ready) {
-      registration_id_ = 0;
-    }
-    return status;
+    return prepare_close(QueueCloseMode::Graceful);
   }
 
   QueuePrepareCloseStatus prepare_preempt_close(QueuePreemptionState &) noexcept override {
-    if (registration_id_ == 0) {
-      return QueuePrepareCloseStatus::Ready;
-    }
-    const QueuePrepareCloseStatus status =
-        command_processor_.prepare_preempt_queue_registration(registration_id_);
-    if (status == QueuePrepareCloseStatus::Ready) {
-      registration_id_ = 0;
-    }
-    return status;
+    return prepare_close(QueueCloseMode::Preempt);
+  }
+
+  QueuePrepareCloseStatus prepare_destroy_close() noexcept override {
+    return prepare_close(QueueCloseMode::Destroy);
   }
 
   QueueReconfigureStatus reconfigure(const QueueReconfigureRequest &request) override {
@@ -114,6 +102,18 @@ public:
   }
 
 private:
+  QueuePrepareCloseStatus prepare_close(QueueCloseMode mode) noexcept {
+    if (registration_id_ == 0) {
+      return QueuePrepareCloseStatus::Ready;
+    }
+    const QueuePrepareCloseStatus status =
+        command_processor_.prepare_close_queue_registration(registration_id_, mode);
+    if (status == QueuePrepareCloseStatus::Ready) {
+      registration_id_ = 0;
+    }
+    return status;
+  }
+
   CommandProcessor &command_processor_;
   uint64_t registration_id_ = 0;
   QueuePacketFormat format_;

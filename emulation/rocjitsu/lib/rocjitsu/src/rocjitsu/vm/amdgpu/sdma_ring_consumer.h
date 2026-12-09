@@ -80,9 +80,10 @@ public:
   void cancel_in_flight() noexcept;
 
   [[nodiscard]] bool in_flight() const;
-  /// Preemption may discard blocked work only before it has visible effects.
-  [[nodiscard]] bool can_preempt() const {
-    return !continuation_.has_committed_effects() && !pending_retirement_ && !publication_pending();
+  /// Permanent destruction can discard a saved COND_EXE decision and finished
+  /// indirect children. Only a partially committed operation or cursor must drain.
+  [[nodiscard]] bool can_destroy() const {
+    return !continuation_.has_partial_effects() && !publication_pending();
   }
   [[nodiscard]] bool publication_pending() const { return cursor_journal_.publication_pending(); }
   [[nodiscard]] uint64_t cursor() const { return cursor_journal_.cursor(); }

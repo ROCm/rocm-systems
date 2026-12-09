@@ -217,11 +217,16 @@ public:
     operation.reset();
     root_dwords = 0;
     operation_committed = false;
+    committed_prefix = false;
     completion_published = false;
     retire_packet = false;
     pending = false;
   }
 
+  // Fault retirement covers the entire root packet, including finished children.
+  bool has_committed_effects() const { return committed_prefix || operation_committed; }
+
+  bool committed_prefix = false;
   std::vector<Frame> frames;
   std::optional<Operation> operation;
   std::size_t root_dwords = 0;
@@ -333,7 +338,7 @@ private:
     }
     return {.outcome = outcome,
             .packet_dwords = state_->root_dwords,
-            .operation_committed = state_->operation_committed,
+            .operation_committed = state_->has_committed_effects(),
             .completion_published = state_->completion_published,
             .retire_packet = state_->retire_packet,
             .malformed_header = malformed_header};
@@ -344,12 +349,12 @@ private:
       state_->completion_published = true;
       state_->retire_packet = true;
     } else if (outcome == SdmaPacketExecutionOutcome::CacheMaintenanceFailed &&
-               state_->operation_committed) {
+               state_->has_committed_effects()) {
       // Maintenance failures are terminal too: never replay a committed prefix.
       state_->retire_packet = true;
     } else if ((outcome == SdmaPacketExecutionOutcome::Faulted ||
                 outcome == SdmaPacketExecutionOutcome::Malformed) &&
-               (state_->operation_committed ||
+               (state_->has_committed_effects() ||
                 (state_->operation && state_->operation->retire_on_fault))) {
       // Never expose an already-committed prefix for replay. Copy data faults
       // also preserve the established CP policy of retiring the failed copy.
@@ -1448,6 +1453,8 @@ private:
         continue;
       }
       frame.at += dwords + operation->skip_dwords;
+      state_->committed_prefix |= state_->operation_committed;
+      state_->operation_committed = false;
       state_->operation.reset();
     }
     return finish(SdmaPacketExecutionOutcome::Complete);
@@ -1474,7 +1481,7 @@ SdmaPacketContinuation::operator=(SdmaPacketContinuation &&other) noexcept = def
 
 bool SdmaPacketContinuation::pending() const noexcept { return impl_ != nullptr && impl_->pending; }
 
-bool SdmaPacketContinuation::has_committed_effects() const noexcept {
+bool SdmaPacketContinuation::has_partial_effects() const noexcept {
   return pending() && impl_->operation_committed;
 }
 

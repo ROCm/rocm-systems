@@ -8865,9 +8865,10 @@ int SimulatedKfd::destroy_queue_ioctl(KfdProcess &proc, void *arg) {
   const bool pending = gpu.soc->has_pending_statistics_work(proc.process_id(), args->queue_id);
   auto &registry = gpu.soc->queue_registry();
   const auto closed =
-      registry.unregister_queue(queue.queue_handle, amdgpu::QueueCloseMode::Preempt);
+      registry.unregister_queue(queue.queue_handle, amdgpu::QueueCloseMode::Destroy);
   if (closed.status == amdgpu::QueueCloseStatus::Busy) {
-    return -EBUSY;
+    // libhsakmt retries EAGAIN. Returning EBUSY can let ROCr free a live ring.
+    return -EAGAIN;
   }
   // Linux pqm_destroy_queue retires the queue even on a terminal device error.
   // Force quiescence before releasing memory and propagate that error. A stale

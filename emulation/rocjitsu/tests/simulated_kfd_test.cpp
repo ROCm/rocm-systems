@@ -4233,7 +4233,7 @@ TEST_F(KfdBackendTest, RequestedDoorbellsAreExclusiveAndRecycledOnlyAfterClose) 
   auto *slots = static_cast<uint64_t *>(proc->gpu(0).doorbell_monitor_page);
   slots[1] = 17;
   owner->close = gpu::QueuePrepareCloseStatus::Busy;
-  EXPECT_EQ(destroy(first.queue_id), -EBUSY);
+  EXPECT_EQ(destroy(first.queue_id), -EAGAIN);
   EXPECT_EQ(owner->stopped, 0u);
   EXPECT_EQ(update(7), 0);
   EXPECT_EQ(create(), -EBUSY);

@@ -1804,14 +1804,25 @@ QueuePrepareCloseStatus CommandProcessor::close_queue_registration(uint64_t regi
           (queue->faulted && (!queue->entries.empty() || !queue->dispatches.entries.empty()))) {
         return QueuePrepareCloseStatus::Faulted;
       }
-      retry_close = queue->read_pointer_journal.publication_pending() ||
-                    queue->publication_retry_pending || queue->idle_publication.active() ||
-                    // After delivery, ROCr owns the scratch request and may suspend the queue
-                    // while allocating backing. Only an unfinished notification publication
-                    // must delay that removal.
-                    queue->scratch_request.publication_pending() ||
-                    queue->scratch_reclaim.active() ||
-                    (mode == QueueCloseMode::Graceful && queue->has_pending_commands());
+      const bool destroy = mode == QueueCloseMode::Destroy;
+      const auto &reclaim = queue->scratch_reclaim;
+      // ROCr can stop servicing the inactive signal before destroying the queue.
+      // StoreStatus waits for that signal to clear before committing any write.
+      // WaitingForRuntime follows delivery. Neither wait has a partially
+      // published notification, even if retirement has scheduled a retry.
+      const bool cancel_reclaim_wait =
+          destroy && (reclaim.phase == QueueScratchReclaimPhase::StoreStatus ||
+                      reclaim.phase == QueueScratchReclaimPhase::WaitingForRuntime);
+      const bool cancel_request_wait =
+          destroy && queue->scratch_request.phase == QueueScratchRequestPhase::StoreStatus;
+      // WaitingForDispatch has no reclaim to publish yet. The dispatch itself
+      // may be waiting on the caller, so permanent removal must be able to stop it.
+      const bool reclaim_pending = destroy ? reclaim.publication_pending() : reclaim.active();
+      retry_close =
+          queue->read_pointer_journal.publication_pending() || queue->idle_publication.active() ||
+          ((queue->publication_retry_pending || reclaim_pending) && !cancel_reclaim_wait) ||
+          (queue->scratch_request.publication_pending() && !cancel_request_wait) ||
+          (mode == QueueCloseMode::Graceful && queue->has_pending_commands());
     }
     if (!retry_close) {
       queue_id = queue->queue_id;

@@ -26,11 +26,18 @@ public:
     }
   }
 
-  QueuePrepareCloseStatus prepare_close() noexcept override { return close(nullptr); }
+  QueuePrepareCloseStatus prepare_close() noexcept override {
+    return prepare_detach(QueueCloseMode::Graceful);
+  }
 
   QueuePrepareCloseStatus
   prepare_preempt_close(QueuePreemptionState &preemption) noexcept override {
-    return close(&preemption);
+    // MES saves the cursor and terminal state before it restores the queue.
+    return prepare_detach(QueueCloseMode::Preempt, &preemption);
+  }
+
+  QueuePrepareCloseStatus prepare_destroy_close() noexcept override {
+    return prepare_detach(QueueCloseMode::Destroy);
   }
 
   QueueReconfigureStatus reconfigure(const QueueReconfigureRequest &request) override {
@@ -49,11 +56,12 @@ public:
   }
 
 private:
-  QueuePrepareCloseStatus close(QueuePreemptionState *preemption) noexcept {
+  QueuePrepareCloseStatus prepare_detach(QueueCloseMode mode,
+                                        QueuePreemptionState *preemption = nullptr) noexcept {
     if (!handle_) {
       return QueuePrepareCloseStatus::Ready;
     }
-    const QueuePrepareCloseStatus status = scheduler_.prepare_detach(handle_, preemption);
+    const QueuePrepareCloseStatus status = scheduler_.prepare_detach(handle_, mode, preemption);
     if (status == QueuePrepareCloseStatus::Ready) {
       handle_ = {};
     }

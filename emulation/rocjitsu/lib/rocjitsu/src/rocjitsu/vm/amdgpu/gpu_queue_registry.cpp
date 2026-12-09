@@ -302,6 +302,7 @@ QueueCloseResult GpuQueueRegistry::unregister_queue(QueueHandle handle, QueueClo
   QueuePreemptionState preemption;
   const QueuePrepareCloseStatus prepared =
       mode == QueueCloseMode::ForceCancel ? QueuePrepareCloseStatus::Ready
+      : mode == QueueCloseMode::Destroy   ? queue->binding->prepare_destroy_close()
       : mode == QueueCloseMode::Preempt   ? queue->binding->prepare_preempt_close(preemption)
                                           : queue->binding->prepare_close();
   if (prepared != QueuePrepareCloseStatus::Ready) {

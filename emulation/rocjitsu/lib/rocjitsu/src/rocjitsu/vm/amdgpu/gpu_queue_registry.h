@@ -67,10 +67,12 @@ enum class QueueCuSelectionStatus : uint8_t { Applied, Unsupported, Busy, Failed
 enum class QueueCloseMode : uint8_t {
   /// Preserve committed state that still needs externally visible publication.
   Graceful,
-  /// Stop unfinished execution after committed publication state is clear.
+  /// Preempt for possible restore from the queue descriptor.
   Preempt,
   /// Cancel all retained execution state during reset or frontend teardown.
   ForceCancel,
+  /// Permanently remove the queue once committed effects are published.
+  Destroy,
 };
 
 /// @brief Result of asking a binding whether graceful destruction is safe.
@@ -195,6 +197,12 @@ public:
   [[nodiscard]] virtual QueuePrepareCloseStatus
   prepare_preempt_close(QueuePreemptionState &) noexcept {
     return prepare_close();
+  }
+
+  /// Permanent removal can also cancel waits that would need to survive eviction.
+  [[nodiscard]] virtual QueuePrepareCloseStatus prepare_destroy_close() noexcept {
+    QueuePreemptionState preemption;
+    return prepare_preempt_close(preemption);
   }
 
   /// @brief Apply a queue configuration update and report its status.
