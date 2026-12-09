@@ -39,7 +39,8 @@ CLIENT_NAME = "librdc_fake_client.so"
 RDC_ST_OK = 0
 RDC_ST_NOT_SUPPORTED = 1
 RDC_ST_BAD_PARAMETER = 5
-RDC_ST_CLIENT_ERROR = 8
+RDC_ST_NOT_FOUND = 6
+RDC_ST_PERM_ERROR = 14
 
 
 @pytest.fixture(scope="module")
@@ -644,14 +645,18 @@ CLEAN_NAME = "calf\u00e9 \u20ac\U0001d11e".encode()
 
 
 def _pop_clean_name(got):
-    """Takes the clean name's calls out of `got`: its groups are made, and its job calls get past
-    the checks (a start without root fails for the process events, RDC_ST_PERM_ERROR)."""
+    """Takes the clean name's calls out of `got`: its groups are made, and the name as a job ID is
+    started, read, stopped and removed. A start without root fails for the process events
+    (RDC_ST_PERM_ERROR); then there is no job to read or stop."""
     key = CLEAN_NAME.hex()
     assert got.pop("group " + key) == RDC_ST_OK, got
     assert got.pop("field group " + key) == RDC_ST_OK, got
-    for call in ("start", "get", "stop", "remove"):
-        status = got.pop(f"job {call} {key}")
-        assert status not in (RDC_ST_BAD_PARAMETER, RDC_ST_CLIENT_ERROR), (call, status)
+    job = {call: got.pop(f"job {call} {key}") for call in ("start", "get", "stop", "remove")}
+    if job["start"] == RDC_ST_PERM_ERROR:
+        expected = {"get": RDC_ST_NOT_FOUND, "stop": RDC_ST_NOT_FOUND, "remove": RDC_ST_OK}
+        assert job == {"start": RDC_ST_PERM_ERROR, **expected}, job
+    else:
+        assert job == dict.fromkeys(job, RDC_ST_OK), job
 
 
 # The C API refuses them in both modes. Through rdcd, a name or job ID that is not valid UTF-8
@@ -674,7 +679,7 @@ def test_rdcd_refuses_unclean_names(rdcd):
 
 def test_rdci_refuses_unclean_names(rdcd):
     def listed():
-        return _rdci(rdcd, "group", "-l").stdout + _rdci(rdcd, "fieldgroup", "-l").stdout
+        return rdcd.ok("group", "-l"), rdcd.ok("fieldgroup", "-l")
 
     before = listed()
     for name in UNCLEAN_NAMES:
