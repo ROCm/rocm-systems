@@ -2348,10 +2348,10 @@ std::string VirtualGPU::AnalyzeAqlQueueBody() const {
 //   AQL body NT → metadata 4x64B NT (staged) → sfence → AQL header → sfence → doorbell
 //   (body+header within each 64B NT copy share one WC buffer fill — no internal sfence)
 //
-// Legacy + system memory (1 sfence — WB path, doorbell sfence only):
-//   AQL full copy (body+invalid hdr) → metadata direct writes → AQL header →
-//   sfence → doorbell
-//   x86 TSO orders all regular stores; no additional sfence needed before header.
+// Legacy + system memory (2 sfences):
+//   AQL body WB (bytes 4-63, hdr skipped) → metadata direct writes →
+//   sfence (drains NT kernarg stores) → AQL header → ROCr doorbell sfence → doorbell
+//   WB stores are TSO-ordered; sfence is needed only to drain preceding NT kernarg stores.
 template <typename AqlPacket>
 void VirtualGPU::writePacketToRingBuffer(AqlPacket* aql_loc, AqlPacket* packet,
                                          uint16_t header, uint16_t rest, uint64_t slot_index) {
