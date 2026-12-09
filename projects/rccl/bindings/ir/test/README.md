@@ -20,6 +20,7 @@ LTO link) and the run are driven by the pytest harness in `test/ir-device/`.
 | GTest case | API / group |
 |------------|-------------|
 | `A_GetPeerPointerTeam` | `ncclGetPeerPointerTeam` — 20 pointer-arithmetic cases |
+| `A2_SessionSizeGetters` | `ncclLsaBarrierSession_C_size`, `ncclGinBarrierSession_C_size`, `ncclBarrierSession_C_size` match the session struct sizes |
 | `B1_CoopInitThread` | `ncclCoopAnyInitThread` + `ncclCoopSize/ThreadRank/NumThreads` |
 | `B2_CoopInitWarp` | `ncclCoopAnyInitWarp` + accessors |
 | `B3a_…/B3b_…/B3c_…/B3d_CoopInitLanes_*` | `ncclCoopAnyInitLanes` — full/sparse/single-bit/lane-63 masks |
@@ -29,6 +30,7 @@ LTO link) and the run are driven by the pytest harness in `test/ir-device/`.
 | `B7a_LsaBarrierSessionStructural` | `ncclLsaBarrierSession_C` sizeof / alignment |
 | `B7b_LsaBarrierSessionRuntime` | multi-rank `ncclLsaBarrierSession{Init,Arrive,Wait,Sync}` — **SKIP** (require a live `ncclDevComm`) |
 | `B7c_LsaBarrierSessionDestroyPersistsEpoch` | `ncclLsaBarrierSession{Init,Sync,Destroy}` on a one-rank stand-in `ncclDevComm` — Destroy persists the epoch the next session starts from |
+| `B7d_LsaBarrierSessionDestroyMultiThreadCoop` | B7c with a warp coop and a CTA coop — every thread sees the persisted epoch when Destroy returns |
 
 ## Prerequisites
 

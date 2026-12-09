@@ -9,6 +9,8 @@
  * test_runner / CI exactly like the other rccl-UnitTests* binaries:
  *
  *   [A]  ncclGetPeerPointerTeam
+ *   [A2] ncclLsaBarrierSession_C_size and its GIN/composite peers match the
+ *          session struct sizes
  *   [B1] ncclCoopAnyInitThread   + ncclCoopSize/ThreadRank/NumThreads
  *   [B2] ncclCoopAnyInitWarp     + ncclCoopSize/ThreadRank/NumThreads
  *   [B3] ncclCoopAnyInitLanes    + ncclCoopSize/ThreadRank/NumThreads
@@ -21,9 +23,10 @@
  *   [B7] ncclLsaBarrierSession{Init,Arrive,Wait,Sync,Destroy}
  *          — sizeof / alignment structural check: PASS
  *          — Init/Sync/Destroy on a one-rank stand-in ncclDevComm: Destroy
- *            persists the epoch the next session starts from
+ *            persists the epoch the next session starts from, and with a
+ *            warp or CTA coop every thread sees it when Destroy returns
  *          — other runtime invocations: SKIP (require a live ncclDevComm)
- *   [C0] bucket-C export/link coverage — takes the device address of all four
+ *   [C0] bucket-C export/link coverage — takes the device address of all seven
  *          ncclGin/composite barrier thunks and checks each resolves from the
  *          bitcode (covers the functions without needing live resources)
  *   [C1] ncclGinBarrierSession{Init,Sync}
@@ -244,6 +247,31 @@ TEST_F(IRDeviceTest, A_GetPeerPointerTeam) {
     SCOPED_TRACE("peer case " + std::to_string(i));
     EXPECT_EQ((uintptr_t)got[i], host_peer_ptr(base, kPeerCases[i]));
   }
+}
+
+/* [A2] The session size getters let a frontend that emits its own IR size session storage without mirroring the
+ * C++ layout, so each must match the struct this header gives a C++ consumer. */
+__global__ void k_session_sizes(size_t* out) {
+  out[0] = ncclLsaBarrierSession_C_size();
+  out[1] = ncclGinBarrierSession_C_size();
+  out[2] = ncclBarrierSession_C_size();
+}
+
+TEST_F(IRDeviceTest, A2_SessionSizeGetters) {
+  constexpr int N = 3;
+  size_t* d = nullptr;
+  HIP_ASSERT(hipMalloc(&d, sizeof(size_t) * N));
+  HIP_ASSERT(hipMemset(d, 0, sizeof(size_t) * N));
+  k_session_sizes<<<1, 1>>>(d);
+  HIP_ASSERT(hipGetLastError());
+  HIP_ASSERT(hipDeviceSynchronize());
+  size_t got[N] = {};
+  HIP_ASSERT(hipMemcpy(got, d, sizeof got, hipMemcpyDeviceToHost));
+  HIP_ASSERT(hipFree(d));
+
+  EXPECT_EQ(got[0], sizeof(ncclLsaBarrierSession_C)) << "ncclLsaBarrierSession_C_size";
+  EXPECT_EQ(got[1], sizeof(ncclGinBarrierSession_C)) << "ncclGinBarrierSession_C_size";
+  EXPECT_EQ(got[2], sizeof(ncclBarrierSession_C)) << "ncclBarrierSession_C_size";
 }
 
 /* =====================================================================
@@ -629,12 +657,76 @@ TEST_F(IRDeviceTest, B7c_LsaBarrierSessionDestroyPersistsEpoch) {
          "or nccl_device_wrapper.h declares it without NCCL_IR_EXPORT";
 }
 
+/* [B7d] B7c with a multi-thread coop. Destroy writes the epoch on coop thread 0 and then syncs the coop, so
+ * every thread has the persisted epoch when it returns. The first wave sleeps before Destroy: a Destroy that
+ * lost its final sync would let the other waves of the CTA read the old epoch. */
+__global__ void k_lsa_barrier_session_coop(uint32_t* state, uint32_t* seen, int nSyncs, bool cta) {
+  ncclDevComm comm{};
+  comm.nRanks = comm.lsaSize = 1;
+  comm.resourceWindow_inlined.lsaFlatBase = reinterpret_cast<char*>(state);
+  ncclLsaBarrierHandle handle{};
+  handle.nBarriers = kLsaBarriers;
+  ncclCoopAny coop;
+  if (cta) ncclCoopAnyInitCta(&coop); else ncclCoopAnyInitWarp(&coop);
+  alignas(ncclLsaBarrierSession_C) unsigned char storage[sizeof(ncclLsaBarrierSession_C)];
+  ncclLsaBarrierSession_C* session = reinterpret_cast<ncclLsaBarrierSession_C*>(storage);
+  ncclLsaBarrierSessionInit(session, coop, comm, ncclTeam{1, 0, 1}, handle, kLsaIndex);
+  for (int i = 0; i < nSyncs; ++i) ncclLsaBarrierSessionSync(session, coop, cuda::memory_order_relaxed);
+  if (threadIdx.x < warpSize) {
+    for (long long t0 = wall_clock64(); wall_clock64() - t0 < 100000;) {}  /* ~1 ms at 100 MHz */
+  }
+  ncclLsaBarrierSessionDestroy(session);
+  seen[threadIdx.x] = reinterpret_cast<volatile uint32_t*>(state)[kLsaEpochWord];
+}
+
+TEST_F(IRDeviceTest, B7d_LsaBarrierSessionDestroyMultiThreadCoop) {
+  constexpr uint32_t kEpoch0 = 1000, kFill = 0xA5A5A5A5u, kSyncs = 3;
+  constexpr int kCtaThreads = 128;
+  uint32_t *d = nullptr, *dSeen = nullptr;
+  HIP_ASSERT(hipMalloc(&d, sizeof(uint32_t) * kLsaStateWords));
+  HIP_ASSERT(hipMalloc(&dSeen, sizeof(uint32_t) * kCtaThreads));
+  const unsigned int zero = 0;
+  HIP_ASSERT(hipMemcpyToSymbol(HIP_SYMBOL(lsaDestroyFallbackCalls), &zero, sizeof zero));
+
+  /* One wave runs in lockstep, so only the CTA case, several waves, can see a missing final sync. */
+  struct Case { bool cta; int nThreads; const char* what; };
+  const Case cases[] = {
+    {false, warpSize_,   "warp coop, one wave"},
+    {true,  kCtaThreads, "CTA coop, 128 threads"},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.what);
+    std::vector<uint32_t> state(kLsaStateWords, kFill), seen(kCtaThreads, 0);
+    state[kLsaEpochWord] = kEpoch0;
+    HIP_ASSERT(hipMemcpy(d, state.data(), sizeof(uint32_t) * kLsaStateWords, hipMemcpyHostToDevice));
+    HIP_ASSERT(hipMemcpy(dSeen, seen.data(), sizeof(uint32_t) * kCtaThreads, hipMemcpyHostToDevice));
+    k_lsa_barrier_session_coop<<<1, c.nThreads>>>(d, dSeen, kSyncs, c.cta);
+    HIP_ASSERT(hipGetLastError());
+    HIP_ASSERT(hipDeviceSynchronize());
+    HIP_ASSERT(hipMemcpy(state.data(), d, sizeof(uint32_t) * kLsaStateWords, hipMemcpyDeviceToHost));
+    HIP_ASSERT(hipMemcpy(seen.data(), dSeen, sizeof(uint32_t) * kCtaThreads, hipMemcpyDeviceToHost));
+    EXPECT_EQ(state[kLsaEpochWord], kEpoch0 + kSyncs);
+    for (int w = 0; w < kLsaStateWords; ++w) {
+      if (w != kLsaEpochWord) EXPECT_EQ(state[w], kFill) << "state word " << w << " changed";
+    }
+    int stale = 0;
+    for (int t = 0; t < c.nThreads; ++t) stale += (seen[t] != kEpoch0 + kSyncs);
+    EXPECT_EQ(stale, 0) << stale << " of " << c.nThreads
+                        << " threads read the old epoch after Destroy returned";
+  }
+  unsigned int fallbackCalls = 0;
+  HIP_ASSERT(hipMemcpyFromSymbol(&fallbackCalls, HIP_SYMBOL(lsaDestroyFallbackCalls), sizeof fallbackCalls));
+  HIP_ASSERT(hipFree(d));
+  HIP_ASSERT(hipFree(dSeen));
+  EXPECT_EQ(fallbackCalls, 0u) << "the weak fallback ran: see B7c";
+}
+
 /* =====================================================================
  * [C] Bucket-C symbol link/export coverage
  *
  * The structural cases (C1a/C2a) only touch the session *structs*, and the
  * runtime cases (C1b/C2b) are SKIPPED because they need a live ncclDevComm +
- * GIN net. To still cover the four exported *functions* themselves, this
+ * GIN net. To still cover the seven exported *functions* themselves, this
  * kernel takes the device address of each thunk and stores it. Storing the
  * pointer value (not a folded != nullptr) forces the consumer -> bitcode
  * relocation for every symbol, so a missing/renamed/internalized export makes
@@ -646,10 +738,13 @@ __global__ void k_bucketC_symbol_addrs(uint64_t* out) {
   out[1] = (uint64_t)(uintptr_t)(void*)&ncclGinBarrierSessionSync;
   out[2] = (uint64_t)(uintptr_t)(void*)&ncclBarrierSessionInit;
   out[3] = (uint64_t)(uintptr_t)(void*)&ncclBarrierSessionSync;
+  out[4] = (uint64_t)(uintptr_t)(void*)&ncclGinBarrierSessionDestroy;
+  out[5] = (uint64_t)(uintptr_t)(void*)&ncclBarrierSessionDestroy;
+  out[6] = (uint64_t)(uintptr_t)(void*)&ncclGinBarrierSessionInitAllContexts;
 }
 
 TEST_F(IRDeviceTest, C0_BucketCSymbolsLinkable) {
-  constexpr int N = 4;
+  constexpr int N = 7;
   uint64_t* d = nullptr;
   HIP_ASSERT(hipMalloc(&d, sizeof(uint64_t) * N));
   HIP_ASSERT(hipMemset(d, 0, sizeof(uint64_t) * N));
@@ -662,8 +757,10 @@ TEST_F(IRDeviceTest, C0_BucketCSymbolsLinkable) {
   HIP_ASSERT(hipFree(d));
 
   const char* names[N] = {
-      "ncclGinBarrierSessionInit", "ncclGinBarrierSessionSync",
-      "ncclBarrierSessionInit",    "ncclBarrierSessionSync"};
+      "ncclGinBarrierSessionInit",    "ncclGinBarrierSessionSync",
+      "ncclBarrierSessionInit",       "ncclBarrierSessionSync",
+      "ncclGinBarrierSessionDestroy", "ncclBarrierSessionDestroy",
+      "ncclGinBarrierSessionInitAllContexts"};
   for (int i = 0; i < N; ++i) {
     SCOPED_TRACE(names[i]);
     EXPECT_NE(got[i], 0ull) << names[i] << " did not resolve from the bitcode";

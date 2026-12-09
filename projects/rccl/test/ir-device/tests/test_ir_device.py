@@ -27,6 +27,19 @@ import subprocess
 
 import pytest
 
+_C_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+
+
+def _disassemble(paths, bitcode):
+    """Textual IR of `bitcode`, from llvm-dis."""
+    return subprocess.run([os.path.join(paths.LLVM_BIN, "llvm-dis"), bitcode, "-o", "-"],
+                          stdout=subprocess.PIPE, universal_newlines=True, check=True).stdout
+
+
+def _exported(ir):
+    """Names of the definitions in textual IR that are neither internal nor private."""
+    return set(re.findall(r"^define (?!internal |private )[^@\n]*@(\w+)\(", ir, re.M))
+
 
 @pytest.mark.ir_device
 @pytest.mark.peer_pointer
@@ -35,6 +48,17 @@ def test_get_peer_pointer_team(run_gtest, summarize_gtest):
     proc, log = run_gtest("IRDeviceTest.A_GetPeerPointerTeam",
                           "ir_peer_pointer.log")
     summarize_gtest(proc, log, "ncclGetPeerPointerTeam")
+
+
+@pytest.mark.ir_device
+@pytest.mark.lsa_barrier
+@pytest.mark.gin_barrier
+@pytest.mark.composite_barrier
+def test_session_size_getters(run_gtest, summarize_gtest):
+    """[A2] ncclLsaBarrierSession_C_size and its GIN/composite peers return the
+    session struct sizes the consumer compiles against."""
+    proc, log = run_gtest("IRDeviceTest.A2_SessionSizeGetters", "ir_session_size.log")
+    summarize_gtest(proc, log, "session size getters")
 
 
 @pytest.mark.ir_device
@@ -70,11 +94,12 @@ def test_lsa_barrier_session(run_gtest, summarize_gtest):
 @pytest.mark.gin_barrier
 @pytest.mark.composite_barrier
 def test_bucket_c_symbols_linkable(run_gtest, summarize_gtest):
-    """[C0] All four bucket-C thunks resolve/export from librccl_device.bc.
+    """[C0] All seven bucket-C thunks resolve/export from librccl_device.bc.
 
-    Takes the device address of ncclGinBarrierSession{Init,Sync} and
-    ncclBarrierSession{Init,Sync}; a missing/renamed/internalized export
-    fails the device link or yields a null address. No live resources needed.
+    Takes the device address of ncclGinBarrierSession{Init,InitAllContexts,
+    Sync,Destroy} and ncclBarrierSession{Init,Sync,Destroy}; a
+    missing/renamed/internalized export fails the device link or yields a
+    null address. No live resources needed.
     """
     proc, log = run_gtest("IRDeviceTest.C0_BucketCSymbolsLinkable",
                           "ir_bucket_c_symbols.log")
@@ -106,32 +131,49 @@ def test_barrier_session_exports(ir_bitcode, paths):
 
     A thunk reaches consumers only through NCCL_IR_EXPORT: without it the
     bitcode build internalizes the definition, and the consumer-side
-    declaration has C++ linkage. The names are read from
-    nccl_device_wrapper.h, so an entry point a sync adds is covered too. They
-    are checked against the non-internal definitions llvm-dis finds in the
-    Makefile-built bitcode and against the public-API list
-    bindings/ir/CMakeLists.txt builds for -DNCCL_EMIT_LLVM_IR=ON.
+    declaration has C++ linkage. The names, session size getters included,
+    are read from nccl_device_wrapper.h, so an entry point a sync adds is
+    covered too, and every one nccl_device_wrapper__impl.h defines must be
+    declared there. They are checked against the non-internal definitions
+    llvm-dis finds in the Makefile-built bitcode and against the public-API
+    lists in bindings/ir/CMakeLists.txt (-DNCCL_EMIT_LLVM_IR=ON) and
+    bindings/ir/Makefile.
     """
     ir_dir = os.path.join(paths.RCCL_DIR, "bindings", "ir")
-    with open(os.path.join(ir_dir, "nccl_device_wrapper.h")) as fh:
-        header = re.sub(r"/\*.*?\*/|//[^\n]*", "", fh.read(), flags=re.S)
-    declared = set(re.findall(
-        r"\b(nccl\w*BarrierSession(?:Init|Arrive|Wait|Sync|Destroy)\w*)\s*\(", header))
-    assert {"ncclLsaBarrierSessionInit", "ncclBarrierSessionSync"} <= declared, (
-        f"could not read the barrier-session declarations: {sorted(declared)}")
+    session_api = re.compile(r"\b(nccl\w*BarrierSession(?:Init|Arrive|Wait|Sync|Destroy|_C_size)\w*)\s*\(")
 
-    ir = subprocess.run([os.path.join(paths.LLVM_BIN, "llvm-dis"), ir_bitcode, "-o", "-"],
-                        stdout=subprocess.PIPE, universal_newlines=True, check=True).stdout
-    exported = set(re.findall(r"^define (?!internal |private )[^@\n]*@(\w+)\(", ir, re.M))
+    def session_names(source):
+        with open(os.path.join(ir_dir, source)) as fh:
+            return set(session_api.findall(_C_COMMENT.sub("", fh.read())))
+
+    declared = session_names("nccl_device_wrapper.h")
+    assert {"ncclLsaBarrierSessionInit", "ncclBarrierSessionSync", "ncclLsaBarrierSession_C_size"} <= declared, (
+        f"could not read the barrier-session declarations: {sorted(declared)}")
+    # A definition without a declaration is never exported, and the checks below start from the declarations.
+    undeclared = session_names("nccl_device_wrapper__impl.h") - declared
+    assert not undeclared, (
+        f"defined in nccl_device_wrapper__impl.h but not declared in nccl_device_wrapper.h: {sorted(undeclared)}")
+
+    exported = _exported(_disassemble(paths, ir_bitcode))
 
     with open(os.path.join(ir_dir, "CMakeLists.txt")) as fh:
         public_api = re.search(r"^set\(RCCL_DEVICE_BC_PUBLIC_API\b(.*?)\)", fh.read(), re.M | re.S)
     assert public_api, "could not read set(RCCL_DEVICE_BC_PUBLIC_API ...) in bindings/ir/CMakeLists.txt"
     listed = set(re.sub(r"#[^\n]*", "", public_api.group(1)).split())
 
+    # NCCL_IR_EXPORT's `retain` keeps a thunk in the Makefile-built bitcode whether or not
+    # its name is in RCCL_DEVICE_BC_PUBLIC_API, so the bitcode check cannot catch a name
+    # missing from the Makefile's list. Read the list itself.
+    with open(os.path.join(ir_dir, "Makefile")) as fh:
+        make_api = re.search(r"^RCCL_DEVICE_BC_PUBLIC_API\s*:=(.*)$",
+                             fh.read().replace("\\\n", " "), re.M)
+    assert make_api, "could not read RCCL_DEVICE_BC_PUBLIC_API := ... in bindings/ir/Makefile"
+    make_listed = set(re.findall(r"\bnccl\w*", make_api.group(1)))
+
     problems = [f"{where}: missing {', '.join(sorted(declared - have))}"
                 for where, have in ((f"exported from {ir_bitcode}", exported),
-                                    ("bindings/ir/CMakeLists.txt public API", listed))
+                                    ("bindings/ir/CMakeLists.txt public API", listed),
+                                    ("bindings/ir/Makefile public API", make_listed))
                 if declared - have]
     assert not problems, "barrier-session thunks: " + "; ".join(problems)
 
@@ -165,9 +207,7 @@ def test_reduce_copy_typed_exports(ir_bitcode, paths):
         f"could not read the ReduceCopy op/type matrix: ops={ops} types={types}")
     expected = {f"{op}_{t}" for kind, op in ops for t in types[kind]}
 
-    ir = subprocess.run([os.path.join(paths.LLVM_BIN, "llvm-dis"), ir_bitcode, "-o", "-"],
-                        stdout=subprocess.PIPE, universal_newlines=True, check=True).stdout
-    exported = set(re.findall(r"^define (?!internal |private )[^@\n]*@(\w+)\(", ir, re.M))
+    exported = _exported(_disassemble(paths, ir_bitcode))
     thunk = re.compile(r"(?:%s)_[A-Z][A-Z0-9]*$" % "|".join(op for _, op in ops))
     problems = []
 
@@ -346,7 +386,7 @@ def test_b128_accesses_use_upstream_builtins(ir_bitcode, paths, tmp_path):
     if not _has_av_b128(paths, paths.ARCH):
         pytest.skip(f"compiler lacks __builtin_amdgcn_av_{{store,load}}_b128 for {paths.ARCH}")
 
-    bitcode_ir = subprocess.run([os.path.join(paths.LLVM_BIN, "llvm-dis"), ir_bitcode, "-o", "-"], capture_output=True, text=True, check=True).stdout
+    bitcode_ir = _disassemble(paths, ir_bitcode)
     legacy = sorted(set(re.findall(_LEGACY_B128, bitcode_ir)))
     assert not legacy, f"{ir_bitcode} still calls the AMD-only {legacy}; use RCCL_STORE_B128_SYS / RCCL_LOAD_B128_SYS"
     # Not vacuous: the GIN barrier's proxy descriptor writes are 128-bit stores.

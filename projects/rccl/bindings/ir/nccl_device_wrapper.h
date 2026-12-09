@@ -189,9 +189,9 @@ and internalizes the entire public API. Add -D__clang_llvm_bitcode_lib__ to the 
  * Used by the Python device API to allocate session storage with the correct
  * size via llvm.alloca, without duplicating the C++ struct layout in Python.
  */
-NCCL_IR_EXTERN_C __device__ size_t ncclLsaBarrierSession_C_size();
-NCCL_IR_EXTERN_C __device__ size_t ncclGinBarrierSession_C_size();
-NCCL_IR_EXTERN_C __device__ size_t ncclBarrierSession_C_size();
+NCCL_IR_EXPORT size_t ncclLsaBarrierSession_C_size();
+NCCL_IR_EXPORT size_t ncclGinBarrierSession_C_size();
+NCCL_IR_EXPORT size_t ncclBarrierSession_C_size();
 
 /* ncclDevComm field accessors
  *
@@ -301,7 +301,9 @@ struct ncclGinBarrierSession_C {
 struct ncclBarrierSession_C {
   ncclBarrierSession<ncclCoopAny> bar;
 };
-// Collectively finalize the placement-new object and persist its epoch. Does not free storage.
+// Finalize the placement-new object and persist its epoch for the next session on this handle and index.
+// Must be called by every thread of the coop passed to Init, while the ncclDevComm passed to Init is
+// alive. Does not free storage.
 NCCL_IR_EXPORT
 void ncclLsaBarrierSessionDestroy(ncclLsaBarrierSession_C* session);
 
@@ -310,6 +312,16 @@ NCCL_IR_EXPORT void ncclGinBarrierSessionInit(
     ncclGinBarrierSession_C* session,
     ncclCoopAny coop,
     ncclGin_C const* net,
+    ncclTeam team,
+    ncclGinBarrierHandle handle,
+    uint32_t index);
+
+// All-contexts variant of session-init: rail/world/etc. signal/wait happens on context 0,
+// fence iterates every GIN context on the comm.
+NCCL_IR_EXPORT void ncclGinBarrierSessionInitAllContexts(
+    ncclGinBarrierSession_C* session,
+    ncclCoopAny coop,
+    ncclDevComm const& comm,
     ncclTeam team,
     ncclGinBarrierHandle handle,
     uint32_t index);
@@ -342,7 +354,8 @@ NCCL_IR_EXPORT void ncclBarrierSessionSync(
     ncclCoopAny coop,
     cuda::memory_order order,
     ncclGinFenceLevel fence = ncclGinFenceLevel::Put | ncclGinFenceLevel::Get);
-// Collectively finalize all nested sessions and persist the inner LSA epoch. Does not free storage.
+// Finalize all nested sessions and persist the inner LSA epoch. Must be called by every thread of the coop
+// passed to Init, while the ncclDevComm the ncclGin_C was built from is alive. Does not free storage.
 NCCL_IR_EXPORT
 void ncclBarrierSessionDestroy(ncclBarrierSession_C* session);
 
