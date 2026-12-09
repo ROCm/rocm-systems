@@ -22,6 +22,12 @@ durations:
 | ``AMDSMI_GPU_METRICS_CACHE_MS`` | GPU metrics cache duration (ms) | 1 ms (set to 0 to disable) |
 | ``AMDSMI_ASIC_INFO_CACHE_MS`` | GPU ASIC info cache duration (ms) | 10000 ms (set to 0 to disable) |
 
+Board temperature reading can be controlled with:
+
+| Variable | Description | Default |
+|---|---|---|
+| ``RSMI_DISABLE_REVISIONED_BOARD_TEMPS`` | Set to ``1`` to stop reading GPU board/baseboard temperature tables that use the newer sensor layout; every sensor on such a table then reports as not supported. Any other value, including ``0`` or empty, leaves it enabled. | Unset (enabled) |
+
 These can be set in the shell before running your application:
 
     export AMDSMI_GPU_METRICS_CACHE_MS=200

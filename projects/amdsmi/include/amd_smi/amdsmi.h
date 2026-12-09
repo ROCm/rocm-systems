@@ -536,6 +536,10 @@ typedef enum {
  * @brief This enumeration is used to indicate from which part of the processor a
  * temperature reading should be obtained.
  *
+ * Setting the environment variable RSMI_DISABLE_REVISIONED_BOARD_TEMPS to 1 makes GPU
+ * board and baseboard types on tables that use the newer sensor layout report
+ * AMDSMI_STATUS_NOT_SUPPORTED.
+ *
  * @cond @tag{gpu_bm_linux} @tag{host} @tag{guest_windows} @endcond
  */
 typedef enum {

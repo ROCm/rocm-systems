@@ -72,23 +72,15 @@ static const std::map<int, rsmi_temperature_type_t> system_temp_map = {
     {AMDGPU_IBC_HSC_TEMP, RSMI_TEMP_TYPE_BASEBOARD_IBC_HSC},
     {AMDGPU_IBC_TEMP, RSMI_TEMP_TYPE_BASEBOARD_IBC}};
 
-// What tells the layouts apart is where these IDs appear. In the AMDGpuMetricAttributeId_t
-// layout they are baseboard sensors (SYSTEM_TEMP_UBB_FPGA to SYSTEM_TEMP_RETIMER_0_1_0V9_VR) and
-// the GPU board table ends below them. In the RevisionedBoardTempAttrId_t layout they are GPU
-// board regulators (VR_TEMP_VDDIO_HBM_D to VR_TEMP_VDDAN_075) and the baseboard table starts above
-// them. An attribute counts by its presence, also when its value is unavailable.
+// The layouts are told apart by which table these IDs appear in: baseboard sensors
+// (SYSTEM_TEMP_UBB_FPGA..SYSTEM_TEMP_RETIMER_0_1_0V9_VR) in the AMDGpuMetricAttributeId_t layout,
+// GPU board regulators (VR_TEMP_VDDIO_HBM_D..VR_TEMP_VDDAN_075) in RevisionedBoardTempAttrId_t.
+// An attribute counts by presence, even if its value is unavailable.
 //
-// Known limitation: this only tells the layouts apart when the table has at least one attribute
-// in this range. A table missing every attribute in it is read as whichever layout does not
-// normally reach into the range (the legacy layout for a GPU board table, the revisioned layout
-// for a baseboard table) -- which is the right answer for the large majority of tables of that
-// layout, but indistinguishable from the other layout missing all of these attributes (e.g. a
-// board design that does not wire up some of these voltage regulators). There is no second
-// signal in the table itself to resolve that case; it needs a driver-side marker (a dedicated
-// layout/format field, or a documented meaning for an existing one such as label_version) that
-// does not exist yet. get_gpuboard_temp_value_dynamic and get_baseboard_temp_value_dynamic log a
-// one-time warning per file when they take this undetermined path, so a misread in the field
-// leaves a trace instead of silently returning a reading under the wrong sensor's name.
+// Limitation: a table with no attribute in this range is undetermined and is read as the layout
+// that normally lacks it (legacy for GPU board, revisioned for baseboard). This is wrong if the
+// other layout omits all of them. Resolving it needs a driver-side layout marker. The *_dynamic
+// getters log a one-time warning per file on this path.
 static constexpr std::uint32_t kFirstMovedAttrId = 81;
 static constexpr std::uint32_t kLastMovedAttrId = 96;
 static_assert(static_cast<std::uint32_t>(details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDAN_075) ==
@@ -160,11 +152,10 @@ static const std::map<details::AMDGpuMetricAttributeId_t, rsmi_temperature_type_
         {details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDAN_075, RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075},
 };
 
-// VR_TEMP_VDDIO_HBM_B/D exist on legacy-layout tables too, but had no public type before this PR
-// added support for the revisioned layout. Kept out of dynamic_gpuboard_temp_map above and
-// consulted separately so RSMI_DISABLE_REVISIONED_BOARD_TEMPS (see get_gpuboard_temp_value_dynamic)
-// can turn them off along with the revisioned-only maps below, without touching sensors that have
-// always been readable.
+// VR_TEMP_VDDIO_HBM_B/D also appear in legacy-layout tables but are exposed only through the
+// revisioned support. Kept out of dynamic_gpuboard_temp_map above and consulted separately so
+// RSMI_DISABLE_REVISIONED_BOARD_TEMPS (see get_gpuboard_temp_value_dynamic) turns them off along
+// with the revisioned-only maps below, leaving the sensors in that map unaffected.
 static const std::map<details::AMDGpuMetricAttributeId_t, rsmi_temperature_type_t>
     dynamic_gpuboard_temp_new_sensors_map = {
         {details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDIO_HBM_B,
@@ -859,12 +850,13 @@ static rsmi_status_t unreadable_board_temp_layout(const DynamicBoardTempMetrics&
   return RSMI_STATUS_NOT_SUPPORTED;
 }
 
-// Runtime kill switch for the revisioned sensor-ID layout: see
+// Runtime kill switch, on only for the exact value "1"; see
 // kRsmiDisableRevisionedBoardTempsEnvVar in rocm_smi_board_temp.h. Re-read on every call rather
 // than cached, so it takes effect without restarting the process; getenv() is a user-space lookup,
 // cheap next to the file I/O the callers already do.
 static bool RevisionedBoardTempsDisabled() {
-  return std::getenv(kRsmiDisableRevisionedBoardTempsEnvVar) != nullptr;
+  const char* value = std::getenv(kRsmiDisableRevisionedBoardTempsEnvVar);
+  return value != nullptr && std::strcmp(value, "1") == 0;
 }
 
 // Logs once per file the first time RSMI_DISABLE_REVISIONED_BOARD_TEMPS causes a table that would

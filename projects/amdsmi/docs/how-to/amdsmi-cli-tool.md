@@ -1225,6 +1225,10 @@ Command Modifiers:
                                    DEBUG, INFO, WARNING, ERROR, CRITICAL
 ```
 
+Board and baseboard temperatures that use the newer sensor layout report as not supported when
+`RSMI_DISABLE_REVISIONED_BOARD_TEMPS=1` is set in the environment. The same applies to the board
+temperatures in `amd-smi metric` and `amd-smi monitor`.
+
 This example shows `amd-smi node --tray` output on a system with a UALoE
 session active:
 

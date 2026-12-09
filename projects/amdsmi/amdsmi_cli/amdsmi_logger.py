@@ -12,9 +12,9 @@ from amdsmi_helpers import AMDSMIHelpers
 
 # Substrings that route a monitor/metric key to the wider board-temperature column spacing
 # instead of the default. Every board/baseboard temperature key must match at least one of
-# these or it silently gets the default rjust(10), which can misalign a wide key (e.g. "AMC"
-# was once missing here). Kept as a module constant so tests can check new sensor names
-# against it directly instead of duplicating the list.
+# these or it silently gets the default rjust(10), which can misalign a wide key. Kept as a
+# module constant so tests can check new sensor names against it directly instead of
+# duplicating the list.
 BOARD_TEMP_KEY_PATTERNS = [
     "IBC",
     "OAM",

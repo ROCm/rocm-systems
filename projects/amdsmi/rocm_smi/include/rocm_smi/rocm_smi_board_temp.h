@@ -64,10 +64,8 @@ enum amdgpu_node_temp {
   AMDGPU_NODE_MAX_TEMP_ENTRIES = 12,
 };
 
-// Set to disable the revisioned GPU board/baseboard sensor-ID layout at runtime without
-// rebuilding: a table that would otherwise be read with it instead returns
-// AMDSMI_STATUS_NOT_SUPPORTED for every sensor on it, as if the device did not support any of
-// them. See RevisionedBoardTempsDisabled and the getters in rocm_smi_board_temp.cc.
+// Set to "1" to disable the revisioned GPU board/baseboard sensor-ID layout at runtime: tables
+// in that layout return RSMI_STATUS_NOT_SUPPORTED for every sensor.
 constexpr const char* kRsmiDisableRevisionedBoardTempsEnvVar =
     "RSMI_DISABLE_REVISIONED_BOARD_TEMPS";
 
@@ -76,7 +74,7 @@ constexpr const char* kRsmiDisableRevisionedBoardTempsEnvVar =
 // sensor in the two layouts. The values are wire IDs and must match the driver's enum
 // amdgpu_metrics_attr_id. IDs below NODE_TEMP_EAM_IBC1 are identical in both layouts and are not
 // repeated here. REVISION does not identify the layout; rocm_smi_board_temp.cc says how a table's
-// layout is recognised.
+// layout is recognized.
 enum class RevisionedBoardTempAttrId_t : uint32_t {
   NODE_TEMP_EAM_IBC1 = 54,
   NODE_TEMP_EAM_IBC2,
