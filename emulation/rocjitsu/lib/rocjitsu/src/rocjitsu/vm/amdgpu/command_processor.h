@@ -321,7 +321,7 @@ public:
         std::max(scratch_shader_engine_count_, cu->shader_engine_id() + 1);
     scratch_waves_per_se_ =
         std::max(scratch_waves_per_se_, cu->scratch_scoreboard_base() + cu->scratch_slots_per_cu());
-    cu->set_dispatch_driver(dispatch_threads_ > 1, doorbell_event_);
+    cu->set_dispatch_driver(dispatch_threads_ > 1, capacity_event_);
     if (auto rank = xcc_id()) {
       cu->set_xcc_id(*rank);
     }
@@ -926,6 +926,12 @@ private:
   /// checks for stalled dispatches that can resume.
   void on_cu_idle();
 
+  /// @brief Test whether a serially driven CU still has a quantum due this tick.
+  /// @details A pooled batch runs every CU due at a tick before it refills any of
+  /// them. The serial driver defers its refills while this holds, so that
+  /// placement sees every workgroup that retires at the tick.
+  [[nodiscard]] bool serial_quantum_due_this_tick() const;
+
   /// @brief Wake the CP-owned functional driver after a pooled CU becomes runnable.
   void on_cu_pool_ready(ComputeUnitCore *cu);
 
@@ -1114,6 +1120,9 @@ private:
   std::unordered_map<uint64_t, ClusterBarrierState> cluster_barriers_;
 
   simdojo::Event doorbell_event_{this, simdojo::EventType::TIMER_CALLBACK};
+  /// Raised when workgroups retire and free CU resources. Like a doorbell, but
+  /// deferred while serial_quantum_due_this_tick() holds.
+  simdojo::Event capacity_event_{this, simdojo::EventType::TIMER_CALLBACK};
   simdojo::Event dispatch_continuation_event_{this, simdojo::EventType::TIMER_CALLBACK};
   bool dispatch_continuation_pending_ = false;
   simdojo::Tick dispatch_continuation_tick_ = simdojo::TICK_MAX;

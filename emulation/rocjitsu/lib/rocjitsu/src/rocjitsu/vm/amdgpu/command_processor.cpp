@@ -87,6 +87,17 @@ CommandProcessor::CommandProcessor(std::string name, simdojo::ExecMode exec_mode
   // handlerless doorbell_event_ would be silently dropped by the engine.
   doorbell_event_.set_handler(
       [this](simdojo::Tick ts, simdojo::Message *) { handle_doorbell(ts); });
+  // Cross-thread events outrank local ones at the same tick, so this can run
+  // between the quanta of two serially driven CUs due at that tick. Refilling
+  // then would miss the workgroups the later CU retires, which a pooled batch
+  // sees. Requeue behind that CU instead.
+  capacity_event_.set_handler([this](simdojo::Tick ts, simdojo::Message *) {
+    if (serial_quantum_due_this_tick()) {
+      arm_dispatch_continuation(ts);
+      return;
+    }
+    handle_doorbell(ts);
+  });
   retry_event_.set_handler([this](simdojo::Tick ts, simdojo::Message *) {
     retry_event_pending_.store(false, std::memory_order_release);
     handle_doorbell(ts);
@@ -606,7 +617,7 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
 
   if (was_pool_driven == pool_driven) {
     for (auto *cu : cus_) {
-      cu->set_dispatch_driver(pool_driven, doorbell_event_);
+      cu->set_dispatch_driver(pool_driven, capacity_event_);
     }
     return;
   }
@@ -620,7 +631,7 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
     pooled_due_ticks_.clear();
     for (auto *cu : cus_) {
       const simdojo::Tick serial_due = cu->suspend_scheduled_work();
-      cu->set_dispatch_driver(true, doorbell_event_);
+      cu->set_dispatch_driver(true, capacity_event_);
       if (cu->has_runnable_wfs()) {
         simdojo::Tick tick = serial_due == simdojo::TICK_MAX ? now + 1 : serial_due;
         if (tick < now) {
@@ -638,7 +649,7 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
 
   cancel_dispatch_continuation();
   for (auto *cu : cus_) {
-    cu->set_dispatch_driver(false, doorbell_event_);
+    cu->set_dispatch_driver(false, capacity_event_);
     if (!cu->has_active_wfs()) {
       continue;
     }
@@ -2480,7 +2491,7 @@ void CommandProcessor::drain_pending_wg_completions() {
         if (entry.dispatch_id == completion.dispatch_id) {
           ++entry.completed_wgs;
           if (engine()) {
-            engine()->schedule_event_now(doorbell_event());
+            engine()->schedule_event_now(&capacity_event_);
           }
         }
       }
@@ -3372,6 +3383,13 @@ void CommandProcessor::on_cu_idle() {
 
   std::lock_guard<std::recursive_mutex> lock(hw_queue_mutex_);
 
+  // While another CU still has a quantum queued for this tick, leave the refill
+  // to a continuation queued behind it.
+  if (serial_quantum_due_this_tick()) {
+    arm_dispatch_continuation(engine()->context(partition_id()).current_tick());
+    return;
+  }
+
   drain_pending_cluster_barrier_completions();
   drain_pending_wg_completions();
   if (!drain_completions()) {
@@ -3464,6 +3482,16 @@ void CommandProcessor::on_cu_idle() {
   // The last workgroup of this XCD's share retires here, not in handle_doorbell,
   // so this is where a fanned-out shard parks to wait for its peers.
   arm_grid_wait_recheck();
+}
+
+bool CommandProcessor::serial_quantum_due_this_tick() const {
+  if (dispatch_threads_ > 1 || !engine()) {
+    return false;
+  }
+  const simdojo::Tick now = engine()->context(partition_id()).current_tick();
+  return std::ranges::any_of(cus_, [&](const ComputeUnitCore *cu) {
+    return cu->has_active_wfs() && cu->scheduled_work_tick() <= now;
+  });
 }
 
 void CommandProcessor::on_cu_pool_ready(ComputeUnitCore *cu) {

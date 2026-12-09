@@ -436,6 +436,11 @@ public:
   /// @returns TICK_MAX when no serial driver was scheduled.
   virtual simdojo::Tick suspend_scheduled_work() = 0;
 
+  /// @brief Return the tick of the serial CU driver's next quantum.
+  /// @returns TICK_MAX when no serial quantum is scheduled, including while the
+  /// current quantum runs.
+  virtual simdojo::Tick scheduled_work_tick() const = 0;
+
   /// @brief Thread-safe scheduling for debugger resume from an ioctl thread.
   virtual void schedule_work_async() = 0;
 
@@ -2471,6 +2476,8 @@ public:
     executing_ = true;
     schedule_next_tick(tick);
   }
+
+  simdojo::Tick scheduled_work_tick() const override { return scheduled_tick_; }
 
   simdojo::Tick suspend_scheduled_work() override {
     const simdojo::Tick tick = scheduled_tick_;

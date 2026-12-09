@@ -4706,7 +4706,10 @@ TEST(ConfigLoaderTest, DispatchDistributesAcrossCUs) {
 }
 
 TEST(ConfigLoaderTest, DispatchPlacementDoesNotFollowHostThreadCount) {
+  // 22 single-wave workgroups fill both ten-slot engines, so the last two are
+  // placed only after earlier workgroups retire.
   TwoSpiDispatch params;
+  params.num_workgroups = 22;
   params.code = cdna3_copy_s96_kernel();
 
   util::StringDiagnostic diagnostic;
@@ -4719,7 +4722,11 @@ TEST(ConfigLoaderTest, DispatchPlacementDoesNotFollowHostThreadCount) {
 
   // Workgroups are dealt to the shader engines in turn, however many host
   // threads dispatch them.
-  EXPECT_EQ(serial.value(), (std::vector<TwoSpiWorkgroup>{{0, 1}, {1, 1}}));
+  std::vector<TwoSpiWorkgroup> expected(params.num_workgroups);
+  for (uint32_t wg = 0; wg < params.num_workgroups; ++wg) {
+    expected[wg] = {wg % 2, 1};
+  }
+  EXPECT_EQ(serial.value(), expected);
   EXPECT_EQ(threaded.value(), serial.value());
 }
 
