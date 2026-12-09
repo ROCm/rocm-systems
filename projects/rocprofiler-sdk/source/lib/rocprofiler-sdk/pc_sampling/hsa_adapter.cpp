@@ -140,8 +140,9 @@ kernel_completion_cb(const rocprofiler_agent_t* rocp_agent,
     // No internal correlation IDs, meaning there is no need to call CID manager.
     if(!session.correlation_id) return;
 
-    // kernel_dispatch_phase_exit_hook verifies that this dispatch acquired a PC-sampling
-    // correlation reference before forwarding here.
+    // The exit hook forwards only dispatches that acquired a PC-sampling reference. The global
+    // map retains agent sessions through detach. Any future teardown must drain those dispatches
+    // and retire their references before removing the session.
     auto* agent_session = get_agent_session(rocp_agent->id);
     ROCP_FATAL_IF(agent_session == nullptr)
         << "No PC sampling sessions configured for the agent where kernel completion "
