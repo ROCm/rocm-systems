@@ -3,7 +3,6 @@
 
 // 24-bit integer multiply-add; packed MAD is in integer16_ternary.
 // Owns public entry points and their validation/dispatch policy.
-// Wide intermediates and integer saturation follow rocjitsu shared/simd_glue.h.
 
 #include "integer/integer_mad.h"
 #include "common/bits.h"
