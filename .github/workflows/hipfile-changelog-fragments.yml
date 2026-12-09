@@ -1,0 +1,272 @@
+# Fold the fragments in projects/hipfile/changelog.d/ into
+# projects/hipfile/CHANGELOG.md on one rolling PR to develop, whenever develop
+# changes either, and each night. Every run starts again from develop, so a PR
+# that nobody merges loses nothing: the fragments stay on develop and the next
+# run folds them in again.
+#
+# Nothing can push to develop, so a GitHub App token pushes $BRANCH and opens
+# the PR. The token is limited to contents, workflows, and pull requests on
+# this repository. A PR from the App token runs the required checks; a PR from
+# GITHUB_TOKEN wouldn't. GitHub refuses an App push that brings in a
+# .github/workflows change without the workflows permission, and the reset
+# from develop brings in every workflow change since the last push.
+#
+# The script orders the fragments by merge, so it needs full history:
+# fetch-depth 0, with blob:none to keep that fetch to commits and trees.
+#
+# The develop ruleset doesn't require a PR to be up to date before it's merged,
+# and a stale PR can merge cleanly but wrongly. If develop deleted a fragment
+# after the fold, such as by a revert, both sides delete the file, so git sees
+# no conflict, and the fragment's entry lands in the changelog. If develop
+# edited the changelog, such as by starting the next version
+# (hipfile-release-start.yml), the fold's entries can land in the wrong
+# release. So every push to develop that changes a fragment or the changelog
+# refolds at once, and the nightly run is a fallback. A refresh only restarts
+# light checks on the PR, since it changes only Markdown, which hipFile's build
+# CI skips.
+#
+# A refresh can still lose a race with someone merging the PR, so a push that
+# merges the PR also checks that every entry it adds came from a fragment it
+# deletes, and fails, naming the entries, if not. The failure is on the run for
+# the push to develop, not on the PR, so GitHub notifies only whoever merged
+# the PR. The check finds the merge by asking GitHub which PR the pushed commit
+# merged, which works for every merge method; the commit's message can't
+# identify it, since whoever merges can edit it.
+#
+# The release workflows (hipfile-release-ready.yml and
+# hipfile-release-start.yml) open PRs that fold fragments and sort entries
+# between releases, from a snapshot of develop. A fold that merged under one
+# could put entries in the wrong release, so while one is open, the fold job
+# doesn't run, and the release workflow closes the fold PR. A release workflow
+# can open its PR while the fold job runs, so the job looks for one when it
+# starts, again just before it pushes, and once more after it opens or updates
+# the fold PR, which it closes if it finds one then. Each side opens its own
+# PR before it looks for the other's, so at least one of them finds the
+# other's PR, and the fold PR is closed. The fold and release workflows don't
+# share a concurrency group: GitHub keeps only the newest pending run in a
+# group, so a fold could cancel a pending release run. The merge of the
+# release PR changes the changelog, which starts a new fold.
+#
+# The run skips the push when $BRANCH has one commit that develop doesn't,
+# that commit changes only the changelog and fragments, the changelog and
+# fragments it started from match develop's, and its result matches this
+# run's fold. $BRANCH can be based on an older develop. That saves restarting
+# CI on the PR when nothing in it would change. The starting point has to
+# match too, since develop can change the fragments without changing the
+# fold, such as by renaming one: the old commit deletes the old name, which
+# conflicts with the rename. Any other commit on $BRANCH makes the run push,
+# which replaces it.
+
+name: "hipFile changelog fragments"
+
+on:
+  schedule:
+    - cron: '41 6 * * *'
+  workflow_dispatch:
+  push:
+    branches: [develop]
+    paths:
+      - 'projects/hipfile/CHANGELOG.md'
+      - 'projects/hipfile/changelog.d/**'
+
+permissions:
+  contents: read
+
+env:
+  BRANCH: bot/hipfile-changelog-fragments
+  # gh pr list --head matches the branch name only, so drop fork PRs from a
+  # branch with the same name.
+  BOT_PR_NUMBERS: '.[] | select(.isCrossRepository | not) | .number'
+  # The branches of the release workflows' PRs.
+  RELEASE_BRANCHES: 'bot/hipfile-release-ready bot/hipfile-release-start'
+  # The subject of the PR's commit, and of the PR's title.
+  FOLD_TITLE: 'docs(hipfile): Fold changelog fragments into CHANGELOG.md'
+
+jobs:
+  hipfile-changelog-verify:
+    name: Check the merged fold
+    if: github.repository == 'ROCm/rocm-systems' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # To find the PR that the pushed commit merged.
+      pull-requests: read
+    steps:
+      - name: Find the PR that the push merged
+        id: merged
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # A merged PR from $BRANCH in this repository, not a fork.
+          MERGED_FOLD: >-
+            .[] | select(.merged_at != null and .head.ref == $ENV.BRANCH
+            and .head.repo.full_name == $ENV.GITHUB_REPOSITORY) | .number
+        run: |
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq "$MERGED_FOLD")
+          if [ -z "$pr" ]; then
+            echo "$GITHUB_SHA doesn't merge a fold PR, so there's nothing to check."
+            exit 0
+          fi
+          echo "$GITHUB_SHA merges fold PR #$pr."
+          echo "fold=true" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        if: steps.merged.outputs.fold == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge and its parents. --verify compares the merge with its
+          # first parent, the develop it merged into.
+          fetch-depth: 2
+          sparse-checkout: |
+            projects/hipfile/changelog.d
+            projects/hipfile/util
+          persist-credentials: false
+
+      - name: Check that the merge added only the entries it folded
+        if: steps.merged.outputs.fold == 'true'
+        run: python3 projects/hipfile/util/assemble-changelog.py --verify "$GITHUB_SHA"
+
+  hipfile-changelog-fold:
+    name: Fold changelog fragments
+    if: github.repository == 'ROCm/rocm-systems'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # One fold at a time. A newer pending run replaces an older one, which is
+    # fine, since every run folds the newest develop.
+    concurrency:
+      group: ${{ github.workflow }}-fold
+      cancel-in-progress: false
+    steps:
+      - name: Create a GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          # client-id also takes the numeric App ID stored in APP_ID.
+          client-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: rocm-systems
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+
+      - name: Look for an open release PR
+        id: release-pr
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          read -r -a branches <<< "$RELEASE_BRANCHES"
+          for branch in "${branches[@]}"; do
+            pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --base develop --state open --json number,isCrossRepository --jq "$BOT_PR_NUMBERS")
+            if [ -n "$pr" ]; then
+              echo "Release PR #$pr is open, so this run doesn't fold. Its merge starts a new run."
+              echo "open=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+
+      - name: Checkout repository
+        if: steps.release-pr.outputs.open != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: develop
+          fetch-depth: 0
+          filter: blob:none
+          # Cone mode also checks out the files directly in projects/hipfile,
+          # which include CHANGELOG.md.
+          sparse-checkout: |
+            projects/hipfile/changelog.d
+            projects/hipfile/include
+            projects/hipfile/util
+          token: ${{ steps.app-token.outputs.token }}
+          # Credentials stay in place (no persist-credentials: false) because
+          # the push step's git fetch and git push use this token.
+
+      - name: Fold the fragments into CHANGELOG.md
+        if: steps.release-pr.outputs.open != 'true'
+        run: python3 projects/hipfile/util/assemble-changelog.py
+
+      - name: Push the branch and open the PR
+        if: steps.release-pr.outputs.open != 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/hipfile-changelog-fragments.yml
+        run: |
+          # Print the number of the open release PR, if there is one.
+          release_pr() {
+            local -a branches
+            local branch pr
+            read -r -a branches <<< "$RELEASE_BRANCHES"
+            for branch in "${branches[@]}"; do
+              # Command substitution doesn't inherit -e, so pass a failure on.
+              pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --base develop --state open --json number,isCrossRepository --jq "$BOT_PR_NUMBERS") || return
+              if [ -n "$pr" ]; then
+                echo "$pr"
+                return
+              fi
+            done
+          }
+
+          if git diff --quiet; then
+            echo "No changelog fragments on develop."
+            # An open bot PR is stale here, for example after a fragment was
+            # reverted.
+            gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base develop --state open --json number,isCrossRepository --jq "$BOT_PR_NUMBERS" \
+              | xargs -r -n1 gh pr close --repo "$GITHUB_REPOSITORY" --comment "develop has no changelog fragments to fold."
+            exit 0
+          fi
+          # A release workflow that opened its PR during the checkout has
+          # closed the fold PR, or found none to close, so look again before
+          # pushing and opening one.
+          pr=$(release_pr)
+          if [ -n "$pr" ]; then
+            echo "Release PR #$pr opened during this run, so it doesn't fold. Its merge starts a new run."
+            exit 0
+          fi
+
+          git config user.name "systems-assistant[bot]"
+          git config user.email "systems-assistant[bot]@users.noreply.github.com"
+          git switch -C "$BRANCH"
+          git commit -a -m "$FOLD_TITLE"
+
+          paths=(projects/hipfile/CHANGELOG.md projects/hipfile/changelog.d)
+          if git fetch --quiet origin "$BRANCH" \
+            && [ "$(git rev-list --count HEAD~1..FETCH_HEAD)" = 1 ] \
+            && git diff --quiet FETCH_HEAD~1 FETCH_HEAD -- . "${paths[@]/#/:(exclude)}" \
+            && git diff --quiet FETCH_HEAD~1 HEAD~1 -- "${paths[@]}" \
+            && git diff --quiet FETCH_HEAD HEAD -- "${paths[@]}"; then
+            echo "$BRANCH already has this changelog."
+          else
+            git push --force origin "HEAD:refs/heads/$BRANCH"
+          fi
+
+          if [ -z "$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base develop --state open --json number,isCrossRepository --jq "$BOT_PR_NUMBERS")" ]; then
+            gh pr create --repo "$GITHUB_REPOSITORY" --base develop --head "$BRANCH" \
+              --title "$FOLD_TITLE" \
+              --body "This PR moves the entries in \`projects/hipfile/changelog.d/\` into \`projects/hipfile/CHANGELOG.md\`, in merge order, and deletes those fragment files.
+
+          The [hipFile changelog fragments]($WORKFLOW_URL) workflow updates this PR as soon as a push to develop changes a fragment or the changelog, and each night. After such a push, wait for the update before merging. Don't push to \`$BRANCH\`: the next run replaces it."
+          fi
+
+          # A release workflow that opened its PR since the last look may have
+          # looked for the fold PR before this run opened it, and found none
+          # to close. Each side opens its PR before it looks for the other's,
+          # so one of them finds the other's PR and closes the fold PR.
+          pr=$(release_pr)
+          if [ -n "$pr" ]; then
+            echo "Release PR #$pr opened during this run, so the fold PR is closed. Its merge starts a new run."
+            gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base develop --state open --json number,isCrossRepository --jq "$BOT_PR_NUMBERS" \
+              | xargs -r -n1 gh pr close --repo "$GITHUB_REPOSITORY" --comment "Closed while release PR #$pr is open. The fold workflow opens a new PR after it merges."
+          fi
+
+      - name: Report a failure on the open PR
+        # Without a token, gh can't comment.
+        if: failure() && steps.app-token.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base develop --state open --json number,isCrossRepository --jq "$BOT_PR_NUMBERS")
+          if [ -n "$pr" ]; then
+            gh pr comment "$pr" --repo "$GITHUB_REPOSITORY" --body "The latest update of this PR failed, so it doesn't have the newest fragments. See $RUN_URL."
+          fi
