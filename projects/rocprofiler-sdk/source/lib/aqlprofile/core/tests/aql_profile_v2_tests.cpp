@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: MIT
 #include "lib/aqlprofile/aqlprofile.hpp"
 #include "lib/aqlprofile/core/logger.hpp"
+#include "lib/aqlprofile/core/spm_common.hpp"
 #include "lib/aqlprofile/core/pm4_factory.h"
 #include "lib/common/environment.hpp"
 
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
+#include <cstdlib>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -17,6 +19,22 @@
 
 extern "C" int
 aql_profile_v2_c_compatibility_test(void);
+
+struct spm_state_t;
+uint64_t
+decode_segment_timestamp(const SpmBufferDesc& desc, const void* spm_data, size_t size);
+bool
+has_drained_past_end_timestamps(uint32_t                       num_xcc,
+                                const SpmControl*              controls,
+                                const std::array<uint64_t, 8>& consumer_last_ts);
+size_t
+trim_spm_segments(const SpmBufferDesc& desc,
+                  const void*          spm_data,
+                  size_t               size,
+                  uint64_t             begin_ts,
+                  uint64_t             end_ts,
+                  bool                 allow_post_end_segment,
+                  size_t*              offset_out);
 
 namespace aql_profile_v2_tests
 {
@@ -1207,5 +1225,110 @@ TEST_F(AqlProfileV2ApiTest, SpmCreateFailureReleasesAllocations)
         EXPECT_GT(memory.allocations, 0u) << name;
         EXPECT_TRUE(memory.live.empty()) << name;
     }
+}
+
+namespace
+{
+std::vector<uint8_t>
+make_spm_segments(const std::vector<uint64_t>& timestamps)
+{
+    std::vector<uint8_t> data(timestamps.size() * 32, 0);
+    for(size_t i = 0; i < timestamps.size(); ++i)
+        std::memcpy(data.data() + i * 32, &timestamps[i], sizeof(uint64_t));
+    return data;
+}
+
+SpmBufferDesc
+make_test_spm_desc()
+{
+    SpmBufferDesc desc{};
+    desc.global_num_line = 1;
+    desc.se_num_line     = 0;
+    desc.num_se          = 1;
+    return desc;
+}
+}  // namespace
+
+TEST_F(AqlProfileV2Test, SpmDecodeSegmentTimestampUsesLastSegment)
+{
+    auto desc = make_test_spm_desc();
+    auto data = make_spm_segments({11, 22, 33});
+
+    EXPECT_EQ(decode_segment_timestamp(desc, data.data(), data.size()), 33);
+}
+
+TEST_F(AqlProfileV2Test, SpmDecodeSegmentTimestampRejectsInvalidInput)
+{
+    auto desc = make_test_spm_desc();
+    auto data = make_spm_segments({11});
+
+    EXPECT_EQ(decode_segment_timestamp(desc, nullptr, data.size()), 0);
+    EXPECT_EQ(decode_segment_timestamp(desc, data.data(), 0), 0);
+
+    desc.global_num_line = 0;
+    EXPECT_EQ(decode_segment_timestamp(desc, data.data(), data.size()), 0);
+}
+
+TEST_F(AqlProfileV2Test, SpmTrimSegmentsKeepsValidWindowAndFirstPostEnd)
+{
+    auto   desc   = make_test_spm_desc();
+    auto   data   = make_spm_segments({10, 20, 30, 40, 50});
+    size_t offset = 123;
+
+    const auto trimmed = trim_spm_segments(desc, data.data(), data.size(), 20, 35, true, &offset);
+
+    EXPECT_EQ(offset, 32u);
+    EXPECT_EQ(trimmed, 3u * 32u);
+    EXPECT_EQ(*reinterpret_cast<const uint64_t*>(data.data() + offset), 20u);
+    EXPECT_EQ(*reinterpret_cast<const uint64_t*>(data.data() + offset + trimmed - 32), 40u);
+}
+
+TEST_F(AqlProfileV2Test, SpmTrimSegmentsDropsLaterPostEndBuffers)
+{
+    auto   desc   = make_test_spm_desc();
+    auto   data   = make_spm_segments({40, 50});
+    size_t offset = 123;
+
+    const auto trimmed = trim_spm_segments(desc, data.data(), data.size(), 20, 35, false, &offset);
+
+    EXPECT_EQ(offset, 0u);
+    EXPECT_EQ(trimmed, 0u);
+}
+
+TEST_F(AqlProfileV2Test, SpmTrimSegmentsReturnsZeroWhenAllSegmentsPrecedeBegin)
+{
+    auto   desc   = make_test_spm_desc();
+    auto   data   = make_spm_segments({10, 15});
+    size_t offset = 123;
+
+    const auto trimmed = trim_spm_segments(desc, data.data(), data.size(), 20, 35, true, &offset);
+
+    EXPECT_EQ(offset, 0u);
+    EXPECT_EQ(trimmed, 0u);
+}
+
+TEST_F(AqlProfileV2Test, HasDrainedPastEndTimestampsSkipsMissingEndWindow)
+{
+    std::array<uint64_t, 8> consumer_last_ts{};
+    SpmControl              controls[1] = {};
+
+    EXPECT_TRUE(has_drained_past_end_timestamps(1, controls, consumer_last_ts));
+}
+
+TEST_F(AqlProfileV2Test, HasDrainedPastEndTimestampsRequiresClosedXccWindows)
+{
+    std::array<uint64_t, 8> consumer_last_ts{};
+    SpmControl              controls[2] = {};
+
+    controls[0].begin_ts = 10;
+    controls[0].end_ts   = 20;
+    controls[1].begin_ts = 0;
+    controls[1].end_ts   = 0;
+
+    consumer_last_ts[0] = 20;
+    EXPECT_FALSE(has_drained_past_end_timestamps(2, controls, consumer_last_ts));
+
+    consumer_last_ts[0] = 21;
+    EXPECT_TRUE(has_drained_past_end_timestamps(2, controls, consumer_last_ts));
 }
 }  // namespace aql_profile_v2_tests
