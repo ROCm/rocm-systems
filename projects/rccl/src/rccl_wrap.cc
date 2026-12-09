@@ -2877,7 +2877,6 @@ ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataTy
   if (!rcclDdaBcEnabled(archTable, comm->nRanks)) return ncclSuccess;
   const size_t entryMax = rcclDdaEntryThresholdTab(archTable, ncclFuncBroadcast, comm->nRanks);
   if (!rcclDdaEnabled(comm, bytes, entryMax, query, "BC")) return ncclSuccess;
-  // Gate on the DDA handler, not on the arch. IPC runs LL only (dda::common::kDdaIpcLLRegionBytes).
   const bool fabric = comm->ddaFabricMemHandler != nullptr;
   if (!fabric && comm->ddaIpcMemHandler == nullptr) {
     return ncclSuccess;
@@ -2895,6 +2894,12 @@ ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataTy
     decision->algo = RCCL_DDA_FABRIC_LL128;
     decision->protocol = NCCL_PROTO_LL128;
     decision->nMaxChannels = ncclBroadcastDdaFabricLL128Blocks(comm, count, datatype);
+    return rcclSelectDone("BC", query, decision);
+  }
+  if (!fabric && bytes <= rcclDdaVmmThresholdTab(archTable, ncclFuncBroadcast, comm->nRanks) &&
+      ncclBroadcastDdaIpcEligible(comm, count, datatype)) {
+    decision->algo = RCCL_DDA_IPC;
+    decision->nMaxChannels = ncclBroadcastDdaIpcBlocks(comm, count, datatype);
     return rcclSelectDone("BC", query, decision);
   }
   return ncclSuccess;

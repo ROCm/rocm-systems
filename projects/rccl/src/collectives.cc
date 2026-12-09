@@ -1017,6 +1017,11 @@ ncclResult_t ncclBroadcast_impl(const void* sendbuff, void* recvbuff, size_t cou
   }
 
   switch (decision.algo) {
+  case RCCL_DDA_IPC:
+    INFO(NCCL_COLL, "Broadcast: taking DDA IPC Simple path: root=%d count=%zu", root, count);
+    return rcclAddonLaunch(info, [&] {
+      return ncclBroadcastDdaIpc(sendbuff, recvbuff, count, datatype, root, comm, stream);
+    });
   case RCCL_DDA_FABRIC_LL:
     INFO(NCCL_COLL, "Broadcast: taking DDA LL path: transport=%s nRanks=%d root=%d count=%zu datatype=%d bytes=%zu",
          rcclDdaLLTransport(comm), comm->nRanks, root, count, (int)datatype, count * ncclTypeSize(datatype));
