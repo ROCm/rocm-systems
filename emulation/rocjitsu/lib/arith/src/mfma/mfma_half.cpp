@@ -9,9 +9,9 @@
 #include "mfma/reduction.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_mfma.h"
+#include "rj_cpu/rj_cpu.h"
 
 namespace {
-
 // Keep the scalar stack buffer out of the SIMD dispatch prologue.
 template <int M, int K, int Batch, bool Bf16, rocjitsu::arith::MfmaF32Model Model>
 [[gnu::noinline]] void mfma_half_scalar(uint64_t instruction_flags, uint64_t flags,
@@ -44,25 +44,25 @@ int mfma(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const u
          const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
   [[maybe_unused]] const uint64_t implementation_flags = flags;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   if (int error = validate(flags, instruction_flags & ~0x3ffULL,
                            kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
   }
-  // Captured gfx942 forms with default source controls support exact modes for
-  // both FP16_OVFL=0 and 1. Compatibility retains the fast approximate reduction.
+  // Captured gfx942 forms with default source controls support exact modes for both FP16_OVFL=0 and
+  // 1.
   if constexpr (Gfx942) {
     if (is_exact(flags) && !instruction_flags) {
       constexpr MfmaGfx942Format format = Bf16 ? MfmaGfx942Format::Bf16 : MfmaGfx942Format::F16;
       const bool no_inf_nan = (flags & RJ_ARITH_FP16_OVFL) != 0;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-      if (!no_inf_nan && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+      if (!no_inf_nan && cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
         mfma_gfx942_exact_x86_64_v4<format, M, K, Batch>(d, a, b, c);
         return RJ_ARITH_SUCCESS;
       }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-      if (!no_inf_nan && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+      if (!no_inf_nan && cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
         mfma_gfx942_exact_x86_64_v3<format, M, K, Batch>(d, a, b, c);
         return RJ_ARITH_SUCCESS;
       }
@@ -71,7 +71,7 @@ int mfma(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const u
       return RJ_ARITH_SUCCESS;
     }
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   // Exact gfx942 modes clamp each K-step above; gfx942 approximate arithmetic
@@ -89,10 +89,7 @@ int mfma(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const u
   if constexpr (Bf16 && (Batch == 1 || M == 4)) {
     constexpr int ABlockLanes =
         Model == MfmaF32Model::Gfx90a || (Model == MfmaF32Model::Default && Batch > 1) ? M : 0;
-    const bool native_policy =
-        Model == MfmaF32Model::Default ||
-        (implementation_flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY;
-    if (native_policy && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4) &&
+    if (cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4) &&
         mfma_half_x86_64_v4_bf16<M, K, Batch, ABlockLanes>(
             instruction_flags,
             implementation_flags &
@@ -103,13 +100,13 @@ int mfma(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const u
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     mfma_half_x86_64_v4<M, K, Batch, Bf16, Model>(instruction_flags, flags, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     mfma_half_x86_64_v3<M, K, Batch, Bf16, Model>(instruction_flags, flags, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }

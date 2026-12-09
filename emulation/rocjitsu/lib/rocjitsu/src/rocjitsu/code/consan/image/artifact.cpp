@@ -8,7 +8,12 @@
 #include "rocjitsu/code/consan/contract_internal.h"
 #include "rocjitsu/code/consan/image/metadata.h"
 #include "rocjitsu/code/consan/target.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "util/bit.h"
 #include "util/sha256.h"
@@ -362,6 +367,32 @@ FailureOr<NativeImageInventory> inspect_native_image(std::span<const uint8_t> or
   if (!sections) {
     return diagnostic.emit() << "invalid native image section table";
   }
+  if (header.e_shstrndx != SHN_UNDEF) {
+    if (header.e_shstrndx >= sections->size()) {
+      return diagnostic.emit() << "invalid native image section-name table";
+    }
+    const Elf64_Shdr &strings = (*sections)[header.e_shstrndx];
+    if (strings.sh_type != SHT_STRTAB ||
+        !util::is_range_in_bounds(strings.sh_offset, strings.sh_size, original.size())) {
+      return diagnostic.emit() << "invalid native image section-name strings";
+    }
+    for (const Elf64_Shdr &section : *sections) {
+      if (section.sh_name >= strings.sh_size) {
+        return diagnostic.emit() << "invalid native image section name";
+      }
+      const char *begin =
+          reinterpret_cast<const char *>(original.data() + strings.sh_offset + section.sh_name);
+      const size_t available = strings.sh_size - section.sh_name;
+      const void *end = std::memchr(begin, 0, available);
+      if (end == nullptr) {
+        return diagnostic.emit() << "unterminated native image section name";
+      }
+      if (std::string_view(begin, static_cast<const char *>(end) - begin) == ".rocjitsu.kernarg") {
+        return diagnostic.emit()
+               << "native image carries a reserved prepared kernarg wrapper section";
+      }
+    }
+  }
   std::optional<Elf64_Shdr> text;
   size_t text_index = 0;
   for (size_t index = 0; index < sections->size(); ++index) {
@@ -452,6 +483,22 @@ Result verify_artifact_images(const ImageFacts &facts, std::span<const uint8_t> 
   }
   for (const ImageEntryFacts &entry : facts.entries) {
     if (entry.disposition != EntryDisposition::Native) {
+      // Direct issues may be relocated, but their original VM drain remains
+      // in place. Qualify the saved wait against both executable images.
+      for (const SiteFacts &site : entry.selected->sites) {
+        if (site.origin != AccessOrigin::DirectToLds)
+          continue;
+        const uint64_t pc = site.original_completion_wait;
+        uint32_t wait = 0;
+        std::memcpy(&wait, original.data() + original_image.value().text.sh_offset + pc, 4);
+        static_assert(cdna3::build_sopp(cdna3::kSWaitcntSopp) ==
+                      cdna4::build_sopp(cdna4::kSWaitcntSopp));
+        if ((wait & 0xffff0000u) != cdna4::build_sopp(cdna4::kSWaitcntSopp)[0] ||
+            amdgpu::decode_gfx9_waitcnt(wait).vmcnt != 0 ||
+            std::memcmp(&wait, prepared.data() + prepared_image.value().text.sh_offset + pc, 4) !=
+                0)
+          return diagnostic.emit() << "direct-to-LDS completion does not map to original VM drain";
+      }
       continue;
     }
     const EntryFacts &binding = entry.binding;

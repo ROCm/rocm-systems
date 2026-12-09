@@ -215,6 +215,36 @@ hipError_t zeroInitializeBuffer(void* device_buffer, size_t num_elements)
     return hipMemset(device_buffer, 0, num_elements * sizeof(T));
 }
 
+/**
+ * @brief Fill a device buffer with a byte value and wait for the fill to land
+ *
+ * hipMemset is asynchronous to the host, so a fill that is still queued when
+ * another writer reaches the buffer - a kernel, or an incoming RDMA write -
+ * lands on top of that writer's data. Use this wherever the buffer is handed
+ * to such a writer right after being filled; zeroInitializeBuffer does not
+ * wait.
+ *
+ * @param device_buffer Device memory pointer (from hipMalloc)
+ * @param value Byte value to write, as for hipMemset
+ * @param bytes Buffer size in bytes
+ * @return hipError_t from hipMemset or hipStreamSynchronize, or hipSuccess
+ */
+inline hipError_t fillBufferAndWait(void* device_buffer, int value, size_t bytes)
+{
+    if(!device_buffer || bytes == 0)
+    {
+        return hipErrorInvalidValue;
+    }
+
+    const hipError_t filled = hipMemset(device_buffer, value, bytes);
+    if(filled != hipSuccess)
+    {
+        return filled;
+    }
+
+    return hipStreamSynchronize(nullptr);
+}
+
 // ============================================================================
 // Device Buffer Verification
 // ============================================================================

@@ -33,7 +33,7 @@
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
 
-#include "util/simd.h"
+#include "util/simd_control.h"
 
 #include <array>
 #include <cstdint>
@@ -44,7 +44,6 @@
 #include <vector>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t WF_SIZE = 64;
@@ -165,6 +164,8 @@ struct Fixture {
   explicit Fixture(rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna4)
       : gpu_mem("vop3_tern_fp_mem"), l2("vop3_tern_fp_l2") {
     amdgpu::ComputeUnitCore::Config cfg{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     cfg.arch = arch;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = SGPRS_PER_WF;
@@ -615,5 +616,4 @@ INSTANTIATE_TEST_SUITE_P(OutputOrderBoundaries, Vop3F16TernaryOutputOrderTest,
                          [](const testing::TestParamInfo<F16OutputCase> &info) {
                            return info.param.name;
                          });
-
 } // namespace

@@ -43,7 +43,7 @@
 #include "rocjitsu/vm/plugins/lds_barrier_arrival_observation.h"
 #include "rocjitsu/vm/soc.h"
 #include "util/except.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 #include "util/simd_test_hooks.h"
 
 #include "simdojo/sim/simulation.h"

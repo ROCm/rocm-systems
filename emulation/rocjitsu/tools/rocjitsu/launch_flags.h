@@ -173,6 +173,21 @@ struct LaunchFlags {
           {},
           "Override wait checks: off disables checks, on enables ordinary checks, and all includes "
           "gfx1250 XCNT checks. Not available with --attach"});
+  std::shared_ptr<rjtools::NonEmptyStringFlag> exec_mode =
+      std::make_shared<rjtools::NonEmptyStringFlag>(
+          ucli::FlagInfo{
+              "--exec-mode", {}, "Override exec_mode for this launch: functional or clocked"},
+          "requires functional or clocked");
+  std::shared_ptr<rjtools::StringListFlag> plugin = std::make_shared<rjtools::StringListFlag>(
+      ucli::FlagInfo{"--plugin",
+                     {},
+                     "Require an execution plugin for this launch; config entries provide defaults",
+                     ucli::ValueMode::Required,
+                     "NAME"},
+      "requires a plugin name");
+  std::shared_ptr<rjtools::OptionalUInt32Flag> gpus_per_node =
+      std::make_shared<rjtools::OptionalUInt32Flag>(
+          ucli::FlagInfo{"--gpus-per-node", {}, "Override the emulated GPU count for this launch"});
   std::shared_ptr<rjtools::StringListFlag> option = std::make_shared<rjtools::StringListFlag>(
       ucli::FlagInfo{"--option",
                      {"-o"},
@@ -180,6 +195,13 @@ struct LaunchFlags {
                      ucli::ValueMode::Required,
                      "KEY=VALUE"},
       "requires KEY=VALUE");
+  std::shared_ptr<ucli::BoolFlag> bit_exact = std::make_shared<ucli::BoolFlag>(
+      ucli::FlagInfo{"--bit-exact",
+                     {},
+                     "Prefer bit-exact CPU arithmetic for instructions handled by rj-arith, "
+                     "allowing approximate fallback where unsupported (bit_exact_best_effort). "
+                     "Overrides JSON when enabled. Not available with --attach or hardware DBT",
+                     ucli::ValueMode::Switch});
   std::shared_ptr<ucli::BoolFlag> thread_budget_table = std::make_shared<ucli::BoolFlag>(
       ucli::FlagInfo{"--thread-budget-table",
                      {},
@@ -257,8 +279,8 @@ struct LaunchFlags {
   util::Result register_flags(ucli::Command &command, util::DiagnosticEmitter diagnostic) const {
     if (command
             .add_flags("Simulation configuration",
-                       {config, profile, node, cpu_thread_budget, wait_checking, option,
-                        thread_budget_table},
+                       {config, profile, node, exec_mode, plugin, gpus_per_node, cpu_thread_budget,
+                        wait_checking, bit_exact, option, thread_budget_table},
                        diagnostic)
             .failed() ||
         command
