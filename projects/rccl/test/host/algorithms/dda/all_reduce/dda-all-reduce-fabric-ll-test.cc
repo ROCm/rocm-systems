@@ -1826,4 +1826,21 @@ TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParOffKeepsTheRuleForTheLL
   EXPECT_EQ(RunBytes(32, 1024).kernel, KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<bf16>));
 }
 
+// The split send needs its whole grid resident, so it takes its columns only while team blocks plus columns fit
+// ddaArLLPickMaxBlocks, the CUs within the epoch cells: 16 ranks at 4 KiB need 3 + 15 = 18 blocks.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParSplitsOnlyWithinThePickBlocks) {
+  for (const bool cuBound : {true, false}) {
+    SCOPED_TRACE(cuBound ? "CUs" : "epoch cells");
+    for (const unsigned most : {18u, 17u}) {
+      comm().ddaFabricMaxBlocks = cuBound ? (int)most : DDA_FABRIC_MAXBLOCKS;
+      comm().ddaLLEpochLen = cuBound ? DDA_FABRIC_MAXBLOCKS : (int)most;
+      const DdaLaunch launch = RunBytes(16, 4 << 10);
+      const bool split = most == 18;
+      EXPECT_EQ(launch.kernel, split ? (LL128SplitSendPP<bf16, 0>()) : (LL128OneShotPP<bf16, 0>())) << most;
+      EXPECT_EQ(launch.grid.x, split ? 18u : 3u) << most;
+      EXPECT_EQ(Reported(16, 4 << 10), split ? 18u : 3u) << most;
+    }
+  }
+}
+
 }  // namespace

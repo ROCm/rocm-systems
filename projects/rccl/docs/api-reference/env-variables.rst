@@ -1802,8 +1802,8 @@ threshold table introduced for gfx1250.
           ``EFFICIENCY`` or ``ZERO`` CTA policy the LL tier runs them only on at most
           the blocks of its previous launch.
       - | ``1``: Peer-parallel kernels (default).
-        | ``0``: One warp per slice, the fixed one-shot cap, and the LL tier's own
-          kernels in the LL tier.
+        | ``0``: One warp per slice and the fixed one-shot cap. The LL tier then
+          launches no LL128 kernel.
 
     * - | ``RCCL_DDA_LL_AR_PEER_PARALLEL``
         | Selects the DDA LL ``ncclAllReduce`` one-shot kernel on gfx1250 wave32
