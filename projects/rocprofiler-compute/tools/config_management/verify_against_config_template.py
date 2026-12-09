@@ -46,7 +46,7 @@ if str(PROJECT_ROOT) not in sys.path:
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from config_management import utils_ruamel as cm_utils
+from config_management import utils_yaml as cm_utils
 
 from utils.utils_common import config_template_path_for_arch
 
