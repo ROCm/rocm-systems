@@ -409,6 +409,21 @@ public:
 
   const std::vector<ComputeUnitCore *> &compute_units() const { return cus_; }
 
+  /// @brief The compute unit that runs WGP-mode workgroups with @p cu.
+  /// @returns Null when @p cu has no pair or is not one of this SPI's units.
+  const ComputeUnitCore *wgp_partner(const ComputeUnitCore *cu) const {
+    const auto it = std::ranges::find(cus_, cu);
+    if (it == cus_.end()) {
+      return nullptr;
+    }
+    const size_t wgp_index = cu_to_wgp_[static_cast<size_t>(it - cus_.begin())];
+    if (wgp_index >= wgps_.size()) {
+      return nullptr;
+    }
+    const WgpResource &wgp = *wgps_[wgp_index];
+    return wgp.cu0 == cu ? wgp.cu1 : wgp.cu0;
+  }
+
 private:
   struct WgpResource {
     WgpResource(ComputeUnitCore *first, ComputeUnitCore *second)
