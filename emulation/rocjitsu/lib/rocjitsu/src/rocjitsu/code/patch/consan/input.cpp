@@ -555,11 +555,11 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
         site.immediate_bytes = base;
       }
       const bool async = program.accesses.size() != previous_accesses &&
-                         program.accesses.back().origin == AccessOrigin::AsyncToLds;
+                         is_async_transfer(program.accesses.back().origin);
       if (async && !pending_transfers.empty())
         return reject(
             error, InputErrorCode::UnsupportedSynchronization,
-            "async-to-LDS requires an intervening asynccnt(0) between dynamic destinations",
+            "async LDS transfers require an intervening asynccnt(0) between dynamic endpoints",
             offset);
       if (direct || async)
         pending_transfers.push_back(previous_accesses);

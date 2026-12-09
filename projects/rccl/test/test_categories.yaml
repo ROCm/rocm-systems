@@ -145,6 +145,7 @@ test_categories:
       - "ProfilerMultiPlugin.*"
       - "InspectorUserTag.*"
       - "ProfilerBatchedBroadcast.*"
+      - "InspectorCollAlgo.*"
       - "Diagnostics.*"
       - "HipProbe.*"
       - "IbTypedParam.*"

@@ -348,6 +348,7 @@ if(BUILD_TESTS)
     ProfilerMultiPluginTests.cpp
     InspectorUserTagTests.cpp
     TeardownStressTests.cpp
+    InspectorCollAlgoTests.cpp
     _RecorderTests.cpp
     IbvSymbolsEnvTests.cpp
     DiagnosticsNetBwTests.cpp
@@ -450,15 +451,16 @@ if(BUILD_TESTS)
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     COMPONENT tests)
 
-  # InspectorRingDropTests and InspectorUserTagTests load the in-tree Inspector plugin; they skip
-  # when there is none. Scoped to those files so the path does not rebuild the rest of
-  # rccl-UnitTests. The plugin ships with the tests for the same reason the stub above does:
-  # the packaged rccl-UnitTests runs with no build tree, and the compiled-in build path is then
-  # gone, so InspectorUserTagTests falls back to RCCL_INSPECTOR_PLUGIN_NAME in the library
-  # directory. Deliberately not rocm_install(), which would also add it to the package export set.
+  # The Inspector tests load the in-tree Inspector plugin; they skip when there is none. Scoped to
+  # those files so the path does not rebuild the rest of rccl-UnitTests. The plugin ships with the
+  # tests for the same reason the stub above does: the packaged rccl-UnitTests runs with no build
+  # tree, and the compiled-in build path is then gone, so the tests fall back to
+  # RCCL_INSPECTOR_PLUGIN_NAME in the library directory. Deliberately not rocm_install(), which
+  # would also add it to the package export set.
   if(TARGET rccl-profiler-inspector)
     add_dependencies(rccl-UnitTests rccl-profiler-inspector)
     set_source_files_properties(InspectorRingDropTests.cpp InspectorUserTagTests.cpp
+      InspectorCollAlgoTests.cpp
       PROPERTIES COMPILE_DEFINITIONS
       "RCCL_INSPECTOR_PLUGIN_SO=\"$<TARGET_FILE:rccl-profiler-inspector>\";RCCL_INSPECTOR_PLUGIN_NAME=\"$<TARGET_FILE_NAME:rccl-profiler-inspector>\"")
     install(TARGETS rccl-profiler-inspector
