@@ -36,9 +36,13 @@
 #include "TestChecks.hpp"
 #include "rccl_float8.h"
 #include "nccl_device.h"
+#include <hip/hip_bfloat16.h>
+#include <hip/hip_fp16.h>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #ifdef MPI_TESTS_ENABLED
@@ -1187,6 +1191,98 @@ TEST_F(SymWin_ReduceScatter, BothWindows_Fp8Sum)
 
     runCase(ncclFloat8e4m3, "fp8_e4m3", rccl_float8{});
     runCase(ncclFloat8e5m2, "fp8_e5m2", rccl_bfloat8{});
+}
+
+// ncclAvg runs the symmetric kernels with FuncSumPostDiv: they sum in float and divide by nRanks
+// once at the end. 1 Ki elements per rank takes ReduceScatter_LL and 4 Mi takes ReduceScatter_LD on
+// one gfx950 node. The reference rounds each input to the element type, averages in float and
+// rounds back; the kernel may divide or multiply by 1/nRanks, so one ulp of slack is allowed.
+TEST_F(SymWin_ReduceScatter, BothWindows_Avg)
+{
+    if (!setupForSymmetric()) {
+        GTEST_SKIP() << "Requires symmetric support with 2+ ranks";
+    }
+
+    ncclComm_t comm = getActiveCommunicator();
+    hipStream_t stream = getActiveStream();
+    int rank, nRanks;
+    ncclCommUserRank(comm, &rank);
+    ncclCommCount(comm, &nRanks);
+
+    auto runCase = [&](ncclDataType_t dtype, const char* dtypeName, int mantissaBits, auto typeTag) {
+        using T = decltype(typeTag);
+        auto toT = [](float v) -> T {
+            if constexpr (std::is_same_v<T, __half>) return __float2half(v);
+            else return T(v);
+        };
+        auto toFloat = [](T v) -> float {
+            if constexpr (std::is_same_v<T, __half>) return __half2float(v);
+            else return static_cast<float>(v);
+        };
+        // Signed values that differ per rank and per element; fp8 rounds the larger ones, which the
+        // reference does too.
+        auto input = [](int r, size_t globalIdx) {
+            return static_cast<float>(static_cast<int>(globalIdx % 61) - 30 + r);
+        };
+
+        for (size_t countPerRank : {size_t{1024}, size_t{4} << 20}) {
+            SCOPED_TRACE(::testing::Message() << "dtype=" << dtypeName << " count=" << countPerRank);
+
+            const size_t sendElems = countPerRank * nRanks;
+            const size_t sendSize = sendElems * sizeof(T);
+            const size_t recvSize = countPerRank * sizeof(T);
+
+            void* sendBuf = allocNcclBuf(sendSize);
+            void* recvBuf = allocNcclBuf(recvSize);
+            ASSERT_MPI_NE(sendBuf, nullptr);
+            ASSERT_MPI_NE(recvBuf, nullptr);
+
+            ncclWindow_t sendWin = registerWindow(comm, sendBuf, sendSize);
+            ncclWindow_t recvWin = registerWindow(comm, recvBuf, recvSize);
+            ASSERT_MPI_NE(sendWin, nullptr);
+            ASSERT_MPI_NE(recvWin, nullptr);
+
+            std::vector<T> hostSend(sendElems);
+            for (size_t j = 0; j < sendElems; j++) hostSend[j] = toT(input(rank, j));
+            std::vector<T> hostRecv(countPerRank, toT(0.0f));
+            ASSERT_MPI_EQ(hipSuccess, hipMemcpy(sendBuf, hostSend.data(), sendSize, hipMemcpyHostToDevice));
+            ASSERT_MPI_EQ(hipSuccess, hipMemcpy(recvBuf, hostRecv.data(), recvSize, hipMemcpyHostToDevice));
+
+            ASSERT_MPI_EQ(ncclSuccess,
+                ncclReduceScatter(sendBuf, recvBuf, countPerRank, dtype, ncclAvg, comm, stream));
+            ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
+            ASSERT_MPI_EQ(hipSuccess, hipMemcpy(hostRecv.data(), recvBuf, recvSize, hipMemcpyDeviceToHost));
+
+            size_t localErrors = 0;
+            for (size_t i = 0; i < countPerRank; i++) {
+                const size_t globalIdx = static_cast<size_t>(rank) * countPerRank + i;
+                float acc = 0.0f;
+                for (int r = 0; r < nRanks; r++) acc += toFloat(toT(input(r, globalIdx)));
+                const float expected = toFloat(toT(acc / nRanks));
+                const float got = toFloat(hostRecv[i]);
+                const float tol = std::ldexp(std::fabs(expected), -mantissaBits);
+                if (std::fabs(got - expected) > tol) {
+                    if (localErrors == 0) {
+                        TEST_INFO("rank=%d dtype=%s count=%zu first mismatch at i=%zu: expected=%f got=%f",
+                            rank, dtypeName, countPerRank, i, expected, got);
+                    }
+                    localErrors++;
+                }
+            }
+            ASSERT_MPI_EQ(localErrors, size_t{0});
+
+            deregisterTrackedWindow(comm, recvWin);
+            deregisterTrackedWindow(comm, sendWin);
+            freeTrackedBuf(recvBuf);
+            freeTrackedBuf(sendBuf);
+        }
+    };
+
+    runCase(ncclFloat32, "f32", 23, float{});
+    runCase(ncclFloat16, "f16", 10, __half{});
+    runCase(ncclBfloat16, "bf16", 7, hip_bfloat16{});
+    runCase(ncclFloat8e4m3, "fp8_e4m3", 3, rccl_float8{});
+    runCase(ncclFloat8e5m2, "fp8_e5m2", 2, rccl_bfloat8{});
 }
 
 // ============================================================================

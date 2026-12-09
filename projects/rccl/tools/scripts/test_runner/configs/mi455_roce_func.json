@@ -4317,6 +4317,11 @@
           "test_filter": "SymWin_ReduceScatter.NoWindows"
         },
         {
+          "name": "SymWin_ReduceScatter_BothWindows_Avg",
+          "description": "ReduceScatter ncclAvg on both windows, f32/f16/bf16/fp8 at LL and LD sizes",
+          "test_filter": "SymWin_ReduceScatter.BothWindows_Avg"
+        },
+        {
           "name": "SymWin_AllGather_BothWindows",
           "description": "AllGather with both windows registered",
           "test_filter": "SymWin_AllGather.BothWindows"
