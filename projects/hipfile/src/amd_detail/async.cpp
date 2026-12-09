@@ -178,6 +178,12 @@ AsyncOp::offload(Work work)
         }
     }
     if (!start) {
+        // An abandoned op is marked failed before the stream is released, under the lock abandon() sets
+        // the flag under, so that a copy kernel the stream reaches next does nothing.
+        std::lock_guard<std::mutex> lock{offload_state->mutex};
+        if (offload_state->abandoned) {
+            bytes_transferred_internal = -hipFileInternalError;
+        }
         releaseStream(signal_slot);
         return;
     }
@@ -201,9 +207,14 @@ AsyncOp::offload(Work work)
                 op->bytes_transferred_internal = -hipFileInternalError;
             }
         }
-        releaseStream(slot);
         {
+            // As above: if the op was abandoned, before or during the work, mark it failed before the
+            // stream is released. The op is still alive here, since busy is set.
             std::lock_guard<std::mutex> lock{state->mutex};
+            if (state->abandoned) {
+                op->bytes_transferred_internal = -hipFileInternalError;
+            }
+            releaseStream(slot);
             state->busy = false;
         }
         state->changed.notify_all();
