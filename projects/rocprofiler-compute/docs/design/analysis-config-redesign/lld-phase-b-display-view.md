@@ -150,7 +150,7 @@ Stage 8 lands as one stack ([#17682](https://github.com/ROCm/rocm-systems/stack/
    [#16268](https://github.com/ROCm/rocm-systems/pull/16268),
    [#15923](https://github.com/ROCm/rocm-systems/pull/15923),
    [#15924](https://github.com/ROCm/rocm-systems/pull/15924)). Numeric `-b` and `--set`
-   ids select view rows by position.
+   ids select the metrics of the views by position.
 2. `-b` takes string metric ids, with a deprecation warning for numeric ids
    ([#15265](https://github.com/ROCm/rocm-systems/pull/15265)), and `--set` reads the
    library sets ([#15266](https://github.com/ROCm/rocm-systems/pull/15266)).
@@ -164,11 +164,12 @@ selection read the views, with each metric from the metric library:
 |---|---|---|
 | Analyze panel configs | `generate_configs()`, `rocprof_compute_analyze/analysis_base.py` | `arch_panel_configs()`, `metric_views/analysis_views.py`: `views_to_panel_configs()` of the arch's views |
 | `--list-metrics` | `_build_arch_metric_details()`, `rocprof_compute_base.py` | `arch_panel_configs()` |
-| Memory chart | `PanelConfigs.for_arch()`, `memory_chart/loader.py` | `arch_panel_configs()` |
+| Memory chart | The memory chart panel of the analyze panel configs, `utils/tty.py` | `arch_panel_configs()` |
 | `-b` panel aliases (analyze, profile, `--list-metrics`, `--list-blocks`) | `get_arch_panel_id_to_alias()`, `utils/utils_common.py` | The `alias` of each view |
-| Profile counters (no filter, `-b`, `--set`) and metric-aware counter grouping | `detect_counters()` and `_iter_profile_metrics()`, `rocprof_compute_soc/soc_base.py` | The metric ids of the selected view rows (`load_views()` and `iter_view_rows()`, `metric_views/loader.py`), with their counters from `MetricLibrary.get_counters_for_metrics()` |
+| Profile counters (no filter, `-b`, `--set`) and metric-aware counter grouping | `detect_counters()` and `_default_metric_ids()`, `rocprof_compute_soc/soc_base.py` | The metric ids that the selection shows (`load_views()` and `view_metric_ids()`, `metric_views/loader.py`), with their counters from `MetricLibrary.get_counters_for_metrics()` |
 | Collectables and built-in variables | `Collectables.of_arch()`, `rocprof_compute_soc/metric_library/loader.py` | The formulas of `MetricLibrary.collectables` |
-| Counter grouping inspector, metric health report, membw tree spec check | `tools/` | `arch_panel_configs()` |
+| Counter grouping inspector, membw tree spec check | `tools/` | The metrics of the views (`load_views()`, `metric_views/loader.py`) and the metric library |
+| Metric health report | `tools/` | `arch_panel_configs()` |
 
 A numeric `-b` id or numeric set id selects the row at that position in the views, the
 id analyze shows.
@@ -214,7 +215,7 @@ backward compatibility.
 | `verify_against_config_template.py`, `parse_config_template.py` | Deleted with the config templates. `tools/validate_metric_library.py` checks the library, and that the views show each of its metrics. |
 | `metric_description_manager.py` | Reads the views and the library. It writes a staging file per arch with `plain`, `rst` and `unit` (`tools/config_management/metric_descriptions/<arch>.yaml`), and a docs file per arch with `rst` and `unit` (`docs/data/metrics/<arch>_metrics.yaml`). A dict per arch gives the docs section of each table. |
 | `hash_manager.py`, `hash_checker.py`, `master_config_workflow_script.py` | `sync_metric_config.py` replaces `hash_manager.py` and `master_config_workflow_script.py`. It syncs the description files and writes `.config_hashes.json`, the MD5 hash of each library, view and description file. `hash_checker.py` (the `hash-check` pre-commit hook) compares the hashes. |
-| `format_yaml.py` | Checks the metric library's formulas only. |
+| `format_yaml.py` | Checks the metric library's equations (`formula`, `peak`, `peak_empirical`) only. |
 
 ### Validation
 

@@ -55,6 +55,7 @@ from pc_sampling.source_snapshot_analysis import (
     resolve_snapshot_path,
 )
 from rocprof_compute_analyze.analysis_base import OmniAnalyze_Base
+from rocprof_compute_soc.metric_library.loader import Collectables
 from roofline.roofline_main import ROOFLINE_SUPPORTED
 from utils import file_io, schema
 from utils.analysis_orm import Database
@@ -101,7 +102,6 @@ from utils.utils_analysis import (
 )
 from utils.utils_common import get_uuid, get_version, normalize_filter_to_str_list
 from utils.utils_counter_defs import (
-    Collectables,
     extract_counters_and_variables,
 )
 

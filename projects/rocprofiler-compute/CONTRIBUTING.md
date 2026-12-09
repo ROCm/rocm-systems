@@ -329,14 +329,16 @@ ruff format .
 
 ### YAML Metric Equation Formatting
 
-Metric equations in the YAML files under `src/rocprof_compute_soc/` must pass
+Metric equations in the metric library files under
+`src/rocprof_compute_soc/metric_library/` must pass
 `tools/format_yaml.py --check`. The
 [metric library README](src/rocprof_compute_soc/metric_library/README.md#formulas)
 describes the form they are written in.
 
 The `yaml-format-fix` pre-commit hook runs `tools/format_yaml.py --fix` on staged
-files and rewrites each equation in place. Re-stage the files and commit again. An
-equation that does not parse is reported with its key, and you fix it by hand.
+metric library files and rewrites each equation in place. Re-stage the files and
+commit again. An equation that does not parse is reported with its key, and you fix
+it by hand.
 
 ```bash
 # Report equations that need formatting
@@ -432,9 +434,7 @@ A metric whose counters do not fit one profiling pass is split into collectables
 
 ### Metric Library
 
-The metric library in `src/rocprof_compute_soc/metric_library/` defines each metric once per architecture. Until production reads the library, a metric change goes into both the panel YAMLs and the metric library. See the [metric library README](./src/rocprof_compute_soc/metric_library/README.md) for its layout, inheritance and checks, and its [description rules](./src/rocprof_compute_soc/metric_library/README.md#descriptions) before writing a metric description.
-
-`tools/test_metric_library_sync.py` checks that the metric library matches the panel YAMLs.
+The metric library in `src/rocprof_compute_soc/metric_library/` defines each metric once per architecture. See the [metric library README](./src/rocprof_compute_soc/metric_library/README.md) for its layout, inheritance and checks, and its [description rules](./src/rocprof_compute_soc/metric_library/README.md#descriptions) before writing a metric description.
 
 ## Memory Chart Layouts
 

@@ -102,6 +102,17 @@ def iter_view_rows(
                 yield f"{format_table_id(table_id)}.{index}", row
 
 
+def view_metric_ids(views: Dict[int, Dict[str, Any]]) -> List[str]:
+    """Return the metric ids that the views show, once each, in view order."""
+    return list(
+        dict.fromkeys(
+            metric_id
+            for _, row in iter_view_rows(views)
+            for metric_id in row_metric_ids(row)
+        )
+    )
+
+
 def row_metric_ids(row: Dict[str, Any]) -> List[str]:
     """Return the metric ids a row shows: its metric, or the metric of each
     column."""
