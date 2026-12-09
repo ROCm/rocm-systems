@@ -128,6 +128,14 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - `rdci policy --help` and `rdci topo --help` print their help and exit successfully, and the topo help lists the options `rdci topo` accepts.
 
+- A failed counter sample of a GPU no longer gives its profiling fields the values of an earlier read, which could be another GPU's or another field's. The fields keep their last good value until it ages out.
+
+- The profiling FLOPS percent fields (`RDC_FI_PROF_EVAL_FLOPS_16_PERCENT`, `RDC_FI_PROF_EVAL_FLOPS_32_PERCENT` and `RDC_FI_PROF_EVAL_FLOPS_64_PERCENT`) have no value on a GPU that reports no SIMD per compute unit, instead of 0.
+
+- `rdcd` no longer crashes at its first read of a profiling field when the profiler finds no GPU, and a profiler that fails to start fails each profiling field instead of stopping the updates of every field.
+
+- A profiler module, `librdc_rocp.so`, that needs a function the installed RDC does not have, such as a module from another RDC build, now fails to load with an error in the log, instead of stopping `rdcd` when it first calls that function.
+
 - `rdci health -s` on a GPU group that does not exist no longer leaves an unused field group in rdcd. Repeated failures filled the field group table, and commands that need a new field group, such as `rdci dmon`, then failed until rdcd was restarted.
 
 - **`rdc_health_set()` clears the health watch when it gets no component, and refuses a mask with a bit that names no component**. It refused 0, which `rdc.h` documents as the way to clear the watch. A mask with a bit that names no component, such as `0xFFFFFFFF` for every component, was accepted: next to a known bit, the unknown bits were kept and reported by `rdc_health_get()`; without one, the call cleared the existing watch and failed. Such a mask now returns `RDC_ST_BAD_PARAMETER` and leaves the watch as it was, so a caller that passed one must pass the `RDC_HEALTH_WATCH_*` values it wants instead.
