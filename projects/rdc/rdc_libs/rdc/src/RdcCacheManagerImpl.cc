@@ -49,7 +49,10 @@ RdcCacheManagerImpl::RdcCacheManagerImpl(uint64_t warn_samples) : warn_samples_(
 
 bool RdcCacheManagerImpl::too_old(const RdcCacheEntry& entry, const FieldLimits* limits,
                                   uint64_t now) {
-  return limits != nullptr && !(entry.last_time + limits->max_keep_age * 1000 >= now);
+  // A max_keep_age of 0 keeps no sample, also one dated now or later: the events of a burst are
+  // dated a millisecond apart (RdcNotificationImpl), some of them in the future.
+  return limits != nullptr &&
+         (limits->max_keep_age == 0 || !(entry.last_time + limits->max_keep_age * 1000 >= now));
 }
 
 void RdcCacheManagerImpl::apply_limits(std::deque<RdcCacheEntry>* samples,

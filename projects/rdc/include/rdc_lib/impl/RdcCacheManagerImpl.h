@@ -164,8 +164,8 @@ class RdcCacheManagerImpl : public RdcCacheManager {
     uint64_t max_keep_samples;
     double max_keep_age;  // seconds
   };
-  // Whether `entry` is older than limits->max_keep_age at `now` (milliseconds); false without
-  // limits.
+  // Whether `entry` is older than limits->max_keep_age at `now` (milliseconds), as every sample
+  // is with a max_keep_age of 0; false without limits.
   static bool too_old(const RdcCacheEntry& entry, const FieldLimits* limits, uint64_t now);
   // Drops the samples that `limits` does not keep at `now`: the oldest beyond
   // max_keep_samples, then the oldest while they are too old. The caller holds cache_mutex_.

@@ -162,6 +162,16 @@ TEST(CacheBoundsTest, SampleLimitZeroDropsEachNewSample) {
   EXPECT_TRUE(cached(&cache).empty());
 }
 
+// A max_keep_age of 0 keeps no sample, also one dated in the future, as the events of a burst
+// can be (RdcNotificationImpl dates them a millisecond apart).
+TEST(CacheBoundsTest, AgeLimitZeroDropsEachNewSample) {
+  RdcCacheManagerImpl cache;
+  ASSERT_EQ(cache.evict_cache(kGpu, kField, 10, 0.0), RDC_ST_NOT_FOUND);
+  add_samples(&cache, 1, 3, now_ms() + 60000);
+  EXPECT_EQ(latest(&cache), -1);
+  EXPECT_TRUE(cached(&cache).empty());
+}
+
 TEST(CacheBoundsTest, AgeLimitHoldsForEachNewSample) {
   RdcCacheManagerImpl cache;
   ASSERT_EQ(cache.evict_cache(kGpu, kField, 10, 30.0), RDC_ST_NOT_FOUND);

@@ -1567,9 +1567,8 @@ rdc_status_t rdc_group_field_destroy(rdc_handle_t p_rdc_handle, rdc_field_grp_t 
  *
  *  @param[in] max_keep_age How long to keep data for fields in seconds: RDC
  *  returns no sample older than this, also before it drops the sample. 0 keeps
- *  no samples: each is dropped soon after it arrives. See max_keep_samples for
- *  how the limits of several watches of one field combine. It must be a finite
- *  number, 0 or more.
+ *  no samples. See max_keep_samples for how the limits of several watches of one
+ *  field combine. It must be a finite number, 0 or more.
  *
  *  @param[in] max_keep_samples Maximum number of samples to keep: a new sample
  *  drops the oldest one beyond the limit. 0 keeps no samples. To keep every
