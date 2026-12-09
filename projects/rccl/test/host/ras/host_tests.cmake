@@ -81,6 +81,7 @@ rccl_add_ras_micro_binary(rccl-UnitTestsMicroRasDiagnosticsNet ras-diagnostics-n
   SOURCES
     fakes/env_fakes.cc
     fakes/nccl_fakes.cc
+    fakes/os_fakes.cc
     fakes/ras_comms_fakes.cc
     fakes/ras_diag_net_fakes.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/ras/diagnostics_checks_common.cc)
