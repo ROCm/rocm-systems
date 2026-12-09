@@ -843,7 +843,8 @@ inline std::vector<TensorDmaLdsRange> tensor_dma_lds_ranges(const TensorDmaState
 /// store's LDS source bytes. A NULL descriptor has no elements and
 /// reports no LDS ranges; the emulator still counts it on TENSORcnt, which is an
 /// assumption rather than established hardware behavior.
-inline void report_issued_tensor_dma(Wavefront &wf, const TensorDmaState &state) {
+inline void report_issued_tensor_dma(const Instruction &inst, Wavefront &wf,
+                                     const TensorDmaState &state) {
   if (!wf.cu().observes_tensor_dma_issue()) {
     return;
   }
@@ -863,6 +864,7 @@ inline void report_issued_tensor_dma(Wavefront &wf, const TensorDmaState &state)
   wf.cu().report_tensor_dma_issue({
       .is_load = !state.store_from_lds,
       .lds_ranges = lds_ranges,
+      .instruction = &inst,
   });
 }
 
@@ -873,6 +875,10 @@ inline void report_completed_tensor_dma(const Instruction &inst, Wavefront &wf,
   }
 
   state.observation_reported = true;
+  // A load has now written its tile, including any zero fill, to LDS.
+  if (!state.store_from_lds) {
+    wf.cu().report_lds_destination_written(inst);
+  }
   if (!wf.cu().observes_tensor_dma_memory_access()) {
     return;
   }
@@ -1153,7 +1159,7 @@ util::Result execute_tensor_dma(Inst &inst, Wavefront &wf, bool store_from_lds) 
     }
     // Only a fresh instruction reaches this block: a deferred transfer resumes
     // from its retained state, so each instruction is reported once.
-    report_issued_tensor_dma(wf, *state);
+    report_issued_tensor_dma(inst, wf, *state);
     if (wf.instruction_execution_failed()) [[unlikely]] {
       return util::Result::failure();
     }
