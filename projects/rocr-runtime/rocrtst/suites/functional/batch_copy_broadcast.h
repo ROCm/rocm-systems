@@ -26,9 +26,11 @@ class BatchCopyBroadcastTest : public TestBase {
   virtual void DisplayResults() const;
   virtual void DisplayTestInfo(void);
 
-  /// @brief Broadcast to a misaligned destination pair (and an aligned one) on
-  /// one GPU through the batch copy API, and check the data. Skipped on gfx125+
-  /// (multicast packet) and when the GPU cannot broadcast at all.
+  /// @brief On every GPU that can serve a broadcast, broadcast through the
+  /// batch copy API to an aligned pair, a misaligned pair, and four
+  /// destinations whose second pair is misaligned, and check every
+  /// destination's data. Logs whether each GPU's expected route is the SDMA
+  /// broadcast packet, the only route on which the fall-back is exercised.
   void MisalignedDstFallsBackTest();
 };
 
