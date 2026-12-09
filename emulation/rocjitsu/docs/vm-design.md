@@ -47,6 +47,7 @@ SimulationEngine                           (simdojo - owns topology)
 └── Topology
     └── VirtualMachine                     (CompositeComponent - topology root)
         ├── SimulatedKfd driver_            (owned member, not a child component)
+        ├── PeerMemoryFabric ("fabric")        (VM-owned local peer transport)
         └── gpu[0..G] ("gpu0"..)           (CompositeComponent, one per GPU)
             ├── SoC ("soc")                 (owned, but its children were adopted
             │                                by the gpuN wrapper above, so it is
@@ -68,6 +69,14 @@ The `VirtualMachine` is a `simdojo::CompositeComponent` set as the topology root
 and it owns the simulated KFD alongside its SoCs. The simulation infrastructure
 (engine, topology, partitioning) is managed by `SimulationEngine`; the SoC
 represents the hardware being modeled.
+
+For unambiguous local ScaleUp or Infinity Fabric routes, the VM owns a
+`PeerMemoryFabric` child that carries admitted peer effects through Simdojo
+endpoints. Both link classes currently use unit-latency functional transport;
+this does not model hardware-specific Infinity Fabric timing. Executing those
+routes does not grant native XGMI discovery: explicit manifests still suppress
+KFD hive and XGMI metadata while the stock driver uses UC PCIe peer BAR
+mappings.
 
 ## Address spaces, translation, and backing
 
@@ -129,25 +138,48 @@ translation, TLB/MMU policy, CP, MES, SDMA, or memory-backing behavior.
 
 ### Translated PCI cache boundary
 
-The existing scalar, vector, and L2 caches are keyed by numeric VMID and virtual
-address, and L2 writeback targets `GpuMemory`. They are therefore valid only for
-the legacy compatibility binding today. Translated PCI/VFIO scalar and vector
-loads, stores, and atomics intentionally bypass those caches and operate through
-one `GpuVmAccess` snapshot per instruction. Contiguous lanes are still grouped
-into block accesses, and atomics use the backing's indivisible load and
-compare/exchange operations rather than synthesized read/write pairs.
+The legacy scalar, vector, and L2 cache entries use numeric VMIDs and virtual
+addresses. Translated PCI/VFIO vector loads can instead fill local cacheable
+lines through V$ and L2 when `query_translated_local_line()` confirms the
+backing, page-table policy, and line epoch. Their tags include the translated
+address-space identity and physical backing information, so an old binding or
+peer alias cannot reuse a local line. Translated scalar loads and atomics use
+the `GpuVmAccess` path; contiguous lanes are grouped into block accesses and
+atomics use the backing's indivisible operations. Translated stores also use
+`GpuVmAccess::write()` and advance the local line epoch rather than allocating
+a cache line. UC peer BAR traffic stays on the system/fabric path and does not
+fill this translated-local cache.
 
 The instruction cache is clean-only, so translated instruction fetch can use it
 safely: its tag includes the full address-space handle generation and
 translation epoch. Root replacement or slot reuse consequently misses without
 allowing stale code from the prior namespace to alias.
 
-This bypass is a safe intermediate state, not the final physical-cache model. A
-future translated data-cache implementation must key lines by physical
-backing/domain identity plus translated line address and retain the backing
-snapshot needed for eviction. Until that contract exists, routing translated
-data through the legacy caches would permit dirty lines from an old binding to
-write into a replacement backing and is prohibited.
+Translated-local lines are clean fills. Their backing identity and epoch checks
+prevent reuse after a mapping or coherence change; they do not turn a
+translated store into a dirty cache line that could write back to a replacement
+backing. Unsupported or uncacheable translations continue through
+`GpuVmAccess` without a translated-local fill.
+
+Each CU also has a bounded cache of decoded instructions. It checks the complete
+freshly fetched word window and VMID before reuse; it does not bypass instruction
+fetch or code-coherence checks. Ordinary memory instructions return to this cache
+only after synchronous writeback and wait-counter release. Retry and deferred
+completion retain exclusive ownership in the pipeline. Tensor DMA continuations
+and debugger execution do not use decoded reuse.
+
+Each CU keeps one slot for retired scalar memory state and one for retired
+vector memory state. Synchronous memory instructions can reuse these slots
+across different decodes. Retirement hides the state from observers, releases
+the VM snapshot and image-sampling state, and clears the transfer and request
+buffers. The next instruction takes exclusive ownership and resets all semantic
+fields to their constructor defaults before publishing new state.
+
+Each buffer can retain up to 4 KiB of capacity. The two scalar buffers and six
+vector buffers in these slots can therefore retain up to 32 KiB per CU in
+total. This excludes fixed state, decoded instructions and in-flight requests.
+Larger transfers still execute normally and release oversized buffers at
+retirement.
 
 ### SDMA queue execution
 
@@ -207,7 +239,7 @@ protocol-defined skipped extent, which the ring owner must bound against its rin
 and producer cursor. Ring ownership, VM snapshots, scheduling, consumer publication,
 and completion remain outside packet processors. Guest-controlled AQL validation failures are
 reported through the typed packet/admission result and fault only their queue;
-internal invariant violations remain exceptions.
+internal invariant violations are asserted.
 The firmware-free PM4 path supports the modeled compute-queue packet subset,
 rather than general PM4. MES maps its MQD and address space, but submits the
 queue through `GpuQueueRegistry` to a selected command processor. The binding
@@ -468,7 +500,7 @@ budget nor reconstructs the pool.
 
 One pool is shared by all CPs in an SoC, so retained worker counts do not
 multiply with the XCD count. Each submission owns its task index, results,
-exception state and worker join. A short pool mutex protects pending assignments
+and worker join. A short pool mutex protects pending assignments
 and worker ownership; it is released before CU execution. Simdojo's `num_threads`
 can therefore drive concurrent submissions from separate XCD partitions. With
 E engine threads and dispatch width D, at most E + D - 1 CU threads can execute
@@ -582,10 +614,41 @@ these bounds and fault-order rules. They are observed on gfx90a with
 the same way by extrapolation, including `s_buffer_atomic_cmpswap_x2`, whose
 bound covers its 8-byte memory element although SDATA holds 16 bytes.
 
+**Atomicity against the host.** Vector and scalar atomics on this L2 path, and
+PM4 `ATOMIC_MEM`, apply each update to the backing word as one hardware
+compare-exchange (`atomic_update()` in `vm/amdgpu/atomic_op.h`). On host-backed
+memory (KMD USERPTR, GTT and VRAM allocations) an update is therefore atomic
+against CPU atomics on the same word, not only against other simulated
+atomics. The exception is a word whose bytes map to two separate host ranges
+within one GPU page: it is updated in a local copy, atomically only with
+respect to the simulator. Translated-VM and SDMA atomics already use a
+compare-exchange loop on the backing. LDS atomics never touch host memory. An
+atomic lane whose address is not aligned to its size faults without updating
+memory; earlier lanes of a vector atomic apply.
+
 **Cache management instructions:**
 
 - `s_dcache_inv` / `s_dcache_inv_vol` — invalidate the L1 scalar cache
 - `s_gl1_inv` — invalidate the L1 vector cache
+
+### Cache tag storage and measured cost
+
+`CacheTag` is 96 bytes with translated-local backing and publication metadata,
+compared with 40 bytes before that policy was added. A 64-set, four-way L1
+therefore stores 24 KiB of tags instead of 10 KiB, including when it does not
+use the extra fields. The inline metadata avoids a side-table lookup and
+allocation on fills, hits, and eviction.
+
+On 2026-11-09, a Release `-O3` build with amdclang++ 23 ran the existing
+`L2CacheBenchmark.ScalarL1Hit` and `L2CacheBenchmark.VectorL1Hit` tests on one
+pinned CPU of a Ryzen Threadripper PRO 9985WX. Five alternating runs after a
+warmup gave median times of 6.518 and 8.726 ns/access on the pre-PR base
+`b4b55168e84`, versus 18.285 and 22.680 ns/access on the parent branch.
+These end-to-end hit tests include the PR's new admission and coherence paths;
+their difference cannot be attributed to tag size alone. They establish a
+cache-heavy regression to profile before claiming that the shared layout has
+no throughput cost. Reproduce the check with the two GTest filters above in
+matching Release builds, running each binary serially on the same CPU.
 
 ### Transaction observation boundaries
 
@@ -685,6 +748,20 @@ external submissions.
 
 ---
 
+### CDNA5 named-barrier wakeups
+
+`S_WAKEUP_BARRIER` targets peers in the issuer's workgroup. Sleeping recipients
+wake immediately, and awake recipients receive one credit for a later sleep.
+A positive ID selects peers associated with that named barrier. ID zero
+selects peers without a named association.
+
+The CDNA5 ISA also allows an unjoined wave to receive a named wake. It
+specifies that `S_BARRIER_SIGNAL` changes the barrier count without recording
+the signaler's identity. When a positive-ID wake could change an unassociated
+peer's sleep or credit, the VM reports an unsupported instruction before
+changing any peer. A peer that is already awake with a credit can keep it
+under either interpretation.
+
 ## Simulation Integration
 
 The hardware hierarchy plugs into simdojo's `SimulationEngine` directly. The C
@@ -753,23 +830,24 @@ ROCm application
 | `GET_VERSION` | `get_version_ioctl` | Returns the implemented KFD UAPI version 1.18; the shared header describes 1.19, whose metadata-ring queue creation is unsupported |
 | `GET_PROCESS_APERTURES_NEW` | `get_process_apertures_ioctl` | Returns `gpu_apertures(ordinal)` — LDS/scratch shifted by `kApertureStride` per GPU, with per-instance `gpu_id` |
 | `ACQUIRE_VM` | `acquire_vm_ioctl` | No-op (VM is always acquired) |
-| `ALLOC_MEMORY_OF_GPU` | `alloc_memory_ioctl` | Allocates host memory, assigns GPU VA from a linear bump allocator |
-| `FREE_MEMORY_OF_GPU` | `free_memory_ioctl` | Frees host memory, removes VA mapping |
-| `MAP_MEMORY_TO_GPU` / `UNMAP` | map/unmap ioctls | No-op (host pointers serve as GPU VAs) |
+| `ALLOC_MEMORY_OF_GPU` | `alloc_memory_ioctl` | Allocates fixed-size backing and assigns a GPU VA, with owner and backing lifetime tracked separately |
+| `FREE_MEMORY_OF_GPU` | `free_memory_ioctl` | Retires the allocation's grants and mappings, then releases its backing after outstanding users finish |
+| `MAP_MEMORY_TO_GPU` / `UNMAP` | map/unmap ioctls | Publish or retire counted per-device grants consulted by the GPU VM and fabric; peer VRAM maps also require a reachable owner route, so a GPU VA alone does not admit peer access |
 | `CREATE_QUEUE` | `create_queue_ioctl` | Registers an AQL ring with the CP; deferred until doorbell page is mapped |
 | `DESTROY_QUEUE` | `destroy_queue_ioctl` | Unregisters the ring from the CP |
-| `CREATE_EVENT` | `create_event_ioctl` | Allocates a slot in the memfd-backed signal page |
+| `CREATE_EVENT` | `create_event_ioctl` | Allocates a slot in the shared signal page |
 | `DESTROY_EVENT` | `destroy_event_ioctl` | Removes event slot; wakes any WAIT_EVENTS callers |
 | `SET_EVENT` | `set_event_ioctl` | Marks slot non-zero with `memory_order_release`; notifies waiters |
 | `WAIT_EVENTS` | `wait_events_ioctl` | Waits up to 100ms then returns; simulates `wake_up_interruptible` |
 
 ### Signal event page
 
-libhsakmt expects a memfd-backed page at the KFD mmap offset
+libhsakmt expects a shared backing page at the KFD mmap offset
 `KFD_MMAP_TYPE_EVENTS | gpu_id`. Each 64-bit slot corresponds to one
 `event_id`. libhsakmt polls `signal_page[event_id]` directly; non-zero means
 the event is pending. `close()` sets all slots to 1 to unblock any polling
-threads during shutdown.
+threads during shutdown. The backing is a memfd when file sizing and xattrs
+are available, or a keeper token otherwise.
 
 ---
 

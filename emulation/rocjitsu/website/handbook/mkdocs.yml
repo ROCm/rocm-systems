@@ -78,10 +78,12 @@ nav:
       - Python execution API: python-api.md
       - Configuration: configuration.md
       - Two-node RCCL NET smoke: rccl-scaleout.md
+      - Same-host pod RCCL gate: same-host-pod-rccl-gate.md
       - Race detection: race-detector.md
       - Native LDS ConSan: consan.md
       - GPU debugging: rocgdb-debugging.md
       - Benchmarking: benchmarking.md
+      - Statistics: statistics.md
       - Benchmark runner setup: benchmark-runner-setup.md
       - QEMU VFIO-user compute: qemu-vfio.md
       - Vulkan compute: vulkan-compute.md
@@ -89,7 +91,9 @@ nav:
       - ISA diagnostics: isa-diagnostics.md
   - Developer guide:
       - Architecture: architecture.md
-      - Arithmetic library: arith-design.md
+      - rj-cpu and SIMD dispatch: cpu-design.md
+      - rj-arith library: arith-design.md
+      - rj-array library: array-design.md
       - KFD and GEM backing: memory-backing.md
       - Code style: style.md
       - Simulation engine: simdojo.md
@@ -99,6 +103,7 @@ nav:
       - DBT guest mode: rocjitsu_dbt_guest.md
       - Binary instrumentation: dbi-design.md
       - Instrumentation overview: dbi-overview.md
+      - Fault injection: fault-injection.md
       - Execution plugins: plugins.md
       - ISA code generation: codegen.md
       - ISA target providers: isa-target-providers.md

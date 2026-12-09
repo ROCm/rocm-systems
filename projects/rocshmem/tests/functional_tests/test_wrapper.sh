@@ -136,6 +136,11 @@ echo "Test: $TEST_NAME (Launcher: $LAUNCHER_MODE, Backend: $BACKEND, Executable:
 # Host non-MPI IPC tests require IPC backend
 if [[ "$BACKEND" == "ro" || "$BACKEND" == "gda" ]]; then
     case "$TEST_NAME" in
+        host_putmem_signal_*)
+            # Host put-with-signal is verbs-only: it runs on gda with
+            # ROCSHMEM_HOST_TRANSPORT=verbs and is not part of the IPC-only host
+            # suite, so it must not be skipped here.
+            ;;
         host_putmem_*|host_getmem_*|host_amo_*|host_ctx_*|host_int_*)
             echo "Skip: $TEST_NAME (host non-MPI IPC tests require IPC backend)"
             exit $SKIP_CODE
@@ -221,16 +226,6 @@ if [[ "$BACKEND" == "ro" ]]; then
     case "$TEST_NAME" in
         flood_*)
             echo "Skip: $TEST_NAME (AIROCSHMEM-324: RO flood tests fail in UCX)"
-            exit $SKIP_CODE
-            ;;
-    esac
-fi
-
-# AIROCSHMEM-418: fence tests not supported on RO
-if [[ "$BACKEND" == "ro" ]]; then
-    case "$TEST_NAME" in
-        fence_*)
-            echo "Skip: $TEST_NAME (AIROCSHMEM-418: fence tests not supported on RO)"
             exit $SKIP_CODE
             ;;
     esac

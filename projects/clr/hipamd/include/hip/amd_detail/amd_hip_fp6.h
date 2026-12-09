@@ -7,6 +7,21 @@
 #ifndef _HIP_INCLUDE_HIP_AMD_DETAIL_HIP_FP6_H_
 #define _HIP_INCLUDE_HIP_AMD_DETAIL_HIP_FP6_H_
 
+// hiprtc concatenates the headers verbatim, with amd_hip_fp8.h ahead of this
+// one, so the include must not be left in the generated runtime header.
+#if !defined(__HIPCC_RTC__)
+#include "amd_hip_fp8.h"  // __hip_fp8*_storage_t
+#endif
+typedef __hip_fp8_storage_t __hip_fp6_storage_t;
+typedef __hip_fp8x2_storage_t __hip_fp6x2_storage_t;
+typedef __hip_fp8x4_storage_t __hip_fp6x4_storage_t;
+typedef enum __hip_fp6_interpretation_t {
+  __HIP_E3M2 = 0,
+  __HIP_E2M3 = 1,
+} __hip_fp6_interpretation_t;
+
+#if defined(__cplusplus)
+
 #if defined(__HIPCC_RTC__)
 #define __FP6_HOST_DEVICE__ __device__
 #define __FP6_HOST_DEVICE_STATIC__ __FP6_HOST_DEVICE__ static
@@ -19,18 +34,9 @@
 #include "amd_hip_ocp_host.hpp"
 #endif  // __HIPCC_RTC__
 
-typedef __hip_fp8_storage_t __hip_fp6_storage_t;
-typedef __hip_fp8x2_storage_t __hip_fp6x2_storage_t;
-typedef __hip_fp8x4_storage_t __hip_fp6x4_storage_t;
-
 static_assert(sizeof(__hip_fp6_storage_t[4]) == sizeof(__hip_uint32_t), "");
 static_assert(sizeof(__hip_fp6x2_storage_t[2]) == sizeof(__hip_uint32_t), "");
 static_assert(sizeof(__hip_fp6x4_storage_t[2]) == sizeof(__hip_uint64_t), "");
-
-enum __hip_fp6_interpretation_t {
-  __HIP_E3M2 = 0, /**< FP6 E3M2 Type*/
-  __HIP_E2M3 = 1, /**< FP6 E2M3 Type */
-};
 
 // Note: Ignore rounding input on AMD GPUs for now. At the moment AMD GPUs do not support rounding
 // modes, all the inputs are rounded to nearest or use an input to do stochastic rounding.
@@ -87,8 +93,9 @@ __FP6_HOST_DEVICE_STATIC__ __hip_fp6x2_storage_t __hip_cvt_bfloat16raw2_to_fp6x2
   } u{0};
 #if HIP_ENABLE_GFX950_OCP_BUILTINS
   __amd_bf16x32_storage_t in{};
-  in[0] = internal::hipbf16_to_bf16(x.x);
-  in[1] = internal::hipbf16_to_bf16(x.y);
+  const auto bf16x2 = internal::hipbf162_to_bf16x2(x);
+  in[0] = bf16x2[0];
+  in[1] = bf16x2[1];
   __amd_fp6x32_storage_t out{};
   if (fp6_interpretation == __HIP_E2M3) {
     if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_cvt_scalef32_pk32_fp6_bf16))
@@ -97,12 +104,14 @@ __FP6_HOST_DEVICE_STATIC__ __hip_fp6x2_storage_t __hip_cvt_bfloat16raw2_to_fp6x2
     if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_cvt_scalef32_pk32_bf6_bf16))
       out = __builtin_amdgcn_cvt_scalef32_pk32_bf6_bf16(in, 1.0f /* scale */);
   }
-  u.ui32 = out[0];
+  u.ui32 = out[0] & 0x3Fu;
+  u.ui32 |= ((out[0] & 0xFC0u) << 2);
   return u.fp6x2[0];
 #elif HIP_ENABLE_GFX1250_OCP_BUILTINS
   __amd_bf16x16_storage_t in{};
-  in[0] = internal::hipbf16_to_bf16(x.x);
-  in[1] = internal::hipbf16_to_bf16(x.y);
+  const auto bf16x2 = internal::hipbf162_to_bf16x2(x);
+  in[0] = bf16x2[0];
+  in[1] = bf16x2[1];
   __amd_fp6x16_storage_t out{};
   if (fp6_interpretation == __HIP_E2M3) {
     if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_cvt_scalef32_pk16_fp6_bf16))
@@ -111,7 +120,8 @@ __FP6_HOST_DEVICE_STATIC__ __hip_fp6x2_storage_t __hip_cvt_bfloat16raw2_to_fp6x2
     if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_cvt_scalef32_pk16_bf6_bf16))
       out = __builtin_amdgcn_cvt_scalef32_pk16_bf6_bf16(in, 1.0f /* scale */);
   }
-  u.ui32 = out[0];
+  u.ui32 = out[0] & 0x3Fu;
+  u.ui32 |= ((out[0] & 0xFC0u) << 2);
   return u.fp6x2[0];
 #else
   if (fp6_interpretation == __HIP_E2M3) {
@@ -347,9 +357,9 @@ __FP6_HOST_DEVICE_STATIC__ __half_raw __hip_cvt_fp6_to_halfraw(
 #else
   using namespace fcbx;
   if (fp6_interpretation_t == __HIP_E2M3) {
-    ret.data = __amd_fp16_storage_t{to_float<__amd_fp16_storage_t, Encoding::E2M3, true>(x, 0)};
+    ret = internal::f16_to_halfraw(to_float<__amd_fp16_storage_t, Encoding::E2M3, true>(x, 0));
   } else if (fp6_interpretation_t == __HIP_E3M2) {
-    ret.data = __amd_fp16_storage_t{to_float<__amd_fp16_storage_t, Encoding::E3M2, true>(x, 0)};
+    ret = internal::f16_to_halfraw(to_float<__amd_fp16_storage_t, Encoding::E3M2, true>(x, 0));
   }
 #endif
   return ret;
@@ -386,13 +396,13 @@ __FP6_HOST_DEVICE_STATIC__ __half2_raw __hip_cvt_fp6x2_to_halfraw2(
 #else
   using namespace fcbx;
   if (fp6_interpretation_t == __HIP_E2M3) {
-    ret.data =
+    ret = internal::f16x2_to_halfraw2(
         __amd_fp16x2_storage_t{to_float<__amd_fp16_storage_t, Encoding::E2M3, true>(x & 0xFFu, 0),
-                               to_float<__amd_fp16_storage_t, Encoding::E2M3, true>(x >> 8, 0)};
+                               to_float<__amd_fp16_storage_t, Encoding::E2M3, true>(x >> 8, 0)});
   } else if (fp6_interpretation_t == __HIP_E3M2) {
-    ret.data =
+    ret = internal::f16x2_to_halfraw2(
         __amd_fp16x2_storage_t{to_float<__amd_fp16_storage_t, Encoding::E3M2, true>(x & 0xFFu, 0),
-                               to_float<__amd_fp16_storage_t, Encoding::E3M2, true>(x >> 8, 0)};
+                               to_float<__amd_fp16_storage_t, Encoding::E3M2, true>(x >> 8, 0)});
   }
 #endif
   return ret;
@@ -941,4 +951,5 @@ struct __hip_fp6x4_e3m2 {
 #endif  // !defined(__HIP_NO_FP6_CONVERSION_OPERATORS__)
 };
 
+#endif  // defined(__cplusplus)
 #endif  // _HIP_INCLUDE_HIP_AMD_DETAIL_HIP_FP6_H_

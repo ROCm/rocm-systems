@@ -41,9 +41,11 @@ typedef enum rj_vm_mode_t {
   /// Topology and driver are not initialized — the caller drives the
   /// simulation via rj_vm_step or rj_vm_run.
   RJ_VM_MODE_DEFAULT = 0,
-  /// @brief Single-process serving (LD_PRELOAD interposer). Engine runs
-  /// indefinitely, topology is generated, and the driver is opened so that
-  /// a host runtime (e.g., ROCR) can issue ioctls through the interposer.
+  /// @brief Single-process serving through the C API or LD_PRELOAD interposer.
+  /// Topology is generated, the driver is opened for in-process KFD commands,
+  /// and the engine's tick limit is removed. Creation does not start execution:
+  /// a C API host drives the engine through rj_vm_step or rj_vm_run.
+  /// The interposer is not required for C API use.
   RJ_VM_MODE_LOCAL = 1,
   /// @brief Multi-process serving (daemon). Same as LOCAL, plus all GPU
   /// allocations have shareable backing handles (memfds or opaque tokens)
@@ -191,22 +193,27 @@ RJ_API_EXPORT rj_status_t rj_vm_create_from_string_for_node(const char *json, co
 /// enable plugins without linking the simulator's C++ ABI. Call after
 /// rj_vm_create / rj_vm_create_from_string; repeated calls are allowed before
 /// the first rj_vm_step or rj_vm_run. A config with
-/// no `plugins` attaches an empty group (near-zero overhead). Plugin load
-/// failures are best-effort unless the config sets the top-level
+/// no `plugins` clears the user plugins; the built-in statistics adapter remains
+/// active when execution metrics are selected. Plugin load failures are
+/// best-effort unless the config sets the top-level
 /// `require_all_plugins` boolean to true. This function must complete before the
 /// first rj_vm_step or rj_vm_run call and must not overlap either call; that
 /// ordering keeps plugin initialization and replacement outside the
 /// simulation-callback interval. Admission failures preserve the installed group
-/// and its active state. Exceptions during shutdown, replacement, or initialization
+/// and its active state. Register-hazard observers require ordinary wait checking
+/// enabled and XCNT checking disabled on every CU.
+/// Exceptions during shutdown, replacement, or initialization
 /// are translated to errors without a state-preservation guarantee. To reconfigure
 /// a single-instance plugin such as Perfsim, first pass an empty string to remove
-/// the installed group, then load the new config. This removes the old group
-/// before the replacement is validated; a rejected replacement leaves no plugins.
+/// the user plugins, then load the new config. This removes the old user plugins
+/// before the replacement is validated; a rejected replacement leaves no user
+/// plugins, while the selected built-in statistics adapter remains active.
 /// @param[in] vm VM handle from rj_vm_create / rj_vm_create_from_string.
 /// @param[in] config_json The full config-file JSON containing the plugin
 ///            configuration; it may differ from the text used to create the VM.
-///            Never NULL. An empty string removes all installed plugins; a non-empty
-///            config must be a JSON object.
+///            Never NULL. An empty string removes the user plugins while retaining
+///            the built-in statistics adapter when execution metrics are selected.
+///            A non-empty config must be a JSON object.
 /// @param[in] plugin_dir Trusted directory to load plugin shared objects from
 ///            by explicit path — required in daemon mode, where the process is
 ///            not re-exec'd and cannot rely on a launcher-populated
@@ -237,13 +244,27 @@ RJ_API_EXPORT void rj_vm_retain(rj_vm_t *vm);
 /// @param[in] vm VM handle (may be NULL, in which case this is a no-op).
 RJ_API_EXPORT void rj_vm_release(rj_vm_t *vm);
 
-/// @brief Mark a VM for destruction.
+/// @brief Close all processes and mark a VM for destruction only on success.
+///
+/// @details The host must first stop and join an asynchronous rj_vm_run call.
+/// If a final process writeback fails, the VM, plugins, and reference-count
+/// state remain intact. The caller retains the same handle and may retry.
+/// @param[in] vm VM to destroy (may be NULL).
+/// @retval ROCJITSU_STATUS_SUCCESS All process closes completed and the VM was
+/// marked for destruction.
+/// @retval ROCJITSU_STATUS_ERROR A process close failed; errno holds the driver
+/// error and the handle remains valid for retry.
+RJ_API_EXPORT rj_status_t rj_vm_destroy_checked(rj_vm_t *vm);
+
+/// @brief Compatibility wrapper for rj_vm_destroy_checked.
 ///
 /// @details If the reference count is already 0, frees immediately. Otherwise,
 /// the VM is freed when the last rj_vm_release drops the reference count to 0.
 /// No rj_vm_step or rj_vm_run call may be active. An asynchronous host must call
 /// rj_vm_request_exit and wait for rj_vm_run to return before destroying the VM;
-/// this ensures plugin shutdown cannot overlap simulation callbacks.
+/// this ensures plugin shutdown cannot overlap simulation callbacks. If final
+/// process close fails, this void wrapper retains the VM and logs a diagnostic;
+/// callers that need completion or retry must use rj_vm_destroy_checked.
 /// @param[in] vm VM to destroy (may be NULL).
 RJ_API_EXPORT void rj_vm_destroy(rj_vm_t *vm);
 
@@ -328,12 +349,19 @@ RJ_API_EXPORT rj_status_t rj_vm_device_open(rj_vm_t *vm, rj_client_pid_t client_
 /// @brief Close a specific KFD process by ID.
 /// @param[in] vm VM handle.
 /// @param[in] process_id The process ID to close (0 closes the local process).
+/// @return ROCJITSU_STATUS_SUCCESS on completion, or ROCJITSU_STATUS_ERROR with
+/// errno set to the driver's failure code. A failed final close remains retryable
+/// with the same process ID while the VM remains alive.
 RJ_API_EXPORT rj_status_t rj_vm_device_close(rj_vm_t *vm, uint32_t process_id);
 
 /// @brief Close every registered KFD process, waking any parked event waiters.
 /// @details Daemon-teardown helper: closes all live processes so client threads
-/// blocked in an infinite-timeout WAIT_EVENTS unblock and can be joined.
+/// blocked in an infinite-timeout WAIT_EVENTS unblock and can be joined. It also
+/// retries pending final closes and reports the first failure after visiting all
+/// processes.
 /// @param[in] vm VM handle.
+/// @return ROCJITSU_STATUS_SUCCESS when all closes complete, or
+/// ROCJITSU_STATUS_ERROR with errno set to the first driver's failure code.
 RJ_API_EXPORT rj_status_t rj_vm_close_all_devices(rj_vm_t *vm);
 
 /// @brief Map device memory (local mode).
@@ -347,9 +375,13 @@ RJ_API_EXPORT rj_status_t rj_vm_device_map_as(rj_vm_t *vm, uint32_t process_id, 
 /// @brief Unmap device memory (local mode).
 /// @param[in] vm VM handle.
 /// @param[in] unmap Unmapping descriptor.
+/// @return ROCJITSU_STATUS_SUCCESS on completion, or ROCJITSU_STATUS_ERROR with
+/// errno from the driver when unmapping fails.
 RJ_API_EXPORT rj_status_t rj_vm_device_unmap(rj_vm_t *vm, rj_vm_unmap_t *unmap);
 
 /// @brief Unmap device memory for a specific process (daemon mode).
+/// @return ROCJITSU_STATUS_SUCCESS on completion, or ROCJITSU_STATUS_ERROR with
+/// errno from the driver when unmapping fails.
 RJ_API_EXPORT rj_status_t rj_vm_device_unmap_as(rj_vm_t *vm, uint32_t process_id,
                                                 rj_vm_unmap_t *unmap);
 
@@ -415,6 +447,12 @@ RJ_API_EXPORT rj_status_t rj_vm_get_shared_mem_as(rj_vm_t *vm, uint32_t process_
 /// map_errno contains the host error.
 /// @retval ROCJITSU_STATUS_INVALID_ARGUMENT map is NULL.
 RJ_API_EXPORT rj_status_t rj_vm_map_shared_mem(rj_handle_t handle, rj_vm_map_t *map);
+/// @brief Duplicate a process backing handle for transfer to another process.
+/// @details The caller owns and must close a nonnegative handle. Returns
+/// ROCJITSU_STATUS_SUCCESS with -1 in @p handle when no backing exists, or
+/// ROCJITSU_STATUS_ERROR with -1 when duplication fails.
+RJ_API_EXPORT rj_status_t rj_vm_dup_shared_mem_as(rj_vm_t *vm, uint32_t process_id, int64_t offset,
+                                                  rj_handle_t *handle);
 
 /// @brief Request the simulation engine to stop.
 ///

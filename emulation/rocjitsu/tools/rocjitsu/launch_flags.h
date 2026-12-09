@@ -23,8 +23,9 @@ public:
       : ucli::Flag(std::move(info)), requirement_(std::move(requirement)) {}
   const std::string &value() const { return value_; }
   util::Result set_value(std::string value, util::DiagnosticEmitter diagnostic) {
-    if (value.empty())
+    if (value.empty()) {
       return diagnostic.emit() << requirement_;
+    }
     value_ = std::move(value);
     return util::Result::success();
   }
@@ -44,16 +45,18 @@ public:
       : ucli::Flag(std::move(info)), requirement_(std::move(requirement)) {}
   const std::vector<std::string> &values() const { return values_; }
   util::Result add_value(std::string value, util::DiagnosticEmitter diagnostic) {
-    if (value.empty())
+    if (value.empty()) {
       return diagnostic.emit() << requirement_;
+    }
     values_.push_back(std::move(value));
     return util::Result::success();
   }
   std::string format_value() const override {
     std::string text;
     for (const std::string &value : values_) {
-      if (!text.empty())
+      if (!text.empty()) {
         text += ",";
+      }
       text += value;
     }
     return text;
@@ -74,8 +77,9 @@ public:
       : ucli::Flag(std::move(info)), maximum_(maximum) {}
   std::optional<uint32_t> value() const { return value_; }
   util::Result set_value(std::optional<uint32_t> value, util::DiagnosticEmitter diagnostic) {
-    if (value && *value > maximum_)
+    if (value && *value > maximum_) {
       return diagnostic.emit() << "expected an unsigned integer at most " << maximum_;
+    }
     value_ = value;
     return util::Result::success();
   }
@@ -84,10 +88,12 @@ public:
 private:
   util::Result parse_value(std::string_view text, util::DiagnosticEmitter diagnostic) override {
     auto parsed = ucli::parse_uint(text, diagnostic);
-    if (parsed.failed())
+    if (parsed.failed()) {
       return util::Result::failure();
-    if (parsed.value() > maximum_)
+    }
+    if (parsed.value() > maximum_) {
       return diagnostic.emit() << "expected an unsigned integer at most " << maximum_;
+    }
     return set_value(static_cast<uint32_t>(parsed.value()), diagnostic);
   }
   std::optional<uint32_t> value_;
@@ -107,14 +113,16 @@ public:
   util::Result set_value(std::optional<config::WaitChecking> value,
                          util::DiagnosticEmitter diagnostic) {
     if (value && *value != config::WaitChecking::Off && *value != config::WaitChecking::On &&
-        *value != config::WaitChecking::All)
+        *value != config::WaitChecking::All) {
       return diagnostic.emit() << "requires on, off, or all";
+    }
     value_ = value;
     return util::Result::success();
   }
   std::string format_value() const override {
-    if (!value_)
+    if (!value_) {
       return "unset";
+    }
     switch (*value_) {
     case config::WaitChecking::Off:
       return "off";
@@ -129,8 +137,9 @@ public:
 private:
   util::Result parse_value(std::string_view text, util::DiagnosticEmitter diagnostic) override {
     const auto value = config::parse_wait_checking(text);
-    if (!value)
+    if (!value) {
       return diagnostic.emit() << "requires on, off, or all";
+    }
     return set_value(value, diagnostic);
   }
   std::optional<config::WaitChecking> value_;
@@ -139,8 +148,12 @@ private:
 struct LaunchFlags {
   std::shared_ptr<rjtools::NonEmptyStringFlag> config =
       std::make_shared<rjtools::NonEmptyStringFlag>(
-          ucli::FlagInfo{"--config", {}, "Simulation config JSON (required)"},
-          "requires a nonempty path");
+          ucli::FlagInfo{
+              "--config", {}, "Simulation config JSON. Cannot be combined with --profile"},
+          "requires a value");
+  std::shared_ptr<rjtools::NonEmptyStringFlag> profile =
+      std::make_shared<rjtools::NonEmptyStringFlag>(
+          ucli::FlagInfo{"--profile", {}, "Bundled profile config to run"}, "requires a value");
   std::shared_ptr<rjtools::NonEmptyStringFlag> node = std::make_shared<rjtools::NonEmptyStringFlag>(
       ucli::FlagInfo{
           "--node",
@@ -160,6 +173,35 @@ struct LaunchFlags {
           {},
           "Override wait checks: off disables checks, on enables ordinary checks, and all includes "
           "gfx1250 XCNT checks. Not available with --attach"});
+  std::shared_ptr<rjtools::NonEmptyStringFlag> exec_mode =
+      std::make_shared<rjtools::NonEmptyStringFlag>(
+          ucli::FlagInfo{
+              "--exec-mode", {}, "Override exec_mode for this launch: functional or clocked"},
+          "requires functional or clocked");
+  std::shared_ptr<rjtools::StringListFlag> plugin = std::make_shared<rjtools::StringListFlag>(
+      ucli::FlagInfo{"--plugin",
+                     {},
+                     "Require an execution plugin for this launch; config entries provide defaults",
+                     ucli::ValueMode::Required,
+                     "NAME"},
+      "requires a plugin name");
+  std::shared_ptr<rjtools::OptionalUInt32Flag> gpus_per_node =
+      std::make_shared<rjtools::OptionalUInt32Flag>(
+          ucli::FlagInfo{"--gpus-per-node", {}, "Override the emulated GPU count for this launch"});
+  std::shared_ptr<rjtools::StringListFlag> option = std::make_shared<rjtools::StringListFlag>(
+      ucli::FlagInfo{"--option",
+                     {"-o"},
+                     "Override one top-level config value",
+                     ucli::ValueMode::Required,
+                     "KEY=VALUE"},
+      "requires KEY=VALUE");
+  std::shared_ptr<ucli::BoolFlag> bit_exact = std::make_shared<ucli::BoolFlag>(
+      ucli::FlagInfo{"--bit-exact",
+                     {},
+                     "Prefer bit-exact CPU arithmetic for instructions handled by rj-arith, "
+                     "allowing approximate fallback where unsupported (bit_exact_best_effort). "
+                     "Overrides JSON when enabled. Not available with --attach or hardware DBT",
+                     ucli::ValueMode::Switch});
   std::shared_ptr<ucli::BoolFlag> thread_budget_table = std::make_shared<ucli::BoolFlag>(
       ucli::FlagInfo{"--thread-budget-table",
                      {},
@@ -170,8 +212,48 @@ struct LaunchFlags {
                      {},
                      "Run a daemon, optionally launching an application",
                      ucli::ValueMode::Switch});
-  std::shared_ptr<ucli::BoolFlag> attach = std::make_shared<ucli::BoolFlag>(ucli::FlagInfo{
-      "--attach", {}, "Attach the application to a running daemon", ucli::ValueMode::Switch});
+  std::shared_ptr<rjtools::NonEmptyStringFlag> attach =
+      std::make_shared<rjtools::NonEmptyStringFlag>(
+          ucli::FlagInfo{"--attach",
+                         {},
+                         "Attach the application to a running daemon target",
+                         ucli::ValueMode::Required,
+                         "id_or_path"},
+          "requires an attach target");
+  std::shared_ptr<ucli::BoolFlag> fabric_effect_trace = std::make_shared<ucli::BoolFlag>(
+      ucli::FlagInfo{"--fabric-effect-trace",
+                     {},
+                     "Capture bounded directed GPU fabric effects in daemon or VFIO server mode",
+                     ucli::ValueMode::Switch});
+  std::shared_ptr<rjtools::StringListFlag> env = std::make_shared<rjtools::StringListFlag>(
+      ucli::FlagInfo{"--env",
+                     {},
+                     "Add or replace an environment variable for the launched app",
+                     ucli::ValueMode::Required,
+                     "KEY=VALUE"},
+      "requires KEY=VALUE");
+  std::shared_ptr<ucli::BoolFlag> clear_env_vars = std::make_shared<ucli::BoolFlag>(
+      ucli::FlagInfo{"--clear-env-vars",
+                     {},
+                     "Start the launched app with a clean environment",
+                     ucli::ValueMode::Switch});
+  std::shared_ptr<rjtools::NonEmptyStringFlag> workdir =
+      std::make_shared<rjtools::NonEmptyStringFlag>(
+          ucli::FlagInfo{"--workdir",
+                         {},
+                         "Run the launched app from this directory",
+                         ucli::ValueMode::Required,
+                         "DIR"},
+          "requires a directory");
+  std::shared_ptr<ucli::BoolFlag> gdb = std::make_shared<ucli::BoolFlag>(
+      ucli::FlagInfo{"--gdb", {}, "Run the launched app under rocgdb", ucli::ValueMode::Switch});
+  std::shared_ptr<rjtools::StringListFlag> gdb_ex = std::make_shared<rjtools::StringListFlag>(
+      ucli::FlagInfo{"--gdb-ex",
+                     {},
+                     "Add a rocgdb command before the program",
+                     ucli::ValueMode::Required,
+                     "CMD"},
+      "requires a command");
   std::shared_ptr<rjtools::StringListFlag> vfio_socket = std::make_shared<rjtools::StringListFlag>(
       ucli::FlagInfo{
           "--vfio-socket",
@@ -197,12 +279,18 @@ struct LaunchFlags {
   util::Result register_flags(ucli::Command &command, util::DiagnosticEmitter diagnostic) const {
     if (command
             .add_flags("Simulation configuration",
-                       {config, node, cpu_thread_budget, wait_checking, thread_budget_table},
+                       {config, profile, node, exec_mode, plugin, gpus_per_node, cpu_thread_budget,
+                        wait_checking, bit_exact, option, thread_budget_table},
                        diagnostic)
             .failed() ||
-        command.add_flags("Launch modes", {daemon, attach, vfio_socket, vfio_ready_fd}, diagnostic)
-            .failed())
+        command
+            .add_flags("Launch modes",
+                       {daemon, attach, fabric_effect_trace, env, clear_env_vars, workdir, gdb,
+                        gdb_ex, vfio_socket, vfio_ready_fd},
+                       diagnostic)
+            .failed()) {
       return util::Result::failure();
+    }
     return command.add_flags("Information", {check_vfio_user, version, help}, diagnostic);
   }
 };

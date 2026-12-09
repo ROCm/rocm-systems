@@ -14,12 +14,13 @@
 #include "common/validation.h"
 #include "conversion/conversion32.h"
 #include "conversion/float_conversion.h"
+#include "fp/rounding_status.h"
 #include "rj_arith/detail/rj_arith_scalar.h"
+#include "scalar/gfx1150_policy.h"
 
 #include <stdint.h>
 
 namespace {
-
 enum class Convert {
   SignedToFloat,
   UnsignedToFloat,
@@ -32,21 +33,48 @@ enum class Convert {
 };
 
 // Convert a scalar FP value. Reject invalid controls before changing outputs.
-template <Convert Op>
+template <Convert Op, bool LegacyNaN = false>
 int run(uint64_t flags, uint32_t mode, uint32_t *d, uint32_t a, uint32_t b = 0) {
-  if (int error = rocjitsu::arith::validate(
-          flags, mode, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
+  // These conversions round once into the destination; directed rounding uses the VALU
+  // integer models and nearest-even the native or software conversion.
+  constexpr bool rounded =
+      Op == Convert::SignedToFloat || Op == Convert::UnsignedToFloat || Op == Convert::FloatToHalf;
+  if (int error = rocjitsu::arith::validate(flags, mode,
+                                            RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                                                RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                                                (rounded ? RJ_ARITH_FP_ROUND_MASK : 0))) {
     return error;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
-  constexpr bool from_integer = Op == Convert::SignedToFloat || Op == Convert::UnsignedToFloat;
-  if constexpr (from_integer) {
-    if constexpr (Op == Convert::SignedToFloat) {
-      *d = rocjitsu::arith::as_bits(float(rocjitsu::arith::extend_integer<32, true>(a)));
+  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  if constexpr (Op == Convert::SignedToFloat || Op == Convert::UnsignedToFloat) {
+    constexpr auto convert = Op == Convert::SignedToFloat
+                                 ? rocjitsu::arith::Conversion32::SignedToFloat
+                                 : rocjitsu::arith::Conversion32::UnsignedToFloat;
+    // Native conversion rounds to nearest even, given default host FP state.
+    if (rounding) {
+      *d = rocjitsu::arith::conversion_detail::convert32<convert>(a, flags, 0);
     } else {
-      *d = rocjitsu::arith::as_bits(float(a));
+      *d = rocjitsu::arith::as_bits(Op == Convert::SignedToFloat ? float(int32_t(a)) : float(a));
+    }
+  } else if constexpr (Op == Convert::FloatToHalf) {
+    if (rounding) {
+      *d =
+          rocjitsu::arith::conversion_detail::convert16<rocjitsu::arith::Conversion16::FloatToHalf>(
+              a, flags, 0);
+    } else {
+      uint32_t x =
+          (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) && !(a & 0x7f800000) ? a & 0x80000000 : a;
+      if (!LegacyNaN && (x & 0x7fffffff) > 0x7f800000) {
+        x |= 0x400000;
+      }
+      uint32_t result =
+          rocjitsu::arith::float_to_f16(rocjitsu::arith::as_float(x), flags & RJ_ARITH_FP16_OVFL);
+      // The rounding interval just below minimum normal still counts as tiny.
+      if ((flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
+          (!(result & 0x7c00) || ((result & 0x7fff) == 0x400 && (x & 0x7fffffff) < 0x387ff000))) {
+        result &= 0x8000;
+      }
+      *d = result;
     }
   } else {
     constexpr bool half = Op == Convert::HalfToFloat || Op == Convert::HighHalfToFloat;
@@ -65,7 +93,7 @@ int run(uint64_t flags, uint32_t mode, uint32_t *d, uint32_t a, uint32_t b = 0) 
         b &= 0x80000000;
       }
     }
-    if ((a & (sign - 1)) > inf) {
+    if (!LegacyNaN && (a & (sign - 1)) > inf) {
       a |= half ? 0x200 : 0x400000;
     }
     float x = half ? rocjitsu::arith::f16_to_float(uint16_t(a)) : rocjitsu::arith::as_float(a);
@@ -78,26 +106,14 @@ int run(uint64_t flags, uint32_t mode, uint32_t *d, uint32_t a, uint32_t b = 0) 
     } else if constexpr (half) {
       *d = rocjitsu::arith::as_bits(x);
     } else {
-      uint32_t result;
-      if constexpr (Op == Convert::FloatToHalf) {
-        result = rocjitsu::arith::float_to_f16(x, flags & RJ_ARITH_FP16_OVFL);
-      } else {
-        result = rocjitsu::arith::half_rtz(a) | (uint32_t(rocjitsu::arith::half_rtz(b)) << 16);
-      }
+      uint32_t result = rocjitsu::arith::half_rtz<!LegacyNaN>(a) |
+                        (uint32_t(rocjitsu::arith::half_rtz<!LegacyNaN>(b)) << 16);
       if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
-        bool tiny = !(result & 0x7c00);
-        if constexpr (Op == Convert::FloatToHalf) {
-          // The rounding interval just below minimum normal still counts as tiny for this
-          // conversion.
-          tiny |= (result & 0x7fff) == 0x400 && (a & 0x7fffffff) < 0x387ff000;
-        }
-        if (tiny) {
+        if (!(result & 0x7c00)) {
           result &= 0xffff8000u;
         }
-        if constexpr (Op == Convert::PackedHalfRtz) {
-          if (!(result & 0x7c000000)) {
-            result &= 0x8000ffff;
-          }
+        if (!(result & 0x7c000000)) {
+          result &= 0x8000ffff;
         }
       }
       *d = result;
@@ -106,149 +122,233 @@ int run(uint64_t flags, uint32_t mode, uint32_t *d, uint32_t a, uint32_t b = 0) 
   return RJ_ARITH_SUCCESS;
 }
 
+// Explicit reporting support is unchanged.
+template <Convert Op>
+int run_policy(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t b, uint32_t *) {
+  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+    return error;
+  }
+  if (rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
+  if (mode >> 32) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  return run<Op>(flags, uint32_t(mode), d, a, b);
+}
+
+// gfx1250 scalar conversions retain legacy NaN payloads and do not report FP status. FP16 overflow
+// saturation remains effective.
+template <Convert Op>
+int run_gfx1250(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t b = 0) {
+  if (int error = rocjitsu::arith::validate(
+          flags, mode, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
+    return error;
+  }
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  }
+
+  return run<Op, true>(flags, 0, d, a, b);
+}
+
+// Retain gfx1150 conversion rounding, IEEE NaNs and both packed-input causes.
+template <Convert Op>
+int run_gfx1150(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t b, uint32_t *) {
+  using namespace rocjitsu::arith;
+  using namespace conversion_detail;
+
+  if (int error = validate_gfx1150_scalar(flags)) {
+    return error;
+  }
+  constexpr bool rounded =
+      Op == Convert::SignedToFloat || Op == Convert::UnsignedToFloat || Op == Convert::FloatToHalf;
+  if (int error = validate(flags, mode,
+                           RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                               RJ_ARITH_FP_IEEE_MODE | (rounded ? RJ_ARITH_FP_ROUND_MASK : 0))) {
+    return error;
+  }
+  const bool quiet = flags & RJ_ARITH_FP_IEEE_MODE;
+  if constexpr (Op == Convert::SignedToFloat || Op == Convert::UnsignedToFloat) {
+    using From = std::conditional_t<Op == Convert::SignedToFloat, model::I32, model::U32>;
+    *d = float_policy<From, fmt::F32>(flags, 0, quiet)(a);
+  } else if constexpr (Op == Convert::FloatToHalf) {
+    *d = float_policy<fmt::F32, fmt::F16>(flags, 0, quiet)(a);
+  } else if constexpr (Op == Convert::HalfToFloat || Op == Convert::HighHalfToFloat) {
+    const uint32_t input = Op == Convert::HighHalfToFloat ? a >> 16 : a;
+    *d = float_policy<fmt::F16, fmt::F32>(flags, 0, quiet)(input & 0xffff);
+  } else if constexpr (Op == Convert::PackedHalfRtz) {
+    flags = (flags & ~RJ_ARITH_FP_ROUND_MASK) | RJ_ARITH_FP_ROUND_ZERO;
+    auto policy = float_policy<fmt::F32, fmt::F16>(flags, 0, quiet);
+    *d = policy(a) | (policy(b) << 16);
+  } else {
+    // Integer destinations use the same truncating, saturating raw-bit policy.
+    if (int error = run<Op>(flags & ~RJ_ARITH_FP_IEEE_MODE, uint32_t(mode), d, a, b)) {
+      return error;
+    }
+  }
+
+  return RJ_ARITH_SUCCESS;
+}
 } // namespace
 
 // Convert I32 to F32.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_arith_s_cvt_f32_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                           [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run<Convert::SignedToFloat>(flags, instruction_flags, d, a);
+                           uint32_t *excp_flag_user) {
+  return run_policy<Convert::SignedToFloat>(flags, instruction_flags, d, a, 0, excp_flag_user);
 }
 
 // Convert U32 to F32.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_arith_s_cvt_f32_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                           [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run<Convert::UnsignedToFloat>(flags, instruction_flags, d, a);
+                           uint32_t *excp_flag_user) {
+  return run_policy<Convert::UnsignedToFloat>(flags, instruction_flags, d, a, 0, excp_flag_user);
 }
 
 // Convert F32 to I32.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_arith_s_cvt_i32_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                           [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run<Convert::FloatToSigned>(flags, instruction_flags, d, a);
+                           uint32_t *excp_flag_user) {
+  return run_policy<Convert::FloatToSigned>(flags, instruction_flags, d, a, 0, excp_flag_user);
 }
 
 // Convert F32 to U32.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_arith_s_cvt_u32_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                           [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run<Convert::FloatToUnsigned>(flags, instruction_flags, d, a);
+                           uint32_t *excp_flag_user) {
+  return run_policy<Convert::FloatToUnsigned>(flags, instruction_flags, d, a, 0, excp_flag_user);
 }
 
 // Convert F32 to F16.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_arith_s_cvt_f16_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                           [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run<Convert::FloatToHalf>(flags, instruction_flags, d, a);
+                           uint32_t *excp_flag_user) {
+  return run_policy<Convert::FloatToHalf>(flags, instruction_flags, d, a, 0, excp_flag_user);
 }
 
 // Convert F16 to F32.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_arith_s_cvt_f32_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                           [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run<Convert::HalfToFloat>(flags, instruction_flags, d, a);
+                           uint32_t *excp_flag_user) {
+  return run_policy<Convert::HalfToFloat>(flags, instruction_flags, d, a, 0, excp_flag_user);
 }
 
 // Convert F16 to F32.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_arith_s_cvt_hi_f32_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                              [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run<Convert::HighHalfToFloat>(flags, instruction_flags, d, a);
+                              uint32_t *excp_flag_user) {
+  return run_policy<Convert::HighHalfToFloat>(flags, instruction_flags, d, a, 0, excp_flag_user);
 }
 
 // Convert F32 to F16 and pack results with packed elements, round-to-zero conversion.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_arith_s_cvt_pk_rtz_f16_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
-                                  uint32_t a, uint32_t b,
-                                  [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run<Convert::PackedHalfRtz>(flags, instruction_flags, d, a, b);
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return run_policy<Convert::PackedHalfRtz>(flags, instruction_flags, d, a, b, excp_flag_user);
+}
+
+// Convert gfx1250 scalar operands; FP status is unused and strict modes unsupported.
+int rj_arith_s_cvt_f32_i32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                   uint32_t a, [[maybe_unused]] uint32_t *excp_flag_user) {
+  return run_gfx1250<Convert::SignedToFloat>(flags, instruction_flags, d, a);
+}
+
+// Convert gfx1250 scalar operands; FP status is unused and strict modes unsupported.
+int rj_arith_s_cvt_f32_u32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                   uint32_t a, [[maybe_unused]] uint32_t *excp_flag_user) {
+  return run_gfx1250<Convert::UnsignedToFloat>(flags, instruction_flags, d, a);
+}
+
+// Convert gfx1250 scalar operands; FP status is unused and strict modes unsupported.
+int rj_arith_s_cvt_i32_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                   uint32_t a, [[maybe_unused]] uint32_t *excp_flag_user) {
+  return run_gfx1250<Convert::FloatToSigned>(flags, instruction_flags, d, a);
+}
+
+// Convert gfx1250 scalar operands; FP status is unused and strict modes unsupported.
+int rj_arith_s_cvt_u32_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                   uint32_t a, [[maybe_unused]] uint32_t *excp_flag_user) {
+  return run_gfx1250<Convert::FloatToUnsigned>(flags, instruction_flags, d, a);
+}
+
+// Convert gfx1250 scalar operands; FP status is unused and strict modes unsupported.
+int rj_arith_s_cvt_f16_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                   uint32_t a, [[maybe_unused]] uint32_t *excp_flag_user) {
+  return run_gfx1250<Convert::FloatToHalf>(flags, instruction_flags, d, a);
+}
+
+// Convert gfx1250 scalar operands; FP status is unused and strict modes unsupported.
+int rj_arith_s_cvt_f32_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                   uint32_t a, [[maybe_unused]] uint32_t *excp_flag_user) {
+  return run_gfx1250<Convert::HalfToFloat>(flags, instruction_flags, d, a);
+}
+
+// Convert gfx1250 scalar operands; FP status is unused and strict modes unsupported.
+int rj_arith_s_cvt_hi_f32_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                      uint32_t a, [[maybe_unused]] uint32_t *excp_flag_user) {
+  return run_gfx1250<Convert::HighHalfToFloat>(flags, instruction_flags, d, a);
+}
+
+// Convert gfx1250 scalar operands; FP status is unused and strict modes unsupported.
+int rj_arith_s_cvt_pk_rtz_f16_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                          uint32_t a, uint32_t b,
+                                          [[maybe_unused]] uint32_t *excp_flag_user) {
+  return run_gfx1250<Convert::PackedHalfRtz>(flags, instruction_flags, d, a, b);
+}
+
+// Convert gfx1150 scalar operands with explicit guest controls and inherited status.
+int rj_arith_s_cvt_f32_i32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                   uint32_t a, uint32_t *fp_status) {
+  return run_gfx1150<Convert::SignedToFloat>(flags, instruction_flags, d, a, 0, fp_status);
+}
+
+// Convert gfx1150 scalar operands with explicit guest controls and inherited status.
+int rj_arith_s_cvt_f32_u32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                   uint32_t a, uint32_t *fp_status) {
+  return run_gfx1150<Convert::UnsignedToFloat>(flags, instruction_flags, d, a, 0, fp_status);
+}
+
+// Convert gfx1150 scalar operands with explicit guest controls and inherited status.
+int rj_arith_s_cvt_i32_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                   uint32_t a, uint32_t *fp_status) {
+  return run_gfx1150<Convert::FloatToSigned>(flags, instruction_flags, d, a, 0, fp_status);
+}
+
+// Convert gfx1150 scalar operands with explicit guest controls and inherited status.
+int rj_arith_s_cvt_u32_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                   uint32_t a, uint32_t *fp_status) {
+  return run_gfx1150<Convert::FloatToUnsigned>(flags, instruction_flags, d, a, 0, fp_status);
+}
+
+// Convert gfx1150 scalar operands with explicit guest controls and inherited status.
+int rj_arith_s_cvt_f16_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                   uint32_t a, uint32_t *fp_status) {
+  return run_gfx1150<Convert::FloatToHalf>(flags, instruction_flags, d, a, 0, fp_status);
+}
+
+// Convert gfx1150 scalar operands with explicit guest controls and inherited status.
+int rj_arith_s_cvt_f32_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                   uint32_t a, uint32_t *fp_status) {
+  return run_gfx1150<Convert::HalfToFloat>(flags, instruction_flags, d, a, 0, fp_status);
+}
+
+// Convert gfx1150 scalar operands with explicit guest controls and inherited status.
+int rj_arith_s_cvt_hi_f32_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                      uint32_t a, uint32_t *fp_status) {
+  return run_gfx1150<Convert::HighHalfToFloat>(flags, instruction_flags, d, a, 0, fp_status);
+}
+
+// Convert gfx1150 scalar operands with explicit guest controls and inherited status.
+int rj_arith_s_cvt_pk_rtz_f16_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                          uint32_t a, uint32_t b, uint32_t *fp_status) {
+  return run_gfx1150<Convert::PackedHalfRtz>(flags, instruction_flags, d, a, b, fp_status);
 }

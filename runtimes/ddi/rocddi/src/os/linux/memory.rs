@@ -17,7 +17,7 @@ pub(crate) use reservation::Reservation;
 
 use super::invalid_data;
 use crate::error::error;
-use crate::memory::storage::Shared;
+use crate::memory::storage::{Allocator, OwnerVec, Shared, TryPush};
 use crate::os::ProcessIdentity;
 use crate::os::native_error;
 use crate::{Error, ErrorKind};
@@ -31,6 +31,48 @@ use std::sync::atomic::AtomicU32;
 unsafe extern "C" {
     fn getpagesize() -> c_int;
     fn madvise(address: *mut c_void, length: usize, advice: c_int) -> c_int;
+}
+
+/// Gives a retained anonymous reservation ordinary demand-paged host backing.
+///
+/// # Safety
+/// The caller owns this whole anonymous range and excludes other mappings or
+/// concurrent protection changes while this operation runs.
+pub(crate) unsafe fn commit_svm_range(address: usize, size: usize) -> io::Result<()> {
+    // SAFETY: The caller retains the anonymous VMA and grants host access to it.
+    if unsafe {
+        libc::mprotect(
+            address as *mut c_void,
+            size,
+            libc::PROT_READ | libc::PROT_WRITE,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Discards pages in an anonymous mapping retained by a higher-level owner.
+///
+/// # Safety
+/// The range must remain mapped, anonymous and page aligned. The caller must
+/// exclude host and device accesses whose contents need to survive discard.
+pub(crate) unsafe fn discard_svm_range(
+    address: usize,
+    size: usize,
+    immediate: bool,
+) -> io::Result<()> {
+    let advice = if immediate {
+        libc::MADV_DONTNEED
+    } else {
+        libc::MADV_FREE
+    };
+    // SAFETY: The caller owns the complete mapping and permits discarding it.
+    if unsafe { madvise(address as *mut c_void, size, advice) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Returns the Linux page size after checking it is a nonzero power of two.
@@ -127,6 +169,34 @@ pub(crate) struct HostAllocation {
     source: Option<File>,
 }
 
+fn valid_host_layout(size: usize, alignment: usize, page: usize) -> bool {
+    crate::memory::constraints::AllocationLimits {
+        alignment: page as u64,
+        granularity: page as u64,
+        maximum_size: isize::MAX as u64,
+    }
+    .supports(crate::memory::constraints::AllocationDesc {
+        size: size as u64,
+        alignment: alignment as u64,
+    })
+}
+
+fn numa_node_mask(node: u32, allocator: Allocator) -> Result<OwnerVec<libc::c_ulong>, Error> {
+    if u64::from(node) >= host_memory_capabilities()?.numa_node_limit {
+        return Err(error(
+            ErrorKind::InvalidArgument,
+            "NUMA mask exceeds one page",
+        ));
+    }
+    let word = (node / libc::c_ulong::BITS) as usize;
+    let mut mask = OwnerVec::try_with_allocator(allocator, word + 1)?;
+    for _ in 0..word {
+        mask.try_push(0)?;
+    }
+    mask.try_push(1 << (node % libc::c_ulong::BITS))?;
+    Ok(mask)
+}
+
 impl HostAllocation {
     /// Validates size and alignment, reserves shared ownership metadata, then
     /// acquires page-aligned host memory. The retained `process` guards later
@@ -145,12 +215,7 @@ impl HostAllocation {
             )
         })?;
         let page = page_size().map_err(|e| native_error("host page size", e))?;
-        if size == 0
-            || size % page != 0
-            || size > isize::MAX as usize
-            || !alignment.is_power_of_two()
-            || alignment < page
-        {
+        if !valid_host_layout(size, alignment, page) {
             return Err(error(
                 ErrorKind::InvalidArgument,
                 "invalid host allocation extent or alignment",
@@ -186,12 +251,7 @@ impl HostAllocation {
             )
         })?;
         let page = page_size().map_err(|source| native_error("host page size", source))?;
-        if size == 0
-            || size % page != 0
-            || size > isize::MAX as usize
-            || !alignment.is_power_of_two()
-            || alignment < page
-        {
+        if !valid_host_layout(size, alignment, page) {
             return Err(error(
                 ErrorKind::InvalidArgument,
                 "invalid host source geometry",
@@ -233,6 +293,50 @@ impl HostAllocation {
             process,
             source: Some(file),
         }))
+    }
+
+    pub(crate) fn is_remappable(&self) -> bool {
+        self.source.is_some()
+    }
+
+    /// Set a policy on fresh pages before the caller or an alias can touch them.
+    pub(crate) fn place_on_node(&self, node: u32, allocator: Allocator) -> Result<(), Error> {
+        let mapping = self.mapping.as_ref().ok_or_else(|| {
+            error(
+                ErrorKind::InvalidArgument,
+                "host allocation is no longer live",
+            )
+        })?;
+        let mask = numa_node_mask(node, allocator)?;
+        let address = mapping.address() as *mut c_void;
+        let length = mapping.usable_size();
+        // Linux subtracts one from maxnode when reading the mask.
+        let maxnode = libc::c_ulong::from(node) + 2;
+        // SAFETY: This owner retains the entire fresh mapping. The mask
+        // covers maxnode - 1 bits and stays live throughout the syscall.
+        if unsafe {
+            libc::syscall(
+                libc::SYS_mbind,
+                address,
+                length,
+                libc::MPOL_BIND | libc::MPOL_F_STATIC_NODES,
+                mask.as_ptr(),
+                maxnode,
+                0_u32,
+            )
+        } != 0
+        {
+            return Err(native_error("host NUMA mbind", io::Error::last_os_error()));
+        }
+        // SAFETY: The private or memfd mapping remains writable. Populate
+        // every page here so failures are returned before the first CPU store.
+        if unsafe { madvise(address, length, libc::MADV_POPULATE_WRITE) } != 0 {
+            return Err(native_error(
+                "host NUMA populate",
+                io::Error::last_os_error(),
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn source(&self) -> Option<&File> {
@@ -296,6 +400,31 @@ impl Drop for HostAllocation {
     }
 }
 
+pub(crate) fn host_memory_capabilities()
+-> Result<crate::memory::host::HostMemoryCapabilities, Error> {
+    use crate::memory::constraints::AllocationLimits;
+    use crate::memory::host::{HostMemoryCapabilities, HostReservationCapabilities};
+    let page = host_page_size()?;
+    Ok(HostMemoryCapabilities {
+        allocation: AllocationLimits {
+            alignment: page,
+            granularity: page,
+            maximum_size: isize::MAX as u64,
+        },
+        // Linux accepts at most one page of bits in an mbind mask.
+        numa_node_limit: page * u64::from(u8::BITS),
+        remappable_backing: true,
+        reservation: Some(HostReservationCapabilities {
+            reservation_granularity: page,
+            mapping_granularity: page,
+            maximum_size: (isize::MAX as u64) & !(page - 1),
+            maximum_alignment: 1_u64 << (usize::BITS - 2),
+            minimum_address: page,
+            maximum_address: usize::MAX as u64,
+        }),
+    })
+}
+
 #[cfg(test)]
 #[allow(unsafe_code, clippy::unwrap_used)]
 mod tests {
@@ -304,6 +433,52 @@ mod tests {
     use crate::memory::host::{HostAllocation as PublicHostAllocation, host_page_size};
     use crate::os::linux::errno;
     use crate::session::{DriverContextLifetime, Session};
+
+    #[test]
+    fn numa_mask_selects_one_absolute_node_and_fits_in_one_page() {
+        let limit = u32::try_from(host_memory_capabilities().unwrap().numa_node_limit).unwrap();
+        let allocator = Allocator::system();
+        let bits = libc::c_ulong::BITS;
+        for node in [0, bits - 1, bits, limit - 1] {
+            let mask = numa_node_mask(node, allocator).unwrap();
+            assert_eq!(mask.len(), (node / bits + 1) as usize);
+            assert_eq!(mask.iter().map(|word| word.count_ones()).sum::<u32>(), 1);
+            assert_eq!(mask[(node / bits) as usize], 1 << (node % bits));
+        }
+        for node in [limit, u32::MAX] {
+            assert!(numa_node_mask(node, allocator).is_err());
+        }
+    }
+
+    #[test]
+    fn svm_commit_preserves_contents_and_discard_only_replaces_selected_pages() {
+        let page = page_size().unwrap();
+        let mut reservation =
+            HostReservation::create(page * 3, page, page, std::process::id()).unwrap();
+        let (address, length) = reservation.extent();
+        // SAFETY: This test exclusively owns the anonymous three-page mapping
+        // and uses only raw pointers while changing its backing.
+        unsafe {
+            commit_svm_range(address, length).unwrap();
+            std::ptr::write_bytes(address as *mut u8, 0x5a, length);
+            commit_svm_range(address + page, page).unwrap();
+            assert_eq!((address as *const u8).add(page).read_volatile(), 0x5a);
+
+            discard_svm_range(address + page, page, true).unwrap();
+            let bytes = std::slice::from_raw_parts(address as *const u8, length);
+            assert!(bytes[..page].iter().all(|&byte| byte == 0x5a));
+            assert!(bytes[page..page * 2].iter().all(|&byte| byte == 0));
+            assert!(bytes[page * 2..].iter().all(|&byte| byte == 0x5a));
+
+            // Lazy discard does not promise whether earlier contents survive;
+            // a later write must cancel lazy reclamation for the written page.
+            discard_svm_range(address + page, page, false).unwrap();
+            (address as *mut u8).add(page).write_volatile(0xa5);
+            assert_eq!((address as *const u8).add(page).read_volatile(), 0xa5);
+        }
+        reservation.free().unwrap();
+    }
+
     #[test]
     fn cpu_storage_remains_available_after_session_shutdown() {
         let mut session = Session::new(DriverContextLifetime::Session).unwrap();
@@ -339,7 +514,8 @@ mod tests {
                 .unwrap()
                 .free()
                 .unwrap_err()
-                .native_error_code(),
+                .native_status()
+                .and_then(crate::NativeStatus::errno_code),
             Some(errno::EIO)
         );
         assert_eq!(allocation.extent(), extent);

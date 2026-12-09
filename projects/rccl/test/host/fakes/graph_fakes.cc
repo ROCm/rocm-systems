@@ -59,12 +59,18 @@ int64_t ncclLoadParam(char const* env, int64_t deftVal, int64_t, int64_t* cache,
   return *cache;
 }
 const char* ncclGetEnv(const char* name) { return getenv(name); }
+int8_t ncclAliasCachePolicy(char const*, char const*) { return 0; }
 
 int64_t ncclParamP2pDisable() { return g_loadParam("P2P_DISABLE", 0); }
 int64_t ncclParamMultiRankGpuEnable() { return g_loadParam("MULTI_RANK_GPU_ENABLE", 0); }
 int64_t ncclParamWorkArgsBytes() { return g_loadParam("WORK_ARGS_BYTES", INT64_MAX); }
 int64_t rcclParamIntraGraphGen() { return g_loadParam("RCCL_INTRA_GRAPH_GEN", 0); }
 int64_t rcclParamInterGraphGen() { return g_loadParam("RCCL_INTER_GRAPH_GEN", 0); }
+// rccl-UnitTestsMicroTopo compiles graph/paths.cc without transport/p2p.cc.
+bool ncclP2pUsesMemcpy() {
+  const char* value = getenv("NCCL_P2P_USE_CUDA_MEMCPY");
+  return value != nullptr && strtoll(value, nullptr, 0) != 0;
+}
 
 // --- OS layer, over the maps.
 std::map<std::string, std::string> g_pciPaths;

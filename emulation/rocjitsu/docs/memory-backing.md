@@ -3,10 +3,13 @@
 GPU allocations, doorbells, event pages, and GEM objects use the backing adapters
 in `memory_backing.h`.
 The private `rocjitsu-memory` helper creates fixed-size memfds within its own
-inherited hard file limit, raising only its own soft limit. If that limit
-cannot accommodate an allocation, it uses
-System V shared RAM instead. This also supports a finite inherited hard
-`RLIMIT_FSIZE` without changing the application's limits or signal disposition.
+inherited hard file limit, raising only its own soft limit. If the limit is too
+low or the host lacks `memfd_create`, it uses System V shared RAM. Ordinary allocations stay on native memfds even
+when shmem lacks user xattrs. On export, an unsupported policy xattr causes the
+keeper to wrap that memfd in a token carrying the policy. The token retains the
+same file bytes and device/inode identity across descriptor transfers.
+This supports a finite inherited hard `RLIMIT_FSIZE` without changing the
+application's limits or signal disposition.
 Internal scratch that has no exportable handle uses shared anonymous memory
 with `MAP_NORESERVE`, preserving sharing across fork without file sizing.
 
@@ -16,24 +19,27 @@ growing the backing with `ftruncate`, as earlier versions did. This applies to
 both native memfds and tokens. Valid views, including a final partial page,
 remain supported; callers that need more storage must allocate a larger BO.
 
-Shared RAM is retained by opaque Unix socket descriptors. Kernel descriptor
-references preserve it across duplication, fork, and `SCM_RIGHTS` transfer while
-its creating keeper remains alive.
-The helper holds an attachment to each segment, marks it for removal, and drops
-that attachment when the final token closes. Mapped views can outlive all
+Fallback shared RAM and wrapped file exports are retained by opaque Unix socket
+descriptors. Kernel descriptor references preserve them across duplication,
+fork, and `SCM_RIGHTS` transfer while their creating keeper remains alive.
+For System V backing, the helper holds an attachment to each segment, marks it
+for removal, and drops that attachment when the final token closes. Wrapped
+file exports retain their source file instead. Mapped views can outlive all
 handles. Keeper failure invalidates its tokens: subsequent mapping and reopen
 requests fail with `ESTALE`, even if a pre-existing view still retains a segment.
-Existing views remain usable, but a token with no remaining view loses its data
-when the keeper dies. A replacement keeper serves new allocations; it cannot
-recover data from invalidated tokens. Mapping adapters use `shmat` and zero-old-size `mremap` aliases, retain
-read-only permissions, and support partial and fixed mappings without copying
-live buffer contents. These fallback descriptors require rocjitsu's mapping and
-metadata adapters; importing them into a different IPC namespace fails with
-`EXDEV`. Size queries through `lseek`/`lseek64` follow dma-buf semantics:
+Existing views remain usable, but a System V token with no remaining view loses
+its data when the keeper dies. A replacement keeper serves new allocations; it cannot
+recover data from invalidated tokens. System V token mappings use `shmat` and
+zero-old-size `mremap` aliases; wrapped file tokens obtain a temporary file
+descriptor from the keeper and use `mmap`. Both retain read-only permissions
+and support partial and fixed mappings without copying live buffer contents. Tokens require
+rocjitsu's mapping and metadata adapters. System V tokens cannot be imported
+into a different IPC namespace (`EXDEV`); wrapped file tokens can. Size queries
+through `lseek`/`lseek64` follow dma-buf semantics:
 zero-offset `SEEK_END` reports the size, zero-offset `SEEK_SET` reports zero,
 and other seeks fail with `EINVAL`. Ordinary memfds retain native Linux behavior.
 
-This fallback assumes trusted same-UID processes in the IPC namespace. A live
+The System V fallback assumes trusted same-UID processes in the IPC namespace. A live
 segment remains discoverable in `/proc/sysvipc/shm` and can be attached directly
 by another process with the same UID, without receiving a token. Socket names
 carry descriptive, unauthenticated metadata; they do not establish authority.
@@ -44,7 +50,7 @@ attachment disappears, even after `IPC_RMID`. The per-segment size limit
 `kernel.shmmax` can also reject an allocation even when IDs and aggregate
 capacity remain available.
 
-All token mappings temporarily attach the entire segment with `shmat`
+System V token mappings temporarily attach the entire segment with `shmat`
 before creating the requested view with a zero-old-size `mremap` alias and
 detaching the temporary attachment. They therefore need contiguous virtual
 address space for the full segment, plus space for the new view. A whole-buffer
@@ -52,21 +58,73 @@ view temporarily needs roughly twice the segment's address space; a partial
 view still needs the full segment plus the requested range. Either can fail
 with `ENOMEM` under `RLIMIT_AS`, even when the requested view is only one page.
 This is virtual address space, not eager physical allocation.
-A fence-only BO retains one fence page after mapping; only native memfd backing
-can create that page view without the temporary full-segment requirement.
+A fence-only BO retains one fence page after mapping; native memfds and wrapped
+file exports can create that page view without the temporary full-segment
+requirement.
 A failed fence mapping rejects submission and can be retried after sufficient
 address space becomes available.
 
 Socket tokens support these mapping/metadata adapters, not file-offset I/O.
-The PCI model's `VramStore` still uses its own memfd with `pread`/`pwrite` and
-is outside this KFD backing support for file limits.
+The PCI model's `VramStore` still uses its own memfd, reached through its mapped
+aperture and with `pread`/`pwrite` past it, and is outside this KFD backing
+support for file limits.
+
+That memfd starts sparse, and how long a page stays unallocated depends on how
+it is reached. A page inside the mapped aperture is allocated on its first touch
+by either side, read or write: a fault on a hole in shared memory allocates a
+zero page, whether it is taken through rocjitsu's mapping or the VMM's. A page
+past the aperture is reached by file offset and is allocated only when written,
+and so is every page of a store that maps nothing, which is what a host other
+than x86-64 gets. The worst case is therefore `vram_aperture_bytes` of shared
+memory for each GPU: 256 MiB by default, and 1 GiB in the scale-up configs, so
+4 GiB for a four-GPU node. It is charged to shmem (`Shmem` in `/proc/meminfo`) and to
+the memory cgroup, and shows as `RssShmem` in whichever process touched the
+page. The size of `/dev/shm` does not bound it. Where
+`/sys/kernel/mm/transparent_hugepage/shmem_enabled` allows huge pages, one
+access can populate 2 MiB.
+
+The mapped aperture is shared with the VMM, as is the guest RAM that a
+VFIO-user device maps. Dispatch threads and guest processors access those
+bytes concurrently, with no common lock and at widths of their own choosing, so
+rocjitsu reaches them only through `util/shared_memory.h`:
+
+- `VramStore` and `VfioDeviceHost` copy with `util::store_once()` and
+  `util::load_once()`, and perform their atomic loads, stores and
+  compare-exchanges with the single-word operations of the same header. Peer
+  BAR grants, which map another device's aperture, copy the same way.
+- Every access is an aligned atomic load, store or compare-exchange of 1, 2, 4
+  or 8 bytes. A copy stores or loads each shared byte once, so it cannot undo a
+  concurrent compare-exchange.
+- A 2-, 4- or 8-byte access at an address aligned for its width is a single
+  access and never sees or leaves part of a concurrent one. A longer or
+  misaligned span is several accesses and may observe a concurrent update
+  partway.
+- `VramStore` and the `vmm/vfu` sources use no `memcpy`, `std::copy` or
+  `std::atomic_ref` on these mappings, and `VramStore` does not hand out its
+  mapping.
+- A `VramStore` range that crosses the aperture end is split there. The part
+  inside the aperture is copied through the mapping like any other, and only
+  the rest is transferred by file offset.
+- `util/shared_memory.h` is implemented for x86-64 only. On any other host
+  `VramStore` maps nothing and serves every range by file offset under its
+  mutex (`VramStore::Access::FileOnly`, which a caller may also request on
+  x86-64). A device with such a store presents a memory BAR that traps, and
+  `ROCJITSU_ENABLE_VFIO=ON` is refused at configure time on those hosts, so
+  nothing shares these bytes with a VMM.
+
+This is not ISO C++. Neither the C++ standard nor LLVM's memory model defines
+overlapping atomic accesses of different widths; the indivisibility of each
+access is a property of the processor, established for x86-64 only. The
+accesses are volatile, which is what makes LLVM leave the result of a racing
+load to the target instead of treating it as undefined. The header states
+exactly what is relied on.
 
 ## GPU core dump classification
 
 Device allocations retain GPU dump classification across descriptor transfers.
 Native memfds carry their render-node name. Device tokens carry the same
-classification in their socket metadata and use a reserved creation-key prefix
-for System V segments. The keeper attaches and immediately marks each segment
+classification in their socket metadata. Device System V tokens use a reserved
+creation-key prefix. The keeper attaches and immediately marks each segment
 for removal, releasing its key; the kernel retains the original `/SYSV` name
 on surviving views. This avoids process-local address tracking across `mremap`,
 fork, or closing the final descriptor. Non-device token backing still uses
@@ -119,7 +177,16 @@ unmapping or changing their protections.
 
 The helper execs with an independent address space, detaches from application
 job control, and watches its owner's pidfd and an open-file-description lock
-on an empty memfd. A private `PROT_NONE` mapping retains the owner's locked
+on an empty memfd. When `memfd_create` returns `ENOSYS`, the lease, synthetic
+DRM descriptors, and proc snapshots use unnamed files on `/dev/shm`. When
+`pidfd_open` returns `ENOSYS`, the owner opens `/proc/self/stat` and sends the
+file descriptor to the helper over their private startup socket. This pins the
+owner even when the mounted procfs belongs to an ancestor PID namespace. The
+helper polls that descriptor for exit and checks it before accepting private
+connections.
+These fallbacks cover in-process simulation. Daemon mode still requires
+`memfd_create` for its debugger-visible KFD mapping.
+A private `PROT_NONE` mapping retains the owner's locked
 file description after its descriptor closes; the empty file is never sized or
 accessed. `MADV_DONTFORK` keeps that mapping out of forked children, and exec
 removes it. The helper waits for the lock through an independently opened file
@@ -136,7 +203,8 @@ then-current hard limits.
 Generated topology files and proc-maps snapshots are sized there. Topology
 files with small payloads travel with the sizing request and are written by the helper
 with positional I/O. Larger topology files and proc-maps snapshots are
-populated through shared mappings.
+populated through shared mappings. The keeper reserves the snapshot pages first
+so opening proc maps on a full tmpfs returns `ENOSPC`.
 Both paths preserve the caller's file offset. Metadata files must fit the
 helper's hard file limit. Topology population
 failures emit a warning identifying the file. Application writes, including
@@ -167,7 +235,7 @@ be shared by multiple callers, including callers in different processes.
 
 Changing effective user or group credentials retires the previous helper's
 lease before using a new helper; previously exported tokens retain their keeper
-and storage. New token mappings still check the caller's current System V IPC
+and storage. New System V token mappings still check the caller's current IPC
 permissions. Segments use mode 0600; a different effective UID without
 `CAP_IPC_OWNER` receives `EACCES`, even when it retained a token. Already mapped
 views remain usable. Group-only changes do not remove the owning UID's access.

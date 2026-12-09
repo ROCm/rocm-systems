@@ -8,10 +8,14 @@
 #include "sym_kernels.h"
 #if defined(__HIP_PLATFORM_AMD__)
 #include "symmetric/kernel.h"
-#include "symmetric/primitives.h"
+#include "symmetric/symk.h"
+#include "symmetric/data_ops.h"
+#include "symmetric/hier.h"
 #else
 #include "kernel.cuh"
-#include "primitives.cuh"
+#include "symk.cuh"
+#include "data_ops.cuh"
+#include "hier.cuh"
 #endif
 
 template <int BytePerPack, int UnrollPacks, int UnrollPeers, typename T, bool EnableTma, typename Red>
@@ -22,7 +26,6 @@ static __device__ void reduceDeep(ncclSymkArgsHandler const& handler, int tn, in
   using Acc = typename Red::EltType;
   using AccPack = BytePack<BytePerPack * sizeof(Acc) / sizeof(T)>;
 
-  ncclTeam world = ncclTeamWorld(handler.comm);
   int wn = tn / WARP_SIZE;
   int w = t / WARP_SIZE;
   int lane = t % WARP_SIZE;
@@ -41,6 +44,7 @@ static __device__ void reduceDeep(ncclSymkArgsHandler const& handler, int tn, in
                                 EnableTma ? 0 :
 #endif
                                             lane);
+  ncclSymkWorldPointerGetter<Pack, EnableTma> inpPeer(inpPacks, handler.comm);
 
   Pack acc0[UnrollPacks];
 
@@ -61,13 +65,13 @@ static __device__ void reduceDeep(ncclSymkArgsHandler const& handler, int tn, in
   if (0 < nIters) {
 #if NCCL_SYMK_ASYNC_TILE
     if NCCL_IF_CONSTEXPR (EnableTma) {
-      ncclSymkTileLoad(tmaSmem->buff[0], inpPacks.peerPtr(world, rank), tileSize, tmaSmem->bar, tmaSize, lane);
+      ncclSymkTileLoad(tmaSmem->buff[0], inpPeer(rank), tileSize, tmaSmem->bar, tmaSize, lane);
     } else
 #endif
     {
       NVCC_PRAGMA_UNROLL_AUTO
       for (int u = 0; u < UnrollPacks; u++) {
-        acc0[u] = inpPacks.peerPtr(world, rank)[u * WARP_SIZE];
+        acc0[u] = inpPeer(rank)[u * WARP_SIZE];
       }
     }
   }
@@ -83,14 +87,14 @@ static __device__ void reduceDeep(ncclSymkArgsHandler const& handler, int tn, in
         Pack tmp1[UnrollPacks];
 #if NCCL_SYMK_ASYNC_TILE
         if NCCL_IF_CONSTEXPR (EnableTma) {
-          ncclSymkTileLoad(tmaSmem->buff[1], inpPacks.peerPtr(world, r), tileSize, tmaSmem->bar, tmaSize, lane);
+          ncclSymkTileLoad(tmaSmem->buff[1], inpPeer(r), tileSize, tmaSmem->bar, tmaSize, lane);
           ncclSymkTileLoadWait</*Arrivers=*/WARP_SIZE>(tmaSmem->bar, tmaSize, lane);
         } else
 #endif
         {
           NVCC_PRAGMA_UNROLL_AUTO
           for (int u = 0; u < UnrollPacks; u++) {
-            tmp1[u] = inpPacks.peerPtr(world, r)[u * WARP_SIZE];
+            tmp1[u] = inpPeer(r)[u * WARP_SIZE];
           }
         }
         NVCC_PRAGMA_UNROLL_AUTO
@@ -129,13 +133,13 @@ static __device__ void reduceDeep(ncclSymkArgsHandler const& handler, int tn, in
             if (partial && ur != 0 && dr + ur == nRanks) break;
 #if NCCL_SYMK_ASYNC_TILE
             if NCCL_IF_CONSTEXPR (EnableTma) {
-              ncclSymkTileLoad(tmaSmem->buff[ur], inpPacks.peerPtr(world, r), tileSize, tmaSmem->bar, tmaSize, lane);
+              ncclSymkTileLoad(tmaSmem->buff[ur], inpPeer(r), tileSize, tmaSmem->bar, tmaSize, lane);
             } else
 #endif
             {
               NVCC_PRAGMA_UNROLL(UnrollPacks)
               for (int u = 0; u < UnrollPacks; u++) {
-                tmp1[ur][u] = inpPacks.peerPtr(world, r)[u * WARP_SIZE];
+                tmp1[ur][u] = inpPeer(r)[u * WARP_SIZE];
               }
             }
             r += 1;
@@ -195,19 +199,20 @@ static __device__ void reduceDeep(ncclSymkArgsHandler const& handler, int tn, in
 
       inpPacks += intptr_t(wn) * UnrollPacks * WARP_SIZE;
       outPacks += intptr_t(wn) * UnrollPacks * WARP_SIZE;
+      inpPeer.advance(intptr_t(wn) * UnrollPacks * WARP_SIZE);
       nIters -= wn;
       if (nIters <= 0) break;
 
 #if NCCL_SYMK_ASYNC_TILE
       if NCCL_IF_CONSTEXPR (EnableTma) {
-        ncclSymkTileLoad(tmaSmem->buff[0], inpPacks.peerPtr(world, rank), tileSize, tmaSmem->bar, tmaSize, lane);
+        ncclSymkTileLoad(tmaSmem->buff[0], inpPeer(rank), tileSize, tmaSmem->bar, tmaSize, lane);
       } else
 #endif
       {
         // Load data for next iteration.
         NVCC_PRAGMA_UNROLL_AUTO
         for (int u = 0; u < UnrollPacks; u++) {
-          acc0[u] = inpPacks.peerPtr(world, rank)[u * WARP_SIZE];
+          acc0[u] = inpPeer(rank)[u * WARP_SIZE];
         }
       }
     }
@@ -219,16 +224,16 @@ static __device__ void reduceEnds(ncclSymkArgsHandler const& handler, int tn, in
                                   ncclSymPtr<T> output, size_t nElts, uint32_t nPreElts, size_t nSufElts) {
   using Acc = typename Red::EltType;
 
-  ncclTeam world = ncclTeamWorld(handler.comm);
   int const& rank = handler.comm.rank;
   int const& nRanks = handler.comm.nRanks;
 
   ncclSymPtr<BytePack<sizeof(T)>> inpPacks = (ncclSymPtr<BytePack<sizeof(T)>>)input;
   ncclSymPtr<BytePack<sizeof(T)>> outPacks = (ncclSymPtr<BytePack<sizeof(T)>>)output;
+  ncclSymkWorldPointerGetter<BytePack<sizeof(T)>> inpPeer(inpPacks, handler.comm);
   NVCC_PRAGMA_UNROLL_DISABLED
   for (size_t i = t; i < nPreElts + nSufElts; i += tn) {
     size_t elt = i < nPreElts ? i : nElts - nSufElts - nPreElts + i;
-    BytePack<sizeof(T)> acc0 = inpPacks.peerPtr(world, rank)[elt];
+    BytePack<sizeof(T)> acc0 = inpPeer(rank)[elt];
     BytePack<sizeof(Acc)> acc1;
     BytePack<sizeof(T)> tmp[UnrollPeers];
     int dr = 1;
@@ -245,7 +250,7 @@ static __device__ void reduceEnds(ncclSymkArgsHandler const& handler, int tn, in
         NVCC_PRAGMA_UNROLL_AUTO
         for (int u = 0; u < UnrollPeers - partial; u++) {
           if (partial && u != 0 && dr + u == nRanks) break;
-          tmp[u] = inpPacks.peerPtr(world, r)[elt];
+          tmp[u] = inpPeer(r)[elt];
           r += 1;
           if (r == nRanks) r = 0;
         }
@@ -290,11 +295,11 @@ static __device__ void reduce(ncclSymkArgsHandler const& handler, int tn, int t,
   uint32_t alignment = uint32_t(input.offset - output.offset);
   size_t nBytes = nElts * sizeof(T);
 
-  uint32_t nPreBytes = (16u - input.offset) % 16u;
+  uint32_t nPreBytes = (ncclSymkBytePerPack - input.offset) % ncclSymkBytePerPack;
   nPreBytes = min((size_t)nPreBytes, nBytes);
   uintptr_t cursor = nPreBytes;
 
-  if (alignment % 16 == 0) {
+  if (alignment % ncclSymkBytePerPack == 0) {
 #if defined(__gfx950__)
     // Dropping to one pack cuts BytePerChunk to a quarter, which brings 16 MB within this tier's
     // floor instead of falling through to 4-byte packs, and doubles iterations per warp at 32 MB.
@@ -323,15 +328,16 @@ static __device__ void reduce(ncclSymkArgsHandler const& handler, int tn, int t,
     }
   }
 
-  if (sizeof(T) == 4 || (sizeof(T) < 4 && alignment % 4 == 0)) {
+  if (sizeof(T) == ncclSymkSmallBytePerPack ||
+      (sizeof(T) < ncclSymkSmallBytePerPack && alignment % ncclSymkSmallBytePerPack == 0)) {
 #if defined(__gfx950__)
     // Only reached by 16-byte misaligned buffers, since the tier above shares this chunk size.
     constexpr int UnrollPeers = 8;
 #else
     constexpr int UnrollPeers = 4;
 #endif
-    constexpr int BytePerPack = 4, UnrollPacks = 4;
-    constexpr int BytePerChunk = ncclSymkMinWarpsPerBlock * UnrollPacks * WARP_SIZE * BytePerPack;
+    constexpr int BytePerPack = ncclSymkSmallBytePerPack, UnrollPacks = ncclSymkSmallUnrollPacks;
+    constexpr int BytePerChunk = ncclSymkSmallBytePerChunk;
     uint32_t chunks = (nBytes - cursor) / BytePerChunk;
 #if !defined(__gfx950__)
     chunks -= imodFast32(chunks, nRanks * nBlocks, nRanks_nBlocks_rcp32);
@@ -371,7 +377,7 @@ __device__ __forceinline__ void ncclSymkRun_ReduceScatter_LD_impl(ncclSymkDevWor
 
   bool waitNeeded = !EnableProfiler;
   handler.forEachWork<T>([&] __device__(int block, int nBlocks, size_t nElts, size_t nAllElts, ncclSymPtr<T> input,
-                                        ncclSymPtr<T> output) {
+                                        ncclSymPtr<T> output, uint64_t /*redOpArg*/) {
         // Round robin warps over blocks.
     int t =
       flattenIx(threadIdx.x % WARP_SIZE, WARP_SIZE, block, nBlocks, threadIdx.x / WARP_SIZE, blockDim.x / WARP_SIZE);
@@ -395,6 +401,90 @@ __device__ __forceinline__ void ncclSymkRun_ReduceScatter_LD(ncclSymkDevWorkArgs
 template <bool EnableProfiler, template <typename> typename Red, typename T>
 __device__ __forceinline__ void ncclSymkRun_ReduceScatter_TmaLD(ncclSymkDevWorkArgs const* args) {
   ncclSymkRun_ReduceScatter_LD_impl<EnableProfiler, Red, T, /*EnableTma=*/true>(args);
+}
+
+// Two-level ReduceScatter: LD within a package, ST one partial sum per other package, so a block crosses packages once.
+// Sender and finisher warps run concurrently, handing off through double-buffered slots with ready and credit flags.
+template <bool EnableProfiler, template <typename> typename Red, typename T>
+__device__ __forceinline__ void ncclSymkRun_ReduceScatter_HierLsaLDST(ncclSymkDevWorkArgs const* args) {
+  // The host picks the chunk size per launch, at most the size the slots were sized for.
+  size_t const chunkBytes = args->kcomm.hierChunkSize;
+  size_t const RoundElts = chunkBytes / sizeof(T);
+  ncclSymkArgsHandler handler{args};
+  ncclDevComm const& comm = handler.comm;
+  ncclLsaBarrierSession<ncclCoopCta> bar{ncclCoopCta(), comm, ncclTeamTagLsa(), blockIdx.x};
+  Red<typename ncclSymkAccumType<Red, T, /*nvls=*/false>::Type> red(handler.devWork->redOpArg);
+
+  ncclTeam lsa = ncclTeamLsa(comm);
+  ncclTeam scaleIn = ncclTeamInnerFactor(lsa, args->kcomm.hierScaleInSize);
+  ncclTeam scaleUp = ncclTeamOuterFactor(lsa, args->kcomm.hierScaleInSize);
+  int nPeers = scaleUp.nRanks - 1;
+  ncclDevResourceHandle slotsBuf = args->kcomm.hierSlotsBuf;
+  ncclDevResourceHandle flagsBuf = args->kcomm.hierFlagsBuf;
+  uint64_t* flags = (uint64_t*)ncclGetResourceBufferLocalPointer(comm, flagsBuf) +
+                    blockIdx.x * ncclSymkHierFlagsPerBlock(scaleUp.nRanks);
+  uint64_t* ready = flags;
+  uint64_t* credit = flags + scaleUp.nRanks;
+  // Peers never write the round count, so it carries over from this block's last launch.
+  uint64_t seq = flags[nPeers];
+
+  // Per element, a sender reads every package rank's copy of the block for each other package, and a
+  // finisher reads every package rank's copy of ours plus a slot per other package. Split the warps in
+  // that proportion, keeping at least one of each.
+  int nWarps = blockDim.x / WARP_SIZE;
+  int sendReads = scaleIn.nRanks * nPeers;
+  int allReads = sendReads + scaleIn.nRanks + nPeers;
+  int nSendWarps = min(max((2 * nWarps * sendReads + allReads) / (2 * allReads), 1), nWarps - 1);
+  int warp = threadIdx.x / WARP_SIZE;
+  bool sender = warp < nSendWarps;
+  ncclCoopWarpSpan role(sender ? 0 : nSendWarps, sender ? nSendWarps : nWarps - nSendWarps, sender ? 0 : 1);
+
+  ncclCoopNamedBarrierInit();
+  bar.sync(ncclCoopCta(), cuda::memory_order_acquire);
+  if NCCL_IF_CONSTEXPR (EnableProfiler) ncclSymkProfilerPhase(args, NCCL_KERNEL_PHASE_AFTER_OPEN);
+
+  uint16_t workLo, workHi;
+  size_t indexLo, indexHi;
+  handler.getWorkRange<T>(blockIdx.x, workLo, indexLo, workHi, indexHi);
+  uint64_t round = 0;
+  NVCC_PRAGMA_UNROLL_DISABLED
+  for (int w = workLo; w <= workHi; w++) {
+    ncclSymkDevWork const& dw = handler.devWork[w];
+    ncclSymPtr<T> input(dw.inputWin, dw.inputOff);
+    T* output = ncclSymPtr<T>(dw.outputWin, dw.outputOff).localPtr();
+    size_t lo = w > workLo ? 0 : indexLo;
+    size_t hi = w < workHi ? dw.nElts : indexHi;
+    // 16-byte packs need every rank's block of the input aligned, not just ours.
+    bool aligned = (dw.inputOff | dw.outputOff | dw.nElts * sizeof(T)) % ncclSymkBytePerPack == 0;
+    NVCC_PRAGMA_UNROLL_DISABLED
+    for (; lo < hi; lo += RoundElts, round++) {
+      int n = int(min(RoundElts, hi - lo));
+      if (sender) {
+        // The opening barrier frees the slots for this launch's first two rounds. After that, a round's
+        // slots last held the round two back, which each owner credits once it has read it.
+        if (round >= 2) {
+          if (role.thread_rank() == 0) hierWaitFlags(comm, credit, nPeers, seq + round - 1);
+          role.sync();
+        }
+        hierReduceSend<T>(comm, scaleIn, scaleUp, red, role, input + lo, dw.nElts, slotsBuf, round, n, chunkBytes,
+                          aligned);
+        role.sync();
+        if (role.thread_rank() == 0) hierRaiseUp(comm, scaleUp, flagsBuf, /*base=*/0, seq + round + 1);
+      } else {
+        char const* slots = hierSlots(comm, scaleUp, slotsBuf, scaleUp.rank, round, chunkBytes);
+        if (role.thread_rank() == 0) hierWaitFlags(comm, ready, nPeers, seq + round + 1);
+        role.sync();
+        hierReduceFinish<T>(comm, scaleIn, scaleUp, red, role, input + lo, dw.nElts, slots, output + lo, n, chunkBytes,
+                            aligned);
+        role.sync();
+        if (role.thread_rank() == 0) hierRaiseDown(comm, scaleUp, flagsBuf, /*base=*/scaleUp.nRanks, seq + round + 1);
+      }
+    }
+  }
+  if (threadIdx.x == 0) flags[nPeers] = seq + round;
+
+  if NCCL_IF_CONSTEXPR (EnableProfiler) ncclSymkProfilerPhase(args, NCCL_KERNEL_PHASE_BEFORE_CLOSE);
+  bar.sync(ncclCoopCta(), cuda::memory_order_release);
 }
 
 template <typename Red, typename T>
@@ -469,7 +559,7 @@ __device__ __forceinline__ void ncclSymkRun_ReduceScatter_LDMC(ncclSymkDevWorkAr
   if NCCL_IF_CONSTEXPR (EnableProfiler) ncclSymkProfilerPhase(args, NCCL_KERNEL_PHASE_AFTER_OPEN);
 
   handler.forEachWork<T>([&] __device__(int block, int nBlocks, size_t nElts, size_t nAllElts, ncclSymPtr<T> input,
-                                        ncclSymPtr<T> output) {
+                                        ncclSymPtr<T> output, uint64_t /*redOpArg*/) {
         // Round robin warps over blocks.
     int t =
       flattenIx(threadIdx.x % WARP_SIZE, WARP_SIZE, block, nBlocks, threadIdx.x / WARP_SIZE, blockDim.x / WARP_SIZE);

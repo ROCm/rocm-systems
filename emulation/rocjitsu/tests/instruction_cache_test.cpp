@@ -1,14 +1,19 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "async_vm_test_support.h"
 #include "compute_unit_test_util.h"
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/encodings.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna3/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna3/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_encoding.h"
+#include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
+#include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/async_scoreboard.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/decoded_instruction_cache.h"
@@ -17,19 +22,24 @@
 #include "rocjitsu/vm/amdgpu/instruction_cache.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/matrix_coexecution.h"
+#include "rocjitsu/vm/amdgpu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/plugins/execution_plugin.h"
+#include "rocjitsu/vm/plugins/instruction_family.h"
+#include "rocjitsu/vm/plugins/memory_access_observation.h"
+#include "util/diagnostic.h"
 #include "util/except.h"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <optional>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -48,8 +58,9 @@ constexpr uint64_t kCodeBase = 0x200000;
 /// @brief Fill @p bytes of code memory at kCodeBase with a per-byte pattern.
 std::vector<uint8_t> fill_code(GpuMemory &memory, size_t bytes, uint8_t salt) {
   std::vector<uint8_t> expected(bytes);
-  for (size_t i = 0; i < bytes; ++i)
+  for (size_t i = 0; i < bytes; ++i) {
     expected[i] = static_cast<uint8_t>((i * 7) ^ salt);
+  }
   memory.write_block(kCodeBase, std::span<const uint8_t>(expected));
   return expected;
 }
@@ -61,8 +72,8 @@ std::array<uint8_t, InstructionCache::kFetchBytes> fetch_at(InstructionCache &ic
   return got;
 }
 
-class ExecutableAddressSpace final : public amdgpu::AddressSpaceTranslator,
-                                     public amdgpu::PhysicalMemoryAccess {
+class ExecutableAddressSpace : public amdgpu::AddressSpaceTranslator,
+                               public amdgpu::PhysicalMemoryAccess {
 public:
   explicit ExecutableAddressSpace(uint8_t value, size_t size = InstructionCache::kLineSize * 2)
       : bytes_(size, static_cast<std::byte>(value)) {}
@@ -76,8 +87,9 @@ public:
 
   amdgpu::VmTranslationResult translate(uint64_t address, std::size_t size,
                                         amdgpu::VmAccessKind access) const override {
-    if (access != amdgpu::VmAccessKind::Read && access != amdgpu::VmAccessKind::Execute)
+    if (access != amdgpu::VmAccessKind::Read && access != amdgpu::VmAccessKind::Execute) {
       return {.outcome = amdgpu::VmAccessOutcome::Faulted, .translation = {}};
+    }
     if (address < kCodeBase || size == 0 || address - kCodeBase > bytes_.size() ||
         size > bytes_.size() - (address - kCodeBase)) {
       return {.outcome = amdgpu::VmAccessOutcome::Faulted, .translation = {}};
@@ -111,11 +123,49 @@ private:
   std::vector<std::byte> bytes_;
 };
 
+class AdmissionTrackedExecutableAddressSpace final : public ExecutableAddressSpace {
+public:
+  explicit AdmissionTrackedExecutableAddressSpace(bool fixed_execute_admission)
+      : ExecutableAddressSpace(0x11), fixed_execute_admission_(fixed_execute_admission) {}
+
+  bool execute_admission_is_fixed() const override { return fixed_execute_admission_; }
+
+  amdgpu::VmAccessAdmission admit_access(uint64_t, std::size_t,
+                                         amdgpu::VmAccessKind kind) const override {
+    checks_.fetch_add(1, std::memory_order_relaxed);
+    if (kind == amdgpu::VmAccessKind::Execute && !allow_execute_.load(std::memory_order_relaxed)) {
+      return {.outcome = amdgpu::VmAccessOutcome::Faulted};
+    }
+    return {};
+  }
+
+  uint32_t checks() const { return checks_.load(std::memory_order_relaxed); }
+  void deny_execute() { allow_execute_.store(false, std::memory_order_relaxed); }
+
+private:
+  const bool fixed_execute_admission_;
+  mutable std::atomic<uint32_t> checks_{0};
+  std::atomic<bool> allow_execute_{true};
+};
+
 std::array<uint8_t, InstructionCache::kFetchBytes>
 fetch_at(InstructionCache &icache, const amdgpu::GpuVmAccess &access, uint64_t pc = kCodeBase) {
   std::array<uint8_t, InstructionCache::kFetchBytes> got{};
   EXPECT_EQ(icache.fetch(access, pc, got.data()), amdgpu::VmAccessOutcome::Complete);
   return got;
+}
+
+TEST(InstructionCacheTest, DeferredDataRouteRejectsInstructionFetchWithoutPosting) {
+  rocjitsu::test::AsyncVmHarness sim;
+  auto memory = std::make_shared<rocjitsu::test::AsyncVmMemory>(*sim.owner, 0x200, 0, 64);
+  GpuVm vm;
+  const auto access = vm.snapshot(vm.register_translated(7, memory, memory));
+  ASSERT_TRUE(access);
+  InstructionCache cache;
+  std::array<uint8_t, InstructionCache::kFetchBytes> fetched{};
+  EXPECT_EQ(cache.fetch(*access, 0, fetched.data()), amdgpu::VmAccessOutcome::Malformed);
+  EXPECT_EQ(memory->backing->posts, 0u);
+  EXPECT_EQ(memory->backing->read_effects, 0u);
 }
 
 // Every four-byte-aligned PC in a two-line window, including the offsets whose
@@ -331,6 +381,26 @@ TEST(InstructionCacheTest, RepeatedMaintenanceInvalidatesTranslatedRefills) {
   }
 }
 
+TEST(InstructionCacheTest, CompletionRetainsLegacyReplacementAtTheSameAddress) {
+  GpuVm vm;
+  auto space = std::make_shared<ExecutableAddressSpace>(0x11);
+  const auto access = vm.snapshot(vm.register_translated(7, space, space));
+  ASSERT_TRUE(access);
+  InstructionCache cache;
+  constexpr uint64_t next = kCodeBase + InstructionCache::kLineSize;
+  EXPECT_EQ(fetch_at(cache, *access, kCodeBase).front(), 0x11);
+  EXPECT_EQ(fetch_at(cache, *access, next).front(), 0x11);
+
+  GpuMemory memory("memory");
+  fill_code(memory, InstructionCache::kLineSize, 0x22);
+  EXPECT_EQ(fetch_at(cache, memory, kCodeBase).front(), 0x22);
+  cache.invalidate_for_completion(access->cache_namespace());
+  uint32_t word;
+  EXPECT_TRUE(cache.peek_word(kCodeBase, 0, word));
+  EXPECT_FALSE(cache.peek_word(*access, kCodeBase, word));
+  EXPECT_FALSE(cache.peek_word(*access, next, word));
+}
+
 TEST(InstructionCacheTest, TranslatedLinesDoNotAliasAcrossRootReplacement) {
   GpuVm gpu_vm;
   InstructionCache icache;
@@ -378,11 +448,56 @@ TEST(InstructionCacheTest, TranslatedHitRejectsARevokedSnapshot) {
   EXPECT_TRUE(std::ranges::all_of(revoked, [](uint8_t byte) { return byte == 0xcc; }));
 }
 
+TEST(InstructionCacheTest, FixedExecuteAdmissionUsesResidentLineWithoutPolicyQuery) {
+  GpuVm gpu_vm;
+  InstructionCache cache;
+  auto address_space = std::make_shared<AdmissionTrackedExecutableAddressSpace>(true);
+  const auto handle = gpu_vm.register_translated(7, address_space, address_space);
+  ASSERT_TRUE(handle);
+  const auto access = gpu_vm.snapshot(handle);
+  ASSERT_TRUE(access);
+
+  const auto first = fetch_at(cache, *access);
+  const uint32_t checks_after_fill = address_space->checks();
+  ASSERT_GT(checks_after_fill, 0u);
+  EXPECT_EQ(fetch_at(cache, *access), first);
+  EXPECT_EQ(address_space->checks(), checks_after_fill);
+
+  ASSERT_TRUE(gpu_vm.invalidate(handle));
+  std::array<uint8_t, InstructionCache::kFetchBytes> destination{};
+  EXPECT_EQ(cache.fetch(*access, kCodeBase, destination.data()), amdgpu::VmAccessOutcome::Revoked);
+  EXPECT_EQ(address_space->checks(), checks_after_fill);
+}
+
+TEST(InstructionCacheTest, LiveExecuteAdmissionRejectsAResidentLineAfterGrantLoss) {
+  GpuVm gpu_vm;
+  InstructionCache cache;
+  auto address_space = std::make_shared<AdmissionTrackedExecutableAddressSpace>(false);
+  const auto handle = gpu_vm.register_translated(7, address_space, address_space);
+  ASSERT_TRUE(handle);
+  const auto access = gpu_vm.snapshot(handle);
+  ASSERT_TRUE(access);
+
+  (void)fetch_at(cache, *access);
+  const uint32_t checks_after_fill = address_space->checks();
+  (void)fetch_at(cache, *access);
+  // One admission covers both the whole fetch and its identical line chunk.
+  // A separate full-line check still validates whether this line can be cached.
+  EXPECT_EQ(address_space->checks(), checks_after_fill + 2);
+  address_space->deny_execute();
+  std::array<uint8_t, InstructionCache::kFetchBytes> destination{};
+  std::ranges::fill(destination, uint8_t{0xcc});
+  EXPECT_EQ(cache.fetch(*access, kCodeBase, destination.data()), amdgpu::VmAccessOutcome::Faulted);
+  EXPECT_GT(address_space->checks(), checks_after_fill);
+  EXPECT_TRUE(std::ranges::all_of(destination, [](uint8_t byte) { return byte == 0xcc; }));
+}
+
 TEST(InstructionCacheTest, TranslatedFetchMatchesEveryAlignedOffsetColdAndWarm) {
   constexpr size_t kBytes = InstructionCache::kLineSize * 2;
   std::array<uint32_t, kBytes / sizeof(uint32_t)> program;
-  for (size_t word = 0; word < program.size(); ++word)
+  for (size_t word = 0; word < program.size(); ++word) {
     program[word] = static_cast<uint32_t>(0x10203040u + word * 0x01030507u);
+  }
   const auto expected = std::as_bytes(std::span(program));
   GpuVm gpu_vm;
   InstructionCache cache;
@@ -399,8 +514,9 @@ TEST(InstructionCacheTest, TranslatedFetchMatchesEveryAlignedOffsetColdAndWarm) 
     for (unsigned resident_lines = 0; resident_lines <= 2; ++resident_lines) {
       SCOPED_TRACE(resident_lines);
       cache.invalidate_all();
-      for (unsigned line = 0; line < resident_lines; ++line)
+      for (unsigned line = 0; line < resident_lines; ++line) {
         fetch_at(cache, *access, kCodeBase + line * InstructionCache::kLineSize);
+      }
       std::array<uint8_t, InstructionCache::kFetchBytes + 2> destination;
       std::ranges::fill(destination, uint8_t{0xcc});
       ASSERT_EQ(cache.fetch(*access, kCodeBase + offset, destination.data() + 1),
@@ -412,6 +528,108 @@ TEST(InstructionCacheTest, TranslatedFetchMatchesEveryAlignedOffsetColdAndWarm) 
       EXPECT_EQ(destination.back(), 0xcc);
     }
   }
+}
+
+amdgpu::AddressSpaceHandle
+register_granted_code(uint32_t vmid, rocjitsu::KfdProcess &process,
+                      amdgpu::LegacyGpuVmAdapter &adapter, std::span<uint8_t> code,
+                      std::shared_ptr<std::atomic<uint64_t>> generation) {
+  process.map_pages(kCodeBase, code.data(), code.size(), amdgpu::Mtype::RW);
+  return adapter.register_address_space(
+      vmid, {.page_table = &process.page_table_,
+             .page_table_mutex = &process.page_table_mutex_,
+             .page_table_generation = process.page_table_generation(),
+             .request_mutex = process.page_table_request_mutex(),
+             .mutation_epoch = process.page_table_mutation_epoch(),
+             .page_table_cache_state = process.page_table_cache_state(),
+             .local_grant_epoch = generation,
+             .local_grant = [generation, bytes = code.size()](uint64_t, size_t) {
+               return amdgpu::VmLocalGrant{kCodeBase, kCodeBase + bytes, generation->load()};
+             }});
+}
+
+TEST(InstructionCacheTest, GrantedWindowsStraddleContiguousAndWrappedSlots) {
+  constexpr uint32_t kVmid = 7;
+  constexpr uint32_t kBytes = InstructionCache::kCacheBytes * 2;
+  std::array<uint8_t, kBytes> code;
+  for (uint32_t i = 0; i < kBytes; ++i) {
+    code[i] = static_cast<uint8_t>(i ^ (i / InstructionCache::kCacheBytes));
+  }
+  rocjitsu::KfdProcess process(kVmid);
+  GpuMemory memory("memory");
+  GpuVm vm;
+  amdgpu::LegacyGpuVmAdapter adapter(vm, &memory);
+  const auto handle = register_granted_code(kVmid, process, adapter, code,
+                                            std::make_shared<std::atomic<uint64_t>>(1));
+  ASSERT_TRUE(handle);
+  const auto access = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(access);
+  ASSERT_TRUE(access->local_grant_view(kCodeBase, kBytes));
+  InstructionCache cache;
+  // Revisit both sides of a gap as hits. The remembered range must exclude
+  // the middle line until the first fetch fills it.
+  for (uint32_t line : {0u, 2u, 0u, 2u, 1u}) {
+    const uint32_t offset = line * InstructionCache::kLineSize;
+    const auto got = fetch_at(cache, *access, kCodeBase + offset);
+    EXPECT_TRUE(std::ranges::equal(got, std::span(code).subspan(offset, got.size())));
+  }
+  for (uint32_t boundary : {InstructionCache::kLineSize, InstructionCache::kCacheBytes}) {
+    fetch_at(cache, *access, kCodeBase + boundary - InstructionCache::kLineSize);
+    fetch_at(cache, *access, kCodeBase + boundary);
+    for (uint32_t head = 4; head < InstructionCache::kFetchBytes; head += 4) {
+      const uint32_t offset = boundary - head;
+      const auto got = fetch_at(cache, *access, kCodeBase + offset);
+      EXPECT_TRUE(std::ranges::equal(got, std::span(code).subspan(offset, got.size())));
+    }
+  }
+}
+
+TEST(InstructionCacheTest, GrantedRangeTracksLineReplacementMaintenanceAndRevocation) {
+  constexpr uint32_t kVmid = 7;
+  std::array<uint8_t, InstructionCache::kCacheBytes * 2> code{};
+  rocjitsu::KfdProcess process(kVmid);
+  GpuMemory memory("memory");
+  GpuVm vm;
+  amdgpu::LegacyGpuVmAdapter adapter(vm, &memory);
+  const auto generation = std::make_shared<std::atomic<uint64_t>>(1);
+  const auto handle = register_granted_code(kVmid, process, adapter, code, generation);
+  ASSERT_TRUE(handle);
+  const auto access = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(access);
+  ASSERT_TRUE(access->local_grant_view(kCodeBase, code.size()));
+  InstructionCache cache;
+  const auto warm = [&](uint8_t expected) {
+    for (unsigned i = 0; i < 3; ++i) {
+      EXPECT_EQ(fetch_at(cache, *access)[0], expected);
+      fetch_at(cache, *access, kCodeBase + InstructionCache::kLineSize - sizeof(uint32_t));
+    }
+  };
+  warm(0);
+  code[0] = 1;
+  warm(0);
+  // A colliding virtual line, then a legacy fill, replace the same slot.
+  fetch_at(cache, *access, kCodeBase + InstructionCache::kCacheBytes);
+  warm(1);
+  code[0] = 2;
+  fetch_at(cache, memory, kCodeBase);
+  warm(2);
+  code[0] = 3;
+  cache.invalidate_for_completion(access->cache_namespace());
+  warm(3);
+  code[0] = 4;
+  generation->fetch_add(1);
+  warm(4);
+  code[0] = 5;
+  {
+    auto maintenance = cache.coherence_domain()->acquire_cache_maintenance(
+        amdgpu::DeviceCacheOperation::WritebackInvalidate);
+    ASSERT_TRUE(maintenance.succeeded());
+  }
+  warm(5);
+  ASSERT_TRUE(vm.invalidate(handle));
+  std::array<uint8_t, InstructionCache::kFetchBytes> dst{};
+  EXPECT_EQ(cache.fetch(*access, kCodeBase, dst.data()), amdgpu::VmAccessOutcome::Revoked);
+  EXPECT_EQ(dst.front(), 0);
 }
 
 TEST(InstructionCacheTest, TranslatedStraddleRejectsRevocationWithACachedFirstLine) {
@@ -497,24 +715,27 @@ constexpr uint32_t s_mov_b32_s0_imm(uint32_t imm) { return 0xBE800000u | (128u +
 class CuFixture {
 public:
   explicit CuFixture(const std::string &name, uint32_t wf_slots = 1, bool async_mma = false,
-                     rj_code_arch_t arch = ROCJITSU_CODE_ARCH_CDNA4)
+                     rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna4)
       : memory_(name + "_memory"), l2_(name + "_l2") {
     config_.arch = arch;
     config_.num_wf_slots = wf_slots;
     config_.sgprs_per_wf = 106;
     config_.vgprs_per_wf = 256;
     config_.lds_size_kb = 64;
-    if (async_mma)
+    if (async_mma) {
       config_.async_resources = std::make_shared<amdgpu::matrix_coexecution::ExecutionResources>(1);
+    }
     l2_.set_backing_memory(&memory_);
     rocjitsu::test::initialize_compute_unit(cu_, name, config_, &memory_, &l2_);
-    if (!cu_)
+    if (!cu_) {
       return;
+    }
   }
 
   void write_program(std::span<const uint32_t> words, uint64_t base = kCodeBase) {
-    for (size_t i = 0; i < words.size(); ++i)
+    for (size_t i = 0; i < words.size(); ++i) {
       memory_.write32(base + i * sizeof(uint32_t), words[i]);
+    }
   }
 
   amdgpu::Wavefront *launch(uint32_t dispatch_id, uint32_t wg_id, uint64_t pc = kCodeBase) {
@@ -545,7 +766,7 @@ private:
 
 class CountingDecoder : public rocjitsu::Decoder {
 public:
-  explicit CountingDecoder(rj_code_arch_t arch = ROCJITSU_CODE_ARCH_CDNA4)
+  explicit CountingDecoder(rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna4)
       : decoder_(rocjitsu::Decoder::create(arch)) {}
 
   rocjitsu::DecodeResult decode(const rj_code_binary_inst_t *words,
@@ -561,6 +782,107 @@ private:
   std::unique_ptr<rocjitsu::Decoder> decoder_;
 };
 
+TEST(DecodedInstructionCacheCuTest, AluHintsIssueIndividuallyAndPreserveMemoryDependencies) {
+  using rocjitsu::IsaFamily;
+  for (auto arch : {IsaFamily::Rdna3, IsaFamily::Rdna3_5, IsaFamily::Rdna4, IsaFamily::Cdna5}) {
+    SCOPED_TRACE(static_cast<unsigned>(arch));
+    CuFixture fixture("alu_hint_issue", 1, false, arch);
+    ASSERT_NE(fixture.cu(), nullptr);
+    // S_DELAY_ALU and S_WAIT_ALU (S_WAITCNT_DEPCTR on GFX11).
+    constexpr std::array<uint32_t, 4> hints{0xbf870000u, 0xbf87ffffu, 0xbf880000u, 0xbf88ffffu};
+    fixture.write_program(hints);
+    auto *wave = fixture.launch(1, 0);
+    ASSERT_NE(wave, nullptr);
+    auto &scoreboard = wave->ensure_memory_wait_scoreboard();
+    scoreboard.issue(amdgpu::WaitCounterKind::Load);
+    auto effect = std::make_shared<std::atomic_bool>(false);
+    wave->set_execution_effect_guard(effect);
+    for (size_t index = 0; index < hints.size(); ++index) {
+      wave->arm_setreg_vgpr_msb_hazard();
+      wave->raise_alu_causes(1);
+      fixture.cu()->step();
+      ASSERT_EQ(wave->pc, kCodeBase + sizeof(uint32_t) * (index + 1));
+      EXPECT_EQ(wave->trace_inst_count_, index + 1);
+      EXPECT_FALSE(wave->setreg_vgpr_msb_hazard());
+      EXPECT_EQ(wave->pending_alu_causes(), 0u);
+      EXPECT_EQ(scoreboard.outstanding(amdgpu::WaitCounterKind::Load), 1u);
+      EXPECT_TRUE(effect->load());
+    }
+  }
+}
+
+TEST(DecodedInstructionCacheCuTest, AluHintEncodingsKeepTheirBranchSemanticsOnOlderTargets) {
+  using rocjitsu::IsaFamily;
+  for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2, IsaFamily::Cdna1, IsaFamily::Cdna2,
+                    IsaFamily::Cdna3, IsaFamily::Cdna4}) {
+    SCOPED_TRACE(static_cast<unsigned>(arch));
+    CuFixture fixture("alu_hint_branches", 1, false, arch);
+    ASSERT_NE(fixture.cu(), nullptr);
+    // S_CBRANCH_VCCNZ and S_CBRANCH_EXECZ each skip the following word.
+    fixture.write_program(std::array<uint32_t, 4>{0xbf870001u, 0, 0xbf880001u, 0});
+    auto *wave = fixture.launch(1, 0);
+    ASSERT_NE(wave, nullptr);
+    wave->set_vcc(1);
+    wave->set_exec(0);
+    fixture.cu()->step();
+    ASSERT_EQ(wave->pc, kCodeBase + 8);
+    fixture.cu()->step();
+    EXPECT_EQ(wave->pc, kCodeBase + 16);
+  }
+}
+
+TEST(DecodedInstructionCacheCuTest, AluHintsReachObserversAndReplacementDecoders) {
+  class Observer final : public rocjitsu::ExecutionPlugin {
+  public:
+    explicit Observer(bool before) : ExecutionPlugin("alu_hint_observer"), before_(before) {}
+    bool observes_before_execute_instruction() const override { return before_; }
+    bool observes_after_execute_instruction() const override { return !before_; }
+    void onAmdgpuBeforeExecuteInstruction(uint64_t, const rocjitsu::Instruction &inst,
+                                          amdgpu::Wavefront &) override {
+      EXPECT_TRUE(before_);
+      seen.push_back(inst.amdgpu_operation());
+    }
+    void onAmdgpuAfterExecuteInstruction(uint64_t, const rocjitsu::Instruction &inst,
+                                         amdgpu::Wavefront &) override {
+      EXPECT_FALSE(before_);
+      seen.push_back(inst.amdgpu_operation());
+    }
+    std::vector<amdgpu::Operation> seen;
+
+  private:
+    bool before_;
+  };
+  constexpr auto arch = rocjitsu::IsaFamily::Rdna4;
+  constexpr std::array<uint32_t, 2> hints{0xbf870001u, 0xbf88fffeu};
+  for (bool before : {true, false}) {
+    SCOPED_TRACE(before ? "before only" : "after only");
+    CuFixture fixture("alu_hint_observer", 1, false, arch);
+    ASSERT_NE(fixture.cu(), nullptr);
+    auto plugins = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
+    auto observer = std::make_unique<Observer>(before);
+    auto *observed = observer.get();
+    ASSERT_TRUE(plugins->add(std::move(observer)));
+    fixture.cu()->set_plugin_group(plugins);
+    fixture.write_program(hints);
+    ASSERT_NE(fixture.launch(1, 0), nullptr);
+    fixture.cu()->step();
+    fixture.cu()->step();
+    EXPECT_EQ(observed->seen,
+              (std::vector{amdgpu::Operation::S_DELAY_ALU, amdgpu::Operation::S_WAIT_ALU}));
+  }
+
+  CuFixture replaced("alu_hint_decoder", 1, false, arch);
+  ASSERT_NE(replaced.cu(), nullptr);
+  auto decoder = std::make_unique<CountingDecoder>(arch);
+  auto *counter = decoder.get();
+  replaced.cu()->replace_decoder_for_test(std::move(decoder));
+  replaced.write_program(hints);
+  ASSERT_NE(replaced.launch(1, 0), nullptr);
+  replaced.cu()->step();
+  replaced.cu()->step();
+  EXPECT_EQ(counter->calls, 2u);
+}
+
 TEST(DecodedInstructionCacheCuTest, FetchesFifthGfx10NsaWordAcrossCacheLines) {
   class RecordingDecoder : public CountingDecoder {
   public:
@@ -572,7 +894,7 @@ TEST(DecodedInstructionCacheCuTest, FetchesFifthGfx10NsaWordAcrossCacheLines) {
     }
     uint32_t fifth_word = 0;
   };
-  for (const rj_code_arch_t arch : {ROCJITSU_CODE_ARCH_RDNA1, ROCJITSU_CODE_ARCH_RDNA2}) {
+  for (const rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
     CuFixture fixture("gfx10_nsa_fetch", 1, false, arch);
     auto decoder = std::make_unique<RecordingDecoder>(arch);
     RecordingDecoder *observer = decoder.get();
@@ -640,6 +962,239 @@ TEST(DecodedInstructionCacheCuTest, LoopDecodesOnceAndReadsCurrentRegisters) {
   EXPECT_EQ(counter->calls, 2u);
 }
 
+// Observers see the current issue only. In particular, a cached FLAT operation
+// that previously routed to LDS must not report that old route before execution.
+class MemoryReuseObserver final : public rocjitsu::ExecutionPlugin {
+public:
+  explicit MemoryReuseObserver(
+      rocjitsu::plugins::InstructionFamily family = rocjitsu::plugins::InstructionFamily::Global)
+      : ExecutionPlugin("memory_reuse"), family_(family) {}
+
+  void onAmdgpuBeforeExecuteInstruction(uint64_t, const rocjitsu::Instruction &inst,
+                                        amdgpu::Wavefront &) override {
+    if (!inst.is_memory_op()) {
+      return;
+    }
+    ++before_count;
+    EXPECT_EQ(inst.data(), nullptr);
+    EXPECT_EQ(rocjitsu::plugins::classify_instruction(inst), family_);
+  }
+
+  void onAmdgpuAfterExecuteInstruction(uint64_t, const rocjitsu::Instruction &inst,
+                                       amdgpu::Wavefront &) override {
+    if (inst.is_memory_op()) {
+      instructions.push_back(&inst);
+      prepared_states.push_back(inst.data());
+    }
+  }
+
+  bool observes_memory_routing() const override { return true; }
+
+  void onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObservation &access) override {
+    routes.push_back(access.route);
+  }
+
+  unsigned before_count = 0;
+  std::vector<const rocjitsu::Instruction *> instructions;
+  std::vector<const rocjitsu::DynamicInstState *> prepared_states;
+  std::vector<amdgpu::MemoryRoute> routes;
+
+private:
+  rocjitsu::plugins::InstructionFamily family_;
+};
+
+TEST(DecodedInstructionCacheCuTest, ScalarMemoryReusesDecodeAndStateWithCurrentAddress) {
+  CuFixture fixture("decoded_scalar_memory", 2);
+  ASSERT_FALSE(::testing::Test::HasFatalFailure());
+  auto decoder = std::make_unique<CountingDecoder>();
+  CountingDecoder *counter = decoder.get();
+  fixture.cu()->replace_decoder_for_test(std::move(decoder));
+  auto plugins = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
+  auto observer = std::make_unique<MemoryReuseObserver>();
+  MemoryReuseObserver *observed = observer.get();
+  plugins->add(std::move(observer));
+  fixture.cu()->set_plugin_group(plugins);
+  const std::array<uint32_t, 2> load =
+      cdna4::build_smem(cdna4::kSLoadDwordSmem, {.sbase = 0, .sdata = 4, .imm = 1});
+  fixture.write_program(load);
+  const std::array<amdgpu::Wavefront *, 2> waves{fixture.launch(1, 0), fixture.launch(1, 1)};
+  ASSERT_NE(waves[0], nullptr);
+  ASSERT_NE(waves[1], nullptr);
+  ASSERT_NE(waves[0]->sgpr_alloc().base, waves[1]->sgpr_alloc().base);
+
+  for (uint32_t pass = 0; pass < 6; ++pass) {
+    for (uint32_t index = 0; index < waves.size(); ++index) {
+      amdgpu::Wavefront &wave = *waves[index];
+      const uint64_t address = 0x400000 + pass * 256 + index * 64;
+      fixture.memory().write32(address, 0x12340000 + pass * 2 + index);
+      fixture.cu()->write_sgpr(wave.sgpr_alloc().base, static_cast<uint32_t>(address));
+      fixture.cu()->write_sgpr(wave.sgpr_alloc().base + 1, 0);
+      fixture.cu()->write_sgpr(wave.sgpr_alloc().base + 4, 0xdeadbeef);
+      wave.pc = kCodeBase;
+    }
+    fixture.cu()->step();
+    for (uint32_t index = 0; index < waves.size(); ++index) {
+      const amdgpu::Wavefront &wave = *waves[index];
+      ASSERT_EQ(wave.pc, kCodeBase + 8);
+      EXPECT_EQ(fixture.cu()->read_sgpr(wave.sgpr_alloc().base + 4), 0x12340000 + pass * 2 + index);
+      EXPECT_EQ(wave.wait_counters().lgkmcnt, 0u);
+    }
+  }
+  EXPECT_EQ(counter->calls, 1u);
+  EXPECT_EQ(observed->before_count, 12u);
+  ASSERT_EQ(observed->prepared_states.size(), 12u);
+  ASSERT_NE(observed->prepared_states.front(), nullptr);
+  for (size_t issue = 1; issue < observed->prepared_states.size(); ++issue) {
+    EXPECT_EQ(observed->instructions[issue], observed->instructions.front());
+    EXPECT_EQ(observed->prepared_states[issue], observed->prepared_states.front());
+  }
+}
+
+TEST(DecodedInstructionCacheCuTest, FlatMemoryReusesCurrentExecDataAndRoute) {
+  CuFixture fixture("decoded_flat_memory");
+  ASSERT_FALSE(::testing::Test::HasFatalFailure());
+  auto decoder = std::make_unique<CountingDecoder>();
+  CountingDecoder *counter = decoder.get();
+  fixture.cu()->replace_decoder_for_test(std::move(decoder));
+  auto plugins = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
+  auto observer = std::make_unique<MemoryReuseObserver>();
+  MemoryReuseObserver *observed = observer.get();
+  plugins->add(std::move(observer));
+  fixture.cu()->set_plugin_group(plugins);
+  constexpr uint64_t kSharedBase = 0x0001'0000'0000'0000ULL;
+  fixture.cu()->set_apertures(kSharedBase, kSharedBase + 0xffff, 0, 0);
+  const std::array<uint32_t, 2> store = cdna4::build_flat(
+      cdna4::kFlatStoreDwordFlat, {.seg = 0, .addr = 0, .data = 2, .saddr = 0x7f});
+  const std::array<uint32_t, 2> load =
+      cdna4::build_flat(cdna4::kFlatLoadDwordFlat, {.seg = 0, .addr = 0, .saddr = 0x7f, .vdst = 4});
+  const uint32_t wait = cdna4::build_sopp(cdna4::kSWaitcntSopp, {.simm16 = 0})[0];
+  fixture.write_program(std::array<uint32_t, 6>{store[0], store[1], wait, load[0], load[1], wait});
+  amdgpu::Wavefront *wave = fixture.launch(1, 0);
+  ASSERT_NE(wave, nullptr);
+  wave->set_lds_base(128);
+  wave->set_lds_size(4096);
+  constexpr std::array<uint64_t, 5> masks{0x5, 0x3, 0, 0xa, 1};
+  constexpr std::array<bool, 5> local{false, true, true, false, true};
+  for (uint32_t pass = 0; pass < masks.size(); ++pass) {
+    SCOPED_TRACE(pass);
+    wave->set_exec(masks[pass]);
+    for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+      const uint32_t offset = pass * 256 + lane * 4;
+      const uint64_t address = (local[pass] ? kSharedBase : 0x400000) + offset;
+      fixture.cu()->write_vgpr(wave->vgpr_alloc().base, lane, static_cast<uint32_t>(address));
+      fixture.cu()->write_vgpr(wave->vgpr_alloc().base + 1, lane,
+                               static_cast<uint32_t>(address >> 32));
+      fixture.cu()->write_vgpr(wave->vgpr_alloc().base + 2, lane, 1000 * pass + lane);
+      fixture.cu()->write_vgpr(wave->vgpr_alloc().base + 4, lane, 0xdeadbeef);
+      if (local[pass]) {
+        wave->lds().write32(wave->lds_base() + offset, 0xcccccccc);
+      } else {
+        fixture.memory().write32(address, 0xcccccccc);
+      }
+    }
+    // A replay of the preceding store during EXEC-zero would overwrite these
+    // sentinels, even though this issue's addresses have all changed.
+    if (masks[pass] == 0) {
+      for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+        wave->lds().write32(wave->lds_base() + (pass - 1) * 256 + lane * 4, 0xabababab);
+      }
+    }
+    wave->pc = kCodeBase;
+    fixture.cu()->step();
+    ASSERT_EQ(wave->pc, kCodeBase + 8);
+    fixture.cu()->step(); // Retire the store before issuing the dependent load.
+    ASSERT_EQ(wave->pc, kCodeBase + 12);
+    fixture.cu()->step();
+    ASSERT_EQ(wave->pc, kCodeBase + 20);
+    fixture.cu()->step(); // Clear the load's dependency before changing the next issue's inputs.
+    ASSERT_EQ(wave->pc, kCodeBase + 24);
+    for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+      const bool active = (masks[pass] & (uint64_t{1} << lane)) != 0;
+      EXPECT_EQ(fixture.cu()->read_vgpr(wave->vgpr_alloc().base + 4, lane),
+                active ? 1000 * pass + lane : 0xdeadbeef);
+      if (local[pass]) {
+        EXPECT_EQ(wave->lds().read32(wave->lds_base() + pass * 256 + lane * 4),
+                  active ? 1000 * pass + lane : 0xcccccccc);
+        if (masks[pass] == 0) {
+          EXPECT_EQ(wave->lds().read32(wave->lds_base() + (pass - 1) * 256 + lane * 4), 0xabababab);
+        }
+      }
+    }
+    EXPECT_EQ(wave->wait_counters().vmcnt, 0u);
+    EXPECT_EQ(wave->wait_counters().lgkmcnt, 0u);
+    ASSERT_EQ(observed->routes.size(), 2 * (pass + 1));
+    if (masks[pass]) {
+      const amdgpu::MemoryRoute expected =
+          local[pass] ? amdgpu::MemoryRoute::LOCAL : amdgpu::MemoryRoute::GLOBAL;
+      EXPECT_EQ(observed->routes[2 * pass], expected);
+      EXPECT_EQ(observed->routes[2 * pass + 1], expected);
+    }
+  }
+  EXPECT_EQ(counter->calls, 4u); // Store, load, and the two distinct fetched wait windows.
+  EXPECT_EQ(observed->before_count, 10u);
+  ASSERT_EQ(observed->prepared_states.size(), 10u);
+  for (size_t issue = 2; issue < observed->prepared_states.size(); ++issue) {
+    EXPECT_EQ(observed->instructions[issue], observed->instructions[issue % 2]);
+    EXPECT_EQ(observed->prepared_states[issue], observed->prepared_states[issue % 2]);
+  }
+}
+
+TEST(DecodedInstructionCacheCuTest, MaskedLdsDirectLoadPreservesWarmDecodeAndState) {
+  constexpr auto arch = rocjitsu::IsaFamily::Rdna3;
+  CuFixture fixture("decoded_lds_direct", 1, false, arch);
+  ASSERT_FALSE(::testing::Test::HasFatalFailure());
+  auto decoder = std::make_unique<CountingDecoder>(arch);
+  CountingDecoder *counter = decoder.get();
+  fixture.cu()->replace_decoder_for_test(std::move(decoder));
+  auto plugins = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
+  auto observer = std::make_unique<MemoryReuseObserver>(rocjitsu::plugins::InstructionFamily::Lds);
+  MemoryReuseObserver *observed = observer.get();
+  plugins->add(std::move(observer));
+  fixture.cu()->set_plugin_group(plugins);
+  fixture.write_program(
+      rocjitsu::rdna3::build_ldsdir(rocjitsu::rdna3::kLdsDirectLoadLdsdir, {.vdst = 4}));
+  auto *wave = fixture.launch(1, 0);
+  ASSERT_NE(wave, nullptr);
+  wave->set_lds_base(128);
+  wave->set_lds_size(4096);
+  constexpr std::array<uint64_t, 4> masks{1, 1, 0, 1};
+  size_t expected_routes = 0;
+  for (uint32_t pass = 0; pass < masks.size(); ++pass) {
+    SCOPED_TRACE(pass);
+    const uint32_t offset = pass * 4;
+    const uint32_t value = 100 + pass;
+    wave->set_exec(masks[pass]);
+    wave->set_m0((2u << 16) | offset);
+    wave->lds().write32(wave->lds_base() + offset, value);
+    for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+      fixture.cu()->write_vgpr(wave->vgpr_alloc().base + 4, lane, 0xdeadbeef);
+    }
+    wave->pc = kCodeBase;
+    fixture.cu()->step();
+    EXPECT_EQ(wave->pc, kCodeBase + 4);
+    EXPECT_EQ(counter->calls, 1u);
+    for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+      EXPECT_EQ(fixture.cu()->read_vgpr(wave->vgpr_alloc().base + 4, lane),
+                masks[pass] && lane < 4 ? value : 0xdeadbeef);
+    }
+    EXPECT_EQ(wave->wait_counters().expcnt, 0u);
+    expected_routes += masks[pass] != 0;
+    EXPECT_EQ(observed->routes.size(), expected_routes);
+  }
+  EXPECT_EQ(observed->before_count, 4u);
+  ASSERT_EQ(observed->prepared_states.size(), 4u);
+  ASSERT_NE(observed->prepared_states[0], nullptr);
+  EXPECT_EQ(observed->prepared_states[1], observed->prepared_states[0]);
+  EXPECT_EQ(observed->prepared_states[2], nullptr);
+  EXPECT_EQ(observed->prepared_states[3], observed->prepared_states[0]);
+  for (const auto *instruction : observed->instructions) {
+    EXPECT_EQ(instruction, observed->instructions[0]);
+  }
+  for (const auto route : observed->routes) {
+    EXPECT_EQ(route, amdgpu::MemoryRoute::LOCAL);
+  }
+}
+
 TEST(DecodedInstructionCacheCuTest, IdenticalEncodingsAtDifferentPcsUseCurrentBranchPc) {
   CuFixture fixture("decoded_relocated_loop");
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
@@ -685,17 +1240,21 @@ TEST(DecodedInstructionCacheCuTest, ContiguousScalarAndVectorLoopsReuseAfterWarm
       auto *wf = fixture.launch(1, 0);
       ASSERT_NE(wf, nullptr);
       for (unsigned pass = 0; pass < 4; ++pass) {
-        for (unsigned i = 0; i <= count; ++i)
+        for (unsigned i = 0; i <= count; ++i) {
           fixture.cu()->step();
+        }
         ASSERT_EQ(wf->pc, kCodeBase);
         EXPECT_EQ(counter->calls, count + 1);
         if (vector) {
-          for (unsigned reg = 0; reg < count / 64; ++reg)
-            for (unsigned lane = 0; lane < 64; ++lane)
+          for (unsigned reg = 0; reg < count / 64; ++reg) {
+            for (unsigned lane = 0; lane < 64; ++lane) {
               EXPECT_EQ(fixture.cu()->read_vgpr(wf->vgpr_alloc().base + reg, lane), 63u);
+            }
+          }
         } else {
-          for (unsigned reg = 0; reg < count / 64; ++reg)
+          for (unsigned reg = 0; reg < count / 64; ++reg) {
             EXPECT_EQ(fixture.cu()->read_sgpr(wf->sgpr_alloc().base + reg), 63u);
+          }
         }
       }
     }
@@ -709,8 +1268,7 @@ TEST(DecodedInstructionCacheTest, EveryFetchedWordParticipatesInReuse) {
   {
     auto decoded = cache.decode(decoder, kCodeBase, 7, words, {});
     ASSERT_FALSE(decoded.failed());
-    amdgpu::DecodedInstructionCache::ScopedReturn returned(cache, decoded.value(), kCodeBase, 7,
-                                                           words);
+    cache.return_completed(kCodeBase, 7, words, decoded);
   }
   unsigned calls = 1;
   ASSERT_EQ(decoder.calls, calls);
@@ -719,11 +1277,28 @@ TEST(DecodedInstructionCacheTest, EveryFetchedWordParticipatesInReuse) {
     for (unsigned repeat = 0; repeat < 2; ++repeat) {
       auto decoded = cache.decode(decoder, kCodeBase, 7, words, {});
       ASSERT_FALSE(decoded.failed());
-      amdgpu::DecodedInstructionCache::ScopedReturn returned(cache, decoded.value(), kCodeBase, 7,
-                                                             words);
+      cache.return_completed(kCodeBase, 7, words, decoded);
     }
     EXPECT_EQ(decoder.calls, ++calls);
   }
+}
+
+TEST(DecodedInstructionCacheTest, FailedReplacementReportsToTheCurrentSink) {
+  CountingDecoder decoder(rocjitsu::IsaFamily::Cdna5);
+  amdgpu::DecodedInstructionCache cache;
+  using Words = std::array<uint32_t, amdgpu::DecodedInstructionCache::kNumWords>;
+  const Words valid{kSNop};
+  const Words invalid{0xffffffffu};
+  util::StringDiagnostic first, second;
+
+  auto resident = cache.decode(decoder, kCodeBase, 7, valid, first.emitter());
+  ASSERT_TRUE(resident.succeeded());
+  cache.return_completed(kCodeBase, 7, valid, resident);
+  EXPECT_TRUE(cache.decode(decoder, kCodeBase, 7, invalid, second.emitter()).failed());
+  EXPECT_EQ(second.message(), "Invalid instruction opcode: FFFFFFFF");
+  EXPECT_TRUE(first.message().empty());
+  EXPECT_TRUE(cache.decode(decoder, kCodeBase, 7, valid, first.emitter()).succeeded());
+  EXPECT_EQ(decoder.calls, 2u);
 }
 
 TEST(DecodedInstructionCacheTest, DistinctLiteralsRemainCorrectAfterEviction) {
@@ -738,15 +1313,15 @@ TEST(DecodedInstructionCacheTest, DistinctLiteralsRemainCorrectAfterEviction) {
       for (unsigned repeat = 0; repeat < 2; ++repeat) {
         auto decoded = cache.decode(decoder, kCodeBase, 7, words, {});
         ASSERT_FALSE(decoded.failed());
-        if (repeat == 0)
+        if (repeat == 0) {
           calls = decoder.calls;
-        else
+        } else {
           EXPECT_EQ(decoder.calls, calls);
+        }
         const auto *source = decoded.value()->src_operand(0);
         ASSERT_NE(source, nullptr);
         EXPECT_EQ(source->const_value(), literal);
-        amdgpu::DecodedInstructionCache::ScopedReturn returned(cache, decoded.value(), kCodeBase, 7,
-                                                               words);
+        cache.return_completed(kCodeBase, 7, words, decoded);
       }
     }
   }
@@ -808,9 +1383,10 @@ TEST(DecodedInstructionCacheCuTest, VectorReadsCurrentExecAcrossDispatches) {
       }
       fixture.cu()->step();
       ASSERT_EQ(wf->pc, kCodeBase + 4);
-      for (unsigned lane = 0; lane < wf->wf_size(); ++lane)
+      for (unsigned lane = 0; lane < wf->wf_size(); ++lane) {
         EXPECT_EQ(fixture.cu()->read_vgpr(base, lane),
                   ((mask >> lane) & 1) ? dispatch * 1000 + lane : 0xDEAD0000u + lane);
+      }
       fixture.cu()->step();
       ASSERT_EQ(wf->pc, kCodeBase);
     }
@@ -843,8 +1419,8 @@ TEST(DecodedInstructionCacheCuTest, DppDelegatesReadCurrentRegistersAndRestoreAc
   std::array<uint32_t, amdgpu::DecodedInstructionCache::kNumWords> words{};
   std::memcpy(words.data(), &raw, sizeof(raw));
   const rocjitsu::Instruction *identity = nullptr;
-  for (unsigned repeat = 1; repeat <= 4; ++repeat)
-    for (auto *wf : {wf0, wf1})
+  for (unsigned repeat = 1; repeat <= 4; ++repeat) {
+    for (auto *wf : {wf0, wf1}) {
       for (uint64_t mask : {~uint64_t{0}, uint64_t{0}, uint64_t{0x3333333333333333}}) {
         const auto base = wf->vgpr_alloc().base;
         const auto value = repeat * 1000 + base;
@@ -855,17 +1431,20 @@ TEST(DecodedInstructionCacheCuTest, DppDelegatesReadCurrentRegistersAndRestoreAc
         }
         auto decoded = cache.decode(decoder, kCodeBase, 7, words, {});
         ASSERT_FALSE(decoded.failed());
-        if (!identity)
+        if (!identity) {
           identity = decoded.value().get();
+        }
         EXPECT_EQ(decoded.value().get(), identity);
-        amdgpu::DecodedInstructionCache::ScopedReturn returned(cache, decoded.value(), kCodeBase, 7,
-                                                               words);
         ASSERT_TRUE(fixture.cu()->execute_instruction(decoded.value().get(), *wf).succeeded());
         EXPECT_EQ(decoded.value()->src_operand(0)->delegate(), nullptr);
-        for (unsigned lane = 0; lane < wf->wf_size(); ++lane)
+        for (unsigned lane = 0; lane < wf->wf_size(); ++lane) {
           EXPECT_EQ(fixture.cu()->read_vgpr(base, lane),
                     ((mask >> lane) & 1) ? value + (lane ^ 1u) : 0xDEAD0000u + lane);
+        }
+        cache.return_completed(kCodeBase, 7, words, decoded);
       }
+    }
+  }
   EXPECT_EQ(decoder.calls, 1u);
 }
 
@@ -877,9 +1456,8 @@ TEST(DecodedInstructionCacheTest, InFlightOwnershipPreventsReuse) {
   {
     auto decoded = cache.decode(decoder, kCodeBase, 7, words, {});
     ASSERT_FALSE(decoded.failed());
-    amdgpu::DecodedInstructionCache::ScopedReturn returned(cache, decoded.value(), kCodeBase, 7,
-                                                           words);
     in_flight = std::move(decoded.value());
+    cache.return_completed(kCodeBase, 7, words, decoded);
   }
   auto decoded = cache.decode(decoder, kCodeBase, 7, words, {});
   ASSERT_FALSE(decoded.failed());
@@ -887,33 +1465,47 @@ TEST(DecodedInstructionCacheTest, InFlightOwnershipPreventsReuse) {
   EXPECT_EQ(decoder.calls, 2u);
 }
 
-TEST(DecodedInstructionCacheTest, FailedExecutionAndExceptionsDoNotRetainInstructions) {
+TEST(DecodedInstructionCacheTest, OverlappingPrimaryHitsRestoreTheirOwnKeys) {
   CountingDecoder decoder;
   amdgpu::DecodedInstructionCache cache;
-  std::array<uint32_t, amdgpu::DecodedInstructionCache::kNumWords> words{kSNop};
-  {
-    auto decoded = cache.decode(decoder, kCodeBase, 7, words, {});
-    ASSERT_FALSE(decoded.failed());
-    amdgpu::DecodedInstructionCache::ScopedReturn returned(cache, decoded.value(), kCodeBase, 7,
-                                                           words);
-    returned.discard();
-  }
-  EXPECT_EQ(decoder.calls, 1u);
-  try {
-    auto decoded = cache.decode(decoder, kCodeBase, 7, words, {});
-    ASSERT_FALSE(decoded.failed());
-    amdgpu::DecodedInstructionCache::ScopedReturn returned(cache, decoded.value(), kCodeBase, 7,
-                                                           words);
-    throw std::runtime_error("execution callback failed");
-  } catch (const std::runtime_error &) {
-  }
-  auto decoded = cache.decode(decoder, kCodeBase, 7, words, {});
-  ASSERT_FALSE(decoded.failed());
-  EXPECT_EQ(decoder.calls, 3u);
+  using Words = std::array<uint32_t, amdgpu::DecodedInstructionCache::kNumWords>;
+  const Words first{0xBE8000FFu, 11}; // s_mov_b32 s0, literal
+  const Words second{0xBE8000FFu, 22};
+  auto take = [&](const Words &words) { return cache.decode(decoder, kCodeBase, 7, words, {}); };
+  auto put = [&](const Words &words, rocjitsu::DecodeResult &decoded) {
+    cache.return_completed(kCodeBase, 7, words, decoded);
+  };
+
+  auto outer = take(first);
+  ASSERT_TRUE(outer.succeeded());
+  put(first, outer);
+  outer = take(first);
+  ASSERT_TRUE(outer.succeeded());
+
+  auto inner = take(second);
+  ASSERT_TRUE(inner.succeeded());
+  put(second, inner);
+  inner = take(second);
+  ASSERT_TRUE(inner.succeeded());
+  ASSERT_EQ(decoder.calls, 2u);
+
+  // Both instructions are out and the slot still holds the second key.
+  put(first, outer);
+  outer = take(first);
+  ASSERT_TRUE(outer.succeeded());
+  EXPECT_EQ(outer.value()->src_operand(0)->const_value(), 11u);
+  put(second, inner);
+  inner = take(second);
+  ASSERT_TRUE(inner.succeeded());
+  EXPECT_EQ(inner.value()->src_operand(0)->const_value(), 22u);
+  EXPECT_EQ(decoder.calls, 2u);
+
+  cache.clear();
+  put(second, inner);
+  EXPECT_TRUE(inner.succeeded());
 }
 
-// Fails every execution: first through the legacy exception path, whose message
-// becomes the failure detail, then with an encoding error that carries none.
+// Fails every execution: first with a detail, then with an encoding error that carries none.
 class FailingDecoder final : public rocjitsu::Decoder {
 public:
   class Failing final : public rocjitsu::Instruction {
@@ -922,42 +1514,48 @@ public:
   };
 
   static void execute_failing(rocjitsu::Instruction &, void *wave) {
-    if (std::exchange(with_detail, false))
-      throw util::UnimplementedInst("first-failure-detail");
-    static_cast<amdgpu::Wavefront *>(wave)->report_instruction_execution_error(
+    auto &wf = *static_cast<amdgpu::Wavefront *>(wave);
+    if (std::exchange(with_detail, false)) {
+      wf.report_instruction_execution_error(
+          amdgpu::InstructionExecutionError::UnsupportedOperandValue, "first-failure-detail");
+      return;
+    }
+    wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::InvalidInstructionEncoding);
   }
 
   rocjitsu::DecodeResult decode(const rj_code_binary_inst_t *,
                                 const rocjitsu::DecodeErrorEmitter &) override {
+    ++calls;
     return std::unique_ptr<rocjitsu::Instruction>(new Failing);
   }
   size_t max_instruction_words() const override { return 4; }
 
+  unsigned calls = 0;
   static inline bool with_detail = true;
 };
 
-TEST(DecodedInstructionCacheCuTest, FailureDetailDoesNotOutliveAThrowingFailureHandler) {
+TEST(DecodedInstructionCacheCuTest, FailureDetailDoesNotOutlivePreviousFailure) {
   CuFixture fixture("failure_detail");
-  fixture.cu()->replace_decoder_for_test(std::make_unique<FailingDecoder>());
+  auto decoder = std::make_unique<FailingDecoder>();
+  auto *counter = decoder.get();
+  fixture.cu()->replace_decoder_for_test(std::move(decoder));
   FailingDecoder::with_detail = true;
-  bool throw_next = true;
-  fixture.cu()->set_execution_failure_handler([&](amdgpu::Wavefront &) -> bool {
-    if (std::exchange(throw_next, false))
-      throw std::runtime_error("failure handler failed");
-    return false;
-  });
   fixture.write_program(std::array<uint32_t, 1>{kSNop});
   ASSERT_NE(fixture.launch(1, 0), nullptr);
 
-  // The handler throws while the first failure, which has a detail, is reported.
-  EXPECT_THROW(fixture.cu()->step(), std::runtime_error);
+  testing::internal::CaptureStderr();
+  fixture.cu()->step();
+  const std::string first_warning = testing::internal::GetCapturedStderr();
+  EXPECT_NE(first_warning.find("first-failure-detail"), std::string::npos) << first_warning;
   // The next failure has no detail of its own and must not report the first one's.
+  ASSERT_NE(fixture.launch(1, 0), nullptr);
   testing::internal::CaptureStderr();
   fixture.cu()->step();
   const std::string warning = testing::internal::GetCapturedStderr();
   EXPECT_NE(warning.find("could not execute failing"), std::string::npos) << warning;
   EXPECT_EQ(warning.find("first-failure-detail"), std::string::npos) << warning;
+  EXPECT_EQ(counter->calls, 2u) << "failed instructions must be decoded again";
 }
 
 // An external decoder may return an instruction whose raw encoding points into
@@ -990,8 +1588,7 @@ TEST(DecodedInstructionCacheTest, BorrowedEncodingIsNotRetainedAcrossIssues) {
     auto decoded = cache.decode(decoder, kCodeBase, 7, words, {});
     ASSERT_FALSE(decoded.failed());
     ASSERT_EQ(decoded.value()->raw_encoding(), words.data());
-    amdgpu::DecodedInstructionCache::ScopedReturn returned(cache, decoded.value(), kCodeBase, 7,
-                                                           words);
+    cache.return_completed(kCodeBase, 7, words, decoded);
   }
   // Use the same bytes from a different fetch buffer on the next issue.
   auto next_words = words;
@@ -1014,10 +1611,10 @@ TEST(DecodedInstructionCacheTest, VopdOwnsItsEncodingAndIsReusedAcrossIssues) {
       // v_dual_fmaak_f32 v0, v1, v2, 0x40490fdb :: v_dual_mov_b32 v3, v4
       {"v_dual_fmaak_f32 :: v_dual_mov_b32", 12, {0xC8500501u, 0x00020104u, 0x40490FDBu}},
   };
-  for (const auto arch : {ROCJITSU_CODE_ARCH_RDNA3, ROCJITSU_CODE_ARCH_RDNA3_5,
-                          ROCJITSU_CODE_ARCH_RDNA4, ROCJITSU_CODE_ARCH_CDNA5}) {
+  for (const auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
+                          rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
     for (const auto &tc : cases) {
-      SCOPED_TRACE(std::string(tc.mnemonic) + " arch " + std::to_string(arch));
+      SCOPED_TRACE(std::string(tc.mnemonic) + " arch " + std::to_string(static_cast<int>(arch)));
       CountingDecoder decoder(arch);
       amdgpu::DecodedInstructionCache cache;
       auto words = tc.words;
@@ -1027,8 +1624,7 @@ TEST(DecodedInstructionCacheTest, VopdOwnsItsEncodingAndIsReusedAcrossIssues) {
         ASSERT_EQ(std::string_view(decoded.value()->mnemonic()), tc.mnemonic);
         ASSERT_EQ(decoded.value()->size(), tc.size);
         EXPECT_NE(decoded.value()->raw_encoding(), words.data());
-        amdgpu::DecodedInstructionCache::ScopedReturn returned(cache, decoded.value(), kCodeBase, 7,
-                                                               words);
+        cache.return_completed(kCodeBase, 7, words, decoded);
       }
       // The next issue fetches the same bytes into a different buffer, and the
       // first buffer no longer holds them.
@@ -1038,8 +1634,9 @@ TEST(DecodedInstructionCacheTest, VopdOwnsItsEncodingAndIsReusedAcrossIssues) {
       ASSERT_FALSE(decoded.failed());
       EXPECT_EQ(decoder.calls, 1u);
       EXPECT_NE(decoded.value()->raw_encoding(), next_words.data());
-      for (int word = 0; word < tc.size / 4; ++word)
+      for (int word = 0; word < tc.size / 4; ++word) {
         EXPECT_EQ(decoded.value()->raw_encoding()[word], tc.words[word]) << word;
+      }
     }
   }
 }
@@ -1047,7 +1644,7 @@ TEST(DecodedInstructionCacheTest, VopdOwnsItsEncodingAndIsReusedAcrossIssues) {
 // gfx1250 VOPD3 is 12 bytes without a literal: its third word holds register
 // fields, which consumers such as perfsim read back through raw_encoding().
 TEST(DecodedInstructionCacheTest, Gfx1250Vopd3KeepsItsThirdWordAcrossIssues) {
-  CountingDecoder decoder(ROCJITSU_CODE_ARCH_CDNA5);
+  CountingDecoder decoder(rocjitsu::IsaFamily::Cdna5);
   amdgpu::DecodedInstructionCache cache;
   // v_dual_lshlrev_b32 v1, 3, v0 :: v_dual_lshrrev_b32 v10, 6, v0
   const std::array<uint32_t, amdgpu::DecodedInstructionCache::kNumWords> encoding{
@@ -1059,16 +1656,16 @@ TEST(DecodedInstructionCacheTest, Gfx1250Vopd3KeepsItsThirdWordAcrossIssues) {
     ASSERT_EQ(std::string_view(decoded.value()->mnemonic()),
               "v_dual_lshlrev_b32 :: v_dual_lshrrev_b32");
     ASSERT_EQ(decoded.value()->size(), 12);
-    amdgpu::DecodedInstructionCache::ScopedReturn returned(cache, decoded.value(), kCodeBase, 7,
-                                                           words);
+    cache.return_completed(kCodeBase, 7, words, decoded);
   }
   auto next_words = words;
   words.fill(0);
   auto decoded = cache.decode(decoder, kCodeBase, 7, next_words, {});
   ASSERT_FALSE(decoded.failed());
   EXPECT_EQ(decoder.calls, 1u);
-  for (int word = 0; word < 3; ++word)
+  for (int word = 0; word < 3; ++word) {
     EXPECT_EQ(decoded.value()->raw_encoding()[word], encoding[word]) << word;
+  }
 }
 
 TEST(DecodedInstructionCacheTest, AddressSpacesAndClearCauseMisses) {
@@ -1078,7 +1675,7 @@ TEST(DecodedInstructionCacheTest, AddressSpacesAndClearCauseMisses) {
   auto issue = [&](uint64_t pc, uint32_t vmid) {
     auto decoded = cache.decode(decoder, pc, vmid, words, {});
     ASSERT_FALSE(decoded.failed());
-    amdgpu::DecodedInstructionCache::ScopedReturn returned(cache, decoded.value(), pc, vmid, words);
+    cache.return_completed(pc, vmid, words, decoded);
   };
   issue(kCodeBase, 7);
   issue(kCodeBase, 7);
@@ -1094,7 +1691,7 @@ TEST(DecodedInstructionCacheTest, AddressSpacesAndClearCauseMisses) {
   EXPECT_EQ(decoder.calls, 4u);
 }
 
-TEST(DecodedInstructionCacheTest, DynamicStateIsNotReusedAndPoolLifetimeIsIndependent) {
+TEST(DecodedInstructionCacheTest, ActiveDynamicStateExcludesReuseAndPoolLifetimeIsIndependent) {
   amdgpu::DecodedInstructionCache cache;
   std::array<uint32_t, amdgpu::DecodedInstructionCache::kNumWords> words{kSNop};
   {
@@ -1103,20 +1700,310 @@ TEST(DecodedInstructionCacheTest, DynamicStateIsNotReusedAndPoolLifetimeIsIndepe
     {
       auto decoded = cache.decode(decoder, kCodeBase, 7, words, {});
       ASSERT_FALSE(decoded.failed());
-      amdgpu::DecodedInstructionCache::ScopedReturn returned(cache, decoded.value(), kCodeBase, 7,
-                                                             words);
       decoded.value()->set_data(std::make_unique<rocjitsu::DynamicInstState>());
+      cache.return_completed(kCodeBase, 7, words, decoded);
     }
     auto decoded = cache.decode(decoder, kCodeBase, 7, words, {});
     ASSERT_FALSE(decoded.failed());
     EXPECT_EQ(decoder.calls, 2u);
     EXPECT_EQ(decoded.value()->data(), nullptr);
-    amdgpu::DecodedInstructionCache::ScopedReturn returned(cache, decoded.value(), kCodeBase, 7,
-                                                           words);
+    cache.return_completed(kCodeBase, 7, words, decoded);
   }
   // The decoder and its active allocator pool are gone before the cached
   // instruction is destroyed. Cache entries must have independent storage.
   cache.clear();
+}
+
+TEST(DecodedInstructionCacheTest, RetiredVectorStateResetsSemanticsAndReusesClearedBuffers) {
+  rocjitsu::Instruction instruction("state_probe", nullptr);
+  std::unique_ptr<amdgpu::VectorMemState> state =
+      instruction.acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  amdgpu::VectorMemState *identity = state.get();
+  state->is_load = false;
+  state->atomic_op = amdgpu::AtomicOp::ADD;
+  state->exec_mask = 7;
+  state->lane_mask = 3;
+  state->per_lane_addr.fill(0xabcdef);
+  state->ds2_per_lane_addr.fill(0x123456);
+  state->per_lane_lds_addr.fill(32);
+  state->per_lane_lds_src_bytes.fill(4);
+  state->image_bc_texels.fill(2);
+  state->flat_local_lane_mask = 1;
+  state->flat_local_allocation_end = 1024;
+  state->scratch_swizzle = true;
+  state->ds2_active = true;
+  state->ds_src2 = true;
+  state->gds_m0 = 0x00800010;
+  state->ordered_count = amdgpu::VectorMemState::OrderedCount{
+      .result_lanes = 7, .address = 8, .value = 9, .exchange = true, .release = true};
+  state->address_range_violation_lanes = 3;
+  state->response_data.assign(512, 0xaa);
+  state->store_data.assign(256, 0xbb);
+  state->ds2_response_data.assign(128, 0xcc);
+  state->ds2_store_data.assign(64, 0xdd);
+  state->translated.requests.push_back({.address = 0x1234, .data_offset = 16, .size = 4});
+  state->translated.reordered_data.assign(32, 0xee);
+  state->translated.request_index = 1;
+  state->translated.completed_bytes = 4;
+  state->translated.atomic_lane = 3;
+  state->translated.initialized = true;
+  state->translated.atomic_loaded = true;
+  state->translated.atomic_loaded_value = 42;
+  state->translated.peer_data_route = true;
+  state->translated.mixed_local_peer_route = true;
+  state->translated.nonresident_lanes = 1;
+  state->element_lane_masks.assign(32, 3);
+  const std::array<const uint8_t *, 5> buffers{
+      state->response_data.data(), state->store_data.data(), state->ds2_response_data.data(),
+      state->ds2_store_data.data(), state->translated.reordered_data.data()};
+  const amdgpu::TranslatedMemoryRequest *requests = state->translated.requests.data();
+  instruction.set_data(std::move(state));
+  instruction.retire_data();
+  EXPECT_EQ(instruction.data(), nullptr);
+  EXPECT_EQ(std::as_const(instruction).data(), nullptr);
+
+  state = instruction.acquire_data<amdgpu::VectorMemState>(amdgpu::LOCAL_MEM);
+  ASSERT_EQ(state.get(), identity);
+  EXPECT_EQ(instruction.data(), nullptr) << "acquisition must not publish partly prepared state";
+  EXPECT_EQ(state->tag(), amdgpu::LOCAL_MEM);
+  EXPECT_EQ(state->wait_counter_type, amdgpu::WaitCounterType::LGKMCNT);
+  EXPECT_TRUE(state->is_load);
+  EXPECT_EQ(state->atomic_op, amdgpu::AtomicOp::NONE);
+  EXPECT_EQ(state->exec_mask, 0u);
+  EXPECT_EQ(state->lane_mask, 0u);
+  const auto is_zero = [](auto value) { return value == 0; };
+  EXPECT_TRUE(std::ranges::all_of(state->per_lane_addr, is_zero));
+  EXPECT_TRUE(std::ranges::all_of(state->ds2_per_lane_addr, is_zero));
+  EXPECT_TRUE(std::ranges::all_of(state->per_lane_lds_addr, is_zero));
+  EXPECT_TRUE(std::ranges::all_of(state->per_lane_lds_src_bytes, is_zero));
+  EXPECT_TRUE(std::ranges::all_of(state->image_bc_texels, is_zero));
+  EXPECT_EQ(state->flat_local_lane_mask, 0u);
+  EXPECT_FALSE(state->flat_local_allocation_end);
+  EXPECT_FALSE(state->scratch_swizzle);
+  EXPECT_FALSE(state->ds2_active);
+  EXPECT_FALSE(state->ds_src2);
+  EXPECT_FALSE(state->gds_m0);
+  EXPECT_FALSE(state->ordered_count);
+  EXPECT_EQ(state->address_range_violation_lanes, 0u);
+  EXPECT_TRUE(state->element_lane_masks.empty());
+  EXPECT_EQ(state->translated.request_index, 0u);
+  EXPECT_EQ(state->translated.completed_bytes, 0u);
+  EXPECT_EQ(state->translated.atomic_lane, 0u);
+  EXPECT_FALSE(state->translated.initialized);
+  EXPECT_FALSE(state->translated.atomic_loaded);
+  EXPECT_EQ(state->translated.atomic_loaded_value, 0u);
+  EXPECT_FALSE(state->translated.peer_data_route);
+  EXPECT_FALSE(state->translated.mixed_local_peer_route);
+  EXPECT_FALSE(state->translated.nonresident_lanes);
+  const std::array<std::vector<uint8_t> *, 5> reused{
+      &state->response_data, &state->store_data, &state->ds2_response_data, &state->ds2_store_data,
+      &state->translated.reordered_data};
+  for (size_t buffer = 0; buffer < reused.size(); ++buffer) {
+    EXPECT_TRUE(reused[buffer]->empty());
+    EXPECT_EQ(reused[buffer]->data(), buffers[buffer]);
+    reused[buffer]->resize(32);
+    EXPECT_TRUE(std::ranges::all_of(*reused[buffer], [](uint8_t byte) { return byte == 0; }))
+        << "resize must not expose payload bytes from the preceding issue";
+  }
+  EXPECT_TRUE(state->translated.requests.empty());
+  EXPECT_EQ(state->translated.requests.data(), requests);
+  instruction.set_data(std::move(state));
+  EXPECT_EQ(instruction.data(), identity);
+}
+
+TEST(DecodedInstructionCacheTest, OnlyRetiredStateMovesBetweenMemoryInstructions) {
+  rocjitsu::Instruction::RetiredStorage storage;
+  rocjitsu::Instruction first("global", nullptr);
+  rocjitsu::Instruction second("local", nullptr);
+  auto global = first.acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  auto *identity = global.get();
+  global->lane_mask = 7;
+  first.set_data(std::move(global));
+
+  // A deferred request still owns its active state.
+  storage.collect(first);
+  ASSERT_EQ(first.data(), identity);
+  first.retire_data();
+  storage.collect(first);
+  storage.offer(second);
+  EXPECT_EQ(second.data(), nullptr);
+
+  auto local = second.acquire_data<amdgpu::VectorMemState>(amdgpu::LOCAL_MEM);
+  ASSERT_EQ(local.get(), identity);
+  EXPECT_EQ(local->tag(), amdgpu::LOCAL_MEM);
+  EXPECT_EQ(local->lane_mask, 0u);
+  second.set_data(std::move(local));
+
+  // A nested issue can refill the slot but cannot replace a live state.
+  first.set_data(first.acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM));
+  first.retire_data();
+  storage.collect(first);
+  storage.offer(second);
+  EXPECT_EQ(second.data(), identity);
+  second.retire_data();
+  storage.collect(second);
+  storage.offer(first);
+  auto recovered = first.acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  EXPECT_EQ(recovered.get(), identity);
+}
+
+TEST(DecodedInstructionCacheTest, RetiredScalarStateRestoresLoadAndTranslationDefaults) {
+  rocjitsu::Instruction instruction("state_probe", nullptr);
+  std::unique_ptr<amdgpu::ScalarMemState> state =
+      instruction.acquire_data<amdgpu::ScalarMemState>();
+  amdgpu::ScalarMemState *identity = state.get();
+  state->addr = 0x1234;
+  state->is_load = false;
+  state->elem_size = 8;
+  state->num_dwords = 2;
+  state->load_dword_mask = 1;
+  state->response_data[0] = 0x12345678;
+  state->store_data[15] = 0x87654321;
+  state->translated.requests.push_back({.address = 0x1234, .size = 8});
+  state->translated.completed_bytes = 4;
+  state->translated.initialized = true;
+  const amdgpu::TranslatedMemoryRequest *requests = state->translated.requests.data();
+  instruction.set_data(std::move(state));
+  instruction.retire_data();
+  state = instruction.acquire_data<amdgpu::ScalarMemState>();
+  ASSERT_EQ(state.get(), identity);
+  EXPECT_EQ(state->tag(), amdgpu::SCALAR_MEM);
+  EXPECT_EQ(state->addr, 0u);
+  EXPECT_TRUE(state->is_load);
+  EXPECT_EQ(state->elem_size, 4u);
+  EXPECT_EQ(state->num_dwords, 0u);
+  EXPECT_EQ(state->load_dword_mask, 0xffffu);
+  EXPECT_TRUE(std::ranges::all_of(state->response_data, [](uint32_t word) { return word == 0; }));
+  EXPECT_TRUE(std::ranges::all_of(state->store_data, [](uint32_t word) { return word == 0; }));
+  EXPECT_TRUE(state->translated.requests.empty());
+  EXPECT_EQ(state->translated.requests.data(), requests);
+  EXPECT_EQ(state->translated.completed_bytes, 0u);
+  EXPECT_FALSE(state->translated.initialized);
+}
+
+TEST(DecodedInstructionCacheTest, AbandonedMemoryPreparationDoesNotPublishOrRetainState) {
+  rocjitsu::Instruction instruction("state_probe", nullptr);
+  std::unique_ptr<amdgpu::ScalarMemState> completed =
+      instruction.acquire_data<amdgpu::ScalarMemState>();
+  amdgpu::ScalarMemState *identity = completed.get();
+  completed->addr = 0x1234;
+  completed->num_dwords = 1;
+  completed->response_data[0] = 0xdeadbeef;
+  instruction.set_data(std::move(completed));
+  instruction.retire_data();
+
+  GpuVm gpu_vm;
+  auto backing = std::make_shared<ExecutableAddressSpace>(0);
+  auto owner = std::make_shared<int>(1);
+  const std::weak_ptr<int> lifetime = owner;
+  const amdgpu::AddressSpaceHandle handle = gpu_vm.register_address_space(
+      7, backing, backing, [owner](uint64_t, amdgpu::VmAccessKind) { (void)owner; });
+  ASSERT_TRUE(handle);
+  {
+    std::unique_ptr<amdgpu::ScalarMemState> preparation =
+        instruction.acquire_data<amdgpu::ScalarMemState>();
+    ASSERT_EQ(preparation.get(), identity);
+    EXPECT_EQ(preparation->addr, 0u);
+    EXPECT_EQ(preparation->response_data[0], 0u);
+    preparation->translated.access = gpu_vm.snapshot_pinned(handle);
+    ASSERT_TRUE(preparation->translated.access);
+    preparation->addr = 0x5678;
+    owner.reset();
+    ASSERT_TRUE(gpu_vm.unregister_address_space(handle));
+    ASSERT_FALSE(lifetime.expired());
+    EXPECT_EQ(instruction.data(), nullptr);
+    // Preparation can return before set_data(). The local unique owner must
+    // then release its resources without leaving an active or retained alias.
+  }
+  EXPECT_TRUE(lifetime.expired());
+  EXPECT_EQ(instruction.data(), nullptr);
+  instruction.retire_data();
+  std::unique_ptr<amdgpu::ScalarMemState> retry =
+      instruction.acquire_data<amdgpu::ScalarMemState>();
+  EXPECT_EQ(retry->addr, 0u);
+  EXPECT_EQ(retry->num_dwords, 0u);
+  EXPECT_EQ(retry->response_data[0], 0u);
+  EXPECT_FALSE(retry->translated.access);
+  instruction.set_data(std::move(retry));
+  EXPECT_NE(instruction.data(), nullptr);
+}
+
+TEST(DecodedInstructionCacheTest, RetirementReleasesVmAndImageOwnersBeforeAnotherIssue) {
+  GpuVm gpu_vm;
+  auto backing = std::make_shared<ExecutableAddressSpace>(0);
+  auto memory_owner = std::make_shared<int>(1);
+  auto image_owner = std::make_shared<int>(2);
+  const std::weak_ptr<int> memory_lifetime = memory_owner;
+  const std::weak_ptr<int> image_lifetime = image_owner;
+  const amdgpu::AddressSpaceHandle memory_handle = gpu_vm.register_address_space(
+      7, backing, backing, [memory_owner](uint64_t, amdgpu::VmAccessKind) { (void)memory_owner; });
+  const amdgpu::AddressSpaceHandle image_handle = gpu_vm.register_address_space(
+      8, backing, backing, [image_owner](uint64_t, amdgpu::VmAccessKind) { (void)image_owner; });
+  ASSERT_TRUE(memory_handle);
+  ASSERT_TRUE(image_handle);
+  rocjitsu::Instruction instruction("state_probe", nullptr);
+  std::unique_ptr<amdgpu::VectorMemState> state =
+      instruction.acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  amdgpu::VectorMemState *retained = state.get();
+  state->texel_status = std::make_unique<amdgpu::TexelStatus>();
+  state->image_bc = std::make_unique<amdgpu::VectorMemState::BlockCompressedImage>();
+  state->image_status = std::make_unique<amdgpu::ImageFeedback>();
+  state->feedback_wait = std::make_unique<amdgpu::MemoryWaitScoreboard::DeferredWrite>();
+  state->bvh = std::make_unique<amdgpu::BvhIntersectionAccess>();
+  state->image_metadata = std::make_unique<amdgpu::ImageMetadataAccess>();
+  state->graphics_sample = std::make_unique<amdgpu::GraphicsSampleAccess>();
+  state->translated.access = gpu_vm.snapshot_pinned(memory_handle);
+  ASSERT_TRUE(state->translated.access);
+  state->image_sample = std::make_unique<amdgpu::ImageSampleAccess>();
+  state->image_sample->depth_compare = std::make_unique<amdgpu::ImageSampleAccess::DepthCompare>();
+  state->image_sample->taps.resize(1);
+  state->image_sample->taps[0].translated.access = gpu_vm.snapshot_pinned(image_handle);
+  ASSERT_TRUE(state->image_sample->taps[0].translated.access);
+  instruction.set_data(std::move(state));
+  memory_owner.reset();
+  image_owner.reset();
+  ASSERT_TRUE(gpu_vm.unregister_address_space(memory_handle));
+  ASSERT_TRUE(gpu_vm.unregister_address_space(image_handle));
+  ASSERT_FALSE(memory_lifetime.expired());
+  ASSERT_FALSE(image_lifetime.expired());
+
+  instruction.retire_data();
+  EXPECT_EQ(instruction.data(), nullptr);
+  EXPECT_TRUE(memory_lifetime.expired());
+  EXPECT_TRUE(image_lifetime.expired());
+  // A decode can stay cached without executing again. Retirement must release
+  // all image payloads and pending feedback before a later acquire resets it.
+  EXPECT_FALSE(retained->texel_status);
+  EXPECT_FALSE(retained->image_bc);
+  EXPECT_FALSE(retained->image_status);
+  EXPECT_FALSE(retained->feedback_wait);
+  EXPECT_FALSE(retained->bvh);
+  EXPECT_FALSE(retained->image_metadata);
+  EXPECT_FALSE(retained->graphics_sample);
+  EXPECT_FALSE(retained->image_sample);
+}
+
+TEST(DecodedInstructionCacheTest, RetirementDropsOversizedMemoryBuffers) {
+  rocjitsu::Instruction instruction("state_probe", nullptr);
+  std::unique_ptr<amdgpu::VectorMemState> state =
+      instruction.acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  constexpr size_t kOversizedBytes = amdgpu::kMaxRetainedMemoryBufferBytes + 1;
+  state->response_data.resize(kOversizedBytes);
+  state->store_data.resize(kOversizedBytes);
+  state->ds2_response_data.resize(kOversizedBytes);
+  state->ds2_store_data.resize(kOversizedBytes);
+  state->translated.reordered_data.resize(kOversizedBytes);
+  state->translated.requests.resize(
+      amdgpu::kMaxRetainedMemoryBufferBytes / sizeof(amdgpu::TranslatedMemoryRequest) + 1);
+  instruction.set_data(std::move(state));
+  instruction.retire_data();
+  state = instruction.acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  EXPECT_EQ(state->response_data.capacity(), 0u);
+  EXPECT_EQ(state->store_data.capacity(), 0u);
+  EXPECT_EQ(state->ds2_response_data.capacity(), 0u);
+  EXPECT_EQ(state->ds2_store_data.capacity(), 0u);
+  EXPECT_EQ(state->translated.reordered_data.capacity(), 0u);
+  EXPECT_EQ(state->translated.requests.capacity(), 0u);
 }
 
 TEST(DecodedInstructionCacheTest, UncachedInstructionsAreHeapBackedWithAnActivePool) {
@@ -1136,14 +2023,14 @@ TEST(DecodedInstructionCacheTest, UncachedInstructionsAreHeapBackedWithAnActiveP
       ASSERT_FALSE(decoded.failed());
       EXPECT_FALSE(pool->owns(decoded.value().get()));
       EXPECT_EQ(rocjitsu::Instruction::alloc_pool_, pool);
-      amdgpu::DecodedInstructionCache::ScopedReturn returned(cache, decoded.value(), kCodeBase, 7,
-                                                             words, enabled);
-      if (mode == 0)
-        returned.discard();
-      else if (mode == 1)
+      if (mode == 1) {
         decoded.value()->set_data(std::make_unique<rocjitsu::DynamicInstState>());
-      else if (mode == 3)
+      } else if (mode == 3) {
         in_flight = std::move(decoded.value());
+      }
+      if (enabled && mode != 0) {
+        cache.return_completed(kCodeBase, 7, words, decoded);
+      }
     }
     // ArenaAlloc's non-owned-pointer fallback is the supported heap deletion
     // path even when an unrelated decoder's pool is ambient on this thread.
@@ -1165,12 +2052,12 @@ TEST(DecodedInstructionCacheTest, EntriesOutliveMultipleWorkerPools) {
       ASSERT_FALSE(decoded.failed());
       EXPECT_FALSE(static_cast<rocjitsu::Decoder::Pool *>(rocjitsu::Instruction::alloc_pool_)
                        ->owns(decoded.value().get()));
-      if (!identity)
+      if (!identity) {
         identity = decoded.value().get();
+      }
       EXPECT_EQ(decoded.value().get(), identity);
       EXPECT_EQ(decoder.calls, worker == 0 ? 1u : 0u);
-      amdgpu::DecodedInstructionCache::ScopedReturn returned(cache, decoded.value(), kCodeBase, 7,
-                                                             words);
+      cache.return_completed(kCodeBase, 7, words, decoded);
     });
     thread.join();
   }
@@ -1309,11 +2196,12 @@ TEST(InstructionCacheCuTest, TranslatedLookaheadKeepsMigratedMfmaOnIssuer) {
       std::ranges::copy(words, program.begin() + index * 2);
     }
     program.back() = cdna4::build_sopp(cdna4::kSBranchSopp, {.simm16 = 0xffff})[0];
-    for (unsigned reg = 0; reg != 4; ++reg)
+    for (unsigned reg = 0; reg != 4; ++reg) {
       for (unsigned lane = 0; lane != 64; ++lane) {
         fixture.cu()->write_vgpr(wf->vgpr_alloc().base + reg, lane, 0x3c003c00u);
         fixture.cu()->write_vgpr(wf->vgpr_alloc().base + 32 + reg, lane, 0x3c003c00u);
       }
+    }
     {
       util::FailureOr<rocjitsu::amdgpu::DeviceCacheMaintenanceLease> maintenance =
           fixture.cu()->instruction_cache().coherence_domain()->acquire_cache_maintenance(
@@ -1322,20 +2210,25 @@ TEST(InstructionCacheCuTest, TranslatedLookaheadKeepsMigratedMfmaOnIssuer) {
       backing->write_program(program);
     }
     wf->pc = kCodeBase;
-    if (refresh_hint)
+    if (refresh_hint) {
       fetch_at(fixture.cu()->instruction_cache(), *access);
+    }
     uint32_t hint = 0;
     ASSERT_TRUE(fixture.cu()->instruction_cache().peek_word(*access, wf->pc, hint));
     ASSERT_EQ(hint, refresh_hint ? program.front() : kSNop);
     const uint64_t submitted = amdgpu::async_execution::stats.mma;
-    for (unsigned steps = 0; wf->pc < kCodeBase + 16 && steps != 3; ++steps)
+    for (unsigned steps = 0; wf->pc < kCodeBase + 16 && steps != 3; ++steps) {
       fixture.cu()->step();
+    }
     EXPECT_EQ(wf->pc, kCodeBase + 16);
     EXPECT_EQ(amdgpu::async_execution::stats.mma, submitted);
-    for (const unsigned dst : {64u, 80u})
-      for (unsigned reg = 0; reg != 4; ++reg)
-        for (unsigned lane = 0; lane != 64; ++lane)
+    for (const unsigned dst : {64u, 80u}) {
+      for (unsigned reg = 0; reg != 4; ++reg) {
+        for (unsigned lane = 0; lane != 64; ++lane) {
           EXPECT_EQ(fixture.cu()->read_vgpr(wf->vgpr_alloc().base + dst + reg, lane), 0x42000000u);
+        }
+      }
+    }
   }
 }
 
@@ -1355,8 +2248,9 @@ TEST(InstructionCacheCuTest, VmInvalidationRefreshesAnAlreadyCachedInstruction) 
     auto *wf = fixture.launch(1, 0);
     ASSERT_NE(wf, nullptr);
     wf->set_process_id(7);
-    if (explicit_handle)
+    if (explicit_handle) {
       wf->set_address_space(handle);
+    }
     fixture.cu()->step();
     ASSERT_EQ(wf->pc, kCodeBase + 4);
 
@@ -1434,14 +2328,16 @@ TEST(InstructionCacheCuTest, ChangingAddressSpaceSelectsItsOwnInstruction) {
     auto *wf = fixture.launch(1, 0);
     ASSERT_NE(wf, nullptr);
     wf->set_process_id(7);
-    if (explicit_handle)
+    if (explicit_handle) {
       wf->set_address_space(first_handle);
+    }
     fixture.cu()->step();
     ASSERT_EQ(wf->pc, kCodeBase + 4);
 
     wf->set_process_id(8);
-    if (explicit_handle)
+    if (explicit_handle) {
       wf->set_address_space(second_handle);
+    }
     fixture.cu()->step();
     EXPECT_EQ(fixture.read_s0(*wf), 2u);
   }
@@ -1573,34 +2469,6 @@ TEST(InstructionCacheCuTest, ReentrantFaultCancellationKeepsAccessUntilIssueRetu
 
   ASSERT_TRUE(gpu_vm.unregister_address_space(handle));
   EXPECT_TRUE(lifetime.expired()) << "fault handling left the binding retained after issue";
-}
-
-TEST(InstructionCacheCuTest, ExceptionalQuantumReleasesTheProcessBeforeCancellation) {
-  GpuVm gpu_vm;
-  CuFixture fixture("vm_exception_lifetime_cu");
-  ASSERT_FALSE(::testing::Test::HasFatalFailure());
-  auto backing = std::make_shared<ExecutableAddressSpace>(0);
-  auto owner = std::make_shared<rocjitsu::KfdProcess>(7);
-  const std::weak_ptr<rocjitsu::KfdProcess> lifetime = owner;
-  const auto handle =
-      gpu_vm.register_address_space(7, backing, backing, [owner](uint64_t, amdgpu::VmAccessKind) {
-        (void)owner;
-        throw std::runtime_error("fault callback failed");
-      });
-  ASSERT_TRUE(handle);
-  owner.reset();
-  fixture.cu()->set_gpu_vm(&gpu_vm);
-  auto *wf = fixture.launch(1, 0, kCodeBase + InstructionCache::kLineSize * 4);
-  ASSERT_NE(wf, nullptr);
-  wf->set_dispatch_id(1);
-  wf->set_process_id(7);
-  wf->set_address_space(handle);
-  EXPECT_THROW(fixture.cu()->run_quantum(), std::runtime_error);
-  ASSERT_TRUE(fixture.cu()->has_active_wfs());
-  ASSERT_TRUE(gpu_vm.unregister_address_space(handle));
-  EXPECT_TRUE(lifetime.expired()) << "exception unwinding must release the quantum snapshot";
-  fixture.cu()->abort_dispatch(1);
-  EXPECT_TRUE(lifetime.expired());
 }
 
 TEST(InstructionCacheCuTest, ActiveWaveSharesReporterAcrossQuantaAndDirectSteps) {

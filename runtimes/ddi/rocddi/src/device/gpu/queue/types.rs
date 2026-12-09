@@ -53,7 +53,14 @@ pub enum QueueRingMemory {
 pub enum QueueParameters {
     /// A native PM4 compute queue. The initial profile is a directly published,
     /// host-only, single-producer queue with no scratch backing.
+    /// Keep the published frontier strictly less than one ring ahead of
+    /// observed native read-index writeback, even after a completion marker.
+    /// Progress and destruction use that window to disambiguate ring laps.
     Pm4,
+    /// PM4 with a host-visible local ring. The host producer must publish
+    /// aperture stores before updating the separate write index and follow
+    /// the same writeback window as [`Self::Pm4`].
+    Pm4Local,
     /// An AQL compute queue. Dynamic scratch management, callback policy, and
     /// shared cooperative-queue acquisition are upper-runtime services, not
     /// implied by allocating this native queue and its transport storage.
@@ -62,6 +69,8 @@ pub enum QueueParameters {
         producer_mode: QueueProducerMode,
         /// Native packet-ring placement. The caller still owns packet-store
         /// ordering before advancing the write index and ringing the doorbell.
+        /// On a write-combined mapping, drain packet-body stores before
+        /// publishing its header; a later doorbell fence is not sufficient.
         ring_memory: QueueRingMemory,
         /// Allocate native global work synchronization for this queue before
         /// publishing its transport. KFD permits only one such queue per
@@ -81,6 +90,9 @@ pub enum QueueParameters {
     /// A byte-addressed SDMA copy queue with the backend's ordinary engine
     /// selection. Existing callers need no engine-specific policy.
     Sdma,
+    /// Ordinary SDMA engine selection with a host-visible local ring.
+    /// Producers must publish aperture stores before updating the index.
+    SdmaLocal,
     /// A byte-addressed SDMA copy queue routed to a selected native engine.
     SdmaByEngine {
         /// Explicit engine ID or round-robin selection within one device VM.
@@ -130,9 +142,14 @@ pub struct QueueErrorEvent {
 
 /// One queue allocation request with common fields and tagged engine
 /// parameters. Frontend ownership and callback policy are intentionally absent.
-/// Ring capacity is always expressed in bytes.
+/// Ring capacity is always expressed in bytes. Current direct consumers
+/// require `HostQueuePublication::Ordered64BitMmio`; a provider needing another
+/// protocol must reject acquisition before native publication.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct QueueRequest {
+    /// Placement of queue control and index storage. Local storage requires
+    /// a coherent CPU/GPU connection supporting host atomic operations.
+    pub control_memory: QueueRingMemory,
     /// Requested power-of-two packet-ring capacity in bytes. Native limits are
     /// validated before acquisition; no implicit size rounding is performed.
     pub ring_size_bytes: u64,
@@ -152,6 +169,17 @@ pub enum QueueAccessWidth {
     Bits32,
     /// One aligned 64-bit access.
     Bits64,
+}
+
+/// Host publication mechanism qualified by the native queue provider.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HostQueuePublication {
+    /// Drain earlier packet/index stores, then issue an aligned volatile
+    /// 64-bit MMIO store using the qualified host-architecture ordering recipe.
+    Ordered64BitMmio,
+    /// Publication requires a provider notification operation. Current direct
+    /// queue consumers reject this protocol before exposing mapped transport.
+    ProviderNotification,
 }
 
 /// Existing queue transport addresses, borrowed from a live queue owner. These
@@ -189,15 +217,16 @@ pub struct QueueTransport {
     /// Whether the native read index wraps at the ring capacity rather than
     /// advancing in the full-width counter domain.
     pub read_index_wraps: bool,
-    /// Host address of this queue's notification word. It may be an MMIO
-    /// doorbell or a backend-serviced word. Use the ordering and value
-    /// convention of the selected queue transport.
+    /// Host notification address. Its mapping and width alone do not qualify
+    /// a store; `host_publication` supplies the required native protocol.
     pub doorbell_host_address: usize,
     /// Queue-device notification address when device production was required
     /// at creation, or `None` for a host-only queue.
     pub doorbell_device_address: Option<u64>,
     /// Required doorbell access width, not the size of its mapping.
     pub doorbell_width: QueueAccessWidth,
+    /// Provider-qualified protocol required of every host producer.
+    pub host_publication: HostQueuePublication,
 }
 
 /// Compact publication promise retained without keeping a caller's AQL
@@ -229,9 +258,9 @@ impl QueueTransportExpectation {
     /// Captures only the fields needed to validate later transport mappings.
     pub(crate) fn new(request: QueueRequest) -> Self {
         let kind = match request.parameters {
-            QueueParameters::Pm4 => QueueTransportKind::Pm4,
+            QueueParameters::Pm4 | QueueParameters::Pm4Local => QueueTransportKind::Pm4,
             QueueParameters::Aql { .. } => QueueTransportKind::Aql,
-            QueueParameters::Sdma => QueueTransportKind::Sdma,
+            QueueParameters::Sdma | QueueParameters::SdmaLocal => QueueTransportKind::Sdma,
             QueueParameters::SdmaByEngine { .. } => QueueTransportKind::TargetedSdma,
         };
         Self {
@@ -294,6 +323,7 @@ impl QueueTransport {
             && self.doorbell_host_address != 0
             && self.doorbell_host_address % 8 == 0
             && self.doorbell_width == QueueAccessWidth::Bits64
+            && self.host_publication == HostQueuePublication::Ordered64BitMmio
             && (!expected.device_producer || device_doorbell)
             && control
             && (targeted_sdma == self.sdma_engine_id.is_some())

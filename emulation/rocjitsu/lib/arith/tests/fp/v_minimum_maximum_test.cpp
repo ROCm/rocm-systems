@@ -93,8 +93,7 @@ TEST(FpMaximumF64W64, Arithmetic) {
       [](double x, double y) { return rocjitsu::arith::test::select_fp(x, y, true, true); });
 }
 
-// Compatibility retains the first NaN through FP16 conversion and FP64 SIMD.
-// Loose shares this implementation; these raw bits are not a Loose API guarantee.
+// Strict selects the first NaN and quiets it while preserving its sign and payload.
 TEST(FpMinimumMaximum, FirstNaN) {
   using namespace rocjitsu::arith::test;
   const struct {
@@ -110,15 +109,14 @@ TEST(FpMinimumMaximum, FirstNaN) {
                {rj_arith_v_maximum_f64_w32, 64, 0xfff0000000000004ULL, 0x7ff0000000000001ULL,
                 0xfff8000000000004ULL}};
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
-      for (const auto &sample : cases) {
-        Registers<6, 32> r;
-        write_fp(r.v, 0, sample.width, sample.a);
-        write_fp(r.v + 2, 0, sample.width, sample.b);
-        ASSERT_EQ(sample.call(cpu | semantics, 1, 0, r.v + 4, r.v, r.v + 2, nullptr),
-                  RJ_ARITH_SUCCESS);
-        EXPECT_EQ(read_fp(r.v + 4, 0, sample.width), sample.expected);
-      }
+    for (const auto &sample : cases) {
+      Registers<6, 32> r;
+      write_fp(r.v, 0, sample.width, sample.a);
+      write_fp(r.v + 2, 0, sample.width, sample.b);
+      ASSERT_EQ(sample.call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1, 0, r.v + 4, r.v, r.v + 2,
+                            nullptr),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(read_fp(r.v + 4, 0, sample.width), sample.expected);
     }
   }
 }
@@ -146,4 +144,20 @@ TEST(FpMinimumF64, OutputFlushing) {
       }
     }
   }
+}
+
+TEST(FpMinimumF32Gfx1250, Arithmetic) {
+  auto reference = [](double x, double y) {
+    return rocjitsu::arith::test::select_fp(x, y, false, true);
+  };
+  rocjitsu::arith::test::check_selection<32, 32, 2>(rj_arith_v_minimum_f32_w32_gfx1250, reference);
+  rocjitsu::arith::test::check_selection<32, 64, 2>(rj_arith_v_minimum_f32_w64_gfx1250, reference);
+}
+
+TEST(FpMaximumF32Gfx1250, Arithmetic) {
+  auto reference = [](double x, double y) {
+    return rocjitsu::arith::test::select_fp(x, y, true, true);
+  };
+  rocjitsu::arith::test::check_selection<32, 32, 2>(rj_arith_v_maximum_f32_w32_gfx1250, reference);
+  rocjitsu::arith::test::check_selection<32, 64, 2>(rj_arith_v_maximum_f32_w64_gfx1250, reference);
 }

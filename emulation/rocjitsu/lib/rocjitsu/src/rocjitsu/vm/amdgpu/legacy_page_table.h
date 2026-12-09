@@ -7,14 +7,13 @@
 #pragma once
 
 #include "rocjitsu/vm/amdgpu/mtype.h"
+#include "util/reader_shard.h"
 
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <memory_resource>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -31,13 +30,34 @@ enum class LegacyHostExtentOwner : uint8_t {
   Application,
 };
 
+/// @brief Which device interface owns the GPU VA covered by an extent.
+/// @details This is independent of who owns the host storage. In particular,
+/// both a KFD allocation and a GEM BO may use application-owned host pages.
+enum class LegacyGpuVaOwnerKind : uint8_t { Kfd, Gem };
+
+struct LegacyGpuVaOwner {
+  LegacyGpuVaOwnerKind kind = LegacyGpuVaOwnerKind::Kfd;
+  /// Optional allocation or BO identity for ownership-preserving teardown.
+  uint64_t identity = 0;
+
+  bool operator==(const LegacyGpuVaOwner &) const = default;
+};
+
 /// @brief One host-backed interval within a GPU page.
 class LegacyHostExtent {
 public:
+  LegacyHostExtent() = default;
+  LegacyHostExtent(uint8_t *host, std::size_t backed_bytes, std::size_t page_offset,
+                   LegacyHostExtentOwner storage_owner = LegacyHostExtentOwner::Application,
+                   LegacyGpuVaOwner gpu_va_owner = {})
+      : host_ptr(host), host_backed_bytes(backed_bytes), gpu_page_offset(page_offset),
+        owner(storage_owner), va_owner(gpu_va_owner) {}
+
   uint8_t *host_ptr = nullptr;
   std::size_t host_backed_bytes = 0;
   std::size_t gpu_page_offset = 0;
   LegacyHostExtentOwner owner = LegacyHostExtentOwner::Application;
+  LegacyGpuVaOwner va_owner;
 
   bool operator==(const LegacyHostExtent &) const = default;
 };
@@ -47,12 +67,15 @@ class LegacyPageTableEntry {
 public:
   LegacyPageTableEntry() = default;
   LegacyPageTableEntry(uint8_t *host_ptr, Mtype page_mtype,
-                       LegacyHostExtentOwner owner = LegacyHostExtentOwner::Application)
-      : mtype(page_mtype), host_extents{{host_ptr, kLegacyPageSize, 0, owner}} {}
+                       LegacyHostExtentOwner owner = LegacyHostExtentOwner::Application,
+                       LegacyGpuVaOwner va_owner = {})
+      : mtype(page_mtype), host_extents{{host_ptr, kLegacyPageSize, 0, owner, va_owner}} {}
   LegacyPageTableEntry(uint8_t *host_ptr, Mtype page_mtype, std::size_t host_backed_bytes,
                        std::size_t gpu_page_offset,
-                       LegacyHostExtentOwner owner = LegacyHostExtentOwner::Application)
-      : mtype(page_mtype), host_extents{{host_ptr, host_backed_bytes, gpu_page_offset, owner}} {}
+                       LegacyHostExtentOwner owner = LegacyHostExtentOwner::Application,
+                       LegacyGpuVaOwner va_owner = {})
+      : mtype(page_mtype),
+        host_extents{{host_ptr, host_backed_bytes, gpu_page_offset, owner, va_owner}} {}
 
   Mtype mtype = Mtype::RW;
   std::vector<LegacyHostExtent> host_extents;
@@ -74,11 +97,13 @@ public:
   [[nodiscard]] uint64_t generation() const { return generation_.load(std::memory_order_seq_cst); }
 
   [[nodiscard]] bool try_acquire(uint64_t expected_generation) const {
-    if (generation_.load(std::memory_order_seq_cst) != expected_generation)
+    if (generation_.load(std::memory_order_seq_cst) != expected_generation) {
       return false;
+    }
     reader_count().fetch_add(1, std::memory_order_seq_cst);
-    if (generation_.load(std::memory_order_seq_cst) == expected_generation)
+    if (generation_.load(std::memory_order_seq_cst) == expected_generation) {
       return true;
+    }
     release();
     return false;
   }
@@ -86,8 +111,9 @@ public:
   void release() const {
     auto &active = reader_count();
     if (active.fetch_sub(1, std::memory_order_seq_cst) == 1 &&
-        draining_.load(std::memory_order_seq_cst))
+        draining_.load(std::memory_order_seq_cst)) {
       active.notify_all();
+    }
   }
 
   /// @brief Exclude new cached readers and drain the previous generation.
@@ -123,11 +149,7 @@ private:
   mutable std::array<ReaderShard, kReaderShards> readers_;
 
   std::atomic<uint64_t> &reader_count() const {
-    // Thread identity gives inline calls in different shared libraries the
-    // same slot, without retaining thread-owned state in the cache object.
-    static thread_local const std::size_t shard =
-        std::hash<std::thread::id>{}(std::this_thread::get_id()) % kReaderShards;
-    return readers_[shard].count;
+    return readers_[util::reader_shard<kReaderShards>()].count;
   }
 };
 

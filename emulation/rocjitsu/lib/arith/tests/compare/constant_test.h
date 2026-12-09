@@ -20,9 +20,8 @@
 #include <vector>
 
 namespace rocjitsu::arith::test {
-
-// Constant predicates ignore operands but retain EXEC/DPP filtering. Floating
-// forms cannot report RDNA3 FP status; compatibility resolves to no-status exact.
+// Constant predicates ignore operands but retain EXEC/DPP filtering. Floating forms cannot report
+// FP status.
 template <int Width, int Lanes, bool Floating, typename Call>
 void check_constant_compare(Call call, bool value) {
   using Mask = WaveMask<Lanes>;
@@ -37,7 +36,7 @@ void check_constant_compare(Call call, bool value) {
                                ? RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_A |
                                      RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_CLAMP |
                                      (Width == 16 ? RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B : 0)
-                               : 0;
+                               : (Width == 16 ? RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B : 0);
   expect_alu_invalid_flags<Width != 64>(
       [&](uint64_t flags, uint64_t mode) {
         Mask d = ~Mask(0);
@@ -71,7 +70,8 @@ void check_constant_compare(Call call, bool value) {
                                 ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
                                       RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_IEEE_MODE
                                 : 0;
-        bool unsupported = Floating && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+        bool unsupported =
+            Floating && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
         ASSERT_EQ(invoke(cpu | semantics | fp_flags, exec_mask, mode, &output.result, &status),
                   unsupported ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS : RJ_ARITH_SUCCESS);
         Mask expected = comparison_mask<Lanes>(mode, exec_mask, [&](int, int) { return value; });
@@ -99,5 +99,4 @@ void check_constant_compare(Call call, bool value) {
     }
   }
 }
-
 } // namespace rocjitsu::arith::test
