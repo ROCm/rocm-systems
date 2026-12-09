@@ -441,7 +441,6 @@ class CeInitMicrotest : public ::testing::Test {
         *hostObj = devObj;
         return ncclSuccess;
       }};
-  ScopedHook<size_t(const ncclComm*)> nonRegCap_{g_rcclCeArNonRegCap, [](const ncclComm*) { return size_t{0}; }};
   ScopedHook<hipError_t(void*, int, size_t)> memset_{g_hipMemset, [this](void* dst, int value, size_t bytes) {
     queued_.push_back({nullptr, dst, value, bytes});
     return hipSuccess;

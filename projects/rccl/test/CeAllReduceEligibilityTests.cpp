@@ -708,18 +708,13 @@ TEST(RcclCeAllReduceEligibility, SelectAllReduce_ZeroPolicyMinBound_Isolated)
 }
 
 // ---------------------------------------------------------------------------
-// rcclCeNonRegMax(comm) / ncclCeInit staging-buffer growth.
+// rcclCeNonRegMax(comm), and the chunk layout at a 512 MiB staging size.
 //
-// ncclCeInit (ce_coll.cc:111-114) grows ceArMaxBytes past
-// NCCL_CE_AR_TMPBUF_DEFAULT_BYTES when rcclCeNonRegMax returns a larger
-// value.  Two sources can produce that:
-//   (a) table->ceNonRegMax[ncclFuncAllReduce] > default, read via archThresholds
-//   (b) RCCL_CE_AR_2SHOT_MAX_BYTES env var (rcclParamCeArMaxMsgBytes() >= 0)
-//
-// The tests below verify that the chunk-layout functions
-// (ncclCeAllReduceSlotChunkBytes, ncclCeAllReduceChooseChunkBytes) remain
-// correct when ceArMaxBytes is grown, and that rcclCeNonRegMax resolves each
-// source correctly.
+// rcclCeNonRegMax is the AllReduce 2-shot selector cap: RCCL_CE_AR_2SHOT_MAX_BYTES,
+// else table->ceNonRegMax[ncclFuncAllReduce], else NCCL_CE_AR_TMPBUF_DEFAULT_BYTES
+// without a table. It does not size ceARTmpBuf: ncclCeEnsureAllReduceStaging sizes
+// that from ceArStagingBytes (RCCL_CE_AR_STAGING_BYTES), so the RcclCeArGrownBuffer
+// tests model a raised staging size.
 
 static rcclArchThresholds MakeTableWithArMax(size_t arMax)
 {
@@ -740,7 +735,7 @@ TEST(RcclCeNonRegMax, TablePathReturnsGrownValue)
     EXPECT_EQ(rcclCeNonRegMax(mock.get(), ncclFuncAllReduce), kGrownMax);
 }
 
-// Table path at the default value: no spurious growth.
+// Table path at the default value: returned unchanged.
 TEST(RcclCeNonRegMax, TablePathAtDefaultNoGrowth)
 {
     rcclArchThresholds tbl = MakeTableWithArMax(NCCL_CE_AR_TMPBUF_DEFAULT_BYTES);
@@ -760,8 +755,8 @@ TEST(RcclCeNonRegMax, NullTableFallsBackToDefault)
     EXPECT_EQ(rcclCeNonRegMax(mock.get(), ncclFuncAllReduce), NCCL_CE_AR_TMPBUF_DEFAULT_BYTES);
 }
 
-// Slot-stride invariants must hold when ceArMaxBytes is grown to 512 MiB.
-// Mirrors ChunkLayout_SlotStridesAgreeForAnyRankCount with the grown buffer.
+// Slot-stride invariants must hold at a 512 MiB staging size.
+// Mirrors ChunkLayout_SlotStridesAgreeForAnyRankCount.
 TEST(RcclCeArGrownBuffer, SlotStridesAgreeForGrownCapacity)
 {
     constexpr size_t kGrownMax = 512ull * 1024 * 1024;
@@ -786,8 +781,7 @@ TEST(RcclCeArGrownBuffer, SlotStridesAgreeForGrownCapacity)
     }
 }
 
-// Total staging footprint (nRanks * per-rank cap) must not exceed the grown
-// ceArMaxBytes -- the physical buffer ncclCeInit allocates.
+// One staging slot (nRanks * per-rank cap) must fit the 512 MiB staging size.
 TEST(RcclCeArGrownBuffer, MaxStagingBytesWithinGrownCapacity)
 {
     constexpr size_t kGrownMax = 512ull * 1024 * 1024;
@@ -803,7 +797,7 @@ TEST(RcclCeArGrownBuffer, MaxStagingBytesWithinGrownCapacity)
 // At 512 MiB a max-size message for a non-power-of-2 rank count (which stresses
 // alignment) must still produce a valid pipeline layout: chunks cover the shard
 // exactly and every chunk is 16-byte aligned.
-// Mirrors ChunkLayout_LargeMessagePipelined with ceArMaxBytes = 512 MiB.
+// Mirrors ChunkLayout_LargeMessagePipelined at a 512 MiB staging size.
 TEST(RcclCeArGrownBuffer, LargeMessagePipelinedWithGrownCapacity)
 {
     constexpr size_t kGrownMax = 512ull * 1024 * 1024;

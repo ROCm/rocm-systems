@@ -1246,7 +1246,7 @@ size_t rcclCeArNonRegCap(const ncclComm* comm) {
   if (param >= 0) return (size_t)param;
   // Read comm->archThresholds directly (not extAlgoArchTable) so that
   // RCCL_IGNORE_ARCH_TABLE does not substitute the nullptr-fallback 256 MiB
-  // default; the ZERO-policy override applies on the same basis as ncclCeInit.
+  // default; only the ZERO-policy override below supplies it.
   const size_t tableMax = (comm->archThresholds != nullptr)
       ? comm->archThresholds->ceNonRegMax[ncclFuncAllReduce] : 0;
   if (tableMax != 0) return tableMax;
@@ -2324,8 +2324,8 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
   // ceRegBeatsSymk: CE wins over symk within the arch table window; under DEFAULT (preferred=ALL) this
   // gates CE as preferred. Under ZERO (preferred=CE) qualifiesAsPreferred=true regardless of ceRegBeatsSymk.
   const bool ceRegBeatsSymk = !symEligible && ceRegInWindow;
-  // ZERO policy arm: ignores zero ceNonRegMax table entries (placeholder arches),
-  // caps at ceArMaxBytes. Suppressed only by explicit RCCL_FORCE_CE_ALLREDUCE=0.
+  // ZERO policy arm: window [arTwoShotMin, rcclCeArNonRegCap(comm)], whose cap ignores zero
+  // ceNonRegMax table entries (placeholder arches). Explicit RCCL_FORCE_CE_ALLREDUCE=0 suppresses it.
   const bool ceZeroStagedWindow = arCeZeroPolicy &&
       rcclParamForceCeAllReduce() != 0 &&
       rcclWindowFits(msgBytes, arTwoShotMin, rcclCeArNonRegCap(comm));
