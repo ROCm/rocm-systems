@@ -725,11 +725,14 @@ typedef enum {
   RDC_DIAG_TEST_FIRST = 0,
   //! No compute process runs on the group's GPUs. The process that runs the check (rdcd, or the
   //! program that embeds RDC) is left out, so an embedding program's own GPU work is not reported.
+  //! A process counts when AMD SMI reports that it holds GPU memory or occupies compute units (a
+  //! value that AMD SMI cannot read is no evidence), and it is then reported on each of the
+  //! group's GPUs that it has open. A group none of whose GPUs can be found is skipped.
   RDC_DIAG_COMPUTE_PROCESS = RDC_DIAG_TEST_FIRST,
   RDC_DIAG_COMPUTE_QUEUE,         //!< The Compute Queue is ready
   RDC_DIAG_SYS_MEM_CHECK,         //!< Check System memory
-  RDC_DIAG_NODE_TOPOLOGY,         //!< Report node topology
-  RDC_DIAG_GPU_PARAMETERS,        //!< GPU parameters in range
+  RDC_DIAG_NODE_TOPOLOGY,         //!< Report node topology of the group's GPUs (not its CPUs)
+  RDC_DIAG_GPU_PARAMETERS,        //!< GPU parameters in range (the group's GPUs, not its CPUs)
   RDC_DIAG_RVS_GST_TEST,          //!< RVS GST test
   RDC_DIAG_RVS_MEMBW_TEST,        //!< RVS bandwidth test
   RDC_DIAG_RVS_H2DD2H_TEST,       //!< RVS Host<->Device transfer speed test
@@ -1704,7 +1707,11 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
  *
  *  @details Run a specific diagnostic test case. On a handle from
  *  rdc_connect(), it counts as one of the two diagnostics that rdcd runs at a
- *  time (see rdc_diagnostic_run()).
+ *  time (see rdc_diagnostic_run()). It returns ::RDC_ST_OK with a Skip or
+ *  Fail result that says why when no diagnostic module offers the test, its
+ *  module cannot run it (for example an RVS test without a configuration),
+ *  the group has no GPU, or an AMD SMI check cannot read what it needs. The
+ *  checks leave out the group's CPUs.
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *
@@ -1725,7 +1732,8 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
  *  @param[inout] callback  Callback for realtime communication, or NULL, as in
  *  rdc_diagnostic_run().
  *
- *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_OK result->status holds the test's outcome, which is not
+ *  always a pass: a Skip, Warn or Fail result says why in result->info.
  *  @retval ::RDC_ST_GROUP_NOT_FOUND The GPU group does not exist.
  *  @retval ::RDC_ST_MAX_LIMIT On a handle from rdc_connect(): rdcd already
  *  runs two diagnostics.
