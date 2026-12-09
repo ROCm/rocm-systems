@@ -18733,6 +18733,7 @@ TEST_F(KfdPeerBindingTest, GpuOnlyAqlDispatchWakesHostSignalWaits) {
                                                  notifier.generation() == notifications_before);
        ++attempt) {
     (void)engine_.step();
+    std::this_thread::sleep_for(std::chrono::microseconds(50));
   }
   ASSERT_EQ(aql_signal_value(*blocked_arena_), 0u);
   EXPECT_NE(notifier.generation(), notifications_before);
