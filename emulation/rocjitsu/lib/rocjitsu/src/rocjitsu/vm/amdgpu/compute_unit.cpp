@@ -2878,11 +2878,17 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
     if (decoded_route_tag == LOCAL_MEM && arch() == rocjitsu::IsaFamily::Cdna4 &&
         access.lds_allocation) {
       const uint32_t bytes = state.num_elems * state.elem_size;
+      const auto [begin, end] = *access.lds_allocation;
       const auto suppressed = [&](const auto &addresses, uint64_t lanes) {
         uint64_t mask = state.exec_mask;
+        if (bytes == 0 || bytes > end) {
+          return mask;
+        }
+        const uint64_t last = end - bytes;
         for (; lanes; lanes &= lanes - 1) {
           const unsigned lane = std::countr_zero(lanes);
-          if (access.lds_allocation->retained_bytes(addresses[lane], bytes, bytes)) {
+          const uint64_t address = addresses[lane];
+          if (address >= begin && address <= last) {
             mask &= ~(uint64_t{1} << lane);
           }
         }
