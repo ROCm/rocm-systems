@@ -7,6 +7,8 @@
 // ProfilerApiEventRank: group/collective/P2P API and kernel-launch event descriptors must carry
 // the rank of the communicator they were issued on, not rank 0 (NVIDIA/nccl#2300).
 // ProfilerNetPluginEvents: with a v6+ plugin, NetPlugin no longer switches on ProxyOp/ProxyStep events.
+// ProfilerBatchedBroadcast: a broadcast batched through the AllGatherV path keeps its profiler
+// activation mask, user tag and API event handles when it collapses into a regular collective task.
 
 #include <gtest/gtest.h>
 #include <rccl/rccl.h>
@@ -14,6 +16,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <string>
 #include <unordered_map>
@@ -33,9 +36,19 @@ constexpr uint64_t kApiEvents =
 std::atomic<uint64_t> seenOnNonZeroRank{0}, wrongRank{0};
 
 // The mask init() hands RCCL, the word RCCL gave it, and the proxy events started so far.
-std::atomic<int> initMask{static_cast<int>(kApiEvents)};
+std::atomic<int> initMask{static_cast<int>(kApiEvents | ncclProfileColl)};
 std::atomic<int*> maskPtr{nullptr};
 std::atomic<uint64_t> proxyEvents{0};
+
+// Handed out for every GroupApi event, so a KernelLaunch event can name its parent, and for every
+// Broadcast CollApi event, so a Broadcast Coll event can name its.
+int groupApiHandle;
+int bcastCollApiHandle;
+std::atomic<int> bcastColl{0}, bcastCollWrongParent{0}, bcastCollWrongTag{0};
+std::atomic<int> kernelLaunch{0}, kernelLaunchNoParent{0}, kernelLaunchWrongParent{0};
+
+// Carried on the broadcast through ncclBroadcastConfig. NCCL reserves tags with the MSB set.
+constexpr uint64_t kBcastUserTag = 0x0123456789abcdefull;
 
 ncclResult_t rankStartEvent(void* context, void** eHandle, ncclProfilerEventDescr_v7_t* eDescr) {
   const int rank = *static_cast<int*>(context);
@@ -44,6 +57,21 @@ ncclResult_t rankStartEvent(void* context, void** eHandle, ncclProfilerEventDesc
   *eHandle = context;
   if (rank != 0) seenOnNonZeroRank |= type;
   if (eDescr->rank != rank) wrongRank |= type;
+  if (eDescr->type == ncclProfileGroupApi) {
+    *eHandle = &groupApiHandle;
+  } else if (eDescr->type == ncclProfileKernelLaunch) {
+    // The plan takes this parent from the task's groupApiEventHandle, so a task that lost that
+    // handle in the pool reports null here rather than failing outright.
+    ++kernelLaunch;
+    if (eDescr->parentObj == nullptr) ++kernelLaunchNoParent;
+    else if (eDescr->parentObj != &groupApiHandle) ++kernelLaunchWrongParent;
+  } else if (eDescr->type == ncclProfileCollApi && strcmp(eDescr->collApi.func, "Broadcast") == 0) {
+    *eHandle = &bcastCollApiHandle;
+  } else if (eDescr->type == ncclProfileColl && strcmp(eDescr->coll.func, "Broadcast") == 0) {
+    ++bcastColl;
+    if (eDescr->parentObj != &bcastCollApiHandle) ++bcastCollWrongParent;
+    if (eDescr->coll.userTag != kBcastUserTag) ++bcastCollWrongTag;
+  }
   return ncclSuccess;
 }
 
@@ -192,6 +220,48 @@ TEST(ProfilerNetPluginEvents, NetPluginMaskStartsNoProxyEvents) {
     ASSERT_GT(withProxyOp, 0u) << "no ProxyOp events: the allreduce did not use the net transport";
     EXPECT_EQ(netOnly, 0u) << "ProxyOp/ProxyStep events started for a NetPlugin-only mask";
   }, {{"NCCL_P2P_DISABLE", "1"}, {"NCCL_SHM_DISABLE", "1"}});
+}
+
+// NCCL_ALLGATHERV_ENABLE batches the broadcast and one root turns it back into a Broadcast task;
+// NCCL_ALGO=Ring keeps it off the DDA path that skips enqueue.
+TEST(ProfilerBatchedBroadcast, CollEventKeepsApiParent) {
+  RunIsolated("ProfilerBatchedBroadcast.CollEventKeepsApiParent", []() {
+    constexpr size_t kCount = 1024;
+    // Only userProfilerTag carries meaning here, so coll.userTag below can only come from the
+    // batched task. CTAPolicy has to be spelled out even though it names the comm default:
+    // collTaskAppend admits a config onto the batched path only when it is schedule-neutral, and
+    // that test compares config.CTAPolicy against the comm's before anything resolves
+    // NCCL_CONFIG_UNDEF_INT to it. Left unset, this broadcast would take the regular path, where
+    // the task is given its tag and handles directly and the copies under test never run. The
+    // comm's own policy comes from NCCL_CTA_POLICY, which the env map below pins to the same
+    // value so that the caller's environment cannot move the comm away from this one.
+    ncclCollConfig_t config = NCCL_COLLCONFIG_INITIALIZER;
+    config.userProfilerTag = kBcastUserTag;
+    config.CTAPolicy = NCCL_CTA_POLICY_DEFAULT;
+    {
+      CollectiveResources resources;
+      ASSERT_NO_FATAL_FAILURE(resources.Initialize(kCount));
+      ASSERT_EQ(ncclGroupStart(), ncclSuccess);
+      for (int rank = 0; rank < kRanks; ++rank) {
+        EXPECT_EQ(ncclBroadcastConfig(resources.buffers[rank], resources.buffers[rank], kCount, ncclFloat,
+                                     0, resources.comms[rank], resources.streams[rank], &config), ncclSuccess);
+      }
+      ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
+      ASSERT_FALSE(::testing::Test::HasFailure());
+      ASSERT_NO_FATAL_FAILURE(resources.Synchronize());
+      resources.completed = true;
+    }
+
+    EXPECT_EQ(bcastColl.load(), kRanks) << "Broadcast Coll events (one per rank expected)";
+    EXPECT_EQ(bcastCollWrongParent.load(), 0) << "Broadcast Coll events not parented to the Broadcast CollApi event";
+    EXPECT_EQ(bcastCollWrongTag.load(), 0) << "Broadcast Coll events that lost the call's userProfilerTag";
+    // The plan parents its KernelLaunch event on the task's groupApiEventHandle, so a task that
+    // reached the plan without one reports a null parent instead of no event.
+    ASSERT_GT(kernelLaunch.load(), 0) << "no KernelLaunch events arrived";
+    EXPECT_EQ(kernelLaunchNoParent.load(), 0) << "KernelLaunch events with a null parent (lost groupApiEventHandle)";
+    EXPECT_EQ(kernelLaunchWrongParent.load(), 0) << "KernelLaunch events parented to something other than the GroupApi event";
+  }, {{"NCCL_ALLGATHERV_ENABLE", "1"}, {"NCCL_ALGO", "Ring"},
+      {"NCCL_CTA_POLICY", "0"}});
 }
 
 } // namespace RcclUnitTesting
