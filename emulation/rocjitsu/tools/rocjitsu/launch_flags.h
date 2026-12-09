@@ -195,6 +195,13 @@ struct LaunchFlags {
                      ucli::ValueMode::Required,
                      "KEY=VALUE"},
       "requires KEY=VALUE");
+  std::shared_ptr<ucli::BoolFlag> bit_exact = std::make_shared<ucli::BoolFlag>(
+      ucli::FlagInfo{"--bit-exact",
+                     {},
+                     "Prefer bit-exact CPU arithmetic for instructions handled by rj-arith, "
+                     "allowing approximate fallback where unsupported (bit_exact_best_effort). "
+                     "Overrides JSON when enabled. Not available with --attach or hardware DBT",
+                     ucli::ValueMode::Switch});
   std::shared_ptr<ucli::BoolFlag> thread_budget_table = std::make_shared<ucli::BoolFlag>(
       ucli::FlagInfo{"--thread-budget-table",
                      {},
@@ -273,7 +280,7 @@ struct LaunchFlags {
     if (command
             .add_flags("Simulation configuration",
                        {config, profile, node, exec_mode, plugin, gpus_per_node, cpu_thread_budget,
-                        wait_checking, option, thread_budget_table},
+                        wait_checking, bit_exact, option, thread_budget_table},
                        diagnostic)
             .failed() ||
         command

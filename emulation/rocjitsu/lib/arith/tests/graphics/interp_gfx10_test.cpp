@@ -47,9 +47,9 @@ TEST(Gfx10Interpolation, Wave64) {
         const uint64_t mode = (is_half ? RJ_ARITH_ALU_HIGH_A : 0) |
                               (is_p2_half ? RJ_ARITH_ALU_HIGH_D : 0) |
                               (negative ? RJ_ARITH_ALU_NEG_B : 0);
-        ASSERT_EQ(
-            calls[op](cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, exec_mask, mode, &d, &ap, &bp, &cp),
-            RJ_ARITH_SUCCESS);
+        ASSERT_EQ(calls[op](cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, exec_mask, mode, &d,
+                            &ap, &bp, &cp),
+                  RJ_ARITH_SUCCESS);
         uint32_t expected = op == 0      ? 0x3f800000
                             : is_p1_half ? (negative ? 0xbf800000 : 0x40400000)
                                          : (negative ? 0x3f800000 : 0x40a00000);
@@ -220,8 +220,7 @@ TEST(Gfx10Interpolation, Arithmetic) {
           ASSERT_EQ(calls[op](flags, 0xaaaaaaaa, 0, &ref, &ap, &bp, &cp), expected);
           ASSERT_EQ(calls[op](flags | cpu, 0xaaaaaaaa, 0, &out, &ap, &bp, &cp), expected);
           // Loose may differ in intermediate rounding and NaN payloads across CPU paths.
-          const bool exact_path = qualified[op] ? semantics != RJ_ARITH_SEMANTICS_LOOSE
-                                                : semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY;
+          const bool exact_path = qualified[op] ? semantics != RJ_ARITH_SEMANTICS_LOOSE : false;
           const auto expect_result = [&](uint32_t actual, uint32_t value, bool written) {
             if (written && op != 0 && !exact_path) {
               if (op == 5) {
@@ -299,8 +298,7 @@ TEST(Gfx10Interpolation, Rdna1OutputModifiersHardwareCaptures) {
   const uint32_t expected[] = {0x40800000u, 0x41000000u, 0x3f800000u};
   for (Call call : calls) {
     for (uint64_t cpu : test::supported_cpu_levels()) {
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE,
-                                 RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
         for (bool ieee : {false, true}) {
           for (bool flush_output : {false, true}) {
             for (unsigned omod = 1; omod <= 3; ++omod) {
@@ -503,7 +501,6 @@ TEST(Gfx10Interpolation, Rdna1IsolatedProductAndSumHardwareCaptures) {
     }
   }
 }
-
 } // namespace
 
 // Directed guest rounding remains observable even when Loose uses native arithmetic.
@@ -627,8 +624,7 @@ TEST(Gfx10Interpolation, MovIgnoresOutputModifiersIncludingLoose) {
   std::fill_n(a, 32, 0x40000000u);
   const uint32_t *ap = a, *bp = b, *cp = c;
   uint32_t *dp = d;
-  for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE,
-                             RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+  for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
     for (uint64_t cpu : test::supported_cpu_levels()) {
       for (uint64_t modifiers : {uint64_t(RJ_ARITH_ALU_CLAMP), uint64_t(RJ_ARITH_ALU_OMOD_2),
                                  uint64_t(RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_2)}) {
@@ -834,8 +830,8 @@ TEST(Gfx10Interpolation, Rdna1UnfusedF32HardwareCaptures) {
       {false, kFlushIeee, RJ_ARITH_ALU_NEG_B, 0x00800001u, 0xff7fffffu, 0x3ccd0c7du, 0x4080cd0cu},
   }};
 
-  for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                             RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+  for (uint64_t semantics :
+       {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
     for (uint64_t cpu : test::supported_cpu_levels()) {
       for (const auto &tc : cases) {
         alignas(64) uint32_t a[64], b[64], c[64], d[64];
