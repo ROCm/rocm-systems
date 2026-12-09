@@ -3,7 +3,10 @@
 
 #include "rocjitsu/vm/amdgpu/coalesced_lane_runs.h"
 
+#if defined(RJ_COALESCING_TRACE)
+#include "rj_cpu/rj_cpu.h"
 #include "util/simd_test_hooks.h"
+#endif
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -18,11 +21,13 @@
 #if defined(RJ_COALESCING_TRACE)
 namespace {
 int stride_calls;
-}
+uint64_t stride_cpu_flags;
+} // namespace
 extern "C" int __real_rj_array_strided_prefix_u64(uint64_t, const uint64_t *, int, uint32_t);
 extern "C" int __wrap_rj_array_strided_prefix_u64(uint64_t cpu, const uint64_t *p, int n,
                                                   uint32_t stride) {
   ++stride_calls;
+  stride_cpu_flags = cpu;
   return __real_rj_array_strided_prefix_u64(cpu, p, n, stride);
 }
 
@@ -32,14 +37,14 @@ TEST(CoalescedLaneRunsTest, RuntimeDispatchHonorsScalarOverride) {
   for (int i = 0; i < 32; ++i) {
     values[i] = 0x12340000ULL + i * 4;
   }
+  const uint64_t detected_flags = rj_cpu_init_flags();
   for (bool scalar : {false, true}) {
     util::set_force_scalar_for_testing(scalar);
     stride_calls = 0;
     EXPECT_TRUE(rocjitsu::amdgpu::for_each_coalesced_lane_run(values, UINT32_MAX, 32, 4, {},
                                                               [](const auto &) { return true; }));
-    const bool vectorized =
-        !scalar && (rj_cpu_init_flags() & RJ_CPU_LEVEL_MASK) >= RJ_CPU_X86_64_V3;
-    EXPECT_EQ(stride_calls, vectorized ? 1 : 0);
+    EXPECT_EQ(stride_calls, 1);
+    EXPECT_EQ(stride_cpu_flags, scalar ? RJ_CPU_BASELINE : detected_flags);
   }
   util::set_force_scalar_for_testing(original);
 }

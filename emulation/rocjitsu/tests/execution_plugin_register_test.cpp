@@ -30,8 +30,6 @@
 #include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
 #include "scoped_fp_environment.h"
 #include "util/host_target.h"
-#include "util/simd_control.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/builders.h"
@@ -89,15 +87,6 @@ using namespace rocjitsu;
 using namespace rocjitsu::amdgpu;
 using namespace rocjitsu::test::execution_plugin;
 using mma_test::make_cdna4_mfma_scale_words;
-
-struct ForceScalarOverride {
-  explicit ForceScalarOverride(bool value) : old(util::force_scalar()) {
-    util::set_force_scalar_for_testing(value);
-  }
-  ~ForceScalarOverride() { util::set_force_scalar_for_testing(old); }
-
-  bool old;
-};
 
 struct Wave32PluginFixture {
   std::unique_ptr<amdgpu::GpuMemory> gpu_mem;
@@ -186,7 +175,6 @@ TEST(ExecutionPluginTest, Gfx11TfeRequiresTheWholeDestinationBeforeReadingAddres
 
 TEST(ExecutionPluginTest, ValuSimdReadObservationUsesActiveExecMask) {
   {
-    ForceScalarOverride force_simd(false);
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
     auto *plugin = f.attach_ordering_plugin();
@@ -286,36 +274,33 @@ TEST(ExecutionPluginTest, AddUsesEachActiveSourceOnceForArithmeticAndStatus) {
     ASSERT_NE(wave, nullptr);
     auto decoder = Decoder::create(arch);
     const uint32_t base = wave->vgpr_alloc().base;
-    for (bool scalar : {false, true}) {
-      ForceScalarOverride mode(scalar);
-      for (uint64_t active : {0u, 1u, 0x11u}) {
-        const uint32_t one = half ? 0x3c00u : 0x3f800000u;
-        for (unsigned lane : {0u, 4u}) {
-          f.cu->write_vgpr(base, lane, one);
-          f.cu->write_vgpr(base + 1, lane, one);
-        }
-        wave->set_exec(active);
-        wave->set_trapsts(0x40u);
-        const std::array words{vop2_encode(opcode, /*vdst=*/0, /*vsrc1=*/1, /*src0=*/256)};
-        auto inst = decoder->decode_window(words);
-        ASSERT_TRUE(inst.succeeded());
-        plugin->events.clear();
-        ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
-        uint64_t observed[2]{};
-        for (const auto &event : vgpr_read_events(*plugin)) {
-          ASSERT_LT(event.physical_reg - base, 2u);
-          uint64_t &seen = observed[event.physical_reg - base];
-          EXPECT_EQ(seen & event.lane_mask, 0u);
-          EXPECT_EQ(event.byte_mask, half ? 3u : 15u);
-          seen |= event.lane_mask;
-        }
-        EXPECT_EQ(observed[0], active);
-        EXPECT_EQ(observed[1], active);
-        EXPECT_EQ(wave->trapsts(), 0x40u);
-        for (unsigned lane : {0u, 4u}) {
-          EXPECT_EQ(f.cu->read_vgpr(base, lane),
-                    (active & (1ull << lane)) ? (half ? 0x4000u : 0x40000000u) : one);
-        }
+    for (uint64_t active : {0u, 1u, 0x11u}) {
+      const uint32_t one = half ? 0x3c00u : 0x3f800000u;
+      for (unsigned lane : {0u, 4u}) {
+        f.cu->write_vgpr(base, lane, one);
+        f.cu->write_vgpr(base + 1, lane, one);
+      }
+      wave->set_exec(active);
+      wave->set_trapsts(0x40u);
+      const std::array words{vop2_encode(opcode, /*vdst=*/0, /*vsrc1=*/1, /*src0=*/256)};
+      auto inst = decoder->decode_window(words);
+      ASSERT_TRUE(inst.succeeded());
+      plugin->events.clear();
+      ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
+      uint64_t observed[2]{};
+      for (const auto &event : vgpr_read_events(*plugin)) {
+        ASSERT_LT(event.physical_reg - base, 2u);
+        uint64_t &seen = observed[event.physical_reg - base];
+        EXPECT_EQ(seen & event.lane_mask, 0u);
+        EXPECT_EQ(event.byte_mask, half ? 3u : 15u);
+        seen |= event.lane_mask;
+      }
+      EXPECT_EQ(observed[0], active);
+      EXPECT_EQ(observed[1], active);
+      EXPECT_EQ(wave->trapsts(), 0x40u);
+      for (unsigned lane : {0u, 4u}) {
+        EXPECT_EQ(f.cu->read_vgpr(base, lane),
+                  (active & (1ull << lane)) ? (half ? 0x4000u : 0x40000000u) : one);
       }
     }
     wave->halt();
@@ -346,34 +331,30 @@ TEST(ExecutionPluginTest, SignalingCompareReadsOnlySelectedInputs) {
                           {eq | 0x800, unsigned(gfx115), unsigned(!gfx115), gfx115 ? 12u : 3u},
                           {never, 0, 1, 3},
                           {always, 1, 1, 3}};
-    for (bool scalar : {false, true}) {
-      ForceScalarOverride execution_mode(scalar);
-      for (auto c : cases) {
-        SCOPED_TRACE(testing::Message()
-                     << arch << " word=" << std::hex << c.word << " scalar=" << scalar);
-        wave->set_mode_raw(0x2f0);
-        wave->set_exec(1);
-        wave->set_trapsts(0x40);
-        const std::array words{c.word, 0x02020300u};
-        auto inst = decoder->decode_window(words);
-        ASSERT_TRUE(inst.succeeded());
-        plugin->events.clear();
-        ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
-        EXPECT_EQ(wave->trapsts(), 0x40u);
-        EXPECT_EQ(f.cu->read_sgpr(wave->sgpr_alloc().base + 10), c.result);
-        const auto reads = vgpr_read_events(*plugin);
-        if (c.word == never || c.word == always) {
-          EXPECT_TRUE(reads.empty());
-          continue;
-        }
-        ASSERT_EQ(reads.size(), 2u);
-        EXPECT_EQ(reads[0].physical_reg, vb);
-        EXPECT_EQ(reads[0].lane_mask, 1u);
-        EXPECT_EQ(reads[0].byte_mask, c.mask);
-        EXPECT_EQ(reads[1].physical_reg, vb + 1);
-        EXPECT_EQ(reads[1].lane_mask, 1u);
-        EXPECT_EQ(reads[1].byte_mask, 3u);
+    for (auto c : cases) {
+      SCOPED_TRACE(testing::Message() << arch << " word=" << std::hex << c.word);
+      wave->set_mode_raw(0x2f0);
+      wave->set_exec(1);
+      wave->set_trapsts(0x40);
+      const std::array words{c.word, 0x02020300u};
+      auto inst = decoder->decode_window(words);
+      ASSERT_TRUE(inst.succeeded());
+      plugin->events.clear();
+      ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
+      EXPECT_EQ(wave->trapsts(), 0x40u);
+      EXPECT_EQ(f.cu->read_sgpr(wave->sgpr_alloc().base + 10), c.result);
+      const auto reads = vgpr_read_events(*plugin);
+      if (c.word == never || c.word == always) {
+        EXPECT_TRUE(reads.empty());
+        continue;
       }
+      ASSERT_EQ(reads.size(), 2u);
+      EXPECT_EQ(reads[0].physical_reg, vb);
+      EXPECT_EQ(reads[0].lane_mask, 1u);
+      EXPECT_EQ(reads[0].byte_mask, c.mask);
+      EXPECT_EQ(reads[1].physical_reg, vb + 1);
+      EXPECT_EQ(reads[1].lane_mask, 1u);
+      EXPECT_EQ(reads[1].byte_mask, 3u);
     }
     wave->halt();
   }
@@ -454,31 +435,28 @@ TEST(ExecutionPluginTest, Gfx115CompareUsesAllocatedSources) {
   const auto base = wave->vgpr_alloc().base;
   wave->set_mode_raw(0x2f0);
   wave->set_exec(0x11);
-  for (bool scalar : {false, true}) {
-    ForceScalarOverride mode(scalar);
-    for (uint32_t reg : {0u, 20u, 40u}) {
-      for (bool extended : {false, true}) {
-        const std::array words = extended ? std::array{0xd412006au, 0x02020300u | reg}
-                                          : std::array{0x7c240300u | reg, 0u};
-        auto inst = decoder->decode_window(words);
-        ASSERT_TRUE(inst.succeeded());
-        f.cu->write_vgpr(base, 0, 0x3f800000);
-        f.cu->write_vgpr(base, 4, 0x7fa00000);
-        f.cu->write_vgpr(base + 1, 0, 0x3f800000);
-        f.cu->write_vgpr(base + 1, 4, 0x3f800000);
-        f.cu->write_vgpr(base + 20, 0, 0x40000000);
-        wave->set_trapsts(0);
-        observer->events.clear();
-        ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
-        EXPECT_EQ(wave->vcc(), 1u);
-        EXPECT_EQ(wave->trapsts() & 1u, 0u);
-        const auto reads = vgpr_read_events(*observer);
-        ASSERT_EQ(reads.size(), 2u);
-        EXPECT_EQ(reads[0].physical_reg, base);
-        EXPECT_EQ(reads[1].physical_reg, base + 1);
-        EXPECT_EQ(reads[0].lane_mask, 0x11u);
-        EXPECT_EQ(reads[1].lane_mask, 0x11u);
-      }
+  for (uint32_t reg : {0u, 20u, 40u}) {
+    for (bool extended : {false, true}) {
+      const std::array words =
+          extended ? std::array{0xd412006au, 0x02020300u | reg} : std::array{0x7c240300u | reg, 0u};
+      auto inst = decoder->decode_window(words);
+      ASSERT_TRUE(inst.succeeded());
+      f.cu->write_vgpr(base, 0, 0x3f800000);
+      f.cu->write_vgpr(base, 4, 0x7fa00000);
+      f.cu->write_vgpr(base + 1, 0, 0x3f800000);
+      f.cu->write_vgpr(base + 1, 4, 0x3f800000);
+      f.cu->write_vgpr(base + 20, 0, 0x40000000);
+      wave->set_trapsts(0);
+      observer->events.clear();
+      ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
+      EXPECT_EQ(wave->vcc(), 1u);
+      EXPECT_EQ(wave->trapsts() & 1u, 0u);
+      const auto reads = vgpr_read_events(*observer);
+      ASSERT_EQ(reads.size(), 2u);
+      EXPECT_EQ(reads[0].physical_reg, base);
+      EXPECT_EQ(reads[1].physical_reg, base + 1);
+      EXPECT_EQ(reads[0].lane_mask, 0x11u);
+      EXPECT_EQ(reads[1].lane_mask, 0x11u);
     }
   }
   // Compact high halves are normalized after remapping. A straddling F64
@@ -537,80 +515,77 @@ TEST(ExecutionPluginTest, Gfx115ValuAllocationSuppressesTheIssueOrSelectsTheWhol
     auto dec = Decoder::create(rocjitsu::IsaFamily::Rdna3_5);
     auto &state = wave->ensure_memory_wait_scoreboard();
     const auto base = wave->vgpr_alloc().base;
-    for (bool scalar : {false, true}) {
-      ForceScalarOverride mode(scalar);
-      for (const auto &[words, dst, source, width, half] :
-           {std::tuple{std::array{0x7e040314u, 0u}, 2u, 0u, 1u, false},
-            std::tuple{std::array{0x7e2a0314u, 0u}, 21u, 0u, 1u, false},
-            std::tuple{std::array{0xd7006a04u, 0x02020501u}, 4u, 1u, 1u, false},
-            std::tuple{std::array{0xd7006a15u, 0x02020501u}, 21u, 1u, 1u, false},
-            std::tuple{std::array{0x7f1e3994u, 0u}, 15u, 0u, 1u, true},
-            std::tuple{std::array{0x7f2a3994u, 0u}, 21u, 0u, 1u, true},
-            std::tuple{std::array{0xca100101u, 0x04040116u}, 5u, 2u, 1u, false},
-            std::tuple{std::array{0xca100101u, 0x0a0a0117u}, 11u, 3u, 1u, false},
-            std::tuple{std::array{0xca100115u, 0x06060102u}, 6u, 1u, 1u, false},
-            std::tuple{std::array{0xd63d0004u, 0x043a1508u}, 4u, 0u, 4u, false},
-            std::tuple{std::array{0xd63d0004u, 0x04321508u}, 4u, 12u, 4u, false},
-            std::tuple{std::array{0xd63d000eu, 0x043a1508u}, 14u, 0u, 4u, false}}) {
-        SCOPED_TRACE(testing::Message() << std::hex << words[0] << " " << words[1]
-                                        << " slot=" << slot << " scalar=" << scalar);
-        wave->set_exec(1);
-        for (unsigned i = 0; i < slot; ++i) {
-          f.cu->write_vgpr(base + i, 0, ((0x100u + i) << 16) | (100u + i));
-        }
-        if (width == 4) {
-          f.cu->write_vgpr(base + 10, 0,
-                           0); // Zero reference bytes leave each accumulator unchanged.
-        }
-        const bool carry = (words[0] >> 16) == 0xd700; // V_ADD_CO_U32 writes VCC and VDST.
-        if (carry) {
-          wave->set_exec(UINT32_MAX);
-          wave->set_vcc_mask(0x11111111u);
-          f.cu->write_vgpr(base + 1, 0, UINT32_MAX);
-          f.cu->write_vgpr(base + 2, 0, 1);
-        }
-        auto decoded = dec->decode_window(words);
-        ASSERT_TRUE(decoded.succeeded());
-        auto &inst = *decoded.value();
-        const bool suppressed = dst + width > 16;
-        observed->events.clear();
-        ASSERT_TRUE(f.cu->execute_instruction(&inst, *wave).succeeded());
-        if (carry) {
-          EXPECT_EQ(wave->vcc_mask(), suppressed ? 0x11111111u : 1u);
-        }
-        const auto reads = vgpr_read_events(*observed);
-        if (suppressed) {
-          EXPECT_TRUE(reads.empty());
-        }
-        for (unsigned i = 0; i < width && dst + i < slot; ++i) {
-          const auto value = [](unsigned n) { return ((0x100u + n) << 16) | (100u + n); };
-          const uint32_t expected = suppressed ? value(dst + i)
-                                    : carry    ? 0u
-                                    : half ? (value(source) & 0xffff0000u) | (value(dst) & 0xffffu)
-                                           : value(source + i);
-          EXPECT_EQ(f.cu->read_vgpr(base + dst + i, 0), expected);
-        }
-        for (uint16_t reg : {0u, 1u, 2u, 3u, 12u, 13u, 14u, 15u, 16u, 17u, 20u, 21u, 22u, 23u}) {
-          const bool vopd = (words[0] >> 24) == 0xca;
-          const bool other_source = (vopd && reg == (dst == 6 ? 2 : 1)) || (carry && reg == 2);
-          const bool should_read =
-              !suppressed && (other_source || (reg >= source && reg < source + width));
-          EXPECT_EQ(std::ranges::any_of(
-                        reads, [&](const auto &event) { return event.physical_reg == base + reg; }),
-                    should_read)
-              << reg;
-          state.clear();
-          unsigned warnings = 0;
-          state.bind(0x200, &warnings, [](void *ctx, const auto &hazard) {
-            if (!hazard.write) {
-              ++*static_cast<unsigned *>(ctx);
-            }
-          });
-          constexpr auto c = amdgpu::WaitCounterKind::Load;
-          state.add({state.issue(c), 0x100, 1, {RegClass::VGPR, reg, 1}, c, 0xf});
-          state.check_instruction(inst, *wave);
-          EXPECT_EQ(warnings != 0, should_read) << reg;
-        }
+    for (const auto &[words, dst, source, width, half] :
+         {std::tuple{std::array{0x7e040314u, 0u}, 2u, 0u, 1u, false},
+          std::tuple{std::array{0x7e2a0314u, 0u}, 21u, 0u, 1u, false},
+          std::tuple{std::array{0xd7006a04u, 0x02020501u}, 4u, 1u, 1u, false},
+          std::tuple{std::array{0xd7006a15u, 0x02020501u}, 21u, 1u, 1u, false},
+          std::tuple{std::array{0x7f1e3994u, 0u}, 15u, 0u, 1u, true},
+          std::tuple{std::array{0x7f2a3994u, 0u}, 21u, 0u, 1u, true},
+          std::tuple{std::array{0xca100101u, 0x04040116u}, 5u, 2u, 1u, false},
+          std::tuple{std::array{0xca100101u, 0x0a0a0117u}, 11u, 3u, 1u, false},
+          std::tuple{std::array{0xca100115u, 0x06060102u}, 6u, 1u, 1u, false},
+          std::tuple{std::array{0xd63d0004u, 0x043a1508u}, 4u, 0u, 4u, false},
+          std::tuple{std::array{0xd63d0004u, 0x04321508u}, 4u, 12u, 4u, false},
+          std::tuple{std::array{0xd63d000eu, 0x043a1508u}, 14u, 0u, 4u, false}}) {
+      SCOPED_TRACE(testing::Message()
+                   << std::hex << words[0] << " " << words[1] << " slot=" << slot);
+      wave->set_exec(1);
+      for (unsigned i = 0; i < slot; ++i) {
+        f.cu->write_vgpr(base + i, 0, ((0x100u + i) << 16) | (100u + i));
+      }
+      if (width == 4) {
+        f.cu->write_vgpr(base + 10, 0,
+                         0); // Zero reference bytes leave each accumulator unchanged.
+      }
+      const bool carry = (words[0] >> 16) == 0xd700; // V_ADD_CO_U32 writes VCC and VDST.
+      if (carry) {
+        wave->set_exec(UINT32_MAX);
+        wave->set_vcc_mask(0x11111111u);
+        f.cu->write_vgpr(base + 1, 0, UINT32_MAX);
+        f.cu->write_vgpr(base + 2, 0, 1);
+      }
+      auto decoded = dec->decode_window(words);
+      ASSERT_TRUE(decoded.succeeded());
+      auto &inst = *decoded.value();
+      const bool suppressed = dst + width > 16;
+      observed->events.clear();
+      ASSERT_TRUE(f.cu->execute_instruction(&inst, *wave).succeeded());
+      if (carry) {
+        EXPECT_EQ(wave->vcc_mask(), suppressed ? 0x11111111u : 1u);
+      }
+      const auto reads = vgpr_read_events(*observed);
+      if (suppressed) {
+        EXPECT_TRUE(reads.empty());
+      }
+      for (unsigned i = 0; i < width && dst + i < slot; ++i) {
+        const auto value = [](unsigned n) { return ((0x100u + n) << 16) | (100u + n); };
+        const uint32_t expected = suppressed ? value(dst + i)
+                                  : carry    ? 0u
+                                  : half ? (value(source) & 0xffff0000u) | (value(dst) & 0xffffu)
+                                         : value(source + i);
+        EXPECT_EQ(f.cu->read_vgpr(base + dst + i, 0), expected);
+      }
+      for (uint16_t reg : {0u, 1u, 2u, 3u, 12u, 13u, 14u, 15u, 16u, 17u, 20u, 21u, 22u, 23u}) {
+        const bool vopd = (words[0] >> 24) == 0xca;
+        const bool other_source = (vopd && reg == (dst == 6 ? 2 : 1)) || (carry && reg == 2);
+        const bool should_read =
+            !suppressed && (other_source || (reg >= source && reg < source + width));
+        EXPECT_EQ(std::ranges::any_of(
+                      reads, [&](const auto &event) { return event.physical_reg == base + reg; }),
+                  should_read)
+            << reg;
+        state.clear();
+        unsigned warnings = 0;
+        state.bind(0x200, &warnings, [](void *ctx, const auto &hazard) {
+          if (!hazard.write) {
+            ++*static_cast<unsigned *>(ctx);
+          }
+        });
+        constexpr auto c = amdgpu::WaitCounterKind::Load;
+        state.add({state.issue(c), 0x100, 1, {RegClass::VGPR, reg, 1}, c, 0xf});
+        state.check_instruction(inst, *wave);
+        EXPECT_EQ(warnings != 0, should_read) << reg;
       }
     }
     wave->halt();
@@ -705,33 +680,28 @@ TEST(ExecutionPluginTest, Gfx115UniformDppAddChecksOnlyAnAdmittedLane) {
   wave->set_exec(1);
   wave->debug_write_sgpr(4, 0x40000000u);
   const auto dst = wave->vgpr_alloc().base + 2;
-  for (bool scalar : {false, true}) {
-    ForceScalarOverride mode(scalar);
-    for (bool clamp : {false, true}) {
-      wave->set_mode_raw(0x2f0 | (uint32_t{clamp} << 8));
-      for (bool bound : {false, true}) {
-        SCOPED_TRACE(testing::Message()
-                     << "scalar=" << scalar << " clamp=" << clamp << " bound=" << bound);
-        // v_add_f32 v2, v3, s4 row_shr:1. Lane zero has no predecessor.
-        auto inst = decoder->decode_window(
-            std::array{0xd5030002u, 0x000008fau, 0xff011103u | (uint32_t{bound} << 19)});
-        ASSERT_TRUE(inst.succeeded());
-        state.clear();
-        hazards = 0;
-        state.add(
-            {state.issue(counter), 0x100, ~uint64_t{0}, {RegClass::SGPR, 4, 1}, counter, 0xf});
-        state.check_instruction(*inst.value(), *wave);
-        EXPECT_EQ(hazards != 0, bound);
-        f.cu->write_vgpr(dst, 0, 0xdeadbeefu);
-        observer->events.clear();
-        ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
-        EXPECT_EQ(f.cu->read_vgpr(dst, 0), bound ? 0x40000000u : 0xdeadbeefu);
-        const bool read = std::ranges::any_of(observer->events, [&](const auto &event) {
-          return event.kind == HookEvent::READ_SGPR &&
-                 event.physical_reg == wave->sgpr_alloc().base + 4;
-        });
-        EXPECT_EQ(read, bound);
-      }
+  for (bool clamp : {false, true}) {
+    wave->set_mode_raw(0x2f0 | (uint32_t{clamp} << 8));
+    for (bool bound : {false, true}) {
+      SCOPED_TRACE(testing::Message() << " clamp=" << clamp << " bound=" << bound);
+      // v_add_f32 v2, v3, s4 row_shr:1. Lane zero has no predecessor.
+      auto inst = decoder->decode_window(
+          std::array{0xd5030002u, 0x000008fau, 0xff011103u | (uint32_t{bound} << 19)});
+      ASSERT_TRUE(inst.succeeded());
+      state.clear();
+      hazards = 0;
+      state.add({state.issue(counter), 0x100, ~uint64_t{0}, {RegClass::SGPR, 4, 1}, counter, 0xf});
+      state.check_instruction(*inst.value(), *wave);
+      EXPECT_EQ(hazards != 0, bound);
+      f.cu->write_vgpr(dst, 0, 0xdeadbeefu);
+      observer->events.clear();
+      ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
+      EXPECT_EQ(f.cu->read_vgpr(dst, 0), bound ? 0x40000000u : 0xdeadbeefu);
+      const bool read = std::ranges::any_of(observer->events, [&](const auto &event) {
+        return event.kind == HookEvent::READ_SGPR &&
+               event.physical_reg == wave->sgpr_alloc().base + 4;
+      });
+      EXPECT_EQ(read, bound);
     }
   }
   wave->halt();
@@ -840,71 +810,67 @@ TEST(ExecutionPluginTest, Gfx115ConstantCompareAndDppAddObserveTheirPendingSourc
     const auto base = wave->vgpr_alloc().base;
     constexpr uint64_t active = 0x10003;
     wave->set_exec(active);
-    for (bool scalar : {false, true}) {
-      ForceScalarOverride mode(scalar);
-      for (const auto &[words, add, fixed] :
-           {std::tuple{std::array{0x7c200314u, 0u, 0u}, false, true}, // V_CMP_F_F32 e32
-            std::tuple{std::array{0x7c3e0314u, 0u, 0u}, false, true}, // V_CMP_T_F32 e32
-            std::tuple{std::array{0xd410006au, 0x02020314u, 0u}, false, true},
-            std::tuple{std::array{0xd41f006au, 0x02020314u, 0u}, false, true},
-            std::tuple{std::array{0x7c2002fau, 0x1f091114u, 0u}, false, true},
-            std::tuple{std::array{0x7c2002e9u, 0xfac68814u, 0u}, false, true},
-            std::tuple{std::array{0x7c240314u, 0u, 0u}, false, false}, // V_CMP_EQ_F32
-            std::tuple{std::array{0x060628fau, 0x1f00e401u, 0u}, true, false},
-            std::tuple{std::array{0xd5030003u, 0x000228fau, 0x1f00e401u}, true, false},
-            std::tuple{std::array{0x060628fau, 0xff00e401u, 0u}, true, false}}) {
-        auto inst = decoder->decode_window(words);
-        ASSERT_TRUE(inst.succeeded());
-        for (bool clamp : {false, true}) {
-          SCOPED_TRACE(testing::Message()
-                       << std::hex << words[0] << " clamp=" << clamp << " scalar=" << scalar
-                       << " semantics=" << unsigned(semantics));
-          wave->set_mode_raw((wave->mode_raw() & ~0x100u) | (clamp ? 0x100u : 0u));
-          wave->set_trapsts(0);
-          wave->set_vcc_mask(0);
-          for (unsigned lane : {0u, 1u, 16u}) {
-            f.cu->write_vgpr(base, lane, add ? 0x40000000u : 0x7fa00000u);
-            f.cu->write_vgpr(base + 1, lane, 0x3f800000u);
-            f.cu->write_vgpr(base + 3, lane, 0xdeadbeefu);
+    for (const auto &[words, add, fixed] :
+         {std::tuple{std::array{0x7c200314u, 0u, 0u}, false, true}, // V_CMP_F_F32 e32
+          std::tuple{std::array{0x7c3e0314u, 0u, 0u}, false, true}, // V_CMP_T_F32 e32
+          std::tuple{std::array{0xd410006au, 0x02020314u, 0u}, false, true},
+          std::tuple{std::array{0xd41f006au, 0x02020314u, 0u}, false, true},
+          std::tuple{std::array{0x7c2002fau, 0x1f091114u, 0u}, false, true},
+          std::tuple{std::array{0x7c2002e9u, 0xfac68814u, 0u}, false, true},
+          std::tuple{std::array{0x7c240314u, 0u, 0u}, false, false}, // V_CMP_EQ_F32
+          std::tuple{std::array{0x060628fau, 0x1f00e401u, 0u}, true, false},
+          std::tuple{std::array{0xd5030003u, 0x000228fau, 0x1f00e401u}, true, false},
+          std::tuple{std::array{0x060628fau, 0xff00e401u, 0u}, true, false}}) {
+      auto inst = decoder->decode_window(words);
+      ASSERT_TRUE(inst.succeeded());
+      for (bool clamp : {false, true}) {
+        SCOPED_TRACE(testing::Message() << std::hex << words[0] << " clamp=" << clamp
+                                        << " semantics=" << unsigned(semantics));
+        wave->set_mode_raw((wave->mode_raw() & ~0x100u) | (clamp ? 0x100u : 0u));
+        wave->set_trapsts(0);
+        wave->set_vcc_mask(0);
+        for (unsigned lane : {0u, 1u, 16u}) {
+          f.cu->write_vgpr(base, lane, add ? 0x40000000u : 0x7fa00000u);
+          f.cu->write_vgpr(base + 1, lane, 0x3f800000u);
+          f.cu->write_vgpr(base + 3, lane, 0xdeadbeefu);
+        }
+        observed->events.clear();
+        ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
+        uint64_t actual = 0;
+        for (const auto &e : vgpr_read_events(*observed)) {
+          if (e.physical_reg == base) {
+            actual |= e.lane_mask;
           }
-          observed->events.clear();
-          ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
-          uint64_t actual = 0;
-          for (const auto &e : vgpr_read_events(*observed)) {
-            if (e.physical_reg == base) {
-              actual |= e.lane_mask;
+        }
+        if (add) {
+          EXPECT_EQ(actual, active);
+          EXPECT_EQ(f.cu->read_vgpr(base + 3, 0), 0x40400000u);
+          const bool both_rows = words[1] == 0xff00e401u;
+          EXPECT_EQ(f.cu->read_vgpr(base + 3, 16), both_rows ? 0x40400000u : 0xdeadbeefu);
+        } else {
+          EXPECT_EQ(actual != 0, !fixed);
+          EXPECT_EQ(wave->trapsts() & 1u, unsigned(false));
+        }
+        auto &state = wave->ensure_memory_wait_scoreboard();
+        for (unsigned lane : {0u, 1u, 16u}) {
+          state.clear();
+          unsigned warnings = 0;
+          state.bind(0x200, &warnings, [](void *ctx, const auto &hazard) {
+            if (!hazard.write) {
+              ++*static_cast<unsigned *>(ctx);
             }
-          }
-          if (add) {
-            EXPECT_EQ(actual, active);
-            EXPECT_EQ(f.cu->read_vgpr(base + 3, 0), 0x40400000u);
-            const bool both_rows = words[1] == 0xff00e401u;
-            EXPECT_EQ(f.cu->read_vgpr(base + 3, 16), both_rows ? 0x40400000u : 0xdeadbeefu);
-          } else {
-            EXPECT_EQ(actual != 0, !fixed);
-            EXPECT_EQ(wave->trapsts() & 1u, unsigned(false));
-          }
-          auto &state = wave->ensure_memory_wait_scoreboard();
-          for (unsigned lane : {0u, 1u, 16u}) {
-            state.clear();
-            unsigned warnings = 0;
-            state.bind(0x200, &warnings, [](void *ctx, const auto &hazard) {
-              if (!hazard.write) {
-                ++*static_cast<unsigned *>(ctx);
-              }
-            });
-            constexpr auto counter = amdgpu::WaitCounterKind::Load;
-            state.add({state.issue(counter),
-                       0x100,
-                       uint64_t{1} << lane,
-                       {RegClass::VGPR, 0, 1},
-                       counter,
-                       0xf});
-            state.check_instruction(*inst.value(), *wave);
-            EXPECT_EQ(warnings != 0, bool(actual & (uint64_t{1} << lane))) << lane;
-            state.clear();
-            state.bind(0, nullptr, nullptr);
-          }
+          });
+          constexpr auto counter = amdgpu::WaitCounterKind::Load;
+          state.add({state.issue(counter),
+                     0x100,
+                     uint64_t{1} << lane,
+                     {RegClass::VGPR, 0, 1},
+                     counter,
+                     0xf});
+          state.check_instruction(*inst.value(), *wave);
+          EXPECT_EQ(warnings != 0, bool(actual & (uint64_t{1} << lane))) << lane;
+          state.clear();
+          state.bind(0, nullptr, nullptr);
         }
       }
     }
@@ -925,72 +891,68 @@ TEST(ExecutionPluginTest, Gfx115ValuReadsAndWaitsUseTheSameAllocatedSource) {
     if (slots > 20) {
       f.cu->write_vgpr(base + 20, 0, 0x40000000u);
     }
-    for (bool scalar : {false, true}) {
-      ForceScalarOverride mode(scalar);
-      for (const auto &[word, second, add, pair] : {std::tuple{0x06040314u, 0u, true, false},
-                                                    {0xd5030002u, 0x02020314u, true, false},
-                                                    {0x7c940314u, 0u, false, false},
-                                                    {0xd44a006au, 0x02020314u, false, false},
-                                                    {0x7c44050fu, 0u, false, true},
-                                                    {0xd422006au, 0x0202050fu, false, true}}) {
-        SCOPED_TRACE(testing::Message()
-                     << std::hex << word << " slots=" << slots << " scalar=" << scalar);
-        auto inst = decoder->decode_window(std::array{word, second});
-        ASSERT_TRUE(inst.succeeded());
-        for (uint32_t dx10 : {0u, 0x100u}) {
-          for (uint32_t input : {0x3f800000u, 0x7fa00000u}) {
-            wave->set_mode_raw(0x2f0u | dx10);
+    for (const auto &[word, second, add, pair] : {std::tuple{0x06040314u, 0u, true, false},
+                                                  {0xd5030002u, 0x02020314u, true, false},
+                                                  {0x7c940314u, 0u, false, false},
+                                                  {0xd44a006au, 0x02020314u, false, false},
+                                                  {0x7c44050fu, 0u, false, true},
+                                                  {0xd422006au, 0x0202050fu, false, true}}) {
+      SCOPED_TRACE(testing::Message() << std::hex << word << " slots=" << slots);
+      auto inst = decoder->decode_window(std::array{word, second});
+      ASSERT_TRUE(inst.succeeded());
+      for (uint32_t dx10 : {0u, 0x100u}) {
+        for (uint32_t input : {0x3f800000u, 0x7fa00000u}) {
+          wave->set_mode_raw(0x2f0u | dx10);
+          wave->set_trapsts(0);
+          f.cu->write_vgpr(base, 0, input);
+          f.cu->write_vgpr(base + 1, 0, 0x3f800000u);
+          f.cu->write_vgpr(base + 2, 0, input);
+          f.cu->write_vgpr(base + 3, 0, 0x3f800000u);
+          observer->events.clear();
+          ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
+          auto reads = vgpr_read_events(*observer);
+          std::ranges::sort(reads, {}, [](const auto &read) { return read.physical_reg; });
+          ASSERT_EQ(reads.size(), pair ? 4u : 2u);
+          for (unsigned i = 0; i < reads.size(); ++i) {
+            EXPECT_EQ(reads[i].physical_reg, base + i);
+            EXPECT_EQ(reads[i].lane_mask, 1u);
+          }
+          if (add) {
+            const auto result = f.cu->read_vgpr(base + 2, 0);
+            const auto status = wave->trapsts();
+            const auto reference_words =
+                second ? std::array{word, second & ~0xffu} : std::array{word & ~0xffu, 0u};
+            auto reference = decoder->decode_window(reference_words);
+            ASSERT_TRUE(reference.succeeded());
             wave->set_trapsts(0);
-            f.cu->write_vgpr(base, 0, input);
-            f.cu->write_vgpr(base + 1, 0, 0x3f800000u);
-            f.cu->write_vgpr(base + 2, 0, input);
-            f.cu->write_vgpr(base + 3, 0, 0x3f800000u);
-            observer->events.clear();
-            ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
-            auto reads = vgpr_read_events(*observer);
-            std::ranges::sort(reads, {}, [](const auto &read) { return read.physical_reg; });
-            ASSERT_EQ(reads.size(), pair ? 4u : 2u);
-            for (unsigned i = 0; i < reads.size(); ++i) {
-              EXPECT_EQ(reads[i].physical_reg, base + i);
-              EXPECT_EQ(reads[i].lane_mask, 1u);
+            ASSERT_TRUE(f.cu->execute_instruction(reference.value().get(), *wave).succeeded());
+            EXPECT_EQ(result, f.cu->read_vgpr(base + 2, 0));
+            EXPECT_EQ(status, wave->trapsts());
+            if (input == 0x3f800000u) {
+              EXPECT_EQ(result, 0x40000000u);
             }
-            if (add) {
-              const auto result = f.cu->read_vgpr(base + 2, 0);
-              const auto status = wave->trapsts();
-              const auto reference_words =
-                  second ? std::array{word, second & ~0xffu} : std::array{word & ~0xffu, 0u};
-              auto reference = decoder->decode_window(reference_words);
-              ASSERT_TRUE(reference.succeeded());
-              wave->set_trapsts(0);
-              ASSERT_TRUE(f.cu->execute_instruction(reference.value().get(), *wave).succeeded());
-              EXPECT_EQ(result, f.cu->read_vgpr(base + 2, 0));
-              EXPECT_EQ(status, wave->trapsts());
-              if (input == 0x3f800000u) {
-                EXPECT_EQ(result, 0x40000000u);
-              }
-              if (dx10 == 0) {
-                EXPECT_EQ(status & 1u, 0u);
-              }
-            } else {
-              EXPECT_EQ(wave->vcc(), uint64_t(pair || input == 0x3f800000u));
+            if (dx10 == 0) {
+              EXPECT_EQ(status & 1u, 0u);
             }
+          } else {
+            EXPECT_EQ(wave->vcc(), uint64_t(pair || input == 0x3f800000u));
           }
         }
-        auto &state = wave->ensure_memory_wait_scoreboard();
-        for (uint16_t reg : {0u, 1u, 15u, 20u}) {
-          unsigned hazards = 0;
-          state.clear();
-          state.bind(0x200, &hazards, [](void *ctx, const auto &hazard) {
-            if (!hazard.write) {
-              ++*static_cast<unsigned *>(ctx);
-            }
-          });
-          constexpr auto counter = amdgpu::WaitCounterKind::Load;
-          state.add({state.issue(counter), 0x100, 1, {RegClass::VGPR, reg, 1}, counter, 0xf});
-          state.check_instruction(*inst.value(), *wave);
-          EXPECT_EQ(hazards != 0, reg < 2);
-          state.clear();
-        }
+      }
+      auto &state = wave->ensure_memory_wait_scoreboard();
+      for (uint16_t reg : {0u, 1u, 15u, 20u}) {
+        unsigned hazards = 0;
+        state.clear();
+        state.bind(0x200, &hazards, [](void *ctx, const auto &hazard) {
+          if (!hazard.write) {
+            ++*static_cast<unsigned *>(ctx);
+          }
+        });
+        constexpr auto counter = amdgpu::WaitCounterKind::Load;
+        state.add({state.issue(counter), 0x100, 1, {RegClass::VGPR, reg, 1}, counter, 0xf});
+        state.check_instruction(*inst.value(), *wave);
+        EXPECT_EQ(hazards != 0, reg < 2);
+        state.clear();
       }
     }
     wave->halt();
@@ -1138,7 +1100,6 @@ TEST(ExecutionPluginTest, StreamoutDoesNotAcquireDataForUnallocatedReturnTuple) 
 
 TEST(ExecutionPluginTest, ValuSimdWriteObservationUsesActiveExecMask) {
   {
-    ForceScalarOverride force_simd(false);
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
     auto *plugin = f.attach_ordering_plugin();
@@ -1201,43 +1162,37 @@ TEST(ExecutionPluginTest, DppObservationReportsExactSourceAndDestinationLanes) {
         vop1_encode(/*opcode=*/1, kDst, amdgpu::SRC_DPP),
         vop1_dpp_word(kSrc, /*dpp_ctrl=*/0, /*row_mask=*/0x1, /*bank_mask=*/0x5),
     };
-    for (bool force_scalar : {false, true}) {
-      SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-      ForceScalarOverride force_scalar_override(force_scalar);
-      for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-        cu->write_vgpr(vb + kDst, lane, kOldDst);
-      }
-
-      Instruction *inst = decode_valid(*decoder, words);
-      ASSERT_NE(inst, nullptr);
-      plugin->events.clear();
-      EXPECT_TRUE(cu->execute_instruction(inst, *wf).succeeded());
-      delete inst;
-
-      for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-        const uint64_t lane_bit = uint64_t{1} << lane;
-        const uint32_t expected =
-            (kPartialExecMask & kDppWriteMask & lane_bit) ? kSrcValue : kOldDst;
-        EXPECT_EQ(cu->read_vgpr_storage(vb + kDst, lane), expected) << "lane " << lane;
-      }
-
-      const auto reads = vgpr_read_events(*plugin);
-      ASSERT_EQ(reads.size(), 1u);
-      EXPECT_EQ(reads[0].physical_reg, vb + kSrc);
-      EXPECT_EQ(reads[0].lane_mask, 0x0101'1010'1010'0001ULL);
-      EXPECT_EQ(reads[0].byte_mask, ExecutionPlugin::kFullByteMask);
-
-      const auto writes = vgpr_write_events(*plugin);
-      ASSERT_EQ(writes.size(), 1u);
-      EXPECT_EQ(writes[0].physical_reg, vb + kDst);
-      EXPECT_EQ(writes[0].lane_mask, 1u);
-      EXPECT_EQ(writes[0].byte_mask, ExecutionPlugin::kFullByteMask);
+    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+      cu->write_vgpr(vb + kDst, lane, kOldDst);
     }
+
+    Instruction *inst = decode_valid(*decoder, words);
+    ASSERT_NE(inst, nullptr);
+    plugin->events.clear();
+    EXPECT_TRUE(cu->execute_instruction(inst, *wf).succeeded());
+    delete inst;
+
+    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+      const uint64_t lane_bit = uint64_t{1} << lane;
+      const uint32_t expected = (kPartialExecMask & kDppWriteMask & lane_bit) ? kSrcValue : kOldDst;
+      EXPECT_EQ(cu->read_vgpr_storage(vb + kDst, lane), expected) << "lane " << lane;
+    }
+
+    const auto reads = vgpr_read_events(*plugin);
+    ASSERT_EQ(reads.size(), 1u);
+    EXPECT_EQ(reads[0].physical_reg, vb + kSrc);
+    EXPECT_EQ(reads[0].lane_mask, 0x0101'1010'1010'0001ULL);
+    EXPECT_EQ(reads[0].byte_mask, ExecutionPlugin::kFullByteMask);
+
+    const auto writes = vgpr_write_events(*plugin);
+    ASSERT_EQ(writes.size(), 1u);
+    EXPECT_EQ(writes[0].physical_reg, vb + kDst);
+    EXPECT_EQ(writes[0].lane_mask, 1u);
+    EXPECT_EQ(writes[0].byte_mask, ExecutionPlugin::kFullByteMask);
   }
 }
 
 TEST(ExecutionPluginTest, DppOutOfBoundsObservationHonorsBoundCtrl) {
-  ForceScalarOverride force_simd(false);
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
   auto *plugin = f.attach_ordering_plugin();
@@ -1287,7 +1242,6 @@ TEST(ExecutionPluginTest, DppOutOfBoundsObservationHonorsBoundCtrl) {
 }
 
 TEST(ExecutionPluginTest, DppSourceDestinationAliasStagesBeforeWriting) {
-  ForceScalarOverride force_simd(false);
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
   auto *plugin = f.attach_ordering_plugin();
@@ -1330,7 +1284,6 @@ TEST(ExecutionPluginTest, DppSourceDestinationAliasStagesBeforeWriting) {
 }
 
 TEST(ExecutionPluginTest, Dpp8FetchInactiveControlsSourceObservation) {
-  ForceScalarOverride force_simd(false);
   Wave32PluginFixture f;
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
   auto *plugin = f.attach_ordering_plugin();
@@ -1437,7 +1390,6 @@ TEST(ExecutionPluginTest, True16InstructionsReportSelectedSourceAndDestinationHa
 }
 
 TEST(ExecutionPluginTest, Rdna2F16TernaryPreservesDestinationWithoutObservingAnExtraRead) {
-  ForceScalarOverride force_simd(false);
   Wave32PluginFixture f(rocjitsu::IsaFamily::Rdna2);
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
   auto *plugin = f.attach_ordering_plugin();
@@ -1500,7 +1452,6 @@ TEST(ExecutionPluginTest, Rdna2F16TernaryPreservesDestinationWithoutObservingAnE
 
 TEST(ExecutionPluginTest, Gfx1250Simd64BitWriteReportsBothDestinationRegisters) {
   {
-    ForceScalarOverride force_simd(false);
     Wave32PluginFixture f;
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
     auto *plugin = f.attach_ordering_plugin();
@@ -1533,7 +1484,6 @@ TEST(ExecutionPluginTest, Gfx1250Simd64BitWriteReportsBothDestinationRegisters) 
 }
 
 TEST(ExecutionPluginTest, DppTrue16SourceReportsSelectedHalf) {
-  ForceScalarOverride force_scalar(true);
   ScopedIsaExecutionBackend execution_backend_scope{&cdna5::execution_backend()};
   Wave32PluginFixture f;
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
@@ -1571,7 +1521,6 @@ TEST(ExecutionPluginTest, DppTrue16SourceReportsSelectedHalf) {
 }
 
 TEST(ExecutionPluginTest, Rdna4DppTrue16SourceReportsOpSelHalf) {
-  ForceScalarOverride force_scalar(true);
   ScopedIsaExecutionBackend execution_backend_scope{&rdna4::execution_backend()};
   Wave32PluginFixture f(rocjitsu::IsaFamily::Rdna4);
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
@@ -1638,7 +1587,6 @@ TEST(ExecutionPluginTest, Rdna4DppTrue16SourceReportsOpSelHalf) {
 }
 
 TEST(ExecutionPluginTest, Dpp64BitSourceSimdStagesBothPhysicalDwords) {
-  ForceScalarOverride force_simd(false);
   ScopedIsaExecutionBackend execution_backend_scope{&cdna4::execution_backend()};
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -1673,7 +1621,6 @@ TEST(ExecutionPluginTest, Dpp64BitSourceSimdStagesBothPhysicalDwords) {
 }
 
 TEST(ExecutionPluginTest, DppInstructionReuseRestagesOriginalSource) {
-  ForceScalarOverride force_scalar(true);
   ScopedIsaExecutionBackend execution_backend_scope{&cdna4::execution_backend()};
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -1760,7 +1707,6 @@ TEST(ExecutionPluginTest, SdwaFp8ConversionsIgnoreNumericalOutputModifiers) {
 }
 
 TEST(ExecutionPluginTest, Sdwa64BitDestinationWritesLegalConversionResult) {
-  ForceScalarOverride force_scalar(true);
   ScopedIsaExecutionBackend execution_backend_scope{&cdna3::execution_backend()};
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1, /*arch=*/"cdna3"));
@@ -1805,7 +1751,6 @@ TEST(ExecutionPluginTest, Sdwa64BitDestinationWritesLegalConversionResult) {
 }
 
 TEST(ExecutionPluginTest, SdwaInstructionReuseRestagesOriginalSource) {
-  ForceScalarOverride force_scalar(true);
   ScopedIsaExecutionBackend execution_backend_scope{&cdna4::execution_backend()};
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -1837,92 +1782,87 @@ TEST(ExecutionPluginTest, SdwaInstructionReuseRestagesOriginalSource) {
 }
 
 TEST(ExecutionPluginTest, SdwaFloatingModifiersUseSemanticSourceWidth) {
-  for (bool force_scalar : {true, false}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    ForceScalarOverride execution_mode(force_scalar);
-    PluginFixture f;
-    ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
-    auto *cu = f.cu();
-    auto *wf = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
-    ASSERT_NE(wf, nullptr);
-    wf->set_exec(1);
+  PluginFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
+  auto *cu = f.cu();
+  auto *wf = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(1);
 
-    constexpr uint32_t kSrc0 = 2;
-    constexpr uint32_t kSrc1 = 3;
-    constexpr uint32_t kDst = 5;
-    const uint32_t vb = wf->vgpr_alloc().base;
+  constexpr uint32_t kSrc0 = 2;
+  constexpr uint32_t kSrc1 = 3;
+  constexpr uint32_t kDst = 5;
+  const uint32_t vb = wf->vgpr_alloc().base;
 
-    cdna4::Vop2VopSdwaMachineInst add_f32{};
-    add_f32.src0 = amdgpu::SRC_SDWA;
-    add_f32.vsrc0 = kSrc0;
-    add_f32.vsrc1 = kSrc1;
-    add_f32.vdst = kDst;
-    add_f32.op = cdna4::kVAddF32Vop2;
-    add_f32.src0_sel = amdgpu::sdwa::DWORD;
-    add_f32.src0_abs = 1;
-    add_f32.src1_sel = amdgpu::sdwa::DWORD;
-    add_f32.dst_sel = amdgpu::sdwa::DWORD;
-    add_f32.dst_unused = amdgpu::sdwa::UNUSED_PAD;
+  cdna4::Vop2VopSdwaMachineInst add_f32{};
+  add_f32.src0 = amdgpu::SRC_SDWA;
+  add_f32.vsrc0 = kSrc0;
+  add_f32.vsrc1 = kSrc1;
+  add_f32.vdst = kDst;
+  add_f32.op = cdna4::kVAddF32Vop2;
+  add_f32.src0_sel = amdgpu::sdwa::DWORD;
+  add_f32.src0_abs = 1;
+  add_f32.src1_sel = amdgpu::sdwa::DWORD;
+  add_f32.dst_sel = amdgpu::sdwa::DWORD;
+  add_f32.dst_unused = amdgpu::sdwa::UNUSED_PAD;
 
-    auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
-    std::unique_ptr<Instruction> f32_inst(
-        decode_valid(*decoder, reinterpret_cast<const uint32_t *>(&add_f32)));
-    ASSERT_NE(f32_inst, nullptr);
-    cu->write_vgpr(vb + kSrc0, 0, std::bit_cast<uint32_t>(-2.0f));
-    cu->write_vgpr(vb + kSrc1, 0, std::bit_cast<uint32_t>(0.5f));
-    EXPECT_TRUE(cu->execute_instruction(f32_inst.get(), *wf).succeeded());
-    EXPECT_EQ(cu->read_vgpr_storage(vb + kDst, 0), std::bit_cast<uint32_t>(2.5f));
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
+  std::unique_ptr<Instruction> f32_inst(
+      decode_valid(*decoder, reinterpret_cast<const uint32_t *>(&add_f32)));
+  ASSERT_NE(f32_inst, nullptr);
+  cu->write_vgpr(vb + kSrc0, 0, std::bit_cast<uint32_t>(-2.0f));
+  cu->write_vgpr(vb + kSrc1, 0, std::bit_cast<uint32_t>(0.5f));
+  EXPECT_TRUE(cu->execute_instruction(f32_inst.get(), *wf).succeeded());
+  EXPECT_EQ(cu->read_vgpr_storage(vb + kDst, 0), std::bit_cast<uint32_t>(2.5f));
 
-    cdna4::Vop1VopSdwaMachineInst cvt_bf16{};
-    cvt_bf16.src0 = amdgpu::SRC_SDWA;
-    cvt_bf16.vsrc0 = kSrc0;
-    cvt_bf16.vdst = kDst;
-    cvt_bf16.op = cdna4::kVCvtF32Bf16Vop1;
-    cvt_bf16.encoding = cdna4::encoding::kVop1 >> 2;
-    cvt_bf16.src0_sel = amdgpu::sdwa::WORD_0;
-    cvt_bf16.src0_abs = 1;
-    cvt_bf16.dst_sel = amdgpu::sdwa::DWORD;
-    cvt_bf16.dst_unused = amdgpu::sdwa::UNUSED_PAD;
+  cdna4::Vop1VopSdwaMachineInst cvt_bf16{};
+  cvt_bf16.src0 = amdgpu::SRC_SDWA;
+  cvt_bf16.vsrc0 = kSrc0;
+  cvt_bf16.vdst = kDst;
+  cvt_bf16.op = cdna4::kVCvtF32Bf16Vop1;
+  cvt_bf16.encoding = cdna4::encoding::kVop1 >> 2;
+  cvt_bf16.src0_sel = amdgpu::sdwa::WORD_0;
+  cvt_bf16.src0_abs = 1;
+  cvt_bf16.dst_sel = amdgpu::sdwa::DWORD;
+  cvt_bf16.dst_unused = amdgpu::sdwa::UNUSED_PAD;
 
-    std::unique_ptr<Instruction> bf16_inst(
-        decode_valid(*decoder, reinterpret_cast<const uint32_t *>(&cvt_bf16)));
-    ASSERT_NE(bf16_inst, nullptr);
-    ASSERT_EQ(std::string_view(bf16_inst->mnemonic()), "v_cvt_f32_bf16_sdwa");
-    cu->write_vgpr(vb + kSrc0, 0, 0xCAFE'C000u);
-    EXPECT_TRUE(cu->execute_instruction(bf16_inst.get(), *wf).succeeded());
-    EXPECT_EQ(cu->read_vgpr_storage(vb + kDst, 0), std::bit_cast<uint32_t>(2.0f));
+  std::unique_ptr<Instruction> bf16_inst(
+      decode_valid(*decoder, reinterpret_cast<const uint32_t *>(&cvt_bf16)));
+  ASSERT_NE(bf16_inst, nullptr);
+  ASSERT_EQ(std::string_view(bf16_inst->mnemonic()), "v_cvt_f32_bf16_sdwa");
+  cu->write_vgpr(vb + kSrc0, 0, 0xCAFE'C000u);
+  EXPECT_TRUE(cu->execute_instruction(bf16_inst.get(), *wf).succeeded());
+  EXPECT_EQ(cu->read_vgpr_storage(vb + kDst, 0), std::bit_cast<uint32_t>(2.0f));
 
-    for (uint32_t selection : {amdgpu::sdwa::WORD_0, amdgpu::sdwa::WORD_1}) {
-      SCOPED_TRACE(selection);
-      cdna4::Vop2VopSdwaMachineInst add_f16{};
-      add_f16.src0 = amdgpu::SRC_SDWA;
-      add_f16.vsrc0 = kSrc0;
-      add_f16.vsrc1 = kSrc1;
-      add_f16.vdst = kDst;
-      add_f16.op = cdna4::kVAddF16Vop2;
-      add_f16.src0_sel = selection;
-      add_f16.src0_abs = 1;
-      add_f16.src1_sel = selection;
-      add_f16.dst_sel = amdgpu::sdwa::DWORD;
-      add_f16.dst_unused = amdgpu::sdwa::UNUSED_PAD;
+  for (uint32_t selection : {amdgpu::sdwa::WORD_0, amdgpu::sdwa::WORD_1}) {
+    SCOPED_TRACE(selection);
+    cdna4::Vop2VopSdwaMachineInst add_f16{};
+    add_f16.src0 = amdgpu::SRC_SDWA;
+    add_f16.vsrc0 = kSrc0;
+    add_f16.vsrc1 = kSrc1;
+    add_f16.vdst = kDst;
+    add_f16.op = cdna4::kVAddF16Vop2;
+    add_f16.src0_sel = selection;
+    add_f16.src0_abs = 1;
+    add_f16.src1_sel = selection;
+    add_f16.dst_sel = amdgpu::sdwa::DWORD;
+    add_f16.dst_unused = amdgpu::sdwa::UNUSED_PAD;
 
-      std::unique_ptr<Instruction> f16_inst(
-          decode_valid(*decoder, reinterpret_cast<const uint32_t *>(&add_f16)));
-      ASSERT_NE(f16_inst, nullptr);
-      const uint32_t shift = selection == amdgpu::sdwa::WORD_1 ? 16u : 0u;
-      const uint32_t selected_word_mask = uint32_t{0xFFFF} << shift;
-      cu->write_vgpr(vb + kSrc0, 0,
-                     (0xCAFE'BEEFu & ~selected_word_mask) | (uint32_t{0xC000} << shift));
-      cu->write_vgpr(vb + kSrc1, 0,
-                     (0x1234'5678u & ~selected_word_mask) | (uint32_t{0x3800} << shift));
-      EXPECT_TRUE(cu->execute_instruction(f16_inst.get(), *wf).succeeded());
-      EXPECT_EQ(cu->read_vgpr_storage(vb + kDst, 0), util::f32_to_f16(2.5f));
-    }
+    std::unique_ptr<Instruction> f16_inst(
+        decode_valid(*decoder, reinterpret_cast<const uint32_t *>(&add_f16)));
+    ASSERT_NE(f16_inst, nullptr);
+    const uint32_t shift = selection == amdgpu::sdwa::WORD_1 ? 16u : 0u;
+    const uint32_t selected_word_mask = uint32_t{0xFFFF} << shift;
+    cu->write_vgpr(vb + kSrc0, 0,
+                   (0xCAFE'BEEFu & ~selected_word_mask) | (uint32_t{0xC000} << shift));
+    cu->write_vgpr(vb + kSrc1, 0,
+                   (0x1234'5678u & ~selected_word_mask) | (uint32_t{0x3800} << shift));
+    EXPECT_TRUE(cu->execute_instruction(f16_inst.get(), *wf).succeeded());
+    EXPECT_EQ(cu->read_vgpr_storage(vb + kDst, 0), util::f32_to_f16(2.5f));
   }
 }
 
 TEST(ExecutionPluginTest, SdwaVop2Src1SelectorReportsExactBytes) {
-  ForceScalarOverride force_scalar(true);
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
   auto *plugin = f.attach_ordering_plugin();
@@ -1971,7 +1911,6 @@ TEST(ExecutionPluginTest, SdwaVop2Src1SelectorReportsExactBytes) {
 }
 
 TEST(ExecutionPluginTest, SdwaVop2ScalarSelectorsUseSgprs) {
-  ForceScalarOverride force_scalar(true);
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
   auto *plugin = f.attach_ordering_plugin();
@@ -2080,7 +2019,6 @@ TEST(ExecutionPluginTest, SgprWriteObservationUsesExplicitWavePhysicalBlock) {
 // the architectural write mask.
 TEST(ExecutionPluginTest, SdwaObservationReportsExactSourceAndDestinationBytes) {
   {
-    ForceScalarOverride force_simd(false);
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
     auto *plugin = f.attach_ordering_plugin();
@@ -2171,7 +2109,6 @@ TEST(ExecutionPluginTest, SdwaObservationReportsExactSourceAndDestinationBytes) 
 }
 
 TEST(ExecutionPluginTest, SdwaClampIsAppliedInsideArchitecturalDestinationWrite) {
-  ForceScalarOverride force_simd(false);
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
   auto *plugin = f.attach_ordering_plugin();
@@ -2230,103 +2167,97 @@ TEST(ExecutionPluginTest, SdwaF16ClampPrecedesDestinationPlacement) {
       Case{0x7E55, 0x7E55, false}, // NaN payload survives without DX10_CLAMP.
       Case{0x7E55, 0, true},
   };
-  for (bool force_scalar : {false, true}) {
-    ForceScalarOverride scalar_override(force_scalar);
-    PluginFixture fixture;
-    ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*num_wf_slots=*/1));
-    OrderingPlugin *plugin = fixture.attach_ordering_plugin();
-    amdgpu::ComputeUnitCore *compute_unit = fixture.cu();
-    amdgpu::Wavefront *wavefront = compute_unit->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
-    ASSERT_NE(wavefront, nullptr);
-    constexpr uint64_t kActiveLanes = 0b101;
-    wavefront->set_exec(kActiveLanes);
-    const uint32_t register_base = wavefront->vgpr_alloc().base;
-    std::unique_ptr<Decoder> decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
-    for (uint32_t selection : {amdgpu::sdwa::WORD_0, amdgpu::sdwa::WORD_1, amdgpu::sdwa::DWORD}) {
-      cdna4::Vop2VopSdwaMachineInst encoding{};
-      encoding.src0 = amdgpu::SRC_SDWA;
-      encoding.vsrc0 = kSrc0;
-      encoding.vsrc1 = kSrc1;
-      encoding.vdst = kDst;
-      encoding.op = cdna4::kVAddF16Vop2;
-      encoding.src0_sel = amdgpu::sdwa::WORD_0;
-      encoding.src1_sel = amdgpu::sdwa::WORD_0;
-      encoding.dst_sel = selection;
-      encoding.dst_unused = amdgpu::sdwa::UNUSED_PRESERVE;
-      encoding.clamp = 1;
-      std::unique_ptr<Instruction> instruction(
-          decode_valid(*decoder, reinterpret_cast<const uint32_t *>(&encoding)));
-      ASSERT_NE(instruction, nullptr);
-      for (const Case &test_case : cases) {
-        SCOPED_TRACE(test_case.source);
-        SCOPED_TRACE(selection);
-        wavefront->set_mode_raw(0xF0u |
-                                (test_case.dx10_clamp ? amdgpu::Wavefront::DX10_CLAMP_BIT : 0u));
-        for (uint32_t lane = 0; lane < wavefront->wf_size(); ++lane) {
-          compute_unit->write_vgpr(register_base + kSrc0, lane, test_case.source);
-          compute_unit->write_vgpr(register_base + kSrc1, lane, test_case.source);
-          compute_unit->write_vgpr(register_base + kDst, lane, kOldDst);
-        }
-        plugin->events.clear();
-        EXPECT_TRUE(compute_unit->execute_instruction(instruction.get(), *wavefront).succeeded());
-        const uint32_t expected = selection == amdgpu::sdwa::DWORD ? test_case.expected
-                                  : selection == amdgpu::sdwa::WORD_0
-                                      ? 0xBEEF0000u | test_case.expected
-                                      : (uint32_t{test_case.expected} << 16) | 0xBEEFu;
-        for (uint32_t lane = 0; lane < wavefront->wf_size(); ++lane) {
-          EXPECT_EQ(compute_unit->read_vgpr_storage(register_base + kDst, lane),
-                    (kActiveLanes & (uint64_t{1} << lane)) ? expected : kOldDst);
-        }
-        const std::vector<HookEvent> writes = vgpr_write_events(*plugin);
-        uint64_t written_lanes = 0;
-        for (const HookEvent &write : writes) {
-          EXPECT_EQ(write.physical_reg, register_base + kDst);
-          EXPECT_EQ(write.byte_mask, selection == amdgpu::sdwa::DWORD    ? 0b1111
-                                     : selection == amdgpu::sdwa::WORD_0 ? 0b0011
-                                                                         : 0b1100);
-          written_lanes |= write.lane_mask;
-        }
-        EXPECT_EQ(written_lanes, kActiveLanes);
+  PluginFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*num_wf_slots=*/1));
+  OrderingPlugin *plugin = fixture.attach_ordering_plugin();
+  amdgpu::ComputeUnitCore *compute_unit = fixture.cu();
+  amdgpu::Wavefront *wavefront = compute_unit->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
+  ASSERT_NE(wavefront, nullptr);
+  constexpr uint64_t kActiveLanes = 0b101;
+  wavefront->set_exec(kActiveLanes);
+  const uint32_t register_base = wavefront->vgpr_alloc().base;
+  std::unique_ptr<Decoder> decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
+  for (uint32_t selection : {amdgpu::sdwa::WORD_0, amdgpu::sdwa::WORD_1, amdgpu::sdwa::DWORD}) {
+    cdna4::Vop2VopSdwaMachineInst encoding{};
+    encoding.src0 = amdgpu::SRC_SDWA;
+    encoding.vsrc0 = kSrc0;
+    encoding.vsrc1 = kSrc1;
+    encoding.vdst = kDst;
+    encoding.op = cdna4::kVAddF16Vop2;
+    encoding.src0_sel = amdgpu::sdwa::WORD_0;
+    encoding.src1_sel = amdgpu::sdwa::WORD_0;
+    encoding.dst_sel = selection;
+    encoding.dst_unused = amdgpu::sdwa::UNUSED_PRESERVE;
+    encoding.clamp = 1;
+    std::unique_ptr<Instruction> instruction(
+        decode_valid(*decoder, reinterpret_cast<const uint32_t *>(&encoding)));
+    ASSERT_NE(instruction, nullptr);
+    for (const Case &test_case : cases) {
+      SCOPED_TRACE(test_case.source);
+      SCOPED_TRACE(selection);
+      wavefront->set_mode_raw(0xF0u |
+                              (test_case.dx10_clamp ? amdgpu::Wavefront::DX10_CLAMP_BIT : 0u));
+      for (uint32_t lane = 0; lane < wavefront->wf_size(); ++lane) {
+        compute_unit->write_vgpr(register_base + kSrc0, lane, test_case.source);
+        compute_unit->write_vgpr(register_base + kSrc1, lane, test_case.source);
+        compute_unit->write_vgpr(register_base + kDst, lane, kOldDst);
       }
+      plugin->events.clear();
+      EXPECT_TRUE(compute_unit->execute_instruction(instruction.get(), *wavefront).succeeded());
+      const uint32_t expected = selection == amdgpu::sdwa::DWORD ? test_case.expected
+                                : selection == amdgpu::sdwa::WORD_0
+                                    ? 0xBEEF0000u | test_case.expected
+                                    : (uint32_t{test_case.expected} << 16) | 0xBEEFu;
+      for (uint32_t lane = 0; lane < wavefront->wf_size(); ++lane) {
+        EXPECT_EQ(compute_unit->read_vgpr_storage(register_base + kDst, lane),
+                  (kActiveLanes & (uint64_t{1} << lane)) ? expected : kOldDst);
+      }
+      const std::vector<HookEvent> writes = vgpr_write_events(*plugin);
+      uint64_t written_lanes = 0;
+      for (const HookEvent &write : writes) {
+        EXPECT_EQ(write.physical_reg, register_base + kDst);
+        EXPECT_EQ(write.byte_mask, selection == amdgpu::sdwa::DWORD    ? 0b1111
+                                   : selection == amdgpu::sdwa::WORD_0 ? 0b0011
+                                                                       : 0b1100);
+        written_lanes |= write.lane_mask;
+      }
+      EXPECT_EQ(written_lanes, kActiveLanes);
     }
   }
 }
 
 TEST(ExecutionPluginTest, SdwaPackedF16ClampTreatsEachHalfIndependently) {
-  for (bool force_scalar : {false, true}) {
-    ForceScalarOverride scalar_override(force_scalar);
-    PluginFixture fixture;
-    ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*num_wf_slots=*/1));
-    amdgpu::ComputeUnitCore *compute_unit = fixture.cu();
-    amdgpu::Wavefront *wavefront = compute_unit->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
-    ASSERT_NE(wavefront, nullptr);
-    wavefront->set_exec(1);
-    wavefront->set_mode_raw(0xF0);
-    const uint32_t register_base = wavefront->vgpr_alloc().base;
-    std::unique_ptr<Decoder> decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
-    cdna4::Vop2VopSdwaMachineInst encoding{};
-    encoding.src0 = amdgpu::SRC_SDWA;
-    encoding.vsrc0 = 2;
-    encoding.vsrc1 = 3;
-    encoding.vdst = 5;
-    encoding.op = cdna4::kVPkFmacF16Vop2;
-    encoding.src0_sel = amdgpu::sdwa::DWORD;
-    encoding.src1_sel = amdgpu::sdwa::DWORD;
-    encoding.dst_sel = amdgpu::sdwa::DWORD;
-    encoding.clamp = 1;
-    std::unique_ptr<Instruction> instruction(
-        decode_valid(*decoder, reinterpret_cast<const uint32_t *>(&encoding)));
-    ASSERT_NE(instruction, nullptr);
-    // Each half computes its source times one plus zero. Saturate the low
-    // result while preserving the high result, then exercise the reverse.
-    for (bool high_saturates : {false, true}) {
-      compute_unit->write_vgpr(register_base + 2, 0, high_saturates ? 0x40003800u : 0x38004000u);
-      compute_unit->write_vgpr(register_base + 3, 0, 0x3C003C00u);
-      compute_unit->write_vgpr(register_base + 5, 0, 0);
-      EXPECT_TRUE(compute_unit->execute_instruction(instruction.get(), *wavefront).succeeded());
-      EXPECT_EQ(compute_unit->read_vgpr_storage(register_base + 5, 0),
-                high_saturates ? 0x3C003800u : 0x38003C00u);
-    }
+  PluginFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*num_wf_slots=*/1));
+  amdgpu::ComputeUnitCore *compute_unit = fixture.cu();
+  amdgpu::Wavefront *wavefront = compute_unit->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
+  ASSERT_NE(wavefront, nullptr);
+  wavefront->set_exec(1);
+  wavefront->set_mode_raw(0xF0);
+  const uint32_t register_base = wavefront->vgpr_alloc().base;
+  std::unique_ptr<Decoder> decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
+  cdna4::Vop2VopSdwaMachineInst encoding{};
+  encoding.src0 = amdgpu::SRC_SDWA;
+  encoding.vsrc0 = 2;
+  encoding.vsrc1 = 3;
+  encoding.vdst = 5;
+  encoding.op = cdna4::kVPkFmacF16Vop2;
+  encoding.src0_sel = amdgpu::sdwa::DWORD;
+  encoding.src1_sel = amdgpu::sdwa::DWORD;
+  encoding.dst_sel = amdgpu::sdwa::DWORD;
+  encoding.clamp = 1;
+  std::unique_ptr<Instruction> instruction(
+      decode_valid(*decoder, reinterpret_cast<const uint32_t *>(&encoding)));
+  ASSERT_NE(instruction, nullptr);
+  // Each half computes its source times one plus zero. Saturate the low
+  // result while preserving the high result, then exercise the reverse.
+  for (bool high_saturates : {false, true}) {
+    compute_unit->write_vgpr(register_base + 2, 0, high_saturates ? 0x40003800u : 0x38004000u);
+    compute_unit->write_vgpr(register_base + 3, 0, 0x3C003C00u);
+    compute_unit->write_vgpr(register_base + 5, 0, 0);
+    EXPECT_TRUE(compute_unit->execute_instruction(instruction.get(), *wavefront).succeeded());
+    EXPECT_EQ(compute_unit->read_vgpr_storage(register_base + 5, 0),
+              high_saturates ? 0x3C003800u : 0x38003C00u);
   }
 }
 
@@ -2350,64 +2281,60 @@ TEST(ExecutionPluginTest, SdwaPackedConversionClampsBothHalvesBeforePlacement) {
   for (const auto &[arch, arch_name] : {std::pair{rocjitsu::IsaFamily::Rdna1, "rdna1"},
                                         std::pair{rocjitsu::IsaFamily::Rdna2, "rdna2"}}) {
     SCOPED_TRACE(arch_name);
-    for (bool force_scalar : {false, true}) {
-      ForceScalarOverride scalar_override(force_scalar);
-      PluginFixture fixture;
-      ASSERT_NO_FATAL_FAILURE(
-          fixture.initialize(/*num_wf_slots=*/1, arch_name, /*wavefront_size=*/32));
-      OrderingPlugin *plugin = fixture.attach_ordering_plugin();
-      amdgpu::ComputeUnitCore *cu = fixture.cu();
-      amdgpu::Wavefront *wave = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
-      ASSERT_NE(wave, nullptr);
-      wave->set_mode_raw(0xF0u);
-      const uint32_t base = wave->vgpr_alloc().base;
-      std::unique_ptr<Decoder> decoder = Decoder::create(arch);
-      for (bool clamp : {false, true}) {
-        SCOPED_TRACE(clamp);
-        for (uint32_t selection :
-             {amdgpu::sdwa::DWORD, amdgpu::sdwa::WORD_0, amdgpu::sdwa::WORD_1}) {
-          SCOPED_TRACE(selection);
-          // RDNA1/2 V_CVT_PKRTZ_F16_F32 uses VOP2 opcode 47 and the same SDWA layout.
-          const std::array<uint32_t, 2> words{
-              vop2_encode(47, kDst, kSrc1, amdgpu::SRC_SDWA),
-              vop1_sdwa_word(kSrc0, selection, amdgpu::sdwa::UNUSED_PRESERVE, amdgpu::sdwa::DWORD,
-                             clamp) |
-                  (amdgpu::sdwa::DWORD << 24),
-          };
-          std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
-          ASSERT_NE(instruction, nullptr);
-          for (const Case &test_case : cases) {
-            SCOPED_TRACE(test_case.unclamped);
-            const uint32_t result = clamp ? test_case.clamped : test_case.unclamped;
-            const uint32_t expected = selection == amdgpu::sdwa::DWORD ? result
-                                      : selection == amdgpu::sdwa::WORD_0
-                                          ? 0xBEEF0000u | (result & 0xFFFFu)
-                                          : (result << 16) | 0xBEEFu;
-            for (uint64_t exec : {uint64_t{0b101}, uint64_t{0xFFFFFFFFu}}) {
-              wave->set_exec(exec);
-              for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
-                cu->write_vgpr(base + kSrc0, lane, std::bit_cast<uint32_t>(test_case.src0));
-                cu->write_vgpr(base + kSrc1, lane, std::bit_cast<uint32_t>(test_case.src1));
-                cu->write_vgpr(base + kDst, lane, kOldDst);
-              }
-              plugin->events.clear();
-              ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
-              for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
-                EXPECT_EQ(cu->read_vgpr_storage(base + kDst, lane),
-                          (exec & (uint64_t{1} << lane)) ? expected : kOldDst);
-              }
-              uint64_t written_lanes = 0;
-              for (const HookEvent &write : vgpr_write_events(*plugin)) {
-                EXPECT_EQ(write.physical_reg, base + kDst);
-                EXPECT_EQ(write.byte_mask, selection == amdgpu::sdwa::DWORD    ? 0b1111
-                                           : selection == amdgpu::sdwa::WORD_0 ? 0b0011
-                                                                               : 0b1100);
-                written_lanes |= write.lane_mask;
-              }
-              EXPECT_EQ(written_lanes, exec);
-              for (const HookEvent &read : vgpr_read_events(*plugin)) {
-                EXPECT_NE(read.physical_reg, base + kDst);
-              }
+    PluginFixture fixture;
+    ASSERT_NO_FATAL_FAILURE(
+        fixture.initialize(/*num_wf_slots=*/1, arch_name, /*wavefront_size=*/32));
+    OrderingPlugin *plugin = fixture.attach_ordering_plugin();
+    amdgpu::ComputeUnitCore *cu = fixture.cu();
+    amdgpu::Wavefront *wave = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
+    ASSERT_NE(wave, nullptr);
+    wave->set_mode_raw(0xF0u);
+    const uint32_t base = wave->vgpr_alloc().base;
+    std::unique_ptr<Decoder> decoder = Decoder::create(arch);
+    for (bool clamp : {false, true}) {
+      SCOPED_TRACE(clamp);
+      for (uint32_t selection : {amdgpu::sdwa::DWORD, amdgpu::sdwa::WORD_0, amdgpu::sdwa::WORD_1}) {
+        SCOPED_TRACE(selection);
+        // RDNA1/2 V_CVT_PKRTZ_F16_F32 uses VOP2 opcode 47 and the same SDWA layout.
+        const std::array<uint32_t, 2> words{
+            vop2_encode(47, kDst, kSrc1, amdgpu::SRC_SDWA),
+            vop1_sdwa_word(kSrc0, selection, amdgpu::sdwa::UNUSED_PRESERVE, amdgpu::sdwa::DWORD,
+                           clamp) |
+                (amdgpu::sdwa::DWORD << 24),
+        };
+        std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
+        ASSERT_NE(instruction, nullptr);
+        for (const Case &test_case : cases) {
+          SCOPED_TRACE(test_case.unclamped);
+          const uint32_t result = clamp ? test_case.clamped : test_case.unclamped;
+          const uint32_t expected = selection == amdgpu::sdwa::DWORD ? result
+                                    : selection == amdgpu::sdwa::WORD_0
+                                        ? 0xBEEF0000u | (result & 0xFFFFu)
+                                        : (result << 16) | 0xBEEFu;
+          for (uint64_t exec : {uint64_t{0b101}, uint64_t{0xFFFFFFFFu}}) {
+            wave->set_exec(exec);
+            for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+              cu->write_vgpr(base + kSrc0, lane, std::bit_cast<uint32_t>(test_case.src0));
+              cu->write_vgpr(base + kSrc1, lane, std::bit_cast<uint32_t>(test_case.src1));
+              cu->write_vgpr(base + kDst, lane, kOldDst);
+            }
+            plugin->events.clear();
+            ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
+            for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+              EXPECT_EQ(cu->read_vgpr_storage(base + kDst, lane),
+                        (exec & (uint64_t{1} << lane)) ? expected : kOldDst);
+            }
+            uint64_t written_lanes = 0;
+            for (const HookEvent &write : vgpr_write_events(*plugin)) {
+              EXPECT_EQ(write.physical_reg, base + kDst);
+              EXPECT_EQ(write.byte_mask, selection == amdgpu::sdwa::DWORD    ? 0b1111
+                                         : selection == amdgpu::sdwa::WORD_0 ? 0b0011
+                                                                             : 0b1100);
+              written_lanes |= write.lane_mask;
+            }
+            EXPECT_EQ(written_lanes, exec);
+            for (const HookEvent &read : vgpr_read_events(*plugin)) {
+              EXPECT_NE(read.physical_reg, base + kDst);
             }
           }
         }
@@ -2417,47 +2344,43 @@ TEST(ExecutionPluginTest, SdwaPackedConversionClampsBothHalvesBeforePlacement) {
 }
 
 TEST(ExecutionPluginTest, SdwaIntegerResultsDoNotUseFloatingClamp) {
-  for (bool force_scalar : {false, true}) {
-    ForceScalarOverride scalar_override(force_scalar);
-    PluginFixture fixture;
-    ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*num_wf_slots=*/1));
-    amdgpu::ComputeUnitCore *compute_unit = fixture.cu();
-    amdgpu::Wavefront *wavefront = compute_unit->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
-    ASSERT_NE(wavefront, nullptr);
-    wavefront->set_exec(1);
-    wavefront->set_mode_raw(0xF0u | amdgpu::Wavefront::DX10_CLAMP_BIT);
-    const uint32_t register_base = wavefront->vgpr_alloc().base;
-    std::unique_ptr<Decoder> decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
-    struct Case {
-      uint32_t encoding;
-      uint32_t modifiers;
-      uint32_t source;
-      uint32_t result;
-    };
-    // LLVM gfx950 encodings: FREXP_EXP_I32_F32 with DWORD input and the
-    // normalized I16/U16 conversions with WORD_0 input. Each has CLAMP set.
-    constexpr std::array cases{
-        Case{0x7E0A66F9u, 0x00062602u, std::bit_cast<uint32_t>(0.25f), 0xFFFFFFFFu},
-        Case{0x7E0A66F9u, 0x00062602u, std::bit_cast<uint32_t>(0.125f), 0xFFFFFFFEu},
-        Case{0x7E0A66F9u, 0x00062602u, std::bit_cast<uint32_t>(8.0f), 4u},
-        Case{0x7E0A9AF9u, 0x00042602u, 0x3C00u, 0x7FFFu},
-        Case{0x7E0A9CF9u, 0x00042602u, 0x3C00u, 0xFFFFu},
-    };
-    for (const Case &test_case : cases) {
-      const uint32_t encoding[] = {test_case.encoding, test_case.modifiers};
-      std::unique_ptr<Instruction> instruction(decode_valid(*decoder, encoding));
-      ASSERT_NE(instruction, nullptr);
-      compute_unit->write_vgpr(register_base + 2, 0, test_case.source);
-      compute_unit->write_vgpr(register_base + 5, 0, 0xDEADBEEFu);
-      EXPECT_TRUE(compute_unit->execute_instruction(instruction.get(), *wavefront).succeeded());
-      // These integer bit patterns must not be interpreted as floating NaNs.
-      EXPECT_EQ(compute_unit->read_vgpr_storage(register_base + 5, 0), test_case.result);
-    }
+  PluginFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*num_wf_slots=*/1));
+  amdgpu::ComputeUnitCore *compute_unit = fixture.cu();
+  amdgpu::Wavefront *wavefront = compute_unit->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
+  ASSERT_NE(wavefront, nullptr);
+  wavefront->set_exec(1);
+  wavefront->set_mode_raw(0xF0u | amdgpu::Wavefront::DX10_CLAMP_BIT);
+  const uint32_t register_base = wavefront->vgpr_alloc().base;
+  std::unique_ptr<Decoder> decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
+  struct Case {
+    uint32_t encoding;
+    uint32_t modifiers;
+    uint32_t source;
+    uint32_t result;
+  };
+  // LLVM gfx950 encodings: FREXP_EXP_I32_F32 with DWORD input and the
+  // normalized I16/U16 conversions with WORD_0 input. Each has CLAMP set.
+  constexpr std::array cases{
+      Case{0x7E0A66F9u, 0x00062602u, std::bit_cast<uint32_t>(0.25f), 0xFFFFFFFFu},
+      Case{0x7E0A66F9u, 0x00062602u, std::bit_cast<uint32_t>(0.125f), 0xFFFFFFFEu},
+      Case{0x7E0A66F9u, 0x00062602u, std::bit_cast<uint32_t>(8.0f), 4u},
+      Case{0x7E0A9AF9u, 0x00042602u, 0x3C00u, 0x7FFFu},
+      Case{0x7E0A9CF9u, 0x00042602u, 0x3C00u, 0xFFFFu},
+  };
+  for (const Case &test_case : cases) {
+    const uint32_t encoding[] = {test_case.encoding, test_case.modifiers};
+    std::unique_ptr<Instruction> instruction(decode_valid(*decoder, encoding));
+    ASSERT_NE(instruction, nullptr);
+    compute_unit->write_vgpr(register_base + 2, 0, test_case.source);
+    compute_unit->write_vgpr(register_base + 5, 0, 0xDEADBEEFu);
+    EXPECT_TRUE(compute_unit->execute_instruction(instruction.get(), *wavefront).succeeded());
+    // These integer bit patterns must not be interpreted as floating NaNs.
+    EXPECT_EQ(compute_unit->read_vgpr_storage(register_base + 5, 0), test_case.result);
   }
 }
 
 TEST(ExecutionPluginTest, SdwaClampHonorsDx10ClampMode) {
-  ForceScalarOverride force_simd(false);
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
   auto *cu = f.cu();
@@ -2498,7 +2421,6 @@ TEST(ExecutionPluginTest, SdwaClampHonorsDx10ClampMode) {
 }
 
 TEST(ExecutionPluginTest, SdwaPartialPreserveClampReportsOnlySelectedBytes) {
-  ForceScalarOverride force_simd(false);
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
   auto *plugin = f.attach_ordering_plugin();
@@ -2634,120 +2556,115 @@ TEST(ExecutionPluginTest, VopdIntegerPairsPreserveMasksAliasesAndObservation) {
   for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
                                    rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
     SCOPED_TRACE(static_cast<int>(arch));
-    for (bool force_scalar : {false, true}) {
-      SCOPED_TRACE(force_scalar);
-      ForceScalarOverride execution_mode(force_scalar);
-      Wave32PluginFixture f(arch);
-      ASSERT_FALSE(::testing::Test::HasFatalFailure());
-      auto *plugin = f.attach_ordering_plugin();
-      auto *wf = f.cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/32);
-      ASSERT_NE(wf, nullptr);
-      ASSERT_EQ(wf->wf_size(), 32u);
-      const uint32_t base = wf->vgpr_alloc().base;
-      auto decoder = Decoder::create(arch);
-      ASSERT_NE(decoder, nullptr);
-      for (bool vopd3 : {false, true}) {
-        if (vopd3 && arch != rocjitsu::IsaFamily::Cdna5) {
+    Wave32PluginFixture f(arch);
+    ASSERT_FALSE(::testing::Test::HasFatalFailure());
+    auto *plugin = f.attach_ordering_plugin();
+    auto *wf = f.cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/32);
+    ASSERT_NE(wf, nullptr);
+    ASSERT_EQ(wf->wf_size(), 32u);
+    const uint32_t base = wf->vgpr_alloc().base;
+    auto decoder = Decoder::create(arch);
+    ASSERT_NE(decoder, nullptr);
+    for (bool vopd3 : {false, true}) {
+      if (vopd3 && arch != rocjitsu::IsaFamily::Cdna5) {
+        continue;
+      }
+      SCOPED_TRACE(vopd3);
+      for (uint32_t x_op : {kMov, kAdd, kShift}) {
+        // Classic VOPD has no encoding for ADD/LSHL in the X slot.
+        if (!vopd3 && x_op != kMov) {
           continue;
         }
-        SCOPED_TRACE(vopd3);
-        for (uint32_t x_op : {kMov, kAdd, kShift}) {
-          // Classic VOPD has no encoding for ADD/LSHL in the X slot.
-          if (!vopd3 && x_op != kMov) {
-            continue;
-          }
-          for (uint32_t y_op : {kMov, kAdd, kShift}) {
-            SCOPED_TRACE(x_op);
-            SCOPED_TRACE(y_op);
-            for (const auto &src : sources) {
-              SCOPED_TRACE(std::format("x=({}, {}) y=({}, {})", src.x0, src.x1, src.y0, src.y1));
-              const uint32_t x_src0 = src.x0;
-              const uint32_t y_src0 = src.y0;
-              const std::array<uint32_t, 3> words =
-                  vopd3
-                      ? std::array<uint32_t, 3>{0xCF000000u | (x_op << 18) | (y_op << 12) | x_src0,
+        for (uint32_t y_op : {kMov, kAdd, kShift}) {
+          SCOPED_TRACE(x_op);
+          SCOPED_TRACE(y_op);
+          for (const auto &src : sources) {
+            SCOPED_TRACE(std::format("x=({}, {}) y=({}, {})", src.x0, src.x1, src.y0, src.y1));
+            const uint32_t x_src0 = src.x0;
+            const uint32_t y_src0 = src.y0;
+            const std::array<uint32_t, 3> words =
+                vopd3 ? std::array<uint32_t, 3>{0xCF000000u | (x_op << 18) | (y_op << 12) | x_src0,
                                                 y_src0 | (src.x1 << 16),
                                                 kDstX | (src.y1 << 8) | (kDstY << 24)}
                       : std::array<uint32_t, 3>{
                             (0x32u << 26) | (x_op << 22) | (y_op << 17) | (src.x1 << 9) | x_src0,
                             y_src0 | (src.y1 << 9) | ((kDstY >> 1) << 17) | (kDstX << 24), 0};
-              std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
-              ASSERT_NE(inst, nullptr);
-              for (uint64_t exec : {0u, 0xA5010081u, 0xFFFFFFFFu}) {
-                SCOPED_TRACE(exec);
-                wf->set_exec(exec);
-                for (uint32_t reg = 0; reg < 8; ++reg) {
-                  for (uint32_t lane = 0; lane < 32; ++lane) {
-                    f.cu->write_vgpr(base + reg, lane, initial_value(reg, lane));
-                  }
-                }
-                plugin->events.clear();
-                ASSERT_TRUE(f.cu->execute_instruction(inst.get(), *wf).succeeded());
+            std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+            ASSERT_NE(inst, nullptr);
+            for (uint64_t exec : {0u, 0xA5010081u, 0xFFFFFFFFu}) {
+              SCOPED_TRACE(exec);
+              wf->set_exec(exec);
+              for (uint32_t reg = 0; reg < 8; ++reg) {
                 for (uint32_t lane = 0; lane < 32; ++lane) {
-                  const uint32_t old_x = 0xFFFFFF00u + lane;
-                  const uint32_t old_y = 40u + lane;
-                  const auto source0_value = [&](uint32_t selector) {
-                    return selector >= kVgprSrcBase ? initial_value(selector - kVgprSrcBase, lane)
-                                                    : selector - kInlineZero;
-                  };
-                  const uint32_t expected_x =
-                      (exec & (uint64_t{1} << lane))
-                          ? evaluate(x_op, source0_value(src.x0), initial_value(src.x1, lane))
-                          : old_x;
-                  const uint32_t expected_y =
-                      (exec & (uint64_t{1} << lane))
-                          ? evaluate(y_op, source0_value(src.y0), initial_value(src.y1, lane))
-                          : old_y;
-                  EXPECT_EQ(f.cu->read_vgpr_storage(base + kDstX, lane), expected_x) << lane;
-                  EXPECT_EQ(f.cu->read_vgpr_storage(base + kDstY, lane), expected_y) << lane;
+                  f.cu->write_vgpr(base + reg, lane, initial_value(reg, lane));
                 }
-                std::map<uint32_t, uint64_t> reads;
-                std::map<uint32_t, uint64_t> writes;
-                uint32_t observed_read_lanes = 0;
-                uint32_t observed_write_lanes = 0;
-                for (const auto &event : vgpr_read_events(*plugin)) {
-                  EXPECT_EQ(event.byte_mask, ExecutionPlugin::kFullByteMask);
-                  if (!force_scalar) {
-                    EXPECT_EQ(event.lane_mask, exec);
-                  }
-                  reads[event.physical_reg - base] |= event.lane_mask;
-                  observed_read_lanes += std::popcount(event.lane_mask);
-                }
-                for (const auto &event : vgpr_write_events(*plugin)) {
-                  EXPECT_EQ(event.byte_mask, ExecutionPlugin::kFullByteMask);
-                  if (!force_scalar) {
-                    EXPECT_EQ(event.lane_mask, exec);
-                  }
-                  writes[event.physical_reg - base] |= event.lane_mask;
-                  observed_write_lanes += std::popcount(event.lane_mask);
-                }
-                std::map<uint32_t, uint64_t> expected_reads;
-                std::map<uint32_t, uint64_t> expected_writes;
-                if (exec != 0) {
-                  if (src.x0 >= kVgprSrcBase) {
-                    expected_reads[src.x0 - kVgprSrcBase] = exec;
-                  }
-                  if (src.y0 >= kVgprSrcBase) {
-                    expected_reads[src.y0 - kVgprSrcBase] = exec;
-                  }
-                  if (x_op != kMov) {
-                    expected_reads[src.x1] = exec;
-                  }
-                  if (y_op != kMov) {
-                    expected_reads[src.y1] = exec;
-                  }
-                  expected_writes = {{kDstX, exec}, {kDstY, exec}};
-                }
-                if (!force_scalar) {
-                  // SIMD views report once per operand, not once per active lane.
-                  EXPECT_EQ(vgpr_read_events(*plugin).size(), expected_reads.size());
-                  EXPECT_EQ(vgpr_write_events(*plugin).size(), expected_writes.size());
-                }
-                EXPECT_EQ(observed_read_lanes, expected_reads.size() * std::popcount(exec));
-                EXPECT_EQ(observed_write_lanes, expected_writes.size() * std::popcount(exec));
-                EXPECT_EQ(reads, expected_reads);
-                EXPECT_EQ(writes, expected_writes);
               }
+              plugin->events.clear();
+              ASSERT_TRUE(f.cu->execute_instruction(inst.get(), *wf).succeeded());
+              for (uint32_t lane = 0; lane < 32; ++lane) {
+                const uint32_t old_x = 0xFFFFFF00u + lane;
+                const uint32_t old_y = 40u + lane;
+                const auto source0_value = [&](uint32_t selector) {
+                  return selector >= kVgprSrcBase ? initial_value(selector - kVgprSrcBase, lane)
+                                                  : selector - kInlineZero;
+                };
+                const uint32_t expected_x =
+                    (exec & (uint64_t{1} << lane))
+                        ? evaluate(x_op, source0_value(src.x0), initial_value(src.x1, lane))
+                        : old_x;
+                const uint32_t expected_y =
+                    (exec & (uint64_t{1} << lane))
+                        ? evaluate(y_op, source0_value(src.y0), initial_value(src.y1, lane))
+                        : old_y;
+                EXPECT_EQ(f.cu->read_vgpr_storage(base + kDstX, lane), expected_x) << lane;
+                EXPECT_EQ(f.cu->read_vgpr_storage(base + kDstY, lane), expected_y) << lane;
+              }
+              std::map<uint32_t, uint64_t> reads;
+              std::map<uint32_t, uint64_t> writes;
+              uint32_t observed_read_lanes = 0;
+              uint32_t observed_write_lanes = 0;
+              for (const auto &event : vgpr_read_events(*plugin)) {
+                EXPECT_EQ(event.byte_mask, ExecutionPlugin::kFullByteMask);
+
+                EXPECT_EQ(event.lane_mask, exec);
+
+                reads[event.physical_reg - base] |= event.lane_mask;
+                observed_read_lanes += std::popcount(event.lane_mask);
+              }
+              for (const auto &event : vgpr_write_events(*plugin)) {
+                EXPECT_EQ(event.byte_mask, ExecutionPlugin::kFullByteMask);
+
+                EXPECT_EQ(event.lane_mask, exec);
+
+                writes[event.physical_reg - base] |= event.lane_mask;
+                observed_write_lanes += std::popcount(event.lane_mask);
+              }
+              std::map<uint32_t, uint64_t> expected_reads;
+              std::map<uint32_t, uint64_t> expected_writes;
+              if (exec != 0) {
+                if (src.x0 >= kVgprSrcBase) {
+                  expected_reads[src.x0 - kVgprSrcBase] = exec;
+                }
+                if (src.y0 >= kVgprSrcBase) {
+                  expected_reads[src.y0 - kVgprSrcBase] = exec;
+                }
+                if (x_op != kMov) {
+                  expected_reads[src.x1] = exec;
+                }
+                if (y_op != kMov) {
+                  expected_reads[src.y1] = exec;
+                }
+                expected_writes = {{kDstX, exec}, {kDstY, exec}};
+              }
+
+              // SIMD views report once per operand, not once per active lane.
+              EXPECT_EQ(vgpr_read_events(*plugin).size(), expected_reads.size());
+              EXPECT_EQ(vgpr_write_events(*plugin).size(), expected_writes.size());
+
+              EXPECT_EQ(observed_read_lanes, expected_reads.size() * std::popcount(exec));
+              EXPECT_EQ(observed_write_lanes, expected_writes.size() * std::popcount(exec));
+              EXPECT_EQ(reads, expected_reads);
+              EXPECT_EQ(writes, expected_writes);
             }
           }
         }
@@ -2933,61 +2850,58 @@ TEST(ExecutionPluginTest, F32ModeArithmeticObserversSeeCallerRounding) {
   }};
   for (const Case &test : cases) {
     for (const uint32_t mode : {0xF1u, 0xF0u}) {
-      for (bool force_scalar : {false, true}) {
-        SCOPED_TRACE(std::format("{} mode={:#x} force_scalar={}", test.name, mode, force_scalar));
-        ForceScalarOverride execution_mode(force_scalar);
-        Wave32PluginFixture f(rocjitsu::IsaFamily::Rdna4);
-        ASSERT_FALSE(::testing::Test::HasFatalFailure());
-        auto plugin_owner = std::make_unique<RoundingObserverPlugin>();
-        auto *plugin = plugin_owner.get();
-        f.plugin_group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
-        f.plugin_group->add(std::move(plugin_owner));
-        f.cu->set_plugin_group(f.plugin_group);
-        f.plugin_group->onInit();
-        auto *wf = f.cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/32);
-        ASSERT_NE(wf, nullptr);
-        wf->set_exec(0xFFFFFFFFu);
-        wf->set_mode_raw(mode);
-        const uint32_t base = wf->vgpr_alloc().base;
-        for (uint32_t lane = 0; lane < 32; ++lane) {
-          f.cu->write_vgpr(base + 0, lane, test.src0);
-          f.cu->write_vgpr(base + 1, lane, test.src1);
-        }
-        auto decoder = Decoder::create(rocjitsu::IsaFamily::Rdna4);
-        const auto words = rdna4::build_vop2(test.op, {.src0 = 256, .vsrc1 = 1, .vdst = 6});
-        const std::array<uint32_t, 3> encoded = {words[0], 0u, 0u};
-        std::unique_ptr<Instruction> inst(decode_valid(*decoder, encoded.data()));
-        ASSERT_NE(inst, nullptr);
-        ASSERT_EQ(std::fegetround(), FE_TONEAREST);
+      SCOPED_TRACE(std::format("{} mode={:#x}", test.name, mode));
+      Wave32PluginFixture f(rocjitsu::IsaFamily::Rdna4);
+      ASSERT_FALSE(::testing::Test::HasFatalFailure());
+      auto plugin_owner = std::make_unique<RoundingObserverPlugin>();
+      auto *plugin = plugin_owner.get();
+      f.plugin_group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+      f.plugin_group->add(std::move(plugin_owner));
+      f.cu->set_plugin_group(f.plugin_group);
+      f.plugin_group->onInit();
+      auto *wf = f.cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/32);
+      ASSERT_NE(wf, nullptr);
+      wf->set_exec(0xFFFFFFFFu);
+      wf->set_mode_raw(mode);
+      const uint32_t base = wf->vgpr_alloc().base;
+      for (uint32_t lane = 0; lane < 32; ++lane) {
+        f.cu->write_vgpr(base + 0, lane, test.src0);
+        f.cu->write_vgpr(base + 1, lane, test.src1);
+      }
+      auto decoder = Decoder::create(rocjitsu::IsaFamily::Rdna4);
+      const auto words = rdna4::build_vop2(test.op, {.src0 = 256, .vsrc1 = 1, .vdst = 6});
+      const std::array<uint32_t, 3> encoded = {words[0], 0u, 0u};
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, encoded.data()));
+      ASSERT_NE(inst, nullptr);
+      ASSERT_EQ(std::fegetround(), FE_TONEAREST);
 #if RJ_HOST_ARCH_X86
-        // Default host controls must stay visible to callbacks; arithmetic may
-        // add sticky flags.
-        const uint32_t saved_mxcsr = _mm_getcsr();
-        _mm_setcsr((saved_mxcsr & ~_MM_EXCEPT_MASK) | _MM_EXCEPT_UNDERFLOW);
-        const uint32_t host_mxcsr = _mm_getcsr();
+      // Default host controls must stay visible to callbacks; arithmetic may
+      // add sticky flags.
+      const uint32_t saved_mxcsr = _mm_getcsr();
+      _mm_setcsr((saved_mxcsr & ~_MM_EXCEPT_MASK) | _MM_EXCEPT_UNDERFLOW);
+      const uint32_t host_mxcsr = _mm_getcsr();
 #endif
-        plugin->read_roundings.clear();
-        plugin->read_mxcsrs.clear();
-        const bool succeeded = f.cu->execute_instruction(inst.get(), *wf).succeeded();
+      plugin->read_roundings.clear();
+      plugin->read_mxcsrs.clear();
+      const bool succeeded = f.cu->execute_instruction(inst.get(), *wf).succeeded();
 #if RJ_HOST_ARCH_X86
-        const uint32_t after_mxcsr = _mm_getcsr();
-        _mm_setcsr(saved_mxcsr);
-        EXPECT_EQ(after_mxcsr & ~_MM_EXCEPT_MASK, host_mxcsr & ~_MM_EXCEPT_MASK);
-        ASSERT_FALSE(plugin->read_mxcsrs.empty());
-        for (const uint32_t seen : plugin->read_mxcsrs) {
-          EXPECT_EQ(seen & ~_MM_EXCEPT_MASK, host_mxcsr & ~_MM_EXCEPT_MASK);
-        }
+      const uint32_t after_mxcsr = _mm_getcsr();
+      _mm_setcsr(saved_mxcsr);
+      EXPECT_EQ(after_mxcsr & ~_MM_EXCEPT_MASK, host_mxcsr & ~_MM_EXCEPT_MASK);
+      ASSERT_FALSE(plugin->read_mxcsrs.empty());
+      for (const uint32_t seen : plugin->read_mxcsrs) {
+        EXPECT_EQ(seen & ~_MM_EXCEPT_MASK, host_mxcsr & ~_MM_EXCEPT_MASK);
+      }
 #endif
-        ASSERT_TRUE(succeeded);
-        EXPECT_EQ(std::fegetround(), FE_TONEAREST);
-        ASSERT_FALSE(plugin->read_roundings.empty());
-        for (const int rounding : plugin->read_roundings) {
-          EXPECT_EQ(rounding, FE_TONEAREST);
-        }
-        for (uint32_t lane = 0; lane < 32; ++lane) {
-          EXPECT_EQ(f.cu->read_vgpr(base + 6, lane), mode == 0xF1u ? test.round_up : test.nearest)
-              << "lane " << lane;
-        }
+      ASSERT_TRUE(succeeded);
+      EXPECT_EQ(std::fegetround(), FE_TONEAREST);
+      ASSERT_FALSE(plugin->read_roundings.empty());
+      for (const int rounding : plugin->read_roundings) {
+        EXPECT_EQ(rounding, FE_TONEAREST);
+      }
+      for (uint32_t lane = 0; lane < 32; ++lane) {
+        EXPECT_EQ(f.cu->read_vgpr(base + 6, lane), mode == 0xF1u ? test.round_up : test.nearest)
+            << "lane " << lane;
       }
     }
   }
@@ -3023,72 +2937,68 @@ TEST(ExecutionPluginTest, VopdArithmeticObserversSeeCallerFpState) {
   };
   for (const Case &test : cases) {
     const uint32_t observed_bits = ~uint32_t(_MM_EXCEPT_MASK);
-    for (bool force_scalar : {false, true}) {
-      SCOPED_TRACE(
-          std::format("arch={} force_scalar={}", static_cast<int>(test.arch), force_scalar));
-      ForceScalarOverride execution_mode(force_scalar);
-      Wave32PluginFixture fixture(test.arch);
-      ASSERT_FALSE(::testing::Test::HasFatalFailure());
-      auto observer_owner = std::make_unique<RoundingObserverPlugin>();
-      auto *observer = observer_owner.get();
-      fixture.plugin_group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
-      fixture.plugin_group->add(std::move(observer_owner));
-      fixture.cu->set_plugin_group(fixture.plugin_group);
-      fixture.plugin_group->onInit();
-      auto *wave = fixture.cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/32);
-      ASSERT_NE(wave, nullptr);
-      wave->set_mode_raw(0xf0u);
-      const uint32_t base = wave->vgpr_alloc().base;
-      auto decoder = Decoder::create(test.arch);
-      std::unique_ptr<Instruction> instruction(decode_valid(*decoder, test.words.data()));
-      ASSERT_NE(instruction, nullptr);
-      // Each slot adds 1 and just over half an ULP, rounding up and raising inexact.
-      for (uint64_t exec : {uint64_t{1}, uint64_t{0xffffffffu}}) {
-        SCOPED_TRACE(exec);
-        wave->set_exec(exec);
-        for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
-          for (const auto &[reg, bits] : test.sources) {
-            fixture.cu->write_vgpr(base + reg, lane, bits);
-          }
-          for (const auto &[reg, bits] : test.expected) {
-            fixture.cu->write_vgpr(base + reg, lane, 0xdeadbeefu);
-          }
+    SCOPED_TRACE(std::format("arch={}", static_cast<int>(test.arch)));
+    Wave32PluginFixture fixture(test.arch);
+    ASSERT_FALSE(::testing::Test::HasFatalFailure());
+    auto observer_owner = std::make_unique<RoundingObserverPlugin>();
+    auto *observer = observer_owner.get();
+    fixture.plugin_group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+    fixture.plugin_group->add(std::move(observer_owner));
+    fixture.cu->set_plugin_group(fixture.plugin_group);
+    fixture.plugin_group->onInit();
+    auto *wave = fixture.cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/32);
+    ASSERT_NE(wave, nullptr);
+    wave->set_mode_raw(0xf0u);
+    const uint32_t base = wave->vgpr_alloc().base;
+    auto decoder = Decoder::create(test.arch);
+    std::unique_ptr<Instruction> instruction(decode_valid(*decoder, test.words.data()));
+    ASSERT_NE(instruction, nullptr);
+    // Each slot adds 1 and just over half an ULP, rounding up and raising inexact.
+    for (uint64_t exec : {uint64_t{1}, uint64_t{0xffffffffu}}) {
+      SCOPED_TRACE(exec);
+      wave->set_exec(exec);
+      for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+        for (const auto &[reg, bits] : test.sources) {
+          fixture.cu->write_vgpr(base + reg, lane, bits);
         }
-        observer->read_registers.clear();
-        observer->read_roundings.clear();
-        observer->read_mxcsrs.clear();
-        {
-          // Restore the original host environment even after a fatal assertion.
-          rocjitsu::ScopedDefaultFpEnvironment environment;
-          _mm_setcsr((_mm_getcsr() & ~_MM_EXCEPT_MASK) | _MM_EXCEPT_UNDERFLOW);
-          const uint32_t host_mxcsr = _mm_getcsr();
+        for (const auto &[reg, bits] : test.expected) {
+          fixture.cu->write_vgpr(base + reg, lane, 0xdeadbeefu);
+        }
+      }
+      observer->read_registers.clear();
+      observer->read_roundings.clear();
+      observer->read_mxcsrs.clear();
+      {
+        // Restore the original host environment even after a fatal assertion.
+        rocjitsu::ScopedDefaultFpEnvironment environment;
+        _mm_setcsr((_mm_getcsr() & ~_MM_EXCEPT_MASK) | _MM_EXCEPT_UNDERFLOW);
+        const uint32_t host_mxcsr = _mm_getcsr();
 
-          const bool succeeded =
-              fixture.cu->execute_instruction(instruction.get(), *wave).succeeded();
-          const uint32_t restored_mxcsr = _mm_getcsr();
-          ASSERT_TRUE(succeeded);
-          EXPECT_EQ(restored_mxcsr & observed_bits, host_mxcsr & observed_bits);
-          EXPECT_NE(restored_mxcsr & _MM_EXCEPT_UNDERFLOW, 0u);
-          std::set<uint32_t> expected_reads;
-          for (const auto &[reg, bits] : test.sources) {
-            expected_reads.insert(base + reg);
-          }
-          EXPECT_EQ(
-              std::set<uint32_t>(observer->read_registers.begin(), observer->read_registers.end()),
-              expected_reads);
-          for (uint32_t seen : observer->read_mxcsrs) {
-            EXPECT_EQ(seen & observed_bits, host_mxcsr & observed_bits);
-            EXPECT_NE(seen & _MM_EXCEPT_UNDERFLOW, 0u);
-          }
-          for (int seen : observer->read_roundings) {
-            EXPECT_EQ(seen, FE_TONEAREST);
-          }
+        const bool succeeded =
+            fixture.cu->execute_instruction(instruction.get(), *wave).succeeded();
+        const uint32_t restored_mxcsr = _mm_getcsr();
+        ASSERT_TRUE(succeeded);
+        EXPECT_EQ(restored_mxcsr & observed_bits, host_mxcsr & observed_bits);
+        EXPECT_NE(restored_mxcsr & _MM_EXCEPT_UNDERFLOW, 0u);
+        std::set<uint32_t> expected_reads;
+        for (const auto &[reg, bits] : test.sources) {
+          expected_reads.insert(base + reg);
         }
-        for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
-          for (const auto &[reg, bits] : test.expected) {
-            EXPECT_EQ(fixture.cu->read_vgpr_storage(base + reg, lane),
-                      (exec & (uint64_t{1} << lane)) ? bits : 0xdeadbeefu);
-          }
+        EXPECT_EQ(
+            std::set<uint32_t>(observer->read_registers.begin(), observer->read_registers.end()),
+            expected_reads);
+        for (uint32_t seen : observer->read_mxcsrs) {
+          EXPECT_EQ(seen & observed_bits, host_mxcsr & observed_bits);
+          EXPECT_NE(seen & _MM_EXCEPT_UNDERFLOW, 0u);
+        }
+        for (int seen : observer->read_roundings) {
+          EXPECT_EQ(seen, FE_TONEAREST);
+        }
+      }
+      for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+        for (const auto &[reg, bits] : test.expected) {
+          EXPECT_EQ(fixture.cu->read_vgpr_storage(base + reg, lane),
+                    (exec & (uint64_t{1} << lane)) ? bits : 0xdeadbeefu);
         }
       }
     }
@@ -3202,24 +3112,19 @@ TEST(ExecutionPluginTest, Vop3DppCarryWritesScalarDestinationWithoutReadingIt) {
   };
 
   ScopedIsaExecutionBackend execution_backend_scope{&cdna5::execution_backend()};
-  for (bool force_scalar : {false, true}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "SIMD");
-    ForceScalarOverride force_scalar_scope(force_scalar);
 
-    for (uint32_t bound_ctrl : {0u, 1u}) {
-      raw.bound_ctrl = bound_ctrl;
-      f.cu->write_sgpr(sbase + kScalarDst, 0xFFFFFFFFu);
-      cdna5::VAddCoCiU32Vop3SdstEnc add(reinterpret_cast<const cdna5::MachineInst *>(&raw));
-      plugin->events.clear();
-      add.execute_impl(*wf);
-      EXPECT_EQ(destination_read_count(), 0);
-    }
+  for (uint32_t bound_ctrl : {0u, 1u}) {
+    raw.bound_ctrl = bound_ctrl;
+    f.cu->write_sgpr(sbase + kScalarDst, 0xFFFFFFFFu);
+    cdna5::VAddCoCiU32Vop3SdstEnc add(reinterpret_cast<const cdna5::MachineInst *>(&raw));
+    plugin->events.clear();
+    add.execute_impl(*wf);
+    EXPECT_EQ(destination_read_count(), 0);
   }
 }
 
 TEST(ExecutionPluginTest, F64SourceReadObservationReportsBothHalves) {
   {
-    ForceScalarOverride force_simd(false);
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
     auto *plugin = f.attach_ordering_plugin();
@@ -3254,7 +3159,6 @@ TEST(ExecutionPluginTest, F64SourceReadObservationReportsBothHalves) {
 
 TEST(ExecutionPluginTest, Vop3FmacSimdReadObservationReportsAccumulator) {
   {
-    ForceScalarOverride force_simd(false);
     rocjitsu::ScopedDefaultFpEnvironment floating_environment;
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -3570,7 +3474,6 @@ TEST(ExecutionPluginTest, Cdna4BlockScaleMfmaInlineScalesDoNotReadVgprs) {
 }
 
 TEST(ExecutionPluginTest, WmmaF32UsesRegionReads) {
-  ForceScalarOverride force_simd(false);
   Wave32PluginFixture f;
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
   auto *plugin = f.attach_ordering_plugin();
@@ -3599,7 +3502,6 @@ TEST(ExecutionPluginTest, WmmaF32UsesRegionReads) {
 }
 
 TEST(ExecutionPluginTest, WmmaF16PreservesObservedReadWriteOrder) {
-  ForceScalarOverride force_simd(false);
   constexpr uint32_t S0 = 0, S1 = 16, ACC = 32;
   for (bool inline_c : {false, true}) {
     for (uint32_t input : {0x3c00'3c00u, 0x7e11'7c33u}) {
@@ -3649,7 +3551,6 @@ TEST(ExecutionPluginTest, WmmaF16PreservesObservedReadWriteOrder) {
 }
 
 TEST(ExecutionPluginTest, WmmaBf16F32ReadsBeforePackedWrites) {
-  ForceScalarOverride force_simd(false);
   Wave32PluginFixture f;
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
   auto *plugin = f.attach_ordering_plugin();
@@ -3696,7 +3597,6 @@ TEST(ExecutionPluginTest, WmmaBf16F32ReadsBeforePackedWrites) {
 TEST(ExecutionPluginTest, MfmaF32NativeWidthFastPathUsesRegionReads) {
   constexpr uint32_t M = 16, N = 16, K = 4, B = 1;
 
-  ForceScalarOverride force_simd(false);
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
   auto *plugin = f.attach_ordering_plugin();
@@ -3722,7 +3622,6 @@ TEST(ExecutionPluginTest, MfmaF32NativeWidthFastPathUsesRegionReads) {
 }
 
 TEST(ExecutionPluginTest, MfmaSnapshotsReadBeforeFullWaveWritesAndSkipConstantAccumulators) {
-  ForceScalarOverride force_simd(false);
   struct Case {
     const char *name;
     uint32_t source_regs, result_regs;
@@ -3799,24 +3698,25 @@ TEST(ExecutionPluginTest, MfmaSnapshotsReadBeforeFullWaveWritesAndSkipConstantAc
   }
 }
 
-// Register observers, such as the race detector, must see the same (register, lane) reads and
-// writes from the snapshot path as from the per-element forced-scalar path, including when
-// cbsz/abid or blgp broadcast part of a register. The snapshot path writes each destination
-// register once.
-TEST(ExecutionPluginTest, MfmaSnapshotObservationsMatchForcedScalar) {
-  ForceScalarOverride restore(util::force_scalar());
+// Publishing an MFMA destination emits one write event per register covering the full wave.
+TEST(ExecutionPluginTest, MfmaReportsBroadcastLanesAndEveryDestinationRegister) {
   constexpr uint32_t A = 0, B = 16, C = 32, D = 64;
   using Run = std::function<void(ComputeUnitCore &, uint32_t)>;
   struct Case {
     std::string name;
+    uint32_t result_regs;
+    uint32_t blgp;
     Run run;
-    bool uses_snapshot = true;
   };
+  // BLGP selects all lanes, a half-wave, or a quarter-wave of the B operand.
+  constexpr uint64_t b_lanes[] = {
+      UINT64_MAX, 0xffffffffu, UINT64_C(0xffffffff00000000), UINT64_MAX,
+      0xffffu,    0xffff0000u, UINT64_C(0xffff00000000),     UINT64_C(0xffff000000000000)};
   std::vector<Case> cases;
   for (uint32_t acc : {ACC_FROM_VGPR, 0u}) {
     for (const auto &[m, k, batch] : {std::tuple{16u, 4u, 1u}, std::tuple{4u, 4u, 4u}}) {
       cases.push_back({std::format("f64 {}x{}x{}x{} acc={}", m, m, k, batch, acc),
-                       [=](ComputeUnitCore &cu, uint32_t vb) {
+                       2 * m * m * batch / 64, 0, [=](ComputeUnitCore &cu, uint32_t vb) {
                          rocjitsu::test::execute_mfma_f64_shape(cu, m, m, k, batch, vb + D, vb + A,
                                                                 vb + B, vb + C, acc, 7);
                        }});
@@ -3829,21 +3729,19 @@ TEST(ExecutionPluginTest, MfmaSnapshotObservationsMatchForcedScalar) {
         for (uint32_t blgp = 0; blgp < 8; ++blgp) {
           cases.push_back({std::format("i8 {}x{}x{}x{} acc={} cbsz={} blgp={}", m, m, k, batch, acc,
                                        cbsz, blgp),
-                           [=](ComputeUnitCore &cu, uint32_t vb) {
+                           m * m * batch / 64, blgp, [=](ComputeUnitCore &cu, uint32_t vb) {
                              rocjitsu::test::execute_mfma_i8(cu, m, m, k, batch, vb + D, vb + A,
                                                              vb + B, vb + C, acc, cbsz,
                                                              (1u << cbsz) - 1, blgp);
-                           },
-                           // The library publishes whole registers for every shape.
-                           /*uses_snapshot=*/true});
+                           }});
         }
       }
     }
-    for (const auto &[k, bits] : {std::pair{1u, 32u}, std::pair{2u, 16u}, std::pair{4u, 16u}}) {
+    for (const auto &[k, bits] : {std::pair{1u, 32u}, std::pair{4u, 16u}}) {
       for (uint32_t cbsz = 0; cbsz <= 4; ++cbsz) {
         for (uint32_t blgp = 0; blgp < 8; ++blgp) {
           cases.push_back({std::format("f32 4x4x{}x16 acc={} cbsz={} blgp={}", k, acc, cbsz, blgp),
-                           [=](ComputeUnitCore &cu, uint32_t vb) {
+                           4, blgp, [=](ComputeUnitCore &cu, uint32_t vb) {
                              if (bits == 32) {
                                rocjitsu::test::execute_mfma_f32_shape<4, 4, 1, 16>(
                                    cu, vb + D, vb + A, vb + B, vb + C, acc, cbsz, 1, blgp);
@@ -3859,7 +3757,7 @@ TEST(ExecutionPluginTest, MfmaSnapshotObservationsMatchForcedScalar) {
       for (const auto &[a_fmt, b_fmt] :
            {std::pair{0U, 0U}, std::pair{0U, 4U}, std::pair{2U, 3U}, std::pair{4U, 1U}}) {
         cases.push_back({std::format("f8f6f4 {}x{} acc={} a={} b={}", m, m, acc, a_fmt, b_fmt),
-                         [=](ComputeUnitCore &cu, uint32_t vb) {
+                         m * m / 64, 0, [=](ComputeUnitCore &cu, uint32_t vb) {
                            if (m == 16) {
                              rocjitsu::test::execute_mfma_mixed_shape<16>(
                                  cu, vb + D, vb + A, vb + B, vb + C, acc, a_fmt, b_fmt);
@@ -3871,43 +3769,31 @@ TEST(ExecutionPluginTest, MfmaSnapshotObservationsMatchForcedScalar) {
       }
     }
   }
-  using LaneSets = std::map<uint32_t, uint64_t>;
-  using Counts = std::map<uint32_t, uint32_t>;
-  auto observe = [](const Run &run, bool force_scalar, LaneSets &reads, LaneSets &writes,
-                    Counts &write_counts) {
-    PluginFixture f;
-    ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
-    auto *wf = f.cu()->dispatch_wf(0, 0, 104, 256);
-    ASSERT_NE(wf, nullptr);
-    const uint32_t vb = wf->vgpr_alloc().base;
-    auto *plugin = f.attach_ordering_plugin();
-    util::set_force_scalar_for_testing(force_scalar);
-    run(*f.cu(), vb);
-    for (const HookEvent &event : vgpr_read_events(*plugin)) {
-      reads[event.physical_reg - vb] |= event.lane_mask;
-    }
-    for (const HookEvent &event : vgpr_write_events(*plugin)) {
-      writes[event.physical_reg - vb] |= event.lane_mask;
-      ++write_counts[event.physical_reg - vb];
-    }
-  };
   for (const Case &test : cases) {
     SCOPED_TRACE(test.name);
-    LaneSets snapshot_reads, snapshot_writes, scalar_reads, scalar_writes;
-    Counts snapshot_write_counts, scalar_write_counts;
-    ASSERT_NO_FATAL_FAILURE(
-        observe(test.run, false, snapshot_reads, snapshot_writes, snapshot_write_counts));
-    ASSERT_NO_FATAL_FAILURE(
-        observe(test.run, true, scalar_reads, scalar_writes, scalar_write_counts));
-    EXPECT_EQ(snapshot_reads, scalar_reads);
-    EXPECT_EQ(snapshot_writes, scalar_writes);
-    ASSERT_FALSE(snapshot_write_counts.empty());
-    for (const auto &[reg, count] : snapshot_write_counts) {
-      if (test.uses_snapshot) {
-        EXPECT_EQ(count, 1u) << "v" << reg;
-      } else {
-        EXPECT_GT(count, 1u) << "v" << reg;
+    PluginFixture fixture;
+    ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*num_wf_slots=*/1));
+    auto *wave = fixture.cu()->dispatch_wf(0, 0, 104, 256);
+    ASSERT_NE(wave, nullptr);
+    const uint32_t base = wave->vgpr_alloc().base;
+    auto *plugin = fixture.attach_ordering_plugin();
+    test.run(*fixture.cu(), base);
+    uint64_t observed_b_lanes = 0;
+    for (const HookEvent &event : vgpr_read_events(*plugin)) {
+      if (event.physical_reg == base + B) {
+        observed_b_lanes |= event.lane_mask;
       }
+    }
+    EXPECT_EQ(observed_b_lanes, b_lanes[test.blgp]);
+    std::map<uint32_t, uint32_t> write_counts;
+    for (const HookEvent &event : vgpr_write_events(*plugin)) {
+
+      EXPECT_EQ(event.lane_mask, UINT64_MAX);
+      ++write_counts[event.physical_reg];
+    }
+    ASSERT_EQ(write_counts.size(), test.result_regs);
+    for (uint32_t reg = 0; reg < test.result_regs; ++reg) {
+      EXPECT_EQ(write_counts[base + D + reg], 1u) << "v" << D + reg;
     }
     if (::testing::Test::HasFailure()) {
       return;
@@ -3944,47 +3830,43 @@ TEST(ExecutionPluginTest, SdwaFloatingConversionsUseDestinationFormat) {
         // Integer destinations keep their conversion controls, without floating modifiers.
         Case{cdna4::kVCvtI32F32Vop1, 0x40000000u, amdgpu::sdwa::DWORD, 2u},
     };
-    for (bool force_scalar : {false, true}) {
-      ForceScalarOverride scalar_override(force_scalar);
-      amdgpu::GpuMemory memory("sdwa_conversion_memory");
-      amdgpu::L2Cache cache("sdwa_conversion_cache");
-      amdgpu::ComputeUnitCore::Config config{};
-      config.arch = architecture.arch;
-      config.num_wf_slots = 1;
-      config.sgprs_per_wf = 106;
-      config.vgprs_per_wf = 256;
-      config.lds_size_kb = 64;
-      std::unique_ptr<amdgpu::ComputeUnitCore> compute_unit;
-      ASSERT_NO_FATAL_FAILURE(rocjitsu::test::initialize_compute_unit(
-          compute_unit, "sdwa_conversion", config, &memory, &cache));
-      std::unique_ptr<Decoder> decoder = Decoder::create(architecture.arch);
-      amdgpu::Wavefront *wave = compute_unit->dispatch_wf(0, 0, 106, 256);
-      ASSERT_NE(wave, nullptr);
-      wave->set_mode_raw(0);
-      wave->set_exec(0b101);
-      const uint32_t base = wave->vgpr_alloc().base;
-      for (const Case &test : cases) {
-        SCOPED_TRACE(::testing::Message() << "arch=" << architecture.arch << " op=" << test.opcode
-                                          << " scalar=" << force_scalar);
-        for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
-          compute_unit->write_vgpr(base, lane, test.source);
-          compute_unit->write_vgpr(base + 6, lane, 0xbeefbeefu);
-        }
-        // Common VOP1 opcodes except the per-family F16 integer conversion above.
-        const std::array<uint32_t, 2> words{
-            0x7e000000u | (6u << 17) | (uint32_t{test.opcode} << 9) | amdgpu::SRC_SDWA,
-            (amdgpu::sdwa::DWORD << 8) | (1u << 13) | (test.source_selection << 16),
-        };
-        std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
-        ASSERT_NE(instruction, nullptr);
-        EXPECT_TRUE(compute_unit->execute_instruction(instruction.get(), *wave).succeeded());
-        for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
-          EXPECT_EQ(compute_unit->read_vgpr_storage(base + 6, lane),
-                    (wave->exec() & (uint64_t{1} << lane)) ? test.expected : 0xbeefbeefu);
-        }
+    amdgpu::GpuMemory memory("sdwa_conversion_memory");
+    amdgpu::L2Cache cache("sdwa_conversion_cache");
+    amdgpu::ComputeUnitCore::Config config{};
+    config.arch = architecture.arch;
+    config.num_wf_slots = 1;
+    config.sgprs_per_wf = 106;
+    config.vgprs_per_wf = 256;
+    config.lds_size_kb = 64;
+    std::unique_ptr<amdgpu::ComputeUnitCore> compute_unit;
+    ASSERT_NO_FATAL_FAILURE(rocjitsu::test::initialize_compute_unit(compute_unit, "sdwa_conversion",
+                                                                    config, &memory, &cache));
+    std::unique_ptr<Decoder> decoder = Decoder::create(architecture.arch);
+    amdgpu::Wavefront *wave = compute_unit->dispatch_wf(0, 0, 106, 256);
+    ASSERT_NE(wave, nullptr);
+    wave->set_mode_raw(0);
+    wave->set_exec(0b101);
+    const uint32_t base = wave->vgpr_alloc().base;
+    for (const Case &test : cases) {
+      SCOPED_TRACE(::testing::Message() << "arch=" << architecture.arch << " op=" << test.opcode);
+      for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+        compute_unit->write_vgpr(base, lane, test.source);
+        compute_unit->write_vgpr(base + 6, lane, 0xbeefbeefu);
       }
-      wave->halt();
+      // Common VOP1 opcodes except the per-family F16 integer conversion above.
+      const std::array<uint32_t, 2> words{
+          0x7e000000u | (6u << 17) | (uint32_t{test.opcode} << 9) | amdgpu::SRC_SDWA,
+          (amdgpu::sdwa::DWORD << 8) | (1u << 13) | (test.source_selection << 16),
+      };
+      std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
+      ASSERT_NE(instruction, nullptr);
+      EXPECT_TRUE(compute_unit->execute_instruction(instruction.get(), *wave).succeeded());
+      for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+        EXPECT_EQ(compute_unit->read_vgpr_storage(base + 6, lane),
+                  (wave->exec() & (uint64_t{1} << lane)) ? test.expected : 0xbeefbeefu);
+      }
     }
+    wave->halt();
   }
 }
 } // namespace
