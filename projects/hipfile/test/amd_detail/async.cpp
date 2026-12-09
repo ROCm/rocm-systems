@@ -1294,6 +1294,16 @@ TEST_P(AsyncIoOpWithParams, cpuCopySkipsAbandonedOp)
     ASSERT_LT(op->bytes_transferred_internal, 0);
 }
 
+TEST_P(AsyncIoOpWithParams, cpuCopyFailsTheTransferWhenPoolRejectsTask)
+{
+    op->chunk_bytes_copied = size;
+    EXPECT_CALL(masync_monitor, runTask).WillOnce(Throw(std::bad_alloc())).RetiresOnSaturation();
+    // No file IO: msys is a strict mock.
+    async_io_cpu_copy(op.get());
+    ASSERT_EQ(op->bytes_transferred_internal, -hipFileInternalError);
+    ASSERT_TRUE(op->join());
+}
+
 TEST_P(AsyncIoOpWithParams, cpuCopyDoesFileIoOnThePool)
 {
     op->size.emplace<size_t>(size);
@@ -2032,6 +2042,20 @@ TEST_P(AsyncFastpathCopyOp, ioRunsOnThePoolWithParamsBoundOnTheStream)
     ASSERT_EQ(op->bytes_transferred_internal, static_cast<ssize_t>(submitted_size));
 }
 
+// The fastpath work makes HIP calls, which a host function must not. If it can't be handed to the pool,
+// the transfer fails without any of them.
+TEST_P(AsyncFastpathCopyOp, noHipCallsInTheHostFunctionWhenPoolRejectsTask)
+{
+    EXPECT_CALL(masync_monitor, runTask).WillOnce(Throw(std::bad_alloc())).RetiresOnSaturation();
+    EXPECT_CALL(*mbuffer, getLength).WillOnce(Return(size));
+    EXPECT_CALL(mhip, hipInit).Times(0);
+    EXPECT_CALL(mhip, hipGetDevice).Times(0);
+    // No IO either: hipAmdFileRead and hipAmdFileWrite have no expectation on the strict mock.
+    async_fastpath_copy(op.get());
+    ASSERT_EQ(op->bytes_transferred_internal, -hipFileInternalError);
+    ASSERT_TRUE(op->join());
+}
+
 TEST_P(AsyncFastpathCopyOp, abandonedOpDoesNoIo)
 {
     op->abandon();
@@ -2259,14 +2283,19 @@ TEST_F(AsyncOffload, offloadWithoutWorkOnlyBumpsSlot)
     ASSERT_EQ(slot, 1U);
 }
 
-TEST_F(AsyncOffload, offloadRunsInlineWhenPoolRejectsTask)
+// offload() runs in a host function, which must not make HIP calls. The work may make them, so when it
+// can't be handed to the pool it isn't run at all.
+TEST_F(AsyncOffload, workIsNotRunWhenPoolRejectsTask)
 {
     makeOp(&slot);
     EXPECT_CALL(masync_monitor, runTask).WillOnce(Throw(std::bad_alloc()));
     op->offload(work);
-    ASSERT_EQ(op->bytes_transferred_internal, 42);
+    ASSERT_EQ(op->bytes_transferred_internal, -hipFileInternalError);
+    // The stream is released, and nothing is left for a later host function to wait for.
     ASSERT_EQ(slot, 1U);
     ASSERT_TRUE(op->join());
+    AsyncCallback callback{*op};
+    ASSERT_TRUE(callback.live());
 }
 
 TEST_F(AsyncOffload, throwingWorkSetsErrorAndStillReleasesStream)
