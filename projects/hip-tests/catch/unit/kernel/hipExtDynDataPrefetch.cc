@@ -477,7 +477,12 @@ namespace aqllog = hip::aqllog;
 constexpr char kAqlChildTest[] = "Unit_hipExtDynDataPrefetch_AqlLog_ChildWorkload";
 // Workgroup sizes that identify this test's dispatches in the AQL trace.
 constexpr uint32_t kStreamWorkgroup = 96;
+// A stream launch prefetching half the region: the reference for the second graph launch.
+constexpr uint32_t kStreamHalfRegionWorkgroup = 95;
+// The two graph launches prefetch different regions (full, half), so a replay pointing at the
+// other launch's descriptor is caught.
 constexpr uint32_t kGraphWorkgroups[] = {97, 98};
+constexpr uint32_t kGraphHalfRegionWorkgroup = 98;
 constexpr int kGraphLaunches = 3;
 // hipGraphExecUpdate drops the prefetch of one node and adds it to another.
 constexpr uint32_t kUpdateRemovesWorkgroup = 99;
@@ -745,8 +750,8 @@ std::vector<std::string> DispatchLines(const std::string& log, uint32_t workgrou
  * Test Description
  * ------------------------
  *  - Internal child workload (only runs when driven by a parent case). On one stream,
- *    launches a kernel with a prefetch region, then captures two such launches into a
- *    graph and launches the graph several times, so the AQL trace holds both paths. Then
+ *    launches a kernel with a prefetch region, then captures two such launches, with
+ *    different regions, into a graph and launches the graph several times, so the AQL trace holds both paths. Then
  *    updates two launched graphs with hipGraphExecUpdate, one dropping and one adding the
  *    prefetch, and launches each again. Last, adds the prefetch by update to the second
  *    branch of a fork.
@@ -770,13 +775,15 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_AqlLog_ChildWorkload) {
   hipStream_t stream = nullptr;
   HIP_CHECK(hipStreamCreate(&stream));
   launchWithPrefetch(stream, kStreamWorkgroup, in, out, kRegionBytes);
+  launchWithPrefetch(stream, kStreamHalfRegionWorkgroup, in, out, kRegionBytes / 2);
   HIP_CHECK(hipStreamSynchronize(stream));
 
   hipGraph_t graph = nullptr;
   hipGraphExec_t graphExec = nullptr;
   HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal));
   for (const uint32_t workgroup : kGraphWorkgroups) {
-    launchWithPrefetch(stream, workgroup, in, out, kRegionBytes);
+    launchWithPrefetch(stream, workgroup, in, out,
+                       workgroup == kGraphHalfRegionWorkgroup ? kRegionBytes / 2 : kRegionBytes);
   }
   HIP_CHECK(hipStreamEndCapture(stream, &graph));
   HIP_CHECK(hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
@@ -807,7 +814,8 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_AqlLog_ChildWorkload) {
  *    replay. If it does not while the queue has a metadata ring, prefetch was dropped and
  *    the test fails. Only a queue without a metadata ring, where launch descriptors cannot
  *    be used, skips.
- *  - Every launch descriptor holds the same regions as the plain stream launch's.
+ *  - Every launch descriptor holds the regions of its own launch, as logged for the same
+ *    launch on a plain stream.
  *  - hipGraphExecUpdate to a launch without prefetch drops the launch descriptor, and to a
  *    launch with prefetch adds one. Adding it to a kernel that waits for another stream
  *    keeps the wait.
@@ -860,6 +868,12 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_GraphCaptureKeepsLaunchDescriptor) {
   REQUIRE(baselineDump.size() > 1);
   REQUIRE(baselineDump[1].rfind("prefetch[0]: ", 0) == 0);
   REQUIRE(aqllog::FieldValue(baselineDump[1], "mode=").value_or(0) != 0);
+  // The half-region stream launch's descriptor, which must differ from the full one.
+  const std::vector<std::string> halfBaseline = DispatchLines(log, kStreamHalfRegionWorkgroup);
+  REQUIRE(halfBaseline.size() == 1);
+  const std::vector<std::string> halfBaselineDump = LaunchDescriptorDump(log, halfBaseline[0]);
+  REQUIRE(halfBaselineDump.size() == baselineDump.size());
+  REQUIRE(halfBaselineDump != baselineDump);
 
   std::set<uint64_t> pointers;
   size_t replays = 0;
@@ -871,7 +885,8 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_GraphCaptureKeepsLaunchDescriptor) {
               kDispatchWithLaunchDescriptor);
       const uint64_t pointer = LaunchDescriptorPointer(line).value_or(0);
       REQUIRE(pointer != 0);
-      REQUIRE(LaunchDescriptorDump(log, line) == baselineDump);
+      REQUIRE(LaunchDescriptorDump(log, line) ==
+              (workgroup == kGraphHalfRegionWorkgroup ? halfBaselineDump : baselineDump));
       pointers.insert(pointer);
     }
   }
