@@ -14,6 +14,7 @@ Run with:  python3 -m unittest discover -s projects/amdsmi/tests/amdsmi_build
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import sys
 import tempfile
@@ -310,6 +311,59 @@ class InstallClangTests(unittest.TestCase):
         self._install().assert_called_once()
 
 
+class CheckHardeningFlagsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.build = Path(self.tmpdir.name)
+
+    def _check(self, entries=None) -> str:
+        """Run the check; return its log, or raise what it raises."""
+        if entries is not None:
+            database = self.build / "compile_commands.json"
+            database.write_text(json.dumps(entries), encoding="utf-8")
+        try:
+            rab.check_hardening_flags(self.build, self.build / "logs")
+        finally:
+            log = self.build / "logs" / "check-hardening-flags.log"
+            self.log = log.read_text(encoding="utf-8") if log.exists() else ""
+        return self.log
+
+    def _entries(self, command):
+        return [
+            {"file": "/src/projects/amdsmi/src/amd_smi/amd_smi_utils.cc", "command": "c++ -c"},
+            {"file": "/src/projects/amdsmi/src/amd_smi/amd_smi.cc", "command": command},
+        ]
+
+    def test_passes_with_the_stack_protector(self):
+        log = self._check(self._entries("g++ -O2 -fstack-protector-all -Wcast-align -c x.cc"))
+        self.assertTrue(log.startswith("OK"))
+
+    def test_fails_without_it(self):
+        # What GCC builds compiled with while each flag had its own export, plus
+        # the weaker -fstack-protector-strong that distro flags often add.
+        with self.assertRaises(rab.CommandError):
+            self._check(
+                self._entries("g++ -fstack-protector-strong -Werror=stringop-overflow -c x.cc")
+            )
+        self.assertIn("no -fstack-protector-all", self.log)
+
+    def test_fails_without_amd_smi_cc_or_a_compile_database(self):
+        with self.assertRaises(rab.CommandError):
+            self._check()
+        self.assertIn("cannot read", self.log)
+        with self.assertRaises(rab.CommandError):
+            self._check([])
+        self.assertIn("no entry for src/amd_smi/amd_smi.cc", self.log)
+
+    def test_reads_the_arguments_form(self):
+        entry = {
+            "file": "/src/src/amd_smi/amd_smi.cc",
+            "arguments": ["c++", "-fstack-protector-all"],
+        }
+        self.assertTrue(self._check([entry]).startswith("OK"))
+
+
 class SummarizeTests(unittest.TestCase):
     def test_pass_case(self):
         with tempfile.TemporaryDirectory() as td:
@@ -389,7 +443,7 @@ class SummarizeTests(unittest.TestCase):
 
 
 class BuildWheelTests(unittest.TestCase):
-    def _build_commands(self, version_info, setuptools_major=84):
+    def _build_commands(self, version_info, setuptools_major=84, check_error=None):
         tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(tmpdir.cleanup)
         tmp = Path(tmpdir.name)
@@ -413,13 +467,19 @@ class BuildWheelTests(unittest.TestCase):
             upgrade_from=None,
             python_interpreters=None,
         )
-        commands = {}
+        commands = self.commands = {}
 
         def record(cmd, *, name, **_kwargs):
             commands[name] = list(cmd)
 
+        def check(build_dir, _log_dir):
+            commands["check-hardening-flags"] = [str(build_dir)]
+            if check_error:
+                raise check_error
+
         for patcher in (
             mock.patch.object(rab, "run_command", record),
+            mock.patch.object(rab, "check_hardening_flags", check),
             mock.patch.object(rab, "_mark_safe_git_dir"),
             mock.patch.object(rab, "setuptools_major", return_value=setuptools_major),
             mock.patch.object(rab, "sys", SimpleNamespace(version_info=version_info)),
@@ -428,6 +488,18 @@ class BuildWheelTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         rab.build_amdsmi(cfg)
         return commands
+
+    def test_build_checks_the_hardening_flags_between_configure_and_make(self):
+        names = list(self._build_commands((3, 12, 0)))
+        self.assertLess(names.index("cmake-configure"), names.index("check-hardening-flags"))
+        self.assertLess(names.index("check-hardening-flags"), names.index("make"))
+
+    def test_build_stops_when_the_hardening_check_fails(self):
+        error = rab.CommandError("check-hardening-flags", ["check_hardening_flags"], 1, Path("x"))
+        with self.assertRaises(rab.CommandError):
+            self._build_commands((3, 12, 0), check_error=error)
+        self.assertIn("check-hardening-flags", self.commands)
+        self.assertNotIn("make", self.commands)
 
     def test_wheel_build_uses_new_enough_installed_setuptools(self):
         wheel_cmd = self._build_commands((3, 12, 0), setuptools_major=84)["python-wheel"]

@@ -187,6 +187,7 @@ _bootstrap_python()
 
 import argparse
 import datetime as _dt
+import json
 import os
 import shutil
 import subprocess
@@ -825,6 +826,37 @@ def _mark_safe_git_dir(path: Path) -> None:
     )
 
 
+def check_hardening_flags(build_dir: Path, log_dir: Path) -> None:
+    """Fail when -fstack-protector-all is missing from amd_smi.cc's compile line.
+
+    help_package.cmake once exported each hardening flag with its own
+    set(... PARENT_SCOPE), so GCC builds kept only the last flag, and they
+    still built and passed every test.
+    """
+    database = build_dir / "compile_commands.json"
+    try:
+        entries = json.loads(database.read_text(encoding="utf-8"))
+        problem = "no entry for src/amd_smi/amd_smi.cc"
+    except (OSError, ValueError) as exc:
+        entries = []
+        problem = f"cannot read {database}: {exc}"
+    command = next(
+        (
+            e.get("command") or " ".join(e.get("arguments", []))
+            for e in entries
+            if str(e.get("file", "")).endswith("src/amd_smi/amd_smi.cc")
+        ),
+        None,
+    )
+    if command is not None:
+        problem = "" if "-fstack-protector-all" in command.split() else "no -fstack-protector-all"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / "check-hardening-flags.log"
+    log_path.write_text(f"{problem or 'OK'}\namd_smi.cc: {command}\n", encoding="utf-8")
+    if problem:
+        raise CommandError("check-hardening-flags", ["check_hardening_flags"], 1, log_path)
+
+
 def build_amdsmi(cfg: "RunnerConfig") -> None:
     if cfg.build_dir.exists():
         shutil.rmtree(cfg.build_dir)
@@ -855,6 +887,8 @@ def build_amdsmi(cfg: "RunnerConfig") -> None:
         env=env,
         log_dir=cfg.log_dir,
     )
+
+    check_hardening_flags(cfg.build_dir, cfg.log_dir)
 
     run_command(
         ["make", "-j", str(cfg.jobs)],
