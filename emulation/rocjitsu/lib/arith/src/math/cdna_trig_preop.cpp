@@ -9,6 +9,7 @@
 #include "fp/float_output.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_math.h"
+#include "rj_cpu/rj_cpu.h"
 #include <stdint.h>
 
 namespace {
@@ -60,7 +61,6 @@ uint64_t encode(uint64_t value, int scale) {
 template <int Lanes, bool Gfx1250, typename Mask>
 int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const uint32_t *const *a,
         const uint32_t *const *b) {
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
   constexpr uint64_t controls =
       RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP;
   constexpr uint64_t fp = RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_IEEE_MODE |
@@ -69,7 +69,7 @@ int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
   if (int error = validate(flags, mode & ~controls, fp)) {
     return error;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (!exec_mask) {
@@ -83,14 +83,14 @@ int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
   const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
 
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     cdna_preop_x86_64_v4(Lanes, a[1], b[0], chunks, omod, rounding, mode & RJ_ARITH_ALU_CLAMP,
                          exec_mask, d);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     cdna_preop_x86_64_v3(Lanes, a[1], b[0], chunks, omod, rounding, mode & RJ_ARITH_ALU_CLAMP,
                          exec_mask, d);
     return RJ_ARITH_SUCCESS;

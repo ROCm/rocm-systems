@@ -4,6 +4,7 @@
 // Public FP64 MFMA dispatch for retained observation, layout and aliasing fixtures.
 #pragma once
 
+#include "rj_cpu/rj_cpu.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_dense_matrix_exec.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -25,7 +26,7 @@ inline void execute_mfma_f64_shape(amdgpu::ComputeUnitCore &cu, uint32_t m, uint
   const bool cdna4 = cu.arch() == rocjitsu::IsaFamily::Cdna4;
   uint64_t flags = cu.arithmetic_flags();
   if (util::force_scalar()) {
-    flags &= ~RJ_ARITH_CPU_MASK;
+    flags &= ~RJ_CPU_LEVEL_MASK;
   }
   const uint64_t controls = cdna4 ? (uint64_t(neg) | (uint64_t(cbsz) << 3)) : uint64_t(neg);
   // Pass nullopt or the value directly, avoiding GCC 13's optional-copy false positive.

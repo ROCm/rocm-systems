@@ -9,6 +9,7 @@
 #include "register/dpp.h"
 #include "common/validation.h"
 #include "rj_arith/detail/rj_arith_register.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -20,13 +21,13 @@ void dpp8_source(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
   uint32_t selectors = uint32_t(instruction_flags >> RJ_ARITH_DPP8_SELECT_SHIFT);
   bool fi = (instruction_flags & RJ_ARITH_DPP_FI) != 0;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     dpp8_x86_64_v4(exec_mask, selectors, fi, out, a);
     return;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     dpp8_x86_64_v3(exec_mask, selectors, fi, out, a);
     return;
   }
@@ -72,12 +73,12 @@ uint32_t dpp16_source(uint64_t flags, uint32_t exec_mask, uint64_t instruction_f
   bool fi = (instruction_flags & RJ_ARITH_DPP_FI) != 0;
   uint32_t readable = 0;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     readable = dpp16_x86_64_v4(exec_mask, ctrl, valid_row, fi, out, a);
   } else
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-      if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+      if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     readable = dpp16_x86_64_v3(exec_mask, ctrl, valid_row, fi, out, a);
   } else
 #endif

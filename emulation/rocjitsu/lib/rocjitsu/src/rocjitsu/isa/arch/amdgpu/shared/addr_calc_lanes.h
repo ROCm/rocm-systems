@@ -22,12 +22,9 @@
 ///   Level 2  the scalar bodies, which are the loop above, and AVX2 bodies
 ///   Level 3  EXEC bits as lane masks
 ///
-/// Inactive lanes are written as 0 instead of skipped: the AVX2 bodies load
-/// every lane and clear the inactive ones with an AND, which costs less than
-/// testing EXEC per lane or a masked store. Writing 0 matches skipping because
-/// every caller passes a freshly constructed VectorMemState, whose
-/// per_lane_addr is value-initialized. The scalar bodies write 0 as well, so
-/// the two are interchangeable slot for slot.
+/// Inactive lanes in @p out are left untouched: full-wave EXEC skips masking
+/// altogether, and partial EXEC blends active results over the existing slots
+/// in @p out. Scalar and AVX2 bodies match slot for slot.
 ///
 /// The AVX2 bodies need a constant wave size to unroll; other wave sizes and
 /// hosts without AVX2 run the scalar body.
@@ -82,10 +79,10 @@ constexpr uint64_t wave_lanes(uint32_t wf_size) {
 } // namespace detail
 
 // ---------------------------------------------------------------------------
-// Level 1: the forms callers use. Each writes out[0, wf_size).
+// Level 1: the forms callers use. Each updates active lanes in out[0, wf_size).
 // ---------------------------------------------------------------------------
 
-/// @brief out[l] = bias + offsets[l] (zero-extended) for lanes in @p exec, 0 for the others.
+/// @brief out[l] = bias + offsets[l] (zero-extended) for lanes in @p exec; inactive lanes kept.
 inline void lane_addresses_u32(std::span<const uint32_t> offsets, uint64_t exec, uint32_t wf_size,
                                uint64_t bias, uint64_t *out) {
   assert(offsets.size() >= wf_size);
@@ -98,7 +95,7 @@ inline void lane_addresses_u32(std::span<const uint32_t> offsets, uint64_t exec,
   detail::lane_addresses_u32_scalar(offsets.data(), exec, wf_size, bias, out);
 }
 
-/// @brief out[l] = bias + int32(offsets[l]) * scale for lanes in @p exec, 0 for the others.
+/// @brief out[l] = bias + int32(offsets[l]) * scale for lanes in @p exec; inactive lanes kept.
 /// @details The offset is sign-extended before it is scaled, so the multiply is signed.
 inline void lane_addresses_s32(std::span<const uint32_t> offsets, uint64_t exec, uint32_t wf_size,
                                uint64_t bias, uint32_t scale, uint64_t *out) {
@@ -113,7 +110,7 @@ inline void lane_addresses_s32(std::span<const uint32_t> offsets, uint64_t exec,
   detail::lane_addresses_s32_scalar(offsets.data(), exec, wf_size, bias, scale, out);
 }
 
-/// @brief out[l] = bias + (hi[l] << 32 | lo[l]) for lanes in @p exec, 0 for the others.
+/// @brief out[l] = bias + (hi[l] << 32 | lo[l]) for lanes in @p exec; inactive lanes kept.
 inline void lane_addresses_u64(std::span<const uint32_t> lo, std::span<const uint32_t> hi,
                                uint64_t exec, uint32_t wf_size, uint64_t bias, uint64_t *out) {
   assert(lo.size() >= wf_size && hi.size() >= wf_size);
@@ -155,21 +152,25 @@ inline bool lane_active(uint64_t exec, uint32_t lane) { return (exec >> lane) & 
 inline void lane_addresses_u32_scalar(const uint32_t *offsets, uint64_t exec, uint32_t wf_size,
                                       uint64_t bias, uint64_t *out) {
   for (uint32_t lane = 0; lane < wf_size; ++lane)
-    out[lane] = lane_active(exec, lane) ? bias + offsets[lane] : 0;
+    if (lane_active(exec, lane))
+      out[lane] = bias + offsets[lane];
 }
 
 inline void lane_addresses_s32_scalar(const uint32_t *offsets, uint64_t exec, uint32_t wf_size,
                                       uint64_t bias, uint32_t scale, uint64_t *out) {
   for (uint32_t lane = 0; lane < wf_size; ++lane) {
+    if (!lane_active(exec, lane))
+      continue;
     const int64_t offset = int64_t{static_cast<int32_t>(offsets[lane])} * scale;
-    out[lane] = lane_active(exec, lane) ? bias + static_cast<uint64_t>(offset) : 0;
+    out[lane] = bias + static_cast<uint64_t>(offset);
   }
 }
 
 inline void lane_addresses_u64_scalar(const uint32_t *lo, const uint32_t *hi, uint64_t exec,
                                       uint32_t wf_size, uint64_t bias, uint64_t *out) {
   for (uint32_t lane = 0; lane < wf_size; ++lane)
-    out[lane] = lane_active(exec, lane) ? bias + (uint64_t{hi[lane]} << 32 | lo[lane]) : 0;
+    if (lane_active(exec, lane))
+      out[lane] = bias + (uint64_t{hi[lane]} << 32 | lo[lane]);
 }
 
 inline uint64_t lanes_in_window_scalar(const uint64_t *addresses, uint64_t lanes, uint32_t wf_size,
@@ -217,6 +218,11 @@ inline void store4(uint64_t *out, __m256i value) {
   _mm256_storeu_si256(reinterpret_cast<__m256i *>(out), value);
 }
 
+inline void store4_masked(uint64_t *out, __m256i value, __m256i mask) {
+  const __m256i prev = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(out));
+  store4(out, _mm256_blendv_epi8(prev, value, mask));
+}
+
 // ---------------------------------------------------------------------------
 // Level 2: AVX2 bodies, four 64-bit lanes per vector.
 // ---------------------------------------------------------------------------
@@ -224,12 +230,21 @@ inline void store4(uint64_t *out, __m256i value) {
 template <uint32_t WF>
 void lane_addresses_u32_avx2(const uint32_t *offsets, uint64_t exec, uint64_t bias, uint64_t *out) {
   static_assert(WF % 4 == 0 && WF <= 64);
-  const __m256i vexec = _mm256_set1_epi64x(static_cast<long long>(exec));
+  const uint64_t active = exec & wave_lanes(WF);
+  if (!active)
+    return;
   const __m256i vbias = _mm256_set1_epi64x(static_cast<long long>(bias));
+  if (active == wave_lanes(WF)) {
+#pragma GCC unroll 16
+    for (uint32_t lane = 0; lane < WF; lane += 4)
+      store4(out + lane, _mm256_add_epi64(_mm256_cvtepu32_epi64(load4(offsets + lane)), vbias));
+    return;
+  }
+  const __m256i vexec = _mm256_set1_epi64x(static_cast<long long>(active));
 #pragma GCC unroll 16
   for (uint32_t lane = 0; lane < WF; lane += 4) {
     const __m256i sum = _mm256_add_epi64(_mm256_cvtepu32_epi64(load4(offsets + lane)), vbias);
-    store4(out + lane, _mm256_and_si256(sum, lane_mask4(vexec, lane)));
+    store4_masked(out + lane, sum, lane_mask4(vexec, lane));
   }
 }
 
@@ -237,16 +252,26 @@ template <uint32_t WF>
 void lane_addresses_s32_avx2(const uint32_t *offsets, uint64_t exec, uint64_t bias, uint32_t scale,
                              uint64_t *out) {
   static_assert(WF % 4 == 0 && WF <= 64);
-  const __m256i vexec = _mm256_set1_epi64x(static_cast<long long>(exec));
+  const uint64_t active = exec & wave_lanes(WF);
+  if (!active)
+    return;
   const __m256i vbias = _mm256_set1_epi64x(static_cast<long long>(bias));
   const __m256i vscale = _mm256_set1_epi64x(scale);
+  if (active == wave_lanes(WF)) {
+#pragma GCC unroll 16
+    for (uint32_t lane = 0; lane < WF; lane += 4) {
+      // VPMULDQ multiplies the low 32 bits of each element as signed values, so
+      // the product is int32(offset) * scale widened, as the scalar body forms it.
+      const __m256i offset = _mm256_mul_epi32(_mm256_cvtepu32_epi64(load4(offsets + lane)), vscale);
+      store4(out + lane, _mm256_add_epi64(offset, vbias));
+    }
+    return;
+  }
+  const __m256i vexec = _mm256_set1_epi64x(static_cast<long long>(active));
 #pragma GCC unroll 16
   for (uint32_t lane = 0; lane < WF; lane += 4) {
-    // VPMULDQ multiplies the low 32 bits of each element as signed values, so
-    // the product is int32(offset) * scale widened, as the scalar body forms it.
     const __m256i offset = _mm256_mul_epi32(_mm256_cvtepu32_epi64(load4(offsets + lane)), vscale);
-    const __m256i sum = _mm256_add_epi64(offset, vbias);
-    store4(out + lane, _mm256_and_si256(sum, lane_mask4(vexec, lane)));
+    store4_masked(out + lane, _mm256_add_epi64(offset, vbias), lane_mask4(vexec, lane));
   }
 }
 
@@ -254,21 +279,37 @@ template <uint32_t WF>
 void lane_addresses_u64_avx2(const uint32_t *lo, const uint32_t *hi, uint64_t exec, uint64_t bias,
                              uint64_t *out) {
   static_assert(WF % 8 == 0 && WF <= 64);
-  const __m256i vexec = _mm256_set1_epi64x(static_cast<long long>(exec));
+  const uint64_t active = exec & wave_lanes(WF);
+  if (!active)
+    return;
   const __m256i vbias = _mm256_set1_epi64x(static_cast<long long>(bias));
+  if (active == wave_lanes(WF)) {
+#pragma GCC unroll 8
+    for (uint32_t lane = 0; lane < WF; lane += 8) {
+      const __m256i l = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(lo + lane));
+      const __m256i h = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(hi + lane));
+      // Interleaving within 128-bit halves pairs lanes {0,1,4,5} and {2,3,6,7};
+      // the cross-half permutes put them back in lane order.
+      const __m256i even = _mm256_unpacklo_epi32(l, h);
+      const __m256i odd = _mm256_unpackhi_epi32(l, h);
+      const __m256i first = _mm256_permute2x128_si256(even, odd, 0x20);
+      const __m256i second = _mm256_permute2x128_si256(even, odd, 0x31);
+      store4(out + lane, _mm256_add_epi64(first, vbias));
+      store4(out + lane + 4, _mm256_add_epi64(second, vbias));
+    }
+    return;
+  }
+  const __m256i vexec = _mm256_set1_epi64x(static_cast<long long>(active));
 #pragma GCC unroll 8
   for (uint32_t lane = 0; lane < WF; lane += 8) {
     const __m256i l = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(lo + lane));
     const __m256i h = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(hi + lane));
-    // Interleaving within 128-bit halves pairs lanes {0,1,4,5} and {2,3,6,7};
-    // the cross-half permutes put them back in lane order.
     const __m256i even = _mm256_unpacklo_epi32(l, h);
     const __m256i odd = _mm256_unpackhi_epi32(l, h);
     const __m256i first = _mm256_permute2x128_si256(even, odd, 0x20);
     const __m256i second = _mm256_permute2x128_si256(even, odd, 0x31);
-    store4(out + lane, _mm256_and_si256(_mm256_add_epi64(first, vbias), lane_mask4(vexec, lane)));
-    store4(out + lane + 4,
-           _mm256_and_si256(_mm256_add_epi64(second, vbias), lane_mask4(vexec, lane + 4)));
+    store4_masked(out + lane, _mm256_add_epi64(first, vbias), lane_mask4(vexec, lane));
+    store4_masked(out + lane + 4, _mm256_add_epi64(second, vbias), lane_mask4(vexec, lane + 4));
   }
 }
 

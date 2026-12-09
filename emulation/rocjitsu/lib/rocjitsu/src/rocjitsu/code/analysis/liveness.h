@@ -18,7 +18,7 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/register_set.h"
 #include "rocjitsu/result.h"
-#include "rocjitsu/vm/amdgpu/vgpr_msb.h"
+#include "rocjitsu/vm/amdgpu/cu/vgpr_msb.h"
 
 #include <cstdint>
 #include <memory>
@@ -85,10 +85,13 @@ struct AdditionalRegisterUse {
 /// All four sets are ordinary-register-only; special singletons are projected
 /// out of each instruction's def/use before the transfer function runs.
 struct BlockLiveness {
-  RegisterSet live_in;
-  RegisterSet live_out;
-  RegisterSet gen;
-  RegisterSet kill;
+  // Align hot worklist fields without padding every RegisterSet in maps or events.
+  // This costs 32 bytes per block and keeps aligned 32-byte loads inside one cache line during
+  // repeated updates.
+  alignas(32) RegisterSet live_in;
+  alignas(32) RegisterSet live_out;
+  alignas(32) RegisterSet gen;
+  alignas(32) RegisterSet kill;
 };
 
 /// @brief Optional controls for liveness construction.

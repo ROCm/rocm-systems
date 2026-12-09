@@ -61,6 +61,10 @@ public:
   /// @brief Aperture onto that memory. Must be a power of two; derive it with
   /// @ref gpu_pci_spec_from_config rather than leaving it unset.
   uint64_t vram_aperture_bytes = 0;
+  /// @brief How the device reaches the aperture: mapped wherever the host
+  /// supports it, unless a caller asks for file access. A device that goes by
+  /// file offset presents a memory BAR that traps rather than one a VMM maps.
+  VramStore::Access vram_access = VramStore::kDefaultAccess;
   uint64_t doorbell_aperture_bytes = 0; ///< Doorbell aperture size.
   uint64_t register_aperture_bytes = 0; ///< Register aperture size.
   /// @brief The blocks this device publishes to a guest driver.

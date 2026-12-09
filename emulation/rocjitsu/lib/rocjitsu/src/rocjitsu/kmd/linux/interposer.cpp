@@ -50,6 +50,7 @@ RJ_DIAGNOSTIC_POP
 #include "util/dynamic_loader.h"
 #include "util/log.h"
 
+#include "rocjitsu/base/procmap_query.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -88,6 +89,7 @@ RJ_DIAGNOSTIC_POP
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/shm.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -296,13 +298,18 @@ std::optional<int> open_proc_maps_snapshot(const char *path, int flags) {
   return snapshot;
 }
 
-/// @brief Connect to the daemon for this invocation's per-PID runtime directory.
-/// @details Connects to <runtime_dir>/daemon.sock. Only when that per-PID
-/// directory does not exist (attach / daemon-only clients that share the
-/// well-known location) does it fall back to rpc_default_socket_path(). The
-/// fallback is gated on dir-absence rather than connect-failure so a daemon-mode
-/// app is never silently cross-connected to an unrelated daemon at the shared
-/// well-known socket if its own daemon's socket is transiently unavailable.
+bool require_selected_daemon() {
+  const char *require_selected = getenv(rocjitsu::kRpcRequireSelectedDaemonEnv);
+  return require_selected && *require_selected && std::string_view(require_selected) != "0";
+}
+
+/// @brief Connect to the daemon for this invocation's resolved runtime directory.
+/// @details Connects to <runtime_dir>/daemon.sock. Only when that directory does
+/// not exist (legacy attach / daemon-only clients that share the well-known
+/// location) does it fall back to rpc_default_socket_path(). The fallback is
+/// gated on dir-absence rather than connect-failure so a daemon-mode app is
+/// never silently cross-connected to an unrelated daemon at the shared well-known
+/// socket if its own daemon's socket is transiently unavailable.
 int connect_to_daemon(const std::string &runtime_dir) {
   int sock = try_connect(runtime_dir + "/daemon.sock");
   if (sock >= 0) {
@@ -323,7 +330,7 @@ int connect_to_daemon(const std::string &runtime_dir) {
   // cross-connected to an unrelated daemon at the shared socket.
   const bool dir_absent = rocjitsu::libc_passthrough().access(runtime_dir.c_str(), F_OK) != 0 &&
                           (errno == ENOENT || errno == ENOTDIR);
-  if (dir_absent) {
+  if (dir_absent && !require_selected_daemon()) {
     return try_connect(rocjitsu::rpc_default_socket_path());
   }
   errno = connect_errno;
@@ -539,8 +546,11 @@ public:
     // Prefer the dir the launcher exported before execvp: every descendant
     // (including grandchildren spawned through wrappers like ctest, whose PID
     // differs from the launcher's) inherits the exact directory holding
-    // config_path/daemon.sock. Fall back to this process's PID-scoped default for
-    // attach mode, where no launcher set the variable.
+    // config_path/daemon.sock. Attach mode uses the same variable to name the
+    // selected daemon runtime directory and sets ROCJITSU_REQUIRE_SELECTED_DAEMON
+    // so that selection cannot fall back to the default daemon after validation.
+    // Fall back to this process's PID-scoped default only when no launcher set the
+    // variable.
     // Assigned before resolve() (which flips real().ready() true, the gate every
     // interposed entry point checks) so no reader can observe an empty value.
     // Treat an unset OR empty $ROCJITSU_INVOCATION_DIR as "no launcher dir": an
@@ -749,7 +759,8 @@ public:
   /// @details As an LD_PRELOAD library, librocjitsu.so can be finalized before HIP
   /// and ROCR. If they still hold app-facing KFD descriptors, this request stays
   /// pending and the VM is kept alive; their later close paths complete it. If the
-  /// simulator is already idle, this tears the VM down now.
+  /// simulator is already idle, this tears the VM down now unless statistics
+  /// export still needs the exit status from finish_local_statistics().
   void request_local_vm_shutdown() {
     retry_failed_local_vms();
     // Declared before the lock so it is destroyed AFTER the lock is dropped; see
@@ -760,6 +771,40 @@ public:
       shutdown_requested_ = true;
       doomed = shutdown_local_vm_if_idle_locked();
     }
+  }
+
+  /// @brief Finish local statistics after the application and runtime finalizers.
+  /// @details Runtime finalizers can submit a final barrier, so the early DSO
+  /// shutdown request must leave the engine running while client references
+  /// remain. This process-exit callback runs after those finalizers, closes any
+  /// leaked clients, and joins every statistics producer before exporting.
+  void finish_local_statistics(int exit_status) {
+    // The main thread's fallback TLS caches may already have been destroyed.
+    const rocjitsu::amdgpu::LegacyAddressSpace::ScopedPteCache translation_cache;
+    const SimulatedKfd::ScopedIngressCache ingress_cache;
+    const rocjitsu::amdgpu::GpuVmAccessBatchGuard::ScopedCache execution_cache;
+    std::shared_ptr<rj_vm_t> vm;
+    std::optional<pthread_t> thread;
+    {
+      std::lock_guard lock(init_mutex_);
+      if (!local_vm_ || !local_vm_->vm->statistics())
+        return;
+      shutdown_requested_ = true;
+      vm = local_vm_;
+      thread = std::exchange(local_vm_thread_, std::nullopt);
+    }
+    if (exit_status != 0)
+      vm->vm->statistics()->value.mark_incomplete();
+    rocjitsu::request_vm_shutdown(vm.get(), "local process shutdown");
+    if (thread)
+      pthread_join(*thread, nullptr);
+    if (rj_vm_close_all_devices(vm.get()) != ROCJITSU_STATUS_SUCCESS)
+      vm->vm->statistics()->value.mark_incomplete();
+    for (uint32_t gpu = 0; gpu < vm->vm->num_socs(); ++gpu) {
+      vm->vm->soc(gpu)->mark_statistics_incomplete_if_pending();
+      vm->vm->soc(gpu)->release_vm_resources();
+    }
+    vm->vm->finish_statistics();
   }
 
   /// @brief Create-if-needed and open the local backend as ONE atomic operation.
@@ -2617,7 +2662,7 @@ public:
           }
           assert_not_engine_thread();
           if (local_vm_thread_) {
-            rj_vm_request_exit(vm, "interposer VM destruction");
+            rocjitsu::request_vm_shutdown(vm, "interposer VM destruction");
             pthread_join(*local_vm_thread_, nullptr);
             local_vm_thread_.reset();
           }
@@ -3392,7 +3437,16 @@ public:
     }
     // The private fd survives a concurrent GEM_CLOSE. Finish the host syscall
     // outside fd_mutex_ so SVM publication can take the driver locks first.
-    return with_mapping([&] {
+    size_t extent = size;
+    if (flags & MAP_FIXED) {
+      const auto mapped =
+          backing->use([&](int fd) { return rocjitsu::fixed_mapping_extent(size, flags, fd); });
+      if (!mapped) {
+        return MAP_FAILED;
+      }
+      extent = mapped->length;
+    }
+    return with_mapping(extent, [&] {
       return backing->use([&](int fd) {
         // A PRIME import maps its BO backing, not the synthetic DRM file used
         // to select it. Keep dump advice in the same host mapping lock scope
@@ -4209,7 +4263,9 @@ private:
 
   /// @brief Tear the local backend down iff a shutdown was requested and no
   /// app-facing KFD reference remains. Caller holds init_mutex_.
-  /// @details Two steps, both under init_mutex_, and that is the whole algorithm:
+  /// @details Statistics-enabled VMs remain owned until the late process-exit
+  /// callback can record the actual exit status. Other backends use two steps,
+  /// both under init_mutex_:
   ///
   ///   1. If not idle, return. The DSO finalizer reaches here while HIP/ROCr may
   ///      still hold KFD descriptors; their later closes call back in through
@@ -4230,6 +4286,12 @@ private:
       return doomed;
     }
     if (!local_driver_is_idle_locked()) {
+      return doomed;
+    }
+    // Closing the last device descriptor does not establish successful process
+    // completion. Keep both owners until finish_local_statistics sees the exit
+    // status; returning close_status alone would wait for a still-owned VM.
+    if (local_vm_ && local_vm_->vm->statistics()) {
       return doomed;
     }
 
@@ -4274,7 +4336,7 @@ private:
   /// without joining a thread that no longer exists there.
   std::optional<pthread_t> local_vm_thread_;
   /// @brief Set once the interposer DSO finalizer has requested process-exit
-  /// shutdown; the VM is torn down as soon as it is also idle.
+  /// shutdown; idle teardown waits for the exit status when statistics are enabled.
   bool shutdown_requested_ = false;
   /// @brief Reference count the published driver had before any application
   /// reference existed. Written by publish_local_driver_locked(), read by
@@ -4541,15 +4603,43 @@ private:
 };
 
 // Storage for the singleton is explicitly shut down (rj_interposer_shutdown →
-// request_local_vm_shutdown, which stops and joins the engine once idle) but never
-// destructed. Aligned raw storage keeps interposed libc entry points from reaching
-// a destroyed context during late process teardown, while the phase-aware shutdown
-// still gives the local VM engine thread a bounded, joined lifetime.
+// request_local_vm_shutdown, or finish_local_statistics when export needs the exit
+// status) but never destructed. Aligned raw storage keeps interposed libc entry
+// points from reaching a destroyed context during late process teardown, while
+// shutdown still gives the local VM engine thread a bounded, joined lifetime.
 alignas(16) uint8_t InterposerContext::storage_[sizeof(InterposerContext)];
 InterposerContext &InterposerContext::ctx =
     *reinterpret_cast<InterposerContext *>(InterposerContext::storage_);
 
-__attribute__((constructor)) static void init_interposer() { InterposerContext::init(); }
+__attribute__((constructor)) static void init_interposer() {
+  InterposerContext::init();
+  // The interposer installs process-lifetime callbacks, including signal handlers
+  // and on_exit, which cannot follow a client's dlclose. Retain their code and
+  // state even when a C API client loads the default library with RTLD_LOCAL.
+  // Unloadable embedding builds omit this interposer entirely.
+  Dl_info self{};
+  if (!::dladdr(reinterpret_cast<void *>(&init_interposer), &self)) {
+    util::Logger::warn("cannot locate the interposer for process-exit finalization");
+    return;
+  }
+  void *pinned = ::dlopen(self.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE);
+  if (!pinned) {
+    util::Logger::warn("cannot retain the interposer for process-exit finalization");
+    return;
+  }
+  ::dlclose(pinned);
+  // Startup-loaded DSO constructors run before glibc registers rtld_fini.
+  // on_exit has no DSO association, unlike atexit/__cxa_atexit, so this callback
+  // survives our early DSO finalizer and, for preloaded execution, runs after
+  // HIP/ROCr finalization.
+  if (::on_exit(
+          [](int status, void *) {
+            if (InterposerContext::ctx.owned_by_current_process())
+              InterposerContext::ctx.finish_local_statistics(status);
+          },
+          nullptr) != 0)
+    util::Logger::warn("cannot register local statistics process-exit finalizer");
+}
 
 } // namespace
 
@@ -5229,6 +5319,12 @@ RJ_INTERPOSER_EXPORT int open(const char *path, int flags, ...) {
     if (auto remote = InterposerContext::ctx.get_or_create_remote()) {
       return remote.fd;
     }
+    if (require_selected_daemon()) {
+      if (errno == 0) {
+        errno = ENODEV;
+      }
+      return -1;
+    }
 
     // ONE combined operation under init_mutex_: creating the backend and taking the
     // application's reference on it must not be separable, or the shutdown policy
@@ -5876,9 +5972,14 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
             rocjitsu::kmd::drm_cu_active_number(gpu->simd_count, gpu->simd_per_cu);
         if (rdna_compute) {
           for (uint32_t se = 0; se < std::min(dev.num_shader_engines, 8u); ++se) {
+            // The capture supplies an active count. Assign dense logical CU IDs
+            // within each SE for drivers that count the bits in this mask.
+            uint32_t active = dev.cu_active_number / dev.num_shader_engines +
+                              (se < dev.cu_active_number % dev.num_shader_engines);
             for (uint32_t sa = 0; sa < std::min(dev.num_shader_arrays_per_engine, 2u); ++sa) {
-              dev.cu_bitmap[se % 4][sa + (se / 4) * 2] =
-                  util::mask<uint32_t>(std::min(dev.num_cu_per_sh, 32u));
+              const uint32_t count = std::min({active, dev.num_cu_per_sh, 32u});
+              dev.cu_bitmap[se % 4][sa + (se / 4) * 2] = util::mask<uint32_t>(count);
+              active -= count;
             }
           }
           dev.num_shader_visible_vgprs = major == 10 ? 1024 : 1536;
@@ -6516,7 +6617,8 @@ RJ_INTERPOSER_EXPORT int fcntl64(int fd, int cmd, ...) {
 // those calls bypass the child real-GPU refusal, local/remote KFD routing, per-file
 // DRM lease routing, and doorbell/daemon shared-memory handling. Both symbols share
 // one implementation so the two can never drift.
-static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
+static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, off_t offset,
+                       int pin_error);
 
 static void *mmap_with_dump_policy(void *addr, size_t length, int prot, int flags, int fd,
                                    off_t offset);
@@ -6536,7 +6638,8 @@ RJ_INTERPOSER_EXPORT void *mmap64(void *addr, size_t length, int prot, int flags
   return mmap_with_dump_policy(addr, length, prot, flags, fd, static_cast<off_t>(offset));
 }
 
-static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, off_t offset) {
+static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, off_t offset,
+                       int pin_error) {
   if (!InterposerContext::real().ready() || !InterposerContext::real().mmap) {
     return raw_mmap_syscall(addr, length, prot, flags, fd, offset);
   }
@@ -6586,12 +6689,13 @@ static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, o
         InterposerContext::DrmFileReservation held(InterposerContext::ctx, drm_file);
         if (static_cast<uint64_t>(offset) >= InterposerContext::kGemMmapOffsetBase) {
           return InterposerContext::ctx.mmap_gem(
-              drm_file, addr, length, prot, flags, offset, [&](auto &&bare_mapping_change) {
+              drm_file, addr, length, prot, flags, offset,
+              [&](size_t extent, auto &&bare_mapping_change) {
                 if (!(flags & MAP_FIXED) || !addr) {
                   return with_host_mapping_held(bare_mapping_change);
                 }
                 const std::array replaced{
-                    std::pair{reinterpret_cast<uint64_t>(addr), static_cast<uint64_t>(length)}};
+                    std::pair{reinterpret_cast<uint64_t>(addr), static_cast<uint64_t>(extent)}};
                 return with_svm_host_vma_update(replaced, MAP_FAILED, bare_mapping_change);
               });
         }
@@ -6671,38 +6775,47 @@ static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, o
       }
     }
   }
-  if ((flags & MAP_FIXED) && addr) {
-    if (auto driver = InterposerContext::ctx.driver()) {
-      if (auto remote = InterposerContext::ctx.remote()) {
-        const std::array replaced{
-            std::pair{reinterpret_cast<uint64_t>(addr), static_cast<uint64_t>(length)}};
-        void *mapped = MAP_FAILED;
-        remote->run_host_vma_replacement(replaced, [&] {
-          mapped =
-              driver->mmap_replacing_client_doorbell_views(addr, length, prot, flags, fd, offset);
-          return mapped != MAP_FAILED;
-        });
-        return mapped;
-      }
-      return driver->mmap_replacing_client_doorbell_views(addr, length, prot, flags, fd, offset);
-    }
-  }
-  if (!(flags & MAP_FIXED)) {
+  auto map = [&] {
     return with_host_mapping_held(
         [&] { return rocjitsu::map_memory_backing(addr, length, prot, flags, fd, offset); });
+  };
+  if (!(flags & MAP_FIXED)) {
+    return map();
   }
-  const std::array replaced{
-      std::pair{reinterpret_cast<uint64_t>(addr), static_cast<uint64_t>(length)}};
-  return with_svm_host_vma_update(replaced, MAP_FAILED, [&] {
-    return rocjitsu::map_memory_backing(addr, length, prot, flags, fd, offset);
+  auto local = InterposerContext::ctx.driver();
+  auto remote = InterposerContext::ctx.remote();
+  if (!local && !remote) {
+    return map();
+  }
+
+  // mmap_with_dump_policy keeps the file pinned through this call. The pin
+  // is mandatory when replacement depends on the backing's page size.
+  if (pin_error) {
+    errno = pin_error;
+    return MAP_FAILED;
+  }
+  const auto extent = rocjitsu::fixed_mapping_extent(length, flags, fd);
+  if (!extent) {
+    return MAP_FAILED;
+  }
+  auto replace = [&] { return local ? local->replace_client_views(addr, *extent, map) : map(); };
+  if (!remote) {
+    return replace();
+  }
+  const std::array replaced{std::pair{reinterpret_cast<uint64_t>(addr), uint64_t{extent->length}}};
+  void *mapped = MAP_FAILED;
+  remote->run_host_vma_replacement(replaced, [&] {
+    mapped = replace();
+    return mapped != MAP_FAILED;
   });
+  return mapped;
 }
 
 static void *mmap_with_dump_policy(void *addr, size_t length, int prot, int flags, int fd,
                                    off_t offset) {
   if (fd < 0 || (flags & MAP_ANONYMOUS) || !InterposerContext::real().ready() ||
       !rj_owns_interposer_state()) {
-    return mmap_impl(addr, length, prot, flags, fd, offset);
+    return mmap_impl(addr, length, prot, flags, fd, offset, 0);
   }
 
   // Pin both the file object and its simulated-driver metadata for the whole
@@ -6710,12 +6823,11 @@ static void *mmap_with_dump_policy(void *addr, size_t length, int prot, int flag
   // enters the kernel; classification must still describe the mapped file.
   const int pinned = fcntl_impl(fd, F_DUPFD_CLOEXEC, nullptr, 0);
   if (pinned < 0) {
-    // Dump advice is best effort, like madvise itself. Descriptor exhaustion
-    // must not turn an otherwise valid application mapping into a failure;
-    // without a pin, skip classification rather than inspect a reused fd.
-    return mmap_impl(addr, length, prot, flags, fd, offset);
+    // Advice can be skipped under descriptor exhaustion. Pass the error
+    // through so a fixed mapping that needs the file's extent can refuse.
+    return mmap_impl(addr, length, prot, flags, fd, offset, errno);
   }
-  void *mapped = mmap_impl(addr, length, prot, flags, pinned, offset);
+  void *mapped = mmap_impl(addr, length, prot, flags, pinned, offset, 0);
   const int mmap_errno = errno;
   if (mapped != MAP_FAILED && rocjitsu::kmd::is_device_memory_backing(pinned)) {
     // Device memory belongs in ROCr's GPU core, whose filter decides which
@@ -6760,10 +6872,86 @@ RJ_INTERPOSER_EXPORT int madvise(void *addr, size_t length, int advice) {
   return InterposerContext::real().madvise(addr, length, advice);
 }
 
+// Hugetlb VMAs can replace more than the base-page-rounded request. Transparent
+// huge pages still have base-page mapping granularity. On x86-64 the smallest
+// hugetlb mapping is 2 MiB, and its start must be aligned to that size.
+static bool may_start_hugetlb(uintptr_t address) {
+#if defined(__x86_64__)
+  return address % (2 * 1024 * 1024) == 0;
+#else
+  return address % (2 * static_cast<size_t>(::getpagesize())) == 0;
+#endif
+}
+
+static size_t host_mapping_page_size(uintptr_t address) {
+  if (!may_start_hugetlb(address)) {
+    return static_cast<size_t>(::getpagesize());
+  }
+  const int fd = syscall(SYS_openat, AT_FDCWD, "/proc/self/maps", O_RDONLY | O_CLOEXEC);
+  if (fd >= 0) {
+    struct procmap_query query {};
+    query.size = sizeof(query);
+    query.query_addr = address;
+    const int rc = syscall(SYS_ioctl, fd, PROCMAP_QUERY, &query);
+    syscall(SYS_close, fd);
+    if (rc == 0 && query.vma_page_size) {
+      return query.vma_page_size;
+    }
+  }
+  // Older kernels expose the same kernel page size in smaps. Avoid the
+  // interposed procfs paths while holding the host mapping lock.
+  const int smaps = syscall(SYS_openat, AT_FDCWD, "/proc/self/smaps", O_RDONLY | O_CLOEXEC);
+  if (smaps < 0) {
+    return 0;
+  }
+  // Only the prefix of each line is relevant. Do not allocate (including
+  // stdio buffers) here: allocator mmap can re-enter the host mapping lock.
+  char chunk[4096], prefix[128];
+  size_t used = 0;
+  size_t kib = 0;
+  bool match = false;
+  while (!kib) {
+    const auto n = syscall(SYS_read, smaps, chunk, sizeof(chunk));
+    if (n < 0 && errno == EINTR) {
+      continue;
+    }
+    if (n <= 0) {
+      break;
+    }
+    for (long i = 0; i < n; ++i) {
+      if (chunk[i] != '\n') {
+        if (used < sizeof(prefix)) {
+          prefix[used++] = chunk[i];
+        }
+        continue;
+      }
+      std::string_view line(prefix, used);
+      const char *end = prefix + used;
+      used = 0;
+      uintptr_t lo, hi;
+      auto start = std::from_chars(prefix, end, lo, 16);
+      if (start.ec == std::errc{} && start.ptr != end && *start.ptr == '-') {
+        auto stop = std::from_chars(start.ptr + 1, end, hi, 16);
+        match = stop.ec == std::errc{} && lo <= address && address < hi;
+      } else if (match && line.starts_with("KernelPageSize:")) {
+        const auto digit = line.find_first_of("0123456789");
+        if (digit != line.npos && std::from_chars(prefix + digit, end, kib).ec == std::errc{}) {
+          break;
+        }
+      }
+    }
+  }
+  syscall(SYS_close, smaps);
+  if (!kib || kib > SIZE_MAX / 1024) {
+    errno = EFAULT;
+    return 0;
+  }
+  return kib * 1024;
+}
+
 /// @brief mremap moves or resizes an existing mapping, so it can pull an
 /// identity page out from under an in-flight emulated atomic exactly as munmap
-/// and mprotect can. rocjitsu does not redirect it -- no driver mapping is
-/// reachable through it -- but it still has to be serialized.
+/// and mprotect can. Check both the source and any fixed destination.
 RJ_INTERPOSER_EXPORT void *mremap(void *old_address, size_t old_size, size_t new_size, int flags,
                                   ...) {
   void *new_address = nullptr;
@@ -6779,26 +6967,50 @@ RJ_INTERPOSER_EXPORT void *mremap(void *old_address, size_t old_size, size_t new
   if (!rj_owns_interposer_state()) {
     return InterposerContext::real().mremap(old_address, old_size, new_size, flags, new_address);
   }
+  const auto remap = [&] {
+    return InterposerContext::real().mremap(old_address, old_size, new_size, flags, new_address);
+  };
+  const size_t base_page = static_cast<size_t>(::getpagesize());
+  if (old_size && new_size && (old_size - 1) / base_page == (new_size - 1) / base_page &&
+      (flags == 0 || flags == MREMAP_MAYMOVE)) {
+    // The kernel still validates the request, but no mapping can change.
+    return with_host_mapping_held(remap);
+  }
+  const auto old_va = reinterpret_cast<uint64_t>(old_address);
+  const size_t page = host_mapping_page_size(old_va);
+  if (!page) {
+    return MAP_FAILED;
+  }
+  if (old_size > SIZE_MAX - (page - 1) || new_size > SIZE_MAX - (page - 1)) {
+    errno = EINVAL;
+    return MAP_FAILED;
+  }
+  const size_t old_rounded = ((old_size + page - 1) / page) * page;
+  const size_t new_rounded = ((new_size + page - 1) / page) * page;
   std::array<std::pair<uint64_t, uint64_t>, 2> replaced{};
+  // A clone takes its file and offset from the first VMA. Adjacent
+  // source VMAs are untouched even if the clone extends beyond that VMA.
+  replaced[0] = {old_va, old_size ? old_rounded : page};
+  if (flags & MREMAP_FIXED) {
+    replaced[1] = {reinterpret_cast<uint64_t>(new_address), new_rounded};
+  }
   return with_svm_host_vma_update(replaced, MAP_FAILED, [&] {
-    void *mapped =
-        InterposerContext::real().mremap(old_address, old_size, new_size, flags, new_address);
+    // The source could have changed since preflight. Check under the host
+    // mapping lock before letting the kernel use a different granularity.
+    if (may_start_hugetlb(old_va) && host_mapping_page_size(old_va) != page) {
+      errno = EAGAIN;
+      return MAP_FAILED;
+    }
+    void *mapped = remap();
     if (mapped != MAP_FAILED) {
-      const long page_size = ::sysconf(_SC_PAGESIZE);
-      if (page_size > 0 && new_size <= SIZE_MAX - static_cast<size_t>(page_size - 1) &&
-          old_size <= SIZE_MAX - static_cast<size_t>(page_size - 1)) {
-        const size_t page = static_cast<size_t>(page_size);
-        const size_t old_rounded = ((old_size + page - 1) / page) * page;
-        const size_t new_rounded = ((new_size + page - 1) / page) * page;
-        const auto old_va = reinterpret_cast<uint64_t>(old_address);
-        if (mapped != old_address && !(flags & kMremapDontunmapFlag)) {
+      replaced = {};
+      if (mapped != old_address) {
+        if (!(flags & kMremapDontunmapFlag)) {
           replaced[0] = {old_va, old_rounded};
-        } else if (mapped == old_address && new_rounded < old_rounded) {
-          replaced[0] = {old_va + new_rounded, old_rounded - new_rounded};
         }
-        if (mapped != old_address) {
-          replaced[1] = {reinterpret_cast<uint64_t>(mapped), new_rounded};
-        }
+        replaced[1] = {reinterpret_cast<uint64_t>(mapped), new_rounded};
+      } else if (new_rounded < old_rounded) {
+        replaced[0] = {old_va + new_rounded, old_rounded - new_rounded};
       }
     }
     return mapped;
@@ -6812,8 +7024,65 @@ RJ_INTERPOSER_EXPORT void *shmat(int shmid, const void *addr, int flags) noexcep
   if (!rj_owns_interposer_state()) {
     return InterposerContext::real().shmat(shmid, addr, flags);
   }
-  return with_host_mapping_held(
-      [&] { return InterposerContext::real().shmat(shmid, addr, flags); });
+  const auto attach = [&] { return InterposerContext::real().shmat(shmid, addr, flags); };
+  if (!addr || !(flags & SHM_REMAP)) {
+    return with_host_mapping_held(attach);
+  }
+  struct shmid_ds info {};
+  if (::shmctl(shmid, IPC_STAT, &info) != 0) {
+    return MAP_FAILED;
+  }
+  auto base = reinterpret_cast<uint64_t>(addr);
+  if (flags & SHM_RND) {
+    base -= base % static_cast<uint64_t>(SHMLBA);
+  }
+  size_t length = info.shm_segsz;
+  const auto detach = [](void *mapping) {
+    const int error = errno;
+    with_host_mapping_held([&] { return InterposerContext::real().shmdt(mapping); });
+    errno = error;
+  };
+  std::unique_ptr<void, decltype(detach)> pin(nullptr, detach);
+  if (may_start_hugetlb(base)) {
+    // IPC_STAT omits huge-page padding. Keep the probe attached through
+    // the real shmat since shm_rmid_forced can destroy a segment at last
+    // detach. Never leave a probe in the destination during replacement.
+    const auto probe = [&]() {
+      return with_host_mapping_held(
+          [&] { return InterposerContext::real().shmat(shmid, nullptr, SHM_RDONLY); });
+    };
+    void *mapping = probe();
+    if (mapping == MAP_FAILED) {
+      return MAP_FAILED;
+    }
+    pin.reset(mapping);
+    const size_t page = host_mapping_page_size(reinterpret_cast<uintptr_t>(mapping));
+    if (!page) {
+      return MAP_FAILED;
+    }
+    if (length > SIZE_MAX - (page - 1)) {
+      errno = EINVAL;
+      return MAP_FAILED;
+    }
+    length = ((length + page - 1) / page) * page;
+    const auto overlaps = [&](const void *address) {
+      const auto va = reinterpret_cast<uintptr_t>(address);
+      return (va < base ? base - va : va - base) < length;
+    };
+    if (overlaps(mapping)) {
+      void *other = probe();
+      if (other == MAP_FAILED) {
+        return MAP_FAILED;
+      }
+      pin.reset(other);
+      if (overlaps(other)) {
+        errno = EAGAIN;
+        return MAP_FAILED;
+      }
+    }
+  }
+  const std::array replaced{std::pair{base, static_cast<uint64_t>(length)}};
+  return with_svm_host_vma_update(replaced, MAP_FAILED, attach);
 }
 
 RJ_INTERPOSER_EXPORT int shmdt(const void *addr) noexcept {

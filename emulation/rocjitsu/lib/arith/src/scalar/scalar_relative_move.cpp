@@ -13,7 +13,6 @@
 #include <stdint.h>
 
 namespace {
-
 // Validate the instruction's accepted flags before operand access or output writes.
 int validate(uint64_t flags, uint64_t mode) {
   if (mode >> 32) {
@@ -39,15 +38,12 @@ uint64_t read(const uint32_t *a, uint32_t count, uint32_t base, uint32_t offset,
   }
   return value;
 }
-
 } // namespace
 
 // Read an M0-relative source register.
 // Return errors before changing outputs.
 int rj_arith_s_movrels_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                            const uint32_t *a, uint32_t a_count, uint32_t a_base, uint32_t m0) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -62,8 +58,6 @@ int rj_arith_s_movrels_b32(uint64_t flags, uint64_t instruction_flags, uint32_t 
 // Return errors before changing outputs.
 int rj_arith_s_movrels_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
                            const uint32_t *a, uint32_t a_count, uint32_t a_base, uint32_t m0) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -78,8 +72,6 @@ int rj_arith_s_movrels_b64(uint64_t flags, uint64_t instruction_flags, uint64_t 
 // Return errors before changing outputs.
 int rj_arith_s_movreld_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                            uint32_t d_count, uint32_t d_base, uint32_t m0) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -96,8 +88,6 @@ int rj_arith_s_movreld_b32(uint64_t flags, uint64_t instruction_flags, uint32_t 
 // Return errors before changing outputs.
 int rj_arith_s_movreld_b64(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint64_t a,
                            uint32_t d_count, uint32_t d_base, uint32_t m0) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -117,8 +107,6 @@ int rj_arith_s_movreld_b64(uint64_t flags, uint64_t instruction_flags, uint32_t 
 int rj_arith_s_movrelsd_2_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                               const uint32_t *a, uint32_t d_count, uint32_t a_count,
                               uint32_t d_base, uint32_t a_base, uint32_t m0) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

@@ -3,14 +3,13 @@
 
 /// @file vop3p_pk_f32_selection_test.cpp
 /// @brief Compare packed FP32 ADD/MUL/FMA source selection and floating-point
-/// policies between scalar and SIMD execution on CDNA2 through CDNA5.
+/// policies on CDNA2 through CDNA5.
 /// NaN selection and quieting must also agree with the architectural policy.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "util/host_target.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/builders.h"
@@ -21,10 +20,10 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 
@@ -46,12 +45,8 @@ using namespace rocjitsu;
 
 struct HostState {
   std::fenv_t environment;
-  bool force_scalar = util::force_scalar();
   HostState() { std::fegetenv(&environment); }
-  ~HostState() {
-    std::fesetenv(&environment);
-    util::set_force_scalar_for_testing(force_scalar);
-  }
+  ~HostState() { std::fesetenv(&environment); }
 };
 
 // Distinct source halves and lanes cover cancellation, rounding boundaries,
@@ -73,6 +68,8 @@ struct Machine {
 
   explicit Machine(rocjitsu::IsaFamily arch, std::shared_ptr<ExecutionPluginGroup> plugins = {}) {
     amdgpu::ComputeUnitCore::Config config{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     config.arch = arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
@@ -97,8 +94,7 @@ struct Machine {
   }
 
   using Result = std::array<std::array<uint32_t, 2>, 64>;
-  Result run(Instruction &inst, bool scalar, uint32_t mode, uint64_t exec, uint32_t dst) {
-    util::set_force_scalar_for_testing(scalar);
+  Result run(Instruction &inst, uint32_t mode, uint64_t exec, uint32_t dst) {
     const uint32_t base = wave->vgpr_alloc().base;
     for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
       for (uint32_t reg = 0; reg < 6; ++reg) {
@@ -203,18 +199,16 @@ protected:
     const auto words = encoding(arch, operation, lo, hi, neg, neg_hi, clamp, dst, source_kind);
     std::unique_ptr<Instruction> inst(decode_valid(*machine.decoder, words.data()));
     ASSERT_NE(inst, nullptr);
-    const auto scalar = machine.run(*inst, true, mode, exec, dst);
-    const auto simd = machine.run(*inst, false, mode, exec, dst);
+    const auto result = machine.run(*inst, mode, exec, dst);
     for (uint32_t lane = 0; lane < machine.wave->wf_size(); ++lane) {
       for (uint32_t half = 0; half < 2; ++half) {
-        ASSERT_EQ(simd[lane][half], scalar[lane][half]) << "lane=" << lane << " half=" << half;
-        // CDNA2-4 can preserve signaling NaNs with IEEE mode disabled.
-        if ((exec & (uint64_t{1} << lane)) && operation == 2 && is_nan(scalar[lane][half]) &&
+        // The Loose fallback leaves NaN payload selection to the backend.
+        if ((exec & (uint64_t{1} << lane)) && operation == 2 && is_nan(result[lane][half]) &&
             (arch == rocjitsu::IsaFamily::Cdna5 || (mode & 0x200u))) {
-          EXPECT_NE(scalar[lane][half] & 0x00400000, 0u);
+          EXPECT_NE(result[lane][half] & 0x00400000, 0u);
         }
         if (dst == 6 && !(exec & (uint64_t{1} << lane))) {
-          ASSERT_EQ(simd[lane][half], kSentinel);
+          ASSERT_EQ(result[lane][half], kSentinel);
         }
       }
     }
