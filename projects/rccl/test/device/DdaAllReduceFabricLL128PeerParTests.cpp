@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -135,10 +136,12 @@ __global__ void UnpackSlot(const uint64_t* slot, int8_t* out, size_t bytes, uint
   dda::common::ddaLL128StoreRegs<int8_t>(out + sliceByte, vr, elt, lane, flagLane);
 }
 
-// Sets count read marks to flag, as the sender columns would.
-__global__ void WriteMarks(uint64_t* marks, size_t count, uint64_t flag) {
+// Sets count read marks, word s * cols + col, to flag as the sender columns would, but column skipCol's.
+__global__ void WriteMarks(uint64_t* marks, size_t count, size_t cols, size_t skipCol, uint64_t flag) {
   for (size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < count; i += (size_t)gridDim.x * blockDim.x) {
-    __scoped_atomic_store_n(marks + i, flag, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+    if (i % cols != skipCol) {
+      __scoped_atomic_store_n(marks + i, flag, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+    }
   }
 }
 
@@ -470,43 +473,90 @@ class DdaAllReduceFabricLL128PeerPar : public DeviceTestBase {
     expectReadMarks(/*inPlace=*/true);
   }
 
-  // Runs c_ out of place, then in place on its team blocks alone, so no sender column reads a slice or marks it read.
-  // With every peer's lines already there, the team must still hold each unpack: for kSettle the kernel keeps running
-  // and sendbuff keeps my input. Once a second stream sets every mark, it finishes with the out-of-place result.
+  // Whether the kernel on stream is still running after kSettle.
+  bool holds(hipStream_t stream) {
+    const auto settled = std::chrono::steady_clock::now() + kSettle;
+    while (std::chrono::steady_clock::now() < settled) {
+      if (hipStreamQuery(stream) != hipErrorNotReady) {
+        return false;
+      }
+      std::this_thread::sleep_for(kPollStep);
+    }
+    return true;
+  }
+
+  // My sendbuff, read from side while the kernel may still run.
+  std::vector<uint8_t> sendbuffNow(hipStream_t side) {
+    std::vector<uint8_t> now(messageBytes(c_));
+    HIP_EXPECT(hipMemcpyAsync(now.data(), sendBuf_->ptr + sendOffset_, now.size(), hipMemcpyDeviceToHost, side));
+    HIP_EXPECT(hipStreamSynchronize(side));
+    return now;
+  }
+
+  // Sets, from side, every column's read mark of every slice to the call's flag but column skipCol's.
+  void markRead(hipStream_t side, size_t skipCol = SIZE_MAX) {
+    const size_t cols = (size_t)(c_.nRanks - 1);
+    const uint64_t flag = ((uint64_t)kFlag << 32) | kFlag;
+    hipLaunchKernelGGL(WriteMarks, dim3(1), dim3(256), 0, side, marks_.ptr, slices(c_.bytes) * cols, cols, skipCol,
+                       flag);
+    HIP_EXPECT(hipGetLastError());
+    HIP_EXPECT(hipStreamSynchronize(side));
+  }
+
+  // In place on the team blocks alone, after plant(): sendbuff holds until a second stream sets the marks.
   template <typename T>
-  void expectInPlaceUnpackWaitsForTheReadMarks() {
+  void expectInPlaceUnpackWaitsForTheReadMarks(const std::function<void()>& plant = [] {}) {
     expectReduced<T>();
     const std::vector<uint8_t> outOfPlace = result();
     c_.grid = (unsigned)c_.teamBlocks;
     reset(0);
-    const size_t markCount = slices(c_.bytes) * (size_t)(c_.nRanks - 1);
-    std::vector<uint8_t> input(messageBytes(c_));
+    plant();
     hipStream_t kernelStream = nullptr;
     hipStream_t sideStream = nullptr;
     HIP_CHECK(hipStreamCreateWithFlags(&kernelStream, hipStreamNonBlocking));
     HIP_CHECK(hipStreamCreateWithFlags(&sideStream, hipStreamNonBlocking));
 
     start<T>(/*inPlace=*/true, kernelStream);
-    bool early = false;
-    const auto settled = std::chrono::steady_clock::now() + kSettle;
-    while (!early && std::chrono::steady_clock::now() < settled) {
-      early = hipStreamQuery(kernelStream) != hipErrorNotReady;
-      std::this_thread::sleep_for(kPollStep);
-    }
-    HIP_EXPECT(hipMemcpyAsync(input.data(), sendBuf_->ptr + sendOffset_, input.size(), hipMemcpyDeviceToHost,
-                              sideStream));
-    HIP_EXPECT(hipStreamSynchronize(sideStream));
-    const uint64_t flag = ((uint64_t)kFlag << 32) | kFlag;
-    hipLaunchKernelGGL(WriteMarks, dim3(1), dim3(256), 0, sideStream, marks_.ptr, markCount, flag);
-    HIP_EXPECT(hipGetLastError());
-    HIP_EXPECT(hipStreamSynchronize(sideStream));
+    const bool held = holds(kernelStream);
+    const std::vector<uint8_t> input = sendbuffNow(sideStream);
+    markRead(sideStream);
     const bool finished = finishOrAbort(kernelStream, sideStream);
     HIP_CHECK(hipStreamDestroy(sideStream));
     HIP_CHECK(hipStreamDestroy(kernelStream));
-    EXPECT_FALSE(early) << "finished before any slice was marked read";
+    EXPECT_TRUE(held) << "finished before any slice was marked read";
     EXPECT_TRUE(input == send_[(size_t)c_.self]) << "unpacked over sendbuff before every column read it";
     ASSERT_TRUE(finished) << "kernel never saw the read marks";
     EXPECT_TRUE(result(/*inPlace=*/true) == outOfPlace) << "in place left the out-of-place result";
+    expectEpochAdvanced();
+  }
+
+  // In place on the team blocks alone with every mark set but the last column's: the kernel holds sendbuff, and an
+  // abort ends it with sendbuff unwritten.
+  template <typename T>
+  void expectInPlaceHoldsWithoutTheLastColumn() {
+    c_.grid = (unsigned)c_.teamBlocks;
+    reset(0);
+    hipStream_t kernelStream = nullptr;
+    hipStream_t sideStream = nullptr;
+    HIP_CHECK(hipStreamCreateWithFlags(&kernelStream, hipStreamNonBlocking));
+    HIP_CHECK(hipStreamCreateWithFlags(&sideStream, hipStreamNonBlocking));
+
+    start<T>(/*inPlace=*/true, kernelStream);
+    const bool heldBefore = holds(kernelStream);
+    markRead(sideStream, /*skipCol=*/(size_t)(c_.nRanks - 2));
+    const bool heldAfter = holds(kernelStream);
+    const std::vector<uint8_t> input = sendbuffNow(sideStream);
+    static const uint32_t raise = 1;
+    HIP_EXPECT(hipMemcpyAsync(abort_.ptr, &raise, sizeof(raise), hipMemcpyHostToDevice, sideStream));
+    HIP_EXPECT(hipStreamSynchronize(sideStream));
+    const bool ended = finishOrAbort(kernelStream, sideStream);
+    HIP_CHECK(hipStreamDestroy(sideStream));
+    HIP_CHECK(hipStreamDestroy(kernelStream));
+    EXPECT_TRUE(heldBefore) << "finished before any slice was marked read";
+    EXPECT_TRUE(heldAfter) << "unpacked with the last column's marks missing";
+    EXPECT_TRUE(input == send_[(size_t)c_.self]) << "unpacked over sendbuff before the last column read it";
+    ASSERT_TRUE(ended) << "the mark wait never saw the abort";
+    EXPECT_TRUE(result(/*inPlace=*/true) == send_[(size_t)c_.self]) << "an aborted call wrote sendbuff";
     expectEpochAdvanced();
   }
 
@@ -824,6 +874,34 @@ TEST_F(DdaAllReduceFabricLL128PeerPar, SplitSendInPlaceUnpackWaitsForTheReadMark
     const auto send = FloatMessages(c.nRanks, messageBytes(c));
     setUp(c, send, FloatRankOrderFold(send));
     expectInPlaceUnpackWaitsForTheReadMarks<float>();
+  }
+}
+
+// Neither words equal to the flag in my LL128 slot of bank 0, where other LL128 geometries store, nor the previous
+// call's marks release an unpack.
+TEST_F(DdaAllReduceFabricLL128PeerPar, SplitSendInPlaceUnpackIgnoresStaleWordsEqualToItsFlag) {
+  for (const Case& c : {kSplitCases[1], kSplitCases[3], kSplitCases[4]}) {
+    SCOPED_TRACE(Describe(c));
+    const auto send = FloatMessages(c.nRanks, messageBytes(c));
+    setUp(c, send, FloatRankOrderFold(send));
+    expectInPlaceUnpackWaitsForTheReadMarks<float>([this] {
+      const size_t count = slices(c_.bytes) * (size_t)(c_.nRanks - 1);
+      const std::vector<uint64_t> stale(count, ((uint64_t)kFlag << 32) | kFlag);
+      uint8_t* ownSlot =
+        scratch_[(size_t)c_.self].ptr + (size_t)c_.self * slotWords(c_.kind, c_.nRanks, c_.bytes) * sizeof(uint64_t);
+      HIP_CHECK(hipMemcpy(ownSlot, stale.data(), count * sizeof(uint64_t), hipMemcpyHostToDevice));
+      marks_.copyFrom(std::vector<uint64_t>(marks_.count, ((uint64_t)(kFlag - 1) << 32) | (kFlag - 1)));
+    });
+  }
+}
+
+// Every column's mark counts: without the last column's the team holds every unpack until the abort.
+TEST_F(DdaAllReduceFabricLL128PeerPar, SplitSendInPlaceUnpackWaitsForTheLastColumnOrTheAbort) {
+  for (const Case& c : {kSplitCases[1], kSplitCases[3], kSplitCases[4]}) {
+    SCOPED_TRACE(Describe(c));
+    const auto send = FloatMessages(c.nRanks, messageBytes(c));
+    setUp(c, send, FloatRankOrderFold(send));
+    expectInPlaceHoldsWithoutTheLastColumn<float>();
   }
 }
 
