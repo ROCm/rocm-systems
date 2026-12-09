@@ -10,6 +10,7 @@
 #include <cstring>
 #include <cxxabi.h>
 #include <memory>
+#include <span>
 #include <string_view>
 
 namespace rocjitsu {
@@ -18,6 +19,27 @@ namespace {
 bool in_range(const uint8_t *ptr, uint64_t size, const uint8_t *base, uint64_t range_size) {
   return ptr >= base && size <= range_size &&
          static_cast<uint64_t>(ptr - base) <= range_size - size;
+}
+
+uint64_t executable_function_size(std::string_view name, uint64_t entry, uint64_t accessible,
+                                  const uint8_t *symbols, uint32_t count, const char *strings,
+                                  uint64_t string_bytes, std::span<const Elf64_Phdr> segments) {
+  for (uint32_t i = 0; i < count; ++i) {
+    Elf64_Sym fn;
+    std::memcpy(&fn, symbols + i * sizeof(fn), sizeof(fn));
+    if (elf_symbol_type(fn.st_info) != kElfSymbolTypeFunc || !fn.st_shndx || fn.st_value != entry ||
+        !fn.st_size || fn.st_size > accessible - entry || fn.st_name >= string_bytes ||
+        string_bytes - fn.st_name <= name.size())
+      continue;
+    const char *symbol = strings + fn.st_name;
+    if (symbol[name.size()] || name != std::string_view(symbol, name.size()))
+      continue;
+    for (const auto &seg : segments)
+      if (seg.p_type == PT_LOAD && (seg.p_flags & PF_X) && entry >= seg.p_vaddr &&
+          fn.st_size <= seg.p_filesz && entry - seg.p_vaddr <= seg.p_filesz - fn.st_size)
+        return fn.st_size;
+  }
+  return 0;
 }
 
 size_t find_outer_argument_list(std::string_view text) {
@@ -59,7 +81,10 @@ size_t find_outer_argument_list(std::string_view text) {
 } // namespace
 
 std::string find_kernel_symbol(const uint8_t *kernel_object_ptr, const uint8_t *elf_base,
-                               uint64_t elf_accessible) {
+                               uint64_t elf_accessible, uint64_t entry_offset,
+                               uint64_t *function_size) {
+  if (function_size)
+    *function_size = 0;
   if (!kernel_object_ptr || !elf_base || kernel_object_ptr < elf_base) {
     return {};
   }
@@ -152,7 +177,14 @@ std::string find_kernel_symbol(const uint8_t *kernel_object_ptr, const uint8_t *
       }
       std::string_view name(symbol_name, name_size);
       if (name.size() > 3 && name.substr(name.size() - 3) == ".kd") {
-        name = name.substr(0, name.size() - 3);
+        name.remove_suffix(3);
+        if (function_size && elf_symbol_type(sym->st_info) == kElfSymbolTypeObject &&
+            sym->st_shndx && sym->st_size == 64 && syment == sizeof(Elf64_Sym) && nsyms <= 65536 &&
+            entry_offset < elf_accessible) {
+          *function_size =
+              executable_function_size(name, entry_offset, elf_accessible, elf_base + symtab_off,
+                                       nsyms, strtab, strsz, {phdrs, ehdr->e_phnum});
+        }
       }
       if (!name.empty()) {
         return std::string(name);

@@ -26,6 +26,8 @@ rj_add_object_library(rocjitsu_vm_amdgpu
     legacy_address_space.cpp
     iod.cpp
     mes/mes_engine.cpp
+    named_barrier_plan.cpp
+    named_barrier_protocol.cpp
     pm4/pm4_data_transfer.cpp
     pm4/pm4_packet_processor.cpp
     sdma_packet_processor.cpp
