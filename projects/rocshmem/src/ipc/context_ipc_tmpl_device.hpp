@@ -169,30 +169,77 @@ __device__ void IPCContext::internal_direct_allreduce_wg(
   int wg_id = get_flat_block_id();
   int wg_size = get_flat_block_size();
   int64_t flag_val = 1;
+  const int my_rank = (pe - PE_start) / stride;
+  const size_t bytes = static_cast<size_t>(nelems) * sizeof(T);
 
-  for (int i = PE_start; i < finish; i += stride) {
-    if (i != pe) {
-      internal_putmem_wg(&pWrk[pe * nelems], reinterpret_cast<const void *>(src),
-                    nelems * sizeof(T), i);
+  // Same dispatch as the PR #14112 thread-puts collectives (small messages,
+  // or any size when SDMA is enabled, where ipcCopy hands copies at or above
+  // the SDMA threshold to the SDMA engines), but only with two or more peers:
+  // with a single peer nothing is issued in parallel, and one lane copying
+  // (or an SDMA copy of a few KB) is slower than the whole group copying.
+#if defined(USE_SDMA)
+  const bool thread_puts =
+      PE_size > 2 &&
+      (bytes < 512 || constmem.ipc_sdma_threshold != SDMA_THRESHOLD_DISABLED);
+#else
+  const bool thread_puts = PE_size > 2 && bytes < 512;
+#endif
 
-      if (is_thread_zero_in_block()) {
-        fence(i);
-        internal_putmem(&pSync[pe], &flag_val, sizeof(*pSync), i);
-      }
+  if (thread_puts) {
+    // Thread j pushes src into team member j's pWrk slot, so all peers'
+    // copies are issued at once, then fences only that destination and
+    // raises this PE's flag (indexed by team rank) on it.
+    const ptrdiff_t slot_off =
+        reinterpret_cast<char *>(&pWrk[static_cast<size_t>(pe) * nelems]) -
+        wrk_sync_pool_bases_[pe];
+    const ptrdiff_t flag_off =
+        reinterpret_cast<char *>(&pSync[my_rank]) - wrk_sync_pool_bases_[pe];
+    for (int j = wg_id; j < PE_size; j += wg_size) {
+      if (j == my_rank) continue;
+      int dest_pe = PE_start + j * stride;
+      ipcImpl_.ipcCopy<MemcpyKind::Put>(wrk_sync_pool_bases_[dest_pe] + slot_off,
+                                        const_cast<T *>(src), bytes, dest_pe);
     }
-  }
-  threadfence_system();
-
-  // Wait for every peer's contribution, then reduce all of them in one pass
-  // (one read of each contribution, one write of dst) instead of re-reading
-  // and re-writing dst once per peer.
-  if (is_thread_zero_in_block()) {
+    for (int j = wg_id; j < PE_size; j += wg_size) {
+      if (j == my_rank) continue;
+      int dest_pe = PE_start + j * stride;
+      fence(dest_pe);
+      ipcImpl_.ipcAMOAdd(
+          reinterpret_cast<long *>(wrk_sync_pool_bases_[dest_pe] + flag_off), 1L);
+    }
+    // Each thread waits for, and resets, the flags of the peers it served.
+    // reduce_wg ends in a team barrier, so the next call cannot raise a flag
+    // before every PE has reset its slots.
+    for (int j = wg_id; j < PE_size; j += wg_size) {
+      if (j == my_rank) continue;
+      wait_until(&pSync[j], ROCSHMEM_CMP_EQ, 1L);
+      pSync[j] = ROCSHMEM_SYNC_VALUE;
+    }
+  } else {
     for (int i = PE_start; i < finish; i += stride) {
       if (i != pe) {
-        wait_until(&pSync[i], ROCSHMEM_CMP_EQ, flag_val);
+        internal_putmem_wg(&pWrk[pe * nelems], reinterpret_cast<const void *>(src),
+                      bytes, i);
+
+        if (is_thread_zero_in_block()) {
+          fence(i);
+          internal_putmem(&pSync[pe], &flag_val, sizeof(*pSync), i);
+        }
+      }
+    }
+    threadfence_system();
+
+    // Wait for every peer's contribution before the single reduce pass.
+    if (is_thread_zero_in_block()) {
+      for (int i = PE_start; i < finish; i += stride) {
+        if (i != pe) {
+          wait_until(&pSync[i], ROCSHMEM_CMP_EQ, flag_val);
+        }
       }
     }
   }
+  // Reduce all contributions in one pass (one read of each contribution,
+  // one write of dst) instead of re-reading and re-writing dst per peer.
   atomic::threadfence<atomic::memory_scope::system,
                       atomic::memory_order::acquire>();
   __syncthreads();
@@ -206,10 +253,12 @@ __device__ void IPCContext::internal_direct_allreduce_wg(
   threadfence_system();
   __syncthreads();
 
-  for (int i = wg_id; i < constmem.num_pes; i += wg_size) {
-    pSync[i] = ROCSHMEM_SYNC_VALUE;
+  if (!thread_puts) {
+    for (int i = wg_id; i < constmem.num_pes; i += wg_size) {
+      pSync[i] = ROCSHMEM_SYNC_VALUE;
+    }
+    __syncthreads();
   }
-  __syncthreads();
 }
 
 template <typename T, ROCSHMEM_OP Op>
@@ -226,24 +275,66 @@ __device__ void IPCContext::internal_direct_allreduce_wave(
   int pe = my_pe;
   int wf_tid = get_flat_block_id() % WF_SIZE;
   int64_t flag_val = 1;
+  const int my_rank = (pe - PE_start) / stride;
+  const size_t bytes = static_cast<size_t>(nelems) * sizeof(T);
 
-  // Put src to pWrk on all other PEs and signal via pSync
-  for (int i = PE_start; i < finish; i += stride) {
-    if (i != pe) {
-      internal_putmem_wave(&pWrk[pe * nelems],
-        reinterpret_cast<const void *>(src), nelems * sizeof(T), i);
-      if (is_thread_zero_in_wave()) {
-        fence(i);
-        internal_putmem(&pSync[pe], &flag_val, sizeof(*pSync), i);
-      }
+  // Same dispatch as internal_direct_allreduce_wg (thread-puts only with
+  // two or more peers).
+#if defined(USE_SDMA)
+  const bool thread_puts =
+      PE_size > 2 &&
+      (bytes < 512 || constmem.ipc_sdma_threshold != SDMA_THRESHOLD_DISABLED);
+#else
+  const bool thread_puts = PE_size > 2 && bytes < 512;
+#endif
+
+  if (thread_puts) {
+    // Lane j pushes src into team member j's pWrk slot (all peers at once),
+    // fences only that destination and raises this PE's flag on it.
+    const int step = get_flat_block_size() < WF_SIZE ? get_flat_block_size() : WF_SIZE;
+    const ptrdiff_t slot_off =
+        reinterpret_cast<char *>(&pWrk[static_cast<size_t>(pe) * nelems]) -
+        wrk_sync_pool_bases_[pe];
+    const ptrdiff_t flag_off =
+        reinterpret_cast<char *>(&pSync[my_rank]) - wrk_sync_pool_bases_[pe];
+    for (int j = wf_tid; j < PE_size; j += step) {
+      if (j == my_rank) continue;
+      int dest_pe = PE_start + j * stride;
+      ipcImpl_.ipcCopy<MemcpyKind::Put>(wrk_sync_pool_bases_[dest_pe] + slot_off,
+                                        const_cast<T *>(src), bytes, dest_pe);
     }
-  }
-
-  // Wait for every peer's contribution, then reduce all of them in one pass.
-  if (is_thread_zero_in_wave()) {
+    for (int j = wf_tid; j < PE_size; j += step) {
+      if (j == my_rank) continue;
+      int dest_pe = PE_start + j * stride;
+      fence(dest_pe);
+      ipcImpl_.ipcAMOAdd(
+          reinterpret_cast<long *>(wrk_sync_pool_bases_[dest_pe] + flag_off), 1L);
+    }
+    // Each lane waits for, and resets, the flags of the peers it served.
+    for (int j = wf_tid; j < PE_size; j += step) {
+      if (j == my_rank) continue;
+      wait_until(&pSync[j], ROCSHMEM_CMP_EQ, 1L);
+      pSync[j] = ROCSHMEM_SYNC_VALUE;
+    }
+  } else {
+    // Put src to pWrk on all other PEs and signal via pSync
     for (int i = PE_start; i < finish; i += stride) {
       if (i != pe) {
-        wait_until(&pSync[i], ROCSHMEM_CMP_EQ, flag_val);
+        internal_putmem_wave(&pWrk[pe * nelems],
+          reinterpret_cast<const void *>(src), bytes, i);
+        if (is_thread_zero_in_wave()) {
+          fence(i);
+          internal_putmem(&pSync[pe], &flag_val, sizeof(*pSync), i);
+        }
+      }
+    }
+
+    // Wait for every peer's contribution before the single reduce pass.
+    if (is_thread_zero_in_wave()) {
+      for (int i = PE_start; i < finish; i += stride) {
+        if (i != pe) {
+          wait_until(&pSync[i], ROCSHMEM_CMP_EQ, flag_val);
+        }
       }
     }
   }
@@ -257,8 +348,8 @@ __device__ void IPCContext::internal_direct_allreduce_wave(
   reduce_slots<T, Op>(slots, dst, nelems, wf_tid, WF_SIZE);
   __builtin_amdgcn_wave_barrier();
 
-  // Reset pSync entries
-  if (is_thread_zero_in_wave()) {
+  // Reset pSync entries (the thread-puts path already reset its own slots)
+  if (!thread_puts && is_thread_zero_in_wave()) {
     for (int i = 0; i < num_pes; i++) {
       pSync[i] = ROCSHMEM_SYNC_VALUE;
     }
@@ -420,8 +511,12 @@ __device__ void IPCContext::internal_ring_allreduce_wg(
       internal_putmem_wg(reinterpret_cast<void *>(&pWrk[off_send]),
                     reinterpret_cast<void *>(&dst[off_send + off_seg]),
                     chunk_size * sizeof(T), send_pe);
-      fence(send_pe);
+      // One fence for the whole workgroup: the barrier waits for every
+      // wave's stores to complete, then thread 0 fences the destination
+      // (which also drains its SDMA channels) and raises the flag.
+      __syncthreads();
       if (is_thread_zero_in_block()) {
+        fence(send_pe);
         wait_val = seg + 100;
         internal_putmem(&pSync[iter], &wait_val, sizeof(*pSync), send_pe);
         wait_until(&pSync[iter], ROCSHMEM_CMP_EQ, wait_val);
@@ -447,8 +542,12 @@ __device__ void IPCContext::internal_ring_allreduce_wg(
       internal_putmem_wg(reinterpret_cast<void *>(&pWrk[off_send]),
                     reinterpret_cast<void *>(&dst[off_send + off_seg]),
                     chunk_size * sizeof(T), send_pe);
-      fence(send_pe);
+      // One fence for the whole workgroup: the barrier waits for every
+      // wave's stores to complete, then thread 0 fences the destination
+      // (which also drains its SDMA channels) and raises the flag.
+      __syncthreads();
       if (is_thread_zero_in_block()) {
+        fence(send_pe);
         wait_val = seg + 10;
         internal_putmem(&pSync[iter], &wait_val, sizeof(*pSync), send_pe);
         wait_until(&pSync[iter], ROCSHMEM_CMP_EQ, wait_val);
