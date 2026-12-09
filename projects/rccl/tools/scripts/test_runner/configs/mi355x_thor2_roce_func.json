@@ -2488,6 +2488,11 @@
           "name": "InspectorUserTag.CollRecordsCarryUserTag",
           "description": "Verify Inspector coll_perf records carry the per-call ncclCollConfig_t userProfilerTag as coll_user_tag (NCCL 2.32.6)",
           "test_filter": "InspectorUserTag.CollRecordsCarryUserTag"
+        },
+        {
+          "name": "ProfilerBatchedBroadcast.CollEventKeepsApiParent",
+          "description": "A batched single-root broadcast keeps its profiler activation mask, user tag and API event handles when it becomes a Broadcast task",
+          "test_filter": "ProfilerBatchedBroadcast.CollEventKeepsApiParent"
         }
       ]
     },

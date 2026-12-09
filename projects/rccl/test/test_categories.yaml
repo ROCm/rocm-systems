@@ -142,6 +142,7 @@ test_categories:
       - "ProfilerApiEventRank.*"
       - "ProfilerMultiPlugin.*"
       - "InspectorUserTag.*"
+      - "ProfilerBatchedBroadcast.*"
       - "Diagnostics.*"
       - "HipProbe.*"
       - "IbTypedParam.*"
