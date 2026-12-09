@@ -56,34 +56,13 @@ void TestRdciDiscovery::DisplayResults(void) const {
 
 void TestRdciDiscovery::Close() {
   TestBase::Close();
-  rdc_status_t result;
-  if (standalone_) {
-    IF_VERB(STANDARD) { std::cout << "\t**Disconnecting from host....\n" << std::endl; }
-    result = rdc_disconnect(rdc_handle);
-    ASSERT_EQ(result, RDC_ST_OK);
-  } else {
-    IF_VERB(STANDARD) { std::cout << "\t**Stopping Embedded RDC Engine....\n" << std::endl; }
-    result = rdc_stop_embedded(rdc_handle);
-    ASSERT_EQ(result, RDC_ST_OK);
-  }
-
-  result = rdc_shutdown();
-  ASSERT_EQ(result, RDC_ST_OK);
+  Disconnect();
 }
 
 void TestRdciDiscovery::Run(void) {
   TestBase::Run();
+  ASSERT_NO_FATAL_FAILURE(Connect());
   rdc_status_t result;
-  if (standalone_) {
-    IF_VERB(STANDARD) { std::cout << "\t**Connecting to host....\n" << std::endl; }
-    char hostIpAddress[] = {"localhost:50051"};
-    result = rdc_connect(hostIpAddress, &rdc_handle, nullptr, nullptr, nullptr);
-    ASSERT_EQ(result, RDC_ST_OK);
-  } else {
-    IF_VERB(STANDARD) { std::cout << "\t**Starting embedded RDC engine....\n" << std::endl; }
-    result = rdc_start_embedded(RDC_OPERATION_MODE_AUTO, &rdc_handle);
-    ASSERT_EQ(result, RDC_ST_OK);
-  }
 
   uint32_t gpu_index_list[RDC_MAX_NUM_DEVICES];
   uint32_t count = 0;

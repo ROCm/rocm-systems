@@ -68,6 +68,36 @@ void TestBase::PrintDeviceHeader(uint32_t dv_ind) {
   std::cout << std::setbase(10);
 }
 
+void TestBase::Connect(void) {
+  rdc_status_t result;
+  if (standalone_) {
+    IF_VERB(STANDARD) { std::cout << "\t**Connecting to host....\n" << std::endl; }
+    char hostIpAddress[] = {"localhost:50051"};
+    result = rdc_connect(hostIpAddress, &rdc_handle, nullptr, nullptr, nullptr);
+    ASSERT_EQ(result, RDC_ST_OK);
+  } else {
+    IF_VERB(STANDARD) { std::cout << "\t**Starting embedded RDC engine....\n" << std::endl; }
+    result = rdc_start_embedded(RDC_OPERATION_MODE_AUTO, &rdc_handle);
+    ASSERT_EQ(result, RDC_ST_OK);
+  }
+}
+
+void TestBase::Disconnect(void) {
+  rdc_status_t result;
+  if (standalone_) {
+    IF_VERB(STANDARD) { std::cout << "\t**Disconnecting from host....\n" << std::endl; }
+    result = rdc_disconnect(rdc_handle);
+    ASSERT_EQ(result, RDC_ST_OK);
+  } else {
+    IF_VERB(STANDARD) { std::cout << "\t**Stopping Embedded RDC Engine....\n" << std::endl; }
+    result = rdc_stop_embedded(rdc_handle);
+    ASSERT_EQ(result, RDC_ST_OK);
+  }
+
+  result = rdc_shutdown();
+  ASSERT_EQ(result, RDC_ST_OK);
+}
+
 rdc_status_t TestBase::AllocateRDCChannel(void) {
   IF_VERB(STANDARD) { std::cout << "\t**Initializing RDC" << std::endl; }
   rdc_status_t result = rdc_init(0);
