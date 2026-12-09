@@ -16,13 +16,13 @@
 #include <hip_test_common.hh>
 
 #include <fcntl.h>
+#include <linux/kfd_ioctl.h>
 #include <linux/udmabuf.h>
 #include <numa.h>
 #include <numaif.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
-#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -30,7 +30,6 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <memory>
@@ -57,15 +56,14 @@ void LaunchAddToEach(uint32_t* p, size_t words, uint32_t v) {
   HIP_CHECK(hipGetLastError());
 }
 
-// Foreign dma-buf import needs Linux 6.4 or later. A DKMS backport on an
-// older kernel skips too; a KFD capability flag would be exact.
+// Foreign dma-buf import landed together with KFD ioctl version 1.12.
 void SkipWithoutForeignImport() {
-  utsname u{};
-  int major = 0, minor = 0;
-  uname(&u);
-  if (std::sscanf(u.release, "%d.%d", &major, &minor) != 2 || major * 100 + minor < 604) {
-    HIP_SKIP_TEST("foreign dma-buf import needs Linux 6.4 or later.");
-  }
+  kfd_ioctl_get_version_args version{};
+  const int kfd = open("/dev/kfd", O_RDWR | O_CLOEXEC);
+  const bool supported = kfd >= 0 && ioctl(kfd, AMDKFD_IOC_GET_VERSION, &version) == 0 &&
+                         (version.major_version > 1 || version.minor_version >= 12);
+  if (kfd >= 0) close(kfd);
+  if (!supported) HIP_SKIP_TEST("foreign dma-buf import needs KFD ioctl version 1.12 or later.");
 }
 
 // Samples large buffers so the check stays fast.

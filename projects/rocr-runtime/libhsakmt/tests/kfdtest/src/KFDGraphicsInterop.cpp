@@ -27,7 +27,6 @@
 #include <linux/dma-buf.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
-#include <sys/utsname.h>
 #include <unistd.h>
 
 #include "hsakmt/linux/udmabuf.h"
@@ -154,13 +153,9 @@ TEST_F(KFDGraphicsInterop, RegisterGraphicsHandle) {
 
 /* udmabuf stands in for any dma-buf exporter other than amdgpu. */
 void KFDGraphicsInterop::RegisterForeignDmaBuf(int gpuNode) {
-    // Foreign dma-buf import needs Linux 6.4 or later. A DKMS backport on an
-    // older kernel skips too; a KFD capability flag would be exact.
-    struct utsname u;
-    int major = 0, minor = 0;
-    uname(&u);
-    if (sscanf(u.release, "%d.%d", &major, &minor) != 2 || major * 100 + minor < 604) {
-        LOG() << "Skipping test: foreign dma-buf import needs Linux 6.4 or later." << std::endl;
+    // Foreign dma-buf import landed together with KFD ioctl version 1.12.
+    if (Get_Version()->KernelInterfaceMinorVersion < 12) {
+        LOG() << "Skipping test, requires KFD ioctl version 1.12 or newer" << std::endl;
         return;
     }
 
