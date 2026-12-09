@@ -24,7 +24,8 @@ THE SOFTWARE.
 // rdc_* C API below replaces librdc_bootstrap. Replies carry no uninitialized
 // data, counts within the arrays they count and strings within their buffers;
 // requests whose job IDs or names do not fit the C API fail before the library
-// sees them.
+// sees them. Through the client (librdc_client), job statistics reach the
+// caller whole.
 
 #include <grpcpp/grpcpp.h>
 #include <gtest/gtest.h>
@@ -45,6 +46,7 @@ THE SOFTWARE.
 #include "rdc.grpc.pb.h"  // NOLINT
 #include "rdc/rdc.h"
 #include "rdc/rdc_api_service.h"
+#include "rdc_lib/impl/RdcStandaloneHandler.h"
 
 namespace {
 
@@ -62,6 +64,8 @@ std::string g_name;             // the name of the last group or field group cre
 int g_group_type = -1;          // the type of the last GPU group created
 std::string g_field_str;        // the string value of a field, when set
 bool g_negative_links = false;  // the link status has a negative GPU count
+// The job statistics that rdc_job_get_stats() returns, when set.
+const rdc_job_info_t* g_job_info = nullptr;
 
 // Valid values for the enums and bools of an output filled with 'A': the checks
 // are on counts and strings, and UBSan reports a load of an enum or bool that
@@ -153,6 +157,10 @@ rdc_status_t rdc_job_start_stats(rdc_handle_t, rdc_gpu_group_t, const char job_i
 }
 rdc_status_t rdc_job_get_stats(rdc_handle_t, const char job_id[64], rdc_job_info_t* info) {
   g_job_id = job_id;
+  if (g_job_info != nullptr) {
+    *info = *g_job_info;
+    return RDC_ST_OK;
+  }
   return fill(info);
 }
 rdc_status_t rdc_job_stop_stats(rdc_handle_t, const char job_id[64]) { return job_call(job_id); }
@@ -548,6 +556,102 @@ TEST(ServerReplies, ProcessNamesStayWithinTheirBuffers) {
         ASSERT_EQ(reply.processes_size(), RDC_MAX_NUM_PROCESSES_STATUS);
         EXPECT_EQ(reply.processes(0).process_name(), all_a(MAX_PROCESS_NAME));
       });
+}
+
+namespace {
+
+// Every byte of *out from 1 to 251 by its offset, so that members hold values
+// unlike their neighbors', no string ends before its buffer does and no double
+// is a NaN.
+template <typename T>
+void fill_pattern(T* out) {
+  auto* bytes = reinterpret_cast<unsigned char*>(out);
+  for (size_t i = 0; i < sizeof(T); ++i) {
+    bytes[i] = static_cast<unsigned char>(1 + i % 251);
+  }
+}
+
+// Compares the job statistics of one GPU member by member, as the padding
+// between members does not cross the wire. The binding names every member, so
+// that a member added to rdc_gpu_usage_info_t, also one that fits in padding,
+// fails to compile here until it is compared below.
+void expect_same_usage(const rdc_gpu_usage_info_t& sent, const rdc_gpu_usage_info_t& got) {
+  [[maybe_unused]] const auto& [gpu_id, start_time, end_time, energy_consumed, ecc_correct,
+                                ecc_uncorrect, pcie_tx, pcie_rx, pcie_total,
+                                pcie_lc_perf_other_end_recovery_count, pcie_nak_sent_count_acc,
+                                pcie_nak_rcvd_count_acc, power_usage, gpu_clock, memory_clock,
+                                gpu_utilization, gpu_temperature, max_gpu_memory_used,
+                                memory_utilization] = sent;
+#define EXPECT_SAME(member) \
+  EXPECT_EQ(std::memcmp(&sent.member, &got.member, sizeof(sent.member)), 0) << #member
+  EXPECT_SAME(gpu_id);
+  EXPECT_SAME(start_time);
+  EXPECT_SAME(end_time);
+  EXPECT_SAME(energy_consumed);
+  EXPECT_SAME(ecc_correct);
+  EXPECT_SAME(ecc_uncorrect);
+  EXPECT_SAME(pcie_tx);
+  EXPECT_SAME(pcie_rx);
+  EXPECT_SAME(pcie_total);
+  EXPECT_SAME(pcie_lc_perf_other_end_recovery_count);
+  EXPECT_SAME(pcie_nak_sent_count_acc);
+  EXPECT_SAME(pcie_nak_rcvd_count_acc);
+  EXPECT_SAME(power_usage);
+  EXPECT_SAME(gpu_clock);
+  EXPECT_SAME(memory_clock);
+  EXPECT_SAME(gpu_utilization);
+  EXPECT_SAME(gpu_temperature);
+  EXPECT_SAME(max_gpu_memory_used);
+  EXPECT_SAME(memory_utilization);
+#undef EXPECT_SAME
+}
+
+}  // namespace
+
+TEST(ServerReplies, JobStatsReachTheClientWhole) {
+  in_child([] {
+    // Full arrays, so that every entry crosses the wire, and process names
+    // that fill their buffers (in ASCII: a proto string is UTF-8).
+    const auto sent = std::make_unique<rdc_job_info_t>();
+    fill_pattern(sent.get());
+    sent->num_gpus = RDC_MAX_NUM_GPUS_PER_JOB;
+    sent->num_processes = RDC_MAX_NUM_PROCESSES_STATUS;
+    for (uint32_t i = 0; i < RDC_MAX_NUM_PROCESSES_STATUS; ++i) {
+      char* name = sent->processes[i].process_name;
+      for (uint32_t j = 0; j < MAX_PROCESS_NAME - 1; ++j) {
+        name[j] = static_cast<char>('a' + (i + j) % 26);
+      }
+      name[MAX_PROCESS_NAME - 1] = '\0';
+    }
+    g_job_info = sent.get();
+
+    RdcAPIServiceImpl service;
+    const std::string address = "unix-abstract:rdc_server_replies_" + std::to_string(getpid());
+    ::grpc::ServerBuilder builder;
+    builder.AddListeningPort(address, ::grpc::InsecureServerCredentials());
+    builder.RegisterService(&service);
+    const std::unique_ptr<::grpc::Server> server = builder.BuildAndStart();
+    ASSERT_TRUE(server) << "cannot start a server on " << address;
+    const std::unique_ptr<amd::rdc::RdcHandler> client(
+        make_handler(address.c_str(), nullptr, nullptr, nullptr));
+    const auto got = std::make_unique<rdc_job_info_t>();
+    ASSERT_EQ(client->rdc_job_get_stats("job", got.get()), RDC_ST_OK);
+
+    EXPECT_EQ(got->num_gpus, sent->num_gpus);
+    expect_same_usage(sent->summary, got->summary);
+    for (uint32_t i = 0; i < RDC_MAX_NUM_GPUS_PER_JOB; ++i) {
+      SCOPED_TRACE("GPU entry " + std::to_string(i));
+      expect_same_usage(sent->gpus[i], got->gpus[i]);
+    }
+    EXPECT_EQ(got->num_processes, sent->num_processes);
+    for (uint32_t i = 0; i < RDC_MAX_NUM_PROCESSES_STATUS; ++i) {
+      SCOPED_TRACE("process entry " + std::to_string(i));
+      EXPECT_EQ(got->processes[i].pid, sent->processes[i].pid);
+      EXPECT_STREQ(got->processes[i].process_name, sent->processes[i].process_name);
+      EXPECT_EQ(got->processes[i].start_time, sent->processes[i].start_time);
+      EXPECT_EQ(got->processes[i].stop_time, sent->processes[i].stop_time);
+    }
+  });
 }
 
 TEST(ServerReplies, PoliciesStayWithinTheirArray) {
