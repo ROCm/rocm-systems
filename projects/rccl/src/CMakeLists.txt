@@ -710,7 +710,6 @@ if(ENABLE_ROCSHMEM_GIN)
     src/gin/gin_rocshmem_gda_inspect.h
     src/gin/gin_plugin_anvil_sdma.cc
     src/gin/gin_anvil_sdma_factory.cc
-    src/gin/gin_anvil_ipc_table_host.cc
     src/gin/gin_anvil_conn_check_device.cc
     src/algorithms/gin/sdma/gin_all_gather_sdma.cu
     src/algorithms/gin/sdma/gin_alltoall_sdma.cu
@@ -730,8 +729,6 @@ if(ENABLE_ROCSHMEM_GIN)
     # only under #if NCCL_GIN_{ROCSHMEM_GDA,ANVIL_SDMA}_ENABLE, which self-detect
     # the headers' presence via __has_include (gin_device_common.h).
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_ipc_copy.h
-    src/include/nccl_device/gin/anvil_sdma/gin_anvil_ipc_table.h
-    src/include/nccl_device/gin/anvil_sdma/gin_anvil_ipc_table_device.h
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_sdma.h
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_sdma_put_policy.h
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_sdma_device_host_common.h
