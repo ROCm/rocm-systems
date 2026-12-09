@@ -85,6 +85,30 @@ public:
     }
   }
 
+  template <typename OnRestored>
+  void restoreRoutedChanges(const RoutedChanges &changes, OnRestored &&onRestored) {
+    for (const auto &change : changes | std::views::reverse) {
+      if (contains(change.id) && status(change.id) == EventStatus::ACTIVE) {
+        auto &event = get(change.id);
+        const int delta = static_cast<int>(event.followingUnits[change.slot]) -
+                          static_cast<int>(change.previous);
+        if ((event.satisfiedCounterMask & (uint8_t{1} << change.slot)) == 0 && delta != 0) {
+          onRestored(event.counterObligations[change.slot], delta);
+        }
+        event.followingUnits[change.slot] = change.previous;
+      }
+    }
+  }
+
+  template <typename Fn> void forEachUnsatisfiedObligation(EventId id, Fn &&fn) const {
+    const auto &event = get(id);
+    for (uint8_t i = 0; i < event.numCounterObligations; ++i) {
+      if ((event.satisfiedCounterMask & (uint8_t{1} << i)) == 0) {
+        fn(event.counterObligations[i], event.followingUnits[i]);
+      }
+    }
+  }
+
   /// Allocate an event with its producing instruction and every counter obligation.
   EventId add(WaveId waveId, InstructionSnapshot instruction, MemoryEventType type,
               IntervalSet ldsIntervals,
@@ -206,10 +230,16 @@ public:
     return 0;
   }
   bool satisfyWaitCounter(EventId id, amdgpu::WaitCounterType waitType) {
+    return satisfyWaitCounter(id, waitType, [](amdgpu::MemoryCounterObligation, uint8_t) {});
+  }
+  template <typename OnSatisfied>
+  bool satisfyWaitCounter(EventId id, amdgpu::WaitCounterType waitType, OnSatisfied &&onSatisfied) {
     auto &event = get(id);
     assert(event.status == EventStatus::ACTIVE);
     for (uint8_t i = 0; i < event.numCounterObligations; ++i) {
-      if (amdgpu::wait_counter_covers(waitType, event.counterObligations[i].wait_counter_type())) {
+      if ((event.satisfiedCounterMask & (uint8_t{1} << i)) == 0 &&
+          amdgpu::wait_counter_covers(waitType, event.counterObligations[i].wait_counter_type())) {
+        onSatisfied(event.counterObligations[i], event.followingUnits[i]);
         event.satisfiedCounterMask |= uint8_t{1} << i;
       }
     }
