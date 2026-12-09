@@ -12,6 +12,7 @@
 #include "conversion/scaled_widen_impl.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -40,13 +41,19 @@ template <Source Format> float decode(uint32_t code) {
 template <int Lanes, Source Src, Destination Dst, bool Packed>
 int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
             const uint32_t *const *a, const uint32_t *const *b) {
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   constexpr uint64_t selectors =
       Packed && Src != Source::Fp4 ? RJ_ARITH_ALU_HIGH_A : RJ_ARITH_CVT_BYTE_3;
   constexpr uint64_t modifiers =
       selectors | (!Packed && Dst == Destination::F16 ? RJ_ARITH_ALU_HIGH_D : 0);
   if (int error = validate(flags, mode & ~modifiers, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
     return error;
+  }
+  // MI350X Wave 4A: F32/F16 scaled widening latches OVERFLOW/UNDERFLOW/INEXACT in TRAPSTS,
+  // whereas BF16 scaled widening leaves TRAPSTS unchanged across all 8 guest MODE presets.
+  if constexpr (Dst != Destination::Bf16) {
+    if (reports_fp_status(flags)) {
+      return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    }
   }
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
@@ -59,14 +66,14 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
                                              ? (exec_mask & (exec_mask - 1)) != 0
                                              : rocjitsu::arith::has_more_than_four_lanes(exec_mask);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (use_simd && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (use_simd && cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     scaled_widen_x86_64_v4(Lanes, exec_mask, Src, Dst, Packed, false, flush_output, shift,
                            destination_shift, d, a[0], b[0]);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (use_simd && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (use_simd && cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     scaled_widen_x86_64_v3(Lanes, exec_mask, Src, Dst, Packed, false, flush_output, shift,
                            destination_shift, d, a[0], b[0]);
     return RJ_ARITH_SUCCESS;

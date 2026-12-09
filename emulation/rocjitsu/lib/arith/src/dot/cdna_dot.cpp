@@ -9,11 +9,11 @@
 #include "common/simd.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_dot.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
 namespace {
-
 template <typename T> T min_val(T x, T y) { return x < y ? x : y; }
 template <typename T> T max_val(T x, T y) { return x > y ? x : y; }
 template <typename T> T clamp_val(T v, T lo, T hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -120,24 +120,20 @@ uint32_t dot2_f16_gfx950_exact(uint16_t lo_a, uint16_t lo_b, uint16_t hi_a, uint
   }
   return res;
 }
-
 } // namespace
 
 namespace {
-
 // Compute selected lanes after validating the complete request. Guest FP modes and
 // CLAMP do not affect this inherited model; unsupported exact requests leave D unchanged.
 template <bool Bf16, bool Accumulate, typename Mask>
 int dot(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const uint32_t *const *a,
         const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  [[maybe_unused]] const bool preserve_compatibility =
-      (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   if (int error = validate(flags, mode & ~(Accumulate ? 0ULL : 0x7ffULL), kMatrixIgnoredFpFlags)) {
     return error;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) > RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) > RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (!exec_mask) {
@@ -145,7 +141,7 @@ int dot(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4_BF16)
   if constexpr (Bf16) {
-    if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4) && !preserve_compatibility) {
+    if (cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4)) {
       dot2_bf16_x86_64_v4_bf16<int(sizeof(Mask) * 8), false>(exec_mask, uint32_t(mode), d[0], a[0],
                                                              b[0], Accumulate ? d[0] : c[0]);
       return RJ_ARITH_SUCCESS;
@@ -158,13 +154,13 @@ int dot(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
     const uint32_t *cv = Accumulate ? dv : c[0] + base;
     const uint32_t active = uint32_t(exec_mask >> base);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       cdna_dot2_x86_64_v4(Bf16, active, uint32_t(mode), dv, av, bv, cv);
       continue;
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       cdna_dot2_x86_64_v3(Bf16, active, uint32_t(mode), dv, av, bv, cv);
       continue;
     }
@@ -192,7 +188,6 @@ int dot(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Accumulate two packed products; unsupported requests do not change D or FP status.
@@ -264,17 +259,13 @@ int rj_arith_v_dot2c_f32_bf16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 }
 
 namespace {
-
 template <bool Accumulate, typename Mask>
 int dot_f16_gfx950(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
                    const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   if (int error = validate(flags, mode & ~(Accumulate ? 0ULL : 0x7ffULL), kMatrixIgnoredFpFlags)) {
     return error;
-  }
-  if (reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   if (!is_exact(flags)) {
     return dot<false, Accumulate>(flags, exec_mask, mode, d, a, b, c);
@@ -307,7 +298,6 @@ int dot_f16_gfx950(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *cons
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 int rj_arith_v_dot2_f32_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,

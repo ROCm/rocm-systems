@@ -32,6 +32,7 @@ extern bool g_bootstrapNetInitFail;
 
 // A std::function, not a result code: tests must write the allgathered (color, key) table into allData.
 extern std::function<ncclResult_t(void* /*commState*/, void* /*allData*/, int /*size*/)> g_bootstrapAllGather;
+extern std::function<ncclResult_t(void*, int, int, int, void*, int)> g_bootstrapBroadcast;
 // Fail-loud by default.
 extern std::function<ncclResult_t(void* /*commState*/, int /*rank*/, int /*nRanks*/, int /*tag*/)> g_bootstrapBarrier;
 extern std::function<ncclResult_t(void* /*commState*/, int /*peer*/, int /*tag*/, void* /*data*/, int /*size*/)>

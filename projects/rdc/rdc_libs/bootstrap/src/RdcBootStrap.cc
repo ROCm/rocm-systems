@@ -22,11 +22,13 @@ THE SOFTWARE.
 #include <dlfcn.h>
 #include <string.h>
 
+#include <cmath>
 #include <fstream>
 #include <map>
 #include <mutex>
 #include <set>
 #include <string>
+#include <type_traits>
 
 #include "common/rdc_fields_supported.h"
 #include "rdc/rdc.h"
@@ -43,6 +45,7 @@ static amd::rdc::RdcLibraryLoader rdc_embedded_loader;
 
 rdc_status_t rdc_init(uint64_t) { return RDC_ST_OK; }
 
+// Both libraries are loaded with RTLD_NODELETE, so open handles stay usable.
 rdc_status_t rdc_shutdown() {
   rdc_status_t client_status = rdc_client_loader.unload();
   rdc_status_t embedded_status = rdc_embedded_loader.unload();
@@ -54,14 +57,28 @@ rdc_status_t rdc_connect(const char* ipAddress, rdc_handle_t* p_rdc_handle, cons
   amd::rdc::RdcHandler* (*func_make_handler)(const char*, const char*, const char*, const char*) =
       nullptr;
 
-  if (!ipAddress || !p_rdc_handle) {
-    return RDC_ST_FAIL_LOAD_MODULE;
+  if (!p_rdc_handle) {
+    return RDC_ST_BAD_PARAMETER;
+  }
+  if (!ipAddress) {
+    *p_rdc_handle = nullptr;
+    return RDC_ST_BAD_PARAMETER;
+  }
+
+  // TLS needs all three. The client used a plain text channel unless it had all of them,
+  // so a caller that passed one or two connected without encryption.
+  const int tls_parts = (root_ca != nullptr) + (client_cert != nullptr) + (client_key != nullptr);
+  if (tls_parts != 0 && tls_parts != 3) {
+    *p_rdc_handle = nullptr;
+    return RDC_ST_BAD_PARAMETER;
   }
 
   // gRPC worker threads in librdc_client.so keep running after the channel is
-  // destroyed, so rdc_shutdown() must not unmap the code they execute.
+  // destroyed, so rdc_shutdown() must not unmap the code they execute. With RTLD_NOW
+  // a library from another build that needs a missing function fails to load here,
+  // instead of stopping the process when it first calls that function.
   rdc_status_t status =
-      rdc_client_loader.load("librdc_client.so", &func_make_handler, RTLD_LAZY | RTLD_NODELETE);
+      rdc_client_loader.load("librdc_client.so", &func_make_handler, RTLD_NOW | RTLD_NODELETE);
   if (status != RDC_ST_OK) {
     *p_rdc_handle = nullptr;
     return status;
@@ -84,10 +101,21 @@ rdc_status_t rdc_disconnect(rdc_handle_t p_rdc_handle) {
 rdc_status_t rdc_start_embedded(rdc_operation_mode_t op_mode, rdc_handle_t* p_rdc_handle) {
   amd::rdc::RdcHandler* (*func_make_handler)(rdc_operation_mode_t) = nullptr;
   if (!p_rdc_handle) {
-    return RDC_ST_FAIL_LOAD_MODULE;
+    return RDC_ST_BAD_PARAMETER;
+  }
+  // Another value ran as RDC_OPERATION_MODE_MANUAL, which collects no data by itself.
+  // Compare it as an integer: loading a value outside the enum through it is undefined.
+  std::underlying_type_t<rdc_operation_mode_t> mode;
+  memcpy(&mode, &op_mode, sizeof(mode));
+  if (mode != RDC_OPERATION_MODE_AUTO && mode != RDC_OPERATION_MODE_MANUAL) {
+    *p_rdc_handle = nullptr;
+    return RDC_ST_BAD_PARAMETER;
   }
 
-  rdc_status_t status = rdc_embedded_loader.load("librdc.so", &func_make_handler);
+  // An open handle's threads run code of librdc.so, and its vtable is there, so
+  // rdc_shutdown() must not unmap it; RTLD_NOW as for librdc_client.so.
+  rdc_status_t status =
+      rdc_embedded_loader.load("librdc.so", &func_make_handler, RTLD_NOW | RTLD_NODELETE);
   if (status != RDC_ST_OK) {
     *p_rdc_handle = nullptr;
     return status;
@@ -126,6 +154,9 @@ rdc_status_t rdc_job_get_stats(rdc_handle_t p_rdc_handle, const char job_id[64],
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }
+  if (!job_id || !rdc_valid_job_id(job_id, strnlen(job_id, kRdcJobIdSize))) {
+    return RDC_ST_BAD_PARAMETER;
+  }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_job_get_stats(job_id, p_job_info);
 }
@@ -135,6 +166,9 @@ rdc_status_t rdc_job_start_stats(rdc_handle_t p_rdc_handle, rdc_gpu_group_t grou
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }
+  if (!job_id || !rdc_valid_job_id(job_id, strnlen(job_id, kRdcJobIdSize))) {
+    return RDC_ST_BAD_PARAMETER;
+  }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
       ->rdc_job_start_stats(groupId, job_id, update_freq);
@@ -143,6 +177,9 @@ rdc_status_t rdc_job_start_stats(rdc_handle_t p_rdc_handle, rdc_gpu_group_t grou
 rdc_status_t rdc_job_remove(rdc_handle_t p_rdc_handle, const char job_id[64]) {
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
+  }
+  if (!job_id || !rdc_valid_job_id(job_id, strnlen(job_id, kRdcJobIdSize))) {
+    return RDC_ST_BAD_PARAMETER;
   }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_job_remove(job_id);
@@ -160,6 +197,9 @@ rdc_status_t rdc_job_stop_stats(rdc_handle_t p_rdc_handle, const char job_id[64]
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }
+  if (!job_id || !rdc_valid_job_id(job_id, strnlen(job_id, kRdcJobIdSize))) {
+    return RDC_ST_BAD_PARAMETER;
+  }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_job_stop_stats(job_id);
 }
@@ -168,6 +208,9 @@ rdc_status_t rdc_group_gpu_create(rdc_handle_t p_rdc_handle, rdc_group_type_t ty
                                   const char* group_name, rdc_gpu_group_t* p_rdc_group_id) {
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
+  }
+  if (!group_name || !rdc_valid_name(group_name, strnlen(group_name, RDC_MAX_STR_LENGTH))) {
+    return RDC_ST_BAD_PARAMETER;
   }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
@@ -223,6 +266,9 @@ rdc_status_t rdc_group_field_create(rdc_handle_t p_rdc_handle, uint32_t num_fiel
                                     rdc_field_grp_t* rdc_field_group_id) {
   if (!p_rdc_handle || !field_ids || !field_group_name || !rdc_field_group_id) {
     return RDC_ST_INVALID_HANDLER;
+  }
+  if (!rdc_valid_name(field_group_name, strnlen(field_group_name, RDC_MAX_STR_LENGTH))) {
+    return RDC_ST_BAD_PARAMETER;
   }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
@@ -285,6 +331,11 @@ rdc_status_t rdc_field_watch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }
+  // The cache compares sample ages with max_keep_age: NaN keeps no sample and makes
+  // every later limit of the field NaN, and a negative age keeps none either.
+  if (!std::isfinite(max_keep_age) || max_keep_age < 0) {
+    return RDC_ST_BAD_PARAMETER;
+  }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
       ->rdc_field_watch(group_id, field_group_id, update_freq, max_keep_age, max_keep_samples);
@@ -346,8 +397,15 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
     return RDC_ST_INVALID_HANDLER;
   }
 
+  // A C caller can pass values that cannot be loaded as a C++ enum.
+  std::underlying_type_t<rdc_diag_level_t> raw_level;
+  memcpy(&raw_level, &level, sizeof(raw_level));
+  if (raw_level < RDC_DIAG_LVL_SHORT || raw_level > RDC_DIAG_LVL_LONG) {
+    return RDC_ST_BAD_PARAMETER;
+  }
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->rdc_diagnostic_run(group_id, level, config, config_size, response, callback);
+      ->rdc_diagnostic_run(group_id, static_cast<rdc_diag_level_t>(raw_level), config, config_size,
+                           response, callback);
 }
 
 rdc_status_t rdc_test_case_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
@@ -445,7 +503,12 @@ rdc_status_t rdc_config_set(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
 
 rdc_status_t rdc_config_get(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                             rdc_config_setting_list_t* settings) {
-  if (!p_rdc_handle || settings == nullptr) {
+  if (settings == nullptr) {
+    return RDC_ST_BAD_PARAMETER;  // a NULL argument, not a bad handle
+  }
+  // A call that fails reports no setting. total_settings was left as the caller had it.
+  settings->total_settings = 0;
+  if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }
 
@@ -470,9 +533,18 @@ const char* field_id_string(rdc_field_t field_id) {
 }
 
 rdc_field_t get_field_id_from_name(const char* name) {
+  if (name == nullptr) {
+    return RDC_FI_INVALID;
+  }
   rdc_field_t value;
   if (amd::rdc::get_field_id_from_name(name, &value)) {
     return value;
+  }
+  // The name that field_id_string() returns, such as "GPU_TEMP" for RDC_FI_GPU_TEMP.
+  for (const auto& field : amd::rdc::get_field_id_description_from_id()) {
+    if (field.second.label == name) {
+      return static_cast<rdc_field_t>(field.first);
+    }
   }
   return RDC_FI_INVALID;
 }
@@ -532,6 +604,9 @@ rdc_status_t rdc_policy_set(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
 
 rdc_status_t rdc_policy_get(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id, uint32_t* count,
                             rdc_policy_t policies[RDC_MAX_POLICY_SETTINGS]) {
+  if (!count || !policies) {
+    return RDC_ST_BAD_PARAMETER;  // a NULL argument, not a bad handle
+  }
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }
@@ -554,6 +629,10 @@ rdc_status_t rdc_policy_register(rdc_handle_t p_rdc_handle, rdc_gpu_group_t grou
                                  rdc_policy_register_callback callback) {
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
+  }
+  // A handle from rdc_connect() calls the callback for each notification.
+  if (callback == nullptr) {
+    return RDC_ST_BAD_PARAMETER;
   }
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_policy_register(group_id, callback);
 }
@@ -626,21 +705,15 @@ const char* get_rocm_path(const char* search_string) {
 
   std::string line;
   while (getline(file, line)) {
-    size_t index_end = line.find(search_string);
-    size_t index_start = index_end;
-    if (index_end == std::string::npos) {
-      // no library on this line
-      continue;
+    // The path is the last column and the only one with a '/'; it can hold spaces.
+    const size_t path_start = line.find('/');
+    if (path_start == std::string::npos ||
+        line.find(search_string, path_start) == std::string::npos) {
+      continue;  // no file, or not the file looked for
     }
-    // walk index backwards until it reaches a space
-    while ((index_start > 0) && (line[index_start - 1] != ' ')) {
-      index_start--;
-    }
-    // extract library path, drop library name
-    rocm_path = line.substr(index_start, index_end - index_start);
-    // appending "../" should result in "/opt/rocm/lib/.." or similar
-    rocm_path += "..";
-    RDC_LOG(RDC_DEBUG, "FOUND SOMETHING!");
+    // The file's directory with "..", such as "/opt/rocm/lib/..".
+    rocm_path = line.substr(path_start, line.rfind('/') - path_start + 1) + "..";
+    RDC_LOG(RDC_DEBUG, "Found " << search_string << " in " << line.substr(path_start));
     return intern_rocm_path(rocm_path);
   }
 

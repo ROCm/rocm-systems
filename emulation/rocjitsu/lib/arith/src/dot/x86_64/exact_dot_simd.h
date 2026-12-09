@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// x86 SIMD vector integer primitives used by empirical exact DOT and WMMA models.
+// x86 SIMD vector integer primitives used by bit-exact DOT and WMMA models.
 // Shared vector helpers; entry-point policy and dispatch remain in the family callers.
 
 #pragma once

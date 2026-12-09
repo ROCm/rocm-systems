@@ -9,6 +9,7 @@
 #include "common/wave_alignment.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_register.h"
+#include "rj_cpu/rj_cpu.h"
 
 namespace {
 // Snapshot each lane's table and selectors before publishing any output word.
@@ -26,17 +27,16 @@ int permute(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   }
   const bool use_wide = rocjitsu::arith::has_more_than_four_lanes(exec_mask);
   // The AVX2 byte shuffle also handles sparse masks efficiently.
-  [[maybe_unused]] const auto level = Bits == 8 || use_wide
-                                          ? rocjitsu::arith::wave_cpu_level(flags, use_wide)
-                                          : RJ_ARITH_CPU_BASELINE;
+  [[maybe_unused]] const auto level =
+      Bits == 8 || use_wide ? rocjitsu::arith::wave_cpu_level(flags, use_wide) : RJ_CPU_BASELINE;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (level >= RJ_ARITH_CPU_X86_64_V4) {
+  if (level >= RJ_CPU_X86_64_V4) {
     rocjitsu::arith::packed_permute_x86_64_v4(Bits, Lanes, exec_mask, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (level >= RJ_ARITH_CPU_X86_64_V3) {
+  if (level >= RJ_CPU_X86_64_V3) {
     rocjitsu::arith::packed_permute_x86_64_v3(Bits, Lanes, exec_mask, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
@@ -71,8 +71,6 @@ int permute(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
 int rj_arith_v_perm_pk16_b4_u4_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -83,8 +81,6 @@ int rj_arith_v_perm_pk16_b4_u4_w32(uint64_t flags, uint32_t exec_mask, uint64_t 
 int rj_arith_v_perm_pk16_b4_u4_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -95,8 +91,6 @@ int rj_arith_v_perm_pk16_b4_u4_w64(uint64_t flags, uint64_t exec_mask, uint64_t 
 int rj_arith_v_perm_pk16_b6_u4_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -107,8 +101,6 @@ int rj_arith_v_perm_pk16_b6_u4_w32(uint64_t flags, uint32_t exec_mask, uint64_t 
 int rj_arith_v_perm_pk16_b6_u4_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -119,8 +111,6 @@ int rj_arith_v_perm_pk16_b6_u4_w64(uint64_t flags, uint64_t exec_mask, uint64_t 
 int rj_arith_v_perm_pk16_b8_u4_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -131,8 +121,6 @@ int rj_arith_v_perm_pk16_b8_u4_w32(uint64_t flags, uint32_t exec_mask, uint64_t 
 int rj_arith_v_perm_pk16_b8_u4_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

@@ -149,7 +149,7 @@ TEST(MfmaSimdExact, F32Spec_AllShapes) {
 }
 
 TEST(MfmaSimdExact, F32SpecDestructiveSourceOverlap) {
-  constexpr uint32_t W = static_cast<uint32_t>(util::RegisterBlock<float>::size());
+  constexpr uint32_t W = 8; // Test groups are independent of the host SIMD width.
   if (W <= 1 || 32 % W != 0) {
     GTEST_SKIP() << "test requires a supported native SIMD width";
   }

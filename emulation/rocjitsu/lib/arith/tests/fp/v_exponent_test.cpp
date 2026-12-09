@@ -223,9 +223,7 @@ TEST(FpLdexp, RoundingAndOutputStages) {
       {64, 0x001fffffffffffffULL, -1, RJ_ARITH_ALU_OMOD_2, 0, 0},
   };
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-          RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (const auto &test : cases) {
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << test.width << '/'
                                           << test.instruction_flags << '/' << test.fp);
@@ -266,8 +264,7 @@ TEST(FpFrexpF64, PairedSubnormal) {
 TEST(FpLdexpF32, Rdna3OmodGate) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (uint64_t fp : {uint64_t(0), RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
                           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_IEEE_MODE}) {
         Registers<3, 32> r;
@@ -284,29 +281,8 @@ TEST(FpLdexpF32, Rdna3OmodGate) {
 
 // FREXP_MANT quiets signaling NaNs without losing their sign/payload, except on gfx11 with
 // IEEE mode clear, which returns them unquieted.
-TEST(FpFrexpMantF64, CompatibilitySignalingNan) {
-  using namespace rocjitsu::arith::test;
-  for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t ieee : {uint64_t(0), RJ_ARITH_FP_IEEE_MODE}) {
-      for (bool gfx12 : {false, true}) {
-        auto call = gfx12 ? rj_arith_v_frexp_mant_f64_w32_gfx12 : rj_arith_v_frexp_mant_f64_w32;
-        for (uint64_t bits : {0x7ff0000000000001ULL, 0xfff4000000000001ULL}) {
-          Registers<4, 32> r;
-          r.v[0][0] = uint32_t(bits);
-          r.v[1][0] = uint32_t(bits >> 32);
-          ASSERT_EQ(
-              call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | ieee, 1, 0, r.v + 2, r.v, nullptr),
-              RJ_ARITH_SUCCESS);
-          EXPECT_EQ(uint64_t(r.v[2][0]) | (uint64_t(r.v[3][0]) << 32),
-                    gfx12 || ieee ? bits | 0x0008000000000000ULL : bits);
-        }
-      }
-    }
-  }
-}
 
 namespace {
-
 using rocjitsu::arith::test::CapturedGfx11;
 
 // gfx1100 LDEXP lanes from the MODE.IEEE-clear corpus (hw1100-noieee): a signaling NaN source
@@ -373,7 +349,7 @@ TEST(FrexpExponent, SimdBoundaries) {
             auto actual = input;
             uint32_t status = 0x100;
             constexpr uint32_t exec_mask = 0x8000aaaa;
-            const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY |
+            const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                                    (flush ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
             ASSERT_EQ(call(flags, exec_mask, 0, actual.v + aliasing_offset, actual.v, &status),
                       RJ_ARITH_SUCCESS);
@@ -398,10 +374,8 @@ TEST(FrexpExponent, SimdBoundaries) {
     }
   }
 }
-
 } // namespace
 
-// Compatibility reproduces captured gfx1100 LDEXP lanes.
 TEST(FpLdexpGfx11, CapturedSignalingNans) {
   using rocjitsu::arith::test::check_captured_gfx11;
   check_captured_gfx11<32, 16>(rj_arith_v_ldexp_f16_w32, ldexp_f16_lanes);
@@ -412,7 +386,6 @@ TEST(FpLdexpGfx11, CapturedSignalingNans) {
   check_captured_gfx11<64, 64>(rj_arith_v_ldexp_f64_w64, ldexp_f64_lanes);
 }
 
-// Compatibility and strict exact reproduce captured gfx1100 FREXP_MANT lanes.
 TEST(FpFrexpMantF64Gfx11, CapturedSignalingNans) {
   using rocjitsu::arith::test::check_captured_gfx11_exact;
   check_captured_gfx11_exact<32, 64>(rj_arith_v_frexp_mant_f64_w32, frexp_mant_f64_lanes);
@@ -420,7 +393,6 @@ TEST(FpFrexpMantF64Gfx11, CapturedSignalingNans) {
 }
 
 namespace {
-
 // gfx1100 (W7900, mkm2) hw1100-noieee lanes (2026-09-25): denormal inputs decompose when kept
 // (0x1f0) and flush to signed zero when input denormals are flushed (0x100).
 const CapturedGfx11 frexp_mant_f64_denormal_lanes[] = {
@@ -444,18 +416,14 @@ const FrexpExpF64Case frexp_exp_f64_cases[] = {
     {0, 0x7ff0000000000000, 0},
     {RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, 0x0000000000000001, 0},
 };
-
 } // namespace
 
-// Compatibility and strict exact reproduce captured gfx1100 FREXP_MANT denormal handling.
 TEST(FpFrexpMantF64Gfx11, CapturedDenormals) {
   using rocjitsu::arith::test::check_captured_gfx11_exact;
   check_captured_gfx11_exact<32, 64>(rj_arith_v_frexp_mant_f64_w32, frexp_mant_f64_denormal_lanes);
   check_captured_gfx11_exact<64, 64>(rj_arith_v_frexp_mant_f64_w64, frexp_mant_f64_denormal_lanes);
 }
 
-// Both architectures' FREXP_EXP_I32_F64 entries reproduce the captured exponents in
-// Compatibility and strict exact mode.
 TEST(FpFrexpExpF64, CapturedExponentsBothArchitectures) {
   using namespace rocjitsu::arith::test;
   using Entry =
@@ -487,7 +455,7 @@ TEST(FpLdexpF16, SimdMatchesInheritedRounding) {
     for (unsigned rounding = 0; rounding < 4; ++rounding) {
       for (unsigned control = 0; control < 16; ++control) {
         const uint64_t flags =
-            RJ_ARITH_SEMANTICS_COMPATIBILITY | (uint64_t(rounding) << 24) |
+            RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(rounding) << 24) |
             (control & 1 ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0) |
             (control & 2 ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0) |
             (control & 4 ? RJ_ARITH_FP16_OVFL : 0) |
@@ -533,15 +501,14 @@ TEST(FpLdexpF16, SimdMatchesInheritedRounding) {
   }
 }
 
-// Inherited CDNA quieting is available in Compatibility, not advertised as qualified exactness.
 TEST(FpLdexpF16Cdna, Qualification) {
   for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
     uint32_t input[64] = {0x7c01}, exponent[64] = {}, result[64] = {};
     const uint32_t *a = input, *b = exponent;
     uint32_t *d = result, status = 0x80;
-    const int expected = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
+    const int expected = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT
                              ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
-                         : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+                         : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                              ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                              : RJ_ARITH_SUCCESS;
     for (bool wave64 : {false, true}) {
@@ -556,7 +523,7 @@ TEST(FpLdexpF16Cdna, Qualification) {
   }
 }
 
-// CDNA inherits a Compatibility model without claiming empirical qualification.
+// CDNA accepts Loose and Best Effort for this unqualified encoding.
 TEST(FpLdexpCdna, Qualification) {
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
@@ -567,9 +534,9 @@ TEST(FpLdexpCdna, Qualification) {
         r.v[1][0] = 0x7ff00000U;
         r.v[4][0] = r.v[5][0] = 0xdeadbeefU;
         uint32_t status = 0x80;
-        const int expected = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
+        const int expected = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT
                                  ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
-                             : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+                             : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                                  ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                                  : RJ_ARITH_SUCCESS;
         const uint64_t flags = cpu | semantics;
@@ -588,7 +555,6 @@ TEST(FpLdexpCdna, Qualification) {
 }
 
 namespace {
-
 // Compare SIMD with the established scalar model over normal waves and raw
 // encodings, including signaling NaNs, boundary scales, aliases and sparse EXEC.
 template <int Lanes, bool Older, typename Call> void check_ldexp_cpu_agreement(Call call) {
@@ -626,7 +592,7 @@ template <int Lanes, bool Older, typename Call> void check_ldexp_cpu_agreement(C
         for (uint64_t mode : {uint64_t(0), uint64_t(RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_CLAMP),
                               uint64_t(RJ_ARITH_ALU_OMOD_2),
                               uint64_t(RJ_ARITH_ALU_OMOD_HALF | RJ_ARITH_ALU_NEG_A)}) {
-          const uint64_t flags = RJ_ARITH_SEMANTICS_COMPATIBILITY | denorm | rounding |
+          const uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | denorm | rounding |
                                  (batch & 1 ? RJ_ARITH_FP_IEEE_MODE : 0) |
                                  (Older && (batch & 2) ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
           for (Mask exec_mask : {Mask(-1), Mask(0x8000000180000001ULL)}) {
@@ -654,7 +620,6 @@ template <int Lanes, bool Older, typename Call> void check_ldexp_cpu_agreement(C
     }
   }
 }
-
 } // namespace
 
 // Keep the three existing NaN/output-policy variants on the same SIMD arithmetic.
@@ -684,18 +649,12 @@ TEST(FpLdexpF64, SimdMatchesInheritedScalar) {
     input.v[1][lane] = uint32_t(special[lane] >> 32);
   }
   using Call = decltype(&rj_arith_v_ldexp_f64_w64_gfx942);
-  const Call functions[] = {rj_arith_v_ldexp_f64_w64_gfx942, rj_arith_v_ldexp_f64_w64,
-                            rj_arith_v_ldexp_f64_w64_gfx12};
+  const Call functions[] = {rj_arith_v_ldexp_f64_w64, rj_arith_v_ldexp_f64_w64_gfx12};
   const uint64_t fp_cases[] = {
       0, RJ_ARITH_FP_ROUND_UP, RJ_ARITH_FP_ROUND_DOWN | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS,
       RJ_ARITH_FP_ROUND_ZERO | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_IEEE_MODE};
   for (Call call : functions) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
-      if (call == rj_arith_v_ldexp_f64_w64_gfx942 &&
-          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
-        continue; // The inherited CDNA model is exercised through Compatibility.
-      }
+    {
       for (uint64_t fp : fp_cases) {
         for (uint64_t mode : {0U, RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A, RJ_ARITH_ALU_CLAMP,
                               RJ_ARITH_ALU_OMOD_2, RJ_ARITH_ALU_OMOD_HALF}) {
@@ -703,15 +662,16 @@ TEST(FpLdexpF64, SimdMatchesInheritedScalar) {
             constexpr uint64_t exec_mask = 0xa5a5a5a55a5a5a7fULL;
             auto expected = input;
             uint32_t status = 0x10000;
-            ASSERT_EQ(call(semantics | fp, exec_mask, mode, expected.v + aliasing_offset,
-                           expected.v, expected.v + 2, &status),
+            ASSERT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | fp, exec_mask, mode,
+                           expected.v + aliasing_offset, expected.v, expected.v + 2, &status),
                       RJ_ARITH_SUCCESS);
             for (uint64_t cpu : supported_cpu_levels()) {
-              SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << fp << '/'
-                                                << mode << '/' << aliasing_offset);
+              SCOPED_TRACE(::testing::Message()
+                           << cpu << '/' << RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT << '/' << fp << '/'
+                           << mode << '/' << aliasing_offset);
               auto actual = input;
-              ASSERT_EQ(call(cpu | semantics | fp, exec_mask, mode, actual.v + aliasing_offset,
-                             actual.v, actual.v + 2, &status),
+              ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | fp, exec_mask, mode,
+                             actual.v + aliasing_offset, actual.v, actual.v + 2, &status),
                         RJ_ARITH_SUCCESS);
               EXPECT_EQ(status, 0x10000U);
               actual.expect_preserved(input, aliasing_offset, 2);

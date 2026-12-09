@@ -11,11 +11,11 @@
 #include "common/simd.h"
 #include "common/validation.h"
 #include "rj_arith/detail/rj_arith_register.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
 namespace {
-
 // Swizzle VGPR lanes for the selected lanes. Reject invalid controls before changing outputs.
 template <int Lanes>
 int swizzle(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
@@ -30,13 +30,13 @@ int swizzle(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::ds_swizzle_x86_64_v4(Lanes, exec_mask, d[0], a[0], offset);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::ds_swizzle_x86_64_v3(Lanes, exec_mask, d[0], a[0], offset);
     return RJ_ARITH_SUCCESS;
   }
@@ -73,15 +73,12 @@ int swizzle(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Swizzle source VGPR lanes for selected lanes.
 // Return errors before changing outputs.
 int rj_arith_ds_swizzle_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a, uint16_t offset) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -92,8 +89,6 @@ int rj_arith_ds_swizzle_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t ins
 // Return errors before changing outputs.
 int rj_arith_ds_swizzle_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a, uint16_t offset) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

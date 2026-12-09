@@ -22,8 +22,6 @@
 #include <stdint.h>
 
 namespace rocjitsu {
-
-// The selected NaNs affect only signaling Compatibility status, including F/TRU.
 // Inactive lanes and unselected halfwords cannot contribute INVALID.
 TEST(CdnaComparisonTest, Gfx9SignalingConstantsAndMasks) {
   struct Format {
@@ -57,13 +55,12 @@ TEST(CdnaComparisonTest, Gfx9SignalingConstantsAndMasks) {
       return cdna3::build_vop3(
           opcode, {.vdst = 0, .op_sel = half, .clamp = uint8_t(clamp), .src0 = 256, .src1 = 258});
     };
-    for (auto semantics :
-         {amdgpu::ArithmeticSemantics::Compatibility, amdgpu::ArithmeticSemantics::Loose}) {
+    {
       amdgpu::GpuMemory memory("gfx908_compare");
       amdgpu::L2Cache l2("gfx908_compare");
       amdgpu::ComputeUnitCore::Config config{};
       config.arch = arch;
-      config.arithmetic.semantics = semantics;
+      config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Loose;
       config.num_wf_slots = 1;
       config.sgprs_per_wf = 104;
       config.vgprs_per_wf = 8;
@@ -105,10 +102,8 @@ TEST(CdnaComparisonTest, Gfx9SignalingConstantsAndMasks) {
                         expected);
               EXPECT_EQ(wave->exec(), opcode == f.cmpx ? expected : exec_mask);
               EXPECT_EQ(wave->vcc(), ~0ULL);
-              const bool invalid = clamp &&
-                                   semantics == amdgpu::ArithmeticSemantics::Compatibility &&
-                                   (exec_mask & (2ULL | (1ULL << 63)));
-              EXPECT_EQ(wave->trapsts(), invalid ? 0x101U : 0x100U);
+
+              EXPECT_EQ(wave->trapsts(), 0x100U);
             }
           }
         }
@@ -131,5 +126,4 @@ TEST(CdnaComparisonTest, Gfx9SignalingConstantsAndMasks) {
     }
   }
 }
-
 } // namespace rocjitsu
