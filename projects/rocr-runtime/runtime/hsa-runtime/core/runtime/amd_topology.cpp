@@ -471,6 +471,13 @@ bool BuildTopology() {
   }
   const_cast<Flag&>(rt->flag()).parse_masks(maxGpu, maxCu);
 
+  // Masked GPUs are peer candidates too: a copy can still resolve one as its peer
+  // (e.g. IPC memory). They go first so the visible GPUs keep the last say on
+  // per-agent state.
+  std::vector<core::Agent*> dst_gpu_candidates = rt->disabled_gpu_agents();
+  dst_gpu_candidates.insert(dst_gpu_candidates.end(), rt->gpu_agents().begin(),
+                            rt->gpu_agents().end());
+
   // Front load the rec_sdma_eng_id_mask to check whether needs to override old mask
   bool rec_sdma_engine_override = false;
   for (auto& src_gpu : rt->gpu_agents()) {
@@ -486,6 +493,10 @@ bool BuildTopology() {
     if (((AMD::GpuAgent*)src_gpu)->properties().NumSdmaXgmiEngines != 6)
       break;
 
+    // Masked GPUs do not take part in this heuristic: it must keep picking the
+    // same override for a given pair of VISIBLE GPUs regardless of what else is
+    // masked out, so it stays scoped to rt->gpu_agents() here (unlike the
+    // registration loop below, which does need the masked candidates).
     for (auto& dst_gpu : rt->gpu_agents()) {
       uint32_t dst_id = dst_gpu->node_id();
       if (src_id != dst_id) {
@@ -499,10 +510,10 @@ bool BuildTopology() {
     }
   }
 
-  // Register destination agents that can SDMA gang copy for source agents
+  // Register destination agents that can SDMA gang copy for source agents.
   for (auto& src_gpu : rt->gpu_agents()) {
     uint32_t src_id = src_gpu->node_id();
-    for (auto& dst_gpu : rt->gpu_agents()) {
+    for (auto& dst_gpu : dst_gpu_candidates) {
       uint32_t dst_id = dst_gpu->node_id();
       uint32_t gang_factor = 1, rec_sdma_eng_id_mask = 0;
 

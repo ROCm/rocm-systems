@@ -310,6 +310,16 @@ class GpuAgent : public GpuAgentInt {
   hsa_status_t QueryPreferredEngine(core::Agent& dst_agent, core::Agent& src_agent,
                                     uint32_t* recommended_ids_mask) override;
 
+  // @brief Remote GPU of a copy: the source when this agent is the destination
+  // of a GPU-to-GPU copy, else the destination. Keys the per-peer SDMA tables.
+  const core::Agent& PeerForCopy(const core::Agent& dst_agent,
+                                 const core::Agent& src_agent) const {
+    return (dst_agent.public_handle().handle == public_handle_.handle &&
+            src_agent.device_type() == core::Agent::kAmdGpuDevice)
+               ? src_agent
+               : dst_agent;
+  }
+
   // @brief Pick the k-th engine (wrapping) from a preferred-engine mask.
   // Returns a blit object index (1-indexed, suitable for GetBlitObject), or 0
   // if mask is empty. Rotation is driven by the caller-supplied index (e.g. the
