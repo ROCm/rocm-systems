@@ -134,6 +134,11 @@ public:
   /// Satisfy the event's obligations covered by one wait-counter update.
   /// Returns true once every obligation for the event has been satisfied.
   bool satisfyEventWaitCounter(EventId, amdgpu::WaitCounterType);
+  template <typename OnSatisfied>
+  bool satisfyEventWaitCounter(EventId eventId, amdgpu::WaitCounterType waitCounter,
+                               OnSatisfied &&onSatisfied) {
+    return events_.satisfyWaitCounter(eventId, waitCounter, std::forward<OnSatisfied>(onSatisfied));
+  }
   bool appendCounterOnly(EventId id, amdgpu::MemoryCounterObligation issue,
                          EventRegistry::RoutedChanges *changes) {
     return events_.appendCounterOnly(id, issue, changes);
@@ -208,6 +213,10 @@ public:
 
   void restoreRoutedChanges(const EventRegistry::RoutedChanges &changes) {
     events_.restoreRoutedChanges(changes);
+  }
+  template <typename OnRestored>
+  void restoreRoutedChanges(const EventRegistry::RoutedChanges &changes, OnRestored &&onRestored) {
+    events_.restoreRoutedChanges(changes, std::forward<OnRestored>(onRestored));
   }
   const EventRegistry &events() const { return events_; }
 

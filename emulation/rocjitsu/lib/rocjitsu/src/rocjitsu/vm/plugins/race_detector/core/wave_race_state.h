@@ -10,6 +10,7 @@
 #include "rocjitsu/vm/plugins/race_detector/core/event_registry.h"
 #include "rocjitsu/vm/plugins/race_detector/core/types.h"
 #include "util/result.h"
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -292,6 +293,14 @@ private:
   const Instruction *routedInstruction = nullptr;
   int firstRoutedEvent = 0;
   EventRegistry::RoutedChanges routedChanges;
+
+  static constexpr size_t kNumWaitCounters = 12;
+  static constexpr size_t kNumOrderClasses = 8;
+  std::array<std::array<int, kNumOrderClasses>, kNumWaitCounters> pendingTokens_{};
+  int pendingTotalForCounter(amdgpu::WaitCounterType waitType) const;
+  int pendingClassForCounter(amdgpu::WaitCounterType waitType, MemoryOrderClass order) const;
+  void addPendingObligation(amdgpu::MemoryCounterObligation obligation, int extra = 0);
+  void subPendingObligation(amdgpu::MemoryCounterObligation obligation, int extra = 0);
 
   std::vector<EventId> waveMemoryEvents;
   std::vector<EventId> barrierPendingEvents;
