@@ -10,6 +10,12 @@ Basic usage
 The following section outlines basic ROCm Compute Profiler workflows, modes, options, and
 operations.
 
+.. important::
+
+   Use the same ROCm Compute Profiler version to profile and to analyze.
+   Analyzing a workload that a different version profiled is not supported.
+   After you upgrade ROCm Compute Profiler, profile your application again.
+
 Command line profiler
 =====================
 
@@ -107,14 +113,15 @@ To list the blocks and metrics of a profiled workload, use analyze mode:
    $ rocprof-compute analyze -p <workload_path> --list-metrics
 
 The block table shows each block's ID and alias.
-Each metric table shows the metric's ID, unit, and description.
-For example, on an MI300 system:
+Each metric table shows the metric id, metric view id (deprecated), name, unit and
+description of each metric.
+For example, on a gfx950 GPU:
 
 .. code-block:: shell-session
 
    $ rocprof-compute --list-metrics
 
-   Platform: gfx942 (MI300)
+   Platform: gfx950 (MI350)
 
    +----------+----------------+------------------------------------------------------+
    | Block_ID | Alias          | Block                                                |
@@ -129,22 +136,22 @@ For example, on an MI300 system:
 
    $ rocprof-compute --list-metrics spi
 
-   Platform: gfx942 (MI300)
+   Platform: gfx950 (MI350)
 
    6. Workgroup Manager (SPI) (alias: spi)
    6.1 Workgroup manager utilizations
-   +-----------+-------------------------------+-------------+------------------------------------------+
-   | Metric_ID | Metric                        | Unit        | Description                              |
-   +-----------+-------------------------------+-------------+------------------------------------------+
-   | 6.1.0     | Accelerator Utilization       | Percent     | Percentage of cycles in the kernel where |
-   |           |                               |             | the accelerator was actively doing any   |
-   |           |                               |             | work.                                    |
-   +-----------+-------------------------------+-------------+------------------------------------------+
-   | 6.1.1     | Scheduler-Pipe Utilization    | Percent     | Percentage of total scheduler-pipe       |
-   |           |                               |             | cycles in the kernel where the           |
-   |           |                               |             | scheduler-pipes were actively doing any  |
-   |           |                               |             | work.                                    |
-   +-----------+-------------------------------+-------------+------------------------------------------+
+   +----------------------------------+----------------+---------------------------------+----------------------+------------------------------------------+
+   | Metric_ID                        | Metric_View_ID | Metric                          | Unit                 | Description                              |
+   +----------------------------------+----------------+---------------------------------+----------------------+------------------------------------------+
+   | spi.schedule_pipe_wave_occupancy | 6.1.0          | Schedule-Pipe Wave Occupancy    | Wavefronts           | Total number of wavefronts occupying all |
+   |                                  |                |                                 |                      | scheduler-pipe queues. The SPI has 4     |
+   |                                  |                |                                 |                      | scheduler-pipes, each with 8 hardware    |
+   |                                  |                |                                 |                      | queues.                                  |
+   +----------------------------------+----------------+---------------------------------+----------------------+------------------------------------------+
+   | spi.accelerator_util             | 6.1.1          | Accelerator Utilization         | Percent              | Percentage of cycles in the kernel where |
+   |                                  |                |                                 |                      | the accelerator was actively doing any   |
+   |                                  |                |                                 |                      | work.                                    |
+   +----------------------------------+----------------+---------------------------------+----------------------+------------------------------------------+
    ...
 
 .. note::
