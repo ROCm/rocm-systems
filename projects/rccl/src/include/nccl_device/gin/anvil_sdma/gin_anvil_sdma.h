@@ -445,7 +445,7 @@ NCCL_DEVICE_INLINE void quietOwnedSdmaDirtyBits(ncclGinAnvilSdmaGPUContext* rsCt
     const uint64_t owned = ownedSdmaDirtyMask(nRanks, numCh, threadRank, stride, w);
     if (owned == 0) continue;
     // Plain load, not an RMW: a small-message A2A never marks, so the mask stays
-    // zero and Flush touches no atomic at all on the path this PR is about.
+    // zero and Flush touches no atomic at all on that path.
     const uint64_t dirty = __scoped_atomic_load_n(sdmaDirty + w, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) & owned;
     if (dirty == 0) continue;
     // Without a queue table there is nothing to drain, so drop every owned bit
@@ -977,8 +977,7 @@ struct ncclGinApi_FlushAsync<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
     if (nccl::gin::anvil::detail::anvilCtxValid(rsCtx)) {
       const int numCh = loadConst(&rsCtx->numChannels);
       uint64_t dirty[nccl::gin::anvil::detail::kSdmaDirtyWords];
-      nccl::gin::anvil::detail::loadSdmaDirty(loadConst(&rsCtx->sdmaDirty), ctx.nRanks > peer ? ctx.nRanks : peer + 1,
-                                              numCh, dirty);
+      nccl::gin::anvil::detail::loadSdmaDirty(loadConst(&rsCtx->sdmaDirty), ctx.nRanks, numCh, dirty);
       // A split put to this peer marked the pooled queues it used, not the peer's bit.
       if (nccl::gin::anvil::detail::splitPoolActive(rsCtx) && nccl::gin::anvil::detail::splitPeerMarked(rsCtx, peer)) {
         if (nccl::gin::anvil::detail::anySdmaDirty(dirty))
