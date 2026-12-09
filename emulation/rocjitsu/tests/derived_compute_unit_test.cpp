@@ -5,11 +5,14 @@
 /// @brief create_compute_unit(): a model's class derived from ExecComputeUnit,
 /// completed with the ISA of the configured architecture.
 
+#include "command_processor_placement_test_access.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/compute_unit_isa.h"
+#include "rocjitsu/vm/amdgpu/dispatch_entry.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
+#include "rocjitsu/vm/amdgpu/spi.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/diagnostic.h"
 
@@ -176,9 +179,16 @@ TEST_F(DerivedComputeUnitTest, PerSimdVgprFileLimitsAdmission) {
   cu->wf(2)->halt();
   EXPECT_TRUE(cu->can_accept_workgroup(2, 0, UINT32_MAX, 256));
   EXPECT_FALSE(cu->can_accept_workgroup(3, 0, UINT32_MAX, 256));
-  Wavefront *first = cu->dispatch_wf(0, kProgram, 104, 256);
+  // Every slot holds a scratch ID, its own index, so a limit of 6 excludes
+  // slot 6 by its ID alone: of slots 2 and 6, only slot 2 meets both limits.
+  cu->set_scratch_slots_per_cu(8);
+  constexpr uint32_t kScratchLimit = 6;
+  EXPECT_TRUE(cu->can_accept_workgroup(1, 0, kScratchLimit, 256));
+  EXPECT_FALSE(cu->can_accept_workgroup(2, 0, kScratchLimit, 256));
+  Wavefront *first = cu->dispatch_wf(0, kProgram, 104, 256, 0, kScratchLimit);
   ASSERT_NE(first, nullptr);
   EXPECT_EQ(first->wf_id(), 2u);
+  EXPECT_EQ(cu->dispatch_wf(0, kProgram, 104, 256, 0, kScratchLimit), nullptr);
   Wavefront *second = cu->dispatch_wf(0, kProgram, 104, 256);
   ASSERT_NE(second, nullptr);
   EXPECT_EQ(second->wf_id(), 6u);
@@ -214,6 +224,64 @@ TEST_F(DerivedComputeUnitTest, PerSimdVgprFileAndScratchLimitBothApply) {
     EXPECT_EQ(wave->wf_id(), slot);
   }
   EXPECT_EQ(cu->dispatch_wf(0, kProgram, 104, 248, 0, kScratchLimit), nullptr);
+}
+
+/// Places a grid of three four-wave workgroups of 256 VGPRs per wave through a
+/// command processor whose one CU is a 12-slot SimdFileCu, by the command
+/// processor's own CU scan or through an SPI.
+void place_groups_by_simd_files(GpuMemory &memory, L2Cache &l2, bool through_spi) {
+  std::unique_ptr<SimdFileCu> cu = create_compute_unit<SimdFileCu>(
+      "simd_file_cu", config_for(rocjitsu::IsaFamily::Cdna3, 12), &memory, &l2, {});
+  ASSERT_NE(cu, nullptr);
+  CommandProcessor cp{"simd_file_cp"};
+  cp.add_compute_unit(cu.get());
+  std::optional<ShaderProcessorInput> spi;
+  if (through_spi) {
+    spi.emplace(std::vector<ComputeUnitCore *>{cu.get()});
+    cp.add_spi(&*spi);
+  }
+  ASSERT_EQ(CommandProcessorPlacementTestAccess::spis(cp).size(), through_spi ? 1u : 0u);
+
+  DispatchEntry entry;
+  entry.kind = DispatchPacketKind::Kernel;
+  entry.dispatch_id = 1;
+  entry.kernel_entry_pc = kProgram;
+  entry.total_wgs = entry.grid_wgs_x = 3;
+  entry.grid_yz_valid = true;
+  entry.sgprs_per_wf = 104;
+  entry.vgprs_per_wf = 256;
+  entry.kernel_wave_size = 64;
+  entry.wfs_per_workgroup = 4;
+  entry.workgroup_size_x = 256;
+  entry.grid_size_x = 3 * 256;
+
+  // Two groups fill every SIMD's file. Slots 8 to 11 stay idle, but the third
+  // group waits rather than failing its dispatch.
+  EXPECT_EQ(CommandProcessorPlacementTestAccess::place(cp, entry),
+            (std::pair{2u, VmAccessOutcome::Complete}));
+  EXPECT_EQ(entry.dispatched_wgs, 2u);
+  EXPECT_EQ(cu->num_wfs(), 8u);
+  EXPECT_TRUE(cu->can_accept_workgroup(4));
+  EXPECT_EQ(CommandProcessorPlacementTestAccess::place(cp, entry),
+            (std::pair{0u, VmAccessOutcome::Complete}));
+
+  // Retiring the first group frees a quarter of each SIMD's file.
+  CommandProcessorPlacementTestAccess::retire(cp, entry, 0);
+  EXPECT_EQ(cu->num_wfs(), 4u);
+  EXPECT_EQ(CommandProcessorPlacementTestAccess::place(cp, entry),
+            (std::pair{1u, VmAccessOutcome::Complete}));
+  EXPECT_EQ(entry.dispatched_wgs, 3u);
+  EXPECT_EQ(cu->num_wfs(), 8u);
+  CommandProcessorPlacementTestAccess::retire(cp, entry, 1);
+  CommandProcessorPlacementTestAccess::retire(cp, entry, 2);
+}
+
+TEST_F(DerivedComputeUnitTest, CommandProcessorPlacesWorkgroupsBySimdFiles) {
+  place_groups_by_simd_files(memory, l2, false);
+}
+
+TEST_F(DerivedComputeUnitTest, SpiPlacesWorkgroupsBySimdFiles) {
+  place_groups_by_simd_files(memory, l2, true);
 }
 
 TEST_F(DerivedComputeUnitTest, ZeroSimdVgprCapacityAdmitsBySlots) {

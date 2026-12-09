@@ -562,8 +562,23 @@ util::Result ComputeUnitCore::validate(const Config &config, util::DiagnosticEmi
         // of any other architecture would have no decoder. Checking this after
         // the architecture-to-ISA mapping keeps an architecture that has no
         // compute unit at all diagnosed as unsupported.
-        if (registry.find(config.arch) == nullptr) {
+        const IsaTargetDescriptor *descriptor = registry.find(config.arch);
+        if (descriptor == nullptr) {
           return emit_error.emit() << "architecture is not linked into this image";
+        }
+        // Without a concrete target the CU decodes with the architecture's
+        // decoder, or with its default target's decoder when the architecture
+        // has variants. A provider linked only for decoding executes neither.
+        if (config.target == ROCJITSU_CODE_TARGET_INVALID) {
+          bool executes = descriptor->supports_execution;
+          if (executes && descriptor->variant_decoder_factory != nullptr) {
+            const IsaTargetBinding *default_target = registry.find_default_target(*descriptor);
+            executes =
+                default_target != nullptr && default_target->capabilities.execution_implemented;
+          }
+          if (!executes) {
+            return emit_error.emit() << "execution is not implemented for the architecture";
+          }
         }
         return validate_compute_unit_config<Isa>(config, emit_error);
       },

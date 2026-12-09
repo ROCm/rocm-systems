@@ -3090,6 +3090,40 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
 endif()
 
+# Compute unit validation in an image whose registry links full CDNA5 and
+# model-only RDNA4. Compute unit code still references every architecture's
+# execution objects, so the other architectures are linked unregistered.
+rj_add_isa_target_registry(
+    rocjitsu_cdna5_rdna4_model_registry_fixture
+    PROVIDERS rocjitsu_isa_cdna5 rocjitsu_isa_rdna4_model
+)
+set(_rj_compute_unit_registry_libs ${RJ_OBJECT_LIBS})
+list(REMOVE_ITEM _rj_compute_unit_registry_libs rocjitsu_isa_registry)
+get_property(_rj_unregistered_isa_libs GLOBAL PROPERTY RJ_BUILTIN_ISA_PROVIDERS)
+list(
+    REMOVE_ITEM _rj_unregistered_isa_libs
+    rocjitsu_isa_cdna5
+    rocjitsu_isa_rdna4
+)
+list(APPEND _rj_unregistered_isa_libs rocjitsu_isa_rdna4_exec)
+add_executable(compute_unit_registry_test compute_unit_registry_test.cpp)
+target_link_libraries(
+    compute_unit_registry_test
+    PRIVATE
+        ${_rj_compute_unit_registry_libs}
+        rocjitsu_cdna5_rdna4_model_registry_fixture
+        ${_rj_unregistered_isa_libs}
+        util
+        flatbuffers
+        Threads::Threads
+        GTest::gmock
+        GTest::gtest_main
+)
+rj_configure_target(compute_unit_registry_test TEST)
+rj_add_gtest_tests(compute_unit_registry_test)
+unset(_rj_compute_unit_registry_libs)
+unset(_rj_unregistered_isa_libs)
+
 # --- CLI launcher preload tests ---
 
 add_executable(rocjitsu_cli_json_test rocjitsu_cli_json_test.cpp)

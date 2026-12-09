@@ -213,10 +213,14 @@ public:
   static void report_memory_wait(void *context, const MemoryWaitScoreboard::Hazard &hazard);
 
   /// @brief Validate ISA support and CU resource limits without allocating execution state.
-  /// @details Shared with create() so validation-only callers apply the same checks.
+  /// @details Shared with create() so validation-only callers apply the same checks. The
+  /// architecture must be linked into the image with execution support: a concrete target
+  /// must implement execution, and without one the architecture's provider must support
+  /// execution, as must its default target when the architecture decodes per target.
   /// @param config CU configuration parameters.
   /// @param emit_error Destination for failure diagnostics. Omitting it discards the message.
-  /// @returns Success, or diagnosed failure for unsupported targets or resource limits.
+  /// @returns Success, or diagnosed failure for unsupported targets, architectures linked
+  /// only for decoding, or resource limits.
   static util::Result validate(const Config &config, util::DiagnosticEmitter emit_error = {});
 
   /// @brief Create a compute unit for the given architecture and execution mode.
@@ -1852,6 +1856,16 @@ protected:
   ///                  v
   ///   SIMD 0 file: num_vgprs(slot 0) + num_vgprs(slot 4) + ... <= capacity
   /// @endcode
+  ///
+  /// The sum is each wavefront's VGPR count as dispatched, from the kernel
+  /// descriptor, so it equals the file's occupancy only when every wavefront
+  /// has the width the capacity is counted in and its count is already
+  /// rounded up to the hardware allocation granule. Otherwise the CU admits
+  /// more wavefronts than fit: on a file of 1024 VGPRs per Wave32 lane, a
+  /// Wave64 wavefront of 256 VGPRs fills half the file, not a quarter, and
+  /// where the granule is 16, a wavefront of 72 VGPRs holds 80. A CU model
+  /// whose architecture mixes wave widths or allocates in coarser granules
+  /// than the descriptor encodes should not rely on this sum.
   ///
   /// 0, the default, admits wavefronts by wave slots and register blocks
   /// alone, each slot owning a block of the largest allocation.
