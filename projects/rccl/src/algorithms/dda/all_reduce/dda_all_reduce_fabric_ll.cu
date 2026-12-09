@@ -622,8 +622,8 @@ static ncclResult_t ncclAllReduceDdaFabricLL128OneShotTyped(const void* sendbuff
   const dim3 block = geom.second;
 
   T** peers = reinterpret_cast<T**>(comm->ddaPeerPtrsDev);
-  // Same epoch counter and banks as the LL tiers. An LL128 poll needs both halves of a flag word to hold this call's
-  // epoch, so it skips a line any earlier call left there, LL or LL128.
+  // LL, LL128 and copy-in data share these banks until the scratch is split per protocol, so a stale word equal to the
+  // flag can pass this poll.
   uint32_t* epochDev = comm->ddaLLEpochDev;
   const int epochLen = comm->ddaLLEpochLen;
 
@@ -705,8 +705,8 @@ static ncclResult_t ncclAllReduceDdaFabricLLTwoShotTyped(const void* sendbuff, v
   const dim3 block = geom.second;
 
   T** peers = reinterpret_cast<T**>(comm->ddaPeerPtrsDev);
-  // Shares epoch and banks with the LL128 tiers: an LL128 line's payload passes this poll only if its words 1 and 3
-  // both equal this call's epoch (data-dependent and rare).
+  // LL and LL128 share these banks until the scratch is split per protocol, so stale LL128 words equal to the epoch can
+  // pass this poll.
   uint32_t* epochDev = comm->ddaLLEpochDev;
   const int epochLen = comm->ddaLLEpochLen;
   const size_t bankSize = ddaBankSize(comm->ddaScratchBytes);
