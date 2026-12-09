@@ -30,8 +30,10 @@ from pathlib import Path
 # processor so binary/path resolution honors the same syntax used elsewhere.
 try:
     from lib.test_config import expand_env_vars
+    from lib.device_code_objects import export_device_code_objects
 except ImportError:
     from test_config import expand_env_vars
+    from device_code_objects import export_device_code_objects
 
 # Make stdout unbuffered to prevent output ordering issues with subprocesses
 sys.stdout.reconfigure(line_buffering=True)
@@ -3725,9 +3727,11 @@ class TestExecutor:
 
         # Add test binaries
         test_dir = os.path.join(self.build_dir, "test")
+        test_binaries = []
         for binary in ["rccl-UnitTestsFixtures", "rccl-UnitTests", "rccl-UnitTestsMPI"]:
             binary_path = os.path.join(test_dir, binary)
             if os.path.isfile(binary_path):
+                test_binaries.append(binary_path)
                 object_files.extend(["--object", binary_path])
                 if self.args.verbose:
                     print(f"Found binary: {binary_path}")
@@ -3762,6 +3766,11 @@ class TestExecutor:
             if not device_elfs and self.args.verbose:
                 print("NOTE: no device-*.elf found next to librccl.so; device-side "
                       "coverage will not appear")
+            # The test kernels are instrumented too (test/CMakeLists.txt), so the
+            # src/ device code they reach counts. Their code objects live inside
+            # each test binary's .hip_fatbin.
+            for test_object in self._test_device_code_objects(test_binaries):
+                object_files.extend(["--object", test_object])
         elif self.args.verbose:
             print("NOTE: skipping device-*.elf; CMakeCache ENABLE_FULL_COVERAGE "
                   "did not resolve to ON (host-only coverage)")
@@ -3914,6 +3923,34 @@ class TestExecutor:
         if os.path.isfile(summary_report):
             print(f"Summary report: {summary_report}")
         return True
+
+    def _test_device_code_objects(self, test_binaries):
+        """Export the instrumented device code objects embedded in <test_binaries>
+        under log_dir/test-device-objects and return their paths.
+
+        Best effort: without them the report still covers librccl's device code
+        and the host code, so a failure is a warning, not a failed report.
+        """
+        if not test_binaries:
+            return []
+        try:
+            bundler = self._resolve_llvm_tool("clang-offload-bundler")
+        except FileNotFoundError as error:
+            print(f"WARNING: test kernels' device coverage omitted: {error}")
+            return []
+        out_dir = os.path.join(self.log_dir, "test-device-objects")
+        shutil.rmtree(out_dir, ignore_errors=True)
+        exported = []
+        for binary in test_binaries:
+            try:
+                objects = export_device_code_objects(binary, out_dir, bundler)
+            except (OSError, subprocess.CalledProcessError) as error:
+                print(f"WARNING: could not export device code objects from {binary}: {error}")
+                continue
+            exported.extend(objects)
+            if self.args.verbose:
+                print(f"Found {len(objects)} instrumented device code objects in {binary}")
+        return exported
 
     def _resolve_rccl_lib(self):
         """Best-effort: identify the librccl.so the tests actually loaded, and --

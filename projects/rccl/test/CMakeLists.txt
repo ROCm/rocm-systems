@@ -77,7 +77,24 @@ if(BUILD_TESTS)
   rocm_install(TARGETS rccl-UnitTestsNetTelemetry COMPONENT tests)
 
   if (ENABLE_CODE_COVERAGE)
-    add_compile_options("SHELL:-Xarch_host -fprofile-instr-generate" "SHELL:-Xarch_host -fcoverage-mapping")
+    if (ENABLE_FULL_COVERAGE)
+      # Full coverage instruments the test kernels as well as the host code, so
+      # device code the tests reach in src/ headers (nccl_device, utility.h, ...)
+      # counts. Each non-RDC test TU device-links at compile time, so the device
+      # profile runtime goes to that link (see DL_DEVICE_PROFILE_RT_LINK_FLAGS in
+      # cmake/DeviceLinker.cmake for the internalize flag).
+      # -fuse-cuid=none: with a CUID, the host shadow drains only the kernels'
+      # entry counters and marks the code object drained, losing every device
+      # function record; without one, the HSA drain copies the whole code object.
+      # Every TU then defines the same __hip_cuid_ marker variable, which nothing
+      # reads, so the link allows the duplicates.
+      add_compile_options(-fprofile-instr-generate -fcoverage-mapping -fuse-cuid=none
+        "SHELL:-Xoffload-linker -plugin-opt=-amdgpu-internalize-symbols=false"
+        "SHELL:-Xoffload-linker ${RCCL_DEVICE_PROFILE_RT}")
+      add_link_options("LINKER:--allow-multiple-definition")
+    else()
+      add_compile_options("SHELL:-Xarch_host -fprofile-instr-generate" "SHELL:-Xarch_host -fcoverage-mapping")
+    endif()
     add_link_options("SHELL:-Xarch_host -fprofile-instr-generate" "SHELL:-Xarch_host -fcoverage-mapping")
     # Allow ProcessIsolatedTestRunner.cpp to call __llvm_profile_write_file()
     # explicitly before _exit() so child-process coverage data is flushed.
@@ -89,6 +106,11 @@ if(BUILD_TESTS)
   if (ENABLE_CODE_COVERAGE)
     # Revert once the coverage nightly moves to ROCm 10.3, which has the clang fix.
     list(APPEND RCCL_TEST_GPU_RDC_COMPILE_OPTIONS -fno-profile-instr-generate -fno-coverage-mapping)
+    if (ENABLE_FULL_COVERAGE)
+      # RDC TUs share one device link, so they need distinct CUIDs for their
+      # static device variables. They are not instrumented, so no drain applies.
+      list(APPEND RCCL_TEST_GPU_RDC_COMPILE_OPTIONS -fuse-cuid=hash)
+    endif()
   endif()
 
   find_package(hsa-runtime64 PATHS /opt/rocm )
