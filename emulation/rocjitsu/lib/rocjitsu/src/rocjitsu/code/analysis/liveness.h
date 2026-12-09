@@ -85,10 +85,12 @@ struct AdditionalRegisterUse {
 /// All four sets are ordinary-register-only; special singletons are projected
 /// out of each instruction's def/use before the transfer function runs.
 struct BlockLiveness {
-  RegisterSet live_in;
-  RegisterSet live_out;
-  RegisterSet gen;
-  RegisterSet kill;
+  // Align hot worklist fields without padding every RegisterSet in maps or events.
+  // This costs 32 bytes per block and avoids split AVX2 loads in repeated updates.
+  alignas(32) RegisterSet live_in;
+  alignas(32) RegisterSet live_out;
+  alignas(32) RegisterSet gen;
+  alignas(32) RegisterSet kill;
 };
 
 /// @brief Optional controls for liveness construction.

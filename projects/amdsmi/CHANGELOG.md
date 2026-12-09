@@ -200,6 +200,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - It now returns `AMDSMI_STATUS_NOT_SUPPORTED` when `ras/features` can't be opened and `AMDSMI_STATUS_API_FAILED` when it can't be parsed, so the `amd-smi` `UEC` column, `amd-smi monitor --ecc` and `amd-smi metric --ecc` show `N/A`. A GPU with RAS disabled still reports `0`. `amdsmi_get_gpu_ras_block_features_enabled()` also returns `AMDSMI_STATUS_API_FAILED` for an unparsable `ras/features` instead of reporting every block as disabled.
   - The RAS state is read once per call instead of once per RAS block, which avoids host-side RAS request throttling on SR-IOV guests.
 
+- **Fixed `amdsmi_get_gpu_total_ecc_count()` returning `AMDSMI_STATUS_SUCCESS` with a total that is too low when an enabled RAS block can't be read**.  
+  - It now returns `AMDSMI_STATUS_NO_PERM` when a block's error count file can't be opened and `AMDSMI_STATUS_UNEXPECTED_DATA` when the file is empty. Blocks that report `AMDSMI_STATUS_NOT_SUPPORTED` are still skipped. `amdsmi_get_gpu_ecc_count()` also returns these statuses instead of `AMDSMI_STATUS_NOT_SUPPORTED`.
+
 - **Fixed `amd-smi event` hanging when GPU event notifications can't start**.  
   - The command now reports GPUs whose event notifications can't start and keeps listening on the others, or exits with the error when none can, for example on WSL or without access to `/dev/kfd`.
 

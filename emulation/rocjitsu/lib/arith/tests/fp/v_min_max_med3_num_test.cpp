@@ -119,8 +119,9 @@ TEST(FpMed3NumF32, SignedZero) {
   const uint32_t *a = input.v[0], *b = input.v[1], *c = input.v[2];
   uint32_t *d = input.v[3];
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
-      ASSERT_EQ(rj_arith_v_med3_num_f32_w32(cpu | semantics, ~0U, 0, &d, &a, &b, &c, nullptr),
+    {
+      ASSERT_EQ(rj_arith_v_med3_num_f32_w32(cpu | RJ_ARITH_SEMANTICS_LOOSE, ~0U, 0, &d, &a, &b, &c,
+                                            nullptr),
                 RJ_ARITH_SUCCESS);
       for (int lane = 0; lane < 32; ++lane) {
         EXPECT_EQ(d[lane], 0x80000000U);

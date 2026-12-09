@@ -68,6 +68,15 @@ static hsa_status_t check_cpu(hsa_agent_t agent, void *arg) {
   return HSA_STATUS_SUCCESS;
 }
 
+static void wait_for_copy(hsa_signal_t done) {
+  hsa_signal_value_t value;
+  do {
+    value = hsa_signal_wait_scacquire(done, HSA_SIGNAL_CONDITION_LT, 1,
+                                      UINT64_MAX, HSA_WAIT_STATE_BLOCKED);
+  } while (value > 0);
+  REQUIRE(value == 0);
+}
+
 int main(void) {
   CHECK(hsa_init());
   hsa_agent_t cpu = {0};
@@ -75,18 +84,37 @@ int main(void) {
   REQUIRE(cpu.handle != 0);
 
   // The failed allocations must leave the session usable through shutdown.
-  uint32_t src = 0x12345678, dst = 0;
-  hsa_signal_t done;
+  uint32_t src = 0x12345678, dst = 0, gated_dst = 0;
+  hsa_signal_t gate, gated_done, done;
+  CHECK(hsa_signal_create(1, 0, NULL, &gate));
+  CHECK(hsa_signal_create(1, 0, NULL, &gated_done));
   CHECK(hsa_signal_create(1, 0, NULL, &done));
-  CHECK(hsa_amd_memory_async_copy(&dst, cpu, &src, cpu, sizeof(src), 0, NULL,
-                                  done));
-  hsa_signal_value_t value;
-  do {
-    value = hsa_signal_wait_scacquire(done, HSA_SIGNAL_CONDITION_LT, 1,
-                                      UINT64_MAX, HSA_WAIT_STATE_BLOCKED);
-  } while (value > 0);
-  REQUIRE(value == 0 && dst == src);
+  CHECK(hsa_amd_memory_async_copy(&gated_dst, cpu, &src, cpu, sizeof(src), 1,
+                                  &gate, gated_done));
+
+  // Independent work must finish while the first worker waits on the host.
+  // Reset and reuse the same completion signal across successive submissions.
+  for (unsigned i = 0; i < 8; ++i) {
+    dst = 0;
+    hsa_signal_store_screlease(done, 1);
+    CHECK(hsa_amd_memory_async_copy(&dst, cpu, &src, cpu, sizeof(src), 0, NULL,
+                                    done));
+    wait_for_copy(done);
+    REQUIRE(dst == src);
+  }
+  REQUIRE(hsa_signal_load_scacquire(gated_done) == 1);
+  hsa_signal_store_screlease(gate, 0);
+  wait_for_copy(gated_done);
+  REQUIRE(gated_dst == src);
   CHECK(hsa_signal_destroy(done));
+
+  // Shutdown must cancel the pending wait and join all copy workers.
+  hsa_signal_store_screlease(gate, 1);
+  hsa_signal_store_screlease(gated_done, 1);
+  gated_dst = 0;
+  CHECK(hsa_amd_memory_async_copy(&gated_dst, cpu, &src, cpu, sizeof(src), 1,
+                                  &gate, gated_done));
   CHECK(hsa_shut_down());
+  REQUIRE(gated_dst == 0);
   return 0;
 }

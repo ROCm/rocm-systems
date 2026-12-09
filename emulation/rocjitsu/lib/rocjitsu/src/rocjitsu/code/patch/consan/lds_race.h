@@ -38,6 +38,8 @@ struct NativeLdsAccess {
   AccessOrigin origin = AccessOrigin::Native;
   FlatAssumption assumption = FlatAssumption::None;
   UniformStoreProof uniform_store_proof = UniformStoreProof::None;
+  // Original same-block VM or ASYNC drain for an LDS transfer, zero otherwise.
+  uint64_t original_completion_wait = 0;
 };
 
 struct FlatSitePolicy {

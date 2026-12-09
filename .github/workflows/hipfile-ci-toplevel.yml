@@ -1,4 +1,4 @@
-name: hipFile
+name: "hipFile CI"
 run-name: Kicks off several hipFile CI workflows for various platforms
 
 env:

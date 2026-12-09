@@ -43,47 +43,6 @@ inline void gfx1250_widen_half_pair(const uint32_t *words, float *even, float *o
 #endif
 }
 
-// Recompute mixed-result NaNs in the prescribed A, B, accumulator order.
-[[gnu::noinline]] inline void gfx1250_repair_bf16f32_nans(const float left[32][16],
-                                                          const float right[32][16],
-                                                          const uint32_t *const *c,
-                                                          uint64_t controls, float result[16][16]) {
-#if defined(RJ_ARITH_TARGET_X86_64_V4)
-  const __m512i keep = _mm512_set1_epi32((controls & RJ_ARITH_WMMA_ABS_C) ? INT32_MAX : -1);
-  const __m512i negate = _mm512_set1_epi32((controls & RJ_ARITH_WMMA_NEG_C) ? INT32_MIN : 0);
-  const __m512 one = _mm512_set1_ps(1.0f);
-  for (int row = 0; row < 16; ++row) {
-    const __m512 acc_row = _mm512_load_ps(result[row]);
-    const __mmask16 row_nan = _mm512_cmp_ps_mask(acc_row, acc_row, _CMP_UNORD_Q);
-    if (!row_nan) {
-      continue;
-    }
-    __m512 dot = _mm512_setzero_ps();
-    for (int k = 0; k < 32; ++k) {
-      dot = gfx1250_matrix_nan_fma_v4(_mm512_set1_ps(left[k][row]), _mm512_load_ps(right[k]), dot);
-    }
-    const __m512i c_bits = _mm512_loadu_si512(c[row & 7] + 16 * (row >> 3));
-    const __m512 init =
-        _mm512_castsi512_ps(_mm512_xor_si512(_mm512_and_si512(c_bits, keep), negate));
-    const __m512 repaired = gfx1250_matrix_nan_fma_v4(dot, one, init);
-    _mm512_store_ps(result[row], _mm512_mask_blend_ps(row_nan, acc_row, repaired));
-  }
-#else
-  for (int row = 0; row < 16; ++row) {
-    for (int col = 0; col < 16; ++col) {
-      if ((as_bits(result[row][col]) & 0x7fffffffU) > 0x7f800000U) {
-        float dot = 0.0f;
-        for (int k = 0; k < 32; ++k) {
-          dot = matrix_nan_fma(left[k][row], right[k][col], dot);
-        }
-        result[row][col] =
-            matrix_nan_fma(dot, 1.0f, gfx1250_read_c<Wmma1250Form::Bf16F32>(c, row, col, controls));
-      }
-    }
-  }
-#endif
-}
-
 // Reduce K in order with C added at the point prescribed by the legacy format policy.
 template <Wmma1250Form Form>
 void wmma_gfx1250_half_kernel(uint64_t flags, uint64_t controls, uint32_t *const *d,
@@ -129,44 +88,11 @@ void wmma_gfx1250_half_kernel(uint64_t flags, uint64_t controls, uint32_t *const
       }
     }
   }
-  if constexpr (Form == Wmma1250Form::Bf16F32) {
-    if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY) {
-      __mmask16 any_nan = 0;
-      RJ_ARITH_UNROLL(16)
-      for (int row = 0; row < 16; ++row) {
-        any_nan |= _mm512_cmp_ps_mask(acc[row], acc[row], _CMP_UNORD_Q);
-      }
-      if (any_nan) [[unlikely]] {
-        alignas(64) float result[16][16];
-        RJ_ARITH_UNROLL(16)
-        for (int row = 0; row < 16; ++row) {
-          _mm512_store_ps(result[row], acc[row]);
-        }
-        gfx1250_repair_bf16f32_nans(left, right, c, controls, result);
-        gfx1250_store_results<Form>(flags, d, result);
-        return;
-      }
-    }
-  }
   gfx1250_store_acc_zmm<Form>(flags, d, acc);
 #else
   alignas(64) float result[16][16];
   gfx1250_load_accumulators<Form>(c, controls, result);
   gfx1250_reduce_interleaved<32, DotFirst>(left, right, result);
-  if constexpr (Form == Wmma1250Form::Bf16F32) {
-    if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY) {
-      __m256 any_nan = _mm256_setzero_ps();
-      for (int row = 0; row < 16; ++row) {
-        __m256 lo = _mm256_load_ps(result[row]);
-        __m256 hi = _mm256_load_ps(result[row] + 8);
-        any_nan = _mm256_or_ps(any_nan, _mm256_or_ps(_mm256_cmp_ps(lo, lo, _CMP_UNORD_Q),
-                                                     _mm256_cmp_ps(hi, hi, _CMP_UNORD_Q)));
-      }
-      if (_mm256_movemask_ps(any_nan)) [[unlikely]] {
-        gfx1250_repair_bf16f32_nans(left, right, c, controls, result);
-      }
-    }
-  }
   gfx1250_store_results<Form>(flags, d, result);
 #endif
 }
