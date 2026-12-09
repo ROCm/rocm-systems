@@ -28,8 +28,10 @@ THE SOFTWARE.
 #include <gtest/gtest.h>
 #include <sys/time.h>
 
+#include <chrono>
 #include <cstdint>
 #include <limits>
+#include <thread>
 #include <vector>
 
 #include "rdc/rdc.h"
@@ -117,11 +119,11 @@ TEST(CacheBoundsTest, SampleLimitDropsTheOldestSamples) {
   EXPECT_EQ(cached(&cache), (std::vector<int64_t>{4, 5}));
 }
 
-// rdc.h: a max_keep_samples of 0 keeps no samples.
+// rdc.h: a max_keep_samples of 0 keeps no samples. RDC_ST_NOT_FOUND: none is left.
 TEST(CacheBoundsTest, SampleLimitZeroKeepsNoSample) {
   RdcCacheManagerImpl cache;
   add_samples(&cache, 1, 3, now_ms());
-  ASSERT_EQ(cache.evict_cache(kGpu, kField, 0, kHour), RDC_ST_OK);
+  ASSERT_EQ(cache.evict_cache(kGpu, kField, 0, kHour), RDC_ST_NOT_FOUND);
   EXPECT_EQ(latest(&cache), -1);
 }
 
@@ -138,8 +140,55 @@ TEST(CacheBoundsTest, AgeLimitDropsOlderSamples) {
 TEST(CacheBoundsTest, AgeLimitZeroKeepsNoSample) {
   RdcCacheManagerImpl cache;
   add_samples(&cache, 1, 3, now_ms() - 10);
-  ASSERT_EQ(cache.evict_cache(kGpu, kField, 10, 0.0), RDC_ST_OK);
+  ASSERT_EQ(cache.evict_cache(kGpu, kField, 10, 0.0), RDC_ST_NOT_FOUND);
   EXPECT_EQ(latest(&cache), -1);
+}
+
+// The limits that evict_cache() was given, as rdc_field_watch() gives them when a watch
+// starts, hold for each new sample, not only from the next clean-up on: a field read ten
+// times a second held up to 15 samples for a limit of 5.
+TEST(CacheBoundsTest, SampleLimitHoldsForEachNewSample) {
+  RdcCacheManagerImpl cache;
+  ASSERT_EQ(cache.evict_cache(kGpu, kField, 2, kHour), RDC_ST_NOT_FOUND);  // no sample yet
+  add_samples(&cache, 1, 5, now_ms());
+  EXPECT_EQ(cached(&cache), (std::vector<int64_t>{4, 5}));
+}
+
+TEST(CacheBoundsTest, SampleLimitZeroDropsEachNewSample) {
+  RdcCacheManagerImpl cache;
+  ASSERT_EQ(cache.evict_cache(kGpu, kField, 0, kHour), RDC_ST_NOT_FOUND);
+  add_samples(&cache, 1, 3, now_ms());
+  EXPECT_EQ(latest(&cache), -1);
+  EXPECT_TRUE(cached(&cache).empty());
+}
+
+TEST(CacheBoundsTest, AgeLimitHoldsForEachNewSample) {
+  RdcCacheManagerImpl cache;
+  ASSERT_EQ(cache.evict_cache(kGpu, kField, 10, 30.0), RDC_ST_NOT_FOUND);
+  const uint64_t now = now_ms();
+  add_samples(&cache, 1, 2, now - 60000);
+  add_samples(&cache, 3, 4, now);
+  EXPECT_EQ(cached(&cache), (std::vector<int64_t>{3, 4}));
+}
+
+// A sample older than max_keep_age is not returned, also before a clean-up drops it: samples
+// were served up to a second older than the limit.
+TEST(CacheBoundsTest, ReadsReturnNoSampleOlderThanTheAgeLimit) {
+  RdcCacheManagerImpl cache;
+  ASSERT_EQ(cache.evict_cache(kGpu, kField, 10, 0.5), RDC_ST_NOT_FOUND);  // 500 ms
+  add_samples(&cache, 1, 2, now_ms());
+  ASSERT_EQ(cached(&cache), (std::vector<int64_t>{1, 2}));
+  std::this_thread::sleep_for(std::chrono::milliseconds(600));
+  EXPECT_EQ(latest(&cache), -1);
+  EXPECT_TRUE(cached(&cache).empty());
+}
+
+// A field whose limits the cache was not given keeps every sample, as before.
+TEST(CacheBoundsTest, AFieldWithoutLimitsKeepsEverySample) {
+  RdcCacheManagerImpl cache;
+  add_samples(&cache, 1, 3, 1000);  // dated in 1970
+  EXPECT_EQ(cached(&cache), (std::vector<int64_t>{1, 2, 3}));
+  EXPECT_EQ(latest(&cache), 3);
 }
 
 }  // namespace

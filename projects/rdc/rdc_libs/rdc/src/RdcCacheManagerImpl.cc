@@ -35,7 +35,42 @@ THE SOFTWARE.
 namespace amd {
 namespace rdc {
 
+namespace {
+
+uint64_t now_ms() {
+  struct timeval tv;
+  gettimeofday(&tv, NULL);
+  return static_cast<uint64_t>(tv.tv_sec) * 1000 + tv.tv_usec / 1000;
+}
+
+}  // namespace
+
 RdcCacheManagerImpl::RdcCacheManagerImpl(uint64_t warn_samples) : warn_samples_(warn_samples) {}
+
+bool RdcCacheManagerImpl::too_old(const RdcCacheEntry& entry, const FieldLimits* limits,
+                                  uint64_t now) {
+  return limits != nullptr && !(entry.last_time + limits->max_keep_age * 1000 >= now);
+}
+
+void RdcCacheManagerImpl::apply_limits(std::deque<RdcCacheEntry>* samples,
+                                       const FieldLimits& limits, uint64_t now) {
+  const size_t samples_before = samples->size();
+  while (samples->size() > limits.max_keep_samples) {
+    samples->pop_front();
+  }
+  // The samples of a field get later timestamps one after the other (rdc_update_cache()), so the
+  // ones that are too old come first.
+  while (!samples->empty() && too_old(samples->front(), &limits, now)) {
+    samples->pop_front();
+  }
+  num_samples_ -= samples_before - samples->size();
+}
+
+const RdcCacheManagerImpl::FieldLimits* RdcCacheManagerImpl::limits_of(
+    const RdcFieldKey& field) const {
+  auto limits = limits_.find(field);
+  return limits == limits_.end() ? nullptr : &limits->second;
+}
 
 rdc_status_t RdcCacheManagerImpl::rdc_field_get_value_since(uint32_t gpu_index,
                                                             rdc_field_t field_id,
@@ -55,8 +90,11 @@ rdc_status_t RdcCacheManagerImpl::rdc_field_get_value_since(uint32_t gpu_index,
 
   // TODO(bill_liu): Optimize it using the binary search
   const auto& cache_values = cache_samples_ite->second;
+  const FieldLimits* limits = limits_of(field);
+  const uint64_t now = now_ms();
   for (auto cache_value = cache_values.begin(); cache_value != cache_values.end(); cache_value++) {
-    if (cache_value->last_time >= since_time_stamp) {
+    // A sample older than the field's max_keep_age is gone, also before the clean-up drops it.
+    if (cache_value->last_time >= since_time_stamp && !too_old(*cache_value, limits, now)) {
       // The next call starts after this sample, so that a loop always advances. Each sample of a
       // field has a later timestamp than the one before (rdc_update_cache), so none is skipped.
       auto next_iter = std::next(cache_value);
@@ -91,36 +129,14 @@ rdc_status_t RdcCacheManagerImpl::evict_cache(uint32_t gpu_index, rdc_field_t fi
   std::lock_guard<std::mutex> guard(cache_mutex_);
 
   RdcFieldKey field{gpu_index, field_id};
+  const FieldLimits& limits = limits_[field] = FieldLimits{max_keep_samples, max_keep_age};
   auto cache_samples_ite = cache_samples_.find(field);
-  if (cache_samples_ite == cache_samples_.end() || cache_samples_ite->second.size() == 0) {
+  if (cache_samples_ite == cache_samples_.end()) {
     return RDC_ST_NOT_FOUND;
   }
 
-  // Check max_keep_samples: drop the oldest samples beyond the limit. The limit
-  // is below size() here, so it fits std::ptrdiff_t.
-  auto& cache_values = cache_samples_ite->second;
-  const size_t samples_before = cache_values.size();
-  if (cache_values.size() > max_keep_samples) {
-    cache_values.erase(cache_values.begin(),
-                       cache_values.end() - static_cast<std::ptrdiff_t>(max_keep_samples));
-  }
-
-  // Check max_keep_age
-  struct timeval tv;
-  gettimeofday(&tv, NULL);
-  uint64_t now = static_cast<uint64_t>(tv.tv_sec) * 1000 + tv.tv_usec / 1000;
-
-  auto ite = cache_values.begin();
-  while (ite != cache_values.end()) {
-    if (ite->last_time + max_keep_age * 1000 >= now) {
-      break;
-    } else {
-      ite = cache_values.erase(ite);
-    }
-  }
-
-  num_samples_ -= samples_before - cache_values.size();
-  return RDC_ST_OK;
+  apply_limits(&cache_samples_ite->second, limits, now_ms());
+  return cache_samples_ite->second.empty() ? RDC_ST_NOT_FOUND : RDC_ST_OK;
 }
 
 rdc_status_t RdcCacheManagerImpl::rdc_field_get_latest_value(uint32_t gpu_index,
@@ -138,6 +154,9 @@ rdc_status_t RdcCacheManagerImpl::rdc_field_get_latest_value(uint32_t gpu_index,
   }
 
   auto& cache_value = cache_samples_ite->second.back();
+  if (too_old(cache_value, limits_of(field), now_ms())) {
+    return RDC_ST_NOT_FOUND;
+  }
   value->ts = cache_value.last_time;
   value->type = cache_value.type;
   value->value = cache_value.value;
@@ -176,23 +195,22 @@ rdc_status_t RdcCacheManagerImpl::rdc_update_cache(uint32_t gpu_index,
 
   std::lock_guard<std::mutex> guard(cache_mutex_);
   RdcFieldKey field{gpu_index, value.field_id};
-  auto cache_samples_ite = cache_samples_.find(field);
-  if (cache_samples_ite == cache_samples_.end()) {
-    std::vector<RdcCacheEntry> ve;
-    ve.push_back(entry);
-    cache_samples_.insert({field, ve});
-  } else {
-    // Each sample of a field gets a later timestamp than the one before, a millisecond later
-    // where they would share one or a sample came in late: rdc_field_get_value_since() tells the
-    // samples apart, and keeps them in order, by their timestamps.
-    std::vector<RdcCacheEntry>& samples = cache_samples_ite->second;
-    if (!samples.empty()) {
-      entry.last_time = std::max(entry.last_time, samples.back().last_time + 1);
-    }
-    samples.push_back(entry);
+  // Each sample of a field gets a later timestamp than the one before, a millisecond later
+  // where they would share one or a sample came in late: rdc_field_get_value_since() tells the
+  // samples apart, and keeps them in order, by their timestamps.
+  std::deque<RdcCacheEntry>& samples = cache_samples_[field];
+  if (!samples.empty()) {
+    entry.last_time = std::max(entry.last_time, samples.back().last_time + 1);
+  }
+  samples.push_back(entry);
+  num_samples_++;
+
+  // The field's limits hold from the first sample on, not only after the next clean-up
+  const FieldLimits* limits = limits_of(field);
+  if (limits != nullptr) {
+    apply_limits(&samples, *limits, now_ms());
   }
 
-  num_samples_++;
   if (num_samples_ > warn_samples_) {
     struct timeval tv;
     gettimeofday(&tv, NULL);

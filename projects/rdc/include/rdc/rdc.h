@@ -1565,18 +1565,19 @@ rdc_status_t rdc_group_field_destroy(rdc_handle_t p_rdc_handle, rdc_field_grp_t 
  *
  *  @param[in] update_freq  How often to update fields in usec.
  *
- *  @param[in] max_keep_age How long to keep data for fields in seconds. 0 keeps
+ *  @param[in] max_keep_age How long to keep data for fields in seconds: RDC
+ *  returns no sample older than this, also before it drops the sample. 0 keeps
  *  no samples: each is dropped soon after it arrives. See max_keep_samples for
  *  how the limits of several watches of one field combine. It must be a finite
  *  number, 0 or more.
  *
- *  @param[in] max_keep_samples Maximum number of samples to keep. 0 keeps no
- *  samples: each is dropped soon after it arrives. To keep every sample, pass a
- *  large value, such as UINT32_MAX. When several watches cover a field, each
- *  limit is the largest that any of them sets, also after a watch ends: a new
- *  watch can raise a limit but not lower it until RDC stops tracking the field,
- *  which it does only when no watch covers the field and its last update is
- *  older than the largest max_keep_age set for it.
+ *  @param[in] max_keep_samples Maximum number of samples to keep: a new sample
+ *  drops the oldest one beyond the limit. 0 keeps no samples. To keep every
+ *  sample, pass a large value, such as UINT32_MAX. When several watches cover a
+ *  field, each limit is the largest that any of them sets, also after a watch
+ *  ends: a new watch can raise a limit but not lower it until RDC stops tracking
+ *  the field, which it does only when no watch covers the field and its last
+ *  update is older than the largest max_keep_age set for it.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if max_keep_age is negative, infinite

@@ -23,6 +23,7 @@ THE SOFTWARE.
 #define INCLUDE_RDC_LIB_IMPL_RDCCACHEMANAGERIMPL_H_
 
 #include <array>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>  // NOLINT(build/c++11)
@@ -48,6 +49,10 @@ struct RdcCacheEntry {
 };
 
 typedef std::map<RdcFieldKey, std::vector<RdcCacheEntry>> RdcCacheSamples;
+
+// The cached samples of each field, oldest first. A new sample can drop the oldest one
+// (rdc_update_cache()), which a deque does without moving the others.
+typedef std::map<RdcFieldKey, std::deque<RdcCacheEntry>> RdcFieldSamples;
 
 struct FieldSummaryStats {
   int64_t max_value;
@@ -152,7 +157,23 @@ class RdcCacheManagerImpl : public RdcCacheManager {
   // The stopped job that stopped first (ties: the one started first), or
   // cache_jobs_.end(). The caller holds cache_mutex_.
   RdcJobStatsCache::iterator oldest_stopped_job();
-  RdcCacheSamples cache_samples_;
+  // The limits of a field's watches that evict_cache() was last given. rdc_update_cache()
+  // applies them to each new sample, and the reads return no sample older than
+  // max_keep_age: they hold between two clean-ups too.
+  struct FieldLimits {
+    uint64_t max_keep_samples;
+    double max_keep_age;  // seconds
+  };
+  // Whether `entry` is older than limits->max_keep_age at `now` (milliseconds); false without
+  // limits.
+  static bool too_old(const RdcCacheEntry& entry, const FieldLimits* limits, uint64_t now);
+  // Drops the samples that `limits` does not keep at `now`: the oldest beyond
+  // max_keep_samples, then the oldest while they are too old. The caller holds cache_mutex_.
+  void apply_limits(std::deque<RdcCacheEntry>* samples, const FieldLimits& limits, uint64_t now);
+  // The field's limits, or nullptr. The caller holds cache_mutex_.
+  const FieldLimits* limits_of(const RdcFieldKey& field) const;
+  RdcFieldSamples cache_samples_;
+  std::map<RdcFieldKey, FieldLimits> limits_;  // guarded by cache_mutex_
   RdcJobStatsCache cache_jobs_;
   uint64_t job_starts_ = 0;
   RdcHealthStatsCache cache_health_;
