@@ -2671,6 +2671,106 @@
           "name": "ProfilerKernelChSym_AllGather_f8e5m2_ST",
           "description": "AllGather f8e5m2, 1 MiB per rank, must take AllGather_ST; KernelPhase children tile each KernelCh",
           "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/AllGather_f8e5m2_ST"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f32_sum_LL",
+          "description": "ReduceScatter f32 sum, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f32_sum_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f16_sum_LL",
+          "description": "ReduceScatter f16 sum, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f16_sum_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_bf16_sum_LL",
+          "description": "ReduceScatter bf16 sum, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_bf16_sum_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e4m3_sum_LL",
+          "description": "ReduceScatter f8e4m3 sum, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e4m3_sum_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e5m2_sum_LL",
+          "description": "ReduceScatter f8e5m2 sum, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e5m2_sum_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f32_avg_LL",
+          "description": "ReduceScatter f32 avg, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f32_avg_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f16_avg_LL",
+          "description": "ReduceScatter f16 avg, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f16_avg_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_bf16_avg_LL",
+          "description": "ReduceScatter bf16 avg, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_bf16_avg_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e4m3_avg_LL",
+          "description": "ReduceScatter f8e4m3 avg, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e4m3_avg_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e5m2_avg_LL",
+          "description": "ReduceScatter f8e5m2 avg, 4 KiB per rank, must take ReduceScatter_LL; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e5m2_avg_LL"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f32_sum_LD",
+          "description": "ReduceScatter f32 sum, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f32_sum_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f16_sum_LD",
+          "description": "ReduceScatter f16 sum, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f16_sum_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_bf16_sum_LD",
+          "description": "ReduceScatter bf16 sum, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_bf16_sum_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e4m3_sum_LD",
+          "description": "ReduceScatter f8e4m3 sum, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e4m3_sum_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e5m2_sum_LD",
+          "description": "ReduceScatter f8e5m2 sum, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e5m2_sum_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f32_avg_LD",
+          "description": "ReduceScatter f32 avg, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f32_avg_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f16_avg_LD",
+          "description": "ReduceScatter f16 avg, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f16_avg_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_bf16_avg_LD",
+          "description": "ReduceScatter bf16 avg, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_bf16_avg_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e4m3_avg_LD",
+          "description": "ReduceScatter f8e4m3 avg, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e4m3_avg_LD"
+        },
+        {
+          "name": "ProfilerKernelChSym_ReduceScatter_f8e5m2_avg_LD",
+          "description": "ReduceScatter f8e5m2 avg, 16 MiB per rank, must take ReduceScatter_LD; KernelPhase children tile each KernelCh",
+          "test_filter": "Sym/ProfilerKernelChSymMPITest.SymmetricKernelPhasesTileKernelCh/ReduceScatter_f8e5m2_avg_LD"
         }
       ]
     },
@@ -7284,7 +7384,7 @@
     },
     {
       "name": "Profiler KernelCh Symmetric Kernel Phases - 8-Rank",
-      "description": "Symmetric AllReduce and AllGather (LL and ST, five types) under the recorder profiler plugin, one process per row",
+      "description": "Symmetric AllReduce, AllGather (LL and ST) and ReduceScatter (LL and LD, sum and avg) under the recorder profiler plugin, one process per row",
       "config": "profiler_kernelch_sym_tests",
       "enabled": true
     },

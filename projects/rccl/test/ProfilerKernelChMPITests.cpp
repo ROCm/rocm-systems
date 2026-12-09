@@ -1100,11 +1100,12 @@ TEST_P(ProfilerKernelChSymMPITest, SymmetricKernelPhasesTileKernelCh)
 
 // The AllReduce rows take each type at an LL size (16 KiB) and a deep-loop size
 // (4 MiB), which a single-node gfx950 communicator runs as AllReduce_AGxLL_R and
-// AllReduce_RSxLD_AGxST. The AllGather rows take each
-// type at an LL size (4 KiB per rank) and a store-kernel size (1 MiB per rank,
-// 8 MiB on the bus at 8 ranks, past the gfx950 LL/ST switch at 1 MB). They
-// expect AllGather_LL and AllGather_ST, the kernels a single-node gfx950
-// communicator picks; elsewhere they still run and report the other kernel.
+// AllReduce_RSxLD_AGxST. The AllGather rows take each type at an LL size (4 KiB
+// per rank) and a store-kernel size (1 MiB per rank, 8 MiB on the bus at 8
+// ranks, past the gfx950 LL/ST switch at 1 MB): AllGather_LL and AllGather_ST.
+// The ReduceScatter rows take sum and avg for each type at 4 KiB per rank
+// (ReduceScatter_LL) and 16 MiB per rank (ReduceScatter_LD). Kernels are pinned
+// on one gfx950 node of 8 ranks only.
 INSTANTIATE_TEST_SUITE_P(
     Sym, ProfilerKernelChSymMPITest,
     ::testing::Values(SymPhaseCase{"AllReduce_bf16_AGxLL_R", ncclFuncAllReduce, ncclBfloat16, ncclSum, 16 << 10, "AllReduce_AGxLL_R"},
@@ -1126,7 +1127,27 @@ INSTANTIATE_TEST_SUITE_P(
                       SymPhaseCase{"AllGather_f16_ST", ncclFuncAllGather, ncclFloat16, ncclSum, 1 << 20, "AllGather_ST"},
                       SymPhaseCase{"AllGather_f32_ST", ncclFuncAllGather, ncclFloat32, ncclSum, 1 << 20, "AllGather_ST"},
                       SymPhaseCase{"AllGather_f8e4m3_ST", ncclFuncAllGather, ncclFloat8e4m3, ncclSum, 1 << 20, "AllGather_ST"},
-                      SymPhaseCase{"AllGather_f8e5m2_ST", ncclFuncAllGather, ncclFloat8e5m2, ncclSum, 1 << 20, "AllGather_ST"}),
+                      SymPhaseCase{"AllGather_f8e5m2_ST", ncclFuncAllGather, ncclFloat8e5m2, ncclSum, 1 << 20, "AllGather_ST"},
+                      SymPhaseCase{"ReduceScatter_f32_sum_LL", ncclFuncReduceScatter, ncclFloat32, ncclSum, 4 << 10, "ReduceScatter_LL"},
+                      SymPhaseCase{"ReduceScatter_f16_sum_LL", ncclFuncReduceScatter, ncclFloat16, ncclSum, 4 << 10, "ReduceScatter_LL"},
+                      SymPhaseCase{"ReduceScatter_bf16_sum_LL", ncclFuncReduceScatter, ncclBfloat16, ncclSum, 4 << 10, "ReduceScatter_LL"},
+                      SymPhaseCase{"ReduceScatter_f8e4m3_sum_LL", ncclFuncReduceScatter, ncclFloat8e4m3, ncclSum, 4 << 10, "ReduceScatter_LL"},
+                      SymPhaseCase{"ReduceScatter_f8e5m2_sum_LL", ncclFuncReduceScatter, ncclFloat8e5m2, ncclSum, 4 << 10, "ReduceScatter_LL"},
+                      SymPhaseCase{"ReduceScatter_f32_avg_LL", ncclFuncReduceScatter, ncclFloat32, ncclAvg, 4 << 10, "ReduceScatter_LL"},
+                      SymPhaseCase{"ReduceScatter_f16_avg_LL", ncclFuncReduceScatter, ncclFloat16, ncclAvg, 4 << 10, "ReduceScatter_LL"},
+                      SymPhaseCase{"ReduceScatter_bf16_avg_LL", ncclFuncReduceScatter, ncclBfloat16, ncclAvg, 4 << 10, "ReduceScatter_LL"},
+                      SymPhaseCase{"ReduceScatter_f8e4m3_avg_LL", ncclFuncReduceScatter, ncclFloat8e4m3, ncclAvg, 4 << 10, "ReduceScatter_LL"},
+                      SymPhaseCase{"ReduceScatter_f8e5m2_avg_LL", ncclFuncReduceScatter, ncclFloat8e5m2, ncclAvg, 4 << 10, "ReduceScatter_LL"},
+                      SymPhaseCase{"ReduceScatter_f32_sum_LD", ncclFuncReduceScatter, ncclFloat32, ncclSum, 16 << 20, "ReduceScatter_LD"},
+                      SymPhaseCase{"ReduceScatter_f16_sum_LD", ncclFuncReduceScatter, ncclFloat16, ncclSum, 16 << 20, "ReduceScatter_LD"},
+                      SymPhaseCase{"ReduceScatter_bf16_sum_LD", ncclFuncReduceScatter, ncclBfloat16, ncclSum, 16 << 20, "ReduceScatter_LD"},
+                      SymPhaseCase{"ReduceScatter_f8e4m3_sum_LD", ncclFuncReduceScatter, ncclFloat8e4m3, ncclSum, 16 << 20, "ReduceScatter_LD"},
+                      SymPhaseCase{"ReduceScatter_f8e5m2_sum_LD", ncclFuncReduceScatter, ncclFloat8e5m2, ncclSum, 16 << 20, "ReduceScatter_LD"},
+                      SymPhaseCase{"ReduceScatter_f32_avg_LD", ncclFuncReduceScatter, ncclFloat32, ncclAvg, 16 << 20, "ReduceScatter_LD"},
+                      SymPhaseCase{"ReduceScatter_f16_avg_LD", ncclFuncReduceScatter, ncclFloat16, ncclAvg, 16 << 20, "ReduceScatter_LD"},
+                      SymPhaseCase{"ReduceScatter_bf16_avg_LD", ncclFuncReduceScatter, ncclBfloat16, ncclAvg, 16 << 20, "ReduceScatter_LD"},
+                      SymPhaseCase{"ReduceScatter_f8e4m3_avg_LD", ncclFuncReduceScatter, ncclFloat8e4m3, ncclAvg, 16 << 20, "ReduceScatter_LD"},
+                      SymPhaseCase{"ReduceScatter_f8e5m2_avg_LD", ncclFuncReduceScatter, ncclFloat8e5m2, ncclAvg, 16 << 20, "ReduceScatter_LD"}),
     [](const ::testing::TestParamInfo<SymPhaseCase>& i) { return std::string(i.param.name); });
 
 #endif  // MPI_TESTS_ENABLED
