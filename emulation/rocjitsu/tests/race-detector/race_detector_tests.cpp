@@ -580,6 +580,23 @@ TEST(RaceDetector, LdsCrossWave_WawNoOverlap) {
   EXPECT_FALSE(builder.hasRace());
 }
 
+TEST(RaceDetector, LdsViolationsNameTheirHazard) {
+  RaceTestBuilder builder(/*numWaves=*/2);
+  builder.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  builder.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/8, /*bytes=*/4);
+  builder.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  builder.checkLdsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/8, /*bytes=*/4);
+  builder.checkLdsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  ASSERT_EQ(builder.raceCount(), 3);
+  const auto &violations = builder.violations();
+  EXPECT_EQ(violations[0].hazard, LdsHazard::ReadAfterWrite);
+  EXPECT_FALSE(violations[0].isWrite);
+  EXPECT_EQ(violations[1].hazard, LdsHazard::WriteAfterRead);
+  EXPECT_TRUE(violations[1].isWrite);
+  EXPECT_EQ(violations[2].hazard, LdsHazard::WriteAfterWrite);
+  EXPECT_TRUE(violations[2].isWrite);
+}
+
 TEST(RaceDetector, LdsWawDisabledPreservesReadWriteChecks) {
   RaceTestBuilder builder(2, 64, Dim3d(0), counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna4),
                           /*checkLdsWaw=*/false);

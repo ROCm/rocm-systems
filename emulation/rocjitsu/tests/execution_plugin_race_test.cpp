@@ -12923,7 +12923,7 @@ TEST(FindConflictTest, UsesRecordedConflictingEvent) {
                                             MemoryOrderClass::VMEM);
   ASSERT_NE(first, second);
 
-  RaceViolation violation{2, 0, 0, true, Dim3d(0), second};
+  RaceViolation violation{2, 0, 0, true, LdsHazard::WriteAfterRead, Dim3d(0), second};
   util::FailureOr<MarkedInstruction> conflict = findConflict(violation, detector);
   ASSERT_TRUE(conflict.succeeded());
   EXPECT_EQ(conflict.value().instruction, testInstruction(0x200));
@@ -12934,7 +12934,7 @@ TEST(FindConflictTest, RejectsUnavailableConflictingEvent) {
                         1, Dim3d(0), [](RaceViolation) {},
                         counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna4),
                         /*ldsSizeBytes=*/64 * 1024);
-  RaceViolation violation{2, 0, 0, true, Dim3d(0), EventId{}};
+  RaceViolation violation{2, 0, 0, true, LdsHazard::WriteAfterRead, Dim3d(0), EventId{}};
 
   EXPECT_TRUE(findConflict(violation, detector).failed());
 }
