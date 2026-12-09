@@ -7449,6 +7449,83 @@ TEST_F(InitMicrotest, CommDestroySync_AbortedCommStillClosesDdaIpcPeerMappingsLo
   EXPECT_EQ(1, closeMappings.calls);
 }
 
+TEST_F(InitMicrotest, InitRasDiagnostics_OnlyArmsWaitAfterRootQueuesTheRequest) {
+  auto comm = std::make_unique<ncclComm>();
+  ncclPeerInfo peers[2]{};
+  comm->peerInfo = peers;
+  comm->nRanks = 2;
+  comm->rasRegistered = true;
+  bool queued = false;
+  ncclResult_t triggerResult = ncclSystemError;
+  ScopedHook run(g_ncclRunRasDiagnostics, [&](ncclComm*) { return triggerResult; });
+  ScopedHook broadcast(g_bootstrapBroadcast, [&](void*, int rank, int, int root, void* data, int size) {
+    EXPECT_EQ(0, root);
+    EXPECT_EQ(sizeof(bool), static_cast<size_t>(size));
+    if (rank == root) queued = *static_cast<bool*>(data);
+    else *static_cast<bool*>(data) = queued;
+    return ncclSuccess;
+  });
+  ScopedHook expect(g_ncclRasCommExpectDiagnostics, [&](ncclComm* c) { EXPECT_EQ(comm.get(), c); });
+
+  comm->rank = 1;
+  SetParams({{"RUN_RAS_DIAGNOSTICS", 1}});
+  EXPECT_EQ(ncclSuccess, startInitRasDiagnostics(comm.get())); // Rank 0 did not request diagnostics.
+  EXPECT_EQ(0, broadcast.calls);
+  EXPECT_EQ(0, expect.calls);
+
+  peers[0].rasDiagGeneration = 1;
+  for (auto result : {ncclSystemError, ncclSuccess}) {
+    triggerResult = result;
+    comm->rank = 0;
+    EXPECT_EQ(ncclSuccess, startInitRasDiagnostics(comm.get()));
+    comm->rank = 1;
+    SetParams({{"RUN_RAS_DIAGNOSTICS", 0}}); // Remote rank uses the root's decision.
+    EXPECT_EQ(ncclSuccess, startInitRasDiagnostics(comm.get()));
+    EXPECT_EQ(result == ncclSuccess ? 2 : 0, expect.calls);
+  }
+  ASSERT_TRUE(queued);
+  comm->rasRegistered = false;
+  EXPECT_EQ(ncclSuccess, startInitRasDiagnostics(comm.get()));
+  EXPECT_EQ(2, expect.calls); // The unregistered rank has no RAS entry that could release a wait.
+  EXPECT_EQ(2, run.calls);
+  EXPECT_EQ(5, broadcast.calls);
+}
+
+TEST_F(InitMicrotest, CommDestroySync_WaitsForInitTimeRasDiagnosticsBeforeTeardown) {
+  Teardown_LifecycleComm c;
+  Teardown_AllowStreamCaptureExchange();
+  std::vector<std::string> order;
+  const ncclComm* waitedComm = nullptr;
+  ScopedHook wait(g_ncclRasCommWaitDiagnostics, [&](const ncclComm* comm) {
+    waitedComm = comm;
+    order.push_back("wait");
+  });
+  ScopedHook setDevice(g_hipSetDevice, [&](int) {
+    order.push_back("setDevice");
+    return hipSuccess;
+  });
+  ScopedHook collTrace(g_collTraceDestroy, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook proxyStop(g_ncclProxyStop, [](ncclComm*) { return ncclSuccess; });
+
+  EXPECT_EQ(ncclSuccess, Teardown_RunDestroySync(c.get()));
+  EXPECT_EQ(1, wait.calls);
+  EXPECT_EQ(c.get(), waitedComm);
+  ASSERT_FALSE(order.empty());
+  EXPECT_EQ("wait", order.front());
+}
+
+TEST_F(InitMicrotest, CommDestroySync_AbortedComm_DoesNotWaitForRasDiagnostics) {
+  Teardown_LifecycleComm c;
+  *c.get()->abortFlag = 1;
+  Teardown_AllowStreamCaptureExchange();
+  ScopedHook wait(g_ncclRasCommWaitDiagnostics, [](const ncclComm*) {});
+  ScopedHook collTrace(g_collTraceDestroy, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook proxyStop(g_ncclProxyStop, [](ncclComm*) { return ncclSuccess; });
+
+  EXPECT_EQ(ncclSuccess, Teardown_RunDestroySync(c.get()));
+  EXPECT_EQ(0, wait.calls);
+}
+
 TEST_F(InitMicrotest, CommDestroySync_SetDeviceFails_ReturnsErrorWithoutDestroyingCollTrace) {
   Teardown_LifecycleComm c;
   ScopedHook setDevice(g_hipSetDevice, [](int) { return hipErrorInvalidDevice; });
@@ -8061,6 +8138,26 @@ TEST_F(InitMicrotest, CommFinalize_NonBlockingRevokedComm_PublishesTheErrorAsAsy
   EXPECT_EQ(ncclInvalidUsage, c.get()->asyncResult);
 }
 
+TEST_F(InitMicrotest, CommFinalize_NonBlocking_WaitsForRasDiagnosticsOnlyInTheLaunchedJob) {
+  Teardown_LifecycleComm c;
+  c.get()->config.blocking = 0;
+  Teardown_LaunchRecord rec;
+  ScopedHook launch(g_ncclAsyncLaunch, Teardown_CaptureLaunch(&rec));
+  ScopedHook wait(g_ncclRasCommWaitDiagnostics, [](const ncclComm*) {});
+
+  EXPECT_EQ(ncclSuccess, ncclCommFinalize_impl(c.get()));
+  EXPECT_EQ(0, wait.calls);
+  ASSERT_EQ(1, rec.calls);
+  EXPECT_EQ(Teardown_JobFn(commDestroySync), rec.func);
+
+  Teardown_AllowStreamCaptureExchange();
+  ScopedHook collTrace(g_collTraceDestroy, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook proxyStop(g_ncclProxyStop, [](ncclComm*) { return ncclSuccess; });
+  EXPECT_EQ(ncclSuccess, rec.func(rec.job));
+  EXPECT_EQ(1, wait.calls);
+  rec.Release();
+}
+
 // --- ncclCommDestroy_impl (init.cc:3905) ---
 TEST_F(InitMicrotest, CommDestroy_NullComm_ReturnsSuccessWithoutLaunching) {
   Teardown_LaunchRecord rec;
@@ -8081,6 +8178,20 @@ TEST_F(InitMicrotest, CommDestroy_ValidComm_SetsDestroyFlagAndLaunchesReclaim) {
   EXPECT_EQ(c.get(), rec.comm);
   EXPECT_EQ(c.get(), reinterpret_cast<ncclCommFinalizeAsyncJob*>(rec.job)->comm);
   EXPECT_EQ(0u, c.abortFlag());  // destroy must not raise the abort flags that abort does
+  rec.Release();
+}
+
+TEST_F(InitMicrotest, CommDestroy_LeavesTheRasDiagnosticsWaitToTheReclaimJob) {
+  Teardown_LifecycleComm c;
+  c.get()->config.blocking = 0;
+  Teardown_LaunchRecord rec;
+  ScopedHook launch(g_ncclAsyncLaunch, Teardown_CaptureLaunch(&rec));
+  ScopedHook wait(g_ncclRasCommWaitDiagnostics, [](const ncclComm*) {});
+
+  EXPECT_EQ(ncclSuccess, ncclCommDestroy_impl(c.get()));
+  EXPECT_EQ(0, wait.calls);
+  EXPECT_EQ(1, rec.calls);
+  EXPECT_EQ(Teardown_JobFn(commReclaim), rec.func);
   rec.Release();
 }
 
