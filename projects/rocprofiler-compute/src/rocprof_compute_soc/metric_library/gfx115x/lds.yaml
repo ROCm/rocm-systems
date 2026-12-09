@@ -16,14 +16,6 @@ lds.bank_conflict_rate:
     occur when multiple work-items in a wavefront access different addresses in the same
     LDS bank. High values mean lower effective LDS bandwidth. Restructuring data layouts
     can help.
-lds.bank_conflicts:
-  name: LDS Bank Conflicts
-  formula: AVG(SQC_LDS_BANK_CONFLICT)
-  unit: Conflicts
-  description: >-
-    Number of Local Data Share bank conflicts during execution. Bank conflicts occur
-    when multiple work-items in a wavefront access the same LDS bank simultaneously,
-    causing serialized accesses. Reducing conflicts improves shared memory throughput.
 lds.theoretical_bw:
   name: Theoretical LDS Bandwidth
   formula: SUM((SQC_LDS_IDX_ACTIVE_sum - SQC_LDS_BANK_CONFLICT_sum) * 4 * $lds_banks_per_cu) / SUM(End_Timestamp - Start_Timestamp)

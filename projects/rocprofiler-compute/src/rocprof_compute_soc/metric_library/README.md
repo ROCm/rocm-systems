@@ -34,6 +34,14 @@ metric_library/
 - A formula has one id on every arch. A later arch reuses the id from the first arch
   with that quantity.
 
+## Removing a metric
+
+Every library metric must be shown in a metric view, and every set metric must be a
+library metric. The `metric-library-check` pre-commit hook checks both
+(`tools/validate_metric_library.py`). When no metric view shows a metric any more,
+remove it from the library and from every set in the same change. A workload saved with
+the removed id still analyzes, and analyze skips the id.
+
 ## A metric
 
 ```yaml
