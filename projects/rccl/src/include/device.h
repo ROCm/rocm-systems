@@ -875,8 +875,7 @@ static_assert(ncclMaxKernelArgsSize() / sizeof(struct ncclDevWorkBatch) <= (1 <<
               "ncclDevWorkBatch::nextJump must span every batch that fits in the kernel args");
 static_assert(sizeof(struct ncclDevWorkBatch) == 16, "ncclDevWorkBatch must stay 16 bytes");
 
-// RCCL: min_constexpr is host-only. Its one caller, ncclDevMaxChannelsForArgsBytes, runs on the host
-// (paths.cc, connect.cc), so a __device__ copy would only add device code that never runs.
+// RCCL: host-only; its one caller, ncclDevMaxChannelsForArgsBytes, never runs on device.
 template <typename T>
 __host__ constexpr T min_constexpr(T a) {
   return a;
@@ -900,8 +899,7 @@ constexpr int ncclDevMaxChannelsForArgsBytes(size_t argsBytes) {
                                     (argsBytes - sizeof(struct ncclDevKernelArgs)) / sizeof(struct ncclDevWorkBatch));
 }
 
-// RCCL: upstream ncclCalcUnroll, ncclNvlsUnrollInsns and ncclNvlsUnroll (the NVLS unroll model) are
-// removed. Nothing in RCCL calls them. ncclNvlsUnrollBytes stays because it has callers.
+// RCCL: upstream ncclCalcUnroll, ncclNvlsUnrollInsns and ncclNvlsUnroll removed; nothing in RCCL calls them.
 
 // Note that all unroll value logic should depend on a given cudaArch argument
 // and not __CUDA_ARCH__ since these need to be host-side executable where the
