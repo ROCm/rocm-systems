@@ -38,7 +38,7 @@ from rocprof_compute_soc.metric_library import loader
 from rocprof_compute_soc.metric_views.loader import load_views, view_metric_ids
 from utils.metrics.expression import build_eval_string
 from utils.mi_gpu_spec import mi_gpu_specs
-from utils.utils_common import canonical_config_arch
+from utils.utils_common import METRIC_LIBRARY_ID_RE, canonical_config_arch
 from utils.utils_counter_defs import counter_to_block
 
 # Categories named after panels, not hardware.
@@ -55,8 +55,6 @@ UNIT_ALIASES = {
     "Wave": "Wavefronts",
     "Waves": "Wavefronts",
 }
-# Metric id format: {category}.{subcategory}_{name}, in lowercase with underscores.
-METRIC_LIBRARY_ID_RE = re.compile(r"^[a-z][a-z0-9]*\.[a-z0-9]+(_[a-z0-9]+)*$")
 METRIC_REQUIRED_FIELDS = ("name", "formula", "unit", "description")
 METRIC_OPTIONAL_FIELDS = ("peak", "peak_empirical")
 DESCRIPTION_MAX_LENGTH = 300

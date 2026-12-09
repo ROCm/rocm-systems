@@ -16,8 +16,8 @@ from rocprof_compute_soc.metric_library.loader import (
 from rocprof_compute_soc.metric_views.loader import (
     METRIC_TABLE,
     load_views,
+    metric_label,
     numbered_view_tables,
-    row_label,
 )
 from utils.logger import console_error
 from utils.utils_common import PLACEHOLDER_RANGE_KEY, canonical_config_arch
@@ -109,7 +109,7 @@ def _table_config(
         return table_config
     columns = [column for column in table["header"] if column != "metric"]
     rows = {
-        row_label(row, metrics): _row_values(row, columns, metrics, per_dispatch)
+        metric_label(row, metrics): _row_values(row, columns, metrics, per_dispatch)
         for row in table["metrics"]
     }
     if PLACEHOLDER_RANGE_KEY in table:
@@ -130,9 +130,6 @@ def _row_values(
     for column in columns:
         if column in row.get("values", {}):
             values[column] = row["values"][column]
-        elif column in row.get("columns", {}):
-            metric_id = row["columns"][column]
-            values[column] = metrics[metric_id]["formula"] if metric_id else NO_VALUE
         elif column in MAIN_COLUMNS:
             values[column] = _main_formula(row, metric)
         elif column in AGGREGATE_COLUMNS:
@@ -188,7 +185,7 @@ def _panel_descriptions(
     descriptions: Dict[str, str] = {}
     for table in view["tables"]:
         for row in table.get("metrics", []):
-            label = row_label(row, metrics)
+            label = metric_label(row, metrics)
             metric = metrics.get(row.get("metric"))
             if label not in descriptions and metric is not None:
                 descriptions[label] = metric["description"]

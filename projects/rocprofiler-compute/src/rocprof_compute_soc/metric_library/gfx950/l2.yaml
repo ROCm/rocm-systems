@@ -18,32 +18,48 @@ l2.chan_fabric_rd_stall_hbm:
   name: L2-Fabric Read Stall (HBM) per Channel
   formula: SUM(TO_INT(TCC_EA0_RDREQ_DRAM_CREDIT_STALL[::_1])) / SUM($denom)
   unit: ''
-  description: ''
+  description: >-
+    The number of cycles the L2 channel could not send read requests to Infinity
+    Fabric because it was out of HBM credits. It counts these cycles even when no
+    read request is waiting.
 l2.chan_fabric_rd_stall_infinity_fabric:
   name: L2-Fabric Read Stall (Infinity Fabric) per Channel
   formula: SUM(TO_INT(TCC_EA0_RDREQ_GMI_CREDIT_STALL[::_1])) / SUM($denom)
   unit: ''
-  description: ''
+  description: >-
+    The number of cycles the L2 channel could not send read requests to Infinity
+    Fabric because it was out of credits for remote accelerators or CPUs. It counts
+    these cycles even when no read request is waiting.
 l2.chan_fabric_rd_stall_pcie:
   name: L2-Fabric Read Stall (PCIe) per Channel
   formula: SUM(TO_INT(TCC_EA0_RDREQ_IO_CREDIT_STALL[::_1])) / SUM($denom)
   unit: ''
-  description: ''
+  description: >-
+    The number of cycles the L2 channel could not send read requests to Infinity
+    Fabric because it was out of PCIe credits. It counts these cycles even when no
+    read request is waiting.
 l2.chan_fabric_wr_stall_hbm:
   name: L2-Fabric Write Stall (HBM) per Channel
   formula: SUM(TO_INT(TCC_EA0_WRREQ_DRAM_CREDIT_STALL[::_1])) / SUM($denom)
   unit: ''
-  description: ''
+  description: >-
+    The number of cycles a write or atomic request from the L2 channel to Infinity
+    Fabric stalled because the channel was out of HBM credits.
 l2.chan_fabric_wr_stall_infinity_fabric:
   name: L2-Fabric Write Stall (Infinity Fabric) per Channel
   formula: SUM(TO_INT(TCC_EA0_WRREQ_GMI_CREDIT_STALL[::_1])) / SUM($denom)
   unit: ''
-  description: ''
+  description: >-
+    The number of cycles a write or atomic request from the L2 channel to Infinity
+    Fabric stalled because the channel was out of credits for remote accelerators or
+    CPUs.
 l2.chan_fabric_wr_stall_pcie:
   name: L2-Fabric Write Stall (PCIe) per Channel
   formula: SUM(TO_INT(TCC_EA0_WRREQ_IO_CREDIT_STALL[::_1])) / SUM($denom)
   unit: ''
-  description: ''
+  description: >-
+    The number of cycles a write or atomic request from the L2 channel to Infinity
+    Fabric stalled because the channel was out of PCIe credits.
 l2.input_buffer_req:
   name: L2 Input Buffer Requests
   formula: SUM(TCC_IB_REQ_sum) / SUM($denom)

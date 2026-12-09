@@ -9,10 +9,12 @@ from io import StringIO
 from types import SimpleNamespace
 from typing import Optional
 
+import common
 import pandas as pd
 import pytest
 
 from membw_analysis.models import BottleneckNode, MemBwAnalysisResult
+from utils import schema
 from utils.tty import (
     _render_membw_guidance,
     convert_time_columns,
@@ -60,7 +62,7 @@ def make_membw_panel(*, include_panel: bool = True) -> SimpleNamespace:
         if include_panel
         else {}
     )
-    arch_configs = SimpleNamespace(panel_configs=panel_configs)
+    arch_configs = schema.ArchConfig(panel_configs=panel_configs)
     runs = {
         "fixture": SimpleNamespace(
             pc_sampling=pd.DataFrame(),
@@ -81,7 +83,7 @@ def make_roofline_panel(*, html_path: Optional[str] = None) -> SimpleNamespace:
         "title": "Roofline Performance Rates",
         "header": {"metric": "Metric", "value": "Value"},
     }
-    arch_configs = SimpleNamespace(
+    arch_configs = schema.ArchConfig(
         panel_configs={
             400: {
                 "id": 400,
@@ -410,7 +412,7 @@ def test_show_all_membw_analysis_panel_gate(
         "title": "EA Interface",
         "header": {"metric": "Metric", "value": "Avg", "unit": "Unit"},
     }
-    arch_configs = SimpleNamespace(
+    arch_configs = schema.ArchConfig(
         panel_configs={
             3000: {
                 "id": 3000,
@@ -465,7 +467,9 @@ def test_show_all_membw_analysis_panel_gate(
 def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The chart gets the evaluated values, not the table values rounded for display."""
+    """The chart gets the evaluated values, not the table values rounded for display,
+    and the values and units by metric library id."""
+    common.use_toy_memory_chart_view(monkeypatch, "gfx1250", "toy.rd_bw", "toy.hit")
     args = argparse.Namespace(
         debug_table_decimal=2,
         filter_metrics=None,
@@ -476,21 +480,22 @@ def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
         debug_table_view=False,
     )
     metric_dataframe = pd.DataFrame({
-        "Metric_ID": ["3.1.0", "3.1.1"],
+        "Metric_View_ID": ["3.1.0", "3.1.1"],
+        "Metric_ID": ["toy.rd_bw", "toy.hit"],
         "Metric": ["DRAM Read Bandwidth", "L2 Hit"],
-        "Value": [512e9, 34.2468],
-        "Unit": ["Bytes/s", "Percent"],
-    }).set_index("Metric_ID")
+        "Value": [512.0, 34.2468],
+        "Unit": ["GB/s", "Percent"],
+    }).set_index("Metric_View_ID")
     table_config = {
         "id": 301,
         "title": "Instruction Cache",
         "header": {"metric": "Metric", "value": "Value", "unit": "Unit"},
         "metric": {
-            "DRAM Read Bandwidth": {"value": "X", "unit": "Bytes/s"},
+            "DRAM Read Bandwidth": {"value": "X", "unit": "GB/s"},
             "L2 Hit": {"value": "Y", "unit": "Percent"},
         },
     }
-    arch_configs = SimpleNamespace(
+    arch_configs = schema.ArchConfig(
         panel_configs={
             300: {
                 "id": 300,
@@ -528,10 +533,10 @@ def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
     # Values are unscaled and unrounded; units are the config's, not the display's
     assert calls == [
         (
-            {"3.1.0": 512e9, "3.1.1": 34.2468},
+            {"toy.rd_bw": 512.0, "toy.hit": 34.2468},
             "3. Memory Chart (Normalization: per_wave)",
             "gfx1250",
-            {"3.1.0": "Bytes/s", "3.1.1": "Percent"},
+            {"toy.rd_bw": "GB/s", "toy.hit": "Percent"},
         )
     ]
     assert "rendered gfx1250 memory chart" in rendered_output.getvalue()
@@ -619,8 +624,12 @@ def test_show_all_debug_table_view_replaces_memory_chart_panel(
     """A mem-chart-only panel emits the merged chart, or tables under
     --debug-table-view or on an architecture without a chart layout."""
     mem_chart_marker = "rendered memory chart"
-    df = pd.DataFrame({"Metric_ID": ["3.1.0"], "Metric": ["Metric A"], "Value": [1]})
-    df = df.set_index("Metric_ID")
+    df = pd.DataFrame({
+        "Metric_View_ID": ["3.1.0"],
+        "Metric_ID": ["toy.a"],
+        "Metric": ["Metric A"],
+        "Value": [1],
+    }).set_index("Metric_View_ID")
     monkeypatch.setattr("utils.tty.process_table_data", lambda *_a, **_k: df)
     monkeypatch.setattr(
         "utils.tty.plot_mem_chart",
@@ -628,7 +637,7 @@ def test_show_all_debug_table_view_replaces_memory_chart_panel(
     )
     rendered_output = StringIO()
 
-    arch_configs = SimpleNamespace(
+    arch_configs = schema.ArchConfig(
         panel_configs={
             300: {
                 "id": 300,

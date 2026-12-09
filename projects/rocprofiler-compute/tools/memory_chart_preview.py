@@ -22,6 +22,7 @@ from memory_chart.loader import Layouts
 from memory_chart.render import MemChart
 from memory_chart.units import PLAIN, display_unit, panel_units
 from rocprof_compute_soc.metric_views.analysis_views import arch_panel_configs
+from rocprof_compute_soc.metric_views.loader import MetricIdMap
 from utils.utils_common import MEMORY_CHART_PANEL_ID
 
 # Values as shown on the chart, before the unit's scale is undone
@@ -46,7 +47,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     panel = arch_panel_configs(layout.archs[0]).get(MEMORY_CHART_PANEL_ID)
     if panel is None:
         print(f"warning: no memory chart panel for {layout.archs[0]}; showing no units")
-    units = panel_units(panel) if panel else {}
+    units = panel_units(panel, MetricIdMap.for_arch(layout.archs[0])) if panel else {}
 
     values = placeholder_values(layout.metrics(), units)
     title = f"{layout.path.name} ({', '.join(layout.archs)}): {layout.description}"
