@@ -89,8 +89,17 @@ RUN set -euo pipefail; \
         # the image keeps the glibc of its RHEL minor release; gcc-toolset-13 does not need a
         # newer one.
         RHEL_MAJOR=$(source /etc/os-release; echo ${VERSION_ID%%.*}); \
+        case "${RHEL_MAJOR}" in \
+            8|9) ;; \
+            *) echo "error: unsupported RHEL major version '${RHEL_MAJOR}' for gcc-toolset-13" >&2; exit 1 ;; \
+        esac; \
         UBI_URL=https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi${RHEL_MAJOR}/${RHEL_MAJOR}/x86_64; \
         RH_KEY=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-redhat-release; \
+        # gcc-toolset-13-runtime needs semanage, and UBI only has the newest
+        # policycoreutils-python-utils, which needs a newer policycoreutils. The RHEL 9.5 image's
+        # policycoreutils-newrole pins policycoreutils and is not in UBI, so remove it first.
+        # newrole switches SELinux roles, which CI containers never do.
+        if rpm -q --quiet policycoreutils-newrole; then dnf remove -y policycoreutils-newrole; fi; \
         dnf install -y --setopt=install_weak_deps=False --exclude='glibc*' \
             --repofrompath=ubi-baseos-gcc13,${UBI_URL}/baseos/os \
             --repofrompath=ubi-appstream-gcc13,${UBI_URL}/appstream/os \
