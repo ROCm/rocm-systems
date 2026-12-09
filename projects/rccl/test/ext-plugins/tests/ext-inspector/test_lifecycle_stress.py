@@ -133,6 +133,13 @@ def test_nchannels_contract_native():
 
 @pytest.mark.ext_inspector
 @pytest.mark.inspector_regression
+def test_metadata_header_native():
+    """Unit regression for the dump metadata record: format version and unreported collectives."""
+    _run_native_inspector_test("test_metadata_header", "metadata header")
+
+
+@pytest.mark.ext_inspector
+@pytest.mark.inspector_regression
 @pytest.mark.parametrize(
     "collective,perf_binary_name",
     [

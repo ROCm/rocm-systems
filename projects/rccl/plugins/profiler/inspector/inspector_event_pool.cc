@@ -445,8 +445,8 @@ inspectorResult_t inspectorEventPoolInit(uint32_t collPoolSize,
  */
 inspectorResult_t inspectorEventPoolFinalize() {
   // A collective whose channel count arrived as the descriptor's cap can never be completed, so
-  // its record is still here. Report the total rather than leaving the run to wonder why those
-  // collectives are missing from the output.
+  // its record is still here. Every dump's metadata carries this count; log it once too, for a
+  // run that has raised its debug level.
   if (g_eventPool.collHeldLowerBound != 0) {
     NOTICE_INSPECTOR(
       "NCCL Inspector: %u collective(s) were not reported because their channel count arrived as "
@@ -483,6 +483,28 @@ void inspectorCollInfoSetChannels(struct inspectorCollInfo* collInfo, uint32_t r
   pthread_mutex_lock(&g_eventPool.collPoolLock);
   g_eventPool.collHeldLowerBound++;
   pthread_mutex_unlock(&g_eventPool.collPoolLock);
+}
+
+/*
+ * Description:
+ *   How many collectives are held because their channel count was only a lower bound, and so
+ *   will not appear in the output. Reported in every dump's metadata, since a log message is
+ *   filtered out unless the run raised its debug level.
+ *
+ * Thread Safety:
+ *
+ *   Thread-safe.
+ *
+ * Return:
+ *
+ *   uint32_t - Number of held collectives.
+ *
+ */
+uint32_t inspectorEventPoolHeldCollCount() {
+  pthread_mutex_lock(&g_eventPool.collPoolLock);
+  uint32_t held = g_eventPool.collHeldLowerBound;
+  pthread_mutex_unlock(&g_eventPool.collPoolLock);
+  return held;
 }
 
 /*

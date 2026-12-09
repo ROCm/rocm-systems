@@ -347,7 +347,12 @@ Validate a snapshot with `promtool check metrics < file.prom`. Import the AMD Gr
 
 ## Output Example
 
-Each output file contains JSON objects with the following structure:
+Each output file contains JSON objects with the following structure. A non-zero
+`unreported_colls_capped_nchannels` in a record's `metadata` counts collectives absent from the
+output because RCCL reported their channel count as the profiler descriptor's cap, which only means
+"that many or more", so the Inspector cannot tell when they completed. It needs a communicator
+running collectives on 255 channels or more; see the `nChannels` section of the
+[profiler plugin documentation](../README.md).
 
 ```json
 {
@@ -358,10 +363,11 @@ Each output file contains JSON objects with the following structure:
     "nnodes": 1
   },
   "metadata": {
-    "inspector_output_format_version": "v4.3",
+    "inspector_output_format_version": "v4.4",
     "git_rev": "",
     "rec_mechanism": "nccl_profiler_interface",
     "dump_timestamp_us": 1748030377748202,
+    "unreported_colls_capped_nchannels": 0,
     "hostname": "example-hostname",
     "pid": 1639453
   },
@@ -431,10 +437,11 @@ This will include additional event trace information in the JSON output, showing
     "nnodes": 1
   },
   "metadata": {
-    "inspector_output_format_version": "v4.3",
+    "inspector_output_format_version": "v4.4",
     "git_rev": "9019a1912-dirty",
     "rec_mechanism": "nccl_profiler_interface",
     "dump_timestamp_us": 1752867229276385,
+    "unreported_colls_capped_nchannels": 0,
     "hostname": "example-hostname",
     "pid": 438776
   },
