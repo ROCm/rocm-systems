@@ -4,7 +4,7 @@
 
 """Multi-GPU ``set``/``reset`` print one JSON/CSV document; ``set`` hints stay off stdout.
 
-Drives the real ``set_gpu``/``reset`` handlers and the real ``AMDSMILogger`` over three
+Drives the real ``set_value``/``reset`` handlers and the real ``AMDSMILogger`` over three
 fake GPUs, with the compiled ``amdsmi`` package stubbed.
 """
 
@@ -163,6 +163,12 @@ class _Helpers:
     def is_baremetal(self):
         return True
 
+    def is_amdgpu_initialized(self):
+        return True
+
+    def is_amd_hsmp_initialized(self):
+        return False
+
     def get_gpu_id_from_device_handle(self, handle):
         return int(handle[len("gpu") :])
 
@@ -189,6 +195,20 @@ class _Helpers:
                 return True, args.gpu
             args.gpu = args.gpu[0]
         return False, args.gpu
+
+
+class _PipedStdout(io.StringIO):
+    """Block-buffered stdout sharing ``terminal`` with stderr, as with ``2>&1 | cat``:
+    text reaches ``terminal`` only when flushed."""
+
+    def __init__(self, terminal):
+        super().__init__()
+        self._terminal = terminal
+
+    def flush(self):
+        self._terminal.write(self.getvalue())
+        self.seek(0)
+        self.truncate()
 
 
 _AMPP_SECTION = {
@@ -233,7 +253,7 @@ class _HandlerCase(unittest.TestCase):
         )
         cls.exceptions = sys.modules[cls.set_module.AmdSmiInvalidFilePathException.__module__]
 
-    def _run(self, commands_cls, method, output_format, args, stdout=None):
+    def _run(self, commands_cls, method, output_format, args, stdout=None, stderr=None):
         helpers = _Helpers()
         self.helpers = helpers
         commands = commands_cls()
@@ -244,15 +264,20 @@ class _HandlerCase(unittest.TestCase):
         commands.group_check_printed = True
         commands.device_handles = list(_GPUS)
         stdout = io.StringIO() if stdout is None else stdout
-        stderr = io.StringIO()
+        stderr = io.StringIO() if stderr is None else stderr
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             getattr(commands, method)(args)
         return stdout.getvalue(), stderr.getvalue()
 
-    def _set(self, output_format, gpu=None, stdout=None, **values):
+    def _set(self, output_format, gpu=None, stdout=None, stderr=None, **values):
         args = _args(_SET_OPTIONS, list(_GPUS) if gpu is None else gpu, **values)
         return self._run(
-            self.set_module.SetValueCommands, "set_gpu", output_format, args, stdout=stdout
+            self.set_module.SetValueCommands,
+            "set_value",
+            output_format,
+            args,
+            stdout=stdout,
+            stderr=stderr,
         )
 
     def _reset(self, output_format, **values):
@@ -355,10 +380,39 @@ class TestSetHints(_HandlerCase):
         for gpu_id in (0, 1, 2):
             self.assertIn(f"GPU {gpu_id}: Valid SOC P-State Policies: [0: default]", stderr)
 
-    def test_json_output_has_no_hint(self):
-        stdout, stderr = self._set("json", soc_pstate=99)
-        self.assertEqual(len(json.loads(stdout)), 3)
-        self.assertNotIn("Valid SOC P-State Policies", stderr)
+    def test_hints_print_after_all_results(self):
+        for gpu, gpu_ids in ((None, [0, 1, 2]), (["gpu0"], [0])):
+            with self.subTest(gpu_ids=gpu_ids):
+                terminal = io.StringIO()
+                stdout = _PipedStdout(terminal)
+                self._set("human_readable", gpu=gpu, stdout=stdout, stderr=terminal, soc_pstate=99)
+                stdout.flush()  # what interpreter exit does
+                lines = terminal.getvalue().splitlines()
+                results = [i for i, line in enumerate(lines) if "Unable to set soc pstate" in line]
+                hints = [i for i, line in enumerate(lines) if "Valid SOC P-State Policies" in line]
+                self.assertEqual(len(results), len(gpu_ids))
+                self.assertGreater(min(hints), max(results))
+                self.assertEqual(
+                    lines[min(hints) :],
+                    [
+                        f"GPU {gpu_id}: Valid SOC P-State Policies: [0: default]"
+                        for gpu_id in gpu_ids
+                    ],
+                )
+
+    def test_hints_print_on_a_host_with_amd_cpus(self):
+        with mock.patch.object(_Helpers, "is_amd_hsmp_initialized", lambda _self: True):
+            _, stderr = self._set("human_readable", cpu=None, core=None, soc_pstate=99)
+        for gpu_id in (0, 1, 2):
+            self.assertIn(f"GPU {gpu_id}: Valid SOC P-State Policies: [0: default]", stderr)
+
+    def test_json_and_csv_output_have_no_hint(self):
+        for output_format in ("json", "csv"):
+            with self.subTest(output_format):
+                stdout, stderr = self._set(output_format, soc_pstate=99)
+                self.assertNotIn("Valid SOC P-State Policies", stdout + stderr)
+                if output_format == "json":
+                    self.assertEqual([entry["gpu"] for entry in json.loads(stdout)], [0, 1, 2])
 
     def test_each_gpu_hint_reports_its_own_valid_levels(self):
         self.interface.amdsmi_set_gpu_perf_level = lambda *_: None

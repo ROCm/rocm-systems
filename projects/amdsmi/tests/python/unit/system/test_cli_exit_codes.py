@@ -1511,6 +1511,7 @@ def _make_set_gpu_cmd(set_value):
     cmd.logger = _FakeGpuLogger()
     cmd.device_handles = []
     cmd.group_check_printed = True
+    cmd._set_hints = []  # set_value() empties the hint queue before set_gpu()
     cmd.helpers.is_baremetal = lambda: True
     cmd.helpers.get_gpu_id_from_device_handle = lambda input_device_handle: 0
     return cmd

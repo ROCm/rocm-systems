@@ -1296,11 +1296,16 @@ class SetValueCommands:
             multiple_devices=multiple_devices,
         )
 
-    # Hints are skipped for --json/--csv so stdout stays parseable. Human-readable hints go to
-    # stderr with a GPU prefix, because multi-GPU results print only after the device loop.
-    def _print_hint(self, gpu_id, hint):
+    # Hints are skipped for --json/--csv so stdout stays parseable. Human-readable hints are
+    # queued and printed to stderr after the results, so they follow the errors they explain.
+    def _queue_hint(self, gpu_id, hint):
         if self.logger.is_human_readable_format():
-            print(f"GPU {gpu_id}: {hint}", file=sys.stderr)
+            self._set_hints.append(f"GPU {gpu_id}: {hint}")
+
+    def _print_hints(self):
+        sys.stdout.flush()
+        for hint in self._set_hints:
+            print(hint, file=sys.stderr)
 
     def set_gpu(
         self,
@@ -1636,7 +1641,7 @@ class SetValueCommands:
                         .replace("'", "")
                         .replace(" ", "")
                     )
-                    self._print_hint(gpu_id, f"Performance Level Options:\n\t{perf_options}")
+                    self._queue_hint(gpu_id, f"Performance Level Options:\n\t{perf_options}")
                     if multiple_devices:
                         self.logger.store_multiple_device_output()
                         return
@@ -1720,7 +1725,7 @@ class SetValueCommands:
                     self.helpers.store_device_error(
                         self.logger, args.gpu, "profile", error_msg, exception=e
                     )
-                    self._print_hint(gpu_id, f"Available Power Profiles:\n\t{available_str}")
+                    self._queue_hint(gpu_id, f"Available Power Profiles:\n\t{available_str}")
                     if multiple_devices:
                         self.logger.store_multiple_device_output()
                         return
@@ -1917,7 +1922,7 @@ class SetValueCommands:
                             self.logger.clear_multiple_devices_output()
                         raise PermissionError("Command requires elevation") from e
                     elif e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_INVAL:
-                        self._print_hint(
+                        self._queue_hint(
                             gpu_id, f"Valid Memory partition Modes: {memory_dict['caps']}"
                         )
                         self.helpers.store_device_error(
@@ -1965,7 +1970,7 @@ class SetValueCommands:
                             policy_string = policy_string.rstrip(
                                 ", "
                             )  # Remove trailing comma and space
-                        self._print_hint(gpu_id, f"Valid SOC P-State Policies: [{policy_string}]")
+                        self._queue_hint(gpu_id, f"Valid SOC P-State Policies: [{policy_string}]")
                     self.helpers.store_device_error(
                         self.logger,
                         args.gpu,
@@ -2009,7 +2014,7 @@ class SetValueCommands:
                             policy_string = policy_string.rstrip(
                                 ", "
                             )  # Remove trailing comma and space
-                        self._print_hint(gpu_id, f"Valid XGMI PLPD Policies: [{policy_string}]")
+                        self._queue_hint(gpu_id, f"Valid XGMI PLPD Policies: [{policy_string}]")
                     self.helpers.store_device_error(
                         self.logger,
                         args.gpu,
@@ -2135,7 +2140,7 @@ class SetValueCommands:
                     valid_levels_str = f"Valid levels for {clk_type}: 0"
                     if num_supported > 1:
                         valid_levels_str = f"Valid levels for {clk_type}: 0-{num_supported - 1}"
-                    self._print_hint(gpu_id, valid_levels_str)
+                    self._queue_hint(gpu_id, valid_levels_str)
                     results_clk_lvl["set_clock"] = (
                         f"Invalid level(s) {invalid_levels_str} are not within the range of supported levels for {clk_type}"
                     )
@@ -2329,7 +2334,7 @@ class SetValueCommands:
                 elif clk_type == "fclk":
                     amdsmi_clk_type = amdsmi_interface.AmdSmiClkType.DF
                 else:
-                    self._print_hint(gpu_id, "Valid clock types are: sclk, mclk, fclk")
+                    self._queue_hint(gpu_id, "Valid clock types are: sclk, mclk, fclk")
                     self.helpers.store_device_error(
                         self.logger,
                         args.gpu,
@@ -2662,7 +2667,7 @@ class SetValueCommands:
                 self.helpers.store_device_error(
                     self.logger, args.gpu, "ampp_activate", error_msg, exception=e
                 )
-                self._print_hint(gpu_id, f"Valid AMPP Profiles: [{available_str}]")
+                self._queue_hint(gpu_id, f"Valid AMPP Profiles: [{available_str}]")
                 if multiple_devices:
                     self.logger.store_multiple_device_output()
                     return
@@ -2719,7 +2724,7 @@ class SetValueCommands:
                 self.helpers.store_device_error(
                     self.logger, args.gpu, "ampp_configure", error_msg, exception=e
                 )
-                self._print_hint(gpu_id, f"Writable AMPP Profiles: [{available_str}]")
+                self._queue_hint(gpu_id, f"Writable AMPP Profiles: [{available_str}]")
                 if multiple_devices:
                     self.logger.store_multiple_device_output()
                     return
@@ -2910,6 +2915,7 @@ class SetValueCommands:
         Return:
             Nothing
         """
+        self._set_hints = []
         # These are the only args checked at this point, the other args will be passed
         #   in through the applicable function set_gpu, set_cpu, or set_core function
         if gpu:
@@ -3250,6 +3256,7 @@ class SetValueCommands:
                     ampp_activate=ampp_activate,
                     ampp_configure=ampp_configure,
                 )
+                self._print_hints()
         elif self.helpers.is_amd_hsmp_initialized():  # Only CPU is initialized
             if args.cpu == None and args.core == None:
                 command = " ".join(sys.argv[1:])
@@ -3317,3 +3324,4 @@ class SetValueCommands:
                 ampp_activate=ampp_activate,
                 ampp_configure=ampp_configure,
             )
+            self._print_hints()

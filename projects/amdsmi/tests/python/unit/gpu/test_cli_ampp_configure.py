@@ -484,6 +484,7 @@ class TestSetGpuAmppConfigureCallSite(unittest.TestCase):
         cmd.logger = logger
         cmd.helpers = _StubHelpersForSetGpu()
         cmd.group_check_printed = True
+        cmd._set_hints = []  # set_value() empties the hint queue before set_gpu()
         cmd.device_handles = ["gpu0"]
 
         args = types.SimpleNamespace(
@@ -590,6 +591,7 @@ class TestSetGpuAmppActivateCallSite(unittest.TestCase):
         cmd.logger = logger
         cmd.helpers = _StubHelpersForSetGpu()
         cmd.group_check_printed = True
+        cmd._set_hints = []  # set_value() empties the hint queue before set_gpu()
         cmd.device_handles = ["gpu0"]
 
         args = types.SimpleNamespace(
