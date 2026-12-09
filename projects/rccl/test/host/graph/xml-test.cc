@@ -1587,6 +1587,29 @@ TEST_F(XmlSysfsMicrotest, FillNet_NonPciDeviceGoesToTheFirstCpu) {
   EXPECT_TRUE(Logged("is not a PCI device (net)"));
 }
 
+// A NIC without a PCI path whose <net> already sits under a later <cpu> (e.g. from NCCL_TOPO_FILE): its
+// <gin>/<rma> node must go beside that <net>, not to the first <cpu>, which may be incomplete.
+TEST_F(XmlSysfsMicrotest, FillNet_NonPciGinAndRmaGoBesideTheExistingNet) {
+  Add(system_, "cpu", {{"numaid", "98"}});
+  ncclXmlNode* cpu = Add(system_, "cpu", {{"numaid", "99"}});
+  ncclXmlNode* nic = Add(cpu, "nic", {});
+  ncclXmlNode* net = Add(nic, "net", {{"name", "lo"}});
+  g_realpaths["/sys/devices/virtual/net/lo/subsystem"] = "/sys/class/net";
+  ncclXmlNode* gin = nullptr;
+  ncclXmlNode* rma = nullptr;
+  ncclXmlNode* again = nullptr;
+
+  ASSERT_EQ(ncclSuccess, ncclTopoFillNet(xml_.get(), "gin", "/sys/devices/virtual/net/lo", "lo", &gin));
+  ASSERT_EQ(ncclSuccess, ncclTopoFillNet(xml_.get(), "rma", nullptr, "lo", &rma));
+  ASSERT_EQ(ncclSuccess, ncclTopoFillNet(xml_.get(), "rma", nullptr, "lo", &again));
+
+  EXPECT_EQ(nic, gin->parent);
+  EXPECT_EQ(nic, rma->parent);
+  EXPECT_EQ(rma, again);
+  EXPECT_STREQ("net", net->name);
+  EXPECT_EQ(cpu, rma->parent->parent);
+}
+
 TEST_F(XmlSysfsMicrotest, FillNet_WithoutACpuCreatesNumaZero) {
   ncclXmlNode* net = nullptr;
 
