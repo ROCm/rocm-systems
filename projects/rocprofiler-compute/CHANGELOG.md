@@ -32,6 +32,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Renamed `hbm_cache_data` to `device_memory_data` in the `compute_kernel_roofline_data` table of the analysis database. The column holds the arithmetic intensity at HBM or VRAM.
 
+* Some metrics have clearer names, and bandwidth metrics use GB/s.
+
 ### Removed
 
 * Removed the PC Sampling block (`-b 21` and `-b pc_sampling`). `--pc-sampling` alone turns on PC sampling, and analyze shows the PC sampling table after the other blocks.

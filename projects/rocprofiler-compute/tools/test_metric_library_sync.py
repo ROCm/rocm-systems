@@ -148,8 +148,8 @@ UNIT_VARIANTS = {
     arch: CDNA_UNIT_VARIANTS for arch in ("gfx908", "gfx90a", "gfx942", "gfx950")
 }
 UNIT_VARIANTS["gfx115x"] = {
-    "3.4.0": ("LDS Instructions", "(Instructions + $normUnit)"),
     "7.2.4": ("LDS Allocation", "Bytes"),
+    "7.5.8": ("Instructions - LDS", "(Count + $normUnit)"),
     "9.2.0": ("Total Requests", "(Count + $normUnit)"),
     "9.2.1": ("Read Requests", "(Count + $normUnit)"),
     "9.2.2": ("Write Requests", "(Count + $normUnit)"),
@@ -161,28 +161,31 @@ UNIT_VARIANTS["gfx115x"] = {
     "11.4.0": ("GL2 Read Requests", "(Count + $normUnit)"),
     "11.4.1": ("GL2 Read 128B Requests", "(Count + $normUnit)"),
     "11.4.2": ("GL2 Write Requests", "(Count + $normUnit)"),
+    "13.2.4": ("EA Read Requests (DRAM)", "(Count + $normUnit)"),
+    "13.2.5": ("EA Write Requests (DRAM)", "(Count + $normUnit)"),
 }
 UNIT_VARIANTS["gfx120x"] = {
     "2.1.6": ("LDS Bank Conflicts", "Cycles"),
-    "3.4.0": ("LDS Instructions", "(Instructions + $normUnit)"),
-    "3.9.0": ("Memory Read Requests", "(Requests + $normUnit)"),
-    "3.9.1": ("Memory Write Requests", "(Requests + $normUnit)"),
     "7.2.4": ("LDS Allocation", "Bytes"),
+    "7.5.7": ("Instructions - LDS", "(Count + $normUnit)"),
     "9.2.0": ("Total Requests", "(Count + $normUnit)"),
     "11.3.0": ("Total Requests", "(Count + $normUnit)"),
+    "13.10.4": ("EA Read Requests (Memory)", "(Count + $normUnit)"),
+    "13.10.5": ("EA Write Requests (Memory)", "(Count + $normUnit)"),
 }
 UNIT_VARIANTS["gfx1250"] = {
     "2.1.17": ("Active WGPs", "WGPs per Cycle"),
-    "3.4.0": ("LDS Load Instructions", "(Instructions + $normUnit)"),
-    "3.4.1": ("LDS Store Instructions", "(Instructions + $normUnit)"),
-    "3.4.2": ("LDS Atomic Instructions", "(Instructions + $normUnit)"),
-    "3.4.3": ("Async Load Instructions", "(Instructions + $normUnit)"),
-    "3.4.4": ("Async Store Instructions", "(Instructions + $normUnit)"),
-    "3.4.14": ("TDM Load Requests", "(Requests + $normUnit)"),
-    "3.4.15": ("TDM Store Requests", "(Requests + $normUnit)"),
     "6.2.0": ("Dispatched Workgroups", "Count"),
     "6.2.1": ("Dispatched Wavefronts", "Count"),
     "7.2.5": ("LDS Allocation", "Bytes"),
+    "7.5.8": ("Instructions - LDS", "(Count + $normUnit)"),
+    "8.2.1": ("LDS Load Instructions", "(Count + $normUnit)"),
+    "8.2.2": ("LDS Store Instructions", "(Count + $normUnit)"),
+    "8.2.3": ("LDS Atomics Instructions", "(Count + $normUnit)"),
+    "8.4.0": ("Async Load Instruction", "(Count + $normUnit)"),
+    "8.4.1": ("Async Store Instruction", "(Count + $normUnit)"),
+    "8.5.1": ("TDM Async Load Instructions", "(Count + $normUnit)"),
+    "8.5.2": ("TDM Async Store Instructions", "(Count + $normUnit)"),
 }
 
 

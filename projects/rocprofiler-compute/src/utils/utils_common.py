@@ -21,9 +21,7 @@ from pathlib import Path
 from typing import (
     Any,
     Dict,
-    Iterator,
     List,
-    Mapping,
     Match,
     Optional,
     OrderedDict,
@@ -659,32 +657,6 @@ def expand_placeholder_ranges(
     return panel_configs
 
 
-def _metric_has_valid_expr(entries: dict, data_config: dict) -> bool:
-    """
-    Return True if a metric entry has at least one evaluatable expression field
-    that is not None and not the string "None".
-
-    Expression fields are identified by matching the header display name against
-    SUPPORTED_FIELD, excluding Peak-prefixed fields which are empirical values.
-    """
-    for header_key, header_display in data_config["header"].items():
-        if header_display in SUPPORTED_FIELD and not header_display.startswith("Peak"):
-            expr_value = entries.get(header_key)
-            if expr_value is not None and expr_value != "None":
-                return True
-    return False
-
-
-def build_metric_details(
-    panel_configs: Mapping[int, Dict[str, Any]],
-    sys_info: Optional[Dict[str, Any]],
-) -> Dict[str, Tuple[str, str, str]]:
-    """Map panel, table and metric ids to (name, unit, description). Without
-    sys_info, per-channel tables have no metrics."""
-    expanded_configs = expand_placeholder_ranges(panel_configs, sys_info)
-    return dict(_iter_metric_list_rows(expanded_configs))
-
-
 def format_table_id(config_id: int) -> str:
     """Return the "block.table" id of a table config id, e.g. 1802 -> "18.2"."""
     return f"{config_id // 100}.{config_id % 100}"
@@ -784,28 +756,6 @@ def get_uuid() -> str:
     return uuid.uuid4().hex[:8]
 
 
-def convert_filter_blocks_to_panel_ids(
-    filter_blocks: List[str], arch: Optional[str] = None
-) -> Set[int]:
-    """Inverse of convert_metric_id_to_panel_info: map metric ids like
-    "2" or "11.1" to the set of file_id integers (e.g. {200, 1100}).
-    Tokens that are not metric ids are looked up as panel aliases (e.g.
-    "lds", "roofline") for the given arch.
-    """
-    alias_map: dict[str, str] = (
-        get_arch_alias_to_panel_id(arch)
-        if arch and any(not METRIC_ID_RE.match(str(bid)) for bid in filter_blocks)
-        else {}
-    )
-    resolved: set[int] = set()
-    for bid in filter_blocks:
-        metric_id = resolve_block_token(str(bid), alias_map)
-        if metric_id is None:
-            console_error(f"Invalid --block value {str(bid)!r}.{INVALID_BLOCK_HINT}")
-        resolved.add(int(convert_metric_id_to_panel_info(metric_id)[0]))
-    return resolved
-
-
 def convert_metric_id_to_panel_info(
     metric_id: str,
 ) -> Tuple[str, Optional[int], Optional[int]]:
@@ -873,30 +823,6 @@ def config_template_path_for_arch(
         if match and arch.startswith(match.group(1)):
             return template_path
     return None
-
-
-def get_arch_panel_id_to_alias(arch: str) -> Dict[str, str]:
-    """Return panel_id_str -> alias from the config template for arch.
-
-    Empty or missing aliases stay as "". Returns {} when no template matches.
-    """
-    template_path = config_template_path_for_arch(arch)
-    if template_path is None:
-        return {}
-    panel_yaml = load_yaml(template_path) or {}
-    panels = panel_yaml.get("panels") or []
-    return {
-        str(panel["panel_id"]): (panel.get("panel_alias") or "") for panel in panels
-    }
-
-
-def get_arch_alias_to_panel_id(arch: str) -> Dict[str, str]:
-    """Inverse of get_arch_panel_id_to_alias for resolving --block
-    <alias> tokens: alias -> panel_id_str. Skips panels with empty or
-    None aliases so unknown aliases naturally raise KeyError on lookup."""
-    return {
-        alias: pid for pid, alias in get_arch_panel_id_to_alias(arch).items() if alias
-    }
 
 
 def get_job_rank_and_size() -> Tuple[Optional[str], Optional[int]]:
@@ -1267,39 +1193,6 @@ def format_table_ascii(
         result.append(separator)
 
     return "\n".join(result)
-
-
-def _iter_metric_list_rows(
-    panel_configs: Mapping[int, Dict[str, Any]],
-) -> Iterator[Tuple[str, Tuple[str, str, str]]]:
-    """Yield (id, (name, unit, description)) for each block, table and metric."""
-    for panel in panel_configs.values():
-        for data_source in panel["data source"]:
-            for type_key, data_config in data_source.items():
-                if type_key == "metric_table":
-                    yield from _iter_metric_table_rows(panel, data_config)
-                elif type_key == "raw_csv_table":
-                    yield str(data_config["id"] // 100), (panel["title"], "", "")
-
-
-def _iter_metric_table_rows(
-    panel: Dict[str, Any], data_config: Dict[str, Any]
-) -> Iterator[Tuple[str, Tuple[str, str, str]]]:
-    """Yield the block, table and metric rows of one metric_table."""
-    block_id = str(data_config["id"] // 100)
-    if block_id != "0":
-        yield block_id, (panel["title"], "", "")
-
-    yield format_table_id(data_config["id"]), (data_config["title"], "", "")
-
-    descriptions = panel.get("metrics_description") or {}
-    metric_ids = metric_ids_by_name(data_config)
-    for name, entries in data_config["metric"].items():
-        if not _metric_has_valid_expr(entries, data_config):
-            continue
-        unit = entries.get("unit")
-        description = " ".join(str(descriptions.get(name) or "").split())
-        yield metric_ids[name], (name, str(unit or ""), description)
 
 
 def _is_same_id_branch(metric_id: str, selected_id: str) -> bool:

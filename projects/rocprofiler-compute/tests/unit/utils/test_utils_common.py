@@ -8,14 +8,12 @@ import io
 import logging
 import os
 import tempfile
-from collections import OrderedDict
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
 import utils.utils_common as utils_common
-from utils.mi_gpu_spec import mi_gpu_specs
 from utils.utils_common import canonical_config_arch
 
 LISTED_METRIC_IDS = ["0", "2", "2.1", "2.1.0", "2.1.1", "18", "18.1", "18.1.0", "18.2"]
@@ -34,42 +32,6 @@ LISTED_METRIC_DETAILS = {
     "18.1.0": ("L2 Cache Hit Rate", "Percent", ""),
     "18.2": ("L2 Cache Hit Rate (Percent)", "", ""),
 }
-
-
-def build_listing_panel_configs():
-    """Return panel_configs with a plain table and a per-channel table."""
-    unit_table = {
-        "id": 1801,
-        "title": "Aggregate Stats",
-        "header": {"metric": "Metric", "avg": "Avg", "unit": "Unit"},
-        "metric": {
-            "Hit Rate": {"avg": "AVG(TCC_HIT)", "unit": "Percent"},
-            "Requests": {"avg": "AVG(TCC_REQ)", "unit": "(Req + $normUnit)"},
-            "No Unit": {"avg": "AVG(TCC_MISS)"},
-        },
-    }
-    channel_table = {
-        "id": 1802,
-        "title": "Hit Rate (per Channel)",
-        "header": {"metric": "Metric", "expr": "Expression"},
-        "metric": {
-            "Channel ::_1": {"expr": "TCC_HIT[::_1]"},
-            "placeholder_range": {"::_1": "$total_l2_chan"},
-        },
-    }
-    panel_configs = OrderedDict()
-    panel_configs[1800] = {
-        "id": 1800,
-        "title": "L2 Cache (per Channel)",
-        "data source": [
-            {"metric_table": unit_table},
-            {"metric_table": channel_table},
-        ],
-        "metrics_description": {
-            "Hit Rate": "The percent of L2\n  requests that hit.",
-        },
-    }
-    return panel_configs
 
 
 class MockArgs:
@@ -736,11 +698,6 @@ def test_convert_metric_id_to_panel_info_edge_case_dot_only():
         utils_common.convert_metric_id_to_panel_info(".02")
 
 
-@pytest.mark.parametrize("gpu_arch", sorted(mi_gpu_specs.get_gpu_series_dict()))
-def test_get_arch_alias_to_panel_id_finds_template_aliases(gpu_arch):
-    assert utils_common.get_arch_alias_to_panel_id(gpu_arch)
-
-
 # =============================================================================
 # --- New test functions for add_counter_extra_config_input_yaml ---
 # =============================================================================
@@ -1082,127 +1039,6 @@ def test_select_arch_counter_definitions_keeps_only_target_arch():
 # =============================================================================
 # BUILD METRIC DETAILS TESTS
 # =============================================================================
-
-
-class TestBuildMetricDetails:
-    """Tests for build_metric_details and _metric_has_valid_expr."""
-
-    # Maps YAML metric expression keys to their SUPPORTED_FIELD display names.
-    _EXPR_KEY_TO_HEADER_DISPLAY = {
-        "value": "Value",
-        "avg": "Avg",
-        "min": "Min",
-        "max": "Max",
-        "expr": "Expression",
-        "median": "Median",
-        "count": "Count",
-    }
-
-    @classmethod
-    def setup_class(cls):
-        from utils.utils_common import build_metric_details
-
-        cls.build_metric_details = staticmethod(build_metric_details)
-
-    def _build_test_panel_configs_for_single_metric(
-        self, metric_name: str, expression_values: dict
-    ):
-        """
-        Build panel_configs containing a single metric for testing.
-        """
-        from collections import OrderedDict
-
-        header = {"metric": "Metric"}
-        for key in expression_values:
-            if key in self._EXPR_KEY_TO_HEADER_DISPLAY:
-                header[key] = self._EXPR_KEY_TO_HEADER_DISPLAY[key]
-
-        table = {
-            "id": 201,
-            "title": "Test Table",
-            "header": header,
-            "metric": {metric_name: expression_values},
-        }
-
-        panel_configs = OrderedDict()
-        panel_configs[200] = {
-            "id": 200,
-            "title": "Test Panel",
-            "data source": [{"metric_table": table}],
-        }
-
-        return panel_configs
-
-    @staticmethod
-    def _extract_leaf_metric_entries(metric_details):
-        """Return the names of leaf metrics whose ID has format 'panel.table.index'."""
-        return {k: v[0] for k, v in metric_details.items() if k.count(".") == 2}
-
-    def test_given_metric_with_valid_value__it_presents_in_metric_list(self):
-        panel_configs = self._build_test_panel_configs_for_single_metric(
-            "Valid Metric A", {"value": "AVG(COUNTER_A)"}
-        )
-        metric_list = self.build_metric_details(panel_configs, None)
-        leaf_entries = self._extract_leaf_metric_entries(metric_list)
-        assert "Valid Metric A" in leaf_entries.values()
-
-    def test_given_metric_with_python_none__it_doesnt_present_in_metric_list(self):
-        panel_configs = self._build_test_panel_configs_for_single_metric(
-            "Unsupported Metric B", {"value": None}
-        )
-        metric_list = self.build_metric_details(panel_configs, None)
-        leaf_entries = self._extract_leaf_metric_entries(metric_list)
-        assert "Unsupported Metric B" not in leaf_entries.values()
-
-    def test_given_metric_with_string_none__it_doesnt_present_in_metric_list(self):
-        panel_configs = self._build_test_panel_configs_for_single_metric(
-            "Unsupported Metric C", {"value": "None"}
-        )
-        metric_list = self.build_metric_details(panel_configs, None)
-        leaf_entries = self._extract_leaf_metric_entries(metric_list)
-        assert "Unsupported Metric C" not in leaf_entries.values()
-
-    def test_given_expr_metric__it_presents_in_metric_list(self):
-        panel_configs = self._build_test_panel_configs_for_single_metric(
-            "Expr Metric", {"expr": "(100 * COUNTER_B / COUNTER_C)"}
-        )
-        metric_list = self.build_metric_details(panel_configs, None)
-        leaf_entries = self._extract_leaf_metric_entries(metric_list)
-        assert "Expr Metric" in leaf_entries.values()
-
-    def test_given_metric_with_partial_avg_min_max__it_presents_in_metric_list(self):
-        panel_configs = self._build_test_panel_configs_for_single_metric(
-            "Partial Metric", {"avg": "AVG(COUNTER_E)", "min": None, "max": None}
-        )
-        metric_list = self.build_metric_details(panel_configs, None)
-        leaf_entries = self._extract_leaf_metric_entries(metric_list)
-        assert "Partial Metric" in leaf_entries.values()
-
-    def test_given_metric_with_all_none_avg_min_max__it_doesnt_present_in_metric_list(
-        self,
-    ):
-        panel_configs = self._build_test_panel_configs_for_single_metric(
-            "All None Metric", {"avg": None, "min": None, "max": None}
-        )
-        metric_list = self.build_metric_details(panel_configs, None)
-        leaf_entries = self._extract_leaf_metric_entries(metric_list)
-        assert "All None Metric" not in leaf_entries.values()
-
-
-def test_build_metric_details():
-    """Rows carry the unit and a one-line description; per-channel tables have
-    no metric rows without sys_info."""
-    metric_details = utils_common.build_metric_details(
-        build_listing_panel_configs(), None
-    )
-    assert metric_details == {
-        "18": ("L2 Cache (per Channel)", "", ""),
-        "18.1": ("Aggregate Stats", "", ""),
-        "18.1.0": ("Hit Rate", "Percent", "The percent of L2 requests that hit."),
-        "18.1.1": ("Requests", "(Req + $normUnit)", ""),
-        "18.1.2": ("No Unit", "", ""),
-        "18.2": ("Hit Rate (per Channel)", "", ""),
-    }
 
 
 @pytest.mark.parametrize(

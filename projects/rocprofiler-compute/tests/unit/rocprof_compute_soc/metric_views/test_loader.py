@@ -32,6 +32,43 @@ tables:
 """
 
 
+# Made-up views with a raw CSV table, a metric table and a per-channel table.
+LISTED_VIEWS = {
+    0: {
+        "view": "Top Stats",
+        "tables": [{"render": "raw_csv_table", "title": "Top Kernels"}],
+    },
+    1100: {
+        "view": "Compute",
+        "tables": [
+            {
+                "title": "Pipeline",
+                "header": {"metric": "Metric", "avg": "Avg", "unit": "Unit"},
+                "metrics": [
+                    {"metric": "toy.ipc"},
+                    {"label": "Read Rate", "metric": "toy.rd"},
+                ],
+            },
+            {
+                "title": "Per Channel",
+                "header": {"metric": "Metric", "read": "Read"},
+                "placeholder_range": {"::_1": "$total_l2_chan"},
+                "metrics": [{"label": "Channel ::_1", "columns": {"read": "toy.rd"}}],
+            },
+        ],
+    },
+}
+# Library metrics of LISTED_VIEWS.
+LISTED_METRICS = {
+    "toy.ipc": {
+        "name": "IPC",
+        "unit": "Instr/cycle",
+        "description": "Instructions\n  per cycle.",
+    },
+    "toy.rd": {"name": "Read", "unit": "GB/s", "description": "Read bandwidth."},
+}
+
+
 def write_view(views_dir, file_name):
     """Write VIEW_TEXT as a gfx942 view file under views_dir."""
     path = views_dir / "gfx942" / file_name
@@ -64,3 +101,40 @@ def test_load_views_rejects_a_file_name_without_a_panel_id(tmp_path, monkeypatch
 
     with pytest.raises(ValueError, match="named after its panel id"):
         loader.load_views("gfx942")
+
+
+def test_get_arch_alias_to_panel_id_maps_view_aliases_to_block_ids(monkeypatch):
+    """A view without an alias has none, and an arch without a metric library has
+    no aliases."""
+    views = {0: {"alias": "topstats"}, 1100: {"alias": "pipe"}, 1200: {}}
+    monkeypatch.setattr(loader, "load_views", lambda arch: views)
+
+    assert loader.get_arch_alias_to_panel_id("gfx942") == {
+        "topstats": "0",
+        "pipe": "11",
+    }
+    assert loader.get_arch_alias_to_panel_id("gfx000") == {}
+
+
+def test_metric_details_lists_blocks_tables_and_metrics():
+    """A metric shows its label or library name, the library unit when the table
+    has a unit column, and a one-line description. Without sys_info, a per-channel
+    table lists no metrics."""
+    assert loader.metric_details(LISTED_VIEWS, LISTED_METRICS, None) == {
+        "0": ("Top Stats", "", ""),
+        "11": ("Compute", "", ""),
+        "11.1": ("Pipeline", "", ""),
+        "11.1.0": ("IPC", "Instr/cycle", "Instructions per cycle."),
+        "11.1.1": ("Read Rate", "GB/s", "Read bandwidth."),
+        "11.2": ("Per Channel", "", ""),
+    }
+
+
+def test_metric_details_lists_a_metric_per_channel_with_sys_info():
+    details = loader.metric_details(LISTED_VIEWS, LISTED_METRICS, {"total_l2_chan": 2})
+
+    channels = {key: value for key, value in details.items() if key.startswith("11.2.")}
+    assert channels == {
+        "11.2.0": ("Channel 0", "", ""),
+        "11.2.1": ("Channel 1", "", ""),
+    }

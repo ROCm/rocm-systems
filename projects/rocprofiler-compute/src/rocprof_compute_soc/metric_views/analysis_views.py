@@ -8,8 +8,19 @@ import ast
 from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Union
 
-from rocprof_compute_soc.metric_views.loader import METRIC_TABLE, numbered_view_tables
-from utils.utils_common import PLACEHOLDER_RANGE_KEY
+from rocprof_compute_soc.metric_library.loader import (
+    METRIC_LIBRARY_PARENT_ARCH,
+    MetricLibrary,
+    default_metric_library_dir,
+)
+from rocprof_compute_soc.metric_views.loader import (
+    METRIC_TABLE,
+    load_views,
+    numbered_view_tables,
+    row_label,
+)
+from utils.logger import console_error
+from utils.utils_common import PLACEHOLDER_RANGE_KEY, canonical_config_arch
 
 # Columns that show a row's own formula.
 MAIN_COLUMNS = ("avg", "value", "expr")
@@ -54,14 +65,15 @@ def views_to_panel_configs(
     )
 
 
-def row_label(row: Dict[str, Any], metrics: Dict[str, Dict[str, Any]]) -> str:
-    """Return the name a row shows: its label, or its metric's name.
-
-    A row with a metric per column has no single metric name, so it needs a label.
-    """
-    if "label" in row:
-        return row["label"]
-    return metrics[row["metric"]]["name"]
+def arch_panel_configs(arch: str) -> "OrderedDict[int, Dict[str, Any]]":
+    """Return arch's panel configs, built from its views and metric library; exit
+    with an error for an arch without a metric library, which has no views."""
+    if canonical_config_arch(arch) not in METRIC_LIBRARY_PARENT_ARCH:
+        console_error("Unsupported arch")
+    library = MetricLibrary.load(default_metric_library_dir(), arch)
+    return views_to_panel_configs(
+        load_views(arch), library.metrics, library.collectables
+    )
 
 
 def _panel_config(
