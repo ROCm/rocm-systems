@@ -126,9 +126,11 @@ if(HIP_PLATFORM MATCHES "amd")
   add_dependencies(build_tests hipSpirvTest)
   set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS hipSpirvTest)
   catch_discover_tests(hipSpirvTest
+    TEST_LIST hipSpirvTest_TESTS
     DISCOVERY_MODE PRE_TEST
     ADD_TAGS_AS_LABELS
     PROPERTIES SKIP_RETURN_CODE 4)
+  hiptests_wire_coverage(hipSpirvTest_TESTS)
   file(GLOB SPIRV_TEST_CTEST_FILES "${CMAKE_CURRENT_BINARY_DIR}/hipSpirvTest-*_include.cmake")
   set_property(GLOBAL APPEND PROPERTY G_INSTALL_CTEST_INCLUDE_FILES ${SPIRV_TEST_CTEST_FILES})
 endif()
