@@ -519,8 +519,9 @@ for. Releasing earlier is a use-after-free: `stopEvent` for a collective only me
 and the `ncclProfileKernelCh` events are delivered afterwards, from the profiler thread.
 
 Both fields are `uint8_t` in every descriptor version, while RCCL raises `MAXCHANNELS` to 256 (512
-in an `ENABLE_WARP_SPEED` build). A count that does not fit is reported as 255 and RCCL says so once
-per process, so **255 means "255 or more", not exactly 255**. A plugin that keys its record lifetime on the count
+in an `ENABLE_WARP_SPEED` build). A count that does not fit is reported as 255 and RCCL logs a
+notice once per process, visible from `NCCL_DEBUG=ATTN` upwards, so **255 means "255 or more", not
+exactly 255**. A plugin that keys its record lifetime on the count
 must read 255 as a lower bound and wait for its own maximum channel count instead, as both in-tree
 plugins that key on it do (the ACCL plugin and the Inspector); such a record is released late, or
 held until the plugin's own end-of-run drain, which is the safe direction. Taking 255 literally
@@ -532,9 +533,10 @@ The cost of reading 255 as a lower bound is that an operation on exactly 255 cha
 indistinguishable from a larger one, so its record is held for the drain rather than completed. A
 collective's channel count comes from its message layout, so on a communicator allowed 256 channels
 or more any message size whose layout lands on exactly 255 pays this, not only a run that asks for
-255 channels. A plugin should account for the records it then cannot complete and say so, as the two
-in-tree plugins do: the ACCL plugin counts them among its leaked collectives and the Inspector
-reports them at teardown — see *Known Limitations*.
+255 channels. A plugin should account for the records it then cannot complete somewhere its own
+output will show, not only in a log message, which is filtered out unless the run raised
+`NCCL_DEBUG`: the ACCL plugin counts them among its leaked collectives and the Inspector carries
+the count in every dump's metadata — see *Known Limitations*.
 
 RCCL Addon collectives (DDA, GIN-SDMA) deliver no `ncclProfileKernelCh` events at all and report
 `nChannels == 0` together with `nWarps == 0`. That pair is the sentinel for "this collective has no
