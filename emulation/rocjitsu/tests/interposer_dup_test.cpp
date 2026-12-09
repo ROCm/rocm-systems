@@ -1680,6 +1680,41 @@ TEST(InterposerDupTest, KfdOpenAndDupPreserveRoutingOnExhaustion) {
   }
 }
 
+// With exceptions disabled a cancelled libc close cannot unwind an
+// interposer lock, an in-flight socket marker or a detached KFD reference.
+TEST(InterposerDupTest, CancelledClosePreservesDescriptorRouting) {
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  int sockets[2];
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets), 0);
+  const int alias = dup(kfd);
+  ASSERT_GE(alias, 0);
+  for (int target : {sockets[0], alias}) {
+    pthread_t worker;
+    ASSERT_EQ(pthread_create(
+                  &worker, nullptr,
+                  [](void *arg) -> void * {
+                    pthread_cancel(pthread_self());
+                    close(*static_cast<int *>(arg));
+                    return nullptr;
+                  },
+                  &target),
+              0);
+    void *result = nullptr;
+    ASSERT_EQ(pthread_join(worker, &result), 0);
+    ASSERT_EQ(result, PTHREAD_CANCELED);
+    ASSERT_GE(fcntl(target, F_GETFD), 0);
+    if (target == alias) {
+      ASSERT_TRUE(kfd_version_ok(alias));
+    }
+    ASSERT_EQ(dup2(kfd, target), target);
+    EXPECT_TRUE(kfd_version_ok(target));
+    EXPECT_EQ(close(target), 0);
+  }
+  EXPECT_EQ(close(sockets[1]), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
 TEST(InterposerDupTest, PrivateKfdOverwriteDuringStartupPreservesRouting) {
   auto starting_fd =
       reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "rj_interposer_test_starting_kfd_fd"));

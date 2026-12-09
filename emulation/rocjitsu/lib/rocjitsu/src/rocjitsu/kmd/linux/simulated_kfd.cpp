@@ -3296,25 +3296,6 @@ const SimulatedKfd::GpuDevice *SimulatedKfd::find_gpu(uint32_t gpu_id) const {
   return nullptr;
 }
 
-namespace {
-struct PrimaryFds {
-  std::mutex mutex;
-  std::unordered_set<int> live;
-};
-
-// Interposed close can run before driver publication and during DSO teardown.
-PrimaryFds &primary_fds() {
-  static auto *fds = new PrimaryFds;
-  return *fds;
-}
-} // namespace
-
-bool SimulatedKfd::owns_primary_fd(int fd) {
-  auto &fds = primary_fds();
-  std::lock_guard lock(fds.mutex);
-  return fds.live.contains(fd);
-}
-
 SimulatedKfd::~SimulatedKfd() {
   {
     // Revoke both kinds of callback before waiting for outstanding effects.
@@ -3345,12 +3326,6 @@ SimulatedKfd::~SimulatedKfd() {
   {
     std::lock_guard lock(cu_ingress_access_->mutex);
     cu_ingress_access_->standalone_after_shutdown = close_result == 0;
-  }
-  if (int fd = fd_.exchange(-1); fd >= 0) {
-    auto &fds = primary_fds();
-    std::lock_guard lock(fds.mutex);
-    fds.live.erase(fd);
-    libc_passthrough().close(fd);
   }
 }
 
@@ -3627,26 +3602,8 @@ void *SimulatedKfd::replace_client_views(void *addr, const FixedMappingExtent &e
   return mapped;
 }
 
-bool SimulatedKfd::ensure_fd_created() {
-  if (fd_.load(std::memory_order_acquire) >= 0) {
-    return true;
-  }
-  auto &fds = primary_fds();
-  std::lock_guard lock(fds.mutex);
-  int new_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-  if (new_fd < 0) {
-    return false;
-  }
-  int expected = -1;
-  // CAS so only one racing opener publishes the KFD eventfd; a loser closes
-  // its own descriptor and adopts the winner's, avoiding a double create / fd leak.
-  if (!fd_.compare_exchange_strong(expected, new_fd, std::memory_order_acq_rel,
-                                   std::memory_order_acquire)) {
-    libc_passthrough().close(new_fd);
-  } else {
-    fds.live.insert(new_fd);
-  }
-  return true;
+int SimulatedKfd::ensure_fd_created() {
+  return fd_.ensure([] { return eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK); });
 }
 
 std::shared_ptr<amdgpu::QueueBindingFactory>
@@ -4405,18 +4362,16 @@ int SimulatedKfd::open() {
     }
   });
 
-  // Hold process_mutex_ across fd creation, process selection/retain, and the
-  // returned fd load so a racing dup2 (which invalidates fd_ via
-  // invalidate_primary_fd, also under process_mutex_) cannot clear fd_ between
-  // publishing it and returning it. Either open() completes and returns a valid
-  // fd, or invalidation wins first and ensure_fd_created() re-mints one below.
+  // Capture the number at creation. A later replacement must not turn
+  // a successful retain into a failed open by clearing fd_ before return.
   std::lock_guard<std::mutex> lk(process_mutex_);
-  if (!ensure_fd_created()) {
+  const int backing = ensure_fd_created();
+  if (backing < 0) {
     return -1;
   }
   if (!daemon_mode_ && local_process_id_ != 0 && processes_.contains(local_process_id_)) {
     processes_[local_process_id_]->retain_open();
-    return fd_.load(std::memory_order_acquire);
+    return backing;
   }
   uint32_t pid = next_process_id_++;
   auto proc = std::make_shared<KfdProcess>(pid, static_cast<uint32_t>(gpus_.size()));
@@ -4440,7 +4395,7 @@ int SimulatedKfd::open() {
 
   init_command_processors_locked();
 
-  return fd_.load(std::memory_order_acquire);
+  return backing;
 }
 
 void SimulatedKfd::report_memory_fault(const std::shared_ptr<KfdProcess> &proc, uint64_t addr,
@@ -4506,11 +4461,7 @@ uint32_t SimulatedKfd::open_process(pid_t client_pid) {
   uint32_t pid;
   {
     std::lock_guard<std::mutex> lk(process_mutex_);
-    // Create the backing fd under process_mutex_ so both entry points
-    // (open()/open_process()) serialize fd creation and never publish two
-    // different backings; ensure_fd_created() itself CASes so it is also safe from
-    // any lock-free caller.
-    if (!ensure_fd_created()) {
+    if (ensure_fd_created() < 0) {
       return 0;
     }
     // Client-PID process reuse (and its matching retain) is a daemon-mode
@@ -4566,19 +4517,6 @@ uint32_t SimulatedKfd::open_process(pid_t client_pid) {
   }
 
   return pid;
-}
-
-bool SimulatedKfd::invalidate_primary_fd(int fd) {
-  // Serialize with private eventfd creation in open()/open_process(). The
-  // bootstrap reference belongs to the VM even if this number is replaced.
-  std::lock_guard<std::mutex> lk(process_mutex_);
-  auto &fds = primary_fds();
-  std::lock_guard lock(fds.mutex);
-  if (fd < 0 || !fd_.compare_exchange_strong(fd, -1, std::memory_order_acq_rel)) {
-    return false;
-  }
-  fds.live.erase(fd);
-  return true;
 }
 
 bool SimulatedKfd::retain_local_open() {

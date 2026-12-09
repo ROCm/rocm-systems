@@ -10,6 +10,7 @@
 #include "rocjitsu/config/config_loader.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/linux_kfd.h"
+#include "rocjitsu/kmd/linux/private_kfd_fd.h"
 #include "rocjitsu/kmd/linux/sysfs.h"
 
 #include "rocjitsu/base/rj_compiler.h"
@@ -132,10 +133,6 @@ public:
   /// Idempotent.
   void begin_local_shutdown() override;
 
-  /// Forget the private synthetic backing or host fd while preserving all
-  /// application references and the guest's execution-driver reference.
-  bool invalidate_primary_fd(int fd) override;
-
 private:
   int open_impl(bool duplicate_backing);
   friend class GuestKfdTestAccess;
@@ -144,7 +141,7 @@ private:
 
   /// @brief Work a final close hands back to be destroyed with mutex_ released.
   struct FinalCloseWork {
-    int kfd_fd = -1;
+    PrivateKfdFd kfd_fd;
     LinuxKfd *execution_driver = nullptr;
     std::unique_ptr<TopologyOverlay> overlay;
   };
@@ -313,7 +310,8 @@ private:
   Sysfs::GpuInfo guest_{};
   std::unique_ptr<TopologyOverlay> overlay_;
   mutable std::mutex mutex_;
-  std::atomic<int> real_kfd_fd_{-1};
+  PrivateKfdFd real_kfd_fd_;
+  std::atomic<bool> execution_connected_{false};
   /// @brief st_rdev of the device real_kfd_fd_ was opened on, or 0 if unknown.
   /// @details The fd NUMBER is loaded separately from any use of it, so a concurrent
   /// close plus a recycling open can put an unrelated file behind that number. Anything
@@ -349,7 +347,7 @@ private:
   /// could drive real hardware through it and dup2() it to clear FD_CLOEXEC and
   /// carry it across the exec that was supposed to sanitize the process. A memfd
   /// carries no such authority: inherited, it is inert.
-  std::atomic<int> app_fd_{-1};
+  PrivateKfdFd app_fd_;
 
   /// @brief Create the synthetic app-facing descriptor once. Caller holds mutex_.
   bool ensure_app_fd_locked();

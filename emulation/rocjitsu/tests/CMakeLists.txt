@@ -4730,6 +4730,7 @@ if(NOT RJ_ENABLE_TSAN)
         DrmCloseReuseRaceNeverMisclassifiesDuplicate
         KfdOverwriteRaceKeepsRoutingConsistent
         PrivateKfdOverwriteDuringStartupPreservesRouting
+        CancelledClosePreservesDescriptorRouting
     )
 endif()
 

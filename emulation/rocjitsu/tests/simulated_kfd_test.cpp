@@ -2892,6 +2892,35 @@ TEST_F(SimulatedKfdTest, GuestDiscoveryOpenIsReleasedOnLastClose) {
   }
 }
 
+// Exercise the hardware guest's deferred-close handoff without a device.
+TEST(PrivateKfdFdTest, ReplacementDisarmsDetachedOwnerOnlyOnSuccess) {
+  int ends[2];
+  ASSERT_EQ(pipe(ends), 0);
+  int target;
+  {
+    rocjitsu::PrivateKfdFd owner;
+    target = owner.ensure([&] { return dup(ends[0]); });
+    ASSERT_GE(target, 0);
+    rocjitsu::PrivateKfdFd detached = std::move(owner);
+    ASSERT_EQ(owner.get(), -1);
+    const int fresh = owner.ensure([&] { return dup(ends[0]); });
+    ASSERT_GE(fresh, 0);
+    ASSERT_EQ(rocjitsu::PrivateKfdFd::replace(target, [&] { return dup2(-1, target); }), -1);
+    EXPECT_EQ(detached.get(), target);
+    ASSERT_EQ(rocjitsu::PrivateKfdFd::replace(target, [&] { return dup2(ends[1], target); }),
+              target);
+    EXPECT_EQ(detached.get(), -1);
+    EXPECT_EQ(owner.get(), fresh);
+  }
+  ASSERT_EQ(write(target, "x", 1), 1);
+  char value;
+  ASSERT_EQ(read(ends[0], &value, 1), 1);
+  EXPECT_EQ(value, 'x');
+  EXPECT_EQ(close(target), 0);
+  EXPECT_EQ(close(ends[0]), 0);
+  EXPECT_EQ(close(ends[1]), 0);
+}
+
 TEST_F(SimulatedKfdTest, GuestOpenSurvivesExecutionPrimaryOverwrite) {
   rj_vm_t *raw_vm = nullptr;
   ASSERT_EQ(rj_vm_create(CONFIG_PATH.c_str(), RJ_VM_MODE_LOCAL, &raw_vm), ROCJITSU_STATUS_SUCCESS);
@@ -2923,11 +2952,12 @@ TEST_F(SimulatedKfdTest, GuestOpenSurvivesExecutionPrimaryOverwrite) {
   ASSERT_GE(hidden_fd, 0);
   int pipefd[2];
   ASSERT_EQ(::pipe(pipefd), 0);
-  ASSERT_EQ(::dup2(pipefd[0], hidden_fd), hidden_fd);
+  ASSERT_EQ(
+      rocjitsu::PrivateKfdFd::replace(hidden_fd, [&] { return ::dup2(pipefd[0], hidden_fd); }),
+      hidden_fd);
   ASSERT_EQ(::close(pipefd[0]), 0);
 
-  EXPECT_TRUE(guest.invalidate_primary_fd(hidden_fd));
-  EXPECT_FALSE(guest.invalidate_primary_fd(hidden_fd));
+  EXPECT_EQ(guest.fd(), -1);
   // A dup can arrive before any ioctl has restored guest readiness.
   ASSERT_TRUE(guest.retain_local_open());
   EXPECT_EQ(guest.local_open_ref_count(), 2u);
@@ -2961,8 +2991,8 @@ TEST_F(SimulatedKfdTest, GuestOpenSurvivesExecutionPrimaryOverwrite) {
   const int idle_fd = execution_driver->fd();
   ASSERT_GE(idle_fd, 0);
   EXPECT_TRUE(guest.owns_fd(idle_fd));
-  ASSERT_EQ(::dup2(pipefd[1], idle_fd), idle_fd);
-  EXPECT_TRUE(guest.invalidate_primary_fd(idle_fd));
+  ASSERT_EQ(rocjitsu::PrivateKfdFd::replace(idle_fd, [&] { return ::dup2(pipefd[1], idle_fd); }),
+            idle_fd);
   EXPECT_FALSE(guest.owns_fd(idle_fd));
   const int next = guest.open();
   ASSERT_GE(next, 0);

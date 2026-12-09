@@ -1169,7 +1169,7 @@ public:
   }
 
   /// Fixed targets can replace a private KFD fd while the VM is starting,
-  /// before driver() can identify it. Exclude creation through invalidation.
+  /// before the app descriptor is published. Serialize with that publication.
   /// Kernel-selected destinations can never displace an open private fd.
   std::unique_lock<std::mutex> lock_fixed_target(int target) {
     if (target < 0) {
@@ -5192,6 +5192,20 @@ RJ_INTERPOSER_EXPORT int openat64(int dirfd, const char *path, int flags, ...) {
   return openat(dirfd, path, flags, mode);
 }
 
+// A native cancellation unwinds past C++ destructors in -fno-exceptions
+// builds. Defer it until locks, per-slot waiters and backend references are
+// released. In particular, a condition wait must not make dup a cancellation point.
+class DeferCancellation {
+public:
+  DeferCancellation() { pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &saved_); }
+  ~DeferCancellation() { pthread_setcancelstate(saved_, nullptr); }
+
+private:
+  int saved_;
+};
+
+static int close_owned_fd(int fd);
+
 RJ_INTERPOSER_EXPORT int close(int fd) {
   assert(InterposerContext::real().ready());
   // A vfork child shares the parent's address space until exec/_exit but has a
@@ -5200,6 +5214,19 @@ RJ_INTERPOSER_EXPORT int close(int fd) {
   if (!InterposerContext::ctx.owned_by_current_process()) {
     return static_cast<int>(InterposerContext::real().close(fd));
   }
+  pthread_testcancel();
+  int result;
+  {
+    DeferCancellation guard;
+    result = close_owned_fd(fd);
+  }
+  // close is itself a cancellation point, even if a request arrived
+  // while the native close was lingering or waiting for another closer.
+  pthread_testcancel();
+  return result;
+}
+
+static int close_owned_fd(int fd) {
   auto &ctx = InterposerContext::ctx;
   InterposerContext::DrmUntrackResult drm_close;
   std::optional<InterposerContext::KfdBackend> kfd_close;
@@ -5228,7 +5255,7 @@ RJ_INTERPOSER_EXPORT int close(int fd) {
       }
       driver = ctx.driver();
       if ((driver && (fd == driver->fd() || driver->owns_fd(fd))) ||
-          SimulatedKfd::owns_primary_fd(fd) || InterposerContext::PrivateDrmFd::owns(fd)) {
+          rocjitsu::PrivateKfdFd::owns(fd) || InterposerContext::PrivateDrmFd::owns(fd)) {
         return 0;
       }
       // A PRIME keeper uses a socket. Keep its kernel close paired with
@@ -5867,6 +5894,7 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
 
 namespace {
 template <typename Duplicate> int duplicate_fd(int source, int target, Duplicate &&invoke) {
+  DeferCancellation guard;
   auto &ctx = InterposerContext::ctx;
   for (;;) {
     // Reserve outside the fd lock. Backend initialization and teardown can
@@ -5900,20 +5928,13 @@ template <typename Duplicate> int duplicate_fd(int source, int target, Duplicate
         continue;
       }
       drm_file = ctx.reserve_drm_file(source);
-      rc = target >= 0 ? InterposerContext::PrivateDrmFd::replace(target, invoke) : invoke();
+      rc = fixed_target
+               ? InterposerContext::PrivateDrmFd::replace(
+                     target, [&] { return rocjitsu::PrivateKfdFd::replace(target, invoke); })
+               : invoke();
       error = errno;
       if (rc >= 0) {
         displaced = ctx.publish_fd(rc, reserved, source, drm_file);
-      }
-      lifecycle.unlock();
-      if (rc >= 0 && fixed_target) {
-        // The VM or guest owns the private backing's reference. The app's
-        // reference, if any, was transferred by replace_kfd_fd above.
-        // Guest ioctls can recreate a private fd outside init_mutex_. Let the
-        // driver check it under the same lock as creation, even if fd() is -1.
-        if (auto d = ctx.driver()) {
-          d->invalidate_primary_fd(rc);
-        }
       }
     }
     if (rc < 0) {

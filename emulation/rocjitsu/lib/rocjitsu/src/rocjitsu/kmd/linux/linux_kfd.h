@@ -105,12 +105,6 @@ public:
   /// Default no-op for drivers with no blocking calls. Idempotent.
   virtual void begin_local_shutdown() {}
 
-  /// @brief Forget a driver-private fd overwritten by dup2/dup3.
-  /// The replacing syscall already closed the old file. Application references
-  /// live in the interposer's fd table and are independent of this number.
-  /// @returns Whether a private driver fd was cleared.
-  virtual bool invalidate_primary_fd(int fd) = 0;
-
   /// @brief Return true when @p fd is owned internally by the driver.
   [[nodiscard]] virtual bool owns_fd(int fd) const = 0;
 
