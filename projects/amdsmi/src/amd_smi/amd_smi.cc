@@ -8152,8 +8152,7 @@ bool smi_hsmp_is_family_1ah_model_50h_5fh(uint32_t family, uint32_t model) {
   return family == 0x1A && model >= 0x50 && model <= 0x5F;
 }
 
-amdsmi_status_t smi_hsmp_readback_policy(uint32_t hsmp_proto_ver, uint32_t family,
-                                         uint32_t model) {
+amdsmi_status_t smi_hsmp_readback_policy(uint32_t hsmp_proto_ver, uint32_t family, uint32_t model) {
   if (hsmp_proto_ver < kSmiHsmpReadbackMinProto) return AMDSMI_STATUS_NOT_SUPPORTED;
   if (!smi_hsmp_is_family_1ah_model_50h_5fh(family, model)) return AMDSMI_STATUS_NOT_SUPPORTED;
   return AMDSMI_STATUS_SUCCESS;
