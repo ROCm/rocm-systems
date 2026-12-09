@@ -624,7 +624,8 @@ Wavefront *ComputeUnitCore::dispatch_wf(uint32_t wg_id, uint64_t pc, uint32_t nu
   // takes it below, since only the command processor, one dispatch at a time,
   // takes IDs; a wavefront halting meanwhile only frees more.
   std::optional<uint32_t> shader_engine_scratch_id;
-  if (uses_shader_engine_scratch_ids(scratch_wave_limit_per_se)) {
+  const bool engine_ids = uses_shader_engine_scratch_ids(scratch_wave_limit_per_se);
+  if (engine_ids) {
     const ShaderEngineScratchIds ids = shader_engine_scratch_ids(scratch_wave_limit_per_se);
     if (ids.free == 0) {
       return nullptr;
@@ -644,7 +645,7 @@ Wavefront *ComputeUnitCore::dispatch_wf(uint32_t wg_id, uint64_t pc, uint32_t nu
     count_resident_simd_vgprs(simd_used);
   }
   for (size_t i = 0; i < slot_limit; ++i) {
-    if (!slot_is_free_for(i, scratch_wave_limit_per_se)) {
+    if (!slot_is_free_for(i, scratch_wave_limit_per_se, engine_ids)) {
       continue;
     }
     if (simd_capacity != 0 && uint64_t{simd_used[simd_of(i)]} + num_vgprs > simd_capacity) {
@@ -662,7 +663,7 @@ Wavefront *ComputeUnitCore::dispatch_wf(uint32_t wg_id, uint64_t pc, uint32_t nu
     return nullptr;
   }
 
-  return dispatch_wf_at(static_cast<uint32_t>(slot), wg_id, pc, num_sgprs, num_vgprs, wave_size,
+  return activate_wf_at(static_cast<uint32_t>(slot), wg_id, pc, num_sgprs, num_vgprs, wave_size,
                         std::nullopt, shader_engine_scratch_id);
 }
 
@@ -681,10 +682,11 @@ size_t ComputeUnitCore::eligible_slot_limit(uint32_t scratch_wave_limit_per_se) 
              : std::min<size_t>(wfs_.size(), scratch_slots_per_cu_);
 }
 
-bool ComputeUnitCore::slot_is_free_for(size_t slot, uint32_t scratch_wave_limit_per_se) const {
+bool ComputeUnitCore::slot_is_free_for(size_t slot, uint32_t scratch_wave_limit_per_se,
+                                       bool engine_ids) const {
   // Shader-engine scratch IDs do not depend on the slot; the free IDs are
   // counted separately (shader_engine_scratch_ids()).
-  if (uses_shader_engine_scratch_ids(scratch_wave_limit_per_se)) {
+  if (engine_ids) {
     return !wfs_[slot] || wfs_[slot]->is_halted();
   }
   const uint64_t scratch_scoreboard_id = static_cast<uint64_t>(scratch_scoreboard_base_) + slot;
@@ -692,37 +694,48 @@ bool ComputeUnitCore::slot_is_free_for(size_t slot, uint32_t scratch_wave_limit_
          (!wfs_[slot] || wfs_[slot]->is_halted());
 }
 
-ComputeUnitCore::ShaderEngineScratchIds
-ComputeUnitCore::shader_engine_scratch_ids(uint32_t scratch_wave_limit_per_se) const {
-  // The CP checks every scoreboard ID against its scratch waves per shader
-  // engine, the extent of the fixed ranges, as well as against the limit.
-  const uint32_t bound = command_processor_ ? std::min(scratch_wave_limit_per_se,
-                                                       command_processor_->scratch_waves_per_se())
-                                            : scratch_wave_limit_per_se;
+bool ComputeUnitCore::takes_shader_engine_scratch_ids() const {
+  // Without the command processor's CU list, or with a CU of the engine that
+  // keeps fixed IDs, the allocator cannot see every reservation of the
+  // engine: a fixed ID of another CU may equal an ID this CU would take.
+  if (!shares_shader_engine_scratch_ids() || command_processor_ == nullptr) {
+    return false;
+  }
+  return std::ranges::all_of(command_processor_->compute_units(), [&](const ComputeUnitCore *cu) {
+    return cu->shader_engine_id_ != shader_engine_id_ || cu->shares_shader_engine_scratch_ids();
+  });
+}
+
+std::vector<uint32_t> ComputeUnitCore::held_shader_engine_scratch_ids(uint32_t bound) const {
+  assert(command_processor_ != nullptr && "shader-engine scratch IDs need the engine's CUs");
   std::vector<uint32_t> held;
-  const auto collect = [&](const ComputeUnitCore &cu) {
-    std::lock_guard<std::recursive_mutex> wave_state_lock(cu.wave_state_mutex_);
-    for (size_t slot = 0; slot < cu.wfs_.size(); ++slot) {
-      const uint32_t id = cu.shader_engine_scratch_ids_[slot];
-      if (id < bound && cu.wfs_[slot] && !cu.wfs_[slot]->is_halted()) {
+  for (const ComputeUnitCore *cu : command_processor_->compute_units()) {
+    if (cu->shader_engine_id_ != shader_engine_id_) {
+      continue;
+    }
+    std::lock_guard<std::recursive_mutex> wave_state_lock(cu->wave_state_mutex_);
+    for (size_t slot = 0; slot < cu->wfs_.size(); ++slot) {
+      const uint32_t id = cu->shader_engine_scratch_ids_[slot];
+      if (id < bound && cu->wfs_[slot] && !cu->wfs_[slot]->is_halted()) {
         held.push_back(id);
       }
     }
-  };
-  if (command_processor_) {
-    for (const ComputeUnitCore *cu : command_processor_->compute_units()) {
-      if (cu->shader_engine_id_ == shader_engine_id_) {
-        collect(*cu);
-      }
-    }
-  } else {
-    collect(*this);
   }
   std::ranges::sort(held);
   assert(std::ranges::adjacent_find(held) == held.end() &&
          "two live wavefronts hold one shader-engine scratch ID");
-  // Count each held ID once, so the free count cannot wrap below zero.
   held.erase(std::ranges::unique(held).begin(), held.end());
+  return held;
+}
+
+ComputeUnitCore::ShaderEngineScratchIds
+ComputeUnitCore::shader_engine_scratch_ids(uint32_t scratch_wave_limit_per_se) const {
+  // The CP checks every scoreboard ID against its scratch waves per shader
+  // engine, the extent of the fixed ranges, as well as against the limit.
+  const uint32_t bound =
+      std::min(scratch_wave_limit_per_se, command_processor_->scratch_waves_per_se());
+  // Each held ID is counted once, so the free count cannot wrap below zero.
+  const std::vector<uint32_t> held = held_shader_engine_scratch_ids(bound);
   uint32_t lowest = 0;
   for (uint32_t id : held) {
     if (id != lowest) {
@@ -757,6 +770,29 @@ Wavefront *ComputeUnitCore::dispatch_wf_at(uint32_t wf_id, uint32_t wg_id, uint6
 }
 
 Wavefront *ComputeUnitCore::dispatch_wf_at(uint32_t wf_id, uint32_t wg_id, uint64_t pc,
+                                           uint32_t num_sgprs, uint32_t num_vgprs,
+                                           uint32_t wave_size,
+                                           std::optional<uint32_t> register_block,
+                                           std::optional<uint32_t> shader_engine_scratch_id) {
+  // A restored ID must be one this CU could have taken, and no live wavefront
+  // of the engine may hold it, or two waves would share a slice of scratch.
+  // Check before taking this CU's wave-state lock, as dispatch_wf() does.
+  if (shader_engine_scratch_id) {
+    if (!takes_shader_engine_scratch_ids()) {
+      return nullptr;
+    }
+    const uint32_t bound = command_processor_->scratch_waves_per_se();
+    if (*shader_engine_scratch_id >= bound ||
+        std::ranges::binary_search(held_shader_engine_scratch_ids(bound),
+                                   *shader_engine_scratch_id)) {
+      return nullptr;
+    }
+  }
+  return activate_wf_at(wf_id, wg_id, pc, num_sgprs, num_vgprs, wave_size, register_block,
+                        shader_engine_scratch_id);
+}
+
+Wavefront *ComputeUnitCore::activate_wf_at(uint32_t wf_id, uint32_t wg_id, uint64_t pc,
                                            uint32_t num_sgprs, uint32_t num_vgprs,
                                            uint32_t wave_size,
                                            std::optional<uint32_t> register_block,
@@ -1695,7 +1731,8 @@ void ComputeUnitCore::abort_dispatch(uint32_t dispatch_id) {
 
 bool ComputeUnitCore::can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes,
                                            uint32_t scratch_wave_limit_per_se,
-                                           uint32_t vgprs_per_wf) const {
+                                           uint32_t vgprs_per_wf,
+                                           uint32_t pending_shader_engine_scratch_waves) const {
   // Reject exhausted register allocations before scanning the wave slots.
   // Check SGPR register blocks.
   uint32_t free_sgpr = sgpr_file_.free_block_count();
@@ -1721,6 +1758,7 @@ bool ComputeUnitCore::can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes,
   // so a slot passed over stays unusable for the rest.
   const uint32_t simd_capacity = simd_vgpr_capacity();
   const bool place_by_simd = simd_capacity != 0 && vgprs_per_wf != 0 && num_wfs != 0;
+  const bool engine_ids = uses_shader_engine_scratch_ids(scratch_wave_limit_per_se);
   uint32_t free_slots = 0;
   if (!place_by_simd && scratch_wave_limit_per_se == UINT32_MAX &&
       uint64_t{scratch_scoreboard_base_} + wfs_.size() <= UINT32_MAX) {
@@ -1736,7 +1774,7 @@ bool ComputeUnitCore::can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes,
     }
     const size_t slot_limit = eligible_slot_limit(scratch_wave_limit_per_se);
     for (size_t slot = 0; slot < slot_limit && free_slots < num_wfs; ++slot) {
-      if (!slot_is_free_for(slot, scratch_wave_limit_per_se)) {
+      if (!slot_is_free_for(slot, scratch_wave_limit_per_se, engine_ids)) {
         continue;
       }
       if (place_by_simd) {
@@ -1754,11 +1792,12 @@ bool ComputeUnitCore::can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes,
                      " < num_wfs=", num_wfs, place_by_simd ? " (per-SIMD VGPR files)" : "");
     return false;
   }
-  if (uses_shader_engine_scratch_ids(scratch_wave_limit_per_se)) {
+  if (engine_ids) {
+    // Wavefronts planned on the engine's other CUs take free IDs first.
     const uint32_t free_ids = shader_engine_scratch_ids(scratch_wave_limit_per_se).free;
-    if (free_ids < num_wfs) {
+    if (free_ids < uint64_t{num_wfs} + pending_shader_engine_scratch_waves) {
       util::Logger::vm("CU ", this->name(), " can_accept_wg: REJECT free_scratch_ids=", free_ids,
-                       " < num_wfs=", num_wfs);
+                       " < num_wfs=", num_wfs, " + pending=", pending_shader_engine_scratch_waves);
       return false;
     }
   }

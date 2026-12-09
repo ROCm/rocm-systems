@@ -1273,6 +1273,12 @@ util::FailureOr<LoadedConfig> restore_checkpoint(const std::string &path,
           const uint32_t wave_size =
               wf_state->kernel_wave_size() == 0 ? cu->wf_size() : wf_state->kernel_wave_size();
           const flatbuffers::Optional<uint32_t> scratch_id = wf_state->shader_engine_scratch_id();
+          // A CU that keeps fixed scratch IDs could hand the restored wave's
+          // ID to another wave, which would then share its scratch.
+          if (scratch_id && !cu->takes_shader_engine_scratch_ids()) {
+            return emit_error.emit() << "Cannot restore a shader-engine scratch ID onto a compute "
+                                        "unit with fixed scratch IDs";
+          }
           auto *wf = cu->dispatch_wf_at(wf_state->wf_id(), wf_state->wg_id(), wf_state->pc(),
                                         num_sgprs, num_vgprs, wave_size,
                                         blocks ? std::optional{blocks->Get(wi)} : std::nullopt,
@@ -1281,6 +1287,8 @@ util::FailureOr<LoadedConfig> restore_checkpoint(const std::string &path,
             return emit_error.emit()
                    << (blocks
                            ? "Failed to restore wavefront into its recorded slot or register block"
+                       : scratch_id
+                           ? "Failed to restore wavefront into its recorded slot or scratch ID"
                            : "Failed to restore wavefront into its recorded slot");
           }
 
