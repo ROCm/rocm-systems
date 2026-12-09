@@ -16,6 +16,7 @@ from lib.device_code_objects import (
 BUNDLE = b"__CLANG_OFFLOAD_BUNDLE__"
 HOST_TARGET = "host-x86_64-unknown-linux-gnu-"
 DEVICE_TARGET = "hipv4-amdgcn-amd-amdhsa--gfx950"
+DEVICE_TARGET_2 = "hipv4-amdgcn-amd-amdhsa--gfx942"
 
 
 def make_elf(sections):
@@ -118,20 +119,21 @@ class ExportDeviceCodeObjectsTest(unittest.TestCase):
         path.write_bytes(make_elf(sections))
         return path
 
-    def test_exports_each_device_code_object_of_each_bundle(self):
+    def test_exports_every_device_target_of_every_bundle(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             binary = self._binary(temp_dir, aligned_fatbin(BUNDLE + b"a", BUNDLE + b"b"))
             out_dir = Path(temp_dir, "out")
-            run, calls = fake_bundler([HOST_TARGET, DEVICE_TARGET])
+            run, calls = fake_bundler([HOST_TARGET, DEVICE_TARGET, DEVICE_TARGET_2])
 
             exported = export_device_code_objects(str(binary), str(out_dir), "bundler", run=run)
 
             self.assertEqual([Path(p).name for p in exported],
                              ["rccl-UnitTestsFixtures.0.gfx950.elf",
-                              "rccl-UnitTestsFixtures.1.gfx950.elf"])
-            unbundled = [c for c in calls if "--unbundle" in c]
-            self.assertEqual(len(unbundled), 2)
-            self.assertTrue(all(f"--targets={DEVICE_TARGET}" in c for c in unbundled))
+                              "rccl-UnitTestsFixtures.0.gfx942.elf",
+                              "rccl-UnitTestsFixtures.1.gfx950.elf",
+                              "rccl-UnitTestsFixtures.1.gfx942.elf"])
+            targets = [next(a for a in c if a.startswith("--targets=")) for c in calls if "--unbundle" in c]
+            self.assertEqual(targets, [f"--targets={t}" for t in (DEVICE_TARGET, DEVICE_TARGET_2) * 2])
             # The per-bundle scratch files do not outlive the export.
             self.assertEqual(sorted(os.listdir(out_dir)),
                              sorted(Path(p).name for p in exported))

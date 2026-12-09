@@ -1,3 +1,7 @@
+#!/usr/bin/env python3
+# Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
+#
+# See LICENSE.txt for license information
 """Extract the device code objects a HIP test executable embeds.
 
 llvm-cov reads coverage mappings only from the objects it is given. librccl's

@@ -77,24 +77,7 @@ if(BUILD_TESTS)
   rocm_install(TARGETS rccl-UnitTestsNetTelemetry COMPONENT tests)
 
   if (ENABLE_CODE_COVERAGE)
-    if (ENABLE_FULL_COVERAGE)
-      # Full coverage instruments the test kernels as well as the host code, so
-      # device code the tests reach in src/ headers (nccl_device, utility.h, ...)
-      # counts. Each non-RDC test TU device-links at compile time, so the device
-      # profile runtime goes to that link (see DL_DEVICE_PROFILE_RT_LINK_FLAGS in
-      # cmake/DeviceLinker.cmake for the internalize flag).
-      # -fuse-cuid=none: with a CUID, the host shadow drains only the kernels'
-      # entry counters and marks the code object drained, losing every device
-      # function record; without one, the HSA drain copies the whole code object.
-      # Every TU then defines the same __hip_cuid_ marker variable, which nothing
-      # reads, so the link allows the duplicates.
-      add_compile_options(-fprofile-instr-generate -fcoverage-mapping -fuse-cuid=none
-        "SHELL:-Xoffload-linker -plugin-opt=-amdgpu-internalize-symbols=false"
-        "SHELL:-Xoffload-linker ${RCCL_DEVICE_PROFILE_RT}")
-      add_link_options("LINKER:--allow-multiple-definition")
-    else()
-      add_compile_options("SHELL:-Xarch_host -fprofile-instr-generate" "SHELL:-Xarch_host -fcoverage-mapping")
-    endif()
+    add_compile_options("SHELL:-Xarch_host -fprofile-instr-generate" "SHELL:-Xarch_host -fcoverage-mapping")
     add_link_options("SHELL:-Xarch_host -fprofile-instr-generate" "SHELL:-Xarch_host -fcoverage-mapping")
     # Allow ProcessIsolatedTestRunner.cpp to call __llvm_profile_write_file()
     # explicitly before _exit() so child-process coverage data is flushed.
@@ -1393,8 +1376,31 @@ if(BUILD_TESTS)
   set(RCCL_ANVIL_SDMA_STUB_TARGETS rccl-UnitTestsFixtures rccl-UnitTestsGinAnvilPlugin
       rccl-UnitTestsGinRocshmemGdaPlugin)
 
+  if (ENABLE_FULL_COVERAGE)
+    # Instrument test kernels too, so src/ device code they reach counts.
+    # Each non-RDC TU device-links at compile time and needs the profile RT and
+    # section anchor (see DL_DEVICE_PROFILE_RT_LINK_FLAGS in cmake/DeviceLinker.cmake).
+    # -fuse-cuid=none lets the HSA drain copy the whole code object; the
+    # identical __hip_cuid_ markers it leaves need --allow-multiple-definition.
+    # Scoped to these executables: the host micro binaries rely on
+    # duplicate-symbol link errors.
+    get_property(_rccl_device_profile_anchor GLOBAL PROPERTY RCCL_DEVICE_PROFILE_ANCHOR)
+    if (NOT _rccl_device_profile_anchor)
+      message(FATAL_ERROR "Full coverage test build: cmake/DeviceLinker.cmake set no profile section anchor.")
+    endif()
+    set(RCCL_TEST_FULL_COVERAGE_COMPILE_OPTIONS
+      -fprofile-instr-generate -fcoverage-mapping -fuse-cuid=none
+      "SHELL:-Xoffload-linker -plugin-opt=-amdgpu-internalize-symbols=false"
+      "SHELL:-Xoffload-linker ${_rccl_device_profile_anchor}"
+      "SHELL:-Xoffload-linker ${RCCL_DEVICE_PROFILE_RT}")
+  endif()
+
   foreach(test_executable IN LISTS RCCL_TEST_EXECUTABLES)
     target_include_directories(${test_executable} PRIVATE ${RCCL_COMMON_INCLUDE_DIRS})
+    if (ENABLE_FULL_COVERAGE)
+      target_compile_options(${test_executable} PRIVATE ${RCCL_TEST_FULL_COVERAGE_COMPILE_OPTIONS})
+      target_link_options(${test_executable} PRIVATE "LINKER:--allow-multiple-definition")
+    endif()
     target_compile_definitions(${test_executable} PRIVATE ${RCCL_COMMON_COMPILE_DEFS})
 
     # The NCCL_GIN_{ANVIL_SDMA,ROCSHMEM_GDA}_ENABLE gates in gin_device_common.h

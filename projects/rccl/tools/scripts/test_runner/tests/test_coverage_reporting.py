@@ -366,14 +366,18 @@ class CoverageReportingTest(unittest.TestCase):
             )
 
     def _report_with_test_binary(self, full_coverage, export):
-        """Run the report with rccl-UnitTestsFixtures present and the code-object
-        export replaced by <export>; return (result, llvm-cov show argv)."""
+        """Run the report with rccl-UnitTestsFixtures and rccl-UnitTests present
+        and the code-object export replaced by <export>. Returns (result, llvm-cov
+        show argv, export mock, test binary paths, log dir)."""
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             executor, build_dir = self._coverage_executor(root, full_coverage=full_coverage)
             (build_dir / "test").mkdir()
-            binary = build_dir / "test" / "rccl-UnitTestsFixtures"
-            binary.write_bytes(b"binary")
+            binaries = []
+            for name in ("rccl-UnitTestsFixtures", "rccl-UnitTests"):
+                binary = build_dir / "test" / name
+                binary.write_bytes(b"binary")
+                binaries.append(str(binary))
 
             recorded = []
 
@@ -385,19 +389,23 @@ class CoverageReportingTest(unittest.TestCase):
                             side_effect=export) as exporter:
                 result = self._run_report(executor, _record)
             show_cmd = next((c for c in recorded if "show" in c), [])
-            return result, show_cmd, exporter, str(binary), executor.log_dir
+            return result, show_cmd, exporter, binaries, executor.log_dir
 
     def test_test_binary_device_code_objects_included_under_full_coverage(self):
-        exported = "/logs/test-device-objects/rccl-UnitTestsFixtures.0.gfx950.elf"
-        result, show_cmd, exporter, binary, log_dir = self._report_with_test_binary(
-            True, lambda binary, out_dir, bundler: [exported])
+        def _export(binary, out_dir, bundler):
+            return [f"/logs/test-device-objects/{os.path.basename(binary)}.0.gfx950.elf"]
+
+        result, show_cmd, exporter, binaries, log_dir = self._report_with_test_binary(True, _export)
 
         self.assertTrue(result)
-        exporter.assert_called_once_with(
-            binary, os.path.join(log_dir, "test-device-objects"), "clang-offload-bundler")
-        self.assertEqual(show_cmd[show_cmd.index(exported) - 1], "--object")
-        # The host binary stays an object of its own.
-        self.assertEqual(show_cmd[show_cmd.index(binary) - 1], "--object")
+        out_dir = os.path.join(log_dir, "test-device-objects")
+        self.assertEqual(exporter.call_args_list,
+                         [mock.call(binary, out_dir, "clang-offload-bundler") for binary in binaries])
+        for binary in binaries:
+            exported = f"/logs/test-device-objects/{os.path.basename(binary)}.0.gfx950.elf"
+            self.assertEqual(show_cmd[show_cmd.index(exported) - 1], "--object")
+            # The host binary stays an object of its own.
+            self.assertEqual(show_cmd[show_cmd.index(binary) - 1], "--object")
 
     def test_host_only_fallback_does_not_export_test_code_objects(self):
         result, _, exporter, _, _ = self._report_with_test_binary(
@@ -406,12 +414,18 @@ class CoverageReportingTest(unittest.TestCase):
         exporter.assert_not_called()
 
     def test_a_failed_export_does_not_fail_the_report(self):
-        def _fail(binary, out_dir, bundler):
-            raise CalledProcessError(1, ["clang-offload-bundler"], stderr="bad bundle")
+        # The first binary's export fails; the second's must still be exported.
+        def _export(binary, out_dir, bundler):
+            if binary.endswith("rccl-UnitTestsFixtures"):
+                raise CalledProcessError(1, ["clang-offload-bundler"], stderr="bad bundle")
+            return ["/logs/test-device-objects/rccl-UnitTests.0.gfx950.elf"]
 
-        result, show_cmd, _, binary, _ = self._report_with_test_binary(True, _fail)
+        result, show_cmd, exporter, binaries, _ = self._report_with_test_binary(True, _export)
         self.assertTrue(result)
-        self.assertIn(binary, show_cmd)
+        self.assertEqual(exporter.call_count, 2)
+        self.assertIn("/logs/test-device-objects/rccl-UnitTests.0.gfx950.elf", show_cmd)
+        for binary in binaries:
+            self.assertIn(binary, show_cmd)
 
     def _recording_runner(self, lcov_version="lcov: LCOV version 2.0"):
         """subprocess.run stand-in that succeeds and records the argv of each call."""
