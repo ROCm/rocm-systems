@@ -327,7 +327,7 @@ pub unsafe extern "C" fn hsa_code_symbol_get_info(
                 SYMBOL_INFO_VARIABLE_SIZE => value.cast::<u32>().write(symbol.size),
                 SYMBOL_INFO_VARIABLE_IS_CONST => value.cast::<bool>().write(symbol.is_const),
                 SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_SIZE => {
-                    value.cast::<u32>().write(symbol.kernarg_size);
+                    value.cast::<u32>().write(symbol.kernarg_segment_size);
                 }
                 SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_ALIGNMENT => {
                     value.cast::<u32>().write(symbol.kernarg_alignment);

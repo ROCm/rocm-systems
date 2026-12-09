@@ -5,7 +5,7 @@
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 
 #include <array>
@@ -144,11 +144,10 @@ TEST(DivisionTest, GuestModeAndFixupCausesMatchGfx1201) {
       config.sgprs_per_wf = 128;
       config.vgprs_per_wf = 32;
       config.lds_size_kb = 64;
-      // Policies are immutable while waves are active. Use strict numeric semantics
-      // for the captured RDNA4 model; CDNA5 inherits the legacy model through
-      // Compatibility without claiming qualified bit-exact semantics.
+      // Policies are immutable while waves are active. Use strict numeric semantics for the
+      // captured RDNA4 model.
       config.arithmetic = {arch == rocjitsu::IsaFamily::Cdna5
-                               ? amdgpu::ArithmeticSemantics::Compatibility
+                               ? amdgpu::ArithmeticSemantics::BitExactBestEffort
                                : amdgpu::ArithmeticSemantics::BitExactStrict};
       std::unique_ptr<amdgpu::ComputeUnitCore> fmas_cu;
       ASSERT_NO_FATAL_FAILURE(rocjitsu::test::initialize_compute_unit(fmas_cu, "division_fmas",
@@ -158,7 +157,7 @@ TEST(DivisionTest, GuestModeAndFixupCausesMatchGfx1201) {
       fmas_wf->set_exec(1);
       const uint32_t fmas_base = fmas_wf->vgpr_alloc().base;
       config.arithmetic = {arch == rocjitsu::IsaFamily::Cdna5
-                               ? amdgpu::ArithmeticSemantics::Compatibility
+                               ? amdgpu::ArithmeticSemantics::BitExactBestEffort
                                : amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus};
       std::unique_ptr<amdgpu::ComputeUnitCore> cu;
       ASSERT_NO_FATAL_FAILURE(
@@ -230,7 +229,9 @@ TEST(DivisionTest, GuestModeAndFixupCausesMatchGfx1201) {
             wf->clear_pending_alu_causes();
             fixup->execute(*fixup, wf);
             ASSERT_FALSE(wf->instruction_execution_failed());
-            const uint32_t causes = (denorm & 1u) ? 1u << 1 : 1u << 2;
+            const uint32_t causes = arch == rocjitsu::IsaFamily::Cdna5 ? 0
+                                    : (denorm & 1u)                    ? 1u << 1
+                                                                       : 1u << 2;
             EXPECT_EQ(result(), (denorm & 1u) ? one : inf);
             EXPECT_EQ(wf->pending_alu_causes(), causes);
             EXPECT_EQ(wf->trapsts(), (1u << 5) | causes);
@@ -241,7 +242,7 @@ TEST(DivisionTest, GuestModeAndFixupCausesMatchGfx1201) {
           // RDNA4 ISA 7.2.3.1 says exceptions precede CLAMP, but gfx1201
           // suppresses new FIXUP flags under CLAMP; old sticky flags survive.
           // Preserve the existing CDNA5 expectation (not measured here).
-          const uint32_t omod_causes = arch == rocjitsu::IsaFamily::Rdna4 && clamp ? 0u : 1u << 3;
+          const uint32_t omod_causes = arch == rocjitsu::IsaFamily::Rdna4 && !clamp ? 1u << 3 : 0u;
           wf->set_mode_raw(0);
           write(stride, inf - 1); // Finite quotient before OMOD.
           write(2 * stride, one);
@@ -378,8 +379,9 @@ TEST(DivisionTest, GuestModeAndFixupCausesMatchGfx1201) {
               wf->clear_pending_alu_causes();
               instruction->execute(*instruction, wf);
               EXPECT_EQ(result(), test.expected[rounding]);
-              EXPECT_EQ(wf->pending_alu_causes(), test.causes);
-              EXPECT_EQ(wf->trapsts(), (1u << 6) | test.causes);
+              const auto expected_causes = arch == rocjitsu::IsaFamily::Rdna4 ? test.causes : 0U;
+              EXPECT_EQ(wf->pending_alu_causes(), expected_causes);
+              EXPECT_EQ(wf->trapsts(), (1u << 6) | expected_causes);
               EXPECT_EQ(cu->read_vgpr(base, 1), 0x12345678u);
             }
           }

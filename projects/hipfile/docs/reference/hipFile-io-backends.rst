@@ -15,7 +15,7 @@ first before transferring data to the GPU.
 
 .. note::
 
-   The fastpath backend is only supported on ext4 and xfs file systems
+   The fastpath backend is supported on ext4 with ordered journaling, XFS, and NFS over RDMA.
 
 At submission time, both the fastpath and fallback backends inspect the I/O and
 provide an eagerness score. The fastpath backend will return an eagerness score
@@ -37,19 +37,15 @@ it won't be retried.
 
    If the ``HIPFILE_FORCE_COMPAT_MODE`` environment variable is set to ``true``, the fastpath backend will never be used and all I/O will go through the fallback backend.
 
-
-.. note::
-
-   ``HIPFILE_UNSUPPORTED_FILE_SYSTEMS`` must be set to ``true`` when using NFSoRDMA on Linux
-
-Fastpath will only return 100 if the file was open with ``O_DIRECT`` and if the
-destination or the source of the transfer is device memory.
-``hipFileHandleRegister()`` only accepts regular files and block devices, and
-returns ``hipFileInvalidFileType`` for any other type of file. If the file is a
-regular file, the file must reside on an ext4 filesystem with ordered
-journaling mode or on an xfs filesystem. Files on other filesystems are
-rejected by the fastpath backend unless ``HIPFILE_UNSUPPORTED_FILE_SYSTEMS`` is
-set to ``true``.
+Fastpath will only return 100 if the file was opened with ``O_DIRECT``
+and if the destination or the source of the transfer is device
+memory. ``hipFileHandleRegister()`` only accepts regular files and block
+devices, and returns ``hipFileInvalidFileType`` for any other type of file. If
+the file is a regular file, the file must reside on an ext4 filesystem with
+ordered journaling mode, on an xfs filesystem, or on an NFS mount using
+``proto=rdma`` or ``proto=rdma6``. Files on other filesystems are rejected
+by the fastpath backend unless ``HIPFILE_UNSUPPORTED_FILE_SYSTEMS`` is set to
+``true``.
 
 File offsets, buffer offsets, and I/O sizes must be aligned to the file
 system's direct I/O alignment for fastpath to return a score of 100.
@@ -67,12 +63,12 @@ when:
 - An earlier fastpath request in the process failed with ``ENOTTY``, which
   disables the fastpath for the rest of the process.
 - The HIP runtime doesn't expose ``hipAmdFileRead()`` or ``hipAmdFileWrite()``.
-- The file doesn't have an ``O_DIRECT`` file descriptor. hipFile tries to open
-  one at registration, but if the file or file system doesn't support
+- The file doesn't have an ``O_DIRECT`` file descriptor. hipFile tries to
+  open one at registration, but if the file or file system doesn't support
   ``O_DIRECT``, fastpath can't service any requests for that file.
 - The file is a regular file on a file system other than ext4 with ordered
-  journaling or XFS, and ``HIPFILE_UNSUPPORTED_FILE_SYSTEMS`` isn't set to
-  ``true``.
+  journaling, XFS, or NFS over RDMA, and ``HIPFILE_UNSUPPORTED_FILE_SYSTEMS``D
+  isn't set to ``true``.
 - The buffer isn't ``hipMemoryTypeDevice``. Both fastpath and fallback require
   device memory. Non-device buffers cause both backends to reject the request.
 - The file offset or I/O size isn't aligned to the file system's offset

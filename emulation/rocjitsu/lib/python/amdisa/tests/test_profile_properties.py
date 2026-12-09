@@ -712,7 +712,7 @@ def test_gfx1250_operand_execution_backend_uses_separate_source(tmp_path):
         'execution_backend_ ? execution_backend_->read_scalar : nullptr' in operand_cpp
     )
     assert 'uint32_t Operand::read_scalar_exec' not in operand_cpp
-    assert 'rocjitsu/vm/amdgpu/compute_unit.h' not in operand_cpp
+    assert 'rocjitsu/vm/amdgpu/cu/compute_unit.h' not in operand_cpp
     assert 'uint32_t Operand::read_scalar_exec' in operand_exec_cpp
     assert 'const void *Operand::full_execution_backend()' in operand_exec_cpp
     assert 'bool Operand::full_execution_backend_complete()' in operand_exec_cpp
@@ -720,11 +720,10 @@ def test_gfx1250_operand_execution_backend_uses_separate_source(tmp_path):
     assert 'Operand::simd_vgpr_base_mut_exec' in operand_exec_cpp
     assert '&Operand::simd_vgpr_base_mut_exec' in operand_exec_cpp
     assert 'backend.simd_vgpr_base_mut != nullptr' in operand_exec_cpp
-    assert 'backend.simd_notify_read64_mut != nullptr' in operand_exec_cpp
     assert 'vgpr_msb_role() == amdgpu::VgprMsbRole::None' in operand_exec_cpp
     assert 'apply_gpr_idx(wf, *off, amdgpu::VgprMsbRole::Dst)' not in operand_exec_cpp
     assert 'execution_backend_registered_' not in operand_exec_cpp
-    assert 'rocjitsu/vm/amdgpu/compute_unit.h' in operand_exec_cpp
+    assert 'rocjitsu/vm/amdgpu/cu/compute_unit.h' in operand_exec_cpp
     assert 'RegisterAccess(wf.cu())' not in operand_exec_cpp
     assert 'RegisterAccess(wf)' in operand_exec_cpp
     assert 'owns_vgpr_range(wf, reg, 1)' in operand_exec_cpp
@@ -784,8 +783,8 @@ def test_rdna4_operand_execution_backend_is_split_from_model_source(tmp_path):
     assert 'class Operand final : public IsaOperand<Isa>' in operand_h
     assert 'uint32_t Operand::read_scalar' in operand_cpp
     assert 'uint32_t Operand::read_scalar_exec' in operand_exec_cpp
-    assert 'rocjitsu/vm/amdgpu/wavefront.h' not in operand_cpp
-    assert 'rocjitsu/vm/amdgpu/wavefront.h' in operand_exec_cpp
+    assert 'rocjitsu/vm/amdgpu/cu/wavefront.h' not in operand_cpp
+    assert 'rocjitsu/vm/amdgpu/cu/wavefront.h' in operand_exec_cpp
 
 
 def test_cdna1_split_operand_emits_simd_dispatch_methods(tmp_path):

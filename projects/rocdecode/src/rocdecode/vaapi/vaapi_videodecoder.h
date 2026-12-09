@@ -57,9 +57,7 @@ THE SOFTWARE.
 
 #include <va/va.h>
 #include <va/va_drmcommon.h>
-#ifdef ROCDECODE_USE_DLOPEN_VA
 #include "vaapi_loader.h"
-#endif
 #include "../../commons.h"
 #include "../../../api/rocdecode/rocdecode.h"
 
@@ -166,6 +164,9 @@ public:
     rocDecStatus ReconfigureDecoder(RocdecReconfigureDecoderInfo *reconfig_params);
 
 private:
+    // Keeps the VA loader alive until this decoder's destructor has made its last VA call,
+    // even if VaContext is destroyed first (e.g. a decoder released from a static object at exit).
+    std::shared_ptr<VaapiLoader> va_loader_;
     RocDecoderCreateInfo decoder_create_info_;
     bool output_surface_format_override_;
     VADisplay va_display_;
@@ -209,6 +210,7 @@ public:
     rocDecStatus GetVaContext(int device_id, uint32_t *va_ctx_id);
     rocDecStatus GetVaDisplay(uint32_t va_ctx_id, VADisplay *va_display);
     rocDecStatus CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap);
+    std::shared_ptr<VaapiLoader> GetVaLoader() { return va_loader_; }
 #ifdef _WIN32
     rocDecStatus GetAdapterLuid(int device_id, LUID *adapter_luid);
 #endif
@@ -240,12 +242,10 @@ private:
     VaContext& operator = (const VaContext) = delete;
     ~VaContext();
 
-#ifdef ROCDECODE_USE_DLOPEN_VA
-    // Exclusively owns the dlopen handle and VA function pointer table.
-    // VaContext is a singleton so there is exactly one instance; unique_ptr
-    // is correct here. Outlives all VADisplay handles.
-    std::unique_ptr<VaapiLoader> va_loader_;
-#endif
+    // Owns the dlopen handle and VA function pointer table, shared with every
+    // VaapiVideoDecoder so the loader outlives all VADisplay handles regardless
+    // of whether VaContext or a decoder is destroyed last.
+    std::shared_ptr<VaapiLoader> va_loader_;
 
     rocDecStatus InitHIP(int device_id, hipDeviceProp_t& hip_dev_prop);
 #ifndef _WIN32

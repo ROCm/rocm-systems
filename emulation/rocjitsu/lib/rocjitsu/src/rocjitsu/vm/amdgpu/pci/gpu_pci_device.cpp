@@ -5,7 +5,7 @@
 #include "rocjitsu/isa/isa_family.h"
 
 #include "rocjitsu/stats/statistics.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/hsa_clock.h"
 #include "rocjitsu/vm/amdgpu/pci/graphics_block_model.h"
 #include "rocjitsu/vm/amdgpu/pci/interrupt_block_model.h"

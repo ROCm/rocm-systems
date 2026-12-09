@@ -7,10 +7,10 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/operand.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_resolve.h"
 #include "rocjitsu/isa/isa_operand_simd_inl.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/operand_execution_access.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/operand_execution_access.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include <format>
 #include <optional>
 #include <string>
@@ -441,29 +441,8 @@ void Operand::simd_notify_read_exec(const amdgpu::Wavefront &wf, uint64_t lane_m
   }
 }
 
-void Operand::simd_notify_read_mut_exec(amdgpu::Wavefront &wf, uint64_t lane_mask,
-                                        uint8_t byte_mask) const {
-  if (auto off = resolved_vgpr_offset_exec(wf)) {
-    uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, vgpr_msb_role());
-    amdgpu::OperandExecutionAccess::raw_compute_unit(wf.cu()).notify_vgpr_read(
-        &wf, wf.vgpr_alloc().base + voff, lane_mask, byte_mask);
-  }
-}
-
 void Operand::simd_notify_read64_exec(const amdgpu::Wavefront &wf, uint64_t lane_mask,
                                       uint8_t byte_mask) const {
-  if (auto off = resolved_vgpr_offset_exec(wf)) {
-    uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, vgpr_msb_role());
-    uint32_t reg = wf.vgpr_alloc().base + voff;
-    amdgpu::OperandExecutionAccess::raw_compute_unit(wf.cu()).notify_vgpr_read(&wf, reg, lane_mask,
-                                                                               byte_mask);
-    amdgpu::OperandExecutionAccess::raw_compute_unit(wf.cu()).notify_vgpr_read(
-        &wf, reg + 1, lane_mask, byte_mask);
-  }
-}
-
-void Operand::simd_notify_read64_mut_exec(amdgpu::Wavefront &wf, uint64_t lane_mask,
-                                          uint8_t byte_mask) const {
   if (auto off = resolved_vgpr_offset_exec(wf)) {
     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, vgpr_msb_role());
     uint32_t reg = wf.vgpr_alloc().base + voff;
@@ -519,9 +498,7 @@ const void *Operand::full_execution_backend() {
       &Operand::simd_vgpr_storage64_exec,
       &Operand::simd_vgpr_storage64_mut_exec,
       &Operand::simd_notify_read_exec,
-      &Operand::simd_notify_read_mut_exec,
       &Operand::simd_notify_read64_exec,
-      &Operand::simd_notify_read64_mut_exec,
       &Operand::simd_notify_write_mut_exec,
       &Operand::simd_notify_write64_mut_exec,
   };
@@ -539,9 +516,10 @@ bool Operand::full_execution_backend_complete() {
            backend.simd_vgpr_base_mut != nullptr && backend.simd_vgpr_storage != nullptr &&
            backend.simd_vgpr_storage_mut != nullptr && backend.simd_vgpr_storage64 != nullptr &&
            backend.simd_vgpr_storage64_mut != nullptr && backend.simd_notify_read != nullptr &&
-           backend.simd_notify_read_mut != nullptr && backend.simd_notify_read64 != nullptr &&
-           backend.simd_notify_read64_mut != nullptr && backend.simd_notify_write_mut != nullptr &&
-           backend.simd_notify_write64_mut != nullptr;
+
+           backend.simd_notify_read64 != nullptr &&
+
+           backend.simd_notify_write_mut != nullptr && backend.simd_notify_write64_mut != nullptr;
   };
   return is_complete(*static_cast<const ExecutionBackend *>(full_execution_backend()));
 }

@@ -21,7 +21,7 @@
 /// CDNA4 B4/B6 transpose contiguous sixteen-lane matrices; CDNA5 interleaves
 /// the source groups.
 
-#include "rocjitsu/vm/amdgpu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 
 #include <cassert>
 #include <cstdint>

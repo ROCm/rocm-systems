@@ -20,8 +20,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 */
 
-#ifdef ROCDECODE_USE_DLOPEN_VA
-
 #include "vaapi_loader.h"
 
 #include <cstdlib>
@@ -372,5 +370,3 @@ void VaapiLoader::Unload() noexcept {
     }
 #endif
 }
-
-#endif // ROCDECODE_USE_DLOPEN_VA

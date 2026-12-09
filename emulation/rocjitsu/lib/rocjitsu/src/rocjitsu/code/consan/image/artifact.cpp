@@ -8,6 +8,7 @@
 #include "rocjitsu/code/consan/contract_internal.h"
 #include "rocjitsu/code/consan/image/metadata.h"
 #include "rocjitsu/code/consan/target.h"
+#include "rocjitsu/code/consan/transfer_wait.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "util/bit.h"
@@ -478,6 +479,19 @@ Result verify_artifact_images(const ImageFacts &facts, std::span<const uint8_t> 
   }
   for (const ImageEntryFacts &entry : facts.entries) {
     if (entry.disposition != EntryDisposition::Native) {
+      // Transfer issues may be relocated, but their original drain remains
+      // in place. Qualify the saved wait against both executable images.
+      for (const SiteFacts &site : entry.selected->sites) {
+        if (!requires_transfer_wait(site.origin))
+          continue;
+        const uint64_t pc = site.original_completion_wait;
+        uint32_t wait = 0;
+        std::memcpy(&wait, original.data() + original_image.value().text.sh_offset + pc, 4);
+        if (!is_transfer_drain(target_profile(entry.selected->target)->arch, wait) ||
+            std::memcmp(&wait, prepared.data() + prepared_image.value().text.sh_offset + pc, 4) !=
+                0)
+          return diagnostic.emit() << "LDS transfer completion does not map to the original drain";
+      }
       continue;
     }
     const EntryFacts &binding = entry.binding;

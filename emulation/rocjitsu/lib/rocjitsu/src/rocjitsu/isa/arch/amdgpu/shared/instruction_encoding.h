@@ -329,6 +329,15 @@ constexpr bool has_gfx11_plus_image_operands(rocjitsu::IsaFamily arch) {
          arch == rocjitsu::IsaFamily::Rdna4;
 }
 
+/// Zero controls describe two full-wave MFMA source operands.
+struct MfmaBroadcast {
+  uint8_t cbsz = 0;
+  uint8_t abid = 0;
+  uint8_t blgp = 0;
+  uint8_t block_lanes = 0; ///< Zero selects full-wave grouping.
+  bool gfx950_f32 = false;
+};
+
 /// @brief Decoded register-access modifiers.
 /// @details This view contains no wave state or values.
 struct RegisterModifiers {
@@ -349,6 +358,7 @@ struct RegisterModifiers {
   const Operand *packed_store_data = nullptr; // Only the low half of the final word is stored.
   bool exec_all_if_nonzero = false;
   bool exec_whole_quads = false;
+  MfmaBroadcast mfma;
 
   /// VADDR operand enabling coordinate tracking.
   const Operand *image_address = nullptr;

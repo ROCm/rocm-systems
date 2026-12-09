@@ -8,8 +8,8 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/image_footprint.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_sampler.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/graphics/image_cube.h"
-#include "rocjitsu/vm/graphics/image_filter.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/image_cube.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/image_filter.h"
 #include "util/data_types.h"
 
 #include <algorithm>
