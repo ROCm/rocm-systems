@@ -1281,12 +1281,26 @@ void wire_spi_to_cp(simdojo::CompositeComponent *root) {
       continue;
     }
     // Match CU registration and leave nested XCDs to their own processors.
+    if (auto *se = dynamic_cast<amdgpu::ShaderEngine *>(par)) {
+      cp->add_spi(&se->spi());
+      continue;
+    }
     for (const auto &child : par->children()) {
       if (auto *se = dynamic_cast<amdgpu::ShaderEngine *>(child.get())) {
         cp->add_spi(&se->spi());
       }
     }
   }
+}
+
+/// @brief Register a shader engine's compute units, with their declared WGPs,
+/// for its SPI.
+void add_shader_engine_compute_units(amdgpu::ShaderEngine &se) {
+  for_each_shader_engine_compute_unit(se, [&](simdojo::Component &component) {
+    if (auto *cu = dynamic_cast<amdgpu::ComputeUnitCore *>(&component)) {
+      se.add_compute_unit(cu, dynamic_cast<const amdgpu::WorkgroupProcessor *>(cu->parent()));
+    }
+  });
 }
 
 void set_cu_l2(simdojo::CompositeComponent *root) {
@@ -1305,8 +1319,9 @@ void set_cu_l2(simdojo::CompositeComponent *root) {
     if (!se) {
       continue;
     }
-    auto *xcd = se->parent();
-    if (!xcd || !static_cast<simdojo::Component *>(xcd)->is_composite()) {
+    // The topology root holds its own L2.
+    auto *xcd = se->parent() ? se->parent() : se;
+    if (!static_cast<simdojo::Component *>(xcd)->is_composite()) {
       continue;
     }
     for (auto &ch : static_cast<simdojo::CompositeComponent *>(xcd)->children()) {
@@ -1440,12 +1455,7 @@ util::FailureOr<TopologyBuildResult> build_topology(
             xcd_l2 = l2;
           } else if (auto *se = dynamic_cast<amdgpu::ShaderEngine *>(ch.get())) {
             xcd->add_shader_engine(se);
-            for_each_shader_engine_compute_unit(*se, [&](simdojo::Component &component) {
-              if (auto *cu = dynamic_cast<amdgpu::ComputeUnitCore *>(&component)) {
-                se->add_compute_unit(
-                    cu, dynamic_cast<const amdgpu::WorkgroupProcessor *>(cu->parent()));
-              }
-            });
+            add_shader_engine_compute_units(*se);
           }
         }
         // Register the XCD's L2 with its CP so SDMA cache maintenance
@@ -1469,6 +1479,10 @@ util::FailureOr<TopologyBuildResult> build_topology(
           return util::Result::failure();
         }
       }
+    }
+    // A shader engine at the root has no XCD to register its compute units.
+    if (auto *se = dynamic_cast<amdgpu::ShaderEngine *>(root)) {
+      add_shader_engine_compute_units(*se);
     }
     result.num_xcds = static_cast<uint32_t>(result.xcds.size());
     if (soc && !soc->set_memory(mem)) {

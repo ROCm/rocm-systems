@@ -2144,8 +2144,8 @@ TEST(ConfigLoaderTest, LaterShaderEngineMismatchInvalidatesAllShaderArrayWidths)
 }
 
 TEST(ConfigLoaderTest, ShaderEngineRootAssignsDistinctCuLocations) {
-  // Two compute units of a root shader engine, directly or in a WGP, get
-  // distinct locations and support the same dispatch width.
+  // Two compute units of a root shader engine, directly or in a WGP, register
+  // with it, get distinct locations and support the same dispatch width.
   std::vector<std::vector<uint32_t>> dispatch;
   for (const char *cus : {R"({"name": "cu[0:2]", "type": "compute_unit"})",
                           R"({"name": "wgp0", "type": "wgp", "children": [
@@ -2169,6 +2169,9 @@ TEST(ConfigLoaderTest, ShaderEngineRootAssignsDistinctCuLocations) {
     auto *cp = dynamic_cast<amdgpu::CommandProcessor *>(loaded.build_result.root->find_child("cp"));
     ASSERT_NE(cp, nullptr);
     ASSERT_EQ(cp->compute_units().size(), 2u);
+    auto *se = dynamic_cast<amdgpu::ShaderEngine *>(loaded.build_result.root.get());
+    ASSERT_NE(se, nullptr);
+    EXPECT_EQ(se->compute_units(), cp->compute_units());
     for (uint32_t i = 0; i < 2; ++i) {
       auto *cu = cp->compute_units()[i];
       EXPECT_EQ(cu->shader_engine_id(), 0u);

@@ -2471,6 +2471,73 @@ TEST(RdnaDispatchTest, NestedXcdProcessorsRegisterOnlyTheirOwnShaderEngines) {
   }
 }
 
+TEST(RdnaDispatchTest, RootShaderEngineRunsCuAndWgpModeWorkgroups) {
+  using namespace rocjitsu::amdhsa;
+  for (const bool wgp_mode : {false, true}) {
+    SCOPED_TRACE(wgp_mode);
+    config::LoadedConfig loaded;
+    ASSERT_TRUE(test::load_valid_config_from_string(R"({
+      "max_ticks": 10000, "num_threads": 1, "vm": {"arch": "rdna4"},
+      "topology": {"root": {"name": "se", "type": "shader_engine", "children": [
+        {"name": "vram", "type": "gpu_memory"},
+        {"name": "l2", "type": "l2_cache"},
+        {"name": "cp", "type": "command_processor"},
+        {"name": "wgp0", "type": "wgp", "children": [
+          {"name": "cu[0:2]", "type": "compute_unit"}
+        ]}
+      ]}, "links": []}
+    })",
+                                                    loaded));
+    auto *se = dynamic_cast<amdgpu::ShaderEngine *>(loaded.build_result.root.get());
+    ASSERT_NE(se, nullptr);
+    auto *cp = dynamic_cast<amdgpu::CommandProcessor *>(se->find_child("cp"));
+    auto *l2 = dynamic_cast<amdgpu::L2Cache *>(se->find_child("l2"));
+    ASSERT_NE(cp, nullptr);
+    ASSERT_NE(l2, nullptr);
+    ASSERT_EQ(se->num_compute_units(), 2u);
+    EXPECT_EQ(se->compute_units(), cp->compute_units());
+    EXPECT_EQ(amdgpu::CommandProcessorPlacementTestAccess::spis(*cp),
+              std::vector<amdgpu::ShaderProcessorInput *>{&se->spi()});
+    for (const auto *cu : se->compute_units()) {
+      EXPECT_EQ(cu->l2(), l2);
+    }
+
+    // Attach GPUVM as a SoC would, then run one workgroup in the selected mode.
+    amdgpu::GpuMemory *memory = loaded.memory();
+    amdgpu::GpuVm vm;
+    const amdgpu::AddressSpaceHandle address_space = vm.register_unrouted_address_space(
+        0, std::make_shared<amdgpu::IdentityAddressSpaceTranslator>(),
+        std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(*memory), {}, true);
+    ASSERT_TRUE(address_space);
+    l2->set_legacy_maintenance_memory(memory);
+    l2->set_legacy_maintenance_vm(&vm);
+    l2->set_gpu_vm(&vm);
+    cp->set_gpu_vm(&vm, address_space);
+    simdojo::SimulationEngine engine(loaded.engine_config);
+    engine.topology().set_root(loaded.take_root());
+    util::StringDiagnostic diagnostic;
+    ASSERT_TRUE(engine.create(diagnostic.emitter()).succeeded()) << diagnostic.message();
+
+    constexpr uint64_t kKernel = 0x1000;
+    kernel_descriptor_t kd{};
+    kd.kernel_code_entry_byte_offset = sizeof(kd);
+    RJ_AMDHSA_BITS_SET(kd.kernel_code_properties, KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32, 1);
+    RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE, wgp_mode);
+    const auto end = build_s_endpgm(rocjitsu::IsaFamily::Rdna4);
+    ASSERT_TRUE(end.succeeded());
+    const uint32_t code = end.value();
+    memory->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kKernel);
+    memory->load_image(reinterpret_cast<const uint8_t *>(&code), sizeof(code),
+                       kKernel + sizeof(kd));
+    test::AqlQueue queue(memory, cp);
+    queue.dispatch(kKernel, 32, 32);
+    engine.run();
+    EXPECT_FALSE(cp->queue_faulted_for_test(1, 0));
+    EXPECT_EQ(cp->dispatched_workgroups(), 1u);
+    EXPECT_EQ(memory->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 1u);
+  }
+}
+
 TEST(RdnaDispatchTest, RetirementReleasesOnlyTheIssuingShaderEngine) {
   VmFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize("rdna4", 2, 10, 64, 128, 256, 2));
