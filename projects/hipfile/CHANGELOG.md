@@ -75,6 +75,7 @@
 
 ### Known issues
 
+* A synchronous hipFile call that uses the fallback path can hang if the application has blocked a HIP stream until that call returns: on ROCm 10.2, any stream, and on earlier releases, a stream at the device's greatest priority. Don't block a stream on synchronous hipFile I/O. See the known issues page.
 * Asynchronous transfers on an unregistered stream, or on any stream on a device that doesn't support stream wait values, run one at a time, because the ROCm runtime runs all stream host functions on a single thread. Register the stream with `hipFileStreamRegister()` on a device that supports stream wait values to avoid this.
 
 ## hipFile 0.6.0 for ROCm 10.2.0
