@@ -13,12 +13,17 @@
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "util/statistics.h"
 
 #include <gtest/gtest.h>
 
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -50,6 +55,30 @@ void make_cu(std::unique_ptr<ComputeUnitCore> &cu, GpuMemory &memory, L2Cache &l
   config.lds_size_kb = 64;
   ASSERT_NO_FATAL_FAILURE(
       rocjitsu::test::initialize_compute_unit(cu, "clocked_cu", config, &memory, &l2));
+}
+
+/// A statistics scope that records only the metrics named in @p include.
+stats::ScopeHandle make_statistics_scope(std::vector<std::string> include) {
+  stats::Config config;
+  config.enabled = true;
+  config.include = std::move(include);
+  return stats::ScopeHandle::make("cu", "cu", stats::ConfigHandle::make(std::move(config)));
+}
+
+/// The value of counter @p name in @p scope, or -1 if the scope has no such counter.
+int64_t counter_value(const stats::Scope &scope, std::string_view name) {
+  std::ostringstream output;
+  scope.write_samples(output);
+  const std::string metric = "\"metric_id\":\"" + scope.name() + ":" + std::string(name) + "\"";
+  const std::string value = "\"value\":\"";
+  std::istringstream lines(output.str());
+  for (std::string line; std::getline(lines, line);) {
+    const size_t at = line.find(value);
+    if (line.find(metric) != std::string::npos && at != std::string::npos) {
+      return std::stoll(line.substr(at + value.size()));
+    }
+  }
+  return -1;
 }
 
 /// Identity translation whose instruction fetches and reads can be made to retry.
@@ -205,6 +234,86 @@ TEST_F(ClockedIssueCycleTest, SkippedIdleCyclesMatchRunCycles) {
   for (auto *wave : other_waves) {
     wave->halt();
   }
+}
+
+TEST_F(ClockedIssueCycleTest, SkippingKeepsEndlessAndPausedSleep) {
+  // An endless sleep never burns, and a paused wave's sleep waits for it to
+  // resume, whether the CU runs its idle cycles or skips them.
+  waves[0]->set_sleep_cycles(Wavefront::kSleepForever);
+  waves[1]->set_sleep_cycles(5);
+  waves[1]->set_debug_halted(true);
+  ASSERT_TRUE(cu->issue_cycle_idle());
+  cu->skip_idle_issue_cycles(200);
+  EXPECT_EQ(waves[0]->sleep_cycles(), Wavefront::kSleepForever);
+  EXPECT_EQ(waves[1]->sleep_cycles(), 5u);
+  for (int cycle = 0; cycle < 3; ++cycle) {
+    EXPECT_EQ(cu->run_issue_cycle(0), 0u);
+  }
+  EXPECT_EQ(waves[0]->sleep_cycles(), Wavefront::kSleepForever);
+  EXPECT_EQ(waves[1]->sleep_cycles(), 5u);
+  waves[1]->set_debug_halted(false);
+}
+
+TEST_F(ClockedIssueCycleTest, SkippedIdleCyclesCountSchedulerSteps) {
+  // Counting steps samples no wave, so it leaves the CU free to skip.
+  const stats::ScopeHandle scope = make_statistics_scope({"scheduler.steps"});
+  cu->set_statistics(scope);
+  ASSERT_TRUE(cu->issue_cycle_idle());
+  cu->skip_idle_issue_cycles(200);
+  EXPECT_EQ(cu->run_issue_cycle(0), 0u);
+  EXPECT_EQ(counter_value(scope->value, "scheduler.steps"), 201);
+}
+
+TEST_F(ClockedIssueCycleTest, WaveStatisticsSampleEveryCycle) {
+  // Wave statistics sample every wave each cycle, so a sleeping wave is
+  // counted in each cycle it sleeps rather than skipped over.
+  const stats::ScopeHandle scope = make_statistics_scope({"scheduler.sleep_wave_steps"});
+  cu->set_statistics(scope);
+  waves[0]->set_sleep_cycles(3);
+  for (int cycle = 0; cycle < 3; ++cycle) {
+    EXPECT_FALSE(cu->issue_cycle_idle());
+    EXPECT_EQ(cu->run_issue_cycle(0), 0u);
+  }
+  EXPECT_EQ(waves[0]->sleep_cycles(), 0u);
+  EXPECT_EQ(counter_value(scope->value, "scheduler.sleep_wave_steps"), 3);
+}
+
+TEST_F(ClockedIssueCycleTest, LongMemoryWaitIsIdleUntilALoadCompletes) {
+  // Wave 0 waits in s_wait_loadcnt 1 with two loads outstanding, and wave 1
+  // ends with two loads outstanding: the CU can skip the memory latency.
+  for (auto *wave : waves) {
+    wave->wait_counters().increment(WaitCounterType::LOADCNT);
+    wave->wait_counters().increment(WaitCounterType::LOADCNT);
+  }
+  waves[0]->wait_for({.vmcnt = 1});
+  ASSERT_EQ(waves[0]->state(), WfState::WAITCNT);
+  waves[1]->set_state(WfState::ENDING);
+  EXPECT_TRUE(cu->issue_cycle_idle());
+  const uint64_t before = cu->cycle_count();
+  cu->skip_idle_issue_cycles(200);
+  EXPECT_EQ(cu->cycle_count(), before + 200);
+  EXPECT_EQ(waves[0]->state(), WfState::WAITCNT);
+  EXPECT_EQ(waves[1]->state(), WfState::ENDING);
+
+  // One load completes for each wave. That satisfies wave 0's wait, so the
+  // next cycle resumes it and the CU must run that cycle. Wave 1 still drains.
+  for (auto *wave : waves) {
+    wave->wait_counters().decrement(WaitCounterType::LOADCNT);
+  }
+  EXPECT_FALSE(cu->issue_cycle_idle());
+  EXPECT_EQ(cu->run_issue_cycle(0), 0u);
+  EXPECT_EQ(waves[0]->state(), WfState::RUNNING);
+  EXPECT_EQ(waves[1]->state(), WfState::ENDING);
+  EXPECT_TRUE(cu->issue_cycle_idle());
+  EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
+  EXPECT_EQ(waves[0]->pc, kProgram + 4);
+
+  // Wave 1's last load lets it halt at the next cycle.
+  waves[1]->wait_counters().decrement(WaitCounterType::LOADCNT);
+  EXPECT_FALSE(cu->issue_cycle_idle());
+  EXPECT_EQ(cu->run_issue_cycle(0), 0u);
+  EXPECT_TRUE(waves[1]->is_halted());
+  waves[0]->wait_counters().decrement(WaitCounterType::LOADCNT);
 }
 
 TEST_F(ClockedIssueCycleTest, StateChangesAtCycleStartAreNotIdle) {
