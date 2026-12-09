@@ -42,6 +42,13 @@ Asynchronous I/O doesn't use any other stream.
 If a fastpath transfer fails in a way the fallback path can handle, hipFile
 retries it on the fallback path, still in stream order.
 
+Unless the stream was registered with ``HIPFILE_STREAM_FIXED_FILE_SIZE``, the
+size is read again when the transfer runs. The size passed when the transfer is
+queued is an upper bound: work queued earlier on the stream may lower it before
+the transfer runs, but not raise it, even if the buffer has room. A larger size
+fails the transfer with ``-hipFileInvalidValue`` in ``bytes_read_p`` or
+``bytes_written_p``. This also applies to a fastpath transfer that falls back.
+
 On the default stream (a null stream handle, ``hipStreamPerThread``, or
 ``hipStreamLegacy``), the call is synchronous instead: it synchronizes the
 stream, runs the transfer, and returns only after the transfer has finished,

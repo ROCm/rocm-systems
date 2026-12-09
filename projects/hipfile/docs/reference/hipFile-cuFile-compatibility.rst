@@ -28,6 +28,11 @@ There is no hipFile counterpart to cuFile's ``cuFileDriverClose_v2`` alias.
 Both ``cuFileDriverClose`` and ``cuFileDriverClose_v2`` map to
 ``hipFileDriverClose()``.
 
+For ``hipFileReadAsync()`` and ``hipFileWriteAsync()`` on a stream registered
+without ``HIPFILE_STREAM_FIXED_FILE_SIZE``, the size passed when the transfer
+is queued is an upper bound. The size can be lowered before the transfer runs,
+but a larger size fails the transfer with ``-hipFileInvalidValue``.
+
 There is no hipFile counterpart to cuFile's ``sockaddr_t`` typedef. Use
 ``struct sockaddr`` or add a custom implementation of the typedef.
 
