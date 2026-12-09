@@ -17,7 +17,6 @@
 #include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
-#include "util/simd_control.h"
 
 #include <array>
 #include <bit>

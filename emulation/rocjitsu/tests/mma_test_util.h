@@ -11,7 +11,6 @@
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
-#include "util/simd_control.h"
 
 #include <gtest/gtest.h>
 

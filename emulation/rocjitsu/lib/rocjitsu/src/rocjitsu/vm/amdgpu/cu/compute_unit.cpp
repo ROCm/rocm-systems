@@ -448,13 +448,16 @@ util::FailureOr<uint64_t> InstructionComputeUnitView::return_message(uint32_t me
 ComputeUnitCore::ComputeUnitCore(std::string name, const Config &config, GpuMemory *memory,
                                  L2Cache *l2, uint32_t wf_size, uint32_t vgpr_storage_lane_count,
                                  uint32_t vgpr_allocation_block_size)
-    : simdojo::CompositeComponent(std::move(name)), config_(config), arithmetic_(config.arithmetic),
+    : simdojo::CompositeComponent(std::move(name)), config_(config),
+      arithmetic_(config.arithmetic,
+                  config.host_cpu_flags ? *config.host_cpu_flags : resolve_host_cpu_flags()),
       memory_(memory), wf_size_(wf_size), vgpr_storage_lane_count_(vgpr_storage_lane_count),
       vgpr_allocation_block_size_(vgpr_allocation_block_size),
       scratch_slots_per_cu_(config.num_wf_slots),
       setreg_vgpr_msb_fixup_(has_setreg_vgpr_msb_fixup(config)), decoder_(create_decoder(config)),
       l2_(l2), l1_scalar_(l2),
-      l1_vector_(l2, memory ? memory->transaction_policy() : MemoryTransactionPolicy{}),
+      l1_vector_(l2, memory ? memory->transaction_policy() : MemoryTransactionPolicy{},
+                 host_cpu_flags()),
       lds_(config.lds_size_kb), scalar_mem_pipeline_(&l1_scalar_),
       global_mem_pipeline_(&l1_vector_, l2), local_mem_pipeline_() {
   // Admitted built-in architectures always provide a decoder.

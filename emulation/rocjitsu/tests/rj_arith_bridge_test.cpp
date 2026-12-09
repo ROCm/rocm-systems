@@ -639,7 +639,7 @@ TEST(ArithBridgeTest, Binary32Dx10Clamp) {
 TEST(ArithBridgeTest, FloatUnaryRespectsGuestDenormOmodAndMaskedWrites) {
   for (bool rdna3 : {false, true}) {
     for (uint32_t lanes : {32u, 64u}) {
-      for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags()}) {
+      for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags(nullptr)}) {
         for (bool preserve : {false, true}) {
           BridgeFixture fixture(rdna3, lanes);
           ASSERT_FALSE(::testing::Test::HasFatalFailure());
@@ -734,7 +734,7 @@ TEST(ArithBridgeTest, FloatBinaryPreservesAliasedInputsModifiersAndMasks) {
   for (bool rdna3 : {false, true}) {
     for (uint32_t lanes : {32u, 64u}) {
       for (bool observed : {false, true}) {
-        for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags()}) {
+        for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags(nullptr)}) {
           BridgeFixture fixture(rdna3, lanes);
           ASSERT_FALSE(::testing::Test::HasFatalFailure());
           if (!observed) {
@@ -1146,7 +1146,7 @@ TEST(ArithBridgeTest, BulkWritesRequireUnobservedOwnedWholeRegisters) {
 
 TEST(ArithBridgeTest, UnobservedVectorWritesPreserveAliasesMasksAndRejectedOutputs) {
   for (uint32_t lanes : {32u, 64u}) {
-    for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags()}) {
+    for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags(nullptr)}) {
       BridgeFixture fixture(false, lanes);
       ASSERT_FALSE(::testing::Test::HasFatalFailure());
       fixture.cu->set_plugin_group(nullptr);
@@ -1431,7 +1431,7 @@ TEST(ArithBridgeTest, DppCarryDoesNotRestoreSuppressedDestinationBits) {
 TEST(ArithBridgeTest, VectorCarryMasksScalarAndVectorResultsTogether) {
   for (uint32_t lanes : {32u, 64u}) {
     for (bool observed : {false, true}) {
-      for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags()}) {
+      for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags(nullptr)}) {
         for (uint64_t write_mask : {~0ULL, 0ULL, 0x5555555555555555ULL}) {
           BridgeFixture fixture(false, lanes);
           ASSERT_FALSE(::testing::Test::HasFatalFailure());
@@ -4641,7 +4641,7 @@ TEST(ArithBridgeTest, DecodedInteger16SelectorsClampAliasesAndInactiveHalves) {
 
 TEST(ArithBridgeTest, Integer16RecordsOnlySelectedBytesAndNoPreservationRead) {
   for (uint32_t lanes : {32u, 64u}) {
-    for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags()}) {
+    for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags(nullptr)}) {
       for (uint64_t exec_mask : {0ULL, 0x8000000180000005ULL}) {
         BridgeFixture fixture(false, lanes);
         ASSERT_FALSE(::testing::Test::HasFatalFailure());
@@ -4783,7 +4783,7 @@ TEST(ArithBridgeTest, UnobservedMatrixWritesPreserveAliasesAndRejectedOutputs) {
                            8, std::nullopt);
         }
       };
-      const uint64_t flags = rj_cpu_init_flags() | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+      const uint64_t flags = rj_cpu_init_flags(nullptr) | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
       invoke(flags | (1ULL << 63));
       EXPECT_TRUE(fixture.wave->instruction_execution_failed());
       for (uint32_t reg = 0; reg < 8; ++reg) {
@@ -4857,7 +4857,7 @@ TEST(ArithBridgeTest, IntegerMultiplyClampIsIgnoredOrSaturatingPerInstruction) {
 
 TEST(ArithBridgeTest, IntegerVectorMasksAliasingAndBroadcast) {
   for (uint32_t lanes : {32u, 64u}) {
-    for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags()}) {
+    for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags(nullptr)}) {
       BridgeFixture fixture(false, lanes);
       ASSERT_FALSE(::testing::Test::HasFatalFailure());
       const uint64_t exec_mask = lanes == 32 ? 0x80000005ULL : 0x8000000100000005ULL;
@@ -4897,7 +4897,7 @@ TEST(ArithBridgeTest, VectorRejectedFlagsDoNotWriteOrNotify) {
 
 TEST(ArithBridgeTest, UnaryVectorPreservesInactiveAliasedLanesWithClamp) {
   for (uint32_t lanes : {32u, 64u}) {
-    for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags()}) {
+    for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags(nullptr)}) {
       BridgeFixture fixture(false, lanes);
       ASSERT_FALSE(::testing::Test::HasFatalFailure());
       const uint64_t exec_mask = lanes == 32 ? 0x80000005ULL : 0x8000000100000005ULL;
@@ -5284,7 +5284,7 @@ TEST(ArithBridgeTest, Cdna4PermuteFastPathMatchesObservedPathForEverySourceSelec
 
 TEST(ArithBridgeTest, TernaryVectorReadsAllInputsBeforeMaskedAliasedCommit) {
   for (uint32_t lanes : {32u, 64u}) {
-    for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags()}) {
+    for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags(nullptr)}) {
       BridgeFixture fixture(false, lanes);
       ASSERT_FALSE(::testing::Test::HasFatalFailure());
       const uint64_t exec_mask = lanes == 32 ? 0x80000005ULL : 0x8000000100000005ULL;
@@ -5457,7 +5457,7 @@ TEST(ArithBridgeTest, Cdna4VopcPredicateTruthTables) {
 
 TEST(ArithBridgeTest, IntegerCompareUsesHalfSelectorsAndClearsInactiveMaskBits) {
   for (uint32_t lanes : {32u, 64u}) {
-    for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags()}) {
+    for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags(nullptr)}) {
       BridgeFixture fixture(false, lanes);
       ASSERT_FALSE(::testing::Test::HasFatalFailure());
       rdna4::Operand a(32, rdna4::OperandType::OPR_SRC_VGPR, 256);
@@ -5656,7 +5656,7 @@ TEST(ArithBridgeTest, ClassCompare64ReadsOneClassMaskWordAtTheAllocationBoundary
     }
     rdna4::Operand a(64, rdna4::OperandType::OPR_SRC_VGPR, 256);
     rdna4::Operand b(32, rdna4::OperandType::OPR_SRC_VGPR, 511);
-    for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags()}) {
+    for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags(nullptr)}) {
       fixture.recorder->reads.clear();
       uint64_t result = ~0ULL;
       arith::execute_compare<64, 32>(*fixture.wave, rj_arith_v_cmp_class_f64_w32,

@@ -29,7 +29,6 @@
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "unary_binding.h"
 #include "util/data_types.h"
-#include "util/simd_control.h"
 #include <array>
 #include <cmath>
 #include <gtest/gtest.h>

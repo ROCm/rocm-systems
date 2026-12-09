@@ -430,7 +430,7 @@ TEST(RegisterSetTest, FlatStoragePreservesAllRegisterClassesInLivenessUpdate) {
   gen.expand({RegClass::VCC, 0, 1});
   const RegisterSet expected = (source - kill) | gen;
   const uint64_t *sources[] = {source.bit_words().data()};
-  for (uint64_t cpu : {RJ_CPU_BASELINE, host_cpu_flags()}) {
+  for (uint64_t cpu : {RJ_CPU_BASELINE, resolve_host_cpu_flags()}) {
     RegisterSet in, out;
     EXPECT_TRUE(rj_array_update_liveness_u64(cpu, in.bit_words().data(), out.bit_words().data(),
                                              kill.bit_words().data(), gen.bit_words().data(),
