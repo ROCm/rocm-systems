@@ -402,10 +402,10 @@ get_internal_libs_data_impl()
 
     // The runtime library may be a versioned file (wheel) or come from --dyninst-rt,
     // so use the one find_dyn_api_rt() picked.
-    auto const _dyn_api_rt = get_env<std::string>("DYNINSTAPI_RT_LIB", "");
-    if(!_dyn_api_rt.empty() && rocprofsys::path::is_regular_file(_dyn_api_rt))
+    auto const dyn_api_rt = get_env<std::string>("DYNINSTAPI_RT_LIB", "");
+    if(!dyn_api_rt.empty() && rocprofsys::path::is_regular_file(dyn_api_rt))
     {
-        _libs.emplace_back(rocprofsys::path::realpath(_dyn_api_rt));
+        _libs.emplace_back(rocprofsys::path::realpath(dyn_api_rt));
     }
 
     rocprofsys::utility::filter_sort_unique(_libs, [](const auto& itr) {

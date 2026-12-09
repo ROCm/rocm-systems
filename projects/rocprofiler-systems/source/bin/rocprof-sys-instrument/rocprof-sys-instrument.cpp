@@ -16,6 +16,7 @@
 #include "internal_libs.hpp"
 #include "log.hpp"
 
+#include <fmt/format.h>
 #include <fmt/ranges.h>
 
 #include <algorithm>
@@ -209,7 +210,7 @@ strvec_t bin_search_paths =
 const auto libdir            = path::get_internal_libdir();
 strvec_t   _dyn_api_rt_paths = { libdir, libdir + "/rocprofsys" };
 // only the paths passed with --dyninst-rt (without the defaults above)
-strvec_t dyn_api_rt_user_paths = {};
+strvec_t g_dyn_api_rt_user_paths = {};
 
 std::string
 get_absolute_filepath(std::string _name, const strvec_t& _paths);
@@ -1153,10 +1154,10 @@ try
         .dtype("filepath")
         .min_count(1)
         .action([](parser_t& _p) {
-            auto _v               = _p.get<strvec_t>("dyninst-rt");
-            dyn_api_rt_user_paths = _v;
-            std::ranges::copy(_dyn_api_rt_paths, std::back_inserter(_v));
-            std::swap(_dyn_api_rt_paths, _v);
+            auto user_paths         = _p.get<strvec_t>("dyninst-rt");
+            g_dyn_api_rt_user_paths = user_paths;
+            std::ranges::copy(_dyn_api_rt_paths, std::back_inserter(user_paths));
+            std::swap(_dyn_api_rt_paths, user_paths);
         });
     parser
         .add_argument({ "--dyninst-options" },
@@ -3239,57 +3240,104 @@ get_cwd()
 #endif
 }
 
+// Compare versions as numbers (13.0 > 9.0). Any non-numeric part, like .debug or .bak,
+// means it is not the library, so nullopt is returned and the file is skipped.
+std::optional<std::vector<long>>
+parse_numeric_version(std::string_view suffix)
+{
+    auto version = std::vector<long>{};
+    for(const auto& tok : rocprofsys::delimit(std::string{ suffix }, "."))
+    {
+        auto const number = rocprofsys::utility::string::safe_stol(tok);
+        if(number.is_error() || number.value() < 0)
+        {
+            return std::nullopt;
+        }
+        version.emplace_back(number.value());
+    }
+    if(version.empty())
+    {
+        return std::nullopt;
+    }
+    return version;
+}
+
+// Highest numeric version among the regular files named "<prefix><version>" in dir.
+std::string
+find_best_versioned_in_dir(const std::string& dir, const std::string& prefix)
+{
+    namespace fs = std::filesystem;
+
+    auto err_code = std::error_code{};
+    if(dir.empty() || !fs::is_directory(dir, err_code))
+    {
+        return {};
+    }
+
+    auto best_version = std::vector<long>{};
+    auto best_path    = std::string{};
+    for(const auto& entry : fs::directory_iterator{ dir, err_code })
+    {
+        auto const file_name = entry.path().filename().string();
+        if(!file_name.starts_with(prefix) || !fs::is_regular_file(entry.path(), err_code))
+        {
+            continue;
+        }
+
+        auto const parsed_version =
+            parse_numeric_version(std::string_view{ file_name }.substr(prefix.size()));
+        if(parsed_version && (best_path.empty() || best_version < *parsed_version))
+        {
+            best_version = *parsed_version;
+            best_path    = entry.path().string();
+        }
+    }
+    return best_path;
+}
+
 // Wheels ship only the versioned libdyninstAPI_RT.so.<version>, without the unversioned
 // link, so pick the highest purely numeric version; .debug/.bak and the like are skipped.
 // The first directory with a match wins, and the 32-bit _m32 library is not covered.
 std::string
 find_versioned_dyn_api_rt(std::string_view base_name, const strvec_t& search_dirs)
 {
-    namespace fs = std::filesystem;
-
-    auto const _prefix = std::string{ base_name } + ".so.";
+    auto const prefix = std::string{ base_name } + ".so.";
     for(const auto& dir : search_dirs)
     {
-        auto _ec = std::error_code{};
-        if(dir.empty() || !fs::is_directory(dir, _ec)) continue;
-
-        // Compare versions as numbers (13.0 > 9.0). Any non-numeric part, like .debug
-        // or .bak, means it is not the library, so it is skipped.
-        auto const _version_of =
-            [](std::string_view suffix) -> std::optional<std::vector<long>> {
-            auto _ver = std::vector<long>{};
-            for(const auto& tok : rocprofsys::delimit(std::string{ suffix }, "."))
-            {
-                auto const _v = rocprofsys::utility::string::safe_stol(tok);
-                if(_v.is_error() || _v.value() < 0) return std::nullopt;
-                _ver.emplace_back(_v.value());
-            }
-            if(_ver.empty()) return std::nullopt;
-            return _ver;
-        };
-
-        auto _best_version = std::vector<long>{};
-        auto _best_path    = std::string{};
-        for(const auto& entry : fs::directory_iterator{ dir, _ec })
+        auto best_path = find_best_versioned_in_dir(dir, prefix);
+        if(!best_path.empty())
         {
-            auto const _name = entry.path().filename().string();
-            if(!_name.starts_with(_prefix) || !fs::is_regular_file(entry.path(), _ec))
-                continue;
-
-            auto const _ver =
-                _version_of(std::string_view{ _name }.substr(_prefix.size()));
-            if(!_ver) continue;
-
-            if(_best_path.empty() || _best_version < *_ver)
-            {
-                _best_version = *_ver;
-                _best_path    = entry.path().string();
-            }
+            return best_path;
         }
-
-        if(!_best_path.empty()) return _best_path;
     }
     return {};
+}
+
+// Resolve one --dyninst-rt entry: a library file, or a folder that has one.
+std::string
+resolve_explicit_dyn_api_rt(std::string_view base_name, const std::string& entry)
+{
+    namespace fs = std::filesystem;
+
+    auto err_code = std::error_code{};
+    if(fs::is_regular_file(entry, err_code))
+    {
+        return absolute(entry);
+    }
+
+    if(!fs::is_directory(entry, err_code))
+    {
+        return {};
+    }
+
+    auto const unversioned = absolute(entry + "/" + std::string{ base_name } + ".so");
+    if(path::is_regular_file(unversioned))
+    {
+        return unversioned;
+    }
+
+    auto const versioned = find_versioned_dyn_api_rt(base_name, strvec_t{ entry });
+    return versioned.empty() ? std::string{} : absolute(versioned);
 }
 
 // --dyninst-rt takes a library file or a folder that has one; the first that resolves
@@ -3297,23 +3345,17 @@ find_versioned_dyn_api_rt(std::string_view base_name, const strvec_t& search_dir
 std::string
 find_explicit_dyn_api_rt(std::string_view base_name, const strvec_t& user_paths)
 {
-    namespace fs = std::filesystem;
-
     for(const auto& itr : user_paths)
     {
-        auto _ec = std::error_code{};
-        if(itr.empty()) continue;
-
-        if(fs::is_regular_file(itr, _ec)) return absolute(itr);
-
-        if(fs::is_directory(itr, _ec))
+        if(itr.empty())
         {
-            auto const _unversioned =
-                absolute(itr + "/" + std::string{ base_name } + ".so");
-            if(path::is_regular_file(_unversioned)) return _unversioned;
+            continue;
+        }
 
-            auto _versioned = find_versioned_dyn_api_rt(base_name, strvec_t{ itr });
-            if(!_versioned.empty()) return absolute(_versioned);
+        auto resolved = resolve_explicit_dyn_api_rt(base_name, itr);
+        if(!resolved.empty())
+        {
+            return resolved;
         }
 
         verbprintf(0,
@@ -3330,33 +3372,33 @@ find_dyn_api_rt()
     constexpr auto k_dyn_api_rt_base = std::string_view{ "libdyninstAPI_RT" };
 
     // --dyninst-rt overrides everything else
-    auto _dyn_api_rt_abs =
-        find_explicit_dyn_api_rt(k_dyn_api_rt_base, dyn_api_rt_user_paths);
+    auto dyn_api_rt_abs =
+        find_explicit_dyn_api_rt(k_dyn_api_rt_base, g_dyn_api_rt_user_paths);
 
-    if(_dyn_api_rt_abs.empty())
+    if(dyn_api_rt_abs.empty())
     {
-        auto const _dyn_api_rt_env = rocprofsys::get_env<std::string>(
+        auto const dyn_api_rt_env = rocprofsys::get_env<std::string>(
             "DYNINSTAPI_RT_LIB", std::string{ k_dyn_api_rt_base } + ".so");
-        _dyn_api_rt_abs = get_absolute_lib_filepath(_dyn_api_rt_env);
+        dyn_api_rt_abs = get_absolute_lib_filepath(dyn_api_rt_env);
     }
 
-    if(!path::is_regular_file(absolute(_dyn_api_rt_abs)))
+    if(!path::is_regular_file(absolute(dyn_api_rt_abs)))
     {
-        _dyn_api_rt_abs = find_versioned_dyn_api_rt(k_dyn_api_rt_base, lib_search_paths);
+        dyn_api_rt_abs = find_versioned_dyn_api_rt(k_dyn_api_rt_base, lib_search_paths);
     }
 
-    if(!path::is_regular_file(absolute(_dyn_api_rt_abs)))
+    if(!path::is_regular_file(absolute(dyn_api_rt_abs)))
     {
-        _dyn_api_rt_abs =
+        dyn_api_rt_abs =
             get_absolute_lib_filepath(std::string{ k_dyn_api_rt_base } + ".a");
     }
 
-    if(path::is_regular_file(absolute(_dyn_api_rt_abs)))
+    if(path::is_regular_file(absolute(dyn_api_rt_abs)))
     {
-        rocprofsys::set_env<string_t>("DYNINSTAPI_RT_LIB", _dyn_api_rt_abs, 1);
+        rocprofsys::set_env<string_t>("DYNINSTAPI_RT_LIB", dyn_api_rt_abs, 1);
         rocprofsys::set_env<string_t>("DYNINST_REWRITER_PATHS",
                                       fmt::format("{}:{}",
-                                                  path::parent_path(_dyn_api_rt_abs),
+                                                  path::parent_path(dyn_api_rt_abs),
                                                   fmt::join(lib_search_paths, ":")),
                                       1);
     }
