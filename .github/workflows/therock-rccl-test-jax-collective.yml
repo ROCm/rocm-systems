@@ -104,63 +104,24 @@ jobs:
 
       - name: Install JAX and test dependencies
         timeout-minutes: 15
-        # Installs JAX_VERSION with the latest nightly ROCm plugin build of it.
-        # test_jax_collective.py checks that the stack installed here is that
-        # release with nightly ROCm builds of the plugin and PJRT, then checks
-        # out the JAX tests at the commit the installed jax was built from, so
-        # test sources always match it.
-        #
-        # xla_rocm_plugin.so has RUNPATH entries that resolve math libraries
-        # (hipBLASLt, hipFFT, MIOpen, rocBLAS, etc.) from the _rocm_sdk_libraries
-        # site-package, so the real binary SDK wheels must be installed first.
-        # The test script overrides librccl.so with the CI-built version.
+        # xla_rocm_plugin.so resolves math libraries from the SDK wheels, so
+        # they go in first. The test script overrides librccl.so with the
+        # CI-built one, and checks the installed JAX stack before testing.
         run: |
           uv pip install --prerelease=allow \
             rocm-sdk-core rocm-sdk-device-gfx942 \
             --index-url https://nightly.repo.amd.com/rocm/core/whl-next/
-          # Every JAX package comes from exactly one index: jax, jaxlib and
-          # their dependencies from PyPI, and the plugin and PJRT from the
-          # nightly index, which is "explicit", so uv consults it for nothing
-          # else. Do not go back to passing both indexes on one command line.
-          # uv takes a package only from the first index that lists it, so
-          # whatever either index publishes decides the install. With the
-          # nightly index first, the development jax/jaxlib builds TheRock
-          # publishes there (since 2026-12-03, ROCm/TheRock#9322) hide PyPI's
-          # jax==JAX_VERSION and the resolve fails. With PyPI first, PyPI's
-          # generic jax-rocm10-plugin, which has no +rocm label, is silently
-          # installed in place of the nightly build.
-          #
-          # All four packages are pinned to the same release. The plugin
-          # declares no jax dependency, so without an exact pin on each one
-          # the resolver can pair a jax and plugin from different releases.
-          jax_env="$(mktemp -d)"
-          cat > "${jax_env}/pyproject.toml" <<EOF
-          [project]
-          name = "rccl-jax-collective-env"
-          version = "0"
-          requires-python = ">=3.12"
-          dependencies = [
-            "jax==${JAX_VERSION}",
-            "jaxlib==${JAX_VERSION}",
-            "jax-rocm10-plugin==${JAX_VERSION}",
-            "jax-rocm10-pjrt==${JAX_VERSION}",
-          ]
-
-          [[tool.uv.index]]
-          name = "pypi"
-          url = "https://pypi.org/simple/"
-          default = true
-
-          [[tool.uv.index]]
-          name = "rocm-jax-nightly"
-          url = "https://nightly.repo.amd.com/rocm/jax/whl-next/"
-          explicit = true
-
-          [tool.uv.sources]
-          jax-rocm10-plugin = { index = "rocm-jax-nightly" }
-          jax-rocm10-pjrt = { index = "rocm-jax-nightly" }
-          EOF
-          uv pip install -r "${jax_env}/pyproject.toml"
+          # TheRock's documented install: plugin and PJRT from the nightly
+          # index, jax and jaxlib from PyPI, one index per pip call. The script
+          # drives pip, which the uv-created venv does not have.
+          uv pip install pip
+          python external-builds/jax/install_jax_wheels.py \
+            --index-url https://nightly.repo.amd.com/rocm/whl-next/ \
+            --plugin-package jax_rocm10_plugin \
+            --pjrt-package jax_rocm10_pjrt \
+            --plugin-version "${JAX_VERSION}" \
+            --pjrt-version "${JAX_VERSION}" \
+            --jax-version "${JAX_VERSION}"
           uv pip install \
             pytest \
             pytest-timeout \

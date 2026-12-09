@@ -157,11 +157,8 @@ class VerifyJaxStackTest(unittest.TestCase):
             tjc.verify_jax_stack("0.12.0", today=TODAY)
         return out.getvalue()
 
-    def test_good_stack_passes(self) -> None:
-        with self.assertLogs(tjc.log, level="INFO") as logs:
-            self.verify()
-        self.assertIn(f"JAX stack: jax 0.12.0, jaxlib 0.12.0, jax-rocm10-plugin {NIGHTLY}",
-                      logs.output[0])
+    def test_good_stack_passes_without_annotations(self) -> None:
+        self.assertEqual(self.verify(github_actions=True), "")
 
     def test_wrong_stack_stops_the_job(self) -> None:
         with self.assertLogs(tjc.log, level="ERROR") as logs, \
@@ -181,7 +178,7 @@ class VerifyJaxStackTest(unittest.TestCase):
 
 
 class JaxVersionArgumentTest(unittest.TestCase):
-    def test_required_unless_discover_only(self) -> None:
+    def test_required_for_a_test_run(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(sys, "argv", ["test_jax_collective.py",
                                                 "--artifact-dir", tmp,
@@ -191,6 +188,20 @@ class JaxVersionArgumentTest(unittest.TestCase):
                 self.assertRaises(SystemExit) as stop:
             tjc.main()
         self.assertEqual(stop.exception.code, 2)
+
+    def test_not_required_with_discover_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(sys, "argv", ["test_jax_collective.py",
+                                                "--artifact-dir", tmp,
+                                                "--jax-src", tmp,
+                                                "--discover-only"]), \
+                mock.patch.object(tjc, "find_rccl_library",
+                                  return_value=Path(tmp) / "librccl.so"), \
+                mock.patch.object(tjc, "find_lib_dirs", return_value=[]), \
+                mock.patch.object(tjc, "set_github_output"), \
+                mock.patch.object(tjc, "verify_jax_stack") as verify:
+            tjc.main()
+        verify.assert_not_called()
 
 
 if __name__ == "__main__":

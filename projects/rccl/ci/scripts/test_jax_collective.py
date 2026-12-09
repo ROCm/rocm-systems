@@ -74,9 +74,7 @@ XLA_ENV = {
     ),
 }
 
-# The packages a JAX_VERSION install puts in the venv. The plugin and PJRT
-# must be nightly ROCm builds, versioned <release>+rocm<ROCm version>: PyPI
-# publishes generic wheels under the same names without the +rocm label.
+# PyPI also publishes the plugin and PJRT; only nightly ROCm builds carry +rocm.
 JAX_STACK = ("jax", "jaxlib", "jax-rocm10-plugin", "jax-rocm10-pjrt")
 ROCM_NIGHTLY_PACKAGES = ("jax-rocm10-plugin", "jax-rocm10-pjrt")
 ROCM_SDK_PACKAGE = "rocm-sdk-core"
@@ -85,9 +83,7 @@ ROCM_SDK_PACKAGE = "rocm-sdk-core"
 # local label (rocm10.4.0a20261204): ROCm major.minor, then the build date.
 ROCM_NIGHTLY_VERSION = re.compile(r"(\d+\.\d+)\.\d+\D*(\d{8})")
 
-# A nightly build this many days old suggests the index has stopped
-# publishing it, for example because TheRock no longer builds that JAX
-# release (AICOMRCCL-3071).
+# Older than this, the nightly index has probably stopped publishing the build.
 STALE_BUILD_DAYS = 7
 
 REPORT_SUBJECT = "RCCL JAX Collective Test"
@@ -177,15 +173,10 @@ def rocm_nightly_build(version: str) -> tuple[str, date] | None:
 
 def check_jax_stack(installed: dict[str, str], jax_version: str,
                     today: date) -> tuple[list[str], list[str]]:
-    """Compare the installed JAX stack with the release the workflow pinned.
+    """Return (errors, warnings) for *installed* (package name -> version).
 
-    *installed* maps package names to installed versions. Returns (errors,
-    warnings). An error means the job would not be testing jax_version with
-    nightly ROCm plugin builds: a package is missing, at another release,
-    or is PyPI's generic plugin or PJRT wheel. A warning flags a stack that
-    still runs but deserves a look: a plugin built against a different ROCm
-    nightly than the SDK, or a build old enough that the nightly index has
-    probably stopped publishing it.
+    Errors: a package missing, at another release, or not a +rocm build.
+    Warnings: plugin and SDK from different ROCm nightlies, or a stale build.
     """
     errors: list[str] = []
     warnings: list[str] = []
@@ -235,13 +226,9 @@ def installed_versions(names: tuple[str, ...]) -> dict[str, str]:
 
 
 def verify_jax_stack(jax_version: str, today: date | None = None) -> None:
-    """Stop unless the venv holds jax_version with nightly ROCm plugin builds.
+    """Exit unless the venv holds jax_version with nightly ROCm plugin builds.
 
-    The install step pins every package, but a pin cannot tell PyPI's
-    generic jax-rocm10-plugin from the nightly build of the same release,
-    and upstream index changes have installed the wrong stack before without
-    failing anything (AICOMRCCL-3071). Reads package metadata only; nothing
-    is imported. *today* defaults to the current UTC date.
+    Reads package metadata only. *today* defaults to the current UTC date.
     """
     names = JAX_STACK + (ROCM_SDK_PACKAGE,)
     installed = installed_versions(names)
