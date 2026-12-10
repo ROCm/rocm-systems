@@ -54,6 +54,7 @@
 #include "ScopedHook.h"                              // RAII install/restore for g_loadParam et al.
 #include "fakes/dev_runtime_micro_fakes.h"           // g_devrBootstrapAllGather
 #include "fakes/env_fakes.h"                         // SetMicroEnv/SetMicroEnvAbsent/ClearMicroEnv
+#include "fakes/hier_host_fakes.h"                   // g_hostHierAllReduceEligible, g_hostHierEnsure
 #include "fakes/hip_fakes.h"                         // g_hipGetLastError
 #include "fakes/wrap_fakes.h"                        // rccl_wrap.cc's dependency seams
 #include "graph/topo.h"                              // ncclTopoSystem/ncclTopoNode (MakeCommWithArch)
@@ -510,6 +511,9 @@ TEST(WrapMicrotest, GetAlgoName_AddonValues_DistinctStrings) {
 
   ASSERT_EQ(ncclSuccess, rcclGetAlgoName(rcclAddonAlgos_t::RCCL_SYMMETRIC_TDM, &name));
   EXPECT_STREQ("SymTDM", name);
+
+  ASSERT_EQ(ncclSuccess, rcclGetAlgoName(rcclAddonAlgos_t::RCCL_HOST_HIER_ALLREDUCE, &name));
+  EXPECT_STREQ("HierAR", name);
 
   ASSERT_EQ(ncclSuccess, rcclGetAlgoName(rcclAddonAlgos_t::RCCL_CE_2SHOT, &name));
   EXPECT_STREQ("CE2", name);
@@ -1811,7 +1815,7 @@ rcclArchThresholds MakeRankScaledTable() {
   t.symTdmMinR2[ncclFuncAllGather] = 64 * kMiB;
   t.symTdmMaxR2[ncclFuncAllGather] = 128 * kMiB;
   t.symTdmMaxR2Graph[ncclFuncAllGather] = 4096 * kMiB;
-  t.symTdmCrossTrayMaxR2[ncclFuncAllGather] = 512 * kMiB;
+  t.symTdmCrossTrayMaxR2[ncclFuncAllGather] = 1024 * kMiB;
   return t;
 }
 
@@ -4806,6 +4810,127 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_TdmKernelReportsSymmetricTdmOnlyInQu
 }
 
 namespace {
+struct HostHierCalls {
+  int eligible = 0;
+  int ensure = 0;
+};
+
+// Selects a sum AllReduce of 1024 floats with host-hierarchical eligibility and
+// the child-comm build scripted. Ring is the fallback for MakeSelectComm.
+int SelectHostHier(HostHierCalls* calls, bool query, ncclResult_t ensureResult = ncclSuccess,
+                   bool graphCapturingHint = false, ncclComm* comm = nullptr, const void* sendbuff = nullptr,
+                   void* recvbuff = nullptr, bool expectRegistered = false) {
+  ScopedHook eligible(g_hostHierAllReduceEligible, [calls, expectRegistered](ncclComm*, size_t count,
+                                                                             ncclDataType_t type, ncclRedOp_t op,
+                                                                             bool registeredBuffers) {
+    calls->eligible++;
+    EXPECT_EQ(1024u, count);
+    EXPECT_EQ(ncclFloat32, type);
+    EXPECT_EQ(ncclSum, op);
+    EXPECT_EQ(expectRegistered, registeredBuffers);
+    return true;
+  });
+  ScopedHook ensure(g_hostHierEnsure, [calls, ensureResult](ncclComm*) {
+    calls->ensure++;
+    return ensureResult;
+  });
+  const bool ownComm = comm == nullptr;
+  if (ownComm) comm = MakeSelectComm();
+  rcclCollDecision decision{};
+  EXPECT_EQ(ncclSuccess, rcclSelectAllReduce(comm, sendbuff, recvbuff, /*count=*/1024, ncclFloat32, ncclSum,
+                                              /*stream=*/nullptr, query, graphCapturingHint, &decision));
+  if (ownComm) DeleteCommWithArch(comm);
+  return decision.algo;
+}
+}  // namespace
+
+// Buffers inside registered windows reach the eligibility check as registered, which auto
+// mode leaves to the symmetric and CE paths.
+TEST(WrapMicrotestIsolated, SelectAllReduce_HostHierSeesRegisteredWindows) {
+  RUN_ISOLATED_TEST("Wrap_SelectAllReduce_HostHierSeesRegisteredWindows", []() {
+    HostHierCalls calls;
+    ncclComm* comm = MakeSelectComm();
+    alignas(16) static char sendbuf[4096];
+    alignas(16) static char recvbuf[4096];
+    SymmetricTestWindows windows(comm, sendbuf, sizeof(sendbuf), recvbuf, sizeof(recvbuf));
+    SelectHostHier(&calls, /*query=*/true, ncclSuccess, /*graphCapturingHint=*/false, comm, sendbuf, recvbuf,
+                   /*expectRegistered=*/true);
+    EXPECT_EQ(1, calls.eligible);
+    DeleteCommWithArch(comm);
+  });
+}
+
+// A query reports the host-hierarchical path without building the child comms,
+// which is collective and must only happen inside a real AllReduce.
+TEST(WrapMicrotestIsolated, SelectAllReduce_HostHierQueryDoesNotSplit) {
+  RUN_ISOLATED_TEST("Wrap_SelectAllReduce_HostHierQueryDoesNotSplit", []() {
+    HostHierCalls calls;
+    EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_HOST_HIER_ALLREDUCE, SelectHostHier(&calls, /*query=*/true));
+    EXPECT_EQ(1, calls.eligible);
+    EXPECT_EQ(0, calls.ensure);
+  });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllReduce_HostHierLiveBuildsChildCommsFirst) {
+  RUN_ISOLATED_TEST("Wrap_SelectAllReduce_HostHierLiveBuildsChildCommsFirst", []() {
+    HostHierCalls calls;
+    EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_HOST_HIER_ALLREDUCE, SelectHostHier(&calls, /*query=*/false));
+    EXPECT_EQ(1, calls.ensure);
+  });
+}
+
+// A failed split leaves the call on the default path instead of failing it.
+TEST(WrapMicrotestIsolated, SelectAllReduce_HostHierFailedSplitFallsBack) {
+  RUN_ISOLATED_TEST("Wrap_SelectAllReduce_HostHierFailedSplitFallsBack", []() {
+    HostHierCalls calls;
+    EXPECT_EQ(NCCL_ALGO_RING, SelectHostHier(&calls, /*query=*/false, ncclSystemError));
+    EXPECT_EQ(1, calls.ensure);
+  });
+}
+
+// The split cannot run inside a group, so eligibility is never consulted there.
+TEST(WrapMicrotestIsolated, SelectAllReduce_HostHierSkippedInsideGroup) {
+  RUN_ISOLATED_TEST("Wrap_SelectAllReduce_HostHierSkippedInsideGroup", []() {
+    HostHierCalls calls;
+    ncclGroupDepth = 1;
+    EXPECT_EQ(NCCL_ALGO_RING, SelectHostHier(&calls, /*query=*/false));
+    ncclGroupDepth = 0;
+    EXPECT_EQ(0, calls.eligible);
+    EXPECT_EQ(0, calls.ensure);
+  });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllReduce_HostHierSkippedUnderCapture) {
+  RUN_ISOLATED_TEST("Wrap_SelectAllReduce_HostHierSkippedUnderCapture", []() {
+    HostHierCalls calls;
+    EXPECT_EQ(NCCL_ALGO_RING,
+              SelectHostHier(&calls, /*query=*/true, ncclSuccess, /*graphCapturingHint=*/true));
+    EXPECT_EQ(0, calls.eligible);
+  });
+}
+
+// Check mode, a suspended comm and a revoked comm all divert to enqueue, which
+// the host-hierarchical launch would bypass.
+TEST(WrapMicrotestIsolated, SelectAllReduce_HostHierSkippedOnEnqueueOnlyComm) {
+  RUN_ISOLATED_TEST("Wrap_SelectAllReduce_HostHierSkippedOnEnqueueOnlyComm", []() {
+    ScopedHook enqueueOnly(g_collectiveMustUseEnqueuePath, [](ncclComm*) { return true; });
+    HostHierCalls calls;
+    EXPECT_EQ(NCCL_ALGO_RING, SelectHostHier(&calls, /*query=*/false));
+    EXPECT_EQ(0, calls.eligible);
+    EXPECT_EQ(0, calls.ensure);
+  });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllReduce_HostHierSkippedWhenBackendForced) {
+  RUN_ISOLATED_TEST("Wrap_SelectAllReduce_HostHierSkippedWhenBackendForced", []() {
+    ScopedHook loadParam(g_loadParam, ParamOverride({{"RCCL_FORCE_DDA", 1}}));
+    HostHierCalls calls;
+    EXPECT_NE((int)rcclAddonAlgos_t::RCCL_HOST_HIER_ALLREDUCE, SelectHostHier(&calls, /*query=*/true));
+    EXPECT_EQ(0, calls.eligible);
+  });
+}
+
+namespace {
 // gfx950-shaped AllReduce row: symk never withdrawn, registered CE capped at 256 MiB.
 constexpr size_t kCeVsSymkRegCapBytes = 256ull * 1024 * 1024;
 constexpr size_t kCeVsSymkOverCapCount = 2 * kCeVsSymkRegCapBytes / sizeof(float);
@@ -6564,6 +6689,44 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_RegisteredRerouteLeavesOtherCallsUnc
       });
 }
 
+// The hierarchical AllReduce window applies only where the hierarchical kernel runs.
+TEST(WrapMicrotestIsolated, SelectAllReduce_HierWindowOnlyWhereHierRuns) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_HierWindowOnlyWhereHierRuns",
+      []() {
+        const int symk = (int)rcclAddonAlgos_t::RCCL_SYMMETRIC;
+        RegisteredAr ar(8);
+        ar.table_.arHierSymMinR2 = 8 * kMiB;
+        ar.table_.arHierSymMinR2MultiNode = 2 * kMiB;
+        ar.table_.arHierSymMaxR2 = kThreshUnlimited;
+        auto picksSymk = [&ar](size_t bytes, bool capturing = false, ncclDataType_t dtype = ncclFloat32) {
+          return ar.Select(bytes, capturing, /*query=*/true, ncclSum, dtype).algo == symk;
+        };
+        EXPECT_FALSE(picksSymk(64 * kMiB)) << "no hierarchical kernel: symMaxR2 withdraws symk";
+
+        ScopedHook hier(g_symkHierGroups, [](struct ncclComm*) { return 4; });
+        EXPECT_FALSE(picksSymk(8 * kMiB - 64)) << "below the single-host floor";
+        EXPECT_TRUE(picksSymk(8 * kMiB));
+        EXPECT_TRUE(picksSymk(1024 * kMiB));
+        EXPECT_TRUE(picksSymk(1024 * kMiB, /*capturing=*/true)) << "under capture";
+        EXPECT_TRUE(picksSymk(64 * kMiB, false, ncclBfloat16));
+        EXPECT_FALSE(picksSymk(64 * kMiB, false, ncclFloat16)) << "a type the hierarchical kernel lacks";
+
+        ar.comm_->topo->nHosts = 2;
+        EXPECT_FALSE(picksSymk(2 * kMiB - 64)) << "below the multi-host floor";
+        EXPECT_TRUE(picksSymk(2 * kMiB)) << "multi-host";
+        EXPECT_TRUE(picksSymk(2 * kMiB, /*capturing=*/true)) << "multi-host, under capture";
+        ar.table_.arHierSymMinR2MultiNode = 0;
+        EXPECT_FALSE(picksSymk(4 * kMiB)) << "unset keeps arHierSymMinR2";
+        ar.table_.arHierSymMinR2MultiNode = 2 * kMiB;
+
+        g_loadParam = ForceParam("RCCL_SYM_K_MIN_BYTES", 16 * kMiB);
+        EXPECT_FALSE(picksSymk(8 * kMiB)) << "RCCL_SYM_K_MIN_BYTES wins";
+        g_loadParam = ForceParam("RCCL_SYM_K_MAX_BYTES", 32 * kMiB);
+        EXPECT_FALSE(picksSymk(64 * kMiB)) << "RCCL_SYM_K_MAX_BYTES wins";
+      });
+}
+
 // The CE cap counts CE's reduce launch on the chunk ncclCeAllReduce picks, smaller than the shard when the staging
 // slot is (a resolved staging size, or before ncclCeInit, RCCL_CE_AR_STAGING_BYTES).
 TEST(WrapMicrotestIsolated, SelectAllReduce_RegisteredEagerCeCapFollowsCeChunk) {
@@ -7421,8 +7584,8 @@ TEST(WrapMicrotestIsolated, SelectAllGather_TdmWindowAtGfx1250Edges) {
         EXPECT_TRUE(picksSymk(64 * kMiB, false, true)) << "graph, symTdmMinR2";
         EXPECT_TRUE(picksSymk(4096 * kMiB, false, true)) << "graph, symTdmMaxR2Graph";
         EXPECT_FALSE(picksSymk(4096 * kMiB + 64, false, true)) << "graph, just past symTdmMaxR2Graph";
-        EXPECT_TRUE(picksSymk(512 * kMiB, true, true)) << "graph cross-tray, symTdmCrossTrayMaxR2";
-        EXPECT_FALSE(picksSymk(512 * kMiB + 64, true, true)) << "graph cross-tray, just past symTdmCrossTrayMaxR2";
+        EXPECT_TRUE(picksSymk(1024 * kMiB, true, true)) << "graph cross-tray, symTdmCrossTrayMaxR2";
+        EXPECT_FALSE(picksSymk(1024 * kMiB + 64, true, true)) << "graph cross-tray, just past symTdmCrossTrayMaxR2";
       });
 }
 

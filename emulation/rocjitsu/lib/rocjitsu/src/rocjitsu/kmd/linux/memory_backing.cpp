@@ -25,6 +25,8 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <limits>
+#include <linux/magic.h>
+#include <linux/memfd.h>
 #include <mutex>
 #include <new>
 #include <poll.h>
@@ -36,6 +38,7 @@
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <unistd.h>
@@ -1138,6 +1141,60 @@ bool kmd::is_device_memory_backing(int fd) {
   constexpr std::string_view kMemfdPrefix = "/memfd:";
   return name.starts_with(kMemfdPrefix) &&
          name.substr(kMemfdPrefix.size()).starts_with(kDeviceBackingNamePrefix);
+}
+
+std::optional<FixedMappingExtent> fixed_mapping_extent(size_t length, int flags, int fd) {
+  size_t page = static_cast<size_t>(::getpagesize());
+  bool huge = false;
+  bool temporary = false;
+  if (flags & MAP_ANONYMOUS) {
+    fd = -1;
+    if (flags & MAP_HUGETLB) {
+      // A zero size selector asks for the host's default huge page size.
+      // An empty memfd reports it without reserving any huge pages.
+      const unsigned selector = static_cast<unsigned>(flags) >> MAP_HUGE_SHIFT;
+      fd = static_cast<int>(syscall(SYS_memfd_create, "rocjitsu_hugetlb",
+                                    MFD_CLOEXEC | MFD_HUGETLB | (selector << MFD_HUGE_SHIFT)));
+      if (fd < 0) {
+        return std::nullopt;
+      }
+      temporary = true;
+    }
+  } else {
+    kmd::KeeperTokenIdentity identity;
+    if (identify(fd, identity)) {
+      if (identity.shmid >= 0) {
+        fd = -1; // The keeper's System V regions use base pages.
+      } else {
+        fd = request_reopen(fd, identity.mode, kmd::KeeperOperation::OpenFile);
+        if (fd < 0) {
+          return std::nullopt;
+        }
+        temporary = true;
+      }
+    }
+  }
+  if (fd >= 0) {
+    struct statfs fs {};
+    const int rc = ::fstatfs(fd, &fs);
+    const int error = errno;
+    if (temporary) {
+      host_close_fd(fd);
+    }
+    if (rc != 0) {
+      errno = error;
+      return std::nullopt;
+    }
+    huge = fs.f_type == HUGETLBFS_MAGIC;
+    if (huge) {
+      page = static_cast<size_t>(fs.f_bsize);
+    }
+  }
+  if (!length || !page || length > SIZE_MAX - (page - 1)) {
+    errno = EINVAL;
+    return std::nullopt;
+  }
+  return FixedMappingExtent{((length + page - 1) / page) * page, huge};
 }
 
 int stat_memory_backing(int fd, struct stat *result) {

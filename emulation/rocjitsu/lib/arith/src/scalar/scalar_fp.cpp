@@ -24,7 +24,6 @@
 #include <stdint.h>
 
 namespace {
-
 // rocjitsu lowers ADD/SUB to FMA(A, 1, +/-B) and MUL to FMA(A, B, a zero with
 // the product sign). SUB negates B before NaN selection, so a NaN B changes sign.
 template <rocjitsu::arith::Binary Op, bool Half, bool Gfx1150 = false>
@@ -135,41 +134,38 @@ int run(uint64_t flags, uint32_t mode, uint32_t *d, uint32_t a, uint32_t b) {
   return RJ_ARITH_SUCCESS;
 }
 
-// Preserve gfx12 Compatibility status around the shared numerical operation.
 // Explicit reporting modes retain their existing qualification restrictions.
 template <rocjitsu::arith::Binary Op, bool Half, bool Gfx1150 = false>
 int run_policy(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t b,
                uint32_t *status) {
   using namespace rocjitsu::arith;
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  if constexpr (Gfx1150) {
-    if (int error = prepare_gfx1150_scalar(flags)) {
-      return error;
-    }
+  if (!status && reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  if constexpr (Gfx1150) {
+    flags = gfx1150_scalar_flags(flags);
+  }
   if (int error = validate_semantics(flags)) {
     return error;
   }
-  if (reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
+  const bool report = reports_fp_status(flags);
   if (mode >> 32) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  int error = run<Op, Half, Gfx1150>(flags, uint32_t(mode), d, a, b);
-  if (error || !compatibility) {
+  const uint64_t numeric_flags = without_fp_status(flags);
+  int error = run<Op, Half, Gfx1150>(numeric_flags, uint32_t(mode), d, a, b);
+  if (error || !report) {
     return error;
   }
   if constexpr (Op == Binary::Add || Op == Binary::Sub || Op == Binary::Mul) {
     constexpr uint32_t sign = Half ? 0x8000 : 0x80000000;
     constexpr uint32_t one = Half ? 0x3c00 : 0x3f800000;
     const uint32_t c = Op == Binary::Mul ? (a ^ b) & sign : Op == Binary::Sub ? b ^ sign : b;
-    *status |= scalar_fma_causes<Half, Gfx1150>(flags, a, Op == Binary::Mul ? b : one, c, *d);
+    *status |= scalar_fma_causes<Half>(numeric_flags, a, Op == Binary::Mul ? b : one, c, *d);
   } else {
     *status |= float_compare_exceptions < Half
                    ? 16
-                   : 32 > (a, b, flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
+                   : 32 > (a, b, numeric_flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
   }
   return RJ_ARITH_SUCCESS;
 }
@@ -178,8 +174,6 @@ int run_policy(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t 
 // No FP status model is inherited for these instructions.
 template <rocjitsu::arith::Binary Op, bool Half>
 int run_gfx1250(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t b) {
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
   if (int error = rocjitsu::arith::validate(
           flags, mode, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
     return error;
@@ -187,16 +181,9 @@ int run_gfx1250(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t
   if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
-  if (compatibility) {
-    flags &= ~RJ_ARITH_FP16_OVFL;
-    if constexpr (Op == rocjitsu::arith::Binary::Add || Op == rocjitsu::arith::Binary::Sub ||
-                  Op == rocjitsu::arith::Binary::Mul) {
-      flags &= ~(RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
-    }
-  }
+
   return run<Op, Half>(flags, 0, d, a, b);
 }
-
 } // namespace
 
 // Add the operands.

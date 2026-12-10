@@ -238,6 +238,8 @@ private:
   int send_ioctl(unsigned long request, void *arg,
                  const std::function<std::shared_ptr<LinuxKfd>()> &current_local_driver = {},
                  uint32_t *export_mapping_flags = nullptr);
+  int send_ioctl_locked(unsigned long request, void *arg, uint32_t *export_mapping_flags,
+                        bool *promoted = nullptr);
   int send_mmap(void *addr, size_t length, int prot, int flags, off_t offset, int *memfd_out);
   int send_gem_va(uint32_t operation, const WithBackingFd *with_backing_fd, uint64_t drm_file_id,
                   uint64_t va_address, uint64_t offset_in_bo, uint64_t map_size,

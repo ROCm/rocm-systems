@@ -9,12 +9,11 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "util/simd_test_hooks.h"
 #include <array>
 #include <cstdint>
 #include <gtest/gtest.h>
@@ -24,15 +23,6 @@
 #include <utility>
 
 namespace rocjitsu::matrix_test {
-// Restore the test-only scalar dispatch override on scope exit.
-class ForceScalarGuard {
-public:
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(old_); }
-
-private:
-  bool old_ = util::force_scalar();
-};
-
 using Registers = std::array<std::array<uint32_t, 64>, 33>;
 // Reproduce the integer capture inputs, including legal sparse index pairs.
 inline Registers integer_input(uint32_t width, bool gfx12) {

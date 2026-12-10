@@ -70,7 +70,9 @@ ncclResult_t ncclCheckMultiRank(struct ncclComm* comm) { ::abort(); }
 void ncclCudaContextDrop(struct ncclCudaContext* cxt) { ::abort(); }
 // ncclCudaContextTrack lives in strongstream_stubs.cc (v2.31 three-argument ABI).
 ncclResult_t ncclDdaFabricCommFini(struct ncclComm* comm) { return ncclSuccess; }
-ncclResult_t ncclDdaFabricCommInit(struct ncclComm* comm) { ::abort(); }
+static ncclResult_t DefaultNcclDdaFabricCommInit(struct ncclComm*) { ::abort(); }
+std::function<ncclResult_t(struct ncclComm*)> g_ncclDdaFabricCommInit = DefaultNcclDdaFabricCommInit;
+ncclResult_t ncclDdaFabricCommInit(struct ncclComm* comm) { return g_ncclDdaFabricCommInit(comm); }
 static ncclResult_t DefaultNcclDdaIpcCommClosePeerMappings(struct ncclComm*) { return ncclSuccess; }
 std::function<ncclResult_t(struct ncclComm*)> g_ncclDdaIpcCommClosePeerMappings =
     DefaultNcclDdaIpcCommClosePeerMappings;
@@ -79,7 +81,9 @@ ncclResult_t ncclDdaIpcCommClosePeerMappings(struct ncclComm* comm) {
 }
 ncclResult_t ncclDdaIpcCommFini(struct ncclComm* comm) { return ncclSuccess; }
 ncclResult_t ncclDdaIpcCommInit(struct ncclComm* comm) { ::abort(); }
-bool ncclDdaUseFabricPath(struct ncclComm* comm) { return false; }
+static bool DefaultNcclDdaUseFabricPath(struct ncclComm*) { return false; }
+std::function<bool(struct ncclComm*)> g_ncclDdaUseFabricPath = DefaultNcclDdaUseFabricPath;
+bool ncclDdaUseFabricPath(struct ncclComm* comm) { return g_ncclDdaUseFabricPath(comm); }
 ncclResult_t ncclDevrFinalize(struct ncclComm* comm) { return ncclSuccess; }
 bool g_devrIsOneLsaTeamValue = true;
 bool ncclDevrIsOneLsaTeam(struct ncclComm*) { return g_devrIsOneLsaTeamValue; }
@@ -157,7 +161,12 @@ ncclResult_t ncclProfilerRecordProxyDiagState(int, struct ncclProxyArgs*, uint8_
   return ncclSuccess;
 }
 ncclResult_t ncclRasCommFini(const struct ncclComm* comm) { return ncclSuccess; }
-ncclResult_t ncclRunRasDiagnostics(struct ncclComm* comm) { return ncclSuccess; }
+std::function<ncclResult_t(struct ncclComm*)> g_ncclRunRasDiagnostics = [](struct ncclComm*) { return ncclSuccess; };
+ncclResult_t ncclRunRasDiagnostics(struct ncclComm* comm) { return g_ncclRunRasDiagnostics(comm); }
+std::function<void(struct ncclComm*)> g_ncclRasCommExpectDiagnostics = [](struct ncclComm*) {};
+std::function<void(const struct ncclComm*)> g_ncclRasCommWaitDiagnostics = [](const struct ncclComm*) {};
+void ncclRasCommExpectDiagnostics(struct ncclComm* comm) { g_ncclRasCommExpectDiagnostics(comm); }
+void ncclRasCommWaitDiagnostics(const struct ncclComm* comm) { g_ncclRasCommWaitDiagnostics(comm); }
 ncclResult_t ncclRunDiagnostics(struct ncclComm* comm) { return ncclSuccess; }
 ncclResult_t ncclRegCleanup(struct ncclComm* comm) { return ncclSuccess; }
 ncclResult_t ncclRmaInit(struct ncclComm* comm) { return ncclSuccess; }
@@ -289,7 +298,12 @@ void ResetNcclStubs() {
   g_ncclCommDestroy = DefaultNcclCommDestroy;
   g_ncclCommSplit = DefaultNcclCommSplit;
   g_collTraceDestroy = DefaultCollTraceDestroy;
+  g_ncclRunRasDiagnostics = [](struct ncclComm*) { return ncclSuccess; };
+  g_ncclRasCommExpectDiagnostics = [](struct ncclComm*) {};
+  g_ncclRasCommWaitDiagnostics = [](const struct ncclComm*) {};
   g_ncclDdaIpcCommClosePeerMappings = DefaultNcclDdaIpcCommClosePeerMappings;
+  g_ncclDdaFabricCommInit = DefaultNcclDdaFabricCommInit;
+  g_ncclDdaUseFabricPath = DefaultNcclDdaUseFabricPath;
   g_ncclProfilerThreadDestroy = DefaultNcclProfilerThreadDestroy;
   g_ncclProfilerPluginFinalize = DefaultNcclProfilerPluginFinalize;
   g_ncclTunerPluginUnload = DefaultNcclTunerPluginUnload;

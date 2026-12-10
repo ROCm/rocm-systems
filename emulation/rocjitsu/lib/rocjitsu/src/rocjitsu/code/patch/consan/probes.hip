@@ -85,7 +85,7 @@ static __device__ __attribute__((always_inline)) u64 effective_address(u32 addre
   return relative + static_cast<int>(uniform(immediate));
 }
 
-template <bool Transpose, bool ScalarBase = false, bool SampleCells = false>
+template <bool Transpose, bool ScalarBase = false, bool SampleCells = false, bool Tensor = false>
 static __device__ __attribute__((always_inline)) void
 record_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 site,
               u32 address, u32 immediate, u32 mask_low, u32 mask_high, u32 width, u32 access_flags,
@@ -175,7 +175,9 @@ record_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, 
         record[wire::kRecordAnchorExec / 4] = u32(anchor_exec);
         record[wire::kRecordAnchorExec / 4 + 1] = u32(anchor_exec >> 32);
       }
-      const u32 mask_kind = Transpose ? wire::kExactTransposeRequestMask : wire::kExactGuestMask;
+      constexpr u32 mask_kind = Tensor      ? wire::kTensorSampleMask
+                                : Transpose ? wire::kExactTransposeRequestMask
+                                            : wire::kExactGuestMask;
       record[wire::kRecordFlags / 4] = mask_kind | (offset >> 32 ? 2u : 0u);
       publish(record + wire::kRecordCommit / 4, wire::kAccessCommitted);
     }
@@ -219,6 +221,64 @@ __device__ auto rj_consan_sampled_access_keepalive = &rj_consan_sampled_access;
 __device__ auto rj_consan_sampled_transpose_keepalive = &rj_consan_sampled_transpose;
 
 #if defined(__gfx1250__)
+static __device__ __attribute__((always_inline)) void
+record_tensor(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 site,
+              u32 descriptor, u32 base, u32 control, u32 tile0, u32 higher_tiles, u32 access_flags,
+              u32 cell_mask, u32 cell_offset, u32 bound) {
+  GlobalWords dispatch = context(low, high);
+  if (excluded(dispatch, workgroup) || !(uniform(descriptor) & 3u))
+    return;
+  const u32 wave = uniform(first_workitem) / CONSAN_PROBE_WAVE_SIZE;
+  GlobalWords output = row(dispatch, wave, stride, workgroup);
+  const u32 count = uniform(tile0) >> 16;
+  const u32 width = 1u << ((uniform(control) >> 16) & 3u);
+  const u32 extent = uniform(dispatch[wire::kContextGroupBytes / 4]);
+  const u32 valid_count = count < bound ? count : bound;
+  const bool layout = (uniform(descriptor) & 0x80000003u) == 1u &&
+                      !(uniform(control) & (7u << 18)) && !uniform(higher_tiles);
+  const bool fits = uniform(base) <= extent && valid_count * width <= extent - uniform(base);
+  const u32 status = !layout      ? wire::kTensorUnsupportedLayout
+                     : !valid_count ? 0u
+                     : fits         ? wire::kTensorSampled
+                                    : wire::kTensorOutOfBounds;
+  if (lane_id() == 0)
+    output[wire::kRowTensorStatus / 4] |= status;
+  if (status != wire::kTensorSampled)
+    return;
+  const u32 serial_lo = uniform(dispatch[wire::kContextSerial / 4]);
+  const u32 serial_hi = uniform(dispatch[wire::kContextSerial / 4 + 1]);
+  const u32 phase = uniform(output[wire::kRowFinalPhase / 4]);
+  // Mix the dispatch and workgroup separately to decorrelate from workgroup
+  // selection. Mix the wave before XORing the lane to avoid permuting the same
+  // 32 samples across neighboring waves.
+  const u32 seed = (serial_lo * 0x9e3779b9u) ^ (serial_hi * 0x7feb352du) ^
+                   (uniform(workgroup) * 0x165667b1u) ^ (wave * 0xc2b2ae35u) ^
+                   (uniform(site) * 0x85ebca6bu) ^ (phase * 0x27d4eb2fu);
+  u32 hash = (seed ^ lane_id()) * 0x9e3779b9u;
+  hash ^= hash >> 16;
+  const u32 index = (u64{hash} * count) >> 32;
+  const u32 valid_samples = count <= bound ? ~0u : __builtin_amdgcn_ballot_w32(index < bound);
+  record_access<false, false, true, true>(low, high, first_workitem, stride, workgroup, site,
+                                         uniform(base) + index * width, 0, valid_samples, 0, width,
+                                         access_flags, 0, 1, cell_mask, cell_offset);
+}
+extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
+rj_consan_tensor_load(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 site,
+                      u32 descriptor, u32 base, u32 control, u32 tile0, u32 higher_tiles,
+                      u32 access_flags, u32 cell_mask, u32 cell_offset) {
+  record_tensor(low, high, first_workitem, stride, workgroup, site, descriptor, base, control,
+                tile0, higher_tiles, access_flags, cell_mask, cell_offset, ~0u);
+}
+__device__ auto rj_consan_tensor_load_keepalive = &rj_consan_tensor_load;
+extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
+rj_consan_tensor_store(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 site,
+                       u32 descriptor, u32 base, u32 control, u32 tile0, u32 higher_tiles,
+                       u32 access_flags, u32 cell_mask, u32 cell_offset, u32 dim_low, u32 dim_high) {
+  const u32 bound = (uniform(dim_low) >> 16) | (uniform(dim_high) << 16);
+  record_tensor(low, high, first_workitem, stride, workgroup, site, descriptor, base, control,
+                tile0, higher_tiles, access_flags, cell_mask, cell_offset, bound);
+}
+__device__ auto rj_consan_tensor_store_keepalive = &rj_consan_tensor_store;
 extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
 rj_consan_flat_scalar(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 site,
                       u32 address, u32 immediate, u32 mask_low, u32 mask_high, u32 width,

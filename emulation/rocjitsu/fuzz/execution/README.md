@@ -20,8 +20,7 @@ An input has three parts:
   Bits 6 and 7 select the host backend: 0 uses the best available CPU tier,
   1 forces scalar execution, 2 caps rj-arith at x86-64-v3, and 3 caps it at
   x86-64-v4. CPU and OS detection and the compiled backend set determine the
-  effective tier. Legacy SIMD uses the build's native vector width unless
-  scalar execution is requested or `RJ_FORCE_SCALAR` is set.
+  effective backend.
   The backend selectors, wait checking, and cache routing can be changed on
   replay while preserving the initial register and memory state.
   Execution can diverge once the memory paths see different cache state.
@@ -37,8 +36,7 @@ header fields during focused replay without changing the saved input. Pin a
 CDNA5 target to generate the WMMA prefixes. These inputs use the semantics
 supported by the prefixed instructions and request full EXEC so an async
 override preserves their guest state. The replay JSON reports the
-effective arithmetic semantics and CPU tier and whether scalar execution was
-forced. Replay on the same build and CPU to reproduce that backend.
+effective arithmetic semantics and CPU tier. Replay on the same build and CPU to reproduce that backend.
 
 `--random` mixes arbitrary bytes, streams assembled from generated target
 encodings, and bounded generated kernels. The kernel generator independently

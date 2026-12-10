@@ -72,6 +72,7 @@ function(rj_configure_cli target)
             simdojo
             rocjitsu_vm
             rocjitsu_vm_amdgpu
+            rocjitsu_cu_execution
             # Plugin loader: rj_vm_load_plugins() dlopen()s plugin modules in
             # daemon mode.
             rocjitsu_plugin_loader

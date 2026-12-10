@@ -102,6 +102,10 @@ struct rcclArchThresholds {
   // these replace symMinR2 / symMaxR2 / symMaxR2Graph for AllGather. 0 = no hierarchical window.
   size_t agHierSymMinR2;
   size_t agHierSymMaxR2;
+  // The same for the hierarchical AllReduce. MultiNode applies when nHosts > 1; 0 = same as arHierSymMinR2.
+  size_t arHierSymMinR2;
+  size_t arHierSymMinR2MultiNode;
+  size_t arHierSymMaxR2;
   // AllReduce only, eager R2, in elements per rank: symk runs up to
   // max(symMaxR2[AllReduce], min(nRanks x this x the type size, arSymMaxR2MaxBytes)) on comms of at least
   // arSymMaxR2MinRanks ranks, since the symk / Ring crossover grows with the comm and follows the element count.
@@ -288,6 +292,13 @@ inline bool rcclRsSmallComm(const rcclArchThresholds* t, int nRanks) {
 inline bool rcclDdaLargeComm(const rcclArchThresholds* t, int nRanks) {
   return t != nullptr && t->ddaLargeCommMinRanks > 0 && t->rankScaledMinRanks > 0 &&
          nRanks >= t->rankScaledMinRanks && nRanks >= t->ddaLargeCommMinRanks && nRanks <= t->ddaLargeCommMaxRanks;
+}
+
+// Smallest AllReduce the hierarchical kernel takes over from the flat symmetric kernels, or 0 where the table
+// has no such window.
+inline size_t rcclArHierSymMinR2(const rcclArchThresholds* t, bool multiHost) {
+  if (t == nullptr) return 0;
+  return multiHost && t->arHierSymMinR2MultiNode != 0 ? t->arHierSymMinR2MultiNode : t->arHierSymMinR2;
 }
 
 const rcclArchThresholds* rcclGetArchThresholds(const char* gcn,

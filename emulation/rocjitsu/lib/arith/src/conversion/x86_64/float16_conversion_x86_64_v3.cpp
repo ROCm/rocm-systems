@@ -128,8 +128,7 @@ void float16_conversion_x86_64_v3(Float16Format format, Float16Conversion op, ui
   bool flush_in = flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   const uint32_t effective_mode = uint32_t(rdna3_output_modifiers(flags, mode));
   const auto output = sdwa_output_policy(flags, effective_mode);
-  const bool legacy_sdwa_widen =
-      (mode & RJ_ARITH_CVT_SDWA) && (!gfx950 || (effective_mode & RJ_ARITH_ALU_OMOD_MASK) != 0);
+  const bool legacy_sdwa_widen = (mode & RJ_ARITH_CVT_SDWA) && !gfx950;
   using V = conversion_simd::Lanes<32>;
   for (int lane = 0; lane < 32; lane += 8) {
     auto av = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane));

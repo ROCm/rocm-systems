@@ -686,8 +686,9 @@ rsmi_status_t rsmi_dev_ecc_count_get(uint32_t dv_ind, rsmi_gpu_block_t block,
   DEVICE_MUTEX
 
   ret = GetDevValueVec(type, dv_ind, &val_vec);
-  if (val_vec.size() < 2) ret = RSMI_STATUS_FILE_ERROR;
-
+  if (ret == RSMI_STATUS_SUCCESS && val_vec.size() < 2) {
+    ret = RSMI_STATUS_UNEXPECTED_DATA;
+  }
   if (ret != RSMI_STATUS_SUCCESS) {
     if (ret == RSMI_STATUS_FILE_ERROR) {
       ss << __PRETTY_FUNCTION__ << " | ======= end ======="
@@ -1088,13 +1089,20 @@ rsmi_status_t rsmi_dev_pcie_slot_type_get(uint32_t dv_ind, rsmi_pcie_slot_type_t
   int ret = dev->readDevInfo(amd::smi::kDevBoardInfo, "type", value);
   if (ret != 0) return RSMI_STATUS_NOT_SUPPORTED;
 
-  *type = RSMI_PCIE_SLOT_PCIE;
-  if (value.compare("oam") == 0)
+  if (value.compare("oam") == 0) {
     *type = RSMI_PCIE_SLOT_OAM;
-  else if (value.compare("cem") == 0)
+  } else if (value.compare("cem") == 0) {
     *type = RSMI_PCIE_SLOT_CEM;
-  else if (value.compare("unknown") == 0)
+  } else if (value.compare("eam") == 0) {
+    *type = RSMI_PCIE_SLOT_EAM;
+  } else if (value.compare("unknown") == 0) {
     *type = RSMI_PCIE_SLOT_UNKNOWN;
+  } else {
+    // A board type newer than this library
+    ss << __PRETTY_FUNCTION__ << " | unrecognized board type: " << value;
+    LOG_INFO(ss);
+    *type = RSMI_PCIE_SLOT_UNKNOWN;
+  }
   return RSMI_STATUS_SUCCESS;
 
   CATCH

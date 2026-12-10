@@ -61,14 +61,14 @@ TEST(Cpu, SharedEnumerationHelpers) {
   std::vector<uint64_t> supported = rocjitsu::arith::test::supported_cpu_levels();
   ASSERT_FALSE(supported.empty());
   EXPECT_EQ(supported.front(), RJ_CPU_BASELINE);
-  uint64_t detected = rj_cpu_init_flags();
+  uint64_t detected = rj_cpu_init_flags(nullptr);
   EXPECT_EQ(supported.back() & RJ_CPU_LEVEL_MASK, detected & RJ_CPU_LEVEL_MASK);
   for (uint64_t level : supported) {
     EXPECT_EQ(level & ~RJ_CPU_LEVEL_MASK, 0U);
     EXPECT_TRUE(rocjitsu::arith::test::cpu_level_supported(level, detected | RJ_CPU_FEATURES_MASK));
   }
   const auto semantics = rocjitsu::arith::test::semantics_modes();
-  ASSERT_EQ(semantics.size(), 5U);
+  ASSERT_EQ(semantics.size(), 4U);
   EXPECT_EQ(semantics.front(), RJ_ARITH_SEMANTICS_LOOSE);
-  EXPECT_EQ(semantics.back(), RJ_ARITH_SEMANTICS_COMPATIBILITY);
+  EXPECT_EQ(semantics.back(), RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
 }

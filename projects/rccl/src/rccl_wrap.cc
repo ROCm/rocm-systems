@@ -48,6 +48,7 @@ THE SOFTWARE.
 #include "algorithms/dda/dda_ll_region.h"
 #include "algorithms/gin/gin_alltoall.h"
 #include "group.h"
+#include "hier_host.h"
 #include "sym_kernels.h"
 #include "dev_runtime.h"
 #include "strongstream.h"
@@ -1135,6 +1136,9 @@ ncclResult_t rcclGetAlgoName(int algo, const char** algoName) {
     case rcclAddonAlgos_t::RCCL_AG_GIN_SDMA:
       *algoName = "AG-GIN";
       break;
+    case rcclAddonAlgos_t::RCCL_HOST_HIER_ALLREDUCE:
+      *algoName = "HierAR";
+      break;
     default:
       WARN("Invalid algorithm value: %d", algo);
       return ncclInvalidArgument;
@@ -1223,6 +1227,24 @@ inline size_t rcclAgSymMaxR2Cap(struct ncclComm* comm, const rcclArchThresholds*
 inline size_t rcclAgSymMinR2Cap(struct ncclComm* comm, const rcclArchThresholds* table) {
   if (rcclParamSymKMinBytes() < 0 && rcclAgHierSymWindow(comm, table)) return table->agHierSymMinR2;
   return rcclSymMinR2CapTab(table, ncclFuncAllGather);
+}
+
+// The same for the hierarchical AllReduce, which is built for fp32 and bf16 only.
+inline bool rcclArHierSymWindow(struct ncclComm* comm, const rcclArchThresholds* table, ncclDataType_t datatype) {
+  return table != nullptr && table->arHierSymMinR2 != 0 && ncclSymkHierGroups(comm) > 0 &&
+         (datatype == ncclFloat32 || datatype == ncclBfloat16);
+}
+inline size_t rcclArSymMaxR2Cap(struct ncclComm* comm, const rcclArchThresholds* table, ncclDataType_t datatype,
+                                bool graphMode) {
+  if (rcclParamSymKMaxBytes() < 0 && rcclArHierSymWindow(comm, table, datatype)) return table->arHierSymMaxR2;
+  return rcclArSymMaxR2CapTab(table, graphMode, comm != nullptr ? comm->nRanks : 0, datatype);
+}
+// topo->nHosts, not nNodes: under MNNVL a multi-host comm has nNodes == 1.
+inline size_t rcclArSymMinR2Cap(struct ncclComm* comm, const rcclArchThresholds* table, ncclDataType_t datatype) {
+  if (rcclParamSymKMinBytes() < 0 && rcclArHierSymWindow(comm, table, datatype)) {
+    return rcclArHierSymMinR2(table, comm->topo->nHosts > 1);
+  }
+  return rcclSymMinR2CapTab(table, ncclFuncAllReduce);
 }
 
 // True when totalBytes is in the TDM window. RCCL_SYM_K_MIN_BYTES / RCCL_SYM_K_MAX_BYTES narrow it.
@@ -1477,7 +1499,7 @@ bool rcclDdaArRegEagerShardFits(const ncclComm* comm, size_t bytes) {
   return rcclDdaArRegEagerShardFitsTab(extAlgoArchTable(comm), comm != nullptr ? comm->nRanks : 0, bytes);
 }
 size_t rcclArSymMaxR2Cap(const ncclComm* comm, bool graphMode, ncclDataType_t datatype) {
-  return rcclArSymMaxR2CapTab(extAlgoArchTable(comm), graphMode, comm != nullptr ? comm->nRanks : 0, datatype);
+  return rcclArSymMaxR2Cap(const_cast<ncclComm*>(comm), extAlgoArchTable(comm), datatype, graphMode);
 }
 size_t rcclCeArRegMaxBytes(const ncclComm* comm) {
   return rcclCeRegMaxTab(extAlgoArchTable(comm), ncclFuncAllReduce);
@@ -2193,14 +2215,27 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
     }
   #endif
 
-    // Symmetric-window lookup hoisted ahead of the symk signals: winRegType is needed
-    // for the symMaxR2 gate below, and the lookup is unconditional regardless, so
-    // pulling it up eliminates the redundant ncclDevrFindWindow inside
-    // isSymmetricKernelRequested when symk turns out to be requested.
+    // Symmetric-window lookup hoisted ahead of the host-hierarchical and symk signals:
+    // winRegType is needed for the symMaxR2 gate below, and the lookup is
+    // unconditional regardless, so pulling it up eliminates the redundant
+    // ncclDevrFindWindow inside isSymmetricKernelRequested when symk turns out to be
+    // requested.
     struct ncclDevrWindow* sendWin = nullptr;
     struct ncclDevrWindow* recvWin = nullptr;
     ncclDevrFindWindow(comm, sendbuff, &sendWin);
     ncclDevrFindWindow(comm, recvbuff, &recvWin);
+
+    // Host-hierarchical AllReduce. The first live call splits the comm, which is
+    // collective and blocking, so the context gates must agree on every rank.
+    // A failed split falls through to the paths below and is not retried.
+    if (ncclGroupDepth == 0 && !ceCapturing && !rcclCollectiveMustUseEnqueuePath(comm) &&
+        rcclAllReducePreferredBackends(comm) == RCCL_BACKEND_ALL &&
+        rcclHostHierAllReduceEligible(comm, count, datatype, op, sendWin != nullptr || recvWin != nullptr) &&
+        (query || rcclHostHierEnsure(comm) == ncclSuccess)) {
+      decision->algo = RCCL_HOST_HIER_ALLREDUCE;
+      return rcclSelectDone("AR", query, decision);
+    }
+
     const bool hasSysmemSegment =
       ncclDevrWindowHasSysmemSegment(sendWin) || ncclDevrWindowHasSysmemSegment(recvWin);
     ncclSymRegType_t winRegType;
@@ -2219,8 +2254,8 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
     // recvRegistered is not needed here: isSymmetricKernelRequestedWin requires
     // both windows to carry NCCL_WIN_COLL_SYMMETRIC, so symkRequested=true already
     // implies recv is registered; when symkRequested=false suppression is moot.
-    const size_t symMaxR2 = rcclArSymMaxR2CapTab(archTable, ceCapturing, comm->nRanks, datatype);
-    const size_t symMinR2 = rcclSymMinR2CapTab(archTable, ncclFuncAllReduce);
+    const size_t symMaxR2 = rcclArSymMaxR2Cap(comm, archTable, datatype, ceCapturing);
+    const size_t symMinR2 = rcclArSymMinR2Cap(comm, archTable, datatype);
     const bool symSuppressedByMax = msgBytes > symMaxR2;
     const bool symSuppressedByMin = symMinR2 > 0 && msgBytes < symMinR2;
     const bool symkRequested =
