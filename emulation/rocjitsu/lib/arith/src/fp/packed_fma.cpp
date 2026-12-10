@@ -11,11 +11,11 @@
 #include "common/validation.h"
 #include "fp/half_fma_scalar.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
 namespace {
-
 static const uint64_t fp_flags = rocjitsu::arith::kFmaGuestFpFlags;
 
 // Evaluate paired FP16 fused multiply-adds for the selected lanes. Reject invalid controls
@@ -50,7 +50,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_t
   if (exec_mask == 0) {
     return RJ_ARITH_SUCCESS;
   }
-  // Loose uses host nearest rounding; strict and Compatibility retain guest ROUND.
+  // Loose uses host nearest rounding.
   if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_LOOSE) {
     flags &= ~RJ_ARITH_FP_ROUND_MASK;
   }
@@ -64,7 +64,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_t
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if ((rocjitsu::arith::is_exact(flags) || (flags & RJ_ARITH_FP_ROUND_MASK)) &&
-      rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+      rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::packed_fma_exact_x86_64_v4(flags, exec_mask, modes, d[0], a[0], b[0], c[0],
                                                 excp_flag_user, Rdna3);
     return RJ_ARITH_SUCCESS;
@@ -72,7 +72,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_t
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if ((rocjitsu::arith::is_exact(flags) || (flags & RJ_ARITH_FP_ROUND_MASK)) &&
-      rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3) &&
+      rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3) &&
       rocjitsu::arith::packed_fma_exact_x86_64_v3(flags, exec_mask, modes, d[0], a[0], b[0], c[0],
                                                   excp_flag_user, Rdna3)) {
     return RJ_ARITH_SUCCESS;
@@ -80,7 +80,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_t
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (!rocjitsu::arith::is_exact(flags) && !(flags & RJ_ARITH_FP_ROUND_MASK) &&
-      rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+      rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::packed_fma_x86_64_v4<Accumulate>(flags, exec_mask, instruction_flags, d[0],
                                                       a[0], b[0], c[0]);
     return RJ_ARITH_SUCCESS;
@@ -89,7 +89,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_t
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   bool exact = rocjitsu::arith::is_exact(flags);
   if (!exact && !(flags & RJ_ARITH_FP_ROUND_MASK) &&
-      rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+      rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::packed_fma_x86_64_v3<Accumulate>(flags, exec_mask, instruction_flags, d[0],
                                                       a[0], b[0], c[0]);
     return RJ_ARITH_SUCCESS;
@@ -156,7 +156,6 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint32_t instruction_flags, u
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Compute fused A*B+C with packed elements for selected lanes.
@@ -166,8 +165,6 @@ int rj_arith_v_pk_fma_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, const uint32_t *const *c,
                                     uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -183,8 +180,6 @@ int rj_arith_v_pk_fma_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t
 int rj_arith_v_pk_fmac_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -201,8 +196,6 @@ int rj_arith_v_pk_fma_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, const uint32_t *const *c,
                                     uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -218,8 +211,6 @@ int rj_arith_v_pk_fma_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t
 int rj_arith_v_pk_fmac_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -235,8 +226,6 @@ int rj_arith_v_pk_fma_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instr
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, const uint32_t *const *c,
                               uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -251,8 +240,6 @@ int rj_arith_v_pk_fma_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instr
 int rj_arith_v_pk_fmac_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -268,8 +255,6 @@ int rj_arith_v_pk_fma_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instr
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, const uint32_t *const *c,
                               uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -284,8 +269,6 @@ int rj_arith_v_pk_fma_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instr
 int rj_arith_v_pk_fmac_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -301,12 +284,10 @@ int rj_arith_v_pk_fmac_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *trapsts) {
-  // Inherited Compatibility arithmetic is not CDNA empirical qualification.
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -322,12 +303,10 @@ int rj_arith_v_pk_fmac_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *trapsts) {
-  // Inherited Compatibility arithmetic is not CDNA empirical qualification.
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -356,9 +335,8 @@ int rj_arith_v_pk_fmac_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *trapsts) {
   const bool requested_mode2 =
-      (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+      (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -380,9 +358,8 @@ int rj_arith_v_pk_fmac_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *trapsts) {
   const bool requested_mode2 =
-      (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+      (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

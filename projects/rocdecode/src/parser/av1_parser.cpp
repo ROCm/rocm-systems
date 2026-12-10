@@ -263,13 +263,15 @@ ParserResult Av1VideoParser::NotifyNewSequence(Av1SequenceHeader *p_seq_header, 
 
     video_format_params_.display_area.left = 0;
     video_format_params_.display_area.top = 0;
-    video_format_params_.display_area.right = p_frame_header->render_size.render_width;
-    video_format_params_.display_area.bottom = p_frame_header->render_size.render_height;
+    // 5.9.6: the render size is a hint and is not bounded by the frame size.
+    video_format_params_.display_area.right = std::min(p_frame_header->render_size.render_width, pic_width_);
+    video_format_params_.display_area.bottom = std::min(p_frame_header->render_size.render_height, pic_height_);
     video_format_params_.bitrate = 0;
 
-    // Display aspect ratio
-    int disp_width = (video_format_params_.display_area.right - video_format_params_.display_area.left);
-    int disp_height = (video_format_params_.display_area.bottom - video_format_params_.display_area.top);
+    // Display aspect ratio. 6.8.6: the render size is the intended display size, so it gives the
+    // ratio even where the rectangle above is bounded by the coded size.
+    int disp_width = p_frame_header->render_size.render_width;
+    int disp_height = p_frame_header->render_size.render_height;
     int gcd = std::gcd(disp_width, disp_height); // greatest common divisor
     if (gcd) {
         video_format_params_.display_aspect_ratio.x = disp_width / gcd;
@@ -771,6 +773,10 @@ ParserResult Av1VideoParser::ParseObuHeader(const uint8_t *p_stream, size_t size
             ErrorLog(g_rocdec_logger, "Syntax error: extension_header_reserved_3bits must be set to 0.");
             return PARSER_INVALID_ARG;
         }
+    } else {
+        // 6.2.3: both are inferred to be 0 when the extension header is absent.
+        obu_header_.temporal_id = 0;
+        obu_header_.spatial_id = 0;
     }
     return PARSER_OK;
 }
@@ -882,10 +888,6 @@ ParserResult Av1VideoParser::ParseSequenceHeaderObu(uint8_t *p_stream, size_t si
                         return PARSER_WRONG_STATE;
                     }
                 }
-            }
-            if (p_seq_header->operating_point_idc[i] && obu_header_.obu_extension_flag != 1) {
-                ErrorLog(g_rocdec_logger, "When operating_point_idc is not 0, obu_extension_flag is required to be 1.");
-                return PARSER_WRONG_STATE;
             }
             p_seq_header->seq_level_idx[i] = Parser::ReadBits(p_stream, offset, 5);
             if (p_seq_header->seq_level_idx[i] > 7) {
@@ -1154,8 +1156,8 @@ ParserResult Av1VideoParser::ParseUncompressedHeader(uint8_t *p_stream, size_t s
             for (int op_num = 0; op_num <= p_seq_header->operating_points_cnt_minus_1; op_num++) {
                 if (p_seq_header->decoder_model_present_for_this_op[op_num]) {
                     uint32_t op_pt_idc = p_seq_header->operating_point_idc[op_num];
-                    uint32_t in_temporal_layer = (op_pt_idc >> temporal_id_) & 1;
-                    uint32_t in_spatial_layer = (op_pt_idc >> (spatial_id_ + 8)) & 1;
+                    uint32_t in_temporal_layer = (op_pt_idc >> obu_header_.temporal_id) & 1;
+                    uint32_t in_spatial_layer = (op_pt_idc >> (obu_header_.spatial_id + 8)) & 1;
                     if (op_pt_idc == 0 || (in_temporal_layer && in_spatial_layer)) {
                         p_frame_header->buffer_removal_time[op_num] = Parser::ReadBits(p_stream, offset, p_seq_header->decoder_model_info.buffer_removal_time_length_minus_1 + 1);
                     }
@@ -1416,6 +1418,7 @@ ParserResult Av1VideoParser::ParseTileGroupObu(uint8_t *p_stream, size_t size) {
     }
 
     header_bytes = ((offset + 7) >> 3);
+    CHECK_ALLOWED_MAX("Tile group header bytes", header_bytes, tg_size);
     p_tg_buf += header_bytes;
     tg_size -= header_bytes;
     for (int tile_num = p_tile_group->tg_start; tile_num <= p_tile_group->tg_end; tile_num++) {
@@ -1431,8 +1434,9 @@ ParserResult Av1VideoParser::ParseTileGroupObu(uint8_t *p_stream, size_t size) {
             p_tile_group->tile_data_info[tile_num].tile_offset = p_tg_buf - p_tile_group->buffer_ptr;
         } else {
             uint32_t tile_size_bytes = p_frame_header->tile_info.tile_size_bytes_minus_1 + 1;
+            CHECK_ALLOWED_MAX("Tile size bytes", tile_size_bytes, tg_size);
             uint32_t tile_size = ReadLeBytes(p_tg_buf, tile_size_bytes) + 1;
-            CHECK_ALLOWED_MAX("Tile size", tile_size, tg_size);
+            CHECK_ALLOWED_MAX("Tile size", tile_size, tg_size - tile_size_bytes);
             p_tile_group->tile_data_info[tile_num].tile_size = tile_size;
             p_tile_group->tile_data_info[tile_num].tile_offset = p_tg_buf + tile_size_bytes - p_tile_group->buffer_ptr;
             tg_size -= tile_size + tile_size_bytes;

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "rocjitsu/vm/amdgpu/vgpr_writeback.h"
+#include "rocjitsu/vm/amdgpu/cu/vgpr_writeback.h"
 
 #include <gtest/gtest.h>
 
@@ -106,7 +106,7 @@ template <wb::DstFormat F> void check_write_back_format(std::mt19937_64 &rng) {
     run(scalar, std::integral_constant<wb::Isa, wb::Isa::scalar>{});
     ASSERT_EQ(scalar, expected) << "scalar elem_size " << unsigned(F.elem_size) << " x"
                                 << unsigned(F.num_elems) << " iteration " << iteration;
-#if RJ_HOST_HAS_AVX2
+#if defined(__AVX2__)
     run(avx2, std::integral_constant<wb::Isa, wb::Isa::avx2>{});
     ASSERT_EQ(avx2, expected) << "avx2 elem_size " << unsigned(F.elem_size) << " x"
                               << unsigned(F.num_elems) << " iteration " << iteration;
@@ -226,6 +226,81 @@ TEST(VgprWritebackTest, RuntimeFormatsMatchTheRoutedPerLaneLoop) {
         }
   // Whole dwords up to b128, loads and atomics, and every narrow form.
   EXPECT_GT(taken, 100u);
+}
+
+// The full-wave b32 single-memcpy fast path must match the per-lane reference,
+// both ISA implementations, and complementary partial-mask writes, while
+// leaving surrounding VGPRs and multi-dword paths unaffected.
+TEST(VgprWritebackTest, FullWaveB32FastPathMatchesPartialAndMultiDwordPaths) {
+  std::mt19937_64 rng(0xb32f4570);
+  constexpr wb::DstFormat kB32{.elem_size = 4, .num_elems = 1};
+  for (const uint32_t wave : {32u, 64u}) {
+    const uint64_t full = wb::prefix(wave);
+    std::vector<uint8_t> response(size_t{wave} * 4);
+    for (auto &b : response)
+      b = static_cast<uint8_t>(rng());
+    const uint8_t *upper = wave == 64 ? response.data() + 32 * 4 : response.data();
+    const uint8_t *groups[4] = {response.data(), response.data() + 16 * 4, upper, upper + 16 * 4};
+
+    std::vector<uint32_t> before(3 * 64);
+    for (auto &dword : before)
+      dword = static_cast<uint32_t>(rng());
+
+    std::vector<uint32_t> expected = before;
+    reference_write_back<kB32>(expected.data() + 64, false, full, groups);
+
+    std::vector<uint32_t> full_fast = before;
+    uint8_t *fast_dst[1] = {reinterpret_cast<uint8_t *>(full_fast.data() + 64)};
+    wb::write_back(kB32, fast_dst, false, wave, full, response.data());
+    ASSERT_EQ(full_fast, expected) << "full-wave b32 fast path wave " << wave;
+
+    std::vector<uint32_t> scalar = before;
+    uint8_t *scalar_dst[1] = {reinterpret_cast<uint8_t *>(scalar.data() + 64)};
+    wb::write_back_as<kB32, wb::Isa::scalar>(scalar_dst, false, wave, full, groups);
+    ASSERT_EQ(scalar, expected) << "scalar b32 wave " << wave;
+
+#if defined(__AVX2__)
+    std::vector<uint32_t> avx2 = before;
+    uint8_t *avx2_dst[1] = {reinterpret_cast<uint8_t *>(avx2.data() + 64)};
+    wb::write_back_as<kB32, wb::Isa::avx2>(avx2_dst, false, wave, full, groups);
+    ASSERT_EQ(avx2, expected) << "avx2 b32 wave " << wave;
+#endif
+
+    // Complementary partial masks (sparse + masked AVX2/chunks) must assemble
+    // to the same register contents as the full-wave fast path.
+    for (const uint64_t split :
+         {uint64_t{0x5555'5555'5555'5555ull}, uint64_t{0x0000'FFFF'0000'FFFFull},
+          uint64_t{0x3ull} | (uint64_t{1} << (wave - 1))}) {
+      const uint64_t part_a = split & full;
+      const uint64_t part_b = (~split) & full;
+      std::vector<uint32_t> stitched = before;
+      uint8_t *stitched_dst[1] = {reinterpret_cast<uint8_t *>(stitched.data() + 64)};
+      wb::write_back(kB32, stitched_dst, false, wave, part_a, response.data());
+      wb::write_back(kB32, stitched_dst, false, wave, part_b, response.data());
+      ASSERT_EQ(stitched, full_fast) << "stitched partial b32 wave " << wave;
+    }
+
+    // Full-wave multi-dword paths (b64, b96, b128) via write_back must also
+    // match the routed per-lane reference.
+    for (const uint8_t num_elems : {uint8_t{2}, uint8_t{3}, uint8_t{4}}) {
+      const wb::DstFormat fmt{.elem_size = 4, .num_elems = num_elems};
+      const uint32_t stride = 4u * num_elems;
+      std::vector<uint8_t> multi_resp(size_t{wave} * stride);
+      for (auto &b : multi_resp)
+        b = static_cast<uint8_t>(rng());
+      std::vector<uint32_t> multi_before((num_elems + 2) * 64);
+      for (auto &dword : multi_before)
+        dword = static_cast<uint32_t>(rng());
+      std::vector<uint32_t> multi_expected = multi_before, multi_actual = multi_before;
+      reference_vector_complete(multi_expected, multi_resp, wave, full, 4, num_elems, false, false,
+                                false, false, false);
+      uint8_t *multi_dst[4];
+      for (uint32_t r = 0; r < num_elems; ++r)
+        multi_dst[r] = reinterpret_cast<uint8_t *>(multi_actual.data() + (r + 1) * 64);
+      wb::write_back(fmt, multi_dst, false, wave, full, multi_resp.data());
+      ASSERT_EQ(multi_actual, multi_expected) << "full-wave b" << (stride * 8) << " wave " << wave;
+    }
+  }
 }
 
 } // namespace

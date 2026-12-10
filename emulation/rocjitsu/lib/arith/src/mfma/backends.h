@@ -66,8 +66,8 @@ template <int M, int K, int Batch, bool Bf16, MfmaF32Model Model = MfmaF32Model:
 void mfma_half_x86_64_v4(uint64_t instruction_flags, uint64_t flags, uint32_t *const *d,
                          const uint32_t *const *a, const uint32_t *const *b,
                          const uint32_t *const *c);
-template <int M, int K, int Batch>
-bool mfma_half_x86_64_v4_bf16(uint64_t instruction_flags, bool clamp_overflow, uint32_t *const *d,
+template <int M, int K, int Batch, int ABlockLanes = 0>
+bool mfma_half_x86_64_v4_bf16(uint64_t instruction_flags, uint64_t flags, uint32_t *const *d,
                               const uint32_t *const *a, const uint32_t *const *b,
                               const uint32_t *const *c);
 template <int M, int K, int Batch, bool Xf32 = false, MfmaF32Model Model = MfmaF32Model::Default>
