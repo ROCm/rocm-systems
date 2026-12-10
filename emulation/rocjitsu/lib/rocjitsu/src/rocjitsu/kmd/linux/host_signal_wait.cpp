@@ -25,6 +25,35 @@ int64_t load_hsa_signal(void *context) {
   return load->load(load->signal);
 }
 
+/// @brief AMD extension version from which ROCr calls system event handlers
+/// with HSA_AMD_SYSTEM_SHUTDOWN_EVENT on the last release of a load.
+constexpr uint16_t kShutdownEventMajor = 1;
+constexpr uint16_t kShutdownEventMinor = 15;
+
+/// @brief Whether the loaded runtime reports its unload to system event handlers.
+bool reports_unload(const HsaRuntimeEntryPoints &rocr) {
+  uint16_t major = 0;
+  uint16_t minor = 0;
+  if (rocr.system_get_info(HSA_AMD_SYSTEM_INFO_EXT_VERSION_MAJOR, &major) != HSA_STATUS_SUCCESS ||
+      rocr.system_get_info(HSA_AMD_SYSTEM_INFO_EXT_VERSION_MINOR, &minor) != HSA_STATUS_SUCCESS) {
+    return false;
+  }
+  return major > kShutdownEventMajor ||
+         (major == kShutdownEventMajor && minor >= kShutdownEventMinor);
+}
+
+/// @brief System event handler registered with each recorded load.
+/// @details ROCr calls it with the shutdown event while it releases the last
+/// reference, holding its own locks. Any other event, such as a GPU memory
+/// fault, is left unhandled so that ROCr's default handling still runs.
+hsa_status_t forget_watchdog_on_unload(const hsa_amd_event_t *event, void *watchdog) {
+  if (event == nullptr || event->event_type != HSA_AMD_SYSTEM_SHUTDOWN_EVENT) {
+    return HSA_STATUS_ERROR;
+  }
+  static_cast<RocrWatchdogSetting *>(watchdog)->record_unload();
+  return HSA_STATUS_SUCCESS;
+}
+
 /// @brief Cleanup handler that releases a sleeper's lock if its thread exits mid-wait.
 void unlock_wake_mutex(void *lock) {
   auto *held = static_cast<std::unique_lock<std::mutex> *>(lock);
@@ -99,6 +128,11 @@ void RocrWatchdogSetting::record_load(bool enabled) {
   state_.store(enabled ? State::Enabled : State::Disabled, std::memory_order_release);
 }
 
+void RocrWatchdogSetting::record_unload() {
+  state_.store(State::Unrecorded, std::memory_order_release);
+  unloads_.fetch_add(1, std::memory_order_acq_rel);
+}
+
 std::optional<bool> RocrWatchdogSetting::recorded() const {
   switch (state_.load(std::memory_order_acquire)) {
   case State::Enabled:
@@ -112,29 +146,38 @@ std::optional<bool> RocrWatchdogSetting::recorded() const {
 }
 
 hsa_status_t init_hsa_runtime(const HsaRuntimeEntryPoints &rocr, RocrWatchdogSetting &watchdog) {
+  // Without this, two calls could both find the runtime unloaded and register
+  // two handlers with the same load.
+  const std::lock_guard<std::mutex> lock(watchdog.init_mutex());
+  const uint64_t unloads = watchdog.unloads();
+  // ROCr reports HSA_STATUS_ERROR_NOT_INITIALIZED while it holds no reference.
+  // Any other result counts as loaded, which can only record less.
   uint16_t major = 0;
-  const bool loads = rocr.system_get_info(HSA_SYSTEM_INFO_VERSION_MAJOR, &major) ==
-                     HSA_STATUS_ERROR_NOT_INITIALIZED;
+  const bool unloaded = rocr.system_get_info(HSA_SYSTEM_INFO_VERSION_MAJOR, &major) ==
+                        HSA_STATUS_ERROR_NOT_INITIALIZED;
   // Copied before the call: ROCr reads the variable while loading, and a
   // client may change it as soon as hsa_init() returns.
-  const char *value = std::getenv(kHsaSignalWaitAbortTimeoutEnv);
-  const bool enabled = hsa_signal_wait_abort_timeout_enabled(value);
+  const bool enabled =
+      hsa_signal_wait_abort_timeout_enabled(std::getenv(kHsaSignalWaitAbortTimeoutEnv));
   const hsa_status_t status = rocr.init();
-  if (loads && status == HSA_STATUS_SUCCESS) {
+  if (status != HSA_STATUS_SUCCESS) {
+    return status;
+  }
+  // This call's reference now keeps the current load alive. The load began
+  // during the call if none existed before it, or if the recorded load that
+  // existed ended during it, when another thread released its last reference.
+  const bool loaded_here = unloaded || watchdog.unloads() != unloads;
+  if (loaded_here && reports_unload(rocr) &&
+      rocr.register_system_event_handler(forget_watchdog_on_unload, &watchdog) ==
+          HSA_STATUS_SUCCESS) {
     watchdog.record_load(enabled);
   }
   return status;
 }
 
 bool host_signal_waits_may_sleep(HostSignalWaitMode mode, const RocrWatchdogSetting &watchdog) {
-  if (mode != HostSignalWaitMode::Sleep) {
-    return false;
-  }
-  const std::optional<bool> recorded = watchdog.recorded();
-  if (recorded) {
-    return !*recorded;
-  }
-  return !hsa_signal_wait_abort_timeout_enabled(std::getenv(kHsaSignalWaitAbortTimeoutEnv));
+  const std::optional<bool> enabled = watchdog.recorded();
+  return mode == HostSignalWaitMode::Sleep && enabled.has_value() && !*enabled;
 }
 
 HostSignalWaitNotifier &HostSignalWaitNotifier::instance() {

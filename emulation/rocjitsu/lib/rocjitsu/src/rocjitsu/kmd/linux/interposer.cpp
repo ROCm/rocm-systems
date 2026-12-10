@@ -100,6 +100,7 @@ RJ_DIAGNOSTIC_POP
 #include <sys/un.h>
 #include <system_error>
 #include <thread>
+#include <type_traits>
 #include <unistd.h>
 #include <unordered_map>
 #include <unordered_set>
@@ -7924,14 +7925,15 @@ RJ_INTERPOSER_EXPORT int __lxstat64(int ver, const char *path, struct stat64 *bu
 // GPU-only signals it creates ROCr spins in user space without a syscall. With
 // the simulator in-process that spin costs a host core for the whole simulated
 // kernel. While a local SimulatedKfd is active, RJ_HOST_SIGNAL_WAIT is not
-// "spin" and the loaded runtime does not have ROCr's watchdog enabled, sleep
-// on the notifier the simulated KFD bumps on every simulated completion
+// "spin" and the loaded runtime is known to have ROCr's watchdog disabled,
+// sleep on the notifier the simulated KFD bumps on every simulated completion
 // instead; otherwise forward to ROCr unchanged. ROCr reads
 // HSA_SIGNAL_WAIT_ABORT_TIMEOUT each time hsa_init() loads the runtime, so the
-// hsa_init() override records the value of each load. ROCr's internal
-// waits (async handler, internal blit copies) call its own C++ methods directly
-// and keep ROCr's own wait, as do hsa_amd_signal_wait_any and
-// hsa_amd_signal_wait_all, which are not overridden.
+// hsa_init() override records the value of each load it sees begin, until
+// ROCr reports that load's unload. ROCr's internal waits (async handler,
+// internal blit copies) call its own C++ methods directly and keep ROCr's own
+// wait, as do hsa_amd_signal_wait_any and hsa_amd_signal_wait_all, which are
+// not overridden.
 
 namespace {
 
@@ -7941,10 +7943,11 @@ struct RocrSignalEntryPoints {
   rocjitsu::HsaRuntimeEntryPoints runtime;
 };
 
-/// @brief The watchdog setting of the runtime the process loaded last.
-/// @details Constant-initialized and trivially destructible, so hsa_init()
-/// and waits may use it before main() and during exit.
+/// @brief The watchdog setting of the loaded runtime, when known.
+/// @details Constant-initialized and trivially destructible, so hsa_init(),
+/// waits and ROCr's shutdown event may use it before main() and during exit.
 rocjitsu::RocrWatchdogSetting rocr_watchdog;
+static_assert(std::is_trivially_destructible_v<rocjitsu::RocrWatchdogSetting>);
 
 /// @brief Resolve one required ROCr symbol or terminate with a diagnostic.
 /// @details Reaching an HSA override means the caller linked ROCr, so a
@@ -7972,6 +7975,9 @@ const RocrSignalEntryPoints &rocr_signal_entry_points() {
         require_rocr_symbol<rocjitsu::HsaRuntimeEntryPoints::Init>("hsa_init");
     entry_points.runtime.system_get_info =
         require_rocr_symbol<rocjitsu::HsaRuntimeEntryPoints::SystemGetInfo>("hsa_system_get_info");
+    entry_points.runtime.register_system_event_handler =
+        require_rocr_symbol<rocjitsu::HsaRuntimeEntryPoints::RegisterSystemEventHandler>(
+            "hsa_amd_register_system_event_handler");
     return entry_points;
   }();
   return points;
@@ -8011,7 +8017,8 @@ uint64_t hsa_timestamp_frequency(const RocrSignalEntryPoints &rocr) {
 /// @brief True when HSA signal waits should sleep on the simulated-completion notifier.
 bool sleeping_host_signal_wait_applies() {
   // Only ROCr's own wait checks its watchdog, so a sleeping wait would let a
-  // stalled dispatch hang past the abort timeout the client asked for.
+  // stalled dispatch hang past the abort timeout the client asked for. Waits
+  // forward unless the loaded runtime is known to have it disabled.
   if (!rocjitsu::host_signal_waits_may_sleep(host_signal_wait_mode(), rocr_watchdog)) {
     return false;
   }

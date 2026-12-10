@@ -519,15 +519,22 @@ signals whose event id is zero. SDMA interrupts only for signals with an event
 id, so its packet processor reports each signal decrement separately. A 1 ms
 poll interval bounds the latency for values that another host thread stores,
 which never notify. Remote (daemon) and guest drivers complete signals in
-another process, so those modes always forward to ROCr. So does every wait
-while the loaded runtime has ROCr's signal wait watchdog enabled, because only
-ROCr's own wait checks it. ROCr reads `HSA_SIGNAL_WAIT_ABORT_TIMEOUT` each time
-`hsa_init()` loads the runtime, so the interposer's `hsa_init()` records the
-value of each load: setting it only around `hsa_init()` keeps the watchdog, and
-a new value takes effect after `hsa_shut_down()` and a new `hsa_init()`. A
-thread cancelled during a sleeping wait releases the notifier's lock and
-registration. ROCr's internal waits, such as its async event handler and
-internal blit copies, call ROCr directly and keep ROCr's own wait, as do
+another process, so those modes always forward to ROCr. Only ROCr's own wait
+checks ROCr's signal wait watchdog, so every wait also forwards unless the
+loaded runtime is known to have the watchdog disabled. ROCr reads
+`HSA_SIGNAL_WAIT_ABORT_TIMEOUT` each time `hsa_init()` loads the runtime, so
+the interposer's `hsa_init()` records the value of each load it sees begin and
+registers a system event handler with that load. ROCr calls the handler with
+`HSA_AMD_SYSTEM_SHUTDOWN_EVENT` when the last reference is released, and the
+handler forgets the value. Setting the variable only around `hsa_init()`
+therefore keeps the watchdog, and a new value takes effect after
+`hsa_shut_down()` and a new `hsa_init()`. Waits forward while the runtime was
+loaded without the interposer's `hsa_init()`, for example through
+`dlsym()` on a handle to ROCr, and with a ROCr whose AMD extension is older
+than 1.15, which lacks the shutdown event. A thread cancelled during a
+sleeping wait releases the notifier's lock and registration. ROCr's internal
+waits, such as its async event handler and internal blit copies, call ROCr
+directly and keep ROCr's own wait, as do
 `hsa_amd_signal_wait_any` and `hsa_amd_signal_wait_all`, which are not
 overridden.
 

@@ -4891,7 +4891,11 @@ if(HSA_RUNTIME64)
     )
     target_link_libraries(
         hsa_signal_wait_watchdog_test
-        PRIVATE rocm_runtime::runtime_headers ${HSA_RUNTIME64} GTest::gtest_main
+        PRIVATE
+            rocm_runtime::runtime_headers
+            ${HSA_RUNTIME64}
+            ${CMAKE_DL_LIBS}
+            GTest::gtest_main
     )
     target_link_options(
         hsa_signal_wait_watchdog_test
@@ -4901,7 +4905,13 @@ if(HSA_RUNTIME64)
     if(RJ_INSTALL_TESTS)
         rj_install_test_target(hsa_signal_wait_watchdog_test)
     endif()
-    foreach(_hsa_test VariableSetOnlyAroundInitAborts ReloadWithVariableAborts)
+    foreach(
+        _hsa_test
+        VariableSetOnlyAroundInitAborts
+        ReloadWithVariableAborts
+        HandleInitThenLinkedInitAborts
+        HandleReloadAfterInterceptedLoadAborts
+    )
         rj_add_test(
             REQUIRES_INTERPOSER
             NAME "HsaSignalWaitWatchdogTest.${_hsa_test}"
