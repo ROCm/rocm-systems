@@ -229,6 +229,9 @@ public:
   bool observes_before_execute_instruction() const { return observes_before_execute_instruction_; }
   bool observes_after_execute_instruction() const { return observes_after_execute_instruction_; }
   uint64_t after_execute_instruction_flags() const { return after_execute_instruction_flags_; }
+  static constexpr bool matches_after_execute_flags(uint64_t flags, uint64_t mask) {
+    return mask == ExecutionPlugin::kAllAfterExecuteInstructions || (flags & mask) != 0;
+  }
   bool observes_async_instruction_issued() const { return observes_async_instruction_issued_; }
   bool observes_memory_instruction_routing() const { return observes_memory_instruction_routing_; }
   bool observes_vgpr_reads() const { return observes_vgpr_reads_; }
@@ -317,10 +320,14 @@ public:
     if (!observes_after_execute_instruction_) {
       return;
     }
+    const bool requested = wf.take_plugin_after_execute();
+    const uint64_t flags = inst.flags();
     dispatch_wave_hot_hook(&wf, [&](bool cached) {
       for (size_t index = 0; index != plugins_.size(); ++index) {
         auto &entry = plugins_[index];
         if (entry.observes_after_execute_instruction &&
+            (requested ||
+             matches_after_execute_flags(flags, entry.after_execute_instruction_flags)) &&
             plugin_observes_hot_hooks(index, &wf, cached)) {
           entry.plugin->onAmdgpuAfterExecuteInstruction(pc, inst, wf);
         }
@@ -1034,7 +1041,7 @@ private:
     SinkBundle sink;
     bool observes_before_execute_instruction = true;
     bool observes_after_execute_instruction = true;
-    uint64_t after_execute_instruction_flags = ~uint64_t{0};
+    uint64_t after_execute_instruction_flags = ExecutionPlugin::kAllAfterExecuteInstructions;
     bool observes_async_instruction_issued = true;
     bool observes_memory_instruction_routing = true;
     bool observes_vgpr_reads = true;

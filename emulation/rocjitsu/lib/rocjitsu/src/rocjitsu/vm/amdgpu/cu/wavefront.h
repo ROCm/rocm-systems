@@ -959,13 +959,12 @@ public:
     clear_instruction_execution_error();
     lds_source_read_.bytes = 0;
     exec_written_words_ = 0;
-    pending_plugin_after_execute_ = false;
   }
 
+  /// Request the after-execute observers for this instruction, independent of their flag masks.
   void request_plugin_after_execute() const { pending_plugin_after_execute_ = true; }
-  bool take_plugin_after_execute() const {
-    return std::exchange(pending_plugin_after_execute_, false);
-  }
+  bool plugin_after_execute_requested() const { return pending_plugin_after_execute_; }
+  bool take_plugin_after_execute() { return std::exchange(pending_plugin_after_execute_, false); }
 
   /// EXEC words actually written by this instruction, even when the values agree.
   std::optional<RegisterRef> instruction_exec_write() const {

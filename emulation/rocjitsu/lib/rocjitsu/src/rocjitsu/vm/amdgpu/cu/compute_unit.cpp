@@ -3665,6 +3665,8 @@ template <bool EnableAsync, bool RetainedSync>
   // Operand resolution outside execute_instruction() participates in the same
   // per-instruction failure contract as the generated execution callback.
   active->begin_instruction_execution();
+  // A failed issue can leave an after-execute request that was never delivered.
+  active->take_plugin_after_execute();
 
   const bool gfx10 =
       config_.arch == rocjitsu::IsaFamily::Rdna1 || config_.arch == rocjitsu::IsaFamily::Rdna2;
@@ -4079,8 +4081,9 @@ template <bool EnableAsync, bool RetainedSync>
   }
 
   if (observes_after_execute_instruction_ &&
-      ((inst->flags() & after_execute_instruction_flags_) != 0 ||
-       active->take_plugin_after_execute())) [[unlikely]] {
+      (ExecutionPluginGroup::matches_after_execute_flags(inst->flags(),
+                                                         after_execute_instruction_flags_) ||
+       active->plugin_after_execute_requested())) [[unlikely]] {
     plugin_group_->onAmdgpuAfterExecuteInstruction(active->pc, *inst, *active);
   }
   if (active->instruction_execution_failed()) [[unlikely]] {

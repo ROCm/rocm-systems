@@ -48,6 +48,7 @@
 #include <set>
 #include <sstream>
 #include <tuple>
+#include <vector>
 
 #if defined(__linux__)
 #include <unistd.h>
@@ -2070,6 +2071,52 @@ TEST(ExecutionPluginTest, SgprReadOptOutSkipsComputeUnitCallback) {
   EXPECT_EQ(RegisterAccess(*wf).read_sgpr(wf->sgpr_alloc().base), 0x12345678u);
   static_cast<void>(RegisterAccess(*wf).read_ttmp(0));
   EXPECT_EQ(plugin_ptr->callbacks, 0u);
+}
+
+TEST(ExecutionPluginTest, AfterExecuteHonorsIndividualInstructionMasks) {
+  class AfterExecuteRecorder final : public ExecutionPlugin {
+  public:
+    AfterExecuteRecorder(const char *name, uint64_t flags) : ExecutionPlugin(name), flags_(flags) {}
+
+    uint64_t after_execute_instruction_flags() const override { return flags_; }
+    void onAmdgpuAfterExecuteInstruction(uint64_t, const Instruction &inst, Wavefront &) override {
+      operations.push_back(inst.amdgpu_operation());
+    }
+
+    std::vector<Operation> operations;
+
+  private:
+    uint64_t flags_;
+  };
+
+  PluginFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*num_wf_slots=*/1));
+  fixture.plugin_group_ = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  auto all =
+      std::make_unique<AfterExecuteRecorder>("all", ExecutionPlugin::kAllAfterExecuteInstructions);
+  auto waits = std::make_unique<AfterExecuteRecorder>("waits", WAITCNT);
+  const auto &all_operations = all->operations;
+  const auto &wait_operations = waits->operations;
+  ASSERT_TRUE(fixture.plugin_group_->add(std::move(all)));
+  ASSERT_TRUE(fixture.plugin_group_->add(std::move(waits)));
+  fixture.soc->set_plugin_group(fixture.plugin_group_);
+
+  constexpr auto wait = cdna4::build_sopp(cdna4::kSWaitcntSopp);
+  const uint32_t code[] = {S_NOP, wait[0], S_NOP, S_ENDPGM};
+  fixture.run_kernel(code, std::size(code));
+  EXPECT_EQ(all_operations,
+            (std::vector{Operation::S_NOP, Operation::S_WAITCNT, Operation::S_NOP}));
+  EXPECT_EQ(wait_operations, std::vector{Operation::S_WAITCNT});
+
+  auto *wave = fixture.cu()->dispatch_wf(0, 0, 32, 32);
+  ASSERT_NE(wave, nullptr);
+  const InstructionMixTestInstruction unclassified(Operation::Unknown, "unclassified");
+  ASSERT_EQ(unclassified.flags(), 0u);
+  fixture.plugin_group_->onAmdgpuAfterExecuteInstruction(0, unclassified, *wave);
+  EXPECT_EQ(all_operations.size(), 4u);
+  EXPECT_EQ(all_operations.back(), Operation::Unknown);
+  EXPECT_EQ(wait_operations, std::vector{Operation::S_WAITCNT});
+  wave->halt();
 }
 
 TEST(ExecutionPluginTest, ReportedInstructionHookFailureCancelsBeforeContinuing) {
