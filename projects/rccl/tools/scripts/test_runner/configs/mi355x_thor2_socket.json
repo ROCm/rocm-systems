@@ -291,6 +291,32 @@
         }
       ]
     },
+    "socket_host_api_graph_single_node": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "NCCL_LSA_TEAM_SIZE": "1",
+        "NCCL_P2P_DISABLE": "1",
+        "NCCL_SHM_DISABLE": "1",
+        "NCCL_GDRCOPY_ENABLE": "0"
+      },
+      "tests": [
+        {
+          "name": "HostApi_GraphCaptureReplayPutWait_ProxyPath_NoGdrCopy",
+          "description": "Captured ncclPutSignal/ncclWaitSignal between two ranks of one node replays through RMA/Socket: NCCL_LSA_TEAM_SIZE=1 puts each rank in its own LSA team, so the put leaves the CE path, and NCCL_GDRCOPY_ENABLE=0 makes the persistent signal host-backed",
+          "test_filter": "HostApiTest.GraphCaptureReplayPutWaitProxyPath"
+        }
+      ]
+    },
     "socket_gin_barrier_session": {
       "extends": "default",
       "is_gtest": true,
@@ -529,6 +555,12 @@
       "name": "Sockets GIN - Device MPI Proxy Tests (RMA/Socket)",
       "description": "GIN PROXY device-side MPI tests over the RMA/Socket backend across two nodes",
       "config": "socket_gin_device_mpi",
+      "enabled": true
+    },
+    {
+      "name": "Sockets GIN - Host API Graph Replay (RMA/Socket, single node)",
+      "description": "Captured host-API put/wait replayed over RMA/Socket on one node (NCCL_LSA_TEAM_SIZE=1, P2P/SHM disabled, GDRCopy off so the signal is host-backed)",
+      "config": "socket_host_api_graph_single_node",
       "enabled": true
     },
     {

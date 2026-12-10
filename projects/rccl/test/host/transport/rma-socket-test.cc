@@ -713,6 +713,28 @@ TEST_F(RmaSocketMicrotest, ValidatePutArgs_SignalOnlyPutPublishesSignalMetadata)
   EXPECT_EQ(args.signalMrId, 7u);
 }
 
+// Graph-captured RMA without GDRCopy registers its persistent signals as host memory.
+TEST_F(RmaSocketMicrotest, ValidatePutArgs_HostBackedSignalIsAccepted) {
+  Scene scene;
+  alignas(uint64_t) std::array<unsigned char, 16> signalData{};
+  auto signal = scene.MakeMr(signalData.data(), signalData.size(), NCCL_PTR_HOST, 7);
+  ncclRmaSocketProxyPutArgs args{};
+
+  ASSERT_EQ(ncclRmaSocketProxyValidatePutArgs(scene.contexts.data(), 0, 0, nullptr, 0, 0, nullptr, 1, true,
+                                              sizeof(uint64_t), &signal, NCCL_NET_SIGNAL_OP_ADD, &args),
+            ncclSuccess);
+  EXPECT_EQ(args.opFlags, NCCL_RMA_SOCKET_OP_HAS_SIGNAL);
+  EXPECT_EQ(args.signalMrId, 7u);
+
+  // The alignment and range checks apply to host signals too.
+  EXPECT_EQ(ncclRmaSocketProxyValidatePutArgs(scene.contexts.data(), 0, 0, nullptr, 0, 0, nullptr, 0, true, 1,
+                                              &signal, NCCL_NET_SIGNAL_OP_INC, &args),
+            ncclInvalidArgument);
+  EXPECT_EQ(ncclRmaSocketProxyValidatePutArgs(scene.contexts.data(), 0, 0, nullptr, 0, 0, nullptr, 0, true,
+                                              signalData.size(), &signal, NCCL_NET_SIGNAL_OP_INC, &args),
+            ncclInvalidArgument);
+}
+
 TEST_F(RmaSocketMicrotest, ValidatePutArgs_InvalidSignalHandleOperationTypeAlignmentOrRangeIsRejected) {
   Scene scene;
   alignas(uint64_t) std::array<unsigned char, 16> signalData{};
@@ -725,7 +747,7 @@ TEST_F(RmaSocketMicrotest, ValidatePutArgs_InvalidSignalHandleOperationTypeAlign
   EXPECT_EQ(ncclRmaSocketProxyValidatePutArgs(scene.contexts.data(), 0, 0, nullptr, 0, 0, nullptr, 0, true, 0,
                                               &signal, 99, &args),
             ncclInvalidArgument);
-  signal.type = NCCL_PTR_HOST;
+  signal.type = NCCL_PTR_DMABUF;
   EXPECT_EQ(ncclRmaSocketProxyValidatePutArgs(scene.contexts.data(), 0, 0, nullptr, 0, 0, nullptr, 0, true, 0,
                                               &signal, NCCL_NET_SIGNAL_OP_INC, &args),
             ncclInvalidUsage);

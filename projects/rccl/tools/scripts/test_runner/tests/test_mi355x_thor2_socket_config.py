@@ -118,6 +118,18 @@ class Mi355xThor2SocketConfigTest(unittest.TestCase):
                 self.assertEqual(env.get("NCCL_GIN_ENABLE"), "1", test["name"])
         self.assertGreater(seen, 0)
 
+    def test_host_api_graph_replay_reaches_rma_socket_on_one_node(self):
+        suite = self.suite("Sockets GIN - Host API Graph Replay")
+        test = next(t for t in suite["tests"] if t["test_filter"] == "HostApiTest.GraphCaptureReplayPutWaitProxyPath")
+        env = self.env(suite, test)
+        self.assertEqual((test["num_ranks"], test["num_nodes"]), (2, 1))
+        # Each rank is its own LSA team, so the put cannot take the CE path and the peer is reached over sockets.
+        self.assertEqual(env.get("NCCL_LSA_TEAM_SIZE"), "1")
+        self.assertEqual(env.get("NCCL_P2P_DISABLE"), "1")
+        self.assertEqual(env.get("NCCL_SHM_DISABLE"), "1")
+        # Without GDRCopy the persistent signal is host-backed, the case RMA/Socket must accept.
+        self.assertEqual(env.get("NCCL_GDRCOPY_ENABLE"), "0")
+
     def test_no_gin_backend_other_than_proxy(self):
         for suite, test in self.each_test():
             gin_type = self.env(suite, test).get("NCCL_GIN_TYPE")

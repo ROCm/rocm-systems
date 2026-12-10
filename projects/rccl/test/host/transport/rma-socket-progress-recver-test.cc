@@ -131,13 +131,35 @@ TEST_F(RmaSocketProgressRecverMicrotest, ResolveSignalTarget_InvalidOperationTyp
   EXPECT_EQ(ncclRmaSocketProxyResolveSignalTarget(&scene.comm, 0, &receiver), ncclInvalidUsage);
 
   receiver.controlMsg.signalOp = NCCL_NET_SIGNAL_OP_INC;
-  handles[0].type = NCCL_PTR_HOST;
+  handles[0].type = NCCL_PTR_DMABUF;
   EXPECT_EQ(ncclRmaSocketProxyResolveSignalTarget(&scene.comm, 0, &receiver), ncclInvalidUsage);
 
   handles[0].type = NCCL_PTR_CUDA;
   receiver.controlMsg.signalOff = data.size();
   EXPECT_EQ(ncclRmaSocketProxyResolveSignalTarget(&scene.comm, 0, &receiver), ncclInvalidArgument);
   EXPECT_EQ(handles[0].recvActiveOps, 0);
+}
+
+// Graph-captured RMA without GDRCopy registers its persistent signals as host memory.
+TEST_F(RmaSocketProgressRecverMicrotest, ResolveSignalTarget_HostBackedSignalIsAccepted) {
+  Scene scene;
+  alignas(uint64_t) std::array<unsigned char, 24> data{};
+  std::vector<ncclRmaSocketProxyMrHandle> handles{
+      scene.MakeMr(data.data(), data.size(), NCCL_PTR_HOST, 21)};
+  scene.LinkMrs(handles);
+  auto& receiver = scene.receivers[0];
+  receiver.controlMsg.signalMrId = 21;
+  receiver.controlMsg.signalOff = sizeof(uint64_t);
+  receiver.controlMsg.signalOp = NCCL_NET_SIGNAL_OP_ADD;
+  receiver.controlMsg.signalValue = 5;
+
+  ASSERT_EQ(ncclRmaSocketProxyResolveSignalTarget(&scene.comm, 0, &receiver), ncclSuccess);
+  EXPECT_EQ(receiver.signalPtr, data.data() + sizeof(uint64_t));
+  EXPECT_EQ(receiver.signalType, NCCL_PTR_HOST);
+  EXPECT_EQ(receiver.signalDelta, 5u);
+  EXPECT_EQ(receiver.hasSignal, 1);
+  EXPECT_EQ(handles[0].recvActiveOps, 1);
+  ncclRmaSocketProxyResetRecv(&receiver);
 }
 
 TEST_F(RmaSocketProgressRecverMicrotest, ResolveSignalTarget_UnknownMrIsRejected) {
@@ -160,12 +182,61 @@ TEST_F(RmaSocketProgressRecverMicrotest, ApplySignal_NoSignalIsNoOpAndInvalidTar
   EXPECT_EQ(ncclRmaSocketProxyApplySignal(&receiver), ncclSuccess);
   receiver.hasSignal = 1;
   receiver.signalPtr = data.data();
-  receiver.signalType = NCCL_PTR_HOST;
+  receiver.signalType = NCCL_PTR_DMABUF;
   receiver.signalHandle = &handle;
   EXPECT_EQ(ncclRmaSocketProxyApplySignal(&receiver), ncclInvalidArgument);
   receiver.signalType = NCCL_PTR_CUDA;
   receiver.signalHandle = nullptr;
   EXPECT_EQ(ncclRmaSocketProxyApplySignal(&receiver), ncclInvalidArgument);
+}
+
+// A host-backed signal is a plain host word: no GDRCopy or device copy is involved.
+TEST_F(RmaSocketProgressRecverMicrotest, ApplySignal_HostBackedSignalAddsDeltaWithoutDeviceCopy) {
+  alignas(uint64_t) std::array<uint64_t, 2> words{7, 100};
+  ncclRmaSocketProxyMrHandle handle{};
+  handle.data = words.data();
+  handle.size = sizeof(words);
+  handle.type = NCCL_PTR_HOST;
+  ncclRmaSocketProxyPeerReceiver receiver{};
+  receiver.hasSignal = 1;
+  receiver.signalType = NCCL_PTR_HOST;
+  receiver.signalPtr = &words[0];
+  receiver.signalHandle = &handle;
+  receiver.signalDelta = 1;
+  ScopedHook copyFrom(g_wrapGdrCopyFromMapping, [](gdr_mh_t, void*, const void*, size_t) {
+    ADD_FAILURE() << "a host signal must not use GDRCopy";
+    return ncclSuccess;
+  });
+  ScopedHook copyTo(g_wrapGdrCopyToMapping, [](gdr_mh_t, void*, const void*, size_t) {
+    ADD_FAILURE() << "a host signal must not use GDRCopy";
+    return ncclSuccess;
+  });
+
+  ASSERT_EQ(ncclRmaSocketProxyApplySignal(&receiver), ncclSuccess);
+  EXPECT_EQ(words[0], 8u);
+  receiver.signalDelta = 5;
+  ASSERT_EQ(ncclRmaSocketProxyApplySignal(&receiver), ncclSuccess);
+  EXPECT_EQ(words[0], 13u);
+  EXPECT_EQ(words[1], 100u);  // neighbouring signal slot is untouched
+  EXPECT_EQ(copyFrom.calls, 0);
+  EXPECT_EQ(copyTo.calls, 0);
+}
+
+TEST_F(RmaSocketProgressRecverMicrotest, ApplySignal_HostBackedMisalignedSignalIsRejected) {
+  alignas(uint64_t) std::array<unsigned char, 24> data{};
+  ncclRmaSocketProxyMrHandle handle{};
+  handle.data = data.data();
+  handle.size = data.size();
+  handle.type = NCCL_PTR_HOST;
+  ncclRmaSocketProxyPeerReceiver receiver{};
+  receiver.hasSignal = 1;
+  receiver.signalType = NCCL_PTR_HOST;
+  receiver.signalPtr = data.data() + 1;
+  receiver.signalHandle = &handle;
+  receiver.signalDelta = 1;
+
+  EXPECT_EQ(ncclRmaSocketProxyApplySignal(&receiver), ncclInternalError);
+  for (unsigned char b : data) EXPECT_EQ(b, 0);
 }
 
 #if !NCCL_RMA_SOCKET_HIP_DEVICE_COPY

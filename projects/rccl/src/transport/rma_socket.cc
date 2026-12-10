@@ -382,8 +382,9 @@ static ncclResult_t ncclRmaSocketProxyValidatePutArgs(void* rmaCtx, int context,
     args->srcType = srcHandle->type;
   }
   if (hasSignal) {
-    if (signalHandle->type != NCCL_PTR_CUDA) {
-      WARN("RMA/Socket : host VA signals are not supported");
+    // Host-backed signals (graph-captured RMA without GDRCopy) are applied by the receiver as a host atomic add.
+    if (!ncclRmaSocketProxySupportedPtrType(signalHandle->type)) {
+      WARN("RMA/Socket : unsupported signal pointer type=%d", signalHandle->type);
       return ncclInvalidUsage;
     }
     if ((signalOff % sizeof(uint64_t)) != 0) {
