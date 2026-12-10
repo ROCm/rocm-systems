@@ -101,30 +101,6 @@ function(get_version_from_tag DEFAULT_VERSION_STRING VERSION_PREFIX GIT)
     set(VERSION_PATCH "${VERSION_PATCH}" PARENT_SCOPE)
 endfunction()
 
-function(num_change_since_prev_pkg VERSION_PREFIX)
-    find_program(get_commits NAMES version_util.sh PATHS ${CMAKE_CURRENT_SOURCE_DIR}/cmake_modules)
-    if(get_commits)
-        execute_process(
-            COMMAND ${get_commits} -c ${VERSION_PREFIX}
-            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-            OUTPUT_VARIABLE NUM_COMMITS
-            OUTPUT_STRIP_TRAILING_WHITESPACE
-            RESULT_VARIABLE RESULT
-        )
-
-        set(NUM_COMMITS "${NUM_COMMITS}" PARENT_SCOPE)
-
-        if(${RESULT} EQUAL 0)
-            message("${NUM_COMMITS} were found since previous release")
-        else()
-            message("Unable to determine number of commits since previous release")
-        endif()
-    else()
-        message("WARNING: Didn't find version_util.sh")
-        set(NUM_COMMITS "unknown" PARENT_SCOPE)
-    endif()
-endfunction()
-
 ## Configure Copyright File for Debian Package
 function(
     configure_pkg

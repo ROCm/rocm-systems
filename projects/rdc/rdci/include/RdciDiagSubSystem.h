@@ -40,7 +40,7 @@ class RdciDiagSubSystem : public RdciSubSystem {
   void process() override;
 
  private:
-  void show_help() const;
+  void show_help() const override;
 
   std::string get_test_name(rdc_diag_test_cases_t test_case) const;
 

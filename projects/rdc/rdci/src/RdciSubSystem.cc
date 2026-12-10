@@ -21,6 +21,8 @@ THE SOFTWARE.
 */
 #include "RdciSubSystem.h"
 
+#include <getopt.h>
+
 #include <sstream>
 
 #include "common/rdc_fields_supported.h"
@@ -119,6 +121,31 @@ void RdciSubSystem::connect() {
                        "Fail to setup the connection. Please check all "
                        "libraries in right folder");
   }
+}
+
+void RdciSubSystem::parse_common_opt(int opt) {
+  switch (opt) {
+    case HOST_OPTIONS:
+      ip_port_ = optarg;
+      return;
+    case JSON_OPTIONS:
+      set_json_output(true);
+      return;
+    case 'u':
+      use_auth_ = false;
+      return;
+    default:
+      show_help();
+      throw RdcException(RDC_ST_BAD_PARAMETER, "Unknown command line options");
+  }
+}
+
+int RdciSubSystem::number_arg(const char* message) const {
+  if (!IsNumber(optarg)) {
+    show_help();
+    throw RdcException(RDC_ST_BAD_PARAMETER, message);
+  }
+  return std::stoi(optarg);
 }
 
 void RdciSubSystem::show_common_usage() const {

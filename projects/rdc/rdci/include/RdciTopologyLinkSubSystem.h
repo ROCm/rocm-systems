@@ -32,7 +32,7 @@ class RdciTopologyLinkSubSystem : public RdciSubSystem {
   void process() override;
 
  private:
-  void show_help() const;
+  void show_help() const override;
   enum OPERATIONS {
     TOPOLOGY_UNKNOWN = 0,
     TOPOLOGY_INDEX,

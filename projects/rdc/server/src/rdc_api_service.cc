@@ -73,6 +73,110 @@ rdc_status_t check_job_id(const std::string& job_id) {
   return rdc_valid_job_id(job_id.data(), job_id.size()) ? RDC_ST_OK : RDC_ST_BAD_PARAMETER;
 }
 
+void copy_gpu_usage_info(const rdc_gpu_usage_info_t& src, ::rdc::GpuUsageInfo* target) {
+  target->set_gpu_id(src.gpu_id);
+  target->set_start_time(src.start_time);
+  target->set_end_time(src.end_time);
+  target->set_energy_consumed(src.energy_consumed);
+  target->set_max_gpu_memory_used(src.max_gpu_memory_used);
+  target->set_ecc_correct(src.ecc_correct);
+  target->set_ecc_uncorrect(src.ecc_uncorrect);
+  auto copy = [](const rdc_stats_summary_t& from, ::rdc::JobStatsSummary* to) {
+    to->set_max_value(from.max_value);
+    to->set_min_value(from.min_value);
+    to->set_average(from.average);
+    to->set_standard_deviation(from.standard_deviation);
+  };
+  copy(src.power_usage, target->mutable_power_usage());
+  copy(src.gpu_clock, target->mutable_gpu_clock());
+  copy(src.gpu_utilization, target->mutable_gpu_utilization());
+  copy(src.memory_utilization, target->mutable_memory_utilization());
+  copy(src.pcie_tx, target->mutable_pcie_tx());
+  copy(src.pcie_rx, target->mutable_pcie_rx());
+  copy(src.pcie_total, target->mutable_pcie_total());
+  copy(src.memory_clock, target->mutable_memory_clock());
+  copy(src.gpu_temperature, target->mutable_gpu_temperature());
+}
+
+// A test result of a diagnostic run, for the reply of the RPC rpc.
+void copy_test_result(const rdc_diag_test_result_t& test_result,
+                      ::rdc::DiagnosticTestResult* to_diag_info, const char* rpc) {
+  to_diag_info->set_status(test_result.status);
+  auto to_details = to_diag_info->mutable_details();
+  to_details->set_code(test_result.details.code);
+  to_details->set_msg(array_string(test_result.details.msg));
+  to_diag_info->set_test_case(
+      static_cast<::rdc::DiagnosticTestResult_DiagnosticTestCase>(test_result.test_case));
+  const uint32_t gpu_result_count =
+      clamp_count(test_result.per_gpu_result_count, test_result.gpu_results, rpc);
+  to_diag_info->set_per_gpu_result_count(gpu_result_count);
+  for (uint32_t j = 0; j < gpu_result_count; j++) {
+    auto to_result = to_diag_info->add_gpu_results();
+    const rdc_diag_per_gpu_result_t& cur_result = test_result.gpu_results[j];
+    to_result->set_gpu_index(cur_result.gpu_index);
+    auto to_per_detail = to_result->mutable_gpu_result();
+    to_per_detail->set_code(cur_result.gpu_result.code);
+    to_per_detail->set_msg(array_string(cur_result.gpu_result.msg));
+  }
+  to_diag_info->set_info(array_string(test_result.info));
+}
+
+// The progress callback of a diagnostic run, which sends each message to the client as a log
+// reply. The callback can run on other threads, several at once: RVS calls it from threads of
+// its own, one per GPU in a parallel test. The lock gives the writer one line at a time. The run
+// returns once its tests end, so the cookie can live in the RPC.
+template <typename Response>
+struct LogCookie {
+  ::grpc::ServerWriter<Response>* writer = nullptr;
+  std::mutex lock;
+  bool failed = false;  // the client is gone; guarded by lock
+
+  static void log(void* w, void* m) {
+    if (w == nullptr) {
+      RDC_LOG(RDC_ERROR, "BAD WRITER");
+      return;
+    }
+    if (m == nullptr) {
+      RDC_LOG(RDC_ERROR, "BAD MESSAGE");
+      return;
+    }
+    auto* cookie = static_cast<LogCookie*>(w);
+    std::lock_guard<std::mutex> guard(cookie->lock);
+    if (cookie->failed) {
+      return;
+    }
+    Response reply;
+    reply.set_log(std::string(static_cast<char*>(m)));
+    if (!cookie->writer->Write(reply)) {
+      // The run goes on without the client
+      cookie->failed = true;
+      RDC_LOG(RDC_DEBUG, "Diagnostic client is gone; dropping the remaining log lines");
+    }
+  }
+};
+
+// A field value into a reply of GetLatestFieldValue or GetFieldSince. With trim, a string loses
+// its trailing spaces: an all-space string becomes empty, as find_last_not_of() then returns npos
+// and npos + 1 is 0.
+template <typename Reply>
+void copy_field_value(const rdc_field_value& value, bool trim, Reply* reply) {
+  reply->set_field_id(value.field_id);
+  reply->set_rdc_status(value.status);
+  reply->set_ts(value.ts);
+  reply->set_type(static_cast<decltype(reply->type())>(value.type));
+  if (value.type == INTEGER) {
+    reply->set_l_int(value.value.l_int);
+  } else if (value.type == DOUBLE) {
+    reply->set_dbl(value.value.dbl);
+  } else if (value.type == STRING || value.type == BLOB) {
+    std::string str = array_string(value.value.str);
+    if (trim) {
+      str.erase(str.find_last_not_of(' ') + 1);
+    }
+    reply->set_str(str);
+  }
+}
+
 }  // namespace
 
 std::mutex RdcAPIServiceImpl::policy_mutex_;
@@ -160,14 +264,8 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   rdc_shutdown();
 }
 
-::grpc::Status RdcAPIServiceImpl::GetAllDevices(::grpc::ServerContext* context,
-                                                const ::rdc::Empty* request,
+::grpc::Status RdcAPIServiceImpl::GetAllDevices(::grpc::ServerContext*, const ::rdc::Empty*,
                                                 ::rdc::GetAllDevicesResponse* reply) {
-  (void)(context);
-  (void)(request);
-  if (!reply) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty reply");
-  }
   uint32_t gpu_index_list[RDC_MAX_NUM_DEVICES] = {};
   uint32_t count = 0;
   rdc_status_t result = rdc_device_get_all(rdc_handle_, gpu_index_list, &count);
@@ -184,12 +282,8 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
 }
 
 ::grpc::Status RdcAPIServiceImpl::GetDeviceAttributes(
-    ::grpc::ServerContext* context, const ::rdc::GetDeviceAttributesRequest* request,
+    ::grpc::ServerContext*, const ::rdc::GetDeviceAttributesRequest* request,
     ::rdc::GetDeviceAttributesResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
   uint32_t gpu_index = request->gpu_index();
   rdc_device_attributes_t attribute = {};
   rdc_status_t result = rdc_device_get_attributes(rdc_handle_, gpu_index, &attribute);
@@ -207,13 +301,8 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
 }
 
 ::grpc::Status RdcAPIServiceImpl::GetComponentVersion(
-    ::grpc::ServerContext* context, const ::rdc::GetComponentVersionRequest* request,
+    ::grpc::ServerContext*, const ::rdc::GetComponentVersionRequest* request,
     ::rdc::GetComponentVersionResponse* reply) {
-  (void)(context);
-  if (!reply) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty reply");
-  }
-
   rdc_component_t component = static_cast<rdc_component_t>(request->component_index());
   rdc_component_version_t compv = {};
   rdc_status_t result = rdc_device_get_component_version(rdc_handle_, component, &compv);
@@ -223,14 +312,9 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::CreateGpuGroup(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::CreateGpuGroup(::grpc::ServerContext*,
                                                  const ::rdc::CreateGpuGroupRequest* request,
                                                  ::rdc::CreateGpuGroupResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   // A client can send any number. Casting one outside rdc_group_type_t to it is undefined.
   const int type = request->type();
   if (type != RDC_GROUP_DEFAULT && type != RDC_GROUP_EMPTY) {
@@ -256,28 +340,18 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::AddToGpuGroup(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::AddToGpuGroup(::grpc::ServerContext*,
                                                 const ::rdc::AddToGpuGroupRequest* request,
                                                 ::rdc::AddToGpuGroupResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   rdc_status_t result = rdc_group_gpu_add(rdc_handle_, request->group_id(), request->gpu_index());
   reply->set_status(result);
 
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::GetGpuGroupInfo(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::GetGpuGroupInfo(::grpc::ServerContext*,
                                                   const ::rdc::GetGpuGroupInfoRequest* request,
                                                   ::rdc::GetGpuGroupInfoResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   rdc_group_info_t group_info = {};
   rdc_status_t result = rdc_group_gpu_get_info(rdc_handle_, request->group_id(), &group_info);
   reply->set_status(result);
@@ -294,13 +368,8 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::GetGroupAllIds(::grpc::ServerContext* context,
-                                                 const ::rdc::Empty* request,
+::grpc::Status RdcAPIServiceImpl::GetGroupAllIds(::grpc::ServerContext*, const ::rdc::Empty*,
                                                  ::rdc::GetGroupAllIdsResponse* reply) {
-  if (!reply || !request || !context) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   rdc_gpu_group_t group_id_list[RDC_MAX_NUM_GROUPS] = {};
   uint32_t count = 0;
   rdc_status_t result = rdc_group_get_all_ids(rdc_handle_, group_id_list, &count);
@@ -317,13 +386,8 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::GetFieldGroupAllIds(::grpc::ServerContext* context,
-                                                      const ::rdc::Empty* request,
+::grpc::Status RdcAPIServiceImpl::GetFieldGroupAllIds(::grpc::ServerContext*, const ::rdc::Empty*,
                                                       ::rdc::GetFieldGroupAllIdsResponse* reply) {
-  if (!reply || !request || !context) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   rdc_field_grp_t field_group_id_list[RDC_MAX_NUM_FIELD_GROUPS] = {};
   uint32_t count = 0;
   rdc_status_t result = rdc_group_field_get_all_ids(rdc_handle_, field_group_id_list, &count);
@@ -340,28 +404,18 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::DestroyGpuGroup(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::DestroyGpuGroup(::grpc::ServerContext*,
                                                   const ::rdc::DestroyGpuGroupRequest* request,
                                                   ::rdc::DestroyGpuGroupResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   rdc_status_t result = rdc_group_gpu_destroy(rdc_handle_, request->group_id());
   reply->set_status(result);
 
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::CreateFieldGroup(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::CreateFieldGroup(::grpc::ServerContext*,
                                                    const ::rdc::CreateFieldGroupRequest* request,
                                                    ::rdc::CreateFieldGroupResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   // Reject requests exceeding the fixed-size stack array to prevent overflow.
   const int request_count = request->field_ids_size();
   if (request_count < 0 || request_count > RDC_MAX_FIELD_IDS_PER_FIELD_GROUP) {
@@ -399,13 +453,8 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
 }
 
 ::grpc::Status RdcAPIServiceImpl::AddFieldToFieldGroup(
-    ::grpc::ServerContext* context, const ::rdc::AddFieldToFieldGroupRequest* request,
+    ::grpc::ServerContext*, const ::rdc::AddFieldToFieldGroupRequest* request,
     ::rdc::AddFieldToFieldGroupResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   if (!amd::rdc::is_field_id_valid(request->field_id())) {
     reply->set_status(RDC_ST_NOT_SUPPORTED);
     return ::grpc::Status::OK;
@@ -417,14 +466,9 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::GetFieldGroupInfo(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::GetFieldGroupInfo(::grpc::ServerContext*,
                                                     const ::rdc::GetFieldGroupInfoRequest* request,
                                                     ::rdc::GetFieldGroupInfoResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   rdc_field_group_info_t field_info = {};
   rdc_status_t result =
       rdc_group_field_get_info(rdc_handle_, request->field_group_id(), &field_info);
@@ -442,28 +486,18 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::DestroyFieldGroup(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::DestroyFieldGroup(::grpc::ServerContext*,
                                                     const ::rdc::DestroyFieldGroupRequest* request,
                                                     ::rdc::DestroyFieldGroupResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   rdc_status_t result = rdc_group_field_destroy(rdc_handle_, request->field_group_id());
   reply->set_status(result);
 
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::WatchFields(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::WatchFields(::grpc::ServerContext*,
                                               const ::rdc::WatchFieldsRequest* request,
                                               ::rdc::WatchFieldsResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   rdc_status_t result =
       rdc_field_watch(rdc_handle_, request->group_id(), request->field_group_id(),
                       request->update_freq(), request->max_keep_age(), request->max_keep_samples());
@@ -473,13 +507,8 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
 }
 
 ::grpc::Status RdcAPIServiceImpl::GetLatestFieldValue(
-    ::grpc::ServerContext* context, const ::rdc::GetLatestFieldValueRequest* request,
+    ::grpc::ServerContext*, const ::rdc::GetLatestFieldValueRequest* request,
     ::rdc::GetLatestFieldValueResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   if (!amd::rdc::is_field_id_valid(request->field_id())) {
     reply->set_status(RDC_ST_NOT_SUPPORTED);
     return ::grpc::Status::OK;
@@ -488,33 +517,15 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   rdc_status_t result = rdc_field_get_latest_value(
       rdc_handle_, request->gpu_index(), static_cast<rdc_field_t>(request->field_id()), &value);
   reply->set_status(result);
-  if (result != RDC_ST_OK) {
-    return ::grpc::Status::OK;
+  if (result == RDC_ST_OK) {
+    copy_field_value(value, false, reply);
   }
-
-  reply->set_field_id(value.field_id);
-  reply->set_rdc_status(value.status);
-  reply->set_ts(value.ts);
-  reply->set_type(static_cast<::rdc::GetLatestFieldValueResponse_FieldType>(value.type));
-  if (value.type == INTEGER) {
-    reply->set_l_int(value.value.l_int);
-  } else if (value.type == DOUBLE) {
-    reply->set_dbl(value.value.dbl);
-  } else if (value.type == STRING || value.type == BLOB) {
-    reply->set_str(array_string(value.value.str));
-  }
-
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::GetFieldSince(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::GetFieldSince(::grpc::ServerContext*,
                                                 const ::rdc::GetFieldSinceRequest* request,
                                                 ::rdc::GetFieldSinceResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   if (!amd::rdc::is_field_id_valid(request->field_id())) {
     reply->set_status(RDC_ST_NOT_SUPPORTED);
     return ::grpc::Status::OK;
@@ -525,38 +536,16 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
       rdc_handle_, request->gpu_index(), static_cast<rdc_field_t>(request->field_id()),
       request->since_time_stamp(), &next_timestamp, &value);
   reply->set_status(result);
-  if (result != RDC_ST_OK) {
-    return ::grpc::Status::OK;
+  if (result == RDC_ST_OK) {
+    reply->set_next_since_time_stamp(next_timestamp);
+    copy_field_value(value, true, reply);
   }
-
-  reply->set_next_since_time_stamp(next_timestamp);
-  reply->set_field_id(value.field_id);
-  reply->set_rdc_status(value.status);
-  reply->set_ts(value.ts);
-  reply->set_type(static_cast<::rdc::GetFieldSinceResponse_FieldType>(value.type));
-  if (value.type == INTEGER) {
-    reply->set_l_int(value.value.l_int);
-  } else if (value.type == DOUBLE) {
-    reply->set_dbl(value.value.dbl);
-  } else if (value.type == STRING || value.type == BLOB) {
-    // Without its trailing spaces: an all-space string becomes empty, as
-    // find_last_not_of() then returns npos and npos + 1 is 0.
-    std::string val_str = array_string(value.value.str);
-    val_str.erase(val_str.find_last_not_of(' ') + 1);
-    reply->set_str(val_str);
-  }
-
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::UnWatchFields(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::UnWatchFields(::grpc::ServerContext*,
                                                 const ::rdc::UnWatchFieldsRequest* request,
                                                 ::rdc::UnWatchFieldsResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   rdc_status_t result =
       rdc_field_unwatch(rdc_handle_, request->group_id(), request->field_group_id());
   reply->set_status(result);
@@ -564,27 +553,18 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::UpdateAllFields(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::UpdateAllFields(::grpc::ServerContext*,
                                                   const ::rdc::UpdateAllFieldsRequest* request,
                                                   ::rdc::UpdateAllFieldsResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   rdc_status_t result = rdc_field_update_all(rdc_handle_, request->wait_for_update());
   reply->set_status(result);
 
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::StartJobStats(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::StartJobStats(::grpc::ServerContext*,
                                                 const ::rdc::StartJobStatsRequest* request,
                                                 ::rdc::StartJobStatsResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
   rdc_status_t result = check_job_id(request->job_id());
   if (result == RDC_ST_OK) {
     result = rdc_job_start_stats(rdc_handle_, request->group_id(), request->job_id().c_str(),
@@ -595,14 +575,9 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::GetJobStats(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::GetJobStats(::grpc::ServerContext*,
                                               const ::rdc::GetJobStatsRequest* request,
                                               ::rdc::GetJobStatsResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   rdc_job_info_t job_info = {};
   rdc_status_t result = check_job_id(request->job_id());
   if (result == RDC_ST_OK) {
@@ -637,85 +612,9 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   return ::grpc::Status::OK;
 }
 
-bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
-                                            ::rdc::GpuUsageInfo* target) {
-  if (target == nullptr) {
-    return false;
-  }
-
-  target->set_gpu_id(src.gpu_id);
-  target->set_start_time(src.start_time);
-  target->set_end_time(src.end_time);
-  target->set_energy_consumed(src.energy_consumed);
-  target->set_max_gpu_memory_used(src.max_gpu_memory_used);
-  target->set_ecc_correct(src.ecc_correct);
-  target->set_ecc_uncorrect(src.ecc_uncorrect);
-
-  ::rdc::JobStatsSummary* stats = target->mutable_power_usage();
-  stats->set_max_value(src.power_usage.max_value);
-  stats->set_min_value(src.power_usage.min_value);
-  stats->set_average(src.power_usage.average);
-  stats->set_standard_deviation(src.power_usage.standard_deviation);
-
-  stats = target->mutable_gpu_clock();
-  stats->set_max_value(src.gpu_clock.max_value);
-  stats->set_min_value(src.gpu_clock.min_value);
-  stats->set_average(src.gpu_clock.average);
-  stats->set_standard_deviation(src.gpu_clock.standard_deviation);
-
-  stats = target->mutable_gpu_utilization();
-  stats->set_max_value(src.gpu_utilization.max_value);
-  stats->set_min_value(src.gpu_utilization.min_value);
-  stats->set_average(src.gpu_utilization.average);
-  stats->set_standard_deviation(src.gpu_utilization.standard_deviation);
-
-  stats = target->mutable_memory_utilization();
-  stats->set_max_value(src.memory_utilization.max_value);
-  stats->set_min_value(src.memory_utilization.min_value);
-  stats->set_average(src.memory_utilization.average);
-  stats->set_standard_deviation(src.memory_utilization.standard_deviation);
-
-  stats = target->mutable_pcie_tx();
-  stats->set_max_value(src.pcie_tx.max_value);
-  stats->set_min_value(src.pcie_tx.min_value);
-  stats->set_average(src.pcie_tx.average);
-  stats->set_standard_deviation(src.pcie_tx.standard_deviation);
-
-  stats = target->mutable_pcie_rx();
-  stats->set_max_value(src.pcie_rx.max_value);
-  stats->set_min_value(src.pcie_rx.min_value);
-  stats->set_average(src.pcie_rx.average);
-  stats->set_standard_deviation(src.pcie_rx.standard_deviation);
-
-  stats = target->mutable_pcie_total();
-  stats->set_max_value(src.pcie_total.max_value);
-  stats->set_min_value(src.pcie_total.min_value);
-  stats->set_average(src.pcie_total.average);
-  stats->set_standard_deviation(src.pcie_total.standard_deviation);
-
-  stats = target->mutable_memory_clock();
-  stats->set_max_value(src.memory_clock.max_value);
-  stats->set_min_value(src.memory_clock.min_value);
-  stats->set_average(src.memory_clock.average);
-  stats->set_standard_deviation(src.memory_clock.standard_deviation);
-
-  stats = target->mutable_gpu_temperature();
-  stats->set_max_value(src.gpu_temperature.max_value);
-  stats->set_min_value(src.gpu_temperature.min_value);
-  stats->set_average(src.gpu_temperature.average);
-  stats->set_standard_deviation(src.gpu_temperature.standard_deviation);
-
-  return true;
-}
-
-::grpc::Status RdcAPIServiceImpl::StopJobStats(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::StopJobStats(::grpc::ServerContext*,
                                                const ::rdc::StopJobStatsRequest* request,
                                                ::rdc::StopJobStatsResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   rdc_status_t result = check_job_id(request->job_id());
   if (result == RDC_ST_OK) {
     result = rdc_job_stop_stats(rdc_handle_, request->job_id().c_str());
@@ -725,13 +624,9 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::RemoveJob(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::RemoveJob(::grpc::ServerContext*,
                                             const ::rdc::RemoveJobRequest* request,
                                             ::rdc::RemoveJobResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
   rdc_status_t result = check_job_id(request->job_id());
   if (result == RDC_ST_OK) {
     result = rdc_job_remove(rdc_handle_, request->job_id().c_str());
@@ -741,13 +636,8 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::RemoveAllJob(::grpc::ServerContext* context,
-                                               const ::rdc::Empty* request,
+::grpc::Status RdcAPIServiceImpl::RemoveAllJob(::grpc::ServerContext*, const ::rdc::Empty*,
                                                ::rdc::RemoveAllJobResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
   rdc_status_t result = rdc_job_remove_all(rdc_handle_);
   reply->set_status(result);
 
@@ -755,12 +645,8 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
 }
 
 ::grpc::Status RdcAPIServiceImpl::DiagnosticRun(
-    ::grpc::ServerContext* context, const ::rdc::DiagnosticRunRequest* request,
+    ::grpc::ServerContext*, const ::rdc::DiagnosticRunRequest* request,
     ::grpc::ServerWriter<::rdc::DiagnosticRunResponse>* writer) {
-  (void)(context);
-  if (!writer || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
   if (request->level() < RDC_DIAG_LVL_SHORT || request->level() > RDC_DIAG_LVL_LONG) {
     ::rdc::DiagnosticRunResponse reply;
     reply.set_status(RDC_ST_BAD_PARAMETER);
@@ -771,49 +657,9 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
     return reject_diagnostic(writer, "DiagnosticRun");
   }
 
-  // The log callback can run on other threads, several at once: RVS calls it from threads of
-  // its own, one per GPU in a parallel test. The lock gives the writer one line at a time. The
-  // run below returns once its tests end, so the cookie can live here.
-  struct LogCookie {
-    ::grpc::ServerWriter<::rdc::DiagnosticRunResponse>* writer = nullptr;
-    std::mutex lock;
-    bool failed = false;  // the client is gone; guarded by lock
-  } cookie;
+  LogCookie<::rdc::DiagnosticRunResponse> cookie;
   cookie.writer = writer;
-
-  auto cb_lambda = [](void* w, void* m) -> void {
-    if (w == nullptr) {
-      RDC_LOG(RDC_ERROR, "BAD WRITER");
-      return;
-    }
-
-    if (m == nullptr) {
-      RDC_LOG(RDC_ERROR, "BAD MESSAGE");
-      return;
-    }
-
-    auto* cookie = static_cast<LogCookie*>(w);
-    std::lock_guard<std::mutex> guard(cookie->lock);
-    if (cookie->failed) {
-      return;
-    }
-    char* message = static_cast<char*>(m);
-
-    ::rdc::DiagnosticRunResponse reply;
-
-    reply.set_log(std::string(message));
-    if (!cookie->writer->Write(reply)) {
-      // The run goes on without the client
-      cookie->failed = true;
-      RDC_LOG(RDC_DEBUG, "Diagnostic client is gone; dropping the remaining log lines");
-    }
-  };
-
-  rdc_callback_t cb = cb_lambda;
-  rdc_diag_callback_t callback = {
-      cb,
-      &cookie,
-  };
+  rdc_diag_callback_t callback = {LogCookie<::rdc::DiagnosticRunResponse>::log, &cookie};
 
   // About 7 MB: on the heap, not on this thread's stack.
   std::unique_ptr<rdc_diag_response_t> diag_response(new (std::nothrow) rdc_diag_response_t());
@@ -844,32 +690,7 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
   to_response->set_results_count(diag_response->results_count);
 
   for (uint32_t i = 0; i < diag_response->results_count; i++) {
-    const rdc_diag_test_result_t& test_result = diag_response->diag_info[i];
-    ::rdc::DiagnosticTestResult* to_diag_info = to_response->add_diag_info();
-
-    to_diag_info->set_status(test_result.status);
-
-    // details
-    auto to_details = to_diag_info->mutable_details();
-    to_details->set_code(test_result.details.code);
-    to_details->set_msg(array_string(test_result.details.msg));
-
-    to_diag_info->set_test_case(
-        static_cast<::rdc::DiagnosticTestResult_DiagnosticTestCase>(test_result.test_case));
-
-    // gpu_results
-    const uint32_t gpu_result_count =
-        clamp_count(test_result.per_gpu_result_count, test_result.gpu_results, __func__);
-    to_diag_info->set_per_gpu_result_count(gpu_result_count);
-    for (uint32_t j = 0; j < gpu_result_count; j++) {
-      auto to_result = to_diag_info->add_gpu_results();
-      const rdc_diag_per_gpu_result_t& cur_result = test_result.gpu_results[j];
-      to_result->set_gpu_index(cur_result.gpu_index);
-      auto to_per_detail = to_result->mutable_gpu_result();
-      to_per_detail->set_code(cur_result.gpu_result.code);
-      to_per_detail->set_msg(array_string(cur_result.gpu_result.msg));
-    }
-    to_diag_info->set_info(array_string(test_result.info));
+    copy_test_result(diag_response->diag_info[i], to_response->add_diag_info(), __func__);
   }
 
   if (!writer->Write(reply)) {
@@ -880,60 +701,16 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
 }
 
 ::grpc::Status RdcAPIServiceImpl::DiagnosticTestCaseRun(
-    ::grpc::ServerContext* context, const ::rdc::DiagnosticTestCaseRunRequest* request,
+    ::grpc::ServerContext*, const ::rdc::DiagnosticTestCaseRunRequest* request,
     ::grpc::ServerWriter<::rdc::DiagnosticTestCaseRunResponse>* writer) {
-  (void)(context);
-  if (!writer || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
   DiagnosticSlot slot(&diagnostic_runs_);  // released when the run returns
   if (!slot.held()) {
     return reject_diagnostic(writer, "DiagnosticTestCaseRun");
   }
 
-  // The log callback can run on other threads, several at once: RVS calls it from threads of
-  // its own, one per GPU in a parallel test. The lock gives the writer one line at a time. The
-  // run below returns once its tests end, so the cookie can live here.
-  struct LogCookie {
-    ::grpc::ServerWriter<::rdc::DiagnosticTestCaseRunResponse>* writer = nullptr;
-    std::mutex lock;
-    bool failed = false;  // the client is gone; guarded by lock
-  } cookie;
+  LogCookie<::rdc::DiagnosticTestCaseRunResponse> cookie;
   cookie.writer = writer;
-
-  auto cb_lambda = [](void* w, void* m) -> void {
-    if (w == nullptr) {
-      RDC_LOG(RDC_ERROR, "BAD WRITER");
-      return;
-    }
-
-    if (m == nullptr) {
-      RDC_LOG(RDC_ERROR, "BAD MESSAGE");
-      return;
-    }
-
-    auto* cookie = static_cast<LogCookie*>(w);
-    std::lock_guard<std::mutex> guard(cookie->lock);
-    if (cookie->failed) {
-      return;
-    }
-    char* message = static_cast<char*>(m);
-
-    ::rdc::DiagnosticTestCaseRunResponse reply;
-
-    reply.set_log(std::string(message));
-    if (!cookie->writer->Write(reply)) {
-      // The run goes on without the client
-      cookie->failed = true;
-      RDC_LOG(RDC_DEBUG, "Diagnostic client is gone; dropping the remaining log lines");
-    }
-  };
-
-  rdc_callback_t cb = cb_lambda;
-  rdc_diag_callback_t callback = {
-      cb,
-      &cookie,
-  };
+  rdc_diag_callback_t callback = {LogCookie<::rdc::DiagnosticTestCaseRunResponse>::log, &cookie};
 
   // About 521 KB: on the heap, not on this thread's stack.
   std::unique_ptr<rdc_diag_test_result_t> test_result(new (std::nothrow) rdc_diag_test_result_t());
@@ -954,30 +731,7 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
     writer->Write(reply);  // the client returns the status
     return ::grpc::Status::OK;
   }
-  ::rdc::DiagnosticTestResult* to_diag_info = reply.mutable_result();
-  to_diag_info->set_status(test_result->status);
-
-  // details
-  auto to_details = to_diag_info->mutable_details();
-  to_details->set_code(test_result->details.code);
-  to_details->set_msg(array_string(test_result->details.msg));
-
-  to_diag_info->set_test_case(
-      static_cast<::rdc::DiagnosticTestResult_DiagnosticTestCase>(test_result->test_case));
-
-  // gpu_results
-  const uint32_t gpu_result_count =
-      clamp_count(test_result->per_gpu_result_count, test_result->gpu_results, __func__);
-  to_diag_info->set_per_gpu_result_count(gpu_result_count);
-  for (uint32_t j = 0; j < gpu_result_count; j++) {
-    auto to_result = to_diag_info->add_gpu_results();
-    const rdc_diag_per_gpu_result_t& cur_result = test_result->gpu_results[j];
-    to_result->set_gpu_index(cur_result.gpu_index);
-    auto to_per_detail = to_result->mutable_gpu_result();
-    to_per_detail->set_code(cur_result.gpu_result.code);
-    to_per_detail->set_msg(array_string(cur_result.gpu_result.msg));
-  }
-  to_diag_info->set_info(array_string(test_result->info));
+  copy_test_result(*test_result, reply.mutable_result(), __func__);
 
   if (!writer->Write(reply)) {
     return ::grpc::Status::CANCELLED;
@@ -987,13 +741,8 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
 }
 
 ::grpc::Status RdcAPIServiceImpl::GetMixedComponentVersion(
-    ::grpc::ServerContext* context, const ::rdc::GetMixedComponentVersionRequest* request,
+    ::grpc::ServerContext*, const ::rdc::GetMixedComponentVersionRequest* request,
     ::rdc::GetMixedComponentVersionResponse* reply) {
-  (void)(context);
-  if (!reply) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty reply");
-  }
-
   mixed_component_t component = static_cast<mixed_component_t>(request->component_id());
 
   if (component == RDCD_COMPONENT) {
@@ -1017,14 +766,9 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
   }
 }
 
-::grpc::Status RdcAPIServiceImpl::SetPolicy(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::SetPolicy(::grpc::ServerContext*,
                                             const ::rdc::SetPolicyRequest* request,
                                             ::rdc::SetPolicyResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   rdc_policy_t policy;
   // construct the policy
   ::rdc::Policy p = request->policy();
@@ -1049,14 +793,9 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::GetPolicy(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::GetPolicy(::grpc::ServerContext*,
                                             const ::rdc::GetPolicyRequest* request,
                                             ::rdc::GetPolicyResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   uint32_t count = 0;
   rdc_policy_t policies[RDC_MAX_POLICY_SETTINGS] = {};
 
@@ -1086,14 +825,9 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::DeletePolicy(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::DeletePolicy(::grpc::ServerContext*,
                                                const ::rdc::DeletePolicyRequest* request,
                                                ::rdc::DeletePolicyResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   // Any client can send any value: check it before casting it to rdc.h's enum
   if (static_cast<uint32_t>(request->condition_type()) > RDC_POLICY_COND_LAST) {
     reply->set_status(RDC_ST_BAD_PARAMETER);
@@ -1160,9 +894,6 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
 ::grpc::Status RdcAPIServiceImpl::RegisterPolicy(
     ::grpc::ServerContext* context, const ::rdc::RegisterPolicyRequest* request,
     ::grpc::ServerWriter<::rdc::RegisterPolicyResponse>* writer) {
-  if (!context || !writer || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
   const uint32_t group_id = request->group_id();
 
   // Admission. A rejected stream ends before any message, with a status the client maps to
@@ -1290,14 +1021,9 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::UnRegisterPolicy(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::UnRegisterPolicy(::grpc::ServerContext*,
                                                    const ::rdc::UnRegisterPolicyRequest* request,
                                                    ::rdc::UnRegisterPolicyResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   // Ends every stream of the group, from any client.
   std::lock_guard<std::mutex> guard(policy_mutex_);
   rdc_status_t result = rdc_policy_unregister(rdc_handle_, request->group_id());
@@ -1312,14 +1038,9 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::SetHealth(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::SetHealth(::grpc::ServerContext*,
                                             const ::rdc::SetHealthRequest* request,
                                             ::rdc::SetHealthResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   rdc_status_t result = rdc_health_set(rdc_handle_, request->group_id(), request->components());
 
   reply->set_status(result);
@@ -1327,14 +1048,9 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::GetHealth(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::GetHealth(::grpc::ServerContext*,
                                             const ::rdc::GetHealthRequest* request,
                                             ::rdc::GetHealthResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   unsigned int components = 0;
   rdc_status_t result = rdc_health_get(rdc_handle_, request->group_id(), &components);
 
@@ -1348,14 +1064,9 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::CheckHealth(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::CheckHealth(::grpc::ServerContext*,
                                               const ::rdc::CheckHealthRequest* request,
                                               ::rdc::CheckHealthResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   rdc_health_response_t response = {};
   rdc_status_t result = rdc_health_check(rdc_handle_, request->group_id(), &response);
 
@@ -1388,14 +1099,9 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::ClearHealth(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::ClearHealth(::grpc::ServerContext*,
                                               const ::rdc::ClearHealthRequest* request,
                                               ::rdc::ClearHealthResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   rdc_status_t result = rdc_health_clear(rdc_handle_, request->group_id());
 
   reply->set_status(result);
@@ -1403,13 +1109,9 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::GetTopology(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::GetTopology(::grpc::ServerContext*,
                                               const ::rdc::GetTopologyRequest* request,
                                               ::rdc::GetTopologyResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
   rdc_device_topology_t topology_results = {};
   // call RDC topology API
   rdc_status_t result =
@@ -1437,10 +1139,9 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::SetConfig(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::SetConfig(::grpc::ServerContext*,
                                             const ::rdc::SetConfigRequest* request,
                                             ::rdc::SetConfigResponse* reply) {
-  (void)(context);
   rdc_config_setting_t setting;
   ::rdc::rdc_config_setting setting_ref = request->setting();
   setting.type = static_cast<rdc_config_type_t>(setting_ref.type());
@@ -1451,10 +1152,9 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::GetConfig(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::GetConfig(::grpc::ServerContext*,
                                             const ::rdc::GetConfigRequest* request,
                                             ::rdc::GetConfigResponse* reply) {
-  (void)(context);
   rdc_config_setting_list_t settings = {};
 
   rdc_status_t status = rdc_config_get(rdc_handle_, request->group_id(), &settings);
@@ -1469,23 +1169,16 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::ClearConfig(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::ClearConfig(::grpc::ServerContext*,
                                               const ::rdc::ClearConfigRequest* request,
                                               ::rdc::ClearConfigResponse* reply) {
-  (void)(context);
   rdc_status_t status = rdc_config_clear(rdc_handle_, request->group_id());
   reply->set_status(status);
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::GetLinkStatus(::grpc::ServerContext* context,
-                                                const ::rdc::Empty* request,
+::grpc::Status RdcAPIServiceImpl::GetLinkStatus(::grpc::ServerContext*, const ::rdc::Empty*,
                                                 ::rdc::GetLinkStatusResponse* reply) {
-  (void)(context);
-  if (!reply || !request) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
-  }
-
   rdc_link_status_t link_status_results = {};
   // call RDC link status API
   rdc_status_t result = rdc_link_status_get(rdc_handle_, &link_status_results);
@@ -1515,14 +1208,9 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
   return ::grpc::Status::OK;
 }
 
-::grpc::Status RdcAPIServiceImpl::GetNumPartition(::grpc::ServerContext* context,
+::grpc::Status RdcAPIServiceImpl::GetNumPartition(::grpc::ServerContext*,
                                                   const ::rdc::GetNumPartitionRequest* request,
                                                   ::rdc::GetNumPartitionResponse* reply) {
-  (void)context;
-  if (!request || !reply) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty request or reply");
-  }
-
   uint32_t gpu_index = request->gpu_index();
   uint16_t num_partition = 0;
   rdc_status_t result = rdc_get_num_partition(rdc_handle_, gpu_index, &num_partition);
@@ -1534,13 +1222,8 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
 }
 
 ::grpc::Status RdcAPIServiceImpl::GetInstanceProfile(
-    ::grpc::ServerContext* context, const ::rdc::GetInstanceProfileRequest* request,
+    ::grpc::ServerContext*, const ::rdc::GetInstanceProfileRequest* request,
     ::rdc::GetInstanceProfileResponse* reply) {
-  (void)context;
-  if (!request || !reply) {
-    return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty request or reply");
-  }
-
   uint32_t entity_index = request->entity_index();
   uint32_t resource_type = request->resource_type();
   rdc_resource_profile_t profile;

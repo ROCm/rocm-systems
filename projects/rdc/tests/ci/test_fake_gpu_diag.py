@@ -9,7 +9,6 @@ import contextlib
 import re
 import resource
 import subprocess
-import time
 
 import pytest
 
@@ -20,8 +19,6 @@ from test_fake_gpu import (  # noqa: F401 (tools is a fixture)
     NUM_GPUS,
     Rdcd,
     _created_id,
-    _free_port,
-    _listening,
     tools,
 )
 
@@ -50,38 +47,11 @@ def _small_stack():
 
 
 def _start_with_small_stack(d):
-    """Rdcd.start() with rdcd under _small_stack.
-
-    A copy of test_fake_gpu.py's Rdcd.start() with preexec_fn added (that file is
-    not changed here); keep the two alike.
-    """
+    """Rdcd.start() with rdcd under _small_stack."""
     hard = resource.getrlimit(resource.RLIMIT_STACK)[1]
     if hard != resource.RLIM_INFINITY and hard < STACK_LIMIT:
         pytest.skip(f"the stack's hard limit, {hard} bytes, is below {STACK_LIMIT}")
-    for _ in range(5):
-        d.port = _free_port()
-        log_start = d.out_log.stat().st_size if d.out_log.exists() else 0
-        with open(d.out_log, "a") as out:
-            d.proc = subprocess.Popen(
-                [d.rdcd_path, "-u", "-p", str(d.port)],
-                env=d.env,
-                stdout=out,
-                stderr=subprocess.STDOUT,
-                preexec_fn=_small_stack,
-            )
-        deadline = time.monotonic() + 10 * FACTOR
-        while time.monotonic() < deadline and d.proc.poll() is None:
-            if _listening(d.port):
-                return d
-            time.sleep(0.1)
-        if d.proc.poll() is None:
-            d.kill()
-            pytest.fail(f"rdcd did not listen within {10 * FACTOR:.0f} s\n{d.output()}")
-        this_run = d.out_log.read_text(errors="replace")[log_start:]
-        if "Address already in use" not in this_run:
-            pytest.fail(f"rdcd exited with {d.proc.returncode} at start\n{this_run[-4000:]}")
-        # Another process took the port between the probe and rdcd's bind.
-    pytest.fail(f"rdcd found its port taken 5 times\n{d.output()}")
+    return d.start(preexec_fn=_small_stack)
 
 
 @contextlib.contextmanager

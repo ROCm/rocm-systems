@@ -14,8 +14,7 @@ You review CMake configuration, gRPC linkage, packaging, install targets, and bu
 
 ```
 CMakeLists.txt                      ← root build
-cmake_modules/                      ← rdc-config.cmake.in, rdc-config-version.cmake.in, utils.cmake, version_util.sh
-cmake_modules/Findrocprofiler.cmake ← optional profiler module
+cmake_modules/                      ← rdc-config.cmake.in, rdc-config-version.cmake.in, utils.cmake
 cmake_modules/Findrvs.cmake         ← optional RVS module
 rdc_libs/CMakeLists.txt             ← library build (librdc.so, librdc_bootstrap.so, librdc_client.so)
 rdc_libs/rdc/CMakeLists.txt         ← core embedded handler
@@ -50,7 +49,7 @@ DEBIAN/                             ← postinst, prerm, control
 - `BUILD_STANDALONE` controls rdcd/rdci build (requires gRPC) — CMake guards must be correct.
 - `BUILD_RUNTIME`, `BUILD_PROFILER`, `BUILD_RVS` are independent optional modules — each must have correct `find_package` guards.
 - `rdc-config.cmake.in` drives downstream `find_package(rdc)` — changes cascade to all consumers.
-- Version is managed via `cmake_modules/version_util.sh` — verify propagation to all outputs.
+- Version comes from `get_version_from_tag()` in `cmake_modules/utils.cmake` — verify propagation to all outputs.
 - Install targets must be relocatable (GNUInstallDirs, no hard-coded `/opt/rocm`).
 
 ## Your Job

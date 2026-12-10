@@ -52,8 +52,6 @@ endif()
 set(SRC_DIR "src")
 set(INC_DIR "include/rdc")
 
-# TODO delete these if not used
-file(GLOB PROTOBUF_GENERATED_INCLUDES "${PROTOB_OUT_DIR}/*.h")
 file(GLOB PROTOBUF_GENERATED_SRCS "${PROTOB_OUT_DIR}/*.cc")
 
 include_directories(
