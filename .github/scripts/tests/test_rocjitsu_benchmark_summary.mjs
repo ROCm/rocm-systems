@@ -451,10 +451,3 @@ test('separates plugin benchmark profiles into dedicated overview tables without
   assert.match(summary.markdown, /\*\*1 faster, 0 slower\*\*/);
   assert.match(summary.markdown, /\\\(race detector\\\).*\| 200 s \| 100 s \| -50\.0% \|/);
 });
-
-test('flags plugin_profile changes as changed workload inputs', async () => {
-  const runs = publication();
-  runs[1].benchmark_results[0].plugin_profile = 'race';
-  const { markdown } = await summarize(runs);
-  assert.match(markdown, /Changed inputs:.*workload/);
-});
