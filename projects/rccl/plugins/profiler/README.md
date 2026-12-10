@@ -529,6 +529,13 @@ releases the record while its remaining children are still being delivered. Note
 events of one operation are not all started before the first of them stops, so the number of
 children seen so far is not a safe completion test either.
 
+A plugin binary built against the older behaviour needs attention, because the value it sees for
+such an operation changed: it used to arrive as 0, from a count that wrapped, and now arrives as
+255. A plugin that promoted only 0 to its own maximum therefore takes 255 literally and releases
+its record one child early on a 256-channel collective. Rebuild such a plugin against this
+contract, or give it the same handling for the cap value; a plugin that never had the
+promote-the-zero workaround only gains, since it used to be told 0 and wait for nothing.
+
 The cost of reading 255 as a lower bound is that an operation on exactly 255 channels is
 indistinguishable from a larger one, so its record is held for the drain rather than completed. A
 collective's channel count comes from its message layout, so on a communicator allowed 256 channels
