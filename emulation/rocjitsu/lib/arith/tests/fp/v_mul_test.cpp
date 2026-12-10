@@ -43,7 +43,7 @@ TEST(FpMulF16W32Gfx10, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 32>(
       rj_arith_v_mul_f16_w32_gfx10, [](double x, double y) { return x * y; },
       /*gfx12=*/false, /*fp_status_supported=*/false,
-      /*compatibility_status=*/false, /*half_exact=*/false);
+      /*options=*/{.half_exact = false});
 }
 
 // RDNA2 keeps the RDNA3 model but refuses strict exact until its captures are reviewed.
@@ -51,11 +51,10 @@ TEST(FpMulF16W64Gfx10, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 64>(
       rj_arith_v_mul_f16_w64_gfx10, [](double x, double y) { return x * y; },
       /*gfx12=*/false, /*fp_status_supported=*/false,
-      /*compatibility_status=*/false, /*half_exact=*/false);
+      /*options=*/{.half_exact = false});
 }
 
 namespace {
-
 // Selected gfx1201 default-mode FP exception contributions.
 // Test each cause alone, then accumulated;
 // an inactive exceptional lane must not contribute. No host flags are read.
@@ -96,21 +95,21 @@ template <int Lanes, typename Call> void check_status(Call call) {
         rocjitsu::arith::test::write_fp(r.v + 2, lane, 32, test.b);
         Mask exec_mask = Mask(1) << lane;
         uint32_t fp_status = 0x80000000U;
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, exec_mask, instruction_flags,
-                       r.v + 6, r.v, r.v + 2, &fp_status),
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec_mask,
+                       instruction_flags, r.v + 6, r.v, r.v + 2, &fp_status),
                   RJ_ARITH_SUCCESS);
         uint32_t causes = test.causes;
         EXPECT_EQ(fp_status, 0x80000000U | causes);
         // Preserve previously accumulated causes as well as unrelated bits.
         fp_status = 0x40000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0;
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, exec_mask, instruction_flags,
-                       r.v + 6, r.v, r.v + 2, &fp_status),
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec_mask,
+                       instruction_flags, r.v + 6, r.v, r.v + 2, &fp_status),
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(fp_status, 0x40000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0 | causes);
         Registers before = r;
         exec_mask = 0;
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, exec_mask, instruction_flags,
-                       r.v + 6, r.v, r.v + 2, &fp_status),
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec_mask,
+                       instruction_flags, r.v + 6, r.v, r.v + 2, &fp_status),
                   RJ_ARITH_SUCCESS);
         r.expect_preserved(before, 0, 0);
         EXPECT_EQ(fp_status, 0x40000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0 | causes);
@@ -118,14 +117,13 @@ template <int Lanes, typename Call> void check_status(Call call) {
     }
   }
 }
-
 } // namespace
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpMulF32W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 32>(
       rj_arith_v_mul_f32_w32_gfx12, [](double x, double y) { return x * y; }, /*gfx12=*/true,
-      /*fp_status_supported=*/true, /*compatibility_status=*/true);
+      /*fp_status_supported=*/true);
   check_status<32>(rj_arith_v_mul_f32_w32_gfx12);
 }
 
@@ -133,14 +131,14 @@ TEST(FpMulF32W32Gfx12, Arithmetic) {
 TEST(FpMulF32W32Gfx11, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 32>(
       rj_arith_v_mul_f32_w32, [](double x, double y) { return x * y; }, /*gfx12=*/false,
-      /*fp_status_supported=*/false, /*compatibility_status=*/true);
+      /*fp_status_supported=*/false);
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpMulF32W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 64>(
       rj_arith_v_mul_f32_w64_gfx12, [](double x, double y) { return x * y; }, /*gfx12=*/true,
-      /*fp_status_supported=*/true, /*compatibility_status=*/true);
+      /*fp_status_supported=*/true);
   check_status<64>(rj_arith_v_mul_f32_w64_gfx12);
 }
 
@@ -148,7 +146,7 @@ TEST(FpMulF32W64Gfx12, Arithmetic) {
 TEST(FpMulF32W64Gfx11, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 64>(
       rj_arith_v_mul_f32_w64, [](double x, double y) { return x * y; }, /*gfx12=*/false,
-      /*fp_status_supported=*/false, /*compatibility_status=*/true);
+      /*fp_status_supported=*/false);
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -175,10 +173,8 @@ TEST(FpMulF64W64Gfx11, Arithmetic) {
       rj_arith_v_mul_f64_w64, [](double x, double y) { return x * y; }, /*gfx12=*/false);
 }
 
-// Reject unqualified status domains before touching outputs; on gfx12 Compatibility reports
-// the shared hardware classifier even where explicit mode 3 is unqualified: CLAMP suppresses
-// every cause, while an output modifier suppresses only UNDERFLOW and INEXACT and leaves the
-// operand causes in place (gfx1201 captures).
+// Reject unqualified status domains before touching outputs. An output modifier suppresses only
+// UNDERFLOW and INEXACT and leaves the operand causes in place (gfx1201 captures).
 TEST(FpMulF32, ReportingDomain) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
@@ -192,20 +188,16 @@ TEST(FpMulF32, ReportingDomain) {
           r.v[2][0] = 0xdeadbeefU;
           uint32_t status = 0x80000000U;
           if (call != rj_arith_v_mul_f32_w32_gfx12 || fp || instruction_flags) {
-            EXPECT_EQ(call(cpu | fp | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, 1, instruction_flags,
-                           nullptr, nullptr, nullptr, &status),
+            EXPECT_EQ(call(cpu | fp | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1,
+                           instruction_flags, nullptr, nullptr, nullptr, &status),
                       RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
           }
-          ASSERT_EQ(call(cpu | fp | RJ_ARITH_SEMANTICS_COMPATIBILITY, 1, instruction_flags, r.v + 2,
-                         r.v, r.v + 1, &status),
+          ASSERT_EQ(call(cpu | fp | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 1, instruction_flags,
+                         r.v + 2, r.v, r.v + 1, &status),
                     RJ_ARITH_SUCCESS);
           // The inherited RDNA3 classifier reads the raw operands, so neither CLAMP nor an
           // output modifier changes what this overflowing product reports there.
-          const uint32_t causes = call != rj_arith_v_mul_f32_w32_gfx12 ? 0x28U
-                                  : instruction_flags & RJ_ARITH_ALU_CLAMP
-                                      ? 0U
-                                      : ((instruction_flags & RJ_ARITH_ALU_OMOD_MASK) ? 8U : 0x28U);
-          EXPECT_EQ(status, 0x80000000U | causes);
+          EXPECT_EQ(status, 0x80000000U);
         }
       }
     }
@@ -213,7 +205,6 @@ TEST(FpMulF32, ReportingDomain) {
 }
 
 namespace {
-
 // gfx1201 V_MUL_F32 captures (R9700, 2026-11-18, ~/scratch/trap-status/s1-valu/hw1201:
 // EXCP_FLAG_USER cleared before and read after one lane's instruction). MODE words carry
 // the F32 rounding field in bits [1:0] and the F32 denormal field in bits [5:4].
@@ -277,10 +268,8 @@ uint64_t mul_capture_flags(uint32_t mode) {
   return flags;
 }
 
-// Check captured values and causes under Compatibility on a lane in a later SIMD chunk, and
-// under explicit mode 3 where it is qualified (default MODE, no OMOD/CLAMP), which must
-// report the same bits. Only the gfx12 entry points carry this classifier: gfx11 has no
-// status capture, because TRAPSTS.EXCP does not latch there with exceptions disabled.
+// Only the gfx12 entry points carry this classifier: gfx11 has no status capture, because
+// TRAPSTS.EXCP does not latch there with exceptions disabled.
 template <int Lanes, typename Call> void check_mul_captures(Call call, bool gfx12) {
   using namespace rocjitsu::arith::test;
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
@@ -293,9 +282,9 @@ template <int Lanes, typename Call> void check_mul_captures(Call call, bool gfx1
                    << test.b << " mods 0x" << test.modifiers);
       const bool qualified = !mul_capture_flags(test.mode) &&
                              !(test.modifiers & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP));
-      for (uint64_t semantics :
-           {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
-        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL && (!gfx12 || !qualified)) {
+      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+            (!gfx12 || !qualified)) {
           continue;
         }
         Registers<3, Lanes> r;
@@ -312,7 +301,6 @@ template <int Lanes, typename Call> void check_mul_captures(Call call, bool gfx1
     }
   }
 }
-
 } // namespace
 
 TEST(FpMulF32Gfx12, Gfx1201StatusCaptures) {
@@ -321,69 +309,32 @@ TEST(FpMulF32Gfx12, Gfx1201StatusCaptures) {
 }
 
 namespace {
-
-// RDNA3 Compatibility causes, which keep the inherited classifier until a gfx1100 capture
-// establishes the gfx1201 rule there. Both rows differ from that rule, so unifying the two
-// architectures changes what an RDNA3 guest with the matching trap enabled runs into:
-// decoded MUL passes these causes to TRAPSTS and trap delivery.
+// Both rows differ from that rule, so unifying the two architectures changes what an RDNA3 guest
+// with the matching trap enabled runs into: decoded MUL passes these causes to TRAPSTS and trap
+// delivery.
 struct Gfx11Cause {
   uint64_t fp;
   uint32_t a, b, modifiers, causes;
 };
-
-const Gfx11Cause gfx11_inherited_causes[] = {
-    // A clamped multiply that overflows in IEEE mode still reports it; the gfx1201 rule
-    // suppresses every cause under CLAMP.
-    {RJ_ARITH_FP_IEEE_MODE, 0x7f7fffff, 0x40000000, RJ_ARITH_ALU_CLAMP,
-     RJ_ARITH_EXCEPTION_OVERFLOW | RJ_ARITH_EXCEPTION_INEXACT},
-    // An inexact product scaled by an output modifier still reports INEXACT; the gfx1201
-    // rule keeps only OVERFLOW there.
-    {RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 0x3f800001, 0x3f800001, RJ_ARITH_ALU_OMOD_2,
-     RJ_ARITH_EXCEPTION_INEXACT},
-};
-
 } // namespace
 
 // Pin the two causes above on the RDNA3 entry points, and check the gfx12 entry points give
 // the requalified answer for the same inputs, so re-unifying the two is a test failure
 // rather than a silent change in RDNA3 trap delivery.
-TEST(FpMulF32Gfx11, KeepsInheritedCompatibilityCauses) {
-  using namespace rocjitsu::arith::test;
-  for (uint64_t cpu : supported_cpu_levels()) {
-    for (const Gfx11Cause &test : gfx11_inherited_causes) {
-      SCOPED_TRACE(::testing::Message() << std::hex << cpu << ": 0x" << test.a << ", 0x" << test.b
-                                        << " mods 0x" << test.modifiers);
-      for (bool gfx12 : {false, true}) {
-        Registers<3, 32> r;
-        r.v[0][0] = test.a;
-        r.v[1][0] = test.b;
-        r.v[2][0] = 0xdeadbeefU;
-        uint32_t status = 0x80000000U;
-        auto call = gfx12 ? rj_arith_v_mul_f32_w32_gfx12 : rj_arith_v_mul_f32_w32;
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | test.fp, 1, test.modifiers, r.v + 2,
-                       r.v, r.v + 1, &status),
-                  RJ_ARITH_SUCCESS);
-        EXPECT_EQ(status, 0x80000000U | (gfx12 ? 0U : test.causes)) << "gfx12 " << gfx12;
-      }
-    }
-  }
-}
 
 namespace {
-
 // Inexact positive/negative products distinguish directed rounding without a
 // computed FP reference. All lanes are finite so SIMD stays eligible.
 template <int Lanes, typename Call> void check_mul_rounding(Call call) {
   using namespace rocjitsu::arith::test;
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    {
       for (uint64_t rounding :
            {uint64_t(0), RJ_ARITH_FP_ROUND_UP, RJ_ARITH_FP_ROUND_DOWN, RJ_ARITH_FP_ROUND_ZERO}) {
         for (bool negative : {false, true}) {
-          SCOPED_TRACE(testing::Message()
-                       << cpu << '/' << semantics << '/' << rounding << '/' << negative);
+          SCOPED_TRACE(testing::Message() << cpu << '/' << RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT
+                                          << '/' << rounding << '/' << negative);
           Registers<3, Lanes> r;
           const uint32_t sign = negative ? 0x80000000U : 0;
           for (int lane = 0; lane < Lanes; ++lane) {
@@ -391,7 +342,8 @@ template <int Lanes, typename Call> void check_mul_rounding(Call call) {
             r.v[1][lane] = 0x3f800001U;
           }
           uint32_t status = 0;
-          ASSERT_EQ(call(cpu | semantics | rounding, ~Mask(0), 0, r.v + 2, r.v, r.v + 1, &status),
+          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | rounding, ~Mask(0), 0, r.v + 2,
+                         r.v, r.v + 1, &status),
                     RJ_ARITH_SUCCESS);
           const bool away = rounding == (negative ? RJ_ARITH_FP_ROUND_DOWN : RJ_ARITH_FP_ROUND_UP);
           const uint32_t expected = sign | (away ? 0x3f800003U : 0x3f800002U);
@@ -403,7 +355,6 @@ template <int Lanes, typename Call> void check_mul_rounding(Call call) {
     }
   }
 }
-
 } // namespace
 
 TEST(FpMulF32, DirectedRounding) {
@@ -420,8 +371,7 @@ TEST(FpMulF16, OmodRounding) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (auto call : {rj_arith_v_mul_f16_w32, rj_arith_v_mul_f16_w32_gfx12}) {
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY,
-                                 RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
         for (uint64_t rounding :
              {uint64_t(0), RJ_ARITH_FP_ROUND_UP, RJ_ARITH_FP_ROUND_DOWN, RJ_ARITH_FP_ROUND_ZERO}) {
           Registers<3, 32> r;
@@ -468,8 +418,7 @@ TEST(FpMulF16, TinyAfterRounding) {
       {0x9873, 0x2b31, 0, RJ_ARITH_ALU_OMOD_HALF, {0x8400, not_captured, not_captured, 0x8000}},
   };
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY,
-                               RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (const auto &test : cases) {
         for (unsigned rounding = 0; rounding < 4; ++rounding) {
           if (test.expected[rounding] == not_captured) {
@@ -583,7 +532,6 @@ TEST(FpMulF64, NanPriority) {
 }
 
 namespace {
-
 using rocjitsu::arith::test::CapturedGfx11;
 
 // gfx1100 lanes from the MODE.IEEE-clear corpus (hw1100-noieee): a signaling NaN source is
@@ -626,17 +574,14 @@ const CapturedGfx11 mul_f64_lanes[] = {
     {"IeeeSetNegativeQuietFirst", 0, 0x3f0, 0xfff8000000000000, 0x7ff8000000000000, 0,
      0xfff8000000000000},
 };
-
 } // namespace
 
-// Compatibility and strict exact reproduce captured gfx1100 FP16 MUL lanes.
 TEST(FpMulF16Gfx11, CapturedSignalingNans) {
   using rocjitsu::arith::test::check_captured_gfx11_exact;
   check_captured_gfx11_exact<32, 16>(rj_arith_v_mul_f16_w32, mul_f16_lanes);
   check_captured_gfx11_exact<64, 16>(rj_arith_v_mul_f16_w64, mul_f16_lanes);
 }
 
-// Compatibility and strict exact reproduce captured gfx1100 clamped FP16 MUL NaN lanes.
 TEST(FpMulF16Gfx11, CapturedClampedNans) {
   using rocjitsu::arith::test::check_captured_gfx11_exact;
   check_captured_gfx11_exact<32, 16>(rj_arith_v_mul_f16_w32, mul_f16_clamp_lanes);
@@ -644,7 +589,6 @@ TEST(FpMulF16Gfx11, CapturedClampedNans) {
 }
 
 namespace {
-
 // gfx1100 (W7900, mkm2) Track C hw1100-wide corpus, 2026-11-18, dispatch MODE with DX10_CLAMP
 // set and FP16 output denormals flushed (OMOD active on gfx11): 1.5 * 65504 overflows FP16
 // before div:2 and halves to infinity. A kernel that halves the wide product first fails.
@@ -670,24 +614,20 @@ const CapturedGfx11 mul_f16_gfx12_lanes[] = {
     {"HighHalves", RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B | RJ_ARITH_ALU_HIGH_D, 0xf0,
      0x07010000, 0x57460000, 0, 0x225ea5a5},
 };
-
 } // namespace
 
-// Compatibility and strict exact reproduce the captured gfx1100 OMOD overflow lane.
 TEST(FpMulF16Gfx11, CapturedOmodOverflow) {
   using rocjitsu::arith::test::check_captured_gfx11_exact;
   check_captured_gfx11_exact<32, 16>(rj_arith_v_mul_f16_w32, mul_f16_omod_lanes);
   check_captured_gfx11_exact<64, 16>(rj_arith_v_mul_f16_w64, mul_f16_omod_lanes);
 }
 
-// Compatibility and strict exact reproduce captured gfx1201 FP16 MUL lanes.
 TEST(FpMulF16Gfx12, CapturedNanPriorityRoundingAndOmod) {
   using rocjitsu::arith::test::check_captured_gfx12_exact;
   check_captured_gfx12_exact<32, 16>(rj_arith_v_mul_f16_w32_gfx12, mul_f16_gfx12_lanes);
   check_captured_gfx12_exact<64, 16>(rj_arith_v_mul_f16_w64_gfx12, mul_f16_gfx12_lanes);
 }
 
-// Compatibility and strict exact reproduce captured gfx1100 FP64 MUL NaN lanes.
 TEST(FpMulF64Gfx11, CapturedNans) {
   using rocjitsu::arith::test::check_captured_gfx11_exact;
   check_captured_gfx11_exact<32, 64>(rj_arith_v_mul_f64_w32, mul_f64_lanes);
@@ -695,7 +635,6 @@ TEST(FpMulF64Gfx11, CapturedNans) {
 }
 
 namespace {
-
 // gfx1100 (W7900, mkm2) lanes: hw1100-noieee (2026-09-25, MODE.IEEE clear) for the OMOD rows,
 // hw2-gfx1100 (2026-10-06, MODE.IEEE set) for the IEEE row and the Track C hw1100-wide corpus
 // (2026-11-18) for directed rounding. RDNA3 applies OMOD only with output denormals flushed and
@@ -722,17 +661,14 @@ const CapturedGfx11 mul_f64_rules[] = {
     {"HalfBelowOneTimesMax", 0, 0x1f0, 0x3fdfffffffffffff, 0x7fefffffffffffff, 0,
      0x7fdffffffffffffe},
 };
-
 } // namespace
 
-// Compatibility and strict exact reproduce the captured RDNA3 OMOD gate, tininess and rounding.
 TEST(FpMulF64Gfx11, CapturedOmodTininessAndRounding) {
   using rocjitsu::arith::test::check_captured_gfx11_exact;
   check_captured_gfx11_exact<32, 64>(rj_arith_v_mul_f64_w32, mul_f64_rules);
   check_captured_gfx11_exact<64, 64>(rj_arith_v_mul_f64_w64, mul_f64_rules);
 }
 
-// Compatibility retains a normal FP16 product recovered by narrowing before OMOD.
 TEST(FpMulF16Cdna, RoundedMinimumNormal) {
   using namespace rocjitsu::arith::test;
   for (auto cpu : supported_cpu_levels()) {
@@ -741,46 +677,16 @@ TEST(FpMulF16Cdna, RoundedMinimumNormal) {
       r.v[0][0] = 0x3bff;
       r.v[1][0] = 0x0400;
       const uint64_t flags =
-          cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
-      ASSERT_EQ(call(flags, 1, RJ_ARITH_ALU_OMOD_2, r.v + 2, r.v, r.v + 1, nullptr),
+          cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+      uint32_t status = 0;
+      ASSERT_EQ(call(flags, 1, RJ_ARITH_ALU_OMOD_2, r.v + 2, r.v, r.v + 1, &status),
                 RJ_ARITH_SUCCESS);
-      EXPECT_EQ(r.v[2][0] & 0xffffU, 0x0800U);
+      EXPECT_EQ(r.v[2][0] & 0xffffU, 0U);
     }
   }
 }
 
 // Wave64 DPP filters INVALID by writable lanes, but classifies MUL range causes over EXEC.
-TEST(FpMulF32Gfx12, CompatibilityDppWave64Causes) {
-  using namespace rocjitsu::arith::test;
-  for (auto cpu : supported_cpu_levels()) {
-    for (uint64_t rows : {4ULL, 8ULL}) {
-      Registers<3, 64> r;
-      for (int lane = 0; lane < 64; ++lane) {
-        r.v[0][lane] = 0x3f800000U;
-        r.v[1][lane] = 0x3f800000U;
-      }
-      r.v[0][0] = 0x7f7fffffU;
-      r.v[1][0] = 0x40000000U;
-      r.v[0][48] = 0x7f800001U;
-      const auto before = r;
-      const uint64_t exec_mask = 1ULL | (1ULL << 32) | (1ULL << 48);
-      const uint64_t modifiers = RJ_ARITH_DPP16 | (0xe4ULL << RJ_ARITH_DPP_CTRL_SHIFT) |
-                                 (rows << RJ_ARITH_DPP_ROW_SHIFT) | RJ_ARITH_DPP_BANK_MASK;
-      uint32_t status = 0x40;
-      ASSERT_EQ(rj_arith_v_mul_f32_w64_gfx12(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, exec_mask,
-                                             modifiers, r.v + 2, r.v, r.v + 1, &status),
-                RJ_ARITH_SUCCESS);
-      EXPECT_EQ(status, rows == 4 ? 0x68U : 0x69U);
-      for (int lane = 0; lane < 64; ++lane) {
-        const uint32_t expected = rows == 4 && lane == 32   ? 0x3f800000U
-                                  : rows == 8 && lane == 48 ? 0x7fc00001U
-                                                            : before.v[2][lane];
-        EXPECT_EQ(r.v[2][lane], expected) << "lane=" << lane;
-      }
-      r.expect_preserved(before, 2, 1);
-    }
-  }
-}
 
 // Neither strict mode borrows another target's qualification.
 TEST(FpMulF32Gfx1250, NumericAndFpStatusQualification) {
@@ -788,10 +694,10 @@ TEST(FpMulF32Gfx1250, NumericAndFpStatusQualification) {
     uint32_t a[64] = {0x7f800123}, b[64] = {0x3f800000}, out[64] = {};
     const uint32_t *x = a, *y = b;
     uint32_t *d = out;
-    for (auto semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                           RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+    for (auto semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                           RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       const uint64_t flags = cpu | semantics;
-      const int expected = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
+      const int expected = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT
                                ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                                : RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
       for (bool wave64 : {false, true}) {

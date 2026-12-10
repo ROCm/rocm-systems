@@ -9,6 +9,8 @@
 #include "fp/fp64_impl.h"
 #include "fp/fp64_round.h"
 #include "fp/x86_64/minmax_x86_64_v3.h"
+#include "math/x86_64/fract_x86_64_v3.h"
+#include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 
 #include <immintrin.h>
@@ -16,7 +18,6 @@
 
 namespace rocjitsu::arith {
 namespace {
-
 // Load source values in the vector layout expected by this kernel.
 __m256d load(const uint32_t *const *v, int lane, __m256i keep, __m256i flip) {
   auto low = _mm256_cvtepu32_epi64(_mm_loadu_si128(reinterpret_cast<const __m128i *>(v[0] + lane)));
@@ -190,11 +191,8 @@ bool evaluate(uint64_t flags, uint32_t mode, const uint32_t *const *a, const uin
       value = _mm256_div_pd(_mm256_set1_pd(1), value);
     }
     if constexpr (Op == Fp64::Fract) {
-      value = _mm256_sub_pd(x, _mm256_floor_pd(x));
-      value = _mm256_blendv_pd(value, _mm256_setzero_pd(),
-                               _mm256_cmp_pd(value, _mm256_setzero_pd(), _CMP_EQ_OQ));
-      auto limit = _mm256_castsi256_pd(_mm256_set1_epi64x(INT64_C(0x3fefffffffffffff)));
-      value = _mm256_blendv_pd(value, limit, _mm256_cmp_pd(value, limit, _CMP_GT_OQ));
+      value =
+          fract_value_x86_64_v3(x, unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24), quiet_snan);
     }
     if constexpr (Op == Fp64::Trunc || Op == Fp64::Ceil || Op == Fp64::Rndne || Op == Fp64::Floor ||
                   Op == Fp64::Fract) {
@@ -280,11 +278,12 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
          const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
          bool quiet_snan, bool cdna) {
   uint32_t result[2][32];
-  // A NaN source or an invalid operation always yields a NaN. Such results are rare, so
-  // ADD/MUL/FMA re-evaluate with NaN priority only when the host produced one.
+  // A NaN source or an invalid operation always yields a NaN. Loose keeps the native first pass.
   if (evaluate<Op, false, NativeMath>(flags, mode, a, b, c, result, quiet_snan, cdna)) {
     if constexpr (is_arithmetic(Op)) {
-      evaluate<Op, true, NativeMath>(flags, mode, a, b, c, result, quiet_snan, cdna);
+      if ((flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_LOOSE) {
+        evaluate<Op, true, NativeMath>(flags, mode, a, b, c, result, quiet_snan, cdna);
+      }
     }
   }
   // Source halves can alias either output half, so delay all masked writes.
@@ -298,7 +297,6 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
     }
   }
 }
-
 } // namespace
 
 // Evaluate FP64 arithmetic or selection. Preserve destination lanes outside exec_mask.
@@ -358,5 +356,4 @@ void fp64_x86_64_v3(Fp64 op, uint64_t flags, uint32_t exec_mask, uint32_t mode, 
     return run<Fp64::Fma>(flags, exec_mask, mode, d, a, b, c, quiet_snan, cdna);
   }
 }
-
 } // namespace rocjitsu::arith

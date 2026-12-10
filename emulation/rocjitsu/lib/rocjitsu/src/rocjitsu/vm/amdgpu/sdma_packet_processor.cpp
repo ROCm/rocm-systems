@@ -48,6 +48,7 @@ constexpr uint8_t kOpPollRegmem = 8;
 constexpr uint8_t kOpConditionalExecute = 9;
 constexpr uint8_t kOpAtomic = 10;
 constexpr uint8_t kOpConstantFill = 11;
+constexpr uint8_t kOpPtePde = 12;
 constexpr uint8_t kOpTimestamp = 13;
 constexpr uint8_t kOpRegisterWrite = 14;
 constexpr uint8_t kOpGcr = 17;
@@ -71,6 +72,7 @@ constexpr std::size_t kPollDwords = 6;
 constexpr std::size_t kPoll64Dwords = 8;
 constexpr std::size_t kAtomicDwords = 8;
 constexpr std::size_t kFillDwords = 5;
+constexpr std::size_t kPtePdeGenerateDwords = 10;
 constexpr uint8_t kFillSizeDword = 2;
 constexpr std::size_t kTimestampDwords = 3;
 constexpr std::size_t kIndirectDwords = 6;
@@ -139,6 +141,7 @@ public:
     Poll,
     Atomic,
     Fill,
+    GeneratePtes,
     Timestamp,
     Gcr,
     HdpFlush,
@@ -170,6 +173,7 @@ public:
     uint64_t reference = 0;
     uint64_t mask = 0;
     uint64_t value = 0;
+    uint64_t increment = 0;
     uint64_t count = 0;
     uint64_t completed = 0;
     std::array<uint64_t, 2> destinations{};
@@ -428,6 +432,9 @@ private:
       return ((header >> 25) & 0x7f) == 47 ? need(kAtomicDwords) : PacketExtent{};
     case kOpConstantFill:
       return need(kFillDwords);
+    case kOpPtePde:
+      return dialect_ == SdmaPacketDialect::Gfx1250 && subopcode == 0 ? need(kPtePdeGenerateDwords)
+                                                                      : PacketExtent{};
     case kOpTimestamp:
       return need(kTimestampDwords);
     case kOpRegisterWrite:
@@ -636,6 +643,17 @@ private:
       // remaining three bytes of that element.
       if (operation.fill_size == kFillSizeDword) {
         operation.count = (operation.count + 3) & ~uint64_t{3};
+      }
+      break;
+    case kOpPtePde:
+      operation.kind = Kind::GeneratePtes;
+      operation.address = join(word(frame, 1), word(frame, 2));
+      operation.mask = join(word(frame, 3), word(frame, 4));
+      operation.value = join(word(frame, 5), word(frame, 6));
+      operation.increment = join(word(frame, 7), word(frame, 8));
+      operation.count = ((word(frame, 9) & 0x7ffff) + uint64_t{1}) * sizeof(uint64_t);
+      if (!valid_range(operation.address, operation.count)) {
+        return SdmaPacketExecutionOutcome::Malformed;
       }
       break;
     case kOpTimestamp:
@@ -1034,19 +1052,33 @@ private:
     return SdmaPacketExecutionOutcome::Complete;
   }
 
+  void prepare_fill_chunk(Operation &operation) const {
+    if (operation.kind == Kind::GeneratePtes) {
+      static_assert(kTransferBytes % sizeof(uint64_t) == 0);
+      uint64_t address =
+          operation.value + operation.increment * (operation.completed / sizeof(uint64_t));
+      for (std::size_t offset = 0; offset < operation.chunk_size; offset += sizeof(uint64_t)) {
+        const uint64_t entry = address | operation.mask;
+        std::memcpy(operation.scratch.data() + offset, &entry, sizeof(entry));
+        address += operation.increment;
+      }
+      return;
+    }
+    const auto pattern = std::bit_cast<std::array<std::byte, sizeof(uint32_t)>>(operation.value32);
+    for (std::size_t index = 0; index < operation.chunk_size; ++index) {
+      operation.scratch[index] =
+          dialect_ == SdmaPacketDialect::Gfx1250 || operation.fill_size == kFillSizeDword
+              ? pattern[(operation.completed + index) % pattern.size()]
+              : pattern[0];
+    }
+  }
+
   SdmaPacketExecutionOutcome execute_fill(Operation &operation) {
     while (operation.completed < operation.count) {
       if (operation.chunk_size == 0) {
         operation.chunk_size = static_cast<std::size_t>(
             std::min<uint64_t>(kTransferBytes, operation.count - operation.completed));
-        const std::array<std::byte, sizeof(uint32_t)> pattern =
-            std::bit_cast<std::array<std::byte, sizeof(uint32_t)>>(operation.value32);
-        for (std::size_t index = 0; index < operation.chunk_size; ++index) {
-          operation.scratch[index] =
-              dialect_ == SdmaPacketDialect::Gfx1250 || operation.fill_size == kFillSizeDword
-                  ? pattern[(operation.completed + index) % pattern.size()]
-                  : pattern[0];
-        }
+        prepare_fill_chunk(operation);
       }
       const VmAccessOutcome outcome = access_->write(
           operation.address + operation.completed,
@@ -1243,6 +1275,7 @@ private:
     case Kind::Atomic:
       return execute_atomic(operation);
     case Kind::Fill:
+    case Kind::GeneratePtes:
       return execute_fill(operation);
     case Kind::Timestamp: {
       if (operation.address <= 0x1000) {
@@ -1389,6 +1422,11 @@ private:
       }
       if (frame.at > frame.words.size()) {
         return finish(SdmaPacketExecutionOutcome::Malformed);
+      }
+      // An INDIRECT fetch can span disable. Check each nested packet
+      // before interpreting command bytes from a retired binding.
+      if (!frame.root && callbacks_.ring_stop.stop_requested()) {
+        return result(SdmaPacketExecutionOutcome::Unavailable);
       }
       if (!state_->operation) {
         const SdmaPacketExecutionOutcome decoded = decode(frame);

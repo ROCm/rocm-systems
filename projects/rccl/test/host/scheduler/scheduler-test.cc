@@ -1801,17 +1801,27 @@ TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_BatchBoundary_WorkArgsAbove4K_C
   for (int n : batchSizes) EXPECT_LE(symkMaxDevWorkArgsSize(nCh, n, false), kSymkArgBytes);
 }
 
-// The per-launch channel bound: at least ncclSymkAgHierMaxBlocks (72), else min(nChannels, maxCTAs).
-TEST_F(SchedulerMicrotest, SymkMaxLaunchChannels_FloorAt72_ElseMinOfNChannelsAndMaxCtas) {
+// The per-launch channel bound: at least ncclSymkHierRows() (96) and ncclSymkMaxBlocks, else min(nChannels, maxCTAs).
+TEST_F(SchedulerMicrotest, SymkMaxLaunchChannels_FloorAtTheHierRows_ElseMinOfNChannelsAndMaxCtas) {
   std::unique_ptr<ncclComm> comm(new ncclComm{});
   struct Case {
     int nChannels, maxCTAs, expected;
   };
-  for (const Case& c : {Case{0, 0, 72}, Case{128, 128, 128}, Case{128, 64, 72}, Case{200, 100, 100}}) {
+  for (const Case& c : {Case{0, 0, 96}, Case{128, 128, 128}, Case{128, 64, 96}, Case{200, 100, 100}}) {
     comm->nChannels = c.nChannels;
     comm->config.maxCTAs = c.maxCTAs;
     EXPECT_EQ(symkMaxLaunchChannels(comm.get()), c.expected) << "nChannels=" << c.nChannels << " maxCTAs=" << c.maxCTAs;
   }
+}
+
+// A small NCCL_SYM_HIER_CTAS shrinks the hierarchical rows but not the flat kernels' launches, so the bound keeps
+// ncclSymkMaxBlocks.
+TEST_F(SchedulerMicrotest, SymkMaxLaunchChannels_SmallHierCtas_KeepsTheFlatKernelsBlocks) {
+  std::unique_ptr<ncclComm> comm(new ncclComm{});
+  comm->nChannels = 16;
+  comm->config.maxCTAs = 16;
+  g_symkHierCtas = 32;
+  EXPECT_EQ(symkMaxLaunchChannels(comm.get()), ncclSymkMaxBlocks);
 }
 
 TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_TuningInput_BasicScalarFieldsWiring) {
@@ -2020,6 +2030,42 @@ TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_TuningInput_InPlace_AllGatherFr
   EXPECT_EQ(tunedInPlace(2, {1}), 0) << "rank 2 sending from rank 1's slice";
   EXPECT_EQ(tunedInPlace(2, {0}), 0) << "rank 2 sending from slice 0, the start of recvbuff";
   EXPECT_EQ(tunedInPlace(2, {2, 2}), 0) << "a batch of two in-place AllGathers is never tuned as in place";
+}
+
+// The symmetric kernels read the multimem flag through symkState.hasLsaMultimem, so only the transport flag may reach
+// the general-kernel fallback's tuning input here.
+TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_TuningInput_NvlsSupport_GatedByTheNvlsHostModeTransportFlagOnly) {
+  struct Case {
+    int nvlsHostMode;
+    int expectedWhenCommSupportsNvls;
+  };
+  const Case cases[] = {{ncclNvlsHostModeEnable, 1},
+                        {ncclNvlsHostModeDisableTransport, 0},
+                        {ncclNvlsHostModeDisableSymmetricMultimem, 1},
+                        {ncclNvlsHostModeDisableTransport | ncclNvlsHostModeDisableSymmetricMultimem, 0},
+                        {ncclNvlsHostModeDisable, 0}};
+  for (const Case& c : cases) {
+    // Without NVLS hardware (always the case on AMD) no mode may switch NVLS on.
+    for (int commNvlsSupport : {0, 1}) {
+      MakeSymmetricTaskList_Scene scene;
+      ncclTaskColl task = MakeSymmetricTaskList_MakeTask(scene, ncclFuncBroadcast, ncclInt32);
+      task.opDev.op = ncclDevSum;  // ncclNvlsSupported(ncclDevSum, ncclInt32) == true, so only the comm side can say no
+      scene.comm->nvlsSupport = commNvlsSupport;
+      scene.comm->config.nvlsHostMode = c.nvlsHostMode;
+
+      int capturedNvlsSupport = -1;
+      ScopedHook tuningHook(g_tuningCompute, [&](struct ncclTuningInput_t* input, struct ncclTuningResult_t*) {
+        capturedNvlsSupport = input->nvlsSupport;
+        return ncclSuccess;
+      });
+      struct ncclTaskColl* remainTasksHead = nullptr;
+
+      EXPECT_EQ(ncclMakeSymmetricTaskList(scene.comm.get(), &task, nullptr, &remainTasksHead, &scene.needGenkDevComm),
+                ncclSuccess);
+      EXPECT_EQ(commNvlsSupport ? c.expectedWhenCommSupportsNvls : 0, capturedNvlsSupport)
+        << "nvlsHostMode = " << c.nvlsHostMode << " comm nvlsSupport = " << commNvlsSupport;
+    }
+  }
 }
 
 TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_TuningInput_CollNetSupportAndRegBuff_WiredFromTheirOwnFakes) {
@@ -2631,6 +2677,17 @@ TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_KernelIndex_NonZero_SelectsTha
   EXPECT_EQ(scene.plan->kernelDynSmem, 555);
 }
 
+// NCCL 2.32.6: a kernel with no table entry for this op and type is an internal error, not a read before the tables.
+TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_KernelIndex_Negative_ReturnsInternalError) {
+  SymmetricTaskScheduler_Scene scene;
+  ScopedHook kernelIndexHook(g_symkGetKernelIndex, [](ncclSymkKernelId, int, ncclDataType_t) { return -1; });
+  ncclTaskColl task = SymmetricTaskScheduler_MakeTask();
+  ncclIntruQueueEnqueue(&scene.symTaskQueue, &task);
+  EXPECT_EQ(ncclSymmetricTaskScheduler(scene.comm.get(), &scene.symTaskQueue, scene.plan.get()), ncclInternalError);
+  EXPECT_EQ(kernelIndexHook.calls, 1);
+  EXPECT_EQ(scene.plan->kernelFn, nullptr);
+}
+
 TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_ProfilingRequested_FalseWhenPluginNotLoaded) {
   SymmetricTaskScheduler_Scene scene;
   ncclTaskColl task = SymmetricTaskScheduler_MakeTask();
@@ -2765,6 +2822,36 @@ TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_TmaKernel_ShippingGeometry_Thr
   auto* argsBuf = static_cast<struct ncclSymkDevWorkArgs*>(scene.plan->kernelSymArgs);
   ASSERT_NE(argsBuf, nullptr);
   EXPECT_EQ(argsBuf->maxDynamicSmem, kSymTmaGrantBytes);
+}
+
+TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_HierKernel_LaunchTuningReachesKernelArgs) {
+  SymmetricTaskScheduler_Scene scene;
+  scene.comm->symkState.kcomm.hierChunkSize = 128 << 10;
+  ncclTaskColl task = SymmetricTaskScheduler_MakeTask();
+  task.func = ncclFuncAllReduce;
+  task.devFuncId = ncclSymkKernelId_AllReduce_HierLsaLDST;
+  task.datatype = ncclFloat32;
+  task.count = 1024;
+  ncclIntruQueueEnqueue(&scene.symTaskQueue, &task);
+  size_t seenBytes = 0;
+  int seenBlocks = 0;
+  ScopedHook tuning(g_symkHierLaunchTuning, [&](struct ncclComm*, enum ncclSymkKernelId kernelId, size_t nBytes,
+                                                int nBlocks, struct ncclSymkHierTuning* tuned) {
+    EXPECT_EQ(kernelId, ncclSymkKernelId_AllReduce_HierLsaLDST);
+    seenBytes = nBytes;
+    seenBlocks = nBlocks;
+    *tuned = ncclSymkHierTuning{nBlocks, 512, true, 32 << 10};
+    return true;
+  });
+
+  EXPECT_EQ(ncclSymmetricTaskScheduler(scene.comm.get(), &scene.symTaskQueue, scene.plan.get()), ncclSuccess);
+  auto* argsBuf = static_cast<struct ncclSymkDevWorkArgs*>(scene.plan->kernelSymArgs);
+  ASSERT_NE(argsBuf, nullptr);
+  EXPECT_EQ(seenBytes, size_t(1024 * sizeof(float)));
+  EXPECT_GT(seenBlocks, 0);
+  EXPECT_EQ(argsBuf->kcomm.hierChunkSize, 32u << 10);
+  EXPECT_TRUE(argsBuf->kcomm.hierPipeline);
+  EXPECT_EQ(scene.comm->symkState.kcomm.hierChunkSize, 128u << 10);
 }
 
 // The tuned width's windows, one byte short: the plan has to fail rather than launch an overrun

@@ -24,7 +24,7 @@ inline void execute_fmac64(Wavefront &wave, uint64_t modifiers, const Operand &d
   VectorInput64 b(registers, wave, rhs, wave.exec());
   VectorInput64 c(registers, wave, destination, wave.exec());
   uint32_t state = 0;
-  write_vector64_result(
+  const bool success = write_vector64_result(
       wave, registers, destination, exec_mask, [&](uint32_t *const *d, uint64_t mask) {
         // Direct output already contains C; staged output needs the same initial value.
         // Copying C to its own direct storage leaves aliased source operands unchanged.
@@ -35,16 +35,27 @@ inline void execute_fmac64(Wavefront &wave, uint64_t modifiers, const Operand &d
           }
         }
         if constexpr (OldCdna) {
+          if (wave.cu().arch() == rocjitsu::IsaFamily::Cdna3) {
+            return wave.wf_size() == 32
+                       ? rj_arith_v_fmac_f64_w32_gfx942(flags, uint32_t(mask), modifiers, d,
+                                                        a.data.data(), b.data.data(), &state)
+                       : rj_arith_v_fmac_f64_w64_gfx942(flags, mask, modifiers, d, a.data.data(),
+                                                        b.data.data(), &state);
+          }
           return wave.wf_size() == 32
-                     ? rj_arith_v_fmac_f64_w32_gfx942(flags, uint32_t(mask), modifiers, d,
+                     ? rj_arith_v_fmac_f64_w32_gfx950(flags, uint32_t(mask), modifiers, d,
                                                       a.data.data(), b.data.data(), &state)
-                     : rj_arith_v_fmac_f64_w64_gfx942(flags, mask, modifiers, d, a.data.data(),
+                     : rj_arith_v_fmac_f64_w64_gfx950(flags, mask, modifiers, d, a.data.data(),
                                                       b.data.data(), &state);
         } else {
           return rj_arith_v_fmac_f64_w32_gfx1250(flags, uint32_t(mask), modifiers, d, a.data.data(),
                                                  b.data.data(), &state);
         }
       });
+  if (success) {
+    wave.set_trapsts(wave.trapsts() | state);
+    wave.raise_alu_causes(state);
+  }
 }
 
 // The encoded literal is uniform FP64 data, independent of vector-register layout.
@@ -61,7 +72,7 @@ inline void execute_literal_fma64(Wavefront &wave, const Operand &destination, c
   VectorInput64 b(registers, wave, rhs, wave.exec());
   const uint64_t constant = registers.read_lane64(literal, 0);
   uint32_t state = 0;
-  write_vector64_result(
+  const bool success = write_vector64_result(
       wave, registers, destination, exec_mask, [&](uint32_t *const *d, uint64_t mask) {
         if constexpr (Multiply) {
           return rj_arith_v_fmamk_f64_w32_gfx1250(flags, uint32_t(mask), 0, d, a.data.data(),
@@ -71,6 +82,10 @@ inline void execute_literal_fma64(Wavefront &wave, const Operand &destination, c
                                                   b.data.data(), constant, &state);
         }
       });
+  if (success) {
+    wave.set_trapsts(wave.trapsts() | state);
+    wave.raise_alu_causes(state);
+  }
 }
 
 } // namespace rocjitsu::amdgpu::arith

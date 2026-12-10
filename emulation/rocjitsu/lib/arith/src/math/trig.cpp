@@ -10,11 +10,11 @@
 #include "math/trig_model.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_math.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
 namespace {
-
 // Scale a finite trig result by an exact power of two with RNE underflow.
 // Input magnitude is at most one; no multiplication can overflow.
 template <bool Rdna3, bool Cosine>
@@ -69,47 +69,6 @@ uint32_t output(uint32_t bits, uint32_t mode, bool preserve_nan) {
   return bits;
 }
 
-// Compute loose results with guest denormal and NaN policies, consuming all
-// inputs before writing any destination.
-#if defined(RJ_ARITH_HAVE_X86_64_V3)
-// Evaluate loose sine/cosine with guest denormal controls and output modifiers; preserve
-// inactive lanes.
-template <bool Rdna3, bool Cosine>
-[[gnu::noinline]] void loose_policy(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
-                                    const uint32_t *a) {
-  uint32_t input[32], result[32];
-  for (int lane = 0; lane < 32; ++lane) {
-    uint32_t bits = a[lane];
-    if (mode & RJ_ARITH_ALU_ABS_A) {
-      bits &= 0x7fffffff;
-    }
-    if (mode & RJ_ARITH_ALU_NEG_A) {
-      bits ^= 0x80000000;
-    }
-    if ((flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) && (bits & 0x7fffffff) < 0x800000) {
-      bits &= 0x80000000;
-    }
-    input[lane] = bits;
-  }
-  rocjitsu::arith::trig_x86_64_v3(Cosine, UINT32_MAX, 0, result, input);
-  for (int lane = 0; lane < 32; ++lane) {
-    uint32_t bits = result[lane];
-    if constexpr (Rdna3) {
-      if ((input[lane] & 0x7fffffff) > 0x7f800000) {
-        bits = input[lane] | (flags & RJ_ARITH_FP_IEEE_MODE ? 0x400000 : 0);
-      }
-    }
-    if ((flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) && (bits & 0x7fffffff) < 0x800000) {
-      bits &= 0x80000000;
-    }
-    if ((exec_mask >> lane) & 1) {
-      d[lane] = output<Rdna3, Cosine>(bits, mode, flags & RJ_ARITH_FP_DX10_CLAMP_OFF);
-    }
-  }
-}
-
-#endif
-
 // Evaluate an unmodified wave in linear lane order. A whole-register alias
 // is safe because each output depends only on the corresponding input.
 template <bool Cosine>
@@ -117,13 +76,13 @@ void evaluate_wave([[maybe_unused]] uint64_t flags, uint32_t *d, const uint32_t 
                    bool quiet_snan) {
   if constexpr (!Cosine) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       rocjitsu::arith::sin_exact_x86_64_v4(d, a, denorm, quiet_snan);
       return;
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       rocjitsu::arith::sin_exact_x86_64_v3(d, a, denorm, quiet_snan);
       return;
     }
@@ -169,15 +128,19 @@ int trig(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+  if (!rocjitsu::arith::is_exact(flags) &&
+      rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+    rocjitsu::arith::trig_loose_x86_64_v4(Cosine, flags | (Rdna3 ? 0 : RJ_ARITH_FP_IEEE_MODE),
+                                          exec_mask, uint32_t(mode), d[0], a[0]);
+    return RJ_ARITH_SUCCESS;
+  }
+#endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3) &&
-      !rocjitsu::arith::is_exact(flags)) {
-    if (Rdna3 ||
-        (flags & (RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS))) {
-      loose_policy<Rdna3, Cosine>(flags, exec_mask, mode, d[0], a[0]);
-    } else {
-      rocjitsu::arith::trig_x86_64_v3(Cosine, exec_mask, mode, d[0], a[0]);
-    }
+  if (!rocjitsu::arith::is_exact(flags) &&
+      rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+    rocjitsu::arith::trig_x86_64_v3(Cosine, flags | (Rdna3 ? 0 : RJ_ARITH_FP_IEEE_MODE), exec_mask,
+                                    uint32_t(mode), d[0], a[0]);
     return RJ_ARITH_SUCCESS;
   }
 #endif
@@ -254,7 +217,6 @@ int trig_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *con
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Compute sine for selected lanes.
@@ -262,8 +224,6 @@ int trig_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *con
 // require it.
 int rj_arith_v_sin_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
                            const uint32_t *const *a, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -275,8 +235,6 @@ int rj_arith_v_sin_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, ui
 // require it.
 int rj_arith_v_sin_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
                            const uint32_t *const *a, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -289,8 +247,6 @@ int rj_arith_v_sin_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, ui
 int rj_arith_v_sin_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -303,8 +259,6 @@ int rj_arith_v_sin_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t mo
 int rj_arith_v_sin_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -316,8 +270,6 @@ int rj_arith_v_sin_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t mo
 // require it.
 int rj_arith_v_cos_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
                            const uint32_t *const *a, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -329,8 +281,6 @@ int rj_arith_v_cos_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, ui
 // require it.
 int rj_arith_v_cos_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
                            const uint32_t *const *a, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -343,8 +293,6 @@ int rj_arith_v_cos_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, ui
 int rj_arith_v_cos_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -357,8 +305,6 @@ int rj_arith_v_cos_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t mo
 int rj_arith_v_cos_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

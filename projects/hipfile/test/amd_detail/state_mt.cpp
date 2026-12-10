@@ -15,8 +15,11 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
+#include <format>
 #include <hip/hip_runtime_api.h>
 #include <iostream>
 #include <mutex>
@@ -330,11 +333,7 @@ thread_function(int id)
                     hipStream_t hip_stream;
                     hipError_t  err = hipStreamCreateWithFlags(&hip_stream, hipStreamNonBlocking);
                     if (err != hipSuccess) {
-                        {
-                            lock_guard<mutex> guard{io_mutex};
-                            cerr << "hipStreamCreateWithFlags() failed!" << endl;
-                        }
-                        exit(EXIT_FAILURE);
+                        fail("hipStreamCreateWithFlags() failed!");
                     }
 
                     uniform_int_distribution<size_t> file_dist{0, files.size() - 1};
@@ -348,17 +347,12 @@ thread_function(int id)
                     // The stream isn't registered, so it isn't tracked for deregistration; destroy it here.
                     err = hipStreamDestroy(hip_stream);
                     if (err != hipSuccess) {
-                        {
-                            lock_guard<mutex> guard{io_mutex};
-                            cerr << "hipStreamDestroy() failed!" << endl;
-                        }
-                        exit(EXIT_FAILURE);
+                        fail("hipStreamDestroy() failed!");
                     }
                 } break;
 
-                default: {
+                default:
                     fail("ERROR: Tried to pick a non-existent case");
-                }
             }
         }
     }
@@ -392,17 +386,15 @@ thread_function(int id)
 
     {
         lock_guard<mutex> guard{io_mutex};
-        cout << "Thread " << id << ": DONE (final sizes: ";
-        cout << to_string(n_files) << " files, ";
-        cout << to_string(n_buffers) << " buffers, ";
-        cout << to_string(n_hip_streams) << " hip streams";
-        cout << ")" << endl;
+        cout << format("Thread {}: DONE (final sizes: {} files, {} buffers, {} hip streams)", id, n_files,
+                       n_buffers, n_hip_streams)
+             << endl;
     }
 }
 
 int
 main()
-{
+try {
     // Security analyzers will be sad if you don't set umask 0077
     // before creating temporary files
     //
@@ -414,7 +406,7 @@ main()
 
     struct rlimit nofile;
     if (-1 == getrlimit(RLIMIT_NOFILE, &nofile)) {
-        cerr << "getrlimit() failed! " << strerror(errno) << endl;
+        cerr << format("getrlimit() failed! {}", strerror(errno)) << endl;
         return EXIT_FAILURE;
     }
 
@@ -440,7 +432,7 @@ main()
         threads[i] = thread{thread_function, i};
     }
 
-    sleep(RUNTIME_S);
+    this_thread::sleep_for(chrono::seconds{RUNTIME_S});
     run_flag = false;
 
     for (size_t i{0}; i < N_THREADS; i++) {
@@ -449,4 +441,8 @@ main()
 
     cout << "DONE!" << endl;
     return 0;
+}
+catch (const exception &e) {
+    cerr << e.what() << '\n';
+    return EXIT_FAILURE;
 }

@@ -2,18 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 // gfx950 mixed-format MFMA staging and reduction, isolated by CPU ISA.
-//
-// Reading order: mfma_mixed_kernel, at the bottom, decodes A and B and then dispatches to the
-// plain reduction or to the block-scaled one. The vector reductions walk the output in tiles of
-// four rows by one vector of columns, spelled in terms of the per-ISA primitives defined above
-// them, so one tile body serves both vector widths.
 #pragma once
 
 #include "mfma/layout.h"
 #include "mfma/mixed_formats.h"
 #include "rj_arith/detail/rj_arith_mfma.h"
 #include <cstring>
-#if defined(__AVX2__)
+#if defined(RJ_ARITH_TARGET_X86_64_V3)
 #include "mfma/x86_64/mixed_decode.h"
 #include "mfma/x86_64/reduction.h"
 #endif
@@ -25,30 +20,14 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 inline constexpr int kE8m0NanExponent = 255;
 inline constexpr int kE8m0PairBias = 254;
 
-// FP32 fields the scaled reductions test on the integer side, where a vector compare replaces a
-// classification call.
-inline constexpr uint32_t kFp32Exponent = 0x7f800000u;
+// FP32 fields tested on the integer side in scaled reductions.
 inline constexpr uint32_t kFp32Magnitude = 0x7fffffffu;
 inline constexpr uint32_t kFp32Sign = 0x80000000u;
 inline constexpr uint32_t kFp32QuietNan = 0x7fc00000u;
 
-// Rows per reduction tile. Four accumulators reuse each B load and keep four reduction chains in
-// flight while the per-tile constants stay in registers. RJ_ARITH_UNROLL spells the same count
-// where the pragma needs a literal.
-inline constexpr int kMfmaRowTile = 4;
-
 // Position of an operand's selected scale byte, from the two control bits that choose it.
 inline int mfma_scale_byte_shift(uint64_t controls, uint64_t control_shift) {
   return 8 * int((controls >> control_shift) & 3);
-}
-
-// Extract the selected E8M0 byte of all 64 scale lanes once, before the reduction reads each of
-// them for a whole row or column. Exponents stay signed so the reduction's index arithmetic and
-// its vector loads share one type.
-inline void mfma_scale_exponents(const uint32_t *scale, int byte_shift, int32_t exponents[64]) {
-  for (int lane = 0; lane < 64; ++lane) {
-    exponents[lane] = int32_t((scale[lane] >> byte_shift) & 0xffu);
-  }
 }
 
 // Decode an operand in the inherited byte-chunked or contiguous-subbyte lane layout.
@@ -70,193 +49,371 @@ void mfma_decode_mixed(const uint32_t *const *input, int format, float output[M]
   }
 }
 
-#if defined(__AVX2__)
-// Primitives the scaled tile is written in terms of, beyond the ones shared with the other
-// backends in mfma/x86_64/reduction.h. Each is one host instruction or a short fixed sequence,
-// defined once per vector width.
-#if defined(__AVX512F__)
-using MfmaBits = __m512i;   // one output vector seen as raw FP32 bits
-using MfmaMask = __mmask16; // one bit per output column
-
-inline MfmaNative mfma_add(MfmaNative left, MfmaNative right) { return _mm512_add_ps(left, right); }
-inline MfmaBits mfma_bits_broadcast(uint32_t value) { return _mm512_set1_epi32(int32_t(value)); }
-inline MfmaBits mfma_bits_loadu(const uint32_t *source) { return _mm512_loadu_si512(source); }
-inline MfmaBits mfma_exponents_load(const int32_t *source) { return _mm512_load_si512(source); }
-inline MfmaNative mfma_bits_as_float(MfmaBits bits) { return _mm512_castsi512_ps(bits); }
-
-// Apply the C-operand absolute-value and negate modifiers while C is still integer.
-inline MfmaBits mfma_modify_c(MfmaBits bits, MfmaBits magnitude, MfmaBits sign_flip) {
-  return _mm512_xor_si512(_mm512_and_si512(bits, magnitude), sign_flip);
+#if defined(RJ_ARITH_TARGET_X86_64_V3)
+// Extract the selected E8M0 exponent bytes for all 64 lanes and report whether
+// every pair (ea[i], eb[j]) maps to a normal exact FP32 power-of-2 multiplier.
+inline bool mfma_extract_e8m0_scales(uint64_t controls, const uint32_t *scale_a,
+                                     const uint32_t *scale_b, uint32_t (&ea)[64],
+                                     uint32_t (&eb)[64], int extra_shift = 0) {
+  const int a_shift = mfma_scale_byte_shift(controls, RJ_ARITH_MFMA_SCALE_A_BYTE_SHIFT);
+  const int b_shift = mfma_scale_byte_shift(controls, RJ_ARITH_MFMA_SCALE_B_BYTE_SHIFT);
+  uint32_t ea_min = 255, ea_max = 0, eb_min = 255, eb_max = 0;
+  for (int i = 0; i < 64; ++i) {
+    const uint32_t a = (scale_a[i] >> a_shift) & 255u;
+    const uint32_t b = (scale_b[i] >> b_shift) & 255u;
+    ea[i] = a;
+    eb[i] = b;
+    if (a < ea_min) {
+      ea_min = a;
+    }
+    if (a > ea_max) {
+      ea_max = a;
+    }
+    if (b < eb_min) {
+      eb_min = b;
+    }
+    if (b > eb_max) {
+      eb_max = b;
+    }
+  }
+  // Single-multiply FP32 factor 2^(ea+eb-254+extra_shift) has biased exponent
+  // ea + eb - 127 + extra_shift, which is normal and exact in [1, 254].
+  const int lo = int(ea_min) + int(eb_min) - 127 + extra_shift;
+  const int hi = int(ea_max) + int(eb_max) - 127 + extra_shift;
+  return ea_max < 255 && eb_max < 255 && lo >= 1 && hi <= 254;
 }
 
-// Select the columns holding an all-ones exponent, that is an infinity or a NaN.
-inline MfmaMask mfma_nonfinite(MfmaBits bits) {
-  const MfmaBits exponent = mfma_bits_broadcast(kFp32Exponent);
-  return _mm512_cmpeq_epi32_mask(_mm512_and_si512(bits, exponent), exponent);
-}
-inline MfmaMask mfma_nonfinite(MfmaNative values) {
-  return mfma_nonfinite(_mm512_castps_si512(values));
-}
-inline MfmaMask mfma_mask_or(MfmaMask left, MfmaMask right) { return left | right; }
-
-// Scale a block dot by 2^(a_exp + b_exp - 254), or deliver a canonical quiet NaN where either
-// scale is the E8M0 NaN. vscalefps applies the whole exponent with one rounding.
-inline MfmaNative mfma_scale_e8m0(MfmaNative sum, int a_exp, MfmaBits b_exps) {
-  const MfmaMask scalable =
-      a_exp == kE8m0NanExponent
-          ? MfmaMask{0}
-          : _mm512_cmpneq_epi32_mask(b_exps, _mm512_set1_epi32(kE8m0NanExponent));
-  const MfmaBits exponent = _mm512_add_epi32(_mm512_set1_epi32(a_exp - kE8m0PairBias), b_exps);
-  return _mm512_mask_scalef_ps(mfma_bits_as_float(mfma_bits_broadcast(kFp32QuietNan)), scalable,
-                               sum, _mm512_cvtepi32_ps(exponent));
-}
-
-// Saturate an overflow that finite inputs alone produced: step the infinity down to the largest
-// finite FP32 of the same sign. Columns that saw a nonfinite input keep the infinity.
-inline MfmaNative mfma_clamp_scaled_overflow(MfmaNative acc, MfmaMask nonfinite) {
-  const MfmaBits bits = _mm512_castps_si512(acc);
-  const MfmaMask at_infinity = _mm512_mask_cmpeq_epi32_mask(
-      MfmaMask(~nonfinite), _mm512_and_si512(bits, mfma_bits_broadcast(kFp32Magnitude)),
-      mfma_bits_broadcast(kFp32Exponent));
-  return _mm512_castsi512_ps(_mm512_mask_sub_epi32(bits, at_infinity, bits, _mm512_set1_epi32(1)));
+// Cold vectorized power-of-2 scaling: exact for every E8M0 pair (0..255, 0..255).
+// Kept out-of-line so the common normal-scale fast path suffers zero register spills.
+#if defined(RJ_ARITH_TARGET_X86_64_V4)
+[[gnu::noinline]] inline __m512
+mfma_scale_nonplain_vec(__m512 sum, uint32_t a_exp, const uint32_t *eb_ptr, int extra_shift = 0) {
+  const __m512i eb = _mm512_load_si512(eb_ptr);
+  const __mmask16 scalable =
+      a_exp == uint32_t(kE8m0NanExponent)
+          ? __mmask16{0}
+          : _mm512_cmpneq_epi32_mask(eb, _mm512_set1_epi32(kE8m0NanExponent));
+  const __m512i exponent =
+      _mm512_add_epi32(eb, _mm512_set1_epi32(int32_t(a_exp) - kE8m0PairBias + extra_shift));
+  return _mm512_mask_scalef_ps(_mm512_castsi512_ps(_mm512_set1_epi32(int32_t(kFp32QuietNan))),
+                               scalable, sum, _mm512_cvtepi32_ps(exponent));
 }
 #else
-using MfmaBits = __m256i; // one output vector seen as raw FP32 bits
-using MfmaMask = __m256i; // all ones in each selected output column
-
-inline MfmaNative mfma_add(MfmaNative left, MfmaNative right) { return _mm256_add_ps(left, right); }
-inline MfmaBits mfma_bits_broadcast(uint32_t value) { return _mm256_set1_epi32(int32_t(value)); }
-inline MfmaBits mfma_bits_loadu(const uint32_t *source) {
-  return _mm256_loadu_si256(reinterpret_cast<const __m256i *>(source));
-}
-inline MfmaBits mfma_exponents_load(const int32_t *source) {
-  return _mm256_load_si256(reinterpret_cast<const __m256i *>(source));
-}
-inline MfmaNative mfma_bits_as_float(MfmaBits bits) { return _mm256_castsi256_ps(bits); }
-
-// Apply the C-operand absolute-value and negate modifiers while C is still integer.
-inline MfmaBits mfma_modify_c(MfmaBits bits, MfmaBits magnitude, MfmaBits sign_flip) {
-  return _mm256_xor_si256(_mm256_and_si256(bits, magnitude), sign_flip);
-}
-
-// Select the columns holding an all-ones exponent, that is an infinity or a NaN.
-inline MfmaMask mfma_nonfinite(MfmaBits bits) {
-  const MfmaBits exponent = mfma_bits_broadcast(kFp32Exponent);
-  return _mm256_cmpeq_epi32(_mm256_and_si256(bits, exponent), exponent);
-}
-inline MfmaMask mfma_nonfinite(MfmaNative values) {
-  return mfma_nonfinite(_mm256_castps_si256(values));
-}
-inline MfmaMask mfma_mask_or(MfmaMask left, MfmaMask right) { return _mm256_or_si256(left, right); }
-
-// Scale a block dot by 2^(a_exp + b_exp - 254), or deliver a canonical quiet NaN where either
-// scale is the E8M0 NaN.
-//
-// Without vscalefps the exponent goes on as two multiplies, because one FP32 factor cannot span
-// the 2^-254..2^254 the scale pair asks for. Splitting the pair exponent into halves that differ
-// by at most one keeps both factors normal and keeps the intermediate product in range: every
-// nonzero finite dot of 32 F8/F6/F4 products has magnitude inside 2^-32..2^36, so the intermediate
-// can only leave FP32 range when the final result does as well, and every step in between is
-// exact. The halves clamp at exponent 1 only for pair exponents below 2, where the final result
-// underflows to zero for every dot in that range and the clamped form agrees anyway.
-inline MfmaNative mfma_scale_e8m0(MfmaNative sum, int a_exp, MfmaBits b_exps) {
-  const MfmaBits one = _mm256_set1_epi32(1);
-  const MfmaBits a_exps = _mm256_set1_epi32(a_exp);
-  const MfmaBits pair = _mm256_add_epi32(a_exps, b_exps);
-  const MfmaBits low_half = _mm256_max_epi32(_mm256_srli_epi32(pair, 1), one);
-  const MfmaBits high_half = _mm256_max_epi32(_mm256_sub_epi32(pair, low_half), one);
-  // Each half is itself an E8M0 exponent, so placing it in the FP32 exponent field spells the
-  // power of two it stands for.
-  const MfmaNative first = mfma_bits_as_float(_mm256_slli_epi32(low_half, 23));
-  const MfmaNative second = mfma_bits_as_float(_mm256_slli_epi32(high_half, 23));
-  const MfmaNative scaled = _mm256_mul_ps(_mm256_mul_ps(sum, first), second);
-  const MfmaMask nan_scale =
-      _mm256_cmpeq_epi32(_mm256_max_epi32(a_exps, b_exps), _mm256_set1_epi32(kE8m0NanExponent));
-  return _mm256_blendv_ps(scaled, mfma_bits_as_float(mfma_bits_broadcast(kFp32QuietNan)),
-                          mfma_bits_as_float(nan_scale));
-}
-
-// Saturate an overflow that finite inputs alone produced: step the infinity down to the largest
-// finite FP32 of the same sign. Columns that saw a nonfinite input keep the infinity.
-inline MfmaNative mfma_clamp_scaled_overflow(MfmaNative acc, MfmaMask nonfinite) {
-  const MfmaBits bits = _mm256_castps_si256(acc);
-  const MfmaMask at_infinity =
-      _mm256_cmpeq_epi32(_mm256_and_si256(bits, mfma_bits_broadcast(kFp32Magnitude)),
-                         mfma_bits_broadcast(kFp32Exponent));
-  // A selected column holds all ones, that is -1, so adding the selection is the single step from
-  // the infinity down to the largest finite value.
-  return mfma_bits_as_float(_mm256_add_epi32(bits, _mm256_andnot_si256(nonfinite, at_infinity)));
+[[gnu::noinline]] inline __m256
+mfma_scale_nonplain_vec(__m256 sum, uint32_t a_exp, const uint32_t *eb_ptr, int extra_shift = 0) {
+  const __m256i eb = _mm256_load_si256(reinterpret_cast<const __m256i *>(eb_ptr));
+  const __m256i nan_mask =
+      a_exp == 255u ? _mm256_set1_epi32(-1) : _mm256_cmpeq_epi32(eb, _mm256_set1_epi32(255));
+  const __m256i base = _mm256_set1_epi64x(int64_t(a_exp) + 769 + extra_shift);
+  const __m256i e_lo = _mm256_add_epi64(_mm256_cvtepu32_epi64(_mm256_castsi256_si128(eb)), base);
+  const __m256i e_hi =
+      _mm256_add_epi64(_mm256_cvtepu32_epi64(_mm256_extracti128_si256(eb, 1)), base);
+  const __m256d d_lo = _mm256_cvtps_pd(_mm256_castps256_ps128(sum));
+  const __m256d d_hi = _mm256_cvtps_pd(_mm256_extractf128_ps(sum, 1));
+  const __m128 s_lo =
+      _mm256_cvtpd_ps(_mm256_mul_pd(d_lo, _mm256_castsi256_pd(_mm256_slli_epi64(e_lo, 52))));
+  const __m128 s_hi =
+      _mm256_cvtpd_ps(_mm256_mul_pd(d_hi, _mm256_castsi256_pd(_mm256_slli_epi64(e_hi, 52))));
+  const __m256 scaled = _mm256_insertf128_ps(_mm256_castps128_ps256(s_lo), s_hi, 1);
+  return _mm256_blendv_ps(scaled, _mm256_castsi256_ps(_mm256_set1_epi32(0x7fc00000)),
+                          _mm256_castsi256_ps(nan_mask));
 }
 #endif
 
-// Reduce one block-scaled MFMA with vectors: every tile of four rows by one vector of columns
-// accumulates each block's scaled 32-product partial on top of C, then stores. ClampOverflow is a
-// template parameter because the inherited saturation rule needs a mask that the plain form must
-// not carry through its reduction.
-template <int M, int K, bool ClampOverflow>
-void mfma_mixed_scaled_simd(uint64_t controls, const float left[K][M], const float right[K][M],
-                            const uint32_t *const *c, const int32_t a_exponents[64],
-                            const int32_t b_exponents[64], float result[M][M]) {
-  static_assert(M % kMfmaRowTile == 0 && M % kMfmaWidth == 0,
-                "a scaled tile covers whole rows and whole vectors");
-  const MfmaBits magnitude =
-      mfma_bits_broadcast((controls & RJ_ARITH_MFMA_SCALE_ABS_C) ? kFp32Magnitude : ~uint32_t{0});
-  const MfmaBits sign_flip =
-      mfma_bits_broadcast((controls & RJ_ARITH_MFMA_SCALE_NEG_C) ? kFp32Sign : 0u);
-  for (int col = 0; col < M; col += kMfmaWidth) {
-    for (int row = 0; row < M; row += kMfmaRowTile) {
-      MfmaNative acc[kMfmaRowTile];
-      MfmaMask nonfinite[kMfmaRowTile];
-      RJ_ARITH_UNROLL(4)
-      for (int sub = 0; sub < kMfmaRowTile; ++sub) {
-        const MfmaWord out = mfma_output<M, 1>(row + sub, col, 0);
-        const MfmaBits initial =
-            mfma_modify_c(mfma_bits_loadu(c[out.reg] + out.lane), magnitude, sign_flip);
-        if constexpr (ClampOverflow) {
-          nonfinite[sub] = mfma_nonfinite(initial);
+// Load one row slice of C with optional ABS/NEG modifiers.
+inline MfmaNative mfma_mixed_load_c(const uint32_t *src, uint32_t abs_mask, uint32_t neg_mask) {
+#if defined(RJ_ARITH_TARGET_X86_64_V4)
+  __m512i bits = _mm512_loadu_si512(src);
+  bits = _mm512_xor_si512(_mm512_and_si512(bits, _mm512_set1_epi32(int(abs_mask))),
+                          _mm512_set1_epi32(int(neg_mask)));
+  return _mm512_castsi512_ps(bits);
+#else
+  __m256i bits = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src));
+  bits = _mm256_xor_si256(_mm256_and_si256(bits, _mm256_set1_epi32(int(abs_mask))),
+                          _mm256_set1_epi32(int(neg_mask)));
+  return _mm256_castsi256_ps(bits);
+#endif
+}
+
+// Multi-row register-blocked mixed/scaled SIMD reduction over K-major decoded matrices.
+template <int M, int K, bool Scaled>
+void mfma_mixed_reduce_simd(uint64_t controls, uint32_t *const *d, const float (&left)[K][M],
+                            const float (&right)[K][M], const uint32_t *const *c,
+                            const uint32_t *scale_a, const uint32_t *scale_b, bool clamp_overflow) {
+  constexpr int registers = M * M / 64;
+  const uint32_t abs_mask =
+      (Scaled && (controls & RJ_ARITH_MFMA_SCALE_ABS_C)) ? 0x7fffffffU : 0xffffffffU;
+  const uint32_t neg_mask = (Scaled && (controls & RJ_ARITH_MFMA_SCALE_NEG_C)) ? 0x80000000U : 0U;
+  alignas(64) uint32_t ea[64], eb[64];
+  bool plain_scales = false;
+  if constexpr (Scaled) {
+    plain_scales = mfma_extract_e8m0_scales(controls, scale_a, scale_b, ea, eb);
+  }
+  const bool direct = mfma_direct_store_safe<registers>(d, c);
+  alignas(64) float result[registers][64];
+
+#if defined(RJ_ARITH_TARGET_X86_64_V4)
+  constexpr int col_vecs = M / 16;
+  if constexpr (!Scaled) {
+    // Unscaled: 16 rows for M=16 (16 ZMMs), 8 rows x 2 cols for M=32 (16 ZMMs).
+    constexpr int row_tile = M == 16 ? 16 : 8;
+    for (int rb = 0; rb < M; rb += row_tile) {
+      __m512 acc[row_tile][col_vecs];
+      RJ_ARITH_UNROLL(16)
+      for (int r = 0; r < row_tile; ++r) {
+        const MfmaWord out = mfma_output<M, 1>(rb + r, 0, 0);
+        for (int p = 0; p < col_vecs; ++p) {
+          acc[r][p] =
+              _mm512_loadu_ps(reinterpret_cast<const float *>(c[out.reg] + out.lane + 16 * p));
         }
-        acc[sub] = mfma_bits_as_float(initial);
       }
-      // Scale each fused 32-product partial once, then add it separately to C.
+      for (int k = 0; k < K; ++k) {
+        __m512 b_vec[col_vecs];
+        for (int p = 0; p < col_vecs; ++p) {
+          b_vec[p] = _mm512_load_ps(right[k] + 16 * p);
+        }
+        RJ_ARITH_UNROLL(16)
+        for (int r = 0; r < row_tile; ++r) {
+          const __m512 a_bcast = _mm512_set1_ps(left[k][rb + r]);
+          for (int p = 0; p < col_vecs; ++p) {
+            acc[r][p] = _mm512_fmadd_ps(a_bcast, b_vec[p], acc[r][p]);
+          }
+        }
+      }
+      RJ_ARITH_UNROLL(16)
+      for (int r = 0; r < row_tile; ++r) {
+        const MfmaWord out = mfma_output<M, 1>(rb + r, 0, 0);
+        for (int p = 0; p < col_vecs; ++p) {
+          if (direct) {
+            _mm512_storeu_ps(reinterpret_cast<float *>(d[out.reg] + out.lane + 16 * p), acc[r][p]);
+          } else {
+            _mm512_store_ps(result[out.reg] + out.lane + 16 * p, acc[r][p]);
+          }
+        }
+      }
+    }
+  } else {
+    // Scaled: keep acc and block sum in 16 ZMMs (8x1 for M=16, 4x2 for M=32).
+    constexpr int row_tile = M == 16 ? 8 : 4;
+    const __m512i f32_abs = _mm512_set1_epi32(0x7fffffff);
+    const __m512i f32_inf = _mm512_set1_epi32(0x7f800000);
+    for (int rb = 0; rb < M; rb += row_tile) {
+      __m512 acc[row_tile][col_vecs];
+      __mmask16 clamp_mask[row_tile][col_vecs];
+      for (int r = 0; r < row_tile; ++r) {
+        const MfmaWord out = mfma_output<M, 1>(rb + r, 0, 0);
+        for (int p = 0; p < col_vecs; ++p) {
+          acc[r][p] = mfma_mixed_load_c(c[out.reg] + out.lane + 16 * p, abs_mask, neg_mask);
+          if (clamp_overflow) {
+            clamp_mask[r][p] = _mm512_cmplt_epu32_mask(
+                _mm512_and_si512(_mm512_castps_si512(acc[r][p]), f32_abs), f32_inf);
+          } else {
+            clamp_mask[r][p] = 0;
+          }
+        }
+      }
       for (int block = 0; block < K / 32; ++block) {
-        MfmaNative sum[kMfmaRowTile];
-        RJ_ARITH_UNROLL(4)
-        for (int sub = 0; sub < kMfmaRowTile; ++sub) {
-          sum[sub] = mfma_broadcast(0.0f);
+        __m512 sum[row_tile][col_vecs];
+        for (int r = 0; r < row_tile; ++r) {
+          for (int p = 0; p < col_vecs; ++p) {
+            sum[r][p] = _mm512_setzero_ps();
+          }
         }
+        RJ_ARITH_UNROLL(4)
         for (int k = 32 * block; k < 32 * (block + 1); ++k) {
-          const MfmaNative rhs = mfma_load(right[k] + col);
-          RJ_ARITH_UNROLL(4)
-          for (int sub = 0; sub < kMfmaRowTile; ++sub) {
-            sum[sub] = mfma_multiply_add(mfma_broadcast(left[k][row + sub]), rhs, sum[sub]);
+          __m512 b_vec[col_vecs];
+          for (int p = 0; p < col_vecs; ++p) {
+            b_vec[p] = _mm512_load_ps(right[k] + 16 * p);
+          }
+          RJ_ARITH_UNROLL(8)
+          for (int r = 0; r < row_tile; ++r) {
+            const __m512 a_bcast = _mm512_set1_ps(left[k][rb + r]);
+            for (int p = 0; p < col_vecs; ++p) {
+              sum[r][p] = _mm512_fmadd_ps(a_bcast, b_vec[p], sum[r][p]);
+            }
           }
         }
-        const MfmaBits b_exps = mfma_exponents_load(b_exponents + M * block + col);
-        RJ_ARITH_UNROLL(4)
-        for (int sub = 0; sub < kMfmaRowTile; ++sub) {
-          if constexpr (ClampOverflow) {
-            // A finite low-precision dot fits in FP32 before scaling, so a nonfinite block
-            // identifies a nonfinite input to this output.
-            nonfinite[sub] = mfma_mask_or(nonfinite[sub], mfma_nonfinite(sum[sub]));
+        for (int r = 0; r < row_tile; ++r) {
+          const uint32_t a_exp = ea[M * block + rb + r];
+          for (int p = 0; p < col_vecs; ++p) {
+            if (clamp_overflow) {
+              clamp_mask[r][p] &= _mm512_cmplt_epu32_mask(
+                  _mm512_and_si512(_mm512_castps_si512(sum[r][p]), f32_abs), f32_inf);
+            }
+            __m512 scaled;
+            if (__builtin_expect(plain_scales, 1)) {
+              const __m512i eb_vec = _mm512_load_si512(eb + M * block + 16 * p);
+              const __m512i exp = _mm512_add_epi32(eb_vec, _mm512_set1_epi32(int(a_exp) - 127));
+              const __m512 factor = _mm512_castsi512_ps(_mm512_slli_epi32(exp, 23));
+              scaled = _mm512_mul_ps(sum[r][p], factor);
+            } else {
+              scaled = mfma_scale_nonplain_vec(sum[r][p], a_exp, eb + M * block + 16 * p);
+            }
+            acc[r][p] = _mm512_add_ps(acc[r][p], scaled);
           }
-          acc[sub] = mfma_add(
-              acc[sub], mfma_scale_e8m0(sum[sub], a_exponents[M * block + row + sub], b_exps));
         }
       }
-      RJ_ARITH_UNROLL(4)
-      for (int sub = 0; sub < kMfmaRowTile; ++sub) {
-        if constexpr (ClampOverflow) {
-          acc[sub] = mfma_clamp_scaled_overflow(acc[sub], nonfinite[sub]);
+      for (int r = 0; r < row_tile; ++r) {
+        const MfmaWord out = mfma_output<M, 1>(rb + r, 0, 0);
+        for (int p = 0; p < col_vecs; ++p) {
+          if (clamp_overflow) {
+            const __mmask16 inf_m = _mm512_cmpeq_epi32_mask(
+                _mm512_and_si512(_mm512_castps_si512(acc[r][p]), f32_abs), f32_inf);
+            const int sat_m = clamp_mask[r][p] & inf_m;
+            acc[r][p] = _mm512_castsi512_ps(
+                _mm512_mask_sub_epi32(_mm512_castps_si512(acc[r][p]), sat_m,
+                                      _mm512_castps_si512(acc[r][p]), _mm512_set1_epi32(1)));
+          }
+          if (direct) {
+            _mm512_storeu_ps(reinterpret_cast<float *>(d[out.reg] + out.lane + 16 * p), acc[r][p]);
+          } else {
+            _mm512_store_ps(result[out.reg] + out.lane + 16 * p, acc[r][p]);
+          }
         }
-        mfma_store(result[row + sub] + col, acc[sub]);
       }
     }
   }
+  if (!direct) {
+    for (int reg = 0; reg < registers; ++reg) {
+      for (int lane = 0; lane < 64; lane += 16) {
+        _mm512_storeu_ps(reinterpret_cast<float *>(d[reg] + lane),
+                         _mm512_load_ps(result[reg] + lane));
+      }
+    }
+  }
+#else
+  // AVX2: 4 rows x 16 cols (8 YMM accumulators) -> zero register spills.
+  const __m256i f32_abs = _mm256_set1_epi32(0x7fffffff);
+  const __m256i f32_inf = _mm256_set1_epi32(0x7f800000);
+  for (int col_base = 0; col_base < M; col_base += 16) {
+    for (int rb = 0; rb < M; rb += 4) {
+      alignas(32) float tile_acc[4][16];
+      __m256i tile_clamp[4][2];
+      for (int r = 0; r < 4; ++r) {
+        const MfmaWord out = mfma_output<M, 1>(rb + r, col_base, 0);
+        const MfmaNative c0 = mfma_mixed_load_c(c[out.reg] + out.lane, abs_mask, neg_mask);
+        const MfmaNative c1 = mfma_mixed_load_c(c[out.reg] + out.lane + 8, abs_mask, neg_mask);
+        _mm256_store_ps(tile_acc[r] + 0, c0);
+        _mm256_store_ps(tile_acc[r] + 8, c1);
+        if constexpr (Scaled) {
+          if (clamp_overflow) {
+            tile_clamp[r][0] =
+                _mm256_cmpgt_epi32(f32_inf, _mm256_and_si256(_mm256_castps_si256(c0), f32_abs));
+            tile_clamp[r][1] =
+                _mm256_cmpgt_epi32(f32_inf, _mm256_and_si256(_mm256_castps_si256(c1), f32_abs));
+          } else {
+            tile_clamp[r][0] = _mm256_setzero_si256();
+            tile_clamp[r][1] = _mm256_setzero_si256();
+          }
+        }
+      }
+      if constexpr (!Scaled) {
+        __m256 acc[4][2];
+        for (int r = 0; r < 4; ++r) {
+          acc[r][0] = _mm256_load_ps(tile_acc[r] + 0);
+          acc[r][1] = _mm256_load_ps(tile_acc[r] + 8);
+        }
+        for (int k = 0; k < K; ++k) {
+          const __m256 b0 = _mm256_load_ps(right[k] + col_base);
+          const __m256 b1 = _mm256_load_ps(right[k] + col_base + 8);
+          RJ_ARITH_UNROLL(4)
+          for (int r = 0; r < 4; ++r) {
+            const __m256 x = _mm256_broadcast_ss(&left[k][rb + r]);
+            acc[r][0] = _mm256_fmadd_ps(x, b0, acc[r][0]);
+            acc[r][1] = _mm256_fmadd_ps(x, b1, acc[r][1]);
+          }
+        }
+        for (int r = 0; r < 4; ++r) {
+          _mm256_store_ps(tile_acc[r] + 0, acc[r][0]);
+          _mm256_store_ps(tile_acc[r] + 8, acc[r][1]);
+        }
+      } else {
+        for (int block = 0; block < K / 32; ++block) {
+          __m256 sum[4][2];
+          for (int r = 0; r < 4; ++r) {
+            sum[r][0] = _mm256_setzero_ps();
+            sum[r][1] = _mm256_setzero_ps();
+          }
+          RJ_ARITH_UNROLL(4)
+          for (int k = 32 * block; k < 32 * (block + 1); ++k) {
+            const __m256 b0 = _mm256_load_ps(right[k] + col_base);
+            const __m256 b1 = _mm256_load_ps(right[k] + col_base + 8);
+            RJ_ARITH_UNROLL(4)
+            for (int r = 0; r < 4; ++r) {
+              const __m256 x = _mm256_broadcast_ss(&left[k][rb + r]);
+              sum[r][0] = _mm256_fmadd_ps(x, b0, sum[r][0]);
+              sum[r][1] = _mm256_fmadd_ps(x, b1, sum[r][1]);
+            }
+          }
+          for (int r = 0; r < 4; ++r) {
+            const uint32_t a_exp = ea[M * block + rb + r];
+            for (int h = 0; h < 2; ++h) {
+              if (clamp_overflow) {
+                const __m256i fin = _mm256_cmpgt_epi32(
+                    f32_inf, _mm256_and_si256(_mm256_castps_si256(sum[r][h]), f32_abs));
+                tile_clamp[r][h] = _mm256_and_si256(tile_clamp[r][h], fin);
+              }
+              __m256 scaled;
+              if (__builtin_expect(plain_scales, 1)) {
+                const __m256i eb_vec = _mm256_load_si256(
+                    reinterpret_cast<const __m256i *>(eb + M * block + col_base + 8 * h));
+                const __m256i exp = _mm256_add_epi32(eb_vec, _mm256_set1_epi32(int(a_exp) - 127));
+                const __m256 factor = _mm256_castsi256_ps(_mm256_slli_epi32(exp, 23));
+                scaled = _mm256_mul_ps(sum[r][h], factor);
+              } else {
+                scaled =
+                    mfma_scale_nonplain_vec(sum[r][h], a_exp, eb + M * block + col_base + 8 * h);
+              }
+              const __m256 cur = _mm256_load_ps(tile_acc[r] + 8 * h);
+              _mm256_store_ps(tile_acc[r] + 8 * h, _mm256_add_ps(cur, scaled));
+            }
+          }
+        }
+        if (clamp_overflow) {
+          for (int r = 0; r < 4; ++r) {
+            for (int h = 0; h < 2; ++h) {
+              const __m256i bits = _mm256_castps_si256(_mm256_load_ps(tile_acc[r] + 8 * h));
+              const __m256i inf_m = _mm256_cmpeq_epi32(_mm256_and_si256(bits, f32_abs), f32_inf);
+              const __m256i sat = _mm256_and_si256(inf_m, tile_clamp[r][h]);
+              // Adding -1 (all-1s mask) decrements saturated infinities to FLT_MAX of same sign.
+              _mm256_store_ps(tile_acc[r] + 8 * h,
+                              _mm256_castsi256_ps(_mm256_add_epi32(bits, sat)));
+            }
+          }
+        }
+      }
+      for (int r = 0; r < 4; ++r) {
+        const MfmaWord out = mfma_output<M, 1>(rb + r, col_base, 0);
+        if (direct) {
+          _mm256_storeu_ps(reinterpret_cast<float *>(d[out.reg] + out.lane),
+                           _mm256_load_ps(tile_acc[r] + 0));
+          _mm256_storeu_ps(reinterpret_cast<float *>(d[out.reg] + out.lane + 8),
+                           _mm256_load_ps(tile_acc[r] + 8));
+        } else {
+          _mm256_store_ps(result[out.reg] + out.lane, _mm256_load_ps(tile_acc[r] + 0));
+          _mm256_store_ps(result[out.reg] + out.lane + 8, _mm256_load_ps(tile_acc[r] + 8));
+        }
+      }
+    }
+  }
+  if (!direct) {
+    for (int reg = 0; reg < registers; ++reg) {
+      std::memcpy(d[reg], result[reg], sizeof(result[reg]));
+    }
+  }
+#endif
 }
 #else
+// Extract the selected E8M0 byte of all 64 scale lanes once before reduction reads them.
+inline void mfma_scale_exponents(const uint32_t *scale, int byte_shift, int32_t exponents[64]) {
+  for (int lane = 0; lane < 64; ++lane) {
+    exponents[lane] = int32_t((scale[lane] >> byte_shift) & 0xffu);
+  }
+}
+
 // Scale a block dot by 2^(a_exp + b_exp - 254), or deliver a canonical quiet NaN where either
-// scale is the E8M0 NaN. The exponent goes on as two balanced power-of-two multiplies, for the
-// reasons the AVX2 definition above records.
+// scale is the E8M0 NaN. Splitting the pair exponent into two balanced halves keeps both FP32
+// factors normal and matches ldexpf across every finite F8/F6/F4 block dot without calling libm.
 inline float mfma_scale_e8m0(float sum, int a_exp, int b_exp) {
   if (a_exp == kE8m0NanExponent || b_exp == kE8m0NanExponent) {
     return as_float(kFp32QuietNan);
@@ -274,50 +431,14 @@ void mfma_mixed_kernel(uint64_t controls, uint32_t *const *d, const uint32_t *co
                        const uint32_t *const *b, const uint32_t *const *c,
                        const uint32_t *scale_a = nullptr, const uint32_t *scale_b = nullptr,
                        bool clamp_overflow = false) {
-  alignas(64) float result[M][M];
-#if defined(__AVX2__)
+#if defined(RJ_ARITH_TARGET_X86_64_V3)
   alignas(64) float left[K][M], right[K][M];
   mixed_x86::decode<64 / M, M>(a, int(controls & 7), false, left);
   mixed_x86::decode<64 / M, M>(b, int(controls >> 3 & 7), false, right);
-  if constexpr (Scaled) {
-    alignas(64) int32_t a_exponents[64], b_exponents[64];
-    mfma_scale_exponents(scale_a, mfma_scale_byte_shift(controls, RJ_ARITH_MFMA_SCALE_A_BYTE_SHIFT),
-                         a_exponents);
-    mfma_scale_exponents(scale_b, mfma_scale_byte_shift(controls, RJ_ARITH_MFMA_SCALE_B_BYTE_SHIFT),
-                         b_exponents);
-    if (clamp_overflow) {
-      mfma_mixed_scaled_simd<M, K, true>(controls, left, right, c, a_exponents, b_exponents,
-                                         result);
-    } else {
-      mfma_mixed_scaled_simd<M, K, false>(controls, left, right, c, a_exponents, b_exponents,
-                                          result);
-    }
-  } else {
-    // The unscaled reduction tiles the same way, so four rows share each B load.
-    for (int col = 0; col < M; col += kMfmaWidth) {
-      for (int row = 0; row < M; row += kMfmaRowTile) {
-        MfmaNative acc[kMfmaRowTile];
-        RJ_ARITH_UNROLL(4)
-        for (int sub = 0; sub < kMfmaRowTile; ++sub) {
-          const MfmaWord out = mfma_output<M, 1>(row + sub, col, 0);
-          // C is not aligned to the vector width, and its words arrive as raw bits.
-          acc[sub] = mfma_bits_as_float(mfma_bits_loadu(c[out.reg] + out.lane));
-        }
-        for (int k = 0; k < K; ++k) {
-          const MfmaNative rhs = mfma_load(right[k] + col);
-          RJ_ARITH_UNROLL(4)
-          for (int sub = 0; sub < kMfmaRowTile; ++sub) {
-            acc[sub] = mfma_multiply_add(mfma_broadcast(left[k][row + sub]), rhs, acc[sub]);
-          }
-        }
-        RJ_ARITH_UNROLL(4)
-        for (int sub = 0; sub < kMfmaRowTile; ++sub) {
-          mfma_store(result[row + sub] + col, acc[sub]);
-        }
-      }
-    }
-  }
+  mfma_mixed_reduce_simd<M, K, Scaled>(controls, d, left, right, c, scale_a, scale_b,
+                                       clamp_overflow);
 #else
+  alignas(64) float result[M][M];
   alignas(64) int32_t a_exponents[64], b_exponents[64];
   if constexpr (Scaled) {
     mfma_scale_exponents(scale_a, mfma_scale_byte_shift(controls, RJ_ARITH_MFMA_SCALE_A_BYTE_SHIFT),
@@ -361,8 +482,8 @@ void mfma_mixed_kernel(uint64_t controls, uint32_t *const *d, const uint32_t *co
         const int a_exp = a_exponents[M * block + row];
         for (int col = 0; col < M; ++col) {
           const float scaled = mfma_scale_e8m0(sums[col], a_exp, b_exponents[M * block + col]);
-          // A finite low-precision dot fits in FP32 before scaling, so a nonfinite block
-          // identifies a nonfinite input to this output.
+          // A finite low-precision dot fits in FP32 before scaling, so a
+          // nonfinite block identifies a nonfinite input to this output.
           clamp[col] = clamp[col] && __builtin_isfinite(sums[col]);
           result[row][col] += scaled;
         }
@@ -380,11 +501,11 @@ void mfma_mixed_kernel(uint64_t controls, uint32_t *const *d, const uint32_t *co
       }
     }
   }
-#endif
   // Each output row is a contiguous slice of one physical accumulator.
   for (int row = 0; row < M; ++row) {
     const MfmaWord out = mfma_output<M, 1>(row, 0, 0);
     std::memcpy(d[out.reg] + out.lane, result[row], M * sizeof(uint32_t));
   }
+#endif
 }
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

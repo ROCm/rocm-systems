@@ -10,6 +10,15 @@ emits that set as ``build_stages`` -- an *allowlist* consumed by TheRock's
 allowlist is skipped by TheRock outright: no build, no artifact copy. An empty
 allowlist means "build every stage" (the safe default).
 
+The changed projects are resolved here too, by calling the same TheRock helpers
+``setup_multi_arch.yml`` uses, over the same diff and the same ``.github``
+checkout. setup resolves that scope itself and reports it as an output, but
+``build_stages`` is a setup *input* and so cannot be computed from one -- hence
+this second caller of the same functions. The resolved scope is passed back as
+setup's ``changed_projects`` input, pinning it: one derivation decides both
+which stages get built and which projects get tested, so the two cannot
+disagree.
+
 Why an allowlist (not a skip list): callers declare the stages they *want*, so
 adding a new stage to BUILD_TOPOLOGY.toml never silently widens a narrow PR's
 scope -- the new stage is simply not requested. TheRock computes the skip
@@ -24,15 +33,26 @@ math and cannot drift from the actual build graph:
         -> the minimal set of stages needed to BUILD the changed projects
            (impacted stages plus their upstream build dependencies).
 
+Narrowing is presubmit-only. A push to develop resolves to the empty (build
+everything) scope, because those runs are the baselines presubmits reuse stages
+from, and a baseline only offers what it actually built. TheRock verifies
+artifact availability before reusing a stage and rebuilds whatever is missing,
+so a partial baseline is safe -- just wasteful, since every presubmit that
+would have reused those stages has to rebuild them instead.
+
 Fail-safe: whenever the change set cannot be confidently narrowed, this prints
 an empty ``build_stages`` so TheRock builds everything. That happens for: a
-run_all_tests (CI-infra) change, no changed projects, a full-build project (see
-FULL_BUILD_PROJECTS), an unknown/unmapped project, or any topology-load error.
+non-pull_request event, no changed projects (which covers a CI-plumbing diff),
+a full-build project (see FULL_BUILD_PROJECTS), an unknown/unmapped project, or
+any topology-load error.
 
 Usage:
     python compute_build_stages.py \
-        --changed-projects "projects/rdc,projects/rocdecode" \
-        --run-all-tests false \
+        --event-name pull_request \
+        --github-repo ROCm/rocm-systems \
+        --base-sha "$BASE_SHA" \
+        --head-sha "$HEAD_SHA" \
+        --pr-number 1234 \
         --therock-path _therock
 
 It also emits ``windows_amdgpu_families=none`` when every changed project is
@@ -43,6 +63,7 @@ Output (to $GITHUB_OUTPUT):
     build_stages=<value>: a comma-separated allowlist of stages to build
         (empty string = build all)
     windows_amdgpu_families=<value>: "none" to skip Windows, else empty
+    changed_projects=<value>: the resolved project scope (empty = every project)
 """
 
 import argparse
@@ -86,21 +107,84 @@ def _parse_projects(changed_projects: str) -> List[str]:
     return projects
 
 
+def _add_therock_to_path(therock_path: str) -> None:
+    """Make a TheRock checkout's build_tools modules importable."""
+    build_tools = (Path(therock_path) / "build_tools").resolve()
+    for entry in (build_tools, build_tools / "github_actions"):
+        entry_str = os.fspath(entry)
+        if entry_str not in sys.path:
+            sys.path.insert(0, entry_str)
+
+
+def resolve_changed_projects(
+    therock_path: str,
+    event_name: str,
+    github_repo: str,
+    base_sha: str,
+    head_sha: str,
+    pr_number: str,
+    skip_ci_config: str,
+) -> str:
+    """Return this run's project scope, as a comma-separated string.
+
+    Delegates to the same TheRock helpers setup_multi_arch.yml calls, reading
+    the same diff and the same sparse `.github` checkout, so the scope resolved
+    here is the scope setup would resolve on its own.
+
+    Returns "" (every project) for non-pull_request events and whenever the
+    diff cannot be attributed.
+    """
+    # Postsubmit and manual runs produce the baselines presubmits reuse from,
+    # so they are never narrowed. Skipping the diff entirely also avoids an API
+    # call whose answer could not change the outcome.
+    if event_name != "pull_request":
+        logger.info(f"{event_name} event -> every project")
+        return ""
+
+    _add_therock_to_path(therock_path)
+    try:
+        from _therock_utils.external_repo_config import (
+            REPOS_CONFIG_PATH,
+            load_repos_config,
+            subtree_prefixes,
+        )
+        from configure_ci_path_filters import (
+            EXTERNAL_REPO_CONFIG_DIR,
+            determine_changed_projects,
+            get_changed_files_for_external_repo,
+            load_skip_ci_patterns_for_external_repo,
+        )
+
+        changed_files = get_changed_files_for_external_repo(
+            {
+                "repository": github_repo,
+                "event_name": event_name,
+                "base_sha": base_sha,
+                "head_sha": head_sha,
+                "pr_number": int(pr_number) if pr_number else None,
+            }
+        )
+        prefixes = subtree_prefixes(
+            load_repos_config(Path(EXTERNAL_REPO_CONFIG_DIR) / REPOS_CONFIG_PATH)
+        )
+        skip_patterns = load_skip_ci_patterns_for_external_repo(skip_ci_config)
+        projects = determine_changed_projects(changed_files, prefixes, skip_patterns)
+    except Exception as e:  # noqa: BLE001 - never let this analysis break CI
+        logger.warning(f"Project scoping failed ({e}) -> every project")
+        return ""
+
+    logger.info(f"resolved changed projects: {projects}")
+    return ",".join(projects)
+
+
 def compute_build_stages(
     changed_projects: str,
     therock_path: str,
-    run_all_tests: bool = False,
 ) -> List[str]:
     """Return the allowlist of build stages required for this change set.
 
     Returns [] (build everything) whenever narrowing is not safe.
     """
-    # CI-infra changes (workflow/scripts/repos-config) force a full run upstream;
-    # never narrow the build in that case.
-    if run_all_tests:
-        logger.info("run_all_tests set -> build all stages")
-        return []
-
     projects = _parse_projects(changed_projects)
     if not projects:
         logger.info("No changed projects -> build all stages")
@@ -113,11 +197,7 @@ def compute_build_stages(
 
     # Import TheRock's build topology from the checkout. TheRock is the source of
     # truth for the build graph; we only read it.
-    therock_build_tools = (Path(therock_path) / "build_tools").resolve()
-    therock_build_tools_str = os.fspath(therock_build_tools)
-
-    if therock_build_tools_str not in sys.path:
-        sys.path.insert(0, therock_build_tools_str)
+    _add_therock_to_path(therock_path)
 
     try:
         from _therock_utils.build_topology import get_topology
@@ -164,22 +244,16 @@ def compute_build_stages(
 def compute_windows_families(
     changed_projects: str,
     therock_path: str,
-    run_all_tests: bool = False,
 ) -> str:
     """Return "none" when every changed project is disabled on Windows, else "".
 
     An empty value keeps the workflow's default Windows families.
     """
-    if run_all_tests:
-        return ""
-
     projects = _parse_projects(changed_projects)
     if not projects:
         return ""
 
-    therock_build_tools_str = os.fspath((Path(therock_path) / "build_tools").resolve())
-    if therock_build_tools_str not in sys.path:
-        sys.path.insert(0, therock_build_tools_str)
+    _add_therock_to_path(therock_path)
 
     try:
         from _therock_utils.build_topology import get_topology
@@ -223,26 +297,40 @@ def set_github_output(
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Compute the build-stage allowlist")
     parser.add_argument(
-        "--changed-projects",
-        default="",
-        help="Comma-separated changed projects (e.g. 'projects/rdc,projects/hip')",
-    )
-    parser.add_argument(
         "--therock-path",
         default="_therock",
         help="Path to the TheRock checkout (contains BUILD_TOPOLOGY.toml)",
     )
+    parser.add_argument("--event-name", default="", help="Triggering GitHub event")
     parser.add_argument(
-        "--run-all-tests",
-        default="false",
-        help="When 'true', build all stages. Set from the configure job's "
-        "run_all_tests output for CI-infra changes.",
+        "--github-repo", default="", help="Calling repository, e.g. ROCm/rocm-systems"
+    )
+    parser.add_argument("--base-sha", default="", help="Base commit of the diff")
+    parser.add_argument("--head-sha", default="", help="Head commit of the diff")
+    parser.add_argument(
+        "--pr-number",
+        default="",
+        help="Pull request number, so the diff comes from the merge base",
+    )
+    parser.add_argument(
+        "--skip-ci-config",
+        default=".github/skip-ci-config.toml",
+        help="Skip-CI config path, relative to the sparse .github checkout",
     )
     return parser.parse_args(argv)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
+    resolved = resolve_changed_projects(
+        therock_path=args.therock_path,
+        event_name=args.event_name,
+        github_repo=args.github_repo,
+        base_sha=args.base_sha,
+        head_sha=args.head_sha,
+        pr_number=args.pr_number,
+        skip_ci_config=args.skip_ci_config,
+    )
     changed_projects = ",".join(
         sorted(
             {
@@ -251,21 +339,18 @@ def main(argv: Optional[List[str]] = None) -> int:
                     if project.strip() == "shared/cuid"
                     else project.strip()
                 )
-                for project in args.changed_projects.split(",")
+                for project in resolved.split(",")
                 if project.strip()
             }
         )
     )
-    run_all_tests = str(args.run_all_tests).strip().lower() == "true"
     build_stages = compute_build_stages(
         changed_projects=changed_projects,
         therock_path=args.therock_path,
-        run_all_tests=run_all_tests,
     )
     windows_families = compute_windows_families(
         changed_projects=changed_projects,
         therock_path=args.therock_path,
-        run_all_tests=run_all_tests,
     )
     set_github_output(build_stages, windows_families, changed_projects)
     return 0

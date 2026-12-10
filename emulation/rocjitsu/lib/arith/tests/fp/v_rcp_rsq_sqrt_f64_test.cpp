@@ -12,7 +12,9 @@
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <limits>
 
 #include <gtest/gtest.h>
 #include <stddef.h>
@@ -103,16 +105,17 @@ TEST(FpTransF64, GuestRounding) {
        {rj_arith_v_rcp_f64_w32_gfx12, rj_arith_v_rsq_f64_w32_gfx12, rj_arith_v_sqrt_f64_w32_gfx12,
         rj_arith_v_rcp_f64_w32, rj_arith_v_rsq_f64_w32, rj_arith_v_sqrt_f64_w32}) {
     for (uint64_t cpu : supported_cpu_levels()) {
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+      {
         Registers<4, 32> r;
         for (int lane = 0; lane < 32; ++lane) {
           write_fp(r.v, lane, 64, 0x4008000000000000ULL); // 3, nonexact for each core.
         }
-        ASSERT_EQ(call(cpu | semantics, ~0U, 0, r.v + 2, r.v, nullptr), RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_LOOSE, ~0U, 0, r.v + 2, r.v, nullptr),
+                  RJ_ARITH_SUCCESS);
         const uint64_t nearest = read_fp(r.v + 2, 0, 64);
         for (uint64_t rounding :
              {RJ_ARITH_FP_ROUND_UP, RJ_ARITH_FP_ROUND_DOWN, RJ_ARITH_FP_ROUND_ZERO}) {
-          ASSERT_EQ(call(cpu | semantics | rounding, ~0U, 0, r.v + 2, r.v, nullptr),
+          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_LOOSE | rounding, ~0U, 0, r.v + 2, r.v, nullptr),
                     RJ_ARITH_SUCCESS);
           EXPECT_EQ(read_fp(r.v + 2, 0, 64), nearest);
         }
@@ -122,7 +125,6 @@ TEST(FpTransF64, GuestRounding) {
 }
 
 namespace {
-
 using rocjitsu::arith::test::Registers;
 using rocjitsu::arith::test::WaveMask;
 
@@ -226,16 +228,13 @@ constexpr Calls<32> gfx11_w32{rj_arith_v_rcp_f64_w32, rj_arith_v_rsq_f64_w32,
 constexpr Calls<64> gfx11_w64{rj_arith_v_rcp_f64_w64, rj_arith_v_rsq_f64_w64,
                               rj_arith_v_sqrt_f64_w64};
 
-// Every exact semantics mode, and Compatibility, reproduces each captured lane
-// in every wave lane at every CPU level.
 template <int Lanes, size_t N>
 void check_captured(const Calls<Lanes> &calls, const Captured (&lanes)[N]) {
   for (const Captured &c : lanes) {
     SCOPED_TRACE(c.name);
     for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-                                 RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                                 RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+      for (uint64_t semantics :
+           {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
         Registers<4, Lanes> r;
         for (int lane = 0; lane < Lanes; ++lane) {
           rocjitsu::arith::test::write_fp(r.v, lane, 64, c.input);
@@ -251,19 +250,54 @@ void check_captured(const Calls<Lanes> &calls, const Captured (&lanes)[N]) {
     }
   }
 }
-
 } // namespace
 
-// Exact and Compatibility semantics reproduce captured gfx1201 lanes.
+// Exact semantics reproduce captured gfx1201 lanes.
 TEST(FpTransF64Gfx12, CapturedLanes) {
   check_captured(gfx12_w32, gfx12_lanes);
   check_captured(gfx12_w64, gfx12_lanes);
 }
 
-// Exact and Compatibility semantics reproduce captured gfx1100 lanes.
+// Exact semantics reproduce captured gfx1100 lanes.
 TEST(FpTransF64Gfx11, CapturedLanes) {
   check_captured(gfx11_w32, gfx11_lanes);
   check_captured(gfx11_w64, gfx11_lanes);
+}
+
+// MI350X (gfx950) matches the captured TRANS-unit lanes and guards uncaptured active OMOD in
+// mode 2.
+TEST(FpTransF64Gfx950, CapturedLanesAndQualification) {
+  constexpr Calls<32> gfx950_w32{rj_arith_v_rcp_f64_w32_gfx950, rj_arith_v_rsq_f64_w32_gfx950,
+                                 rj_arith_v_sqrt_f64_w32_gfx950};
+  constexpr Calls<64> gfx950_w64{rj_arith_v_rcp_f64_w64_gfx950, rj_arith_v_rsq_f64_w64_gfx950,
+                                 rj_arith_v_sqrt_f64_w64_gfx950};
+  const Captured mi350x_lanes[] = {
+      {"RcpSignalingNan", Trans::Rcp, 0, 0x7ff4000012345678, 0x7ff4000012345678, 0x00},
+      {"RcpSubnormalSourceF0", Trans::Rcp, 0, 0x000fffffffffffff, 0x7fd000000af80000, 0xf0},
+      {"RcpSubnormalSource00", Trans::Rcp, 0, 0x000fffffffffffff, 0x7ff0000000000000, 0x00},
+      {"RcpDiv2KeptDenormals", Trans::Rcp, RJ_ARITH_ALU_OMOD_HALF, 0xd4e86ac4255b6895,
+       0xaaf4f80d140c0000, 0xf0},
+      {"RsqSubnormalSourceF0", Trans::Rsq, 0, 0x000fffffffffffff, 0x5fe00000019e0000, 0xf0},
+      {"RsqSubnormalSource00", Trans::Rsq, 0, 0x000fffffffffffff, 0x7ff0000000000000, 0x00},
+      {"RsqNegative", Trans::Rsq, 0, 0xbff0000000000000, 0xfff8000000000000, 0xc0},
+      {"SqrtSignalingNan", Trans::Sqrt, 0, 0x7ff4000012345678, 0x7ff4000012345678, 0xf0},
+      {"SqrtNegative", Trans::Sqrt, 0, 0xbff0000000000000, 0xfff8000000000000, 0xc0},
+      {"SqrtClampNan", Trans::Sqrt, RJ_ARITH_ALU_CLAMP, 0x7ff0000000000001, 0, 0x00},
+  };
+  check_captured(gfx950_w32, mi350x_lanes);
+  check_captured(gfx950_w64, mi350x_lanes);
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    Registers<4, 32> r;
+    rocjitsu::arith::test::write_fp(r.v, 0, 64, 0x3ff0000000000000ULL);
+    EXPECT_EQ(rj_arith_v_rcp_f64_w32_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                                                RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                                            1U, RJ_ARITH_ALU_OMOD_2, r.v + 2, r.v, nullptr),
+              RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+    EXPECT_EQ(
+        rj_arith_v_rcp_f64_w32_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1U,
+                                      0, r.v + 2, r.v, nullptr),
+        RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+  }
 }
 
 TEST(FpNativeMathCdna, Arithmetic) {
@@ -299,7 +333,7 @@ TEST(FpNativeMathCdna, Arithmetic) {
       for (double x : {0x1.8p1022, -0x1.8p1022, 0x1.8p1023, -0x1.8p1023, -0.0}) {
         Registers<4, 32> r;
         write_fp(r.v, 0, 64, fp_bits(x, 64));
-        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY |
+        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                                RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_ROUND_DOWN;
         ASSERT_EQ(call(flags, 1, RJ_ARITH_ALU_OMOD_2, r.v + 2, r.v, nullptr), RJ_ARITH_SUCCESS);
         double expected = (1.0 / x) * 2.0;
@@ -311,7 +345,7 @@ TEST(FpNativeMathCdna, Arithmetic) {
     }
   }
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    {
       for (auto call : {rj_arith_v_rcp_f64_w32_gfx942, rj_arith_v_rcp_f64_w32_gfx1250,
                         rj_arith_v_rsq_f64_w32_gfx942, rj_arith_v_rsq_f64_w32_gfx1250,
                         rj_arith_v_sqrt_f64_w32_gfx942, rj_arith_v_sqrt_f64_w32_gfx1250}) {
@@ -319,8 +353,9 @@ TEST(FpNativeMathCdna, Arithmetic) {
         write_fp(r.v, 0, 64, 0x7fe8000000000000ULL); // Reciprocal is subnormal.
         write_fp(r.v, 1, 64, 0x0008000000000000ULL); // Subnormal core input.
         uint32_t status = 0x80000000U;
-        ASSERT_EQ(call(cpu | semantics, 3, 0, r.v + 2, r.v, &status), RJ_ARITH_SUCCESS);
-        ASSERT_EQ(call(cpu | semantics | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_LOOSE, 3, 0, r.v + 2, r.v, &status),
+                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_LOOSE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
                            RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
                        3, 0, r.v + 4, r.v, &status),
                   RJ_ARITH_SUCCESS);
@@ -355,9 +390,10 @@ TEST(FpNativeMathCdna, CpuPaths) {
     const uint64_t modes[] = {0, RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_OMOD_2,
                               RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_OMOD_HALF | RJ_ARITH_ALU_CLAMP};
     for (uint64_t mode : modes) {
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE}) {
+      {
         for (uint64_t ieee : {uint64_t(0), RJ_ARITH_FP_IEEE_MODE}) {
-          const uint64_t flags = semantics | ieee | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
+          const uint64_t flags = RJ_ARITH_SEMANTICS_LOOSE | ieee |
+                                 RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
                                  RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_ROUND_UP;
           Registers<6, 32> r;
           for (int lane = 0; lane < 32; ++lane) {
@@ -369,8 +405,7 @@ TEST(FpNativeMathCdna, CpuPaths) {
             for (int lane = 0; lane < 32; ++lane) {
               const uint64_t expected = read_fp(r.v + 2, lane, 64);
               const uint64_t actual = read_fp(r.v + 4, lane, 64);
-              if (std::isnan(fp_value(expected, 64)) && lane % 7 != 5 &&
-                  semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+              if (std::isnan(fp_value(expected, 64)) && lane % 7 != 5) {
                 EXPECT_TRUE(std::isnan(fp_value(actual, 64)));
               } else {
                 EXPECT_EQ(actual, expected) << cpu << ':' << mode << ':' << lane;
@@ -394,7 +429,8 @@ TEST(FpNativeF64Cdna, OutputDenormalsAndSignalingNan) {
       for (auto call : {rj_arith_v_rcp_f64_w32_gfx942, rj_arith_v_rsq_f64_w32_gfx942,
                         rj_arith_v_sqrt_f64_w32_gfx942, rj_arith_v_rcp_f64_w32_gfx1250,
                         rj_arith_v_rsq_f64_w32_gfx1250, rj_arith_v_sqrt_f64_w32_gfx1250}) {
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | (ieee ? RJ_ARITH_FP_IEEE_MODE : 0),
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+                           (ieee ? RJ_ARITH_FP_IEEE_MODE : 0),
                        1, 0, r.v + 2, r.v, nullptr),
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(r.v[2][0], 1U);
@@ -409,7 +445,7 @@ TEST(FpNativeF64Cdna, OutputDenormalsAndSignalingNan) {
       r.v[0][0] = 0;
       r.v[1][0] = 0x7fe00000U; // 2^1023, whose reciprocal is subnormal.
       for (auto call : {rj_arith_v_rcp_f64_w32_gfx942, rj_arith_v_rcp_f64_w32_gfx1250}) {
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY |
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                            (flush ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0),
                        1, 0, r.v + 2, r.v, nullptr),
                   RJ_ARITH_SUCCESS);
@@ -418,4 +454,125 @@ TEST(FpNativeF64Cdna, OutputDenormalsAndSignalingNan) {
       }
     }
   }
+}
+
+namespace {
+// Match the inherited host-double core, retaining source NaNs and positive invalid root NaNs.
+double legacy_native_reference(double x, int operation) {
+  if (std::isnan(x)) {
+    return x;
+  }
+  if (operation && x < 0) {
+    return std::numeric_limits<double>::quiet_NaN();
+  }
+  return operation == 0 ? 1.0 / x : operation == 1 ? 1.0 / std::sqrt(x) : std::sqrt(x);
+}
+
+// Exercise raw denormals, payloads, guest output policy and overlap on every CPU level.
+template <int Lanes, typename Call> void check_legacy_native_f64(Call call, int operation) {
+  using namespace rocjitsu::arith::test;
+  check_loose_unary_f64<Lanes>(
+      call, [&](double x) { return legacy_native_reference(x, operation); }, false,
+      /*check_omod=*/true, /*accepts_exact=*/false);
+  constexpr uint64_t bits[] = {0,
+                               0x8000000000000000ULL,
+                               1,
+                               0x8000000000000001ULL,
+                               0x000fffffffffffffULL,
+                               0x0010000000000000ULL,
+                               0x7fefffffffffffffULL,
+                               0x7ff0000000000000ULL,
+                               0xfff0000000000000ULL,
+                               0x7ff0123456789abcULL,
+                               0xfff8abcdef012345ULL,
+                               0x3ff8000000000000ULL,
+                               0xc010000000000000ULL,
+                               0xbff8000000000000ULL,
+                               0x4000000000000000ULL,
+                               0x4010000000000000ULL};
+  Registers<6, Lanes> input;
+  for (int lane = 0; lane < Lanes; ++lane) {
+    write_fp(input.v, lane, 64, bits[lane % int(std::size(bits))]);
+  }
+  for (uint64_t cpu : supported_cpu_levels()) {
+    {
+      for (int scenario = 0; scenario < 16; ++scenario) {
+        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_LOOSE |
+                               (scenario & 1 ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0) |
+                               (scenario & 2 ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0) |
+                               (scenario & 4 ? RJ_ARITH_FP_IEEE_MODE : 0) |
+                               (scenario & 8 ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0) |
+                               (uint64_t(scenario % 4) << 24);
+        const uint32_t mode = uint32_t(scenario % 4) << 6 |
+                              (scenario & 8 ? RJ_ARITH_ALU_CLAMP : 0) |
+                              (scenario & 4 ? RJ_ARITH_ALU_NEG_A : 0);
+        const uint64_t exec_mask = Lanes == 64 ? 0x800000038000ffffULL : 0x8000ffffULL;
+        for (int aliasing_offset : {0, 1, 3}) {
+          SCOPED_TRACE(::testing::Message()
+                       << operation << ':' << Lanes << ':' << cpu << ':' << RJ_ARITH_SEMANTICS_LOOSE
+                       << ':' << scenario << ':' << aliasing_offset);
+          auto actual = input;
+          uint32_t status = 0x100;
+          ASSERT_EQ(call(flags, exec_mask, mode, actual.v + aliasing_offset, actual.v, &status),
+                    RJ_ARITH_SUCCESS);
+          EXPECT_EQ(status, 0x100U);
+          actual.expect_preserved(input, aliasing_offset, 2);
+          for (int lane = 0; lane < Lanes; ++lane) {
+            uint64_t expected = read_fp(input.v + aliasing_offset, lane, 64);
+            if (exec_mask >> lane & 1) {
+              const uint64_t source = read_fp(input.v, lane, 64) ^
+                                      (mode & RJ_ARITH_ALU_NEG_A ? 0x8000000000000000ULL : 0);
+              double value = legacy_native_reference(std::bit_cast<double>(source), operation);
+              if ((flags & RJ_ARITH_FP_IEEE_MODE) &&
+                  (source & 0x7fffffffffffffffULL) > 0x7ff0000000000000ULL) {
+                value = std::bit_cast<double>(source | 0x0008000000000000ULL);
+              }
+              const unsigned omod =
+                  (flags & RJ_ARITH_FP_IEEE_MODE) || !(flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)
+                      ? 0
+                      : unsigned((mode >> 6) & 3);
+              if (omod) {
+                value *= omod == 3 ? 0.5 : double(1U << omod);
+                if (!(std::bit_cast<uint64_t>(value) & 0x7ff0000000000000ULL)) {
+                  value = 0;
+                }
+              }
+              if ((mode & RJ_ARITH_ALU_CLAMP) &&
+                  (!(flags & RJ_ARITH_FP_DX10_CLAMP_OFF) || !std::isnan(value))) {
+                value = !(value > 0) ? 0 : std::min(value, 1.0);
+              }
+              expected = std::bit_cast<uint64_t>(value);
+            }
+            EXPECT_EQ(read_fp(actual.v + aliasing_offset, lane, 64), expected) << lane;
+          }
+        }
+      }
+    }
+  }
+}
+} // namespace
+
+// Check older host-double reciprocal and its uniform API contract.
+TEST(FpRcpF64W32Gfx908, Arithmetic) {
+  check_legacy_native_f64<32>(rj_arith_v_rcp_f64_w32_gfx908, 0);
+}
+// Check the same reciprocal contract across both Wave64 halves.
+TEST(FpRcpF64W64Gfx908, Arithmetic) {
+  check_legacy_native_f64<64>(rj_arith_v_rcp_f64_w64_gfx908, 0);
+}
+// Check inherited reciprocal square root, special values and raw denormals.
+TEST(FpRsqF64W32Gfx908, Arithmetic) {
+  check_legacy_native_f64<32>(rj_arith_v_rsq_f64_w32_gfx908, 1);
+}
+// Check Wave64 reciprocal square root and cross-word register overlap.
+TEST(FpRsqF64W64Gfx908, Arithmetic) {
+  check_legacy_native_f64<64>(rj_arith_v_rsq_f64_w64_gfx908, 1);
+}
+// Check inherited square root, special values and raw denormals.
+TEST(FpSqrtF64W32Gfx908, Arithmetic) {
+  check_legacy_native_f64<32>(rj_arith_v_sqrt_f64_w32_gfx908, 2);
+}
+// Check Wave64 square root and the same API/alias scenarios.
+TEST(FpSqrtF64W64Gfx908, Arithmetic) {
+  check_legacy_native_f64<64>(rj_arith_v_sqrt_f64_w64_gfx908, 2);
 }

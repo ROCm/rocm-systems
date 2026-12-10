@@ -351,7 +351,7 @@ protected:
     cmd += shell_quote(tmp_dir_.path());
     cmd += " ";
     cmd += daemon_bin();
-    cmd += " --attach --config ";
+    cmd += " --attach default --config ";
     cmd += daemon_config();
     cmd += " -- ";
     cmd += hip_rccl_bin();
@@ -503,7 +503,7 @@ TEST_F(DaemonTest, AttachExecFailurePreservesDaemonSocket) {
   if (client == 0) {
     setenv("XDG_RUNTIME_DIR", tmp_dir_.path().c_str(), 1);
     setenv("ROCJITSU_RUNTIME_DIR", runtime_dir_.c_str(), 1);
-    execl(daemon_bin(), daemon_bin(), "--attach", "--config", daemon_config(), "--",
+    execl(daemon_bin(), daemon_bin(), "--attach", "default", "--config", daemon_config(), "--",
           "/does/not/exist", nullptr);
     _exit(127);
   }
@@ -689,9 +689,18 @@ TEST_F(DaemonTest, InterposerProcMapsNamesRemoteKfdMarker) {
   EXPECT_EQ(r.exit_code, 0) << r.output;
 }
 
-TEST_F(DaemonTest, ClientMunmapClearsOnlyReplacedSvmPolicy) {
+TEST_F(DaemonTest, ShortHugeReplacementClearsSvmTail) {
+  auto r =
+      run_hip_test(interposer_dup_bin(), "InterposerDupTest.ShortHugeReplacementClearsSvmTail");
+  ASSERT_EQ(r.exit_code, 0) << r.output;
+  if (r.output.find("[  SKIPPED ]") != std::string::npos) {
+    GTEST_SKIP() << r.output;
+  }
+}
+
+TEST_F(DaemonTest, ClientHostChangesClearOnlyReplacedSvmPolicy) {
   auto r = run_hip_test(interposer_dup_bin(),
-                        "InterposerDupTest.ClientMunmapClearsOnlyReplacedSvmPolicy");
+                        "InterposerDupTest.ClientHostChangesClearOnlyReplacedSvmPolicy");
   EXPECT_EQ(r.exit_code, 0) << r.output;
 }
 
@@ -809,7 +818,7 @@ protected:
            " NCCL_SOCKET_NTHREADS=1 NCCL_NSOCKS_PERTHREAD=1"
            " NCCL_SOCKET_IFNAME=lo ";
     cmd += daemon_bin();
-    cmd += " --attach --config ";
+    cmd += " --attach default --config ";
     cmd += daemon_config_2gpu();
     cmd += " -- ";
     cmd += hip_rccl_bin();
