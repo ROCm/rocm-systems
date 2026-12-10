@@ -365,7 +365,8 @@
   // - EXCP_FLAG_PRIV.ILLEGAL_INST                   -> WAVE_ILLEGAL_INSTRUCTION
   // - EXCP_FLAG_PRIV.WAVE_START                     -> WAVE_TRAP
   // - EXCP_FLAG_PRIV.WAVE_END                       -> WAVE_TRAP
-  // - TRAP_CTRL.TRAP_AFTER_INST                     -> WAVE_TRAP
+  // - TRAP_CTRL.TRAP_AFTER_INST                     -> WAVE_TRAP (gfx12+)
+  // - EXCP_FLAG_PRIV.TRAP_AFTER_INST                -> WAVE_TRAP (gfx1250+)
   // - EXCP_FLAG_PRIV.ADDR_WATCH && TRAP_CTL.WATCH   -> WAVE_TRAP
   // - (EXCP_FLAG_USER[ALU] & TRAP_CTRL[ALU]) != 0   -> WAVE_MATH_ERROR
 .check_exceptions:
@@ -400,7 +401,11 @@
   s_or_b32          ttmp3, ttmp3, EC_QUEUE_WAVE_TRAP_M0
 
 .not_wave_end:
+.if .amdgcn.gfx_generation_minor >= 5
+  s_bitcmp1_b32     ttmp2, SQ_WAVE_EXCP_FLAG_PRIV_TRAP_AFTER_INST_SHIFT
+.else
   s_bitcmp1_b32     ttmp13, SQ_WAVE_TRAP_CTRL_TRAP_AFTER_INST
+.endif
   s_cbranch_scc0    .not_trap_after_inst
   s_or_b32          ttmp3, ttmp3, EC_QUEUE_WAVE_TRAP_M0
 
