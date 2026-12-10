@@ -16713,7 +16713,7 @@ class CodeGenerator:
                 )
 
                 if (
-                    self.isa_spec.arch_name in ('cdna3', 'cdna4', 'cdna5')
+                    self.isa_spec.arch_name in ('cdna2', 'cdna3', 'cdna4', 'cdna5')
                     and any(
                         i.name in CDNA_INTEGRAL_UNARY | UNARY_F32 for i in all_insts
                     )

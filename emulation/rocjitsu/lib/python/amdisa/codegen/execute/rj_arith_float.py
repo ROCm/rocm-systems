@@ -48,7 +48,7 @@ OLDER_SPECIAL_F32 = {
 } | CDNA_LEGACY_MATH_F32
 # Older profiles reuse the inherited numeric/status model, without new empirical qualification.
 OLDER_ROOT_F32 = {'V_RCP_F32', 'V_RCP_IFLAG_F32', 'V_RSQ_F32', 'V_SQRT_F32'}
-OLDER_MATH_ARCHS = ('cdna1', 'cdna2', 'rdna1', 'rdna2')
+OLDER_MATH_ARCHS = ('cdna1', 'rdna1', 'rdna2')
 
 CDNA_MATH_F32 = {
     'V_RCP_F32',
@@ -95,8 +95,12 @@ NORMALIZED_NAMES = {
 }
 
 # CDNA2 shares these gfx950 models because MI210 matches them: conversions
-# (SDWA rounds before OMOD), packing, and FP16 and three-operand selection
-# (first NaN operand wins, med3(-0, +0, -0) = -0).
+# (SDWA rounds before OMOD), packing, FP16 and three-operand selection (first
+# NaN operand wins, med3(-0, +0, -0) = -0), FP16/FP32/FP64 arithmetic, FMA,
+# packed and mixed arithmetic, FP16/FP32 rounding, LDEXP, special functions and
+# division. FP64 rounding and V_PK_MUL_F32 stay on their inherited routes: MI210
+# keeps signaling NaNs under IEEE=0 and flushes products that are tiny before
+# rounding, which the gfx950 models do not.
 GFX950_MODEL_ARCHS = ('cdna2', 'cdna4')
 
 # Architecture suffix of conversion entry points. RDNA3/3.5 use the qualified
@@ -118,7 +122,8 @@ CONVERSION_ARCH_SUFFIX = {
 
 # Architecture suffix of the FP64 FMA entry points. RDNA2 has no capture yet,
 # so it calls the loose-only _gfx10 entry; RDNA3, RDNA3.5, RDNA4, CDNA3, and CDNA4
-# accept bit-exact semantics.
+# accept bit-exact semantics. CDNA2 shares the RDNA3 entries: MI210 keeps signaling
+# NaNs under IEEE=0 and detects FP64 tininess as RDNA3 does, unlike gfx950.
 FMA64_ARCH_SUFFIX = {
     'rdna2': '_gfx10',
     'rdna3': '',
@@ -128,7 +133,7 @@ FMA64_ARCH_SUFFIX = {
     'cdna4': '_gfx950',
     'cdna5': '_gfx1250',
     'cdna1': '_gfx950',
-    'cdna2': '_gfx950',
+    'cdna2': '',
     'rdna1': '_gfx950',
 }
 
@@ -274,17 +279,17 @@ for _arch in OLDER_RADEON_F64:
     BINARY_F64[_arch] = {'V_ADD_F64', 'V_MUL_F64'}
 
 CDNA_FP64_ARITHMETIC = {'V_ADD_F64', 'V_MUL_F64', 'V_FMA_F64', 'V_LDEXP_F64'}
-OLDER_LDEXP_F32 = {'cdna1', 'cdna2', 'rdna1', 'rdna2'}
+OLDER_LDEXP_F32 = {'cdna1', 'rdna1', 'rdna2'}
 
 # These older spellings share the inherited CDNA Legacy-MUL arithmetic model.
 OLDER_LEGACY_MULTIPLY_F32 = {
-    arch: 'V_MUL_LEGACY_F32' for arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2')
+    arch: 'V_MUL_LEGACY_F32' for arch in ('cdna1', 'rdna1', 'rdna2')
 }
 DX9_FMA_F32 = {'V_FMA_DX9_ZERO_F32', 'V_FMAC_DX9_ZERO_F32'}
 
 # These profiles share ordinary binary arithmetic and the inherited MUL causes.
 # gfx908 ADD has additional status policies.
-OLDER_BINARY_F32 = ('cdna2', 'rdna1', 'rdna2')
+OLDER_BINARY_F32 = ('rdna1', 'rdna2')
 ORDINARY_BINARY_F32 = {'V_ADD_F32', 'V_SUB_F32', 'V_SUBREV_F32', 'V_MUL_F32'}
 
 BINARY_ARITHMETIC_F32 = {
@@ -336,7 +341,7 @@ CDNA_BINARY_SELECTION = (
 
 # These older profiles share native FMA's inherited NaN/rounding model.
 # gfx1150 additionally needs its separate FP-status policy.
-OLDER_NATIVE_FMA = ('cdna1', 'cdna2', 'rdna1', 'rdna2')
+OLDER_NATIVE_FMA = ('cdna1', 'rdna1', 'rdna2')
 
 FMA_F32 = {
     'V_FMA_F32',
@@ -421,7 +426,7 @@ CDNA_HALF_SELECTION = BINARY_SELECTION_F16 | (
     PACKED_BINARY16_NAMES - {'V_PK_ADD_F16', 'V_PK_MUL_F16'}
 )
 
-OLDER_HALF_ROUNDING_TARGETS = {'cdna1', 'cdna2', 'rdna1', 'rdna2'}
+OLDER_HALF_ROUNDING_TARGETS = {'cdna1', 'rdna1', 'rdna2'}
 HALF_ROUNDING_NAMES = {f'V_{op}_F16' for op in ('TRUNC', 'CEIL', 'FLOOR', 'RNDNE')}
 OLDER_HALF_FREXP_NAMES = {'V_FREXP_MANT_F16', 'V_FREXP_EXP_I16_F16'}
 OLDER_HALF_TRANS_NAMES = {
@@ -581,7 +586,7 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
     older = arch in OLDER_MATH_ARCHS and mnemonic in (
         OLDER_SPECIAL_F32 | OLDER_ROOT_F32
     )
-    cdna = older or arch in ('cdna3', 'cdna4', 'cdna5')
+    cdna = older or arch in ('cdna2', 'cdna3', 'cdna4', 'cdna5')
     names = (CDNA_MATH_F32 | {'V_FREXP_EXP_I32_F32'}) if cdna else UNARY_F32
     if arch == 'cdna5':
         names = names | {'V_TANH_F32'}
@@ -594,6 +599,7 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
             'rdna3',
             'rdna3_5',
             'rdna4',
+            'cdna2',
             'cdna3',
             'cdna4',
             'cdna5',
@@ -607,7 +613,7 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         if arch == 'cdna5'
         else (
             '_gfx950'
-            if arch == 'cdna4' and mnemonic in CDNA_MATH_F32
+            if arch in GFX950_MODEL_ARCHS and mnemonic in CDNA_MATH_F32
             else '_gfx942' if cdna else '_gfx12' if arch == 'rdna4' else ''
         )
     )
@@ -620,7 +626,7 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         else wave_api(api, 64)
     )
     lines = cdna_qualification_guard(arch) if mnemonic == 'V_FREXP_EXP_I32_F32' else []
-    if arch == 'cdna4' and not is_vop3 and mnemonic in CDNA_MATH_F32:
+    if arch in GFX950_MODEL_ARCHS and not is_vop3 and mnemonic in CDNA_MATH_F32:
         lines += [
             '  if (inst_.src0 == amdgpu::SRC_DPP && dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&',
             '      dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX && wf.exec()) {',
@@ -667,7 +673,7 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
     lines += [
         f'  amdgpu::arith::{helper}({receiver}, {wave_api(api, 32)}, {wave64},',
         f'      wf.cu().arithmetic_flags(), {modifiers},',
-        f'      {dst[0]}, {src[0]}, {str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()}, /*guest_rounding=*/{str(guest_rounding).lower()});',
+        f'      {dst[0]}, {src[0]}, {str(older or arch in ("rdna3", "rdna3_5", "cdna2", "cdna3", "cdna4")).lower()}, /*guest_rounding=*/{str(guest_rounding).lower()});',
     ]
     return '\n'.join(lines)
 
@@ -754,7 +760,7 @@ def gen_float_unary32_exponent(ctx: ExecuteContext) -> str | None:
     # Reusing the model does not establish empirical qualification on new targets.
     lines = (
         cdna4_qualification_guard(e32_routed=not is_vop3)
-        if arch == 'cdna4' and inherited_exponent
+        if arch in GFX950_MODEL_ARCHS and inherited_exponent
         else (unqualified_model_guard() if inherited_exponent else [])
     )
     if inherited_exponent and not is_vop3:
@@ -976,12 +982,14 @@ def gen_float_unary64_existing(ctx: ExecuteContext) -> str | None:
     dst = ctx.dst_ops
     src = ctx.src_ops
     is_vop3 = ctx.is_vop3
-    legacy = arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2') and mnemonic in (
-        ROUNDING_F64 | CDNA_MATH_F64
-    )
+    # MI210 keeps a signaling NaN unquieted under IEEE=0; the gfx950 rounding does not.
+    legacy = (
+        arch in ('cdna1', 'rdna1', 'rdna2') and mnemonic in ROUNDING_F64 | CDNA_MATH_F64
+    ) or (arch == 'cdna2' and mnemonic in ROUNDING_F64)
     if (
         not legacy
-        and arch not in ('rdna3', 'rdna3_5', 'rdna4', 'cdna3', 'cdna4', 'cdna5')
+        and arch
+        not in ('rdna3', 'rdna3_5', 'rdna4', 'cdna2', 'cdna3', 'cdna4', 'cdna5')
     ) or mnemonic not in UNARY_F64:
         return None
     if len(dst) != 1 or len(src) != 1:
@@ -995,6 +1003,7 @@ def gen_float_unary64_existing(ctx: ExecuteContext) -> str | None:
                 'rdna3': '',
                 'rdna3_5': '',
                 'rdna4': '_gfx12',
+                'cdna2': '_gfx950',
                 'cdna3': '_gfx942',
                 'cdna4': '_gfx950',
                 'cdna5': '_gfx1250',
@@ -1039,7 +1048,7 @@ def gen_float_unary64_existing(ctx: ExecuteContext) -> str | None:
     lines += [
         f'  amdgpu::arith::execute_float_unary64(wf, {wave_api(api, 32)}, {wave64},',
         f'      wf.cu().arithmetic_flags(), {modifiers},',
-        f'      {dst[0]}, {src[0]}, {str(legacy or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()}{integer_result});',
+        f'      {dst[0]}, {src[0]}, {str(legacy or arch in ("rdna3", "rdna3_5", "cdna2", "cdna3", "cdna4")).lower()}{integer_result});',
     ]
     return '\n'.join(lines)
 
@@ -1068,7 +1077,7 @@ def gen_float_unary64_exponent(ctx: ExecuteContext) -> str | None:
     # Reusing the model does not establish empirical qualification on new targets.
     lines = (
         cdna4_qualification_guard()
-        if arch == 'cdna4' and inherited_exponent
+        if arch in GFX950_MODEL_ARCHS and inherited_exponent
         else (unqualified_model_guard() if inherited_exponent else [])
     )
     modifiers = '0'
@@ -2329,10 +2338,16 @@ def gen_float_binary64(ctx: ExecuteContext) -> str | None:
     if len(dst) != 1 or len(src) != 2:
         return None
     api = 'rj_arith_' + mnemonic.lower()
-    if (arch.startswith('cdna') or arch in OLDER_RADEON_F64) and mnemonic in {
-        'V_ADD_F64',
-        'V_MUL_F64',
-    }:
+    # CDNA2 FP64 ADD/MUL share the RDNA3 entries (see FMA64_ARCH_SUFFIX).
+    if (
+        (arch.startswith('cdna') or arch in OLDER_RADEON_F64)
+        and arch != 'cdna2'
+        and mnemonic
+        in {
+            'V_ADD_F64',
+            'V_MUL_F64',
+        }
+    ):
         api += (
             '_gfx1250'
             if arch == 'cdna5'
@@ -2361,7 +2376,9 @@ def gen_float_binary64(ctx: ExecuteContext) -> str | None:
         if is_vop3
         else ['  const uint64_t modifiers = 0;']
     )
-    if arch in OLDER_SELECTION_ARCHS:
+    if arch in OLDER_SELECTION_ARCHS and not (
+        arch == 'cdna2' and mnemonic in {'V_ADD_F64', 'V_MUL_F64'}
+    ):
         # Leave gfx1150 FP64 ADD/MUL (_gfx950) guarded until re-routed off _gfx950.
         guard = (
             unqualified_half_guard()
@@ -2426,9 +2443,9 @@ def gen_float_fma64(ctx: ExecuteContext) -> str | None:
 def gen_float64_word(ctx: ExecuteContext) -> str | None:
     """Bind FP64 LDEXP and the architecture-specific TRIG_PREOP output policy."""
     arch, mnemonic = ctx.arch_name, ctx.inst.name
-    older = arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2')
+    older = arch in ('cdna1', 'rdna1', 'rdna2')
     if (
-        arch not in ('rdna3', 'rdna3_5', 'rdna4', 'cdna3', 'cdna4', 'cdna5')
+        arch not in ('rdna3', 'rdna3_5', 'rdna4', 'cdna2', 'cdna3', 'cdna4', 'cdna5')
         and not older
     ):
         return None
@@ -2440,7 +2457,7 @@ def gen_float64_word(ctx: ExecuteContext) -> str | None:
     legacy_preop = not ldexp and (older or arch.startswith('cdna'))
     suffix = (
         '_gfx950'
-        if arch == 'cdna4'
+        if arch in GFX950_MODEL_ARCHS
         else (
             '_gfx942'
             if older or arch == 'cdna3'
@@ -2454,10 +2471,10 @@ def gen_float64_word(ctx: ExecuteContext) -> str | None:
     api = 'rj_arith_' + mnemonic.lower() + suffix
     wave64 = 'nullptr' if arch == 'cdna5' and legacy_preop else wave_api(api, 64)
     rounding = ', /*preop_rounding=*/true' if legacy_preop else ''
-    rdna3_policy = older or arch in ('rdna3', 'rdna3_5', 'cdna3', 'cdna4')
+    rdna3_policy = older or arch in ('rdna3', 'rdna3_5', 'cdna2', 'cdna3', 'cdna4')
     guard = (
         cdna4_qualification_guard()
-        if arch == 'cdna4' and ldexp
+        if arch in GFX950_MODEL_ARCHS and ldexp
         else cdna_qualification_guard(arch) if ldexp else []
     )
     lines = guard + [
@@ -2507,24 +2524,25 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
     is_vop3 = ctx.is_vop3
     older_legacy_mul = mnemonic == OLDER_LEGACY_MULTIPLY_F32.get(arch)
     # gfx90a's Legacy MUL has only the VOP3 encoding.
-    if older_legacy_mul and arch == 'cdna2' and not is_vop3:
+    if mnemonic == 'V_MUL_LEGACY_F32' and arch == 'cdna2' and not is_vop3:
         return None
     legacy_mul = (
         older_legacy_mul
-        or (arch in ('cdna3', 'cdna4') and mnemonic == 'V_MUL_LEGACY_F32')
+        or (arch in ('cdna2', 'cdna3', 'cdna4') and mnemonic == 'V_MUL_LEGACY_F32')
         or (arch == 'cdna5' and mnemonic == 'V_MUL_DX9_ZERO_F32')
     )
     ordinary = {'V_ADD_F32', 'V_SUB_F32', 'V_SUBREV_F32', 'V_MUL_F32'}
     gfx908 = arch == 'cdna1' and mnemonic in ordinary
     cdna_binary = (
-        arch in ('cdna3', 'cdna4', 'cdna5') and mnemonic in CDNA_FP32_ARITHMETIC
+        arch in ('cdna2', 'cdna3', 'cdna4', 'cdna5')
+        and mnemonic in CDNA_FP32_ARITHMETIC
     )
     if not legacy_mul and mnemonic not in BINARY_F32:
         return None
     allowed = SELECTION_F32.get(arch, set())
     if arch in ('rdna3', 'rdna3_5', 'rdna4'):
         allowed = allowed | BINARY_ARITHMETIC_F32
-    elif arch in ('cdna3', 'cdna4', 'cdna5'):
+    elif arch in ('cdna2', 'cdna3', 'cdna4', 'cdna5'):
         allowed = allowed | CDNA_FP32_ARITHMETIC
     if arch in OLDER_BINARY_F32 or gfx908:
         allowed = allowed | ordinary
@@ -2541,7 +2559,7 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
             if legacy_mul and arch == 'cdna5'
             else (
                 '_gfx950'
-                if legacy_mul and arch == 'cdna4'
+                if legacy_mul and arch in GFX950_MODEL_ARCHS
                 else '_gfx12' if arch in ('rdna4', 'cdna5') and arithmetic else ''
             )
         )
@@ -2561,9 +2579,9 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         'V_MUL_F32',
     }:
         api = 'rj_arith_' + mnemonic.lower() + '_gfx1250'
-    if arch in ('cdna3', 'cdna4') and mnemonic == 'V_LDEXP_F32':
-        api += '_gfx950' if arch == 'cdna4' else '_gfx942'
-    calibrated_cdna4 = arch == 'cdna4' and (
+    if arch in ('cdna2', 'cdna3', 'cdna4') and mnemonic == 'V_LDEXP_F32':
+        api += '_gfx950' if arch in GFX950_MODEL_ARCHS else '_gfx942'
+    calibrated_cdna4 = arch in GFX950_MODEL_ARCHS and (
         mnemonic
         in {'V_ADD_F32', 'V_SUB_F32', 'V_SUBREV_F32', 'V_MUL_F32', 'V_LDEXP_F32'}
         or legacy_mul
@@ -2612,9 +2630,9 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         )
     wave32 = wave_api(api, 32)
     wave64 = wave_api(api, 64)
-    controls = f'/*rdna3=*/{str(arch in ("rdna3", "rdna3_5", "cdna1", "cdna3", "cdna4", *OLDER_BINARY_F32)).lower()}'
+    controls = f'/*rdna3=*/{str(arch in ("rdna3", "rdna3_5", "cdna1", "cdna2", "cdna3", "cdna4", *OLDER_BINARY_F32)).lower()}'
     helper, receiver = 'execute_float_binary32', 'wf'
-    if arch in ('cdna3', 'cdna4') and not is_vop3:
+    if arch in ('cdna2', 'cdna3', 'cdna4') and not is_vop3:
         helper, receiver = 'execute_cdna_binary32', '*this, wf'
     if (
         arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4', 'rdna1', 'rdna2')
@@ -2663,9 +2681,11 @@ def gen_float_mad32(ctx: ExecuteContext) -> str | None:
     elif name == 'V_MADAK_F32':
         c = 'simm32'
     api = 'rj_arith_v_mad' + ('_legacy' if 'LEGACY' in name else '') + '_f32'
-    if ctx.arch_name == 'rdna1':
+    # MI210 matches gfx1010's separately rounded MAD in every mode.
+    gfx1010 = ctx.arch_name in ('cdna2', 'rdna1')
+    if gfx1010:
         api += '_gfx1010'
-    lines = [] if ctx.arch_name == 'rdna1' else unqualified_half_guard()
+    lines = [] if gfx1010 else unqualified_half_guard()
     modifiers = '0'
     if ctx.is_vop3:
         terms = []
@@ -2705,6 +2725,7 @@ def gen_float_fma32(ctx: ExecuteContext) -> str | None:
                 'rdna3',
                 'rdna3_5',
                 'rdna4',
+                'cdna2',
                 'cdna3',
                 'cdna4',
                 'cdna5',
@@ -2742,7 +2763,7 @@ def gen_float_fma32(ctx: ExecuteContext) -> str | None:
                 e32_routed=not is_vop3
                 and mnemonic not in ('V_FMAMK_F32', 'V_FMAAK_F32')
             )
-            if arch == 'cdna4'
+            if arch in GFX950_MODEL_ARCHS
             and mnemonic in ('V_FMA_F32', 'V_FMAC_F32', 'V_FMAMK_F32', 'V_FMAAK_F32')
             else cdna_qualification_guard(arch)
         )
@@ -2773,7 +2794,7 @@ def gen_float_fma32(ctx: ExecuteContext) -> str | None:
         f'      {wave64},',
         f'      wf.cu().arithmetic_flags(), {modifiers},',
         f'      {dst[0]}, {", ".join(inputs)},',
-        f'      {str(arch in OLDER_NATIVE_FMA or arch in ("rdna2", "rdna3", "rdna3_5", "cdna3", "cdna4")).lower()});',
+        f'      {str(arch in OLDER_NATIVE_FMA or arch in ("rdna2", "rdna3", "rdna3_5", "cdna2", "cdna3", "cdna4")).lower()});',
     ]
     return '\n'.join(lines)
 
@@ -2827,7 +2848,7 @@ def gen_mixed_fma(ctx: ExecuteContext) -> str | None:
             if arch == 'cdna1'
             else (
                 '_gfx950'
-                if arch == 'cdna4'
+                if arch in GFX950_MODEL_ARCHS
                 else '_gfx12' if not bf16 and arch in ('rdna4', 'cdna5') else ''
             )
         )
@@ -2897,14 +2918,15 @@ def gen_packed_fma16(ctx: ExecuteContext) -> str | None:
     enc_name = ctx.enc_name
     opsel_exprs = ctx.opsel_exprs
     hi_c_expr = ctx.op_sel_hi_2_expr
-    older = arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2')
+    older = arch in ('cdna1', 'rdna1', 'rdna2')
     selection = mnemonic in PACKED_TERNARY_SELECTION
     if selection:
         if arch not in ('cdna4', 'cdna5') or (arch == 'cdna4' and '_NUM_' in mnemonic):
             return None
     elif (
         not older
-        and arch not in ('rdna3', 'rdna3_5', 'rdna4', 'cdna3', 'cdna4', 'cdna5')
+        and arch
+        not in ('rdna3', 'rdna3_5', 'rdna4', 'cdna2', 'cdna3', 'cdna4', 'cdna5')
     ) or mnemonic not in PACKED_FMA16_NAMES:
         return None
     accumulate = mnemonic == 'V_PK_FMAC_F16'
@@ -2971,7 +2993,7 @@ def gen_packed_fma16(ctx: ExecuteContext) -> str | None:
     if not selection:
         lines = (
             cdna4_qualification_guard(e32_routed=accumulate and 'VOP3' not in enc_name)
-            if arch == 'cdna4'
+            if arch in GFX950_MODEL_ARCHS
             else inherited_half_qualification_guard(arch)
         ) + lines
     api = (
@@ -2979,11 +3001,11 @@ def gen_packed_fma16(ctx: ExecuteContext) -> str | None:
         if selection
         else 'rj_arith_v_pk_fma' + ('c' if accumulate else '') + '_f16'
     )
-    if arch == 'cdna4':
+    if arch in GFX950_MODEL_ARCHS:
         api += '_gfx950'
     elif not selection and arch in ('rdna4', 'cdna5'):
         api += '_gfx12'
-    elif accumulate and arch in ('cdna1', 'cdna2', 'cdna3'):
+    elif accumulate and arch in ('cdna1', 'cdna3'):
         api += '_gfx942'
     if (
         accumulate
@@ -3004,7 +3026,7 @@ def gen_packed_fma16(ctx: ExecuteContext) -> str | None:
         f'      {wave_api(api, 32)},',
         f'      {wave_api(api, 64)},',
         '      wf.cu().arithmetic_flags(), modifiers,',
-        f'      {dst[0]}, {src[0]}, {src[1]}, {addend}, {str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()},',
+        f'      {dst[0]}, {src[0]}, {src[1]}, {addend}, {str(older or arch in ("rdna3", "rdna3_5", "cdna2", "cdna3", "cdna4")).lower()},',
         '      narrow_sources, replicate_sources);',
     ]
     if older:
@@ -3059,10 +3081,11 @@ def gen_packed_binary16(ctx: ExecuteContext) -> str | None:
     src = ctx.src_ops
     enc_name = ctx.enc_name
     opsel_exprs = ctx.opsel_exprs
-    older = arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2')
+    older = arch in ('cdna1', 'rdna1', 'rdna2')
     if (
         not older
-        and arch not in ('rdna3', 'rdna3_5', 'rdna4', 'cdna3', 'cdna4', 'cdna5')
+        and arch
+        not in ('rdna3', 'rdna3_5', 'rdna4', 'cdna2', 'cdna3', 'cdna4', 'cdna5')
         or mnemonic not in PACKED_BINARY16_NAMES
     ):
         return None
@@ -3077,7 +3100,7 @@ def gen_packed_binary16(ctx: ExecuteContext) -> str | None:
     legacy = mnemonic in ('V_PK_MIN_F16', 'V_PK_MAX_F16')
     arithmetic = mnemonic in ('V_PK_ADD_F16', 'V_PK_MUL_F16')
     if not arithmetic and legacy != (
-        older or arch in ('rdna3', 'rdna3_5', 'cdna3', 'cdna4')
+        older or arch in ('rdna3', 'rdna3_5', 'cdna2', 'cdna3', 'cdna4')
     ):
         return None
     low, high = opsel_exprs
@@ -3102,20 +3125,24 @@ def gen_packed_binary16(ctx: ExecuteContext) -> str | None:
         api += '_gfx950' if arch in GFX950_MODEL_ARCHS else '_gfx942'
     if arch == 'cdna5' and mnemonic in ('V_PK_MINIMUM_F16', 'V_PK_MAXIMUM_F16'):
         api += '_gfx1250'
-    if (older or arch in ('cdna3', 'cdna4')) and mnemonic == 'V_PK_ADD_F16':
-        api = 'rj_arith_v_pk_add_f16_' + ('gfx950' if arch == 'cdna4' else 'gfx942')
+    if (older or arch in ('cdna2', 'cdna3', 'cdna4')) and mnemonic == 'V_PK_ADD_F16':
+        api = 'rj_arith_v_pk_add_f16_' + (
+            'gfx950' if arch in GFX950_MODEL_ARCHS else 'gfx942'
+        )
     if (older or arch.startswith('cdna')) and mnemonic == 'V_PK_MUL_F16':
         api = 'rj_arith_v_pk_mul_f16_' + (
-            'gfx1250' if arch == 'cdna5' else 'gfx950' if arch == 'cdna4' else 'gfx942'
+            'gfx1250'
+            if arch == 'cdna5'
+            else 'gfx950' if arch in GFX950_MODEL_ARCHS else 'gfx942'
         )
     lines = [
         '  const uint64_t modifiers = ' + ' |\n      '.join(terms) + ';',
         '  const unsigned narrow_sources = ' + ' | '.join(narrow) + ';',
         f'  amdgpu::arith::execute_packed_binary16(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
         '      wf.cu().arithmetic_flags(), modifiers,',
-        f'      {dst[0]}, {src[0]}, {src[1]}, {str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()}, narrow_sources);',
+        f'      {dst[0]}, {src[0]}, {src[1]}, {str(older or arch in ("rdna3", "rdna3_5", "cdna2", "cdna3", "cdna4")).lower()}, narrow_sources);',
     ]
-    if older and (arithmetic or arch != 'cdna2'):
+    if older:
         # Reuse preserves the inherited model; it does not qualify older targets.
         lines = inherited_half_qualification_guard('cdna1') + lines
     if arch == 'cdna5' and mnemonic == 'V_PK_ADD_F16':
@@ -3359,7 +3386,7 @@ def gen_float_binary16(ctx: ExecuteContext) -> str | None:
             'rdna2': '_gfx1030',
             'rdna3_5': '',
             'cdna1': '_gfx908',
-            'cdna2': '_gfx908',
+            'cdna2': '_gfx950',
             'rdna3': '',
             'rdna4': '_gfx12',
             'cdna3': '_gfx942',
@@ -3372,7 +3399,7 @@ def gen_float_binary16(ctx: ExecuteContext) -> str | None:
             if arch in ('rdna4', 'cdna5')
             else (
                 '_gfx950'
-                if arch == 'cdna4'
+                if arch in GFX950_MODEL_ARCHS
                 else '_gfx942' if arch.startswith('cdna') else ''
             )
         )
@@ -3383,7 +3410,7 @@ def gen_float_binary16(ctx: ExecuteContext) -> str | None:
             e32_routed=not is_vop3,
             reject_sdwa=(not is_vop3 and mnemonic == 'V_LDEXP_F16'),
         )
-        if arch == 'cdna4' and mnemonic in BINARY_ARITHMETIC_F16
+        if arch in GFX950_MODEL_ARCHS and mnemonic in BINARY_ARITHMETIC_F16
         else (
             inherited_half_qualification_guard(arch)
             if older_selection or (arch == 'cdna5' and mnemonic == 'V_LDEXP_F16')
@@ -3516,7 +3543,9 @@ def gen_float_fma16(ctx: ExecuteContext) -> str | None:
             api += '_gfx950'
     modifiers = '0'
     older = arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2')
-    if arch == 'cdna4':
+    # CDNA2 FMA follows the CDNA4 policy; its MAD family keeps the _gfx90a model.
+    gfx950_policy = arch == 'cdna4' or (arch == 'cdna2' and not legacy_mad)
+    if gfx950_policy:
         lines = (
             cdna_qualification_guard(arch)
             if literal_fma
@@ -3566,7 +3595,7 @@ def gen_float_fma16(ctx: ExecuteContext) -> str | None:
             'V_MADMK_F16',
             'V_MADAK_F16',
         )
-        if arch == 'cdna4'
+        if gfx950_policy
         else (is_vop3 or legacy_mad) and arch in ('cdna1', 'cdna2', 'cdna3')
     )
     lines += [
@@ -3592,7 +3621,7 @@ def gen_float_unary16(ctx: ExecuteContext) -> str | None:
         | OLDER_HALF_TRANS_NAMES
         | OLDER_HALF_TRIG_NAMES
     )
-    cdna = arch in ('cdna3', 'cdna4', 'cdna5')
+    cdna = arch in ('cdna2', 'cdna3', 'cdna4', 'cdna5')
     names = (
         CDNA_MATH_F16 | GFX1250_BF16_MATH | {'V_TANH_F16'}
         if arch == 'cdna5'
@@ -3609,6 +3638,7 @@ def gen_float_unary16(ctx: ExecuteContext) -> str | None:
             'rdna3',
             'rdna3_5',
             'rdna4',
+            'cdna2',
             'cdna3',
             'cdna4',
             'cdna5',
@@ -3622,7 +3652,7 @@ def gen_float_unary16(ctx: ExecuteContext) -> str | None:
         if arch == 'cdna5'
         else (
             '_gfx950'
-            if arch == 'cdna4' and mnemonic in CDNA_MATH_F16
+            if arch in GFX950_MODEL_ARCHS and mnemonic in CDNA_MATH_F16
             else '_gfx942' if cdna else '_gfx12' if arch == 'rdna4' else ''
         )
     )
@@ -3643,10 +3673,10 @@ def gen_float_unary16(ctx: ExecuteContext) -> str | None:
         if older
         else (
             []
-            if arch == 'cdna4' and mnemonic in CDNA_MATH_F16
+            if arch in GFX950_MODEL_ARCHS and mnemonic in CDNA_MATH_F16
             else (
                 cdna4_qualification_guard(e32_routed=not is_vop3)
-                if arch == 'cdna4' and mnemonic == 'V_FREXP_EXP_I16_F16'
+                if arch in GFX950_MODEL_ARCHS and mnemonic == 'V_FREXP_EXP_I16_F16'
                 else cdna_qualification_guard(arch)
             )
         )
@@ -3722,7 +3752,7 @@ def gen_float_unary16(ctx: ExecuteContext) -> str | None:
         if is_vop3 or mnemonic == 'V_FREXP_EXP_I16_F16':
             writer = ', amdgpu::arith::HalfUnaryWriter{true}'
         elif mnemonic != 'V_FREXP_EXP_I16_F16':
-            if arch == 'cdna4' and mnemonic in CDNA_MATH_F16:
+            if arch in GFX950_MODEL_ARCHS and mnemonic in CDNA_MATH_F16:
                 lines += [
                     '  if (inst_.src0 == amdgpu::SRC_DPP && dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&',
                     '      dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX && wf.exec()) {',
@@ -3752,7 +3782,7 @@ def gen_float_unary16(ctx: ExecuteContext) -> str | None:
     lines += [
         f'  amdgpu::arith::execute_float_unary16(wf, {wave_api(api, 32)}, {wave64},',
         f'      wf.cu().arithmetic_flags(), {modifiers},',
-        f'      {destination}, {source}, {str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()}, /*guest_rounding=*/{str(guest_rounding).lower()}, /*zero_extend_low=*/{str(old_cdna).lower()}{writer});',
+        f'      {destination}, {source}, {str(older or arch in ("rdna3", "rdna3_5", "cdna2", "cdna3", "cdna4")).lower()}, /*guest_rounding=*/{str(guest_rounding).lower()}, /*zero_extend_low=*/{str(old_cdna).lower()}{writer});',
     ]
     return '\n'.join(lines)
 

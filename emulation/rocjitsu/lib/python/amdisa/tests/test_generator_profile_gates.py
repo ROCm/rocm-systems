@@ -10663,14 +10663,19 @@ def test_generated_rdna1_fp32_mac_mad_uses_gfx1010_and_leaves_cdna_guarded(
     assert 'UnsupportedOperandValue' not in rdna1_body
 
     if 'VMacLegacyF32' not in signature:
-        for cdna in ('cdna1', 'cdna2'):
-            cdna_body = _generated_function_body(
-                (generated / cdna / filename).read_text(), signature
-            )
-            assert re.search(rf'\b{expected_stem}_w32\b', cdna_body)
-            assert re.search(rf'\b{expected_stem}_w64\b', cdna_body)
-            assert '_gfx1010' not in cdna_body
-            assert 'UnsupportedOperandValue' in cdna_body
+        cdna1_body = _generated_function_body(
+            (generated / 'cdna1' / filename).read_text(), signature
+        )
+        assert re.search(rf'\b{expected_stem}_w32\b', cdna1_body)
+        assert re.search(rf'\b{expected_stem}_w64\b', cdna1_body)
+        assert '_gfx1010' not in cdna1_body
+        assert 'UnsupportedOperandValue' in cdna1_body
+        # CDNA2 shares RDNA1's qualified model.
+        cdna2_body = _generated_function_body(
+            (generated / 'cdna2' / filename).read_text(), signature
+        )
+        assert re.search(rf'\b{expected_stem}_w64_gfx1010\b', cdna2_body)
+        assert 'UnsupportedOperandValue' not in cdna2_body
 
 
 def test_rdna2_dot2_f32_f16_routes_to_gfx1030_exact_entries():

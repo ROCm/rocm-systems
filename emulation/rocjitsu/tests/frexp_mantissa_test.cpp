@@ -276,8 +276,10 @@ TEST(FrexpMantissa, Arithmetic) {
                       modern || (!wave->ieee_mode() && !(denorm & 2)) ? omod : 0,
                       wide ? wave->fp_round_mode_f16_f64() : wave->fp_round_mode_f32(),
                       sample.modifiers == 2, modern || wave->dx10_clamp()};
-                  const bool preserve_snan = family.arch == rocjitsu::IsaFamily::Cdna4 && !wide &&
-                                             !sdwa && !wave->ieee_mode() &&
+                  // CDNA2 shares gfx950's FP32 mantissa model (MI210 keeps the sNaN too).
+                  const bool gfx950 = family.arch == rocjitsu::IsaFamily::Cdna2 ||
+                                      family.arch == rocjitsu::IsaFamily::Cdna4;
+                  const bool preserve_snan = gfx950 && !wide && !sdwa && !wave->ieee_mode() &&
                                              (uint32_t(bits) & 0x7fffffffU) > 0x7f800000U;
                   const auto value =
                       preserve_snan ? ((output.clamp && output.nan_to_zero) ? 0ULL : bits)

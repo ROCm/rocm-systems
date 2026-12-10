@@ -269,11 +269,12 @@ TEST_P(Cdna2VectorRegression, MadAndFmaUseDifferentDenormalAndZeroRules) {
   put(1, 0x7f800000);
   put(2, 0x40400000);
   check(vop3(448), 0x40400000);
-  // MI200's VOP3 OMOD enable still follows MODE even though MAD flushes its arithmetic.
+  // MI210 applies VOP3 OMOD to MAD whenever IEEE is off, whatever the denormal mode,
+  // even though MAD flushes its arithmetic (gfx1010 model).
   put(0, 0x3f800000);
   put(1, 0x40000000);
   put(2, 0x3f800000);
-  check(vop3(449, 0, 1), 0x40400000);
+  check(vop3(449, 0, 1), 0x40c00000);
   wave_->set_mode_raw(0);
   check(vop3(449, 0, 1), 0x40c00000);
   wave_->set_mode_raw(0xf0);
@@ -587,10 +588,12 @@ TEST_P(OlderPackedFma, StrictQualificationAndEmptyExec) {
                        : std::array<uint32_t, 2>{(cdna ? 0xd38e4004U : 0xcc0e4004U), 0x1c0a0300};
         std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
         ASSERT_NE(instruction, nullptr);
+        // RDNA3.5 and CDNA2 (gfx950 model) accept bit_exact_strict.
         const bool reject =
-            exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
-                          (arch != rocjitsu::IsaFamily::Rdna3_5 &&
-                           semantics == ArithmeticSemantics::BitExactStrict));
+            exec_mask &&
+            (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
+             (arch != rocjitsu::IsaFamily::Rdna3_5 && arch != rocjitsu::IsaFamily::Cdna2 &&
+              semantics == ArithmeticSemantics::BitExactStrict));
         EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
         EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),
                   exec_mask && !reject ? 0x42004200U : 0x3c003c00U);
@@ -705,7 +708,8 @@ TEST_P(OlderRadeonMixed, StrictQualificationAndEmptyExec) {
   }
 }
 
-// gfx90a MAD MIX retains an FP32 intermediate before optional half narrowing.
+// gfx90a MAD MIX uses the gfx950 model: an FP32 intermediate under the guest FP32 rounding
+// and denormal modes, before optional half narrowing (MI210 matches it in all 148 MODEs).
 class Cdna2Mixed : public NumericEncodingRegression {};
 
 INSTANTIATE_TEST_SUITE_P(Gfx90a, Cdna2Mixed, testing::Values(rocjitsu::IsaFamily::Cdna2));
@@ -729,17 +733,18 @@ TEST_P(Cdna2Mixed, ArithmeticAndPreservedStorage) {
              (alias ? 260U : 256U) | (257U << 9) | (258U << 18) | (1U << 27) | (1U << 29)},
             expected(0xbf800000, 0xbc00, initial), initial);
     }
-    // Unlike guest-controlled FMA, MAD MIX ignores FP32 rounding and denormals.
+    // FP32 denormal flushing applies to the FP32 sources: the smallest FP32 * 2^126
+    // would be 2^-23 (half encoding two).
     put(0, 1);
-    put(1, 0x7e800000); // Smallest FP32 * 2^126 = 2^-23, half encoding two.
+    put(1, 0x7e800000);
     put(2, 0);
     wave_->set_mode_raw(0);
-    check({opcode, 0x040a0300}, expected(0x34000000, 2, 0xdeadbeef));
+    check({opcode, 0x040a0300}, expected(0, 0, 0xdeadbeef));
     put(0, 0x3f800000);
     put(1, 0x3f800000);
     put(2, output ? 0x3a000000 : 0x33800000);
-    wave_->set_mode_raw(1U | (1U << 2));
-    check({opcode, 0x040a0300}, expected(0x3f800000, 0x3c01, 0xdeadbeef));
+    wave_->set_mode_raw(1U | (1U << 2)); // FP32 and FP16 rounding toward +infinity.
+    check({opcode, 0x040a0300}, expected(0x3f800001, 0x3c01, 0xdeadbeef));
     // CLAMP precedes half narrowing, and preserves the unselected half.
     put(0, 0x40000000);
     put(2, 0);
@@ -766,12 +771,11 @@ TEST_P(Cdna2Mixed, SemanticsAndEmptyExec) {
       const std::array<uint32_t, 2> words{0xd3a00004, 0x040a0300};
       std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
       ASSERT_NE(instruction, nullptr);
-      const bool reject =
-          exec_mask && (semantics == ArithmeticSemantics::BitExactStrict ||
-                        semantics == ArithmeticSemantics::BitExactStrictWithFpStatus);
-      EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
+      // The gfx950 model accepts both strict modes; MI210 matches its values and its
+      // (silent) FP status in all 16 captured MODEs.
+      EXPECT_TRUE(cu_->execute_instruction(instruction.get(), *wave_).succeeded());
       EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),
-                exec_mask && !reject ? 0x40400000U : 0xdeadbeefU);
+                exec_mask ? 0x40400000U : 0xdeadbeefU);
     }
   }
 }
@@ -1147,9 +1151,11 @@ TEST_P(OlderHalfFma, QualificationAndInactiveExec) {
     put(0, 0x3c00);
     put(1, 0x3c00);
     put(2, 0x3c00);
+    // RDNA3.5 and CDNA2 (gfx950 model) accept bit_exact_strict.
     const bool strict =
         semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
-        (arch != rocjitsu::IsaFamily::Rdna3_5 && semantics == ArithmeticSemantics::BitExactStrict);
+        (arch != rocjitsu::IsaFamily::Rdna3_5 && arch != rocjitsu::IsaFamily::Cdna2 &&
+         semantics == ArithmeticSemantics::BitExactStrict);
     for (bool suppressed : {false, true}) {
       if (cdna && suppressed) {
         continue; // These CDNA native VOP3 forms have no DPP encoding.
@@ -1296,7 +1302,9 @@ TEST_P(LegacyMathRegression, HalfAddKeepsTheInheritedScalingOrderAndNaNQuieting)
   put(1, 0x7bff);
   const auto sdwa =
       cdna4::build_vop2(cdna4::kVAddF16Vop2, {.src0 = amdgpu::SRC_SDWA, .vsrc1 = 1, .vdst = 4});
-  const bool cdna4_target = GetParam() == rocjitsu::IsaFamily::Cdna4;
+  // CDNA2 shares the gfx950 FP16 arithmetic model, which MI210 matches.
+  const bool cdna4_target =
+      GetParam() == rocjitsu::IsaFamily::Cdna2 || GetParam() == rocjitsu::IsaFamily::Cdna4;
   // WORD_0 sources/destination, zero-pad, and divide by two.
   check({sdwa[0], 0x0404c400}, cdna4_target ? 0x7c00 : 0x7bff, 0);
   check(vop3(cdna4::kVAddF16Vop3, 0, 3), cdna4_target ? 0x7c00 : 0x7bff, 0);
@@ -1406,9 +1414,11 @@ TEST_P(OlderPackedHalf, StrictQualificationAndEmptyExec) {
       std::array<uint32_t, 2> words{prefix | 0x000f0004U, 0x18020300};
       std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
       ASSERT_NE(instruction, nullptr);
+      // RDNA3.5 and CDNA2 (gfx950 model) accept bit_exact_strict.
       const bool reject =
           exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
                         (GetParam() != rocjitsu::IsaFamily::Rdna3_5 &&
+                         GetParam() != rocjitsu::IsaFamily::Cdna2 &&
                          semantics == ArithmeticSemantics::BitExactStrict));
       EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
       EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),

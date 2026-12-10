@@ -30,12 +30,13 @@ def context(arch, name, vop3=False):
     )
 
 
-@pytest.mark.parametrize('arch', ['cdna3', 'cdna4', 'cdna5'])
+@pytest.mark.parametrize('arch', ['cdna2', 'cdna3', 'cdna4', 'cdna5'])
 @pytest.mark.parametrize('name', sorted(CDNA_INTEGRAL_UNARY))
 @pytest.mark.parametrize('vop3', [False, True])
 def test_integral_unary_policy_and_operands(arch, name, vop3):
     body = gen_cdna_integral_unary(context(arch, name, vop3))
-    suffix = 'gfx12' if arch == 'cdna5' else 'gfx950' if arch == 'cdna4' else 'gfx942'
+    gfx950 = arch in ('cdna2', 'cdna4')
+    suffix = 'gfx12' if arch == 'cdna5' else 'gfx950' if gfx950 else 'gfx942'
     assert_routes_to(body, f'rj_arith_{name.lower()}', f'_{suffix}')
     # Unqualified strict requests (mode 3, and uncaptured DPP/SDWA mode 2 on CDNA4) reject first.
     guard = body.index('RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT')
@@ -47,8 +48,8 @@ def test_integral_unary_policy_and_operands(arch, name, vop3):
             re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body[guard:reject])
             is not None
         )
-    ) == (arch != 'cdna4' or not vop3)
-    if arch == 'cdna4' and not vop3:
+    ) == (not gfx950 or not vop3)
+    if gfx950 and not vop3:
         assert 'amdgpu::dpp::ROW_SHARE_BASE' in body[guard:reject]
     assert 'wf.cu().arithmetic_flags()' in body
     assert 'dst, src' in body
@@ -60,7 +61,7 @@ def test_integral_unary_policy_and_operands(arch, name, vop3):
     assert ('RJ_ARITH_ALU_HIGH_D' in body) == (vop3 and name.endswith('F16'))
 
 
-@pytest.mark.parametrize('arch', ['rdna3', 'rdna4', 'cdna1', 'cdna2'])
+@pytest.mark.parametrize('arch', ['rdna3', 'rdna4', 'cdna1'])
 def test_other_architectures_unchanged(arch):
     assert gen_cdna_integral_unary(context(arch, 'V_FLOOR_F32')) is None
 

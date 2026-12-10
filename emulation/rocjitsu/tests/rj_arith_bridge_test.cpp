@@ -15910,8 +15910,11 @@ TEST(ArithBridgeTest, CdnaFp64ArithmeticScaledMinimumNormal) {
         ASSERT_TRUE(instruction.succeeded());
         ASSERT_TRUE(f.cu->execute_instruction(instruction.value().get(), *f.wave).succeeded());
         EXPECT_EQ(f.cu->read_vgpr(f.base() + 6, 0), 0U);
+        // CDNA2 FMA uses the RDNA3 model: like MI210, it flushes a result that is tiny
+        // before rounding. Its FMAC keeps the shared CDNA executor.
+        const bool flush_tiny = arch == 1 && operation == 0;
         EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, 0),
-                  operation < 2 && rounding <= 1 ? 0x00100000U : 0U);
+                  operation < 2 && rounding <= 1 && !flush_tiny ? 0x00100000U : 0U);
       }
     }
   }
@@ -19645,7 +19648,6 @@ TEST(ArithBridgeTest, OlderLegacyMultiplyAndDx9Fma) {
       {rocjitsu::IsaFamily::Cdna1,
        {0x080402f9U, 0x06061600U},
        false}, // gfx908 v_mul_legacy_f32_sdwa
-      {rocjitsu::IsaFamily::Cdna2, {0xd2a10002U, 0x00020300U}, false}, // gfx90a v_mul_legacy_f32
       {rocjitsu::IsaFamily::Rdna1,
        {0x0e040300U, 0x00000000U},
        false}, // gfx1010 v_mul_legacy_f32_e32
@@ -19942,7 +19944,6 @@ TEST(ArithBridgeTest, OlderFp32LdexpModesAndAliases) {
     std::array<uint32_t, 2> plain, modified;
   } encodings[] = {
       {rocjitsu::IsaFamily::Cdna1, {0xd2880002U, 0x00020300U}, {0xd2880102U, 0x28020300U}},
-      {rocjitsu::IsaFamily::Cdna2, {0xd2880002U, 0x00020300U}, {0xd2880102U, 0x28020300U}},
       {rocjitsu::IsaFamily::Rdna1, {0xd7620002U, 0x00020300U}, {0xd7620102U, 0x28020300U}},
       {rocjitsu::IsaFamily::Rdna2, {0xd7620002U, 0x00020300U}, {0xd7620102U, 0x28020300U}},
   };
@@ -20025,13 +20026,79 @@ TEST(ArithBridgeTest, Gfx9Fp64SignalingNanAndClamp) {
           auto inst = f.decoder->decode_window(words);
           ASSERT_TRUE(inst.succeeded());
           ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
-          const uint64_t expected = 0x7ff8000000000123ULL;
+          // CDNA2 uses the RDNA3 FP64 model: like MI210, IEEE=0 keeps the signaling NaN.
+          const uint64_t expected = arch == rocjitsu::IsaFamily::Cdna2 && !ieee
+                                        ? 0x7ff0000000000123ULL
+                                        : 0x7ff8000000000123ULL;
           // DX10_CLAMP is clear: even an explicit CLAMP retains the NaN.
           EXPECT_EQ(f.cu->read_vgpr(f.base(), 63), uint32_t(expected));
           EXPECT_EQ(f.cu->read_vgpr(f.base() + 1, 63), uint32_t(expected >> 32));
           EXPECT_EQ(f.cu->read_vgpr(f.base() + 1, 0), 0x7ff00000U);
         }
       }
+    }
+  }
+}
+
+// One lane each from the MI210 (gfx90a) capture corpus, for the models CDNA2 now shares.
+// bit_exact_strict accepts every row.
+TEST(ArithBridgeTest, Cdna2MatchesMi210Captures) {
+  struct Row {
+    const char *name;
+    std::array<uint32_t, 2> words;
+    uint32_t mode;
+    std::array<uint32_t, 6> sources; // v0..v5
+    uint64_t expected;               // v6, or v6:v7 when wide
+    bool wide = false;
+  };
+  const auto med3_f16 =
+      cdna2::build_vop3(cdna2::kVMed3F16Vop3, {.vdst = 6, .src0 = 256, .src1 = 257, .src2 = 258});
+  const auto min_f16 =
+      cdna2::build_vop3(cdna2::kVMinF16Vop3, {.vdst = 6, .src0 = 256, .src1 = 257});
+  const auto mix_f32 = cdna2::build_vop3p(cdna2::kVMadMixF32Vop3p,
+                                          {.vdst = 6, .src0 = 256, .src1 = 257, .src2 = 258});
+  const Row rows[] = {
+      // MED3_F16 keeps the destination's upper half, and med3(-0, +0, -0) = -0.
+      {"v_med3_f16", med3_f16, 0x3f0, {0x96b28000, 0x77390000, 0x78fa8000}, 0xa5a58000},
+      // MIN_F16 returns the first of two NaNs; IEEE quiets a signaling first operand.
+      {"v_min_f16", min_f16, 0x3f0, {0x69f7fe00, 0xde3b7e00}, 0xfe00},
+      {"v_min_f16", min_f16, 0x3f0, {0xd8567c01, 0x26007e00}, 0x7e01},
+      // FP64 FMA keeps a signaling NaN under IEEE=0 (RDNA3 model).
+      {"v_fma_f64",
+       cdna2::build_vop3(cdna2::kVFmaF64Vop3, {.vdst = 6, .src0 = 256, .src1 = 258, .src2 = 260}),
+       0x100,
+       {0x00000001, 0x7ff00000, 0, 0, 0, 0},
+       0x7ff0000000000001ULL,
+       true},
+      // MAD_F32 applies OMOD under IEEE=0 whatever the denormal mode: (-1 * 0.5 - 0) * 2.
+      {"v_mad_f32",
+       cdna2::build_vop3(cdna2::kVMadF32Vop3,
+                         {.vdst = 6, .src0 = 256, .src1 = 257, .src2 = 258, .omod = 1}),
+       0xf0,
+       {0xbf800000, 0x3f000000, 0x80000000},
+       0xbf800000},
+      // MAD_MIX_F32 honors the FP32 rounding and denormal modes.
+      {"v_mad_mix_f32", mix_f32, 0x3f0, {1, 1, 0}, 0},
+      {"v_mad_mix_f32", mix_f32, 0x3f5, {1, 1, 0}, 1},
+      {"v_mad_mix_f32", mix_f32, 0x300, {0x807fffff, 1, 0}, 0},
+  };
+  for (const auto &row : rows) {
+    SCOPED_TRACE(::testing::Message() << row.name << " mode=" << std::hex << row.mode);
+    BridgeFixture f(rocjitsu::IsaFamily::Cdna2, 64,
+                    ArithmeticPolicy{ArithmeticSemantics::BitExactStrict});
+    f.wave->set_exec(1);
+    f.wave->set_mode_raw(row.mode);
+    for (int reg = 0; reg < 6; ++reg) {
+      f.cu->write_vgpr(f.base() + reg, 0, row.sources[reg]);
+    }
+    f.cu->write_vgpr(f.base() + 6, 0, 0xa5a5a5a5U);
+    f.cu->write_vgpr(f.base() + 7, 0, 0xa5a5a5a5U);
+    auto instruction = f.decoder->decode_window(row.words);
+    ASSERT_TRUE(instruction.succeeded());
+    ASSERT_TRUE(f.cu->execute_instruction(instruction.value().get(), *f.wave).succeeded());
+    EXPECT_EQ(f.cu->read_vgpr(f.base() + 6, 0), uint32_t(row.expected));
+    if (row.wide) {
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, 0), uint32_t(row.expected >> 32));
     }
   }
 }
@@ -22018,7 +22085,9 @@ TEST(ArithBridgeTest, OlderFp32FmaMadQualification) {
                                        {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258});
           auto instruction = f.decoder->decode_window(words);
           ASSERT_TRUE(instruction.succeeded());
-          const bool qualified = mad && family == rocjitsu::IsaFamily::Rdna1 &&
+          // RDNA1 MAD and CDNA2 MAD (gfx1010 model) and FMA (gfx950 model) accept mode 2.
+          const bool qualified = ((mad && family == rocjitsu::IsaFamily::Rdna1) ||
+                                  family == rocjitsu::IsaFamily::Cdna2) &&
                                  semantics == ArithmeticSemantics::BitExactStrict;
           EXPECT_EQ(f.cu->execute_instruction(instruction.value().get(), *f.wave).succeeded(),
                     !active || qualified);

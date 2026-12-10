@@ -174,7 +174,18 @@ def test_legacy_half_fixup_uses_cdna_policy(arch):
     )
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
+@pytest.mark.parametrize('name', sorted(DIVISION_NAMES | {'V_DIV_FIXUP_LEGACY_F16'}))
+def test_cdna2_division_binds_the_cdna4_model(name):
+    dst = ['d', 'condition'] if '_SCALE_' in name else ['d']
+    cdna2, cdna4 = (
+        gen_division(context(arch, name, dst, ['a', 'b', 'c'], True))
+        for arch in ('cdna2', 'cdna4')
+    )
+    assert cdna2 == cdna4
+    assert_routes_to(cdna2, f'rj_arith_{name.lower()}', '_gfx950')
+
+
+@pytest.mark.parametrize('arch', ['cdna1', 'rdna1', 'rdna2'])
 @pytest.mark.parametrize('name', sorted(DIVISION_NAMES))
 def test_older_division_reuses_the_inherited_model(arch, name):
     scale = '_SCALE_' in name
@@ -188,7 +199,7 @@ def test_older_division_reuses_the_inherited_model(arch, name):
         assert 'low_dst_zeroes_high=*/false' in body
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2'])
+@pytest.mark.parametrize('arch', ['cdna1'])
 def test_older_legacy_half_fixup_clears_only_its_low_write(arch):
     body = gen_division(
         context(arch, 'V_DIV_FIXUP_LEGACY_F16', ['d'], ['a', 'b', 'c'], True)

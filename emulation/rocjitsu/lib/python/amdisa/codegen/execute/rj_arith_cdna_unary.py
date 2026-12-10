@@ -5,7 +5,11 @@
 
 from . import ExecuteContext
 from .rj_arith_names import wave_api
-from .rj_arith_float import cdna4_qualification_guard, cdna_qualification_guard
+from .rj_arith_float import (
+    GFX950_MODEL_ARCHS,
+    cdna4_qualification_guard,
+    cdna_qualification_guard,
+)
 
 CDNA_INTEGRAL_UNARY = {
     f'V_{op}_F{bits}'
@@ -16,7 +20,7 @@ CDNA_INTEGRAL_UNARY = {
 
 def gen_cdna_integral_unary(ctx: ExecuteContext) -> str | None:
     if (
-        ctx.arch_name not in ('cdna3', 'cdna4', 'cdna5')
+        ctx.arch_name not in ('cdna2', 'cdna3', 'cdna4', 'cdna5')
         or ctx.inst.name not in CDNA_INTEGRAL_UNARY
     ):
         return None
@@ -24,11 +28,12 @@ def gen_cdna_integral_unary(ctx: ExecuteContext) -> str | None:
         return None
     half = ctx.inst.name.endswith('_F16')
     old = ctx.arch_name != 'cdna5'
-    suffix = '_gfx950' if ctx.arch_name == 'cdna4' else '_gfx942' if old else '_gfx12'
+    gfx950 = ctx.arch_name in GFX950_MODEL_ARCHS
+    suffix = '_gfx950' if gfx950 else '_gfx942' if old else '_gfx12'
     api = 'rj_arith_' + ctx.inst.name.lower() + suffix
     lines = (
         cdna4_qualification_guard(e32_routed=not ctx.is_vop3)
-        if ctx.arch_name == 'cdna4'
+        if gfx950
         else cdna_qualification_guard(ctx.arch_name)
     )
     modifiers = '0'

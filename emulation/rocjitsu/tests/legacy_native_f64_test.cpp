@@ -6,8 +6,6 @@
 #include "fp_reference.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/cdna2/execution_backend.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/cdna2/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/execution_backend.h"
@@ -56,10 +54,6 @@ TEST(LegacyNativeF64, Arithmetic) {
        &cdna1::execution_backend(),
        {cdna1::kVRcpF64Vop1, cdna1::kVRsqF64Vop1, cdna1::kVSqrtF64Vop1},
        {cdna1::kVRcpF64Vop3, cdna1::kVRsqF64Vop3, cdna1::kVSqrtF64Vop3}},
-      {rocjitsu::IsaFamily::Cdna2,
-       &cdna2::execution_backend(),
-       {cdna2::kVRcpF64Vop1, cdna2::kVRsqF64Vop1, cdna2::kVSqrtF64Vop1},
-       {cdna2::kVRcpF64Vop3, cdna2::kVRsqF64Vop3, cdna2::kVSqrtF64Vop3}},
       {rocjitsu::IsaFamily::Rdna1,
        &rdna1::execution_backend(),
        {rdna1::kVRcpF64Vop1, rdna1::kVRsqF64Vop1, rdna1::kVSqrtF64Vop1},
@@ -120,8 +114,7 @@ TEST(LegacyNativeF64, Arithmetic) {
   }
   for (const auto &family : families) {
     ScopedIsaExecutionBackend backend(family.backend);
-    const bool cdna =
-        family.arch == rocjitsu::IsaFamily::Cdna1 || family.arch == rocjitsu::IsaFamily::Cdna2;
+    const bool cdna = family.arch == rocjitsu::IsaFamily::Cdna1;
     for (int lanes : {32, 64}) {
       if (cdna && lanes == 32) {
         continue;
@@ -237,7 +230,6 @@ TEST(LegacyNativeF64, TrigPreop) {
   };
   const Family families[] = {
       {rocjitsu::IsaFamily::Cdna1, &cdna1::execution_backend(), cdna1::kVTrigPreopF64Vop3},
-      {rocjitsu::IsaFamily::Cdna2, &cdna2::execution_backend(), cdna2::kVTrigPreopF64Vop3},
       {rocjitsu::IsaFamily::Rdna1, &rdna1::execution_backend(), rdna1::kVTrigPreopF64Vop3},
       {rocjitsu::IsaFamily::Rdna2, &rdna2::execution_backend(), rdna2::kVTrigPreopF64Vop3},
   };
@@ -261,8 +253,7 @@ TEST(LegacyNativeF64, TrigPreop) {
   };
   for (const auto &family : families) {
     ScopedIsaExecutionBackend backend(family.backend);
-    const bool cdna =
-        family.arch == rocjitsu::IsaFamily::Cdna1 || family.arch == rocjitsu::IsaFamily::Cdna2;
+    const bool cdna = family.arch == rocjitsu::IsaFamily::Cdna1;
     for (int lanes : {32, 64}) {
       if (cdna && lanes == 32) {
         continue;

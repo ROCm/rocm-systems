@@ -4,6 +4,7 @@
 """Bindings for CDNA packed FP32 arithmetic with whole-word selectors."""
 
 from . import ExecuteContext
+from .rj_arith_float import GFX950_MODEL_ARCHS
 
 
 def gen_packed_f32(ctx: ExecuteContext) -> str | None:
@@ -27,7 +28,11 @@ def gen_packed_f32(ctx: ExecuteContext) -> str | None:
             f'((inst_.neg_hi & {1 << index}) ? RJ_ARITH_PK_NEG_HI_{source} : 0u)',
         ]
     old = ctx.arch_name != 'cdna5'
-    arch = 'gfx950' if ctx.arch_name == 'cdna4' else 'gfx942' if old else 'gfx1250'
+    # MI210 flushes a product that is tiny before rounding up to the smallest normal.
+    gfx950 = ctx.arch_name in GFX950_MODEL_ARCHS and not (
+        ctx.arch_name == 'cdna2' and ctx.inst.name == 'V_PK_MUL_F32'
+    )
+    arch = 'gfx950' if gfx950 else 'gfx942' if old else 'gfx1250'
     operation = ctx.inst.name.lower()
     wave32 = f'rj_arith_{operation}_w32_{arch}'
     wave64 = f'rj_arith_{operation}_w64_{arch}' if old else 'nullptr'

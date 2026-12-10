@@ -665,8 +665,9 @@ TEST(ValuFloatingPolicy, PackedF32Mode) {
     witness("packed_f32_denorm", arch, denorm.value(), 0);
     util::FailureOr<uint32_t> round_up = machine.run(words, 0x3f800000, 0x33800000, 0, 0xf1);
     ASSERT_TRUE(round_up.succeeded());
-    witness("packed_f32_round_up", arch, round_up.value(),
-            arch == rocjitsu::IsaFamily::Cdna4 ? 0x3f800001 : 0x3f800000);
+    // CDNA2 V_PK_ADD_F32 shares the gfx950 model, which honors the guest rounding mode.
+    const bool gfx950 = arch == rocjitsu::IsaFamily::Cdna2 || arch == rocjitsu::IsaFamily::Cdna4;
+    witness("packed_f32_round_up", arch, round_up.value(), gfx950 ? 0x3f800001 : 0x3f800000);
   }
 }
 TEST(ValuFloatingPolicy, PackedF16Clamp) {
@@ -956,11 +957,14 @@ TEST(ValuFloatingPolicy, PackedF32MultiplyAndFmaUseMode) {
         arch == rocjitsu::IsaFamily::Cdna5 ? cdna5::kVPkFmaF32Vop3p : cdna2::kVPkFmaF32Vop3p;
     for (uint16_t opcode : {multiply, fused}) {
       const std::array<uint32_t, 2> words = packed_words(arch, opcode);
-      // Exactly 1 + 2^-22 + 2^-46 rounds upward to the next float.
+      // Exactly 1 + 2^-22 + 2^-46 rounds upward to the next float. CDNA2 V_PK_FMA_F32
+      // shares the gfx950 model; its V_PK_MUL_F32 keeps the gfx942 one.
+      const bool gfx950 = arch == rocjitsu::IsaFamily::Cdna4 ||
+                          (arch == rocjitsu::IsaFamily::Cdna2 && opcode == fused);
       {
         util::FailureOr<uint32_t> result = machine.run(words, 0x3f800001, 0x3f800001, 0, 0xf1);
         ASSERT_TRUE(result.succeeded());
-        EXPECT_EQ(result.value(), arch == rocjitsu::IsaFamily::Cdna4 ? 0x3f800003u : 0x3f800002u);
+        EXPECT_EQ(result.value(), gfx950 ? 0x3f800003u : 0x3f800002u);
       }
       {
         util::FailureOr<uint32_t> result = machine.run(words, 1, 0x3f800000, 0, 0);
