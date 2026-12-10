@@ -1325,3 +1325,97 @@ HIP_TEST_CASE(Unit_hipStreamBeginCaptureToGraph_IndepGraphsThreads) {
   fprintf(stderr, "hipStreamBeginCaptureToGraph_IndepGraphsThreads\n");
 }
 #endif
+
+/**
+ * Test Description
+ * ------------------------
+ *    - A capture whose graph a child graph node owns, by ownership move before or during the
+ * capture or as a node's cloned embedded graph, must not destroy that graph when the capture
+ * is invalidated: the node still owns it. The parent stays usable. A capture that ends
+ * normally returns the moved graph, which the parent still owns.
+ * Test source
+ * ------------------------
+ *    - unit/graph/hipStreamBeginCaptureToGraph.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 7.2
+ */
+HIP_TEST_CASE(Unit_hipStreamBeginCaptureToGraph_ChildGraphOwnedCaptureGraph) {
+  hipStream_t stream;
+  HIP_CHECK(hipStreamCreate(&stream));
+  hipGraph_t parent;
+  HIP_CHECK(hipGraphCreate(&parent, 0));
+  hipGraph_t graph;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+  hipGraphNode_t empty_node, child_node;
+  HIP_CHECK(hipGraphAddEmptyNode(&empty_node, graph, nullptr, 0));
+  hipGraphNodeParams move_params{};
+  move_params.type = hipGraphNodeTypeGraph;
+  move_params.graph.ownership = hipGraphChildGraphOwnershipMove;
+
+  // The graph the child node holds once the capture is over.
+  hipGraph_t embedded = nullptr;
+  bool invalidate = true;
+
+  SECTION("Capture into a moved graph") {
+    move_params.graph.graph = graph;
+    HIP_CHECK(hipGraphAddNode(&child_node, parent, nullptr, 0, &move_params));
+    HIP_CHECK(hipStreamBeginCaptureToGraph(stream, graph, nullptr, nullptr, 0,
+                                           hipStreamCaptureModeGlobal));
+    embedded = graph;
+  }
+  SECTION("Capture into a cloned embedded graph") {
+    HIP_CHECK(hipGraphAddChildGraphNode(&child_node, parent, nullptr, 0, graph));
+    HIP_CHECK(hipGraphDestroy(graph));
+    HIP_CHECK(hipGraphChildGraphNodeGetGraph(child_node, &embedded));
+    HIP_CHECK(hipStreamBeginCaptureToGraph(stream, embedded, nullptr, nullptr, 0,
+                                           hipStreamCaptureModeGlobal));
+  }
+  SECTION("Capture graph moved into a parent during the capture") {
+    HIP_CHECK(hipGraphDestroy(graph));
+    HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+    hipStreamCaptureStatus status;
+    HIP_CHECK(hipStreamGetCaptureInfo_v2(stream, &status, nullptr, &embedded));
+    move_params.graph.graph = embedded;
+    HIP_CHECK(hipGraphAddNode(&child_node, parent, nullptr, 0, &move_params));
+  }
+  SECTION("Capture graph moved during the capture, capture ends normally") {
+    HIP_CHECK(hipGraphDestroy(graph));
+    HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+    hipStreamCaptureStatus status;
+    HIP_CHECK(hipStreamGetCaptureInfo_v2(stream, &status, nullptr, &embedded));
+    move_params.graph.graph = embedded;
+    HIP_CHECK(hipGraphAddNode(&child_node, parent, nullptr, 0, &move_params));
+    invalidate = false;
+  }
+
+  hipGraph_t captured = nullptr;
+  if (invalidate) {
+    // Synchronizing a capturing stream is not allowed, and invalidates the capture.
+    REQUIRE(hipStreamSynchronize(stream) != hipSuccess);
+    REQUIRE(hipStreamEndCapture(stream, &captured) == hipErrorStreamCaptureInvalidated);
+    REQUIRE(captured == nullptr);
+  } else {
+    HIP_CHECK(hipStreamEndCapture(stream, &captured));
+    REQUIRE(captured == embedded);
+    // The caller got the graph back, but the parent owns it.
+    REQUIRE(hipGraphDestroy(captured) == hipErrorInvalidValue);
+  }
+  (void)hipGetLastError();
+
+  // The node still holds a live graph: cloning validates the handle and fails on a destroyed one.
+  hipGraph_t embedded_now = nullptr;
+  HIP_CHECK(hipGraphChildGraphNodeGetGraph(child_node, &embedded_now));
+  REQUIRE(embedded_now == embedded);
+  hipGraph_t clone = nullptr;
+  HIP_CHECK(hipGraphClone(&clone, embedded));
+  HIP_CHECK(hipGraphDestroy(clone));
+
+  hipGraphExec_t graph_exec;
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, parent, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphLaunch(graph_exec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+  HIP_CHECK(hipGraphExecDestroy(graph_exec));
+  HIP_CHECK(hipGraphDestroy(parent));
+  HIP_CHECK(hipStreamDestroy(stream));
+}
