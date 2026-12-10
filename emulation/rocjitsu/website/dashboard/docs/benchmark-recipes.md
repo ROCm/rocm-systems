@@ -1,7 +1,7 @@
 # Performance benchmark recipes
 
-The [corpus suite TOML](https://github.com/ROCm/rocjitsu-test-corpus/tree/a4db94785784d7303ef0554db743863dceb5ac7d/benchmarks/suites)
-at revision `a4db94785784d7303ef0554db743863dceb5ac7d` is the source of truth, pinned by the
+The [corpus suite TOML](https://github.com/ROCm/rocjitsu-test-corpus/tree/e5105d356db58102a25c62df907859e5c39b58e6/benchmarks/suites)
+at revision `e5105d356db58102a25c62df907859e5c39b58e6` is the source of truth, pinned by the
 [benchmark workflow](../../../../../.github/workflows/rocjitsu-benchmarks.yml).
 Update this reference when changing that pin or any recipe.
 
@@ -72,8 +72,8 @@ The v1 CDNA selections remain unchanged. Full-Tensile FP16 WMMA is not included.
 
 ## performance-v3
 
-[performance-v3.toml](https://github.com/ROCm/rocjitsu-test-corpus/blob/a4db94785784d7303ef0554db743863dceb5ac7d/benchmarks/suites/performance-v3.toml)
-is v2 plus four `default`-policy copies of v2 cases that run with the race
+[performance-v3.toml](https://github.com/ROCm/rocjitsu-test-corpus/blob/e5105d356db58102a25c62df907859e5c39b58e6/benchmarks/suites/performance-v3.toml)
+extends v2 with four `default`-policy copies of v2 cases that run with the race
 plugin, in the `Race Detector` suite. Their IDs add `.race`.
 
 | Workload | Target |

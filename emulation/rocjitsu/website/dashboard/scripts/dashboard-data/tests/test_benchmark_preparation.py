@@ -2218,18 +2218,26 @@ def test_exact_wheel_import_predicates_with_explicitly_fake_modules(tmp_path, mo
                 exec(compile(code, '<fictional-wheel-predicates>', 'exec'), {})
 
 
-@pytest.mark.parametrize('race', [False, True])
-def test_rocjitsu_builds_and_inventories_manifest_plugins(tmp_path, race):
-    case = (
-        'workload = "full_tensile"\ntargets = ["gfx1201"]\n'
-        'thread_policies = ["default"]\n'
+def full_tensile_case(case_id, plugin_profile):
+    return (
+        f'[[cases]]\nid = "{case_id}"\nworkload = "full_tensile"\n'
+        f'targets = ["gfx1201"]\nthread_policies = ["default"]\n'
+        f'plugin_profile = "{plugin_profile}"\n'
         '[cases.params]\nvariant = "valu"\ndtype = "fp32"\n'
         'm = 3072\nn = 2048\nk = 1024\nbeta = 0\n'
     )
-    manifest = '[[cases]]\nid = "full"\n' + case
+
+
+@pytest.mark.parametrize('race', [False, True])
+def test_rocjitsu_builds_and_inventories_manifest_plugins(tmp_path, race):
+    ctx = rdna_context(tmp_path, full_tensile_case('full', 'none'))
     if race:
-        manifest += '[[cases]]\nid = "full.race"\nplugin_profile = "race"\n' + case
-    ctx = rdna_context(tmp_path, manifest)
+        suites = Path(ctx.env['CORPUS_SOURCE_DIR']) / 'benchmarks/suites'
+        (suites / 'race.toml').write_text(
+            'extends = "rdna.toml"\n' + full_tensile_case('full.race', 'race')
+        )
+        ctx.manifest = 'benchmarks/suites/race.toml'
+        assert [case['id'] for case in ctx.recipe()['cases']] == ['full', 'full.race']
     (ctx.root / 'reports').mkdir(parents=True, exist_ok=True)
     ctx.env['ROCM_PATH'] = str(tmp_path / 'sdk')
     binaries = ['build/tools/rocjitsu/rocjitsu', 'build/librocjitsu.so']
@@ -2259,3 +2267,14 @@ def test_rocjitsu_builds_and_inventories_manifest_plugins(tmp_path, race):
     assert build[build.index('--target') + 1 :] == targets
     inventory = json.loads((ctx.root / 'reports/rocjitsu-build.json').read_text())
     assert list(inventory) == binaries
+
+
+@pytest.mark.parametrize(
+    'base,message', [('rdna.toml', 'extends cycle'), ('../rdna.toml', 'same directory')]
+)
+def test_recipe_rejects_invalid_extends(tmp_path, base, message):
+    ctx = rdna_context(
+        tmp_path, f'extends = "{base}"\n' + full_tensile_case('full', 'none')
+    )
+    with pytest.raises(ValueError, match=message):
+        ctx.recipe()
