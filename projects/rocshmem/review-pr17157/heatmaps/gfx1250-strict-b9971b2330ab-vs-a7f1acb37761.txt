@@ -1,0 +1,54 @@
+
+================================================================================
+SUMMARY: metrics for tests common to all variants
+================================================================================
+Test                           Metric       b9971b2330ab      a7f1acb37761
+--------------------------------------------------------------------------
+alltoall_pe2w1z256             latency_us     12.880    13.650   +6.0%
+alltoall_pe2w1z256             peak_bw_gbs      6.19      6.25   +1.0%
+alltoall_pe2w1z256             bw_auc                            -1.0%
+alltoall_pe4w1z256             latency_us     13.820    13.670   -1.1%
+alltoall_pe4w1z256             peak_bw_gbs     10.70     10.74   +0.4%
+alltoall_pe4w1z256             bw_auc                            +0.7%
+get_pe2w1z1                    latency_us      3.750     3.830   +2.1%
+get_pe2w1z1                    peak_bw_gbs      0.00               N/A
+get_pe2w1z1                    bw_auc                              N/A
+get_pe2w32z1024                latency_us      9.230     9.150   -0.9%
+get_pe2w32z1024                peak_bw_gbs     25.93     25.21   -2.8%
+get_pe2w32z1024                bw_auc                            +1.2%
+put_pe2w1z1                    latency_us      3.670     3.630   -1.1%
+put_pe2w1z1                    peak_bw_gbs      0.02      0.02   +0.0%
+put_pe2w1z1                    bw_auc                            +0.0%
+put_pe2w32z1024                latency_us      8.500     9.090   +6.9%
+put_pe2w32z1024                peak_bw_gbs     26.55     26.99   +1.7%
+put_pe2w32z1024                bw_auc                            -0.1%
+waveget_pe2w16z1024            latency_us     10.880    10.890   +0.1%
+waveget_pe2w16z1024            peak_bw_gbs     63.82     63.83   +0.0%
+waveget_pe2w16z1024            bw_auc                            +0.2%
+waveget_pe2w1z32               latency_us      3.970     3.960   -0.3%
+waveget_pe2w1z32               peak_bw_gbs      0.13      0.13   +0.0%
+waveget_pe2w1z32               bw_auc                            +0.0%
+waveget_pe2w2z32               latency_us      4.070     3.960   -2.7%
+waveget_pe2w2z32               peak_bw_gbs      0.27      0.27   +0.0%
+waveget_pe2w2z32               bw_auc                            +0.4%
+waveput_pe2w16z1024            latency_us     10.130    10.800   +6.6%
+waveput_pe2w16z1024            peak_bw_gbs    101.40    100.85   -0.5%
+waveput_pe2w16z1024            bw_auc                            -0.4%
+waveput_pe2w1z32               latency_us      3.680     3.660   -0.5%
+waveput_pe2w1z32               peak_bw_gbs      0.61      0.61   +0.0%
+waveput_pe2w1z32               bw_auc                            +0.2%
+waveput_pe2w2z32               latency_us      3.720     3.740   +0.5%
+waveput_pe2w2z32               peak_bw_gbs      1.22      1.22   +0.0%
+waveput_pe2w2z32               bw_auc                            -0.1%
+wgget_pe2w16z1024              latency_us      4.140     4.060   -1.9%
+wgget_pe2w16z1024              peak_bw_gbs     64.45     64.48   +0.0%
+wgget_pe2w16z1024              bw_auc                            +0.5%
+wgget_pe2w1z1024               latency_us      3.770     3.790   +0.5%
+wgget_pe2w1z1024               peak_bw_gbs      4.14      4.14   +0.0%
+wgget_pe2w1z1024               bw_auc                            -0.0%
+wgput_pe2w16z1024              latency_us      4.010     4.030   +0.5%
+wgput_pe2w16z1024              peak_bw_gbs    138.36    133.89   -3.2%
+wgput_pe2w16z1024              bw_auc                            -0.7%
+wgput_pe2w1z1024               latency_us      3.620     3.650   +0.8%
+wgput_pe2w1z1024               peak_bw_gbs      8.86      8.71   -1.7%
+wgput_pe2w1z1024               bw_auc                            -0.2%

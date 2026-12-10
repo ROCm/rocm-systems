@@ -1,0 +1,126 @@
+diff --git a/projects/rocshmem/src/backend_type.hpp b/projects/rocshmem/src/backend_type.hpp
+index 67ca821f8c..4e0dd1b7ac 100644
+--- a/projects/rocshmem/src/backend_type.hpp
++++ b/projects/rocshmem/src/backend_type.hpp
+@@ -59,7 +59,7 @@ namespace rocshmem {
+  */
+ #if defined(USE_GDA) && defined(USE_RO) && defined(USE_IPC)
+ #define DISPATCH(Func)                     \
+-  switch(constmem.backend_type) {          \
++  switch(active_backend_type()) {          \
+   case BackendType::GDA_BACKEND:           \
+     static_cast<GDAContext *>(this)->Func; \
+     break;                                 \
+@@ -87,10 +87,10 @@ namespace rocshmem {
+  */
+ #if defined(USE_GDA) && defined(USE_RO) && defined(USE_IPC)
+ #define DISPATCH_RET(Func)                                      \
+-  if (constmem.backend_type == BackendType::GDA_BACKEND) {      \
++  if (active_backend_type() == BackendType::GDA_BACKEND) {      \
+     auto ret1 = static_cast<GDAContext *>(this)->Func;          \
+     return ret1;                                                \
+-  } else if(constmem.backend_type == BackendType::RO_BACKEND) { \
++  } else if(active_backend_type() == BackendType::RO_BACKEND) { \
+     auto ret2 = static_cast<ROContext *>(this)->Func;           \
+     return ret2;                                                \
+   } else {                                                      \
+@@ -117,7 +117,7 @@ namespace rocshmem {
+ #if defined(USE_GDA) && defined(USE_RO) && defined(USE_IPC)
+ #define DISPATCH_RET_PTR(Func)                       \
+   void *ret_val{nullptr};                            \
+-  switch(constmem.backend_type) {                    \
++  switch(active_backend_type()) {                    \
+   case BackendType::GDA_BACKEND:                     \
+     ret_val = static_cast<GDAContext *>(this)->Func; \
+     break;                                           \
+diff --git a/projects/rocshmem/src/constmem.hpp b/projects/rocshmem/src/constmem.hpp
+index 0313926a25..c3102dfedf 100644
+--- a/projects/rocshmem/src/constmem.hpp
++++ b/projects/rocshmem/src/constmem.hpp
+@@ -51,6 +51,23 @@ struct constmem_t {
+ } __attribute__ ((aligned (16)));
+ 
+ extern __constant__ constmem_t constmem;
++
++}  // namespace rocshmem
++
++// Link-time backend pruning for device-bitcode consumers (prototype).
++// The library defines this weak (-1 = pick at runtime from constmem). A
++// consumer that links librocshmem_device_<arch>.bc and only ever runs one
++// backend can define it strongly (e.g. = (int)BackendType::IPC_BACKEND); the
++// load then constant-folds and the other backends drop out of the call graph,
++// so kernels stop paying their register/stack cost.
++extern "C" __device__ const int rocshmem_device_backend_override;
++
++namespace rocshmem {
++
++__device__ inline BackendType active_backend_type() {
++  const int o = rocshmem_device_backend_override;
++  return o >= 0 ? static_cast<BackendType>(o) : constmem.backend_type;
++}
+ void init_constant_memory(void);
+ 
+ }  // namespace rocshmem
+diff --git a/projects/rocshmem/src/rocshmem_gpu.cpp b/projects/rocshmem/src/rocshmem_gpu.cpp
+index 7a59500f65..0dab73777e 100644
+--- a/projects/rocshmem/src/rocshmem_gpu.cpp
++++ b/projects/rocshmem/src/rocshmem_gpu.cpp
+@@ -94,6 +94,9 @@ namespace rocshmem {
+ __device__  rocshmem_ctx_t
+ __attribute__((visibility("default"))) ROCSHMEM_CTX_DEFAULT{};
+ 
++extern "C" __device__ __attribute__((weak, visibility("default")))
++const int rocshmem_device_backend_override = -1;
++
+ __constant__  rocshmem_ctx_t *rocshmem_ctx_array;
+ 
+ __constant__ Backend *device_backend_proxy;
+@@ -510,7 +513,7 @@ __device__ inline IPCContext *get_ipc_ctx(rocshmem_ctx_t ctx) {
+ 
+ #if defined(USE_GDA) && defined(USE_RO) && defined(USE_IPC)
+ #define ROCSHMEM_DIRECT_BACKEND_DISPATCH(CTX, FUNC)  \
+-  switch (constmem.backend_type) {                   \
++  switch (active_backend_type()) {                   \
+     case BackendType::GDA_BACKEND:                   \
+       get_gda_ctx(CTX)->FUNC;                        \
+       break;                                         \
+@@ -532,10 +535,10 @@ __device__ inline IPCContext *get_ipc_ctx(rocshmem_ctx_t ctx) {
+ 
+ #if defined(USE_GDA) && defined(USE_RO) && defined(USE_IPC)
+ #define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(CTX, FUNC)    \
+-  if (constmem.backend_type == BackendType::GDA_BACKEND) { \
++  if (active_backend_type() == BackendType::GDA_BACKEND) { \
+     auto ret1 = get_gda_ctx(CTX)->FUNC;                    \
+     return ret1;                                           \
+-  } else if (constmem.backend_type == BackendType::RO_BACKEND) { \
++  } else if (active_backend_type() == BackendType::RO_BACKEND) { \
+     auto ret2 = get_ro_ctx(CTX)->FUNC;                     \
+     return ret2;                                           \
+   } else {                                                 \
+@@ -559,7 +562,7 @@ __device__ inline IPCContext *get_ipc_ctx(rocshmem_ctx_t ctx) {
+ #if defined(USE_GDA) && defined(USE_RO) && defined(USE_IPC)
+ #define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET_PTR(CTX, FUNC) \
+   void *ret_val{nullptr};                                   \
+-  switch (constmem.backend_type) {                          \
++  switch (active_backend_type()) {                          \
+     case BackendType::GDA_BACKEND:                          \
+       ret_val = get_gda_ctx(CTX)->FUNC;                     \
+       break;                                                \
+@@ -1229,7 +1232,7 @@ __device__ inline IPCBackend *get_ipc_backend(Backend *b) {
+ __device__ inline bool direct_create_ctx(int64_t options,
+                                           rocshmem_ctx_t *ctx) {
+ #if defined(USE_GDA) && defined(USE_RO) && defined(USE_IPC)
+-  switch (constmem.backend_type) {
++  switch (active_backend_type()) {
+     case BackendType::GDA_BACKEND:
+       return get_gda_backend(device_backend_proxy)->create_ctx(options, ctx);
+     case BackendType::RO_BACKEND:
+@@ -1249,7 +1252,7 @@ __device__ inline bool direct_create_ctx(int64_t options,
+ 
+ __device__ inline void direct_destroy_ctx(rocshmem_ctx_t *ctx) {
+ #if defined(USE_GDA) && defined(USE_RO) && defined(USE_IPC)
+-  switch (constmem.backend_type) {
++  switch (active_backend_type()) {
+     case BackendType::GDA_BACKEND:
+       get_gda_backend(device_backend_proxy)->destroy_ctx(ctx);
+       break;

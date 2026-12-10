@@ -1,0 +1,83 @@
+diff --git a/projects/rocshmem/src/assembly.hpp b/projects/rocshmem/src/assembly.hpp
+index ed37641601..c776710388 100644
+--- a/projects/rocshmem/src/assembly.hpp
++++ b/projects/rocshmem/src/assembly.hpp
+@@ -257,35 +257,37 @@ struct AsmAccess {
+   // every iteration (it can't, across a __noinline__ boundary, and falls
+   // back to an expensive v_readfirstlane waterfall per call otherwise).
+   static __device__ inline type load_buffer(i32x4_t rsrc,
+-                                                     uint32_t offset) {
++                                                     uint32_t offset,
++                                                     uint32_t soffset = 0) {
+     constexpr uint32_t aux = cache_policy_aux(LoadPolicy);
+     if constexpr (sizeof(T) == 1) {
+-      return __builtin_bit_cast(type, llvm_amdgcn_raw_buffer_load_b8(rsrc, offset, 0, aux));
++      return __builtin_bit_cast(type, llvm_amdgcn_raw_buffer_load_b8(rsrc, offset, soffset, aux));
+     } else if constexpr (sizeof(T) == 2) {
+-      return __builtin_bit_cast(type, llvm_amdgcn_raw_buffer_load_b16(rsrc, offset, 0, aux));
++      return __builtin_bit_cast(type, llvm_amdgcn_raw_buffer_load_b16(rsrc, offset, soffset, aux));
+     } else if constexpr (sizeof(T) == 4) {
+-      return __builtin_bit_cast(type, llvm_amdgcn_raw_buffer_load_b32(rsrc, offset, 0, aux));
++      return __builtin_bit_cast(type, llvm_amdgcn_raw_buffer_load_b32(rsrc, offset, soffset, aux));
+     } else if constexpr (sizeof(T) == 8) {
+-      return __builtin_bit_cast(type, llvm_amdgcn_raw_buffer_load_b64(rsrc, offset, 0, aux));
++      return __builtin_bit_cast(type, llvm_amdgcn_raw_buffer_load_b64(rsrc, offset, soffset, aux));
+     } else {
+-      return __builtin_bit_cast(type, llvm_amdgcn_raw_buffer_load_b128(rsrc, offset, 0, aux));
++      return __builtin_bit_cast(type, llvm_amdgcn_raw_buffer_load_b128(rsrc, offset, soffset, aux));
+     }
+   }
+ 
+   static __device__ inline void store_buffer(i32x4_t rsrc,
+                                                       uint32_t offset,
+-                                                      type val) {
++                                                      type val,
++                                                      uint32_t soffset = 0) {
+     constexpr uint32_t aux = cache_policy_aux(StorePolicy);
+     if constexpr (sizeof(T) == 1) {
+-      llvm_amdgcn_raw_buffer_store_b8(__builtin_bit_cast(uint8_t, val), rsrc, offset, 0, aux);
++      llvm_amdgcn_raw_buffer_store_b8(__builtin_bit_cast(uint8_t, val), rsrc, offset, soffset, aux);
+     } else if constexpr (sizeof(T) == 2) {
+-      llvm_amdgcn_raw_buffer_store_b16(__builtin_bit_cast(uint16_t, val), rsrc, offset, 0, aux);
++      llvm_amdgcn_raw_buffer_store_b16(__builtin_bit_cast(uint16_t, val), rsrc, offset, soffset, aux);
+     } else if constexpr (sizeof(T) == 4) {
+-      llvm_amdgcn_raw_buffer_store_b32(__builtin_bit_cast(uint32_t, val), rsrc, offset, 0, aux);
++      llvm_amdgcn_raw_buffer_store_b32(__builtin_bit_cast(uint32_t, val), rsrc, offset, soffset, aux);
+     } else if constexpr (sizeof(T) == 8) {
+-      llvm_amdgcn_raw_buffer_store_b64(__builtin_bit_cast(uint64_t, val), rsrc, offset, 0, aux);
++      llvm_amdgcn_raw_buffer_store_b64(__builtin_bit_cast(uint64_t, val), rsrc, offset, soffset, aux);
+     } else {
+-      llvm_amdgcn_raw_buffer_store_b128(__builtin_bit_cast(__uint128_t, val), rsrc, offset, 0, aux);
++      llvm_amdgcn_raw_buffer_store_b128(__builtin_bit_cast(__uint128_t, val), rsrc, offset, soffset, aux);
+     }
+   }
+ };
+diff --git a/projects/rocshmem/src/util.hpp b/projects/rocshmem/src/util.hpp
+index 95b5db27a1..eb0191edc5 100644
+--- a/projects/rocshmem/src/util.hpp
++++ b/projects/rocshmem/src/util.hpp
+@@ -422,16 +422,20 @@ __device__ inline void copy_bulk(void* dst, void* src, int n_chunks,
+ 
+   // Unrolled block copy: issue all Unroll loads first to fill the memory pipeline,
+   // then drain with stores. Hardware RAW tracking ensures load→store ordering per reg.
++  // Only tid is per-lane: keep it as the single VGPR voffset and pass the
++  // wave-uniform part (offset + u * stride) as soffset (SGPR), so the Unroll
++  // accesses share one address VGPR instead of one each.
++  const uint32_t voff = static_cast<uint32_t>(tid * ChunkSize);
+   for (; offset + chunk_batch <= n_chunks; offset += chunk_batch) {
+     #pragma unroll
+     for (int u = 0; u < Unroll; ++u) {
+-      regs[u] = Acc::load_buffer(src_rsrc,
+-          static_cast<uint32_t>((offset + tid + u * stride) * ChunkSize));
++      regs[u] = Acc::load_buffer(src_rsrc, voff,
++          static_cast<uint32_t>((offset + u * stride) * ChunkSize));
+     }
+     #pragma unroll
+     for (int u = 0; u < Unroll; ++u) {
+-      Acc::store_buffer(dst_rsrc,
+-          static_cast<uint32_t>((offset + tid + u * stride) * ChunkSize), regs[u]);
++      Acc::store_buffer(dst_rsrc, voff, regs[u],
++          static_cast<uint32_t>((offset + u * stride) * ChunkSize));
+     }
+   }
+ 
