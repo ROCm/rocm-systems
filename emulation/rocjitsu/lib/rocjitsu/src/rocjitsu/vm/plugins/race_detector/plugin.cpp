@@ -1705,6 +1705,15 @@ void RaceDetectorPlugin::onAmdgpuBarrierSignaled(const amdgpu::Wavefront &wf,
   race->getDetector()->barrierSignaled(race->getWaveId(), roundId(round));
 }
 
+void RaceDetectorPlugin::onAmdgpuBarrierStateRead(const amdgpu::Wavefront &wf,
+                                                  const BarrierRound &round) {
+  WaveRaceState *race = tracked_race_state(wf);
+  if (!race) {
+    return;
+  }
+  race->getDetector()->barrierStateRead(race->getWaveId(), roundId(round));
+}
+
 void RaceDetectorPlugin::onAmdgpuBarrierRoundCompleted(std::span<amdgpu::Wavefront *> notified,
                                                        std::span<amdgpu::Wavefront *> armed,
                                                        const BarrierRound &round) {

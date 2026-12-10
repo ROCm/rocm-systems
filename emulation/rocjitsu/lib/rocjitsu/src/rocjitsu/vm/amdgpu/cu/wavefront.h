@@ -448,6 +448,10 @@ public:
   /// @brief Read the packed architectural state of a barrier.
   uint32_t barrier_state(int32_t barrier_id) const;
 
+  /// @brief Execute S_GET_BARRIER_STATE, which also reports the read to
+  /// plugins (see ComputeUnitCore::read_barrier_state).
+  uint32_t read_barrier_state(int32_t barrier_id);
+
   uint8_t checkpoint_waiting_barrier() const {
     return waiting_barrier_bit_ == kNoBarrierWait ? 0 : waiting_barrier_bit_;
   }

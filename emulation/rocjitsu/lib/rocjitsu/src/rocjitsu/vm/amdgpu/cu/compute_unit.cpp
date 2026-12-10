@@ -1470,6 +1470,30 @@ uint32_t ComputeUnitCore::barrier_state(const Wavefront &wf, int32_t barrier_id)
   return pack_barrier_state(barrier.member_count, barrier.signal_count, allocation_blocks);
 }
 
+uint32_t ComputeUnitCore::read_barrier_state(Wavefront &wf, int32_t barrier_id) {
+  const uint32_t state = barrier_state(wf, barrier_id);
+  const uint32_t signal_count = (state >> 16) & 0x7fu;
+  // A cluster round counts signals from several workgroups, whose ordering
+  // plugins do not model, so reads of its count are not reported. The cluster
+  // barriers also have no entry in the group's workgroup barrier array.
+  if (signal_count == 0 || barrier_id == kClusterBarrierId || barrier_id == kClusterTrapBarrierId) {
+    return state;
+  }
+  // A nonzero count implies a valid workgroup or named barrier of this group.
+  auto &group = barrier_wgs_.at(wg_key(wf.dispatch_id(), wf.wg_id()));
+  if (barrier_id > 0) {
+    const auto named_id = static_cast<uint32_t>(barrier_id);
+    plugin_group_->onAmdgpuBarrierStateRead(
+        wf, barrier_round(kNamedBarrierBit, named_id, group.named[named_id].generation));
+  } else {
+    const auto completion_bit = static_cast<uint8_t>(-barrier_id);
+    plugin_group_->onAmdgpuBarrierStateRead(
+        wf, barrier_round(completion_bit, 0,
+                          group.workgroup[completion_bit - kWorkgroupBarrierBit].generation));
+  }
+  return state;
+}
+
 void ComputeUnitCore::barrier_wait(Wavefront &wf, int32_t barrier_id) {
   uint8_t completion_bit = kNamedBarrierBit;
   if (barrier_id >= 0) {

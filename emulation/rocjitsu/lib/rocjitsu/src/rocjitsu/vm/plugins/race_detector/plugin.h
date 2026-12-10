@@ -208,6 +208,7 @@ public:
   void onAmdgpuImplicitMemoryWait(amdgpu::Wavefront &wf, const amdgpu::WaitFields &fields) override;
 
   void onAmdgpuBarrierSignaled(const amdgpu::Wavefront &wf, const BarrierRound &round) override;
+  void onAmdgpuBarrierStateRead(const amdgpu::Wavefront &wf, const BarrierRound &round) override;
 
   void onAmdgpuBarrierRoundCompleted(std::span<amdgpu::Wavefront *> notified,
                                      std::span<amdgpu::Wavefront *> armed,
