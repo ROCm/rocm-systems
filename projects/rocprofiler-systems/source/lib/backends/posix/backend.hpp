@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <signal.h>
 #include <sys/poll.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -23,6 +24,8 @@ struct backend
 
     static int      pipe(int* fds) { return ::pipe(fds); }
     static pid_type fork() { return ::fork(); }
+    /// Kernel thread id of the calling thread
+    static pid_type current_tid() { return static_cast<pid_type>(::syscall(SYS_gettid)); }
     static int      close(int descriptor) { return ::close(descriptor); }
     /// Make descriptor this process's stdout. Returns <0 on error.
     static int redirect_stdout(int descriptor)
