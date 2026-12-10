@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Run PyTorch c10d NCCL distributed tests against CI-built RCCL.
+"""Run PyTorch distributed test suites against CI-built RCCL.
 
 This script handles:
   1. Discovering the CI-built librccl.so in the artifact directory
   2. Replacing PyTorch's pip-bundled librccl.so with the CI-built version
   3. Cloning the matching PyTorch test sources (sparse checkout)
-  4. Running pytest on the c10d tests that use the default NCCL backend
+  4. Running pytest on one suite of PyTorch distributed tests (SUITES)
 
 Usage from GitHub Actions:
   python projects/rccl/ci/scripts/test_pytorch_c10d.py \
       --artifact-dir ./build \
       --pytorch-src ./pytorch-src \
+      --suite c10d_nccl \
       --results-log ./pytorch_c10d_results.log
 """
 
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -105,6 +107,119 @@ def target_file(target: str) -> str:
     return target.split("::", 1)[0]
 
 
+@dataclass(frozen=True)
+class Suite:
+    """One pytest invocation over a fixed set of PyTorch distributed tests.
+
+    Each suite runs as its own CI job, with its own known-failure list and
+    its own floors on how many tests must run.
+    """
+
+    name: str
+    # pytest targets under test/distributed for the full ("all") run;
+    # "file::Class" runs one class.
+    targets: tuple[str, ...]
+    known_failures_file: str
+    # Stem for the log, JUnit XML and summary written next to --results-log.
+    artifact_stem: str
+    # Subject of the email and Teams reports.
+    report_subject: str
+    # Fewest tests that must run (pass or fail) per file in the full run.
+    # A file not listed must run at least one: a file that is all skips or
+    # fails to import gives no coverage, and must not count as a pass.
+    min_ran: dict[str, int] = field(default_factory=dict)
+    # Fewest distinct testcases in the JUnit XML for the full run.
+    min_tests: int = 0
+    # Per-test pytest-timeout, seconds, for the full run.
+    timeout_s: int = 600
+    # -k expression for the full run, or None for every collected test.
+    k_expr: str | None = None
+    # Smoke tier: the tests that must each run under exactly that name, and
+    # the targets that hold them. None when the suite has no smoke tier.
+    smoke_tests: tuple[str, ...] | None = None
+    smoke_targets: tuple[str, ...] | None = None
+
+    @property
+    def files(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(map(target_file, self.targets)))
+
+    def floors(self) -> dict[str, int]:
+        return {f: self.min_ran.get(f, 1) for f in self.files}
+
+    def is_smoke(self, test_scope: str) -> bool:
+        """Suites with no smoke tier run in full under the smoke scope."""
+        return test_scope == "smoke" and self.smoke_tests is not None
+
+    def targets_for(self, test_scope: str) -> tuple[str, ...]:
+        if self.is_smoke(test_scope):
+            return self.smoke_targets or self.targets
+        return self.targets
+
+
+SUITES: dict[str, Suite] = {
+    s.name: s
+    for s in (
+        # Keeps its pre-suite artifact names, report subject and bare-name
+        # known_failures.json, which the CI dashboard reads.
+        Suite(
+            name="c10d_nccl",
+            targets=ALL_TARGETS,
+            known_failures_file="known_failures.json",
+            artifact_stem="pytorch_c10d",
+            report_subject=REPORT_SUBJECT,
+            min_ran=ALL_MIN_RAN,
+            k_expr="not NCCLTraceTestDumpOnTimeout",
+            smoke_tests=tuple(SMOKE_TESTS),
+            smoke_targets=SMOKE_TARGETS,
+        ),
+        # Nonblocking comms, comm split/shrink, per-collective config, the
+        # enqueue re-architecture and cost simulation: newer NCCL APIs and
+        # flags PyTorch is turning on. ROCM-32626, 33626, 33627 (AIPYTORCH-1369).
+        Suite(
+            name="c10d_nccl2",
+            targets=("test_c10d_nccl2.py",),
+            known_failures_file="known_failures_c10d_nccl2.json",
+            artifact_stem="pytorch_c10d_nccl2",
+            report_subject="RCCL PyTorch c10d_nccl2 Test",
+        ),
+        # Symmetric-memory allocation, import and teardown. ROCM-33022
+        # (AIPYTORCH-1501).
+        Suite(
+            name="symmetric_memory",
+            targets=("test_symmetric_memory.py",),
+            known_failures_file="known_failures_symmetric_memory.json",
+            artifact_stem="pytorch_symmetric_memory",
+            report_subject="RCCL PyTorch symmetric_memory Test",
+        ),
+        # Many communicators alive at once (device meshes, FSDP/HSDP groups)
+        # and RCCL's INFO log read as a contract. ROCM-33640, 33092. The files
+        # are those named in AIPYTORCH-1567 and changed by the PyTorch
+        # /dev/shm workaround PRs (#198299, #198301, #198302, #200632,
+        # #202272, #202274).
+        Suite(
+            name="fsdp_dtensor",
+            targets=(
+                "_composable/fsdp/test_fully_shard_comm.py",
+                "_composable/fsdp/test_fully_shard_frozen.py",
+                "_composable/fsdp/test_fully_shard_mixed_precision.py",
+                "_composable/fsdp/test_fully_shard_training.py",
+                "_composable/test_composability/test_pp_composability.py",
+                "fsdp/test_fsdp_hybrid_shard.py",
+                "fsdp/test_fsdp_tp_integration.py",
+                "fsdp/test_hsdp_dtensor_state_dict.py",
+                "tensor/test_redistribute.py",
+                "tensor/test_utils.py",
+                "tensor/test_view_ops.py",
+                "test_composability.py",
+            ),
+            known_failures_file="known_failures_fsdp_dtensor.json",
+            artifact_stem="pytorch_fsdp_dtensor",
+            report_subject="RCCL PyTorch fsdp_dtensor Test",
+        ),
+    )
+}
+
+
 def case_key(case: dict) -> str:
     """"Class.test" for a JUnit testcase, without the module path."""
     cls = case["classname"].rsplit(".", 1)[-1]
@@ -121,13 +236,18 @@ def file_of(case: dict, files) -> str | None:
     """Which of `files` a JUnit testcase came from.
 
     Uses the testcase's file attribute (junit_family=xunit1), else the module
-    in its dotted classname, e.g. "test.distributed.test_c10d_ops_nccl.T".
+    in its dotted classname, e.g. "test.distributed.tensor.test_utils.T".
+    How much of that path is present depends on pytest's rootdir, so match
+    on dot boundaries and take the longest: "test_composability" is both a
+    file and the directory holding test_pp_composability.py.
     """
+    by_length = sorted(files, key=len, reverse=True)
     path = case.get("file", "").replace("\\", "/")
     if path:
-        return next((f for f in files if path == f or path.endswith("/" + f)), None)
+        return next((f for f in by_length if path == f or path.endswith("/" + f)), None)
     dotted = f".{case['classname']}."
-    return next((f for f in files if f".{f.removesuffix('.py')}." in dotted), None)
+    return next((f for f in by_length
+                 if f".{f.removesuffix('.py').replace('/', '.')}." in dotted), None)
 
 
 def ran(case: dict) -> bool:
@@ -140,7 +260,7 @@ def distinct_tests(cases: list[dict]) -> list[dict]:
     return list({(c.get("file", ""), c["classname"], c["name"]): c for c in cases}.values())
 
 
-def missing_smoke_tests(smoke_tests: list[str], cases: list[dict]) -> list[str]:
+def missing_smoke_tests(smoke_tests, cases: list[dict]) -> list[str]:
     """Smoke tests with no testcase of exactly that name that ran; a skipped
     test gives no coverage."""
     ran_names = {c["name"] for c in cases if ran(c)}
@@ -154,23 +274,26 @@ def short_files(min_ran: dict[str, int], cases: list[dict]) -> list[str]:
             for f, n in min_ran.items() if counts[f] < n]
 
 
-def judge(test_scope: str, cases: list[dict], known_set: set[str],
+def judge(suite: Suite, test_scope: str, cases: list[dict], known_set: set[str],
           returncode: int) -> dict:
-    """Turn the JUnit testcases of one run into a verdict."""
+    """Turn the JUnit testcases of one run of a suite into a verdict."""
     errors: list[str] = []
     cases = distinct_tests(cases)
     failed = [c for c in cases if c["outcome"] == "failed"]
     known_failed = [case_key(c) for c in failed if is_known(c, known_set)]
     unexpected_failed = [case_key(c) for c in failed if not is_known(c, known_set)]
 
-    if test_scope == "smoke":
-        missing = missing_smoke_tests(SMOKE_TESTS, cases)
+    if suite.is_smoke(test_scope):
+        missing = missing_smoke_tests(suite.smoke_tests, cases)
         if missing:
             errors.append(f"{len(missing)} smoke test(s) did not run "
                           f"(missing, renamed or skipped): {', '.join(missing)}")
-        smoke_ran = len(SMOKE_TESTS) - len(missing)
+        smoke_ran = len(suite.smoke_tests) - len(missing)
     else:
-        errors.extend(short_files(ALL_MIN_RAN, cases))
+        errors.extend(short_files(suite.floors(), cases))
+        if len(cases) < suite.min_tests:
+            errors.append(f"expected at least {suite.min_tests} tests but only "
+                          f"{len(cases)} were collected; check test discovery")
         smoke_ran = None
     if unexpected_failed:
         errors.append(f"{len(unexpected_failed)} unexpected failure(s)")
@@ -191,7 +314,7 @@ def judge(test_scope: str, cases: list[dict], known_set: set[str],
         "unexpected_failed": unexpected_failed,
         "now_passing": now_passing,
         "smoke_ran": smoke_ran,
-        "ran_per_file": Counter(file_of(c, ALL_MIN_RAN) for c in cases if ran(c)),
+        "ran_per_file": Counter(file_of(c, suite.files) for c in cases if ran(c)),
     }
 
 
@@ -276,6 +399,34 @@ def patch_missing_torch_modules() -> None:
 
 
 
+def dev_shm_gib() -> float | None:
+    """Size of /dev/shm in GiB, or None if it is not mounted."""
+    try:
+        st = os.statvfs("/dev/shm")
+    except OSError:
+        return None
+    return st.f_blocks * st.f_frsize / 2**30
+
+
+def check_dev_shm(expect_gib: float | None) -> float | None:
+    """Log /dev/shm's size; exit if it is not the size the job asked for.
+
+    The workflow sizes /dev/shm like PyTorch CI's, so that RCCL's per-
+    communicator shared-memory use (ROCM-33640) hits the same ceiling here.
+    If a runner or container change drops that limit, the job would still
+    pass while testing nothing about it; refuse to start instead.
+    """
+    size = dev_shm_gib()
+    log.info("/dev/shm: %s", f"{size:.2f} GiB" if size is not None else "not mounted")
+    if expect_gib is not None:
+        if size is None or abs(size - expect_gib) > 0.05 * expect_gib:
+            log.error("/dev/shm is %s, expected %.1f GiB; is the container started "
+                      "with --shm-size and without --ipc host?",
+                      "missing" if size is None else f"{size:.2f} GiB", expect_gib)
+            sys.exit(1)
+    return size
+
+
 def nccl_backend_description() -> str:
     """What the installed torch builds the default "nccl" backend from."""
     from torch.distributed import distributed_c10d as c10d
@@ -299,29 +450,33 @@ def print_environment_info() -> None:
     log.info("LD_LIBRARY_PATH: %s", os.environ.get("LD_LIBRARY_PATH", ""))
 
 
-def run_tests(pytorch_src: Path, results_log: Path, test_scope: str = "smoke") -> tuple[int, dict]:
-    """Run pytest on the scope's targets and return (exit_code, summary_dict)."""
+def run_tests(pytorch_src: Path, results_log: Path, suite: Suite,
+              test_scope: str = "smoke") -> tuple[int, dict]:
+    """Run pytest on one suite's targets and return (exit_code, summary_dict)."""
     miopen_cache = tempfile.mkdtemp(prefix="miopen_cache_")
     os.environ["MIOPEN_USER_DB_PATH"] = miopen_cache
 
     env = os.environ.copy()
     env["PYTHONPATH"] = str(pytorch_src / "test") + ":" + env.get("PYTHONPATH", "")
 
-    junit_xml = results_log.parent / "pytorch_c10d_results.xml"
+    junit_xml = results_log.parent / f"{suite.artifact_stem}_results.xml"
 
-    if test_scope == "smoke":
-        targets = SMOKE_TARGETS
-        k_expr = " or ".join(SMOKE_TESTS)
+    smoke = suite.is_smoke(test_scope)
+    targets = suite.targets_for(test_scope)
+    if smoke:
+        k_expr = " or ".join(suite.smoke_tests)
         # --timeout must exceed MultiProcContinuousTest's wait for its workers, or
         # a hung test's result is reported under the next test.
         env["DISTRIBUTED_TESTS_DEFAULT_TIMEOUT"] = "120"
         timeout = "300"
-        log.info("Running smoke tests (%d tests)", len(SMOKE_TESTS))
+        log.info("Suite %s: running smoke tests (%d tests)", suite.name, len(suite.smoke_tests))
     else:
-        targets = ALL_TARGETS
-        k_expr = "not NCCLTraceTestDumpOnTimeout"
-        timeout = "600"
-        log.info("Running all tests (excluding NCCLTraceTestDumpOnTimeout)")
+        k_expr = suite.k_expr
+        timeout = str(suite.timeout_s)
+        if test_scope == "smoke":
+            log.info("Suite %s has no smoke tier; running all of it", suite.name)
+        log.info("Suite %s: running all tests%s", suite.name,
+                 f" matching -k {k_expr!r}" if k_expr else "")
 
     cmd = [
         sys.executable,
@@ -340,9 +495,9 @@ def run_tests(pytorch_src: Path, results_log: Path, test_scope: str = "smoke") -
         # test_c10d_nccl.py asserts at import that its five tests exist; if
         # one is renamed, the other files must still run.
         "--continue-on-collection-errors",
-        "-k",
-        k_expr,
     ]
+    if k_expr:
+        cmd += ["-k", k_expr]
     log.info("Running: %s", " ".join(cmd))
 
     with open(results_log, "w") as log_file:
@@ -377,16 +532,18 @@ def run_tests(pytorch_src: Path, results_log: Path, test_scope: str = "smoke") -
         # No XML means no evidence any test ran; judge() fails the run.
         log.error("JUnit XML not found at %s", junit_xml)
 
-    known_failures_file = Path(__file__).parent / "known_failures.json"
+    known_failures_file = Path(__file__).parent / suite.known_failures_file
     known_set: set[str] = set()
     if known_failures_file.exists():
         with open(known_failures_file) as f:
             known_data = json.load(f)
         known_set = set(known_data.get("tests", {}).keys())
         log.info("Loaded %d known failures from %s", len(known_set), known_failures_file.name)
+    else:
+        log.info("No known-failure list for suite %s (%s)", suite.name, known_failures_file.name)
 
     cases = junit["cases"]
-    verdict = judge(test_scope, cases, known_set, proc.returncode)
+    verdict = judge(suite, test_scope, cases, known_set, proc.returncode)
     for err in verdict["errors"]:
         log.error("%s", err)
     if verdict["unexpected_failed"]:
@@ -395,8 +552,8 @@ def run_tests(pytorch_src: Path, results_log: Path, test_scope: str = "smoke") -
         log.info("All %d failures are known — treating as PASSED", len(verdict["known_failed"]))
     if verdict["now_passing"]:
         log.warning(
-            "%d known failure(s) now PASSING — consider removing from "
-            "known_failures.json: %s", len(verdict["now_passing"]), verdict["now_passing"],
+            "%d known failure(s) now PASSING — consider removing from %s: %s",
+            len(verdict["now_passing"]), suite.known_failures_file, verdict["now_passing"],
         )
 
     passed_tests = junit["passed"]
@@ -412,39 +569,42 @@ def run_tests(pytorch_src: Path, results_log: Path, test_scope: str = "smoke") -
         parts.append(f"{skipped} skipped")
     summary_line = ", ".join(parts) or "no tests ran"
 
-    smoke = test_scope == "smoke"
-    scope_files = [target_file(t) for t in targets]
+    scope_files = dict.fromkeys(map(target_file, targets))
     summary = {
         "exit_code": verdict["exit_code"],
-        "test_scope": test_scope,
+        "suite": suite.name,
+        "test_scope": test_scope if suite.smoke_tests is not None else "all",
         "passed": passed_tests,
         "known_failed": verdict["known_failed"],
         "unexpected_failed": verdict["unexpected_failed"],
         "errors": verdict["errors"],
         "summary_line": summary_line,
-        # For smoke, how many of SMOKE_TESTS actually ran; the dashboard reads
-        # it from the "Collected:" line. Otherwise distinct testcases.
+        # For smoke, how many of the smoke tests actually ran; the dashboard
+        # reads it from the "Collected:" line. Otherwise distinct testcases.
         "tests_run": (verdict["smoke_ran"] if smoke
                       else len({(c["classname"], c["name"]) for c in cases})),
-        "expected_tests": len(SMOKE_TESTS) if smoke else None,
+        "expected_tests": len(suite.smoke_tests) if smoke else None,
         "ran_per_file": {f: verdict["ran_per_file"][f] for f in scope_files},
     }
     return verdict["exit_code"], summary
 
 
-def generate_summary_report(summary: dict, rccl_lib: Path) -> str:
+def generate_summary_report(summary: dict, rccl_lib: Path,
+                            shm_gib: float | None = None) -> str:
     """Generate a plain-text summary report."""
     import torch
 
+    suite = SUITES[summary["suite"]]
     status = "PASSED" if summary["exit_code"] == 0 else "FAILED"
     gpu_info = []
     for i in range(torch.cuda.device_count()):
         gpu_info.append(f"  GPU {i}: {torch.cuda.get_device_name(i)}")
 
     lines = [
-        f"RCCL PyTorch c10d Test Report",
+        f"{suite.report_subject} Report",
         f"{'=' * 40}",
         f"Status:     {status}",
+        f"Suite:      {suite.name}",
         f"Test scope: {summary['test_scope']}",
         f"Date:       {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}",
         f"",
@@ -452,6 +612,7 @@ def generate_summary_report(summary: dict, rccl_lib: Path) -> str:
         f"RCCL:       {rccl_lib}",
         f"GPUs:       {torch.cuda.device_count()}x {torch.cuda.get_device_name(0) if torch.cuda.device_count() > 0 else 'N/A'}",
         f"c10d NCCL:  {nccl_backend_description()}",
+        f"/dev/shm:   {f'{shm_gib:.2f} GiB' if shm_gib is not None else 'not mounted'}",
         f"",
         f"Results:    {summary['summary_line']}",
     ]
@@ -519,14 +680,28 @@ def main() -> None:
     parser.add_argument(
         "--results-log",
         type=Path,
-        default=Path("pytorch_c10d_results.log"),
-        help="Path for test results log file",
+        default=None,
+        help="Path for the test log; the JUnit XML and summary go next to it "
+             "(default: <pytorch-src>/<suite stem>_results.log)",
+    )
+    parser.add_argument(
+        "--suite",
+        choices=sorted(SUITES),
+        default="c10d_nccl",
+        help="Which PyTorch distributed test suite to run (default: c10d_nccl)",
     )
     parser.add_argument(
         "--test-scope",
         choices=["smoke", "all"],
         default="smoke",
-        help="Run the curated smoke tests or all tests (default: smoke)",
+        help="Run a suite's curated smoke tests or all of it (default: smoke). "
+             "Suites with no smoke tier always run all of it.",
+    )
+    parser.add_argument(
+        "--expect-shm-gib",
+        type=float,
+        default=None,
+        help="Fail before running tests unless /dev/shm is this size (GiB)",
     )
     parser.add_argument(
         "--notify-email",
@@ -547,7 +722,14 @@ def main() -> None:
     )
 
     args = parser.parse_args()
-    setup_report.notify(args.notify_email, args.notify_webhook)
+    suite = SUITES[args.suite]
+    if args.results_log is None:
+        args.results_log = args.pytorch_src / f"{suite.artifact_stem}_results.log"
+    setup_report.notify(args.notify_email, args.notify_webhook,
+                        subject_prefix=suite.report_subject)
+
+    setup_report.step("Check /dev/shm")
+    shm_gib = check_dev_shm(args.expect_shm_gib)
 
     # Step 1: Discover RCCL library path
     setup_report.step("Discover RCCL library")
@@ -600,32 +782,31 @@ def main() -> None:
 
     # Step 5: Clone PyTorch test sources
     setup_report.step("Clone PyTorch test sources")
-    clone_pytorch_test_sources(
-        args.pytorch_src, SMOKE_TARGETS if args.test_scope == "smoke" else ALL_TARGETS)
+    clone_pytorch_test_sources(args.pytorch_src, suite.targets_for(args.test_scope))
 
     # Step 6: Patch missing modules, print environment info, and run tests
     setup_report.step("Check PyTorch environment")
     patch_missing_torch_modules()
     print_environment_info()
     setup_report.step("Start pytest")
-    exit_code, summary = run_tests(args.pytorch_src, args.results_log, args.test_scope)
+    exit_code, summary = run_tests(args.pytorch_src, args.results_log, suite, args.test_scope)
 
     # Step 7: Generate and distribute summary report
-    report = generate_summary_report(summary, rccl_lib)
+    report = generate_summary_report(summary, rccl_lib, shm_gib)
     log.info("\n%s", report)
     write_github_summary(report)
 
-    summary_path = args.results_log.parent / "pytorch_c10d_summary.txt"
+    summary_path = args.results_log.parent / f"{suite.artifact_stem}_summary.txt"
     summary_path.write_text(report)
     log.info("Summary written to: %s", summary_path)
 
     status = "PASSED" if exit_code == 0 else "FAILED"
     if args.notify_email:
         send_email_report(report, args.notify_email, status,
-                          subject_prefix=REPORT_SUBJECT)
+                          subject_prefix=suite.report_subject)
     if args.notify_webhook:
         send_teams_webhook(report, args.notify_webhook, status,
-                           subject_prefix=REPORT_SUBJECT)
+                           subject_prefix=suite.report_subject)
 
     sys.exit(exit_code)
 

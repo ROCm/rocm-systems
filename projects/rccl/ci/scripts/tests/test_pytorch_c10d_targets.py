@@ -16,6 +16,7 @@ import test_pytorch_c10d as tp  # noqa: E402
 from rccl_ci_utils import parse_junit_xml  # noqa: E402
 
 OPS = "test.distributed.test_c10d_ops_nccl.ProcessGroupNCCLOpTest"
+C10D = tp.SUITES["c10d_nccl"]
 
 
 def case(name, outcome="passed", cls=OPS, file="", message=""):
@@ -56,7 +57,7 @@ class Targets(unittest.TestCase):
 
 class SmokeVerdict(unittest.TestCase):
     def test_every_smoke_test_ran(self):
-        v = tp.judge("smoke", smoke_cases(), set(), 0)
+        v = tp.judge(C10D, "smoke", smoke_cases(), set(), 0)
         self.assertEqual(v["exit_code"], 0, v["errors"])
         self.assertEqual(v["smoke_ran"], len(tp.SMOKE_TESTS))
 
@@ -65,7 +66,7 @@ class SmokeVerdict(unittest.TestCase):
         # smoke test that is gone.
         cases = smoke_cases()[1:] + [case("test_send_recv_complex"),
                                      case("test_send_recv_object_list")]
-        v = tp.judge("smoke", cases, set(), 0)
+        v = tp.judge(C10D, "smoke", cases, set(), 0)
         self.assertEqual(v["exit_code"], 1)
         self.assertIn(tp.SMOKE_TESTS[0], v["errors"][0])
 
@@ -73,33 +74,33 @@ class SmokeVerdict(unittest.TestCase):
         cases = smoke_cases()
         cases[-1] = case(tp.SMOKE_TESTS[-1], "skipped",
                          message="Previous test failed, skipping")
-        v = tp.judge("smoke", cases, set(), 0)
+        v = tp.judge(C10D, "smoke", cases, set(), 0)
         self.assertEqual(v["exit_code"], 1)
         self.assertEqual(v["smoke_ran"], len(tp.SMOKE_TESTS) - 1)
 
     def test_a_known_failure_does_not_fail_the_run(self):
         cases = smoke_cases() + [case("test_flaky", "failed")]
-        v = tp.judge("smoke", cases, {"test_flaky"}, 1)
+        v = tp.judge(C10D, "smoke", cases, {"test_flaky"}, 1)
         self.assertEqual(v["exit_code"], 0, v["errors"])
         self.assertEqual(v["known_failed"], ["ProcessGroupNCCLOpTest.test_flaky"])
 
     def test_an_unexpected_failure_fails_the_run(self):
         cases = smoke_cases()
         cases[0] = case(tp.SMOKE_TESTS[0], "failed")
-        self.assertEqual(tp.judge("smoke", cases, set(), 1)["exit_code"], 1)
+        self.assertEqual(tp.judge(C10D, "smoke", cases, set(), 1)["exit_code"], 1)
 
     def test_no_results_fail_the_run(self):
-        self.assertEqual(tp.judge("smoke", [], set(), 1)["exit_code"], 1)
+        self.assertEqual(tp.judge(C10D, "smoke", [], set(), 1)["exit_code"], 1)
 
 
 class AllVerdict(unittest.TestCase):
     def test_every_file_at_its_floor_passes(self):
-        v = tp.judge("all", all_cases(), set(), 0)
+        v = tp.judge(C10D, "all", all_cases(), set(), 0)
         self.assertEqual(v["exit_code"], 0, v["errors"])
 
     def test_a_file_upstream_emptied_fails(self):
         cases = [c for c in all_cases() if ".test_c10d_spawn_nccl." not in c["classname"]]
-        v = tp.judge("all", cases, set(), 0)
+        v = tp.judge(C10D, "all", cases, set(), 0)
         self.assertEqual(v["exit_code"], 1)
         self.assertTrue(any(e.startswith("test_c10d_spawn_nccl.py:") for e in v["errors"]))
 
@@ -108,7 +109,7 @@ class AllVerdict(unittest.TestCase):
         for c in cases:
             if ".test_c10d_ops_nccl." in c["classname"]:
                 c["outcome"] = "skipped"
-        v = tp.judge("all", cases, set(), 0)
+        v = tp.judge(C10D, "all", cases, set(), 0)
         self.assertTrue(any(e.startswith("test_c10d_ops_nccl.py:") for e in v["errors"]))
 
     def test_known_failures_count_as_run(self):
@@ -118,7 +119,7 @@ class AllVerdict(unittest.TestCase):
             if ".test_c10d_nccl." in c["classname"]:
                 c["outcome"] = "failed"
                 known.add(c["name"])
-        v = tp.judge("all", cases, known, 1)
+        v = tp.judge(C10D, "all", cases, known, 1)
         self.assertEqual(v["exit_code"], 0, v["errors"])
 
     def test_a_test_recorded_twice_counts_once(self):
@@ -128,15 +129,15 @@ class AllVerdict(unittest.TestCase):
         cases = [c for c in all_cases() if ".test_c10d_ops_nccl." not in c["classname"]]
         cases += [case(f"test_{i}") for i in range(floor - 2)]
         cases += [case("test_flaky", "failed"), case("test_flaky", "failed")]
-        v = tp.judge("all", cases, {"test_flaky"}, 1)
+        v = tp.judge(C10D, "all", cases, {"test_flaky"}, 1)
         self.assertEqual(v["exit_code"], 1)
         self.assertTrue(any(e.startswith("test_c10d_ops_nccl.py:") for e in v["errors"]))
         self.assertEqual(v["ran_per_file"]["test_c10d_ops_nccl.py"], floor - 1)
 
     def test_pytest_errors_fail_the_run(self):
-        self.assertEqual(tp.judge("all", all_cases(), set(), 3)["exit_code"], 1)
+        self.assertEqual(tp.judge(C10D, "all", all_cases(), set(), 3)["exit_code"], 1)
         # Exit 1 with nothing recorded as failed: something went wrong outside a test.
-        self.assertEqual(tp.judge("all", all_cases(), set(), 1)["exit_code"], 1)
+        self.assertEqual(tp.judge(C10D, "all", all_cases(), set(), 1)["exit_code"], 1)
 
 
 class FileOf(unittest.TestCase):
@@ -163,11 +164,11 @@ class KnownFailures(unittest.TestCase):
 
     def test_call_failure_and_teardown_error_count_once(self):
         cases = smoke_cases() + [case("test_x", "failed"), case("test_x", "failed")]
-        v = tp.judge("smoke", cases, set(), 1)
+        v = tp.judge(C10D, "smoke", cases, set(), 1)
         self.assertEqual(v["unexpected_failed"], ["ProcessGroupNCCLOpTest.test_x"])
 
     def test_known_failures_that_now_pass_are_reported(self):
-        v = tp.judge("smoke", smoke_cases(), {tp.SMOKE_TESTS[0], "test_gone"}, 0)
+        v = tp.judge(C10D, "smoke", smoke_cases(), {tp.SMOKE_TESTS[0], "test_gone"}, 0)
         self.assertEqual(v["now_passing"], [tp.SMOKE_TESTS[0]])
 
 
@@ -207,13 +208,13 @@ class JunitCases(unittest.TestCase):
         self.assertEqual(r["cases"][3]["message"], "Previous test failed, skipping")
 
     def test_a_call_failure_and_its_teardown_error_are_one_test(self):
-        v = tp.judge("all", self.parse()["cases"], set(), 1)
+        v = tp.judge(C10D, "all", self.parse()["cases"], set(), 1)
         self.assertEqual(v["ran_per_file"]["test_c10d_ops_nccl.py"], 2)
         failed = v["unexpected_failed"]
         self.assertEqual(failed.count("ProcessGroupNCCLOpTest.test_broadcast_ops"), 1)
 
     def test_a_file_that_fails_to_import_fails_the_run(self):
-        v = tp.judge("all", self.parse()["cases"], set(), 1)
+        v = tp.judge(C10D, "all", self.parse()["cases"], set(), 1)
         self.assertEqual(v["exit_code"], 1)
         self.assertIn("test.distributed.test_c10d_nccl", v["unexpected_failed"])
         self.assertTrue(any(e.startswith("test_c10d_nccl.py:") for e in v["errors"]))
