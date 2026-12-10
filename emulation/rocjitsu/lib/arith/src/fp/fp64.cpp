@@ -412,7 +412,7 @@ int fp64(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
       value = rocjitsu::arith::as_double(rocjitsu::arith::selection_output<64>(
           rocjitsu::arith::double_bits(value), instruction_flags, flags));
     } else {
-      const uint32_t output_mode =
+      uint32_t output_mode =
           preserve_nan ? instruction_flags & ~RJ_ARITH_ALU_CLAMP : instruction_flags;
       if constexpr (NativeMath) {
         value = rocjitsu::arith::fp64_native_math_output(value, output_mode);
@@ -421,6 +421,18 @@ int fp64(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
           // The fused result is guest-flushed before its separate OMOD rounding.
           if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
             value = rocjitsu::arith::fp64_flush_denorm(value);
+          }
+        }
+        if constexpr (Cdna && Rdna3 && Op == rocjitsu::arith::Fp64::Fma) {
+          // OMOD applies here only with FP64 output flushing. DIV:2 of a nonzero result below
+          // 2^-1021 is tiny before rounding and flushes to a zero of its own sign; a zero result
+          // still becomes +0 below.
+          const uint64_t bits = rocjitsu::arith::double_bits(value);
+          const uint64_t magnitude = bits & 0x7fffffffffffffffULL;
+          if ((output_mode & RJ_ARITH_ALU_OMOD_MASK) == RJ_ARITH_ALU_OMOD_HALF && magnitude &&
+              magnitude < 0x0020000000000000ULL) {
+            value = rocjitsu::arith::as_double(bits & 0x8000000000000000ULL);
+            output_mode &= ~RJ_ARITH_ALU_OMOD_MASK;
           }
         }
         value = rocjitsu::arith::fp64_output(value, output_mode,

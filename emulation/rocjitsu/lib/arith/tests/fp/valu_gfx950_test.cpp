@@ -511,19 +511,19 @@ uint64_t run_unary(F64Unary32 w32, F64Unary64 w64, bool wave64, uint64_t flags, 
 }
 
 uint64_t run_binary(F64Binary32 w32, F64Binary64 w64, bool wave64, uint64_t flags, uint64_t a,
-                    uint64_t b, uint64_t accumulator) {
+                    uint64_t b, uint64_t accumulator, uint64_t modifiers = 0) {
   F64Lanes r(a, b, accumulator);
-  EXPECT_EQ(wave64 ? w64(flags, 1ULL, 0, r.pd, r.pa, r.pb, &r.trap)
-                   : w32(flags, 1U, 0, r.pd, r.pa, r.pb, &r.trap),
+  EXPECT_EQ(wave64 ? w64(flags, 1ULL, modifiers, r.pd, r.pa, r.pb, &r.trap)
+                   : w32(flags, 1U, modifiers, r.pd, r.pa, r.pb, &r.trap),
             RJ_ARITH_SUCCESS);
   return r.result();
 }
 
 uint64_t run_fma(F64Fma32 w32, F64Fma64 w64, bool wave64, uint64_t flags, uint64_t a, uint64_t b,
-                 uint64_t c) {
+                 uint64_t c, uint64_t modifiers = 0) {
   F64Lanes r(a, b, c);
-  EXPECT_EQ(wave64 ? w64(flags, 1ULL, 0, r.pd, r.pa, r.pb, r.pc, &r.trap)
-                   : w32(flags, 1U, 0, r.pd, r.pa, r.pb, r.pc, &r.trap),
+  EXPECT_EQ(wave64 ? w64(flags, 1ULL, modifiers, r.pd, r.pa, r.pb, r.pc, &r.trap)
+                   : w32(flags, 1U, modifiers, r.pd, r.pa, r.pb, r.pc, &r.trap),
             RJ_ARITH_SUCCESS);
   return r.result();
 }
@@ -666,5 +666,54 @@ TEST(ValuFpGfx950, F64TinyProductFlushesWithOutputDenormals) {
     EXPECT_EQ(run_binary(rj_arith_v_fmac_f64_w32_gfx1250, nullptr, false, flags, kF64BelowOne,
                          kF64MinNormal, 0),
               kF64MinNormal);
+  }
+}
+
+// MI300X and MI210 corpus (v_fma_f64 / v_fmac_f64 div:2, MODE 0x000/0x050/0x100/0x150 and their
+// directed roundings): with IEEE clear and FP64 output flushing, DIV:2 of a nonzero FMA result
+// below 2^-1021 flushes to a zero of the result's sign, judged before rounding. -1.0 * 2^-1022 + 0
+// returns 0x80000000_00000000, and -1.0 * 2^-1022 + -0x000fffff_ffffffff (0x801fffff_ffffffff
+// before OMOD; input denormals kept) also returns -0 rather than the rounded smallest normal. A
+// result that is already zero, here -0 * 1.0 + -0, still returns +0.
+TEST(ValuFpGfx950, F64FmaDiv2FlushKeepsSign) {
+  constexpr uint64_t kNegOne = 0xbff0000000000000ULL, kNegZero = 0x8000000000000000ULL;
+  constexpr uint64_t kNegMaxSubnormal = 0x800fffffffffffffULL;
+  constexpr uint64_t kRounding[] = {0, RJ_ARITH_FP_ROUND_UP, RJ_ARITH_FP_ROUND_DOWN,
+                                    RJ_ARITH_FP_ROUND_ZERO};
+  struct Case {
+    uint64_t a, b, c, expected;
+    bool keeps_input_denormals;
+  };
+  const Case cases[] = {
+      {kNegOne, kF64MinNormal, 0, kNegZero, false},
+      {kF64MinNormal, kNegOne, kNegZero, kNegZero, false},
+      {kF64One, kF64MinNormal, 0, 0, false},
+      {kNegOne, kF64MinNormal, kNegMaxSubnormal, kNegZero, true},
+      {kNegOne, kNegMaxSubnormal, kF64MinNormal, 0, true},
+      {kNegZero, kF64One, kNegZero, 0, false},
+  };
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (bool wave64 : {false, true}) {
+      for (uint64_t semantics :
+           {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+        for (uint64_t rounding : kRounding) {
+          for (const Case &t : cases) {
+            const uint64_t flags =
+                cpu | semantics | rounding | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                (t.keeps_input_denormals ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
+            for (const CdnaF64Entries &e : kCdnaF64) {
+              EXPECT_EQ(
+                  run_fma(e.fma32, e.fma64, wave64, flags, t.a, t.b, t.c, RJ_ARITH_ALU_OMOD_HALF),
+                  t.expected)
+                  << "fma cpu " << cpu << " flags " << std::hex << flags << " a " << t.a;
+              EXPECT_EQ(run_binary(e.binary32[2], e.binary64[2], wave64, flags, t.a, t.b, t.c,
+                                   RJ_ARITH_ALU_OMOD_HALF),
+                        t.expected)
+                  << "fmac cpu " << cpu << " flags " << std::hex << flags << " a " << t.a;
+            }
+          }
+        }
+      }
+    }
   }
 }
