@@ -40,9 +40,37 @@ constexpr int kDdaLL128AGFanout = 8;
 // Peers a warp polls at once. Half of ReduceScatter's 8, since this kernel's launch bound allows twice the threads.
 constexpr int kDdaLL128AGPollBatch = 4;
 
+// Copies sendbuff to this rank's output slot, 16 B a thread over the whole grid. In place there is nothing to copy.
+// kAligned=false reads and writes the user buffers at any address.
+template <bool kAligned, typename T>
+__device__ __forceinline__ void ddaLL128AGLocalCopy(T* recvbuff, const T* sendbuff, size_t perRankBytes, int selfRank,
+                                                    int flatBlockId, int total) {
+  char* localRecv = reinterpret_cast<char*>(recvbuff) + (size_t)selfRank * perRankBytes;
+  if (reinterpret_cast<const char*>(sendbuff) == localRecv) {
+    return;
+  }
+  const size_t nVec = perRankBytes >> 4; // 16B chunks
+  const size_t gtid = (size_t)flatBlockId * (size_t)blockDim.x + (size_t)threadIdx.x;
+  const size_t stride = (size_t)total * (size_t)blockDim.x;
+  if constexpr (kAligned) {
+    v4u_gptr s4 = (v4u_gptr)sendbuff;
+    v4u_gptr d4 = (v4u_gptr)localRecv;
+    for (size_t i = gtid; i < nVec; i += stride) {
+      d4[i] = s4[i];
+    }
+  } else {
+    const char* src = reinterpret_cast<const char*>(sendbuff);
+    for (size_t i = gtid; i < nVec; i += stride) {
+      uint64_t lo, hi;
+      ddaLL128UserLoad16B<false>(src + 16 * i, lo, hi);
+      ddaLL128UserStore16B<false>(localRecv + 16 * i, lo, hi);
+    }
+  }
+}
+
 // Poll kN consecutive peers of a group together, recvFirst - base first, and unpack their copies of one slice.
 // Returns false on abort.
-template <int kN>
+template <int kN, bool kAligned>
 __device__ __forceinline__ bool ddaLL128AgPollPeers(const uint64_t* gatherBase, size_t slotWords, size_t sliceWire,
                                                     int recvFirst, int base, int nRanks, int8_t* dstBytes,
                                                     size_t perRankBytes, size_t dataByte, int eltInSlice, int lane,
@@ -63,15 +91,15 @@ __device__ __forceinline__ bool ddaLL128AgPollPeers(const uint64_t* gatherBase, 
   }
 #pragma unroll
   for (int k = 0; k < kN; ++k) {
-    ddaLL128StoreRegs<int8_t>(dstBytes + (size_t)peers[k] * perRankBytes + dataByte, vr[k], eltInSlice, lane,
-                              flagLane);
+    ddaLL128StoreRegs<int8_t, kDdaLL128LineElems, kAligned>(dstBytes + (size_t)peers[k] * perRankBytes + dataByte,
+                                                            vr[k], eltInSlice, lane, flagLane);
   }
   return true;
 }
 
 // LL128 all-gather on a 1D grid of rows, one per peer group, whose blocks split the slices. A block sends its slices to
 // its group, then polls the group that sends to this rank, so blocks at one position pair up across ranks.
-template <typename T, int NRANKS_CT>
+template <typename T, int NRANKS_CT, bool kAligned = true>
 #if defined(USE_ROCM)
 __launch_bounds__(1024)
 #endif
@@ -156,7 +184,8 @@ __launch_bounds__(1024)
       const int eltInSlice =
         rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
       uint64_t regs[kDdaLL128WordsPerThread];
-      ddaLL128LoadRegsBatched<int8_t>(regs, srcBytes + dataByte, eltInSlice, lane, flagLane);
+      ddaLL128LoadRegsBatched<int8_t, kDdaLL128LineElems, kAligned>(regs, srcBytes + dataByte, eltInSlice, lane,
+                                                                    flagLane);
 #pragma unroll
       for (int p = 0; p < kDdaLL128AGFanout; ++p) {
         if (p < n) {
@@ -168,14 +197,7 @@ __launch_bounds__(1024)
 
     // Local copy sendbuff -> recvbuff[selfRank], once per block while its first group's stores land.
     if (grp == row) {
-      v4u_gptr s4 = (v4u_gptr)sendbuff;
-      v4u_gptr d4 = (v4u_gptr)(reinterpret_cast<char*>(recvbuff) + (size_t)selfRank * perRankBytes);
-      const size_t nVec = perRankBytes >> 4; // 16B chunks
-      const size_t gtid = (size_t)flatBlockId * (size_t)nthreads + (size_t)tid;
-      const size_t stride = (size_t)total * (size_t)nthreads;
-      for (size_t i = gtid; i < nVec; i += stride) {
-        d4[i] = s4[i];
-      }
+      ddaLL128AGLocalCopy<kAligned>(recvbuff, sendbuff, perRankBytes, selfRank, flatBlockId, total);
     }
 
     // Poll: the group's copies of each slice, up to kPollBatch peers at once and no more than are left, then unpack.
@@ -189,17 +211,18 @@ __launch_bounds__(1024)
         const int left = n - base;
         bool landed;
         if (left >= kPollBatch) {
-          landed = ddaLL128AgPollPeers<kPollBatch>(gatherBase, slotWords, sliceWire, recvFirst, base, nRanks, dstBytes,
-                                                   perRankBytes, dataByte, eltInSlice, lane, flagLane, flag, params);
+          landed = ddaLL128AgPollPeers<kPollBatch, kAligned>(gatherBase, slotWords, sliceWire, recvFirst, base, nRanks,
+                                                             dstBytes, perRankBytes, dataByte, eltInSlice, lane,
+                                                             flagLane, flag, params);
         } else if (left == 1) {
-          landed = ddaLL128AgPollPeers<1>(gatherBase, slotWords, sliceWire, recvFirst, base, nRanks, dstBytes,
-                                          perRankBytes, dataByte, eltInSlice, lane, flagLane, flag, params);
+          landed = ddaLL128AgPollPeers<1, kAligned>(gatherBase, slotWords, sliceWire, recvFirst, base, nRanks, dstBytes,
+                                                    perRankBytes, dataByte, eltInSlice, lane, flagLane, flag, params);
         } else if (left == 2) {
-          landed = ddaLL128AgPollPeers<2>(gatherBase, slotWords, sliceWire, recvFirst, base, nRanks, dstBytes,
-                                          perRankBytes, dataByte, eltInSlice, lane, flagLane, flag, params);
+          landed = ddaLL128AgPollPeers<2, kAligned>(gatherBase, slotWords, sliceWire, recvFirst, base, nRanks, dstBytes,
+                                                    perRankBytes, dataByte, eltInSlice, lane, flagLane, flag, params);
         } else {
-          landed = ddaLL128AgPollPeers<3>(gatherBase, slotWords, sliceWire, recvFirst, base, nRanks, dstBytes,
-                                          perRankBytes, dataByte, eltInSlice, lane, flagLane, flag, params);
+          landed = ddaLL128AgPollPeers<3, kAligned>(gatherBase, slotWords, sliceWire, recvFirst, base, nRanks, dstBytes,
+                                                    perRankBytes, dataByte, eltInSlice, lane, flagLane, flag, params);
         }
         if (!landed) {
           aborted = true; // not return: every thread must reach ddaSetLLEpoch below
