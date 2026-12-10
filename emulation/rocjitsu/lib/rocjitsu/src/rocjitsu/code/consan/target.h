@@ -95,8 +95,13 @@ inline constexpr const TargetProfile *target_profile(std::string_view name) {
   return nullptr;
 }
 
+inline constexpr bool publication_uses_scalar_base(uint32_t target) {
+  return target == 942 || target == 950;
+}
+
 inline constexpr bool supports_publication(uint32_t target, uint32_t wave_size) {
-  return (target == 1250 && wave_size == 32) ||
+  return (publication_uses_scalar_base(target) && wave_size == 64) ||
+         (target == 1250 && wave_size == 32) ||
          (target == 1201 && (wave_size == 32 || wave_size == 64));
 }
 

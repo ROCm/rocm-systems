@@ -254,24 +254,27 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
 
   if ((manifest.scope == ScopeKind::DevicePublication) != manifest.publication.has_value())
     return diagnostic.emit() << "publication scope and site disagree";
-  const uint32_t publication_before = manifest.target == 1201 ? 12 : 40;
-  const uint32_t publication_after = manifest.target == 1201 ? 28 : 36;
+  const bool scalar_base = publication_uses_scalar_base(manifest.target);
+  const uint32_t publication_before = scalar_base ? 24 : (manifest.target == 1201 ? 12 : 40);
+  const uint32_t store_bytes = scalar_base ? 8 : 12;
+  const uint32_t publication_after = scalar_base ? 20 : (manifest.target == 1201 ? 28 : 36);
   if (manifest.publication) {
     const auto &pub = *manifest.publication;
     if (!supports_publication(manifest.target, manifest.wave_size) ||
-        (manifest.target == 1201 && !pub.version) || pub.possible_stores.size() > limits.sites ||
-        pub.atomic_offset % 4 || !manifest.flat_exclusions.empty() ||
-        pub.atomic_offset < publication_before ||
+        ((manifest.target == 1201 || scalar_base) && !pub.version) ||
+        pub.possible_stores.size() > limits.sites || pub.atomic_offset % 4 ||
+        !manifest.flat_exclusions.empty() || pub.atomic_offset < publication_before ||
         pub.atomic_offset - publication_before < manifest.entry.original_entry_offset ||
         !util::is_range_in_bounds(pub.atomic_offset, publication_after,
                                   manifest.original_text_bytes))
       return diagnostic.emit() << "invalid publication qualification";
     std::optional<uint64_t> previous;
     for (uint64_t store : pub.possible_stores) {
-      if ((previous && store < *previous + 12) || store < manifest.entry.original_entry_offset ||
-          store % 4 || !util::is_range_in_bounds(store, 12, manifest.original_text_bytes) ||
+      if ((previous && store < *previous + store_bytes) ||
+          store < manifest.entry.original_entry_offset || store % 4 ||
+          !util::is_range_in_bounds(store, store_bytes, manifest.original_text_bytes) ||
           (store < pub.atomic_offset + publication_after &&
-           store + 12 > pub.atomic_offset - publication_before))
+           store + store_bytes > pub.atomic_offset - publication_before))
         return diagnostic.emit() << "invalid possible token modifier";
       previous = store;
     }
@@ -636,7 +639,7 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
       const auto end = std::ranges::lower_bound(pub.possible_stores, pc + size);
       if ((pc < pub.atomic_offset + publication_after &&
            pc + size > pub.atomic_offset - publication_before) ||
-          (end != pub.possible_stores.begin() && *std::prev(end) + 12 > pc))
+          (end != pub.possible_stores.begin() && *std::prev(end) + store_bytes > pc))
         return diagnostic.emit() << "LDS instruction overlaps a publication instruction";
     }
     if (pc < eligible_end)

@@ -315,7 +315,7 @@ int run(int argc, char **argv) {
     return 3;
   }
   if (publication && (launches != 1 || workgroups != 1 || threads != wave_size * 2 ||
-                      (target != "gfx1250" && target != "gfx1201")))
+                      !rocjitsu::consan::supports_publication(profile->id, wave_size)))
     return 3;
   if (direct_lds && (threads != 128 || wave_size != 64 || workgroups != 1))
     return 3;
