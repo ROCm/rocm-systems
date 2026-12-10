@@ -156,14 +156,14 @@ hipError_t DynCO::bindManagedVarsForDevice(int device, hipModule_t module,
     }
     const std::string name = symbol.substr(0, symbol.size() - kManagedInitializerSuffix.size());
     const auto var = vars_.find(name);
-    const auto initializer_var = vars_.find(symbol);
-    if (var == vars_.end() || var->second->GetVarKind() != Var::DVK_Managed ||
-        initializer_var == vars_.end()) {
+    if (var == vars_.end() || var->second->GetVarKind() != Var::DVK_Managed) {
       LogPrintfError("Managed var %s does not match the first module on device %d", name.c_str(),
                      device);
       releaseDeviceVars();
       return hipErrorInvalidSymbol;
     }
+    const auto initializer_var = vars_.find(symbol);
+    assert(initializer_var != vars_.end() && "Managed variable has no initializer");
     amd::Memory* initializer = nullptr;
     hipError_t status = initializer_var->second->GetDeviceVar(&initializer, device, module);
     if (status != hipSuccess) {
@@ -701,24 +701,6 @@ hipError_t StatCO::GetFunc(hipFunction_t* hfunc, const void* hostFunction, int d
   }
 
   return it->second->GetStatFunc(hfunc, deviceId);
-}
-
-hipError_t StatCO::GetFuncAttr(hipFuncAttributes* func_attr, const void* hostFunction,
-                               int deviceId) {
-  std::scoped_lock lock(sclock_);
-
-  const auto it = functions_.find(hostFunction);
-  if (it == functions_.end()) {
-    return hipErrorInvalidSymbol;
-  }
-
-  // Lazy load
-  FatBinaryInfo** module = it->second->ModuleInfo();
-  if (*(module) == nullptr) {
-    IHIP_RETURN_ONFAIL(DigestFatBinary(module_to_hostModule_[module], *module));
-  }
-
-  return it->second->GetStatFuncAttr(func_attr, deviceId);
 }
 
 hipError_t StatCO::RegisterGlobalVar(const void* hostVar, Var* var) {

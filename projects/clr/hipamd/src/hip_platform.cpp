@@ -513,9 +513,7 @@ hipError_t hipOccupancyAvailableDynamicSMemPerBlock(size_t* dynamicSmemSize, con
 
   hipFunction_t func = nullptr;
   const int dev_id = ihipGetDevice();
-  const hipError_t hip_error = PlatformState::Instance().StatCO().GetFunc(&func, f, dev_id);
-
-  if (hip_error != hipSuccess || !func) {
+  if (GetFunctionFromHandle(&func, f, dev_id) != hipSuccess) {
     HIP_RETURN(hipErrorInvalidDeviceFunction);
   }
 
@@ -797,9 +795,7 @@ hipError_t hipOccupancyMaxPotentialBlockSize(int* gridSize, int* blockSize, cons
     HIP_RETURN(hipErrorInvalidValue);
   }
   hipFunction_t func = nullptr;
-  const hipError_t hip_error =
-      PlatformState::Instance().StatCO().GetFunc(&func, f, ihipGetDevice());
-  if (hip_error != hipSuccess || !func) {
+  if (GetFunctionFromHandle(&func, f, ihipGetDevice()) != hipSuccess) {
     HIP_RETURN(hipErrorInvalidDeviceFunction);
   }
   const amd::Device& device = *hip::getCurrentDevice()->devices()[0];
@@ -873,8 +869,8 @@ hipError_t hipOccupancyMaxPotentialClusterSize(int* clusterSize, const void* f,
   HIP_INIT_API(hipOccupancyMaxPotentialClusterSize, clusterSize, f, config);
 
   const amd::Device& device = *hip::getCurrentDevice()->devices()[0];
-  hipFunction_t func;
-  hipError_t hip_error = PlatformState::Instance().StatCO().GetFunc(&func, f, ihipGetDevice());
+  hipFunction_t func = nullptr;
+  hipError_t hip_error = GetFunctionFromHandle(&func, f, ihipGetDevice());
   const amd::device::Info& deviceInfo = device.info();
 
   *clusterSize = 0;
@@ -925,15 +921,14 @@ hipError_t hipOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(int* numBlocks,
     HIP_RETURN(hipErrorInvalidValue);
   }
   hipFunction_t func = nullptr;
-  hipError_t ret = PlatformState::Instance().StatCO().GetFunc(&func, f, ihipGetDevice());
-  if (ret != hipSuccess || !func) {
+  if (GetFunctionFromHandle(&func, f, ihipGetDevice()) != hipSuccess) {
     HIP_RETURN(hipErrorInvalidDeviceFunction);
   }
 
   const amd::Device& device = *hip::getCurrentDevice()->devices()[0];
   int max_blocks_per_grid = 0;
   int best_block_size = 0;
-  ret = hip_impl::ihipOccupancyMaxActiveBlocksPerMultiprocessor(
+  hipError_t ret = hip_impl::ihipOccupancyMaxActiveBlocksPerMultiprocessor(
       numBlocks, &max_blocks_per_grid, &best_block_size, device, func, blockSize, dynamicSMemSize,
       false);
   HIP_RETURN(ret);
@@ -948,15 +943,14 @@ hipError_t hipOccupancyMaxActiveBlocksPerMultiprocessor(int* numBlocks, const vo
   }
 
   hipFunction_t func = nullptr;
-  hipError_t ret = PlatformState::Instance().StatCO().GetFunc(&func, f, ihipGetDevice());
-  if (ret != hipSuccess || !func) {
+  if (GetFunctionFromHandle(&func, f, ihipGetDevice()) != hipSuccess) {
     HIP_RETURN(hipErrorInvalidDeviceFunction);
   }
 
   const amd::Device& device = *hip::getCurrentDevice()->devices()[0];
   int max_blocks_per_grid = 0;
   int best_block_size = 0;
-  ret = hip_impl::ihipOccupancyMaxActiveBlocksPerMultiprocessor(
+  hipError_t ret = hip_impl::ihipOccupancyMaxActiveBlocksPerMultiprocessor(
       numBlocks, &max_blocks_per_grid, &best_block_size, device, func, blockSize, dynamicSMemSize,
       false);
   HIP_RETURN(ret);
@@ -969,8 +963,8 @@ hipError_t hipOccupancyMaxActiveClusters(int* numClusters, const void* f,
   dim3 clusterDim;
   int totalClusterSize;
   const amd::Device& device = *hip::getCurrentDevice()->devices()[0];
-  hipFunction_t func;
-  hipError_t hip_error = PlatformState::Instance().StatCO().GetFunc(&func, f, ihipGetDevice());
+  hipFunction_t func = nullptr;
+  hipError_t hip_error = GetFunctionFromHandle(&func, f, ihipGetDevice());
   const amd::device::Info& deviceInfo = device.info();
   if ((hip_error != hipSuccess) || (func == nullptr)) {
     HIP_RETURN(hipErrorInvalidDeviceFunction);
@@ -1097,9 +1091,7 @@ void PlatformState::UnregisterLibraryModule(hipModule_t hmod) {
   std::scoped_lock lock(lock_);
 
   const auto it = module_registry_.find(hmod);
-  if (it == module_registry_.end()) {
-    return;
-  }
+  assert(it != module_registry_.end() && "Library module is not registered");
   assert(it->second.owner == ModuleOwner::Library && "Module is not owned by a library");
   module_registry_.erase(it);
   RemoveTexRefs(hmod);

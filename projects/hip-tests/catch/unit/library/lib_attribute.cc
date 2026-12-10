@@ -456,6 +456,179 @@ HIP_TEST_CASE(Unit_hipLibraryGetModule_Positive_CrossDevice) {
   (void)hipGetLastError();
 }
 
+HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeOccupancyAndFunctionApis) {
+  HIP_CHECK(hipSetDevice(0));
+  hipLibrary_t library = nullptr;
+  LoadLibrary(&library, false);
+  hipKernel_t kernel = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&kernel, library, "read_d_var"));
+  const auto handle = reinterpret_cast<const void*>(kernel);
+
+  SECTION("runtime occupancy") {
+    int blocks = 0;
+    HIP_CHECK(hipOccupancyMaxActiveBlocksPerMultiprocessor(&blocks, handle, 1, 0));
+    REQUIRE(blocks > 0);
+    int flagged_blocks = 0;
+    HIP_CHECK(hipOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(&flagged_blocks, handle, 1, 0,
+                                                                    hipOccupancyDefault));
+    REQUIRE(flagged_blocks == blocks);
+
+    int grid_size = 0;
+    int block_size = 0;
+    HIP_CHECK(hipOccupancyMaxPotentialBlockSize(&grid_size, &block_size, handle, 0, 0));
+    REQUIRE(grid_size > 0);
+    REQUIRE(block_size > 0);
+
+    size_t dynamic_size = 0;
+    HIP_CHECK(hipOccupancyAvailableDynamicSMemPerBlock(&dynamic_size, handle, 1, 1));
+  }
+  SECTION("runtime function APIs") {
+    hipFuncAttributes attributes{};
+    HIP_CHECK(hipFuncGetAttributes(&attributes, handle));
+    REQUIRE(attributes.maxThreadsPerBlock > 0);
+    REQUIRE(attributes.binaryVersion > 0);
+
+    HIP_CHECK(hipFuncSetAttribute(handle, hipFuncAttributeMaxDynamicSharedMemorySize, 0));
+    HIP_CHECK(
+        hipKernelSetAttribute(HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, 1, kernel, 0));
+    HIP_CHECK(hipFuncGetAttributes(&attributes, handle));
+    REQUIRE(attributes.maxDynamicSharedSizeBytes == 0);
+
+    int attribute = 0;
+    HIP_CHECK_ERROR(
+        hipFuncGetAttribute(&attribute, HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+                            reinterpret_cast<hipFunction_t>(kernel)),
+        hipErrorInvalidResourceHandle);
+    HIP_CHECK_ERROR(hipFuncSetCacheConfig(handle, hipFuncCachePreferNone),
+                    hipErrorInvalidDeviceFunction);
+  }
+  SECTION("stale runtime occupancy kernel") {
+    HIP_CHECK(hipLibraryUnload(library));
+    library = nullptr;
+    int blocks = 0;
+    HIP_CHECK_ERROR(hipOccupancyMaxActiveBlocksPerMultiprocessor(&blocks, handle, 1, 0),
+                    hipErrorInvalidDeviceFunction);
+  }
+
+  if (library != nullptr) {
+    HIP_CHECK(hipLibraryUnload(library));
+  }
+}
+
+HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeClusterOccupancy) {
+  hipDeviceProp_t properties{};
+  HIP_CHECK(hipGetDeviceProperties(&properties, 0));
+  if (!properties.clusterLaunch) {
+    HIP_SKIP_TEST("Cluster launch is not supported on this device.");
+  }
+
+  HIP_CHECK(hipSetDevice(0));
+  hipLibrary_t library = nullptr;
+  LoadLibrary(&library, false);
+  hipKernel_t kernel = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&kernel, library, "read_d_var"));
+  const auto handle = reinterpret_cast<const void*>(kernel);
+
+  hipLaunchAttribute attribute{};
+  attribute.id = hipLaunchAttributeClusterDimension;
+  attribute.val.clusterDim = {1, 1, 1};
+  hipLaunchConfig_t config{};
+  config.gridDim = dim3(1);
+  config.blockDim = dim3(1);
+  config.attrs = &attribute;
+  config.numAttrs = 1;
+
+  int cluster_size = 0;
+  HIP_CHECK(hipOccupancyMaxPotentialClusterSize(&cluster_size, handle, &config));
+  REQUIRE(cluster_size > 0);
+  int active_clusters = 0;
+  HIP_CHECK(hipOccupancyMaxActiveClusters(&active_clusters, handle, &config));
+  REQUIRE(active_clusters > 0);
+  HIP_CHECK(hipLibraryUnload(library));
+}
+
+HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeCooperativeLaunch) {
+  int supported = 0;
+  HIP_CHECK(hipDeviceGetAttribute(&supported, hipDeviceAttributeCooperativeLaunch, 0));
+  if (!supported) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kCooperativeLaunchUnsupported);
+  }
+
+  HIP_CHECK(hipSetDevice(0));
+  hipLibrary_t library = nullptr;
+  LoadLibrary(&library, false);
+  hipKernel_t kernel = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&kernel, library, "read_d_var"));
+  StreamGuard stream(Streams::created);
+  LinearAllocGuard<float> output(LinearAllocs::hipMalloc, sizeof(float));
+  HIP_CHECK(hipMemset(output.ptr(), 0, sizeof(float)));
+  float* out = output.ptr();
+  void* args[] = {&out};
+
+  HIP_CHECK(hipLaunchCooperativeKernel(reinterpret_cast<const void*>(kernel), dim3(1), dim3(1),
+                                       args, 0, stream.stream()));
+  HIP_CHECK(hipStreamSynchronize(stream.stream()));
+  float observed = 0;
+  HIP_CHECK(hipMemcpy(&observed, out, sizeof(float), hipMemcpyDeviceToHost));
+  REQUIRE(observed == 1.0f);
+  HIP_CHECK(hipLibraryUnload(library));
+  HIP_CHECK_ERROR(hipLaunchCooperativeKernel(reinterpret_cast<const void*>(kernel), dim3(1),
+                                             dim3(1), args, 0, stream.stream()),
+                  hipErrorInvalidDeviceFunction);
+}
+
+HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeMultiDeviceCooperativeLaunch) {
+  constexpr int kDevices = 2;
+  if (HipTest::getDeviceCount() < kDevices) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+  for (int device = 0; device < kDevices; ++device) {
+    int supported = 0;
+    HIP_CHECK(
+        hipDeviceGetAttribute(&supported, hipDeviceAttributeCooperativeMultiDeviceLaunch, device));
+    if (!supported) {
+      HIP_SKIP_TEST(HipTest::SkipReason::kCooperativeLaunchUnsupported);
+    }
+  }
+
+  HIP_CHECK(hipSetDevice(0));
+  hipLibrary_t library = nullptr;
+  LoadLibrary(&library, false);
+  hipKernel_t kernel = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&kernel, library, "read_d_var"));
+  std::vector<hipLaunchParams> launches(kDevices);
+  std::vector<hipStream_t> streams(kDevices);
+  std::vector<float*> outputs(kDevices);
+  std::vector<std::vector<void*>> launch_args(kDevices, std::vector<void*>(1));
+
+  for (int device = 0; device < kDevices; ++device) {
+    HIP_CHECK(hipSetDevice(device));
+    HIP_CHECK(hipStreamCreate(&streams[device]));
+    HIP_CHECK(hipMalloc(&outputs[device], sizeof(float)));
+    HIP_CHECK(hipMemset(outputs[device], 0, sizeof(float)));
+    launch_args[device][0] = &outputs[device];
+    launches[device].func = reinterpret_cast<void*>(kernel);
+    launches[device].gridDim = dim3(1);
+    launches[device].blockDim = dim3(1);
+    launches[device].args = launch_args[device].data();
+    launches[device].sharedMem = 0;
+    launches[device].stream = streams[device];
+  }
+
+  HIP_CHECK(hipLaunchCooperativeKernelMultiDevice(launches.data(), kDevices, 0));
+  for (int device = 0; device < kDevices; ++device) {
+    HIP_CHECK(hipSetDevice(device));
+    HIP_CHECK(hipStreamSynchronize(streams[device]));
+    float observed = 0;
+    HIP_CHECK(hipMemcpy(&observed, outputs[device], sizeof(float), hipMemcpyDeviceToHost));
+    REQUIRE(observed == 1.0f);
+    HIP_CHECK(hipFree(outputs[device]));
+    HIP_CHECK(hipStreamDestroy(streams[device]));
+  }
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipLibraryUnload(library));
+}
+
 HIP_TEST_CASE(Unit_hipLibraryKernel_CastAcrossDevices) {
   if (HipTest::getDeviceCount() < 2) {
     HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
@@ -584,9 +757,7 @@ HIP_TEST_CASE(Unit_hipKernelGetFunction_Positive_ConcurrentCrossDeviceFirstUse) 
   HIP_CHECK(hipLibraryUnload(library));
 }
 
-// ROCM-34390: secondary library code objects originally existed only to answer attribute queries,
-// so their managed symbols were never initialized. Returning one from hipKernelGetFunction made a
-// managed-global kernel launchable but left its symbol null, faulting the GPU at address zero.
+// ROCM-34390: Each device module must bind its managed symbols to the library's shared allocations.
 HIP_TEST_CASE(Unit_hipKernelGetFunction_Positive_CrossDeviceManagedGlobal) {
   int device_count = 0;
   HIP_CHECK(hipGetDeviceCount(&device_count));

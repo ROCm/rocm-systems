@@ -170,7 +170,14 @@ hipError_t hipFuncGetAttribute(int* value, hipFunction_attribute attrib, hipFunc
   if (hfunc == nullptr) {
     HIP_RETURN(hipErrorInvalidResourceHandle);
   }
-  HIP_RETURN_ONFAIL(ResolveLibraryKernelIfCast(hfunc, ihipGetDevice()));
+  hipLibrary_t library = nullptr;
+  if (PlatformState::Instance().GetFunctionLibrary(reinterpret_cast<hipKernel_t>(hfunc),
+                                                   &library)) {
+    HIP_RETURN(hipErrorInvalidResourceHandle);
+  }
+  if (!PlatformState::Instance().IsValidFuncHandle(hfunc)) {
+    HIP_RETURN(hipErrorInvalidResourceHandle);
+  }
   amd::Kernel* kernel = hip::asKernel(hfunc);
 
   const device::Kernel* device_kernel =
@@ -223,6 +230,37 @@ hipError_t hipFuncGetAttribute(int* value, hipFunction_attribute attrib, hipFunc
   HIP_RETURN(hipSuccess);
 }
 
+namespace {
+hipError_t GetFunctionAttributes(hipFuncAttributes* attributes, hipFunction_t function,
+                                 int device) {
+  if (function == nullptr || device < 0 || static_cast<size_t>(device) >= g_devices.size()) {
+    return hipErrorInvalidDeviceFunction;
+  }
+  amd::Kernel* kernel = asKernel(function);
+  const amd::Device& amd_device = *g_devices[device]->devices()[0];
+  const device::Kernel* device_kernel = kernel->getDeviceKernel(amd_device);
+  if (device_kernel == nullptr) {
+    return hipErrorInvalidDeviceFunction;
+  }
+  const device::Kernel::WorkGroupInfo* work_group_info = device_kernel->workGroupInfo();
+  if (work_group_info == nullptr) {
+    return hipErrorInvalidDeviceFunction;
+  }
+  const int binary_version = amd_device.isa().versionMajor() * 10 + amd_device.isa().versionMinor();
+  attributes->sharedSizeBytes = static_cast<int>(work_group_info->localMemSize_);
+  attributes->binaryVersion = binary_version;
+  attributes->cacheModeCA = 0;
+  attributes->constSizeBytes = work_group_info->constMemSize_ - 1;
+  attributes->localSizeBytes = work_group_info->privateMemSize_;
+  attributes->maxDynamicSharedSizeBytes = work_group_info->maxDynamicSharedSizeBytes_;
+  attributes->maxThreadsPerBlock = static_cast<int>(work_group_info->size_);
+  attributes->numRegs = static_cast<int>(work_group_info->usedVGPRs_);
+  attributes->preferredShmemCarveout = work_group_info->groupMemCarveout_;
+  attributes->ptxVersion = binary_version;
+  return hipSuccess;
+}
+}  // namespace
+
 hipError_t hipFuncGetAttributes(hipFuncAttributes* attr, const void* func) {
   HIP_INIT_API(hipFuncGetAttributes, attr, func);
 
@@ -233,22 +271,20 @@ hipError_t hipFuncGetAttributes(hipFuncAttributes* attr, const void* func) {
     HIP_RETURN(hipErrorInvalidDeviceFunction);
   }
 
-  HIP_RETURN_ONFAIL(PlatformState::Instance().StatCO().GetFuncAttr(attr, func, ihipGetDevice()));
-
-  HIP_RETURN(hipSuccess);
+  hipFunction_t function = nullptr;
+  HIP_RETURN_ONFAIL(GetFunctionFromHandle(&function, func, ihipGetDevice()));
+  HIP_RETURN(GetFunctionAttributes(attr, function, ihipGetDevice()));
 }
 
 inline hipError_t GetDeviceKernel(const void* func, device::Kernel** d_kernel) {
+  hipLibrary_t library = nullptr;
+  if (PlatformState::Instance().GetFunctionLibrary(
+          reinterpret_cast<hipKernel_t>(const_cast<void*>(func)), &library)) {
+    return hipErrorInvalidDeviceFunction;
+  }
   hipFunction_t h_func = nullptr;
-
-  (void)PlatformState::Instance().StatCO().GetFunc(&h_func, func, ihipGetDevice());
-  if (h_func == nullptr) {
-    if (PlatformState::Instance().IsValidFuncHandle(func)) {
-      h_func = reinterpret_cast<hipFunction_t>(const_cast<void*>(func));
-      IHIP_RETURN_ONFAIL(ResolveLibraryKernelIfCast(h_func, ihipGetDevice()));
-    } else {
-      return hipErrorInvalidDeviceFunction;
-    }
+  if (GetFunctionFromHandle(&h_func, func, ihipGetDevice()) != hipSuccess) {
+    return hipErrorInvalidDeviceFunction;
   }
 
   amd::Kernel* kernel = hip::asKernel(h_func);
@@ -272,15 +308,8 @@ hipError_t hipFuncSetAttribute(const void* func, hipFuncAttribute attr, int valu
   }
 
   hipFunction_t h_func = nullptr;
-
-  (void)PlatformState::Instance().StatCO().GetFunc(&h_func, func, ihipGetDevice());
-  if (h_func == nullptr) {
-    if (PlatformState::Instance().IsValidFuncHandle((func))) {
-      h_func = reinterpret_cast<hipFunction_t>(const_cast<void*>(func));
-      HIP_RETURN_ONFAIL(ResolveLibraryKernelIfCast(h_func, ihipGetDevice()));
-    } else {
-      HIP_RETURN(hipErrorInvalidDeviceFunction);
-    }
+  if (GetFunctionFromHandle(&h_func, func, ihipGetDevice()) != hipSuccess) {
+    HIP_RETURN(hipErrorInvalidDeviceFunction);
   }
 
   amd::Kernel* kernel = hip::asKernel(h_func);
@@ -1191,9 +1220,8 @@ hipError_t hipLaunchCooperativeKernel_common(const void* f, dim3 gridDim, dim3 b
 
   hipFunction_t func = nullptr;
   int deviceId = hip::Stream::DeviceId(hStream);
-  hipError_t getStatFuncError = PlatformState::Instance().StatCO().GetFunc(&func, f, deviceId);
-  if (getStatFuncError != hipSuccess) {
-    return getStatFuncError;
+  if (GetFunctionFromHandle(&func, f, deviceId) != hipSuccess) {
+    return hipErrorInvalidDeviceFunction;
   }
   const amd::Device* device = g_devices[deviceId]->devices()[0];
 
@@ -1269,7 +1297,9 @@ hipError_t ihipLaunchCooperativeKernelMultiDevice(hipLaunchParams* launchParamsL
     for (size_t dev = 0; dev < g_devices.size(); ++dev) {
       // Find the matching device and request the kernel function
       if (&hip_stream->vdev()->device() == g_devices[dev]->devices()[0]) {
-        IHIP_RETURN_ONFAIL(PlatformState::Instance().StatCO().GetFunc(&func, launch.func, dev));
+        if (GetFunctionFromHandle(&func, launch.func, dev) != hipSuccess) {
+          return hipErrorInvalidDeviceFunction;
+        }
         break;
       }
     }

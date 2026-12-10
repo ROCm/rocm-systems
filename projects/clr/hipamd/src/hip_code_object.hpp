@@ -186,7 +186,6 @@ class StatCO : public CodeObject {
   // Retrive Vars/Funcs for a given hostSidePtr(const void*), unless stated otherwise.
   const char* GetFuncName(const void* hostFunction);
   hipError_t GetFunc(hipFunction_t* hfunc, const void* hostFunction, int deviceId);
-  hipError_t GetFuncAttr(hipFuncAttributes* func_attr, const void* hostFunction, int deviceId);
   hipError_t GetGlobalVar(const void* hostVar, int deviceId, hipDeviceptr_t* dev_ptr,
                           size_t* size_ptr);
 

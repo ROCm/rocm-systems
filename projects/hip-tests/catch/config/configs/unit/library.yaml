@@ -153,6 +153,18 @@ library:
   Unit_hipLibraryKernel_CastAcrossDevices:
     <<: *level_default
     tags: [module, multigpu, graph]
+  Unit_hipLibraryKernel_RuntimeOccupancyAndFunctionApis:
+    <<: *level_default
+    tags: [function, occupancy]
+  Unit_hipLibraryKernel_RuntimeClusterOccupancy:
+    <<: *level_default
+    tags: [function, occupancy]
+  Unit_hipLibraryKernel_RuntimeCooperativeLaunch:
+    <<: *level_default
+    tags: [function, launch]
+  Unit_hipLibraryKernel_RuntimeMultiDeviceCooperativeLaunch:
+    <<: *level_default
+    tags: [function, launch, multigpu]
   Unit_hipLibraryGetModule_Positive_BuildsOnFirstUse:
     <<: *level_2
     tags: [module]

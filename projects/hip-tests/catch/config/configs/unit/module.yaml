@@ -399,7 +399,7 @@ module:
   Unit_hipFuncGetAttributes_basic:
     <<: *level_default
     tags: [function]
-  Unit_FatBin_NoCompatibleCodeObject_ReturnsInvalidImage:
+  Unit_FatBin_NoCompatibleCodeObject_ReturnsNoBinaryForGpu:
     <<: *level_default
     disabled:
       targets: [nvidia_linux, nvidia_windows]

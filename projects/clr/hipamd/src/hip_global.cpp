@@ -110,38 +110,6 @@ hipError_t Function::GetStatFunc(hipFunction_t* hfunc, int deviceId) {
 }
 
 // ================================================================================================
-hipError_t Function::GetStatFuncAttr(hipFuncAttributes* func_attr, int deviceId) {
-  if (modules_ == nullptr || *modules_ == nullptr) {
-    return hipErrorInvalidDeviceFunction;
-  }
-  // Ensure kernel is built for this device (reuses getStatFunc path)
-  hipFunction_t hfunc = nullptr;
-  IHIP_RETURN_ONFAIL(GetStatFunc(&hfunc, deviceId));
-
-  const std::vector<amd::Device*>& devices = amd::Device::getDevices(CL_DEVICE_TYPE_GPU, false);
-  amd::Kernel* kernel = dFunc_[deviceId];
-  auto* device_handle = devices[deviceId];
-  auto* device_kernel = kernel->getDeviceKernel(*device_handle);
-  if (device_kernel == nullptr) {
-    return hipErrorInvalidDeviceFunction;
-  }
-  const device::Kernel::WorkGroupInfo* wginfo = device_kernel->workGroupInfo();
-  int binaryVersion =
-      device_handle->isa().versionMajor() * 10 + device_handle->isa().versionMinor();
-  func_attr->sharedSizeBytes = static_cast<int>(wginfo->localMemSize_);
-  func_attr->binaryVersion = binaryVersion;
-  func_attr->cacheModeCA = 0;
-  func_attr->constSizeBytes = wginfo->constMemSize_ - 1;
-  func_attr->localSizeBytes = wginfo->privateMemSize_;
-  func_attr->maxDynamicSharedSizeBytes = wginfo->maxDynamicSharedSizeBytes_;
-  func_attr->maxThreadsPerBlock = static_cast<int>(wginfo->size_);
-  func_attr->numRegs = static_cast<int>(wginfo->usedVGPRs_);
-  func_attr->preferredShmemCarveout = wginfo->groupMemCarveout_;
-  func_attr->ptxVersion = binaryVersion;
-  return hipSuccess;
-}
-
-// ================================================================================================
 Var::Var(const std::string& name, DeviceVarKind dVarKind, size_t size,
          FatBinaryInfo** modules)
     : name_(name),

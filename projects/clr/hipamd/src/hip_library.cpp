@@ -25,10 +25,6 @@ void LibraryContainer::KernelDeleter::operator()(amd::Kernel* kernel) const {
 
 hipError_t LibraryContainer::GetKernelName(const char** name, hipKernel_t kernel) {
   std::scoped_lock<std::mutex> lock(lib_mutex_);
-  if (kernels_.empty()) {
-    return hipErrorInvalidValue;
-  }
-
   for (const auto &it : kernels_) {
     if (it.second.get() == asKernel(kernel)) {
       *name = it.first.c_str();
@@ -86,7 +82,7 @@ hipError_t LibraryContainer::EnsureDeviceLoaded(int device) {
 hipError_t LibraryContainer::GetFunctionForKernel(hipFunction_t* function, hipKernel_t kernel,
                                                   int device) {
   const char* name = nullptr;
-  if (GetKernelName(&name, kernel) != hipSuccess || name == nullptr) {
+  if (GetKernelName(&name, kernel) != hipSuccess) {
     return hipErrorInvalidHandle;
   }
   IHIP_RETURN_ONFAIL(EnsureDeviceLoaded(device));
