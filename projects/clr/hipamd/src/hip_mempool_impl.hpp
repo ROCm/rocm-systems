@@ -303,7 +303,10 @@ class MemoryPool : public amd::ReferenceCountedObject, amd::VmHeapArray {
   void ReleaseAllMemory();
 
   /// Place the allocated memory into the busy heap
-  void AddBusyMemory(amd::Memory* memory) { busy_heap_.AddMemory(memory, nullptr); }
+  void AddBusyMemory(amd::Memory* memory) {
+    std::scoped_lock lock(lock_pool_ops_);
+    busy_heap_.AddMemory(memory, nullptr);
+  }
 
   /// Add a safe stream for quick looks-ups if event dependencies option is enabled
   void AddSafeStream(Stream* event_stream, Stream* wait_stream) {
