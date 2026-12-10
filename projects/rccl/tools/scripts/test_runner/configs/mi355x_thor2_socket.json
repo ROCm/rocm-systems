@@ -135,7 +135,9 @@
       "extends": "socket_perf_bf16_1node",
       "env_variables": {
         "NCCL_IB_DISABLE": "1",
-        "NCCL_NET": "Socket"
+        "NCCL_NET": "Socket",
+        "NCCL_P2P_DISABLE": "1",
+        "NCCL_SHM_DISABLE": "1"
       },
       "tests": [
         {

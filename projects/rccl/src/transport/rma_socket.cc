@@ -296,7 +296,7 @@ static ncclResult_t ncclRmaSocketProxyProgressComm(struct ncclRmaSocketProxyColl
   if (comm->sideStreamHeld) {
     static thread_local int boundDev = -1;
     if (boundDev != comm->sideStreamDev) {
-      CUDACHECK(cudaSetDevice(comm->sideStreamDev));
+      CUDACHECKGOTO(cudaSetDevice(comm->sideStreamDev), ret, fail);
       boundDev = comm->sideStreamDev;
     }
   }
