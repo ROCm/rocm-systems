@@ -668,11 +668,12 @@ and `1`), prioritizes `0 * Inf` (`0xffc00000`) ahead of `NaN(C)` while quieting
 exact modes.
 FP64 MFMA exact mode uses sequential RNE fused multiply-add, ignores guest `MODE`,
 prioritizes `0 * Inf` (`0xfff8000000000000`) ahead of `NaN(C)`, and applies
-`CBSZ` (`|A|, |B|, |C|`, qualified for `cbsz <= 4` in `bit_exact_strict`; e.g.
+`CBSZ` (`|A|, |B|, |C|`; e.g.
 `v_mfma_f64_4x4x4_4b_f64` wave 1 lane 0 yields `0xc02f5485490e821b` at `cbsz=0`,
 `0x40268d6532f05171` at `cbsz=1`, and `0xc020cea71cc4b49c` at `cbsz=4`) before
-`BLGP` (`-A, -B, -C`, retained in Loose and rejected when nonzero
-in `bit_exact_strict`). `bit_exact_strict_with_fp_status` returns `UNSUPPORTED_FP_STATUS` on FP64 MFMA because CDNA4
+`BLGP` (`-A, -B, -C`; with `A = -2, B = -3, C = -5` MI350X returns `-29` at
+`blgp=1` and `19` at `cbsz=1 blgp=1`), for all 64 `CBSZ`/`BLGP` combinations in
+`bit_exact_strict`. `bit_exact_strict_with_fp_status` returns `UNSUPPORTED_FP_STATUS` on FP64 MFMA because CDNA4
 DGEMM arithmetic exceptions have no `TRAPSTS` output on the matrix API.
 
 MI350X `v_dot2_f32_f16` and `v_dot2c_f32_f16` (`_gfx950`, Wave32/Wave64) retain
