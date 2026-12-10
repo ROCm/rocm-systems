@@ -20103,6 +20103,50 @@ TEST(ArithBridgeTest, Cdna2MatchesMi210Captures) {
   }
 }
 
+// MI210 applies the FP64 MFMA CBSZ ABS and BLGP NEG source masks as gfx950 does
+// (A = -2, B = 3, C = -10 in every lane). Mode 2 accepts the unmodified and CBSZ <= 4 forms.
+TEST(ArithBridgeTest, Cdna2Fp64MfmaSourceModifiersMatchMi210) {
+  const struct {
+    uint8_t cbsz, blgp;
+    uint64_t expected;
+  } cases[] = {{0, 0, 0xc041000000000000ULL},
+               {1, 0, 0x402c000000000000ULL},
+               {4, 0, 0xc02c000000000000ULL},
+               {0, 1, 0x402c000000000000ULL},
+               {0, 4, 0xc02c000000000000ULL}};
+  for (auto semantics :
+       {ArithmeticSemantics::BitExactBestEffort, ArithmeticSemantics::BitExactStrict}) {
+    for (const auto &c : cases) {
+      SCOPED_TRACE(::testing::Message() << int(c.cbsz) << ':' << int(c.blgp));
+      BridgeFixture f(rocjitsu::IsaFamily::Cdna2, 64, ArithmeticPolicy{semantics});
+      f.wave->set_exec(~0ULL);
+      f.wave->set_mode_raw(0x3f0);
+      for (int lane = 0; lane < 64; ++lane) {
+        const uint64_t values[] = {0xc000000000000000ULL, 0x4008000000000000ULL,
+                                   0xc024000000000000ULL};
+        for (int pair = 0; pair < 3; ++pair) {
+          f.cu->write_vgpr(f.base() + 2 * pair, lane, uint32_t(values[pair]));
+          f.cu->write_vgpr(f.base() + 2 * pair + 1, lane, uint32_t(values[pair] >> 32));
+        }
+      }
+      const auto words = cdna2::build_vop3p_mfma(
+          cdna2::kVMfmaF644x4x4f64Vop3pMfma,
+          {.vdst = 4, .cbsz = c.cbsz, .src0 = 256, .src1 = 258, .src2 = 260, .blgp = c.blgp});
+      auto instruction = f.decoder->decode_window(words);
+      ASSERT_TRUE(instruction.succeeded());
+      const bool refused = semantics == ArithmeticSemantics::BitExactStrict && c.blgp != 0;
+      EXPECT_EQ(f.cu->execute_instruction(instruction.value().get(), *f.wave).failed(), refused);
+      if (refused) {
+        continue;
+      }
+      for (int lane : {0, 63}) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 4, lane), uint32_t(c.expected));
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 5, lane), uint32_t(c.expected >> 32));
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, OlderRadeonFp64Arithmetic) {
   struct Profile {
     rocjitsu::IsaFamily arch;

@@ -1167,8 +1167,8 @@ void VMfmaF6416x16x4f64Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
     inline_c = amdgpu::RegisterAccess(wf).read_scalar64(src2);
   }
   amdgpu::arith::exec_dense_fp_matrix<2, 8, 64, 8, false, true>(
-      wf, rj_arith_v_mfma_f64_16x16x4_f64_w64, cu.arithmetic_flags(), 0u, dst, src0_base, src1_base,
-      s2, inline_c);
+      wf, rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950, cu.arithmetic_flags(),
+      inst_.blgp | (uint64_t(inst_.cbsz) << 3), dst, src0_base, src1_base, s2, inline_c);
 }
 
 void VMfmaF644x4x4f64Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1191,8 +1191,8 @@ void VMfmaF644x4x4f64Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
     inline_c = amdgpu::RegisterAccess(wf).read_scalar64(src2);
   }
   amdgpu::arith::exec_dense_fp_matrix<2, 2, 64, 2, false, true>(
-      wf, rj_arith_v_mfma_f64_4x4x4_4b_f64_w64, cu.arithmetic_flags(), 0u, dst, src0_base,
-      src1_base, s2, inline_c);
+      wf, rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950, cu.arithmetic_flags(),
+      inst_.blgp | (uint64_t(inst_.cbsz) << 3), dst, src0_base, src1_base, s2, inline_c);
 }
 
 } // namespace cdna2

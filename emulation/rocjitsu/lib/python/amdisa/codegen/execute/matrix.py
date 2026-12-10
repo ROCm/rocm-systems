@@ -373,19 +373,17 @@ def gen_mfma(ctx: ExecuteContext) -> str:
             ]
         )
 
-    # On gfx942/gfx950 FP64 BLGP is a negate mask while gfx90a ignores it;
-    # on CDNA4 VOP3P-MAI, CBSZ encodes the 3-bit source ABS mask before NEG.
+    # On gfx942 FP64 BLGP is a negate mask. On gfx90a and gfx950 VOP3P-MAI, CBSZ
+    # also encodes the 3-bit source ABS mask before NEG; MI210 applies both.
     if (
         arch in ('cdna2', 'cdna3', 'cdna4')
         and result_type == input_type == 'F64'
         and (M, N, K, B) in {(16, 16, 4, 1), (4, 4, 4, 4)}
     ):
         batch_suffix = f'_{B}b' if B > 1 else ''
-        target_suffix = '_gfx950' if arch == 'cdna4' else ''
+        target_suffix = '_gfx950' if arch in ('cdna2', 'cdna4') else ''
         api = f'rj_arith_v_mfma_f64_{M}x{N}x{K}{batch_suffix}_f64_w64{target_suffix}'
-        if arch == 'cdna2':
-            controls = '0u'
-        elif arch == 'cdna4':
+        if arch in ('cdna2', 'cdna4'):
             controls = 'inst_.blgp | (uint64_t(inst_.cbsz) << 3)'
         else:
             controls = 'inst_.blgp'

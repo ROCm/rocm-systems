@@ -3081,9 +3081,9 @@ def test_cdna_f64_mfma_uses_blgp_as_neg_immediate():
         'cu.arithmetic_flags(), inst_.blgp | (uint64_t(inst_.cbsz) << 3),' in body_cdna4
     )
 
+    # MI210 applies the CBSZ ABS and BLGP NEG masks as gfx950 does.
     body = _gen_mfma(inst, 'cdna2')
-    assert 'cu.arithmetic_flags(), 0u,' in body
-    assert 'inst_.blgp' not in body
+    assert 'cu.arithmetic_flags(), inst_.blgp | (uint64_t(inst_.cbsz) << 3),' in body
 
     body = _gen_mfma(inst, 'cdna5')
     assert 'InstructionExecutionError::UnimplementedInstruction' in body
@@ -10195,14 +10195,10 @@ def test_f64_mfma_library_dispatch(arch, m, batch):
         enc_field_names={'acc_cd'},
     )
     assert f'exec_dense_fp_matrix<2, {outputs}, 64, {outputs}, false, true>' in body
-    target_suffix = '_gfx950' if arch == 'cdna4' else ''
+    target_suffix = '_gfx950' if arch in ('cdna2', 'cdna4') else ''
     assert f'rj_arith_{name.lower()}_w64{target_suffix},' in body
-    if arch == 'cdna2':
-        assert 'cu.arithmetic_flags(), 0u' in body
-        assert 'inst_.blgp' not in body
-    else:
-        assert 'cu.arithmetic_flags(), inst_.blgp' in body
-    assert ('inst_.cbsz' in body) == (arch == 'cdna4')
+    assert 'cu.arithmetic_flags(), inst_.blgp' in body
+    assert ('inst_.cbsz' in body) == (arch in ('cdna2', 'cdna4'))
     assert 'inst_.acc_cd' in body
     assert 'amdgpu::RegisterAccess(wf).read_scalar64(src2)' in body
     assert 'std::optional<uint64_t> inline_c' in body
