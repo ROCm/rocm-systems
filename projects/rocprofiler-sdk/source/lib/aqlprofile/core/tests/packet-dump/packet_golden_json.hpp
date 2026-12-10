@@ -98,5 +98,10 @@ write_topology_json(const std::filesystem::path& path,
                     const std::string&           gfx,
                     discovery_table_t            ip_discovery);
 
+// Writes <gfx>/<gfx>_ip_discovery.json from the selected fixture's IP discovery, which must be
+// gfx's fixture.
+void
+write_topology_document(const std::filesystem::path& packet_dump_path, const std::string& gfx);
+
 }  // namespace packet_dump
 }  // namespace aqlprofile

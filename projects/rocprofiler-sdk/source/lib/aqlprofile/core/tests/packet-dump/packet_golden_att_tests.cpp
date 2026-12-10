@@ -5,6 +5,7 @@
 
 #include "packet_golden_att_json.hpp"
 #include "packet_golden_fixture.hpp"
+#include "packet_golden_json.hpp"
 #include "packet_golden_options.hpp"
 #include "packet_golden_utils.hpp"
 
@@ -22,7 +23,14 @@ namespace fs = std::filesystem;
 using namespace aqlprofile::packet_dump;
 
 class aqlprofile_att_packet_golden_test : public aqlprofile_packet_golden_test
-{};
+{
+protected:
+    void SetUp() override
+    {
+        aqlprofile_packet_golden_test::SetUp();
+        if(get_packet_test_options().att.empty()) GTEST_SKIP() << "no ATT architectures requested";
+    }
+};
 
 struct att_case
 {
@@ -544,6 +552,7 @@ TEST_F(aqlprofile_att_packet_golden_test, dump_att_packets)
 
         const fs::path output_directory = packet_dump_path_ / architecture.gfx / "att";
         ASSERT_TRUE(fs::create_directories(output_directory) || fs::is_directory(output_directory));
+        write_topology_document(packet_dump_path_, architecture.gfx);
 
         auto document = make_att_json_document(architecture.gfx);
         for(const auto& test_case : att_cases(architecture.gfx))
@@ -657,6 +666,7 @@ TEST_F(aqlprofile_att_packet_golden_test, dump_att_codeobj_markers)
 
         const fs::path output_directory = packet_dump_path_ / architecture.gfx / "att";
         ASSERT_TRUE(fs::create_directories(output_directory) || fs::is_directory(output_directory));
+        write_topology_document(packet_dump_path_, architecture.gfx);
 
         auto document = make_att_codeobj_marker_json_document(architecture.gfx);
         for(const auto& marker : codeobj_marker_cases())
@@ -767,6 +777,7 @@ TEST_F(aqlprofile_att_packet_golden_test, dump_att_create_failures)
 
         const fs::path output_directory = packet_dump_path_ / architecture.gfx / "att";
         ASSERT_TRUE(fs::create_directories(output_directory) || fs::is_directory(output_directory));
+        write_topology_document(packet_dump_path_, architecture.gfx);
 
         auto document = make_att_create_failure_json_document(architecture.gfx);
         for(const auto& failure_case : att_failure_cases(architecture.gfx))

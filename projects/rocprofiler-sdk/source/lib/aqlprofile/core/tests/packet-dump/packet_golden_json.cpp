@@ -9,6 +9,7 @@
 #include <cctype>
 #include <fstream>
 #include <iomanip>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -625,7 +626,23 @@ write_pmc_json(const fs::path& path, const ordered_json& document)
 void
 write_topology_json(const fs::path& path, const std::string& gfx, discovery_table_t ip_discovery)
 {
-    write_json(path, topology_json(gfx, std::move(ip_discovery)));
+    // Several tests write each topology document; tests that share a process must agree.
+    static std::map<fs::path, ordered_json> written{};
+
+    auto       document = topology_json(gfx, std::move(ip_discovery));
+    const auto previous = written.find(path);
+    if(previous != written.end() && previous->second != document)
+        throw std::runtime_error{"tests wrote different topology documents to " + path.string()};
+    write_json(path, document);
+    written.insert_or_assign(path, std::move(document));
+}
+
+void
+write_topology_document(const fs::path& packet_dump_path, const std::string& gfx)
+{
+    write_topology_json(packet_dump_path / gfx / (gfx + "_ip_discovery.json"),
+                        gfx,
+                        parse_ip_discovery(0xFFFF, 0xFFFF));
 }
 
 }  // namespace packet_dump

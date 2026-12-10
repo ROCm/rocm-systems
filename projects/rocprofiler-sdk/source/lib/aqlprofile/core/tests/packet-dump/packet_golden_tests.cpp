@@ -156,9 +156,7 @@ TEST_F(aqlprofile_packet_golden_test, dump_topology)
         fs::remove(output_directory / "topology.json", error);
         ASSERT_FALSE(error);
 
-        write_topology_json(output_directory / (gfx + "_ip_discovery.json"),
-                            gfx,
-                            parse_ip_discovery(0xFFFF, 0xFFFF));
+        write_topology_document(packet_dump_path_, gfx);
     }
 }
 
