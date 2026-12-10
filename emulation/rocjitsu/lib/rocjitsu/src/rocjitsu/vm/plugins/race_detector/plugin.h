@@ -98,6 +98,10 @@ util::FailureOr<std::string> formatTrace(
 /// known, for example "0x7f00000a3cc (code object 0xa3cc)".
 std::string formatCodePc(uint64_t pc, uint64_t code_base);
 
+/// @brief Return "RAW", "WAR" or "WAW" for an LDS violation whose conflicting
+/// event is still held in `events`.
+std::string_view ldsHazard(const RaceViolation &violation, const EventRegistry &events);
+
 /// @brief Describe a violation: the hazard direction, the current access at
 /// `access_pc`, the conflicting event, and that event's completion and
 /// synchronization observed by the detector, with counter names for `arch`.
@@ -265,7 +269,7 @@ private:
   // The caller holds report_mutex_ while emitting a record and updating the totals.
   void writeReport(uint32_t dispatch, const DispatchReports &reports, std::string_view space,
                    bool write, int index, int wave, int lane, Dim3d workgroup,
-                   std::string_view fields, std::string_view details);
+                   std::string_view conflict, std::string_view fields, std::string_view details);
   mutable std::mutex report_mutex_;
   std::unordered_map<uint32_t, DispatchReports> dispatch_reports_;
   uint64_t reports_emitted_ = 0;

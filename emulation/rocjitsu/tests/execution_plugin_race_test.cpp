@@ -603,6 +603,7 @@ TEST_F(TensorDmaRaceTest, SameWaveTensorLoadsReportWawAtTheSecondOverlappingWrit
   ASSERT_TRUE(tensor_load(0, {{.address = 4, .bytes = 8}}));
   const std::string report = sink->str().substr(previous);
   EXPECT_NE(report.find("type=LDS access=write reg=4"), std::string::npos) << report;
+  EXPECT_NE(report.find(" conflict=WAW producer_wave=0 producer_pc="), std::string::npos) << report;
   EXPECT_NE(report.find("write-after-write (WAW)"), std::string::npos) << report;
 }
 
@@ -795,10 +796,12 @@ TEST(RaceDetectorPluginTest, LdsWawOptionControlsOnlyLdsWriteWriteReports) {
       ASSERT_EQ(report.find("RACE "), std::string::npos) << report;
       ASSERT_NO_FATAL_FAILURE(ds(1, 4, std::nullopt));
       EXPECT_NE(report.find("read-after-write (RAW)"), std::string::npos) << report;
+      EXPECT_NE(report.find(" conflict=RAW producer_wave=0 "), std::string::npos) << report;
       ASSERT_NO_FATAL_FAILURE(ds(0, 8, std::nullopt));
       ASSERT_EQ(report.find("RACE "), std::string::npos) << report;
       ASSERT_NO_FATAL_FAILURE(ds(1, 8, 7u));
       EXPECT_NE(report.find("write-after-read (WAR)"), std::string::npos) << report;
+      EXPECT_NE(report.find(" conflict=WAR producer_wave=0 "), std::string::npos) << report;
 
       // Issue the load and overwrite through the CU so its register scoreboard sees both.
       const auto load = cdna4::build_ds(cdna4::kDsReadB32Ds, {.addr = 0, .vdst = 8});
@@ -815,6 +818,7 @@ TEST(RaceDetectorPluginTest, LdsWawOptionControlsOnlyLdsWriteWriteReports) {
       ASSERT_TRUE(cu.is_idle());
       report = sink.str().substr(previous);
       EXPECT_NE(report.find("type=VGPR access=write reg=8"), std::string::npos) << report;
+      EXPECT_NE(report.find(" conflict=WAW producer_pc="), std::string::npos) << report;
       EXPECT_NE(report.find("write-after-write (WAW)"), std::string::npos) << report;
       EXPECT_EQ(report.find("type=LDS"), std::string::npos) << report;
     }
