@@ -21177,6 +21177,66 @@ TEST(ArithBridgeTest, CdnaVop2DppInactiveSourceFollowsBoundCtrl) {
   }
 }
 
+// MI210/MI300A/MI350X: v_{add,sub}_co_u32_dpp v0, vcc, v1, v2 row_shr:1 with lane 48 off
+// EXEC. Lane 49's source is inactive: BOUND_CTRL=0 keeps VDST and clears its VCC bit even
+// with VCC preset to all ones; BOUND_CTRL=1 reads +0 and computes. Fetching lane 48 would
+// give add 0/carry and, for BOUND_CTRL=0, sub 0xffffffff/borrow.
+TEST(ArithBridgeTest, CdnaVop2DppInactiveSourceMasksCarry) {
+  struct Case {
+    bool sub;
+    uint32_t src0;
+    uint32_t bound_ctrl;
+    uint32_t lane49;
+    uint64_t vcc;
+  };
+  const Case cases[] = {
+      {false, 0xffffffffU, 0, 0xa5a55a5aU, 0xfffcfffefffefffeULL},
+      {false, 0xffffffffU, 1, 0x00000001U, 0xfffcfffefffefffeULL},
+      {true, 0x00000000U, 0, 0xa5a55a5aU, 0xfffcfffefffefffeULL},
+      {true, 0x00000000U, 1, 0xffffffffU, 0xfffeffffffffffffULL},
+  };
+  for (auto arch :
+       {rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    for (const Case &c : cases) {
+      for (uint64_t vcc_in : {uint64_t{0}, ~uint64_t{0}}) {
+        ArithmeticPolicy policy{};
+        policy.semantics = ArithmeticSemantics::BitExactStrict;
+        BridgeFixture f(arch, 64, policy);
+        ASSERT_NE(f.wave, nullptr);
+        f.wave->set_exec(~(1ULL << 48));
+        f.wave->set_vcc_mask(vcc_in);
+        for (unsigned lane = 0; lane < 64; ++lane) {
+          f.cu->write_vgpr(f.base(), lane, 0xa5a55a5aU);
+          f.cu->write_vgpr(f.base() + 1, lane, c.src0);
+          f.cu->write_vgpr(f.base() + 2, lane, 1U);
+        }
+        const uint32_t first =
+            arch == rocjitsu::IsaFamily::Cdna2
+                ? cdna2::build_vop2(c.sub ? cdna2::kVSubCoU32Vop2 : cdna2::kVAddCoU32Vop2,
+                                    {.src0 = SRC_DPP, .vsrc1 = 2, .vdst = 0})[0]
+            : arch == rocjitsu::IsaFamily::Cdna3
+                ? cdna3::build_vop2(c.sub ? cdna3::kVSubCoU32Vop2 : cdna3::kVAddCoU32Vop2,
+                                    {.src0 = SRC_DPP, .vsrc1 = 2, .vdst = 0})[0]
+                : cdna4::build_vop2(c.sub ? cdna4::kVSubCoU32Vop2 : cdna4::kVAddCoU32Vop2,
+                                    {.src0 = SRC_DPP, .vsrc1 = 2, .vdst = 0})[0];
+        const std::array<uint32_t, 2> words{first, 1U | (amdgpu::dpp::ROW_SHR1 << 8) |
+                                                       (c.bound_ctrl << 19) | (0xffU << 24)};
+        auto instruction = f.decoder->decode_window(words);
+        ASSERT_TRUE(instruction.succeeded());
+        ASSERT_TRUE(f.cu->execute_instruction(instruction.value().get(), *f.wave).succeeded());
+        const uint32_t in_range = c.sub ? 0xffffffffU : 0U;
+        EXPECT_EQ(f.wave->vcc(), c.vcc)
+            << arch << " sub=" << c.sub << " bc=" << c.bound_ctrl << " vcc_in=" << vcc_in;
+        EXPECT_EQ(f.cu->read_vgpr(f.base(), 49), c.lane49)
+            << arch << " sub=" << c.sub << " bc=" << c.bound_ctrl << " vcc_in=" << vcc_in;
+        EXPECT_EQ(f.cu->read_vgpr(f.base(), 48), 0xa5a55a5aU) << arch;
+        EXPECT_EQ(f.cu->read_vgpr(f.base(), 47), in_range) << arch;
+        EXPECT_EQ(f.cu->read_vgpr(f.base(), 50), in_range) << arch;
+      }
+    }
+  }
+}
+
 // MI210 and MI300A apply the same rule to row_newbcast: v_cvt_f16_f32_dpp v0, v1
 // row_newbcast:0, full masks, EXEC=0x2, v1[0] = -1.0 keeps v0[1] with
 // BOUND_CTRL=0 and writes 0 with BOUND_CTRL=1 (reading lane 0 would give 0xbc00).
