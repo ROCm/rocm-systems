@@ -55,6 +55,8 @@ target_sources(
         $<TARGET_OBJECTS:rocjitsu_wait_counter_policy>
         $<TARGET_OBJECTS:rocjitsu_waitcheck_target>
 )
+# ComputeUnitCore's public header constructs the host-policy-specific default
+# plugin group, so standalone drivers need its selected implementation too.
 target_link_libraries(
     rocjitsu_cu_execution
     PRIVATE
@@ -65,6 +67,7 @@ target_link_libraries(
         simdojo
     PUBLIC
         rj_arith
+        rocjitsu_execution_plugin_group
         rocjitsu_host_arrays
         simdojo_headers
         rocm_runtime::runtime_headers

@@ -26,8 +26,10 @@ RJ_DIAGNOSTIC_POP
 #include <csignal>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <string>
@@ -38,6 +40,16 @@ RJ_DIAGNOSTIC_POP
 #include <vector>
 
 namespace {
+
+const char *vm_api_library_path() {
+  const char *override_path = std::getenv("RJ_VM_API_LIBRARY_OVERRIDE");
+  return override_path && override_path[0] ? override_path : RJ_VM_API_LIBRARY;
+}
+
+const char *memory_helper_path() {
+  const char *override_path = std::getenv("RJ_VM_API_MEMORY_HELPER_OVERRIDE");
+  return override_path && override_path[0] ? override_path : RJ_VM_API_MEMORY_HELPER;
+}
 
 template <typename Function> Function load_function(void *library, const char *name) {
   auto function = reinterpret_cast<Function>(dlsym(library, name));
@@ -98,10 +110,90 @@ enum class Lifecycle {
 
 enum class Teardown { Commands, DeviceClose, Destroy };
 
-void exercise_lifecycle(Lifecycle lifecycle, Teardown teardown = Teardown::Commands) {
+struct LifecycleEnvironment {
+  // Path spelling passed to dlopen for each lifecycle.
+  std::filesystem::path library_path;
+  // Working directory in which the library path is resolved.
+  std::filesystem::path load_working_directory;
+  // Working directory selected after dlopen and before first API use.
+  std::filesystem::path working_directory_after_load;
+  // Expected executable serving this process's memory-keeper lease.
+  std::filesystem::path expected_memory_keeper;
+};
+
+class ScopedWorkingDirectory {
+public:
+  testing::AssertionResult initialize() {
+    std::error_code error;
+    original_ = std::filesystem::current_path(error);
+    if (error) {
+      return testing::AssertionFailure()
+             << "Failed to read the working directory: " << error.message();
+    }
+    return testing::AssertionSuccess();
+  }
+
+  testing::AssertionResult change(const std::filesystem::path &directory) {
+    std::error_code error;
+    std::filesystem::current_path(directory, error);
+    if (error) {
+      return testing::AssertionFailure() << "Failed to change the working directory to "
+                                         << directory << ": " << error.message();
+    }
+    return testing::AssertionSuccess();
+  }
+
+  ~ScopedWorkingDirectory() {
+    if (!original_.empty()) {
+      std::error_code error;
+      std::filesystem::current_path(original_, error);
+      EXPECT_FALSE(error) << "Failed to restore the working directory to " << original_ << ": "
+                          << error.message();
+    }
+  }
+
+private:
+  // Absolute directory restored when this scope ends.
+  std::filesystem::path original_;
+};
+
+void expect_memory_keeper_executable(const std::filesystem::path &expected) {
+  std::vector<std::filesystem::path> keepers;
+  const std::string owner = std::to_string(getpid());
+  std::error_code iteration_error;
+  for (const auto &entry : std::filesystem::directory_iterator(
+           "/proc", std::filesystem::directory_options::skip_permission_denied, iteration_error)) {
+    std::ifstream command_line(entry.path() / "cmdline", std::ios::binary);
+    std::string argument;
+    std::string candidate_owner;
+    if (!std::getline(command_line, argument, '\0') ||
+        !std::getline(command_line, candidate_owner, '\0') || candidate_owner != owner) {
+      continue;
+    }
+    std::error_code error;
+    const std::filesystem::path executable =
+        std::filesystem::read_symlink(entry.path() / "exe", error);
+    if (!error && executable.filename() == "rocjitsu-memory") {
+      keepers.push_back(executable);
+    }
+  }
+  ASSERT_FALSE(iteration_error) << iteration_error.message();
+  ASSERT_EQ(keepers.size(), 1u);
+  std::error_code error;
+  EXPECT_TRUE(std::filesystem::equivalent(keepers.front(), expected, error))
+      << "expected " << expected << ", got " << keepers.front() << ": " << error.message();
+}
+
+void exercise_lifecycle(Lifecycle lifecycle, Teardown teardown = Teardown::Commands,
+                        LifecycleEnvironment environment = {}) {
   const bool create_queue = lifecycle != Lifecycle::CreateDestroy && lifecycle != Lifecycle::Paths;
   const bool dispatch_kernel =
       lifecycle == Lifecycle::StepKernel || lifecycle == Lifecycle::RunKernel;
+  ScopedWorkingDirectory working_directory;
+  if (!environment.load_working_directory.empty() ||
+      !environment.working_directory_after_load.empty()) {
+    ASSERT_TRUE(working_directory.initialize());
+  }
   const size_t initial_leases = keeper_lease_count();
   constexpr std::array signals{SIGSEGV, SIGBUS, SIGINT, SIGTERM};
   std::array<struct sigaction, signals.size()> actions{};
@@ -111,6 +203,9 @@ void exercise_lifecycle(Lifecycle lifecycle, Teardown teardown = Teardown::Comma
   ASSERT_EQ(dlsym(RTLD_DEFAULT, "rj_vm_create_from_string"), nullptr);
   for (unsigned cycle = 0; cycle < 2; ++cycle) {
     SCOPED_TRACE(cycle);
+    if (!environment.load_working_directory.empty()) {
+      ASSERT_TRUE(working_directory.change(environment.load_working_directory));
+    }
     const auto check_actions = [&] {
       for (size_t index = 0; index < signals.size(); ++index) {
         struct sigaction action {};
@@ -118,9 +213,15 @@ void exercise_lifecycle(Lifecycle lifecycle, Teardown teardown = Teardown::Comma
         expect_same_action(action, actions[index]);
       }
     };
-    std::unique_ptr<void, int (*)(void *)> library(dlopen(RJ_VM_API_LIBRARY, RTLD_NOW | RTLD_LOCAL),
-                                                   dlclose);
+    const std::string library_path = environment.library_path.empty()
+                                         ? vm_api_library_path()
+                                         : environment.library_path.string();
+    std::unique_ptr<void, int (*)(void *)> library(
+        dlopen(library_path.c_str(), RTLD_NOW | RTLD_LOCAL), dlclose);
     ASSERT_NE(library, nullptr) << dlerror();
+    if (!environment.working_directory_after_load.empty()) {
+      ASSERT_TRUE(working_directory.change(environment.working_directory_after_load));
+    }
     ASSERT_EQ(dlsym(RTLD_DEFAULT, "rj_vm_create_from_string"), nullptr);
     ASSERT_NO_FATAL_FAILURE(check_actions());
     const auto create = load_function<decltype(&rj_vm_create_from_string)>(
@@ -196,6 +297,9 @@ void exercise_lifecycle(Lifecycle lifecycle, Teardown teardown = Teardown::Comma
     uint32_t process_id = 0;
     ASSERT_EQ(open_device(vm.get(), 0, &process_id), ROCJITSU_STATUS_SUCCESS);
     ASSERT_NO_FATAL_FAILURE(check_actions());
+    if (!environment.expected_memory_keeper.empty()) {
+      ASSERT_NO_FATAL_FAILURE(expect_memory_keeper_executable(environment.expected_memory_keeper));
+    }
     const auto command = [&](uint32_t opcode, auto &arguments) {
       rj_vm_cmd_t command{};
       command.cmd = opcode;
@@ -374,7 +478,7 @@ void exercise_lifecycle(Lifecycle lifecycle, Teardown teardown = Teardown::Comma
     EXPECT_EQ(dlclose(library.release()), 0);
     EXPECT_EQ(keeper_lease_count(), initial_leases);
     std::unique_ptr<void, int (*)(void *)> retained(
-        dlopen(RJ_VM_API_LIBRARY, RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD), dlclose);
+        dlopen(library_path.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD), dlclose);
     EXPECT_EQ(retained, nullptr) << "library retained after VM and worker teardown";
     ASSERT_NO_FATAL_FAILURE(check_actions());
   }
@@ -406,8 +510,8 @@ TEST(VmEmbeddingApi, ConcurrentLocalCreationAndSharedMappingInitializeLibc) {
   const size_t initial_leases = keeper_lease_count();
   for (unsigned cycle = 0; cycle < 2; ++cycle) {
     SCOPED_TRACE(cycle);
-    std::unique_ptr<void, int (*)(void *)> library(dlopen(RJ_VM_API_LIBRARY, RTLD_NOW | RTLD_LOCAL),
-                                                   dlclose);
+    std::unique_ptr<void, int (*)(void *)> library(
+        dlopen(vm_api_library_path(), RTLD_NOW | RTLD_LOCAL), dlclose);
     ASSERT_NE(library, nullptr) << dlerror();
     const auto create = load_function<decltype(&rj_vm_create_from_string)>(
         library.get(), "rj_vm_create_from_string");
@@ -472,13 +576,171 @@ TEST(VmEmbeddingApi, ConcurrentLocalCreationAndSharedMappingInitializeLibc) {
     EXPECT_EQ(dlclose(library.release()), 0);
     EXPECT_EQ(keeper_lease_count(), initial_leases);
     std::unique_ptr<void, int (*)(void *)> retained(
-        dlopen(RJ_VM_API_LIBRARY, RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD), dlclose);
+        dlopen(vm_api_library_path(), RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD), dlclose);
     EXPECT_EQ(retained, nullptr);
+  }
+}
+
+TEST(VmEmbeddingApi, LeavesLibcEntryPointsInTheirHostLibraries) {
+  std::unique_ptr<void, int (*)(void *)> library(
+      dlopen(vm_api_library_path(), RTLD_NOW | RTLD_LOCAL), dlclose);
+  ASSERT_NE(library, nullptr) << dlerror();
+  Dl_info simulator{};
+  ASSERT_NE(dladdr(dlsym(library.get(), "rj_vm_create_from_string"), &simulator), 0);
+  // dlsym can also return symbols from a dependency such as libc. Only a
+  // definition in the simulator itself would interpose on the host entry point.
+  for (const char *name : {"open", "close", "ioctl", "mmap", "munmap"}) {
+    SCOPED_TRACE(name);
+    Dl_info provider{};
+    ASSERT_NE(dladdr(dlsym(library.get(), name), &provider), 0);
+    EXPECT_NE(provider.dli_fbase, simulator.dli_fbase);
   }
 }
 
 TEST(VmEmbeddingApi, UnloadsAfterExplicitLifecycleWithoutChangingHostActions) {
   exercise_lifecycle(Lifecycle::CreateDestroy);
+}
+
+TEST(VmEmbeddingApi, ResolvesMemoryHelperFromLoadTimeOrigin) {
+  rocjitsu::test::ScopedTempDirectory load_directory;
+  rocjitsu::test::ScopedTempDirectory changed_directory;
+  ASSERT_TRUE(load_directory.initialize("rj-embed-load-origin-"));
+  ASSERT_TRUE(changed_directory.initialize("rj-embed-changed-origin-"));
+
+  const std::filesystem::path relative_library = "module/librocjitsu_embed.so";
+  const std::filesystem::path load_library =
+      std::filesystem::path(load_directory.path()) / relative_library;
+  const std::filesystem::path changed_library =
+      std::filesystem::path(changed_directory.path()) / relative_library;
+  std::error_code error;
+  std::filesystem::create_directories(load_library.parent_path(), error);
+  ASSERT_FALSE(error) << error.message();
+  std::filesystem::create_symlink(std::filesystem::canonical(vm_api_library_path()), load_library,
+                                  error);
+  ASSERT_FALSE(error) << error.message();
+
+  std::filesystem::create_directories(changed_library.parent_path(), error);
+  ASSERT_FALSE(error) << error.message();
+  std::ofstream(changed_library).put('\0');
+  ASSERT_TRUE(std::filesystem::is_regular_file(changed_library));
+  const std::filesystem::path decoy_keeper =
+      (changed_library.parent_path() / RJ_VM_API_KEEPER_INSTALL_PATH).lexically_normal();
+  std::filesystem::create_directories(decoy_keeper.parent_path(), error);
+  ASSERT_FALSE(error) << error.message();
+  ASSERT_TRUE(std::filesystem::copy_file(memory_helper_path(), decoy_keeper,
+                                         std::filesystem::copy_options::overwrite_existing, error))
+      << error.message();
+  ASSERT_EQ(access(decoy_keeper.c_str(), X_OK), 0);
+
+  exercise_lifecycle(Lifecycle::CreateDestroy, Teardown::Commands,
+                     {.library_path = relative_library,
+                      .load_working_directory = load_directory.path(),
+                      .working_directory_after_load = changed_directory.path(),
+                      .expected_memory_keeper = memory_helper_path()});
+}
+
+TEST(VmEmbeddingApi, ConcurrentPluginLoadsReleaseWithEmbeddingLibrary) {
+  rocjitsu::test::ScopedTempDirectory load_directory;
+  rocjitsu::test::ScopedTempDirectory changed_directory;
+  ASSERT_TRUE(load_directory.initialize("rj-plugin-load-origin-"));
+  ASSERT_TRUE(changed_directory.initialize("rj-plugin-changed-origin-"));
+
+  const std::filesystem::path relative_library = "module/librocjitsu_embed.so";
+  const std::filesystem::path load_library =
+      std::filesystem::path(load_directory.path()) / relative_library;
+  const std::filesystem::path changed_library =
+      std::filesystem::path(changed_directory.path()) / relative_library;
+  std::error_code error;
+  std::filesystem::create_directories(load_library.parent_path(), error);
+  ASSERT_FALSE(error) << error.message();
+  std::filesystem::create_symlink(std::filesystem::canonical(vm_api_library_path()), load_library,
+                                  error);
+  ASSERT_FALSE(error) << error.message();
+  std::filesystem::create_directories(changed_library.parent_path(), error);
+  ASSERT_FALSE(error) << error.message();
+  std::ofstream(changed_library).put('\0');
+  ASSERT_TRUE(std::filesystem::is_regular_file(changed_library));
+  const std::filesystem::path decoy_plugin =
+      changed_library.parent_path() / std::filesystem::path(RJ_VM_API_PLUGIN_LIBRARY).filename();
+  std::ofstream(decoy_plugin).put('\0');
+  ASSERT_TRUE(std::filesystem::is_regular_file(decoy_plugin));
+
+  ScopedWorkingDirectory working_directory;
+  ASSERT_TRUE(working_directory.initialize());
+  const size_t initial_leases = keeper_lease_count();
+  constexpr size_t kVmCount = 16;
+  constexpr const char *kPluginConfig =
+      R"({"require_all_plugins":true,"plugins":{"instruction-mix":{}}})";
+  for (unsigned cycle = 0; cycle < 2; ++cycle) {
+    SCOPED_TRACE(cycle);
+    ASSERT_TRUE(working_directory.change(load_directory.path()));
+    std::unique_ptr<void, int (*)(void *)> library(
+        dlopen(relative_library.c_str(), RTLD_NOW | RTLD_LOCAL), dlclose);
+    ASSERT_NE(library, nullptr) << dlerror();
+    ASSERT_TRUE(working_directory.change(changed_directory.path()));
+    const auto create = load_function<decltype(&rj_vm_create_from_string)>(
+        library.get(), "rj_vm_create_from_string");
+    const auto load_plugins =
+        load_function<decltype(&rj_vm_load_plugins)>(library.get(), "rj_vm_load_plugins");
+    const auto destroy =
+        load_function<decltype(&rj_vm_destroy_checked)>(library.get(), "rj_vm_destroy_checked");
+    ASSERT_FALSE(::testing::Test::HasFailure());
+
+    using Vm = std::unique_ptr<rj_vm_t, decltype(destroy)>;
+    std::vector<Vm> vms;
+    vms.reserve(kVmCount);
+    for (size_t index = 0; index < kVmCount; ++index) {
+      rj_vm_t *raw = nullptr;
+      ASSERT_EQ(create(kConfig, RJ_VM_MODE_LOCAL, &raw), ROCJITSU_STATUS_SUCCESS);
+      vms.emplace_back(raw, destroy);
+    }
+    std::array<rj_status_t, kVmCount> statuses{};
+    statuses.fill(ROCJITSU_STATUS_ERROR);
+    std::array<std::jthread, kVmCount> loaders;
+    std::barrier start(static_cast<std::ptrdiff_t>(kVmCount + 1));
+    for (size_t index = 0; index < kVmCount; ++index) {
+      loaders[index] = std::jthread([&, index] {
+        start.arrive_and_wait();
+        statuses[index] = load_plugins(vms[index].get(), kPluginConfig, nullptr);
+      });
+    }
+    start.arrive_and_wait();
+    for (auto &loader : loaders) {
+      loader.join();
+    }
+    for (const rj_status_t status : statuses) {
+      EXPECT_EQ(status, ROCJITSU_STATUS_SUCCESS);
+    }
+
+    testing::internal::CaptureStderr();
+    bool destroyed = true;
+    for (auto &vm : vms) {
+      const rj_status_t status = destroy(vm.get());
+      EXPECT_EQ(status, ROCJITSU_STATUS_SUCCESS);
+      if (status == ROCJITSU_STATUS_SUCCESS) {
+        (void)vm.release();
+      } else {
+        destroyed = false;
+      }
+    }
+    const std::string plugin_output = testing::internal::GetCapturedStderr();
+    constexpr std::string_view kSummary = R"("schema":"rocjitsu.instruction_mix.v1")";
+    size_t summaries = 0;
+    for (size_t offset = 0; (offset = plugin_output.find(kSummary, offset)) != std::string::npos;
+         offset += kSummary.size()) {
+      ++summaries;
+    }
+    EXPECT_EQ(summaries, kVmCount) << plugin_output;
+    if (!destroyed) {
+      (void)library.release();
+      return;
+    }
+    EXPECT_EQ(dlclose(library.release()), 0);
+    EXPECT_EQ(keeper_lease_count(), initial_leases);
+    std::unique_ptr<void, int (*)(void *)> retained_plugin(
+        dlopen(RJ_VM_API_PLUGIN_LIBRARY, RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD), dlclose);
+    ASSERT_EQ(retained_plugin, nullptr) << "plugin retained after embedding library unload";
+  }
 }
 
 TEST(VmEmbeddingApi, UnloadsAfterCommandTranslationsOnALiveHostThread) {
@@ -559,8 +821,8 @@ void exercise_code_inspection(bool basic_blocks) {
   const size_t initial_leases = keeper_lease_count();
   for (unsigned cycle = 0; cycle < 2; ++cycle) {
     SCOPED_TRACE(cycle);
-    std::unique_ptr<void, int (*)(void *)> library(dlopen(RJ_VM_API_LIBRARY, RTLD_NOW | RTLD_LOCAL),
-                                                   dlclose);
+    std::unique_ptr<void, int (*)(void *)> library(
+        dlopen(vm_api_library_path(), RTLD_NOW | RTLD_LOCAL), dlclose);
     ASSERT_NE(library, nullptr) << dlerror();
     const auto create = load_function<decltype(&rj_code_executable_create)>(
         library.get(), "rj_code_executable_create");
@@ -610,7 +872,7 @@ void exercise_code_inspection(bool basic_blocks) {
     EXPECT_EQ(dlclose(library.release()), 0);
     EXPECT_EQ(keeper_lease_count(), initial_leases);
     std::unique_ptr<void, int (*)(void *)> retained(
-        dlopen(RJ_VM_API_LIBRARY, RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD), dlclose);
+        dlopen(vm_api_library_path(), RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD), dlclose);
     EXPECT_EQ(retained, nullptr) << "library retained after code inspection";
   }
 }

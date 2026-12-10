@@ -51,7 +51,10 @@ public:
   /// (the interposer/local path, where the launcher sets `LD_LIBRARY_PATH`
   /// before `execvp`).
   ///
-  /// Loaded shared objects are kept open for the lifetime of the process.
+  /// Loaded shared objects remain mapped while their loader module can own
+  /// plugin instances. Explicit hosts release the references when unloading
+  /// librocjitsu after VM teardown; the interposer retains them through process
+  /// finalization.
   /// Failures (missing library, missing exports, bad config) are reported to the
   /// plugin log and skip that plugin without aborting the others. This low-level
   /// entry point is always best-effort; use configure_plugin_group() with

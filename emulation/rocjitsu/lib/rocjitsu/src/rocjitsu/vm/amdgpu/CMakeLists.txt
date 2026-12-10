@@ -22,7 +22,6 @@ rj_add_object_library(rocjitsu_vm_amdgpu
     completion_tracker.cpp
     consumer_cursor_journal.cpp
     gpu_queue_registry.cpp
-    legacy_address_space.cpp
     iod.cpp
     mes_engine.cpp
     pm4/pm4_data_transfer.cpp
@@ -35,5 +34,6 @@ rj_add_object_library(rocjitsu_vm_amdgpu
 )
 
 target_link_libraries(rocjitsu_vm_amdgpu PUBLIC util)
+rj_add_host_policy_sources(rocjitsu_vm_amdgpu legacy_address_space.cpp)
 
 add_subdirectory(pci)

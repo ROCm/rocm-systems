@@ -19,6 +19,7 @@
 #include <array>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,16 +35,70 @@ using plugin_detail::flexbuffer_from_json;
 using plugin_detail::is_valid_plugin_name;
 using plugin_detail::resolve_config;
 
-/// Library handles are kept for the lifetime of the process: plugin objects
-/// (and their vtables/code) live inside these libraries.
-std::vector<util::LibraryHandle> &open_handles() {
+#if defined(__linux__)
+std::filesystem::path capture_module_path() {
+  Dl_info info{};
+  if (dladdr(reinterpret_cast<const void *>(&capture_module_path), &info) != 0 && info.dli_fname) {
+    std::error_code error;
+    const std::filesystem::path module = std::filesystem::absolute(info.dli_fname, error);
+    if (!error) {
+      return module.lexically_normal();
+    }
+  }
+  return {};
+}
+
+// Default plugin lookup is relative to the module that owns the loader. Resolve
+// its spelling against the load-time working directory, then defer filesystem
+// canonicalization until after a preloaded interposer has resolved libc.
+const std::filesystem::path kModulePath = capture_module_path();
+
+std::filesystem::path resolve_module_directory() {
+  if (kModulePath.empty()) {
+    return {};
+  }
+  const std::filesystem::path module = util::canonical_host_path(kModulePath.c_str());
+  return module.empty() ? std::filesystem::path{} : module.parent_path();
+}
+#endif
+
+class PluginLibraryTable {
+public:
+  ~PluginLibraryTable() {
+    std::vector<util::LibraryHandle> handles;
+    {
+      std::lock_guard lock(mutex_);
+      handles.swap(handles_);
+    }
+    // Plugin finalizers run outside the table lock and in reverse load order.
+    for (auto iterator = handles.rbegin(); iterator != handles.rend(); ++iterator) {
+      util::close_library(*iterator);
+    }
+  }
+
+  void retain(util::LibraryHandle handle) {
+    std::lock_guard lock(mutex_);
+    handles_.push_back(handle);
+  }
+
+private:
+  // Serializes publication from independent VMs loading plugins concurrently.
+  std::mutex mutex_;
+  // One retained reference for each successfully constructed plugin instance.
+  std::vector<util::LibraryHandle> handles_;
+};
+
+PluginLibraryTable &plugin_libraries() {
 #if defined(RJ_DISABLE_INTERPOSER)
-  static std::vector<util::LibraryHandle> handles;
-  return handles;
+  // Explicit hosts destroy every VM before unloading the embedding library, so
+  // the table can close its references during library finalization.
+  static PluginLibraryTable table;
+  return table;
 #else
-  // Runtime finalizers can retain plugin objects beyond DSO finalization.
-  static auto *handles = new std::vector<util::LibraryHandle>();
-  return *handles;
+  // Runtime finalizers can retain plugin objects beyond DSO finalization. Keep
+  // their code mapped through process teardown.
+  static auto *table = new PluginLibraryTable();
+  return *table;
 #endif
 }
 
@@ -128,27 +183,23 @@ std::string resolve_plugin_path(const std::string &soname, const std::string &pl
   }
 
 #if defined(__linux__)
-  Dl_info info{};
-  if (dladdr(reinterpret_cast<const void *>(&resolve_plugin_path), &info) != 0 && info.dli_fname) {
-    const std::filesystem::path module = util::canonical_host_path(info.dli_fname);
-    if (!module.empty()) {
-      const std::filesystem::path module_dir = module.parent_path();
-      // Shared-library hosts keep plugins beside librocjitsu. The statically
-      // linked CLI uses <build>/tools/rocjitsu/rocjitsu in a build tree and
-      // <prefix>/bin/rocjitsu when installed, so probe those layouts too.
-      const std::array candidates{
-          module_dir / soname,
-          module_dir / ".." / "lib" / soname,
-          module_dir / ".." / "lib64" / soname,
-          module_dir / ".." / ".." / soname,
-      };
-      std::error_code error;
-      for (const auto &candidate : candidates) {
-        if (std::filesystem::is_regular_file(candidate, error) && !error) {
-          return candidate.lexically_normal().string();
-        }
-        error.clear();
+  const std::filesystem::path module_directory = resolve_module_directory();
+  if (!module_directory.empty()) {
+    // Shared-library hosts keep plugins beside librocjitsu. The statically
+    // linked CLI uses <build>/tools/rocjitsu/rocjitsu in a build tree and
+    // <prefix>/bin/rocjitsu when installed, so probe those layouts too.
+    const std::array candidates{
+        module_directory / soname,
+        module_directory / ".." / "lib" / soname,
+        module_directory / ".." / "lib64" / soname,
+        module_directory / ".." / ".." / soname,
+    };
+    std::error_code error;
+    for (const auto &candidate : candidates) {
+      if (std::filesystem::is_regular_file(candidate, error) && !error) {
+        return candidate.lexically_normal().string();
       }
+      error.clear();
     }
   }
 #endif
@@ -225,7 +276,10 @@ bool load_one(const std::string &name, const flexbuffers::Reference &user_cfg,
     return false;
   }
 
-  open_handles().push_back(handle);
+  // Only publication of the owning reference is shared. Plugin construction,
+  // group mutation, callbacks, and eventual dlclose finalizers stay outside
+  // the table lock.
+  plugin_libraries().retain(handle);
   util::Logger::plugins("plugin '", name, "' loaded");
   return true;
 }

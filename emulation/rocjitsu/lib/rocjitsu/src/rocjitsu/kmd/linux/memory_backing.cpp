@@ -184,28 +184,72 @@ struct AllocationFlagsXattr {
   uint32_t flags = 0;
 };
 
-std::string keeper_path() {
+std::filesystem::path capture_module_path() {
   Dl_info info{};
-  if (dladdr(reinterpret_cast<void *>(&create_memory_backing), &info) && info.dli_fname) {
-    const std::filesystem::path library = util::canonical_host_path(info.dli_fname);
-    if (!library.empty()) {
-      const std::filesystem::path library_dir = library.parent_path();
-      // The same object is linked into the interposer, CLI, and unit tests.
-      // Resolve each supported installed layout relative to that object.
-      for (const char *relative : {RJ_MEMORY_KEEPER_INSTALL_PATH, RJ_MEMORY_KEEPER_BIN_INSTALL_PATH,
-                                   RJ_MEMORY_KEEPER_TEST_INSTALL_PATH}) {
-        const auto installed = library_dir / relative;
-        if (host_call(libc_passthrough().access, ::access, installed.c_str(), X_OK) == 0) {
-          return installed.string();
-        }
+  if (dladdr(reinterpret_cast<void *>(&capture_module_path), &info) && info.dli_fname) {
+    std::error_code error;
+    const std::filesystem::path module = std::filesystem::absolute(info.dli_fname, error);
+    if (!error) {
+      return module.lexically_normal();
+    }
+  }
+  return {};
+}
+
+// Explicit hosts can change directories after dlopen returns. Preserve the
+// load-time spelling for them, but defer filesystem canonicalization until a
+// VM actually needs its helper.
+#if defined(RJ_DISABLE_INTERPOSER)
+const std::filesystem::path kModulePath = capture_module_path();
+#endif
+
+std::filesystem::path resolve_module_directory() {
+  // The interposer prepares its keeper from an ELF constructor. That can run
+  // before this translation unit's dynamic initializers, but still precedes
+  // application code and any working-directory change. Resolve its spelling
+  // directly after InterposerContext has initialized the libc pass-throughs.
+#if defined(RJ_DISABLE_INTERPOSER)
+  const std::filesystem::path module_path = kModulePath;
+#else
+  const std::filesystem::path module_path = capture_module_path();
+#endif
+  if (module_path.empty()) {
+    return {};
+  }
+  const std::filesystem::path module = util::canonical_host_path(module_path.c_str());
+  return module.empty() ? std::filesystem::path{} : module.parent_path();
+}
+
+std::string keeper_path() {
+  const std::filesystem::path module_directory = resolve_module_directory();
+  if (!module_directory.empty()) {
+    // Only the regular KMD objects are also linked into the CLI and tests.
+    // The embedding image resolves the helper in its own component.
+    const char *const installed_paths[] = {
+        RJ_MEMORY_KEEPER_INSTALL_PATH,
+#ifdef RJ_MEMORY_KEEPER_BIN_INSTALL_PATH
+        RJ_MEMORY_KEEPER_BIN_INSTALL_PATH,
+        RJ_MEMORY_KEEPER_TEST_INSTALL_PATH,
+#endif
+    };
+    for (const char *relative : installed_paths) {
+      const auto installed = module_directory / relative;
+      if (host_call(libc_passthrough().access, ::access, installed.c_str(), X_OK) == 0) {
+        return installed.string();
       }
-      // Match actual build output directories, not arbitrary descendants: an
-      // install staging prefix may itself live beneath the build directory.
-      for (const char *directory : {RJ_MEMORY_KEEPER_BUILD_LIBDIR, RJ_MEMORY_KEEPER_BUILD_BINDIR,
-                                    RJ_MEMORY_KEEPER_BUILD_TESTDIR}) {
-        if (*directory && library_dir == util::canonical_host_path(directory)) {
-          return RJ_MEMORY_KEEPER_BUILD_PATH;
-        }
+    }
+    // Match actual build output directories, not arbitrary descendants: an
+    // install staging prefix may itself live beneath the build directory.
+    const char *const build_directories[] = {
+        RJ_MEMORY_KEEPER_BUILD_LIBDIR,
+#ifdef RJ_MEMORY_KEEPER_BUILD_BINDIR
+        RJ_MEMORY_KEEPER_BUILD_BINDIR,
+        RJ_MEMORY_KEEPER_BUILD_TESTDIR,
+#endif
+    };
+    for (const char *directory : build_directories) {
+      if (*directory && module_directory == util::canonical_host_path(directory)) {
+        return RJ_MEMORY_KEEPER_BUILD_PATH;
       }
     }
   }
