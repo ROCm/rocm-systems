@@ -10,14 +10,18 @@
 #include "sys.h"
 
 #include <cerrno>
+#include <cstdint>
 #include <fcntl.h>
-#include <iomanip>
+#include <format>
+#include <functional>
+#include <iterator>
 #include <memory>
-#include <ostream>
 #include <poll.h>
+#include <span>
 #include <string>
 #include <syslog.h>
 #include <unistd.h>
+#include <utility>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -90,16 +94,19 @@ recvFd(int sockfd) noexcept
     return fd;
 }
 
-static void
-populateSocketAddr(sockaddr_un &addr, pid_t pid) noexcept
-{
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family  = AF_UNIX;
-    addr.sun_path[0] = '\0'; // abstract namespace
-    snprintf(&(addr.sun_path[1]), sizeof(addr.sun_path) - 1, "AISSTATS%08x", static_cast<uint32_t>(pid));
-}
-
 namespace hipFile {
+
+void
+populateSocketAddr(sockaddr_un &addr, pid_t pid)
+{
+    addr            = {};
+    addr.sun_family = AF_UNIX;
+    // sun_path[0] stays NUL, which puts the name in the abstract namespace.
+    // The rest of sun_path stays NUL too: the name is all of sun_path, since
+    // bind() and connect() are given the whole structure.
+    const auto name{std::span{addr.sun_path}.subspan<1>()};
+    std::format_to_n(name.begin(), std::ssize(name), "AISSTATS{:08x}", static_cast<uint32_t>(pid));
+}
 
 // This flag is not defined on kernels before 5.1
 #ifndef F_SEAL_FUTURE_WRITE
@@ -261,37 +268,42 @@ namespace {
             }
         }
     };
+
+    // Formats text, as std::format() does, and appends it to out
+    template <typename... Args>
+    void appendFormat(std::string &out, std::format_string<Args...> format, Args &&...args)
+    {
+        std::format_to(std::back_inserter(out), format, std::forward<Args>(args)...);
+    }
 }
 
 bool
-StatsClient::generateReport(std::ostream &stream) const
+StatsClient::generateReport(std::string &report) const
 {
     if (m_sfd.get() == -1) {
         return false;
     }
-    return generateReportFromFd(stream, m_sfd.get());
+    return generateReportFromFd(report, m_sfd.get());
 }
 
 bool
-StatsClient::generateReportFromFd(std::ostream &stream, int statsFd)
+StatsClient::generateReportFromFd(std::string &report, int statsFd)
 {
     void *shm = Context<Sys>::get()->mmap(nullptr, sizeof(Stats), PROT_READ, MAP_SHARED, statsFd, 0);
     std::unique_ptr<Stats, StatsUnmapper> stats{reinterpret_cast<Stats *>(shm)};
     if (stats == nullptr) {
         return false;
     }
-    stream << "AIS-STATS Version: " << stats->getVersion()
-           << "\nHipFile Stats Level: " << static_cast<uint64_t>(stats->getLevel()) << '\n';
+    appendFormat(report, "AIS-STATS Version: {}\nHipFile Stats Level: {}\n", stats->getVersion(),
+                 static_cast<uint64_t>(stats->getLevel()));
     switch (stats->getVersion()) {
         case 1:
-            generateReportV1(stream, stats.get());
+            generateReportV1(report, stats.get());
             break;
         default:
             break;
     }
-    // A stream catches errors from its buffer, such as std::bad_alloc, and
-    // sets badbit rather than throwing, so check it here.
-    return !stream.fail();
+    return true;
 }
 
 namespace reportUtil {
@@ -341,56 +353,51 @@ namespace reportUtil {
 
 static void
 generateReportHistogramV1(
-    std::ostream &stream, const StatsV1 *stats, size_t gpuId, const char *name, const char *op,
-    const std::function<void(std::ostream &, PerGpuStatsV1::ConstHistograms, size_t bucket)> &printFn)
+    std::string &report, const StatsV1 *stats, size_t gpuId, const char *name, const char *op,
+    const std::function<std::string(PerGpuStatsV1::ConstHistograms, size_t bucket)> &formatFn)
 {
     if (stats == nullptr) {
         return;
     }
     static constexpr IoType       ioTypes[]{IoType::Read, IoType::Write};
     static constexpr StatsBackend backends[]{StatsBackend::Fastpath, StatsBackend::Fallback};
-    int                           fw{16}, w{34};
-    stream << "IO " << name << " Histogram\n";
-    stream << std::left << std::setw(fw) << "IO Size (KiB)";
+    static constexpr int          fw{16};
+    static constexpr int          w{34};
+    appendFormat(report, "IO {} Histogram\n{:<{}}", name, "IO Size (KiB)", fw);
     for (const auto &backend : backends) {
         for (const auto &ioType : ioTypes) {
-            std::string header{reportUtil::toString(backend)};
-            header += ' ';
-            header += reportUtil::toString(ioType);
-            header += ' ';
-            header += op;
-            stream << std::right << std::setw(w) << header;
+            appendFormat(
+                report, "{:>{}}",
+                std::format("{} {} {}", reportUtil::toString(backend), reportUtil::toString(ioType), op), w);
         }
     }
-    stream << '\n';
+    report += '\n';
     for (size_t i{}; i < StatsHistogram::MaxBuckets; ++i) {
-        auto [lower, upper] = StatsHistogram::bucketRange(i);
-        std::string rowName{std::to_string(lower >> 10)};
-        rowName += '-';
-        rowName += i == StatsHistogram::MaxBuckets - 1 ? "..." : std::to_string(upper >> 10);
-        stream << std::left << std::setw(fw) << rowName;
+        const auto [lower, upper] = StatsHistogram::bucketRange(i);
+        const std::string upperKiB =
+            i == StatsHistogram::MaxBuckets - 1 ? "..." : std::format("{}", upper >> 10U);
+        appendFormat(report, "{:<{}}", std::format("{}-{}", lower >> 10U, upperKiB), fw);
         for (const auto &backend : backends) {
             for (const auto &ioType : ioTypes) {
                 if (const auto *perGpuStats{stats->getPerGpuStats(gpuId, backend)}) {
-                    stream << std::right << std::setw(w);
-                    printFn(stream, perGpuStats->getHistograms(ioType), i);
+                    appendFormat(report, "{:>{}}", formatFn(perGpuStats->getHistograms(ioType), i), w);
                 }
             }
         }
-        stream << '\n';
+        report += '\n';
     }
 }
 
 void
-StatsClient::generateReportV1(std::ostream &stream, const StatsV1 *stats)
+StatsClient::generateReportV1(std::string &report, const StatsV1 *stats)
 {
     if (stats == nullptr) {
         return;
     }
 
-    stream << "File Handle Registrations: " << stats->getFileRegistrations().load() << '\n';
-    stream << "Buffer Registrations: " << stats->getBufferRegistrations().load() << "\n";
-    stream << "Fastpath Rejections: " << stats->getFastpathRejections().load() << "\n\n";
+    appendFormat(report, "File Handle Registrations: {}\n", stats->getFileRegistrations().load());
+    appendFormat(report, "Buffer Registrations: {}\n", stats->getBufferRegistrations().load());
+    appendFormat(report, "Fastpath Rejections: {}\n\n", stats->getFastpathRejections().load());
 
     static constexpr IoType       ioTypes[]{IoType::Read, IoType::Write};
     static constexpr StatsBackend backends[]{StatsBackend::Fastpath, StatsBackend::Fallback};
@@ -411,29 +418,30 @@ StatsClient::generateReportV1(std::ostream &stream, const StatsV1 *stats)
                     }
                 }
             }
-            stream << "Total " << reportUtil::toString(backend) << ' ' << reportUtil::toString(ioType)
-                   << " Size (B): " << totalBytes << '\n';
+            const char *backendName{reportUtil::toString(backend)};
+            const char *ioTypeName{reportUtil::toString(ioType)};
+            appendFormat(report, "Total {} {} Size (B): {}\n", backendName, ioTypeName, totalBytes);
             // Bandwidth divides by wall-clock busy time (union of overlapping IO
             // intervals), not summed per-IO latency, so concurrent IO is not
             // understated. Latency (below) keeps using the summed durations.
+            // Both are formatted with {:g}: six significant digits, without
+            // trailing zeros.
             const BusyWindow *busy{stats->busyByBackendType(backend, ioType)};
             uint64_t          busyUs{busy != nullptr ? busy->sample(StatsIoTracker::nowUs()) : 0};
-            stream << "Average " << reportUtil::toString(backend) << ' ' << reportUtil::toString(ioType)
-                   << " Bandwidth (GiB/s): " << reportUtil::bandwidthGiBs(totalBytes, busyUs) << '\n';
-            stream << "Average " << reportUtil::toString(backend) << ' ' << reportUtil::toString(ioType)
-                   << " Latency (us): " << reportUtil::latencyUs(totalTimeUs, totalCount) << '\n';
-            stream << "Total " << reportUtil::toString(backend) << ' ' << reportUtil::toString(ioType)
-                   << " Errors: " << totalErrors << '\n';
-            stream << "Total " << reportUtil::toString(backend) << ' ' << reportUtil::toString(ioType)
-                   << " Unaligned: " << totalUnaligned << "\n\n";
+            appendFormat(report, "Average {} {} Bandwidth (GiB/s): {:g}\n", backendName, ioTypeName,
+                         reportUtil::bandwidthGiBs(totalBytes, busyUs));
+            appendFormat(report, "Average {} {} Latency (us): {:g}\n", backendName, ioTypeName,
+                         reportUtil::latencyUs(totalTimeUs, totalCount));
+            appendFormat(report, "Total {} {} Errors: {}\n", backendName, ioTypeName, totalErrors);
+            appendFormat(report, "Total {} {} Unaligned: {}\n\n", backendName, ioTypeName, totalUnaligned);
         }
     }
     for (size_t gpuId{}; gpuId < StatsV1::MaxGpus; ++gpuId) {
         if (!stats->gpuInUse(gpuId)) {
             continue;
         }
-        stream << "GPU " << gpuId << ":\n";
-        auto ioSize = [](std::ostream &str, PerGpuStatsV1::ConstHistograms histograms, size_t bucket) {
+        appendFormat(report, "GPU {}:\n", gpuId);
+        const auto ioSize = [](PerGpuStatsV1::ConstHistograms histograms, size_t bucket) {
             const auto [sizeHist, countHist, timeHist, errorCountHist] = histograms;
             (void)countHist;
             (void)timeHist;
@@ -442,9 +450,9 @@ StatsClient::generateReportV1(std::ostream &stream, const StatsV1 *stats)
             if (sizeHist != nullptr) {
                 size = sizeHist->buckets[bucket].load();
             }
-            str << size;
+            return std::format("{}", size);
         };
-        auto bandwidth = [](std::ostream &str, PerGpuStatsV1::ConstHistograms histograms, size_t bucket) {
+        const auto bandwidth = [](PerGpuStatsV1::ConstHistograms histograms, size_t bucket) {
             const auto [sizeHist, countHist, timeHist, errorCountHist] = histograms;
             (void)countHist;
             (void)errorCountHist;
@@ -455,9 +463,9 @@ StatsClient::generateReportV1(std::ostream &stream, const StatsV1 *stats)
             if (timeHist != nullptr) {
                 timeUs = timeHist->buckets[bucket].load();
             }
-            str << reportUtil::bandwidthGiBs(size, timeUs);
+            return std::format("{:g}", reportUtil::bandwidthGiBs(size, timeUs));
         };
-        auto latency = [](std::ostream &str, PerGpuStatsV1::ConstHistograms histograms, size_t bucket) {
+        const auto latency = [](PerGpuStatsV1::ConstHistograms histograms, size_t bucket) {
             const auto [sizeHist, countHist, timeHist, errorCountHist] = histograms;
             (void)sizeHist;
             (void)errorCountHist;
@@ -468,9 +476,9 @@ StatsClient::generateReportV1(std::ostream &stream, const StatsV1 *stats)
             if (countHist != nullptr) {
                 count = countHist->buckets[bucket].load();
             }
-            str << reportUtil::latencyUs(timeUs, count);
+            return std::format("{:g}", reportUtil::latencyUs(timeUs, count));
         };
-        auto errorCount = [](std::ostream &str, PerGpuStatsV1::ConstHistograms histograms, size_t bucket) {
+        const auto errorCount = [](PerGpuStatsV1::ConstHistograms histograms, size_t bucket) {
             const auto [sizeHist, countHist, timeHist, errorCountHist] = histograms;
             (void)sizeHist;
             (void)countHist;
@@ -479,19 +487,19 @@ StatsClient::generateReportV1(std::ostream &stream, const StatsV1 *stats)
             if (errorCountHist != nullptr) {
                 errors = errorCountHist->buckets[bucket].load();
             }
-            str << errors;
+            return std::format("{}", errors);
         };
-        generateReportHistogramV1(stream, stats, gpuId, "Size", "Size (B)", ioSize);
-        generateReportHistogramV1(stream, stats, gpuId, "Bandwidth", "Bandwidth (GiB/s)", bandwidth);
-        generateReportHistogramV1(stream, stats, gpuId, "Latency", "Latency (us)", latency);
-        generateReportHistogramV1(stream, stats, gpuId, "Errors", "Error Count", errorCount);
+        generateReportHistogramV1(report, stats, gpuId, "Size", "Size (B)", ioSize);
+        generateReportHistogramV1(report, stats, gpuId, "Bandwidth", "Bandwidth (GiB/s)", bandwidth);
+        generateReportHistogramV1(report, stats, gpuId, "Latency", "Latency (us)", latency);
+        generateReportHistogramV1(report, stats, gpuId, "Errors", "Error Count", errorCount);
         for (const auto &backend : backends) {
             for (const auto &ioType : ioTypes) {
                 auto unalignedCount{stats->getPerGpuStats(gpuId, backend)
                                         ->unalignedCount[static_cast<size_t>(ioType)]
                                         .load()};
-                stream << reportUtil::toString(backend) << ' ' << reportUtil::toString(ioType)
-                       << " Unaligned Count: " << unalignedCount << '\n';
+                appendFormat(report, "{} {} Unaligned Count: {}\n", reportUtil::toString(backend),
+                             reportUtil::toString(ioType), unalignedCount);
             }
         }
     }

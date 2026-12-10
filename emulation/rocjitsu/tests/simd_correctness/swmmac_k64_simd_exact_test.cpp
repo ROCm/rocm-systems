@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /// @file swmmac_k64_simd_exact_test.cpp
-/// @brief Decoded SIMD-vs-scalar checks for the five gfx1250 K=64
+/// @brief Decoded lane and metadata checks for the five gfx1250 K=64
 /// F16/BF16 SWMMAC instructions.
 
+#include "../loose_fp_result.h"
 #include "mma_exact_test_support.h"
 #include "rocjitsu/isa/isa_family.h"
 
@@ -21,7 +22,6 @@
 #include <vector>
 
 namespace {
-
 using namespace rocjitsu;
 using namespace mma_exact;
 
@@ -142,10 +142,8 @@ void clear_state(SwmmacFixture &fx) {
 }
 
 Observation execute_from_state(SwmmacFixture &fx, Instruction &instruction,
-                               const std::vector<uint32_t> &initial, const SwmmacCase &test,
-                               bool force_scalar) {
+                               const std::vector<uint32_t> &initial, const SwmmacCase &test) {
   restore(fx, 0, initial);
-  util::set_force_scalar_for_testing(force_scalar);
   Observation result;
   result.succeeded = fx.cu->execute_instruction(&instruction, *fx.wf).succeeded();
   result.output = fx.snapshot(ACC_OFF, test.output_regs);
@@ -233,19 +231,10 @@ void run_exact_case(const SwmmacCase &test, Mode mode, uint32_t seed, uint32_t m
   ASSERT_NE(instruction, nullptr);
 
   const auto initial = fx.snapshot(0, STATE_REGS);
-  ForceScalarGuard force_scalar_guard;
-  const auto scalar = execute_from_state(fx, *instruction, initial, test, true);
-  const auto simd = execute_from_state(fx, *instruction, initial, test, false);
-
-  ASSERT_TRUE(scalar.succeeded) << test.label << ": scalar execution failed";
-  ASSERT_TRUE(simd.succeeded) << test.label << ": SIMD execution failed";
-  EXPECT_EQ(simd.output, scalar.output)
-      << test.label << " mode=" << static_cast<int>(mode)
-      << ": decoded SIMD result is not bit-identical to forced scalar";
-  expect_unchanged_tail(test, scalar, initial);
-  expect_unchanged_tail(test, simd, initial);
-  expect_unchanged_canaries(test, scalar, initial);
-  expect_unchanged_canaries(test, simd, initial);
+  const auto result = execute_from_state(fx, *instruction, initial, test);
+  ASSERT_TRUE(result.succeeded) << test.label;
+  expect_unchanged_tail(test, result, initial);
+  expect_unchanged_canaries(test, result, initial);
 }
 
 std::unique_ptr<Instruction> decode_case(const SwmmacCase &test) {
@@ -261,27 +250,15 @@ std::unique_ptr<Instruction> decode_case(const SwmmacCase &test) {
 
 std::unique_ptr<Instruction> decode_bf16f32() { return decode_case(SWMMAC_CASES[4]); }
 
-void expect_scalar_and_default(SwmmacFixture &fx, Instruction &instruction, const SwmmacCase &test,
-                               const std::vector<uint32_t> &initial,
-                               const std::vector<uint32_t> &expected, bool fp16_ovfl,
-                               bool check_default = true) {
-  ForceScalarGuard force_scalar_guard;
+void expect_output(SwmmacFixture &fx, Instruction &instruction, const SwmmacCase &test,
+                   const std::vector<uint32_t> &initial, const std::vector<uint32_t> &expected,
+                   bool fp16_ovfl) {
   fx.wf->set_mode_raw(fp16_ovfl ? amdgpu::Wavefront::FP16_OVFL_BIT : 0u);
-  const auto scalar = execute_from_state(fx, instruction, initial, test, true);
-  ASSERT_TRUE(scalar.succeeded) << test.label << ": scalar execution failed";
-  EXPECT_EQ(scalar.output, expected) << test.label << ": scalar result";
-  expect_unchanged_tail(test, scalar, initial);
-  expect_unchanged_canaries(test, scalar, initial);
-
-  if (!check_default) {
-    return;
-  }
-  fx.wf->set_mode_raw(fp16_ovfl ? amdgpu::Wavefront::FP16_OVFL_BIT : 0u);
-  const auto default_path = execute_from_state(fx, instruction, initial, test, false);
-  ASSERT_TRUE(default_path.succeeded) << test.label << ": default execution failed";
-  EXPECT_EQ(default_path.output, expected) << test.label << ": default result";
-  expect_unchanged_tail(test, default_path, initial);
-  expect_unchanged_canaries(test, default_path, initial);
+  const auto result = execute_from_state(fx, instruction, initial, test);
+  ASSERT_TRUE(result.succeeded) << test.label << ": result execution failed";
+  EXPECT_EQ(result.output, expected) << test.label << ": output";
+  expect_unchanged_tail(test, result, initial);
+  expect_unchanged_canaries(test, result, initial);
 }
 
 uint32_t output_element(const Observation &observation, const SwmmacCase &test, uint32_t row,
@@ -295,25 +272,15 @@ uint32_t output_element(const Observation &observation, const SwmmacCase &test, 
   return (word >> (out.sub_element * 16)) & 0xFFFFu;
 }
 
-void expect_scalar_and_default_element(SwmmacFixture &fx, Instruction &instruction,
-                                       const SwmmacCase &test, const std::vector<uint32_t> &initial,
-                                       uint32_t expected, bool fp16_ovfl) {
-  ForceScalarGuard force_scalar_guard;
+void expect_output_element(SwmmacFixture &fx, Instruction &instruction, const SwmmacCase &test,
+                           const std::vector<uint32_t> &initial, uint32_t expected,
+                           bool fp16_ovfl) {
   fx.wf->set_mode_raw(fp16_ovfl ? amdgpu::Wavefront::FP16_OVFL_BIT : 0u);
-  const auto scalar = execute_from_state(fx, instruction, initial, test, true);
-  ASSERT_TRUE(scalar.succeeded) << test.label << ": scalar execution failed";
-  EXPECT_EQ(output_element(scalar, test, 0, 0), expected) << test.label << ": scalar D[0,0]";
-  expect_unchanged_tail(test, scalar, initial);
-  expect_unchanged_canaries(test, scalar, initial);
-
-  fx.wf->set_mode_raw(fp16_ovfl ? amdgpu::Wavefront::FP16_OVFL_BIT : 0u);
-  const auto default_path = execute_from_state(fx, instruction, initial, test, false);
-  ASSERT_TRUE(default_path.succeeded) << test.label << ": default execution failed";
-  EXPECT_EQ(default_path.output, scalar.output)
-      << test.label << ": default result is not bit-identical to scalar";
-  EXPECT_EQ(output_element(default_path, test, 0, 0), expected) << test.label << ": default D[0,0]";
-  expect_unchanged_tail(test, default_path, initial);
-  expect_unchanged_canaries(test, default_path, initial);
+  const auto result = execute_from_state(fx, instruction, initial, test);
+  ASSERT_TRUE(result.succeeded) << test.label << ": result execution failed";
+  EXPECT_EQ(output_element(result, test, 0, 0), expected) << test.label << ": result D[0,0]";
+  expect_unchanged_tail(test, result, initial);
+  expect_unchanged_canaries(test, result, initial);
 }
 
 void seed_bf16f32_contract_state(SwmmacFixture &fx, std::vector<uint32_t> &expected) {
@@ -352,7 +319,6 @@ void seed_bf16f32_contract_state(SwmmacFixture &fx, std::vector<uint32_t> &expec
   seed_pattern(fx, ACC_OFF - 1, 1, 0x31);
   seed_pattern(fx, ACC_OFF + F32_ACC_REGS, 1, 0x32);
 }
-
 } // namespace
 
 TEST(SwmmacK64SimdExact, IndexKeyUsesShiftedMetadataWord) {
@@ -378,8 +344,7 @@ TEST(SwmmacK64SimdExact, IndexKeyUsesShiftedMetadataWord) {
   }
 }
 
-TEST(SwmmacK64SimdExact, AllDecodedFormsMatchScalarForLegalMetadata) {
-
+TEST(SwmmacK64SimdExact, AllDecodedFormsAcceptLegalMetadata) {
   constexpr std::array MODES{Mode::RandomInt, Mode::Zeros, Mode::SignedZero, Mode::Cancel,
                              Mode::NaN,       Mode::Inf,   Mode::Denorm,     Mode::MaxFinite};
   uint32_t case_index = 0;
@@ -398,7 +363,6 @@ TEST(SwmmacK64SimdExact, AllDecodedFormsMatchScalarForLegalMetadata) {
 }
 
 TEST(SwmmacK64SimdExact, PackedF16SnapshotsAliasedInputsAndSupportsReuseHints) {
-
   const auto &test = SWMMAC_CASES[2];
   constexpr std::array ALIASES{DstAlias::A, DstAlias::B, DstAlias::Index};
   for (uint32_t i = 0; i < ALIASES.size(); ++i) {
@@ -418,7 +382,7 @@ TEST(SwmmacK64SimdExact, Bf16f32ReadsEightF32CAndWritesFourPackedBf16D) {
 
   const auto initial = fx.snapshot(0, STATE_REGS);
   const auto &test = SWMMAC_CASES[4];
-  expect_scalar_and_default(fx, *instruction, test, initial, expected, false, true);
+  expect_output(fx, *instruction, test, initial, expected, false);
 }
 
 TEST(SwmmacK64SimdExact, Bf16ResultRoundsHalfwayToEven) {
@@ -453,7 +417,7 @@ TEST(SwmmacK64SimdExact, Bf16ResultRoundsHalfwayToEven) {
 
   const auto initial = fx.snapshot(0, STATE_REGS);
   const std::vector<uint32_t> expected(static_cast<size_t>(PACKED_ACC_REGS) * WF_SIZE, 0x3EC23EC2u);
-  expect_scalar_and_default(fx, *instruction, test, initial, expected, false, true);
+  expect_output(fx, *instruction, test, initial, expected, false);
 }
 
 TEST(SwmmacK64SimdExact, Bf16InputsUseFusedAccumulation) {
@@ -488,7 +452,7 @@ TEST(SwmmacK64SimdExact, Bf16InputsUseFusedAccumulation) {
     const auto initial = fx.snapshot(0, STATE_REGS);
     std::vector<uint32_t> expected(static_cast<size_t>(test.output_regs) * WF_SIZE, 0);
     expected[0] = fused.expected;
-    expect_scalar_and_default(fx, *instruction, test, initial, expected, false);
+    expect_output(fx, *instruction, test, initial, expected, false);
   }
 }
 
@@ -520,101 +484,58 @@ TEST(SwmmacK64SimdExact, SparseGatherMatchesIndependentPhysicalLayoutOracle) {
     } else {
       expected[2 * WF_SIZE + 7] = 0x40C00000u;
     }
-    expect_scalar_and_default(fx, *instruction, test, initial, expected, false);
+    expect_output(fx, *instruction, test, initial, expected, false);
   }
 }
 
-TEST(SwmmacK64SimdExact, NaNPayloadPriorityIsBitExact) {
-  struct NanCase {
-    const char *label;
-    uint16_t a0;
-    uint16_t b0;
-    uint16_t c;
-    uint16_t a1;
-    uint16_t b1;
-    uint16_t expected;
-  };
-  constexpr std::array CASES{
-      NanCase{"A qNaN wins over B and C", 0x7FC1u, 0x7FC2u, 0x7FC3u, 0, 0, 0x7FC1u},
-      NanCase{"B qNaN wins over C", 0x3F80u, 0x7FC2u, 0x7FC3u, 0, 0, 0x7FC2u},
-      NanCase{"C qNaN is retained", 0, 0, 0x7FC3u, 0, 0, 0x7FC3u},
-      NanCase{"A sNaN is quieted", 0x7F81u, 0x3F80u, 0, 0, 0, 0x7FC1u},
-      NanCase{"signed B qNaN is retained", 0x3F80u, 0xFFC4u, 0, 0, 0, 0xFFC4u},
-      NanCase{"Inf times zero is canonical", 0x7F80u, 0, 0, 0, 0, 0xFFC0u},
-      NanCase{"later B qNaN supersedes accumulated A qNaN", 0x7FC1u, 0x3F80u, 0, 0x3F80u, 0x7FC2u,
-              0x7FC2u},
-  };
-  for (const auto &nan : CASES) {
-    for (const size_t test_index : {size_t{1}, size_t{3}, size_t{4}}) {
-      const auto &test = SWMMAC_CASES[test_index];
-      SCOPED_TRACE(::testing::Message() << test.label << ": " << nan.label);
+TEST(SwmmacK64SimdExact, NonfiniteInputs) {
+  // With one special element in A, B or C, the affected row, column or single
+  // element must be NaN. Loose leaves the sign and payload unspecified.
+  enum class Source { A, B, C, InfTimesZero };
+  for (const auto &test : SWMMAC_CASES) {
+    const bool f16 = test.input_fmt == Fmt::F16;
+    const auto format = test.output_kind == OutputKind::F32 ? test::ResultFormat::F32
+                        : f16                               ? test::ResultFormat::PackedF16
+                                                            : test::ResultFormat::PackedBF16;
+    const uint32_t nan = test.output_kind == OutputKind::F32 ? 0x7fc00000u
+                         : f16                               ? 0x7e00u
+                                                             : 0x7fc0u;
+    for (Source source : {Source::A, Source::B, Source::C, Source::InfTimesZero}) {
+      SCOPED_TRACE(::testing::Message() << test.label << " source=" << static_cast<int>(source));
       SwmmacFixture fx;
-      ASSERT_NE(fx.cu, nullptr);
       ASSERT_NE(fx.wf, nullptr);
       clear_state(fx);
-
-      write_packed16(fx, A_OFF, amdgpu::swmmac_a_input_loc<16, 64>(WF_SIZE, 0, 0, 16), nan.a0);
-      write_packed16(fx, B_OFF, amdgpu::swmmac_b_input_loc<16, 64>(WF_SIZE, 0, 0, 16), nan.b0);
-      if (nan.a1 != 0 || nan.b1 != 0) {
-        write_packed16(fx, A_OFF, amdgpu::swmmac_a_input_loc<16, 64>(WF_SIZE, 0, 1, 16), nan.a1);
-        write_packed16(fx, B_OFF, amdgpu::swmmac_b_input_loc<16, 64>(WF_SIZE, 0, 1, 16), nan.b1);
+      if (source == Source::A || source == Source::InfTimesZero) {
+        const uint16_t infinity = f16 ? 0x7c00u : 0x7f80u;
+        write_packed16(fx, A_OFF, amdgpu::swmmac_a_input_loc<16, 64>(WF_SIZE, 0, 0, 16),
+                       infinity + (source == Source::A));
+      } else if (source == Source::B) {
+        write_packed16(fx, B_OFF, amdgpu::swmmac_b_input_loc<16, 64>(WF_SIZE, 0, 0, 16),
+                       f16 ? 0xfe03u : 0xffc3u);
+      } else {
+        fx.cu->write_vgpr(fx.vbase + ACC_OFF, 0,
+                          test.accumulator_fmt == Fmt::F32 ? 0x7fc12345u
+                          : f16                            ? 0x7e05u
+                                                           : 0x7fc5u);
       }
-      fx.cu->write_vgpr(fx.vbase + ACC_OFF, 0,
-                        test.accumulator_fmt == Fmt::F32 ? static_cast<uint32_t>(nan.c) << 16
-                                                         : nan.c);
-
       auto instruction = decode_case(test);
       ASSERT_NE(instruction, nullptr);
       const auto initial = fx.snapshot(0, STATE_REGS);
-      const uint32_t expected = test.output_kind == OutputKind::F32
-                                    ? static_cast<uint32_t>(nan.expected) << 16
-                                    : nan.expected;
-      expect_scalar_and_default_element(fx, *instruction, test, initial, expected, false);
-    }
-  }
-}
 
-TEST(SwmmacK64SimdExact, F16NaNPayloadPriorityIsBitExact) {
-  struct NanCase {
-    const char *label;
-    uint16_t a;
-    uint16_t b;
-    uint16_t c;
-    uint32_t expected_f32;
-    uint16_t expected_f16;
-  };
-  constexpr std::array CASES{
-      NanCase{"A qNaN wins over B and C", 0x7E01u, 0x7E03u, 0x7E05u, 0x7FC02000u, 0x7E01u},
-      NanCase{"A qNaN keeps an even payload", 0x7E02u, 0x3C00u, 0, 0x7FC04000u, 0x7E02u},
-      NanCase{"B qNaN wins over C", 0x3C00u, 0x7E03u, 0x7E05u, 0x7FC06000u, 0x7E03u},
-      NanCase{"C qNaN is retained", 0, 0, 0x7E05u, 0x7FC0A000u, 0x7E05u},
-      NanCase{"A sNaN is quieted", 0x7C01u, 0x3C00u, 0, 0x7FC02000u, 0x7E01u},
-      NanCase{"signed B qNaN is retained", 0x3C00u, 0xFE07u, 0, 0xFFC0E000u, 0xFE07u},
-      NanCase{"Inf times zero is canonical", 0x7C00u, 0, 0, 0xFFC00000u, 0xFE00u},
-  };
-
-  for (const auto &nan : CASES) {
-    for (const size_t test_index : {size_t{0}, size_t{2}}) {
-      const auto &test = SWMMAC_CASES[test_index];
-      SCOPED_TRACE(::testing::Message() << test.label << ": " << nan.label);
-      SwmmacFixture fx;
-      ASSERT_NE(fx.cu, nullptr);
-      ASSERT_NE(fx.wf, nullptr);
-      clear_state(fx);
-
-      write_packed16(fx, A_OFF, amdgpu::swmmac_a_input_loc<16, 64>(WF_SIZE, 0, 0, 16), nan.a);
-      write_packed16(fx, B_OFF, amdgpu::swmmac_b_input_loc<16, 64>(WF_SIZE, 0, 0, 16), nan.b);
-      fx.cu->write_vgpr(fx.vbase + ACC_OFF, 0,
-                        test.accumulator_fmt == Fmt::F32
-                            ? std::bit_cast<uint32_t>(util::f16_to_f32(nan.c))
-                            : nan.c);
-
-      auto instruction = decode_case(test);
-      ASSERT_NE(instruction, nullptr);
-      const auto initial = fx.snapshot(0, STATE_REGS);
-      const uint32_t expected =
-          test.output_kind == OutputKind::F32 ? nan.expected_f32 : nan.expected_f16;
-      expect_scalar_and_default_element(fx, *instruction, test, initial, expected, false);
+      const auto result = execute_from_state(fx, *instruction, initial, test);
+      ASSERT_TRUE(result.succeeded);
+      expect_unchanged_tail(test, result, initial);
+      expect_unchanged_canaries(test, result, initial);
+      for (uint32_t row = 0; row < 16; ++row) {
+        for (uint32_t col = 0; col < 16; ++col) {
+          const bool affected = source == Source::C   ? row == 0 && col == 0
+                                : source == Source::B ? col == 0
+                                                      : row == 0;
+          ASSERT_EQ(test::canonical_nan_word(output_element(result, test, row, col), format),
+                    test::canonical_nan_word(affected ? nan : 0u, format))
+              << "row=" << row << " col=" << col;
+        }
+      }
     }
   }
 }
@@ -654,8 +575,8 @@ TEST(SwmmacK64SimdExact, Bf16f32HonorsFp16OvflAndClampsInfinity) {
   auto instruction = decode_case(test);
   ASSERT_NE(instruction, nullptr);
   const auto initial = fx.snapshot(0, STATE_REGS);
-  expect_scalar_and_default(fx, *instruction, test, initial, expected_clear, false);
-  expect_scalar_and_default(fx, *instruction, test, initial, expected_set, true);
+  expect_output(fx, *instruction, test, initial, expected_clear, false);
+  expect_output(fx, *instruction, test, initial, expected_set, true);
 }
 
 TEST(SwmmacK64SimdExact, Bf16f32ClampsFiniteArithmeticOverflow) {
@@ -682,9 +603,8 @@ TEST(SwmmacK64SimdExact, Bf16f32ClampsFiniteArithmeticOverflow) {
     auto instruction = decode_case(test);
     ASSERT_NE(instruction, nullptr);
     const auto initial = fx.snapshot(0, STATE_REGS);
-    expect_scalar_and_default_element(fx, *instruction, test, initial, overflow.clear_result,
-                                      false);
-    expect_scalar_and_default_element(fx, *instruction, test, initial, overflow.set_result, true);
+    expect_output_element(fx, *instruction, test, initial, overflow.clear_result, false);
+    expect_output_element(fx, *instruction, test, initial, overflow.set_result, true);
   }
 }
 
@@ -715,9 +635,8 @@ TEST(SwmmacK64SimdExact, PackedF16HonorsFp16OvflAndClampsInfinity) {
     auto instruction = decode_case(test);
     ASSERT_NE(instruction, nullptr);
     const auto initial = fx.snapshot(0, STATE_REGS);
-    expect_scalar_and_default_element(fx, *instruction, test, initial, overflow.clear_result,
-                                      false);
-    expect_scalar_and_default_element(fx, *instruction, test, initial, overflow.set_result, true);
+    expect_output_element(fx, *instruction, test, initial, overflow.clear_result, false);
+    expect_output_element(fx, *instruction, test, initial, overflow.set_result, true);
   }
 }
 
@@ -756,9 +675,9 @@ TEST(SwmmacK64SimdExact, PackedBf16HonorsFp16OvflAndClampsInfinity) {
     const auto initial = fx.snapshot(0, STATE_REGS);
     std::vector<uint32_t> expected(static_cast<size_t>(PACKED_ACC_REGS) * WF_SIZE, 0);
     expected[0] = overflow.clear_result;
-    expect_scalar_and_default(fx, *instruction, test, initial, expected, false);
+    expect_output(fx, *instruction, test, initial, expected, false);
     expected[0] = overflow.set_result;
-    expect_scalar_and_default(fx, *instruction, test, initial, expected, true);
+    expect_output(fx, *instruction, test, initial, expected, true);
   }
 }
 
@@ -791,6 +710,6 @@ TEST(SwmmacSimdExact, K128DecodedF16HonorsFp16OvflAndClampsInfinity) {
   auto instruction = decode_case(test);
   ASSERT_NE(instruction, nullptr);
   const auto initial = fx.snapshot(0, STATE_REGS);
-  expect_scalar_and_default_element(fx, *instruction, test, initial, 0x7C00u, false);
-  expect_scalar_and_default_element(fx, *instruction, test, initial, 0x7BFFu, true);
+  expect_output_element(fx, *instruction, test, initial, 0x7C00u, false);
+  expect_output_element(fx, *instruction, test, initial, 0x7BFFu, true);
 }

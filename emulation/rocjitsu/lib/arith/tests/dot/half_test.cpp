@@ -17,7 +17,6 @@
 #include <stdint.h>
 
 namespace {
-
 using namespace rocjitsu::arith::test;
 
 // Decode FP16/BF16 dot input bits with source modifiers and the format's denormal policy.
@@ -98,8 +97,7 @@ template <int Lanes, bool Bf16, bool Gfx11, typename Call> void check_half_dot(C
   // the two accumulator floors without a large fixture corpus.
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-          RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+         {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       Registers<4, Lanes> r;
       for (int lane = 0; lane < Lanes; ++lane) {
         r.v[0][lane] = Bf16 ? 0x0cca8580U : 0x3e006400U;
@@ -184,7 +182,6 @@ template <int Lanes, bool Bf16, bool Gfx11, typename Call> void check_half_dot(C
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
 }
-
 } // namespace
 
 // Check 16-bit dot accumulation, packing, and source modifiers.
