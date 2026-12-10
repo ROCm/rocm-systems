@@ -1,9 +1,14 @@
 name: RCCL host unit tests
 
 # Builds and runs RCCL's CPU-only host unit-test binary (rccl-HostUnitTests, added
-# in PR #9320) on every PR to develop touching projects/rccl/**. No GPU or network
-# hardware is required: the binary is compiled with `hipcc --offload-host-only` and
-# links no HIP/ROCm runtime.
+# in PR #9320). No GPU or network hardware is required: the binary is compiled
+# with `hipcc --offload-host-only` and links no HIP/ROCm runtime.
+#
+# The workflow runs on every PR to develop so that "RCCL host test gate" always
+# reports and can be a required check. Only the test jobs depend on the changed
+# paths: the `changes` job decides whether they run. Do not add a `paths:`
+# filter to the pull_request trigger; the gate would stop reporting on PRs
+# outside RCCL and a required check would leave them pending.
 #
 # rccl-coco-pr.yml skips host-only test and test_runner PRs to develop because
 # this workflow covers them. Keep its COVERAGE_RULES entries in
@@ -21,14 +26,14 @@ on:
     paths:
       - 'projects/rccl/**'
       - '.github/workflows/rccl-host-unit-tests.yml'
-  # No `paths:` filter, so the gate reports on every PR and can be a required
-  # check. The `changes` job decides whether the tests run.
   pull_request:
     branches:
       - develop
-    # `edited` covers a PR retargeted to develop. It also reruns on title or
-    # body edits; skipping those would post a skipped, so passing, gate.
-    types: [opened, synchronize, reopened, edited]
+    # Default types only. `edited` would let a title or body edit cancel the
+    # live run on the same head commit and post a failed gate. A PR retargeted
+    # to develop gets its gate on the next push; until then a required gate
+    # stays "Expected" and blocks the merge.
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
@@ -48,10 +53,19 @@ jobs:
       - name: Checkout scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github/scripts
-          # HEAD^ on a PR merge commit is the base branch tip.
+          # The detector tests also read the workflows and skip-ci-config.toml.
+          sparse-checkout: .github
+          # HEAD^ is the base branch tip on a PR merge commit, and the previous
+          # develop commit on a push.
           fetch-depth: 2
           persist-credentials: false
+
+      # Runs on every PR, so a change that breaks detection cannot turn its own
+      # tests off and pass the gate.
+      - name: Test change detection
+        run: |
+          python3 .github/scripts/tests/rccl_detect_host_test_changes_test.py
+          python3 .github/scripts/tests/rccl_change_sets_test.py
 
       - name: Check for RCCL changes
         id: filter
@@ -62,6 +76,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rccl == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Checkout RCCL CI scripts and tests
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -86,6 +101,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rccl == 'true'
     runs-on: ubuntu-24.04
+    # A cold build takes 10 to 20 minutes; a warm ccache build about one.
+    timeout-minutes: 45
     container:
       image: rocm/dev-ubuntu-22.04:7.2
     env:
