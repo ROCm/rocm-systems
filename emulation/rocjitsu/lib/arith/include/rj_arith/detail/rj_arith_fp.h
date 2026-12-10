@@ -3067,8 +3067,9 @@ int rj_arith_v_sqrt_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t 
 int rj_arith_v_sqrt_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 
-// CDNA FP64 ADD retains MUL's exponent-step OMOD. The _gfx942 and _gfx950 entries keep signaling
-// NaNs with IEEE clear and quiet them with IEEE set; _gfx1250 always quiets them.
+// CDNA FP64 ADD retains MUL's exponent-step OMOD. In bit-exact modes the _gfx942 and _gfx950
+// entries keep signaling NaNs with IEEE clear and quiet them with IEEE set; Loose may use native
+// NaNs. _gfx1250 always quiets them.
 // gfx942 and gfx950 support bit-exact without FP status; gfx1250 remains Loose-only.
 int rj_arith_v_add_f64_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
