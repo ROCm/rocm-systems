@@ -695,7 +695,7 @@ def gen_integer16(ctx: ExecuteContext) -> str | None:
     count = 1 if mnemonic in UNARY16 else 2 if mnemonic in BINARY16 else 3
     if len(dst) != 1 or len(src) != count:
         return None
-    # Preserve CDNA2's saturating legacy MAD; other legacy forms wrap.
+    # Legacy halfword MAD ignores CLAMP unless the profile measured saturation.
     clamp = (
         '0u'
         if ctx.inst.name.startswith('V_MAD_LEGACY_')
