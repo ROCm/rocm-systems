@@ -262,6 +262,26 @@ def test_dpp_suppressed_compare_policy(profile, expected):
 
 
 @pytest.mark.parametrize(
+    ('profile', 'expected'),
+    [
+        # MI210, MI300A and MI350X clear row/bank-masked DPP carry-out bits.
+        (CdnaProfile(), True),
+        (Cdna1Profile(), False),
+        (Cdna2Profile(), True),
+        (Cdna4Profile(), True),
+        (Rdna1Profile(), False),
+        (Rdna2Profile(), False),
+        (Rdna3Profile(), True),
+        (Rdna3_5Profile(), True),
+        (Rdna4Profile(), True),
+        (Cdna5Profile(), True),
+    ],
+)
+def test_dpp_carry_mask_policy(profile, expected):
+    assert profile.dpp_masks_carry is expected
+
+
+@pytest.mark.parametrize(
     ('profile', 'src0_size_bits', 'expected'),
     [
         (CdnaProfile(), 32, DppOpcodeRule.ALLOW),

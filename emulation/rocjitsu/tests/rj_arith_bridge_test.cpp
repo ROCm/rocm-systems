@@ -4539,6 +4539,87 @@ TEST(ArithBridgeTest, CdnaEmptyCarrySkipsScalarInputs) {
   }
 }
 
+template <typename Raw>
+std::array<uint32_t, 2> cdna_vop2_carry_dpp_words(uint16_t op, uint32_t dpp_ctrl, uint32_t row_mask,
+                                                  uint32_t bank_mask) {
+  Raw raw{};
+  raw.src0 = amdgpu::SRC_DPP;
+  raw.vsrc1 = 1;
+  raw.vdst = 2;
+  raw.op = op;
+  raw.vsrc0 = 0;
+  raw.dpp_ctrl = dpp_ctrl;
+  raw.row_mask = row_mask;
+  raw.bank_mask = bank_mask;
+  return std::bit_cast<std::array<uint32_t, 2>>(raw);
+}
+
+// MI210/MI300A/MI350X: carry-out DPP lanes disabled by ROW_MASK/BANK_MASK
+// write 0 to VCC, even when VCC held 1. MI210: so do lanes whose ROW_SHR1
+// source is out of range with BOUND_CTRL=0 (lanes 0, 16, 32 and 48).
+TEST(ArithBridgeTest, CdnaDppCarryClearsRowAndBankMaskedVccBits) {
+  // add, sub, subrev, addc, subb, subbrev; src0 (DPP) and vsrc1 make every
+  // enabled lane carry or borrow, with VCC = 1 as the carry-in.
+  // CDNA2, CDNA3 and CDNA4 share these VOP2 opcodes.
+  const uint16_t opcodes[] = {cdna3::kVAddCoU32Vop2,    cdna3::kVSubCoU32Vop2,
+                              cdna3::kVSubrevCoU32Vop2, cdna3::kVAddcCoU32Vop2,
+                              cdna3::kVSubbCoU32Vop2,   cdna3::kVSubbrevCoU32Vop2};
+  static_assert(cdna2::kVAddCoU32Vop2 == cdna3::kVAddCoU32Vop2 &&
+                cdna4::kVAddCoU32Vop2 == cdna3::kVAddCoU32Vop2 &&
+                cdna2::kVSubbrevCoU32Vop2 == cdna3::kVSubbrevCoU32Vop2 &&
+                cdna4::kVSubbrevCoU32Vop2 == cdna3::kVSubbrevCoU32Vop2);
+  const uint32_t src0_values[] = {0xffffffffU, 0, 0xffffffffU, 0xffffffffU, 0, 0xffffffffU};
+  struct Masks {
+    uint32_t row_mask, bank_mask;
+    uint64_t enabled;
+  };
+  const Masks masks[] = {
+      // Lanes 4-7 and 12-15 of rows 0 and 2.
+      {0x5, 0xa, 0x0000f0f00000f0f0ULL},
+      // Every lane except the first of each row, whose source is out of range.
+      {0xf, 0xf, 0xfffefffefffefffeULL},
+  };
+  for (auto arch :
+       {rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    ArithmeticPolicy policy{};
+    policy.semantics = ArithmeticSemantics::BitExactStrict;
+    BridgeFixture fixture(arch, 64, policy);
+    ASSERT_NE(fixture.wave, nullptr);
+    for (const Masks &mask : masks) {
+      for (unsigned operation = 0; operation < 6; ++operation) {
+        SCOPED_TRACE(operation);
+        fixture.wave->set_exec(~0ULL);
+        fixture.wave->set_vcc_raw(~0ULL);
+        for (unsigned lane = 0; lane < 64; ++lane) {
+          fixture.cu->write_vgpr(fixture.base(), lane, src0_values[operation]);
+          fixture.cu->write_vgpr(fixture.base() + 1, lane, 1);
+          fixture.cu->write_vgpr(fixture.base() + 2, lane, 0xa5a55a5aU);
+        }
+        const uint16_t op = opcodes[operation];
+        const auto words = arch == rocjitsu::IsaFamily::Cdna2
+                               ? cdna_vop2_carry_dpp_words<cdna2::Vop2VopDppMachineInst>(
+                                     op, dpp::ROW_SHR1, mask.row_mask, mask.bank_mask)
+                           : arch == rocjitsu::IsaFamily::Cdna3
+                               ? cdna_vop2_carry_dpp_words<cdna3::Vop2VopDppMachineInst>(
+                                     op, dpp::ROW_SHR1, mask.row_mask, mask.bank_mask)
+                               : cdna_vop2_carry_dpp_words<cdna4::Vop2VopDppMachineInst>(
+                                     op, dpp::ROW_SHR1, mask.row_mask, mask.bank_mask);
+        auto instruction = fixture.decoder->decode_window(words);
+        ASSERT_TRUE(instruction.succeeded());
+        ASSERT_TRUE(
+            fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+        EXPECT_EQ(fixture.wave->vcc(), mask.enabled) << arch;
+        for (unsigned lane = 0; lane < 64; ++lane) {
+          if (!((mask.enabled >> lane) & 1)) {
+            EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, lane), 0xa5a55a5aU)
+                << arch << " lane=" << lane;
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, Cdna4PredicatesFlushInputSubnormals) {
   BridgeFixture f(rocjitsu::IsaFamily::Cdna4, 64);
   ASSERT_FALSE(::testing::Test::HasFatalFailure());

@@ -1974,6 +1974,12 @@ class CdnaProfile(_AmdgpuProfileBase):
         return True
 
     @property
+    def dpp_masks_carry(self) -> bool:
+        # MI210, MI300A and MI350X write 0 to the VCC bits of carry-out DPP
+        # lanes disabled by ROW_MASK/BANK_MASK, whatever VCC held before.
+        return True
+
+    @property
     def image_dimensions_in_resource(self) -> bool:
         return True
 
@@ -2234,6 +2240,7 @@ class Cdna1Profile(CdnaProfile):
     - ENC_VOP3PX2 does not exist in CDNA1 XML.
     - The current runtime ISA trait leaves SRAM ECC disabled.
     - Older float-atomic rules; the MI300A/MI350X captures do not cover it.
+    - DPP carry-out keeps the pre-gfx11 model (no MI100 capture).
     """
 
     separately_rounded_mad_opcodes = _SEPARATELY_ROUNDED_F32_MAD
@@ -2257,6 +2264,11 @@ class Cdna1Profile(CdnaProfile):
 
     @property
     def dpp_64bit_input_row_select_only(self) -> bool:
+        return False
+
+    @property
+    def dpp_masks_carry(self) -> bool:
+        # No MI100 capture; keep the pre-gfx11 model.
         return False
 
     @property
