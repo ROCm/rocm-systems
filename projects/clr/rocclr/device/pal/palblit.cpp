@@ -1867,47 +1867,74 @@ bool KernelBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory
 
   size.c[0] /= CopyRectAlignment[i];
 
-  // Program the kernel's workload depending on the transfer dimensions
-  if ((size[1] == 1) && (size[2] == 1)) {
-    globalWorkSize[0] = amd::alignUp(size[0], 256);
-    globalWorkSize[1] = 1;
-    globalWorkSize[2] = 1;
-    localWorkSize[0] = 256;
-    localWorkSize[1] = 1;
-    localWorkSize[2] = 1;
-  } else if (size[2] == 1) {
-    globalWorkSize[0] = amd::alignUp(size[0], 16);
-    globalWorkSize[1] = amd::alignUp(size[1], 16);
-    globalWorkSize[2] = 1;
-    localWorkSize[0] = localWorkSize[1] = 16;
-    localWorkSize[2] = 1;
-  } else {
-    globalWorkSize[0] = amd::alignUp(size[0], 8);
-    globalWorkSize[1] = amd::alignUp(size[1], 8);
-    globalWorkSize[2] = amd::alignUp(size[2], 4);
-    localWorkSize[0] = localWorkSize[1] = 8;
-    localWorkSize[2] = 4;
-  }
+  // The branch is chosen from the whole rect, so a rect that fits in one dispatch keeps
+  // the work group shape it had before tiling.
+  auto setWorkload = [&](const amd::Coord3D& tile) {
+    if ((size[1] == 1) && (size[2] == 1)) {
+      globalWorkSize[0] = amd::alignUp(tile[0], 256);
+      globalWorkSize[1] = 1;
+      globalWorkSize[2] = 1;
+      localWorkSize[0] = 256;
+      localWorkSize[1] = 1;
+      localWorkSize[2] = 1;
+    } else if (size[2] == 1) {
+      globalWorkSize[0] = amd::alignUp(tile[0], 16);
+      globalWorkSize[1] = amd::alignUp(tile[1], 16);
+      globalWorkSize[2] = 1;
+      localWorkSize[0] = localWorkSize[1] = 16;
+      localWorkSize[2] = 1;
+    } else {
+      globalWorkSize[0] = amd::alignUp(tile[0], 8);
+      globalWorkSize[1] = amd::alignUp(tile[1], 8);
+      globalWorkSize[2] = amd::alignUp(tile[2], 4);
+      localWorkSize[0] = localWorkSize[1] = 8;
+      localWorkSize[2] = 4;
+    }
+  };
 
+  // The dispatch grid dimensions are 32 bit, so a rect needing 2^32 work items or more in
+  // one dimension is dispatched as several tiles. 2^31 is a multiple of every work group
+  // size above, so aligning a tile up stays under the limit.
+  constexpr size_t kMaxWorkItemsPerDim = size_t{1} << 31;
+  const size_t tile_elements = std::min(size[0], kMaxWorkItemsPerDim);
+  const size_t tile_rows = std::min(size[1], kMaxWorkItemsPerDim);
+  const size_t tile_slices = std::min(size[2], kMaxWorkItemsPerDim);
 
-  // Program kernels arguments for the blit operation
+  // Program the arguments that every tile shares
   Memory* mem = &gpuMem(srcMemory);
   setArgument(kernels_[blitType], 0, sizeof(cl_mem), &mem);
   mem = &gpuMem(dstMemory);
   setArgument(kernels_[blitType], 1, sizeof(cl_mem), &mem);
-  uint64_t src[4] = {srcRect.rowPitch_, srcRect.slicePitch_, srcRect.start_, 0};
-  setArgument(kernels_[blitType], 2, sizeof(src), src);
-  uint64_t dst[4] = {dstRect.rowPitch_, dstRect.slicePitch_, dstRect.start_, 0};
-  setArgument(kernels_[blitType], 3, sizeof(dst), dst);
-  uint64_t copySize[4] = {size[0], size[1], size[2], CopyRectAlignment[i]};
-  setArgument(kernels_[blitType], 4, sizeof(copySize), copySize);
 
-  // Create ND range object for the kernel's execution
-  amd::NDRangeContainer ndrange(dim, globalWorkOffset, globalWorkSize, localWorkSize);
+  result = true;
+  for (size_t z = 0; result && (z < size[2]); z += tile_slices) {
+    const size_t slices = std::min<size_t>(tile_slices, size[2] - z);
+    for (size_t y = 0; result && (y < size[1]); y += tile_rows) {
+      const size_t rows = std::min<size_t>(tile_rows, size[1] - y);
+      for (size_t x = 0; result && (x < size[0]); x += tile_elements) {
+        const size_t elements = std::min<size_t>(tile_elements, size[0] - x);
+        const amd::Coord3D tile(elements, rows, slices);
 
-  // Execute the blit
-  address parameters = kernels_[blitType]->parameters().values();
-  result = gpu().submitKernelInternal(ndrange, *kernels_[blitType], parameters);
+        uint64_t src[4] = {srcRect.rowPitch_, srcRect.slicePitch_,
+                           srcRect.start_ + x + y * srcRect.rowPitch_ + z * srcRect.slicePitch_, 0};
+        setArgument(kernels_[blitType], 2, sizeof(src), src);
+        uint64_t dst[4] = {dstRect.rowPitch_, dstRect.slicePitch_,
+                           dstRect.start_ + x + y * dstRect.rowPitch_ + z * dstRect.slicePitch_, 0};
+        setArgument(kernels_[blitType], 3, sizeof(dst), dst);
+        uint64_t copySize[4] = {tile[0], tile[1], tile[2], CopyRectAlignment[i]};
+        setArgument(kernels_[blitType], 4, sizeof(copySize), copySize);
+
+        setWorkload(tile);
+
+        // Create ND range object for the kernel's execution
+        amd::NDRangeContainer ndrange(dim, globalWorkOffset, globalWorkSize, localWorkSize);
+
+        // Execute the blit
+        address parameters = kernels_[blitType]->parameters().values();
+        result = gpu().submitKernelInternal(ndrange, *kernels_[blitType], parameters);
+      }
+    }
+  }
 
   synchronize();
 

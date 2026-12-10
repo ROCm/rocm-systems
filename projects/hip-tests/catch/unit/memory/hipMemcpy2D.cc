@@ -194,3 +194,92 @@ HIP_TEST_CASE(Unit_hipMemcpy2D_Capture) {
       memcpy_err);
   END_CAPTURE_SYNC(memcpy_err);
 }
+
+namespace {
+
+// The rects below reach tens of GiB, so the destination is checked on the device rather
+// than copied back to the host.
+__global__ void CountRectMismatches(const uint8_t* buf, size_t total, size_t pitch, size_t width,
+                                    uint8_t row_expected, uint8_t gap_expected,
+                                    unsigned long long* mismatches) {
+  const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
+  unsigned long long local = 0;
+  for (size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x; i < total;
+       i += stride) {
+    const uint8_t expected = ((i % pitch) < width) ? row_expected : gap_expected;
+    if (buf[i] != expected) ++local;
+  }
+  if (local != 0) {
+    atomicAdd(mismatches, local);
+  }
+}
+
+void CheckWideRectCopy(size_t width, size_t height, size_t gap) {
+  constexpr uint8_t kSrcFill = 0xAB;
+  constexpr uint8_t kDstFill = 0x11;
+  constexpr size_t kHeadroom = size_t{1} << 30;
+
+  const size_t pitch = width + gap;
+  const size_t bytes = pitch * height;
+
+  size_t free_bytes = 0;
+  HIP_CHECK(hipMemGetInfo(&free_bytes, nullptr));
+  if ((free_bytes < kHeadroom) || (bytes > (free_bytes - kHeadroom) / 2)) {
+    HIP_SKIP_TEST("not enough free device memory for a rect this wide");
+    return;
+  }
+
+  LinearAllocGuard<uint8_t> src(LinearAllocs::hipMalloc, bytes);
+  LinearAllocGuard<uint8_t> dst(LinearAllocs::hipMalloc, bytes);
+  LinearAllocGuard<unsigned long long> mismatches(LinearAllocs::hipMalloc,
+                                                  sizeof(unsigned long long));
+
+  HIP_CHECK(hipMemset(src.ptr(), kSrcFill, bytes));
+  HIP_CHECK(hipMemset(dst.ptr(), kDstFill, bytes));
+  HIP_CHECK(hipMemset(mismatches.ptr(), 0, sizeof(unsigned long long)));
+  HIP_CHECK(hipDeviceSynchronize());
+
+  HIP_CHECK(hipMemcpy2D(dst.ptr(), pitch, src.ptr(), pitch, width, height,
+                        hipMemcpyDeviceToDevice));
+  HIP_CHECK(hipDeviceSynchronize());
+
+  CountRectMismatches<<<4096, 256>>>(dst.ptr(), bytes, pitch, width, kSrcFill, kDstFill,
+                                     mismatches.ptr());
+  HIP_CHECK(hipGetLastError());
+  HIP_CHECK(hipDeviceSynchronize());
+
+  unsigned long long host_mismatches = 0;
+  HIP_CHECK(hipMemcpy(&host_mismatches, mismatches.ptr(), sizeof(host_mismatches),
+                      hipMemcpyDeviceToHost));
+
+  INFO("width " << width << " height " << height << " pitch " << pitch << ": "
+                << host_mismatches << " of " << bytes << " destination bytes are wrong");
+  REQUIRE(host_mismatches == 0);
+}
+
+}  // namespace
+
+/*
+ * Device-to-device copies whose rows hold 2^32 elements or more, at each of the three element
+ * sizes the runtime picks from the width and pitch alignment, and whose row count reaches 2^32.
+ * The dispatch grid is 32 bit per dimension, so these wrapped and copied a fraction of the rect
+ * while still returning hipSuccess. Checks every byte of the destination on the device, including
+ * the padding between rows.
+ */
+HIP_TEST_CASE(Unit_hipMemcpy2D_Positive_RowOver4GiElements) {
+  constexpr size_t kGi = size_t{1} << 30;
+
+  SECTION("1-byte elements, 4 GiB + 1 row") { CheckWideRectCopy(4 * kGi + 1, 1, 0); }
+
+  SECTION("4-byte elements, 16 GiB + 4 row") { CheckWideRectCopy(16 * kGi + 4, 1, 0); }
+
+  SECTION("16-byte elements, 64 GiB + 16 row") { CheckWideRectCopy(64 * kGi + 16, 1, 0); }
+
+  // Too many rows for the per-row chunking to cover the slice, which falls back to the
+  // one-work-item-per-element grid.
+  SECTION("4 GiB + 1 row, 16 rows") { CheckWideRectCopy(4 * kGi + 1, 16, 0); }
+
+  SECTION("4 GiB + 1 row, 16 rows, padded pitch") { CheckWideRectCopy(4 * kGi + 1, 16, 4096); }
+
+  SECTION("1-byte row, 2^32 rows") { CheckWideRectCopy(1, size_t{1} << 32, 0); }
+}
