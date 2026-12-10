@@ -626,7 +626,7 @@ def run_tests(pytorch_src: Path, results_log: Path, suite: Suite,
     summary = {
         "exit_code": verdict["exit_code"],
         "suite": suite.name,
-        "test_scope": test_scope if suite.smoke_tests is not None else "all",
+        "test_scope": "smoke" if smoke else "all",
         "passed": passed_tests,
         "known_failed": verdict["known_failed"],
         "unexpected_failed": verdict["unexpected_failed"],

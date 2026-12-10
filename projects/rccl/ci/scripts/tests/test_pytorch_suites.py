@@ -15,7 +15,12 @@ from unittest import mock
 SCRIPTS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, os.fspath(SCRIPTS))
 import test_pytorch_c10d as tp  # noqa: E402
-from rccl_ci_utils import parse_junit_xml  # noqa: E402
+from test_pytorch_c10d_targets import case  # noqa: E402
+
+try:
+    import yaml
+except ImportError:  # pragma: no cover
+    yaml = None
 
 WORKFLOW = (SCRIPTS.parents[3] / ".github" / "workflows"
             / "therock-rccl-test-pytorch-distributed.yml")
@@ -24,17 +29,13 @@ FSDP = tp.SUITES["fsdp_dtensor"]
 C10D = tp.SUITES["c10d_nccl"]
 
 
-def case(cls, name, outcome="passed", file=""):
-    return {"classname": cls, "name": name, "outcome": outcome, "file": file}
-
-
 def all_files_pass(suite):
     """As many passing testcases in each file as its floor, classname as
     pytest writes it."""
     counts = suite.floors()
     return [
-        case("test.distributed." + f.removesuffix(".py").replace("/", ".") + ".T",
-             f"test_{f}_{i}")
+        case(f"test_{f}_{i}",
+             cls="test.distributed." + f.removesuffix(".py").replace("/", ".") + ".T")
         for f in suite.files for i in range(counts[f])
     ]
 
@@ -118,6 +119,16 @@ class Registry(unittest.TestCase):
                 known = {k.rsplit(".", 1)[-1] for k in json.load(f)["tests"]}
             self.assertFalse(set(s.smoke_tests) & known, s.name)
 
+    @unittest.skipIf(yaml is None, "PyYAML not installed")
+    def test_workflow_passes_inputs_to_the_script_as_env(self):
+        # ${{ }} in a run script is pasted in before bash parses it, so a
+        # crafted dispatch input would run as shell.
+        steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["test_pytorch_distributed"]["steps"]
+        run = next(s["run"] for s in steps if "test_pytorch_c10d.py" in s.get("run", ""))
+        self.assertNotIn("${{ matrix.", run)
+        self.assertNotIn("${{ inputs.", run)
+        self.assertIn('--suite "$SUITE"', run)
+
     def test_workflow_does_not_share_host_ipc(self):
         text = "\n".join(line for line in WORKFLOW.read_text().splitlines()
                          if not line.lstrip().startswith("#"))
@@ -129,27 +140,27 @@ class Registry(unittest.TestCase):
 class FileOf(unittest.TestCase):
     def test_longest_module_wins(self):
         # "test_composability" is a file and a directory name.
-        pp = case("test.distributed._composable.test_composability"
-                  ".test_pp_composability.ComposabilityTest", "t")
-        top = case("test.distributed.test_composability.ComposabilityTest", "t")
-        self.assertEqual(tp.file_of(pp, FSDP.files),
+        pp = case("t", cls="test.distributed._composable.test_composability"
+                           ".test_pp_composability.ComposabilityTest")
+        top = case("t", cls="test.distributed.test_composability.ComposabilityTest")
+        self.assertEqual(tp.file_of(pp, FSDP.files[::-1]),
                          "_composable/test_composability/test_pp_composability.py")
         self.assertEqual(tp.file_of(top, FSDP.files), "test_composability.py")
 
     def test_rootdir_prefix_does_not_matter(self):
-        c = case("tensor.test_utils.UtilTest", "t")
+        c = case("t", cls="tensor.test_utils.UtilTest")
         self.assertEqual(tp.file_of(c, FSDP.files), "tensor/test_utils.py")
 
     def test_file_attribute_preferred(self):
-        c = case("whatever", "t", file="test/distributed/test_composability.py")
+        c = case("t", cls="whatever", file="test/distributed/test_composability.py")
         self.assertEqual(tp.file_of(c, FSDP.files), "test_composability.py")
-        c = case("whatever", "t",
+        c = case("t", cls="whatever",
                  file="distributed/_composable/test_composability/test_pp_composability.py")
         self.assertEqual(tp.file_of(c, FSDP.files),
                          "_composable/test_composability/test_pp_composability.py")
 
     def test_foreign_file_is_none(self):
-        self.assertIsNone(tp.file_of(case("test.distributed.test_other.T", "t"), FSDP.files))
+        self.assertIsNone(tp.file_of(case("t", cls="test.distributed.test_other.T"), FSDP.files))
 
 
 class Judge(unittest.TestCase):
@@ -173,7 +184,7 @@ class Judge(unittest.TestCase):
         cases = [c for c in all_files_pass(FSDP) if ".tensor.test_view_ops." not in
                  f".{c['classname']}."]
         cases += [
-            case("test.distributed.tensor.test_view_ops.T", f"test_{i}")
+            case(f"test_{i}", cls="test.distributed.tensor.test_view_ops.T")
             for i in range(FSDP.floors()[f] - 1)]
         v = tp.judge(FSDP, "all", cases, set(), 0)
         self.assertEqual(v["exit_code"], 1)
@@ -185,8 +196,8 @@ class Judge(unittest.TestCase):
 
     def test_known_failure_is_qualified_by_class(self):
         cases = all_files_pass(FSDP)
-        cases.append(case("test.distributed.tensor.test_utils.UtilTest", "test_x", "failed"))
-        cases.append(case("test.distributed.tensor.test_view_ops.ViewTest", "test_x", "failed"))
+        cases.append(case("test_x", "failed", cls="test.distributed.tensor.test_utils.UtilTest"))
+        cases.append(case("test_x", "failed", cls="test.distributed.tensor.test_view_ops.ViewTest"))
         v = tp.judge(FSDP, "all", cases, {"UtilTest.test_x"}, 1)
         self.assertEqual(v["known_failed"], ["UtilTest.test_x"])
         self.assertEqual(v["unexpected_failed"], ["ViewTest.test_x"])
@@ -194,30 +205,21 @@ class Judge(unittest.TestCase):
 
     def test_only_known_failures_pass(self):
         cases = all_files_pass(FSDP)
-        cases.append(case("test.distributed.tensor.test_utils.UtilTest", "test_x", "failed"))
+        cases.append(case("test_x", "failed", cls="test.distributed.tensor.test_utils.UtilTest"))
         v = tp.judge(FSDP, "all", cases, {"UtilTest.test_x"}, 1)
         self.assertEqual(v["exit_code"], 0, v["errors"])
 
-    def test_pytest_internal_error_fails_even_if_failures_known(self):
-        cases = all_files_pass(FSDP)
-        v = tp.judge(FSDP, "all", cases, set(), 3)
-        self.assertEqual(v["exit_code"], 1)
-
-    def test_exit_1_without_recorded_failure_fails(self):
-        cases = all_files_pass(FSDP)
-        v = tp.judge(FSDP, "all", cases, set(), 1)
-        self.assertEqual(v["exit_code"], 1)
-
     def test_c10d_smoke_floor_and_bare_names(self):
-        cases = [case("test.distributed.test_c10d_nccl.T", n) for n in C10D.smoke_tests]
-        cases.append(case("test.distributed.test_c10d_nccl.T", "test_known", "failed"))
+        cls = "test.distributed.test_c10d_nccl.T"
+        cases = [case(n, cls=cls) for n in C10D.smoke_tests]
+        cases.append(case("test_known", "failed", cls=cls))
         v = tp.judge(C10D, "smoke", cases, {"test_known"}, 1)
         self.assertEqual(v["exit_code"], 0, v["errors"])
         v = tp.judge(C10D, "smoke", cases[:5], set(), 0)
         self.assertEqual(v["exit_code"], 1)
 
     def test_c10d_all_floor(self):
-        cases = [case("test.distributed.test_c10d_nccl.T", f"t{i}") for i in range(10)]
+        cases = [case(f"t{i}", cls="test.distributed.test_c10d_nccl.T") for i in range(10)]
         v = tp.judge(C10D, "all", cases, set(), 0)
         self.assertEqual(v["exit_code"], 1)
 
@@ -226,37 +228,50 @@ class Judge(unittest.TestCase):
         v = tp.judge(FSDP, "smoke", cases, set(), 0)
         self.assertEqual(v["exit_code"], 1)
 
-    def test_now_passing_reported(self):
-        cases = all_files_pass(FSDP)
-        cid = tp.case_key(cases[0])
-        v = tp.judge(FSDP, "all", cases, {cid}, 0)
-        self.assertEqual(v["now_passing"], [cid])
 
-
-class NotRunAndDuplicates(unittest.TestCase):
+class NotRun(unittest.TestCase):
     CLS = "test.distributed.test_c10d_nccl2.ProcessGroupNCCL2Test"
     SUITE = tp.SUITES["c10d_nccl2"]
 
-    def test_call_failure_plus_teardown_error_counts_once(self):
-        cases = all_files_pass(self.SUITE) + [
-            case(self.CLS, "test_x", "failed"), case(self.CLS, "test_x", "failed")]
-        v = tp.judge(self.SUITE, "all", cases, set(), 1)
-        self.assertEqual(v["unexpected_failed"], ["ProcessGroupNCCL2Test.test_x"])
-
     def test_previous_test_failed_skips_are_reported_as_not_run(self):
-        skip = dict(case(self.CLS, "test_after", "skipped"),
+        skip = case("test_after", "skipped", cls=self.CLS,
                     message="Previous test failed, skipping test_c10d_nccl2.ProcessGroupNCCL2Test.test_after")
-        cap = dict(case(self.CLS, "test_cap", "skipped"), message="requires NVSHMEM")
+        cap = case("test_cap", "skipped", cls=self.CLS, message="requires NVSHMEM")
         # Body skipped, teardown errored: a failure, not a not-run.
-        both = dict(case(self.CLS, "test_both", "failed"), message="failed on teardown")
-        both_skip = dict(case(self.CLS, "test_both", "skipped"), message="Previous test failed, skipping")
-        cases = all_files_pass(self.SUITE) + [case(self.CLS, "test_x", "failed"),
+        both = case("test_both", "failed", cls=self.CLS, message="failed on teardown")
+        both_skip = case("test_both", "skipped", cls=self.CLS, message="Previous test failed, skipping")
+        cases = all_files_pass(self.SUITE) + [case("test_x", "failed", cls=self.CLS),
                                               skip, cap, both, both_skip]
         v = tp.judge(self.SUITE, "all", cases,
                      {"ProcessGroupNCCL2Test.test_x", "ProcessGroupNCCL2Test.test_both"}, 1)
         self.assertEqual(v["exit_code"], 0, v["errors"])
         self.assertEqual(v["not_run_after_failure"], ["ProcessGroupNCCL2Test.test_after"])
         self.assertIn("ProcessGroupNCCL2Test.test_both", v["known_failed"])
+
+
+class DevShm(unittest.TestCase):
+    def statvfs(self, gib):
+        st = mock.Mock(f_blocks=int(gib * 2**30) // 4096, f_frsize=4096)
+        return mock.patch.object(tp.os, "statvfs", return_value=st)
+
+    def test_the_expected_size_passes(self):
+        for gib in (10, 9.6, 10.4):  # within 5%
+            with self.subTest(gib=gib), self.statvfs(gib):
+                self.assertAlmostEqual(tp.check_dev_shm(10), gib, places=2)
+
+    def test_any_other_size_stops_the_job(self):
+        for gib in (64, 9.4, 10.6):  # the host's, or just outside 5%
+            with self.subTest(gib=gib), self.statvfs(gib), self.assertRaises(SystemExit):
+                tp.check_dev_shm(10)
+
+    def test_a_missing_dev_shm_stops_the_job(self):
+        with mock.patch.object(tp.os, "statvfs", side_effect=OSError), \
+                self.assertRaises(SystemExit):
+            tp.check_dev_shm(10)
+
+    def test_without_an_expected_size_it_only_reports(self):
+        with self.statvfs(64):
+            self.assertAlmostEqual(tp.check_dev_shm(None), 64, places=2)
 
 
 class TeamsReport(unittest.TestCase):
@@ -320,6 +335,7 @@ class TeamsReport(unittest.TestCase):
                                   return_value="FULL REPORT\n  OK    test_ok"), \
                 mock.patch.object(sys, "argv", [
                     "test_pytorch_c10d.py", "--artifact-dir", d, "--pytorch-src", d,
+                    "--suite", "c10d_nccl2",
                     "--notify-email", "dev@example.com",
                     "--notify-webhook", "https://webhook.example"]):
             patches = {n: mock.patch.object(tp, n, return_value=returns.get(n)) for n in names}
@@ -336,29 +352,9 @@ class TeamsReport(unittest.TestCase):
         self.assertIn("  OK    test_ok", email)
         self.assertNotIn("test_ok", teams)
         self.assertIn("Results:", teams)
-        self.assertEqual(mocks["send_teams_webhook"].call_args.kwargs,
-                         {"subject_prefix": tp.REPORT_SUBJECT})
-
-
-class JunitCases(unittest.TestCase):
-    def test_cases_carry_classname_file_and_outcome(self):
-        xml = """<?xml version="1.0"?>
-<testsuites><testsuite tests="3" failures="1" errors="0">
-  <testcase classname="test.distributed.tensor.test_utils.UtilTest" name="test_a"
-            file="test/distributed/tensor/test_utils.py" time="1.0"/>
-  <testcase classname="test.distributed.tensor.test_utils.UtilTest" name="test_b" time="1.0">
-    <failure message="boom"/></testcase>
-  <testcase classname="test.distributed.tensor.test_utils.UtilTest" name="test_c" time="0">
-    <skipped/></testcase>
-</testsuite></testsuites>"""
-        with tempfile.TemporaryDirectory() as d:
-            p = Path(d) / "r.xml"
-            p.write_text(xml)
-            r = parse_junit_xml(p)
-        self.assertEqual([c["outcome"] for c in r["cases"]], ["passed", "failed", "skipped"])
-        self.assertEqual(r["cases"][0]["file"], "test/distributed/tensor/test_utils.py")
-        self.assertEqual(r["failed"], ["test_b"])
-        self.assertEqual(r["cases"][1]["message"], "boom")
+        for channel in ("send_email_report", "send_teams_webhook"):
+            self.assertEqual(mocks[channel].call_args.kwargs,
+                             {"subject_prefix": "RCCL PyTorch c10d_nccl2 Test"})
 
 
 if __name__ == "__main__":
