@@ -61,7 +61,7 @@ TEST(Cpu, SharedEnumerationHelpers) {
   std::vector<uint64_t> supported = rocjitsu::arith::test::supported_cpu_levels();
   ASSERT_FALSE(supported.empty());
   EXPECT_EQ(supported.front(), RJ_CPU_BASELINE);
-  uint64_t detected = rj_cpu_init_flags();
+  uint64_t detected = rj_cpu_init_flags(nullptr);
   EXPECT_EQ(supported.back() & RJ_CPU_LEVEL_MASK, detected & RJ_CPU_LEVEL_MASK);
   for (uint64_t level : supported) {
     EXPECT_EQ(level & ~RJ_CPU_LEVEL_MASK, 0U);

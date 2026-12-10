@@ -2,14 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /// @file smfmac_simd_benchmark.cpp
-/// @brief Decoded-instruction A/B benchmark for the F32 sparse MFMA family.
-///
-/// Covers every F32 SMFMAC helper shape on CDNA3 and CDNA4, including mixed
-/// FP8/BF8 inputs. Each opcode is decoded once. Forced-scalar and default
-/// execution must produce identical output bits before timings are reported.
-/// The default mode selects AVX-512 when the fast path is present. The D
-/// register window is restored outside each timed interval so every call
-/// starts from the same accumulator state.
+/// @brief Decoded CDNA3/4 sparse MFMA timings. Accumulators reset outside the timed interval.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
@@ -27,8 +20,6 @@
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "util/simd_control.h"
-#include "util/simd_test_hooks.h"
 
 #include <gtest/gtest.h>
 
@@ -142,18 +133,6 @@ constexpr std::array SHAPES{
           true,
           {cdna4::kVSmfmacF3232x32x64Bf8Bf8Vop3pMfma, cdna4::kVSmfmacF3232x32x64Bf8Fp8Vop3pMfma,
            cdna4::kVSmfmacF3232x32x64Fp8Bf8Vop3pMfma, cdna4::kVSmfmacF3232x32x64Fp8Fp8Vop3pMfma}},
-};
-
-class ForceScalarGuard {
-public:
-  ForceScalarGuard() : original_(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(original_); }
-
-  ForceScalarGuard(const ForceScalarGuard &) = delete;
-  ForceScalarGuard &operator=(const ForceScalarGuard &) = delete;
-
-private:
-  bool original_;
 };
 
 struct BenchFixture {
@@ -287,55 +266,22 @@ void benchmark_case(const Shape &shape, size_t variant) {
     execution_failed |= !fx.cu->execute_instruction(instruction.get(), *fx.wf).succeeded();
   };
 
-  ForceScalarGuard force_scalar_guard;
-  util::set_force_scalar_for_testing(true);
   run();
-  ASSERT_FALSE(execution_failed) << label;
-  const auto scalar = fx.snapshot(shape.d_regs);
-  ASSERT_NE(scalar, initial) << label << ": instruction did not update D";
-
-  fx.restore(initial);
-  util::set_force_scalar_for_testing(false);
-  run();
-  ASSERT_FALSE(execution_failed) << label;
-  const auto simd = fx.snapshot(shape.d_regs);
-  ASSERT_EQ(scalar.size(), simd.size());
-  for (size_t i = 0; i < scalar.size(); ++i) {
-    ASSERT_EQ(scalar[i], simd[i]) << label << ": raw F32 mismatch at word " << i;
+  ASSERT_NE(fx.snapshot(shape.d_regs), initial);
+  for (int i = 0; i < 8; ++i) {
+    fx.restore(initial);
+    run();
   }
-
-  const auto time_block = [&](bool force_scalar) {
-    util::set_force_scalar_for_testing(force_scalar);
-    for (int i = 0; i < 8; ++i) {
-      fx.restore(initial);
-      run();
-    }
-    std::chrono::nanoseconds elapsed{};
-    for (int i = 0; i < ITERATIONS / 2; ++i) {
-      fx.restore(initial);
-      const auto start = Clock::now();
-      run();
-      elapsed += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start);
-    }
-    return elapsed.count();
-  };
-
-  // ABBA ordering balances changes in clock rate and thermal state.
-  const auto scalar_first = time_block(true);
-  const auto simd_first = time_block(false);
-  const auto simd_second = time_block(false);
-  const auto scalar_second = time_block(true);
-  util::set_force_scalar_for_testing(false);
-
-  const double scalar_ns = static_cast<double>(scalar_first + scalar_second) / ITERATIONS;
-  const double simd_ns = static_cast<double>(simd_first + simd_second) / ITERATIONS;
-  const double macs = static_cast<double>(shape.m) * shape.n * shape.k / 2;
-  std::printf("\n  === decoded %s (%s, wave64, fresh D) ===\n"
-              "  MACs/op: %.0f   scalar: %9.1f ns   default: %9.1f ns   speedup: %5.2fx\n",
-              label.c_str(), shape.arch == rocjitsu::IsaFamily::Cdna3 ? "gfx942" : "gfx950", macs,
-              scalar_ns, simd_ns, simd_ns > 0.0 ? scalar_ns / simd_ns : 0.0);
-  EXPECT_GT(scalar_ns, 0.0);
-  EXPECT_GT(simd_ns, 0.0);
+  std::chrono::nanoseconds elapsed{};
+  for (int i = 0; i < ITERATIONS; ++i) {
+    fx.restore(initial);
+    const auto start = Clock::now();
+    run();
+    elapsed += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start);
+  }
+  const double ns = static_cast<double>(elapsed.count()) / ITERATIONS;
+  std::printf("%s (%s): %.1f ns/instruction\n", label.c_str(),
+              shape.arch == rocjitsu::IsaFamily::Cdna3 ? "gfx942" : "gfx950", ns);
   EXPECT_FALSE(execution_failed) << label;
 }
 

@@ -1957,7 +1957,6 @@ add_executable(
     util_bit_test.cpp
     util_unique_handle_test.cpp
     util_intrusive_shared_ptr_test.cpp
-    util_simd_test.cpp
     v_add_simd_benchmark.cpp
     mfma_simd_benchmark.cpp
     wmma_simd_benchmark.cpp
@@ -2129,6 +2128,8 @@ target_link_libraries(
 )
 # Allow the VM config tests to fail creation of the synthetic DRM directory.
 target_link_options(rocjitsu_tests PRIVATE "LINKER:--wrap=mkdtemp")
+# Observe the CPU level used by generated and staged VGPR reads in the config test.
+target_link_options(rocjitsu_tests PRIVATE "LINKER:--wrap=rj_array_copy_u32")
 target_include_directories(rocjitsu_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 rj_configure_target(rocjitsu_tests TEST)
 # GCC 14.3, GCC 15.2, and GCC 16.0.1 (20260322) emit a false-positive
@@ -3874,16 +3875,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         PRIVATE "LINKER:--build-id=0xbbbbbbbbbbbbbbbb"
     )
 endif()
-
-# A separate loadable module is the only way to observe the force-scalar gate's
-# per-module scope: the gate is an inline variable with hidden visibility, so
-# nothing linked into the test executable can see the boundary. The test dlopens
-# this and compares what it reports against its own copy.
-add_library(util_force_scalar_probe MODULE util_force_scalar_probe.cpp)
-target_link_libraries(util_force_scalar_probe PRIVATE util)
-rj_configure_target(util_force_scalar_probe TEST)
-add_dependencies(rocjitsu_tests util_force_scalar_probe)
-rj_add_test_path(rocjitsu_tests RJ_FORCE_SCALAR_PROBE_MODULE "$<TARGET_FILE:util_force_scalar_probe>")
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(operand_delegate_probe MODULE operand_delegate_probe.cpp)

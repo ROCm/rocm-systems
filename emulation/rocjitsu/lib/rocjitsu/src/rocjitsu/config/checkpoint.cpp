@@ -1009,6 +1009,9 @@ util::FailureOr<LoadedConfig> restore_checkpoint(const std::string &path,
     engine_config.num_threads = result.execution_threads.engines;
   }
 
+  // Dispatch is local to the restoring host. Checkpoints carry guest arithmetic policy.
+  result.host_cpu_flags = resolve_host_cpu_flags();
+  vm_config.soc.xcd.shader_engine.compute_unit.host_cpu_flags = result.host_cpu_flags;
   result.async_resources = make_async_execution_resources(result.execution_threads.helpers);
   vm_config.soc.xcd.shader_engine.compute_unit.async_resources = result.async_resources;
 
