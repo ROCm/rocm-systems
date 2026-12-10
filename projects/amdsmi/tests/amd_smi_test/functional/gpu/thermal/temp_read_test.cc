@@ -134,6 +134,11 @@ void TestTempRead::Run(void) {
               << "device " << i << " handed back the not-applicable sentinel as a PLX "
               << "temperature; a sensor that is not there must report NOT_SUPPORTED";
         }
+        // amdgpu reports a limit it does not define as absolute zero.
+        if (err == AMDSMI_STATUS_SUCCESS) {
+          EXPECT_GT(val_i64, -273) << "device " << i << ", temp_type " << type << ", temp_metric "
+                                   << met << " must report NOT_SUPPORTED, not absolute zero";
+        }
         if (err == AMDSMI_STATUS_NOT_SUPPORTED) {
           IF_VERB(STANDARD) {
             std::cout << "\t**" << label << ": "
