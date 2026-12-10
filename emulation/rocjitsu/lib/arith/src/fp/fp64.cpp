@@ -181,8 +181,10 @@ int fp64(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
   if constexpr (Rdna3) {
     instruction_flags = uint32_t(rocjitsu::arith::rdna3_output_modifiers(flags, instruction_flags));
   }
-  // gfx11 preserves signaling NaNs when IEEE mode is clear.
-  const bool quiet_snan = LegacyRound || Cdna || !Rdna3 || (flags & RJ_ARITH_FP_IEEE_MODE);
+  // gfx11 preserves signaling NaNs when IEEE mode is clear. So do the CDNA2-4
+  // and RDNA1/2 arithmetic and rounding cores; native RCP/RSQ/SQRT still quiet.
+  const bool quiet_snan =
+      LegacyRound || (Cdna && NativeMath) || !Rdna3 || (flags & RJ_ARITH_FP_IEEE_MODE);
   if constexpr (LegacyNative) {
     // Older host-double math did not flush inputs or unscaled results. Keep the
     // guest OMOD decision above, then evaluate that inherited raw-input model.
