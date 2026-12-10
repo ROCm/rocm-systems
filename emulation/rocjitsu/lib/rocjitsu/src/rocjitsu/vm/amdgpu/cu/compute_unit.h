@@ -310,6 +310,41 @@ public:
   /// @returns The selected slots whose wave issued an instruction.
   uint64_t run_issue_cycle(uint64_t selected_slots);
 
+  /// @brief Whether run_issue_cycle(0) would change nothing but the CU's
+  /// cycle count and its sleeping waves' remaining sleep.
+  /// @details So a clocked driver whose own state is idle may skip such
+  /// cycles with skip_idle_issue_cycles() instead of running them. It holds
+  /// when the CU's memory pipelines retain no work, no wave waits on GWS or
+  /// has GWS progress to publish, wave statistics are off, and no wave would
+  /// change state at the cycle's start:
+  ///
+  /// @code
+  ///   WAITCNT, wait satisfied           -> RUNNING          (not idle)
+  ///   ENDING, no counter outstanding    -> halt             (not idle)
+  ///   BARRIER, whole workgroup there    -> released         (not idle)
+  ///   EXPORT_WAIT, PARAM_WAIT           -> polled           (not idle)
+  ///   MEMORY_TRAP                       -> trap delivered   (not idle)
+  ///   GWS_WAIT                          -> polled           (not idle)
+  ///   RUNNING, sleeping, single-step    -> sleep cancelled  (not idle)
+  ///   RDNA3.5 FATAL_HALT set, not held  -> debug-halted     (not idle)
+  ///   anything else                     -> unchanged        (idle)
+  /// @endcode
+  ///
+  /// A wave waiting on a named or cluster barrier counts as idle: only another
+  /// wave's issue or the CP releases it. Nothing that only issuing changes can
+  /// change the result, so it keeps holding through the cycles a driver skips
+  /// until an event from outside the CU or the driver's own issue does. Such
+  /// events are a dispatch, a queue update, a debugger request, a memory
+  /// response or wait-counter decrement that makes a WAITCNT wave runnable, and
+  /// the CP releasing a cluster barrier.
+  bool issue_cycle_idle() const;
+
+  /// @brief Advance the CU as @p cycles calls of run_issue_cycle(0) would,
+  /// while issue_cycle_idle() holds.
+  /// @details Counts the cycles and burns each running wave's sleep over the
+  /// cycles it would have slept in, as those calls would; nothing else changes.
+  void skip_idle_issue_cycles(uint64_t cycles);
+
   /// @brief Receives each memory access the CU routes to a memory pipeline.
   /// @details A clocked driver times a memory access by what it touches: the
   /// lanes' addresses, the access size, and the pipeline it goes to. The CU
@@ -1844,6 +1879,9 @@ protected:
   void update_wf_states();
   void update_waiting_wfs();
   void poll_gws_waits();
+  /// @brief Whether @p wf waits at a plain workgroup barrier that every live
+  /// wave of its workgroup has reached, so update_waiting_wfs() releases it.
+  bool workgroup_barrier_releasable(const Wavefront &wf) const;
 
   /// @brief Whether issue_instruction() issued an instruction. One that issues
   /// and then fails, faults or halts the wave still issued.

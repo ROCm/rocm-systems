@@ -2479,6 +2479,39 @@ TEST(Rdna4LiteralOperandTest, SignedI64SignExtendsWithoutClaimingLiteral64Encodi
   }
 }
 
+TEST(Rdna4DecodeTest, SharedScalarOperandsKeepOpcodeAndInstanceIdentity) {
+  rdna4::Sop2InstLiteralMachineInst raw{};
+  raw.sdst = 3;
+  raw.ssrc0 = 255;
+  raw.ssrc1 = 4;
+  raw.simm32 = 42;
+  const auto *inst = reinterpret_cast<const rdna4::MachineInst *>(&raw);
+
+  ScopedIsaExecutionBackend model_scope{nullptr};
+  rdna4::SAddCoU32Sop2 model(inst);
+  EXPECT_EQ(model.execute, nullptr);
+
+  const auto &backend = rdna4::execution_backend();
+  ScopedIsaExecutionBackend exec_scope{&backend};
+  rdna4::SAddCoU32Sop2 add(inst);
+  raw.simm32 = 43;
+  rdna4::SSubCoU32Sop2 sub(inst);
+  EXPECT_EQ(add.mnemonic(), "s_add_co_u32");
+  EXPECT_EQ(sub.mnemonic(), "s_sub_co_u32");
+  EXPECT_EQ(add.amdgpu_operation(), amdgpu::Operation::S_ADD_CO_U32);
+  EXPECT_EQ(sub.amdgpu_operation(), amdgpu::Operation::S_SUB_CO_U32);
+  using Id = rdna4::InstructionExecutionId;
+  EXPECT_EQ(add.execute, backend.instruction_callbacks[static_cast<size_t>(Id::SAddCoU32Sop2)]);
+  EXPECT_EQ(sub.execute, backend.instruction_callbacks[static_cast<size_t>(Id::SSubCoU32Sop2)]);
+  EXPECT_NE(add.execute, sub.execute);
+  EXPECT_EQ(add.dst_operand(0), &add.sdst);
+  EXPECT_EQ(sub.dst_operand(1), &sub.scc);
+  ASSERT_EQ(add.src_operand(0), &add.ssrc0);
+  ASSERT_EQ(sub.src_operand(0), &sub.ssrc0);
+  EXPECT_EQ(add.src_operand(0)->encoding_value(), 42);
+  EXPECT_EQ(sub.src_operand(0)->encoding_value(), 43);
+}
+
 TEST(Rdna3DecodeTest, GlobalFlatAllOnesSaddrIsNull) {
   rdna3::FlatMachineInst encoding{};
   // Flat's primary decode ID includes three lower opcode/padding bits;
