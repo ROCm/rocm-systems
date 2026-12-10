@@ -356,3 +356,127 @@ TEST(ConversionBf16WidenGfx950, SubnormalInputFlushOnlyFollowsOutputControl) {
     }
   }
 }
+
+// MI455X (gfx1250) v_cvt_sr_pk_bf16_f32 witnesses from the gpu0 and corpus_8192 captures, each
+// {A, B, C seeds, MODE-derived flags, D}. NaNs keep their upper payload bits and are quieted
+// (0x7f800002 -> 0x7fc0, not the inherited 0x7fff); FP32 input denormals flush only when MODE
+// clears the FP32 input-denormal bit (MODE 0x000 vs 0x0f0); FP16_OVFL (MODE 0x8000f0) saturates the
+// finite 0x7f7fffff + 0x8000 addend to 0x7f7f but keeps +-Inf.
+TEST(ConversionBf16StochasticPackGfx1250, Mi455xWitnesses) {
+  const struct {
+    uint32_t a, b, c;
+    uint64_t policy;
+    uint32_t expected;
+  } cases[] = {
+      {0x7fc00001U, 0x7f800002U, 0, 0, 0x7fc07fc0U},
+      {0x007fffffU, 0x007fffffU, 0, 0, 0x007f007fU},
+      {0x007fffffU, 0x007fffffU, 0, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, 0},
+      {0, 0x7f7fffffU, 0x80000000U, 0, 0x7f800000U},
+      {0, 0x7f7fffffU, 0x80000000U, RJ_ARITH_FP16_OVFL, 0x7f7f0000U},
+      {0x7f800000U, 0xff800000U, 0, RJ_ARITH_FP16_OVFL, 0xff807f80U},
+  };
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t semantics : semantics_modes()) {
+      for (const auto &c : cases) {
+        SCOPED_TRACE(::testing::Message() << "cpu=" << cpu << " semantics=" << semantics
+                                          << " a=" << std::hex << c.a << " b=" << c.b);
+        Registers<4, 64> w32{}, w64{};
+        for (int lane = 0; lane < 64; ++lane) {
+          for (auto *r : {&w32, &w64}) {
+            r->v[1][lane] = c.a;
+            r->v[2][lane] = c.b;
+            r->v[3][lane] = c.c;
+          }
+        }
+        const uint64_t flags = cpu | semantics | c.policy;
+        const int expected_status = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                                        ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                                        : RJ_ARITH_SUCCESS;
+        ASSERT_EQ(rj_arith_v_cvt_sr_pk_bf16_f32_w32_gfx1250(flags, ~0U, 0, w32.v, w32.v + 1,
+                                                            w32.v + 2, w32.v + 3),
+                  expected_status);
+        ASSERT_EQ(rj_arith_v_cvt_sr_pk_bf16_f32_w64_gfx1250(flags, ~0ULL, 0, w64.v, w64.v + 1,
+                                                            w64.v + 2, w64.v + 3),
+                  expected_status);
+        if (expected_status != RJ_ARITH_SUCCESS) {
+          continue;
+        }
+        for (int lane = 0; lane < 64; ++lane) {
+          if (lane < 32) {
+            EXPECT_EQ(w32.v[0][lane], c.expected) << "w32 lane " << lane;
+          }
+          EXPECT_EQ(w64.v[0][lane], c.expected) << "w64 lane " << lane;
+        }
+      }
+    }
+  }
+}
+
+// The gfx1250 packed SR entry takes only FLUSH_INPUT_DENORMALS among guest FP controls, keeps
+// inactive lanes, and reads C before writing an aliased destination.
+TEST(ConversionBf16StochasticPackGfx1250, ControlsMaskAndAlias) {
+  Registers<3, 64> regs{};
+  for (int lane = 0; lane < 64; ++lane) {
+    regs.v[0][lane] = 0x3f800001U;
+    regs.v[1][lane] = 0x40000001U;
+    regs.v[2][lane] = 0xffffffffU;
+  }
+  const uint64_t strict = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+  EXPECT_EQ(rj_arith_v_cvt_sr_pk_bf16_f32_w32_gfx1250(strict | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                                                      ~0U, 0, regs.v + 2, regs.v, regs.v + 1,
+                                                      regs.v + 2),
+            RJ_ARITH_ERROR_INVALID_FLAGS);
+  // D aliases C; lane 1 is inactive. Each 0xffff addend carries the one-ULP tail into BF16 bit 0.
+  ASSERT_EQ(rj_arith_v_cvt_sr_pk_bf16_f32_w64_gfx1250(strict, ~2ULL, 0, regs.v + 2, regs.v,
+                                                      regs.v + 1, regs.v + 2),
+            RJ_ARITH_SUCCESS);
+  EXPECT_EQ(regs.v[2][0], 0x40013f81U);
+  EXPECT_EQ(regs.v[2][1], 0xffffffffU);
+  EXPECT_EQ(regs.v[2][63], 0x40013f81U);
+}
+
+// Every CPU level agrees with the per-half reference on special, subnormal and random operands
+// under each FLUSH_INPUT_DENORMALS / FP16_OVFL combination.
+TEST(ConversionBf16StochasticPackGfx1250, CpuLevelsMatchReference) {
+  const uint32_t edges[] = {0x00000001U, 0x80000001U, 0x007fffffU, 0x807fffffU,
+                            0x3f808000U, 0x7f7fffffU, 0xff7fffffU, 0x7f800001U,
+                            0x7fc01234U, 0xff800001U, 0x7f800000U, 0xff800000U,
+                            0x80000000U, 0,           0x3f807fffU, 0xffffffffU};
+  Registers<4, 64> input{};
+  uint32_t state = 0x12345678U;
+  for (int lane = 0; lane < 64; ++lane) {
+    state = state * 1664525U + 1013904223U;
+    input.v[1][lane] = lane < 16 ? edges[lane] : state;
+    state = state * 1664525U + 1013904223U;
+    input.v[2][lane] = lane < 16 ? edges[15 - lane] : state;
+    state = state * 1664525U + 1013904223U;
+    input.v[3][lane] = state;
+  }
+  auto reference = [](uint32_t raw, uint32_t seed, bool saturate, bool flush_in) {
+    if (saturate && (raw & 0x7fffffffU) == 0x7f800000U) {
+      return raw >> 16;
+    }
+    return narrow_reference(raw, seed, true, saturate, true, flush_in);
+  };
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t policy :
+         {uint64_t{0}, uint64_t(RJ_ARITH_FP_FLUSH_INPUT_DENORMALS), uint64_t(RJ_ARITH_FP16_OVFL),
+          uint64_t(RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP16_OVFL)}) {
+      SCOPED_TRACE(::testing::Message() << "cpu=" << cpu << " policy=" << policy);
+      auto regs = input;
+      ASSERT_EQ(rj_arith_v_cvt_sr_pk_bf16_f32_w64_gfx1250(
+                    cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | policy, ~0ULL, 0, regs.v,
+                    regs.v + 1, regs.v + 2, regs.v + 3),
+                RJ_ARITH_SUCCESS);
+      const bool saturate = policy & RJ_ARITH_FP16_OVFL;
+      const bool flush_in = policy & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+      for (int lane = 0; lane < 64; ++lane) {
+        const uint32_t seeds = input.v[3][lane];
+        const uint32_t expected =
+            reference(input.v[1][lane], seeds << 16, saturate, flush_in) |
+            (reference(input.v[2][lane], seeds & 0xffff0000U, saturate, flush_in) << 16);
+        EXPECT_EQ(regs.v[0][lane], expected) << "lane " << lane;
+      }
+    }
+  }
+}

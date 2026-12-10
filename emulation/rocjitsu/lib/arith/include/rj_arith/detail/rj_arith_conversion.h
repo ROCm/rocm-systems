@@ -1948,6 +1948,19 @@ int rj_arith_v_cvt_sr_f16_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uin
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b);
 
+// MI455X (gfx1250) packed stochastic BF16 narrowing: the low/high 16-bit addends of C round A and B
+// as in v_cvt_sr_bf16_f32_gfx950 (FLUSH_INPUT_DENORMALS, quieted NaNs keeping the upper payload
+// bits, FP16_OVFL finite saturation), except that +-infinity stays infinite under FP16_OVFL. Source
+// sign modifiers are ignored. Accepts bit_exact_strict; rejects bit_exact_strict_with_fp_status
+// with RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS (MI455X raises TRAPSTS that this entry does not model).
+// gfx1250 v_cvt_f32_bf16 and v_cvt_pk_bf16_f32 match the gfx950 entries above.
+int rj_arith_v_cvt_sr_pk_bf16_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                              uint32_t *const *d, const uint32_t *const *a,
+                                              const uint32_t *const *b, const uint32_t *const *c);
+int rj_arith_v_cvt_sr_pk_bf16_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                              uint32_t *const *d, const uint32_t *const *a,
+                                              const uint32_t *const *b, const uint32_t *const *c);
+
 // gfx942/gfx950 conversions: a low-half destination zero-extends into its VGPR;
 // HIGH_D preserves the low half. Conversions to FP16 additionally accept CVT_SDWA
 // for inherited scale-before-rounding arithmetic. Both support bit-exact

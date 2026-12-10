@@ -1910,7 +1910,15 @@ def gen_float16_conversion(ctx: ExecuteContext) -> str | None:
         or (not widen and not ctx.is_vop3)
     ):
         return None
-    api = 'rj_arith_' + name.lower() + ('_gfx950' if arch == 'cdna4' else '')
+    # MI455X BF16 widening and packed RNE narrowing match the MI350X models;
+    # packed SR differs only in keeping infinities under FP16_OVFL.
+    if arch == 'cdna4' or name in ('V_CVT_F32_BF16', 'V_CVT_PK_BF16_F32'):
+        suffix = '_gfx950'
+    elif name == 'V_CVT_SR_PK_BF16_F32':
+        suffix = '_gfx1250'
+    else:
+        suffix = ''
+    api = 'rj_arith_' + name.lower() + suffix
     selector = 'amdgpu::vop3_opsel(inst_)' if ctx.is_vop3 else '0u'
     mode = (
         f'({selector} & 1) ? RJ_ARITH_ALU_HIGH_A : 0u'
@@ -1947,7 +1955,7 @@ def gen_float16_conversion(ctx: ExecuteContext) -> str | None:
         source_operand = 'word_source'
         prefix = [f'  auto word_source = amdgpu::e32_word_operand({ctx.src_ops[0]});']
         mode = f'(amdgpu::e32_packed_vgpr_operand({ctx.src_ops[0]}) && ({ctx.src_ops[0]}.encoding_value() & 0x80)) ? RJ_ARITH_ALU_HIGH_A : 0u'
-    if widen and arch == 'cdna4':
+    if widen:
         lines = prefix + [
             '  uint64_t flags = amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), /*rdna3=*/true);',
             '  if (wf.fp16_ovfl()) { flags |= RJ_ARITH_FP16_OVFL; }',
@@ -1957,7 +1965,7 @@ def gen_float16_conversion(ctx: ExecuteContext) -> str | None:
             '  uint64_t flags = wf.cu().arithmetic_flags();',
             '  if (wf.fp16_ovfl()) flags |= RJ_ARITH_FP16_OVFL;',
         ]
-    if arch == 'cdna4' and name in ('V_CVT_PK_BF16_F32', 'V_CVT_SR_BF16_F32'):
+    if name in ('V_CVT_PK_BF16_F32', 'V_CVT_SR_BF16_F32', 'V_CVT_SR_PK_BF16_F32'):
         lines.append(
             '  if (!(wf.fp_denorm_mode_f32() & 1)) { flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS; }'
         )
