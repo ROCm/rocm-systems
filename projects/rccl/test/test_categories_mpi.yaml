@@ -288,7 +288,7 @@ test_categories:
       - "NCCL_LAUNCH_MODE=GROUP"
       - "RCCL_PAT_SHARED_QPS=0"
   quick_env_pat_rearch:
-    description: "PAT lazy connect on the rearch enqueue path. NCCL_ENQUEUE_REARCH_ENABLE is cached for the process lifetime, so it is set before launch; the quick tier runs the same tests on the legacy path."
+    description: "PAT lazy connect on the rearch enqueue path. NCCL_ENQUEUE_REARCH_ENABLE is cached for the process lifetime, so it is set before launch; the quick tier runs the same tests on the legacy path. RCCL_TEST_PAT_HOST_PER_RANK gives each rank its own host id, so a single-host launch still has one rank per node."
     test_patterns:
       - "PatLazyInitMPITest.*"
     exclude_windows: *mpi_exclude_windows
@@ -297,6 +297,7 @@ test_categories:
       - "NCCL_DEBUG=INFO"
       - "NCCL_LAUNCH_MODE=GROUP"
       - "NCCL_ENQUEUE_REARCH_ENABLE=1"
+      - "RCCL_TEST_PAT_HOST_PER_RANK=1"
   quick_env_profiler_kernelch:
     description: "KernelCh profiling from the per-communicator profiler thread, checked with a recorder plugin. RCCL settles which profiler plugin it uses on the first communicator in the process and never retries, so these run in a process of their own; the fixture points NCCL_PROFILER_PLUGIN at the recorder. DDA is disabled because DDA collectives raise no profiler events, and a full single-node communicator would take it for AllReduce."
     test_patterns:
