@@ -5962,6 +5962,13 @@ amdsmi_status_t amdsmi_get_clock_info(amdsmi_processor_handle processor_handle,
   info->min_clk = static_cast<uint32_t>(min_freq);
   info->clk_deep_sleep = static_cast<uint8_t>(sleep_state_freq);
 
+  // Only GFX has a lock state, from gpu_metrics v1.4+ (bit 0 is the instance
+  // current_gfxclk reports). Without it, report UINT8_MAX (unavailable).
+  info->clk_locked = UINT8_MAX;
+  if (clk_type == AMDSMI_CLK_TYPE_GFX && metrics.gfxclk_lock_status != UINT32_MAX) {
+    info->clk_locked = static_cast<uint8_t>(metrics.gfxclk_lock_status & 0x1);
+  }
+
   // gpu_metrics marks an unavailable clock with UINT16_MAX. Widen it to the uint32
   // marker the DF case returns, so every clk_type reports unavailable the same way.
   auto widen_unavailable = [](uint16_t clk) -> uint32_t {
