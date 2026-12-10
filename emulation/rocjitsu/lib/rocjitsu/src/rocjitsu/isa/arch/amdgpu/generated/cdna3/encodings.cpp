@@ -426,7 +426,7 @@ void Vop1::implicit_uses(RegisterSet &uses) const {
     for (int i = 0; i < num_dst_operands(); ++i) {
       if (const auto *dst = dst_operand(i)) {
         if (auto ref = dst->to_register_ref()) {
-          if (ref->cls == RegClass::VGPR) {
+          if (ref->cls == RegClass::VGPR || ref->cls == RegClass::ACC_VGPR) {
             uses.expand(*ref);
           }
         }

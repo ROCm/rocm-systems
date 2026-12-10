@@ -9932,7 +9932,8 @@ def _preserved_dst_codegen(*, uses_vgpr_msb_indexing: bool, supports_dpp: bool):
     """Bare CodeGenerator wired just enough to exercise the two implicit hooks."""
     codegen = object.__new__(CodeGenerator)
     codegen.isa_spec = SimpleNamespace(
-        profile=SimpleNamespace(uses_vgpr_msb_indexing=uses_vgpr_msb_indexing)
+        arch_name='cdna5',
+        profile=SimpleNamespace(uses_vgpr_msb_indexing=uses_vgpr_msb_indexing),
     )
     codegen._supports_vop_dpp_encoding = lambda enc_name: supports_dpp
     return codegen

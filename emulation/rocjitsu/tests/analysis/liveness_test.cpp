@@ -9060,6 +9060,13 @@ TEST(GeneratedInstDefUse, Vop1DppPartialMaskReadsFullWidthDestination) {
 constexpr uint32_t kVop2AddWord0Dpp = (0u << 31) | (1u << 25) | (5u << 17) | (3u << 9) | 250u;
 constexpr uint32_t kVop2AddWord0Sdwa = (0u << 31) | (1u << 25) | (5u << 17) | (3u << 9) | 249u;
 
+TEST(GeneratedInstDefUse, Cdna3AccumulatorDppPreservesDestination) {
+  auto inst = decode_cdna3({0x7e02a4fa, 0xff000002});
+  ASSERT_NE(inst, nullptr);
+  const InstDefUse use(*inst, 64);
+  EXPECT_TRUE(use.uses.contains({RegClass::ACC_VGPR, 1, 1}));
+}
+
 TEST(GeneratedInstDefUse, Vop2DppPartialRowMaskReadsDestination) {
   // DPP word1: row_mask[31:28]=0x7 (partial), bank_mask[27:24]=0xF, vsrc0[7:0]=2.
   auto inst = decode_cdna4({kVop2AddWord0Dpp, (0x7u << 28) | (0xFu << 24) | 2u});
