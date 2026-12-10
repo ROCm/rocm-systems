@@ -370,7 +370,7 @@ require their own qualification. Exact
 conditions are defined by [compiler qualification](../lib/rocjitsu/src/rocjitsu/code/patch/consan/lds_race.cpp)
 and [runtime admission](../lib/rocjitsu/src/rocjitsu/hooks/consan/hsa_plugin.cpp).
 
-On gfx942 and gfx950 wave64, gfx1201 wave32 and wave64, and gfx1250 wave32, the device-publication profile admits one returning
+On gfx942 and gfx950 wave64, gfx1100 and gfx1201 wave32 and wave64, and gfx1250 wave32, the device-publication profile admits one returning
 global U32 add of one at device scope in the entry block, within
 the original release, return-ready wait and acquire invalidate sequence. On
 gfx1201 the release uses a store wait and combined load/LDS drain. A single
@@ -384,6 +384,14 @@ can order the pair when every possible modifier is accounted for. An
 acquire-only gfx1250 control replaces the three-dword device writeback and one-dword
 LDS drain with four NOPs. Its load, store and XNACK waits remain in place.
 On gfx1201 the acquire-only control replaces the combined load/LDS drain with a NOP.
+On gfx1100 the returning `global_atomic_add_u32 ... glc` overwrites a literal
+zero vector offset and leaves the scalar address intact. Two e32 moves establish
+the zero offset and addend one. The original release waits for VS and LGKM. The
+acquire-only control replaces the LGKM drain with a NOP and keeps the VS wait,
+the VM return-ready wait and both cache invalidations (`buffer_gl1_inv` then
+`buffer_gl0_inv`). An earlier load or returning atomic into the address pair or
+either vector operand prevents qualification. The acquire-only form also requires
+that no earlier guest LGKM wait could have completed a preceding LDS writer.
 On gfx942 and gfx950 the returning `global_atomic_add ... sc0` overwrites its zero vector offset.
 The probe takes the token address from the unchanged scalar base after `s_waitcnt vmcnt(0)`.
 The acquire-only control removes both `buffer_wbl2 sc1` and the combined VM/LDS
