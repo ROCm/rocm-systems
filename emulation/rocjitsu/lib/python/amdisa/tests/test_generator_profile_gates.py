@@ -6833,7 +6833,13 @@ def test_generated_vop3_compare_dpp_masks_scalar_or_exec_destination(
             vop3, 'VCmpxClassF32Vop3', 'VCmpxClassF64Vop3'
         )
         assert cmpx_class_body.count('commit_result') >= 2
-        assert cmpx_class_body.count('wf.set_exec(final_result);') == 1
+        if arch == 'gfx1250':
+            assert cmpx_class_body.count('wf.set_exec(final_result);') == 1
+        else:
+            assert 'execute_dpp_class<32>' in cmp_class_body
+            assert 'execute_dpp_class<32>' in cmpx_class_body
+            assert 'wf.set_exec(result);' in cmpx_class_body
+            assert 'wf.set_exec(raw_result);' in cmpx_class_body
 
     assert (
         'inline void execute_v_cmp_eq_u32_vop3' not in execute_shared_path.read_text()
@@ -10776,6 +10782,74 @@ def test_generated_rdna1_fp32_mac_mad_uses_gfx1010_and_leaves_cdna_guarded(
             assert re.search(rf'\b{expected_stem}_w64\b', cdna_body)
             assert '_gfx1010' not in cdna_body
             assert 'UnsupportedOperandValue' in cdna_body
+
+
+def test_older_rdna_native_dpp_routes_apply_bound_ctrl_to_inactive_sources():
+    generated = (
+        Path(__file__).resolve().parents[3]
+        / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated'
+    )
+
+    def evaluate(condition: str, opcode: int) -> bool:
+        expression = (
+            condition.replace('inst_.op', str(opcode))
+            .replace('&&', ' and ')
+            .replace('||', ' or ')
+            .replace('true', 'True')
+            .replace('false', 'False')
+        )
+        return eval(expression, {'__builtins__': {}})
+
+    routed_total = 0
+    for arch in ('rdna1', 'rdna2'):
+        root = generated / arch
+        opcodes = dict(
+            re.findall(
+                r'inline constexpr uint16_t k(\w+) = (\d+);',
+                (root / 'opcodes.h').read_text(),
+            )
+        )
+        encodings = (root / 'encodings.h').read_text()
+        routed: dict[str, list[str]] = {}
+        for source in root.glob('*_exec.cpp'):
+            text = source.read_text()
+            for match in re.finditer(
+                r'void (\w+?(Vop1|Vop2|Vopc))::execute(?:_modifier)?_impl\(', text
+            ):
+                body = _generated_function_body(text, match.group(0))
+                # execute_dpp_sqrt_f32 decodes the native DPP route itself.
+                if 'decode_native_dpp' in body or 'execute_dpp_sqrt_f32' in body:
+                    routed.setdefault(match.group(2), []).append(match.group(1))
+        profile_default = _profile_for_arch(
+            arch
+        ).dpp_bound_ctrl_applies_to_inactive_sources
+        for encoding in ('Vop1', 'Vop2', 'Vopc'):
+            condition = re.search(
+                r'modifiers\.inactive_uses_bound_ctrl = ([^;]+);',
+                _generated_class_body(encodings, encoding),
+            ).group(1)
+            names = sorted(set(routed.get(encoding, [])))
+            routed_total += len(names)
+            if profile_default:
+                assert condition == 'true', (arch, encoding, condition)
+                continue
+            for name in names:
+                assert evaluate(condition, int(opcodes[name])), (arch, name)
+            # Opcodes outside the native route keep the profile default.
+            routed_opcodes = {int(opcodes[name]) for name in names}
+            others = [
+                int(value)
+                for name, value in opcodes.items()
+                if name.endswith(encoding) and int(value) not in routed_opcodes
+            ]
+            assert others
+            for opcode in others:
+                assert evaluate(condition, opcode) == profile_default, (
+                    arch,
+                    encoding,
+                    opcode,
+                )
+    assert routed_total
 
 
 def test_rdna2_dot2_f32_f16_routes_to_gfx1030_exact_entries():

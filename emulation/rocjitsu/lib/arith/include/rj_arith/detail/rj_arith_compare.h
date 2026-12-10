@@ -14,6 +14,30 @@
 extern "C" {
 #endif
 
+// GFX10 VOPC SDWA selects BYTE_0..BYTE_3, WORD_0, WORD_1 or DWORD
+// (0..6) from each original word. SEXT applies before FP ABS/NEG on A;
+// B is the integer class mask and ignores its encoded FP sign modifiers.
+// CLASS and CMPX_CLASS return the same full predicate mask, silently, in
+// all supported semantics. Empty EXEC writes zero and permits null inputs.
+// A writable result is required and may alias either source. Invalid controls
+// (including the unencoded CLAMP) leave the result unchanged.
+constexpr uint32_t RJ_ARITH_CMP_SDWA_SEL_A_SHIFT = 16;
+constexpr uint32_t RJ_ARITH_CMP_SDWA_SEL_B_SHIFT = 19;
+constexpr uint32_t RJ_ARITH_CMP_SDWA_SEXT_A = 1u << 22;
+constexpr uint32_t RJ_ARITH_CMP_SDWA_SEXT_B = 1u << 23;
+int rj_arith_v_cmp_class_sdwa_f16_w32_gfx10(uint64_t flags, uint32_t exec, uint64_t modifiers,
+                                            uint32_t *result, const uint32_t *const *a,
+                                            const uint32_t *const *b);
+int rj_arith_v_cmp_class_sdwa_f16_w64_gfx10(uint64_t flags, uint64_t exec, uint64_t modifiers,
+                                            uint64_t *result, const uint32_t *const *a,
+                                            const uint32_t *const *b);
+int rj_arith_v_cmp_class_sdwa_f32_w32_gfx10(uint64_t flags, uint32_t exec, uint64_t modifiers,
+                                            uint32_t *result, const uint32_t *const *a,
+                                            const uint32_t *const *b);
+int rj_arith_v_cmp_class_sdwa_f32_w64_gfx10(uint64_t flags, uint64_t exec, uint64_t modifiers,
+                                            uint64_t *result, const uint32_t *const *a,
+                                            const uint32_t *const *b);
+
 // Floating comparisons write a scalar condition mask (CMP) or replacement EXEC mask (CMPX) to d.
 // Inactive bits are zero, including for empty EXEC; d must always be writable and may alias any
 // input word. Zero EXEC permits null VGPR pointers. Errors leave d unchanged. A/B use one VGPR for
@@ -1577,20 +1601,23 @@ constexpr uint32_t RJ_ARITH_CLASS_POS_SUBNORMAL = 1U << 7;
 constexpr uint32_t RJ_ARITH_CLASS_POS_NORMAL = 1U << 8;
 constexpr uint32_t RJ_ARITH_CLASS_POS_INF = 1U << 9;
 
-// Classify A's raw encoding and test the corresponding bit of B's class mask. CMP writes a scalar
-// condition mask to d; CMPX writes the replacement EXEC mask to d. Inactive bits are zero,
-// including for zero EXEC. d must always be writable and may alias any input word; all inputs are
-// read before that write. Zero EXEC permits null VGPR pointers. Errors leave d unchanged. A uses
-// one VGPR for FP16/FP32 or a low/high pair for FP64; B uses one VGPR. Supports ABS_A/NEG_A. FP16
-// also supports HIGH_A and HIGH_B, selecting source halves. Only B's low ten selected bits matter.
-// Signaling NaNs are not quieted. FP16/FP32 support DPP8/DPP16 on A before modifiers and half
-// selection; B stays in its lane and filtered result bits are zero. FP64 rejects DPP. Supports
-// loose and bit-exact semantics, independently of denormal controls and guest IEEE mode. CLAMP is
-// accepted and ignored. Host FP controls are never changed; arithmetic may raise sticky host flags.
-// Unsuffixed APIs reject bit_exact_strict_with_fp_status pending qualification of CLASS FP status.
-// This also applies to the gfx908/gfx90a/gfx1010/gfx1030/gfx1150 adapters. Gfx12
-// bit_exact_strict_with_fp_status succeeds without FP status: observed gfx1201 CLASS does not raise
-// flags, including for signaling NaNs.
+// Classify A's raw encoding and test the corresponding bit of B's class mask.
+// CMP writes a scalar condition mask to d; CMPX writes the replacement EXEC
+// mask to d. Inactive bits are zero, including for zero EXEC. d must always be
+// writable and may alias any input word; all inputs are read before that write.
+// Zero EXEC permits null VGPR pointers. Errors leave d unchanged.
+// A uses one VGPR for FP16/FP32 or a low/high pair for FP64; B uses one VGPR.
+// Supports ABS_A/NEG_A. FP16 also supports HIGH_A and HIGH_B, selecting source
+// halves. Only B's low ten selected bits matter. Signaling NaNs are not quieted.
+// FP16/FP32 support DPP8/DPP16 on A before modifiers and half selection;
+// B stays in its lane and filtered result bits are zero. FP64 rejects DPP.
+// Supports loose and bit-exact semantics, independently of denormal
+// controls and guest IEEE mode. CLAMP is accepted and ignored.
+// Host FP controls are never changed; arithmetic may raise sticky host flags.
+// Ordinary RDNA CLASS and the supported DPP forms select the _gfx12 raw-bit classifier.
+// GFX10 SDWA selects the _sdwa_*_gfx10 entry points above. CMP_CLASS and CMPX_CLASS
+// preserve all sticky causes, including for signaling NaNs. CDNA selects the unsuffixed
+// classifier and retains its explicit reporting refusal.
 int rj_arith_v_cmp_class_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *d, const uint32_t *const *a, const uint32_t *const *b);
 int rj_arith_v_cmp_class_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,

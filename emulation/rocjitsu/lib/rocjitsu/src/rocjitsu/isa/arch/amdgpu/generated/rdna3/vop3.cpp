@@ -8102,6 +8102,12 @@ VDot2F16F16Vop3::VDot2F16F16Vop3(const MachineInst *inst)
     dpp_bound_ctrl_ = dp->bound_ctrl;
     dpp_fi_ = dp->fi;
   }
+  if (has_encoded_dpp() || has_encoded_dpp8()) {
+    if (src2.is_vgpr()) {
+      src2.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 2));
+    }
+    vdst.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 3));
+  }
   set_amdgpu_operation(amdgpu::Operation::V_DOT2_F16_F16);
 }
 
@@ -8179,6 +8185,12 @@ VDot2Bf16Bf16Vop3::VDot2Bf16Bf16Vop3(const MachineInst *inst)
     dpp_bank_mask_ = dp->bank_mask;
     dpp_bound_ctrl_ = dp->bound_ctrl;
     dpp_fi_ = dp->fi;
+  }
+  if (has_encoded_dpp() || has_encoded_dpp8()) {
+    if (src2.is_vgpr()) {
+      src2.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 2));
+    }
+    vdst.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 3));
   }
   src2.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::BF16);
   set_amdgpu_operation(amdgpu::Operation::V_DOT2_BF16_BF16);
@@ -12335,6 +12347,12 @@ VCmpClassF16Vop3::VCmpClassF16Vop3(const MachineInst *inst)
     dpp_fi_ = dp->fi;
   }
   vdst.set_wave_mask();
+  if ((has_encoded_dpp() || has_encoded_dpp8()) && src0.is_vgpr()) {
+    src0.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 0));
+  }
+  if ((has_encoded_dpp() || has_encoded_dpp8()) && src1.is_vgpr()) {
+    src1.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 1));
+  }
   set_amdgpu_operation(amdgpu::Operation::V_CMP_CLASS_F16);
 }
 
@@ -14973,6 +14991,12 @@ VCmpxClassF16Vop3::VCmpxClassF16Vop3(const MachineInst *inst)
   }
   sdst_exec.apply_fieldless_caps(false, false, false);
   vdst.set_wave_mask();
+  if ((has_encoded_dpp() || has_encoded_dpp8()) && src0.is_vgpr()) {
+    src0.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 0));
+  }
+  if ((has_encoded_dpp() || has_encoded_dpp8()) && src1.is_vgpr()) {
+    src1.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 1));
+  }
   flags_ |= WRITES_EXEC;
   set_amdgpu_operation(amdgpu::Operation::V_CMPX_CLASS_F16);
 }
