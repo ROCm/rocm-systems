@@ -24,7 +24,6 @@ THE SOFTWARE.
 #include "rocdecode_api_negative_tests.h"
 #include <cstdint>
 #include <cstdio>
-#include <fstream>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -621,16 +620,18 @@ int RocDecodeApiNegativeTests::TestMalformedBitstreamFiles() {
 
     int result = EXIT_SUCCESS;
     for (const auto &file : files) {
-        // Written to the working directory. std::filesystem is avoided: with it, the MinGW-built test failed to
-        // start on the Windows CI with STATUS_ENTRYPOINT_NOT_FOUND.
+        std::cout << "info: Probing " << file.name << std::endl;
+        // Written to the working directory with C stdio. The MinGW-built test on the Windows CI failed to start with
+        // std::filesystem (STATUS_ENTRYPOINT_NOT_FOUND), so C++ library file I/O is avoided.
         std::string path = std::string("rocdecode_negative_test_") + file.name + ".ivf";
-        {
-            std::ofstream out(path, std::ios::binary);
-            out.write(reinterpret_cast<const char *>(file.bytes.data()), file.bytes.size());
-            if (!out) {
-                std::cerr << "Failed to write " << path << std::endl;
-                return EXIT_FAILURE;
-            }
+        FILE *out = fopen(path.c_str(), "wb");
+        bool written = out && fwrite(file.bytes.data(), 1, file.bytes.size(), out) == file.bytes.size();
+        if (out && fclose(out) != 0) {
+            written = false;
+        }
+        if (!written) {
+            std::cerr << "Failed to write " << path << std::endl;
+            return EXIT_FAILURE;
         }
         RocdecBitstreamReader bs_reader_handle = nullptr;
         rocDecVideoCodec codec = rocDecVideoCodec_NumCodecs;
