@@ -8713,7 +8713,7 @@ TEST(GeneratedInstDefUse, DppBoundCtrlOneEdgeCrossingDoesNotReadDestination) {
   EXPECT_FALSE(idu.uses.contains({RegClass::VGPR, 5, 1}));
 }
 
-TEST(GeneratedInstDefUse, DppBoundCtrlZeroRotateDoesNotReadDestination) {
+TEST(GeneratedInstDefUse, DppBoundCtrlZeroRotateReadsDestination) {
   // row_ror:1 never goes OOB, but on CDNA3 and CDNA4 bound_ctrl=0 with dpp_fi=0
   // preserves vdst when reading inactive EXEC source lanes.
   auto cdna3_inst = decode_cdna3({kVop1MovWord0Dpp, kDppFullMasks | kDppCtrlRowRor1 | 2u});
@@ -8727,7 +8727,7 @@ TEST(GeneratedInstDefUse, DppBoundCtrlZeroRotateDoesNotReadDestination) {
   EXPECT_TRUE(InstDefUse(*cdna4_inst, 64).uses.contains({RegClass::VGPR, 5, 1}));
 }
 
-TEST(GeneratedInstDefUse, DppBoundCtrlZeroBroadcastDoesNotReadDestination) {
+TEST(GeneratedInstDefUse, DppBoundCtrlZeroBroadcastReadsDestination) {
   for (uint32_t control : {0x142u, 0x143u}) {
     SCOPED_TRACE(control);
     auto cdna3_inst = decode_cdna3({kVop1MovWord0Dpp, kDppFullMasks | (control << 8) | 2u});

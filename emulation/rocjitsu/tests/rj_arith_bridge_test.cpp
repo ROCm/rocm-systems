@@ -21141,6 +21141,77 @@ TEST(ArithBridgeTest, CdnaDppInactiveSourceFollowsBoundCtrl) {
   }
 }
 
+// VOP2 keeps its own DPP defaults: v_add_u32_dpp v0, v1, v2 row_shr:1 with only
+// lane 49 active reads inactive lane 48 (v1 = 5). Reading it would give 6.
+TEST(ArithBridgeTest, CdnaVop2DppInactiveSourceFollowsBoundCtrl) {
+  for (auto arch :
+       {rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    for (uint32_t bound_ctrl : {0u, 1u}) {
+      ArithmeticPolicy policy{};
+      policy.semantics = ArithmeticSemantics::BitExactStrict;
+      BridgeFixture f(arch, 64, policy);
+      ASSERT_NE(f.wave, nullptr);
+      f.wave->set_exec(1ULL << 49);
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        f.cu->write_vgpr(f.base(), lane, 0xa5a55a5aU);
+        f.cu->write_vgpr(f.base() + 1, lane, 0x100U);
+        f.cu->write_vgpr(f.base() + 2, lane, 0x1000U);
+      }
+      f.cu->write_vgpr(f.base() + 1, 48, 5U);
+      f.cu->write_vgpr(f.base() + 2, 49, 1U);
+      const uint32_t first =
+          arch == rocjitsu::IsaFamily::Cdna2
+              ? cdna2::build_vop2(cdna2::kVAddU32Vop2, {.src0 = SRC_DPP, .vsrc1 = 2, .vdst = 0})[0]
+          : arch == rocjitsu::IsaFamily::Cdna3
+              ? cdna3::build_vop2(cdna3::kVAddU32Vop2, {.src0 = SRC_DPP, .vsrc1 = 2, .vdst = 0})[0]
+              : cdna4::build_vop2(cdna4::kVAddU32Vop2, {.src0 = SRC_DPP, .vsrc1 = 2, .vdst = 0})[0];
+      const std::array<uint32_t, 2> words{first, 1U | (amdgpu::dpp::ROW_SHR1 << 8) |
+                                                     (bound_ctrl << 19) | (0xffU << 24)};
+      auto instruction = f.decoder->decode_window(words);
+      ASSERT_TRUE(instruction.succeeded());
+      ASSERT_TRUE(f.cu->execute_instruction(instruction.value().get(), *f.wave).succeeded());
+      EXPECT_EQ(f.cu->read_vgpr(f.base(), 49), bound_ctrl ? 1U : 0xa5a55a5aU)
+          << arch << " bc=" << bound_ctrl;
+      EXPECT_EQ(f.cu->read_vgpr(f.base(), 48), 0xa5a55a5aU) << arch << " bc=" << bound_ctrl;
+    }
+  }
+}
+
+// MI210 and MI300A apply the same rule to row_newbcast: v_cvt_f16_f32_dpp v0, v1
+// row_newbcast:0, full masks, EXEC=0x2, v1[0] = -1.0 keeps v0[1] with
+// BOUND_CTRL=0 and writes 0 with BOUND_CTRL=1 (reading lane 0 would give 0xbc00).
+TEST(ArithBridgeTest, CdnaDppRowNewbcastInactiveSourceFollowsBoundCtrl) {
+  for (auto arch : {rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3}) {
+    for (uint32_t bound_ctrl : {0u, 1u}) {
+      ArithmeticPolicy policy{};
+      // CDNA2 float DPP is not qualified for mode 2; the routing is the same in mode 1.
+      policy.semantics = arch == rocjitsu::IsaFamily::Cdna2
+                             ? ArithmeticSemantics::BitExactBestEffort
+                             : ArithmeticSemantics::BitExactStrict;
+      BridgeFixture f(arch, 64, policy);
+      ASSERT_NE(f.wave, nullptr);
+      f.wave->set_exec(0x2);
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        f.cu->write_vgpr(f.base(), lane, 0xa5a55a5aU);
+        f.cu->write_vgpr(f.base() + 1, lane, 0x40000000U); // 2.0f
+      }
+      f.cu->write_vgpr(f.base() + 1, 0, 0xbf800000U); // -1.0f
+      const uint32_t first =
+          arch == rocjitsu::IsaFamily::Cdna2
+              ? cdna2::build_vop1(cdna2::kVCvtF16F32Vop1, {.src0 = SRC_DPP, .vdst = 0})[0]
+              : cdna3::build_vop1(cdna3::kVCvtF16F32Vop1, {.src0 = SRC_DPP, .vdst = 0})[0];
+      const std::array<uint32_t, 2> words{first, 1U | (amdgpu::dpp::ROW_SHARE_BASE << 8) |
+                                                     (bound_ctrl << 19) | (0xffU << 24)};
+      auto instruction = f.decoder->decode_window(words);
+      ASSERT_TRUE(instruction.succeeded());
+      ASSERT_TRUE(f.cu->execute_instruction(instruction.value().get(), *f.wave).succeeded());
+      EXPECT_EQ(f.cu->read_vgpr(f.base(), 1), bound_ctrl ? 0U : 0xa5a55a5aU)
+          << arch << " bc=" << bound_ctrl;
+      EXPECT_EQ(f.cu->read_vgpr(f.base(), 0), 0xa5a55a5aU) << arch << " bc=" << bound_ctrl;
+    }
+  }
+}
+
 TEST(ArithBridgeTest, Gfx1251DivisionDppStillPublishesScalarState) {
   for (bool scale : {false, true}) {
     BridgeFixture f(rocjitsu::IsaFamily::Cdna5);
