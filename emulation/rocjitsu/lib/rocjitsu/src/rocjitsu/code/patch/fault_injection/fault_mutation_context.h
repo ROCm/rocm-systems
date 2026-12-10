@@ -78,8 +78,9 @@ class FaultBarrierInventory;
 class DropBarrierSelection;
 class LdsInventory;
 class LdsSelection;
-class AtomicInventory;
-class AtomicSelection;
+namespace fault_mutation_detail {
+class AtomicSourceRecord;
+}
 class OrdinaryAcquireInventory;
 class OrdinaryAcquireSelection;
 
@@ -138,13 +139,7 @@ private:
                                                              const LdsSelection &,
                                                              std::optional<uint32_t>,
                                                              FaultMutationError &);
-  friend FailureOr<AtomicInventory> discover_atomic_wrong_address(const FaultMutationContext &,
-                                                                  std::string_view,
-                                                                  FaultMutationError &);
-  friend FailureOr<struct AtomicResult> apply_atomic_wrong_address(const FaultMutationContext &,
-                                                                   const AtomicSelection &,
-                                                                   std::optional<uint32_t>,
-                                                                   FaultMutationError &);
+  friend class fault_mutation_detail::AtomicSourceRecord;
   friend FailureOr<OrdinaryAcquireInventory>
   discover_ordinary_acquires(const FaultMutationContext &, std::string_view, FaultMutationError &);
   friend FailureOr<struct OrdinaryWrongAddressResult>
