@@ -93,6 +93,9 @@ bool is_rocprofiler_metrics_path_set() {
 }
 
 rdc_status_t rdc_module_init(uint64_t /*flags*/) {
+  // Before the first getenv(): the first handle's init below adds variables with setenv(), which
+  // can move the environment array that a getenv() on another thread is reading.
+  std::lock_guard<std::mutex> lock(rocp_mutex);
   if (is_rocp_disabled()) {
     // rocprofiler does NOT work in gtest.
     // GTest starts up multiple instances of the program under test,
@@ -105,7 +108,6 @@ rdc_status_t rdc_module_init(uint64_t /*flags*/) {
     return RDC_ST_DISABLED_MODULE;
   }
 
-  std::lock_guard<std::mutex> lock(rocp_mutex);
   if (rocp_users > 0) {
     // Another handle runs, and the AMD SMI session its profiler listed the GPUs in is open.
     rocp_users++;
