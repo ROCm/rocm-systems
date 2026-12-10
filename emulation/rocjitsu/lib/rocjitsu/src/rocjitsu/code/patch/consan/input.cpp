@@ -677,9 +677,10 @@ Result qualify_publication(const BasicBlock &block, InputProgram &program, Input
     constexpr auto store = build_sopp(kSWaitStorecntSopp);
     constexpr auto ds = build_sopp(kSWaitDscntSopp);
     constexpr auto nop = build_sopp(kSNopSopp);
+    const bool gfx1201 = program.target->id == 1201;
     int start = -3;
     bool release = false;
-    if (program.target->id == 1201) {
+    if (gfx1201) {
       release = matches(-1, build_sopp(rdna4::kSWaitLoadcntDscntSopp));
       if ((!release && !matches(-1, nop)) || !matches(-2, store))
         return fail();
@@ -708,18 +709,21 @@ Result qualify_publication(const BasicBlock &block, InputProgram &program, Input
                                                                .vaddr = address})) ||
         !matches(1, load) || !matches(2, build_vglobal(kGlobalInvVglobal, cache)))
       return fail();
-    program.publication.emplace().atomic_offset = inst.src_loc();
-    program.publication->version = kPublicationOutcomeProofVersion;
     const IsaFamily arch = program.target->arch;
     const std::span<const Instruction *const> addend_prefix =
         std::span(sequence).first(index - static_cast<size_t>(-start));
     RegisterSet addend_registers;
     addend_registers.expand({RegClass::VGPR, addend, 1});
-    program.publication->addend_proven =
-        prove_publication_registers_ready(addend_prefix, addend_registers, arch,
-                                          program.wave_size) &&
-        (arch != IsaFamily::Cdna5 ||
-         prove_publication_wmma_spacing(addend_prefix, addend_registers));
+    const bool addend_proven = prove_publication_registers_ready(addend_prefix, addend_registers,
+                                                                 arch, program.wave_size) &&
+                               (arch != IsaFamily::Cdna5 ||
+                                prove_publication_wmma_spacing(addend_prefix, addend_registers));
+    if (gfx1201 && !addend_proven)
+      return reject(error, InputErrorCode::UnsupportedSynchronization,
+                    "cannot prove publication addend is one before the atomic", inst.src_loc());
+    program.publication.emplace().atomic_offset = inst.src_loc();
+    program.publication->version = kPublicationOutcomeProofVersion;
+    program.publication->addend_proven = addend_proven;
     // The probe can itself drain DS before copying the address and return.
     // Establish that earlier writers have completed by the original RMW.
     RegisterSet outcome_registers;

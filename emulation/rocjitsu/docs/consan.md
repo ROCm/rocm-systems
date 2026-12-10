@@ -644,10 +644,12 @@ operations. An aligned four-byte token with unique transitions 0→1 and 1→2
 can order the pair when every possible modifier is accounted for and the
 original addend move is safe from outstanding memory results and overlapping
 gfx1250 WMMA operands. An earlier load that could overwrite the addend needs
-an original completion wait before the move. For the admitted gfx1250 F16 WMMA,
+a completion wait in the original code before the move. Preparation rejects a
+gfx1201 entry if it cannot prove the addend. For the admitted gfx1250 F16 WMMA,
 preparation credits four adjacent canonical `v_nop` instructions after the
-WMMA as proof of spacing for an overlapping move. If the addend remains
-unproven, replay leaves the dependent pair unresolved.
+WMMA as proof of spacing for an overlapping move. On gfx1250, preparation
+allows capture with an unproven addend and replay leaves the dependent pair
+unresolved.
 
 An acquire-only gfx1250 control replaces the three-dword device writeback
 and one-dword LDS drain with four NOPs. Its load, store and XNACK waits remain
