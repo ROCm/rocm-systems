@@ -1907,7 +1907,7 @@ int rj_arith_v_cvt_sr_pk_f16_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_
 // MI350X (gfx950) BF16/FP16 conversion entry points:
 // - v_cvt_f32_bf16_gfx950 honors HIGH_A, ABS_A, NEG_A, VOP3 CDNA-gated OMOD (while CVT_SDWA
 //   ignores OMOD across all guest MODE presets), CLAMP to [0, 1] (with MODE.DX10_CLAMP NaN
-//   handling), input/output denormal flushing, and unconditional sNaN quieting, raising no
+//   handling), output (not input) denormal flushing, and unconditional sNaN quieting, raising no
 //   architectural TRAPSTS and accepting bit_exact_strict and bit_exact_strict_with_fp_status.
 // - v_cvt_{pk,sr}_bf16_f32_gfx950 honor FLUSH_INPUT_DENORMALS and quiet sNaNs while preserving
 //   upper payload bits; SR saturates +-infinity to +-max finite under FP16_OVFL.

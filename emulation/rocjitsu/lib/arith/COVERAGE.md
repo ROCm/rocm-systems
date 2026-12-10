@@ -444,8 +444,8 @@ and AVX-512 share this model. Loose and `bit_exact_best_effort` support it;
 `bit_exact_strict` and `bit_exact_strict_with_fp_status` reject this unqualified
 encoding policy on the unsuffixed entry points. `_gfx950` BF16 widening
 (`v_cvt_f32_bf16_gfx950`) instead ignores SDWA `OMOD` across all guest `MODE`
-presets while honoring source modifiers, `CLAMP`, denormal flushing, and `sNaN`
-quieting across scalar, AVX2, and AVX-512, raising no architectural `TRAPSTS`
+presets while honoring source modifiers, `CLAMP`, output denormal flushing (not
+input flushing), and `sNaN` quieting across scalar, AVX2, and AVX-512, raising no architectural `TRAPSTS`
 and accepting both `bit_exact_strict` and `bit_exact_strict_with_fp_status`
 (whereas narrowing `v_cvt_{pk,sr}_{bf16,f16}_f32_gfx950` raise `TRAPSTS` and
 reject `bit_exact_strict_with_fp_status`). Ordinary widening retains its
