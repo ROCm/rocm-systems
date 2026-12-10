@@ -97,12 +97,32 @@ class Registry(unittest.TestCase):
         self.assertIn("matrix.suite == 'c10d_nccl' && 'pytorch-c10d' || "
                       "format('pytorch-{0}', matrix.suite) }}-results-", text)
 
+    def smoke_tier_suites(self):
+        return sorted(s.name for s in tp.SUITES.values() if s.smoke_tests is not None)
+
+    def test_workflow_smoke_scope_runs_the_suites_with_a_smoke_tier(self):
+        m = re.search(r"inputs\.test_scope == 'all' && '\[[^']*\]' \|\| '(\[[^']*\])'",
+                      WORKFLOW.read_text())
+        self.assertIsNotNone(m, "matrix expression not found in workflow")
+        self.assertEqual(sorted(json.loads(m.group(1))), self.smoke_tier_suites())
+
     def test_workflow_gives_suites_without_a_smoke_tier_the_full_time_limit(self):
         # They run in full under the smoke scope too.
-        no_smoke = {s.name for s in tp.SUITES.values() if s.smoke_tests is None}
-        self.assertEqual(no_smoke, set(tp.SUITES) - {"c10d_nccl"})
-        self.assertIn("(inputs.test_scope == 'all' || matrix.suite != 'c10d_nccl') && 150",
-                      WORKFLOW.read_text())
+        m = re.search(r"inputs\.test_scope == 'all' \|\| !contains\(fromJSON\('(\[[^']*\])'\), "
+                      r"matrix\.suite\)\) && 150", WORKFLOW.read_text())
+        self.assertIsNotNone(m, "timeout expression not found in workflow")
+        self.assertEqual(sorted(json.loads(m.group(1))), self.smoke_tier_suites())
+
+    def test_smoke_tiers_are_unique_known_good_tests_in_the_suite(self):
+        for s in tp.SUITES.values():
+            if s.smoke_tests is None:
+                continue
+            self.assertEqual(len(s.smoke_tests), len(set(s.smoke_tests)), s.name)
+            self.assertLessEqual(set(map(tp.target_file, s.targets_for("smoke"))),
+                                 set(s.files), s.name)
+            with open(SCRIPTS / s.known_failures_file) as f:
+                known = {k.rsplit(".", 1)[-1] for k in json.load(f)["tests"]}
+            self.assertFalse(set(s.smoke_tests) & known, s.name)
 
     def test_workflow_does_not_share_host_ipc(self):
         text = "\n".join(line for line in WORKFLOW.read_text().splitlines()

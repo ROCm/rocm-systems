@@ -38,7 +38,7 @@ on:
       artifact_run_id:
         type: string
       test_scope:
-        description: 'smoke (c10d_nccl smoke tier only) or all (every suite, full)'
+        description: 'smoke (the c10d_nccl and c10d_nccl2 smoke tiers) or all (every suite, full)'
         type: string
         default: 'smoke'
       suites:
@@ -67,11 +67,11 @@ jobs:
       fail-fast: false
       matrix:
         # Suites are defined in SUITES in test_pytorch_c10d.py. The nightly
-        # (smoke) runs only the c10d_nccl smoke tier; the weekly (all) run adds
-        # the suites PyTorch's own CI found RCCL bugs in: c10d_nccl2,
-        # symmetric_memory and fsdp_dtensor. Each suite is its own job, with
-        # its own time limit.
-        suite: ${{ fromJSON(inputs.suites != '' && inputs.suites || (inputs.test_scope == 'all' && '["c10d_nccl","c10d_nccl2","symmetric_memory","fsdp_dtensor"]' || '["c10d_nccl"]')) }}
+        # (smoke) runs the suites with a smoke tier, c10d_nccl and
+        # c10d_nccl2; the weekly (all) run adds the other suites PyTorch's own
+        # CI found RCCL bugs in: symmetric_memory and fsdp_dtensor. Each suite
+        # is its own job, with its own time limit.
+        suite: ${{ fromJSON(inputs.suites != '' && inputs.suites || (inputs.test_scope == 'all' && '["c10d_nccl","c10d_nccl2","symmetric_memory","fsdp_dtensor"]' || '["c10d_nccl","c10d_nccl2"]')) }}
     container:
       image: ghcr.io/rocm/no_rocm_image_ubuntu24_04@sha256:4150afe4759d14822f0e3f8930e1124f26e11f68b5c7b91ec9a02b20b1ebbb98
       # A private IPC namespace with PyTorch CI's 10 GiB /dev/shm, not
@@ -146,9 +146,9 @@ jobs:
         # reports a timeout instead of results. Whole-job times of full runs
         # on MI300X: fsdp_dtensor 55-56 min, c10d_nccl2 40-41 min and
         # symmetric_memory 21-22 min (torch 20261113 and 20261115); c10d_nccl
-        # about 11 min since AICOMRCCL-4001. Only c10d_nccl has a smoke tier;
-        # the other suites run in full under either scope.
-        timeout-minutes: ${{ (inputs.test_scope == 'all' || matrix.suite != 'c10d_nccl') && 150 || 60 }}
+        # about 11 min since AICOMRCCL-4001. Suites without a smoke tier run
+        # in full under either scope.
+        timeout-minutes: ${{ (inputs.test_scope == 'all' || !contains(fromJSON('["c10d_nccl","c10d_nccl2"]'), matrix.suite)) && 150 || 60 }}
         env:
           NCCL_DEBUG: INFO
           TORCH_NCCL_BLOCKING_WAIT: 1

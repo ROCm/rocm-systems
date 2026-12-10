@@ -97,6 +97,27 @@ ALL_MIN_RAN = {
     "test_c10d_object_collectives.py": 13,
 }
 
+# Nightly c10d_nccl2 tier. nccl2 is the only NCCL backend in OSS PyTorch,
+# and test_c10d_ops_nccl.py covers none of comm split, shrink, subgroups,
+# nonblocking communicators or per-group config. Short classes that do not
+# depend on each other.
+NCCL2_SMOKE_TARGETS = tuple(f"test_c10d_nccl2.py::{cls}" for cls in (
+    "ProcessGroupNCCL2CommPtrTest",
+    "ProcessGroupNCCL2EagerNewGroupTest",
+    "ProcessGroupNCCL2ShrinkTest",
+    "ProcessGroupNCCL2ConfigTest",
+    "ProcessGroupNCCL2NonblockingTest",
+))
+NCCL2_SMOKE_TESTS = (
+    "test_comm_ptr",
+    "test_new_group_with_nonmembers",
+    "test_shrink_group",
+    "test_collective_with_config",
+    "test_collectives_with_nonblocking_communicator",
+    "test_split_with_nonblocking_communicator",
+    "test_shrink_with_nonblocking_communicator",
+)
+
 REPORT_SUBJECT = "RCCL PyTorch c10d Test"
 
 setup_report = SetupFailureReport(REPORT_SUBJECT)
@@ -188,6 +209,8 @@ SUITES: dict[str, Suite] = {
             known_failures_file="known_failures_c10d_nccl2.json",
             artifact_stem="pytorch_c10d_nccl2",
             report_subject="RCCL PyTorch c10d_nccl2 Test",
+            smoke_tests=NCCL2_SMOKE_TESTS,
+            smoke_targets=NCCL2_SMOKE_TARGETS,
             # ProcessGroupNCCLLazyTest re-runs every ProcessGroupNCCL2Test
             # test. test_coalescing_window_future_result hit the 600 s
             # pytest-timeout in 16 of 16 runs (AICOMRCCL-3665), and in a
