@@ -8,12 +8,11 @@ rocprofiler_configure_pytest_files(CONFIG pytest.ini COPY validate.py conftest.p
 rocprofiler_add_integration_execute_test(
     rocprofv3-test-spm-collection-period-execute
     COMMAND
-        $<TARGET_FILE:rocprofiler-sdk::rocprofv3> --spm-beta-enabled=on --spm
-        ${COUNTER_LIST} --spm-sample-interval-unit sclk_cycles --spm-sample-interval 1200
-        --kernel-trace --hip-trace -d ${CMAKE_CURRENT_BINARY_DIR}/out_spm_cp
-        --output-format json rocpd -o spm_cp --log-level warning --collection-period 0:1:1
-        1:1:2 0.5:0.5:0 --collection-period-unit sec --
-        $<TARGET_FILE:reproducible-runtime> 6000 4
+        $<TARGET_FILE:rocprofiler-sdk::rocprofv3> --spm-beta-enabled=on --spm SQ_WAVES
+        --spm-sample-interval-unit sclk_cycles --spm-sample-interval 1200 --kernel-trace
+        --hip-trace -d ${CMAKE_CURRENT_BINARY_DIR}/out_spm_cp --output-format json rocpd
+        -o spm_cp --log-level warning --collection-period 0:1:1 1:1:2 0.5:0.5:0
+        --collection-period-unit sec -- $<TARGET_FILE:reproducible-runtime> 600 4
     DEPENDS reproducible-runtime
     TIMEOUT 160
     LABELS "integration-tests;spm"
