@@ -43,6 +43,25 @@ pub struct KernelQueueStatus {
     pub retired_submission: u64,
     /// Sticky native failure. Failure alone does not prove retirement.
     pub terminal: Option<ErrorKind>,
+    /// Original native status of that failure, if supplied by the driver.
+    pub(crate) native_status: Option<crate::NativeStatus>,
+}
+
+impl KernelQueueStatus {
+    /// Returns the sticky failure, preserving its native status domain.
+    #[must_use]
+    pub fn terminal_error(self) -> Option<Error> {
+        let kind = self.terminal?;
+        let detail = "kernel queue has a terminal failure";
+        Some(match self.native_status {
+            Some(status) => Error::DriverOperation {
+                kind,
+                operation: detail,
+                status,
+            },
+            None => Error::Operation { kind, detail },
+        })
+    }
 }
 
 /// Result of one explicit bounded native wait.
@@ -71,7 +90,7 @@ impl<D: Driver, Q: KernelQueueResource> DriverKernelQueue<D, Q> {
     /// Command storage remains reachable until native retirement is proved.
     #[allow(unsafe_code)]
     pub(crate) unsafe fn submit(&self, command: KernelCommand) -> Result<u64, Error> {
-        let _operation = self.driver.admission().enter()?;
+        let _operation = self.driver.admission().enter_leaf()?;
         // SAFETY: The caller retains the command through retirement.
         unsafe { self.inner.submit(command) }
     }
@@ -231,6 +250,7 @@ mod tests {
             KernelQueueStatus {
                 retired_submission: self.submissions.load(Ordering::Relaxed),
                 terminal: None,
+                native_status: None,
             }
         }
 
@@ -270,8 +290,16 @@ mod tests {
             device_address: 0x1000,
             byte_length: 4,
         };
-        // SAFETY: The fake records submissions without accessing command bytes.
-        assert_eq!(unsafe { queue.submit(command) }.unwrap(), 1);
+        // A newly arriving producer has never allocated a session stack.
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let allocations = crate::test_support::allocation_counter::allocations(|| {
+                    // SAFETY: The fake never accesses command bytes.
+                    assert_eq!(unsafe { queue.submit(command) }.unwrap(), 1);
+                });
+                assert_eq!(allocations, 0);
+            });
+        });
         driver.admission().begin_retirement().unwrap();
         // SAFETY: The fake has no native device-memory consumer.
         assert_eq!(

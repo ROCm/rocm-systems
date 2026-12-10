@@ -21,6 +21,10 @@ the simulated GPU. It operates in four modes:
   external VMM through its own AF_UNIX socket. This mode is available only in
   builds configured with `ROCJITSU_ENABLE_VFIO=ON`.
 
+Use `--bit-exact` to prefer bit-exact CPU arithmetic with approximate fallback
+(`bit_exact_best_effort`). For strict policies and the default, see
+[CPU arithmetic policy](configuration.md#cpu-arithmetic-policy).
+
 Daemon mode supports vLLM's multiprocessing spawn, torchrun, torch.distributed,
 and NCCL --- workloads where multiple processes share a single simulated GPU.
 

@@ -686,6 +686,64 @@ TEST(SdmaPacketProcessorTest, DwordFillCompletesEveryEncodedElement) {
   }
 }
 
+TEST(SdmaPacketProcessorTest, Gfx1250GeneratesPageEntriesAcrossChunksAndRetries) {
+  PacketProcessorFixture fixture;
+  ASSERT_TRUE(fixture.access);
+  SdmaPacketProcessor processor(SdmaPacketDialect::Gfx1250);
+  constexpr uint32_t destination = 0x1000;
+  // PTEPDE_GEN with the UC/snoop header used by the guest kernel. Use high
+  // bits in the mask, base and increment, and cross a carry on the second entry.
+  constexpr std::array<uint32_t, 10> packet{0x0043000c, destination, 0,      0x63, 0x80000000,
+                                            0xfffff000, 4,           0x1000, 1,    514};
+  constexpr uint32_t last = destination + 514 * sizeof(uint64_t);
+  fixture.memory->set_unavailable_write(last);
+  auto result = processor.process({.available_dwords = packet,
+                                   .access = *fixture.access,
+                                   .continuation = fixture.continuation});
+  ASSERT_EQ(result.packet.status, PacketProcessStatus::Blocked);
+  EXPECT_TRUE(result.operation_committed);
+  EXPECT_EQ(fixture.memory->load<uint64_t>(destination), 0x80000004fffff063ull);
+  EXPECT_EQ(fixture.memory->load<uint64_t>(destination + 8), 0x8000000600000063ull);
+  EXPECT_EQ(fixture.memory->load<uint64_t>(last - 16), 0x80000205001ff063ull);
+  EXPECT_EQ(fixture.memory->load<uint64_t>(last), 0u);
+
+  result = processor.process(
+      {.available_dwords = {}, .access = *fixture.access, .continuation = fixture.continuation});
+  ASSERT_EQ(result.packet.status, PacketProcessStatus::Complete);
+  EXPECT_EQ(result.packet.retirement_bytes, sizeof(packet));
+  EXPECT_EQ(fixture.memory->write_calls(destination), 1u);
+  EXPECT_EQ(fixture.memory->write_calls(last - 16), 1u);
+  EXPECT_EQ(fixture.memory->load<uint64_t>(last), 0x8000020700201063ull);
+  EXPECT_EQ(fixture.memory->load<uint64_t>(last + 8), 0u);
+}
+
+TEST(SdmaPacketProcessorTest, Gfx1250PageGenerationChecksPacketLayoutAndDestinationRange) {
+  PacketProcessorFixture fixture;
+  ASSERT_TRUE(fixture.access);
+  SdmaPacketProcessor processor(SdmaPacketDialect::Gfx1250);
+  const auto process = [&](std::span<const uint32_t> words) {
+    return processor.process({.available_dwords = words,
+                              .access = *fixture.access,
+                              .continuation = fixture.continuation});
+  };
+  std::array<uint32_t, 10> packet{0x0043000c, 0xfffffff8, 0xffffffff, 0x63, 0, 0, 0, 4096, 0, 1};
+  const auto partial = process(std::span(packet).first(9));
+  EXPECT_EQ(partial.packet.status, PacketProcessStatus::NeedInput);
+  EXPECT_EQ(partial.packet.required_bytes, sizeof(packet));
+  EXPECT_FALSE(fixture.continuation.pending());
+
+  // Writing two adjacent entries would wrap the destination of the second.
+  const auto wrapped = process(packet);
+  EXPECT_EQ(wrapped.packet.status, PacketProcessStatus::Malformed);
+  EXPECT_FALSE(wrapped.operation_committed);
+
+  // Other PTEPDE sub-opcodes have different layouts.
+  packet[0] |= 1u << 8;
+  const auto other = process(std::span(packet).first(1));
+  EXPECT_EQ(other.packet.status, PacketProcessStatus::Malformed);
+  EXPECT_FALSE(fixture.continuation.pending());
+}
+
 TEST(SdmaPacketProcessorTest, ExtendedCountCopiesBeyondFourMiB) {
   constexpr uint64_t kSource = 0x1000;
   constexpr uint64_t kDestination = 0x500000;

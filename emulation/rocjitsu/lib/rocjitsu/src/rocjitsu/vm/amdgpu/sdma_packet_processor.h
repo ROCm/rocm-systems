@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stop_token>
 
 namespace rocjitsu::amdgpu {
 
@@ -119,6 +120,9 @@ public:
   /// including for signals without an event id, which raise no interrupt. It
   /// must not fail or re-enter the processor.
   std::function<void()> signal_completed;
+  /// A retiring frontend can stop new packets and autonomous retries
+  /// before it is safe to wait for the worker to detach.
+  std::stop_token ring_stop{};
 };
 
 /// @brief Processes the union of SDMA packets used by legacy and PCI queues.

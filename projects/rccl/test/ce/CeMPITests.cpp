@@ -1039,7 +1039,10 @@ protected:
         }
     }
 
-    // Max/Min on symmetric windows: symk does not request non-Sum, so after the first call CE 2-shot can take over from registered.
+    // Max/Min/Prod on symmetric windows: symk does not request non-Sum, so after the first call CE 2-shot can take over from registered.
+    // Prod uses a 1.0/2.0 fill so the product across ranks is at most 2^nRanks and exact in float32.
+    // Period 3, not 2: at 2 ranks a period-2 fill gives every element one 1.0 and one 2.0, so the
+    // product equals the max and a Prod routed to the Max reducer would still pass.
     void runCeOnlyAllReduce(ncclRedOp_t op, const char* testId)
     {
         if(!validateTestPrerequisites(kMinRanks2))
@@ -1079,7 +1082,11 @@ protected:
         ASSERT_EQ(ncclSuccess, allocSymBuf(bytes, sendSym));
         ASSERT_EQ(ncclSuccess, allocSymBuf(bytes, recvSym));
 
-        const auto value = [](int r, size_t i) {
+        const auto value = [op](int r, size_t i) {
+            if(op == ncclProd)
+            {
+                return ((i + static_cast<size_t>(r)) % 3) ? 2.0f : 1.0f;
+            }
             return static_cast<float>((i + static_cast<size_t>(r) * kCeOnlyRankStride) % kCeOnlyValueRange);
         };
         ASSERT_EQ(hipSuccess, initializeBufferWithPattern<float>(sendSym.ptr, count,
@@ -1088,7 +1095,13 @@ protected:
             float acc = value(0, i);
             for(int r = 1; r < nRanks; ++r)
             {
-                acc = (op == ncclMax) ? std::max(acc, value(r, i)) : std::min(acc, value(r, i));
+                switch(op)
+                {
+                    case ncclMax: acc = std::max(acc, value(r, i)); break;
+                    case ncclMin: acc = std::min(acc, value(r, i)); break;
+                    case ncclProd: acc *= value(r, i); break;
+                    default: ADD_FAILURE() << "runCeOnlyAllReduce: unsupported op " << op; break;
+                }
             }
             return acc;
         };
@@ -1191,6 +1204,14 @@ TEST_F(CeMPI_AllReduce, TwoChunkNoReuse24MiB)
     const size_t count = 24ull * 1024 * 1024 / sizeof(float);
     runAllReduce(kMinRanks8, count, ncclSum, "CeMPI_AllReduce/TwoChunkNoReuse24MiB",
                  /*minChunksPerShard=*/0, /*exactChunksPerShard=*/2, /*iterations=*/2);
+}
+
+// CE-MPI-AR-10: Prod on symmetric windows, same selection as CE-MPI-AR-07. No other
+// CE test uses Prod, so this is the only case that runs ReduceOp<T, ncclProd>::apply
+// in the CE local reduce kernel.
+TEST_F(CeMPI_AllReduce, ProdOp)
+{
+    runCeOnlyAllReduce(ncclProd, "CeMPI_AllReduce/ProdOp");
 }
 
 // ===========================================================================

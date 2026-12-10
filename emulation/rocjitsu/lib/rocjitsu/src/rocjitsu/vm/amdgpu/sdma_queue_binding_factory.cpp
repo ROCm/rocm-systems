@@ -26,15 +26,11 @@ public:
     }
   }
 
-  QueuePrepareCloseStatus prepare_close() noexcept override {
-    if (!handle_) {
-      return QueuePrepareCloseStatus::Ready;
-    }
-    const QueuePrepareCloseStatus status = scheduler_.prepare_detach(handle_);
-    if (status == QueuePrepareCloseStatus::Ready) {
-      handle_ = {};
-    }
-    return status;
+  QueuePrepareCloseStatus prepare_close() noexcept override { return close(nullptr); }
+
+  QueuePrepareCloseStatus
+  prepare_preempt_close(QueuePreemptionState &preemption) noexcept override {
+    return close(&preemption);
   }
 
   QueueReconfigureStatus reconfigure(const QueueReconfigureRequest &request) override {
@@ -48,6 +44,17 @@ public:
   }
 
 private:
+  QueuePrepareCloseStatus close(QueuePreemptionState *preemption) noexcept {
+    if (!handle_) {
+      return QueuePrepareCloseStatus::Ready;
+    }
+    const QueuePrepareCloseStatus status = scheduler_.prepare_detach(handle_, preemption);
+    if (status == QueuePrepareCloseStatus::Ready) {
+      handle_ = {};
+    }
+    return status;
+  }
+
   SdmaQueueScheduler &scheduler_;
   SdmaQueueScheduler::Handle handle_;
 };
@@ -120,15 +127,16 @@ SdmaQueueBindingFactory::create_binding(const QueueRegistrationRequest &request)
   SdmaQueueProgressObserver progress_observer = progress_observer_factory_
                                                     ? progress_observer_factory_(context)
                                                     : SdmaQueueProgressObserver{};
-  const SdmaQueueScheduler::Handle handle = scheduler_->attach(
-      {.ring = std::move(ring),
-       .context = context,
-       .producer_pointer_address = request.ring.producer_pointer_address,
-       .doorbell_offset = request.doorbell.offset,
-       .doorbell_base = request.doorbell.host_base,
-       .last_doorbell = request.doorbell.last_value,
-       .host_accessible = request.doorbell.mode == QueueDoorbellMode::HostPolled},
-      std::move(callbacks), std::move(progress_observer));
+  const SdmaQueueScheduler::Handle handle =
+      scheduler_->attach({.ring = std::move(ring),
+                          .context = context,
+                          .producer_pointer_address = request.ring.producer_pointer_address,
+                          .doorbell_offset = request.doorbell.offset,
+                          .doorbell_base = request.doorbell.host_base,
+                          .last_doorbell = request.doorbell.last_value,
+                          .host_accessible = request.doorbell.mode == QueueDoorbellMode::HostPolled,
+                          .initially_terminal = request.initially_terminal},
+                         std::move(callbacks), std::move(progress_observer));
   if (!handle) {
     return {};
   }

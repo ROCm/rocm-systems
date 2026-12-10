@@ -11,9 +11,9 @@ diagnostics. This page documents each variable's default value, allowed values,
 and effect. Plugin selection uses JSON config entries or the rocjitsu CLI
 `--plugin` flag; plugin sinks are configured with the JSON `sinks` object.
 
-For plugin configuration details, see
-[Execution plugin system](../conceptual/execution-plugins.md). For command-line
-options that interact with these variables, see [rocjitsu CLI reference](rocjitsu-cli.md).
+See the [execution plugin guide](../conceptual/execution-plugins.md) for plugin
+configuration, including [wait checking for the race plugin](../conceptual/execution-plugins.md#race-detector).
+The [rocjitsu CLI reference](rocjitsu-cli.md) lists the command-line options.
 
 ## Diagnostic logging
 

@@ -23,11 +23,16 @@ THE SOFTWARE.
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <iterator>
 #include <map>
+#include <string>
+#include <type_traits>
 #include <vector>
 
 #include "rdc/rdc.h"
+#include "rdc_lib/DiagText.h"
+#include "rdc_lib/RdcEntityCodec.h"
 #include "rdc_lib/RdcLogger.h"
 #include "rdc_lib/rdc_common.h"
 
@@ -101,15 +106,48 @@ rdc_status_t RdcDiagnosticModule::rdc_test_case_run(rdc_diag_test_cases_t test_c
   result->status = RDC_DIAG_RESULT_SKIP;
   auto ite = testcases_to_module_.find(test_case);
   if (ite == testcases_to_module_.end()) {
-    strncpy_with_null(result->info, "Not implemented", MAX_DIAG_MSG_LENGTH);
-    return RDC_ST_NOT_SUPPORTED;
+    strncpy_with_null(result->info, "No diagnostic module on this host offers this test.",
+                      MAX_DIAG_MSG_LENGTH);
+    // The Skip result says so: for any other status, rdcd passes the caller the status
+    // without the result.
+    return RDC_ST_OK;
   }
 
-  // gpu_index holds a group's entities, at most RDC_GROUP_MAX_ENTITIES.
+  // gpu_index holds a group's entities, at most RDC_GROUP_MAX_ENTITIES. The modules check GPUs:
+  // a group can also hold CPUs, which their GPU lookups would read as the GPU of the same index,
+  // so a module gets the group's GPUs and GPU partitions only.
   gpu_count = std::min<uint32_t>(gpu_count, RDC_GROUP_MAX_ENTITIES);
-  rdc_status_t status = ite->second->rdc_test_case_run(test_case, gpu_index, gpu_count, config,
-                                                       config_size, result, callback);
-  return status;
+  std::array<uint32_t, RDC_MAX_NUM_DEVICES> gpus{};
+  uint32_t gpu_total = 0;
+  for (uint32_t i = 0; i < gpu_count; i++) {
+    if (((gpu_index[i] >> RDC_ENTITY_TYPE_SHIFT) & RDC_ENTITY_TYPE_MASK) == RDC_DEVICE_TYPE_GPU) {
+      gpus[gpu_total++] = gpu_index[i];
+    }
+  }
+  if (gpu_total == 0) {
+    return skip_empty_group(result);  // as the modules' own checks of an empty group do
+  }
+  const rdc_status_t status = ite->second->rdc_test_case_run(test_case, gpus.data(), gpu_total,
+                                                             config, config_size, result, callback);
+  if (status == RDC_ST_OK) {
+    return RDC_ST_OK;
+  }
+  // The module could not run the test, such as RVS for a test that its configuration lacks, or a
+  // module library without its test entry point. The Skip result says so: for any other status,
+  // rdcd passes the caller the status without the result. A text, or a Warn or Fail, that the
+  // module wrote stays.
+  RDC_LOG(RDC_DEBUG, "Test case " << test_case << " did not run: " << rdc_status_string(status));
+  result->test_case = test_case;
+  if (result->status == RDC_DIAG_RESULT_PASS) {
+    result->status = RDC_DIAG_RESULT_SKIP;
+  }
+  if (result->info[0] == '\0') {
+    const std::string why =
+        std::string("The diagnostic module that offers this test could not run it: ") +
+        rdc_status_string(status) + ".";
+    strncpy_with_null(result->info, why.c_str(), MAX_DIAG_MSG_LENGTH);
+  }
+  return RDC_ST_OK;
 }
 
 rdc_status_t RdcDiagnosticModule::rdc_diagnostic_run(const rdc_group_info_t& gpus,
@@ -122,22 +160,34 @@ rdc_status_t RdcDiagnosticModule::rdc_diagnostic_run(const rdc_group_info_t& gpu
   if (response == nullptr) {
     return RDC_ST_BAD_PARAMETER;
   }
-
-  std::vector<rdc_diag_test_cases_t> tests_to_run;
+  // A client can send any number as the level. Compare it as an integer: loading a value
+  // outside rdc_diag_level_t through the enum is undefined. Another level ran no test, or
+  // the short run, and returned RDC_ST_OK.
+  std::underlying_type_t<rdc_diag_level_t> level_value;
+  std::memcpy(&level_value, &level, sizeof(level_value));
+  if (level_value != RDC_DIAG_LVL_SHORT && level_value != RDC_DIAG_LVL_MED &&
+      level_value != RDC_DIAG_LVL_LONG) {
+    RDC_LOG(RDC_DEBUG, "Diagnostic level " << level_value << " does not exist");
+    return RDC_ST_BAD_PARAMETER;
+  }
+  // A custom configuration ran no test and returned RDC_ST_OK.
   if (is_custom) {
     RDC_LOG(RDC_DEBUG, "Custom diagnostic run not supported yet");
-  } else if (level >= RDC_DIAG_LVL_SHORT) {  // Short run and above
-    // respect level
-    for (auto& test : kShortRunTests) {
-      if (testcases_to_module_.find(test) != testcases_to_module_.end()) {
-        tests_to_run.push_back(test);
-      } else {
-        RDC_LOG(RDC_DEBUG, "test not found: " << test);
-      }
+    return RDC_ST_NOT_SUPPORTED;
+  }
+
+  // Every level runs the tests of the short run.
+  std::vector<rdc_diag_test_cases_t> tests_to_run;
+  for (auto& test : kShortRunTests) {
+    if (testcases_to_module_.find(test) != testcases_to_module_.end()) {
+      tests_to_run.push_back(test);
+    } else {
+      RDC_LOG(RDC_DEBUG, "test not found: " << test);
     }
   }
 
-  if (callback != nullptr && callback->callback != nullptr && callback->cookie != nullptr) {
+  // The cookie is the caller's: NULL is passed on as it is.
+  if (callback != nullptr && callback->callback != nullptr) {
     std::string log = "DiagnosticRun started";
     callback->callback(callback->cookie, log.data());
   }
@@ -145,7 +195,7 @@ rdc_status_t RdcDiagnosticModule::rdc_diagnostic_run(const rdc_group_info_t& gpu
   unsigned int i = 0;
   response->results_count = 0;
   for (i = 0; i < tests_to_run.size(); i++) {
-    if (callback != nullptr && callback->callback != nullptr && callback->cookie != nullptr) {
+    if (callback != nullptr && callback->callback != nullptr) {
       std::string log =
           "Test " + std::to_string(i + 1) + " / " + std::to_string(tests_to_run.size());
       callback->callback(callback->cookie, log.data());
@@ -158,7 +208,7 @@ rdc_status_t RdcDiagnosticModule::rdc_diagnostic_run(const rdc_group_info_t& gpu
     response->results_count++;
   }
 
-  if (callback != nullptr && callback->callback != nullptr && callback->cookie != nullptr) {
+  if (callback != nullptr && callback->callback != nullptr) {
     std::string log = "DiagnosticRun finished";
     callback->callback(callback->cookie, log.data());
   }
