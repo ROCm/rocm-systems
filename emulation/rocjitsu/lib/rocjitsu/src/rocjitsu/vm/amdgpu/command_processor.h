@@ -170,6 +170,42 @@ public:
     scratch_allocator_ = std::move(cb);
   }
 
+  /// Returns the time to stamp now, in the GPU clock domain of gpu_timestamp()
+  /// (hsa_clock.h) for this CP's architecture.
+  using ProfilingClock = std::function<uint64_t()>;
+  /// @brief Take dispatch profiling timestamps from @p clock instead of the host clock.
+  ///
+  /// @details An extension point for out-of-tree models, such as a timing model
+  /// that reports simulated time. The clock supplies the start and end stamps of
+  /// completion signals, which HIP events and profilers read, and the timestamps
+  /// PM4 RELEASE_MEM and COPY_DATA write. Without one, these stamp gpu_timestamp().
+  ///
+  /// Threads: attach the clock before this CP's queues run and do not change it
+  /// while they do. The CP calls it from the thread that runs the CP, which is its
+  /// engine partition's thread, or the submitting thread while the CP has no
+  /// engine. Calls from one CP never overlap. CPs of other partitions or engines
+  /// call concurrently, so a clock shared between CPs must synchronize itself.
+  ///
+  /// Values: the CP writes them as returned; it does not rebase or clamp them,
+  /// except that a completion signal's end stamp is at least its start + 1.
+  /// - Return non-decreasing values on one CP. HIP and profilers report the
+  ///   difference of two stamps as elapsed time.
+  /// - Never return less than gpu_timestamp() read when the client that reads the
+  ///   stamp initialized. ROCr translates stamps with clock samples taken from the
+  ///   host clock (KFD get_clock_counters), and reports a dispatch whose stamps
+  ///   precede its client's first sample as having zero start and end times. A
+  ///   client samples before it creates queues, so a clock that never falls behind
+  ///   the host clock reading taken when the stamped queue was created is safe,
+  ///   including for a client that attaches long after the engine started.
+  /// - A clock shared between CPs of several engines or VMs owns their common time
+  ///   base. Starting or restarting one engine must not shift the stamps that
+  ///   another engine's queues are measuring.
+  void set_profiling_clock(ProfilingClock clock) { profiling_clock_ = std::move(clock); }
+
+  /// @brief The timestamp a dispatch profiling stamp taken now records: the
+  /// profiling clock's, or gpu_timestamp() without one.
+  uint64_t profiling_timestamp() const;
+
   /// @brief Number of shader engines per XCC (array_count / simd_arrays_per_engine).
   /// Used as the divisor when publishing COMPUTE_TMPRING_SIZE.WAVES so that
   /// rocm-dbgapi's scratch_memory_region does not disable private access.
@@ -1175,6 +1211,8 @@ private:
   std::chrono::milliseconds runtime_exception_ack_timeout_ = kRuntimeExceptionAckTimeout;
   ScratchBackingResolver scratch_resolver_;
   ScratchBackingAllocator scratch_allocator_;
+  /// Fixed while the CP's queues run; see set_profiling_clock().
+  ProfilingClock profiling_clock_;
   uint32_t scratch_wave_divisor_ = 1;
   uint32_t scratch_shader_engine_count_ = 1;
   uint32_t scratch_waves_per_se_ = 1;

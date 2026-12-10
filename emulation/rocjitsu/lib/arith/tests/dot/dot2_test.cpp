@@ -15,6 +15,7 @@
 #include "rj_cpu/rj_cpu.h"
 #include <bit>
 
+#include <algorithm>
 #include <gtest/gtest.h>
 #include <random>
 #include <stdint.h>
@@ -51,9 +52,9 @@ uint32_t undo_dot2_b(uint32_t b, uint32_t instruction_flags) {
 }
 
 // Check stored exact DOT2 cases across CPU levels and modifier encodings for the supplied entry
-// point.
+// point. Every supported mode, including mode 3, must leave the seeded status word unchanged.
 template <int Lanes, bool Accumulate, bool Gfx12, typename Call>
-void check_exact_dot2(Call call, const Dot2Case (&cases)[16]) {
+void check_exact_dot2_preserving_status(Call call, const Dot2Case (&cases)[16]) {
   using Mask = WaveMask<Lanes>;
   const uint32_t modifiers[] = {0,
                                 RJ_ARITH_DOT_NEG_LO_A,
@@ -107,11 +108,8 @@ void check_exact_dot2(Call call, const Dot2Case (&cases)[16]) {
             want[lane] = expected[lane];
           }
           uint64_t flags = cpu | semantics | (scenario % 2 ? RJ_ARITH_FP16_OVFL : 0);
-          int error = !Gfx12 && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                          ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                          : RJ_ARITH_SUCCESS;
           if constexpr (Accumulate) {
-            if (aliasing_offset < 2 && !error) {
+            if (aliasing_offset < 2) {
               // Aliasing old D with A/B changes the accumulator. A disjoint
               // execution checks snapshot semantics only; numerical correctness
               // is independently checked against the captures for D=C/disjoint.
@@ -138,14 +136,9 @@ void check_exact_dot2(Call call, const Dot2Case (&cases)[16]) {
                         call, flags, exec_mask, instruction_flags,
                         exec_mask ? r.v + aliasing_offset : nullptr, exec_mask ? r.v : nullptr,
                         exec_mask ? r.v + 1 : nullptr, exec_mask ? r.v + 2 : nullptr, status_ptr)),
-                    error);
-          // The inherited gfx12 DOT2 model leaves EXCP_FLAG_USER unchanged,
-          // including invalid products and overflow.
+                    RJ_ARITH_SUCCESS);
+          // Status-preserving contract: no semantics mode may set or clear a bit.
           EXPECT_EQ(status, old_status);
-          if (error) {
-            r.expect_preserved(input, 0, 0);
-            continue;
-          }
           r.expect_preserved(input, aliasing_offset, 1);
           for (int lane = 0; lane < Lanes; ++lane) {
             EXPECT_EQ(r.v[aliasing_offset][lane],
@@ -234,10 +227,72 @@ void check_dot2(Call call) {
       },
       Accumulate ? 0 : dot2_modifiers, true);
   if constexpr (Gfx12) {
-    check_exact_dot2<Lanes, Accumulate, Gfx12>(call, Bf16 ? gfx12_bf16_cases : gfx12_f16_cases);
+    check_exact_dot2_preserving_status<Lanes, Accumulate, Gfx12>(call, Bf16 ? gfx12_bf16_cases
+                                                                            : gfx12_f16_cases);
   } else {
-    check_exact_dot2<Lanes, Accumulate, Gfx12>(call, Bf16 ? gfx11_bf16_cases : gfx11_f16_cases);
+    check_exact_dot2_preserving_status<Lanes, Accumulate, Gfx12>(call, Bf16 ? gfx11_bf16_cases
+                                                                            : gfx11_f16_cases);
   }
+}
+
+// One active lane per exceptional input: a signaling NaN factor, Inf * 0, an overflow (or, for
+// FP16 with FP32 output, an inexact sum at FLT_MAX), and a subnormal factor. Each seed must
+// survive exactly in both strict modes; mode 2 also runs without storage.
+struct Dot2StatusCase {
+  uint32_t a, b, c, expected;
+};
+
+template <typename Mask, typename Call>
+void expect_dot2_status_preserved(Call call, const Dot2StatusCase (&cases)[4]) {
+  constexpr int lane = sizeof(Mask) * 8 - 1;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                               RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+      for (const auto &c : cases) {
+        for (uint32_t seed : {0x00u, 0x7fu, 0x2au, 0x55u}) {
+          for (bool storage : {true, false}) {
+            if (!storage && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+              continue;
+            }
+            uint32_t a[64]{}, b[64]{}, acc[64], d[64];
+            std::fill_n(acc, 64, 0xdeadbeefu);
+            std::fill_n(d, 64, 0xdeadbeefu);
+            a[lane] = c.a;
+            b[lane] = c.b;
+            acc[lane] = c.c;
+            uint32_t status = seed;
+            SCOPED_TRACE(::testing::Message() << std::hex << cpu << '/' << semantics << '/' << c.a
+                                              << '/' << seed << '/' << storage);
+            ASSERT_EQ(
+                call(cpu | semantics, Mask(1) << lane, a, b, acc, d, storage ? &status : nullptr),
+                RJ_ARITH_SUCCESS);
+            EXPECT_EQ(d[lane], c.expected);
+            EXPECT_EQ(d[0], 0xdeadbeefu);
+            EXPECT_EQ(status, seed);
+          }
+        }
+      }
+    }
+  }
+}
+
+template <typename Mask, typename Fn> auto dot2_call(Fn fn) {
+  return [fn](uint64_t flags, Mask exec, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d,
+              uint32_t *status) {
+    const uint32_t *ap = a, *bp = b, *cp = c;
+    uint32_t *dp = d;
+    return fn(flags, exec, 0, &dp, &ap, &bp, &cp, status);
+  };
+}
+
+template <typename Mask, typename Fn> auto dot2acc_call(Fn fn) {
+  return [fn](uint64_t flags, Mask exec, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d,
+              uint32_t *status) {
+    std::copy_n(c, 64, d);
+    const uint32_t *ap = a, *bp = b;
+    uint32_t *dp = d;
+    return fn(flags, exec, 0, &dp, &ap, &bp, status);
+  };
 }
 
 // Native BF16 input/accumulator flushing is an intentional Loose policy.
@@ -361,8 +416,256 @@ TEST(Dot2AccF32F16W64, Arithmetic) {
   check_dot2<64, false, false, true>(rj_arith_v_dot2acc_f32_f16_w64);
 }
 
+// FP16 sNaN 0x7d00, Inf * 0, FLT_MAX + 2 * 65504^2 (inexact) and a subnormal factor.
+TEST(Dot2StatusPreserving, F32OutputF16ExceptionalInputsKeepSeedExactly) {
+  const Dot2StatusCase rdna3_4[] = {{0x3c007d00, 0x3c003c00, 0, 0xffc00a3d},
+                                    {0x3c007c00, 0x3c000000, 0, 0xffc00000},
+                                    {0x7bff7bff, 0x7bff7bff, 0x7f7fffff, 0x7f7fffff},
+                                    {0x00010001, 0x3c003c00, 0, 0x34000000}};
+  const Dot2StatusCase gfx1030[] = {{0x3c007d00, 0x3c003c00, 0, 0x7fe00000},
+                                    {0x3c007c00, 0x3c000000, 0, 0xffc00000},
+                                    {0x7bff7bff, 0x7bff7bff, 0x7f7fffff, 0x7f7fffff},
+                                    {0x00010001, 0x3c003c00, 0, 0x34000000}};
+  expect_dot2_status_preserved<uint32_t>(dot2_call<uint32_t>(rj_arith_v_dot2_f32_f16_w32), rdna3_4);
+  expect_dot2_status_preserved<uint64_t>(dot2_call<uint64_t>(rj_arith_v_dot2_f32_f16_w64_gfx12),
+                                         rdna3_4);
+  expect_dot2_status_preserved<uint32_t>(dot2acc_call<uint32_t>(rj_arith_v_dot2acc_f32_f16_w32),
+                                         rdna3_4);
+  expect_dot2_status_preserved<uint32_t>(dot2_call<uint32_t>(rj_arith_v_dot2_f32_f16_w32_gfx1030),
+                                         gfx1030);
+  expect_dot2_status_preserved<uint64_t>(dot2_call<uint64_t>(rj_arith_v_dot2_f32_f16_w64_gfx1030),
+                                         gfx1030);
+}
+
+// BF16 sNaN 0x7f81, Inf * 0, overflow of two maximal products, and a subnormal factor.
+TEST(Dot2StatusPreserving, F32OutputBf16ExceptionalInputsKeepSeedExactly) {
+  const Dot2StatusCase gfx11[] = {{0x3f807f81, 0x3f803f80, 0, 0xffc00a3d},
+                                  {0x3f807f80, 0x3f800000, 0, 0xffc00000},
+                                  {0x7f7f7f7f, 0x7f7f7f7f, 0, 0x7f800000},
+                                  {0x00010001, 0x3f803f80, 0, 0}};
+  const Dot2StatusCase gfx12[] = {{0x3f807f81, 0x3f803f80, 0, 0xffc00a3d},
+                                  {0x3f807f80, 0x3f800000, 0, 0xffc00000},
+                                  {0x7f7f7f7f, 0x7f7f7f7f, 0, 0x7f800000},
+                                  {0x00010001, 0x3f803f80, 0, 0x00020000}};
+  expect_dot2_status_preserved<uint32_t>(dot2_call<uint32_t>(rj_arith_v_dot2_f32_bf16_w32), gfx11);
+  expect_dot2_status_preserved<uint64_t>(dot2_call<uint64_t>(rj_arith_v_dot2_f32_bf16_w64_gfx12),
+                                         gfx12);
+}
+
+// True16 outputs keep the unselected high half of D (0xdead here).
+TEST(Dot2StatusPreserving, True16ExceptionalInputsKeepSeedExactly) {
+  const Dot2StatusCase f16[] = {{0x3c007d00, 0x3c003c00, 0, 0xdeadfe3d},
+                                {0x3c007c00, 0x3c000000, 0, 0xdeadfe00},
+                                {0x7bff7bff, 0x7bff7bff, 0, 0xdead7c00},
+                                {0x00010001, 0x3c003c00, 0, 0xdead0002}};
+  const Dot2StatusCase bf16_gfx11[] = {{0x3f807f81, 0x3f803f80, 0, 0xdeadfffd},
+                                       {0x3f807f80, 0x3f800000, 0, 0xdeadffc0},
+                                       {0x7f7f7f7f, 0x7f7f7f7f, 0, 0xdead7f80},
+                                       {0x00010001, 0x3f803f80, 0, 0xdead0000}};
+  const Dot2StatusCase bf16_gfx12[] = {{0x3f807f81, 0x3f803f80, 0, 0xdeadfffd},
+                                       {0x3f807f80, 0x3f800000, 0, 0xdeadffc0},
+                                       {0x7f7f7f7f, 0x7f7f7f7f, 0, 0xdead7f80},
+                                       {0x00010001, 0x3f803f80, 0, 0xdead0002}};
+  expect_dot2_status_preserved<uint32_t>(dot2_call<uint32_t>(rj_arith_v_dot2_f16_f16_w32), f16);
+  expect_dot2_status_preserved<uint64_t>(dot2_call<uint64_t>(rj_arith_v_dot2_f16_f16_w64_gfx12),
+                                         f16);
+  expect_dot2_status_preserved<uint64_t>(dot2_call<uint64_t>(rj_arith_v_dot2_bf16_bf16_w64),
+                                         bf16_gfx11);
+  expect_dot2_status_preserved<uint32_t>(dot2_call<uint32_t>(rj_arith_v_dot2_bf16_bf16_w32_gfx12),
+                                         bf16_gfx12);
+}
+
+TEST(Dot2Gfx1030, AccumulatorFlushNaNPriorityAndSignedZero) {
+  using namespace rocjitsu::arith::test;
+  for (auto cpu : supported_cpu_levels()) {
+    for (auto policy : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                        RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+      uint32_t a[64]{}, b[64]{}, c[64]{};
+      a[63] = 0x071f11c1;
+      b[63] = 0x0c630d22;
+      c[63] = 0x006b4654;
+      a[32] = 0xfe557c11;
+      b[32] = 0x7c003c00;
+      c[32] = 0xff800003;
+      a[1] = 0x80008000;
+      b[1] = 0x3c003c00;
+      c[1] = 0x80000000;
+      // Zero products still flush a subnormal accumulator.
+      a[2] = 0x80008000;
+      b[2] = 0x3c003c00;
+      c[2] = 0x807fffff;
+      const uint32_t *ap = a, *bp = b, *cp = c;
+      uint32_t *d = c, status = 0x55;
+      const auto exec = (1ULL << 63) | (1ULL << 32) | 6;
+      ASSERT_EQ(rj_arith_v_dot2_f32_f16_w64_gfx1030(cpu | policy, exec, RJ_ARITH_DOT_CLAMP, &d, &ap,
+                                                    &bp, &cp, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(c[63], 0x3485c106u);
+      EXPECT_EQ(c[32], 0x7fc22000u);
+      EXPECT_EQ(c[1], 0x80000000u);
+      EXPECT_EQ(c[2], 0x80000000u);
+      EXPECT_EQ(status, 0x55u);
+    }
+  }
+}
+
+TEST(Dot2Gfx1030, ExplicitLooseRetainsPairSumAndAliasedAccumulator) {
+  using namespace rocjitsu::arith::test;
+  for (auto cpu : supported_cpu_levels()) {
+    uint32_t a[64]{}, b[64]{}, result[64]{};
+    const uint32_t *ap = a, *bp = b;
+    a[0] = a[63] = 0x071f11c1;
+    b[0] = b[63] = 0x0c630d22;
+    result[0] = result[63] = 0x006b4654;
+    uint32_t status = 0x55, *d = result;
+    const uint32_t *c = result;
+    ASSERT_EQ(rj_arith_v_dot2_f32_f16_w64_gfx1030(cpu | RJ_ARITH_SEMANTICS_LOOSE,
+                                                  0x8000000000000001ULL, 0, &d, &ap, &bp, &c,
+                                                  &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(result[0], 0x3485c106u);
+    EXPECT_EQ(result[63], 0x3485c106u);
+    EXPECT_EQ(status, 0x55u);
+  }
+}
+
+// gfx1030 DOT2C returns the exact 2^28 + 2^-28 - 2^28 = 2^-28 in modes 2 and 3 (DOT ignores
+// guest MODE). BestEffort uses the same exact path; only Loose keeps the host FP32 pair sum (+0).
+TEST(Dot2Gfx1030, BestEffortMatchesStrictAndOnlyLooseUsesPairSum) {
+  using namespace rocjitsu::arith::test;
+  for (auto cpu : supported_cpu_levels()) {
+    for (auto policy : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                        RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                        RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      const uint32_t expected = policy == RJ_ARITH_SEMANTICS_LOOSE ? 0x00000000u : 0x31800000u;
+      for (bool wave64 : {false, true}) {
+        SCOPED_TRACE(::testing::Message() << "policy " << policy << " wave64 " << wave64);
+        uint32_t a[64], c[64];
+        std::fill_n(a, 64, 0x04007400u);
+        std::fill_n(c, 64, 0xcd800000u);
+        const unsigned last = wave64 ? 63 : 31;
+        const uint32_t *ap = a, *bp = a, *cp = c;
+        uint32_t status = 0x55, *d = c;
+        ASSERT_EQ(wave64 ? rj_arith_v_dot2_f32_f16_w64_gfx1030(cpu | policy, (1ULL << last) | 1, 0,
+                                                               &d, &ap, &bp, &cp, &status)
+                         : rj_arith_v_dot2_f32_f16_w32_gfx1030(cpu | policy, (1U << last) | 1, 0,
+                                                               &d, &ap, &bp, &cp, &status),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(c[0], expected);
+        EXPECT_EQ(c[1], 0xcd800000u);
+        EXPECT_EQ(c[last], expected);
+        EXPECT_EQ(status, 0x55u);
+      }
+    }
+  }
+}
+
+TEST(Dot2Gfx1030, RoutedInactiveSourceAndAliasedAccumulator) {
+  constexpr uint64_t route = RJ_ARITH_DPP16 | (0x111ULL << RJ_ARITH_DPP_CTRL_SHIFT) |
+                             RJ_ARITH_DPP_ROW_MASK | RJ_ARITH_DPP_BANK_MASK;
+  const uint64_t active = uint64_t{1} << 63;
+  for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (auto policy : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                        RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      uint32_t a[64]{}, b[64]{}, accum[64]{};
+      a[62] = b[63] = 0x3c003c00;
+      const uint32_t *ap = a, *bp = b, *cp = accum;
+      uint32_t status = 0x55, *dest = accum;
+      accum[63] = 0xff812345;
+      ASSERT_EQ(rj_arith_v_dot2_f32_f16_w64_gfx1030(cpu | policy, active, route, &dest, &ap, &bp,
+                                                    &cp, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(accum[63], 0xff812345u);
+      accum[63] = 0x3f800000u;
+      ASSERT_EQ(rj_arith_v_dot2_f32_f16_w64_gfx1030(cpu | policy, active, route | RJ_ARITH_DPP_FI,
+                                                    &dest, &ap, &bp, &cp, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(accum[63], 0x40400000u);
+      EXPECT_EQ(accum[62], 0u);
+      EXPECT_EQ(status, 0x55u);
+    }
+  }
+}
+
+// gfx1030 capture, 2026-12-09 (RX 6800 XT): DOT2, DOT2 clamp and DOT2C, MODE 0xf0/0x00/0x30/0xc0.
+// Dot2F32F16Gfx1030.CapturedSignedZeroSums covers modes 1 and 2; this adds mode 3 status
+// preservation, single-lane EXEC and DOT2C's D=C aliasing.
+TEST(Dot2Gfx1030, SignedZeroCaptureInMode3) {
+  struct Row {
+    uint32_t a, b, c, expected;
+  };
+  const Row rows[] = {
+      {0x80008000, 0x3c003c00, 0x80000000, 0x80000000},
+      {0x80008000, 0x3c003c00, 0x807fffff, 0x80000000},
+      {0x80008000, 0x3c003c00, 0x00000000, 0x00000000},
+      {0x80008000, 0x3c003c00, 0x007fffff, 0x00000000},
+      {0x00000000, 0x3c003c00, 0x80000000, 0x00000000},
+      {0x00000000, 0x3c003c00, 0x807fffff, 0x00000000},
+      {0x80000000, 0x3c003c00, 0x80000000, 0x00000000},
+      {0xbc003c00, 0x3c003c00, 0x80000000, 0x00000000},
+      {0x80008000, 0x3c003c00, 0xbf800000, 0xbf800000},
+  };
+  constexpr unsigned row_count = sizeof(rows) / sizeof(rows[0]);
+  for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (auto policy : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      for (uint32_t modifiers : {0U, uint32_t{RJ_ARITH_DOT_CLAMP}}) {
+        for (bool wave64 : {false, true}) {
+          // DOT2C has no separate entry; it is DOT2 with D aliasing C.
+          for (bool dot2c : {false, true}) {
+            for (unsigned r = 0; r < row_count; ++r) {
+              SCOPED_TRACE(::testing::Message()
+                           << "cpu " << cpu << " policy " << policy << " modifiers " << modifiers
+                           << " wave64 " << wave64 << " dot2c " << dot2c << " row " << r);
+              // One active lane per row, in the upper half for Wave64.
+              const unsigned lane = wave64 ? 32 + r : r;
+              uint32_t a[64]{}, b[64]{}, c[64]{}, d[64];
+              std::fill_n(d, 64, 0xdeadbeefu);
+              a[lane] = rows[r].a;
+              b[lane] = rows[r].b;
+              c[lane] = rows[r].c;
+              const uint32_t *ap = a, *bp = b, *cp = c;
+              uint32_t *dp = dot2c ? c : d, status = 0x55;
+              ASSERT_EQ(
+                  wave64 ? rj_arith_v_dot2_f32_f16_w64_gfx1030(
+                               cpu | policy, 1ULL << lane, modifiers, &dp, &ap, &bp, &cp, &status)
+                         : rj_arith_v_dot2_f32_f16_w32_gfx1030(cpu | policy, 1U << lane, modifiers,
+                                                               &dp, &ap, &bp, &cp, &status),
+                  RJ_ARITH_SUCCESS);
+              EXPECT_EQ(dp[lane], rows[r].expected);
+              EXPECT_EQ(dp[lane ^ 1], dot2c ? 0u : 0xdeadbeefu);
+              EXPECT_EQ(status, 0x55u);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST(Dot2AccF32F16W32, Dpp16SignBitsSelectIndependentHalves) {
+  constexpr uint64_t route = RJ_ARITH_DPP16 | (0xe4ULL << RJ_ARITH_DPP_CTRL_SHIFT) |
+                             RJ_ARITH_DPP_ROW_MASK | RJ_ARITH_DPP_BANK_MASK;
+  // RX 7900 DOT2ACC DPP16 with each of its four sign bits in isolation.
+  uint32_t a[32]{0x7bff03ff}, b[32]{0x04003c00}, d[32]{};
+  const uint32_t *ap = a, *bp = b;
+  uint32_t *dest = d, status = 0x55;
+  for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (auto sign : {RJ_ARITH_DOT_NEG_LO_A, RJ_ARITH_DOT_NEG_LO_B, RJ_ARITH_DOT_NEG_HI_A,
+                      RJ_ARITH_DOT_NEG_HI_B}) {
+      d[0] = 0x80000000;
+      ASSERT_EQ(
+          rj_arith_v_dot2acc_f32_f16_w32(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                                         1, route | sign, &dest, &ap, &bp, &status),
+          RJ_ARITH_SUCCESS);
+      EXPECT_EQ(d[0], (sign & (RJ_ARITH_DOT_NEG_LO_A | RJ_ARITH_DOT_NEG_LO_B)) ? 0x407fdf01u
+                                                                               : 0xc07fdf00u);
+      EXPECT_EQ(status, 0x55u);
+    }
+  }
+}
+
 // Check RDNA2 (gfx1030) FP16 DOT2 across scalar/AVX2/AVX-512, Wave32/Wave64, modifiers, DPP,
-// aliasing, Loose, mode 2, and mode 3 rejection.
+// aliasing, Loose, and status-preserving exact modes 1-3.
 template <int Lanes, typename Call> void check_dot2_gfx1030(Call call) {
   check_dot2_simd<Lanes, false>(call);
   check_loose_dot<Lanes, false, true>(
@@ -389,7 +692,7 @@ template <int Lanes, typename Call> void check_dot2_gfx1030(Call call) {
         expect_f32(actual, float(sum), RJ_ARITH_SEMANTICS_LOOSE, /*atol=*/2e-6, /*rtol=*/2e-7);
       },
       dot2_modifiers, true);
-  check_exact_dot2<Lanes, false, false>(call, gfx1030_f16_cases);
+  check_exact_dot2_preserving_status<Lanes, false, false>(call, gfx1030_f16_cases);
 }
 
 TEST(Dot2F32F16W32Gfx1030, Arithmetic) {
@@ -488,21 +791,72 @@ TEST(Dot2F32F16Gfx1030, HardwareEdgeCasesAndContracts) {
         EXPECT_EQ(cl_r.v[3][2], 0x7f800000U);
         EXPECT_EQ(cl_r.v[3][3], 0x7fc00000U);
 
-        // 4) Invalid instruction_flags and mode 3 leave D and trapsts untouched.
+        // 4) Invalid instruction_flags leave D and trapsts untouched; mode 3 leaves trapsts alone.
         Registers<4, Lanes> err_r{};
         err_r.v[3][0] = 0x12345678U;
         EXPECT_EQ(call(flags, ~Mask(0), 1ULL << 11, err_r.v + 3, err_r.v, err_r.v + 1, err_r.v + 2,
                        &status),
                   RJ_ARITH_ERROR_INVALID_FLAGS);
         EXPECT_EQ(err_r.v[3][0], 0x12345678U);
+        err_r.v[0][0] = err_r.v[1][0] = 0x3c003c00U;
+        err_r.v[2][0] = 0;
         EXPECT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, ~Mask(0), 0,
                        err_r.v + 3, err_r.v, err_r.v + 1, err_r.v + 2, &status),
-                  RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-        EXPECT_EQ(err_r.v[3][0], 0x12345678U);
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(err_r.v[3][0], 0x40000000U);
         EXPECT_EQ(status, 0x55U);
       }
     }
   };
   run_wave.template operator()<32>(rj_arith_v_dot2_f32_f16_w32_gfx1030);
   run_wave.template operator()<64>(rj_arith_v_dot2_f32_f16_w64_gfx1030);
+}
+
+// gfx1030 capture, 2026-12-09: identical under MODE 0xf0/0x00/0x30/0xc0, with and without CLAMP.
+TEST(Dot2F32F16Gfx1030, CapturedSignedZeroSums) {
+  const Dot2Case cases[] = {
+      {0x80008000u, 0x3c003c00u, 0x80000000u, 0x80000000u},
+      {0x80008000u, 0x3c003c00u, 0x807fffffu, 0x80000000u},
+      {0x80008000u, 0x3c003c00u, 0x00000000u, 0x00000000u},
+      {0x80008000u, 0x3c003c00u, 0x007fffffu, 0x00000000u},
+      {0x00000000u, 0x3c003c00u, 0x80000000u, 0x00000000u},
+      {0x00000000u, 0x3c003c00u, 0x807fffffu, 0x00000000u},
+      {0x80000000u, 0x3c003c00u, 0x80000000u, 0x00000000u},
+      {0xbc003c00u, 0x3c003c00u, 0x80000000u, 0x00000000u},
+      {0x80008000u, 0x3c003c00u, 0xbf800000u, 0xbf800000u},
+  };
+  constexpr int kCases = sizeof(cases) / sizeof(cases[0]);
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t semantics :
+         {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+      for (uint64_t instruction_flags : {uint64_t(0), uint64_t(RJ_ARITH_DOT_CLAMP)}) {
+        for (int lanes : {32, 64}) {
+          uint32_t a[64], b[64], c[64], d[64];
+          for (int lane = 0; lane < 64; ++lane) {
+            const Dot2Case &tc = cases[lane % kCases];
+            a[lane] = tc.a;
+            b[lane] = tc.b;
+            c[lane] = tc.c;
+            d[lane] = 0xdeadbeefu;
+          }
+          const uint32_t *ap = a, *bp = b, *cp = c;
+          uint32_t *dp = d;
+          uint32_t status = 0x55;
+          const uint64_t flags = cpu | semantics;
+          const int result =
+              lanes == 32
+                  ? rj_arith_v_dot2_f32_f16_w32_gfx1030(flags, ~0u, instruction_flags, &dp, &ap,
+                                                        &bp, &cp, &status)
+                  : rj_arith_v_dot2_f32_f16_w64_gfx1030(flags, ~UINT64_C(0), instruction_flags, &dp,
+                                                        &ap, &bp, &cp, &status);
+          ASSERT_EQ(result, RJ_ARITH_SUCCESS);
+          EXPECT_EQ(status, 0x55u);
+          for (int lane = 0; lane < 64; ++lane) {
+            EXPECT_EQ(d[lane], lane < lanes ? cases[lane % kCases].expected : 0xdeadbeefu)
+                << cpu << '/' << semantics << '/' << instruction_flags << "/lane=" << lane;
+          }
+        }
+      }
+    }
+  }
 }

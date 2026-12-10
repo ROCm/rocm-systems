@@ -1,14 +1,15 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Bit-exact gfx12 FP8/BF8 DOT8 arithmetic across independent WMMA output columns.
+// Bit-exact gfx12 FP8/BF8 byte-factor arithmetic across independent SIMD columns.
+// Shared vector helpers; entry-point policy and dispatch remain in the family callers.
 #pragma once
 
 #include "common/compiler.h"
 #include "dot/dot.h"
 #include "dot/x86_64/exact_dot_simd.h"
 
-namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE::wmma_dot8 {
+namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE::exact_dot8 {
 
 using namespace exact_dot;
 
@@ -16,6 +17,8 @@ using namespace exact_dot;
 using Vec = __m512i;
 inline Vec floor_shift(Vec x, Vec n) { return _mm512_srav_epi32(x, n); }
 inline Vec mul_units(int32_t a_unit, Vec b_units) { return mul(constant<Vec>(a_unit), b_units); }
+// Both factors vary per column when each lane holds its own packed operands.
+inline Vec mul_units(Vec a_units, Vec b_units) { return mul(a_units, b_units); }
 inline Vec pack_f32(Vec total, Vec grid, Vec acc, Vec magnitude) {
   // Round once with embedded RNE, then scale the normal result by 2^grid.
   constexpr int Nearest = _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC;
@@ -36,6 +39,11 @@ inline Vec floor_shift(Vec x, Vec n) { return _mm256_srav_epi32(x, n); }
 // Zero-extending a_unit lets VPMADDWD compute exact 32-bit products at 2x throughput.
 inline Vec mul_units(int32_t a_unit_u16, Vec b_units) {
   return _mm256_madd_epi16(constant<Vec>(a_unit_u16), b_units);
+}
+// Both factors vary per column when each lane holds its own packed operands.
+// Clearing A's upper halfword leaves VPMADDWD with a single nonzero product.
+inline Vec mul_units(Vec a_units, Vec b_units) {
+  return _mm256_madd_epi16(bit_and(a_units, constant<Vec>(0xffff)), b_units);
 }
 inline Vec pack_f32(Vec total, Vec grid, Vec acc, Vec magnitude) {
   // Minimum nonzero FP8/BF8 product grid is -52 and max biased exponent is < 163,
@@ -239,11 +247,17 @@ inline Vec resolve(const Exceptions &seen, Vec acc, Vec result) {
   return choose(invalid, constant<Vec>(int32_t(gfx12_dot_detail::kFactorNan)), result);
 }
 
-// Round two independently aligned group totals and the incoming FP32 accumulator.
-inline Vec round_groups(Group lo, Group hi, Vec acc) {
+// Round independently aligned group totals and the incoming FP32 accumulator.
+// DOT4 supplies one group and DOT8 two; an empty group's grid sits far below
+// every finite grid, so its zero sum shifts out whatever the other terms choose.
+template <int Groups> inline Vec round_groups(const Group (&groups)[Groups], Vec acc) {
   Vec mag = bit_and(acc, constant<Vec>(INT32_MAX)), exp = shift_right(mag, 23);
   Vec cgrid = sub(maximum(exp, constant<Vec>(1)), constant<Vec>(127 + 26));
-  Vec grid = maximum(maximum(lo.grid, hi.grid), cgrid);
+  Vec grid = cgrid;
+  RJ_ARITH_UNROLL(2)
+  for (int i = 0; i < Groups; ++i) {
+    grid = maximum(grid, groups[i].grid);
+  }
   Vec shift = sub(grid, cgrid);
 #if defined(RJ_ARITH_TARGET_X86_64_V4)
   __m512i cf3 = bit_and(shift_left(acc, 3), constant<Vec>(0x7fffff << 3));
@@ -251,8 +265,10 @@ inline Vec round_groups(Group lo, Group hi, Vec acc) {
                                     constant<Vec>(1 << 26));
   cu = _mm512_mask_sub_epi32(cu, _mm512_movepi32_mask(acc), constant<Vec>(0), cu);
   Vec total = _mm512_maskz_srav_epi32(_mm512_cmplt_epi32_mask(shift, constant<Vec>(27)), cu, shift);
-  total = add(
-      total, add(floor_shift(lo.sum, sub(grid, lo.grid)), floor_shift(hi.sum, sub(grid, hi.grid))));
+  RJ_ARITH_UNROLL(2)
+  for (int i = 0; i < Groups; ++i) {
+    total = add(total, floor_shift(groups[i].sum, sub(grid, groups[i].grid)));
+  }
   Vec result = pack_f32(total, grid, acc, mag);
   __mmask16 special_c = _mm512_cmpeq_epi32_mask(exp, constant<Vec>(255));
   __m512i quiet_c =
@@ -264,14 +280,22 @@ inline Vec round_groups(Group lo, Group hi, Vec acc) {
   Vec cu = bit_or(cf3, _mm256_sign_epi32(constant<Vec>(1 << 26), exp));
   cu = _mm256_sign_epi32(cu, acc);
   Vec total = bit_and(greater(constant<Vec>(27), shift), floor_shift(cu, shift));
-  total = add(
-      total, add(floor_shift(lo.sum, sub(grid, lo.grid)), floor_shift(hi.sum, sub(grid, hi.grid))));
+  RJ_ARITH_UNROLL(2)
+  for (int i = 0; i < Groups; ++i) {
+    total = add(total, floor_shift(groups[i].sum, sub(grid, groups[i].grid)));
+  }
   Vec result = pack_f32(total, grid, acc, mag);
   Vec special_c = equal(exp, constant<Vec>(255));
   Vec quiet = bit_and(greater(mag, constant<Vec>(0x7f800000)),
                       constant<Vec>(gfx12_dot_detail::kQuietNanBit));
   return choose(special_c, bit_or(acc, quiet), result);
 #endif
+}
+
+// Retain the two-group DOT8 call shape used by the dense and sparse WMMA kernels.
+inline Vec round_groups(Group lo, Group hi, Vec acc) {
+  const Group groups[2] = {lo, hi};
+  return round_groups(groups, acc);
 }
 
 // Apply one DOT8 stage of broadcast A factors to the B columns selected by k.
@@ -287,4 +311,4 @@ inline void store_result(uint32_t *const *d, const Result &result) {
   }
 }
 
-} // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE::wmma_dot8
+} // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE::exact_dot8

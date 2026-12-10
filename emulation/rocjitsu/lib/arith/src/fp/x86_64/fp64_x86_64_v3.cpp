@@ -240,6 +240,20 @@ bool evaluate(uint64_t flags, uint32_t mode, const uint32_t *const *a, const uin
                       Op == Fp64::FrexpMant || Op == Fp64::Rcp || Op == Fp64::Rsq ||
                       Op == Fp64::Sqrt) {
           value = selection_omod_round(value, _mm256_mul_pd(value, scale), flags);
+          if constexpr (Op == Fp64::MinLegacy || Op == Fp64::MaxLegacy) {
+            if (!(flags & RJ_ARITH_FP_IEEE_MODE)) {
+              auto both_nan = _mm256_and_pd(_mm256_cmp_pd(x, x, _CMP_UNORD_Q),
+                                            _mm256_cmp_pd(y, y, _CMP_UNORD_Q));
+              value = _mm256_blendv_pd(value, x, both_nan);
+            }
+          }
+          if constexpr (Op == Fp64::Trunc || Op == Fp64::Ceil || Op == Fp64::Rndne ||
+                        Op == Fp64::Floor || Op == Fp64::Fract || Op == Fp64::FrexpMant) {
+            // The host multiply quiets sNaNs even when GFX10/11 keeps the payload signaling.
+            if (!quiet_snan) {
+              value = _mm256_blendv_pd(value, x, _mm256_cmp_pd(x, x, _CMP_UNORD_Q));
+            }
+          }
         } else {
           auto scaled = _mm256_mul_pd(value, scale);
           // Scaling keeps the selected NaN encoding, as in the scalar path.

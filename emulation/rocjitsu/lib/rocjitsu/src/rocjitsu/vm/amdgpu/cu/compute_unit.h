@@ -136,7 +136,7 @@ struct FunctionalQuantumResult {
 /// provided by ExecComputeUnit<Mode> below. ISA-specific parts (VGPR register
 /// file type, instruction execution dispatch, wavefront creation) are
 /// implemented by IsaExecComputeUnit<Mode, Isa>. Use the create() factory
-/// to construct.
+/// to construct, or create_compute_unit() for a model's class derived from the shell.
 // Observers compile inline register accessors against this polymorphic type.
 // Its RTTI must be visible to GCC UBSan's vptr checks in separately loaded DSOs.
 class RJ_API_TYPE_EXPORT ComputeUnitCore : public simdojo::CompositeComponent {
@@ -213,10 +213,14 @@ public:
   static void report_memory_wait(void *context, const MemoryWaitScoreboard::Hazard &hazard);
 
   /// @brief Validate ISA support and CU resource limits without allocating execution state.
-  /// @details Shared with create() so validation-only callers apply the same checks.
+  /// @details Shared with create() so validation-only callers apply the same checks. The
+  /// architecture must be linked into the image with execution support: a concrete target
+  /// must implement execution, and without one the architecture's provider must support
+  /// execution, as must its default target when the architecture decodes per target.
   /// @param config CU configuration parameters.
   /// @param emit_error Destination for failure diagnostics. Omitting it discards the message.
-  /// @returns Success, or diagnosed failure for unsupported targets or resource limits.
+  /// @returns Success, or diagnosed failure for unsupported targets, architectures linked
+  /// only for decoding, or resource limits.
   static util::Result validate(const Config &config, util::DiagnosticEmitter emit_error = {});
 
   /// @brief Create a compute unit for the given architecture and execution mode.
@@ -246,12 +250,16 @@ public:
   ///                                  scoreboard IDs eligible for this dispatch.
   /// @returns Pointer to the activated wavefront, or nullptr if no free slot
   ///          or insufficient register space.
+  /// @note With a per-SIMD VGPR file (simd_vgpr_capacity()), the first idle
+  ///       slot whose SIMD's file has room for @p num_vgprs is taken.
   Wavefront *dispatch_wf(uint32_t wg_id, uint64_t pc, uint32_t num_sgprs, uint32_t num_vgprs,
                          uint32_t wave_size = 0, uint32_t scratch_wave_limit_per_se = UINT32_MAX);
 
   /// @brief Reserve waves of one workgroup under a single wave-state lock.
   /// @returns Number of waves reserved, at the front of @p waves. The caller
   /// owns any partial reservation and must release it if placement fails.
+  /// @note With a per-SIMD VGPR file (simd_vgpr_capacity()), each wave takes the
+  ///       first idle slot whose SIMD's file has room for @p num_vgprs.
   [[nodiscard]] size_t dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_id, uint64_t pc,
                                     uint32_t num_sgprs, uint32_t num_vgprs, uint32_t wave_size,
                                     uint32_t scratch_wave_limit_per_se);
@@ -346,6 +354,47 @@ public:
   /// cycles it would have slept in, as those calls would; nothing else changes.
   void skip_idle_issue_cycles(uint64_t cycles);
 
+  /// @brief Receives each memory access the CU routes to a memory pipeline.
+  /// @details A clocked driver times a memory access by what it touches: the
+  /// lanes' addresses, the access size, and the pipeline it goes to. The CU
+  /// performs the access as it routes it, inside run_issue_cycle(), and the
+  /// state that describes the access is gone once that returns. The CU calls
+  /// memory_routed() with the same MemoryAccessObservation plugins receive
+  /// through onAmdgpuMemoryAccessRouted(): after the FLAT shared-aperture
+  /// rewrite, with the addresses and the route the memory pipeline is about to
+  /// use, and before the pipeline takes the instruction.
+  ///
+  /// @code
+  ///   run_issue_cycle() --> route_memory_inst()
+  ///                           |  FLAT aperture rewrite
+  ///                           +--> plugins' onAmdgpuMemoryAccessRouted(access)
+  ///                           +--> memory_routed(access, inst, wf)
+  ///                           v
+  ///   SCALAR_MEM / LOCAL_MEM / GLOBAL_MEM pipeline (performs the access)
+  /// @endcode
+  ///
+  /// Only accesses that reach one of those three pipelines are passed: never
+  /// one whose route is MemoryRoute::UNKNOWN, nor one a plugin failed. The
+  /// listener is not told when a pipeline later cancels an access it took.
+  class RoutedMemoryListener {
+  public:
+    virtual ~RoutedMemoryListener() = default;
+
+    /// @param access The access as the memory system is about to see it. Its
+    /// spans refer to CU state valid only for the duration of the call.
+    /// @param inst The routed instruction.
+    /// @param wf The issuing wave.
+    virtual void memory_routed(const MemoryAccessObservation &access, const Instruction &inst,
+                               const Wavefront &wf) = 0;
+  };
+  /// @brief Set the listener of routed memory accesses; null for none.
+  /// @details Set it before the CU runs; the CU does not synchronize the
+  /// change with its execution. The CU calls the listener on the thread that
+  /// runs it, as the instruction issues.
+  void set_routed_memory_listener(RoutedMemoryListener *listener) {
+    routed_memory_listener_ = listener;
+  }
+
   /// @brief Free a halted wavefront's register allocations and reset its slot.
   /// @details Called from Wavefront::halt() at s_endpgm so a terminated wave
   /// releases its SGPR/VGPR blocks immediately, exactly as hardware reclaims
@@ -367,9 +416,14 @@ public:
   /// @param lds_bytes LDS bytes required by the workgroup.
   /// @param scratch_wave_limit_per_se Exclusive upper bound on physical scratch
   ///                                  scoreboard IDs eligible for this dispatch.
+  /// @param vgprs_per_wf VGPRs each wavefront allocates. With a per-SIMD VGPR
+  ///                     file (simd_vgpr_capacity()) the wavefronts must also
+  ///                     fit their SIMDs' files, placed as dispatch_wfs() would
+  ///                     place them one after another; 0 skips that check.
   /// @returns true if the CU has enough free slots, registers, and LDS.
   bool can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes = 0,
-                            uint32_t scratch_wave_limit_per_se = UINT32_MAX) const;
+                            uint32_t scratch_wave_limit_per_se = UINT32_MAX,
+                            uint32_t vgprs_per_wf = 0) const;
 
   /// @brief Execute up to kFunctionalQuantum instructions, then yield.
   virtual bool execute_quantum() = 0;
@@ -487,6 +541,28 @@ public:
   /// Wake resident waves sleeping in the issuer's workgroup.
   void wake_sleeping_workgroup(const Wavefront &issuer,
                                std::optional<int32_t> named_barrier = std::nullopt);
+
+  /// @brief Register a callback invoked when a barrier releases waves of this CU.
+  ///
+  /// @details Called once per completed round with the waves of this CU that
+  /// the round released from a barrier wait, after they are RUNNING and after
+  /// plugins are notified, for workgroup, named and cluster barriers alike.
+  /// Members that signalled without waiting are not passed, and a round that
+  /// releases no wave of this CU does not call it. Workgroup and named
+  /// barriers call it during this CU's execution, under its wave-state lock; a
+  /// cluster barrier calls it on the command processor's thread, once for each
+  /// CU of the cluster that released waves, with the released waves of all the
+  /// cluster's workgroups on that CU. It must not block or call into other
+  /// CUs. A timing model can use it to time the released waves' next issue;
+  /// functional execution installs none.
+  ///
+  /// @code
+  ///   last member signals --> waiting members RUNNING --> plugins --> cb(released)
+  /// @endcode
+  /// @param cb Callback, or empty for none. Set it before the CU runs.
+  void set_on_barrier_resolved(std::function<void(std::span<Wavefront *>)> cb) {
+    on_barrier_resolved_ = std::move(cb);
+  }
 
   struct TrapHandlerConfig {
     uint64_t tba = 0;
@@ -694,6 +770,9 @@ public:
   /// lock, then onAmdgpuBarrierWaitPassed() for each woken member.
   static void notify_barrier_complete(ExecutionPluginGroup &plugins, BarrierCompletion &completion,
                                       const BarrierRound &round);
+  /// Pass the waves a round released, its BarrierCompletion::woken, to the
+  /// set_on_barrier_resolved() callback, if one is set and any was released.
+  void notify_barrier_released(std::span<Wavefront *> woken) const;
 
   struct ClusterOperations {
     std::function<bool(Wavefront &, int32_t)> signal;
@@ -1352,6 +1431,23 @@ private:
   VmAccessOutcome route_prepared_memory_inst(std::unique_ptr<Instruction> &inst, Wavefront &wf,
                                              uint64_t deferred_gds_sources = 0);
 
+  /// @brief Exclusive bound on the slots a dispatch with
+  /// @p scratch_wave_limit_per_se may take.
+  size_t eligible_slot_limit(uint32_t scratch_wave_limit_per_se) const;
+
+  /// @brief Whether @p slot is idle and within @p scratch_wave_limit_per_se.
+  bool slot_is_free_for(size_t slot, uint32_t scratch_wave_limit_per_se) const;
+
+  /// @brief The SIMD whose register file wave slot @p slot allocates from.
+  /// @details Calls wave_slot_simd() and asserts that its result indexes a
+  /// kMaxVgprFileSimds-entry per-SIMD array.
+  uint32_t simd_of(size_t slot) const;
+
+  /// @brief Add the VGPRs the resident wavefronts hold in each SIMD's register
+  /// file to @p used, indexed by simd_of().
+  /// @param used One entry per SIMD; kMaxVgprFileSimds entries.
+  void count_resident_simd_vgprs(std::span<uint32_t> used) const;
+
   // RegisterAccess is the instruction-facing register boundary. These
   // ownership and SGPR access helpers validate the complete operation, fire
   // callbacks, and only then expose or modify storage.
@@ -1844,6 +1940,53 @@ protected:
   /// @brief Count the number of free VGPR allocation blocks.
   virtual uint32_t free_vgpr_blocks() const = 0;
 
+  /// @brief The most SIMDs a CU's per-SIMD VGPR files may be divided among.
+  /// @details wave_slot_simd() must return a SIMD below this bound.
+  static constexpr uint32_t kMaxVgprFileSimds = 8;
+
+  /// @brief VGPRs per lane in each SIMD's register file, or 0.
+  /// @details A CU whose SIMDs each own a register file admits a wavefront
+  /// only to a slot whose SIMD's file still has room for it. The file holds
+  /// every register the wavefront allocates (VGPRs and, where the
+  /// architecture unifies them, AccVGPRs):
+  ///
+  /// @code
+  ///   slot   0   1   2   3   4   5   6   7  ...
+  ///   SIMD   0   1   2   3   0   1   2   3  ...   wave_slot_simd(slot)
+  ///          |               |
+  ///          +-------+-------+
+  ///                  v
+  ///   SIMD 0 file: num_vgprs(slot 0) + num_vgprs(slot 4) + ... <= capacity
+  /// @endcode
+  ///
+  /// The sum is each wavefront's VGPR count as dispatched, from the kernel
+  /// descriptor, so it equals the file's occupancy only when every wavefront
+  /// has the width the capacity is counted in and its count is already
+  /// rounded up to the hardware allocation granule. Otherwise the CU admits
+  /// more wavefronts than fit: on a file of 1024 VGPRs per Wave32 lane, a
+  /// Wave64 wavefront of 256 VGPRs fills half the file, not a quarter, and
+  /// where the granule is 16, a wavefront of 72 VGPRs holds 80. A CU model
+  /// whose architecture mixes wave widths or allocates in coarser granules
+  /// than the descriptor encodes should not rely on this sum.
+  ///
+  /// @warning A clustered dispatch places a whole cluster on the enabled CUs
+  /// of one XCD, but choosing the XCDs that share a masked queue's dispatch
+  /// does not consult this capacity: an XCD takes a share when the CU mask
+  /// enables any of its CUs. If those CUs cannot hold a whole cluster even
+  /// when idle, the dispatch faults its queue instead of waiting for room.
+  ///
+  /// 0, the default, admits wavefronts by wave slots and register blocks
+  /// alone, each slot owning a block of the largest allocation.
+  virtual uint32_t simd_vgpr_capacity() const { return 0; }
+
+  /// @brief The SIMD whose register file wave slot @p slot allocates from.
+  /// @details Consulted only while simd_vgpr_capacity() is nonzero; must be
+  /// below kMaxVgprFileSimds.
+  virtual uint32_t wave_slot_simd(uint32_t slot) const {
+    (void)slot;
+    return 0;
+  }
+
   using RawVgprVisitor = void (*)(const void *, std::span<const uint32_t>);
   virtual void for_each_raw_vgpr_impl(uint32_t base, uint32_t count, const void *context,
                                       RawVgprVisitor visitor) const = 0;
@@ -1939,8 +2082,8 @@ protected:
   }
   void qualify_cdna4_memory_destination(Instruction &inst, const Wavefront &wf);
 
-  /// @brief Tell the plugin group what the memory system is about to be asked
-  ///        for, once routing has settled.
+  /// @brief Tell the plugin group and the routed-memory listener what the
+  ///        memory system is about to be asked for, once routing has settled.
   /// @param inst The routed instruction.
   /// @param wf The issuing wavefront.
   /// @param route_tag The pipeline tag the instruction ended up with.
@@ -1949,10 +2092,13 @@ protected:
   /// @param pre_routing_addresses Original addresses when routing rewrote them.
   /// @param flat_local_lane_mask Requesting FLAT lanes in the LDS aperture half.
   /// @param flat_dds_lane_mask Requesting FLAT lanes in the DDS aperture half.
+  /// @param notify_plugins Whether the plugin group observes this access; the
+  ///        listener, when set, is told regardless.
   void report_routed_access(const Instruction &inst, Wavefront &wf, uint8_t route_tag,
                             uint8_t decoded_route_tag, bool normalized_to_local,
                             std::span<const uint64_t> pre_routing_addresses,
-                            uint64_t flat_local_lane_mask, uint64_t flat_dds_lane_mask);
+                            uint64_t flat_local_lane_mask, uint64_t flat_dds_lane_mask,
+                            bool notify_plugins);
 
   /// @brief Fire the on_idle callback if registered.
   void notify_idle() {
@@ -2161,6 +2307,8 @@ protected:
   TensorDmaPipeline tensor_dma_pipeline_;
   std::function<void()> on_idle_;       ///< Callback invoked when CU becomes idle.
   std::function<void()> on_pool_ready_; ///< Callback that wakes the CP-owned pool driver.
+  /// Callback told of the waves each barrier releases; see set_on_barrier_resolved().
+  std::function<void(std::span<Wavefront *>)> on_barrier_resolved_;
   TrapHandlerResolver trap_handler_resolver_;
   TrapAddressUpdater trap_address_updater_;
   DoorbellResolver doorbell_resolver_;
@@ -2294,6 +2442,7 @@ protected:
   bool pool_driven_ = false;
   bool observes_memory_routing_ = false;
   bool observes_register_access_ = false;
+  RoutedMemoryListener *routed_memory_listener_ = nullptr;
   uint64_t memory_wait_diagnostic_count_ = 0;
   // Written only when decoding or executing fails and cleared once reported,
   // so the issue loop does not construct and destroy them per instruction.
@@ -2494,9 +2643,16 @@ inline void InstructionComputeUnitView::report_lds_barrier_arrival(
 /// interleaving ensures forward progress when wavefronts on different
 /// CUs synchronize via global memory (e.g., spin-locks, semaphores).
 ///
+/// A model may refine the shell by deriving from it, such as a clocked CU that
+/// adds its own pipeline. IsaExecComputeUnit then completes the derived class
+/// with the ISA-specific parts; see create_compute_unit().
+///
 /// @tparam Mode Execution mode (FUNCTIONAL or CLOCKED).
 template <simdojo::ExecMode Mode> class ExecComputeUnit : public ComputeUnitCore {
 public:
+  /// The execution mode this shell drives.
+  static constexpr simdojo::ExecMode kExecMode = Mode;
+
   using ComputeUnitCore::ComputeUnitCore;
 
   /// @brief Execute work up to the quantum limit, then yield.
@@ -2623,10 +2779,29 @@ private:
 /// count, avoiding unreachable upper-half storage on Wave32-only targets.
 /// Materializes wavefront slots as IsaWavefront<Isa> instances on first dispatch.
 ///
+/// The ISA parts complete an execution shell, @p BaseComputeUnit. That is ExecComputeUnit
+/// itself, or a class derived from it that refines the shell, so a model's CU
+/// class sits between the shell and the ISA in one hierarchy:
+///
+/// @code
+///   ComputeUnitCore
+///     +-- ExecComputeUnit<Mode>
+///           +-- BaseComputeUnit (optional: a model's CU, e.g. a clocked pipeline)
+///                 +-- IsaExecComputeUnit<Mode, Isa, BaseComputeUnit>
+/// @endcode
+///
+/// The ISA parts override the register-file and wavefront-creation virtuals
+/// (allocate_vgprs(), read_vgpr(), create_wavefront(), and the like), so
+/// @p BaseComputeUnit must not override them: its versions would never run.
+///
 /// @tparam Mode Execution mode (FUNCTIONAL or CLOCKED).
 /// @tparam Isa ISA traits struct satisfying the GpuIsa concept.
-template <simdojo::ExecMode Mode, GpuIsa Isa>
-class IsaExecComputeUnit : public ExecComputeUnit<Mode> {
+/// @tparam BaseComputeUnit ExecComputeUnit<Mode>, or a class derived from it.
+template <simdojo::ExecMode Mode, GpuIsa Isa, typename BaseComputeUnit = ExecComputeUnit<Mode>>
+class IsaExecComputeUnit : public BaseComputeUnit {
+  static_assert(std::is_base_of_v<ExecComputeUnit<Mode>, BaseComputeUnit>,
+                "an ISA compute unit completes an ExecComputeUnit of its mode");
+
 public:
   static constexpr bool supports_async_execution =
       Mode == simdojo::ExecMode::FUNCTIONAL && HasAsyncMma<Isa>;
@@ -2653,10 +2828,15 @@ public:
   /// @param config CU configuration parameters.
   /// @param memory Shared GPU memory (not owned).
   /// @param l2 Shared L2 cache (not owned).
+  /// @param base_args Arguments for @p BaseComputeUnit's own state.
+  ///                  @p BaseComputeUnit's constructor takes them first,
+  ///                  then ExecComputeUnit's.
+  template <typename... BaseArgs>
   IsaExecComputeUnit(std::string name, const ComputeUnitCore::Config &config, GpuMemory *memory,
-                     L2Cache *l2)
-      : ExecComputeUnit<Mode>(std::move(name), config, memory, l2, Isa::WF_SIZE, Isa::WF_SIZE_MAX,
-                              effective_vgpr_allocation_block_size(config)) {
+                     L2Cache *l2, BaseArgs &&...base_args)
+      : BaseComputeUnit(std::forward<BaseArgs>(base_args)..., std::move(name), config, memory, l2,
+                        Isa::WF_SIZE, Isa::WF_SIZE_MAX,
+                        effective_vgpr_allocation_block_size(config)) {
     static_assert(!HasAccVgpr<Isa> || Isa::MAX_VGPRS_PER_WF == ACC_VGPR_OFFSET,
                   "AccVGPR allocation base must match execution-side addressing");
     const uint32_t vgprs_per_block = this->vgpr_allocation_block_size();
@@ -2713,7 +2893,7 @@ public:
       return nullptr;
     }
     const size_t block = reg_idx / vgprs_per_block;
-    return block < this->config_.num_wf_slots ? vgpr_block_owners_[block] : nullptr;
+    return block < ComputeUnitCore::num_wf_slots() ? vgpr_block_owners_[block] : nullptr;
   }
 
 private:
@@ -2732,7 +2912,7 @@ public:
     const uint32_t vgprs_per_block = this->vgpr_allocation_block_size();
     assert(vgprs_per_block != 0 && base % vgprs_per_block == 0);
     const size_t block = base / vgprs_per_block;
-    assert(block < this->config_.num_wf_slots);
+    assert(block < ComputeUnitCore::num_wf_slots());
     vgpr_block_owners_[block] = wf;
   }
 
