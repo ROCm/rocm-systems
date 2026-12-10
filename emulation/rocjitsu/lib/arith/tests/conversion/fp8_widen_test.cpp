@@ -66,11 +66,13 @@ void check_fp8_widen(Call call) {
       },
       conversion_bits,
       (Packed ? RJ_ARITH_ALU_HIGH_A : RJ_ARITH_CVT_BYTE_3) |
-          (Arch == 1250 ? RJ_ARITH_ALU_CLAMP : 0) |
+          (Arch == 1250 && !Half ? RJ_ARITH_ALU_CLAMP : 0) |
           (Half ? RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_OMOD_MASK |
-                      RJ_ARITH_ALU_HIGH_D | RJ_ARITH_ALU_CLAMP
+                      RJ_ARITH_ALU_HIGH_D | (Arch == 1250 ? 0 : RJ_ARITH_ALU_CLAMP)
                 : 0),
-      Arch != 1251, Half ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0);
+      Arch != 1251, Half ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0,
+      // E5M3 FP16 widening refuses output flushing in strict modes; tested separately below.
+      Arch == 1250 && Half ? RJ_ARITH_ALU_CLAMP : 0);
 }
 } // namespace
 
@@ -365,6 +367,44 @@ TEST(ConversionGfx1250Fp8Widen, Mi455xWitnesses) {
         run(rj_arith_v_cvt_f32_fp8_w64_gfx1250, 0x3);
         EXPECT_EQ(d_lanes[0], 0xffc00000U);
         EXPECT_EQ(d_lanes[1], 0xffc00000U);
+      }
+    }
+  }
+}
+
+// Unsigned E5M3 (CLAMP) widening to FP16 has no capture under FP16 output flushing: strict modes
+// refuse it before touching outputs, while best-effort keeps E5M3 subnormals.
+TEST(ConversionCvtF16Fp8Gfx1250, E5M3OutputFlushRefusedInStrictModes) {
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t semantics : {uint64_t(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT),
+                               uint64_t(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS),
+                               uint64_t(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT)}) {
+      for (uint64_t flush : {uint64_t(0), uint64_t(RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)}) {
+        const bool strict = semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+        // E5M3 code 0x01 is its smallest subnormal, 2^-17, which is FP16 subnormal 0x0080.
+        uint32_t source[64], result[64];
+        for (int lane = 0; lane < 64; ++lane) {
+          source[lane] = 0x01;
+          result[lane] = 0xdeadbeefU;
+        }
+        uint32_t *d = result;
+        const uint32_t *a = source;
+        const int status =
+            rj_arith_v_cvt_f16_fp8_w64(cpu | semantics | flush, ~0ULL, RJ_ARITH_ALU_CLAMP, &d, &a);
+        SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << flush);
+        if (strict && flush) {
+          EXPECT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+          EXPECT_EQ(result[0], 0xdeadbeefU);
+          EXPECT_EQ(
+              rj_arith_v_cvt_f16_fp8_w64(cpu | semantics | flush, 0, RJ_ARITH_ALU_CLAMP, &d, &a),
+              RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+        } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+          continue;
+        } else {
+          ASSERT_EQ(status, RJ_ARITH_SUCCESS);
+          EXPECT_EQ(result[0] & 0xffffU, 0x0080U);
+          EXPECT_EQ(result[63] & 0xffffU, 0x0080U);
+        }
       }
     }
   }
