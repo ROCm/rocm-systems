@@ -185,16 +185,30 @@ rocprofiler_add_integration_execute_test(
         "Attachment test observed ROCPROFILER_TEST_FORWARDING=preserved"
     FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}")
 
+# The test needs two hard links to the same DSO. Stage a test-owned inode
+# under its SONAME so the dynamic loader and the test use the same file.
+set(alias_fixture_dir "${CMAKE_CURRENT_BINARY_DIR}/register-library-fixture")
+set(alias_sdk rocprofiler-sdk::rocprofiler-sdk-shared-library)
+set(alias_fixture "${alias_fixture_dir}/$<TARGET_SONAME_FILE_NAME:${alias_sdk}>")
+add_custom_target(
+    rocattach-register-library-fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${alias_fixture_dir}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:${alias_sdk}>"
+            "${alias_fixture}"
+    DEPENDS ${alias_sdk}
+    VERBATIM)
+add_dependencies(rocattach-register-library-alias-test rocattach-register-library-fixture)
+
 rocprofiler_add_integration_execute_test(
     rocattach-equivalent-register-library-test-execute
     TARGET rocattach-register-library-alias-test
-    ARGS $<TARGET_FILE:rocprofiler-sdk::rocprofiler-sdk-shared-library>
+    ARGS "${alias_fixture}"
     TIMEOUT 10
     LABELS "attachment"
     ENVIRONMENT
         "ROCPROFILER_LIBRARY_CTOR=0"
         "ROCPROFILER_LOG_LEVEL=${LOG_LEVEL}"
-        "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:rocprofiler-sdk::rocprofiler-sdk-shared-library>:$ENV{LD_LIBRARY_PATH}"
+        "LD_LIBRARY_PATH=${alias_fixture_dir}:$<TARGET_FILE_DIR:rocprofiler-sdk::rocprofiler-sdk-shared-library>:$ENV{LD_LIBRARY_PATH}"
     PRELOAD "${ROCPROFILER_MEMCHECK_PRELOAD_ENV_VALUE}"
     PASS_REGULAR_EXPRESSION
         "Test PASSED: equivalent ROCPROFILER_REGISTER_LIBRARY alias accepted"
