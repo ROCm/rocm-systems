@@ -83,6 +83,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 ### Resolved Issues
 
+- **`rdci diag` runs its Compute Queue and System memory checks on gfx11 and gfx12 GPUs**, such as the Radeon RX 7000 and 9000 series and the Radeon AI PRO R9700.
+  - RDC shipped no GPU kernels for these GPUs, so both checks were skipped and `rdc_diagnostic_run()` and `rdc_test_case_run()` still returned `RDC_ST_OK`.
+
 - **The `max_keep_samples` and `max_keep_age` limits of `rdc_field_watch()` apply to each new sample and each read.**
   - RDC applied them about once a second, so a field read ten times a second kept up to 15 samples for a limit of 5, and `rdc_field_get_value_since()` returned samples up to a second older than `max_keep_age`.
 
@@ -403,6 +406,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - `rdc_test_case_run()` returns `RDC_ST_OK` and a Skip or Fail result that says why when a test cannot run: no diagnostic module on the host offers it, its module cannot run it (such as an RVS test without a configuration), the group has no GPU, or the compute process or node topology check cannot read what it needs from AMD SMI.
   - It returned an error status, and through `rdcd` no result.
+
+- **The job calls return `RDC_ST_BAD_PARAMETER` for a job ID that is not valid UTF-8, in both modes**, and through `rdcd` the group calls do the same for such a name.
+  - Through `rdcd`, these calls returned `RDC_ST_CLIENT_ERROR`, and embedded RDC accepted such a job ID. A job ID with a control character from U+0080 to U+009F is refused too, as such a name already was.
 
 ## RDC 1.4.0 for ROCm 10.2.0
 

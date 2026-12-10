@@ -425,6 +425,8 @@ table SimulationConfig {
   statistics: StatisticsConfig;
   // Optional trusted host dispatch level. Omission detects CPU and OS capabilities.
   host_cpu_level: string;
+  // Required in JSON. Append to preserve the field IDs shared with binary checkpoints.
+  config_version: uint32;
 }
 
 root_type SimulationConfig;

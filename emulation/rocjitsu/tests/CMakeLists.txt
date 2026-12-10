@@ -175,7 +175,7 @@ set_tests_properties(
     RocjitsuVersion
     PROPERTIES
         PASS_REGULAR_EXPRESSION
-            "rocjitsu ${PROJECT_VERSION}[\r\n]+git revision: .+[\r\n]+git commit: .+"
+            "rocjitsu ${PROJECT_VERSION}[\r\n]+git revision: .+[\r\n]+git commit: .+[\r\n]+config_version: 1[\r\n]*$"
 )
 set(_rj_paths_runtime "${CMAKE_CURRENT_BINARY_DIR}/paths-runtime")
 add_test(
@@ -1089,6 +1089,22 @@ file(
     READ "${PROJECT_SOURCE_DIR}/tests/fixtures/dbt_visibility_host.json"
     _rj_dbt_self_contained_host
 )
+# Keep the guest valid so only loading its external simulator can fail.
+set(_rj_unversioned_dir "${CMAKE_CURRENT_BINARY_DIR}/unversioned_simulator")
+file(MAKE_DIRECTORY "${_rj_unversioned_dir}")
+file(READ "${_rj_dbt_visibility_config}" _rj_guest)
+string(JSON _rj_guest SET "${_rj_guest}" dbt_guest host_gpu_id 38144)
+string(JSON _rj_host REMOVE "${_rj_dbt_self_contained_host}" config_version)
+file(WRITE "${_rj_unversioned_dir}/guest.json" "${_rj_guest}")
+file(WRITE "${_rj_unversioned_dir}/dbt_visibility_host.json" "${_rj_host}")
+add_test(
+    NAME RocjitsuLaunchDbtRejectsUnversionedSimulator
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--config;${_rj_unversioned_dir}/guest.json;--;/bin/true"
+        "-DTEST_REGEX=missing required config_version" -P
+        ${_rj_cli_failure_script}
+)
 string(
     REGEX REPLACE
     "^\\{"
@@ -1896,8 +1912,8 @@ add_executable(
     memory_wait_scoreboard_test.cpp
     register_access_test.cpp
     register_file_test.cpp
-    simd_correctness/mfma_lazy_storage_test.cpp
-    simd_correctness/mfma_register_paths_test.cpp
+    mfma_lazy_storage_test.cpp
+    mfma_register_paths_test.cpp
     vgpr_redispatch_test.cpp
     instruction_execution_harness_test.cpp
     gfx908_compare_test.cpp
@@ -1957,39 +1973,38 @@ add_executable(
     util_bit_test.cpp
     util_unique_handle_test.cpp
     util_intrusive_shared_ptr_test.cpp
-    v_add_simd_benchmark.cpp
-    mfma_simd_benchmark.cpp
-    wmma_simd_benchmark.cpp
-    smfmac_simd_benchmark.cpp
-    swmmac_k64_simd_benchmark.cpp
-    swmmac_k128_simd_benchmark.cpp
-    simd_correctness/simd_coverage_test.cpp
-    simd_correctness/swmmac_k64_simd_exact_test.cpp
-    simd_correctness/smfmac_simd_exact_test.cpp
-    simd_correctness/swmmac_k128_simd_exact_test.cpp
-    simd_correctness/vop1_cvt_f64_scalar_correctness_test.cpp
-    simd_correctness/vopc_cmp_class_scalar_correctness_test.cpp
-    simd_correctness/vop2_fma_f64_simd_correctness_test.cpp
-    simd_correctness/vop1_cvt_f8_simd_correctness_test.cpp
-    simd_correctness/vop3_binary_simd_correctness_test.cpp
-    simd_correctness/vopc_vop3_fp32_simd_correctness_test.cpp
-    simd_correctness/vop3_ternary_int_simd_correctness_test.cpp
-    simd_correctness/vop3_int_widening_ternary_simd_correctness_test.cpp
-    simd_correctness/vop3_fp64_simd_correctness_test.cpp
-    simd_correctness/vop3_carry_simd_correctness_test.cpp
-    simd_correctness/vop3_shift64_simd_correctness_test.cpp
-    simd_correctness/vop3_shift64_scalar_correctness_test.cpp
-    simd_correctness/vop3_cndmask_pack_simd_correctness_test.cpp
-    simd_correctness/vop3_div_helpers_simd_correctness_test.cpp
-    simd_correctness/vop3_cvt_pk_f32_rdna_correctness_test.cpp
-    simd_correctness/vop3_ternary_fp_simd_correctness_test.cpp
-    simd_correctness/vop3_fmac_simd_correctness_test.cpp
-    simd_correctness/vop3p_pk_binary_int_simd_correctness_test.cpp
-    simd_correctness/vop3p_pk_f32_selection_test.cpp
-    simd_correctness/vop3p_pk_f32_scalar_sources_test.cpp
-    simd_correctness/vop3p_pk_inline_constant_correctness_test.cpp
-    simd_correctness/vop3p_mov_b32_simd_correctness_test.cpp
-    simd_correctness/vop3p_dot_simd_correctness_test.cpp
+    v_add_decoded_benchmark.cpp
+    mfma_decoded_benchmark.cpp
+    wmma_decoded_benchmark.cpp
+    smfmac_decoded_benchmark.cpp
+    swmmac_k64_decoded_benchmark.cpp
+    swmmac_k128_decoded_benchmark.cpp
+    decoded_operand_access_test.cpp
+    swmmac_k64_registers_test.cpp
+    smfmac_registers_test.cpp
+    swmmac_k128_registers_test.cpp
+    vop1_conversion_register_width_test.cpp
+    vop2_fmac_f64_operands_test.cpp
+    vop1_fp8_scale_operands_test.cpp
+    vop3_binary_fp_controls_test.cpp
+    vopc_cmpx_mask_registers_test.cpp
+    vop3_ternary_operands_test.cpp
+    vop3_mad_operand_selection_test.cpp
+    vop3_fp64_controls_test.cpp
+    vop3_carry_registers_test.cpp
+    vop3_mad64_mask_register_test.cpp
+    vop3_shift_register_pairs_test.cpp
+    vop3_pack_selectors_test.cpp
+    vop3_div_operand_selection_test.cpp
+    vop3_packed_conversion_opcodes_test.cpp
+    vop3_half_destination_test.cpp
+    vop3_mac_destination_test.cpp
+    vop3p_integer_operand_selection_test.cpp
+    packed_f32_host_controls_test.cpp
+    vop3p_pk_f32_scalar_sources_test.cpp
+    vop3p_inline_constants_test.cpp
+    vop3p_packed_move_operands_test.cpp
+    vop3p_dot_clamp_test.cpp
     execution_plugin_test.cpp
     execution_plugin_register_hazard_test.cpp
     race_detector_register_test.cpp
@@ -2110,10 +2125,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     target_sources(rocjitsu_tests PRIVATE util_shared_memory_test.cpp)
 endif()
 if(RJ_ENABLE_EXPENSIVE_CHECKS)
-    target_sources(
-        rocjitsu_tests
-        PRIVATE simd_correctness/mfma_simd_exact_test.cpp
-    )
+    target_sources(rocjitsu_tests PRIVATE mfma_destructive_overlap_test.cpp)
 endif()
 target_link_libraries(
     rocjitsu_tests
@@ -4793,6 +4805,7 @@ rj_find_rocm_library(HSA_RUNTIME64 hsa-runtime64)
 if(HSA_RUNTIME64)
     get_filename_component(RJ_HSA_LIBRARY_DIR "${HSA_RUNTIME64}" DIRECTORY)
     add_executable(hsa_init_test hsa_init_test.cpp)
+    target_include_directories(hsa_init_test PRIVATE ${ROCJITSU_SRC_DIR})
     target_link_libraries(
         hsa_init_test
         PRIVATE rocm_runtime::runtime_headers ${HSA_RUNTIME64} GTest::gtest
@@ -4812,6 +4825,7 @@ if(HSA_RUNTIME64)
     if(NOT RJ_ENABLE_TSAN)
         list(
             APPEND _rj_hsa_tests
+            InactivateCancelsUseOnceScratchDispatch
             SdmaPublishesCompletePackets
             SdmaSwapExchangesBuffersAndCompletes
         )
@@ -4837,13 +4851,23 @@ if(HSA_RUNTIME64)
         )
     endif()
     foreach(_hsa_test IN LISTS _rj_hsa_tests)
+        set(_hsa_timeout)
+        if(_hsa_test STREQUAL "InactivateCancelsUseOnceScratchDispatch")
+            # A regression could make inactivation wait indefinitely for the host flag.
+            set(_hsa_timeout TIMEOUT 60)
+            set(_hsa_config ${RJ_CDNA3_KMD_CONFIG})
+        else()
+            set(_hsa_config ${RJ_CDNA4_KMD_CONFIG})
+        endif()
+        get_filename_component(_hsa_config_name "${_hsa_config}" NAME)
         rj_add_test(
             REQUIRES_INTERPOSER
             NAME "HsaTest.${_hsa_test}"
+            ${_hsa_timeout}
             COMMAND
                 ${RJ_CLI}
                 --config
-                ${RJ_CDNA4_KMD_CONFIG}
+                ${_hsa_config}
                 --
                 $<TARGET_FILE:hsa_init_test>
                 "--gtest_filter=HsaTest.${_hsa_test}"
@@ -4852,7 +4876,7 @@ if(HSA_RUNTIME64)
             INSTALL_COMMAND
                 "\${RJ_INSTALLED_BINDIR}/rocjitsu"
                 "--config"
-                "\${RJ_INSTALLED_CONFIG_DIR}/${RJ_CDNA4_KMD_CONFIG_NAME}"
+                "\${RJ_INSTALLED_CONFIG_DIR}/${_hsa_config_name}"
                 "--"
                 "bin/hsa_init_test"
                 "--gtest_filter=HsaTest.${_hsa_test}"
