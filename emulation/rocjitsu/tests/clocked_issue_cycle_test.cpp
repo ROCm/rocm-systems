@@ -712,27 +712,77 @@ TEST(ClockedIssueChargesTest, AnEmptyExecCdna4FlatChargesNothing) {
 
 TEST(ClockedIssueChargesTest, TensorTransferReportsTheCounterItCharged) {
   // A tensor transfer counts TENSORCNT itself, outside the memory pipeline
-  // that records charges; issue reports the charge all the same. The
-  // descriptor in s[0:3] is disabled, so the transfer moves nothing.
-  GpuMemory memory{"tensor_memory"};
-  L2Cache l2{"tensor_l2"};
+  // that records charges; issue reports the charge all the same, and a
+  // clocked driver reserves the same counter. The descriptor in s[0:3] is
+  // disabled, so the transfer moves nothing.
+  // tensor_load_to_lds and tensor_store_from_lds s[0:3], s[12:19], s[20:23], s[24:27].
+  for (const uint32_t opcode : {0xD0710001u, 0xD0714001u}) {
+    SCOPED_TRACE(opcode);
+    const std::array words{opcode, 0x7C000000u, 0x18140C00u};
+    EXPECT_EQ(reserved_counters(rocjitsu::IsaFamily::Cdna5, words),
+              std::vector<WaitCounterType>{WaitCounterType::TENSORCNT});
+    GpuMemory memory{"tensor_memory"};
+    L2Cache l2{"tensor_l2"};
+    std::unique_ptr<ComputeUnitCore> cu;
+    ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2, rocjitsu::IsaFamily::Cdna5));
+    for (size_t i = 0; i < words.size(); ++i) {
+      memory.write32(kProgram + i * 4, words[i]);
+    }
+    for (size_t i = 0; i < 4; ++i) {
+      memory.write32(kProgram + (words.size() + i) * 4, kEndpgm);
+    }
+    Wavefront *wave = cu->dispatch_wf(/*wg_id=*/0, kProgram, kSgprs, kVgprs);
+    ASSERT_NE(wave, nullptr);
+    for (uint32_t reg = 0; reg < 28; ++reg) {
+      cu->write_sgpr(wave->sgpr_alloc().base + reg, 0);
+    }
+    EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
+    EXPECT_EQ(wave->pc, kProgram + words.size() * 4);
+    const MemoryPipeline::WaitCounterTokens charges = cu->issue_charges(0);
+    ASSERT_EQ(charges.size, 1u);
+    EXPECT_EQ(charges.types[0], WaitCounterType::TENSORCNT);
+    wave->halt();
+  }
+}
+
+TEST(ClockedIssueChargesTest, ADeferredTensorTransferKeepsItsCharge) {
+  // A tensor load whose first read cannot proceed yet waits to retry, holding
+  // its TENSORCNT; issue reports that charge.
+  GpuMemory memory{"deferred_tensor_memory"};
+  L2Cache l2{"deferred_tensor_l2"};
   std::unique_ptr<ComputeUnitCore> cu;
   ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2, rocjitsu::IsaFamily::Cdna5));
-  // tensor_load_to_lds s[0:3], s[12:19], s[20:23], s[24:27].
-  const std::array words{0xD0710001u, 0x7C000000u, 0x18140C00u};
+  GpuVm vm;
+  const AddressSpaceHandle address_space = vm.register_address_space(
+      0, std::make_shared<DataOutcomeTranslator>(VmAccessOutcome::Unavailable),
+      std::make_shared<GpuMemoryPhysicalAccess>(memory));
+  ASSERT_TRUE(address_space);
+  cu->set_gpu_vm(&vm);
+  // tensor_load_to_lds s[0:3], s[12:19]: one dword from kGlobalData.
+  const std::array words{0xD0710001u, 0x7C000000u, 0x7C7C0C00u};
   for (size_t i = 0; i < words.size(); ++i) {
     memory.write32(kProgram + i * 4, words[i]);
   }
   for (size_t i = 0; i < 4; ++i) {
     memory.write32(kProgram + (words.size() + i) * 4, kEndpgm);
   }
+  memory.write32(kGlobalData, 0x12345678u);
   Wavefront *wave = cu->dispatch_wf(/*wg_id=*/0, kProgram, kSgprs, kVgprs);
   ASSERT_NE(wave, nullptr);
-  for (uint32_t reg = 0; reg < 28; ++reg) {
-    cu->write_sgpr(wave->sgpr_alloc().base + reg, 0);
+  wave->set_address_space(address_space);
+  wave->set_lds_base(cu->allocate_lds(256));
+  wave->set_lds_size(256);
+  wave->set_exec(1);
+  const std::array<uint32_t, 4> group0{1, 0, static_cast<uint32_t>(kGlobalData), 0x80000000u};
+  const std::array<uint32_t, 8> group1{2u << 16, 1u << 16, 0, 1u << 16, 0, 0, 0, 0};
+  for (uint32_t reg = 0; reg < group0.size(); ++reg) {
+    cu->write_sgpr(wave->sgpr_alloc().base + reg, group0[reg]);
+  }
+  for (uint32_t reg = 0; reg < group1.size(); ++reg) {
+    cu->write_sgpr(wave->sgpr_alloc().base + 12 + reg, group1[reg]);
   }
   EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
-  EXPECT_EQ(wave->pc, kProgram + words.size() * 4);
+  EXPECT_EQ(wave->state(), WfState::VM_RETRY);
   const MemoryPipeline::WaitCounterTokens charges = cu->issue_charges(0);
   ASSERT_EQ(charges.size, 1u);
   EXPECT_EQ(charges.types[0], WaitCounterType::TENSORCNT);

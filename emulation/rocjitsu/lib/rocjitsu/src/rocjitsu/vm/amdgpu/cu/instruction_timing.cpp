@@ -43,6 +43,9 @@ MemoryPipeline::WaitCounterTokens InstructionTiming::issue_counters(const Instru
       add_counter(counters, WaitCounterType::KMCNT);
     } else if (block == ExecutionBlock::LDS) {
       add_counter(counters, WaitCounterType::DSCNT);
+    } else if (inst.amdgpu_memory_addressing() == MemoryAddressing::Tensor) {
+      // A tensor transfer counts TENSORCNT whether it loads or stores.
+      add_counter(counters, WaitCounterType::TENSORCNT);
     } else {
       add_counter(counters, inst.amdgpu_memory_kind() == MemoryKind::Store
                                 ? WaitCounterType::STORECNT
