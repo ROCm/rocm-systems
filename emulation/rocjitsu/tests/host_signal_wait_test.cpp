@@ -14,6 +14,7 @@
 #include <dlfcn.h>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <limits>
 #include <optional>
 #include <pthread.h>
@@ -858,6 +859,30 @@ TEST(RocrWatchdogTest, ShutdownRacingInitRecordsTheNewLoad) {
   FakeRuntime::shut_down();
   env.set(nullptr);
   ASSERT_EQ(init_through_override(watchdog), HSA_STATUS_SUCCESS);
+  EXPECT_TRUE(waits_may_sleep(watchdog));
+}
+
+// Two hsa_init() calls through the override that would both find the runtime
+// unloaded: only the call that loads it registers a shutdown handler.
+TEST(RocrWatchdogTest, ConcurrentInitsRegisterOneHandler) {
+  FakeRuntime rocr;
+  rocjitsu::RocrWatchdogSetting watchdog;
+  ScopedEnv env(rocjitsu::kHsaSignalWaitAbortTimeoutEnv, nullptr);
+  std::thread second;
+  std::future<hsa_status_t> second_status;
+  FakeRuntime::before_init = [&] {
+    std::packaged_task<hsa_status_t()> task([&] { return init_through_override(watchdog); });
+    second_status = task.get_future();
+    second = std::thread(std::move(task));
+    // The override serializes the calls, so the second one cannot finish while
+    // this one loads the runtime.
+    second_status.wait_for(std::chrono::milliseconds(100));
+  };
+  EXPECT_EQ(init_through_override(watchdog), HSA_STATUS_SUCCESS);
+  second.join();
+  EXPECT_EQ(second_status.get(), HSA_STATUS_SUCCESS);
+  EXPECT_EQ(FakeRuntime::references, 2u);
+  EXPECT_EQ(FakeRuntime::handlers.size(), 1u);
   EXPECT_TRUE(waits_may_sleep(watchdog));
 }
 
