@@ -411,13 +411,20 @@ __device__ inline void copy_bulk(void* dst, void* src, int n_chunks,
   using Acc = AsmAccess<ChunkT, LoadPolicy, StorePolicy>;
   using T = typename Acc::type;
 
-  const uint32_t buf_bytes = static_cast<uint32_t>(n_chunks * ChunkSize);
+  const uint64_t total_bytes = static_cast<uint64_t>(n_chunks) * ChunkSize;
+  int offset = 0;
+
+  // Buffer resources have a 32-bit num_records and 32-bit offsets: a range of
+  // >= 4 GiB would make out-of-range lanes silently read 0 and drop stores.
+  // Such (rare) copies skip the buffer path; the global-address loop below
+  // then copies everything.
+  if (total_bytes <= UINT32_MAX) {
+  const uint32_t buf_bytes = static_cast<uint32_t>(total_bytes);
   i32x4_t src_rsrc, dst_rsrc;
   src_rsrc = make_buffer_resource(src, buf_bytes);
   dst_rsrc = make_buffer_resource(dst, buf_bytes);
 
   int chunk_batch = stride * Unroll;
-  int offset = 0;
   T regs[Unroll] = {};
 
   // Unrolled block copy: issue all Unroll loads first to fill the memory pipeline,
@@ -435,10 +442,13 @@ __device__ inline void copy_bulk(void* dst, void* src, int n_chunks,
     }
   }
 
+  }
+
   // Tail: remaining chunks that don't fill a full unrolled batch
   for (int i = offset + tid; i < n_chunks; i += stride) {
-    T val = Acc::load(static_cast<uint8_t*>(src) + i * ChunkSize);
-    Acc::store(static_cast<uint8_t*>(dst) + i * ChunkSize, val);
+    const size_t byte_off = static_cast<size_t>(i) * ChunkSize;
+    T val = Acc::load(static_cast<uint8_t*>(src) + byte_off);
+    Acc::store(static_cast<uint8_t*>(dst) + byte_off, val);
   }
 }
 
