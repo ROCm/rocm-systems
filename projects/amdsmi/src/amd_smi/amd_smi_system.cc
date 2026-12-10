@@ -767,10 +767,20 @@ amdsmi_status_t AMDSmiSystem::populate_amd_ainic_devices() {
     const char* bdf_str = discovery.devices[nic_idx].bdf;
     [[maybe_unused]] auto [bdfid, bdf_info] = bdf_to_int(bdf_str);
     AMDSmiAINICDevice::AINICInfo ai_nic_info = {};
-    amdsmi_status_t status = populate_amd_ainic_device(ainic_ctx_, bdfid, ai_nic_info);
+    amdsmi_status_t status = AMDSMI_STATUS_SUCCESS;
+    // Discovery runs inside amdsmi_init(), so an exception from the NIC library must not escape
+    // through the C API here either; the NIC is skipped like one whose getter fails.
+    try {
+      status = populate_amd_ainic_device(ainic_ctx_, bdfid, ai_nic_info);
+    } catch (const std::exception& e) {
+      status = report_ainic_read_exception(__func__, bdfid, e.what());
+    } catch (...) {
+      status = report_ainic_read_exception(__func__, bdfid, "unknown exception");
+    }
     if (status != AMDSMI_STATUS_SUCCESS) {
       // Skip a NIC that fails to populate so one bad device can't abort
-      // discovery for the rest. populate_amd_ainic_device() logs via CHK_AMDNIC_RET
+      // discovery for the rest. populate_amd_ainic_device() logs via CHK_AMDNIC_RET,
+      // and report_ainic_read_exception() logs an exception.
       std::ostringstream ss;
       ss << __func__ << ": Skipping AI-NIC discovery entry " << nic_idx
          << " BDF=" << (bdf_str ? bdf_str : "(null)") << " amdsmi_status=" << status;

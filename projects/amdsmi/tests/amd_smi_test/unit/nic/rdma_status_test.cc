@@ -21,6 +21,8 @@
 #include <iterator>
 #include <memory>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 #include "amd_smi/impl/amd_smi_nic_testing.h"
 #include "nic_unit_fixture.h"
@@ -301,6 +303,56 @@ TEST_F(NicUnit, ThrowingNicReadIsAStatus) {
   auto rdma = std::make_unique<amdsmi_nic_rdma_devices_info_t>();
   EXPECT_EQ(amdsmi_get_nic_rdma_dev_info(nic.handle(), rdma.get()),
             AMDSMI_STATUS_INTERNAL_EXCEPTION);
+}
+
+// The two AI NICs below whose port getter throws, by the BDF discovery passes to the getters.
+constexpr uint64_t kStdThrowingNic = 0xb100;     // 0000:b1:00.0
+constexpr uint64_t kNonStdThrowingNic = 0xc100;  // 0000:c1:00.0
+
+struct NotAStdException {};
+
+smi_nic_status_t PortThrowsForTwoNics(smi_nic_ctx_t ctx, uint64_t bdf, smi_nic_port_info_t* info) {
+  if (bdf == kStdThrowingNic) {
+    throw std::runtime_error("NIC read failed");
+  }
+  if (bdf == kNonStdThrowingNic) {
+    throw NotAStdException{};
+  }
+  return Stub<kPort, smi_nic_port_info_t>(ctx, bdf, info);
+}
+
+// Discovery calls the same getters inside amdsmi_init(): a NIC whose getter throws is skipped like
+// one whose getter fails, and discovery goes on to the NICs after it.
+TEST_F(NicUnit, ThrowingDiscoveryReadSkipsOnlyThatNic) {
+  static const amd::smi::nic_info_getters_t kThrowingGetters = [] {
+    amd::smi::nic_info_getters_t getters = kStubGetters;
+    getters.port = PortThrowsForTwoNics;
+    return getters;
+  }();
+  uint32_t count = 0;
+  ASSERT_EQ(amdsmi_get_socket_handles(&count, nullptr), AMDSMI_STATUS_NOT_INIT)
+      << "An earlier test left the library initialized.";
+  FakeSysfsTree tree;
+  for (const char* bdf : {"0000:a1:00.0", "0000:b1:00.0", "0000:c1:00.0", "0000:d1:00.0"}) {
+    WriteAiNic(tree, bdf);
+  }
+  const FakeNicDiscovery nics(tree, kThrowingGetters);
+  ASSERT_EQ(amdsmi_init(AMDSMI_INIT_AMD_NICS), AMDSMI_STATUS_SUCCESS);
+
+  // Each AI NIC is on a socket of its own, named after the domain, bus and device of its BDF. No
+  // ASSERT until the shut down below, so a failure cannot leave the library initialized.
+  EXPECT_EQ(amdsmi_get_socket_handles(&count, nullptr), AMDSMI_STATUS_SUCCESS);
+  std::vector<amdsmi_socket_handle> sockets(count);
+  EXPECT_EQ(amdsmi_get_socket_handles(&count, sockets.data()), AMDSMI_STATUS_SUCCESS);
+  std::vector<std::string> socket_ids;
+  for (uint32_t i = 0; i < count && i < sockets.size(); i++) {
+    char id[AMDSMI_MAX_STRING_LENGTH] = {};
+    EXPECT_EQ(amdsmi_get_socket_info(sockets[i], sizeof(id), id), AMDSMI_STATUS_SUCCESS);
+    socket_ids.emplace_back(id);
+  }
+  std::sort(socket_ids.begin(), socket_ids.end());
+  EXPECT_EQ(socket_ids, (std::vector<std::string>{"0000:A1:00", "0000:D1:00"}));
+  EXPECT_EQ(amdsmi_shut_down(), AMDSMI_STATUS_SUCCESS);
 }
 
 constexpr uint16_t kUnknownMtu = UINT16_MAX;
