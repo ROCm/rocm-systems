@@ -2796,10 +2796,23 @@ its input queue each cycle.</p>
 phase offset. Derived domains can be created with a frequency divider,
 modeling clock hierarchies (e.g., a 1 GHz core clock deriving a 500 MHz
 memory clock).</p>
+<p>A frequency that does not divide <code>TICKS_PER_SECOND</code> has no whole-tick
+period: <code>period()</code> rounds it down (3 GHz gives 333 ticks for 333.33).
+Clock edges do not accumulate that rounding. Edge <code>n</code> is at
+<code>phase_offset + floor(n * TICKS_PER_SECOND / frequency)</code>
+(<code>ClockDomain::edge()</code>), so a 3 GHz clock's edges are 333 or 334 ticks
+apart and edge 3e9 is at exactly one second. <code>next_edge()</code> maps a tick
+to the first edge at or after it.</p>
 <p>The <code>Clocked&lt;Base&gt;</code> CRTP mixin adds clock-driven behavior to any component
 type. Subclasses override <code>advance(Tick now)</code>, which is called on each
 rising edge. Return true to continue clocking, false to halt. The mixin
-handles self-scheduling automatically.</p>
+handles self-scheduling automatically, on the domain's edges.
+<code>clock_cycle()</code> is the index of the edge being processed, counted from the
+domain's phase offset, so it stays absolute across a halted clock that
+<code>resume_clock()</code> restarts. Outside <code>advance()</code> it can name an edge that was
+never processed: a shutdown discards the pending edge but <code>clock_cycle()</code>
+keeps its index, so a model that reports its last processed cycle records
+it in <code>advance()</code>.</p>
 <div class="highlight"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">Pipeline</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="k">public</span><span class="w"> </span><span class="n">Clocked</span><span class="o">&lt;</span><span class="n">Component</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
 <span class="k">public</span><span class="o">:</span>
 <span class="w">  </span><span class="n">Pipeline</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">ClockDomain</span><span class="w"> </span><span class="o">&amp;</span><span class="n">clk</span><span class="p">)</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">Clocked</span><span class="p">(</span><span class="s">"pipeline"</span><span class="p">,</span><span class="w"> </span><span class="n">clk</span><span class="p">)</span><span class="w"> </span><span class="p">{}</span>
