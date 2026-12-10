@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+
+# MIT License
+#
+# Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+import argparse
+import ctypes
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
+
+TIMEOUT_SECONDS = 30
+
+
+def _wait_for(path, process=None):
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        if path.exists():
+            return
+        if process is not None and process.poll() is not None:
+            raise RuntimeError(
+                f"target exited with status {process.returncode} before creating {path}"
+            )
+        time.sleep(0.05)
+    raise RuntimeError(f"timed out waiting for {path}")
+
+
+def _wait_for_listener(pid):
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+    task_dir = Path(f"/proc/{pid}/task")
+    while time.monotonic() < deadline:
+        for comm in task_dir.glob("*/comm"):
+            try:
+                if comm.read_text().strip() == "rocp-bg-attach":
+                    return
+            except OSError:
+                pass
+        time.sleep(0.05)
+    raise RuntimeError("timed out waiting for attachment listener")
+
+
+def _run_dispatches(kernels):
+    for _ in range(3):
+        if kernels.hip_kernels_launch(0) != 0:
+            raise RuntimeError("hip_kernels_launch failed")
+    if kernels.hip_kernels_synchronize() != 0:
+        raise RuntimeError("hip_kernels_synchronize failed")
+
+
+def _tool_count(tool_path):
+    tool = ctypes.CDLL(tool_path, mode=os.RTLD_LOCAL | os.RTLD_NOLOAD)
+    count = tool.rocprofiler_test_dispatch_count
+    count.restype = ctypes.c_uint64
+    return count()
+
+
+def _wait_tool_count(tool_path, expected):
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        value = _tool_count(tool_path)
+        if value >= expected:
+            if value != expected:
+                raise RuntimeError(
+                    f"unexpected dispatch count for {tool_path}: "
+                    f"expected={expected}, actual={value}"
+                )
+            return value
+        time.sleep(0.01)
+    raise RuntimeError(
+        f"timed out waiting for dispatch count {expected} from {tool_path}; "
+        f"actual={_tool_count(tool_path)}"
+    )
+
+
+def _native_getenv(name):
+    libc = ctypes.CDLL(None)
+    getenv = libc.getenv
+    getenv.argtypes = [ctypes.c_char_p]
+    getenv.restype = ctypes.c_void_p
+    return getenv(name.encode("utf-8"))
+
+
+def _child(args):
+    sync_dir = Path(args.sync_dir)
+    kernels = ctypes.CDLL(args.kernels, mode=ctypes.RTLD_GLOBAL)
+    if kernels.hip_kernels_create_streams(1) != 0:
+        raise RuntimeError("hip_kernels_create_streams failed")
+    startup_count = 0
+    attachment_count = 0
+    try:
+        if args.startup_tool:
+            startup_count = _tool_count(args.startup_tool)
+        _run_dispatches(kernels)
+        if args.startup_tool:
+            startup_count = _wait_tool_count(args.startup_tool, startup_count + 3)
+            (sync_dir / "startup-1.count").write_text(
+                f"{startup_count}\n", encoding="utf-8"
+            )
+        (sync_dir / "phase-1.done").touch()
+        _wait_for(sync_dir / "phase-1.continue")
+
+        if _native_getenv("ROCPROFILER_REGISTER_TOOL_ATTACHED") is not None:
+            raise RuntimeError(
+                "internal attachment marker leaked beyond tool configuration"
+            )
+
+        if args.startup_tool:
+            startup_count = _tool_count(args.startup_tool)
+        attachment_count = _tool_count(args.tool)
+        _run_dispatches(kernels)
+        if args.startup_tool:
+            startup_count = _wait_tool_count(args.startup_tool, startup_count + 3)
+            (sync_dir / "startup-2.count").write_text(
+                f"{startup_count}\n", encoding="utf-8"
+            )
+        attachment_count = _wait_tool_count(args.tool, attachment_count + 3)
+        (sync_dir / "attached.count").write_text(
+            f"{attachment_count}\n", encoding="utf-8"
+        )
+        (sync_dir / "phase-2.done").touch()
+        _wait_for(sync_dir / "phase-2.continue")
+
+        if args.startup_tool:
+            startup_count = _tool_count(args.startup_tool)
+        attachment_count = _tool_count(args.tool)
+        _run_dispatches(kernels)
+        if args.startup_tool:
+            startup_count = _wait_tool_count(args.startup_tool, startup_count + 3)
+            (sync_dir / "startup-3.count").write_text(
+                f"{startup_count}\n", encoding="utf-8"
+            )
+        attachment_count = _wait_tool_count(args.tool, attachment_count)
+        count_path = "during-detach.count" if args.startup_tool else "detached.count"
+        (sync_dir / count_path).write_text(f"{attachment_count}\n", encoding="utf-8")
+        (sync_dir / "phase-3.done").touch()
+        if args.startup_tool:
+            _wait_for(sync_dir / "phase-3.continue")
+
+            startup_count = _tool_count(args.startup_tool)
+            attachment_count = _tool_count(args.tool)
+            _run_dispatches(kernels)
+            startup_count = _wait_tool_count(args.startup_tool, startup_count + 3)
+            attachment_count = _wait_tool_count(args.tool, attachment_count)
+            (sync_dir / "startup-4.count").write_text(
+                f"{startup_count}\n", encoding="utf-8"
+            )
+            (sync_dir / "detached.count").write_text(
+                f"{attachment_count}\n", encoding="utf-8"
+            )
+            (sync_dir / "phase-4.done").touch()
+    finally:
+        kernels.hip_kernels_destroy_streams()
+    return 0
+
+
+def _parent(args):
+    sync_dir = Path(args.sync_dir)
+    sync_dir.mkdir(parents=True, exist_ok=True)
+    for path in sync_dir.iterdir():
+        if path.is_file():
+            path.unlink()
+
+    env = os.environ.copy()
+    env.update(
+        {
+            "ROCP_TOOL_ATTACH": "1",
+            "ROCPROFILER_REGISTER_LIBRARY": args.sdk,
+            "ROCPROFILER_REGISTER_FORCE_LOAD": "0",
+            "ROCPROFILER_REGISTER_LOG_LEVEL": "warning",
+            "ROCPROFILER_LOG_LEVEL": "warning",
+            "ROCATTACH_LOG_LEVEL": "warning",
+            "LD_PRELOAD": f"{args.fixture}:{env.get('LD_PRELOAD', '')}".rstrip(":"),
+        }
+    )
+    if args.startup_tool:
+        env["ROCP_TOOL_LIBRARIES"] = args.startup_tool
+    child = subprocess.Popen(
+        [
+            sys.executable,
+            __file__,
+            "--child",
+            "--kernels",
+            args.kernels,
+            "--tool",
+            args.tool,
+            *(["--startup-tool", args.startup_tool] if args.startup_tool else []),
+            "--sync-dir",
+            str(sync_dir),
+        ],
+        env=env,
+    )
+
+    detach_thread = None
+    detach_errors = []
+    detach_entered = sync_dir / "detach.entered"
+    detach_release = sync_dir / "detach.release"
+    try:
+        _wait_for(sync_dir / "phase-1.done", child)
+        _wait_for_listener(child.pid)
+
+        os.environ["ROCPROF_ATTACH_TOOL_LIBRARY"] = args.tool
+        os.environ["ROCPROFILER_REGISTER_LIBRARY"] = args.sdk
+        if args.startup_tool:
+            os.environ["ROCPROFILER_TEST_DETACH_ENTERED"] = str(detach_entered)
+            os.environ["ROCPROFILER_TEST_DETACH_RELEASE"] = str(detach_release)
+        rocattach = ctypes.CDLL(args.rocattach)
+        rocattach.rocattach_attach.argtypes = [ctypes.c_int]
+        rocattach.rocattach_attach.restype = ctypes.c_int
+        rocattach.rocattach_detach.argtypes = [ctypes.c_int]
+        rocattach.rocattach_detach.restype = ctypes.c_int
+
+        if rocattach.rocattach_attach(child.pid) != 0:
+            raise RuntimeError("rocattach_attach failed")
+        (sync_dir / "phase-1.continue").touch()
+        _wait_for(sync_dir / "phase-2.done", child)
+
+        if args.startup_tool:
+
+            def detach_target():
+                status = rocattach.rocattach_detach(child.pid)
+                if status != 0:
+                    detach_errors.append(f"rocattach_detach failed with status {status}")
+
+            detach_thread = threading.Thread(target=detach_target)
+            detach_thread.start()
+            _wait_for(detach_entered, child)
+            (sync_dir / "phase-2.continue").touch()
+            _wait_for(sync_dir / "phase-3.done", child)
+            detach_release.touch()
+            detach_thread.join(timeout=TIMEOUT_SECONDS)
+            if detach_thread.is_alive():
+                raise RuntimeError("rocattach_detach did not complete")
+            if detach_errors:
+                raise RuntimeError(detach_errors[0])
+            (sync_dir / "phase-3.continue").touch()
+            _wait_for(sync_dir / "phase-4.done", child)
+        else:
+            if rocattach.rocattach_detach(child.pid) != 0:
+                raise RuntimeError("rocattach_detach failed")
+            (sync_dir / "phase-2.continue").touch()
+
+        if child.wait(timeout=TIMEOUT_SECONDS) != 0:
+            raise RuntimeError("target failed")
+    finally:
+        detach_release.touch()
+        if detach_thread is not None:
+            detach_thread.join(timeout=TIMEOUT_SECONDS)
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+    attached = int((sync_dir / "attached.count").read_text(encoding="utf-8"))
+    detached = int((sync_dir / "detached.count").read_text(encoding="utf-8"))
+    if attached <= 0 or detached != attached:
+        raise RuntimeError(
+            f"unexpected attachment records: attached={attached}, detached={detached}"
+        )
+    if args.startup_tool:
+        startup_counts = [
+            int((sync_dir / f"startup-{phase}.count").read_text(encoding="utf-8"))
+            for phase in range(1, 5)
+        ]
+        if not (
+            startup_counts[0] > 0
+            and startup_counts[1] > startup_counts[0]
+            and startup_counts[2] > startup_counts[1]
+            and startup_counts[3] > startup_counts[2]
+        ):
+            raise RuntimeError(f"startup client did not remain active: {startup_counts}")
+    print(
+        "Ambient persistent-stream attachment test PASSED: "
+        f"attached={attached}, detached={detached}"
+    )
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--child", action="store_true")
+    parser.add_argument("--rocattach")
+    parser.add_argument("--sdk")
+    parser.add_argument("--fixture")
+    parser.add_argument("--kernels", required=True)
+    parser.add_argument("--tool", required=True)
+    parser.add_argument("--startup-tool")
+    parser.add_argument("--sync-dir", required=True)
+    args = parser.parse_args()
+    if args.child:
+        return _child(args)
+    for name in ("rocattach", "sdk", "fixture"):
+        if not getattr(args, name):
+            parser.error(f"--{name} is required")
+    return _parent(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

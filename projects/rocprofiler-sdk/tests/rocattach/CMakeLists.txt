@@ -10,6 +10,7 @@ project(
 
 find_package(rocprofiler-sdk REQUIRED)
 find_package(rocprofiler-sdk-rocattach REQUIRED)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -52,6 +53,35 @@ target_link_libraries(
     PRIVATE rocprofiler-sdk::rocprofiler-sdk rocprofiler-sdk::tests-build-flags
             rocprofiler-sdk::tests-common-library
             rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library)
+
+add_library(rocattach-minimal-attachment-tool SHARED)
+target_sources(rocattach-minimal-attachment-tool PRIVATE minimal_attachment_tool.cpp)
+target_link_libraries(
+    rocattach-minimal-attachment-tool
+    PRIVATE rocprofiler-sdk::rocprofiler-sdk-shared-library
+            rocprofiler-sdk::tests-build-flags)
+
+add_library(rocattach-minimal-startup-tool SHARED)
+target_sources(rocattach-minimal-startup-tool PRIVATE minimal_attachment_tool.cpp)
+target_compile_definitions(rocattach-minimal-startup-tool
+                           PRIVATE ROCPROFILER_TEST_STARTUP_TOOL=1)
+target_link_libraries(
+    rocattach-minimal-startup-tool PRIVATE rocprofiler-sdk::rocprofiler-sdk-shared-library
+                                           rocprofiler-sdk::tests-build-flags)
+
+add_library(rocattach-ambient-configure-fixture SHARED)
+target_sources(rocattach-ambient-configure-fixture PRIVATE ambient_configure_fixture.cpp)
+target_link_libraries(
+    rocattach-ambient-configure-fixture PRIVATE rocprofiler-sdk::rocprofiler-sdk-headers
+                                                rocprofiler-sdk::tests-build-flags)
+
+add_executable(rocattach-descriptor-queue-startup-test)
+target_sources(rocattach-descriptor-queue-startup-test
+               PRIVATE descriptor_queue_startup_test.cpp)
+target_link_libraries(
+    rocattach-descriptor-queue-startup-test
+    PRIVATE rocprofiler-sdk::tests-build-flags hsa-runtime64::hsa-runtime64
+            ${CMAKE_DL_LIBS})
 
 add_executable(rocattach-tool-path-validation-test)
 target_sources(rocattach-tool-path-validation-test PRIVATE tool_path_validation.cpp)
@@ -170,6 +200,74 @@ rocprofiler_add_integration_execute_test(
     PRELOAD "${ROCPROFILER_MEMCHECK_PRELOAD_ENV_VALUE}"
     PASS_REGULAR_EXPRESSION "Test C tool \\(priority=0\\) is using rocprofiler-sdk v"
     FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}")
+
+rocprofiler_add_integration_execute_test(
+    rocattach-ambient-persistent-stream-test-execute
+    COMMAND
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/ambient_persistent_stream_test.py --rocattach
+        $<TARGET_FILE:rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library> --sdk
+        $<TARGET_FILE:rocprofiler-sdk::rocprofiler-sdk-shared-library> --fixture
+        $<TARGET_FILE:rocattach-ambient-configure-fixture> --kernels
+        $<TARGET_FILE:python-hip-kernels> --tool
+        $<TARGET_FILE:rocattach-minimal-attachment-tool> --sync-dir
+        ${CMAKE_CURRENT_BINARY_DIR}/ambient-persistent-stream
+    DEPENDS rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library
+            rocprofiler-sdk::rocprofiler-sdk-shared-library python-hip-kernels
+            rocattach-ambient-configure-fixture rocattach-minimal-attachment-tool
+    TIMEOUT 120
+    LABELS "attachment"
+    ENVIRONMENT "${rocattach-test-env}"
+    DISABLED ${IS_DISABLED}
+    PASS_REGULAR_EXPRESSION "Ambient persistent-stream attachment test PASSED"
+    SKIP_REGULAR_EXPRESSION "no ROCm-capable device is detected"
+    FAIL_REGULAR_EXPRESSION
+        "${ROCPROFILER_DEFAULT_FAIL_REGEX}|Minimal attachment tool FAILED|sdk-attach API table was registered after HSA|Queue controller was initialized before attach table"
+    )
+
+rocprofiler_add_integration_execute_test(
+    rocattach-startup-client-coexistence-test-execute
+    COMMAND
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/ambient_persistent_stream_test.py --rocattach
+        $<TARGET_FILE:rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library> --sdk
+        $<TARGET_FILE:rocprofiler-sdk::rocprofiler-sdk-shared-library> --fixture
+        $<TARGET_FILE:rocattach-ambient-configure-fixture> --kernels
+        $<TARGET_FILE:python-hip-kernels> --tool
+        $<TARGET_FILE:rocattach-minimal-attachment-tool> --startup-tool
+        $<TARGET_FILE:rocattach-minimal-startup-tool> --sync-dir
+        ${CMAKE_CURRENT_BINARY_DIR}/startup-client-coexistence
+    DEPENDS rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library
+            rocprofiler-sdk::rocprofiler-sdk-shared-library
+            python-hip-kernels
+            rocattach-ambient-configure-fixture
+            rocattach-minimal-attachment-tool
+            rocattach-minimal-startup-tool
+    TIMEOUT 120
+    LABELS "attachment"
+    ENVIRONMENT "${rocattach-test-env}"
+    DISABLED ${IS_DISABLED}
+    PASS_REGULAR_EXPRESSION "Ambient persistent-stream attachment test PASSED"
+    SKIP_REGULAR_EXPRESSION "no ROCm-capable device is detected"
+    FAIL_REGULAR_EXPRESSION
+        "${ROCPROFILER_DEFAULT_FAIL_REGEX}|Minimal attachment tool FAILED|sdk-attach API table was registered after HSA|Queue controller was initialized before attach table"
+    )
+
+rocprofiler_add_integration_execute_test(
+    rocattach-descriptor-queue-startup-test-execute
+    TARGET rocattach-descriptor-queue-startup-test
+    ARGS $<TARGET_FILE:rocattach-minimal-startup-tool>
+    DEPENDS rocattach-descriptor-queue-startup-test rocattach-minimal-startup-tool
+    TIMEOUT 30
+    LABELS "attachment"
+    ENVIRONMENT "${rocattach-test-env}"
+    DISABLED ${IS_DISABLED}
+    PASS_REGULAR_EXPRESSION "Descriptor queue startup test PASSED"
+    SKIP_REGULAR_EXPRESSION
+        "hsa_amd_queue_create is unavailable|no ROCm-capable device is detected"
+    FAIL_REGULAR_EXPRESSION
+        "${ROCPROFILER_DEFAULT_FAIL_REGEX}|Descriptor queue startup test FAILED|Minimal attachment tool FAILED|sdk-attach API table was registered after HSA|Queue controller was initialized before attach table"
+    )
 
 rocprofiler_add_integration_execute_test(
     rocattach-stale-register-library-test-execute
