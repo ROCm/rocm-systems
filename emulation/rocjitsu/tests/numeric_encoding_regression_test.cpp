@@ -1599,10 +1599,9 @@ TEST_P(OlderHalfSelection, QualificationAndInactiveExec) {
         put(4, 0xdeadbeef);
         std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
         ASSERT_NE(instruction, nullptr);
-        const bool rejected =
-            exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
-                          (arch != rocjitsu::IsaFamily::Rdna3_5 &&
-                           semantics == ArithmeticSemantics::BitExactStrict));
+        const bool rejected = exec_mask && cdna &&
+                              (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
+                               semantics == ArithmeticSemantics::BitExactStrict);
         EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), rejected);
         EXPECT_EQ(cu_->read_vgpr(wave_->vgpr_alloc().base + 4, 0),
                   exec_mask && !rejected && !suppressed ? (cdna ? 0x3c00U : 0xdead3c00U)
