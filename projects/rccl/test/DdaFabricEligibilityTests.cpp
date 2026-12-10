@@ -1257,7 +1257,7 @@ TEST_F(DdaFabricEligibilityTest, AllReduceLL128_PastCapRejected)
         mockComm_.get(), sendbuff_, recvbuff_, 8388610, ncclFloat32, ncclSum));
 }
 
-// gfx1250's two-shot runs to its AllReduce LL128 tier cap, 256 MiB; gfx950 has no
+// gfx1250's two-shot runs to its AllReduce LL128 tier cap, 128 MiB; gfx950 has no
 // LL128 tier and keeps RCCL_DDA_LL128_TWOSHOT_THRESHOLD's 64 MiB default. The fixture's
 // scratch never limits the shard, so only the ceiling can reject. The cap + 128 bytes
 // still leaves a 16-byte-aligned shard at 8 ranks, so the shard rule does not reject it.
@@ -1265,9 +1265,9 @@ TEST_F(DdaFabricEligibilityTest, AllReduceLL128TwoShot_CeilingFromArchTable)
 {
     mockComm_.comm.nRanks = 8;
     EXPECT_TRUE(ddaLL128ArTwoShotEligible(
-        mockComm_.get(), sendbuff_, recvbuff_, 67108864, ncclFloat32, ncclSum));
+        mockComm_.get(), sendbuff_, recvbuff_, 33554432, ncclFloat32, ncclSum));
     EXPECT_FALSE(ddaLL128ArTwoShotEligible(
-        mockComm_.get(), sendbuff_, recvbuff_, 67108896, ncclFloat32, ncclSum));
+        mockComm_.get(), sendbuff_, recvbuff_, 33554464, ncclFloat32, ncclSum));
 
     mockComm_.comm.archName = const_cast<char*>("gfx950");
     EXPECT_TRUE(ddaLL128ArTwoShotEligible(
