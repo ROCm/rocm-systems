@@ -327,11 +327,14 @@ __device__ void GDAContext::internal_direct_allreduce_wg(
     T* dst, const T* src, int nelems, GDATeam* team_obj,
     ActiveWFInfo& wf_info) {  // NOLINT(runtime/int)
 
-  int stride   = team_obj->tinfo_wrt_world->stride;
-  int PE_start = team_obj->tinfo_wrt_world->pe_start;
-  int PE_size  = team_obj->tinfo_wrt_world->size;
-  long* pSync  = team_obj->reduce_pSync;
-  T* pWrk      = reinterpret_cast<T*>(team_obj->pWrk);
+  // Uniform by API contract; reloading them through team_obj would make them
+  // divergent again for the compiler (see wave_uniform).
+  nelems       = wave_uniform(nelems);
+  int stride   = wave_uniform(team_obj->tinfo_wrt_world->stride);
+  int PE_start = wave_uniform(team_obj->tinfo_wrt_world->pe_start);
+  int PE_size  = wave_uniform(team_obj->tinfo_wrt_world->size);
+  long* pSync  = wave_uniform(team_obj->reduce_pSync);
+  T* pWrk      = wave_uniform(reinterpret_cast<T*>(team_obj->pWrk));
 
   int finish = PE_start + stride * PE_size;
   int pe     = constmem.my_pe;
@@ -388,11 +391,14 @@ __device__ void GDAContext::internal_direct_allreduce_wave(
     T* dst, const T* src, int nelems, GDATeam* team_obj,
     ActiveWFInfo& wf_info) {  // NOLINT(runtime/int)
 
-  int stride   = team_obj->tinfo_wrt_world->stride;
-  int PE_start = team_obj->tinfo_wrt_world->pe_start;
-  int PE_size  = team_obj->tinfo_wrt_world->size;
-  long* pSync  = team_obj->reduce_pSync;
-  T* pWrk      = reinterpret_cast<T*>(team_obj->pWrk);
+  // Uniform by API contract; reloading them through team_obj would make them
+  // divergent again for the compiler (see wave_uniform).
+  nelems       = wave_uniform(nelems);
+  int stride   = wave_uniform(team_obj->tinfo_wrt_world->stride);
+  int PE_start = wave_uniform(team_obj->tinfo_wrt_world->pe_start);
+  int PE_size  = wave_uniform(team_obj->tinfo_wrt_world->size);
+  long* pSync  = wave_uniform(team_obj->reduce_pSync);
+  T* pWrk      = wave_uniform(reinterpret_cast<T*>(team_obj->pWrk));
 
   int finish       = PE_start + stride * PE_size;
   int pe           = constmem.my_pe;
@@ -443,7 +449,11 @@ __device__ int GDAContext::reduce_wave(rocshmem_team_t team, T* dest, const T* s
                                        int nreduce) {
   GDATeam* team_obj = reinterpret_cast<GDATeam*>(team);
 
-  int PE_size = team_obj->tinfo_wrt_world->size;
+  // nreduce and the team size are uniform by API contract. Same fix as
+  // IPCContext::reduce_wg: makes the path selection below scalar branches
+  // instead of exec-mask regions.
+  nreduce     = wave_uniform(nreduce);
+  int PE_size = wave_uniform(team_obj->tinfo_wrt_world->size);
 
   size_t direct_pWrk    = PE_size * nreduce;
   size_t direct_pSync   = PE_size;
@@ -557,15 +567,20 @@ __device__ void GDAContext::internal_ring_allreduce_wg(T* dst, const T* src, int
                                                        GDATeam* team_obj,  // NOLINT(runtime/int)
                                                        int n_seg, int seg_size, int chunk_size,
                                                        ActiveWFInfo& wf_info) {
-  int PE_size       = team_obj->tinfo_wrt_world->size;
-  long* pSync       = team_obj->reduce_pSync;
-  T* pWrk           = reinterpret_cast<T*>(team_obj->pWrk);
-  int my_pe_in_team = team_obj->my_pe;
+  // Uniform by API contract; see internal_direct_allreduce_wg.
+  nelems            = wave_uniform(nelems);
+  n_seg             = wave_uniform(n_seg);
+  seg_size          = wave_uniform(seg_size);
+  chunk_size        = wave_uniform(chunk_size);
+  int PE_size       = wave_uniform(team_obj->tinfo_wrt_world->size);
+  long* pSync       = wave_uniform(team_obj->reduce_pSync);
+  T* pWrk           = wave_uniform(reinterpret_cast<T*>(team_obj->pWrk));
+  int my_pe_in_team = wave_uniform(team_obj->my_pe);
 
   int off_seg, off_send, off_recv;
   int send_pe = (my_pe_in_team + 1) % PE_size;
   // send_pe is relative to team, convert it relative to team world
-  send_pe = team_obj->get_pe_in_world(send_pe);
+  send_pe = wave_uniform(team_obj->get_pe_in_world(send_pe));
   long wait_val;  // NOLINT(runtime/int)
 
   int wg_size = get_flat_block_size();
@@ -635,14 +650,19 @@ __device__ void GDAContext::internal_ring_allreduce_wave(T* dst, const T* src, i
                                                          GDATeam* team_obj,  // NOLINT(runtime/int)
                                                          int n_seg, int seg_size, int chunk_size,
                                                          ActiveWFInfo& wf_info) {
-  int PE_size       = team_obj->tinfo_wrt_world->size;
-  long* pSync       = team_obj->reduce_pSync;
-  T* pWrk           = reinterpret_cast<T*>(team_obj->pWrk);
-  int my_pe_in_team = team_obj->my_pe;
+  // Uniform by API contract; see internal_direct_allreduce_wg.
+  nelems            = wave_uniform(nelems);
+  n_seg             = wave_uniform(n_seg);
+  seg_size          = wave_uniform(seg_size);
+  chunk_size        = wave_uniform(chunk_size);
+  int PE_size       = wave_uniform(team_obj->tinfo_wrt_world->size);
+  long* pSync       = wave_uniform(team_obj->reduce_pSync);
+  T* pWrk           = wave_uniform(reinterpret_cast<T*>(team_obj->pWrk));
+  int my_pe_in_team = wave_uniform(team_obj->my_pe);
 
   int off_seg, off_send, off_recv;
   int send_pe = (my_pe_in_team + 1) % PE_size;
-  send_pe     = team_obj->get_pe_in_world(send_pe);
+  send_pe     = wave_uniform(team_obj->get_pe_in_world(send_pe));
   long wait_val;  // NOLINT(runtime/int)
 
   int wf_tid = get_flat_block_id() % WF_SIZE;
@@ -708,7 +728,11 @@ template <typename T, ROCSHMEM_OP Op>
 __device__ int GDAContext::reduce_wg(rocshmem_team_t team, T* dest, const T* source, int nreduce) {
   GDATeam* team_obj = reinterpret_cast<GDATeam*>(team);
 
-  int PE_size = team_obj->tinfo_wrt_world->size;
+  // nreduce and the team size are uniform by API contract. Same fix as
+  // IPCContext::reduce_wg: makes the path selection below scalar branches
+  // instead of exec-mask regions.
+  nreduce     = wave_uniform(nreduce);
+  int PE_size = wave_uniform(team_obj->tinfo_wrt_world->size);
 
   size_t direct_pWrk    = PE_size * nreduce;
   size_t direct_pSync   = PE_size;
@@ -779,13 +803,17 @@ __device__ int GDAContext::reduce_scatter_wg(rocshmem_team_t team, T* dest, cons
                                              int nreduce) {
   GDATeam* team_obj = reinterpret_cast<GDATeam*>(team);
 
-  int PE_size   = team_obj->tinfo_wrt_world->size;
-  int PE_start  = team_obj->tinfo_wrt_world->pe_start;
-  int stride    = team_obj->tinfo_wrt_world->stride;
-  int team_rank = (my_pe - PE_start) / stride;
+  // Uniform by API contract; makes the chunk loop (which contains barriers)
+  // a scalar loop. See wave_uniform.
+  nreduce       = wave_uniform(nreduce);
+  int PE_size   = wave_uniform(team_obj->tinfo_wrt_world->size);
+  int PE_start  = wave_uniform(team_obj->tinfo_wrt_world->pe_start);
+  int stride    = wave_uniform(team_obj->tinfo_wrt_world->stride);
+  int me        = wave_uniform(my_pe);
+  int team_rank = (me - PE_start) / stride;
 
-  long* pSync = team_obj->reduce_pSync;
-  T* pWrk     = reinterpret_cast<T*>(team_obj->pWrk);
+  long* pSync = wave_uniform(team_obj->reduce_pSync);
+  T* pWrk     = wave_uniform(reinterpret_cast<T*>(team_obj->pWrk));
 
   ActiveWFInfo wf_info(ctx_id_, ThreadScope::wg);
 
@@ -811,7 +839,7 @@ __device__ int GDAContext::reduce_scatter_wg(rocshmem_team_t team, T* dest, cons
 
       // Send my contribution for each remote PE's output block, then signal.
       for (int i = PE_start; i < finish; i += stride) {
-        if (i != my_pe) {
+        if (i != me) {
           int remote_rank = (i - PE_start) / stride;
           internal_putmem_wg(&pWrk[team_rank * chunk_size],
                              reinterpret_cast<const void*>(source + remote_rank * nreduce + offset),
@@ -827,7 +855,7 @@ __device__ int GDAContext::reduce_scatter_wg(rocshmem_team_t team, T* dest, cons
 
       // Wait for each remote PE s, then accumulate into dest.
       for (int i = PE_start; i < finish; i += stride) {
-        if (i != my_pe) {
+        if (i != me) {
           int remote_rank = (i - PE_start) / stride;
           if (is_thread_zero_in_block()) {
             wait_until(&pSync[remote_rank], ROCSHMEM_CMP_EQ, flag_val);
@@ -859,13 +887,17 @@ __device__ int GDAContext::reduce_scatter_wave(rocshmem_team_t team, T* dest, co
                                                int nreduce) {
   GDATeam* team_obj = reinterpret_cast<GDATeam*>(team);
 
-  int PE_size   = team_obj->tinfo_wrt_world->size;
-  int PE_start  = team_obj->tinfo_wrt_world->pe_start;
-  int stride    = team_obj->tinfo_wrt_world->stride;
-  int team_rank = (my_pe - PE_start) / stride;
+  // Uniform by API contract; makes the chunk loop (which contains barriers)
+  // a scalar loop. See wave_uniform.
+  nreduce       = wave_uniform(nreduce);
+  int PE_size   = wave_uniform(team_obj->tinfo_wrt_world->size);
+  int PE_start  = wave_uniform(team_obj->tinfo_wrt_world->pe_start);
+  int stride    = wave_uniform(team_obj->tinfo_wrt_world->stride);
+  int me        = wave_uniform(my_pe);
+  int team_rank = (me - PE_start) / stride;
 
-  long* pSync = team_obj->reduce_pSync;
-  T* pWrk     = reinterpret_cast<T*>(team_obj->pWrk);
+  long* pSync = wave_uniform(team_obj->reduce_pSync);
+  T* pWrk     = wave_uniform(reinterpret_cast<T*>(team_obj->pWrk));
 
   ActiveWFInfo wf_info(ctx_id_, ThreadScope::wave);
 
@@ -889,7 +921,7 @@ __device__ int GDAContext::reduce_scatter_wave(rocshmem_team_t team, T* dest, co
 
     // Send my contribution for each remote PE's output block, then signal.
     for (int i = PE_start; i < finish; i += stride) {
-      if (i != my_pe) {
+      if (i != me) {
         int remote_rank = (i - PE_start) / stride;
         internal_putmem_wave(&pWrk[team_rank * chunk_size],
                              reinterpret_cast<const void*>(source + remote_rank * nreduce + offset),
@@ -905,7 +937,7 @@ __device__ int GDAContext::reduce_scatter_wave(rocshmem_team_t team, T* dest, co
 
     // Wait for each remote PE's signal, then accumulate into dest.
     for (int i = PE_start; i < finish; i += stride) {
-      if (i != my_pe) {
+      if (i != me) {
         int remote_rank = (i - PE_start) / stride;
         if (is_thread_zero_in_wave()) {
           wait_until(&pSync[remote_rank], ROCSHMEM_CMP_EQ, flag_val);
@@ -928,7 +960,7 @@ __device__ int GDAContext::reduce_scatter_wave(rocshmem_team_t team, T* dest, co
     // Quiet all QPs used this chunk, then sync with wave 0 of other PEs.
     if (is_thread_zero_in_wave()) {
       for (int i = PE_start; i < finish; i += stride) {
-        if (i != my_pe) {
+        if (i != me) {
           qps[i].quiet(wf_info);
         }
       }
