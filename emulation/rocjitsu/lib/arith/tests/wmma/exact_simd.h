@@ -98,10 +98,11 @@ void expect_wmma_exact_simd(Call call) {
         input.v[reg][lane] = word;
       }
     }
+    const bool replicate = Rdna3 && sample % 4 == 0;
     if (kind == 5) {
       // Isolated special columns alongside ordinary finite columns, with both
       // signaling and quiet NaNs, infinity, and diagnostic payloads.
-      int group_lane = Rdna3 ? 16 * ((sample / 8) % (Lanes / 16)) : 0;
+      int group_lane = Rdna3 && !replicate ? 16 * ((sample / 2) % (Lanes / 16)) : 0;
       input.v[8][group_lane + sample % 16] = infinity | (infinity << 16);
       input.v[9][group_lane + (sample + 3) % 16] = (infinity + 1) | ((infinity + fraction) << 16);
       input.v[16][group_lane + (sample + 5) % 16] = Packed ? infinity : 0x7f800001U;
@@ -116,7 +117,7 @@ void expect_wmma_exact_simd(Call call) {
     // Most gfx11 samples leave each 16-lane factor group independent; replicate
     // a subset so both replicated and non-replicated waves are checked.
     if constexpr (Rdna3) {
-      if (sample % 4 == 0) {
+      if (replicate) {
         for (int reg = 0; reg < 16; ++reg) {
           for (int lane = 16; lane < Lanes; ++lane) {
             input.v[reg][lane] = input.v[reg][lane % 16];
