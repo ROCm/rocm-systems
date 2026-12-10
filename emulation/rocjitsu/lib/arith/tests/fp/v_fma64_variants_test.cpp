@@ -91,9 +91,11 @@ template <int Lanes, typename Call> void check_accumulator_alias(Call call) {
   }
 }
 // A product just below the smallest normal under FP64 output flushing. gfx1250 rounds before
-// flushing, so rounding can rescue the smallest normal. MI350X judges tininess after rounding
-// (as gfx11 and gfx12 do) and flushes it under every rounding mode, which the gfx942 and gfx950
-// cores follow.
+// flushing, so rounding can rescue the smallest normal. MI300X and MI350X judge tininess after
+// rounding (as gfx11 and gfx12 do) and flush it under every rounding mode: the MI300X corpus
+// returns 0 for V_MUL_F64 0x3fefffff_ffffffff * 0x00100000_00000000 at MODE 0x300/0x340 (RNE,
+// FP64 output flushing, IEEE set) and 0x100/0x140 (IEEE clear), and 0x00100000_00000000 at
+// 0x380/0x3c0 (outputs kept).
 template <int Lanes, bool TinyProductFlush = false, typename Call>
 void check_min_normal(Call call) {
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
@@ -266,7 +268,11 @@ TEST(FpF64Cdna, ExactAndLooseOnlyQualification) {
 
 // MI300X (2026-11-24) captures: invalid-operation results when no source is NaN (+Inf + -Inf,
 // 0 * +-Inf, Fract(+-Inf)) produce canonical negative qNaN 0xfff8000000000000 across all CPU paths,
-// while incoming NaNs keep their payload and sign; MI350X quiets them only when IEEE mode is set.
+// while incoming NaNs keep their payload and sign and are quieted only when IEEE mode is set. The
+// MI300X corpus (2026-12-02) returns 0x7ff00000_00000001 for both V_FMA_F64(1.0, 1.0,
+// 0x7ff00000_00000001) and V_FRACT_F64(0x7ff00000_00000001) in every captured MODE with IEEE clear
+// (e.g. 0x100, 0x1f0) and 0x7ff80000_00000001 in every MODE with IEEE set (e.g. 0x300, 0x3f0).
+// MI350X agrees; the gfx950 entries share this core.
 TEST(FpF64Cdna, InvalidOpCanonicalNegativeNan) {
   using rocjitsu::arith::as_double;
   using rocjitsu::arith::double_bits;

@@ -595,6 +595,28 @@ TEST(ValuFpGfx950, F64TinyProductFlushesWithOutputDenormals) {
         }
       }
     }
+    // The same product plus FMA's C or FMAC's initial D = 0x00000000_00000001 sums to
+    // 2^-1022 + 2^-1075, above the smallest normal before rounding, so it is not tiny and RNE
+    // returns the smallest normal even when FP64 outputs flush.
+    for (bool wave64 : {false, true}) {
+      for (uint64_t semantics :
+           {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+        for (uint64_t ieee : {uint64_t(0), RJ_ARITH_FP_IEEE_MODE}) {
+          for (uint64_t denorm : {uint64_t(0), RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS}) {
+            const uint64_t flags = cpu | semantics | ieee | denorm;
+            for (const CdnaF64Entries &e : kCdnaF64) {
+              EXPECT_EQ(run_binary(e.binary32[2], e.binary64[2], wave64, flags, kF64BelowOne,
+                                   kF64MinNormal, 1),
+                        kF64MinNormal)
+                  << "fmac cpu " << cpu << " wave64 " << wave64 << " flags " << std::hex << flags;
+              EXPECT_EQ(run_fma(e.fma32, e.fma64, wave64, flags, kF64BelowOne, kF64MinNormal, 1),
+                        kF64MinNormal)
+                  << "fma cpu " << cpu << " wave64 " << wave64 << " flags " << std::hex << flags;
+            }
+          }
+        }
+      }
+    }
     // gfx1250 rounds before flushing, so RNE rescues the smallest normal under output flushing.
     const uint64_t flags =
         cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;

@@ -181,9 +181,11 @@ int fp64(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
   if constexpr (Rdna3) {
     instruction_flags = uint32_t(rocjitsu::arith::rdna3_output_modifiers(flags, instruction_flags));
   }
-  // gfx11 preserves signaling NaNs when IEEE mode is clear. So do the CDNA2-4
-  // and RDNA1/2 arithmetic and rounding cores, and RCP/RSQ/SQRT on MI300A and
-  // MI350X.
+  // Signaling NaNs pass through with IEEE mode clear and are quieted with it set, as on gfx11,
+  // in the _gfx942 and _gfx950 ADD, MUL, FMA, FMAC and rounding entries (MI300X, MI350X) and in
+  // the _gfx942 (MI300A) and _gfx908 RCP/RSQ/SQRT entries. The _gfx908 rounding entries
+  // (LegacyRound) and the gfx12/gfx1250 entries (!Rdna3) always quiet, so CDNA2 quiets in CEIL
+  // (_gfx908) but not in ADD (_gfx950).
   const bool quiet_snan = LegacyRound || !Rdna3 || (flags & RJ_ARITH_FP_IEEE_MODE);
   if constexpr (LegacyNative) {
     // Older host-double math did not flush inputs or unscaled results. Keep the
@@ -510,7 +512,7 @@ int trans_f64(uint64_t flags, Mask exec, uint64_t encoded, uint32_t *const *d,
   }
 }
 
-// Preserve inherited CDNA unary quieting and output controls without changing gfx11's model.
+// CDNA unary rounding with gfx11 NaN quieting (IEEE mode) and output controls.
 template <rocjitsu::arith::Fp64 Op, bool AcceptExact = false, typename Mask>
 int cdna_unary(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
                const uint32_t *const *a) {
@@ -1586,8 +1588,6 @@ int rj_arith_v_fmac_f64_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t 
     return RJ_ARITH_SUCCESS;
   }
   const uint32_t *accumulator[] = {d[0], d[1]};
-  // CDNA retains a minimum-normal result reached by rounding before output flushing.
-
   return fp64<rocjitsu::arith::Fp64::Fma, true, true, true>(
       flags, exec_mask, uint32_t(instruction_flags), d, a, b, accumulator);
 }
@@ -1608,8 +1608,6 @@ int rj_arith_v_fmac_f64_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t 
     return RJ_ARITH_SUCCESS;
   }
   const uint32_t *accumulator[] = {d[0], d[1]};
-  // CDNA retains a minimum-normal result reached by rounding before output flushing.
-
   return fp64_wave64<rocjitsu::arith::Fp64::Fma, true, true, true>(
       flags, exec_mask, uint32_t(instruction_flags), d, a, b, accumulator);
 }
@@ -2157,7 +2155,7 @@ int rj_arith_v_max_f64_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t i
       flags, exec_mask, instruction_flags, d, a, b, nullptr);
 }
 
-// CDNA3 retains inherited quieting with MI300X-calibrated exactness.
+// CDNA3 rounding keeps signaling NaNs with IEEE clear, matching MI300X.
 int rj_arith_v_trunc_f64_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     [[maybe_unused]] uint32_t *trapsts) {
