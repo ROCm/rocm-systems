@@ -2782,7 +2782,8 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         api += '_gfx908'
     if older_legacy_mul:
         api = 'rj_arith_v_mul_legacy_f32'
-    # gfx950 legacy selection returns the first NaN, like the unsuffixed entries.
+    # gfx950 legacy selection returns the first NaN, like the unsuffixed entries. In bit-exact
+    # modes those also apply SDWA OMOD/CLAMP as VOP3 does, which MI350X matches.
     if arch in ('cdna1', 'cdna2', 'cdna3') and mnemonic in SELECTION_F32[arch]:
         api += '_gfx942'
     if arch == 'cdna5' and mnemonic in SELECTION_F32.get(arch, set()):

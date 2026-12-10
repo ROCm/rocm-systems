@@ -729,6 +729,72 @@ TEST(ArithBridgeTest, Cdna4LegacySelectionReturnsFirstNan) {
   }
 }
 
+// MI350X (gfx950) applies SDWA OMOD and CLAMP on V_MIN_F32/V_MAX_F32 as VOP3 does: SDWA (DWORD
+// selectors) and VOP3 agree on all 10,240 probed cells. A selected denormal flushes before
+// scaling, a denormal scaled result flushes with its sign, OMOD is ignored when FP32 denormals
+// are kept, and a selected sNaN stays signaling at IEEE=0.
+TEST(ArithBridgeTest, Cdna4SdwaSelectionOutputModifiersMatchVop3) {
+  struct Case {
+    bool max;
+    uint32_t omod, mode, a, b, expected, clamped;
+  };
+  constexpr Case kCases[] = {
+      {false, 1, 0x010, 0x00400000, 0x00400000, 0x00000000, 0x00000000},
+      {true, 1, 0x010, 0x00400000, 0x00400000, 0x00000000, 0x00000000},
+      {false, 2, 0x150, 0x007fffff, 0x00800000, 0x00000000, 0x00000000},
+      {true, 3, 0x100, 0x80800000, 0xbf800000, 0x80000000, 0x00000000},
+      {false, 1, 0x030, 0x00400000, 0x00400000, 0x00400000, 0x00400000},
+      {true, 3, 0x130, 0x80800000, 0xbf800000, 0x80800000, 0x00000000},
+      {false, 1, 0x100, 0x7f800001, 0x7fc00000, 0x7f800001, 0x00000000},
+      {false, 1, 0x300, 0x7f800001, 0x7fc00000, 0x7fc00001, 0x00000000},
+  };
+  for (bool sdwa : {false, true}) {
+    for (bool clamp : {false, true}) {
+      for (const Case &test : kCases) {
+        SCOPED_TRACE(::testing::Message()
+                     << "sdwa=" << sdwa << " clamp=" << clamp << " max=" << test.max
+                     << " omod=" << test.omod << std::hex << " mode=0x" << test.mode << " a=0x"
+                     << test.a << " b=0x" << test.b);
+        BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64,
+                              {.semantics = ArithmeticSemantics::BitExactStrict});
+        ASSERT_FALSE(::testing::Test::HasFatalFailure());
+        fixture.wave->set_mode_raw(test.mode);
+        fixture.wave->set_exec(~0ULL);
+        for (unsigned lane = 0; lane < 64; ++lane) {
+          fixture.cu->write_vgpr(fixture.base(), lane, test.a);
+          fixture.cu->write_vgpr(fixture.base() + 1, lane, test.b);
+          fixture.cu->write_vgpr(fixture.base() + 2, lane, 0xdeadbeefU);
+        }
+        std::vector<uint32_t> words;
+        if (sdwa) {
+          // src0=v0, DWORD selects, UNUSED_PRESERVE, OMOD in bits [15:14], CLAMP in bit 13.
+          words = {cdna4::build_vop2(test.max ? cdna4::kVMaxF32Vop2 : cdna4::kVMinF32Vop2,
+                                     {.src0 = amdgpu::SRC_SDWA, .vsrc1 = 1, .vdst = 2})[0],
+                   (6U << 24) | (6U << 16) | (test.omod << 14) | (uint32_t(clamp) << 13) |
+                       (2U << 11) | (6U << 8)};
+        } else {
+          const auto opcode = test.max ? cdna4::kVMaxF32Vop3 : cdna4::kVMinF32Vop3;
+          const auto encoded = cdna4::build_vop3(opcode, {.vdst = 2,
+                                                          .clamp = uint8_t(clamp),
+                                                          .src0 = 256,
+                                                          .src1 = 257,
+                                                          .omod = uint8_t(test.omod)});
+          words.assign(encoded.begin(), encoded.end());
+        }
+        auto instruction = fixture.decoder->decode_window(words);
+        ASSERT_TRUE(instruction.succeeded());
+        ASSERT_TRUE(
+            fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+        for (unsigned lane = 0; lane < 64; ++lane) {
+          EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, lane),
+                    clamp ? test.clamped : test.expected)
+              << "lane=" << lane;
+        }
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, FloatUnaryRespectsGuestDenormOmodAndMaskedWrites) {
   for (bool rdna3 : {false, true}) {
     for (uint32_t lanes : {32u, 64u}) {
