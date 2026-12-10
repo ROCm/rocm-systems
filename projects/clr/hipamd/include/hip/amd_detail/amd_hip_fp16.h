@@ -490,10 +490,16 @@ inline __HOST_DEVICE__ float2 __half22float2(__half2 x) {
 }
 
 // half -> int
-inline __device__ int __half2int_rn(__half x) { return static_cast<__half_raw>(x).data; }
+inline __device__ int __half2int_rn(__half x) {
+  return __builtin_elementwise_rint(static_cast<__half_raw>(x).data);
+}
 inline __device__ int __half2int_rz(__half x) { return static_cast<__half_raw>(x).data; }
-inline __device__ int __half2int_rd(__half x) { return static_cast<__half_raw>(x).data; }
-inline __device__ int __half2int_ru(__half x) { return static_cast<__half_raw>(x).data; }
+inline __device__ int __half2int_rd(__half x) {
+  return __builtin_elementwise_floor(static_cast<__half_raw>(x).data);
+}
+inline __device__ int __half2int_ru(__half x) {
+  return __builtin_elementwise_ceil(static_cast<__half_raw>(x).data);
+}
 
 // int -> half
 inline __HOST_DEVICE__ __half __int2half_rn(int x) { return __half_raw{static_cast<_Float16>(x)}; }
@@ -502,10 +508,16 @@ inline __device__ __half __int2half_rd(int x) { return __half_raw{static_cast<_F
 inline __device__ __half __int2half_ru(int x) { return __half_raw{static_cast<_Float16>(x)}; }
 
 // half -> short
-inline __device__ short __half2short_rn(__half x) { return static_cast<__half_raw>(x).data; }
+inline __device__ short __half2short_rn(__half x) {
+  return __builtin_elementwise_rint(static_cast<__half_raw>(x).data);
+}
 inline __device__ short __half2short_rz(__half x) { return static_cast<__half_raw>(x).data; }
-inline __device__ short __half2short_rd(__half x) { return static_cast<__half_raw>(x).data; }
-inline __device__ short __half2short_ru(__half x) { return static_cast<__half_raw>(x).data; }
+inline __device__ short __half2short_rd(__half x) {
+  return __builtin_elementwise_floor(static_cast<__half_raw>(x).data);
+}
+inline __device__ short __half2short_ru(__half x) {
+  return __builtin_elementwise_ceil(static_cast<__half_raw>(x).data);
+}
 
 // short -> half
 inline __device__ __half __short2half_rn(short x) { return __half_raw{static_cast<_Float16>(x)}; }
@@ -514,10 +526,16 @@ inline __device__ __half __short2half_rd(short x) { return __half_raw{static_cas
 inline __device__ __half __short2half_ru(short x) { return __half_raw{static_cast<_Float16>(x)}; }
 
 // half -> long long
-inline __device__ long long __half2ll_rn(__half x) { return static_cast<__half_raw>(x).data; }
+inline __device__ long long __half2ll_rn(__half x) {
+  return __builtin_elementwise_rint(static_cast<__half_raw>(x).data);
+}
 inline __device__ long long __half2ll_rz(__half x) { return static_cast<__half_raw>(x).data; }
-inline __device__ long long __half2ll_rd(__half x) { return static_cast<__half_raw>(x).data; }
-inline __device__ long long __half2ll_ru(__half x) { return static_cast<__half_raw>(x).data; }
+inline __device__ long long __half2ll_rd(__half x) {
+  return __builtin_elementwise_floor(static_cast<__half_raw>(x).data);
+}
+inline __device__ long long __half2ll_ru(__half x) {
+  return __builtin_elementwise_ceil(static_cast<__half_raw>(x).data);
+}
 
 // long long -> half
 inline __device__ __half __ll2half_rn(long long x) { return __half_raw{static_cast<_Float16>(x)}; }
@@ -526,10 +544,16 @@ inline __device__ __half __ll2half_rd(long long x) { return __half_raw{static_ca
 inline __device__ __half __ll2half_ru(long long x) { return __half_raw{static_cast<_Float16>(x)}; }
 
 // half -> unsigned int
-inline __device__ unsigned int __half2uint_rn(__half x) { return static_cast<__half_raw>(x).data; }
+inline __device__ unsigned int __half2uint_rn(__half x) {
+  return __builtin_elementwise_rint(static_cast<__half_raw>(x).data);
+}
 inline __device__ unsigned int __half2uint_rz(__half x) { return static_cast<__half_raw>(x).data; }
-inline __device__ unsigned int __half2uint_rd(__half x) { return static_cast<__half_raw>(x).data; }
-inline __device__ unsigned int __half2uint_ru(__half x) { return static_cast<__half_raw>(x).data; }
+inline __device__ unsigned int __half2uint_rd(__half x) {
+  return __builtin_elementwise_floor(static_cast<__half_raw>(x).data);
+}
+inline __device__ unsigned int __half2uint_ru(__half x) {
+  return __builtin_elementwise_ceil(static_cast<__half_raw>(x).data);
+}
 
 // unsigned int -> half
 inline __device__ __half __uint2half_rn(unsigned int x) {
@@ -547,16 +571,16 @@ inline __device__ __half __uint2half_ru(unsigned int x) {
 
 // half -> unsigned short
 inline __device__ unsigned short __half2ushort_rn(__half x) {
-  return static_cast<__half_raw>(x).data;
+  return __builtin_elementwise_rint(static_cast<__half_raw>(x).data);
 }
 inline __device__ unsigned short __half2ushort_rz(__half x) {
   return static_cast<__half_raw>(x).data;
 }
 inline __device__ unsigned short __half2ushort_rd(__half x) {
-  return static_cast<__half_raw>(x).data;
+  return __builtin_elementwise_floor(static_cast<__half_raw>(x).data);
 }
 inline __device__ unsigned short __half2ushort_ru(__half x) {
-  return static_cast<__half_raw>(x).data;
+  return __builtin_elementwise_ceil(static_cast<__half_raw>(x).data);
 }
 
 // unsigned short -> half
@@ -575,16 +599,16 @@ inline __device__ __half __ushort2half_ru(unsigned short x) {
 
 // half -> unsigned long long
 inline __device__ unsigned long long __half2ull_rn(__half x) {
-  return static_cast<__half_raw>(x).data;
+  return __builtin_elementwise_rint(static_cast<__half_raw>(x).data);
 }
 inline __device__ unsigned long long __half2ull_rz(__half x) {
   return static_cast<__half_raw>(x).data;
 }
 inline __device__ unsigned long long __half2ull_rd(__half x) {
-  return static_cast<__half_raw>(x).data;
+  return __builtin_elementwise_floor(static_cast<__half_raw>(x).data);
 }
 inline __device__ unsigned long long __half2ull_ru(__half x) {
-  return static_cast<__half_raw>(x).data;
+  return __builtin_elementwise_ceil(static_cast<__half_raw>(x).data);
 }
 
 // unsigned long long -> half
