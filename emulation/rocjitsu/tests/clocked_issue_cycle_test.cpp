@@ -470,6 +470,7 @@ TEST(ClockedIssueCycleReservationTest, ReservationHandlerSeesEachReservedSlot) {
 constexpr std::array<uint32_t, 3> kFlatLoadV2 = {0xEC05007Cu, 0x00000002u, 0x00000000u};
 constexpr uint64_t kSharedAperture = uint64_t{1} << 40;
 constexpr uint64_t kGlobalData = 0x20000;
+constexpr uint32_t kLdsBase = 0x400;
 constexpr uint32_t kLanes = 32;
 
 /// What a RoutedMemoryListener saw of each routed access.
@@ -480,7 +481,7 @@ struct RoutedAccess {
   bool normalized_to_local = false;
   uint64_t request_lane_mask = 0;
   uint64_t flat_local_lane_mask = 0;
-  uint32_t lds_base = 0;
+  uint64_t flat_local_oob_lane_mask = 0;
   std::vector<uint64_t> addresses;
   std::vector<uint64_t> pre_routing_addresses;
 };
@@ -488,7 +489,7 @@ struct RoutedAccess {
 class RecordingListener final : public ComputeUnitCore::RoutedMemoryListener {
 public:
   void memory_routed(const MemoryAccessObservation &access, const Instruction & /*inst*/,
-                     const Wavefront &wf) override {
+                     const Wavefront & /*wf*/) override {
     seen.push_back({
         .route = access.route,
         .wave = access.wavefront_id,
@@ -496,7 +497,7 @@ public:
         .normalized_to_local = access.normalized_to_local,
         .request_lane_mask = access.request_lane_mask,
         .flat_local_lane_mask = access.flat_local_lane_mask,
-        .lds_base = wf.lds_base(),
+        .flat_local_oob_lane_mask = access.flat_local_oob_lane_mask,
         .addresses = {access.addresses.begin(), access.addresses.end()},
         .pre_routing_addresses = {access.pre_routing_addresses.begin(),
                                   access.pre_routing_addresses.end()},
@@ -507,6 +508,8 @@ public:
 
 /// Run a FLAT load of @p address + 4 * lane from every lane, with @p listener
 /// set, until its wait counter drains; @p loaded receives each lane's v2.
+/// Global memory at kGlobalData holds 0x100 + lane, and the wave's 128-byte
+/// LDS allocation at kLdsBase holds 0x200 + lane.
 void run_flat_load(uint64_t address, RecordingListener *listener,
                    std::array<uint32_t, kLanes> &loaded) {
   GpuMemory memory{"routed_memory"};
@@ -526,6 +529,11 @@ void run_flat_load(uint64_t address, RecordingListener *listener,
   }
   Wavefront *wave = cu->dispatch_wf(/*wg_id=*/0, kProgram, kSgprs, kVgprs);
   ASSERT_NE(wave, nullptr);
+  wave->set_lds_base(kLdsBase);
+  wave->set_lds_size(kLanes * 4);
+  for (uint32_t lane = 0; lane < kLanes; ++lane) {
+    cu->lds().write32(kLdsBase + lane * 4, 0x200 + lane);
+  }
   wave->set_exec(0xffffffffu);
   for (uint32_t lane = 0; lane < kLanes; ++lane) {
     cu->write_vgpr(wave->vgpr_alloc().base + 0, lane, static_cast<uint32_t>(address + lane * 4));
@@ -557,6 +565,7 @@ TEST(ClockedRoutedMemoryTest, ListenerSeesAGlobalAccessWithItsLaneAddresses) {
   ASSERT_EQ(access.addresses.size(), kLanes);
   for (uint32_t lane = 0; lane < kLanes; ++lane) {
     EXPECT_EQ(access.addresses[lane], kGlobalData + lane * 4) << "lane " << lane;
+    EXPECT_EQ(loaded[lane], 0x100 + lane) << "lane " << lane;
   }
   EXPECT_TRUE(access.pre_routing_addresses.empty());
 }
@@ -572,11 +581,13 @@ TEST(ClockedRoutedMemoryTest, ListenerSeesASharedApertureAccessAsLds) {
   EXPECT_EQ(access.route, MemoryRoute::LOCAL);
   EXPECT_TRUE(access.normalized_to_local);
   EXPECT_EQ(access.flat_local_lane_mask, 0xffffffffu);
+  EXPECT_EQ(access.flat_local_oob_lane_mask, 0u);
   ASSERT_EQ(access.addresses.size(), kLanes);
   ASSERT_EQ(access.pre_routing_addresses.size(), kLanes);
   for (uint32_t lane = 0; lane < kLanes; ++lane) {
-    EXPECT_EQ(access.addresses[lane], access.lds_base + lane * 4) << "lane " << lane;
+    EXPECT_EQ(access.addresses[lane], kLdsBase + lane * 4) << "lane " << lane;
     EXPECT_EQ(access.pre_routing_addresses[lane], kSharedAperture + lane * 4) << "lane " << lane;
+    EXPECT_EQ(loaded[lane], 0x200 + lane) << "lane " << lane;
   }
 }
 
