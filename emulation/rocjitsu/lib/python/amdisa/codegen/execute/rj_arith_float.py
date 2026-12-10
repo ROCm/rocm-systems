@@ -2583,6 +2583,9 @@ def gen_float_binary64(ctx: ExecuteContext) -> str | None:
         and not (arch.startswith('rdna') and mnemonic in SELECTION_F64[arch])
     ):
         lines = inherited_half_qualification_guard(arch) + lines
+    if arch == 'cdna4' and mnemonic in SELECTION_F64[arch]:
+        # The unsuffixed entries do not model CDNA FP status; reject mode 3 before writeback.
+        lines = cdna4_qualification_guard() + lines
     lines += [
         f'  amdgpu::arith::execute_float_binary64(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
         '      wf.cu().arithmetic_flags(), modifiers,',
@@ -2819,6 +2822,9 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         and mnemonic in SELECTION_F32[arch]
     ):
         lines = inherited_half_qualification_guard(arch) + lines
+    if arch == 'cdna4' and mnemonic in SELECTION_F32[arch]:
+        # The unsuffixed entries do not model CDNA FP status; reject mode 3 before writeback.
+        lines = cdna4_qualification_guard() + lines
     modifiers = '0'
     if is_vop3:
         lines += [

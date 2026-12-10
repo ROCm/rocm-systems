@@ -2311,9 +2311,7 @@ def test_cdna_binary_selection_policy_mapping(arch):
             body = emitter(context(arch, name, ['d'], ['a', 'b'], is_vop3=True))
             # MI350X returns the first of two NaNs like the unsuffixed entries.
             suffix = (
-                '_gfx1250'
-                if arch == 'cdna5'
-                else '' if arch == 'cdna4' else '_gfx942'
+                '_gfx1250' if arch == 'cdna5' else '' if arch == 'cdna4' else '_gfx942'
             )
             assert_routes_to(body, 'rj_arith_' + name.lower(), suffix)
             assert_routes_to(generated, 'rj_arith_' + name.lower(), suffix)
@@ -2333,11 +2331,19 @@ def test_cdna4_legacy_selection_routes_first_nan_entries(arch):
             )
             assert_routes_to(body, 'rj_arith_' + name.lower(), suffix)
             assert ('execute_sdwa_selection<32>' in body) == (not vop3)
-            assert 'UnsupportedOperandValue' not in body
+            assert_fp_status_only_guard(body, arch == 'cdna4')
     for name in ('V_MIN_F64', 'V_MAX_F64'):
         body = gen_float_binary64(context(arch, name, ['d'], ['a', 'b'], is_vop3=True))
         assert_routes_to(body, 'rj_arith_' + name.lower(), suffix)
-        assert 'UnsupportedOperandValue' not in body
+        assert_fp_status_only_guard(body, arch == 'cdna4')
+
+
+def assert_fp_status_only_guard(body, guarded):
+    # The unsuffixed entries do not reject mode 3 on their own once they report RDNA status.
+    guard = 'if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {'
+    assert (guard in body) == guarded
+    assert 'semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||' not in body
+    assert ('UnsupportedOperandValue' in body) == guarded
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4', 'cdna5'])
