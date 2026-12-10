@@ -33,7 +33,9 @@ Subcommands, each reading its inputs from the environment:
   sends a notification.
 * ``rerun``: re-run the failed jobs of the fork's own rccl-coco-pr.yml run for
   that sha, so its "RCCL PR gate" job reads the check again. It runs once at
-  the start of the approved run and once at its end.
+  the start of the approved run and once at its end. When GitHub holds that
+  run for a click on "Approve workflows to run", a second comment of the bot
+  says so.
 * ``approved``: run by that gate job, with its read-only token. It passes only
   when the sha has a successful "RCCL coco (approved)" check that the
   GitHub Actions app created. While that check is in progress it waits, and
@@ -71,6 +73,8 @@ COMMAND = "/run-coco"
 COMMAND_LINE = re.compile(re.escape(COMMAND) + r" ([0-9a-f]{40})")
 # Hidden text that marks the comment of the bot, so the next push can replace it.
 REQUEST_MARKER = "<!-- rccl-coco-fork-request -->"
+# Hidden text that marks the comment that asks for "Approve workflows to run".
+HELD_MARKER = "<!-- rccl-coco-fork-held -->"
 BOT_LOGIN = "github-actions[bot]"
 # The same list as `branches:` of the pull_request_target trigger in rccl-coco-pr-fork.yml.
 BASE_BRANCHES = ("develop", "main", "rccl-develop", "rccl_develop", "rocprofiler-compute-develop")
@@ -359,6 +363,19 @@ def request_body(sha: str) -> str:
     )
 
 
+def held_body(sha: str) -> str:
+    """The comment of the bot when GitHub holds the fork's own workflow run."""
+    return (
+        f"{HELD_MARKER}\n"
+        "**Someone with write access must click \"Approve workflows to run\" "
+        "on this pull request.**\n\n"
+        "GitHub holds the checks of this pull request. Until somebody clicks "
+        "the button, the check \"RCCL PR gate\" cannot start and cannot read "
+        "the coco result. Then it starts by itself. The author cannot click it.\n\n"
+        f"Commit: `{sha}`\n"
+    )
+
+
 def list_pages(request: Request, url: str) -> list:
     """All items of a paginated list answer, up to COMMENT_PAGES pages."""
     items: list = []
@@ -405,8 +422,8 @@ def post_comment(request: Request, repo: str, number: str, body: str) -> None:
 
 
 def post_request(repo: str, number: str, sha: str, request: Request = api_request) -> None:
-    """Post a new request for *sha* and delete the old comment of the bot."""
-    old = bot_comments(request, repo, number, (REQUEST_MARKER,))
+    """Post a new request for *sha* and delete the old comments of the bot."""
+    old = bot_comments(request, repo, number, (REQUEST_MARKER, HELD_MARKER))
     # Post first: if the post fails, the old line stays.
     post_comment(request, repo, number, request_body(sha))
     delete_comments(request, repo, old)
@@ -586,6 +603,15 @@ def repost_status(repo: str, number: str, sha: str, body: str, request: Request 
     post_comment(request, repo, number, body)
     delete_comments(request, repo, old)
     return True
+
+
+def show_held(repo: str, number: str, sha: str, held: bool, request: Request = api_request) -> None:
+    """Post the "Approve workflows to run" comment for *sha* once, or delete it when GitHub no longer holds the run."""
+    old = bot_comments(request, repo, number, (HELD_MARKER,), sha)
+    if held and not old:
+        post_comment(request, repo, number, held_body(sha))
+    elif not held:
+        delete_comments(request, repo, old)
 
 
 # The job conclusions that the result comment lists, and how it says them.
@@ -803,9 +829,11 @@ def rerun_gate(
     sha: str,
     request: Request = api_request,
     sleep: "Callable[[float], None] | None" = None,
-) -> str:
-    """Re-run the failed jobs of the fork's gate run; return what happened.
+) -> "tuple[str, str, bool]":
+    """Re-run the failed jobs of the fork's gate run, when it failed or was cancelled.
 
+    Return ``(level, message, held)``: the annotation level, what happened, and
+    True when GitHub holds the run for a click on "Approve workflows to run".
     A gate run that is still going gets a few minutes to end: its gate job is
     short when no check waits for it. A missing run, a run that is still going
     after that and a refusal from GitHub are reported, not raised: the check
@@ -821,26 +849,45 @@ def rerun_gate(
         runs = (request("GET", url, None) or {}).get("workflow_runs")
         run = newest_run(runs, sha)
         if run is None:
-            return "No rccl-coco-pr.yml run exists for this commit yet. It reads the check when it starts."
+            return (
+                "notice",
+                "No rccl-coco-pr.yml run exists for this commit yet. It reads the check when it starts.",
+                False,
+            )
         if run.get("status") == "completed":
             break
         if attempt + 1 < RERUN_WAIT_TRIES:
             sleep(RERUN_WAIT_SECONDS)
     assert run is not None
     if run.get("status") != "completed":
-        return f"Run {run['id']} is still going. Re-run its failed jobs when it ends."
-    if run.get("conclusion") != "failure":
+        return "warning", f"Run {run['id']} is still going. Re-run its failed jobs when it ends.", False
+    if run.get("conclusion") == "action_required":
         return (
-            f"Run {run['id']} ended as {run.get('conclusion')!r}, not 'failure'. "
-            "Not re-running it."
+            "warning",
+            f"GitHub holds run {run['id']}. Someone with write access must click "
+            "\"Approve workflows to run\" on the pull request.",
+            True,
+        )
+    # A manual run of the same workflow shares the concurrency group and cancels
+    # the waiting gate run, so a cancelled run is re-run as a failed one is.
+    if run.get("conclusion") not in ("failure", "cancelled"):
+        return (
+            "notice",
+            f"Run {run['id']} ended as {run.get('conclusion')!r}, not 'failure' or 'cancelled'. "
+            "Not re-running it.",
+            False,
         )
     try:
         request("POST", f"https://api.github.com/repos/{repo}/actions/runs/{run['id']}/rerun-failed-jobs", None)
     except urllib.error.HTTPError as exc:
         if exc.code in (403, 409, 422):
-            return f"GitHub did not re-run run {run['id']} (HTTP {exc.code}). Re-run its failed jobs by hand."
+            return (
+                "warning",
+                f"GitHub did not re-run run {run['id']} (HTTP {exc.code}). Re-run its failed jobs by hand.",
+                False,
+            )
         raise
-    return f"Re-ran the failed jobs of run {run['id']}."
+    return "notice", f"Re-ran the failed jobs of run {run['id']}, which ended as {run.get('conclusion')!r}.", False
 
 
 def write_summary(sha: str) -> None:
@@ -1046,12 +1093,20 @@ def run_rerun() -> None:
     try:
         repo = parse_repo(env.get("REPO", ""))
         sha = parse_head_sha(env.get("HEAD_SHA", ""))
+        number = parse_pr_number(env.get("PR_NUMBER", ""))
     except ValueError as exc:
         print(f"::error::{exc}")
         raise SystemExit(1) from exc
-    result = rerun_gate(repo, sha)
-    level = "warning" if "Re-run its failed jobs" in result or "by hand" in result else "notice"
-    print(f"::{level}::{result}")
+    try:
+        level, message, held = rerun_gate(repo, sha, api_request)
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        print(f"::warning::Could not re-run the fork gate ({exc}). Re-run its failed jobs by hand.")
+        return
+    print(f"::{level}::{message}")
+    try:
+        show_held(repo, number, sha, held, api_request)
+    except (ReadError, urllib.error.URLError, OSError, ValueError) as exc:
+        print(f"::warning::Could not update the comment about \"Approve workflows to run\": {exc}")
 
 
 def say_to_summary(text: str) -> None:

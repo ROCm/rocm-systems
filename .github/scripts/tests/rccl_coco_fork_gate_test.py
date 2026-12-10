@@ -217,7 +217,7 @@ class RerunTest(unittest.TestCase):
             calls.append(method)
             return None if method == "POST" else {"workflow_runs": next(answers)}
 
-        message = gate.rerun_gate("o/r", SHA, request, sleep=lambda _: None)
+        _, message, _ = gate.rerun_gate("o/r", SHA, request, sleep=lambda _: None)
         self.assertIn("Re-ran", message)
         self.assertEqual(calls, ["GET", "GET", "GET", "POST"])
 
@@ -231,31 +231,48 @@ class RerunTest(unittest.TestCase):
         self.assertIsNone(gate.newest_run("nope", SHA))
 
     def test_a_failed_run_is_re_run(self):
-        message, calls = self.rerun([run_entry(id=77)])
+        (level, message, held), calls = self.rerun([run_entry(id=77)])
+        self.assertEqual((level, held), ("notice", False))
         self.assertIn("Re-ran", message)
         self.assertEqual(calls[-1], ("POST", "https://api.github.com/repos/o/r/actions/runs/77/rerun-failed-jobs"))
         self.assertIn("head_sha=" + SHA, calls[0][1])
 
     def test_no_run_yet_is_not_an_error(self):
-        message, calls = self.rerun([])
+        (level, message, held), calls = self.rerun([])
+        self.assertEqual((level, held), ("notice", False))
         self.assertIn("No rccl-coco-pr.yml run", message)
         self.assertEqual([m for m, _ in calls], ["GET"])
 
     def test_a_run_that_stays_in_progress_is_left_alone(self):
-        message, calls = self.rerun([run_entry(status="in_progress", conclusion=None)])
+        (level, message, held), calls = self.rerun([run_entry(status="in_progress", conclusion=None)])
+        self.assertEqual((level, held), ("warning", False))
         self.assertIn("still going", message)
         self.assertEqual([m for m, _ in calls], ["GET"] * gate.RERUN_WAIT_TRIES)
 
-    def test_only_a_failed_run_is_re_run(self):
-        for conclusion in ["success", "action_required", "cancelled", "skipped",
-                           "timed_out", "neutral", None]:
+    def test_a_cancelled_run_is_re_run_as_a_failed_one_is(self):
+        # A manual run of the same workflow cancels the waiting gate run.
+        (level, message, held), calls = self.rerun([run_entry(id=78, conclusion="cancelled")])
+        self.assertEqual((level, held), ("notice", False))
+        self.assertIn("Re-ran the failed jobs of run 78, which ended as 'cancelled'.", message)
+        self.assertEqual(calls[-1], ("POST", "https://api.github.com/repos/o/r/actions/runs/78/rerun-failed-jobs"))
+
+    def test_only_a_failed_or_cancelled_run_is_re_run(self):
+        for conclusion in ["success", "skipped", "timed_out", "neutral", None]:
             with self.subTest(conclusion=conclusion):
-                message, calls = self.rerun([run_entry(conclusion=conclusion)])
+                (level, message, held), calls = self.rerun([run_entry(conclusion=conclusion)])
+                self.assertEqual((level, held), ("notice", False))
                 self.assertIn("Not re-running", message)
                 self.assertEqual([m for m, _ in calls], ["GET"])
 
+    def test_a_run_that_github_holds_is_a_warning_that_asks_for_the_click(self):
+        (level, message, held), calls = self.rerun([run_entry(id=8, conclusion="action_required")])
+        self.assertEqual((level, held), ("warning", True))
+        self.assertIn("Approve workflows to run", message)
+        self.assertEqual([m for m, _ in calls], ["GET"])
+
     def test_a_refusal_is_reported_not_raised(self):
-        message, _ = self.rerun([run_entry()], post_error=http_error(403))
+        (level, message, _), _ = self.rerun([run_entry()], post_error=http_error(403))
+        self.assertEqual(level, "warning")
         self.assertIn("HTTP 403", message)
 
     def test_a_server_error_is_raised(self):
@@ -669,16 +686,17 @@ class RequestCommentTest(unittest.TestCase):
         return {"id": id, "user": {"login": gate.BOT_LOGIN},
                 "body": gate.REQUEST_MARKER if marker else "other"}
 
-    def test_the_old_comment_of_the_bot_is_deleted_and_a_new_one_posted(self):
+    def test_the_old_comments_of_the_bot_are_deleted_and_a_new_one_posted(self):
         existing = [
             self.bot(1),
             self.bot(2, marker=False),
             {"id": 3, "user": {"login": "alice"}, "body": gate.REQUEST_MARKER},
             self.bot(4),
+            {"id": 5, "user": {"login": gate.BOT_LOGIN}, "body": gate.held_body("b" * 40)},
         ]
         calls = self.post(existing)
         methods = [(m, u.rsplit("/", 1)[-1]) for m, u, _ in calls if m != "GET"]
-        self.assertEqual(methods, [("POST", "comments"), ("DELETE", "1"), ("DELETE", "4")])
+        self.assertEqual(methods, [("POST", "comments"), ("DELETE", "1"), ("DELETE", "4"), ("DELETE", "5")])
         self.assertIn(SHA, [call for call in calls if call[0] == "POST"][0][2]["body"])
 
     def test_a_request_that_cannot_be_posted_keeps_the_old_comment(self):
@@ -1030,13 +1048,41 @@ class StatusTest(unittest.TestCase):
                     gate.show_status({"PR_NUMBER": "1"}, "o/r", SHA, "status")
                 self.assertEqual("names another commit" in out.getvalue(), shown)
 
-    def test_a_marker_counts_only_at_the_start_of_a_comment(self):
+    def held(self, existing, held):
+        calls = []
+
+        def request(method, url, data=None):
+            calls.append((method, url, data))
+            return existing if method == "GET" else None
+
+        gate.show_held("o/r", "1", SHA, held, request)
+        return [call for call in calls if call[0] != "GET"]
+
+    def test_a_held_run_gets_one_comment(self):
+        writes = self.held([], True)
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0][0], "POST")
+        self.assertIn('click "Approve workflows to run"', writes[0][2]["body"])
+        self.assertIn(f"`{SHA}`", writes[0][2]["body"])
+        self.assertEqual(self.held(self.comments(gate.held_body(SHA)), True), [])
+
+    def test_the_held_comment_goes_when_github_no_longer_holds_the_run(self):
+        writes = self.held(self.comments(gate.held_body(SHA)), False)
+        self.assertEqual([w[:2] for w in writes],
+                         [("DELETE", "https://api.github.com/repos/o/r/issues/comments/1")])
+        self.assertEqual(self.held(self.comments(gate.held_body("b" * 40)), False), [])
+
+    def test_fork_text_with_a_marker_cannot_make_a_comment_look_like_another(self):
         # A fork can print a marker into an error annotation, which the result quotes.
+        line = f"- **Ruby / ruby64-rccl-pr-smoke** failed. Errors: `{gate.HELD_MARKER}`"
+        result = gate.status_body(SHA, "failed", "https://run/9", "lead", [line])
+        self.assertEqual(self.held(self.comments(result), False), [])
+        self.assertEqual(len(self.held(self.comments(result), True)), 1)
         self.assertEqual(gate.bot_comments(lambda *a: self.comments(f"x {gate.REQUEST_MARKER} `{SHA}`"),
                                            "o/r", "1", (gate.REQUEST_MARKER,), SHA), [])
 
     def test_a_quoted_error_loses_its_markers(self):
-        self.assertNotIn("<!--", gate.quote(f"boom {gate.REQUEST_MARKER}"))
+        self.assertNotIn("<!--", gate.quote(f"boom {gate.HELD_MARKER} {gate.REQUEST_MARKER}"))
 
 
 def job(**changes):
@@ -1292,6 +1338,27 @@ class StartReportTest(unittest.TestCase):
                 [body] = self.comment_posts(calls)
                 self.assertIn("**coco passed**", body)
                 self.assertEqual(gate.NO_REPORTS in body, shown)
+
+    def test_rerun_turns_a_read_error_into_a_warning(self):
+        def api(method, url, data):
+            raise http_error(502)
+
+        calls, _, out = self.run_main("rerun", api=api)
+        self.assertIn("::warning::Could not re-run the fork gate", out)
+        self.assertEqual([c[0] for c in calls], ["GET"])
+
+    def test_rerun_posts_the_held_comment_for_a_run_that_github_holds(self):
+        def api(method, url, data):
+            if "/runs?head_sha=" in url:
+                return {"workflow_runs": [run_entry(conclusion="action_required")]}
+            if method == "GET":
+                return []
+            return None
+
+        calls, _, out = self.run_main("rerun", api=api)
+        self.assertIn('::warning::GitHub holds run 5. Someone with write access must click "Approve workflows to run"', out)
+        [body] = self.comment_posts(calls)
+        self.assertIn(gate.HELD_MARKER, body)
 
     def test_report_refuses_a_bad_check_id(self):
         extra = {"CHECK_ID": "1; id", "SETUP_RESULT": "success", "RUN_RESULT": "success"}
@@ -1681,6 +1748,13 @@ class WorkflowSafetyTest(unittest.TestCase):
         code, bodies, _ = self.post_summaries(untrusted=True, reports=("é" * 50000,))
         self.assertEqual(code, 0)
         self.assertEqual(bodies, ["é" * 50000])
+
+    def test_the_comment_jobs_hold_pull_requests_write(self):
+        for name in ["wake", "rerun", "comment", "report"]:
+            job = FORK_CODE.split(f"\n  {name}:\n")[1].split("\n\n")[0]
+            self.assertIn("pull-requests: write", job)
+            if name in ("wake", "rerun"):
+                self.assertIn("PR_NUMBER: ${{ needs.authorize.outputs.number }}", FORK_CODE.split(f"\n  {name}:\n")[1])
 
     def test_the_gate_job_can_wait_as_long_as_the_script_does(self):
         pr = (WORKFLOWS / "rccl-coco-pr.yml").read_text(encoding="utf-8")
