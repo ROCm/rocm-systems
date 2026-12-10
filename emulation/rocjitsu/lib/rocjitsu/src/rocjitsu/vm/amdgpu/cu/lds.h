@@ -204,8 +204,9 @@ public:
   /// Transfer 32 or 64 lanes only if every payload fits in [base, end) and its
   /// materialized backing. Supply either a load destination or a store source.
   /// A rejected transfer leaves both LDS and the load destination untouched.
-  bool try_dense_transfer(std::span<const uint64_t> addresses, uint32_t bytes_per_lane,
-                          uint64_t base, uint64_t end, uint8_t *dst, const uint8_t *src);
+  bool try_dense_transfer(uint64_t cpu_flags, std::span<const uint64_t> addresses,
+                          uint32_t bytes_per_lane, uint64_t base, uint64_t end, uint8_t *dst,
+                          const uint8_t *src);
 
   /// @brief Per-lane vector load from LDS.
   ///

@@ -187,6 +187,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amd-smi static --bus` reporting a PCIe link on GPUs that connect to the CPU over xGMI, such as MI450**.  
   - `MAX_PCIE_WIDTH`, `MAX_PCIE_SPEED` and `PCIE_INTERFACE_VERSION` now show `N/A` instead of the emulated link's values, and `amdsmi_get_pcie_info()` returns the maximum value for these fields.
 
+- **Fixed `amd-smi static --bus` reporting `SLOT_TYPE: PCIE` on EAM (Enhanced Accelerator Module) boards such as MI455X**.  
+  - The slot type is now `EAM`, a new form factor value that `amdsmi_get_pcie_info()` also returns. A board type amd-smi does not recognize now shows `UNKNOWN` instead of `PCIE`.
+
 - **Fixed `amd-smi` failures on non-x86 systems where the library is built without ESMI (EPYC CPU) support**.  
   - `amd-smi` no longer tries to initialize CPU monitoring on such builds, and the Python CPU APIs now raise `AmdSmiLibraryException` with `AMDSMI_STATUS_NOT_SUPPORTED` instead of `AttributeError`. CPU affinity is reported again instead of N/A, and the Go shim builds without ESMI.
 
@@ -279,6 +282,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed board temperatures showing `-1 °C` for sensors the board does not have**.  
   - `amd-smi metric --base-board` and `--gpu-board` now show `N/A` for them, and `amdsmi_get_temp_metric()` returns `AMDSMI_STATUS_NOT_SUPPORTED`.
+
+- **Fixed `amd-smi static` showing 255 as the NUMA node of an AI NIC that has none**.  
+  - An AI NIC NUMA node, maximum PCIe width, or maximum PCIe speed that can't be read now shows `N/A` in `amd-smi` and the Python interface, instead of 255 or 4294967295.
 
 - **Fixed `amdsmi_get_gpu_total_ecc_count()` in the Rust API returning wrong totals**.  
   - The counts were added to uninitialized memory, so the totals could be wrong. The Rust activity, power, clock and per-block ECC queries now also zero their output before the call.

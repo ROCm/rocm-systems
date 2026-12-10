@@ -7,6 +7,7 @@
 #ifndef ROCJITSU_CONFIG_CONFIG_COMMON_H_
 #define ROCJITSU_CONFIG_CONFIG_COMMON_H_
 
+#include "rocjitsu/base/host_cpu.h"
 #include "rocjitsu/config/json_fields.h"
 #include "rocjitsu/config/kfd_device_config.h"
 #include "rocjitsu/config/pci_device_config.h"
@@ -29,6 +30,21 @@
 
 namespace rocjitsu {
 namespace config {
+// Decode a trusted host-level override. Absence stays distinct from explicit scalar
+// so config validation can check names without probing the CPU or OS.
+inline util::FailureOr<std::optional<uint64_t>>
+host_cpu_override_from_fb(const fb::SimulationConfig &config, util::DiagnosticEmitter emit_error) {
+  const auto *level = config.host_cpu_level();
+  if (!level) {
+    return std::optional<uint64_t>{};
+  }
+  const uint64_t flags = resolve_host_cpu_flags(level->c_str());
+  if (level->string_view() != rj_cpu_name(flags)) {
+    return emit_error.emit() << "Unknown host_cpu_level: " << level->str();
+  }
+  return std::optional<uint64_t>{flags};
+}
+
 /// Parse arithmetic settings through the configuration diagnostic channel.
 inline util::FailureOr<amdgpu::ArithmeticPolicy>
 parse_arithmetic_config(std::string_view semantics, util::DiagnosticEmitter emit_error,

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /// @file swmmac_k64_simd_benchmark.cpp
-/// @brief Decoded-instruction A/B benchmark for the five gfx1250 K=64
-/// F16/BF16 SWMMAC forms targeted by the AVX-512 fast paths.
+/// @brief Decoded gfx1250 K=64 F16/BF16 sparse WMMA timings. Accumulators reset outside the timed
+/// interval.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
@@ -19,8 +19,6 @@
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "util/data_types.h"
-#include "util/simd_control.h"
-#include "util/simd_test_hooks.h"
 
 #include <gtest/gtest.h>
 
@@ -28,7 +26,6 @@
 #include <array>
 #include <bit>
 #include <chrono>
-#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -44,7 +41,6 @@ constexpr uint32_t A_OFF = 0;
 constexpr uint32_t B_OFF = 32;
 constexpr uint32_t ACC_OFF = 64;
 constexpr uint32_t INDEX_OFF = 96;
-constexpr double SPARSE_MACS = 16.0 * 16.0 * (64.0 / 2.0);
 
 enum class Format { F16, BF16, F32 };
 
@@ -53,7 +49,6 @@ struct BenchCase {
   const char *label;
   Format input;
   Format accumulator;
-  Format output;
   uint32_t accumulator_regs;
   uint32_t output_regs;
   uint32_t seed;
@@ -61,29 +56,17 @@ struct BenchCase {
 
 constexpr std::array BENCH_CASES{
     BenchCase{cdna5::kVSwmmacF3216x16x64F16Vop3p, "v_swmmac_f32_16x16x64_f16", Format::F16,
-              Format::F32, Format::F32, 8, 8, 101},
+              Format::F32, 8, 8, 101},
     BenchCase{cdna5::kVSwmmacF3216x16x64Bf16Vop3p, "v_swmmac_f32_16x16x64_bf16", Format::BF16,
-              Format::F32, Format::F32, 8, 8, 111},
+              Format::F32, 8, 8, 111},
     BenchCase{cdna5::kVSwmmacF1616x16x64F16Vop3p, "v_swmmac_f16_16x16x64_f16", Format::F16,
-              Format::F16, Format::F16, 4, 4, 121},
+              Format::F16, 4, 4, 121},
     BenchCase{cdna5::kVSwmmacBf1616x16x64Bf16Vop3p, "v_swmmac_bf16_16x16x64_bf16", Format::BF16,
-              Format::BF16, Format::BF16, 4, 4, 131},
+              Format::BF16, 4, 4, 131},
     // BF16F32 reads eight F32 C registers but writes four packed-BF16 D
     // registers. Keep those two widths distinct in both reset and comparison.
     BenchCase{cdna5::kVSwmmacBf16f3216x16x64Bf16Vop3p, "v_swmmac_bf16f32_16x16x64_bf16",
-              Format::BF16, Format::F32, Format::BF16, 8, 4, 141},
-};
-
-class ForceScalarGuard {
-public:
-  ForceScalarGuard() : original_(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(original_); }
-
-  ForceScalarGuard(const ForceScalarGuard &) = delete;
-  ForceScalarGuard &operator=(const ForceScalarGuard &) = delete;
-
-private:
-  bool original_;
+              Format::BF16, Format::F32, 8, 4, 141},
 };
 
 struct BenchFixture {
@@ -147,37 +130,6 @@ struct BenchFixture {
   }
 };
 
-double relative_error(float a, float b) {
-  if (!std::isfinite(a) || !std::isfinite(b)) {
-    return a == b ? 0.0 : INFINITY;
-  }
-  return std::abs(static_cast<double>(a) - b) / (std::abs(a) + 1.0e-6);
-}
-
-void expect_close(const BenchCase &test, const std::vector<uint32_t> &scalar,
-                  const std::vector<uint32_t> &simd) {
-  ASSERT_EQ(scalar.size(), simd.size());
-  double max_relative_error = 0.0;
-  for (size_t i = 0; i < scalar.size(); ++i) {
-    if (test.output == Format::F32) {
-      max_relative_error =
-          std::max(max_relative_error,
-                   relative_error(std::bit_cast<float>(scalar[i]), std::bit_cast<float>(simd[i])));
-      continue;
-    }
-    for (uint32_t half = 0; half < 2; ++half) {
-      const uint16_t scalar_raw = static_cast<uint16_t>(scalar[i] >> (half * 16));
-      const uint16_t simd_raw = static_cast<uint16_t>(simd[i] >> (half * 16));
-      const float scalar_value =
-          test.output == Format::F16 ? util::f16_to_f32(scalar_raw) : util::bf16_to_f32(scalar_raw);
-      const float simd_value =
-          test.output == Format::F16 ? util::f16_to_f32(simd_raw) : util::bf16_to_f32(simd_raw);
-      max_relative_error = std::max(max_relative_error, relative_error(scalar_value, simd_value));
-    }
-  }
-  EXPECT_LT(max_relative_error, 5.0e-3) << test.label;
-}
-
 void benchmark_case(const BenchCase &test) {
   BenchFixture fx;
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
@@ -204,61 +156,27 @@ void benchmark_case(const BenchCase &test) {
     execution_failed |= !fx.cu->execute_instruction(instruction.get(), *fx.wf).succeeded();
   };
 
-  ForceScalarGuard force_scalar_guard;
   reset_accumulator();
-  const auto upper_before = fx.snapshot(ACC_OFF + 4, 4);
-  util::set_force_scalar_for_testing(true);
+  const auto result_before = fx.snapshot(ACC_OFF, test.output_regs);
+  const auto upper_offset = ACC_OFF + test.output_regs;
+  const auto upper_regs = test.accumulator_regs - test.output_regs;
+  const auto upper_before = fx.snapshot(upper_offset, upper_regs);
   run();
-  const auto scalar = fx.snapshot(ACC_OFF, test.output_regs);
-  if (test.opcode == cdna5::kVSwmmacBf16f3216x16x64Bf16Vop3p) {
-    EXPECT_EQ(fx.snapshot(ACC_OFF + 4, 4), upper_before);
+  EXPECT_NE(fx.snapshot(ACC_OFF, test.output_regs), result_before);
+  EXPECT_EQ(fx.snapshot(upper_offset, upper_regs), upper_before);
+  for (int i = 0; i < 25; ++i) {
+    reset_accumulator();
+    run();
   }
-
-  reset_accumulator();
-  util::set_force_scalar_for_testing(false);
-  run();
-  const auto simd = fx.snapshot(ACC_OFF, test.output_regs);
-  if (test.opcode == cdna5::kVSwmmacBf16f3216x16x64Bf16Vop3p) {
-    EXPECT_EQ(fx.snapshot(ACC_OFF + 4, 4), upper_before);
+  std::chrono::nanoseconds elapsed{};
+  for (int i = 0; i < mma_test::BENCH_ITERATIONS; ++i) {
+    reset_accumulator();
+    const auto start = Clock::now();
+    run();
+    elapsed += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start);
   }
-  expect_close(test, scalar, simd);
-
-  auto time_block = [&](bool force_scalar, int iterations) {
-    util::set_force_scalar_for_testing(force_scalar);
-    for (int i = 0; i < 25; ++i) {
-      reset_accumulator();
-      run();
-    }
-    std::chrono::nanoseconds elapsed{};
-    for (int i = 0; i < iterations; ++i) {
-      // Keep reset work outside the timed region and execute every instruction
-      // from the same C state.  This avoids measuring a dependent D/C chain;
-      // it is required for BF16F32, whose packed D cannot serve as its F32 C.
-      reset_accumulator();
-      const auto start = Clock::now();
-      run();
-      elapsed += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start);
-    }
-    return elapsed.count();
-  };
-
-  const int first_iterations = mma_test::BENCH_ITERATIONS / 2;
-  const int second_iterations = mma_test::BENCH_ITERATIONS - first_iterations;
-  const auto scalar_first = time_block(true, first_iterations);
-  const auto simd_first = time_block(false, first_iterations);
-  const auto simd_second = time_block(false, second_iterations);
-  const auto scalar_second = time_block(true, second_iterations);
-  util::set_force_scalar_for_testing(false);
-
-  const double scalar_ns =
-      static_cast<double>(scalar_first + scalar_second) / mma_test::BENCH_ITERATIONS;
-  const double simd_ns = static_cast<double>(simd_first + simd_second) / mma_test::BENCH_ITERATIONS;
-  std::printf("\n  === decoded %s (gfx1250, wave32, fresh C) ===\n"
-              "  MACs/op: %.0f   scalar: %9.1f ns   simd: %9.1f ns   speedup: %5.2fx\n",
-              test.label, SPARSE_MACS, scalar_ns, simd_ns,
-              simd_ns > 0.0 ? scalar_ns / simd_ns : 0.0);
-  EXPECT_GT(scalar_ns, 0.0);
-  EXPECT_GT(simd_ns, 0.0);
+  const double ns = static_cast<double>(elapsed.count()) / mma_test::BENCH_ITERATIONS;
+  std::printf("%s: %.1f ns/instruction\n", test.label, ns);
   EXPECT_FALSE(execution_failed);
 }
 

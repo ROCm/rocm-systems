@@ -121,8 +121,7 @@ def test_generated_comparisons_cannot_bypass_rj_arith(arch, kind, count):
                 continue
             if family != kind:
                 continue
-            assert 'RJ_SIMD' not in body, match[1]
-            assert 'ROCJITSU_TRY_SIMD' not in body, match[1]
+
             assert 'try_execute_' not in body, match[1]
             assert 'amdgpu::execute_v_' not in body, match[1]
             if '::execute_modifier_impl(' in match[0]:
@@ -229,7 +228,6 @@ def test_every_vopc_handler_routes_through_rj_arith(arch):
         / 'vopc_exec.cpp'
     ).read_text()
     assert 'amdgpu::execute_v_cmp' not in source
-    assert 'ROCJITSU_TRY_SIMD' not in source
 
 
 @pytest.mark.parametrize('bits', [16, 64])
@@ -493,7 +491,6 @@ def test_gfx10_native_float_ownership_per_method(arch, encoding, count):
             for token in (
                 'execute_compare_with_exceptions',
                 'execute_v_cmp',
-                'ROCJITSU_TRY_SIMD',
             )
         ), match[1]
         checked += 1

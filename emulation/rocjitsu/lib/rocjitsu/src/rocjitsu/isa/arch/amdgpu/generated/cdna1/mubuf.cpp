@@ -1914,9 +1914,12 @@ DecodeResult decodeBufferWbinvl1VolMubuf(const MachineInst *opcode,
 }
 } // namespace detail
 
-BufferAtomicSwapMubuf::BufferAtomicSwapMubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_swap", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicSwapMubuf)),
+MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands::
+    MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(std::in_place_index_t<0>,
+                                                      std::string_view mnemonic,
+                                                      const MachineInst *inst,
+                                                      InstructionExecutionId id)
+    : Mubuf(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
             reinterpret_cast<const OpEncoding *>(inst)->vaddr),
@@ -1940,6 +1943,12 @@ BufferAtomicSwapMubuf::BufferAtomicSwapMubuf(const MachineInst *inst)
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
+}
+
+BufferAtomicSwapMubuf::BufferAtomicSwapMubuf(const MachineInst *inst)
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_swap", inst,
+          InstructionExecutionId::BufferAtomicSwapMubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_SWAP);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2000,31 +2009,9 @@ DecodeResult decodeBufferAtomicCmpswapMubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicAddMubuf::BufferAtomicAddMubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_add", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicAddMubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_add", inst,
+          InstructionExecutionId::BufferAtomicAddMubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_ADD);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2042,31 +2029,9 @@ DecodeResult decodeBufferAtomicAddMubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicSubMubuf::BufferAtomicSubMubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_sub", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicSubMubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_sub", inst,
+          InstructionExecutionId::BufferAtomicSubMubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_SUB);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2084,31 +2049,9 @@ DecodeResult decodeBufferAtomicSubMubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicSminMubuf::BufferAtomicSminMubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_smin", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicSminMubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_smin", inst,
+          InstructionExecutionId::BufferAtomicSminMubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_SMIN);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2126,31 +2069,9 @@ DecodeResult decodeBufferAtomicSminMubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicUminMubuf::BufferAtomicUminMubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_umin", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicUminMubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_umin", inst,
+          InstructionExecutionId::BufferAtomicUminMubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_UMIN);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2168,31 +2089,9 @@ DecodeResult decodeBufferAtomicUminMubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicSmaxMubuf::BufferAtomicSmaxMubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_smax", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicSmaxMubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_smax", inst,
+          InstructionExecutionId::BufferAtomicSmaxMubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_SMAX);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2210,31 +2109,9 @@ DecodeResult decodeBufferAtomicSmaxMubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicUmaxMubuf::BufferAtomicUmaxMubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_umax", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicUmaxMubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_umax", inst,
+          InstructionExecutionId::BufferAtomicUmaxMubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_UMAX);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2252,31 +2129,9 @@ DecodeResult decodeBufferAtomicUmaxMubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicAndMubuf::BufferAtomicAndMubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_and", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicAndMubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_and", inst,
+          InstructionExecutionId::BufferAtomicAndMubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_AND);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2294,31 +2149,9 @@ DecodeResult decodeBufferAtomicAndMubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicOrMubuf::BufferAtomicOrMubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_or", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicOrMubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_or", inst,
+          InstructionExecutionId::BufferAtomicOrMubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_OR);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2336,31 +2169,9 @@ DecodeResult decodeBufferAtomicOrMubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicXorMubuf::BufferAtomicXorMubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_xor", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicXorMubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_xor", inst,
+          InstructionExecutionId::BufferAtomicXorMubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_XOR);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2378,31 +2189,9 @@ DecodeResult decodeBufferAtomicXorMubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicIncMubuf::BufferAtomicIncMubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_inc", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicIncMubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_inc", inst,
+          InstructionExecutionId::BufferAtomicIncMubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_INC);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2420,31 +2209,9 @@ DecodeResult decodeBufferAtomicIncMubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicDecMubuf::BufferAtomicDecMubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_dec", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicDecMubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_dec", inst,
+          InstructionExecutionId::BufferAtomicDecMubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_DEC);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2462,31 +2229,9 @@ DecodeResult decodeBufferAtomicDecMubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicAddF32Mubuf::BufferAtomicAddF32Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_add_f32", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicAddF32Mubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_add_f32", inst,
+          InstructionExecutionId::BufferAtomicAddF32Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_ADD_F32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2508,31 +2253,9 @@ DecodeResult decodeBufferAtomicAddF32Mubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicPkAddF16Mubuf::BufferAtomicPkAddF16Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_pk_add_f16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicPkAddF16Mubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_pk_add_f16", inst,
+          InstructionExecutionId::BufferAtomicPkAddF16Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_PK_ADD_F16);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2553,9 +2276,12 @@ DecodeResult decodeBufferAtomicPkAddF16Mubuf(const MachineInst *opcode,
 }
 } // namespace detail
 
-BufferAtomicSwapX2Mubuf::BufferAtomicSwapX2Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_swap_x2", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicSwapX2Mubuf)),
+MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands::
+    MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(std::in_place_index_t<1>,
+                                                      std::string_view mnemonic,
+                                                      const MachineInst *inst,
+                                                      InstructionExecutionId id)
+    : Mubuf(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
             reinterpret_cast<const OpEncoding *>(inst)->vaddr),
@@ -2579,6 +2305,12 @@ BufferAtomicSwapX2Mubuf::BufferAtomicSwapX2Mubuf(const MachineInst *inst)
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
+}
+
+BufferAtomicSwapX2Mubuf::BufferAtomicSwapX2Mubuf(const MachineInst *inst)
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_swap_x2", inst,
+          InstructionExecutionId::BufferAtomicSwapX2Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_SWAP_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2639,31 +2371,9 @@ DecodeResult decodeBufferAtomicCmpswapX2Mubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicAddX2Mubuf::BufferAtomicAddX2Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_add_x2", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicAddX2Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_add_x2", inst,
+          InstructionExecutionId::BufferAtomicAddX2Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_ADD_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2681,31 +2391,9 @@ DecodeResult decodeBufferAtomicAddX2Mubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicSubX2Mubuf::BufferAtomicSubX2Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_sub_x2", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicSubX2Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_sub_x2", inst,
+          InstructionExecutionId::BufferAtomicSubX2Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_SUB_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2723,31 +2411,9 @@ DecodeResult decodeBufferAtomicSubX2Mubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicSminX2Mubuf::BufferAtomicSminX2Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_smin_x2", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicSminX2Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_smin_x2", inst,
+          InstructionExecutionId::BufferAtomicSminX2Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_SMIN_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2765,31 +2431,9 @@ DecodeResult decodeBufferAtomicSminX2Mubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicUminX2Mubuf::BufferAtomicUminX2Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_umin_x2", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicUminX2Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_umin_x2", inst,
+          InstructionExecutionId::BufferAtomicUminX2Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_UMIN_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2807,31 +2451,9 @@ DecodeResult decodeBufferAtomicUminX2Mubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicSmaxX2Mubuf::BufferAtomicSmaxX2Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_smax_x2", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicSmaxX2Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_smax_x2", inst,
+          InstructionExecutionId::BufferAtomicSmaxX2Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_SMAX_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2849,31 +2471,9 @@ DecodeResult decodeBufferAtomicSmaxX2Mubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicUmaxX2Mubuf::BufferAtomicUmaxX2Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_umax_x2", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicUmaxX2Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_umax_x2", inst,
+          InstructionExecutionId::BufferAtomicUmaxX2Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_UMAX_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2891,31 +2491,9 @@ DecodeResult decodeBufferAtomicUmaxX2Mubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicAndX2Mubuf::BufferAtomicAndX2Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_and_x2", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicAndX2Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_and_x2", inst,
+          InstructionExecutionId::BufferAtomicAndX2Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_AND_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2933,31 +2511,9 @@ DecodeResult decodeBufferAtomicAndX2Mubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicOrX2Mubuf::BufferAtomicOrX2Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_or_x2", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicOrX2Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_or_x2", inst,
+          InstructionExecutionId::BufferAtomicOrX2Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_OR_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2975,31 +2531,9 @@ DecodeResult decodeBufferAtomicOrX2Mubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicXorX2Mubuf::BufferAtomicXorX2Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_xor_x2", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicXorX2Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_xor_x2", inst,
+          InstructionExecutionId::BufferAtomicXorX2Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_XOR_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -3017,31 +2551,9 @@ DecodeResult decodeBufferAtomicXorX2Mubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicIncX2Mubuf::BufferAtomicIncX2Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_inc_x2", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicIncX2Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_inc_x2", inst,
+          InstructionExecutionId::BufferAtomicIncX2Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_INC_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -3059,31 +2571,9 @@ DecodeResult decodeBufferAtomicIncX2Mubuf(const MachineInst *opcode,
 } // namespace detail
 
 BufferAtomicDecX2Mubuf::BufferAtomicDecX2Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_dec_x2", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicDecX2Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SSRC_NOLIT, reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdata;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                                         amdgpu::MemoryCompletionClass::VMEM}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_dec_x2", inst,
+          InstructionExecutionId::BufferAtomicDecX2Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_DEC_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }

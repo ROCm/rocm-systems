@@ -190,7 +190,7 @@ TEST(OlderCarryWideInteger, ArithmeticAndAliases) {
           }
           if (family.arch == rocjitsu::IsaFamily::Rdna1 ||
               family.arch == rocjitsu::IsaFamily::Rdna2) {
-            // ROW/BANK masks suppress VGPR writes, not the carry computation.
+            // Bank zero suppresses both the VGPR result and the carry-out bit.
             wave->set_exec(~uint64_t{0});
             wave->set_vcc_mask(0);
             for (unsigned lane = 0; lane < lanes; ++lane) {
@@ -201,7 +201,7 @@ TEST(OlderCarryWideInteger, ArithmeticAndAliases) {
             auto decoded = decoder->decode_window(family.dpp);
             ASSERT_TRUE(decoded.succeeded());
             ASSERT_TRUE(cu->execute_instruction(decoded.value().get(), *wave).succeeded());
-            EXPECT_EQ(wave->vcc_mask(), wave->exec());
+            EXPECT_EQ(wave->vcc_mask(), wave->exec() & 0xfff0fff0fff0fff0ULL);
             for (unsigned lane = 0; lane < lanes; ++lane) {
               EXPECT_EQ(cu->read_vgpr(vb + 2, lane), lane % 16 < 4 ? 0xfeedU : 0U);
             }

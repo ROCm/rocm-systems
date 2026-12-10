@@ -30,8 +30,6 @@
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 #include "util/diagnostic.h"
 #include "util/result.h"
-#include "util/simd_control.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
@@ -78,7 +76,6 @@
 #include <vector>
 
 namespace {
-
 using namespace rocjitsu;
 using namespace rocjitsu::amdgpu;
 using namespace rocjitsu::plugins::race_detector;
@@ -8326,6 +8323,93 @@ TEST(RaceDetectorPluginTest, Cdna1TrapCompletesOnlyTheEnteringWavesMemoryObligat
   }
 }
 
+TEST(RaceDetectorPluginTest, Rdna2AluTrapCompletesOnlyTheEnteringWavesMemoryObligations) {
+  constexpr uint64_t program = 0x1000, handler = 0x2000, data = 0x3000;
+  for (bool install_handler : {false, true}) {
+    SCOPED_TRACE(install_handler);
+    PluginFixture f;
+    ASSERT_NO_FATAL_FAILURE(f.initialize(2, "rdna2"));
+    PluginSinkConfig config;
+    StringSink &sink = config.emplace<StringSink>();
+    f.plugin_group_ = std::make_shared<ExecutionPluginGroup>(std::move(config));
+    auto plugin = std::make_unique<RaceDetectorPlugin>();
+    auto *race = plugin.get();
+    ASSERT_TRUE(f.plugin_group_->add(std::move(plugin)));
+    f.soc->set_plugin_group(f.plugin_group_);
+    f.plugin_group_->onInit();
+    auto *cu = f.cu();
+    cu->set_functional_quantum(1);
+    // Mode 3 reports the gfx10 CLAMP-signaling INVALID of a NaN compare operand.
+    cu->restore_arithmetic_policy({ArithmeticSemantics::BitExactStrictWithFpStatus});
+    auto *wf = cu->dispatch_wf(0, program, 104, 256);
+    ASSERT_NE(wf, nullptr);
+    wf->set_exec(1);
+    auto *peer = cu->dispatch_wf(0, program, 104, 256);
+    ASSERT_NE(peer, nullptr);
+    peer->set_debug_suspended(true);
+    std::array waves{wf, peer};
+    f.plugin_group_->onAmdgpuWorkgroupDispatched(1, 0, 256, 104, waves);
+
+    auto *state = static_cast<RaceWavefrontState *>(wf->plugin_state(race->slot_index()));
+    const std::array ranges{LdsByteRange{.address = 0, .bytes = 4}};
+    const std::array obligations{
+        MemoryCounterObligation{WaitCounterType::VMCNT, MemoryOrderClass::UNORDERED}};
+    state->race_state->registerLdsRangeEvent(testInstruction(program - 4),
+                                             MemoryEventType::GLOBAL_TO_LDS, ranges, obligations,
+                                             MemoryOrderClass::UNORDERED);
+    auto *peer_state = static_cast<RaceWavefrontState *>(peer->plugin_state(race->slot_index()));
+    const std::array peer_ranges{LdsByteRange{.address = 4, .bytes = 4}};
+    peer_state->race_state->registerLdsRangeEvent(testInstruction(program - 4),
+                                                  MemoryEventType::GLOBAL_TO_LDS, peer_ranges,
+                                                  obligations, MemoryOrderClass::UNORDERED);
+    const auto &events = state->race_state->getDetector()->events();
+    ASSERT_EQ(events.status(EventId{0}), EventStatus::ACTIVE);
+
+    f.mem->write32(data, 123);
+    f.mem->write32(program, 0xf4000200u); // s_load_dword s8, s[0:1], 0
+    f.mem->write32(program + 4, 0xfa000000u);
+    f.mem->write32(program + 8, 0xd4008004u); // v_cmp_f_f32_e64 s[4:5], v1, v2 clamp
+    f.mem->write32(program + 12, 0x00020501u);
+    f.mem->write32(program + 16, 0xbe890308u); // s_mov_b32 s9, s8
+    f.mem->write32(handler, 0xbe890308u);
+    if (install_handler) {
+      cu->set_trap_handler_resolver(
+          [](const Wavefront &) { return ComputeUnitCore::TrapHandlerConfig{handler, 0, false}; });
+    }
+    // MODE.EXCP_EN.INVALID; the NaN operand signals INVALID under CLAMP.
+    wf->set_mode_raw(1u << 12);
+    cu->write_vgpr(wf->vgpr_alloc().base + 1, 0, 0x7fc00000);
+    cu->write_vgpr(wf->vgpr_alloc().base + 2, 0, 0x3f800000);
+    cu->write_sgpr(wf->sgpr_alloc().base, data);
+    cu->write_sgpr(wf->sgpr_alloc().base + 1, 0);
+    cu->step();
+    ASSERT_EQ(wf->pc, program + 8);
+    if (install_handler) {
+      wf->wait_counters().vmcnt = 1;
+      cu->step();
+      ASSERT_EQ(wf->pc, program + 16);
+      ASSERT_TRUE(wf->alu_trap_pending());
+      EXPECT_EQ(events.status(EventId{0}), EventStatus::ACTIVE);
+      wf->release_wait_counter(WaitCounterType::VMCNT);
+    }
+    const uint64_t consumer = install_handler ? handler : program + 16;
+    for (unsigned i = 0; i < 24 && wf->pc != consumer; ++i) {
+      cu->step();
+    }
+    ASSERT_EQ(wf->pc, consumer);
+    EXPECT_EQ(wf->in_trap_handler(), install_handler);
+    cu->step();
+    EXPECT_EQ(cu->read_sgpr(wf->sgpr_alloc().base + 9), 123u);
+    EXPECT_EQ(sink.str().find("type=SGPR access=read reg=8") == std::string::npos, install_handler)
+        << sink.str();
+    EXPECT_EQ(events.status(EventId{0}),
+              install_handler ? EventStatus::WAVE_COMPLETE : EventStatus::ACTIVE);
+    EXPECT_EQ(events.status(EventId{1}), EventStatus::ACTIVE);
+    wf->halt();
+    peer->halt();
+  }
+}
+
 TEST(RaceDetectorPluginTest, Cdna2ScalarLoadsFollowPrivilegeAndTakenTrapDrain) {
   struct Case {
     bool ttmp;
@@ -12598,13 +12682,6 @@ TEST(RaceDetectorPluginTest, NamedLgkmcntWaitRetiresSplitScalarEvent) {
 }
 
 TEST(ExecutionPluginTest, MfmaFastPathReadHookReportsRace) {
-
-  struct ForceScalarGuard {
-    bool old = util::force_scalar();
-    ~ForceScalarGuard() { util::set_force_scalar_for_testing(old); }
-  } force_scalar_guard;
-  util::set_force_scalar_for_testing(false);
-
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
   f.plugin_group_ = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
@@ -12640,12 +12717,11 @@ TEST(ExecutionPluginTest, MfmaFastPathReadHookReportsRace) {
 }
 
 namespace mfma_race {
-
 constexpr uint32_t A = 0, B = 16, C = 32, D = 64;
 using Run = std::function<void(ComputeUnitCore &, uint32_t vb, uint32_t acc)>;
 
 /// Record the register lanes accessed by this MFMA implementation.
-bool races_on(const Run &run, uint32_t reg, uint32_t lane, uint32_t acc, bool force_scalar) {
+bool races_on(const Run &run, uint32_t reg, uint32_t lane, uint32_t acc) {
   PluginFixture f;
   f.initialize(/*num_wf_slots=*/1);
   f.plugin_group_ = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
@@ -12662,21 +12738,14 @@ bool races_on(const Run &run, uint32_t reg, uint32_t lane, uint32_t acc, bool fo
   std::array<amdgpu::Wavefront *, 1> waves{wf};
   f.plugin_group_->onAmdgpuWorkgroupDispatched(/*dispatch_id=*/1, /*wg_id=*/0, 256, 104, waves);
   race_plugin->reads.clear();
-  util::set_force_scalar_for_testing(force_scalar);
   run(*f.cu(), wf->vgpr_alloc().base, acc);
-  util::set_force_scalar_for_testing(false);
   return ((reg >= D ? race_plugin->writes : race_plugin->reads)[reg] & (uint64_t{1} << lane)) != 0;
 }
-
 } // namespace mfma_race
 
 // Both MFMA implementations must notify the last register and lane of each operand.
 TEST(ExecutionPluginTest, MfmaHooksCoverEveryOperandRegister) {
   using namespace mfma_race;
-  struct ForceScalarGuard {
-    bool old = util::force_scalar();
-    ~ForceScalarGuard() { util::set_force_scalar_for_testing(old); }
-  } guard;
   struct Case {
     const char *name;
     uint32_t a_regs, b_regs, d_regs;
@@ -12704,28 +12773,22 @@ TEST(ExecutionPluginTest, MfmaHooksCoverEveryOperandRegister) {
        }},
   };
   for (const Case &test : cases) {
-    for (bool force_scalar : {false, true}) {
-      SCOPED_TRACE(testing::Message() << test.name << " force_scalar=" << force_scalar);
-      const auto races = [&](uint32_t reg, uint32_t acc = ACC_FROM_VGPR) {
-        return races_on(test.run, reg, /*lane=*/63, acc, force_scalar);
-      };
-      EXPECT_TRUE(races(A + test.a_regs - 1)) << "A";
-      EXPECT_TRUE(races(B + test.b_regs - 1)) << "B";
-      EXPECT_TRUE(races(C + test.d_regs - 1)) << "accumulator";
-      EXPECT_FALSE(races(C + test.d_regs - 1, /*acc=*/0u)) << "constant accumulator";
-      EXPECT_TRUE(races(D + test.d_regs - 1)) << "destination";
-      EXPECT_FALSE(races(A + test.a_regs)) << "register after A";
-    }
+    SCOPED_TRACE(testing::Message() << test.name);
+    const auto races = [&](uint32_t reg, uint32_t acc = ACC_FROM_VGPR) {
+      return races_on(test.run, reg, /*lane=*/63, acc);
+    };
+    EXPECT_TRUE(races(A + test.a_regs - 1)) << "A";
+    EXPECT_TRUE(races(B + test.b_regs - 1)) << "B";
+    EXPECT_TRUE(races(C + test.d_regs - 1)) << "accumulator";
+    EXPECT_FALSE(races(C + test.d_regs - 1, /*acc=*/0u)) << "constant accumulator";
+    EXPECT_TRUE(races(D + test.d_regs - 1)) << "destination";
+    EXPECT_FALSE(races(A + test.a_regs)) << "register after A";
   }
 }
 
 // cbsz/abid and blgp broadcast part of a register; only the lanes they select are read.
 TEST(ExecutionPluginTest, MfmaHooksReadOnlyBroadcastLanes) {
   using namespace mfma_race;
-  struct ForceScalarGuard {
-    bool old = util::force_scalar();
-    ~ForceScalarGuard() { util::set_force_scalar_for_testing(old); }
-  } guard;
   // MI355X captures select A lanes 4-7, 20-23, 36-39 and 52-55 for CBSZ=2, ABID=1.
   // BLGP=4 broadcasts B lanes 0-15.
   const mfma_race::Run run = [](ComputeUnitCore &cu, uint32_t vb, uint32_t acc) {
@@ -12733,14 +12796,11 @@ TEST(ExecutionPluginTest, MfmaHooksReadOnlyBroadcastLanes) {
                                     /*cbsz=*/2, /*abid=*/1,
                                     /*blgp=*/4);
   };
-  for (bool force_scalar : {false, true}) {
-    SCOPED_TRACE(testing::Message() << "force_scalar=" << force_scalar);
-    EXPECT_TRUE(races_on(run, A, /*lane=*/4, ACC_FROM_VGPR, force_scalar));
-    EXPECT_FALSE(races_on(run, A, /*lane=*/16, ACC_FROM_VGPR, force_scalar));
-    EXPECT_FALSE(races_on(run, A, /*lane=*/0, ACC_FROM_VGPR, force_scalar));
-    EXPECT_TRUE(races_on(run, B, /*lane=*/15, ACC_FROM_VGPR, force_scalar));
-    EXPECT_FALSE(races_on(run, B, /*lane=*/63, ACC_FROM_VGPR, force_scalar));
-  }
+  EXPECT_TRUE(races_on(run, A, /*lane=*/4, ACC_FROM_VGPR));
+  EXPECT_FALSE(races_on(run, A, /*lane=*/16, ACC_FROM_VGPR));
+  EXPECT_FALSE(races_on(run, A, /*lane=*/0, ACC_FROM_VGPR));
+  EXPECT_TRUE(races_on(run, B, /*lane=*/15, ACC_FROM_VGPR));
+  EXPECT_FALSE(races_on(run, B, /*lane=*/63, ACC_FROM_VGPR));
 }
 
 // -- Ordering tests ----------------------------------------------------------
@@ -14509,5 +14569,4 @@ TEST(RaceDetectorPluginTest, DecodedDirectLdsLoadsDetectConflictingWaveStores) {
     }
   }
 }
-
 } // namespace

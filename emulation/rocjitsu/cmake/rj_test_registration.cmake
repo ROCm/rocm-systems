@@ -118,7 +118,7 @@ if(RJ_INSTALL_TESTS)
         cmake_parse_arguments(
             ARG
             ""
-            "TEST_FILTER;TEST_PREFIX;TEST_SUFFIX"
+            "TEST_FILTER;TEST_PREFIX;TEST_SUFFIX;TIMEOUT"
             "ENVIRONMENT"
             ${ARGN}
         )
@@ -132,6 +132,7 @@ if(RJ_INSTALL_TESTS)
                 "-DTEST_FILTER=${ARG_TEST_FILTER}"
                 "-DTEST_PREFIX=${ARG_TEST_PREFIX}"
                 "-DTEST_SUFFIX=${ARG_TEST_SUFFIX}"
+                "-DTEST_TIMEOUT=${ARG_TIMEOUT}"
                 "-DTEST_ENVIRONMENT=${ARG_ENVIRONMENT}"
                 "-DOUTPUT_FILE=${_fragment}" -P "${RJ_INSTALL_GTEST_GENERATOR}"
             DEPENDS ${target} "${RJ_INSTALL_GTEST_GENERATOR}"
@@ -336,7 +337,8 @@ endfunction()
 # registered manually was still discovered on the installed side and ended up
 # registered twice under one name.
 function(rj_add_gtest_tests target)
-    cmake_parse_arguments(ARG "" "TEST_FILTER;TEST_PREFIX" "" ${ARGN})
+    # Mirror PROPERTIES TIMEOUT in the installed cases as well.
+    cmake_parse_arguments(ARG "" "TEST_FILTER;TEST_PREFIX;TIMEOUT" "" ${ARGN})
     gtest_discover_tests(${target} ${ARGN})
     if(RJ_INSTALL_TESTS)
         rj_install_test_target(${target})
@@ -344,6 +346,7 @@ function(rj_add_gtest_tests target)
             ${target}
             TEST_FILTER "${ARG_TEST_FILTER}"
             TEST_PREFIX "${ARG_TEST_PREFIX}"
+            TIMEOUT "${ARG_TIMEOUT}"
         )
     endif()
 endfunction()

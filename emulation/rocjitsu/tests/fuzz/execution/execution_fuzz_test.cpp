@@ -14,7 +14,6 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "util/simd_control.h"
 
 #include <gtest/gtest.h>
 
@@ -305,7 +304,7 @@ TEST(ExecutionFuzzInputTest, ReplaySelectsArithmeticSemanticsAndCompatibleCpuTie
       RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS};
   constexpr std::array levels = {RJ_CPU_X86_64_ZEN4, RJ_CPU_BASELINE, RJ_CPU_X86_64_V3,
                                  RJ_CPU_X86_64_V4};
-  const uint64_t detected = rj_cpu_init_flags();
+  const uint64_t detected = rj_cpu_init_flags(nullptr);
   for (size_t mode = 0; mode < semantics.size(); ++mode) {
     for (size_t cpu = 0; cpu < levels.size(); ++cpu) {
       SCOPED_TRACE(mode);
@@ -319,12 +318,10 @@ TEST(ExecutionFuzzInputTest, ReplaySelectsArithmeticSemanticsAndCompatibleCpuTie
       const RunStats &stats = maybe_stats.value();
       EXPECT_EQ(stats.executed, 2u);
       EXPECT_EQ(stats.arithmetic_flags & RJ_ARITH_SEMANTICS_MASK, semantics[mode]);
-      const uint64_t expected_cpu =
-          util::force_scalar() ? 0 : rj_arith_limit_cpu_flags(detected, levels[cpu]);
+      const uint64_t expected_cpu = rj_arith_limit_cpu_flags(detected, levels[cpu]);
       const uint64_t actual_cpu = stats.arithmetic_flags & RJ_CPU_LEVEL_MASK;
       EXPECT_EQ(actual_cpu, expected_cpu);
       EXPECT_LE(actual_cpu, detected & RJ_CPU_LEVEL_MASK);
-      EXPECT_EQ(stats.force_scalar, util::force_scalar() || levels[cpu] == RJ_CPU_BASELINE);
     }
   }
 }
