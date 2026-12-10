@@ -43,10 +43,9 @@ template <int Lanes, bool Half, bool Gfx12, typename Call> void check_trig(Call 
         for (int lane = 0; lane < Lanes; ++lane) {
           r.v[0][lane] = base + lane;
         }
-        ASSERT_EQ(
-            call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS | RJ_ARITH_FP_IEEE_MODE,
-                 WaveMask<Lanes>(~WaveMask<Lanes>(0)), 0, r.v + 1, r.v, nullptr),
-            RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_ARITH_FP_IEEE_MODE,
+                       WaveMask<Lanes>(~WaveMask<Lanes>(0)), 0, r.v + 1, r.v, nullptr),
+                  RJ_ARITH_SUCCESS);
         for (int lane = 0; lane < Lanes; ++lane) {
           half_table[base + lane] = uint16_t(r.v[1][lane]);
           hash = capture_hash_word(hash, half_table[base + lane]);
@@ -96,18 +95,10 @@ template <int Lanes, bool Half, bool Gfx12, typename Call> void check_trig(Call 
           auto actual = input;
           auto exec_mask = exec_mask_for_case<Lanes>(scenario);
           uint32_t status = 0x80000000U;
-          int wanted = !Gfx12 && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
-                           ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                           : RJ_ARITH_SUCCESS;
           ASSERT_EQ(call(cpu | semantics, exec_mask, mode, actual.v + d, actual.v, &status),
-                    wanted);
-          if (wanted) {
-            actual.expect_preserved(input, 0, 0);
-            EXPECT_EQ(status, 0x80000000U);
-            continue;
-          }
+                    RJ_ARITH_SUCCESS);
           EXPECT_EQ(status & 0xffffff80U, 0x80000000U);
-          if (semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+          if (semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             EXPECT_EQ(status, 0x80000000U);
           }
           for (int lane = 0; lane < Lanes; ++lane) {
@@ -166,13 +157,11 @@ template <int Lanes, bool Half, bool Gfx12, typename Call> void check_trig(Call 
               expected = half_value(half_bits(expected));
               expect_f32(std::bit_cast<uint32_t>(f16_value(uint16_t(actual.v[d][lane] >> shift))),
                          float(expected),
-                         exact ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
-                               : RJ_ARITH_SEMANTICS_LOOSE,
+                         exact ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT : RJ_ARITH_SEMANTICS_LOOSE,
                          /*atol=*/0.0005f, /*rtol=*/0.0f);
             } else {
               expect_f32(actual.v[d][lane], float(expected),
-                         exact ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
-                               : RJ_ARITH_SEMANTICS_LOOSE,
+                         exact ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT : RJ_ARITH_SEMANTICS_LOOSE,
                          /*atol=*/8e-7f, /*rtol=*/0.0f);
             }
           }
@@ -204,8 +193,8 @@ template <int Lanes, bool Half, bool Gfx12, typename Call> void check_trig(Call 
     for (int i = 0; i < 65536; ++i) {
       r.v[0][0] = Half ? uint32_t(i) : (uint32_t(i) << 16) | ((uint32_t(i) * 0x9e37U) & 0xffffU);
       uint32_t status = 0xffffff80U;
-      ASSERT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, WaveMask<Lanes>(1), 0, r.v + 1, r.v,
-                     &status),
+      ASSERT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, WaveMask<Lanes>(1), 0,
+                     r.v + 1, r.v, &status),
                 RJ_ARITH_SUCCESS);
       hash = capture_hash_word(hash, status & 127);
     }
@@ -287,14 +276,13 @@ TEST(MathCosF16W64Gfx12, Arithmetic) {
 // gfx1201 replay: SIN div:2 underflows to -0; multiplying tiny results flushes to +0.
 TEST(MathSinF32W32Gfx12, OutputDenormalSigns) {
   for (auto cpu : supported_cpu_levels()) {
-    for (auto semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    {
       Registers<2, 32> r;
       r.v[0][0] = 0x80219d40U;
       r.v[0][1] = 0x80000001U;
       r.v[0][2] = 0x80149d40U; // Normal SIN result becomes subnormal only after div:2.
       uint32_t status = 0;
-      const auto flags = cpu | semantics;
+      const auto flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
       ASSERT_EQ(
           rj_arith_v_sin_f32_w32_gfx12(flags, 7, RJ_ARITH_ALU_OMOD_HALF, r.v + 1, r.v, &status),
           RJ_ARITH_SUCCESS);
@@ -305,6 +293,70 @@ TEST(MathSinF32W32Gfx12, OutputDenormalSigns) {
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(r.v[1][1], 0U);
       }
+    }
+  }
+}
+
+// Smallest positive subnormal at MODE 0xf0. FP32 COS treats the input
+// as zero; FP16 COS still reports INPUT_DENORM and INEXACT.
+TEST(MathTrigWave64, SubnormalWidthAndModifierCauses) {
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (bool gfx12 : {false, true}) {
+      for (bool half : {false, true}) {
+        for (bool cosine : {false, true}) {
+          auto call =
+              half ? (cosine ? (gfx12 ? rj_arith_v_cos_f16_w64_gfx12 : rj_arith_v_cos_f16_w64)
+                             : (gfx12 ? rj_arith_v_sin_f16_w64_gfx12 : rj_arith_v_sin_f16_w64))
+                   : (cosine ? (gfx12 ? rj_arith_v_cos_f32_w64_gfx12 : rj_arith_v_cos_f32_w64)
+                             : (gfx12 ? rj_arith_v_sin_f32_w64_gfx12 : rj_arith_v_sin_f32_w64));
+          const uint64_t policy = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+          for (auto mod : {0u, RJ_ARITH_ALU_OMOD_2, RJ_ARITH_ALU_CLAMP}) {
+            uint32_t data[64]{}, state = 0x80;
+            data[0] = half ? 0x7c01u : 0x7f800001u;
+            data[63] = half ? 0x0001beefu : 1u;
+            const uint32_t *src = data;
+            uint32_t *dest = data;
+            const uint64_t flags = cpu | policy | (gfx12 ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF);
+            ASSERT_EQ(call(flags, UINT64_C(1) << 63,
+                           mod | (half ? RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D : 0), &dest,
+                           &src, &state),
+                      RJ_ARITH_SUCCESS);
+            const uint32_t cause = cosine ? (half ? 0x22u : 0u) : 0x32u;
+            const uint32_t expected =
+                !mod ? cause : (gfx12 && mod == RJ_ARITH_ALU_OMOD_2 ? cause & 2u : 0u);
+            EXPECT_EQ(state, 0x80u | expected);
+            EXPECT_EQ(data[0], half ? 0x7c01u : 0x7f800001u);
+            if (half) {
+              EXPECT_EQ(data[63] & 0xffffu, 0xbeefu);
+            }
+            if (!mod) {
+              EXPECT_EQ(half ? data[63] >> 16 : data[63],
+                        cosine ? (half ? 0x3c00u : 0x3f800000u) : 6u);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// RX 5700 XT and gfx1036, SDWA DWORD, MODE 0xc0, keep the signaling payload
+// with encoded mul:2. Raising IEEE changes the result to a quiet NaN.
+TEST(MathTrigGfx10, SdwaSinPreservesSignalingPayloadUnderOmod) {
+  for (auto cpu : supported_cpu_levels()) {
+    const uint64_t policy = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    uint32_t a[32]{0x7f801234u}, d[32]{}, state = 0x55;
+    const uint32_t *src = a;
+    uint32_t *dst = d;
+    const uint64_t flags = cpu | policy | RJ_ARITH_FP_DX10_CLAMP_OFF |
+                           RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                           RJ_ARITH_FP_ROUND_DOWN;
+    for (uint64_t ieee : {UINT64_C(0), uint64_t(RJ_ARITH_FP_IEEE_MODE)}) {
+      ASSERT_EQ(rj_arith_v_sin_f32_w32_gfx10(
+                    flags | ieee, 1, RJ_ARITH_ALU_SDWA | RJ_ARITH_ALU_OMOD_2, &dst, &src, &state),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(d[0], ieee ? 0x7fc01234u : 0x7f801234u);
+      EXPECT_EQ(state, 0x55u);
     }
   }
 }
@@ -325,8 +377,9 @@ TEST(MathOlderHalfTrig, Arithmetic) {
       uint32_t *d = data;
       uint32_t status = 0;
       auto call = cosine ? rj_arith_v_cos_f16_w32_gfx908 : rj_arith_v_sin_f16_w32_gfx908;
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, UINT32_MAX, 0, &d, &a, &status),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(
+          call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, UINT32_MAX, 0, &d, &a, &status),
+          RJ_ARITH_SUCCESS);
       for (int lane = 0; lane < 32; ++lane) {
         EXPECT_EQ(data[lane], 0x3531U | (!cosine && (lane & 1) ? 0x8000U : 0U));
       }

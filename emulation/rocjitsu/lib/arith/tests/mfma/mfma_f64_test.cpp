@@ -39,7 +39,7 @@ template <int M, int Batch> void arithmetic(Entry entry) {
     input[reg + 1][1] = 0x7ff00000U;
   }
   const auto levels = supported_cpu_levels();
-  for (uint64_t controls : {0ULL, 1ULL, 2ULL, 4ULL, 7ULL}) {
+  for (uint64_t controls : {0ULL, 1ULL, 2ULL, 4ULL, 5ULL, 7ULL}) {
     double expected[Outputs / 2][64];
     auto read = [&](int reg, int lane, bool neg) {
       double v = std::bit_cast<double>(uint64_t(input[reg][lane]) |
@@ -75,8 +75,8 @@ template <int M, int Batch> void arithmetic(Entry entry) {
             d[reg] = storage[aliasing_offset + reg].data();
           }
           int status = entry(cpu | semantics, controls, d, a, b, c);
-          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             ASSERT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             EXPECT_EQ(storage, input);
             continue;
@@ -105,33 +105,6 @@ template <int M, int Batch> void arithmetic(Entry entry) {
             RJ_ARITH_ERROR_INVALID_FLAGS);
 }
 // Fused cancellation must survive both intermediate overflow and product rounding.
-TEST(MfmaF64, FusedCompatibility) {
-  for (uint64_t cpu : supported_cpu_levels()) {
-    for (bool overflow : {false, true}) {
-      uint32_t storage[20][64] = {};
-      auto set = [&](int reg, int lane, double value) {
-        uint64_t bits = std::bit_cast<uint64_t>(value);
-        storage[reg][lane] = uint32_t(bits);
-        storage[reg + 1][lane] = uint32_t(bits >> 32);
-      };
-      set(0, 0, overflow ? 0x1.fffffffffffffp1023 : 1 + 0x1p-27);
-      set(2, 0, overflow ? 2 : 1 - 0x1p-27);
-      set(4, 0, overflow ? -0x1.fffffffffffffp1023 : -1);
-      const uint32_t *a[] = {storage[0], storage[1]}, *b[] = {storage[2], storage[3]};
-      const uint32_t *c[8];
-      uint32_t *d[8];
-      for (int reg = 0; reg < 8; ++reg) {
-        c[reg] = storage[4 + reg];
-        d[reg] = storage[12 + reg];
-      }
-      ASSERT_EQ(rj_arith_v_mfma_f64_16x16x4_f64_w64(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, 0, d, a,
-                                                    b, c),
-                RJ_ARITH_SUCCESS);
-      EXPECT_EQ(std::bit_cast<double>(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32)),
-                overflow ? 0x1.fffffffffffffp1023 : -0x1p-54);
-    }
-  }
-}
 TEST(MfmaF64, mfma_f64_16x16x4_f64_w64) { arithmetic<16, 1>(rj_arith_v_mfma_f64_16x16x4_f64_w64); }
 TEST(MfmaF64, mfma_f64_4x4x4_4b_f64_w64) { arithmetic<4, 4>(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64); }
 
@@ -156,16 +129,16 @@ TEST(MfmaF64, Gfx950ExactControlsAndGuards) {
     c[r] = storage[4 + r];
     d[r] = storage[12 + r];
   }
-  // CBSZ abs mask (controls[5:3] in 0..4) with BLGP=0 succeeds in mode 2 (and Compatibility /
-  // Loose / allow-Loose), while mode 3 returns UNSUPPORTED_FP_STATUS without touching D:
-  // cbsz=1 (|A|): 4 * (|+2| * -3) + (-5) = -29; cbsz=4 (|C|): 4 * (-2 * -3) + |+5| = 29.
+  // CBSZ abs mask (controls[5:3] in 0..4) with BLGP=0 succeeds in mode 2 (and Loose /
+  // bit_exact_best_effort), while mode 3 returns UNSUPPORTED_FP_STATUS without touching D: cbsz=1
+  // (|A|): 4 * (|+2| * -3) + (-5) = -29; cbsz=4 (|C|): 4 * (-2 * -3) + |+5| = 29.
   for (uint64_t cpu : levels) {
     for (uint64_t sem : semantics_modes()) {
       for (int r = 0; r < 8; ++r) {
         std::fill_n(storage[12 + r], 64, 0xdeadbeefU);
       }
       const int st16 = rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(cpu | sem, 1ULL << 3, d, a, b, c);
-      if (sem == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+      if (sem == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
         ASSERT_EQ(st16, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
         EXPECT_EQ(storage[12][0], 0xdeadbeefU);
       } else {
@@ -176,7 +149,7 @@ TEST(MfmaF64, Gfx950ExactControlsAndGuards) {
         std::fill_n(storage[12 + r], 64, 0xdeadbeefU);
       }
       const int st4 = rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(cpu | sem, 4ULL << 3, d, a, b, c);
-      if (sem == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+      if (sem == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
         ASSERT_EQ(st4, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
         EXPECT_EQ(storage[12][0], 0xdeadbeefU);
       } else {
@@ -184,19 +157,19 @@ TEST(MfmaF64, Gfx950ExactControlsAndGuards) {
         EXPECT_EQ(std::bit_cast<double>(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32)), 29.0);
       }
     }
-    // BLGP != 0 or CBSZ >= 5 works in Loose/Compatibility/mode 1 and rejects strict mode 2.
-    ASSERT_EQ(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY,
-                                                          7ULL, d, a, b, c),
+    // BLGP != 0 or CBSZ >= 5 works in Loose/mode 1 and rejects strict mode 2.
+    ASSERT_EQ(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 7ULL, d, a, b, c),
               RJ_ARITH_SUCCESS);
     // 4 * (+2 * +3) + (+5) = 29.
     EXPECT_EQ(std::bit_cast<double>(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32)), 29.0);
     storage[12][0] = 0xdeadbeefU;
-    EXPECT_EQ(rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(
-                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, 1ULL, d, a, b, c),
+    EXPECT_EQ(rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                                         1ULL, d, a, b, c),
               RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
     EXPECT_EQ(storage[12][0], 0xdeadbeefU);
-    EXPECT_EQ(rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(
-                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, 5ULL << 3, d, a, b, c),
+    EXPECT_EQ(rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                                         5ULL << 3, d, a, b, c),
               RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
     EXPECT_EQ(storage[12][0], 0xdeadbeefU);
     EXPECT_EQ(rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(cpu | RJ_ARITH_SEMANTICS_LOOSE, 1ULL << 6,
@@ -223,8 +196,8 @@ TEST(MfmaF64, Gfx950ExactControlsAndGuards) {
   for (const auto &[cbsz, expected] :
        {std::pair{0ULL, 0xc02f5485490e821bULL}, std::pair{1ULL, 0x40268d6532f05171ULL},
         std::pair{4ULL, 0xc020cea71cc4b49cULL}}) {
-    ASSERT_EQ(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(
-                  RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, cbsz << 3, d, a, b, c),
+    ASSERT_EQ(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                                          cbsz << 3, d, a, b, c),
               RJ_ARITH_SUCCESS);
     EXPECT_EQ(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32), expected);
   }
@@ -238,24 +211,24 @@ TEST(MfmaF64, Gfx950ExactControlsAndGuards) {
   for (int r = 0; r < 8; ++r) {
     std::fill_n(storage[12 + r], 64, 0xdeadbeefU);
   }
-  EXPECT_EQ(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, 0,
-                                                        d, a, b, c),
+  EXPECT_EQ(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(
+                RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, d, a, b, c),
             RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
   EXPECT_EQ(storage[12][0], 0xdeadbeefU);
   EXPECT_EQ(storage[13][0], 0xdeadbeefU);
-  EXPECT_EQ(rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, 0, d,
-                                                       a, b, c),
+  EXPECT_EQ(rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(
+                RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, d, a, b, c),
             RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
   EXPECT_EQ(storage[12][0], 0xdeadbeefU);
-  ASSERT_EQ(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(
-                RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, 0, d, a, b, c),
+  ASSERT_EQ(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, d,
+                                                        a, b, c),
             RJ_ARITH_SUCCESS);
   EXPECT_EQ(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32), 0xfff8000000000000ULL);
   for (int lane = 0; lane < 64; ++lane) {
     set(0, lane, 0x7ff0000000000055ULL);
   }
-  ASSERT_EQ(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(
-                RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, 0, d, a, b, c),
+  ASSERT_EQ(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, d,
+                                                        a, b, c),
             RJ_ARITH_SUCCESS);
   EXPECT_EQ(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32), 0x7ff8000000000055ULL);
 }
@@ -289,5 +262,4 @@ TEST(MfmaF64, LooseAbsoluteSourcesAndAliasing) {
     }
   }
 }
-
 } // namespace

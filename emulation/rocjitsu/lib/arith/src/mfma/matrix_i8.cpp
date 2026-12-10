@@ -9,6 +9,7 @@
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_mfma.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
+#include "rj_cpu/rj_cpu.h"
 namespace {
 // Validate source controls and dispatch the exact integer reduction.
 template <int M, int K, int Batch, bool Wmma, int ABlockLanes = 0, bool AllowSaturation = true,
@@ -16,7 +17,7 @@ template <int M, int K, int Batch, bool Wmma, int ABlockLanes = 0, bool AllowSat
 int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
              const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL);
+
   constexpr uint64_t allowed =
       Wmma ? RJ_ARITH_WMMA_SIGNED_A | RJ_ARITH_WMMA_SIGNED_B | RJ_ARITH_WMMA_CLAMP : 0x3ffULL;
   if (int error = validate(flags, controls & ~allowed,
@@ -35,7 +36,7 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
   // K=4 forms have one B word per column. Their row-streaming x86-64-v4
   // reduction is faster than a VNNI tile, so only single-batch forms use VNNI.
   if constexpr (!Wmma && Batch == 1 && AllowSaturation) {
-    const bool use_zen4 = !clamp_per_pass && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4);
+    const bool use_zen4 = !clamp_per_pass && cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4);
     if (use_zen4) {
       matrix_i8_avx512vnni<M, K, Batch>(effective_controls, clamp, d, a, b, c);
       return RJ_ARITH_SUCCESS;
@@ -43,14 +44,14 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     matrix_i8_x86_64_v4<M, K, Batch, Wmma, ABlockLanes>(effective_controls, clamp, clamp_per_pass,
                                                         d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     matrix_i8_x86_64_v3<M, K, Batch, Wmma, ABlockLanes>(effective_controls, clamp, clamp_per_pass,
                                                         d, a, b, c);
     return RJ_ARITH_SUCCESS;

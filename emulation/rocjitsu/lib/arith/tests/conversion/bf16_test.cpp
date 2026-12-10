@@ -10,6 +10,7 @@
 #include "rj_arith/detail/rj_arith_conversion.h"
 #include <gtest/gtest.h>
 #include <stdint.h>
+#include <tuple>
 
 namespace {
 using namespace rocjitsu::arith::test;
@@ -162,7 +163,8 @@ template <int Lanes, int Op, bool Gfx950 = false, typename Call> void check(Call
                                  flush_in)
                 << 16);
       },
-      conversion_bits, mode, true, guest_flags, Op == 0 ? RJ_ARITH_CVT_SDWA : 0);
+      conversion_bits, mode, true, guest_flags, Op == 0 ? RJ_ARITH_CVT_SDWA : 0,
+      !Gfx950 || Op == 0);
 }
 } // namespace
 
@@ -201,8 +203,8 @@ TEST(ConversionBf16WidenW64, SdwaOutput) {
       const uint64_t flags = cpu | semantics | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
       const uint64_t mode = RJ_ARITH_CVT_SDWA | RJ_ARITH_ALU_OMOD_2;
       const int error = rj_arith_v_cvt_f32_bf16_w64(flags, ~0ULL, mode, values.v + 1, values.v);
-      if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+      if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
         EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
         EXPECT_EQ(rj_arith_v_cvt_f32_bf16_w64(flags, 0, mode, nullptr, nullptr), error);
       } else {
@@ -237,4 +239,82 @@ TEST(ConversionBf16StochasticW32Gfx950, Arithmetic) {
 
 TEST(ConversionBf16StochasticW64Gfx950, Arithmetic) {
   check<64, 2, true>(rj_arith_v_cvt_sr_bf16_f32_w64_gfx950);
+}
+
+// MI350X Wave 4B captures (w4b_kuhar_sdwa_dpp_legacy.bin, 81,920 lanes across all 10 MODE presets
+// including MODE=0x000 and 0x0ff) establish that gfx950 v_cvt_f32_bf16_sdwa ignores OMOD across
+// all guest MODEs, honors source modifiers, input/output denormal flushing, sNaN quieting, and
+// CLAMP to [0, 1] (with MODE.DX10_CLAMP NaN handling), and raises no architectural TRAPSTS
+// (qualifying bit_exact_strict_with_fp_status).
+TEST(ConversionBf16WidenGfx950, SdwaOutputIgnoresOmodAndAcceptsFpStatus) {
+  const uint32_t input[] = {0x007fU, 0x807fU, 0x7f81U, 0xff81U, 0x8000U, 0x0080U, 0x7f7fU, 0xff7fU};
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t semantics : semantics_modes()) {
+      for (uint64_t policy :
+           {uint64_t{0}, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+            RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_DX10_CLAMP_OFF,
+            RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_DX10_CLAMP_OFF}) {
+        for (uint64_t omod :
+             {uint64_t{0}, uint64_t(RJ_ARITH_ALU_OMOD_2), uint64_t(RJ_ARITH_ALU_OMOD_HALF)}) {
+          for (bool clamped : {false, true}) {
+            Registers<2, 64> w32_vals{}, w64_vals{};
+            for (int lane = 0; lane < 64; ++lane) {
+              const uint32_t packed = input[lane % 8] | ((input[(lane + 3) % 8]) << 16);
+              w32_vals.v[0][lane] = packed;
+              w32_vals.v[1][lane] = 0xdeadbeefU;
+              w64_vals.v[0][lane] = packed;
+              w64_vals.v[1][lane] = 0xdeadbeefU;
+            }
+            const uint64_t flags = cpu | semantics | policy;
+            const uint64_t mode = RJ_ARITH_CVT_SDWA | RJ_ARITH_ALU_HIGH_A | omod |
+                                  (clamped ? RJ_ARITH_ALU_CLAMP : 0U);
+            ASSERT_EQ(rj_arith_v_cvt_f32_bf16_w32_gfx950(flags, 0x800000ffU, mode, w32_vals.v + 1,
+                                                         w32_vals.v),
+                      RJ_ARITH_SUCCESS);
+            ASSERT_EQ(rj_arith_v_cvt_f32_bf16_w64_gfx950(flags, 0x80000003000000ffULL, mode,
+                                                         w64_vals.v + 1, w64_vals.v),
+                      RJ_ARITH_SUCCESS);
+            for (int lane = 0; lane < 64; ++lane) {
+              const uint32_t expected = widen_gfx950_reference(
+                  w64_vals.v[0][lane], flags, uint32_t(mode & ~uint64_t(RJ_ARITH_ALU_OMOD_MASK)));
+              if (lane < 32) {
+                EXPECT_EQ(w32_vals.v[1][lane],
+                          ((0x800000ffU >> lane) & 1U) ? expected : 0xdeadbeefU);
+              }
+              EXPECT_EQ(w64_vals.v[1][lane],
+                        ((0x80000003000000ffULL >> lane) & 1ULL) ? expected : 0xdeadbeefU);
+            }
+          }
+        }
+      }
+
+      // Direct C API coverage of source sign modifiers (ABS_A / NEG_A) combined with CVT_SDWA and
+      // active OMOD (IEEE off, output denormal flushing on), independent of bridge staging.
+      const uint64_t active_omod_flags =
+          cpu | semantics | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_DX10_CLAMP_OFF;
+      for (auto [src_mod, expected_inf, expected_two] : {
+               std::tuple{uint64_t(RJ_ARITH_ALU_ABS_A), 0x7f800000U, 0x40000000U},
+               std::tuple{uint64_t(RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A), 0xff800000U,
+                          0xc0000000U},
+           }) {
+        Registers<2, 64> w32_src{}, w64_src{};
+        w32_src.v[0][0] = 0xff803f80U;
+        w32_src.v[0][1] = 0xc0003f80U;
+        w64_src.v[0][0] = 0xff803f80U;
+        w64_src.v[0][63] = 0xc0003f80U;
+        const uint64_t mode =
+            RJ_ARITH_CVT_SDWA | RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_OMOD_2 | src_mod;
+        ASSERT_EQ(rj_arith_v_cvt_f32_bf16_w32_gfx950(active_omod_flags, 0x3U, mode, w32_src.v + 1,
+                                                     w32_src.v),
+                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(rj_arith_v_cvt_f32_bf16_w64_gfx950(active_omod_flags, 1ULL | (1ULL << 63), mode,
+                                                     w64_src.v + 1, w64_src.v),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(w32_src.v[1][0], expected_inf);
+        EXPECT_EQ(w32_src.v[1][1], expected_two);
+        EXPECT_EQ(w64_src.v[1][0], expected_inf);
+        EXPECT_EQ(w64_src.v[1][63], expected_two);
+      }
+    }
+  }
 }

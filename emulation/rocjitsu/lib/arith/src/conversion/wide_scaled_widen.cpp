@@ -11,6 +11,7 @@
 #include "conversion/scaled_widen_impl.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
+#include "rj_cpu/rj_cpu.h"
 #include <stdint.h>
 
 namespace {
@@ -39,17 +40,20 @@ template <ScaledSource Src> float decode(uint32_t code) {
 template <int Lanes, ScaledSource Src, ScaledDestination Dst, bool ByteScale = false>
 int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
             const uint32_t *const *a, const uint32_t *const *b) {
-  flags =
-      resolve_compatibility(flags, ByteScale ? RJ_ARITH_SEMANTICS_LOOSE
-                                             : RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   constexpr uint64_t allowed_mode = ByteScale ? RJ_ARITH_CVT_BYTE_3 : 0;
   constexpr uint64_t allowed_flags = ByteScale ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   if (int error = validate(flags, mode & ~allowed_mode, allowed_flags)) {
     return error;
   }
-  if (ByteScale &&
-      (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if (ByteScale && (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  }
+  // MI350X Wave 4A: PK32 F32/F16 scaled widening latches OVERFLOW/UNDERFLOW/INEXACT in TRAPSTS,
+  // whereas PK32 BF16 widening leaves TRAPSTS unchanged across all 8 guest MODE presets.
+  if constexpr (!ByteScale && Dst != ScaledDestination::Bf16) {
+    if (reports_fp_status(flags)) {
+      return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    }
   }
   constexpr int bits = Src == ScaledSource::Fp4                                 ? 4
                        : (Src == ScaledSource::Fp6 || Src == ScaledSource::Bf6) ? 6
@@ -62,14 +66,14 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   const bool saturate = ByteScale && (flags & RJ_ARITH_FP16_OVFL) != 0;
   const bool flush_output = !ByteScale && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) != 0;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if ((exec_mask & (exec_mask - 1)) && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if ((exec_mask & (exec_mask - 1)) && cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     wide_scaled_widen_x86_64_v4<Src, ByteScale>(Lanes, exec_mask, Dst, saturate, flush_output,
                                                 scale_shift, d, a, b[0]);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     wide_scaled_widen_x86_64_v3<Src, ByteScale>(Lanes, exec_mask, Dst, saturate, flush_output,
                                                 scale_shift, d, a, b[0]);
     return RJ_ARITH_SUCCESS;

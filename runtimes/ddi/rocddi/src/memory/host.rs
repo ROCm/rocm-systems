@@ -15,7 +15,7 @@
 
 use crate::Error;
 use crate::ErrorKind;
-use crate::memory::storage::Shared;
+use crate::memory::storage::{Allocator, Shared};
 use crate::os;
 use std::mem::ManuallyDrop;
 
@@ -41,6 +41,9 @@ pub struct HostReservationCapabilities {
 pub struct HostMemoryCapabilities {
     /// Geometry of ordinary committed CPU backing.
     pub allocation: super::constraints::AllocationLimits,
+    /// Exclusive limit on representable OS NUMA node numbers, or zero when
+    /// placement is unsupported. Nodes below this limit can still be unavailable.
+    pub numa_node_limit: u64,
     /// Backing can be projected into independent reservation views.
     pub remappable_backing: bool,
     /// Reservation support, absent until replacement and release are implemented.
@@ -224,13 +227,7 @@ impl HostAllocation {
     /// mapping failure. The allocation retains its creating process identity
     /// so inherited state cannot be released in a fork child.
     pub fn allocate(size: u64, alignment: u64) -> Result<Self, Error> {
-        let inner = os::HostAllocation::create(size, alignment, std::process::id())?;
-        let (host_address, size) = inner.extent();
-        let info = HostAllocationInfo { host_address, size };
-        Ok(Self {
-            inner: ManuallyDrop::new(inner),
-            info,
-        })
+        Self::allocate_with_placement(size, alignment, false, None, Allocator::system())
     }
 
     /// Allocates host pages that can back independently replaceable stable
@@ -240,7 +237,31 @@ impl HostAllocation {
     /// # Errors
     /// Rejects invalid geometry or reports native allocation failure.
     pub fn allocate_remappable(size: u64, alignment: u64) -> Result<Self, Error> {
-        let inner = os::HostAllocation::create_remappable(size, alignment, std::process::id())?;
+        Self::allocate_with_placement(size, alignment, true, None, Allocator::system())
+    }
+
+    /// Allocates fresh anonymous or remappable host storage. When a NUMA
+    /// node is specified, initial placement and page population precede
+    /// publication of the backing. The allocator supplies policy metadata.
+    ///
+    /// # Errors
+    /// Rejects unsupported placement or invalid geometry and preserves native
+    /// errors if allocation, binding, or population fails.
+    pub fn allocate_with_placement(
+        size: u64,
+        alignment: u64,
+        remappable: bool,
+        numa_node: Option<u32>,
+        allocator: Allocator,
+    ) -> Result<Self, Error> {
+        let inner = if remappable {
+            os::HostAllocation::create_remappable(size, alignment, std::process::id())?
+        } else {
+            os::HostAllocation::create(size, alignment, std::process::id())?
+        };
+        if let Some(node) = numa_node {
+            inner.place_on_node(node, allocator)?;
+        }
         let (host_address, size) = inner.extent();
         Ok(Self {
             inner: ManuallyDrop::new(inner),
@@ -315,6 +336,133 @@ impl Drop for HostAllocation {
 /// Returns a native error if the platform does not report a valid page size.
 pub fn host_page_size() -> Result<u64, Error> {
     os::host_page_size()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[allow(unsafe_code, clippy::unwrap_used)]
+mod reservation_tests {
+    use super::*;
+
+    #[test]
+    fn remapped_pages_follow_the_selected_source_after_each_replacement() {
+        let page = host_page_size().unwrap();
+        let mut source = HostAllocation::allocate_remappable(2 * page, page).unwrap();
+        assert!(source.is_remappable());
+        let mut target = HostReservation::reserve(3 * page, page, 0).unwrap();
+        let info = target.info();
+        assert_eq!((info.size, info.mapping_granularity), (3 * page, page));
+        let source_byte = |index: u64| {
+            (source.info().host_address + usize::try_from(index * page).unwrap()) as *mut u8
+        };
+        let target_byte =
+            |index: u64| (info.address + usize::try_from(index * page).unwrap()) as *mut u8;
+        // Visit every combination of detached, read-only and writable pages.
+        // Update the source after each replacement to distinguish a shared
+        // view from a stale copy. Never read a detached page.
+        let mut mapped = [None; 3];
+        for layout in 0_u8..27 {
+            let mut states = layout;
+            for index in 0..3 {
+                let state = states % 3;
+                states /= 3;
+                let offset = index * page;
+                if state == 0 {
+                    target.clear(offset, page).unwrap();
+                    mapped[usize::try_from(index).unwrap()] = None;
+                } else {
+                    let backing = u64::from(state - 1);
+                    target
+                        .replace(offset, page, &source, backing * page, state == 2)
+                        .unwrap();
+                    mapped[usize::try_from(index).unwrap()] = Some(backing);
+                    if state == 2 {
+                        // SAFETY: This page has a fresh writable alias and both
+                        // owners remain live on this thread throughout the read.
+                        unsafe {
+                            target_byte(index).write_volatile(0x80 | layout);
+                            assert_eq!(source_byte(backing).read_volatile(), 0x80 | layout);
+                        }
+                    }
+                }
+                // SAFETY: Both source pages are writable. Each checked target
+                // page has a live readable mapping, exclusively managed here.
+                unsafe {
+                    let marker = 3 * layout + u8::try_from(index).unwrap();
+                    source_byte(0).write_volatile(marker);
+                    source_byte(1).write_volatile(!marker);
+                    for (slot, backing) in mapped.iter().enumerate() {
+                        if let Some(backing) = backing {
+                            assert_eq!(
+                                target_byte(slot as u64).read_volatile(),
+                                source_byte(*backing).read_volatile()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(target.info(), info);
+        target.free().unwrap();
+        source.free().unwrap();
+        assert_eq!(
+            source.registration_lease().err().unwrap().kind(),
+            ErrorKind::InvalidArgument
+        );
+    }
+
+    #[test]
+    fn replacement_geometry_allows_only_a_final_short_unit() {
+        let page = host_page_size().unwrap();
+        let caps = capabilities().unwrap();
+        let limit = u32::try_from(caps.numa_node_limit).unwrap();
+        assert_eq!(
+            HostAllocation::allocate_with_placement(
+                page,
+                page,
+                true,
+                Some(limit),
+                Allocator::system()
+            )
+            .err()
+            .unwrap()
+            .kind(),
+            ErrorKind::InvalidArgument
+        );
+        assert_eq!(
+            HostAllocation::allocate_remappable(page - 1, page)
+                .err()
+                .unwrap()
+                .kind(),
+            ErrorKind::InvalidArgument
+        );
+
+        let anonymous = HostAllocation::allocate(3 * page, page).unwrap();
+        assert!(!anonymous.is_remappable());
+        let source = HostAllocation::allocate_remappable(3 * page, page).unwrap();
+        let mut target = HostReservation::reserve(3 * page, 2 * page, 2 * page).unwrap();
+        assert!(target.replace(0, 2 * page, &anonymous, 0, true).is_err());
+        target.replace(0, 2 * page, &source, 0, false).unwrap();
+        target
+            .replace(2 * page, page, &source, 2 * page, true)
+            .unwrap();
+        for (offset, length, origin) in [
+            (0, page, 0),
+            (page, 2 * page, 0),
+            (0, 2 * page, page),
+            (0, 2 * page, 2 * page),
+            (2 * page, 2 * page, 0),
+            (u64::MAX, page, 0),
+        ] {
+            assert!(
+                target
+                    .replace(offset, length, &source, origin, true)
+                    .is_err()
+            );
+        }
+        target.clear(2 * page, page).unwrap();
+        target.free().unwrap();
+        assert!(target.replace(0, 2 * page, &source, 0, true).is_err());
+    }
 }
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]

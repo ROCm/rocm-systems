@@ -20,8 +20,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 */
 
-#ifdef ROCJPEG_USE_DLOPEN_VA
-
 #include "rocjpeg_vaapi_loader.h"
 
 #include <cstdlib>
@@ -164,5 +162,3 @@ RocJpegVaapiLoader::~RocJpegVaapiLoader() {
         va_drm_handle_ = nullptr;
     }
 }
-
-#endif // ROCJPEG_USE_DLOPEN_VA

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "rocjitsu/code/consan/application_catalog.h"
 #include "rocjitsu/code/patch/consan/prepare.h"
 #include "util/log.h"
 
@@ -45,26 +46,47 @@ const Preset *find_preset(std::string_view value) {
 }
 
 int run(int argc, char **argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--producer-contract") {
+    constexpr std::string_view digits = "0123456789abcdef";
+    for (const uint8_t byte : rocjitsu::consan::kProducerContract)
+      std::cout << digits[byte >> 4] << digits[byte & 15];
+    std::cout << '\n';
+    return std::cout ? 0 : 3;
+  }
+  if (argc == 3 && std::string_view(argv[1]) == "--validate-application-catalog") {
+    util::StringDiagnostic diagnostic;
+    const rocjitsu::FailureOr<rocjitsu::consan::ApplicationCatalog> catalog =
+        rocjitsu::consan::load_application_catalog(argv[2], diagnostic.emitter());
+    if (catalog.failed()) {
+      std::cerr << diagnostic.message() << '\n';
+      return 2;
+    }
+    std::cout << "images=" << catalog.value().images.size() << '\n';
+    return std::cout ? 0 : 3;
+  }
   std::vector<std::string_view> entries;
   std::filesystem::path destination;
-  if (argc < 5) {
-    std::cerr << "Usage: rj_consan_prepare ORIGINAL TARGET ENTRY NEW-DIRECTORY [OPTIONS]\n"
-                 "   or: rj_consan_prepare ORIGINAL TARGET NEW-DIRECTORY --entry NAME "
-                 "[--entry NAME] [OPTIONS]\n"
-                 "Options: [--profile lds|execution-trace] [--flat-policy=likely|strict] "
-                 "[--require-all]\n"
-                 "         [--site-stride=N] [--site-offset=N]\n"
-                 "         [--sampling-preset=low|default|high|higher|max]\n"
-                 "         [--workgroup-stride=N] [--workgroup-offset=N] "
-                 "[--cell-stride=N] [--cell-offset=N]\n"
-                 "     or: [--runtime-stride=N] [--runtime-offset=N] for both selectors\n"
-                 "For LDS, omitting the preset uses default (workgroup and cell strides 256).\n"
-                 "The execution-trace profile records all admitted workgroups.\n";
+  if (argc < 4) {
+    std::cerr
+        << "Usage: rj_consan_prepare ORIGINAL TARGET ENTRY NEW-DIRECTORY [OPTIONS]\n"
+           "   or: rj_consan_prepare ORIGINAL TARGET NEW-DIRECTORY [--entry NAME ...] [OPTIONS]\n"
+           "Options: [--profile lds|execution-trace] [--flat-policy=likely|strict] "
+           "[--require-all]\n"
+           "         [--site-stride=N] [--site-offset=N]\n"
+           "         [--sampling-preset=low|default|high|higher|max] "
+           "[--address-groups-per-site=N]\n"
+           "         [--workgroup-stride=N] [--workgroup-offset=N] "
+           "[--cell-stride=N] [--cell-offset=N]\n"
+           "     or: [--runtime-stride=N] [--runtime-offset=N] for both selectors\n"
+           "For LDS, omitting the preset uses default (workgroup and cell strides 256).\n"
+           "For LDS, address groups per site default to 4 and must be a power of two up to "
+           "the wave size.\n"
+           "The execution-trace profile records all admitted workgroups.\n";
     return 2;
   }
-  const bool explicit_entries = std::string_view(argv[4]).starts_with("--");
+  const bool positional_entry = argc >= 5 && !std::string_view(argv[4]).starts_with("--");
   int index = 5;
-  if (!explicit_entries) {
+  if (positional_entry) {
     entries.push_back(argv[3]);
     destination = argv[4];
   } else {
@@ -76,21 +98,25 @@ int run(int argc, char **argv) {
   rocjitsu::consan::FlatPolicy policy = rocjitsu::consan::FlatPolicy::Likely;
   const Preset *preset = nullptr;
   std::optional<uint32_t> site_stride, site_offset, workgroup_stride, workgroup_offset, cell_stride,
-      cell_offset, runtime_stride, runtime_offset;
+      cell_offset, runtime_stride, runtime_offset, address_groups_per_site;
   struct NumericOption {
     std::string_view name;
     std::optional<uint32_t> &value;
   };
-  const NumericOption numeric_options[] = {
-      {"--site-stride", site_stride},           {"--site-offset", site_offset},
-      {"--workgroup-stride", workgroup_stride}, {"--workgroup-offset", workgroup_offset},
-      {"--cell-stride", cell_stride},           {"--cell-offset", cell_offset},
-      {"--runtime-stride", runtime_stride},     {"--runtime-offset", runtime_offset}};
+  const NumericOption numeric_options[] = {{"--site-stride", site_stride},
+                                           {"--site-offset", site_offset},
+                                           {"--workgroup-stride", workgroup_stride},
+                                           {"--workgroup-offset", workgroup_offset},
+                                           {"--cell-stride", cell_stride},
+                                           {"--cell-offset", cell_offset},
+                                           {"--runtime-stride", runtime_stride},
+                                           {"--runtime-offset", runtime_offset},
+                                           {"--address-groups-per-site", address_groups_per_site}};
   bool seen_policy = false;
   bool require_all = false;
   for (; index < argc; ++index) {
     const std::string_view option(argv[index]);
-    if ((option == "--profile" || (option == "--entry" && explicit_entries)) && index + 1 < argc) {
+    if ((option == "--profile" || (option == "--entry" && !positional_entry)) && index + 1 < argc) {
       const std::string_view value(argv[++index]);
       if (option == "--profile" && !profile_seen &&
           (value == "lds" || value == "execution-trace")) {
@@ -144,7 +170,7 @@ int run(int argc, char **argv) {
     const std::from_chars_result parsed =
         std::from_chars(value.data(), end, field->value.emplace());
     if (parsed.ec != std::errc{} || parsed.ptr != end) {
-      std::cerr << "Expected unsigned 32-bit selection value\n";
+      std::cerr << "Expected unsigned 32-bit prepare option value\n";
       return 2;
     }
   }
@@ -162,6 +188,10 @@ int run(int argc, char **argv) {
       std::cerr << "Cell selection applies only to the LDS profile\n";
       return 2;
     }
+    if (address_groups_per_site) {
+      std::cerr << "Address groups per site apply only to the LDS profile\n";
+      return 2;
+    }
     if (preset || runtime_stride || runtime_offset) {
       std::cerr << "Sampling presets and runtime selection apply only to the LDS profile\n";
       return 2;
@@ -171,8 +201,10 @@ int run(int argc, char **argv) {
       return 2;
     }
   }
-  if (entries.empty()) {
-    std::cerr << "At least one --entry NAME is required\n";
+  const uint32_t quota = address_groups_per_site.value_or(rocjitsu::consan::kAddressGroupsPerSite);
+  if (!rocjitsu::consan::supported_address_quota(quota,
+                                                 rocjitsu::consan::kMaxAddressGroupsPerSite)) {
+    std::cerr << "Address groups per site must be a power of two up to the wave size\n";
     return 2;
   }
   const Preset &effective_preset = preset ? *preset : kDefaultPreset;
@@ -218,7 +250,7 @@ int run(int argc, char **argv) {
   rocjitsu::consan::InputError error;
   const rocjitsu::FailureOr<rocjitsu::consan::PreparationResult> preparation =
       rocjitsu::consan::prepare_image_best_effort(original, *target, entries, error, policy, scope,
-                                                  selection, workgroups, cells);
+                                                  selection, workgroups, cells, quota);
   if (preparation.failed()) {
     std::cerr << "Preparation rejected input: " << error.message << '\n';
     return 2;

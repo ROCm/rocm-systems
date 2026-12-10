@@ -32,8 +32,7 @@ template <int Lanes, bool Half = false, typename Call> void check_fma_dpp16(Call
       RJ_ARITH_DPP16 | RJ_ARITH_DPP_FI | (0x140ULL << RJ_ARITH_DPP_CTRL_SHIFT) |
       ((1ULL << (Lanes / 16 - 1)) << RJ_ARITH_DPP_ROW_SHIFT) | (15ULL << RJ_ARITH_DPP_BANK_SHIFT);
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       auto r = input;
       ASSERT_EQ(call(cpu | semantics, ~Mask(0), instruction_flags, r.v + 3, r.v, r.v + 1, r.v + 2,
                      nullptr),
@@ -56,8 +55,8 @@ template <int Lanes, bool Half = false, typename Call> void check_fma_dpp16(Call
       uint64_t instruction_flags = RJ_ARITH_DPP16 | (uint64_t(control) << RJ_ARITH_DPP_CTRL_SHIFT) |
                                    (15ULL << RJ_ARITH_DPP_ROW_SHIFT) |
                                    (banks << RJ_ARITH_DPP_BANK_SHIFT);
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, ~Mask(0),
-                     instruction_flags, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, ~Mask(0), instruction_flags,
+                     r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
                 RJ_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         int source = control == 0x121   ? (lane & ~15) | ((lane + 15) & 15)
@@ -124,8 +123,8 @@ template <int Lanes, bool Half = false, typename Call> void check_fma_dpp16(Call
               (uint64_t(source_delta > 0 ? 0x101 : 0x111) << RJ_ARITH_DPP_CTRL_SHIFT) |
               (15ULL << RJ_ARITH_DPP_ROW_SHIFT) | (uint64_t(banks) << RJ_ARITH_DPP_BANK_SHIFT) |
               (bc ? RJ_ARITH_DPP_BOUND_CTRL : 0) | (fi ? RJ_ARITH_DPP_FI : 0);
-          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, exec_mask,
-                         instruction_flags, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, exec_mask, instruction_flags,
+                         r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
                     RJ_ARITH_SUCCESS);
           for (int lane = 0; lane < Lanes; ++lane) {
             const int source = lane + source_delta;

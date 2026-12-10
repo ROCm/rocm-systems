@@ -10,6 +10,8 @@
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
 #include <array>
+#include <bit>
+#include <cmath>
 #include <gtest/gtest.h>
 #include <random>
 
@@ -55,22 +57,20 @@ template <int Bits, int Form> void arithmetic(Entry entry) {
   for (uint64_t fp : std::array<uint64_t, 2>{0, RJ_ARITH_FP16_OVFL}) {
     for (int aliasing_offset : {0, A, Index, Dest}) {
       auto expected = input;
-      ASSERT_EQ(invoke(fp | RJ_ARITH_SEMANTICS_COMPATIBILITY, expected, aliasing_offset),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(invoke(fp | RJ_ARITH_SEMANTICS_LOOSE, expected, aliasing_offset), RJ_ARITH_SUCCESS);
       for (uint64_t cpu : levels) {
         for (uint64_t semantics : semantics_modes()) {
           auto actual = input;
           int status = invoke(cpu | semantics | fp, actual, aliasing_offset);
-          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             ASSERT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             EXPECT_EQ(actual, input);
           } else {
             ASSERT_EQ(status, RJ_ARITH_SUCCESS);
             for (int reg = 0; reg < Count; ++reg) {
               for (int lane = 0; lane < 32; ++lane) {
-                if (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY || reg < aliasing_offset ||
-                    reg >= aliasing_offset + D) {
+                if (reg < aliasing_offset || reg >= aliasing_offset + D) {
                   EXPECT_EQ(actual[reg][lane], expected[reg][lane]);
                 } else if constexpr (Form == 0) {
                   expect_f32(actual[reg][lane], std::bit_cast<float>(expected[reg][lane]),
@@ -135,15 +135,11 @@ TEST(SwmmacGfx1250Float, swmmac_f32_16x16x128_bf8_bf8_w32) {
 TEST(SwmmacGfx1250Float, swmmac_f16_16x16x128_bf8_bf8_w32) {
   arithmetic<8, 1>(rj_arith_v_swmmac_f16_16x16x128_bf8_bf8_w32);
 }
-// Compatibility fixes NaN payloads; Loose only promises a NaN classification.
-void expect_nan_word(uint32_t actual, uint32_t expected, uint64_t semantics, bool packed = false) {
-  if (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY) {
-    EXPECT_EQ(actual, expected);
-  } else {
-    EXPECT_TRUE(std::isnan(packed ? bf16_value(uint16_t(actual)) : std::bit_cast<float>(actual)));
-    if (packed) {
-      EXPECT_TRUE(std::isnan(bf16_value(uint16_t(actual >> 16))));
-    }
+// Loose only promises a NaN classification.
+void expect_nan_word(uint32_t actual, uint32_t, uint64_t, bool packed = false) {
+  EXPECT_TRUE(std::isnan(packed ? bf16_value(uint16_t(actual)) : std::bit_cast<float>(actual)));
+  if (packed) {
+    EXPECT_TRUE(std::isnan(bf16_value(uint16_t(actual >> 16))));
   }
 }
 
@@ -172,24 +168,26 @@ TEST(SwmmacGfx1250Float, SelectedNanPriorityAndPackedPayload) {
   initial.v[D + 5][2] = 0x3f808000U;
   initial.v[D + 6][2] = 0x3f818000U;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE}) {
+    {
       auto full = initial;
-      ASSERT_EQ(rj_arith_v_swmmac_f32_16x16x64_bf16_w32(cpu | semantics, 0, full.v + D, full.v + A,
-                                                        full.v + B, full.v + Index),
+      ASSERT_EQ(rj_arith_v_swmmac_f32_16x16x64_bf16_w32(cpu | RJ_ARITH_SEMANTICS_LOOSE, 0,
+                                                        full.v + D, full.v + A, full.v + B,
+                                                        full.v + Index),
                 RJ_ARITH_SUCCESS);
-      expect_nan_word(full.v[D][0], 0xffd10000U, semantics);
-      expect_nan_word(full.v[D + 1][0], 0xffe20000U, semantics);
-      expect_nan_word(full.v[D + 2][0], 0x7fc05701U, semantics);
-      expect_nan_word(full.v[D + 3][0], 0xffe20000U, semantics);
-      expect_nan_word(full.v[D + 4][1], 0xffc00000U, semantics);
+      expect_nan_word(full.v[D][0], 0xffd10000U, RJ_ARITH_SEMANTICS_LOOSE);
+      expect_nan_word(full.v[D + 1][0], 0xffe20000U, RJ_ARITH_SEMANTICS_LOOSE);
+      expect_nan_word(full.v[D + 2][0], 0x7fc05701U, RJ_ARITH_SEMANTICS_LOOSE);
+      expect_nan_word(full.v[D + 3][0], 0xffe20000U, RJ_ARITH_SEMANTICS_LOOSE);
+      expect_nan_word(full.v[D + 4][1], 0xffc00000U, RJ_ARITH_SEMANTICS_LOOSE);
 
       auto packed = initial;
-      ASSERT_EQ(rj_arith_v_swmmac_bf16f32_16x16x64_bf16_w32(
-                    cpu | semantics, 0, packed.v + D, packed.v + A, packed.v + B, packed.v + Index),
+      ASSERT_EQ(rj_arith_v_swmmac_bf16f32_16x16x64_bf16_w32(cpu | RJ_ARITH_SEMANTICS_LOOSE, 0,
+                                                            packed.v + D, packed.v + A,
+                                                            packed.v + B, packed.v + Index),
                 RJ_ARITH_SUCCESS);
-      expect_nan_word(packed.v[D][0], 0xffe2ffd1U, semantics, true);
-      expect_nan_word(packed.v[D + 1][0], 0xffe27fc1U, semantics, true);
-      expect_nan_word((packed.v[D + 2][1] & 0xffffU) << 16, 0xffc00000U, semantics);
+      expect_nan_word(packed.v[D][0], 0xffe2ffd1U, RJ_ARITH_SEMANTICS_LOOSE, true);
+      expect_nan_word(packed.v[D + 1][0], 0xffe27fc1U, RJ_ARITH_SEMANTICS_LOOSE, true);
+      expect_nan_word((packed.v[D + 2][1] & 0xffffU) << 16, 0xffc00000U, RJ_ARITH_SEMANTICS_LOOSE);
       EXPECT_EQ(packed.v[D + 2][2] >> 16, 0x3f80U);
       EXPECT_EQ(packed.v[D + 3][2] & 0xffffU, 0x3f82U);
     }
@@ -207,13 +205,94 @@ TEST(SwmmacGfx1250Float, Bf8NanConversion) {
   initial.v[B + 15][16] = 0x7f000000U;
   initial.v[Index + 1][17] = 0xc0000000U;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE}) {
+    {
       auto wave = initial;
-      ASSERT_EQ(rj_arith_v_swmmac_f32_16x16x128_bf8_bf8_w32(cpu | semantics, 0, wave.v + D,
-                                                            wave.v + A, wave.v + B, wave.v + Index),
+      ASSERT_EQ(rj_arith_v_swmmac_f32_16x16x128_bf8_bf8_w32(cpu | RJ_ARITH_SEMANTICS_LOOSE, 0,
+                                                            wave.v + D, wave.v + A, wave.v + B,
+                                                            wave.v + Index),
                 RJ_ARITH_SUCCESS);
-      expect_nan_word(wave.v[D][0], 0xffc00000U, semantics);
-      expect_nan_word(wave.v[D + 1][0], 0x7fc00000U, semantics);
+      expect_nan_word(wave.v[D][0], 0xffc00000U, RJ_ARITH_SEMANTICS_LOOSE);
+      expect_nan_word(wave.v[D + 1][0], 0x7fc00000U, RJ_ARITH_SEMANTICS_LOOSE);
+    }
+  }
+}
+
+// One selected product distinguishes round-to-even from truncation in both packed rows.
+TEST(SwmmacGfx1250Float, PackedHalfwayProducts) {
+  constexpr int A = 0, B = 8, Index = 24, D = 26;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    Registers<D + 4, 32> input;
+    for (auto *reg : input.v) {
+      std::fill_n(reg, 32, 0u);
+    }
+    for (int i : {Index, Index + 1}) {
+      std::fill_n(input.v[i], 32, 0x44444444u);
+    }
+    // 2^-3 * 2^-8 puts both accumulators exactly halfway to the next F16.
+    input.v[A][0] = input.v[A][1] = 0x20u;
+    input.v[B][0] = 0x02u;
+    input.v[D][0] = 0x3c013c00u;
+    const auto flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+    ASSERT_EQ(rj_arith_v_swmmac_f16_16x16x128_fp8_fp8_w32(flags, 0, input.v + D, input.v + A,
+                                                          input.v + B, input.v + Index),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(input.v[D][0], 0x3c023c00u);
+
+    // In BF16, 0x3f01 * 0x3f40 is halfway above the odd value 0x3ec1.
+    input.v[A][0] = input.v[A][1] = 0x3f01u;
+    input.v[B][0] = 0x3f40u;
+    input.v[D][0] = 0u;
+    ASSERT_EQ(rj_arith_v_swmmac_bf16_16x16x64_bf16_w32(flags, 0, input.v + D, input.v + A,
+                                                       input.v + B, input.v + Index),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(input.v[D][0], 0x3ec23ec2u);
+  }
+}
+
+// Fused 2^64 * 2^64 - FLT_MAX stays finite even though the product alone overflows.
+TEST(SwmmacGfx1250Float, FusedBf16Product) {
+  constexpr int A = 0, B = 8, Index = 24, D = 25;
+  struct Case {
+    Entry entry;
+    uint32_t accumulator;
+    uint32_t expected;
+  };
+  constexpr Case cases[] = {{rj_arith_v_swmmac_f32_16x16x64_bf16_w32, 0xff7fffffu, 0x73800000u},
+                            {rj_arith_v_swmmac_bf16f32_16x16x64_bf16_w32, 0xff7fffffu, 0x7380u},
+                            {rj_arith_v_swmmac_bf16_16x16x64_bf16_w32, 0xff7fu, 0x7b80u}};
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (const auto &test : cases) {
+      Registers<D + 8, 32> input;
+      for (auto *reg : input.v) {
+        std::fill_n(reg, 32, 0u);
+      }
+      std::fill_n(input.v[Index], 32, 0x44444444u);
+      input.v[A][0] = input.v[B][0] = 0x5f80u;
+      input.v[D][0] = test.accumulator;
+      ASSERT_EQ(test.entry(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, input.v + D,
+                           input.v + A, input.v + B, input.v + Index),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(input.v[D][0], test.expected);
+    }
+  }
+}
+
+TEST(SwmmacGfx1250Float, ZeroBPreservesNonfiniteProducts) {
+  constexpr int A = 0, B = 8, Index = 24, D = 25;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint32_t a : {0x7c00u, 0x7c01u}) {
+      Registers<D + 8, 32> input;
+      for (auto *reg : input.v) {
+        std::fill_n(reg, 32, 0u);
+      }
+      std::fill_n(input.v[Index], 32, 0x44444444u);
+      input.v[A][0] = a;
+      ASSERT_EQ(rj_arith_v_swmmac_f32_16x16x64_f16_w32(
+                    cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, input.v + D, input.v + A,
+                    input.v + B, input.v + Index),
+                RJ_ARITH_SUCCESS);
+      EXPECT_TRUE(std::isnan(std::bit_cast<float>(input.v[D][0])));
+      EXPECT_EQ(input.v[D + 1][0], 0u);
     }
   }
 }

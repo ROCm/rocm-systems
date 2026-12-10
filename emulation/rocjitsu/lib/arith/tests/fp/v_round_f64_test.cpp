@@ -195,7 +195,7 @@ TEST(FpFractF64W32Gfx12, Arithmetic) {
         double value = std::min(x - std::floor(x), 0x1.fffffffffffffp-1);
         return value;
       },
-      true);
+      true, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_fract=*/true);
 }
 
 // Check the fractional part, including the upper bound below one.
@@ -206,7 +206,7 @@ TEST(FpFractF64W32Gfx11, Arithmetic) {
         double value = std::min(x - std::floor(x), 0x1.fffffffffffffp-1);
         return value;
       },
-      false);
+      false, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_fract=*/true);
 }
 
 // Check the fractional part, including the upper bound below one.
@@ -217,7 +217,7 @@ TEST(FpFractF64W64Gfx12, Arithmetic) {
         double value = std::min(x - std::floor(x), 0x1.fffffffffffffp-1);
         return value;
       },
-      true);
+      true, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_fract=*/true);
 }
 
 // Check the fractional part, including the upper bound below one.
@@ -228,7 +228,7 @@ TEST(FpFractF64W64Gfx11, Arithmetic) {
         double value = std::min(x - std::floor(x), 0x1.fffffffffffffp-1);
         return value;
       },
-      false);
+      false, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_fract=*/true);
 }
 
 // Guest input flushing turns a positive subnormal into zero before CEIL.
@@ -253,8 +253,7 @@ TEST(FpCeilF64, InputDenormalControls) {
 TEST(FpRoundF64, DirectedRounding) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY,
-                               RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (uint64_t rounding :
            {uint64_t(0), RJ_ARITH_FP_ROUND_UP, RJ_ARITH_FP_ROUND_DOWN, RJ_ARITH_FP_ROUND_ZERO}) {
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << rounding);
@@ -285,7 +284,6 @@ TEST(FpRoundF64, DirectedRounding) {
 }
 
 namespace {
-
 using UnaryF64 = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
                          uint32_t *);
 
@@ -317,11 +315,8 @@ const UnaryF64Case unary_f64_cases[] = {
     {rj_arith_v_frexp_mant_f64_w32_gfx12, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, 0,
      0x800fffffffffffffULL, 0x8000000000000000ULL},
 };
-
 } // namespace
 
-// Pin the captured results in Compatibility and strict exact mode, so that a faster loose path
-// cannot change what default-mode RDNA4 execution returns.
 TEST(FpRoundF64Gfx12, ExactMatchesHardware) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
@@ -341,7 +336,6 @@ TEST(FpRoundF64Gfx12, ExactMatchesHardware) {
 }
 
 namespace {
-
 using rocjitsu::arith::test::CapturedGfx11;
 
 // gfx1100 lanes from the MODE.IEEE-clear corpus (hw1100-noieee): each operation returns a
@@ -378,10 +372,8 @@ const CapturedGfx11 trunc_f64_lanes[] = {
     {"NegA", RJ_ARITH_ALU_NEG_A, 0x1f0, 0x7ff0000000000001, 0, 0, 0xfff0000000000001},
     {"Mul4", RJ_ARITH_ALU_OMOD_4, 0x100, 0x7ff0000000000001, 0, 0, 0x7ff0000000000001},
 };
-
 } // namespace
 
-// Compatibility and strict exact reproduce captured gfx1100 FP64 rounding and FRACT lanes.
 TEST(FpRoundF64Gfx11, CapturedSignalingNans) {
   using rocjitsu::arith::test::check_captured_gfx11_exact;
   check_captured_gfx11_exact<32, 64>(rj_arith_v_ceil_f64_w32, ceil_f64_lanes);
@@ -397,7 +389,6 @@ TEST(FpRoundF64Gfx11, CapturedSignalingNans) {
 }
 
 namespace {
-
 // gfx1100 (W7900, mkm2) lanes with MODE.IEEE clear and DX10_CLAMP set: hw1100-noieee
 // (2026-09-25) for MODE 0x1f0/0x100 and the Track C hw1100-wide corpus (2026-11-18) for the
 // directed-rounding words 0x1f5 (toward +inf) and 0x1fa (toward -inf). FRACT caps a tiny
@@ -424,10 +415,8 @@ const CapturedGfx11 trunc_f64_rules[] = {
 const CapturedGfx11 trunc_f64_ieee_rules[] = {
     {"SignalingQuietedIeee", 0, 0x3f0, 0x7ff0000000000001, 0, 0, 0x7ff8000000000001},
 };
-
 } // namespace
 
-// Compatibility and strict exact reproduce the captured RDNA3 rounding, OMOD and CLAMP rules.
 TEST(FpRoundF64Gfx11, CapturedRoundingOmodAndClampRules) {
   using rocjitsu::arith::test::check_captured_gfx11_exact;
   check_captured_gfx11_exact<32, 64>(rj_arith_v_fract_f64_w32, fract_f64_rules);
@@ -489,10 +478,80 @@ TEST(FpIntegralF64Legacy, SignalingNan) {
       Registers<4, 64> r;
       write_fp(r.v, 0, 64, 0xfff0123456789abcULL);
       uint32_t status = 0x100;
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, 1, 0, r.v + 2, r.v, &status),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 1, 0, r.v + 2, r.v, &status),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(read_fp(r.v + 2, 0, 64), 0xfff8123456789abcULL);
       EXPECT_EQ(status, 0x100U);
+    }
+  }
+}
+
+TEST(FpFractF64, RoundsTinyNegativeBelowOne) {
+  for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    uint32_t words[2][64]{};
+    const uint32_t *a[] = {words[0], words[1]};
+    uint32_t *d[] = {words[0], words[1]};
+    words[0][63] = 1;
+    words[1][63] = 0x80000000;
+    uint32_t status = 0x80;
+    ASSERT_EQ(
+        rj_arith_v_fract_f64_w64_gfx12(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                                       1ULL << 63, 0, d, a, &status),
+        RJ_ARITH_SUCCESS);
+    EXPECT_EQ(words[0][63], 0xffffffffu);
+    EXPECT_EQ(words[1][63], 0x3fefffffu);
+    EXPECT_EQ(status, 0x80u | RJ_ARITH_EXCEPTION_INPUT_DENORM | RJ_ARITH_EXCEPTION_INEXACT);
+  }
+}
+
+// Strict _gfx10 FRACT takes the RDNA3 status contract rather than the silent _gfx908 model.
+TEST(FpFractF64Gfx10, StrictModesUseRdnaStatus) {
+  using namespace rocjitsu::arith::test;
+  const auto check = [](auto call, auto exec) {
+    Registers<4, 64> r;
+    write_fp(r.v, 0, 64, 0x7ff0000000000000ULL);
+    const uint64_t mode3 =
+        RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP_DX10_CLAMP_OFF;
+    EXPECT_EQ(call(mode3, exec, 0, r.v + 2, r.v, nullptr), RJ_ARITH_ERROR_INVALID_FLAGS);
+    uint32_t status = 0x100;
+    ASSERT_EQ(call(mode3, exec, 0, r.v + 2, r.v, &status), RJ_ARITH_SUCCESS);
+    EXPECT_EQ(status, 0x101U);
+    EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_ARITH_FP_DX10_CLAMP_OFF, exec, 0,
+                   r.v + 2, r.v, nullptr),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(call(mode3, 0, 0, r.v + 2, r.v, nullptr), RJ_ARITH_SUCCESS);
+  };
+  check(rj_arith_v_fract_f64_w32_gfx10, uint32_t(1));
+  check(rj_arith_v_fract_f64_w64_gfx10, uint64_t(1));
+}
+
+// With IEEE clear, only Loose takes the _gfx908 model, which quiets the signaling NaN. Every
+// bit-exact mode returns the RDNA3 result; only mode 3 adds INVALID with DX10_CLAMP clear.
+TEST(FpFractF64Gfx10, QuietsSignalingNaNOnlyInLoose) {
+  constexpr uint64_t modes[] = {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                                RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS};
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (uint64_t semantics : modes) {
+      for (bool wave64 : {false, true}) {
+        uint32_t x[2][64]{}, out[2][64]{};
+        const int lane = wave64 ? 63 : 31;
+        x[0][lane] = 0x00000001;
+        x[1][lane] = 0x7ff00000;
+        const uint32_t *a[] = {x[0], x[1]};
+        uint32_t *d[] = {out[0], out[1]};
+        uint32_t status = 0x100;
+        const uint64_t flags = cpu | semantics | RJ_ARITH_FP_DX10_CLAMP_OFF;
+        ASSERT_EQ(wave64
+                      ? rj_arith_v_fract_f64_w64_gfx10(flags, uint64_t(1) << 63, 0, d, a, &status)
+                      : rj_arith_v_fract_f64_w32_gfx10(flags, uint32_t(1) << 31, 0, d, a, &status),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(out[0][lane], 0x00000001u) << semantics << ' ' << wave64;
+        EXPECT_EQ(out[1][lane], semantics == RJ_ARITH_SEMANTICS_LOOSE ? 0x7ff80000u : 0x7ff00000u)
+            << semantics << ' ' << wave64;
+        const bool report = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        EXPECT_EQ(status, report ? 0x101u : 0x100u) << semantics << ' ' << wave64;
+      }
     }
   }
 }

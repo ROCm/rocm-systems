@@ -486,7 +486,9 @@ TEST(CheckedTextEdits, ThreeNonadjacentCompleteExtentsPreserveOtherTextAndDescri
               0);
     cave_offset += requests[index].replacement.size() + sizeof(uint32_t);
   }
-  EXPECT_EQ(candidate.text_sections().front()->size(), cave_offset);
+  EXPECT_EQ(
+      test::code_end_offset(test::section_words(candidate, ".text"), source_architecture(object)),
+      cave_offset);
   for (const uint64_t control_offset : {4u, 16u, 32u}) {
     EXPECT_EQ(std::memcmp(emitted_text.data() + control_offset, text.data() + control_offset,
                           sizeof(uint32_t)),
@@ -582,8 +584,9 @@ TEST(CheckedTextEdits, TerminalReplacementHasNoReturnBranchOrOriginalReplay) {
     EXPECT_TRUE(matches_checked_output(source, std::span(&edit, 1), result.elf_bytes));
     const AmdGpuCodeObject candidate(result.elf_bytes.data(), result.elf_bytes.size());
     ASSERT_TRUE(candidate.is_valid());
-    EXPECT_EQ(candidate.text_sections().front()->size(),
-              source.text_sections().front()->size() + edit.replacement.size());
+    EXPECT_EQ(
+        test::code_end_offset(test::section_words(candidate, ".text"), source_architecture(source)),
+        source.text_sections().front()->size() + edit.replacement.size());
     EXPECT_EQ(result.sites.front().guest_size, edit.replacement.size());
   }
   EXPECT_TRUE(test::source_image_matches(source, image));

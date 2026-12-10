@@ -27,6 +27,7 @@ objects for the virtual machine and the topology.
 
 ``` json
 {
+  "config_version": 1,
   "max_ticks": 100000,
   "num_threads": 1,
   "cpu_dispatch_threads": 0,
@@ -41,6 +42,7 @@ objects for the virtual machine and the topology.
 
 | Field | Type | Description |
 |-------|------|-------------|
+| `config_version` | int | Required in every simulator and DBT guest config. Must match the config version reported by `rocjitsu --version`. |
 | `max_ticks` | int | Finite tick horizon. A finite run also stops if an active primary has no queued work before the limit; `0` means unlimited. |
 | `num_threads` | int | Simdojo engine partitions, clamped to the aggregate XCD count. |
 | `cpu_dispatch_threads` | int | Inclusive dispatch width per SoC; omitted/0 selects from preferred allocations, 1 forces serial. |
@@ -86,8 +88,8 @@ checks are off. If warnings appear incorrect or checking slows a workload, use
 `--wait-checking=on` enables ordinary checks only; `--wait-checking=all` also
 enables XCNT. The flag overrides JSON settings on every CU and GPU for the launch,
 leaving the source file unchanged. Omitting it preserves JSON settings and defaults.
-`mirage run` accepts the same flag with profiles or `--config`, including alongside
-`--cpu-thread-budget` in daemon and in-process modes.
+The rocjitsu CLI accepts the same flag with profiles or `--config`, including
+alongside `--cpu-thread-budget` in daemon and in-process modes.
 See the source [memory wait diagnostics guide](../../memory-wait-diagnostics.md)
 for coverage, per-CU controls and launch-mode restrictions.
 
