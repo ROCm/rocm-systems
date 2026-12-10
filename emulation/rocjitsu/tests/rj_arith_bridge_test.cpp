@@ -6894,6 +6894,84 @@ TEST(ArithBridgeTest, FloatCmpxWritesSelectedExecLanes) {
   }
 }
 
+// MI300X (gfx942) fp_status captures: legacy MIN/MAX return the first of two NaNs while
+// MODE.IEEE is clear and quiet a signaling B when it is set; MED3 orders -0 below +0, and
+// V_MED3_F16 keeps D[31:16].
+TEST(ArithBridgeTest, Cdna3LegacySelectionMatchesMi300x) {
+  enum { MinF32, MaxF32, MinF16, MaxF16, MinF64, MaxF64, Med3F32, Med3F16 };
+  struct Case {
+    int op;
+    uint64_t a, b, c, d, ieee_clear, ieee_set;
+  };
+  constexpr Case cases[] = {
+      {MinF32, 0x7fc00001, 0x7f800002, 0, 0, 0x7fc00001, 0x7fc00002},
+      {MaxF32, 0x7fc00001, 0x7f800002, 0, 0, 0x7fc00001, 0x7fc00002},
+      {MinF16, 0x7e01, 0x7c02, 0, 0, 0x7e01, 0x7e02},
+      {MaxF16, 0x7e01, 0x7c02, 0, 0, 0x7e01, 0x7e02},
+      {MinF64, 0x7ff8000000000001ULL, 0x7ff0000000000002ULL, 0, 0, 0x7ff8000000000001ULL,
+       0x7ff8000000000002ULL},
+      {MaxF64, 0x7ff8000000000001ULL, 0x7ff0000000000002ULL, 0, 0, 0x7ff8000000000001ULL,
+       0x7ff8000000000002ULL},
+      {Med3F32, 0x80000000, 0, 0x80000000, 0x12345678, 0x80000000, 0x80000000},
+      {Med3F16, 0x7bff7bff, 0x7bff7bff, 0x3f800000, 0x3f800000, 0x3f807bff, 0x3f807bff},
+      {Med3F16, 0x3c003c00, 0x3c003c00, 0x7f7fffff, 0x7f7fffff, 0x7f7f3c00, 0x7f7f3c00},
+  };
+  for (auto semantics :
+       {ArithmeticSemantics::BitExactBestEffort, ArithmeticSemantics::BitExactStrict}) {
+    for (bool ieee : {false, true}) {
+      for (const Case &test : cases) {
+        SCOPED_TRACE(::testing::Message() << int(semantics) << '/' << ieee << '/' << test.op);
+        BridgeFixture fixture(rocjitsu::IsaFamily::Cdna3, 64, {.semantics = semantics});
+        ASSERT_FALSE(::testing::Test::HasFatalFailure());
+        fixture.wave->set_mode_raw(0xf0 | (ieee ? 0x200 : 0));
+        fixture.wave->set_exec(~0ULL);
+        // A in v[0:1], B in v[2:3], C in v[4:5], D in v[6:7].
+        const uint64_t words[] = {test.a, test.b, test.c, test.d};
+        for (unsigned lane = 0; lane < 64; ++lane) {
+          for (unsigned reg = 0; reg < 8; ++reg) {
+            fixture.cu->write_vgpr(fixture.base() + reg, lane,
+                                   uint32_t(words[reg / 2] >> (32 * (reg % 2))));
+          }
+        }
+        std::vector<uint32_t> encoded;
+        auto append = [&](const auto &words) { encoded.assign(words.begin(), words.end()); };
+        switch (test.op) {
+        case MinF32:
+        case MaxF32:
+          append(cdna3::build_vop2(test.op == MinF32 ? cdna3::kVMinF32Vop2 : cdna3::kVMaxF32Vop2,
+                                   {.src0 = 256, .vsrc1 = 2, .vdst = 6}));
+          break;
+        case MinF16:
+        case MaxF16:
+          append(cdna3::build_vop3(test.op == MinF16 ? cdna3::kVMinF16Vop3 : cdna3::kVMaxF16Vop3,
+                                   {.vdst = 6, .src0 = 256, .src1 = 258}));
+          break;
+        case MinF64:
+        case MaxF64:
+          append(cdna3::build_vop3(test.op == MinF64 ? cdna3::kVMinF64Vop3 : cdna3::kVMaxF64Vop3,
+                                   {.vdst = 6, .src0 = 256, .src1 = 258}));
+          break;
+        default:
+          append(cdna3::build_vop3(test.op == Med3F32 ? cdna3::kVMed3F32Vop3 : cdna3::kVMed3F16Vop3,
+                                   {.vdst = 6, .src0 = 256, .src1 = 258, .src2 = 260}));
+        }
+        auto instruction = fixture.decoder->decode_window(encoded);
+        ASSERT_TRUE(instruction.succeeded());
+        ASSERT_TRUE(
+            fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+        const bool wide = test.op == MinF64 || test.op == MaxF64;
+        for (unsigned lane = 0; lane < 64; ++lane) {
+          uint64_t actual = fixture.cu->read_vgpr(fixture.base() + 6, lane);
+          if (wide) {
+            actual |= uint64_t(fixture.cu->read_vgpr(fixture.base() + 7, lane)) << 32;
+          }
+          EXPECT_EQ(actual, ieee ? test.ieee_set : test.ieee_clear) << "lane=" << lane;
+        }
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, Cdna4MinMaxMedianApplySourceNegation) {
   BridgeFixture f(rocjitsu::IsaFamily::Cdna4, 64);
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
@@ -17551,7 +17629,9 @@ TEST(ArithBridgeTest, CdnaTernaryMedianPolicy) {
       fixture.wave->set_trapsts(0x80);
       const uint32_t sign = 1U << (width - 1);
       const uint32_t upper = width == 16 ? 0xdead0000U : 0;
-      const bool ordered = arch == rocjitsu::IsaFamily::Cdna4 || arch == rocjitsu::IsaFamily::Cdna5;
+      // MI300X (CDNA3) and later order -0 below +0, return the first NaN and keep D[31:16].
+      const bool ordered = arch == rocjitsu::IsaFamily::Cdna3 ||
+                           arch == rocjitsu::IsaFamily::Cdna4 || arch == rocjitsu::IsaFamily::Cdna5;
       const uint32_t kept_upper = ordered ? upper : 0;
       const uint32_t nan = width == 16 ? 0x7e00U : 0x7fc00000U;
       for (unsigned lane = 0; lane < lanes; ++lane) {
@@ -17675,8 +17755,10 @@ TEST(ArithBridgeTest, CdnaBinarySelectionNaNPolicy) {
             fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).failed());
         for (unsigned lane : {0u, 1u, lanes - 1}) {
           const bool signaling = lane == lanes - 1;
-          const bool first = lane == 1 || arch == rocjitsu::IsaFamily::Cdna5 ||
-                             arch == rocjitsu::IsaFamily::Cdna4 || (ieee && signaling);
+          // MI300X and MI350X return the first of two NaNs at every width.
+          const bool first = lane == 1 || arch == rocjitsu::IsaFamily::Cdna3 ||
+                             arch == rocjitsu::IsaFamily::Cdna4 ||
+                             arch == rocjitsu::IsaFamily::Cdna5 || (ieee && signaling);
           const uint64_t expected =
               infinity | (first ? 1 : 2) |
               (!signaling || ieee || arch == rocjitsu::IsaFamily::Cdna5 ? quiet : 0);

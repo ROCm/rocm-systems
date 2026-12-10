@@ -130,9 +130,11 @@ TEST_P(LegacyMinMaxInstruction, DoubleSelectionPreservesEncodings) {
   constexpr uint64_t kOne = 0x3ff0000000000000ull;
   constexpr uint64_t kSignaling = 0x7ff0000000000123ull;
   constexpr uint64_t kQuiet = 0x7ff8000000000123ull;
-  // MI350X returns the first of two quiet NaNs at either IEEE setting. gfx908-gfx942 still call
-  // the inherited second-NaN model.
-  const bool first_nan = GetParam() == rocjitsu::IsaFamily::Cdna4;
+  // MI300A, MI300X and MI350X return the first of two quiet NaNs at either IEEE setting. gfx908
+  // and gfx90a still call the inherited second-NaN model, though MI100 and MI210 also return the
+  // first.
+  const bool first_nan =
+      GetParam() == rocjitsu::IsaFamily::Cdna3 || GetParam() == rocjitsu::IsaFamily::Cdna4;
   for (bool ieee : {false, true}) {
     for (uint32_t mode = 0; mode != 4; ++mode) {
       wave_->set_mode_raw(((mode ^ 1u) << 4) | (mode << 6) |
@@ -172,7 +174,11 @@ TEST_P(LegacyMinMaxInstruction, DoubleSelectionPreservesEncodings) {
 }
 
 TEST_P(LegacyMinMaxInstruction, MedianNanThirdSourceUsesMinimum) {
-  const uint32_t f16_hi = GetParam() == rocjitsu::IsaFamily::Cdna4 ? 0xdead0000u : 0u;
+  // MI300X (CDNA3) and MI350X (CDNA4) MED3_F16 preserve the upper half.
+  const uint32_t f16_hi =
+      GetParam() == rocjitsu::IsaFamily::Cdna3 || GetParam() == rocjitsu::IsaFamily::Cdna4
+          ? 0xdead0000u
+          : 0u;
   for (bool ieee : {false, true}) {
     wave_->set_mode_raw(ieee ? amdgpu::Wavefront::IEEE_BIT : 0);
     put(0, 0x3f800000);
@@ -214,6 +220,10 @@ class LegacySelectionPolicy : public LegacyMinMaxInstruction {
 protected:
   bool cdna4() const { return GetParam() == rocjitsu::IsaFamily::Cdna4; }
 
+  // MI300X (CDNA3) unpacked MIN/MAX_F16 and MED3 follow the RDNA/CDNA4 first-NaN and
+  // signed-zero rules; its packed forms keep the inherited CDNA model.
+  bool first_nan_selection() const { return cdna4() || GetParam() == rocjitsu::IsaFamily::Cdna3; }
+
   bool rdna12() const {
     return GetParam() == rocjitsu::IsaFamily::Rdna1 || GetParam() == rocjitsu::IsaFamily::Rdna2;
   }
@@ -225,8 +235,9 @@ protected:
 
   void check_vop3(uint32_t cdna_opcode, uint32_t rdna_opcode, uint32_t expected,
                   bool half = false) {
-    if (half && (rdna() || (cdna4() && cdna_opcode == cdna4::kVMed3F16Vop3))) {
-      expected |= 0xdead0000u; // RDNA half writes and CDNA4 MED3_F16 preserve the upper half.
+    if (half && (rdna() || (first_nan_selection() && cdna_opcode == cdna4::kVMed3F16Vop3))) {
+      // RDNA half writes and CDNA3/CDNA4 MED3_F16 preserve the upper half.
+      expected |= 0xdead0000u;
     }
     if (rdna12()) {
       // Binary min/max opcodes agree across RDNA; MED3 moved in RDNA3.
@@ -306,7 +317,7 @@ TEST_P(LegacySelectionPolicy, HalfVop2NanAndZeroSelection) {
         SCOPED_TRACE(testing::Message() << std::hex << input[0] << ":" << input[1]);
         put(0, input[0]);
         put(1, input[1]);
-        select(input[(ieee ? 4 : 2) + (rdna() || cdna4())]);
+        select(input[(ieee ? 4 : 2) + (rdna() || first_nan_selection())]);
       }
       for (bool reverse : {false, true}) {
         put(0, reverse ? 0 : 0x8000);
@@ -369,7 +380,7 @@ TEST_P(LegacySelectionPolicy, MedianNanSourceAndPayloadPriority) {
       put(0, quiet);
       put(1, quiet + 1);
       put(2, quiet + 2);
-      median((rdna() || cdna4()) ? quiet : quiet + 2);
+      median((rdna() || first_nan_selection()) ? quiet : quiet + 2);
     }
   }
 }
@@ -380,8 +391,8 @@ TEST_P(LegacySelectionPolicy, MedianSignedZeroOrdering) {
     const uint32_t negative_one = half ? 0xbc00 : 0xbf800000;
     for (bool ieee : {false, true}) {
       wave_->set_mode_raw(ieee ? amdgpu::Wavefront::IEEE_BIT : 0);
-      // gfx1010/gfx1030/gfx1100 and MI350X measurements distinguish these cases from
-      // floating == in the manual's MAX3/source comparison. CDNA1-3 follow that
+      // gfx1010/gfx1030/gfx1100, MI300X and MI350X measurements distinguish these cases
+      // from floating == in the manual's MAX3/source comparison. CDNA1/2 follow that
       // pseudocode.
       for (auto inputs :
            std::array<std::array<uint32_t, 3>, 5>{{{negative_zero, negative_one, 0},
@@ -394,7 +405,7 @@ TEST_P(LegacySelectionPolicy, MedianSignedZeroOrdering) {
         }
         check_vop3(half ? cdna4::kVMed3F16Vop3 : cdna4::kVMed3F32Vop3,
                    half ? rdna3::kVMed3F16Vop3 : rdna3::kVMed3F32Vop3,
-                   (rdna() || cdna4()) ? negative_zero : 0, half);
+                   (rdna() || first_nan_selection()) ? negative_zero : 0, half);
       }
     }
   }
