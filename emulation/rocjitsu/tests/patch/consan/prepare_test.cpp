@@ -118,10 +118,7 @@ TEST(ConSanPublication, EarlierCombinedWaitsCanDrainTheLdsWrite) {
 }
 
 TEST(ConSanPublication, OverwrittenVccCannotProveGlobalStoreBounds) {
-  for (const auto &mode :
-       std::array{test::TargetMode{"gfx1250", 32}, test::TargetMode{"gfx1201", 32},
-                  test::TargetMode{"gfx1201", 64}, test::TargetMode{"gfx950", 64},
-                  test::TargetMode{"gfx942", 64}}) {
+  for (const auto &mode : test::kTargetModes) {
     SCOPED_TRACE(mode.target);
     SCOPED_TRACE(mode.wave_size);
     const auto &target = *target_profile(mode.target);
@@ -165,6 +162,88 @@ TEST(ConSanPublication, Rdna4RequiresOriginalReadyWaitAndFullWave64ExecForBounde
           build_input_program(changed, target, "lds_producer_consumer", error);
       ASSERT_TRUE(partial.succeeded()) << error.message;
       EXPECT_EQ(partial.value().publication->store_extent, 0u);
+    }
+  }
+}
+
+TEST(ConSanPublication, Rdna3RequiresOriginalReleaseAndBothAcquireInvalidations) {
+  for (unsigned wave_size : {32u, 64u}) {
+    SCOPED_TRACE(wave_size);
+    const auto bytes =
+        test::read_fixture(test::target_fixture_path({"gfx1100", wave_size}, "publication"));
+    const TargetProfile &target = *target_profile("gfx1100");
+    InputError error;
+    const auto original = build_input_program(bytes, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(original.succeeded()) << error.message;
+    const auto &program = original.value();
+    ASSERT_TRUE(program.publication);
+    ASSERT_TRUE(program.publication_scalar_base);
+    EXPECT_EQ(program.publication->store_extent, 31u);
+    EXPECT_EQ(program.publication->store_base_argument, 8u);
+    const size_t rmw = program.text_file_offset + program.publication->atomic_offset;
+    constexpr std::pair<int, uint32_t> mutations[] = {
+        {-16, 1},      {-12, 1},                       // Offset zero and addend one.
+        {-8, 1},       {-4, 1},                        // Original VS and LGKM drains.
+        {0, 1u << 14}, {0, 1u << 15},  {4, 1u << 24},  // GLC, SLC and result/offset alias.
+        {8, 1u << 10}, {12, 1u << 18}, {20, 1u << 18}, // VM readiness, GL1 and GL0.
+    };
+    for (const auto &[distance, bits] : mutations) {
+      auto changed = bytes;
+      wire::write_u32(changed, rmw + distance, *wire::read_u32(bytes, rmw + distance) ^ bits);
+      EXPECT_TRUE(build_input_program(changed, target, "lds_producer_consumer", error).failed())
+          << distance;
+    }
+    // Replace the original LDS store with an asynchronous producer of v0, v1 or v2.
+    for (uint32_t opcode : {0xd8d80000u, 0xd8c00000u}) {
+      for (uint32_t destination : {0u, 1u, 2u}) {
+        auto changed = bytes;
+        wire::write_u32(changed, rmw - 24, opcode);
+        const uint32_t operands = opcode == 0xd8d80000u ? 7 : 0x00080807;
+        wire::write_u32(changed, rmw - 20, (destination << 24) | operands);
+        EXPECT_EQ(build_input_program(changed, target, "lds_producer_consumer", error).succeeded(),
+                  destination == 2)
+            << destination;
+      }
+    }
+    ASSERT_EQ(program.publication->possible_stores.size(), 4u);
+    const size_t store = program.text_file_offset + program.publication->possible_stores.front();
+    auto negative = bytes;
+    wire::write_u32(negative, store, (*wire::read_u32(bytes, store) & ~0x1fffu) | 0x1ffcu);
+    const auto unbounded = build_input_program(negative, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(unbounded.succeeded()) << error.message;
+    EXPECT_EQ(unbounded.value().publication->store_extent, 0u);
+  }
+}
+
+TEST(ConSanPublication, Rdna3WeakRecipeRejectsEarlierLdsCompletion) {
+  const auto &target = *target_profile("gfx1100");
+  for (unsigned wave_size : {32u, 64u}) {
+    SCOPED_TRACE(wave_size);
+    const auto bytes = test::read_fixture(
+        test::target_fixture_path({"gfx1100", wave_size}, "publication_no_release"));
+    InputError error;
+    const auto weak = build_input_program(bytes, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(weak.succeeded()) << error.message;
+    ASSERT_TRUE(weak.value().publication);
+    EXPECT_EQ(weak.value().publication->release, PublicationRelease::Absent);
+    const size_t rmw = weak.value().text_file_offset + weak.value().publication->atomic_offset;
+    // Replace the value computation and LDS store with an LDS store or add of
+    // the incoming workitem X, then a wait. Keep the final VS wait and NOP.
+    for (uint32_t writer : {0xd8340000u, 0xd8000000u}) {
+      for (const auto &[wait, may_complete] : std::initializer_list<std::pair<uint32_t, bool>>{
+               {0xbf89fc07u, true}, // LGKM=0.
+               {0xbf89fc17u, true}, // LGKM=1.
+               {0xbdfc0000u, true}, // s_waitcnt_lgkmcnt null, 0.
+               {0xbd800000u, true}, // Register-dependent LGKM limit.
+               {0xbf8903f7u, false} // VM=0, LGKM disabled.
+           }) {
+        auto changed = bytes;
+        wire::write_u32(changed, rmw - 28, writer);
+        wire::write_u32(changed, rmw - 24, 7); // address v7, data v0
+        wire::write_u32(changed, rmw - 20, wait);
+        const auto result = build_input_program(changed, target, "lds_producer_consumer", error);
+        EXPECT_EQ(result.succeeded(), !may_complete) << std::hex << writer << ' ' << wait;
+      }
     }
   }
 }

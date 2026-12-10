@@ -706,6 +706,8 @@ class Driver:
             cdna = args.target in ('gfx942', 'gfx950')
             if cdna:
                 atomic = struct.pack('<II', 0xDD098000, 0x001E0100)
+            elif args.target == 'gfx1100':
+                atomic = struct.pack('<II', 0xDCD64000, 0x001E0100)
             assert guest.count(atomic) == prepared.count(atomic) == 1
             pc, final = guest.index(atomic), prepared.index(atomic)
             nop, load, store, ds, xcnt = (
@@ -725,6 +727,10 @@ class Driver:
                 prefix = struct.pack('<3I', *([nop] * 3 if weak else release))
                 acquire = struct.pack('<2I', 0xE0A48000, 0)
                 branch_opcode = 0xBF82
+            elif args.target == 'gfx1100':
+                load = 0xBF8903F7
+                prefix = struct.pack('<2I', 0xBC7C0000, nop if weak else 0xBF89FC07)
+                acquire = struct.pack('<4I', 0xE0B00000, 0, 0xE0AC0000, 0)
             elif args.target == 'gfx1201':
                 prefix = struct.pack('<2I', store, nop if weak else 0xBFC80000)
                 acquire = struct.pack('<3I', 0xEE0AC07C, 0x00080000, 0)
