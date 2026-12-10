@@ -587,11 +587,30 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
   }
 }
 
+// For group-collective copies (memcpy_wave / memcpy_wg) every lane passes the
+// same dst/src/size. Divergence analysis can't prove that (the pointers usually
+// come out of the context via memory loads), so the buffer resource built from
+// them lands in VGPRs and every buffer access gets wrapped in a v_readfirstlane
+// waterfall loop (on gfx1250 each one also waits loadcnt(0), serializing the
+// unrolled loads). Broadcasting lane 0's values makes them provably uniform.
+__device__ inline uint64_t wave_uniform_u64(uint64_t v) {
+  const uint32_t lo = __builtin_amdgcn_readfirstlane(static_cast<uint32_t>(v));
+  const uint32_t hi = __builtin_amdgcn_readfirstlane(static_cast<uint32_t>(v >> 32));
+  return (static_cast<uint64_t>(hi) << 32) | lo;
+}
+template <typename T>
+__device__ inline T* wave_uniform_ptr(T* p) {
+  return reinterpret_cast<T*>(wave_uniform_u64(reinterpret_cast<uint64_t>(p)));
+}
+
 // memcpy_wave is group-cooperative: every lane in the wave passes the same
 // dst/src and only differs by wave_tid/wave_size
 template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
 [[maybe_unused]] __device__ inline void memcpy_wave(void* dst, void* src, size_t size) {
   if (size == 0) return;
+  dst = wave_uniform_ptr(dst);
+  src = wave_uniform_ptr(src);
+  size = wave_uniform_u64(size);
 
   constexpr CachePolicy LP = is_put(Kind) ? CachePolicy::Standard : CachePolicy::SystemScope;
   constexpr CachePolicy SP = is_put(Kind) ? CachePolicy::SystemScope : CachePolicy::Standard;
@@ -617,6 +636,9 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
 [[maybe_unused]] __device__ inline void memcpy_wg(void* dst, void* src,
                                                              size_t size) {
   if (size == 0) return;
+  dst = wave_uniform_ptr(dst);
+  src = wave_uniform_ptr(src);
+  size = wave_uniform_u64(size);
 
   constexpr CachePolicy LP = is_put(Kind) ? CachePolicy::Standard : CachePolicy::SystemScope;
   constexpr CachePolicy SP = is_put(Kind) ? CachePolicy::SystemScope : CachePolicy::Standard;
