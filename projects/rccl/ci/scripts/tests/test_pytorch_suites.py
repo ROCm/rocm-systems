@@ -29,11 +29,9 @@ def case(cls, name, outcome="passed", file=""):
 
 
 def all_files_pass(suite):
-    """Passing testcases, classname as pytest writes it: each file's floor,
-    and enough in the last file to reach the suite's min_tests."""
+    """As many passing testcases in each file as its floor, classname as
+    pytest writes it."""
     counts = suite.floors()
-    last = suite.files[-1]
-    counts[last] += max(0, suite.min_tests - sum(counts.values()))
     return [
         case("test.distributed." + f.removesuffix(".py").replace("/", ".") + ".T",
              f"test_{f}_{i}")
@@ -57,10 +55,6 @@ class Registry(unittest.TestCase):
                 # its bare names.
                 if s is not C10D:
                     self.assertRegex(test, r"^\w+\.test_\w+$", s.name)
-
-    def test_fsdp_dtensor_timeout_override_fires_before_pytest_timeout(self):
-        env = dict(FSDP.env)
-        self.assertLess(int(env["DISTRIBUTED_TESTS_DEFAULT_TIMEOUT"]), FSDP.timeout_s)
 
     def test_artifact_stems_are_unique(self):
         stems = [s.artifact_stem for s in tp.SUITES.values()]
@@ -165,17 +159,25 @@ class Judge(unittest.TestCase):
         self.assertEqual(v["exit_code"], 0, v["errors"])
 
     def test_a_file_with_only_skips_fails(self):
+        module = "." + FSDP.files[3].removesuffix(".py").replace("/", ".") + "."
         cases = all_files_pass(FSDP)
-        cases[3]["outcome"] = "skipped"
+        for c in cases:
+            if module in f".{c['classname']}.":
+                c["outcome"] = "skipped"
         v = tp.judge(FSDP, "all", cases, set(), 0)
         self.assertEqual(v["exit_code"], 1)
         self.assertTrue(any(FSDP.files[3] in e for e in v["errors"]))
 
-    def test_fewer_testcases_than_the_suite_floor_fails(self):
-        cases = all_files_pass(FSDP)[:-10]
+    def test_a_file_below_its_floor_fails(self):
+        f = "tensor/test_view_ops.py"
+        cases = [c for c in all_files_pass(FSDP) if ".tensor.test_view_ops." not in
+                 f".{c['classname']}."]
+        cases += [
+            case("test.distributed.tensor.test_view_ops.T", f"test_{i}")
+            for i in range(FSDP.floors()[f] - 1)]
         v = tp.judge(FSDP, "all", cases, set(), 0)
         self.assertEqual(v["exit_code"], 1)
-        self.assertTrue(any("expected at least" in e for e in v["errors"]))
+        self.assertTrue(any(e.startswith(f + ":") for e in v["errors"]), v["errors"])
 
     def test_no_junit_is_a_failure(self):
         v = tp.judge(FSDP, "all", [], set(), 0)

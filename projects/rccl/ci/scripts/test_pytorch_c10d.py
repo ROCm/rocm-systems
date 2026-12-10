@@ -149,18 +149,12 @@ class Suite:
     # A file not listed must run at least one: a file that is all skips or
     # fails to import gives no coverage, and must not count as a pass.
     min_ran: dict[str, int] = field(default_factory=dict)
-    # Fewest distinct testcases in the JUnit XML for the full run.
-    min_tests: int = 0
-    # Per-test pytest-timeout, seconds, for the full run.
-    timeout_s: int = 600
     # -k expression for the full run, or None for every collected test.
     k_expr: str | None = None
     # Smoke tier: the tests that must each run under exactly that name, and
     # the targets that hold them. None when the suite has no smoke tier.
     smoke_tests: tuple[str, ...] | None = None
     smoke_targets: tuple[str, ...] | None = None
-    # Extra environment for pytest, as (name, value) pairs.
-    env: tuple[tuple[str, str], ...] = ()
 
     @property
     def files(self) -> tuple[str, ...]:
@@ -201,8 +195,10 @@ SUITES: dict[str, Suite] = {
         Suite(
             name="c10d_nccl2",
             targets=("test_c10d_nccl2.py",),
-            # 107 collected on torch 2.16 nightlies 20261113 and 20261115.
-            min_tests=100,
+            # Floors here and below are about 90% of the tests that ran in
+            # 2/2 full runs on torch 2.17 nightly 20261209, 8x MI300X. 246 of
+            # 329 ran; 32 more are skipped after its known failures.
+            min_ran={"test_c10d_nccl2.py": 221},
             known_failures_file="known_failures_c10d_nccl2.json",
             artifact_stem="pytorch_c10d_nccl2",
             report_subject="RCCL PyTorch c10d_nccl2 Test",
@@ -214,8 +210,9 @@ SUITES: dict[str, Suite] = {
         Suite(
             name="symmetric_memory",
             targets=("test_symmetric_memory.py",),
-            # 107 collected on gfx942 (102 on gfx950), torch 20261113/20261115.
-            min_tests=100,
+            # 57 and 66 of 224 ran; 48-57 more are skipped after its known
+            # failures, and 110 skip on ROCm or this GPU count.
+            min_ran={"test_symmetric_memory.py": 51},
             known_failures_file="known_failures_symmetric_memory.json",
             artifact_stem="pytorch_symmetric_memory",
             report_subject="RCCL PyTorch symmetric_memory Test",
@@ -241,21 +238,24 @@ SUITES: dict[str, Suite] = {
                 "tensor/test_view_ops.py",
                 "test_composability.py",
             ),
-            # 552 collected on torch 20261113, 556 on 20261115.
-            min_tests=520,
+            # 618 of 638 ran.
+            min_ran={
+                "_composable/fsdp/test_fully_shard_comm.py": 101,
+                "_composable/fsdp/test_fully_shard_frozen.py": 4,
+                "_composable/fsdp/test_fully_shard_mixed_precision.py": 28,
+                "_composable/fsdp/test_fully_shard_training.py": 62,
+                "_composable/test_composability/test_pp_composability.py": 23,
+                "fsdp/test_fsdp_hybrid_shard.py": 6,
+                "fsdp/test_fsdp_tp_integration.py": 3,
+                "fsdp/test_hsdp_dtensor_state_dict.py": 7,
+                "tensor/test_redistribute.py": 117,
+                "tensor/test_utils.py": 61,
+                "tensor/test_view_ops.py": 123,
+                "test_composability.py": 18,
+            },
             known_failures_file="known_failures_fsdp_dtensor.json",
             artifact_stem="pytorch_fsdp_dtensor",
             report_subject="RCCL PyTorch fsdp_dtensor Test",
-            # TestFullyShard1DTrainingCore.test_train_parity_multi_group needs
-            # 308-316 s (measured on MI350X with a longer limit), just over
-            # PyTorch's default 300 s per-test limit, so it timed out in every
-            # run. It is the suite's most communicator-heavy test; listing it
-            # as a known failure would hide a regression in it. Raise the
-            # limit instead (read by common_distributed at import; it also
-            # sets the teardown "ranks did not exit" limit), and keep
-            # pytest-timeout above it so PyTorch's own timeout fires first.
-            env=(("DISTRIBUTED_TESTS_DEFAULT_TIMEOUT", "600"),),
-            timeout_s=900,
         ),
     )
 }
@@ -343,9 +343,6 @@ def judge(suite: Suite, test_scope: str, cases: list[dict], known_set: set[str],
         smoke_ran = len(suite.smoke_tests) - len(missing)
     else:
         errors.extend(short_files(suite.floors(), cases))
-        if len(cases) < suite.min_tests:
-            errors.append(f"expected at least {suite.min_tests} tests but only "
-                          f"{len(cases)} were collected; check test discovery")
         smoke_ran = None
     if unexpected_failed:
         errors.append(f"{len(unexpected_failed)} unexpected failure(s)")
@@ -511,9 +508,6 @@ def run_tests(pytorch_src: Path, results_log: Path, suite: Suite,
 
     env = os.environ.copy()
     env["PYTHONPATH"] = str(pytorch_src / "test") + ":" + env.get("PYTHONPATH", "")
-    for name, value in suite.env:
-        env[name] = value
-        log.info("Suite %s: %s=%s", suite.name, name, value)
 
     junit_xml = results_log.parent / f"{suite.artifact_stem}_results.xml"
 
@@ -528,7 +522,7 @@ def run_tests(pytorch_src: Path, results_log: Path, suite: Suite,
         log.info("Suite %s: running smoke tests (%d tests)", suite.name, len(suite.smoke_tests))
     else:
         k_expr = suite.k_expr
-        timeout = str(suite.timeout_s)
+        timeout = "600"
         if test_scope == "smoke":
             log.info("Suite %s has no smoke tier; running all of it", suite.name)
         log.info("Suite %s: running all tests%s", suite.name,
