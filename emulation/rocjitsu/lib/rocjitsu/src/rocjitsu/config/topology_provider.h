@@ -15,6 +15,10 @@
 #include <string_view>
 #include <unordered_map>
 
+namespace simdojo {
+class Topology;
+}
+
 namespace rocjitsu::amdgpu {
 class GpuMemory;
 class Xcd;
@@ -70,11 +74,22 @@ struct TopologyProvider {
   std::span<const ComponentFactory> components;
   util::Result (*configure)(const TopologyContext &, simdojo::ExecMode,
                             util::DiagnosticEmitter) = nullptr;
+
+  /// Called on the frontend thread before an orderly VM stop. The topology
+  /// is frozen while components may still be running or shutting down.
+  /// Synchronize access, bound any wait, and ignore unrelated topologies.
+  void (*drain)(const simdojo::Topology &) = nullptr;
 };
 
 /// @brief Define this function in the final image to supply additional types.
 /// The descriptors and their names must have static lifetime. An image without
 /// its own composition links the empty provider.
 TopologyProvider linked_topology_provider();
+
+/// @brief Publish completed work before asking the engine to stop.
+inline void drain_topology(const simdojo::Topology &topology) {
+  if (const auto drain = linked_topology_provider().drain)
+    drain(topology);
+}
 
 } // namespace rocjitsu::config

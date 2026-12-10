@@ -441,6 +441,13 @@ and `TopologyContext::has_l2_cache` to check declarations during both
 validation and construction. Type selection and factory calls occur during
 setup.
 
+An optional `drain` callback runs once on the frontend before it asks
+the engine to stop on orderly shutdown. Local HIP, daemon and VFIO-user
+launches support this callback even when statistics are disabled. Use it
+to finish publishing results of completed work. Ignore unrelated topologies,
+synchronize with producers and bound any wait. An explicit exit request
+or daemon error bypasses the callback, including during later cleanup.
+
 #### Exploring provisional resource limits
 
 The [synthetic provider test](../tests/topology_provider_test.cpp) models
