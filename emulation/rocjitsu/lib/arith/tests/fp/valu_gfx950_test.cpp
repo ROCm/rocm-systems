@@ -225,6 +225,77 @@ TEST(ValuFpGfx950, MadF16AndPackedF32AndMulLegacyContracts) {
   }
 }
 
+// MI350X V_PK_MUL_F32 output flushing near 2^-126, captured per (MODE, modifiers). Tininess is
+// judged after rounding to 24 bits with an unbounded exponent: (1 - 2^-24) * 2^-126 is tiny
+// although it rounds to 0x00800000, while 2^-126 * (1 - 2^-46) rounds to 2^-126 and is kept.
+TEST(ValuFpGfx950, PackedMulF32FlushesTinyAfterRounding) {
+  // +-(1 - 2^-24) * 2^-126, +-2^-126 exactly, (1 - 2^-24) * 2^-126 from a denormal B, a negative
+  // B, and +-2^-126 * (1 - 2^-46).
+  constexpr uint32_t kA[8] = {0x3f7fffffU, 0xbf7fffffU, 0x3f800000U, 0xbf800000U,
+                              0x3fffffffU, 0x3f7fffffU, 0x00800001U, 0x80800001U};
+  constexpr uint32_t kB[8] = {0x00800000U, 0x00800000U, 0x00800000U, 0x00800000U,
+                              0x00400000U, 0x80800000U, 0x3f7ffffeU, 0x3f7ffffeU};
+  struct Row {
+    uint32_t mode;
+    uint32_t modifiers;
+    uint32_t expected[8];
+  };
+  constexpr uint32_t kNeg = RJ_ARITH_PK_NEG_LO_A | RJ_ARITH_PK_NEG_HI_B;
+  constexpr uint32_t Z = 0x00000000U, NZ = 0x80000000U, M = 0x00800000U, NM = 0x80800000U;
+  const Row rows[] = {
+      {0x300, 0, {Z, NZ, M, NM, Z, NZ, M, NM}},
+      {0x310, 0, {Z, NZ, M, NM, Z, NZ, M, NM}},
+      {0x320, 0, {M, NM, M, NM, Z, NM, M, NM}},
+      {0x3f0, 0, {M, NM, M, NM, M, NM, M, NM}},
+      {0x301, 0, {Z, NZ, M, NM, Z, NZ, M, NZ}},
+      {0x302, 0, {Z, NZ, M, NM, Z, NZ, Z, NM}},
+      {0x303, 0, {Z, NZ, M, NM, Z, NZ, Z, NZ}},
+      {0x300, kNeg, {NZ, Z, NM, M, NZ, Z, NM, M}},
+      {0x301, kNeg, {NZ, Z, NM, M, NZ, Z, NZ, M}},
+      {0x302, kNeg, {NZ, Z, NM, M, NZ, Z, NM, Z}},
+      {0x300, RJ_ARITH_PK_CLAMP, {Z, Z, M, Z, Z, Z, M, Z}},
+      {0x3f0, RJ_ARITH_PK_CLAMP, {M, Z, M, Z, M, Z, M, Z}},
+  };
+  // Lane L computes case L % 8 in the low word and case (L + 3) % 8 in the high word.
+  uint32_t a_lo[64], a_hi[64], b_lo[64], b_hi[64];
+  for (int lane = 0; lane < 64; ++lane) {
+    a_lo[lane] = kA[lane % 8];
+    b_lo[lane] = kB[lane % 8];
+    a_hi[lane] = kA[(lane + 3) % 8];
+    b_hi[lane] = kB[(lane + 3) % 8];
+  }
+  const uint32_t *a[] = {a_lo, a_hi}, *b[] = {b_lo, b_hi};
+  for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (bool wave64 : {false, true}) {
+      for (auto semantics :
+           {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+        for (const Row &row : rows) {
+          const uint64_t flags = cpu | semantics | (uint64_t(row.mode & 3) << 24) |
+                                 ((row.mode & 0x10) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) |
+                                 ((row.mode & 0x20) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) |
+                                 ((row.mode & 0x200) ? RJ_ARITH_FP_IEEE_MODE : 0) |
+                                 ((row.mode & 0x100) ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF);
+          uint32_t d_lo[64], d_hi[64];
+          uint32_t *d[] = {d_lo, d_hi};
+          const int rc =
+              wave64
+                  ? rj_arith_v_pk_mul_f32_w64_gfx950(flags, ~0ULL, row.modifiers, d, a, b, nullptr)
+                  : rj_arith_v_pk_mul_f32_w32_gfx950(flags, ~0U, row.modifiers, d, a, b, nullptr);
+          ASSERT_EQ(rc, RJ_ARITH_SUCCESS);
+          for (int lane = 0; lane < (wave64 ? 64 : 32); ++lane) {
+            SCOPED_TRACE(::testing::Message()
+                         << "cpu=" << cpu << " wave64=" << wave64 << " semantics=" << semantics
+                         << " mode=0x" << std::hex << row.mode << " modifiers=0x" << row.modifiers
+                         << std::dec << " lane=" << lane);
+            EXPECT_EQ(d_lo[lane], row.expected[lane % 8]);
+            EXPECT_EQ(d_hi[lane], row.expected[(lane + 3) % 8]);
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST(ValuFpGfx950, LdexpTrigPreopAndUnaryMathContracts) {
   for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (bool wave64 : {false, true}) {
