@@ -396,13 +396,15 @@ TEST(CdnaIntegerArith, DecodedMasksAliasesAndCarry) {
       }
       if (arch != 2) {
         // Legacy MAD honors CLAMP (MI300A/MI350X), with normal OP_SEL and destination rules.
+        // A starts below the limit and the low halves compute 0, so a skipped write or a
+        // low-half source selection is visible.
         for (bool is_signed : {false, true}) {
-          const uint32_t a = is_signed ? 0x7fff000bU : 0xffff000bU;
+          const uint32_t a = is_signed ? 0x3fff000bU : 0x7fff000bU;
           for (bool high : {false, true}) {
             for (unsigned lane = 0; lane < lanes; ++lane) {
               cu->write_vgpr(base, lane, a);
-              cu->write_vgpr(base + 1, lane, 0x00020007U);
-              cu->write_vgpr(base + 2, lane, 0x00010009U);
+              cu->write_vgpr(base + 1, lane, 0x00020000U);
+              cu->write_vgpr(base + 2, lane, 0x00030000U);
             }
             uint16_t opcode =
                 arch == 0 ? (is_signed ? cdna3::kVMadLegacyI16Vop3 : cdna3::kVMadLegacyU16Vop3)
