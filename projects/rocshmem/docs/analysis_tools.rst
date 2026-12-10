@@ -55,8 +55,12 @@ hand-maintained:
 * a ``-ftime-trace`` phase/template-instantiation summary (text, to stdout),
   if the build was configured with ``-DROCSHMEM_BUILD_TIME_TRACE=ON`` — skipped
   with a note otherwise
-* a Gantt-style ``build-timeline.svg``, showing the real parallel overlap
-  between build phases instead of a flat per-component total
+* an interactive ``build-timeline.json`` (Chrome Trace Event Format; open it
+  at https://ui.perfetto.dev or ``chrome://tracing``) with one slice per ninja
+  edge and arrows from each edge to the edges that consume its output
+* the build's critical path: the dependency chain that set the wall time,
+  computed from ``build.ninja`` and the measured edge times (printed, in the
+  report, and drawn in red in the graphs)
 * ``build-dependency-graph.dot`` / ``build-dependency-graph-compact.dot``,
   rendered to ``.svg`` (and ``.png`` with ``--png``) if Graphviz's ``dot`` is
   on ``PATH``
@@ -64,32 +68,30 @@ hand-maintained:
   together (``--no-report`` to skip; ``--report PATH`` to change where it's
   written)
 
-It recognizes rocSHMEM's device-bitcode / ``device_bitcode_tester`` HSACO
-build shape specifically — the serial ``opt``/``clang -x ir`` codegen chain
-that gates ``rocshmem_functional_tests`` — and renders it as its own lane in
-the timeline alongside the parallel compile/link phases. It also detects,
-straight from ``build.ninja``, which target that chain's
-``add_dependencies(${PROJECT_NAME}, device_bitcode_tester_hsacos)`` actually
-gates (so the graph and report stay correct even if that wiring moves) and
-whether ``examples``/``rocshmem_unit_tests`` exist in this configuration at
-all (commonly absent when no external MPI was found) — grayed out in the
-graph rather than reported with stale numbers when they're missing.
-
-.. image:: images/diagrams/build-timeline.svg
-  :alt: Gantt-style timeline of an all_backends build, showing parallel
-        compile/link phases overlapping the serial device-bitcode and
-        HSACO-tester chains.
+It recognizes rocSHMEM's device-bitcode library and ``device_bitcode_tester``
+HSACO steps specifically, and draws whichever of them the build actually ran
+(older builds have extra ``opt``, ``_unopt.bc``/``_linked.bc`` and ``.o``
+steps), each labeled with its real command from ``build.ninja``. It also
+detects, straight from ``build.ninja``, whether
+``add_dependencies(${PROJECT_NAME}, device_bitcode_tester_hsacos)`` gates any
+target and which one (so the graph and report stay correct even if that
+wiring moves), and whether ``examples``/``rocshmem_unit_tests`` exist in this
+configuration at all (commonly absent when no external MPI was found) —
+grayed out in the graph rather than reported with stale numbers when they're
+missing.
 
 .. image:: images/diagrams/build-dependency-graph-compact.svg
   :alt: Compact dependency graph of the all_backends build, from configure
         through the device-bitcode library, the HSACO tester chain, and
-        every downstream link target, with measured durations attached.
+        every downstream link target, with measured durations attached and
+        the critical path in red.
 
-Both use a solid node border for a timed build action (a small circle beside
+The graphs use a solid node border for a timed build action (a small circle beside
 it carries the measured duration) and a dashed border for an
 artifact/target/install rule with no duration of its own. The full-detail
-graph is also available as a download:
-:download:`build-dependency-graph.dot <images/diagrams/build-dependency-graph.dot>`.
+graph and the timeline are also available as downloads:
+:download:`build-dependency-graph.dot <images/diagrams/build-dependency-graph.dot>`,
+:download:`build-timeline.json <images/diagrams/build-timeline.json>`.
 
 These are a point-in-time snapshot (durations will drift build-to-build);
 re-run ``build_time_report.py`` against a fresh ``build/`` directory rather than

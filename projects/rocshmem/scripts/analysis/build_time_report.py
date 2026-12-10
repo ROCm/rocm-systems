@@ -30,7 +30,11 @@
 # add_dependencies(${PROJECT_NAME}, device_bitcode_tester_hsacos) actually
 # attaches to) and whether examples/unit-tests exist in this configuration
 # are both detected from build.ninja/.ninja_log directly, not assumed, so
-# this stays correct if the CMake wiring or MPI availability changes.
+# this stays correct if the CMake wiring or MPI availability changes. The same
+# goes for the device-bitcode and tester-HSACO steps (drawn as whichever of
+# them the build actually ran, labeled with the real command) and for the
+# critical path, which is computed from build.ninja's dependencies and the
+# measured edge times rather than assumed.
 
 import argparse
 import json
@@ -217,18 +221,40 @@ def ftime_trace_report(build_dir, top=30):
 # §3. rocSHMEM-specific milestone detection (device bitcode / HSACO chain)
 # ============================================================================
 
+_TESTER = r"^tests/functional_tests/device_bitcode_tester_kernel_"
+
+# Which of these steps exist depends on the DeviceBitcode.cmake /
+# CMakeDeviceBitcodeTester.cmake version that produced the build, so the graph
+# draws whichever are present (see BC_CHAIN / TESTER_CHAIN) instead of
+# assuming one pipeline:
+#   device library: per-source .bc -> llvm-link [-> _unopt.bc -> opt -O3]
+#                   -> librocshmem_device_<arch>.bc
+#   tester HSACO:   kernel .bc [-> llvm-link _unopt.bc] [-> opt _linked.bc]
+#                   [-> .o] -> .hsaco
 MILESTONE_PATTERNS = [
     ("bc_unopt_link", re.compile(r"^bitcode/[^/]+/librocshmem_device_.*_unopt\.bc$")),
-    ("bc_opt", re.compile(r"^librocshmem_device_[^/]+\.bc$")),
-    ("kernel_compile",
-     re.compile(r"^tests/functional_tests/device_bitcode_tester_kernel_(?!.*_unopt)[^/]+\.bc$")),
-    ("kernel_unopt_link", re.compile(r"^tests/functional_tests/device_bitcode_tester_kernel_.*_unopt\.bc$")),
-    # CMakeDeviceBitcodeTester.cmake used to codegen to a .o then `ld.lld -shared`
-    # it separately; both are now one clang invocation (no -c) that drives its
-    # own internal link, so there's no more standalone .o output to key off of.
-    ("hsaco_lld", re.compile(r"^tests/functional_tests/device_bitcode_tester_kernel_[^/]+\.hsaco$")),
+    ("bc_out", re.compile(r"^librocshmem_device_[^/]+\.bc$")),
+    ("kernel_compile", re.compile(_TESTER + r"[^/]+(?<!_unopt)(?<!_linked)\.bc$")),
+    ("kernel_unopt_link", re.compile(_TESTER + r"[^/]+_unopt\.bc$")),
+    ("kernel_opt", re.compile(_TESTER + r"[^/]+_linked\.bc$")),
+    ("kernel_obj", re.compile(_TESTER + r"[^/]+\.o$")),
+    ("hsaco", re.compile(_TESTER + r"[^/]+\.hsaco$")),
     ("host_archive", re.compile(r"^librocshmem\.a$")),
     ("functest_link", re.compile(r"^tests/functional_tests/rocshmem_functional_tests$")),
+]
+
+# (milestone, compact label) in build order; the compact label is used when
+# build.ninja has no command for the step.
+BC_CHAIN = [
+    ("bc_unopt_link", "llvm-link -> _unopt.bc"),
+    ("bc_out", "librocshmem_device_<arch>.bc"),
+]
+TESTER_CHAIN = [
+    ("kernel_compile", "clang++ kernel compile"),
+    ("kernel_unopt_link", "llvm-link kernel + library"),
+    ("kernel_opt", "opt -O3 merged kernel + library"),
+    ("kernel_obj", "clang -x ir -c codegen"),
+    ("hsaco", "link -> .hsaco"),
 ]
 
 TIMELINE_GROUP_PATTERNS = [
@@ -303,17 +329,26 @@ def detect_hsaco_gate(build_ninja_path):
     with open(build_ninja_path) as f:
         text = f.read()
 
+    # A gated target shows up as several build.ninja outputs (the target itself,
+    # its binary, CMake's cmake_object_order_depends_target_<X> phony that makes
+    # its sources wait); normalize them all to <X>. Directory `all` phonies list
+    # every ALL target and are not a gate.
     gated_targets = []
-    for m in re.finditer(r"^build ([^:]+):.*$", text, re.MULTILINE):
-        line = m.group(0)
-        if "device_bitcode_tester_hsacos" in line and "device_bitcode_tester_hsacos:" not in line:
-            target = m.group(1).strip()
-            if "device_bitcode_tester" not in target:
-                gated_targets.append(target)
+    for m in re.finditer(r"^build ([^:]+):(.*)$", text, re.MULTILINE):
+        if not any(os.path.basename(tok) == "device_bitcode_tester_hsacos"
+                   for tok in m.group(2).split()):
+            continue
+        for out in m.group(1).split():
+            name = os.path.basename(out.replace("${cmake_ninja_workdir}", ""))
+            name = name.replace("cmake_object_order_depends_target_", "")
+            if out == "|" or name == "all" or "device_bitcode_tester" in name:
+                continue
+            if name == "librocshmem.a":
+                name = "rocshmem"
+            if name not in gated_targets:
+                gated_targets.append(name)
 
-    library_gated = any(
-        t in ("rocshmem", "librocshmem.a") for t in gated_targets
-    )
+    library_gated = "rocshmem" in gated_targets
     return {"gated_targets": gated_targets, "library_gated": library_gated}
 
 
@@ -518,14 +553,105 @@ def extract_ninja_inputs(build_ninja_path, wanted_outputs):
     return inputs
 
 
+def extract_ninja_deps(build_ninja_path, build_dir):
+    """Maps every build output to *all* of its inputs (explicit, implicit `|`
+    and order-only `||`), with phony targets kept as nodes so callers can
+    resolve through them. Paths are normalized to the build-dir-relative form
+    .ninja_log uses. Unlike extract_ninja_inputs this is about scheduling (what
+    an edge waited for), not which sources it compiles.
+    """
+    deps, phony = {}, set()
+    if not build_ninja_path or not os.path.exists(build_ninja_path):
+        return deps, phony
+    prefix = os.path.abspath(build_dir).rstrip("/") + "/"
+
+    def norm(tok):
+        tok = tok.replace("${cmake_ninja_workdir}", "").replace("$:", ":").replace("$ ", " ")
+        return tok[len(prefix):] if tok.startswith(prefix) else tok
+
+    with open(build_ninja_path) as f:
+        for line in f:
+            if not line.startswith("build "):
+                continue
+            content = line[len("build "):].rstrip("\n")
+            outputs_part, sep, rest = content.partition(": ")
+            if not sep:
+                continue
+            outs = [norm(t) for t in outputs_part.split() if t != "|"]
+            tokens = rest.split()
+            if not tokens:
+                continue
+            rule, ins = tokens[0], [norm(t) for t in tokens[1:] if t not in ("|", "||")]
+            for out in outs:
+                deps[out] = ins
+                if rule == "phony":
+                    phony.add(out)
+    return deps, phony
+
+
+def critical_path(edges, build_ninja_path, build_dir):
+    """The chain of edges that actually determined the build's wall time:
+    start from the edge that finished last and repeatedly step to the input it
+    waited for longest (the dependency that finished latest), resolving phony
+    targets through to the real edges behind them. Returns outputs in build
+    order. Inputs finishing after the consumer started belong to a different
+    ninja run (incremental build) and are ignored.
+    """
+    deps, phony = extract_ninja_deps(build_ninja_path, build_dir)
+    if not deps:
+        return []
+
+    resolved = {}
+
+    def real_inputs(out, stack=()):
+        if out in resolved:
+            return resolved[out]
+        found = set()
+        for inp in deps.get(out, []):
+            if inp in edges and inp not in phony:
+                found.add(inp)
+            elif inp in deps and inp not in stack:
+                found |= real_inputs(inp, stack + (out,))
+        resolved[out] = found
+        return found
+
+    cur = max(edges, key=lambda o: edges[o][1])
+    path = [cur]
+    while True:
+        start = edges[cur][0]
+        cands = [d for d in real_inputs(cur) if d not in path and edges[d][1] <= start + 50]
+        if not cands:
+            break
+        cur = max(cands, key=lambda d: edges[d][1])
+        path.append(cur)
+    return list(reversed(path))
+
+
+def _main_command_segment(cmd):
+    """CMake wraps custom commands as `cd <dir> && <cmd> [&& cmake -E ...]`
+    (e.g. cmake_transform_depfile after a DEPFILE command), so the last `&&`
+    segment is not necessarily the real tool; return the last segment that is
+    neither a `cd` nor a `cmake -E` helper.
+    """
+    segments = [s.strip() for s in cmd.strip().split(" && ")]
+    real = [s for s in segments
+            if s and not s.startswith("cd ") and not re.match(r"^\S*cmake\s+-E\b", s)]
+    return real[-1] if real else segments[-1]
+
+
+def command_tool(cmd):
+    """Basename of the executable a ninja COMMAND actually runs (clang++, opt,
+    llvm-link, ld.lld, ...)."""
+    seg = _main_command_segment(cmd) if cmd else ""
+    return os.path.basename(seg.split()[0]) if seg else None
+
+
 def simplify_command(cmd):
     """Turns a raw ninja COMMAND (leading `cd <dir> &&`, absolute paths,
     possibly dozens of same-extension inputs) into a short, readable,
     still-real flag summary suitable for a graph node label.
     """
-    cmd = cmd.strip()
-    if " && " in cmd:
-        cmd = cmd.rsplit(" && ", 1)[1]
+    cmd = _main_command_segment(cmd)
     raw_tokens = cmd.split()
     tokens, skip_next = [], False
     for tok in raw_tokens:
@@ -630,13 +756,13 @@ def _legend(fs):
     entries = [
         ("leg_config", "configure / source", "#cfe2ff", "rounded,filled", None, None, "box"),
         ("leg_parallel", "parallel compile (TUs)", "#b2f2bb", "rounded,filled", None, None, "box"),
-        ("leg_serial", "serial custom step\n(clang/opt/lld)", "#ffd8a8", "rounded,filled", None, None, "box"),
-        ("leg_bottleneck", "SERIAL bottleneck\n(red border = critical path)",
+        ("leg_serial", "serial custom step\n(clang/opt/llvm-link/lld)", "#ffd8a8", "rounded,filled", None, None, "box"),
+        ("leg_bottleneck", "on the critical path\n(red border / red arrow)",
          "#ffd8a8", "rounded,filled", "red", 2, "box"),
         ("leg_link", "whole-program\n-fgpu-rdc link", "#ffa8a8", "rounded,filled", None, None, "box"),
         ("leg_artifact", "artifact / target / install\n(dashed, no duration of its own)",
          "#e9ecef", "rounded,filled,dashed", None, None, "box"),
-        ("leg_gate", "cross-target\ndependency gate", "#fff3bf", "filled,dashed", "red", 2, "note"),
+        ("leg_gate", "cross-target\ndependency gate", "#fff3bf", "filled,dashed", "#f08c00", 2, "note"),
         ("leg_done", "final build outcome", "#d0bfff", "rounded,filled", None, None, "doubleoctagon"),
     ]
     lines = ["  subgraph cluster_legend {\n", f'    label="Legend"; style=dashed; fontsize={fs}; rank=same;\n']
@@ -652,18 +778,57 @@ def _legend(fs):
 
 def generate_dot_graphs(edges, milestones, gate_info, examples_built, unit_tests_built,
                          configure_s, install_s, wall_start, wall_end, out_full, out_compact,
-                         build_ninja_path=None, build_dir=None):
+                         build_ninja_path=None, build_dir=None, crit_path=None):
     wall_total = (wall_end - wall_start) / 1000.0
 
-    milestone_cmd_names = ("bc_unopt_link", "bc_opt", "kernel_compile", "kernel_unopt_link",
-                            "hsaco_lld")
-    wanted_outputs = {milestones[n][2] for n in milestone_cmd_names if n in milestones}
-    real_cmds = {out: simplify_command(cmd) for out, cmd in
-                 extract_ninja_commands(build_ninja_path, wanted_outputs).items()} \
-        if build_ninja_path else {}
+    bc_members = [out for out in edges if TIMELINE_GROUP_PATTERNS[0][1].search(out)]
+    bc_longest_out = max(bc_members, key=lambda o: edges[o][1] - edges[o][0]) if bc_members else None
+    chain_names = [n for n, _ in BC_CHAIN + TESTER_CHAIN]
+    wanted_outputs = {milestones[n][2] for n in chain_names if n in milestones}
+    if bc_longest_out:
+        wanted_outputs.add(bc_longest_out)
+    raw_cmds = extract_ninja_commands(build_ninja_path, wanted_outputs) if build_ninja_path else {}
+    real_cmds = {out: simplify_command(cmd) for out, cmd in raw_cmds.items()}
 
     def real_cmd(name):
         return real_cmds.get(milestones[name][2]) if name in milestones else None
+
+    def step_label(name, fallback):
+        """Compact label: '<tool> -> <output>' from the real command, so it
+        names whatever tool this build's CMake actually ran for the step."""
+        out = milestones[name][2]
+        tool = command_tool(raw_cmds.get(out))
+        return f"{tool} -> {os.path.basename(out)}" if tool else fallback
+
+    # Red = on the critical path (the dependency chain that set the wall time).
+    crit = set(crit_path or [])
+
+    def hot(*outs):
+        return any(o in crit for o in outs)
+
+    def ms_hot(name):
+        return name in milestones and milestones[name][2] in crit
+
+    def group_hot(idx):
+        inc, exc = TIMELINE_GROUP_PATTERNS[idx][1], TIMELINE_GROUP_PATTERNS[idx][2]
+        return hot(*(o for o in edges if inc.search(o) and not (exc and exc.search(o))))
+
+    def arrow(a, b, a_hot, b_hot, extra=""):
+        style = ' [color=red, penwidth=2' + (f", {extra}" if extra else "") + ']' if a_hot and b_hot \
+            else (f" [{extra}]" if extra else "")
+        return f"  {a} -> {b}{style};\n"
+
+    def step_nodes(name, label, fill="#ffd8a8"):
+        """Box + duration circle for one serial step, red when on the critical path."""
+        s, e = t(name)
+        is_hot = ms_hot(name)
+        color = "red" if is_hot else "#f08c00"
+        return [
+            _node(name, f"{label}\nt={s:.1f}s -> {e:.1f}s", fill,
+                  color=color, penwidth=2 if is_hot else None),
+            _circle(name, f"{dur(name):.1f}s", color=color, width=0.6 if is_hot else 0.45,
+                    fontsize=9 if is_hot else 7, penwidth=2 if is_hot else 1.5),
+        ]
 
     config_summary = read_build_config_summary(build_dir) if build_dir else None
 
@@ -770,8 +935,9 @@ def generate_dot_graphs(edges, milestones, gate_info, examples_built, unit_tests
         lines.append(_node("cmake_configure", configure_label, "#cfe2ff"))
         lines.append(_circle("cmake_configure", f"{configure_s:.2f}s"))
 
-        # device bitcode
-        if bc_group and "bc_opt" in milestones:
+        # device bitcode library
+        bc_steps = [(n, lbl) for n, lbl in BC_CHAIN if n in milestones]
+        if bc_group and "bc_out" in milestones:
             bc_sources_label = f"BITCODE_SOURCES ({bc_group[2]} files)"
             if not compact and source_groups.get("bc_sources"):
                 bc_sources_label += "\n" + ", ".join(sorted(source_groups["bc_sources"]))
@@ -780,33 +946,36 @@ def generate_dot_graphs(edges, milestones, gate_info, examples_built, unit_tests
                 bc_sources_label += f"\n({note})"
             lines.append(_node("bc_sources", bc_sources_label,
                                 "#cfe2ff", style="rounded,filled,dashed"))
-            lines.append(_node("bc_compile", "clang++ per-source bitcode compile"
-                                if compact else
-                                "clang++ -x hip --cuda-device-only -O3 -fgpu-rdc\n"
-                                "-disable-llvm-passes (per-source .bc)",
-                                "#b2f2bb"))
-            longest_bc = max((e - s) for out, (s, e) in edges.items()
-                              if TIMELINE_GROUP_PATTERNS[0][1].search(out)) / 1000.0
-            lines.append(_circle("bc_compile", f"longest\n{longest_bc:.1f}s"))
-            llvmlink_label = "llvm-link -> unopt.bc" if compact else (real_cmd("bc_unopt_link") or
-                                                                        "llvm-link -> unopt.bc")
-            lines.append(_node("bc_llvmlink", llvmlink_label, "#ffd8a8"))
-            if "bc_unopt_link" in milestones:
-                lines.append(_circle("bc_llvmlink", f"{dur('bc_unopt_link'):.1f}s", width=0.4, fontsize=7))
-            s, e = t("bc_opt")
-            bc_opt_label = "opt -O3 librocshmem_device.bc -- SERIAL" if compact else \
-                (f"{real_cmd('bc_opt')} -- SERIAL" if real_cmd("bc_opt") else
-                 "opt -O3 librocshmem_device.bc -- SERIAL")
-            bc_opt_label += f"\nt={s:.1f}s -> {e:.1f}s"
-            lines.append(_node("bc_opt", bc_opt_label, "#ffd8a8", color="red", penwidth=2))
-            lines.append(_circle("bc_opt", f"{dur('bc_opt'):.1f}s", color="red", width=0.6, fontsize=9, penwidth=2))
+            bc_cmd = raw_cmds.get(bc_longest_out, "")
+            no_passes = "-disable-llvm-passes" in bc_cmd
+            if compact:
+                compile_label = ("clang++ per-source bitcode compile\n"
+                                 + ("(LLVM passes disabled)" if no_passes else "(-O3, in parallel)"))
+            else:
+                opt_flag = re.search(r"\s(-O\d)\b", bc_cmd)
+                compile_label = ("clang++ -x hip --cuda-device-only -emit-llvm -fgpu-rdc "
+                                 f"{opt_flag.group(1) if opt_flag else ''}"
+                                 + (" -Xclang -disable-llvm-passes" if no_passes else "")
+                                 + "\n(per-source .bc, parallel)")
+            bc_compile_hot = group_hot(0)
+            lines.append(_node("bc_compile", compile_label, "#b2f2bb",
+                                color="red" if bc_compile_hot else None,
+                                penwidth=2 if bc_compile_hot else None))
+            longest_bc = (edges[bc_longest_out][1] - edges[bc_longest_out][0]) / 1000.0
+            lines.append(_circle("bc_compile", f"longest\n{longest_bc:.1f}s",
+                                  color="red" if bc_compile_hot else "#f08c00"))
+            for name, fallback in bc_steps:
+                label = step_label(name, fallback) if compact else (real_cmd(name) or fallback)
+                lines += step_nodes(name, label)
             lines.append(_node("bc_target", "rocshmem_device_bitcode (ALL)", "#e9ecef",
                                 style="rounded,filled,dashed"))
-            lines += [
-                "  cmake_configure -> bc_sources;\n", "  bc_sources -> bc_compile;\n",
-                "  bc_compile -> bc_llvmlink;\n", "  bc_llvmlink -> bc_opt;\n",
-                "  bc_opt -> bc_target;\n",
-            ]
+            lines.append("  cmake_configure -> bc_sources;\n")
+            lines.append("  bc_sources -> bc_compile;\n")
+            prev, prev_hot = "bc_compile", bc_compile_hot
+            for name, _ in bc_steps:
+                lines.append(arrow(prev, name, prev_hot, ms_hot(name)))
+                prev, prev_hot = name, ms_hot(name)
+            lines.append(f"  {prev} -> bc_target;\n")
 
         # host library
         if host_group:
@@ -817,53 +986,60 @@ def generate_dot_graphs(edges, milestones, gate_info, examples_built, unit_tests
             note = shared_sources_note("host_sources")
             if not compact and note:
                 host_label += f"\n({note})"
-            lines.append(_node("host_sources", host_label, "#b2f2bb"))
+            host_hot = group_hot(1)
+            lines.append(_node("host_sources", host_label, "#b2f2bb",
+                                color="red" if host_hot else None, penwidth=2 if host_hot else None))
             lines.append(_circle("host_sources", f"{cpu/1000:.1f}s\ncpu-sum", width=0.6))
             lines.append(_node("host_archive", "librocshmem.a (-fgpu-rdc PUBLIC)", "#e9ecef",
                                 style="rounded,filled,dashed"))
-            lines += ["  cmake_configure -> host_sources;\n", "  host_sources -> host_archive;\n"]
+            lines += ["  cmake_configure -> host_sources;\n",
+                      arrow("host_sources", "host_archive", host_hot, ms_hot("host_archive"))]
 
-        gate_color = "red" if not compact else "red"
         has_gate = bool(gate_info and gate_info["gated_targets"])
+        # The gate is on the critical path when the path runs through the HSACO
+        # and keeps going (something downstream of the gate waited for it).
+        hsaco_out = milestones["hsaco"][2] if "hsaco" in milestones else None
+        gate_hot = bool(has_gate and crit_path and hsaco_out in crit and crit_path[-1] != hsaco_out)
         if has_gate:
             lines.append(_node("project_dep_hack",
                                 f"add_dependencies(${{PROJECT_NAME}}, device_bitcode_tester_hsacos)\n{gated_note}",
-                                "#fff3bf", style="filled,dashed", color=gate_color, penwidth=2, shape="note"))
+                                "#fff3bf", style="filled,dashed", color="red" if gate_hot else "#f08c00",
+                                penwidth=2, shape="note"))
 
-        # HSACO chain
-        hsaco_names = ["kernel_compile", "kernel_unopt_link", "hsaco_lld"]
-        if all(n in milestones for n in hsaco_names):
-            chain_s, _, _ = milestones["kernel_compile"]
-            _, chain_e, _ = milestones["hsaco_lld"]
+        # device_bitcode_tester HSACO chain (whichever steps this build has)
+        t_steps = [(n, lbl) for n, lbl in TESTER_CHAIN if n in milestones]
+        has_hsaco_chain = "kernel_compile" in milestones and "hsaco" in milestones
+        if has_hsaco_chain:
+            chain_s = milestones["kernel_compile"][0]
+            chain_e = milestones["hsaco"][1]
             chain_dur = (chain_e - chain_s) / 1000.0
+            chain_hot = any(ms_hot(n) for n, _ in t_steps)
             lines.append(f"  subgraph cluster_hsaco {{\n"
-                          f'    label="device_bitcode_tester_hsacos ({chain_dur:.1f}s serial chain)";\n'
-                          f'    style="filled,dashed"; fillcolor="#fff5f5"; color=red; fontsize={fs};\n')
+                          f'    label="device_bitcode_tester_hsacos ({len(t_steps)} steps, '
+                          f'{chain_dur:.1f}s end to end)";\n'
+                          f'    style="filled,dashed"; fillcolor="#fff5f5"; '
+                          f'color={"red" if chain_hot else "#f08c00"}; fontsize={fs};\n')
             lines.append(_node("kernel_hip", "device_bitcode_tester_kernel.hip", "#cfe2ff",
                                 style="rounded,filled,dashed"))
-            steps = [
-                ("kernel_compile", "clang++ kernel compile", "#b2f2bb", 1, "#f08c00"),
-                ("kernel_unopt_link", "llvm-link kernel+library", "#ffd8a8", 1, "#f08c00"),
-                ("hsaco_lld", "clang -x ir codegen+link -> .hsaco -- SERIAL", "#ffd8a8", 2, "red"),
-            ]
-            for name, label, fill, pw, ccolor in steps:
-                s, e = t(name)
-                extra = "\nSERIAL, single-threaded" if pw > 1 else ""
-                full_label = real_cmd(name) or label
-                lines.append(_node(name, f"{label}{extra}" if compact else
-                                    f"{full_label}{extra}\nt={s:.1f}s -> {e:.1f}s", fill,
-                                    color=ccolor, penwidth=pw if pw > 1 else None))
-                lines.append(_circle(name, f"{dur(name):.1f}s", color=ccolor,
-                                      width=0.4 + 0.1 * pw, fontsize=6 + pw, penwidth=pw))
+            for name, fallback in t_steps:
+                label = step_label(name, fallback) if compact else (real_cmd(name) or fallback)
+                lines += step_nodes(name, label,
+                                    fill="#b2f2bb" if name == "kernel_compile" else "#ffd8a8")
             lines.append(_node("hsaco_target", "device_bitcode_tester_hsacos (ALL)", "#e9ecef",
                                 style="rounded,filled,dashed"))
             lines.append("  }\n")
-            lines += [
-                "  kernel_hip -> kernel_compile;\n", "  kernel_compile -> kernel_unopt_link;\n",
-                "  bc_opt -> kernel_unopt_link [color=red];\n" if "bc_opt" in milestones else "",
-                "  kernel_unopt_link -> hsaco_lld;\n", "  hsaco_lld -> hsaco_target;\n",
-                "  hsaco_target -> project_dep_hack [color=red, penwidth=2];\n" if has_gate else "",
-            ]
+            lines.append(f"  kernel_hip -> {t_steps[0][0]};\n")
+            for (a, _), (b, _) in zip(t_steps, t_steps[1:]):
+                lines.append(arrow(a, b, ms_hot(a), ms_hot(b)))
+            lines.append(arrow("hsaco", "hsaco_target", ms_hot("hsaco"), gate_hot))
+            # The library .bc feeds the first tester step after the kernel compile
+            # (llvm-link in older pipelines, the HSACO link itself in newer ones).
+            if "bc_out" in milestones and len(t_steps) > 1:
+                consumer = t_steps[1][0]
+                lines.append(arrow("bc_out", consumer, ms_hot("bc_out"), ms_hot(consumer),
+                                   'label="  librocshmem_device.bc"'))
+            if has_gate:
+                lines.append(arrow("hsaco_target", "project_dep_hack", gate_hot, gate_hot))
 
         # examples (when present)
         if ex_group:
@@ -875,11 +1051,14 @@ def generate_dot_graphs(edges, milestones, gate_info, examples_built, unit_tests
             ex_label = f"{n} targets (examples/*)"
             if not compact:
                 ex_label += "\n" + "\n".join(f"{short_target_name(o)}: {d:.1f}s" for o, d in ex_members)
-            lines.append(_node("examples_link", ex_label, "#ffa8a8"))
-            lines.append(_circle("examples_link", f"{cpu/1000:.1f}s\ncpu total", color="red", width=0.7))
+            ex_hot = group_hot(2)
+            lines.append(_node("examples_link", ex_label, "#ffa8a8",
+                                color="red" if ex_hot else None, penwidth=2 if ex_hot else None))
+            lines.append(_circle("examples_link", f"{cpu/1000:.1f}s\ncpu total",
+                                  color="red" if ex_hot else "#f08c00", width=0.7))
             lines.append("  }\n")
             if "host_archive" in [n for n in ["host_archive"] if host_group]:
-                lines.append("  host_archive -> examples_link;\n")
+                lines.append(arrow("host_archive", "examples_link", ms_hot("host_archive"), group_hot(2)))
 
         # other independent links (tools / rocprofiler-register / unit-tests, when present)
         if other_group:
@@ -891,11 +1070,14 @@ def generate_dot_graphs(edges, milestones, gate_info, examples_built, unit_tests
             other_label = "{} targets (tools/unit-tests/\nrocprofiler-register)".format(n)
             if not compact:
                 other_label += "\n" + "\n".join(f"{short_target_name(o)}: {d:.1f}s" for o, d in other_members)
-            lines.append(_node("other_links", other_label, "#ffa8a8"))
-            lines.append(_circle("other_links", f"{cpu/1000:.1f}s\ncpu total", color="red", width=0.7))
+            other_hot = group_hot(3)
+            lines.append(_node("other_links", other_label, "#ffa8a8",
+                                color="red" if other_hot else None, penwidth=2 if other_hot else None))
+            lines.append(_circle("other_links", f"{cpu/1000:.1f}s\ncpu total",
+                                  color="red" if other_hot else "#f08c00", width=0.7))
             lines.append("  }\n")
             if "host_archive" in [n for n in ["host_archive"] if host_group]:
-                lines.append("  host_archive -> other_links;\n")
+                lines.append(arrow("host_archive", "other_links", ms_hot("host_archive"), group_hot(3)))
         if not examples_built or not unit_tests_built:
             missing = []
             if not examples_built:
@@ -909,6 +1091,7 @@ def generate_dot_graphs(edges, milestones, gate_info, examples_built, unit_tests
 
         # functional tests
         functest_gated = bool(gate_info and "rocshmem_functional_tests" in gate_info["gated_targets"])
+        ft_src_hot = group_hot(4)
         if ft_group or "functest_link" in milestones:
             lines.append(f"  subgraph cluster_functest {{\n"
                           f'    label="rocshmem_functional_tests'
@@ -920,7 +1103,9 @@ def generate_dot_graphs(edges, milestones, gate_info, examples_built, unit_tests
                 note = shared_sources_note("functest_sources")
                 if not compact and note:
                     functest_label += f"\n({note})"
-                lines.append(_node("functest_sources", functest_label, "#b2f2bb"))
+                lines.append(_node("functest_sources", functest_label, "#b2f2bb",
+                                    color="red" if ft_src_hot else None,
+                                    penwidth=2 if ft_src_hot else None))
                 longest = max((e - s) for out, (s, e) in edges.items()
                               if TIMELINE_GROUP_PATTERNS[4][1].search(out)) / 1000.0
                 lines.append(_circle("functest_sources", f"{cpu/1000:.1f}s cpu\nlongest {longest:.1f}s", width=0.7))
@@ -930,21 +1115,24 @@ def generate_dot_graphs(edges, milestones, gate_info, examples_built, unit_tests
                                     "rocshmem_functional_tests (link)" if compact else
                                     f"rocshmem_functional_tests (link)\nwhole-program -fgpu-rdc device LTO\n"
                                     f"t={s:.1f}s -> {e:.1f}s",
-                                    "#ffa8a8", penwidth=2))
-                lines.append(_circle("functest_link", f"{dur('functest_link'):.1f}s", color="red",
+                                    "#ffa8a8", color="red" if ms_hot("functest_link") else None,
+                                    penwidth=2 if ms_hot("functest_link") else None))
+                lines.append(_circle("functest_link", f"{dur('functest_link'):.1f}s",
+                                      color="red" if ms_hot("functest_link") else "#f08c00",
                                       width=0.65, fontsize=9, penwidth=2))
             lines.append("  }\n")
-            lines.append("  project_dep_hack -> functest_sources [color=red, penwidth=2];\n"
-                          if ft_group and functest_gated else "")
-            lines.append("  functest_sources -> functest_link;\n" if ft_group else "")
+            if ft_group and functest_gated:
+                lines.append(arrow("project_dep_hack", "functest_sources", gate_hot, ft_src_hot))
+            if ft_group and "functest_link" in milestones:
+                lines.append(arrow("functest_sources", "functest_link", group_hot(4), ms_hot("functest_link")))
             lines.append('  hsaco_target -> functest_link [style=dashed, label="  HSACO used at runtime"];\n'
-                          if "functest_link" in milestones and all(n in milestones for n in hsaco_names) else "")
+                          if "functest_link" in milestones and has_hsaco_chain else "")
 
         # final outcome
         lines.append(_node("build_done", f"ninja build complete\nwall {wall_total:.1f}s", "#d0bfff",
                             shape="doubleoctagon"))
         lines.append(_circle("build_done", f"{wall_total:.1f}s\nwall", color="#7048e8", width=0.65, penwidth=2))
-        for target in ["functest_link", "other_links", "examples_link", "bc_target"]:
+        for target in ["functest_link", "other_links", "examples_link", "bc_target", "hsaco_target"]:
             if any(f"{target} [" in l for l in lines):
                 lines.append(f"  {target} -> build_done;\n")
         lines.append(_node("install_step", "cmake --install", "#e9ecef"))
@@ -954,6 +1142,19 @@ def generate_dot_graphs(edges, milestones, gate_info, examples_built, unit_tests
         lines.append("}\n")
         with open(out_path, "w") as f:
             f.write("".join(l if l.endswith("\n") else l + "\n" for l in lines))
+
+
+def format_critical_path(edges, path, wall_start):
+    """Text table of the critical path: start/end relative to the first edge."""
+    if not path:
+        return "critical path: unavailable (no build.ninja next to .ninja_log)"
+    total = sum(edges[o][1] - edges[o][0] for o in path) / 1000.0
+    lines = [f"critical path ({len(path)} edges, {total:.1f}s of busy time):"]
+    for o in path:
+        s, e = edges[o]
+        lines.append(f"  {(s - wall_start) / 1000:7.1f}s -> {(e - wall_start) / 1000:7.1f}s "
+                     f"({(e - s) / 1000:6.1f}s)  {o}")
+    return "\n".join(lines)
 
 
 def run_dot(dot_path, svg_path, png_path=None):
@@ -974,7 +1175,7 @@ def run_dot(dot_path, svg_path, png_path=None):
 
 def write_markdown_report(path, component_rows, slow_rows, wall_start, wall_end, edges,
                            configure_s, build_s, install_s, ftime_result, gate_info,
-                           examples_built, unit_tests_built, docs_rel_dir):
+                           examples_built, unit_tests_built, docs_rel_dir, crit_path=None):
     wall_total = (wall_end - wall_start) / 1000.0
     total_cpu = sum(r[2] for r in component_rows)
     top10 = slow_rows[:10]
@@ -1024,6 +1225,25 @@ def write_markdown_report(path, component_rows, slow_rows, wall_start, wall_end,
     lines.append("```")
     lines.append("")
     lines.append(f"{gate_note}")
+    lines.append("")
+
+    lines.append("## Critical path")
+    lines.append("")
+    lines.append("The dependency chain that set the build's wall time: starting from the "
+                  "last edge to finish, each step is the input that edge waited on longest "
+                  "(all explicit, implicit and order-only inputs from `build.ninja`, through "
+                  "phony targets). Shortening anything off this chain does not shorten the "
+                  "build. Drawn with red borders/arrows in the dependency graphs.")
+    lines.append("")
+    if crit_path:
+        lines.append("| start | end | duration | edge |")
+        lines.append("| ---: | ---: | ---: | --- |")
+        for o in crit_path:
+            s, e = edges[o]
+            lines.append(f"| {(s - wall_start) / 1000:.1f}s | {(e - wall_start) / 1000:.1f}s | "
+                          f"{(e - s) / 1000:.1f}s | `{o}` |")
+    else:
+        lines.append("_Unavailable: no `build.ninja` found next to `.ninja_log`._")
     lines.append("")
 
     lines.append("## Per-component time budget")
@@ -1148,6 +1368,10 @@ def main():
     text, component_rows, slow_rows, wall_start, wall_end = component_report(edges, top=args.top)
     print(text)
 
+    crit_path = critical_path(edges, build_ninja, args.build_dir)
+    print()
+    print(format_critical_path(edges, crit_path, wall_start))
+
     if args.summary_only:
         return 0
     print()
@@ -1187,7 +1411,8 @@ def main():
     dot_compact = os.path.join(args.output_dir, "build-dependency-graph-compact.dot")
     generate_dot_graphs(edges, milestones, gate_info, examples_built, unit_tests_built,
                         configure_s, install_s, wall_start, wall_end, dot_full, dot_compact,
-                        build_ninja_path=build_ninja, build_dir=args.build_dir)
+                        build_ninja_path=build_ninja, build_dir=args.build_dir,
+                        crit_path=crit_path)
     print(f"wrote {dot_full}")
     print(f"wrote {dot_compact}")
 
@@ -1200,7 +1425,8 @@ def main():
     if not args.no_report:
         write_markdown_report(args.report, component_rows, slow_rows, wall_start, wall_end,
                                edges, configure_s, build_s, install_s, ftime_result, gate_info,
-                               examples_built, unit_tests_built, args.output_dir)
+                               examples_built, unit_tests_built, args.output_dir,
+                               crit_path=crit_path)
         print(f"wrote {args.report}")
 
     return 0

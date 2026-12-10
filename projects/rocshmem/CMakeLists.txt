@@ -93,6 +93,39 @@ function(_rocshmem_set_native_link_jobs target)
     "--offload-jobs=${ROCSHMEM_NATIVE_LINK_JOBS}")
 endfunction()
 
+# --offload-jobs only parallelizes across GPU architectures. Within one
+# architecture, the -fgpu-rdc device link is a single full-LTO job whose
+# codegen covers every kernel in librocshmem.a; lld's --lto-partitions splits
+# that codegen across threads (AMDGPU module splitting, LLVM >= 19) without
+# changing per-kernel code. Each partition re-generates the device functions
+# its kernels share, so total CPU time grows with the count; AUTO scales with
+# the host's core count. Applied only to in-tree executables (build interface).
+set(ROCSHMEM_DEVICE_LINK_PARTITIONS "AUTO" CACHE STRING
+    "LTO codegen partitions for in-tree executable device links (AUTO, or a positive integer; 1 disables)")
+if(NOT ROCSHMEM_DEVICE_LINK_PARTITIONS MATCHES "^(AUTO|[1-9][0-9]*)$")
+  message(FATAL_ERROR "ROCSHMEM_DEVICE_LINK_PARTITIONS must be AUTO or a positive integer")
+endif()
+
+# Sets ROCSHMEM_DEVICE_LINK_PARTITIONS_EFFECTIVE; call after project().
+function(_rocshmem_resolve_device_link_partitions)
+  set(_partitions 1)
+  if(ROCSHMEM_DEVICE_LINK_PARTITIONS STREQUAL "AUTO")
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND
+       CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19)
+      cmake_host_system_information(RESULT _cores QUERY NUMBER_OF_LOGICAL_CORES)
+      math(EXPR _partitions "${_cores} / 4")
+      if(_partitions LESS 1)
+        set(_partitions 1)
+      elseif(_partitions GREATER 16)
+        set(_partitions 16)
+      endif()
+    endif()
+  else()
+    set(_partitions ${ROCSHMEM_DEVICE_LINK_PARTITIONS})
+  endif()
+  set(ROCSHMEM_DEVICE_LINK_PARTITIONS_EFFECTIVE ${_partitions} PARENT_SCOPE)
+endfunction()
+
 option(BUILD_CTESTS "Register tests with CTest for tier-based execution" ON)
 
 option(BUILD_LOCAL_GPU_TARGET_ONLY "Build only for GPUs detected on this machine" OFF)
@@ -344,6 +377,13 @@ message(STATUS "Compiling for ${GPU_TARGETS}")
 if (NOT BUILD_TESTS_ONLY)
   add_library(${PROJECT_NAME})
   add_library(roc::${PROJECT_NAME} ALIAS ${PROJECT_NAME})
+
+  _rocshmem_resolve_device_link_partitions()
+  if(ROCSHMEM_DEVICE_LINK_PARTITIONS_EFFECTIVE GREATER 1)
+    target_link_options(${PROJECT_NAME} PUBLIC
+      "$<BUILD_INTERFACE:SHELL:-Xoffload-linker --lto-partitions=${ROCSHMEM_DEVICE_LINK_PARTITIONS_EFFECTIVE}>")
+  endif()
+  message(STATUS "Device link LTO partitions: ${ROCSHMEM_DEVICE_LINK_PARTITIONS_EFFECTIVE}")
 
   #############################################################################
   # PACKAGE DEPENDENCIES
