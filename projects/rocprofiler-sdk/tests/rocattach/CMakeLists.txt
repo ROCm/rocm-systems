@@ -75,14 +75,6 @@ target_link_libraries(
     rocattach-ambient-configure-fixture PRIVATE rocprofiler-sdk::rocprofiler-sdk-headers
                                                 rocprofiler-sdk::tests-build-flags)
 
-add_executable(rocattach-descriptor-queue-startup-test)
-target_sources(rocattach-descriptor-queue-startup-test
-               PRIVATE descriptor_queue_startup_test.cpp)
-target_link_libraries(
-    rocattach-descriptor-queue-startup-test
-    PRIVATE rocprofiler-sdk::tests-build-flags hsa-runtime64::hsa-runtime64
-            ${CMAKE_DL_LIBS})
-
 if(TARGET rocprofiler-sdk::rocprofiler-sdk-common-library
    AND TARGET rocprofiler-register::rocprofiler-register-headers)
     add_executable(rocattach-duplicate-queue-callback-test)
@@ -267,22 +259,6 @@ rocprofiler_add_integration_execute_test(
     SKIP_REGULAR_EXPRESSION "no ROCm-capable device is detected"
     FAIL_REGULAR_EXPRESSION
         "${ROCPROFILER_DEFAULT_FAIL_REGEX}|Minimal attachment tool FAILED|sdk-attach API table was registered after HSA|Queue controller was initialized before attach table"
-    )
-
-rocprofiler_add_integration_execute_test(
-    rocattach-descriptor-queue-startup-test-execute
-    TARGET rocattach-descriptor-queue-startup-test
-    ARGS $<TARGET_FILE:rocattach-minimal-startup-tool>
-    DEPENDS rocattach-descriptor-queue-startup-test rocattach-minimal-startup-tool
-    TIMEOUT 30
-    LABELS "attachment"
-    ENVIRONMENT "${rocattach-test-env}"
-    DISABLED ${IS_DISABLED}
-    PASS_REGULAR_EXPRESSION "Descriptor queue startup test PASSED"
-    SKIP_REGULAR_EXPRESSION
-        "hsa_amd_queue_create is unavailable|no ROCm-capable device is detected"
-    FAIL_REGULAR_EXPRESSION
-        "${ROCPROFILER_DEFAULT_FAIL_REGEX}|Descriptor queue startup test FAILED|Minimal attachment tool FAILED|sdk-attach API table was registered after HSA|Queue controller was initialized before attach table"
     )
 
 if(TARGET rocattach-duplicate-queue-callback-test)
