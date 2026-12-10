@@ -203,19 +203,26 @@ class AnalysisDriver(Driver):
         case = self.args.case
         if case in PUBLICATION_CASES:
             sampled_out = case == 'publication_sampled_out'
+            unresolved = case == 'publication_earlier_ds_wait'
             wrong_token = case == 'publication_wrong_token'
-            weakened = case == 'publication_no_release' or wrong_token
+            conflict = case == 'publication_no_release' or wrong_token
+            order = {
+                'publication_no_release': 'acquire',
+                'publication_earlier_ds_wait': 'unknown',
+            }.get(case, 'acq_rel')
             command = [self.args.analyze, capture, '--fail-on-findings']
-            first = self.run('analyze', command, expected=int(weakened))
-            assert first == self.run('analyze-replay', command, expected=int(weakened))
+            first = self.run('analyze', command, expected=int(conflict))
+            assert first == self.run('analyze-replay', command, expected=int(conflict))
             (execution,) = json.loads(first)['executions']
             assert (
                 execution['publication_modifiers_closed']
                 and execution['publication_isolated']
             )
-            assert execution['cross_wave_pairs'] == int(weakened)
+            assert execution['cross_wave_pairs'] == int(conflict)
             assert execution['ordered_pairs'] == int(case == 'publication')
-            assert execution['ordering_unresolved_pairs'] == 0
+            assert execution['ordering_unresolved_pairs'] == int(unresolved)
+            assert execution['ordering_uncertain'] is unresolved
+            assert execution['coverage_complete'] == (not (unresolved or sampled_out))
             assert len(execution['possible_token_stores']) == 4
             if sampled_out:
                 assert execution['workgroup_selection'] == {
@@ -245,11 +252,7 @@ class AnalysisDriver(Driver):
             assert outcomes[1]['address'] == outcomes[0]['address'] + (
                 4 if wrong_token else 0
             )
-            assert all(
-                e['order']
-                == ('acquire' if case == 'publication_no_release' else 'acq_rel')
-                for e in outcomes
-            )
+            assert all(e['order'] == order for e in outcomes)
             assert {e['wave'] for e in outcomes} == {0, 1}
             return
         quota = self.args.address_groups_per_site or 4

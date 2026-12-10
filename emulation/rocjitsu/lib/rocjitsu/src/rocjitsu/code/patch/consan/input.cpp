@@ -13,6 +13,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/operand_types.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/gfx12_cache_flags.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/isa_family.h"
 
 #include "rocjitsu/code/amdgpu_code_object.h"
@@ -539,6 +540,27 @@ public:
   }
 };
 
+bool may_have_drained_lds_writes(std::span<const Instruction *const> prefix) {
+  const size_t ds_index = amdgpu::WaitCounterPolicy::counter_index(amdgpu::WaitCounterKind::Ds);
+  bool saw_write = false;
+  for (const Instruction *instruction : prefix) {
+    const amdgpu::MemoryKind kind = instruction->amdgpu_memory_kind();
+    if (instruction->amdgpu_memory_addressing() == amdgpu::MemoryAddressing::Lds &&
+        (kind == amdgpu::MemoryKind::Store || kind == amdgpu::MemoryKind::Atomic)) {
+      saw_write = true;
+    }
+    if (saw_write) {
+      const FailureOr<std::optional<amdgpu::WaitFields>> wait =
+          amdgpu::WaitCounterPolicy::explicit_wait_fields(*instruction, IsaFamily::Cdna5);
+      // A nonzero threshold can also complete a write. This profile does not
+      // track the outstanding LDS requests at the wait.
+      if (wait.failed() || (wait.value() && (*wait.value())[ds_index]))
+        return true;
+    }
+  }
+  return false;
+}
+
 // Match pristine instructions within the entry block. Branches cannot enter midway,
 // and no instruction between the addend definition, issuing RMW and ready wait
 // can overwrite the address, EXEC, or returning destination.
@@ -605,7 +627,13 @@ Result qualify_publication(const BasicBlock &block, InputProgram &program, Input
       return fail();
     program.publication.emplace().atomic_offset = inst.src_loc();
     program.publication->version = 1;
-    program.publication->release = release;
+    if (!release) {
+      // A workgroup release can drain LDS earlier in the entry block and use
+      // the retained load/store waits before the device-scope atomic.
+      program.publication->release = may_have_drained_lds_writes(std::span(sequence).first(index))
+                                         ? PublicationRelease::Unknown
+                                         : PublicationRelease::Absent;
+    }
     program.publication_address = address;
     program.publication_result = result;
   }

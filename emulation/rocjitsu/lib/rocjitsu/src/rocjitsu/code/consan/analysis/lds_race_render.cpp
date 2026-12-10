@@ -36,6 +36,18 @@ std::string_view access_name(AccessKind access) {
   return "unknown";
 }
 
+std::string_view publication_order(PublicationRelease release) {
+  switch (release) {
+  case PublicationRelease::Device:
+    return "acq_rel";
+  case PublicationRelease::Absent:
+    return "acquire";
+  case PublicationRelease::Unknown:
+    return "unknown";
+  }
+  return "unknown";
+}
+
 void write_flat_confidence(std::ostream &out, FlatAssumption assumption) {
   if (assumption == FlatAssumption::None)
     out << ",\"confidence\":\"exact\"";
@@ -326,8 +338,7 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
             << ",\"address\":" << event.address << ",\"width\":4,\"old\":" << event.old_value
             << ",\"new\":" << event.new_value
             << ",\"preceding_sequence\":" << event.preceding_sequence << ",\"order\":\""
-            << (execution.publication_release ? "acq_rel" : "acquire")
-            << "\",\"scope\":\"device\"}";
+            << publication_order(execution.publication_release) << "\",\"scope\":\"device\"}";
       }
       out << ']';
     }

@@ -585,8 +585,10 @@ Position position(const Observation &observation, const Manifest &facts,
            (!before && access.access == AccessKind::Read)) &&
           std::min(event.old_value, peer.old_value) == 0 &&
           std::max(event.old_value, peer.old_value) == 1) {
-        result.publication_closed = true;
-        if (event.address == peer.address && facts.publication->release) {
+        const bool same_token = event.address == peer.address;
+        const PublicationRelease release = facts.publication->release;
+        result.publication_closed = !same_token || release != PublicationRelease::Unknown;
+        if (same_token && release == PublicationRelease::Device) {
           result.before = before && event.old_value == 0;
           result.after = !before && event.old_value == 1;
         }
