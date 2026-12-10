@@ -16234,6 +16234,69 @@ TEST(ArithBridgeTest, Gfx1250Bf16ConversionsMatchMi455x) {
   }
 }
 
+// The gfx1250 widening and packed SR BF16 models drop VOP3 ABS/NEG on the floating-point sources
+// and no MI455X capture sets them, so both strict modes refuse those encodings and keep D. LLVM
+// folds fneg/fabs into `v_cvt_sr_pk_bf16_f32 v0, -v0, |v1|, 1`; CDNA5 ISA 7.2.2.1 gives
+// 0x4000bf80 for +1 and -2. ABS/NEG on the integer seed C stays accepted in bit_exact_strict.
+TEST(ArithBridgeTest, Gfx1250Bf16ConversionsRefuseSourceSignsInStrict) {
+  const struct {
+    uint16_t op;
+    rocjitsu::cdna5::Vop3BuilderFields fields;
+    bool refused_in_strict;
+  } cases[] = {
+      {cdna5::kVCvtSrPkBf16F32Vop3,
+       {.vdst = 0, .abs = 2, .src0 = 256, .src1 = 257, .src2 = 129, .neg = 1},
+       true},
+      {cdna5::kVCvtSrPkBf16F32Vop3,
+       {.vdst = 0, .src0 = 256, .src1 = 257, .src2 = 258, .neg = 4},
+       false},
+      {cdna5::kVCvtF32Bf16Vop3, {.vdst = 3, .src0 = 257, .neg = 1}, true},
+      {cdna5::kVCvtF32Bf16Vop3, {.vdst = 3, .abs = 1, .opsel = 1, .src0 = 257}, true},
+  };
+  for (const auto &c : cases) {
+    for (auto semantics :
+         {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+          ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+      for (uint64_t exec : {0ULL, 0xfffffffdULL}) {
+        SCOPED_TRACE(::testing::Message() << "op=" << c.op << " abs=" << int(c.fields.abs)
+                                          << " neg=" << int(c.fields.neg)
+                                          << " semantics=" << int(semantics) << " exec=" << exec);
+        BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, {.semantics = semantics});
+        fixture.wave->set_exec(exec);
+        fixture.wave->set_mode_raw(0x0f0);
+        for (int lane = 0; lane < 32; ++lane) {
+          fixture.cu->write_vgpr(fixture.base(), lane, 0x3f800000U);
+          fixture.cu->write_vgpr(fixture.base() + 1, lane,
+                                 c.op == cdna5::kVCvtF32Bf16Vop3 ? 0xc0003f80U : 0xc0000000U);
+          fixture.cu->write_vgpr(fixture.base() + 2, lane, 1U);
+          fixture.cu->write_vgpr(fixture.base() + 3, lane, 0xdeadbeefU);
+        }
+        auto inst = fixture.decoder->decode_window(cdna5::build_vop3(c.op, c.fields));
+        ASSERT_TRUE(inst.succeeded());
+        const bool strict = semantics == ArithmeticSemantics::BitExactStrict ||
+                            semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+        const bool refused = c.refused_in_strict && strict && exec;
+        // Packed SR rejects BitExactStrictWithFpStatus regardless of modifiers.
+        const bool fp_status_refused = c.op == cdna5::kVCvtSrPkBf16F32Vop3 && exec &&
+                                       semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+        EXPECT_EQ(fixture.cu->execute_instruction(inst.value().get(), *fixture.wave).succeeded(),
+                  !refused && !fp_status_refused);
+        if (refused) {
+          EXPECT_EQ(fixture.wave->instruction_execution_error(),
+                    InstructionExecutionError::UnsupportedOperandValue);
+        }
+        if (refused || fp_status_refused || !exec) {
+          for (int lane = 0; lane < 32; ++lane) {
+            EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + c.fields.vdst, lane),
+                      c.fields.vdst ? 0xdeadbeefU : 0x3f800000U)
+                << lane;
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, CdnaHalfConversions) {
   constexpr uint32_t inputs[] = {0xdead0003U, 0xdead0003U, 0xdead3e00U,
                                  0xdead3e00U, 0x477fff00U, 0xdead3e00U};

@@ -2015,6 +2015,15 @@ void VCvtF32Bf16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
+  if (((inst_.abs | inst_.neg) & 1) && wf.exec()) {
+    const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;
+    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+      wf.report_instruction_execution_error(
+          amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+      return;
+    }
+  }
   uint64_t flags = amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), /*rdna3=*/true);
   if (wf.fp16_ovfl()) {
     flags |= RJ_ARITH_FP16_OVFL;
@@ -2046,6 +2055,15 @@ RJ_NOINLINE void VCvtF32Bf16Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
   if (inst_.src0 == amdgpu::SRC_DPP) {
     dpp_write_mask_scope_.bind(wf,
                                wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
+  }
+  if (((inst_.abs | inst_.neg) & 1) && wf.exec()) {
+    const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;
+    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+      wf.report_instruction_execution_error(
+          amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+      return;
+    }
   }
   uint64_t flags = amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), /*rdna3=*/true);
   if (wf.fp16_ovfl()) {
@@ -4094,6 +4112,15 @@ void VCvtSrPkBf16F32Vop3::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
+  if (((inst_.abs | inst_.neg) & 3) && wf.exec()) {
+    const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;
+    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+      wf.report_instruction_execution_error(
+          amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+      return;
+    }
+  }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.fp16_ovfl()) {
     flags |= RJ_ARITH_FP16_OVFL;
@@ -4126,6 +4153,15 @@ RJ_NOINLINE void VCvtSrPkBf16F32Vop3::execute_modifier_impl(amdgpu::Wavefront &w
   if (inst_.src0 == amdgpu::SRC_DPP) {
     dpp_write_mask_scope_.bind(wf,
                                wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
+  }
+  if (((inst_.abs | inst_.neg) & 3) && wf.exec()) {
+    const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;
+    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+      wf.report_instruction_execution_error(
+          amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+      return;
+    }
   }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.fp16_ovfl()) {

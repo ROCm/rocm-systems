@@ -1984,6 +1984,19 @@ def test_float16_conversion_architectures_and_layouts(arch):
             assert ('inst_.abs & 2' in body) == (
                 not widen and not packed_sr and not single_sr
             )
+            # gfx1250 widening and packed SR BF16 drop ABS/NEG, so strict modes
+            # refuse those encodings (no MI455X capture sets them).
+            refuses_signs = (
+                arch == 'cdna5'
+                and vop3
+                and name in ('V_CVT_F32_BF16', 'V_CVT_SR_PK_BF16_F32')
+            )
+            assert ('(inst_.abs | inst_.neg)' in body) == refuses_signs
+            if refuses_signs:
+                guard = body[: body.index('uint64_t flags')]
+                assert f'(inst_.abs | inst_.neg) & {1 if widen else 3})' in guard
+                assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in guard
+                assert 'UnsupportedOperandValue' in guard
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4', 'cdna5'])

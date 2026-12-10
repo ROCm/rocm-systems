@@ -1955,6 +1955,25 @@ def gen_float16_conversion(ctx: ExecuteContext) -> str | None:
         source_operand = 'word_source'
         prefix = [f'  auto word_source = amdgpu::e32_word_operand({ctx.src_ops[0]});']
         mode = f'(amdgpu::e32_packed_vgpr_operand({ctx.src_ops[0]}) && ({ctx.src_ops[0]}.encoding_value() & 0x80)) ? RJ_ARITH_ALU_HIGH_A : 0u'
+    if (
+        arch == 'cdna5'
+        and ctx.is_vop3
+        and name in ('V_CVT_F32_BF16', 'V_CVT_SR_PK_BF16_F32')
+    ):
+        # The gfx1250 models drop ABS/NEG on the FP32/BF16 sources and no MI455X capture sets
+        # them, so strict modes refuse those encodings rather than return unsigned results.
+        source_bits = 1 if widen else 3
+        prefix = prefix + [
+            f'  if (((inst_.abs | inst_.neg) & {source_bits}) && wf.exec()) {{',
+            '    const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
+            '    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||',
+            '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {',
+            '      wf.report_instruction_execution_error(',
+            '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
+            '      return;',
+            '    }',
+            '  }',
+        ]
     if widen:
         lines = prefix + [
             '  uint64_t flags = amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), /*rdna3=*/true);',
