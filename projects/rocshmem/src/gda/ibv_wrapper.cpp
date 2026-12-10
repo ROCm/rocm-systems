@@ -97,13 +97,13 @@ void IBVWrapper::init_dmabuf_support_flag() {
   fp = fopen(kernel_conf_file, "r");
   if (fp == NULL) {
     LOG_TRACE("could not open kernel conf file %s error: %m",
-            kernel_conf_file);
+              kernel_conf_file);
     snprintf(kernel_conf_file, sizeof(kernel_conf_file),
-            "/lib/modules/%s/config", utsname.release);       
+             "/lib/modules/%s/build/.config", utsname.release);
     fp = fopen(kernel_conf_file, "r");
     if (fp == NULL) {
       LOG_TRACE("could not open kernel conf file %s error: %m",
-              kernel_conf_file);
+                kernel_conf_file);
       dmabuf_is_supported = 0;
       return;
     }
