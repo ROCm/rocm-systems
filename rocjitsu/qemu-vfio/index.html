@@ -2364,12 +2364,13 @@ guest, while rocjitsu supplies the emulated PCI devices and GPU models.</p>
 <p>A VFIO-enabled installation provides the <code>rocjitsu</code> server and the
 <code>run-vfio-guest.py</code> launcher in its binary directory. In a source checkout,
 the launcher lives at <code>scripts/run-vfio-guest.py</code>.
-The Release CI job uses actions from rocjitsu-test-corpus <code>develop</code> to build or
-restore patched QEMU, the guest kernel and its stock AMDGPU modules. It packs
+Check out rocjitsu-test-corpus at <code>ROCJITSU_VFIO_CORPUS_REF</code> from Release CI.
+The links below use that revision. Its actions
+build or restore patched QEMU, the guest kernel and the AMDGPU modules, then pack
 the HIP probe, current RCCL rank binary and pinned guest runtime libraries into
 separate initramfs images. The corpus also publishes qualified guest bundles as
 workflow artifacts. For local runs, follow the
-<a href="https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/guest/README.md">guest build recipe</a>.
+<a href="https://github.com/ROCm/rocjitsu-test-corpus/blob/0472487cd8ba66208bc7375256a5ea73af4d6e0b/corpus/system-cts/guest/README.md">guest build recipe</a>.
 The <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/scripts/run-rccl-pod-vfio.py">four-node VFIO pod controller</a> uses
 <code>configs/gfx1250_mi455x_kmd_4node_2gpu_if.json</code> to launch the mixed local
 peer and inter-node NET workload described by that recipe.</p>
@@ -2377,12 +2378,15 @@ peer and inter-node NET workload described by that recipe.</p>
 <p>The core suite covers the PCI device model, BAR planning and DMA interval
 bookkeeping. The socket client, transport lifecycle tests, guest probes and
 scale-up and scale-out workloads live in rocjitsu-test-corpus. From the
-rocjitsu source directory, clone the corpus <code>develop</code> branch used by Release
+rocjitsu source directory, fetch the corpus revision pinned by Release
 CI, then configure and run the transport checks. To reproduce a specific CI
 run, fetch and check out the commit recorded in its <strong>Checkout VFIO system CTS</strong>
 step before configuring.</p>
 <div class="highlight"><pre><span></span><code><span class="nv">CORPUS</span><span class="o">=</span><span class="k">$(</span>mktemp<span class="w"> </span>-d<span class="k">)</span>
-git<span class="w"> </span>clone<span class="w"> </span>--depth<span class="o">=</span><span class="m">1</span><span class="w"> </span>--branch<span class="w"> </span>develop<span class="w"> </span>https://github.com/ROCm/rocjitsu-test-corpus.git<span class="w"> </span><span class="s2">"</span><span class="nv">$CORPUS</span><span class="s2">"</span>
+<span class="nv">VFIO_REF</span><span class="o">=</span><span class="k">$(</span>awk<span class="w"> </span><span class="s1">'$1 == "ROCJITSU_VFIO_CORPUS_REF:" {print $2}'</span><span class="w"> </span>../../.github/workflows/rocjitsu-corpus-tests.yml<span class="k">)</span>
+git<span class="w"> </span>init<span class="w"> </span><span class="s2">"</span><span class="nv">$CORPUS</span><span class="s2">"</span>
+git<span class="w"> </span>-C<span class="w"> </span><span class="s2">"</span><span class="nv">$CORPUS</span><span class="s2">"</span><span class="w"> </span>fetch<span class="w"> </span>--depth<span class="o">=</span><span class="m">1</span><span class="w"> </span>https://github.com/ROCm/rocjitsu-test-corpus.git<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">VFIO_REF</span><span class="p">:?</span><span class="si">}</span><span class="s2">"</span>
+git<span class="w"> </span>-C<span class="w"> </span><span class="s2">"</span><span class="nv">$CORPUS</span><span class="s2">"</span><span class="w"> </span>checkout<span class="w"> </span>--detach<span class="w"> </span>FETCH_HEAD
 
 cmake<span class="w"> </span>-S<span class="w"> </span>.<span class="w"> </span>-B<span class="w"> </span>build-vfio<span class="w"> </span>-G<span class="w"> </span>Ninja<span class="w"> </span>-DCMAKE_BUILD_TYPE<span class="o">=</span>Release<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-DROCJITSU_ENABLE_VFIO<span class="o">=</span>ON<span class="w"> </span><span class="se">\</span>
@@ -2390,7 +2394,7 @@ cmake<span class="w"> </span>-S<span class="w"> </span>.<span class="w"> </span>
 cmake<span class="w"> </span>--build<span class="w"> </span>build-vfio
 ctest<span class="w"> </span>--test-dir<span class="w"> </span>build-vfio/tests/system-cts<span class="w"> </span>-LE<span class="w"> </span>workload<span class="w"> </span>--no-tests<span class="o">=</span>error<span class="w"> </span>--output-on-failure
 </code></pre></div>
-<p>The <a href="https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md">system CTS guide</a> describes the full corpus command,
+<p>The <a href="https://github.com/ROCm/rocjitsu-test-corpus/blob/0472487cd8ba66208bc7375256a5ea73af4d6e0b/corpus/system-cts/README.md">system CTS guide</a> describes the full corpus command,
 guest artifact manifest, numerical checks and directed route evidence.</p>
 <h3 id="measuring-vfio-host-overhead">Measuring VFIO host overhead<a class="headerlink" href="#measuring-vfio-host-overhead" title="Permanent link">&para;</a></h3>
 <p>Run the same GART transfer on both revisions with a Release build. It exercises
