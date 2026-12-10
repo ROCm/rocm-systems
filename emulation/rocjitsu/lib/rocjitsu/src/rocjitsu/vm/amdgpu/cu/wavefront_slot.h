@@ -84,8 +84,7 @@ public:
   void squash(bool flush);
 
   /// @brief Whether @p inst must wait for a register write still in flight.
-  /// @details Also forgets writes that became visible by @p cycle.
-  bool has_hazard(const InstructionTiming &inst, uint64_t cycle);
+  bool has_hazard(const InstructionTiming &inst) const;
 
   /// @brief Reserve @p inst's register writes and counter capacity for @p seq.
   /// @details @p inst is next_to_reserve(); it stays buffered until it issues.
@@ -103,8 +102,8 @@ public:
   void cancel(uint64_t seq, uint8_t tokens);
   /// @brief Record that @p seq issued; it can no longer be squashed.
   void issued(uint64_t seq);
-  /// @brief Make @p seq's register writes visible from @p cycle.
-  void written_back(uint64_t seq, uint64_t cycle);
+  /// @brief Release @p seq's register writes when its writeback event fires.
+  void written_back(uint64_t seq);
 
   /// @brief Count @p inst's memory request as in flight.
   /// @details @p charged are the counters the CU charged at issue, as
@@ -121,8 +120,7 @@ public:
                      const MemoryPipeline::WaitCounterTokens &charged);
   /// @brief Apply @p seq's memory response: release @p counters and write back the result.
   /// @param counters The counters issued_memory() charged for @p seq.
-  void memory_returned(uint64_t seq, const MemoryPipeline::WaitCounterTokens &counters,
-                       uint64_t cycle);
+  void memory_returned(uint64_t seq, const MemoryPipeline::WaitCounterTokens &counters);
 
   /// @brief Whether a counter wait from an issued wait instruction still holds.
   /// @details Clears the wait once the counters satisfy it.
@@ -157,9 +155,8 @@ private:
   /// A register write an instruction has not yet made visible.
   struct PendingWrite {
     RegisterSet registers;
-    uint64_t ready_cycle = UINT64_MAX; ///< First cycle a reader may issue.
-    uint64_t seq = 0;                  ///< Instruction that makes the write.
-    bool issued = false;               ///< False while the instruction may still be squashed.
+    uint64_t seq = 0;    ///< Instruction that makes the write.
+    bool issued = false; ///< False while the instruction may still be squashed.
   };
   std::vector<PendingWrite> pending_writes_;
 };
