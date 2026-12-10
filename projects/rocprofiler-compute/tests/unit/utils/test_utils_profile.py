@@ -665,18 +665,19 @@ def test_run_prof_success_ignores_outdated_firmware_warning(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize(
-    ("arch", "metrics_path"),
+    ("uses_sdk_definitions", "metrics_path"),
     [
-        pytest.param(FAKE_ARCH, "/tmp/metrics_path", id="local_definitions"),
-        pytest.param("gfx1151", None, id="gfx115x_sdk_definitions"),
+        pytest.param(False, "/tmp/metrics_path", id="local_definitions"),
+        pytest.param(True, None, id="sdk_definitions"),
     ],
 )
 def test_run_prof_rocprofv3_builds_command_and_env(
-    tmp_path, monkeypatch, arch, metrics_path
+    tmp_path, monkeypatch, uses_sdk_definitions, metrics_path
 ):
     """run_prof (rocprofv3 backend) assembles the command with an absolute agent
     index, the input file, and the passed-through options. It points the
-    counter-definition env var at the local definitions, except on gfx115x."""
+    counter-definition env var at the local definitions, unless the GPU uses the
+    counter definitions that rocprofiler-sdk ships."""
     fname = tmp_path / "pmc_perf_test.yaml"
     fname.write_text("jobs:\n  - pmc:\n    - SQ_WAVES\n")
     workload_dir = str(tmp_path / "workload")
@@ -692,6 +693,10 @@ def test_run_prof_rocprofv3_builds_command_and_env(
     monkeypatch.setattr("utils.utils_common._rocprof_cmd", "rocprofv3")
     monkeypatch.setattr("utils.utils_profile.capture_subprocess_output", fake_capture)
     monkeypatch.setattr(
+        "utils.utils_profile.mi_gpu_specs.uses_sdk_counter_definitions",
+        lambda _gpu_arch: uses_sdk_definitions,
+    )
+    monkeypatch.setattr(
         "utils.utils_profile.create_temp_rocprofiler_metrics_path",
         lambda sdk_config, arch, parent_dir: str(tmp_path / "metrics_path"),
     )
@@ -701,7 +706,7 @@ def test_run_prof_rocprofv3_builds_command_and_env(
     monkeypatch.setattr("utils.utils_profile.console_debug", lambda *a, **k: None)
     monkeypatch.setattr("utils.utils_profile.console_warning", lambda *a, **k: None)
 
-    utils_profile.run_prof(str(fname), ["--arg"], workload_dir, arch)
+    utils_profile.run_prof(str(fname), ["--arg"], workload_dir, FAKE_ARCH)
 
     assert captured["cmd"] == [
         "rocprofv3",

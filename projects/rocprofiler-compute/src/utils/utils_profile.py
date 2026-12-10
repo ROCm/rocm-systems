@@ -27,6 +27,7 @@ from utils.logger import (
     console_warning,
     demarcate,
 )
+from utils.mi_gpu_spec import mi_gpu_specs
 from utils.utils_common import (
     NATIVE_AGENTS_PREFIX,
     NATIVE_COUNTERS_PREFIX,
@@ -35,7 +36,6 @@ from utils.utils_common import (
     capture_subprocess_output,
     create_temp_rocprofiler_metrics_path,
     get_rocprof_cmd,
-    is_gfx115x,
     parse_pmc_perf,
     resolve_rocm_library_path,
 )
@@ -288,8 +288,7 @@ def run_prof(
     new_env = os.environ.copy()
 
     metrics_path: Optional[Path] = None
-    # On gfx115x, rocprofiler-sdk uses its own counter definitions.
-    if not is_gfx115x(arch):
+    if not mi_gpu_specs.uses_sdk_counter_definitions(arch):
         metrics_path = _write_counter_definitions(
             fnames if multiple_files else [fnames], profiler_options, arch
         )

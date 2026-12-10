@@ -8,7 +8,6 @@ Tests the bin-packing helpers used by perfmon_coalesce. No GPU hardware
 required.
 """
 
-import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Type
@@ -627,33 +626,31 @@ def test_roofline_runs_for_a_roofline_selection_but_never_with_set(
 
 
 @pytest.mark.parametrize(
-    ("arch", "uses_local_definitions"),
+    "uses_sdk_definitions",
     [
-        pytest.param("gfx942", True, id="local_definitions"),
-        pytest.param("gfx1151", False, id="gfx115x_sdk_definitions"),
+        pytest.param(False, id="local_definitions"),
+        pytest.param(True, id="sdk_definitions"),
     ],
 )
-def test_supported_counters_read_local_definitions_except_on_gfx115x(
-    monkeypatch, tmp_path: Path, arch: str, uses_local_definitions: bool
+def test_supported_counters_write_local_definitions_unless_sdk_ones_are_used(
+    monkeypatch, tmp_path: Path, uses_sdk_definitions: bool
 ) -> None:
-    soc = _make_soc(PERFMON_CONFIG, arch=arch)
-    local_definitions = str(tmp_path / "local_definitions")
-    seen = {}
-
-    def fake_get_counters(_sdk_tool_path):
-        seen["metrics_path"] = os.environ.get("ROCPROFILER_METRICS_PATH")
-        return {"agent": [SimpleNamespace(name="SQ_WAVES", block="SQ")]}
-
-    monkeypatch.delenv("ROCPROFILER_METRICS_PATH", raising=False)
+    soc = _make_soc(PERFMON_CONFIG)
+    create_local_definitions = MagicMock(return_value=str(tmp_path / "definitions"))
+    monkeypatch.setattr(
+        "rocprof_compute_soc.soc_base.mi_gpu_specs.uses_sdk_counter_definitions",
+        lambda _gpu_arch: uses_sdk_definitions,
+    )
     monkeypatch.setattr(
         "rocprof_compute_soc.soc_base.create_temp_rocprofiler_metrics_path",
-        lambda _sdk_config, _arch: local_definitions,
+        create_local_definitions,
     )
     monkeypatch.setattr(
         "rocprof_compute_soc.soc_base.rocprofv3_avail_interface.get_counters",
-        fake_get_counters,
+        lambda _sdk_tool_path: {
+            "agent": [SimpleNamespace(name="SQ_WAVES", block="SQ")]
+        },
     )
 
     assert soc.get_rocprof_supported_counters() == {"SQ_WAVES"}
-    expected_metrics_path = local_definitions if uses_local_definitions else None
-    assert seen["metrics_path"] == expected_metrics_path
+    assert create_local_definitions.called is not uses_sdk_definitions
