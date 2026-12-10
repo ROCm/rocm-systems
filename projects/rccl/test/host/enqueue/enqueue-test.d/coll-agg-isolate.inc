@@ -4,7 +4,8 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// The aggIsolate and CTAPolicy that collTaskAppend writes onto a collective task.
+// The aggIsolate and CTAPolicy that a collective task carries once taskAppend has resolved its CTAPolicy and
+// collTaskAppend has queued it.
 //
 // scheduleCollTasksToPlan does not merge a task whose aggIsolate is set, so that flag decides whether
 // grouped collectives share a kernel. These tests read it off the queued task. They do not run a group,
@@ -13,11 +14,12 @@
 // A plain call, and a Config call whose CTAPolicy is unset (a NULL config, an untouched
 // NCCL_COLLCONFIG_INITIALIZER, or only userProfilerTag), aggregate under whatever CTAPolicy the
 // communicator has. Only a per-call value that resolves to something other than the comm policy isolates,
-// as do minCTAs, maxCTAs, nvlsCTAs, and an algorithm selection. fillCollTaskFromRaw applies the same rule.
+// as do minCTAs, maxCTAs, nvlsCTAs, and an algorithm selection.
 //
-// info->collConfig.CTAPolicy is the raw per-call value: unset when the caller did not choose one, and 0 for
-// a plain call. collTaskAppend resolves it (env, then per-call, then comm) before comparing it with the comm
-// policy, and stores the resolved value on the task for the tuning stages.
+// As in NCCL, taskAppend resolves info->collConfig.CTAPolicy in place (env, then per-call, then comm)
+// before collTaskAppend runs, and collTaskAppend compares the resolved value with the comm policy. A plain
+// call reaches taskAppend with the same "no config" ncclInfo that a NULL config produces, which is what
+// ncclInfo's default collConfig provides. These tests run that sequence: resolve, then collTaskAppend.
 //
 // Tests marked "control" pass without that resolution. They show that a real isolation request still isolates.
 
@@ -43,9 +45,10 @@ ncclCollConfig_t ParsedCollConfig(const ncclCollConfig_t* user) {
 }
 
 // Append one AllReduce on a communicator whose CTAPolicy is commPolicy, and return what collTaskAppend queued.
-// A plain call leaves info.collConfig zero-filled. A Config call fills it through ParsedCollConfig. A null
-// config argument here is the plain call, which is not the same as a NULL config passed to the Config API.
-AggResult AppendAllReduce(int commPolicy, const ncclCollConfig_t* config /* nullptr: leave zero-filled */) {
+// A plain call keeps the default info.collConfig. A Config call overwrites it with the result of
+// ParsedCollConfig. A null config argument here is the plain call, which is not the same as a NULL config
+// handed to the Config API, although both must end up with the same config.
+AggResult AppendAllReduce(int commPolicy, const ncclCollConfig_t* config /* nullptr: plain call */) {
   CollTaskComm cc;
   cc.get()->config.CTAPolicy = commPolicy;
   // Built here rather than by reusing MakeCollInfo: each test file keeps its own helpers.
@@ -58,6 +61,7 @@ AggResult AppendAllReduce(int commPolicy, const ncclCollConfig_t* config /* null
   info.chunkSteps = 1;
   info.sliceSteps = 1;
   if (config != nullptr) info.collConfig = *config;
+  ncclResolveCollCTAPolicy(cc.get(), &info);
   ncclDevRedOpFull opDev{};
   EXPECT_EQ(ncclSuccess, collTaskAppend(cc.get(), &info, opDev));
   EXPECT_EQ(1, cc.get()->planner.nTasksColl);
@@ -75,6 +79,44 @@ constexpr int kCommPolicies[] = {NCCL_CTA_POLICY_DEFAULT, NCCL_CTA_POLICY_EFFICI
 
 // ---- Plain API -------------------------------------------------------------
 
+TEST_F(EnqueueMicrotest, CollAggIsolate_DefaultInfo_CarriesNoConfigAndNoUnsetOption) {
+  // A plain API call builds an ncclInfo without ncclParseCollConfig. Its config must read as a NULL config:
+  // no user config, and every option unset rather than zero (a zero CTAPolicy would read as an explicit DEFAULT).
+  ncclInfo info{};
+  ncclCollConfig_t parsedNull = ParsedCollConfig(nullptr);
+  EXPECT_EQ(0u, info.collConfig.size);
+  EXPECT_EQ(parsedNull.CTAPolicy, info.collConfig.CTAPolicy);
+  EXPECT_EQ(NCCL_CONFIG_UNDEF_INT, info.collConfig.CTAPolicy);
+  EXPECT_EQ(NCCL_CONFIG_UNDEF_INT, info.collConfig.minCTAs);
+  EXPECT_EQ(NCCL_CONFIG_UNDEF_INT, info.collConfig.maxCTAs);
+  EXPECT_EQ(NCCL_CONFIG_UNDEF_INT, info.collConfig.nvlsCTAs);
+  EXPECT_EQ(NCCL_CONFIG_UNDEF_INT, info.collConfig.cgaClusterSize);
+}
+
+TEST_F(EnqueueMicrotest, ResolveCollCTAPolicy_UnsetValueInheritsTheCommPolicy) {
+  for (int commPolicy : kCommPolicies) {
+    SCOPED_TRACE(::testing::Message() << "comm CTAPolicy=" << commPolicy);
+    CollTaskComm cc;
+    cc.get()->config.CTAPolicy = commPolicy;
+    ncclInfo info{};
+    ncclResolveCollCTAPolicy(cc.get(), &info);
+    EXPECT_EQ(commPolicy, info.collConfig.CTAPolicy);
+  }
+}
+
+TEST_F(EnqueueMicrotest, ResolveCollCTAPolicy_PerCallValueWinsAndZeroBeatsEfficiency) {
+  CollTaskComm cc;
+  cc.get()->config.CTAPolicy = NCCL_CTA_POLICY_DEFAULT;
+  ncclInfo info{};
+  info.collConfig.CTAPolicy = NCCL_CTA_POLICY_EFFICIENCY;
+  ncclResolveCollCTAPolicy(cc.get(), &info);
+  EXPECT_EQ(NCCL_CTA_POLICY_EFFICIENCY, info.collConfig.CTAPolicy);
+
+  info.collConfig.CTAPolicy = NCCL_CTA_POLICY_ZERO | NCCL_CTA_POLICY_EFFICIENCY;
+  ncclResolveCollCTAPolicy(cc.get(), &info);
+  EXPECT_EQ(NCCL_CTA_POLICY_ZERO, info.collConfig.CTAPolicy);
+}
+
 TEST_F(EnqueueMicrotest, CollAggIsolate_PlainCallOnDefaultCommPolicy_Aggregates) {
   // Control: the case that never needed the resolution.
   AggResult r = AppendAllReduce(NCCL_CTA_POLICY_DEFAULT, nullptr);
@@ -82,8 +124,8 @@ TEST_F(EnqueueMicrotest, CollAggIsolate_PlainCallOnDefaultCommPolicy_Aggregates)
 }
 
 TEST_F(EnqueueMicrotest, CollAggIsolate_PlainCallOnNonDefaultCommPolicy_AggregatesAndKeepsThePolicy) {
-  // A comm policy set through NCCL_CTA_POLICY is stored on the communicator at init. A plain call's
-  // zero-filled config is no config, so it inherits that policy instead of reading as an explicit DEFAULT.
+  // A comm policy set through NCCL_CTA_POLICY is stored on the communicator at init. A plain call has no
+  // config, so it inherits that policy instead of reading as an explicit DEFAULT.
   for (int commPolicy : kCommPolicies) {
     SCOPED_TRACE(::testing::Message() << "comm CTAPolicy=" << commPolicy);
     AggResult r = AppendAllReduce(commPolicy, nullptr);
