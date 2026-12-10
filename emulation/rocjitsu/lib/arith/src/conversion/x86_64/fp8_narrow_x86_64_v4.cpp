@@ -66,7 +66,7 @@ void fp8_narrow_x86_64_v4(uint32_t exec_mask, uint32_t mode, bool saturate, uint
   const auto narrow = [&](__m512i raw, __m512i seed, auto gfx1250) {
     if constexpr (Gfx12PackedFp8) {
       // gfx1250 saturates infinities like finite overflow.
-      return narrow_e4m3(raw, saturate, gfx1250 ? 126 : 127);
+      return narrow_e4m3(raw, saturate, decltype(gfx1250)::value ? 126 : 127);
     } else {
       return x86_64_v4::fp8_narrow_detail::narrow<Bf8, Stochastic>(raw, seed, saturate, policy,
                                                                    flush_out);
