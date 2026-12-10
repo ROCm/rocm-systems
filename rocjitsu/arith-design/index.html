@@ -2094,6 +2094,10 @@ access that pointer. A reporting mode requires valid storage without a null
 check. An instruction with no applicable FP status needs no extra pointer in
 mode 3. Comparison masks, SCC, EXEC and explicit register writes remain
 ordinary instruction results in every mode.</p>
+<p>RDNA special functions (F16/F32 RCP, RSQ, EXP, LOG, SIN and COS, F16 SQRT,
+FP64 RCP, RSQ and SQRT) and gfx1030 FP32 interpolation report causes in mode 3.
+Unlike the general contract, these entries check for null storage and return
+<code>RJ_ARITH_ERROR_INVALID_FLAGS</code> before any write. Their gfx1250 forms do not inherit this reporting.</p>
 <h2 id="implementing-an-instruction">Implementing an instruction<a class="headerlink" href="#implementing-an-instruction" title="Permanent link">&para;</a></h2>
 <p>Establish the numerical model before optimizing it. Keep the ISA rule or
 hardware evidence beside the code and tests that depend on it. Conversion
