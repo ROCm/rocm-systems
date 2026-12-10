@@ -294,13 +294,13 @@ private:
   int firstRoutedEvent = 0;
   EventRegistry::RoutedChanges routedChanges;
 
-  static constexpr size_t kNumWaitCounters = 12;
-  static constexpr size_t kNumOrderClasses = 8;
+  static constexpr size_t kNumWaitCounters =
+      static_cast<size_t>(amdgpu::WaitCounterType::BVHCNT) + 1;
+  static constexpr size_t kNumOrderClasses = static_cast<size_t>(MemoryOrderClass::UNORDERED) + 1;
   std::array<std::array<int, kNumOrderClasses>, kNumWaitCounters> pendingTokens_{};
   int pendingTotalForCounter(amdgpu::WaitCounterType waitType) const;
   int pendingClassForCounter(amdgpu::WaitCounterType waitType, MemoryOrderClass order) const;
-  void addPendingObligation(amdgpu::MemoryCounterObligation obligation, int extra = 0);
-  void subPendingObligation(amdgpu::MemoryCounterObligation obligation, int extra = 0);
+  void adjustPendingTokens(amdgpu::MemoryCounterObligation obligation, int delta);
 
   std::vector<EventId> waveMemoryEvents;
   std::vector<EventId> barrierPendingEvents;
