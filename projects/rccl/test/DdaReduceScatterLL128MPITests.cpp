@@ -23,6 +23,7 @@
 
 #ifdef MPI_TESTS_ENABLED
 
+#include "DdaFabricMPITestFixture.hpp"
 #include "DdaMPITestHelpers.hpp"
 #include "DeviceBufferHelpers.hpp"
 #include "MPIHelpers.hpp"
@@ -37,6 +38,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <type_traits>
@@ -44,6 +46,8 @@
 using namespace MPITestConstants;
 using namespace RCCLTestGuards;
 using namespace RCCLTestHelpers;
+
+RCCL_PARAM_DECLARE(DdaLL128RSPeerMaxBytes);
 
 namespace
 {
@@ -193,8 +197,18 @@ protected:
 
         if(!validateTestPrerequisites(kMinProcessesForMPI))
             GTEST_SKIP() << "Need at least 2 MPI ranks";
-        if(!DdaMPITestHelpers::isGfx1250Device())
-            GTEST_SKIP() << "DDA fabric ReduceScatter LL128 requires gfx1250";
+        DDA_FABRIC_SKIP_OR_FAIL(mpiCoordinatedSkipReason(
+            !DdaMPITestHelpers::isGfx1250Device(), "DDA fabric ReduceScatter LL128 requires gfx1250"));
+
+        bool fabricDisabled = false;
+        for(const char* name : {"NCCL_MNNVL_ENABLE", "NCCL_CUMEM_ENABLE", "RCCL_DDA_ENABLE",
+                                "RCCL_DDA_FABRIC_BUFFER_SIZE"})
+        {
+            const char* value = std::getenv(name);
+            fabricDisabled |= value != nullptr && std::string(value) == "0";
+        }
+        DDA_FABRIC_SKIP_OR_FAIL(mpiCoordinatedSkipReason(
+            fabricDisabled, "DDA fabric ReduceScatter LL128 is disabled by configuration"));
 
         ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
         ASSERT_MPI_EQ(ncclSuccess, ncclCommUserRank(getActiveCommunicator(), &rank_));
@@ -216,6 +230,18 @@ protected:
         maxBlocksGuard_.reset();
         debugSubsysGuard_.reset();
         debugGuard_.reset();
+    }
+
+    void expectKernelForShard(size_t shardBytes)
+    {
+        const int64_t overrideBytes = rcclParamDdaLL128RSPeerMaxBytes();
+        const size_t totalBytes = shardBytes * static_cast<size_t>(nRanks_);
+        const bool peerParallel = overrideBytes == kDdaThresholdUnset
+                                      ? totalBytes <= rcclDdaFabricRsLL128PeerMaxBytes(getActiveCommunicator())
+                                      : overrideBytes > 0 && totalBytes <= static_cast<size_t>(overrideBytes);
+        EXPECT_TRUE(logContains(*logCtx_, peerParallel ? kPeerParNeedle : kBatchedNeedle))
+            << "Rank " << rank_ << " did not run the "
+            << (peerParallel ? "peer-parallel" : "batched") << " kernel for " << totalBytes << " total bytes";
     }
 
     template <typename T>
@@ -284,6 +310,7 @@ protected:
             << "Rank " << rank_ << " did not select DDA fabric ReduceScatter LL128";
         EXPECT_TRUE(logContains(*logCtx_, kLl128LaunchNeedle))
             << "Rank " << rank_ << " did not launch the ReduceScatter LL128 kernel";
+        expectKernelForShard(recvBytes);
     }
 
     // One out-of-place launch: recvbuff holds wantValue's sums and the guard bytes after it stay poisoned.
@@ -346,13 +373,7 @@ protected:
 
         EXPECT_TRUE(logContains(*logCtx_, kLl128LaunchNeedle))
             << "Rank " << rank_ << " did not launch the ReduceScatter LL128 kernel";
-        // RCCL_DDA_LL128_RS_PEER_MAX_BYTES overrides the table cap, so the kernel choice is only checked without it.
-        if(std::getenv("RCCL_DDA_LL128_RS_PEER_MAX_BYTES") != nullptr)
-            return;
-        const bool peerPar = shardBytes * static_cast<size_t>(nRanks_)
-                             <= rcclDdaFabricRsLL128PeerMaxBytes(getActiveCommunicator());
-        EXPECT_TRUE(logContains(*logCtx_, peerPar ? kPeerParNeedle : kBatchedNeedle))
-            << "Rank " << rank_ << " did not run the " << (peerPar ? "peer-parallel" : "batched") << " kernel";
+        expectKernelForShard(shardBytes);
     }
 };
 

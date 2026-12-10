@@ -353,13 +353,16 @@ TEST_F(DdaReduceScatterFabricLL128PeerPar, AbortLeavesRecvbuffAndAdvancesEpoch) 
   for (const Case& c : {Case{6, 1, 2, 192, kPartialShardBytes}, Case{20, 3, 2, 512, kPartialShardBytes}}) {
     SCOPED_TRACE(testing::Message() << c.nRanks << " ranks");
     setUp(c.nRanks, c.self, c.shardBytes, FloatMessages(c.nRanks, c.shardBytes));
-    reset(1, (c.self + 2) % c.nRanks);
-    run<float>(true, c);
-    const std::vector<uint8_t> got = recvBytes();
-    for (size_t i = 0; i < c.shardBytes; ++i) {
-      ASSERT_EQ(got[i], kUntouched) << "byte " << i;
+    for (bool peerParallel : {false, true}) {
+      SCOPED_TRACE(peerParallel ? "peer-parallel" : "batched");
+      reset(1, (c.self + 2) % c.nRanks);
+      run<float>(peerParallel, c);
+      const std::vector<uint8_t> receivedBytes = recvBytes();
+      for (size_t byte = 0; byte < c.shardBytes; ++byte) {
+        ASSERT_EQ(receivedBytes[byte], kUntouched) << "byte " << byte;
+      }
+      expectEpochAdvanced();
     }
-    expectEpochAdvanced();
   }
 }
 

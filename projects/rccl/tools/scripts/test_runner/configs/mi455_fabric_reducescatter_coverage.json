@@ -1,0 +1,106 @@
+{
+  "system_configurations": {
+    "name": "RCCL-MI455X-Fabric-ReduceScatter-Coverage",
+    "description": "Strict gfx1250 fabric ReduceScatter checks for peer-parallel and batched LL128, shared wire helpers, and SIMPLE at two and four ranks."
+  },
+  "paths": {
+    "workdir": "${WORKDIR:-$PWD}",
+    "rocm_path": "${ROCM_PATH:-/opt/rocm}",
+    "mpi_path": "${MPI_PATH:-$HOME/ompi}"
+  },
+  "env_variables": {
+    "NCCL_DEBUG": "INFO",
+    "NCCL_MNNVL_ENABLE": "1",
+    "NCCL_CUMEM_ENABLE": "1",
+    "RCCL_USE_AMD_SMI_LIB": "0",
+    "HSA_NO_SCRATCH_RECLAIM": "1",
+    "UT_DDA_FABRIC_REQUIRE_INIT": "1",
+    "RCCL_DDA_ENABLE": "1",
+    "RCCL_DDA_LL": "1",
+    "RCCL_DDA_LL128": "1",
+    "RCCL_DDA_LL_THRESHOLD": "262144",
+    "RCCL_DDA_LL128_THRESHOLD": "16777216",
+    "RCCL_DDA_THRESHOLD": "67108864"
+  },
+  "mpi_args": ["--mca pml ob1", "--mca btl ^openib", "--bind-to none"],
+  "build_configuration": {
+    "install_flags": ["-l", "--debug", "-t", "--enable-mpi-tests", "--enable-code-coverage"],
+    "parallel_jobs": 16
+  },
+  "test_configurations": {
+    "default": {
+      "env_variables": {},
+      "rerun_env_variables": {"NCCL_DEBUG": "INFO"}
+    },
+    "peer_2rank": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 300,
+      "env_variables": {"RCCL_DDA_LL128_RS_PEER_MAX_BYTES": "67108864"},
+      "tests": [
+        {"name": "OutOfPlace", "test_filter": "DdaMPI_ReduceScatterLL128.LL128OutOfPlace", "env_variables": {}},
+        {"name": "InPlace", "test_filter": "DdaMPI_ReduceScatterLL128.LL128InPlace", "env_variables": {}},
+        {"name": "Repeated", "test_filter": "DdaMPI_ReduceScatterLL128.LL128Repeated", "env_variables": {}},
+        {"name": "Bfloat16", "test_filter": "DdaMPI_ReduceScatterLL128.LL128Bfloat16", "env_variables": {}},
+        {"name": "NearCap", "test_filter": "DdaMPI_ReduceScatterNearCapLL128.LL128NearCap", "env_variables": {}},
+        {"name": "PartialSmall", "test_filter": "DdaMPI_ReduceScatterLL128.LL128PartialLastSliceSmallShard", "env_variables": {}},
+        {"name": "PartialNearCap", "test_filter": "DdaMPI_ReduceScatterLL128.LL128PartialLastSliceNearCap", "env_variables": {}},
+        {"name": "BackToBack", "test_filter": "DdaMPI_ReduceScatter.LL128TierBackToBackShapes", "env_variables": {}},
+        {"name": "Interleaved", "test_filter": "DdaMPI_ReduceScatter.LLAndLL128Interleaved", "env_variables": {}},
+        {"name": "InterleavedUnsynchronised", "test_filter": "DdaMPI_ReduceScatter.LLAndLL128InterleavedUnsynchronised", "env_variables": {}}
+      ]
+    },
+    "peer_4rank": {"extends": "peer_2rank", "num_ranks": 4, "num_gpus": 4},
+    "batched_2rank": {
+      "extends": "peer_2rank",
+      "env_variables": {"RCCL_DDA_LL128_RS_PEER_MAX_BYTES": "0"}
+    },
+    "batched_4rank": {"extends": "batched_2rank", "num_ranks": 4, "num_gpus": 4},
+    "simple_2rank": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 300,
+      "env_variables": {"RCCL_DDA_LL128": "0", "RCCL_DDA_LL128_THRESHOLD": "0"},
+      "tests": [
+        {"name": "InPlace", "test_filter": "DdaFabricSimple.ReduceScatterInPlace", "env_variables": {}},
+        {"name": "OutOfPlace", "test_filter": "DdaFabricSimple.ReduceScatterOutOfPlace", "env_variables": {}},
+        {"name": "Repeated", "test_filter": "DdaFabricSimple.RepeatedReduceScatter", "env_variables": {}},
+        {"name": "BarrierStress", "test_filter": "DdaFabricBarrierStress.ReduceScatterSmallBuffer", "env_variables": {}},
+        {"name": "Fp8", "test_filter": "DdaFp8MPI_Vmm.ReduceScatter", "env_variables": {"RCCL_DDA_LL": "0", "RCCL_DDA_LL_THRESHOLD": "-1"}}
+      ]
+    },
+    "simple_4rank": {"extends": "simple_2rank", "num_ranks": 4, "num_gpus": 4},
+    "device_helpers": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsFixtures",
+      "num_ranks": 1,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 300,
+      "tests": [
+        {"name": "ReduceScatterDirect", "test_filter": "DdaReduceScatterFabricLL128PeerPar.*", "env_variables": {}},
+        {"name": "WirePolling", "test_filter": "DdaLL128PollWire.*", "env_variables": {}},
+        {"name": "WireGeometry", "test_filter": "DdaLL128ArchGeometry.*", "env_variables": {}},
+        {"name": "FabricHelpers", "test_filter": "DdaLL128FabricHelpers.*", "env_variables": {}}
+      ]
+    }
+  },
+  "test_suites": [
+    {"name": "Fabric ReduceScatter Peer LL128 (2 ranks)", "config": "peer_2rank", "enabled": true},
+    {"name": "Fabric ReduceScatter Peer LL128 (4 ranks)", "config": "peer_4rank", "enabled": true},
+    {"name": "Fabric ReduceScatter Batched LL128 (2 ranks)", "config": "batched_2rank", "enabled": true},
+    {"name": "Fabric ReduceScatter Batched LL128 (4 ranks)", "config": "batched_4rank", "enabled": true},
+    {"name": "Fabric ReduceScatter SIMPLE (2 ranks)", "config": "simple_2rank", "enabled": true},
+    {"name": "Fabric ReduceScatter SIMPLE (4 ranks)", "config": "simple_4rank", "enabled": true},
+    {"name": "LL128 device fixtures (not MPI collectives)", "config": "device_helpers", "enabled": true}
+  ]
+}
