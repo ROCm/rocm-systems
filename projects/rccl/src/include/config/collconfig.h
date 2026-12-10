@@ -59,6 +59,13 @@ ncclResult_t ncclCollConfigGetAlgMask(const ncclCollConfig_t* config, ncclFunc_t
 // value wins (ZERO over EFFICIENCY); an unset or out-of-range per-call value inherits commPolicy.
 int ncclCollConfigResolveCTAPolicy(int perCall, int commPolicy, bool envOverridden);
 
+// The per-call CTAPolicy to hand to ncclCollConfigResolveCTAPolicy. A config with size == 0 carries no user
+// config: a plain call leaves it zero-filled (CTAPolicy 0) and the Config API with a NULL config leaves it
+// unparsed. Neither is a request for DEFAULT, so both read as unset and inherit the comm policy.
+static inline int ncclCollConfigPerCallCTAPolicy(const ncclCollConfig_t* config) {
+  return config->size == 0 ? NCCL_CONFIG_UNDEF_INT : config->CTAPolicy;
+}
+
 cudaEvent_t ncclCollConfigGetLaunchCompletionEvent(const ncclCollConfig_t* c);
 
 #endif

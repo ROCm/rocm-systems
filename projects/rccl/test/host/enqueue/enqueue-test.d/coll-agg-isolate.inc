@@ -22,13 +22,13 @@
 //   * only a per-call value that RESOLVES to something other than the comm policy isolates, as do the
 //     resource caps (minCTAs/maxCTAs/nvlsCTAs) and an algorithm selection.
 //
-// What collTaskAppend does on this path: it compares the RAW info->collConfig.CTAPolicy against the comm
-// policy. The raw value is INT_MIN when unset (never equal to a valid policy) and 0 for a plain call (a
-// zero-filled config, which differs from a comm policy of 1 or 2). It also stores that raw value in
-// t->CTAPolicy for later stages.
+// The pitfall: info->collConfig.CTAPolicy is the RAW per-call value. It is INT_MIN when unset (never equal to a
+// valid policy) and 0 for a plain call (a zero-filled config, which differs from a comm policy of 1 or 2).
+// collTaskAppend must resolve it (env > per-call > comm) before comparing it with the comm policy, and must
+// store the resolved value in t->CTAPolicy for the tuning stages.
 //
-// Tests marked EXPECTED-TO-FAIL-UNTIL-FIXED assert the documented behaviour and fail on an unfixed tree.
-// The rest are controls that pass either way; they show that real isolation requests still isolate.
+// The tests marked "control" would pass even without the resolution; they show that real isolation requests
+// still isolate.
 // ===========================================================================
 
 namespace {
@@ -86,25 +86,26 @@ constexpr int kCommPolicies[] = {NCCL_CTA_POLICY_DEFAULT, NCCL_CTA_POLICY_EFFICI
 // ---- Baseline and the plain-API half of the report ------------------------
 
 TEST_F(EnqueueMicrotest, CollAggIsolate_PlainCallOnDefaultCommPolicy_Aggregates) {
-  // Control: the one configuration that works today.
+  // Control: the case that never needed the resolution.
   AggResult r = AppendAllReduce(NCCL_CTA_POLICY_DEFAULT, nullptr);
   EXPECT_FALSE(r.aggIsolate);
 }
 
-TEST_F(EnqueueMicrotest, CollAggIsolate_PlainCallOnNonDefaultCommPolicy_Aggregates) {
-  // EXPECTED-TO-FAIL-UNTIL-FIXED. NCCL_CTA_POLICY=1/2 folds into comm->config.CTAPolicy at init, and the
-  // plain call's zero-filled config reads as an explicit DEFAULT that "differs" from it.
+TEST_F(EnqueueMicrotest, CollAggIsolate_PlainCallOnNonDefaultCommPolicy_AggregatesAndKeepsThePolicy) {
+  // NCCL_CTA_POLICY=1/2 folds into comm->config.CTAPolicy at init. The plain call's zero-filled config is
+  // "no config", so it inherits that policy instead of reading as an explicit DEFAULT that differs from it.
   for (int commPolicy : kCommPolicies) {
     SCOPED_TRACE(::testing::Message() << "comm CTAPolicy=" << commPolicy);
     AggResult r = AppendAllReduce(commPolicy, nullptr);
     EXPECT_FALSE(r.aggIsolate);
+    EXPECT_EQ(commPolicy, r.CTAPolicy);
   }
 }
 
 // ---- Config API with CTAPolicy unset --------------------------------------
 
 TEST_F(EnqueueMicrotest, CollAggIsolate_ConfigNull_AggregatesLikePlain) {
-  // EXPECTED-TO-FAIL-UNTIL-FIXED. "config == NULL is equivalent to the plain API" (nccl.h.in).
+  // "config == NULL is equivalent to the plain API" (nccl.h.in).
   for (int commPolicy : kCommPolicies) {
     SCOPED_TRACE(::testing::Message() << "comm CTAPolicy=" << commPolicy);
     ncclCollConfig_t cfg = ParsedCollConfig(nullptr);
@@ -114,7 +115,7 @@ TEST_F(EnqueueMicrotest, CollAggIsolate_ConfigNull_AggregatesLikePlain) {
 }
 
 TEST_F(EnqueueMicrotest, CollAggIsolate_ConfigNothingSet_AggregatesLikePlain) {
-  // EXPECTED-TO-FAIL-UNTIL-FIXED. A config straight from NCCL_COLLCONFIG_INITIALIZER sets nothing.
+  // A config straight from NCCL_COLLCONFIG_INITIALIZER sets nothing.
   for (int commPolicy : kCommPolicies) {
     SCOPED_TRACE(::testing::Message() << "comm CTAPolicy=" << commPolicy);
     ncclCollConfig_t init = NCCL_COLLCONFIG_INITIALIZER;
@@ -125,7 +126,7 @@ TEST_F(EnqueueMicrotest, CollAggIsolate_ConfigNothingSet_AggregatesLikePlain) {
 }
 
 TEST_F(EnqueueMicrotest, CollAggIsolate_ConfigProfilerTagOnly_AggregatesLikePlain) {
-  // EXPECTED-TO-FAIL-UNTIL-FIXED. userProfilerTag "does not affect execution" (nccl.h.in).
+  // userProfilerTag "does not affect execution" (nccl.h.in).
   for (int commPolicy : kCommPolicies) {
     SCOPED_TRACE(::testing::Message() << "comm CTAPolicy=" << commPolicy);
     ncclCollConfig_t init = NCCL_COLLCONFIG_INITIALIZER;
@@ -137,8 +138,8 @@ TEST_F(EnqueueMicrotest, CollAggIsolate_ConfigProfilerTagOnly_AggregatesLikePlai
 }
 
 TEST_F(EnqueueMicrotest, CollAggIsolate_ConfigWithCTAPolicyUnset_TaskCarriesTheCommPolicy) {
-  // EXPECTED-TO-FAIL-UNTIL-FIXED. "UNDEF == inherit comm-level CTAPolicy" (nccl.h.in). Today t->CTAPolicy
-  // holds the raw sentinel (INT_MIN), which the later stages then read as the task's effective policy.
+  // "UNDEF == inherit comm-level CTAPolicy" (nccl.h.in), so the task carries the comm policy rather than the
+  // raw UNDEF sentinel.
   for (int commPolicy : kCommPolicies) {
     SCOPED_TRACE(::testing::Message() << "comm CTAPolicy=" << commPolicy);
     ncclCollConfig_t init = NCCL_COLLCONFIG_INITIALIZER;
@@ -184,4 +185,16 @@ TEST_F(EnqueueMicrotest, CollAggIsolate_ConfigResourceCaps_Isolate) {
       EXPECT_TRUE(AppendAllReduce(commPolicy, &cfg).aggIsolate);
     }
   }
+}
+
+TEST_F(EnqueueMicrotest, CollAggIsolate_EnvCtaPolicyOverride_IgnoresThePerCallPolicy) {
+  // NCCL_CTA_POLICY is folded into the comm policy at init and then wins over a per-call value
+  // (ncclCollConfigResolveCTAPolicy), so an explicit per-call DEFAULT neither isolates nor changes the policy.
+  g_envCtaPolicy = NCCL_CTA_POLICY_EFFICIENCY;
+  ncclCollConfig_t init = NCCL_COLLCONFIG_INITIALIZER;
+  init.CTAPolicy = NCCL_CTA_POLICY_DEFAULT;
+  ncclCollConfig_t cfg = ParsedCollConfig(&init);
+  AggResult r = AppendAllReduce(NCCL_CTA_POLICY_EFFICIENCY, &cfg);
+  EXPECT_FALSE(r.aggIsolate);
+  EXPECT_EQ(NCCL_CTA_POLICY_EFFICIENCY, r.CTAPolicy);
 }

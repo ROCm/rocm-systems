@@ -35,8 +35,8 @@ bool ncclCollConfigNeedAggIsolate(const ncclCollConfig_t* config) {
   // algorithm selection need aggregation isolation so that selection does not spill to other collectives in the group.
   if (ncclCollConfigHasAlgSelection(config)) return true;
   if (ncclCollConfigGetLaunchCompletionEvent(config) != nullptr) return true;
-  // CTAPolicy is resolved in place (env > per-call > comm) before this runs, so its isolation is
-  // decided by the caller comparing the resolved value against the comm default.
+  // CTAPolicy is not looked at here: its isolation is decided by the caller, which resolves it
+  // (env > per-call > comm) and compares the result against the comm default.
   return false;
 }
 
