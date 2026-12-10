@@ -1,7 +1,7 @@
 # Performance benchmark recipes
 
-The [corpus suite TOML](https://github.com/ROCm/rocjitsu-test-corpus/tree/c9932c00077c7c15fb540e0872e9ea70b0590ae4/benchmarks/suites)
-at revision `c9932c00077c7c15fb540e0872e9ea70b0590ae4` is the source of truth, pinned by the
+The [corpus suite TOML](https://github.com/ROCm/rocjitsu-test-corpus/tree/a4db94785784d7303ef0554db743863dceb5ac7d/benchmarks/suites)
+at revision `a4db94785784d7303ef0554db743863dceb5ac7d` is the source of truth, pinned by the
 [benchmark workflow](../../../../../.github/workflows/rocjitsu-benchmarks.yml).
 Update this reference when changing that pin or any recipe.
 
@@ -70,20 +70,15 @@ The v1 CDNA selections remain unchanged. Full-Tensile FP16 WMMA is not included.
 | llama.cpp | Q4_0 decode matrix-vector product<br>`llama.matvec_q4_4096x32768` | Q4_0 weight decoding, Q8_1 activation packing and single-RHS dot products. | - Default<br>- Single | - Default<br>- Single |
 | llama.cpp | Q8_0 embedding gather<br>`llama.gather_q8_4096x1024x4096` | Indexed embedding reads and Q8_0 dequantization; repeated and dispersed indices. | - Default | - Default |
 
-## performance-v3 — v2 + race-detector plugin additions
+## performance-v3
 
-[performance-v3.toml](https://github.com/ROCm/rocjitsu-test-corpus/blob/c9932c00077c7c15fb540e0872e9ea70b0590ae4/benchmarks/suites/performance-v3.toml)
-preserves all **66 v2 target/policy combinations** unchanged and enables the
-`race` plugin (`wait_checking = "on"`, `require_all_plugins = true`) on **4
-selected `default`-policy cells** via per-case `plugin_profile_overrides`,
-giving **70 enabled combinations** total.
+[performance-v3.toml](https://github.com/ROCm/rocjitsu-test-corpus/blob/a4db94785784d7303ef0554db743863dceb5ac7d/benchmarks/suites/performance-v3.toml)
+is v2 plus four `default`-policy copies of v2 cases that run with the race
+plugin, in the `Race Detector` suite. Their IDs add `.race`.
 
-**The table below shows only the additions**, emitted under suite
-`Race Detector` with `.race`-suffixed case IDs and `plugin_profile = "race"`.
-
-| Benchmark suite | Workload | Target | Thread policy |
-| --- | --- | --- | --- |
-| Race Detector | BF16 Stream-K 4096x4096x4096 (race detector)<br>`tensile.bf16_streamk_4096x4096x4096.race` | `gfx950` | Default |
-| Race Detector | FP16 persistent matmul (race detector)<br>`triton.persistent_1024x4096x4096.race` | `gfx1250` | Default |
-| Race Detector | BF16 subtile 4096x4096x4096 (race detector)<br>`tensile.bf16_subtile_4096x4096x4096.race` | `gfx1250` | Default |
-| Race Detector | FP32 VALU GEMM (race detector)<br>`full_tensile.valu_3072x2048x1024.race` | `gfx1201` | Default |
+| Workload | Target |
+| --- | --- |
+| BF16 Stream-K 4096x4096x4096, race detector<br>`tensile.bf16_streamk_4096x4096x4096.race` | `gfx950` |
+| BF16 subtile 4096x4096x4096, race detector<br>`tensile.bf16_subtile_4096x4096x4096.race` | `gfx1250` |
+| FP16 persistent matmul, race detector<br>`triton.persistent_1024x4096x4096.race` | `gfx1250` |
+| FP32 VALU GEMM, race detector<br>`full_tensile.valu_3072x2048x1024.race` | `gfx1201` |
