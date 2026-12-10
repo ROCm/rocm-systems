@@ -305,6 +305,7 @@ if(BUILD_TESTS)
     LaunchCompletionEventTests.cpp
     NonBlockingTests.cpp
     NonuniformHostLayoutTests.cpp
+    PeerExit_test.cpp
     RasClientHelpersTests.cpp
     RasDiagnosticsTests.cpp
     RasJsonTests.cpp
