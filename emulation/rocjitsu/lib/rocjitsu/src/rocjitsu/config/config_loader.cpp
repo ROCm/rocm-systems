@@ -45,6 +45,7 @@
 #include <regex>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -1515,7 +1516,21 @@ struct ExecutionTopology {
   uint32_t dispatch_capacity = 1;
 };
 
+/// Whether the loader builds a component of @p type as a WGP, whose compute
+/// units for_each_shader_engine_compute_unit() numbers in its shader engine.
+bool builds_workgroup_processor(std::string_view type, rocjitsu::IsaFamily arch) {
+  const FactoryMap &fmap = factories(BuildMode::Validate);
+  const auto it = fmap.find(std::string(type));
+  if (it == fmap.end()) {
+    return false;
+  }
+  auto probe =
+      it->second("probe", {}, simdojo::ExecMode::FUNCTIONAL, arch, {}, nullptr, {}, {}, {});
+  return !probe.failed() && dynamic_cast<amdgpu::WorkgroupProcessor *>(probe.value().get());
+}
+
 util::FailureOr<ExecutionTopology> execution_topology(const fb::ComponentDef *root,
+                                                      rocjitsu::IsaFamily arch,
                                                       util::DiagnosticEmitter emit_error) {
   auto type = [](const fb::ComponentDef *c) -> std::string_view {
     return c->type() ? c->type()->string_view() : "composite";
@@ -1534,10 +1549,16 @@ util::FailureOr<ExecutionTopology> execution_topology(const fb::ComponentDef *ro
     }
     return names.value().size();
   };
+  std::unordered_map<std::string_view, bool> wgp_types;
+  auto is_wgp = [&](std::string_view member_type) {
+    auto [it, inserted] = wgp_types.try_emplace(member_type, false);
+    if (inserted) {
+      it->second = builds_workgroup_processor(member_type, arch);
+    }
+    return it->second;
+  };
   // A shader engine's compute units, directly or in its WGPs, as
-  // for_each_shader_engine_compute_unit() numbers them. Any component type can
-  // declare a WGP, so this counts the compute units of every group below the
-  // shader engine; dispatch capacity is a bound on demand.
+  // for_each_shader_engine_compute_unit() numbers them.
   auto shader_engine_cus = [&](const fb::ComponentDef *se) -> util::FailureOr<uint64_t> {
     uint64_t cus = 0;
     if (!se->children()) {
@@ -1550,7 +1571,7 @@ util::FailureOr<ExecutionTopology> execution_topology(const fb::ComponentDef *ro
       }
       if (type(member) == "compute_unit") {
         cus += member_count.value();
-      } else if (member->children()) {
+      } else if (member->children() && is_wgp(type(member))) {
         for (auto *cu : *member->children()) {
           if (type(cu) == "compute_unit") {
             auto cu_count = count(cu);
@@ -1664,7 +1685,7 @@ execution_thread_settings(const fb::SimulationConfig *config, uint32_t gpus,
   if (settings.arch == rocjitsu::IsaFamily::Invalid) {
     return emit_error.emit() << "Invalid vm.arch for thread allocation";
   }
-  auto topology = execution_topology(config->topology()->root(), emit_error);
+  auto topology = execution_topology(config->topology()->root(), settings.arch, emit_error);
   if (topology.failed()) {
     return util::Result::failure();
   }
@@ -2119,8 +2140,11 @@ load_node_device_identity_from_string(const std::string &json, const std::string
           return util::Result::failure();
         }
         const SystemNode &node = *selection.value();
+        const rocjitsu::IsaFamily arch = config->vm() && config->vm()->arch()
+                                             ? parse_arch(config->vm()->arch()->str())
+                                             : rocjitsu::IsaFamily::Invalid;
         auto topology = execution_topology(
-            config->topology() ? config->topology()->root() : nullptr, emit_error);
+            config->topology() ? config->topology()->root() : nullptr, arch, emit_error);
         if (topology.failed()) {
           return util::Result::failure();
         }

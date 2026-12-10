@@ -9942,6 +9942,34 @@ TEST(ConfigLoaderTest, WgpComputeUnitsCountTowardDispatchCapacity) {
   EXPECT_EQ(applied[1], applied[0]);
 }
 
+TEST(ConfigLoaderTest, ComputeUnitsOutsideAWgpDoNotCountTowardDispatchCapacity) {
+  // The CP dispatches only to a shader engine's direct compute units and those
+  // of its WGPs, so three compute units in an ordinary group add no capacity.
+  const std::string xcd_children = R"(
+      {"name":"l2","type":"l2_cache"},
+      {"name":"cp","type":"command_processor"},
+      {"name":"se0","type":"shader_engine","children":[)" +
+                                   wgp_test_cu("cu0") +
+                                   R"(,{"name":"group","type":"composite","children":[)" +
+                                   wgp_test_cu("cu[1:4]") + "]}]}";
+  const std::string json =
+      R"({"config_version":1,"cpu_thread_budget":2,
+      "thread_allocations":[{"num_threads":2,"cpu_dispatch_threads":4}],
+      "vm":{"arch":"rdna4"},
+      "topology":{"root":{"name":"soc","type":"soc","children":[
+        {"name":"vram","type":"gpu_memory"},
+        {"name":"xcd[0:2]","type":"xcd","children":[)" +
+      xcd_children + "]}]}}}";
+  util::StringDiagnostic diagnostic;
+  const auto settings = config::load_execution_thread_settings_from_string(json, kEmbeddedSchema,
+                                                                           diagnostic.emitter());
+  ASSERT_TRUE(settings.succeeded()) << diagnostic.message();
+  EXPECT_EQ(settings.value().dispatch_capacities, std::vector<uint32_t>{1});
+  config::ExecutionThreadAllocation allocation;
+  ASSERT_TRUE(test::resolve_valid_execution_threads(allocation, settings.value(), 8));
+  EXPECT_EQ(allocation.engines, 2u);
+}
+
 TEST(ConfigLoaderTest, WgpsThatContradictHwId1LeaveShaderArrayWidthUnknown) {
   // One four-CU shader array: HW_ID1 reports WGP_ID 0 for its CUs 0 and 1 and
   // WGP_ID 1 for CUs 2 and 3. WGPs declared otherwise leave the shader-array
