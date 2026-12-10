@@ -27,11 +27,7 @@
 #include <utility>
 
 using namespace hipFile;
-using ::testing::_;
-using ::testing::InSequence;
-using ::testing::NiceMock;
-using ::testing::Return;
-using ::testing::Throw;
+using namespace testing;
 
 HIPFILE_WARN_NO_GLOBAL_CTOR_OFF
 
@@ -40,7 +36,7 @@ namespace {
 hipStream_t
 nonnull_stream()
 {
-    return reinterpret_cast<hipStream_t>(0x1);
+    return reinterpret_cast<hipStream_t>(0x1000);
 }
 
 // A dedicated pool that runs each task inline, so the real AsyncMonitor can be driven without threads.
@@ -170,6 +166,16 @@ TEST_F(AsyncTest, PerThreadStreamRunsSynchronously)
     EXPECT_EQ(bytes, 512);
 }
 
+TEST_F(AsyncTest, LegacyStreamRunsSynchronously)
+{
+    configure(hipStreamLegacy, false);
+    EXPECT_CALL(mhip, hipStreamSynchronize(hipStreamLegacy));
+    EXPECT_CALL(mhip, hipLaunchHostFunc).Times(0);
+    EXPECT_CALL(*backend, io).WillOnce(Return(512));
+    enqueue();
+    EXPECT_EQ(bytes, 512);
+}
+
 TEST_F(AsyncTest, GatedStreamDispatchesThenArmsWait)
 {
     {
@@ -271,14 +277,7 @@ TEST_F(AsyncTest, HostBufferIsNotSupported)
     EXPECT_CALL(*stream, nextSignalTarget).Times(0);
     EXPECT_CALL(mhip, hipLaunchHostFunc).Times(0);
 
-    try {
-        enqueue();
-        FAIL() << "enqueueAsync accepted a host buffer";
-    }
-    catch (const hipFileError_t &e) {
-        EXPECT_EQ(e.err, hipFileAsyncNotSupported);
-        EXPECT_EQ(e.hip_drv_err, hipSuccess);
-    }
+    EXPECT_THROW(enqueue(), AsyncHostBufferNotSupported);
 }
 
 TEST_F(AsyncTest, DispatchBlockingOpWaitsForIo)

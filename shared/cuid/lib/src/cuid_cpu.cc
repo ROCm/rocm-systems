@@ -66,7 +66,7 @@ bool get_cpuid_info(uint16_t& vendor_id, uint16_t& family, uint16_t& model, uint
   uint32_t ext_model = (eax >> 16) & 0x0F;   // Bits 16-19: Extended Model
   uint32_t ext_family = (eax >> 20) & 0xFF;  // Bits 20-27: Extended Family
 
-  // Calculate DisplayFamily and DisplayModel per AMD/Intel spec
+  // Calculate DisplayFamily and DisplayModel
   if (base_family == 0x0F) {
     family = static_cast<uint16_t>(base_family + ext_family);
   } else {

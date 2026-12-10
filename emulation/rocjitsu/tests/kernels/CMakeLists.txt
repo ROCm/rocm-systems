@@ -33,7 +33,7 @@ endif()
 
 message(STATUS "Using device compiler: ${AMDCXX}")
 
-set(KERNEL_OUTPUT_DIR ${CMAKE_BINARY_DIR}/kernels)
+set(KERNEL_OUTPUT_DIR ${PROJECT_BINARY_DIR}/kernels)
 file(MAKE_DIRECTORY ${KERNEL_OUTPUT_DIR})
 
 include(rj_add_device_kernel)

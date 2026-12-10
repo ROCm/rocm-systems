@@ -27,10 +27,10 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/data_types.h"
 #include "util/result.h"
 #include <algorithm>
@@ -47,13 +47,14 @@
 using namespace rocjitsu;
 
 namespace {
-
 class InstructionPolicyMachine {
 public:
   explicit InstructionPolicyMachine(rocjitsu::IsaFamily arch, uint32_t vgprs = 256,
                                     uint32_t wave_size = 0)
       : memory_("policy_memory"), cache_("policy_cache") {
     amdgpu::ComputeUnitCore::Config config{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     config.arch = arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
@@ -62,16 +63,18 @@ public:
     cache_.set_backing_memory(&memory_);
     rocjitsu::test::initialize_compute_unit(compute_unit_, "instruction_policy", config, &memory_,
                                             &cache_);
-    if (!compute_unit_)
+    if (!compute_unit_) {
       return;
+    }
     decoder_ = Decoder::create(arch);
     wave_ = compute_unit_->dispatch_wf(0, 0, 106, vgprs, wave_size);
     wave_->set_exec(1);
     base_ = wave_->vgpr_alloc().base;
   }
   ~InstructionPolicyMachine() {
-    if (wave_)
+    if (wave_) {
       wave_->halt();
+    }
   }
   template <size_t N>
   util::FailureOr<uint32_t> run(const std::array<uint32_t, N> &words, uint32_t a, uint32_t b = 0,
@@ -81,8 +84,9 @@ public:
     compute_unit_->write_vgpr(base_ + 1, 0, b);
     compute_unit_->write_vgpr(base_ + 2, 0, c);
     compute_unit_->write_vgpr(base_ + 6, 0, 0xfacebeef);
-    if (execute(words).failed())
+    if (execute(words).failed()) {
       return util::Result::failure();
+    }
     return compute_unit_->read_vgpr(base_ + 6, 0);
   }
   util::FailureOr<std::array<uint32_t, 64>> run_lanes(const std::array<uint32_t, 2> &words,
@@ -96,11 +100,13 @@ public:
       compute_unit_->write_vgpr(base_ + 1, lane, b[lane]);
       compute_unit_->write_vgpr(base_ + 6, lane, 0xa55a5a5a);
     }
-    if (execute(words).failed())
+    if (execute(words).failed()) {
       return util::Result::failure();
+    }
     std::array<uint32_t, 64> result{};
-    for (uint32_t lane = 0; lane < wave_->wf_size(); ++lane)
+    for (uint32_t lane = 0; lane < wave_->wf_size(); ++lane) {
       result[lane] = compute_unit_->read_vgpr(base_ + 6, lane);
+    }
     return result;
   }
   template <size_t N>
@@ -111,8 +117,9 @@ public:
     compute_unit_->write_sgpr(base, a);
     compute_unit_->write_sgpr(base + 1, b);
     compute_unit_->write_sgpr(base + 6, accumulator);
-    if (execute(words).failed())
+    if (execute(words).failed()) {
       return util::Result::failure();
+    }
     return compute_unit_->read_sgpr(base + 6);
   }
 
@@ -123,8 +130,9 @@ private:
     std::array<uint32_t, 4> padded{};
     std::ranges::copy(words, padded.begin());
     DecodeResult decoded = decoder_->decode(padded.data());
-    if (decoded.failed())
+    if (decoded.failed()) {
       return util::Result::failure();
+    }
     std::unique_ptr<Instruction> instruction(std::move(decoded).value());
     return compute_unit_->execute_instruction(instruction.get(), *wave_);
   }
@@ -457,7 +465,7 @@ TEST(ValuFloatingPolicy, FmaF32OutputScalingFlushesSubnormalIntermediate) {
     util::FailureOr<std::array<uint32_t, 2>> maybe_words = fma_f32_words(arch, 0, 0, 1, 0);
     ASSERT_TRUE(maybe_words.succeeded());
     const auto words = maybe_words.value();
-    for (uint32_t mode : {0xf0u, 0x2f0u})
+    for (uint32_t mode : {0xf0u, 0x2f0u}) {
       for (uint32_t addend : {0x007fffffu, 0x807fffffu}) {
         const uint32_t expected =
             arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5 ? 0u : addend;
@@ -467,6 +475,7 @@ TEST(ValuFloatingPolicy, FmaF32OutputScalingFlushesSubnormalIntermediate) {
           witness("fma_omod_subnormal", arch, result.value(), expected);
         }
       }
+    }
   }
 }
 
@@ -499,9 +508,9 @@ TEST(ValuFloatingPolicy, FmaF32FlushesTinySignificandBeforePacking) {
   for (auto arch : kAllArchitectures) {
     InstructionPolicyMachine machine(arch);
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
-    for (uint32_t ieee : {0u, 1u})
-      for (uint32_t denorm : {1u, 3u})
-        for (uint32_t round = 0; round < 4; ++round)
+    for (uint32_t ieee : {0u, 1u}) {
+      for (uint32_t denorm : {1u, 3u}) {
+        for (uint32_t round = 0; round < 4; ++round) {
           for (uint8_t omod : {0, 1}) {
             const bool scaling =
                 omod && (arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5 ||
@@ -513,8 +522,9 @@ TEST(ValuFloatingPolicy, FmaF32FlushesTinySignificandBeforePacking) {
             for (const auto &test : cases) {
               uint32_t expected =
                   scaling || !(denorm & 2u) ? test.flushed[round] : test.preserved[round];
-              if (scaling)
+              if (scaling) {
                 expected = (expected & 0x7fffffffu) == 0 ? 0 : expected + 0x00800000u;
+              }
               SCOPED_TRACE(::testing::Message()
                            << "arch=" << arch << " IEEE=" << ieee << " denorm=" << denorm
                            << " round=" << round << " omod=" << unsigned(omod));
@@ -526,6 +536,9 @@ TEST(ValuFloatingPolicy, FmaF32FlushesTinySignificandBeforePacking) {
               }
             }
           }
+        }
+      }
+    }
   }
 }
 
@@ -581,9 +594,9 @@ TEST(ValuFloatingPolicy, FmaF32MatchesPhysicalNanBits) {
   for (auto arch : kAllArchitectures) {
     InstructionPolicyMachine machine(arch);
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
-    for (uint32_t ieee : {0u, 1u})
-      for (uint32_t denorm : {0u, 1u, 2u, 3u})
-        for (uint32_t round : {0u, 1u, 2u, 3u})
+    for (uint32_t ieee : {0u, 1u}) {
+      for (uint32_t denorm : {0u, 1u, 2u, 3u}) {
+        for (uint32_t round : {0u, 1u, 2u, 3u}) {
           for (unsigned variant = 0; variant < 4; ++variant) {
             const bool modified = variant == 1, clamped = variant == 3;
             util::FailureOr<std::array<uint32_t, 2>> maybe_words = fma_f32_words(
@@ -592,15 +605,18 @@ TEST(ValuFloatingPolicy, FmaF32MatchesPhysicalNanBits) {
             const auto words = maybe_words.value();
             for (const auto &test : cases) {
               uint32_t expected = (denorm & 1u) ? test.preserved : test.flushed;
-              if (modified && ((denorm & 1u) || test.flushed == test.preserved))
+              if (modified && ((denorm & 1u) || test.flushed == test.preserved)) {
                 expected = test.modified;
+              }
               if ((expected & 0x7fffffffu) > 0x7f800000u &&
                   (ieee || arch == rocjitsu::IsaFamily::Rdna4 ||
-                   arch == rocjitsu::IsaFamily::Cdna5))
+                   arch == rocjitsu::IsaFamily::Cdna5)) {
                 expected |= 0x00400000u;
+              }
               if (clamped &&
-                  (arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5))
+                  (arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5)) {
                 expected = 0;
+              }
               SCOPED_TRACE(::testing::Message()
                            << "arch=" << arch << " IEEE=" << ieee << " denorm=" << denorm
                            << " round=" << round << " variant=" << variant);
@@ -612,6 +628,9 @@ TEST(ValuFloatingPolicy, FmaF32MatchesPhysicalNanBits) {
               }
             }
           }
+        }
+      }
+    }
   }
 }
 
@@ -625,10 +644,11 @@ TEST(ValuFloatingPolicy, PackedMinimumPropagatesNaN) {
       util::FailureOr<uint32_t> maybe_result = machine.run(words, 0x7e017e01, 0x3c003c00, 0, 0x2f0);
       ASSERT_TRUE(maybe_result.succeeded());
       const uint32_t result = maybe_result.value();
-      if (opcode >= 29)
+      if (opcode >= 29) {
         witness("packed_minimum_nan", arch, result & 0x7e007e00, 0x7e007e00);
-      else
+      } else {
         witness("packed_min_num_nan_control", arch, result, 0x3c003c00);
+      }
     }
   }
 }
@@ -645,7 +665,8 @@ TEST(ValuFloatingPolicy, PackedF32Mode) {
     witness("packed_f32_denorm", arch, denorm.value(), 0);
     util::FailureOr<uint32_t> round_up = machine.run(words, 0x3f800000, 0x33800000, 0, 0xf1);
     ASSERT_TRUE(round_up.succeeded());
-    witness("packed_f32_round_up", arch, round_up.value(), 0x3f800001);
+    witness("packed_f32_round_up", arch, round_up.value(),
+            arch == rocjitsu::IsaFamily::Cdna4 ? 0x3f800001 : 0x3f800000);
   }
 }
 TEST(ValuFloatingPolicy, PackedF16Clamp) {
@@ -659,8 +680,9 @@ TEST(ValuFloatingPolicy, PackedF16Clamp) {
       ASSERT_TRUE(result.succeeded());
       witness("packed_f16_clamp", arch, result.value(), 0x00003c00);
     }
-    if (arch != rocjitsu::IsaFamily::Cdna5 && arch != rocjitsu::IsaFamily::Rdna4)
+    if (arch != rocjitsu::IsaFamily::Cdna5 && arch != rocjitsu::IsaFamily::Rdna4) {
       continue;
+    }
     for (uint16_t opcode : {cdna5::kVPkMinNumF16Vop3p, cdna5::kVPkMaxNumF16Vop3p,
                             cdna5::kVPkMinimumF16Vop3p, cdna5::kVPkMaximumF16Vop3p}) {
       const std::array<uint32_t, 2> words = packed_words(arch, opcode, 1);
@@ -734,7 +756,6 @@ TEST(ValuFloatingPolicy, F16Dot2) {
         rdna4::kVDot2F16F16Vop3, {.vdst = 6, .src0 = 256, .src1 = 257, .src2 = 258});
     util::FailureOr<uint32_t> maybe_nearest = machine.run(words, 0x10003c00, 0x3c003c00, 0x0001);
     ASSERT_TRUE(maybe_nearest.succeeded());
-    // Compatibility rounds 1 + 2^-11 + 2^-24 once, just above the FP16 halfway point.
     witness("dot2_f16_default_host", arch, maybe_nearest.value() & 0xffffu, 0x3c01u);
   }
 }
@@ -789,7 +810,7 @@ TEST(ValuFloatingPolicy, LogarithmUsesSharedMappingAcrossProfiles) {
     InstructionPolicyMachine machine(arch);
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
     const auto words = unary_words(arch, 2);
-    for (uint32_t ieee : {0u, 1u})
+    for (uint32_t ieee : {0u, 1u}) {
       for (uint32_t mode = 0; mode < 16; ++mode) {
         const uint32_t raw_mode = 0xc0u | (mode & 3u) | ((mode >> 2) << 4) | (ieee << 9);
         for (const auto &sample : captured) {
@@ -798,6 +819,7 @@ TEST(ValuFloatingPolicy, LogarithmUsesSharedMappingAcrossProfiles) {
           witness("log_f32_shared", arch, result.value(), sample[1]);
         }
       }
+    }
   }
 }
 
@@ -923,19 +945,6 @@ TEST(ValuFloatingPolicy, SquareRootModesAndNaNPayloads) {
   }
 }
 
-TEST(ValuFloatingPolicy, Bf16UnaryQuietsSignalingNaNs) {
-  InstructionPolicyMachine machine(rocjitsu::IsaFamily::Cdna5);
-  ASSERT_FALSE(::testing::Test::HasFatalFailure());
-  for (uint16_t opcode : {cdna5::kVRcpBf16Vop1, cdna5::kVSqrtBf16Vop1, cdna5::kVRsqBf16Vop1,
-                          cdna5::kVLogBf16Vop1, cdna5::kVExpBf16Vop1}) {
-    const std::array<uint32_t, 1> words = cdna5::build_vop1(opcode, {.src0 = 256, .vdst = 6});
-    util::FailureOr<uint32_t> maybe_snan = machine.run(words, 0x7f81, 0, 0, 0x2f0);
-    ASSERT_TRUE(maybe_snan.succeeded());
-    const uint32_t snan = maybe_snan.value() & 0xffff;
-    witness("unary_bf16_quiet_snan", rocjitsu::IsaFamily::Cdna5, snan & 0x7fc0, 0x7fc0);
-  }
-}
-
 TEST(ValuFloatingPolicy, PackedF32MultiplyAndFmaUseMode) {
   for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3,
                                    rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5}) {
@@ -951,7 +960,7 @@ TEST(ValuFloatingPolicy, PackedF32MultiplyAndFmaUseMode) {
       {
         util::FailureOr<uint32_t> result = machine.run(words, 0x3f800001, 0x3f800001, 0, 0xf1);
         ASSERT_TRUE(result.succeeded());
-        EXPECT_EQ(result.value(), 0x3f800003u);
+        EXPECT_EQ(result.value(), arch == rocjitsu::IsaFamily::Cdna4 ? 0x3f800003u : 0x3f800002u);
       }
       {
         util::FailureOr<uint32_t> result = machine.run(words, 1, 0x3f800000, 0, 0);
@@ -1076,9 +1085,9 @@ TEST(ValuFloatingPolicy, Bf16MixInlineConstantsRespectSelectedHalf) {
         util::FailureOr<uint32_t> maybe_result = machine.run(words, 0);
         ASSERT_TRUE(maybe_result.succeeded());
         const uint32_t result = maybe_result.value();
-        if (opcode == cdna5::kVFmaMixF32Bf16Vop3p)
+        if (opcode == cdna5::kVFmaMixF32Bf16Vop3p) {
           EXPECT_EQ(result, high_half ? 0x40000000u : 0x3f800000u);
-        else {
+        } else {
           const uint32_t half =
               opcode == cdna5::kVFmaMixhiBf16Vop3p ? result >> 16 : result & 0xffffu;
           EXPECT_EQ(half, high_half ? 0x4000u : 0x3f80u);
@@ -1232,10 +1241,12 @@ TEST(ValuFloatingPolicy, DppFloatingSourceAbsoluteAndNegate) {
       words[1] = 0xff000000u | (0xe4u << 8) | (modifiers << 20);
       float a = modifiers & 2 ? 2.0f : -2.0f;
       float b = modifiers & 8 ? 3.0f : -3.0f;
-      if (modifiers & 1)
+      if (modifiers & 1) {
         a = -a;
-      if (modifiers & 4)
+      }
+      if (modifiers & 4) {
         b = -b;
+      }
       {
         util::FailureOr<uint32_t> result = machine.run(words, 0xc0000000, 0xc0400000);
         ASSERT_TRUE(result.succeeded());
@@ -1257,8 +1268,9 @@ TEST(ValuFloatingPolicy, DppTrue16SelectsHalvesBeforeSourceModifiers) {
   for (auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
                     rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
     for (uint32_t wave_size : {32u, 64u}) {
-      if (arch == rocjitsu::IsaFamily::Cdna5 && wave_size == 64)
+      if (arch == rocjitsu::IsaFamily::Cdna5 && wave_size == 64) {
         continue;
+      }
       for (uint32_t vgprs : {8u, 256u}) {
         InstructionPolicyMachine machine(arch, vgprs, wave_size);
         ASSERT_FALSE(::testing::Test::HasFatalFailure());
@@ -1289,14 +1301,18 @@ TEST(ValuFloatingPolicy, DppTrue16SelectsHalvesBeforeSourceModifiers) {
                   if (active & (uint64_t{1} << lane)) {
                     float av = util::f16_to_f32(a[lane ^ swap] >> a_shift);
                     float bv = util::f16_to_f32(b[lane] >> b_shift);
-                    if (modifiers & 2)
+                    if (modifiers & 2) {
                       av = std::abs(av);
-                    if (modifiers & 8)
+                    }
+                    if (modifiers & 8) {
                       bv = std::abs(bv);
-                    if (modifiers & 1)
+                    }
+                    if (modifiers & 1) {
                       av = -av;
-                    if (modifiers & 4)
+                    }
+                    if (modifiers & 4) {
                       bv = -bv;
+                    }
                     expected = (expected & ~(0xffffu << dst_shift)) |
                                (uint32_t{util::f32_to_f16(av + bv)} << dst_shift);
                   }

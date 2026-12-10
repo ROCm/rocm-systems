@@ -65,7 +65,7 @@ extern "C" {
 //! links from C, and installs amdcuid.pc.
 #define AMDCUID_LIB_VERSION_MINOR 3
 
-//! Patch version should be updated for each bug fix or non-API change
+//! Patch version should be updated for each fix or non-API change
 //!
 //! 2.1.1: every caller and container gets the same components: one unreadable
 //! file leaves out only its component, a host VF is told by its physfn link,
@@ -80,7 +80,7 @@ extern "C" {
  * Major version should be changed for every header change that breaks ABI such
  * as adding/deleting APIs, changing names, fields of structures, etc. Minor
  * version should be updated for each API change, but without changing headers.
- * Patch version should be updated for each bug fix or non-API change.
+ * Patch version should be updated for each fix or non-API change.
  *
  * @param[out] major Pointer to store the major version number.
  * @param[out] minor Pointer to store the minor version number.

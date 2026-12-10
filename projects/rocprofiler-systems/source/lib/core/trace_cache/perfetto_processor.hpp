@@ -5,6 +5,7 @@
 
 #include "agent_manager.hpp"
 #include "config.hpp"
+#include "core/perfetto/emitter.hpp"
 #include "core/perfetto/fwd.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
 #include "core/trace_cache/sample_processor_interface.hpp"
@@ -21,24 +22,13 @@
 
 namespace rocprofsys
 {
-class track_registry;
-
 namespace trace_cache
 {
-struct pmc_track_info
-{
-    const char*                        default_units;
-    std::function<bool(std::uint64_t)> exists_fn;
-    std::function<void(std::uint64_t, const std::string&, const std::string&)> emplace_fn;
-    std::function<void(std::uint64_t, std::uint64_t, std::uint64_t, double)>   trace_fn;
-};
-
 class perfetto_processor_t : public sample_processor_interface
 {
 public:
     perfetto_processor_t(const std::shared_ptr<metadata_registry>& metadata,
-                         const std::shared_ptr<agent_manager>& agent_mngr, pid_t pid,
-                         pid_t ppid, rocprofsys::track_registry& tracks);
+                         const std::shared_ptr<agent_manager>& agent_mngr, pid_t pid);
 
     void prepare_for_processing() override;
     // Cached-mode drain runs at cache_manager scope (engine.stop());
@@ -61,9 +51,8 @@ public:
     void handle(const kfd_sample& sample) override;
 
 private:
-    // Returns a cached ::perfetto::Track for the given (category, args...) key,
-    // calling get_perfetto_track only on the first encounter to avoid the global
-    // mutex on every event in high-frequency handle() paths.
+    // Returns the ::perfetto::Track for the given (category, args...) key; the
+    // descriptor is announced only on the first encounter.
     template <typename CategoryT, typename FuncT, typename... Args>
     ::perfetto::Track get_or_create_track(CategoryT, FuncT&& desc_gen, Args&&... args);
 
@@ -79,17 +68,16 @@ private:
     void handle_kfd_page_fault(const kfd_sample& sample);
     void handle_kfd_page_migrate(const kfd_sample& sample);
 
-    metadata_registry&          m_metadata;
-    std::uint64_t               m_process_id;
-    agent_manager&              m_agent_manager;
-    bool                        m_use_annotations{ false };
-    bool                        m_default_group_by_queue{ true };
-    rocprofsys::track_registry& m_tracks;
+    metadata_registry& m_metadata;
+    std::uint64_t      m_process_id;
+    agent_manager&     m_agent_manager;
+    bool               m_use_annotations{ false };
+    bool               m_default_group_by_queue{ true };
 
     // Each perfetto_processor_t instance is owned by a single consumer thread
     // for its entire lifetime (see process_buffered_storage in cache_manager.cpp).
     // No synchronization is required for instance-local state below.
-    std::unordered_map<std::uint64_t, ::perfetto::Track>       m_track_cache;
+    core::perfetto::track_names_t                              m_track_names;
     std::unordered_map<std::uint64_t, ::perfetto::ThreadTrack> m_thread_track_cache;
     std::unordered_map<std::uint32_t, agent_type>              m_kfd_node_type_cache;
     // KFD node_id -> per-type GPU index matching kfd_sample.device_id.

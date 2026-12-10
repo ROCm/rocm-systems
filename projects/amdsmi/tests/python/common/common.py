@@ -20,12 +20,14 @@ Imported by every functional/unit leaf test and by all three runners
 (integration_test.py, cli_unit_test.py, unit_tests.py).
 """
 
+import collections
 import contextlib
 import fnmatch
 import importlib.util
 import inspect
 import io
 import json
+import operator
 import os
 import pathlib
 import sys
@@ -404,6 +406,60 @@ ERROR_MAP = {str(member.value): f"AMDSMI_STATUS_{member.name}" for member in amd
 VERBOSITY_QUIET = 0  # -q / --quiet
 VERBOSITY_NORMAL = 1  # default (dot-per-test)
 VERBOSITY_VERBOSE = 2  # -v / --verbose (per-test result lines)
+
+
+# CPU settings that CPU write tests change, in restore order. Each entry reads and
+# writes one handle; amdsmi is looked up at call time so unit tests can patch it.
+# supported(cpu) limits an entry to some CPUs; same(saved, now) defaults to ==.
+CpuStateEntry = collections.namedtuple("CpuStateEntry", "name scope read restore supported same")
+CpuStateEntry.__new__.__defaults__ = (None, None)
+
+
+def _is_family_1ah_model_50h_5fh(cpu):
+    return cpu is not None and cpu[0] == 0x1A and 0x50 <= cpu[1] <= 0x5F
+
+
+def _same_pwr_efficiency_mode(saved, now):
+    # util and ppt_limit only apply to modes 4 and 5.
+    return saved == now if saved[0] in (4, 5) else saved[0] == now[0]
+
+
+def _read_lclk_dpm_level(handle):
+    level = amdsmi.amdsmi_get_cpu_socket_lclk_dpm_level(handle, 0)
+    return (level["nbio_min_dpm_level"], level["nbio_max_dpm_level"])
+
+
+CPU_STATE_ENTRIES = (
+    # Other CPUs echo the request on read-back, which decodes as mode 0.
+    CpuStateEntry(
+        "pwr_efficiency_mode",
+        "socket",
+        lambda h: amdsmi.amdsmi_get_cpu_pwr_efficiency_mode(h),
+        lambda h, v: amdsmi.amdsmi_set_cpu_pwr_efficiency_mode(h, *v),
+        supported=_is_family_1ah_model_50h_5fh,
+        same=_same_pwr_efficiency_mode,
+    ),
+    CpuStateEntry(
+        "socket_power_cap",
+        "socket",
+        lambda h: amdsmi.amdsmi_get_cpu_socket_power_cap(h),
+        lambda h, v: amdsmi.amdsmi_set_cpu_socket_power_cap(h, v),
+    ),
+    # NBIO 0 only: the tests write no other, and amd-smi cannot count NBIOs.
+    CpuStateEntry(
+        "lclk_dpm_level",
+        "socket",
+        _read_lclk_dpm_level,
+        lambda h, v: amdsmi.amdsmi_set_cpu_socket_lclk_dpm_level(h, 0, *v),
+    ),
+    # Last, so per-core limits override any socket-wide boost limit.
+    CpuStateEntry(
+        "core_boostlimit",
+        "core",
+        lambda h: amdsmi.amdsmi_get_cpu_core_boostlimit(h),
+        lambda h, v: amdsmi.amdsmi_set_cpu_core_boostlimit(h, v),
+    ),
+)
 
 
 def build_type_lists():
@@ -1314,6 +1370,9 @@ class Common:
         self.ANY_FAIL = "ANY_FAIL"
         # Non-None only inside status_sweep(), see expect_status.
         self._status_failures = None
+        # Snapshot and failures owned by save_cpu_state()/restore_cpu_state().
+        self._cpu_state = []
+        self._cpu_restore_failures = []
 
         # Tests marked with either of these flags will be skipped
         # and need to be implemented later.
@@ -1535,6 +1594,8 @@ class Common:
         common.error_map = ERROR_MAP
         common.verbose = verbose if verbosity is None else verbosity
         common._status_failures = None
+        common._cpu_state = []
+        common._cpu_restore_failures = []
         return common
 
     # TODO(amdsmi_team): migrate the suite off check_ret, which tolerates NOT_SUPPORTED,
@@ -1848,6 +1909,93 @@ class Common:
         msg = "AMDSMI init failed for detected drivers"
         ret = self._init_with_flag(init_flag, msg)
         return (ret, init_flag)
+
+    def save_cpu_state(self, test):
+        """Snapshot CPU_STATE_ENTRIES before *test* writes CPU settings.
+
+        Settings that cannot be read are not saved. Registers a cleanup that fails
+        *test* if a setting does not return to its saved value.
+        """
+        self._cpu_state = []
+        test.addCleanup(self._report_cpu_restore)
+        try:
+            sockets = amdsmi.amdsmi_get_cpu_handles()["processor_handles"]
+        except amdsmi.AmdSmiException:
+            return
+        if not sockets:
+            return
+        try:
+            cores = amdsmi.amdsmi_get_cpucore_handles()
+        except amdsmi.AmdSmiException:
+            cores = []
+        try:
+            cpu = (amdsmi.amdsmi_get_cpu_family(), amdsmi.amdsmi_get_cpu_model())
+        except amdsmi.AmdSmiException:
+            cpu = None
+        handles = {"socket": sockets, "core": cores}
+        skipped = []
+        for entry in CPU_STATE_ENTRIES:
+            if entry.supported and not entry.supported(cpu):
+                skipped.append(f"{entry.name} (unsupported CPU)")
+                continue
+            for i, handle in enumerate(handles[entry.scope]):
+                label = f"{entry.scope} {i}"
+                try:
+                    self._cpu_state.append((entry, label, handle, entry.read(handle)))
+                except amdsmi.AmdSmiException as e:
+                    skipped.append(f"{entry.name} {label} ({self.get_error_code(e)[1]})")
+                except Exception as e:
+                    self._cpu_restore_failures.append(
+                        f"SAVE FAILED: {entry.name} {label} ({self._describe_cpu_error(e)})"
+                    )
+        if skipped and self.verbose == VERBOSITY_VERBOSE:
+            self.print("\tCPU state not saved: " + ", ".join(skipped))
+
+    def restore_cpu_state(self):
+        """Write back the saved settings that changed and check each by reading it.
+
+        Failures are collected, not raised, so tearDown still reaches
+        amdsmi_shut_down(); the cleanup from save_cpu_state() reports them.
+        """
+        saved, self._cpu_state = self._cpu_state, []
+        for entry, label, handle, value in saved:
+            failure = self._restore_cpu_item(entry, handle, value)
+            if failure:
+                self._cpu_restore_failures.append(
+                    f"RESTORE FAILED: {entry.name} {label} {failure}, expected {value}"
+                )
+
+    def _restore_cpu_item(self, entry, handle, value):
+        same = entry.same or operator.eq
+        with contextlib.suppress(Exception):
+            if same(value, entry.read(handle)):
+                return None
+        try:
+            entry.restore(handle, value)
+        except Exception as e:
+            return f"write failed ({self._describe_cpu_error(e)})"
+        try:
+            now = entry.read(handle)
+        except Exception as e:
+            return f"read-back failed ({self._describe_cpu_error(e)})"
+        return None if same(value, now) else f"is {now}"
+
+    def _describe_cpu_error(self, exc):
+        if isinstance(exc, amdsmi.AmdSmiException):
+            return self.get_error_code(exc)[1]
+        return f"{type(exc).__name__}: {exc}"
+
+    def _report_cpu_restore(self):
+        late = bool(self._cpu_state)
+        self.restore_cpu_state()
+        failures, self._cpu_restore_failures = self._cpu_restore_failures, []
+        if not failures:
+            return
+        if late:
+            failures.insert(0, "restore_cpu_state() did not run in tearDown; restored from cleanup")
+        if any(f.startswith("RESTORE FAILED") for f in failures):
+            failures.append("Put these CPU settings back by hand before running more tests.")
+        raise AssertionError("\n".join(failures))
 
     def Test_API(self, **kwargs):
         """

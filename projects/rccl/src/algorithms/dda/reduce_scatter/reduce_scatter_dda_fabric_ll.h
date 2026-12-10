@@ -1,10 +1,11 @@
 /*************************************************************************
  * Copyright (c) 2026, Advanced Micro Devices, Inc. All rights reserved.
  *
- * LL-protocol reduce-scatter device kernel for the DDA fabric path. Each 16-byte
- * line holds 8 bytes of payload and two 4-byte flags; the flags carry cross-rank
- * sync, so no GPU barrier is needed. Staging uses the DDA scratch
- * (comm->ddaScratch, reachable via comm->ddaPeerPtrsDev).
+ * LL-protocol reduce-scatter device kernel for the DDA fabric and single-node IPC
+ * paths. Each 16-byte line holds 8 bytes of payload and two 4-byte flags; the
+ * flags carry cross-rank sync, so no GPU barrier is needed. Staging uses the LL
+ * region (nccl_dda_detail::ddaLLRegion): the scratch on fabric; on IPC the top
+ * kDdaIpcLLRegionBytes of the scratch, peer-table entries [kDdaNranks, 2*kDdaNranks).
  *
  * Reduce-scatter combines the personalized scatter of all-to-all with the fold
  * of all-reduce: rank selfRank owns output shard selfRank, so recvbuff[i] =
@@ -31,8 +32,8 @@
 
 namespace dda::common {
 
-// Per-shard payload cap, enforced by eligibility. The slot stride is fixed so
-// every rank addresses the same geometry. One bank is nRanks slots with the
+// Per-shard payload cap, enforced by eligibility. All ranks derive one slot
+// stride (ddaLLRsSlotPkts). One bank is nRanks slots with the
 // 8B payload expanded to 16B: 8 MiB at 1 MiB/rank and 4 ranks.
 constexpr size_t kDdaLLRsMaxBytes = 1ULL*1024*1024;         // 1 MiB per-rank (= 4 MiB total at 4 ranks)
 constexpr size_t kDdaLLRsSlotStridePkts = kDdaLLRsMaxBytes / 8;   // 131072
@@ -40,6 +41,12 @@ constexpr size_t kDdaLLRsSlotStridePkts = kDdaLLRsMaxBytes / 8;   // 131072
 // Bytes in one bank: nRanks slots at the fixed stride.
 constexpr size_t ddaLLRsBankBytes(int nRanks) {
   return (size_t)nRanks * kDdaLLRsSlotStridePkts * sizeof(LLPacket16);
+}
+
+// Per-rank slot stride: the fixed one, or the bank's per-rank share when smaller (the 4 MiB IPC LL bank).
+constexpr size_t ddaLLRsSlotPkts(size_t bankSize, int nRanks) {
+  const size_t bankSlot = ddaLLPeerSlotPkts(bankSize, nRanks);
+  return bankSlot < kDdaLLRsSlotStridePkts ? bankSlot : kDdaLLRsSlotStridePkts;
 }
 
 // Packet offset of this epoch's bank. Odd epochs start at bankSize, where the
@@ -62,32 +69,39 @@ constexpr int kDdaLLRsRecvBatch = 4;
 // (sendbuff[selfRank]), polls its own scratch slot for each other rank (waiting
 // on the flag), and sums those into recvbuff. Flag polling provides cross-rank
 // ordering, so no GPU barrier is used. Scratch is double-buffered: bank = flag & 1.
-template <typename T, int NRANKS_CT>
+//
+// kInPlace: recvbuff is sendbuff's self chunk. The kernel then reads that chunk through recvbuff and only the peer
+// chunks, which nothing writes, through sendbuff, so __restrict__ on both pointers holds.
+template <typename T, int NRANKS_CT, bool kInPlace = false>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
-  __global__ void ddaReduceScatterFabricLL(T* const* __restrict__ peerScratch, // ddaPeerPtrsDev: nRanks scratch bases
+  __global__ void ddaReduceScatterFabricLL(T* const* __restrict__ peerScratch, // ddaLLRegion: nRanks LL region bases
                                            T* __restrict__ recvbuff, // local user output (recvcount elems)
                                            const T* __restrict__ sendbuff, // local user input (recvcount*nRanks)
                                            size_t recvcount, // per-rank shard element count
                                            int selfRank, int nRanksRt,
                                            uint32_t* __restrict__ epochDev, // per-block LL epoch cells
                                            int epochLen, // number of cells in epochDev
-                                           size_t bankSize, // scratch bank size (from host)
+                                           size_t bankSize, // LL bank size (ddaLLRegion)
                                            DdaKernelParams params) {
 
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;
   const size_t bytes = recvcount * sizeof(T);
   const size_t nPk = bytes >> 3; // 8 payload bytes per packet
-  const size_t slot = kDdaLLRsSlotStridePkts;
+  const size_t slot = ddaLLRsSlotPkts(bankSize, nRanks);
   const size_t chunkWords = nPk * 2; // uint32 words per shard chunk
 
 #if (defined(__gfx1250__) || defined(__gfx1250_strict__)) && __has_builtin(__builtin_amdgcn_global_prefetch)
   // Prefetch the send chunks into L2 before the epoch barrier, one 128B line per 16 lanes; th 1 walks page tables.
   if ((threadIdx.x & 15) == 0 && (size_t)blockIdx.x * blockDim.x + threadIdx.x < nPk) {
-    const char* base = reinterpret_cast<const char*>(sendbuff) + ((size_t)blockIdx.x * blockDim.x + threadIdx.x) * 8;
+    const size_t lineOff = ((size_t)blockIdx.x * blockDim.x + threadIdx.x) * 8;
+    const char* base = reinterpret_cast<const char*>(sendbuff) + lineOff;
+    const char* selfLine =
+      kInPlace ? reinterpret_cast<const char*>(recvbuff) + lineOff : base + (size_t)selfRank * bytes;
     for (int r = 0; r < nRanks; ++r) {
-      __builtin_amdgcn_global_prefetch((const __attribute__((address_space(1))) void*)(base + (size_t)r * bytes), 0x11);
+      const char* line = r == selfRank ? selfLine : base + (size_t)r * bytes;
+      __builtin_amdgcn_global_prefetch((const __attribute__((address_space(1))) void*)line, 0x11);
     }
   }
 #endif
@@ -130,7 +144,7 @@ __launch_bounds__(512)
   // Each pass issues every read of a peer group before any flag is tested, so
   // those remote reads stay in flight together. The group is read again until
   // every line is fresh.
-  const uint32_t* inSelf = in + (size_t)selfRank * chunkWords;
+  const uint32_t* inSelf = kInPlace ? out : in + (size_t)selfRank * chunkWords;
   LLPacket16* myBase = reinterpret_cast<LLPacket16*>(peerScratch[selfRank]) + bankOffsetPkts;
   for (size_t pk = gtid; pk < nPk; pk += stride) {
     uint32_t acc0 = inSelf[2 * pk];
