@@ -635,11 +635,18 @@ TEST_F(Pm4ComputeQueueTest, ProfilingTimestampReadsTheHostClockWithoutAProfiling
 
 // An attached profiling clock supplies every dispatch profiling timestamp: the
 // start and end stamps of a kernel dispatch's and a PM4 IB's completion signals,
-// and the timestamps PM4 RELEASE_MEM and COPY_DATA write.
+// and the timestamps PM4 RELEASE_MEM and COPY_DATA write. The clock starts above
+// 32 bits, so a truncated stamp falls below it, and jumps to a known tick when the
+// kernel's workgroup completes, which the kernel signal's stamps must bracket.
 TEST_F(Pm4DispatchFlushTest, ProfilingClockSuppliesSignalAndPm4Timestamps) {
-  constexpr uint64_t kClockStart = 1000;
+  constexpr uint64_t kClockStart = uint64_t{UINT32_MAX} + 1000;
+  constexpr uint64_t kKernelCompletedTick = kClockStart + 1000000;
   uint64_t clock = kClockStart;
   cp->set_profiling_clock([&] { return clock++; });
+  plugin->on_completed = [&] {
+    ASSERT_LT(clock, kKernelCompletedTick);
+    clock = kKernelCompletedTick;
+  };
 
   constexpr uint64_t kWritePointer = 0x210;
   constexpr uint64_t kDoorbell = 0x218;
@@ -716,6 +723,9 @@ TEST_F(Pm4DispatchFlushTest, ProfilingClockSuppliesSignalAndPm4Timestamps) {
     const uint64_t end = expect_from_clock(signal + kSignalEndOffset);
     EXPECT_LT(start, end);
   }
+  // The start stamp is taken at admission and the end stamp after the kernel ran.
+  EXPECT_LT(memory->load<uint64_t>(kKernelSignal + kSignalStartOffset), kKernelCompletedTick);
+  EXPECT_GE(memory->load<uint64_t>(kKernelSignal + kSignalEndOffset), kKernelCompletedTick);
   expect_from_clock(kReleaseOutput);
   expect_from_clock(kCopyOutput);
 }
