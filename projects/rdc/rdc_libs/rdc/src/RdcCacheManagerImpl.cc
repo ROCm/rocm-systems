@@ -47,32 +47,27 @@ uint64_t now_ms() {
 
 RdcCacheManagerImpl::RdcCacheManagerImpl(uint64_t warn_samples) : warn_samples_(warn_samples) {}
 
-bool RdcCacheManagerImpl::too_old(const RdcCacheEntry& entry, const FieldLimits* limits,
+bool RdcCacheManagerImpl::too_old(const RdcCacheEntry& entry, const FieldCache& field,
                                   uint64_t now) {
   // A max_keep_age of 0 keeps no sample, also one dated now or later: the events of a burst are
   // dated a millisecond apart (RdcNotificationImpl), some of them in the future.
-  return limits != nullptr &&
+  const std::optional<FieldLimits>& limits = field.limits;
+  return limits &&
          (limits->max_keep_age == 0 || !(entry.last_time + limits->max_keep_age * 1000 >= now));
 }
 
-void RdcCacheManagerImpl::apply_limits(std::deque<RdcCacheEntry>* samples,
-                                       const FieldLimits& limits, uint64_t now) {
-  const size_t samples_before = samples->size();
-  while (samples->size() > limits.max_keep_samples) {
-    samples->pop_front();
+void RdcCacheManagerImpl::apply_limits(FieldCache* field, uint64_t now) {
+  std::deque<RdcCacheEntry>& samples = field->samples;
+  const size_t samples_before = samples.size();
+  while (samples.size() > field->limits->max_keep_samples) {
+    samples.pop_front();
   }
   // The samples of a field get later timestamps one after the other (rdc_update_cache()), so the
   // ones that are too old come first.
-  while (!samples->empty() && too_old(samples->front(), &limits, now)) {
-    samples->pop_front();
+  while (!samples.empty() && too_old(samples.front(), *field, now)) {
+    samples.pop_front();
   }
-  num_samples_ -= samples_before - samples->size();
-}
-
-const RdcCacheManagerImpl::FieldLimits* RdcCacheManagerImpl::limits_of(
-    const RdcFieldKey& field) const {
-  auto limits = limits_.find(field);
-  return limits == limits_.end() ? nullptr : &limits->second;
+  num_samples_ -= samples_before - samples.size();
 }
 
 rdc_status_t RdcCacheManagerImpl::rdc_field_get_value_since(uint32_t gpu_index,
@@ -87,17 +82,17 @@ rdc_status_t RdcCacheManagerImpl::rdc_field_get_value_since(uint32_t gpu_index,
   std::lock_guard<std::mutex> guard(cache_mutex_);
   RdcFieldKey field{gpu_index, field_id};
   auto cache_samples_ite = cache_samples_.find(field);
-  if (cache_samples_ite == cache_samples_.end() || cache_samples_ite->second.size() == 0) {
+  if (cache_samples_ite == cache_samples_.end() || cache_samples_ite->second.samples.empty()) {
     return RDC_ST_NOT_FOUND;
   }
 
   // TODO(bill_liu): Optimize it using the binary search
-  const auto& cache_values = cache_samples_ite->second;
-  const FieldLimits* limits = limits_of(field);
+  const FieldCache& cached = cache_samples_ite->second;
+  const auto& cache_values = cached.samples;
   const uint64_t now = now_ms();
   for (auto cache_value = cache_values.begin(); cache_value != cache_values.end(); cache_value++) {
     // A sample older than the field's max_keep_age is gone, also before the clean-up drops it.
-    if (cache_value->last_time >= since_time_stamp && !too_old(*cache_value, limits, now)) {
+    if (cache_value->last_time >= since_time_stamp && !too_old(*cache_value, cached, now)) {
       // The next call starts after this sample, so that a loop always advances. Each sample of a
       // field has a later timestamp than the one before (rdc_update_cache), so none is skipped.
       auto next_iter = std::next(cache_value);
@@ -131,15 +126,14 @@ rdc_status_t RdcCacheManagerImpl::evict_cache(uint32_t gpu_index, rdc_field_t fi
                                               uint64_t max_keep_samples, double max_keep_age) {
   std::lock_guard<std::mutex> guard(cache_mutex_);
 
-  RdcFieldKey field{gpu_index, field_id};
-  const FieldLimits& limits = limits_[field] = FieldLimits{max_keep_samples, max_keep_age};
-  auto cache_samples_ite = cache_samples_.find(field);
-  if (cache_samples_ite == cache_samples_.end()) {
+  FieldCache& cached = cache_samples_[RdcFieldKey{gpu_index, field_id}];
+  cached.limits = FieldLimits{max_keep_samples, max_keep_age};
+  if (cached.samples.empty()) {
     return RDC_ST_NOT_FOUND;
   }
 
-  apply_limits(&cache_samples_ite->second, limits, now_ms());
-  return cache_samples_ite->second.empty() ? RDC_ST_NOT_FOUND : RDC_ST_OK;
+  apply_limits(&cached, now_ms());
+  return cached.samples.empty() ? RDC_ST_NOT_FOUND : RDC_ST_OK;
 }
 
 rdc_status_t RdcCacheManagerImpl::rdc_field_get_latest_value(uint32_t gpu_index,
@@ -152,12 +146,12 @@ rdc_status_t RdcCacheManagerImpl::rdc_field_get_latest_value(uint32_t gpu_index,
   std::lock_guard<std::mutex> guard(cache_mutex_);
   RdcFieldKey field{gpu_index, field_id};
   auto cache_samples_ite = cache_samples_.find(field);
-  if (cache_samples_ite == cache_samples_.end() || cache_samples_ite->second.size() == 0) {
+  if (cache_samples_ite == cache_samples_.end() || cache_samples_ite->second.samples.empty()) {
     return RDC_ST_NOT_FOUND;
   }
 
-  auto& cache_value = cache_samples_ite->second.back();
-  if (too_old(cache_value, limits_of(field), now_ms())) {
+  auto& cache_value = cache_samples_ite->second.samples.back();
+  if (too_old(cache_value, cache_samples_ite->second, now_ms())) {
     return RDC_ST_NOT_FOUND;
   }
   value->ts = cache_value.last_time;
@@ -177,7 +171,7 @@ std::string RdcCacheManagerImpl::get_cache_stats() {
   auto cache_samples_ite = cache_samples_.begin();
   for (; cache_samples_ite != cache_samples_.end(); cache_samples_ite++) {
     strstream << "<" << cache_samples_ite->first.first << "," << cache_samples_ite->first.second
-              << ":" << cache_samples_ite->second.size() << "> ";
+              << ":" << cache_samples_ite->second.samples.size() << "> ";
   }
 
   strstream << " Job caches:";
@@ -201,7 +195,8 @@ rdc_status_t RdcCacheManagerImpl::rdc_update_cache(uint32_t gpu_index,
   // Each sample of a field gets a later timestamp than the one before, a millisecond later
   // where they would share one or a sample came in late: rdc_field_get_value_since() tells the
   // samples apart, and keeps them in order, by their timestamps.
-  std::deque<RdcCacheEntry>& samples = cache_samples_[field];
+  FieldCache& cached = cache_samples_[field];
+  std::deque<RdcCacheEntry>& samples = cached.samples;
   if (!samples.empty()) {
     entry.last_time = std::max(entry.last_time, samples.back().last_time + 1);
   }
@@ -209,9 +204,8 @@ rdc_status_t RdcCacheManagerImpl::rdc_update_cache(uint32_t gpu_index,
   num_samples_++;
 
   // The field's limits hold from the first sample on, not only after the next clean-up
-  const FieldLimits* limits = limits_of(field);
-  if (limits != nullptr) {
-    apply_limits(&samples, *limits, now_ms());
+  if (cached.limits) {
+    apply_limits(&cached, now_ms());
   }
 
   if (num_samples_ > warn_samples_) {

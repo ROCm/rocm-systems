@@ -27,6 +27,7 @@ THE SOFTWARE.
 #include <map>
 #include <memory>
 #include <mutex>  // NOLINT(build/c++11)
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -49,10 +50,6 @@ struct RdcCacheEntry {
 };
 
 typedef std::map<RdcFieldKey, std::vector<RdcCacheEntry>> RdcCacheSamples;
-
-// The cached samples of each field, oldest first. A new sample can drop the oldest one
-// (rdc_update_cache()), which a deque does without moving the others.
-typedef std::map<RdcFieldKey, std::deque<RdcCacheEntry>> RdcFieldSamples;
 
 struct FieldSummaryStats {
   int64_t max_value;
@@ -164,16 +161,20 @@ class RdcCacheManagerImpl : public RdcCacheManager {
     uint64_t max_keep_samples;
     double max_keep_age;  // seconds
   };
-  // Whether `entry` is older than limits->max_keep_age at `now` (milliseconds), as every sample
-  // is with a max_keep_age of 0; false without limits.
-  static bool too_old(const RdcCacheEntry& entry, const FieldLimits* limits, uint64_t now);
-  // Drops the samples that `limits` does not keep at `now`: the oldest beyond
-  // max_keep_samples, then the oldest while they are too old. The caller holds cache_mutex_.
-  void apply_limits(std::deque<RdcCacheEntry>* samples, const FieldLimits& limits, uint64_t now);
-  // The field's limits, or nullptr. The caller holds cache_mutex_.
-  const FieldLimits* limits_of(const RdcFieldKey& field) const;
-  RdcFieldSamples cache_samples_;
-  std::map<RdcFieldKey, FieldLimits> limits_;  // guarded by cache_mutex_
+  // A field's cached samples, oldest first, and its limits once evict_cache() has run for it. A
+  // new sample can drop the oldest one, which a deque does without moving the others.
+  struct FieldCache {
+    std::deque<RdcCacheEntry> samples;
+    std::optional<FieldLimits> limits;
+  };
+  // Whether `entry` is older than the field's max_keep_age at `now` (milliseconds), as every
+  // sample is with a max_keep_age of 0; false while the field has no limits.
+  static bool too_old(const RdcCacheEntry& entry, const FieldCache& field, uint64_t now);
+  // Drops the samples that the field's limits do not keep at `now`: the oldest beyond
+  // max_keep_samples, then the oldest while they are too old. The field has limits, and the
+  // caller holds cache_mutex_.
+  void apply_limits(FieldCache* field, uint64_t now);
+  std::map<RdcFieldKey, FieldCache> cache_samples_;  // guarded by cache_mutex_
   RdcJobStatsCache cache_jobs_;
   uint64_t job_starts_ = 0;
   RdcHealthStatsCache cache_health_;
