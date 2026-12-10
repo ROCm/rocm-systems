@@ -4957,7 +4957,10 @@ amdsmi_status_t amdsmi_gpu_validate_ras_eeprom(amdsmi_processor_handle processor
  *
  *  @param[in] processor_handle Device handle which to query
  *
- *  @param[in] block Block which to query
+ *  @param[in] block Block which to query: exactly one block from ::AMDSMI_GPU_BLOCK_FIRST to
+ *  ::AMDSMI_GPU_BLOCK_LAST. Any other value, including ::AMDSMI_GPU_BLOCK_INVALID,
+ *  ::AMDSMI_GPU_BLOCK_RESERVED and a combination of blocks, returns ::AMDSMI_STATUS_INVAL.
+ *  This is checked before the support check, so it also applies to a nullptr probe.
  *
  *  @param[in,out] state A pointer to amdsmi_ras_err_state_t to which the state
  *  of block will be written.
@@ -5840,8 +5843,9 @@ amdsmi_status_t amdsmi_get_gpu_od_volt_curve_regions(amdsmi_processor_handle pro
  *
  *  @param[in] processor_handle a processor handle
  *
- *  @param[in] sensor_ind a 0-based sensor index. Normally, this will be 0.
- *  If a device has more than one sensor, it could be greater than 0.
+ *  @param[in] sensor_ind Must be 0: the power profile is device-wide. Any other value
+ *  returns ::AMDSMI_STATUS_INVAL. This is checked before the support check, so it also
+ *  applies to a nullptr probe.
  *
  *  @param[in,out] status a pointer to ::amdsmi_power_profile_status_t that will be
  *  populated by a call to this function
@@ -6819,7 +6823,11 @@ amdsmi_status_t amdsmi_get_fabric_cper_entries(amdsmi_processor_handle processor
  *
  *  @param[in] processor_handle a processor handle
  *
- *  @param[in] block The block for which error counts should be retrieved
+ *  @param[in] block The block whose ECC state should be retrieved: exactly one block from
+ *  ::AMDSMI_GPU_BLOCK_FIRST to ::AMDSMI_GPU_BLOCK_LAST. Any other value, including
+ *  ::AMDSMI_GPU_BLOCK_INVALID, ::AMDSMI_GPU_BLOCK_RESERVED and a combination of blocks,
+ *  returns ::AMDSMI_STATUS_INVAL. This is checked before the support check, so it also
+ *  applies to a nullptr probe.
  *
  *  @param[in,out] state A pointer to an ::amdsmi_ras_err_state_t to which the
  *  ECC state should be written
@@ -10296,7 +10304,8 @@ amdsmi_status_t amdsmi_get_esmi_err_msg(amdsmi_status_t status, const char** sta
  *
  *  @platform{cpu_bm}
  *
- *  @param[in]  sock_count - cpu socket count
+ *  @param[in]  sock_count - cpu socket count, as returned by ::amdsmi_get_cpu_socket_count.
+ *  Any other value, including 0, returns ::AMDSMI_STATUS_INVAL.
  *  @param[in,out]  soc_info - Input buffer to return the cpu cores per socket
  *
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail

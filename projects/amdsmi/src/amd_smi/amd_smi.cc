@@ -5127,9 +5127,19 @@ amdsmi_status_t amdsmi_get_gpu_ecc_enabled(amdsmi_processor_handle processor_han
   return rsmi_wrapper(rsmi_dev_ecc_enabled_get, processor_handle, 0, enabled_blocks);
 }
 
+// amdsmi_gpu_block_t is a bit mask; a block argument must name exactly one defined block.
+static bool is_valid_gpu_block(amdsmi_gpu_block_t block) {
+  const auto value = static_cast<uint64_t>(block);
+  return value >= AMDSMI_GPU_BLOCK_FIRST && value <= AMDSMI_GPU_BLOCK_LAST &&
+         (value & (value - 1)) == 0;
+}
+
 amdsmi_status_t amdsmi_get_gpu_ecc_status(amdsmi_processor_handle processor_handle,
                                           amdsmi_gpu_block_t block, amdsmi_ras_err_state_t* state) {
   AMDSMI_CHECK_INIT();
+  if (!is_valid_gpu_block(block)) {
+    return AMDSMI_STATUS_INVAL;
+  }
   // nullptr api supported
 
   return rsmi_wrapper(rsmi_dev_ecc_status_get, processor_handle, 0,
@@ -5283,6 +5293,10 @@ amdsmi_status_t amdsmi_get_gpu_power_profile_presets(amdsmi_processor_handle pro
                                                      uint32_t sensor_ind,
                                                      amdsmi_power_profile_status_t* status) {
   AMDSMI_CHECK_INIT();
+  // The driver exposes one device-wide profile, so 0 is the only index with data.
+  if (sensor_ind != 0) {
+    return AMDSMI_STATUS_INVAL;
+  }
   // nullptr api supported
 
   // Bare Metal and passthrough only feature
@@ -6007,7 +6021,7 @@ amdsmi_status_t amdsmi_get_gpu_ras_block_features_enabled(amdsmi_processor_handl
                                                           amdsmi_ras_err_state_t* state) {
   AMDSMI_CHECK_INIT();
 
-  if (state == nullptr || block > AMDSMI_GPU_BLOCK_LAST) {
+  if (state == nullptr || !is_valid_gpu_block(block)) {
     return AMDSMI_STATUS_INVAL;
   }
 
@@ -8467,8 +8481,12 @@ amdsmi_status_t amdsmi_get_cpu_model_name(amdsmi_processor_handle processor_hand
 
 amdsmi_status_t amdsmi_get_cpu_cores_per_socket(uint32_t sock_count,
                                                 amdsmi_sock_info_t* sock_info) {
-  (void)(sock_count);
-  amdsmi_status_t status;
+  uint32_t num_sockets = 0;
+  amdsmi_status_t status =
+      amd::smi::AMDSmiSystem::getInstance().get_sys_num_of_cpu_sockets(&num_sockets);
+  if (status != AMDSMI_STATUS_SUCCESS) return status;
+  if (sock_count != num_sockets) return AMDSMI_STATUS_INVAL;
+
   uint32_t core_num;
   status = amd::smi::AMDSmiSystem::getInstance().get_sys_cpu_cores_per_socket(&core_num);
   if (status != AMDSMI_STATUS_SUCCESS) return status;

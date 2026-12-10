@@ -4336,7 +4336,7 @@ which profile is currently active. It is not supported on virtual machine guest
 Input parameters:
 
 * `processor_handle` handle for the given device
-* `sensor_idx` number of freq volt regions
+* `sensor_idx` must be 0: the power profile is device-wide. Any other value raises `AmdSmiLibraryException` with `AMDSMI_STATUS_INVAL`
 
 Output: Dictionary with fields
 

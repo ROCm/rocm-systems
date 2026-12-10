@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <iostream>
+#include <sstream>
 #include <string>
 
 #include "amd_smi/amdsmi.h"
@@ -57,6 +58,28 @@ void TestErrCntRead::Run(void) {
   for (uint32_t x = 0; x < num_iterations(); ++x) {
     for (uint32_t i = 0; i < num_monitor_devs(); ++i) {
       PrintDeviceHeader(processor_handles_[i]);
+
+      // An invalid block is rejected before any support check, so this holds on every GPU.
+      for (const uint64_t value : {uint64_t{0},
+                                   static_cast<uint64_t>(AMDSMI_GPU_BLOCK_UMC) |
+                                       static_cast<uint64_t>(AMDSMI_GPU_BLOCK_SDMA),
+                                   static_cast<uint64_t>(AMDSMI_GPU_BLOCK_LAST) << 1,
+                                   static_cast<uint64_t>(AMDSMI_GPU_BLOCK_RESERVED)}) {
+        const auto block = static_cast<amdsmi_gpu_block_t>(value);
+        std::ostringstream block_hex;
+        block_hex << "0x" << std::hex << value;
+        const std::string args = "gpu=" + std::to_string(i) + ", block=" + block_hex.str();
+
+        DISPLAY_AMDSMI_API("amdsmi_get_gpu_ecc_status", args, VERB(STANDARD));
+        err = amdsmi_get_gpu_ecc_status(processor_handles_[i], block, &err_state);
+        DISPLAY_AMDSMI_STATUS(VERB(STANDARD), __FILE__, __LINE__, err, AMDSMI_STATUS_INVAL);
+        ASSERT_EQ(err, AMDSMI_STATUS_INVAL);
+
+        DISPLAY_AMDSMI_API("amdsmi_get_gpu_ras_block_features_enabled", args, VERB(STANDARD));
+        err = amdsmi_get_gpu_ras_block_features_enabled(processor_handles_[i], block, &err_state);
+        DISPLAY_AMDSMI_STATUS(VERB(STANDARD), __FILE__, __LINE__, err, AMDSMI_STATUS_INVAL);
+        ASSERT_EQ(err, AMDSMI_STATUS_INVAL);
+      }
 
       DISPLAY_AMDSMI_API("amdsmi_get_gpu_total_ecc_count", "gpu=" + std::to_string(i),
                          VERB(STANDARD));
@@ -141,6 +164,15 @@ void TestErrCntRead::Run(void) {
                                         nullptr);
         DISPLAY_AMDSMI_STATUS(VERB(STANDARD), __FILE__, __LINE__, err, AMDSMI_STATUS_INVAL);
         ASSERT_EQ(err, AMDSMI_STATUS_INVAL);
+
+        DISPLAY_AMDSMI_API("amdsmi_get_gpu_ras_block_features_enabled",
+                           "gpu=" + std::to_string(i) +
+                               ", block=" + GetBlockNameStr(static_cast<amdsmi_gpu_block_t>(b)),
+                           VERB(STANDARD));
+        err = amdsmi_get_gpu_ras_block_features_enabled(
+            processor_handles_[i], static_cast<amdsmi_gpu_block_t>(b), &err_state);
+        DISPLAY_AMDSMI_STATUS(VERB(STANDARD), __FILE__, __LINE__, err, AMDSMI_STATUS_SUCCESS);
+        ASSERT_TRUE(err == AMDSMI_STATUS_SUCCESS || err == AMDSMI_STATUS_NOT_SUPPORTED);
 
         DISPLAY_AMDSMI_API("amdsmi_get_gpu_ecc_count",
                            "gpu=" + std::to_string(i) +
