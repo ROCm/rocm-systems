@@ -480,6 +480,28 @@ mi_gpu_spec:
               memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
             chip_ids:
               physical: 29824  # 0x7480  RX 7600
+      # Phoenix / Hawk Point iGPU (Radeon 780M). Unified memory; no MALL/VRAM.
+      - gpu_arch: gfx1103
+        experimental: true
+        perfmon_config:
+          SQ: 8
+          TA: 2
+          TCP: 4
+          GRBM: 2
+          CPC: 2
+          CPF: 2
+          SPI: 6
+          GL1A: 4
+          GL1C: 4
+          GL2A: 4
+          GL2C: 4
+          GCEA: 2
+        models:
+          - gpu_model: phoenix_hawkpoint
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2"]
+            chip_ids:
+              physical: 6400  # 0x1900  Ryzen AI / Hawk Point Radeon 780M
 
   #########################################################
   # RDNA 3.5 family (gfx115x)

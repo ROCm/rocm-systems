@@ -54,6 +54,9 @@ ROCm Compute Profiler. See :doc:`rocm:reference/gpu-specs` for full AMD Instinct
       * - Strix Halo, Strix Point, Gorgon Halo, Gorgon Point and Krackan Point (gfx1150, gfx1151, gfx1152, gfx1153)
         - Supported ✅ (see :doc:`/conceptual/rdna/rdna-performance-model`)
 
+      * - Phoenix and Hawk Point (gfx1103)
+        - Supported ✅ (experimental, see :doc:`/conceptual/rdna/rdna-performance-model`)
+
   .. tab-item:: AMD Radeon GPUs
 
     .. list-table::

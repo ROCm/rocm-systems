@@ -81,7 +81,11 @@ def is_gfx115x(gpu_arch: Optional[str]) -> bool:
 
 
 def is_gfx110x(gpu_arch: Optional[str]) -> bool:
-    """Return True if gpu_arch is a gfx110x (RDNA 3 dGPU) architecture."""
+    """Return True if gpu_arch is a gfx110x (RDNA 3) architecture.
+
+    Covers Navi 31/32/33 dGPUs (gfx1100–gfx1102) and Phoenix / Hawk Point
+    iGPU (gfx1103). Shared analysis configs live under ``gfx110x/``.
+    """
     return bool(gpu_arch and gpu_arch.startswith("gfx110"))
 
 

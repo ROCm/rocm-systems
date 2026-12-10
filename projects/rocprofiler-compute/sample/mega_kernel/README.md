@@ -17,13 +17,14 @@
 | **RX 9070 XT/9070** | RDNA4 | gfx1201 | FP8/BF8 OCP, Async LDS, Wave32, WMMA (gfx12 path) |
 | **RX 9060 series** | RDNA4 | gfx1200 | Same as gfx1201 with different CU count |
 
-### RDNA3 (gfx110x dGPU)
+### RDNA3 (gfx110x)
 
 | GPU Series | Architecture | GFXIP | Key Features |
 |------------|--------------|-------|--------------|
-| **Navi 31** | RDNA3 | gfx1100 | Wave32; no gfx110x-specific code path yet; generic tests only |
+| **Navi 31** | RDNA3 | gfx1100 | Wave32; shared `gfx110x` metrics / Memory Chart |
 | **Navi 32** | RDNA3 | gfx1101 | Same as gfx1100 |
 | **Navi 33** | RDNA3 | gfx1102 | Same as gfx1100 |
+| **Phoenix / Hawk Point** | RDNA3 | gfx1103 | iGPU; same shared `gfx110x` configs (experimental) |
 
 ### RDNA 3.5(gfx115x-class APU)
 

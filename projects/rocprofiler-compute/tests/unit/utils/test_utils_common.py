@@ -1195,6 +1195,7 @@ def test_canonical_config_arch_maps_variants_to_shared_dir():
     assert canonical_config_arch("gfx1100") == "gfx110x"
     assert canonical_config_arch("gfx1101") == "gfx110x"
     assert canonical_config_arch("gfx1102") == "gfx110x"
+    assert canonical_config_arch("gfx1103") == "gfx110x"
     assert canonical_config_arch("gfx1150") == "gfx115x"
     assert canonical_config_arch("gfx1151") == "gfx115x"
     assert canonical_config_arch("gfx1152") == "gfx115x"
@@ -1206,8 +1207,8 @@ def test_canonical_config_arch_maps_variants_to_shared_dir():
 
 
 @pytest.mark.misc
-def test_is_gfx110x_matches_rdna3_dgpus_only():
-    for arch in ("gfx1100", "gfx1101", "gfx1102"):
+def test_is_gfx110x_matches_rdna3_gfx110_family():
+    for arch in ("gfx1100", "gfx1101", "gfx1102", "gfx1103"):
         assert utils_common.is_gfx110x(arch)
     assert not utils_common.is_gfx110x("gfx1150")
     assert not utils_common.is_gfx110x("gfx1200")

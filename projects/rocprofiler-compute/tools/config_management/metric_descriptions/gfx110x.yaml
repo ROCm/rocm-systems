@@ -344,6 +344,11 @@ Wave Dispatch Statistics:
     rst: Average wavefronts dispatched per GPU active cycle. Values greater than one indicate parallel dispatch across multiple shader engines. Low dispatch rates may indicate workload submission bottlenecks or insufficient parallelism in the application.
     unit: Wavefronts per Cycle
 Wavefront Launch Stats:
+  WGP Utilization:
+    plain: Percentage of GPU-active cycles that are Sequencer busy cycles.
+    rst: Percentage of GPU-active cycles that are Sequencer busy cycles.
+    unit: Percent
+Wave Dispatch:
   Grid Size:
     plain: Total number of work-items in the dispatch grid.
     rst: Total number of work-items in the dispatch grid.
@@ -368,7 +373,7 @@ Wavefront Launch Stats:
     plain: The number of bytes of scratch memory per work-item. Scratch memory holds the stack and register spills.
     rst: The number of bytes of scratch memory per work-item. Scratch memory holds the stack and register spills.
     unit: Bytes per Work-item
-Wave Dispatch:
+Wave Life:
   Dispatched Wavefronts:
     plain: Total wavefronts dispatched.
     rst: Total wavefronts dispatched.
@@ -377,12 +382,12 @@ Wave Dispatch:
     plain: Total work-items dispatched.
     rst: Total work-items dispatched.
     unit: Threads
-Wave Life:
+Wave Instruction Mix:
   Wavefront Life:
     plain: Average number of cycles from wavefront creation to completion. Longer wavefront life indicates more execution time per wavefront, which may be due to complex kernels, memory latency, or synchronization waits.
     rst: Average number of cycles from wavefront creation to completion. Longer wavefront life indicates more execution time per wavefront, which may be due to complex kernels, memory latency, or synchronization waits.
     unit: Cycles
-Wave Instruction Mix:
+VMEM Instruction Mix:
   Total Instructions:
     plain: Total instructions issued.
     rst: Total instructions issued.
@@ -419,7 +424,7 @@ Wave Instruction Mix:
     plain: Number of LDS instructions issued, including FLAT instructions that resolve to LDS. It counts instructions, not data movement, so it does not distinguish reads from writes.
     rst: Number of LDS instructions issued, including FLAT instructions that resolve to LDS. It counts instructions, not data movement, so it does not distinguish reads from writes.
     unit: (Count + $normUnit)
-VMEM Instruction Mix:
+LDS Instruction Mix:
   Instructions - VMEM Flat:
     plain: Number of flat-addressed VMEM instructions issued.
     rst: Number of flat-addressed VMEM instructions issued.
@@ -440,7 +445,7 @@ VMEM Instruction Mix:
     plain: Number of flat-addressed store instructions issued.
     rst: Number of flat-addressed store instructions issued.
     unit: (Count + $normUnit)
-LDS Instruction Mix:
+Wait State Analysis:
   LDS Direct Load Instructions:
     plain: Number of direct LDS load instructions. Direct loads fetch data from LDS without address indirection. These are typically faster than indexed LDS operations.
     rst: Number of direct LDS load instructions. Direct loads fetch data from LDS without address indirection. These are typically faster than indexed LDS operations.
@@ -453,7 +458,7 @@ LDS Instruction Mix:
     plain: Number of LDS parameter loads executed in wave32 mode. RDNA3 supports both wave32 and wave64 execution modes, with wave32 providing lower latency for some operations.
     rst: Number of LDS parameter loads executed in wave32 mode. RDNA3 supports both wave32 and wave64 execution modes, with wave32 providing lower latency for some operations.
     unit: (Count + $normUnit)
-Wait State Analysis:
+WGP Instruction Cache:
   Wait for Any:
     plain: Percentage of wavefront execution time spent waiting for data dependencies to resolve, such as pending memory operations or prior instruction results. High values indicate latency-bound execution that could benefit from increased occupancy or reduced dependency chains.
     rst: Percentage of wavefront execution time spent waiting for data dependencies to resolve, such as pending memory operations or prior instruction results. High values indicate latency-bound execution that could benefit from increased occupancy or reduced dependency chains.
@@ -470,15 +475,10 @@ Wait State Analysis:
     plain: Percentage of wavefront lifetime spent waiting for memory operation counters. High values indicate memory latency is impacting performance. Consider improving memory access patterns or increasing occupancy to hide latency.
     rst: Percentage of wavefront lifetime spent waiting for memory operation counters. High values indicate memory latency is impacting performance. Consider improving memory access patterns or increasing occupancy to hide latency.
     unit: Percent
-WGP Instruction Cache:
+WGP Scalar Data Cache:
   L1I Hit Rate (Excluding Duplicate Misses):
     plain: Percentage of L1I requests that hit on a previously loaded line in the cache. Calculated as the number of L1I hits over the number of hits and misses, excluding duplicate misses.
     rst: Percentage of L1I requests that hit on a previously loaded line in the cache. Calculated as the number of L1I hits over the number of hits and misses, excluding duplicate misses.
-    unit: Percent
-WGP Scalar Data Cache:
-  sL1D Hit Rate (Excluding Duplicate Misses):
-    plain: Percentage of sL1D requests that hit on a previously loaded line in the cache. Calculated as the number of sL1D hits over the number of hits and misses, excluding duplicate misses.
-    rst: Percentage of sL1D requests that hit on a previously loaded line in the cache. Calculated as the number of sL1D hits over the number of hits and misses, excluding duplicate misses.
     unit: Percent
 GL0 Utilization:
   GL0 Busy (TCP):
