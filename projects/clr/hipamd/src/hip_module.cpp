@@ -374,6 +374,12 @@ hipError_t ihipLaunchKernel_validate(hipFunction_t f, const amd::LaunchParams& l
   }
 
   const amd::Device* device = g_devices[deviceId]->devices()[0];
+  // Covers the launch paths that do not check IsValidConfig() themselves; other invalid
+  // configurations keep the behavior of their API.
+  if (!amd::IsGridDimSupported(*device, launch_params.global_, launch_params.local_)) {
+    return hipErrorInvalidConfiguration;
+  }
+
   const auto& info = device->info();
   if (launch_params.sharedMemBytes_ > info.localMemSizePerCU_) {  // sharedMemPerBlock
     return hipErrorInvalidValue;
