@@ -4,9 +4,11 @@
 #include "rocjitsu/kmd/linux/host_signal_wait.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdlib>
 #include <dlfcn.h>
 #include <limits>
+#include <new>
 #include <pthread.h>
 
 namespace rocjitsu {
@@ -95,9 +97,12 @@ bool hsa_signal_wait_abort_timeout_enabled(const char *value) {
 
 HostSignalWaitNotifier &HostSignalWaitNotifier::instance() {
   // Never destroyed: usable from completions that arrive before main() or
-  // after static destructors have started.
-  static HostSignalWaitNotifier *const notifier = new HostSignalWaitNotifier();
-  return *notifier;
+  // after static destructors have started. Built in this library's static
+  // storage rather than on the heap, so a library that dlclose() unloads
+  // leaves no allocation behind.
+  alignas(HostSignalWaitNotifier) static std::byte storage[sizeof(HostSignalWaitNotifier)];
+  static HostSignalWaitNotifier &notifier = *new (storage) HostSignalWaitNotifier();
+  return notifier;
 }
 
 void HostSignalWaitNotifier::notify() {
