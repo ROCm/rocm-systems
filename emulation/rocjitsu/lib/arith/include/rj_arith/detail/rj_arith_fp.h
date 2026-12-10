@@ -68,8 +68,8 @@ int rj_arith_v_mad_legacy_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t i
 // (before subnormal packing). Under IEEE=0, signaling NaNs pass through unquieted and OMOD is
 // active regardless of guest denormal mode; under IEEE=1, signaling NaNs quiet and OMOD is ignored.
 // LEGACY forces a +0 product when either flushed multiplier is zero (including 0*Inf and 0*NaN).
-// Supports ABS/NEG, guest rounding, OMOD, CLAMP, and DX10_CLAMP_OFF. Mode 3 returns
-// RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS. Loose retains the fast approximate path.
+// Supports ABS/NEG, guest rounding, OMOD, CLAMP, and DX10_CLAMP_OFF. Mode 3 preserves
+// TRAPSTS. Loose retains the fast approximate path.
 int rj_arith_v_mad_f32_w32_gfx1010(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, const uint32_t *const *c,
@@ -1549,12 +1549,15 @@ int rj_arith_v_ldexp_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_
 // nearest-even arithmetic even when a guest rounding flag is supplied. RDNA3 accepts
 // RJ_ARITH_FP_DX10_CLAMP_OFF to preserve NaNs under CLAMP; RDNA4 rejects that flag. EXEC masks and
 // whole-register aliases are supported. Forms without _gfx12 select RDNA3; _gfx12 forms select
-// RDNA4. MIX_F32 applies guest flushing using each source's selected FP16/FP32 type and its FP32
+// RDNA4; _gfx1250 forms select gfx1250, which shares RDNA4's values but has no status evidence, so
+// they reject RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS with
+// RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS.
+// MIX_F32 applies guest flushing using each source's selected FP16/FP32 type and its FP32
 // result. MIXLO/MIXHI also flush by source type, then round directly to FP16 with guest output
 // flushing. RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK optionally overrides input flushing for FP16
 // sources, independently of the common FP32 input policy. IEEE-dependent NaN handling in loose
-// MIX_F32 remains approximate. RDNA3 FP status reporting is unsupported. RDNA4 MIX_F32 also rejects
-// exact reporting; RDNA4 half-output forms retain their no-op reporting.
+// MIX_F32 remains approximate. In strict status mode the RDNA3 and RDNA4 MIX_F32 and half-output
+// forms preserve all seven guest exception bits.
 // MIX_F32 maps rounding/output preservation from MODE FP_ROUND[1:0]/FP_DENORM[1];
 // MIXLO/MIXHI use FP_ROUND[3:2]/FP_DENORM[3]. FP32 input preservation comes from
 // FP_DENORM[0]; FP16 input preservation comes from FP_DENORM[2]. Translate differing
@@ -1576,6 +1579,14 @@ int rj_arith_v_fma_mix_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_
                                      uint32_t *const *d, const uint32_t *const *a,
                                      const uint32_t *const *b, const uint32_t *const *c,
                                      uint32_t *excp_flag_user);
+int rj_arith_v_fma_mix_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       const uint32_t *const *c, uint32_t *excp_flag_user);
+int rj_arith_v_fma_mix_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_fma_mixlo_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
@@ -1593,6 +1604,14 @@ int rj_arith_v_fma_mixlo_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        const uint32_t *const *c, uint32_t *excp_flag_user);
+int rj_arith_v_fma_mixlo_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c, uint32_t *excp_flag_user);
+int rj_arith_v_fma_mixlo_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_fma_mixhi_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
@@ -1610,6 +1629,14 @@ int rj_arith_v_fma_mixhi_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        const uint32_t *const *c, uint32_t *excp_flag_user);
+int rj_arith_v_fma_mixhi_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c, uint32_t *excp_flag_user);
+int rj_arith_v_fma_mixhi_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c, uint32_t *excp_flag_user);
 
 // Floating-point selection. Family contracts apply to all wave variants below.
 // Every supported mode requires the default host FP environment.

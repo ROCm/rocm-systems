@@ -284,12 +284,8 @@ TEST(Gfx10Interpolation, Arithmetic) {
           std::fill_n(reference, 32, 0xdeadbeef);
           std::fill_n(output, 32, 0xdeadbeef);
           int expected = RJ_ARITH_SUCCESS;
-          if (qualified[op]) {
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS && op < 6) {
-              expected = RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-            }
-          } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
-                     semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+          if (!qualified[op] && (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+                                 semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT)) {
             expected = RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
           }
           ASSERT_EQ(calls[op](flags, 0xaaaaaaaa, 0, &ref, &ap, &bp, &cp), expected);
@@ -745,7 +741,10 @@ TEST(Gfx10Interpolation, SharedF16AndMovHardwareCaptures) {
         EXPECT_EQ(rj_arith_v_interp_mov_f32_w32_gfx10(
                       cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, ~0U, mode, &dp, &ap,
                       &bp, &cp),
-                  RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+                  RJ_ARITH_SUCCESS);
+        for (int lane = 0; lane < 32; ++lane) {
+          EXPECT_EQ(d[lane], mov_words[lane & 3]);
+        }
       }
 
       // 2. V_INTERP_P1LL_F16 lo/hi and V_INTERP_P1LV_F16 with non-uniform lanes.

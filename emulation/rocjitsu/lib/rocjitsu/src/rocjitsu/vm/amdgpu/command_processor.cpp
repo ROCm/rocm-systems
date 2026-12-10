@@ -458,7 +458,7 @@ bool plan_cluster_workgroups(const DispatchEntry &entry, uint32_t cluster_base_l
       }
       if (!cu->can_accept_workgroup(static_cast<uint32_t>(reserved_wfs),
                                     static_cast<uint32_t>(reserved_lds),
-                                    entry.scratch_wave_limit_per_se)) {
+                                    entry.scratch_wave_limit_per_se, entry.vgprs_per_wf)) {
         continue;
       }
 
@@ -1104,6 +1104,13 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
   return VmAccessOutcome::Complete;
 }
 
+uint64_t CommandProcessor::profiling_timestamp() const {
+  if (profiling_clock_) {
+    return profiling_clock_();
+  }
+  return gpu_timestamp(cus_.empty() ? rocjitsu::IsaFamily::Invalid : cus_.front()->config().arch);
+}
+
 void CommandProcessor::startup() {
   // INVARIANT: this CP and every CU it dispatches to share one partition (engine
   // thread). Dispatch calls ComputeUnitCore::schedule_work() on those CUs, which
@@ -1138,6 +1145,7 @@ void CommandProcessor::startup() {
     }
   });
   completion_->set_grid_retired_callback([this](const DispatchEntry &) { wake_all_xcds(); });
+  completion_->set_timestamp_source([this] { return profiling_timestamp(); });
   // Waves admitted before engine attachment could not notify the pool driver.
   // Seed those CUs once; admission and resume callbacks maintain the set later.
   if (dispatch_threads_ > 1) {
@@ -3210,9 +3218,9 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
         if (!dispatch_may_use_cu(entry, *cus_[cu_idx])) {
           continue;
         }
-        if (cus_[cu_idx]->can_accept_workgroup(entry.wfs_per_workgroup,
-                                               entry.group_segment_fixed_size,
-                                               entry.scratch_wave_limit_per_se)) {
+        if (cus_[cu_idx]->can_accept_workgroup(
+                entry.wfs_per_workgroup, entry.group_segment_fixed_size,
+                entry.scratch_wave_limit_per_se, entry.vgprs_per_wf)) {
           auto *cu = cus_[cu_idx];
           placement = ShaderProcessorInput::WorkgroupPlacement{
               cu, &cu->lds(), cu->allocate_lds(entry.group_segment_fixed_size)};
@@ -4153,6 +4161,7 @@ void CommandProcessor::fetch_pm4(ComputeQueueRecord &queue, Pm4DispatchState &qs
               },
           .fault_queue = [this, &queue, &qs] { fail_pm4_queue(queue, qs); },
           .reset_gds_wave_id = [this, &queue] { reset_ordered_ids(queue); },
+          .timestamp = [this] { return profiling_timestamp(); },
       });
 }
 
@@ -5012,7 +5021,7 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   // dispatch can now allocate scratch, publish queue metadata, flush caches,
   // notify plugins, and fan out work to peer XCDs.
   dp.dispatch_id = allocate_dispatch_id();
-  dp.profiling_start_timestamp = gpu_timestamp(arch);
+  dp.profiling_start_timestamp = profiling_timestamp();
 
   // For KFD dispatches, provide pointers the kernel may need via user SGPRs.
   // The queue_ptr and dispatch_ptr are GPU VAs that the kernel reads via SMEM.

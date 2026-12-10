@@ -13,6 +13,7 @@
 #include "rocjitsu/code/patch/instrumentor.h"
 #include "rocjitsu/code/patch/trampoline_builder.h"
 #include "rocjitsu/code/scoped_cfg_edges.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/target_registry.h"
@@ -177,21 +178,26 @@ void add_program_points(Instrumentor &instrumentor, const InputProgram &program,
     if (is_tensor_transfer(access.origin)) {
       args.push_back(probe_arg_sgpr(access.tensor_d0));
       args.push_back(probe_arg_sgpr(access.tensor_d0 + 1));
-      args.push_back(probe_arg_sgpr(access.tensor_d1));
-      args.push_back(probe_arg_sgpr(access.tensor_d1 + 3));
-      args.push_back(probe_arg_sgpr(access.tensor_d1 + 4));
-      args.push_back(
-          probe_arg_imm(access_probe_flags(program.address_groups_per_site, program.repeated)));
+      for (uint16_t word = 0; word < 5; ++word)
+        args.push_back(probe_arg_sgpr(access.tensor_d1 + word));
+      const bool store = access.origin == AccessOrigin::TensorFromLds;
+      const bool extended = access.tensor_d2 != amdgpu::kModernNullSelector;
+      uint32_t flags = access_probe_flags(program.address_groups_per_site, program.repeated);
+      if (store)
+        flags |= kTensorStoreBit;
+      if (extended && access.tensor_d2 == access.tensor_d3)
+        flags |= kTensorAliasBit;
+      args.push_back(probe_arg_imm(flags));
       args.push_back(probe_arg_imm(program.cell_selection.stride - 1));
       args.push_back(probe_arg_imm(program.cell_selection.offset));
-      const bool store = access.origin == AccessOrigin::TensorFromLds;
-      if (store) {
-        // D1 tensor_dim0 spans bits 79:48. Only stores skip out-of-bounds elements.
-        args.push_back(probe_arg_sgpr(access.tensor_d1 + 1));
-        args.push_back(probe_arg_sgpr(access.tensor_d1 + 2));
+      if (extended) {
+        for (uint16_t group : {access.tensor_d2, access.tensor_d3}) {
+          for (uint16_t word = 0; word < 4; ++word)
+            args.push_back(probe_arg_sgpr(group + word));
+        }
       }
       add(access.original_offset, InstrumentationKind::BeforeInst,
-          store ? "rj_consan_tensor_store" : "rj_consan_tensor_load", std::move(args));
+          extended ? "rj_consan_tensor_extended" : "rj_consan_tensor", std::move(args));
       continue;
     }
     const bool direct = access.origin == AccessOrigin::DirectToLds;
