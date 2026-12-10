@@ -48,7 +48,7 @@ static int check_object(void *bytes, size_t size, uint8_t abi) {
           HSA_STATUS_ERROR_INVALID_ARGUMENT);
   REQUIRE(hsa_code_object_destroy(object) == HSA_STATUS_SUCCESS);
   REQUIRE(hsa_code_object_get_info(
-              object, HSA_CODE_OBJECT_INFO_DEFAULT_FLOAT_ROUNDING_MODE,
+              object, HSA_CODE_OBJECT_INFO_MACHINE_MODEL,
               &property) == HSA_STATUS_ERROR_INVALID_CODE_OBJECT);
   REQUIRE(property == UINT32_MAX);
   return 0;
@@ -96,7 +96,7 @@ int main(int argc, char **argv) {
             HSA_STATUS_SUCCESS);
     uint32_t property = UINT32_MAX;
     REQUIRE(hsa_code_object_get_info(
-                object, HSA_CODE_OBJECT_INFO_DEFAULT_FLOAT_ROUNDING_MODE,
+                object, HSA_CODE_OBJECT_INFO_MACHINE_MODEL,
                 &property) == HSA_STATUS_ERROR_INVALID_CODE_OBJECT);
     REQUIRE(property == UINT32_MAX);
     REQUIRE(hsa_code_object_destroy(object) == HSA_STATUS_SUCCESS);
