@@ -26,6 +26,8 @@ def gen_cdna_integral_unary(ctx: ExecuteContext) -> str | None:
     old = ctx.arch_name != 'cdna5'
     suffix = '_gfx950' if ctx.arch_name == 'cdna4' else '_gfx942' if old else '_gfx12'
     api = 'rj_arith_' + ctx.inst.name.lower() + suffix
+    if ctx.arch_name == 'cdna5' and ctx.inst.name in ('V_FRACT_F16', 'V_FRACT_F32'):
+        api = 'rj_arith_' + ctx.inst.name.lower() + '_gfx1250'
     lines = (
         cdna4_qualification_guard(e32_routed=not ctx.is_vop3)
         if ctx.arch_name == 'cdna4'

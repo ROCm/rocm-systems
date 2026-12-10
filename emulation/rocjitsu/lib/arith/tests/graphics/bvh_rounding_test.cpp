@@ -40,7 +40,7 @@ TEST(BvhRounding, RoundTowardZero) {
 #else
           RJ_CPU_X86_64_V3,
 #endif
-          rj_cpu_init_flags())) {
+          rj_cpu_init_flags(nullptr))) {
     GTEST_SKIP();
   }
   ASSERT_EQ(std::fegetround(), FE_TONEAREST);

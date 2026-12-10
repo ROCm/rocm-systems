@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "rj_cpu/rj_cpu.h"
 #include "rocjitsu/vm/amdgpu/cu/lds.h"
 #include "rocjitsu/vm/amdgpu/cu/lds_allocation.h"
 
@@ -74,9 +75,11 @@ TEST(LdsTest, DenseTransfersRejectAnyLaneOutsideTheWindowOrMaterializedPrefix) {
   }
   for (uint64_t invalid : {uint64_t{63}, boundary - 1, UINT64_MAX}) {
     addresses[17] = invalid;
-    EXPECT_FALSE(lds.try_dense_transfer(addresses, 2, 64, lds.size_bytes(), bytes.data(), nullptr));
+    EXPECT_FALSE(lds.try_dense_transfer(RJ_CPU_BASELINE, addresses, 2, 64, lds.size_bytes(),
+                                        bytes.data(), nullptr));
     EXPECT_EQ(bytes, original);
-    EXPECT_FALSE(lds.try_dense_transfer(addresses, 2, 64, lds.size_bytes(), nullptr, bytes.data()));
+    EXPECT_FALSE(lds.try_dense_transfer(RJ_CPU_BASELINE, addresses, 2, 64, lds.size_bytes(),
+                                        nullptr, bytes.data()));
     EXPECT_EQ(lds.materialized_size_bytes(), boundary);
     for (uint32_t address = 64; address < 128; address += 2) {
       EXPECT_EQ(lds.read16(address), 0u);

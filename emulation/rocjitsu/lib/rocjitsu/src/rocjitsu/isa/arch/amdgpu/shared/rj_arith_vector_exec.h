@@ -17,7 +17,6 @@
 #include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
-#include "util/simd_control.h"
 
 #include <array>
 #include <bit>
@@ -1039,6 +1038,95 @@ inline void execute_unary32(Wavefront &wave, Unary32Function wave32, Unary64Func
                                     : wave64(flags, write_mask, modifiers, d, &a.data);
       },
       /*allow_direct=*/destination_bytes == 0xF, destination_bytes);
+}
+
+// Keep the original EXEC for FI and acquire physical source lanes before the
+// destination can alias them. The arithmetic ABI performs the permutation.
+struct NativeDpp {
+  uint64_t descriptor;
+  uint64_t source_mask;
+  uint64_t write_mask;
+};
+
+template <typename Inst> inline NativeDpp decode_native_dpp(const Inst &inst, Wavefront &wave) {
+  const auto exec = wave.exec();
+  const auto size = wave.wf_size();
+  uint64_t descriptor = inst.dpp_fi_ ? RJ_ARITH_DPP_FI : 0;
+  dpp::DppPlan plan;
+  if (inst.inst_.src0 == SRC_DPP) {
+    descriptor |= RJ_ARITH_DPP16 | (uint64_t{inst.dpp_ctrl_} << RJ_ARITH_DPP_CTRL_SHIFT) |
+                  (uint64_t{inst.dpp_row_mask_} << RJ_ARITH_DPP_ROW_SHIFT) |
+                  (uint64_t{inst.dpp_bank_mask_} << RJ_ARITH_DPP_BANK_SHIFT) |
+                  (inst.dpp_bound_ctrl_ ? RJ_ARITH_DPP_BOUND_CTRL : 0);
+    plan = dpp::make_dpp_plan(size, inst.dpp_ctrl_, inst.dpp_row_mask_, inst.dpp_bank_mask_,
+                              inst.dpp_bound_ctrl_, inst.dpp_fi_, exec, true);
+  } else {
+    descriptor |= RJ_ARITH_DPP8 | (uint64_t{inst.dpp8_lane_sel_} << RJ_ARITH_DPP8_SELECT_SHIFT);
+    plan = dpp::make_dpp8_plan(size, inst.dpp8_lane_sel_, inst.dpp_fi_, exec);
+  }
+  return {descriptor, dpp::dpp_physical_source_mask(plan, exec, size),
+          exec & plan.row_bank_mask & plan.source_write_mask};
+}
+
+// ADD/SUB_CO_CI permute A, while integer SUBREV_CO_CI permutes B.
+// Carry-in is captured before either architectural destination is written.
+template <bool Reverse, typename Inst, typename Wave32, typename Wave64, typename Commit>
+inline void execute_native_dpp_carry(const Inst &inst, Wavefront &wave, Wave32 wave32,
+                                     Wave64 wave64, uint64_t modifiers, const Operand &destination,
+                                     const Operand &lhs, const Operand &rhs, uint64_t input_carry,
+                                     Commit commit) {
+  const uint64_t exec = wave.exec();
+  const auto route = decode_native_dpp(inst, wave);
+  RegisterAccess registers(wave);
+  VectorInput32 a(registers, wave, lhs, Reverse ? exec : route.source_mask);
+  VectorInput32 b(registers, wave, rhs, Reverse ? route.source_mask : exec);
+  const uint64_t stores = route.write_mask & wave.vgpr_write_mask();
+  const uint64_t flags = wave.cu().arithmetic_flags();
+  uint64_t carry = 0;
+  const bool success = write_vector32_result(
+      wave, registers, destination, stores,
+      [&](uint32_t *const *d, uint64_t) {
+        if (wave.wf_size() == 32) {
+          uint32_t carry32 = 0;
+          const int status = wave32(flags, uint32_t(exec), modifiers | route.descriptor, d,
+                                    &carry32, &a.data, &b.data, uint32_t(input_carry));
+          carry = carry32;
+          return status;
+        }
+        return wave64(flags, exec, modifiers | route.descriptor, d, &carry, &a.data, &b.data,
+                      input_carry);
+      },
+      /*allow_direct=*/stores == route.write_mask);
+  if (success) {
+    commit(carry);
+  }
+}
+
+template <bool Half, typename Inst>
+inline void execute_dpp_move(const Inst &inst, Wavefront &wave, const Operand &destination,
+                             const Operand &source, uint64_t modifiers) {
+  if (!wave.exec()) {
+    return;
+  }
+  const NativeDpp dpp = decode_native_dpp(inst, wave);
+  RegisterAccess registers(wave);
+  // E32 True16 operands expose logical low-aligned halves through the
+  // operand accessor. VOP3 uses an ordinary VGPR with explicit OPSEL.
+  const uint8_t source_bytes = Half ? source.register_byte_mask() : 0xf;
+  const uint8_t destination_bytes = Half ? destination.register_byte_mask() : 0xf;
+  VectorInput32 a(registers, wave, source, dpp.source_mask, source_bytes);
+  const auto flags = wave.cu().arithmetic_flags();
+  const auto stores = dpp.write_mask & wave.vgpr_write_mask();
+  write_vector32_result(
+      wave, registers, destination, stores,
+      [&](uint32_t *const *d, uint64_t) {
+        constexpr auto wave32 = Half ? rj_arith_v_mov_b16_w32 : rj_arith_v_mov_b32_w32;
+        constexpr auto wave64 = Half ? rj_arith_v_mov_b16_w64 : rj_arith_v_mov_b32_w64;
+        return wave.wf_size() == 32
+                   ? wave32(flags, uint32_t(wave.exec()), modifiers | dpp.descriptor, d, &a.data)
+                   : wave64(flags, wave.exec(), modifiers | dpp.descriptor, d, &a.data);
+      },
+      /*allow_direct=*/!Half && stores == dpp.write_mask, destination_bytes);
 }
 
 // Pack a staged SDWA source before applying integer destination placement.

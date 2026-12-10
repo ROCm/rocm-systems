@@ -245,6 +245,10 @@ public:
   [[nodiscard]] QueuePrepareCloseStatus
   prepare_preempt_queue_registration(uint64_t registration_id) noexcept;
 
+  /// @brief Remove one registration under the binding's close policy.
+  [[nodiscard]] QueuePrepareCloseStatus
+  prepare_close_queue_registration(uint64_t registration_id, QueueCloseMode mode) noexcept;
+
   /// @brief Register one DRM indirect-buffer submission queue.
   [[nodiscard]] bool register_drm_queue(ComputeQueueConfig config);
   /// @brief Cancel DRM work before its frontend revokes the process VM binding.
@@ -256,6 +260,10 @@ public:
   void unregister_queue(uint32_t queue_id, uint32_t process_id);
   void set_queue_cu_selection(uint32_t queue_id, uint32_t process_id,
                               const QueueCuSelection &enabled_cus);
+
+  /// Select CUs for a live owner registration and its fanout replicas.
+  [[nodiscard]] QueueCuSelectionStatus
+  set_registered_queue_cu_selection(uint64_t registration_id, const QueueCuSelection &selection);
 
   /// @brief Enqueue a doorbell for a specific queue registration without waiting on execution.
   void notify_queue_doorbell(uint64_t registration_id, uint64_t value);
@@ -660,8 +668,6 @@ private:
   };
 
   uint64_t register_queue(ComputeQueueConfig queue, bool fanout_replica);
-  [[nodiscard]] QueuePrepareCloseStatus
-  prepare_close_queue_registration(uint64_t registration_id, QueueCloseMode mode) noexcept;
   [[nodiscard]] QueuePrepareCloseStatus close_queue_registration(uint64_t registration_id,
                                                                  QueueCloseMode mode) noexcept;
 

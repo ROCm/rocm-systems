@@ -36,6 +36,8 @@ def context(arch, name, vop3=False):
 def test_integral_unary_policy_and_operands(arch, name, vop3):
     body = gen_cdna_integral_unary(context(arch, name, vop3))
     suffix = 'gfx12' if arch == 'cdna5' else 'gfx950' if arch == 'cdna4' else 'gfx942'
+    if arch == 'cdna5' and name in ('V_FRACT_F16', 'V_FRACT_F32'):
+        suffix = 'gfx1250'
     assert_routes_to(body, f'rj_arith_{name.lower()}', f'_{suffix}')
     # Unqualified strict requests (mode 3, and uncaptured DPP/SDWA mode 2 on CDNA4) reject first.
     guard = body.index('RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT')

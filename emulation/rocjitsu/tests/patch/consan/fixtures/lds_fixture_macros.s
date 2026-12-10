@@ -76,12 +76,14 @@
 #define MASK_AND_SAVE s_and_saveexec_b32
 #define WAVE_SHIFT 5
 #endif
+#ifndef GROUP_BYTES
 #if defined(CONSAN_DIRECT_LDS_BYTES)
 #define GROUP_BYTES CONSAN_DIRECT_LDS_BYTES
 #elif defined(CONSAN_DUAL_WRITE) || defined(CONSAN_TRANSPOSE_BITS)
 #define GROUP_BYTES 4096
 #else
 #define GROUP_BYTES 1024
+#endif
 #endif
 #define CONSAN_MAX_WORKGROUP 1024
 #ifndef CONSAN_WIDTH

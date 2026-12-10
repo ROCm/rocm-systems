@@ -11,6 +11,7 @@
 #include "compare/float_compare_impl.h"
 #include "compare/predicate.h"
 #include "rj_arith/detail/rj_arith_scalar.h"
+#include "scalar/gfx1150_policy.h"
 
 #include <stdint.h>
 
@@ -53,6 +54,9 @@ int bit(uint64_t flags, uint32_t mode, uint32_t *scc, T a, uint32_t b) {
 template <int Bits, unsigned Predicate>
 int floating(uint64_t flags, uint32_t mode, uint32_t *scc, uint32_t a, uint32_t b,
              uint32_t *excp_flag_user) {
+  if (!excp_flag_user && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if (int error = validate(flags, mode)) {
     return error;
   }
@@ -1060,4 +1064,182 @@ int rj_arith_s_cmp_nlt_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, u
 int rj_arith_s_cmp_nlt_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
   return floating_gfx1250<16, 14>(flags, instruction_flags, scc, a, b, excp_flag_user);
+}
+
+namespace {
+template <auto Compare>
+int gfx1150_compare(uint64_t flags, uint64_t mode, uint32_t *scc, uint32_t a, uint32_t b,
+                    uint32_t *status) {
+  // SCC and status are independent required outputs of a reporting scalar predicate.
+  if (!status && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  return Compare(rocjitsu::arith::gfx1150_scalar_flags(flags), mode, scc, a, b, status);
+}
+} // namespace
+
+// Gfx115x scalar comparisons use the gfx12 predicate and cause policy under the DX10 gate.
+
+int rj_arith_s_cmp_lt_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_lt_f32>(flags, instruction_flags, scc, a, b,
+                                                excp_flag_user);
+}
+
+int rj_arith_s_cmp_lt_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_lt_f16>(flags, instruction_flags, scc, a, b,
+                                                excp_flag_user);
+}
+
+int rj_arith_s_cmp_eq_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_eq_f32>(flags, instruction_flags, scc, a, b,
+                                                excp_flag_user);
+}
+
+int rj_arith_s_cmp_eq_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_eq_f16>(flags, instruction_flags, scc, a, b,
+                                                excp_flag_user);
+}
+
+int rj_arith_s_cmp_le_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_le_f32>(flags, instruction_flags, scc, a, b,
+                                                excp_flag_user);
+}
+
+int rj_arith_s_cmp_le_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_le_f16>(flags, instruction_flags, scc, a, b,
+                                                excp_flag_user);
+}
+
+int rj_arith_s_cmp_gt_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_gt_f32>(flags, instruction_flags, scc, a, b,
+                                                excp_flag_user);
+}
+
+int rj_arith_s_cmp_gt_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_gt_f16>(flags, instruction_flags, scc, a, b,
+                                                excp_flag_user);
+}
+
+int rj_arith_s_cmp_lg_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_lg_f32>(flags, instruction_flags, scc, a, b,
+                                                excp_flag_user);
+}
+
+int rj_arith_s_cmp_lg_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_lg_f16>(flags, instruction_flags, scc, a, b,
+                                                excp_flag_user);
+}
+
+int rj_arith_s_cmp_ge_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_ge_f32>(flags, instruction_flags, scc, a, b,
+                                                excp_flag_user);
+}
+
+int rj_arith_s_cmp_ge_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_ge_f16>(flags, instruction_flags, scc, a, b,
+                                                excp_flag_user);
+}
+
+int rj_arith_s_cmp_o_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                 uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_o_f32>(flags, instruction_flags, scc, a, b, excp_flag_user);
+}
+
+int rj_arith_s_cmp_o_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                 uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_o_f16>(flags, instruction_flags, scc, a, b, excp_flag_user);
+}
+
+int rj_arith_s_cmp_u_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                 uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_u_f32>(flags, instruction_flags, scc, a, b, excp_flag_user);
+}
+
+int rj_arith_s_cmp_u_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                 uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_u_f16>(flags, instruction_flags, scc, a, b, excp_flag_user);
+}
+
+int rj_arith_s_cmp_nge_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_nge_f32>(flags, instruction_flags, scc, a, b,
+                                                 excp_flag_user);
+}
+
+int rj_arith_s_cmp_nge_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_nge_f16>(flags, instruction_flags, scc, a, b,
+                                                 excp_flag_user);
+}
+
+int rj_arith_s_cmp_nlg_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_nlg_f32>(flags, instruction_flags, scc, a, b,
+                                                 excp_flag_user);
+}
+
+int rj_arith_s_cmp_nlg_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_nlg_f16>(flags, instruction_flags, scc, a, b,
+                                                 excp_flag_user);
+}
+
+int rj_arith_s_cmp_ngt_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_ngt_f32>(flags, instruction_flags, scc, a, b,
+                                                 excp_flag_user);
+}
+
+int rj_arith_s_cmp_ngt_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_ngt_f16>(flags, instruction_flags, scc, a, b,
+                                                 excp_flag_user);
+}
+
+int rj_arith_s_cmp_nle_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_nle_f32>(flags, instruction_flags, scc, a, b,
+                                                 excp_flag_user);
+}
+
+int rj_arith_s_cmp_nle_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_nle_f16>(flags, instruction_flags, scc, a, b,
+                                                 excp_flag_user);
+}
+
+int rj_arith_s_cmp_neq_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_neq_f32>(flags, instruction_flags, scc, a, b,
+                                                 excp_flag_user);
+}
+
+int rj_arith_s_cmp_neq_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_neq_f16>(flags, instruction_flags, scc, a, b,
+                                                 excp_flag_user);
+}
+
+int rj_arith_s_cmp_nlt_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_nlt_f32>(flags, instruction_flags, scc, a, b,
+                                                 excp_flag_user);
+}
+
+int rj_arith_s_cmp_nlt_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
+  return gfx1150_compare<rj_arith_s_cmp_nlt_f16>(flags, instruction_flags, scc, a, b,
+                                                 excp_flag_user);
 }

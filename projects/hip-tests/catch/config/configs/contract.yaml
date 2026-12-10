@@ -915,6 +915,9 @@ contract:
   Contract_GraphGenericNode_HipGraphAddNode_AddMemcpyBatchNode_LaunchesEveryCopy:
     <<: *level_0
     tags: [graph_generic_node, P0]
+  Contract_GraphGenericNode_HipGraphAddNode_AddExtMemcpyBatchNode_LaunchesEveryCopy:
+    <<: *level_0
+    tags: [graph_generic_node, P0]
   Contract_GraphMemcpy3DNode_HipGraphAddMemcpyNode_AddNode_LaunchesCopyThroughGraph:
     <<: *level_0
     tags: [graph_memcpy3d_node, P0]
