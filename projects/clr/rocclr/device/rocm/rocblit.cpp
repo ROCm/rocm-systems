@@ -3114,8 +3114,12 @@ bool KernelBlitManager::useShaderCopyBufferPath(const Memory& srcMemory, const M
   // concurrent copies from different streams onto that single engine.
   // Uses GetSdmaD2DMask() (self-to-self query) — not GetSdmaValidMask() which
   // drives engine allocation and must not be constrained by the D2D mask.
+  // An explicit GPU_FORCE_BLIT_COPY_SIZE=0 (the only way the P2P cutoff is 0) asks for SDMA, like a
+  // copy engine preference does, so it bypasses this heuristic.
+  const bool forceSdma = dev().settings().sdma_p2p_threshold_ == 0;
   bool singleSdmaD2D = false;
-  if (imported && isP2pOrIpc && neitherMemoryIsHostDirectAccess && !isSdmaPreference) {
+  if (imported && isP2pOrIpc && neitherMemoryIsHostDirectAccess && !isSdmaPreference &&
+      !forceSdma) {
     uint32_t d2dMask = dev().GetSdmaD2DMask();
     if (d2dMask == 0) d2dMask = dev().GetSdmaValidMask(HwQueueEngine::SdmaD2D);
     if (&srcMemory.dev() == &dstMemory.dev() && countBitsSet32(d2dMask) <= 1) {
