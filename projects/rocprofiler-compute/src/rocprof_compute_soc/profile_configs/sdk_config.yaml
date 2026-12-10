@@ -12236,7 +12236,7 @@ rocprofiler-sdk:
       block: GL2C
       event: 128
   - name: GL2C_EA_RDREQ_LEVEL
-    description: The sum of the number of GL2C/EA read requests in flight for all clients.   This is primarily meant for measure average EA read latency.  Average read latency = GL2C_PERF_SEL_EA_RDREQ_LEVEL/GL2C_PERF_SEL_EA_RDREQ.
+    description: The sum of the number of GL2C/EA read requests in flight for all clients. This is primarily meant for measure average EA read latency. Average read latency = GL2C_PERF_SEL_EA_RDREQ_LEVEL/GL2C_PERF_SEL_EA_RDREQ.
     properties: []
     definitions:
     - architectures:
@@ -12836,17 +12836,7 @@ rocprofiler-sdk:
       block: SPI
       event: 325
   - name: SPI_CSN_WAVE_LAUNCH_ACTIVE
-    description: |-
-      Number of clocks from the first wave and the last wave of dispatch                                                                                   Requires SPI_DEBUG_CNTL.DEBUG_PIPE_SEL to select source,
-                                                                                  DEBUG_PIPE_SEL = 0 , source is CS0;
-                                                                                  DEBUG_PIPE_SEL = 1 , source is CS1;
-                                                                                  DEBUG_PIPE_SEL = 2 , source is CS2;
-                                                                                  DEBUG_PIPE_SEL = 3 , source is CS3;
-                                                                                  DEBUG_PIPE_SEL = 4 , source is CS4;
-                                                                                  DEBUG_PIPE_SEL = 5 , source is CS5;
-                                                                                  DEBUG_PIPE_SEL = 6 , source is CS6;
-                                                                                  DEBUG_PIPE_SEL = 7 , source is CS7;
-                                                                                  default , source is CS0;
+    description: Number of clocks from the first wave and the last wave of dispatch Requires SPI_DEBUG_CNTL.DEBUG_PIPE_SEL to select source, DEBUG_PIPE_SEL = 0 , source is CS0; DEBUG_PIPE_SEL = 1 , source is CS1; DEBUG_PIPE_SEL = 2 , source is CS2; DEBUG_PIPE_SEL = 3 , source is CS3; DEBUG_PIPE_SEL = 4 , source is CS4; DEBUG_PIPE_SEL = 5 , source is CS5; DEBUG_PIPE_SEL = 6 , source is CS6; DEBUG_PIPE_SEL = 7 , source is CS7; default , source is CS0;
     properties: []
     definitions:
     - architectures:
@@ -12854,17 +12844,7 @@ rocprofiler-sdk:
       block: SPI
       event: 330
   - name: SPI_CSN_NUM_GROUPS_OF_GROUPS
-    description: |-
-      Number of Groups                                                                                   Requires SPI_DEBUG_CNTL.DEBUG_PIPE_SEL to select source,
-                                                                                  DEBUG_PIPE_SEL = 0 , source is CS0;
-                                                                                  DEBUG_PIPE_SEL = 1 , source is CS1;
-                                                                                  DEBUG_PIPE_SEL = 2 , source is CS2;
-                                                                                  DEBUG_PIPE_SEL = 3 , source is CS3;
-                                                                                  DEBUG_PIPE_SEL = 4 , source is CS4;
-                                                                                  DEBUG_PIPE_SEL = 5 , source is CS5;
-                                                                                  DEBUG_PIPE_SEL = 6 , source is CS6;
-                                                                                  DEBUG_PIPE_SEL = 7 , source is CS7;
-                                                                                  default , source is CS0;
+    description: Number of Groups Requires SPI_DEBUG_CNTL.DEBUG_PIPE_SEL to select source, DEBUG_PIPE_SEL = 0 , source is CS0; DEBUG_PIPE_SEL = 1 , source is CS1; DEBUG_PIPE_SEL = 2 , source is CS2; DEBUG_PIPE_SEL = 3 , source is CS3; DEBUG_PIPE_SEL = 4 , source is CS4; DEBUG_PIPE_SEL = 5 , source is CS5; DEBUG_PIPE_SEL = 6 , source is CS6; DEBUG_PIPE_SEL = 7 , source is CS7; default , source is CS0;
     properties: []
     definitions:
     - architectures:
@@ -12872,17 +12852,7 @@ rocprofiler-sdk:
       block: SPI
       event: 331
   - name: SPI_CSN_NUM_CLUSTERS
-    description: |-
-      Number of Clusters                                                                                   Requires SPI_DEBUG_CNTL.DEBUG_PIPE_SEL to select source,
-                                                                                  DEBUG_PIPE_SEL = 0 , source is CS0;
-                                                                                  DEBUG_PIPE_SEL = 1 , source is CS1;
-                                                                                  DEBUG_PIPE_SEL = 2 , source is CS2;
-                                                                                  DEBUG_PIPE_SEL = 3 , source is CS3;
-                                                                                  DEBUG_PIPE_SEL = 4 , source is CS4;
-                                                                                  DEBUG_PIPE_SEL = 5 , source is CS5;
-                                                                                  DEBUG_PIPE_SEL = 6 , source is CS6;
-                                                                                  DEBUG_PIPE_SEL = 7 , source is CS7;
-                                                                                  default , source is CS0;
+    description: Number of Clusters Requires SPI_DEBUG_CNTL.DEBUG_PIPE_SEL to select source, DEBUG_PIPE_SEL = 0 , source is CS0; DEBUG_PIPE_SEL = 1 , source is CS1; DEBUG_PIPE_SEL = 2 , source is CS2; DEBUG_PIPE_SEL = 3 , source is CS3; DEBUG_PIPE_SEL = 4 , source is CS4; DEBUG_PIPE_SEL = 5 , source is CS5; DEBUG_PIPE_SEL = 6 , source is CS6; DEBUG_PIPE_SEL = 7 , source is CS7; default , source is CS0;
     properties: []
     definitions:
     - architectures:
@@ -12986,11 +12956,7 @@ rocprofiler-sdk:
       block: SQ
       event: 15
   - name: SQ_WAVE_READY
-    description: |-
-      Number of clock cycles waves were ready to execute the next instruction.
-                      Incremented by number of waves ready to issue an instruction each cycle.  This
-                      READY counter will be equal to the sum of: WAIT_INST_* (arb stall) + INST_*
-                      (issuing) or INST_WAVE32.  {nondeterministic, C1}
+    description: 'Number of clock cycles waves were ready to execute the next instruction. Incremented by number of waves ready to issue an instruction each cycle. This READY counter will be equal to the sum of: WAIT_INST_* (arb stall) + INST_* (issuing) or INST_WAVE32. {nondeterministic, C1}'
     properties: []
     definitions:
     - architectures:
@@ -13062,9 +13028,7 @@ rocprofiler-sdk:
       block: SQ
       event: 130
   - name: SQ_ITEM_CYCLES_VALU
-    description: |-
-      Number of item-cycles used to execute VALU operations (similar to
-                      INST_CYCLES_VALU but multiplied by number of active workitems).  {emulated, C1}
+    description: Number of item-cycles used to execute VALU operations (similar to INST_CYCLES_VALU but multiplied by number of active workitems). {emulated, C1}
     properties: []
     definitions:
     - architectures:
@@ -13072,11 +13036,7 @@ rocprofiler-sdk:
       block: SQ
       event: 132
   - name: SQ_VALU_READWRITELANE_CYCLES
-    description: |-
-      Number of cycles of readlane and writelane instructions issued.  Counts 1
-                      for readlane; counts 1 for writelane in wave32, 2 for writelane in wave64.
-                      For writelane instruction, count V_WRITELANE_B32 only excluding
-                      V_WRITELANE_REGWR_B32 as it only used during debug.  {emulated}
+    description: Number of cycles of readlane and writelane instructions issued. Counts 1 for readlane; counts 1 for writelane in wave32, 2 for writelane in wave64. For writelane instruction, count V_WRITELANE_B32 only excluding V_WRITELANE_REGWR_B32 as it only used during debug. {emulated}
     properties: []
     definitions:
     - architectures:
@@ -13353,10 +13313,7 @@ rocprofiler-sdk:
       block: SQ
       event: 360
   - name: SQ_INST_LEVEL_LDS_LOAD
-    description: |-
-      Number of in-flight LDS loads (indexed, flat) and atomics with return instructions.  Set next counter to ACCUM_PREV and
-                      divide by INSTS_LDS for average latency.  Includes FLAT instructions.
-                      {level, nondeterministic, C1}
+    description: Number of in-flight LDS loads (indexed, flat) and atomics with return instructions. Set next counter to ACCUM_PREV and divide by INSTS_LDS for average latency. Includes FLAT instructions. {level, nondeterministic, C1}
     properties: []
     definitions:
     - architectures:
@@ -13364,10 +13321,7 @@ rocprofiler-sdk:
       block: SQ
       event: 390
   - name: SQ_INST_LEVEL_LDS_STORE
-    description: |-
-      Number of in-flight LDS store (indexed, flat) and atomic without return instructions.  Set next counter to ACCUM_PREV and
-                      divide by INSTS_LDS for average latency.  Includes FLAT instructions.
-                      {level, nondeterministic, C1}
+    description: Number of in-flight LDS store (indexed, flat) and atomic without return instructions. Set next counter to ACCUM_PREV and divide by INSTS_LDS for average latency. Includes FLAT instructions. {level, nondeterministic, C1}
     properties: []
     definitions:
     - architectures:
