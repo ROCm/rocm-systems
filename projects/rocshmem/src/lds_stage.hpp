@@ -409,8 +409,12 @@ __device__ __forceinline__ void issue_store_chunk(void *global_addr, const void 
 }
 
 // --- Wait primitives -------------------------------------------------------
-namespace _detail {
-// MaskType: the stage mask operand newer compilers require (0 = every stage, as before), or none.
+namespace detail {
+// Newer compilers require a stage mask operand on the asyncmark builtins; older ones take none.
+// MaskType is empty without the operand and exactly unsigned int with it (mask 0 names every
+// stage, like the mask-less form). The pack expansion keeps the calls type-dependent: clang
+// checks a non-dependent call's arity at definition, so a call without the pack fails ("too
+// few/many arguments") on compilers of the other kind even if never instantiated.
 template <typename... MaskType>
 struct asyncmark_builtins {
   __device__ __forceinline__ static void mark() { __builtin_amdgcn_asyncmark(MaskType{0}...); }
@@ -421,7 +425,11 @@ struct asyncmark_builtins {
   }
 };
 
-// Probe in a function's return type: clang asserts on AMDGPU builtin calls outside a function.
+// SFINAE selects the pack: if __builtin_amdgcn_asyncmark(StageMask{}) is well-formed, the int
+// overload is viable and the better match for 0, giving asyncmark_builtins<StageMask>; otherwise
+// substitution fails and the long overload gives asyncmark_builtins<>. The probe is a function
+// template because clang substitutes its return type within the function; assertion-enabled
+// builds abort on AMDGPU builtin calls outside one, e.g. in a class template specialization.
 template <typename StageMask>
 auto select_asyncmark_builtins(int)
     -> decltype(__builtin_amdgcn_asyncmark(StageMask{}), asyncmark_builtins<StageMask>{});
@@ -430,14 +438,14 @@ template <typename StageMask>
 asyncmark_builtins<> select_asyncmark_builtins(long);
 
 using asyncmark_builtins_t = decltype(select_asyncmark_builtins<unsigned int>(0));
-}  // namespace _detail
+}  // namespace detail
 
 // Tile-granular: one mark per issued tile.
-__device__ __forceinline__ void mark() { _detail::asyncmark_builtins_t::mark(); }
+__device__ __forceinline__ void mark() { detail::asyncmark_builtins_t::mark(); }
 
 template <uint16_t Cnt>
 __device__ __forceinline__ void wait_mark() {
-  _detail::asyncmark_builtins_t::template wait<Cnt>();
+  detail::asyncmark_builtins_t::wait<Cnt>();
 }
 
 // Op-granular: waits until at most Cnt async ops are in flight (Cnt immediate).
