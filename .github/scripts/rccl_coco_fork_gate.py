@@ -19,10 +19,11 @@ Subcommands, each reading its inputs from the environment:
   of that pull request.
 * ``authorize``: a comment holds ``/run-coco <sha>``, the sha is the head of the
   open fork pull request, the person who commented is a member of the team
-  @ROCm/rccl-leads, and the repository is not frozen. Any other comment is
-  skipped. A member who names an old sha, or a person who is not a member,
-  gets a comment with the reason and the step fails. A failed read fails the
-  step. The team read uses an app token (TEAM_TOKEN) that no other step sees.
+  @ROCm/rccl-leads, and the repository is not frozen. A comment that does not
+  start with the command, and a pull request that is not an open fork pull
+  request to a listed base, are skipped. Every other refusal, and a failed
+  read, gets a comment with the reason and fails the step. The team read uses
+  an app token (TEAM_TOKEN) that no other step sees.
 * ``start``: right after authorize, post the check "RCCL coco (approved)" on
   that sha as in progress, with a link to the run, and show the same status in
   the comment of the bot.
@@ -89,10 +90,14 @@ POLL_SECONDS = 120
 MAX_READ_ERRORS = 3
 
 GUIDE = "projects/rccl/docs/dev/coco-fork-pr-approval.md"
+GUIDE_URL = f"https://github.com/ROCm/rocm-systems/blob/develop/{GUIDE}"
+GUIDE_LINK = f"[Guide]({GUIDE_URL})"
 
 # Who may approve: the members of this team of the repository's organization.
 TEAM_SLUG = "rccl-leads"
 TEAM_MENTION = "@ROCm/rccl-leads"
+# The team in a comment that must not notify it. Only the request mentions it.
+TEAM_QUIET = f"`{TEAM_MENTION}`"
 
 PR_NUMBER = re.compile(r"^[1-9][0-9]{0,9}$")
 HEAD_SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -248,7 +253,21 @@ class ReadError(Exception):
 
 
 class Rejected(Exception):
-    """A comment that must not start a run; the text is the reason."""
+    """A comment that must not start a run; the text is the reason.
+
+    A reason with a *marker* is given once on a pull request: the marker
+    starts the reply, so a repeated line finds it and gets no second reply.
+    """
+
+    def __init__(self, text: str, marker: str = "") -> None:
+        super().__init__(text)
+        self.marker = marker
+
+
+# Hidden text that starts the reply to a person who is not a member; {} is the login.
+NOT_A_MEMBER_MARKER = "<!-- rccl-coco-fork-not-a-member {} -->"
+# Hidden text that starts the reply to a line for a commit whose run is live; {} is the run id.
+RUN_LIVE_MARKER = "<!-- rccl-coco-fork-run-live {} -->"
 
 
 def run_title(number: str) -> str:
@@ -280,6 +299,14 @@ def parse_command(body: str) -> "str | None":
     return match.group(1) if match else None
 
 
+def asks_for_a_run(body: str) -> bool:
+    """True when the comment starts with the command, as the `if:` of the workflow tests.
+
+    GitHub's ``startsWith`` ignores case.
+    """
+    return body.lower().startswith(f"{COMMAND} ")
+
+
 def request_body(sha: str) -> str:
     """The comment of the bot: why coco did not run, and the line to copy."""
     return (
@@ -305,6 +332,10 @@ def list_pages(request: Request, url: str) -> list:
         if len(answer) < 100:
             break
     return items
+
+
+def post_comment(request: Request, repo: str, number: str, body: str) -> None:
+    request("POST", f"https://api.github.com/repos/{repo}/issues/{number}/comments", {"body": body})
 
 
 def post_request(repo: str, number: str, sha: str, request: Request = api_request) -> None:
@@ -333,6 +364,41 @@ def check_runs_url(repo: str, sha: str) -> str:
 
 def run_url(repo: str, run_id: str) -> str:
     return f"https://github.com/{repo}/actions/runs/{run_id}"
+
+
+def read_check_runs(request: Request, repo: str, sha: str) -> object:
+    """The "check_runs" list of the approval checks of *sha*; ReadError when GitHub cannot be read."""
+    try:
+        answer = request("GET", check_runs_url(repo, sha), None)
+    except urllib.error.HTTPError as exc:
+        raise ReadError(f"HTTP {exc.code}") from exc
+    except (urllib.error.URLError, OSError, ValueError, RuntimeError) as exc:
+        raise ReadError(type(exc).__name__) from exc
+    if not isinstance(answer, dict):
+        raise ReadError("unexpected answer")
+    return answer.get("check_runs")
+
+
+# A run in one of these states can still start its cluster jobs and finish its check.
+LIVE_RUN_STATUSES = frozenset(["queued", "in_progress", "waiting", "pending", "requested"])
+
+
+def live_run(request: Request, repo: str, details_url: object) -> "str | None":
+    """The id of the run that *details_url* links to, when that run has not ended.
+
+    None when the link is not a run of this repository, the run ended, or the
+    run cannot be read: a check that stays in progress after its run ended
+    must not block a new run.
+    """
+    match = re.fullmatch(re.escape(run_url(repo, "")) + r"([0-9]{1,20})", str(details_url))
+    if not match:
+        return None
+    try:
+        run = request("GET", f"https://api.github.com/repos/{repo}/actions/runs/{match.group(1)}", None)
+    except (urllib.error.URLError, OSError, ValueError, RuntimeError) as exc:
+        print(f"::warning::Could not read run {match.group(1)} ({type(exc).__name__}), so the line is accepted.")
+        return None
+    return match.group(1) if isinstance(run, dict) and run.get("status") in LIVE_RUN_STATUSES else None
 
 
 def status_body(sha: str, state: str, url: str, approver: str) -> str:
@@ -455,13 +521,14 @@ def authorize(
 ) -> "str | None":
     """Return the sha to run, None for a comment to skip, or raise ``Rejected``.
 
-    A comment without the line, a closed pull request, a pull request that is
-    not from a fork and a base branch that is not listed are all skipped.
-    Raises ``ReadError`` when GitHub cannot be read.
+    A comment that does not start with the command, a closed pull request, a
+    pull request that is not from a fork and a base branch that is not listed
+    are all skipped. A comment that starts with the command but has no exact
+    line is rejected. Raises ``ReadError`` when GitHub cannot be read.
     """
     repo, number, sender = parse_repo(repo), parse_pr_number(number), parse_login(sender)
     sha = parse_command(body)
-    if sha is None:
+    if sha is None and not asks_for_a_run(body):
         return None
     try:
         pr = request("GET", f"https://api.github.com/repos/{repo}/pulls/{number}", None)
@@ -477,28 +544,42 @@ def authorize(
         return None
     if frozen:
         raise Rejected(
-            f"RCCL pull requests are frozen: {frozen} coco does not run from a fork now."
+            "coco did not start, because RCCL pull requests are frozen. "
+            f"Reason: {frozen}\n\nPost the line again after the freeze ends."
         )
     if not is_team_member(repo.split("/")[0], sender, team_request):
         raise Rejected(
-            f"{sender} is not a member of {TEAM_MENTION}. A member of "
-            f"{TEAM_MENTION} posts the line after reading the changes. Guide: {GUIDE}"
+            f"coco did not start. Only a member of {TEAM_QUIET} can start coco, "
+            f"and {sender} is not a member.\n\n**Author:** you do not have to post "
+            "the line. A member of that team posts it after reading the changes. "
+            f"{GUIDE_LINK}",
+            NOT_A_MEMBER_MARKER.format(sender),
+        )
+    if sha is None:
+        raise Rejected(
+            "coco did not start. The first line of the comment must be exactly "
+            f"`{COMMAND} <the full 40-character sha of the head>`. Copy the line "
+            f"from the newest comment of the bot. {GUIDE_LINK}"
         )
     if head.get("sha") != sha:
         raise Rejected(
-            f"The pull request head is now {str(head.get('sha'))[:12]}, not "
-            f"{sha[:12]}. Read the new changes, then post the line from the "
-            f"newest comment of the bot. Guide: {GUIDE}"
+            f"coco did not start. The pull request head is now "
+            f"`{str(head.get('sha'))[:12]}`, not `{sha[:12]}`. Read the new changes. "
+            f"Then post the line from the newest comment of the bot. {GUIDE_LINK}"
         )
-    try:
-        checks = (request("GET", check_runs_url(repo, sha), None) or {}).get("check_runs")
-    except (urllib.error.URLError, OSError, ValueError, RuntimeError) as exc:
-        raise ReadError(type(exc).__name__) from exc
-    state, check = approval_state(checks, sha)
+    state, check = approval_state(read_check_runs(request, repo, sha), sha)
     if state == "approved":
         raise Rejected(
-            f"coco already passed on {sha[:12]}: {(check or {}).get('details_url')}. "
-            "Nothing to run. A push makes a new commit that needs a new line."
+            f"coco already passed on `{sha[:12]}`: {(check or {}).get('details_url')}. "
+            "There is nothing to run. After a push, the new commit needs a new line."
+        )
+    run_id = live_run(request, repo, check.get("details_url")) if state == "running" and check else None
+    if run_id:
+        raise Rejected(
+            f"coco did not start, because coco already runs on `{sha[:12]}`: "
+            f"{run_url(repo, run_id)}. Wait for that run to end, or cancel it. "
+            "Then post the line again if coco must run again.",
+            RUN_LIVE_MARKER.format(run_id),
         )
     return sha
 
@@ -562,6 +643,31 @@ def write_summary(sha: str) -> None:
     print(f"::notice::coco will run commit {sha}.")
 
 
+def reply(env: Mapping[str, str], text: str) -> None:
+    """Post *text* as a new comment on the pull request. A failure is a warning only."""
+    try:
+        post_comment(api_request, env["REPO"], env["PR_NUMBER"], text)
+    except (urllib.error.URLError, OSError, ValueError, RuntimeError) as exc:
+        print(f"::warning::Could not post the reason: {type(exc).__name__}.")
+
+
+def told_before(env: Mapping[str, str], marker: str) -> bool:
+    """True when a comment of the bot on the pull request starts with *marker*.
+
+    A failed read counts as no: the bot replies again rather than not at all.
+    """
+    url = f"https://api.github.com/repos/{env['REPO']}/issues/{env['PR_NUMBER']}/comments"
+    try:
+        comments = list_pages(api_request, url)
+    except (ReadError, urllib.error.URLError, OSError, ValueError, RuntimeError):
+        return False
+    return any(
+        ((comment or {}).get("user") or {}).get("login") == BOT_LOGIN
+        and str((comment or {}).get("body") or "").startswith(marker)
+        for comment in comments
+    )
+
+
 def run_authorize() -> None:
     env = os.environ
     try:
@@ -579,17 +685,17 @@ def run_authorize() -> None:
         raise SystemExit(1) from exc
     except Rejected as exc:
         print(f"::error::{exc}")
-        try:
-            api_request(
-                "POST",
-                f"https://api.github.com/repos/{env['REPO']}/issues/{env['PR_NUMBER']}/comments",
-                {"body": f"{exc}"},
-            )
-        except (urllib.error.URLError, OSError, ValueError) as post_exc:
-            print(f"::warning::Could not post the reason: {type(post_exc).__name__}.")
+        if not exc.marker:
+            reply(env, str(exc))
+        elif told_before(env, exc.marker):
+            # One reply for each reason, however often the line is posted.
+            print("The bot already gave this reason on this pull request.")
+        else:
+            reply(env, f"{exc.marker}\n{exc}")
         raise SystemExit(1) from exc
     except ReadError as exc:
-        print(f"::error::Could not read from GitHub: {exc}; re-run this job.")
+        print(f"::error::Could not read from GitHub ({exc}), so coco did not start.")
+        reply(env, "coco did not start, because GitHub could not be read. Post the line again.")
         raise SystemExit(1) from exc
     if sha is None:
         set_github_output({"proceed": "false"})
@@ -793,18 +899,8 @@ def run_approved() -> None:
     except ValueError as exc:
         print(f"::error::{exc}")
         raise SystemExit(1) from exc
-    url = check_runs_url(repo, sha)
-
-    def fetch() -> object:
-        try:
-            return (api_request("GET", url) or {}).get("check_runs")
-        except urllib.error.HTTPError as exc:
-            raise ReadError(f"HTTP {exc.code}") from exc
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            raise ReadError(type(exc).__name__) from exc
-
     try:
-        state, check = wait_for_approval(fetch, sha, max_wait=wait)
+        state, check = wait_for_approval(lambda: read_check_runs(api_request, repo, sha), sha, max_wait=wait)
     except ReadError as exc:
         print(f"::error::Could not read the check runs: {exc}; re-run this job.")
         raise SystemExit(1) from exc

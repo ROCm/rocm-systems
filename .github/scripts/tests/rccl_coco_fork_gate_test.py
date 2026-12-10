@@ -406,13 +406,96 @@ class AuthorizeTest(unittest.TestCase):
             SHA,
         )
 
+    def authorize_with_a_running_check(self, run, details_url="https://github.com/o/r/actions/runs/55"):
+        """Authorize a line while the newest check is in progress; *run* is the run answer or an error."""
+        calls = []
+
+        def request(method, url, data=None):
+            calls.append(url)
+            if "/check-runs" in url:
+                return {"check_runs": [good_check(status="in_progress", conclusion=None, details_url=details_url)]}
+            if "/actions/runs/" in url:
+                if isinstance(run, Exception):
+                    raise run
+                return run
+            return pull()
+
+        try:
+            result = gate.authorize(repo="o/r", number="1", body=f"/run-coco {SHA}", sender="lead",
+                                    frozen="", request=request, team_request=lambda *a: {"state": "active"})
+        except gate.Rejected as exc:
+            result = exc
+        return result, calls
+
+    def test_a_line_while_the_run_is_live_is_refused_with_the_link(self):
+        for status in gate.LIVE_RUN_STATUSES:
+            with self.subTest(status=status):
+                result, calls = self.authorize_with_a_running_check({"status": status})
+                self.assertIsInstance(result, gate.Rejected)
+                self.assertIn("coco already runs on", str(result))
+                self.assertIn("https://github.com/o/r/actions/runs/55", str(result))
+                self.assertIn("Wait for that run to end, or cancel it.", str(result))
+                self.assertEqual(result.marker, gate.RUN_LIVE_MARKER.format("55"))
+                self.assertIn("https://api.github.com/repos/o/r/actions/runs/55", calls)
+
+    def test_a_line_whose_run_ended_is_accepted(self):
+        # The check stays in progress when the job that finishes it failed.
+        result, _ = self.authorize_with_a_running_check({"status": "completed", "conclusion": "failure"})
+        self.assertEqual(result, SHA)
+
+    def test_a_line_whose_run_cannot_be_read_is_accepted(self):
+        for run in [http_error(404), urllib.error.URLError("x"), None, ["x"]]:
+            with self.subTest(run=run):
+                result, _ = self.authorize_with_a_running_check(run)
+                self.assertEqual(result, SHA)
+
+    def test_a_check_that_links_elsewhere_does_not_block_a_run(self):
+        for url in ["https://evil/actions/runs/55", "https://github.com/x/y/actions/runs/55", None]:
+            with self.subTest(url=url):
+                result, calls = self.authorize_with_a_running_check({"status": "queued"}, details_url=url)
+                self.assertEqual(result, SHA)
+                self.assertFalse([c for c in calls if "/actions/runs/" in c])
+
+    def test_a_failed_read_of_the_checks_names_the_reason(self):
+        for answer, reason in [(http_error(502), "HTTP 502"), ([], "unexpected answer")]:
+            with self.subTest(reason=reason):
+                def request(method, url, data=None):
+                    if "/check-runs" not in url:
+                        return pull()
+                    if isinstance(answer, Exception):
+                        raise answer
+                    return answer
+
+                with self.assertRaises(gate.ReadError) as ctx:
+                    gate.authorize(repo="o/r", number="1", body=f"/run-coco {SHA}", sender="lead",
+                                   frozen="", request=request, team_request=lambda *a: {"state": "active"})
+                self.assertEqual(str(ctx.exception), reason)
+
     def test_the_check_list_asks_for_every_check(self):
         self.assertIn("filter=all", gate.check_runs_url("o/r", SHA))
 
     def test_a_non_member_is_rejected_with_the_team_name(self):
         result, _, _ = self.run_authorize(error=http_error(404))
         self.assertIsInstance(result, gate.Rejected)
-        self.assertIn("alice is not a member of @ROCm/rccl-leads", str(result))
+        text = str(result)
+        self.assertTrue(text.startswith("coco did not start."))
+        self.assertIn("Only a member of `@ROCm/rccl-leads` can start coco", text)
+        self.assertIn("and alice is not a member", text)
+        self.assertIn("**Author:** you do not have to post the line.", text)
+        self.assertIn(f"[Guide]({gate.GUIDE_URL})", text)
+
+    def test_no_rejection_notifies_the_whole_team(self):
+        cases = [
+            self.run_authorize(error=http_error(404))[0],
+            self.run_authorize(frozen="Release.")[0],
+            self.run_authorize(pr=pull(head="b" * 40))[0],
+            self.run_authorize(body=f"/run-coco {SHA[:7]}")[0],
+        ]
+        for result in cases:
+            with self.subTest(str(result)[:40]):
+                self.assertIsInstance(result, gate.Rejected)
+                text = str(result).replace("`@ROCm/rccl-leads`", "")
+                self.assertNotIn("@ROCm/rccl-leads", text)
 
     def test_a_pending_member_is_not_a_member(self):
         for state in ["pending", "", None, "ACTIVE"]:
@@ -423,24 +506,45 @@ class AuthorizeTest(unittest.TestCase):
     def test_a_sha_that_is_no_longer_the_head_is_rejected(self):
         result, _, _ = self.run_authorize(pr=pull(head="b" * 40))
         self.assertIsInstance(result, gate.Rejected)
-        self.assertIn("The pull request head is now " + "b" * 12, str(result))
+        self.assertIn("The pull request head is now `" + "b" * 12 + "`", str(result))
         self.assertIn(SHA[:12], str(result))
 
     def test_a_non_member_is_told_nothing_about_the_head(self):
         result, _, _ = self.run_authorize(error=http_error(404), pr=pull(head="b" * 40))
         self.assertIn("is not a member", str(result))
 
-    def test_comments_that_do_not_start_a_run_are_skipped_without_a_read(self):
-        bodies = [
-            "", "LGTM", "/run-coco", f"/run-coco {SHA[:7]}", f"/run-coco {SHA.upper()}",
-            f"please\n/run-coco {SHA}", f"/run-coco {SHA} extra", f"/run-coco  {SHA}",
-            f"/run-coco {SHA}0", f"//run-coco {SHA}",
-        ]
+    def test_comments_that_do_not_start_with_the_command_are_skipped_without_a_read(self):
+        bodies = ["", "LGTM", "/run-coco", f"please\n/run-coco {SHA}", f"//run-coco {SHA}",
+                  f" /run-coco {SHA[:7]}"]
         for body in bodies:
             with self.subTest(body=body):
                 result, calls, team_calls = self.run_authorize(body=body)
                 self.assertIsNone(result)
                 self.assertEqual((calls, team_calls), ([], []))
+
+    MALFORMED = [
+        f"/run-coco {SHA[:7]}", f"/run-coco {SHA.upper()}", f"/run-coco {SHA} extra",
+        f"/run-coco  {SHA}", f"/run-coco {SHA}0", f"/RUN-COCO {SHA}", "/run-coco <sha>",
+    ]
+
+    def test_a_line_that_is_not_exact_gets_the_reason(self):
+        for body in self.MALFORMED:
+            with self.subTest(body=body):
+                result, _, _ = self.run_authorize(body=body)
+                self.assertIsInstance(result, gate.Rejected)
+                self.assertIn("The first line of the comment must be exactly", str(result))
+                self.assertIn("Copy the line from the newest comment of the bot.", str(result))
+
+    def test_a_line_that_is_not_exact_on_another_pull_request_is_skipped(self):
+        for body in self.MALFORMED:
+            with self.subTest(body=body):
+                result, _, team_calls = self.run_authorize(body=body, pr=pull(fork=False))
+                self.assertIsNone(result)
+                self.assertEqual(team_calls, [])
+
+    def test_a_non_member_with_a_line_that_is_not_exact_is_told_about_the_team(self):
+        result, _, _ = self.run_authorize(body=f"/run-coco {SHA[:7]}", error=http_error(404))
+        self.assertIn("is not a member", str(result))
 
     def test_the_command_may_be_followed_by_more_lines_and_trailing_blanks(self):
         for body in [f"/run-coco {SHA}\nthanks", f"  /run-coco {SHA}  \r\nthanks", f"/run-coco {SHA}\n"]:
@@ -482,6 +586,8 @@ class AuthorizeTest(unittest.TestCase):
         result, _, team_calls = self.run_authorize(frozen="Release freeze.")
         self.assertIsInstance(result, gate.Rejected)
         self.assertEqual(team_calls, [])
+        self.assertIn("frozen. Reason: Release freeze.", str(result))
+        self.assertIn("Post the line again after the freeze ends.", str(result))
 
     def test_a_hostile_sender_never_reaches_the_api(self):
         for sender in ["a/../../b", "a;id", "$(id)", "a b", "", "a\n"]:
@@ -949,8 +1055,103 @@ class MainTest(unittest.TestCase):
             with self.assertRaises(SystemExit) as ctx:
                 gate.main(["authorize"])
         self.assertEqual(ctx.exception.code, 1)
-        self.assertIn("Could not read from GitHub: HTTPError; re-run this job.", out.getvalue())
+        self.assertIn("::error::Could not read from GitHub (HTTPError), so coco did not start.", out.getvalue())
+        self.assertNotIn("re-run this job", out.getvalue())
         self.assertEqual(out.getvalue().count("::error::"), 1)
+
+    def test_a_read_error_is_told_on_the_pull_request(self):
+        posts = []
+
+        def api(method, url, data=None):
+            if method == "POST":
+                posts.append((url, data))
+                return None
+            raise http_error(502)
+
+        code, _, _, _ = self.authorize_main(api)
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            posts,
+            [("https://api.github.com/repos/o/r/issues/1/comments",
+              {"body": "coco did not start, because GitHub could not be read. Post the line again."})],
+        )
+
+    MARKER = gate.NOT_A_MEMBER_MARKER.format("a")
+
+    def non_member_main(self, comments):
+        """Run authorize for the non-member "a"; *comments* are the comments on the pull request."""
+        posts = []
+
+        def api(method, url, data=None):
+            if method == "POST":
+                posts.append(data["body"])
+                return None
+            if url.endswith("/pulls/1"):
+                return pull()
+            if isinstance(comments, Exception):
+                raise comments
+            return comments if "page=1" in url else []
+
+        with mock.patch.object(gate, "team_api_request", side_effect=http_error(404)):
+            code, out, _, output = self.authorize_main(api)
+        self.assertEqual(code, 1)
+        output.assert_not_called()
+        return posts, out
+
+    def test_a_non_member_gets_the_reason_with_a_marker(self):
+        posts, _ = self.non_member_main([])
+        self.assertEqual(len(posts), 1)
+        self.assertTrue(posts[0].startswith(self.MARKER + "\ncoco did not start."))
+        self.assertIn("and a is not a member", posts[0])
+
+    def test_a_non_member_gets_the_reason_once_on_a_pull_request(self):
+        told = {"id": 1, "user": {"login": gate.BOT_LOGIN}, "body": self.MARKER + "\ncoco did not start."}
+        posts, out = self.non_member_main([told])
+        self.assertEqual(posts, [])
+        self.assertIn("::error::coco did not start.", out)
+        self.assertIn("already gave this reason", out)
+
+    def test_only_the_same_reason_from_the_bot_to_the_same_person_counts(self):
+        others = [
+            {"id": 1, "user": {"login": gate.BOT_LOGIN}, "body": gate.NOT_A_MEMBER_MARKER.format("b") + "\nx"},
+            {"id": 2, "user": {"login": "a"}, "body": self.MARKER},
+            {"id": 3, "user": {"login": gate.BOT_LOGIN}, "body": f"quote {self.MARKER}"},
+            {"id": 4, "user": {"login": gate.BOT_LOGIN}, "body": "coco did not start. Only a member"},
+        ]
+        posts, _ = self.non_member_main(others)
+        self.assertEqual(len(posts), 1)
+
+    def test_a_failed_read_of_the_comments_still_replies(self):
+        posts, _ = self.non_member_main(http_error(502))
+        self.assertEqual(len(posts), 1)
+
+    def test_a_line_while_the_run_is_live_gets_the_reason_once(self):
+        marker = gate.RUN_LIVE_MARKER.format("55")
+        running = good_check(status="in_progress", conclusion=None,
+                             details_url="https://github.com/o/r/actions/runs/55")
+        for told, expected in [([], 1), ([{"id": 1, "user": {"login": gate.BOT_LOGIN}, "body": marker}], 0)]:
+            with self.subTest(told=bool(told)):
+                posts = []
+
+                def api(method, url, data=None):
+                    if method == "POST":
+                        posts.append(data["body"])
+                        return None
+                    if url.endswith("/pulls/1"):
+                        return pull()
+                    if "/check-runs" in url:
+                        return {"check_runs": [running]}
+                    if url.endswith("/actions/runs/55"):
+                        return {"status": "in_progress"}
+                    return told if "page=1" in url else []
+
+                with mock.patch.object(gate, "team_api_request", return_value={"state": "active"}):
+                    code, _, _, output = self.authorize_main(api)
+                self.assertEqual(code, 1)
+                output.assert_not_called()
+                self.assertEqual(len(posts), expected)
+                if posts:
+                    self.assertTrue(posts[0].startswith(marker + "\ncoco did not start, because coco already runs"))
 
     def test_an_unknown_command_exits(self):
         with self.assertRaises(SystemExit):
