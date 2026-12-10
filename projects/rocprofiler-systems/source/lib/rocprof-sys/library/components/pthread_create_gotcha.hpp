@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstdint>
 #include <future>
+#include <string>
 
 namespace rocprofsys
 {
@@ -32,8 +33,11 @@ struct pthread_create_gotcha : tim::component::base<pthread_create_gotcha, void>
         bool         enable_causal   = false;
         bool         enable_sampling = false;
         bool         offset          = false;
+        bool         exclude         = false;  // never sampled: in the internal list
         std::int64_t parent_tid      = 0;
         promise_t    promise;
+        promise_t    registered;  // set once the child is in the internal list
+        std::string  origin;      // why excluded and where its start routine lives
     };
 
     struct wrapper
