@@ -204,5 +204,62 @@ TEST(OlderIntegerMfma, OverflowModeSaturatesOnGfx90aHardwareWitness) {
     }
   }
 }
+// MI210 (gfx90a) saturates after every 4-element K pass under MODE.FP16_OVFL=1. With
+// A = 0x7f7f7f7f, B = 0x7f7f7f7f in lanes 0..31 and 0x81818181 in lanes 32..63 and
+// C = 0x7ffffc17 the exact sum is C, but hardware returns 0x7fff03fb (32x32x8) and
+// 0x7ffe07f7 (16x16x16): the first pass clamps to 0x7fffffff.
+TEST(OlderIntegerMfma, OverflowModeSaturatesEachPassOnGfx90aHardwareWitness) {
+  struct Form {
+    uint16_t opcode;
+    unsigned outputs;
+    uint32_t saturated;
+  };
+  constexpr Form forms[] = {
+      {cdna2::kVMfmaI3232x32x8i8Vop3pMfma, 16, 0x7fff03fbu},
+      {cdna2::kVMfmaI3216x16x16i8Vop3pMfma, 4, 0x7ffe07f7u},
+  };
+  ScopedIsaExecutionBackend backend(&cdna2::execution_backend());
+  ComputeUnitCore::Config config{};
+  config.arch = rocjitsu::IsaFamily::Cdna2;
+  config.arithmetic = {ArithmeticSemantics::BitExactStrict};
+  config.num_wf_slots = 1;
+  config.sgprs_per_wf = 104;
+  config.vgprs_per_wf = 256;
+  config.lds_size_kb = 64;
+  GpuMemory memory("integer_mfma_pass_memory");
+  L2Cache l2("integer_mfma_pass_l2");
+  auto cu = ComputeUnitCore::create("integer_mfma_pass", config, &memory, &l2);
+  auto *wave = cu->dispatch_wf(0, 0, 104, 256);
+  ASSERT_NE(wave, nullptr);
+  wave->set_exec(~0ULL);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna2);
+  const auto base = wave->vgpr_alloc().base;
+  for (const Form form : forms) {
+    for (bool overflow_mode : {false, true}) {
+      SCOPED_TRACE(::testing::Message()
+                   << "outputs=" << form.outputs << " FP16_OVFL=" << overflow_mode);
+      wave->set_mode_raw(overflow_mode ? Wavefront::FP16_OVFL_BIT : 0);
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        cu->write_vgpr(base, lane, 0x7f7f7f7fu);
+        cu->write_vgpr(base + 1, lane, lane < 32 ? 0x7f7f7f7fu : 0x81818181u);
+        for (unsigned reg = 0; reg < form.outputs; ++reg) {
+          cu->write_vgpr(base + 32 + reg, lane, 0x7ffffc17u);
+        }
+      }
+      const auto words =
+          cdna2::build_vop3p_mfma(form.opcode, {.vdst = 32, .src0 = 256, .src1 = 257, .src2 = 288});
+      auto decoded = decoder->decode_window(words);
+      ASSERT_TRUE(decoded.succeeded());
+      ASSERT_TRUE(cu->execute_instruction(decoded.value().get(), *wave).succeeded());
+      const uint32_t expected = overflow_mode ? form.saturated : 0x7ffffc17u;
+      for (unsigned reg = 0; reg < form.outputs; ++reg) {
+        for (unsigned lane = 0; lane < 64; ++lane) {
+          ASSERT_EQ(cu->read_vgpr(base + 32 + reg, lane), expected)
+              << "reg " << reg << " lane " << lane;
+        }
+      }
+    }
+  }
+}
 } // namespace
 } // namespace rocjitsu::amdgpu

@@ -31,7 +31,7 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
     return RJ_ARITH_SUCCESS;
   }
   const uint64_t effective_controls = (Gfx950 && Batch == 1) ? 0 : controls;
-  const bool clamp_per_pass = Gfx950 && clamp && K > 16;
+  const bool clamp_per_pass = clamp && K > kMatrixI8PassK<Batch, ABlockLanes>;
 #if defined(RJ_ARITH_HAVE_AVX512VNNI)
   // K=4 forms have one B word per column. Their row-streaming x86-64-v4
   // reduction is faster than a VNNI tile, so only single-batch forms use VNNI.
@@ -106,7 +106,7 @@ int rj_arith_v_mfma_i32_16x16x32_i8_w64(uint64_t flags, uint64_t controls, uint3
   return evaluate<16, 32, 1, false>(flags, controls, d, a, b, c);
 }
 
-// Multiply signed bytes with gfx950 single-batch control suppression and per-pass saturation.
+// Multiply signed bytes with gfx950 single-batch control suppression.
 int rj_arith_v_mfma_i32_16x16x32_i8_w64_gfx950(uint64_t flags, uint64_t controls,
                                                uint32_t *const *d, const uint32_t *const *a,
                                                const uint32_t *const *b, const uint32_t *const *c) {
@@ -172,7 +172,7 @@ int rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx908(uint64_t flags, uint64_t controls
   return evaluate<16, 16, 1, false, 0, false>(flags, controls, d, a, b, c);
 }
 
-// Saturate gfx90a's final sum under FP16_OVFL and keep its M-lane A broadcast mapping.
+// Saturate gfx90a's sum after every 4-element pass under FP16_OVFL; keep its M-lane A mapping.
 int rj_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx90a(uint64_t flags, uint64_t controls,
                                                  uint32_t *const *d, const uint32_t *const *a,
                                                  const uint32_t *const *b,
@@ -180,7 +180,7 @@ int rj_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx90a(uint64_t flags, uint64_t contro
   return evaluate<32, 4, 2, false, 32>(flags, controls, d, a, b, c);
 }
 
-// Saturate gfx90a's final sum under FP16_OVFL and keep its M-lane A broadcast mapping.
+// Saturate gfx90a's sum after every 4-element pass under FP16_OVFL; keep its M-lane A mapping.
 int rj_arith_v_mfma_i32_16x16x4_4b_i8_w64_gfx90a(uint64_t flags, uint64_t controls,
                                                  uint32_t *const *d, const uint32_t *const *a,
                                                  const uint32_t *const *b,
@@ -188,7 +188,7 @@ int rj_arith_v_mfma_i32_16x16x4_4b_i8_w64_gfx90a(uint64_t flags, uint64_t contro
   return evaluate<16, 4, 4, false, 16>(flags, controls, d, a, b, c);
 }
 
-// Saturate gfx90a's final sum under FP16_OVFL and keep its M-lane A broadcast mapping.
+// Saturate gfx90a's sum after every 4-element pass under FP16_OVFL; keep its M-lane A mapping.
 int rj_arith_v_mfma_i32_4x4x4_16b_i8_w64_gfx90a(uint64_t flags, uint64_t controls,
                                                 uint32_t *const *d, const uint32_t *const *a,
                                                 const uint32_t *const *b,
@@ -196,14 +196,14 @@ int rj_arith_v_mfma_i32_4x4x4_16b_i8_w64_gfx90a(uint64_t flags, uint64_t control
   return evaluate<4, 4, 16, false, 4>(flags, controls, d, a, b, c);
 }
 
-// Saturate gfx90a's final sum under FP16_OVFL and keep its M-lane A broadcast mapping.
+// Saturate gfx90a's sum after every 4-element pass under FP16_OVFL; keep its M-lane A mapping.
 int rj_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                               const uint32_t *const *a, const uint32_t *const *b,
                                               const uint32_t *const *c) {
   return evaluate<32, 8, 1, false, 32>(flags, controls, d, a, b, c);
 }
 
-// Saturate gfx90a's final sum under FP16_OVFL and keep its M-lane A broadcast mapping.
+// Saturate gfx90a's sum after every 4-element pass under FP16_OVFL; keep its M-lane A mapping.
 int rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a(uint64_t flags, uint64_t controls,
                                                uint32_t *const *d, const uint32_t *const *a,
                                                const uint32_t *const *b, const uint32_t *const *c) {

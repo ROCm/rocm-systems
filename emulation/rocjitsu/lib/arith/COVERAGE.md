@@ -98,8 +98,9 @@ direct C API while decoded `V_MAD_F16`/`V_MAD_LEGACY_F16`/`V_MAC_F16`/`V_MADMK_F
 `V_MADAK_F16` still report `UnsupportedOperandValue`, with the remaining VALU FP
 operations and uncaptured DPP/SDWA still rejected in `bit_exact_strict_with_fp_status` / strict modes); gfx950 signed-byte dense MFMA and
 sparse SMFMAC entry points saturate signed accumulation per hardware pass under
-`RJ_ARITH_FP16_OVFL` and ignore `CBSZ`/`ABID`/`BLGP` on single-batch dense forms
-while unsuffixed shared forms preserve gfx942 behavior.
+`RJ_ARITH_FP16_OVFL` (as the unsuffixed gfx942 forms do: 16 dense or 16 stored sparse
+products per pass, measured on MI300A) and ignore `CBSZ`/`ABID`/`BLGP` on single-batch dense
+forms while unsuffixed shared forms preserve gfx942 behavior.
 
 gfx950 FP16 SFU (`v_{rcp,rsq,sqrt,exp,log,sin,cos}_f16_gfx950`), FP32 SFU
 (`v_{rcp,rcp_iflag,rsq,sqrt,exp,log,sin,cos}_f32_gfx950`), FP64 TRANS
@@ -406,11 +407,11 @@ hardware qualification.
 
 Each target's five signed-byte MFMA forms have scalar, AVX2 and AVX-512-v4
 implementations. gfx908 uses wrapping integer arithmetic and ignores FP
-controls. gfx90a wraps under `FP16_OVFL=0` and saturates the signed I32 result
-under `FP16_OVFL=1`, ignoring the other FP controls. MI210 captures cover positive
-overflow to `0x7fffffff` on every form except `32x32x4_2b`, which shares the model. gfx90a retains its adjacent M-lane A broadcasts;
-gfx908 retains the inherited full-wave mapping. This migration does not qualify
-the older targets' floating-point MFMA models.
+controls. gfx90a wraps under `FP16_OVFL=0`; under `FP16_OVFL=1` it saturates the
+signed I32 accumulation after every 4-element K pass, as MI210 does on mixed-sign
+inputs for all five forms, ignoring the other FP controls. gfx90a retains its adjacent
+M-lane A broadcasts; gfx908 retains the inherited full-wave mapping. This migration does
+not qualify the older targets' floating-point MFMA models.
 
 ## gfx90a FP64 MFMA
 

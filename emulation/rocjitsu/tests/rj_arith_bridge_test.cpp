@@ -21818,9 +21818,8 @@ TEST(ArithBridgeTest, Gfx950SingleBatchI8MfmaIsolationAndReadMasks) {
       ASSERT_TRUE(f.cu->execute_instruction(decoded.value().get(), *f.wave).succeeded());
       EXPECT_EQ(f.cu->read_vgpr(base + 16, 0), cdna4 ? 8U : 32U);
     }
-    // 2. FP16_OVFL=1 with C=0x7ffffffc and K=16 contributions +16 then -16:
-    // CDNA3 retains 0x7ffffffc; MI350X saturates pass 0 to 0x7fffffff then subtracts 16 ->
-    // 0x7fffffef.
+    // 2. FP16_OVFL=1 with C=0x7ffffffc and K=16 contributions +16 then -16: MI300A and
+    // MI350X both saturate pass 0 to 0x7fffffff then subtract 16 -> 0x7fffffef.
     {
       BridgeFixture f(arch, 64, {ArithmeticSemantics::BitExactStrictWithFpStatus}, 32);
       f.wave->set_mode_raw(Wavefront::FP16_OVFL_BIT);
@@ -21843,7 +21842,7 @@ TEST(ArithBridgeTest, Gfx950SingleBatchI8MfmaIsolationAndReadMasks) {
       auto decoded = f.decoder->decode_window(words);
       ASSERT_TRUE(decoded.succeeded());
       ASSERT_TRUE(f.cu->execute_instruction(decoded.value().get(), *f.wave).succeeded());
-      EXPECT_EQ(f.cu->read_vgpr(base + 16, 0), cdna4 ? 0x7fffffefU : 0x7ffffffcU);
+      EXPECT_EQ(f.cu->read_vgpr(base + 16, 0), 0x7fffffefU);
     }
   }
 

@@ -22,7 +22,7 @@ using Entry = decltype(&rj_arith_v_mfma_i32_16x16x32_i8_w64);
 
 // Use an independent scalar int64 reference for the established integer model.
 template <int M, int K, int Batch, bool Wmma = false, int ABlockLanes = 0,
-          bool IgnoreSaturation = false, bool Gfx950 = false>
+          bool IgnoreSaturation = false, bool Gfx950 = false, int PassK = K>
 void arithmetic(Entry entry, bool saturate_mfma = false) {
   SCOPED_TRACE(::testing::Message() << M << 'x' << M << 'x' << K << " batches=" << Batch
                                     << " MFMA saturation=" << saturate_mfma);
@@ -115,12 +115,18 @@ void arithmetic(Entry entry, bool saturate_mfma = false) {
             }
             return value;
           };
+          auto saturate = [](int64_t x) {
+            return x > 0x7fffffffLL ? 0x7fffffffLL : x < -0x80000000LL ? -0x80000000LL : x;
+          };
           int64_t sum = std::bit_cast<int32_t>(input[2 * Inputs + reg][lane]);
           for (int k = 0; k < K; ++k) {
             sum += read(true, row, k) * read(false, col, k);
+            if (saturate_mfma && (k + 1) % PassK == 0) {
+              sum = saturate(sum);
+            }
           }
           if (saturate_mfma || (Wmma && (controls & RJ_ARITH_WMMA_CLAMP))) {
-            sum = sum > 0x7fffffffLL ? 0x7fffffffLL : sum < -0x80000000LL ? -0x80000000LL : sum;
+            sum = saturate(sum);
           }
           expected[reg][lane] = uint32_t(sum);
         }
@@ -163,14 +169,14 @@ TEST(DenseIntegerMatrix, MfmaOverflowModeSaturatesSignedResults) {
   const uint32_t *acc[] = {dst[0], dst[1], dst[2], dst[3]};
   b.fill(0x01010101u);
   struct Case {
-    uint32_t first, second, initial, wrapped, saturated_gfx942, saturated_gfx950;
+    uint32_t first, second, initial, wrapped, saturated;
   };
   for (const Case test : {
-           Case{0x01010101u, 0x01010101u, 0x7fffffffu, 0x8000001fu, 0x7fffffffu, 0x7fffffffu},
-           Case{0xffffffffu, 0xffffffffu, 0x80000000u, 0x7fffffe0u, 0x80000000u, 0x80000000u},
-           // Unsuffixed gfx942 saturates the final sum; _gfx950 saturates after each K=16 pass.
-           Case{0x01010101u, 0xffffffffu, 0x7ffffffcu, 0x7ffffffcu, 0x7ffffffcu, 0x7fffffefu},
-           Case{0xffffffffu, 0x01010101u, 0x80000004u, 0x80000004u, 0x80000004u, 0x80000010u},
+           Case{0x01010101u, 0x01010101u, 0x7fffffffu, 0x8000001fu, 0x7fffffffu},
+           Case{0xffffffffu, 0xffffffffu, 0x80000000u, 0x7fffffe0u, 0x80000000u},
+           // MI300A (unsuffixed) and MI350X (_gfx950) both saturate after each K=16 pass.
+           Case{0x01010101u, 0xffffffffu, 0x7ffffffcu, 0x7ffffffcu, 0x7fffffefu},
+           Case{0xffffffffu, 0x01010101u, 0x80000004u, 0x80000004u, 0x80000010u},
        }) {
     for (unsigned lane = 0; lane < a.size(); ++lane) {
       a[lane] = lane < 32 ? test.first : test.second;
@@ -186,9 +192,7 @@ TEST(DenseIntegerMatrix, MfmaOverflowModeSaturatesSignedResults) {
           Entry fn = gfx950 ? rj_arith_v_mfma_i32_16x16x32_i8_w64_gfx950
                             : rj_arith_v_mfma_i32_16x16x32_i8_w64;
           ASSERT_EQ(fn(flags, 0, dst, src_a, src_b, acc), RJ_ARITH_SUCCESS);
-          const uint32_t expected = !saturate ? test.wrapped
-                                    : gfx950  ? test.saturated_gfx950
-                                              : test.saturated_gfx942;
+          const uint32_t expected = saturate ? test.saturated : test.wrapped;
           for (const auto &reg : result) {
             for (uint32_t value : reg) {
               EXPECT_EQ(value, expected);
@@ -234,6 +238,54 @@ TEST(DenseIntegerMatrix, Gfx90aOverflowModeSaturatesHardwareWitness) {
                                (saturate ? RJ_ARITH_FP16_OVFL : 0);
         ASSERT_EQ(form.entry(flags, 0, dst.data(), src, src, acc.data()), RJ_ARITH_SUCCESS);
         const uint32_t expected = saturate ? 0x7fffffffu : form.wrapped;
+        for (const auto &reg : acc_storage) {
+          for (uint32_t value : reg) {
+            ASSERT_EQ(value, expected) << "CPU " << cpu << " saturate " << saturate;
+          }
+        }
+      }
+    }
+  }
+}
+
+// Mixed-sign probe rows: A = 0x7f7f7f7f, B = 0x7f7f7f7f in lanes 0..31 and 0x81818181 in
+// lanes 32..63, C = 0x7ffffc17, so the first half of K adds +127*127 per element and the second
+// half subtracts it. The exact sum is C, but under FP16_OVFL MI210 (gfx90a) saturates after
+// every 4-element K pass and MI300A (gfx942) after every 16, so the first pass clamps to
+// 0x7fffffff and the later negative passes count down from there.
+TEST(DenseIntegerMatrix, OverflowModeSaturatesEachHardwarePassWitness) {
+  struct Form {
+    Entry entry;
+    int inputs, outputs;
+    uint32_t saturated;
+  };
+  for (const Form form : {
+           Form{rj_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a, 1, 16, 0x7fff03fbu},
+           Form{rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a, 1, 4, 0x7ffe07f7u},
+           Form{rj_arith_v_mfma_i32_16x16x32_i8_w64, 2, 4, 0x7ffc0fefu},
+       }) {
+    std::array<uint32_t, 64> a, b;
+    a.fill(0x7f7f7f7fu);
+    for (int lane = 0; lane < 64; ++lane) {
+      b[lane] = lane < 32 ? 0x7f7f7f7fu : 0x81818181u;
+    }
+    const uint32_t *src_a[] = {a.data(), a.data()}, *src_b[] = {b.data(), b.data()};
+    std::vector<std::array<uint32_t, 64>> acc_storage(form.outputs);
+    std::vector<const uint32_t *> acc(form.outputs);
+    std::vector<uint32_t *> dst(form.outputs);
+    for (int reg = 0; reg < form.outputs; ++reg) {
+      dst[reg] = acc_storage[reg].data();
+      acc[reg] = dst[reg];
+    }
+    for (uint64_t cpu : supported_cpu_levels()) {
+      for (bool saturate : {false, true}) {
+        for (auto &reg : acc_storage) {
+          reg.fill(0x7ffffc17u);
+        }
+        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                               (saturate ? RJ_ARITH_FP16_OVFL : 0);
+        ASSERT_EQ(form.entry(flags, 0, dst.data(), src_a, src_b, acc.data()), RJ_ARITH_SUCCESS);
+        const uint32_t expected = saturate ? form.saturated : 0x7ffffc17u;
         for (const auto &reg : acc_storage) {
           for (uint32_t value : reg) {
             ASSERT_EQ(value, expected) << "CPU " << cpu << " saturate " << saturate;
@@ -375,15 +427,20 @@ TEST(DenseIntegerMatrix, mfma_i32_4x4x4_16b_i8_w64) {
 }
 TEST(DenseIntegerMatrix, mfma_i32_32x32x16_i8_w64) {
   arithmetic<32, 16, 1>(rj_arith_v_mfma_i32_32x32x16_i8_w64);
+  arithmetic<32, 16, 1>(rj_arith_v_mfma_i32_32x32x16_i8_w64, /*saturate_mfma=*/true);
 }
 TEST(DenseIntegerMatrix, mfma_i32_32x32x16_i8_w64_gfx950) {
   arithmetic<32, 16, 1, false, 0, false, true>(rj_arith_v_mfma_i32_32x32x16_i8_w64_gfx950);
 }
 TEST(DenseIntegerMatrix, mfma_i32_16x16x32_i8_w64) {
   arithmetic<16, 32, 1>(rj_arith_v_mfma_i32_16x16x32_i8_w64);
+  arithmetic<16, 32, 1, false, 0, false, false, 16>(rj_arith_v_mfma_i32_16x16x32_i8_w64,
+                                                    /*saturate_mfma=*/true);
 }
 TEST(DenseIntegerMatrix, mfma_i32_16x16x32_i8_w64_gfx950) {
   arithmetic<16, 32, 1, false, 0, false, true>(rj_arith_v_mfma_i32_16x16x32_i8_w64_gfx950);
+  arithmetic<16, 32, 1, false, 0, false, true, 16>(rj_arith_v_mfma_i32_16x16x32_i8_w64_gfx950,
+                                                   /*saturate_mfma=*/true);
 }
 TEST(DenseIntegerMatrix, mfma_i32_16x16x64_i8_w64) {
   arithmetic<16, 64, 1, false, 0, false, true>(rj_arith_v_mfma_i32_16x16x64_i8_w64);
@@ -426,13 +483,13 @@ TEST(DenseIntegerMatrix, mfma_i32_4x4x4_16b_i8_w64_gfx90a) {
 }
 TEST(DenseIntegerMatrix, mfma_i32_32x32x8_i8_w64_gfx90a) {
   arithmetic<32, 8, 1, false, 32>(rj_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a);
-  arithmetic<32, 8, 1, false, 32>(rj_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a,
-                                  /*saturate_mfma=*/true);
+  arithmetic<32, 8, 1, false, 32, false, false, 4>(rj_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a,
+                                                   /*saturate_mfma=*/true);
 }
 TEST(DenseIntegerMatrix, mfma_i32_16x16x16_i8_w64_gfx90a) {
   arithmetic<16, 16, 1, false, 16>(rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a);
-  arithmetic<16, 16, 1, false, 16>(rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a,
-                                   /*saturate_mfma=*/true);
+  arithmetic<16, 16, 1, false, 16, false, false, 4>(rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a,
+                                                    /*saturate_mfma=*/true);
 }
 } // namespace
 
