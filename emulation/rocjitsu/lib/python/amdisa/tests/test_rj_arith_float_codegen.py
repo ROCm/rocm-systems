@@ -22,6 +22,7 @@ from amdisa.codegen.execute.rj_arith_float import (
     gen_float_unary32,
 )
 from rj_arith_headers import (
+    assert_not_routes_symbol,
     assert_routes_symbol,
     assert_routes_to,
     public_headers,
@@ -2334,11 +2335,21 @@ def test_cdna_legacy_selection_routes_first_nan_entries(arch):
             )
             assert_routes_to(body, 'rj_arith_' + name.lower(), suffix)
             assert ('execute_sdwa_selection<32>' in body) == (not vop3)
-            assert_fp_status_only_guard(body, arch == 'cdna4')
+            assert_fp_status_only_guard(body, True)
     for name in ('V_MIN_F64', 'V_MAX_F64'):
         body = gen_float_binary64(context(arch, name, ['d'], ['a', 'b'], is_vop3=True))
         assert_routes_to(body, 'rj_arith_' + name.lower(), suffix)
-        assert_fp_status_only_guard(body, arch == 'cdna4')
+        assert_fp_status_only_guard(body, True)
+    # The DPP/SDWA handlers and every VOP3 form must leave the inherited entries too.
+    root = (
+        Path(__file__).resolve().parents[3]
+        / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated'
+        / arch
+    )
+    generated = '\n'.join(p.read_text() for p in root.glob('vop*_exec*.cpp'))
+    for name in ('v_min_f32', 'v_max_f32', 'v_min_f64', 'v_max_f64'):
+        for wave in ('_w32', '_w64'):
+            assert_not_routes_symbol(generated, f'rj_arith_{name}{wave}_gfx942')
 
 
 def assert_fp_status_only_guard(body, guarded):

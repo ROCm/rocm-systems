@@ -6905,9 +6905,9 @@ TEST(ArithBridgeTest, FloatCmpxWritesSelectedExecLanes) {
   }
 }
 
-// MI300X (gfx942) fp_status captures: legacy MIN/MAX return the first of two NaNs while
-// MODE.IEEE is clear and quiet a signaling B when it is set; MED3 orders -0 below +0, and
-// V_MED3_F16 keeps D[31:16].
+// MI300X (gfx942) fp_status captures and the MI300A probe: legacy MIN/MAX return the first of
+// two NaNs while MODE.IEEE is clear and quiet a signaling B when it is set; MED3 orders -0
+// below +0, follows the binary first-NaN rule for three NaNs, and V_MED3_F16 keeps D[31:16].
 TEST(ArithBridgeTest, Cdna3LegacySelectionMatchesMi300x) {
   enum { MinF32, MaxF32, MinF16, MaxF16, MinF64, MaxF64, Med3F32, Med3F16 };
   struct Case {
@@ -6926,6 +6926,16 @@ TEST(ArithBridgeTest, Cdna3LegacySelectionMatchesMi300x) {
       {Med3F32, 0x80000000, 0, 0x80000000, 0x12345678, 0x80000000, 0x80000000},
       {Med3F16, 0x7bff7bff, 0x7bff7bff, 0x3f800000, 0x3f800000, 0x3f807bff, 0x3f807bff},
       {Med3F16, 0x3c003c00, 0x3c003c00, 0x7f7fffff, 0x7f7fffff, 0x7f7f3c00, 0x7f7f3c00},
+      // MI300A MED3 with three distinct NaNs (MI350X returns the same bits): the
+      // first quiet NaN at either setting; at IEEE=1 the minimum chain quiets the
+      // last signaling NaN it meets.
+      {Med3F32, 0x7fc00001, 0x7fc00002, 0x7fc00003, 0xdeadbeef, 0x7fc00001, 0x7fc00001},
+      {Med3F32, 0x7fc00003, 0x7fc00002, 0x7fc00001, 0xdeadbeef, 0x7fc00003, 0x7fc00003},
+      {Med3F32, 0x7fc00002, 0x7fc00003, 0x7f800001, 0xdeadbeef, 0x7fc00002, 0x7fc00001},
+      {Med3F32, 0x7f800001, 0x7f800002, 0x7f800003, 0xdeadbeef, 0x7f800001, 0x7fc00003},
+      {Med3F16, 0xabcd7e01, 0xabcd7e02, 0xabcd7e03, 0xdeadbeef, 0xdead7e01, 0xdead7e01},
+      {Med3F16, 0xabcd7e03, 0xabcd7e02, 0xabcd7e01, 0xdeadbeef, 0xdead7e03, 0xdead7e03},
+      {Med3F16, 0xabcd7c01, 0xabcd7c02, 0xabcd7c03, 0xdeadbeef, 0xdead7c01, 0xdead7e03},
   };
   for (auto semantics :
        {ArithmeticSemantics::BitExactBestEffort, ArithmeticSemantics::BitExactStrict}) {
