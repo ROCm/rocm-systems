@@ -863,8 +863,8 @@ const FactoryMap &factories(BuildMode build_mode) {
       return std::unique_ptr<simdojo::Component>(std::make_unique<amdgpu::ShaderEngine>(n));
     };
     f["wgp"] = [](const std::string &n, const CfgMap &, simdojo::ExecMode, rocjitsu::IsaFamily,
-                  rj_code_target_id_t, amdgpu::GpuMemory *, const AsyncResources &, uint32_t,
-                  util::DiagnosticEmitter) -> ComponentResult {
+                  rj_code_target_id_t, amdgpu::GpuMemory *, const AsyncResources &,
+                  ComponentExecutionConfig, util::DiagnosticEmitter) -> ComponentResult {
       return std::unique_ptr<simdojo::Component>(std::make_unique<amdgpu::WorkgroupProcessor>(n));
     };
 
