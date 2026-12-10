@@ -4125,10 +4125,7 @@ rj_configure_target(hsa_init_race_fake_runtime TEST)
 add_executable(hsa_init_race_test hsa_init_race_test.cpp)
 target_link_libraries(
     hsa_init_race_test
-    PRIVATE
-        rocm_runtime::runtime_headers
-        ${CMAKE_DL_LIBS}
-        GTest::gtest_main
+    PRIVATE rocm_runtime::runtime_headers ${CMAKE_DL_LIBS} GTest::gtest_main
 )
 rj_configure_target(hsa_init_race_test TEST)
 add_dependencies(hsa_init_race_test rocjitsu_shared hsa_init_race_fake_runtime)
