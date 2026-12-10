@@ -230,23 +230,10 @@ bool evaluate(uint64_t flags, uint32_t mode, const uint32_t *const *a, const uin
           value = flush_denorm_f64(value);
         }
         auto scaled = _mm256_mul_pd(value, scale);
-        scaled = _mm256_blendv_pd(scaled, value, _mm256_cmp_pd(value, value, _CMP_UNORD_Q));
-        scaled = flush_denorm_f64(scaled);
-        scaled = _mm256_blendv_pd(scaled, _mm256_setzero_pd(),
-                                  _mm256_cmp_pd(scaled, _mm256_setzero_pd(), _CMP_EQ_OQ));
-        if (!skip_tiny_products && (mode & RJ_ARITH_ALU_OMOD_MASK) == RJ_ARITH_ALU_OMOD_HALF) {
-          // DIV:2 of a nonzero result below 2^-1021 is tiny before rounding and keeps its sign.
-          auto magnitude = _mm256_and_pd(value, _mm256_castsi256_pd(_mm256_set1_epi64x(INT64_MAX)));
-          auto tiny = _mm256_and_pd(
-              _mm256_cmp_pd(magnitude, _mm256_setzero_pd(), _CMP_NEQ_OQ),
-              _mm256_cmp_pd(magnitude,
-                            _mm256_castsi256_pd(_mm256_set1_epi64x(0x0020000000000000LL)),
-                            _CMP_LT_OQ));
-          scaled = _mm256_blendv_pd(
-              scaled, _mm256_and_pd(value, _mm256_castsi256_pd(_mm256_set1_epi64x(INT64_MIN))),
-              tiny);
-        }
-        value = scaled;
+        value = _mm256_blendv_pd(scaled, value, _mm256_cmp_pd(value, value, _CMP_UNORD_Q));
+        value = flush_denorm_f64(value);
+        value = _mm256_blendv_pd(value, _mm256_setzero_pd(),
+                                 _mm256_cmp_pd(value, _mm256_setzero_pd(), _CMP_EQ_OQ));
       } else {
         value = prepare_omod_f64(value, mode);
         if constexpr (rocjitsu::arith::is_selection(Op) || Op == Fp64::Trunc || Op == Fp64::Ceil ||

@@ -234,18 +234,7 @@ bool evaluate(uint64_t flags, uint32_t instruction_flags, const uint32_t *const 
       if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
         value = flush_denorm(value, false);
       }
-      const unsigned omod = (output_mode >> 6) & 3;
-      auto scaled = flush_denorm(scale_cdna(value, omod, rounding), true);
-      if (!skip_tiny_products && omod == 3) {
-        // DIV:2 of a nonzero result below 2^-1021 is tiny before rounding and keeps its sign.
-        auto magnitude = _mm512_and_si512(_mm512_castpd_si512(value), _mm512_set1_epi64(INT64_MAX));
-        auto tiny = _mm512_test_epi64_mask(magnitude, magnitude) &
-                    _mm512_cmplt_epi64_mask(magnitude, _mm512_set1_epi64(0x0020000000000000LL));
-        scaled = _mm512_mask_mov_pd(scaled, tiny,
-                                    _mm512_castsi512_pd(_mm512_and_si512(
-                                        _mm512_castpd_si512(value), _mm512_set1_epi64(INT64_MIN))));
-      }
-      value = scaled;
+      value = flush_denorm(scale_cdna(value, (output_mode >> 6) & 3, rounding), true);
       output_mode &= ~RJ_ARITH_ALU_OMOD_MASK;
     }
     auto bits = _mm512_castpd_si512(

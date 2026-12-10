@@ -187,6 +187,10 @@ int fp64(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
   // (LegacyRound) and the gfx12/gfx1250 entries (!Rdna3) always quiet, so CDNA2 quiets in CEIL
   // (_gfx908) but not in ADD (_gfx950).
   const bool quiet_snan = LegacyRound || !Rdna3 || (flags & RJ_ARITH_FP_IEEE_MODE);
+  // gfx1250 FMA rounds OMOD as a fused step. The gfx942/gfx950 FMA cores scale by exponent step,
+  // as ADD and MUL do: DIV:2 of a nonzero result below 2^-1021 becomes a zero of its own sign,
+  // while a zero or subnormal result becomes +0 (MI300X, MI210, RX 5700 XT).
+  constexpr bool fused_omod = Cdna && !Rdna3 && Op == rocjitsu::arith::Fp64::Fma;
   if constexpr (LegacyNative) {
     // Older host-double math did not flush inputs or unscaled results. Keep the
     // guest OMOD decision above, then evaluate that inherited raw-input model.
@@ -216,7 +220,7 @@ int fp64(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
                 Op == rocjitsu::arith::Fp64::Mul) {
     if (!status && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       rocjitsu::arith::fp64_x86_64_v4(Op, flags, exec_mask, instruction_flags, d, a, b, c,
-                                      quiet_snan, NativeMath, Cdna, Cdna && !Rdna3);
+                                      quiet_snan, NativeMath, fused_omod, Cdna && !Rdna3);
       return RJ_ARITH_SUCCESS;
     }
   }
@@ -239,7 +243,7 @@ int fp64(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
        !(flags & RJ_ARITH_FP_ROUND_MASK)) &&
       !status && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::fp64_x86_64_v3(Op, flags, exec_mask, instruction_flags, d, a, b, c, quiet_snan,
-                                    NativeMath, Cdna, Cdna && !Rdna3);
+                                    NativeMath, fused_omod, Cdna && !Rdna3);
     return RJ_ARITH_SUCCESS;
   }
 #endif
@@ -412,32 +416,19 @@ int fp64(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
       value = rocjitsu::arith::as_double(rocjitsu::arith::selection_output<64>(
           rocjitsu::arith::double_bits(value), instruction_flags, flags));
     } else {
-      uint32_t output_mode =
+      const uint32_t output_mode =
           preserve_nan ? instruction_flags & ~RJ_ARITH_ALU_CLAMP : instruction_flags;
       if constexpr (NativeMath) {
         value = rocjitsu::arith::fp64_native_math_output(value, output_mode);
       } else {
-        if constexpr (Cdna && Op == rocjitsu::arith::Fp64::Fma) {
+        if constexpr (fused_omod) {
           // The fused result is guest-flushed before its separate OMOD rounding.
           if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
             value = rocjitsu::arith::fp64_flush_denorm(value);
           }
         }
-        if constexpr (Cdna && Rdna3 && Op == rocjitsu::arith::Fp64::Fma) {
-          // OMOD applies here only with FP64 output flushing. DIV:2 of a nonzero result below
-          // 2^-1021 is tiny before rounding and flushes to a zero of its own sign; a zero result
-          // still becomes +0 below.
-          const uint64_t bits = rocjitsu::arith::double_bits(value);
-          const uint64_t magnitude = bits & 0x7fffffffffffffffULL;
-          if ((output_mode & RJ_ARITH_ALU_OMOD_MASK) == RJ_ARITH_ALU_OMOD_HALF && magnitude &&
-              magnitude < 0x0020000000000000ULL) {
-            value = rocjitsu::arith::as_double(bits & 0x8000000000000000ULL);
-            output_mode &= ~RJ_ARITH_ALU_OMOD_MASK;
-          }
-        }
-        value = rocjitsu::arith::fp64_output(value, output_mode,
-                                             unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24),
-                                             Cdna && Op == rocjitsu::arith::Fp64::Fma);
+        value = rocjitsu::arith::fp64_output(
+            value, output_mode, unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24), fused_omod);
       }
     }
     // Selection preserves a selected subnormal; arithmetic/unary outputs flush.
