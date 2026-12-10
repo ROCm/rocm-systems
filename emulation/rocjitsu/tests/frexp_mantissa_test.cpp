@@ -279,8 +279,14 @@ TEST(FrexpMantissa, Arithmetic) {
                   // CDNA2 shares gfx950's FP32 mantissa model (MI210 keeps the sNaN too).
                   const bool gfx950 = family.arch == rocjitsu::IsaFamily::Cdna2 ||
                                       family.arch == rocjitsu::IsaFamily::Cdna4;
-                  const bool preserve_snan = gfx950 && !wide && !sdwa && !wave->ieee_mode() &&
-                                             (uint32_t(bits) & 0x7fffffffU) > 0x7f800000U;
+                  // CDNA2 FP64 uses the RDNA3 entry, which also keeps the sNaN under IEEE=0.
+                  const bool snan = wide
+                                        ? (bits & 0x7ff8000000000000ULL) == 0x7ff0000000000000ULL &&
+                                              (bits & 0x000fffffffffffffULL)
+                                        : (uint32_t(bits) & 0x7fffffffU) > 0x7f800000U;
+                  const bool keeps_snan =
+                      wide ? family.arch == rocjitsu::IsaFamily::Cdna2 : gfx950 && !sdwa;
+                  const bool preserve_snan = keeps_snan && snan && !wave->ieee_mode();
                   const auto value =
                       preserve_snan ? ((output.clamp && output.nan_to_zero) ? 0ULL : bits)
                       : wide        ? std::bit_cast<uint64_t>(rocjitsu::test::finish_floating(

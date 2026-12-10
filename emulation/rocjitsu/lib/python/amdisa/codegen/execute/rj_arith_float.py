@@ -307,7 +307,7 @@ SELECTION_F32 = {
 }
 BINARY_F32 = BINARY_ARITHMETIC_F32 | SELECTION_F32['rdna3'] | SELECTION_F32['rdna4']
 GFX10_LEGACY_FMA = {'V_FMA_LEGACY_F32', 'V_FMAC_LEGACY_F32'}
-for _arch in ('cdna3', 'cdna4', 'cdna5'):
+for _arch in ('cdna2', 'cdna3', 'cdna4', 'cdna5'):
     _selection = 'rdna4' if _arch == 'cdna5' else 'rdna3'
     SELECTION_F32[_arch] = SELECTION_F32[_selection]
     SELECTION_F64[_arch] = SELECTION_F64[_selection]
@@ -315,9 +315,9 @@ for _arch in ('cdna3', 'cdna4', 'cdna5'):
 
 # These profiles share the existing legacy CDNA or Radeon selection model.
 # Arithmetic/scaling keep their separate migration gates. CDNA2 binary FP32/FP64
-# MIN/MAX return the first NaN operand, which the shared _gfx942 model does not;
-# its three-operand forms use the gfx950 model instead.
-OLDER_SELECTION_ARCHS = ('cdna1', 'cdna2', 'rdna1', 'rdna2')
+# MIN/MAX return the first NaN operand like the RDNA3 legacy entries (not the
+# _gfx942 model); its three-operand forms use the gfx950 model.
+OLDER_SELECTION_ARCHS = ('cdna1', 'rdna1', 'rdna2')
 OLDER_SELECTION_NAMES = {
     'V_MIN_F32',
     'V_MAX_F32',
@@ -982,10 +982,9 @@ def gen_float_unary64_existing(ctx: ExecuteContext) -> str | None:
     dst = ctx.dst_ops
     src = ctx.src_ops
     is_vop3 = ctx.is_vop3
-    # MI210 keeps a signaling NaN unquieted under IEEE=0; the gfx950 rounding does not.
-    legacy = (
-        arch in ('cdna1', 'rdna1', 'rdna2') and mnemonic in ROUNDING_F64 | CDNA_MATH_F64
-    ) or (arch == 'cdna2' and mnemonic in ROUNDING_F64)
+    legacy = arch in ('cdna1', 'rdna1', 'rdna2') and mnemonic in (
+        ROUNDING_F64 | CDNA_MATH_F64
+    )
     if (
         not legacy
         and arch
@@ -1010,6 +1009,12 @@ def gen_float_unary64_existing(ctx: ExecuteContext) -> str | None:
             }[arch]
         )
     api = 'rj_arith_' + mnemonic.lower() + suffix
+    # CDNA2 FP64 rounding shares the RDNA3 entries, which keep a signaling NaN
+    # under IEEE=0 as MI210 does.
+    rdna3_rounding = arch == 'cdna2' and mnemonic in ROUNDING_F64 | {
+        'V_FRACT_F64',
+        'V_FREXP_MANT_F64',
+    }
     if arch in ('cdna3', 'cdna4') and mnemonic in {
         'V_TRUNC_F64',
         'V_CEIL_F64',
@@ -1026,7 +1031,7 @@ def gen_float_unary64_existing(ctx: ExecuteContext) -> str | None:
         if arch == 'cdna5' and mnemonic in CDNA_MATH_F64
         else wave_api(api, 64)
     )
-    lines = []
+    lines = cdna4_qualification_guard(e32_routed=not is_vop3) if rdna3_rounding else []
     modifiers = '0'
     if is_vop3:
         lines += [
@@ -1113,8 +1118,7 @@ def gen_float_unary64_mantissa(ctx: ExecuteContext) -> str | None:
     src = ctx.src_ops
     is_vop3 = ctx.is_vop3
     legacy_mant = (
-        arch in ('cdna1', 'cdna2', 'cdna5', 'rdna1', 'rdna2')
-        and mnemonic == 'V_FREXP_MANT_F64'
+        arch in ('cdna1', 'cdna5', 'rdna1', 'rdna2') and mnemonic == 'V_FREXP_MANT_F64'
     )
     if (
         not legacy_mant and arch not in ('rdna3', 'rdna4')
@@ -1170,8 +1174,7 @@ def gen_float_unary64_fract(ctx: ExecuteContext) -> str | None:
     src = ctx.src_ops
     is_vop3 = ctx.is_vop3
     legacy_fract = (
-        arch in ('cdna1', 'cdna2', 'cdna5', 'rdna1', 'rdna2')
-        and mnemonic == 'V_FRACT_F64'
+        arch in ('cdna1', 'cdna5', 'rdna1', 'rdna2') and mnemonic == 'V_FRACT_F64'
     )
     if (
         not legacy_fract and arch not in ('rdna3', 'rdna4')
@@ -1229,6 +1232,7 @@ def gen_float_unary64(ctx: ExecuteContext) -> str | None:
         'rdna3',
         'rdna3_5',
         'rdna4',
+        'cdna2',
         'cdna3',
         'cdna4',
     ):
@@ -1237,6 +1241,7 @@ def gen_float_unary64(ctx: ExecuteContext) -> str | None:
         'rdna3',
         'rdna3_5',
         'rdna4',
+        'cdna2',
         'cdna3',
         'cdna4',
     ):
@@ -2355,9 +2360,7 @@ def gen_float_binary64(ctx: ExecuteContext) -> str | None:
         )
     elif arch in ('rdna4', 'cdna5') and mnemonic in {'V_ADD_F64', 'V_MUL_F64'}:
         api += '_gfx12'
-    if (
-        arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4') and mnemonic in SELECTION_F64[arch]
-    ) or (
+    if (arch in ('cdna1', 'cdna3', 'cdna4') and mnemonic in SELECTION_F64[arch]) or (
         mnemonic == 'V_LDEXP_F64'
         and arch in ('cdna1', 'cdna2', 'cdna3', *OLDER_RADEON_F64)
     ):
@@ -2376,9 +2379,7 @@ def gen_float_binary64(ctx: ExecuteContext) -> str | None:
         if is_vop3
         else ['  const uint64_t modifiers = 0;']
     )
-    if arch in OLDER_SELECTION_ARCHS and not (
-        arch == 'cdna2' and mnemonic in {'V_ADD_F64', 'V_MUL_F64'}
-    ):
+    if arch in OLDER_SELECTION_ARCHS:
         # Leave gfx1150 FP64 ADD/MUL (_gfx950) guarded until re-routed off _gfx950.
         guard = (
             unqualified_half_guard()
@@ -2568,7 +2569,7 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         api += '_gfx908'
     if older_legacy_mul:
         api = 'rj_arith_v_mul_legacy_f32'
-    if arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4') and mnemonic in SELECTION_F32[arch]:
+    if arch in ('cdna1', 'cdna3', 'cdna4') and mnemonic in SELECTION_F32[arch]:
         api += '_gfx942'
     if arch == 'cdna5' and mnemonic in SELECTION_F32.get(arch, set()):
         api += '_gfx1250'
@@ -2601,6 +2602,11 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
     )
     if arch in OLDER_SELECTION_ARCHS and mnemonic in SELECTION_F32[arch]:
         lines = inherited_half_qualification_guard(arch) + lines
+    if arch == 'cdna2' and mnemonic in SELECTION_F32[arch]:
+        # MI210 differs from the RDNA3 model only for active SDWA OMOD under IEEE=0.
+        lines = cdna4_qualification_guard(
+            e32_routed=not is_vop3, reject_active_fp32_sdwa_omod=not is_vop3
+        )
     modifiers = '0'
     if is_vop3:
         lines += [
@@ -3830,8 +3836,7 @@ def gen_float_ternary_selection(ctx: ExecuteContext) -> str | None:
     )
     lines = (
         inherited_half_qualification_guard(arch)
-        if older_selection
-        or (arch in OLDER_SELECTION_ARCHS and arch not in GFX950_MODEL_ARCHS)
+        if older_selection or arch in OLDER_SELECTION_ARCHS
         else []
     )
     if half:

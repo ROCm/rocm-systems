@@ -2095,7 +2095,7 @@ def test_gfx1250_mul_encodings_use_target_status_policy(vop3):
             assert f'rj_arith_v_mul_f32_w{wave}_gfx1250,' in body
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4', 'cdna5'])
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna3', 'cdna4', 'cdna5'])
 def test_cdna_binary_selection_policy_mapping(arch):
     from amdisa.codegen.execute.rj_arith_float import (
         SELECTION_F32,
@@ -3678,7 +3678,7 @@ def test_generated_gfx10_half_has_no_legacy_arithmetic_or_status(arch):
     assert checked == 15
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
+@pytest.mark.parametrize('arch', ['cdna1', 'rdna1', 'rdna2', 'rdna3_5'])
 def test_older_selection_routes_with_fp32_and_fp64_arithmetic_enabled(arch):
     from amdisa.codegen.execute.rj_arith_float import (
         OLDER_SELECTION_NAMES,
@@ -3710,13 +3710,8 @@ def test_older_selection_routes_with_fp32_and_fp64_arithmetic_enabled(arch):
                 if not match[1].startswith(instruction + 'Vop'):
                     continue
                 found.add(name)
-                # CDNA2's three-operand forms use the gfx950 model.
-                ternary = name.endswith('3_F32')
-                expected = '_gfx950' if arch == 'cdna2' and ternary else suffix
                 for wave in (32, 64):
-                    assert f'rj_arith_{name.lower()}_w{wave}{expected},' in body, match[
-                        1
-                    ]
+                    assert f'rj_arith_{name.lower()}_w{wave}{suffix},' in body, match[1]
                 assert 'amdgpu::execute_v_' not in body, match[1]
                 assert 'arithmetic_flags()' in body
     assert found == OLDER_SELECTION_NAMES
@@ -3984,6 +3979,42 @@ def test_cdna2_fp64_arithmetic_binds_the_rdna3_model(name):
     assert 'UnsupportedOperandValue' not in cdna2
 
 
+# MI210 binary FP32/FP64 MIN/MAX return the first NaN and FP64 rounding keeps a
+# signaling NaN under IEEE=0, as the RDNA3 entries do.
+@pytest.mark.parametrize('vop3', [False, True])
+@pytest.mark.parametrize(
+    'name',
+    ['V_MIN_F32', 'V_MAX_F32', 'V_MIN_F64', 'V_MAX_F64']
+    + sorted(
+        {'V_TRUNC_F64', 'V_CEIL_F64', 'V_FLOOR_F64', 'V_RNDNE_F64'}
+        | {'V_FRACT_F64', 'V_FREXP_MANT_F64'}
+    ),
+)
+def test_cdna2_binary_selection_and_fp64_rounding_bind_rdna3_entries(name, vop3):
+    from amdisa.codegen.execute import rj_arith_float as fp
+
+    selection = name[2:5] in ('MIN', 'MAX')
+    if name.endswith('F64') and selection and not vop3:
+        return  # FP64 MIN/MAX have only VOP3.
+    emitter = (
+        fp.gen_float_unary64
+        if not selection
+        else fp.gen_float_binary64 if name.endswith('F64') else gen_float_binary32
+    )
+    body = emitter(
+        context('cdna2', name, ['d'], ['a', 'b'][: 2 if selection else 1], is_vop3=vop3)
+    )
+    assert_routes_to(body, 'rj_arith_' + name.lower(), '')
+    # Mode 3 refuses; mode 2 refuses only the uncaptured DPP row_newbcast and the
+    # SDWA OMOD case MI210 does not match (IEEE=0 with FP32 output flush).
+    if not name.endswith('F64') or not selection:
+        assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in body
+        assert ('amdgpu::dpp::ROW_SHARE_BASE' in body) == (not vop3)
+        assert ('sdwa_omod_' in body) == (selection and not vop3)
+    else:
+        assert 'UnsupportedOperandValue' not in body
+
+
 def test_cdna2_keeps_unqualified_families_on_their_inherited_routes():
     from amdisa.codegen.execute import rj_arith_float as fp
     from amdisa.codegen.execute.rj_arith_packed_f32 import gen_packed_f32
@@ -3993,10 +4024,6 @@ def test_cdna2_keeps_unqualified_families_on_their_inherited_routes():
             context('cdna2', name, ['d'], ['a', 'b', 'c'][:sources], **kwargs)
         )
 
-    # MI210 keeps signaling NaNs under IEEE=0 for FP64 rounding, unlike gfx950.
-    for name in sorted(fp.ROUNDING_F64 | {'V_FRACT_F64', 'V_FREXP_MANT_F64'}):
-        text = body(fp.gen_float_unary64, name, 1, is_vop3=True)
-        assert_routes_to(text, f'rj_arith_{name.lower()}', '_gfx908')
     # MI210 flushes a product that is tiny before rounding.
     text = body(gen_packed_f32, 'V_PK_MUL_F32', 2, **_VOP3P)
     assert_routes_to(text, 'rj_arith_v_pk_mul_f32', '_gfx942')
@@ -4030,7 +4057,7 @@ def test_cdna2_packed_half_selection_binds_the_cdna4_model(name):
     assert 'UnsupportedOperandValue' not in cdna2
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
+@pytest.mark.parametrize('arch', ['cdna1', 'rdna1', 'rdna2'])
 def test_older_selection_rejects_unqualified_strict_requests(arch):
     from amdisa.codegen.execute.rj_arith_float import (
         gen_float_binary64,
@@ -4040,11 +4067,7 @@ def test_older_selection_rejects_unqualified_strict_requests(arch):
     for name, emitter, sources in (
         ('V_MIN_F32', gen_float_binary32, ['a', 'b']),
         ('V_MIN_F64', gen_float_binary64, ['a', 'b']),
-        *(
-            []
-            if arch == 'cdna2'
-            else [('V_MIN3_F32', gen_float_ternary_selection, ['a', 'b', 'c'])]
-        ),
+        ('V_MIN3_F32', gen_float_ternary_selection, ['a', 'b', 'c']),
     ):
         for vop3 in (True, False) if name == 'V_MIN_F32' else (True,):
             body = emitter(context(arch, name, ['d'], sources, is_vop3=vop3))
@@ -4253,9 +4276,7 @@ def test_older_radeon_fp64_routes_and_policy(arch):
             assert '/*ldexp=*/true' in body
 
 
-@pytest.mark.parametrize(
-    'arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4', 'cdna5', 'rdna1', 'rdna2']
-)
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna3', 'cdna4', 'cdna5', 'rdna1', 'rdna2'])
 def test_remaining_integral_f64_keeps_legacy_nan_and_architecture_policy(arch):
     from amdisa.codegen.execute.rj_arith_float import gen_float_unary64
 
@@ -4324,9 +4345,7 @@ def test_remaining_integral_f32_uses_legacy_nan_policy(arch):
             assert ('inst_.omod' in body) == vop3
 
 
-@pytest.mark.parametrize(
-    'arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4', 'cdna5', 'rdna1', 'rdna2']
-)
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna3', 'cdna4', 'cdna5', 'rdna1', 'rdna2'])
 def test_inherited_mantissas_use_legacy_nan_and_guest_output_policy(arch):
     from amdisa.codegen.execute.rj_arith_float import (
         gen_float_unary32,
@@ -4361,9 +4380,7 @@ def test_inherited_mantissas_use_legacy_nan_and_guest_output_policy(arch):
                 assert 'inst_.omod' in body and 'inst_.clamp' in body
 
 
-@pytest.mark.parametrize(
-    'arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4', 'cdna5', 'rdna1', 'rdna2']
-)
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna3', 'cdna4', 'cdna5', 'rdna1', 'rdna2'])
 def test_inherited_fract_preserves_guest_rounding_and_legacy_output_policy(arch):
     from amdisa.codegen.execute.rj_arith_float import (
         gen_float_unary32,

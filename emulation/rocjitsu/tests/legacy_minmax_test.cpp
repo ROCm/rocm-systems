@@ -131,6 +131,8 @@ TEST_P(LegacyMinMaxInstruction, DoubleSelectionPreservesEncodings) {
   constexpr uint64_t kOne = 0x3ff0000000000000ull;
   constexpr uint64_t kSignaling = 0x7ff0000000000123ull;
   constexpr uint64_t kQuiet = 0x7ff8000000000123ull;
+  // CDNA2 shares the RDNA3 entries: like MI210 it returns the first of two NaNs.
+  const bool first_nan = GetParam() == rocjitsu::IsaFamily::Cdna2;
   for (bool ieee : {false, true}) {
     for (uint32_t mode = 0; mode != 4; ++mode) {
       wave_->set_mode_raw(((mode ^ 1u) << 4) | (mode << 6) |
@@ -140,8 +142,10 @@ TEST_P(LegacyMinMaxInstruction, DoubleSelectionPreservesEncodings) {
                {0, 1, 0, mode & 1u},
                {kOne, kSignaling, ieee ? kQuiet : kOne, ieee ? kQuiet : kOne},
                {kSignaling, kOne, ieee ? kQuiet : kOne, ieee ? kQuiet : kOne},
-               {kQuiet, kQuiet + 1, kQuiet + 1, kQuiet + 1},
-               {kQuiet + 1, kQuiet, kQuiet, kQuiet},
+               {kQuiet, kQuiet + 1, first_nan ? kQuiet : kQuiet + 1,
+                first_nan ? kQuiet : kQuiet + 1},
+               {kQuiet + 1, kQuiet, first_nan ? kQuiet + 1 : kQuiet,
+                first_nan ? kQuiet + 1 : kQuiet},
            }}) {
         put(0, uint32_t(a));
         put(1, uint32_t(a >> 32));
@@ -485,9 +489,9 @@ TEST(OlderFloatingSelection, RejectsUnqualifiedStrictModelsBeforeWrites) {
                       true}}) {
         auto instruction = decoder->decode_window(words);
         ASSERT_TRUE(instruction.succeeded());
-        // CDNA2 MIN3 uses the qualified gfx950 model and refuses only FP status.
-        const bool qualified = ternary && arch == IsaFamily::Cdna2 &&
-                               semantics == amdgpu::ArithmeticSemantics::BitExactStrict;
+        // CDNA2 MIN/MIN3 use qualified models (RDNA3, gfx950) and refuse only FP status.
+        const bool qualified =
+            arch == IsaFamily::Cdna2 && semantics == amdgpu::ArithmeticSemantics::BitExactStrict;
         for (uint64_t exec_mask : {0ULL, 1ULL}) {
           wave->set_exec(exec_mask);
           cu->write_vgpr(base + 4, 0, 0xdeadbeef);

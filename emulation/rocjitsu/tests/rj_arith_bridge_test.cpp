@@ -20803,10 +20803,12 @@ TEST(ArithBridgeTest, Gfx1150BucketCMatchesRdna3InStrictNumeric) {
   ASSERT_NE(cdna2_fix.wave, nullptr);
   cdna2_fix.wave->set_exec(1);
   const std::array<std::array<uint32_t, 2>, 4> cdna2_refused = {{
-      cdna2::build_vop3(cdna2::kVTruncF64Vop3, {.vdst = 6, .src0 = 256}),
+      cdna2::build_vop3(cdna2::kVMadLegacyF16Vop3,
+                        {.vdst = 6, .src0 = 256, .src1 = 258, .src2 = 260}),
       cdna2::build_vop3(cdna2::kVMadF16Vop3, {.vdst = 6, .src0 = 256, .src1 = 258, .src2 = 260}),
       cdna2::build_vop3(cdna2::kVExpLegacyF32Vop3, {.vdst = 6, .src0 = 256}),
-      cdna2::build_vop3(cdna2::kVMinF32Vop3, {.vdst = 6, .src0 = 256, .src1 = 258}),
+      cdna2::build_vop3p(cdna2::kVPkMulF32Vop3p,
+                         {.vdst = 6, .src0 = 256, .src1 = 258, .op_sel_hi = 3}),
   }};
   for (const auto &words : cdna2_refused) {
     auto inst = cdna2_fix.decoder->decode_window(words);
