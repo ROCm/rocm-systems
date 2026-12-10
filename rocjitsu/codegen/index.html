@@ -202,7 +202,7 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 583 · build snapshot" aria-label="Stars: 583">583</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 584 · build snapshot" aria-label="Stars: 584">584</li>
         <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 534 · build snapshot" aria-label="Forks: 534">534</li>
       </ul>
     </div>
@@ -255,7 +255,7 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 583 · build snapshot" aria-label="Stars: 583">583</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 584 · build snapshot" aria-label="Stars: 584">584</li>
         <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 534 · build snapshot" aria-label="Forks: 534">534</li>
       </ul>
     </div>
@@ -1384,6 +1384,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#shared-operand-construction" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Shared operand construction
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#decoded-instruction-metadata" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1847,6 +1858,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#shared-operand-construction" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Shared operand construction
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#decoded-instruction-metadata" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2049,6 +2071,18 @@ layout formulas and a fixed inventory of source/target layout names.</p>
 </tr>
 </tbody>
 </table>
+<h2 id="shared-operand-construction">Shared operand construction<a class="headerlink" href="#shared-operand-construction" title="Permanent link">&para;</a></h2>
+<p>For split AMDGPU execution backends, <code>codegen/operand_constructors.py</code> groups
+opcodes by encoding base and ordered operand fields. A constructor overload
+requires identical member initializers, binding statements and source group
+for at least eight opcodes. A layout needs at least sixteen qualifying
+opcodes to amortize the extra base class. Less common forms, custom image
+bases and model-only opcodes keep their own constructors.</p>
+<p>The generated base owns the operands and binds their addresses in place.
+Its constructor runs before the concrete opcode exists. Keep virtual calls
+and anything that needs the concrete opcode out of the binding code. The
+opcode passes its mnemonic and execution ID and sets its semantic metadata
+after operand construction.</p>
 <h2 id="decoded-instruction-metadata">Decoded instruction metadata<a class="headerlink" href="#decoded-instruction-metadata" title="Permanent link">&para;</a></h2>
 <p>Instruction constructors resolve semantic facts once. Runtime consumers use
 <code>InstFlags</code>, <code>amdgpu::Operation</code>, <code>amdgpu::MemoryAddressing</code>, and
