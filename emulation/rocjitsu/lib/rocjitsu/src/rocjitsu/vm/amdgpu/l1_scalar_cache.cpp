@@ -446,7 +446,7 @@ void L1ScalarCache::invalidate_for_completion(uint32_t vmid, uint64_t cache_iden
       return;
     }
     assert(!tag.dirty && "L1 K$ is write-through; lines should never be dirty");
-    CacheStore::invalidate_tag(tag);
+    cache_.invalidate_tag(tag);
   });
 }
 

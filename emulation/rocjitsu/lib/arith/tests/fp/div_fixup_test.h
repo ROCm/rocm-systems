@@ -25,7 +25,6 @@
 #include <vector>
 
 namespace rocjitsu::arith::test {
-
 // Fill active destination elements from the independent arithmetic reference.
 template <int Width, int Lanes>
 void compute_div_fixup_expected(const rocjitsu::arith::test::Registers<10, Lanes> &input,
@@ -162,8 +161,7 @@ void check_div_fixup(Call call, bool gfx12, const Cases &status_cases) {
             }
             ASSERT_EQ(result, RJ_ARITH_SUCCESS);
             bool reporting =
-                gfx12 && (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
-                          (Width != 16 && semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY));
+                gfx12 && (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
             if (!reporting || !exec_mask) {
               EXPECT_EQ(fp_status, 0x80000000U);
             } else {
@@ -223,5 +221,4 @@ void check_div_fixup(Call call, bool gfx12, const Cases &status_cases) {
     }
   }
 }
-
 } // namespace rocjitsu::arith::test

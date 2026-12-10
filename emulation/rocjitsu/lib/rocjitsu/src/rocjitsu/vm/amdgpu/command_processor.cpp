@@ -7,9 +7,9 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/hsa_clock.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4_packet_processor.h"
 
 #include "rocjitsu/base/rj_compiler.h"
@@ -2836,7 +2836,7 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     // release_wf() when the waves halt. Committing them first and then failing
     // mid-workgroup would orphan the refcount and pin, permanently blocking
     // maybe_reset_lds_alloc() on this CU. Two failure modes are covered by doing all
-    // fallible work up front: a dispatch_wf() null (placement gating makes this
+    // fallible work up front: a short reservation (placement gating makes this
     // unreachable, but the assert is compiled out in release), and a terminal
     // register-initialization result (for example malformed launch metadata).
     // On either, release the reserved-but-uncommitted waves. Use
@@ -2867,7 +2867,9 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       large_wavefronts.resize(entry.wfs_per_workgroup);
       wg_wavefronts = large_wavefronts;
     }
-    uint32_t reserved_wavefronts = 0;
+    const size_t reserved_wavefronts = cu->dispatch_wfs(
+        wg_wavefronts, global_wg_id, entry.kernel_entry_pc, entry.sgprs_per_wf, entry.vgprs_per_wf,
+        entry.kernel_wave_size, entry.scratch_wave_limit_per_se);
     const auto free_reserved = [&]() {
       for (auto *claimed : wg_wavefronts.first(reserved_wavefronts)) {
         cu->free_wavefront_resources(*claimed);
@@ -2881,16 +2883,10 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       }
       cu->maybe_reset_lds_alloc();
     };
-    for (uint32_t w = 0; w < entry.wfs_per_workgroup; ++w) {
-      Wavefront *wf = cu->dispatch_wf(global_wg_id, entry.kernel_entry_pc, entry.sgprs_per_wf,
-                                      entry.vgprs_per_wf, entry.kernel_wave_size,
-                                      entry.scratch_wave_limit_per_se);
-      if (!wf) {
-        assert(false && "dispatch_wf failed after placement was reserved");
-        free_reserved();
-        return VmAccessOutcome::Malformed;
-      }
-      wg_wavefronts[reserved_wavefronts++] = wf;
+    if (reserved_wavefronts != wg_wavefronts.size()) {
+      assert(false && "wave reservation failed after placement was reserved");
+      free_reserved();
+      return VmAccessOutcome::Malformed;
     }
     for (uint32_t w = 0; w < entry.wfs_per_workgroup; ++w) {
       Wavefront *wf = wg_wavefronts[w];
@@ -4563,6 +4559,13 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   uint32_t sgprs = sgpr_count_is_descriptor_encoded(arch, sgpr_gran) ? (sgpr_gran + 1) * 8 : 0;
   uint32_t user_sgprs = kernel_descriptor_user_sgpr_count(arch, kd);
   uint64_t entry_pc = pkt.kernel_object + static_cast<uint64_t>(kd.kernel_code_entry_byte_offset);
+  // CDNA3/CDNA4 preload kernargs through the firmware compatibility window:
+  // firmware that writes the preload SGPRs, as init_wf() does, enters
+  // kKernargPreloadSkipBytes past the descriptor entry and skips the code's
+  // s_load fallback.
+  if (kernarg_preload_length(kd) != 0 && uses_kernarg_preload_firmware_skip(arch)) {
+    entry_pc += kKernargPreloadSkipBytes;
+  }
   uint64_t code_load_bias = 0;
 
   uint32_t wg_size =
