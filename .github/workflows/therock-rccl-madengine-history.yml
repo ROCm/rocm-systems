@@ -24,6 +24,9 @@ on:
           - gpt-oss-120b-training
           - llama-3.1-405b-maxtext
           - deepseek-r1-sglang-disagg
+          # A correctness workload sweeps as a pass/fail per release rather than
+          # a ratio; the summary reports the verdict and omits the comparison.
+          - nccl-m2n-vllm-weight-sync
         default: 'llama-3.1-70b-training'
       nodes:
         description: 'Number of SLURM nodes to allocate'

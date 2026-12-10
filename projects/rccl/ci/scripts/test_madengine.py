@@ -121,6 +121,39 @@ MAD_BRANCH = "mad-rccl"
 PRIMUS_URL = "https://github.com/AMD-AGI/Primus"
 PRIMUS_REF = "v26.7.0"
 
+# The M2N weight-sync lane's vLLM: the upstream commit that carries
+# vllm-project/vllm#62853, the multi-group nccl_m2n trainer and receiver the driver
+# imports. Merged (squashed, one parent) on 2026-12-08, which retired the vendored
+# backport this lane used to apply to v0.33.0.
+#
+# A commit on main rather than a release tag, because no tag contains it yet. The
+# first tag that does should replace this. Torch is why that is safe: both
+# requirements/cuda.txt here and at v0.33.0 pin torch==2.14.0, and
+# requirements/rocm.txt pins no torch at all, so this commit expects exactly the
+# torch the base image already carries.
+VLLM_URL = "https://github.com/vllm-project/vllm"
+VLLM_REF = "bf95372cc25937dc9767d09f104cd04059b47579"
+# `git describe` at that commit: v0.35.0rc0-587-gbf95372cc2. setuptools-scm cannot
+# read it in the build (the context is a detached checkout), so the wheel is labelled
+# by hand -- and labelling a post-0.35 commit "0.33.0", as this did while the backport
+# was vendored, would misname what any log reports as vllm.__version__.
+VLLM_VERSION = "0.35.0rc0.post587+gbf95372cc2"
+# Pinned to a revision, not a branch: the check asserts bit-exactness against
+# completions this model produced, so a re-upload would read as a failed sync.
+M2N_VLLM_MODEL_REPO = "Qwen/Qwen3-0.6B"
+M2N_VLLM_MODEL_REVISION = "c1899de289a04d12100db370d81485cdf75e47ca"
+# The CI overlay and contrib/nccl_m2n/scripts/Dockerfile are separate recipes, so this
+# value is declared in both: there as ARG HIP_PYTHON_VERSION. A one-sided bump is an ABI
+# mismatch between the nccl4py HIP shim and the interpreter's hip-python, so
+# test_m2n_vllm.py asserts the two agree rather than leaving it to a comment.
+M2N_HIP_PYTHON = "7.2.2.562.43"
+# setuptools-scm has no tag to read in this checkout, so the wheel needs the version
+# told to it; contrib/nccl_m2n/scripts/build.sh uses the same default.
+NCCL4PY_VERSION = "0.2.0+rocm"
+# Scored as a verdict rather than a throughput ratio; see WORKLOAD_CONFIGS below
+# and run_correctness_phase().
+CORRECTNESS = "correctness"
+
 WORKLOAD_CONFIGS = {
     "llama-3.1-70b-training": {
         "type": "training",
@@ -417,6 +450,81 @@ WORKLOAD_CONFIGS = {
             "--ulimit nofile=1048576:1048576 "
             "-v /sys:/sys:ro -v /run/udev:/run/udev:ro -e SLURM_JOB_ID",
     },
+    # The first workload scored as a VERDICT rather than an A/B ratio, and the
+    # first with two different roles in one container image: an FSDP2 trainer on
+    # node 1 pushes weights into a vLLM server on node 2 through nccl.m2n, and
+    # the test is whether the weights arrive bit-exact.
+    #
+    # `type: correctness` is what takes it off the A/B path. There is no
+    # `metric_key`: the run has no throughput number to compare, and the
+    # previous build is not a baseline for "did it match". main() runs the
+    # candidate once and reads the driver's own verdict; see
+    # run_correctness_phase(). A regression here is a FAIL line, not a ratio.
+    #
+    # `family: m2n-vllm` selects the self-managed launcher. The two roles sit on
+    # different nodes with different HIP_VISIBLE_DEVICES and different argv, and
+    # no templated madengine launcher expresses that -- its `vllm` launcher means
+    # one server per node, data-parallel. See generate_manifest().
+    "nccl-m2n-vllm-weight-sync": {
+        "type": CORRECTNESS,
+        "schedule": "weekly",
+        "family": "m2n-vllm",
+        # Not a MAD model repo: this workload's driver is in this repository, at
+        # contrib/nccl_m2n/scripts, and install_madengine() stages it instead of
+        # copying a MAD scripts directory. The name is only an identifier, and it
+        # must stay free of '/' -- madengine builds its sbatch path from it.
+        "model_repo": "nccl_m2n_vllm_weight_sync",
+        # The same base the M2N container already uses
+        # (contrib/nccl_m2n/scripts/Dockerfile) and the same one the Megatron
+        # workloads overlay, so the librccl swap path below is the known one.
+        "base_image": "rocm/primus:v26.4",
+        "gpu_target": "gfx950",
+        # The launcher writes it next to the manifest; madengine reads a self-managed
+        # card's CSV as-is rather than recomputing status from a performance number.
+        "multiple_results": "perf.csv",
+        "tags": ["pyt", "vllm", "nccl_m2n", "weight_sync", "correctness"],
+        # FSDP8 trainer on the first node, TP8 server on the second. The driver also
+        # supports a 1-node split (FSDP4 -> TP4 on one node's eight GPUs), but THIS
+        # entry does not reach it: required_nodes below is 2, which main() enforces
+        # before the allocation, and these two role sizes fill a node each. A 1-node
+        # lane would be a second entry with its own trainer_ranks and tensor_parallel.
+        "trainer_ranks": 8,
+        "tensor_parallel": 8,
+        "required_nodes": 2,
+        # Ruby only: the server step's srun and the bnxt_re settings in
+        # CLUSTER_CONFIGS["ruby"] are what this was validated against, and
+        # Crusoe's docker-authz plugin refuses --privileged outright.
+        "clusters": ["ruby"],
+        "slurm_partition": "meta64",
+        "gpus_per_node": 8,
+        # The run itself is 3-4 minutes (server start-up is 95-120 s of it).
+        # The budget is for the cold overlay build on the nodes: rdma-core,
+        # the RCCL-linked M2N wheels and vLLM from source, which took 7:13
+        # natively. Both A/B phases are gone, so this is one build and one run.
+        "time_limit": "03:00:00",
+        "env_vars": {
+            # Not tuning. The reshard window path signals peers through proxy
+            # GIN on cuMem/DMA-BUF buffers, so the first four are what makes
+            # the transfer work at all.
+            "NCCL_GIN_ENABLE": "1",
+            "NCCL_GIN_TYPE": "2",
+            "NCCL_CUMEM_ENABLE": "1",
+            "NCCL_DMABUF_ENABLE": "1",
+            "NCCL_ENV_PLUGIN": "none",
+            "HSA_NO_SCRATCH_RECLAIM": "1",
+            # NCCL_LAUNCH_ORDER_IMPLICIT is deliberately NOT set: the trainer is
+            # a single source group, so #62853 does not require it, and setting
+            # it makes vLLM's own serving nondeterministic on RCCL -- which would
+            # fail the determinism precondition this test rests on.
+        },
+        "docker_mounts": {"/dev/infiniband": "/dev/infiniband"},
+        # nofile: Slurm hands a 1024 soft limit and ncclDevCommCreate then hangs
+        # or fails on 8 ranks. The driver re-raises it per rank as well.
+        "docker_run_options": "--privileged --group-add render --shm-size 64G "
+            "--device=/dev/infiniband --cap-add IPC_LOCK "
+            "--ulimit memlock=-1 --ulimit nofile=1048576:1048576 "
+            "-v /sys:/sys:ro -v /run/udev:/run/udev:ro -e SLURM_JOB_ID",
+    },
 }
 
 CLUSTER_CONFIGS = {
@@ -604,7 +712,9 @@ def fetch_primus(mad_dir: Path) -> Path:
     return primus_dir
 
 
-def install_madengine(work_dir: Path, family: str = "megatron") -> Path:
+def install_madengine(
+    work_dir: Path, family: str = "megatron", workload_name: str = ""
+) -> Path:
     """Clone and install madengine into the current Python environment."""
     madengine_dir = work_dir / "madengine"
     mad_dir = work_dir / "MAD"
@@ -658,6 +768,17 @@ def install_madengine(work_dir: Path, family: str = "megatron") -> Path:
 
     log.info("madengine installed to: %s", madengine_dir)
 
+    if family == "m2n-vllm":
+        # No MAD scripts directory: this workload's driver and launcher are this
+        # repository's, so MAD supplies nothing and its pin does not gate the lane.
+        scripts_dst = work_dir / "scripts" / "nccl_m2n_vllm"
+        scripts_dst.mkdir(parents=True, exist_ok=True)
+        launcher = scripts_dst / "run.slurm"
+        launcher.write_text(m2n_vllm_launcher(WORKLOAD_CONFIGS[workload_name]))
+        launcher.chmod(0o755)
+        log.info("Wrote the self-managed launcher to %s", launcher)
+        return madengine_dir
+
     if family == "maxtext":
         scripts_src = mad_dir / "scripts" / "jax-maxtext"
         scripts_name = "jax-maxtext"
@@ -709,6 +830,18 @@ def install_madengine(work_dir: Path, family: str = "megatron") -> Path:
         log.warning("madengine --version failed, but install may still be usable")
 
     return madengine_dir
+
+
+def repo_root() -> Path:
+    """The rocm-systems checkout this script was run from.
+
+    ``ci/scripts`` is four levels below the root. Derived from ``__file__`` rather than
+    cwd: the workflow runs this from the TheRock checkout with rocm-systems beside it.
+    """
+    root = Path(__file__).resolve().parents[4]
+    if not (root / "projects" / "rccl").is_dir():
+        raise RuntimeError(f"{root} does not look like a rocm-systems checkout")
+    return root
 
 
 def get_rccl_commit(rccl_lib: Path | None = None) -> str:
@@ -1282,6 +1415,473 @@ LABEL mad.launcher=primus
 """
 
 
+# The M2N stack on top of the swapped librccl, built on the allocation's nodes.
+#
+# Layered on rocm/primus:v26.4, the base contrib/nccl_m2n/scripts/Dockerfile already
+# targets and the same one the Megatron workloads overlay, so the librccl swap below is
+# the SDK-venv path those workloads use rather than a new one.
+#
+# Four things the host cannot supply:
+#   rdma-core v61  Ruby's bnxt_re kernel provider is ABI rdmav59; the image ships 50.
+#   the wheels     nccl4py and nccl-extensions must link THIS run's librccl, so they are
+#                  built here from the checkout rather than installed from an index.
+#   vLLM           built from VLLM_REF, the upstream commit carrying #62853. The import
+#                  check at the end of that layer fails the build if the ref moves off it.
+#   the model      baked in, so the run needs no Hugging Face access on the nodes and a
+#                  re-upload cannot change what "bit-exact" compares against.
+# _librccl_swap_snippet() runs patchelf and readelf, and this base does not carry them --
+# contrib/nccl_m2n/scripts/Dockerfile apt-installs patchelf on the same image. Without
+# this the swap ends in GATE FAIL, so it goes BEFORE the swap, as MAXTEXT_PRIMUS_PAYLOAD
+# and SGLANG_SWAP_TOOLS do for their bases.
+M2N_SWAP_TOOLS = (
+    "RUN apt-get update && apt-get install -y binutils patchelf"
+    " && rm -rf /var/lib/apt/lists/*\n"
+)
+
+M2N_VLLM_PAYLOAD = r"""
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y \
+      build-essential cmake pkg-config ninja-build git ca-certificates patchelf \
+      libnl-3-dev libnl-route-3-dev libudev-dev libsystemd-dev libcap-dev \
+      python3-docutils pandoc iproute2 \
+ && rm -rf /var/lib/apt/lists/*
+
+ARG RDMA_CORE_TAG=v61.0
+RUN git clone --depth=1 --branch ${RDMA_CORE_TAG} \
+        https://github.com/linux-rdma/rdma-core.git /tmp/rdma-core \
+ && cd /tmp/rdma-core \
+ && cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib/x86_64-linux-gnu \
+        -DCMAKE_INSTALL_SYSCONFDIR=/etc -DNO_PYVERBS=1 -DNO_MAN_PAGES=1 \
+ && ninja -C build && ninja -C build install && ldconfig && rm -rf /tmp/rdma-core
+
+# cuda-python's cuda.core shadows the HIP shim of the nccl4py port and wants libcuda.so.1.
+# hip-python dlopens an unversioned libamdhip64.so, which torch's _rocm_sdk_core lacks.
+RUN /opt/venv/bin/python -m pip uninstall -y \
+      cuda-python cuda-bindings cuda-core cuda-pathfinder || true
+RUN /opt/venv/bin/python -m pip install --no-cache-dir \
+      mpi4py "hip-python==__HIP_PYTHON__" "setuptools>=80,<82" "setuptools-scm>=10.2,<11" \
+      "Cython>=3.1" auditwheel requests transformers \
+ && mkdir -p /opt/hipdev \
+ && ln -sf /opt/venv/lib/python3.12/site-packages/_rocm_sdk_core/lib/libamdhip64.so.7 \
+      /opt/hipdev/libamdhip64.so
+
+COPY m2n_src/ /opt/m2n_src/
+# This run's RCCL headers, staged beside its library. The base image's
+# _rocm_sdk_devel/include carries the RCCL the image shipped, and nccl_m2n.h gates on
+# the version while Makefile.rocm needs nccl_device.h, so building against those
+# compiles the extension for a different RCCL than the one swapped in.
+COPY rccl_include/ /opt/rccl_install/include/
+# The wheels link the librccl swapped in above, which is this run's build.
+#
+# The ln -s below is not tidiness. Makefile.rocm links $(RCCL_LIBDIR)/librccl.so by its
+# UNVERSIONED name, the SDK libraries wheel ships librccl.so.1 with no dev namelink (the
+# same gap the libamdhip64.so symlink above works around), and the swap only overwrites
+# names that already exist. Without it `make lib` stops at link time.
+RUN set -e; \
+    R=/opt/venv/lib/python3.12/site-packages/_rocm_sdk_devel; \
+    export ROCM_PATH="$R" PATH="/opt/openmpi/bin:$R/bin:$R/llvm/bin:/opt/venv/bin:$PATH"; \
+    export SRC=/opt/m2n_src WORK=/opt/m2n_build RCCL_INSTALL=/opt/rccl_install; \
+    mkdir -p "$WORK/logs" "$RCCL_INSTALL/lib"; \
+    [ -f "$RCCL_INSTALL/include/nccl_device.h" ] || { \
+        echo "GATE FAIL: the artifact's nccl_device.h was not staged"; exit 1; }; \
+    for so in /opt/venv/lib/python3.12/site-packages/_rocm_sdk_libraries/lib/librccl.so*; do \
+        cp -a "$so" "$RCCL_INSTALL/lib/" 2>/dev/null || true; done; \
+    [ -e "$RCCL_INSTALL/lib/librccl.so" ] || ln -s librccl.so.1 "$RCCL_INSTALL/lib/librccl.so"; \
+    [ -e "$RCCL_INSTALL/lib/librccl.so" ] || { \
+        echo "GATE FAIL: no librccl.so for the link step"; exit 1; }; \
+    make -f "$SRC/projects/rccl/contrib/nccl_m2n/Makefile.rocm" -j32 \
+        -C "$SRC/projects/rccl/contrib/nccl_m2n" \
+        ROCM_PATH="$ROCM_PATH" NCCL_HOME="$RCCL_INSTALL" RCCL_LIBDIR="$RCCL_INSTALL/lib" \
+        MPI_HOME=/opt/openmpi OFFLOAD_ARCH="__GPU_ARCH__" BUILDDIR="$WORK/mk" lib
+
+# The two wheels, with libnccl_m2n.so packed into the second.
+RUN set -e; \
+    S=/opt/venv/lib/python3.12/site-packages; \
+    export PATH="/opt/venv/bin:$PATH"; \
+    T=/opt/m2n_py; W=/opt/m2n_whl; rm -rf "$T" "$W"; mkdir -p "$T" "$W"; \
+    cp -r --no-preserve=all /opt/m2n_src/projects/rccl/bindings/nccl4py "$T/nccl4py"; \
+    cp -r --no-preserve=all /opt/m2n_src/projects/rccl/bindings/nccl_m2n "$T/nccl_m2n"; \
+    (cd "$T/nccl4py" && SETUPTOOLS_SCM_PRETEND_VERSION=__NCCL4PY_VERSION__ \
+       python -m pip wheel -q --no-build-isolation --no-deps -w "$W" .); \
+    python -m pip install -q --no-deps --target "$T/site" "$W"/nccl4py-*.whl; \
+    L="$T/nccl_m2n/nccl/m2n/lib/rocm"; mkdir -p "$L" "$T/nccl_m2n/nccl/m2n/include"; \
+    cp /opt/m2n_build/mk/lib/libnccl_m2n.so /opt/m2n_build/mk/lib/gpu_archs.txt "$L/"; \
+    patchelf --set-rpath '$ORIGIN' "$L/libnccl_m2n.so"; \
+    cp /opt/m2n_build/mk/include/nccl_m2n.h "$T/nccl_m2n/nccl/m2n/include/"; \
+    (cd "$T/nccl_m2n" && PYTHONPATH="$T/site" NCCL_EXTENSIONS_REQUIRE_NATIVE_LIBS=1 \
+       python -m pip wheel -q --no-build-isolation --no-deps -w "$W" .); \
+    python -m zipfile -l "$W"/nccl_extensions-*.whl \
+       | grep -q 'nccl/m2n/lib/rocm/libnccl_m2n.so'; \
+    python -m pip install -q --no-deps "$W"/nccl4py-*.whl "$W"/nccl_extensions-*.whl
+
+# vLLM from source. Last, because it is the longest layer and the one least likely to
+# be invalidated: it depends on none of the above except torch. No patch step since
+# #62853 merged -- the import check at the end of the payload is what proves the ref
+# really carries the receiver.
+# --no-build-isolation skips the [build-system] requires, and setup.py imports
+# setuptools_rust at the top: requirements/build/rust.txt is vLLM's own list for it.
+RUN set -e; \
+    export PATH="/opt/venv/bin:$PATH"; \
+    git clone --filter=blob:none __VLLM_URL__ /opt/vllm_src; \
+    git -C /opt/vllm_src checkout --detach __VLLM_REF__; \
+    python -m pip install -q -r /opt/vllm_src/requirements/common.txt; \
+    python -m pip install -q -r /opt/vllm_src/requirements/build/rust.txt; \
+    python -m pip uninstall -y -q cuda-python cuda-bindings cuda-core cuda-pathfinder || true; \
+    python -c "import importlib.metadata as m,sys; v=m.version('torch'); \
+sys.exit(None if '+rocm' in v else f'common.txt replaced torch with {v}')"; \
+    /opt/venv/bin/rocm-sdk init; \
+    ROCM_PATH="$(/opt/venv/bin/rocm-sdk path --root)"; \
+    export ROCM_PATH ROCM_HOME="$ROCM_PATH" HIP_PATH="$ROCM_PATH"; \
+    (cd /opt/vllm_src && SETUPTOOLS_SCM_PRETEND_VERSION=__VLLM_VERSION__ \
+       VLLM_TARGET_DEVICE=rocm PYTORCH_ROCM_ARCH="__GPU_ARCH__" MAX_JOBS=32 \
+       python -m pip wheel --no-build-isolation --no-deps -w /opt/vllm_whl .); \
+    python -m pip install -q --no-deps /opt/vllm_whl/vllm-*.whl
+
+# The driver, the amdsmi-priming sitecustomize and the in-tree one-librccl one it chains.
+RUN set -e; \
+    D=/opt/m2n_src/projects/rccl/contrib/nccl_m2n/scripts; \
+    mkdir -p /opt/m2n_share/site; \
+    cp "$D/nccl_m2n_vllm_sync.py" /opt/m2n_share/; \
+    cp "$D/nccl_m2n_vllm_sitecustomize.py" /opt/m2n_share/site/sitecustomize.py; \
+    cp /opt/m2n_src/projects/rccl/bindings/nccl_m2n/rocm/sitecustomize.py \
+       /opt/m2n_share/site/nccl_m2n_sitecustomize.py
+
+ENV HF_HUB_OFFLINE=1
+RUN HF_HOME=/opt/hf /opt/venv/bin/python -c \
+      "import sys; from huggingface_hub import snapshot_download; \
+snapshot_download(sys.argv[1], revision=sys.argv[2], local_dir=sys.argv[3])" \
+      __MODEL_REPO__ __MODEL_REVISION__ /opt/models/__MODEL_NAME__
+
+# Copying the startup hooks is not enough: both roles have to load them, and they only
+# do through PYTHONPATH. Order matters -- the amdsmi-priming sitecustomize first (vLLM
+# imports torch before it probes the platform, and TheRock's amdsmi then reports
+# AMDSMI_STATUS_NOT_INIT), then TheRock's amdsmi package itself.
+# /opt/hipdev carries the unversioned libamdhip64.so that hip-python dlopens, which
+# torch's _rocm_sdk_core does not ship; contrib/nccl_m2n/scripts/py_env.sh does the same.
+ENV PYTHONPATH=/opt/m2n_share/site:/opt/venv/lib/python3.12/site-packages/_rocm_sdk_core/share/amd_smi
+ENV NCCL_M2N_SITECUSTOMIZE=/opt/m2n_share/site/nccl_m2n_sitecustomize.py
+ENV NCCL_M2N_RCCL_LIBRARY=/opt/venv/lib/python3.12/site-packages/_rocm_sdk_libraries/lib/librccl.so.1
+ENV LD_LIBRARY_PATH=/opt/openmpi/lib:/opt/venv/lib/python3.12/site-packages/_rocm_sdk_core/lib:/opt/venv/lib/python3.12/site-packages/_rocm_sdk_core/lib/rocm_sysdeps/lib:/opt/venv/lib/python3.12/site-packages/_rocm_sdk_core/lib/llvm/lib:/opt/hipdev
+
+# After the ENV lines, not inside the vLLM layer. `import vllm` dlopens libtorch_cpu.so
+# before torch's own preload, and without this LD_LIBRARY_PATH that resolves ROCm from
+# _rocm_sdk_devel, so a second libLLVM loads and the process aborts with "Option
+# 'spirv-expand-step' registered more than once".
+RUN /opt/venv/bin/python -c "import vllm.distributed.weight_transfer.m2n_trainer"
+"""
+
+
+# The self-managed launcher madengine runs on the head node for a slurm_multi card.
+#
+# It runs on BAREMETAL, which is the whole point of the launcher: the driver's two legs
+# are containers on two different nodes, and only the head node can srun them. In driver
+# mode the script itself needs nothing but `requests` -- torch, vLLM and transformers are
+# imported inside the trainer path, which runs in the container -- so the job's own conda
+# env can host it.
+#
+# $1 is the image; madengine appends the card's `args` after it.
+M2N_VLLM_LAUNCHER = r"""#!/bin/bash
+# Generated by test_madengine.py. Runs the nccl.m2n weight-sync driver for a slurm_multi
+# card: the driver on this node, the vLLM server and the trainer ranks in containers.
+set -uo pipefail
+
+# DOCKER_IMAGE_NAME is what madengine exports for a self-managed card; there is no
+# MAD_DOCKER_IMAGE in it. M2N_IMAGE is what this file's own manifest sets, and it wins so
+# the card still works when madengine is handed a manifest rather than doing a build.
+IMAGE=${M2N_IMAGE:-${DOCKER_IMAGE_NAME:?no image: set M2N_IMAGE or DOCKER_IMAGE_NAME}}
+DRIVER=/opt/m2n_share/nccl_m2n_vllm_sync.py
+TRAINER_RANKS=${TRAINER_RANKS:?}
+TP=${TP:?}
+RUN_OPTS=${M2N_DOCKER_RUN_OPTIONS:-}
+ENV_FLAGS=${M2N_DOCKER_ENV_FLAGS:-}
+# madengine cd's into the card's script directory before running this (slurm.py:1186),
+# so $PWD is scripts/nccl_m2n_vllm and not the phase directory collect_verdict() reads.
+# The manifest names the phase directory explicitly for that reason.
+OUT=${M2N_OUTPUT_DIR:-$PWD}
+# A relative context comes from the repro bundle, which has no idea where it will be
+# unpacked. Resolved against the directory this runs from, never by expanding a value
+# out of the environment.
+case "${M2N_OVERLAY_CONTEXT:-}" in
+  ""|/*) ;;
+  *) M2N_OVERLAY_CONTEXT=$PWD/${M2N_OVERLAY_CONTEXT} ;;
+esac
+
+# slurm_output keeps the runner's umask and holds only files this script wrote. The
+# containers get container_logs instead, which is 1777 for the reason the sglang path
+# makes its run_logs so: they run as root, a root-squashed export maps root to nobody,
+# and nobody cannot create a log in a directory at the runner's umask.
+#
+# Split rather than one 1777 directory because anyone else with access to the work tree
+# could otherwise pre-create m2n_vllm_trainer_node_0.out as a symlink, and the copy
+# below would follow it and overwrite the target with the runner's permissions.
+mkdir -p "${OUT}/slurm_output"
+mkdir -p "${OUT}/slurm_output/container_logs" && chmod 1777 "${OUT}/slurm_output/container_logs"
+LOG=${OUT}/m2n_vllm_driver.log
+
+mapfile -t NODES < <(scontrol show hostnames "${SLURM_JOB_NODELIST:-}" 2>/dev/null || true)
+if [ "${#NODES[@]}" -eq 0 ]; then NODES=("$(hostname -s)"); fi
+TRAINER_NODE=${NODES[0]}
+SERVER_NODE=${NODES[1]:-}
+echo "nccl-m2n-vllm: trainer=${TRAINER_NODE} server=${SERVER_NODE:-<same node>} image=${IMAGE}"
+
+# Below Linux's ephemeral floor (32768) so no socket on the node already holds it, and
+# clear of the 20000-29999 band the nccl-m2n-py rendezvous derives from the same job id.
+PORT=$(( 10000 + ${SLURM_JOB_ID:-0} % 10000 ))
+
+# One container per node, each holding its role's GPUs. --overlap so both steps share the
+# allocation; --whole with the per-task CPU limits unset so RCCL can pin the GPU-local
+# cores (sched_setaffinity returns EINVAL outside a one-task step's CPUs).
+step() {
+  local node=$1; shift
+  env -u SLURM_CPUS_PER_TASK -u SLURM_TRES_PER_TASK \
+    srun --overlap --whole --cpu-bind=none -N1 -n1 -w "${node}" --export=ALL "$@"
+}
+
+# Which docker to call, resolved PER NODE. The allocation's preflight accepts each node
+# independently on `docker info` OR `sudo -n docker info`, and passwordless sudo is not
+# uniform across this pool, so a trainer with direct access and a server needing sudo both
+# pass preflight. Resolving once on the trainer and reusing it on the server would then
+# fail at the server's image load or launch.
+resolve_docker() {
+  local node=$1
+  if step "$node" bash -c 'docker info >/dev/null 2>&1'; then
+    echo docker
+  elif step "$node" bash -c 'sudo -n docker info >/dev/null 2>&1'; then
+    echo sudo -n docker
+  else
+    echo ""
+  fi
+}
+DOCKER=$(resolve_docker "${TRAINER_NODE}")
+if [ -z "${DOCKER}" ]; then
+  echo "::error::docker is not usable on ${TRAINER_NODE}, with or without sudo -n"
+  exit 1
+fi
+DOCKER_SERVER=$DOCKER
+if [ -n "${SERVER_NODE}" ]; then
+  DOCKER_SERVER=$(resolve_docker "${SERVER_NODE}")
+  if [ -z "${DOCKER_SERVER}" ]; then
+    echo "::error::docker is not usable on ${SERVER_NODE}, with or without sudo -n"
+    exit 1
+  fi
+fi
+echo "nccl-m2n-vllm: docker on ${TRAINER_NODE} is '${DOCKER}', on ${SERVER_NODE:-<none>} is '${DOCKER_SERVER}'"
+
+# Named containers, removed from a trap. --rm only fires when a container exits on its
+# own, and the driver's _kill_tree signals the LOCAL srun or docker client: killing that
+# leaves the remote container running with its eight GPUs for the rest of the allocation.
+# A name is the only handle that reaches it from here. Per job, so two runs sharing a node
+# cannot remove each other's.
+SERVER_CTR=m2n-${SLURM_JOB_ID:-0}-server
+TRAINER_CTR=m2n-${SLURM_JOB_ID:-0}-trainer
+# shellcheck disable=SC2317  # reached through the trap below, which shellcheck cannot see
+cleanup_containers() {
+  step "${TRAINER_NODE}" bash -c \
+    "${DOCKER} rm -f ${SERVER_CTR} ${TRAINER_CTR} >/dev/null 2>&1" >/dev/null 2>&1 || true
+  if [ -n "${SERVER_NODE}" ]; then
+    step "${SERVER_NODE}" bash -c \
+      "${DOCKER_SERVER} rm -f ${SERVER_CTR} ${TRAINER_CTR} >/dev/null 2>&1" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup_containers EXIT
+
+# Nothing else builds it. A self-managed card bypasses madengine's node-side container
+# runner, which is what builds or loads a local_image on each node, so without this a
+# cold run reaches `docker run` with no such image. Built once on the trainer node,
+# saved to the shared work tree, loaded on the server node -- the nodes do not share a
+# Docker daemon. Skipped where the image is already present, so a warm node is cheap.
+ensure_image() {
+  local node=$1 docker=$2
+  step "${node}" bash -c "${docker} image inspect ${IMAGE} >/dev/null 2>&1" && return 0
+  if [ -n "${M2N_OVERLAY_CONTEXT:-}" ] && [ -f "${M2N_OVERLAY_CONTEXT}/${M2N_OVERLAY_DOCKERFILE:-Dockerfile.rccl-overlay}" ]; then
+    echo "nccl-m2n-vllm: building ${IMAGE} on ${node}"
+    step "${node}" bash -c "${docker} build --network=host \
+      -t ${IMAGE} -f ${M2N_OVERLAY_CONTEXT}/${M2N_OVERLAY_DOCKERFILE:-Dockerfile.rccl-overlay} \
+      ${M2N_OVERLAY_CONTEXT}" || return 1
+    return 0
+  fi
+  echo "::error::${IMAGE} is absent on ${node} and no overlay context was given"
+  return 1
+}
+
+# The driver runs in the trainer node's container: it bakes its own interpreter and script
+# path into the trainer rank shell, so those must already be container paths.
+ensure_image "${TRAINER_NODE}" "${DOCKER}" || exit 1
+if [ -n "${SERVER_NODE}" ]; then
+  if ! step "${SERVER_NODE}" bash -c "${DOCKER_SERVER} image inspect ${IMAGE} >/dev/null 2>&1"; then
+    TAR=${OUT}/overlay.tar
+    step "${TRAINER_NODE}" bash -c "${DOCKER} save ${IMAGE} > ${TAR}" || exit 1
+    step "${SERVER_NODE}" bash -c "${DOCKER_SERVER} load -i ${TAR}" || exit 1
+    rm -f "${TAR}"
+  fi
+fi
+
+# VLLM_SERVER_DEV_MODE gates the weight-transfer control routes the trainer drives, and
+# the driver sets it in ITS subprocess environment -- which a `docker run` on another
+# node does not inherit. Forwarded here with the workload and cluster variables, which
+# `srun --export=ALL` likewise carries only to the host command, not into the container.
+#
+# The driver sruns that leg from inside the trainer container, through the trainer
+# node's own root filesystem rather than a slurm client mounted piecemeal: this script
+# runs on the submit host, whose slurm layout need not be the compute node's (on Ruby
+# the login node is Ubuntu with /usr/lib/x86_64-linux-gnu/slurm, the nodes CentOS with
+# /usr/lib64/slurm, auth/slurm through /run/slurm/sack.socket and a configless
+# conf-cache), and srun also needs the host's passwd for SlurmUser and its libjwt.
+# --userspec: a step in this job may only be created by the job's owner, not by the
+# container's root. LD_PRELOAD names container paths the host's binaries cannot load.
+SERVER_WRAPPER=""
+if [ -n "${SERVER_NODE}" ]; then
+  SERVER_WRAPPER="env -u LD_PRELOAD chroot --userspec=$(id -u):$(id -g) /host \
+env -u SLURM_CPUS_PER_TASK -u SLURM_TRES_PER_TASK \
+srun --overlap --whole --cpu-bind=none -N1 -n1 -w ${SERVER_NODE} --export=ALL \
+${DOCKER_SERVER} run --rm --name ${SERVER_CTR} --network host ${RUN_OPTS} ${ENV_FLAGS} \
+-v ${OUT}/slurm_output/container_logs:/slurm_output \
+-e VLLM_SERVER_DEV_MODE=1 -e PYTHONUNBUFFERED=1 \
+-e HIP_VISIBLE_DEVICES={gpus} ${IMAGE}"
+fi
+
+# --network host: the driver reaches the server by node name and port, and the trainer's
+# own rendezvous ports are picked inside the container.
+# /host: the trainer node's root, for the server leg's srun above. The SLURM job is passed
+# by value: `sudo -n docker` resets the environment, so a bare `-e SLURM_JOB_ID` forwards
+# nothing and that srun queues a new allocation instead of a step in this one.
+# --allow-run-as-root: the container is root and OpenMPI refuses root without it. The
+# manual flow (start-m2n-container.sh) runs as the user instead, which is why the lane's
+# own mpi_options do not carry it.
+# shellcheck disable=SC2086  # DOCKER, RUN_OPTS and ENV_FLAGS are several words, split on purpose
+step "${TRAINER_NODE}" ${DOCKER} run --rm --name "${TRAINER_CTR}" --network host ${RUN_OPTS} ${ENV_FLAGS} \
+  ${SERVER_NODE:+-v /:/host:ro} \
+  -v "${OUT}/slurm_output/container_logs:/slurm_output" \
+  -e SLURM_JOB_ID="${SLURM_JOB_ID}" -e SLURM_JOB_NODELIST="${SLURM_JOB_NODELIST}" \
+  -e VLLM_SERVER_DEV_MODE=1 -e PYTHONUNBUFFERED=1 \
+  -e HIP_VISIBLE_DEVICES="$(seq -s, 0 $((TRAINER_RANKS - 1)))" \
+  "${IMAGE}" \
+  /opt/venv/bin/python "${DRIVER}" \
+    --model "/opt/models/__MODEL_NAME__" \
+    --trainer-ranks "${TRAINER_RANKS}" --tp "${TP}" \
+    --preload /opt/venv/lib/python3.12/site-packages/_rocm_sdk_libraries/lib/librccl.so.1 \
+    --mpirun 'mpirun --allow-run-as-root --bind-to none --mca pml ob1 --mca btl ^openib' \
+    --trainer-node "${TRAINER_NODE}" \
+    --server-log /slurm_output/m2n_vllm_server_node_1.out \
+    ${SERVER_NODE:+--server-node "${SERVER_NODE}" --port "${PORT}"} \
+    ${SERVER_WRAPPER:+--server-wrapper "${SERVER_WRAPPER}"} \
+  2>&1 | tee "${LOG}"
+status=${PIPESTATUS[0]}
+
+# verify_rccl_replacement() reads the RCCL banner out of slurm_output/*node_<rank>.out.
+# The trainer's banner is in the combined driver log, which this script owns, so it is
+# copied straight in. The server's comes back from a world-writable directory, so only a
+# regular file is taken and never a symlink -- the same care snapshot_server_logs() takes.
+cp "${LOG}" "${OUT}/slurm_output/m2n_vllm_trainer_node_0.out"
+SRV=${OUT}/slurm_output/container_logs/m2n_vllm_server_node_1.out
+if [ -f "${SRV}" ] && [ ! -L "${SRV}" ]; then
+  cat -- "${SRV}" > "${OUT}/slurm_output/m2n_vllm_server_node_1.out"
+elif [ -e "${SRV}" ]; then
+  echo "::warning::${SRV} is not a regular file, not snapshotting it"
+fi
+
+# The card's own results row: a self-managed script writes the full perf schema, which
+# madengine then reads as-is rather than recomputing status from a performance number.
+# Any FAIL line rejects the run, not only a non-zero exit or a missing PASS. The driver
+# prints its rounds before its verdict, so a log carrying both is a run whose verdict
+# cannot be trusted -- and collect_verdict() takes this row at its word.
+message=$(grep -m1 -E '^(FAIL |RESULT FAIL)' "${LOG}" | tr -d ',"' || true)
+verdict=FAILURE
+if [ "${status}" -eq 0 ] && grep -q '^RESULT PASS' "${LOG}" && [ -z "${message}" ]; then
+  verdict=SUCCESS
+fi
+{
+  echo "model,performance,metric,status,message"
+  echo "nccl_m2n_vllm_weight_sync,$([ "${verdict}" = SUCCESS ] && echo 1 || echo 0),verdict,${verdict},${message}"
+} > "${OUT}/perf.csv"
+echo "nccl-m2n-vllm: ${verdict} (driver exit ${status})"
+[ "${verdict}" = SUCCESS ] || exit 1
+exit 0
+"""
+
+
+def m2n_vllm_launcher(workload_config: dict) -> str:
+    """:data:`M2N_VLLM_LAUNCHER` with the model directory substituted."""
+    return M2N_VLLM_LAUNCHER.replace(
+        "__MODEL_NAME__", M2N_VLLM_MODEL_REPO.rsplit("/", 1)[-1]
+    )
+
+
+def m2n_vllm_payload(gpu_target: str) -> str:
+    """:data:`M2N_VLLM_PAYLOAD` with this build's pins substituted.
+
+    Placeholders rather than an f-string: the recipe is full of ``${...}`` and ``{}`` that
+    bash and Docker own, and escaping every one of them hides the pins among the braces.
+    """
+    model_name = M2N_VLLM_MODEL_REPO.rsplit("/", 1)[-1]
+    # HF_HUB_OFFLINE is set before the download layer, so turn it off for that RUN only.
+    payload = M2N_VLLM_PAYLOAD.replace(
+        "RUN HF_HOME=/opt/hf", "RUN HF_HUB_OFFLINE=0 HF_HOME=/opt/hf"
+    )
+    for placeholder, value in (
+        ("__HIP_PYTHON__", M2N_HIP_PYTHON),
+        ("__GPU_ARCH__", gpu_target),
+        ("__NCCL4PY_VERSION__", NCCL4PY_VERSION),
+        ("__VLLM_URL__", VLLM_URL),
+        ("__VLLM_REF__", VLLM_REF),
+        ("__VLLM_VERSION__", VLLM_VERSION),
+        ("__MODEL_REPO__", M2N_VLLM_MODEL_REPO),
+        ("__MODEL_REVISION__", M2N_VLLM_MODEL_REVISION),
+        ("__MODEL_NAME__", model_name),
+    ):
+        payload = payload.replace(placeholder, value)
+    leftover = re.findall(r"__[A-Z0-9_]+__", payload)
+    if leftover:
+        raise RuntimeError(f"unsubstituted placeholders in the M2N payload: {leftover}")
+    return payload
+
+
+def _stage_m2n_sources(ctx_dir: Path, repo_root: Path) -> None:
+    """Copy the checkout's M2N sources into the overlay build context as ``m2n_src``.
+
+    Only what the recipe builds from: ``contrib/nccl_m2n`` (the library, its Makefiles and
+    the staged scripts) and ``bindings`` (the two wheels). The whole checkout would put
+    every project's sources into a context the nodes tar up and ship.
+    """
+    dest = ctx_dir / "m2n_src" / "projects" / "rccl"
+    for rel in ("contrib/nccl_m2n", "bindings"):
+        src = repo_root / "projects" / "rccl" / rel
+        if not src.is_dir():
+            raise RuntimeError(
+                f"the M2N overlay needs {src}, which this checkout does not have -- "
+                "the job must check out projects/rccl, not only ci/scripts"
+            )
+        target = dest / rel
+        if target.exists():
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["cp", "-r", str(src), str(target)], check=True)
+
+
+def _stage_rccl_headers(ctx_dir: Path, rccl_lib: Path) -> None:
+    """Copy this build's RCCL headers into the overlay context as ``rccl_include``.
+
+    ``libnccl_m2n`` compiles against them, and the base image's own
+    ``_rocm_sdk_devel/include`` describes the RCCL the image shipped, not the one the
+    swap put in. ``nccl_m2n.h`` gates on the version and ``Makefile.rocm`` needs
+    ``nccl_device.h``, so the wrong headers build the extension for the wrong library.
+    """
+    dest = ctx_dir / "rccl_include"
+    if dest.exists():
+        return
+    # The artifact is <dir>/lib/librccl.so with <dir>/include beside it.
+    for candidate in (rccl_lib.parent.parent / "include", rccl_lib.parent / "include"):
+        if (candidate / "nccl_device.h").is_file():
+            subprocess.run(["cp", "-r", str(candidate), str(dest)], check=True)
+            log.info("Staged this build's RCCL headers from %s", candidate)
+            return
+    raise RuntimeError(
+        f"no nccl_device.h beside {rccl_lib}: the M2N overlay would compile "
+        "libnccl_m2n against the base image's RCCL headers instead of this build's"
+    )
+
+
 def _stage_primus_context(ctx_dir: Path, primus_dir: Path) -> None:
     """Copy the Primus tree into *ctx_dir* so both image builds can COPY it.
 
@@ -1451,6 +2051,14 @@ def stage_rccl_overlay(
     # nightly's image would otherwise serve it to the weekly as its own.
     lib_id = hashlib.sha256(rccl_lib.read_bytes()).hexdigest()[:12]
     tag = f"{base_image}-rccl-{gpu_target}-{rccl_commit}-{phase}-{lib_id}"
+    # The recipe, not just its inputs. Two families sharing a base image build DIFFERENT
+    # images from the same RCCL, the same base digest and the same run token, so without
+    # this they share a tag: m2n-vllm is the second family on rocm/primus:v26.4, and a
+    # node that kept a Megatron image from earlier in the same weekly run would serve it
+    # here -- passing an image check and then running a container with no /opt/m2n_share.
+    # Only appended off the megatron path, so existing tags are unchanged.
+    if family != "megatron":
+        tag = f"{tag}-{family}"
     if from_ref:
         # The run id alone survives a re-run, so without this a phase could hit
         # the previous attempt's image and skip its build while the other was
@@ -1530,6 +2138,21 @@ def stage_rccl_overlay(
         dockerfile.write_text(
             f"FROM {from_ref or base_image}\n\n{MAXTEXT_PRIMUS_PAYLOAD}\n"
             f"COPY {libs}/ /tmp/rccl_ci/\n{swap}\nENV NCCL_DEBUG=WARN\n"
+        )
+    elif family == "m2n-vllm":
+        # The Primus SDK-venv swap, then the M2N stack on top of the swapped library:
+        # the wheels have to link THIS run's librccl, so they are built after it.
+        _stage_m2n_sources(ctx_dir, repo_root())
+        _stage_rccl_headers(ctx_dir, rccl_lib)
+        dockerfile.write_text(
+            f"FROM {from_ref or base_image}\n"
+            + M2N_SWAP_TOOLS
+            + f"COPY {libs}/ /tmp/rccl_ci/\n"
+            + _librccl_swap_snippet(
+                bridge=_soname_bridge_discovered(rccl_needed), kpack=has_kpack_files
+            )
+            + m2n_vllm_payload(gpu_target)
+            + "\nENV NCCL_DEBUG=WARN\n"
         )
     elif family == "sglang-disagg":
         # MAD's recipe plus the swap, as for MaxText: the sgl-dev base does
@@ -1658,7 +2281,9 @@ def generate_manifest(
 
     model_repo = workload_config["model_repo"]
     family = workload_config.get("family", "megatron")
-    if family == "maxtext":
+    if family == "m2n-vllm":
+        scripts_dir = work_dir / "scripts" / "nccl_m2n_vllm"
+    elif family == "maxtext":
         scripts_dir = work_dir / "scripts" / "jax-maxtext"
     elif family == "sglang-disagg":
         scripts_dir = work_dir / "scripts" / "sglang_disagg"
@@ -1677,6 +2302,12 @@ def generate_manifest(
             model_args += f" {extra_args}"
     elif family == "sglang-disagg":
         model_args = workload_config["model_args"]
+    elif family == "m2n-vllm":
+        # A slurm_multi card's `args` are appended to `bash <model>.slurm`, not passed to
+        # sbatch and not passed to a containerised run.sh. The launcher reads its topology
+        # from the environment instead, so this stays empty rather than carrying flags
+        # that would land as ignored positional arguments.
+        model_args = ""
     else:
         model_args = f"--model_repo {model_repo}"
 
@@ -1771,6 +2402,35 @@ def generate_manifest(
             log.info("Bind-mounting RCCL kpack from %s", kpack_dir)
         log.info("Bind-mounting CI-built RCCL: %s", host_so)
 
+    if family == "m2n-vllm":
+        # What the self-managed launcher reads. The role split lives in WORKLOAD_CONFIGS,
+        # so the generated script carries no topology of its own. Set here, after the
+        # cluster has had its say on the run options, because the launcher starts both
+        # containers itself and needs the options the templated path would have handed
+        # to madengine.
+        docker_env_vars["TRAINER_RANKS"] = str(workload_config["trainer_ranks"])
+        docker_env_vars["TP"] = str(workload_config["tensor_parallel"])
+        docker_env_vars["M2N_DOCKER_RUN_OPTIONS"] = docker_run_opts
+        # The image, named here rather than left to madengine: this manifest declares a
+        # local_image the self-managed path never registers, so DOCKER_IMAGE_NAME can be
+        # unset. The launcher prefers this and falls back to DOCKER_IMAGE_NAME.
+        docker_env_vars["M2N_IMAGE"] = overlay_image
+        # Where to build it, for the same reason: nothing else builds a self-managed
+        # card's image, so the launcher needs the context and the recipe by name.
+        docker_env_vars["M2N_OVERLAY_CONTEXT"] = str(work_dir / OVERLAY_CTX)
+        docker_env_vars["M2N_OVERLAY_DOCKERFILE"] = dockerfile_name
+        # madengine cd's into the script directory before running the card, so $PWD is
+        # not the phase directory collect_verdict() reads. Name it explicitly.
+        docker_env_vars["M2N_OUTPUT_DIR"] = str(run_dir or work_dir)
+        # `srun --export=ALL` exports to the host command, not into a container, so the
+        # GIN/cuMem/DMA-BUF settings and the cluster's IB configuration would not reach
+        # either role. Rendered once here as `docker run -e` flags for both.
+        docker_env_vars["M2N_DOCKER_ENV_FLAGS"] = " ".join(
+            f"-e {shlex.quote(f'{k}={v}')}"
+            for k, v in sorted(docker_env_vars.items())
+            if not k.startswith("M2N_")
+        )
+
     slurm_config = {
         "partition": cluster_config.get("slurm_partition", workload_config["slurm_partition"]),
         "qos": cluster_config.get("slurm_qos", ""),
@@ -1814,10 +2474,15 @@ def generate_manifest(
                 "name": model_repo,
                 "tags": workload_config.get("tags", ["pyt", "pretrain", "training"]),
                 "dockerfile": "N/A (overlay image)",
-                "scripts": f"scripts/{scripts_dir.name}/run.sh",
+                # A self-managed card names its own .slurm, which madengine runs on the
+                # head node; every other family names the containerised run.sh.
+                "scripts": f"scripts/{scripts_dir.name}/"
+                + ("run.slurm" if family == "m2n-vllm" else "run.sh"),
                 "n_gpus": "-1",
                 "owner": "",
                 "training_precision": workload_config.get("training_precision", ""),
+                # Named for every family: without it madengine does not know which CSV a
+                # self-managed card wrote, and the verdict row would not be collected.
                 "multiple_results": workload_config.get("multiple_results", ""),
                 "args": model_args,
                 "additional_docker_run_options": docker_run_opts,
@@ -1841,7 +2506,12 @@ def generate_manifest(
             "target": "slurm",
             "slurm": slurm_config,
             "distributed": {
-                "launcher": "sglang-disagg" if family == "sglang-disagg" else "primus",
+                # slurm_multi runs the card's own .slurm on the head node: two roles on
+                # two nodes with different argv, which no templated launcher expresses.
+                "launcher": {
+                    "sglang-disagg": "sglang-disagg",
+                    "m2n-vllm": "slurm_multi",
+                }.get(family, "primus"),
                 "backend": "nccl",
                 "port": 29500,
                 "nnodes": nodes,
@@ -1966,6 +2636,22 @@ def repro_manifest(manifest: dict, work_dir: Path) -> dict:
                 "-v ${SLURM_SUBMIT_DIR}/slurm_output/run_logs:/run_logs",
                 model["additional_docker_run_options"],
             )
+
+    # The M2N launcher reads its build context and its output directory from the
+    # environment, and both are absolute paths under the CI WORK_DIR that the job
+    # deletes. Left alone, a rerun from the bundle finds no overlay context and
+    # writes its results into a directory that no longer exists. Rebased onto the
+    # bundle, which a rerun unpacks and salloc's from.
+    # Relative, and dropped, rather than a ${SLURM_SUBMIT_DIR} placeholder: madengine
+    # shell-quotes every exported value, so a placeholder reaches the launcher as that
+    # literal string and never expands. The launcher resolves a relative context against
+    # the directory it runs from, and falls back to that directory when M2N_OUTPUT_DIR is
+    # absent, so the bundle needs no absolute path and no shell evaluation.
+    for block in (out.get("context", {}).get("docker_env_vars", {}),
+                  out.get("deployment_config", {}).get("env_vars", {})):
+        if "M2N_OVERLAY_CONTEXT" in block:
+            block["M2N_OVERLAY_CONTEXT"] = OVERLAY_CTX
+        block.pop("M2N_OUTPUT_DIR", None)
     return out
 
 
@@ -2710,6 +3396,51 @@ def collect_phase_results(
     return results
 
 
+def is_correctness(workload_config: dict) -> bool:
+    """Whether this workload reports a verdict instead of a throughput ratio."""
+    return workload_config.get("type") == CORRECTNESS
+
+
+# What the launcher writes into the results CSV, and what a pass looks like there.
+VERDICT_METRIC = "verdict"
+VERDICT_PASS = "SUCCESS"
+
+
+def collect_verdict(run_dir: Path) -> dict:
+    """The verdict row of a correctness phase: ``{"status", "message", "source"}``.
+
+    Read from the results CSV the card wrote, which for a self-managed card is the full
+    perf schema rather than a narrow one madengine merged. Falling back to the driver log
+    matters because a card that died before writing the CSV still said why in its stdout,
+    and a run reported as "no results" sends the reader to the wrong place.
+    """
+    for row in parse_perf_results(run_dir):
+        if row.get("metric") != VERDICT_METRIC:
+            continue
+        status = str(row.get("status", "")).upper()
+        return {
+            "status": "pass" if status == VERDICT_PASS else "fail",
+            "message": str(row.get("message", "")).strip(),
+            "source": "structured",
+        }
+
+    log_file = run_dir / "m2n_vllm_driver.log"
+    text = log_file.read_text(errors="replace") if log_file.is_file() else ""
+    if text:
+        failures = [
+            line.strip()
+            for line in text.splitlines()
+            if line.lstrip().startswith(("FAIL ", "RESULT FAIL"))
+        ]
+        passed = any(line.startswith("RESULT PASS") for line in text.splitlines())
+        return {
+            "status": "pass" if passed and not failures else "fail",
+            "message": failures[0] if failures else "",
+            "source": "driver_log",
+        }
+    return {"status": "fail", "message": "the workload wrote no result", "source": "none"}
+
+
 def check_ab_regression(
     baseline: float,
     candidate: float,
@@ -3241,13 +3972,17 @@ def main() -> None:
     args = parser.parse_args()
     setup_report.notify(args.notify_email, args.teams_webhook, report_subject(args))
     setup_report.step("Check arguments")
-    # madengine runs inside our allocation only for multi-node workloads; a
-    # single-node phase gets its own sbatch, possibly on other nodes.
-    if args.nodes < 2:
-        parser.error("--nodes must be at least 2 for a same-node A/B")
 
     workload_config = WORKLOAD_CONFIGS[args.workload]
     cluster_config = CLUSTER_CONFIGS[args.cluster]
+    correctness = is_correctness(workload_config)
+
+    # madengine runs inside our allocation only for multi-node workloads; a
+    # single-node phase gets its own sbatch, possibly on other nodes. A
+    # correctness workload is exempt: it runs through the self-managed launcher,
+    # which madengine runs in place at any size.
+    if args.nodes < 2 and not correctness:
+        parser.error("--nodes must be at least 2 for a same-node A/B")
 
     # Before anything takes an allocation. The workflow's `nodes` input
     # defaults to 2, so a hand dispatch that picks a workload validated at a
@@ -3273,6 +4008,20 @@ def main() -> None:
     results_dir = args.results_dir or Path(cluster_config["results_base"])
     if args.resolve_baseline:
         setup_report.step("Resolve A/B baseline")
+        # A verdict has no baseline to resolve: "did the weights arrive bit-exact" is not
+        # a quantity, and the previous build is not a reference for it. Reported as an
+        # output so the workflow skips both artifact fetches rather than needing to know
+        # which workloads are which.
+        if correctness:
+            print("artifact_run_id=")
+            print("rccl_source=")
+            print("needs_baseline=false")
+            found = artifact_build(os.environ.get("ARTIFACT_RUN_ID", ""))
+            print(f"artifact_event={found['event']}")
+            print(f"artifact_sha={found['sha']}")
+            print("baseline_artifact_event=")
+            print("baseline_artifact_sha=")
+            sys.exit(0)
         try:
             source = baseline_source()
             build = "" if source else resolve_baseline(args.workload, cluster_config["gpu_target"])
@@ -3290,17 +4039,23 @@ def main() -> None:
             print(f"{prefix}_event={found['event']}")
             print(f"{prefix}_sha={found['sha']}")
         sys.exit(0)
-    if not (args.artifact_dir and args.baseline_artifact_dir):
-        parser.error("--artifact-dir and --baseline-artifact-dir are required")
+    if not args.artifact_dir:
+        parser.error("--artifact-dir is required")
+    if not (correctness or args.baseline_artifact_dir):
+        parser.error("--baseline-artifact-dir is required for an A/B workload")
     work_dir = args.work_dir or Path(tempfile.mkdtemp(prefix="madengine_ci_"))
     log.info("Work directory: %s", work_dir)
     log.info("Results directory: %s", results_dir)
 
-    # Step 1: Find both RCCL libraries and fingerprint them
+    # Step 1: Find the RCCL libraries and fingerprint them. A correctness workload has
+    # the candidate only: there is no second phase to measure it against.
     setup_report.step("Discover RCCL libraries")
     rccl_lib = find_rccl_library(args.artifact_dir)
-    baseline_lib = find_rccl_library(args.baseline_artifact_dir)
-    libs = {BASELINE: baseline_lib, CANDIDATE: rccl_lib}
+    if correctness:
+        libs = {CANDIDATE: rccl_lib}
+    else:
+        baseline_lib = find_rccl_library(args.baseline_artifact_dir)
+        libs = {BASELINE: baseline_lib, CANDIDATE: rccl_lib}
     rccl_commit = get_rccl_commit(rccl_lib)
     log.info("Run token: %s", rccl_commit)
     published_baseline = os.environ.get("BASELINE_RCCL_SOURCE", "")
@@ -3328,13 +4083,17 @@ def main() -> None:
             f"Could not read the RCCL version of the {' and '.join(unreadable)} "
             "library, so its phase could not be verified to run it"))
     rccl_fingerprint = fingerprints[CANDIDATE]
-    if rccl_fingerprint["md5"] and rccl_fingerprint["md5"] == fingerprints[BASELINE]["md5"]:
+    if (
+        BASELINE in fingerprints
+        and rccl_fingerprint["md5"]
+        and rccl_fingerprint["md5"] == fingerprints[BASELINE]["md5"]
+    ):
         log.info("Both builds carry the same librccl: this run is an A/A")
 
     # Step 2: Install madengine
     setup_report.step("Install madengine")
     family = workload_config.get("family", "megatron")
-    install_madengine(work_dir, family=family)
+    install_madengine(work_dir, family=family, workload_name=args.workload)
     check_mad_knobs(work_dir, workload_config)
 
     primus_dir = work_dir / "MAD" / "scripts" / "Primus" if family == "maxtext" else None
@@ -3374,10 +4133,11 @@ def main() -> None:
         except RuntimeError as exc:
             fail_before_run(args, scale, f"Cannot stage the A/B images: {exc}")
 
-    # Step 4: Generate one manifest per A/B phase
+    # Step 4: Generate one manifest per phase. A correctness workload has only the
+    # candidate, so the loop runs once and the "A/B" below is a single run.
     setup_report.step("Generate manifests")
     phases: list[tuple[str, Path]] = []
-    for phase in (BASELINE, CANDIDATE):
+    for phase in ([CANDIDATE] if correctness else [BASELINE, CANDIDATE]):
         run_dir = prepare_phase_dir(work_dir, phase)
         generate_manifest(
             args.workload,
@@ -3408,7 +4168,7 @@ def main() -> None:
             args.nodes, rccl_fingerprint,
             images=images,
             base_digest=base_ref or registry_digest(workload_config["base_image"]),
-            baseline_fingerprint=fingerprints[BASELINE],
+            baseline_fingerprint=fingerprints.get(BASELINE, {}),
         )
     except Exception:
         log.exception("Could not write the repro bundle; continuing without it")
@@ -3462,19 +4222,31 @@ def main() -> None:
                 exit_code = max(exit_code, 1)
 
     # Step 6: Parse each phase's results and save its artifacts
-    metric_key = workload_config["metric_key"]
+    metric_key = workload_config.get("metric_key", "")
     phase_results = {}
+    verdict: dict = {}
     run_id = os.environ.get("GITHUB_RUN_ID", "local")
     for phase, run_dir in phases:
         log.info("Collecting %s results from %s", phase, run_dir)
-        phase_results[phase] = collect_phase_results(
-            run_dir, metric_key,
-            extra_aliases=workload_config.get("metric_aliases"),
-            extra_tflops_aliases=workload_config.get("tflops_aliases"),
-            # A sweep reports many points; only the configured ones are scored.
-            only=(workload_config["precisions"]
-                  if workload_config["type"] == "inference" else None),
-        )
+        if correctness:
+            # One row, and it is a verdict rather than a number. Nothing here is
+            # compared against anything: the driver already decided, by checking the
+            # synced weights against completions the same model produced before the
+            # sync, and this reads that decision out.
+            verdict = collect_verdict(run_dir)
+            phase_results[phase] = []
+            log.info("%s verdict: %s (%s)%s", phase, verdict["status"].upper(),
+                     verdict["source"],
+                     f" -- {verdict['message']}" if verdict["message"] else "")
+        else:
+            phase_results[phase] = collect_phase_results(
+                run_dir, metric_key,
+                extra_aliases=workload_config.get("metric_aliases"),
+                extra_tflops_aliases=workload_config.get("tflops_aliases"),
+                # A sweep reports many points; only the configured ones are scored.
+                only=(workload_config["precisions"]
+                      if workload_config["type"] == "inference" else None),
+            )
 
         run_artifacts = leg_artifacts_dir(results_dir, run_id, args.workload, phase)
         try:
@@ -3498,17 +4270,30 @@ def main() -> None:
         )
         exit_code = 0
 
-    # Step 7: Score the candidate against the baseline, per precision
-    comparisons = pair_by_precision(
-        phase_results.get(BASELINE, []), phase_results.get(CANDIDATE, []),
-        expected=workload_config.get("precisions", []),
-    )
-    regression_msgs, regression_failed = score_comparisons(
-        comparisons, workload_config["type"], report_only=args.report_only,
-    )
-    if regression_failed:
-        exit_code = max(exit_code, 1)
-    regression_msg = "\n".join(regression_msgs)
+    # Step 7: Score the candidate. A correctness workload has nothing to pair: its
+    # gate is the verdict, which is already final, and --report-only does not apply
+    # (there is no threshold to be lenient about -- the weights either arrived
+    # bit-exact or they did not).
+    if correctness:
+        comparisons = []
+        regression_failed = False
+        if verdict.get("status") != "pass":
+            exit_code = max(exit_code, 1)
+        regression_msg = "Weight sync {}{}".format(
+            "verified bit-exact" if verdict.get("status") == "pass" else "FAILED",
+            f": {verdict['message']}" if verdict.get("message") else "",
+        )
+    else:
+        comparisons = pair_by_precision(
+            phase_results.get(BASELINE, []), phase_results.get(CANDIDATE, []),
+            expected=workload_config.get("precisions", []),
+        )
+        regression_msgs, regression_failed = score_comparisons(
+            comparisons, workload_config["type"], report_only=args.report_only,
+        )
+        if regression_failed:
+            exit_code = max(exit_code, 1)
+        regression_msg = "\n".join(regression_msgs)
 
     # Step 8: Append to datastore — one record per phase per precision, with
     # absolute values kept for trend analysis and the ratio on the candidate.
@@ -3534,10 +4319,29 @@ def main() -> None:
         "baseline_artifact_run_id": os.environ.get("BASELINE_ARTIFACT_RUN_ID", ""),
         "baseline_rccl_source": published_baseline,
         "baseline_artifact_sha": sources[BASELINE]["sha"],
-        "baseline_rccl_md5": fingerprints[BASELINE]["md5"],
-        "baseline_rccl_version": fingerprints[BASELINE]["version"],
+        "baseline_rccl_md5": fingerprints.get(BASELINE, {}).get("md5", ""),
+        "baseline_rccl_version": fingerprints.get(BASELINE, {}).get("version", ""),
     }
-    if all_rows:
+    if correctness:
+        # The datastore keeps the same shape for both kinds, so a correctness run is
+        # one row carrying its verdict in place of a measurement. `metric` says which
+        # it is, so a reader never mistakes the 1/0 for a throughput number.
+        extra["metric"] = VERDICT_METRIC
+        extra["verdict_message"] = verdict.get("message", "")
+        extra["verdict_source"] = verdict.get("source", "")
+    if correctness:
+        # performance 1/0 beside metric="verdict": the datastore's readers plot a
+        # number, and a pass/fail that is absent reads as a gap rather than a pass.
+        append_result(
+            results_dir,
+            args.workload,
+            scale,
+            1.0 if verdict.get("status") == "pass" else 0.0,
+            verdict.get("status", "fail"),
+            rccl_commit,
+            extra={**extra, "phase": CANDIDATE, "image": images[CANDIDATE]},
+        )
+    elif all_rows:
         for c in comparisons:
             for phase in (BASELINE, CANDIDATE):
                 row = c[phase]
