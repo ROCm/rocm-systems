@@ -3377,7 +3377,8 @@ TEST(ExecutionPluginTest, Cdna4BlockScaleMfmaScaleReadsUseSelectedByteMask) {
     auto *cu = f.cu();
     auto *wf = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
     ASSERT_NE(wf, nullptr);
-    wf->set_exec(~uint64_t{0});
+    // MFMA consumes scale bytes across all 64 lanes even when EXEC is sparse.
+    wf->set_exec(kPartialExecMask);
 
     const uint32_t vb = wf->vgpr_alloc().base;
     for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
