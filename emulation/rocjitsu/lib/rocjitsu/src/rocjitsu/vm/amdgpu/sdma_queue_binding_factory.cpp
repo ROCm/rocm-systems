@@ -57,7 +57,7 @@ public:
 
 private:
   QueuePrepareCloseStatus prepare_detach(QueueCloseMode mode,
-                                        QueuePreemptionState *preemption = nullptr) noexcept {
+                                         QueuePreemptionState *preemption = nullptr) noexcept {
     if (!handle_) {
       return QueuePrepareCloseStatus::Ready;
     }
