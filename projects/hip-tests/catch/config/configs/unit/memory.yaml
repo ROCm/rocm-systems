@@ -2386,6 +2386,9 @@ memory:
   Unit_hipMemDiscardAndPrefetchBatchAsync_ParitySeparateCalls: *level_default
   Unit_hipMemDiscardAndPrefetchBatchAsync_Atomicity: *level_default
   Unit_hipDrvMemDiscardAndPrefetchBatchAsync_SingleBuffer: *level_default
+  Unit_hipMemGetInfo_ConsistentAcrossConcurrentInit:
+    <<: *level_default
+    tags: [query, P1]
   Unit_hipMemGetInfo_FreeLessThanTotal:
     <<: *level_default
     disabled:
