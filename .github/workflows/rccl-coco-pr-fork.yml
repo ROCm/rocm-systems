@@ -267,10 +267,26 @@ jobs:
       timeout_minutes: 100
       concurrency_group: rccl-coco-pr-${{ needs.authorize.outputs.number }}-${{ matrix.prefix }}
 
-  # Finishes the check that `start` posted, on the authorized sha, not on a later one.
+  # The coco report of each cluster, as rccl-coco-pr.yml posts it for a pull
+  # request of this repository.
+  comment:
+    name: Post coco summaries
+    needs: [setup, run]
+    if: ${{ always() && needs.setup.result == 'success' }}
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: ./.github/workflows/rccl-coco-pr-summaries.yml
+    with:
+      pr_number: ${{ needs.setup.outputs.pr_number }}
+      pr_repo: ${{ needs.setup.outputs.pr_repo }}
+      untrusted: true
+
+  # Finishes the check that `start` posted, on the authorized sha, not on a
+  # later one. It runs after `comment`, so the result is the newest comment.
   report:
     name: Post the approval check
-    needs: [authorize, start, setup, run]
+    needs: [authorize, start, setup, run, comment]
     if: ${{ always() && needs.authorize.outputs.proceed == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10

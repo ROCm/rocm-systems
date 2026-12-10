@@ -5,9 +5,14 @@
 
 import contextlib
 import io
+import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
+import textwrap
 import unittest
 import urllib.error
 from pathlib import Path
@@ -1031,8 +1036,79 @@ class WorkflowSafetyTest(unittest.TestCase):
         self.assertIn("needs: [authorize, start]", job)
         self.assertIn("needs.start.result == 'success'", job)
         report = FORK_CODE.split("\n  report:\n")[1].split("\n  rerun:\n")[0]
-        self.assertIn("needs: [authorize, start, setup, run]", report)
+        self.assertIn("needs: [authorize, start, setup, run, comment]", report)
         self.assertIn("CHECK_ID: ${{ needs.start.outputs.check_id }}", report)
+
+    def test_both_workflows_post_the_cluster_summaries_with_the_same_workflow(self):
+        pr = (WORKFLOWS / "rccl-coco-pr.yml").read_text(encoding="utf-8")
+        for text in (pr, FORK_WORKFLOW):
+            job = text.split("\n  comment:\n")[1].split("\n\n")[0]
+            self.assertIn("uses: ./.github/workflows/rccl-coco-pr-summaries.yml", job)
+            self.assertIn("needs.setup.result == 'success'", job)
+        self.assertNotIn("summaries/*/reports.md", pr)
+
+    def test_the_summaries_workflow_keeps_inputs_out_of_shells_and_checks_out_nothing(self):
+        text = (WORKFLOWS / "rccl-coco-pr-summaries.yml").read_text(encoding="utf-8")
+        self.assertIn("workflow_call:", text)
+        self.assertNotIn("actions/checkout", text)
+        self.assertNotIn("secrets.", text)
+        script = text.split("run: |")[1]
+        self.assertNotIn("${{", script)
+        self.assertIn("untrusted: true", FORK_CODE.split("\n  comment:\n")[1].split("\n\n")[0])
+        pr = (WORKFLOWS / "rccl-coco-pr.yml").read_text(encoding="utf-8")
+        pr_comment = pr.split("\n  comment:\n")[1].split("\n\n")[0]
+        self.assertIn("untrusted: ${{ github.event_name != 'pull_request' }}", pr_comment)
+
+    def post_summaries(self, untrusted, curl_exit=0, reports=("@ROCm/rccl-leads failed",)):
+        """Run the posting step of rccl-coco-pr-summaries.yml with a fake curl; return (exit, bodies, out)."""
+        if shutil.which("bash") is None:
+            self.skipTest("no bash")
+        text = (WORKFLOWS / "rccl-coco-pr-summaries.yml").read_text(encoding="utf-8")
+        script = textwrap.dedent(text.split("run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            (root / "bin" / "python3").symlink_to(sys.executable)
+            curl = root / "bin" / "curl"
+            # The fake reads the body from the file that the last argument names.
+            curl.write_text(
+                '#!/usr/bin/env bash\n[[ "${@: -2:1}" == --data-binary ]] || exit 99\n'
+                'last="${@: -1}"\ncat "${last#@}" >> "$CURL_LOG"\nexit "$CURL_EXIT"\n'
+            )
+            curl.chmod(0o755)
+            for i, report in enumerate(reports):
+                (root / "summaries" / f"leg{i}").mkdir(parents=True)
+                (root / "summaries" / f"leg{i}" / "reports.md").write_text(report, encoding="utf-8")
+            env = {
+                "PATH": f"{root / 'bin'}:{os.environ.get('PATH', '')}", "GH_TOKEN": "t",
+                "PR_REPO": "o/r", "PR_NUMBER": "1", "UNTRUSTED": str(untrusted).lower(),
+                "CURL_LOG": os.fspath(root / "curl.log"), "CURL_EXIT": str(curl_exit),
+            }
+            done = subprocess.run(["bash", "-c", script], cwd=root, env=env, capture_output=True, text=True)
+            log = (root / "curl.log").read_text() if (root / "curl.log").exists() else ""
+        bodies = [json.loads(line)["body"] for line in log.splitlines()]
+        return done.returncode, bodies, done.stdout
+
+    def test_a_fork_report_cannot_mention_anyone(self):
+        code, bodies, _ = self.post_summaries(untrusted=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(bodies, ["@\u200bROCm/rccl-leads failed"])
+
+    def test_a_report_of_this_repository_is_posted_as_it_is(self):
+        _, bodies, _ = self.post_summaries(untrusted=False)
+        self.assertEqual(bodies, ["@ROCm/rccl-leads failed"])
+
+    def test_a_failed_post_fails_the_job_even_when_a_later_one_works(self):
+        code, bodies, out = self.post_summaries(untrusted=False, curl_exit=22, reports=("a", "b"))
+        self.assertEqual(code, 1)
+        self.assertEqual(len(bodies), 2)
+        self.assertIn("::error::Could not post the coco summary", out)
+
+    def test_a_large_report_with_non_ascii_text_is_posted(self):
+        # JSON writes each "é" as 6 bytes; as an argument the body would pass the size limit.
+        code, bodies, _ = self.post_summaries(untrusted=True, reports=("é" * 50000,))
+        self.assertEqual(code, 0)
+        self.assertEqual(bodies, ["é" * 50000])
 
     def test_the_gate_job_can_wait_as_long_as_the_script_does(self):
         pr = (WORKFLOWS / "rccl-coco-pr.yml").read_text(encoding="utf-8")
