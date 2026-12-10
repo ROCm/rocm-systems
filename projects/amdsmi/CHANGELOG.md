@@ -56,11 +56,40 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - On MI450, `amd-smi xgmi --metric` and `--link-status` now show a `CPU(PKG<n>)` column per connected CPU package; `--metric`'s JSON/CSV output carries the same data in a new `cpu_links` field, separate from the existing `links` array.
 
 - **Added Component Unified ID (CUID) reporting APIs**.  
-  - New `amdsmi_get_gpu_cuid_info()` and `amdsmi_get_cuid_components()`, `amd-smi static --cuid` and `amd-smi node --cuid` (add `--cuid-primary`, as root, for the primary CUID), and `cuid`, `source`, `auxiliary` and `cuid_metadata_status` in `amd-smi list`. `amdsmi_get_gpu_device_cuid()` now returns the derived CUID, and `--gpu` accepts it. All CUIDs are currently temporary IDs.
-  - `uuid`/`gpu_uuid` in `amd-smi list` keep reporting the legacy UUID instead of switching to the CUID as 10.1 announced, because a temporary CUID changes with the host's machine ID.
-  - The `BUILD_CUID` CMake option now takes `AUTO` (default), `ON` or `OFF`. It was off by default.
+  - `amdsmi_get_gpu_cuid_info()` returns a device's CUID in the new `amdsmi_cuid_info_t`: `derived` holds the CUID, `primary` is reserved for a permanent CUID's PrimaryID, and the struct also gives the Component Type, the lookup stage that answered, and `auxiliary`, which is set for a temporary CUID (amd-smi shows it as `temporary`). Every CUID in this release is temporary, so `primary` is always empty, `source` is always `LIBRARY` and `auxiliary` is always 1. The new `amdsmi_cuid_source_t` and `amdsmi_cuid_component_type_t` enums name the on-wire values.
+  - `amdsmi_get_gpu_device_cuid()` now returns the device's CUID, the same value as `derived`.
+  - `amdsmi_get_cuid_components()` lists every component on the node that has a CUID (platform, CPU packages, GPUs and their compute partitions, NPUs, one entry per NIC function; a NIC's UnitID is its PCI function number) in the new `amdsmi_cuid_component_t`, with its BDF and sysfs path. It needs no processor handle.
+  - The entry points are exported whether or not the build links `libamdcuid`; without it they return `AMDSMI_STATUS_NOT_SUPPORTED`.
+  - Every CUID is a temporary CUID, built from the machine ID and world-readable device information, the same for every caller and on any kernel. A GPU handle in SPX reports the whole GPU's CUID; in DPX and above each handle reports its own partition's, with the partition's UnitID taken from the KFD topology, or from amdgpu's `cuid_unit_id` on a kernel that publishes it.
+  - CLI: `amd-smi static --cuid` reports the CUID block and `amd-smi node --cuid` lists every component's CUID. `--cuid` is opt-in. Each CUID is shown with its `component_type`, `source` and `temporary` flag.
+  - A temporary CUID needs a machine-id. Without a valid `/etc/machine-id` (or `/var/lib/dbus/machine-id` when `/etc/machine-id` does not exist) the CUID fields read `N/A` (`not_supported`). A container with its own machine-id gets its own CUIDs; bind-mount the host's `/etc/machine-id` read-only to get the host's.
+  - `amd-smi list` adds `cuid`, `source`, `temporary` and `cuid_metadata_status`, and `-g` accepts a CUID as well as the legacy UUID. The existing `uuid`/`gpu_uuid` fields keep reporting the legacy UUID rather than switching to the CUID as 10.1 announced: a temporary CUID changes with the host's machine-id, so it has its own field.
+  - Build: `BUILD_CUID` takes `AUTO` (default), `ON` or `OFF`. Without an installed `libamdcuid` package, the in-tree `shared/cuid` sources are built and absorbed into `libamd_smi`.
+
+  ```shell
+  $ amd-smi static --cuid
+  GPU: 0
+      CUID:
+          CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+          COMPONENT_TYPE: GPU
+          SOURCE: LIBRARY
+          TEMPORARY: True
+          CUID_METADATA_STATUS: available
+  ```
+
+- **Added `amdsmi_get_gpu_driver_info_v2()` to report the amdgpu driver build and package**.  
+  - Returns the driver name, version and date, plus the installed ``amdgpu-dkms`` or ``amdgpu-kmod`` package and its build, for example ``6.19.14.31400000-2370381``. Also available from Python and Rust.
 
 ### Changed
+
+- **Node power management and baseboard temperatures now follow the driver's `pm_dev_attr` capability flags**.  
+  - On ASICs that expose `/sys/class/drm/card*/device/pm_dev_attr`, `amd-smi node` reads node power management and baseboard data from the devices the driver marks as their managers (older ASICs still use the OAM 0 device), and `amd-smi metric -b` / `amd-smi monitor -b` skip baseboard sensor reads on GPUs the driver does not mark as the baseboard manager (shown as `N/A`); behavior on older ASICs is unchanged.
+
+- **The `amdsmi` Python wheel now uses standard SPDX license metadata**.  
+  - `pip show amdsmi` reports `License-Expression: MIT`; building the wheel from source now needs setuptools 77 or later (Python 3.9 or later).
+
+- **`amd-smi` now shows the driver package build in the amdgpu version**.  
+  - ``amd-smi``, ``amd-smi version`` and ``amd-smi static --driver`` show the version as ``6.19.14.31400000-2370381`` and name the package. Scripts that match the version exactly now see the ``-<build>`` suffix, and the output gains new keys: ``amdgpu_package`` in ``amd-smi version``, ``package`` in ``amd-smi static --driver`` (also a CSV column after ``os_kernel_version``, so the columns that follow it in a combined ``amd-smi static`` CSV move by one), and five fields in the ``amdgpu version`` object of ``amd-smi default --json``.
 
 - **The `amdsmi` Python module no longer loads an AMD SMI library newer than itself**.  
   - A newer library's structures can be larger than the module allocates, so it is now skipped, and an older library loads with a warning. To load a specific library anyway, set `AMDSMI_LIB_OVERRIDE` to its absolute path.
@@ -129,6 +158,12 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Hardened the `@<path>` file loader shared by `--ampp-configure` and `--power-stabilization-configure`**.  
   - The loader now requires a regular file (rejecting symlinks, so not `/dev/stdin`), enforces a 1 MiB cap against bytes actually read, and guards against `UnicodeDecodeError`/`RecursionError`.
 
+- **`amdsmi_get_ampp_profiles()` and `amd-smi static --ampp` now show the driver's readable profile name instead of `profile_N`**.  
+  - `amdsmi_activate_ampp_profile()`/`amdsmi_configure_ampp_profile()` (and `--ampp-activate`/`--ampp-configure`) accept either name. A missing, duplicate, or unsafe driver name falls back to `profile_N`.
+
+- **`amdsmi_configure_ampp_profile()` / `--ampp-configure` now match field names case-insensitively**.  
+  - `amd-smi static --ampp` displays field names uppercased (e.g. `PPT0_LIMIT`) but the driver's own names are typically lowercase (`ppt0_limit`); either casing is now accepted.
+
 ### Removed
 
 - **Removed the ``FW`` block from ``amd-smi static --nic``** (breaking).  
@@ -140,6 +175,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed Go bindings build, linking and GPU monitoring**.
+  - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.
+
 - **Fixed `amd-smi reset --gpureset` resetting only the first GPU on UALink systems**.  
   - Each UALink GPU is now reset individually; GPUs in an XGMI hive are still reset once per hive.
 
@@ -148,6 +186,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed `amd-smi static --bus` reporting a PCIe link on GPUs that connect to the CPU over xGMI, such as MI450**.  
   - `MAX_PCIE_WIDTH`, `MAX_PCIE_SPEED` and `PCIE_INTERFACE_VERSION` now show `N/A` instead of the emulated link's values, and `amdsmi_get_pcie_info()` returns the maximum value for these fields.
+
+- **Fixed `amd-smi static --bus` reporting `SLOT_TYPE: PCIE` on EAM (Enhanced Accelerator Module) boards such as MI455X**.  
+  - The slot type is now `EAM`, a new form factor value that `amdsmi_get_pcie_info()` also returns. A board type amd-smi does not recognize now shows `UNKNOWN` instead of `PCIE`.
 
 - **Fixed `amd-smi` failures on non-x86 systems where the library is built without ESMI (EPYC CPU) support**.  
   - `amd-smi` no longer tries to initialize CPU monitoring on such builds, and the Python CPU APIs now raise `AmdSmiLibraryException` with `AMDSMI_STATUS_NOT_SUPPORTED` instead of `AttributeError`. CPU affinity is reported again instead of N/A, and the Go shim builds without ESMI.
@@ -161,6 +202,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_get_gpu_total_ecc_count()` reporting `0` errors when the RAS state can't be read**.  
   - It now returns `AMDSMI_STATUS_NOT_SUPPORTED` when `ras/features` can't be opened and `AMDSMI_STATUS_API_FAILED` when it can't be parsed, so the `amd-smi` `UEC` column, `amd-smi monitor --ecc` and `amd-smi metric --ecc` show `N/A`. A GPU with RAS disabled still reports `0`. `amdsmi_get_gpu_ras_block_features_enabled()` also returns `AMDSMI_STATUS_API_FAILED` for an unparsable `ras/features` instead of reporting every block as disabled.
   - The RAS state is read once per call instead of once per RAS block, which avoids host-side RAS request throttling on SR-IOV guests.
+
+- **Fixed `amdsmi_get_gpu_total_ecc_count()` returning `AMDSMI_STATUS_SUCCESS` with a total that is too low when an enabled RAS block can't be read**.  
+  - It now returns `AMDSMI_STATUS_NO_PERM` when a block's error count file can't be opened and `AMDSMI_STATUS_UNEXPECTED_DATA` when the file is empty. Blocks that report `AMDSMI_STATUS_NOT_SUPPORTED` are still skipped. `amdsmi_get_gpu_ecc_count()` also returns these statuses instead of `AMDSMI_STATUS_NOT_SUPPORTED`.
 
 - **Fixed `amd-smi event` hanging when GPU event notifications can't start**.  
   - The command now reports GPUs whose event notifications can't start and keeps listening on the others, or exits with the error when none can, for example on WSL or without access to `/dev/kfd`.
@@ -178,6 +222,10 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amd-smi list` and `amd-smi static` showing a placeholder UUID instead of `N/A` on WSL APUs without an ASIC serial**.  
   - Affects APUs such as Ryzen AI Max (Strix Halo) under WSL. `amdsmi_get_gpu_device_uuid()` now returns `AMDSMI_STATUS_NOT_SUPPORTED` in that case.
 
+- **Fixed incorrect descriptions for some status codes**.  
+  - `amdsmi_status_code_to_string()` returned "unknown error" for `AMDSMI_STATUS_TIMEOUT` and `AMDSMI_STATUS_MORE_DATA`. Both now return their own descriptions.
+  - The Python exception for `AMDSMI_STATUS_CORRUPTED_EEPROM` now reports that the EEPROM is corrupted instead of "Setting is not available".
+
 - **Fixed the `amdsmi` Python module from TheRock's `rocm-sdk-core` wheel failing outside `share/amd_smi`**.  
   - Copied into `site-packages`, the module could not find its library unless `torch` was imported first. It now loads the wheel's own library, never a system `libamd_smi.so` from another ROCm release.
 
@@ -190,6 +238,12 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed `amd-smi set --ampp-configure=@<path>` lowercasing its file path**.  
   - The `=` form of `--ampp-configure` incorrectly lowercased its `@<path>` value, breaking case-sensitive paths. It now preserves case, matching the space-separated form.
+
+- **Fixed `amdsmi_configure_ampp_profile()` and `amd-smi set --ampp-configure` always failing as not supported**.  
+  - Every AMPP profile was reported as not writable, so none could be configured. Writable profiles are now detected, and one with no recipe committed yet reports `is_configured` as false.
+
+- **Fixed `amd-smi static --ampp` and `--power-stabilization` listing the full record of every AI-NIC**.  
+  - Neither flag prints NIC output now, with or without `--nic`, unless `--asic`, `--bus`, `--driver` or `--numa` is also given, which print just those NIC fields.
 
 - **Setting the current memory partition now cancels a pending memory partition change**.  
   - Previously, amd-smi did not send this request to the driver, so the next driver reload still applied a different partition requested earlier. Older amdgpu drivers ignore the request because of a driver bug and still apply the partition requested earlier; update to an amdgpu driver that has the fix. If a read-only `/sys` (for example, in a container) refuses the request, amd-smi now reports an error instead of success.
@@ -229,8 +283,16 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed board temperatures showing `-1 °C` for sensors the board does not have**.  
   - `amd-smi metric --base-board` and `--gpu-board` now show `N/A` for them, and `amdsmi_get_temp_metric()` returns `AMDSMI_STATUS_NOT_SUPPORTED`.
 
+- **Fixed `amd-smi static` showing 255 as the NUMA node of an AI NIC that has none**.  
+  - An AI NIC NUMA node, maximum PCIe width, or maximum PCIe speed that can't be read now shows `N/A` in `amd-smi` and the Python interface, instead of 255 or 4294967295.
+
 - **Fixed `amdsmi_get_gpu_total_ecc_count()` in the Rust API returning wrong totals**.  
   - The counts were added to uninitialized memory, so the totals could be wrong. The Rust activity, power, clock and per-block ECC queries now also zero their output before the call.
+
+### Upcoming Changes
+
+- **`amdsmi_get_gpu_driver_info()` and `amdsmi_driver_info_t` will be removed in a future major release**.  
+  - Use `amdsmi_get_gpu_driver_info_v2()` and `amdsmi_driver_info_v2_t` instead; they report the same driver name, version, and date. The Python function emits a `DeprecationWarning`.
 
 ## amd_smi_lib for ROCm 10.2.0
 

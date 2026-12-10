@@ -6,29 +6,29 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ### Added
 * New HIP APIs
-    - Graph Management: added graph and graph-node identifier queries.
-      * `hipGraphNodeGetLocalId` returns a node's graph-local ID.
-      * `hipGraphNodeGetToolsId` returns the node ID used by profiling tools.
-      * `hipGraphGetId` returns a graph ID.
-      * `hipGraphExecGetId` returns an executable graph ID.
-    - Memory Management: support for API parity with corresponding CUDA API.
-      * `hipMemcpyWithAttributesAsync` performs a single asynchronous 1D copy with the attributes
-        described by a `hipMemcpyAttributes` structure, without requiring the caller to build the
-        arrays that `hipMemcpyBatchAsync` takes.
-      * `hipMemcpy3DWithAttributesAsync` performs a single asynchronous 3D copy described by a
-        `hipMemcpy3DBatchOp` structure, without requiring the caller to build the operation list
-        that `hipMemcpy3DBatchAsync` takes.
-      * `hipArrayGetSparseProperties` returns the layout properties of a sparse HIP array in a
-        `hipArraySparseProperties` structure. Added for source compatibility: AMD devices do not
-        support sparse arrays, so it zeroes the structure and returns `hipErrorNotSupported`.
-      * `hipArrayGetPlane` returns a single format plane of a multiplanar HIP array. Added for
-        source compatibility: HIP does not implement multiplanar arrays, so no array has planes
-        and it validates its arguments and returns `hipErrorNotSupported`.
-    - Execution affinity: support for API parity with corresponding CUDA API.
-      * `hipDeviceGetExecAffinitySupport` reports whether a device supports a given execution-affinity
-        type and the device's CU-masking granularity. `hipExecAffinityTypeCUCount` is always reported
-        as supported. Two HIP-specific extension types, `hipExtExecAffinityTypeGranularityCU` and
-        `hipExtExecAffinityTypeGranularityWGP`, report the granularity the applies to the CU mask.
+    - Graph Management: added graph and graph-node identifier query APIs.
+      * `hipGraphNodeGetLocalId` returns a graph-local identifier for a graph node.
+      * `hipGraphNodeGetToolsId` returns the node identifier used by profiling tools.
+      * `hipGraphGetId` returns a graph identifier.
+      * `hipGraphExecGetId` returns an executable graph identifier.
+      * `hipGraphNodeGetParams` returns a graph node's type and parameters through `hipGraphNodeParams`, for every node type that structure describes. Memcpy nodes that copy to or from a symbol, driver memcpy nodes and batch memory operation nodes return `hipErrorNotSupported`.
+    - Graph Management: added batch memcpy graph nodes, `hipGraphNodeTypeMemcpyBatch`, described by the new `hipMemcpyBatchNodeParams` structure in `hipGraphNodeParams::memcpyBatch`.
+      * The node is added, updated and replaced through `hipGraphAddNode`, `hipGraphNodeSetParams`, `hipGraphExecNodeSetParams` and `hipGraphExecUpdate`. An instantiated node only accepts new pointers and sizes, and a size of 0 disables a copy.
+      * Every copy must run on the device of the stream the graph is launched on, and host-to-host copies are rejected with `hipErrorNotSupported`.
+      * `hipGraphDebugDotFlagsMemcpyBatchNodeParams` adds the node's copies to `hipGraphDebugDotPrint` output.
+    - Graph Management: added extended batch memcpy graph nodes, `hipGraphNodeTypeExtMemcpyBatch`, described by the new `hipExtMemcpyBatchNodeParams` structure in `hipGraphNodeParams::extMemcpyBatch`. The structure carries the arguments of `hipExtMemcpyBatchAsync`, including swap destination sizes and per-entry waits and signals.
+      * The node is added, updated and replaced through `hipGraphAddNode`, `hipGraphNodeSetParams`, `hipGraphExecNodeSetParams` and `hipGraphExecUpdate`. An instantiated node keeps its copy count; everything else can be updated.
+      * Every copy must run on the device of the stream the graph is launched on, and host-to-host copies are rejected with `hipErrorNotSupported`.
+    - Memory Management: added APIs for CUDA API parity and source compatibility.
+      * `hipMemcpyWithAttributesAsync` performs a single asynchronous 1D copy using attributes specified in a `hipMemcpyAttributes` structure without requiring the operation arrays used by `hipMemcpyBatchAsync`.
+      * `hipMemcpy3DWithAttributesAsync` performs a single asynchronous 3D copy described by a `hipMemcpy3DBatchOp` structure without requiring the operation list used by `hipMemcpy3DBatchAsync`.
+      * `hipArrayGetMemoryRequirements` returns the size and alignment requirements for the memory backing a HIP array.
+      * HIP array API compatibility: added the following APIs for CUDA source compatibility. Sparse arrays and multiplanar arrays are not supported on AMD GPUs.
+        - `hipArrayGetSparseProperties` zeroes the output `hipArraySparseProperties` structure and returns `hipErrorNotSupported`.
+        - `hipArrayGetPlane` validates its arguments and returns `hipErrorNotSupported` for valid inputs.
+    - Execution affinity: support for execution-affinity queries and CUDA API parity.
+      * `hipDeviceGetExecAffinitySupport` reports whether a device supports a given execution-affinity type and returns the device's CU-masking granularity. `hipExecAffinityTypeCUCount` is always reported as supported. Two HIP-specific extension types, `hipExtExecAffinityTypeGranularityCU` and `hipExtExecAffinityTypeGranularityWGP`, report the granularity applied to CU mask.
+* `hipExtMemcpyBatchAsync` (beta) supports per-entry waits and signals: copy `i` can wait for a masked comparison on a 64-bit value before it starts and write, add or subtract a value after it completes. Entries the device can't run return `hipErrorNotSupported`.
 
 ### Resolved issues
 
@@ -45,11 +45,14 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ### Changed
 
-* Code object version 4 and earlier are now rejected on devices that use the extended dispatch packet (gfx1250). COV4 device-libs read grid dimensions from the AQL dispatch packet, which has different field semantics on these devices, producing silently wrong results. Users must rebuild with `-mcode-object-version=5` or later.
+* `hipMemcpyBatchAsync` on a capturing stream is now recorded as a single `hipGraphNodeTypeMemcpyBatch` node. Previously the copies ran immediately and the capture did not record them.
+* `hipExtMemcpyBatchAsync` on a capturing stream is now recorded as a single `hipGraphNodeTypeExtMemcpyBatch` node. Previously it returned `hipErrorStreamCaptureUnsupported` and invalidated the capture.
 * After `hipFuncSetCacheConfig`, `preferredShmemCarveout` reads back `-1` for `hipFuncCachePreferNone` (was `0`) and `0` for `hipFuncCachePreferL1` (was `1`).
 * `hipCtxDestroy` returns `hipErrorInvalidContext` for a context the caller did not create with `hipCtxCreate` (was `hipSuccess`).
 * On gfx12 and later, pitched allocations use 128-byte alignment instead of 256, matching the hardware's linear pitch granularity. `hipMallocPitch`, `hipMemAllocPitch` and `hipMalloc3D` return a 128-byte-aligned pitch, and `hipDeviceProp_t::texturePitchAlignment` (OpenCL `CL_DEVICE_IMAGE_PITCH_ALIGNMENT`) reports 128. A 260-byte row now yields a 384-byte pitch rather than 512, so the allocation size changes with it. Earlier hardware is unchanged at 256 bytes. Applications that hard-coded the previous pitch, or derived a buffer size from it, will see different values.
 * Stream completion signals are now placed in device memory by default, as graph signals already are, on GPUs with a large BAR whose ROCr reports a signal-capable device pool, while no profiler tool is attached. Empty kernel dispatches and multi-stream launches get faster, while host reads of completion state get slower: `hipEventQuery`, `hipEventElapsedTime`, and a short kernel launched and synchronized on its own can take a few microseconds longer. Set `DEBUG_CLR_DEV_SIGNALS=0` to keep stream completion signals in host memory.
+* `hipMemPrefetchAsync` and `hipMemPrefetchAsync_v2` with a null stream and a GPU destination now enqueue the prefetch on the current device's null stream, as they already did for a host destination and as CUDA does (was the destination GPU's null stream). Null-stream prefetches are now ordered with each other and with other work on the current device's null stream, and `hipStreamSynchronize(nullptr)` and `hipDeviceSynchronize` wait for them. They are no longer ordered after work on the destination GPU's null stream.
+* A host-to-device `hipMemcpyAsync` from pageable (not pinned) host memory may copy the source into a staging buffer on the host when the call is made, without waiting for earlier work in the stream. Nothing orders that host read after earlier work, so if earlier work in the stream writes the source, for example a host function enqueued with `hipLaunchHostFunc`, `hipStreamAddCallback` or a graph host node, the copy can read the data from before that write. CUDA does not order it either. Allocate a source that is written in stream order with `hipHostMalloc`, or register it with `hipHostRegister`, so that the copy reads it in stream order.
 
 ## HIP 7.17.0 for ROCm 10.2.0
 

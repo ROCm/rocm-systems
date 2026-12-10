@@ -18,7 +18,7 @@
 namespace {
 using namespace rocjitsu::arith::test;
 
-// Independently decode OCP narrow values, retaining the input NaN sign.
+// Independently decode OCP narrow values, emitting -qNaN on input NaNs.
 float decode(int source, uint32_t raw) {
   if (source == 0) {
     int magnitude = raw & 7;
@@ -28,30 +28,29 @@ float decode(int source, uint32_t raw) {
   }
   uint32_t bits = fp8_conversion_reference(source == 2, uint8_t(raw));
   if ((bits & 0x7fffffffU) > 0x7f800000U) {
-    bits = ((raw & 0x80) << 24) | 0x7fc00000U;
+    bits = 0xffc00000U;
   }
   return std::bit_cast<float>(bits);
 }
 
-// Preserve the old generator's double scaling, followed by FP32 rounding and
-// optional 16-bit narrowing. The independent integer encoder supplies RNE.
-uint32_t reference(int source, int destination, uint32_t raw, uint32_t scale, bool saturate) {
+// Scale in double, round to FP32 and optional 16-bit RNE, honoring output denormal flush.
+uint32_t reference(int source, int destination, uint32_t raw, uint32_t scale, bool flush_output) {
   int exponent = (scale >> 23) & 255;
   if (exponent == 255) {
-    return destination == 0 ? 0x7fc00000U : destination == 1 ? 0x7e00U : 0x7fc0U;
+    return destination == 0 ? 0xffc00000U : destination == 1 ? 0xfe00U : 0xffc0U;
   }
   float value = float(double(decode(source, raw)) * std::ldexp(1.0, exponent - 127));
   uint32_t bits = std::bit_cast<uint32_t>(value);
+  if ((bits & 0x7fffffffU) > 0x7f800000U) {
+    return destination == 0 ? 0xffc00000U : destination == 1 ? 0xfe00U : 0xffc0U;
+  }
   if (!destination) {
-    return bits;
+    return flush_output && (bits & 0x7f800000U) == 0 ? (bits & 0x80000000U) : bits;
   }
   int fraction = destination == 1 ? 10 : 7, bias = destination == 1 ? 15 : 127;
   uint32_t result = uint32_t(conversion_reencode(bits, 23, 127, fraction, bias));
   uint32_t infinity = destination == 1 ? 0x7c00U : 0x7f80U;
-  if (saturate && (bits & 0x7fffffffU) < 0x7f800000U && (result & 0x7fff) == infinity) {
-    --result;
-  }
-  return result;
+  return flush_output && (result & infinity) == 0 ? (result & 0x8000U) : result;
 }
 
 // Exercise finite range boundaries and special scale exponents, then share
@@ -74,10 +73,10 @@ template <int Lanes, int Src, int Dst, bool Packed, typename Call> void check(Ca
         int shift =
             Packed && Src != 0 ? (mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0) : 8 * int((mode >> 16) & 3);
         uint32_t raw = uint32_t(a >> shift);
-        uint64_t result = reference(Src, Dst, raw, b, flags & RJ_ARITH_FP16_OVFL);
+        bool flush_output = (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) != 0;
+        uint64_t result = reference(Src, Dst, raw, b, flush_output);
         if constexpr (Packed) {
-          result |= uint64_t(reference(Src, Dst, raw >> (Src == 0 ? 4 : 8), b,
-                                       flags & RJ_ARITH_FP16_OVFL))
+          result |= uint64_t(reference(Src, Dst, raw >> (Src == 0 ? 4 : 8), b, flush_output))
                     << (Dst == 0 ? 32 : 16);
         } else if constexpr (Dst == 1) {
           int destination_shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
@@ -85,7 +84,7 @@ template <int Lanes, int Src, int Dst, bool Packed, typename Call> void check(Ca
         }
         return result;
       },
-      conversion_bits, modifiers, false);
+      conversion_bits, modifiers, true, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 0, Dst == 2);
 }
 } // namespace
 
@@ -217,4 +216,41 @@ TEST(ScaledWidenBF16FP4PackedW32, Arithmetic) {
 // Check scaled FP4 to BF16 pairs.
 TEST(ScaledWidenBF16FP4PackedW64, Arithmetic) {
   check<64, 0, 2, true>(rj_arith_v_cvt_scalef32_pk_bf16_fp4_w64_gfx950);
+}
+
+// MI350X Wave 4A (w4a_scalef32_cvt_trapsts.bin): F32/F16 scaled widening latches
+// OVERFLOW/UNDERFLOW/INEXACT in TRAPSTS (e.g. v_cvt_scalef32_f32_fp8_b0 idx=423:
+// A=0xffc00456, scale=0x7f7fffff -> D=0x7f800000, TRAPSTS=0x28 even at MODE 0x3f0;
+// idx=129 at MODE 0x200: A=0x7e01b881, scale=0x00800000 -> D=0x80000000, TRAPSTS=0x30),
+// whereas BF16 scaled widening leaves TRAPSTS == 0 across all 8 guest MODE presets.
+TEST(ScaledWidenCapturedCorners, Mi350xMode3RejectionVsBf16ZeroTrapsts) {
+  for (uint64_t cpu : supported_cpu_levels()) {
+    uint32_t d[64]{}, a[64]{}, s[64]{};
+    d[0] = 0xdeadbeefU;
+    a[0] = 0xffc00456U;
+    s[0] = 0x7f7fffffU;
+    uint32_t *dp = d;
+    const uint32_t *ap = a, *sp = s;
+    EXPECT_EQ(rj_arith_v_cvt_scalef32_f32_fp8_w64_gfx950(
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, &dp, &ap, &sp),
+              RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+    EXPECT_EQ(d[0], 0xdeadbeefU);
+    ASSERT_EQ(rj_arith_v_cvt_scalef32_f32_fp8_w64_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                                         1ULL, 0, &dp, &ap, &sp),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x7f800000U);
+
+    d[0] = 0xdeadbeefU;
+    EXPECT_EQ(rj_arith_v_cvt_scalef32_f16_fp8_w64_gfx950(
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, &dp, &ap, &sp),
+              RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+    EXPECT_EQ(d[0], 0xdeadbeefU);
+
+    d[0] = 0xdeadbeefU;
+    a[0] = 0x5656U;
+    ASSERT_EQ(rj_arith_v_cvt_scalef32_pk_bf16_fp8_w64_gfx950(
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, &dp, &ap, &sp),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x7f807f80U);
+  }
 }

@@ -43,7 +43,7 @@ if(NOT WIN32)
 endif()
 
 # rocdecode Version
-set(VERSION "1.13.0")
+set(VERSION "1.14.0")
 
 # Set Project Version and Language
 project(rocdecode VERSION ${VERSION} LANGUAGES CXX)
@@ -245,10 +245,6 @@ if(_deps_met)
 
   if(NOT WIN32)
     set_target_properties(${PROJECT_NAME} PROPERTIES INSTALL_RPATH "$ORIGIN;$ORIGIN/rocm_sysdeps/lib" BUILD_WITH_INSTALL_RPATH TRUE)
-  endif()
-  # Enable runtime-loaded VA isolation.
-  target_compile_definitions(${PROJECT_NAME} PRIVATE ROCDECODE_USE_DLOPEN_VA)
-  if(NOT WIN32)
     # Link against libdl for dlopen/dlsym/dlclose. On Windows,
     # LoadLibraryExW/GetProcAddress come from kernel32, linked by default.
     target_link_libraries(${PROJECT_NAME} dl)
@@ -310,6 +306,7 @@ if(_deps_met)
   install(FILES samples/videoDecodeBatch/CMakeLists.txt samples/videoDecodeBatch/README.md samples/videoDecodeBatch/videodecodebatch.cpp DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/samples/videoDecodeBatch)
   install(FILES samples/rocdecDecode/CMakeLists.txt samples/rocdecDecode/README.md samples/rocdecDecode/rocdecdecode.cpp DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/samples/rocdecDecode)
   install(FILES samples/videoDecodePicFiles/CMakeLists.txt samples/videoDecodePicFiles/README.md samples/videoDecodePicFiles/videodecodepicfiles.cpp DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/samples/videoDecodePicFiles)
+  install(FILES samples/videoDecodeAsync/CMakeLists.txt samples/videoDecodeAsync/README.md samples/videoDecodeAsync/videodecodeasync.cpp DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/samples/videoDecodeAsync)
   install(FILES samples/common.h DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/samples)
   install(FILES utils/md5.h DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/utils)
   install(FILES utils/video_demuxer.h DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/utils)
@@ -329,6 +326,8 @@ if(_deps_met)
           DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test)
   install(DIRECTORY test/testScripts DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test)
   install(FILES test/rocDecodeNegativeApiTests/CMakeLists.txt test/rocDecodeNegativeApiTests/README.md test/rocDecodeNegativeApiTests/rocdecode_api_negative_tests.cpp test/rocDecodeNegativeApiTests/rocdecode_api_negative_tests.h test/rocDecodeNegativeApiTests/rocdecodenegativetest.cpp DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test/rocDecodeNegativeApiTests)
+  install(FILES test/rocDecodeDestroyAtExitTest/CMakeLists.txt test/rocDecodeDestroyAtExitTest/rocdecodedestroyatexittest.cpp DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test/rocDecodeDestroyAtExitTest)
+  install(FILES test/rocDecodeDeviceContextTest/CMakeLists.txt test/rocDecodeDeviceContextTest/rocdecodedevicecontexttest.cpp DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test/rocDecodeDeviceContextTest)
   if(WIN32)
     install(FILES test/rocDecodeMissingVaLibTest/CMakeLists.txt test/rocDecodeMissingVaLibTest/rocdecodemissingvalibtest.cpp DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test/rocDecodeMissingVaLibTest)
   endif()
@@ -494,6 +493,7 @@ if(_deps_met)
       rocdecode_add_test_ext(videodecodebatch ${CMAKE_CURRENT_SOURCE_DIR}/samples/videoDecodeBatch)
       rocdecode_add_test_ext(videodecodergb   ${CMAKE_CURRENT_SOURCE_DIR}/samples/videoDecodeRGB)
       rocdecode_add_test_ext(videodecodemem   ${CMAKE_CURRENT_SOURCE_DIR}/samples/videoDecodeMem)
+      rocdecode_add_test_ext(videodecodeasync ${CMAKE_CURRENT_SOURCE_DIR}/samples/videoDecodeAsync)
     endif()
   elseif(BUILD_TESTS)
     # Reached only when BUILD_TESTS=ON and WIN32, which the branch above excludes.

@@ -15,7 +15,6 @@
 #include <type_traits>
 
 namespace rocjitsu::arith::test {
-
 // FP16 special-value bit patterns. The NaN is quiet with payload 1.
 static const uint16_t kF16QuietNaNBits = 0x7e01;
 static const uint16_t kF16PositiveInfinityBits = 0x7c00;
@@ -101,9 +100,9 @@ inline float f16_value(uint16_t bits) {
 // Widen BF16 bits to FP32 without changing the encoded sign or payload.
 inline float bf16_value(uint16_t bits) { return std::bit_cast<float>(uint32_t(bits) << 16); }
 
-// Match NaNs by classification. Loose semantics compare signed infinities
-// exactly and finite values with atol/rtol; other semantics compare bits.
-// The caller must expect exact execution for fallback/compatibility modes.
+// Match NaNs by classification. Loose semantics compare signed infinities exactly and finite values
+// with atol/rtol; other semantics compare bits. The caller must expect exact execution for
+// best-effort mode.
 inline void expect_f32(uint32_t actual, float expected, uint64_t semantics, double atol,
                        double rtol) {
   if (std::isnan(expected)) {
@@ -117,5 +116,4 @@ inline void expect_f32(uint32_t actual, float expected, uint64_t semantics, doub
               atol + rtol * std::abs(expected));
   }
 }
-
 } // namespace rocjitsu::arith::test

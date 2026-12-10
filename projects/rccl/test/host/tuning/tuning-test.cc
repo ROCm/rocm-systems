@@ -1256,6 +1256,36 @@ TEST_F(TuningMicrotest, SymmetricLlComparesAgainstNonSymkResultsAlreadyInTheList
   }
 }
 
+// A CE method is the third arm of the fallback test, and the only one that is neither a kernel id nor an
+// algo/proto pair: its symKernelId and algo both read "none", so the first two arms of the condition say
+// nothing about it. It must still displace the symk LL kernel, and without recomputing the legacy kernels.
+TEST_F(TuningMicrotest, SymmetricLlYieldsToACeMethodResult) {
+  constexpr int ceFirst = NCCL_TUNING_CE_METHOD_ID_OFFSET;
+  ncclTuningInput_t input = MakeInput();
+  input.tuningMask = TuningBit(symSecond) | TuningBit(ceFirst);
+  input.winRegType = ncclSymSendNonregRecvNonreg;
+  int recomputes = 0;
+
+  ScopedHook model(g_tuningCostModelSimModel, [&](int id, ncclTuningInput_t* modelInput,
+                                                  ncclTuningResult_t* tuning) {
+    if (modelInput->tuningMask == NCCL_TUNING_MASK_GENERAL_KERNELS) ++recomputes;
+    tuning->valid = id == symSecond || id == ceFirst;
+    tuning->timeUs = id == symSecond ? 1.0f : 2.0f;
+    return ncclSuccess;
+  });
+  ScopedHook llMask(g_tuningSymkLLKernelMask, [] { return 1 << 1; });
+  ScopedHook symkMask(g_tuningSymkNonGenkKernelMask, [] { return ncclSymkKernelMask(1) << 1; });
+  ScopedHook params(g_loadParam, TuningParams({{"SYM_NOWIN_ENABLE", 0}}));
+  ScopedHook channels(g_tuningGetChannels, ChannelsReturning());
+
+  ncclTuningResult_t result = EmptyResult();
+  ASSERT_EQ(ncclSuccess, ncclTuningCompute(&input, &result));
+  EXPECT_EQ(0, recomputes);
+  EXPECT_EQ(ceFirst, result.id);
+  EXPECT_EQ(0, result.ceMethodId);
+  EXPECT_EQ(ncclSymkKernelId_Count, result.symKernelId);
+}
+
 // Genk kernels count as the non-symk alternative: a non-LL genk kernel replaces the symk LL one; an LL genk kernel
 // does not, and with genk enabled the legacy recompute is skipped (the genk results already stand in for it).
 TEST_F(TuningMicrotest, SymmetricLlAgainstGenkAlternatives) {
@@ -1371,6 +1401,81 @@ TEST_F(TuningMicrotest, NoValidTuningDistinguishesConfigurationErrors) {
     EXPECT_EQ(ncclInvalidUsage, status) << name;
     EXPECT_TRUE(RcclUnitTesting::LogHas(log, name)) << log;
     EXPECT_TRUE(RcclUnitTesting::LogHas(log, value)) << log;
+  }
+}
+
+// PAT ReduceScatter cannot scale, so avg leaves PAT with no valid tuning. When NCCL_ALGO=PAT left PAT as the only
+// candidate, the call falls back to Ring/Simple like the legacy path. A sum still fails as a configuration error.
+class TuningPatAvgFallback : public TuningMicrotest {
+ protected:
+  static constexpr int kPatSimple = NCCL_ALGO_PAT * NCCL_NUM_PROTOCOLS + NCCL_PROTO_SIMPLE;
+
+  ncclTuningInput_t PatOnlyInput(ncclDevRedOp_t devRedOp) {
+    ncclTuningInput_t input = MakeInput();
+    input.func = ncclFuncReduceScatter;
+    input.devRedOp = devRedOp;
+    input.tuningMask = TuningBit(kPatSimple);
+    comm_->tuningContext.enabled[kPatSimple][ncclTuningFuncIndex(ncclFuncReduceScatter)] = 1;
+    comm_->tuningContext.forced[ncclTuningFuncIndex(ncclFuncReduceScatter)] = 1;
+    SetMicroEnvAbsent("NCCL_PROTO");
+    SetMicroEnvAbsent("NCCL_SYM_KERNEL");
+    SetMicroEnv("NCCL_ALGO", "PAT");
+    return input;
+  }
+};
+
+TEST_F(TuningPatAvgFallback, AvgFallsBackToRingSimpleWhenPatWasTheOnlyCandidate) {
+  ScopedHook model(g_tuningCostModelSimModel, [](int, ncclTuningInput_t*, ncclTuningResult_t* tuning) {
+    tuning->valid = 0;  // pat.cc rejects avg
+    return ncclSuccess;
+  });
+  ScopedHook channels(g_tuningGetChannels, ChannelsReturning(6));
+  for (ncclDevRedOp_t op : {ncclDevPreMulSum, ncclDevSumPostDiv}) {
+    ncclTuningInput_t input = PatOnlyInput(op);
+    ncclTuningResult_t result = EmptyResult();
+    ASSERT_EQ(ncclSuccess, ncclTuningCompute(&input, &result)) << op;
+    EXPECT_EQ(NCCL_ALGO_RING, result.algo) << op;
+    EXPECT_EQ(NCCL_PROTO_SIMPLE, result.proto) << op;
+    EXPECT_EQ(ncclSymkKernelId_Count, result.symKernelId) << op;
+    EXPECT_EQ(ncclCeMethodId_Count, result.ceMethodId) << op;
+    EXPECT_TRUE(result.forced) << op;
+  }
+  EXPECT_EQ(2, channels.calls);
+}
+
+TEST_F(TuningPatAvgFallback, OtherReductionsStillReportInvalidUsage) {
+  ScopedHook model(g_tuningCostModelSimModel, [](int, ncclTuningInput_t*, ncclTuningResult_t* tuning) {
+    tuning->valid = 0;
+    return ncclSuccess;
+  });
+  ncclTuningInput_t input = PatOnlyInput(ncclDevSum);
+  ncclTuningResult_t result = EmptyResult();
+  ncclResult_t status = ncclSuccess;
+  RcclUnitTesting::CaptureLog([&] { status = ncclTuningCompute(&input, &result); });
+  EXPECT_EQ(ncclInvalidUsage, status);
+  EXPECT_EQ(NCCL_ALGO_UNDEF, result.algo);
+}
+
+// Avg without PAT as a candidate (PAT disabled, or absent from the mask as in a symmetric-kernel-only probe) is still a
+// configuration error under a forced NCCL_ALGO, not a silent Ring/Simple.
+TEST_F(TuningPatAvgFallback, NoFallbackWhenPatWasNotACandidate) {
+  ScopedHook model(g_tuningCostModelSimModel, [](int, ncclTuningInput_t*, ncclTuningResult_t* tuning) {
+    tuning->valid = 0;
+    return ncclSuccess;
+  });
+  for (bool patDisabled : {true, false}) {
+    ncclTuningInput_t input = PatOnlyInput(ncclDevPreMulSum);
+    SetMicroEnv("NCCL_ALGO", "^RING");
+    if (patDisabled) {
+      comm_->tuningContext.enabled[kPatSimple][ncclTuningFuncIndex(ncclFuncReduceScatter)] = 0;  // PAT disabled
+    } else {
+      input.tuningMask = TuningBit(GeneralId(NCCL_ALGO_TREE, NCCL_PROTO_LL));  // PAT enabled but not requested
+    }
+    ncclTuningResult_t result = EmptyResult();
+    ncclResult_t status = ncclSuccess;
+    RcclUnitTesting::CaptureLog([&] { status = ncclTuningCompute(&input, &result); });
+    EXPECT_EQ(ncclInvalidUsage, status) << patDisabled;
+    EXPECT_EQ(NCCL_ALGO_UNDEF, result.algo) << patDisabled;
   }
 }
 
