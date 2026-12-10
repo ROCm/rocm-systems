@@ -6518,6 +6518,9 @@ amdsmi_status_t amdsmi_get_lib_version(amdsmi_version_t* version);
  *  if it is not supported with the provided arguments.
  *
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
+ *  @retval ::AMDSMI_STATUS_BUSY on Linux bare metal, a GPU reset is in progress; retry the call
+ *
+ *  @note @p ec is valid only when the function returns ::AMDSMI_STATUS_SUCCESS.
  */
 amdsmi_status_t amdsmi_get_gpu_ecc_count(amdsmi_processor_handle processor_handle,
                                          amdsmi_gpu_block_t block, amdsmi_error_count_t* ec);
@@ -6576,6 +6579,9 @@ amdsmi_status_t amdsmi_get_gpu_ecc_enabled(amdsmi_processor_handle processor_han
  *              Must be allocated by user.
  *
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
+ *  @retval ::AMDSMI_STATUS_BUSY on Linux bare metal, a GPU reset is in progress; retry the call
+ *
+ *  @note @p ec is valid only when the function returns ::AMDSMI_STATUS_SUCCESS.
  */
 amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle processor_handle,
                                                amdsmi_error_count_t* ec);

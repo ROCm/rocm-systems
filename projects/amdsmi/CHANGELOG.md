@@ -204,7 +204,8 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - The RAS state is read once per call instead of once per RAS block, which avoids host-side RAS request throttling on SR-IOV guests.
 
 - **Fixed `amdsmi_get_gpu_total_ecc_count()` returning `AMDSMI_STATUS_SUCCESS` with a total that is too low when an enabled RAS block can't be read**.  
-  - It now returns `AMDSMI_STATUS_NO_PERM` when a block's error count file can't be opened and `AMDSMI_STATUS_UNEXPECTED_DATA` when the file is empty, so the `amd-smi` `UEC` column and `amd-smi metric --ecc` now show `N/A` in this case instead of an undercounted total. Blocks that report `AMDSMI_STATUS_NOT_SUPPORTED`, including a block whose count can't be queried during a GPU reset, are still skipped. `amdsmi_get_gpu_ecc_count()` also returns these statuses instead of `AMDSMI_STATUS_NOT_SUPPORTED`.
+  - It now returns `AMDSMI_STATUS_NO_PERM` when a block's error count file can't be opened and `AMDSMI_STATUS_UNEXPECTED_DATA` when the file is empty, so the `amd-smi` `UEC` column and `amd-smi metric --ecc` now show `N/A` in this case instead of an undercounted total. Blocks that report `AMDSMI_STATUS_NOT_SUPPORTED` are still skipped. `amdsmi_get_gpu_ecc_count()` also returns these statuses instead of `AMDSMI_STATUS_NOT_SUPPORTED`.
+  - During a GPU reset, `amdsmi_get_gpu_ecc_count()` and `amdsmi_get_gpu_total_ecc_count()` return `AMDSMI_STATUS_BUSY`. For `amdsmi_get_gpu_ecc_count()` this is a change from `AMDSMI_STATUS_NOT_SUPPORTED`. The `amd-smi` `UEC` column and `amd-smi metric --ecc` show `N/A` during a GPU reset instead of `0`.
 
 - **Fixed `amd-smi event` hanging when GPU event notifications can't start**.  
   - The command now reports GPUs whose event notifications can't start and keeps listening on the others, or exits with the error when none can, for example on WSL or without access to `/dev/kfd`.

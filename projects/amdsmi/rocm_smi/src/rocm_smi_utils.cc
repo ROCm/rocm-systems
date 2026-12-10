@@ -276,14 +276,18 @@ pthread_mutex_t* GetMutex(uint32_t dv_ind) {
 }
 
 rsmi_status_t GetDevValueVec(amd::smi::DevInfoTypes type, uint32_t dv_ind,
-                             std::vector<std::string>* val_vec) {
+                             std::vector<std::string>* val_vec, bool report_read_error) {
   assert(val_vec != nullptr);
   if (val_vec == nullptr) {
     return RSMI_STATUS_INVALID_ARGS;
   }
   GET_DEV_FROM_INDX
 
-  int ret = dev->readDevInfo(type, val_vec);
+  int ret = dev->readDevInfo(type, val_vec, report_read_error);
+  // The file opened but could not be read, which is what a GPU reset in progress looks like.
+  if (report_read_error && ret == EIO) {
+    return RSMI_STATUS_BUSY;
+  }
   return ErrnoToRsmiStatus(ret);
 }
 

@@ -685,12 +685,18 @@ rsmi_status_t rsmi_dev_ecc_count_get(uint32_t dv_ind, rsmi_gpu_block_t block,
 
   DEVICE_MUTEX
 
-  ret = GetDevValueVec(type, dv_ind, &val_vec);
+  ret = GetDevValueVec(type, dv_ind, &val_vec, true);
   if (ret == RSMI_STATUS_SUCCESS && val_vec.size() < 2) {
-    // amdgpu writes this single line instead of the counts while a GPU reset is in progress.
+    // amdgpu writes this single line instead of the counts while a reset is in progress.
     const bool query_inaccessible =
         !val_vec.empty() && val_vec[0].find("Query currently inaccessible") != std::string::npos;
-    ret = query_inaccessible ? RSMI_STATUS_NOT_SUPPORTED : RSMI_STATUS_UNEXPECTED_DATA;
+    ret = query_inaccessible ? RSMI_STATUS_BUSY : RSMI_STATUS_UNEXPECTED_DATA;
+  }
+  if (ret == RSMI_STATUS_BUSY) {
+    ss << __PRETTY_FUNCTION__
+       << " | ======= end =======" << ", GPU reset in progress -> reporting RSMI_STATUS_BUSY";
+    LOG_DEBUG(ss);
+    return ret;
   }
   if (ret != RSMI_STATUS_SUCCESS) {
     if (ret == RSMI_STATUS_FILE_ERROR) {

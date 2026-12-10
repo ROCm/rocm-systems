@@ -1274,7 +1274,8 @@ int Device::readDevInfoBinary(DevInfoTypes type, std::size_t b_size, void* p_bin
   return 0;
 }
 
-int Device::readDevInfoMultiLineStr(DevInfoTypes type, std::vector<std::string>* retVec) {
+int Device::readDevInfoMultiLineStr(DevInfoTypes type, std::vector<std::string>* retVec,
+                                    bool report_read_error) {
   std::string line;
   int ret;
   std::ifstream fs;
@@ -1291,7 +1292,17 @@ int Device::readDevInfoMultiLineStr(DevInfoTypes type, std::vector<std::string>*
   while (std::getline(fs, line)) {
     retVec->push_back(line);
   }
+  // read() failed after a successful open, as opposed to an empty file (EOF).
+  const bool read_failed = fs.bad();
   fs.close();
+
+  if (report_read_error && read_failed) {
+    retVec->clear();
+    ss << "Read devInfoMultiLineStr for DevInfoType (" << get_type_string(type) << ")"
+       << ", but the read failed, returning EIO";
+    LOG_DEBUG(ss);
+    return EIO;
+  }
 
   if (retVec->empty()) {
     ss << "Read devInfoMultiLineStr for DevInfoType (" << get_type_string(type) << ")"
@@ -1448,7 +1459,7 @@ int Device::readDevInfo(DevInfoTypes type, const std::string& property, std::str
   return EINVAL;
 }
 
-int Device::readDevInfo(DevInfoTypes type, std::vector<std::string>* val) {
+int Device::readDevInfo(DevInfoTypes type, std::vector<std::string>* val, bool report_read_error) {
   assert(val != nullptr);
 
   switch (type) {
@@ -1471,7 +1482,7 @@ int Device::readDevInfo(DevInfoTypes type, std::vector<std::string>* val) {
     case kDevErrCntHDP:
     case kDevErrCntXGMIWAFL:
     case kDevMemPageBad:
-      return readDevInfoMultiLineStr(type, val);
+      return readDevInfoMultiLineStr(type, val, report_read_error);
       break;
 
     default:

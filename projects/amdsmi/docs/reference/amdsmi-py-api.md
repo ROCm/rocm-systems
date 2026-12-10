@@ -2035,6 +2035,7 @@ Exceptions that can be thrown by `amdsmi_get_gpu_total_ecc_count` function:
 - `AMDSMI_STATUS_NOT_YET_IMPLEMENTED` - Feature not yet implemented
 - `AMDSMI_STATUS_INVAL` - Invalid parameters
 - `AMDSMI_STATUS_TIMEOUT` - Timeout in API call
+- `AMDSMI_STATUS_BUSY` - GPU reset in progress; retry the call
 
 Example:
 
@@ -5117,6 +5118,7 @@ Exceptions that can be thrown by `amdsmi_get_gpu_ecc_count` function:
 - `AMDSMI_STATUS_NO_HSMP_MSG_SUP` - HSMP message/feature not supported
 - `AMDSMI_STATUS_INVAL` - Invalid parameters
 - `AMDSMI_STATUS_TIMEOUT` - Timeout in API call
+- `AMDSMI_STATUS_BUSY` - GPU reset in progress; retry the call
 
 Example:
 
