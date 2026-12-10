@@ -221,20 +221,29 @@ inline size_t divRoundUp(size_t a, size_t b) {
   return y;
 }
 
+// Block width of the DDA Simple kernels (getGridAndBlockDims).
+constexpr uint32_t kDdaSimpleThreads = 512;
+
 // True if per-rank data fits in one CUDA block (512 threads, 16-byte loads per thread).
 // Same threshold as getGridAndBlockDims(). DDA AlltoAll uses it to choose in-kernel
 // staging copy for small messages vs pre-kernel cudaMemcpyAsync for larger ones.
 inline bool ddaAlltoAllSingleBlockGrid(size_t count, int typeSize) {
-  constexpr uint32_t kThreadsPerBlock = 512;
   const uint32_t elementsPerThread = 16 / typeSize;
-  return count < elementsPerThread * kThreadsPerBlock;
+  return count < elementsPerThread * kDdaSimpleThreads;
 }
 
 // copyFromSrcToDest loads user buffers as uint4, so both pointers have to be
-// 16-byte aligned. Shared by the IPC eligibility checks.
+// 16-byte aligned. Shared by the IPC eligibility checks, and by the fabric LL128
+// launchers to pick their kernels' user-buffer access (never their eligibility).
 inline bool ddaUserBuffers16ByteAligned(const void* sendbuff, const void* recvbuff) {
   return (reinterpret_cast<uintptr_t>(sendbuff) % 16) == 0 &&
          (reinterpret_cast<uintptr_t>(recvbuff) % 16) == 0;
+}
+
+// Picks this rank's aligned or any-address user-buffer instance; both use the same wire format.
+template <typename Pick>
+inline auto ddaPickAligned(bool aligned, Pick pick) {
+  return aligned ? pick(std::true_type{}) : pick(std::false_type{});
 }
 
 // Reduce-scatter IPC copies each shard inside the kernel at or below this size.
@@ -290,8 +299,6 @@ inline uint32_t ddaCapThreads(uint32_t threads, uint32_t capThreads) {
 }
 
 inline std::pair<dim3, dim3> getGridAndBlockDims(size_t count, int typeSize, size_t maxBlocks) {
-  constexpr uint32_t kThreadsPerBlock = 512;
-
   const uint32_t elementsPerThread = 16 / typeSize; // we do 16 Byte load in kernel
 
   const uint32_t elementsPerWarp = elementsPerThread * kDdaThreadGranule;
@@ -303,9 +310,9 @@ inline std::pair<dim3, dim3> getGridAndBlockDims(size_t count, int typeSize, siz
     blocks.x = 1;
   } else {
     auto warpsRequired = divRoundUp(count, elementsPerWarp);
-    blocks.x = calcBlockCount(divRoundUp(count, elementsPerThread), kThreadsPerBlock, maxBlocks);
+    blocks.x = calcBlockCount(divRoundUp(count, elementsPerThread), kDdaSimpleThreads, maxBlocks);
     auto warpsPerBlock = divRoundUp(warpsRequired, blocks.x);
-    threads.x = static_cast<uint32_t>(std::min<size_t>(kThreadsPerBlock, warpsPerBlock * kDdaThreadGranule));
+    threads.x = static_cast<uint32_t>(std::min<size_t>(kDdaSimpleThreads, warpsPerBlock * kDdaThreadGranule));
   }
 
   return std::make_pair(blocks, threads);
@@ -322,10 +329,18 @@ constexpr size_t kDdaLLMaxBytes = (size_t)(32) * 1024 * 1024;
 // it, floored to 128B so LL128 lines in bank 1 stay 128B-aligned. Every LL/LL128
 // tier that derives its slot stride from the bank rather than a fixed constant
 // puts bank 1 at the same byte offset, which is what stops one tier landing on
-// flag words another is still polling.
+// flag words another is still polling. On IPC the LL tiers keep their banks in the
+// kDdaIpcLLRegionBytes region at the top of the scratch (nccl_dda_detail::ddaLLRegion).
 constexpr size_t ddaBankSize(size_t bytes) {
   return (bytes / 2) / 128 * 128;
 }
+
+// Top of the single-node IPC scratch kept for LL (two banks). When every rank has an IPC LL tier ready (Broadcast,
+// AllReduce or ReduceScatter; see rcclDdaIpcLLWanted()), ncclDdaIpcCommInit sets ddaScratchBytes below it, so no Simple
+// path or CE copy stages user data there that an LL poll could take for its flags. When no IPC LL tier is on at init
+// (e.g. RCCL_DDA_LL=0, NCCL_ALGO set, or RCCL_DDA_BC=0 with RCCL_DDA_IPC_LL_THRESHOLD=0) or its epoch cells fail on a
+// rank, the whole scratch stays available to Simple.
+constexpr size_t kDdaIpcLLRegionBytes = (size_t)(8) * 1024 * 1024;
 
 // Per-rank slot carved out of a bank, counted in whatever unit the protocol
 // addresses the wire with -- 16B packets for LL, 8B words for LL128. `div` folds
@@ -421,22 +436,14 @@ __device__ __forceinline__ void ddaLLAddPayload(uint32_t& acc0, uint32_t& acc1, 
   }
 }
 
+// One 16B line moves as a single 128-bit op so a reader never sees a flag word next to stale data. Without the b128
+// builtins this is one vector store / nontemporal vector load, as Ring LL does (storeLLLine/loadLLLine).
 __device__ __forceinline__ void ddaLLStoreLineB128(uint32_t* dst, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
-#if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
-  union {
-    v4u v;
-    uint32_t w[4];
-  } u;
-  u.w[0] = a0;
-  u.w[1] = a1;
-  u.w[2] = a2;
-  u.w[3] = a3;
-  __builtin_amdgcn_global_store_b128((v4u_gptr)dst, u.v, RCCL_SYSTEM_SYNCSCOPE);
+  const v4u v = {a0, a1, a2, a3};
+#if RCCL_HAVE_SYS_B128
+  RCCL_STORE_B128_SYS(dst, v);
 #else
-  __builtin_nontemporal_store(a0, (u32_gptr)dst + 0);
-  __builtin_nontemporal_store(a1, (u32_gptr)dst + 1);
-  __builtin_nontemporal_store(a2, (u32_gptr)dst + 2);
-  __builtin_nontemporal_store(a3, (u32_gptr)dst + 3);
+  *(v4u_gptr)dst = v;
 #endif
   asm volatile("" ::: "memory");
 }
@@ -444,22 +451,15 @@ __device__ __forceinline__ void ddaLLStoreLineB128(uint32_t* dst, uint32_t a0, u
 __device__ __forceinline__ void ddaLLLoadLineB128(const uint32_t* src, uint32_t& o0, uint32_t& o1, uint32_t& o2,
                                                   uint32_t& o3) {
   asm volatile("" ::: "memory");
-#if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
-  union {
-    v4u v;
-    uint32_t w[4];
-  } u;
-  u.v = __builtin_amdgcn_global_load_b128((v4u_gptr)src, RCCL_SYSTEM_SYNCSCOPE);
-  o0 = u.w[0];
-  o1 = u.w[1];
-  o2 = u.w[2];
-  o3 = u.w[3];
+#if RCCL_HAVE_SYS_B128
+  const v4u v = RCCL_LOAD_B128_SYS(src);
 #else
-  o0 = __builtin_nontemporal_load((u32_gptr)src + 0);
-  o1 = __builtin_nontemporal_load((u32_gptr)src + 1);
-  o2 = __builtin_nontemporal_load((u32_gptr)src + 2);
-  o3 = __builtin_nontemporal_load((u32_gptr)src + 3);
+  const v4u v = __builtin_nontemporal_load((v4u_gptr)src);
 #endif
+  o0 = v[0];
+  o1 = v[1];
+  o2 = v[2];
+  o3 = v[3];
 }
 
 // Poll one 16B LL line until both flags match, or the comm abort flag is set.

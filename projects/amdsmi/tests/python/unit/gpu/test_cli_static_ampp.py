@@ -366,6 +366,37 @@ class TestCliStaticAmpp(unittest.TestCase):
         )
         self.assertNotIn("fields", profile_3)
 
+    def test_fields_fetched_by_directory_name_while_output_keeps_readable_name(self):
+        profiles = [
+            {
+                "name": "Default",
+                "index": 3,
+                "is_active": True,
+                "is_writable": False,
+                "is_configured": True,
+            },
+            {
+                "name": "Balanced",
+                "index": 7,
+                "is_active": False,
+                "is_writable": False,
+                "is_configured": True,
+            },
+        ]
+        requested = []
+
+        def _get_fields(name):
+            requested.append(name)
+            return copy.deepcopy(_FIELDS_BY_PROFILE["profile_0"])
+
+        self.holder["get_profiles"] = lambda: ("1.0", copy.deepcopy(profiles))
+        self.holder["get_fields"] = _get_fields
+        static_dict = self._run_ampp("json")
+        self.assertEqual(requested, ["profile_3", "profile_7"])
+        self.assertEqual(
+            [p["name"] for p in static_dict["ampp"]["profiles"]], ["Default", "Balanced"]
+        )
+
     def test_field_with_empty_unit_displayed_without_extra_formatting(self):
         self.holder["get_profiles"] = lambda: ("1.0", copy.deepcopy(_PROFILES))
         self.holder["get_fields"] = lambda _name: [

@@ -17,10 +17,11 @@
 #include <utility>
 
 #include "amd_smi/amdsmi.h"
+#include "amd_smi/impl/amd_smi_processor.h"
 #include "rocm_smi/rocm_smi_kfd.h"
 
 namespace amd::smi {
-class AMDSmiProcessor;
+struct nic_info_getters_t;
 }  // namespace amd::smi
 
 // Setters for the hooks in amd_smi_test_overrides.h, declared here and not there so product code
@@ -120,6 +121,18 @@ class ScopedEnvVar {
  private:
   std::string name_;
   std::optional<std::string> old_value_;
+};
+
+// A NIC processor that counts its own destruction, so ownership is observable without a
+// sanitizer. `num_destroyed` must outlive it.
+class CountedNic_t : public amd::smi::AMDSmiProcessor {
+ public:
+  explicit CountedNic_t(int* num_destroyed)
+      : AMDSmiProcessor(AMDSMI_PROCESSOR_TYPE_AMD_NIC), m_num_destroyed(num_destroyed) {}
+  ~CountedNic_t() override { ++(*m_num_destroyed); }
+
+ private:
+  int* m_num_destroyed;
 };
 
 // RAII: registers/unregisters a synthetic processor with AMDSmiSystem so
@@ -261,6 +274,22 @@ void WriteCpuNode(FakeSysfsTree& tree, uint32_t node_idx);
 void WriteIoLink(FakeSysfsTree& tree, uint32_t node_idx, uint32_t link_idx, uint32_t node_to,
                  amd::smi::IO_LINK_TYPE type, uint64_t weight);
 
+// RAII: points the GPU discovery of amdsmi_init() at `tree` -- its KFD topology, its DRM entries
+// and ROCm SMI's boot-state files -- without running it. For a test that runs amdsmi_init()
+// itself, e.g. one whose GPU discovery has to fail; FakeKfdTopology builds on it.
+class FakeGpuDiscovery {
+ public:
+  explicit FakeGpuDiscovery(FakeSysfsTree& tree);
+
+  FakeGpuDiscovery(const FakeGpuDiscovery&) = delete;
+  FakeGpuDiscovery& operator=(const FakeGpuDiscovery&) = delete;
+
+ private:
+  amd::smi::testing::ScopedOverride<std::string> kfd_root_guard_;
+  amd::smi::testing::ScopedOverride<std::string> drm_root_guard_;
+  amd::smi::testing::ScopedOverride<std::string> tmp_dir_guard_;
+};
+
 // Runs the real amdsmi_init() GPU discovery over `tree`, which holds both the KFD topology and the
 // DRM entries, and hands out the handles it found by KFD node index. ROCm SMI's boot-state files
 // go into the tree too, so nothing is left in /tmp. amdsmi_shut_down() cleans up. Write every
@@ -276,8 +305,27 @@ class FakeKfdTopology {
   amdsmi_processor_handle handle(uint32_t node_index) const { return handles_.at(node_index); }
 
  private:
-  amd::smi::testing::ScopedOverride<std::string> kfd_root_guard_;
-  amd::smi::testing::ScopedOverride<std::string> drm_root_guard_;
-  amd::smi::testing::ScopedOverride<std::string> tmp_dir_guard_;
+  FakeGpuDiscovery discovery_;
   std::map<uint32_t, amdsmi_processor_handle> handles_;
 };
+
+// RAII: points the NIC discovery of amdsmi_init() at `tree` instead of the host's /sys, so the NIC
+// context it creates lists only the AI NICs that WriteAiNic() put there. Installs a copy of
+// `getters` (e.g. NicUnit's stubs, or nic_production_info_getters_for_testing()) whose
+// create_context builds that context, and reinstalls `getters` itself on exit, so it must outlive
+// this object. Construct it before amdsmi_init(). Only one may exist at a time.
+class FakeNicDiscovery {
+ public:
+  FakeNicDiscovery(FakeSysfsTree& tree, const amd::smi::nic_info_getters_t& getters);
+  ~FakeNicDiscovery();
+
+  FakeNicDiscovery(const FakeNicDiscovery&) = delete;
+  FakeNicDiscovery& operator=(const FakeNicDiscovery&) = delete;
+
+ private:
+  const amd::smi::nic_info_getters_t* getters_;
+};
+
+// An AI NIC at `bdf` (e.g. "0000:a1:00.0") for FakeNicDiscovery: the PCI ids of a Pensando card
+// with no host port, which NIC discovery lists from those ids alone.
+void WriteAiNic(FakeSysfsTree& tree, const std::string& bdf);

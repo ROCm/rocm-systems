@@ -21,19 +21,6 @@
 #include <stdint.h>
 
 namespace rocjitsu::arith::test {
-
-// Some dual wrappers retain numeric-only Compatibility even when the ordinary
-// instruction also reports causes. Adapt the reference without weakening status assertions.
-template <typename Ordinary> auto numeric_compatibility_reference(Ordinary ordinary) {
-  return [ordinary](uint64_t flags, auto... args) {
-    if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY) {
-      flags =
-          (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
-    }
-    return ordinary(flags, args...);
-  };
-}
-
 // VOPD arithmetic is defined to match its ordinary instruction. Those APIs
 // have independent numerical tests; this checks decoding restrictions, old-D
 // accumulation, aliasing and status forwarding without duplicating their oracles.
@@ -105,5 +92,4 @@ void check_dual(Call call, Ordinary ordinary, uint32_t a, uint32_t b, uint32_t c
       },
       0);
 }
-
 } // namespace rocjitsu::arith::test

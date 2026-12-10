@@ -103,10 +103,8 @@ double rcclSymkLsaWithinPeakFactor(enum ncclSymkKernelId kernelId) {
 }
 #endif
 
-ncclResult_t ncclSymkLsaBaseModel(struct ncclTuningInput_t* input, enum ncclSymkKernelId kernelId, size_t nBytes,
-                                  int nBlocks, struct ncclSymkLsaEstimate* estimate, bool* modeled) {
-  *modeled = false;
-  *estimate = {};
+void ncclSymkLsaBaseParamsFor(struct ncclTuningInput_t* input, enum ncclSymkKernelId kernelId, size_t nBytes,
+                              struct ncclSymkLsaBaseParams* params) {
   constexpr double LL_BusFactor = 9; // 2X the bytes, plus some processing, plus no unrolling
 
   struct ncclComm* comm = input->comm;
@@ -133,6 +131,9 @@ ncclResult_t ncclSymkLsaBaseModel(struct ncclTuningInput_t* input, enum ncclSymk
   case ncclSymkKernelId_AllReduce_RSxLDMC_AGxSTMC:
     busBytes = nBytes / nRanks + nBytes;
     busMultiplier = nRanks;
+    break;
+  case ncclSymkKernelId_AllReduce_HierLsaLDST:
+    busBytes = 2 * nBytes;
     break;
 
   case ncclSymkKernelId_AllGather_LL:
@@ -225,10 +226,28 @@ ncclResult_t ncclSymkLsaBaseModel(struct ncclTuningInput_t* input, enum ncclSymk
   }
 #endif
 
-  double bw = ncclSoftMin(nBlocks * smBw * busMultiplier, peakBw, smBw);
-  estimate->ctaSelectionTimeUs = baseLat + ncclSoftPlus(busBytes / bw - 1, 1);
+  params->busBytes = busBytes;
+  params->busMultiplier = busMultiplier;
+  params->baseLat = baseLat;
+  params->smBw = smBw;
+  params->peakBw = peakBw;
+  params->softMinExpM1 = ncclSoftMinExpM1(peakBw, smBw);
+}
+
+void ncclSymkLsaBaseEstimate(const struct ncclSymkLsaBaseParams* p, int nBlocks, struct ncclSymkLsaEstimate* estimate,
+                             bool* modeled) {
+  *estimate = {};
+  double bw = ncclSoftMinWithExpM1(nBlocks * p->smBw * p->busMultiplier, p->peakBw, p->smBw, p->softMinExpM1);
+  estimate->ctaSelectionTimeUs = p->baseLat + ncclSoftPlus(p->busBytes / bw - 1, 1);
   estimate->timeUs = static_cast<float>(estimate->ctaSelectionTimeUs);
   estimate->selectionTimeUs = estimate->timeUs;
   *modeled = std::isfinite(estimate->timeUs) && estimate->timeUs > 0.0f;
+}
+
+ncclResult_t ncclSymkLsaBaseModel(struct ncclTuningInput_t* input, enum ncclSymkKernelId kernelId, size_t nBytes,
+                                  int nBlocks, struct ncclSymkLsaEstimate* estimate, bool* modeled) {
+  struct ncclSymkLsaBaseParams params = {};
+  ncclSymkLsaBaseParamsFor(input, kernelId, nBytes, &params);
+  ncclSymkLsaBaseEstimate(&params, nBlocks, estimate, modeled);
   return ncclSuccess;
 }

@@ -21,11 +21,14 @@
 #include <system_error>
 #include <vector>
 
+#include "amd_smi/impl/amd_smi_nic_testing.h"
 #include "amd_smi/impl/amd_smi_processor.h"
 #include "amd_smi/impl/amd_smi_system.h"
 #include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "rocm_smi/rocm_smi_device.h"
 #include "rocm_smi/rocm_smi_main.h"
+#include "smi_nic_system.h"
+#include "smi_nic_testing.h"
 
 namespace fs = std::filesystem;
 
@@ -325,13 +328,15 @@ void WriteIoLink(FakeSysfsTree& tree, uint32_t node_idx, uint32_t link_idx, uint
                  props.str());
 }
 
-FakeKfdTopology::FakeKfdTopology(FakeSysfsTree& tree)
+FakeGpuDiscovery::FakeGpuDiscovery(FakeSysfsTree& tree)
     : kfd_root_guard_(amd::smi::test_hooks::KfdNodesPathRoot,
                       amd::smi::test_hooks::SetKfdNodesPathRoot, tree.root()),
       drm_root_guard_(amd::smi::test_hooks::SysfsDrmRoot, amd::smi::test_hooks::SetSysfsDrmRoot,
                       tree.root()),
       tmp_dir_guard_(amd::smi::test_hooks::AppTmpDir, amd::smi::test_hooks::SetAppTmpDir,
-                     tree.root()) {
+                     tree.root()) {}
+
+FakeKfdTopology::FakeKfdTopology(FakeSysfsTree& tree) : discovery_(tree) {
   const amdsmi_status_t init_status = amdsmi_init(AMDSMI_INIT_AMD_GPUS);
   if (init_status != AMDSMI_STATUS_SUCCESS) {
     throw std::runtime_error("amdsmi_init() failed with status " + std::to_string(init_status));
@@ -357,3 +362,50 @@ FakeKfdTopology::FakeKfdTopology(FakeSysfsTree& tree)
 }
 
 FakeKfdTopology::~FakeKfdTopology() { amdsmi_shut_down(); }
+
+namespace {
+
+// FakeNicDiscovery's tree is laid out like /sys: PCI functions under bus/pci/devices, netdevs
+// under class/net.
+constexpr const char* kFakePciDevicesDir = "bus/pci/devices";
+constexpr const char* kFakeNetDir = "class/net";
+
+// create_context is a plain function pointer, so the tree it reads and the getter table that
+// holds it are global. An empty root means no FakeNicDiscovery exists.
+std::string g_fake_nic_root;
+amd::smi::nic_info_getters_t g_fake_nic_getters = {};
+
+smi_nic_status_t CreateFakeNicContext(smi_nic_ctx_t* ctx) {
+  auto system = std::make_unique<SmiNicSystem>(g_fake_nic_root + "/" + kFakePciDevicesDir,
+                                               g_fake_nic_root + "/" + kFakeNetDir);
+  system->discover_nics();
+  return smi_nic_create_context_for_testing(ctx, std::move(system));
+}
+
+}  // namespace
+
+FakeNicDiscovery::FakeNicDiscovery(FakeSysfsTree& tree, const amd::smi::nic_info_getters_t& getters)
+    : getters_(&getters) {
+  if (!g_fake_nic_root.empty()) {
+    throw std::logic_error("FakeNicDiscovery: another one already exists");
+  }
+  g_fake_nic_root = tree.root();
+  g_fake_nic_getters = getters;
+  g_fake_nic_getters.create_context = CreateFakeNicContext;
+  amd::smi::nic_set_info_getters_for_testing(&g_fake_nic_getters);
+}
+
+FakeNicDiscovery::~FakeNicDiscovery() {
+  amd::smi::nic_set_info_getters_for_testing(getters_);
+  g_fake_nic_root.clear();
+}
+
+void WriteAiNic(FakeSysfsTree& tree, const std::string& bdf) {
+  // SmiNicSubsystemPensando::VENDOR_ID and one of its BRIDGE_DEVICE_IDS: discovery lists a PCI
+  // function with these ids as an AI NIC, with or without ports below it.
+  constexpr const char* kPensandoVendorId = "0x1dd8\n";
+  constexpr const char* kPensandoBridgeDeviceId = "0x1008\n";
+  const std::string device_dir = std::string(kFakePciDevicesDir) + "/" + bdf + "/";
+  tree.WriteFile(device_dir + "vendor", kPensandoVendorId);
+  tree.WriteFile(device_dir + "device", kPensandoBridgeDeviceId);
+}

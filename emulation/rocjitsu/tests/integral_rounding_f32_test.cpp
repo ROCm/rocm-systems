@@ -19,8 +19,6 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/execution_backend.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
@@ -40,7 +38,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 // Restore the test-only CPU dispatch override even after an assertion fails.
 struct ScalarGuard {
   bool saved = util::force_scalar();
@@ -84,12 +81,6 @@ TEST(IntegralRoundingF32, Arithmetic) {
        &rdna2::execution_backend(),
        {rdna2::kVTruncF32Vop1, rdna2::kVCeilF32Vop1, rdna2::kVRndneF32Vop1, rdna2::kVFloorF32Vop1},
        {rdna2::kVTruncF32Vop3, rdna2::kVCeilF32Vop3, rdna2::kVRndneF32Vop3, rdna2::kVFloorF32Vop3}},
-      {rocjitsu::IsaFamily::Rdna3_5,
-       &rdna3_5::execution_backend(),
-       {rdna3_5::kVTruncF32Vop1, rdna3_5::kVCeilF32Vop1, rdna3_5::kVRndneF32Vop1,
-        rdna3_5::kVFloorF32Vop1},
-       {rdna3_5::kVTruncF32Vop3, rdna3_5::kVCeilF32Vop3, rdna3_5::kVRndneF32Vop3,
-        rdna3_5::kVFloorF32Vop3}},
   };
   enum class Form { Vop1, Vop3, Scalar, Sdwa, Dpp, SuppressedDpp };
   struct Scenario {
@@ -141,14 +132,13 @@ TEST(IntegralRoundingF32, Arithmetic) {
         family.arch >= rocjitsu::IsaFamily::Cdna1 &&
         (family.arch <= rocjitsu::IsaFamily::Cdna4 || family.arch == rocjitsu::IsaFamily::Cdna5);
     const bool gfx1250 = family.arch == rocjitsu::IsaFamily::Cdna5;
-    const bool gfx1150 = family.arch == rocjitsu::IsaFamily::Rdna3_5;
     for (int lanes : {32, 64}) {
       if ((cdna && !gfx1250 && lanes == 32) || (gfx1250 && lanes == 64)) {
         continue;
       }
       for (bool scalar : {true, false}) {
         util::set_force_scalar_for_testing(scalar);
-        for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+        for (auto semantics : {ArithmeticSemantics::Loose}) {
           ComputeUnitCore::Config config{};
           config.arch = family.arch;
           config.arithmetic = {semantics};
@@ -166,7 +156,7 @@ TEST(IntegralRoundingF32, Arithmetic) {
           for (int op = 0; op < 4; ++op) {
             for (const auto &sample : scenarios) {
               const bool sdwa = sample.form == Form::Sdwa;
-              if (sdwa && (gfx1150 || gfx1250)) {
+              if (sdwa && gfx1250) {
                 continue;
               }
               const bool dpp = sample.form == Form::Dpp || sample.form == Form::SuppressedDpp;
@@ -271,6 +261,5 @@ TEST(IntegralRoundingF32, Arithmetic) {
     }
   }
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu

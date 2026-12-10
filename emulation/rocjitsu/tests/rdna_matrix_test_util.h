@@ -111,7 +111,7 @@ inline Registers float_input(uint32_t width, uint32_t bits, bool bfloat, bool gf
 inline void
 check(rocjitsu::IsaFamily arch, uint32_t width, std::array<uint32_t, 2> words, uint32_t mode,
       const Registers &input, std::span<const Sample> expected, uint32_t output_words = 256,
-      amdgpu::ArithmeticSemantics semantics = amdgpu::ArithmeticSemantics::Compatibility) {
+      amdgpu::ArithmeticSemantics semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort) {
   SCOPED_TRACE(testing::Message() << "arch=" << arch << " width=" << width << " word0=" << std::hex
                                   << words[0] << " word1=" << words[1] << " mode=" << mode);
   ASSERT_NE(expected.size(), 0u);
@@ -161,7 +161,7 @@ check(rocjitsu::IsaFamily arch, uint32_t width, std::array<uint32_t, 2> words, u
 inline void
 check(rocjitsu::IsaFamily arch, uint32_t width, std::array<uint32_t, 2> words, uint32_t mode,
       const Registers &input, std::initializer_list<Sample> expected, uint32_t output_words = 256,
-      amdgpu::ArithmeticSemantics semantics = amdgpu::ArithmeticSemantics::Compatibility) {
+      amdgpu::ArithmeticSemantics semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort) {
   check(arch, width, words, mode, input, std::span<const Sample>(expected.begin(), expected.size()),
         output_words, semantics);
 }

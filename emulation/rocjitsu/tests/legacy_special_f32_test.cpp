@@ -36,7 +36,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 // Restore test-only dispatch overrides even when an assertion exits early.
 struct ScalarGuard {
   bool saved = util::force_scalar();
@@ -48,7 +47,7 @@ float reference(float value, int operation, bool quiet, uint32_t denorm) {
   const rocjitsu::test::Unary32 calls[] = {rj_arith_v_exp_f32_w32, rj_arith_v_log_f32_w32,
                                            rj_arith_v_sin_f32_w32, rj_arith_v_cos_f32_w32,
                                            rj_arith_v_exp_f32_w32, rj_arith_v_log_f32_w32};
-  uint64_t flags = RJ_ARITH_SEMANTICS_COMPATIBILITY | (quiet ? RJ_ARITH_FP_IEEE_MODE : 0);
+  uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (quiet ? RJ_ARITH_FP_IEEE_MODE : 0);
   if (operation == 2 || operation == 3) {
     flags |= (denorm & 1) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
     flags |= (denorm & 2) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
@@ -146,7 +145,7 @@ TEST(LegacySpecialF32, Arithmetic) {
       }
       for (bool scalar : {true, false}) {
         util::set_force_scalar_for_testing(scalar);
-        for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+        for (auto semantics : {ArithmeticSemantics::Loose}) {
           ComputeUnitCore::Config config{};
           config.arch = family.arch;
           config.arithmetic = {semantics};
@@ -268,6 +267,5 @@ TEST(LegacySpecialF32, Arithmetic) {
     }
   }
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu

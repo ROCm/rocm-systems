@@ -29,8 +29,8 @@ on:
         required: true
       corpus_ref:
         description: "Branch, tag, or SHA used by HIP, race, file-limit, and DBT corpus tests. A missing file-limit matrix is skipped only for a SHA in ROCJITSU_FILE_LIMIT_LEGACY_CORPUS_SHAS that differs from the shared pin."
-        # Last updated on 2026/11/30.
-        default: "dc53da97af9147705aea167dd57f6e93efd430ba"
+        # Last updated on 2026/12/08.
+        default: "d6e07803bde1a9e78532a517905dce650d082cc8"
         required: true
       vulkan_corpus_ref:
         description: "Branch, tag, or SHA used by the Vulkan CTS tests"
@@ -61,7 +61,7 @@ env:
   ROCJITSU_DBT_VENV: ${{ github.workspace }}/gfx1250-dbt-venv-${{ github.run_id }}-${{ github.run_attempt }}
   ROCJITSU_HSACO_CORPUS: ${{ github.workspace }}/gfx1250-packaged-hsacos-${{ github.run_id }}-${{ github.run_attempt }}
   # Pins HIP, race, file-limit, and DBT tests; keep equal to the corpus_ref default.
-  ROCJITSU_DBT_CORPUS_REF: dc53da97af9147705aea167dd57f6e93efd430ba
+  ROCJITSU_DBT_CORPUS_REF: d6e07803bde1a9e78532a517905dce650d082cc8
   # Earlier corpus pins that predate corpus/runtime/file-limits. Only manual
   # comparisons against these SHAs, different from the shared pin, may skip.
   ROCJITSU_FILE_LIMIT_LEGACY_CORPUS_SHAS: 8172b0ad3099e1836923a62d51abe65e106b5382
@@ -476,6 +476,14 @@ jobs:
               "-DROCJITSU_CTS_GUEST_INPUTS=${RUNNER_TEMP}/vfio-cts/images/inputs.json"
               -DRJ_INSTALL_TESTS=ON
             )
+          elif [[ "${{ matrix.name }}" == tsan ]]; then
+            # Build the VFIO server and its core tests under ThreadSanitizer.
+            # That races the mapped video-memory accesses (VramStore and the
+            # L2 line fill) and runs the vfio-user benchmark check against a
+            # sanitized server. It does not race mapped guest memory: those
+            # tests need the socket client, which lives in the system CTS, and
+            # the system CTS runs only in Release, without a sanitizer.
+            CMAKE_CONFIG_FLAGS+=(-DROCJITSU_ENABLE_VFIO=ON)
           fi
 
           CXXFLAGS=""
@@ -519,6 +527,15 @@ jobs:
             -R 'FaultDropBarrier' --no-tests=error --output-on-failure -j
           ctest --test-dir "${ROCJITSU_BUILD_DIR}" \
             -R 'FaultMutationCli|FaultLdsCli|CdnaLdsCli' --no-tests=error --output-on-failure -j
+          # The vfio-user benchmark check registers only when the SDK clang
+          # builds its kernels, so a kernel that stops building would remove
+          # the test instead of failing it. Require it by name in the lanes
+          # that enable VFIO. It has to run: a list-only selection exits zero
+          # even when it is empty.
+          if [[ "${{ matrix.name }}" == release || "${{ matrix.name }}" == tsan ]]; then
+            ctest --test-dir "${ROCJITSU_BUILD_DIR}" \
+              -R '^RocjitsuVfioUserBenchVerify$' --no-tests=error --output-on-failure
+          fi
 
           echo "${ROCJITSU_BUILD_DIR}/tools/rocjitsu" >> "${GITHUB_PATH}"
           echo "CXXFLAGS=" >> "${GITHUB_ENV}"
@@ -540,7 +557,7 @@ jobs:
 
       # Debug retains callable inline definitions that optimized builds can hide.
       # Check both compilers without building the simulator or enabling sanitizers.
-      - name: Check Debug arithmetic symbol isolation
+      - name: Check Debug arithmetic and array symbol isolation
         if: matrix.name == 'release' || matrix.name == 'ubsan-gcc'
         env:
           ARITH_DEBUG_CC: ${{ matrix.name == 'ubsan-gcc' && 'gcc' || 'clang' }}
@@ -552,9 +569,9 @@ jobs:
             -DCMAKE_CXX_COMPILER="${ARITH_DEBUG_CXX}" \
             -DBUILD_TESTING=ON -DROCM_PATH= \
             -DFETCHCONTENT_BASE_DIR="${RUNNER_TEMP}/arith-deps"
-          cmake --build "${RUNNER_TEMP}/arith-debug" --target rj_arith
-          ctest --test-dir "${RUNNER_TEMP}/arith-debug/lib/arith/tests" \
-            -R '^rj_arith\.baseline_linkage$' --no-tests=error --output-on-failure
+          cmake --build "${RUNNER_TEMP}/arith-debug" --target rj_arith rj_array
+          ctest --test-dir "${RUNNER_TEMP}/arith-debug" \
+            -R '^(rj_arith\.baseline_linkage|rj_array\.isa_symbols)$' --no-tests=error --output-on-failure
 
       - name: Require ConSan unit, integration, and simulated end-to-end coverage
         if: matrix.name == 'release' || matrix.name == 'ubsan-gcc'
@@ -713,19 +730,53 @@ jobs:
             'https://github.com/iree-org/iree/releases/download/iree-3.13.0rc20261006/iree_base_compiler-3.13.0rc20261006-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl#sha256=b1de2208a8b9b9e8fcedfd130bc00f096e0e8924c789f70ca38bf7b50dffdbf3' \
             2>&1 | tee "${prefill_evidence}/install.log"
 
-      - name: Require ConSan prefill capture and offline replay
+      - name: Compile ConSan prefill fixture and run native baseline
+        id: prepare_consan_prefill_fixture
         if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' && steps.setup_consan_prefill.outcome == 'success' }}
         timeout-minutes: 3
         shell: bash
         run: |
-          # Run once outside full CTest and required-ConSan selection. The
-          # original and instrumented applications share the same inputs.
+          # Compile and execute the baseline once for the two independent tests.
+          prefill_fixture="${ROCJITSU_BUILD_DIR}/Testing/ConSanPrefill/fixture-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           "${ROCJITSU_PREFILL_VENV}/bin/python" -B \
             "${ROCJITSU_SOURCE_DIR}/tests/patch/consan/consan_iree_prefill_e2e.py" \
             --source "${ROCJITSU_SOURCE_DIR}" \
             --build "${ROCJITSU_BUILD_DIR}" \
             --suite "${ROCJITSU_PREFILL_SUITE}" \
             --root "${ROCJITSU_BUILD_DIR}/Testing/ConSanPrefill" \
+            --case setup --fixture "${prefill_fixture}" \
+            --cpu-thread-budget "${ROCJITSU_CPU_THREAD_BUDGET}" \
+            --timeout 60
+          printf 'fixture=%s\n' "${prefill_fixture}" >> "${GITHUB_OUTPUT}"
+
+      - name: Require ConSan prefill execution trace and offline replay
+        if: ${{ !cancelled() && matrix.name == 'release' && steps.prepare_consan_prefill_fixture.outcome == 'success' }}
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          "${ROCJITSU_PREFILL_VENV}/bin/python" -B \
+            "${ROCJITSU_SOURCE_DIR}/tests/patch/consan/consan_iree_prefill_e2e.py" \
+            --source "${ROCJITSU_SOURCE_DIR}" \
+            --build "${ROCJITSU_BUILD_DIR}" \
+            --suite "${ROCJITSU_PREFILL_SUITE}" \
+            --root "${ROCJITSU_BUILD_DIR}/Testing/ConSanPrefill" \
+            --case trace --fixture "${{ steps.prepare_consan_prefill_fixture.outputs.fixture }}" \
+            --cpu-thread-budget "${ROCJITSU_CPU_THREAD_BUDGET}" \
+            --timeout 60
+
+      - name: Require ConSan prefill LDS analysis and offline replay
+        if: ${{ !cancelled() && matrix.name == 'release' && steps.prepare_consan_prefill_fixture.outcome == 'success' }}
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          # This still runs when the execution-trace test failed.
+          "${ROCJITSU_PREFILL_VENV}/bin/python" -B \
+            "${ROCJITSU_SOURCE_DIR}/tests/patch/consan/consan_iree_prefill_e2e.py" \
+            --source "${ROCJITSU_SOURCE_DIR}" \
+            --build "${ROCJITSU_BUILD_DIR}" \
+            --suite "${ROCJITSU_PREFILL_SUITE}" \
+            --root "${ROCJITSU_BUILD_DIR}/Testing/ConSanPrefill" \
+            --case lds --fixture "${{ steps.prepare_consan_prefill_fixture.outputs.fixture }}" \
             --cpu-thread-budget "${ROCJITSU_CPU_THREAD_BUDGET}" \
             --timeout 60
 
