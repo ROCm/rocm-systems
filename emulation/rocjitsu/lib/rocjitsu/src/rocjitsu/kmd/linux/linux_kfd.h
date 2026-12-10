@@ -62,10 +62,16 @@ public:
   /// @brief Return the /dev/kfd fd represented by this driver.
   [[nodiscard]] virtual int fd() const = 0;
 
-  /// @brief Take one open reference and return a borrowed synthetic fd.
-  /// The interposer duplicates it into a new application slot under the fd
-  /// lifecycle lock. A guest must never lend the real hardware descriptor.
-  [[nodiscard]] virtual int open_app_backing() = 0;
+  /// @brief Acquire one local process reference without issuing an application fd.
+  [[nodiscard]] virtual bool open_local_process() = 0;
+
+  /// Undo an unpublished open when application descriptor allocation fails.
+  virtual void undo_local_open() { close(); }
+
+  /// @brief Get or create the private synthetic descriptor. The interposer
+  /// holds its fd lock from this lookup through duplication and publication.
+  /// This must never start a backend or lend a real hardware descriptor.
+  [[nodiscard]] virtual int ensure_app_backing() = 0;
 
   /// @brief Retain one duplicate open reference, if this driver tracks them.
   /// @retval true A reference was added.

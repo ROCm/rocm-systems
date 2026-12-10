@@ -12,10 +12,12 @@
 /// passed through SCM_RIGHTS. The client maps them locally through the backing
 /// adapter at the addresses ROCR's FMM expects.
 
+#include "rocjitsu/kmd/linux/private_kfd_fd.h"
 #include "rocjitsu/kmd/linux/sysfs.h"
 #include "rocjitsu/vm/driver.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -98,6 +100,7 @@ public:
   /// thread if the peer disconnects after a successful open(). It must not throw,
   /// reenter this driver, or destroy it. Graceful close() does not call it.
   explicit RemoteDriver(int sock_fd, std::function<void()> on_disconnect = {});
+  RemoteDriver(PrivateKfdFd &&socket, std::function<void()> on_disconnect);
 
   ~RemoteDriver() override;
 
@@ -158,13 +161,15 @@ public:
   /// @retval -1 Handshake failed (socket error or daemon rejected).
   int open() override;
 
-  /// @brief Handshake and start the disconnect monitor without allocating
-  /// the application descriptor. Returns zero on success or -1 on failure.
+  /// @brief Complete the handshake before taking the descriptor lock.
   [[nodiscard]] int open_connection();
 
-  /// @brief Allocate a pollable application descriptor without RPC. The
-  /// interposer serializes this with fd replacement after open_connection().
+  /// @brief Allocate a pollable descriptor after the handshake. The
+  /// interposer serializes this with replacement and close.
   [[nodiscard]] int reissue_synthetic_kfd_fd();
+
+  /// @brief Arm the callback once the first application fd is secured.
+  [[nodiscard]] int start_disconnect_monitor();
 
   /// @brief Send RPC_CLOSE, receive its result, and release local RPC resources.
   /// @retval 0 Daemon close completed, or this driver was already closed.
@@ -233,6 +238,9 @@ public:
                                 const std::function<bool()> &bare_mapping_change);
 
 private:
+  int handshake_locked();
+  void disconnect_locked();
+  void stop_disconnect_monitor();
   void watch_disconnect(int socket);
   void request_close();
   int send_ioctl(unsigned long request, void *arg,
@@ -269,10 +277,10 @@ private:
   /// @note Must be called with rpc_mutex_ held.
   int poison_stream();
 
-  int sock_ = -1;                         ///< Unix socket connection to the daemon.
-  uint32_t next_id_ = 0;                  ///< Monotonic request ID counter (for debugging).
-  std::string topology_path_;             ///< Daemon's sysfs topology directory path.
-  std::string drm_path_;                  ///< Daemon's DRM sysfs directory path.
+  PrivateKfdFd sock_;         ///< Unix socket, registered across connection and handshake.
+  uint32_t next_id_ = 0;      ///< Monotonic request ID counter (for debugging).
+  std::string topology_path_; ///< Daemon's sysfs topology directory path.
+  std::string drm_path_;      ///< Daemon's DRM sysfs directory path.
   std::vector<Sysfs::GpuInfo> gpu_infos_; ///< Node-local metadata from the daemon handshake.
   bool strict_render_minor_ = false;      ///< Manifest minors must match exactly.
   std::optional<PtracerGrantVerdict> ptracer_verdict_; ///< Last open()'s trust decision.
@@ -285,9 +293,10 @@ private:
   /// is set the connection is terminal and further ioctl/mmap/munmap calls fail
   /// with -EPROTO rather than returning bogus results from a poisoned stream.
   std::atomic<bool> protocol_failed_{false};
-  int shutdown_efd_ = -1; ///< eventfd written by close() to wake WAIT_EVENTS pollers.
+  std::mutex wait_mutex_;
+  std::condition_variable wait_closed_; ///< Wake WAIT_EVENTS pollers on close.
   const std::function<void()> on_disconnect_;
-  /// Joined before closing sock_ or shutdown_efd_; never consumes RPC bytes.
+  /// Joined before closing the connection. Never consumes RPC bytes.
   pthread_t disconnect_monitor_{};
   bool disconnect_monitor_started_ = false;
   void *kfd_marker_ = nullptr; ///< Non-readable mapping identifying /dev/kfd in proc maps.

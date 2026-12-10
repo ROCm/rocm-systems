@@ -502,7 +502,8 @@ public:
   [[nodiscard]] int fd() const override { return fd_.get(); }
   [[nodiscard]] uint32_t local_process_id() const { return local_process_id_; }
 
-  [[nodiscard]] int open_app_backing() override { return open(); }
+  [[nodiscard]] bool open_local_process() override;
+  [[nodiscard]] int ensure_app_backing() override;
 
   /// @brief Open-reference count of the local process, or 0 if none is alive.
   /// @details Each live KFD fd (the primary plus every dup) holds one reference;
@@ -1241,9 +1242,6 @@ private:
   int get_tile_config_ioctl(void *arg);
   /// @brief Back scratch for test-registered queues without the KFD queue ABI.
   bool allocate_scratch_backing(uint32_t process_id, uint64_t gpu_va, size_t size);
-
-  /// @brief Lazily create the pollable KFD event descriptor across racing opens.
-  [[nodiscard]] int ensure_fd_created();
 
   /// @brief One-time per-GPU CP setup: apertures + interrupt/scratch callbacks.
   /// @details Idempotent per GpuDevice via the cps_initialized flag. The caller

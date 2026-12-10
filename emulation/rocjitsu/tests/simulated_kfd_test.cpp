@@ -16,6 +16,7 @@
 #include "rocjitsu/vm/rj_vm_impl.h"
 #include "rocjitsu/vm/virtual_machine.h"
 #include "scoped_temp.h"
+#include "syscall_error_filter.h"
 #include "util/diagnostic.h"
 #include "util/unique_handle.h"
 
@@ -2880,6 +2881,18 @@ TEST_F(SimulatedKfdTest, GuestDiscoveryOpenIsReleasedOnLastClose) {
   for (int cycle = 0; cycle < 2; ++cycle) {
     ASSERT_TRUE(guest.prepare_for_discovery());
 
+    const auto path = guest.topology_path();
+    ASSERT_FALSE(path.empty());
+    std::thread exhausted([&] {
+      rocjitsu::test::set_syscall_error(SYS_fcntl, EMFILE);
+      EXPECT_EQ(guest.open(), -1);
+      EXPECT_EQ(errno, EMFILE);
+    });
+    exhausted.join();
+    EXPECT_EQ(guest.local_open_ref_count(), 0u);
+    EXPECT_EQ(guest.topology_path(), path);
+    EXPECT_EQ(execution_driver->local_open_ref_count(), 1u);
+
     const int app_fd = guest.open();
     ASSERT_GE(app_fd, 0);
     EXPECT_EQ(execution_driver->local_open_ref_count(), 1u)
@@ -2958,6 +2971,11 @@ TEST_F(SimulatedKfdTest, GuestOpenSurvivesExecutionPrimaryOverwrite) {
   ASSERT_EQ(::close(pipefd[0]), 0);
 
   EXPECT_EQ(guest.fd(), -1);
+  const auto guest_minor = rocjitsu::GuestKfdTestAccess::render_minor(guest);
+  EXPECT_FALSE(guest.handles_drm_render_minor(guest_minor));
+  EXPECT_EQ(guest.gpu_info_for_render_minor(guest_minor), nullptr);
+  EXPECT_TRUE(guest.redirect_sysfs_path("/sys/class/kfd/kfd/topology").empty());
+  EXPECT_TRUE(guest.topology_path().empty());
   // A dup can arrive before any ioctl has restored guest readiness.
   ASSERT_TRUE(guest.retain_local_open());
   EXPECT_EQ(guest.local_open_ref_count(), 2u);
@@ -2967,9 +2985,19 @@ TEST_F(SimulatedKfdTest, GuestOpenSurvivesExecutionPrimaryOverwrite) {
       << "hidden-fd overwrite must not release GuestKfd's backend open";
   EXPECT_EQ(execution_driver->local_process_id(), process_id);
 
+  // Recovery can restore the host fd and still fail to rebuild the overlay.
+  // Neither a subsequent open nor discovery may accept that partial state.
+  {
+    rocjitsu::test::ScopedEnvironmentVariable invalid_root("ROCJITSU_RUNTIME_DIR", "/dev/null");
+    EXPECT_FALSE(guest.prepare_for_discovery());
+    EXPECT_GE(guest.fd(), 0);
+    EXPECT_EQ(guest.open(), -1);
+    EXPECT_EQ(guest.local_open_ref_count(), 1u);
+  }
   kfd_ioctl_get_version_args version{};
   EXPECT_EQ(guest.ioctl(AMDKFD_IOC_GET_VERSION, &version), 0)
       << "the surviving app open must keep the simulated process usable";
+  EXPECT_FALSE(guest.topology_path().empty());
 
   const int reopened_fd = guest.open();
   ASSERT_GE(reopened_fd, 0);

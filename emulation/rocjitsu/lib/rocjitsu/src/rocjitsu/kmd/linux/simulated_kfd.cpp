@@ -3602,7 +3602,7 @@ void *SimulatedKfd::replace_client_views(void *addr, const FixedMappingExtent &e
   return mapped;
 }
 
-int SimulatedKfd::ensure_fd_created() {
+int SimulatedKfd::ensure_app_backing() {
   return fd_.ensure([] { return eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK); });
 }
 
@@ -4352,6 +4352,11 @@ bool SimulatedKfd::register_process_address_spaces(const std::shared_ptr<KfdProc
 }
 
 int SimulatedKfd::open() {
+  const int backing = ensure_app_backing();
+  return backing >= 0 && open_local_process() ? backing : -1;
+}
+
+bool SimulatedKfd::open_local_process() {
   std::shared_lock publication_lock(alias_publication_mutex_);
   static std::once_flag raise_nofile_flag;
   std::call_once(raise_nofile_flag, [] {
@@ -4362,16 +4367,10 @@ int SimulatedKfd::open() {
     }
   });
 
-  // Capture the number at creation. A later replacement must not turn
-  // a successful retain into a failed open by clearing fd_ before return.
   std::lock_guard<std::mutex> lk(process_mutex_);
-  const int backing = ensure_fd_created();
-  if (backing < 0) {
-    return -1;
-  }
   if (!daemon_mode_ && local_process_id_ != 0 && processes_.contains(local_process_id_)) {
     processes_[local_process_id_]->retain_open();
-    return backing;
+    return true;
   }
   uint32_t pid = next_process_id_++;
   auto proc = std::make_shared<KfdProcess>(pid, static_cast<uint32_t>(gpus_.size()));
@@ -4383,7 +4382,7 @@ int SimulatedKfd::open() {
   proc->set_client_pid(static_cast<pid_t>(getpid()));
   proc->event_state_.reset();
   if (!register_process_address_spaces(proc, 0, !daemon_mode_)) {
-    return -1;
+    return false;
   }
   processes_[pid] = proc;
   local_process_id_ = pid;
@@ -4395,7 +4394,7 @@ int SimulatedKfd::open() {
 
   init_command_processors_locked();
 
-  return backing;
+  return true;
 }
 
 void SimulatedKfd::report_memory_fault(const std::shared_ptr<KfdProcess> &proc, uint64_t addr,
@@ -4461,9 +4460,6 @@ uint32_t SimulatedKfd::open_process(pid_t client_pid) {
   uint32_t pid;
   {
     std::lock_guard<std::mutex> lk(process_mutex_);
-    if (ensure_fd_created() < 0) {
-      return 0;
-    }
     // Client-PID process reuse (and its matching retain) is a daemon-mode
     // feature: multiple client opens of the same PID share one process and
     // balance against multiple close()/release_open() calls. Gating reuse on
