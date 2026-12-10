@@ -464,6 +464,41 @@ TEST(Rocp, HandlesThatRunAtTheSameTimeShareOneProfiler) {
   });
 }
 
+// Handles on threads of their own that all read at once: the first read starts the profiler, only
+// once, and every read gets the value of its own GPU.
+TEST(Rocp, HandlesThatReadAtTheSameTimeStartTheProfilerOnce) {
+  in_child(2, {}, [] {
+    constexpr uint32_t kThreads = 8;
+    constexpr uint32_t kReads = 2;  // each read samples for a while, one at a time
+    const double expected[] = {rdc_fake_rocp::value_of(0, "GRBM_COUNT"),
+                               rdc_fake_rocp::value_of(1, "GRBM_COUNT")};
+    std::atomic<uint32_t> started{0};
+    std::atomic<uint32_t> failures{0};
+    std::vector<std::thread> pool;
+    for (uint32_t t = 0; t < kThreads; ++t) {
+      pool.emplace_back([&, gpu = t % 2] {
+        rdc_gpu_field_t field[] = {{gpu, RDC_FI_PROF_ELAPSED_CYCLES}};
+        if (rdc_module_init(0) != RDC_ST_OK) ++failures;
+        ++started;
+        while (started < kThreads) std::this_thread::yield();  // no thread reads before all start
+        for (uint32_t i = 0; i < kReads; ++i) {
+          std::vector<rdc_gpu_field_value_t> got;
+          if (rdc_telemetry_fields_value_get(field, 1, collect, &got) != RDC_ST_OK ||
+              got.size() != 1 || got[0].field_value.status != RDC_ST_OK ||
+              got[0].field_value.value.dbl != expected[gpu]) {
+            ++failures;
+          }
+        }
+        if (rdc_module_destroy() != RDC_ST_OK) ++failures;
+      });
+    }
+    for (auto& thread : pool) thread.join();
+    EXPECT_EQ(failures, 0u);
+    EXPECT_EQ(rdc_fake_rocp::hsa_inits(), 1u);
+    EXPECT_EQ(rdc_fake_rocp::hsa_shut_downs(), 1u);
+  });
+}
+
 // Threads that each start and stop their own handle over and over, as when each thread of a
 // program opens its own embedded RDC handle. Every call succeeds. With another handle reading
 // the whole time, they share the profiler it started; with none, nothing is left after the last
