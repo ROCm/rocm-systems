@@ -873,6 +873,9 @@ rocp_invoke_registrations(bool invoke_all)
             const auto is_rocattach =
                 std::string_view{ itr->common_name } ==
                 supported_library_trait<ROCP_REG_ROCATTACH>::common_name;
+            // Runtime tables are replayed for new clients; rocattach is process-lifetime
+            // state, and replaying it would duplicate helper subscriptions and
+            // existing-queue events.
             if(itr->propagated && (!invoke_all || is_rocattach)) continue;
 
             auto _scan_result = rocp_reg_scan_for_tools();
@@ -1408,6 +1411,8 @@ rocprofiler_register_attach(const char* environment_buffer, const char* tool_lib
             }
             for(auto& [handle, configure_func] : pending_tools)
             {
+                // Identify the requested configure function exactly so another concurrent
+                // force-configured client cannot be claimed by this attachment.
                 auto configure_marker =
                     fmt::format("{:#018x}", reinterpret_cast<uint64_t>(configure_func));
                 setenv(attachment_marker, configure_marker.c_str(), 1);

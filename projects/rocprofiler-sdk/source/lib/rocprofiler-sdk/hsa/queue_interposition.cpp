@@ -631,6 +631,8 @@ get_completion_monitor()
 bool
 should_bypass_inline_intercept()
 {
+    // Attachment is not a process-wide bypass: helper-owned queues use their packet interceptor,
+    // while SDK-owned descriptor queues still require inline interposition.
     return (!s_intercept_installed.load(std::memory_order_acquire) ||
             !s_intercept_active.load(std::memory_order_acquire) ||
             // `!= 0` covers the whole teardown window: finalize sets the status to -1 before
