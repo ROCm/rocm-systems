@@ -449,7 +449,7 @@ template <int Lanes, bool Legacy, typename Call> void check_gfx1010(Call call) {
   const uint64_t supported = RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C |
                              RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_ABS_C |
                              RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP;
-  expect_invalid_flags(
+  expect_alu_invalid_flags<!Legacy>(
       [&](uint64_t flags, uint64_t modifiers) {
         return call(flags, Mask(0), modifiers, nullptr, nullptr, nullptr, nullptr, nullptr);
       },
@@ -464,4 +464,53 @@ TEST(MadLegacyF32W32Gfx1010, HardwareRules) {
 }
 TEST(MadLegacyF32W64Gfx1010, HardwareRules) {
   check_gfx1010<64, true>(rj_arith_v_mad_legacy_f32_w64_gfx1010);
+}
+
+namespace {
+template <int Lanes, typename Op> void check_routed_mac(Op op) {
+  using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
+  constexpr unsigned last = Lanes - 1;
+  constexpr Mask exec = Mask(1) << last;
+  constexpr uint64_t shift = RJ_ARITH_DPP16 | (0x111ULL << RJ_ARITH_DPP_CTRL_SHIFT) |
+                             RJ_ARITH_DPP_ROW_MASK | RJ_ARITH_DPP_BANK_MASK;
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      for (unsigned route : {0u, 1u, 2u}) {
+        for (bool missing : {false, true}) {
+          uint32_t a[Lanes]{}, b[Lanes]{}, output[Lanes]{};
+          a[last - 1] = 0x3f800001;
+          b[last] = 0x3f7ffffe;
+          a[last] = 0x7f800123;
+          output[last] = route == 2 ? 0xbf800000 : 0x7f800456;
+          output[last - 1] = 0xdeadbeef;
+          const uint32_t *src = a, *rhs = b, *acc = output;
+          uint32_t *dst = output, sticky = 0x42;
+          const uint64_t mods = shift | (route == 1   ? RJ_ARITH_DPP_BOUND_CTRL
+                                         : route == 2 ? RJ_ARITH_DPP_FI
+                                                      : 0);
+          ASSERT_EQ(op(cpu | semantics | RJ_ARITH_FP_IEEE_MODE, exec, mods, &dst, &src, &rhs, &acc,
+                       missing ? nullptr : &sticky),
+                    RJ_ARITH_SUCCESS);
+          for (uint64_t invalid : {shift | RJ_ARITH_ALU_NEG_C, shift | RJ_ARITH_ALU_OMOD_2,
+                                   uint64_t(RJ_ARITH_DPP8) | RJ_ARITH_ALU_NEG_A}) {
+            const uint32_t saved = output[last];
+            EXPECT_EQ(op(cpu | semantics, exec, invalid, &dst, &src, &rhs, &acc, &sticky),
+                      RJ_ARITH_ERROR_INVALID_FLAGS);
+            EXPECT_EQ(output[last], saved);
+          }
+          // BC=0 suppresses the write. BC=1 injects zero and quiets the old accumulator.
+          // FI=1 reads the inactive multiplier; rounding its product before adding -1 gives zero.
+          EXPECT_EQ(output[last], route == 0 ? 0x7f800456u : route == 1 ? 0x7fc00456u : 0u);
+          EXPECT_EQ(output[last - 1], 0xdeadbeefu);
+          EXPECT_EQ(sticky, 0x42u);
+        }
+      }
+    }
+  }
+}
+} // namespace
+
+TEST(MadF32Gfx1010, RoutedMacUsesOriginalAccumulatorAndPreservesStatus) {
+  check_routed_mac<32>(rj_arith_v_mad_f32_w32_gfx1010);
+  check_routed_mac<64>(rj_arith_v_mad_f32_w64_gfx1010);
 }

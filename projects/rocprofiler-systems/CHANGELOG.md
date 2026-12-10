@@ -57,6 +57,11 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 - `rocsys` now requires a `--` separator between it's options and the application, even
   when no profiling options are provided. For example, `rocsys profile ./app`is now
   `rocsys profile -- ./app`.
+- `rocprof-sys-instrument` no longer instruments sanitizer runtimes (ASan, TSan, UBSan
+  and LSan from compiler-rt) or the OpenMP and Fortran runtimes (`libomp`, `libgomp`,
+  `libiomp5`, `libomptarget`, `flang-rt`, `libFortranRuntime`). These libraries are not
+  application code, instrumenting them is very slow, and OpenMP and Fortran runtime
+  activity is already traced through OMPT. The exclusions are reported at verbosity 3.
 
 ### Removed
 

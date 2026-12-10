@@ -6,7 +6,6 @@
 
 #include "mfma/fp8_formats.h"
 #include "mfma/layout.h"
-#include "mfma/nan_fma.h"
 #include "mfma/sparse_layout.h"
 #if defined(__AVX2__)
 #include "mfma/x86_64/fp8.h"
@@ -48,15 +47,7 @@ void smfmac_decode(const uint32_t *const *input, float *values) {
 // Reduce one sparse row.
 template <int Columns, int Terms>
 void sparse_float_row(const float *values, const float (*right)[Columns], const int *selected,
-                      float *result, bool preserve_nan_payload = true) {
-#if !defined(__AVX512F__)
-  float initial[Columns];
-  for (int col = 0; col < Columns; ++col) {
-    if (preserve_nan_payload) {
-      initial[col] = result[col];
-    }
-  }
-#endif
+                      float *result, [[maybe_unused]] bool preserve_nan_payload = true) {
 #if defined(__AVX512F__)
   for (int col = 0; col < Columns; col += 16) {
     auto start = _mm512_load_ps(result + col);
@@ -103,24 +94,11 @@ void sparse_float_row(const float *values, const float (*right)[Columns], const 
     }
     _mm256_store_ps(result + col, acc);
   }
-#endif
-#if !defined(__AVX512F__)
-#if defined(__AVX2__)
-  if (!preserve_nan_payload) {
-    return;
-  }
-#endif
+#else
   for (int col = 0; col < Columns; ++col) {
-#if defined(__AVX2__)
-    // Replay only NaN outputs to preserve A/B/C payload priority across host FMAs.
-    if ((as_bits(result[col]) & 0x7fffffffU) <= 0x7f800000U) {
-      continue;
-    }
-#endif
-    float acc = preserve_nan_payload ? initial[col] : result[col];
+    float acc = result[col];
     for (int t = 0; t < Terms; ++t) {
-      acc = preserve_nan_payload ? matrix_nan_fma(values[t], right[selected[t]][col], acc)
-                                 : __builtin_fmaf(values[t], right[selected[t]][col], acc);
+      acc = __builtin_fmaf(values[t], right[selected[t]][col], acc);
     }
     result[col] = acc;
   }

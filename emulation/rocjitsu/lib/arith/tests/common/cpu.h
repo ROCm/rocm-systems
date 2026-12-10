@@ -14,14 +14,14 @@
 namespace rocjitsu::arith::test {
 
 // Compare only CPU levels; ignore any independent feature bits in either value.
-// supported_flags is a previously obtained result of rj_cpu_init_flags().
+// supported_flags is a previously obtained result of rj_cpu_init_flags(nullptr).
 constexpr bool cpu_level_supported(uint64_t cpu_level, uint64_t supported_flags) {
   return (cpu_level & RJ_CPU_LEVEL_MASK) <= (supported_flags & RJ_CPU_LEVEL_MASK);
 }
 
 // Discover the host CPU once and return supported levels in ascending order.
 inline std::vector<uint64_t> supported_cpu_levels() {
-  const uint64_t supported_flags = rj_cpu_init_flags();
+  const uint64_t supported_flags = rj_cpu_init_flags(nullptr);
   std::vector<uint64_t> levels;
   for (uint64_t level : {RJ_CPU_BASELINE, RJ_CPU_X86_64_V3, RJ_CPU_X86_64_V4, RJ_CPU_X86_64_ZEN4}) {
     if (!cpu_level_supported(level, supported_flags)) {
