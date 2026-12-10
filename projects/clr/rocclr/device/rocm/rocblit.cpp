@@ -3080,8 +3080,6 @@ struct CopyBufferBatchDescriptor {
 bool KernelBlitManager::useShaderCopyBufferPath(const Memory& srcMemory, const Memory& dstMemory,
                                                 size_t size, amd::CopyMetadata copyMetadata,
                                                 bool* useLimitedP2pBlitWg) const {
-  // For non-imported peer-to-peer copies, BatchCopyMerger::onSdma (hip_memory.cpp) mirrors this rule;
-  // keep them in sync.
   // Imported (VMM/IPC) memory can be reached through another device's view, and a local view can
   // map a peer's pages, so compare the physical owners. Other memory keeps the view comparison:
   // host-backed allocations are owned by the CPU agent, which would make every host copy P2P.
