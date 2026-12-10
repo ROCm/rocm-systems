@@ -214,7 +214,7 @@ int fp64(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
                 Op == rocjitsu::arith::Fp64::Mul) {
     if (!status && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       rocjitsu::arith::fp64_x86_64_v4(Op, flags, exec_mask, instruction_flags, d, a, b, c,
-                                      quiet_snan, NativeMath, Cdna);
+                                      quiet_snan, NativeMath, Cdna, Cdna && !Rdna3);
       return RJ_ARITH_SUCCESS;
     }
   }
@@ -237,7 +237,7 @@ int fp64(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
        !(flags & RJ_ARITH_FP_ROUND_MASK)) &&
       !status && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::fp64_x86_64_v3(Op, flags, exec_mask, instruction_flags, d, a, b, c, quiet_snan,
-                                    NativeMath, Cdna);
+                                    NativeMath, Cdna, Cdna && !Rdna3);
     return RJ_ARITH_SUCCESS;
   }
 #endif
@@ -284,10 +284,12 @@ int fp64(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
               : __builtin_fma(x, y, z);
       value = rocjitsu::arith::fp64_nan_priority<true>(value, x, y, z, quiet_snan);
     }
-    if constexpr (!Cdna && (Op == rocjitsu::arith::Fp64::Mul || Op == rocjitsu::arith::Fp64::Fma)) {
+    if constexpr (!(Cdna && !Rdna3) &&
+                  (Op == rocjitsu::arith::Fp64::Mul || Op == rocjitsu::arith::Fp64::Fma)) {
       // Products judge tininess after rounding, so a result that reaches the smallest normal
       // only on the subnormal grid still flushes, and OMOD zeroes it even when MODE keeps
-      // denormals. ADD results are exact on the subnormal grid and never need this.
+      // denormals. ADD results are exact on the subnormal grid and never need this. The
+      // gfx942/gfx950 cores follow the same rule on MI350X; gfx1250 keeps its own policy.
       if ((flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) ||
           (instruction_flags & RJ_ARITH_ALU_OMOD_MASK)) {
         value = rocjitsu::arith::as_double(rocjitsu::arith::fma_flush_tiny_f64(
