@@ -106,9 +106,11 @@ int cdna5_scaled_wmma_src1_size_bits(const MachineInst *inst) {
 
 } // namespace
 
-VPkMadI16Vop3p::VPkMadI16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_mad_i16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMadI16Vop3p)),
+Vop3pVdstSrc0Src1Src2Operands::Vop3pVdstSrc0Src1Src2Operands(std::in_place_index_t<0>,
+                                                             std::string_view mnemonic,
+                                                             const MachineInst *inst,
+                                                             InstructionExecutionId id)
+    : Vop3p(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
       src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
       src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1),
@@ -138,6 +140,11 @@ VPkMadI16Vop3p::VPkMadI16Vop3p(const MachineInst *inst)
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+}
+
+VPkMadI16Vop3p::VPkMadI16Vop3p(const MachineInst *inst)
+    : Vop3pVdstSrc0Src1Src2Operands(std::in_place_index<0>, "v_pk_mad_i16", inst,
+                                    InstructionExecutionId::VPkMadI16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MAD_I16);
 }
 
@@ -159,9 +166,11 @@ DecodeResult decodeVPkMadI16Vop3p(const MachineInst *opcode, const DecodeErrorEm
 }
 } // namespace detail
 
-VPkMulLoU16Vop3p::VPkMulLoU16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_mul_lo_u16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMulLoU16Vop3p)),
+Vop3pVdstSrc0Src1Operands::Vop3pVdstSrc0Src1Operands(std::in_place_index_t<0>,
+                                                     std::string_view mnemonic,
+                                                     const MachineInst *inst,
+                                                     InstructionExecutionId id)
+    : Vop3p(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
       src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
       src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
@@ -183,6 +192,11 @@ VPkMulLoU16Vop3p::VPkMulLoU16Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+}
+
+VPkMulLoU16Vop3p::VPkMulLoU16Vop3p(const MachineInst *inst)
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_mul_lo_u16", inst,
+                                InstructionExecutionId::VPkMulLoU16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MUL_LO_U16);
 }
 
@@ -206,29 +220,8 @@ DecodeResult decodeVPkMulLoU16Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VPkAddI16Vop3p::VPkAddI16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_add_i16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkAddI16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_add_i16", inst,
+                                InstructionExecutionId::VPkAddI16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_ADD_I16);
 }
 
@@ -251,29 +244,8 @@ DecodeResult decodeVPkAddI16Vop3p(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VPkSubI16Vop3p::VPkSubI16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_sub_i16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkSubI16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_sub_i16", inst,
+                                InstructionExecutionId::VPkSubI16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_SUB_I16);
 }
 
@@ -296,29 +268,8 @@ DecodeResult decodeVPkSubI16Vop3p(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VPkLshlrevB16Vop3p::VPkLshlrevB16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_lshlrev_b16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkLshlrevB16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_lshlrev_b16", inst,
+                                InstructionExecutionId::VPkLshlrevB16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_LSHLREV_B16);
 }
 
@@ -342,29 +293,8 @@ DecodeResult decodeVPkLshlrevB16Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VPkLshrrevB16Vop3p::VPkLshrrevB16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_lshrrev_b16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkLshrrevB16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_lshrrev_b16", inst,
+                                InstructionExecutionId::VPkLshrrevB16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_LSHRREV_B16);
 }
 
@@ -388,29 +318,8 @@ DecodeResult decodeVPkLshrrevB16Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VPkAshrrevI16Vop3p::VPkAshrrevI16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_ashrrev_i16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkAshrrevI16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_ashrrev_i16", inst,
+                                InstructionExecutionId::VPkAshrrevI16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_ASHRREV_I16);
 }
 
@@ -434,29 +343,8 @@ DecodeResult decodeVPkAshrrevI16Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VPkMaxI16Vop3p::VPkMaxI16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_max_i16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMaxI16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_max_i16", inst,
+                                InstructionExecutionId::VPkMaxI16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MAX_I16);
 }
 
@@ -479,29 +367,8 @@ DecodeResult decodeVPkMaxI16Vop3p(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VPkMinI16Vop3p::VPkMinI16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_min_i16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMinI16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_min_i16", inst,
+                                InstructionExecutionId::VPkMinI16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MIN_I16);
 }
 
@@ -524,37 +391,8 @@ DecodeResult decodeVPkMinI16Vop3p(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VPkMadU16Vop3p::VPkMadU16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_mad_u16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMadU16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1),
-      src2(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src2) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  src_operands_[2] = &src2;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src2 == 255) {
-    src2 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+    : Vop3pVdstSrc0Src1Src2Operands(std::in_place_index<0>, "v_pk_mad_u16", inst,
+                                    InstructionExecutionId::VPkMadU16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MAD_U16);
 }
 
@@ -577,29 +415,8 @@ DecodeResult decodeVPkMadU16Vop3p(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VPkAddU16Vop3p::VPkAddU16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_add_u16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkAddU16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_add_u16", inst,
+                                InstructionExecutionId::VPkAddU16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_ADD_U16);
 }
 
@@ -622,29 +439,8 @@ DecodeResult decodeVPkAddU16Vop3p(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VPkSubU16Vop3p::VPkSubU16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_sub_u16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkSubU16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_sub_u16", inst,
+                                InstructionExecutionId::VPkSubU16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_SUB_U16);
 }
 
@@ -667,29 +463,8 @@ DecodeResult decodeVPkSubU16Vop3p(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VPkMaxU16Vop3p::VPkMaxU16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_max_u16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMaxU16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_max_u16", inst,
+                                InstructionExecutionId::VPkMaxU16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MAX_U16);
 }
 
@@ -712,29 +487,8 @@ DecodeResult decodeVPkMaxU16Vop3p(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VPkMinU16Vop3p::VPkMinU16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_min_u16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMinU16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_min_u16", inst,
+                                InstructionExecutionId::VPkMinU16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MIN_U16);
 }
 
@@ -757,37 +511,8 @@ DecodeResult decodeVPkMinU16Vop3p(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VPkFmaF16Vop3p::VPkFmaF16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_fma_f16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkFmaF16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1),
-      src2(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src2) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  src_operands_[2] = &src2;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src2 == 255) {
-    src2 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+    : Vop3pVdstSrc0Src1Src2Operands(std::in_place_index<0>, "v_pk_fma_f16", inst,
+                                    InstructionExecutionId::VPkFmaF16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_FMA_F16);
 }
 
@@ -810,29 +535,8 @@ DecodeResult decodeVPkFmaF16Vop3p(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VPkAddF16Vop3p::VPkAddF16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_add_f16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkAddF16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_add_f16", inst,
+                                InstructionExecutionId::VPkAddF16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_ADD_F16);
 }
 
@@ -855,29 +559,8 @@ DecodeResult decodeVPkAddF16Vop3p(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VPkMulF16Vop3p::VPkMulF16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_mul_f16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMulF16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_mul_f16", inst,
+                                InstructionExecutionId::VPkMulF16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MUL_F16);
 }
 
@@ -900,37 +583,8 @@ DecodeResult decodeVPkMulF16Vop3p(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VPkFmaBf16Vop3p::VPkFmaBf16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_fma_bf16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkFmaBf16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1),
-      src2(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src2) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  src_operands_[2] = &src2;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src2 == 255) {
-    src2 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+    : Vop3pVdstSrc0Src1Src2Operands(std::in_place_index<0>, "v_pk_fma_bf16", inst,
+                                    InstructionExecutionId::VPkFmaBf16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_FMA_BF16);
 }
 
@@ -954,37 +608,8 @@ DecodeResult decodeVPkFmaBf16Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VPkAddMaxI16Vop3p::VPkAddMaxI16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_add_max_i16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkAddMaxI16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1),
-      src2(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src2) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  src_operands_[2] = &src2;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src2 == 255) {
-    src2 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+    : Vop3pVdstSrc0Src1Src2Operands(std::in_place_index<0>, "v_pk_add_max_i16", inst,
+                                    InstructionExecutionId::VPkAddMaxI16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_ADD_MAX_I16);
 }
 
@@ -1008,37 +633,8 @@ DecodeResult decodeVPkAddMaxI16Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VPkAddMaxU16Vop3p::VPkAddMaxU16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_add_max_u16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkAddMaxU16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1),
-      src2(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src2) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  src_operands_[2] = &src2;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src2 == 255) {
-    src2 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+    : Vop3pVdstSrc0Src1Src2Operands(std::in_place_index<0>, "v_pk_add_max_u16", inst,
+                                    InstructionExecutionId::VPkAddMaxU16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_ADD_MAX_U16);
 }
 
@@ -1119,37 +715,8 @@ DecodeResult decodeVDot4I32Iu8Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VDot4U32U8Vop3p::VDot4U32U8Vop3p(const MachineInst *inst)
-    : Vop3p("v_dot4_u32_u8", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VDot4U32U8Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1),
-      src2(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src2) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  src_operands_[2] = &src2;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src2 == 255) {
-    src2 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+    : Vop3pVdstSrc0Src1Src2Operands(std::in_place_index<0>, "v_dot4_u32_u8", inst,
+                                    InstructionExecutionId::VDot4U32U8Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_DOT4_U32_U8);
 }
 
@@ -1173,37 +740,8 @@ DecodeResult decodeVDot4U32U8Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VDot8I32Iu4Vop3p::VDot8I32Iu4Vop3p(const MachineInst *inst)
-    : Vop3p("v_dot8_i32_iu4", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VDot8I32Iu4Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1),
-      src2(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src2) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  src_operands_[2] = &src2;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src2 == 255) {
-    src2 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+    : Vop3pVdstSrc0Src1Src2Operands(std::in_place_index<0>, "v_dot8_i32_iu4", inst,
+                                    InstructionExecutionId::VDot8I32Iu4Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_DOT8_I32_IU4);
 }
 
@@ -1227,37 +765,8 @@ DecodeResult decodeVDot8I32Iu4Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VDot8U32U4Vop3p::VDot8U32U4Vop3p(const MachineInst *inst)
-    : Vop3p("v_dot8_u32_u4", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VDot8U32U4Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1),
-      src2(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src2) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  src_operands_[2] = &src2;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src2 == 255) {
-    src2 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+    : Vop3pVdstSrc0Src1Src2Operands(std::in_place_index<0>, "v_dot8_u32_u4", inst,
+                                    InstructionExecutionId::VDot8U32U4Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_DOT8_U32_U4);
 }
 
@@ -1281,29 +790,8 @@ DecodeResult decodeVDot8U32U4Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VPkMinNumF16Vop3p::VPkMinNumF16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_min_num_f16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMinNumF16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_min_num_f16", inst,
+                                InstructionExecutionId::VPkMinNumF16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MIN_NUM_F16);
 }
 
@@ -1327,29 +815,8 @@ DecodeResult decodeVPkMinNumF16Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VPkMaxNumF16Vop3p::VPkMaxNumF16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_max_num_f16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMaxNumF16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_max_num_f16", inst,
+                                InstructionExecutionId::VPkMaxNumF16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MAX_NUM_F16);
 }
 
@@ -1373,29 +840,8 @@ DecodeResult decodeVPkMaxNumF16Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VPkMinimumF16Vop3p::VPkMinimumF16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_minimum_f16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMinimumF16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_minimum_f16", inst,
+                                InstructionExecutionId::VPkMinimumF16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MINIMUM_F16);
 }
 
@@ -1419,29 +865,8 @@ DecodeResult decodeVPkMinimumF16Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VPkMaximumF16Vop3p::VPkMaximumF16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_maximum_f16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMaximumF16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_maximum_f16", inst,
+                                InstructionExecutionId::VPkMaximumF16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MAXIMUM_F16);
 }
 
@@ -1789,29 +1214,8 @@ void VFmaMixhiF16Vop3p::implicit_use_operands(
 }
 
 VPkAddBf16Vop3p::VPkAddBf16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_add_bf16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkAddBf16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_add_bf16", inst,
+                                InstructionExecutionId::VPkAddBf16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_ADD_BF16);
 }
 
@@ -1929,29 +1333,8 @@ DecodeResult decodeVPkAddF32Vop3p(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 VPkMulBf16Vop3p::VPkMulBf16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_mul_bf16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMulBf16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_mul_bf16", inst,
+                                InstructionExecutionId::VPkMulBf16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MUL_BF16);
 }
 
@@ -1975,29 +1358,8 @@ DecodeResult decodeVPkMulBf16Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VPkMinNumBf16Vop3p::VPkMinNumBf16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_min_num_bf16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMinNumBf16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_min_num_bf16", inst,
+                                InstructionExecutionId::VPkMinNumBf16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MIN_NUM_BF16);
 }
 
@@ -2021,29 +1383,8 @@ DecodeResult decodeVPkMinNumBf16Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VPkMaxNumBf16Vop3p::VPkMaxNumBf16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_max_num_bf16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMaxNumBf16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+    : Vop3pVdstSrc0Src1Operands(std::in_place_index<0>, "v_pk_max_num_bf16", inst,
+                                InstructionExecutionId::VPkMaxNumBf16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MAX_NUM_BF16);
 }
 
@@ -2067,37 +1408,8 @@ DecodeResult decodeVPkMaxNumBf16Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VPkAddMinI16Vop3p::VPkAddMinI16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_add_min_i16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkAddMinI16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1),
-      src2(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src2) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  src_operands_[2] = &src2;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src2 == 255) {
-    src2 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+    : Vop3pVdstSrc0Src1Src2Operands(std::in_place_index<0>, "v_pk_add_min_i16", inst,
+                                    InstructionExecutionId::VPkAddMinI16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_ADD_MIN_I16);
 }
 
@@ -2121,37 +1433,8 @@ DecodeResult decodeVPkAddMinI16Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VPkAddMinU16Vop3p::VPkAddMinU16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_add_min_u16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkAddMinU16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1),
-      src2(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src2) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  src_operands_[2] = &src2;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src2 == 255) {
-    src2 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+    : Vop3pVdstSrc0Src1Src2Operands(std::in_place_index<0>, "v_pk_add_min_u16", inst,
+                                    InstructionExecutionId::VPkAddMinU16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_ADD_MIN_U16);
 }
 
@@ -2175,37 +1458,8 @@ DecodeResult decodeVPkAddMinU16Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VPkMax3I16Vop3p::VPkMax3I16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_max3_i16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMax3I16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1),
-      src2(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src2) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  src_operands_[2] = &src2;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src2 == 255) {
-    src2 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+    : Vop3pVdstSrc0Src1Src2Operands(std::in_place_index<0>, "v_pk_max3_i16", inst,
+                                    InstructionExecutionId::VPkMax3I16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MAX3_I16);
 }
 
@@ -2229,37 +1483,8 @@ DecodeResult decodeVPkMax3I16Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VPkMax3U16Vop3p::VPkMax3U16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_max3_u16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMax3U16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1),
-      src2(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src2) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  src_operands_[2] = &src2;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src2 == 255) {
-    src2 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+    : Vop3pVdstSrc0Src1Src2Operands(std::in_place_index<0>, "v_pk_max3_u16", inst,
+                                    InstructionExecutionId::VPkMax3U16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MAX3_U16);
 }
 
@@ -2283,37 +1508,8 @@ DecodeResult decodeVPkMax3U16Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VPkMin3I16Vop3p::VPkMin3I16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_min3_i16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMin3I16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1),
-      src2(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src2) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  src_operands_[2] = &src2;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src2 == 255) {
-    src2 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+    : Vop3pVdstSrc0Src1Src2Operands(std::in_place_index<0>, "v_pk_min3_i16", inst,
+                                    InstructionExecutionId::VPkMin3I16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MIN3_I16);
 }
 
@@ -2337,37 +1533,8 @@ DecodeResult decodeVPkMin3I16Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VPkMin3U16Vop3p::VPkMin3U16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_min3_u16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMin3U16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1),
-      src2(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src2) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  src_operands_[2] = &src2;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src2 == 255) {
-    src2 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+    : Vop3pVdstSrc0Src1Src2Operands(std::in_place_index<0>, "v_pk_min3_u16", inst,
+                                    InstructionExecutionId::VPkMin3U16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MIN3_U16);
 }
 
@@ -2447,37 +1614,8 @@ void VWmmaF3216x16x128F8f6f4Vop3p::build_modifiers(std::string &out) const {
 }
 
 VPkMinimum3F16Vop3p::VPkMinimum3F16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_minimum3_f16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMinimum3F16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1),
-      src2(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src2) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  src_operands_[2] = &src2;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src2 == 255) {
-    src2 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+    : Vop3pVdstSrc0Src1Src2Operands(std::in_place_index<0>, "v_pk_minimum3_f16", inst,
+                                    InstructionExecutionId::VPkMinimum3F16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MINIMUM3_F16);
 }
 
@@ -2501,37 +1639,8 @@ DecodeResult decodeVPkMinimum3F16Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VPkMaximum3F16Vop3p::VPkMaximum3F16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_maximum3_f16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMaximum3F16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1),
-      src2(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src2) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  src_operands_[2] = &src2;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src2 == 255) {
-    src2 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+    : Vop3pVdstSrc0Src1Src2Operands(std::in_place_index<0>, "v_pk_maximum3_f16", inst,
+                                    InstructionExecutionId::VPkMaximum3F16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MAXIMUM3_F16);
 }
 
@@ -2555,37 +1664,8 @@ DecodeResult decodeVPkMaximum3F16Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VPkMin3NumF16Vop3p::VPkMin3NumF16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_min3_num_f16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMin3NumF16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1),
-      src2(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src2) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  src_operands_[2] = &src2;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src2 == 255) {
-    src2 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+    : Vop3pVdstSrc0Src1Src2Operands(std::in_place_index<0>, "v_pk_min3_num_f16", inst,
+                                    InstructionExecutionId::VPkMin3NumF16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MIN3_NUM_F16);
 }
 
@@ -2609,37 +1689,8 @@ DecodeResult decodeVPkMin3NumF16Vop3p(const MachineInst *opcode,
 } // namespace detail
 
 VPkMax3NumF16Vop3p::VPkMax3NumF16Vop3p(const MachineInst *inst)
-    : Vop3p("v_pk_max3_num_f16", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::VPkMax3NumF16Vop3p)),
-      vdst(32, Operand::UnpackedVgpr{}, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      src0(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src0),
-      src1(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src1),
-      src2(32, Operand::UnpackedSource{}, reinterpret_cast<const OpEncoding *>(inst)->src2) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &src0;
-  src_operands_[1] = &src1;
-  src_operands_[2] = &src2;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255) {
-    src0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src1 == 255) {
-    src1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->src2 == 255) {
-    src2 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Vop3pInstLiteralMachineInst *>(inst)->simm32));
-  }
-  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+    : Vop3pVdstSrc0Src1Src2Operands(std::in_place_index<0>, "v_pk_max3_num_f16", inst,
+                                    InstructionExecutionId::VPkMax3NumF16Vop3p) {
   set_amdgpu_operation(amdgpu::Operation::V_PK_MAX3_NUM_F16);
 }
 

@@ -55,6 +55,19 @@ TEST(IssueQueueTest, YoungerEntryWaitsBehindAnOlderOne) {
   EXPECT_EQ(queue.pop(), 2);
 }
 
+TEST(IssueQueueTest, NextReadyCycleIsTheOldestEntrys) {
+  IssueQueue<int> queue;
+  EXPECT_EQ(queue.next_ready_cycle(), UINT64_MAX);
+  queue.push(1, 10);
+  queue.push(2, 5);
+  // The younger entry is ready earlier but leaves behind the older one.
+  EXPECT_EQ(queue.next_ready_cycle(), 10u);
+  (void)queue.pop();
+  EXPECT_EQ(queue.next_ready_cycle(), 5u);
+  (void)queue.pop();
+  EXPECT_EQ(queue.next_ready_cycle(), UINT64_MAX);
+}
+
 TEST(IssueQueueTest, CarriesMoveOnlyEntries) {
   IssueQueue<std::unique_ptr<int>> queue;
   queue.push(std::make_unique<int>(3), 1);

@@ -417,3 +417,101 @@ TEST_F(EnqueueMicrotest, P2pBatchEligible_UnsetThresholdOtherArchsKeepNodeScoped
   BatchComm gfx1250At8(/*nNodes=*/8, "gfx1250");
   EXPECT_TRUE(rcclP2pBatchEligible(gfx1250At8.get(), perPeer, perPeer));
 }
+
+// ===========================================================================
+// computeP2pChannels / computeP2pChunkSize / p2pPayloadPerChunk (enqueue.cc:1476, :1495, :1507)
+//
+// addP2pToPlan plans channels twice: once from the SIMPLE connector step to pick
+// a protocol, and again from the legacy-LL FIFO step once LL wins. Both calls go
+// through computeP2pChannels, so the step size is the only thing that separates
+// the two plans. The addP2pToPlan tests in p2p-add-to-plan.inc hold nChannelsMax
+// at 1 to isolate the protocol decision, which leaves these three pure helpers
+// -- and the step-size dependence that makes the second plan worth doing -- with
+// no coverage of their own.
+// ===========================================================================
+
+// A larger step size means fewer, fatter parts. The same message therefore gets a different channel
+// count under SIMPLE (connector step) than under legacy LL (buffSizes[LL] / NCCL_STEPS), which is
+// what the second planning pass exists for.
+TEST_F(EnqueueMicrotest, ComputeP2pChannels_StepSizeAloneChangesThePlan) {
+  constexpr ssize_t kBytes = 1 << 20;
+  // 1 MiB step: maxPartSize is 32 MiB, so one channel already fits.
+  EXPECT_EQ(1, computeP2pChannels(kBytes, /*min=*/1, /*max=*/8, /*stepSize=*/1 << 20, /*nNodes=*/1));
+  // 16 KiB LL step: maxPartSize is 512 KiB, so the message needs two.
+  EXPECT_EQ(2, computeP2pChannels(kBytes, /*min=*/1, /*max=*/8, /*stepSize=*/16 << 10, /*nNodes=*/1));
+}
+
+// -1 is the no-op encoding addP2pToPlan uses for a direction with no task; 0 bytes still needs one
+// channel so the proxy emits its single empty step.
+TEST_F(EnqueueMicrotest, ComputeP2pChannels_NoOpAndEmptyTransfersBypassThePlan) {
+  EXPECT_EQ(0, computeP2pChannels(/*bytes=*/-1, /*min=*/4, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/1));
+  EXPECT_EQ(1, computeP2pChannels(/*bytes=*/0, /*min=*/4, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/1));
+}
+
+// minPartSize floors the part, so a small message takes fewer channels than nChannelsMin asks for.
+// Multi-node floors four times higher (stepSize/2 against stepSize/8), so it strips more.
+TEST_F(EnqueueMicrotest, ComputeP2pChannels_MinPartSizeCapsSmallTransfersAndIsNodeCountDependent) {
+  EXPECT_EQ(2, computeP2pChannels(/*bytes=*/256, /*min=*/8, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/1));
+  EXPECT_EQ(1, computeP2pChannels(/*bytes=*/256, /*min=*/8, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/2));
+}
+
+// The doubling guard is `nChannels <= nChannelsMax / 2`, so the last legal step lands exactly on
+// nChannelsMax and a part still over maxPartSize cannot push past it.
+TEST_F(EnqueueMicrotest, ComputeP2pChannels_DoublingStopsAtTheChannelCap) {
+  EXPECT_EQ(8, computeP2pChannels(/*bytes=*/1 << 20, /*min=*/1, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/1));
+  EXPECT_EQ(4, computeP2pChannels(/*bytes=*/1 << 20, /*min=*/1, /*max=*/4, /*stepSize=*/1024, /*nNodes=*/1));
+  // Multi-node caps maxPartSize at stepSize instead of stepSize * 32, so the same step size doubles
+  // on a payload that needs no doubling at all on one node.
+  EXPECT_EQ(4, computeP2pChannels(/*bytes=*/4096, /*min=*/1, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/2));
+  EXPECT_EQ(1, computeP2pChannels(/*bytes=*/4096, /*min=*/1, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/1));
+  // And the multi-node minimum part is stepSize / 2, so a sub-part payload still takes one channel
+  // however high nChannelsMin is.
+  EXPECT_EQ(1, computeP2pChannels(/*bytes=*/512, /*min=*/8, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/2));
+}
+
+// NCCL_CHUNK_SIZE is taken verbatim, except on a CE connector whose step buffer is sized
+// independently of it -- there it is clamped down to the step.
+TEST_F(EnqueueMicrotest, ComputeP2pChunkSize_UserChunkIsClampedOnlyOnACopyEngine) {
+  constexpr int kStep = 4096;
+  EXPECT_EQ(8192, computeP2pChunkSize(kStep, NCCL_PROTO_SIMPLE, /*bytes=*/1 << 20, /*network=*/false,
+                                      /*copyEngine=*/false, /*paramChunkSize=*/8192));
+  EXPECT_EQ(kStep, computeP2pChunkSize(kStep, NCCL_PROTO_SIMPLE, /*bytes=*/1 << 20, /*network=*/false,
+                                       /*copyEngine=*/true, /*paramChunkSize=*/8192));
+  EXPECT_EQ(1024, computeP2pChunkSize(kStep, NCCL_PROTO_SIMPLE, /*bytes=*/1 << 20, /*network=*/false,
+                                      /*copyEngine=*/true, /*paramChunkSize=*/1024));
+}
+
+// Only a network connector shrinks the chunk, and the quartering arm is SIMPLE-only: the same
+// sub-step message on legacy LL takes the halving arm instead.
+TEST_F(EnqueueMicrotest, ComputeP2pChunkSize_NetworkShrinkIsSizeAndProtocolDependent) {
+  constexpr int kStep = 4096;
+  auto chunk = [](int protocol, ssize_t bytes, bool network) {
+    return computeP2pChunkSize(kStep, protocol, bytes, network, /*copyEngine=*/false, /*paramChunkSize=*/0);
+  };
+  EXPECT_EQ(kStep, chunk(NCCL_PROTO_SIMPLE, 1, /*network=*/false));
+  EXPECT_EQ(kStep / 4, chunk(NCCL_PROTO_SIMPLE, kStep - 1, /*network=*/true));
+  EXPECT_EQ(kStep / 2, chunk(NCCL_PROTO_SIMPLE, kStep, /*network=*/true));
+  EXPECT_EQ(kStep / 2, chunk(NCCL_PROTO_SIMPLE, 8 * kStep - 1, /*network=*/true));
+  EXPECT_EQ(kStep, chunk(NCCL_PROTO_SIMPLE, 8 * kStep, /*network=*/true));
+  EXPECT_EQ(kStep / 2, chunk(NCCL_PROTO_LL, kStep - 1, /*network=*/true));
+}
+
+// Legacy LL spends half the wire on flag words; LL128's line/data ratio is applied by the caller,
+// so this helper must leave both LL128 and SIMPLE alone.
+TEST_F(EnqueueMicrotest, P2pPayloadPerChunk_OnlyLegacyLlHalvesTheWire) {
+  EXPECT_EQ(2048, p2pPayloadPerChunk(4096, NCCL_PROTO_LL));
+  EXPECT_EQ(4096, p2pPayloadPerChunk(4096, NCCL_PROTO_SIMPLE));
+  EXPECT_EQ(4096, p2pPayloadPerChunk(4096, NCCL_PROTO_LL128));
+}
+
+// RCCL diverges from upstream NCCL here, which uses 16384. A sync that quietly restores the upstream
+// default would widen legacy-LL P2P fourfold with no other code change to review.
+TEST_F(EnqueueMicrotest, P2pLlThresholdDefaultIsRcclsFourKiBNotUpstreams16KiB) {
+  int64_t seen = -1;
+  g_loadParam = [&seen](const char* env, int64_t deft) {
+    if (std::strcmp(env, "P2P_LL_THRESHOLD") == 0) seen = deft;
+    return deft;
+  };
+  EXPECT_EQ(4096, ncclParamP2pLLThreshold());
+  EXPECT_EQ(4096, seen) << "the compile-time default the param was declared with";
+}

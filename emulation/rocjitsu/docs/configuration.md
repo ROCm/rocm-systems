@@ -518,15 +518,29 @@ FTZ/DAZ disabled, and exceptions masked. rj-arith never explicitly changes host 
 controls. In local mode, the executable must satisfy this precondition too: linking with
 `-ffast-math` can enable FTZ/DAZ before emulation starts. Arithmetic may set host sticky
 exception flags. Nondefault host controls are outside the contract in every semantics
-mode. `RJ_FORCE_SCALAR`
-selects rj-arith's baseline CPU path; the test override also applies to existing CUs.
-It does not change semantics.
+mode.
 
 Scalar F16/F32 add, subtract, multiply, FMAC and the rounding conversions follow the
 MODE rounding field of their destination format (MODE[1:0] for FP32, MODE[3:2] for FP16).
 For example, under guest rounding toward +infinity `S_CVT_F32_I32 0x01000001` produces
 `0x4b800001`, as on gfx1201, with strict numerical semantics.
 
+
+### Host CPU level
+
+Omit `host_cpu_level` to detect the host CPU and operating system capabilities.
+An explicit top-level setting selects the named CPU level for both rj-array and
+rj-arith in this simulation. Supported names are `scalar`, `x86-64-v3`,
+`x86-64-v4`, and `x86-64-zen4`. A name bypasses detection: select a level
+the host supports. Guest arithmetic semantics are independent.
+
+When `dbt_guest.simulator_config` references a separate JSON file, the guest
+configuration sets the host CPU level for translation and the referenced file
+sets it for VM execution. Set `host_cpu_level` in both files to pin both stages.
+
+Checkpoint restore detects the CPU level on the restoring host. A checkpoint
+from a `scalar` simulation can therefore use SIMD when replayed on the same
+machine. `rj_vm_restore_checkpoint()` offers no CPU-level override.
 
 ### Memory wait diagnostics
 

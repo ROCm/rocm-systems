@@ -78,7 +78,10 @@ replies, pass them as claims to check, not as verified facts; name who made a
 decision rather than calling it settled. Review the whole PR (`gh pr diff <N>`,
 or `origin/develop...HEAD` after `git fetch origin`), not only the newest
 commits: a develop merge into the branch, by the author or a bot, changes the
-code and the CHANGELOG sections under it.
+code and the CHANGELOG sections under it. Name the commits no earlier
+review has seen (each review's `commit_id` against `git log --first-parent`;
+the maintainer's A1) and give them to every subagent as the part to read
+first: a co-author's push and the author's answers to comments are new code.
 
 **Comprehensive reviews (default — includes rebuttal):**
 1. Dispatch `amdsmi-review-build` + `amdsmi-review-style` + CI evidence gathering in one batch (parallel). Style has no build dependency. If PR review, fetch CI run data via `gh` and compare against `develop` baseline.
