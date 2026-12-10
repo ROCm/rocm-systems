@@ -86,7 +86,8 @@ struct AdditionalRegisterUse {
 /// out of each instruction's def/use before the transfer function runs.
 struct BlockLiveness {
   // Align hot worklist fields without padding every RegisterSet in maps or events.
-  // This costs 32 bytes per block and avoids split AVX2 loads in repeated updates.
+  // This costs 32 bytes per block and keeps aligned 32-byte loads inside one cache line during
+  // repeated updates.
   alignas(32) RegisterSet live_in;
   alignas(32) RegisterSet live_out;
   alignas(32) RegisterSet gen;
@@ -269,7 +270,8 @@ public:
   LivenessAnalysis(KernelBlockScope blocks, uint8_t wave_size,
                    std::unique_ptr<ExecMaskAnalysis> exec = nullptr,
                    LivenessAnalysisOptions options = {},
-                   std::span<const ScopedCfgEdge> extra_edges = {});
+                   std::span<const ScopedCfgEdge> extra_edges = {},
+                   uint64_t cpu_flags = resolve_host_cpu_flags());
   ~LivenessAnalysis();
 
   LivenessAnalysis(const LivenessAnalysis &) = delete;
@@ -435,6 +437,7 @@ private:
                std::span<const Instruction *const> live_before_instructions,
                std::span<const ScopedCfgEdge> extra_edges) const;
 
+  uint64_t cpu_flags_ = 0;
   bool available_ = true;
   mutable bool analyzed_ = false;
   bool exec_masked_defs_kill_ = false;

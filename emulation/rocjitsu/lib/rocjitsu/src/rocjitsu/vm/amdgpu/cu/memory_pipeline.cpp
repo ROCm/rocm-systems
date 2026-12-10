@@ -1381,8 +1381,9 @@ BufferElementChunk buffer_element_chunk(const VectorMemState &d, unsigned lane, 
           std::min(remaining, unit - logical % unit)};
 }
 
-void append_translated_requests(VectorMemState &d, uint64_t lane_mask, bool swizzled,
-                                MemoryTransactionPolicy transactions, bool split_pages = false) {
+void append_translated_requests(uint64_t cpu_flags, VectorMemState &d, uint64_t lane_mask,
+                                bool swizzled, MemoryTransactionPolicy transactions,
+                                bool split_pages = false) {
   const uint32_t stride = d.num_elems * d.elem_size;
   auto append = [&](uint64_t address, uint32_t data_offset, uint32_t size) {
     // Preserve transport batching for the compatibility/default model. A
@@ -1452,8 +1453,8 @@ void append_translated_requests(VectorMemState &d, uint64_t lane_mask, bool swiz
 
   if (!all_elements_use_lane_mask(d.element_lane_masks.view(), lane_mask, d.num_elems)) {
     const uint64_t full_lane_mask = fully_valid_lane_mask(d.element_lane_masks.view(), lane_mask);
-    for_each_coalesced_lane_run(d.per_lane_addr.data(), full_lane_mask, d.wf_size, stride,
-                                transactions, append_run);
+    for_each_coalesced_lane_run(cpu_flags, d.per_lane_addr.data(), full_lane_mask, d.wf_size,
+                                stride, transactions, append_run);
     for (uint32_t elem = 0; elem < d.num_elems; ++elem) {
       uint64_t mask = d.element_lane_masks[elem] & lane_mask & ~full_lane_mask;
       while (mask) {
@@ -1466,8 +1467,8 @@ void append_translated_requests(VectorMemState &d, uint64_t lane_mask, bool swiz
     return;
   }
 
-  for_each_coalesced_lane_run(d.per_lane_addr.data(), lane_mask, d.wf_size, stride, transactions,
-                              append_run);
+  for_each_coalesced_lane_run(cpu_flags, d.per_lane_addr.data(), lane_mask, d.wf_size, stride,
+                              transactions, append_run);
 }
 
 VmAccessOutcome
@@ -1979,8 +1980,8 @@ DsAddressWindow ds_address_window(const VectorMemState &data, const Wavefront &w
 }
 
 // Find a lane-ordered transfer that fits in the current workgroup window.
-unsigned contiguous_ds_lanes(const uint64_t *addresses, uint64_t active, uint32_t stride,
-                             uint64_t available) {
+unsigned contiguous_ds_lanes(uint64_t cpu_flags, const uint64_t *addresses, uint64_t active,
+                             uint32_t stride, uint64_t available) {
   constexpr unsigned minimum = 8;
   if (stride == 0 || (active & 0xff) != 0xff || addresses[1] != addresses[0] + stride ||
       addresses[minimum - 1] != addresses[0] + uint64_t{minimum - 1} * stride) {
@@ -1993,14 +1994,15 @@ unsigned contiguous_ds_lanes(const uint64_t *addresses, uint64_t active, uint32_
   if (count < minimum) {
     return 1;
   }
-  const unsigned prefix = rj_array_strided_prefix_u64(host_cpu_flags(), addresses, count, stride);
+  const unsigned prefix = rj_array_strided_prefix_u64(cpu_flags, addresses, count, stride);
   return prefix < minimum ? 1 : std::bit_floor(prefix);
 }
 
 } // namespace
 
-bool Lds::try_dense_transfer(std::span<const uint64_t> addresses, uint32_t bytes_per_lane,
-                             uint64_t base, uint64_t end, uint8_t *dst, const uint8_t *src) {
+bool Lds::try_dense_transfer(uint64_t cpu_flags, std::span<const uint64_t> addresses,
+                             uint32_t bytes_per_lane, uint64_t base, uint64_t end, uint8_t *dst,
+                             const uint8_t *src) {
   assert(addresses.size() == 32 || addresses.size() == 64);
   assert((dst != nullptr) != (src != nullptr));
   end = std::min<uint64_t>(end, data_.size());
@@ -2013,7 +2015,8 @@ bool Lds::try_dense_transfer(std::span<const uint64_t> addresses, uint32_t bytes
   const uint64_t active = addresses.size() == 32 ? UINT32_MAX : UINT64_MAX;
   if (addresses.back() == first + bytes - bytes_per_lane && first >= base && first < end &&
       bytes <= end - first &&
-      contiguous_ds_lanes(addresses.data(), active, bytes_per_lane, bytes) == addresses.size()) {
+      contiguous_ds_lanes(cpu_flags, addresses.data(), active, bytes_per_lane, bytes) ==
+          addresses.size()) {
     if (dst) {
       std::memcpy(dst, data_.data() + first, bytes);
     } else {
@@ -2092,7 +2095,8 @@ void execute_lds_access(VectorMemState &d, Wavefront &wf, Lds &lds,
   const bool ordinary = d.atomic_op == AtomicOp::NONE && granule != 0;
   if (ordinary && native_ds && !rejected && (lane_mask == UINT32_MAX || lane_mask == UINT64_MAX) &&
       window.end <= UINT32_MAX && bytes_per_lane &&
-      lds.try_dense_transfer(std::span(addresses).first(std::popcount(lane_mask)), bytes_per_lane,
+      lds.try_dense_transfer(wf.cu().host_cpu_flags(),
+                             std::span(addresses).first(std::popcount(lane_mask)), bytes_per_lane,
                              window.base, window.end, d.is_load ? response_data.data() : nullptr,
                              d.is_load ? nullptr : store_data.data())) {
     return;
@@ -2115,8 +2119,8 @@ void execute_lds_access(VectorMemState &d, Wavefront &wf, Lds &lds,
     uint32_t bytes = bytes_per_lane;
     const uint32_t offset = lane * bytes_per_lane;
     if (native_ds && window.end <= UINT32_MAX) {
-      const unsigned count = contiguous_ds_lanes(addresses.data() + lane, active, bytes_per_lane,
-                                                 window.end - address);
+      const unsigned count = contiguous_ds_lanes(wf.cu().host_cpu_flags(), addresses.data() + lane,
+                                                 active, bytes_per_lane, window.end - address);
       if (count > 1) {
         bytes *= count;
         lanes &= ~((UINT64_MAX >> (64 - count)) << lane);
@@ -2522,12 +2526,13 @@ VmAccessOutcome GlobalMemPipeline::initiate_texel_access(VectorMemState &d, Wave
       }
     } else if (d.translated.requests.empty()) {
       if (swizzled_lanes) {
-        append_translated_requests(d, swizzled_lanes, true, l1_->transaction_policy(),
+        append_translated_requests(wf.cu().host_cpu_flags(), d, swizzled_lanes, true,
+                                   l1_->transaction_policy(),
                                    /*split_pages=*/true);
       }
       if (request_lanes & ~swizzled_lanes) {
-        append_translated_requests(d, request_lanes & ~swizzled_lanes, false,
-                                   l1_->transaction_policy(),
+        append_translated_requests(wf.cu().host_cpu_flags(), d, request_lanes & ~swizzled_lanes,
+                                   false, l1_->transaction_policy(),
                                    /*split_pages=*/true);
       }
       for (auto &request : d.translated.requests) {
@@ -2568,11 +2573,12 @@ VmAccessOutcome GlobalMemPipeline::initiate_texel_access(VectorMemState &d, Wave
     } else {
       assert(d.translated.requests.empty());
       if (swizzled_lanes) {
-        append_translated_requests(d, swizzled_lanes, true, l1_->transaction_policy());
+        append_translated_requests(wf.cu().host_cpu_flags(), d, swizzled_lanes, true,
+                                   l1_->transaction_policy());
       }
       if (request_lanes & ~swizzled_lanes) {
-        append_translated_requests(d, request_lanes & ~swizzled_lanes, false,
-                                   l1_->transaction_policy());
+        append_translated_requests(wf.cu().host_cpu_flags(), d, request_lanes & ~swizzled_lanes,
+                                   false, l1_->transaction_policy());
       }
       spans.reserve(d.translated.requests.size());
       for (const auto &request : d.translated.requests) {
@@ -2602,10 +2608,12 @@ VmAccessOutcome GlobalMemPipeline::initiate_texel_access(VectorMemState &d, Wave
     }
     if (d.translated.requests.empty() && d.translated.request_index == 0) {
       if (swizzled_lanes) {
-        append_translated_requests(d, swizzled_lanes, true, l1_->transaction_policy());
+        append_translated_requests(wf.cu().host_cpu_flags(), d, swizzled_lanes, true,
+                                   l1_->transaction_policy());
       }
       if (plain_lanes) {
-        append_translated_requests(d, plain_lanes, false, l1_->transaction_policy());
+        append_translated_requests(wf.cu().host_cpu_flags(), d, plain_lanes, false,
+                                   l1_->transaction_policy());
       }
     }
     return execute_translated_transfer(d, wf.process_id(), peer_cache_read_handler_, l1_,

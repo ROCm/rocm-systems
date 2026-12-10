@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /// @file host_target.h
-/// @brief Compile-time host capabilities and SIMD backend selection.
+/// @brief Compile-time host architecture, code-model and builtin predicates.
 
 #pragma once
 

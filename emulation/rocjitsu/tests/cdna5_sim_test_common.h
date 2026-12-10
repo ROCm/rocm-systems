@@ -25,7 +25,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vop2.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vop3.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vop3p.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/target_registry.h"
@@ -43,8 +43,6 @@
 #include "rocjitsu/vm/plugins/lds_barrier_arrival_observation.h"
 #include "rocjitsu/vm/soc.h"
 #include "util/except.h"
-#include "util/simd_control.h"
-#include "util/simd_test_hooks.h"
 
 #include "simdojo/sim/simulation.h"
 

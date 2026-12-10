@@ -423,6 +423,8 @@ table SimulationConfig {
   profile_aliases: [string];
   // Appended to preserve the field IDs shared with checkpoints.
   statistics: StatisticsConfig;
+  // Optional trusted host dispatch level. Omission detects CPU and OS capabilities.
+  host_cpu_level: string;
 }
 
 root_type SimulationConfig;

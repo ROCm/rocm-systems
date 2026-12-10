@@ -27,7 +27,6 @@
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "util/simd_test_hooks.h"
 #include <algorithm>
 #include <iterator>
 
@@ -37,20 +36,16 @@
 #include <bit>
 #include <cstdint>
 #include <memory>
-#include <tuple>
 
 namespace rocjitsu {
 namespace {
-class NumericEncodingRegression
-    : public testing::TestWithParam<std::tuple<rocjitsu::IsaFamily, bool>> {
+class NumericEncodingRegression : public testing::TestWithParam<rocjitsu::IsaFamily> {
 protected:
   void SetUp() override {
-    saved_scalar_ = util::force_scalar();
-    util::set_force_scalar_for_testing(std::get<1>(GetParam()));
     amdgpu::ComputeUnitCore::Config config{};
     // Keep bitwise and FP-status checks independent of the application default.
     config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
-    config.arch = std::get<0>(GetParam());
+    config.arch = GetParam();
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
     config.vgprs_per_wf = 256;
@@ -67,7 +62,6 @@ protected:
     if (wave_) {
       wave_->halt();
     }
-    util::set_force_scalar_for_testing(saved_scalar_);
   }
 
   void put(unsigned reg, uint32_t value) {
@@ -100,7 +94,6 @@ protected:
             256u | (257u << 9) | (258u << 18) | (omod << 27)};
   }
 
-  bool saved_scalar_ = false;
   amdgpu::GpuMemory memory_{"numeric_memory"};
   amdgpu::L2Cache cache_{"numeric_cache"};
   std::unique_ptr<amdgpu::ComputeUnitCore> cu_;
@@ -111,13 +104,11 @@ protected:
 class LiteralMadGenerationTest : public NumericEncodingRegression {};
 
 INSTANTIATE_TEST_SUITE_P(Gfx90aAndGfx942, LiteralMadGenerationTest,
-                         testing::Combine(testing::Values(rocjitsu::IsaFamily::Cdna2,
-                                                          rocjitsu::IsaFamily::Cdna3),
-                                          testing::Bool()));
+                         testing::Values(rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3));
 
 TEST_P(LiteralMadGenerationTest, SameOpcodeRoundsDifferentlyAfterCancellation) {
   // (1 + 2^-23) * (1 - 2^-23) - 1 is zero with a rounded product, or -2^-46 fused.
-  const uint32_t expected = std::get<0>(GetParam()) == rocjitsu::IsaFamily::Cdna2 ? 0 : 0xa8800000;
+  const uint32_t expected = GetParam() == rocjitsu::IsaFamily::Cdna2 ? 0 : 0xa8800000;
   wave_->set_mode_raw(0xf0);
   wave_->set_exec(0x8000000000000001ULL);
   put(0, 0x3f800001);
@@ -137,16 +128,13 @@ protected:
 };
 
 INSTANTIATE_TEST_SUITE_P(Gfx90aGfx942AndGfx950, CdnaVectorRegression,
-                         testing::Combine(testing::Values(rocjitsu::IsaFamily::Cdna2,
-                                                          rocjitsu::IsaFamily::Cdna3,
-                                                          rocjitsu::IsaFamily::Cdna4),
-                                          testing::Bool()));
+                         testing::Values(rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3,
+                                         rocjitsu::IsaFamily::Cdna4));
 
 class Cdna2VectorRegression : public CdnaVectorRegression {};
 
 INSTANTIATE_TEST_SUITE_P(Gfx90a, Cdna2VectorRegression,
-                         testing::Combine(testing::Values(rocjitsu::IsaFamily::Cdna2),
-                                          testing::Bool()));
+                         testing::Values(rocjitsu::IsaFamily::Cdna2));
 
 TEST_P(Cdna2VectorRegression, IndexedDestinationsCannotCrossIntoAccumulators) {
   const auto read = [&](unsigned reg) {
@@ -409,7 +397,7 @@ TEST_P(LegacyMathRegression, LegacyMathDecodesAndExecutesBothForms) {
 
 // The same truth table uses a full-word destination on gfx950, but a half write on gfx1250.
 TEST_P(NumericEncodingRegression, Bitop3TruthTableAndHalfPublication) {
-  const bool is_cdna5 = std::get<0>(GetParam()) == rocjitsu::IsaFamily::Cdna5;
+  const bool is_cdna5 = GetParam() == rocjitsu::IsaFamily::Cdna5;
   constexpr uint32_t a = 0x1234abcdU, b = 0xff00aa55U, c = 0x55558888U;
   put(0, a);
   put(1, b);
@@ -449,7 +437,7 @@ TEST_P(NumericEncodingRegression, Bitop3TruthTableAndHalfPublication) {
 }
 
 TEST_P(NumericEncodingRegression, PrngUsesFeedbackAndExecMask) {
-  const bool is_cdna5 = std::get<0>(GetParam()) == rocjitsu::IsaFamily::Cdna5;
+  const bool is_cdna5 = GetParam() == rocjitsu::IsaFamily::Cdna5;
   constexpr std::array<std::array<uint32_t, 2>, 4> cases{{
       {0, 0},
       {1, 2},
@@ -504,29 +492,23 @@ TEST_P(NumericEncodingRegression, PrngUsesFeedbackAndExecMask) {
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    Legacy, LegacyMathRegression,
-    testing::Combine(testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
-                                     rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4),
-                     testing::Bool()));
+INSTANTIATE_TEST_SUITE_P(Legacy, LegacyMathRegression,
+                         testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
+                                         rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4));
 
 INSTANTIATE_TEST_SUITE_P(Cdna, NumericEncodingRegression,
-                         testing::Combine(testing::Values(rocjitsu::IsaFamily::Cdna4,
-                                                          rocjitsu::IsaFamily::Cdna5),
-                                          testing::Bool()));
+                         testing::Values(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5));
 
 // Packed FMA and accumulator encodings share arithmetic but differ in operand and OMOD controls.
 class OlderPackedFma : public NumericEncodingRegression {};
 
-INSTANTIATE_TEST_SUITE_P(
-    OlderProfiles, OlderPackedFma,
-    testing::Combine(testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
-                                     rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
-                                     rocjitsu::IsaFamily::Rdna3_5),
-                     testing::Bool()));
+INSTANTIATE_TEST_SUITE_P(OlderProfiles, OlderPackedFma,
+                         testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
+                                         rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
+                                         rocjitsu::IsaFamily::Rdna3_5));
 
 TEST_P(OlderPackedFma, ArithmeticAndOperandControls) {
-  const auto arch = std::get<0>(GetParam());
+  const auto arch = GetParam();
   const bool cdna = arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna2;
   for (unsigned width : {32U, 64U}) {
     if (cdna && width == 32) {
@@ -583,7 +565,7 @@ TEST_P(OlderPackedFma, ArithmeticAndOperandControls) {
 
 TEST_P(OlderPackedFma, StrictQualificationAndEmptyExec) {
   using amdgpu::ArithmeticSemantics;
-  const auto arch = std::get<0>(GetParam());
+  const auto arch = GetParam();
   const bool cdna = arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna2;
   for (auto semantics :
        {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
@@ -605,10 +587,9 @@ TEST_P(OlderPackedFma, StrictQualificationAndEmptyExec) {
                        : std::array<uint32_t, 2>{(cdna ? 0xd38e4004U : 0xcc0e4004U), 0x1c0a0300};
         std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
         ASSERT_NE(instruction, nullptr);
-        const bool reject =
-            exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
-                          (arch != rocjitsu::IsaFamily::Rdna3_5 &&
-                           semantics == ArithmeticSemantics::BitExactStrict));
+        const bool reject = exec_mask && cdna &&
+                            (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
+                             semantics == ArithmeticSemantics::BitExactStrict);
         EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
         EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),
                   exec_mask && !reject ? 0x42004200U : 0x3c003c00U);
@@ -635,10 +616,8 @@ TEST_P(LegacyMathRegression, MixedHalfIntermediateGuestRounding) {
 class OlderRadeonMixed : public NumericEncodingRegression {};
 
 INSTANTIATE_TEST_SUITE_P(OlderProfiles, OlderRadeonMixed,
-                         testing::Combine(testing::Values(rocjitsu::IsaFamily::Rdna1,
-                                                          rocjitsu::IsaFamily::Rdna2,
-                                                          rocjitsu::IsaFamily::Rdna3_5),
-                                          testing::Bool()));
+                         testing::Values(rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
+                                         rocjitsu::IsaFamily::Rdna3_5));
 
 TEST_P(OlderRadeonMixed, ArithmeticAndSourceFormats) {
   for (unsigned width : {32U, 64U}) {
@@ -670,7 +649,7 @@ TEST_P(OlderRadeonMixed, ArithmeticAndSourceFormats) {
         }
       }
       // Older gfx10 retains preserve_half_denormals=true; gfx1150 honors guest MODE like gfx1100.
-      const bool preserves_half_denorms = std::get<0>(GetParam()) != rocjitsu::IsaFamily::Rdna3_5;
+      const bool preserves_half_denorms = GetParam() != rocjitsu::IsaFamily::Rdna3_5;
       put(0, 1);
       put(1, 0x4b800000); // 2^24 times the smallest half gives one.
       put(2, 0);
@@ -696,7 +675,7 @@ TEST_P(OlderRadeonMixed, ArithmeticAndSourceFormats) {
 
 TEST_P(OlderRadeonMixed, StrictQualificationAndEmptyExec) {
   using amdgpu::ArithmeticSemantics;
-  const auto arch = std::get<0>(GetParam());
+  const auto arch = GetParam();
   for (auto semantics :
        {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
         ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
@@ -728,9 +707,7 @@ TEST_P(OlderRadeonMixed, StrictQualificationAndEmptyExec) {
 // gfx90a MAD MIX retains an FP32 intermediate before optional half narrowing.
 class Cdna2Mixed : public NumericEncodingRegression {};
 
-INSTANTIATE_TEST_SUITE_P(Gfx90a, Cdna2Mixed,
-                         testing::Combine(testing::Values(rocjitsu::IsaFamily::Cdna2),
-                                          testing::Bool()));
+INSTANTIATE_TEST_SUITE_P(Gfx90a, Cdna2Mixed, testing::Values(rocjitsu::IsaFamily::Cdna2));
 
 TEST_P(Cdna2Mixed, ArithmeticAndPreservedStorage) {
   wave_->set_exec(0x8000000000000001ULL);
@@ -801,9 +778,7 @@ TEST_P(Cdna2Mixed, SemanticsAndEmptyExec) {
 // gfx908 MIX rounds to guest FP32 before independently rounded half output.
 class Cdna1Mixed : public NumericEncodingRegression {};
 
-INSTANTIATE_TEST_SUITE_P(Gfx908, Cdna1Mixed,
-                         testing::Combine(testing::Values(rocjitsu::IsaFamily::Cdna1),
-                                          testing::Bool()));
+INSTANTIATE_TEST_SUITE_P(Gfx908, Cdna1Mixed, testing::Values(rocjitsu::IsaFamily::Cdna1));
 
 TEST_P(Cdna1Mixed, ArithmeticAndPreservedStorage) {
   wave_->set_exec(0x8000000000000001ULL);
@@ -892,12 +867,10 @@ TEST_P(Cdna1Mixed, SemanticsAndEmptyExec) {
 
 class Rdna2NumericEncoding : public NumericEncodingRegression {};
 
-INSTANTIATE_TEST_SUITE_P(Rdna2, Rdna2NumericEncoding,
-                         testing::Combine(testing::Values(rocjitsu::IsaFamily::Rdna2),
-                                          testing::Bool()));
+INSTANTIATE_TEST_SUITE_P(Rdna2, Rdna2NumericEncoding, testing::Values(rocjitsu::IsaFamily::Rdna2));
 
 TEST_P(LegacyMathRegression, UnsignedHalfwordProductClampFollowsTheVop3AndSdwaPolicy) {
-  const bool saturates = std::get<0>(GetParam()) == rocjitsu::IsaFamily::Cdna3;
+  const bool saturates = GetParam() == rocjitsu::IsaFamily::Cdna3;
   put(0, 0xffff);
   put(1, 32);
   for (const uint32_t clamp : {0u, 1u}) {
@@ -934,8 +907,8 @@ TEST_P(Rdna2NumericEncoding, LegacyFmaAndSdwaRounding) {
   wave_->set_mode_raw(0);
   put(0, 0x7bff);
   put(1, 0x7bff);
-  // v_add_f16_sdwa div:2 dst_sel:WORD_0 dst_unused:UNUSED_PAD
-  check({0x640802f9, 0x0404c400}, 0x7bff);
+  // v_add_f16_sdwa div:2 dst_sel:WORD_0 dst_unused:UNUSED_PAD; GFX10 rounds before OMOD.
+  check({0x640802f9, 0x0404c400}, 0x7c00);
 }
 
 TEST_P(Rdna2NumericEncoding, HalfOverflowFollowsGuestRoundingBeforeSaturation) {
@@ -955,6 +928,7 @@ TEST_P(Rdna2NumericEncoding, HalfOverflowFollowsGuestRoundingBeforeSaturation) {
   };
   for (uint32_t width : {32u, 64u}) {
     wave_->halt();
+    cu_->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
     wave_ = cu_->dispatch_wf(0, 0, 106, 256, width);
     ASSERT_NE(wave_, nullptr);
     wave_->set_exec(uint64_t{1} << (width - 1));
@@ -967,18 +941,25 @@ TEST_P(Rdna2NumericEncoding, HalfOverflowFollowsGuestRoundingBeforeSaturation) {
           const bool overflow =
               (negative ? c.negative_overflow : c.positive_overflow) & (1u << mode);
           const bool infinity = overflow && (mode == 0 || mode == (negative ? 2u : 1u));
+          const uint32_t flags = (overflow ? 1u << 3 : 0u) | (c.addend ? 1u << 5 : 0u);
           for (bool saturate : {false, true}) {
-            wave_->set_mode_raw((mode << 2) | (saturate ? amdgpu::Wavefront::FP16_OVFL_BIT : 0u));
-            const uint16_t raw = sign | (infinity && !saturate ? 0x7c00 : 0x7bff);
-            SCOPED_TRACE(testing::Message()
-                         << "width=" << width << " round=" << mode << " negative=" << negative
-                         << " addend=" << c.addend << " saturate=" << saturate);
-            wave_->set_trapsts(0);
-            check({0x64080300, 0}, 0xdead0000u | raw); // v_add_f16_e32 v4,v0,v1
-            EXPECT_EQ(wave_->trapsts(), 0u);
-            wave_->set_trapsts(0);
-            check({0xd5328004, 0x02020300}, 0xdead0000u | (negative ? 0u : 0x3c00u)); // e64 clamp
-            EXPECT_EQ(wave_->trapsts(), 0u);
+            for (uint32_t dx10 : {0u, 1u << 8}) {
+              wave_->set_mode_raw((mode << 2) | dx10 |
+                                  (saturate ? amdgpu::Wavefront::FP16_OVFL_BIT : 0u));
+              const uint16_t raw = sign | (infinity && !saturate ? 0x7c00 : 0x7bff);
+              SCOPED_TRACE(testing::Message() << "width=" << width << " round=" << mode
+                                              << " negative=" << negative << " addend=" << c.addend
+                                              << " saturate=" << saturate << " dx10=" << dx10);
+              for (uint32_t seed : {0u, 0x40u}) {
+                wave_->set_trapsts(seed);
+                check({0x64080300, 0}, 0xdead0000u | raw); // v_add_f16_e32 v4,v0,v1
+                EXPECT_EQ(wave_->trapsts(), seed | (dx10 ? 0u : flags));
+                // gfx1036 d5328004:02020300 clamps the result and preserves both status seeds.
+                wave_->set_trapsts(seed);
+                check({0xd5328004, 0x02020300}, 0xdead0000u | (negative ? 0u : 0x3c00u));
+                EXPECT_EQ(wave_->trapsts(), seed);
+              }
+            }
           }
         }
       }
@@ -1065,15 +1046,13 @@ TEST_P(Cdna2VectorRegression, HalfMadGuestModesAndMaskedWrites) {
 // Exercise the migrated fused forms; gfx90a MAD/MAC deliberately stays separate.
 class OlderHalfFma : public NumericEncodingRegression {};
 
-INSTANTIATE_TEST_SUITE_P(
-    OlderProfiles, OlderHalfFma,
-    testing::Combine(testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
-                                     rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
-                                     rocjitsu::IsaFamily::Rdna3_5),
-                     testing::Bool()));
+INSTANTIATE_TEST_SUITE_P(OlderProfiles, OlderHalfFma,
+                         testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
+                                         rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
+                                         rocjitsu::IsaFamily::Rdna3_5));
 
 TEST_P(OlderHalfFma, FusedFormsGuestRoundingAndHalfWrites) {
-  const auto arch = std::get<0>(GetParam());
+  const auto arch = GetParam();
   const bool cdna = arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna2;
   const bool gfx1150 = arch == rocjitsu::IsaFamily::Rdna3_5;
   const uint32_t prefix = cdna ? 0xd0000000U : 0xd4000000U;
@@ -1111,6 +1090,10 @@ TEST_P(OlderHalfFma, FusedFormsGuestRoundingAndHalfWrites) {
       continue;
     }
     wave_->halt();
+    // CDNA native FMA has no qualified status model; Radeon forms report in mode 3.
+    cu_->restore_arithmetic_policy({cdna
+                                        ? amdgpu::ArithmeticSemantics::BitExactBestEffort
+                                        : amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
     wave_ = cu_->dispatch_wf(0, 0, 106, 256, width);
     ASSERT_NE(wave_, nullptr);
     wave_->set_exec(1ULL | (1ULL << (width - 1)));
@@ -1124,7 +1107,7 @@ TEST_P(OlderHalfFma, FusedFormsGuestRoundingAndHalfWrites) {
         check(form.words,
               (form.clears_high ? 0 : 0xdead0000U) | (rounding == 1 ? 0x3c01U : 0x3c00U),
               form.initial);
-        EXPECT_EQ(wave_->trapsts(), 0x100U);
+        EXPECT_EQ(wave_->trapsts(), cdna ? 0x100U : 0x122U);
       }
     }
     // A tiny negative addend moves an exact midpoint down; FP32 MAD loses it.
@@ -1159,7 +1142,7 @@ TEST_P(OlderHalfFma, FusedFormsGuestRoundingAndHalfWrites) {
 
 // Qualification depends on active EXEC, rather than whether DPP permits stores.
 TEST_P(OlderHalfFma, QualificationAndInactiveExec) {
-  const auto arch = std::get<0>(GetParam());
+  const auto arch = GetParam();
   const bool cdna = arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna2;
   const uint32_t prefix = cdna ? 0xd0000000U : 0xd4000000U;
   const uint32_t fma_opcode = cdna ? 518 : arch == rocjitsu::IsaFamily::Rdna3_5 ? 584 : 843;
@@ -1175,9 +1158,8 @@ TEST_P(OlderHalfFma, QualificationAndInactiveExec) {
     put(0, 0x3c00);
     put(1, 0x3c00);
     put(2, 0x3c00);
-    const bool strict =
-        semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
-        (arch != rocjitsu::IsaFamily::Rdna3_5 && semantics == ArithmeticSemantics::BitExactStrict);
+    const bool strict = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
+                        semantics == ArithmeticSemantics::BitExactStrict;
     for (bool suppressed : {false, true}) {
       if (cdna && suppressed) {
         continue; // These CDNA native VOP3 forms have no DPP encoding.
@@ -1194,7 +1176,7 @@ TEST_P(OlderHalfFma, QualificationAndInactiveExec) {
         put(4, 0xdeadbeef);
         std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
         ASSERT_NE(instruction, nullptr);
-        const bool rejected = strict && exec_mask;
+        const bool rejected = cdna && strict && exec_mask;
         EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), rejected);
         EXPECT_EQ(cu_->read_vgpr(wave_->vgpr_alloc().base + 4, 0),
                   exec_mask && !rejected && !suppressed ? 0xdead4000U : 0xdeadbeefU);
@@ -1208,7 +1190,7 @@ class OlderIntegerDotRegression : public NumericEncodingRegression {
 protected:
   // Encode DOT4 with D aliased to C and ordinary source-half packing.
   std::array<uint32_t, 2> packed(bool unsigned_inputs, bool clamp) {
-    const auto arch = std::get<0>(GetParam());
+    const auto arch = GetParam();
     if (arch == rocjitsu::IsaFamily::Cdna1) {
       return cdna1::build_vop3p(unsigned_inputs ? cdna1::kVDot4U32U8Vop3p : cdna1::kVDot4I32I8Vop3p,
                                 {.vdst = 4,
@@ -1249,11 +1231,9 @@ protected:
   }
 };
 
-INSTANTIATE_TEST_SUITE_P(
-    Older, OlderIntegerDotRegression,
-    testing::Combine(testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
-                                     rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3_5),
-                     testing::Bool()));
+INSTANTIATE_TEST_SUITE_P(Older, OlderIntegerDotRegression,
+                         testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
+                                         rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3_5));
 
 TEST_P(OlderIntegerDotRegression, SignedAndUnsignedSaturationWithAliasedAccumulator) {
   wave_->set_exec(1ULL | (1ULL << (wave_->wf_size() - 1)));
@@ -1274,13 +1254,11 @@ TEST_P(OlderIntegerDotRegression, SignedAndUnsignedSaturationWithAliasedAccumula
 class OlderAccumulatingIntegerDotRegression : public NumericEncodingRegression {};
 
 INSTANTIATE_TEST_SUITE_P(Older, OlderAccumulatingIntegerDotRegression,
-                         testing::Combine(testing::Values(rocjitsu::IsaFamily::Cdna1,
-                                                          rocjitsu::IsaFamily::Cdna2,
-                                                          rocjitsu::IsaFamily::Rdna2),
-                                          testing::Bool()));
+                         testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
+                                         rocjitsu::IsaFamily::Rdna2));
 
 TEST_P(OlderAccumulatingIntegerDotRegression, DotcWrapsTheOldDestination) {
-  const auto arch = std::get<0>(GetParam());
+  const auto arch = GetParam();
   wave_->set_exec(1ULL | (1ULL << (wave_->wf_size() - 1)));
   put(0, 0x80808080);
   put(1, 0x80808080);
@@ -1296,30 +1274,30 @@ TEST_P(OlderAccumulatingIntegerDotRegression, DotcWrapsTheOldDestination) {
 class Gfx10HalfArithmetic : public NumericEncodingRegression {};
 
 INSTANTIATE_TEST_SUITE_P(Gfx10, Gfx10HalfArithmetic,
-                         testing::Combine(testing::Values(rocjitsu::IsaFamily::Rdna1,
-                                                          rocjitsu::IsaFamily::Rdna2),
-                                          testing::Bool()));
+                         testing::Values(rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2));
 
 TEST_P(Gfx10HalfArithmetic, QuietingTininessAndStickyCauses) {
   for (uint32_t width : {32u, 64u}) {
     wave_->halt();
+    cu_->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
     wave_ = cu_->dispatch_wf(0, 0, 106, 256, width);
     ASSERT_NE(wave_, nullptr);
     wave_->set_exec(1ULL | (1ULL << (width - 1)));
+    // Both gfx1010 and gfx1036 preserve the signaling payload with IEEE clear.
     wave_->set_mode_raw(0);
     wave_->set_trapsts(0x100);
     put(0, 0x7c01);
     put(1, 0x3c00);
-    check({0xd5320004, 0x02020300}, 0xdead7e01);
-    EXPECT_EQ(wave_->trapsts(), 0x100u);
+    check({0xd5320004, 0x02020300}, 0xdead7c01);
+    EXPECT_EQ(wave_->trapsts(), 0x101u);
 
-    // The halfway product flushes to zero on the numeric fallback.
+    // Both GPUs flush this halfway product and raise UNDERFLOW and INEXACT.
     wave_->set_mode_raw(1u << 6); // Preserve inputs; flush subnormal outputs.
     wave_->set_trapsts(0x100);
     put(0, 0x0400);
     put(1, 0x3bff);
     check({0xd5350004, 0x02020300}, 0xdead0000);
-    EXPECT_EQ(wave_->trapsts(), 0x100u);
+    EXPECT_EQ(wave_->trapsts(), 0x130u);
   }
 }
 
@@ -1330,7 +1308,7 @@ TEST_P(LegacyMathRegression, HalfAddKeepsTheInheritedScalingOrderAndNaNQuieting)
   put(1, 0x7bff);
   const auto sdwa =
       cdna4::build_vop2(cdna4::kVAddF16Vop2, {.src0 = amdgpu::SRC_SDWA, .vsrc1 = 1, .vdst = 4});
-  const bool cdna4_target = std::get<0>(GetParam()) == rocjitsu::IsaFamily::Cdna4;
+  const bool cdna4_target = GetParam() == rocjitsu::IsaFamily::Cdna4;
   // WORD_0 sources/destination, zero-pad, and divide by two.
   check({sdwa[0], 0x0404c400}, cdna4_target ? 0x7c00 : 0x7bff, 0);
   check(vop3(cdna4::kVAddF16Vop3, 0, 3), cdna4_target ? 0x7c00 : 0x7bff, 0);
@@ -1345,15 +1323,13 @@ TEST_P(LegacyMathRegression, HalfAddKeepsTheInheritedScalingOrderAndNaNQuieting)
 
 class OlderPackedHalf : public NumericEncodingRegression {};
 
-INSTANTIATE_TEST_SUITE_P(
-    OlderProfiles, OlderPackedHalf,
-    testing::Combine(testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
-                                     rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
-                                     rocjitsu::IsaFamily::Rdna3_5),
-                     testing::Bool()));
+INSTANTIATE_TEST_SUITE_P(OlderProfiles, OlderPackedHalf,
+                         testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
+                                         rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
+                                         rocjitsu::IsaFamily::Rdna3_5));
 
 TEST_P(OlderPackedHalf, ArithmeticSelectorsAndAliasing) {
-  const auto arch = std::get<0>(GetParam());
+  const auto arch = GetParam();
   const bool cdna = arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna2;
   const uint32_t prefix = cdna ? 0xd3800000U : 0xcc000000U;
   struct Case {
@@ -1420,10 +1396,9 @@ TEST_P(OlderPackedHalf, ArithmeticSelectorsAndAliasing) {
 
 TEST_P(OlderPackedHalf, StrictQualificationAndEmptyExec) {
   using amdgpu::ArithmeticSemantics;
-  const auto arch = std::get<0>(GetParam());
-  const uint32_t prefix = arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna2
-                              ? 0xd3800000U
-                              : 0xcc000000U;
+  const auto arch = GetParam();
+  const bool cdna = arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna2;
+  const uint32_t prefix = cdna ? 0xd3800000U : 0xcc000000U;
   for (auto semantics :
        {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
         ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
@@ -1440,10 +1415,9 @@ TEST_P(OlderPackedHalf, StrictQualificationAndEmptyExec) {
       std::array<uint32_t, 2> words{prefix | 0x000f0004U, 0x18020300};
       std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
       ASSERT_NE(instruction, nullptr);
-      const bool reject =
-          exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
-                        (std::get<0>(GetParam()) != rocjitsu::IsaFamily::Rdna3_5 &&
-                         semantics == ArithmeticSemantics::BitExactStrict));
+      const bool reject = exec_mask && cdna &&
+                          (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
+                           semantics == ArithmeticSemantics::BitExactStrict);
       EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
       EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),
                 exec_mask && !reject ? 0x42004200U : 0xdeadbeefU);
@@ -1453,12 +1427,10 @@ TEST_P(OlderPackedHalf, StrictQualificationAndEmptyExec) {
 
 class OlderHalfSelection : public NumericEncodingRegression {};
 
-INSTANTIATE_TEST_SUITE_P(
-    OlderProfiles, OlderHalfSelection,
-    testing::Combine(testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
-                                     rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
-                                     rocjitsu::IsaFamily::Rdna3_5),
-                     testing::Bool()));
+INSTANTIATE_TEST_SUITE_P(OlderProfiles, OlderHalfSelection,
+                         testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
+                                         rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
+                                         rocjitsu::IsaFamily::Rdna3_5));
 
 TEST_P(OlderHalfSelection, SelectionAndHalfWrites) {
   struct Target {
@@ -1488,7 +1460,7 @@ TEST_P(OlderHalfSelection, SelectionAndHalfWrites) {
         rdna3_5::kVMax3F16Vop3, rdna3_5::kVMed3F16Vop3, rdna3_5::kVMinmaxF16Vop3,
         rdna3_5::kVMaxminF16Vop3}},
   };
-  const auto arch = std::get<0>(GetParam());
+  const auto arch = GetParam();
   const auto &target = *std::find_if(std::begin(targets), std::end(targets),
                                      [&](const auto &t) { return t.arch == arch; });
   const bool cdna = arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna2;
@@ -1553,7 +1525,7 @@ TEST_P(OlderHalfSelection, SelectionAndHalfWrites) {
 }
 
 TEST_P(OlderHalfSelection, QualificationAndInactiveExec) {
-  const auto arch = std::get<0>(GetParam());
+  const auto arch = GetParam();
   const bool cdna = arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna2;
   const uint32_t opcode = cdna                                 ? cdna1::kVMinF16Vop2
                           : arch == rocjitsu::IsaFamily::Rdna1 ? rdna1::kVMinF16Vop2

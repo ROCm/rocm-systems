@@ -4,6 +4,7 @@
 #include "rocjitsu/code/analysis/waitcheck/stream.h"
 #include "rocjitsu/isa/isa_family.h"
 
+#include "rocjitsu/base/host_cpu.h"
 #include "rocjitsu/code/analysis/control_flow.h"
 #include "rocjitsu/code/analysis/waitcheck/state.h"
 #include "rocjitsu/isa/decoder.h"
@@ -296,6 +297,7 @@ public:
 private:
   rocjitsu::IsaFamily arch_;
   WaitcheckStreamOptions options_;
+  const uint64_t cpu_flags_ = resolve_host_cpu_flags();
   PendingState state_;
   RegisterSet local_ready_;
   WaitcheckStreamReport &report_;
@@ -307,13 +309,13 @@ private:
         std::optional<RegisterRef> reg;
         auto access = WaitcheckAccess::Read;
         if (event.check_uses) {
-          reg = event.regs.first_intersection(effects.uses, &event.old_value_regs);
+          reg = event.regs.first_intersection(effects.uses, &event.old_value_regs, cpu_flags_);
         }
         if (!reg && event.check_defs) {
           // A visible old value can satisfy a read, but an outstanding memory
           // response can still overwrite a newer synchronous definition.
           if (!ordered_waw(event, current, arch_)) {
-            reg = event.regs.first_intersection(effects.defs);
+            reg = event.regs.first_intersection(effects.defs, nullptr, cpu_flags_);
           }
           access = WaitcheckAccess::Write;
         }
