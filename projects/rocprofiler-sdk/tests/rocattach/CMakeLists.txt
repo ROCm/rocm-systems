@@ -56,6 +56,7 @@ target_link_libraries(
 
 add_library(rocattach-minimal-attachment-tool SHARED)
 target_sources(rocattach-minimal-attachment-tool PRIVATE minimal_attachment_tool.cpp)
+target_compile_definitions(rocattach-minimal-attachment-tool PRIVATE __HIP_PLATFORM_AMD__)
 target_link_libraries(
     rocattach-minimal-attachment-tool
     PRIVATE rocprofiler-sdk::rocprofiler-sdk-shared-library
@@ -64,7 +65,7 @@ target_link_libraries(
 add_library(rocattach-minimal-startup-tool SHARED)
 target_sources(rocattach-minimal-startup-tool PRIVATE minimal_attachment_tool.cpp)
 target_compile_definitions(rocattach-minimal-startup-tool
-                           PRIVATE ROCPROFILER_TEST_STARTUP_TOOL=1)
+                           PRIVATE ROCPROFILER_TEST_STARTUP_TOOL=1 __HIP_PLATFORM_AMD__)
 target_link_libraries(
     rocattach-minimal-startup-tool PRIVATE rocprofiler-sdk::rocprofiler-sdk-shared-library
                                            rocprofiler-sdk::tests-build-flags)
