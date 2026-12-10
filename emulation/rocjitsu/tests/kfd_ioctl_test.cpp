@@ -2350,8 +2350,10 @@ struct CuMaskPlacementCase {
   uint32_t xcd;
   uint32_t se;
   uint32_t cu;
-  int wgp = -1;       // First CU of a WGP declared in each shader engine.
-  int split_bit = -1; // A mask whose CUs split a WGP-mode pair.
+  int wgp = -1;          // First CU of a WGP declared in each shader engine.
+  int rejected_bit = -1; // A mask pair that leaves WGP-mode workgroups no CU pair.
+  // Declare CUs wgp and wgp + 1 as two WGPs of one CU each instead.
+  bool single_cu_wgps = false;
 };
 
 void PrintTo(const CuMaskPlacementCase &test, std::ostream *out) {
@@ -2362,7 +2364,7 @@ void PrintTo(const CuMaskPlacementCase &test, std::ostream *out) {
     *out << "Bit" << test.bit;
   }
   if (test.wgp >= 0) {
-    *out << "_Wgp" << test.wgp;
+    *out << (test.single_cu_wgps ? "_SingleCuWgps" : "_Wgp") << test.wgp;
   }
 }
 
@@ -2375,7 +2377,7 @@ protected:
       SetUpWithConfig(path);
       return;
     }
-    // Declare CUs wgp and wgp + 1 of each shader engine as a WGP.
+    // Declare CUs wgp and wgp + 1 of each shader engine as one WGP, or as two.
     std::ifstream input(path);
     std::string json{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
     const size_t name = json.find(R"("cu[0:16]")");
@@ -2389,10 +2391,15 @@ protected:
                        "\"cu[" + std::to_string(first) + ":" + std::to_string(last) + "]\"");
       return declared;
     };
+    const auto declare = [&](const char *wgp_name, int first, int last) {
+      return std::string(R"({"name": ")") + wgp_name + R"(", "type": "wgp", "children": [)" +
+             range(first, last) + "]}";
+    };
     const int wgp = GetParam().wgp;
-    json.replace(begin, end - begin,
-                 range(0, wgp) + R"(, {"name": "wgp0", "type": "wgp", "children": [)" +
-                     range(wgp, wgp + 2) + "]}, " + range(wgp + 2, 16));
+    const std::string wgps = GetParam().single_cu_wgps ? declare("wgp0", wgp, wgp + 1) + ", " +
+                                                             declare("wgp1", wgp + 1, wgp + 2)
+                                                       : declare("wgp0", wgp, wgp + 2);
+    json.replace(begin, end - begin, range(0, wgp) + ", " + wgps + ", " + range(wgp + 2, 16));
     // The shipped links name compute units outside the WGP. Dispatch needs no link.
     const size_t links = json.find(R"("links")");
     ASSERT_NE(links, std::string::npos);
@@ -2471,10 +2478,11 @@ TEST_P(KfdCuMaskPlacementTest, CuMaskSelectsOnlyTheRequestedPhysicalUnits) {
       }
     }
   }
-  if (test.split_bit >= 0) {
-    // Whole mask pairs that split a WGP-mode pair are rejected too.
+  if (test.rejected_bit >= 0) {
+    // Whole mask pairs that split a WGP-mode pair, or select only compute
+    // units without one, are rejected too.
     mask.fill(0);
-    mask[test.split_bit / 32] = 3u << (test.split_bit % 32);
+    mask[test.rejected_bit / 32] = 3u << (test.rejected_bit % 32);
     EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_SET_CU_MASK, &args), -EINVAL);
   }
 
@@ -2528,15 +2536,16 @@ TEST_P(KfdCuMaskPlacementTest, CuMaskSelectsOnlyTheRequestedPhysicalUnits) {
   process->unmap_pages(kKernelAddress, code.size());
 }
 
-INSTANTIATE_TEST_SUITE_P(KfdMasks, KfdCuMaskPlacementTest,
-                         ::testing::Values(CuMaskPlacementCase{"gfx950_mi350x.json", 0, 0, 0, 0},
-                                           CuMaskPlacementCase{"gfx950_mi350x.json", 1, 1, 0, 0},
-                                           CuMaskPlacementCase{"gfx950_mi350x.json", -1, 0, 0, 0},
-                                           CuMaskPlacementCase{"gfx1201_r9700.json", 8, 0, 0, 8},
-                                           CuMaskPlacementCase{"gfx1201_r9700.json", 18, 0, 1, 2},
-                                           CuMaskPlacementCase{"gfx1201_r9700.json", 8, 0, 0, 8, 8},
-                                           CuMaskPlacementCase{"gfx1201_r9700.json", 0, 0, 0, 0, 9,
-                                                               8}));
+INSTANTIATE_TEST_SUITE_P(
+    KfdMasks, KfdCuMaskPlacementTest,
+    ::testing::Values(CuMaskPlacementCase{"gfx950_mi350x.json", 0, 0, 0, 0},
+                      CuMaskPlacementCase{"gfx950_mi350x.json", 1, 1, 0, 0},
+                      CuMaskPlacementCase{"gfx950_mi350x.json", -1, 0, 0, 0},
+                      CuMaskPlacementCase{"gfx1201_r9700.json", 8, 0, 0, 8},
+                      CuMaskPlacementCase{"gfx1201_r9700.json", 18, 0, 1, 2},
+                      CuMaskPlacementCase{"gfx1201_r9700.json", 8, 0, 0, 8, 8},
+                      CuMaskPlacementCase{"gfx1201_r9700.json", 0, 0, 0, 0, 9, 8},
+                      CuMaskPlacementCase{"gfx1201_r9700.json", 0, 0, 0, 0, 8, 8, true}));
 
 TEST_F(KfdIoctlTest, CreateQueueDoesNotReplicateSdmaQueue) {
   const uint32_t num_xcds = soc_->num_xcds();

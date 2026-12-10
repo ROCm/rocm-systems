@@ -8613,19 +8613,31 @@ int SimulatedKfd::set_cu_mask_ioctl(KfdProcess &proc, void *arg) {
   }
   if (rdna) {
     // The mask follows the advertised geometry, but WGP-mode workgroups need
-    // both compute units of an SPI pair. Keep the previous mask on a split.
+    // both compute units of an SPI pair. Keep the previous mask on a split,
+    // and when a device with pairs would keep none of them.
     const auto is_selected = [&](const amdgpu::ComputeUnitCore *cu) {
       return std::ranges::find(*selected, cu) != selected->end();
     };
+    bool device_has_pair = false;
+    bool selects_pair = false;
     for (amdgpu::Xcd *xcd : gpu->soc->xcds()) {
       for (amdgpu::ShaderEngine *shader : xcd->shader_engines()) {
         for (const amdgpu::ComputeUnitCore *cu : shader->compute_units()) {
           const amdgpu::ComputeUnitCore *partner = shader->spi().wgp_partner(cu);
-          if (partner && is_selected(cu) != is_selected(partner)) {
+          if (!partner) {
+            continue;
+          }
+          const bool cu_selected = is_selected(cu);
+          if (cu_selected != is_selected(partner)) {
             return -EINVAL;
           }
+          device_has_pair = true;
+          selects_pair = selects_pair || cu_selected;
         }
       }
+    }
+    if (device_has_pair && !selects_pair && !selected->empty()) {
+      return -EINVAL;
     }
   }
   // Never hold alloc_mutex_ while taking a CP's queue lock.
