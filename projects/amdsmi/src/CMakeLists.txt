@@ -41,6 +41,7 @@ set(SRC_LIST
     "${SRC_DIR}/amd_smi_uuid.cc"
     "${SRC_DIR}/scoped_fd.cc"
     "${SRC_DIR}/fdinfo.cc"
+    "${SRC_DIR}/amd_smi_self_fdinfo.cc"
     "${CMN_SRC_LIST}"
     "${NIC_SOURCES}"
 )
@@ -474,6 +475,8 @@ install(
 set(INSTALL_IMPL_HEADERS ${IMPL_HEADERS})
 list(FILTER INSTALL_IMPL_HEADERS EXCLUDE REGEX "_test")
 list(FILTER INSTALL_IMPL_HEADERS EXCLUDE REGEX "amd_smi_container_id_parser")
+list(FILTER INSTALL_IMPL_HEADERS EXCLUDE REGEX "amd_smi_drm_fdinfo_parser")
+list(FILTER INSTALL_IMPL_HEADERS EXCLUDE REGEX "amd_smi_self_fdinfo")
 list(FILTER INSTALL_IMPL_HEADERS EXCLUDE REGEX "amd_smi_cper")
 list(FILTER INSTALL_IMPL_HEADERS EXCLUDE REGEX "amd_smi_wsl_device")
 list(FILTER INSTALL_IMPL_HEADERS EXCLUDE REGEX "amd_smi_wsl_syms")
