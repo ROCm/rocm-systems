@@ -807,6 +807,42 @@ TEST(AqlDispatchTest, Gfx942CapPreservesScalarRegistersAndVcc) {
   }
 }
 
+TEST(AqlDispatchTest, CdnaTopologyOverrideMustPreserveOrdinarySgprs) {
+  constexpr uint64_t kSignal = 0xF0024000;
+  constexpr uint32_t kCode[] = {
+      enc::s_mov_b32(89, enc::INLINE_CONST(42)),
+      0xbf8a0000, // s_barrier
+      enc::s_mov_b32(5, 89),
+      SOPP_S_ENDPGM,
+  };
+  for (const auto arch : {"cdna1", "cdna2", "cdna3", "cdna4"}) {
+    for (const uint32_t capacity : {88u, 96u}) {
+      SCOPED_TRACE(testing::Message() << arch << ", SGPRs=" << capacity);
+      auto json = test::two_cu_config({}, "functional", arch);
+      json.insert(
+          json.find(R"("root")"),
+          std::format(
+              R"("overrides":[{{"type":"compute_unit","key":"sgprs_per_wf","value":"{}"}}],)",
+              capacity));
+      VmFixture f;
+      ASSERT_NO_FATAL_FAILURE(f.initialize_topology(json));
+      auto *halts = f.capture_halts();
+      const uint64_t kernel = f.write_kernel(0x1000, kCode, sizeof(kCode), /*sgprs=*/96);
+      init_completion_signal(f.mem(), kSignal);
+      test::AqlQueue queue(f.mem(), f.cp());
+      queue.submit(make_dispatch_packet(kernel, kSignal, /*grid=*/128, /*workgroup=*/128));
+      f.engine->run();
+      const bool fits = capacity == 96;
+      EXPECT_EQ(f.cp()->queue_faulted_for_test(1, 0), !fits);
+      EXPECT_EQ(completion_signal_value(f.mem(), kSignal), fits ? 0 : 1);
+      ASSERT_EQ(halts->snapshots().size(), fits ? 2u : 0u);
+      for (const auto &wave : halts->snapshots()) {
+        EXPECT_EQ(wave.sgpr(5), 42u);
+      }
+    }
+  }
+}
+
 TEST(AqlDispatchTest, Gfx942CapsSgprsOnCusThatFitTheWorkgroup) {
   constexpr uint64_t kSignal = 0xF0024000;
   struct Case {

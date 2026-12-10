@@ -3979,7 +3979,8 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
   dp.enable_wg_id_z = RJ_AMDHSA_BITS_GET(rsrc2, COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Z);
   dp.enable_wg_info = RJ_AMDHSA_BITS_GET(rsrc2, COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_INFO);
   dp.enable_vgpr_workitem_id = RJ_AMDHSA_BITS_GET(rsrc2, COMPUTE_PGM_RSRC2_ENABLE_VGPR_WORKITEM_ID);
-  dp.wgp_mode = RJ_AMDHSA_BITS_GET(rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE);
+  dp.wgp_mode = isa_properties(arch).supports_wgp_mode &&
+                RJ_AMDHSA_BITS_GET(rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE) != 0;
   dp.group_segment_fixed_size =
       RJ_AMDHSA_BITS_GET(rsrc2, COMPUTE_PGM_RSRC2_GRANULATED_LDS_SIZE) * 512;
   if (arch_is_rdna(arch) && dp.group_segment_fixed_size > arch_lds_bytes(arch)) {
@@ -4027,8 +4028,15 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
     return emit_error.emit() << "No eligible CU can preserve the PM4 wave's SGPR allocation";
   }
   dp.sgprs_per_wf = *sgprs;
-  if (dp.total_wgs != 0 && !registers_.fits_all(dp) && !has_eligible_cu(dp)) {
-    return emit_error.emit() << "PM4 launch exceeds available registers";
+  if (dp.total_wgs != 0) {
+    if (dp.wgp_mode) {
+      const auto capacity = max_wgp_lds_bytes(dp);
+      if (!capacity || *capacity < lds_allocation_bytes(arch, dp.group_segment_fixed_size)) {
+        return emit_error.emit() << "PM4 launch exceeds available WGP resources";
+      }
+    } else if (!registers_.fits_all(dp) && !has_eligible_cu(dp)) {
+      return emit_error.emit() << "PM4 launch exceeds available registers";
+    }
   }
   if (dp.pm4_scratch_pool && dp.total_wgs) {
     if (!dp.pm4_scratch_pool->available(dp.wfs_per_workgroup)) {
@@ -5011,6 +5019,8 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   dp.completed_wgs = 0;
   dp.wfs_per_workgroup = wfs_per_wg;
   dp.shared_vgpr_count = shared_vgprs;
+  dp.wgp_mode = isa_properties(arch).supports_wgp_mode &&
+                RJ_AMDHSA_BITS_GET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE) != 0;
   dp.vgprs_per_wf =
       arch_is_rdna(arch) || arch == IsaFamily::Cdna5 ? vgprs : std::min(vgprs, limits.max_vgprs);
   if (arch == rocjitsu::IsaFamily::Cdna2 || arch == rocjitsu::IsaFamily::Cdna3 ||
@@ -5039,8 +5049,6 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   dp.scratch_wave_bytes = scratch_wave_bytes;
   dp.group_segment_fixed_size = std::max(kd.group_segment_fixed_size, pkt.group_segment_size);
   dp.scratch_use_once = scratch_use_once;
-  dp.wgp_mode = isa_properties(arch).supports_wgp_mode &&
-                RJ_AMDHSA_BITS_GET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE) != 0;
   const auto sgprs = kernel_wave_sgprs(arch, kd.compute_pgm_rsrc1, dp, fanout);
   if (!sgprs) {
     return {.status = AqlAdmissionStatus::Malformed};
