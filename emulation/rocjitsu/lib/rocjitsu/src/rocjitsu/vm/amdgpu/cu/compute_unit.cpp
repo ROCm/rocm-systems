@@ -2025,7 +2025,8 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
       (deferred_gds_sources || build_routed_observation) &&
       (wf.mode_raw() & Wavefront::kRdna2MemoryViolationEnable)) {
     auto &data = *inst->data_as<VectorMemState>();
-    if (data.gds_m0) {
+    // An ordered count's M0 holds the logical wave ID, not a GDS allocation.
+    if (data.gds_m0 && !data.ordered_count) {
       // GDS receives every source on the export bus before it can report an address
       // error. No wave instruction can intervene before this synchronous response.
       LocalMemPipeline::capture_gds_violations(data, wf);

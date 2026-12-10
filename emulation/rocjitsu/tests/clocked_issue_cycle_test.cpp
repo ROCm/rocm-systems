@@ -47,10 +47,12 @@ constexpr uint32_t kVgprs = 256;
 
 /// Initialize the two-slot CU in @p cu over @p memory.
 void make_cu(std::unique_ptr<ComputeUnitCore> &cu, GpuMemory &memory, L2Cache &l2,
-             rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna4) {
+             rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna4,
+             MemoryWaitDiagnostics wait_diagnostics = MemoryWaitDiagnostics::Warn) {
   l2.set_backing_memory(&memory);
   ComputeUnitCore::Config config{};
   config.arch = arch;
+  config.memory_wait_diagnostics = wait_diagnostics;
   config.num_wf_slots = kSlots;
   config.sgprs_per_wf = kSgprs;
   config.vgprs_per_wf = kVgprs;
@@ -575,6 +577,50 @@ TEST(ClockedRoutedMemoryTest, ListenerSeesASharedApertureAccessAsLds) {
   for (uint32_t lane = 0; lane < kLanes; ++lane) {
     EXPECT_EQ(access.addresses[lane], access.lds_base + lane * 4) << "lane " << lane;
     EXPECT_EQ(access.pre_routing_addresses[lane], kSharedAperture + lane * 4) << "lane " << lane;
+  }
+}
+
+TEST(ClockedRoutedMemoryTest, ListenerLeavesAnOrderedCountInBounds) {
+  // ds_ordered_count v2, v1 offset1:3 gds (gfx1030): add v1 to the counter, release, done.
+  constexpr std::array<uint32_t, 2> kOrderedCountV2 = {0xD8FE0300u, 0x02000001u};
+  for (auto wait_diagnostics : {MemoryWaitDiagnostics::Off, MemoryWaitDiagnostics::Warn}) {
+    SCOPED_TRACE(wait_diagnostics == MemoryWaitDiagnostics::Off ? "wait checks off"
+                                                                : "wait checks on");
+    GpuMemory memory{"ordered_memory"};
+    L2Cache l2{"ordered_l2"};
+    std::unique_ptr<ComputeUnitCore> cu;
+    ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2, rocjitsu::IsaFamily::Rdna2, wait_diagnostics));
+    RecordingListener listener;
+    cu->set_routed_memory_listener(&listener);
+    for (size_t i = 0; i < kOrderedCountV2.size(); ++i) {
+      memory.write32(kProgram + i * 4, kOrderedCountV2[i]);
+    }
+    for (size_t i = 0; i < 4; ++i) {
+      memory.write32(kProgram + (kOrderedCountV2.size() + i) * 4, kEndpgm);
+    }
+    Wavefront *wave = cu->dispatch_wf(/*wg_id=*/0, kProgram, kSgprs, kVgprs, kLanes);
+    ASSERT_NE(wave, nullptr);
+    // M0's low bits name the ordered wave (0), not a GDS allocation. Read as
+    // one, they would put every lane out of range and raise MEM_VIOL. The
+    // listener, and wait checks on their own, make the CU check GDS ranges.
+    wave->set_mode_raw(wave->mode_raw() | Wavefront::kRdna2MemoryViolationEnable);
+    wave->set_m0(0);
+    wave->set_exec(0xffffffffu);
+    for (uint32_t lane = 0; lane < kLanes; ++lane) {
+      cu->write_vgpr(wave->vgpr_alloc().base + 1, lane, 5);
+      cu->write_vgpr(wave->vgpr_alloc().base + 2, lane, 0xdeadbeefu);
+    }
+    EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
+    for (unsigned cycle = 0; cycle < 64 && !wave->wait_counters().empty(); ++cycle) {
+      cu->run_issue_cycle(0);
+    }
+    EXPECT_TRUE(wave->wait_counters().empty());
+    EXPECT_EQ(wave->trapsts() & (1u << 8), 0u) << "TRAPSTS.MEM_VIOL";
+    ASSERT_EQ(listener.seen.size(), 1u);
+    EXPECT_EQ(listener.seen[0].route, MemoryRoute::LOCAL);
+    // The counter starts at zero.
+    EXPECT_EQ(cu->read_vgpr(wave->vgpr_alloc().base + 2, 0), 0u);
+    wave->halt();
   }
 }
 
