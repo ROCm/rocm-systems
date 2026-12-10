@@ -223,10 +223,13 @@ suppressed when paired with `±Inf` or `NaN`).
 
 ## Scalar floating point
 
-Arithmetic and conversions still reject explicit `bit_exact_strict_with_fp_status` where reporting
-is not qualified. Scalar comparisons and rounding support `bit_exact_strict_with_fp_status`. The
-VM owns SGPR/SCC writes and trap delivery. gfx1150 and gfx1250 use the architecture-specific
-library policies documented below.
+gfx12 scalar arithmetic, FMA, comparisons, rounding and conversions use rj-arith in
+every semantics. Strict FP-status mode (mode 3, `bit_exact_strict_with_fp_status`)
+accumulates the gfx1201 `EXCP_FLAG_USER` causes and requires a status pointer. These
+unsuffixed entry points have no DX10_CLAMP gate: with DX10_CLAMP set,
+`rj_arith_s_cmp_u_f32` still reports INVALID for a signaling NaN. The VM owns SGPR/SCC
+writes and trap delivery. gfx1150 and gfx1250 use the architecture-specific library
+policies documented below; the gfx1250 entry points reject mode 3.
 
 ## Older native FP16 FMA
 
@@ -308,10 +311,18 @@ describes the scalar instructions and their relationship to VALU operations.
 The paired scalar/VALU regression for signaling NaNs and subnormals under
 matching MODE settings remains a separate test follow-up.
 
-Strict FP-status mode (mode 3) remains unsupported on the 30 gfx1150-specific arithmetic,
-selection, rounding and conversion entry points. Comparisons share the existing raw-bit
-predicates. Scalar operations have one SGPR value per operand, so there is no lane-vector SIMD
-backend to select.
+All 58 `_gfx1150` scalar FP wrappers used by Rocjitsu (30 arithmetic, selection,
+FMA, rounding and conversion forms and 28 comparisons) support Loose, strict
+bit-exact numeric mode (mode 2) and strict FP-status mode (mode 3).
+Numerics follow the inherited software model, including guest rounding,
+IEEE-dependent NaN quieting and legacy MIN/MAX selection. MODE.DX10_CLAMP gates
+every cause: with `RJ_ARITH_FP_DX10_CLAMP_OFF` set the wrappers use the gfx1201
+cause model and OR new causes into the status word; with the clamp set they report
+nothing. So with DX10_CLAMP set, `rj_arith_s_cmp_u_f32` reports INVALID for a
+signaling NaN and `rj_arith_s_cmp_u_f32_gfx1150` suppresses it; with the clamp off
+the gfx1150 predicate reports it too. Mode 3 requires status storage. No RDNA 3.5
+capture qualifies the cause model. Scalar operations have one SGPR value per operand,
+so there is no lane-vector SIMD backend to select.
 
 ### gfx908 floating comparisons
 

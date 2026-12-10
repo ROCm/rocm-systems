@@ -1428,6 +1428,69 @@ TEST(ArithBridgeTest, DppCarryDoesNotRestoreSuppressedDestinationBits) {
   }
 }
 
+// Hardware replaces the complete wave carry mask. Seed every disabled bit
+// and vary the input carry independently of an explicit scalar destination.
+TEST(ArithBridgeTest, RdnaDppCarryReplacesSeededDisabledBitsInWave64) {
+  for (auto arch :
+       {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3,
+        rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
+    const bool gfx10 = arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
+    BridgeFixture fixture(arch, 64);
+    ASSERT_FALSE(::testing::Test::HasFatalFailure());
+    const auto sgprs = fixture.wave->sgpr_alloc().base;
+    for (bool explicit_sdst : {false, true}) {
+      if (explicit_sdst && gfx10) {
+        continue;
+      }
+      for (uint32_t operation = 0; operation < 3; ++operation) {
+        constexpr uint64_t bit = uint64_t{1} << 32;
+        const uint64_t exec = 0x3333 * bit | 3;
+        // In the VOP3 ADD, s[14:15] carries into lane 33 only and VCC into every
+        // lane, so only a read of the upper explicit carry-in word carries out once.
+        const bool carry_in = explicit_sdst && operation == 0;
+        fixture.wave->set_exec(exec);
+        fixture.wave->set_vcc_mask(~uint64_t{0});
+        fixture.cu->write_sgpr(sgprs + 12, ~0u);
+        fixture.cu->write_sgpr(sgprs + 13, ~0u);
+        fixture.cu->write_sgpr(sgprs + 14, 0u);
+        fixture.cu->write_sgpr(sgprs + 15, carry_in ? 2u : 0u);
+        for (unsigned lane = 0; lane < 64; ++lane) {
+          // Otherwise force carry/borrow on every evaluated destination independent of CI.
+          fixture.cu->write_vgpr(fixture.base() + 5, lane, operation == 1 ? 0 : ~0u);
+          fixture.cu->write_vgpr(fixture.base() + 2, lane,
+                                 carry_in ? 0u : (operation == 1 ? 2u : 1u));
+        }
+        // row_shr:1, row 2 only, banks 0 and 2. BC=FI=0. Lanes 33
+        // and 41 have active sources, lane 32 is OOB, lane 40's source is inactive.
+        constexpr uint32_t extension = 0x45011105;
+        std::vector<uint32_t> words;
+        if (explicit_sdst) {
+          words = {0xd5200c05u + (operation << 16), 0x003a04fau, extension};
+        } else {
+          words = {(gfx10 ? 0x500a04fau : 0x400a04fau) + (operation << 25), extension};
+        }
+        auto instruction = fixture.decoder->decode_window(words);
+        ASSERT_TRUE(instruction.succeeded());
+        ASSERT_TRUE(
+            fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+        const uint64_t expected = carry_in ? 2 * bit : 0x202 * bit;
+        if (explicit_sdst) {
+          EXPECT_EQ(fixture.cu->read_sgpr(sgprs + 12), uint32_t(expected));
+          EXPECT_EQ(fixture.cu->read_sgpr(sgprs + 13), expected >> 32);
+          EXPECT_EQ(fixture.wave->vcc(), ~uint64_t{0});
+          if (carry_in) {
+            EXPECT_EQ(fixture.cu->read_sgpr(sgprs + 13), 2u);
+            EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 5, 33), 0u);
+            EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 5, 41), 0xffffffffu);
+          }
+        } else {
+          EXPECT_EQ(fixture.wave->vcc(), expected);
+        }
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, VectorCarryMasksScalarAndVectorResultsTogether) {
   for (uint32_t lanes : {32u, 64u}) {
     for (bool observed : {false, true}) {
@@ -6230,9 +6293,10 @@ TEST(ArithBridgeTest, ScalarImmediateCompareReadsButDoesNotWriteSdst) {
 TEST(ArithBridgeTest, ScalarFloatBinaryOperationsHonorSemanticsAndFailureBoundaries) {
   struct Case {
     uint16_t opcode;
-    uint32_t a, b, expected;
+    uint32_t a, b, expected, causes = 0;
   };
-  const Case cases[] = {{rdna4::kSAddF32Sop2, 0x40000000, 0x40400000, 0x40a00000},
+  const Case cases[] = {{rdna4::kSAddF32Sop2, 0x7f800001, 0x3f800000, 0x7fc00001, 1},
+                        {rdna4::kSAddF32Sop2, 0x40000000, 0x40400000, 0x40a00000},
                         {rdna4::kSSubF32Sop2, 0x40000000, 0x40400000, 0xbf800000},
                         {rdna4::kSMulF32Sop2, 0x40000000, 0x40400000, 0x40c00000},
                         {rdna4::kSMinNumF32Sop2, 0x40000000, 0x40400000, 0x40000000},
@@ -6265,16 +6329,14 @@ TEST(ArithBridgeTest, ScalarFloatBinaryOperationsHonorSemanticsAndFailureBoundar
       const auto words = rdna4::build_sop2(test.opcode, {.ssrc0 = 0, .ssrc1 = 1, .sdst = 0});
       auto instruction = fixture.decoder->decode_window(words);
       ASSERT_TRUE(instruction.succeeded());
-      // Every form supports exact semantics but not FP status.
-      const bool supported = semantics != ArithmeticSemantics::BitExactStrictWithFpStatus;
-      EXPECT_EQ(
-          fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded(),
-          supported);
+      EXPECT_TRUE(
+          fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
       EXPECT_EQ(fixture.recorder->scalar_reads, (std::vector<uint32_t>{base, base + 1}));
-      EXPECT_EQ(fixture.recorder->scalar_writes.size(), supported ? 1u : 0u);
-      EXPECT_EQ(fixture.cu->read_sgpr(base), supported ? test.expected : test.a);
+      EXPECT_EQ(fixture.recorder->scalar_writes.size(), 1u);
+      EXPECT_EQ(fixture.cu->read_sgpr(base), test.expected);
       EXPECT_TRUE(fixture.wave->read_scc());
-      EXPECT_EQ(fixture.wave->trapsts(), 0x80000010u);
+      const bool reporting = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+      EXPECT_EQ(fixture.wave->trapsts(), 0x80000010u | (reporting ? test.causes : 0));
     }
   }
 }
@@ -6284,8 +6346,10 @@ TEST(ArithBridgeTest, ScalarConversionsPreserveOperandFormatsAndRejectedOutputs)
     uint16_t opcode;
     uint32_t a, b, expected;
     bool packed;
+    uint32_t status = 0;
   };
-  const Case cases[] = {{rdna4::kSCvtF32I32Sop1, 0xfffffffd, 0, 0xc0400000, false},
+  const Case cases[] = {{rdna4::kSCvtI32F32Sop1, 0x7f800001, 0, 0, false, 1},
+                        {rdna4::kSCvtF32I32Sop1, 0xfffffffd, 0, 0xc0400000, false},
                         {rdna4::kSCvtF32U32Sop1, 3, 0, 0x40400000, false},
                         {rdna4::kSCvtI32F32Sop1, 0xc0700000, 0, 0xfffffffd, false},
                         {rdna4::kSCvtU32F32Sop1, 0x40700000, 0, 3, false},
@@ -6298,8 +6362,6 @@ TEST(ArithBridgeTest, ScalarConversionsPreserveOperandFormatsAndRejectedOutputs)
          {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
           ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
       ArithmeticPolicy policy{semantics};
-      // Every conversion supports exact semantics but not FP status.
-      const bool reporting = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
       BridgeFixture fixture(false, 64, policy);
       ASSERT_FALSE(::testing::Test::HasFatalFailure());
       fixture.wave->set_exec(0);
@@ -6315,13 +6377,13 @@ TEST(ArithBridgeTest, ScalarConversionsPreserveOperandFormatsAndRejectedOutputs)
                              : rdna4::build_sop1(test.opcode, {.ssrc0 = 0, .sdst = 0});
       auto instruction = fixture.decoder->decode_window(words);
       ASSERT_TRUE(instruction.succeeded());
-      EXPECT_EQ(
-          fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded(),
-          !reporting);
-      EXPECT_EQ(fixture.recorder->scalar_writes.size(), reporting ? 0u : 1u);
-      EXPECT_EQ(fixture.cu->read_sgpr(base), reporting ? test.a : test.expected);
+      EXPECT_TRUE(
+          fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+      EXPECT_EQ(fixture.recorder->scalar_writes.size(), 1u);
+      EXPECT_EQ(fixture.cu->read_sgpr(base), test.expected);
       EXPECT_TRUE(fixture.wave->read_scc());
-      EXPECT_EQ(fixture.wave->trapsts(), 0x80000010u);
+      const bool reporting = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+      EXPECT_EQ(fixture.wave->trapsts(), 0x80000010u | (reporting ? test.status : 0));
     }
   }
 }
@@ -6377,14 +6439,11 @@ TEST(ArithBridgeTest, ScalarFmaFormsPreserveAccumulatorLiteralOrderAndGuestRound
             rdna4::build_sop2(opcodes[op], {.ssrc0 = 0, .ssrc1 = 1, .sdst = 2})[0], 0x40800000u};
         auto instruction = fixture.decoder->decode_window(words);
         ASSERT_TRUE(instruction.succeeded());
-        const bool supported = loose || !reporting;
-        EXPECT_EQ(
-            fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded(),
-            supported);
-        const uint32_t initial = op == 1 ? 0xabcd4400u : 0x40800000u;
+        EXPECT_TRUE(
+            fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
         const uint32_t expected = op == 1 ? 0x4900u : op == 3 ? 0x41300000u : 0x41200000u;
-        EXPECT_EQ(fixture.cu->read_sgpr(base + 2), supported ? expected : initial);
-        EXPECT_EQ(fixture.recorder->scalar_writes.size(), supported ? 1u : 0u);
+        EXPECT_EQ(fixture.cu->read_sgpr(base + 2), expected);
+        EXPECT_EQ(fixture.recorder->scalar_writes.size(), 1u);
         EXPECT_TRUE(fixture.wave->read_scc());
         EXPECT_EQ(fixture.wave->trapsts(), 0x80000010u);
       }
@@ -6405,6 +6464,46 @@ TEST(ArithBridgeTest, ScalarFmaFormsPreserveAccumulatorLiteralOrderAndGuestRound
     ASSERT_TRUE(
         fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
     EXPECT_EQ(fixture.cu->read_sgpr(base + 2), rounding == 1 ? 0x3f800001u : 0x3f800000u);
+  }
+}
+
+// 0 * +Inf + 1 is invalid (default NaN), 0 * 1 + +Inf is not, so swapping the literal and
+// SSRC1 changes both the result and TRAPSTS.
+TEST(ArithBridgeTest, ScalarLiteralFmaFormsKeepMultiplierAndAddendOnGfx1150AndRdna4) {
+  constexpr uint32_t kDx10Clamp = 1u << 8; // MODE.DX10_CLAMP
+  constexpr uint32_t kInvalid = 1u;        // TRAPSTS.EXCP[0]
+  for (bool rdna3_5_target : {false, true}) {
+    const auto arch = rdna3_5_target ? rocjitsu::IsaFamily::Rdna3_5 : rocjitsu::IsaFamily::Rdna4;
+    for (bool fmaak : {true, false}) {
+      // gfx1150 reports causes only with DX10_CLAMP clear; RDNA4 has no such gate.
+      for (bool dx10_clamp : rdna3_5_target ? std::vector{true, false} : std::vector{false}) {
+        SCOPED_TRACE(testing::Message() << "rdna3_5=" << rdna3_5_target << " fmaak=" << fmaak
+                                        << " dx10_clamp=" << dx10_clamp);
+        BridgeFixture fixture(arch, 32,
+                              ArithmeticPolicy{ArithmeticSemantics::BitExactStrictWithFpStatus});
+        ASSERT_FALSE(::testing::Test::HasFatalFailure());
+        fixture.wave->set_exec(0);
+        fixture.wave->set_mode_raw(0xf0 | (dx10_clamp ? kDx10Clamp : 0u));
+        fixture.wave->set_trapsts(0x80000010u);
+        const auto base = fixture.wave->sgpr_alloc().base;
+        fixture.cu->write_sgpr(base, 0);
+        fixture.cu->write_sgpr(base + 1, 0x7f800000u);
+        fixture.cu->write_sgpr(base + 2, 0xdeadbeefu);
+        const uint16_t opcode = rdna3_5_target
+                                    ? (fmaak ? rdna3_5::kSFmaakF32Sop2 : rdna3_5::kSFmamkF32Sop2)
+                                    : (fmaak ? rdna4::kSFmaakF32Sop2 : rdna4::kSFmamkF32Sop2);
+        const uint32_t words[] = {
+            rdna3_5_target ? rdna3_5::build_sop2(opcode, {.ssrc0 = 0, .ssrc1 = 1, .sdst = 2})[0]
+                           : rdna4::build_sop2(opcode, {.ssrc0 = 0, .ssrc1 = 1, .sdst = 2})[0],
+            0x3f800000u};
+        auto instruction = fixture.decoder->decode_window(words);
+        ASSERT_TRUE(instruction.succeeded());
+        ASSERT_TRUE(
+            fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+        EXPECT_EQ(fixture.cu->read_sgpr(base + 2), fmaak ? 0xffc00000u : 0x7f800000u);
+        EXPECT_EQ(fixture.wave->trapsts(), 0x80000010u | (fmaak && !dx10_clamp ? kInvalid : 0u));
+      }
+    }
   }
 }
 
@@ -6454,15 +6553,26 @@ TEST(ArithBridgeTest, ScalarFloatArithmeticUsesDestinationRoundingField) {
 }
 
 TEST(ArithBridgeTest, ScalarFloatComparisonsCoverEveryPredicateAndReportingPolicy) {
-  const uint16_t opcodes[2][14] = {
-      {rdna4::kSCmpLtF32Sopc, rdna4::kSCmpEqF32Sopc, rdna4::kSCmpLeF32Sopc, rdna4::kSCmpGtF32Sopc,
-       rdna4::kSCmpLgF32Sopc, rdna4::kSCmpGeF32Sopc, rdna4::kSCmpOF32Sopc, rdna4::kSCmpUF32Sopc,
-       rdna4::kSCmpNgeF32Sopc, rdna4::kSCmpNlgF32Sopc, rdna4::kSCmpNgtF32Sopc,
-       rdna4::kSCmpNleF32Sopc, rdna4::kSCmpNeqF32Sopc, rdna4::kSCmpNltF32Sopc},
-      {rdna4::kSCmpLtF16Sopc, rdna4::kSCmpEqF16Sopc, rdna4::kSCmpLeF16Sopc, rdna4::kSCmpGtF16Sopc,
-       rdna4::kSCmpLgF16Sopc, rdna4::kSCmpGeF16Sopc, rdna4::kSCmpOF16Sopc, rdna4::kSCmpUF16Sopc,
-       rdna4::kSCmpNgeF16Sopc, rdna4::kSCmpNlgF16Sopc, rdna4::kSCmpNgtF16Sopc,
-       rdna4::kSCmpNleF16Sopc, rdna4::kSCmpNeqF16Sopc, rdna4::kSCmpNltF16Sopc}};
+  // Indexed [rdna3_5][half][predicate - 1].
+  const uint16_t opcodes[2][2][14] = {
+      {{rdna4::kSCmpLtF32Sopc, rdna4::kSCmpEqF32Sopc, rdna4::kSCmpLeF32Sopc, rdna4::kSCmpGtF32Sopc,
+        rdna4::kSCmpLgF32Sopc, rdna4::kSCmpGeF32Sopc, rdna4::kSCmpOF32Sopc, rdna4::kSCmpUF32Sopc,
+        rdna4::kSCmpNgeF32Sopc, rdna4::kSCmpNlgF32Sopc, rdna4::kSCmpNgtF32Sopc,
+        rdna4::kSCmpNleF32Sopc, rdna4::kSCmpNeqF32Sopc, rdna4::kSCmpNltF32Sopc},
+       {rdna4::kSCmpLtF16Sopc, rdna4::kSCmpEqF16Sopc, rdna4::kSCmpLeF16Sopc, rdna4::kSCmpGtF16Sopc,
+        rdna4::kSCmpLgF16Sopc, rdna4::kSCmpGeF16Sopc, rdna4::kSCmpOF16Sopc, rdna4::kSCmpUF16Sopc,
+        rdna4::kSCmpNgeF16Sopc, rdna4::kSCmpNlgF16Sopc, rdna4::kSCmpNgtF16Sopc,
+        rdna4::kSCmpNleF16Sopc, rdna4::kSCmpNeqF16Sopc, rdna4::kSCmpNltF16Sopc}},
+      {{rdna3_5::kSCmpLtF32Sopc, rdna3_5::kSCmpEqF32Sopc, rdna3_5::kSCmpLeF32Sopc,
+        rdna3_5::kSCmpGtF32Sopc, rdna3_5::kSCmpLgF32Sopc, rdna3_5::kSCmpGeF32Sopc,
+        rdna3_5::kSCmpOF32Sopc, rdna3_5::kSCmpUF32Sopc, rdna3_5::kSCmpNgeF32Sopc,
+        rdna3_5::kSCmpNlgF32Sopc, rdna3_5::kSCmpNgtF32Sopc, rdna3_5::kSCmpNleF32Sopc,
+        rdna3_5::kSCmpNeqF32Sopc, rdna3_5::kSCmpNltF32Sopc},
+       {rdna3_5::kSCmpLtF16Sopc, rdna3_5::kSCmpEqF16Sopc, rdna3_5::kSCmpLeF16Sopc,
+        rdna3_5::kSCmpGtF16Sopc, rdna3_5::kSCmpLgF16Sopc, rdna3_5::kSCmpGeF16Sopc,
+        rdna3_5::kSCmpOF16Sopc, rdna3_5::kSCmpUF16Sopc, rdna3_5::kSCmpNgeF16Sopc,
+        rdna3_5::kSCmpNlgF16Sopc, rdna3_5::kSCmpNgtF16Sopc, rdna3_5::kSCmpNleF16Sopc,
+        rdna3_5::kSCmpNeqF16Sopc, rdna3_5::kSCmpNltF16Sopc}}};
   // Raw IEEE witnesses; relation bits are the ISA truth table's
   // LT/EQ/GT/UNORDERED.
   struct Sample {
@@ -6476,49 +6586,54 @@ TEST(ArithBridgeTest, ScalarFloatComparisonsCoverEveryPredicateAndReportingPolic
                             {0x7f801234, 0, 0x7c34, 0, 8, 1, false},
                             {1, 0, 1, 0, 4, 2, true},
                             {0x80000001, 0, 0x8001, 0, 1, 2, true}};
-  for (bool half : {false, true}) {
-    for (unsigned predicate = 1; predicate < 15; ++predicate) {
-      for (bool loose : {false, true}) {
-        for (bool reporting : {false, true}) {
-          ArithmeticPolicy policy{};
-          policy.semantics =
-              loose ? ArithmeticSemantics::Loose : ArithmeticSemantics::BitExactStrict;
-
-          if (reporting && !loose) {
-            policy.semantics = ArithmeticSemantics::BitExactStrictWithFpStatus;
-          }
-          BridgeFixture fixture(false, 32, policy);
+  constexpr uint32_t kDx10Clamp = 1u << 8; // MODE.DX10_CLAMP
+  for (bool rdna3_5_target : {false, true}) {
+    const auto arch = rdna3_5_target ? rocjitsu::IsaFamily::Rdna3_5 : rocjitsu::IsaFamily::Rdna4;
+    for (bool half : {false, true}) {
+      for (unsigned predicate = 1; predicate < 15; ++predicate) {
+        for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrict,
+                               ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+          const bool reporting = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+          BridgeFixture fixture(arch, 32, ArithmeticPolicy{semantics});
           ASSERT_FALSE(::testing::Test::HasFatalFailure());
           fixture.wave->set_exec(0);
           const auto base = fixture.wave->sgpr_alloc().base;
-          const auto words =
-              rdna4::build_sopc(opcodes[half][predicate - 1], {.ssrc0 = 0, .ssrc1 = 1});
+          const auto opcode = opcodes[rdna3_5_target][half][predicate - 1];
+          const auto words = rdna3_5_target ? rdna3_5::build_sopc(opcode, {.ssrc0 = 0, .ssrc1 = 1})
+                                            : rdna4::build_sopc(opcode, {.ssrc0 = 0, .ssrc1 = 1});
           auto instruction = fixture.decoder->decode_window(words);
           ASSERT_TRUE(instruction.succeeded());
-          for (bool flush : {false, true}) {
-            for (const auto &sample : samples) {
-              SCOPED_TRACE(testing::Message() << "half=" << half << " predicate=" << predicate
-                                              << " loose=" << loose << " flush=" << flush);
-              // Opposite policies for FP16 and FP32 detect use of the wrong
-              // MODE field.
-              fixture.wave->set_mode_raw((flush ? 0u : 1u) << (half ? 6 : 4) |
-                                         (flush ? 1u : 0u) << (half ? 4 : 6));
-              fixture.wave->set_trapsts(0x80000010u);
-              fixture.wave->write_scc(true);
-              fixture.cu->write_sgpr(base, half ? 0xdead0000u | sample.a16 : sample.a32);
-              fixture.cu->write_sgpr(base + 1, half ? 0xbeef0000u | sample.b16 : sample.b32);
-              fixture.recorder->scalar_reads.clear();
-              fixture.recorder->scalar_writes.clear();
-              ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
-                              .succeeded());
-              EXPECT_EQ(fixture.recorder->scalar_reads, (std::vector<uint32_t>{base, base + 1}));
-              EXPECT_TRUE(fixture.recorder->scalar_writes.empty());
-              const uint32_t relation = flush && sample.denormal ? 2 : sample.relation;
-              EXPECT_EQ(fixture.wave->read_scc(), (predicate & relation) != 0);
-              const uint32_t causes =
-                  !loose && reporting && !(flush && sample.denormal) ? sample.causes : 0;
-              EXPECT_EQ(fixture.wave->trapsts(), 0x80000010u | causes);
-              EXPECT_EQ(fixture.wave->exec(), 0u);
+          // gfx1150 reports compare causes only with DX10_CLAMP clear; RDNA4 has no such gate.
+          for (bool dx10_clamp : rdna3_5_target ? std::vector{true, false} : std::vector{false}) {
+            for (bool flush : {false, true}) {
+              for (const auto &sample : samples) {
+                SCOPED_TRACE(testing::Message()
+                             << "rdna3_5=" << rdna3_5_target << " half=" << half << " predicate="
+                             << predicate << " semantics=" << static_cast<int>(semantics)
+                             << " dx10_clamp=" << dx10_clamp << " flush=" << flush);
+                // Opposite policies for FP16 and FP32 detect use of the wrong
+                // MODE field.
+                fixture.wave->set_mode_raw((flush ? 0u : 1u) << (half ? 6 : 4) |
+                                           (flush ? 1u : 0u) << (half ? 4 : 6) |
+                                           (dx10_clamp ? kDx10Clamp : 0u));
+                fixture.wave->set_trapsts(0x80000010u);
+                fixture.wave->write_scc(true);
+                fixture.cu->write_sgpr(base, half ? 0xdead0000u | sample.a16 : sample.a32);
+                fixture.cu->write_sgpr(base + 1, half ? 0xbeef0000u | sample.b16 : sample.b32);
+                fixture.recorder->scalar_reads.clear();
+                fixture.recorder->scalar_writes.clear();
+                ASSERT_TRUE(
+                    fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
+                        .succeeded());
+                EXPECT_EQ(fixture.recorder->scalar_reads, (std::vector<uint32_t>{base, base + 1}));
+                EXPECT_TRUE(fixture.recorder->scalar_writes.empty());
+                const uint32_t relation = flush && sample.denormal ? 2 : sample.relation;
+                EXPECT_EQ(fixture.wave->read_scc(), (predicate & relation) != 0);
+                const uint32_t causes =
+                    reporting && !dx10_clamp && !(flush && sample.denormal) ? sample.causes : 0;
+                EXPECT_EQ(fixture.wave->trapsts(), 0x80000010u | causes);
+                EXPECT_EQ(fixture.wave->exec(), 0u);
+              }
             }
           }
         }
@@ -10538,6 +10653,95 @@ TEST(ArithBridgeTest, Rdna35PackedVgprMoveUsesSelectedHalfOfVgpr0ForUnallocatedS
   ASSERT_TRUE(
       fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
   EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 5, 0), 0xabcd5678U);
+}
+
+// An active destination fetches an inactive source in the other VGPR bank
+// group. A nested write mask may suppress the destination without changing FI.
+TEST(ArithBridgeTest, RdnaDppMoveReadsPhysicalLanesBeforeAnAliasedWrite) {
+  for (auto arch :
+       {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3,
+        rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
+    for (auto lanes : {32u, 64u}) {
+      BridgeFixture fixture(arch, lanes);
+      ASSERT_FALSE(::testing::Test::HasFatalFailure());
+      const unsigned row = lanes == 64 ? 2 : 0;
+      const unsigned first = row * 16;
+      const uint64_t group = uint64_t{1} << first;
+      const uint64_t exec = 0x32 * group; // 1,4,5 active; 0 and 4 supply operands.
+      fixture.wave->set_exec(exec);
+      for (const bool observed : {true, false}) {
+        if (!observed) {
+          fixture.cu->set_plugin_group(nullptr);
+        }
+        for (const bool nested : {false, true}) {
+          fixture.wave->set_vgpr_write_mask(nested ? 0x10 * group : ~uint64_t{0});
+          for (unsigned i = 0; i < 8; ++i) {
+            fixture.cu->write_vgpr(fixture.base() + 3, first + i, 0x80 + i);
+          }
+          // V_MOV_B32 v3, v3 quad_perm:[0,0,0,0], FETCH_INACTIVE=1.
+          // Enable banks 0 and 1 only in the chosen row.
+          const std::array<uint32_t, 2> words{0x7e0002faU | (3U << 17),
+                                              (1U << (28 + row)) | (3U << 24) | (1U << 18) | 3U};
+          auto instruction = fixture.decoder->decode_window(words);
+          ASSERT_TRUE(instruction.succeeded());
+          if (observed) {
+            fixture.recorder->reads.clear();
+            fixture.recorder->writes.clear();
+          }
+          ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
+                          .succeeded());
+          EXPECT_EQ(fixture.cu->read_vgpr_storage(fixture.base() + 3, first + 1),
+                    nested ? 0x81u : 0x80u);
+          EXPECT_EQ(fixture.cu->read_vgpr_storage(fixture.base() + 3, first + 4), 0x84u);
+          EXPECT_EQ(fixture.cu->read_vgpr_storage(fixture.base() + 3, first + 5),
+                    nested ? 0x85u : 0x84u);
+          if (observed) {
+            ASSERT_EQ(fixture.recorder->reads.size(), 1u);
+            EXPECT_EQ(fixture.recorder->reads[0].lanes, 0x11 * group);
+            EXPECT_EQ(fixture.recorder->reads[0].bytes, 0xf);
+            ASSERT_EQ(fixture.recorder->writes.size(), 1u);
+            EXPECT_EQ(fixture.recorder->writes[0].lanes, nested ? 0x10 * group : exec);
+          }
+        }
+      }
+    }
+  }
+}
+
+// SUBREV still routes its first floating operand. FI reads lane 32 for
+// destination 33, even though lane 32 is inactive and never receives a write.
+TEST(ArithBridgeTest, NumericDppSubrevRoutesTheOriginalFirstSourceAcrossUpperExec) {
+  for (auto arch :
+       {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3,
+        rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
+    BridgeFixture fixture(arch, 64, {ArithmeticSemantics::BitExactStrict});
+    ASSERT_FALSE(::testing::Test::HasFatalFailure());
+    constexpr auto bit = uint64_t{1} << 32;
+    fixture.wave->set_exec(0x22 * bit);
+    fixture.wave->set_trapsts(0x101);
+    fixture.cu->write_vgpr(fixture.base() + 5, 32, 0x40000000u); // 2
+    fixture.cu->write_vgpr(fixture.base() + 2, 33, 0xc0400000u); // -3
+    fixture.cu->write_vgpr(fixture.base() + 5, 33, 0x7f800001u);
+    fixture.cu->write_vgpr(fixture.base() + 5, 37, 0xdeadbeefu);
+    fixture.recorder->reads.clear();
+    fixture.recorder->writes.clear();
+    // v_subrev_f32_dpp v5, -v5, |v2| quad_perm:[0,0,0,0] row_mask:4 bank_mask:1 fi:1
+    const std::array<uint32_t, 2> words{0x0a0a04fa, 0x41940005};
+    auto instruction = fixture.decoder->decode_window(words);
+    ASSERT_TRUE(instruction.succeeded());
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+    EXPECT_EQ(fixture.cu->read_vgpr_storage(fixture.base() + 5, 33), 0x40a00000u);
+    EXPECT_EQ(fixture.cu->read_vgpr_storage(fixture.base() + 5, 37), 0xdeadbeefu);
+    EXPECT_EQ(fixture.wave->trapsts(), 0x101u);
+    ASSERT_EQ(fixture.recorder->reads.size(), 2u);
+    EXPECT_EQ(fixture.recorder->reads[0].reg, fixture.base() + 5);
+    EXPECT_EQ(fixture.recorder->reads[0].lanes, 0x11 * bit);
+    EXPECT_EQ(fixture.recorder->reads[1].reg, fixture.base() + 2);
+    EXPECT_EQ(fixture.recorder->reads[1].lanes, 0x22 * bit);
+    ASSERT_EQ(fixture.recorder->writes.size(), 1u);
+    EXPECT_EQ(fixture.recorder->writes[0].lanes, 2 * bit);
+  }
 }
 
 TEST(ArithBridgeTest, DppMoveHalfNegatesSelectedHalfAndPreservesTheOther) {

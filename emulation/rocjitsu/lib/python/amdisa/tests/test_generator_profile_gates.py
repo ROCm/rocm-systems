@@ -5479,13 +5479,6 @@ def test_generated_dpp_disassembly_uses_encoding_state(
         assert 'append_dpp8_disassembly' in modifiers
 
 
-GFX10_NATIVE_DPP_OPCODES = (
-    'inst_.op == 37 || inst_.op == 39 || (inst_.op >= 42 && inst_.op <= 43) || '
-    'inst_.op == 46 || inst_.op == 51 || (inst_.op >= 53 && inst_.op <= 54) || '
-    '(inst_.op >= 84 && inst_.op <= 88) || (inst_.op >= 96 && inst_.op <= 97)'
-)
-
-
 @pytest.mark.parametrize('arch', ['rdna1', 'rdna2'])
 def test_gfx10_native_dpp_footprint_matches_execute_route(
     amdgpu_generated_root: Path, arch: str
@@ -5509,19 +5502,16 @@ def test_gfx10_native_dpp_footprint_matches_execute_route(
     # EXP, LOG, RCP, RCP_IFLAG, RSQ, SQRT, SIN, COS (F32); RCP, SQRT, RSQ, LOG, EXP, SIN, COS (F16).
     assert native == {37, 39, 42, 43, 46, 51, 53, 54, 84, 85, 86, 87, 88, 96, 97}
 
+    # GFX10 BOUND_CTRL governs inactive DPP16 sources for every VALU, so the
+    # footprint covers the native routes without an opcode filter.
     header = (root / 'encodings.h').read_text()
-    vop1 = ' '.join(
-        _generated_inline_method_body(
-            header, 'Vop1', 'void amdgpu_register_modifiers'
-        ).split()
-    )
-    assert f'modifiers.inactive_uses_bound_ctrl = {GFX10_NATIVE_DPP_OPCODES};' in vop1
-    vop2 = ' '.join(
-        _generated_inline_method_body(
-            header, 'Vop2', 'void amdgpu_register_modifiers'
-        ).split()
-    )
-    assert 'modifiers.inactive_uses_bound_ctrl = false;' in vop2
+    for enc in ('Vop1', 'Vop2'):
+        body = ' '.join(
+            _generated_inline_method_body(
+                header, enc, 'void amdgpu_register_modifiers'
+            ).split()
+        )
+        assert 'modifiers.inactive_uses_bound_ctrl = true;' in body
 
     preserved = ' '.join(
         _generated_function_body(
@@ -5529,8 +5519,7 @@ def test_gfx10_native_dpp_footprint_matches_execute_route(
         ).split()
     )
     assert (
-        '(amdgpu::dpp::dpp_ctrl_produces_oob(dpp_ctrl_) || '
-        f'(dpp_fi_ == 0 && ({GFX10_NATIVE_DPP_OPCODES})))' in preserved
+        '(amdgpu::dpp::dpp_ctrl_produces_oob(dpp_ctrl_) || dpp_fi_ == 0)' in preserved
     )
 
 
@@ -6065,10 +6054,15 @@ def test_generated_modifier_storage_is_out_of_ordinary_vop_frames(
         assert 'DppPlan' not in ordinary
         assert 'ScopedOperandDelegate' not in ordinary
         assert 'ScopedVgprWriteMask' not in ordinary
-        assert 'std::optional<StagedOperand>' in modified
-        assert 'DppPlan' in modified
-        assert 'ScopedOperandDelegate' in modified
-        assert 'ScopedVgprWriteMask' in modified
+        if arch == 'rdna4':
+            assert 'execute_dpp_move<false>' in modified
+            assert 'std::optional<StagedOperand>' not in modified
+            assert 'DppPlan' not in modified
+        else:
+            assert 'std::optional<StagedOperand>' in modified
+            assert 'DppPlan' in modified
+            assert 'ScopedOperandDelegate' in modified
+            assert 'ScopedVgprWriteMask' in modified
         execute_prefix = 'amdgpu::arith::execute_'
         assert execute_prefix in ordinary
         assert execute_prefix in modified
@@ -6631,21 +6625,23 @@ def test_generated_dpp_commit_separates_modern_source_and_destination_masks(
         'cdna2',
         'cdna3',
         'cdna4',
-        'rdna1',
-        'rdna2',
     )
-    modern_vop1_arches = (
-        'rdna3',
-        'rdna3_5',
-        'rdna4',
-        'cdna5',
-    )
+    modern_vop1_arches = ('cdna5',)
     vopc_names = {
         'rdna3': 'vopc.cpp',
         'rdna3_5': 'vopc.cpp',
         'rdna4': 'vopc.cpp',
         'cdna5': 'vopc_cmp.cpp',
     }
+
+    for arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4'):
+        arch_root = amdgpu_generated_root / _generated_dir_name(arch)
+        vop1 = _execution_source_path(
+            arch_root / 'vop1.cpp', _profile_for_arch(arch)
+        ).read_text()
+        body = _generated_method_body(vop1, 'VMovB32Vop1', 'VReadfirstlaneB32Vop1')
+        assert 'execute_dpp_move<false>' in body
+        assert 'apply_dpp(' not in body and 'apply_dpp8(' not in body
 
     for arch in legacy_vop1_arches:
         arch_root = amdgpu_generated_root / arch
@@ -6819,11 +6815,6 @@ def test_generated_modern_dpp_source_policy_covers_non_vop1_families(
         ('vop2.cpp', 'VAddF32Vop2', 'VSubF32Vop2'),
         ('vop3.cpp', 'VAddF32Vop3', 'VSubF32Vop3'),
         ('vop3p.cpp', 'VFmaMixF32Vop3p', 'VFmaMixloF16Vop3p'),
-        (
-            'vop3.cpp',
-            'VAddCoCiU32Vop3SdstEnc',
-            'VSubCoCiU32Vop3SdstEnc',
-        ),
     )
     for filename, class_name, next_class_name in cases:
         source = _execution_source_path(
@@ -6843,26 +6834,14 @@ def test_generated_modern_dpp_source_policy_covers_non_vop1_families(
     sdst_constructor = _generated_constructor_body(vop3_model, 'VAddCoCiU32Vop3SdstEnc')
     assert 'Vop3SdstEncVopDpp16MachineInst' in sdst_constructor
     assert 'Vop3VopDpp16MachineInst' not in sdst_constructor
-    sdst_body = _generated_method_body(
-        vop3_exec, 'VAddCoCiU32Vop3SdstEnc', 'VSubCoCiU32Vop3SdstEnc'
+    sdst_body = _generated_function_body(
+        vop3_exec, 'RJ_NOINLINE void VAddCoCiU32Vop3SdstEnc::execute_modifier_impl'
     )
-    assert 'read_wave_mask_scalar(sdst, wf)' not in sdst_body
-    assert sdst_body.count('write_wave_mask_scalar(sdst, wf, final_result)') == 1
-    assert sdst_body.count('amdgpu::dpp::make_dpp_plan(') == 1
-    assert 'dpp_secondary_source_write_mask_' not in sdst_body
-    assert 'commit_result' in sdst_body
-    # Migrated gfx11/gfx12 carry outputs clear suppressed bits, as on hardware.
-    assert 'amdgpu::dpp::dpp_source_suppressed_result(' not in sdst_body
-    assert 'dpp_secondary_preserve_mask' not in sdst_body
-    assert re.search(
-        r'arith::execute_carry32<true>\(\s*wf,\s*rj_arith_v_add_co_ci_u32_w32,',
-        sdst_body,
-    )
-    assert 'input_carry, commit_result);' in sdst_body
+    assert 'arith::execute_native_dpp_carry<false>' in sdst_body
     assert 'read_wave_mask_scalar(src2, wf)' in sdst_body
-    assert 'apply_dpp(src0, dpp_plan_, dpp_old_exec_, dpp_src0_, wf)' in sdst_body
-    assert 'ScopedVgprWriteMask' in sdst_body
-    assert 'dpp_write_mask_scope_.restore();' in sdst_body
+    assert 'write_wave_mask_scalar(sdst, wf, result)' in sdst_body
+    assert 'apply_dpp(' not in sdst_body
+    assert 'ScopedVgprWriteMask' not in sdst_body
 
 
 def test_generated_rdna12_sdwa_explicit_compare_uses_wave_width_destination(
@@ -6943,7 +6922,7 @@ def test_generated_vop2_dpp_carry_mask(
         )
         if carry_rule in body:
             classified.add(class_name)
-    migrated = arch in ('rdna3', 'rdna4')
+    migrated = arch in ('rdna3', 'rdna3_5', 'rdna4')
     assert classified == (set() if migrated else set(class_names))
 
     for class_name in class_names:
@@ -6955,16 +6934,12 @@ def test_generated_vop2_dpp_carry_mask(
         )
 
         assert 'auto commit_result = [&](uint64_t raw_result)' in ordinary_body
+        if arch.startswith('rdna'):
+            reverse = str('Subrev' in class_name).lower()
+            assert f'arith::execute_native_dpp_carry<{reverse}>' in body
+            assert 'wf.set_vcc_mask(result);' in body
         if migrated:
-            # rj-arith receives the filtered destination mask; old carry bits
-            # must not be restored for lanes suppressed by DPP.
-            assert 'arith::execute_carry32<true>' in body
-            assert (
-                'wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask'
-                in body
-            )
-            assert 'ScopedVgprWriteMask' in body
-            assert 'wf.set_vcc_mask(final_result);' in body
+            assert 'apply_dpp(' not in body and 'apply_dpp8(' not in body
             assert 'dpp_old_vcc_' not in body
             continue
         assert 'uint64_t dpp_old_exec_ = wf.exec();' in body

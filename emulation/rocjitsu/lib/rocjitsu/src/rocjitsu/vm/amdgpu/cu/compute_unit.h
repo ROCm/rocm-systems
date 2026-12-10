@@ -491,6 +491,12 @@ public:
     uint64_t tba = 0;
     uint64_t tma = 0;
     bool debug_enabled = false;
+    // KFD may provide a runtime trap route without a guest trap shader.
+    bool runtime_traps = false;
+    // The queue's TRAP_EN. KFD clears it on GC 11.0.x until a debugger activates traps.
+    bool queue_trap_en = true;
+    /// STATUS.TRAP_EN, which also gates ALU exception delivery.
+    bool enabled() const { return queue_trap_en && (tba != 0 || runtime_traps); }
   };
 
   // KFD's built-in controls look up the wave's process. Other frontends
@@ -604,7 +610,9 @@ public:
   void set_memory_violation_handler(MemoryViolationHandler cb) {
     memory_violation_handler_ = std::move(cb);
   }
-  using AluExceptionHandler = std::function<bool(Wavefront &wf)>;
+  /// Offer a committed ALU exception to the debugger or runtime. A declined
+  /// event enters the guest TBA when guest_handler is true.
+  using AluExceptionHandler = std::function<bool(Wavefront &wf, bool guest_handler)>;
   void set_alu_exception_handler(AluExceptionHandler cb) { alu_exception_handler_ = std::move(cb); }
 
   /// @brief Notify a clocked driver when a dispatch reserves a wave slot.
@@ -2056,6 +2064,10 @@ protected:
 
   bool enter_trap_handler(Wavefront &wave, uint32_t trap_id);
   void deliver_memory_trap(Wavefront &wave);
+  /// @brief Retire the wave's memory-wait obligations at a taken trap entry.
+  /// @details Callers check instruction_execution_failed() afterwards.
+  void retire_trap_entry_waits(Wavefront &wave);
+  bool deliver_rdna_alu_trap(Wavefront &wave, const TrapHandlerConfig &config);
   void enter_trap_handler(Wavefront &wave, const TrapHandlerConfig &config, uint32_t trap_id,
                           uint64_t saved_pc);
   /// @brief Offer an architectural data fault to its owner, otherwise cancel it.
