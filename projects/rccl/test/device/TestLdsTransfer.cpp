@@ -22,10 +22,12 @@
 // its own LDS window and the result is compared byte-for-byte against the source,
 // with sentinel padding around the destination window catching stray writes.
 //
-// NOTE ON ALIGNMENT: both implementations peel their head against the GLOBAL
-// pointer and apply the same offset to the LDS side, so the contract is that the
-// two pointers share a sub-128B offset. The kernel therefore skews each warp's
-// LDS window by the same byte offset the test applies to src/dst.
+// NOTE ON ALIGNMENT: neither implementation needs the global and LDS pointers to
+// share an offset; alignment only affects throughput. Most cases skew each warp's
+// LDS slice by the same byte offset the test applies to src/dst, the layout both
+// are fastest with. The `ldsSkew` cases offset the LDS side further, which moves
+// the async load's head peel onto the LDS pointer when the skew is not a multiple
+// of 4, and leaves TDM's bulk rows straddling LDS lines.
 
 #include "DeviceTestBase.hpp"
 
@@ -160,10 +162,11 @@ __global__ void kLdsSupportProbe(int* result) {
 
 struct LdsCase {
   size_t      bytesPerWarp;   // slice each warp round-trips through LDS
-  int         off;            // matched src/dst/LDS byte skew (drives the head peel)
+  int         off;            // src/dst byte skew (drives the head peel)
   int         block;          // threads per block
   size_t      shortBy;        // bytes trimmed off the end, to ragged the last warps
   std::string name;
+  int         ldsSkew = 0;    // LDS skew beyond `off`
 };
 
 // Sizes stay small so the whole gamut is practical under the ffmlite emulator;
@@ -187,6 +190,14 @@ inline const std::vector<LdsCase>& ldsGamut() {
     LdsCase{1024, 0,   256, 0,    "eight_warps"},
     LdsCase{512,  0,   128, 612,  "ragged_and_idle_warps"},
     LdsCase{4096, 0,   64,  0,    "larger_bulk"},
+    // LDS and global offsets that differ. Windows are 128B multiples, so on several
+    // warps the LDS side starts both on and off a 256B boundary.
+    LdsCase{1024, 0,   32,  0,    "lds_skew1",          1},
+    LdsCase{1024, 0,   32,  0,    "lds_skew4",          4},
+    LdsCase{1024, 0,   32,  0,    "lds_skew13",         13},
+    LdsCase{1024, 5,   64,  0,    "off5_lds_skew4",     4},
+    LdsCase{1024, 64,  64,  0,    "off64_lds_skew13",   13},
+    LdsCase{2048, 3,   128, 300,  "ragged_lds_skew1",   1},
   };
   return cases;
 }
@@ -269,14 +280,16 @@ protected:
     DeviceBuffer<uint8_t> d_dst(dstTotal);
     d_dst.copyFrom(h_dstInit);
 
-    // Each warp gets a 128B-multiple window; its slice sits `off` bytes into that
-    // window so the LDS and global pointers share a sub-128B offset.
-    const size_t window = roundUpLine(static_cast<size_t>(c.off) + c.bytesPerWarp);
+    // Each warp gets a 128B-multiple window; its slice sits `off + ldsSkew` bytes
+    // into that window, so with no ldsSkew the LDS and global pointers share a
+    // sub-128B offset.
+    const size_t ldsOff = static_cast<size_t>(c.off) + c.ldsSkew;
+    const size_t window = roundUpLine(ldsOff + c.bytesPerWarp);
     const size_t shared = window * static_cast<size_t>(nWarps);
 
     kLdsStage<LoadOps, StoreOps, SP, CP, ALIGNED><<<1, c.block, shared>>>(
         d_dst.ptr + copyStart, d_src.ptr + c.off, c.bytesPerWarp, total,
-        static_cast<uint32_t>(window), static_cast<uint32_t>(c.off));
+        static_cast<uint32_t>(window), static_cast<uint32_t>(ldsOff));
     syncAndCheck();
 
     auto h_out = d_dst.copyTo();

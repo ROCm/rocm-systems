@@ -13,7 +13,6 @@ set(UNIT_TEST_OBJECTS
     $<TARGET_OBJECTS:control-waitable-posix-tests>
     $<TARGET_OBJECTS:control-waitable-steady-tests>
     $<TARGET_OBJECTS:trace-period-config-tests>
-    $<TARGET_OBJECTS:track-registry-tests>
     $<TARGET_OBJECTS:packet-framing-tests>
     $<TARGET_OBJECTS:perfetto-engine-tests>
     $<TARGET_OBJECTS:perfetto-sinks-tests>
@@ -25,6 +24,7 @@ set(UNIT_TEST_OBJECTS
     $<TARGET_OBJECTS:rank-passes-filter-tests>
     $<TARGET_OBJECTS:state-tests>
     $<TARGET_OBJECTS:library-checker-tests>
+    $<TARGET_OBJECTS:perf-tests>
     $<TARGET_OBJECTS:wall-clock-report-tests>
     $<TARGET_OBJECTS:progress-tests>
     $<TARGET_OBJECTS:logger-tests>

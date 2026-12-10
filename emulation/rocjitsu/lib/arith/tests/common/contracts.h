@@ -11,12 +11,11 @@
 #include <stdint.h>
 
 namespace rocjitsu::arith::test {
-
 // Call the instruction with reserved semantics, an invalid global flag and
 // each unsupported modifier bit. The caller binds operands and checks that
 // any supplied storage is preserved; null operands can test early rejection.
 template <typename Call> void expect_invalid_flags(Call call, uint64_t supported_modifiers) {
-  for (int semantics = 4; semantics <= 6; ++semantics) {
+  for (int semantics = 4; semantics <= 7; ++semantics) {
     EXPECT_EQ(call(uint64_t(semantics) << 16, 0), RJ_ARITH_ERROR_INVALID_FLAGS);
   }
   EXPECT_EQ(call(1ULL << 63, 0), RJ_ARITH_ERROR_INVALID_FLAGS);
@@ -45,5 +44,4 @@ void expect_alu_invalid_flags(Call call, uint64_t low_modifiers) {
     EXPECT_EQ(call(0, invalid), RJ_ARITH_ERROR_INVALID_FLAGS);
   }
 }
-
 } // namespace rocjitsu::arith::test

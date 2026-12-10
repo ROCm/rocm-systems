@@ -21,10 +21,10 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <pthread.h>
 #include <span>
 #include <string>
 #include <sys/types.h>
-#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -238,6 +238,8 @@ private:
   int send_ioctl(unsigned long request, void *arg,
                  const std::function<std::shared_ptr<LinuxKfd>()> &current_local_driver = {},
                  uint32_t *export_mapping_flags = nullptr);
+  int send_ioctl_locked(unsigned long request, void *arg, uint32_t *export_mapping_flags,
+                        bool *promoted = nullptr);
   int send_mmap(void *addr, size_t length, int prot, int flags, off_t offset, int *memfd_out);
   int send_gem_va(uint32_t operation, const WithBackingFd *with_backing_fd, uint64_t drm_file_id,
                   uint64_t va_address, uint64_t offset_in_bo, uint64_t map_size,
@@ -286,7 +288,8 @@ private:
   int shutdown_efd_ = -1; ///< eventfd written by close() to wake WAIT_EVENTS pollers.
   const std::function<void()> on_disconnect_;
   /// Joined before closing sock_ or shutdown_efd_; never consumes RPC bytes.
-  std::thread disconnect_monitor_;
+  pthread_t disconnect_monitor_{};
+  bool disconnect_monitor_started_ = false;
   void *kfd_marker_ = nullptr; ///< Non-readable mapping identifying /dev/kfd in proc maps.
   size_t kfd_marker_size_ = 0;
 

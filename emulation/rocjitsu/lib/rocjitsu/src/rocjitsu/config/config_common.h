@@ -7,10 +7,11 @@
 #ifndef ROCJITSU_CONFIG_CONFIG_COMMON_H_
 #define ROCJITSU_CONFIG_CONFIG_COMMON_H_
 
+#include "rocjitsu/base/host_cpu.h"
 #include "rocjitsu/config/json_fields.h"
 #include "rocjitsu/config/kfd_device_config.h"
 #include "rocjitsu/config/pci_device_config.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
 
 #include "flatbuffers/idl.h"
 #include "simulation_config_generated.h"
@@ -29,25 +30,39 @@
 
 namespace rocjitsu {
 namespace config {
+// Decode a trusted host-level override. Absence stays distinct from explicit scalar
+// so config validation can check names without probing the CPU or OS.
+inline util::FailureOr<std::optional<uint64_t>>
+host_cpu_override_from_fb(const fb::SimulationConfig &config, util::DiagnosticEmitter emit_error) {
+  const auto *level = config.host_cpu_level();
+  if (!level) {
+    return std::optional<uint64_t>{};
+  }
+  const uint64_t flags = resolve_host_cpu_flags(level->c_str());
+  if (level->string_view() != rj_cpu_name(flags)) {
+    return emit_error.emit() << "Unknown host_cpu_level: " << level->str();
+  }
+  return std::optional<uint64_t>{flags};
+}
 
 /// Parse arithmetic settings through the configuration diagnostic channel.
 inline util::FailureOr<amdgpu::ArithmeticPolicy>
 parse_arithmetic_config(std::string_view semantics, util::DiagnosticEmitter emit_error,
                         std::string_view field = "arithmetic.semantics") {
   auto policy = amdgpu::parse_arithmetic_policy(semantics);
-  if (policy.failed())
-    return emit_error.emit()
-           << field << ": Arithmetic semantics must be loose, bit_exact_empirical_allow_loose, "
-           << "bit_exact_empirical_no_fp_status, bit_exact_empirical, or compatibility";
+  if (policy.failed()) {
+    return emit_error.emit() << field
+                             << ": Arithmetic semantics must be loose, bit_exact_best_effort, "
+                             << "bit_exact_strict, or bit_exact_strict_with_fp_status";
+  }
   return policy;
 }
 
-/// Decode policy, using Compatibility for omitted configuration/checkpoint fields.
+/// Decode policy, using Loose for omitted configuration/checkpoint fields.
 inline util::FailureOr<amdgpu::ArithmeticPolicy>
 arithmetic_from_fb(const fb::ArithmeticPolicyConfig *policy, util::DiagnosticEmitter emit_error) {
-  return parse_arithmetic_config(policy && policy->semantics() ? policy->semantics()->string_view()
-                                                               : "compatibility",
-                                 emit_error);
+  return parse_arithmetic_config(
+      policy && policy->semantics() ? policy->semantics()->string_view() : "loose", emit_error);
 }
 
 /// @brief Serialize the effective per-CU policy using its configuration name.
@@ -62,12 +77,15 @@ enum class WaitChecking { Off, On, All };
 
 /// @brief Parse the on/off/all launch modes, distinct from per-CU warn/off policies.
 inline std::optional<WaitChecking> parse_wait_checking(std::string_view value) {
-  if (value == "off")
+  if (value == "off") {
     return WaitChecking::Off;
-  if (value == "on")
+  }
+  if (value == "on") {
     return WaitChecking::On;
-  if (value == "all")
+  }
+  if (value == "all") {
     return WaitChecking::All;
+  }
   return std::nullopt;
 }
 
@@ -76,7 +94,34 @@ inline std::optional<uint32_t> parse_uint32(std::string_view text) {
   uint32_t value = 0;
   const std::from_chars_result result =
       std::from_chars(text.data(), text.data() + text.size(), value);
+  if (result.ec != std::errc{} || result.ptr != text.data() + text.size()) {
+    return std::nullopt;
+  }
+  return value;
+}
+
+inline constexpr int32_t kMinAsyncHelperThreads = -1;
+inline constexpr int32_t kMaxAsyncHelperThreads = 128;
+
+/// @brief Parse a complete signed 32-bit decimal value.
+inline std::optional<int32_t> parse_int32(std::string_view text) {
+  int32_t value = 0;
+  const std::from_chars_result result =
+      std::from_chars(text.data(), text.data() + text.size(), value);
   if (result.ec != std::errc{} || result.ptr != text.data() + text.size())
+    return std::nullopt;
+  return value;
+}
+
+/// @brief Return whether an async_helper_threads value is in the accepted range.
+inline bool is_valid_async_helper_threads(int32_t value) {
+  return value >= kMinAsyncHelperThreads && value <= kMaxAsyncHelperThreads;
+}
+
+/// @brief Parse async_helper_threads and reject values outside the supported range.
+inline std::optional<int32_t> parse_async_helper_threads(std::string_view text) {
+  std::optional<int32_t> value = parse_int32(text);
+  if (!value || !is_valid_async_helper_threads(*value))
     return std::nullopt;
   return value;
 }
@@ -88,15 +133,22 @@ inline std::optional<uint32_t> parse_uint32(std::string_view text) {
 inline util::FailureOr<std::string> read_config_file(const std::string &path,
                                                      util::DiagnosticEmitter emit_error) {
   std::ifstream file(path);
-  if (!file.is_open())
+  if (!file.is_open()) {
     return emit_error.emit() << "Cannot open file: " << path;
+  }
 
   std::ostringstream contents;
   file >> std::noskipws >> contents.rdbuf();
-  if (file.bad() || !file.eof())
+  if (file.bad() || !file.eof()) {
     return emit_error.emit() << "Cannot read file: " << path;
+  }
   return contents.str();
 }
+
+/// The only JSON config version this build accepts, spelled as an integer token.
+inline constexpr std::string_view kConfigVersion = "1";
+inline constexpr std::string_view kConfigVersionGuide =
+    "https://rocm.github.io/rocm-systems/rocjitsu/configuration/#config-version";
 
 /// @brief Parse simulation-config JSON and consume the FlatBuffer while parser storage is alive.
 ///
@@ -120,9 +172,27 @@ auto with_parsed_simulation_config_json(const std::string &json, const std::stri
   options.force_defaults = true;
   flatbuffers::Parser parser(options);
   parser.opts.skip_unexpected_fields_in_json = skip_unexpected_fields;
-  if (!parser.Parse(schema_text.c_str()))
+  if (!parser.Parse(schema_text.c_str())) {
     return emit_error.emit() << "Failed to parse schema: " << parser.error_;
-  if (!parser.Parse(json.c_str()))
+  }
+  // Check the original token before FlatBuffers can coerce a string or boolean to 1.
+  // The version applies to JSON inputs only, not to binary checkpoint restores.
+  const auto version = json_top_level_field(json, "config_version", emit_error);
+  if (version.failed())
+    return util::Result::failure();
+  if (!version.value().empty() && version.value() != kConfigVersion)
+    return emit_error.emit() << "unsupported config_version " << version.value()
+                             << " (only integer " << kConfigVersion << " is supported). See "
+                             << kConfigVersionGuide;
+  const bool parsed = parser.Parse(json.c_str());
+  if (version.value().empty()) {
+    auto diagnostic = emit_error.emit();
+    if (!parsed)
+      diagnostic << "Failed to parse JSON config: " << parser.error_ << ". ";
+    return diagnostic << "missing required config_version (only integer " << kConfigVersion
+                      << " is supported). See " << kConfigVersionGuide;
+  }
+  if (!parsed)
     return emit_error.emit() << "Failed to parse JSON config: " << parser.error_;
   const fb::SimulationConfig *config =
       flatbuffers::GetRoot<fb::SimulationConfig>(parser.builder_.GetBufferPointer());
@@ -134,13 +204,29 @@ inline Result validate_arithmetic_config_json(const std::string &json,
                                               const std::string &schema_text,
                                               util::DiagnosticEmitter emit_error) {
   auto policy = json_top_level_field(json, "arithmetic", emit_error);
-  if (policy.failed())
+  if (policy.failed()) {
     return Result::failure();
+  }
   flatbuffers::Parser parser;
   if (!parser.Parse(schema_text.c_str()) ||
       !parser.SetRootType("rocjitsu.fb.ArithmeticPolicyConfig") ||
-      !parser.Parse(policy.value().c_str()))
+      !parser.Parse(policy.value().c_str())) {
     return emit_error.emit() << "Invalid arithmetic config: " << parser.error_;
+  }
+  return Result::success();
+}
+
+/// @brief Reject misspelled statistics fields without changing legacy config compatibility.
+inline Result validate_statistics_config_json(const std::string &json,
+                                              const std::string &schema_text,
+                                              util::DiagnosticEmitter emit_error) {
+  auto statistics = json_top_level_field(json, "statistics", emit_error);
+  if (statistics.failed())
+    return Result::failure();
+  flatbuffers::Parser parser;
+  if (!parser.Parse(schema_text.c_str()) || !parser.SetRootType("rocjitsu.fb.StatisticsConfig") ||
+      !parser.Parse(statistics.value().c_str()))
+    return emit_error.emit() << "Invalid statistics config: " << parser.error_;
   return Result::success();
 }
 
@@ -150,8 +236,9 @@ inline Result validate_arithmetic_config_json(const std::string &json,
 /// describe a compute GPU with apertures big enough for the driver to work with.
 inline PciDeviceConfig pci_device_from_fb(const fb::PciDeviceInfo *pci) {
   PciDeviceConfig config;
-  if (pci == nullptr)
+  if (pci == nullptr) {
     return config;
+  }
 
   config.class_code = pci->class_code();
   config.subsystem_vendor_id = pci->subsystem_vendor_id();
@@ -172,8 +259,9 @@ inline util::FailureOr<KfdDeviceConfig> kfd_device_from_fb(const fb::KfdDeviceIn
                                                            std::string_view json_path,
                                                            util::DiagnosticEmitter emit_error) {
   KfdDeviceConfig config;
-  if (device == nullptr)
+  if (device == nullptr) {
     return config;
+  }
 
   config.present = true;
   config.gpu_id = device->gpu_id();
@@ -182,8 +270,9 @@ inline util::FailureOr<KfdDeviceConfig> kfd_device_from_fb(const fb::KfdDeviceIn
   config.device_id = device->device_id();
   config.family_id = device->family_id();
   config.unique_id = device->unique_id();
-  if (device->marketing_name())
+  if (device->marketing_name()) {
     config.marketing_name = device->marketing_name()->str();
+  }
   config.drm_render_minor = device->drm_render_minor();
   config.revision_id = device->revision_id();
   config.pci_revision_id = device->pci_revision_id();
@@ -230,9 +319,10 @@ inline util::FailureOr<KfdDeviceConfig> kfd_device_from_fb(const fb::KfdDeviceIn
   config.num_sdma_engines = device->num_sdma_engines();
   config.num_sdma_xgmi_engines = device->num_sdma_xgmi_engines();
   config.num_sdma_queues_per_engine = device->num_sdma_queues_per_engine();
-  if (config.num_sdma_engines != 0 && config.num_sdma_queues_per_engine == 0)
+  if (config.num_sdma_engines != 0 && config.num_sdma_queues_per_engine == 0) {
     return emit_error.emit() << json_path << ".num_sdma_queues_per_engine must be nonzero when "
                              << json_path << ".num_sdma_engines is nonzero";
+  }
   config.num_cp_queues = device->num_cp_queues();
   config.max_engine_clk_fcompute = device->max_engine_clk_fcompute();
   config.location_id = device->location_id();
@@ -243,20 +333,21 @@ inline util::FailureOr<KfdDeviceConfig> kfd_device_from_fb(const fb::KfdDeviceIn
   config.debug_prop = device->debug_prop();
   if (const auto *versions = device->ip_versions()) {
     for (const auto *version : *versions) {
-      if (version->hardware_id() == 0 || version->major() == 0)
+      if (version->hardware_id() == 0 || version->major() == 0) {
         return emit_error.emit() << json_path
                                  << ".ip_versions requires nonzero hardware_id and major";
+      }
       if (std::ranges::any_of(config.ip_versions, [&](const DeviceIpVersion &existing) {
             return existing.hardware_id == version->hardware_id();
-          }))
+          })) {
         return emit_error.emit() << json_path << ".ip_versions contains a duplicate hardware_id";
+      }
       config.ip_versions.push_back(
           {version->hardware_id(), version->major(), version->minor(), version->revision()});
     }
   }
   return config;
 }
-
 } // namespace config
 } // namespace rocjitsu
 
