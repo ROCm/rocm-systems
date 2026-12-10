@@ -11,6 +11,7 @@ __pycache__
 /.cache
 /.venv
 /workloads
+/models
 .coverage
 saved_analysis
 pmc_kernel_top.csv
