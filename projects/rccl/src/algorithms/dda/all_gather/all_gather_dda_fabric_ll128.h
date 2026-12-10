@@ -69,8 +69,8 @@ __device__ __forceinline__ bool ddaLL128AgPollPeers(const uint64_t* gatherBase, 
   return true;
 }
 
-// LL128 all-gather. grid.x splits the slices and grid.y the peers: a block sends its slices to a group of
-// peersPerBlock peers, then polls the group that sends to this rank, so blocks at one position pair up across ranks.
+// LL128 all-gather on a 1D grid of rows, one per peer group, whose blocks split the slices. A block sends its slices to
+// its group, then polls the group that sends to this rank, so blocks at one position pair up across ranks.
 template <typename T, int NRANKS_CT>
 #if defined(USE_ROCM)
 __launch_bounds__(1024)
@@ -90,6 +90,12 @@ __launch_bounds__(1024)
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;
   const int nPeers = nRanks - 1;
   const int nGroups = (nPeers + peersPerBlock - 1) / peersPerBlock;
+  // Block b is column b / rows of row b % rows, a row per group up to one per block. The first gridDim.x % rows rows
+  // take one more column, so the grid fills the block budget.
+  const int rows = nGroups < (int)gridDim.x ? nGroups : (int)gridDim.x;
+  const int row = (int)blockIdx.x % rows;
+  const int col = (int)blockIdx.x / rows;
+  const int cols = (int)gridDim.x / rows + (row < (int)gridDim.x % rows ? 1 : 0);
 
   const int tid = threadIdx.x;
   const int nthreads = blockDim.x;
@@ -103,8 +109,8 @@ __launch_bounds__(1024)
   const int nwarps = nthreads / kDdaLL128Warp;
   const bool flagLane = ddaLL128IsFlagLane(lane);
 
-  const int flatBlockId = (int)(blockIdx.y * gridDim.x + blockIdx.x);
-  const int total = (int)(gridDim.x * gridDim.y);
+  const int flatBlockId = (int)blockIdx.x;
+  const int total = (int)gridDim.x;
   const uint32_t flag32 = ddaGetLLEpochInc(epochDev, flatBlockId, 1);
   const uint64_t flag = ((uint64_t)flag32 << 32) | (uint64_t)flag32;
   const size_t slotWords = ddaLL128AgSlotWords(bankSize, nRanks);
@@ -112,9 +118,10 @@ __launch_bounds__(1024)
   // tier sharing this scratch and epoch counter banks at the same byte offsets.
   const uint64_t bankWords = (uint64_t)(flag32 & 1u) * (uint64_t)(bankSize / sizeof(uint64_t));
 
-  // Slices stride by warp across one row of the grid. Each row covers every slice for its groups.
-  const size_t gwarp = (size_t)blockIdx.x * (size_t)nwarps + (size_t)warp;
-  const size_t wstride = (size_t)gridDim.x * (size_t)nwarps;
+  // Slices stripe across one row's blocks first, so each takes one before any takes a second. A row covers every slice
+  // for its groups.
+  const size_t gwarp = (size_t)warp * (size_t)cols + (size_t)col;
+  const size_t wstride = (size_t)cols * (size_t)nwarps;
 
   const int8_t* srcBytes = reinterpret_cast<const int8_t*>(sendbuff);
   const uint64_t selfSlot = (uint64_t)selfRank * (uint64_t)slotWords;
@@ -127,7 +134,7 @@ __launch_bounds__(1024)
   // A row takes its groups in turn, sending each before polling it. Group g goes to ranks selfRank + 1 + off and is
   // polled from ranks selfRank - 1 - off, whose group g holds this rank, so a poll never waits on a later send.
   bool aborted = false;
-  for (int grp = (int)blockIdx.y; grp < nGroups && !aborted; grp += (int)gridDim.y) {
+  for (int grp = row; grp < nGroups && !aborted; grp += rows) {
     const int first = grp * peersPerBlock;
     const int n = nPeers - first < peersPerBlock ? nPeers - first : peersPerBlock;
     // The group's slot bases and first poll peer once per group, so no slice divides by nRanks.
@@ -160,7 +167,7 @@ __launch_bounds__(1024)
     }
 
     // Local copy sendbuff -> recvbuff[selfRank], once per block while its first group's stores land.
-    if (grp == (int)blockIdx.y) {
+    if (grp == row) {
       v4u_gptr s4 = (v4u_gptr)sendbuff;
       v4u_gptr d4 = (v4u_gptr)(reinterpret_cast<char*>(recvbuff) + (size_t)selfRank * perRankBytes);
       const size_t nVec = perRankBytes >> 4; // 16B chunks

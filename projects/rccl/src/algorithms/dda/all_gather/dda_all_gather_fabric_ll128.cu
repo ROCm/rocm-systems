@@ -71,8 +71,8 @@ struct DdaAgLL128Geom {
   int peersPerBlock;
 };
 
-// Single source of the launch geometry: grid.x splits the slices, a warp each, grid.y the peers into groups. The group
-// size minimizes the slowest warp's loads, sends and polls, and a tie goes to the larger group, which loads less.
+// Single source of the launch geometry: a 1D grid of rows, one per peer group, whose blocks split the slices up to a
+// block a slice. The group size minimizes the slowest warp's work, a tie going to the larger group.
 static inline DdaAgLL128Geom ddaAllGatherFabricLL128Geom(ncclComm* comm, size_t perRankBytes) {
   const size_t totalBytes = perRankBytes * (size_t)comm->nRanks;
   const int tuned = rcclDdaFabricAgLL128Threads(comm, totalBytes);
@@ -83,21 +83,21 @@ static inline DdaAgLL128Geom ddaAllGatherFabricLL128Geom(ncclComm* comm, size_t 
   const size_t budget =
     (size_t)std::max(1, std::min(rcclDdaFabricAgLL128Blocks(comm, totalBytes), comm->ddaLLEpochLen));
   const size_t slices = std::max<size_t>(1, ddaLL128Slices(perRankBytes));
-  const size_t sliceBlocks = (slices + warps - 1) / warps;
   const size_t maxGroup = std::min(nPeers, (size_t)ddaLL128AGMaxPeersPerBlock());
   DdaAgLL128Geom geom{dim3(1), dim3(threads), 1};
   size_t bestWork = SIZE_MAX;
   for (size_t group = 1; group <= maxGroup; ++group) {
     const size_t nGroups = (nPeers + group - 1) / group;
-    const size_t gridY = std::min(nGroups, budget);
-    const size_t gridX = std::min(sliceBlocks, budget / gridY);
+    const size_t rows = std::min(nGroups, budget);
+    // Blocks in the narrowest row. The budget's leftover blocks each widen another row.
+    const size_t cols = std::min(slices, budget / rows);
     // Groups a row takes in turn, and slices a warp takes in each.
-    const size_t rounds = (nGroups + gridY - 1) / gridY;
-    const size_t perWarp = (slices + gridX * warps - 1) / (gridX * warps);
+    const size_t rounds = (nGroups + rows - 1) / rows;
+    const size_t perWarp = (slices + cols * warps - 1) / (cols * warps);
     const size_t work = rounds * perWarp * (group + 1);
     if (work <= bestWork) {
       bestWork = work;
-      geom = {dim3((unsigned)gridX, (unsigned)gridY), dim3(threads), (int)group};
+      geom = {dim3((unsigned)std::min(budget, rows * slices)), dim3(threads), (int)group};
     }
   }
   return geom;
@@ -123,9 +123,9 @@ static ncclResult_t ncclAllGatherDdaFabricLL128Typed(
   const int epochLen = comm->ddaLLEpochLen;
 
   INFO(NCCL_COLL,
-       "DDA fabric AllGather LL128: nRanks=%d perRankBytes=%zu slices=%zu grid=%ux%u block=%u "
+       "DDA fabric AllGather LL128: nRanks=%d perRankBytes=%zu slices=%zu grid=%u block=%u "
        "(warp-per-slice, peersPerBlock=%d, slotWords=%zu)",
-       nRanks, perRankBytes, slices, grid.x, grid.y, block.x, peersPerBlock, ddaLL128AgSlotWords(bankSize, nRanks));
+       nRanks, perRankBytes, slices, grid.x, block.x, peersPerBlock, ddaLL128AgSlotWords(bankSize, nRanks));
 
   const dda::common::DdaKernelParams params{comm->abortFlagDev};
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
