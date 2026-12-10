@@ -7,13 +7,13 @@
 
 #include "command_processor_placement_test_access.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/compute_unit_isa.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit_isa.h"
+#include "rocjitsu/vm/amdgpu/cu/spi.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/spi.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/diagnostic.h"
 
 #include <gmock/gmock.h>

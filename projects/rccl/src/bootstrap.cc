@@ -1358,6 +1358,8 @@ ncclResult_t bootstrapInit(int nHandles, void* handles, struct ncclComm* comm, s
       // Just make sure that the address is clearly invalid...
       memset(rasRanks + rank, '\0', sizeof(*rasRanks));
       performRasAddRanks = false;
+    } else {
+      comm->rasRegistered = true;
     }
   }
 
@@ -1466,8 +1468,8 @@ ncclResult_t bootstrapSplit(uint64_t magic, struct ncclComm* comm, struct ncclCo
                                ncclSocketTypeBootstrap));
 
   if (ncclParamRasEnable() == 1) {
-    if (ncclRasCommInit(comm, nullptr) != ncclSuccess)
-      INFO(NCCL_INIT | NCCL_RAS, "Continuing in spite of a RAS initialization error");
+    comm->rasRegistered = ncclRasCommInit(comm, nullptr) == ncclSuccess;
+    if (!comm->rasRegistered) INFO(NCCL_INIT | NCCL_RAS, "Continuing in spite of a RAS initialization error");
   }
 
   // Get addr from next rank using the parent's connections

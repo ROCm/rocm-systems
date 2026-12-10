@@ -62,7 +62,7 @@ larger shape rather than selecting a subset. The corpus Release checks select
 each MI455X node and run the eight-rank workload in both modes. Use
 `--case four-node` with the corpus pytest entry point to repeat these checks
 locally. Build the QEMU and driver base and the two workload images with the
-[guest build recipe](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/guest/README.md).
+[guest build recipe](https://github.com/ROCm/rocjitsu-test-corpus/blob/0472487cd8ba66208bc7375256a5ea73af4d6e0b/corpus/system-cts/guest/README.md).
 The emulated KFD controller accepts the current binaries directly.
 
 ```sh

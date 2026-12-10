@@ -4,17 +4,17 @@
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 #include "util/simd_test_hooks.h"
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/operand_types.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 
 #include <array>
 #include <bit>
@@ -114,7 +114,7 @@ protected:
     for (unsigned source = 0; source < source_count(); ++source) {
       ASSERT_EQ(inst->src_operand(source)->size_bits(), 64);
       if (!force_scalar) {
-        ASSERT_TRUE(inst->src_operand(source)->simd_capable());
+        ASSERT_TRUE(inst->src_operand(source)->supports_bulk_access());
       }
     }
 

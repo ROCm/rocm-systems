@@ -11,16 +11,18 @@ Install hipFile
 Before you begin, verify that your system is supported. For more information,
 see :doc:`Install AMD ROCm <rocm:install/rocm>`.
 
-For source builds, CMake options, and sparse-checkout layout from ``rocm-systems``,
-see :doc:`./build-from-source`. For the Python bindings after the C library is on
-the machine, see :doc:`./python-bindings`.
+For source builds, CMake options, and sparse-checkout layout from
+``rocm-systems``, see :doc:`./build-from-source`. For the Python bindings after
+the C library is on the machine, see :doc:`./python-bindings`.
 
 .. _hipfile-kernel-p2pdma:
 
 Linux kernel requirements
 =========================
 
-hipFile's fastpath requires a Linux kernel built with PCIe peer-to-peer DMA (P2PDMA) support. When no fastpath is available, hipFile uses the fallback path by default, resulting in lower than expected throughput.
+hipFile's fastpath requires a Linux kernel built with PCIe peer-to-peer DMA
+(P2PDMA) support. When no fastpath is available, hipFile uses the fallback path
+by default, resulting in lower than expected throughput.
 
 To check whether the running kernel supports P2PDMA, see
 :ref:`hipfile-check-p2pdma`. For the list of tested distribution kernels, see
@@ -40,9 +42,9 @@ selector panel on that page to match your distribution and hardware.
 Install hipFile on Linux
 ========================
 
-If you want hipFile as a smaller ``amdrocm-*`` group instead of installing the full
-``amdrocm-core-sdk`` stack, install the group that carries the hipFile runtime and
-headers for your ROCm release. Package names follow this pattern:
+If you want hipFile as a smaller ``amdrocm-*`` group instead of installing the
+full ``amdrocm-core-sdk`` stack, install the group that carries the hipFile
+runtime and headers for your ROCm release. Package names follow this pattern:
 
 .. code-block:: shell-session
 
@@ -99,11 +101,8 @@ Where:
 
 .. note::
 
-   hipFile has experimental support for NVMeoF and NFSoRDMA on Linux.
+   ``amdgpu-dkms`` version 31.70.0 or later must be installed to use NVMeoF and NFSoRDMA.
 
-   ``amdgpu-dkms`` version 31.40 or later must be installed to use NVMeoF and NFSoRDMA.
-
-   NFSoRDMA requires ``HIPFILE_UNSUPPORTED_FILE_SYSTEMS=true``.
 
    See :doc:`/reference/hipFile-io-backends` for information on file type rules.
 
