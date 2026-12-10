@@ -45,6 +45,7 @@
 #include <chrono>
 #include <thread>
 #include <cstring>
+#include <fstream>
 #include <optional>
 #include <regex>
 #include <string>
@@ -875,7 +876,7 @@ hsa_status_t Runtime::GetSystemInfo(hsa_system_info_t attribute, void* value) {
         setFlag(HSA_EXTENSION_IMAGES);
       }
 
-      if (aqlprofile_lib_ != nullptr) {
+      if (AqlProfileAvailable()) {
         setFlag(HSA_EXTENSION_AMD_AQLPROFILE);
       }
 
@@ -2827,6 +2828,9 @@ Runtime::Runtime()
   virtual_mem_api_supported_ = false;
   ipc_dmabuf_supported_ = false;
   aqlprofile_lib_ = nullptr;
+  aqlprofile_lib_probed_ = false;
+  aqlprofile_present_probed_ = false;
+  aqlprofile_present_ = false;
   xnack_enabled_ = false;
   g_use_interrupt_wait = true;
   g_use_mwaitx = true;
@@ -2835,6 +2839,60 @@ Runtime::Runtime()
   ::_amdgpu_r_debug = {11, nullptr, reinterpret_cast<uintptr_t>(&_loader_debug_state),
                        r_debug::RT_CONSISTENT, 0};
   log_file = stderr;
+}
+
+namespace {
+// Address-of-self is used with os::GetAdjacentLibraryPath to resolve the
+// directory this runtime itself was loaded from, the same convention used
+// by thunk_loader.cpp and the rocjitsu hotswap hook.
+std::string AdjacentAqlProfilePath(const std::string& filename) {
+  return os::GetAdjacentLibraryPath(reinterpret_cast<const void*>(&AdjacentAqlProfilePath),
+                                    filename);
+}
+
+// True if the file exists and can be opened for reading, without mapping it.
+bool FileIsReadable(const std::string& path) {
+  if (path.empty()) return false;
+  return std::ifstream(path).good();
+}
+}  // namespace
+
+bool Runtime::AqlProfileAvailable() const {
+  if (!aqlprofile_present_probed_.load(std::memory_order_acquire)) {
+    std::lock_guard<std::mutex> lock(aqlprofile_present_lock_);
+    if (!aqlprofile_present_probed_.load(std::memory_order_relaxed)) {
+      const std::string versioned =
+          AdjacentAqlProfilePath(std::string(kAqlProfileLib) + "." +
+                                std::to_string(hsa_ven_amd_aqlprofile_VERSION_MAJOR));
+      const std::string unversioned = AdjacentAqlProfilePath(kAqlProfileLib);
+      aqlprofile_present_ = FileIsReadable(versioned) || FileIsReadable(unversioned);
+      aqlprofile_present_probed_.store(true, std::memory_order_release);
+    }
+  }
+  return aqlprofile_present_;
+}
+
+os::LibHandle Runtime::AqlProfileLib() const {
+  if (!aqlprofile_lib_probed_.load(std::memory_order_acquire)) {
+    std::lock_guard<std::mutex> lock(aqlprofile_lib_lock_);
+    if (!aqlprofile_lib_probed_.load(std::memory_order_relaxed)) {
+      // Try the adjacent path AqlProfileAvailable() checked first, matching
+      // version then unversioned, then fall back to a plain dlopen search.
+      const std::string versioned_name =
+          std::string(kAqlProfileLib) + "." + std::to_string(hsa_ven_amd_aqlprofile_VERSION_MAJOR);
+      const std::string adjacent_versioned = AdjacentAqlProfilePath(versioned_name);
+      const std::string adjacent_unversioned = AdjacentAqlProfilePath(kAqlProfileLib);
+
+      if (!adjacent_versioned.empty()) aqlprofile_lib_ = os::LoadLib(adjacent_versioned);
+      if (aqlprofile_lib_ == nullptr) aqlprofile_lib_ = os::LoadLib(versioned_name);
+      if (aqlprofile_lib_ == nullptr && !adjacent_unversioned.empty())
+        aqlprofile_lib_ = os::LoadLib(adjacent_unversioned);
+      if (aqlprofile_lib_ == nullptr) aqlprofile_lib_ = os::LoadLib(kAqlProfileLib);
+
+      aqlprofile_lib_probed_.store(true, std::memory_order_release);
+    }
+  }
+  return aqlprofile_lib_;
 }
 
 hsa_status_t Runtime::Load() {
@@ -2896,16 +2954,9 @@ hsa_status_t Runtime::Load() {
 
   loader_.reset(amd::hsa::loader::Loader::Create(&loader_context_));
 
-  // Probe aqlprofile availability once and cache the result. Prefer the
-  // version-suffixed file name (libhsa-amd-aqlprofile64.so.<major>) that matches
-  // the aqlprofile ABI this runtime is built against; the unversioned dev
-  // symlink may point at an incompatible major version. Fall back to the
-  // unversioned name only if the expected versioned file is absent.
-  aqlprofile_lib_ = os::LoadLib(std::string(kAqlProfileLib) + "." +
-                                std::to_string(hsa_ven_amd_aqlprofile_VERSION_MAJOR));
-  if (aqlprofile_lib_ == nullptr) {
-    aqlprofile_lib_ = os::LoadLib(kAqlProfileLib);
-  }
+  // aqlprofile is not opened here. AqlProfileAvailable() answers the
+  // extension-support query from a presence check, and AqlProfileLib()
+  // opens it lazily the first time a caller fetches its function table.
 
   // Load extensions
   LoadExtensions();
@@ -2966,14 +3017,22 @@ void Runtime::Unload() {
   UnloadTools();
   UnloadExtensions();
 
-  // Close the aqlprofile probe handle. Skip the dlclose when
-  // running under Valgrind due to a Valgrind bug, see below:
+  // Close the aqlprofile handle, if AqlProfileLib() ever opened it. Skip the
+  // dlclose when running under Valgrind due to a Valgrind bug, see below:
   // http://valgrind.org/docs/manual/faq.html#faq.unhelpful
-  if (aqlprofile_lib_ != nullptr) {
-    if (!flag_.running_valgrind()) {
-      os::CloseLib(aqlprofile_lib_);
+  {
+    std::lock_guard<std::mutex> lock(aqlprofile_lib_lock_);
+    if (aqlprofile_lib_ != nullptr) {
+      if (!flag_.running_valgrind()) {
+        os::CloseLib(aqlprofile_lib_);
+      }
+      aqlprofile_lib_ = nullptr;
     }
-    aqlprofile_lib_ = nullptr;
+    aqlprofile_lib_probed_.store(false, std::memory_order_release);
+  }
+  {
+    std::lock_guard<std::mutex> lock(aqlprofile_present_lock_);
+    aqlprofile_present_probed_.store(false, std::memory_order_release);
   }
 
   amd::hsa::loader::Loader::Destroy(loader_.get());

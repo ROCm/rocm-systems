@@ -45,6 +45,7 @@
 #ifndef HSA_RUNTME_CORE_INC_RUNTIME_H_
 #define HSA_RUNTME_CORE_INC_RUNTIME_H_
 
+#include <atomic>
 #include <cstdint>
 #include <vector>
 #include <map>
@@ -598,8 +599,10 @@ class Runtime {
   bool VirtualMemApiSupported() const { return virtual_mem_api_supported_; }
   bool XnackEnabled() const { return xnack_enabled_; }
   void XnackEnabled(bool enable) { xnack_enabled_ = enable; }
-  bool AqlProfileAvailable() const { return (aqlprofile_lib_ != nullptr); }
-  os::LibHandle AqlProfileLib() const { return aqlprofile_lib_; }
+  // Presence check only, no dlopen; AqlProfileLib() does the real, lazy load
+  // on first actual use.
+  bool AqlProfileAvailable() const;
+  os::LibHandle AqlProfileLib() const;
 
   Driver& AgentDriver(DriverType drv_type) {
     auto is_drv_type = [&](const std::unique_ptr<Driver>& d) {
@@ -1089,7 +1092,16 @@ class Runtime {
   bool virtual_mem_api_supported_;
   bool xnack_enabled_;
 
-  os::LibHandle aqlprofile_lib_;
+  // Lazily-opened aqlprofile handle, populated by AqlProfileLib() on first
+  // real use and closed in Unload().
+  mutable os::LibHandle aqlprofile_lib_;
+  mutable std::atomic<bool> aqlprofile_lib_probed_;
+  mutable std::mutex aqlprofile_lib_lock_;
+
+  // Cached, dlopen-free presence check used by AqlProfileAvailable().
+  mutable std::atomic<bool> aqlprofile_present_probed_;
+  mutable bool aqlprofile_present_;
+  mutable std::mutex aqlprofile_present_lock_;
 
   typedef void* ThunkHandle;
 

@@ -506,7 +506,7 @@ hsa_status_t hsa_system_get_major_extension_table(uint16_t extension, uint16_t v
     }
 
     // Use the cached aqlprofile library handle from Runtime instead of
-    // opening a new one.  The handle is loaded once during Runtime::Load()
+    // opening a new one. The handle is opened lazily on first use here
     // and closed in Runtime::Unload(), avoiding a dlopen handle leak.
     os::LibHandle lib = core::Runtime::runtime_singleton_->AqlProfileLib();
     if (lib == NULL) {
