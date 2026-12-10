@@ -83,6 +83,22 @@ target_link_libraries(
     PRIVATE rocprofiler-sdk::tests-build-flags hsa-runtime64::hsa-runtime64
             ${CMAKE_DL_LIBS})
 
+if(TARGET rocprofiler-sdk::rocprofiler-sdk-common-library
+   AND TARGET rocprofiler-register::rocprofiler-register-headers)
+    add_executable(rocattach-duplicate-queue-callback-test)
+    target_sources(rocattach-duplicate-queue-callback-test
+                   PRIVATE duplicate_queue_callback_test.cpp)
+    target_include_directories(rocattach-duplicate-queue-callback-test
+                               PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../source")
+    target_link_libraries(
+        rocattach-duplicate-queue-callback-test
+        PRIVATE rocprofiler-sdk::rocprofiler-sdk-headers
+                rocprofiler-sdk::tests-build-flags
+                rocprofiler-sdk::rocprofiler-sdk-memcheck
+                rocprofiler-sdk::rocprofiler-sdk-common-library
+                rocprofiler-register::rocprofiler-register-headers)
+endif()
+
 add_executable(rocattach-tool-path-validation-test)
 target_sources(rocattach-tool-path-validation-test PRIVATE tool_path_validation.cpp)
 target_link_libraries(
@@ -268,6 +284,20 @@ rocprofiler_add_integration_execute_test(
     FAIL_REGULAR_EXPRESSION
         "${ROCPROFILER_DEFAULT_FAIL_REGEX}|Descriptor queue startup test FAILED|Minimal attachment tool FAILED|sdk-attach API table was registered after HSA|Queue controller was initialized before attach table"
     )
+
+if(TARGET rocattach-duplicate-queue-callback-test)
+    rocprofiler_add_integration_execute_test(
+        rocattach-duplicate-queue-callback-test-execute
+        TARGET rocattach-duplicate-queue-callback-test
+        DEPENDS rocattach-duplicate-queue-callback-test
+        TIMEOUT 30
+        LABELS "attachment"
+        ENVIRONMENT "${rocattach-test-env}"
+        DISABLED ${IS_DISABLED}
+        PASS_REGULAR_EXPRESSION "Duplicate queue callback test PASSED"
+        FAIL_REGULAR_EXPRESSION
+            "${ROCPROFILER_DEFAULT_FAIL_REGEX}|Duplicate queue callback test FAILED")
+endif()
 
 rocprofiler_add_integration_execute_test(
     rocattach-stale-register-library-test-execute
