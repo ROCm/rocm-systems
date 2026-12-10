@@ -13,9 +13,11 @@
 #include "rj_arith/detail/rj_arith_integer.h"
 #include "rj_arith/detail/rj_arith_register.h"
 
+#include <functional>
 #include <gtest/gtest.h>
 #include <random>
 #include <stdint.h>
+#include <utility>
 
 namespace {
 
@@ -79,6 +81,16 @@ template <auto Numeric> auto numeric_slot() {
       return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
     }
     return Numeric(flags, exec, mode, d, a, b, nullptr);
+  };
+}
+
+// A gfx1250 dual FMA-family slot keeps the gfx12 model in mode 2, which the ordinary entry rejects.
+template <typename Gfx12, typename Gfx1250> auto fma_slot(Gfx12 gfx12, Gfx1250 gfx1250) {
+  return [gfx12, gfx1250](uint64_t flags, auto... args) {
+    if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+      return gfx12(flags, args...);
+    }
+    return gfx1250(flags, args...);
   };
 }
 
@@ -203,7 +215,8 @@ TEST(DualGfx1250, NumericSelectionDoesNotReport) {
 }
 
 TEST(DualGfx1250, FmaF32) {
-  check(rj_arith_v_dual_fma_f32_w32_gfx1250, rj_arith_v_fma_f32_w32_gfx1250);
+  check(rj_arith_v_dual_fma_f32_w32_gfx1250,
+        fma_slot(rj_arith_v_fma_f32_w32_gfx12, rj_arith_v_fma_f32_w32_gfx1250));
 }
 
 TEST(DualGfx1250, FmacF32) {
@@ -211,7 +224,8 @@ TEST(DualGfx1250, FmacF32) {
     return [function](auto f, auto e, auto m, auto d, auto a, auto b, [[maybe_unused]] auto c,
                       auto state) { return function(f, e, m, d, a, b, state); };
   };
-  check(adapt(rj_arith_v_dual_fmac_f32_w32_gfx1250), adapt(rj_arith_v_fmac_f32_w32_gfx1250));
+  check(adapt(rj_arith_v_dual_fmac_f32_w32_gfx1250),
+        adapt(fma_slot(rj_arith_v_fmac_f32_w32_gfx12, rj_arith_v_fmac_f32_w32_gfx1250)));
 }
 
 TEST(DualGfx1250, SubNcU32) {
@@ -279,54 +293,130 @@ TEST(DualGfx1250, Cndmask) {
   check(adapt(rj_arith_v_dual_cndmask_b32_w32_gfx1250), adapt(rj_arith_v_cndmask_b32_w32));
 }
 
+// Ordinary gfx1250 FMA entries reject mode 2 and mode 3 before writing; VOPD slots keep mode 2.
 TEST(DualGfx1250, FmaStatusPolicyAndNumericModes) {
   using namespace rocjitsu::arith::test;
   Registers<4, 32> r;
   r.v[0][0] = 0;
   r.v[1][0] = 0x7f800000u;
   r.v[2][0] = 0;
-  auto check = [&](auto call) {
+  auto check = [&](auto call, bool dual) {
     for (auto flags : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
                        RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
-      const bool rejected = flags == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      const bool strict = flags == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+      const int wanted = strict ? (dual ? RJ_ARITH_SUCCESS : RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS)
+                                : RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+      SCOPED_TRACE(::testing::Message() << flags << '/' << dual);
       uint32_t status = 0x80000010u;
-      r.v[3][0] = 0;
-      EXPECT_EQ(call(flags, &status),
-                rejected ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS : RJ_ARITH_SUCCESS);
-      EXPECT_EQ(r.v[3][0], rejected ? 0u : 0xffc00000u);
+      r.v[3][0] = 0x12345678u;
+      EXPECT_EQ(call(flags, &status), wanted);
+      EXPECT_EQ(r.v[3][0], wanted == RJ_ARITH_SUCCESS ? 0xffc00000u : 0x12345678u);
       EXPECT_EQ(status, 0x80000010u);
     }
   };
-  check([&](auto f, auto s) {
-    return rj_arith_v_fma_f32_w32_gfx1250(f, 1, 0, r.v + 3, r.v, r.v + 1, r.v + 2, s);
-  });
-  for (auto call : {rj_arith_v_fmaak_f32_w32_gfx1250, rj_arith_v_dual_fmaak_f32_w32_gfx1250}) {
-    check([&](auto f, auto s) { return call(f, 1, 0, r.v + 3, r.v, r.v + 1, 0, s); });
-  }
-  for (auto call : {rj_arith_v_fmamk_f32_w32_gfx1250, rj_arith_v_dual_fmamk_f32_w32_gfx1250}) {
-    check([&](auto f, auto s) { return call(f, 1, 0, r.v + 3, r.v, 0x7f800000u, r.v + 2, s); });
+  check(
+      [&](auto f, auto s) {
+        return rj_arith_v_fma_f32_w32_gfx1250(f, 1, 0, r.v + 3, r.v, r.v + 1, r.v + 2, s);
+      },
+      false);
+  check(
+      [&](auto f, auto s) {
+        return rj_arith_v_dual_fma_f32_w32_gfx1250(f, 1, 0, r.v + 3, r.v, r.v + 1, r.v + 2, s);
+      },
+      true);
+  for (bool dual : {false, true}) {
+    auto fmac = dual ? rj_arith_v_dual_fmac_f32_w32_gfx1250 : rj_arith_v_fmac_f32_w32_gfx1250;
+    check([&](auto f, auto s) { return fmac(f, 1, 0, r.v + 3, r.v, r.v + 1, s); }, dual);
+    auto fmaak = dual ? rj_arith_v_dual_fmaak_f32_w32_gfx1250 : rj_arith_v_fmaak_f32_w32_gfx1250;
+    check([&](auto f, auto s) { return fmaak(f, 1, 0, r.v + 3, r.v, r.v + 1, 0, s); }, dual);
+    auto fmamk = dual ? rj_arith_v_dual_fmamk_f32_w32_gfx1250 : rj_arith_v_fmamk_f32_w32_gfx1250;
+    check([&](auto f, auto s) { return fmamk(f, 1, 0, r.v + 3, r.v, 0x7f800000u, r.v + 2, s); },
+          dual);
   }
 }
 
-TEST(DualGfx1250, HalfFmaKeepsNumericModeAndRejectsStatus) {
+// Every ordinary gfx1250 FMA entry rejects modes 2 and 3 before touching the destination.
+TEST(DualGfx1250, OrdinaryFmaRejectsStrictModes) {
   using namespace rocjitsu::arith::test;
-  Registers<4, 32> r;
-  r.v[0][0] = 0;
-  r.v[1][0] = 0x7c007c00;
-  r.v[2][0] = 0;
-  for (auto call : {rj_arith_v_fma_f16_w32_gfx1250, rj_arith_v_pk_fma_f16_w32_gfx1250}) {
+  Registers<4, 64> r;
+  r.v[0][0] = 0x40004000u;
+  r.v[1][0] = 0x42004200u;
+  r.v[2][0] = 0x3c003c00u;
+  const uint32_t *const *a = r.v, *const *b = r.v + 1, *const *c = r.v + 2;
+  uint32_t *const *d = r.v + 3;
+  const std::pair<const char *, std::function<int(uint64_t, uint32_t *)>> calls[] = {
+      {"fma_f16_w32",
+       [&](uint64_t f, uint32_t *s) {
+         return rj_arith_v_fma_f16_w32_gfx1250(f, 1, 0, d, a, b, c, s);
+       }},
+      {"fma_f16_w64",
+       [&](uint64_t f, uint32_t *s) {
+         return rj_arith_v_fma_f16_w64_gfx1250(f, 1, 0, d, a, b, c, s);
+       }},
+      {"fma_f32_w32",
+       [&](uint64_t f, uint32_t *s) {
+         return rj_arith_v_fma_f32_w32_gfx1250(f, 1, 0, d, a, b, c, s);
+       }},
+      {"fma_f32_w64",
+       [&](uint64_t f, uint32_t *s) {
+         return rj_arith_v_fma_f32_w64_gfx1250(f, 1, 0, d, a, b, c, s);
+       }},
+      {"fmac_f32_w32",
+       [&](uint64_t f, uint32_t *s) {
+         return rj_arith_v_fmac_f32_w32_gfx1250(f, 1, 0, d, a, b, s);
+       }},
+      {"fmac_f32_w64",
+       [&](uint64_t f, uint32_t *s) {
+         return rj_arith_v_fmac_f32_w64_gfx1250(f, 1, 0, d, a, b, s);
+       }},
+      {"fmamk_f32_w32",
+       [&](uint64_t f, uint32_t *s) {
+         return rj_arith_v_fmamk_f32_w32_gfx1250(f, 1, 0, d, a, 0x40400000u, b, s);
+       }},
+      {"fmamk_f32_w64",
+       [&](uint64_t f, uint32_t *s) {
+         return rj_arith_v_fmamk_f32_w64_gfx1250(f, 1, 0, d, a, 0x40400000u, b, s);
+       }},
+      {"fmaak_f32_w32",
+       [&](uint64_t f, uint32_t *s) {
+         return rj_arith_v_fmaak_f32_w32_gfx1250(f, 1, 0, d, a, b, 0x3f800000u, s);
+       }},
+      {"fmaak_f32_w64",
+       [&](uint64_t f, uint32_t *s) {
+         return rj_arith_v_fmaak_f32_w64_gfx1250(f, 1, 0, d, a, b, 0x3f800000u, s);
+       }},
+      {"pk_fma_f16_w32",
+       [&](uint64_t f, uint32_t *s) {
+         return rj_arith_v_pk_fma_f16_w32_gfx1250(f, 1, 0, d, a, b, c, s);
+       }},
+      {"pk_fma_f16_w64",
+       [&](uint64_t f, uint32_t *s) {
+         return rj_arith_v_pk_fma_f16_w64_gfx1250(f, 1, 0, d, a, b, c, s);
+       }},
+      {"pk_fmac_f16_w32",
+       [&](uint64_t f, uint32_t *s) {
+         return rj_arith_v_pk_fmac_f16_w32_gfx1250(f, 1, 0, d, a, b, s);
+       }},
+      {"pk_fmac_f16_w64",
+       [&](uint64_t f, uint32_t *s) {
+         return rj_arith_v_pk_fmac_f16_w64_gfx1250(f, 1, 0, d, a, b, s);
+       }},
+  };
+  for (const auto &[name, call] : calls) {
+    for (auto flags : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                       RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      SCOPED_TRACE(::testing::Message() << name << '/' << flags);
+      uint32_t status = 0x80000010u;
+      r.v[3][0] = 0x3c003c00u;
+      EXPECT_EQ(call(flags, &status), flags == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT
+                                          ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                                          : RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+      EXPECT_EQ(r.v[3][0], 0x3c003c00u);
+      EXPECT_EQ(status, 0x80000010u);
+    }
     uint32_t status = 0x80000010u;
-    r.v[3][0] = 0;
-    ASSERT_EQ(
-        call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1, 0, r.v + 3, r.v, r.v + 1, r.v + 2, &status),
-        RJ_ARITH_SUCCESS);
-    EXPECT_EQ(uint16_t(r.v[3][0]), 0xfe00u);
-    EXPECT_EQ(status, 0x80000010u);
-    r.v[3][0] = 0x12345678;
-    EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1, 0, r.v + 3, r.v, r.v + 1,
-                   r.v + 2, &status),
-              RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-    EXPECT_EQ(r.v[3][0], 0x12345678u);
-    EXPECT_EQ(status, 0x80000010u);
+    r.v[3][0] = 0x3c003c00u;
+    EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, &status), RJ_ARITH_SUCCESS) << name;
+    EXPECT_NE(r.v[3][0], 0x3c003c00u) << name;
   }
 }

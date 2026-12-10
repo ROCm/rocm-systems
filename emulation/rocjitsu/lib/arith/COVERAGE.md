@@ -157,7 +157,9 @@ RDNA4 numeric model without its FP status: explicit `bit_exact_strict_with_fp_st
 returns `UNSUPPORTED_FP_STATUS`, other modes leave status unchanged, and
 `bit_exact_strict` stays available where it was before.
 
-Gfx1250 FP32 ADD/SUB/SUBREV and MUL support Loose and Best Effort without FP status.
+Gfx1250 FP32 ADD/SUB/SUBREV, MUL and FMA/FMAC/FMAAK/FMAMK, FP16 FMA, and packed FP16 FMA/FMAC
+support Loose and Best Effort without FP status; `bit_exact_strict` is rejected
+pending CDNA5 qualification. Their VOPD ADD-family and FMA slots keep the gfx12 model in strict mode.
 
 The status-preserving RDNA entries above are not shared with CDNA. gfx1250
 mixed FMA uses `_gfx1250` entries with the RDNA4 values: explicit mode 3 returns

@@ -1346,30 +1346,60 @@ TEST(ArithBridgeTest, DualSelectionAndMultiplyUsePairExecAndAccumulateSticky) {
   }
 }
 
-// CDNA5 does not inherit the RDNA4 FMA status model; mode 3 is refused without side effects.
+TEST(ArithBridgeTest, Gfx12DualFmacAndAddAccumulateBothSlots) {
+  BridgeFixture fixture(false, 32,
+                        ArithmeticPolicy{ArithmeticSemantics::BitExactStrictWithFpStatus});
+  ASSERT_FALSE(::testing::Test::HasFatalFailure());
+  fixture.wave->set_mode_raw(0xf0);
+  fixture.wave->set_exec(1);
+  // v_dual_fmac_f32 v6, v0, v2 :: v_dual_add_f32 v7, v1, v3. gfx1201 capture at MODE=0xf0:
+  // FMAC +inf*1+(-inf) gives INVALID, ADD max+max gives OVERFLOW|INEXACT.
+  const std::array<uint32_t, 2> words{0xc8080500, 0x06060701};
+  auto inst = fixture.decoder->decode_window(words);
+  ASSERT_TRUE(inst.succeeded());
+  fixture.wave->set_trapsts(0x80000000u);
+  fixture.cu->write_vgpr(fixture.base(), 0, 0x7f800000);
+  fixture.cu->write_vgpr(fixture.base() + 2, 0, 0x3f800000);
+  fixture.cu->write_vgpr(fixture.base() + 6, 0, 0xff800000);
+  fixture.cu->write_vgpr(fixture.base() + 1, 0, 0x7f7fffff);
+  fixture.cu->write_vgpr(fixture.base() + 3, 0, 0x7f7fffff);
+  ASSERT_TRUE(fixture.cu->execute_instruction(inst.value().get(), *fixture.wave).succeeded());
+  EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 6, 0), 0xffc00000u);
+  EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 7, 0), 0x7f800000u);
+  EXPECT_EQ(fixture.wave->trapsts(), 0x80000029u);
+}
+
+// CDNA5 does not inherit RDNA4 FMA status: mode 3 is refused without writes or status changes.
+// Ordinary FMA also refuses unqualified mode 2, while the VOPD slot keeps its gfx12 numerics.
 TEST(ArithBridgeTest, Gfx1250OrdinaryAndDualFmaRejectFpStatus) {
-  for (auto mode : {ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+  for (auto mode : {ArithmeticSemantics::BitExactBestEffort, ArithmeticSemantics::BitExactStrict,
+                    ArithmeticSemantics::BitExactStrictWithFpStatus}) {
     BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, ArithmeticPolicy{mode});
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
     fixture.wave->set_exec(1);
     fixture.wave->set_mode_raw(0xf0);
     fixture.cu->write_vgpr(fixture.base(), 0, 0);
     fixture.cu->write_vgpr(fixture.base() + 2, 0, 0x7f800000);
-    for (const auto &words : {cdna5::build_vop3(cdna5::kVFmaF32Vop3,
-                                                {.vdst = 6, .src0 = 256, .src1 = 258, .src2 = 262}),
-                              std::array<uint32_t, 2>{0xc8100500, 0x06060105}}) {
+    for (bool dual : {false, true}) {
+      const auto words =
+          dual ? std::array<uint32_t, 2>{0xc8100500, 0x06060105}
+               : cdna5::build_vop3(cdna5::kVFmaF32Vop3,
+                                   {.vdst = 6, .src0 = 256, .src1 = 258, .src2 = 262});
+      SCOPED_TRACE(::testing::Message() << int(mode) << '/' << dual);
       fixture.wave->set_trapsts(0x80000010);
       fixture.cu->write_vgpr(fixture.base() + 6, 0, 0);
       auto inst = fixture.decoder->decode_window(words);
       ASSERT_TRUE(inst.succeeded());
-      EXPECT_TRUE(fixture.cu->execute_instruction(inst.value().get(), *fixture.wave).failed());
+      bool ok = fixture.cu->execute_instruction(inst.value().get(), *fixture.wave).succeeded();
+      EXPECT_EQ(ok, mode == ArithmeticSemantics::BitExactBestEffort ||
+                        (dual && mode == ArithmeticSemantics::BitExactStrict));
       EXPECT_EQ(fixture.wave->trapsts(), 0x80000010u);
-      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 6, 0), 0u);
+      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 6, 0), ok ? 0xffc00000u : 0u);
     }
   }
 }
 
-TEST(ArithBridgeTest, Gfx12MulOnlyUpdatesUserFlagsWhenRequested) {
+TEST(ArithBridgeTest, Gfx12MulAndAddUpdateUserFlagsWhenRequested) {
   for (const bool report : {true, false}) {
     const util::FailureOr<ArithmeticPolicy> maybe_policy =
         parse_arithmetic_policy(report ? "bit_exact_strict_with_fp_status" : "bit_exact_strict");
@@ -1393,7 +1423,8 @@ TEST(ArithBridgeTest, Gfx12MulOnlyUpdatesUserFlagsWhenRequested) {
             << instruction.value()->mnemonic();
       }
     };
-    check({0xd5080000, 0x00020501}, 0, 0x7f800000, 1); // MUL of zero and infinity
+    check({0xd5080000, 0x00020501}, 0, 0x7f800000, 1);             // MUL of zero and infinity
+    check({0xd5030000, 0x00020501}, 0x7f7fffff, 0x7f7fffff, 0x28); // ADD overflows
   }
 }
 

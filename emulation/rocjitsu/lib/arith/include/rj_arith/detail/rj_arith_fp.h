@@ -3941,7 +3941,9 @@ int rj_arith_v_rsq_f64_w64_gfx908(uint64_t flags, uint64_t exec_mask, uint64_t i
 int rj_arith_v_sqrt_f64_w64_gfx908(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 
-// gfx1250 reuses GFX12 FMA numerics. Explicit strict FP status is unsupported.
+// gfx1250 reuses GFX12 FMA numerics without FP status: the status pointer is never accessed,
+// bit_exact_strict returns UNSUPPORTED_SEMANTICS and bit_exact_strict_with_fp_status returns
+// UNSUPPORTED_FP_STATUS, both before any destination write.
 int rj_arith_v_fma_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, const uint32_t *const *c,
