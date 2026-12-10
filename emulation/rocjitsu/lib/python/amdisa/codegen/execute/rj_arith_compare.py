@@ -240,7 +240,7 @@ def gen_float_compare(ctx: ExecuteContext) -> str | None:
             f'      {result_writer}, exec_mask, /*observe_full_exec=*/false);',
         ]
         return '\n'.join(lines)
-    if arch == 'cdna4':
+    if arch in ('cdna3', 'cdna4'):
         api = 'rj_arith_' + mnemonic.lower().replace('_tru_', '_t_') + '_gfx950'
         skip_inputs = (
             '!amdgpu::arith::gfx950_constant_compare_reads_inputs('
@@ -261,15 +261,6 @@ def gen_float_compare(ctx: ExecuteContext) -> str | None:
         + mnemonic.lower().replace('_tru_', '_t_')
         + ('_gfx12' if arch == 'rdna4' else '')
     )
-    if arch == 'cdna3' and is_vop3:
-        # Gfx942's inherited CLAMP/status contract is identical to gfx908's.
-        skip_inputs = '!inst_.clamp' if constant else 'false'
-        lines += [
-            f'  amdgpu::arith::execute_float_compare_wave64<{bits}>(wf, {wave_api(api, 64)}_gfx908,',
-            f'      wf.cu().arithmetic_flags(), {modifiers},',
-            f'      {src[0]}, {src[1]}, {skip_inputs}, {result_writer}, exec_mask);',
-        ]
-        return '\n'.join(lines)
     if arch == 'cdna1':
         skip_inputs = str(constant).lower()
         call = f'execute_float_compare_wave64<{bits}>(wf, {wave_api(api, 64)}_gfx908,'

@@ -161,7 +161,8 @@ using FloatCompare64Function = int (*)(uint64_t, uint64_t, uint64_t, uint64_t *,
                                        const uint32_t *const *, const uint32_t *const *,
                                        uint32_t *);
 
-// Gfx950 constant predicates (F/TRU) read operands when reporting TRAPSTS with DX10_CLAMP == 0.
+// CDNA3/CDNA4 (gfx942/gfx950) constant predicates (F/TRU) read operands when reporting TRAPSTS
+// with DX10_CLAMP == 0.
 inline bool gfx950_constant_compare_reads_inputs(uint64_t flags, bool dx10_clamp) {
   const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
   return !dx10_clamp && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
