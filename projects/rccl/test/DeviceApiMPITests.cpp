@@ -1085,25 +1085,22 @@ TEST_F(DeviceApiMPITests, Barrier_Lsa_MultiCtaIndex) {
 // Group B — Reduce/Copy fixed overload extensions
 // ===========================================================================
 
-__global__ void lsaReduceSumSymPtrKernel(ncclSymPtr<float> src, float* dst, size_t count, ncclDevComm devComm) {
+// eltOffset is an unsigned int on purpose: `src += eltOffset` must resolve to
+// ncclSymPtr<T>::operator+=(unsigned int), which no library kernel on gfx950 reaches.
+__global__ void lsaReduceSumSymPtrKernel(ncclSymPtr<float> src, unsigned int eltOffset, float* dst, size_t count,
+                                         ncclDevComm devComm) {
   ncclCoopCta coop = ncclCoopCta();
   ncclTeam lsa = ncclTeamLsa(devComm);
   ncclLsaBarrierSession<ncclCoopCta> bar(coop, devComm, lsa, devComm.lsaBarrier, blockIdx.x);
   bar.sync(coop, cuda::memory_order_acquire);
+  src += eltOffset;
   ncclLsaReduceSum<float>(coop, src, dst, count, lsa);
   bar.sync(coop, cuda::memory_order_release);
 }
 
-TEST_F(DeviceApiMPITests, Lsa_ReduceSum_SymPtr) {
-  if (auto reason = lsaSkipReason(); !reason.empty())
-    GTEST_SKIP() << reason;
-  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/8))
-    GTEST_SKIP() << "Requires 2-8 ranks";
-
-  ASSERT_EQ(ncclSuccess, createTestCommunicator());
-  ncclComm_t comm = getActiveCommunicator();
-  hipStream_t stream = getActiveStream();
-
+// Reduces `count` floats that start eltOffset elements into each LSA peer's window. The elements
+// before that offset hold a sentinel, so a pointer that was not advanced sums the wrong values.
+static void runLsaReduceSumSymPtr(ncclComm_t comm, hipStream_t stream, unsigned int eltOffset) {
   ncclDevCommRequirements reqs = NCCL_DEV_COMM_REQUIREMENTS_INITIALIZER;
   reqs.lsaBarrierCount = 1;
   ncclDevComm devComm{};
@@ -1117,24 +1114,28 @@ TEST_F(DeviceApiMPITests, Lsa_ReduceSum_SymPtr) {
 
   const size_t count = 256;
   const size_t bytes = count * sizeof(float);
+  const size_t srcElts = count + eltOffset;
+  const size_t srcBytes = srcElts * sizeof(float);
   void* dSrc = nullptr;
-  ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&dSrc, bytes));
+  ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&dSrc, srcBytes));
   auto memCleanup = makeScopeGuard([&]() { if (dSrc) (void)ncclMemFree(dSrc); });
   ncclWindow_t srcWin = nullptr;
-  ASSERT_MPI_EQ(ncclSuccess, ncclCommWindowRegister(comm, dSrc, bytes, &srcWin, NCCL_WIN_COLL_SYMMETRIC));
+  ASSERT_MPI_EQ(ncclSuccess, ncclCommWindowRegister(comm, dSrc, srcBytes, &srcWin, NCCL_WIN_COLL_SYMMETRIC));
   auto winCleanup = makeScopeGuard([&]() { if (srcWin) (void)ncclCommWindowDeregister(comm, srcWin); });
 
   float* dDst = nullptr;
   ASSERT_MPI_EQ(hipSuccess, hipMalloc(&dDst, bytes));
   auto dstCleanup = makeScopeGuard([&]() { if (dDst) (void)hipFree(dDst); });
 
-  std::vector<float> hSrc(count);
-  for (size_t i = 0; i < count; ++i) hSrc[i] = static_cast<float>((rank + 1) + (i % 7));
-  ASSERT_MPI_EQ(hipSuccess, hipMemcpy(dSrc, hSrc.data(), bytes, hipMemcpyHostToDevice));
+  constexpr float kSentinel = 1.0e6f;
+  std::vector<float> hSrc(srcElts, kSentinel);
+  for (size_t i = 0; i < count; ++i) hSrc[eltOffset + i] = static_cast<float>((rank + 1) + (i % 7));
+  ASSERT_MPI_EQ(hipSuccess, hipMemcpy(dSrc, hSrc.data(), srcBytes, hipMemcpyHostToDevice));
   ASSERT_MPI_EQ(hipSuccess, hipMemset(dDst, 0, bytes));
 
   ncclSymPtr<float> srcSym(srcWin, 0);
-  lsaReduceSumSymPtrKernel<<<1, kThreads, 0, stream>>>(srcSym, dDst, count, devComm);
+  lsaReduceSumSymPtrKernel<<<1, kThreads, 0, stream>>>(srcSym, eltOffset, dDst, count, devComm);
+  ASSERT_MPI_EQ(hipSuccess, hipGetLastError());
   ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
 
   std::vector<float> hDst(count);
@@ -1142,8 +1143,30 @@ TEST_F(DeviceApiMPITests, Lsa_ReduceSum_SymPtr) {
   for (size_t i = 0; i < count; ++i) {
     float expected = 0.0f;
     for (int p = 0; p < lsaSize; ++p) expected += static_cast<float>((lsaBase + p + 1) + (i % 7));
-    ASSERT_FLOAT_EQ(expected, hDst[i]) << "elt=" << i;
+    ASSERT_FLOAT_EQ(expected, hDst[i]) << "elt=" << i << " eltOffset=" << eltOffset;
   }
+}
+
+TEST_F(DeviceApiMPITests, Lsa_ReduceSum_SymPtr) {
+  if (auto reason = lsaSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/8))
+    GTEST_SKIP() << "Requires 2-8 ranks";
+
+  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  runLsaReduceSumSymPtr(getActiveCommunicator(), getActiveStream(), /*eltOffset=*/0u);
+}
+
+// Advances the ncclSymPtr by an unsigned int element offset in the kernel (4 floats, so the
+// reduction stays 16 B aligned) and checks the peers were read from the advanced position.
+TEST_F(DeviceApiMPITests, Lsa_ReduceSum_SymPtr_UnsignedOffset) {
+  if (auto reason = lsaSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/8))
+    GTEST_SKIP() << "Requires 2-8 ranks";
+
+  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  runLsaReduceSumSymPtr(getActiveCommunicator(), getActiveStream(), /*eltOffset=*/4u);
 }
 
 __global__ void lsaCopyOffsetKernel(float* src, ncclWindow_t dstWin, size_t dstOff, size_t count,

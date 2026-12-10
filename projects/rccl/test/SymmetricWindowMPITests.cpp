@@ -32,12 +32,14 @@
 #include "DeviceBufferHelpers.hpp"
 #include "MPITestBase.hpp"
 #include "MPIHelpers.hpp"
+#include "ProfilerRecorderHelpers.hpp"
 #include "ResourceGuards.hpp"
 #include "TestChecks.hpp"
 #include "rccl_float8.h"
 #include "nccl_device.h"
 #include <cstdint>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -225,6 +227,44 @@ protected:
         }
 
         MPITestBase::TearDown();
+        // RCCL holds handles into the recorder until the communicator is gone.
+        if (recorder_) recorder_->Unload();
+        recorder_.reset();
+        recorderMask_.reset();
+    }
+
+    // Loaded only by tests that check which kernel their collective took.
+    std::unique_ptr<ProfilerRecorder> recorder_;
+    std::unique_ptr<MPIHelpers::MpiEnvGuard> recorderMask_;
+
+    // Records Coll events. Call before setupForSymmetric(): RCCL loads the profiler plugin when the
+    // communicator is created, and never retries, so this must run in a process of its own.
+    void loadRecorder()
+    {
+        recorderMask_ = std::make_unique<MPIHelpers::MpiEnvGuard>(
+            "RCCL_TEST_KCH_EVENT_MASK", std::to_string(ncclProfileGroup | ncclProfileColl).c_str());
+        recorder_ = std::make_unique<ProfilerRecorder>();
+        recorder_->Load();
+    }
+
+    // Fails on every rank unless each rank recorded exactly one Coll since `from`, and it took a
+    // symmetric kernel. The data checks alone pass on the non-symmetric fallback too.
+    void expectOneSymmetricColl(size_t from, const char* func)
+    {
+        size_t colls = 0;
+        size_t symColls = 0;
+        std::vector<RcclKchRecord> recs = recorder_->Snapshot();
+        for (size_t i = from; i < recs.size(); ++i) {
+            if (recs[i].type != ncclProfileColl) continue;
+            ++colls;
+            if (recs[i].isSymColl) ++symColls;
+        }
+        const bool ok = colls == 1 && symColls == 1;
+        if (!ok) {
+            ADD_FAILURE() << func << ": " << colls << " Coll events, " << symColls
+                          << " on a symmetric kernel; expected one symmetric";
+        }
+        ASSERT_MPI_TRUE(ok);
     }
 
     void* allocNcclBuf(size_t size)
@@ -1016,7 +1056,60 @@ TEST_F(SymWin_AllReduce, BothWindows_Fp8Sum)
 // ReduceScatter with symmetric windows
 // ============================================================================
 
-class SymWin_ReduceScatter : public SymmetricWindowTestBase {};
+class SymWin_ReduceScatter : public SymmetricWindowTestBase {
+protected:
+    // Registers only the send buffer. viaConfig enqueues through ncclReduceScatterConfig, which skips
+    // RCCL's selector, so the symmetric scheduler takes the call and the kernel writes its output
+    // through ncclSymPtr::localPtr() with no window. That case also requires a symmetric kernel.
+    void runOnlySendWindow(bool viaConfig)
+    {
+        if (viaConfig) {
+            loadRecorder();
+            RECORDER_REQUIRE(*recorder_);
+        }
+        if (!setupForSymmetric()) {
+            GTEST_SKIP() << "Requires symmetric support with 2+ ranks";
+        }
+        if (viaConfig) {
+            const std::string notLoaded = recorder_->NotLoadedOnAnyRank();
+            if (!notLoaded.empty()) GTEST_SKIP() << notLoaded;
+        }
+
+        using T = float;
+        const size_t countPerRank = DEFAULT_COUNT;
+
+        ncclComm_t comm = getActiveCommunicator();
+        hipStream_t stream = getActiveStream();
+        int rank, nRanks;
+        ncclCommUserRank(comm, &rank);
+        ncclCommCount(comm, &nRanks);
+
+        const size_t sendSize = countPerRank * nRanks * sizeof(T);
+        const size_t recvSize = countPerRank * sizeof(T);
+
+        void* sendBuf = allocNcclBuf(sendSize);
+        void* recvBuf = allocNcclBuf(recvSize);
+        ASSERT_MPI_NE(sendBuf, nullptr);
+        ASSERT_MPI_NE(recvBuf, nullptr);
+
+        // Only send buffer registered
+        ncclWindow_t sendWin = registerWindow(comm, sendBuf, sendSize);
+        ASSERT_MPI_NE(sendWin, nullptr);
+
+        initSendBuffer<T>(sendBuf, countPerRank * nRanks, rank);
+
+        const size_t from = viaConfig ? recorder_->Snapshot().size() : 0;
+        ASSERT_MPI_EQ(ncclSuccess,
+            viaConfig ? ncclReduceScatterConfig(sendBuf, recvBuf, countPerRank, ncclFloat, ncclSum, comm, stream,
+                                                /*config=*/nullptr)
+                      : ncclReduceScatter(sendBuf, recvBuf, countPerRank, ncclFloat, ncclSum, comm, stream));
+        ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
+
+        ASSERT_MPI_TRUE(checkReduceScatterResult<T>(recvBuf, countPerRank, nRanks));
+        if (viaConfig) expectOneSymmetricColl(from, "ReduceScatter");
+        TEST_INFO("Rank %d: ReduceScatter OnlySendWindow%s passed", rank, viaConfig ? "_Config" : " (relaxed path)");
+    }
+};
 
 TEST_F(SymWin_ReduceScatter, BothWindows)
 {
@@ -1058,39 +1151,13 @@ TEST_F(SymWin_ReduceScatter, BothWindows)
 
 TEST_F(SymWin_ReduceScatter, OnlySendWindow)
 {
-    if (!setupForSymmetric()) {
-        GTEST_SKIP() << "Requires symmetric support with 2+ ranks";
-    }
+    runOnlySendWindow(/*viaConfig=*/false);
+}
 
-    using T = float;
-    const size_t countPerRank = DEFAULT_COUNT;
-
-    ncclComm_t comm = getActiveCommunicator();
-    hipStream_t stream = getActiveStream();
-    int rank, nRanks;
-    ncclCommUserRank(comm, &rank);
-    ncclCommCount(comm, &nRanks);
-
-    const size_t sendSize = countPerRank * nRanks * sizeof(T);
-    const size_t recvSize = countPerRank * sizeof(T);
-
-    void* sendBuf = allocNcclBuf(sendSize);
-    void* recvBuf = allocNcclBuf(recvSize);
-    ASSERT_MPI_NE(sendBuf, nullptr);
-    ASSERT_MPI_NE(recvBuf, nullptr);
-
-    // Only send buffer registered
-    ncclWindow_t sendWin = registerWindow(comm, sendBuf, sendSize);
-    ASSERT_MPI_NE(sendWin, nullptr);
-
-    initSendBuffer<T>(sendBuf, countPerRank * nRanks, rank);
-
-    ASSERT_MPI_EQ(ncclSuccess,
-        ncclReduceScatter(sendBuf, recvBuf, countPerRank, ncclFloat, ncclSum, comm, stream));
-    ASSERT_EQ(hipSuccess, hipStreamSynchronize(stream));
-
-    ASSERT_TRUE(checkReduceScatterResult<T>(recvBuf, countPerRank, nRanks));
-    TEST_INFO("Rank %d: ReduceScatter OnlySendWindow passed (relaxed path)", rank);
+// Runs alone in its process: it loads the profiler recorder before creating its communicator.
+TEST_F(SymWin_ReduceScatter, OnlySendWindow_Config)
+{
+    runOnlySendWindow(/*viaConfig=*/true);
 }
 
 TEST_F(SymWin_ReduceScatter, NoWindows)
@@ -1193,7 +1260,60 @@ TEST_F(SymWin_ReduceScatter, BothWindows_Fp8Sum)
 // AllGather with symmetric windows
 // ============================================================================
 
-class SymWin_AllGather : public SymmetricWindowTestBase {};
+class SymWin_AllGather : public SymmetricWindowTestBase {
+protected:
+    // Registers only the receive buffer. viaConfig enqueues through ncclAllGatherConfig, which skips
+    // RCCL's selector, so the symmetric scheduler takes the call and the kernel reads its input
+    // through ncclSymPtr::localPtr() with no window. That case also requires a symmetric kernel.
+    void runOnlyRecvWindow(bool viaConfig)
+    {
+        if (viaConfig) {
+            loadRecorder();
+            RECORDER_REQUIRE(*recorder_);
+        }
+        if (!setupForSymmetric()) {
+            GTEST_SKIP() << "Requires symmetric support with 2+ ranks";
+        }
+        if (viaConfig) {
+            const std::string notLoaded = recorder_->NotLoadedOnAnyRank();
+            if (!notLoaded.empty()) GTEST_SKIP() << notLoaded;
+        }
+
+        using T = float;
+        const size_t countPerRank = DEFAULT_COUNT;
+
+        ncclComm_t comm = getActiveCommunicator();
+        hipStream_t stream = getActiveStream();
+        int rank, nRanks;
+        ncclCommUserRank(comm, &rank);
+        ncclCommCount(comm, &nRanks);
+
+        const size_t sendSize = countPerRank * sizeof(T);
+        const size_t recvSize = countPerRank * nRanks * sizeof(T);
+
+        void* sendBuf = allocNcclBuf(sendSize);
+        void* recvBuf = allocNcclBuf(recvSize);
+        ASSERT_MPI_NE(sendBuf, nullptr);
+        ASSERT_MPI_NE(recvBuf, nullptr);
+
+        // Only recv buffer registered
+        ncclWindow_t recvWin = registerWindow(comm, recvBuf, recvSize);
+        ASSERT_MPI_NE(recvWin, nullptr);
+
+        initSendBuffer<T>(sendBuf, countPerRank, rank);
+
+        const size_t from = viaConfig ? recorder_->Snapshot().size() : 0;
+        ASSERT_MPI_EQ(ncclSuccess,
+            viaConfig ? ncclAllGatherConfig(sendBuf, recvBuf, countPerRank, ncclFloat, comm, stream,
+                                            /*config=*/nullptr)
+                      : ncclAllGather(sendBuf, recvBuf, countPerRank, ncclFloat, comm, stream));
+        ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
+
+        ASSERT_MPI_TRUE(checkAllGatherResult<T>(recvBuf, countPerRank, nRanks));
+        if (viaConfig) expectOneSymmetricColl(from, "AllGather");
+        TEST_INFO("Rank %d: AllGather OnlyRecvWindow%s passed", rank, viaConfig ? "_Config" : " (relaxed path)");
+    }
+};
 
 TEST_F(SymWin_AllGather, BothWindows)
 {
@@ -1235,39 +1355,13 @@ TEST_F(SymWin_AllGather, BothWindows)
 
 TEST_F(SymWin_AllGather, OnlyRecvWindow)
 {
-    if (!setupForSymmetric()) {
-        GTEST_SKIP() << "Requires symmetric support with 2+ ranks";
-    }
+    runOnlyRecvWindow(/*viaConfig=*/false);
+}
 
-    using T = float;
-    const size_t countPerRank = DEFAULT_COUNT;
-
-    ncclComm_t comm = getActiveCommunicator();
-    hipStream_t stream = getActiveStream();
-    int rank, nRanks;
-    ncclCommUserRank(comm, &rank);
-    ncclCommCount(comm, &nRanks);
-
-    const size_t sendSize = countPerRank * sizeof(T);
-    const size_t recvSize = countPerRank * nRanks * sizeof(T);
-
-    void* sendBuf = allocNcclBuf(sendSize);
-    void* recvBuf = allocNcclBuf(recvSize);
-    ASSERT_MPI_NE(sendBuf, nullptr);
-    ASSERT_MPI_NE(recvBuf, nullptr);
-
-    // Only recv buffer registered
-    ncclWindow_t recvWin = registerWindow(comm, recvBuf, recvSize);
-    ASSERT_MPI_NE(recvWin, nullptr);
-
-    initSendBuffer<T>(sendBuf, countPerRank, rank);
-
-    ASSERT_MPI_EQ(ncclSuccess,
-        ncclAllGather(sendBuf, recvBuf, countPerRank, ncclFloat, comm, stream));
-    ASSERT_EQ(hipSuccess, hipStreamSynchronize(stream));
-
-    ASSERT_TRUE(checkAllGatherResult<T>(recvBuf, countPerRank, nRanks));
-    TEST_INFO("Rank %d: AllGather OnlyRecvWindow passed (relaxed path)", rank);
+// Runs alone in its process: it loads the profiler recorder before creating its communicator.
+TEST_F(SymWin_AllGather, OnlyRecvWindow_Config)
+{
+    runOnlyRecvWindow(/*viaConfig=*/true);
 }
 
 TEST_F(SymWin_AllGather, NoWindows)
