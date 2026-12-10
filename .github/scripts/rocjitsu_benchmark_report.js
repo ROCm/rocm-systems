@@ -176,7 +176,6 @@ function describeInputChanges(candidate, baseline) {
   }
   const workloadSignature = (run) => stableJson(run.benchmark_results.map((result) => [
     result.target, result.thread_policy, result.id, result.suite, result.operation, result.problem,
-    pluginProfileOf(result) ?? 'none',
   ]).sort((left, right) => stableJson(left).localeCompare(stableJson(right))));
   if (workloadSignature(candidate) !== workloadSignature(baseline)) {
     changes.push('workload definitions or coverage');
@@ -184,13 +183,8 @@ function describeInputChanges(candidate, baseline) {
   return changes;
 }
 
-function pluginProfileOf(result) {
-  if (typeof result?.plugin_profile === 'string') {
-    const profile = result.plugin_profile.trim();
-    if (profile && profile !== 'none') return profile;
-  }
-  return null;
-}
+// Results measured with plugins name their profile; plain results omit it.
+const pluginProfileOf = (result) => result.plugin_profile ?? null;
 
 function filterResultMap(index, predicate) {
   if (!index) return null;
@@ -359,9 +353,8 @@ function overviewReferences(runs, candidate, candidateResults) {
       if (!catalog.has(key)) catalog.set(key, results);
     }
   }
-  const allSelected = [...candidateResults.values()];
-  const plainSelected = allSelected.filter((result) => !pluginProfileOf(result));
-  const selected = plainSelected.length ? plainSelected : allSelected;
+  // Plugin cells must not decide whether a run can serve as the plain reference.
+  const selected = [...candidateResults.values()].filter((result) => !pluginProfileOf(result));
   const targets = [...new Set(selected.map((result) => result.target))].sort();
   const modes = THREAD_POLICIES.filter((mode) => selected.some((result) => result.mode === mode));
   const suites = new Set(selected.map((result) => result.suite));
@@ -462,7 +455,8 @@ function renderPerformanceOverview(runs, candidate, candidateResults) {
   }
   lines.push('', 'Durations sum benchmark medians over the same matched set in each row (matched/union across available runs). ' +
     'Failed or invalid matched results make that duration N/A; speedup is reference / candidate. ' +
-    'References use only measurements completed before the candidate measurement started.');
+    'References use only measurements completed before the candidate measurement started. ' +
+    'Plugin tables omit references measured before their plugin benchmarks existed.');
   return { lines, latestDevelopRunId: latest?.publication.id ?? null, weeklyRunId: weekly?.publication.id ?? null };
 }
 
