@@ -8143,8 +8143,8 @@ Input parameters:
 - `processor_handle` (amdsmi_processor_handle): CPU socket handle to configure
 - `power_efficiency_mode` (int): Power efficiency mode to be set (0-5):
 - `utilization` (int, optional): Utilization for balanced core modes (0-100)(%).
-                          Valid only if mode is 4 or 5 and Family 1Ah Models 50h-57h onwards
-- `ppt_limit` (int, optional): PPT limit in mW. Valid only if mode is 4 or 5 and Family 1Ah Models 50h-57h onwards
+                          Valid only if mode is 4 or 5 and Family 1Ah Models 50h-5Fh
+- `ppt_limit` (int, optional): PPT limit in mW. Valid only if mode is 4 or 5 and Family 1Ah Models 50h-5Fh
 
 Output: Dictionary containing the power efficiency mode information:
 - `power_efficiency_mode` (int): Mode value
@@ -8213,8 +8213,8 @@ Input parameters:
 Output: Dictionary containing the power efficiency mode information:
 - `power_efficiency_mode` (int): Power efficiency mode (0-5):
 - `utilization` (int, optional): Utilization point for balanced core modes (0-100)(%).
-                          Valid only if mode is set as 4 or 5 and Family 1Ah Models 50h-57h onwards
-- `ppt_limit` (int, optional): PPT limit in Watts. Valid only if mode is set as 4 or 5 and Family 1Ah Models 50h-57h onwards
+                          Valid only if mode is set as 4 or 5 and Family 1Ah Models 50h-5Fh
+- `ppt_limit` (int, optional): PPT limit in Watts. Valid only if mode is set as 4 or 5 and Family 1Ah Models 50h-5Fh
 
 Exceptions that can be thrown by `amdsmi_get_cpu_pwr_efficiency_mode` function:
 
@@ -8656,6 +8656,49 @@ finally:
     amdsmi.amdsmi_shut_down()
 ```
 
+### amdsmi_get_cpu_xgmi_width
+
+Description:  Get xgmi link width range.
+
+Input: processor handle
+
+Output: dictionary with fields `min_width` and `max_width`
+
+Note: `min_width` and `max_width` are ESMI-encoded width levels (range 0-2), not a count of lanes: `0` => 2 lanes, `1` => 8 lanes, `2` => 16 lanes.
+
+Exceptions that can be thrown by `amdsmi_get_cpu_xgmi_width` function:
+
+* `AmdSmiLibraryException`
+
+#### Possible Library Exceptions
+
+- `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported (requires HSMP protocol 7 or later and Family 1Ah Model 50h-5Fh)
+- `AMDSMI_STATUS_NOT_YET_IMPLEMENTED` - Feature not yet implemented
+- `AMDSMI_STATUS_NO_HSMP_MSG_SUP` - HSMP message/feature not supported
+- `AMDSMI_STATUS_INVAL` - Invalid parameters
+- `AMDSMI_STATUS_TIMEOUT` - Timeout in API call
+
+Example:
+
+```python
+import amdsmi
+try:
+    amdsmi.amdsmi_init()
+    cpu_handles = amdsmi.amdsmi_get_cpu_handles()
+    cpu_count = cpu_handles["cpu_count"]
+    processor_handles = cpu_handles["processor_handles"]
+    if cpu_count == 0:
+        print("No CPU sockets on machine")
+    else:
+        for processor in processor_handles:
+            xgmi_width = amdsmi.amdsmi_get_cpu_xgmi_width(processor)
+            print(xgmi_width["min_width"], xgmi_width["max_width"])
+except amdsmi.AmdSmiException as e:
+    print(e)
+finally:
+    amdsmi.amdsmi_shut_down()
+```
+
 ### amdsmi_set_cpu_gmi3_link_width_range
 
 Description:  Set gmi3 link width range.
@@ -8764,6 +8807,47 @@ try:
     else:
         for processor in processor_handles:
             apb_disable = amdsmi.amdsmi_cpu_apb_disable(processor, 0)
+except amdsmi.AmdSmiException as e:
+    print(e)
+finally:
+    amdsmi.amdsmi_shut_down()
+```
+
+### amdsmi_get_cpu_apb_status
+
+Description:  Get APB status.
+
+Input: processor handle
+
+Output: dictionary with fields `apb_disabled` (0 = APB enabled/automatic P-state, 1 = APB disabled/fixed P-state) and `pstate` (DF P-state value, only meaningful when APB is disabled; 0xFF when APB is enabled)
+
+Exceptions that can be thrown by `amdsmi_get_cpu_apb_status` function:
+
+* `AmdSmiLibraryException`
+
+#### Possible Library Exceptions
+
+- `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported (requires HSMP protocol 7 or later and Family 1Ah Model 50h-5Fh)
+- `AMDSMI_STATUS_NOT_YET_IMPLEMENTED` - Feature not yet implemented
+- `AMDSMI_STATUS_NO_HSMP_MSG_SUP` - HSMP message/feature not supported
+- `AMDSMI_STATUS_INVAL` - Invalid parameters
+- `AMDSMI_STATUS_TIMEOUT` - Timeout in API call
+
+Example:
+
+```python
+import amdsmi
+try:
+    amdsmi.amdsmi_init()
+    cpu_handles = amdsmi.amdsmi_get_cpu_handles()
+    cpu_count = cpu_handles["cpu_count"]
+    processor_handles = cpu_handles["processor_handles"]
+    if cpu_count == 0:
+        print("No CPU sockets on machine")
+    else:
+        for processor in processor_handles:
+            apb_status = amdsmi.amdsmi_get_cpu_apb_status(processor)
+            print(apb_status["apb_disabled"], apb_status["pstate"])
 except amdsmi.AmdSmiException as e:
     print(e)
 finally:
@@ -8918,6 +9002,47 @@ try:
     else:
         for processor in processor_handles:
             pstate_range = amdsmi.amdsmi_set_cpu_df_pstate_range(processor, 0, 2)
+except amdsmi.AmdSmiException as e:
+    print(e)
+finally:
+    amdsmi.amdsmi_shut_down()
+```
+
+### amdsmi_get_cpu_df_pstate_range
+
+Description:  Get df pstate range.
+
+Input: processor handle
+
+Output: dictionary with fields `min_pstate` and `max_pstate`. DF P-state 0 is the highest performance, so `max_pstate` <= `min_pstate` (for example `min_pstate=2`, `max_pstate=0` is valid)
+
+Exceptions that can be thrown by `amdsmi_get_cpu_df_pstate_range` function:
+
+* `AmdSmiLibraryException`
+
+#### Possible Library Exceptions
+
+- `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported (requires HSMP protocol 7 or later and Family 1Ah Model 50h-5Fh)
+- `AMDSMI_STATUS_NOT_YET_IMPLEMENTED` - Feature not yet implemented
+- `AMDSMI_STATUS_NO_HSMP_MSG_SUP` - HSMP message/feature not supported
+- `AMDSMI_STATUS_INVAL` - Invalid parameters
+- `AMDSMI_STATUS_TIMEOUT` - Timeout in API call
+
+Example:
+
+```python
+import amdsmi
+try:
+    amdsmi.amdsmi_init()
+    cpu_handles = amdsmi.amdsmi_get_cpu_handles()
+    cpu_count = cpu_handles["cpu_count"]
+    processor_handles = cpu_handles["processor_handles"]
+    if cpu_count == 0:
+        print("No CPU sockets on machine")
+    else:
+        for processor in processor_handles:
+            pstate_range = amdsmi.amdsmi_get_cpu_df_pstate_range(processor)
+            print(pstate_range["min_pstate"], pstate_range["max_pstate"])
 except amdsmi.AmdSmiException as e:
     print(e)
 finally:

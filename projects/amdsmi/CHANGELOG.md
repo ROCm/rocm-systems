@@ -8,6 +8,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Added
 
+- **Added CPU read APIs for APB status, XGMI link width, and DF P-state range**, with corresponding Python APIs and `amd-smi metric` flags for AMD EPYC CPUs.
+  - Supported on AMD EPYC Family 1Ah Model 50h-5Fh with HSMP protocol version 7 or later. Otherwise the C and Python APIs return `AMDSMI_STATUS_NOT_SUPPORTED` and `amd-smi metric` shows `N/A`.
+
 - **Added ``amd-smi metric --nic --rdma [idx]`` and the Python ``amdsmi_get_nic_rdma_port_statistics()``**.  
   - Prints the RDMA hardware counters of each RDMA port of an AI-NIC. The Python function returns a dictionary of counter name to value.
 
@@ -81,6 +84,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - Returns the driver name, version and date, plus the installed ``amdgpu-dkms`` or ``amdgpu-kmod`` package and its build, for example ``6.19.14.31400000-2370381``. Also available from Python and Rust.
 
 ### Changed
+
+- **`amd-smi metric --cpu-df` is now ambiguous**.  
+  - The new `--cpu-df-pstate-range` shares the prefix, so the abbreviation `--cpu-df` no longer selects `--cpu-dfcstate-ctrl` and fails with an "ambiguous option" error. Use the full `--cpu-dfcstate-ctrl`.
 
 - **Node power management and baseboard temperatures now follow the driver's `pm_dev_attr` capability flags**.  
   - On ASICs that expose `/sys/class/drm/card*/device/pm_dev_attr`, `amd-smi node` reads node power management and baseboard data from the devices the driver marks as their managers (older ASICs still use the OAM 0 device), and `amd-smi metric -b` / `amd-smi monitor -b` skip baseboard sensor reads on GPUs the driver does not mark as the baseboard manager (shown as `N/A`); behavior on older ASICs is unchanged.

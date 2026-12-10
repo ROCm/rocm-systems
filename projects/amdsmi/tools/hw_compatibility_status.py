@@ -1592,6 +1592,21 @@ def run_tests():
         lambda: amdsmi.amdsmi_get_cpu_dimm_thermal_sensor(cpu_socket, 0) if cpu_socket else None,
     )
 
+    test_api(
+        "amdsmi_get_cpu_apb_status",
+        lambda: amdsmi.amdsmi_get_cpu_apb_status(cpu_socket) if cpu_socket else None,
+    )
+
+    test_api(
+        "amdsmi_get_cpu_xgmi_width",
+        lambda: amdsmi.amdsmi_get_cpu_xgmi_width(cpu_socket) if cpu_socket else None,
+    )
+
+    test_api(
+        "amdsmi_get_cpu_df_pstate_range",
+        lambda: amdsmi.amdsmi_get_cpu_df_pstate_range(cpu_socket) if cpu_socket else None,
+    )
+
     test_api("amdsmi_set_cpu_xgmi_width", None, skip_reason="Risky - modifies CPU XGMI width")
 
     test_api(

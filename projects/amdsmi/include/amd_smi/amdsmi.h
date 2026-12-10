@@ -9838,6 +9838,32 @@ amdsmi_status_t amdsmi_set_cpu_dimm_sb_reg(amdsmi_processor_handle processor_han
 amdsmi_status_t amdsmi_set_cpu_xgmi_width(amdsmi_processor_handle processor_handle, uint8_t min,
                                           uint8_t max);
 
+/**
+ * @brief Get XGMI link width range.
+ *
+ * @ingroup tagEsmiXGMIBandwidthCont
+ *
+ * @platform{cpu_bm}
+ *
+ * @note @p min and @p max are ESMI-encoded width levels (range 0-2), not a
+ * count of lanes: 0 => 2 lanes, 1 => 8 lanes, 2 => 16 lanes.
+ *
+ * @note HSMP protocol version 7 or later is required, and the CPU must be
+ * Family 1Ah Model 50h-5Fh. This range is observed, not documented by ESMI.
+ * Other parts (e.g. Turin) echo the request and would report 0 as success.
+ * Returns ::AMDSMI_STATUS_NOT_SUPPORTED otherwise.
+ *
+ * @param[in] processor_handle Cpu socket which to query
+ *
+ * @param[out] min - Output buffer to receive minimum XGMI link width level
+ *
+ * @param[out] max - Output buffer to receive maximum XGMI link width level
+ *
+ * @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
+ */
+amdsmi_status_t amdsmi_get_cpu_xgmi_width(amdsmi_processor_handle processor_handle, uint8_t* min,
+                                          uint8_t* max);
+
 /** @} End tagEsmiXGMIBandwidthCont */
 
 /*****************************************************************************/
@@ -9898,6 +9924,31 @@ amdsmi_status_t amdsmi_cpu_apb_enable(amdsmi_processor_handle processor_handle);
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
  */
 amdsmi_status_t amdsmi_cpu_apb_disable(amdsmi_processor_handle processor_handle, uint8_t pstate);
+
+/**
+ * @brief Get APB disable state.
+ *
+ * @ingroup tagEsmiPstateSelect
+ *
+ * @platform{cpu_bm}
+ *
+ * @note HSMP protocol version 7 or later is required, and the CPU must be
+ * Family 1Ah Model 50h-5Fh. This range is observed, not documented by ESMI.
+ * Other parts (e.g. Turin) echo the request and would report 0 as success.
+ * Returns ::AMDSMI_STATUS_NOT_SUPPORTED otherwise.
+ *
+ * @param[in] processor_handle Cpu socket which to query
+ *
+ * @param[out] apb_disabled - Output buffer to receive APB state (0 = APB enabled/automatic
+ * P-state, 1 = APB disabled/fixed P-state)
+ *
+ * @param[out] pstate - Output buffer to receive DF pstate value during APB disabled condition;
+ * 0xFF when APB is enabled
+ *
+ * @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
+ */
+amdsmi_status_t amdsmi_get_cpu_apb_status(amdsmi_processor_handle processor_handle,
+                                          uint8_t* apb_disabled, uint8_t* pstate);
 
 /**
  *  @brief Set NBIO lclk dpm level value.
@@ -9972,6 +10023,33 @@ amdsmi_status_t amdsmi_set_cpu_pcie_link_rate(amdsmi_processor_handle processor_
  */
 amdsmi_status_t amdsmi_set_cpu_df_pstate_range(amdsmi_processor_handle processor_handle,
                                                uint8_t min_pstate, uint8_t max_pstate);
+
+/**
+ * @brief Get the DF PState range
+ *
+ * This API retrieves the current Data Fabric (DF) P-State range for the specified processor
+ * socket.
+ *
+ * @ingroup tagEsmiPstateSelect
+ *
+ * @platform{cpu_bm}
+ *
+ * @note HSMP protocol version 7 or later is required, and the CPU must be
+ * Family 1Ah Model 50h-5Fh. This range is observed, not documented by ESMI.
+ * Other parts (e.g. Turin) echo the request and would report 0 as success.
+ * Returns ::AMDSMI_STATUS_NOT_SUPPORTED otherwise.
+ *
+ * @param[in] processor_handle Cpu socket which to query
+ *
+ * @param[out] min_pstate - Output buffer to receive minimum DF pstate value (lowest performance;
+ * numerically >= max_pstate, since DF P-state 0 is the highest performance)
+ *
+ * @param[out] max_pstate - Output buffer to receive maximum DF pstate value
+ *
+ * @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
+ */
+amdsmi_status_t amdsmi_get_cpu_df_pstate_range(amdsmi_processor_handle processor_handle,
+                                               uint8_t* min_pstate, uint8_t* max_pstate);
 
 /**
  *  @brief Set the Min and Max XGMI PState Range
