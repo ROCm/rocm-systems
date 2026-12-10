@@ -1,0 +1,494 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+#include "../dbi_test_util.h"
+#include "../elf_test_support.h"
+#include "rocjitsu/code/amdgpu_code_object.h"
+#include "rocjitsu/code/amdgpu_elf.h"
+#include "rocjitsu/code/patch/code_object_patcher.h"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <span>
+#include <string_view>
+#include <vector>
+
+namespace rocjitsu {
+namespace {
+
+struct SectionSpec {
+  std::string_view name;
+  uint32_t type = SHT_PROGBITS;
+  uint64_t flags = 0;
+  uint64_t vaddr = 0;
+  uint64_t offset = 0;
+  uint64_t size = 0;
+  uint64_t align = 1;
+};
+
+struct SegmentSpec {
+  uint32_t type = PT_LOAD;
+  uint32_t flags = 0;
+  uint64_t offset = 0;
+  uint64_t vaddr = 0;
+  uint64_t filesz = 0;
+  uint64_t memsz = 0;
+  uint64_t align = 0x1000;
+};
+
+struct SymbolSpec {
+  uint16_t section = 0; // Section header index, or SHN_ABS.
+  uint64_t value = 0;
+};
+
+constexpr uint32_t kRead = 0x4;
+constexpr uint32_t kWrite = 0x2;
+constexpr uint32_t kGnuRelro = 0x6474e552;
+
+// Section header indices in the images below: index 0 is SHT_NULL, then the specs in order.
+constexpr size_t kTextIndex = 1;
+constexpr size_t kDynamicIndex = 2;
+constexpr size_t kDataIndex = 3;
+constexpr size_t kBssIndex = 4;
+
+// .text [0x1200, 0x1240). In the default layout, storage starts one page later, and a second RW
+// LOAD follows a gap, as in lld output:
+//
+//   0x1200     0x1240      0x2240     0x2260         0x3480       0x3490
+//   |.text     |   hole    |.dynamic  |     gap      |.data .bss  |
+//   RX LOAD----|           RW LOAD----|              RW LOAD------|
+//              V           N                                      load end
+//
+// .text starts at file offset 0x200, leaving room for eight program headers after the ELF header.
+constexpr uint64_t kTextVaddr = 0x1200;
+constexpr uint64_t kTextOffset = 0x200;
+constexpr uint64_t kTextSize = 0x40;
+constexpr uint64_t kTextEnd = kTextVaddr + kTextSize;
+constexpr uint64_t kTextFileEnd = kTextOffset + kTextSize;
+constexpr uint64_t kDynamicVaddr = 0x2240;
+constexpr uint64_t kGapVaddr = 0x3000;
+constexpr uint64_t kDataVaddr = 0x3480;
+constexpr uint64_t kDataOffset = 0x480;
+constexpr uint64_t kLoadEnd = 0x3490;
+constexpr uint64_t kAbsoluteValue = 0x20000;
+// Every moved LOAD is 0x1000-aligned, so any growth up to a page moves storage by one page.
+constexpr uint64_t kGrowth = 0x40;
+constexpr uint64_t kDelta = 0x1000;
+
+// Builds an ET_DYN AMDGPU image with the given payload sections, LOADs and symbols. Program
+// headers follow the ELF header; the symbol, string and section tables follow the payload.
+std::vector<uint8_t> make_layout_elf(std::span<const SectionSpec> sections,
+                                     std::span<const SegmentSpec> segments,
+                                     std::span<const SymbolSpec> symbols) {
+  std::vector<uint8_t> shstrtab{'\0'};
+  std::vector<uint32_t> names;
+  for (const SectionSpec &section : sections) {
+    names.push_back(test::add_elf_name(shstrtab, section.name));
+  }
+  const uint32_t symtab_name = test::add_elf_name(shstrtab, ".symtab");
+  const uint32_t strtab_name = test::add_elf_name(shstrtab, ".strtab");
+  const uint32_t shstrtab_name = test::add_elf_name(shstrtab, ".shstrtab");
+
+  const uint64_t program_headers_end = sizeof(Elf64_Ehdr) + segments.size() * sizeof(Elf64_Phdr);
+  uint64_t payload_end = program_headers_end;
+  for (const SectionSpec &section : sections) {
+    EXPECT_LE(program_headers_end, section.offset) << "program headers overlap " << section.name;
+    if (section.type != SHT_NOBITS) {
+      payload_end = std::max(payload_end, section.offset + section.size);
+    }
+  }
+  const uint64_t strtab_offset = payload_end;
+  const uint64_t symtab_offset = test::align_up_for_test(strtab_offset + 1, 8);
+  const uint64_t symtab_size = (symbols.size() + 1) * sizeof(Elf64_Sym);
+  const uint64_t shstrtab_offset = symtab_offset + symtab_size;
+  const uint64_t shoff = test::align_up_for_test(shstrtab_offset + shstrtab.size(), 8);
+  const size_t section_count = sections.size() + 4;
+  std::vector<uint8_t> image(shoff + section_count * sizeof(Elf64_Shdr), 0);
+
+  Elf64_Ehdr header{};
+  std::memcpy(header.e_ident, EI_MAGIC, EI_MAGIC_SIZE);
+  header.e_ident[EI_CLASS] = ELFCLASS64;
+  header.e_ident[EI_DATA] = ELFDATA2LSB;
+  header.e_ident[EI_VERSION] = 1;
+  header.e_ident[EI_OSABI] = ELFOSABI_AMDGPU_HSA;
+  header.e_ident[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V5;
+  header.e_type = ET_DYN;
+  header.e_machine = EM_AMDGPU;
+  header.e_version = 1;
+  header.e_phoff = segments.empty() ? 0 : sizeof(Elf64_Ehdr);
+  header.e_shoff = shoff;
+  header.e_flags = EF_AMDGPU_MACH_AMDGCN_GFX1200;
+  header.e_ehsize = sizeof(Elf64_Ehdr);
+  header.e_phentsize = sizeof(Elf64_Phdr);
+  header.e_phnum = static_cast<uint16_t>(segments.size());
+  header.e_shentsize = sizeof(Elf64_Shdr);
+  header.e_shnum = static_cast<uint16_t>(section_count);
+  header.e_shstrndx = static_cast<uint16_t>(section_count - 1);
+  test_support::write_elf_struct_for_test(image, 0, header);
+
+  for (size_t index = 0; index < segments.size(); ++index) {
+    const SegmentSpec &spec = segments[index];
+    const Elf64_Phdr segment = {.p_type = spec.type,
+                                .p_flags = spec.flags,
+                                .p_offset = spec.offset,
+                                .p_vaddr = spec.vaddr,
+                                .p_paddr = spec.vaddr,
+                                .p_filesz = spec.filesz,
+                                .p_memsz = spec.memsz,
+                                .p_align = spec.align};
+    test_support::write_elf_struct_for_test(image, header.e_phoff + index * sizeof(Elf64_Phdr),
+                                            segment);
+  }
+
+  for (size_t index = 0; index < symbols.size(); ++index) {
+    const Elf64_Sym symbol = {.st_name = 0,
+                              .st_info = elf_symbol_info(kElfSymbolBindGlobal, kElfSymbolTypeNone),
+                              .st_other = 0,
+                              .st_shndx = symbols[index].section,
+                              .st_value = symbols[index].value,
+                              .st_size = 0};
+    test_support::write_elf_struct_for_test(image, symtab_offset + (index + 1) * sizeof(Elf64_Sym),
+                                            symbol);
+  }
+  std::memcpy(image.data() + shstrtab_offset, shstrtab.data(), shstrtab.size());
+
+  std::vector<Elf64_Shdr> headers(section_count);
+  for (size_t index = 0; index < sections.size(); ++index) {
+    const SectionSpec &spec = sections[index];
+    headers[index + 1] = {.sh_name = names[index],
+                          .sh_type = spec.type,
+                          .sh_flags = spec.flags,
+                          .sh_addr = spec.vaddr,
+                          .sh_offset = spec.offset,
+                          .sh_size = spec.size,
+                          .sh_link = 0,
+                          .sh_info = 0,
+                          .sh_addralign = spec.align,
+                          .sh_entsize = 0};
+  }
+  const size_t symtab_index = sections.size() + 1;
+  headers[symtab_index] = {.sh_name = symtab_name,
+                           .sh_type = SHT_SYMTAB,
+                           .sh_flags = 0,
+                           .sh_addr = 0,
+                           .sh_offset = symtab_offset,
+                           .sh_size = symtab_size,
+                           .sh_link = static_cast<uint32_t>(symtab_index + 1),
+                           .sh_info = 1,
+                           .sh_addralign = 8,
+                           .sh_entsize = sizeof(Elf64_Sym)};
+  headers[symtab_index + 1] = {.sh_name = strtab_name,
+                               .sh_type = SHT_STRTAB,
+                               .sh_flags = 0,
+                               .sh_addr = 0,
+                               .sh_offset = strtab_offset,
+                               .sh_size = 1,
+                               .sh_link = 0,
+                               .sh_info = 0,
+                               .sh_addralign = 1,
+                               .sh_entsize = 0};
+  headers[symtab_index + 2] = {.sh_name = shstrtab_name,
+                               .sh_type = SHT_STRTAB,
+                               .sh_flags = 0,
+                               .sh_addr = 0,
+                               .sh_offset = shstrtab_offset,
+                               .sh_size = shstrtab.size(),
+                               .sh_link = 0,
+                               .sh_info = 0,
+                               .sh_addralign = 1,
+                               .sh_entsize = 0};
+  for (size_t index = 0; index < headers.size(); ++index) {
+    test_support::write_elf_struct_for_test(image, shoff + index * sizeof(Elf64_Shdr),
+                                            headers[index]);
+  }
+  return image;
+}
+
+constexpr SectionSpec kText = {.name = ".text",
+                               .flags = SHF_ALLOC | SHF_EXECINSTR,
+                               .vaddr = kTextVaddr,
+                               .offset = kTextOffset,
+                               .size = kTextSize,
+                               .align = 4};
+constexpr SegmentSpec kTextLoad = {.flags = kRead | PF_X,
+                                   .offset = kTextOffset,
+                                   .vaddr = kTextVaddr,
+                                   .filesz = kTextSize,
+                                   .memsz = kTextSize};
+
+// The default layout drawn above, or with .dynamic starting exactly at the old .text end.
+std::vector<SectionSpec> storage_sections(uint64_t dynamic_vaddr = kDynamicVaddr) {
+  return {
+      kText,
+      {.name = ".dynamic",
+       .flags = SHF_ALLOC | SHF_WRITE,
+       .vaddr = dynamic_vaddr,
+       .offset = kTextFileEnd,
+       .size = 0x20,
+       .align = 8},
+      {.name = ".data",
+       .flags = SHF_ALLOC | SHF_WRITE,
+       .vaddr = kDataVaddr,
+       .offset = kDataOffset,
+       .size = 8},
+      {.name = ".bss",
+       .type = SHT_NOBITS,
+       .flags = SHF_ALLOC | SHF_WRITE,
+       .vaddr = kDataVaddr + 8,
+       .offset = kDataOffset + 8,
+       .size = 8},
+  };
+}
+
+std::vector<SegmentSpec> storage_segments(uint64_t dynamic_vaddr = kDynamicVaddr) {
+  return {
+      kTextLoad,
+      {.flags = kRead | kWrite,
+       .offset = kTextFileEnd,
+       .vaddr = dynamic_vaddr,
+       .filesz = 0x20,
+       .memsz = 0x20},
+      {.flags = kRead | kWrite,
+       .offset = kDataOffset,
+       .vaddr = kDataVaddr,
+       .filesz = 8,
+       .memsz = 16},
+  };
+}
+
+std::vector<SymbolSpec> storage_symbols() {
+  return {
+      {.section = SHN_ABS, .value = kAbsoluteValue},
+      {.section = kTextIndex, .value = kTextEnd},
+      {.section = kDataIndex, .value = kDataVaddr},
+  };
+}
+
+std::vector<uint8_t> make_storage_elf(uint64_t dynamic_vaddr = kDynamicVaddr) {
+  return make_layout_elf(storage_sections(dynamic_vaddr), storage_segments(dynamic_vaddr),
+                         storage_symbols());
+}
+
+TextGrowthPlan plan_for(const std::vector<uint8_t> &image, uint64_t growth) {
+  const AmdGpuCodeObject object(image.data(), image.size());
+  EXPECT_TRUE(object.is_valid());
+  TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
+  FailureOr<TextGrowthPlan> plan = CodeObjectPatcher(object).plan_text_growth(growth, refusal);
+  EXPECT_TRUE(plan.succeeded());
+  return std::move(plan).value();
+}
+
+void expect_relocated(const TextGrowthPlan &plan, uint64_t vaddr, uint64_t expected) {
+  TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
+  const FailureOr<uint64_t> result = plan.relocated(vaddr, refusal);
+  ASSERT_TRUE(result.succeeded()) << std::hex << vaddr;
+  EXPECT_EQ(result.value(), expected) << std::hex << vaddr;
+}
+
+void expect_value_refused(const TextGrowthPlan &plan, uint64_t vaddr, TextGrowthRefusal expected) {
+  TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
+  EXPECT_TRUE(plan.relocated(vaddr, refusal).failed()) << std::hex << vaddr;
+  EXPECT_EQ(refusal, expected) << std::hex << vaddr;
+}
+
+void expect_place(const TextGrowthPlan &plan, uint64_t vaddr, uint64_t expected) {
+  TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
+  const FailureOr<uint64_t> result = plan.relocated_place(vaddr, refusal);
+  ASSERT_TRUE(result.succeeded()) << std::hex << vaddr;
+  EXPECT_EQ(result.value(), expected) << std::hex << vaddr;
+}
+
+void expect_place_refused(const TextGrowthPlan &plan, uint64_t vaddr, TextGrowthRefusal expected) {
+  TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
+  EXPECT_TRUE(plan.relocated_place(vaddr, refusal).failed()) << std::hex << vaddr;
+  EXPECT_EQ(refusal, expected) << std::hex << vaddr;
+}
+
+uint64_t symbol_value(const std::vector<uint8_t> &image, size_t index) {
+  const AmdGpuCodeObject object(image.data(), image.size());
+  const std::vector<Elf64_Shdr> sections = CodeObjectPatcher(object).section_headers();
+  const auto symtab = std::ranges::find(sections, SHT_SYMTAB, &Elf64_Shdr::sh_type);
+  EXPECT_NE(symtab, sections.end());
+  return test_support::read_elf_struct_for_test<Elf64_Sym>(image, symtab->sh_offset +
+                                                                      index * sizeof(Elf64_Sym))
+      .st_value;
+}
+
+TEST(TextGrowthPlan, MovesStorageAboveTextByOnePaddedDelta) {
+  const TextGrowthPlan plan = plan_for(make_storage_elf(), kGrowth);
+  EXPECT_EQ(plan.growth(), kGrowth);
+  EXPECT_EQ(plan.file_delta(), kDelta);
+  EXPECT_EQ(plan.vaddr_delta(), kDelta);
+  EXPECT_FALSE(plan.section_moves(kTextIndex));
+  EXPECT_TRUE(plan.section_moves(kDynamicIndex));
+  EXPECT_TRUE(plan.section_moves(kDataIndex));
+  EXPECT_TRUE(plan.section_moves(kBssIndex));
+  EXPECT_FALSE(plan.section_moves(kBssIndex + 1)); // .symtab is not allocated.
+  EXPECT_FALSE(plan.segment_moves(0));
+  EXPECT_TRUE(plan.segment_moves(1));
+  EXPECT_TRUE(plan.segment_moves(2));
+  EXPECT_TRUE(plan.moves_storage());
+}
+
+TEST(TextGrowthPlan, RelocatesAddressValuesByRange) {
+  const TextGrowthPlan plan = plan_for(make_storage_elf(), kGrowth);
+  expect_relocated(plan, kTextVaddr - 0x100, kTextVaddr - 0x100);
+  expect_relocated(plan, kTextVaddr + 0x20, kTextVaddr + 0x20);
+  expect_value_refused(plan, kTextEnd, TextGrowthRefusal::Hole);
+  expect_value_refused(plan, kTextEnd + 0x800, TextGrowthRefusal::Hole);
+  expect_value_refused(plan, kDynamicVaddr - 1, TextGrowthRefusal::Hole);
+  expect_relocated(plan, kDynamicVaddr, kDynamicVaddr + kDelta);
+  // In no section, between two moved LOADs: a folded offset such as .data - 0x480.
+  expect_relocated(plan, kGapVaddr, kGapVaddr + kDelta);
+  expect_relocated(plan, kLoadEnd, kLoadEnd + kDelta);
+  expect_value_refused(plan, kLoadEnd + 1, TextGrowthRefusal::PastLoadEnd);
+}
+
+TEST(TextGrowthPlan, RelocatesWriteAddressesByByte) {
+  const TextGrowthPlan plan = plan_for(make_storage_elf(), kGrowth);
+  expect_place(plan, kTextVaddr - 0x100, kTextVaddr - 0x100);
+  expect_place_refused(plan, kTextEnd, TextGrowthRefusal::Hole);
+  expect_place(plan, kDynamicVaddr, kDynamicVaddr + kDelta);
+  expect_place(plan, kGapVaddr, kGapVaddr + kDelta);
+  expect_place(plan, kLoadEnd - 1, kLoadEnd - 1 + kDelta);
+  expect_place_refused(plan, kLoadEnd, TextGrowthRefusal::PastLoadEnd);
+}
+
+TEST(TextGrowthPlan, StorageStartingAtTextEndMovesButItsAddressIsRefused) {
+  const TextGrowthPlan plan = plan_for(make_storage_elf(kTextEnd), kGrowth);
+  EXPECT_TRUE(plan.section_moves(kDynamicIndex));
+  EXPECT_TRUE(plan.segment_moves(1));
+  // A pointer to the old end may mean the end of .text, which appended code now occupies.
+  expect_value_refused(plan, kTextEnd, TextGrowthRefusal::Hole);
+  expect_relocated(plan, kTextEnd + 8, kTextEnd + 8 + kDelta);
+  // A write there names the first byte of .dynamic, which moves.
+  expect_place(plan, kTextEnd, kTextEnd + kDelta);
+}
+
+// A LOAD that maps file bytes from before .text at the old .text end does not move, so it does not
+// start the moved range.
+TEST(TextGrowthPlan, UnmovedLoadAtTextEndDoesNotStartTheMovedRange) {
+  std::vector<SegmentSpec> segments = storage_segments();
+  segments.insert(
+      segments.begin() + 1,
+      {.flags = kRead, .offset = 0, .vaddr = kTextEnd, .filesz = 4, .memsz = 4, .align = 1});
+  const TextGrowthPlan plan =
+      plan_for(make_layout_elf(storage_sections(), segments, storage_symbols()), kGrowth);
+  EXPECT_FALSE(plan.segment_moves(1));
+  expect_value_refused(plan, kTextEnd + 4, TextGrowthRefusal::Hole);
+  expect_relocated(plan, kDynamicVaddr, kDynamicVaddr + kDelta);
+}
+
+// Empty storage at the old .text end moves, but holds no byte, and a non-LOAD segment only
+// describes storage, so neither starts the moved range.
+TEST(TextGrowthPlan, EmptyStorageAtTextEndDoesNotStartTheMovedRange) {
+  std::vector<SectionSpec> sections = storage_sections();
+  sections.push_back({.name = ".empty",
+                      .flags = SHF_ALLOC | SHF_WRITE,
+                      .vaddr = kTextEnd,
+                      .offset = kTextFileEnd});
+  std::vector<SegmentSpec> segments = storage_segments();
+  segments.insert(segments.begin() + 1,
+                  {.flags = kRead | kWrite, .offset = kTextFileEnd, .vaddr = kTextEnd, .align = 1});
+  segments.insert(segments.begin() + 2, {.type = kGnuRelro,
+                                         .flags = kRead,
+                                         .offset = kTextFileEnd,
+                                         .vaddr = kTextEnd,
+                                         .filesz = 4,
+                                         .memsz = 4,
+                                         .align = 1});
+  const TextGrowthPlan plan =
+      plan_for(make_layout_elf(sections, segments, storage_symbols()), kGrowth);
+  EXPECT_TRUE(plan.section_moves(kBssIndex + 1));
+  EXPECT_TRUE(plan.segment_moves(1));
+  EXPECT_TRUE(plan.segment_moves(2));
+  expect_value_refused(plan, kTextEnd + 4, TextGrowthRefusal::Hole);
+  expect_relocated(plan, kDynamicVaddr, kDynamicVaddr + kDelta);
+}
+
+TEST(TextGrowthPlan, ZeroGrowthMovesNothing) {
+  const TextGrowthPlan plan = plan_for(make_storage_elf(), 0);
+  EXPECT_EQ(plan.file_delta(), 0u);
+  EXPECT_FALSE(plan.section_moves(kDynamicIndex));
+  EXPECT_FALSE(plan.segment_moves(1));
+  EXPECT_FALSE(plan.moves_storage());
+  expect_relocated(plan, kTextEnd, kTextEnd);
+  expect_place(plan, kLoadEnd, kLoadEnd);
+}
+
+TEST(TextGrowthPlan, AddressesAboveTextRefuseWhenNothingMoves) {
+  const std::vector<SectionSpec> sections = {kText};
+  const std::vector<SegmentSpec> loads = {kTextLoad};
+  const TextGrowthPlan plan = plan_for(make_layout_elf(sections, loads, {}), kGrowth);
+  EXPECT_FALSE(plan.moves_storage());
+  expect_relocated(plan, kTextVaddr, kTextVaddr);
+  expect_value_refused(plan, kTextEnd, TextGrowthRefusal::Hole);
+  expect_value_refused(plan, kTextEnd + 8, TextGrowthRefusal::PastLoadEnd);
+}
+
+TEST(TextGrowthPlan, LoadedTailAfterTextCountsAsMovedStorage) {
+  const std::vector<SectionSpec> sections = {kText};
+  SegmentSpec load = kTextLoad;
+  load.memsz += 0x10;
+  const std::vector<SegmentSpec> loads = {load};
+  const TextGrowthPlan plan = plan_for(make_layout_elf(sections, loads, {}), kGrowth);
+  // The tail moves in the file, but no section or LOAD starts above .text to name its new address.
+  EXPECT_TRUE(plan.moves_storage());
+  expect_value_refused(plan, kTextEnd + 8, TextGrowthRefusal::Hole);
+  expect_place_refused(plan, kTextEnd + 8, TextGrowthRefusal::Hole);
+}
+
+TEST(TextGrowthPlan, WithoutLoadsNoAddressIsPastTheImage) {
+  const std::vector<SectionSpec> sections = {
+      kText,
+      {.name = ".data",
+       .flags = SHF_ALLOC | SHF_WRITE,
+       .vaddr = kDataVaddr,
+       .offset = kDataOffset,
+       .size = 8,
+       .align = 8},
+  };
+  const TextGrowthPlan plan = plan_for(make_layout_elf(sections, {}, {}), kGrowth);
+  // Without a LOAD, only section alignment pads the growth.
+  EXPECT_EQ(plan.vaddr_delta(), kGrowth);
+  expect_relocated(plan, kDataVaddr + 0x1000, kDataVaddr + 0x1000 + kGrowth);
+}
+
+TEST(TextGrowthPlan, ReplaceTextMovesExactlyWhatThePlanSaid) {
+  const std::vector<uint8_t> image = make_storage_elf();
+  const AmdGpuCodeObject object(image.data(), image.size());
+  ASSERT_TRUE(object.is_valid());
+  CodeObjectPatcher patcher(object);
+  const std::vector<Elf64_Shdr> before = patcher.section_headers();
+  TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
+  const FailureOr<TextGrowthPlan> planned = patcher.plan_text_growth(kGrowth, refusal);
+  ASSERT_TRUE(planned.succeeded());
+  const TextGrowthPlan &plan = planned.value();
+
+  const std::vector<uint8_t> text(kTextSize + kGrowth, 0);
+  ASSERT_TRUE(patcher.replace_text(text));
+  const std::vector<Elf64_Shdr> after = patcher.section_headers();
+  ASSERT_EQ(after.size(), before.size());
+  for (size_t index = 0; index < before.size(); ++index) {
+    SCOPED_TRACE(index);
+    const uint64_t vaddr_delta = plan.section_moves(index) ? plan.vaddr_delta() : 0;
+    EXPECT_EQ(after[index].sh_addr, before[index].sh_addr + vaddr_delta);
+    if (index != 0 && index != kTextIndex) {
+      EXPECT_EQ(after[index].sh_offset, before[index].sh_offset + plan.file_delta());
+    }
+  }
+
+  // Symbols move with their section, never by value: an SHN_ABS value above .text and a .text
+  // label at its old end both stay.
+  const std::vector<uint8_t> patched = std::move(patcher).emit();
+  EXPECT_EQ(symbol_value(patched, 1), kAbsoluteValue);
+  EXPECT_EQ(symbol_value(patched, 2), kTextEnd);
+  EXPECT_EQ(symbol_value(patched, 3), kDataVaddr + kDelta);
+}
+
+} // namespace
+} // namespace rocjitsu
