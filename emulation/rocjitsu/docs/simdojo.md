@@ -153,6 +153,10 @@ and the clock stops. With multiple workers, the scheduler treats
 still pending and `running()` is true. Schedule required work before
 `kMaxTick` in a partitioned simulation.
 
+For an elapsed duration, `latency_cycles(duration)` rounds to the
+nearest cycle independently of phase. A positive duration takes at
+least one cycle.
+
 The `Clocked<Base>` mixin adds clock-driven behavior to any component
 type. Subclasses override the virtual `advance(Tick now)` callback, which
 runs on each scheduled rising edge. Return true to schedule the next
