@@ -713,6 +713,62 @@ inline void execute_packed_rtz_sdwa(Inst &inst, Wavefront &wave, FloatBinary32Fu
   wave.raise_alu_causes(causes);
 }
 
+// Numeric DPP operations preserve raw EXEC for source availability. Input
+// register observations use the routed source footprint and the original RHS.
+template <bool MaskUniformRhs = false, typename Inst>
+inline bool try_numeric_dpp_float_binary(const Inst &inst, Wavefront &wave,
+                                         FloatBinary32Function wave32, FloatBinary64Function wave64,
+                                         const Operand &destination, const Operand &lhs,
+                                         const Operand &rhs, bool rdna3) {
+  const uint64_t policy = wave.cu().arithmetic_flags();
+  if ((policy & RJ_ARITH_SEMANTICS_MASK) > RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+      inst.inst_.src0 == SRC_SDWA) {
+    return false;
+  }
+  if (!wave.exec()) {
+    return true;
+  }
+  const auto dpp = decode_native_dpp(inst, wave);
+  uint64_t modifiers = dpp.descriptor;
+  uint32_t absolute;
+  uint32_t negate;
+  if constexpr (requires {
+                  inst.inst_.abs;
+                  inst.inst_.omod;
+                }) {
+    absolute = inst.inst_.abs;
+    negate = inst.inst_.neg;
+    modifiers |= uint64_t{inst.inst_.omod} * RJ_ARITH_ALU_OMOD_2 |
+                 (inst.inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
+  } else {
+    absolute = inst.dpp_modifiers_.absolute;
+    negate = inst.dpp_modifiers_.negate;
+  }
+  modifiers |= (absolute & 3u) * RJ_ARITH_ALU_ABS_A | (negate & 3u) * RJ_ARITH_ALU_NEG_A;
+  RegisterAccess registers(wave);
+  VectorInput32 a(registers, wave, lhs, dpp.source_mask);
+  // GFX1150 ADD resolves a uniform RHS only when a result lane participates.
+  // Its VGPR RHS still observes the original EXEC, including suppressed rows.
+  uint64_t rhs_lanes = wave.exec();
+  if constexpr (MaskUniformRhs) {
+    if (!dpp.write_mask && !rhs.decoded_vgpr()) {
+      rhs_lanes = 0;
+    }
+  }
+  VectorInput32 b(registers, wave, rhs, rhs_lanes);
+  const uint64_t flags = float32_flags(wave, policy, rdna3);
+  const uint64_t stores = dpp.write_mask & wave.vgpr_write_mask();
+  write_vector32_result(
+      wave, registers, destination, stores,
+      [&](uint32_t *const *d, uint64_t) {
+        return wave.wf_size() == 32
+                   ? wave32(flags, uint32_t(wave.exec()), modifiers, d, &a.data, &b.data, nullptr)
+                   : wave64(flags, wave.exec(), modifiers, d, &a.data, &b.data, nullptr);
+      },
+      /*allow_direct=*/stores == dpp.write_mask);
+  return true;
+}
+
 // Execute binary arithmetic and let the library compute optional FP causes.
 template <typename Write>
 inline void execute_float_binary32_with_writer(Wavefront &wave, FloatBinary32Function wave32,

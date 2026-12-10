@@ -10798,12 +10798,12 @@ TEST(HwregTest, GetregReadsModeAndStatusTargetIds) {
 
     const uint32_t sb = wf->sgpr_alloc().base;
     EXPECT_EQ(cu->read_sgpr(sb + 4), kMode);
-    // EXECZ, VCCZ and VALID are live. GFX11 retains STATUS bit 6;
+    // EXECZ, VCCZ and VALID are live. The unbound fixture has TRAP_EN clear.
     // RDNA4 and CDNA5 put the separate privileged fields in STATE_PRIV.
     const auto arch = arch_case.arch;
     uint32_t expected = (kStatus & ~((1u << 6) | (1u << 11) | (1u << 12))) | (3u << 9) | (1u << 16);
     if (arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5) {
-      expected = (expected | (kStatus & (1u << 6))) & ~(1u << 28);
+      expected &= ~(1u << 28);
     }
     if (arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5) {
       expected = 0x02054600u;

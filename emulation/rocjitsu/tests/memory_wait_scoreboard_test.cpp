@@ -7189,21 +7189,20 @@ TEST(MemoryWaitFootprintTest, DppUsesPhysicalSourceLanesAndMaskedDestinations) {
   }
 }
 
-// The RDNA1/RDNA2 native SFU and SQRT DPP16 routes leave the destination lane unwritten for
-// FI=0, BOUND_CTRL=0 and an inactive in-range source, so a pending load into that
-// lane must survive for the next reader.
-TEST_F(MemoryWaitScoreboardTest, Gfx10DppNativeRouteDropsSuppressedDestinationHazard) {
+// GFX10 DPP16 VALUs leave the destination lane unwritten for FI=0, BOUND_CTRL=0 and an
+// inactive in-range source, so a pending load into that lane must survive for the next
+// reader. This holds for native SFU/SQRT routes and ordinary DPP VALUs alike.
+TEST_F(MemoryWaitScoreboardTest, Gfx10DppDropsSuppressedDestinationHazard) {
   struct Case {
     uint16_t rdna1_op;
     uint16_t rdna2_op;
-    bool native;
   };
   constexpr Case cases[] = {
-      {rdna1::kVRcpIflagF32Vop1, rdna2::kVRcpIflagF32Vop1, true},
-      {rdna1::kVRcpF32Vop1, rdna2::kVRcpF32Vop1, true},
-      {rdna1::kVRcpF16Vop1, rdna2::kVRcpF16Vop1, true},
-      {rdna1::kVSqrtF32Vop1, rdna2::kVSqrtF32Vop1, true},
-      {rdna1::kVFractF32Vop1, rdna2::kVFractF32Vop1, false},
+      {rdna1::kVRcpIflagF32Vop1, rdna2::kVRcpIflagF32Vop1},
+      {rdna1::kVRcpF32Vop1, rdna2::kVRcpF32Vop1},
+      {rdna1::kVRcpF16Vop1, rdna2::kVRcpF16Vop1},
+      {rdna1::kVSqrtF32Vop1, rdna2::kVSqrtF32Vop1},
+      {rdna1::kVFractF32Vop1, rdna2::kVFractF32Vop1},
   };
   for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2}) {
     SCOPED_TRACE(int(arch));
@@ -7244,7 +7243,7 @@ TEST_F(MemoryWaitScoreboardTest, Gfx10DppNativeRouteDropsSuppressedDestinationHa
         hazards.clear();
         load(1, WaitCounterKind::Load, lane4);
         state.check_instruction(*decoded.value(), *wf);
-        const bool suppressed = test.native && !bound;
+        const bool suppressed = !bound;
         EXPECT_EQ(hazards.empty(), suppressed);
         hazards.clear();
         state.check_instruction(*read.value(), *wf);

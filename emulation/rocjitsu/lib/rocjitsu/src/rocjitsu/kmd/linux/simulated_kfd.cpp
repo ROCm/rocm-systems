@@ -3774,8 +3774,9 @@ void SimulatedKfd::init_command_processors_locked() {
             [this](amdgpu::Wavefront &wf) { return on_wave_illegal_instruction(wf); });
         cu->set_execution_failure_handler(
             [this](amdgpu::Wavefront &wf) { return on_wave_execution_failure(wf); });
-        cu->set_alu_exception_handler(
-            [this](amdgpu::Wavefront &wf) { return on_wave_alu_exception(wf); });
+        cu->set_alu_exception_handler([this](amdgpu::Wavefront &wf, bool guest_handler) {
+          return on_wave_alu_exception(wf, guest_handler);
+        });
         cu->set_memory_violation_handler(
             [this](amdgpu::Wavefront &wf, uint64_t, bool, uint64_t issue_pc) {
               return on_wave_memory_violation(wf, issue_pc,
@@ -10891,7 +10892,19 @@ SimulatedKfd::resolve_trap_handler(const amdgpu::Wavefront &wave, uint32_t gpu_o
     tma = proc->gpu(gpu_ordinal).trap_tma_addr;
   }
   if (tba == 0) {
-    return amdgpu::ComputeUnitCore::TrapHandlerConfig{0, tma, false};
+    // In the captured gfx10 and gfx12 ROCr launches STATUS.TRAP_EN is set
+    // even without an application-installed trap shader. Model that route
+    // only for a queue that can actually deliver a runtime exception.
+    const auto arch = wave.cu().arch();
+    bool runtime_traps = false;
+    if (arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2 ||
+        arch == rocjitsu::IsaFamily::Rdna4) {
+      std::lock_guard lock(proc->alloc_mutex_);
+      auto queue = proc->queue_snapshot_map_.find(wave.queue_id());
+      runtime_traps =
+          queue != proc->queue_snapshot_map_.end() && queue->second.has_runtime_exception_signal;
+    }
+    return amdgpu::ComputeUnitCore::TrapHandlerConfig{0, tma, false, runtime_traps};
   }
 
   bool debug_enabled = false;
@@ -10900,6 +10913,14 @@ SimulatedKfd::resolve_trap_handler(const amdgpu::Wavefront &wave, uint32_t gpu_o
     auto session = debug_sessions_.find(proc->client_pid());
     debug_enabled = session != debug_sessions_.end() && session->second.enabled;
   }
+  // GC 11.0.0-11.0.3 MES queues start with trap_en clear (kfd_dbg_has_cwsr_workaround);
+  // kfd_dbg_trap_activate sets it once the debugger and runtime are enabled. A W7900 with
+  // ROCr's handler and MODE.EXCP_EN=0x7f read TRAP_EN=0 (2026-12-07 k_trap capture).
+  bool queue_trap_en = true;
+  if (wave.cu().arch() == rocjitsu::IsaFamily::Rdna3) {
+    std::lock_guard<std::mutex> runtime_lk(proc->runtime_mutex_);
+    queue_trap_en = debug_enabled && proc->runtime_state_.enabled;
+  }
   // Do not tell the trap handler a debugger is attached on a part whose stops
   // could never be published; the handler would raise STATUS.HALT and wait for
   // a debugger that can never read it.
@@ -10907,7 +10928,7 @@ SimulatedKfd::resolve_trap_handler(const amdgpu::Wavefront &wave, uint32_t gpu_o
       !debug_stop_publishable(gpus_[gpu_ordinal].gpu_id)) {
     debug_enabled = false;
   }
-  return amdgpu::ComputeUnitCore::TrapHandlerConfig{tba, tma, debug_enabled};
+  return amdgpu::ComputeUnitCore::TrapHandlerConfig{tba, tma, debug_enabled, false, queue_trap_en};
 }
 
 std::optional<uint32_t> SimulatedKfd::wave_doorbell_id(const amdgpu::Wavefront &wave) {
@@ -11584,21 +11605,21 @@ bool SimulatedKfd::on_wave_memory_violation(amdgpu::Wavefront &wave, uint64_t is
   return true;
 }
 
-bool SimulatedKfd::on_wave_alu_exception(amdgpu::Wavefront &wave) {
+bool SimulatedKfd::on_wave_alu_exception(amdgpu::Wavefront &wave, bool guest_handler) {
   auto proc = find_process(wave.process_id());
   if (!proc) {
     return false;
   }
+  bool debugger_attached;
   {
     std::lock_guard<std::mutex> lk(debug_sessions_mutex_);
     auto session = debug_sessions_.find(proc->client_pid());
-    if (session == debug_sessions_.end() || !session->second.enabled) {
-      return false;
-    }
+    debugger_attached = session != debug_sessions_.end() && session->second.enabled;
   }
   uint64_t ctx_base = 0;
   uint32_t ctx_size = 0;
   uint32_t gpu_id = 0;
+  bool has_runtime_signal;
   {
     std::lock_guard<std::mutex> lk(proc->alloc_mutex_);
     auto queue = proc->queue_snapshot_map_.find(wave.queue_id());
@@ -11608,21 +11629,30 @@ bool SimulatedKfd::on_wave_alu_exception(amdgpu::Wavefront &wave) {
     ctx_base = queue->second.ctx_save_restore_address;
     ctx_size = queue->second.ctx_save_restore_area_size;
     gpu_id = queue->second.gpu_id;
+    has_runtime_signal = queue->second.has_runtime_exception_signal;
   }
-  if (ctx_base == 0) {
-    return false;
-  }
-  if (!debug_stop_publishable(gpu_id)) {
-    return false;
+  constexpr uint64_t kException = KFD_EC_MASK(EC_QUEUE_WAVE_MATH_ERROR);
+  if (!debugger_attached || !ctx_base || !debug_stop_publishable(gpu_id)) {
+    if (guest_handler || !arch_is_rdna(wave.cu().arch()) || !has_runtime_signal) {
+      return false;
+    }
+    return defer_wave_exception_to_runtime(wave, kException,
+                                           /*suspend_while_pending=*/true,
+                                           /*clear_debug_stop_on_success=*/false,
+                                           /*runtime_already_reserved=*/false,
+                                           /*runtime_failure_debuggable=*/false,
+                                           amdgpu::QueueExceptionDeliveryPolicy::PublishOrFail);
   }
   const auto saved = wave.debug_stop_state();
   wave.set_fatal_exception_pending(true);
   wave.debug_trap(0);
-  constexpr uint64_t kException = KFD_EC_MASK(EC_QUEUE_WAVE_MATH_ERROR);
   bool runtime_failure_debuggable = false;
   if (!report_wave_stopped(proc, wave.queue_id(), gpu_id, ctx_base, ctx_size, kException,
-                           /*retain_on_rejection=*/true, &runtime_failure_debuggable)) {
+                           /*retain_on_rejection=*/!guest_handler, &runtime_failure_debuggable)) {
     wave.restore_debug_stop_state(saved);
+    if (guest_handler) {
+      return false;
+    }
     return defer_wave_exception_to_runtime(wave, kException,
                                            /*suspend_while_pending=*/true,
                                            /*clear_debug_stop_on_success=*/false,

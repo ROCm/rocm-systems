@@ -553,6 +553,8 @@ class RjArithBody(str):
     """An emitted body whose arithmetic belongs to rj-arith."""
 
     native_dpp: str = ''
+    # Optional routing tried before generic DPP staging; it falls through.
+    dpp_prefix: str = ''
 
 
 def gen_pseudo_scalar(ctx: ExecuteContext) -> str | None:
@@ -2705,7 +2707,18 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         f'      {dst[0]}, {src[0]}, {src[1]},',
         f'      {controls});',
     ]
-    return '\n'.join(lines)
+    body = RjArithBody('\n'.join(lines))
+    if arch.startswith('rdna') and mnemonic in ordinary:
+        # Both numeric wave widths accept an instruction descriptor directly.
+        # Mode 3 keeps its separate status-reporting path.
+        rdna3 = str(arch != 'rdna4').lower()
+        uniform_rhs = '<true>' if arch == 'rdna3_5' and mnemonic == 'V_ADD_F32' else ''
+        body.dpp_prefix = (
+            f'  if (amdgpu::arith::try_numeric_dpp_float_binary{uniform_rhs}(*this, wf, '
+            f'{wave_api(api, 32)}, {wave_api(api, 64)}, '
+            f'{dst[0]}, {src[0]}, {src[1]}, {rdna3})) return;\n'
+        )
+    return body
 
 
 def gen_float_mad32(ctx: ExecuteContext) -> str | None:
