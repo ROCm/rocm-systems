@@ -243,7 +243,6 @@ runs there. The sanitizer jobs select
 but the binary is registered in CTest as `unit-tests`
 (`tests/pytest/test_units.py`), so the anchored alternative never matches.
 
-
 ## CI gates
 
 The workflows are in the monorepo `.github/workflows/rocprofiler-systems-*.yml`.
@@ -264,7 +263,6 @@ evaluations on `skills/**`.
 | `clang-tidy.yml` | PR | `clang-tidy-check.py` on changed lines (clang-tidy 22.1.8) | Not recorded* |
 | `formatting.yml` | PR | clang-format-18, gersemi, black, markdownlint, spellcheck, and include and fixed-width-type checks | Not recorded* |
 | `python.yml` | PR, push | `ruff check` | Not recorded* |
-
 
 **Retries:** `run-ci.py` reruns a failed test up to 3 times
 (`--repeat until-pass:3 after-timeout:2`). Sanitizer jobs pass
@@ -399,7 +397,7 @@ reports to `.codecov/` and excludes `external/`, `examples/`, `tests/`,
 | Ubuntu 22.04 / 24.04, Debian 12, RHEL 8.10 / 9 / 10 × ROCm 6.3–7.2 | build + CPU tests, no GPU | PR | 26 configurations; `network`-labeled tests excluded |
 | gfx950 (MI355), Ubuntu 24.04 | GPU tests minus `slow` and the exclude list | PR | The only GPU architecture validated per change |
 | gfx950 + gfx94X (22.04 / 24.04), gfx103X, gfx110X, gfx120X (24.04) | GPU tests including `slow` | Nightly | Seven configurations, five architecture families |
-| g++ and amdclang++ "system deps" builds (ROCm 7.2) |  build + CPU tests | PR | 10 configurations on Ubuntu 22.04/24.04, Debian 12, RHEL 9/10 |
+| g++ and amdclang++ "system deps" builds (ROCm 7.2) | build + CPU tests | PR | 10 configurations on Ubuntu 22.04/24.04, Debian 12, RHEL 9/10 |
 | Any configuration | Full | Never | No lane runs the whole suite with every optional dependency present |
 
 The following configurations are **not tested**:
