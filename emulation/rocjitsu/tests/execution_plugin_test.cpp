@@ -2189,27 +2189,37 @@ TEST(ExecutionPluginTest, ReportedInstructionHookFailureCancelsBeforeContinuing)
 }
 
 TEST(ExecutionPluginTest, ReportedRoutingHookFailurePreventsPipelineIssue) {
-  class FailingRoutePlugin final : public ExecutionPlugin {
+  enum class FailureStage { BeforeRoute, RoutedIssue, RoutedTraffic };
+  class FailingRoutePlugin final : public ExecutionPlugin, public AmdgpuRoutedMemoryIssueObserver {
   public:
-    explicit FailingRoutePlugin(bool after_routing)
-        : ExecutionPlugin("failing_route"), after_routing_(after_routing) {}
-    bool observes_memory_routing() const override { return true; }
+    explicit FailingRoutePlugin(FailureStage stage)
+        : ExecutionPlugin("failing_route"), stage_(stage) {}
+    bool observes_memory_routing() const override { return stage_ == FailureStage::RoutedTraffic; }
     void onAmdgpuRouteMemoryInstruction(const Instruction &, Wavefront &wave) override {
-      if (!after_routing_) {
+      if (stage_ == FailureStage::BeforeRoute) {
         wave.report_instruction_execution_error(InstructionExecutionError::PluginFailure,
                                                 "route hook failed");
       }
     }
+    void onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIssue &, const Instruction &,
+                                   Wavefront &wave) override {
+      ++issue_callbacks;
+      if (stage_ == FailureStage::RoutedIssue) {
+        wave.report_instruction_execution_error(InstructionExecutionError::PluginFailure,
+                                                "routed issue hook failed");
+      }
+    }
     void onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObservation &, const Instruction &,
                                     Wavefront &wave) override {
-      ++routed_callbacks;
+      ++traffic_callbacks;
       wave.report_instruction_execution_error(InstructionExecutionError::PluginFailure,
                                               "routed hook failed");
     }
-    unsigned routed_callbacks = 0;
+    unsigned issue_callbacks = 0;
+    unsigned traffic_callbacks = 0;
 
   private:
-    bool after_routing_;
+    FailureStage stage_;
   };
   class CountingListener final : public amdgpu::ComputeUnitCore::RoutedMemoryListener {
   public:
@@ -2220,12 +2230,13 @@ TEST(ExecutionPluginTest, ReportedRoutingHookFailurePreventsPipelineIssue) {
     unsigned calls = 0;
   };
 
-  for (bool after_routing : {false, true}) {
-    SCOPED_TRACE(after_routing);
+  for (auto stage :
+       {FailureStage::BeforeRoute, FailureStage::RoutedIssue, FailureStage::RoutedTraffic}) {
+    SCOPED_TRACE(static_cast<int>(stage));
     PluginFixture fixture;
     ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*num_wf_slots=*/1));
     fixture.plugin_group_ = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
-    auto plugin = std::make_unique<FailingRoutePlugin>(after_routing);
+    auto plugin = std::make_unique<FailingRoutePlugin>(stage);
     auto *observed = plugin.get();
     ASSERT_TRUE(fixture.plugin_group_->add(std::move(plugin)));
     fixture.soc->set_plugin_group(fixture.plugin_group_);
@@ -2252,7 +2263,8 @@ TEST(ExecutionPluginTest, ReportedRoutingHookFailurePreventsPipelineIssue) {
     EXPECT_EQ(test::ComputeUnitTestAccess::route_memory_inst(*cu, std::move(instruction), *wave),
               amdgpu::VmAccessOutcome::Malformed);
     EXPECT_EQ(wave->instruction_execution_error(), InstructionExecutionError::PluginFailure);
-    EXPECT_EQ(observed->routed_callbacks, after_routing ? 1u : 0u);
+    EXPECT_EQ(observed->issue_callbacks, stage == FailureStage::BeforeRoute ? 0u : 1u);
+    EXPECT_EQ(observed->traffic_callbacks, stage == FailureStage::RoutedTraffic ? 1u : 0u);
     EXPECT_EQ(listener.calls, 0u);
     EXPECT_EQ(cu->read_vgpr_storage(destination, 0), 0xfeedu);
     EXPECT_TRUE(wave->wait_satisfied());
