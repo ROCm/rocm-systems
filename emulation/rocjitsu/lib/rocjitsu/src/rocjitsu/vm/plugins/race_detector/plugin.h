@@ -22,7 +22,6 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <new>
 #include <optional>
 #include <set>
 #include <span>
@@ -31,7 +30,6 @@
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
-#include <variant>
 #include <vector>
 
 namespace rocjitsu::plugins::race_detector {
@@ -44,6 +42,8 @@ struct MarkedInstruction {
 
 /// Retains the last N pushed values. Elements are never default-constructed.
 template <typename T, size_t N> class RingBuffer {
+  static_assert(N > 0);
+
 public:
   RingBuffer() = default;
   RingBuffer(const RingBuffer &other) {
@@ -63,68 +63,40 @@ public:
   ~RingBuffer() { clear(); }
 
   void push(const T &val) {
-    if constexpr ((N & (N - 1)) == 0) {
-      T *ptr = slot(count_ & (N - 1));
-      if (count_ < N) {
-        std::construct_at(ptr, val);
-      } else {
-        *ptr = val;
-      }
-      ++count_;
+    if (size_ < N) {
+      std::construct_at(std::addressof(slots_[head_].value), val);
+      ++size_;
     } else {
-      if (data_.size() < N) {
-        data_.push_back(val);
-      } else {
-        data_[head_] = val;
-      }
-      head_ = (head_ + 1) % N;
+      slots_[head_].value = val;
     }
+    head_ = (head_ + 1) % N;
   }
 
   /// Element i in insertion order; 0 is the oldest retained element.
   /// Entries start at index 0 while filling; once full, head_ is the oldest entry.
-  const T &operator[](size_t i) const {
-    if constexpr ((N & (N - 1)) == 0) {
-      return *slot(count_ <= N ? i : (count_ + i) & (N - 1));
-    } else {
-      return data_[data_.size() < N ? i : (head_ + i) % N];
-    }
-  }
-  size_t size() const {
-    if constexpr ((N & (N - 1)) == 0) {
-      return std::min(count_, N);
-    } else {
-      return data_.size();
-    }
-  }
+  const T &operator[](size_t i) const { return slots_[size_ < N ? i : (head_ + i) % N].value; }
+  size_t size() const { return size_; }
 
 private:
   void clear() {
-    if constexpr ((N & (N - 1)) == 0) {
-      if constexpr (!std::is_trivially_destructible_v<T>) {
-        const size_t n = std::min(count_, N);
-        for (size_t i = 0; i < n; ++i) {
-          std::destroy_at(slot(i));
-        }
+    if constexpr (!std::is_trivially_destructible_v<T>) {
+      for (size_t i = 0; i < size_; ++i) {
+        std::destroy_at(std::addressof(slots_[i].value));
       }
-      count_ = 0;
-    } else {
-      data_.clear();
-      head_ = 0;
     }
+    size_ = 0;
+    head_ = 0;
   }
 
-  struct RawStorage {
-    alignas(T) std::byte bytes[N * sizeof(T)];
+  // A slot has no live value until its first push.
+  union Slot {
+    Slot() noexcept {}
+    ~Slot() {}
+    T value;
   };
-  T *slot(size_t idx) { return std::launder(reinterpret_cast<T *>(raw_.bytes + idx * sizeof(T))); }
-  const T *slot(size_t idx) const {
-    return std::launder(reinterpret_cast<const T *>(raw_.bytes + idx * sizeof(T)));
-  }
 
-  [[no_unique_address]] std::conditional_t<(N & (N - 1)) == 0, RawStorage, std::monostate> raw_;
-  std::vector<T> data_;
-  size_t count_ = 0;
+  std::array<Slot, N> slots_;
+  size_t size_ = 0;
   size_t head_ = 0;
 };
 

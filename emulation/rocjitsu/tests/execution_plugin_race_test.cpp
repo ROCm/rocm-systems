@@ -13194,6 +13194,32 @@ TEST(RingBufferTest, KeepsInsertionOrderBeforeAndAfterWrapping) {
   }
 }
 
+TEST(RingBufferTest, CopiesWrappedEntriesAndReleasesOverwrittenValues) {
+  auto element = std::make_shared<int>(1);
+  std::weak_ptr<int> retained = element;
+  RingBuffer<std::shared_ptr<int>, 3> buffer;
+  buffer.push(element);
+  element.reset();
+  buffer.push(std::make_shared<int>(2));
+  buffer.push(std::make_shared<int>(3));
+  EXPECT_FALSE(retained.expired());
+
+  buffer.push(std::make_shared<int>(4));
+  EXPECT_TRUE(retained.expired());
+  auto copy = buffer;
+  buffer.push(std::make_shared<int>(5));
+  ASSERT_EQ(copy.size(), 3u);
+  EXPECT_EQ(*copy[0], 2);
+  EXPECT_EQ(*copy[2], 4);
+  EXPECT_EQ(*buffer[0], 3);
+  EXPECT_EQ(*buffer[2], 5);
+
+  RingBuffer<std::shared_ptr<int>, 3> empty;
+  std::weak_ptr<int> released = copy[0];
+  copy = empty;
+  EXPECT_TRUE(released.expired());
+}
+
 TEST(FormatTraceTest, WaveLaneAnnotations) {
   auto trace = make_trace({0x100, 0x108, 0x10c});
   std::unordered_map<uint64_t, std::string> disasm = {

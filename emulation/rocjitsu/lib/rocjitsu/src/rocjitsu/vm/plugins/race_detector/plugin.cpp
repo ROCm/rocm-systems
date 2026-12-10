@@ -814,7 +814,8 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
       wavefronts.front()->lds().size_bytes(), lds_waw_);
 
   for (uint32_t w = 0; w < num_waves; ++w) {
-    auto state = std::make_unique<RaceWavefrontState>();
+    // Default-initialize the state without zeroing unused trace slots.
+    auto state = std::make_unique_for_overwrite<RaceWavefrontState>();
     state->race_state =
         std::shared_ptr<WaveRaceState>(detector, &detector->getWaveRaceState(static_cast<int>(w)));
     wavefronts[w]->set_plugin_state(slot_index(), std::move(state));
