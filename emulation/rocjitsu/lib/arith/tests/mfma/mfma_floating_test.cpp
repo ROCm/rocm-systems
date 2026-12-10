@@ -746,8 +746,15 @@ TEST(MfmaF32, Gfx950FlushOutputUsesTininessAfterRounding) {
   //   0x01000000 (K=2) or 0x01800000 (K=4).
   // - 0x00800001 * 0x3f7ffffe and 0x00800002 * 0x3f7ffffc lie below 2^-126 but round to 2^-126
   //   at 24 bits, so they are not tiny and stay 0x00800000 in every MODE (checked on K=1 shapes).
-  // Hardware captures: 4x4x1 for every row with positive A, 0x80800001 * 0x3f7ffffe, and 16x16x4
-  // for the first row. The other sign and shapes follow from the same rule.
+  // - 0x21118e00 * 0x1ee12000 = 2^-126 - 2^-151 is the 24-bit tie between 2^-126 - 2^-150 and
+  //   2^-126. It rounds to even, 2^-126, so it is not tiny and is not flushed; tininess before
+  //   rounding (or at 25 bits) would flush it.
+  // - 0x21118e4b * 0x1ee11f8c = 2^-126 - 1.0016 * 2^-151 lies just past the tie, rounds to
+  //   2^-126 - 2^-150 at 24 bits and is flushed, though it rounds to 0x00800000 on the subnormal
+  //   grid.
+  // Hardware captures: 4x4x1 for every row with positive A, 0x80800001 * 0x3f7ffffe, the tie and
+  // past-tie rows with every sign of A and B, and 16x16x4 for the first row. The other sign and
+  // shapes follow from the same rule.
   struct Case {
     uint32_t a, b;
     uint32_t kept[5];
@@ -769,6 +776,10 @@ TEST(MfmaF32, Gfx950FlushOutputUsesTininessAfterRounding) {
       {0x80800001U, 0x3f7ffffeU, {0x80800000U, 0x80800000U, 0x80800000U}, 0x80800000U, 3},
       {0x00800002U, 0x3f7ffffcU, {0x00800000U, 0x00800000U, 0x00800000U}, 0x00800000U, 3},
       {0x80800002U, 0x3f7ffffcU, {0x80800000U, 0x80800000U, 0x80800000U}, 0x80800000U, 3},
+      {0x21118e00U, 0x1ee12000U, {0x00800000U, 0x00800000U, 0x00800000U}, 0x00800000U, 3},
+      {0xa1118e00U, 0x1ee12000U, {0x80800000U, 0x80800000U, 0x80800000U}, 0x80800000U, 3},
+      {0x21118e4bU, 0x1ee11f8cU, {0x00800000U, 0x00800000U, 0x00800000U}, 0x00000000U, 3},
+      {0xa1118e4bU, 0x1ee11f8cU, {0x80800000U, 0x80800000U, 0x80800000U}, 0x80000000U, 3},
   };
   // K=1 shapes first.
   const Entry entries[] = {
