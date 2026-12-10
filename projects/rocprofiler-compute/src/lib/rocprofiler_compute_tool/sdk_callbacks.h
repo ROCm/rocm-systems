@@ -87,6 +87,9 @@ struct agent_record_t
     uint32_t    node_id = 0;
     std::string name;
     std::string product_name;
+    /// False when ROCR_VISIBLE_DEVICES hides the GPU. The SDK then delivers
+    /// no PC samples for it.
+    bool hsa_visible = true;
 };
 
 /// One closed ROCTX range or mark. Kernels launched inside a range carry its

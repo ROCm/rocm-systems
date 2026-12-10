@@ -71,8 +71,9 @@ public:
         return m_settings.source_snapshot_path;
     }
 
-    /// Creates the sample buffer and turns on PC sampling for each GPU. Prints
-    /// a warning for each GPU that refuses.
+    /// Creates the sample buffer and turns on PC sampling for each GPU that
+    /// HSA can see. Prints a warning for each GPU that refuses, then how many
+    /// accept.
     /// @return The number of GPUs that accept.
     [[nodiscard]] size_t configure(rocprofiler_context_id_t                            context_id,
                                    const std::unordered_map<uint64_t, agent_record_t>& gpu_agents,

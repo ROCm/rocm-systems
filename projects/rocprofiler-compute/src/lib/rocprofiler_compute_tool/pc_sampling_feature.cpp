@@ -147,9 +147,14 @@ size_t pc_sampling_feature_t::configure(rocprofiler_context_id_t context_id,
                                  &buffer);
     m_buffer = buffer;
 
+    size_t visible_gpus    = 0;
     size_t configured_gpus = 0;
     for (const auto& [handle, agent] : gpu_agents)
     {
+        if (!agent.hsa_visible)
+            continue;
+
+        ++visible_gpus;
         const auto status = m_sdk_wrapper->configure_pc_sampling_service(context_id,
                                                                          rocprofiler_agent_id_t{handle},
                                                                          sdk_method(m_settings.mode),
@@ -164,6 +169,8 @@ size_t pc_sampling_feature_t::configure(rocprofiler_context_id_t context_id,
         std::cerr << "[rocprofiler-compute] WARNING: PC sampling is off on GPU node " << agent.node_id
                   << " (" << agent.name << "): " << rocprofiler_get_status_string(status) << '\n';
     }
+    std::clog << "[rocprofiler-compute] PC sampling is on for " << configured_gpus << " of "
+              << visible_gpus << " visible GPUs\n";
     return configured_gpus;
 }
 
