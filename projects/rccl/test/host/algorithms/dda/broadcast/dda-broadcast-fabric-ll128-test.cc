@@ -469,6 +469,32 @@ TEST_F(DdaBroadcastFabricLL128Microtest, Launch_PassesBuffersBytesRanksEpochAndB
   EXPECT_EQ(launch.Arg<dda::common::DdaKernelParams>(10).flag, comm().abortFlagDev);
 }
 
+// Two-shot stages through the LL128 region: its peer table and its bank, not the Simple region's.
+TEST_F(DdaBroadcastFabricLL128Microtest, Launch_TwoShotPassesLL128RegionPeersAndBank) {
+  comm().ddaScratchBytes = 64u << 20;
+  comm().ddaRegionLL128.bytes = (8u << 20) + 40;  // bank 4 MiB; the Simple region's would be 32 MiB
+  ASSERT_NE(comm().ddaRegionLL128.peersDev, comm().ddaPeerPtrsDev);
+  const size_t bytes = 10 * kGfx1250Group;
+  ASSERT_GE(bytes, kDdaLL128BcTwoShotMin);
+  const DdaLaunch launch = RunOne(kOtherRoot, bytes);
+  const size_t slices = dda::common::ddaLL128Slices(bytes);
+  EXPECT_EQ(launch.kernel, KernelPtr(&dda::common::ddaBroadcastFabricLL128TwoShot<0>));
+  ASSERT_EQ(launch.args.size(), 14u);
+  EXPECT_EQ(launch.Arg<int8_t**>(0), comm().ddaRegionLL128.peersDev);
+  EXPECT_EQ(launch.Arg<int8_t*>(1), kRecvbuff);
+  EXPECT_EQ(launch.Arg<const int8_t*>(2), kSendbuff);
+  EXPECT_EQ(launch.Arg<size_t>(3), bytes);
+  EXPECT_EQ(launch.Arg<int>(4), kRank);
+  EXPECT_EQ(launch.Arg<int>(5), 8);
+  EXPECT_EQ(launch.Arg<int>(6), kOtherRoot);
+  EXPECT_EQ(launch.Arg<uint32_t*>(7), comm().ddaLLEpochDev);
+  EXPECT_EQ(launch.Arg<int>(8), comm().ddaLLEpochLen);
+  EXPECT_EQ(launch.Arg<size_t>(9), slices);
+  EXPECT_EQ(launch.Arg<size_t>(10), ddaLL128BcTwoShotChunkSlices(slices, 8));
+  EXPECT_EQ(launch.Arg<size_t>(11), size_t{4} << 20);
+  EXPECT_EQ(launch.Arg<dda::common::DdaKernelParams>(12).flag, comm().abortFlagDev);
+}
+
 TEST_F(DdaBroadcastFabricLL128Microtest, Launch_LaunchErrorIsReported) {
   g_hipGetLastError = [] { return hipErrorLaunchFailure; };
   EXPECT_EQ(Run(kOtherRoot, 16), ncclUnhandledCudaError);

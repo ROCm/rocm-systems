@@ -115,6 +115,8 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
   }
 
   // One allocation, one region per protocol, fixed by CVARs: nothing here depends on nRanks or the tuning tables.
+  // A region is allocated even when its tiers are off (RCCL_DDA_LL=0, RCCL_DDA_LL128=0, RCCL_IGNORE_ARCH_TABLE=1);
+  // set its RCCL_DDA_FABRIC_*_BUFFER_SIZE to 0 to skip it.
   const int64_t requested[kDdaRegionCount] = {rcclParamDdaFabricSimpleBufferSize(), rcclParamDdaFabricLLBufferSize(),
                                               rcclParamDdaFabricLL128BufferSize()};
   const DdaFabricRegionLayout layout = ddaFabricRegionLayout(requested);
