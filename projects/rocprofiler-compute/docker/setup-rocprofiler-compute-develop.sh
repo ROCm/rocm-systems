@@ -10,10 +10,10 @@ VENV="${ROCPROFILER_COMPUTE_VENV:-/rocm-venv}"
 warn_unmounted() {
     local path=$1 flag=$2 what=$3
     if ! mountpoint -q "${path}"; then
-        echo "warning: ${path} is not mounted. ${what} stay in this container and are gone after --rm. Pass ${flag} on docker run, or docker compose using docker-compose.therock.tarball.vllm.yml." >&2
+        echo "warning: ${path} is not mounted. ${what} stay in this container and are gone after --rm. Pass ${flag} on docker run, or docker compose from docker/." >&2
     fi
 }
-warn_unmounted /results "-v <host-dir>:/results" "profile-vllm.sh output (run.log and profile-output/)"
+warn_unmounted /results "-v <host-dir>:/results" "benchmark and profile output (run.log and profile-output/)"
 warn_unmounted /models "-v <host-dir>:/models" "Hugging Face weights and the hub cache"
 warn_unmounted "${INSTALL_DIR}" "-v <host-dir>:/opt/rocprofiler-compute" "the rocprofiler-compute cmake install"
 warn_unmounted "${REPO}" "-v <host-dir>:/src/rocm-systems" "the rocprofiler-compute-develop clone"
@@ -101,5 +101,5 @@ if [ "${updated}" -eq 1 ]; then
     fi
 fi
 
-# 2. Start the image shell. Extra docker run args do not replace this.
+# 4. Start the image shell. Extra docker run args do not replace this.
 exec /bin/bash
