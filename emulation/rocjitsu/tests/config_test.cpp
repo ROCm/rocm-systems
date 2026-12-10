@@ -1681,11 +1681,11 @@ uint32_t two_cu_rsrc1(const TwoSpiDispatch &params) {
 void write_two_cu_kernel(const TwoSpiDispatch &params, const std::vector<uint32_t> &code,
                          amdgpu::GpuMemory *memory, uint64_t kd_addr) {
   rocjitsu::amdhsa::kernel_descriptor_t kd{};
-  kd.kernel_code_entry_byte_offset = sizeof(rocjitsu::amdhsa::kernel_descriptor_t);
+  kd.kernel_code_entry_byte_offset = sizeof(kd);
   kd.compute_pgm_rsrc1 = two_cu_rsrc1(params);
   memory->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kd_addr);
   memory->load_image(reinterpret_cast<const uint8_t *>(code.data()), code.size() * sizeof(uint32_t),
-                     kd_addr + sizeof(kernel_descriptor_t));
+                     kd_addr + sizeof(kd));
 }
 
 /// Launch @p params' kernel with a PM4 DISPATCH_DIRECT of
