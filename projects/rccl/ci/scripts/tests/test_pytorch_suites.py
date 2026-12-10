@@ -28,11 +28,15 @@ def case(cls, name, outcome="passed", file=""):
 
 
 def all_files_pass(suite):
-    """One passing testcase per file, classname as pytest writes it."""
+    """Passing testcases, classname as pytest writes it: each file's floor,
+    and enough in the last file to reach the suite's min_tests."""
+    counts = suite.floors()
+    last = suite.files[-1]
+    counts[last] += max(0, suite.min_tests - sum(counts.values()))
     return [
         case("test.distributed." + f.removesuffix(".py").replace("/", ".") + ".T",
-             f"test_{i}")
-        for i, f in enumerate(suite.files)
+             f"test_{f}_{i}")
+        for f in suite.files for i in range(counts[f])
     ]
 
 
@@ -41,6 +45,21 @@ class Registry(unittest.TestCase):
         for s in tp.SUITES.values():
             with open(SCRIPTS / s.known_failures_file) as f:
                 self.assertIsInstance(json.load(f)["tests"], dict, s.name)
+
+    def test_known_failure_entries_are_categorised(self):
+        for s in tp.SUITES.values():
+            with open(SCRIPTS / s.known_failures_file) as f:
+                d = json.load(f)
+            for test, cat in d["tests"].items():
+                self.assertIn(cat, d.get("categories", {}), f"{s.name}: {test}")
+                # Names repeat across files; only known_failures.json keeps
+                # its bare names.
+                if s is not C10D:
+                    self.assertRegex(test, r"^\w+\.test_\w+$", s.name)
+
+    def test_fsdp_dtensor_timeout_override_fires_before_pytest_timeout(self):
+        env = dict(FSDP.env)
+        self.assertLess(int(env["DISTRIBUTED_TESTS_DEFAULT_TIMEOUT"]), FSDP.timeout_s)
 
     def test_artifact_stems_are_unique(self):
         stems = [s.artifact_stem for s in tp.SUITES.values()]
@@ -116,6 +135,12 @@ class Judge(unittest.TestCase):
         self.assertEqual(v["exit_code"], 1)
         self.assertTrue(any(FSDP.files[3] in e for e in v["errors"]))
 
+    def test_fewer_testcases_than_the_suite_floor_fails(self):
+        cases = all_files_pass(FSDP)[:-10]
+        v = tp.judge(FSDP, "all", cases, set(), 0)
+        self.assertEqual(v["exit_code"], 1)
+        self.assertTrue(any("expected at least" in e for e in v["errors"]))
+
     def test_no_junit_is_a_failure(self):
         v = tp.judge(FSDP, "all", [], set(), 0)
         self.assertEqual(v["exit_code"], 1)
@@ -170,6 +195,32 @@ class Judge(unittest.TestCase):
         self.assertEqual(v["now_passing"], [cid])
 
 
+class NotRunAndDuplicates(unittest.TestCase):
+    CLS = "test.distributed.test_c10d_nccl2.ProcessGroupNCCL2Test"
+    SUITE = tp.SUITES["c10d_nccl2"]
+
+    def test_call_failure_plus_teardown_error_counts_once(self):
+        cases = all_files_pass(self.SUITE) + [
+            case(self.CLS, "test_x", "failed"), case(self.CLS, "test_x", "failed")]
+        v = tp.judge(self.SUITE, "all", cases, set(), 1)
+        self.assertEqual(v["unexpected_failed"], ["ProcessGroupNCCL2Test.test_x"])
+
+    def test_previous_test_failed_skips_are_reported_as_not_run(self):
+        skip = dict(case(self.CLS, "test_after", "skipped"),
+                    message="Previous test failed, skipping test_c10d_nccl2.ProcessGroupNCCL2Test.test_after")
+        cap = dict(case(self.CLS, "test_cap", "skipped"), message="requires NVSHMEM")
+        # Body skipped, teardown errored: a failure, not a not-run.
+        both = dict(case(self.CLS, "test_both", "failed"), message="failed on teardown")
+        both_skip = dict(case(self.CLS, "test_both", "skipped"), message="Previous test failed, skipping")
+        cases = all_files_pass(self.SUITE) + [case(self.CLS, "test_x", "failed"),
+                                              skip, cap, both, both_skip]
+        v = tp.judge(self.SUITE, "all", cases,
+                     {"ProcessGroupNCCL2Test.test_x", "ProcessGroupNCCL2Test.test_both"}, 1)
+        self.assertEqual(v["exit_code"], 0, v["errors"])
+        self.assertEqual(v["not_run_after_failure"], ["ProcessGroupNCCL2Test.test_after"])
+        self.assertIn("ProcessGroupNCCL2Test.test_both", v["known_failed"])
+
+
 class JunitCases(unittest.TestCase):
     def test_cases_carry_classname_file_and_outcome(self):
         xml = """<?xml version="1.0"?>
@@ -188,6 +239,7 @@ class JunitCases(unittest.TestCase):
         self.assertEqual([c["outcome"] for c in r["cases"]], ["passed", "failed", "skipped"])
         self.assertEqual(r["cases"][0]["file"], "test/distributed/tensor/test_utils.py")
         self.assertEqual(r["failed"], ["test_b"])
+        self.assertEqual(r["cases"][1]["message"], "boom")
 
 
 if __name__ == "__main__":

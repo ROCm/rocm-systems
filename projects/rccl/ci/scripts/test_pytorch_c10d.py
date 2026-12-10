@@ -138,6 +138,8 @@ class Suite:
     # the targets that hold them. None when the suite has no smoke tier.
     smoke_tests: tuple[str, ...] | None = None
     smoke_targets: tuple[str, ...] | None = None
+    # Extra environment for pytest, as (name, value) pairs.
+    env: tuple[tuple[str, str], ...] = ()
 
     @property
     def files(self) -> tuple[str, ...]:
@@ -178,6 +180,8 @@ SUITES: dict[str, Suite] = {
         Suite(
             name="c10d_nccl2",
             targets=("test_c10d_nccl2.py",),
+            # 107 collected on torch 2.16 nightlies 20261113 and 20261115.
+            min_tests=100,
             known_failures_file="known_failures_c10d_nccl2.json",
             artifact_stem="pytorch_c10d_nccl2",
             report_subject="RCCL PyTorch c10d_nccl2 Test",
@@ -187,6 +191,8 @@ SUITES: dict[str, Suite] = {
         Suite(
             name="symmetric_memory",
             targets=("test_symmetric_memory.py",),
+            # 107 collected on gfx942 (102 on gfx950), torch 20261113/20261115.
+            min_tests=100,
             known_failures_file="known_failures_symmetric_memory.json",
             artifact_stem="pytorch_symmetric_memory",
             report_subject="RCCL PyTorch symmetric_memory Test",
@@ -212,9 +218,21 @@ SUITES: dict[str, Suite] = {
                 "tensor/test_view_ops.py",
                 "test_composability.py",
             ),
+            # 552 collected on torch 20261113, 556 on 20261115.
+            min_tests=520,
             known_failures_file="known_failures_fsdp_dtensor.json",
             artifact_stem="pytorch_fsdp_dtensor",
             report_subject="RCCL PyTorch fsdp_dtensor Test",
+            # TestFullyShard1DTrainingCore.test_train_parity_multi_group needs
+            # 308-316 s (measured on MI350X with a longer limit), just over
+            # PyTorch's default 300 s per-test limit, so it timed out in every
+            # run. It is the suite's most communicator-heavy test; listing it
+            # as a known failure would hide a regression in it. Raise the
+            # limit instead (read by common_distributed at import; it also
+            # sets the teardown "ranks did not exit" limit), and keep
+            # pytest-timeout above it so PyTorch's own timeout fires first.
+            env=(("DISTRIBUTED_TESTS_DEFAULT_TIMEOUT", "600"),),
+            timeout_s=900,
         ),
     )
 }
@@ -256,8 +274,13 @@ def ran(case: dict) -> bool:
 
 def distinct_tests(cases: list[dict]) -> list[dict]:
     """One testcase per test: pytest writes two for a test whose call fails
-    and whose teardown then errors."""
-    return list({(c.get("file", ""), c["classname"], c["name"]): c for c in cases}.values())
+    and whose teardown then errors. A failure in either record counts."""
+    tests: dict[tuple, dict] = {}
+    for c in cases:
+        key = (c.get("file", ""), c["classname"], c["name"])
+        if key not in tests or c["outcome"] == "failed":
+            tests[key] = c
+    return list(tests.values())
 
 
 def missing_smoke_tests(smoke_tests, cases: list[dict]) -> list[str]:
@@ -282,6 +305,12 @@ def judge(suite: Suite, test_scope: str, cases: list[dict], known_set: set[str],
     failed = [c for c in cases if c["outcome"] == "failed"]
     known_failed = [case_key(c) for c in failed if is_known(c, known_set)]
     unexpected_failed = [case_key(c) for c in failed if not is_known(c, known_set)]
+    # PyTorch's persistent multi-process test classes skip every remaining
+    # test in the class after one fails ("Previous test failed, skipping").
+    # Those tests did not run. Report them apart from capability skips, so a
+    # known failure cannot silently hide the rest of its class.
+    not_run = [case_key(c) for c in cases if c["outcome"] == "skipped"
+               and c.get("message", "").startswith("Previous test failed")]
 
     if suite.is_smoke(test_scope):
         missing = missing_smoke_tests(suite.smoke_tests, cases)
@@ -313,6 +342,7 @@ def judge(suite: Suite, test_scope: str, cases: list[dict], known_set: set[str],
         "known_failed": known_failed,
         "unexpected_failed": unexpected_failed,
         "now_passing": now_passing,
+        "not_run_after_failure": not_run,
         "smoke_ran": smoke_ran,
         "ran_per_file": Counter(file_of(c, suite.files) for c in cases if ran(c)),
     }
@@ -458,6 +488,9 @@ def run_tests(pytorch_src: Path, results_log: Path, suite: Suite,
 
     env = os.environ.copy()
     env["PYTHONPATH"] = str(pytorch_src / "test") + ":" + env.get("PYTHONPATH", "")
+    for name, value in suite.env:
+        env[name] = value
+        log.info("Suite %s: %s=%s", suite.name, name, value)
 
     junit_xml = results_log.parent / f"{suite.artifact_stem}_results.xml"
 
@@ -557,7 +590,8 @@ def run_tests(pytorch_src: Path, results_log: Path, suite: Suite,
         )
 
     passed_tests = junit["passed"]
-    skipped = sum(1 for c in cases if c["outcome"] == "skipped")
+    not_run = verdict["not_run_after_failure"]
+    skipped = sum(1 for c in distinct_tests(cases) if c["outcome"] == "skipped") - len(not_run)
     parts = []
     if passed_tests:
         parts.append(f"{len(passed_tests)} passed")
@@ -565,6 +599,8 @@ def run_tests(pytorch_src: Path, results_log: Path, suite: Suite,
         parts.append(f"{len(verdict['unexpected_failed'])} unexpected failures")
     if verdict["known_failed"]:
         parts.append(f"{len(verdict['known_failed'])} known failures")
+    if not_run:
+        parts.append(f"{len(not_run)} not run after an earlier failure in their class")
     if skipped:
         parts.append(f"{skipped} skipped")
     summary_line = ", ".join(parts) or "no tests ran"
@@ -578,6 +614,7 @@ def run_tests(pytorch_src: Path, results_log: Path, suite: Suite,
         "known_failed": verdict["known_failed"],
         "unexpected_failed": verdict["unexpected_failed"],
         "errors": verdict["errors"],
+        "not_run_after_failure": not_run,
         "summary_line": summary_line,
         # For smoke, how many of the smoke tests actually ran; the dashboard
         # reads it from the "Collected:" line. Otherwise distinct testcases.
@@ -646,6 +683,14 @@ def generate_summary_report(summary: dict, rccl_lib: Path,
         lines.append(f"Known failures ({len(known)}) — excluded from verdict:")
         for name in known:
             lines.append(f"  KNOWN {name}")
+        lines.append("")
+
+    not_run = summary.get("not_run_after_failure", [])
+    if not_run:
+        lines.append(f"NOT RUN ({len(not_run)}): skipped by PyTorch after an earlier "
+                     "failure in the same test class, so these give no coverage:")
+        for name in not_run:
+            lines.append(f"  NOTRUN {name}")
         lines.append("")
 
     if summary["passed"]:
