@@ -104,6 +104,12 @@ public:
   /// @brief Bytes appended to `.text`.
   [[nodiscard]] uint64_t growth() const { return growth_; }
 
+  /// @brief Address of the first byte of `.text`.
+  [[nodiscard]] uint64_t text_vaddr() const { return text_vaddr_; }
+
+  /// @brief Address one past the last byte of `.text` before growth.
+  [[nodiscard]] uint64_t text_end_vaddr() const { return text_end_vaddr_; }
+
   /// @brief Distance file content after `.text` moves: growth() padded so that every moved
   /// section and LOAD keeps its alignment.
   [[nodiscard]] uint64_t file_delta() const { return delta_; }
@@ -126,13 +132,15 @@ public:
   ///
   /// @details Addresses below the old `.text` end are returned unchanged, including addresses
   /// inside `.text`: the plan describes appended code only, so a caller that moves code inside
-  /// `.text` owns those. The end of the last LOAD is accepted as the end of a range.
+  /// `.text` owns those. The end of the last LOAD is accepted as the end of a range. @p refusal is
+  /// written only when the address is refused.
   [[nodiscard]] FailureOr<uint64_t> relocated(uint64_t vaddr, TextGrowthRefusal &refusal) const;
 
   /// @brief Where a relocation writes after growth.
   ///
   /// @details A write address names one byte. Unlike relocated(), the first byte of moved storage
   /// moves even when it is also the old `.text` end, and the end of the last LOAD is refused.
+  /// @p refusal is written only when the address is refused.
   [[nodiscard]] FailureOr<uint64_t> relocated_place(uint64_t vaddr,
                                                     TextGrowthRefusal &refusal) const;
 
@@ -143,6 +151,7 @@ private:
 
   uint64_t growth_ = 0;
   uint64_t delta_ = 0;
+  uint64_t text_vaddr_ = 0;
   uint64_t text_end_vaddr_ = 0;
   /// Lowest address of storage that moves; empty when nothing above `.text` moves.
   std::optional<uint64_t> moved_vaddr_;
@@ -151,6 +160,10 @@ private:
   bool moves_storage_ = false;
   std::vector<bool> section_moves_;
   std::vector<bool> segment_moves_;
+  /// Section and program headers the plan was made from; replace_text() refuses the plan once
+  /// they change.
+  std::vector<Elf64_Shdr> sections_;
+  std::vector<Elf64_Phdr> segments_;
 };
 
 class CodeObjectPatcher {
@@ -171,7 +184,7 @@ public:
   /// @details replace_text() executes the same plan for a replacement of text_size() + @p growth
   /// bytes. Refuses with TextGrowthRefusal::InvalidLayout when `.text` has no valid header, a LOAD
   /// that maps the end of `.text` would expose appended bytes at another address, or no padding
-  /// keeps the moved sections and LOADs aligned.
+  /// keeps the moved sections and LOADs aligned. @p refusal is written only when planning fails.
   [[nodiscard]] FailureOr<TextGrowthPlan> plan_text_growth(uint64_t growth,
                                                            TextGrowthRefusal &refusal) const;
 
@@ -187,8 +200,22 @@ public:
   /// final LOAD mapping, including segments that remain at their original address.
   /// Loaded section backing must remain coherent after movement, and final LOAD
   /// memory extents, including padding, must fit ROCr's combined allocation.
+  /// Plans the growth to @p new_text with plan_text_growth() and executes that plan.
   [[nodiscard]] bool replace_text(
       std::span<const uint8_t> new_text,
+      std::span<const TextOffsetRelocation> text_relocations = {},
+      std::span<const PcRelativeDataRelocation> data_relocations = {},
+      std::span<const PcRelativeTextRelocation> code_relocations = {},
+      bool require_every_text_symbol_mapped = false,
+      const std::unordered_map<uint64_t, uint64_t> *canonical_code_pointer_placement = nullptr);
+
+  /// @brief Replace `.text` as above, executing a plan made by plan_text_growth().
+  ///
+  /// @details Refuses a plan made for another growth than @p new_text's, a plan whose section or
+  /// program headers no longer match this patcher's, because another edit changed the image after
+  /// planning, and a plan made for another `.text`.
+  [[nodiscard]] bool replace_text(
+      std::span<const uint8_t> new_text, const TextGrowthPlan &plan,
       std::span<const TextOffsetRelocation> text_relocations = {},
       std::span<const PcRelativeDataRelocation> data_relocations = {},
       std::span<const PcRelativeTextRelocation> code_relocations = {},
