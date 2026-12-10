@@ -22,6 +22,11 @@ THE SOFTWARE.
 */
 
 #include "rocdecode_api_negative_tests.h"
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
 
 RocDecodeApiNegativeTests:: RocDecodeApiNegativeTests() : decoder_create_info_{} {};
 
@@ -478,12 +483,178 @@ int RocDecodeApiNegativeTests::TestinvalidDestroyBitstreamReader() {
     return EXIT_SUCCESS;
 }
 
+namespace {
+
+// Writes bits most significant first, for building AV1 sequence header payloads.
+class BitWriter {
+    public:
+        void Put(int num_bits, uint64_t value) {
+            for (int i = num_bits - 1; i >= 0; i--) {
+                bits_.push_back((value >> i) & 1);
+            }
+        }
+        void PutZeros(int num_bits) { bits_.insert(bits_.end(), num_bits, 0); }
+        std::vector<uint8_t> Bytes() const {
+            std::vector<uint8_t> bytes((bits_.size() + 7) / 8, 0);
+            for (size_t i = 0; i < bits_.size(); i++) {
+                bytes[i / 8] |= bits_[i] << (7 - i % 8);
+            }
+            return bytes;
+        }
+    private:
+        std::vector<uint8_t> bits_;
+};
+
+enum UvlcForm { kUvlcComplete, kUvlc32LeadingZeros, kUvlcNoTerminator };
+
+// AV1 sequence header OBU payload (profile 0, timing info with equal_picture_interval) whose
+// num_ticks_per_picture_minus_1 uvlc() takes the given form.
+std::vector<uint8_t> Av1SequenceHeader(UvlcForm uvlc) {
+    BitWriter w;
+    w.Put(3, 0);        // seq_profile
+    w.Put(2, 0);        // still_picture, reduced_still_picture_header
+    w.Put(1, 1);        // timing_info_present_flag
+    w.Put(32, 1);       // num_units_in_display_tick
+    w.Put(32, 30);      // time_scale
+    w.Put(1, 1);        // equal_picture_interval
+    if (uvlc == kUvlcNoTerminator) {
+        w.PutZeros(40); // the payload ends inside the leading zeros
+        return w.Bytes();
+    }
+    if (uvlc == kUvlc32LeadingZeros) {
+        w.PutZeros(32);
+        w.Put(1, 1);    // terminator; no value bits follow 32 leading zeros
+    } else {
+        w.PutZeros(2);
+        w.Put(1, 1);
+        w.Put(2, 1);    // value bits
+    }
+    w.Put(1, 0);        // decoder_model_info_present_flag
+    w.Put(1, 0);        // initial_display_delay_present_flag
+    w.Put(5, 0);        // operating_points_cnt_minus_1
+    w.Put(12, 0);       // operating_point_idc[0]
+    w.Put(5, 0);        // seq_level_idx[0]
+    w.Put(4, 15);       // frame_width_bits_minus_1
+    w.Put(4, 15);       // frame_height_bits_minus_1
+    w.Put(16, 351);     // max_frame_width_minus_1
+    w.Put(16, 287);     // max_frame_height_minus_1
+    w.Put(1, 0);        // frame_id_numbers_present_flag
+    w.Put(3, 0);        // use_128x128_superblock, enable_filter_intra, enable_intra_edge_filter
+    w.Put(5, 0);        // enable_interintra_compound .. enable_order_hint
+    w.Put(2, 3);        // seq_choose_screen_content_tools, seq_choose_integer_mv
+    w.Put(3, 0);        // enable_superres, enable_cdef, enable_restoration
+    w.Put(1, 1);        // high_bitdepth
+    w.Put(3, 1);        // mono_chrome, color_description_present_flag, trailing one bit
+    return w.Bytes();
+}
+
+std::vector<uint8_t> Obu(int obu_type, const std::vector<uint8_t> &payload) {
+    std::vector<uint8_t> obu = {static_cast<uint8_t>((obu_type << 3) | 0x2)};  // obu_has_size_field
+    size_t size = payload.size();
+    do {
+        obu.push_back((size & 0x7F) | (size > 0x7F ? 0x80 : 0));
+        size >>= 7;
+    } while (size);
+    obu.insert(obu.end(), payload.begin(), payload.end());
+    return obu;
+}
+
+std::vector<uint8_t> Ivf(const char *fourcc, uint32_t first_frame_size, const std::vector<uint8_t> &frame) {
+    std::vector<uint8_t> ivf = {'D', 'K', 'I', 'F', 0, 0, 32, 0};
+    ivf.insert(ivf.end(), fourcc, fourcc + 4);
+    const uint8_t rest_of_file_header[] = {0x60, 0x01, 0x20, 0x01, 30, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+    ivf.insert(ivf.end(), std::begin(rest_of_file_header), std::end(rest_of_file_header));
+    for (int i = 0; i < 4; i++) {
+        ivf.push_back((first_frame_size >> (8 * i)) & 0xFF);
+    }
+    ivf.insert(ivf.end(), 8, 0);  // timestamp
+    ivf.insert(ivf.end(), frame.begin(), frame.end());
+    return ivf;
+}
+
+std::vector<uint8_t> Concat(std::initializer_list<std::vector<uint8_t>> parts) {
+    std::vector<uint8_t> out;
+    for (const auto &part : parts) {
+        out.insert(out.end(), part.begin(), part.end());
+    }
+    return out;
+}
+
+}  // namespace
+
+int RocDecodeApiNegativeTests::TestMalformedBitstreamFiles() {
+    std::cout << "info: Executing malformed input file test cases for rocDecCreateBitstreamReader" << std::endl;
+    enum { kObuSequenceHeader = 1, kObuTemporalDelimiter = 2, kObuFrameHeader = 3, kObuTileGroup = 4, kObuFrame = 6, kObuPadding = 15 };
+    const std::vector<uint8_t> filler(16, 0xAA);
+    // A temporal unit the AV1 probe recognizes.
+    const std::vector<uint8_t> av1_temporal_unit = Concat({Obu(kObuTemporalDelimiter, {}), Obu(kObuSequenceHeader, Av1SequenceHeader(kUvlcComplete)), Obu(kObuFrame, filler)});
+    // Padding OBUs each claiming about 16 MB: a probe not bounded by the bytes read walks off its buffer.
+    std::vector<uint8_t> av1_long_skips;
+    for (int i = 0; i < 14; i++) {
+        av1_long_skips.insert(av1_long_skips.end(), {(kObuPadding << 3) | 0x2, 0xFF, 0xFF, 0xFF, 0x07});
+    }
+    // Without a temporal delimiter or frame OBU, the sequence header decides whether the AV1 probe score passes.
+    auto seq_header_decides = [&](UvlcForm uvlc) {
+        std::vector<uint8_t> frame = Concat({Obu(kObuSequenceHeader, Av1SequenceHeader(uvlc)), Obu(kObuFrameHeader, filler), Obu(kObuTileGroup, filler)});
+        return Ivf("AV01", static_cast<uint32_t>(frame.size()), frame);
+    };
+    std::vector<uint8_t> short_ivf = Ivf("AV01", static_cast<uint32_t>(av1_temporal_unit.size()), av1_temporal_unit);
+    short_ivf.resize(40);  // shorter than the IVF file and frame headers
+    const std::vector<uint8_t> vp9_key_frame = {0x82, 0x49, 0x83, 0x42, 0x00, 0xAA, 0xAA, 0xAA};
+
+    struct MalformedFile {
+        const char *name;
+        std::vector<uint8_t> bytes;
+        rocDecVideoCodec expected_codec;
+    };
+    const MalformedFile files[] = {
+        {"av1_ivf_frame_size_ffffffff", Ivf("AV01", 0xFFFFFFFF, av1_long_skips), rocDecVideoCodec_NumCodecs},
+        {"av1_ivf_frame_size_80000000", Ivf("AV01", 0x80000000, av1_long_skips), rocDecVideoCodec_NumCodecs},
+        {"av1_ivf_shorter_than_headers", short_ivf, rocDecVideoCodec_NumCodecs},
+        {"av1_ivf_frame_size_ffffffff_valid_frame", Ivf("AV01", 0xFFFFFFFF, av1_temporal_unit), rocDecVideoCodec_AV1},
+        {"vp9_ivf_frame_size_ffffffff", Ivf("VP90", 0xFFFFFFFF, vp9_key_frame), rocDecVideoCodec_VP9},
+        {"av1_seq_header_uvlc_complete", seq_header_decides(kUvlcComplete), rocDecVideoCodec_AV1},
+        {"av1_seq_header_uvlc_32_leading_zeros", seq_header_decides(kUvlc32LeadingZeros), rocDecVideoCodec_AV1},
+        {"av1_seq_header_uvlc_truncated", seq_header_decides(kUvlcNoTerminator), rocDecVideoCodec_NumCodecs},
+    };
+
+    int result = EXIT_SUCCESS;
+    std::error_code ec;
+    for (const auto &file : files) {
+        std::filesystem::path path = std::filesystem::temp_directory_path(ec) / (std::string("rocdecode_negative_test_") + file.name + ".ivf");
+        {
+            std::ofstream out(path, std::ios::binary);
+            out.write(reinterpret_cast<const char *>(file.bytes.data()), file.bytes.size());
+            if (!out) {
+                std::cerr << "Failed to write " << path.string() << std::endl;
+                return EXIT_FAILURE;
+            }
+        }
+        RocdecBitstreamReader bs_reader_handle = nullptr;
+        rocDecVideoCodec codec = rocDecVideoCodec_NumCodecs;
+        rocDecStatus rocdecode_status = rocDecCreateBitstreamReader(&bs_reader_handle, path.string().c_str());
+        if (rocdecode_status == ROCDEC_SUCCESS) {
+            rocdecode_status = rocDecGetBitstreamCodecType(bs_reader_handle, &codec);
+            rocDecDestroyBitstreamReader(bs_reader_handle);
+        }
+        std::filesystem::remove(path, ec);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << file.name << ": expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+            result = EXIT_FAILURE;
+        } else if (codec != file.expected_codec) {
+            std::cerr << file.name << ": expected codec " << file.expected_codec << " but got " << codec << std::endl;
+            result = EXIT_FAILURE;
+        }
+    }
+    return result;
+}
+
 int RocDecodeApiNegativeTests::RunTests() {
     if (TestInvalidCreateDecoder() || TestInvalidDestroyDecoder() || TestInvalidGetDecoderCaps() || TestInvalidDecodeFrame() ||
         TestInvalidGetDecodeStatus() || TestInvalidReconfigureDecoder() || TestinvalidGetVideoFrame() || TestinvalidGetErrorName() ||
         TestinvalidCreateVideoParser() || TestinvalidParseVideoData() || TestinvalidDestroyVideoParser() ||
         TestinvalidCreateBitstreamReader() || TestinvalidGetBitstreamCodecType() || TestinvalidGetBitstreamBitDepth() ||
-        TestinvalidGetBitstreamPicData() || TestinvalidDestroyBitstreamReader()) {
+        TestinvalidGetBitstreamPicData() || TestinvalidDestroyBitstreamReader() || TestMalformedBitstreamFiles()) {
             std::cerr << "One or more negative tests failed." << std::endl;
             return EXIT_FAILURE;
         } else {

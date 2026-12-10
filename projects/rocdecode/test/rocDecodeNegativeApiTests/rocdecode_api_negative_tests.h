@@ -57,6 +57,7 @@ class RocDecodeApiNegativeTests {
         int TestinvalidGetBitstreamBitDepth();
         int TestinvalidGetBitstreamPicData();
         int TestinvalidDestroyBitstreamReader();
+        int TestMalformedBitstreamFiles();
         rocDecDecoderHandle decoder_handle_;
         RocDecoderCreateInfo decoder_create_info_;
         RocdecVideoParser parser_handle_;
