@@ -277,8 +277,8 @@ constexpr RdnaBufferAddress rdna_buffer_address(uint32_t srd1, uint32_t srd3, ui
 }
 
 /// gfx1100 and gfx1201 re-swizzle every dword of a swizzled ADD_TID access that has no IDXEN,
-/// at 4-byte granularity even when the descriptor selects 16-byte elements. Other swizzled
-/// accesses stay contiguous from the swizzled first byte.
+/// at 4-byte granularity even when the descriptor selects 16-byte elements. Swizzled accesses
+/// with IDXEN stay contiguous from the swizzled first byte.
 inline void rdna_buffer_apply_add_tid_swizzle(VectorMemState &d, uint32_t srd1, uint32_t srd3,
                                               bool idxen, uint64_t exec) {
   const bool swizzle_enable = (srd1 & (1u << 30)) != 0;
