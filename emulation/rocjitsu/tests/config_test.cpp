@@ -1541,6 +1541,7 @@ struct TwoSpiDispatch {
   std::array<uint32_t, 2> vgprs_per_wf{256, 256}; ///< VGPR block of each CU.
   uint32_t kernel_sgprs = 104; ///< SGPRs the kernel descriptor requests; 0 leaves the field 0.
   uint32_t kernel_vgprs = 256; ///< VGPRs the kernel descriptor requests.
+  uint32_t shared_vgprs = 0;   ///< Shared VGPRs it requests on RDNA1/RDNA2, a multiple of 8.
   uint32_t vgpr_granule = 8;   ///< Descriptor VGPR count granule.
   uint16_t wavefront_size = 64;
   bool wgp_mode = false;
@@ -1690,6 +1691,9 @@ void write_two_cu_kernel(const TwoSpiDispatch &params, const std::vector<uint32_
   rocjitsu::amdhsa::kernel_descriptor_t kd{};
   kd.kernel_code_entry_byte_offset = sizeof(kd);
   kd.compute_pgm_rsrc1 = two_cu_rsrc1(params);
+  RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc3,
+                     rocjitsu::amdhsa::COMPUTE_PGM_RSRC3_GFX10_PLUS_SHARED_VGPR_COUNT,
+                     params.shared_vgprs / 8);
   memory->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kd_addr);
   memory->load_image(reinterpret_cast<const uint8_t *>(code.data()), code.size() * sizeof(uint32_t),
                      kd_addr + sizeof(kd));
@@ -5210,6 +5214,34 @@ TEST(ConfigLoaderTest, WgpDispatchRunsOnTheHalfWithWideEnoughBlocks) {
     ASSERT_EQ(result.value().size(), 2u);
     EXPECT_EQ(result.value()[0].cu, wide);
     EXPECT_EQ(result.value()[1].cu, wide);
+  }
+}
+
+TEST(ConfigLoaderTest, FanoutSharedVgprsAreCheckedAgainstEveryXcd) {
+  // Only XCD1's CU has blocks wide enough for 128 private and 8 shared VGPRs,
+  // or for 136 private ones. Either request runs there, whichever XCD owns
+  // the queue.
+  for (const uint32_t owner : {0u, 1u}) {
+    for (const uint32_t shared : {0u, 8u}) {
+      SCOPED_TRACE(testing::Message()
+                   << "owner XCD " << owner << ", " << shared << " shared VGPRs");
+      TwoSpiDispatch params;
+      params.arch = "rdna2";
+      params.layout = TwoCuLayout::Xcds;
+      params.owner_xcd = owner;
+      params.vgprs_per_wf = {128, 256};
+      params.kernel_vgprs = 136 - shared;
+      params.shared_vgprs = shared;
+      params.vgpr_granule = 4;    // Wave64
+      params.code = {0xBF810000}; // s_endpgm
+
+      util::StringDiagnostic diagnostic;
+      TwoSpiDispatchResult result = run_two_spi_dispatch(params, diagnostic.emitter());
+      ASSERT_TRUE(result.succeeded()) << diagnostic.message();
+      ASSERT_EQ(result.value().size(), 2u);
+      EXPECT_EQ(result.value()[0].cu, 1u);
+      EXPECT_EQ(result.value()[1].cu, 1u);
+    }
   }
 }
 

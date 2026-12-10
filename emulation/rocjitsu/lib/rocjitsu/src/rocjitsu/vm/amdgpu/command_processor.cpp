@@ -4641,13 +4641,26 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
     return {.status = AqlAdmissionStatus::Unsupported,
             .diagnostic = AqlPacketDiagnostic::UnsupportedKernelWaveSize};
   }
+  // Blocks may differ between CUs. A request is capped at the widest block, and
+  // placement skips CUs whose blocks are narrower than the capped request. A
+  // fanned-out dispatch may run on any XCD, so its cap, and the bound on its
+  // shared VGPRs, is the widest block on any of them, whichever XCD owns the
+  // queue.
+  uint32_t sgpr_limit = widest_sgpr_block(cus_, 112);
+  uint32_t vgpr_limit = widest_vgpr_block(cus_, 256);
+  if (queue.xcd_fanout) {
+    for (const CommandProcessor *peer : xcd_peers_) {
+      sgpr_limit = std::max(sgpr_limit, widest_sgpr_block(peer->cus_, 0));
+      vgpr_limit = std::max(vgpr_limit, widest_vgpr_block(peer->cus_, 0));
+    }
+  }
   uint32_t vgprs = (vgpr_gran + 1) * *vgpr_granularity;
   uint32_t shared_vgprs = 0;
   if (arch == IsaFamily::Rdna1 || arch == IsaFamily::Rdna2) {
     shared_vgprs = 8 * RJ_AMDHSA_BITS_GET(kd.compute_pgm_rsrc3,
                                           COMPUTE_PGM_RSRC3_GFX10_PLUS_SHARED_VGPR_COUNT);
-    if (shared_vgprs && (wave_size != 64 || vgprs + shared_vgprs > 256 ||
-                         vgprs + shared_vgprs > widest_vgpr_block(cus_, 256))) {
+    if (shared_vgprs &&
+        (wave_size != 64 || vgprs + shared_vgprs > 256 || vgprs + shared_vgprs > vgpr_limit)) {
       return {.status = AqlAdmissionStatus::Malformed,
               .diagnostic = AqlPacketDiagnostic::InvalidSharedVgprAllocation};
     }
@@ -4928,18 +4941,6 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   dp.dispatched_wgs = 0;
   dp.completed_wgs = 0;
   dp.wfs_per_workgroup = wfs_per_wg;
-  // Blocks may differ between CUs. A request is capped at the widest block, and
-  // placement skips CUs whose blocks are narrower than the capped request. A
-  // fanned-out dispatch may run on any XCD, so its cap is the widest block on any
-  // of them.
-  uint32_t sgpr_limit = widest_sgpr_block(cus_, 112);
-  uint32_t vgpr_limit = widest_vgpr_block(cus_, 256);
-  if (queue.xcd_fanout) {
-    for (const CommandProcessor *peer : xcd_peers_) {
-      sgpr_limit = std::max(sgpr_limit, widest_sgpr_block(peer->cus_, 0));
-      vgpr_limit = std::max(vgpr_limit, widest_vgpr_block(peer->cus_, 0));
-    }
-  }
   dp.sgprs_per_wf = std::min(sgprs, sgpr_limit);
   dp.shared_vgpr_count = shared_vgprs;
   dp.vgprs_per_wf = std::min(vgprs > 0 ? vgprs : vgpr_limit, vgpr_limit);
