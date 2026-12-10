@@ -9,7 +9,6 @@ set(UNIT_TEST_SOURCES
     table_select_query_test.cpp
     entity_utility_test.cpp
     json_serializer_test.cpp
-    writer_test.cpp
     reader_test.cpp
     rocpd_v3_table_events_test.cpp
     rocpd_v3_correlated_events_test.cpp

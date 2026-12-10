@@ -18,7 +18,7 @@ This means that the public headers are a complete compilation firewall. A user w
 
 The Pimpl boundary is not a convenience. It is an architectural constraint that enables the rest of the system to evolve.
 
-The writer and reader subsystems use template-heavy designs internally: policy-based dispatch, CRTP interfaces, compile-time trait validation. These patterns produce complex type hierarchies and long template instantiation chains. If any of this leaked into the public headers, users would be forced to include those internal headers transitively. Every internal refactor -- adding a new schema version, changing a writer interface, restructuring the backend -- would break user builds and force recompilation of all downstream code.
+The reader subsystem uses template-heavy designs internally, and the writer keeps its version writers and table writers behind the public headers. These patterns produce complex type hierarchies and long template instantiation chains. If any of this leaked into the public headers, users would be forced to include those internal headers transitively. Every internal refactor -- adding a new schema version, changing a writer interface, restructuring the backend -- would break user builds and force recompilation of all downstream code.
 
 The Pimpl boundary prevents this. The public classes are simple structs with a unique pointer to an opaque impl. Their method implementations live in translation units that the user never compiles against. This isolates the entire internal template machinery behind a stable ABI surface.
 
@@ -58,37 +58,31 @@ The storage_t exposes only version information. Its purpose is to hold the datab
 
 ![Writer Architecture: Layered Design](graphs/writer_architecture.png)
 
-The writer subsystem transforms public API calls into database rows. It is organized in layers: a policy-based dispatch mechanism at the top, CRTP interfaces in the middle, and schema-specific implementations at the bottom. This layering exists to allow new schema versions to be introduced without modifying existing code.
+The writer subsystem transforms public API calls into database rows. It has three parts: a facade the client sees, one set of version writers for each API version, and plain table writers that the version writers hold as members. There are no virtual functions on the insert path, and a version does not need a policy, an interface or a type map.
 
-### Policy-Based Dispatch
+### Writer Facade
 
-The central class in the writer subsystem is writer_impl_core, a template parameterized by a policy type. The policy is a plain struct that contains only type aliases. It names the schema tag, the insert statements type, the common operations type, and one writer type for each data category: info registration, region, kernel dispatch, memory copy, memory allocation, and PMC event.
+The client includes the header of one API version, for example writer_v2.hpp, and creates a writer_t of that version by passing the matching tag (api_v1 or api_v2). The tag fixes the version at compile time, so the writer takes only the structs of its own version: a struct of another version matches a deleted overload and fails to compile. Operations that take the structs that are the same in every version (node, process, agent, thread, and so on) are on writer_base, which every writer_t derives from.
 
-The writer_impl_core class uses these type aliases to declare its member writers. It does not know which schema it operates on. It holds one instance of each writer type and delegates each public method to the corresponding writer instance. When a region insertion is requested, writer_impl_core forwards the call to its region writer. When a kernel dispatch insertion is requested, it forwards to its kernel dispatch writer. The template parameter determines which concrete writers are instantiated.
+writer_t hides its version writers behind a pointer, so the public headers do not include anything from source/. writer_base holds a pointer to writer_resources. The writer_t of a version casts it to the version writers of that version and calls the table writer directly, for example writers().region.insert(region_data, trace_environment).
 
-A static assertion at the top of writer_impl_core validates the policy at compile time. The trait is_valid_writer_policy checks two things: that the policy provides all required type aliases, and that each writer type inherits from its corresponding CRTP interface. If either check fails, the build produces a clear error message rather than a cascade of template instantiation failures.
+### Version writers
 
-The active policy is selected by a single type alias, active_policy_t, which currently points to writer_policy_v3. The Pimpl impl struct for writer_t inherits from writer_impl_core instantiated with this active policy. Changing the active schema version means changing one type alias.
+writer_resources holds what every version has: the storage, the writer_context, and the info writer that registers the records that are the same in every version. Its only virtual function is the destructor.
 
-### CRTP Interfaces
+The version writers of a version derive from writer_resources, build the insert statements of that version and the event operations shared by its table writers, and hold one writer per table as a member. The v1 version writers have eight table writers (region, kernel dispatch, memory copy, memory alloc, pmc info, pmc event, graph launch, HIP event). The v2 version writers have three (region, pmc info, pmc event), because only those structs have changed since v1. The remaining v2 operations are declared on writer_t<api_version::v2> and throw std::logic_error until they are written.
 
-Each data category has a corresponding interface template. The interface is parameterized by the derived writer class using the Curiously Recurring Template Pattern. The interface provides a public method -- insert for data writers, or register methods for the info writer -- and delegates to an implementation method on the derived class. For example, the region writer interface provides an insert method that calls insert_impl on the derived type. The kernel dispatch writer interface does the same with its own insert method.
+The version writers of a version reuse a writer of an older version by naming it as a member. The call in writer_t then fails to compile if the struct of the new version no longer matches the writer, so the version check stays at compile time.
 
-All interfaces inherit from a common base, api_writer_base, which provides the self accessor that performs the static downcast from the base to the derived type.
+### Table Writers
 
-This design serves two purposes. First, it establishes a compile-time contract: any class that claims to be a region writer must provide an insert_impl method with the correct signature, or the build fails. Second, it decouples the dispatch layer from the implementation. The writer_impl_core calls insert on an interface, and the interface calls insert_impl on whatever concrete class was provided by the policy. The dispatch layer never names the concrete class directly.
-
-### Schema-Specific Implementations
-
-Each schema version provides a complete set of writer implementations. Currently, schema v3 provides six writer classes, each specialized on the schema_v3_tag type: info_registration_writer, region_writer, kernel_dispatch_writer, memory_copy_writer, memory_alloc_writer, and pmc_event_writer. A seventh class, common_insert_operations, provides shared logic used by all data writers.
-
-Each writer class inherits from its corresponding CRTP interface, passing itself as the template argument. It implements the required insert_impl (or register_*_impl for info registration) methods. These methods contain the schema-specific logic: which prepared statements to call, which foreign keys to resolve, which validations to perform, and how to serialize complex fields.
+A table writer is an ordinary class in the namespace of its version (writers::v1, writers::v2). Its constructor takes the writer_context, the insert statements of its version and the event operations. It has one public method, insert (or register_pmc_info for the counter writer), which contains the schema-specific logic: which prepared statements to call, which foreign keys to resolve, which validations to perform, and how to serialize complex fields.
 
 ![Writer Insert Data Flow](graphs/writer_insert_flow.png)
 
-The typical insert_impl method follows a consistent pattern. It begins a transaction through the backend. It validates that all required entities have been registered, using the insert validator. It resolves foreign keys from user-facing identifiers to database primary keys. It optionally inserts an event record if event metadata is present. It executes the prepared insert statement for its table. It optionally inserts argument records and sample records for timeline correlation. The transaction commits automatically when the scope exits.
+The typical insert method follows a consistent pattern. It begins a transaction through the backend. It validates that all required entities have been registered, using the insert validator. It resolves foreign keys from user-facing identifiers to database primary keys. It optionally inserts an event record if event metadata is present. It executes the prepared insert statement for its table. It optionally inserts argument records and sample records for timeline correlation. The transaction commits automatically when the scope exits.
 
-Common insert operations is a utility class shared by all data writers within a schema version. It handles event insertion, sample insertion, argument insertion, and string registration. These operations are factored out because they are identical across all data types within the same schema: an event row has the same structure whether it belongs to a region or a kernel dispatch.
+The common insert operations class is a utility shared by all table writers within a version. It handles event insertion, sample insertion, argument insertion, and string registration. These operations are factored out because they are identical across all data types within the same version: an event row has the same structure whether it belongs to a region or a kernel dispatch. The v2 operations derive from the v1 operations and replace only the event insert, which has a parent_event_id.
 
 ### Writer Context
 
@@ -114,15 +108,15 @@ The primary key providers hold one autoincrementer per table type. An autoincrem
 
 The writer architecture provides three categories of expansion points.
 
-**Adding a new schema version.** Create a new schema tag type. Implement all six writer classes specialized on that tag, plus a common_insert_operations for the new schema. Create a new insert_statements class for the schema (covered in chapter 5). Bundle everything into a new writer policy struct. The trait validation will confirm that the new policy satisfies all requirements at compile time. Change active_policy_t to the new policy struct.
+**Adding a new API version.** Add the version to the api_version enum, an api_vN tag and a schema_version_of case in version.hpp. Add the public headers api_vN.hpp (the structs; unchanged structs are re-exported with using) and writer_vN.hpp. Add writers/api_vN/ with a version_writers class, a statements/ directory with one statement struct for each table whose columns changed, and a writer only for each table whose struct changed. The version_writers class takes the statement structs of the tables that did not change from writers/shared/statements/, and static_asserts the version_writers_contract concept. A version never includes the files of another version. Add writer_vN.cpp, which checks the schema range, builds the version writers, and forwards each operation. Operations the new version does not write yet throw std::logic_error there. Nothing under writers/shared changes unless a struct of api::common changes.
 
-**Adding a new data type within an existing schema.** Define a new CRTP interface in the interfaces directory with the appropriate insert method. Implement a schema-specific writer that inherits from that interface. Add the new writer type alias to the policy struct. Add a corresponding member and delegation method to writer_impl_core. Update the policy trait to check the new interface. Add the public method to writer_t and its Pimpl impl.
+**Adding a new data type within an existing version.** Write a table writer class in writers/api_vN/. Add it as a member of that version's version_writers class. Add the public method to writer_t of that version and forward it to the member. No other version is touched.
 
-**Modifying an existing data type.** Because each schema version has its own complete set of writers, modifying how a data type is written for a new schema does not affect the old schema. The old schema's writers remain unchanged. The new schema's writers implement the new behavior. The policy type alias determines which set is active.
+**Modifying an existing data type.** Each version has its own table writers, so changing how a data type is written for a new version does not affect an old version. Write a new table writer in the new version's folder and name it in that version's version_writers class. The old version keeps its writer.
 
 ## Chapter 3: Reader Architecture
 
-The reader subsystem retrieves data from the database and presents it through the public reader_t interface. Unlike the writer, the reader does not currently follow the policy-based, interface-driven architecture. Its implementation is a single monolithic class that directly references schema v3 types. This chapter describes the current structure, the loading strategy it uses, and how the reader should be restructured to mirror the writer's architecture so that it can support multiple schema versions.
+The reader subsystem retrieves data from the database and presents it through the public reader_t interface. Unlike the writer, the reader has no per-version structure. Its implementation is a single monolithic class that directly references schema v3 types. This chapter describes the current structure, the loading strategy it uses, and a proposed policy-based restructuring so that it can support multiple schema versions.
 
 ### Current Structure
 
@@ -142,27 +136,27 @@ This two-tier strategy reflects a practical trade-off. Metadata tables are small
 
 ### How the Reader Should Mirror the Writer
 
-The reader should adopt the same policy-based architecture as the writer. This means introducing reader interfaces, schema-specific reader implementations, a reader policy struct, and compile-time policy validation.
+The proposal is a policy-based reader. This means introducing reader interfaces, schema-specific reader implementations, a reader policy struct, and compile-time policy validation.
 
 The reader requires this structure for the same reason the writer does: schema versions change the database layout. A schema v4 database may store call stacks in separate tables rather than as serialized JSON in the event row. It may rename columns, split tables, or add new entity types. The reader must know how to query each schema version correctly, and it must be possible to add a new schema version without modifying existing reader code.
 
 The intended architecture has the following layers.
 
-A reader_impl_core template, parameterized by a reader policy, would hold one reader instance per data category. It would delegate public method calls to the appropriate reader instance, exactly as writer_impl_core delegates to its writers.
+A reader_impl_core template, parameterized by a reader policy, would hold one reader instance per data category. It would delegate public method calls to the appropriate reader instance, with one forwarding layer per category.
 
 Reader interfaces, using CRTP, would define the contract for each category of read operation. An info_reader_interface would define methods for loading metadata tables. A region_reader_interface would define methods for querying region timeline events and region details. Similar interfaces would exist for kernel dispatch, memory copy, memory allocation, and PMC events.
 
 Schema-specific reader implementations would inherit from these interfaces and provide the query logic for their schema version. A schema v3 region reader would know how to join the rocpd_region table with rocpd_event and rocpd_sample. A schema v4 region reader would know the v4 table layout and join structure.
 
-A reader policy struct -- for example, reader_policy_v3 -- would bundle all the type aliases together: the schema tag, the read statements type, and all reader implementation types. A compile-time trait, analogous to is_valid_writer_policy, would validate that the policy satisfies all requirements.
+A reader policy struct -- for example, reader_policy_v3 -- would bundle all the type aliases together: the schema tag, the read statements type, and all reader implementation types. A compile-time trait would validate that the policy satisfies all requirements.
 
-The reader_t Pimpl impl would inherit from reader_impl_core instantiated with the active reader policy, just as the writer_t impl inherits from writer_impl_core with the active writer policy.
+The reader_t Pimpl impl would inherit from reader_impl_core instantiated with the active reader policy, with the active reader policy.
 
 ### Multi-Schema Support
 
 Unlike the writer, the reader must support all schema versions simultaneously. The writer only writes to one schema version because it creates the database. The reader opens existing databases that may have been created by any prior version of the library.
 
-This means the reader cannot use a single compile-time active_policy_t alias the way the writer does. Instead, the reader must detect the schema version of the database at construction time and instantiate the correct policy. The schema version can be determined by querying a metadata table or inspecting the table structure.
+This means the reader cannot use a single compile-time policy alias. Instead, the reader must detect the schema version of the database at construction time and instantiate the correct policy. The schema version can be determined by querying a metadata table or inspecting the table structure.
 
 One approach is for reader_t impl to hold a variant or type-erased pointer to a reader_impl_core instantiated with different policies. The construction logic would detect the schema version and construct the appropriate specialization. The public methods on reader_t would dispatch through this indirection.
 
@@ -226,13 +220,13 @@ The storage_t impl mediates this through a database factory. The factory selects
 
 The backend is currently the only database implementation. However, its position in the architecture makes substitution possible. The backend is accessed through shared pointers and provides a defined set of operations: statement preparation, typed binding, typed extraction, transactions, and schema initialization. The statement classes and writer/reader implementations interact with the backend through these operations.
 
-Replacing SQLite with a different engine would require implementing the same set of operations -- prepared statement creation, value binding by type, column extraction by type, and RAII transaction management -- against the new engine's API. The statement classes would need to be parameterized by backend type (the insert_statements class already takes the backend as a template parameter). The writer and reader implementations would not need to change, because they interact with the backend only through the statement classes and the transaction guard.
+Replacing SQLite with a different engine would require implementing the same set of operations -- prepared statement creation, value binding by type, column extraction by type, and RAII transaction management -- against the new engine's API. The statement classes would need to be parameterized by backend type (the statement structs already take the backend as a template parameter). The writer and reader implementations would not need to change, because they interact with the backend only through the statement classes and the transaction guard.
 
 ## Chapter 5: Statements and Schema Correspondence
 
 ![Statements and Schema Correspondence](graphs/schema_statement_correspondence.png)
 
-The statement classes define every SQL query the system executes. There is one insert_statements class and one read_statements class per schema version. Each class contains exactly one prepared statement per database table or query pattern, and the type signature of each statement matches the column layout of the table it targets. This one-to-one correspondence between statements and schema is deliberate and must be maintained.
+The statement classes define every SQL query the system executes. There is one insert statement struct for each table (shared by the versions in which the table is the same, one for each version in which it differs) and one read_statements class per schema version. Each class contains exactly one prepared statement per database table or query pattern, and the type signature of each statement matches the column layout of the table it targets. This one-to-one correspondence between statements and schema is deliberate and must be maintained.
 
 ### Why Statements Match the Schema
 
@@ -244,11 +238,11 @@ Read statements follow the same principle. Each read statement defines a result 
 
 This design means that if a schema changes -- a column is added, removed, renamed, or retyped -- the corresponding statement must change to match, and any code that calls the statement must be updated as well. The compiler enforces this. A schema change that is not reflected in the statement class produces a build failure, not a runtime error or silent data corruption.
 
-### Structure of an Insert Statements Class
+### Structure of an Insert Statements Struct
 
-The insert_statements class is a template parameterized by the backend type. It receives a shared pointer to the backend and a session UUID at construction. During construction, it initializes every statement by building a SQL query string using the query builder and passing it to the backend to create a prepared statement.
+A statement struct is a template parameterized by the backend type. It receives a statement_builder at construction, which holds the backend and the session UUID. During construction, it asks the builder to prepare each of its statements, giving the table name and the column names. The builder builds the SQL query string with the query builder and passes it to the backend to create a prepared statement.
 
-Each initialization method follows the same pattern. It constructs a table_insert_query, sets the table name (incorporating the UUID for table scoping), lists the column names, sets parameter placeholders, obtains the final SQL string, and creates a prepared statement through the backend. The resulting statement object is stored as a member and exposed through an accessor.
+The builder follows the same pattern for each statement. It constructs a table_insert_query, sets the table name (incorporating the UUID for table scoping), lists the column names, sets parameter placeholders, obtains the final SQL string, and creates a prepared statement through the backend. The resulting statement object is stored as a member of the struct and exposed through an accessor.
 
 The class provides one accessor per table. The string_statement accessor returns the prepared statement for inserting into the string table. The region_statement accessor returns the prepared statement for inserting into the region table. Each accessor returns a const reference to the stored statement, so callers execute the statement but cannot replace it.
 
@@ -280,14 +274,14 @@ The statement classes use the query builders to construct their SQL strings duri
 
 ### Relationship to the Backend
 
-The statement classes depend on the backend for two things: creating prepared statements and defining the prepared statement types. The insert_statements class uses a template alias, statement_t, that resolves to the backend's prepared_insert_statement type. This means the statement class does not hardcode the backend type. If the backend changes, the statement class adapts automatically as long as the backend provides the same prepared_insert_statement template.
+The statement classes depend on the backend for two things: creating prepared statements and defining the prepared statement types. Each statement struct uses a template alias, statement_t, that resolves to the backend's prepared_insert_statement type. This means the statement class does not hardcode the backend type. If the backend changes, the statement class adapts automatically as long as the backend provides the same prepared_insert_statement template.
 
 The read_statements class similarly depends on the backend's result_set and create_read_statement_executor. The backend provides the execution machinery. The statement class provides the schema knowledge. Neither depends on the other's internal implementation.
 
 ### Relationship to Writers and Readers
 
-Writers and readers access statements through the policy. The writer policy for schema v3 names the insert_statements class as its insert_statements_t type alias. The writer_impl_core creates an instance of this class and passes it to each schema-specific writer. Each writer calls the specific statement it needs: the region writer calls region_statement, the kernel dispatch writer calls kernel_dispatch_statement, and so on.
+Writers access statements through the version writers of their API version. The version writers create one builder and the statement structs of that version, and pass to each table writer the struct of its own table. Each writer calls the specific statement it needs: the region writer calls region_statement, the kernel dispatch writer calls kernel_dispatch_statement, and so on.
 
 Readers currently hold a direct reference to the read_statements class. When the reader is restructured to follow the policy pattern (as described in chapter 3), the reader policy will name the read_statements class as a type alias, and schema-specific reader implementations will access their statements through it.
 
-In both cases, the flow is the same: the policy selects the statement class, the statement class encodes the schema, and the writers or readers execute the statements through the backend. Each layer has a single responsibility, and schema knowledge never leaks outside the statement and writer/reader implementation layers.
+In both cases, the flow is the same: the version writers or the reader policy select the statement class, the statement class encodes the schema, and the writers or readers execute the statements through the backend. Each layer has a single responsibility, and schema knowledge never leaks outside the statement and writer/reader implementation layers.

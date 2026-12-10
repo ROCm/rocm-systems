@@ -32,7 +32,7 @@ profiler-hub/
       rocpd_v2/        legacy rocpd (.rpd, schema 2) reader and trim rules
       rocpd_v3/        rocpd schema 3 reader, histogram, tables, trim rules
     queries/           fluent SQL builders
-    writers/           writer interfaces and schema-3 writers
+    writers/           version writers and table writers of every API version
   tests/
     unit/              Google Test unit tests
     benchmarks/        writer benchmarks
@@ -62,11 +62,15 @@ profiler-hub/
 | `reader.hpp` | Reader | `reader_t` and `probe_file`: catalog, timeline, detail, table, and summary queries. |
 | `reader_types.hpp` | Reader | Reader enums and structs for events, filters, tracks, histograms, probe results, and `trace_format_t`. |
 | `shared_types.hpp` | Shared | Call-stack, program-counter, and source-line types used by the writer and the reader. |
-| `storage.hpp` | Shared | `storage_t`, which owns one SQLite trace path and UUID for a writer or reader. |
+| `storage.hpp` | Shared | `storage_t`, which owns one SQLite trace path and UUID for a writer or reader. Also `api_storage_t<V>`, a storage whose type names the API version, and `make_writer(storage)`, which creates the writer of that version. |
 | `trimmer.hpp` | Trim | C++ include that re-exports the C trim API. |
-| `version.hpp` | Shared | `version_t`, a major, minor, patch triple. |
-| `writer.hpp` | Writer | `writer_t`: registers info rows and inserts regions, kernels, copies, allocations, and PMC events. |
-| `writer_types.hpp` | Writer | Non-owning writer structs and ids for info tables and event inserts. |
+| `version.hpp` | Shared | `version_t`, plus `api_version`, the `api_v1` and `api_v2` tags, the `writer_t` declaration, and `schema_version_of`. |
+| `writer/api_common.hpp` | Writer | Structs that are the same in every API version: ids, info records, `event_data_t`, `region_data_t`, `memory_copy_data_t`. |
+| `writer/api_v1.hpp` | Writer | Structs of API v1 only. |
+| `writer/writer_v1.hpp` | Writer | Clients include this for API v1. `writer_t<api_version::v1>`, which takes the structs of `api_v1.hpp`. |
+| `writer/api_v2.hpp` | Writer | Structs of API v2 only. |
+| `writer/writer_v2.hpp` | Writer | Clients include this for API v2. `writer_t<api_version::v2>`, which takes the structs of `api_v2.hpp`. |
+| `writer/writer_base.hpp` | Writer | `writer_base`, the writer operations that are the same in every API version. |
 
 ## source: context and C API
 
@@ -119,13 +123,6 @@ profiler-hub/
 | `storage.cpp`, `storage_impl.hpp`, `storage_impl.cpp` | Shared | `storage_t`: path, UUID, lazy database creation, and the cached schema version. |
 | `version_parser.hpp` | Shared | Parses `major[.minor[.patch]]` text into `version_t`. |
 | `json_serializers.hpp`, `json_serializers.cpp` | Shared | Converts call stacks and source context to and from JSON text. |
-| `writer.cpp` | Writer | `writer_t` methods. Forwards register and insert calls to the implementation. |
-| `writer_impl.hpp`, `writer_impl.cpp` | Writer | Policy-based writer core that owns the info and event writers. Builds the schema-3 writer. |
-| `autoincrementer.hpp` | Writer | Atomic counter that hands out the next primary key. |
-| `primary_key_providers.hpp` | Writer | One autoincrementer per table the writer inserts into. |
-| `entity_registry.hpp` | Writer | Per-entity registries of nodes, processes, agents, strings, and other info rows. |
-| `entity_utility.hpp` | Writer | Thread-safe set or map of registered entities and their primary keys. |
-| `insert_validator.hpp`, `insert_validator.cpp` | Writer | Rejects an insert that names an entity that was never registered. |
 | `CMakeLists.txt` | Build | Adds the library sources, including the optional rocpd v2 and v3 readers. |
 
 ## source/common
@@ -150,7 +147,6 @@ profiler-hub/
 | `schema_version.hpp` | Shared | Reads rocpd metadata version tags into a schema version. |
 | `schema/rocpd_schema.in` | Build | CMake template that turns one schema SQL fragment into a constexpr string. |
 | `schema_v3/read_statements.hpp` | Reader | Schema-3 SELECT result structs, prepared read statements, and the indexes the reads rely on. |
-| `schema_v3/insert_statements.hpp` | Writer | Prepared INSERT statements for every schema-3 table. |
 | `backends/database_backend.hpp` | Shared | SQLite engine templated on a C API policy: open, execute, bind, flush. |
 | `backends/sqlite_api_policy.hpp` | Shared | Production policy that calls the sqlite3 C API. |
 | `backends/sqlite_backend.hpp`, `backends/sqlite_backend.cpp` | Shared | The production backend alias and its explicit instantiation. |
@@ -198,21 +194,33 @@ profiler-hub/
 
 | File | Role | Purpose |
 |---|---|---|
-| `writer_context.hpp` | Writer | Shared backend, entity registry, key providers, validator, and UUID. |
-| `writer_policy_traits.hpp` | Writer | Compile-time check that a writer policy names every required writer type. |
-| `common_insert_operations.hpp`, `info_registration_writer.hpp`, `kernel_dispatch_writer.hpp`, `memory_alloc_writer.hpp`, `memory_copy_writer.hpp`, `pmc_event_writer.hpp`, `region_writer.hpp` | Writer | Forward declarations specialized per schema tag. |
-| `interfaces/api_writer_base.hpp` | Writer | CRTP base that downcasts to the concrete writer. |
-| `interfaces/*_writer_interface.hpp` | Writer | CRTP interfaces for info registration, regions, kernel dispatches, memory copies, allocations, and PMC events. |
-| `schema_v3/writer_policy.hpp` | Writer | Binds the active writer to the schema-3 statements and writer types. |
-| `schema_v3/common_insert_operations.hpp` | Writer | Schema-3 inserts for event, string, argument, and sample rows. |
-| `schema_v3/info_registration_writer.hpp` | Writer | Registers schema-3 node, process, agent, queue, code-object, and track rows. |
-| `schema_v3/kernel_dispatch_writer.hpp`, `memory_alloc_writer.hpp`, `memory_copy_writer.hpp`, `pmc_event_writer.hpp`, `region_writer.hpp` | Writer | Insert one schema-3 event and its parent event row. |
+| `shared/writer_base.cpp` | Writer | `writer_base` methods, the records that are the same in every API version. Forward to the info writer of the engine. |
+| `shared/writer_resources.hpp` | Writer | `writer_resources`: storage, context, info writer, flush. The version writers of every version derive from it. |
+| `shared/info_writer.hpp` | Writer | Registers node, process, agent, thread, stream, queue, code-object, kernel-symbol and track rows, and strings. The same in every API version. |
+| `shared/writer_context.hpp`, `shared/writer_context.cpp` | Writer | Shared backend, entity registry, key providers, validator, and UUID, and the factory that builds them from a storage. |
+| `api_v1/version_writers.hpp` | Writer | `writers::v1::version_writers`: the statements, the event operations, and one writer per table. |
+| `api_v1/common_insert_operations.hpp` | Writer | Schema-3 inserts for event, string, argument, and sample rows. |
+| `api_v1/insert_statements.hpp` | Writer | Prepared INSERT statements for schema 3.0.4. API v2 derives from this class. |
+| `api_v1/region_writer.hpp`, `api_v1/kernel_dispatch_writer.hpp`, `api_v1/memory_copy_writer.hpp`, `api_v1/memory_alloc_writer.hpp`, `api_v1/graph_launch_writer.hpp`, `api_v1/hip_event_writer.hpp`, `api_v1/pmc_event_writer.hpp` | Writer | Insert one event row of a table, with its event and sample rows. |
+| `api_v1/pmc_info_writer.hpp` | Writer | Registers a schema-3 counter. |
+| `api_v1/writer_v1.cpp` | Writer | `writer_t<api_version::v1>` methods. |
+| `api_v2/version_writers.hpp` | Writer | `writers::v2::version_writers`: the API v2 statements, event operations, and the writers of the changed structs. |
+| `api_v2/common_insert_operations.hpp` | Writer | Derives from the API v1 operations. Its event has `parent_event_id`. |
+| `api_v2/insert_statements.hpp` | Writer | The statements of API v2 whose columns changed. Derives from the API v1 statements. |
+| `api_v2/region_writer.hpp`, `api_v2/pmc_info_writer.hpp`, `api_v2/pmc_event_writer.hpp` | Writer | The API v2 writers for the changed structs: the event with `parent_event_id`, the counter with its location, and the reading without one. |
+| `api_v2/writer_v2.cpp` | Writer | `writer_t<api_version::v2>` methods. |
+| `shared/autoincrementer.hpp` | Writer | Atomic counter that hands out the next primary key. |
+| `shared/primary_key_providers.hpp` | Writer | One autoincrementer per table the writer inserts into. |
+| `shared/entity_registry.hpp` | Writer | Per-entity registries of nodes, processes, agents, strings, and other info rows. |
+| `entity_utility.hpp` | Writer | Thread-safe set or map of registered entities and their primary keys. The query builders use it too, so it stays in `writers/`. |
+| `shared/insert_validator.hpp`, `shared/insert_validator.cpp` | Writer | Rejects an insert that names an entity that was never registered. |
 
 ## tests
 
 | Path | Purpose |
 |---|---|
-| `tests/unit/` | Google Test coverage of writers, readers, the C API, SQL builders, pools, and the timeline cache. Built when `PROFILER_HUB_BUILD_TESTS` is on. |
+| `tests/unit/` | Google Test coverage of readers, the C API, SQL builders, pools, and the timeline cache. Built when `PROFILER_HUB_BUILD_TESTS` is on. |
+| `tests/writer/` | Google Test coverage of the writer API v1 and v2: one test per schema, break and mandatory-value tests, and `users/` with usage examples and the errors of each wrong call. Built when `PROFILER_HUB_BUILD_TESTS` is on. |
 | `tests/benchmarks/` | Google Benchmark timings of single-threaded and parallel writing. Built when `PROFILER_HUB_BUILD_BENCHMARKS` is on. |
 | `tests/find_package/` | Standalone consumer that finds an installed profiler-hub and opens an in-memory `storage_t`. |
 

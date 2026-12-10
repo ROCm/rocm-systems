@@ -1,9 +1,9 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "sqlite_backend_impl.hpp"
+#include "data_storage/backends/sqlite_backend_impl.hpp"
 
-#include "sqlite_api_policy.hpp"
+#include "data_storage/backends/sqlite_api_policy.hpp"
 
 namespace profiler_hub::data_storage
 {

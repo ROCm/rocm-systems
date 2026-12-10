@@ -3,8 +3,8 @@
 
 #pragma once
 
-#include "database_backend.hpp"
-#include "sqlite_api_policy.hpp"
+#include "data_storage/backends/database_backend.hpp"
+#include "data_storage/backends/sqlite_api_policy.hpp"
 
 namespace profiler_hub::data_storage
 {

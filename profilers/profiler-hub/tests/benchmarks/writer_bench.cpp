@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 #include "profiler-hub/cpp/storage.hpp"
-#include "profiler-hub/cpp/writer.hpp"
-#include "profiler-hub/cpp/writer_types.hpp"
+#include "profiler-hub/cpp/writer/api_v1.hpp"
+#include "profiler-hub/cpp/writer/writer_v1.hpp"
 #include <profiler-hub/cpp/version.hpp>
 
 #include <benchmark/benchmark.h>
@@ -17,7 +17,7 @@
 namespace
 {
 
-using namespace profiler_hub::writer_types;
+using namespace profiler_hub::api::v1;
 
 // ============================================================================
 // Benchmark Configuration
@@ -218,7 +218,9 @@ public:
             "benchmark_writer_" + std::to_string(state.thread_index()) + ".db";
         m_uuid    = std::to_string(state.thread_index());
         m_storage = std::make_unique<profiler_hub::storage_t>(m_database_path, m_uuid);
-        m_writer  = std::make_shared<profiler_hub::writer_t>(std::move(m_storage));
+        m_writer =
+            std::make_shared<profiler_hub::writer_t<profiler_hub::api_version::v1>>(
+                std::move(m_storage), profiler_hub::api_v1);
         setup_schema();
     }
 
@@ -284,9 +286,9 @@ protected:
     std::string                              m_database_path;
     std::string                              m_uuid;
     std::unique_ptr<profiler_hub::storage_t> m_storage;
-    std::shared_ptr<profiler_hub::writer_t>  m_writer;
-    trace_environment_t                      m_trace_env;
-    agent_unique_id_t                        m_gpu_agent_id;
+    std::shared_ptr<profiler_hub::writer_t<profiler_hub::api_version::v1>> m_writer;
+    trace_environment_t                                                    m_trace_env;
+    agent_unique_id_t                                                      m_gpu_agent_id;
 };
 
 // ============================================================================
@@ -303,7 +305,9 @@ public:
             "benchmark_registration_" + std::to_string(state.thread_index()) + ".db";
         m_uuid    = std::to_string(state.thread_index());
         m_storage = std::make_unique<profiler_hub::storage_t>(m_database_path, m_uuid);
-        m_writer  = std::make_shared<profiler_hub::writer_t>(std::move(m_storage));
+        m_writer =
+            std::make_shared<profiler_hub::writer_t<profiler_hub::api_version::v1>>(
+                std::move(m_storage), profiler_hub::api_v1);
     }
 
     void TearDown(const benchmark::State&) override
@@ -323,7 +327,7 @@ protected:
     std::string                              m_database_path;
     std::string                              m_uuid;
     std::unique_ptr<profiler_hub::storage_t> m_storage;
-    std::shared_ptr<profiler_hub::writer_t>  m_writer;
+    std::shared_ptr<profiler_hub::writer_t<profiler_hub::api_version::v1>> m_writer;
 };
 
 // Benchmark: Register multiple threads

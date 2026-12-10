@@ -68,40 +68,40 @@ protected:
         auto writer = test::make_trace_writer(m_path.string());
         test::register_thread_track(*writer);
 
-        writer_types::agent_info_t gpu;
+        api::v1::agent_info_t gpu;
         gpu.unique_id.agent_type = "GPU";
         gpu.unique_id.type_index = 0;
         gpu.node_id              = 1;
         gpu.process_id           = 100;
         writer->register_agent_info(gpu);
 
-        writer_types::agent_info_t other;
+        api::v1::agent_info_t other;
         other.unique_id.agent_type = "GPU";
         other.unique_id.type_index = 1;
         other.node_id              = 1;
         other.process_id           = 100;
         writer->register_agent_info(other);
 
-        writer_types::queue_info_t queue;
+        api::v1::queue_info_t queue;
         queue.queue_id   = 30;
         queue.node_id    = 1;
         queue.process_id = 100;
         writer->register_queue_info(queue);
 
-        writer_types::stream_info_t stream;
+        api::v1::stream_info_t stream;
         stream.stream_id  = 40;
         stream.node_id    = 1;
         stream.process_id = 100;
         writer->register_stream_info(stream);
 
-        writer_types::code_object_info_t code_object;
+        api::v1::code_object_info_t code_object;
         code_object.id         = 10;
         code_object.node_id    = 1;
         code_object.process_id = 100;
         writer->register_code_object_info(code_object);
 
         auto add_symbol = [&](size_t id, const char* name, const char* display) {
-            writer_types::kernel_symbol_info_t symbol;
+            api::v1::kernel_symbol_info_t symbol;
             symbol.id                   = id;
             symbol.node_id              = 1;
             symbol.process_id           = 100;
@@ -116,14 +116,14 @@ protected:
         add_symbol(21, "plain_kernel", nullptr);
         add_symbol(22, nullptr, nullptr);
 
-        writer_types::track_info_t markers;
+        api::v1::track_info_t markers;
         markers.name       = "markers";
         markers.node_id    = 1;
         markers.process_id = 100;
         markers.thread_id  = 200;
         writer->register_track_info(markers);
 
-        writer_types::pmc_info_t pmc;
+        api::v1::pmc_info_t pmc;
         pmc.unique_id.name     = "SCLK";
         pmc.unique_id.agent_id = gpu.unique_id;
         pmc.symbol             = "SCLK";
@@ -131,20 +131,20 @@ protected:
         pmc.process_id         = 100;
         writer->register_pmc_info(pmc);
 
-        writer_types::track_info_t counter_track;
+        api::v1::track_info_t counter_track;
         counter_track.name       = "counter-track";
         counter_track.node_id    = 1;
         counter_track.process_id = 100;
         writer->register_track_info(counter_track);
 
-        writer_types::trace_environment_t host;
+        api::v1::trace_environment_t host;
         host.node_id    = 1;
         host.process_id = 100;
         host.thread_id  = 200;
 
-        writer_types::event_data_t categorized;
+        api::v1::event_data_t categorized;
         categorized.event_category = "HIP_API";
-        writer_types::region_data_t region_a;
+        api::v1::region_data_t region_a;
         region_a.name            = "region-a";
         region_a.start_timestamp = 1000;
         region_a.end_timestamp   = 2000;
@@ -154,21 +154,21 @@ protected:
         test::insert_region(*writer, "region-b", 5000, 9000);
 
         host.track_name = "markers";
-        writer_types::region_data_t region_s;
+        api::v1::region_data_t region_s;
         region_s.name            = "region-s";
         region_s.start_timestamp = 1500;
         region_s.end_timestamp   = 1600;
-        region_s.event           = writer_types::event_data_t{};
+        region_s.event           = api::v1::event_data_t{};
         writer->insert_region_data(region_s, host);
         host.track_name.reset();
 
-        writer_types::trace_environment_t device = host;
+        api::v1::trace_environment_t device = host;
         device.agent_id                          = gpu.unique_id;
         device.queue_id                          = queue.queue_id;
         device.stream_id                         = stream.stream_id;
 
         auto add_kernel = [&](size_t symbol, uint64_t start, uint64_t end, size_t grid) {
-            writer_types::kernel_dispatch_data_t kernel;
+            api::v1::kernel_dispatch_data_t kernel;
             kernel.dispatch_id          = symbol;
             kernel.kernel_symbol_id     = symbol;
             kernel.start_timestamp      = start;
@@ -181,7 +181,7 @@ protected:
             kernel.workgroup_size_z     = 1;
             kernel.group_segment_size   = 256;
             kernel.private_segment_size = 16;
-            kernel.event                = writer_types::event_data_t{};
+            kernel.event                = api::v1::event_data_t{};
             writer->insert_kernel_dispatch_data(kernel, device);
         };
         add_kernel(20, 50, 60, 1);
@@ -189,7 +189,7 @@ protected:
         add_kernel(21, 4000, 4600, 1);
         add_kernel(22, 4700, 4800, 1);
 
-        writer_types::memory_copy_data_t copy;
+        api::v1::memory_copy_data_t copy;
         copy.name            = "copy-c";
         copy.region_name     = "copy-region";
         copy.start_timestamp = 7000;
@@ -199,7 +199,7 @@ protected:
         copy.src_agent_id    = other.unique_id;
         copy.dst_address     = 0x1000;
         copy.src_address     = 0x2000;
-        copy.event           = writer_types::event_data_t{};
+        copy.event           = api::v1::event_data_t{};
         copy.start_timestamp = 10;
         copy.end_timestamp   = 20;
         writer->insert_memory_copy_data(copy, device);
@@ -210,17 +210,17 @@ protected:
         auto add_alloc = [&](const char*                       type,
                              uint64_t                          start,
                              size_t                            address,
-                             const writer_types::agent_info_t& agent) {
-            writer_types::trace_environment_t where = device;
+                             const api::v1::agent_info_t& agent) {
+            api::v1::trace_environment_t where = device;
             where.agent_id                          = agent.unique_id;
-            writer_types::memory_alloc_data_t alloc;
+            api::v1::memory_alloc_data_t alloc;
             alloc.type            = type;
             alloc.level           = "REAL";
             alloc.start_timestamp = start;
             alloc.end_timestamp   = start + 100;
             alloc.address         = address;
             alloc.size            = 128;
-            alloc.event           = writer_types::event_data_t{};
+            alloc.event           = api::v1::event_data_t{};
             writer->insert_memory_alloc_data(alloc, where);
         };
         add_alloc("ALLOC", 30, 0x10, gpu);
@@ -231,7 +231,7 @@ protected:
         // The first sample (1.5) is stored with id 0 and must still be returned.
         for(const double value : { 1.5, 2.5 })
         {
-            writer_types::pmc_event_data_t sample;
+            api::v1::pmc_event_data_t sample;
             sample.event.emplace();
             sample.value            = value;
             sample.sample.timestamp = value == 1.5 ? 1000 : 2000;
@@ -269,7 +269,8 @@ protected:
         try
         {
             const std::string sql =
-                "CREATE TABLE rocpd_hip_event_" + uuid +
+                "DROP TABLE IF EXISTS rocpd_hip_event_" + uuid +
+                "; CREATE TABLE rocpd_hip_event_" + uuid +
                 "(id INTEGER, start INTEGER, \"end\" INTEGER, name_id INTEGER, "
                 "event_id INTEGER, nid INTEGER, pid INTEGER, tid INTEGER, agent_id "
                 "INTEGER, queue_id INTEGER, stream_id INTEGER, hip_event_handle INTEGER, "

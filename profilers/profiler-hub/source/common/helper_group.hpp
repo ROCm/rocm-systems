@@ -3,8 +3,8 @@
 
 #pragma once
 
-#include "../sql_cancel.hpp"
-#include "thread_pool.hpp"
+#include "sql_cancel.hpp"
+#include "common/thread_pool.hpp"
 
 #include <tuple>
 #include <vector>

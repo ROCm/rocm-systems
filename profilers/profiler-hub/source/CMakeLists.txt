@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: MIT
 
 set(profiler-hub_sources
-    ${CMAKE_CURRENT_LIST_DIR}/writer.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/writer_impl.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/insert_validator.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/writers/shared/writer_context.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/writers/shared/writer_base.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/writers/api_v1/writer_v1.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/writers/api_v2/writer_v2.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/writers/shared/insert_validator.cpp
     ${CMAKE_CURRENT_LIST_DIR}/json_serializers.cpp
     ${CMAKE_CURRENT_LIST_DIR}/reader.cpp
     ${CMAKE_CURRENT_LIST_DIR}/reader_impl.hpp
@@ -16,8 +18,8 @@ set(profiler-hub_sources
     ${CMAKE_CURRENT_LIST_DIR}/populate_reader_catalog.cpp
     ${CMAKE_CURRENT_LIST_DIR}/populate_reader_catalog.hpp
     ${CMAKE_CURRENT_LIST_DIR}/read_progress.hpp
-    ${CMAKE_CURRENT_LIST_DIR}/storage.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/storage_impl.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/data_storage/storage.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/data_storage/storage_impl.cpp
     ${CMAKE_CURRENT_LIST_DIR}/file_probe.cpp
     ${CMAKE_CURRENT_LIST_DIR}/trace_trim.cpp
     ${CMAKE_CURRENT_LIST_DIR}/trace_trim.hpp

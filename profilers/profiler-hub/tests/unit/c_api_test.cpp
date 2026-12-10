@@ -4,8 +4,8 @@
 #include "profiler-hub/c/profiler_hub.h"
 
 #include "profiler-hub/cpp/storage.hpp"
-#include "profiler-hub/cpp/writer.hpp"
-#include "profiler-hub/cpp/writer_types.hpp"
+#include "profiler-hub/cpp/writer/api_v1.hpp"
+#include "profiler-hub/cpp/writer/writer_v1.hpp"
 
 #include <gtest/gtest.h>
 
@@ -46,17 +46,17 @@ protected:
                         .string();
         std::filesystem::remove(m_db_path);
 
-        auto writer =
-            std::make_unique<writer_t>(std::make_unique<storage_t>(m_db_path, m_uuid));
+        auto writer = std::make_unique<writer_t<api_version::v1>>(
+            std::make_unique<storage_t>(m_db_path, m_uuid), api_v1);
         seed_trace(*writer);
         writer->flush_in_memory_data_to_disk();
     }
 
     void TearDown() override { std::filesystem::remove(m_db_path); }
 
-    virtual void seed_trace(writer_t& writer)
+    virtual void seed_trace(writer_t<api_version::v1>& writer)
     {
-        const writer_types::node_info_t node_info{ 1, 42, "machine-1" };
+        const api::v1::node_info_t node_info{ 1, 42, "machine-1" };
         writer.register_node_info(node_info);
     }
 
@@ -67,16 +67,16 @@ protected:
 class c_api_pmc_ctx_test : public c_api_real_ctx_test
 {
 protected:
-    void seed_trace(writer_t& writer) override
+    void seed_trace(writer_t<api_version::v1>& writer) override
     {
         c_api_real_ctx_test::seed_trace(writer);
 
-        writer_types::process_info_t process_info;
+        api::v1::process_info_t process_info;
         process_info.pid     = 100;
         process_info.node_id = 1;
         writer.register_process_info(process_info);
 
-        writer_types::agent_info_t agent_info;
+        api::v1::agent_info_t agent_info;
         agent_info.unique_id.agent_type = "GPU";
         agent_info.unique_id.type_index = 0;
         agent_info.uuid                 = 456;
@@ -84,7 +84,7 @@ protected:
         agent_info.process_id           = 100;
         writer.register_agent_info(agent_info);
 
-        writer_types::pmc_info_t pmc_info;
+        api::v1::pmc_info_t pmc_info;
         pmc_info.unique_id.name     = "device_temp";
         pmc_info.unique_id.agent_id = agent_info.unique_id;
         pmc_info.symbol             = "device_temp";
@@ -92,7 +92,7 @@ protected:
         pmc_info.process_id         = 100;
         writer.register_pmc_info(pmc_info);
 
-        writer_types::track_info_t track_info;
+        api::v1::track_info_t track_info;
         track_info.name       = "counter-track";
         track_info.node_id    = 1;
         track_info.process_id = 100;
@@ -101,7 +101,7 @@ protected:
         size_t timestamp = 1000;
         for(const double value : { 5.0, -2.5, 10.0 })
         {
-            writer_types::pmc_event_data_t pmc_event_data;
+            api::v1::pmc_event_data_t pmc_event_data;
             pmc_event_data.event.emplace();
             pmc_event_data.value            = value;
             pmc_event_data.sample.timestamp = timestamp;
@@ -146,27 +146,27 @@ TEST_F(c_api_real_ctx_test, ph_get_library_version_returns_build_version)
 class c_api_thread_ctx_test : public c_api_real_ctx_test
 {
 protected:
-    void seed_trace(writer_t& writer) override
+    void seed_trace(writer_t<api_version::v1>& writer) override
     {
         c_api_real_ctx_test::seed_trace(writer);
 
-        writer_types::process_info_t process_info;
+        api::v1::process_info_t process_info;
         process_info.pid     = 100;
         process_info.node_id = 1;
         writer.register_process_info(process_info);
 
-        writer_types::thread_info_t thread_info;
+        api::v1::thread_info_t thread_info;
         thread_info.thread_id  = 200;
         thread_info.node_id    = 1;
         thread_info.process_id = 100;
         writer.register_thread_info(thread_info);
 
-        writer_types::trace_environment_t trace_environment;
+        api::v1::trace_environment_t trace_environment;
         trace_environment.node_id    = 1;
         trace_environment.process_id = 100;
         trace_environment.thread_id  = 200;
 
-        writer_types::region_data_t region_data;
+        api::v1::region_data_t region_data;
         region_data.name            = "test-region";
         region_data.start_timestamp = 1000;
         region_data.end_timestamp   = 2000;

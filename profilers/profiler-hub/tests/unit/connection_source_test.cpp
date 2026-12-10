@@ -7,8 +7,8 @@
 #include "reader_catalog.hpp"
 
 #include "profiler-hub/cpp/storage.hpp"
-#include "profiler-hub/cpp/writer.hpp"
-#include "profiler-hub/cpp/writer_types.hpp"
+#include "profiler-hub/cpp/writer/api_v1.hpp"
+#include "profiler-hub/cpp/writer/writer_v1.hpp"
 
 #include <gtest/gtest.h>
 
@@ -139,44 +139,44 @@ protected:
                         .string();
         std::filesystem::remove(m_db_path);
 
-        auto writer =
-            std::make_unique<writer_t>(std::make_unique<storage_t>(m_db_path, m_uuid));
+        auto writer = std::make_unique<writer_t<api_version::v1>>(
+            std::make_unique<storage_t>(m_db_path, m_uuid), api_v1);
         seed_one_region(*writer);
         writer->flush_in_memory_data_to_disk();
     }
 
     void TearDown() override { std::filesystem::remove(m_db_path); }
 
-    void seed_one_region(writer_t& writer) const
+    void seed_one_region(writer_t<api_version::v1>& writer) const
     {
-        writer.register_node_info(writer_types::node_info_t{ 1, 42, "machine-1" });
+        writer.register_node_info(api::v1::node_info_t{ 1, 42, "machine-1" });
 
-        writer_types::process_info_t process_info;
+        api::v1::process_info_t process_info;
         process_info.pid     = 100;
         process_info.node_id = 1;
         writer.register_process_info(process_info);
 
-        writer_types::thread_info_t thread_info;
+        api::v1::thread_info_t thread_info;
         thread_info.thread_id  = 200;
         thread_info.node_id    = 1;
         thread_info.process_id = 100;
         writer.register_thread_info(thread_info);
 
-        writer_types::track_info_t track_info;
+        api::v1::track_info_t track_info;
         track_info.node_id    = 1;
         track_info.process_id = 100;
         track_info.thread_id  = 200;
         writer.register_track_info(track_info);
 
-        writer_types::trace_environment_t trace_environment;
+        api::v1::trace_environment_t trace_environment;
         trace_environment.node_id    = 1;
         trace_environment.process_id = 100;
         trace_environment.thread_id  = 200;
 
-        writer_types::event_data_t event_data;
+        api::v1::event_data_t event_data;
         event_data.stack_id = 1;
 
-        writer_types::region_data_t region_data;
+        api::v1::region_data_t region_data;
         region_data.name            = "test-region";
         region_data.start_timestamp = 1000;
         region_data.end_timestamp   = 2000;

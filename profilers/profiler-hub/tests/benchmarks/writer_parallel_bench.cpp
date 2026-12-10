@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 #include "profiler-hub/cpp/storage.hpp"
-#include "profiler-hub/cpp/writer.hpp"
-#include "profiler-hub/cpp/writer_types.hpp"
+#include "profiler-hub/cpp/writer/api_v1.hpp"
+#include "profiler-hub/cpp/writer/writer_v1.hpp"
 
 #include <benchmark/benchmark.h>
 
@@ -19,7 +19,7 @@
 namespace
 {
 
-using namespace profiler_hub::writer_types;
+using namespace profiler_hub::api::v1;
 
 // ============================================================================
 // Benchmark Configuration
@@ -37,12 +37,12 @@ constexpr size_t COUNT_1000K = 1000000;
 
 struct thread_context
 {
-    std::string                              database_path;
-    std::unique_ptr<profiler_hub::storage_t> storage;
-    std::shared_ptr<profiler_hub::writer_t>  writer;
-    size_t                                   context_id = 0;
-    trace_environment_t                      trace_env;
-    agent_unique_id_t                        gpu_agent_id;
+    std::string                                                            database_path;
+    std::unique_ptr<profiler_hub::storage_t>                               storage;
+    std::shared_ptr<profiler_hub::writer_t<profiler_hub::api_version::v1>> writer;
+    size_t                                                                 context_id = 0;
+    trace_environment_t                                                    trace_env;
+    agent_unique_id_t                                                      gpu_agent_id;
 
     void setup(size_t thread_id)
     {
@@ -51,7 +51,8 @@ struct thread_context
 
         const std::string uuid = std::to_string(thread_id);
         storage = std::make_unique<profiler_hub::storage_t>(database_path, uuid);
-        writer  = std::make_shared<profiler_hub::writer_t>(std::move(storage));
+        writer  = std::make_shared<profiler_hub::writer_t<profiler_hub::api_version::v1>>(
+            std::move(storage), profiler_hub::api_v1);
 
         constexpr size_t node_id = 1;
         const size_t     pid     = 1000 + thread_id;

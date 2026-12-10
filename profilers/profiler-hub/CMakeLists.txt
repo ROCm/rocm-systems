@@ -152,7 +152,6 @@ list(
     ${CMAKE_CURRENT_SOURCE_DIR}/include/storage.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/include/trimmer.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/include/version.hpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/include/writer_types.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/include/reader_types.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/include/shared_types.hpp
 )
@@ -580,4 +579,5 @@ endif()
 
 if(PROFILER_HUB_BUILD_EXAMPLES)
     add_subdirectory(examples/clients)
+    add_subdirectory(examples/writer)
 endif()

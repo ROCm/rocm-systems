@@ -361,25 +361,18 @@ TEST(sqlite_backend_impl_test,
     {
         SCOPED_TRACE(schema.version);
         const profiler_hub::version_t version{ schema.major, schema.minor, schema.patch };
+        auto                          backend = mock_backend_t::create(
+            db_path, uuid, mock_backend_t::storage_mode_t::in_memory);
         if(resolve_writable_schema(version) == nullptr)
         {
-            EXPECT_THROW((profiler_hub::storage_t{ db_path, uuid, version }),
-                         std::runtime_error);
-            auto backend = mock_backend_t::create(
-                db_path, uuid, mock_backend_t::storage_mode_t::in_memory);
             EXPECT_THROW(backend->initialize_schema(version), std::runtime_error);
             continue;
         }
 
-        const profiler_hub::storage_t storage{ db_path, uuid, version };
-        EXPECT_TRUE(storage.get_writer_schema_version() == version);
-
-        auto backend = mock_backend_t::create(
-            db_path, uuid, mock_backend_t::storage_mode_t::in_memory);
         {
             ::testing::InSequence sequence;
             expect_schema_exec(sqlite, schema, uuid);
-            backend->initialize_schema(storage.get_writer_schema_version());
+            backend->initialize_schema(version);
         }
         ASSERT_TRUE(::testing::Mock::VerifyAndClearExpectations(&sqlite));
     }
@@ -397,9 +390,11 @@ TEST(sqlite_backend_impl_test,
     const embedded_schema_t* writable =
         resolve_writable_schema(profiler_hub::version_t{});
     ASSERT_NE(writable, nullptr);
-    EXPECT_STREQ(writable->version, "3.0.1");
+    EXPECT_STREQ(writable->version, "3.0.4");
 
-    const profiler_hub::storage_t storage{ db_path, uuid, profiler_hub::version_t{} };
+    const profiler_hub::storage_t storage{ db_path,
+                                           uuid,
+                                           profiler_hub::api_version::v1 };
     const profiler_hub::version_t created{ writable->major,
                                            writable->minor,
                                            writable->patch };
@@ -430,9 +425,6 @@ TEST(sqlite_backend_impl_test, storage_3_0_0_executes_the_embedded_3_0_0_schema)
     ASSERT_NE(schema, nullptr);
     EXPECT_STREQ(schema->version, "3.0.0");
 
-    const profiler_hub::storage_t storage{ db_path, uuid, requested };
-    EXPECT_EQ(storage.get_writer_schema_version(), requested);
-
     ::testing::NiceMock<mock_sqlite_api> sqlite;
     const sqlite_mock_guard              guard{ sqlite };
     auto                                 backend =
@@ -440,23 +432,21 @@ TEST(sqlite_backend_impl_test, storage_3_0_0_executes_the_embedded_3_0_0_schema)
     {
         ::testing::InSequence sequence;
         expect_schema_exec(sqlite, *schema, uuid);
-        backend->initialize_schema(storage.get_writer_schema_version());
+        backend->initialize_schema(requested);
     }
     ASSERT_TRUE(::testing::Mock::VerifyAndClearExpectations(&sqlite));
 }
 
-TEST(sqlite_backend_impl_test, storage_3_0_2_is_rejected)
+TEST(sqlite_backend_impl_test, storage_3_0_7_is_rejected)
 {
     const std::string uuid = "schematest";
     const auto        db_path =
-        (std::filesystem::temp_directory_path() / "profiler_hub_mock_schema_302.db")
+        (std::filesystem::temp_directory_path() / "profiler_hub_mock_schema_307.db")
             .string();
     std::filesystem::remove(db_path);
 
-    const profiler_hub::version_t requested{ 3, 0, 2 };
+    const profiler_hub::version_t requested{ 3, 0, 7 };
     EXPECT_EQ(resolve_writable_schema(requested), nullptr);
-    EXPECT_THROW((profiler_hub::storage_t{ db_path, uuid, requested }),
-                 std::runtime_error);
 
     ::testing::NiceMock<mock_sqlite_api> sqlite;
     const sqlite_mock_guard              guard{ sqlite };
@@ -536,7 +526,7 @@ TEST(sqlite_backend_impl_test,
 
 TEST(sqlite_backend_impl_test, supported_writable_schemas_lists_writer_versions)
 {
-    EXPECT_EQ(supported_writable_schemas(), "3.0.0, 3.0.1");
+    EXPECT_EQ(supported_writable_schemas(), "3.0.0, 3.0.1, 3.0.2, 3.0.3, 3.0.4, 3.0.5, 3.0.6, 3.1.0, 3.1.1");
 }
 
 TEST(sqlite_backend_impl_test, latest_schema_version_matches_newest_embedded_schema)
@@ -641,17 +631,18 @@ TEST(sqlite_backend_impl_test, rejected_schema_names_the_writable_schemas)
             .string();
     std::filesystem::remove(db_path);
 
+    ::testing::NiceMock<mock_sqlite_api> sqlite;
+    const sqlite_mock_guard              guard{ sqlite };
+    auto                                 backend = mock_backend_t::create(
+        db_path, "schematest", mock_backend_t::storage_mode_t::in_memory);
     try
     {
-        const profiler_hub::storage_t storage{ db_path,
-                                               "schematest",
-                                               profiler_hub::version_t{ 3, 0, 2 } };
-        FAIL() << "storage construction accepted schema 3.0.2";
-        (void) storage;
+        backend->initialize_schema(profiler_hub::version_t{ 3, 0, 7 });
+        FAIL() << "initialize_schema accepted schema 3.0.7";
     } catch(const std::runtime_error& error)
     {
         const std::string message = error.what();
-        EXPECT_NE(message.find("3.0.2"), std::string::npos);
+        EXPECT_NE(message.find("3.0.7"), std::string::npos);
         EXPECT_NE(message.find(supported_writable_schemas()), std::string::npos);
     }
 }

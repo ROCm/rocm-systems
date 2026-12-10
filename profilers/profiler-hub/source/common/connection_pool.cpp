@@ -1,9 +1,9 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "connection_pool.hpp"
+#include "common/connection_pool.hpp"
 
-#include "debug.hpp"
+#include "common/debug.hpp"
 
 #include <stdexcept>
 #include <utility>

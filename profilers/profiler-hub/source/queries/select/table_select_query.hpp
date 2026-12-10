@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "select_query_builders.hpp"
+#include "queries/select/select_query_builders.hpp"
 
 #include <sstream>
 #include <string_view>

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "event_query.hpp"
-#include "rocpd_v2_reader.hpp"
+#include "formats/rocpd_v2/rocpd_v2_reader.hpp"
 
 #include "profiler-hub/c/profiler_hub_types.h"
 

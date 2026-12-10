@@ -8,7 +8,8 @@
 #include <optional>
 #include <string>
 
-#include "profiler-hub/cpp/writer_types.hpp"
+#include <profiler-hub/cpp/writer/api_v1.hpp>
+#include <profiler-hub/cpp/writer/api_v2.hpp>
 
 namespace profiler_hub::internal_types
 {
@@ -18,7 +19,7 @@ struct agent_unique_id_t
     std::optional<std::string> agent_type;
     size_t                     type_index;
 
-    agent_unique_id_t(const writer_types::agent_unique_id_t& agent_unique_id)
+    agent_unique_id_t(const api::v1::agent_unique_id_t& agent_unique_id)
     : agent_type(agent_unique_id.agent_type.has_value()
                      ? std::make_optional<std::string>(agent_unique_id.agent_type.value())
                      : std::nullopt)
@@ -33,10 +34,11 @@ struct agent_unique_id_t
 
 struct pmc_info_unique_id_t
 {
-    std::string                      name;
-    std::optional<agent_unique_id_t> agent_id;
+    std::string                            name;
+    std::optional<agent_unique_id_t>       agent_id;
+    std::optional<api::v2::pmc_location_t> location;  // API v2 only
 
-    pmc_info_unique_id_t(const writer_types::pmc_info_unique_id_t& pmc_info_unique_id)
+    pmc_info_unique_id_t(const api::v1::pmc_info_unique_id_t& pmc_info_unique_id)
     : name(pmc_info_unique_id.name)
     , agent_id(
           pmc_info_unique_id.agent_id.has_value()
@@ -44,9 +46,19 @@ struct pmc_info_unique_id_t
               : std::nullopt)
     {}
 
+    pmc_info_unique_id_t(const api::v2::pmc_info_unique_id_t& pmc_info_unique_id)
+    : name(pmc_info_unique_id.name)
+    , agent_id(
+          pmc_info_unique_id.agent_id.has_value()
+              ? std::make_optional<agent_unique_id_t>(pmc_info_unique_id.agent_id.value())
+              : std::nullopt)
+    , location(pmc_info_unique_id.location)
+    {}
+
     bool operator==(const pmc_info_unique_id_t& other) const noexcept
     {
-        return name == other.name && agent_id == other.agent_id;
+        return name == other.name && agent_id == other.agent_id &&
+               location == other.location;
     }
 };
 
@@ -54,11 +66,11 @@ struct track_info_t
 {
     std::optional<std::string> name;
 
-    writer_types::node_id_t                   node_id{};
-    std::optional<writer_types::process_id_t> process_id;
-    std::optional<writer_types::thread_id_t>  thread_id;
+    api::v1::node_id_t                   node_id{};
+    std::optional<api::v1::process_id_t> process_id;
+    std::optional<api::v1::thread_id_t>  thread_id;
 
-    track_info_t(const writer_types::track_info_t& track_info)
+    track_info_t(const api::v1::track_info_t& track_info)
     : name(track_info.name.has_value()
                ? std::make_optional<std::string>(track_info.name.value())
                : std::nullopt)
@@ -89,12 +101,23 @@ struct owned_pmc_unique_id_hash
 {
     std::size_t operator()(const pmc_info_unique_id_t& pmc) const noexcept
     {
+        std::size_t hash = std::hash<std::string>{}(pmc.name);
         if(pmc.agent_id.has_value())
         {
-            return owned_agent_unique_id_hash{}(*pmc.agent_id) ^
-                   std::hash<std::string>{}(pmc.name);
+            hash ^= owned_agent_unique_id_hash{}(*pmc.agent_id);
         }
-        return std::hash<std::string>{}(pmc.name);
+        if(pmc.location.has_value())
+        {
+            const auto& location = *pmc.location;
+            hash ^= std::hash<size_t>{}(location.instance) * 31 ^
+                    std::hash<size_t>{}(location.xcc.value_or(~size_t{})) * 17 ^
+                    std::hash<size_t>{}(location.shader_engine.value_or(~size_t{})) *
+                        13 ^
+                    std::hash<size_t>{}(location.shader_array.value_or(~size_t{})) *
+                        11 ^
+                    std::hash<size_t>{}(location.wgp.value_or(~size_t{})) * 7;
+        }
+        return hash;
     }
 };
 

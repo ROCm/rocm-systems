@@ -11,8 +11,7 @@
 #include "trace_cache/sample_type.hpp"
 
 #include <profiler-hub/cpp/storage.hpp>
-#include <profiler-hub/cpp/writer.hpp>
-#include <profiler-hub/cpp/writer_types.hpp>
+#include <profiler-hub/cpp/writer/writer_v1.hpp>
 
 #include <string>
 #include <sys/types.h>
@@ -50,7 +49,7 @@ private:
 
     std::shared_ptr<metadata_registry>      m_metadata;
     std::shared_ptr<agent_manager>          m_agent_manager;
-    std::unique_ptr<profiler_hub::writer_t> m_writer;
+    std::unique_ptr<profiler_hub::writer_t<profiler_hub::api_version::v1>> m_writer;
     pid_t                                   m_pid;
     std::string                             m_db_output_path;
 };

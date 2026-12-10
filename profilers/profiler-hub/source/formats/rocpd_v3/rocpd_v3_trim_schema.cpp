@@ -1,7 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "rocpd_v3_reader.hpp"
+#include "formats/rocpd_v3/rocpd_v3_reader.hpp"
 #include "trim_schema.hpp"
 
 #include <string>

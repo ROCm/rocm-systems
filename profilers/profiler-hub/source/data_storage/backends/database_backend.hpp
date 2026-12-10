@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "../../sql_cancel.hpp"
+#include "sql_cancel.hpp"
 #include "common/traits.hpp"
 #include "debug.hpp"
 #include "profiler-hub/cpp/version.hpp"
