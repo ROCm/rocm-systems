@@ -38,11 +38,19 @@ std::filesystem::path expected_output_directory(std::string_view output_path,
 rocprofiler_agent_t make_agent(uint64_t handle, rocprofiler_agent_type_t type, uint32_t node_id)
 {
     rocprofiler_agent_t agent{};
-    agent.id.handle    = handle;
-    agent.type         = type;
-    agent.node_id      = node_id;
-    agent.name         = "gfx942";
-    agent.product_name = "AMD Instinct MI300X";
+    agent.id.handle              = handle;
+    agent.type                   = type;
+    agent.node_id                = node_id;
+    agent.name                   = "gfx942";
+    agent.product_name           = "AMD Instinct MI300X";
+    agent.runtime_visibility.hsa = 1;
+    return agent;
+}
+
+rocprofiler_agent_t make_hidden_gpu(uint64_t handle, uint32_t node_id)
+{
+    auto agent                   = make_agent(handle, ROCPROFILER_AGENT_TYPE_GPU, node_id);
+    agent.runtime_visibility.hsa = 0;
     return agent;
 }
 }  // namespace
@@ -79,11 +87,12 @@ TEST_F(TestRocprofilerComputeTool, RocprofilerConfigure_NamesThePcSamplesFile)
               expected_output_path("out", "_pc_samples.csv.gz"));
 }
 
-TEST_F(TestRocprofilerComputeTool, ToolInit_WithPcSampling_ConfiguresEveryGpuWithTheRequestedSetup)
+TEST_F(TestRocprofilerComputeTool, ToolInit_WithPcSampling_ConfiguresEveryVisibleGpuWithTheRequestedSetup)
 {
     m_sdk_wrapper->set_available_agents({make_agent(10, ROCPROFILER_AGENT_TYPE_GPU, 2),
                                          make_agent(11, ROCPROFILER_AGENT_TYPE_CPU, 0),
-                                         make_agent(12, ROCPROFILER_AGENT_TYPE_GPU, 3)});
+                                         make_agent(12, ROCPROFILER_AGENT_TYPE_GPU, 3),
+                                         make_hidden_gpu(13, 4)});
     m_input_parameters->set_pc_sampling_method("host_trap");
     m_input_parameters->set_pc_sampling_interval("512");
     const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
@@ -132,7 +141,21 @@ TEST_F(TestRocprofilerComputeTool, ToolInit_NoGpuAcceptsPcSampling_ExitsWithAnEr
 
     EXPECT_EXIT(cfg->initialize(nullptr, cfg->tool_data),
                 ::testing::ExitedWithCode(EXIT_FAILURE),
-                "No GPU accepts the requested PC sampling");
+                "No GPU accepts PC sampling");
+}
+
+TEST_F(TestRocprofilerComputeTool, ToolInit_OnlyAHiddenGpuWouldAcceptPcSampling_ExitsWithAnError)
+{
+    m_sdk_wrapper->set_available_agents(
+        {make_agent(10, ROCPROFILER_AGENT_TYPE_GPU, 2), make_hidden_gpu(12, 3)});
+    m_sdk_wrapper->set_pc_sampling_refusal(10, ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE);
+    m_input_parameters->set_pc_sampling_method("stochastic");
+    m_input_parameters->set_pc_sampling_interval("1048576");
+    const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
+
+    EXPECT_EXIT(cfg->initialize(nullptr, cfg->tool_data),
+                ::testing::ExitedWithCode(EXIT_FAILURE),
+                "No GPU accepts PC sampling");
 }
 
 TEST_F(TestRocprofilerComputeTool, ProvidedNoPcSamplingMethod_DoesNotEnablePcSampling)

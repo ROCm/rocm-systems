@@ -161,12 +161,15 @@ rocprofiler_status_t collect_gpu_agents(rocprofiler_agent_version_t /*version*/,
 
         gpu_agents[agent->id.handle] = agent_record_t{agent->node_id,
                                                       agent->name ? agent->name : "",
-                                                      agent->product_name ? agent->product_name : ""};
+                                                      agent->product_name ? agent->product_name : "",
+                                                      agent->runtime_visibility.hsa != 0};
     }
     return ROCPROFILER_STATUS_SUCCESS;
 }
 
-void record_gpu_agents(tool_data_t* tool_data)
+/// Lists the GPUs that rocprofiler-sdk provides. Logs an error and returns an
+/// empty list when the query fails.
+std::unordered_map<uint64_t, agent_record_t> query_gpu_agents()
 {
     std::unordered_map<uint64_t, agent_record_t> gpu_agents;
     try
@@ -175,11 +178,18 @@ void record_gpu_agents(tool_data_t* tool_data)
     }
     catch (const std::exception& error)
     {
-        // Profiling goes on without the agent table, analyze will skip this process
-        std::cerr << "[rocprofiler-compute] " << error.what() << std::endl;
-        return;
+        std::cerr << "[rocprofiler-compute] " << error.what() << '\n';
     }
+    catch (...)
+    {
+        std::cerr << "[rocprofiler-compute] Failed to query the GPUs\n";
+    }
+    return gpu_agents;
+}
 
+void record_gpu_agents(tool_data_t* tool_data)
+{
+    auto                        gpu_agents = query_gpu_agents();
     std::lock_guard<std::mutex> lock(tool_data->mut);
     tool_data->agents = std::move(gpu_agents);
 }
@@ -256,11 +266,10 @@ int tool_init(rocprofiler_client_finalize_t, void* user_data)
 
     if (tool_data_ptr->get()->pc_sampling->enabled())
     {
-        std::unordered_map<uint64_t, agent_record_t> gpu_agents;
-        size_t                                       configured_gpus = 0;
+        const auto gpu_agents      = query_gpu_agents();
+        size_t     configured_gpus = 0;
         try
         {
-            g_sdk_wrapper->query_available_agents(collect_gpu_agents, &gpu_agents);
             configured_gpus = tool_data_ptr->get()->pc_sampling->configure(get_post_hsa_ctx(),
                                                                            gpu_agents,
                                                                            pc_sampling_callback,
@@ -270,14 +279,16 @@ int tool_init(rocprofiler_client_finalize_t, void* user_data)
         {
             std::cerr << "[rocprofiler-compute] " << error.what() << '\n';
         }
+        catch (...)
+        {
+            std::cerr << "[rocprofiler-compute] Failed to set up PC sampling\n";
+        }
 
-        std::clog << "[rocprofiler-compute] PC sampling is on for " << configured_gpus << " of "
-                  << gpu_agents.size() << " GPUs\n";
         // Stop before the application runs, since a run without samples is wasted.
         if (configured_gpus == 0)
         {
-            std::cerr << "[rocprofiler-compute] ERROR: No GPU accepts the requested PC sampling "
-                         "method and interval\n";
+            std::cerr << "[rocprofiler-compute] ERROR: No GPU accepts PC sampling. See the "
+                         "warnings above.\n";
             std::exit(EXIT_FAILURE);
         }
     }
