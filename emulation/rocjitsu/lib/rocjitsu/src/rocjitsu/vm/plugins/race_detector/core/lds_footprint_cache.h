@@ -13,7 +13,6 @@
 #include <limits>
 #include <optional>
 #include <span>
-#include <vector>
 
 namespace rocjitsu::plugins::race_detector {
 
