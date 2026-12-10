@@ -166,8 +166,8 @@ Operands::Operands(const std::string &instruction, bool one_nan_lane, OperandLay
     }
   }
   if (one_nan_lane && floating_point) {
-    // Change one input element, away from SIMD boundaries. Gfx11 WMMA requires
-    // replicated A/B inputs: use C there to keep just one physical NaN lane.
+    // Change one input element, away from SIMD boundaries. For gfx11 WMMA,
+    // use C to keep the benchmark's replicated A/B inputs.
     // Other matrix instructions use one A element (which can affect many outputs).
     bool gfx11 =
         instruction.find("v_wmma_") == 0 && instruction.find("gfx12") == std::string::npos &&

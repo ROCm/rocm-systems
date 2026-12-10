@@ -13,22 +13,22 @@ contract tier intentionally pins only small, portable semantic guarantees.
 ## Snapshot
 
 <!-- contract-coverage-snapshot
-contract_tests: 636
-contract_domains: 119
-declared_apis: 508
-covered_apis: 495
+contract_tests: 662
+contract_domains: 120
+declared_apis: 516
+covered_apis: 503
 uncovered_allowlisted: 13
-coverage_pct: 97.4
+coverage_pct: 97.5
 -->
 
-- Snapshot date: 2026-11-12
-- Snapshot commit: `f1dcbbeeca6`
-- Contract tests: 636
-- Contract domains: 119
-- Declared HIP runtime APIs parsed from `hip_runtime_api.h`: 508
-- Declared HIP runtime APIs directly exercised by contract tests: 495
+- Snapshot date: 2026-12-02
+- Snapshot commit: `2188f9b4404`
+- Contract tests: 662
+- Contract domains: 120
+- Declared HIP runtime APIs parsed from `hip_runtime_api.h`: 516
+- Declared HIP runtime APIs directly exercised by contract tests: 503
 - Intentionally uncovered, allowlisted APIs: 13
-- Approximate declared API-name coverage: 97.4%
+- Approximate declared API-name coverage: 97.5%
 - Additional public macro exercised: `hipLaunchKernelGGL`
 - Additional non-runtime-header APIs exercised: HIPRTC (`hiprtcCreateProgram`,
   `hiprtcCompileProgram`, `hiprtcGetCodeSize`, `hiprtcGetCode`,
@@ -55,7 +55,7 @@ plan or the full covered-API listing here.
 
 ## Current allowlisted gaps
 
-The checker currently reports these 11 uncovered declared APIs, all intentionally
+The checker currently reports these 13 uncovered declared APIs, all intentionally
 allowlisted:
 
 ### External-semaphore graph nodes
@@ -110,7 +110,7 @@ binaries instead of exposing portable state to assert.
 | `device_lifecycle` | 7 |
 | `device_reset` | 1 |
 | `device_texture_query` | 6 |
-| `driver_array` | 6 |
+| `driver_array` | 9 |
 | `driver_copy3d` | 5 |
 | `driver_entry_point` | 5 |
 | `driver_error` | 6 |
@@ -135,8 +135,9 @@ binaries instead of exposing portable state to assert.
 | `graph_debug` | 2 |
 | `graph_event` | 3 |
 | `graph_exec_lifecycle` | 5 |
-| `graph_generic_node` | 3 |
+| `graph_generic_node` | 6 |
 | `graph_host` | 3 |
+| `graph_id` | 8 |
 | `graph_instantiate_params` | 2 |
 | `graph_kernel` | 3 |
 | `graph_mem_nodes` | 7 |

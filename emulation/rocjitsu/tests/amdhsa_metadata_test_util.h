@@ -6,6 +6,7 @@
 #include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/amdgpu_elf.h"
 #include "rocjitsu/code/patch/code_object_patcher.h"
+#include "rocjitsu/isa/isa_family.h"
 
 #include <array>
 #include <cassert>
@@ -37,8 +38,9 @@ inline void append_metadata_integer(std::vector<uint8_t> &bytes, uint32_t value,
     return;
   }
   bytes.push_back(0xce);
-  for (unsigned shift : {24u, 16u, 8u, 0u})
+  for (unsigned shift : {24u, 16u, 8u, 0u}) {
     bytes.push_back(static_cast<uint8_t>(value >> shift));
+  }
 }
 
 inline std::vector<uint8_t> resource_metadata_payload(std::initializer_list<MetadataKernel> kernels,
@@ -80,19 +82,22 @@ inline std::vector<uint8_t> with_metadata_note(const std::vector<uint8_t> &origi
   std::memcpy(note.data(), framing.data(), sizeof(framing));
   note.insert(note.end(), {'A', 'M', 'D', 'G', 'P', 'U', 0, 0});
   note.insert(note.end(), payload.begin(), payload.end());
-  while (note.size() % 4 != 0)
+  while (note.size() % 4 != 0) {
     note.push_back(0);
+  }
   const AmdGpuCodeObject object(original.data(), original.size());
   CodeObjectPatcher patcher(object);
-  if (!patcher.append_nonalloc_section(".note.amdgpu", note, 4))
+  if (!patcher.append_nonalloc_section(".note.amdgpu", note, 4)) {
     return {};
+  }
   std::vector<uint8_t> image = patcher.emit();
   Elf64_Ehdr header{};
   std::memcpy(&header, image.data(), sizeof(header));
   const std::optional<std::vector<Elf64_Shdr>> sections =
       read_elf_table<Elf64_Shdr>(image, header.e_shoff, header.e_shnum, header.e_shentsize);
-  if (!sections || sections->empty())
+  if (!sections || sections->empty()) {
     return {};
+  }
   Elf64_Shdr section = sections->back();
   section.sh_type = SHT_NOTE;
   std::memcpy(image.data() + header.e_shoff + (header.e_shnum - 1) * sizeof(section), &section,
@@ -106,19 +111,39 @@ inline std::vector<uint8_t> with_resource_metadata(const std::vector<uint8_t> &i
   return with_metadata_note(image, resource_metadata_payload(kernels, narrow));
 }
 
+// Select note alignment slack independently of resource values. An extra vendor
+// field changes only payload length, leaving the known resources untouched.
+inline std::vector<uint8_t>
+with_resource_metadata_padding(const std::vector<uint8_t> &image,
+                               std::initializer_list<MetadataKernel> kernels, uint32_t padding) {
+  assert(padding < 4);
+  const std::vector<uint8_t> base = resource_metadata_payload(kernels, true);
+  for (uint32_t length = 0; length < 4; ++length) {
+    std::vector<uint8_t> payload = base;
+    payload.front() = 0x84;
+    append_metadata_text(payload, "test.padding");
+    append_metadata_text(payload, std::string(length, 'x'));
+    if ((4 - payload.size() % 4) % 4 == padding)
+      return with_metadata_note(image, payload);
+  }
+  return {};
+}
+
 // Synthetic simulation kernels need a real resource note when DBI grows their
 // scratch. Derive it from the same descriptor rather than duplicating sizes.
 inline std::vector<uint8_t> with_descriptor_metadata(const std::vector<uint8_t> &image,
-                                                     rj_code_arch_t arch) {
+                                                     rocjitsu::IsaFamily arch) {
   const AmdGpuCodeObject object(image.data(), image.size());
-  if (!object.is_valid() || object.text_sections().size() != 1)
+  if (!object.is_valid() || object.text_sections().size() != 1) {
     return {};
+  }
   const Section &text = *object.text_sections().front();
   const std::vector<KernelDescriptorInfo> kernels =
       scan_kernel_descriptors(image, text.sectionOffset(), text.size());
   const std::optional<uint32_t> sgprs = object.min_kernel_sgpr_count(arch);
-  if (kernels.size() != 1 || !sgprs)
+  if (kernels.size() != 1 || !sgprs) {
     return {};
+  }
   const KernelDescriptorInfo &kernel = kernels.front();
   const amdhsa::kernel_descriptor_t &descriptor = kernel.descriptor;
   const uint32_t granule =

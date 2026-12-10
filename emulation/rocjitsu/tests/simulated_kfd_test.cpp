@@ -4,7 +4,9 @@
 /// @file simulated_kfd_test.cpp
 /// @brief SimulatedKfd lifecycle, allocation, sharing, and topology tests.
 
+#include "legacy_gpu_memory_fixture.h"
 #include "rocjitsu/config/config_loader.h"
+#include "rocjitsu/kmd/kmd_device_ops.h"
 #include "rocjitsu/kmd/linux/guest_kfd.h"
 #include "rocjitsu/kmd/linux/kfd_ioctl_utils.h"
 #include "rocjitsu/kmd/linux/memory_backing.h"
@@ -15,6 +17,7 @@
 #include "rocjitsu/vm/virtual_machine.h"
 #include "scoped_temp.h"
 #include "util/diagnostic.h"
+#include "util/unique_handle.h"
 
 #include "rocjitsu/base/rj_compiler.h"
 RJ_DIAGNOSTIC_PUSH
@@ -28,13 +31,16 @@ RJ_DIAGNOSTIC_POP
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <barrier>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <memory>
 #include <shared_mutex>
@@ -45,6 +51,7 @@ RJ_DIAGNOSTIC_POP
 
 #include <linux/filter.h>
 #include <linux/seccomp.h>
+#include <sched.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -86,12 +93,14 @@ struct TestVM {
 
 util::FailureOr<TestVM> create_test_vm(util::DiagnosticEmitter emit_error,
                                        const std::string &config_path = CONFIG_PATH,
-                                       uint32_t gfx_target = 0) {
+                                       uint32_t gfx_target = 0,
+                                       std::shared_ptr<rocjitsu::kmd::KmdDeviceOps> ops = {}) {
   TestVM t;
   auto loaded_result =
       rocjitsu::config::load_config(config_path.c_str(), rocjitsu::kEmbeddedSchema, emit_error);
-  if (loaded_result.failed())
+  if (loaded_result.failed()) {
     return util::Result::failure();
+  }
   t.loaded = std::move(loaded_result).value();
   auto *soc = t.loaded.soc();
 
@@ -106,16 +115,22 @@ util::FailureOr<TestVM> create_test_vm(util::DiagnosticEmitter emit_error,
   auto root = t.loaded.take_root();
   root.release();
   auto vm = std::make_unique<rocjitsu::VirtualMachine>(std::unique_ptr<rocjitsu::SoC>(soc));
-  if (gfx_target != 0)
+  if (gfx_target != 0) {
     t.loaded.device.gfx_target_version = gfx_target;
+  }
+  if (ops) {
+    soc->set_kmd_device_ops(std::move(ops));
+  }
   vm->driver()->setup_topology(t.loaded.device, soc->num_xcds());
 
   t.engine->topology().set_root(std::move(vm));
-  if (t.loaded.wire_links(t.engine->topology(), emit_error).failed())
+  if (t.loaded.wire_links(t.engine->topology(), emit_error).failed()) {
     return util::Result::failure();
+  }
   soc->wire_backing(t.engine->topology());
-  if (t.engine->create(emit_error).failed())
+  if (t.engine->create(emit_error).failed()) {
     return util::Result::failure();
+  }
   t.engine->register_as_primary();
 
   return t;
@@ -366,8 +381,9 @@ TEST_F(SimulatedKfdTest, PartialPrivateVramViewUnmapKeepsOnlyLiveFragments) {
     EXPECT_EQ(::mincore(hole, kPage, &residency), 0);
     EXPECT_EQ(*hole, 0x5a);
     for (size_t page = 0; page < 3; ++page) {
-      if (page >= first_page && page * kPage < first_page * kPage + hole_bytes)
+      if (page >= first_page && page * kPage < first_page * kPage + hole_bytes) {
         continue;
+      }
       errno = 0;
       EXPECT_EQ(::mincore(view + page * kPage, kPage, &residency), -1);
       EXPECT_EQ(errno, ENOMEM);
@@ -518,6 +534,7 @@ TEST_F(SimulatedKfdTest, UserptrUsesCpuAddressIndependentOfGpuVa) {
   EXPECT_EQ(driver->close(), 0);
 }
 
+#if !defined(RJ_DISABLE_HOST_FAULT_RECOVERY)
 TEST_F(SimulatedKfdTest, PartialUserptrUnmapAndFixedReuseRetireOnlyAffectedGpuPages) {
   util::StringDiagnostic diagnostic;
   auto result = create_test_vm(diagnostic.emitter());
@@ -611,6 +628,7 @@ TEST_F(SimulatedKfdTest, PartialUserptrUnmapAndFixedReuseRetireOnlyAffectedGpuPa
   EXPECT_EQ(::mincore(cpu + 2 * kPage, kPage, &residency), 0);
   EXPECT_EQ(::munmap(cpu, 3 * kPage), 0);
 }
+#endif
 
 TEST_F(SimulatedKfdTest, AsanHeaderReplacementAndReturnPreserveSurvivingViews) {
   constexpr size_t kPage = rocjitsu::KfdProcess::kPageSize;
@@ -664,6 +682,7 @@ TEST_F(SimulatedKfdTest, AsanHeaderReplacementAndReturnPreserveSurvivingViews) {
   }
 }
 
+#if !defined(RJ_DISABLE_HOST_FAULT_RECOVERY)
 TEST_F(SimulatedKfdTest, ShortHeaderReturnRetiresTailGpuBackingAfterAddressReuse) {
   constexpr size_t kPage = rocjitsu::KfdProcess::kPageSize;
   for (uint32_t flags : {uint32_t{KFD_IOC_ALLOC_MEM_FLAGS_GTT},
@@ -852,6 +871,7 @@ TEST_F(SimulatedKfdTest, PartialFixedReplacementOfCallerVramAndGttRetiresGpuPage
     EXPECT_EQ(::munmap(cpu, 3 * kPage), 0);
   }
 }
+#endif
 
 TEST_F(SimulatedKfdTest, IpcImportRetainsBackingAcrossViewAndReleasesItOnFree) {
   util::StringDiagnostic diagnostic;
@@ -1247,6 +1267,110 @@ TEST(SimulatedKfdDeathTest, DaemonIpcReexportRetainsPolicyWithoutMemfdXattrs) {
       ::testing::ExitedWithCode(0), "");
 }
 
+TEST_F(SimulatedKfdTest, ImportedDmabufAliasesPreserveWholeTransactions) {
+  rocjitsu::test::ScopedHostMappingObservation observation(true);
+  cpu_set_t original_affinity;
+  ASSERT_EQ(sched_getaffinity(0, sizeof(original_affinity), &original_affinity), 0);
+  const std::string config = std::string(CONFIG_DIR) + "/gfx1250_mi455x.json";
+  ASSERT_EQ(setenv("RJ_CONFIG", config.c_str(), 1), 0);
+  util::StringDiagnostic diagnostic;
+  auto result = create_test_vm(diagnostic.emitter(), config);
+  ASSERT_TRUE(result.succeeded()) << diagnostic.message();
+  auto vm = std::move(result).value();
+  auto *driver = vm.driver();
+  ASSERT_GE(driver->open(), 0);
+  ASSERT_EQ(sched_setaffinity(0, sizeof(original_affinity), &original_affinity), 0);
+
+  using Transaction = std::array<uint32_t, 32>;
+  ASSERT_EQ(vm.memory()->transaction_policy().bytes(), sizeof(Transaction));
+  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  const size_t size = 2 * page;
+  util::UniqueHandle fd(
+      static_cast<int>(syscall(SYS_memfd_create, "rj-import-alias", MFD_CLOEXEC)));
+  ASSERT_GE(fd.get(), 0);
+  ASSERT_EQ(ftruncate(fd.get(), size), 0);
+  auto unmap = [size](void *ptr) {
+    auto lock = rocjitsu::host_mapping_lock().lock_exclusive();
+    munmap(ptr, size);
+  };
+
+  const auto import = [&](void *ptr, uint64_t &handle) {
+    kfd_ioctl_import_dmabuf_args args{};
+    args.dmabuf_fd = fd.get();
+    args.gpu_id = driver->gpu_id();
+    args.va_addr = reinterpret_cast<uint64_t>(ptr);
+    ASSERT_EQ(driver->ioctl(AMDKFD_IOC_IMPORT_DMABUF, &args), 0);
+    ASSERT_EQ(grant_allocation_to_gpu(*driver, args.handle, args.gpu_id), 0);
+    handle = args.handle;
+  };
+  std::array<std::unique_ptr<void, decltype(unmap)>, 2> views{
+      std::unique_ptr<void, decltype(unmap)>(nullptr, unmap),
+      std::unique_ptr<void, decltype(unmap)>(nullptr, unmap)};
+  std::array<uint64_t, 2> handles{};
+  for (size_t i = 0; i < views.size(); ++i) {
+    auto lock = rocjitsu::host_mapping_lock().lock_exclusive();
+    void *ptr = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd.get(), 0);
+    lock.unlock();
+    ASSERT_NE(ptr, MAP_FAILED);
+    views[i].reset(ptr);
+    ASSERT_NO_FATAL_FAILURE(import(ptr, handles[i]));
+  }
+  auto access = vm.soc()->gpu_vm().snapshot_vmid(driver->local_process_id());
+  ASSERT_TRUE(access);
+  const auto writer_address = reinterpret_cast<uint64_t>(views[0].get()) + page;
+  const auto reader_address = reinterpret_cast<uint64_t>(views[1].get());
+  Transaction initial{}, observed{};
+  initial.fill(0xa5);
+  ASSERT_TRUE(access->try_write_contiguous(writer_address, std::as_bytes(std::span(initial))));
+  ASSERT_TRUE(
+      access->try_read_contiguous(reader_address, std::as_writable_bytes(std::span(observed))));
+  EXPECT_NE(observed, initial);
+  // Keep the GPU VA and change just the host file offset. The first read
+  // warmed the backing identity for the old view.
+  {
+    auto lock = rocjitsu::host_mapping_lock().lock_exclusive();
+    ASSERT_EQ(
+        mmap(views[1].get(), page, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd.get(), page),
+        views[1].get());
+  }
+  ASSERT_TRUE(
+      access->try_read_contiguous(reader_address, std::as_writable_bytes(std::span(observed))));
+  ASSERT_EQ(observed, initial);
+
+  std::barrier start(2);
+  bool wrote = false;
+  bool write_failed = false;
+  std::jthread writer([&](std::stop_token stop) {
+    Transaction value{};
+    start.arrive_and_wait();
+    for (uint32_t epoch = 1; !stop.stop_requested(); ++epoch) {
+      value.fill(epoch);
+      if (!access->try_write_contiguous(writer_address, std::as_bytes(std::span(value)))) {
+        write_failed = true;
+        break;
+      }
+      wrote = true;
+    }
+  });
+  start.arrive_and_wait();
+  for (int i = 0; i < 100000; ++i) {
+    ASSERT_TRUE(
+        access->try_read_contiguous(reader_address, std::as_writable_bytes(std::span(observed))));
+    ASSERT_TRUE(std::ranges::all_of(observed, [&](uint32_t value) { return value == observed[0]; }))
+        << "Torn 128-byte transaction at iteration " << i;
+  }
+  writer.request_stop();
+  writer.join();
+  EXPECT_TRUE(wrote);
+  EXPECT_FALSE(write_failed);
+  for (auto handle : handles) {
+    kfd_ioctl_free_memory_of_gpu_args args{};
+    args.handle = handle;
+    EXPECT_EQ(driver->ioctl(AMDKFD_IOC_FREE_MEMORY_OF_GPU, &args), 0);
+  }
+  EXPECT_EQ(driver->close(), 0);
+}
+
 TEST_F(SimulatedKfdTest, ImportedDmabufReexportKeepsTheOriginalBacking) {
   util::StringDiagnostic t_diagnostic;
   auto t_result = create_test_vm(t_diagnostic.emitter());
@@ -1480,6 +1604,9 @@ TEST_F(SimulatedKfdTest, DoorbellClientRemapKeepsDriverAliasStableWhenOffsetRecy
                                    doorbell_mmap_offset);
   ASSERT_NE(client_page, MAP_FAILED);
 
+  auto &fresh_slot = *static_cast<uint64_t *>(client_page);
+  std::atomic_ref<uint64_t>(fresh_slot).store(0, std::memory_order_release);
+
   alignas(4096) std::array<uint8_t, 4096> ring{};
   alignas(uint64_t) uint64_t read_pointer = 0;
   alignas(uint64_t) uint64_t write_pointer = 0;
@@ -1492,6 +1619,9 @@ TEST_F(SimulatedKfdTest, DoorbellClientRemapKeepsDriverAliasStableWhenOffsetRecy
   first_queue.gpu_id = driver->gpu_id();
   first_queue.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
   ASSERT_EQ(driver->ioctl(AMDKFD_IOC_CREATE_QUEUE, &first_queue), 0);
+
+  EXPECT_EQ(first_queue.doorbell_offset % doorbell_page_size, 0u);
+  EXPECT_EQ(std::atomic_ref<uint64_t>(fresh_slot).load(std::memory_order_acquire), UINT64_MAX);
 
   kfd_ioctl_destroy_queue_args destroy_first{};
   destroy_first.queue_id = first_queue.queue_id;
@@ -1580,8 +1710,9 @@ TEST_F(SimulatedKfdTest, AdditionalDoorbellMmapKeepsEarlierClientViewLive) {
 [[nodiscard]] bool wait_for_blocked_mapping_change() {
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
   while (rocjitsu::host_mapping_lock().blocked_writers() == 0) {
-    if (std::chrono::steady_clock::now() > deadline)
+    if (std::chrono::steady_clock::now() > deadline) {
       return false;
+    }
     std::this_thread::yield();
   }
   return true;
@@ -2458,10 +2589,12 @@ public:
   [[nodiscard]] uint32_t calls() const { return calls_; }
 
   int ioctl(unsigned long request, void *arg) override {
-    if (request != request_)
+    if (request != request_) {
       return SimulatedKfd::ioctl(request, arg);
-    if (request == AMDKFD_IOC_MAP_MEMORY_TO_GPU)
+    }
+    if (request == AMDKFD_IOC_MAP_MEMORY_TO_GPU) {
       return retry(static_cast<kfd_ioctl_map_memory_to_gpu_args *>(arg));
+    }
     return retry(static_cast<kfd_ioctl_unmap_memory_from_gpu_args *>(arg));
   }
 
@@ -2574,10 +2707,6 @@ TEST_F(SimulatedKfdTest, FailedDaemonSdmaPointerInitializationRecyclesDoorbell) 
   const size_t doorbell_page_size = static_cast<size_t>(host_page_size);
   const off_t doorbell_mmap_offset = static_cast<off_t>(rocjitsu::KFD_MMAP_TYPE_DOORBELL |
                                                         rocjitsu::kfd_mmap_gpu_id(daemon.gpu_id()));
-  ASSERT_NE(daemon.mmap(process_id, nullptr, doorbell_page_size, PROT_READ | PROT_WRITE, MAP_SHARED,
-                        doorbell_mmap_offset),
-            MAP_FAILED);
-
   for (uint32_t attempt = 0; attempt < 3; ++attempt) {
     kfd_ioctl_create_queue_args failing{};
     failing.gpu_id = daemon.gpu_id();
@@ -2616,10 +2745,42 @@ TEST_F(SimulatedKfdTest, FailedDaemonSdmaPointerInitializationRecyclesDoorbell) 
   EXPECT_EQ(create.doorbell_offset % doorbell_page_size, 0u)
       << "failed creates must return their uncommitted doorbell reservation";
 
-  kfd_ioctl_destroy_queue_args destroy{};
-  destroy.queue_id = create.queue_id;
-  EXPECT_EQ(daemon.ioctl(process_id, AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
+  auto process = daemon.find_process(process_id);
+  ASSERT_NE(process, nullptr);
+  auto *monitor = static_cast<uint64_t *>(process->gpu(0).doorbell_monitor_page);
+  ASSERT_NE(monitor, nullptr);
+  EXPECT_TRUE(process->gpu(0).doorbell_views.empty());
+  EXPECT_EQ(std::atomic_ref<uint64_t>(*monitor).load(std::memory_order_acquire), UINT64_MAX);
+
+  kfd_ioctl_alloc_memory_of_gpu_args doorbell{};
+  doorbell.gpu_id = daemon.gpu_id();
+  doorbell.size = doorbell_page_size;
+  doorbell.flags = KFD_IOC_ALLOC_MEM_FLAGS_DOORBELL | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
+  ASSERT_EQ(daemon.ioctl(process_id, AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &doorbell), 0);
+  EXPECT_EQ(doorbell.mmap_offset, static_cast<uint64_t>(doorbell_mmap_offset));
+  const int allocation_fd = process->allocations_.at(doorbell.handle).backing_fd;
+  ASSERT_GE(allocation_fd, 0);
+  void *allocation_view = rocjitsu::map_memory_backing(
+      nullptr, doorbell_page_size, PROT_READ | PROT_WRITE, MAP_SHARED, allocation_fd, 0);
+  ASSERT_NE(allocation_view, MAP_FAILED);
+
+  void *client = daemon.mmap(process_id, nullptr, doorbell_page_size, PROT_READ | PROT_WRITE,
+                             MAP_SHARED, doorbell_mmap_offset);
+  ASSERT_NE(client, MAP_FAILED);
+  EXPECT_EQ(process->gpu(0).doorbell_monitor_page, monitor);
+  EXPECT_GE(daemon.get_mmap_backing(process_id, doorbell_mmap_offset), 0);
+  // Use an unallocated slot to observe writes without ringing the live queue.
+  auto *client_slots = static_cast<uint64_t *>(client);
+  client_slots[1] = 42;
+  EXPECT_EQ(monitor[1], 42u);
+  EXPECT_EQ(static_cast<uint64_t *>(allocation_view)[1], 42u);
+  EXPECT_EQ(::munmap(allocation_view, doorbell_page_size), 0);
+
   EXPECT_EQ(daemon.close(process_id), 0);
+  unsigned char residency = 0;
+  errno = 0;
+  EXPECT_EQ(::mincore(monitor, doorbell_page_size, &residency), -1);
+  EXPECT_EQ(errno, ENOMEM);
 }
 
 TEST_F(SimulatedKfdTest, UnknownDoorbellGpuDoesNotUseCanonicalBacking) {
@@ -2676,6 +2837,14 @@ TEST_F(SimulatedKfdTest, FixedDoorbellMmapCannotReplaceMonitorAlias) {
   void *monitor = process->gpu(0).doorbell_monitor_page;
   ASSERT_NE(monitor, nullptr);
   EXPECT_TRUE(driver->is_doorbell_range(monitor, doorbell_page_size));
+
+  const std::array replaced{std::pair{reinterpret_cast<uint64_t>(monitor), uint64_t{1}}};
+  errno = 0;
+  driver->run_host_vma_replacement(replaced, [] {
+    ADD_FAILURE() << "bare replacement reached the private monitor";
+    return false;
+  });
+  EXPECT_EQ(errno, EPERM);
 
   errno = 0;
   EXPECT_EQ(driver->mmap(monitor, doorbell_page_size, PROT_READ | PROT_WRITE,
@@ -2937,8 +3106,9 @@ TEST_F(SimulatedKfdTest, DispatchedWaitSurvivesAConcurrentFinalClose) {
     });
     const auto close_by = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (!close_done.load(std::memory_order_acquire) &&
-           std::chrono::steady_clock::now() < close_by)
+           std::chrono::steady_clock::now() < close_by) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     closed_before_wake = close_done.load(std::memory_order_acquire);
   }
 
@@ -2950,8 +3120,9 @@ TEST_F(SimulatedKfdTest, DispatchedWaitSurvivesAConcurrentFinalClose) {
   // in-process can recover. CMakeLists registers this test with its own CTest timeout for
   // exactly that case.
   guest.begin_local_shutdown();
-  if (closer.joinable())
+  if (closer.joinable()) {
     closer.join();
+  }
   waiter.join();
 
   ASSERT_TRUE(registered) << "the waiter never registered";
@@ -3039,6 +3210,7 @@ TEST_F(SimulatedKfdTest, TopologyDirectoryExists) {
   EXPECT_TRUE(std::filesystem::exists(path + "/nodes/1/properties"));
 }
 
+#if !defined(RJ_DISABLE_HOST_FAULT_RECOVERY)
 // begin_local_shutdown() releases parked waiters so their callers drop the driver
 // snapshot that keeps the object alive. It must do ONLY that: an earlier version
 // also marked the driver closing and poisoned every event-page slot with
@@ -3164,6 +3336,8 @@ TEST_F(SimulatedKfdTest, MemoryExceptionNamesTheFaultingGpu) {
   rj_vm_destroy(vm);
 }
 
+#endif
+
 // A page that is readable but refuses the write is a protection fault, and the
 // KFD ABI reports it in a different field than a missing page. The runtime
 // reads the two separately, so collapsing them misstates the cause.
@@ -3221,6 +3395,7 @@ TEST_F(SimulatedKfdTest, ReadOnlyPageReportsReadOnlyRatherThanNotPresent) {
   EXPECT_EQ(drv->close(), 0);
 }
 
+#if !defined(RJ_DISABLE_HOST_FAULT_RECOVERY)
 // An atomic against a mapped page that is not writable must name the cause the
 // mapping actually has. A PROT_NONE reservation -- the shape the runtime leaves
 // around an aperture -- is absent to the GPU, so reporting it as a protection
@@ -3285,6 +3460,8 @@ TEST_F(SimulatedKfdTest, MappedReservationReportsNotPresentRatherThanReadOnly) {
   munmap(raw, rocjitsu::KfdProcess::kPageSize);
   EXPECT_EQ(drv->close(), 0);
 }
+
+#endif
 
 // The reporting path must stay quiet for addresses that do resolve, or every
 // local-mode workload would raise faults for its ordinary pageable pointers.
@@ -3444,8 +3621,9 @@ TEST_F(SimulatedKfdTest, WakeDoesNotDisturbPendingAutoResetEventPage) {
     wait_rc.store(drv->ioctl(AMDKFD_IOC_WAIT_EVENTS, &wait), std::memory_order_release);
     wait_result.store(wait.wait_result, std::memory_order_release);
   });
-  while (proc->event_state_.waiter_count(create.event_id) == 0)
+  while (proc->event_state_.waiter_count(create.event_id) == 0) {
     std::this_thread::yield();
+  }
 
   kfd_ioctl_set_event_args set{};
   set.event_id = create.event_id;
@@ -3510,8 +3688,9 @@ TEST_F(SimulatedKfdTest, BeginLocalShutdownReleasesIndefiniteWaitAsTimeout) {
     wait_result = wait.wait_result;
   });
 
-  while (!parked.load(std::memory_order_acquire))
+  while (!parked.load(std::memory_order_acquire)) {
     std::this_thread::yield();
+  }
   // Give the waiter a moment to actually park inside the condition variable.
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
@@ -3558,8 +3737,8 @@ TEST_F(SimulatedKfdTest, ConcurrentIoctlAndCloseIsRaceFree) {
     workers.reserve(kIoctlThreads);
     for (int i = 0; i < kIoctlThreads; ++i) {
       workers.emplace_back([&, pid] {
-        while (!go.load(std::memory_order_acquire))
-          ;
+        while (!go.load(std::memory_order_acquire)) {
+        }
         // The canonical publication writer can refuse an overlapping ioctl
         // with EAGAIN before close publishes its terminal closing flag. Once
         // close has finished, only a terminal result may remain.
@@ -3571,8 +3750,9 @@ TEST_F(SimulatedKfdTest, ConcurrentIoctlAndCloseIsRaceFree) {
           // Stateless routing probe.
           kfd_ioctl_get_version_args ver{};
           bool done_before = close_done.load(std::memory_order_acquire);
-          if (!ok(drv->ioctl(pid, AMDKFD_IOC_GET_VERSION, &ver), done_before))
+          if (!ok(drv->ioctl(pid, AMDKFD_IOC_GET_VERSION, &ver), done_before)) {
             bad.fetch_add(1, std::memory_order_relaxed);
+          }
 
           // State-touching ioctls that read/write alloc_mutex_-guarded
           // allocations_, so close()'s teardown can actually overlap a handler
@@ -3585,14 +3765,16 @@ TEST_F(SimulatedKfdTest, ConcurrentIoctlAndCloseIsRaceFree) {
           alloc.flags = KFD_IOC_ALLOC_MEM_FLAGS_VRAM | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
           done_before = close_done.load(std::memory_order_acquire);
           int arc = drv->ioctl(pid, AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &alloc);
-          if (!ok(arc, done_before))
+          if (!ok(arc, done_before)) {
             bad.fetch_add(1, std::memory_order_relaxed);
+          }
           if (arc == 0) {
             kfd_ioctl_free_memory_of_gpu_args freed{};
             freed.handle = alloc.handle;
             done_before = close_done.load(std::memory_order_acquire);
-            if (!ok(drv->ioctl(pid, AMDKFD_IOC_FREE_MEMORY_OF_GPU, &freed), done_before))
+            if (!ok(drv->ioctl(pid, AMDKFD_IOC_FREE_MEMORY_OF_GPU, &freed), done_before)) {
               bad.fetch_add(1, std::memory_order_relaxed);
+            }
           }
         }
       });
@@ -3604,8 +3786,9 @@ TEST_F(SimulatedKfdTest, ConcurrentIoctlAndCloseIsRaceFree) {
     int cret = drv->close(pid);
     close_done.store(true, std::memory_order_release);
     EXPECT_EQ(cret, 0);
-    for (auto &w : workers)
+    for (auto &w : workers) {
       w.join();
+    }
     EXPECT_EQ(bad.load(), 0) << "round " << round << ": ioctl saw invalid state during close";
     kfd_ioctl_get_version_args after_close{};
     EXPECT_EQ(drv->ioctl(pid, AMDKFD_IOC_GET_VERSION, &after_close), -ESRCH);
@@ -3751,6 +3934,406 @@ TEST(GuestKfdWaitPollLoopTest, PollFailureOnAFiniteWaitReportsTheRemainingBudget
   EXPECT_EQ(polls, 1);
   EXPECT_LT(args.timeout, kBudgetMs) << "a failed finite poll must not restart the budget";
   EXPECT_GT(args.timeout, 0u) << "most of the budget was still left";
+}
+
+} // namespace
+
+namespace {
+namespace gpu = rocjitsu::amdgpu;
+struct QueueObservation {
+  gpu::QueuePrepareCloseStatus close = gpu::QueuePrepareCloseStatus::Ready;
+  unsigned preemptions = 0;
+  unsigned stopped = 0;
+  std::vector<uint32_t> mask;
+  std::optional<uint32_t> priority;
+  uint32_t engine = UINT32_MAX;
+  uint32_t offset = UINT32_MAX;
+};
+
+class ObservedBinding final : public gpu::QueueBinding {
+public:
+  explicit ObservedBinding(std::shared_ptr<QueueObservation> state) : state_(std::move(state)) {}
+  ~ObservedBinding() override { ++state_->stopped; }
+  gpu::QueuePrepareCloseStatus
+  prepare_preempt_close(gpu::QueuePreemptionState &) noexcept override {
+    ++state_->preemptions;
+    return state_->close;
+  }
+  gpu::QueueReconfigureStatus reconfigure(const gpu::QueueReconfigureRequest &request) override {
+    state_->priority = request.priority;
+    return gpu::QueueReconfigureStatus::Applied;
+  }
+  gpu::QueueCuSelectionStatus set_cu_mask(const gpu::QueueCuMask &mask) override {
+    state_->mask.assign(mask.words.begin(), mask.words.end());
+    return gpu::QueueCuSelectionStatus::Applied;
+  }
+  gpu::QueueSubmissionStatus submit_producer(uint64_t) override {
+    return gpu::QueueSubmissionStatus::Accepted;
+  }
+
+private:
+  std::shared_ptr<QueueObservation> state_;
+};
+
+class TestQueueFactory final : public gpu::QueueBindingFactory {
+public:
+  unsigned attempts = 0;
+  bool reject = false;
+  std::shared_ptr<QueueObservation> last;
+  gpu::QueueBindingCreateResult
+  create_binding(const gpu::QueueRegistrationRequest &request) override {
+    ++attempts;
+    last = std::make_shared<QueueObservation>();
+    last->engine = request.engine_id;
+    last->offset = request.doorbell.offset;
+    auto *slots = static_cast<uint64_t *>(request.doorbell.host_base);
+    EXPECT_EQ(slots[last->offset / sizeof(uint64_t)], UINT64_MAX);
+    if (reject) {
+      return {};
+    }
+    return {gpu::QueueBindingCreateStatus::Bound, std::make_unique<ObservedBinding>(last)};
+  }
+};
+
+class TestDeviceOps final : public rocjitsu::kmd::KmdDeviceOps {
+public:
+  rocjitsu::kmd::KmdQueueProperties properties;
+  rocjitsu::kmd::KmdQueuePlan choices;
+  uint32_t attempts = 0;
+  rocjitsu::kmd::KmdQueuePrepareStatus status = rocjitsu::kmd::KmdQueuePrepareStatus::Ready;
+  gpu::QueuePacketFormat format = gpu::QueuePacketFormat::Aql;
+  std::shared_ptr<gpu::QueueBindingFactory> default_sdma;
+  std::shared_ptr<TestQueueFactory> replacement = std::make_shared<TestQueueFactory>();
+
+  rocjitsu::kmd::KmdQueuePrepareStatus
+  prepare_queue(const gpu::QueueRegistrationRequest &request,
+                const rocjitsu::kmd::KmdQueueProperties &incoming, uint32_t,
+                rocjitsu::kmd::KmdQueuePlan &plan) override {
+    properties = incoming;
+    format = request.packet_format;
+    EXPECT_EQ(request.doorbell.host_base, nullptr);
+    ++attempts;
+    if (request.type == gpu::QueueType::Sdma) {
+      EXPECT_TRUE(request.binding_factory);
+      if (default_sdma) {
+        EXPECT_EQ(default_sdma, request.binding_factory);
+      }
+      default_sdma = request.binding_factory;
+    } else {
+      EXPECT_FALSE(request.binding_factory);
+    }
+    plan = choices;
+    plan.binding_factory = replacement;
+    return status;
+  }
+};
+
+TEST_F(SimulatedKfdTest, InstalledBackendDeterminesDebugCapability) {
+  util::StringDiagnostic diagnostic;
+  auto result =
+      create_test_vm(diagnostic.emitter(), CONFIG_PATH, 0, std::make_shared<TestDeviceOps>());
+  ASSERT_TRUE(result.succeeded()) << diagnostic.message();
+  auto test = std::move(result).value();
+  ASSERT_GE(test.driver()->open(), 0);
+  kfd_ioctl_dbg_trap_args args{};
+  args.op = KFD_IOC_DBG_TRAP_ENABLE;
+  args.pid = static_cast<uint32_t>(getpid());
+  EXPECT_EQ(test.driver()->ioctl(AMDKFD_IOC_DBG_TRAP, &args), -EOPNOTSUPP);
+  std::ifstream properties(test.driver()->topology().path() + "/nodes/1/properties");
+  ASSERT_TRUE(properties);
+  std::string line;
+  while (std::getline(properties, line)) {
+    if (line.starts_with("capability ")) {
+      EXPECT_EQ(std::stoull(line.substr(11)) & HSA_CAP_TRAP_DEBUG_SUPPORT, 0u);
+      return;
+    }
+  }
+  FAIL() << "Missing GPU capability";
+}
+
+TEST_F(SimulatedKfdTest, UnsupportedBackendLeavesOtherGpusDebuggable) {
+  util::StringDiagnostic diag;
+  auto load = [&] {
+    return rocjitsu::config::load_config(CONFIG_PATH.c_str(), rocjitsu::kEmbeddedSchema,
+                                         diag.emitter());
+  };
+  auto first = load();
+  auto second = load();
+  ASSERT_TRUE(first.succeeded()) << diag.message();
+  ASSERT_TRUE(second.succeeded()) << diag.message();
+  auto *a = first.value().soc();
+  auto *b = second.value().soc();
+  b->set_kmd_device_ops(std::make_shared<TestDeviceOps>());
+  std::vector<rocjitsu::config::KfdDeviceConfig> devices(2, first.value().device);
+  ++devices[1].gpu_id;
+  ++devices[1].location_id;
+  ++devices[1].drm_render_minor;
+  devices[1].capability = HSA_CAP_TRAP_DEBUG_SUPPORT; // Even an explicit override is masked.
+  rocjitsu::SimulatedKfd driver({a, b}, {devices[0].gpu_id, devices[1].gpu_id});
+  ASSERT_TRUE(driver.setup_topology(devices, a->num_xcds()));
+  ASSERT_GE(driver.open(), 0);
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(getpid());
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  const int notifier = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(notifier, 0);
+  enable.enable.dbg_fd = notifier;
+  EXPECT_EQ(driver.ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+  std::array<kfd_dbg_device_info_entry, 2> entries{};
+  kfd_ioctl_dbg_trap_args snapshot{};
+  snapshot.pid = enable.pid;
+  snapshot.op = KFD_IOC_DBG_TRAP_GET_DEVICE_SNAPSHOT;
+  snapshot.device_snapshot.snapshot_buf_ptr = reinterpret_cast<uint64_t>(entries.data());
+  snapshot.device_snapshot.num_devices = entries.size();
+  snapshot.device_snapshot.entry_size = sizeof(entries[0]);
+  EXPECT_EQ(driver.ioctl(AMDKFD_IOC_DBG_TRAP, &snapshot), 0);
+  EXPECT_NE(entries[0].capability & HSA_CAP_TRAP_DEBUG_SUPPORT, 0u);
+  EXPECT_EQ(entries[1].capability & HSA_CAP_TRAP_DEBUG_SUPPORT, 0u);
+  EXPECT_TRUE(driver.debug_stop_publishable_for_testing(devices[0].gpu_id));
+  EXPECT_FALSE(driver.debug_stop_publishable_for_testing(devices[1].gpu_id));
+  enable.op = KFD_IOC_DBG_TRAP_DISABLE;
+  EXPECT_EQ(driver.ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+  EXPECT_EQ(::close(notifier), 0);
+  EXPECT_EQ(driver.close(), 0);
+}
+
+TEST_F(SimulatedKfdTest, DeviceAdmissionReceivesQueuePropertiesAndRollsBackReservation) {
+  util::StringDiagnostic diagnostic;
+  auto ops = std::make_shared<TestDeviceOps>();
+  ops->status = rocjitsu::kmd::KmdQueuePrepareStatus::NoSpace;
+  auto test_result = create_test_vm(diagnostic.emitter(), CONFIG_PATH, 0, ops);
+  ASSERT_TRUE(test_result.succeeded()) << diagnostic.message();
+  auto test = std::move(test_result).value();
+  ASSERT_GE(test.driver()->open(), 0);
+  alignas(4096) std::array<uint8_t, 8192> storage{};
+  kfd_ioctl_alloc_memory_of_gpu_args allocation{};
+  allocation.va_addr = reinterpret_cast<uint64_t>(storage.data());
+  allocation.mmap_offset = reinterpret_cast<uint64_t>(storage.data());
+  allocation.size = storage.size();
+  allocation.gpu_id = test.driver()->gpu_id();
+  allocation.flags = KFD_IOC_ALLOC_MEM_FLAGS_USERPTR | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
+  ASSERT_EQ(test.driver()->ioctl(AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &allocation), 0);
+  ASSERT_EQ(grant_allocation_to_gpu(*test.driver(), allocation.handle, allocation.gpu_id), 0);
+  kfd_ioctl_create_queue_args request{};
+  request.gpu_id = test.driver()->gpu_id();
+  request.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  request.ring_base_address = reinterpret_cast<uint64_t>(storage.data());
+  request.ring_size = 4096;
+  request.read_pointer_address = request.ring_base_address + 4096;
+  request.write_pointer_address = request.read_pointer_address + 8;
+  request.queue_priority = 7;
+  request.queue_percentage = 75;
+  request.eop_buffer_address = request.ring_base_address + 6144;
+  request.eop_buffer_size = 512;
+  request.ctx_save_restore_address = request.ring_base_address + 7168;
+  request.ctx_save_restore_size = 512;
+  request.ctl_stack_size = 128;
+  for (unsigned attempt = 0; attempt != 3; ++attempt) {
+    EXPECT_EQ(test.driver()->ioctl(AMDKFD_IOC_CREATE_QUEUE, &request), -ENOSPC);
+    EXPECT_EQ(request.queue_id, 0u);
+  }
+  EXPECT_EQ(ops->attempts, 3u);
+  EXPECT_EQ(ops->properties.priority, 7u);
+  EXPECT_EQ(ops->properties.percentage, 75u);
+  EXPECT_EQ(ops->properties.eop_buffer_address, request.eop_buffer_address);
+  EXPECT_EQ(ops->properties.context_save_address, request.ctx_save_restore_address);
+  EXPECT_EQ(ops->properties.control_stack_size, 128u);
+
+  request.queue_type = KFD_IOC_QUEUE_TYPE_SDMA;
+  request.queue_percentage = 100;
+  ops->status = rocjitsu::kmd::KmdQueuePrepareStatus::Ready;
+  ops->replacement->reject = true;
+  // Each request starts with the same default. Replacing it affects only
+  // this queue, and registration must honor the replacement's rejection.
+  for (unsigned attempt = 1; attempt <= 2; ++attempt) {
+    EXPECT_EQ(test.driver()->ioctl(AMDKFD_IOC_CREATE_QUEUE, &request), -EINVAL);
+    EXPECT_EQ(ops->replacement->attempts, attempt);
+    EXPECT_EQ(ops->replacement->last->offset, 0u);
+    EXPECT_EQ(test.soc()->queue_registry().active_queues(), 0u);
+  }
+}
+
+class KfdBackendTest : public SimulatedKfdTest {
+protected:
+  alignas(4096) std::array<uint64_t, 1024> storage_{};
+  std::shared_ptr<TestDeviceOps> ops_ = std::make_shared<TestDeviceOps>();
+  std::optional<TestVM> vm_;
+  kfd_ioctl_create_queue_args args_{};
+
+  void SetUp() override {
+    SimulatedKfdTest::SetUp();
+    util::StringDiagnostic diag;
+    auto result = create_test_vm(diag.emitter(), CONFIG_PATH, 0, ops_);
+    ASSERT_TRUE(result.succeeded()) << diag.message();
+    vm_.emplace(std::move(result).value());
+    ASSERT_GE(vm_->driver()->open(), 0);
+    args_.gpu_id = vm_->driver()->gpu_id();
+    args_.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+    args_.ring_base_address = reinterpret_cast<uint64_t>(storage_.data());
+    args_.ring_size = 4096;
+    args_.read_pointer_address = reinterpret_cast<uint64_t>(&storage_[512]);
+    args_.write_pointer_address = reinterpret_cast<uint64_t>(&storage_[513]);
+  }
+
+  int create() { return vm_->driver()->ioctl(AMDKFD_IOC_CREATE_QUEUE, &args_); }
+  int destroy(uint32_t id) {
+    kfd_ioctl_destroy_queue_args destroy_args{};
+    destroy_args.queue_id = id;
+    return vm_->driver()->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy_args);
+  }
+  int update(uint32_t priority) {
+    kfd_ioctl_update_queue_args update_args{};
+    update_args.queue_id = args_.queue_id;
+    update_args.ring_base_address = args_.ring_base_address;
+    update_args.ring_size = args_.ring_size;
+    update_args.queue_priority = priority;
+    return vm_->driver()->ioctl(AMDKFD_IOC_UPDATE_QUEUE, &update_args);
+  }
+};
+
+TEST_F(KfdBackendTest, TranslatesPlanningFailuresBeforeQueueAdmission) {
+  using Status = rocjitsu::kmd::KmdQueuePrepareStatus;
+  args_.queue_type = KFD_IOC_QUEUE_TYPE_SDMA;
+  storage_[512] = 11;
+  storage_[513] = 12;
+  for (const auto &[status, expected] :
+       {std::pair{Status::Invalid, -EINVAL}, std::pair{Status::Unsupported, -EOPNOTSUPP},
+        std::pair{Status::NoDevice, -ENODEV}, std::pair{Status::NoSpace, -ENOSPC},
+        std::pair{Status::OutOfMemory, -ENOMEM}, std::pair{Status::Busy, -EBUSY},
+        std::pair{Status::Failed, -EIO}}) {
+    ops_->status = status;
+    EXPECT_EQ(create(), expected);
+  }
+  EXPECT_EQ(ops_->replacement->attempts, 0u);
+  EXPECT_EQ(storage_[512], 11u);
+  EXPECT_EQ(storage_[513], 12u);
+  ops_->status = Status::Ready;
+  ASSERT_EQ(create(), 0);
+  EXPECT_EQ(args_.queue_id, 1u);
+  EXPECT_EQ(ops_->replacement->last->offset, 0u);
+  EXPECT_EQ(destroy(args_.queue_id), 0);
+}
+
+TEST_F(KfdBackendTest, RequestedDoorbellsAreExclusiveAndRecycledOnlyAfterClose) {
+  auto &offset = ops_->choices.doorbell_offset;
+  offset = 1;
+  EXPECT_EQ(create(), -EINVAL);
+  offset = 8192;
+  EXPECT_EQ(create(), -EINVAL);
+  offset = 8;
+  ops_->replacement->reject = true;
+  EXPECT_EQ(create(), -EINVAL);
+  ops_->replacement->reject = false;
+  ASSERT_EQ(create(), 0);
+  const auto first = args_;
+  auto owner = ops_->replacement->last;
+  EXPECT_EQ(owner->offset, 8u);
+  EXPECT_EQ(first.doorbell_offset % 8192, 8u);
+  auto proc = vm_->driver()->find_process(vm_->driver()->local_process_id());
+  auto *slots = static_cast<uint64_t *>(proc->gpu(0).doorbell_monitor_page);
+  slots[1] = 17;
+  owner->close = gpu::QueuePrepareCloseStatus::Busy;
+  EXPECT_EQ(destroy(first.queue_id), -EAGAIN);
+  EXPECT_EQ(owner->stopped, 0u);
+  EXPECT_EQ(update(7), 0);
+  EXPECT_EQ(create(), -EBUSY);
+  EXPECT_EQ(slots[1], 17u);
+  offset.reset();
+  ASSERT_EQ(create(), 0);
+  EXPECT_EQ(ops_->replacement->last->offset, 0u);
+  ASSERT_EQ(create(), 0);
+  EXPECT_EQ(ops_->replacement->last->offset, 16u);
+  owner->close = gpu::QueuePrepareCloseStatus::Ready;
+  ASSERT_EQ(destroy(first.queue_id), 0);
+  EXPECT_EQ(owner->preemptions, 2u);
+  EXPECT_EQ(owner->stopped, 1u);
+  ASSERT_EQ(create(), 0);
+  EXPECT_EQ(args_.doorbell_offset, first.doorbell_offset);
+  EXPECT_EQ(slots[1], UINT64_MAX);
+}
+
+TEST_F(KfdBackendTest, ValidatesPlacementAndPriorityAndDeliversLogicalMask) {
+  args_.queue_priority = KFD_MAX_QUEUE_PRIORITY + 1;
+  EXPECT_EQ(create(), -EINVAL);
+  EXPECT_EQ(ops_->attempts, 0u);
+  args_.queue_priority = KFD_MAX_QUEUE_PRIORITY;
+  ops_->choices.xcc_id = vm_->soc()->num_xcds();
+  EXPECT_EQ(create(), -EINVAL);
+  ops_->choices.xcc_id = 1;
+  args_.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE;
+  EXPECT_EQ(create(), -EINVAL); // Explicit PM4 target remains XCC 0.
+  EXPECT_EQ(ops_->format, gpu::QueuePacketFormat::Pm4);
+  EXPECT_FALSE(ops_->properties.sdma_engine_selection);
+  args_.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  ASSERT_EQ(create(), 0);
+  auto proc = vm_->driver()->find_process(vm_->driver()->local_process_id());
+  EXPECT_EQ(ops_->format, gpu::QueuePacketFormat::Aql);
+  EXPECT_FALSE(ops_->properties.sdma_engine_selection);
+  EXPECT_EQ(proc->queue_snapshot_map_.at(args_.queue_id).xcc_id, 1u);
+  const auto bound = ops_->replacement->last;
+  EXPECT_EQ(update(KFD_MAX_QUEUE_PRIORITY + 1), -EINVAL);
+  EXPECT_FALSE(bound->priority);
+  EXPECT_EQ(update(KFD_MAX_QUEUE_PRIORITY), 0);
+  EXPECT_EQ(bound->priority, KFD_MAX_QUEUE_PRIORITY);
+
+  std::vector<uint32_t> mask(33, 0);
+  mask[1] = 0xabc;
+  mask[31] = 0x80000000;
+  kfd_ioctl_set_cu_mask_args selection{};
+  selection.queue_id = args_.queue_id;
+  selection.num_cu_mask = mask.size() * 32;
+  selection.cu_mask_ptr = reinterpret_cast<uint64_t>(mask.data());
+  ASSERT_EQ(vm_->driver()->ioctl(AMDKFD_IOC_SET_CU_MASK, &selection), 0);
+  mask.pop_back(); // KFD clips to 1024 bits.
+  EXPECT_EQ(bound->mask, mask);
+}
+
+TEST_F(KfdBackendTest, PreservesSdmaSubtypeAndChecksExplicitEngineBeforeResettingPointers) {
+  args_.queue_type = KFD_IOC_QUEUE_TYPE_SDMA_BY_ENG_ID;
+  args_.sdma_engine_id = UINT32_MAX;
+  EXPECT_EQ(create(), -EINVAL);
+  EXPECT_EQ(ops_->attempts, 0u);
+  args_.sdma_engine_id = 0;
+  args_.queue_type = KFD_IOC_QUEUE_TYPE_SDMA_XGMI;
+  EXPECT_EQ(create(), -EINVAL); // Engine 0 is outside this GPU's XGMI pool.
+  using Selection = rocjitsu::kmd::SdmaEngineSelection;
+  for (const auto &[subtype, selection] :
+       {std::pair{KFD_IOC_QUEUE_TYPE_SDMA, Selection::DefaultPool},
+        std::pair{KFD_IOC_QUEUE_TYPE_SDMA_XGMI, Selection::XgmiPool},
+        std::pair{KFD_IOC_QUEUE_TYPE_SDMA_BY_ENG_ID, Selection::Explicit}}) {
+    args_.queue_type = subtype;
+    const uint32_t engine = subtype == KFD_IOC_QUEUE_TYPE_SDMA_XGMI ? 2u : 1u;
+    ops_->choices.sdma_engine_id = engine;
+    if (subtype == KFD_IOC_QUEUE_TYPE_SDMA_BY_ENG_ID) {
+      storage_[512] = 11;
+      storage_[513] = 12;
+      EXPECT_EQ(create(), -EINVAL);
+      EXPECT_EQ(storage_[512], 11u);
+      EXPECT_EQ(storage_[513], 12u);
+      args_.sdma_engine_id = engine;
+    }
+    ASSERT_EQ(create(), 0);
+    EXPECT_EQ(ops_->format, gpu::QueuePacketFormat::Sdma);
+    EXPECT_EQ(ops_->properties.sdma_engine_selection, selection);
+    EXPECT_EQ(ops_->replacement->last->engine, engine);
+    EXPECT_EQ(destroy(args_.queue_id), 0);
+  }
+}
+
+TEST_F(KfdBackendTest, TerminalErrorRetiresQueueAndProcessCloseForcesBusyBinding) {
+  ASSERT_EQ(create(), 0);
+  auto first = ops_->replacement->last;
+  first->close = gpu::QueuePrepareCloseStatus::Faulted;
+  EXPECT_EQ(destroy(args_.queue_id), -EIO);
+  EXPECT_EQ(first->stopped, 1u);
+  EXPECT_EQ(destroy(args_.queue_id), -EINVAL);
+  ASSERT_EQ(create(), 0);
+  auto second = ops_->replacement->last;
+  EXPECT_EQ(second->offset, first->offset);
+  second->close = gpu::QueuePrepareCloseStatus::Busy;
+  EXPECT_EQ(vm_->driver()->close(), 0);
+  EXPECT_EQ(second->preemptions, 0u);
+  EXPECT_EQ(second->stopped, 1u);
 }
 
 } // namespace

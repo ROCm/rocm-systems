@@ -6,6 +6,9 @@
 //! Queue objects retain their backing and platform state until explicit
 //! destruction succeeds. Packet-format policy and public ABI behavior remain
 //! responsibilities of the frontend using rocddi.
+//! Session retirement rejects new producer mappings and queue updates while
+//! allowing progress checks, inactivation, and destruction. Already published
+//! transport addresses retain their explicit producer lifetime contract.
 
 mod exception;
 mod layout;
@@ -13,7 +16,8 @@ mod scratch;
 mod types;
 pub use super::kernel_queue::*;
 pub use exception::{
-    AqlQueueException, aql_scratch_lanes, decode_aql_queue_exception, replace_scratch_owner,
+    AqlQueueException, aql_scratch_lanes, decode_aql_queue_exception, decode_kfd_queue_exception,
+    replace_scratch_owner, serviced_scratch_lanes,
 };
 #[cfg(target_os = "linux")]
 pub(crate) use layout::{AqlControlLayout, AqlQueueHeader};
@@ -44,9 +48,20 @@ pub fn complete_host_stores() {
     #[cfg(target_arch = "aarch64")]
     // SAFETY: The barrier completes prior stores in the outer-shareable domain.
     unsafe {
-        core::arch::asm!("dsb oshst", options(nostack, preserves_flags))
-    };
+        core::arch::asm!("dsb oshst", options(nostack, preserves_flags));
+    }
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Orders host writes before a read that completes posted device stores.
+///
+/// The caller must still read through a live, readable device aperture.
+/// Unlike a store-only fence, this also orders the following load.
+#[inline]
+pub fn order_host_readback() {
+    #[cfg(target_arch = "aarch64")]
+    complete_host_stores();
     std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
 }
 
@@ -120,6 +135,7 @@ impl<D: Driver, Q: UserQueueResource<DeviceState = D::DeviceState>> DriverQueue<
         device_driver: &Shared<D>,
         state: &D::DeviceState,
     ) -> Result<QueueTransport, Error> {
+        let _operation = self.driver.admission().enter()?;
         if !Shared::ptr_eq(&self.driver, device_driver) {
             return Err(Error::Operation {
                 kind: ErrorKind::InvalidArgument,
@@ -140,15 +156,68 @@ impl<D: Driver, Q: UserQueueResource<DeviceState = D::DeviceState>> DriverQueue<
         self.inner.progress()
     }
 
+    pub(crate) fn publication_consumed(&self) -> bool {
+        self.inner.publication_consumed()
+    }
+
+    pub(crate) fn execution_status(&self) -> Result<(), Error> {
+        self.inner.execution_status()
+    }
+
+    pub(crate) fn query_vm_fault(&self) -> Result<bool, Error> {
+        self.inner.query_vm_fault()
+    }
+
+    pub(crate) fn core_snapshot(
+        &mut self,
+    ) -> Result<super::diagnostic::CoreQueueSnapshot<'_>, Error> {
+        self.inner.core_snapshot()
+    }
+
     pub(crate) fn inactivate(&mut self) -> Result<(), Error> {
         self.inner.inactivate()
     }
 
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn retire_execution(&mut self) -> Result<(), Error> {
+        // SAFETY: The frontend permanently stopped all producers.
+        unsafe { self.inner.retire_execution() }
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn set_dispatch_timestamps(&self, enabled: bool) -> Result<(), Error> {
+        let _operation = self.driver.admission().enter_leaf()?;
+        // SAFETY: The caller joined all work and serialized reconfiguration.
+        unsafe { self.inner.set_dispatch_timestamps(enabled) }
+    }
+
     pub(crate) fn set_priority(&mut self, priority: QueuePriority) -> Result<(), Error> {
+        let _operation = self.driver.admission().enter()?;
         self.inner.set_priority(priority)
     }
 
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn enable_scratch_service(
+        &mut self,
+        event: Option<(u64, u32)>,
+    ) -> Result<usize, Error> {
+        let _operation = self.driver.admission().enter_leaf()?;
+        // SAFETY: No producer has observed the queue. The event stays live.
+        unsafe { self.inner.enable_scratch_service(event) }
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn update_serviced_scratch(
+        &self,
+        scratch: Option<QueueScratch>,
+    ) -> Result<(), Error> {
+        let _operation = self.driver.admission().enter_leaf()?;
+        // SAFETY: The caller serializes service and retains the new backing.
+        unsafe { self.inner.update_serviced_scratch(scratch) }
+    }
+
     pub(crate) fn set_cu_mask(&mut self, mask: &[u32]) -> Result<(), Error> {
+        let _operation = self.driver.admission().enter()?;
         self.inner.set_cu_mask(mask)
     }
 
@@ -161,11 +230,15 @@ impl<D: Driver, Q: UserQueueResource<DeviceState = D::DeviceState>> DriverQueue<
         &mut self,
         scratch: Option<QueueScratch>,
     ) -> Result<(), Error> {
+        let _operation = scratch
+            .map(|_| self.driver.admission().enter())
+            .transpose()?;
         // SAFETY: The caller keeps the stopped-queue and backing obligations.
         unsafe { self.inner.set_scratch(scratch) }
     }
 
     pub(crate) fn enable_async_scratch(&mut self) -> Result<(), Error> {
+        let _operation = self.driver.admission().enter()?;
         self.inner.enable_async_scratch()
     }
 
@@ -270,6 +343,37 @@ impl<D> RetainedQueue<D> {
         self.queue.progress()
     }
 
+    /// Checks whether the retained control words show matching frontiers,
+    /// even after a failed attempt to retire execution. Stop all producers
+    /// before using this sample for destruction. PM4 requires publication
+    /// to stay less than one ring ahead of native read-index writeback.
+    /// Unreadable controls return false. Consumption alone cannot establish
+    /// execution completion or permit reuse of backing.
+    #[must_use]
+    pub fn publication_consumed(&self) -> bool {
+        self.queue.inner.publication_consumed()
+    }
+
+    /// Observes queue-owned firmware and exception payloads. Frontends
+    /// supplying their own signal storage inspect that storage themselves.
+    ///
+    /// # Errors
+    /// Returns a reported execution failure or an unavailable transport.
+    pub fn execution_status(&self) -> Result<(), Error> {
+        self.queue.inner.execution_status()
+    }
+
+    /// Queries whether the owning GPU VM reported a memory fault. This
+    /// enters the driver independently of mapped progress and error words.
+    /// A fault is not evidence of device reset or command retirement.
+    ///
+    /// # Errors
+    /// Propagates transport and native observation errors, including when
+    /// the driver cannot report VM faults.
+    pub fn query_vm_fault(&self) -> Result<bool, Error> {
+        self.queue.inner.query_vm_fault()
+    }
+
     /// Maps the retained queue transport into another compatible device view.
     ///
     /// # Errors
@@ -278,12 +382,54 @@ impl<D> RetainedQueue<D> {
         self.queue.map_device(device)
     }
 
+    /// Captures fatal compute state while retaining the dependency bundle.
+    ///
+    /// # Errors
+    /// Returns inactivation or native capture errors.
+    pub fn core_snapshot(&mut self) -> Result<super::diagnostic::CoreQueueSnapshot<'_>, Error> {
+        self.queue.core_snapshot()
+    }
+
     /// Stops native execution while keeping its dependency bundle live.
     ///
     /// # Errors
     /// Propagates native queue or device errors.
     pub fn inactivate(&mut self) -> Result<(), Error> {
         self.queue.inactivate()
+    }
+
+    /// Removes the native queue even if packets remain unconsumed. On
+    /// success execution and its memory accesses have ended. The transport
+    /// and dependency bundle stay owned through [`Self::destroy`].
+    ///
+    /// # Errors
+    /// Native failure leaves backing retained and does not prove quiescence.
+    /// No later operation retries a failed removal or reactivates the queue.
+    ///
+    /// # Safety
+    /// Join all host and device producers before entry. No caller may use
+    /// the transport to publish work or ring its doorbell afterward.
+    #[allow(unsafe_code)]
+    pub unsafe fn retire_execution(&mut self) -> Result<(), Error> {
+        // SAFETY: The caller permanently stopped all producers.
+        unsafe { self.queue.inner.retire_execution() }
+    }
+
+    /// Changes native AQL dispatch timestamp collection on an idle queue.
+    /// Existing transport and scratch bindings remain owned by the queue.
+    ///
+    /// # Errors
+    /// Rejects unavailable queues and unsupported formats. A failed native
+    /// update bars further publication and leaves all dependencies live.
+    ///
+    /// # Safety
+    /// Join execution before entry and exclude publication, scratch service,
+    /// and other configuration. Do not resume publication after a native
+    /// failure. Subsequent dispatches must provide the required signal storage.
+    #[allow(unsafe_code)]
+    pub unsafe fn set_dispatch_timestamps(&self, enabled: bool) -> Result<(), Error> {
+        // SAFETY: The caller joined all work and serialized reconfiguration.
+        unsafe { self.queue.inner.set_dispatch_timestamps(enabled) }
     }
 
     /// Changes the native queue's scheduling priority.
@@ -310,6 +456,54 @@ impl<D> RetainedQueue<D> {
     #[allow(unsafe_code)]
     pub unsafe fn parts_mut(&mut self) -> (&mut Queue, &mut D) {
         (&mut self.queue, &mut self.dependencies)
+    }
+
+    /// Borrows dependencies while allowing concurrent immutable transport queries.
+    ///
+    /// # Safety
+    /// Never release a dependency that the queue can still access.
+    #[allow(unsafe_code)]
+    pub unsafe fn dependencies(&self) -> &D {
+        &self.dependencies
+    }
+
+    /// Enables caller service of the queue-owned AQL inactive signal and
+    /// returns its aligned, host-readable notification word.
+    ///
+    /// # Errors
+    /// Rejects an unsupported or already configured queue.
+    ///
+    /// # Safety
+    /// Call before publishing the queue. An optional KFD mailbox address
+    /// and interrupt context must remain valid through queue destruction.
+    /// Read the word with acquire ordering and never write it directly.
+    #[allow(unsafe_code)]
+    pub unsafe fn enable_scratch_service(
+        &mut self,
+        event: Option<(u64, u32)>,
+    ) -> Result<usize, Error> {
+        // SAFETY: The caller retains the event and excludes publication.
+        unsafe { self.queue.inner.enable_scratch_service(event) }
+    }
+
+    /// Installs new scratch and releases a firmware pause, or trims idle
+    /// scratch by disconnecting and reconnecting the same queue.
+    ///
+    /// # Errors
+    /// Failed resume leaves the notification asserted. Failed trim does
+    /// not establish that backing can be reused.
+    ///
+    /// # Safety
+    /// Serialize descriptor writers and scratch service. For resume,
+    /// retain the new backing through the next checked pause, successful
+    /// trim or destruction. For trim, join all work and exclude publication.
+    #[allow(unsafe_code)]
+    pub unsafe fn update_serviced_scratch(
+        &self,
+        scratch: Option<QueueScratch>,
+    ) -> Result<(), Error> {
+        // SAFETY: The caller supplies the stopped-queue and backing contract.
+        unsafe { self.queue.inner.update_serviced_scratch(scratch) }
     }
 
     /// Retires native state after the frontend has stopped all producers and
@@ -416,6 +610,14 @@ pub(crate) fn abandon_unpublished<T, D: 'static>(
 }
 
 impl Queue {
+    /// Permanently inactivates the queue and captures its saved GPU state.
+    ///
+    /// # Errors
+    /// Returns native inactivation, capture, or unsupported-provider errors.
+    pub fn core_snapshot(&mut self) -> Result<super::diagnostic::CoreQueueSnapshot<'_>, Error> {
+        self.inner.core_snapshot()
+    }
+
     /// Copies the ring, index, and doorbell facts captured at creation.
     /// It performs no health poll or progress read. The adapter permits address
     /// use only while a live public queue mapping borrows this native owner.
@@ -539,8 +741,8 @@ impl Queue {
     /// backing. An active queue must have no unconsumed packets; an inactivated
     /// queue may discard pending work. The adapter's public mappings must be
     /// destroyed before this call. It samples progress once and performs no
-    /// wait. Native loss permits cleanup, but is not itself proof that commands
-    /// retired.
+    /// wait. System-memory indices remain usable for this check after device
+    /// loss. Native loss alone does not prove that commands retired.
     ///
     /// # Errors
     /// Returns `Busy` before destruction while producer and consumer frontiers differ.
@@ -668,6 +870,7 @@ mod queue_resource_tests {
     struct FakeDevice;
 
     struct FakeDriver {
+        admission: crate::session::SessionAdmission,
         dropped: Arc<AtomicBool>,
         queue_drops: Arc<AtomicUsize>,
     }
@@ -702,6 +905,10 @@ mod queue_resource_tests {
 
     impl Driver for FakeDriver {
         type DeviceState = FakeDevice;
+
+        fn admission(&self) -> &crate::session::SessionAdmission {
+            &self.admission
+        }
 
         fn driver_instance(&self) -> crate::driver::DriverInstanceId {
             crate::driver::DriverInstanceId::TEST
@@ -881,10 +1088,60 @@ mod queue_resource_tests {
     }
 
     #[test]
+    fn retiring_queue_rejects_new_producers_and_keeps_cleanup_available() -> Result<(), Error> {
+        let driver_dropped = Arc::new(AtomicBool::new(false));
+        let queue_drops = Arc::new(AtomicUsize::new(0));
+        let driver = Shared::new(FakeDriver {
+            admission: crate::session::SessionAdmission::new(
+                crate::os::ProcessIdentity::capture().map_err(|source| {
+                    crate::os::native_error("test session process identity", source)
+                })?,
+            ),
+            dropped: driver_dropped.clone(),
+            queue_drops: queue_drops.clone(),
+        })?;
+        let inner = Owned::new(FakeQueue {
+            info: transport(),
+            driver_dropped,
+            queue_drops: queue_drops.clone(),
+            fail_destroy: false,
+            released: false,
+        })?;
+        let mut queue = DriverQueue::new(driver.clone(), inner, request())?;
+        queue.set_priority(QueuePriority::Normal)?;
+        driver.admission.begin_retirement()?;
+        assert!(matches!(
+            queue.map_device(&driver, &FakeDevice),
+            Err(error) if error.kind() == ErrorKind::Unsupported
+        ));
+        assert!(matches!(
+            queue.set_priority(QueuePriority::Normal),
+            Err(error) if error.kind() == ErrorKind::Unsupported
+        ));
+        assert!(matches!(
+            queue.set_cu_mask(&[1]),
+            Err(error) if error.kind() == ErrorKind::Unsupported
+        ));
+        queue.check()?;
+        assert_eq!(queue.progress()?, (0, 0));
+        queue.inactivate()?;
+        // SAFETY: The fake never publishes addresses to a native producer.
+        unsafe { queue.destroy()? };
+        drop(queue);
+        assert_eq!(queue_drops.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    #[test]
     fn driver_queue_retains_native_owner_and_driver_through_failed_cleanup() -> Result<(), Error> {
         let driver_dropped = Arc::new(AtomicBool::new(false));
         let queue_drops = Arc::new(AtomicUsize::new(0));
         let driver = Shared::new(FakeDriver {
+            admission: crate::session::SessionAdmission::new(
+                crate::os::ProcessIdentity::capture().map_err(|source| {
+                    crate::os::native_error("test session process identity", source)
+                })?,
+            ),
             dropped: driver_dropped.clone(),
             queue_drops: queue_drops.clone(),
         })?;
@@ -899,6 +1156,11 @@ mod queue_resource_tests {
         let mut queue = DriverQueue::new(driver.clone(), driver_queue, request())?;
         assert_eq!(queue.info(), transport());
         let foreign = Shared::new(FakeDriver {
+            admission: crate::session::SessionAdmission::new(
+                crate::os::ProcessIdentity::capture().map_err(|source| {
+                    crate::os::native_error("test session process identity", source)
+                })?,
+            ),
             dropped: Arc::new(AtomicBool::new(false)),
             queue_drops: Arc::new(AtomicUsize::new(0)),
         })?;
@@ -934,6 +1196,11 @@ mod queue_resource_tests {
         let driver_dropped = Arc::new(AtomicBool::new(false));
         let queue_drops = Arc::new(AtomicUsize::new(0));
         let driver = Shared::new(FakeDriver {
+            admission: crate::session::SessionAdmission::new(
+                crate::os::ProcessIdentity::capture().map_err(|source| {
+                    crate::os::native_error("test session process identity", source)
+                })?,
+            ),
             dropped: driver_dropped.clone(),
             queue_drops: queue_drops.clone(),
         })?;
@@ -962,6 +1229,11 @@ mod queue_resource_tests {
             let driver_dropped = Arc::new(AtomicBool::new(false));
             let queue_drops = Arc::new(AtomicUsize::new(0));
             let driver = Shared::new(FakeDriver {
+                admission: crate::session::SessionAdmission::new(
+                    crate::os::ProcessIdentity::capture().map_err(|source| {
+                        crate::os::native_error("test session process identity", source)
+                    })?,
+                ),
                 dropped: driver_dropped.clone(),
                 queue_drops: queue_drops.clone(),
             })?;

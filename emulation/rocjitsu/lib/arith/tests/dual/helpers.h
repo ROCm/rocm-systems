@@ -22,6 +22,40 @@
 
 namespace rocjitsu::arith::test {
 
+// Compare selection numerics against the ordinary entry, and derive independent
+// expected sticky bits from the raw pre-pair source values.
+template <bool Legacy, typename Ordinary> auto selection_reference(Ordinary ordinary) {
+  return [ordinary](uint64_t flags, uint32_t exec, uint64_t modifiers, uint32_t *const *d,
+                    const uint32_t *const *a, const uint32_t *const *b, uint32_t *status) {
+    if ((flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+      return ordinary(flags, exec, modifiers, d, a, b, status);
+    }
+    uint32_t causes = 0;
+    if (!Legacy || (flags & RJ_ARITH_FP_DX10_CLAMP_OFF)) {
+      for (int lane = 0; lane < 32; ++lane) {
+        if (!(exec & (1u << lane))) {
+          continue;
+        }
+        const uint32_t x = a[0][lane] & 0x7fffffffu, y = b[0][lane] & 0x7fffffffu;
+        if ((x > 0x7f800000 && x < 0x7fc00000) || (y > 0x7f800000 && y < 0x7fc00000)) {
+          causes |= RJ_ARITH_EXCEPTION_INVALID;
+        }
+        if (!(flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) && x < 0x7f800000 && y < 0x7f800000 &&
+            ((x && x < 0x00800000) || (y && y < 0x00800000))) {
+          causes |= RJ_ARITH_EXCEPTION_INPUT_DENORM;
+        }
+      }
+    }
+    const int error =
+        ordinary((flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, exec,
+                 modifiers, d, a, b, nullptr);
+    if (!error) {
+      *status |= causes;
+    }
+    return error;
+  };
+}
+
 // VOPD arithmetic is defined to match its ordinary instruction. Those APIs
 // have independent numerical tests; this checks decoding restrictions, old-D
 // accumulation, aliasing and status forwarding without duplicating their oracles.
@@ -93,5 +127,4 @@ void check_dual(Call call, Ordinary ordinary, uint32_t a, uint32_t b, uint32_t c
       },
       0);
 }
-
 } // namespace rocjitsu::arith::test

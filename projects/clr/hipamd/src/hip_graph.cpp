@@ -1018,6 +1018,101 @@ hipError_t capturehipMemcpyToSymbolAsync(hipStream_t& stream, const void*& symbo
   return hipSuccess;
 }
 
+// Checks batch memcpy node parameters with hipMemcpyBatchAsync's rules. A node may disable a copy
+// with a zero size; the stream API, and so a captured call, may not.
+static hipError_t ValidateMemcpyBatchNodeParams(const hipMemcpyBatchNodeParams* params,
+                                                size_t* failIdx, bool allowDisabledCopies) {
+  if (params->ctx != nullptr) {
+    return hipErrorNotSupported;
+  }
+  // The attributes are converted before the batch is validated, so their bounds are checked here.
+  if (params->numAttrs > 0 && (params->attrs == nullptr || params->attrsIdxs == nullptr ||
+                               params->numAttrs > params->count)) {
+    if (failIdx != nullptr) *failIdx = SIZE_MAX;
+    return hipErrorInvalidValue;
+  }
+  std::vector<hipExtMemcpyAttributes> extAttrs =
+      ihipToExtMemcpyAttributes(params->attrs, params->numAttrs);
+  return ihipValidateMemcpyBatch(params->dsts, params->srcs, params->sizes, /*sizesDst=*/nullptr,
+                                 /*waits=*/nullptr, /*signals=*/nullptr, params->count,
+                                 extAttrs.empty() ? nullptr : extAttrs.data(), params->attrsIdxs,
+                                 params->numAttrs, failIdx, allowDisabledCopies);
+}
+
+hipError_t capturehipMemcpyBatchAsync(hipStream_t& stream, void**& dsts, void**& srcs,
+                                      size_t*& sizes, size_t& count, hipMemcpyAttributes*& attrs,
+                                      size_t*& attrsIdxs, size_t& numAttrs, size_t*& failIdx) {
+  ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_API,
+          "[hipGraph] Current capture node MemcpyBatch on stream : %p", stream);
+  hipMemcpyBatchNodeParams nodeParams{};
+  nodeParams.count = count;
+  nodeParams.dsts = dsts;
+  nodeParams.srcs = srcs;
+  nodeParams.sizes = sizes;
+  nodeParams.attrs = attrs;
+  nodeParams.attrsIdxs = attrsIdxs;
+  nodeParams.numAttrs = numAttrs;
+  hipError_t status =
+      ValidateMemcpyBatchNodeParams(&nodeParams, failIdx, /*allowDisabledCopies=*/false);
+  if (status != hipSuccess) {
+    return status;
+  }
+
+  hip::Stream* capture_stream = reinterpret_cast<hip::Stream*>(stream);
+  hip::GraphNode* graph_node = new hip::GraphMemcpyBatchNode(&nodeParams);
+  status = ihipGraphAddNode(graph_node, capture_stream->GetCaptureGraph(),
+                            capture_stream->GetLastCapturedNodes().data(),
+                            capture_stream->GetLastCapturedNodes().size());
+  if (status != hipSuccess) {
+    return status;
+  }
+  capture_stream->SetLastCapturedNode(graph_node);
+  return hipSuccess;
+}
+
+// Checks extended batch memcpy node parameters with hipExtMemcpyBatchAsync's rules.
+static hipError_t ValidateExtMemcpyBatchNodeParams(const hipExtMemcpyBatchNodeParams* params) {
+  return ihipValidateMemcpyBatch(params->dsts, params->srcs, params->sizes, params->sizesDst,
+                                 params->waits, params->signals, params->count, params->attrs,
+                                 params->attrsIdxs, params->numAttrs, /*failIdx=*/nullptr,
+                                 /*allowDisabledCopies=*/false);
+}
+
+hipError_t capturehipExtMemcpyBatchAsync(hipStream_t& stream, void**& dsts, void**& srcs,
+                                         size_t*& sizes, size_t*& sizesDst,
+                                         hipExtMemcpyWait*& waits, hipExtMemcpySignal*& signals,
+                                         size_t& count, hipExtMemcpyAttributes*& attrs,
+                                         size_t*& attrsIdxs, size_t& numAttrs) {
+  ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_API,
+          "[hipGraph] Current capture node ExtMemcpyBatch on stream : %p", stream);
+  hipExtMemcpyBatchNodeParams nodeParams{};
+  nodeParams.dsts = dsts;
+  nodeParams.srcs = srcs;
+  nodeParams.sizes = sizes;
+  nodeParams.sizesDst = sizesDst;
+  nodeParams.waits = waits;
+  nodeParams.signals = signals;
+  nodeParams.count = count;
+  nodeParams.attrs = attrs;
+  nodeParams.attrsIdxs = attrsIdxs;
+  nodeParams.numAttrs = numAttrs;
+  hipError_t status = ValidateExtMemcpyBatchNodeParams(&nodeParams);
+  if (status != hipSuccess) {
+    return status;
+  }
+
+  hip::Stream* capture_stream = reinterpret_cast<hip::Stream*>(stream);
+  hip::GraphNode* graph_node = new hip::GraphExtMemcpyBatchNode(&nodeParams);
+  status = ihipGraphAddNode(graph_node, capture_stream->GetCaptureGraph(),
+                            capture_stream->GetLastCapturedNodes().data(),
+                            capture_stream->GetLastCapturedNodes().size());
+  if (status != hipSuccess) {
+    return status;
+  }
+  capture_stream->SetLastCapturedNode(graph_node);
+  return hipSuccess;
+}
+
 hipError_t capturehipMemsetAsync(hipStream_t& stream, void*& dst, int& value, size_t& valueSize,
                                  size_t& sizeBytes) {
   ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_API,
@@ -2488,6 +2583,49 @@ hipError_t hipGraphNodeGetType(hipGraphNode_t node, hipGraphNodeType* pType) {
   HIP_RETURN(hipSuccess);
 }
 
+hipError_t hipGraphNodeGetLocalId(hipGraphNode_t node, unsigned int* nodeId) {
+  HIP_INIT_API(hipGraphNodeGetLocalId, node, nodeId);
+  auto* graphNode = reinterpret_cast<hip::GraphNode*>(node);
+  if (nodeId == nullptr || !hip::GraphNode::isNodeValid(graphNode)) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+  *nodeId = static_cast<unsigned int>(graphNode->GetID());
+  HIP_RETURN(hipSuccess);
+}
+
+hipError_t hipGraphNodeGetToolsId(hipGraphNode_t node, unsigned long long* toolsId) {
+  HIP_INIT_API(hipGraphNodeGetToolsId, node, toolsId);
+  auto* graphNode = reinterpret_cast<hip::GraphNode*>(node);
+  if (toolsId == nullptr || !hip::GraphNode::isNodeValid(graphNode)) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+  constexpr unsigned int kGraphIdShift = 32;
+  const auto graphId = static_cast<unsigned int>(graphNode->GetParentGraph()->GetID());
+  const auto nodeId = static_cast<unsigned int>(graphNode->GetID());
+  *toolsId = (static_cast<unsigned long long>(graphId) << kGraphIdShift) | nodeId;
+  HIP_RETURN(hipSuccess);
+}
+
+hipError_t hipGraphGetId(hipGraph_t graph, unsigned int* graphId) {
+  HIP_INIT_API(hipGraphGetId, graph, graphId);
+  auto* hipGraph = reinterpret_cast<hip::Graph*>(graph);
+  if (graphId == nullptr || !hip::Graph::isGraphValid(hipGraph)) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+  *graphId = static_cast<unsigned int>(hipGraph->GetID());
+  HIP_RETURN(hipSuccess);
+}
+
+hipError_t hipGraphExecGetId(hipGraphExec_t graphExec, unsigned int* graphId) {
+  HIP_INIT_API(hipGraphExecGetId, graphExec, graphId);
+  auto* hipGraphExec = reinterpret_cast<hip::GraphExecBase*>(graphExec);
+  if (graphId == nullptr || !hip::GraphExecBase::isGraphExecValid(hipGraphExec)) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+  *graphId = static_cast<unsigned int>(hipGraphExec->GetID());
+  HIP_RETURN(hipSuccess);
+}
+
 hipError_t hipGraphDestroyNode(hipGraphNode_t node) {
   HIP_INIT_API(hipGraphDestroyNode, node);
   hip::GraphNode* n = reinterpret_cast<hip::GraphNode*>(node);
@@ -2539,7 +2677,7 @@ hipError_t hipGraphNodeFindInClone(hipGraphNode_t* pNode, hipGraphNode_t origina
   }
 
   for (auto node : iClonedGraph->GetNodes()) {
-    if (node->GetID() == iGraphnode->GetID()) {
+    if (node->GetOriginalNode() == iGraphnode) {
       *pNode = reinterpret_cast<hipGraphNode_t>(node);
       HIP_RETURN(hipSuccess);
     }
@@ -3542,6 +3680,27 @@ hipError_t hipGraphAddNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,
                                 reinterpret_cast<hip::GraphNode* const*>(pDependencies),
                                 numDependencies);
       break;
+    case hipGraphNodeTypeMemcpyBatch:
+      status = ValidateMemcpyBatchNodeParams(&nodeParams->memcpyBatch, /*failIdx=*/nullptr,
+                                             /*allowDisabledCopies=*/true);
+      if (status != hipSuccess) {
+        HIP_RETURN(status);
+      }
+      node = new hip::GraphMemcpyBatchNode(&nodeParams->memcpyBatch);
+      status = ihipGraphAddNode(node, reinterpret_cast<hip::Graph*>(graph),
+                                reinterpret_cast<hip::GraphNode* const*>(pDependencies),
+                                numDependencies, false);
+      break;
+    case hipGraphNodeTypeExtMemcpyBatch:
+      status = ValidateExtMemcpyBatchNodeParams(&nodeParams->extMemcpyBatch);
+      if (status != hipSuccess) {
+        HIP_RETURN(status);
+      }
+      node = new hip::GraphExtMemcpyBatchNode(&nodeParams->extMemcpyBatch);
+      status = ihipGraphAddNode(node, reinterpret_cast<hip::Graph*>(graph),
+                                reinterpret_cast<hip::GraphNode* const*>(pDependencies),
+                                numDependencies, false);
+      break;
     default:
       status = hipErrorInvalidValue;
       break;
@@ -3858,6 +4017,23 @@ hipError_t ihipGraphNodeSetParams(hip::GraphNode* n, hipGraphNodeParams* nodePar
     case hipGraphNodeTypeMemFree:
       status = hipErrorNotSupported;
       break;
+    case hipGraphNodeTypeMemcpyBatch:
+      status = ValidateMemcpyBatchNodeParams(&nodeParams->memcpyBatch, /*failIdx=*/nullptr,
+                                             /*allowDisabledCopies=*/true);
+      if (status != hipSuccess) {
+        break;
+      }
+      status = reinterpret_cast<hip::GraphMemcpyBatchNode*>(n)->SetParams(
+          &nodeParams->memcpyBatch, exec);
+      break;
+    case hipGraphNodeTypeExtMemcpyBatch:
+      status = ValidateExtMemcpyBatchNodeParams(&nodeParams->extMemcpyBatch);
+      if (status != hipSuccess) {
+        break;
+      }
+      status = reinterpret_cast<hip::GraphExtMemcpyBatchNode*>(n)->SetParams(
+          &nodeParams->extMemcpyBatch, exec);
+      break;
     default:
       status = hipErrorInvalidValue;
       break;
@@ -3872,6 +4048,78 @@ hipError_t hipGraphNodeSetParams(hipGraphNode_t node, hipGraphNodeParams* nodePa
     HIP_RETURN(hipErrorInvalidValue);
   }
   HIP_RETURN(ihipGraphNodeSetParams(n, nodeParams, false));
+}
+
+hipError_t hipGraphNodeGetParams(hipGraphNode_t node, hipGraphNodeParams* nodeParams) {
+  HIP_INIT_API(hipGraphNodeGetParams, node, nodeParams);
+  hip::GraphNode* n = reinterpret_cast<hip::GraphNode*>(node);
+  if (nodeParams == nullptr || !hip::GraphNode::isNodeValid(n)) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+  hipGraphNodeParams params{};
+  params.type = n->GetType();
+  switch (params.type) {
+    case hipGraphNodeTypeKernel:
+      reinterpret_cast<hip::GraphKernelNode*>(n)->GetParams(&params.kernel);
+      break;
+    case hipGraphNodeTypeMemcpy:
+      if (n->GetMemcpyNodeKind() == hip::GraphMemcpyNodeKind::ThreeD) {
+        reinterpret_cast<hip::GraphMemcpyNode*>(n)->GetParams(&params.memcpy.copyParams);
+      } else if (n->GetMemcpyNodeKind() == hip::GraphMemcpyNodeKind::OneD) {
+        void* dst = nullptr;
+        const void* src = nullptr;
+        size_t count = 0;
+        auto* memcpy1DNode = reinterpret_cast<hip::GraphMemcpyNode1D*>(n);
+        memcpy1DNode->GetLinearParams(&dst, &src, &count);
+        params.memcpy.copyParams =
+            ihipLinearAsMemcpy3DParms(dst, src, count, memcpy1DNode->GetMemcpyKind());
+      } else {
+        // A symbol copy names its device side by symbol, and a driver copy is a HIP_MEMCPY3D;
+        // neither has a hipMemcpy3DParms description.
+        HIP_RETURN(hipErrorNotSupported);
+      }
+      break;
+    case hipGraphNodeTypeMemset:
+      reinterpret_cast<hip::GraphMemsetNode*>(n)->GetParams(&params.memset);
+      break;
+    case hipGraphNodeTypeHost:
+      reinterpret_cast<hip::GraphHostNode*>(n)->GetParams(&params.host);
+      break;
+    case hipGraphNodeTypeGraph:
+      params.graph.graph = reinterpret_cast<hipGraph_t>(n->GetChildGraph());
+      break;
+    case hipGraphNodeTypeWaitEvent:
+      reinterpret_cast<hip::GraphEventWaitNode*>(n)->GetParams(&params.eventWait.event);
+      break;
+    case hipGraphNodeTypeEventRecord:
+      reinterpret_cast<hip::GraphEventRecordNode*>(n)->GetParams(&params.eventRecord.event);
+      break;
+    case hipGraphNodeTypeExtSemaphoreSignal:
+      reinterpret_cast<hip::hipGraphExternalSemSignalNode*>(n)->GetParams(&params.extSemSignal);
+      break;
+    case hipGraphNodeTypeExtSemaphoreWait:
+      reinterpret_cast<hip::hipGraphExternalSemWaitNode*>(n)->GetParams(&params.extSemWait);
+      break;
+    case hipGraphNodeTypeMemAlloc:
+      reinterpret_cast<hip::GraphMemAllocNode*>(n)->GetParams(&params.alloc);
+      break;
+    case hipGraphNodeTypeMemFree:
+      reinterpret_cast<hip::GraphMemFreeNode*>(n)->GetParams(&params.free.dptr);
+      break;
+    case hipGraphNodeTypeMemcpyBatch:
+      reinterpret_cast<hip::GraphMemcpyBatchNode*>(n)->GetParams(&params.memcpyBatch);
+      break;
+    case hipGraphNodeTypeExtMemcpyBatch:
+      reinterpret_cast<hip::GraphExtMemcpyBatchNode*>(n)->GetParams(&params.extMemcpyBatch);
+      break;
+    case hipGraphNodeTypeEmpty:
+      break;
+    default:
+      // No hipGraphNodeParams member describes the node, as for a batch memory operation node.
+      HIP_RETURN(hipErrorNotSupported);
+  }
+  *nodeParams = params;
+  HIP_RETURN(hipSuccess);
 }
 
 hipError_t hipGraphExecNodeSetParams(hipGraphExec_t graphExec, hipGraphNode_t node,
