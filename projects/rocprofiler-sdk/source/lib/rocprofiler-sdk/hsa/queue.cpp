@@ -1772,10 +1772,9 @@ Queue::Queue(
     signal_pool_init();  // ensure the signal pool is constructed
     // Since this is an active queue, the write interceptor may be called immediately, so this needs
     // to appear after signal construction.
-    if(!queue_interposition::supports_queue_interposition())
-    {
-        set_write_interceptor(WriteInterceptor, this);
-    }
+    // Queues supplied by rocattach already carry its packet interceptor. The setter is a no-op for
+    // SDK-owned inline queues, so installing it here preserves both queue-ownership paths.
+    set_write_interceptor(WriteInterceptor, this);
 }
 
 void
