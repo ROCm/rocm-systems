@@ -755,10 +755,14 @@ class Driver:
                 acquire = struct.pack('<5I', 0xEE0AC07C, 0x00080000, 0, load, ds)
             if earlier_ds_wait:
                 # The original LDS drain precedes the addend definition.
+                drain_offset = 28 if cdna else 44
+                drain = struct.pack('<I', 0xBF8CC07F if cdna else ds)
                 assert (
-                    guest[pc - 44 : pc - 40]
-                    == prepared[final - 44 : final - 40]
-                    == struct.pack('<I', ds)
+                    guest[pc - drain_offset : pc - drain_offset + len(drain)]
+                    == prepared[
+                        final - drain_offset : final - drain_offset + len(drain)
+                    ]
+                    == drain
                 )
             assert (
                 guest[pc - len(prefix) : pc]

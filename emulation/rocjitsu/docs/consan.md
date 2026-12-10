@@ -639,9 +639,14 @@ original addend move is safe from outstanding memory results. On gfx1201 and
 gfx1250, an earlier load that can overwrite the addend needs an original
 completion wait before the move. If preparation cannot prove the addend, it
 rejects the gfx1201 entry. On gfx1250, preparation still allows capture with an
-unproven addend and replay leaves the dependent pair unresolved. On gfx942 and
-gfx950, preparation rejects an earlier load or atomic that can overwrite the
-scalar base, vector offset or addend.
+unproven addend and replay leaves the dependent pair unresolved.
+
+On gfx942 and gfx950, preparation rejects any earlier load or atomic that can
+write the scalar base, vector offset or addend, even if a guest wait drained
+its result. The fixture loads the token pointer into `s[4:5]`, waits with
+`s_waitcnt lgkmcnt(0)`, then uses `s_mov_b64` to copy the pointer into the fresh
+atomic base `s[30:31]`. Using either pair directly as both the load destination
+and the atomic base fails this check.
 
 An acquire-only gfx1250 control replaces the three-dword device writeback
 and one-dword LDS drain with four NOPs. Its load, store and XNACK waits remain

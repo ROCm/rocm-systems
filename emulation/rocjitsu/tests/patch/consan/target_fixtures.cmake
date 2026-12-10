@@ -120,16 +120,13 @@ foreach(
             set(_publication_cases
                 publication
                 publication_no_release
+                publication_earlier_ds_wait
                 publication_wrong_token
                 publication_vcc_store
             )
         endif()
         if(_gfx12)
-            list(
-                APPEND _publication_cases
-                publication_earlier_ds_wait
-                publication_addend_load
-            )
+            list(APPEND _publication_cases publication_addend_load)
         endif()
         set(_pipeline_cases)
         set(_tensor_cases)
