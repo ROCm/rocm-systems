@@ -26,6 +26,7 @@
 
 #include "lib/common/static_object.hpp"
 
+#include <algorithm>
 #include <mutex>
 
 namespace
@@ -311,7 +312,16 @@ add_queue_cb(rocprofiler_attach_queue_cb_t cb, void* data)
     auto* registration = CHECK_NOTNULL(get_queue_registration());
     auto  snapshot     = std::vector<std::pair<hsa_queue_t*, hsa_agent_t>>{};
     {
-        auto lg = std::lock_guard{registration->mutex};
+        auto lg        = std::lock_guard{registration->mutex};
+        auto duplicate = std::find_if(
+            registration->cb_list.begin(),
+            registration->cb_list.end(),
+            [cb, data](const auto& entry) { return entry.cb == cb && entry.data == data; });
+        // Anytime HSA replay can request the same SDK subscription again. Replaying existing
+        // queues would replace live Queue objects while packet interceptors may still reference
+        // them, so an identical callback and data pair is a successful no-op.
+        if(duplicate != registration->cb_list.end()) return ROCPROFILER_STATUS_SUCCESS;
+
         registration->cb_list.push_back({cb, data});
         for(const auto& qr_pair : registration->queues)
         {
