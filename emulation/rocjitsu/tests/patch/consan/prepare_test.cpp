@@ -87,6 +87,22 @@ TEST(ConSanPublication, RequiresPristineReadyWaitReleaseScopeAndLiveAddressPair)
     EXPECT_EQ(error.code, InputErrorCode::UnsupportedSynchronization);
   }
 }
+
+TEST(ConSanPublication, OverwrittenVccCannotProveGlobalStoreBounds) {
+  const TargetProfile &target = *target_profile("gfx1250");
+  const std::vector<uint8_t> bytes =
+      test::read_fixture(test::target_fixture_path({"gfx1250", 32}, "publication_vcc_store"));
+  InputError error;
+  const FailureOr<InputProgram> result =
+      build_input_program(bytes, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(result.succeeded()) << error.message;
+  ASSERT_TRUE(result.value().publication);
+  const PublicationFacts &site = *result.value().publication;
+  ASSERT_EQ(site.possible_stores.size(), 5u);
+  EXPECT_LT(site.possible_stores[0], site.atomic_offset);
+  EXPECT_GT(site.possible_stores[1], site.atomic_offset);
+  EXPECT_EQ(site.store_extent, 0u);
+}
 #endif
 
 #ifdef CONSAN_MULTI_ENTRY_FIXTURE

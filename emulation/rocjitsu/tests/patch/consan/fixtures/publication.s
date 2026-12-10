@@ -12,6 +12,9 @@
 CONSAN_KERNEL:
   s_load_b64 s[4:5], s[0:1], 0
   s_load_b64 s[6:7], s[0:1], 8
+#if CONSAN_CASE == 4
+  s_load_b64 vcc, s[0:1], 8
+#endif
   s_wait_kmcnt 0
   s_mov_b32 vcc_lo, 0x12500001
   s_mov_b32 exec_lo, 1
@@ -25,6 +28,12 @@ CONSAN_KERNEL:
 #endif
   VECTOR_ADD v8, 10, v0
   ds_store_b32 v7, v8
+#if CONSAN_CASE == 4
+  // The previous kernarg load into VCC does not describe this token store.
+  s_mov_b64 vcc, s[4:5]
+  v_mov_b32 v14, 0
+  global_store_b32 v14, v14, vcc
+#endif
   v_mov_b32 v4, 1
   s_wait_loadcnt 0
   s_wait_storecnt 0
