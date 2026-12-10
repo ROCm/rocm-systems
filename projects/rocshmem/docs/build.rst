@@ -509,6 +509,17 @@ Code generation and tuning options
         does not support parallel offload jobs. Ignored, with a warning, when
         ``HIP_CLANG_NUM_PARALLEL_JOBS`` already sets ``--offload-jobs``.
 
+    * - ``ROCSHMEM_DEVICE_LINK_PARTITIONS``
+      - ``AUTO``
+      - Number of LTO codegen partitions (``-Xoffload-linker
+        --lto-partitions=N``) for the device link of in-tree tests, tools,
+        and examples, and for the device-bitcode test HSACO. Unlike
+        ``ROCSHMEM_NATIVE_LINK_JOBS``, this speeds up single-architecture
+        builds. ``AUTO`` uses a quarter of the host's logical cores, capped
+        at 16, with Clang 19 or newer, and ``1`` otherwise. ``1`` disables
+        it. Higher values use more total CPU time and memory. Not applied to
+        projects that link against an installed rocSHMEM.
+
 Tests, tools, and examples
 """"""""""""""""""""""""""
 
