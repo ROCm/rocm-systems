@@ -12,6 +12,12 @@
 
 namespace rocjitsu::arith {
 
+// CDNA callers retain the original numeric-only SQRT policy and validation order.
+int cdna_sqrt_f16_w32(uint64_t flags, uint32_t mask, uint64_t mode, uint32_t *const *d,
+                      const uint32_t *const *a, uint32_t *status);
+int cdna_sqrt_f16_w64(uint64_t flags, uint64_t mask, uint64_t mode, uint32_t *const *d,
+                      const uint32_t *const *a, uint32_t *status);
+
 // RCP/RSQ/SQRT use the captured FP32 approximation followed by half narrowing.
 template <Unary Op>
 constexpr bool half_unary_rcp_rsq_sqrt = Op == Unary::Rcp || Op == Unary::Rsq || Op == Unary::Sqrt;

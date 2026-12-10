@@ -1201,11 +1201,11 @@ public:
   void complete_flat_memory_violation() {
     trapsts_ |= 1u << 8;
     if ((mode_raw() & (1u << 20)) && !in_trap_handler()) {
-      pending_memory_trap_ = MemoryTrapDelivery::TrapShaderOnly;
+      pending_traps_ |= kMemoryShaderTrap;
     }
   }
   /// A scratch B64 atomic raises an unmaskable aperture violation at VMEM completion.
-  void request_unmaskable_memory_trap() { pending_memory_trap_ = MemoryTrapDelivery::Unmaskable; }
+  void request_unmaskable_memory_trap() { pending_traps_ |= kUnmaskableMemoryTrap; }
 
   /// @brief Write the trap status register.
   void set_trapsts(uint32_t val) { trapsts_ = val; }
@@ -1309,7 +1309,10 @@ public:
   /// on the other waves of the workgroup.
   bool issue_cycle_idle() const;
 
-  bool memory_trap_pending() const { return pending_memory_trap_ != MemoryTrapDelivery::None; }
+  bool alu_trap_pending() const { return pending_traps_ & kAluTrap; }
+  bool memory_trap_pending() const {
+    return pending_traps_ & (kMemoryShaderTrap | kUnmaskableMemoryTrap);
+  }
   bool fatal_exception_pending() const { return fatal_exception_pending_; }
   void set_fatal_exception_pending(bool pending) { fatal_exception_pending_ = pending; }
   bool fatal_exception_cwsr_valid() const { return fatal_exception_cwsr_valid_; }
@@ -1560,7 +1563,7 @@ public:
     pending_alu_causes_ = 0;
     lds_source_read_ = {};
     exec_written_words_ = 0;
-    pending_memory_trap_ = MemoryTrapDelivery::None;
+    pending_traps_ = 0;
     instruction_execution_error_ = InstructionExecutionError::None;
     instruction_execution_error_detail_ = nullptr;
     instruction_execution_error_mnemonic_.clear();
@@ -1602,8 +1605,10 @@ private:
   bool runtime_suspended_ = false;  ///< Queue-suspended by the runtime (queue_percentage 0).
   bool single_step_ = false;        ///< Execute one instruction on resume, then re-stop.
   bool in_trap_handler_ = false;    ///< Executing the configured trap-handler shader.
-  enum class MemoryTrapDelivery : uint8_t { None, TrapShaderOnly, Unmaskable };
-  MemoryTrapDelivery pending_memory_trap_ = MemoryTrapDelivery::None;
+  // A completed ALU operation and an older memory operation can raise traps
+  // before the next instruction issues. The common issue check reads one byte.
+  static constexpr uint8_t kMemoryShaderTrap = 1, kUnmaskableMemoryTrap = 2, kAluTrap = 4;
+  uint8_t pending_traps_ = 0;
   uint8_t prefetch_lines_ = 0;
   uint32_t mode_raw_ = 0;           ///< MODE register state.
   uint32_t pending_alu_causes_ = 0; ///< EXCP causes from the current instruction.

@@ -3452,6 +3452,12 @@ class VCmpClassF16Vop3 : public Vop3 {
 public:
   VCmpClassF16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vop3::amdgpu_register_modifiers(modifiers);
+    if (modifiers.dpp) {
+      modifiers.dpp_masked_compare_rhs = &src1;
+    }
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3464,6 +3470,12 @@ class VCmpClassF32Vop3 : public Vop3 {
 public:
   VCmpClassF32Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vop3::amdgpu_register_modifiers(modifiers);
+    if (modifiers.dpp) {
+      modifiers.dpp_masked_compare_rhs = &src1;
+    }
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -4419,6 +4431,12 @@ class VCmpxClassF16Vop3 : public Vop3 {
 public:
   VCmpxClassF16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vop3::amdgpu_register_modifiers(modifiers);
+    if (modifiers.dpp) {
+      modifiers.dpp_masked_compare_rhs = &src1;
+    }
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -4432,6 +4450,12 @@ class VCmpxClassF32Vop3 : public Vop3VdstSrc0Src1SdstExecOperands {
 public:
   VCmpxClassF32Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vop3::amdgpu_register_modifiers(modifiers);
+    if (modifiers.dpp) {
+      modifiers.dpp_masked_compare_rhs = &src1;
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);

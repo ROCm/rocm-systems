@@ -176,7 +176,8 @@ uint32_t initial_value(uint64_t &seed) {
 
 std::string fuzz_config(FuzzTarget target, bool check_waits, ArithmeticSemantics semantics) {
   const TargetInfo &info = target_info(target);
-  std::string json = R"({"num_threads":1,"async_helper_threads":0,"vm":{"arch":")";
+  std::string json =
+      R"({"config_version":1,"num_threads":1,"async_helper_threads":0,"vm":{"arch":")";
   json += config::arch_to_string(info.arch);
   json += R"(","target":")";
   json += info.name;
@@ -443,7 +444,7 @@ util::FailureOr<RunStats> run_input_once(
     return diagnostic.emit() << "execution fuzz address-space registration failed";
   }
   cu->set_gpu_vm(&gpu_vm);
-  RunStats stats{.arithmetic_flags = cu->arithmetic_flags(), .force_scalar = cu->force_scalar()};
+  RunStats stats{.arithmetic_flags = cu->arithmetic_flags()};
   auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
   if (!group->add(std::make_unique<ExecutionCounter>(stats))) {
     return diagnostic.emit() << "cannot attach execution fuzz counter";
@@ -597,7 +598,6 @@ run_input(std::span<const uint8_t> input, std::optional<FuzzTarget> target,
     stopped |= result.inputs_stopped != 0;
   }
   total.arithmetic_flags = results.front().value().arithmetic_flags;
-  total.force_scalar = results.front().value().force_scalar;
   total.async_capable_inputs = async_capable;
   total.async_enabled_inputs = async_enabled;
   total.concurrent_inputs = issuer_count > 1;

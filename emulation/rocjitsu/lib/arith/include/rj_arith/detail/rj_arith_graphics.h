@@ -88,8 +88,11 @@ int rj_arith_image_bvh_intersect_ray_w64(uint64_t flags, uint64_t exec_mask,
 // half respectively. ABS/NEG_B modify coordinates; ABS/NEG_C apply only to explicit P1LV/P2_F16
 // addends and are ignored by the other stages. OMOD/CLAMP follow the instruction (P2_F16 ignores
 // OMOD). Guest rounding and flushing use destination precision, except FP32 input flushing and the
-// independent FP16 input override. Other qualified entries return
-// RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS. On _gfx1010, exact modes perform separately rounded A*B
+// independent FP16 input override. MOV, P1LL_F16, P1LV_F16, P2_F16 (_gfx10, bit-identical across
+// gfx1010 and gfx1030), fused P1_F32/P2_F32 (_gfx1030), and unfused flush-always P1_F32/P2_F32
+// (_gfx1010) are qualified against hardware captures. Mode 3 preserves status for MOV, all three
+// gfx10 FP16 stages, and _gfx1010 FP32 P1/P2; fused _gfx1030 FP32 P1/P2 report causes (below).
+// On _gfx1010, exact modes perform separately rounded A*B
 // then +C while unconditionally flushing subnormal inputs, products, and sums regardless of guest
 // FP denormal flags. Product tininess is judged after 24-bit rounding with an unbounded exponent,
 // still honoring guest rounding mode, IEEE NaN quieting, and output modifiers. Loose _gfx1010
@@ -137,22 +140,25 @@ int rj_arith_v_interp_p2_f32_w64_gfx1010(uint64_t flags, uint64_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          const uint32_t *const *c);
+// Gfx1030 P1/P2 report fused-arithmetic causes of active lanes in
+// bit_exact_strict_with_fp_status, which requires status storage. CLAMP,
+// encoded OMOD and MODE.DX10_CLAMP suppress causes.
 int rj_arith_v_interp_p1_f32_w32_gfx1030(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
-                                         const uint32_t *const *c);
+                                         const uint32_t *const *c, uint32_t *trapsts);
 int rj_arith_v_interp_p1_f32_w64_gfx1030(uint64_t flags, uint64_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
-                                         const uint32_t *const *c);
+                                         const uint32_t *const *c, uint32_t *trapsts);
 int rj_arith_v_interp_p2_f32_w32_gfx1030(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
-                                         const uint32_t *const *c);
+                                         const uint32_t *const *c, uint32_t *trapsts);
 int rj_arith_v_interp_p2_f32_w64_gfx1030(uint64_t flags, uint64_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
-                                         const uint32_t *const *c);
+                                         const uint32_t *const *c, uint32_t *trapsts);
 int rj_arith_v_interp_p1ll_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
@@ -258,14 +264,13 @@ int rj_arith_v_interp_p2_rtz_f16_f32_w64(uint64_t flags, uint64_t exec_mask,
 // input/output flushing applies to all inputs/final results. IEEE mode and guest rounding flags are
 // accepted; loose arithmetic uses host rounding rather than implementing guest-directed rounding.
 // Exact modes use the exact MUL backend for guest rounding, tininess, and OMOD after applying
-// MULLIT source predicates. FP status is still omitted. APIs without _gfx12 use RDNA3 TRAPSTS,
-// _gfx12 uses EXCP_FLAG_USER; loose calls skip FP-status output, exact FP status reporting in
-// bit_exact_strict_with_fp_status is unsupported. Supports all A/B/C ABS/NEG, OMOD and CLAMP
-// modifiers. DPP8/DPP16 permute A before source modifiers. B and C retain their lanes; inactive or
-// DPP-filtered destinations remain unchanged. Host nearest-even rounding with denormals enabled is
-// required; exception flags may change. NaN payloads are unspecified. Loose may differ in
-// intermediate flushing and signed zero under OMOD; exact modes retain the hardware-matching
-// intermediate flush ordering.
+// MULLIT source predicates; the gfx1100 and gfx1201 captures match this model. In strict status
+// mode the unsuffixed entry preserves TRAPSTS and _gfx12 preserves EXCP_FLAG_USER. Supports all
+// A/B/C ABS/NEG, OMOD and CLAMP modifiers. DPP8/DPP16 permute A before source modifiers. B and C
+// retain their lanes; inactive or DPP-filtered destinations remain unchanged. Host nearest-even
+// rounding with denormals enabled is required; exception flags may change. NaN payloads are
+// unspecified. Loose may differ in intermediate flushing and signed zero under OMOD; exact modes
+// retain the hardware-matching intermediate flush ordering.
 int rj_arith_v_mullit_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, const uint32_t *const *c,
@@ -379,7 +384,9 @@ int rj_arith_v_cubema_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, const uint32_t *const *c);
 
-// Inherited older RDNA model; qualification for the strict bit-exact modes is unavailable.
+// Plain gfx10 MULLIT preserves status, including when the product rounds or overflows.
+// gfx1010, gfx1030 and gfx1036 use the pre-GFX12 model; gfx115x uses the gfx1100 proxy.
+// DPP descriptors on these suffixed ABI entries retain the inherited loose policy.
 int rj_arith_v_mullit_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, const uint32_t *const *c,

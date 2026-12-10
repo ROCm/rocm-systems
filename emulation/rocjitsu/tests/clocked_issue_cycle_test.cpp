@@ -10,11 +10,13 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cu/instruction_timing.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
+#include "rocjitsu/vm/plugins/memory_access_observation.h"
 #include "util/statistics.h"
 
 #include <gtest/gtest.h>
@@ -49,10 +51,12 @@ constexpr uint32_t kVgprs = 256;
 
 /// Initialize the two-slot CU in @p cu over @p memory.
 void make_cu(std::unique_ptr<ComputeUnitCore> &cu, GpuMemory &memory, L2Cache &l2,
-             rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna4) {
+             rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna4,
+             MemoryWaitDiagnostics wait_diagnostics = MemoryWaitDiagnostics::Warn) {
   l2.set_backing_memory(&memory);
   ComputeUnitCore::Config config{};
   config.arch = arch;
+  config.memory_wait_diagnostics = wait_diagnostics;
   config.num_wf_slots = kSlots;
   config.sgprs_per_wf = kSgprs;
   config.vgprs_per_wf = kVgprs;
@@ -470,6 +474,8 @@ TEST(ClockedIssueCycleReservationTest, ReservationHandlerSeesEachReservedSlot) {
 constexpr std::array<uint32_t, 3> kFlatLoadV2 = {0xEC05007Cu, 0x00000002u, 0x00000000u};
 constexpr uint64_t kSharedAperture = uint64_t{1} << 40;
 constexpr uint64_t kGlobalData = 0x20000;
+constexpr uint32_t kLdsBase = 0x400;
+constexpr uint32_t kLanes = 32;
 
 /// Identity translation whose data accesses at or above kGlobalData end in
 /// @c data_outcome.
@@ -864,6 +870,176 @@ TEST_F(ClockedIssueCycleTest, TranslatesASpeculativeHighHalfPc) {
   EXPECT_EQ(waves[0]->vm_instruction_pc(), waves[0]->vm_instruction_pc(waves[0]->pc));
   waves[0]->set_drm_shader_addresses(false);
   EXPECT_EQ(waves[0]->vm_instruction_pc(kRaw), kRaw);
+}
+
+/// What a RoutedMemoryListener saw of each routed access.
+struct RoutedAccess {
+  MemoryRoute route = MemoryRoute::UNKNOWN;
+  uint32_t wave = 0;
+  bool is_load = false;
+  bool normalized_to_local = false;
+  uint64_t request_lane_mask = 0;
+  uint64_t flat_local_lane_mask = 0;
+  uint64_t flat_local_oob_lane_mask = 0;
+  std::vector<uint64_t> addresses;
+  std::vector<uint64_t> pre_routing_addresses;
+};
+
+class RecordingListener final : public ComputeUnitCore::RoutedMemoryListener {
+public:
+  void memory_routed(const MemoryAccessObservation &access, const Instruction & /*inst*/,
+                     const Wavefront & /*wf*/) override {
+    seen.push_back({
+        .route = access.route,
+        .wave = access.wavefront_id,
+        .is_load = access.is_load,
+        .normalized_to_local = access.normalized_to_local,
+        .request_lane_mask = access.request_lane_mask,
+        .flat_local_lane_mask = access.flat_local_lane_mask,
+        .flat_local_oob_lane_mask = access.flat_local_oob_lane_mask,
+        .addresses = {access.addresses.begin(), access.addresses.end()},
+        .pre_routing_addresses = {access.pre_routing_addresses.begin(),
+                                  access.pre_routing_addresses.end()},
+    });
+  }
+  std::vector<RoutedAccess> seen;
+};
+
+/// Run a FLAT load of @p address + 4 * lane from every lane, with @p listener
+/// set, until its wait counter drains; @p loaded receives each lane's v2.
+/// Global memory at kGlobalData holds 0x100 + lane, and the wave's 128-byte
+/// LDS allocation at kLdsBase holds 0x200 + lane.
+void run_flat_load(uint64_t address, RecordingListener *listener,
+                   std::array<uint32_t, kLanes> &loaded) {
+  GpuMemory memory{"routed_memory"};
+  L2Cache l2{"routed_l2"};
+  std::unique_ptr<ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2));
+  cu->set_routed_memory_listener(listener);
+  cu->set_apertures(kSharedAperture, kSharedAperture + 0xffffffff, 0, 0);
+  for (size_t i = 0; i < kFlatLoadV2.size(); ++i) {
+    memory.write32(kProgram + i * 4, kFlatLoadV2[i]);
+  }
+  for (size_t i = 0; i < 4; ++i) {
+    memory.write32(kProgram + (kFlatLoadV2.size() + i) * 4, kEndpgm);
+  }
+  for (uint32_t lane = 0; lane < kLanes; ++lane) {
+    memory.write32(kGlobalData + lane * 4, 0x100 + lane);
+  }
+  Wavefront *wave = cu->dispatch_wf(/*wg_id=*/0, kProgram, kSgprs, kVgprs);
+  ASSERT_NE(wave, nullptr);
+  wave->set_lds_base(kLdsBase);
+  wave->set_lds_size(kLanes * 4);
+  for (uint32_t lane = 0; lane < kLanes; ++lane) {
+    cu->lds().write32(kLdsBase + lane * 4, 0x200 + lane);
+  }
+  wave->set_exec(0xffffffffu);
+  for (uint32_t lane = 0; lane < kLanes; ++lane) {
+    cu->write_vgpr(wave->vgpr_alloc().base + 0, lane, static_cast<uint32_t>(address + lane * 4));
+    cu->write_vgpr(wave->vgpr_alloc().base + 1, lane, static_cast<uint32_t>(address >> 32));
+    cu->write_vgpr(wave->vgpr_alloc().base + 2, lane, 0xdeadbeefu);
+  }
+  EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
+  for (unsigned cycle = 0; cycle < 64 && !wave->wait_counters().empty(); ++cycle) {
+    cu->run_issue_cycle(0);
+  }
+  ASSERT_TRUE(wave->wait_counters().empty());
+  for (uint32_t lane = 0; lane < kLanes; ++lane) {
+    loaded[lane] = cu->read_vgpr(wave->vgpr_alloc().base + 2, lane);
+  }
+  wave->halt();
+}
+
+TEST(ClockedRoutedMemoryTest, ListenerSeesAGlobalAccessWithItsLaneAddresses) {
+  RecordingListener listener;
+  std::array<uint32_t, kLanes> loaded{};
+  ASSERT_NO_FATAL_FAILURE(run_flat_load(kGlobalData, &listener, loaded));
+  ASSERT_EQ(listener.seen.size(), 1u);
+  const RoutedAccess &access = listener.seen[0];
+  EXPECT_EQ(access.route, MemoryRoute::GLOBAL);
+  EXPECT_EQ(access.wave, 0u);
+  EXPECT_TRUE(access.is_load);
+  EXPECT_FALSE(access.normalized_to_local);
+  EXPECT_EQ(access.request_lane_mask, 0xffffffffu);
+  ASSERT_EQ(access.addresses.size(), kLanes);
+  for (uint32_t lane = 0; lane < kLanes; ++lane) {
+    EXPECT_EQ(access.addresses[lane], kGlobalData + lane * 4) << "lane " << lane;
+    EXPECT_EQ(loaded[lane], 0x100 + lane) << "lane " << lane;
+  }
+  EXPECT_TRUE(access.pre_routing_addresses.empty());
+}
+
+TEST(ClockedRoutedMemoryTest, ListenerSeesASharedApertureAccessAsLds) {
+  // The listener runs after the FLAT rewrite: it sees the LDS route, and
+  // each lane's LDS address, with the aperture addresses it came from.
+  RecordingListener listener;
+  std::array<uint32_t, kLanes> loaded{};
+  ASSERT_NO_FATAL_FAILURE(run_flat_load(kSharedAperture, &listener, loaded));
+  ASSERT_EQ(listener.seen.size(), 1u);
+  const RoutedAccess &access = listener.seen[0];
+  EXPECT_EQ(access.route, MemoryRoute::LOCAL);
+  EXPECT_TRUE(access.normalized_to_local);
+  EXPECT_EQ(access.flat_local_lane_mask, 0xffffffffu);
+  EXPECT_EQ(access.flat_local_oob_lane_mask, 0u);
+  ASSERT_EQ(access.addresses.size(), kLanes);
+  ASSERT_EQ(access.pre_routing_addresses.size(), kLanes);
+  for (uint32_t lane = 0; lane < kLanes; ++lane) {
+    EXPECT_EQ(access.addresses[lane], kLdsBase + lane * 4) << "lane " << lane;
+    EXPECT_EQ(access.pre_routing_addresses[lane], kSharedAperture + lane * 4) << "lane " << lane;
+    EXPECT_EQ(loaded[lane], 0x200 + lane) << "lane " << lane;
+  }
+}
+
+TEST(ClockedRoutedMemoryTest, ListenerLeavesAnOrderedCountInBounds) {
+  // ds_ordered_count v2, v1 offset1:3 gds (gfx1030): add v1 to the counter, release, done.
+  constexpr std::array<uint32_t, 2> kOrderedCountV2 = {0xD8FE0300u, 0x02000001u};
+  for (auto wait_diagnostics : {MemoryWaitDiagnostics::Off, MemoryWaitDiagnostics::Warn}) {
+    SCOPED_TRACE(wait_diagnostics == MemoryWaitDiagnostics::Off ? "wait checks off"
+                                                                : "wait checks on");
+    GpuMemory memory{"ordered_memory"};
+    L2Cache l2{"ordered_l2"};
+    std::unique_ptr<ComputeUnitCore> cu;
+    ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2, rocjitsu::IsaFamily::Rdna2, wait_diagnostics));
+    RecordingListener listener;
+    cu->set_routed_memory_listener(&listener);
+    for (size_t i = 0; i < kOrderedCountV2.size(); ++i) {
+      memory.write32(kProgram + i * 4, kOrderedCountV2[i]);
+    }
+    for (size_t i = 0; i < 4; ++i) {
+      memory.write32(kProgram + (kOrderedCountV2.size() + i) * 4, kEndpgm);
+    }
+    Wavefront *wave = cu->dispatch_wf(/*wg_id=*/0, kProgram, kSgprs, kVgprs, kLanes);
+    ASSERT_NE(wave, nullptr);
+    // M0's low bits name the ordered wave (0), not a GDS allocation. Read as
+    // one, they would put every lane out of range and raise MEM_VIOL. The
+    // listener, and wait checks on their own, make the CU check GDS ranges.
+    wave->set_mode_raw(wave->mode_raw() | Wavefront::kRdna2MemoryViolationEnable);
+    wave->set_m0(0);
+    wave->set_exec(0xffffffffu);
+    for (uint32_t lane = 0; lane < kLanes; ++lane) {
+      cu->write_vgpr(wave->vgpr_alloc().base + 1, lane, 5);
+      cu->write_vgpr(wave->vgpr_alloc().base + 2, lane, 0xdeadbeefu);
+    }
+    EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
+    for (unsigned cycle = 0; cycle < 64 && !wave->wait_counters().empty(); ++cycle) {
+      cu->run_issue_cycle(0);
+    }
+    EXPECT_TRUE(wave->wait_counters().empty());
+    EXPECT_EQ(wave->trapsts() & (1u << 8), 0u) << "TRAPSTS.MEM_VIOL";
+    ASSERT_EQ(listener.seen.size(), 1u);
+    EXPECT_EQ(listener.seen[0].route, MemoryRoute::LOCAL);
+    // The counter starts at zero.
+    EXPECT_EQ(cu->read_vgpr(wave->vgpr_alloc().base + 2, 0), 0u);
+    wave->halt();
+  }
+}
+
+TEST(ClockedRoutedMemoryTest, NoListenerRoutesAsBefore) {
+  std::array<uint32_t, kLanes> loaded{};
+  ASSERT_NO_FATAL_FAILURE(run_flat_load(kGlobalData, nullptr, loaded));
+  for (uint32_t lane = 0; lane < kLanes; ++lane) {
+    EXPECT_EQ(loaded[lane], 0x100 + lane) << "lane " << lane;
+  }
 }
 
 } // namespace

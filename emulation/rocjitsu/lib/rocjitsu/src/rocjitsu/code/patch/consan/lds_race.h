@@ -32,7 +32,11 @@ struct NativeLdsAccess {
   bool scaled_vector_offset = false;
   int32_t immediate_bytes = 0;
   uint32_t guest_size = 8;
-  // Byte count set by decoding; zero is unspecified and cannot qualify a site.
+  uint16_t tensor_d0 = 0;
+  uint16_t tensor_d1 = 0;
+  uint16_t tensor_d2 = 0;
+  uint16_t tensor_d3 = 0;
+  // Decoded width in bytes. Tensor DMA uses zero for descriptor-derived record widths.
   uint32_t width = 0;
   LdsRangeRecipe lds_ranges{};
   AccessOrigin origin = AccessOrigin::Native;

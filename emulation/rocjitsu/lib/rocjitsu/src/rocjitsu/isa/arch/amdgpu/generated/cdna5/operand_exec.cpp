@@ -398,8 +398,7 @@ amdgpu::ConstVgprStorage Operand::vgpr_storage_exec(const amdgpu::Wavefront &wf)
   if (auto off = resolved_vgpr_offset_exec(wf)) {
     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, vgpr_msb_role());
     const auto &cu = amdgpu::OperandExecutionAccess::raw_compute_unit(wf.cu());
-    return {reinterpret_cast<const uint32_t *>(cu.raw_vgpr_data(wf.vgpr_alloc().base + voff)),
-            cu.vgpr_storage_lane_count()};
+    return cu.readable_vgpr_storage(wf.vgpr_alloc().base + voff);
   }
   return {};
 }
@@ -420,10 +419,7 @@ amdgpu::ConstVgprStoragePair64 Operand::vgpr_storage64_exec(const amdgpu::Wavefr
     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, vgpr_msb_role());
     uint32_t reg = wf.vgpr_alloc().base + voff;
     const auto &cu = amdgpu::OperandExecutionAccess::raw_compute_unit(wf.cu());
-    return {
-        {reinterpret_cast<const uint32_t *>(cu.raw_vgpr_data(reg)), cu.vgpr_storage_lane_count()},
-        {reinterpret_cast<const uint32_t *>(cu.raw_vgpr_data(reg + 1)),
-         cu.vgpr_storage_lane_count()}};
+    return {cu.readable_vgpr_storage(reg), cu.readable_vgpr_storage(reg + 1)};
   }
   return {};
 }

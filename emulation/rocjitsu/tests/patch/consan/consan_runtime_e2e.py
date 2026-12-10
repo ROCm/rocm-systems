@@ -63,12 +63,51 @@ WORKGROUP_SELECTION = {
     'grouped_sample_empty': (4, 1),
 }
 
+# Materialize every tile in issue order before selecting an element and iteration.
+# Each entry is an LDS byte offset, or None for a masked scatter source.
+TENSOR_TILES = {
+    'tensor_load_b32_rank2': [[4 * (2 * y + x) for y in range(2) for x in range(2)]],
+    'tensor_store_b32_rank2': [
+        [4 * (2 * y + x) if x == 0 else None for y in range(2) for x in range(2)]
+    ],
+    'tensor_load_b32_padding': [[4 * (3 * y + x) for y in range(2) for x in range(2)]],
+    'tensor_load_b32_gather': [[4 * slot for slot in range(3)]],
+    'tensor_store_b32_scatter': [
+        [
+            4 * slot if row < 2 else None
+            for slot, row in enumerate((1, 1, 3, 3, 3, 3, 3, 0x10001))
+        ]
+    ],
+    'tensor_load_b32_iterate': [
+        [4 * (4 * iteration + z) for z in range(2)] for iteration in range(2)
+    ],
+    'tensor_store_b32_iterate': [
+        [4 * (4 * iteration + z) if z == 0 else None for z in range(2)]
+        for iteration in range(2)
+    ],
+    'tensor_load_b32_iterate_alias': [[4 * z for z in range(2)] for _ in range(2)],
+}
+
 CASES = (
     *(
         f'{prefix}_{case}'
         for prefix in ('direct_lds', 'async_to_lds', 'async_from_lds')
         for case in ('correct', 'racy', 'overlap', 'adjacent')
     ),
+    'tensor_load_b8_overlap',
+    'tensor_load_b16_overlap',
+    'tensor_load_b32_overlap',
+    'tensor_load_b32_two_writers',
+    'tensor_load_b64_adjacent',
+    'tensor_load_multi',
+    'tensor_load_cell',
+    *TENSOR_TILES,
+    'tensor_load_b32_extent',
+    'tensor_store_b8_readread',
+    'tensor_store_b16_overlap',
+    'tensor_store_b32_mixed',
+    'tensor_store_b32_masked',
+    'tensor_store_b64_adjacent',
     'async_to_lds_bounds',
     'async_from_lds_readread',
     *CELL_CASES,
@@ -345,6 +384,7 @@ class Driver:
         binaries = [args.prepare, args.runner, args.inspect, args.plugin]
         fixture_name = {
             **{case: config[0] for case, config in CELL_CASES.items()},
+            'tensor_load_cell': 'tensor_load_multi',
             'repeat': 'disjoint',
             'repeat_race': 'race',
             'barrier_site_none': 'barrier',
@@ -481,7 +521,7 @@ class Driver:
         )
         mode = 'synchronized' if synchronized else ('defined' if defined else 'observe')
         wide = fixture_name.startswith('wide_')
-        if fixture_name.startswith('transpose_'):
+        if fixture_name.startswith(('transpose_', 'tensor_')):
             mode = fixture_name
         if fixture_name.startswith('uniform_b'):
             mode = (
@@ -545,6 +585,7 @@ class Driver:
             or fixture_name.startswith(
                 (
                     'transpose_',
+                    'tensor_',
                     'atomic_',
                     'flat_',
                     'uniform_',
@@ -615,6 +656,14 @@ class Driver:
                 if positive
                 else ['--sampling-preset=high']
             )
+        elif args.case == 'tensor_load_b32_extent':
+            command.extend(['--cell-stride=4', '--cell-offset=2'])
+        elif args.case in ('tensor_store_b8_readread', 'tensor_store_b16_overlap'):
+            # Keep the DMA and its peer (136/137) while excluding the wider
+            # initialization store starting at 128 from the pair count.
+            command.extend(['--cell-stride=4', '--cell-offset=2'])
+        elif args.case == 'tensor_load_cell':
+            command.extend(['--cell-stride=2', '--cell-offset=1'])
         elif args.case in CELL_CASES:
             _, stride, offset = CELL_CASES[args.case]
             command.extend([f'--cell-stride={stride}', f'--cell-offset={offset}'])
@@ -656,6 +705,33 @@ class Driver:
                 issue = struct.pack('<III', *words)
                 assert guest_image.count(issue + wait) == 1
                 assert prepared_image.count(issue) == 1
+        if fixture_name.startswith('tensor_'):
+            store = fixture_name.startswith('tensor_store_')
+            groups = 0x7C7C0800  # null D2 and D3
+            if fixture_name.endswith(('_gather', '_scatter', '_iterate')):
+                groups = 0x14100800  # s[16:19], s[20:23]
+            elif fixture_name.endswith('_iterate_alias'):
+                groups = 0x10100800  # same SGPR tuple for both optional groups
+            issue = struct.pack(
+                '<III', 0xD0714001 if store else 0xD0710001, 0x7C000000, groups
+            )
+            wait = struct.pack('<I', 0xBFCB0000)
+            guest = original.read_bytes()
+            prepared = (artifact / 'prepared.hsaco').read_bytes()
+            continuation = struct.pack('<I', 0x9807806A)  # s_cselect_b32 s7, vcc_lo, 0
+            if store:
+                # Check pristine guest bytes: callable spills can add their own DS drains.
+                producer = struct.pack('<II', 0xDB7C0000, 0x00000802)  # ds_store_b128
+                ready = struct.pack('<I', 0xBFC60000)  # s_wait_dscnt 0
+                assert guest.count(producer + ready) == 1
+                assert guest.index(producer + ready) < guest.index(issue)
+            assert guest.count(issue + continuation + wait) == 1
+            assert prepared.count(issue) == prepared.count(wait) == 1
+            # The trampoline resumes the scalar instruction before the original wait.
+            branch = prepared.index(issue) + len(issue)
+            displacement, opcode = struct.unpack_from('<hH', prepared, branch)
+            assert opcode == 0xBFA0
+            assert branch + 4 + 4 * displacement == prepared.index(continuation + wait)
         capture = self.directory / 'capture.bin'
         environment = self.environment | {
             'HSA_TOOLS_LIB': str(args.plugin),
@@ -1104,7 +1180,120 @@ class Driver:
             ) == sorted(expected)
             assert all(r['phase'] == int(ordered and wave) for r in row['records'])
 
+    def assert_tensor_observations(self, decoded, fixture):
+        (execution,) = decoded['executions']
+        writer, peer = execution['rows']
+        multi = fixture == 'tensor_load_multi'
+        width = 4 if multi else int(fixture.split('_')[2][1:]) // 8
+        store = fixture.startswith('tensor_store_')
+        mixed = fixture.endswith('_mixed')
+        masked = fixture.endswith('_masked')
+        tiles = TENSOR_TILES.get(fixture)
+        base = 136 if store and tiles is None else 128
+        # In these fixtures an LDS initialization precedes the DMA.
+        site = int(multi or store or tiles is not None)
+        assert (decoded['sites'][site]['access'], decoded['sites'][site]['width']) == (
+            1 if store else 2,
+            0,
+        )
+        if fixture == 'tensor_load_b32_extent':
+            # Cell filtering excludes every ordinary access. The tensor extent
+            # qualification still reaches the row-level replay diagnostic.
+            assert all(
+                not row['records'] and row['loss'] == 0 for row in (writer, peer)
+            )
+            return
+        if fixture == 'tensor_load_b32_two_writers':
+            assert len(decoded['sites']) == 1
+            for base, row in zip((128, 132), (writer, peer)):
+                records = row['records']
+                assert row['loss'] == 0
+                assert sum(r['mask'].bit_count() for r in records) == 32
+                assert len({r['offset'] for r in records}) == len(records)
+                assert all(
+                    (r['site'], r['width'], r['flags']) == (site, 4, 8)
+                    and base <= r['offset'] < base + 512
+                    and (r['offset'] - base) % 4 == 0
+                    for r in records
+                )
+            return
+        selected = {}
+        # First dispatch, workgroup X/wave/phase zero.
+        seed = 0x9E3779B9 ^ (site * 0x85EBCA6B)
+        count = 8 if multi else 32 if mixed else 1
+        for lane in range(32):
+            # Group samples by first requesting lane, the recorder's quota order.
+            value = ((seed ^ lane) * 0x9E3779B9) & 0xFFFFFFFF
+            value ^= value >> 16
+            if tiles:
+                iteration_hash = (value * 0x85EBCA6B + 0x9E3779B9) & 0xFFFFFFFF
+                tile = tiles[(iteration_hash * len(tiles)) >> 32]
+                offset = tile[(value * len(tile)) >> 32]
+            else:
+                index = (value * count) >> 32
+                offset = None if masked or (mixed and index != 0) else width * index
+            if offset is None:
+                continue
+            address = base + offset
+            if self.args.case == 'tensor_load_cell' and (address // 4) % 2 != 1:
+                continue
+            selected[address] = selected.get(address, 0) | (1 << lane)
+        quota = self.args.address_groups_per_site or 4
+        records = [r for r in writer['records'] if r['site'] == site]
+        assert [(r['offset'], r['mask']) for r in records] == list(selected.items())[
+            :quota
+        ]
+        assert all(r['width'] == width and r['flags'] == 8 for r in records)
+        assert writer['loss'] == int(len(selected) > quota)
+        assert not any(r['site'] == site for r in peer['records'])
+        if tiles:
+            # Check both 16-byte initialization and readback groups on the issuing
+            # wave, and the disjoint single-byte peer beyond the eight-word tile.
+            assert [
+                (r['site'], r['offset'], r['width'], r['mask'])
+                for r in writer['records']
+                if r['site'] != site
+            ] == [
+                (ordinary, base + 16 * lane, 16, 1 << lane)
+                for ordinary in (0, 2)
+                for lane in range(2)
+            ]
+            assert [
+                (r['site'], r['offset'], r['width'], r['mask']) for r in peer['records']
+            ] == [(3, base + 32, 1, 1 << 29)]
+            return
+        if store:
+            peer_site = site + 1
+            assert decoded['sites'][peer_site]['access'] == (
+                1 if fixture.endswith('_readread') else 2
+            )
+            assert all(r['site'] == peer_site for r in peer['records'])
+            filtered = fixture.endswith(('_readread', '_overlap'))
+            assert [
+                (r['offset'], r['width'], r['mask'])
+                for r in writer['records']
+                if r['site'] != site
+            ] == ([] if filtered else [(128, 16, 1)])
+            peer_address = base + (
+                0
+                if fixture.endswith('_readread')
+                else 1 if fixture.endswith('_overlap') else 8
+            )
+        else:
+            peer_address = base + (
+                32 if multi else width - int(fixture.endswith('_overlap'))
+            )
+        expected_peer = (
+            [] if self.args.case == 'tensor_load_cell' else [(peer_address, 1, 1 << 29)]
+        )
+        assert [
+            (r['offset'], r['width'], r['mask']) for r in peer['records']
+        ] == expected_peer
+
     def assert_observations(self, decoded, fixture):
+        if fixture.startswith('tensor_'):
+            self.assert_tensor_observations(decoded, fixture)
+            return
         if fixture.startswith(('direct_lds_', 'async_to_lds_', 'async_from_lds_')):
             self.assert_transfer_observations(decoded, fixture)
             return
@@ -1712,7 +1901,14 @@ def parse_target_arguments(parser, argv=None):
     if (args.address_groups_per_site or 4) > args.wave_size:
         parser.error('--address-groups-per-site must not exceed --wave-size')
     two_waves = args.case.startswith(
-        ('atomic_', 'flat_', 'direct_lds_', 'async_to_lds_', 'async_from_lds_')
+        (
+            'atomic_',
+            'flat_',
+            'direct_lds_',
+            'async_to_lds_',
+            'async_from_lds_',
+            'tensor_',
+        )
     )
     if args.threads is None:
         args.threads = 2 * args.wave_size if two_waves else 64
