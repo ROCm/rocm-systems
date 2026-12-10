@@ -14,10 +14,8 @@
 #include "rocjitsu/isa/target_provider.h"
 #include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
-#include "scoped_fp_environment.h"
 
 #include <array>
-#include <cfenv>
 #include <span>
 
 namespace {
@@ -290,7 +288,6 @@ TEST(Gfx1250ExecutionTest, ArchitectureDecoderVectorScalarSourceFailureRejectsMe
 
 // Selected IEEE BF16-add boundaries; packed halves have independent results.
 TEST(FpModePolicyTest, PackedBf16Addition) {
-  rocjitsu::ScopedDefaultFpEnvironment environment;
   struct Case {
     uint32_t a, b, expected;
   };
