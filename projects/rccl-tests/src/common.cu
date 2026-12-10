@@ -1293,7 +1293,7 @@ static testResult_t allocLayoutGpu(ncclComm_t comm, void** sendbuff, void** recv
     (void)recvReg;
 #endif
   }
-  // One line per GPU of the main thread only, so a large job does not repeat it on every rank.
+  // Main thread only, one line per GPU it allocates, so a large job does not repeat it on every rank.
   if (is_main_thread) {
     printf("# buffer_layout_backing ranges %zu gpu_segments %zu host_segments %zu last_segment %s "
            "registered_ranges %zu\n", backing.ranges, backing.gpuSegs, backing.hostSegs,

@@ -206,6 +206,10 @@ def test_BufferLayoutAllGatherReportsLargerRange(tmp_path):
         doc = json.load(f)
     assert find_key(doc, "mapped_bytes") == mapped
     assert find_key(doc, "segment_bytes") == segment
+    # This run has one size, so its one line must name the 2 MiB recv range, not the 1 MiB send range.
+    lines = layout_lines(out)
+    assert len(lines) == 1
+    assert re.search(r"mapped_bytes %d .*segment_bytes %d .*message_bytes %d$" % (mapped, segment, msg), lines[0])
 
 
 # The override stands in for the node's memory, so the sweep's host segments exceed it without large buffers; a
@@ -217,13 +221,23 @@ def test_BufferLayoutElasticMemoryBudget():
     if no_host_vmm in out:
         pytest.skip("HIP without host VMM")
     assert rc != 0
-    assert "bytes of pinned host memory" in out
-    assert "use a larger -f or a smaller -e" in out
+    need = re.search(r"needs (\d+) bytes of pinned host memory per GPU", out)
+    assert need, out
     # The same sweep fits in the node's real memory.
     rc, out = run(args)
     print(out)
     assert rc == 0
-    assert "bytes of pinned host memory" not in out
+    if ngpus < 2:
+        return
+    # Memory for one and a half GPUs' segments: one GPU fits, two do not, so the per-node GPU count is applied.
+    env = dict(layout_env, RCCL_TESTS_LAYOUT_HOST_MEM_BYTES=str(int(need.group(1)) * 3 // 2))
+    rc, out = run(args, env=env)
+    print(out)
+    assert rc == 0
+    rc, out = run(["-g", "2"] + args[2:], env=env)
+    print(out)
+    assert rc != 0
+    assert "(2 GPUs on this node)" in out
 
 
 # Ids avoid "host" and "fine": Jenkins deselects them with -k "not host and not fine".
