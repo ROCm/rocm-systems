@@ -1,4 +1,4 @@
-name: build-test-hipfile
+name: "hipFile build and test"
 run-name: Build, test, and analyze hipFile
 
 env:
@@ -18,8 +18,8 @@ env:
     }}
   AIS_PKG_TYPE: ${{ inputs.platform == 'ubuntu' && 'DEB' || 'RPM' }}
   AIS_INPUT_ROCM_VERSION: ${{ inputs.rocm_version }}
-  # Code coverage report only vetted to work for amdclang++ on Ubuntu
-  AIS_USE_CODE_COVERAGE: ${{ inputs.cxx_compiler == 'amdclang++' && inputs.platform == 'ubuntu' && inputs.generate_coverage }}
+  # Collect coverage on the Ubuntu ROCm nightly build with amdclang++.
+  AIS_USE_CODE_COVERAGE: ${{ inputs.rocm_version == 'nightly' && inputs.cxx_compiler == 'amdclang++' && inputs.platform == 'ubuntu' && inputs.generate_coverage }}
   AIS_HIP_ARCHITECTURES: gfx950;gfx1201;gfx1200;gfx1101;gfx1100;gfx1030;gfx942;gfx90a;gfx908
 
 on:
@@ -85,7 +85,7 @@ jobs:
       ais_hipfile_pkg_dev_filename: ${{ steps.pkg-metadata.outputs.AIS_HIPFILE_PKG_DEV_FILENAME }}
       ais_hipfile_pkg_filename: ${{ steps.pkg-metadata.outputs.AIS_HIPFILE_PKG_FILENAME }}
       ais_hipfile_pkg_version: ${{ steps.pkg-metadata.outputs.AIS_HIPFILE_PKG_VERSION }}
-    runs-on: [ubuntu-24.04]
+    runs-on: [ubuntu-26.04]
     steps:
       - name: Set early AIS CI environment variables
         # ROCm Build Environment Args
@@ -113,6 +113,7 @@ jobs:
           sparse-checkout: |
             projects/hipfile
             .github/workflows
+          persist-credentials: false
       - name: Authenticating to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -160,16 +161,18 @@ jobs:
               # Embed compiler+standard in the package release so the per-combo
               # artifacts (named after the package filename) stay unique.
               _AIS_CXX_TAG="${_AIS_SAFE_COMPILER_NAME}.cxx${_AIS_INPUT_CXX_STANDARD}"
-              export CPACK_DEBIAN_PACKAGE_RELEASE="${JOB_DESIGNATOR}${SLES_BUILD_ID_PREFIX}${BUILD_ID}.${_AIS_CXX_TAG}~$(source /etc/os-release && echo ${VERSION_ID})"
+              # /etc/os-release only exists in the container, so shellcheck cannot follow it.
+              # shellcheck source=/dev/null
+              _AIS_OS_VERSION_ID="$(source /etc/os-release && echo "${VERSION_ID}")"
+              export CPACK_DEBIAN_PACKAGE_RELEASE="${JOB_DESIGNATOR}${SLES_BUILD_ID_PREFIX}${BUILD_ID}.${_AIS_CXX_TAG}~${_AIS_OS_VERSION_ID}"
               export CPACK_RPM_PACKAGE_RELEASE="${JOB_DESIGNATOR}${SLES_BUILD_ID_PREFIX}${BUILD_ID}.${_AIS_CXX_TAG}"
               cmake \
                 -DCMAKE_BUILD_TYPE=Debug \
                 -DCMAKE_CXX_COMPILER="${_AIS_INPUT_CXX_COMPILER}" \
                 -DHIPFILE_CXX_STANDARD="${{ env.AIS_INPUT_CXX_STANDARD }}" \
-                -DCMAKE_CXX_FLAGS="-Werror" \
+                -DHIPFILE_WERROR=ON \
                 -DCMAKE_HIP_ARCHITECTURES="${{ env.AIS_HIP_ARCHITECTURES }}" \
                 -DCMAKE_HIP_PLATFORM=amd \
-                -DHIPFILE_BUILD_DOCS=ON \
                 -DHIPFILE_USE_CODE_COVERAGE=${{ env.AIS_USE_CODE_COVERAGE == 'true' && 'ON' || 'OFF' }} \
                 -DROCM_VERSION="${ROCM_VERSION}" \
                 -DHIPFILE_CAPABLE_DIR=/mnt/ais-fs \
@@ -209,7 +212,7 @@ jobs:
                 -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_CXX_COMPILER="${_AIS_INPUT_CXX_COMPILER}" \
                 -DHIPFILE_CXX_STANDARD="${{ env.AIS_INPUT_CXX_STANDARD }}" \
-                -DCMAKE_CXX_FLAGS="-Werror" \
+                -DHIPFILE_WERROR=ON \
                 -DCMAKE_HIP_ARCHITECTURES="${{ env.AIS_HIP_ARCHITECTURES }}" \
                 -DCMAKE_HIP_PLATFORM=amd \
                 -DROCM_VERSION="${ROCM_VERSION}" \
@@ -234,8 +237,10 @@ jobs:
             /bin/bash -c '
               ctest -V -L "unit" --parallel 8
             '
-      - name: Generate coverage summary (${{ inputs.cxx_compiler }})
+      - name: Generate coverage files (${{ inputs.cxx_compiler }})
+        id: generate_coverage
         if: ${{ env.AIS_USE_CODE_COVERAGE == 'true' }}
+        continue-on-error: true
         run: |
           docker exec \
             -t \
@@ -243,7 +248,17 @@ jobs:
             "${AIS_CONTAINER_NAME}" \
             /bin/bash -c '
               export PATH="/opt/rocm/llvm/bin:${PATH}"
-              ../../rocm-systems/projects/hipfile/util/llvm-coverage.sh
+              ../../rocm-systems/projects/hipfile/util/llvm-coverage.sh -b .
+            '
+      - name: Output coverage summary to CI (${{ inputs.cxx_compiler }})
+        if: ${{ steps.generate_coverage.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          docker exec \
+            -t \
+            -w /ais/build/hipfile \
+            "${AIS_CONTAINER_NAME}" \
+            /bin/bash -ec '
               printf "# Code Coverage\n"
               printf "\`\`\`\n"
               cat coverage-report.txt

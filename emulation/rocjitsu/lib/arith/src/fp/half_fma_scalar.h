@@ -21,7 +21,7 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 // Whether required FP status reporting is unsupported for this FP16 FMA policy.
 inline bool half_fma_reporting_unsupported(uint64_t flags, bool rdna3) {
   uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
-  return semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL &&
+  return semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
          (rdna3 || (flags & (RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
                              RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_ROUND_MASK)));
 }
@@ -79,8 +79,7 @@ inline uint16_t half_fma_clamp(uint16_t value) {
 // Adapted from rocjitsu shared/fp_mode.h: fma_f16 and finish_fma_f16.
 // Guest rounding, input/output denormals and architecture-specific NaN quieting.
 // A null status pointer skips reporting; otherwise OR into existing bits.
-// Reporting requires gfx12, nearest-even guest rounding, and preserved input/output denormals;
-// callers enforce this domain with half_fma_reporting_unsupported.
+// Each public entry qualifies its supported controls before enabling reporting.
 template <bool Rdna3 = false>
 inline uint16_t half_fma_value(uint16_t a, uint16_t b, uint16_t c, uint32_t instruction_flags,
                                uint64_t flags, uint32_t *exceptions = nullptr) {
@@ -159,18 +158,17 @@ inline uint16_t half_fma_value(uint16_t a, uint16_t b, uint16_t c, uint32_t inst
   if (report) {
     // FP16_OVFL changes the result, not overflow reporting. The round-to-odd
     // intermediate retains discarded information even across large exponent gaps.
-    uint16_t rounded = rounding ? half_fma_narrow(bits, false) : result;
-    uint16_t magnitude = rounded & 0x7fff;
-    if (magnitude == 0x7c00) {
-      *exceptions |= RJ_ARITH_EXCEPTION_OVERFLOW | (omod ? 0 : RJ_ARITH_EXCEPTION_INEXACT);
-    } else if (!omod) {
-      // Tininess is detected after significand rounding, before limiting the
-      // exponent (fp/rounding_status.h): the unbounded-exponent midpoint
-      // 2^-14 - 2^-26 is not tiny, the FP16 encoding midpoint 2^-14 - 2^-25 is.
-      *exceptions |= rounding_causes<true>(bits, rounded, rounding);
-    }
-    if ((omod == 1 || omod == 2) && magnitude < 0x7c00 && (magnitude >> 10) + omod >= 31) {
-      *exceptions |= RJ_ARITH_EXCEPTION_OVERFLOW;
+    if (!omod) {
+      // Unbounded-exponent rounding uses guest ROUND for both overflow and tininess.
+      // A nearest-even infinity can still be an inward-rounded maximum finite
+      // with INEXACT alone (for example -(65504 + 16) under upward rounding).
+      *exceptions |= rounding_causes<true>(bits, result, rounding);
+    } else {
+      const uint16_t rounded = rounding ? half_fma_narrow(bits, false) : result;
+      const uint16_t magnitude = rounded & 0x7fff;
+      if (magnitude == 0x7c00 || ((omod == 1 || omod == 2) && (magnitude >> 10) + omod >= 31)) {
+        *exceptions |= RJ_ARITH_EXCEPTION_OVERFLOW;
+      }
     }
   }
   if (saturate && (result & 0x7fff) == 0x7c00) {
@@ -178,6 +176,9 @@ inline uint16_t half_fma_value(uint16_t a, uint16_t b, uint16_t c, uint32_t inst
   }
   if (!omod && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
     if (half_fma_tiny(value, result, rounding)) {
+      if (report && value != 0.0) {
+        *exceptions |= RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT;
+      }
       result &= 0x8000;
     }
   }

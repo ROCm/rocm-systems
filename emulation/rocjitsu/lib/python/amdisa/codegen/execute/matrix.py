@@ -373,28 +373,26 @@ def gen_mfma(ctx: ExecuteContext) -> str:
             ]
         )
 
-    # On gfx942/gfx950 FP64 BLGP is a negate mask; gfx90a ignores it.
+    # On gfx942/gfx950 FP64 BLGP is a negate mask while gfx90a ignores it;
+    # on CDNA4 VOP3P-MAI, CBSZ encodes the 3-bit source ABS mask before NEG.
     if (
         arch in ('cdna2', 'cdna3', 'cdna4')
         and result_type == input_type == 'F64'
         and (M, N, K, B) in {(16, 16, 4, 1), (4, 4, 4, 4)}
     ):
         batch_suffix = f'_{B}b' if B > 1 else ''
-        api = f'rj_arith_v_mfma_f64_{M}x{N}x{K}{batch_suffix}_f64_w64'
-        controls = '0u' if arch == 'cdna2' else 'inst_.blgp'
+        target_suffix = '_gfx950' if arch == 'cdna4' else ''
+        api = f'rj_arith_v_mfma_f64_{M}x{N}x{K}{batch_suffix}_f64_w64{target_suffix}'
+        if arch == 'cdna2':
+            controls = '0u'
+        elif arch == 'cdna4':
+            controls = 'inst_.blgp | (uint64_t(inst_.cbsz) << 3)'
+        else:
+            controls = 'inst_.blgp'
         outputs = M * N * B // 32
-        L.append(
-            '  const bool compatibility = (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK)'
-        )
-        L.append('      == RJ_ARITH_SEMANTICS_COMPATIBILITY;')
-        L.append('  // Preserve legacy FP32 widening only in Compatibility.')
         L.append('  std::optional<uint64_t> inline_c;')
         L.append(f'  if (!{s2}.decoded_vgpr()) {{')
-        L.append('    inline_c = compatibility')
-        L.append(
-            '        ? std::bit_cast<uint64_t>(double(std::bit_cast<float>(const_acc)))'
-        )
-        L.append(f'        : amdgpu::RegisterAccess(wf).read_scalar64({s2});')
+        L.append(f'    inline_c = amdgpu::RegisterAccess(wf).read_scalar64({s2});')
         L.append('  }')
         L.append(
             f'  amdgpu::arith::exec_dense_fp_matrix<2, {outputs}, 64, {outputs}, false, true>('
@@ -458,21 +456,7 @@ def gen_mfma(ctx: ExecuteContext) -> str:
             )
             inputs, outputs = M * K * B // 256, M * M * B // 64
         if is_dense_i8_mfma:
-            if arch == 'cdna4' and B == 1:
-                L.append('  const uint64_t a_lanes = ~uint64_t{0};')
-                L.append('  const uint64_t b_lanes = ~uint64_t{0};')
-            else:
-                a_block = f', {M}' if arch == 'cdna2' else ''
-                L.append(
-                    '  const uint64_t a_lanes = inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {'
-                )
-                L.append(
-                    f'    return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid{a_block}); }});'
-                )
-                L.append(
-                    '  const uint64_t b_lanes = inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {'
-                )
-                L.append('    return amdgpu::permute_b_lane(lane, inst_.blgp); });')
+            L.append('  const auto broadcast = mfma_broadcast();')
         L.append(
             f'  amdgpu::arith::exec_dense_fp_matrix<{inputs}, {outputs}, {lanes}>('
         )
@@ -488,7 +472,11 @@ def gen_mfma(ctx: ExecuteContext) -> str:
         inline_acc = '!src2_off' if is_dense_iu8_wmma else f'!{s2}.decoded_vgpr()'
         L.append(
             f'      {inline_acc} ? std::optional<uint32_t>(const_acc) : std::nullopt'
-            + (', a_lanes, b_lanes);' if is_dense_i8_mfma else ');')
+            + (
+                ', amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));'
+                if is_dense_i8_mfma
+                else ');'
+            )
         )
         return '\n'.join(L)
 
@@ -526,7 +514,7 @@ def gen_mfma(ctx: ExecuteContext) -> str:
             api = f'rj_arith_v_mfma_f32_{M}x{N}x{K}{batch_suffix}_{input_type.lower()}_w64{target}'
         if arch == 'cdna4' and (
             input_type in _F8_FIXED
-            or input_type == 'XF32'
+            or input_type in ('F32', 'XF32')
             or input_type in ('F16', 'BF16')
             and (M, K, B) not in {(16, 32, 1), (32, 16, 1)}
         ):
@@ -535,37 +523,28 @@ def gen_mfma(ctx: ExecuteContext) -> str:
             '  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT)'
         )
         L.append('      | (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);')
-        L.append(
-            '  const uint64_t a_lanes = inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {'
-        )
-        a_block = f', {M}' if arch == 'cdna2' else ''
-        L.append(
-            f'    return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid{a_block}); }});'
-        )
-        L.append(
-            '  const uint64_t b_lanes = inst_.blgp == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {'
-        )
-        L.append('    return amdgpu::permute_b_lane(lane, inst_.blgp); });')
+        L.append('  const auto broadcast = mfma_broadcast();')
         L.append(
             f'  amdgpu::arith::exec_dense_fp_matrix<{M * K * B * in_bits // 2048}, {M * N * B // 64}, 64>('
         )
         flags = 'cu.arithmetic_flags()'
-        if arch == 'cdna2' and input_type == 'F32':
+        if arch in ('cdna2', 'cdna4') and input_type == 'F32':
             flags += ' | ((wf.fp_denorm_mode_f32() & 1u) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)'
             flags += ' | ((wf.fp_denorm_mode_f32() & 2u) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)'
-        # CDNA4 §7.1.2 specifies finite F32 overflow saturation. MI300's table
-        # also lists it, but gfx942 retains its existing floating-point behavior
-        # pending a physical mode-toggle measurement on that target.
-        # gfx942 also forwards the bit to enforce exact-model qualification;
-        # its approximate paths continue to ignore it.
+        # CDNA4 §7.1.2 specifies finite F32 overflow saturation, but MI350X
+        # wave2_3f captures ignore MODE.FP16_OVFL on F32 MFMA (e.g.
+        # v_mfma_f32_4x4x1_16b_f32: 0xdf800000 * 0xff000000 + 0xff7fffff ->
+        # 0x7f800000 under both FP16_OVFL=0 and 1). MI300's table also lists
+        # it; gfx942 retains its existing F32 behavior and forwards the bit on
+        # non-F32 forms to enforce exact-model qualification.
         if (arch == 'cdna3' and input_type != 'F32') or (
-            arch == 'cdna4' and input_type in ('F32', 'BF16')
+            arch == 'cdna4' and input_type == 'BF16'
         ):
             flags += ' | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0)'
         L.append(f'      wf, {api}, {flags}, controls,')
         L.append(f'      dst, {src0_base_expr}, {src1_base_expr}, s2,')
         L.append(
-            f'      !{s2}.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt, a_lanes, b_lanes);'
+            f'      !{s2}.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt, amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));'
         )
         return '\n'.join(L)
 
@@ -585,7 +564,7 @@ def gen_mfma(ctx: ExecuteContext) -> str:
         )
         L.append(f'  amdgpu::arith::exec_dense_fp_matrix<8, {M*M//64}, 64>(')
         L.append(
-            f'      wf, rj_arith_v_mfma_f32_{M}x{N}x{K}_f8f6f4_w64, cu.arithmetic_flags(), controls, dst, {src0_base_expr}, {src1_base_expr}, s2,'
+            f'      wf, rj_arith_v_mfma_f32_{M}x{N}x{K}_f8f6f4_w64, cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, {src0_base_expr}, {src1_base_expr}, s2,'
         )
         L.append(
             f'      !{s2}.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,'
@@ -671,10 +650,7 @@ def gen_mfma(ctx: ExecuteContext) -> str:
         factors = 2 if is_split_f32 else K // 8 if is_split_f8 else 8
         if result_type in ('F16', 'BF16'):
             bf16 = 'true' if result_type == 'BF16' else 'false'
-            L.append('  if (!src2_off &&')
-            L.append(
-                '      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {'
-            )
+            L.append('  if (!src2_off) {')
             L.append(
                 f'    const_acc = amdgpu::dot_packed16::inline_word<{bf16}>(const_acc, inst_.src2);'
             )
@@ -708,10 +684,10 @@ def gen_mfma(ctx: ExecuteContext) -> str:
             '      !src2_off ? std::optional<uint64_t>(const_acc) : std::nullopt);'
         )
     elif result_type == 'F64':
-        L.append('  throw util::UnimplementedInst(mnemonic());')
+        L.append(unimplemented)
     elif result_type == 'I32':
         if uses_rdna_wmma_arithmetic:
-            L.append('  throw util::UnimplementedInst(mnemonic());')
+            L.append(unimplemented)
             return '\n'.join(L)
 
         if uses_arith_sparse_integer:
@@ -775,8 +751,8 @@ def gen_mfma(ctx: ExecuteContext) -> str:
 
         if uses_gfx11_wmma_layout:
             # Supported replicated-halfwave forms return through gen_dense_wmma.
-            L.append('  throw util::UnimplementedInst(mnemonic());')
+            L.append(unimplemented)
             return '\n'.join(L)
-        L.append('  throw util::UnimplementedInst(mnemonic());')
+        L.append(unimplemented)
 
     return '\n'.join(L)

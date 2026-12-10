@@ -8,10 +8,10 @@
 
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
+#include "rocjitsu/vm/amdgpu/cu/gws_device.h"
+#include "rocjitsu/vm/amdgpu/cu/shader_engine.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
-#include "rocjitsu/vm/amdgpu/gws_device.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/shader_engine.h"
 #include "util/diagnostic.h"
 #include "util/result.h"
 
@@ -62,6 +62,14 @@ public:
 
   /// @brief Set typed child pointers after the builder populates children.
   void set_command_processor(CommandProcessor *cp) { cp_ = cp; }
+  void set_xcc_id(uint32_t id) {
+    for (const auto &child : children())
+      if (auto *cu = dynamic_cast<ComputeUnitCore *>(child.get()))
+        cu->set_xcc_id(id);
+    for (auto *se : shader_engines_)
+      for (auto *cu : se->compute_units())
+        cu->set_xcc_id(id);
+  }
   void set_l2_cache(L2Cache *l2);
   /// @brief Rebind to a device-local coherence domain before use.
   /// @details A null domain fails without changing registration.
@@ -115,7 +123,9 @@ public:
 
   /// @brief Set the execution plugin group on CP and all CUs (shared ownership).
   void set_plugin_group(std::shared_ptr<ExecutionPluginGroup> pg) {
-    cp_->set_plugin_group(pg);
+    if (cp_) {
+      cp_->set_plugin_group(pg);
+    }
     for (auto *se : shader_engines_) {
       se->set_plugin_group(pg);
     }

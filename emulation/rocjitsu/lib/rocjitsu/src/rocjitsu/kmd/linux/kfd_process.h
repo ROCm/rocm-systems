@@ -14,12 +14,14 @@
 #include "rocjitsu/kmd/linux/events.h"
 #include "rocjitsu/kmd/linux/kfd_topology.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
+#include "rocjitsu/vm/amdgpu/gpu_backing_range.h"
 #include "rocjitsu/vm/amdgpu/gpu_handles.h"
 #include "rocjitsu/vm/amdgpu/legacy_page_table.h"
 #include "rocjitsu/vm/amdgpu/mtype.h"
 #include "rocjitsu/vm/amdgpu/prt_residency.h"
 #include "rocjitsu/vm/amdgpu/raw_backing_write_gate.h"
 #include "rocjitsu/vm/amdgpu/vm_mutation_epoch.h"
+#include "simdojo/components/retained_memory_range.h"
 #include "util/distributed_shared_mutex.h"
 #include "util/intrusive_shared_ptr.h"
 #include "util/unique_handle.h"
@@ -27,6 +29,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -80,9 +83,12 @@ public:
     std::vector<DoorbellView> doorbell_views;
     /// @brief Stable driver-side alias used exclusively by the command processor.
     void *doorbell_monitor_page = nullptr;
+    size_t doorbell_monitor_size = 0;
+    /// Size established by the first successful client view, retained across unmaps.
     size_t doorbell_page_size = 0;
-    uint64_t next_doorbell_offset = 0;
-    std::vector<uint32_t> free_doorbell_offsets;
+    // Queue doorbell IDs are ten bits wide, regardless of host page size.
+    static constexpr size_t kDoorbellSlots = 1024;
+    std::bitset<kDoorbellSlots> doorbells;
     uint64_t scratch_backing_va = 0;
     uint64_t trap_tba_addr = 0;
     uint64_t trap_tma_addr = 0;
@@ -135,7 +141,7 @@ public:
     [[nodiscard]] std::byte *data() const { return static_cast<std::byte *>(mapping_); }
     [[nodiscard]] size_t size() const { return size_; }
     [[nodiscard]] uint32_t gpu_id() const { return gpu_id_; }
-    [[nodiscard]] uint64_t backing_id() const { return backing_id_; }
+    [[nodiscard]] uint64_t backing_id() const { return backing_identity_.id; }
     [[nodiscard]] bool controlled_peer_for_testing() const { return controlled_peer_for_testing_; }
 
   private:
@@ -143,7 +149,7 @@ public:
     size_t size_ = 0;
     uint32_t gpu_id_ = 0;
     const bool controlled_peer_for_testing_ = false;
-    const uint64_t backing_id_;
+    simdojo::BackingStoreIdentity backing_identity_;
   };
 
   /// @brief Request-bounded view of canonical BO bytes for a future peer route.
@@ -155,6 +161,11 @@ public:
     [[nodiscard]] explicit operator bool() const { return owner_ != nullptr; }
     [[nodiscard]] std::byte *data() const { return owner_ ? owner_->data() + offset_ : nullptr; }
     [[nodiscard]] std::span<std::byte> bytes() const { return {data(), size_}; }
+    [[nodiscard]] amdgpu::GpuBackingRange retain_backing_range() const noexcept {
+      return {owner_gpu_id(),
+              simdojo::RetainedMemoryRange::from_mapping(std::shared_ptr<std::byte>(owner_, data()),
+                                                         backing_id(), file_offset(), size())};
+    }
     [[nodiscard]] uint64_t file_offset() const { return offset_; }
     [[nodiscard]] size_t size() const { return size_; }
     [[nodiscard]] uint32_t owner_gpu_id() const { return owner_ ? owner_->gpu_id() : 0; }
@@ -1170,6 +1181,7 @@ public:
       bool continuously_subscribed = true;
       /// Bits consumed while this particular publication was in flight.
       uint64_t consumed_mask = 0;
+      uint32_t source_id = 0;
     };
 
     /// Active whole-event ownership decisions, keyed by a local monotonic id.
@@ -1179,43 +1191,48 @@ public:
     uint64_t next_notification_claim_id = 1;
     std::unordered_map<uint64_t, NotificationClaim> notification_claims;
 
-    /// Process/device exception bits already used to wake this session.
-    uint64_t notified_process_exception_mask = 0;
-    /// Process/device exception bits reserved by a notifier write in flight.
-    uint64_t pending_process_exception_mask = 0;
-    /// In-flight process/device notifier writes per exception bit.
-    std::array<uint32_t, 64> pending_process_exception_counts{};
+    // Source 0 denotes the process. Each device independently raises and
+    // acknowledges the same exception bits.
+    struct SourceNotifications {
+      uint64_t notified_mask = 0;
+      uint64_t pending_mask = 0;
+      std::array<uint32_t, 64> pending_counts{};
+    };
+    std::unordered_map<uint32_t, SourceNotifications> source_notifications;
     /// A failed or superseded publication still requires a background retry.
     bool notification_retry_needed = false;
     /// QUERY consumed a wake while queue publication still hid its status.
     bool notification_query_retry_needed = false;
 
-    void consume_process_notification(uint64_t mask) {
-      notified_process_exception_mask &= ~mask;
+    void consume_process_notification(uint64_t mask, uint32_t source_id = 0) {
+      source_notifications[source_id].notified_mask &= ~mask;
       for (auto &[_, claim] : notification_claims) {
-        claim.consumed_mask |= claim.exception_mask & mask;
+        if (claim.source_id == source_id)
+          claim.consumed_mask |= claim.exception_mask & mask;
       }
     }
 
-    void begin_process_notification(uint64_t mask) {
+    void begin_process_notification(uint64_t mask, uint32_t source_id) {
+      auto &source = source_notifications[source_id];
       for (uint32_t bit = 0; bit < 64; ++bit) {
         const uint64_t bit_mask = uint64_t{1} << bit;
         if ((mask & bit_mask) == 0) {
           continue;
         }
-        ++pending_process_exception_counts[bit];
-        pending_process_exception_mask |= bit_mask;
+        ++source.pending_counts[bit];
+        source.pending_mask |= bit_mask;
       }
     }
 
-    void finish_process_notification(uint64_t mask) {
+    void finish_process_notification(uint64_t mask, uint32_t source_id) {
+      auto &source = source_notifications[source_id];
       for (uint32_t bit = 0; bit < 64; ++bit) {
         const uint64_t bit_mask = uint64_t{1} << bit;
-        if ((mask & bit_mask) == 0 || pending_process_exception_counts[bit] == 0) {
+        if ((mask & bit_mask) == 0 || source.pending_counts[bit] == 0) {
           continue;
         }
-        if (--pending_process_exception_counts[bit] == 0) {
-          pending_process_exception_mask &= ~bit_mask;
+        if (--source.pending_counts[bit] == 0) {
+          source.pending_mask &= ~bit_mask;
         }
       }
     }

@@ -940,11 +940,9 @@ class IsaProfile(ABC):
     def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
         """True when FI=0 makes an inactive DPP source subject to BOUND_CTRL.
 
-        GFX11 and newer distinguish fetching an inactive source (FI) from the
-        invalid-source action (BOUND_CTRL). Earlier RDNA generations instead
-        define FI=0 as supplying zero directly. Physical gfx1201 Wave32 and
-        Wave64 results confirm that FI does not affect out-of-range sources;
-        BOUND_CTRL alone governs them.
+        RDNA1 through RDNA4 distinguish fetching an inactive source (FI)
+        from the invalid-source action (BOUND_CTRL). Out-of-range sources
+        use BOUND_CTRL regardless of FI.
         """
         return False
 
@@ -1660,7 +1658,7 @@ class _AmdgpuProfileBase(IsaProfile):
 
     @property
     def float_dot_accumulation(self) -> FloatDotAccumulation:
-        """Select the scalar/SIMD arithmetic contract for the floating DOTs."""
+        """Select the arithmetic contract for the floating DOTs."""
         return FloatDotAccumulation.HOST_F32
 
     @property
@@ -2191,6 +2189,14 @@ class Cdna4Profile(CdnaProfile):
         return False
 
     @property
+    def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
+        # MI350X (gfx950) Wave 3B DPP16 captures (quad_perm, row_shl/shr, row_bcast)
+        # suppress writes on inactive EXEC sources when BOUND_CTRL=0 and substitute +0
+        # when BOUND_CTRL=1; row_newbcast (ROW_SHARE) is unmeasured in that capture
+        # and gated in strict exact modes on the calibrated float routes.
+        return True
+
+    @property
     def mfma_scale_vop3px2_specs(self) -> tuple[MfmaScaleVop3px2Spec, ...]:
         return (
             MfmaScaleVop3px2Spec(
@@ -2442,11 +2448,21 @@ class Rdna1Profile(_AmdgpuProfileBase):
       padding fields for gaps in the MicrocodeFormat bitfield layout.
     """
 
+    @property
+    def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
+        # gfx1010/gfx1030 MOV and ADD preserve the destination for FI=BC=0.
+        return True
+
     gfx10_buffer_tfe = True
     buffer_lds_dword_extend = True
     coincident_ds_ignores_data1 = True
 
     models_nop_issue_delay = True
+
+    @property
+    def extra_lane_selector_intervals(self) -> tuple[tuple[int, int], ...]:
+        # RADV emits a trailing literal for GFX10 subgroup broadcast indices.
+        return ((192, 192), (255, 255))
 
     def mimg_r128_resource(self, name: str) -> bool:
         return name not in MIMG_BVH_INSTRUCTIONS
@@ -2759,6 +2775,14 @@ class Rdna3Profile(_AmdgpuProfileBase):
     def dpp_supports_row_broadcast_controls(self) -> bool:
         return False
 
+    def supports_dpp_opcode(
+        self, enc_name: str, inst_name: str, *, has_modifier_encoding: bool
+    ) -> bool:
+        # The compact packed accumulator has native DPP8 and DPP16 encodings.
+        return has_modifier_encoding or (
+            enc_name.upper() == 'ENC_VOP2' and inst_name == 'V_PK_FMAC_F16'
+        )
+
     def dpp_opcode_rule(
         self,
         enc_name: str,
@@ -2952,11 +2976,6 @@ class Rdna3_5Profile(Rdna3Profile):
         return True
 
     @property
-    def extra_lane_selector_intervals(self) -> tuple[tuple[int, int], ...]:
-        # Literal lane indices are only qualified on RDNA3 and RDNA4.
-        return ((192, 192),)
-
-    @property
     def split_ds_2addr_offsets(self) -> bool:
         return True
 
@@ -3109,6 +3128,8 @@ class Rdna4Profile(_AmdgpuProfileBase):
             rdna4_vop1_exclusions=True,
         )
 
+    supports_compact_packed_fmac_dpp = True
+
     def supports_dpp_opcode(
         self,
         enc_name: str,
@@ -3119,6 +3140,12 @@ class Rdna4Profile(_AmdgpuProfileBase):
         # The RDNA4 XML omits the floating DOT4 DPP alternates. LLVM's
         # VOP3P_Realtriple_gfx11_gfx12 and physical gfx1201 execution confirm
         # both DPP16 and DPP8 for these four opcodes.
+        if (
+            self.supports_compact_packed_fmac_dpp
+            and enc_name.upper() == 'ENC_VOP2'
+            and inst_name == 'V_PK_FMAC_F16'
+        ):
+            return True
         if enc_name.upper() == 'ENC_VOP3P' and inst_name in _RDNA4_DPP_FLOAT_DOT4:
             return True
         return has_modifier_encoding
@@ -3337,6 +3364,7 @@ class Cdna5Profile(Rdna4Profile):
     C++ lives under ``amdgpu/cdna5`` in the ``cdna5`` namespace.
     """
 
+    supports_compact_packed_fmac_dpp = False
     flat_saddr_null_aliases = ()
 
     @property
@@ -3373,7 +3401,7 @@ class Cdna5Profile(Rdna4Profile):
 
     @property
     def extra_lane_selector_intervals(self) -> tuple[tuple[int, int], ...]:
-        # Literal lane indices are only qualified on RDNA3 and RDNA4.
+        # Literal lane indices are only qualified on RDNA targets.
         return ((192, 192),)
 
     @property

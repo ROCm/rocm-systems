@@ -9,12 +9,12 @@
 #include "conversion/helpers.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
 
+#include <algorithm>
 #include <bit>
 #include <gtest/gtest.h>
 #include <stdint.h>
 
 namespace {
-
 using namespace rocjitsu::arith::test;
 
 enum class Conversion16 {
@@ -101,9 +101,10 @@ void check_float16(Call call, Conversion16 operation) {
       modifiers, Exact,
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | (op == 5 && !Gfx12 ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0),
-      (Cdna && (op < 2 || op == 4)) || (!Gfx12 && op == 5) ? RJ_ARITH_CVT_SDWA : 0);
+      (Cdna && (op < 2 || op == 4)) || (!Gfx12 && op == 5) ? RJ_ARITH_CVT_SDWA : 0,
+      /*status_free=*/true,
+      /*status_noop_exact=*/false, /*reports_status=*/Gfx12 && Exact && (op == 0 || op == 1));
 }
-
 } // namespace
 
 // Check FP16 conversion results, modifiers, and aliasing.
@@ -283,7 +284,7 @@ TEST(ConversionCvtF16F32Gfx942, SdwaPrescaling) {
   const uint32_t source_bits[] = {0x477fff00U, 0x7f800000U, 0x7fc00000U, 0x80000000U};
   const uint32_t expected[] = {0x7800U, 0x7c00U, 0x7e00U, 0};
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    {
       uint32_t source[64], result[64];
       for (int lane = 0; lane < 64; ++lane) {
         source[lane] = source_bits[lane % 4];
@@ -293,7 +294,7 @@ TEST(ConversionCvtF16F32Gfx942, SdwaPrescaling) {
       uint32_t *d = result;
       uint32_t status = 0x10;
       ASSERT_EQ(rj_arith_v_cvt_f16_f32_w64_gfx942(
-                    cpu | semantics | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, ~0ULL,
+                    cpu | RJ_ARITH_SEMANTICS_LOOSE | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, ~0ULL,
                     RJ_ARITH_CVT_SDWA | RJ_ARITH_ALU_OMOD_HALF, &d, &a, &status),
                 RJ_ARITH_SUCCESS);
       for (int lane = 0; lane < 64; ++lane) {
@@ -306,8 +307,7 @@ TEST(ConversionCvtF16F32Gfx942, SdwaPrescaling) {
     uint32_t *d = result;
     uint32_t status = 0x10;
     EXPECT_EQ(rj_arith_v_cvt_f16_f32_w64_gfx942(
-                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS |
-                      RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
                   1ULL, RJ_ARITH_CVT_SDWA | RJ_ARITH_ALU_OMOD_HALF, &d, &a, &status),
               RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
     EXPECT_EQ(result[0], 0xdeadbeefU);
@@ -359,6 +359,30 @@ TEST(ConversionFloat16Gfx12, ExactMatchesHardware) {
                                    0xa5a50000U);
   expect_captured_conversion<1, 1>(rj_arith_v_cvt_f32_f16_w32_gfx12, 0, 0xd70f7c01, 0, 0, d,
                                    0x7fc02000);
+}
+
+// These CDNA5 entry points reject status before validating modifiers or touching operands.
+TEST(ConversionCvtF16IntegerGfx1250, UnsupportedStatusPrecedesInvalidModifiers) {
+  auto check = [](auto convert) {
+    uint32_t input[64]{}, output[64]{};
+    const uint32_t *a = input;
+    uint32_t *d = output;
+    std::fill_n(output, 64, 0xdeadbeefU);
+    for (uint64_t exec : {uint64_t(0), UINT64_MAX}) {
+      uint32_t status = 0x8055;
+      EXPECT_EQ(convert(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec,
+                        RJ_ARITH_ALU_ABS_A, &d, &a, &status),
+                RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+      EXPECT_EQ(status, 0x8055U);
+      for (auto word : output) {
+        EXPECT_EQ(word, 0xdeadbeefU);
+      }
+    }
+  };
+  check(rj_arith_v_cvt_f16_i16_w32_gfx1250);
+  check(rj_arith_v_cvt_f16_i16_w64_gfx1250);
+  check(rj_arith_v_cvt_f16_u16_w32_gfx1250);
+  check(rj_arith_v_cvt_f16_u16_w64_gfx1250);
 }
 
 // gfx1250 inherits the gfx12 model but stays loose-only pending gfx1250 captures.
@@ -636,7 +660,7 @@ TEST(ConversionCvtF32F16W64Gfx11, SdwaOutput) {
   const uint32_t source_bits[] = {0x7c01U, 0xfc21U, 0x8000U, 1};
   const uint32_t expected[] = {0x7fc02000U, 0xffc42000U, 0, 0x34000000U};
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    {
       uint32_t source[64], result[64];
       for (int lane = 0; lane < 64; ++lane) {
         source[lane] = source_bits[lane % 4];
@@ -644,14 +668,48 @@ TEST(ConversionCvtF32F16W64Gfx11, SdwaOutput) {
       const uint32_t *a = source;
       uint32_t *d = result;
       uint32_t status = 0x10;
-      ASSERT_EQ(rj_arith_v_cvt_f32_f16_w64(cpu | semantics | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                                           ~0ULL, RJ_ARITH_CVT_SDWA | RJ_ARITH_ALU_OMOD_2, &d, &a,
-                                           &status),
+      ASSERT_EQ(rj_arith_v_cvt_f32_f16_w64(
+                    cpu | RJ_ARITH_SEMANTICS_LOOSE | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, ~0ULL,
+                    RJ_ARITH_CVT_SDWA | RJ_ARITH_ALU_OMOD_2, &d, &a, &status),
                 RJ_ARITH_SUCCESS);
       for (int lane = 0; lane < 64; ++lane) {
         EXPECT_EQ(result[lane], expected[lane % 4]);
       }
       EXPECT_EQ(status, 0x10U);
+    }
+  }
+}
+
+// gfx1201 hardware-verified status for v_cvt_f16_{i,u}16: INX and OVF|INX, plus OMOD/CLAMP.
+TEST(ConversionCvtF16IntGfx12, StatusRules) {
+  using namespace rocjitsu::arith::test;
+  const struct {
+    bool is_unsigned;
+    uint16_t input;
+    uint32_t mode;
+    uint32_t causes;
+  } cases[] = {
+      {false, 2048U, 0, 0},
+      {false, 2049U, 0, RJ_ARITH_EXCEPTION_INEXACT},
+      {false, 0x7fffU, 0, RJ_ARITH_EXCEPTION_INEXACT},
+      {false, 0x7fffU, RJ_ARITH_ALU_OMOD_2, RJ_ARITH_EXCEPTION_OVERFLOW},
+      {false, 0x7fffU, RJ_ARITH_ALU_CLAMP, 0},
+      {true, 2048U, 0, 0},
+      {true, 2049U, 0, RJ_ARITH_EXCEPTION_INEXACT},
+      {true, 65520U, 0, RJ_ARITH_EXCEPTION_OVERFLOW | RJ_ARITH_EXCEPTION_INEXACT},
+      {true, 65520U, RJ_ARITH_ALU_OMOD_2, RJ_ARITH_EXCEPTION_OVERFLOW},
+      {true, 65520U, RJ_ARITH_ALU_CLAMP, 0},
+  };
+  for (uint64_t cpu : supported_cpu_levels()) {
+    const uint64_t semantics = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    for (const auto &sample : cases) {
+      Registers<2, 32> r;
+      r.v[0][0] = sample.input;
+      uint32_t status = 0x80U;
+      auto fn =
+          sample.is_unsigned ? rj_arith_v_cvt_f16_u16_w32_gfx12 : rj_arith_v_cvt_f16_i16_w32_gfx12;
+      ASSERT_EQ(fn(cpu | semantics, 1U, sample.mode, r.v + 1, r.v, &status), RJ_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x80U | sample.causes);
     }
   }
 }

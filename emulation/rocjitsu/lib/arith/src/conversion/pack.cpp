@@ -8,23 +8,38 @@
 #include "common/validation.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
 namespace {
 
+// Classify one gfx12 V_PACK_B32_F16 lane (sNaN -> INVALID, unflushed denormal -> INPUT_DENORM).
+inline uint32_t pack_f16_causes(uint32_t a, uint32_t b, uint64_t flags, uint32_t mode) {
+  const uint32_t x = (a >> (mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0)) & 0x7fffU;
+  const uint32_t y = (b >> (mode & RJ_ARITH_ALU_HIGH_B ? 16 : 0)) & 0x7fffU;
+  if (x >= 0x7c00U || y >= 0x7c00U) {
+    // An infinity or NaN on either input suppresses this lane's INPUT_DENORM.
+    const auto snan = [](uint32_t mag) { return mag > 0x7c00U && mag < 0x7e00U; };
+    return snan(x) || snan(y) ? RJ_ARITH_EXCEPTION_INVALID : 0U;
+  }
+  const bool denorm = (x != 0 && x < 0x400U) || (y != 0 && y < 0x400U);
+  return denorm && !(flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) ? RJ_ARITH_EXCEPTION_INPUT_DENORM
+                                                                : 0U;
+}
+
 // Pack saturated bytes or selected FP16 halves for the selected lanes. Reject invalid controls
 // before changing outputs.
-template <bool Saturate>
+template <bool Saturate, bool ReportStatus = false>
 int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
         const uint32_t *const *a, const uint32_t *const *b, bool quiet_nan = true,
-        bool preserve_half = true) {
+        bool preserve_half = true, uint32_t *excp_flag_user = nullptr) {
   if (mode >> 32) {
-    return rocjitsu::arith::execute_dpp(flags, exec_mask, mode, a,
-                                        [&](uint32_t exec_mask, const uint32_t *const *source) {
-                                          return run<Saturate>(flags, exec_mask, uint32_t(mode), d,
-                                                               source, b, quiet_nan, preserve_half);
-                                        });
+    return rocjitsu::arith::execute_dpp(
+        flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *const *source) {
+          return run<Saturate, ReportStatus>(flags, exec_mask, uint32_t(mode), d, source, b,
+                                             quiet_nan, preserve_half, excp_flag_user);
+        });
   }
   const uint32_t known = Saturate
                              ? RJ_ARITH_ALU_HIGH_D | RJ_ARITH_ALU_CLAMP
@@ -44,17 +59,34 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   if constexpr (!Saturate) {
     bp = b[0];
   }
+  const bool report = ReportStatus && rocjitsu::arith::reports_fp_status(flags);
+  uint32_t causes = 0;
+  if constexpr (ReportStatus && !Saturate) {
+    if (report) {
+      for (int lane = 0; lane < 32; ++lane) {
+        if ((exec_mask >> lane) & 1) {
+          causes |= pack_f16_causes(a[0][lane], bp[lane], flags, uint32_t(mode));
+        }
+      }
+    }
+  }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::pack_x86_64_v4<Saturate>(flags, exec_mask, mode, d[0], a[0], bp, quiet_nan,
                                               preserve_half);
+    if (report) {
+      *excp_flag_user |= causes;
+    }
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::pack_x86_64_v3<Saturate>(flags, exec_mask, mode, d[0], a[0], bp, quiet_nan,
                                               preserve_half);
+    if (report) {
+      *excp_flag_user |= causes;
+    }
     return RJ_ARITH_SUCCESS;
   }
 #endif
@@ -111,23 +143,28 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
       d[0][lane] = result[lane];
     }
   }
+  if (report) {
+    *excp_flag_user |= causes;
+  }
   return RJ_ARITH_SUCCESS;
 }
 
 // Pack saturated bytes or selected FP16 halves for Wave64. Reject invalid controls before
 // changing outputs.
-template <bool Saturate>
+template <bool Saturate, bool ReportStatus = false>
 int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
                const uint32_t *const *a, const uint32_t *const *b, bool quiet_nan = true,
-               bool preserve_half = true) {
+               bool preserve_half = true, uint32_t *excp_flag_user = nullptr) {
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
-  if (int error =
-          run<Saturate>(flags, 0, mode, nullptr, nullptr, nullptr, quiet_nan, preserve_half)) {
+  if (int error = run<Saturate, ReportStatus>(flags, 0, mode, nullptr, nullptr, nullptr, quiet_nan,
+                                              preserve_half, excp_flag_user)) {
     return error;
   }
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
+  const bool report = ReportStatus && rocjitsu::arith::reports_fp_status(flags);
+  uint32_t causes = 0;
   for (int half = 0; half < 2; ++half) {
     uint64_t half_instruction_flags = rocjitsu::arith::dpp_half_wave_instruction_flags(mode, half);
     uint32_t *dest = d[0] + half * 32;
@@ -135,22 +172,23 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *cons
     if constexpr (!Saturate) {
       source_b = b[0] + half * 32;
     }
-    if (int error = run<Saturate>(flags, uint32_t(exec_mask >> (half * 32)), half_instruction_flags,
-                                  &dest, &source_a, &source_b, quiet_nan, preserve_half)) {
+    if (int error = run<Saturate, ReportStatus>(
+            flags, uint32_t(exec_mask >> (half * 32)), half_instruction_flags, &dest, &source_a,
+            &source_b, quiet_nan, preserve_half, report ? &causes : nullptr)) {
       return error;
     }
   }
+  if (report) {
+    *excp_flag_user |= causes;
+  }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Saturate packed INT16 values to unsigned bytes with packed elements for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_arith_v_sat_pk_u8_i16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -163,24 +201,17 @@ int rj_arith_v_sat_pk_u8_i16_w32(uint64_t flags, uint32_t exec_mask, uint64_t in
 int rj_arith_v_pack_b32_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
-                                      [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+                                      uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  return run<false>(flags, exec_mask, instruction_flags, d, a, b);
+  return run<false, true>(flags, exec_mask, instruction_flags, d, a, b, true, true, excp_flag_user);
 }
 
 // Saturate packed INT16 values to unsigned bytes with packed elements for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_arith_v_sat_pk_u8_i16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -193,16 +224,12 @@ int rj_arith_v_sat_pk_u8_i16_w64(uint64_t flags, uint64_t exec_mask, uint64_t in
 int rj_arith_v_pack_b32_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
-                                      [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+                                      uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  return run_wave64<false>(flags, exec_mask, instruction_flags, d, a, b);
+  return run_wave64<false, true>(flags, exec_mask, instruction_flags, d, a, b, true, true,
+                                 excp_flag_user);
 }
 
 // Pack the selected source halfwords for selected lanes.
@@ -211,8 +238,6 @@ int rj_arith_v_pack_b32_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 int rj_arith_v_pack_b32_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -235,8 +260,6 @@ int rj_arith_v_pack_b32_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t ins
 int rj_arith_v_pack_b32_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -258,8 +281,6 @@ int rj_arith_v_pack_b32_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t ins
 int rj_arith_v_sat_pk_u8_i16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -271,8 +292,6 @@ int rj_arith_v_sat_pk_u8_i16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
 int rj_arith_v_sat_pk_u8_i16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -340,8 +359,15 @@ int rj_arith_v_pack_b32_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
-  return rj_arith_v_pack_b32_f16_w32_gfx12(flags, exec_mask, instruction_flags, d, a, b,
-                                           excp_flag_user);
+  if (rocjitsu::arith::reports_fp_status(flags)) {
+    if (int error = rj_arith_v_pack_b32_f16_w32_gfx12(rocjitsu::arith::without_fp_status(flags), 0,
+                                                      instruction_flags, nullptr, nullptr, nullptr,
+                                                      nullptr)) {
+      return error;
+    }
+    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
+  return rj_arith_v_pack_b32_f16_w32_gfx12(flags, exec_mask, instruction_flags, d, a, b, nullptr);
 }
 
 // gfx1250 shares the gfx12 packing model, including its input flushing and NaN quieting;
@@ -353,6 +379,13 @@ int rj_arith_v_pack_b32_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
-  return rj_arith_v_pack_b32_f16_w64_gfx12(flags, exec_mask, instruction_flags, d, a, b,
-                                           excp_flag_user);
+  if (rocjitsu::arith::reports_fp_status(flags)) {
+    if (int error = rj_arith_v_pack_b32_f16_w64_gfx12(rocjitsu::arith::without_fp_status(flags), 0,
+                                                      instruction_flags, nullptr, nullptr, nullptr,
+                                                      nullptr)) {
+      return error;
+    }
+    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
+  return rj_arith_v_pack_b32_f16_w64_gfx12(flags, exec_mask, instruction_flags, d, a, b, nullptr);
 }

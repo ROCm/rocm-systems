@@ -150,8 +150,7 @@ inline void gfx1250_load_accumulators(const uint32_t *const *c, uint64_t control
 }
 
 template <Wmma1250Form Form, bool Sparse = false>
-inline Gfx1250PackedWords gfx1250_narrow_result(Gfx1250PackedFloat values, bool compatibility,
-                                                bool saturate) {
+inline Gfx1250PackedWords gfx1250_narrow_result(Gfx1250PackedFloat values, bool saturate) {
   using Words = Gfx1250PackedWords;
   Words bits = bit_cast<Words>(values);
   Words upper = bits >> 16;
@@ -168,18 +167,14 @@ inline Gfx1250PackedWords gfx1250_narrow_result(Gfx1250PackedFloat values, bool 
     }
     return value;
   } else {
-    if (compatibility) {
-      return upper;
-    }
-    Words rounded = (bits + 0x7fffu + (upper & 1u)) >> 16;
-    Words value;
+    Words value = upper;
     if constexpr (Sparse) {
+      Words rounded = (bits + 0x7fffu + (upper & 1u)) >> 16;
       // Sparse BF16 retains a marker if narrowing discards any NaN payload bit.
       Words special = upper | (bit_cast<Words>((bits & 0xffffu) != 0u) & 1u);
       value = ((bits & 0x7f800000u) == 0x7f800000u) ? special : rounded;
-    } else {
-      value = ((bits & 0x7fffffffu) > 0x7f800000u) ? (upper | 0x40u) : rounded;
     }
+    // The sparse conversion retains its inherited rounding and NaN-payload policy.
     if (saturate) {
       value = ((value & 0x7fffu) == 0x7f80u) ? value - 1u : value;
     }
@@ -202,10 +197,9 @@ inline void gfx1250_store_results(uint64_t flags, uint32_t *const *d, const floa
   } else {
     using Words = Gfx1250PackedWords;
     constexpr int width = sizeof(Words) / sizeof(uint32_t);
-    const bool compatibility =
-        !Sparse && (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-    const bool saturate = (Form == Wmma1250Form::F16 && saturate_f16) ||
-                          (!compatibility && (flags & RJ_ARITH_FP16_OVFL));
+
+    const bool saturate =
+        (Form == Wmma1250Form::F16 && saturate_f16) || ((flags & RJ_ARITH_FP16_OVFL));
     for (int reg = 0; reg < 4; ++reg) {
       for (int group = 0; group < 2; ++group) {
         int row = 2 * reg + 8 * group;
@@ -213,8 +207,8 @@ inline void gfx1250_store_results(uint64_t flags, uint32_t *const *d, const floa
           Gfx1250PackedFloat lo, hi;
           std::memcpy(&lo, result[row] + col, sizeof(lo));
           std::memcpy(&hi, result[row + 1] + col, sizeof(hi));
-          auto words = gfx1250_narrow_result<Form, Sparse>(lo, compatibility, saturate) |
-                       (gfx1250_narrow_result<Form, Sparse>(hi, compatibility, saturate) << 16);
+          auto words = gfx1250_narrow_result<Form, Sparse>(lo, saturate) |
+                       (gfx1250_narrow_result<Form, Sparse>(hi, saturate) << 16);
           std::memcpy(d[reg] + 16 * group + col, &words, sizeof(words));
         }
       }
@@ -280,40 +274,21 @@ template <Wmma1250Form Form, bool Sparse = false>
       _mm512_storeu_ps(d[reg] + 16, acc[reg + 8]);
     }
   } else {
-    const bool compatibility =
-        !Sparse && (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-    const bool saturate = (Form == Wmma1250Form::F16 && saturate_f16) ||
-                          (!compatibility && (flags & RJ_ARITH_FP16_OVFL));
+    const bool saturate =
+        (Form == Wmma1250Form::F16 && saturate_f16) || ((flags & RJ_ARITH_FP16_OVFL));
     RJ_ARITH_UNROLL(4)
     for (int reg = 0; reg < 4; ++reg) {
       RJ_ARITH_UNROLL(2)
       for (int group = 0; group < 2; ++group) {
         const int row = 2 * reg + 8 * group;
         Gfx1250PackedWords words =
-            gfx1250_narrow_result<Form, Sparse>(acc[row], compatibility, saturate) |
-            (gfx1250_narrow_result<Form, Sparse>(acc[row + 1], compatibility, saturate) << 16);
+            gfx1250_narrow_result<Form, Sparse>(acc[row], saturate) |
+            (gfx1250_narrow_result<Form, Sparse>(acc[row + 1], saturate) << 16);
         _mm512_storeu_si512(d[reg] + 16 * group, bit_cast<__m512i>(words));
       }
     }
   }
 }
 
-// Vectorized AVX-512 ordered FMA preserving Rocjitsu NaN priority (A, then B, then accumulator).
-inline __m512 gfx1250_matrix_nan_fma_v4(__m512 a, __m512 b, __m512 c) {
-  const __m512 res = _mm512_fmadd_ps(a, b, c);
-  const __mmask16 res_nan = _mm512_cmp_ps_mask(res, res, _CMP_UNORD_Q);
-  if (!res_nan) {
-    return res;
-  }
-  const __m512i quiet = _mm512_set1_epi32(0x00400000);
-  const __mmask16 c_nan = _mm512_cmp_ps_mask(c, c, _CMP_UNORD_Q);
-  const __mmask16 b_nan = _mm512_cmp_ps_mask(b, b, _CMP_UNORD_Q);
-  const __mmask16 a_nan = _mm512_cmp_ps_mask(a, a, _CMP_UNORD_Q);
-  __m512i fix = _mm512_set1_epi32(int(0xffc00000U));
-  fix = _mm512_mask_or_epi32(fix, c_nan, _mm512_castps_si512(c), quiet);
-  fix = _mm512_mask_or_epi32(fix, b_nan, _mm512_castps_si512(b), quiet);
-  fix = _mm512_mask_or_epi32(fix, a_nan, _mm512_castps_si512(a), quiet);
-  return _mm512_castsi512_ps(_mm512_mask_mov_epi32(_mm512_castps_si512(res), res_nan, fix));
-}
 #endif
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

@@ -366,11 +366,20 @@ AqlQueue::~AqlQueue() {
 
   // Remove error handler synchronously.
   // Sequences error handler callbacks with queue destroy.
+  // Notifies the async events thread and retries every 10 ms until the handler is removed.
+  // Waits without a timeout once the runtime is closed. Honors HSA_SIGNAL_WAIT_ABORT_TIMEOUT.
+  const uint64_t retry_ticks =
+      std::max<uint64_t>(core::Runtime::runtime_singleton_->sys_clock_freq() / 100, 1);  // 10 ms
+  const uint64_t wait_ticks = core::Runtime::IsOpen() ? retry_ticks : UINT64_MAX;
+  const timer::fast_clock::time_point start_time = timer::fast_clock::now();
   dynamicScratchState |= ERROR_HANDLER_TERMINATE;
   while ((dynamicScratchState & ERROR_HANDLER_DONE) != ERROR_HANDLER_DONE) {
-    HSA::hsa_signal_store_screlease(amd_queue_.queue_inactive_signal, 0x8000000000000000ull);
+    timer::CheckAbortTimeout(start_time,
+                             core::Runtime::runtime_singleton_->flag().signal_abort_timeout());
+    core::Signal::Convert(amd_queue_.queue_inactive_signal)
+        ->StoreReleaseAndNotify(0x8000000000000000ull);
     HSA::hsa_signal_wait_relaxed(amd_queue_.queue_inactive_signal, HSA_SIGNAL_CONDITION_NE,
-                                 0x8000000000000000ull, -1ull, HSA_WAIT_STATE_BLOCKED);
+                                 0x8000000000000000ull, wait_ticks, HSA_WAIT_STATE_BLOCKED);
   }
 
   // Remove kfd exception handler
@@ -1075,6 +1084,23 @@ void AqlQueue::HandleInsufficientScratch(hsa_signal_value_t& error_code,
   core::AqlPacket *pkt = NULL;
   uint64_t dispatch_id = UINT64_MAX;
 
+  // Use max total physical CUs in calculations (instead of available CUs)
+  bool use_physical_cus = (agent_->supported_isas()[0]->GetMajorVersion() >= 13);
+
+  // Max number of physical CUs
+  uint32_t phys_cu_count = 0;
+  // Number of active/available CUs
+  const uint32_t cu_count = amd_queue_.max_cu_id + 1;
+
+  if (use_physical_cus) {
+    const uint32_t phys_cu_per_engine = agent_->properties().MaxPhysCUperEngine;
+    if (phys_cu_per_engine > 0) {
+      phys_cu_count = phys_cu_per_engine * agent_->properties().NumShaderBanks;
+    } else {  // Fallback to old path if property is 0 or not set
+      use_physical_cus = false;
+    }
+  }
+
   /* These fields need to be binary compatible between hsa_kernel_dispatch_packet_t and
      hsa_amd_ext_kernel_dispatch_packet_t.
    */
@@ -1137,8 +1163,6 @@ void AqlQueue::HandleInsufficientScratch(hsa_signal_value_t& error_code,
     uint64_t groups_z = ceil_divide(pkt.dispatch_grid_size_z(), pkt.dispatch.workgroup_size_z);
     uint64_t groups = groups_x * groups_y * groups_z;
 
-    const uint32_t cu_count = amd_queue_.max_cu_id + 1;
-
     const uint32_t engines = agent_->properties().NumShaderBanks;
 
     const uint32_t symmetric_cus = AlignDown(cu_count, engines);
@@ -1148,6 +1172,17 @@ void AqlQueue::HandleInsufficientScratch(hsa_signal_value_t& error_code,
     const uint64_t symmetricGroups = groups - asymmetricGroups;
     uint64_t maxGroupsPerEngine =
         ((symmetricGroups + engines - 1) / engines) + (asymmetryPerRound ? rounds : 0);
+
+    // On gfx13+, SPI accounts scratch slot pressure at CU granularity.
+    // Use physical CU count (matching calc_device_slots) and enforce a minimum
+    // of phys_cu_count groups so there is at least one scratch slot per
+    // physical CU per SE.
+    if (agent_->supported_isas()[0]->GetMajorVersion() >= 13) {
+      const uint64_t base_count = use_physical_cus ? phys_cu_count : cu_count;
+      uint64_t maxGroupsPerCU = (groups + base_count - 1) / base_count;
+      uint64_t result = maxGroupsPerCU * base_count;
+      return std::max(result, (uint64_t)phys_cu_count);
+    }
 
     // For gfx10+ devices we must attempt to assign the smaller of 256 lanes or 16 groups to each
     // engine.
@@ -1167,8 +1202,7 @@ void AqlQueue::HandleInsufficientScratch(hsa_signal_value_t& error_code,
   auto calc_device_slots = [&]() {
     // Get the hw maximum scratch slot count taking into consideration asymmetric harvest.
     const uint32_t engines = agent_->properties().NumShaderBanks;
-    const uint32_t cu_count = amd_queue_.max_cu_id + 1;
-    return AlignUp(cu_count, engines) * agent_->properties().MaxSlotsScratchCU;
+    return AlignUp((use_physical_cus ? phys_cu_count : cu_count), engines) * agent_->properties().MaxSlotsScratchCU;
   };
 
   assert(core::Runtime::runtime_singleton_->flag().enable_scratch_async_reclaim() &&
@@ -1190,9 +1224,17 @@ void AqlQueue::HandleInsufficientScratch(hsa_signal_value_t& error_code,
 
   uint32_t dispatch_slots = groups * waves_per_group;
   dispatch_slots = std::min(dispatch_slots, device_slots);
+  if (core::Runtime::runtime_singleton_->flag().force_scratch_device_slots_debug()) {
+    LogPrint(HSA_AMD_LOG_FLAG_INFO,
+             "HSA_FORCE_SCRATCH_DEVICE_SLOTS_DEBUG=1: overriding dispatch_slots=%u with device_slots=%u",
+             dispatch_slots, device_slots);
+    dispatch_slots = device_slots;
+  }
 
   const uint64_t lanes_per_wave = (error_code & 0x400) ? 32 : 64;
 
+  // TODO-GFX13: Adjust these calculations when wavegroups are enabled.
+  //             (Requires looking at the kernel descriptor.)
   const uint64_t size_per_thread =
       AlignUp(pkt->dispatch.private_segment_size,
               scratch.mem_alignment_size / lanes_per_wave);
@@ -1274,14 +1316,6 @@ void AqlQueue::HandleInsufficientScratch(hsa_signal_value_t& error_code,
   // If we had to reduce number of waves
   if (scratch.large) {
     amd_queue_.queue_properties |= AMD_QUEUE_PROPERTIES_USE_SCRATCH_ONCE;
-    // Set system release fence to flush scratch stores with older firmware versions.
-    if ((agent_->supported_isas()[0]->GetMajorVersion() == 8) && (agent_->GetMicrocodeVersion() < 729)) {
-      pkt->dispatch.header &=
-          ~(((1 << HSA_PACKET_HEADER_WIDTH_SCRELEASE_FENCE_SCOPE) - 1)
-            << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
-      pkt->dispatch.header |=
-          (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
-    }
   } else if (scratch.alt_size && scratch.main_size > scratch.alt_size) {
     // Not using use-scratch-once, and dispatches that would fit in alt-scratch would also fit in
     // main scratch. No need for alt-scratch.
@@ -1425,11 +1459,12 @@ bool AqlQueue::DynamicQueueEventsHandler(hsa_signal_value_t error_code, void* ar
     }
   }
   // Copy here is to protect against queue being released between setting the scratch state and
-  // updating the signal value.  The signal itself is safe to use because it is ref counted rather
-  // than being released with the queue.
-  hsa_signal_t signal = queue->amd_queue_.queue_inactive_signal;
+  // updating the signal value.  Use the signal object, not its handle: the async handler
+  // registration keeps the object alive, but the destructor may release the handle once it sees
+  // ERROR_HANDLER_DONE.
+  core::Signal* signal = core::Signal::Convert(queue->amd_queue_.queue_inactive_signal);
   queue->dynamicScratchState = ERROR_HANDLER_DONE;
-  HSA::hsa_signal_store_screlease(signal, -1ull);
+  signal->StoreRelease(-1ull);
   return false;
 }
 
@@ -1656,10 +1691,8 @@ void AqlQueue::SetProfiling(bool enabled) {
   return;
 }
 
-// If in_signal is NULL then this ExecutePM4 will block and wait for PM4 commands to complete
-// If in_signal is provided, then ExecutePM4 will return and caller may wait for in_signal
-// Note: On gfx8, there is no completion signal support, so ExecutePM4 will block even if
-// in_signal is provided, and it is still valid to check in_signal after ExecutePM4 returns.
+// If in_signal is NULL then this ExecutePM4 will block and wait for PM4 commands to complete.
+// If in_signal is provided, then ExecutePM4 will return and the caller may wait for in_signal.
 void AqlQueue::ExecutePM4(uint32_t* cmd_data, size_t cmd_size_b, hsa_fence_scope_t acquireFence,
                           hsa_fence_scope_t releaseFence, hsa_signal_t* in_signal) {
   // pm4_ib_buf_ is a shared resource, so mutually exclude here.
@@ -1688,8 +1721,7 @@ void AqlQueue::ExecutePM4(uint32_t* cmd_data, size_t cmd_size_b, hsa_fence_scope
   constexpr uint32_t ib_jump_size_dw = 4;
 
   uint32_t ib_jump_cmd[ib_jump_size_dw] = {
-      PM4_HDR(PM4_HDR_IT_OPCODE_INDIRECT_BUFFER, ib_jump_size_dw,
-                              agent_->supported_isas()[0]->GetMajorVersion()),
+      PM4_HDR(PM4_HDR_IT_OPCODE_INDIRECT_BUFFER, ib_jump_size_dw),
       PM4_INDIRECT_BUFFER_DW1_IB_BASE_LO(uint32_t(uintptr_t(pm4_ib_buf_) >> 2)),
       PM4_INDIRECT_BUFFER_DW2_IB_BASE_HI(uint32_t(uintptr_t(pm4_ib_buf_) >> 32)),
       (PM4_INDIRECT_BUFFER_DW3_IB_SIZE(uint32_t(cmd_size_b / sizeof(uint32_t))) |
@@ -1701,80 +1733,37 @@ void AqlQueue::ExecutePM4(uint32_t* cmd_data, size_t cmd_size_b, hsa_fence_scope
   hsa_signal_t local_signal = {0};
   hsa_status_t err = HSA_STATUS_SUCCESS;
 
-  if (agent_->supported_isas()[0]->GetMajorVersion() <= 8) {
-    // Construct a set of PM4 to fit inside the AQL packet slot.
-    uint32_t slot_dw_idx = 0;
+  // Construct an AQL packet to jump to the PM4 IB.
+  struct amd_aql_pm4_ib {
+    uint16_t header;
+    uint16_t ven_hdr;
+    uint32_t ib_jump_cmd[4];
+    uint32_t dw_cnt_remain;
+    uint32_t reserved[8];
+    hsa_signal_t completion_signal;
+  };
 
-    // Construct a no-op command to pad the queue slot.
-    constexpr uint32_t rel_mem_size_dw = 7;
-    constexpr uint32_t nop_pad_size_dw = slot_size_dw - (ib_jump_size_dw + rel_mem_size_dw);
-
-    uint32_t* nop_pad = &slot_data[slot_dw_idx];
-    slot_dw_idx += nop_pad_size_dw;
-
-    nop_pad[0] = PM4_HDR(PM4_HDR_IT_OPCODE_NOP, nop_pad_size_dw,
-                              agent_->supported_isas()[0]->GetMajorVersion());
-
-    for (uint32_t i = 1; i < nop_pad_size_dw; ++i) {
-      nop_pad[i] = 0;
-    }
-
-    // Copy in command to execute the IB.
-    assert(slot_dw_idx + ib_jump_size_dw <= slot_size_dw && "PM4 exceeded queue slot size");
-    uint32_t* ib_jump = &slot_data[slot_dw_idx];
-    slot_dw_idx += ib_jump_size_dw;
-
-    memcpy(ib_jump, ib_jump_cmd, sizeof(ib_jump_cmd));
-
-    // Construct a command to advance the read index and invalidate the packet
-    // header. This must be the last command since this releases the queue slot
-    // for writing.
-    assert(slot_dw_idx + rel_mem_size_dw <= slot_size_dw && "PM4 exceeded queue slot size");
-    uint32_t* rel_mem = &slot_data[slot_dw_idx];
-
-    rel_mem[0] = PM4_HDR(PM4_HDR_IT_OPCODE_RELEASE_MEM, rel_mem_size_dw,
-                              agent_->supported_isas()[0]->GetMajorVersion());
-    rel_mem[1] = PM4_RELEASE_MEM_DW1_EVENT_INDEX(PM4_RELEASE_MEM_EVENT_INDEX_AQL);
-    rel_mem[2] = 0;
-    rel_mem[3] = 0;
-    rel_mem[4] = 0;
-    rel_mem[5] = 0;
-    rel_mem[6] = 0;
-  } else if (agent_->supported_isas()[0]->GetMajorVersion() >= 9) {
-    // Construct an AQL packet to jump to the PM4 IB.
-    struct amd_aql_pm4_ib {
-      uint16_t header;
-      uint16_t ven_hdr;
-      uint32_t ib_jump_cmd[4];
-      uint32_t dw_cnt_remain;
-      uint32_t reserved[8];
-      hsa_signal_t completion_signal;
-    };
-
-    if (!in_signal) {
-      err = hsa_signal_create(1, 0, NULL, &local_signal);
-      assert(err == HSA_STATUS_SUCCESS);
-    }
-
-    constexpr uint32_t AMD_AQL_FORMAT_PM4_IB = 0x1;
-
-    amd_aql_pm4_ib aql_pm4_ib{};
-    aql_pm4_ib.header = HSA_PACKET_TYPE_VENDOR_SPECIFIC << HSA_PACKET_HEADER_TYPE |
-                        (acquireFence << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
-                        (releaseFence << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
-
-    aql_pm4_ib.ven_hdr = AMD_AQL_FORMAT_PM4_IB;
-    aql_pm4_ib.ib_jump_cmd[0] = ib_jump_cmd[0];
-    aql_pm4_ib.ib_jump_cmd[1] = ib_jump_cmd[1];
-    aql_pm4_ib.ib_jump_cmd[2] = ib_jump_cmd[2];
-    aql_pm4_ib.ib_jump_cmd[3] = ib_jump_cmd[3];
-    aql_pm4_ib.dw_cnt_remain = 0xA;
-    aql_pm4_ib.completion_signal = in_signal ? *in_signal : local_signal;
-
-    memcpy(slot_data, &aql_pm4_ib, sizeof(aql_pm4_ib));
-  } else {
-    assert(false && "AqlQueue::ExecutePM4 not implemented");
+  if (!in_signal) {
+    err = hsa_signal_create(1, 0, NULL, &local_signal);
+    assert(err == HSA_STATUS_SUCCESS);
   }
+
+  constexpr uint32_t AMD_AQL_FORMAT_PM4_IB = 0x1;
+
+  amd_aql_pm4_ib aql_pm4_ib{};
+  aql_pm4_ib.header = HSA_PACKET_TYPE_VENDOR_SPECIFIC << HSA_PACKET_HEADER_TYPE |
+                      (acquireFence << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
+                      (releaseFence << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
+
+  aql_pm4_ib.ven_hdr = AMD_AQL_FORMAT_PM4_IB;
+  aql_pm4_ib.ib_jump_cmd[0] = ib_jump_cmd[0];
+  aql_pm4_ib.ib_jump_cmd[1] = ib_jump_cmd[1];
+  aql_pm4_ib.ib_jump_cmd[2] = ib_jump_cmd[2];
+  aql_pm4_ib.ib_jump_cmd[3] = ib_jump_cmd[3];
+  aql_pm4_ib.dw_cnt_remain = 0xA;
+  aql_pm4_ib.completion_signal = in_signal ? *in_signal : local_signal;
+
+  memcpy(slot_data, &aql_pm4_ib, sizeof(aql_pm4_ib));
 
   // Copy buffered commands into the queue slot.
   // Overwrite the AQL invalid header (first dword) last.
@@ -1791,13 +1780,7 @@ void AqlQueue::ExecutePM4(uint32_t* cmd_data, size_t cmd_size_b, hsa_fence_scope
   doorbell->StoreRelease(write_idx);
 
   // Wait for the packet to be consumed.
-  if (agent_->supported_isas()[0]->GetMajorVersion() <= 8) {
-    while (queue->LoadReadIndexRelaxed() <= write_idx)
-      os::YieldThread();
-
-    if (in_signal) hsa_signal_store_screlease(*in_signal, 0);
-  } else if (!in_signal) {
-    // On gfx9 and newer, if in_signal is not provided, we block and wait for own signal
+  if (!in_signal) {
     hsa_signal_value_t ret;
     ret = hsa_signal_wait_scacquire(local_signal, HSA_SIGNAL_CONDITION_LT, 1, (uint64_t)-1,
                                     HSA_WAIT_STATE_ACTIVE);
@@ -1938,6 +1921,54 @@ void AqlQueue::FillBufRsrcWord3_Gfx12() {
   amd_queue_.scratch_resource_descriptor[3] = srd3.u32All;
 }
 
+void AqlQueue::FillBufRsrcWords_Gfx13() {
+  /*
+   * For GFX13, buffer descriptor is either 4 or 5 dwords
+   * depending on the instruction using it.
+   *
+   * For scratch buffer, we are passing only the first 4 dwords.
+   * The last dword is not necessary for scratch buffer and passing
+   * all 5 dwords would require ROCr/firmware interface change.
+   */
+  const auto& agent_props = agent_->properties();
+  const uint32_t num_xcc = agent_props.NumXcc;
+  uintptr_t scratch_base = uintptr_t(queue_scratch_.main_queue_base);
+
+  SQ_BUF_RSRC_WORD0_GFX13 srd0;
+  srd0.u32All = 0;
+  srd0.bits.BASE_ADDRESS = uint32_t(scratch_base);
+
+  SQ_BUF_RSRC_WORD1_GFX13 srd1;
+  srd1.u32All = 0;
+#ifdef HSA_LARGE_MODEL
+  srd1.bits.BASE_ADDRESS_HI = uint32_t(scratch_base >> 32);
+#endif
+
+  // NUM_RECORDS is 45 bits total, split across dwords 1, 2, and 3:
+  // - NUM_RECORDS_1: Bit[6:0]   ( 7 bits)
+  // - NUM_RECORDS_2: Bit[38:7]  (32 bits)
+  // - NUM_RECORDS_3: Bit[44:39] ( 6 bits)
+  uint64_t num_records = queue_scratch_.main_size / num_xcc;
+  srd1.bits.NUM_RECORDS_1 = uint32_t(num_records & 0x7F);  // bits [6:0]
+
+  SQ_BUF_RSRC_WORD2_GFX13 srd2;
+  srd2.u32All = 0;
+  srd2.bits.NUM_RECORDS_2 = uint32_t((num_records >> 7) & 0xFFFFFFFF);  // bits [38:7]
+
+  SQ_BUF_RSRC_WORD3_GFX13 srd3;
+  srd3.u32All = 0;
+  srd3.bits.NUM_RECORDS_3 = uint32_t((num_records >> 39) & 0x3F);  // bits [44:39]
+  srd3.bits.STRIDE = 0;
+  srd3.bits.STRIDE_SCALE = 0;
+  srd3.bits.SWIZZLE_ENABLE = 1;
+  srd3.bits.TYPE = SQ_RSRC_BUF;
+
+  amd_queue_.scratch_resource_descriptor[0] = srd0.u32All;
+  amd_queue_.scratch_resource_descriptor[1] = srd1.u32All;
+  amd_queue_.scratch_resource_descriptor[2] = srd2.u32All;
+  amd_queue_.scratch_resource_descriptor[3] = srd3.u32All;
+}
+
 // Set concurrent wavefront limits only when scratch is being used.
 void AqlQueue::FillComputeTmpRingSize() {
   COMPUTE_TMPRING_SIZE tmpring_size = {};
@@ -2030,14 +2061,14 @@ void AqlQueue::FillComputeTmpRingSize_Gfx11() {
   uint32_t num_waves =
       queue_scratch_.main_size / (tmpring_size.bits.WAVESIZE * queue_scratch_.mem_alignment_size);
 
-  // For GFX11 we specify number of waves per engine instead of total
+  // For GFX11+ we specify number of waves per engine instead of total
   num_waves /= agent_->properties().NumShaderBanks;
   tmpring_size.bits.WAVES = std::min(num_waves, max_scratch_waves);
   amd_queue_.compute_tmpring_size = tmpring_size.u32All;
 }
 
 // Set concurrent wavefront limits only when scratch is being used.
-void AqlQueue::FillComputeTmpRingSize_Gfx12() {
+void AqlQueue::FillComputeTmpRingSize_Gfx12_Gfx13() {
   // For GFX12, struct field size changes.
   // Consider refactoring code for GFX11/GFX12 if no other changes.
   COMPUTE_TMPRING_SIZE_GFX12 tmpring_size = {};
@@ -2046,11 +2077,19 @@ void AqlQueue::FillComputeTmpRingSize_Gfx12() {
     return;
   }
 
+  bool use_physical_cus = (agent_->supported_isas()[0]->GetMajorVersion() >= 13);
+
   const auto& agent_props = agent_->properties();
   const uint32_t num_xcc = agent_props.NumXcc;
 
   // Determine the maximum number of waves device can support
-  uint32_t num_cus = agent_props.NumFComputeCores / (agent_props.NumSIMDPerCU * num_xcc);
+  uint32_t num_cus = 0;
+  if (use_physical_cus && (agent_props.MaxPhysCUperEngine > 0)) {
+    num_cus = agent_props.MaxPhysCUperEngine * agent_props.NumShaderBanks;
+  } else {
+    num_cus = agent_props.NumFComputeCores / (agent_props.NumSIMDPerCU * num_xcc);
+  }
+
   uint32_t max_scratch_waves = num_cus * agent_props.MaxSlotsScratchCU;
 
   // Scratch is allocated program COMPUTE_TMPRING_SIZE register
@@ -2065,7 +2104,7 @@ void AqlQueue::FillComputeTmpRingSize_Gfx12() {
   uint32_t num_waves =
       queue_scratch_.main_size / (tmpring_size.bits.WAVESIZE * queue_scratch_.mem_alignment_size);
 
-  // For GFX11 we specify number of waves per engine instead of total
+  // For GFX11 and up, we specify number of waves per engine instead of total
   num_waves /= agent_->properties().NumShaderBanks;
   tmpring_size.bits.WAVES = std::min(num_waves, max_scratch_waves);
   amd_queue_.compute_tmpring_size = tmpring_size.u32All;
@@ -2075,12 +2114,16 @@ void AqlQueue::FillComputeTmpRingSize_Gfx12() {
 // that enable kernel access scratch memory
 void AqlQueue::InitScratchSRD() {
   switch (agent_->supported_isas()[0]->GetMajorVersion()) {
+    case 13:
+      FillBufRsrcWords_Gfx13();
+      FillComputeTmpRingSize_Gfx12_Gfx13();
+      break;
     case 12:
       FillBufRsrcWord0();
       FillBufRsrcWord1_Gfx11();
       FillBufRsrcWord2();
       FillBufRsrcWord3_Gfx12();
-      FillComputeTmpRingSize_Gfx12();
+      FillComputeTmpRingSize_Gfx12_Gfx13();
       break;
     case 11:
       FillBufRsrcWord0();

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // AVX2 loose FP16/BF16 WMMA. Four rows share each decoded B vector;
-// packed outputs narrow after each gfx11 DOT2 or gfx12 DOT4.
+// packed outputs narrow only at the final store.
 
 #include "common/compiler.h"
 #include "common/simd.h"
@@ -16,14 +16,15 @@
 namespace rocjitsu::arith {
 namespace {
 
-// Decode a K pair from each packed word in one pass. Keep both tiles in
-// accumulation order, including the gfx12 Wave32 packed-output permutation.
+// Decode a K pair from each packed word in one pass, for one gfx11 factor group
+// (gfx12 has a single group). Keep both tiles in accumulation order, including
+// the gfx12 Wave32 packed-output permutation.
 template <bool Bf16, int Lanes, bool Rdna3, bool Packed>
 [[gnu::always_inline]] inline void decode(float (&tile)[16][16], const uint32_t *const *operand,
-                                          __m256i signs) {
+                                          __m256i signs, int group) {
   for (int step = 0; step < 16; step += 2) {
     const int k = Packed && !Rdna3 && Lanes == 32 ? wmma_gfx12_w32_k(step) : step;
-    const WmmaRegisterSection src = wmma_half_input<Lanes, Rdna3>(k);
+    const WmmaRegisterSection src = wmma_half_input<Lanes, Rdna3>(k, group);
     const uint32_t *ptr = operand[src.reg] + src.lane;
     for (int col = 0; col < 16; col += 8) {
       const __m256i words =
@@ -76,13 +77,18 @@ template <bool Bf16, int Lanes, bool Rdna3, bool Packed, bool Saturate, bool Dir
   constexpr int Rows = 4;
   constexpr int Registers = 256 / Lanes;
   constexpr int DestinationRegs = Registers / (Packed && !Rdna3 ? 2 : 1);
-  alignas(32) float left[16][16], right[16][16];
+  // One decoded tile per gfx11 factor group, all read before the first D store.
+  constexpr int Groups = wmma_groups<Lanes, Rdna3>();
+  constexpr int GroupRows = 16 / Groups;
+  alignas(32) float left[Groups][16][16], right[Groups][16][16];
   const __m256i a_signs = _mm256_set1_epi32((mods & RJ_ARITH_WMMA_NEG_LO_A ? 0x8000 : 0) |
                                             (mods & RJ_ARITH_WMMA_NEG_HI_A ? INT32_MIN : 0));
   const __m256i b_signs = _mm256_set1_epi32((mods & RJ_ARITH_WMMA_NEG_LO_B ? 0x8000 : 0) |
                                             (mods & RJ_ARITH_WMMA_NEG_HI_B ? INT32_MIN : 0));
-  decode<Bf16, Lanes, Rdna3, Packed>(left, a, a_signs);
-  decode<Bf16, Lanes, Rdna3, Packed>(right, b, b_signs);
+  for (int group = 0; group < Groups; ++group) {
+    decode<Bf16, Lanes, Rdna3, Packed>(left[group], a, a_signs, group);
+    decode<Bf16, Lanes, Rdna3, Packed>(right[group], b, b_signs, group);
+  }
 
   const __m256 keep =
       _mm256_castsi256_ps(_mm256_set1_epi32(mods & RJ_ARITH_WMMA_ABS_C ? INT32_MAX : -1));
@@ -92,143 +98,106 @@ template <bool Bf16, int Lanes, bool Rdna3, bool Packed, bool Saturate, bool Dir
   auto apply_c_mod = [&](__m256 v) { return _mm256_xor_ps(_mm256_and_ps(v, keep), sign); };
 
   alignas(32) uint32_t result[DirectStore ? 1 : DestinationRegs][DirectStore ? 1 : Lanes];
-  constexpr int StageK = Packed ? (Rdna3 ? 2 : 4) : 16;
-  constexpr int Stages = 16 / StageK;
 
+  // Each gfx11 factor group produces the rows interleaved at its own lane offset,
+  // from its own decoded tile; gfx12 runs this loop once over all sixteen rows.
+  for (int group = 0; group < Groups; ++group) {
 #if defined(__clang__)
 #pragma clang loop unroll(disable)
 #endif
-  for (int base = 0; base < 16; base += Rows) {
-    __m256 low[Rows], high[Rows];
-    if constexpr (Packed && !Rdna3) {
-      // gfx12 packed C holds adjacent rows (base+r, base+r+1) in one word.
-      for (int r = 0; r < Rows; r += 2) {
-        const WmmaRegisterSection out = wmma_half_output<Lanes, false>(base + r);
-        const uint32_t *c_ptr = c[out.reg / 2] + out.lane;
-        const __m256i lo_words = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(c_ptr));
-        const __m256i hi_words = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(c_ptr + 8));
-        __m256 e0, o0, e1, o1;
-        wmma_widen_half_pair_v3<Bf16>(lo_words, e0, o0);
-        wmma_widen_half_pair_v3<Bf16>(hi_words, e1, o1);
-        low[r] = apply_c_mod(e0);
-        low[r + 1] = apply_c_mod(o0);
-        high[r] = apply_c_mod(e1);
-        high[r + 1] = apply_c_mod(o1);
-      }
-    } else {
-      for (int r = 0; r < Rows; ++r) {
-        const WmmaRegisterSection out = wmma_half_output<Lanes, Rdna3>(base + r);
-        const uint32_t *c_ptr = c[out.reg] + out.lane;
-        const __m256i lo_bits = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(c_ptr));
-        const __m256i hi_bits = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(c_ptr + 8));
-        if constexpr (Packed) {
-          low[r] = apply_c_mod(wmma_widen_half_v3<Bf16>(lo_bits, high_half));
-          high[r] = apply_c_mod(wmma_widen_half_v3<Bf16>(hi_bits, high_half));
-        } else {
-          low[r] = apply_c_mod(_mm256_castsi256_ps(lo_bits));
-          high[r] = apply_c_mod(_mm256_castsi256_ps(hi_bits));
+    for (int base = 0; base < GroupRows; base += Rows) {
+      const auto row_of = [&](int r) { return wmma_group_row<Lanes, Rdna3>(base + r, group); };
+      __m256 low[Rows], high[Rows];
+      if constexpr (Packed && !Rdna3) {
+        // gfx12 packed C holds adjacent rows (base+r, base+r+1) in one word.
+        for (int r = 0; r < Rows; r += 2) {
+          const WmmaRegisterSection out = wmma_half_output<Lanes, false>(row_of(r));
+          const uint32_t *c_ptr = c[out.reg / 2] + out.lane;
+          const __m256i lo_words = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(c_ptr));
+          const __m256i hi_words = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(c_ptr + 8));
+          __m256 e0, o0, e1, o1;
+          wmma_widen_half_pair_v3<Bf16>(lo_words, e0, o0);
+          wmma_widen_half_pair_v3<Bf16>(hi_words, e1, o1);
+          low[r] = apply_c_mod(e0);
+          low[r + 1] = apply_c_mod(o0);
+          high[r] = apply_c_mod(e1);
+          high[r + 1] = apply_c_mod(o1);
+        }
+      } else {
+        for (int r = 0; r < Rows; ++r) {
+          const WmmaRegisterSection out = wmma_half_output<Lanes, Rdna3>(row_of(r));
+          const uint32_t *c_ptr = c[out.reg] + out.lane;
+          const __m256i lo_bits = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(c_ptr));
+          const __m256i hi_bits = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(c_ptr + 8));
+          if constexpr (Packed) {
+            low[r] = apply_c_mod(wmma_widen_half_v3<Bf16>(lo_bits, high_half));
+            high[r] = apply_c_mod(wmma_widen_half_v3<Bf16>(hi_bits, high_half));
+          } else {
+            low[r] = apply_c_mod(_mm256_castsi256_ps(lo_bits));
+            high[r] = apply_c_mod(_mm256_castsi256_ps(hi_bits));
+          }
         }
       }
-    }
 
-    if constexpr (!Packed) {
       RJ_ARITH_UNROLL(4)
       for (int step = 0; step < 16; ++step) {
-        const __m256 b_low = _mm256_load_ps(right[step]);
-        const __m256 b_high = _mm256_load_ps(right[step] + 8);
+        const __m256 b_low = _mm256_load_ps(right[group][step]);
+        const __m256 b_high = _mm256_load_ps(right[group][step] + 8);
         RJ_ARITH_UNROLL(4)
         for (int r = 0; r < Rows; ++r) {
-          const __m256 x = _mm256_broadcast_ss(&left[step][base + r]);
+          const __m256 x = _mm256_broadcast_ss(&left[group][step][row_of(r)]);
           low[r] = _mm256_fmadd_ps(x, b_low, low[r]);
           high[r] = _mm256_fmadd_ps(x, b_high, high[r]);
         }
       }
-    } else {
-      // Peel the final unrounded stage so no conditional sits inside the
-      // unroll(disable) loop (preventing LLVM LoopPeel from stripping metadata
-      // and serializing individual rows across all 16 K steps).
-      auto fma_step = [&](int step) {
-        const __m256 b_low = _mm256_load_ps(right[step]);
-        const __m256 b_high = _mm256_load_ps(right[step] + 8);
-        RJ_ARITH_UNROLL(4)
-        for (int r = 0; r < Rows; ++r) {
-          const __m256 x = _mm256_broadcast_ss(&left[step][base + r]);
-          low[r] = _mm256_fmadd_ps(x, b_low, low[r]);
-          high[r] = _mm256_fmadd_ps(x, b_high, high[r]);
-        }
-      };
-      auto fma_round_step = [&](int step) {
-        const __m256 b_low = _mm256_load_ps(right[step]);
-        const __m256 b_high = _mm256_load_ps(right[step] + 8);
-        RJ_ARITH_UNROLL(4)
-        for (int r = 0; r < Rows; ++r) {
-          const __m256 x = _mm256_broadcast_ss(&left[step][base + r]);
-          low[r] = wmma_round_stage_v3<Bf16, Saturate>(_mm256_fmadd_ps(x, b_low, low[r]));
-          high[r] = wmma_round_stage_v3<Bf16, Saturate>(_mm256_fmadd_ps(x, b_high, high[r]));
-        }
-      };
-#if defined(__clang__)
-#pragma clang loop unroll(disable)
-#endif
-      for (int stage = 0; stage < Stages - 1; ++stage) {
-        const int s = stage * StageK;
-        for (int j = 0; j < StageK - 1; ++j) {
-          fma_step(s + j);
-        }
-        fma_round_step(s + StageK - 1);
-      }
-      constexpr int Last = (Stages - 1) * StageK;
-      for (int j = 0; j < StageK; ++j) {
-        fma_step(Last + j);
-      }
-    }
 
-    if constexpr (Packed && !Rdna3) {
-      for (int r = 0; r < Rows; r += 2) {
-        const WmmaRegisterSection out = wmma_half_output<Lanes, false>(base + r);
-        uint32_t *dst =
-            DirectStore ? (d[out.reg / 2] + out.lane) : (result[out.reg / 2] + out.lane);
-        _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst),
-                            wmma_pack_half_pair_v3<Bf16, Saturate>(low[r], low[r + 1]));
-        _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst + 8),
-                            wmma_pack_half_pair_v3<Bf16, Saturate>(high[r], high[r + 1]));
-      }
-    } else if constexpr (Packed && Rdna3) {
-      auto encode = [&](__m256 x) {
-        if constexpr (Bf16) {
-          const __m256i bits = _mm256_castps_si256(x);
-          return high_half ? bits : _mm256_srli_epi32(bits, 16);
-        } else {
-          const __m256i narrowed = _mm256_cvtepu16_epi32(wmma_narrow_f16_v3<Saturate>(x));
-          return high_half ? _mm256_slli_epi32(narrowed, 16) : narrowed;
-        }
-      };
-      for (int r = 0; r < Rows; ++r) {
-        const WmmaRegisterSection out = wmma_half_output<Lanes, true>(base + r);
-        if constexpr (DirectStore) {
-          uint32_t *dst = d[out.reg] + out.lane;
-          const __m256i old0 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(dst));
-          const __m256i old1 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(dst + 8));
-          const __m256i v0 = encode(low[r]);
-          const __m256i v1 = encode(high[r]);
+      if constexpr (Packed && !Rdna3) {
+        for (int r = 0; r < Rows; r += 2) {
+          const WmmaRegisterSection out = wmma_half_output<Lanes, false>(row_of(r));
+          uint32_t *dst =
+              DirectStore ? (d[out.reg / 2] + out.lane) : (result[out.reg / 2] + out.lane);
           _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst),
-                              high_half ? _mm256_blend_epi16(old0, v0, 0xaa)
-                                        : _mm256_blend_epi16(old0, v0, 0x55));
+                              wmma_pack_half_pair_v3<Bf16, Saturate>(low[r], low[r + 1]));
           _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst + 8),
-                              high_half ? _mm256_blend_epi16(old1, v1, 0xaa)
-                                        : _mm256_blend_epi16(old1, v1, 0x55));
-        } else {
-          uint32_t *dst = result[out.reg] + out.lane;
-          _mm256_store_si256(reinterpret_cast<__m256i *>(dst), encode(low[r]));
-          _mm256_store_si256(reinterpret_cast<__m256i *>(dst + 8), encode(high[r]));
+                              wmma_pack_half_pair_v3<Bf16, Saturate>(high[r], high[r + 1]));
         }
-      }
-    } else {
-      for (int r = 0; r < Rows; ++r) {
-        const WmmaRegisterSection out = wmma_half_output<Lanes, Rdna3>(base + r);
-        uint32_t *dst = DirectStore ? (d[out.reg] + out.lane) : (result[out.reg] + out.lane);
-        _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst), _mm256_castps_si256(low[r]));
-        _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst + 8), _mm256_castps_si256(high[r]));
+      } else if constexpr (Packed && Rdna3) {
+        auto encode = [&](__m256 x) {
+          if constexpr (Bf16) {
+            const __m256i bits = _mm256_castps_si256(x);
+            return high_half ? bits : _mm256_srli_epi32(bits, 16);
+          } else {
+            const __m256i narrowed = _mm256_cvtepu16_epi32(wmma_narrow_f16_v3<Saturate>(x));
+            return high_half ? _mm256_slli_epi32(narrowed, 16) : narrowed;
+          }
+        };
+        for (int r = 0; r < Rows; ++r) {
+          const WmmaRegisterSection out = wmma_half_output<Lanes, true>(row_of(r));
+          if constexpr (DirectStore) {
+            uint32_t *dst = d[out.reg] + out.lane;
+            const __m256i old0 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(dst));
+            const __m256i old1 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(dst + 8));
+            const __m256i v0 = encode(low[r]);
+            const __m256i v1 = encode(high[r]);
+            _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst),
+                                high_half ? _mm256_blend_epi16(old0, v0, 0xaa)
+                                          : _mm256_blend_epi16(old0, v0, 0x55));
+            _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst + 8),
+                                high_half ? _mm256_blend_epi16(old1, v1, 0xaa)
+                                          : _mm256_blend_epi16(old1, v1, 0x55));
+          } else {
+            uint32_t *dst = result[out.reg] + out.lane;
+            _mm256_store_si256(reinterpret_cast<__m256i *>(dst), encode(low[r]));
+            _mm256_store_si256(reinterpret_cast<__m256i *>(dst + 8), encode(high[r]));
+          }
+        }
+      } else {
+        for (int r = 0; r < Rows; ++r) {
+          const WmmaRegisterSection out = wmma_half_output<Lanes, Rdna3>(row_of(r));
+          uint32_t *dst = DirectStore ? (d[out.reg] + out.lane) : (result[out.reg] + out.lane);
+          _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst), _mm256_castps_si256(low[r]));
+          _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst + 8), _mm256_castps_si256(high[r]));
+        }
       }
     }
   }
@@ -298,7 +267,7 @@ template void wmma_f32_x86_64_v3<true, 64, true>(uint32_t, uint32_t *const *,
 
 // Compute loose WMMA with packed FP16/BF16 C/D and validated instruction flags.
 // D may overlap inputs; preserve the unused gfx11 half. saturate controls
-// finite FP16 overflow at each narrowing stage.
+// finite FP16 overflow at the final store.
 template <bool Bf16, int Lanes, bool Rdna3>
 void wmma_packed_x86_64_v3(uint32_t instruction_flags, bool saturate, uint32_t *const *d,
                            const uint32_t *const *a, const uint32_t *const *b,
