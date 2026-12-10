@@ -36,9 +36,37 @@ constexpr size_t ddaLL128AgSlotWords(size_t bankSize, int nRanks) {
 // Peers a warp sends a slice to per load. More peers take another batch.
 constexpr int kDdaLL128AGFanout = 8;
 
+// Copies sendbuff to this rank's output slot, 16 B a thread over the whole grid. In place there is nothing to copy.
+// kAligned=false reads and writes the user buffers at any address.
+template <bool kAligned, typename T>
+__device__ __forceinline__ void ddaLL128AGLocalCopy(T* recvbuff, const T* sendbuff, size_t perRankBytes, int selfRank,
+                                                    int flatBlockId, int total) {
+  char* localRecv = reinterpret_cast<char*>(recvbuff) + (size_t)selfRank * perRankBytes;
+  if (reinterpret_cast<const char*>(sendbuff) == localRecv) {
+    return;
+  }
+  const size_t nVec = perRankBytes >> 4; // 16B chunks
+  const size_t gtid = (size_t)flatBlockId * (size_t)blockDim.x + (size_t)threadIdx.x;
+  const size_t stride = (size_t)total * (size_t)blockDim.x;
+  if constexpr (kAligned) {
+    v4u_gptr s4 = (v4u_gptr)sendbuff;
+    v4u_gptr d4 = (v4u_gptr)localRecv;
+    for (size_t i = gtid; i < nVec; i += stride) {
+      d4[i] = s4[i];
+    }
+  } else {
+    const char* src = reinterpret_cast<const char*>(sendbuff);
+    for (size_t i = gtid; i < nVec; i += stride) {
+      uint64_t lo, hi;
+      ddaLL128UserLoad16B<false>(src + 16 * i, lo, hi);
+      ddaLL128UserStore16B<false>(localRecv + 16 * i, lo, hi);
+    }
+  }
+}
+
 // LL128 all-gather on a 1D grid. A warp sends a slice to a batch of up to kDdaLL128AGFanout peers per load and polls
 // one peer per item, and every warp sends before it polls, since polling between sends can deadlock.
-template <typename T, int NRANKS_CT>
+template <typename T, int NRANKS_CT, bool kAligned = true>
 #if defined(USE_ROCM)
 __launch_bounds__(1024)
 #endif
@@ -90,7 +118,8 @@ __launch_bounds__(1024)
     const int eltInSlice =
       rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
     uint64_t regs[kDdaLL128WordsPerThread];
-    ddaLL128LoadRegsBatched<int8_t>(regs, srcBytes + dataByte, eltInSlice, lane, flagLane);
+    ddaLL128LoadRegsBatched<int8_t, kDdaLL128LineElems, kAligned>(regs, srcBytes + dataByte, eltInSlice, lane,
+                                                                  flagLane);
 #pragma unroll
     for (int p = 0; p < kDdaLL128AGFanout; ++p) {
       const int peerOff = first + p;
@@ -104,17 +133,7 @@ __launch_bounds__(1024)
     }
   }
 
-  // Local copy sendbuff -> recvbuff[selfRank].
-  {
-    v4u_gptr s4 = (v4u_gptr)sendbuff;
-    v4u_gptr d4 = (v4u_gptr)(reinterpret_cast<char*>(recvbuff) + (size_t)selfRank * perRankBytes);
-    const size_t nVec = perRankBytes >> 4; // 16B chunks
-    const size_t gtid = (size_t)flatBlockId * (size_t)nthreads + (size_t)tid;
-    const size_t stride = (size_t)total * (size_t)nthreads;
-    for (size_t i = gtid; i < nVec; i += stride) {
-      d4[i] = s4[i];
-    }
-  }
+  ddaLL128AGLocalCopy<kAligned>(recvbuff, sendbuff, perRankBytes, selfRank, flatBlockId, total);
 
   // Phase 2: item i polls slice i / nPeers from the rank i % nPeers + 1 below this one, one peer per item, so the
   // polls spread over every warp instead of one warp walking all peers.
@@ -132,10 +151,11 @@ __launch_bounds__(1024)
     uint64_t vr[kDdaLL128WordsPerThread];
     if (!ddaLL128PollWireBatched(gatherSlot + s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane, vr, flag, lane,
                                  params)) {
-      break; // not return: every thread must reach ddaSetLLEpoch below
+      break; // not return: every thread must reach the __syncthreads below
     }
-    ddaLL128StoreRegs<int8_t>(dstBytes + dataByte, vr, eltInSlice, lane, flagLane);
+    ddaLL128StoreRegs<int8_t, kDdaLL128LineElems, kAligned>(dstBytes + dataByte, vr, eltInSlice, lane, flagLane);
   }
+  __syncthreads();
   ddaSetLLEpoch(epochDev, epochLen, flatBlockId, total, flag32);
 }
 

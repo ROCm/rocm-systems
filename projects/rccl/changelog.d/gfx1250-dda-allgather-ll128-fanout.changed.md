@@ -1,0 +1,1 @@
+* The gfx1250 DDA LL128 `ncclAllGather` sends each slice to up to 8 peers per load and spreads its polls over every block, and the DPX table no longer caps its blocks. `RCCL_DDA_LL128_AG_ASYNC_WIRE_MIN_BYTES` is removed.
