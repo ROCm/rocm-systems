@@ -332,7 +332,9 @@ class NullDevice : public amd::Device {
     return false;
   }
 
-  virtual bool GetMemAccess(void* va_addr, VmmAccess* access_flags_ptr) const override {
+  virtual bool GetMemAccess(void* va_addr, VmmAccess* access_flags_ptr,
+                            VmmLocationType = VmmLocationType::kDevice,
+                            int numaNode = -1) const override {
     ShouldNotReachHere();
     return false;
   }
@@ -604,7 +606,11 @@ class Device : public NullDevice {
   virtual bool SetMemAccess(void* va_addr, size_t va_size, VmmAccess access_flags,
                             VmmLocationType = VmmLocationType::kDevice,
                             int numaNode = -1) override;
-  virtual bool GetMemAccess(void* va_addr, VmmAccess* access_flags_ptr) const override;
+  virtual bool GetMemAccess(void* va_addr, VmmAccess* access_flags_ptr,
+                            VmmLocationType access_location = VmmLocationType::kDevice,
+                            int numaNode = -1) const override;
+  //! HSA agent that VMM access for the given location is granted to / queried from
+  hsa_agent_t VmmAccessAgent(VmmLocationType access_location, int numaNode) const;
   virtual bool ValidateMemAccess(amd::Memory& mem, bool read_write) const override { return true; }
 
   virtual VmmExportStatus ExportShareableVMMHandle(amd::Memory& amd_mem_obj, int flags,

@@ -244,17 +244,41 @@ hipError_t hipMemExportToShareableHandle(void* shareableHandle,
 hipError_t hipMemGetAccess(unsigned long long* flags, const hipMemLocation* location, void* ptr) {
   HIP_INIT_API(hipMemGetAccess, flags, location, ptr);
 
-  if (flags == nullptr || location == nullptr || ptr == nullptr ||
-      location->type != hipMemLocationTypeDevice ||
-      static_cast<size_t>(location->id) >= g_devices.size()) {
+  if (flags == nullptr || location == nullptr || ptr == nullptr) {
     HIP_RETURN(hipErrorInvalidValue)
   }
 
-  // Convert the access flags to amd::Device access flag
-  auto& dev = g_devices[location->id];
-  amd::Device::VmmAccess access_flags = static_cast<amd::Device::VmmAccess>(0);
+  // Mirror hipMemSetAccess: location.id is a device index for Device, a NUMA node id
+  // for HostNuma, and ignored for Host / HostNumaCurrent.
+  int numaNode = -1;
+  amd::Device* queryDev = nullptr;
+  switch (location->type) {
+    case hipMemLocationTypeDevice:
+      if (location->id < 0 || static_cast<size_t>(location->id) >= g_devices.size()) {
+        HIP_RETURN(hipErrorInvalidValue);
+      }
+      queryDev = g_devices[location->id]->devices()[0];
+      break;
+    case hipMemLocationTypeHostNuma:
+      queryDev = hip::getCurrentDevice()->devices()[0];
+      if (location->id < 0 ||
+          static_cast<uint32_t>(location->id) >= queryDev->numHostNumaNodes()) {
+        HIP_RETURN(hipErrorInvalidValue);
+      }
+      numaNode = location->id;
+      break;
+    case hipMemLocationTypeHost:
+    case hipMemLocationTypeHostNumaCurrent:
+      queryDev = hip::getCurrentDevice()->devices()[0];
+      break;
+    default:
+      HIP_RETURN(hipErrorInvalidValue);
+  }
 
-  if (!dev->devices()[0]->GetMemAccess(ptr, &access_flags)) {
+  amd::Device::VmmAccess access_flags = static_cast<amd::Device::VmmAccess>(0);
+  if (!queryDev->GetMemAccess(ptr, &access_flags,
+                              static_cast<amd::Device::VmmLocationType>(location->type),
+                              numaNode)) {
     HIP_RETURN(hipErrorInvalidValue);
   }
 

@@ -26,6 +26,11 @@
 
 #include "hip_vmm_common.hh"
 
+#if defined(__linux__) && defined(__HIP_PLATFORM_AMD__)
+#include <numa.h>
+#include <sched.h>
+#endif
+
 #define THREADS_PER_BLOCK 512
 #define NUM_OF_BUFFERS 3
 #define DATA_SIZE (1 << 13)
@@ -308,6 +313,199 @@ HIP_TEST_CASE(Unit_hipMemGetAccess_NegTst) {
   HIP_CHECK(hipMemAddressFree(ptrA, size_mem));
   CTX_DESTROY();
 }
+
+#if defined(__linux__) && defined(__HIP_PLATFORM_AMD__)
+namespace {
+// Map one granularity-sized chunk of device memory and return its VA.
+void* mapDeviceChunk(hipDevice_t device, size_t* size_mem) {
+  size_t granularity = 0;
+  hipMemAllocationProp prop{};
+  prop.type = hipMemAllocationTypePinned;
+  prop.location.type = hipMemLocationTypeDevice;
+  prop.location.id = device;
+  HIP_CHECK(
+      hipMemGetAllocationGranularity(&granularity, &prop, hipMemAllocationGranularityMinimum));
+  REQUIRE(granularity > 0);
+  const size_t buffer_size = DATA_SIZE * sizeof(int);
+  *size_mem = ((granularity + buffer_size - 1) / granularity) * granularity;
+  hipMemGenericAllocationHandle_t handle;
+  void* ptr = nullptr;
+  HIP_CHECK(hipMemCreate(&handle, *size_mem, &prop, 0));
+  HIP_CHECK(hipMemAddressReserve(&ptr, *size_mem, 0, 0, 0));
+  HIP_CHECK(hipMemMap(ptr, *size_mem, 0, handle, 0));
+  HIP_CHECK(hipMemRelease(handle));
+  return ptr;
+}
+
+// Grant ReadWrite to the device and to one host location.
+void grantDeviceAndHost(void* ptr, size_t size_mem, hipDevice_t device,
+                        hipMemLocationType hostType, int hostId) {
+  hipMemAccessDesc accessDesc[2] = {};
+  accessDesc[0].location.type = hipMemLocationTypeDevice;
+  accessDesc[0].location.id = device;
+  accessDesc[0].flags = hipMemAccessFlagsProtReadWrite;
+  accessDesc[1].location.type = hostType;
+  accessDesc[1].location.id = hostId;
+  accessDesc[1].flags = hipMemAccessFlagsProtReadWrite;
+  HIP_CHECK(hipMemSetAccess(ptr, size_mem, accessDesc, 2));
+}
+
+// Keeps the calling thread on the CPU it runs on, so that the "current" NUMA
+// node seen by hipMemSetAccess and hipMemGetAccess is the same node.
+class PinToCurrentCpu {
+ public:
+  PinToCurrentCpu() {
+    CPU_ZERO(&saved_);
+    pinned_ = sched_getaffinity(0, sizeof(saved_), &saved_) == 0;
+    const int cpu = sched_getcpu();
+    if (pinned_ && cpu >= 0) {
+      cpu_set_t one;
+      CPU_ZERO(&one);
+      CPU_SET(cpu, &one);
+      pinned_ = sched_setaffinity(0, sizeof(one), &one) == 0;
+    } else {
+      pinned_ = false;
+    }
+  }
+  ~PinToCurrentCpu() {
+    if (pinned_) sched_setaffinity(0, sizeof(saved_), &saved_);
+  }
+  bool pinned() const { return pinned_; }
+
+ private:
+  cpu_set_t saved_;
+  bool pinned_ = false;
+};
+}  // namespace
+
+/**
+ * Test Description
+ * ------------------------
+ *    - Create a VM mapped to device memory and query hipMemGetAccess() with
+ * hipMemLocationTypeHost. Validate that the flags granted to the host through
+ * hipMemSetAccess() are returned, and that a mapping given device access only
+ * reports hipMemAccessFlagsProtNone for the host.
+ * ------------------------
+ *    - unit/virtualMemoryManagement/hipMemSetGetAccess.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 7.2
+ */
+HIP_TEST_CASE(Unit_hipMemGetAccess_HostLocation) {
+  CTX_CREATE();
+  hipDevice_t device;
+  HIP_CHECK(hipDeviceGet(&device, 0));
+  checkVMMSupported(device);
+  size_t size_mem = 0;
+  void* ptrA = mapDeviceChunk(device, &size_mem);
+
+  hipMemLocation hostLocation{};
+  hostLocation.type = hipMemLocationTypeHost;
+  hostLocation.id = 0;
+  unsigned long long flags = 0;  // NOLINT
+
+  SECTION("Device access only") {
+    hipMemAccessDesc accessDesc = {};
+    accessDesc.location.type = hipMemLocationTypeDevice;
+    accessDesc.location.id = device;
+    accessDesc.flags = hipMemAccessFlagsProtReadWrite;
+    HIP_CHECK(hipMemSetAccess(ptrA, size_mem, &accessDesc, 1));
+    flags = hipMemAccessFlagsProtReadWrite;
+    HIP_CHECK(hipMemGetAccess(&flags, &hostLocation, ptrA));
+    REQUIRE(flags == hipMemAccessFlagsProtNone);
+  }
+
+  SECTION("Device and host access") {
+    grantDeviceAndHost(ptrA, size_mem, device, hipMemLocationTypeHost, 0);
+    HIP_CHECK(hipMemGetAccess(&flags, &hostLocation, ptrA));
+    REQUIRE(flags == hipMemAccessFlagsProtReadWrite);
+    hipMemLocation deviceLocation{};
+    deviceLocation.type = hipMemLocationTypeDevice;
+    deviceLocation.id = device;
+    HIP_CHECK(hipMemGetAccess(&flags, &deviceLocation, ptrA));
+    REQUIRE(flags == hipMemAccessFlagsProtReadWrite);
+  }
+
+  HIP_CHECK(hipMemUnmap(ptrA, size_mem));
+  HIP_CHECK(hipMemAddressFree(ptrA, size_mem));
+  CTX_DESTROY();
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *    - Create a VM mapped to device memory and query hipMemGetAccess() with
+ * hipMemLocationTypeHostNuma and hipMemLocationTypeHostNumaCurrent. Validate
+ * that the flags granted through hipMemSetAccess() for each host NUMA node and
+ * for the current node are returned, and that HostNuma ids below zero or past
+ * the last NUMA node are rejected.
+ * ------------------------
+ *    - unit/virtualMemoryManagement/hipMemSetGetAccess.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 7.2
+ */
+HIP_TEST_CASE(Unit_hipMemGetAccess_HostNumaLocation) {
+  CTX_CREATE();
+  hipDevice_t device;
+  HIP_CHECK(hipDeviceGet(&device, 0));
+  checkVMMSupported(device);
+  if (numa_available() < 0) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kHostNumaUnavailable);
+  }
+  const int numNodes = numa_max_node() + 1;
+  size_t size_mem = 0;
+  void* ptrA = mapDeviceChunk(device, &size_mem);
+  unsigned long long flags = 0;  // NOLINT
+
+  SECTION("HostNuma, each node") {
+    for (int node = 0; node < numNodes; ++node) {
+      // HostNuma ids name host NUMA nodes that have CPUs.
+      struct bitmask* cpus = numa_allocate_cpumask();
+      const bool hasCpus = numa_node_to_cpus(node, cpus) == 0 && numa_bitmask_weight(cpus) > 0;
+      numa_free_cpumask(cpus);
+      if (!hasCpus) continue;
+      INFO("NUMA node " << node);
+      grantDeviceAndHost(ptrA, size_mem, device, hipMemLocationTypeHostNuma, node);
+      hipMemLocation numaLocation{};
+      numaLocation.type = hipMemLocationTypeHostNuma;
+      numaLocation.id = node;
+      flags = 0;
+      HIP_CHECK(hipMemGetAccess(&flags, &numaLocation, ptrA));
+      REQUIRE(flags == hipMemAccessFlagsProtReadWrite);
+    }
+  }
+
+  SECTION("HostNumaCurrent") {
+    PinToCurrentCpu pin;
+    if (!pin.pinned()) {
+      HIP_SKIP_TEST("Could not pin the thread to one CPU");
+    }
+    grantDeviceAndHost(ptrA, size_mem, device, hipMemLocationTypeHostNumaCurrent, 0);
+    hipMemLocation currentLocation{};
+    currentLocation.type = hipMemLocationTypeHostNumaCurrent;
+    currentLocation.id = 0;
+    HIP_CHECK(hipMemGetAccess(&flags, &currentLocation, ptrA));
+    REQUIRE(flags == hipMemAccessFlagsProtReadWrite);
+  }
+
+  SECTION("Invalid HostNuma id") {
+    grantDeviceAndHost(ptrA, size_mem, device, hipMemLocationTypeHost, 0);
+    hipMemLocation numaLocation{};
+    numaLocation.type = hipMemLocationTypeHostNuma;
+    numaLocation.id = -1;
+    REQUIRE(hipMemGetAccess(&flags, &numaLocation, ptrA) == hipErrorInvalidValue);
+    numaLocation.id = numNodes;
+    REQUIRE(hipMemGetAccess(&flags, &numaLocation, ptrA) == hipErrorInvalidValue);
+    // Clear the error left by the negative checks.
+    (void)hipGetLastError();
+  }
+
+  HIP_CHECK(hipMemUnmap(ptrA, size_mem));
+  HIP_CHECK(hipMemAddressFree(ptrA, size_mem));
+  CTX_DESTROY();
+}
+#endif
 
 /**
  * Test Description

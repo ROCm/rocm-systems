@@ -3032,30 +3032,30 @@ cl_int Device::virtualUnmap(void* va, size_t size) {
 }
 
 // ================================================================================================
+// Resolve the agent for a VMM access location: the GPU backend for device access, the
+// default CPU agent for generic host access, or the CPU agent of a specific NUMA node for
+// HostNuma / HostNumaCurrent. getCpuAgent(int) clamps an out-of-range node to the default
+// agent (the HIP layer validates the node id beforehand).
+hsa_agent_t Device::VmmAccessAgent(VmmLocationType access_location, int numaNode) const {
+  switch (access_location) {
+    case VmmLocationType::kDevice:
+      return getBackendDevice();
+    case VmmLocationType::kHostNuma:
+      return getCpuAgent(numaNode);
+    case VmmLocationType::kHostNumaCurrent:
+      return getCpuAgent(static_cast<int>(numa::getCurrentNumaNode()));
+    case VmmLocationType::kHost:
+    default:
+      return getCpuAgent();
+  }
+}
+
 bool Device::SetMemAccess(void* va_addr, size_t va_size, VmmAccess access_flags,
                           VmmLocationType access_location, int numaNode) {
   hsa_status_t hsa_status = HSA_STATUS_SUCCESS;
   hsa_amd_memory_access_desc_t desc;
   desc.permissions = static_cast<hsa_access_permission_t>(access_flags);
-  // Resolve the agent granted access: the GPU backend for device access, the
-  // default CPU agent for generic/current host access, or the CPU agent of a
-  // specific NUMA node for HostNuma. getCpuAgent(int) clamps an out-of-range node
-  // to the default agent (the HIP layer validates the node id beforehand).
-  switch (access_location) {
-    case VmmLocationType::kDevice:
-      desc.agent_handle = getBackendDevice();
-      break;
-    case VmmLocationType::kHostNuma:
-      desc.agent_handle = getCpuAgent(numaNode);
-      break;
-    case VmmLocationType::kHostNumaCurrent:
-      desc.agent_handle = getCpuAgent(static_cast<int>(numa::getCurrentNumaNode()));
-      break;
-    case VmmLocationType::kHost:
-    default:
-      desc.agent_handle = getCpuAgent();
-      break;
-  }
+  desc.agent_handle = VmmAccessAgent(access_location, numaNode);
 
   if ((hsa_status = Hsa::vmem_set_access(va_addr, va_size, &desc, 1)) != HSA_STATUS_SUCCESS) {
     LogPrintfError("Failed hsa_amd_vmem_set_access. Failed with status:%d", hsa_status);
@@ -3065,7 +3065,8 @@ bool Device::SetMemAccess(void* va_addr, size_t va_size, VmmAccess access_flags,
   return true;
 }
 
-bool Device::GetMemAccess(void* va_addr, VmmAccess* access_flags_ptr) const {
+bool Device::GetMemAccess(void* va_addr, VmmAccess* access_flags_ptr,
+                          VmmLocationType access_location, int numaNode) const {
   hsa_status_t hsa_status = HSA_STATUS_SUCCESS;
   hsa_access_permission_t perms;
 
@@ -3076,7 +3077,8 @@ bool Device::GetMemAccess(void* va_addr, VmmAccess* access_flags_ptr) const {
     return false;
   }
 
-  if ((hsa_status = Hsa::vmem_get_access(va_mem_obj->getSvmPtr(), &perms, getBackendDevice())) !=
+  if ((hsa_status = Hsa::vmem_get_access(va_mem_obj->getSvmPtr(), &perms,
+                                         VmmAccessAgent(access_location, numaNode))) !=
       HSA_STATUS_SUCCESS) {
     LogPrintfError("Failed hsa_amd_vmem_get_access. Failed with status:%d", hsa_status);
     return false;
