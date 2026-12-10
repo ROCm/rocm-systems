@@ -58,6 +58,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -4795,6 +4796,65 @@ TEST(ConfigLoaderTest, DispatchPlacementDoesNotFollowHostThreadCount) {
   }
   EXPECT_EQ(serial.value(), expected);
   EXPECT_EQ(threaded.value(), serial.value());
+}
+
+/// Shader engine that each workgroup of two queues' dispatches read from
+/// HW_ID, keyed by (kernel tag, workgroup id).
+using TwoQueueShaderEngines = std::map<std::pair<uint32_t, uint32_t>, uint32_t>;
+
+/// On the two-engine CDNA3 topology, queue A dispatches @p first_workgroups
+/// single-wave workgroups and then one more, and queue B dispatches one. Each
+/// kernel stores HW_ID.SE_ID in s5 and its tag (0, 1 or 2, in that order) in s6.
+util::FailureOr<TwoQueueShaderEngines> run_two_queue_dispatch(uint32_t first_workgroups,
+                                                              uint32_t dispatch_threads,
+                                                              util::DiagnosticEmitter emit_error) {
+  TwoSpiDispatch params;
+  params.dispatch_threads = dispatch_threads;
+  TwoCuSoc two;
+  if (build_two_cu_soc(params, two, emit_error).failed()) {
+    return util::Result::failure();
+  }
+  constexpr uint64_t KD_ADDR = 0x1000;
+  constexpr uint32_t kTags = 3;
+  for (uint32_t tag = 0; tag < kTags; ++tag) {
+    // s_getreg_b32 s5, hwreg(HW_ID, 13, 3); s_mov_b32 s6, tag; s_endpgm
+    write_two_cu_kernel(params, {0xB8851344, 0xBE860080 + tag, 0xBF810000}, two.soc->memory(),
+                        KD_ADDR + tag * 0x100);
+  }
+
+  auto *cp = two.soc->xcd(0)->command_processor();
+  test::AqlQueue queue_a(two.soc->memory(), cp);
+  constexpr uint64_t kRingB = 0xF0200000;
+  test::AqlQueue queue_b(two.soc->memory(), cp, kRingB, test::AqlQueue::DEFAULT_RING_SIZE,
+                         kRingB + 0x10000, kRingB + 0x10008, kRingB + 0x10010,
+                         /*xcd_fanout=*/false, /*queue_id=*/2);
+  queue_a.dispatch(KD_ADDR, first_workgroups * 64, 64);
+  queue_a.dispatch(KD_ADDR + 0x100, 64, 64);
+  queue_b.dispatch(KD_ADDR + 0x200, 64, 64);
+
+  two.engine->run();
+
+  TwoQueueShaderEngines engines;
+  for (const auto &snapshot : two.halts->snapshots()) {
+    engines[{snapshot.sgpr(6), snapshot.wg_id}] = snapshot.sgpr(5);
+  }
+  return engines;
+}
+
+TEST(ConfigLoaderTest, TwoQueueDispatchOrderDoesNotFollowHostThreadCount) {
+  // Queue A's first dispatch fills both ten-slot engines, so its second
+  // dispatch and queue B's are placed only as workgroups retire. Which engine
+  // each lands on must not depend on how many host threads run the CUs.
+  for (uint32_t first_workgroups = 18; first_workgroups <= 27; ++first_workgroups) {
+    SCOPED_TRACE(testing::Message() << first_workgroups << " workgroups first");
+    util::StringDiagnostic diagnostic;
+    auto serial = run_two_queue_dispatch(first_workgroups, 1, diagnostic.emitter());
+    ASSERT_TRUE(serial.succeeded()) << diagnostic.message();
+    auto threaded = run_two_queue_dispatch(first_workgroups, 2, diagnostic.emitter());
+    ASSERT_TRUE(threaded.succeeded()) << diagnostic.message();
+    EXPECT_EQ(serial.value().size(), first_workgroups + 2);
+    EXPECT_EQ(threaded.value(), serial.value());
+  }
 }
 
 TEST(ConfigLoaderTest, DispatchSkipsShaderEnginesWithNarrowSgprBlocks) {

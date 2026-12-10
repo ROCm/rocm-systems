@@ -1100,8 +1100,8 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
 
 void CommandProcessor::startup() {
   // INVARIANT: this CP and every CU it dispatches to share one partition (engine
-  // thread). on_cu_idle() dispatches inline and calls ComputeUnitCore::schedule_work()
-  // on those CUs, which mutates their non-atomic executing_/tick_event_ and pushes to
+  // thread). Dispatch calls ComputeUnitCore::schedule_work() on those CUs, which
+  // mutates their non-atomic executing_/tick_event_ and pushes to
   // the partition event queue without synchronization — safe only same-partition. The
   // generic balanced partitioner could in principle split a CP from a CU under
   // num_threads > 1; assert here (after partitioning, before the run loop) so any
@@ -3369,115 +3369,20 @@ void CommandProcessor::notify_dispatch_failure(uint32_t queue_id, uint32_t proce
 
 // INVARIANT: on_cu_idle() runs on the owning partition's engine thread — it is
 // invoked from CU::execute_quantum() (the CU's own per-partition tick event), so
-// the CU, this CP, and the CUs it dispatches to all share one partition. Dispatch
-// therefore happens inline (same-partition, non-thread-safe path); a
-// schedule_event_now() here would collapse ticks and break causal ordering.
+// the CU, this CP, and the CUs it dispatches to all share one partition.
+//
+// The refill runs in a continuation at the current tick, through
+// handle_doorbell_sync(), the same path the pooled driver takes. The SPI order of
+// workgroups from several queues therefore does not depend on the number of host
+// threads, and the continuation runs after any CU quantum still due this tick, so
+// it also sees the workgroups those quanta retire.
 void CommandProcessor::on_cu_idle() {
-  if (cus_.empty()) {
+  if (cus_.empty() || !engine()) {
     return;
   }
 
   std::lock_guard<std::recursive_mutex> lock(hw_queue_mutex_);
-
-  // While another CU still has a quantum queued for this tick, leave the refill
-  // to a continuation queued behind it.
-  if (serial_quantum_due_this_tick()) {
-    arm_dispatch_continuation(engine()->context(partition_id()).current_tick());
-    return;
-  }
-
-  drain_pending_cluster_barrier_completions();
-  drain_pending_wg_completions();
-  if (!drain_completions()) {
-    return;
-  }
-
-  // Execute and retire eligible non-kernel entries at the head, then drain
-  // again so a dependent kernel behind them can proceed.
-  for (ComputeQueueRecord &qs : compute_queues_) {
-    if (qs.faulted || qs.suspended() || qs.publication_retry_pending) {
-      continue;
-    }
-    while (qs.next_dispatch_idx < qs.entries.size()) {
-      auto &e = qs.entries[qs.next_dispatch_idx];
-      if (e.wait_for_predecessors && !barrier_satisfied(qs, qs.next_dispatch_idx)) {
-        break;
-      }
-      if (!e.is_non_kernel()) {
-        break;
-      }
-      if (!execute_aql_pm4(qs, e, engine()->context(partition_id()).current_tick())) {
-        break;
-      }
-      const uint32_t queue_id = e.queue_id;
-      const uint32_t process_id = e.process_id;
-      const uint32_t dispatch_id = e.dispatch_id;
-      e.completed_wgs = e.total_wgs;
-      const VmAccessOutcome outcome =
-          completion_ ? completion_->complete_non_kernel(e) : VmAccessOutcome::Complete;
-      if (outcome == VmAccessOutcome::Unavailable) {
-        qs.publication_retry_pending = true;
-        if (engine()) {
-          arm_stall_recheck(engine()->context(partition_id()).current_tick());
-        }
-        break;
-      }
-      if (outcome != VmAccessOutcome::Complete) {
-        notify_dispatch_vm_fault(queue_id, process_id, dispatch_id, outcome);
-        break;
-      }
-      ++qs.next_dispatch_idx;
-    }
-  }
-  if (!drain_completions()) {
-    return;
-  }
-
-  // Continue dispatching pending workgroups onto the just-freed CU in this same
-  // tick rather than deferring to a now+1 doorbell event. Deferring routed every
-  // dispatch continuation through the doorbell path; across the many tiny kernels
-  // of an RCCL collective the engine would idle a full tick between steps, adding
-  // latency the host socket layer then paid for. dispatch_workgroups() schedules
-  // the CU's own tick event in the ordinary case. Record quiesced CUs because a
-  // CU containing only debug-halted waves needs an explicit activation when a
-  // newly dispatched wave makes it runnable again.
-  std::vector<bool> was_idle(cus_.size());
-  for (size_t i = 0; i < cus_.size(); ++i) {
-    was_idle[i] = cus_[i]->is_idle();
-  }
-  for (ComputeQueueRecord &qs : compute_queues_) {
-    if (qs.faulted || qs.suspended() || qs.publication_retry_pending) {
-      continue;
-    }
-    if (qs.next_dispatch_idx < qs.entries.size()) {
-      auto &entry = qs.entries[qs.next_dispatch_idx];
-      if (entry.wait_for_predecessors && !barrier_satisfied(qs, qs.next_dispatch_idx)) {
-        continue;
-      }
-      if (!entry.is_non_kernel() && !entry.fully_dispatched()) {
-        const uint32_t queue_id = entry.queue_id;
-        const uint32_t process_id = entry.process_id;
-        const uint32_t dispatch_id = entry.dispatch_id;
-        const DispatchWorkgroupResult result = dispatch_workgroups(entry);
-        if (result.outcome != VmAccessOutcome::Complete) {
-          notify_dispatch_vm_fault(queue_id, process_id, dispatch_id, result.outcome);
-          continue;
-        }
-        if (result.dispatched > 0 && entry.fully_dispatched()) {
-          ++qs.next_dispatch_idx;
-        }
-      }
-    }
-  }
-  for (size_t i = 0; i < cus_.size(); ++i) {
-    if (was_idle[i] && !cus_[i]->is_idle()) {
-      cus_[i]->schedule_work();
-    }
-  }
-
-  // The last workgroup of this XCD's share retires here, not in handle_doorbell,
-  // so this is where a fanned-out shard parks to wait for its peers.
-  arm_grid_wait_recheck();
+  arm_dispatch_continuation(engine()->context(partition_id()).current_tick());
 }
 
 bool CommandProcessor::serial_quantum_due_this_tick() const {

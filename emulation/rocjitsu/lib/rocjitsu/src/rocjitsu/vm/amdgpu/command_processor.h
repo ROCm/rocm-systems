@@ -922,14 +922,14 @@ private:
   void arm_dispatch_continuation(simdojo::Tick tick);
   void cancel_dispatch_continuation();
 
-  /// @brief Called from CU on_idle callback. In functional mode with quantum>0,
-  /// checks for stalled dispatches that can resume.
+  /// @brief Called from a CU's on_idle callback. Queues a dispatch continuation
+  /// at the current tick that refills the CUs with pending workgroups.
   void on_cu_idle();
 
   /// @brief Test whether a serially driven CU still has a quantum due this tick.
   /// @details A pooled batch runs every CU due at a tick before it refills any of
-  /// them. The serial driver defers its refills while this holds, so that
-  /// placement sees every workgroup that retires at the tick.
+  /// them. A capacity event under the serial driver defers its refill while this
+  /// holds, so that placement sees every workgroup that retires at the tick.
   [[nodiscard]] bool serial_quantum_due_this_tick() const;
 
   /// @brief Wake the CP-owned functional driver after a pooled CU becomes runnable.
