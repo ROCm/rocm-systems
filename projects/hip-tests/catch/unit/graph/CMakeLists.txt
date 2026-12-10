@@ -69,7 +69,9 @@ set(TEST_SRC
   hipGraphBatchMemOpNodeCapture.cc
   hipDrvGraphExecMemcpyNodeSetParams.cc
   hipDrvGraphAddMemFreeNode.cc
-  hipGraphAddNodeConcurrent.cc)
+  hipGraphAddNodeConcurrent.cc
+  hipGraphMemcpyBatchNode.cc
+  hipGraphNodeGetParams.cc)
 
 if(HIP_PLATFORM MATCHES "amd")
   set(AMD_SRC

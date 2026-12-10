@@ -14,16 +14,18 @@
 #include "rocjitsu/kmd/linux/private_gtt_copy_source_gate.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/gws_device.h"
+#include "rocjitsu/vm/amdgpu/cu/hwreg.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
-#include "rocjitsu/vm/amdgpu/gws_device.h"
+#include "rocjitsu/vm/amdgpu/gpu_vm_access.h"
 #include "rocjitsu/vm/amdgpu/hsa_clock.h"
-#include "rocjitsu/vm/amdgpu/hwreg.h"
 #include "rocjitsu/vm/amdgpu/iod.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
+#include "rocjitsu/vm/amdgpu/legacy_address_space.h"
 #include "rocjitsu/vm/amdgpu/memory_side_cache.h"
 #include "rocjitsu/vm/amdgpu/sdma_queue_binding_factory.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "rocjitsu/vm/peer_memory_fabric.h"
 
 #include "rocjitsu/base/rj_compiler.h"
@@ -470,6 +472,22 @@ bool ranges_overlap(const void *lhs, size_t lhs_size, const void *rhs, size_t rh
   const auto lhs_base = reinterpret_cast<uintptr_t>(lhs);
   const auto rhs_base = reinterpret_cast<uintptr_t>(rhs);
   return lhs_base <= rhs_base ? rhs_base - lhs_base < lhs_size : lhs_base - rhs_base < rhs_size;
+}
+
+// The caller holds alloc_mutex_ so all GPU ordinals' views and monitor aliases
+// remain stable throughout the check.
+bool overlaps_doorbell_locked(const KfdProcess &proc, const void *addr, size_t length) {
+  for (const auto &gs : proc.gpu_state_) {
+    if (ranges_overlap(addr, length, gs.doorbell_monitor_page, gs.doorbell_page_size)) {
+      return true;
+    }
+    for (const auto &view : gs.doorbell_views) {
+      if (ranges_overlap(addr, length, view.page, gs.doorbell_page_size)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 // ROCr reserves a CPU VA and maps the VRAM memfd there. The same bytes
@@ -3324,24 +3342,8 @@ bool SimulatedKfd::is_doorbell_range(const void *addr, size_t length) const {
   if (!p || !addr || length == 0) {
     return false;
   }
-  // Check every GPU ordinal's doorbell page: dispatch_mmap/dispatch_munmap install
-  // and tear down a doorbell page per ordinal, so a multi-GPU process has more than
-  // one to guard (checking only ordinal 0 would leave a higher ordinal's page
-  // unprotected against a client mprotect). Snapshot each page/size under
-  // alloc_mutex_ so a concurrent dispatch_mmap/dispatch_munmap (which mutate these
-  // under the same lock) cannot tear the pointer/size read.
   std::lock_guard<std::mutex> lock(p->alloc_mutex_);
-  for (const auto &gs : p->gpu_state_) {
-    if (ranges_overlap(addr, length, gs.doorbell_monitor_page, gs.doorbell_page_size)) {
-      return true;
-    }
-    for (const auto &view : gs.doorbell_views) {
-      if (ranges_overlap(addr, length, view.page, gs.doorbell_page_size)) {
-        return true;
-      }
-    }
-  }
-  return false;
+  return overlaps_doorbell_locked(*p, addr, length);
 }
 
 void SimulatedKfd::clear_host_svm_policy_after_change_locked(
@@ -3360,45 +3362,50 @@ void SimulatedKfd::clear_host_svm_policy_after_change_locked(
   }
 }
 
-void *SimulatedKfd::mmap_replacing_client_doorbell_views(void *addr, size_t length, int prot,
-                                                         int flags, int fd, off_t offset) {
+void *SimulatedKfd::replace_client_views(void *addr, const FixedMappingExtent &extent,
+                                         const std::function<void *()> &map) {
   auto proc = find_process(local_process_id_);
   if (!proc) {
-    return safe_mmap(addr, length, prot, flags, fd, offset);
+    return map();
   }
-
-  const auto mapped_span = rounded_host_mapping_length(length);
+  const size_t mapped_span = extent.length;
   const uintptr_t start = reinterpret_cast<uintptr_t>(addr);
-  if (!mapped_span || start > UINTPTR_MAX - *mapped_span) {
+  if (start > UINTPTR_MAX - mapped_span) {
     errno = EINVAL;
     return MAP_FAILED;
   }
-  const uintptr_t end = start + *mapped_span;
+  const uintptr_t end = start + mapped_span;
 
   // Keep KFD bookkeeping and the CPU replacement ordered with ioctls. Retire
   // every overlapping direct GPU view before MAP_FIXED can reuse its pages.
   std::lock_guard op_lock(proc->op_mutex_);
   std::lock_guard alloc_lock(proc->alloc_mutex_);
+  // A failed huge mapping can remove the old VMA before reporting ENOMEM.
+  // Restoring the bookkeeping alone cannot recover a doorbell in that VMA.
+  if (extent.hugetlb && overlaps_doorbell_locked(*proc, addr, mapped_span)) {
+    errno = EPERM;
+    return MAP_FAILED;
+  }
   for (const auto &gs : proc->gpu_state_) {
-    if (ranges_overlap(addr, *mapped_span, gs.doorbell_monitor_page, gs.doorbell_page_size)) {
+    if (ranges_overlap(addr, mapped_span, gs.doorbell_monitor_page, gs.doorbell_page_size)) {
       errno = EINVAL;
       return MAP_FAILED;
     }
     for (const auto &view : gs.doorbell_views) {
-      if (ranges_overlap(addr, *mapped_span, view.page, gs.doorbell_page_size) &&
-          !range_contains(addr, *mapped_span, view.page, gs.doorbell_page_size)) {
+      if (ranges_overlap(addr, mapped_span, view.page, gs.doorbell_page_size) &&
+          !range_contains(addr, mapped_span, view.page, gs.doorbell_page_size)) {
         errno = EINVAL;
         return MAP_FAILED;
       }
     }
   }
-  if (proc->event_state_.overlaps_page(addr, *mapped_span)) {
+  if (proc->event_state_.overlaps_page(addr, mapped_span)) {
     errno = EINVAL;
     return MAP_FAILED;
   }
   for (const auto &[_, alloc] : proc->allocations_) {
     if (alloc.host_ptr && alloc.host_mapping_kind == HostMappingKind::InternalBacking &&
-        ranges_overlap(addr, *mapped_span, alloc.host_ptr, alloc.host_mapping_size)) {
+        ranges_overlap(addr, mapped_span, alloc.host_ptr, alloc.host_mapping_size)) {
       errno = EINVAL;
       return MAP_FAILED;
     }
@@ -3416,7 +3423,7 @@ void *SimulatedKfd::mmap_replacing_client_doorbell_views(void *addr, size_t leng
   for (size_t ord = 0; ord < proc->gpu_state_.size(); ++ord) {
     const auto &gs = proc->gpu_state_[ord];
     for (const auto &view : gs.doorbell_views) {
-      if (ranges_overlap(addr, *mapped_span, view.page, gs.doorbell_page_size)) {
+      if (ranges_overlap(addr, mapped_span, view.page, gs.doorbell_page_size)) {
         retired_doorbells.push_back(
             {.gpu_ordinal = ord, .page_size = gs.doorbell_page_size, .view = view});
       }
@@ -3476,14 +3483,14 @@ void *SimulatedKfd::mmap_replacing_client_doorbell_views(void *addr, size_t leng
     ++removed_doorbells;
   }
 
-  void *mapped = safe_mmap(addr, length, prot, flags, fd, offset);
+  void *mapped = map();
   if (mapped == MAP_FAILED) {
     const int mmap_errno = errno;
     errno = restore() ? mmap_errno : EIO;
     return MAP_FAILED;
   }
   reconcile_host_mapping_records(proc->allocations_, start, end);
-  clear_host_svm_policy_after_change_locked(*proc, reinterpret_cast<uint64_t>(mapped), length,
+  clear_host_svm_policy_after_change_locked(*proc, reinterpret_cast<uint64_t>(mapped), mapped_span,
                                             &va_transaction);
   for (const auto &entry : retired_doorbells) {
     auto &views = proc->gpu_state_[entry.gpu_ordinal].doorbell_views;
@@ -4444,6 +4451,10 @@ int SimulatedKfd::close_all_processes() {
 }
 
 int SimulatedKfd::close(uint32_t process_id) {
+  // Runtime finalizers can close queues after the fallback TLS caches have died.
+  const amdgpu::LegacyAddressSpace::ScopedPteCache translation_cache;
+  const ScopedIngressCache ingress_cache;
+  const amdgpu::GpuVmAccessBatchGuard::ScopedCache execution_cache;
   std::lock_guard close_lock(close_mutex_);
   std::shared_ptr<PendingClose> pending;
   std::shared_ptr<KfdProcess> candidate;
@@ -4538,6 +4549,15 @@ int SimulatedKfd::close(uint32_t process_id) {
   // use alloc_mutex_ independently. Keep allocation teardown under that lock.
   std::vector<std::shared_ptr<const KfdProcess::GpuBacking>> retiring_backings;
   std::unique_lock<std::mutex> op_lock(proc.op_mutex_);
+
+  // Preserve evidence of this client's cancelled work while the retained GPU
+  // bindings can still read its ring cursors. Later teardown revokes those
+  // mappings and force-cancels queues, making an incomplete run look drained.
+  if (!pending->started) {
+    for (GpuDevice &gpu : gpus_)
+      if (gpu.soc)
+        gpu.soc->mark_statistics_incomplete_if_pending(process_id);
+  }
 
   // Process-table removal prevents new source admissions. Revoke every
   // surviving GTT source generation and drain its synchronous readers before
@@ -5060,6 +5080,10 @@ int SimulatedKfd::ioctl(unsigned long request, void *arg) {
 
 int SimulatedKfd::ioctl(uint32_t process_id, unsigned long request, void *arg, int *target_mem_fd,
                         int target_proc_fd) {
+  // Direct interposer calls also need cache owners during late queue teardown.
+  const amdgpu::LegacyAddressSpace::ScopedPteCache translation_cache;
+  const ScopedIngressCache ingress_cache;
+  const amdgpu::GpuVmAccessBatchGuard::ScopedCache execution_cache;
   auto proc = find_process(process_id);
   if (!proc) {
     return -ESRCH;
@@ -6235,24 +6259,10 @@ void *SimulatedKfd::dispatch_mmap(KfdProcess &proc, void *addr, size_t length, i
       if (alloc.user_va && (flags & MAP_FIXED) && addr != nullptr) {
         auto prot_rc = safe_mprotect(addr, length, PROT_READ | PROT_WRITE);
         if (prot_rc == 0) {
-          constexpr size_t page_size = 4096;
-          size_t num_pages = (length + page_size - 1) / page_size;
-          std::vector<uint8_t> page_resident(num_pages);
-          auto mc_rc = mincore(addr, length, page_resident.data());
-
           auto *temp_mapping = static_cast<uint8_t *>(
               safe_mmap(nullptr, length, PROT_WRITE, MAP_SHARED, alloc.backing_fd, 0));
           if (temp_mapping != MAP_FAILED) {
-            if (mc_rc == 0) {
-              auto *source = static_cast<uint8_t *>(addr);
-              for (size_t i = 0; i < num_pages; ++i) {
-                if (page_resident[i] & 1) {
-                  size_t off = i * page_size;
-                  size_t copy_len = std::min(page_size, length - off);
-                  std::memcpy(temp_mapping + off, source + off, copy_len);
-                }
-              }
-            }
+            (void)copy_resident_host_pages(temp_mapping, addr, length);
             safe_munmap(temp_mapping, length);
           }
         }
@@ -6481,6 +6491,15 @@ void SimulatedKfd::run_host_vma_replacement(std::span<const std::pair<uint64_t, 
   // host_mapping_lock within these locks, then releases it before publication.
   std::lock_guard op_lock(proc->op_mutex_);
   std::lock_guard alloc_lock(proc->alloc_mutex_);
+  // Bare changes have no way to retire a doorbell view. Refuse them before
+  // the syscall, under the same locks that serialize publication and teardown.
+  for (const auto &[address, length] : ranges) {
+    if (length &&
+        overlaps_doorbell_locked(*proc, reinterpret_cast<const void *>(address), length)) {
+      errno = EPERM;
+      return;
+    }
+  }
   if (!bare_mapping_change()) {
     return;
   }
@@ -8831,6 +8850,8 @@ int SimulatedKfd::destroy_queue_ioctl(KfdProcess &proc, void *arg) {
     }
   }
   if (queue && queue->gpu_ordinal < gpus_.size() && gpus_[queue->gpu_ordinal].soc) {
+    gpus_[queue->gpu_ordinal].soc->mark_statistics_incomplete_if_pending(proc.process_id(),
+                                                                         args->queue_id);
     (void)gpus_[queue->gpu_ordinal].soc->queue_registry().unregister_queue(
         queue->queue_handle, amdgpu::QueueCloseMode::ForceCancel);
   }

@@ -83,6 +83,7 @@ nav:
       - Native LDS ConSan: consan.md
       - GPU debugging: rocgdb-debugging.md
       - Benchmarking: benchmarking.md
+      - Statistics: statistics.md
       - Benchmark runner setup: benchmark-runner-setup.md
       - QEMU VFIO-user compute: qemu-vfio.md
       - Vulkan compute: vulkan-compute.md
@@ -90,7 +91,9 @@ nav:
       - ISA diagnostics: isa-diagnostics.md
   - Developer guide:
       - Architecture: architecture.md
-      - Arithmetic library: arith-design.md
+      - rj-cpu and SIMD dispatch: cpu-design.md
+      - rj-arith library: arith-design.md
+      - rj-array library: array-design.md
       - KFD and GEM backing: memory-backing.md
       - Code style: style.md
       - Simulation engine: simdojo.md

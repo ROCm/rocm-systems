@@ -18,8 +18,7 @@ add_library(
     mfma/smfmac_float.cpp
     wmma/wmma_gfx1251_f64.cpp
     wmma/swmmac_gfx1250_float.cpp
-    common/cpu.cpp
-    common/cpu_decode.cpp
+    common/cpu_limit.cpp
     common/sdwa_dispatch.cpp
     conversion/float16_conversion.cpp
     conversion/byte_conversion.cpp
@@ -31,6 +30,7 @@ add_library(
     conversion/scaled_narrow.cpp
     conversion/wide_scaled_narrow.cpp
     conversion/integer_conversion.cpp
+    conversion/older_cdna.cpp
     conversion/normalized.cpp
     conversion/pack.cpp
     conversion/nibble_pack.cpp
@@ -40,6 +40,7 @@ add_library(
     compare/class.cpp
     compare/constant_compare.cpp
     compare/float_compare.cpp
+    compare/float_compare_gfx950.cpp
     compare/float_compare_gfx1150.cpp
     compare/float_compare_gfx908.cpp
     compare/float_compare_gfx10.cpp
@@ -57,7 +58,6 @@ add_library(
     fp/fma.cpp
     fp/separately_rounded_mad.cpp
     fp/binary.cpp
-    fp/gfx1150_fp32.cpp
     fp/gfx908_fp32.cpp
     fp/div_fixup.cpp
     fp/div_fmas.cpp
@@ -163,7 +163,7 @@ add_library(
 )
 
 target_include_directories(rj_arith PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(rj_arith PUBLIC rj_arith_headers)
+target_link_libraries(rj_arith PUBLIC rj_arith_headers rj_cpu)
 if(UNIX)
     target_link_libraries(rj_arith PRIVATE m)
 endif()
@@ -186,6 +186,22 @@ set_source_files_properties(
 )
 if(RJ_ARITH_ENABLE_X86_64)
     target_compile_options(rj_arith PRIVATE -march=x86-64)
-    target_compile_definitions(rj_arith PRIVATE RJ_ARITH_X86_64_QUERY=1)
     include(${CMAKE_CURRENT_SOURCE_DIR}/x86_64.cmake)
+    if(RJ_ENABLE_ASAN AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        # Clang's ASan global metadata reports false ODR violations for
+        # compiler-created vector constants in the optional x86 helper objects
+        # when the hook test loads the hook DSO during GoogleTest discovery.
+        # Keep ASan global redzones enabled for baseline rj_arith sources.
+        set(rj_arith_asan_hook_odr_sources
+            ${rj_arith_x86_64_v3_sources}
+            ${rj_arith_x86_64_v4_sources}
+            ${rj_arith_x86_64_v4_bf16_sources}
+            ${rj_arith_avx512vnni_sources}
+        )
+        set_property(
+            SOURCE ${rj_arith_asan_hook_odr_sources} TARGET_DIRECTORY rj_arith
+            APPEND
+            PROPERTY COMPILE_OPTIONS -mllvm -asan-globals=0
+        )
+    endif()
 endif()

@@ -8,15 +8,14 @@
 #include "decode_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "util/host_target.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/operand.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
 #include "rocjitsu/isa/decoder.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 
 #include <gtest/gtest.h>
@@ -32,7 +31,6 @@
 #include <vector>
 
 namespace {
-
 using namespace rocjitsu;
 using namespace rocjitsu::amdgpu;
 using O = cdna5::Operand;
@@ -46,10 +44,10 @@ protected:
   L2Cache l2{"simd_coverage_l2"};
   std::unique_ptr<ComputeUnitCore> cu;
   Wavefront *wf = nullptr;
-  bool old_force_scalar = util::force_scalar();
   void SetUp() override {
-    util::set_force_scalar_for_testing(false);
     ComputeUnitCore::Config config{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     config.arch = rocjitsu::IsaFamily::Cdna5;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
@@ -61,7 +59,6 @@ protected:
     wf->set_mode_raw(3u << 6);
     wf->set_exec(0xffffffffu);
   }
-  void TearDown() override { util::set_force_scalar_for_testing(old_force_scalar); }
   void put(uint32_t reg, uint32_t lane, uint32_t value) {
     cu->write_vgpr(wf->vgpr_alloc().base + reg, lane, value);
   }
@@ -83,26 +80,17 @@ TEST_F(SimdCoverage, DecodedTrue16MovePreservesScalarAndVectorSelectors) {
                                 0x76544321u};
       std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words));
       ASSERT_NE(instruction, nullptr);
-      std::array<uint32_t, 32> expected;
-      for (bool scalar : {true, false}) {
-        util::set_force_scalar_for_testing(scalar);
-        for (uint32_t lane = 0; lane < 32; ++lane) {
-          put(0, lane, 0xc0003c00u + lane);
-          put(7, lane, 0xabcd1234u);
-          put(9, lane, 0xdeadbeefu); // Detect accidental scalar-to-vector reinterpretation.
-        }
-        ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wf).succeeded());
-        for (uint32_t lane = 0; lane < 32; ++lane) {
-          if (scalar) {
-            expected[lane] = get(7, lane);
-          } else {
-            EXPECT_EQ(get(7, lane), expected[lane]) << "lane=" << lane;
-          }
-          if (!(exec & (uint64_t{1} << lane))) {
-            EXPECT_EQ(get(7, lane), 0xabcd1234u);
-          } else if (source == 9) {
-            EXPECT_EQ(get(7, lane), high ? 0x3c001234u : 0xabcd3c00u);
-          }
+      for (uint32_t lane = 0; lane < 32; ++lane) {
+        put(0, lane, 0xc0003c00u + lane);
+        put(7, lane, 0xabcd1234u);
+        put(9, lane, 0xdeadbeefu); // Detect accidental scalar-to-vector reinterpretation.
+      }
+      ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wf).succeeded());
+      for (uint32_t lane = 0; lane < 32; ++lane) {
+        if (!(exec & (uint64_t{1} << lane))) {
+          EXPECT_EQ(get(7, lane), 0xabcd1234u);
+        } else if (source == 9) {
+          EXPECT_EQ(get(7, lane), high ? 0x3c001234u : 0xabcd3c00u);
         }
       }
     }
@@ -139,24 +127,20 @@ TEST_F(SimdCoverage, DecodedVopdMovAndFloatPairReadsOnlyUsedRegisters) {
     std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words));
     ASSERT_NE(instruction, nullptr);
     for (uint64_t exec : {uint64_t{0}, uint64_t{1}, uint64_t{0x55555555}}) {
-      for (bool force_scalar : {true, false}) {
-        SCOPED_TRACE(::testing::Message()
-                     << "source=" << mov_source << " exec=" << exec << " scalar=" << force_scalar);
-        for (uint32_t reg = 0; reg < 8; ++reg) {
-          for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-            put(reg, lane, 0x3f800000u);
-          }
+      SCOPED_TRACE(::testing::Message() << "source=" << mov_source << " exec=" << exec);
+      for (uint32_t reg = 0; reg < 8; ++reg) {
+        for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+          put(reg, lane, 0x3f800000u);
         }
-        wf->set_exec(exec);
-        recorder->lanes = {};
-        recorder->bytes = {};
-        util::set_force_scalar_for_testing(force_scalar);
-        ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wf).succeeded());
-        for (uint32_t reg = 0; reg < 8; ++reg) {
-          const bool used = reg == mov_source || reg == 2 || reg == 3;
-          EXPECT_EQ(recorder->lanes[reg], used ? exec : 0) << "v" << reg;
-          EXPECT_EQ(recorder->bytes[reg], used && exec != 0 ? 0xf : 0) << "v" << reg;
-        }
+      }
+      wf->set_exec(exec);
+      recorder->lanes = {};
+      recorder->bytes = {};
+      ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wf).succeeded());
+      for (uint32_t reg = 0; reg < 8; ++reg) {
+        const bool used = reg == mov_source || reg == 2 || reg == 3;
+        EXPECT_EQ(recorder->lanes[reg], used ? exec : 0) << "v" << reg;
+        EXPECT_EQ(recorder->bytes[reg], used && exec != 0 ? 0xf : 0) << "v" << reg;
       }
     }
   }
@@ -181,6 +165,8 @@ TEST_F(SimdCoverage, DecodedPackedFmacPreservesDirectedZeroSigns) {
     std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words));
     ASSERT_NE(instruction, nullptr);
     ComputeUnitCore::Config config{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     config.arch = arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
@@ -194,24 +180,20 @@ TEST_F(SimdCoverage, DecodedPackedFmacPreservesDirectedZeroSigns) {
     for (uint32_t rounding = 0; rounding < 4; ++rounding) {
       wave->set_mode_raw(rounding << 2);
       for (const auto &test : cases) {
-        for (bool force_scalar : {true, false}) {
-          SCOPED_TRACE(::testing::Message()
-                       << "arch=" << arch << " rounding=" << rounding << " scalar=" << force_scalar
-                       << " addend=" << test.addend);
-          for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
-            target->write_vgpr(wave->vgpr_alloc().base, lane, test.multiplicand);
-            target->write_vgpr(wave->vgpr_alloc().base + 1, lane, test.multiplier);
-            target->write_vgpr(wave->vgpr_alloc().base + 6, lane, test.addend);
-          }
-          wave->set_exec(0x55555555u);
-          util::set_force_scalar_for_testing(force_scalar);
-          ASSERT_TRUE(target->execute_instruction(instruction.get(), *wave).succeeded());
-          const bool negative = test.matching_negative_zero || (test.cancellation && rounding == 2);
-          for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
-            EXPECT_EQ(target->read_vgpr(wave->vgpr_alloc().base + 6, lane), lane % 2   ? test.addend
-                                                                            : negative ? 0x80008000u
-                                                                                       : 0u);
-          }
+        SCOPED_TRACE(::testing::Message()
+                     << "arch=" << arch << " rounding=" << rounding << " addend=" << test.addend);
+        for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+          target->write_vgpr(wave->vgpr_alloc().base, lane, test.multiplicand);
+          target->write_vgpr(wave->vgpr_alloc().base + 1, lane, test.multiplier);
+          target->write_vgpr(wave->vgpr_alloc().base + 6, lane, test.addend);
+        }
+        wave->set_exec(0x55555555u);
+        ASSERT_TRUE(target->execute_instruction(instruction.get(), *wave).succeeded());
+        const bool negative = test.matching_negative_zero || (test.cancellation && rounding == 2);
+        for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+          EXPECT_EQ(target->read_vgpr(wave->vgpr_alloc().base + 6, lane), lane % 2   ? test.addend
+                                                                          : negative ? 0x80008000u
+                                                                                     : 0u);
         }
       }
     }
@@ -299,7 +281,7 @@ const DecodedCase kDecodedCases[] = {
     {rocjitsu::IsaFamily::Rdna4, "v_cmpx_lt_f16_e64 v0.h, v1.l", {0xd481087eu, 0x02020300u}},
 };
 
-TEST_F(SimdCoverage, DecodedTargetPathsMatchScalar) {
+TEST_F(SimdCoverage, DecodedTargetsPreserveInactiveVgprLanes) {
   constexpr uint32_t input[] = {0x3c004000u, 0xbc004200u, 0x80000000u, 0x00008000u, 0x3f800000u,
                                 0x40000000u, 0xc0400000u, 0x04000400u, 0x7bfffbffu, 0x3f80bf80u};
   for (const auto &test : kDecodedCases) {
@@ -309,49 +291,36 @@ TEST_F(SimdCoverage, DecodedTargetPathsMatchScalar) {
     std::unique_ptr<Instruction> instruction(decode_valid(*decoder, test.words));
     ASSERT_NE(instruction, nullptr);
     for (uint64_t exec : {uint64_t{0}, uint64_t{0x55555555}, uint64_t{0xffffffff}}) {
-      std::vector<uint32_t> reference;
-      for (bool force_scalar : {true, false}) {
-        ComputeUnitCore::Config config{};
-        config.arch = test.arch;
-        config.num_wf_slots = 1;
-        config.sgprs_per_wf = 106;
-        config.vgprs_per_wf = 256;
-        config.lds_size_kb = 64;
-        std::unique_ptr<ComputeUnitCore> target;
-        ASSERT_NO_FATAL_FAILURE(rocjitsu::test::initialize_compute_unit(
-            target, "simd_decoded_target", config, &memory, &l2));
-        const uint32_t wave_size = test.arch == rocjitsu::IsaFamily::Cdna4 ? 64 : 32;
-        auto *wave = target->dispatch_wf(0, 0, 106, 256, wave_size);
-        ASSERT_NE(wave, nullptr);
-        wave->set_mode_raw(3u << 6);
-        wave->set_exec(exec);
-        wave->set_vcc_raw(0x1234567887654321ULL);
-        for (uint32_t reg = 0; reg < 10; ++reg) {
-          for (uint32_t lane = 0; lane < wave_size; ++lane) {
-            target->write_vgpr(wave->vgpr_alloc().base + reg, lane,
-                               input[(reg + lane) % std::size(input)]);
-          }
+      ComputeUnitCore::Config config{};
+      // Keep bitwise and FP-status checks independent of the application default.
+      config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
+      config.arch = test.arch;
+      config.num_wf_slots = 1;
+      config.sgprs_per_wf = 106;
+      config.vgprs_per_wf = 256;
+      config.lds_size_kb = 64;
+      std::unique_ptr<ComputeUnitCore> target;
+      ASSERT_NO_FATAL_FAILURE(rocjitsu::test::initialize_compute_unit(target, "simd_decoded_target",
+                                                                      config, &memory, &l2));
+      const uint32_t wave_size = test.arch == rocjitsu::IsaFamily::Cdna4 ? 64 : 32;
+      auto *wave = target->dispatch_wf(0, 0, 106, 256, wave_size);
+      ASSERT_NE(wave, nullptr);
+      wave->set_mode_raw(3u << 6);
+      wave->set_exec(exec);
+      wave->set_vcc_raw(0x1234567887654321ULL);
+      for (uint32_t reg = 0; reg < 10; ++reg) {
+        for (uint32_t lane = 0; lane < wave_size; ++lane) {
+          target->write_vgpr(wave->vgpr_alloc().base + reg, lane,
+                             input[(reg + lane) % std::size(input)]);
         }
-        util::set_force_scalar_for_testing(force_scalar);
-        ASSERT_TRUE(target->execute_instruction(instruction.get(), *wave).succeeded());
-        std::vector<uint32_t> output;
-        for (uint32_t reg = 0; reg < 10; ++reg) {
-          for (uint32_t lane = 0; lane < wave_size; ++lane) {
-            output.push_back(target->read_vgpr(wave->vgpr_alloc().base + reg, lane));
-          }
-        }
-        output.push_back(uint32_t(wave->exec()));
-        output.push_back(uint32_t(wave->exec() >> 32));
-        output.push_back(uint32_t(wave->vcc()));
-        output.push_back(uint32_t(wave->vcc() >> 32));
-        output.push_back(target->read_sgpr(wave->sgpr_alloc().base + 8));
-        output.push_back(target->read_sgpr(wave->sgpr_alloc().base + 9));
-        if (force_scalar) {
-          reference = output;
-        } else {
-          ASSERT_EQ(output.size(), reference.size());
-          for (size_t i = 0; i < output.size(); ++i) {
-            ASSERT_EQ(output[i], reference[i]) << "output index=" << i << " exec=" << exec;
+      }
+      ASSERT_TRUE(target->execute_instruction(instruction.get(), *wave).succeeded());
+      for (uint32_t reg = 0; reg < 10; ++reg) {
+        for (uint32_t lane = 0; lane < wave_size; ++lane) {
+          if (((exec >> lane) & 1) == 0) {
+            EXPECT_EQ(target->read_vgpr(wave->vgpr_alloc().base + reg, lane),
+                      input[(reg + lane) % std::size(input)])
+                << "v" << reg << " lane " << lane;
           }
         }
       }
@@ -359,8 +328,7 @@ TEST_F(SimdCoverage, DecodedTargetPathsMatchScalar) {
   }
 }
 
-// Opt-in simulator host timing. Alternate scalar/SIMD order with matched inputs
-// and warmups. These timings describe execution overhead, not GPU hardware.
+// Opt-in host timing for decoded instruction execution after three warmup samples.
 TEST_F(SimdCoverage, DISABLED_InstructionTimings) {
   constexpr unsigned iterations = 5000;
   for (const auto &test : kDecodedCases) {
@@ -371,6 +339,8 @@ TEST_F(SimdCoverage, DISABLED_InstructionTimings) {
     std::unique_ptr<Instruction> instruction(decode_valid(*decoder, test.words));
     ASSERT_NE(instruction, nullptr);
     ComputeUnitCore::Config config{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     config.arch = test.arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
@@ -384,37 +354,32 @@ TEST_F(SimdCoverage, DISABLED_InstructionTimings) {
     ASSERT_NE(wave, nullptr);
     wave->set_mode_raw(3u << 6);
     for (unsigned sample = 0; sample < 12; ++sample) {
-      for (unsigned order = 0; order < 2; ++order) {
-        bool scalar = (order ^ (sample & 1)) != 0;
-        util::set_force_scalar_for_testing(scalar);
-        const std::string_view name(test.assembly);
-        const bool packed = name.find("pk_") != std::string_view::npos;
-        const uint32_t input =
-            packed ? (name.find("bf16") != std::string_view::npos ? 0x3f803f80u : 0x3c003c00u)
-                   : 0x3f800000u;
-        for (uint32_t reg = 0; reg < 10; ++reg) {
-          for (uint32_t lane = 0; lane < wave_size; ++lane) {
-            target->write_vgpr(wave->vgpr_alloc().base + reg, lane, input);
-          }
+      const std::string_view name(test.assembly);
+      const bool packed = name.find("pk_") != std::string_view::npos;
+      const uint32_t input =
+          packed ? (name.find("bf16") != std::string_view::npos ? 0x3f803f80u : 0x3c003c00u)
+                 : 0x3f800000u;
+      for (uint32_t reg = 0; reg < 10; ++reg) {
+        for (uint32_t lane = 0; lane < wave_size; ++lane) {
+          target->write_vgpr(wave->vgpr_alloc().base + reg, lane, input);
         }
-        const auto begin = std::chrono::steady_clock::now();
-        for (unsigned i = 0; i < iterations; ++i) {
-          wave->set_exec(wave_size == 64 ? ~uint64_t{0} : 0xffffffffu);
-          auto status = target->execute_instruction(instruction.get(), *wave);
-          if (!status.succeeded()) {
-            FAIL() << test.assembly;
-          }
+      }
+      const auto begin = std::chrono::steady_clock::now();
+      for (unsigned i = 0; i < iterations; ++i) {
+        wave->set_exec(wave_size == 64 ? ~uint64_t{0} : 0xffffffffu);
+        auto status = target->execute_instruction(instruction.get(), *wave);
+        if (!status.succeeded()) {
+          FAIL() << test.assembly;
         }
-        const auto elapsed =
-            std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - begin)
-                .count();
-        if (sample >= 3) {
-          std::printf("SIMD_TIMING\t%d\t%s\t%u\t%d\t%.3f\n", int(test.arch), test.assembly,
-                      sample - 3, scalar, elapsed / iterations);
-        }
+      }
+      const auto elapsed =
+          std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - begin)
+              .count();
+      if (sample >= 3) {
+        std::printf("SIMD_TIMING\t%d\t%s\t%u\t%.3f\n", int(test.arch), test.assembly, sample - 3,
+                    elapsed / iterations);
       }
     }
   }
 }
-
 } // namespace

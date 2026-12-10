@@ -1,12 +1,11 @@
 # Rocjitsu Arithmetic Library
 
-CDNA floating-point matrices include gfx942/gfx950 dense and sparse FP16/BF16
-and FP8/BF8 MFMA/SMFMAC, gfx942 XF32 MFMA, and gfx1250 FP16/BF16 and OCP FP8/BF8
-WMMA/SWMMAC, including packed FP16/BF16 and mixed BF16F32 outputs.
-Loose and Compatibility use established approximate arithmetic. The 20 dense
-gfx942 MFMA forms (when CBSZ, ABID and BLGP are zero) and the 12 sparse gfx942
-`V_SMFMAC_F32_*` forms also support strict bit-exact modes for both
-`FP16_OVFL` clear and set; the gfx950 and gfx1250 forms remain approximate.
+CDNA floating-point matrices include gfx942/gfx950 dense and sparse FP16/BF16 and FP8/BF8
+MFMA/SMFMAC, gfx942 XF32 MFMA, and gfx1250 FP16/BF16 and OCP FP8/BF8 WMMA/SWMMAC, including packed
+FP16/BF16 and mixed BF16F32 outputs. Loose use established approximate arithmetic. The 20 dense
+gfx942 MFMA forms (when CBSZ, ABID and BLGP are zero) and the 12 sparse gfx942 `V_SMFMAC_F32_*`
+forms also support strict bit-exact modes for both `FP16_OVFL` clear and set; the gfx950 and
+gfx1250 forms remain approximate.
 
 The Rocjitsu Arithmetic Library (`rj-arith`) provides a synchronous C interface to GPU arithmetic. Each call executes one GPU instruction for an entire wave on the
 calling CPU thread. The library includes matrix instructions, floating-point arithmetic, dot products, conversions, math functions, comparisons, integer arithmetic, scalar arithmetic, dual-issue arithmetic, graphics arithmetic and register/lane routing, with portable code and x86 SIMD paths.
@@ -14,7 +13,7 @@ calling CPU thread. The library includes matrix instructions, floating-point ari
 [rocjitsu/docs/arith-design.md](../../docs/arith-design.md) describes the API,
 numerical semantics, implementation principles, and testing policy.
 
-Choose fast, approximate **loose** semantics or supported **empirically bit-exact**
+Choose fast, approximate **loose** semantics or supported **bit-exact**
 semantics. Coverage varies by instruction and mode; rj-arith is not a GPU runtime or
 instruction decoder.
 
@@ -30,16 +29,15 @@ public headers support C23 and C++17.
 cmake -S . -B ../rocjitsu-build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build ../rocjitsu-build --parallel
 ctest --test-dir ../rocjitsu-build --parallel --output-on-failure -R '^rj_arith\.'
-../rocjitsu-build/lib/arith/tests/cpuinfo/rj_arith_cpuinfo
+../rocjitsu-build/lib/cpu/tests/rj_cpuinfo
 ../rocjitsu-build/lib/arith/tests/benchmark/rj_arith_benchmark > results.csv
 ```
 
 The benchmark writes CSV to stdout. On a terminal, stderr shows an updating
 completion percentage, elapsed time and estimated remaining time; redirected
 stderr logs repetition indices. Defaults
-are `--min-ms 1` and `--repetitions 5`. It covers all WMMA, DOT, FP and math
-entry points, reporting median latency over a fixed number of interleaved
-repetitions. Build directories must be
+are `--min-ms 1` and `--repetitions 5`. See the [benchmarking method](../../docs/arith-design.md#benchmarking)
+for the workloads and how to interpret the results. Build directories must be
 outside the source tree. Link the `rj_arith` CMake target to use the library;
 it supplies the include path and a static, position-independent library with
 hidden symbols. Rocjitsu's `BUILD_TESTING` option controls tests and the benchmark.
@@ -63,11 +61,11 @@ D may overlap the input registers. The call reads inputs and writes the whole
 output wave synchronously; WMMA ignores EXEC and has no execution-mask parameter
 or FP status output.
 
-`flags` combines CPU capabilities from `rj_arith_init_cpu_flags()` with the
+`flags` combines CPU capabilities from `rj_cpu_init_flags()` with the
 semantics selection. Cache the CPU flags when making repeated calls.
 `instruction_flags = 0` selects unmodified operands. Choose
 `RJ_ARITH_SEMANTICS_LOOSE` for approximate arithmetic or
-`RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS` to require the empirical
+`RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT` to require the
 bit-exact path. The host FP environment must be in its default state; the
 library never explicitly changes it. The function returns `RJ_ARITH_SUCCESS`
 (zero) on success and leaves outputs unchanged on error.
@@ -105,7 +103,7 @@ int main(void) {
     d[i] = d_words[i];
   }
   int error = rj_arith_v_wmma_f32_16x16x16_f16_w32_gfx12(
-      rj_arith_init_cpu_flags() | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL,
+      rj_cpu_init_flags() | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
       0, d, a, b, c);
   if (error != RJ_ARITH_SUCCESS) {
     fprintf(stderr, "WMMA failed: %d\n", error);

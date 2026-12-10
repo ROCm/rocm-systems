@@ -1,42 +1,23 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-/// @file vop3_carry_simd_correctness_test.cpp
-/// @brief Bit-identity check (SIMD fast path vs scalar body) for the
-/// VOP3 sdst-enc carry-bearing ops:
-///   no-carry-in (CDNA4): v_add_co_u32, v_sub_co_u32, v_subrev_co_u32
-///   src2-carry-in (CDNA4): v_addc_co_u32, v_subb_co_u32, v_subbrev_co_u32
-///   src2-carry-in (RDNA3/RDNA4/gfx1250, sdst pre-bound to VCC by decoder):
-///     v_add_co_ci_u32, v_sub_co_ci_u32, v_subrev_co_ci_u32
-/// All cin-form bodies pull per-lane carry-in through `read_wave_mask_scalar`
-/// and write carry-out through `write_explicit_lane_mask`: one SGPR for Wave32,
-/// an SGPR pair for Wave64. Each (case, vcc_in, cin) runs TWICE in the same
-/// process -- once forcing the scalar body, once the SIMD fast path, with identical inputs -- and
-/// the scalar-vs-SIMD equivalence on BOTH the destination VGPR AND the full wave-mask carry result
-/// is asserted with EXPECT_EQ
-/// (util::set_force_scalar_for_testing flips the gate in-process), sweeping
-/// {full, partial} EXEC × {VCC seeds} × {cin patterns}. In-process inactive dst
-/// lanes must keep the sentinel. Inputs deliberately seed the 32-bit
-/// carry/borrow boundary on the low lanes.
+// Decoded VOP3 CARRY execution with guest operands and execution masks.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/arch/amdgpu/rdna4/isa.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 
-#include "util/simd.h"
-
-#include "rocjitsu/vm/amdgpu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include <array>
 #include <cstdint>
 #include <gtest/gtest.h>
@@ -45,7 +26,6 @@
 #include <string>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t SGPRS_PER_WF = 106;
@@ -196,54 +176,44 @@ template <int WaveSize> struct WaveFixture {
   }
 };
 
+enum class CarryOperation { Add, Subtract, ReverseSubtract };
+
 struct CarryCase {
   const char *label;
   uint32_t opcode;
+  CarryOperation operation;
   bool has_cin; ///< true for addc/subb/subbrev / add_co_ci / sub_co_ci / subrev_co_ci
 };
 
 const CarryCase kCdna4Cases[] = {
     // no-cin
-    {"v_add_co_u32_vop3", 281, false},
-    {"v_sub_co_u32_vop3", 282, false},
-    {"v_subrev_co_u32_vop3", 283, false},
+    {"v_add_co_u32_vop3", 281, CarryOperation::Add, false},
+    {"v_sub_co_u32_vop3", 282, CarryOperation::Subtract, false},
+    {"v_subrev_co_u32_vop3", 283, CarryOperation::ReverseSubtract, false},
     // src2-cin
-    {"v_addc_co_u32_vop3", 284, true},
-    {"v_subb_co_u32_vop3", 285, true},
-    {"v_subbrev_co_u32_vop3", 286, true},
+    {"v_addc_co_u32_vop3", 284, CarryOperation::Add, true},
+    {"v_subb_co_u32_vop3", 285, CarryOperation::Subtract, true},
+    {"v_subbrev_co_u32_vop3", 286, CarryOperation::ReverseSubtract, true},
 };
 
 const CarryCase kRdnaCases[] = {
-    {"v_add_co_ci_u32_vop3", 288, true},
-    {"v_sub_co_ci_u32_vop3", 289, true},
-    {"v_subrev_co_ci_u32_vop3", 290, true},
-};
-
-// Restores the process force-scalar gate on scope exit so flipping it for an
-// in-process A/B comparison cannot leak into later tests in the same process.
-struct ForceScalarGuard {
-  bool orig;
-  ForceScalarGuard() : orig(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(orig); }
+    {"v_add_co_ci_u32_vop3", 288, CarryOperation::Add, true},
+    {"v_sub_co_ci_u32_vop3", 289, CarryOperation::Subtract, true},
+    {"v_subrev_co_ci_u32_vop3", 290, CarryOperation::ReverseSubtract, true},
 };
 
 template <int WaveSize>
 void check_case(const char *mem_label, const char *l2_label, const char *cu_label,
                 rocjitsu::IsaFamily arch, const CarryCase &c, uint32_t encoding_marker,
                 uint64_t exec) {
-  ForceScalarGuard gate_guard;
-
   using Result = typename WaveFixture<WaveSize>::Result;
 
   constexpr uint64_t SEED = 0xC0FFEE'1234'5678ULL;
-  // Seed the SGPR-pair sdst with a recognisable pattern so any "didn't write"
-  // bug surfaces as a divergent (incoming vs scalar) result.
   constexpr uint64_t SDST_SEED = 0xDEADBEEFCAFEF00DULL;
 
   // Runs one (case, vcc_in, cin_word) in the requested execute mode (fresh
   // WaveFixture + decode per run isolates VGPR/SGPR/VCC state).
-  auto run_mode = [&](bool force_scalar, uint64_t vcc_in, uint64_t cin_word) -> Result {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto execute = [&](uint64_t vcc_in, uint64_t cin_word) -> Result {
     WaveFixture<WaveSize> fx(mem_label, l2_label, cu_label, arch);
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -274,24 +244,23 @@ void check_case(const char *mem_label, const char *l2_label, const char *cu_labe
     const size_t cin_n = c.has_cin ? std::size(kCinPatterns) : 1u;
     for (size_t i = 0; i < cin_n; ++i) {
       uint64_t cin_word = c.has_cin ? cin_set[i] : 0ULL;
-      const auto scalar_out = run_mode(/*force_scalar=*/true, vcc_in, cin_word);
-      const auto simd_out = run_mode(/*force_scalar=*/false, vcc_in, cin_word);
-
-      // Core A/B equivalence on BOTH the dst words and the full 64-bit sdst.
-      EXPECT_EQ(scalar_out.dst, simd_out.dst)
-          << c.label << " vcc=0x" << std::hex << vcc_in << " cin=0x" << cin_word
-          << ": SIMD dst diverged from scalar body";
-      EXPECT_EQ(scalar_out.sdst, simd_out.sdst)
-          << c.label << " vcc=0x" << std::hex << vcc_in << " cin=0x" << cin_word
-          << ": SIMD sdst diverged from scalar body";
+      const auto result = execute(vcc_in, cin_word);
 
       for (uint32_t lane = 0; lane < WaveSize; ++lane) {
         const bool active = (exec >> lane) & 1ULL;
         if (!active) {
-          EXPECT_EQ(simd_out.dst[lane], DST_SENTINEL)
+          EXPECT_EQ(result.dst[lane], DST_SENTINEL)
               << c.label << ": clobbered inactive dst lane " << lane;
-          EXPECT_EQ(scalar_out.dst[lane], DST_SENTINEL)
-              << c.label << ": clobbered inactive dst lane " << lane;
+        } else if (lane < kEdgePairs.size()) {
+          const auto [a, b] = kEdgePairs[lane];
+          const int64_t carry_in = (cin_word >> lane) & 1;
+          const int64_t wide = c.operation == CarryOperation::Add ? int64_t(a) + b + carry_in
+                               : c.operation == CarryOperation::Subtract
+                                   ? int64_t(a) - b - carry_in
+                                   : int64_t(b) - a - carry_in;
+          EXPECT_EQ(result.dst[lane], uint32_t(wide)) << c.label << " lane " << lane;
+          EXPECT_EQ((result.sdst >> lane) & 1, wide < 0 || wide > UINT32_MAX)
+              << c.label << " lane " << lane;
         }
       }
     }
@@ -328,40 +297,36 @@ void run_gfx1250_wave32(uint64_t exec) {
 }
 
 void check_rdna4_wave64_carry_in_oracle() {
-  ForceScalarGuard gate_guard;
   constexpr uint64_t kCarryIn = 0xA5A5'0000'0000'0000ULL;
 
-  for (bool force_scalar : {true, false}) {
-    util::set_force_scalar_for_testing(force_scalar);
-    WaveFixture<64> fx("vop3_carry_oracle_mem", "vop3_carry_oracle_l2", "cu_vop3_carry_oracle",
-                       rocjitsu::IsaFamily::Rdna4);
-    ASSERT_NE(fx.cu, nullptr);
-    ASSERT_NE(fx.wf, nullptr);
+  WaveFixture<64> fx("vop3_carry_oracle_mem", "vop3_carry_oracle_l2", "cu_vop3_carry_oracle",
+                     rocjitsu::IsaFamily::Rdna4);
+  ASSERT_NE(fx.cu, nullptr);
+  ASSERT_NE(fx.wf, nullptr);
 
-    const uint32_t sb = fx.wf->sgpr_alloc().base;
-    const uint32_t cin_pair = sb + 2u;
-    uint32_t words[2] = {0u, 0u};
-    vop3_sdstenc_encode(/*op=*/288, /*vdst=*/2, /*sdst=*/sb,
-                        /*src0=*/256, /*src1=*/257, /*src2=*/cin_pair, kRdna3Encoding, words);
-    std::unique_ptr<Instruction> inst(decode_valid(*fx.decoder, words));
-    ASSERT_NE(inst, nullptr);
+  const uint32_t sb = fx.wf->sgpr_alloc().base;
+  const uint32_t cin_pair = sb + 2u;
+  uint32_t words[2] = {0u, 0u};
+  vop3_sdstenc_encode(/*op=*/288, /*vdst=*/2, /*sdst=*/sb,
+                      /*src0=*/256, /*src1=*/257, /*src2=*/cin_pair, kRdna3Encoding, words);
+  std::unique_ptr<Instruction> inst(decode_valid(*fx.decoder, words));
+  ASSERT_NE(inst, nullptr);
 
-    const uint32_t vbase = fx.wf->vgpr_alloc().base;
-    for (uint32_t lane = 0; lane < 64; ++lane) {
-      fx.cu->write_vgpr(vbase + 0, lane, 0u);
-      fx.cu->write_vgpr(vbase + 1, lane, 0u);
-      fx.cu->write_vgpr(vbase + 2, lane, DST_SENTINEL);
-    }
-    fx.wf->set_exec(~0ULL);
-    fx.cu->write_sgpr(cin_pair, static_cast<uint32_t>(kCarryIn));
-    fx.cu->write_sgpr(cin_pair + 1u, static_cast<uint32_t>(kCarryIn >> 32));
-    EXPECT_TRUE(fx.cu->execute_instruction(inst.get(), *fx.wf).succeeded());
+  const uint32_t vbase = fx.wf->vgpr_alloc().base;
+  for (uint32_t lane = 0; lane < 64; ++lane) {
+    fx.cu->write_vgpr(vbase + 0, lane, 0u);
+    fx.cu->write_vgpr(vbase + 1, lane, 0u);
+    fx.cu->write_vgpr(vbase + 2, lane, DST_SENTINEL);
+  }
+  fx.wf->set_exec(~0ULL);
+  fx.cu->write_sgpr(cin_pair, static_cast<uint32_t>(kCarryIn));
+  fx.cu->write_sgpr(cin_pair + 1u, static_cast<uint32_t>(kCarryIn >> 32));
+  EXPECT_TRUE(fx.cu->execute_instruction(inst.get(), *fx.wf).succeeded());
 
-    for (uint32_t lane = 0; lane < 64; ++lane) {
-      const uint32_t expected = static_cast<uint32_t>((kCarryIn >> lane) & 1u);
-      EXPECT_EQ(fx.cu->read_vgpr(vbase + 2, lane), expected)
-          << "mode=" << (force_scalar ? "scalar" : "simd") << " lane=" << lane;
-    }
+  for (uint32_t lane = 0; lane < 64; ++lane) {
+    const uint32_t expected = static_cast<uint32_t>((kCarryIn >> lane) & 1u);
+    EXPECT_EQ(fx.cu->read_vgpr(vbase + 2, lane), expected)
+        << "mode=" << ("simd") << " lane=" << lane;
   }
 }
 
@@ -386,5 +351,4 @@ TEST(Vop3CarrySimdCorrectness, Rdna4Wave64MaskOperands) {
   run_rdna4_wave64(/*exec=*/0xA5A5'F0F0'1234'8001ULL);
   check_rdna4_wave64_carry_in_oracle();
 }
-
 } // namespace

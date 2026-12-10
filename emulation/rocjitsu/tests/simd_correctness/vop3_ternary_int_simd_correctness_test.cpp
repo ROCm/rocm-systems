@@ -1,23 +1,11 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-/// @file vop3_ternary_int_simd_correctness_test.cpp
-/// @brief Bit-identity check (SIMD fast path vs scalar body) for the integer
-/// 3-source VOP3 ops on CDNA4. Plain element-wise functions of
-/// (src0, src1, src2) with no modifiers — routed through
-/// try_execute_ternary_vop3_simd<uint32_t>. CDNA4 decodes 5 of the 6 enabled
-/// ops (v_xor3_b32 is RDNA-only). Each (case, rot) runs TWICE in the same
-/// process -- once forcing the scalar body, once the SIMD fast path, with
-/// identical inputs/EXEC -- and the two 64-lane result arrays are asserted equal
-/// with EXPECT_EQ (util::set_force_scalar_for_testing flips the gate in-process).
-/// In-process inactive lanes must keep the sentinel.
-/// CDNA5 integer minmax instructions also have scalar and SIMD golden-result
-/// coverage for signed and unsigned inputs.
+// Decoded VOP3 TERNARY INT execution with guest operands and execution masks.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
@@ -33,12 +21,10 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-
-#include "util/simd.h"
 
 #include <algorithm>
 #include <array>
@@ -48,7 +34,6 @@
 #include <string>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t WF_SIZE = 64;
@@ -169,21 +154,10 @@ struct Fixture {
   }
 };
 
-// Restores the process force-scalar gate on scope exit so flipping it for an
-// in-process A/B comparison cannot leak into later tests in the same process.
-struct ForceScalarGuard {
-  bool orig;
-  ForceScalarGuard() : orig(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(orig); }
-};
-
 void check_case(const Case &c, uint64_t exec) {
-  ForceScalarGuard gate_guard;
-
   // Runs one (case, rot) in the requested execute mode (fresh Fixture + decode
   // per run isolates VGPR state).
-  auto run_mode = [&](bool force_scalar, uint32_t rot) -> std::array<uint32_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto execute = [&](uint32_t rot) -> std::array<uint32_t, WF_SIZE> {
     Fixture fx;
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -200,18 +174,12 @@ void check_case(const Case &c, uint64_t exec) {
   };
 
   for (uint32_t rot = 0; rot < kVals.size(); ++rot) {
-    const auto scalar_out = run_mode(/*force_scalar=*/true, rot);
-    const auto simd_out = run_mode(/*force_scalar=*/false, rot);
-
-    EXPECT_EQ(scalar_out, simd_out) << c.name << " rot=" << rot << " (exec=0x" << std::hex << exec
-                                    << "): SIMD path diverged from scalar body";
+    const auto result = execute(rot);
 
     for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
       const bool active = (exec >> lane) & 1ULL;
       if (!active) {
-        EXPECT_EQ(simd_out[lane], DST_SENTINEL)
-            << c.name << " rot=" << rot << ": clobbered inactive lane " << lane;
-        EXPECT_EQ(scalar_out[lane], DST_SENTINEL)
+        EXPECT_EQ(result[lane], DST_SENTINEL)
             << c.name << " rot=" << rot << ": clobbered inactive lane " << lane;
       }
     }
@@ -231,7 +199,6 @@ TEST(Vop3TernaryIntSimdCorrectness, PartialExec) {
 }
 
 TEST(Vop3TernaryIntSimdCorrectness, AlignSelectsTheCountFromSrc2) {
-  ForceScalarGuard guard;
   constexpr uint64_t source = 0x76543210fedcba98ull;
   // Each byte has a different low-five-bit count and a different low-two-bit count.
   constexpr uint32_t counts = 0x03121108u;
@@ -263,15 +230,12 @@ TEST(Vop3TernaryIntSimdCorrectness, AlignSelectsTheCountFromSrc2) {
                       {.vdst = kDstVgpr, .opsel = opsel, .src0 = 256, .src1 = 257, .src2 = 258});
         std::unique_ptr<Instruction> inst(decode_valid(*fx.decoder, words.data()));
         ASSERT_NE(inst, nullptr);
-        for (bool force_scalar : {true, false}) {
-          util::set_force_scalar_for_testing(force_scalar);
-          fx.cu->write_vgpr(base + kDstVgpr, 0, DST_SENTINEL);
-          ASSERT_TRUE(fx.cu->execute_instruction(inst.get(), *fx.wf).succeeded());
-          const unsigned shift = bytes ? 8u * (count & 3u) : count;
-          EXPECT_EQ(fx.cu->read_vgpr(base + kDstVgpr, 0), static_cast<uint32_t>(source >> shift))
-              << inst->mnemonic() << " OPSEL=" << +opsel << " scalar=" << force_scalar;
-          EXPECT_EQ(fx.cu->read_vgpr(base + kDstVgpr, 1), DST_SENTINEL);
-        }
+        fx.cu->write_vgpr(base + kDstVgpr, 0, DST_SENTINEL);
+        ASSERT_TRUE(fx.cu->execute_instruction(inst.get(), *fx.wf).succeeded());
+        const unsigned shift = bytes ? 8u * (count & 3u) : count;
+        EXPECT_EQ(fx.cu->read_vgpr(base + kDstVgpr, 0), static_cast<uint32_t>(source >> shift))
+            << inst->mnemonic() << " OPSEL=" << +opsel;
+        EXPECT_EQ(fx.cu->read_vgpr(base + kDstVgpr, 1), DST_SENTINEL);
       }
     }
   }
@@ -355,26 +319,22 @@ TEST(Vop3TernaryIntSimdCorrectness, Cdna5IntegerMinmaxGoldenResults) {
       GoldenCase{cdna5::kVMinmaxU32Vop3, 0xffffffffu, 0x80000000u, 0xffffffffu, 0xffffffffu},
   };
 
-  ForceScalarGuard gate_guard;
-  for (bool force_scalar : {true, false}) {
-    util::set_force_scalar_for_testing(force_scalar);
-    for (const auto &test_case : cases) {
-      Fixture fixture(rocjitsu::IsaFamily::Cdna5);
-      ASSERT_NE(fixture.wf, nullptr);
-      const auto words = cdna5::build_vop3(
-          test_case.opcode, {.vdst = kDstVgpr, .src0 = 256, .src1 = 257, .src2 = 258});
-      std::unique_ptr<Instruction> instruction(decode_valid(*fixture.decoder, words.data()));
-      ASSERT_NE(instruction, nullptr);
-      const uint32_t base = fixture.wf->vgpr_alloc().base;
-      for (uint32_t lane = 0; lane < fixture.wf->wf_size(); ++lane) {
-        fixture.cu->write_vgpr(base, lane, test_case.src0);
-        fixture.cu->write_vgpr(base + 1, lane, test_case.src1);
-        fixture.cu->write_vgpr(base + 2, lane, test_case.src2);
-      }
-      fixture.wf->set_exec(~uint64_t{0});
-      ASSERT_TRUE(fixture.cu->execute_instruction(instruction.get(), *fixture.wf).succeeded());
-      EXPECT_EQ(fixture.cu->read_vgpr(base + kDstVgpr, 0), test_case.expected);
+  for (const auto &test_case : cases) {
+    Fixture fixture(rocjitsu::IsaFamily::Cdna5);
+    ASSERT_NE(fixture.wf, nullptr);
+    const auto words = cdna5::build_vop3(test_case.opcode,
+                                         {.vdst = kDstVgpr, .src0 = 256, .src1 = 257, .src2 = 258});
+    std::unique_ptr<Instruction> instruction(decode_valid(*fixture.decoder, words.data()));
+    ASSERT_NE(instruction, nullptr);
+    const uint32_t base = fixture.wf->vgpr_alloc().base;
+    for (uint32_t lane = 0; lane < fixture.wf->wf_size(); ++lane) {
+      fixture.cu->write_vgpr(base, lane, test_case.src0);
+      fixture.cu->write_vgpr(base + 1, lane, test_case.src1);
+      fixture.cu->write_vgpr(base + 2, lane, test_case.src2);
     }
+    fixture.wf->set_exec(~uint64_t{0});
+    ASSERT_TRUE(fixture.cu->execute_instruction(instruction.get(), *fixture.wf).succeeded());
+    EXPECT_EQ(fixture.cu->read_vgpr(base + kDstVgpr, 0), test_case.expected);
   }
 }
 
@@ -401,35 +361,30 @@ TEST(Vop3TernaryIntSimdCorrectness, IsaGoldenByteOperations) {
       GoldenCase{"v_perm_b32", 493, 0x80FF7F01u, 0xFE028100u, 0x07040500u, 0x80017F00u},
   };
 
-  ForceScalarGuard gate_guard;
   for (const auto &golden : golden_cases) {
     SCOPED_TRACE(golden.name);
-    for (const bool force_scalar : {true, false}) {
-      util::set_force_scalar_for_testing(force_scalar);
-      Fixture fx;
-      ASSERT_NE(fx.cu, nullptr);
-      ASSERT_NE(fx.wf, nullptr);
-      uint32_t words[2]{};
-      vop3_tern_encode(golden.opcode, kDstVgpr, 256, 257, 258, words);
-      std::unique_ptr<Instruction> inst(decode_valid(*fx.decoder, words));
-      ASSERT_NE(inst, nullptr);
-      ASSERT_EQ(std::string_view(inst->mnemonic()), golden.name);
+    Fixture fx;
+    ASSERT_NE(fx.cu, nullptr);
+    ASSERT_NE(fx.wf, nullptr);
+    uint32_t words[2]{};
+    vop3_tern_encode(golden.opcode, kDstVgpr, 256, 257, 258, words);
+    std::unique_ptr<Instruction> inst(decode_valid(*fx.decoder, words));
+    ASSERT_NE(inst, nullptr);
+    ASSERT_EQ(std::string_view(inst->mnemonic()), golden.name);
 
-      const uint32_t base = fx.wf->vgpr_alloc().base;
-      fx.wf->set_exec(1u);
-      fx.cu->write_vgpr(base, 0, golden.src0);
-      fx.cu->write_vgpr(base + 1, 0, golden.src1);
-      fx.cu->write_vgpr(base + 2, 0, golden.src2);
-      fx.cu->write_vgpr(base + kDstVgpr, 0, DST_SENTINEL);
-      fx.cu->write_vgpr(base + kDstVgpr, 1, DST_SENTINEL);
-      EXPECT_TRUE(fx.cu->execute_instruction(inst.get(), *fx.wf).succeeded());
+    const uint32_t base = fx.wf->vgpr_alloc().base;
+    fx.wf->set_exec(1u);
+    fx.cu->write_vgpr(base, 0, golden.src0);
+    fx.cu->write_vgpr(base + 1, 0, golden.src1);
+    fx.cu->write_vgpr(base + 2, 0, golden.src2);
+    fx.cu->write_vgpr(base + kDstVgpr, 0, DST_SENTINEL);
+    fx.cu->write_vgpr(base + kDstVgpr, 1, DST_SENTINEL);
+    EXPECT_TRUE(fx.cu->execute_instruction(inst.get(), *fx.wf).succeeded());
 
-      EXPECT_EQ(fx.cu->read_vgpr(base + kDstVgpr, 0), golden.expected);
-      EXPECT_EQ(fx.cu->read_vgpr(base + kDstVgpr, 1), DST_SENTINEL);
-    }
+    EXPECT_EQ(fx.cu->read_vgpr(base + kDstVgpr, 0), golden.expected);
+    EXPECT_EQ(fx.cu->read_vgpr(base + kDstVgpr, 1), DST_SENTINEL);
   }
 }
-
 } // namespace
 
 TEST(Vop3TernaryIntSimdCorrectness, IntegerMinmaxPreservesSignedAndUnsignedBits) {
@@ -442,41 +397,35 @@ TEST(Vop3TernaryIntSimdCorrectness, IntegerMinmaxPreservesSignedAndUnsignedBits)
       Operation{rdna4::kVMinmaxU32Vop3, cdna5::kVMinmaxU32Vop3, false, false},
       Operation{rdna4::kVMaxminI32Vop3, cdna5::kVMaxminI32Vop3, true, true},
       Operation{rdna4::kVMinmaxI32Vop3, cdna5::kVMinmaxI32Vop3, true, false}};
-  ForceScalarGuard guard;
   for (auto arch : {rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
     Fixture fx(arch, arch == rocjitsu::IsaFamily::Cdna5 ? 32 : 64);
     ASSERT_NE(fx.wf, nullptr);
-    for (bool scalar : {false, true}) {
-      util::set_force_scalar_for_testing(scalar);
-      for (auto operation : operations) {
-        const uint16_t op =
-            arch == rocjitsu::IsaFamily::Cdna5 ? operation.cdna5_op : operation.rdna4_op;
-        const auto words =
-            arch == rocjitsu::IsaFamily::Cdna5
-                ? cdna5::build_vop3(op, {.vdst = kDstVgpr, .src0 = 256, .src1 = 257, .src2 = 258})
-                : rdna4::build_vop3(op, {.vdst = kDstVgpr, .src0 = 256, .src1 = 257, .src2 = 258});
-        std::unique_ptr<Instruction> inst(decode_valid(*fx.decoder, words.data()));
-        ASSERT_NE(inst, nullptr);
-        for (uint32_t rot = 0; rot < kVals.size(); ++rot) {
-          constexpr uint64_t exec = 0xa55a5aa55aa5a55a;
-          const auto actual = fx.run(inst.get(), rot, exec);
-          for (uint32_t lane = 0; lane < fx.wf->wf_size(); ++lane) {
-            const uint32_t a = kVals[lane % kVals.size()];
-            const uint32_t b = kVals[(lane + rot) % kVals.size()];
-            const uint32_t c = kVals[(lane + 2 * rot) % kVals.size()];
-            uint32_t expected;
-            if (operation.is_signed) {
-              const int32_t x = static_cast<int32_t>(a), y = static_cast<int32_t>(b),
-                            z = static_cast<int32_t>(c);
-              expected =
-                  operation.maxmin ? std::min(std::max(x, y), z) : std::max(std::min(x, y), z);
-            } else {
-              expected =
-                  operation.maxmin ? std::min(std::max(a, b), c) : std::max(std::min(a, b), c);
-            }
-            EXPECT_EQ(actual[lane], (exec & (uint64_t{1} << lane)) ? expected : DST_SENTINEL)
-                << "arch=" << arch << " op=" << op << " lane=" << lane << " rot=" << rot;
+    for (auto operation : operations) {
+      const uint16_t op =
+          arch == rocjitsu::IsaFamily::Cdna5 ? operation.cdna5_op : operation.rdna4_op;
+      const auto words =
+          arch == rocjitsu::IsaFamily::Cdna5
+              ? cdna5::build_vop3(op, {.vdst = kDstVgpr, .src0 = 256, .src1 = 257, .src2 = 258})
+              : rdna4::build_vop3(op, {.vdst = kDstVgpr, .src0 = 256, .src1 = 257, .src2 = 258});
+      std::unique_ptr<Instruction> inst(decode_valid(*fx.decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      for (uint32_t rot = 0; rot < kVals.size(); ++rot) {
+        constexpr uint64_t exec = 0xa55a5aa55aa5a55a;
+        const auto actual = fx.run(inst.get(), rot, exec);
+        for (uint32_t lane = 0; lane < fx.wf->wf_size(); ++lane) {
+          const uint32_t a = kVals[lane % kVals.size()];
+          const uint32_t b = kVals[(lane + rot) % kVals.size()];
+          const uint32_t c = kVals[(lane + 2 * rot) % kVals.size()];
+          uint32_t expected;
+          if (operation.is_signed) {
+            const int32_t x = static_cast<int32_t>(a), y = static_cast<int32_t>(b),
+                          z = static_cast<int32_t>(c);
+            expected = operation.maxmin ? std::min(std::max(x, y), z) : std::max(std::min(x, y), z);
+          } else {
+            expected = operation.maxmin ? std::min(std::max(a, b), c) : std::max(std::min(a, b), c);
           }
+          EXPECT_EQ(actual[lane], (exec & (uint64_t{1} << lane)) ? expected : DST_SENTINEL)
+              << "arch=" << arch << " op=" << op << " lane=" << lane << " rot=" << rot;
         }
       }
     }

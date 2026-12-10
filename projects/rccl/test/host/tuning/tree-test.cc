@@ -200,6 +200,18 @@ TEST_F(TreeMicrotest, SimIsInvalidWithoutBandwidth) {
   EXPECT_EQ(-1.0f, result.timeUs);
 }
 
+// ncclTuningGetTime drops the size term when bw <= 0, so Tree must reject any such cell, not only the -1 sentinel.
+// Priced as latency only, a zero-bandwidth Tree would look cheapest.
+TEST_F(TreeMicrotest, SimIsInvalidForAnyNonPositiveBandwidth) {
+  for (float bandwidth : {0.0f, -0.5f}) {
+    comm_->tuningContext.generalLatencies[ncclFuncAllReduce][NCCL_ALGO_TREE][NCCL_PROTO_SIMPLE] = 3.0f;
+    comm_->tuningContext.generalBandwidths[ncclFuncAllReduce][NCCL_ALGO_TREE][NCCL_PROTO_SIMPLE] = bandwidth;
+    ncclTuningResult_t result = Sim(ncclFuncAllReduce, 1 << 20);
+    EXPECT_EQ(0, result.valid) << "bw=" << bandwidth;
+    EXPECT_EQ(-1.0f, result.timeUs) << "bw=" << bandwidth;
+  }
+}
+
 TEST_F(TreeMicrotest, SimScalesBandwidthByTheSizeCorrection) {
   comm_->tuningContext.generalBandwidths[ncclFuncAllReduce][NCCL_ALGO_TREE][NCCL_PROTO_SIMPLE] = 2.0f;
   comm_->tuningContext.generalLatencies[ncclFuncAllReduce][NCCL_ALGO_TREE][NCCL_PROTO_SIMPLE] = 3.0f;

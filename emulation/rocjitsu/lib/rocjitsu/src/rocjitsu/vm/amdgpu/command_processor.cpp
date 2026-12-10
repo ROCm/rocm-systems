@@ -7,9 +7,9 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/hsa_clock.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4_packet_processor.h"
 
 #include "rocjitsu/base/rj_compiler.h"
@@ -53,6 +53,32 @@ CommandProcessor::CommandProcessor(std::string name, simdojo::ExecMode exec_mode
               },
       }),
       exec_mode_(exec_mode) {
+  queue_fault_sink_ = {[this](uint32_t queue_id, uint32_t process_id, std::string reason) {
+                         notify_execution_failure(queue_id, process_id, std::move(reason));
+                       },
+                       [this](uint32_t queue_id, uint32_t process_id, uint64_t dispatch_id,
+                              std::optional<VmAccessOutcome> outcome) {
+                         if (outcome)
+                           notify_dispatch_vm_fault(queue_id, process_id, dispatch_id, *outcome);
+                         else
+                           notify_dispatch_failure(queue_id, process_id, dispatch_id);
+                       },
+                       [this](uint32_t queue_id, uint32_t process_id, uint64_t status, bool wait) {
+                         return signal_queue_exception(queue_id, process_id, status, false) &&
+                                publish_queue_exception(queue_id, process_id, status, wait);
+                       }};
+  cluster_operations_ = {
+      [this](Wavefront &wf, int32_t barrier_id) { return cluster_barrier_signal(wf, barrier_id); },
+      [this](const Wavefront &wf, int32_t barrier_id, uint32_t blocks) {
+        return cluster_barrier_state(wf, barrier_id, blocks);
+      },
+      [this](const Wavefront &wf, int32_t barrier_id) {
+        return cluster_barrier_valid(wf, barrier_id);
+      },
+      [this](uint32_t dispatch_id, uint32_t workgroup_id, uint32_t mask) {
+        return cluster_lds_targets(dispatch_id, workgroup_id, mask);
+      }};
+
   // Bind the doorbell handler at construction, not in startup(): register_queue()
   // may start the doorbell poll thread (which fires doorbell_event_ via
   // schedule_event_now) as soon as a host-accessible queue is registered, which can
@@ -226,6 +252,77 @@ bool CommandProcessor::has_pending_aql_dispatch_work() const {
   std::lock_guard lock(hw_queue_mutex_);
   return std::ranges::any_of(compute_queues_, [&](const ComputeQueueRecord &queue) {
     return std::ranges::any_of(queue.entries, pending);
+  });
+}
+
+bool CommandProcessor::has_pending_statistics_work(std::optional<uint32_t> process_id,
+                                                   std::optional<uint32_t> queue_id) const {
+  {
+    std::lock_guard lock(fanout_inbox_mutex_);
+    if (std::ranges::any_of(fanout_inbox_, [&](const DispatchEntry &entry) {
+          return (!process_id || entry.process_id == *process_id) &&
+                 (!queue_id || entry.queue_id == *queue_id);
+        }))
+      return true;
+  }
+  std::lock_guard queue_lock(hw_queue_mutex_);
+  {
+    std::lock_guard inbox_lock(doorbell_inbox_mutex_);
+    for (const DoorbellNotification &notification : doorbell_inbox_) {
+      const auto queue = std::ranges::find(compute_queues_, notification.registration_id,
+                                           &ComputeQueueRecord::registration_id);
+      if (queue != compute_queues_.end() && (!process_id || queue->process_id == *process_id) &&
+          (!queue_id || queue->queue_id == *queue_id))
+        return true;
+    }
+  }
+  return std::ranges::any_of(compute_queues_, [&](const ComputeQueueRecord &queue) {
+    if ((process_id && queue.process_id != *process_id) ||
+        (queue_id && queue.queue_id != *queue_id))
+      return false;
+    if (queue.has_pending_commands() || queue.faulted || queue.command_fault_pending ||
+        queue.publication_faulted || queue.publication_retry_pending ||
+        queue.idle_publication.active() || queue.scratch_request.active() ||
+        queue.scratch_reclaim.active())
+      return true;
+    if (queue.fanout_replica || queue.submission_queue)
+      return false;
+
+    uint64_t producer = queue.last_doorbell;
+    if (queue.doorbell_mode == QueueDoorbellMode::HostPolled && queue.doorbell_base)
+      producer = std::atomic_ref<uint64_t>(
+                     *reinterpret_cast<uint64_t *>(static_cast<char *>(queue.doorbell_base) +
+                                                   queue.doorbell_offset))
+                     .load(std::memory_order_acquire);
+    if (queue.doorbell_mode != QueueDoorbellMode::VmPolled &&
+        producer == std::numeric_limits<uint64_t>::max())
+      return false;
+
+    if (queue.packet_format == QueuePacketFormat::Pm4) {
+      uint64_t consumer = queue.read_pointer_journal.cursor();
+      if (!queue.read_pointer_journal.initialized()) {
+        const AtomicLoadResult loaded = read_gpu_u32(queue.address_space, queue.read_ptr_va);
+        if (loaded.outcome != VmAccessOutcome::Complete)
+          return true;
+        consumer = loaded.value;
+      }
+      const auto normalized =
+          normalize_pm4_producer_cursor(producer, consumer, queue.ring_size / 4);
+      return !normalized || *normalized != consumer;
+    }
+
+    // Explicit AQL notifications name the last packet, not the next cursor.
+    // Once all announced packets were fetched and retired, no transport read
+    // is needed; that transport may already have disconnected during reset.
+    if (queue.doorbell_mode == QueueDoorbellMode::Explicit && producer < queue.fetch_cursor)
+      return false;
+    const AtomicLoadResult consumer = read_gpu_u64(queue.address_space, queue.read_ptr_va);
+    const AtomicLoadResult reserved = read_gpu_u64(queue.address_space, queue.write_ptr_va);
+    if (consumer.outcome != VmAccessOutcome::Complete ||
+        reserved.outcome != VmAccessOutcome::Complete)
+      return true;
+    return reserved.value > consumer.value &&
+           (queue.doorbell_mode != QueueDoorbellMode::Explicit || producer >= consumer.value);
   });
 }
 
@@ -478,7 +575,7 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
 
   if (was_pool_driven == pool_driven) {
     for (auto *cu : cus_) {
-      cu->set_pool_driven(pool_driven);
+      cu->set_dispatch_driver(pool_driven, doorbell_event_);
     }
     return;
   }
@@ -492,7 +589,7 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
     pooled_due_ticks_.clear();
     for (auto *cu : cus_) {
       const simdojo::Tick serial_due = cu->suspend_scheduled_work();
-      cu->set_pool_driven(true);
+      cu->set_dispatch_driver(true, doorbell_event_);
       if (cu->has_runnable_wfs()) {
         simdojo::Tick tick = serial_due == simdojo::TICK_MAX ? now + 1 : serial_due;
         if (tick < now) {
@@ -510,7 +607,7 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
 
   cancel_dispatch_continuation();
   for (auto *cu : cus_) {
-    cu->set_pool_driven(false);
+    cu->set_dispatch_driver(false, doorbell_event_);
     if (!cu->has_active_wfs()) {
       continue;
     }
@@ -750,17 +847,33 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
   // v0[29:20]=Z. TIDIG_COMP_CNT controls which components the SPI supplies;
   // unused packed components are zero.
   uint32_t vbase = wf->vgpr_alloc().base;
-  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-    const WorkitemCoord id = workitem_local_coord(pkt, wf_index_in_wg, lane, wf->wf_size());
-    if (packed_tid_) {
-      cu->write_vgpr(vbase, lane, pack_workitem_id(id, pkt.enable_vgpr_workitem_id));
-    } else {
-      cu->write_vgpr(vbase, lane, id.x);
-      if (pkt.enable_vgpr_workitem_id >= 1) {
-        cu->write_vgpr(vbase + 1, lane, id.y);
+  if (packed_tid_ && wf->num_vgprs() != 0 && !wf->shared_vgprs().contains(vbase)) {
+    // Only X varies within a row. Resolve the physical register once and
+    // initialize every lane, including the inactive lanes of a partial wave.
+    auto *v0 = reinterpret_cast<uint32_t *>(cu->raw_vgpr_data(vbase));
+    const uint32_t lanes = wf->wf_size();
+    const uint32_t components = pkt.enable_vgpr_workitem_id;
+    for (uint32_t lane = 0; lane < lanes;) {
+      const WorkitemCoord first = workitem_local_coord(pkt, wf_index_in_wg, lane, lanes);
+      const uint32_t count = std::min(lanes - lane, nonzero_dim(pkt.workgroup_size_x) - first.x);
+      for (uint32_t i = 0; i < count; ++i) {
+        v0[lane + i] = pack_workitem_id({first.x + i, first.y, first.z}, components);
       }
-      if (pkt.enable_vgpr_workitem_id >= 2) {
-        cu->write_vgpr(vbase + 2, lane, id.z);
+      lane += count;
+    }
+  } else {
+    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+      const WorkitemCoord id = workitem_local_coord(pkt, wf_index_in_wg, lane, wf->wf_size());
+      if (packed_tid_) {
+        cu->write_vgpr(vbase, lane, pack_workitem_id(id, pkt.enable_vgpr_workitem_id));
+      } else {
+        cu->write_vgpr(vbase, lane, id.x);
+        if (pkt.enable_vgpr_workitem_id >= 1) {
+          cu->write_vgpr(vbase + 1, lane, id.y);
+        }
+        if (pkt.enable_vgpr_workitem_id >= 2) {
+          cu->write_vgpr(vbase + 2, lane, id.z);
+        }
       }
     }
   }
@@ -1008,12 +1121,39 @@ void CommandProcessor::shutdown() {
   completion_.reset();
 }
 
+void CommandProcessor::bind_retirement(ComputeUnitCore &cu) {
+  ShaderProcessorInput *issuer = nullptr;
+  for (auto *spi : spis_) {
+    if (std::ranges::find(spi->compute_units(), &cu) != spi->compute_units().end()) {
+      issuer = spi;
+      break;
+    }
+  }
+  cu.set_retirement_handler(
+      [this, issuer](std::span<const ComputeUnitCore::RetiredWorkgroup> retired) {
+        for (const auto &[dispatch, group] : retired)
+          notify_wg_complete(dispatch, group, issuer);
+      });
+}
+
+void CommandProcessor::add_spi(ShaderProcessorInput *spi) {
+  spis_.push_back(spi);
+  for (auto *cu : spi->compute_units()) {
+    if (std::ranges::find(cus_, cu) != cus_.end()) {
+      bind_retirement(*cu);
+    }
+  }
+}
+
 void CommandProcessor::set_xcd_topology(uint32_t rank, std::vector<CommandProcessor *> peers) {
   assert(!peers.empty() && "XCD topology must contain at least this CP");
   assert(peers.size() <= MAX_NUM_XCC && "XCD topology exceeds the queue ABI capacity");
   assert(rank < peers.size() && "XCD rank must index its own SoC's CP list");
   assert(peers[rank] == this && "XCD rank must be this CP's own position");
   xcd_rank_ = rank;
+  for (auto *cu : cus_) {
+    cu->set_xcc_id(rank);
+  }
   // Fan-out and scratch address the same physical XCD topology. Keeping a
   // frontend-owned scratch identity lets PCI/MES queues leave every CP at XCC
   // zero, so corresponding wave slots on different XCDs alias one another.
@@ -2258,10 +2398,13 @@ bool CommandProcessor::barrier_satisfied(const ComputeQueueRecord &qs, size_t id
 void CommandProcessor::drain_pending_wg_completions() {
   for (const auto completion : pending_wg_completions_) {
     plugin_group_->onAmdgpuWorkgroupCompleted(completion.dispatch_id, completion.wg_id);
-    for (auto *spi : spis_) {
-      if (spi->release_wgp_workgroup(completion.dispatch_id, completion.wg_id)) {
-        break;
-      }
+    if (completion.issuer) {
+      completion.issuer->release_wgp_workgroup(completion.dispatch_id, completion.wg_id);
+    } else {
+      // Explicit notifications from legacy callers do not identify an allocator.
+      for (auto *spi : spis_)
+        if (spi->release_wgp_workgroup(completion.dispatch_id, completion.wg_id))
+          break;
     }
     mark_cluster_workgroup_complete(completion.dispatch_id, completion.wg_id);
     if (completion_) {
@@ -2629,6 +2772,7 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       return {.dispatched = 0, .outcome = VmAccessOutcome::Revoked};
     }
     entry.execution_translation_epoch = replacement->info().translation_epoch;
+    entry.cu_execution_access.clear();
     entry.execution_access =
         util::IntrusiveSharedPtr<GpuVmAccessSnapshot>::make(std::move(*replacement));
   }
@@ -2666,13 +2810,25 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     }
     ComputeUnitCore *cu = placement.cu;
     uint32_t lds_base = placement.lds_base;
+    // Memory instructions take and release a snapshot on the executing CU.
+    // Share a reference count within that CU so parallel workers need not
+    // modify the same host cache line for every instruction.
+    const auto *access = &entry.execution_access;
+    if (entry.execution_access && dispatch_threads_ > 1 && entry.total_wgs > 1) {
+      auto &owner = entry.cu_execution_access[cu];
+      if (!owner) {
+        owner = util::IntrusiveSharedPtr<GpuVmAccessSnapshot>::make(
+            entry.execution_access->value.share_for_worker());
+      }
+      access = &owner;
+    }
     // Reserve AND fully initialize all waves BEFORE committing WG-completion
     // bookkeeping. begin_workgroup() installs the WG refcount and
     // register_cluster_workgroup() installs the LDS pin; both are released only via
     // release_wf() when the waves halt. Committing them first and then failing
     // mid-workgroup would orphan the refcount and pin, permanently blocking
     // maybe_reset_lds_alloc() on this CU. Two failure modes are covered by doing all
-    // fallible work up front: a dispatch_wf() null (placement gating makes this
+    // fallible work up front: a short reservation (placement gating makes this
     // unreachable, but the assert is compiled out in release), and a terminal
     // register-initialization result (for example malformed launch metadata).
     // On either, release the reserved-but-uncommitted waves. Use
@@ -2703,7 +2859,9 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       large_wavefronts.resize(entry.wfs_per_workgroup);
       wg_wavefronts = large_wavefronts;
     }
-    uint32_t reserved_wavefronts = 0;
+    const size_t reserved_wavefronts = cu->dispatch_wfs(
+        wg_wavefronts, global_wg_id, entry.kernel_entry_pc, entry.sgprs_per_wf, entry.vgprs_per_wf,
+        entry.kernel_wave_size, entry.scratch_wave_limit_per_se);
     const auto free_reserved = [&]() {
       for (auto *claimed : wg_wavefronts.first(reserved_wavefronts)) {
         cu->free_wavefront_resources(*claimed);
@@ -2717,16 +2875,10 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       }
       cu->maybe_reset_lds_alloc();
     };
-    for (uint32_t w = 0; w < entry.wfs_per_workgroup; ++w) {
-      Wavefront *wf = cu->dispatch_wf(global_wg_id, entry.kernel_entry_pc, entry.sgprs_per_wf,
-                                      entry.vgprs_per_wf, entry.kernel_wave_size,
-                                      entry.scratch_wave_limit_per_se);
-      if (!wf) {
-        assert(false && "dispatch_wf failed after placement was reserved");
-        free_reserved();
-        return VmAccessOutcome::Malformed;
-      }
-      wg_wavefronts[reserved_wavefronts++] = wf;
+    if (reserved_wavefronts != wg_wavefronts.size()) {
+      assert(false && "wave reservation failed after placement was reserved");
+      free_reserved();
+      return VmAccessOutcome::Malformed;
     }
     for (uint32_t w = 0; w < entry.wfs_per_workgroup; ++w) {
       Wavefront *wf = wg_wavefronts[w];
@@ -2740,7 +2892,7 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       wf->set_code_load_bias(entry.code_load_bias);
       wf->set_wave_in_group(w);
       wf->set_address_space(entry.address_space);
-      wf->set_vm_access(entry.execution_access);
+      wf->set_vm_access(*access);
       wf->set_execution_effect_guard(entry.execution_effect_possible);
       wf->set_process_id(entry.process_id, entry.process_identity_kind);
       // Live queues share the host clock used for GPU timestamp calibration.
@@ -2787,6 +2939,9 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     }
 
     ++entry.dispatched_wgs;
+    if (entry.dispatched_wgs == entry.total_wgs) {
+      entry.cu_execution_access.clear();
+    }
     ++dispatched;
     dispatched_workgroups_.fetch_add(1, std::memory_order_relaxed);
     return VmAccessOutcome::Complete;
@@ -2916,11 +3071,12 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
 // Completion notification from CU
 // ---------------------------------------------------------------------------
 
-void CommandProcessor::notify_wg_complete(uint32_t dispatch_id, uint32_t wg_id) {
+void CommandProcessor::notify_wg_complete(uint32_t dispatch_id, uint32_t wg_id,
+                                          ShaderProcessorInput *issuer) {
   util::Logger::cp(
       [&](auto &os) { os << std::format("WG_COMPLETE d={} wg={}", dispatch_id, wg_id); });
   std::lock_guard<std::recursive_mutex> lock(hw_queue_mutex_);
-  pending_wg_completions_.push_back({dispatch_id, wg_id});
+  pending_wg_completions_.push_back({issuer, dispatch_id, wg_id});
   if (dispatch_threads_ <= 1) {
     drain_pending_wg_completions();
     // Without worker fan-out, completion arrives on the CP's engine thread, so
@@ -4394,6 +4550,13 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   uint32_t sgprs = sgpr_count_is_descriptor_encoded(arch, sgpr_gran) ? (sgpr_gran + 1) * 8 : 0;
   uint32_t user_sgprs = kernel_descriptor_user_sgpr_count(arch, kd);
   uint64_t entry_pc = pkt.kernel_object + static_cast<uint64_t>(kd.kernel_code_entry_byte_offset);
+  // CDNA3/CDNA4 preload kernargs through the firmware compatibility window:
+  // firmware that writes the preload SGPRs, as init_wf() does, enters
+  // kKernargPreloadSkipBytes past the descriptor entry and skips the code's
+  // s_load fallback.
+  if (kernarg_preload_length(kd) != 0 && uses_kernarg_preload_firmware_skip(arch)) {
+    entry_pc += kKernargPreloadSkipBytes;
+  }
   uint64_t code_load_bias = 0;
 
   uint32_t wg_size =

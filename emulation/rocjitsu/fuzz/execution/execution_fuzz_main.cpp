@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 #include "execution_fuzz_core.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include "rj_arith/detail/rj_arith_common.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 
 #include <algorithm>
@@ -519,7 +520,7 @@ int main(int argc, char **argv) {
         (total.arithmetic_flags & RJ_ARITH_SEMANTICS_MASK) >> 16);
     std::cout << ",\"arithmetic_semantics\":\""
               << rocjitsu::amdgpu::arithmetic_semantics_name(semantics)
-              << "\",\"arithmetic_cpu\":\"" << rj_arith_cpu_name(total.arithmetic_flags)
+              << "\",\"arithmetic_cpu\":\"" << rj_cpu_name(total.arithmetic_flags)
               << "\",\"force_scalar\":" << (total.force_scalar ? "true" : "false");
   }
   std::cout << "}\n";
