@@ -570,6 +570,13 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
           if (!w || w->is_halted()) {
             continue;
           }
+          // Restore rebuilds every CU with fixed scratch IDs, so an ID taken
+          // from the shader engine's shared IDs could not be held again
+          // (restore_checkpoint() rejects one).
+          if (cu->shader_engine_scratch_id(i)) {
+            return emit_error.emit() << "Cannot checkpoint a wave holding a shader-engine scratch "
+                                        "ID: restored compute units keep fixed scratch IDs";
+          }
 
           // The group record contains only workgroup/trap barrier counters.
           // A nonzero named-barrier state means its allocation or membership
@@ -735,9 +742,6 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
           }
           record.add_wf_id(w->wf_id());
           record.add_wg_id(w->wg_id());
-          if (const std::optional<uint32_t> scratch_id = cu->shader_engine_scratch_id(i)) {
-            record.add_shader_engine_scratch_id(*scratch_id);
-          }
           record.add_dispatch_id(w->dispatch_id());
           if (groups_supported) {
             record.add_process_id(w->process_id());

@@ -6,14 +6,19 @@
 /// completed with the ISA of the configured architecture.
 
 #include "command_processor_placement_test_access.h"
+#include "rocjitsu/config/checkpoint.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/compute_unit_isa.h"
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
+#include "rocjitsu/vm/amdgpu/shader_engine.h"
 #include "rocjitsu/vm/amdgpu/spi.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/xcd.h"
+#include "rocjitsu/vm/soc.h"
+#include "scoped_temp.h"
 #include "util/diagnostic.h"
 
 #include <gmock/gmock.h>
@@ -21,6 +26,8 @@
 
 #include <array>
 #include <cstdint>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -456,6 +463,60 @@ TEST_F(ShaderEngineScratchTest, FixedCusCannotRestoreAnEngineId) {
   Wavefront *fixed = cus[0]->dispatch_wf_at(0, 0, kProgram, 104, 32, 0, std::nullopt);
   ASSERT_NE(fixed, nullptr);
   EXPECT_EQ(fixed->scratch_scoreboard_id(), 0u);
+}
+
+std::string read_file(const std::string &path) {
+  std::ifstream stream(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+}
+
+TEST_F(DerivedComputeUnitTest, CheckpointRefusesAWaveHoldingAnEngineScratchId) {
+  // One XCD whose shader engine holds two CUs that share scratch IDs.
+  SoC soc("soc", &memory, rocjitsu::IsaFamily::Cdna3);
+  auto *xcd = static_cast<Xcd *>(soc.add_child(std::make_unique<Xcd>("xcd")));
+  auto *cp = static_cast<CommandProcessor *>(
+      xcd->add_child(std::make_unique<CommandProcessor>("scratch_cp")));
+  auto *engine = static_cast<ShaderEngine *>(xcd->add_child(std::make_unique<ShaderEngine>("se")));
+  xcd->set_command_processor(cp);
+  xcd->set_l2_cache(&l2);
+  xcd->add_shader_engine(engine);
+  std::array<SharedScratchCu *, 2> cus{};
+  for (uint32_t i = 0; i < cus.size(); ++i) {
+    std::unique_ptr<SharedScratchCu> cu = create_compute_unit<SharedScratchCu>(
+        "scratch_cu" + std::to_string(i), config_for(rocjitsu::IsaFamily::Cdna3, 4), &memory, &l2,
+        {});
+    ASSERT_NE(cu, nullptr);
+    cu->set_shader_engine_location(0, i);
+    cus[i] = cu.get();
+    engine->add_child(std::move(cu));
+    engine->add_compute_unit(cus[i]);
+    cp->add_compute_unit(cus[i]);
+  }
+  cp->set_scratch_slots_per_cu(4);
+  ASSERT_TRUE(soc.add_xcd(xcd).succeeded());
+
+  test::ScopedTempFile checkpoint;
+  ASSERT_TRUE(checkpoint.initialize("rocjitsu-engine-scratch-"));
+  ASSERT_TRUE(checkpoint.write("previous checkpoint"));
+  // CU 1's slot 0 has fixed ID 4; under a limit of one it takes engine ID 0,
+  // which a restored CU, rebuilt with fixed IDs, could not hold.
+  Wavefront *wave = cus[1]->dispatch_wf(0, kProgram, 104, 32, 0, 1);
+  ASSERT_NE(wave, nullptr);
+  ASSERT_EQ(cus[1]->shader_engine_scratch_id(0), std::optional<uint32_t>{0u});
+  util::StringDiagnostic diagnostic;
+  EXPECT_TRUE(
+      config::save_checkpoint(checkpoint.path(), soc, 0, {}, 1, diagnostic.emitter()).failed());
+  EXPECT_THAT(diagnostic.message(), ::testing::HasSubstr("shader-engine scratch ID"));
+  // Compare as a bool: on failure the file is a binary checkpoint.
+  EXPECT_TRUE(read_file(checkpoint.path()) == "previous checkpoint");
+
+  // Once the wave halts, nothing holds an engine ID and the save succeeds.
+  wave->halt();
+  util::StringDiagnostic saved;
+  EXPECT_TRUE(
+      config::save_checkpoint(checkpoint.path(), soc, 0, {}, 1, saved.emitter()).succeeded())
+      << saved.message();
+  EXPECT_TRUE(read_file(checkpoint.path()) != "previous checkpoint");
 }
 
 TEST_F(ShaderEngineScratchTest, AFixedCuKeepsItsEngineOnFixedIds) {
