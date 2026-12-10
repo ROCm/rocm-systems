@@ -16,6 +16,7 @@
 #include <timemory/process/process.hpp>
 
 #include "logger/debug.hpp"
+#include "services/threads/internal_thread_list.hpp"
 
 #include <cstdlib>
 #include <memory>
@@ -127,6 +128,7 @@ postfork_child()
     // registers its, so the gotcha handler runs first - before the logger's
     // reset would.  See logger_t::reset_after_fork.
     logger_t::reset_after_fork();
+    services::threads::get_internal_thread_list().reset_after_fork();
 
     if(!is_child_process())
     {

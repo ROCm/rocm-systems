@@ -8,6 +8,7 @@
 #include <cstdint>
 
 #include "logger/debug.hpp"
+#include "services/threads/internal_thread_list.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -57,6 +58,10 @@ void
 sampler::poll(std::atomic<state::process::State>* _state, nsec_t _interval,
               promise_t* _ready)
 {
+    const services::threads::internal_thread_scope internal_thread{
+        services::threads::get_internal_thread_list()
+    };
+
     threading::offset_this_id(true);
     threading::set_thread_name("omni.sampler");
 

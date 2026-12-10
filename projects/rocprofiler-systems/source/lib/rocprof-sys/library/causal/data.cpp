@@ -36,6 +36,7 @@
 #include <timemory/utility/types.hpp>
 
 #include "logger/debug.hpp"
+#include "services/threads/internal_thread_list.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -510,6 +511,10 @@ perform_experiment_impl(std::shared_ptr<std::promise<void>> _started)  // NOLINT
     using clock_type      = std::chrono::high_resolution_clock;
     using duration_nsec_t = std::chrono::duration<double, std::nano>;
     using duration_sec_t  = std::chrono::duration<double, std::ratio<1>>;
+
+    const services::threads::internal_thread_scope internal_thread{
+        services::threads::get_internal_thread_list()
+    };
 
     const auto& _thr_info = thread_info::init(true);
     state::thread::set(state::thread::Disabled);
