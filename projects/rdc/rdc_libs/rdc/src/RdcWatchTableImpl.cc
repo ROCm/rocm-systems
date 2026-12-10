@@ -411,7 +411,9 @@ rdc_status_t RdcWatchTableImpl::rdc_field_watch(rdc_gpu_group_t group_id,
       }
     }
     // The cache keeps the field's samples within its limits from now on, not only after the
-    // next clean-up.
+    // next clean-up. These are the merged limits of all the field's watches, not this call's: a
+    // watch with tighter limits, such as a job's (0, 0), must not drop the samples that another
+    // watch keeps.
     const FieldSettings& settings = fields_to_watch_.at(*f_in_watch_iter);
     cache_mgr_->evict_cache(f_in_watch_iter->first, f_in_watch_iter->second,
                             settings.max_keep_samples, settings.max_keep_age);

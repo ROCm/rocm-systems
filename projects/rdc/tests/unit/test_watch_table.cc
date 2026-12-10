@@ -258,6 +258,19 @@ class WatchTable : public ::testing::Test {
     return at == std::string::npos ? 0 : std::stoul(stats.substr(at + key.size()));
   }
 
+  // The number of the field's samples that the cache returns through rdc_field_get_value_since().
+  size_t readable_samples(uint32_t gpu, rdc_field_t field) {
+    size_t samples = 0;
+    uint64_t since = 0;
+    rdc_field_value value = {};
+    for (uint64_t next = 0; samples < 100 && cache_->rdc_field_get_value_since(
+                                                 gpu, field, since, &next, &value) == RDC_ST_OK;
+         since = next) {
+      samples++;
+    }
+    return samples;
+  }
+
   std::shared_ptr<amd::rdc::RdcGroupSettingsImpl> groups_ =
       std::make_shared<amd::rdc::RdcGroupSettingsImpl>(std::make_shared<OnePartition>());
   std::shared_ptr<amd::rdc::RdcCacheManagerImpl> cache_ =
@@ -456,16 +469,26 @@ TEST_F(WatchTable, ASampleLimitHoldsForEachUpdate) {
     ASSERT_EQ(update_all(), std::vector<RdcFieldKey>{RdcFieldKey(0, RDC_FI_POWER_USAGE)});
   }
   // The first update also cleaned up, the next four, within a second of it, did not.
-  size_t samples = 0;
-  uint64_t since = 0;
-  rdc_field_value value = {};
-  for (uint64_t next = 0; cache_->rdc_field_get_value_since(0, RDC_FI_POWER_USAGE, since, &next,
-                                                            &value) == RDC_ST_OK &&
-                          samples < 100;
-       since = next) {
-    samples++;
+  EXPECT_EQ(readable_samples(0, RDC_FI_POWER_USAGE), 2u);
+}
+
+// A field's limits are the largest that its watches set. A job watches its fields with limits
+// of 0: starting one keeps the samples that another watch of those fields holds.
+TEST_F(WatchTable, AJobKeepsTheSamplesThatAnotherWatchHolds) {
+  const rdc_gpu_group_t gpus = group("gpus", {0});
+  // Due at every update; kept for 60 s, 10 at most
+  ASSERT_EQ(watch_table_.rdc_field_watch(gpus, field_group(RDC_FI_POWER_USAGE), 1, 60, 10),
+            RDC_ST_OK);
+  for (int i = 0; i < 3; i++) {
+    update_all();
   }
-  EXPECT_EQ(samples, 2u);
+  ASSERT_EQ(readable_samples(0, RDC_FI_POWER_USAGE), 3u);
+
+  char job[64] = "job";
+  ASSERT_EQ(watch_table_.rdc_job_start_stats(gpus, job, 1, gauges_), RDC_ST_OK);
+  EXPECT_EQ(readable_samples(0, RDC_FI_POWER_USAGE), 3u);
+  update_all();
+  EXPECT_EQ(readable_samples(0, RDC_FI_POWER_USAGE), 4u);
 }
 
 TEST_F(WatchTable, EventSamplesFollowTheAgeLimitOfTheirWatch) {
