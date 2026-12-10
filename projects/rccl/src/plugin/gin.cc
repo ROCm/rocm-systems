@@ -542,7 +542,7 @@ ncclResult_t ncclGinSetDefaultBackend(struct ncclComm* comm, uint64_t globalBitM
              "nRanks=%d anvilMaxRanks=%d)",
              comm->archName,
              ginAnvilSdmaNoReachReason(ginAnvilFabricMemCapable(comm), ginAnvilCrossNic(comm), comm->nRanks),
-             comm->topo->nHosts, comm->MNNVL, comm->clique.size, comm->nRanks, kGinAnvilIpcMaxRanks);
+             comm->topo->nHosts, comm->MNNVL, comm->clique.size, comm->nRanks, kGinAnvilMaxRanks);
       } else {
         WARN("GIN backend type %d not supported on all ranks, removing from active backends", backend->ginType);
       }

@@ -940,11 +940,9 @@ class IsaProfile(ABC):
     def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
         """True when FI=0 makes an inactive DPP source subject to BOUND_CTRL.
 
-        GFX11 and newer distinguish fetching an inactive source (FI) from the
-        invalid-source action (BOUND_CTRL). Earlier RDNA generations instead
-        define FI=0 as supplying zero directly. Physical gfx1201 Wave32 and
-        Wave64 results confirm that FI does not affect out-of-range sources;
-        BOUND_CTRL alone governs them.
+        RDNA1 through RDNA4 distinguish fetching an inactive source (FI)
+        from the invalid-source action (BOUND_CTRL). Out-of-range sources
+        use BOUND_CTRL regardless of FI.
         """
         return False
 
@@ -1660,7 +1658,7 @@ class _AmdgpuProfileBase(IsaProfile):
 
     @property
     def float_dot_accumulation(self) -> FloatDotAccumulation:
-        """Select the scalar/SIMD arithmetic contract for the floating DOTs."""
+        """Select the arithmetic contract for the floating DOTs."""
         return FloatDotAccumulation.HOST_F32
 
     @property
@@ -2449,6 +2447,11 @@ class Rdna1Profile(_AmdgpuProfileBase):
     - Reserved field omissions (versions 1.0.0): the parser synthesizes
       padding fields for gaps in the MicrocodeFormat bitfield layout.
     """
+
+    @property
+    def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
+        # gfx1010/gfx1030 MOV and ADD preserve the destination for FI=BC=0.
+        return True
 
     gfx10_buffer_tfe = True
     buffer_lds_dword_extend = True

@@ -191,6 +191,8 @@ pub(crate) fn cpu_cache_sizes(caches: &[Cache], agent: HsaAgent) -> [u32; 4] {
 
 /// Activated GPU and its HSA-specific compatibility state.
 pub(crate) struct Gpu {
+    /// One idle private copy queue. Concurrent callers can create their own.
+    pub(crate) copy_dispatch: Option<crate::dispatch::DispatchState>,
     /// Target-resolved scratch allocation and reclamation policy.
     pub(crate) scratch: Arc<crate::queue::ScratchPolicy>,
     /// Process CU restriction after visible-agent reordering.

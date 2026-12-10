@@ -733,6 +733,38 @@ TEST_F(NetAttrsMicrotest, SetXferAttrs_RecvP2p_PinsRecvPeersAndLeavesAlgoUnset) 
   EXPECT_EQ(a.algo, (uint32_t)NCCL_NET_ATTR_UNDEF);
 }
 
+// NCCL 2.32.6: the AlltoAll NET peer envelope reaches the plugin as distinct min and max concurrent peers.
+TEST_F(NetAttrsMicrotest, SetXferAttrs_RecvAlltoAll_SplitsMinAndMaxPeers) {
+  proxyState_.netAttr = NCCL_NET_ATTR_INIT;
+  args_.nPeers = 6;
+  args_.minPeers = 2;
+  args_.nChannels = 1;
+  args_.collAPI = ncclFuncAlltoAll;
+
+  setXferNetAttrs(&proxyState_, &args_, /*send=*/0);
+
+  ASSERT_EQ(net_.setNetAttrCalls, 1);
+  EXPECT_EQ(net_.lastAttr.recvCommAttr.minConcurrentPeers, 2);
+  EXPECT_EQ(net_.lastAttr.recvCommAttr.maxConcurrentPeers, 6);
+}
+
+// The send arm carries the same envelope, and only a min that differs from the max can tell
+// sendCommAttr.minConcurrentPeers = args->minPeers from = args->nPeers.
+TEST_F(NetAttrsMicrotest, SetXferAttrs_SendAlltoAll_SplitsMinAndMaxPeers) {
+  proxyState_.netAttr = NCCL_NET_ATTR_INIT;
+  args_.nPeers = 6;
+  args_.minPeers = 2;
+  args_.nChannels = 1;
+  args_.collAPI = ncclFuncAlltoAll;
+
+  setXferNetAttrs(&proxyState_, &args_, /*send=*/1);
+
+  ASSERT_EQ(net_.setNetAttrCalls, 1);
+  EXPECT_EQ(net_.lastAttr.sendCommAttr.minConcurrentPeers, 2);
+  EXPECT_EQ(net_.lastAttr.sendCommAttr.maxConcurrentPeers, 6);
+  EXPECT_EQ(net_.lastAttr.recvCommAttr.maxConcurrentPeers, NCCL_NET_ATTR_UNDEF);
+}
+
 TEST_F(NetAttrsMicrotest, SetXferAttrs_UnchangedHints_SkipsPlugin) {
   proxyState_.netAttr = NCCL_NET_ATTR_INIT;
   args_.nPeers = 2;

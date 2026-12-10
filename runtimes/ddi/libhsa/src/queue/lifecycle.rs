@@ -114,6 +114,11 @@ pub(crate) unsafe fn create(request: AqlQueueRequest) -> Result<NonNull<HsaQueue
 /// Single-producer queue owned exclusively by a synchronous internal dispatch.
 pub(crate) struct DispatchQueue(NonNull<HsaQueue>);
 
+// SAFETY: The session registry retains the stable queue address. Moving its
+// exclusive producer to another thread transfers the only submission handle.
+// Queue operations and retirement have no creating-thread affinity.
+unsafe impl Send for DispatchQueue {}
+
 impl DispatchQueue {
     /// Retains a callback address across moves of the dispatch and its assets.
     pub(crate) fn error_slot() -> Result<Owned<AtomicU32>, Status> {
@@ -150,9 +155,53 @@ impl DispatchQueue {
         .map(Self)
     }
 
+    /// Keep servicing late faults and scratch while the session owns the queue.
+    pub(crate) fn cache(&self, state: &QueueState) -> Option<()> {
+        let queue = state.queues.get(&(self.0.as_ptr() as usize))?;
+        queue.event_signal().cached.store(true, Ordering::Release);
+        Some(())
+    }
+
+    /// Resume fast polling before publication. Leave pending notifications to
+    /// the worker. A terminal queue must come out of the cache for retirement.
+    pub(crate) fn checkout(&self, state: &QueueState) -> bool {
+        let Some(queue) = state.queues.get(&(self.0.as_ptr() as usize)) else {
+            return false;
+        };
+        let signal = queue.event_signal();
+        if (signal.load_error() != 0 || signal.load_inactive() != 0) && queue.shareable() {
+            return false;
+        }
+        signal.cached.store(false, Ordering::Release);
+        if let Some(worker) = &queue.event_worker {
+            worker.thread().unpark();
+        }
+        true
+    }
+
     /// Borrows the handle for packet submission.
     pub(crate) fn handle(&self) -> NonNull<HsaQueue> {
         self.0
+    }
+
+    /// A system VM fault handler can take over notification from the private
+    /// callback. Observe the queue's terminal status independently of delivery.
+    pub(crate) fn check(&self) -> Result<(), Status> {
+        let guard = lock()?;
+        let runtime = guard.as_ref().ok_or(NOT_INITIALIZED)?;
+        let queue = runtime
+            .queue_state
+            .queues
+            .get(&(self.0.as_ptr() as usize))
+            .ok_or(INVALID_QUEUE)?;
+        if let Some(status) = queue.terminal_error {
+            return Err(status);
+        }
+        if queue.inactivated || queue.teardown_started || !queue.event_alive.load(Ordering::Acquire)
+        {
+            return Err(INVALID_RUNTIME_STATE);
+        }
+        queue.native.execution_status().map_err(map_error)
     }
 
     /// Retires the private queue even inside an unrelated HSA callback.

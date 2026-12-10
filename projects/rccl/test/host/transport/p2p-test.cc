@@ -3957,6 +3957,155 @@ TEST_F(P2pSetupMicrotest, RecvSetup_SameProcessPeer_SelectsDirectAndFillsConnect
     p2pTransport.recv.free(&comm_, &recv);
 }
 
+// NCCL 2.32.6: P2P_DIRECT skips the legacy IPC export; P2P_IPC, intermediate hops and the cuMem arm stay as they were.
+class P2pSetupLegacyIpcExportMicrotest : public P2pSetupMicrotest {
+protected:
+    void SetUp() override
+    {
+        P2pSetupMicrotest::SetUp();
+        peer_.cudaDev = 1;  // a real P2P link joins two GPUs
+    }
+
+    struct SetupRun {
+        int exports = 0;
+        int proxySetups = 0;
+        int deviceAllocs = 0;
+        int cuMemAllocs = 0;
+        int sendType = -1;
+        int recvType = -1;
+    };
+
+    SetupRun SetupSendAndRecv(int intermediateRank = -1)
+    {
+        SetupRun run;
+        bool recvSide = false;
+        auto proxyConn = std::make_unique<ncclProxyConnection>();
+        auto proxyState = std::make_unique<ncclProxyState>();
+        ScopedHook ipcGet(g_hipIpcGetMemHandle, [](hipIpcMemHandle_t*, void*) -> hipError_t { return hipSuccess; });
+        auto honestDeviceAlloc = g_fakeCudaCallocAsync;
+        ScopedHook deviceAlloc(g_fakeCudaCallocAsync, honestDeviceAlloc);
+        auto honestCuMemAlloc = g_fakeCuMemAlloc;
+        ScopedHook cuMemAlloc(g_fakeCuMemAlloc, honestCuMemAlloc);
+        if (intermediateRank < 0) {
+            InstallTopo(/*read=*/0);
+        } else {
+            InstallTopoIntermediate(intermediateRank);
+        }
+        InstallXgmiLink();
+        connect_.emplace(g_proxyConnect, MarkProxyConnInitialized());
+        ScopedHook proxy(g_proxyCallBlocking,
+            [&](struct ncclComm*, struct ncclProxyConnector*, int type,
+                void* req, int reqSize, void* resp, int respSize) -> ncclResult_t {
+                if (type != ncclProxyMsgSetup) {
+                    return ncclInternalError;
+                }
+                int done = 0;
+                auto setup = recvSide ? p2pTransport.recv.proxySetup : p2pTransport.send.proxySetup;
+                return setup(proxyConn.get(), proxyState.get(), req, reqSize, resp, respSize, &done);
+            });
+
+        EXPECT_EQ(p2pTransport.send.setup(&comm_, nullptr, &myInfo_, &peer_,
+                                          &connect_info_, &send_, 0, 0),
+                  ncclSuccess);
+        recvSide = true;
+        ncclConnect recvInfo{};
+        ncclConnector recv{};
+        EXPECT_EQ(p2pTransport.recv.setup(&comm_, nullptr, &myInfo_, &peer_,
+                                          &recvInfo, &recv, 0, 0),
+                  ncclSuccess);
+        if (send_.transportResources != nullptr) {
+            run.sendType = static_cast<p2pResources*>(send_.transportResources)->type;
+        }
+        if (recv.transportResources != nullptr) {
+            run.recvType = static_cast<p2pResources*>(recv.transportResources)->type;
+        }
+
+        EXPECT_EQ(p2pTransport.send.free(&comm_, &send_), ncclSuccess);
+        EXPECT_EQ(p2pTransport.recv.free(&comm_, &recv), ncclSuccess);
+        run.exports = ipcGet.calls;
+        run.proxySetups = proxy.calls;
+        run.deviceAllocs = deviceAlloc.calls;
+        run.cuMemAllocs = cuMemAlloc.calls;
+        return run;
+    }
+
+    // Both ends reached the legacy allocation in their proxy setup with `type`.
+    static void ExpectLegacySetup(const SetupRun& run, p2pType type)
+    {
+        EXPECT_EQ(run.sendType, type);
+        EXPECT_EQ(run.recvType, type);
+        EXPECT_EQ(run.proxySetups, 2);
+        EXPECT_EQ(run.deviceAllocs, 2);
+        EXPECT_EQ(run.cuMemAllocs, 0);
+    }
+};
+
+TEST_F(P2pSetupLegacyIpcExportMicrotest, SameProcessDirect_SkipsLegacyIpcExport)
+{
+    SetupRun run = SetupSendAndRecv();  // peer_ defaults to the same process
+    ExpectLegacySetup(run, P2P_DIRECT);
+    EXPECT_EQ(run.exports, 0);
+}
+
+#if ROCM_VERSION >= 70000
+TEST_F(P2pSetupLegacyIpcExportMicrotest, SameProcessDirectCuMem_StaysOnCuMemArm)
+{
+    // The export skip must not move direct buffers off the cuMem arm.
+    ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+    ScopedCuMemHandleType handleType(hipMemHandleTypePosixFileDescriptor);
+    ScopedHook retain(g_hipMemRetainAllocationHandle, RetainSentinelHandle());
+    SetupRun run = SetupSendAndRecv();
+    EXPECT_EQ(run.sendType, P2P_DIRECT);
+    EXPECT_EQ(run.recvType, P2P_DIRECT);
+    EXPECT_EQ(run.proxySetups, 2);
+    EXPECT_EQ(run.deviceAllocs, 0);
+    EXPECT_EQ(run.cuMemAllocs, 2);
+    EXPECT_EQ(run.exports, 0);
+    EXPECT_EQ(retain.calls, 2);  // refcount 1 per buffer on a two-GPU link
+}
+#endif  // ROCM_VERSION >= 70000
+
+TEST_F(P2pSetupLegacyIpcExportMicrotest, CrossProcessLegacy_StillExportsLegacyIpcHandle)
+{
+    peer_.pidHash = kPid + 1;
+    SetupRun run = SetupSendAndRecv();
+    ExpectLegacySetup(run, P2P_IPC);
+    EXPECT_EQ(run.exports, 2);
+}
+
+TEST_F(P2pSetupLegacyIpcExportMicrotest, SameProcessDirectDisabled_StillExportsLegacyIpcHandle)
+{
+    // Same process, so only the P2P_DIRECT type (not the PID) can decide the skip.
+    ScopedHook directDisable(g_loadParam, ParamOverride({{"P2P_DIRECT_DISABLE", 1}}));
+    SetupRun run = SetupSendAndRecv();
+    ExpectLegacySetup(run, P2P_IPC);
+    EXPECT_EQ(run.exports, 2);
+}
+
+TEST_F(P2pSetupLegacyIpcExportMicrotest, IntermediateHop_StillExportsLegacyIpcHandle)
+{
+    // Peer rank 2 shares this process but routes through rank 1, whose GPU belongs to another process.
+    std::array<ncclPeerInfo, 3> ranks{myInfo_, myInfo_, myInfo_};
+    ranks[1].rank = 1;
+    ranks[1].cudaDev = 1;
+    ranks[1].pidHash = kPid + 1;
+    peer_.rank = 2;
+    peer_.cudaDev = 2;
+    ranks[2] = peer_;
+    comm_.peerInfo = ranks.data();
+    comm_.nRanks = static_cast<int>(ranks.size());
+    ScopedHook open(g_hipIpcOpenMemHandle,
+        [this](void** ptr, hipIpcMemHandle_t, unsigned int) -> hipError_t {
+            *ptr = backing_.data();
+            return hipSuccess;
+        });
+    ScopedHook close(g_hipIpcCloseMemHandle, [](void*) -> hipError_t { return hipSuccess; });
+    SetupRun run = SetupSendAndRecv(/*intermediateRank=*/1);
+    ExpectLegacySetup(run, P2P_INTERMEDIATE);
+    EXPECT_EQ(run.exports, 2);
+    EXPECT_EQ(open.calls, 2);  // both ends import rank 1's buffers through the handle
+}
+
 TEST_F(P2pSetupMicrotest, SendSetup_ReadEnableParamOverridesTopology_ForcesReadFlag)
 {
     // The topology says "no read", but NCCL_P2P_READ_ENABLE is set to a
@@ -8334,18 +8483,21 @@ TEST_F(P2pProxyCeMicrotestIsolated, SendProxyFree_MemcpyResources_TearsDownCeSta
         ncclProxyConnection conn{};
         conn.needsProxyProgress = 1;   // set by the CE arm of send proxySetup
         ncclProxyState      state{};
-        const hipStream_t ownedStream = reinterpret_cast<hipStream_t>(0x66);
+        // This connection is the last user of the proxy thread's shared CE
+        // stream, so freeing it drops the refcount to zero and destroys it.
+        const hipStream_t sharedStream = reinterpret_cast<hipStream_t>(0x66);
+        state.p2pCeStream    = sharedStream;
+        state.p2pCeStreamRefs = 1;
         int streamDestroys = 0;
         ScopedHook streamDestroy(g_hipStreamDestroy, [&](hipStream_t stream) {
             ++streamDestroys;
-            EXPECT_EQ(stream, ownedStream);
+            EXPECT_EQ(stream, sharedStream);
             return hipSuccess;
         });
         auto* info = static_cast<p2pShmProxyInfo*>(
             std::calloc(1, sizeof(p2pShmProxyInfo)));
         info->ceRecvMem = nullptr;   // ncclCudaHostFree(nullptr) is a no-op
-        info->stream = ownedStream;
-        info->ownsStream = true;
+        info->stream = sharedStream;
         // Sentinel device buffer so the ncclCudaFree release is observable in
         // g_freeCalls (the shutdown guard short-circuits before HIP but the
         // recording shim still logs the pointer).
@@ -8395,8 +8547,8 @@ TEST_F(P2pProxyCeMicrotestIsolated, ProxyConnect_StreamCreateFails_Propagates)
     });
 }
 
-// On architectures that share the CE copy stream, every connection of a proxy uses one non-blocking
-// stream, created by the first connect and destroyed with the last connection.
+// Every connection of a proxy uses one non-blocking CE copy stream, created by the first connect and
+// destroyed with the last connection, whatever the architecture (AICOMRCCL-4050).
 TEST_F(P2pProxyCeMicrotestIsolated, ProxyConnect_SharedStream_LivesUntilTheLastConnectionIsFreed)
 {
     RUN_ISOLATED_TEST("P2p_ProxyConnect_SharedStream_LivesUntilTheLastConnectionIsFreed", []() {
@@ -8420,8 +8572,8 @@ TEST_F(P2pProxyCeMicrotestIsolated, ProxyConnect_SharedStream_LivesUntilTheLastC
             return hipSuccess;
         });
 
+        // cudaArch stays unset: no architecture opts in, so a reintroduced arch or family gate fails here.
         ncclProxyState state{};
-        state.cudaArch = 1250;
         ncclProxyConnection conns[2]{};
         char fifoStorage = 0;
         char* fifo = &fifoStorage;
