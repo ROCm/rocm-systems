@@ -495,8 +495,9 @@ public:
   /// Members that signalled without waiting are not passed, and a round that
   /// releases no wave of this CU does not call it. Workgroup and named
   /// barriers call it during this CU's execution, under its wave-state lock; a
-  /// cluster barrier calls it on the command processor's thread, for each CU
-  /// of the cluster that released waves. It must not block or call into other
+  /// cluster barrier calls it on the command processor's thread, once for each
+  /// CU of the cluster that released waves, with the released waves of all the
+  /// cluster's workgroups on that CU. It must not block or call into other
   /// CUs. A timing model can use it to time the released waves' next issue;
   /// functional execution installs none.
   ///

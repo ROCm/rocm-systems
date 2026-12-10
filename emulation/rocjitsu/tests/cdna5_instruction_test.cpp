@@ -1299,6 +1299,56 @@ TEST(Gfx1250SimulationTest, ClusterRoundCallsTheResolvedCallbackWithTheReleasedW
   EXPECT_EQ(releases[0].thread, cp_thread);
 }
 
+// A CU holding several workgroups of a cluster gets one callback per round,
+// with the released waves of all of them: the queue places three single-wave
+// workgroups on one CU, the first two signal and wait, and the third signals
+// last without waiting.
+TEST(Gfx1250SimulationTest, ClusterRoundCallsTheResolvedCallbackOncePerCu) {
+  constexpr int16_t kDelay = 16;
+  // TTMP6[3:0] is the workgroup's X position in its cluster.
+  constexpr uint16_t kTtmp6 = 114;
+  constexpr auto is_third_workgroup =
+      cdna5::build_sopc(cdna5::kSBitcmp1B32Sopc, {.ssrc0 = kTtmp6, .ssrc1 = 129});
+  constexpr auto to_third = cdna5::build_sopp(cdna5::kSCbranchScc1Sopp, {.simm16 = 3});
+  std::vector<uint32_t> code = {
+      is_third_workgroup[0], // s_bitcmp1_b32 ttmp6, 1
+      to_third[0],           // s_cbranch_scc1 third
+      0xBE804EC3u,           // s_barrier_signal -3
+      0xBF94FFFDu,           // s_barrier_wait -3
+      S_ENDPGM_GFX12,
+  };
+  code.insert(code.end(), kDelay, 0xBF800000u); // third: s_nop
+  code.push_back(0xBE804EC3u);                  // s_barrier_signal -3
+  code.push_back(S_ENDPGM_GFX12);
+
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  std::vector<std::pair<amdgpu::ComputeUnitCore *, std::vector<uint32_t>>> releases;
+  for (amdgpu::ComputeUnitCore *cu : sim.cp()->compute_units()) {
+    cu->set_on_barrier_resolved([&releases, cu](std::span<amdgpu::Wavefront *> waves) {
+      std::vector<uint32_t> workgroups;
+      for (const amdgpu::Wavefront *wave : waves) {
+        workgroups.push_back(wave->wg_id());
+      }
+      releases.emplace_back(cu, std::move(workgroups));
+    });
+  }
+  uint64_t kernel_object = sim.write_kernel(0x10000, code.data(), code.size(), 104, 32, 2, false,
+                                            false, false, 0, 0, 0, 0, 0, 1);
+  test::AqlQueue queue(sim.memory, sim.cp());
+  amdgpu::QueueCuSelection one_cu(std::in_place);
+  one_cu->push_back(sim.cu());
+  sim.cp()->set_queue_cu_selection(/*queue_id=*/1, /*process_id=*/0, one_cu);
+  queue.dispatch_clustered(kernel_object, /*cluster_count_x=*/1, /*cluster_size_x=*/3,
+                           /*workgroup_size_x=*/32);
+  step_until_xcd_halted(sim);
+  ASSERT_EQ(sim.snapshot->snapshots().size(), 3u);
+
+  ASSERT_EQ(releases.size(), 1u);
+  EXPECT_EQ(releases[0].first, sim.cu());
+  EXPECT_EQ(releases[0].second, (std::vector<uint32_t>{0, 1}));
+}
+
 // A cluster round counts one signal per workgroup (CDNA5 ISA 5.6.6). As the
 // ISA recommends, one wave per workgroup signals; every wave of the cluster is
 // notified and passes its wait.
