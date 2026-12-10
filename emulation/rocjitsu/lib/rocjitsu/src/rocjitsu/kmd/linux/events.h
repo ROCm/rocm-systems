@@ -113,8 +113,7 @@ public:
   /// a marked named slot. An absent, invalid, or unmarked ID scans marked slots.
   void signal_interrupt(uint32_t event_id, bool signal_mailbox_updated);
 
-  /// @brief Preserve the simulator's synthetic wake of signal waiters on queue idle.
-  /// @details This notification is not a hardware interrupt with event context zero.
+  /// @brief Consume marked signal mailboxes when the device reports idle.
   void notify_idle();
 
   /// @brief Deliver a memory violation to this process's memory-exception event.

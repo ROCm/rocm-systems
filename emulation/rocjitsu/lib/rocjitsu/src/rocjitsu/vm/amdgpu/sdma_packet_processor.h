@@ -52,6 +52,8 @@ public:
   SdmaPacketContinuation &operator=(SdmaPacketContinuation &&) noexcept;
 
   [[nodiscard]] bool pending() const noexcept;
+  /// Whether the current, unfinished operation has already made a visible change.
+  [[nodiscard]] bool has_partial_effects() const noexcept;
 
   class Impl;
 
