@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "att_packet_dump.schema.json",
   "title": "AQLProfile ATT packet golden dump",
-  "description": "Schema for deterministic ATT packet dumps: aqlprofile_att_create_packets with its aqlprofile_att_get_buffer_packets calls (att/create.json) aqlprofile_att_codeobj_marker (att/codeobj_marker.json), and failing aqlprofile_att_create_packets calls (att/create_failures.json). The functions that read GPU-written memory are not captured.",
+  "description": "Schema for deterministic ATT packet dumps: aqlprofile_att_create_packets with its aqlprofile_att_get_buffer_packets calls (att/create.json), aqlprofile_att_codeobj_marker (att/codeobj_marker.json), and failing aqlprofile_att_create_packets calls (att/create_failures.json). The functions that read GPU-written memory are not captured.",
   "$ref": "#/$defs/att_dump",
   "$defs": {
     "uint32_hex": {
@@ -149,7 +149,7 @@
         },
         "observed_call_index": {
           "type": "integer",
-          "description": "Zero-based observed allocation-callback order. This is legacy behavior, not necessarily a required ordering.",
+          "description": "Zero-based allocation-callback order. The order is part of the oracle: the harness places allocations by it, so it determines the addresses inside the PM4.",
           "minimum": 0
         },
         "base": {
@@ -180,7 +180,7 @@
       "properties": {
         "observed_call_index": {
           "type": "integer",
-          "description": "Zero-based observed memcpy-callback order. This is informative rather than normative.",
+          "description": "Zero-based memcpy-callback order.",
           "minimum": 0
         },
         "phase": {
@@ -239,22 +239,21 @@
           "additionalProperties": false,
           "required": [
             "base",
-            "offset_bytes",
-            "align_bytes"
+            "offset_bytes"
           ],
           "properties": {
             "base": {
               "type": "string",
-              "description": "Symbolic allocation base used by the target address: command_base is this case's command allocation (START/STOP, or the code-object marker IB); get_buffer_packets IBs name their own allocation.",
-              "pattern": "^(command_base|status|swap_[0-9]+)$"
+              "description": "Id of the allocation holding the IB: command for START/STOP and the code-object marker; get_buffer_packets IBs (status, swap_<i>) each have their own allocation.",
+              "pattern": "^(command|status|swap_[0-9]+)$"
             },
             "offset_bytes": {
-              "description": "Byte offset from command_base encoded in the INDIRECT_BUFFER packet.",
+              "description": "Byte offset of the IB inside the allocation named by base, as encoded in the INDIRECT_BUFFER packet.",
               "$ref": "#/$defs/offset_hex"
             },
             "align_bytes": {
               "type": "integer",
-              "description": "Command-section alignment returned by CommandBufferMgr::Align(1); generation fails if the base or IB target violates it.",
+              "description": "START/STOP only: the command-section alignment (CommandBufferMgr::Align(1)) aqlprofile applies inside the command allocation; generation fails if the IB target violates it.",
               "minimum": 1
             }
           }
@@ -322,6 +321,88 @@
       },
       "$comment": "aql_packet.ib_bytes must equal pm4_ib.size_bytes."
     },
+    "start_stop_phase": {
+      "description": "START or STOP: an IB section of the command allocation.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/phase"
+        },
+        {
+          "properties": {
+            "aql_packet": {
+              "properties": {
+                "ib_target": {
+                  "required": [
+                    "align_bytes"
+                  ],
+                  "properties": {
+                    "base": {
+                      "const": "command"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "marker_phase": {
+      "description": "Code-object marker: the IB fills the marker's only allocation.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/phase"
+        },
+        {
+          "properties": {
+            "aql_packet": {
+              "properties": {
+                "ib_target": {
+                  "not": {
+                    "required": [
+                      "align_bytes"
+                    ]
+                  },
+                  "properties": {
+                    "base": {
+                      "const": "command"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "buffer_phase": {
+      "description": "get_buffer_packets status or swap packet: the IB fills its own allocation.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/phase"
+        },
+        {
+          "properties": {
+            "aql_packet": {
+              "properties": {
+                "ib_target": {
+                  "not": {
+                    "required": [
+                      "align_bytes"
+                    ]
+                  },
+                  "properties": {
+                    "base": {
+                      "pattern": "^(status|swap_[0-9]+)$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
     "response": {
       "type": "object",
       "description": "All captured outputs and callback observations from one successful aqlprofile_att_create_packets call.",
@@ -335,8 +416,8 @@
       "properties": {
         "allocations": {
           "type": "array",
-          "description": "Allocations requested by AQLProfile, in observed call order.",
-          "minItems": 2,
+          "description": "Allocations requested by AQLProfile, in observed call order: control, trace, the extra trace buffers, command.",
+          "minItems": 3,
           "items": {
             "$ref": "#/$defs/allocation"
           }
@@ -352,15 +433,15 @@
         },
         "start": {
           "description": "Packet that starts thread trace.",
-          "$ref": "#/$defs/phase"
+          "$ref": "#/$defs/start_stop_phase"
         },
         "stop": {
           "description": "Packet that stops thread trace and flushes its data.",
-          "$ref": "#/$defs/phase"
+          "$ref": "#/$defs/start_stop_phase"
         },
         "buffer_packets": {
           "type": "array",
-          "description": "aqlprofile_att_get_buffer_packets for each shader engine, called after create and before delete. Present only for NUM_BUFFERS > 1 cases.",
+          "description": "aqlprofile_att_get_buffer_packets calls between create and delete, in call order: one per shader engine with room for 64 packets, then any extra calls with a smaller packet array. Present only for NUM_BUFFERS > 1 cases.",
           "items": {
             "$ref": "#/$defs/buffer_packets"
           }
@@ -370,20 +451,24 @@
     "status": {
       "type": "object",
       "description": "Returned hsa_status_t as its enum name and numeric value.",
-      "additionalProperties": false,
-      "required": [
-        "name",
-        "value"
-      ],
-      "properties": {
-        "name": {
-          "type": "string",
-          "pattern": "^HSA_STATUS_[A-Z_]+$"
+      "enum": [
+        {
+          "name": "HSA_STATUS_SUCCESS",
+          "value": 0
         },
-        "value": {
-          "type": "integer"
+        {
+          "name": "HSA_STATUS_ERROR",
+          "value": 4096
+        },
+        {
+          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
+          "value": 4097
+        },
+        {
+          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+          "value": 4104
         }
-      }
+      ]
     },
     "buffer_packets": {
       "type": "object",
@@ -394,6 +479,68 @@
         "capacity",
         "status"
       ],
+      "if": {
+        "properties": {
+          "status": {
+            "const": {
+              "name": "HSA_STATUS_SUCCESS",
+              "value": 0
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "header",
+          "allocations",
+          "status_packet",
+          "swap_packets"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "num_buffer_packets_written"
+              ]
+            },
+            {
+              "required": [
+                "header_written"
+              ]
+            }
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "num_buffer_packets_written",
+          "header_written"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "header"
+              ]
+            },
+            {
+              "required": [
+                "allocations"
+              ]
+            },
+            {
+              "required": [
+                "status_packet"
+              ]
+            },
+            {
+              "required": [
+                "swap_packets"
+              ]
+            }
+          ]
+        }
+      },
       "properties": {
         "shader_engine": {
           "type": "integer",
@@ -429,13 +576,13 @@
         },
         "status_packet": {
           "description": "Packet that copies trace status into the control buffer.",
-          "$ref": "#/$defs/phase"
+          "$ref": "#/$defs/buffer_phase"
         },
         "swap_packets": {
           "type": "array",
           "description": "Buffer-swap packets, one per ring buffer of this shader engine, in the order returned.",
           "items": {
-            "$ref": "#/$defs/phase"
+            "$ref": "#/$defs/buffer_phase"
           }
         }
       }
@@ -510,7 +657,7 @@
           }
         },
         "packet": {
-          "$ref": "#/$defs/phase"
+          "$ref": "#/$defs/marker_phase"
         }
       }
     },
@@ -561,7 +708,11 @@
       ],
       "properties": {
         "callback": {
-          "$ref": "#/$defs/callback_name"
+          "description": "The harness can fail allocate and copy calls; frees always run.",
+          "enum": [
+            "allocate",
+            "copy"
+          ]
         },
         "call_index": {
           "type": "integer",
@@ -636,7 +787,29 @@
             "required": [
               "offset_bytes"
             ]
-          }
+          },
+          "oneOf": [
+            {
+              "required": [
+                "allocation"
+              ],
+              "not": {
+                "required": [
+                  "status"
+                ]
+              }
+            },
+            {
+              "required": [
+                "status"
+              ],
+              "not": {
+                "required": [
+                  "allocation"
+                ]
+              }
+            }
+          ]
         },
         {
           "properties": {

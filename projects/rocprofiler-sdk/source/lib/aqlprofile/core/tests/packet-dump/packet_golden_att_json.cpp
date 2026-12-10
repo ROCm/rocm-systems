@@ -100,6 +100,22 @@ status_json(hsa_status_t status)
     return {{"name", name}, {"value", static_cast<int>(status)}};
 }
 
+// IB targets name their allocation. Only START/STOP keep align_bytes: aqlprofile aligns those
+// sections inside the command allocation, while every other IB starts its own allocation.
+ordered_json
+att_phase_json(const std::vector<uint8_t>&         stream,
+               const hsa_ext_amd_aql_pm4_packet_t& aql,
+               uintptr_t                           allocation_base,
+               const std::string&                  allocation,
+               bool                                section_aligned)
+{
+    auto  json     = phase_json(stream, aql, allocation_base);
+    auto& target   = json["aql_packet"]["ib_target"];
+    target["base"] = allocation;
+    if(!section_aligned) target.erase("align_bytes");
+    return json;
+}
+
 // The allocations are named after the returned packet whose IB each one holds.
 ordered_json
 buffer_packets_json(const att_buffer_packets& record)
@@ -134,10 +150,11 @@ buffer_packets_json(const att_buffer_packets& record)
     }
 
     const auto packet_json = [&](const att_buffer_packet& packet) {
-        auto json = phase_json(
-            packet.stream, packet.aql, record.allocations.at(packet.allocation_index).base);
-        json["aql_packet"]["ib_target"]["base"] = ids.at(packet.allocation_index);
-        return json;
+        return att_phase_json(packet.stream,
+                              packet.aql,
+                              record.allocations.at(packet.allocation_index).base,
+                              ids.at(packet.allocation_index),
+                              false);
     };
     auto swap_packets = ordered_json::array();
     for(const auto& packet : record.swap_packets)
@@ -156,8 +173,12 @@ att_response_json(const att_packet_streams& streams)
     ordered_json response{
         {"allocations", allocations_json(streams.allocations)},
         {"memory_copies", memory_copies_json(streams.memory_copies, streams.allocations)},
-        {"start", phase_json(streams.start, streams.aql.start_packet, streams.command_base)},
-        {"stop", phase_json(streams.stop, streams.aql.stop_packet, streams.command_base)},
+        {"start",
+         att_phase_json(
+             streams.start, streams.aql.start_packet, streams.command_base, "command", true)},
+        {"stop",
+         att_phase_json(
+             streams.stop, streams.aql.stop_packet, streams.command_base, "command", true)},
     };
     if(!streams.buffer_packets.empty())
     {
@@ -187,8 +208,11 @@ codeobj_marker_response_json(const att_codeobj_marker_packet& marker)
     return {
         {"allocations", allocations_json(marker.allocations)},
         {"packet",
-         phase_json(
-             packet.stream, packet.aql, marker.allocations.at(packet.allocation_index).base)},
+         att_phase_json(packet.stream,
+                        packet.aql,
+                        marker.allocations.at(packet.allocation_index).base,
+                        "command",
+                        false)},
     };
 }
 
