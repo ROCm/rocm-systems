@@ -182,11 +182,9 @@ int fp64(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
     instruction_flags = uint32_t(rocjitsu::arith::rdna3_output_modifiers(flags, instruction_flags));
   }
   // gfx11 preserves signaling NaNs when IEEE mode is clear. So do the CDNA2-4
-  // and RDNA1/2 arithmetic and rounding cores. gfx950 RCP/RSQ/SQRT take a
-  // separate path that also preserves them; the gfx942 native-math cores keep
-  // quieting, which no capture covers because those forms refuse strict modes.
-  const bool quiet_snan =
-      LegacyRound || (Cdna && NativeMath) || !Rdna3 || (flags & RJ_ARITH_FP_IEEE_MODE);
+  // and RDNA1/2 arithmetic and rounding cores, and RCP/RSQ/SQRT on MI300A and
+  // MI350X.
+  const bool quiet_snan = LegacyRound || !Rdna3 || (flags & RJ_ARITH_FP_IEEE_MODE);
   if constexpr (LegacyNative) {
     // Older host-double math did not flush inputs or unscaled results. Keep the
     // guest OMOD decision above, then evaluate that inherited raw-input model.

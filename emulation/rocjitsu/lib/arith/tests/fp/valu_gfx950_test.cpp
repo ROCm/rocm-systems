@@ -535,6 +535,21 @@ TEST(ValuFpGfx950, F64SignalingNanFollowsIeeeMode) {
               EXPECT_EQ(run_unary(trans32[i], trans64[i], wave64, flags, snan), expected)
                   << "trans " << i << " cpu " << cpu << " wave64 " << wave64;
             }
+            // MI300A keeps it in V_{RCP,RSQ,SQRT}_F64 too (VOP1 and VOP3, MODE 0x000/0x0c0/0x1f0).
+            // These gfx942 forms refuse strict semantics, so check them under best effort.
+            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
+              const F64Unary32 gfx942_trans32[] = {rj_arith_v_rcp_f64_w32_gfx942,
+                                                   rj_arith_v_rsq_f64_w32_gfx942,
+                                                   rj_arith_v_sqrt_f64_w32_gfx942};
+              const F64Unary64 gfx942_trans64[] = {rj_arith_v_rcp_f64_w64_gfx942,
+                                                   rj_arith_v_rsq_f64_w64_gfx942,
+                                                   rj_arith_v_sqrt_f64_w64_gfx942};
+              for (int i = 0; i < 3; ++i) {
+                EXPECT_EQ(run_unary(gfx942_trans32[i], gfx942_trans64[i], wave64, flags, snan),
+                          expected)
+                    << "gfx942 trans " << i << " cpu " << cpu << " wave64 " << wave64;
+              }
+            }
           }
         }
       }
