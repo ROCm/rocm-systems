@@ -13054,6 +13054,10 @@ TEST(ArithBridgeTest, CdnaFp8Narrowing) {
               return ocp[bf8][saturate][sr ? (seed ? 2 : 1) : 0][input_index];
             }
             if (arch == rocjitsu::IsaFamily::Cdna3) {
+              // MI300X returns the FNUZ NaN for an infinity even when FP16_OVFL saturates.
+              if (saturate && (raw & 0x7fffffffU) == 0x7f800000U) {
+                return 0x80U;
+              }
               if (bf8) {
                 return sr ? util::f32_to_bf8_e5m2_fnuz_sr_mode(value, seed, saturate)
                           : util::f32_to_bf8_e5m2_fnuz_rne_mode(value, saturate);
@@ -13080,6 +13084,62 @@ TEST(ArithBridgeTest, CdnaFp8Narrowing) {
             uint32_t expected = lane == 1 ? a : (a & ~selected) | (value << shift);
             EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), lane), expected) << "lane=" << lane;
           }
+        }
+      }
+    }
+  }
+}
+
+// MI300X (gfx942) fp_status rows 14, 27, 28 and 47: FNUZ FP8/BF8 narrowing returns its NaN
+// (0x80) for either infinity whether or not MODE.FP16_OVFL is set; FP16_OVFL clamps only
+// finite overflow to 0x7f/0xff.
+TEST(ArithBridgeTest, Cdna3FnuzNarrowingKeepsInfinityNanUnderFp16Ovfl) {
+  struct Row {
+    uint32_t a, b, unsaturated, saturated;
+  };
+  // [PK FP8, PK BF8, SR FP8, SR BF8][row]; SR's B is the seed.
+  constexpr Row rows[4][4] = {{{0x7f800000, 0xff800000, 0x8080, 0x8080},
+                               {0x7f7fffff, 0x40000000, 0x4880, 0x487f},
+                               {0xff7fffff, 0x40000000, 0x4880, 0x48ff},
+                               {0xcf000000, 0x3f800000, 0x4080, 0x40ff}},
+                              {{0x7f800000, 0xff800000, 0x8080, 0x8080},
+                               {0x7f7fffff, 0x40000000, 0x4480, 0x447f},
+                               {0xff7fffff, 0x40000000, 0x4480, 0x44ff},
+                               {0xcf000000, 0x3f800000, 0x4080, 0x40ff}},
+                              {{0x7f800000, 0xff800000, 0x80, 0x80},
+                               {0x7f7fffff, 0x40000000, 0x80, 0x7f},
+                               {0xff7fffff, 0x40000000, 0x80, 0xff},
+                               {0xcf000000, 0x3f800000, 0x80, 0xff}},
+                              {{0x7f800000, 0xff800000, 0x80, 0x80},
+                               {0x7f7fffff, 0x40000000, 0x80, 0x7f},
+                               {0xff7fffff, 0x40000000, 0x80, 0xff},
+                               {0xcf000000, 0x3f800000, 0x80, 0xff}}};
+  constexpr uint16_t ops[] = {cdna3::kVCvtPkFp8F32Vop3, cdna3::kVCvtPkBf8F32Vop3,
+                              cdna3::kVCvtSrFp8F32Vop3, cdna3::kVCvtSrBf8F32Vop3};
+  for (auto semantics :
+       {ArithmeticSemantics::BitExactBestEffort, ArithmeticSemantics::BitExactStrict}) {
+    for (bool saturate : {false, true}) {
+      for (int op = 0; op < 4; ++op) {
+        SCOPED_TRACE(::testing::Message() << int(semantics) << '/' << saturate << '/' << op);
+        BridgeFixture fixture(rocjitsu::IsaFamily::Cdna3, 64, {.semantics = semantics});
+        ASSERT_FALSE(::testing::Test::HasFatalFailure());
+        fixture.wave->set_mode_raw(0x2f0 | (saturate ? Wavefront::FP16_OVFL_BIT : 0));
+        fixture.wave->set_exec(~0ULL);
+        for (unsigned lane = 0; lane < 64; ++lane) {
+          fixture.cu->write_vgpr(fixture.base(), lane, rows[op][lane % 4].a);
+          fixture.cu->write_vgpr(fixture.base() + 1, lane, rows[op][lane % 4].b);
+          fixture.cu->write_vgpr(fixture.base() + 2, lane, 0);
+        }
+        auto words = cdna3::build_vop3(ops[op], {.vdst = 2, .src0 = 256, .src1 = 257});
+        auto instruction = fixture.decoder->decode_window(words);
+        ASSERT_TRUE(instruction.succeeded());
+        ASSERT_TRUE(
+            fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+        for (unsigned lane = 0; lane < 64; ++lane) {
+          const Row &row = rows[op][lane % 4];
+          EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, lane),
+                    saturate ? row.saturated : row.unsaturated)
+              << "lane=" << lane;
         }
       }
     }
