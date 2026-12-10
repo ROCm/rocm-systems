@@ -2326,6 +2326,7 @@ if(RJ_INSTALL_TESTS)
         APPEND "${RJ_INSTALL_CTEST_FILE}"
         "include(\"rocjitsu_tests.cmake\")\n"
         "include(\"rocjitsu_cu_execution_test.cmake\")\n"
+        "include(\"compute_unit_registry_test.cmake\")\n"
     )
 endif()
 
