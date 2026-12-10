@@ -42,8 +42,9 @@ template <uint32_t R>
   const __m256i pa = _mm256_permutevar8x32_epi32(a, column);
   const __m256i pb = _mm256_permutevar8x32_epi32(b, column);
   const __m256i pc = _mm256_permutevar8x32_epi32(c, column);
-  return _mm256_blend_epi32(_mm256_blend_epi32(pa, pb, b96_row_lanes<R>(1)), pc,
-                            b96_row_lanes<R>(2));
+  constexpr int kMask1 = b96_row_lanes<R>(1);
+  constexpr int kMask2 = b96_row_lanes<R>(2);
+  return _mm256_blend_epi32(_mm256_blend_epi32(pa, pb, kMask1), pc, kMask2);
 }
 
 [[gnu::always_inline]] inline __m256 load_pair128_as_ps(const uint8_t *lo, const uint8_t *hi) {
