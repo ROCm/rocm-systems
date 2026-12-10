@@ -14334,8 +14334,8 @@ TEST(ArithBridgeTest, CdnaIntegerConversionPackingAndHalves) {
 }
 
 TEST(ArithBridgeTest, CdnaBitPacking) {
-  for (auto arch :
-       {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5}) {
+  for (auto arch : {rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3,
+                    rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5}) {
     for (auto semantics : {ArithmeticSemantics::Loose}) {
       for (int op = 0; op < 3; ++op) {
         if (op == 2 && arch == rocjitsu::IsaFamily::Cdna5) {
@@ -14359,7 +14359,21 @@ TEST(ArithBridgeTest, CdnaBitPacking) {
               fixture.cu->write_vgpr(fixture.base() + 2, lane, 0xabcdef12);
             }
             std::vector<uint32_t> words;
-            if (arch == rocjitsu::IsaFamily::Cdna3) {
+            if (arch == rocjitsu::IsaFamily::Cdna2) {
+              // CDNA2 shares the gfx950 packing models (MI210 matches them).
+              constexpr uint16_t ops[] = {cdna2::kVPackB32F16Vop3, cdna2::kVCvtPkU8F32Vop3,
+                                          cdna2::kVCvtPkaccumU8F32Vop3};
+              const auto encoded =
+                  cdna2::build_vop3(ops[op], {.vdst = 2,
+                                              .op_sel = uint8_t(op == 0 ? 1 : 0),
+                                              .clamp = 1,
+                                              .src0 = 256,
+                                              .src1 = 257,
+                                              .src2 = 258,
+                                              .omod = 1,
+                                              .neg = uint8_t(modifiers ? (op == 0 ? 2 : 1) : 0)});
+              words.assign(encoded.begin(), encoded.end());
+            } else if (arch == rocjitsu::IsaFamily::Cdna3) {
               constexpr uint16_t ops[] = {cdna3::kVPackB32F16Vop3, cdna3::kVCvtPkU8F32Vop3,
                                           cdna3::kVCvtPkaccumU8F32Vop3};
               const auto encoded =
@@ -14409,7 +14423,8 @@ TEST(ArithBridgeTest, CdnaBitPacking) {
                            ((ieee || arch == rocjitsu::IsaFamily::Cdna5) ? 0x7e01U : 0x7c01U);
               } else {
                 const int shift = (lane & 3) * 8;
-                const uint32_t byte = op == 2     ? ((arch == rocjitsu::IsaFamily::Cdna3 ||
+                const uint32_t byte = op == 2     ? ((arch == rocjitsu::IsaFamily::Cdna2 ||
+                                                  arch == rocjitsu::IsaFamily::Cdna3 ||
                                                   arch == rocjitsu::IsaFamily::Cdna4)
                                                          ? 2
                                                          : 1)
@@ -20671,17 +20686,16 @@ TEST(ArithBridgeTest, Gfx1150BucketCMatchesRdna3InStrictNumeric) {
   };
   run_pair(32, vopd_words, vopd_words, 2, a_lo, a_hi, b_lo, b_hi, c_lo, c_hi);
 
-  // Control: CDNA 2 remains outside RDNA qualification and still refuses mode 2.
+  // Control: CDNA 2 instructions outside any qualification still refuse mode 2.
   BridgeFixture cdna2_fix(rocjitsu::IsaFamily::Cdna2, 64,
                           ArithmeticPolicy{ArithmeticSemantics::BitExactStrict});
   ASSERT_NE(cdna2_fix.wave, nullptr);
   cdna2_fix.wave->set_exec(1);
   const std::array<std::array<uint32_t, 2>, 4> cdna2_refused = {{
-      cdna2::build_vop3(cdna2::kVCvtF64F32Vop3, {.vdst = 6, .src0 = 256}),
-      cdna2::build_vop3(cdna2::kVCeilF16Vop3, {.vdst = 6, .src0 = 256}),
-      cdna2::build_vop3(cdna2::kVDivFmasF32Vop3,
-                        {.vdst = 6, .src0 = 256, .src1 = 258, .src2 = 260}),
-      cdna2::build_vop3(cdna2::kVMulLegacyF32Vop3, {.vdst = 6, .src0 = 256, .src1 = 258}),
+      cdna2::build_vop3(cdna2::kVTruncF64Vop3, {.vdst = 6, .src0 = 256}),
+      cdna2::build_vop3(cdna2::kVMadF16Vop3, {.vdst = 6, .src0 = 256, .src1 = 258, .src2 = 260}),
+      cdna2::build_vop3(cdna2::kVExpLegacyF32Vop3, {.vdst = 6, .src0 = 256}),
+      cdna2::build_vop3(cdna2::kVMinF32Vop3, {.vdst = 6, .src0 = 256, .src1 = 258}),
   }};
   for (const auto &words : cdna2_refused) {
     auto inst = cdna2_fix.decoder->decode_window(words);

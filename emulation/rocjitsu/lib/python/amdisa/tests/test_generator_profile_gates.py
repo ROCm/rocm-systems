@@ -3561,9 +3561,7 @@ def test_cdna_generated_vop3_b16_i16_u16_paths_use_selected_halves(
 def test_older_f32_to_f64_conversion_uses_arithmetic(arch, amdgpu_generated_root: Path):
     text = (amdgpu_generated_root / arch / 'vop3_exec.cpp').read_text()
     body = text.split('void VCvtF64F32Vop3::execute_impl', 1)[1].split('\n}', 1)[0]
-    suffix = (
-        '' if arch == 'rdna3_5' else '_gfx9' if arch in ('cdna1', 'cdna2') else '_gfx10'
-    )
+    suffix = {'rdna3_5': '', 'cdna1': '_gfx9', 'cdna2': '_gfx950'}.get(arch, '_gfx10')
     assert_routes_symbol(body, 'rj_arith_v_cvt_f64_f32_w64' + suffix)
     assert 'execute_float_conversion' in body
     for field in ('inst_.abs', 'inst_.neg', 'inst_.omod', 'inst_.clamp'):
@@ -10436,9 +10434,7 @@ def test_older_f32_mfma_library_controls(arch, target, m, k, batch):
 def test_older_half_narrowing_uses_arithmetic(arch, amdgpu_generated_root: Path):
     text = (amdgpu_generated_root / arch / 'vop1_exec.cpp').read_text()
     body = text.split('void VCvtF16F32Vop1::execute_impl', 1)[1].split('\n}', 1)[0]
-    suffix = (
-        '' if arch == 'rdna3_5' else '_gfx9' if arch in ('cdna1', 'cdna2') else '_gfx10'
-    )
+    suffix = {'rdna3_5': '', 'cdna1': '_gfx9', 'cdna2': '_gfx950'}.get(arch, '_gfx10')
     assert_routes_symbol(body, 'rj_arith_v_cvt_f16_f32_w64' + suffix)
     assert 'RJ_ARITH_FP16_OVFL' in body
     assert 'execute_v_cvt_f16_f32' not in body

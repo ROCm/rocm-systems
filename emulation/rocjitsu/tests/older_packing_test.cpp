@@ -112,10 +112,10 @@ TEST(OlderPacking, Arithmetic) {
        {cdna1::kVPackB32F16Vop3, cdna1::kVCvtPkU8F32Vop3, cdna1::kVCvtPkaccumU8F32Vop3,
         cdna1::kVSatPkU8I16Vop3},
        cdna1::kVSatPkU8I16Vop1},
+      // CDNA2 V_CVT_PKACCUM_U8_F32 uses the gfx950 model (ArithBridgeTest.CdnaBitPacking).
       {rocjitsu::IsaFamily::Cdna2,
        &cdna2::execution_backend(),
-       {cdna2::kVPackB32F16Vop3, cdna2::kVCvtPkU8F32Vop3, cdna2::kVCvtPkaccumU8F32Vop3,
-        cdna2::kVSatPkU8I16Vop3},
+       {cdna2::kVPackB32F16Vop3, cdna2::kVCvtPkU8F32Vop3, -1, cdna2::kVSatPkU8I16Vop3},
        cdna2::kVSatPkU8I16Vop1},
       {rocjitsu::IsaFamily::Rdna1,
        &rdna1::execution_backend(),

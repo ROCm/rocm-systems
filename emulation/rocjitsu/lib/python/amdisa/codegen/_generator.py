@@ -15279,7 +15279,7 @@ class CodeGenerator:
                             )
                             _dpp_preamble = ''
                             if (
-                                self.isa_spec.arch_name == 'cdna4'
+                                self.isa_spec.arch_name in ('cdna2', 'cdna4')
                                 and _supports_dpp_encoding
                                 and 'amdgpu::dpp::ROW_SHARE_BASE' in body
                             ):

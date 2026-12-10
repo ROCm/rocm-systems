@@ -1375,7 +1375,9 @@ TEST_P(OlderPackedHalf, ArithmeticSelectorsAndAliasing) {
     wave_->set_mode_raw(0xc0);
     put(0, 0x7e117e11);
     put(1, 0xfe22fe22);
-    check({prefix | 0x00110004U, 0x18020300}, cdna ? 0xfe22fe22 : 0x7e117e11);
+    // CDNA2 shares gfx950's first-NaN packed selection; CDNA1 returns the second NaN.
+    check({prefix | 0x00110004U, 0x18020300},
+          arch == rocjitsu::IsaFamily::Cdna1 ? 0xfe22fe22 : 0x7e117e11);
     // Inline 1.0 is narrowed into the low half only, rather than replicated.
     put(1, 0x40004000);
     check({prefix | 0x000f0004U, 0x180202f2}, 0x40004200);
@@ -1417,10 +1419,10 @@ TEST_P(OlderPackedHalf, StrictQualificationAndEmptyExec) {
 
 class OlderHalfSelection : public NumericEncodingRegression {};
 
+// CDNA2 uses the gfx950 FP16 selection model; LegacySelectionPolicy covers it.
 INSTANTIATE_TEST_SUITE_P(OlderProfiles, OlderHalfSelection,
-                         testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
-                                         rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
-                                         rocjitsu::IsaFamily::Rdna3_5));
+                         testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Rdna1,
+                                         rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3_5));
 
 TEST_P(OlderHalfSelection, SelectionAndHalfWrites) {
   struct Target {
@@ -1432,10 +1434,6 @@ TEST_P(OlderHalfSelection, SelectionAndHalfWrites) {
        {cdna1::kVMinF16Vop2, cdna1::kVMaxF16Vop2},
        {cdna1::kVMinF16Vop3, cdna1::kVMaxF16Vop3, cdna1::kVMin3F16Vop3, cdna1::kVMax3F16Vop3,
         cdna1::kVMed3F16Vop3, 0, 0}},
-      {rocjitsu::IsaFamily::Cdna2,
-       {cdna2::kVMinF16Vop2, cdna2::kVMaxF16Vop2},
-       {cdna2::kVMinF16Vop3, cdna2::kVMaxF16Vop3, cdna2::kVMin3F16Vop3, cdna2::kVMax3F16Vop3,
-        cdna2::kVMed3F16Vop3, 0, 0}},
       {rocjitsu::IsaFamily::Rdna1,
        {rdna1::kVMinF16Vop2, rdna1::kVMaxF16Vop2},
        {rdna1::kVMinF16Vop3, rdna1::kVMaxF16Vop3, rdna1::kVMin3F16Vop3, rdna1::kVMax3F16Vop3,

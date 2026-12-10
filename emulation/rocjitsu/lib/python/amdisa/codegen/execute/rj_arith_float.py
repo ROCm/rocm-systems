@@ -94,16 +94,21 @@ NORMALIZED_NAMES = {
     'V_CVT_NORM_U16_F16',
 }
 
+# CDNA2 shares these gfx950 models because MI210 matches them: conversions
+# (SDWA rounds before OMOD), packing, and FP16 and three-operand selection
+# (first NaN operand wins, med3(-0, +0, -0) = -0).
+GFX950_MODEL_ARCHS = ('cdna2', 'cdna4')
+
 # Architecture suffix of conversion entry points. RDNA3/3.5 use the qualified
-# unsuffixed entries, RDNA4 _gfx12, CDNA3 _gfx942 and CDNA4 _gfx950.
-# CDNA1/2 retain isolated loose-only _gfx9 entries; RDNA1/2 use _gfx10
+# unsuffixed entries, RDNA4 _gfx12, CDNA3 _gfx942 and CDNA2/CDNA4 _gfx950.
+# CDNA1 retains isolated loose-only _gfx9 entries; RDNA1/2 use _gfx10
 # and gfx1250 uses _gfx1250 pending qualification.
 CONVERSION_ARCH_SUFFIX = {
     'rdna3': '',
     'rdna3_5': '',
     'rdna4': '_gfx12',
     'cdna1': '_gfx9',
-    'cdna2': '_gfx9',
+    'cdna2': '_gfx950',
     'cdna3': '_gfx942',
     'cdna4': '_gfx950',
     'cdna5': '_gfx1250',
@@ -304,7 +309,9 @@ for _arch in ('cdna3', 'cdna4', 'cdna5'):
     BINARY_F64[_arch] |= SELECTION_F64[_arch]
 
 # These profiles share the existing legacy CDNA or Radeon selection model.
-# Arithmetic/scaling keep their separate migration gates.
+# Arithmetic/scaling keep their separate migration gates. CDNA2 binary FP32/FP64
+# MIN/MAX return the first NaN operand, which the shared _gfx942 model does not;
+# its three-operand forms use the gfx950 model instead.
 OLDER_SELECTION_ARCHS = ('cdna1', 'cdna2', 'rdna1', 'rdna2')
 OLDER_SELECTION_NAMES = {
     'V_MIN_F32',
@@ -404,7 +411,7 @@ BINARY_SELECTION_F16 = {
     'V_MAXIMUM_F16',
 }
 
-OLDER_HALF_SELECTION_TARGETS = {'cdna1', 'cdna2', 'rdna1', 'rdna2'}
+OLDER_HALF_SELECTION_TARGETS = {'cdna1', 'rdna1', 'rdna2'}
 LEGACY_HALF_BINARY_SELECTION = {'V_MIN_F16', 'V_MAX_F16'}
 LEGACY_HALF_TERNARY_SELECTION = {
     f'V_{operation}_F16' for operation in ('MIN3', 'MAX3', 'MED3', 'MINMAX', 'MAXMIN')
@@ -1439,7 +1446,7 @@ def gen_conversion16(ctx: ExecuteContext) -> str | None:
         '  uint64_t flags = wf.cu().arithmetic_flags();',
         '  if (wf.ieee_mode()) flags |= RJ_ARITH_FP_IEEE_MODE;',
     ]
-    if arch == 'cdna4' and not is_vop3:
+    if arch in GFX950_MODEL_ARCHS and not is_vop3:
         lines = [
             '  if (inst_.src0 == amdgpu::SRC_DPP && dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&',
             '      dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX && wf.exec()) {',
@@ -2228,7 +2235,7 @@ def gen_bit_pack(ctx: ExecuteContext) -> str | None:
     ):
         if not is_vop3 or len(dst) != 1 or len(src) != 2:
             return None
-        if arch in ('cdna3', 'cdna4'):
+        if arch in ('cdna2', 'cdna3', 'cdna4'):
             suffix = CONVERSION_ARCH_SUFFIX[arch]
             return '\n'.join(
                 [
@@ -3092,7 +3099,7 @@ def gen_packed_binary16(ctx: ExecuteContext) -> str | None:
         + ('_gfx12' if arch in ('rdna4', 'cdna5') and arithmetic else '')
     )
     if not arithmetic and arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4'):
-        api += '_gfx950' if arch == 'cdna4' else '_gfx942'
+        api += '_gfx950' if arch in GFX950_MODEL_ARCHS else '_gfx942'
     if arch == 'cdna5' and mnemonic in ('V_PK_MINIMUM_F16', 'V_PK_MAXIMUM_F16'):
         api += '_gfx1250'
     if (older or arch in ('cdna3', 'cdna4')) and mnemonic == 'V_PK_ADD_F16':
@@ -3108,7 +3115,7 @@ def gen_packed_binary16(ctx: ExecuteContext) -> str | None:
         '      wf.cu().arithmetic_flags(), modifiers,',
         f'      {dst[0]}, {src[0]}, {src[1]}, {str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()}, narrow_sources);',
     ]
-    if older:
+    if older and (arithmetic or arch != 'cdna2'):
         # Reuse preserves the inherited model; it does not qualify older targets.
         lines = inherited_half_qualification_guard('cdna1') + lines
     if arch == 'cdna5' and mnemonic == 'V_PK_ADD_F16':
@@ -3311,7 +3318,8 @@ def gen_float_binary16(ctx: ExecuteContext) -> str | None:
             and mnemonic in BINARY_ARITHMETIC_F16
         )
         and (
-            arch not in ('rdna3', 'rdna3_5', 'rdna4', 'cdna3', 'cdna4', 'cdna5')
+            arch
+            not in ('rdna3', 'rdna3_5', 'rdna4', 'cdna2', 'cdna3', 'cdna4', 'cdna5')
             or mnemonic not in BINARY_F16
         )
     ):
@@ -3330,6 +3338,7 @@ def gen_float_binary16(ctx: ExecuteContext) -> str | None:
         not in (
             'rdna3',
             'rdna3_5',
+            'cdna2',
             'cdna3',
             'cdna4',
         )
@@ -3382,7 +3391,7 @@ def gen_float_binary16(ctx: ExecuteContext) -> str | None:
         )
     )
     if arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4') and mnemonic in CDNA_HALF_SELECTION:
-        api += '_gfx950' if arch == 'cdna4' else '_gfx942'
+        api += '_gfx950' if arch in GFX950_MODEL_ARCHS else '_gfx942'
     modifiers = '0'
     if (
         arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2', 'cdna3', 'cdna4')
@@ -3758,6 +3767,7 @@ def gen_float_ternary_selection(ctx: ExecuteContext) -> str | None:
         **dict.fromkeys(
             OLDER_SELECTION_ARCHS, {'V_MIN3_F32', 'V_MAX3_F32', 'V_MED3_F32'}
         ),
+        'cdna2': CDNA_TERNARY_SELECTION,
         'rdna3': TERNARY_SELECTION_RDNA3,
         'rdna3_5': TERNARY_SELECTION_RDNA3,
         'rdna4': TERNARY_SELECTION_RDNA4,
@@ -3784,13 +3794,14 @@ def gen_float_ternary_selection(ctx: ExecuteContext) -> str | None:
         + mnemonic.lower()
         + (
             '_gfx950'
-            if arch == 'cdna4'
-            else '_gfx942' if arch in ('cdna1', 'cdna2', 'cdna3') else ''
+            if arch in GFX950_MODEL_ARCHS
+            else '_gfx942' if arch in ('cdna1', 'cdna3') else ''
         )
     )
     lines = (
         inherited_half_qualification_guard(arch)
-        if older_selection or arch in OLDER_SELECTION_ARCHS
+        if older_selection
+        or (arch in OLDER_SELECTION_ARCHS and arch not in GFX950_MODEL_ARCHS)
         else []
     )
     if half:
@@ -3814,7 +3825,7 @@ def gen_float_ternary_selection(ctx: ExecuteContext) -> str | None:
         f'  amdgpu::arith::execute_float_ternary{width}(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
         '      wf.cu().arithmetic_flags(), modifiers,',
         f'      {dst[0]}, {", ".join(src)}, {str(arch not in ("rdna4", "cdna5")).lower()}'
-        + (', true' if half and arch in ('cdna1', 'cdna2', 'cdna3') else '')
+        + (', true' if half and arch in ('cdna1', 'cdna3') else '')
         + ');',
     ]
     return '\n'.join(lines)

@@ -37,7 +37,7 @@ CONVERSION_SUFFIX = {
     'rdna3_5': '',
     'rdna4': '_gfx12',
     'cdna1': '_gfx9',
-    'cdna2': '_gfx9',
+    'cdna2': '_gfx950',
     'cdna3': '_gfx942',
     'cdna4': '_gfx950',
     'cdna5': '_gfx1250',
@@ -723,7 +723,7 @@ def test_ternary_selection_routes_all_encodings_and_modifiers(arch, count):
             'V_MAX3_F32',
             'V_MED3_F32',
         }:
-            assert '_gfx942' in cdna2
+            assert '_gfx950' in cdna2
         else:
             assert cdna2 is None
     source = (root / 'vop3_exec.cpp').read_text()
@@ -1792,7 +1792,7 @@ def test_cdna_half_conversion_layout_and_sdwa(arch):
                 arch != 'cdna5' and not vop3
             )
             assert ('amdgpu::dpp::ROW_SHARE_BASE' in body) == (
-                arch == 'cdna4' and not vop3
+                arch in ('cdna2', 'cdna4') and not vop3
             )
             if arch != 'cdna5' and output != 'F32':
                 assert 'RJ_ARITH_ALU_HIGH_D) ? 0xC : 0xF' in body
@@ -3345,7 +3345,7 @@ def test_cdna_half_unary_uses_the_decoded_route(arch):
             assert_routes_symbol(text[start:end], api)
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
+@pytest.mark.parametrize('arch', ['cdna1', 'rdna1', 'rdna2', 'rdna3_5'])
 def test_older_bit_packing_reuses_guest_policy(arch):
     from amdisa.codegen.execute.rj_arith_float import gen_bit_pack
 
@@ -3529,9 +3529,14 @@ def test_cdna_half_dispatch_does_not_mutate_shared_names():
     assert frozenset(CDNA_MATH_F16) == original
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
 @pytest.mark.parametrize(
-    'name', ['V_PK_ADD_F16', 'V_PK_MUL_F16', 'V_PK_MIN_F16', 'V_PK_MAX_F16']
+    'arch,name',
+    [
+        (arch, name)
+        for arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2')
+        for name in ('V_PK_ADD_F16', 'V_PK_MUL_F16', 'V_PK_MIN_F16', 'V_PK_MAX_F16')
+        if arch != 'cdna2' or name in ('V_PK_ADD_F16', 'V_PK_MUL_F16')
+    ],
 )
 def test_older_packed_half_routes_inherited_model(arch, name):
     from amdisa.codegen.execute.rj_arith_float import gen_packed_binary16
@@ -3698,8 +3703,13 @@ def test_older_selection_routes_with_fp32_and_fp64_arithmetic_enabled(arch):
                 if not match[1].startswith(instruction + 'Vop'):
                     continue
                 found.add(name)
+                # CDNA2's three-operand forms use the gfx950 model.
+                ternary = name.endswith('3_F32')
+                expected = '_gfx950' if arch == 'cdna2' and ternary else suffix
                 for wave in (32, 64):
-                    assert f'rj_arith_{name.lower()}_w{wave}{suffix},' in body, match[1]
+                    assert f'rj_arith_{name.lower()}_w{wave}{expected},' in body, match[
+                        1
+                    ]
                 assert 'amdgpu::execute_v_' not in body, match[1]
                 assert 'arithmetic_flags()' in body
     assert found == OLDER_SELECTION_NAMES
@@ -3713,7 +3723,7 @@ def test_older_selection_routes_with_fp32_and_fp64_arithmetic_enabled(arch):
         assert 'RJ_ARITH_ALU_NEG_C' in body
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
+@pytest.mark.parametrize('arch', ['cdna1', 'rdna1', 'rdna2', 'rdna3_5'])
 def test_older_half_selection_model_and_production_routes(arch):
     from amdisa.codegen.execute.rj_arith_float import (
         gen_float_binary16,
@@ -3772,6 +3782,117 @@ def test_older_half_selection_model_and_production_routes(arch):
         assert f'execute_v_{name}_f16_' not in shared
 
 
+def _cdna2_and_cdna4_bodies(emitter, name, dst, src, **kwargs):
+    return tuple(
+        emitter(context(arch, name, dst, src, **kwargs)) for arch in ('cdna2', 'cdna4')
+    )
+
+
+# MI210 matches the gfx950 conversion and pack models (SDWA rounds before OMOD).
+@pytest.mark.parametrize('vop3', [False, True])
+def test_cdna2_conversions_and_packing_bind_the_cdna4_model(vop3):
+    from amdisa.codegen.execute.rj_arith_float import (
+        CONVERSION16_NAMES,
+        CONVERSION64_NAMES,
+        NORMALIZED_NAMES,
+        gen_bit_pack,
+        gen_conversion16,
+        gen_conversion32,
+        gen_conversion64,
+        gen_normalized,
+        gen_packed_conversion,
+    )
+
+    cases = [(gen_conversion16, name, 1) for name in sorted(CONVERSION16_NAMES)]
+    cases += [(gen_conversion64, name, 1) for name in sorted(CONVERSION64_NAMES)]
+    cases += [
+        (gen_conversion32, name, 1)
+        for name in (
+            'V_CVT_F32_I32',
+            'V_CVT_F32_U32',
+            'V_CVT_I32_F32',
+            'V_CVT_U32_F32',
+            'V_CVT_RPI_I32_F32',
+            'V_CVT_FLR_I32_F32',
+        )
+    ]
+    cases += [
+        (
+            gen_normalized,
+            name.replace('_PK_NORM_', '_PKNORM_'),
+            2 if '_PK' in name else 1,
+        )
+        for name in sorted(NORMALIZED_NAMES)
+    ]
+    if vop3:
+        cases += [
+            (gen_packed_conversion, 'V_CVT_PKRTZ_F16_F32', 2),
+            (gen_bit_pack, 'V_PACK_B32_F16', 2),
+            (gen_bit_pack, 'V_CVT_PK_U8_F32', 3),
+            (gen_bit_pack, 'V_CVT_PKACCUM_U8_F32', 2),
+        ]
+    for emitter, name, count in cases:
+        sources = ['a', 'b', 'c'][:count]
+        cdna2, cdna4 = _cdna2_and_cdna4_bodies(
+            emitter, name, ['dst'], sources, is_vop3=vop3
+        )
+        assert cdna2 is not None, name
+        assert cdna2 == cdna4, name
+        assert '_gfx950' in cdna2, name
+        assert ('amdgpu::dpp::ROW_SHARE_BASE' in cdna2) == (
+            emitter is gen_conversion16 and not vop3
+        ), name
+    # CDNA1 keeps its isolated loose-only entries.
+    cdna1 = gen_conversion16(
+        context('cdna1', 'V_CVT_F16_F32', ['dst'], ['a'], is_vop3=vop3)
+    )
+    assert_routes_symbol(cdna1, 'rj_arith_v_cvt_f16_f32_w64_gfx9')
+
+
+# MI210 FP16 and three-operand selection return the first NaN operand and
+# med3(-0, +0, -0) = -0, as gfx950. Binary FP32/FP64 MIN/MAX keep the strict guard.
+@pytest.mark.parametrize(
+    'name,sources,vop3',
+    [(name, 2, vop3) for name in ('V_MIN_F16', 'V_MAX_F16') for vop3 in (False, True)]
+    + [
+        (f'V_{op}_F{width}', 3, True)
+        for op in ('MIN3', 'MAX3', 'MED3')
+        for width in (16, 32)
+    ],
+)
+def test_cdna2_selection_binds_the_cdna4_model(name, sources, vop3):
+    from amdisa.codegen.execute.rj_arith_float import (
+        gen_float_binary16,
+        gen_float_ternary_selection,
+    )
+
+    emitter = gen_float_ternary_selection if sources == 3 else gen_float_binary16
+    cdna2, cdna4 = _cdna2_and_cdna4_bodies(
+        emitter, name, ['d'], ['a', 'b', 'c'][:sources], is_vop3=vop3
+    )
+    assert cdna2 is not None
+    assert cdna2 == cdna4
+    assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT' not in cdna2
+    assert_routes_to(cdna2, 'rj_arith_' + name.lower(), '_gfx950')
+
+
+@pytest.mark.parametrize('name', ['V_PK_MIN_F16', 'V_PK_MAX_F16'])
+def test_cdna2_packed_half_selection_binds_the_cdna4_model(name):
+    from amdisa.codegen.execute.rj_arith_float import gen_packed_binary16
+
+    cdna2, cdna4 = _cdna2_and_cdna4_bodies(
+        gen_packed_binary16,
+        name,
+        ['d'],
+        ['a', 'b'],
+        enc_name='ENC_VOP3P',
+        opsel_exprs=('low', 'high'),
+    )
+    assert cdna2 == cdna4
+    assert_routes_to(cdna2, 'rj_arith_' + name.lower(), '_gfx950')
+    assert 'UnsupportedOperandValue' not in cdna2
+
+
 @pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
 def test_older_selection_rejects_unqualified_strict_requests(arch):
     from amdisa.codegen.execute.rj_arith_float import (
@@ -3782,7 +3903,11 @@ def test_older_selection_rejects_unqualified_strict_requests(arch):
     for name, emitter, sources in (
         ('V_MIN_F32', gen_float_binary32, ['a', 'b']),
         ('V_MIN_F64', gen_float_binary64, ['a', 'b']),
-        ('V_MIN3_F32', gen_float_ternary_selection, ['a', 'b', 'c']),
+        *(
+            []
+            if arch == 'cdna2'
+            else [('V_MIN3_F32', gen_float_ternary_selection, ['a', 'b', 'c'])]
+        ),
     ):
         for vop3 in (True, False) if name == 'V_MIN_F32' else (True,):
             body = emitter(context(arch, name, ['d'], sources, is_vop3=vop3))

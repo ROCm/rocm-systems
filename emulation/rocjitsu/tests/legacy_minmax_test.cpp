@@ -34,6 +34,7 @@
 #include <bit>
 #include <cstdint>
 #include <memory>
+#include <utility>
 
 namespace rocjitsu {
 namespace {
@@ -167,7 +168,10 @@ TEST_P(LegacyMinMaxInstruction, DoubleSelectionPreservesEncodings) {
 }
 
 TEST_P(LegacyMinMaxInstruction, MedianNanThirdSourceUsesMinimum) {
-  const uint32_t f16_hi = GetParam() == rocjitsu::IsaFamily::Cdna4 ? 0xdead0000u : 0u;
+  // CDNA2 shares the gfx950 three-operand model; MI210 keeps the upper half too.
+  const bool gfx950 =
+      GetParam() == rocjitsu::IsaFamily::Cdna2 || GetParam() == rocjitsu::IsaFamily::Cdna4;
+  const uint32_t f16_hi = gfx950 ? 0xdead0000u : 0u;
   for (bool ieee : {false, true}) {
     wave_->set_mode_raw(ieee ? amdgpu::Wavefront::IEEE_BIT : 0);
     put(0, 0x3f800000);
@@ -186,7 +190,9 @@ TEST_P(LegacyMinMaxInstruction, MedianNanThirdSourceUsesMinimum) {
 }
 
 TEST_P(LegacyMinMaxInstruction, PackedHalfMinMaxSelectNanPayloads) {
-  const bool cdna4 = GetParam() == rocjitsu::IsaFamily::Cdna4;
+  // CDNA2 shares the gfx950 packed selection model.
+  const bool cdna4 =
+      GetParam() == rocjitsu::IsaFamily::Cdna2 || GetParam() == rocjitsu::IsaFamily::Cdna4;
   for (bool ieee : {false, true}) {
     wave_->set_mode_raw((3u << 6) | (ieee ? amdgpu::Wavefront::IEEE_BIT : 0));
     for (auto opcode : {cdna4::kVPkMinF16Vop3p, cdna4::kVPkMaxF16Vop3p}) {
@@ -207,7 +213,11 @@ TEST_P(LegacyMinMaxInstruction, PackedHalfMinMaxSelectNanPayloads) {
 // CDNA1-4, RDNA1/2 and RDNA3/3.5 each share the encodings used here.
 class LegacySelectionPolicy : public LegacyMinMaxInstruction {
 protected:
-  bool cdna4() const { return GetParam() == rocjitsu::IsaFamily::Cdna4; }
+  // CDNA2 shares the gfx950 FP16, three-operand and packed selection models used below
+  // (MI210 matches them); its binary FP32/FP64 MIN/MAX keep the inherited model.
+  bool cdna4() const {
+    return GetParam() == rocjitsu::IsaFamily::Cdna2 || GetParam() == rocjitsu::IsaFamily::Cdna4;
+  }
 
   bool rdna12() const {
     return GetParam() == rocjitsu::IsaFamily::Rdna1 || GetParam() == rocjitsu::IsaFamily::Rdna2;
@@ -221,7 +231,7 @@ protected:
   void check_vop3(uint32_t cdna_opcode, uint32_t rdna_opcode, uint32_t expected,
                   bool half = false) {
     if (half && (rdna() || (cdna4() && cdna_opcode == cdna4::kVMed3F16Vop3))) {
-      expected |= 0xdead0000u; // RDNA half writes and CDNA4 MED3_F16 preserve the upper half.
+      expected |= 0xdead0000u; // RDNA half writes and gfx950 MED3_F16 preserve the upper half.
     }
     if (rdna12()) {
       // Binary min/max opcodes agree across RDNA; MED3 moved in RDNA3.
@@ -463,19 +473,26 @@ TEST(OlderFloatingSelection, RejectsUnqualifiedStrictModelsBeforeWrites) {
       const auto base = wave->vgpr_alloc().base;
       const bool reject_active =
           semantics == amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus || !gfx11;
-      for (auto words :
-           {std::array<uint32_t, 2>{
-                (uint32_t(cdna ? 10 : 15) << 25) | (4u << 17) | (2u << 9) | 256u, 0},
-            encode(cdna2::kVMinF32Vop3, rdna2::kVMinF32Vop3, rdna3_5::kVMinF32Vop3),
-            encode(cdna2::kVMinF64Vop3, rdna2::kVMinF64Vop3, rdna3_5::kVMinF64Vop3),
-            encode(cdna2::kVMin3F32Vop3, rdna2::kVMin3F32Vop3, rdna3_5::kVMin3F32Vop3)}) {
+      for (auto [words, ternary] :
+           {std::pair{std::array<uint32_t, 2>{
+                          (uint32_t(cdna ? 10 : 15) << 25) | (4u << 17) | (2u << 9) | 256u, 0},
+                      false},
+            std::pair{encode(cdna2::kVMinF32Vop3, rdna2::kVMinF32Vop3, rdna3_5::kVMinF32Vop3),
+                      false},
+            std::pair{encode(cdna2::kVMinF64Vop3, rdna2::kVMinF64Vop3, rdna3_5::kVMinF64Vop3),
+                      false},
+            std::pair{encode(cdna2::kVMin3F32Vop3, rdna2::kVMin3F32Vop3, rdna3_5::kVMin3F32Vop3),
+                      true}}) {
         auto instruction = decoder->decode_window(words);
         ASSERT_TRUE(instruction.succeeded());
+        // CDNA2 MIN3 uses the qualified gfx950 model and refuses only FP status.
+        const bool qualified = ternary && arch == IsaFamily::Cdna2 &&
+                               semantics == amdgpu::ArithmeticSemantics::BitExactStrict;
         for (uint64_t exec_mask : {0ULL, 1ULL}) {
           wave->set_exec(exec_mask);
           cu->write_vgpr(base + 4, 0, 0xdeadbeef);
           cu->write_vgpr(base + 5, 0, 0xdeadbeef);
-          const bool rejected = exec_mask != 0 && reject_active;
+          const bool rejected = exec_mask != 0 && reject_active && !qualified;
           EXPECT_EQ(cu->execute_instruction(instruction.value().get(), *wave).failed(), rejected);
           if (!exec_mask || rejected) {
             EXPECT_EQ(cu->read_vgpr_storage(base + 4, 0), 0xdeadbeefU);
