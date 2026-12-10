@@ -1175,11 +1175,16 @@ int rj_arith_v_fract_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t 
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *excp_flag_user);
 
-// It reads the top 29 (RCP, RSQ) or 28 (SQRT) significand bits and returns 34 (RCP) or 35 fraction
-// bits, within the ISA's 2^29-ULP bound. A negative RSQ/SQRT source gives 0xfff8000000000000; gfx12
-// entry points always quiet signaling NaNs, the others only with IEEE_MODE. Loose semantics retain
-// the native nearest-rounded results under the default host environment. Guest ROUND controls
-// SQRT/RSQ OMOD, not the core results. RCP overflow produces signed infinity regardless of ROUND.
+// FP64 SQRT/RCP/RSQ: exact semantics evaluate the empirical TRANS-unit model matching gfx1201 and
+// gfx1100 bit for bit. It reads the top 29 (RCP, RSQ) or 28 (SQRT) significand bits and returns 34
+// (RCP) or 35 fraction bits, within the ISA's 2^29-ULP bound. A negative RSQ/SQRT source gives
+// 0xfff8000000000000; gfx12 entry points always quiet signaling NaNs, the others only with
+// IEEE_MODE. Loose semantics retain the native nearest-rounded results under the default host
+// environment. Guest ROUND controls SQRT/RSQ OMOD, not the core results. RCP overflow produces
+// signed infinity regardless of ROUND. In bit_exact_strict_with_fp_status, which requires status
+// storage, SQRT reports INPUT_DENORM, INVALID and INEXACT. Both reciprocal forms also report
+// FLOAT_DIV0. RCP detects OVERFLOW and UNDERFLOW of its approximation. CLAMP suppresses all
+// causes. DX10 or encoded OMOD do so on GFX10/11. On GFX12 OMOD suppresses UNDERFLOW and INEXACT.
 int rj_arith_v_sqrt_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 int rj_arith_v_sqrt_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,

@@ -55,7 +55,7 @@ template <int Lanes, typename Call> void check_inherited(Call call, Call referen
               continue;
             }
             ASSERT_EQ(result, reference(flags, exec_mask, mode, expected.v + aliasing_offset,
-                                        expected.v, &expected_state));
+                                        expected.v, nullptr));
             EXPECT_EQ(state, expected_state);
             for (int reg = 0; reg < 2; ++reg) {
               for (int lane = 0; lane < Lanes; ++lane) {
