@@ -202,8 +202,8 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 584 · build snapshot" aria-label="Stars: 584">584</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 534 · build snapshot" aria-label="Forks: 534">534</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 586 · build snapshot" aria-label="Stars: 586">586</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 533 · build snapshot" aria-label="Forks: 533">533</li>
       </ul>
     </div>
   </a>
@@ -255,8 +255,8 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 584 · build snapshot" aria-label="Stars: 584">584</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 534 · build snapshot" aria-label="Forks: 534">534</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 586 · build snapshot" aria-label="Stars: 586">586</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 533 · build snapshot" aria-label="Forks: 533">533</li>
       </ul>
     </div>
   </a>
@@ -1855,9 +1855,12 @@ apply to any rocjitsu library that compiles multiple CPU implementations of
 the same operation.</p>
 <h2 id="from-the-host-to-a-call">From the host to a call<a class="headerlink" href="#from-the-host-to-a-call" title="Permanent link">&para;</a></h2>
 <ol>
-<li>At initialization, call <code>rj_cpu_init_flags()</code> and cache its result.
+<li>At initialization, call <code>rj_cpu_init_flags(nullptr)</code> and cache its result.
    It combines CPU capabilities with the OS policy on which registers userspace
-   may use, since the OS must preserve their contents across context switches.</li>
+   may use, since the OS must preserve their contents across context switches.
+   A caller can pass a CPU-level name to bypass detection. Rocjitsu takes this
+   trusted override from the simulation's <a href="../configuration/#host-cpu-level">configuration</a>
+   and shares the resulting flags between arithmetic and array dispatch.</li>
 <li>Pass the cached flags, or a supported lower level, to each operation. The
    <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/lib/cpu/include/rj_cpu/rj_cpu.h">public header</a> owns bits 0–15. Bits 0–3
    hold <strong>one</strong> level. Bits 4–15 are reserved for independent CPU features and

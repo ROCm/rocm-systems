@@ -202,8 +202,8 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 584 · build snapshot" aria-label="Stars: 584">584</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 534 · build snapshot" aria-label="Forks: 534">534</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 586 · build snapshot" aria-label="Stars: 586">586</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 533 · build snapshot" aria-label="Forks: 533">533</li>
       </ul>
     </div>
   </a>
@@ -255,8 +255,8 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 584 · build snapshot" aria-label="Stars: 584">584</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 534 · build snapshot" aria-label="Forks: 534">534</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 586 · build snapshot" aria-label="Stars: 586">586</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 533 · build snapshot" aria-label="Forks: 533">533</li>
       </ul>
     </div>
   </a>
@@ -2914,12 +2914,10 @@ ROCm/rocm-systems#16298.</p>
 <p>Batch debugger launches return ROCgdb's exit status by default. Use
 <code>--gdb-ex 'quit $_exitcode'</code> after <code>--gdb-ex run</code> when a script should receive
 the debuggee's exit status instead.</p>
-<p>Environment variables that configure the simulator daemon itself must be set on
-the <code>rocjitsu</code> process, not only with <code>--env</code>, when <code>--gdb</code> or <code>--gdb-ex</code>
-implicitly starts a daemon. For example, set <code>RJ_FORCE_SCALAR=1 rocjitsu
---profile mi350x --gdb -- ./app</code> if the daemon must see that variable; <code>--env
-RJ_FORCE_SCALAR=1</code> reaches ROCgdb and the inferior, but not the daemon that was
-already forked.</p>
+<p>The daemon reads host execution settings from its own simulation config.
+For example, <code>"host_cpu_level": "scalar"</code> in the config passed to
+<code>rocjitsu --daemon --config machine.json</code> selects the baseline implementations
+for that daemon and its attached clients.</p>
 <h2 id="architecture">Architecture<a class="headerlink" href="#architecture" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>Client Process (HIP application)          Daemon Process
 +-----------------------------------+     +-----------------------------------+

@@ -202,8 +202,8 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 584 · build snapshot" aria-label="Stars: 584">584</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 534 · build snapshot" aria-label="Forks: 534">534</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 586 · build snapshot" aria-label="Stars: 586">586</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 533 · build snapshot" aria-label="Forks: 533">533</li>
       </ul>
     </div>
   </a>
@@ -255,8 +255,8 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 584 · build snapshot" aria-label="Stars: 584">584</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 534 · build snapshot" aria-label="Forks: 534">534</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 586 · build snapshot" aria-label="Stars: 586">586</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 533 · build snapshot" aria-label="Forks: 533">533</li>
       </ul>
     </div>
   </a>
@@ -631,6 +631,17 @@
     <span class="md-ellipsis">
       
         CPU arithmetic policy
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#host-cpu-level" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Host CPU level
       
     </span>
   </a>
@@ -1988,6 +1999,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#host-cpu-level" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Host CPU level
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#memory-wait-diagnostics" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2776,13 +2798,23 @@ FTZ/DAZ disabled, and exceptions masked. rj-arith never explicitly changes host 
 controls. In local mode, the executable must satisfy this precondition too: linking with
 <code>-ffast-math</code> can enable FTZ/DAZ before emulation starts. Arithmetic may set host sticky
 exception flags. Nondefault host controls are outside the contract in every semantics
-mode. <code>RJ_FORCE_SCALAR</code>
-selects rj-arith's baseline CPU path; the test override also applies to existing CUs.
-It does not change semantics.</p>
+mode.</p>
 <p>Scalar F16/F32 add, subtract, multiply, FMAC and the rounding conversions follow the
 MODE rounding field of their destination format (MODE[1:0] for FP32, MODE[3:2] for FP16).
 For example, under guest rounding toward +infinity <code>S_CVT_F32_I32 0x01000001</code> produces
 <code>0x4b800001</code>, as on gfx1201, with strict numerical semantics.</p>
+<h3 id="host-cpu-level">Host CPU level<a class="headerlink" href="#host-cpu-level" title="Permanent link">&para;</a></h3>
+<p>Omit <code>host_cpu_level</code> to detect the host CPU and operating system capabilities.
+An explicit top-level setting selects the named CPU level for both rj-array and
+rj-arith in this simulation. Supported names are <code>scalar</code>, <code>x86-64-v3</code>,
+<code>x86-64-v4</code>, and <code>x86-64-zen4</code>. A name bypasses detection: select a level
+the host supports. Guest arithmetic semantics are independent.</p>
+<p>When <code>dbt_guest.simulator_config</code> references a separate JSON file, the guest
+configuration sets the host CPU level for translation and the referenced file
+sets it for VM execution. Set <code>host_cpu_level</code> in both files to pin both stages.</p>
+<p>Checkpoint restore detects the CPU level on the restoring host. A checkpoint
+from a <code>scalar</code> simulation can therefore use SIMD when replayed on the same
+machine. <code>rj_vm_restore_checkpoint()</code> offers no CPU-level override.</p>
 <h3 id="memory-wait-diagnostics">Memory wait diagnostics<a class="headerlink" href="#memory-wait-diagnostics" title="Permanent link">&para;</a></h3>
 <p>Ordinary memory wait diagnostics are enabled by default; gfx1250 XCNT replay-source
 checks are off. Compute units warn when an instruction reads or overwrites a pending
