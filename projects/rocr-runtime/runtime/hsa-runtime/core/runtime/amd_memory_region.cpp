@@ -340,12 +340,12 @@ bool MemoryRegion::SignalCapable() const {
       if (core::Runtime::runtime_singleton_->flag().device_mem_no_host_access()) return false;
       // The uncached (extended-scope fine-grained) pool on gfx94x/gfx95x, where the other pools
       // are MTYPE RW and a binary completion store is not seen by another queue's CP; the
-      // coarse-grained pool on gfx12, whose CP writes completions at system scope. Device
-      // signals are disabled on gfx13 for now (regressions); re-enable once fixed.
+      // coarse-grained pool on gfx12, whose CP writes completions at system scope.
       const core::Isa* isa = owner()->supported_isas()[0];
       const int32_t major = isa->GetMajorVersion();
       const int32_t minor = isa->GetMinorVersion();
       if ((major == 9) && ((minor == 4) || (minor == 5))) return extended_scope_fine_grain();
+      // FIXME: Disable Device-Signals for gfx13 until we fix some regressions.
       if (major == 12) return IsGeneralCoarseLocal();
       return false;
     }
