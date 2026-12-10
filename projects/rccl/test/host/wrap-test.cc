@@ -5903,6 +5903,47 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_CeTwoShotChosenWhenAtEnvMinBound) {
       });
 }
 
+namespace {
+// Algo for a 4-rank ZERO-policy sum AllReduce of `count` floats with RCCL_CE_AR_2SHOT_MIN_BYTES=1024.
+int SelectZeroPolicyStagedOnly(size_t count) {
+  ScopedHook loadParam(g_loadParam, ParamOverride({{"RCCL_CE_ALLREDUCE", 1}, {"RCCL_CE_AR_2SHOT_MIN_BYTES", 1024}}));
+  ScopedHook symRequested(g_isSymmetricKernelRequested,
+                          [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t, size_t, const void*, void*, bool) {
+                            return false;
+                          });
+  // No registered CE, no ceARTmpBuf and RCCL_FORCE_CE_ALLREDUCE unset: only ceZeroStagedWindow can pick CE.
+  ScopedHook ceAvailable(g_ceAvailable, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t, ncclSymRegType_t,
+                                           struct ncclDevrWindow*, struct ncclDevrWindow*) { return false; });
+  g_ceImplemented = true;
+  ncclComm* comm = MakeCommWithArch("gfx950");
+  comm->nRanks = 4;
+  comm->symmetricSupport = 1;
+  comm->devrState.bigSize = 1;
+  comm->devrState.lsaTeamSize = comm->nRanks;
+  comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
+  rcclCollDecision decision{};
+  EXPECT_EQ(ncclSuccess, rcclSelectAllReduce(comm, nullptr, nullptr, count, ncclFloat32, ncclSum,
+                                              /*stream=*/nullptr, /*query=*/false,
+                                              /*graphCapturingHint=*/false, &decision));
+  DeleteCommWithArch(comm);
+  return decision.algo;
+}
+}  // namespace
+
+// Twin of RcclCeAllReduceEligibility.SelectAllReduce_ZeroPolicyMinBound_Isolated: 252 floats = 1008 B < 1024 B.
+TEST(WrapMicrotestIsolated, SelectAllReduce_ZeroPolicyCeNotChosenWhenBelowEnvMinBound) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_ZeroPolicyCeNotChosenWhenBelowEnvMinBound",
+      []() { EXPECT_NE((int)rcclAddonAlgos_t::RCCL_CE_REGISTERED, SelectZeroPolicyStagedOnly(/*count=*/252)); });
+}
+
+// 256 floats = 1024 B, the inclusive minimum.
+TEST(WrapMicrotestIsolated, SelectAllReduce_ZeroPolicyCeChosenWhenAtEnvMinBound) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_ZeroPolicyCeChosenWhenAtEnvMinBound",
+      []() { EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_CE_REGISTERED, SelectZeroPolicyStagedOnly(/*count=*/256)); });
+}
+
 // DDA fabric LL128: LL not eligible, LL128 is, and RCCL_DDA_LL128 is on --
 // distinct from the LL test above, proving the LL arm's own eligibility
 // check (not just DDA-path-taken) gates which fabric tier is chosen.
