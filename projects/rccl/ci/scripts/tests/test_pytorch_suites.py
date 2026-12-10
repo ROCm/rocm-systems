@@ -3,6 +3,7 @@
 Run from projects/rccl/ci/scripts:  python3 -m unittest discover -s tests
 """
 
+import fnmatch
 import json
 import os
 import re
@@ -136,6 +137,24 @@ class Registry(unittest.TestCase):
         self.assertNotIn("${{ matrix.", run)
         self.assertNotIn("${{ inputs.", run)
         self.assertIn('--suite "$SUITE"', run)
+
+    @unittest.skipIf(yaml is None, "PyYAML not installed")
+    def test_workflow_writes_and_uploads_results_inside_the_workspace(self):
+        # In this container job ${{ github.workspace }} is the host's path:
+        # results written there miss the workspace mount.
+        job = yaml.safe_load(WORKFLOW.read_text())["jobs"]["test_pytorch_distributed"]
+        self.assertEqual(job["env"]["PYTORCH_SRC"], "pytorch-src")
+        run = next(s["run"] for s in job["steps"] if "test_pytorch_c10d.py" in s.get("run", ""))
+        self.assertIn('--pytorch-src "$GITHUB_WORKSPACE/$PYTORCH_SRC"', run)
+        upload = next(s for s in job["steps"] if "upload-artifact" in s.get("uses", ""))
+        prefix = "${{ env.PYTORCH_SRC }}/"
+        paths = [p.strip() for p in upload["with"]["path"].splitlines() if p.strip()]
+        self.assertTrue(all(p.startswith(prefix) for p in paths), paths)
+        patterns = [p.removeprefix(prefix) for p in paths]
+        for s in tp.SUITES.values():
+            for out in (f"{s.artifact_stem}_results.log", f"{s.artifact_stem}_results.xml",
+                        f"{s.artifact_stem}_summary.txt"):
+                self.assertTrue(any(fnmatch.fnmatch(out, p) for p in patterns), out)
 
     def test_workflow_does_not_share_host_ipc(self):
         text = "\n".join(line for line in WORKFLOW.read_text().splitlines()

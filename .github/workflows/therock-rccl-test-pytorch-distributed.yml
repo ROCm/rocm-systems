@@ -97,7 +97,10 @@ jobs:
       VENV_DIR: ${{ github.workspace }}/.venv
       ARTIFACT_RUN_ID: "${{ inputs.artifact_run_id }}"
       OUTPUT_ARTIFACTS_DIR: "./build"
-      PYTORCH_SRC: ${{ github.workspace }}/pytorch-src
+      # Relative to the workspace. In this container job ${{ github.workspace }}
+      # is the host's path, not the container's (/__w/...): results written
+      # there miss the workspace mount, and the upload step found only some.
+      PYTORCH_SRC: pytorch-src
     steps:
       - name: Checkout Repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -178,7 +181,7 @@ jobs:
           [ -n "$NOTIFY_WEBHOOK" ] && NOTIFY_ARGS+=(--notify-webhook "$NOTIFY_WEBHOOK")
           python rocm-systems/projects/rccl/ci/scripts/test_pytorch_c10d.py \
             --artifact-dir ${{ env.OUTPUT_ARTIFACTS_DIR }} \
-            --pytorch-src ${{ env.PYTORCH_SRC }} \
+            --pytorch-src "$GITHUB_WORKSPACE/$PYTORCH_SRC" \
             --suite "$SUITE" \
             --test-scope "$TEST_SCOPE" \
             --expect-shm-gib 10 \
