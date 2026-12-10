@@ -12,8 +12,10 @@ services:
     ipc: host
     environment:
       BENCHMARK_RESULTS: /results
+      HF_HOME: /models
     volumes:
       - ${BENCHMARK_RESULTS:-../benchmark-results}:/results
+      - ${MODELS:-../models}:/models
       - ${ROCPROFILER_COMPUTE_INSTALL:-../rocprofiler-compute-install}:/opt/rocprofiler-compute
     tty: true
     stdin_open: true
