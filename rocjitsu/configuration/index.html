@@ -2789,10 +2789,12 @@ for the original gfx950 operation.</p>
 rounding, and skips FP status reporting. For instructions handled by rj-arith,
 strict modes reject unsupported requests rather than silently weakening their
 contract; FP status is required only for instructions to which it applies.
-For example, on RDNA4, multiplying infinity by zero with <code>s_mul_f32</code> used to
-stop the debugger when the guest enabled INVALID under <code>compatibility</code>.
-Modes 0–2 write NaN without that stop. Mode 3 reports an unsupported operand
-value because FP status is unavailable for this instruction.</p>
+For example, on RDNA4 with INVALID enabled in <code>TRAP_CTRL</code>, multiplying
+infinity by zero with <code>s_mul_f32</code> in mode 3 writes NaN, sets the INVALID flag
+and enters the ALU exception handler once. Modes 0–2 write the same NaN without
+raising the exception. Delivery also requires <code>STATUS.TRAP_EN</code>: on a queue with
+no guest trap handler or runtime trap route, mode 3 still writes NaN and sets
+INVALID, but the debugger does not stop.</p>
 <p>The shared rocjitsu library logs the effective arithmetic policies once per VM
 initialization at info level. This includes per-CU policies, checkpoint restores
 and all GPUs. The log defaults to warn, so no arithmetic message is printed in
