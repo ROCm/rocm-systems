@@ -296,6 +296,41 @@ TEST(ValuFpGfx950, PackedMulF32FlushesTinyAfterRounding) {
   }
 }
 
+// Half MAD flushes FP16 outputs regardless of MODE, so OMOD follows IEEE alone. MI350X (and
+// MI100/MI210/MI300A) v_mad_f16 / v_mad_legacy_f16 / v_mac_f16 mul:2 at MODE 0x1f0 (IEEE=0,
+// FP16 denormals preserved): 0x0400 * 0x3c00 + 0 -> 0x0800 and 1.0 * 1.0 + 0 -> 0x4000; at MODE
+// 0x3f0 (IEEE=1) OMOD is ignored.
+TEST(ValuFpGfx950, MadF16OmodIgnoresGuestHalfDenormMode) {
+  using Mad32 = decltype(&rj_arith_v_mad_f16_w32_gfx950);
+  using Mad64 = decltype(&rj_arith_v_mad_f16_w64_gfx950);
+  const Mad32 mad32[] = {rj_arith_v_mad_f16_w32_gfx950, rj_arith_v_mad_legacy_f16_w32_gfx950};
+  const Mad64 mad64[] = {rj_arith_v_mad_f16_w64_gfx950, rj_arith_v_mad_legacy_f16_w64_gfx950};
+  for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (bool wave64 : {false, true}) {
+      for (auto semantics : rocjitsu::arith::test::semantics_modes()) {
+        for (int op = 0; op < 2; ++op) {
+          for (bool ieee : {false, true}) {
+            uint32_t a[64]{0x0400U, 0x3c00U}, b[64]{0x3c00U, 0x3c00U}, c[64]{};
+            uint32_t d[64]{0xa5a51234U, 0xa5a51234U, 0xa5a51234U};
+            const uint32_t *pa = a, *pb = b, *pc = c;
+            uint32_t *pd = d;
+            uint32_t trapsts = 0x40U;
+            const uint64_t flags = cpu | semantics | (ieee ? RJ_ARITH_FP_IEEE_MODE : 0);
+            EXPECT_EQ(
+                wave64 ? mad64[op](flags, 3ULL, RJ_ARITH_ALU_OMOD_2, &pd, &pa, &pb, &pc, &trapsts)
+                       : mad32[op](flags, 3U, RJ_ARITH_ALU_OMOD_2, &pd, &pa, &pb, &pc, &trapsts),
+                RJ_ARITH_SUCCESS);
+            EXPECT_EQ(d[0], ieee ? 0xa5a50400U : 0xa5a50800U) << op << " ieee=" << ieee;
+            EXPECT_EQ(d[1], ieee ? 0xa5a53c00U : 0xa5a54000U) << op << " ieee=" << ieee;
+            EXPECT_EQ(d[2], 0xa5a51234U);
+            EXPECT_EQ(trapsts, 0x40U);
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST(ValuFpGfx950, LdexpTrigPreopAndUnaryMathContracts) {
   for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (bool wave64 : {false, true}) {

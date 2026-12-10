@@ -4089,17 +4089,14 @@ def gen_float_fma16(ctx: ExecuteContext) -> str | None:
             '  const uint64_t modifiers = ' + ' |\n      '.join(terms) + ';',
         ]
         modifiers = 'modifiers'
-    zero_extend_low = (
-        mnemonic
-        in (
-            'V_FMA_LEGACY_F16',
-            'V_MAD_LEGACY_F16',
-            'V_MAC_F16',
-            'V_MADMK_F16',
-            'V_MADAK_F16',
-        )
-        if arch == 'cdna4'
-        else (is_vop3 or legacy_mad) and arch in ('cdna1', 'cdna2', 'cdna3')
+    # MI100, MI210, MI300A and MI350X keep VDST[31:16] for V_MAD_F16 and V_FMA_F16
+    # low-half writes; the legacy, accumulating and literal forms clear it.
+    zero_extend_low = arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4') and mnemonic in (
+        'V_FMA_LEGACY_F16',
+        'V_MAD_LEGACY_F16',
+        'V_MAC_F16',
+        'V_MADMK_F16',
+        'V_MADAK_F16',
     )
     lines += [
         f'  amdgpu::arith::execute_float_ternary16(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
