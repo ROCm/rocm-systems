@@ -37,11 +37,12 @@ ENV VIRTUAL_ENV=/rocm-venv \
     LD_LIBRARY_PATH="/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_core/lib:/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_libraries/lib" \
     ROCM_PATH=/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_core \
     BENCHMARK_RESULTS=/results \
+    HF_HOME=/models \
     FLASH_ATTENTION_TRITON_AMD_ENABLE=TRUE
 
 COPY projects/rocprofiler-compute/docker/setup-rocprofiler-compute-develop.sh /usr/local/bin/setup-rocprofiler-compute-develop.sh
 COPY projects/rocprofiler-compute/docker/vllm-benchmarks /opt/vllm-benchmarks
-RUN mkdir -p /results && \
+RUN mkdir -p /results /models && \
     chmod +x /usr/local/bin/setup-rocprofiler-compute-develop.sh /opt/vllm-benchmarks/profile-vllm.sh
 
 # rocprofiler-compute-develop is fetched after the image scripts and /results exist.
