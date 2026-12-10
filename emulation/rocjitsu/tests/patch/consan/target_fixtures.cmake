@@ -133,6 +133,7 @@ foreach(
                 publication_earlier_ds_wait
                 publication_wrong_token
                 publication_vcc_store
+                publication_addend_load
             )
             set(_pipeline_cases
                 tensor_pipeline_full
@@ -241,6 +242,8 @@ foreach(
                     set(_case_number 4)
                 elseif(_case STREQUAL "publication_earlier_ds_wait")
                     set(_case_number 5)
+                elseif(_case STREQUAL "publication_addend_load")
+                    set(_case_number 6)
                 endif()
             elseif(_case IN_LIST _pipeline_cases)
                 set(_case_number 1)
