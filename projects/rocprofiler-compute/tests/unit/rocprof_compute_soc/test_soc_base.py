@@ -627,3 +627,34 @@ def test_roofline_runs_for_a_roofline_selection_but_never_with_set(
     common.use_toy_views(monkeypatch)
     soc = offline_soc("gfx942", filter_blocks, False, set_selected)
     assert soc.roofline_selected() is selected
+
+
+@pytest.mark.parametrize(
+    "uses_sdk_definitions",
+    [
+        pytest.param(False, id="local_definitions"),
+        pytest.param(True, id="sdk_definitions"),
+    ],
+)
+def test_supported_counters_write_local_definitions_unless_sdk_ones_are_used(
+    monkeypatch, tmp_path: Path, uses_sdk_definitions: bool
+) -> None:
+    soc = _make_soc(PERFMON_CONFIG)
+    create_local_definitions = MagicMock(return_value=str(tmp_path / "definitions"))
+    monkeypatch.setattr(
+        "rocprof_compute_soc.soc_base.mi_gpu_specs.uses_sdk_counter_definitions",
+        lambda _gpu_arch: uses_sdk_definitions,
+    )
+    monkeypatch.setattr(
+        "rocprof_compute_soc.soc_base.create_temp_rocprofiler_metrics_path",
+        create_local_definitions,
+    )
+    monkeypatch.setattr(
+        "rocprof_compute_soc.soc_base.rocprofv3_avail_interface.get_counters",
+        lambda _sdk_tool_path: {
+            "agent": [SimpleNamespace(name="SQ_WAVES", block="SQ")]
+        },
+    )
+
+    assert soc.get_rocprof_supported_counters() == {"SQ_WAVES"}
+    assert create_local_definitions.called is not uses_sdk_definitions

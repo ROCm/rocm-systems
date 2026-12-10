@@ -8,7 +8,7 @@
   "docs/data/metrics/gfx950_metrics.yaml": "5f95bc50074dec023cec3afe82844298",
   "src/rocprof_compute_soc/metric_library/gfx115x/collectables.yaml": "c68b41ca1cd1c5b0615d9ddb210be519",
   "src/rocprof_compute_soc/metric_library/gfx115x/compute.yaml": "86c6810c7463cb813a61472f6e574bb0",
-  "src/rocprof_compute_soc/metric_library/gfx115x/cp.yaml": "ee788999dba9d3f2863b1c4c340b8fa5",
+  "src/rocprof_compute_soc/metric_library/gfx115x/cp.yaml": "39796c061a12490753a80817d7e4ba65",
   "src/rocprof_compute_soc/metric_library/gfx115x/dispatch.yaml": "9d6db615dc962e52f9fda2cc37402e6b",
   "src/rocprof_compute_soc/metric_library/gfx115x/gcea.yaml": "78d255e242eca4fa36c7c5a96bc36c25",
   "src/rocprof_compute_soc/metric_library/gfx115x/gl0.yaml": "ce2c9bd1b743c4656857c4f4dd62600a",
