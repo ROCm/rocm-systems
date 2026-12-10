@@ -3487,10 +3487,10 @@ def gen_mixed_fma(ctx: ExecuteContext) -> str | None:
         'cdna3',
         'cdna4',
     )
-    profile = f'{str(pre12).lower()}, {str(arch == "cdna5").lower()}'
+    profile = f'{str(pre12).lower()}, {str(arch == "cdna1").lower()}'
 
     def emit(native: bool) -> str:
-        extra = ', false, &route' if native else (', true' if arch == 'cdna1' else '')
+        extra = ', &route' if native else ''
         setup = (
             ['  const auto route = amdgpu::arith::decode_native_dpp(*this, wf);']
             if native

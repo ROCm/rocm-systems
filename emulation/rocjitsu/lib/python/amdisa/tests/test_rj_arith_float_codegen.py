@@ -3257,7 +3257,6 @@ def test_older_radeon_mixed_uses_guest_denormal_modes(arch, name):
     assert_routes_to(body, f'rj_arith_{name.lower()}')
     assert 'UnsupportedOperandValue' not in body
     # The RDNA bridge consults the FP32 and FP16 denormal fields separately.
-    # Source preservation override is reserved for other architectures.
     destination_bytes = {
         'V_FMA_MIX_F32': '0xF',
         'V_FMA_MIXLO_F16': '0x3',
@@ -3266,6 +3265,31 @@ def test_older_radeon_mixed_uses_guest_denormal_modes(arch, name):
     assert f'narrow_sources, {destination_bytes}, true, false);' in body
     assert 'RJ_ARITH_MIX_F16_C' in body
     assert 'is_inline_float_src(inst_.src2)' in body
+
+
+@pytest.mark.parametrize('arch', ['rdna4', 'cdna5'])
+@pytest.mark.parametrize(
+    'name', ['V_FMA_MIX_F32', 'V_FMA_MIXLO_F16', 'V_FMA_MIXHI_F16']
+)
+def test_gfx12_mixed_follows_guest_half_denormals(arch, name):
+    # MI455X flushes mixed FP32 inputs and FP16 results by MODE, like RDNA4.
+    from amdisa.codegen.execute.rj_arith_float import gen_mixed_fma
+
+    body = gen_mixed_fma(
+        context(
+            arch,
+            name,
+            ['d'],
+            ['a', 'b', 'c'],
+            enc_name='ENC_VOP3P',
+            opsel_exprs=('lo', 'hi'),
+            op_sel_hi_2_expr='hi_c',
+        )
+    )
+    suffix = {'rdna4': '_gfx12', 'cdna5': '_gfx1250'}[arch]
+    assert_routes_to(body, f'rj_arith_{name.lower()}', suffix)
+    assert body.endswith(', false, false);')
+    assert 'UnsupportedOperandValue' not in body
 
 
 @pytest.mark.parametrize(
@@ -3286,7 +3310,7 @@ def test_gfx908_mixed_fma_routes_independent_rounding_model(name):
         )
     )
     assert_routes_to(body, f'rj_arith_{name.lower()}', '_gfx908')
-    assert 'true, false, true);' in body
+    assert 'true, true);' in body
 
 
 def test_mixed_fma_has_no_legacy_dispatch_for_any_registered_profile():

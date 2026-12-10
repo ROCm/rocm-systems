@@ -1002,8 +1002,7 @@ inline void execute_mixed_fma(Wavefront &wave, FloatTernaryWave32Function wave32
                               FloatTernaryWave64Function wave64, uint64_t flags, uint64_t modifiers,
                               const Operand &destination, const Operand &lhs, const Operand &rhs,
                               const Operand &third, unsigned narrow_sources,
-                              uint8_t destination_bytes, bool rdna3,
-                              bool preserve_half_denormals = false, bool gfx908 = false,
+                              uint8_t destination_bytes, bool rdna3, bool gfx908 = false,
                               const NativeDpp *route = nullptr) {
   const uint64_t eligible = route ? route->write_mask : wave.exec();
   const uint64_t stores = eligible & wave.vgpr_write_mask();
@@ -1012,12 +1011,8 @@ inline void execute_mixed_fma(Wavefront &wave, FloatTernaryWave32Function wave32
   }
   const unsigned half_sources = unsigned((modifiers >> 13) & 7);
   const bool half_output = destination_bytes != 0xF;
-  // The inherited gfx1250 model preserves half inputs and results.
-  // Half outputs also preserve FP32 inputs; FP32 outputs apply their own MODE.
-  const unsigned denorm32 = preserve_half_denormals && half_output ? 3u : wave.fp_denorm_mode_f32();
-  const unsigned denorm16 = gfx908                    ? denorm32
-                            : preserve_half_denormals ? 3u
-                                                      : wave.fp_denorm_mode_f16_f64();
+  const unsigned denorm32 = wave.fp_denorm_mode_f32();
+  const unsigned denorm16 = gfx908 ? denorm32 : wave.fp_denorm_mode_f16_f64();
   const unsigned rounding = half_output ? wave.fp_round_mode_f16_f64() : wave.fp_round_mode_f32();
   flags |= uint64_t(rounding) << 24;
   // gfx908 rounds to guest FP32 before its independently rounded half result.
