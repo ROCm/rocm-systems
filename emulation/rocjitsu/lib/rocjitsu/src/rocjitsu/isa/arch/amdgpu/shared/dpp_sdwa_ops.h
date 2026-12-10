@@ -100,13 +100,13 @@ private:
     }
   }
 
-  amdgpu::ConstVgprStorage vgpr_storage_impl(const amdgpu::Wavefront &) const override {
-    return {reinterpret_cast<const uint32_t *>(&lo_), MAX_LANES};
+  amdgpu::ConstVgprStorage vgpr_storage_impl(const amdgpu::Wavefront &wf) const override {
+    return {reinterpret_cast<const uint32_t *>(&lo_), MAX_LANES, wf.cu().host_cpu_flags()};
   }
 
-  amdgpu::ConstVgprStoragePair64 vgpr_storage64_impl(const amdgpu::Wavefront &) const override {
-    return {{reinterpret_cast<const uint32_t *>(&lo_), MAX_LANES},
-            {reinterpret_cast<const uint32_t *>(&hi_), MAX_LANES}};
+  amdgpu::ConstVgprStoragePair64 vgpr_storage64_impl(const amdgpu::Wavefront &wf) const override {
+    return {{reinterpret_cast<const uint32_t *>(&lo_), MAX_LANES, wf.cu().host_cpu_flags()},
+            {reinterpret_cast<const uint32_t *>(&hi_), MAX_LANES, wf.cu().host_cpu_flags()}};
   }
 
   simdojo::VectorReg<MAX_LANES, uint32_t> lo_{};

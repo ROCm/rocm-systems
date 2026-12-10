@@ -232,7 +232,7 @@ def test_uses_vgpr_msb_indexing(profile, expected):
         (Cdna1Profile(), False),
         (Cdna2Profile(), False),
         (Cdna4Profile(), True),
-        (Rdna1Profile(), False),
+        (Rdna1Profile(), True),
         (Rdna3Profile(), True),
         (Rdna3_5Profile(), True),
         (Rdna4Profile(), True),

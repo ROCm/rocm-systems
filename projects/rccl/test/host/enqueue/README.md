@@ -27,7 +27,7 @@ areas edit different files.
 | `kernel-config.inc` | `ncclFuncTrafficPerByte`, `ncclTestBudget`, shared-memory sizing, `rcclKernelPackedChannels`, `ncclPlanSetDefaultKernel` |
 | `launch.inc` | `rcclAddonLaunchBegin`/`End`, addon launches under graph capture, `ncclLaunchFinish` under capture, `getImplicitOrder` |
 | `p2p-add-to-plan.inc` | `addP2pToPlan`: protocol selection, CE routing, LL thresholds |
-| `p2p-policy.inc` | `rcclP2pTaskParts`, `rcclP2pPolicyChannels`, `calcP2pChannelCount`, `rcclEffectiveP2pBatchEnable`, `rcclP2pBatchEligible` |
+| `p2p-policy.inc` | `rcclP2pTaskParts`, `rcclP2pPolicyChannels`, `calcP2pChannelCount`, `computeP2pChannels`, `computeP2pChunkSize`, `p2pPayloadPerChunk`, `rcclEffectiveP2pBatchEnable`, `rcclP2pBatchEligible` |
 | `p2p-schedule.inc` | `scheduleP2pTasksToPlan`: self pairs and per-round argument budgets |
 | `prepare-tasks.inc` | `ncclPrepareTasks`, including `rcclSimulateDirectAllGather` for `ncclGroupSimulateEnd` |
 | `proxy-ops.inc` | `geteActivationMask`, `gettaskEventHandle`, `addProxyOpIfNeeded` |

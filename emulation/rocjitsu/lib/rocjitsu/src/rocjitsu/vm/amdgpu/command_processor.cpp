@@ -1074,6 +1074,13 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
   return VmAccessOutcome::Complete;
 }
 
+uint64_t CommandProcessor::profiling_timestamp() const {
+  if (profiling_clock_) {
+    return profiling_clock_();
+  }
+  return gpu_timestamp(cus_.empty() ? rocjitsu::IsaFamily::Invalid : cus_.front()->config().arch);
+}
+
 void CommandProcessor::startup() {
   // INVARIANT: this CP and every CU it dispatches to share one partition (engine
   // thread). on_cu_idle() dispatches inline and calls ComputeUnitCore::schedule_work()
@@ -1108,6 +1115,7 @@ void CommandProcessor::startup() {
     }
   });
   completion_->set_grid_retired_callback([this](const DispatchEntry &) { wake_all_xcds(); });
+  completion_->set_timestamp_source([this] { return profiling_timestamp(); });
   // Waves admitted before engine attachment could not notify the pool driver.
   // Seed those CUs once; admission and resume callbacks maintain the set later.
   if (dispatch_threads_ > 1) {
@@ -1819,17 +1827,29 @@ QueuePrepareCloseStatus CommandProcessor::close_queue_registration(uint64_t regi
     }
     if (mode != QueueCloseMode::ForceCancel) {
       if (queue->publication_faulted || queue->command_fault_pending ||
-          (queue->faulted && (!queue->entries.empty() || !queue->dispatches.entries.empty()))) {
+          (queue->faulted && (!queue->entries.empty() || !queue->dispatches.entries.empty() ||
+                              queue->scratch_request.publication_pending()))) {
         return QueuePrepareCloseStatus::Faulted;
       }
-      retry_close = queue->read_pointer_journal.publication_pending() ||
-                    queue->publication_retry_pending || queue->idle_publication.active() ||
-                    // After delivery, ROCr owns the scratch request and may suspend the queue
-                    // while allocating backing. Only an unfinished notification publication
-                    // must delay that removal.
-                    queue->scratch_request.publication_pending() ||
-                    queue->scratch_reclaim.active() ||
-                    (mode == QueueCloseMode::Graceful && queue->has_pending_commands());
+      const bool destroy = mode == QueueCloseMode::Destroy;
+      const auto &reclaim = queue->scratch_reclaim;
+      // ROCr can stop servicing the inactive signal before destroying the queue.
+      // StoreStatus waits for that signal to clear before committing any write.
+      // WaitingForRuntime follows delivery. Neither wait has a partially
+      // published notification, even if retirement has scheduled a retry.
+      const bool cancel_reclaim_wait =
+          destroy && (reclaim.phase == QueueScratchReclaimPhase::StoreStatus ||
+                      reclaim.phase == QueueScratchReclaimPhase::WaitingForRuntime);
+      const bool cancel_request_wait =
+          destroy && queue->scratch_request.phase == QueueScratchRequestPhase::StoreStatus;
+      // WaitingForDispatch has no reclaim to publish yet. The dispatch itself
+      // may be waiting on the caller, so permanent removal must be able to stop it.
+      const bool reclaim_pending = destroy ? reclaim.publication_pending() : reclaim.active();
+      retry_close =
+          queue->read_pointer_journal.publication_pending() || queue->idle_publication.active() ||
+          ((queue->publication_retry_pending || reclaim_pending) && !cancel_reclaim_wait) ||
+          (queue->scratch_request.publication_pending() && !cancel_request_wait) ||
+          (mode == QueueCloseMode::Graceful && queue->has_pending_commands());
     }
     if (!retry_close) {
       queue_id = queue->queue_id;
@@ -1917,6 +1937,33 @@ void CommandProcessor::set_queue_cu_selection(uint32_t queue_id, uint32_t proces
   if (engine()) {
     engine()->schedule_event_now(doorbell_event());
   }
+}
+
+QueueCuSelectionStatus
+CommandProcessor::set_registered_queue_cu_selection(uint64_t registration_id,
+                                                    const QueueCuSelection &selection) {
+  uint32_t queue_id, process_id;
+  bool fanout;
+  {
+    std::lock_guard lock(hw_queue_mutex_);
+    auto owner =
+        std::ranges::find(compute_queues_, registration_id, &ComputeQueueRecord::registration_id);
+    if (owner == compute_queues_.end() || owner->fanout_replica)
+      return QueueCuSelectionStatus::Stale;
+    owner->enabled_cus = selection;
+    queue_id = owner->queue_id;
+    process_id = owner->process_id;
+    fanout = owner->xcd_fanout;
+  }
+  // The binding lease keeps the owner and its replicas alive through the update.
+  // Never hold one XCD's queue lock while entering another XCD.
+  if (fanout)
+    for (auto *peer : xcd_peers_)
+      if (peer != this)
+        peer->set_queue_cu_selection(queue_id, process_id, selection);
+  if (engine())
+    engine()->schedule_event_now(doorbell_event());
+  return QueueCuSelectionStatus::Applied;
 }
 
 bool CommandProcessor::update_queue(uint32_t queue_id, uint32_t process_id, uint64_t ring_base_va,
@@ -4072,6 +4119,7 @@ void CommandProcessor::fetch_pm4(ComputeQueueRecord &queue, Pm4DispatchState &qs
               },
           .fault_queue = [this, &queue, &qs] { fail_pm4_queue(queue, qs); },
           .reset_gds_wave_id = [this, &queue] { reset_ordered_ids(queue); },
+          .timestamp = [this] { return profiling_timestamp(); },
       });
 }
 
@@ -4923,7 +4971,7 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   // dispatch can now allocate scratch, publish queue metadata, flush caches,
   // notify plugins, and fan out work to peer XCDs.
   dp.dispatch_id = allocate_dispatch_id();
-  dp.profiling_start_timestamp = gpu_timestamp(arch);
+  dp.profiling_start_timestamp = profiling_timestamp();
 
   // For KFD dispatches, provide pointers the kernel may need via user SGPRs.
   // The queue_ptr and dispatch_ptr are GPU VAs that the kernel reads via SMEM.

@@ -9,8 +9,11 @@
 #include "common/semantics.h"
 #include "common/wave.h"
 #include "rj_arith/detail/rj_arith_common.h"
+#include "rj_arith/detail/rj_arith_fp.h"
 #include "rj_arith/detail/rj_arith_math.h"
+#include "rj_arith/detail/rj_arith_scalar.h"
 
+#include <algorithm>
 #include <gtest/gtest.h>
 #include <random>
 #include <stdint.h>
@@ -18,7 +21,8 @@
 
 namespace {
 // Check policy forwarding, masks, aliases and statuses without duplicating the model tests.
-template <int Lanes, typename Call> void check_inherited(Call call, Call reference) {
+template <int Lanes, bool InheritsSqrtStatus = false, typename Call>
+void check_inherited(Call call, Call reference) {
   using namespace rocjitsu::arith::test;
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   Registers<2, Lanes> input;
@@ -53,9 +57,11 @@ template <int Lanes, typename Call> void check_inherited(Call call, Call referen
               EXPECT_EQ(call(flags, Mask(0), mode, nullptr, nullptr, nullptr), result);
               continue;
             }
+            // Only SQRT shares its inherited exception policy. CDNA keeps the other SFUs silent.
+            uint32_t reference_state = expected_state;
             ASSERT_EQ(result, reference(flags, exec_mask, mode, expected.v + aliasing_offset,
-                                        expected.v, &expected_state));
-            EXPECT_EQ(state, expected_state);
+                                        expected.v, &reference_state));
+            EXPECT_EQ(state, InheritsSqrtStatus ? reference_state : expected_state);
             for (int reg = 0; reg < 2; ++reg) {
               for (int lane = 0; lane < Lanes; ++lane) {
                 EXPECT_EQ(actual.v[reg][lane], expected.v[reg][lane])
@@ -158,9 +164,9 @@ TEST(CdnaMath, Rsq) {
 }
 
 TEST(CdnaMath, Sqrt) {
-  check_inherited<32>(rj_arith_v_sqrt_f32_w32_gfx942, rj_arith_v_sqrt_f32_w32);
-  check_inherited<64>(rj_arith_v_sqrt_f32_w64_gfx942, rj_arith_v_sqrt_f32_w64);
-  check_inherited<32>(rj_arith_v_sqrt_f32_w32_gfx1250, rj_arith_v_sqrt_f32_w32_gfx12);
+  check_inherited<32, true>(rj_arith_v_sqrt_f32_w32_gfx942, rj_arith_v_sqrt_f32_w32);
+  check_inherited<64, true>(rj_arith_v_sqrt_f32_w64_gfx942, rj_arith_v_sqrt_f32_w64);
+  check_inherited<32, true>(rj_arith_v_sqrt_f32_w32_gfx1250, rj_arith_v_sqrt_f32_w32_gfx12);
 }
 
 TEST(CdnaMath, Exp) {
@@ -194,6 +200,87 @@ TEST(CdnaMath, LegacyExp) {
 }
 
 // Legacy spelling preserves the ordinary numeric and API policy.
+// gfx1250 must not inherit RDNA4 SFU causes (#15150 section 8). Each input below makes the
+// RDNA4 _gfx12 sibling raise INVALID; only lane 0 is active. Explicit mode 3 must fail before
+// writing D or the status word.
+TEST(CdnaMath, Gfx1250SfuRefusesMode3) {
+  using Vector = decltype(&rj_arith_v_sin_f32_w32_gfx1250);
+  using Scalar = decltype(&rj_arith_v_s_sqrt_f32_gfx1250);
+  const struct {
+    Vector call;
+    uint32_t input;
+  } vectors[] = {
+      {rj_arith_v_sin_f32_w32_gfx1250, 0x7f800000},
+      {rj_arith_v_cos_f32_w32_gfx1250, 0x7f800000},
+      {rj_arith_v_sin_f32_w32_gfx1250, 0x7f800001},
+      {rj_arith_v_cos_f32_w32_gfx1250, 0x7f800001},
+      {rj_arith_v_rcp_f32_w32_gfx1250, 0x7f800001},
+      {rj_arith_v_rsq_f32_w32_gfx1250, 0x7f800001},
+      {rj_arith_v_exp_f32_w32_gfx1250, 0x7f800001},
+      {rj_arith_v_log_f32_w32_gfx1250, 0x7f800001},
+      {rj_arith_v_rcp_iflag_f32_w32_gfx1250, 0x7f800001},
+      {rj_arith_v_sin_f16_w32_gfx1250, 0xdead7c00},
+      {rj_arith_v_cos_f16_w32_gfx1250, 0xdead7c00},
+      {rj_arith_v_sin_f16_w32_gfx1250, 0xdead7c01},
+      {rj_arith_v_cos_f16_w32_gfx1250, 0xdead7c01},
+      {rj_arith_v_rcp_f16_w32_gfx1250, 0xdead7c01},
+      {rj_arith_v_rsq_f16_w32_gfx1250, 0xdead7c01},
+      {rj_arith_v_sqrt_f16_w32_gfx1250, 0xdead7c01},
+      {rj_arith_v_exp_f16_w32_gfx1250, 0xdead7c01},
+      {rj_arith_v_log_f16_w32_gfx1250, 0xdead7c01},
+  };
+  const struct {
+    Scalar call;
+    uint32_t input;
+  } scalars[] = {
+      {rj_arith_v_s_rcp_f32_gfx1250, 0x7f800001},  {rj_arith_v_s_rsq_f32_gfx1250, 0x7f800001},
+      {rj_arith_v_s_sqrt_f32_gfx1250, 0x7f800001}, {rj_arith_v_s_exp_f32_gfx1250, 0x7f800001},
+      {rj_arith_v_s_log_f32_gfx1250, 0x7f800001},  {rj_arith_v_s_rcp_f16_gfx1250, 0xdead7c01},
+      {rj_arith_v_s_rsq_f16_gfx1250, 0xdead7c01},  {rj_arith_v_s_sqrt_f16_gfx1250, 0xdead7c01},
+      {rj_arith_v_s_exp_f16_gfx1250, 0xdead7c01},  {rj_arith_v_s_log_f16_gfx1250, 0xdead7c01},
+  };
+  using Double = decltype(&rj_arith_v_rcp_f64_w32_gfx1250);
+  const Double doubles[] = {rj_arith_v_rcp_f64_w32_gfx1250, rj_arith_v_rsq_f64_w32_gfx1250,
+                            rj_arith_v_sqrt_f64_w32_gfx1250};
+  const uint64_t reporting = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (uint32_t seed : {0x10u, 0x00u}) {
+      for (const auto &c : vectors) {
+        uint32_t a[32], d[32], status = seed;
+        std::fill_n(a, 32, 0x3f803c00u);
+        std::fill_n(d, 32, 0xcafef00du);
+        a[0] = c.input;
+        const uint32_t *ap = a;
+        uint32_t *dp = d;
+        EXPECT_EQ(c.call(cpu | reporting, 1, 0, &dp, &ap, &status),
+                  RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+        EXPECT_EQ(d[0], 0xcafef00du);
+        EXPECT_EQ(status, seed);
+      }
+      for (const auto &c : scalars) {
+        uint32_t d = 0xcafef00du, status = seed;
+        EXPECT_EQ(c.call(cpu | reporting, 0, &d, c.input, &status),
+                  RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+        EXPECT_EQ(d, 0xcafef00du);
+        EXPECT_EQ(status, seed);
+      }
+      for (auto call : doubles) {
+        uint32_t lo[32]{}, hi[32]{}, dlo[32], dhi[32], status = seed;
+        std::fill_n(dlo, 32, 0xcafef00du);
+        std::fill_n(dhi, 32, 0xcafef00du);
+        lo[0] = 1;
+        hi[0] = 0x7ff00000;
+        const uint32_t *a[] = {lo, hi};
+        uint32_t *d[] = {dlo, dhi};
+        EXPECT_EQ(call(cpu | reporting, 1, 0, d, a, &status), RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+        EXPECT_EQ(dlo[0], 0xcafef00du);
+        EXPECT_EQ(dhi[0], 0xcafef00du);
+        EXPECT_EQ(status, seed);
+      }
+    }
+  }
+}
+
 TEST(CdnaMath, LegacyLog) {
   check_inherited<32>(rj_arith_v_log_legacy_f32_w32_gfx942, rj_arith_v_log_f32_w32_gfx942);
   check_inherited<64>(rj_arith_v_log_legacy_f32_w64_gfx942, rj_arith_v_log_f32_w64_gfx942);

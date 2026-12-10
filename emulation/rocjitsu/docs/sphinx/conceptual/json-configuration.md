@@ -27,6 +27,7 @@ objects for the virtual machine and the topology.
 
 ``` json
 {
+  "config_version": 1,
   "max_ticks": 100000,
   "num_threads": 1,
   "cpu_dispatch_threads": 0,
@@ -41,6 +42,7 @@ objects for the virtual machine and the topology.
 
 | Field | Type | Description |
 |-------|------|-------------|
+| `config_version` | int | Required in every simulator and DBT guest config. Must match the config version reported by `rocjitsu --version`. |
 | `max_ticks` | int | Finite tick horizon. A finite run also stops if an active primary has no queued work before the limit; `0` means unlimited. |
 | `num_threads` | int | Simdojo engine partitions, clamped to the aggregate XCD count. |
 | `cpu_dispatch_threads` | int | Inclusive dispatch width per SoC; omitted/0 selects from preferred allocations, 1 forces serial. |
