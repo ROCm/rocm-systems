@@ -7,6 +7,7 @@
 #include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/result.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -77,6 +78,81 @@ struct AppendedSidecarDescriptor {
   uint64_t vaddr = 0;
 };
 
+/// @brief Why growing `.text`, or carrying an address across that growth, is refused.
+enum class TextGrowthRefusal {
+  /// The `.text` header, a LOAD that maps the end of `.text`, or the alignment padding cannot
+  /// describe the growth.
+  InvalidLayout,
+  /// The address is the old end of `.text`, or lies above it and below the first byte that moves.
+  /// Nothing there moves with the growth, and appended code may occupy it, so a reference into it
+  /// cannot be preserved.
+  Hole,
+  /// The address lies past the end of the last PT_LOAD, outside the loader's allocation, or too
+  /// high in the address space to move.
+  PastLoadEnd,
+};
+
+/// @brief What growing `.text` by a fixed number of bytes moves, decided before any mutation.
+///
+/// @details CodeObjectPatcher::plan_text_growth() builds a plan from the patcher's current
+/// headers, and replace_text() executes it. Allocated storage that starts at or above the old
+/// `.text` end moves, in memory by vaddr_delta() and in the file by file_delta(). Addresses move by
+/// range rather than by owning section: a PC-relative constant can fold an offset that leaves
+/// every section yet still names storage that moves.
+class TextGrowthPlan {
+public:
+  /// @brief Bytes appended to `.text`.
+  [[nodiscard]] uint64_t growth() const { return growth_; }
+
+  /// @brief Distance file content after `.text` moves: growth() padded so that every moved
+  /// section and LOAD keeps its alignment.
+  [[nodiscard]] uint64_t file_delta() const { return delta_; }
+
+  /// @brief Distance moved storage moves in memory. Equal to file_delta(), so moved LOADs keep
+  /// their file-to-address offset.
+  [[nodiscard]] uint64_t vaddr_delta() const { return delta_; }
+
+  /// @brief True if the section with header index @p index moves to a new address.
+  [[nodiscard]] bool section_moves(size_t index) const;
+
+  /// @brief True if the program header at @p index moves to a new address.
+  [[nodiscard]] bool segment_moves(size_t index) const;
+
+  /// @brief True if growth moves any allocated or loaded byte above `.text`, or appends over a
+  /// loaded tail of the LOAD that holds `.text`.
+  [[nodiscard]] bool moves_storage() const { return moves_storage_; }
+
+  /// @brief Where an address value (a stored pointer or a PC-relative target) points after growth.
+  ///
+  /// @details Addresses below the old `.text` end are returned unchanged, including addresses
+  /// inside `.text`: the plan describes appended code only, so a caller that moves code inside
+  /// `.text` owns those. The end of the last LOAD is accepted as the end of a range.
+  [[nodiscard]] FailureOr<uint64_t> relocated(uint64_t vaddr, TextGrowthRefusal &refusal) const;
+
+  /// @brief Where a relocation writes after growth.
+  ///
+  /// @details A write address names one byte. Unlike relocated(), the first byte of moved storage
+  /// moves even when it is also the old `.text` end, and the end of the last LOAD is refused.
+  [[nodiscard]] FailureOr<uint64_t> relocated_place(uint64_t vaddr,
+                                                    TextGrowthRefusal &refusal) const;
+
+private:
+  friend class CodeObjectPatcher;
+
+  TextGrowthPlan() = default;
+
+  uint64_t growth_ = 0;
+  uint64_t delta_ = 0;
+  uint64_t text_end_vaddr_ = 0;
+  /// Lowest address of storage that moves; empty when nothing above `.text` moves.
+  std::optional<uint64_t> moved_vaddr_;
+  /// End of the last PT_LOAD in header order, which ROCr uses to size its allocation.
+  std::optional<uint64_t> load_end_;
+  bool moves_storage_ = false;
+  std::vector<bool> section_moves_;
+  std::vector<bool> segment_moves_;
+};
+
 class CodeObjectPatcher {
 public:
   explicit CodeObjectPatcher(const AmdGpuCodeObject &obj);
@@ -89,6 +165,15 @@ public:
   [[nodiscard]] std::vector<Elf64_Shdr> section_headers() const;
   uint64_t text_offset() const { return text_offset_; }
   uint64_t text_size() const { return text_size_; }
+
+  /// @brief Plan growing `.text` by @p growth bytes without changing the image.
+  ///
+  /// @details replace_text() executes the same plan for a replacement of text_size() + @p growth
+  /// bytes. Refuses with TextGrowthRefusal::InvalidLayout when `.text` has no valid header, a LOAD
+  /// that maps the end of `.text` would expose appended bytes at another address, or no padding
+  /// keeps the moved sections and LOADs aligned.
+  [[nodiscard]] FailureOr<TextGrowthPlan> plan_text_growth(uint64_t growth,
+                                                           TextGrowthRefusal &refusal) const;
 
   /// @brief Replace the original .text payload with DBT-relocated code.
   ///
