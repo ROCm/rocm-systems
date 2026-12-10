@@ -22,6 +22,14 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
+"""Exercise late attachment to an SDK initialized by a dormant ambient configure symbol.
+
+The child retains one HIP stream across every phase. Without a startup tool, it verifies that the
+late attachment can trace that pre-existing stream and stops tracing after detach. With a startup
+tool, it additionally proves startup records continue while attachment detach is blocked and after
+detach completes.
+"""
+
 import argparse
 import ctypes
 import os
@@ -70,6 +78,8 @@ def _run_dispatches(kernels):
 
 
 def _tool_count(tool_path):
+    # The exported accessor flushes the tool's buffer before returning. Each phase compares against
+    # a fresh baseline because runtime initialization may legitimately emit unrelated dispatches.
     tool = ctypes.CDLL(tool_path, mode=os.RTLD_LOCAL | os.RTLD_NOLOAD)
     count = tool.rocprofiler_test_dispatch_count
     count.restype = ctypes.c_uint64
@@ -95,6 +105,7 @@ def _wait_tool_count(tool_path, expected):
 
 
 def _native_getenv(name):
+    # Native setenv/unsetenv calls do not update Python's cached os.environ mapping.
     libc = ctypes.CDLL(None)
     getenv = libc.getenv
     getenv.argtypes = [ctypes.c_char_p]
@@ -105,11 +116,13 @@ def _native_getenv(name):
 def _child(args):
     sync_dir = Path(args.sync_dir)
     kernels = ctypes.CDLL(args.kernels, mode=ctypes.RTLD_GLOBAL)
+    # Create once and reuse the same stream before attachment, while attached, and after detach.
     if kernels.hip_kernels_create_streams(1) != 0:
         raise RuntimeError("hip_kernels_create_streams failed")
     startup_count = 0
     attachment_count = 0
     try:
+        # Phase 1: startup collection only; the attachment tool is not loaded yet.
         if args.startup_tool:
             startup_count = _tool_count(args.startup_tool)
         _run_dispatches(kernels)
@@ -126,6 +139,7 @@ def _child(args):
                 "internal attachment marker leaked beyond tool configuration"
             )
 
+        # Phase 2: both the startup and attachment clients must receive exactly three records.
         if args.startup_tool:
             startup_count = _tool_count(args.startup_tool)
         attachment_count = _tool_count(args.tool)
@@ -142,6 +156,9 @@ def _child(args):
         (sync_dir / "phase-2.done").touch()
         _wait_for(sync_dir / "phase-2.continue")
 
+        # Phase 3 runs after normal detach in the ambient-only case. In the coexistence case, the
+        # parent deliberately holds tool_detach open while these dispatches verify that the startup
+        # client remains active and the attachment context is already stopped.
         if args.startup_tool:
             startup_count = _tool_count(args.startup_tool)
         attachment_count = _tool_count(args.tool)
@@ -158,6 +175,7 @@ def _child(args):
         if args.startup_tool:
             _wait_for(sync_dir / "phase-3.continue")
 
+            # Phase 4 verifies the same ownership after tool_detach has returned.
             startup_count = _tool_count(args.startup_tool)
             attachment_count = _tool_count(args.tool)
             _run_dispatches(kernels)
@@ -183,6 +201,8 @@ def _parent(args):
             path.unlink()
 
     env = os.environ.copy()
+    # REGISTER_LIBRARY selects the SDK build under test; FORCE_LOAD=0 ensures the ambient symbol,
+    # rather than the explicit path, is what triggers startup SDK initialization.
     env.update(
         {
             "ROCP_TOOL_ATTACH": "1",
@@ -245,6 +265,8 @@ def _parent(args):
 
             detach_thread = threading.Thread(target=detach_target)
             detach_thread.start()
+            # Wait until the attachment callback is blocked, then let the child dispatch through
+            # the startup context during that exact detach window.
             _wait_for(detach_entered, child)
             (sync_dir / "phase-2.continue").touch()
             _wait_for(sync_dir / "phase-3.done", child)

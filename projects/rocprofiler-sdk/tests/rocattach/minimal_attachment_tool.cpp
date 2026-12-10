@@ -35,6 +35,8 @@
 
 #include <unistd.h>
 
+// This source is built as two independent DSOs. The startup variant must never receive attachment
+// callbacks; the attachment variant must configure once and receive one attach/detach pair.
 namespace
 {
 auto configure_count                 = std::atomic<int>{0};
@@ -66,6 +68,8 @@ int
 tool_initialize(rocprofiler_client_finalize_t, void*)
 {
     ++initialize_count;
+    // Deliberately start the context here. First attachment must preserve initializer-started
+    // contexts instead of stopping them before tool_attach.
     if(rocprofiler_create_context(&context_id) != ROCPROFILER_STATUS_SUCCESS ||
        rocprofiler_create_buffer(context_id,
                                  4096,
@@ -85,6 +89,8 @@ tool_initialize(rocprofiler_client_finalize_t, void*)
 void
 tool_finalize(void*)
 {
+    // CTest treats the failure text as authoritative, so callback routing and first-attach context
+    // state remain test assertions even though a tool finalizer cannot change process exit status.
 #if defined(ROCPROFILER_TEST_STARTUP_TOOL)
     constexpr auto expected_attach_count = 0;
 #else
@@ -120,6 +126,8 @@ tool_attach(rocprofiler_client_detach_t,
     auto is_active = 0;
     if(rocprofiler_context_is_active(contexts[0], &is_active) != ROCPROFILER_STATUS_SUCCESS)
         return -1;
+    // Reattachment may need to restart a detached context, but the first callback must observe the
+    // state established by tool_initialize.
     if(attach_count.load() == 0) first_attach_context_was_active.store(is_active != 0);
     if(is_active == 0 && rocprofiler_start_context(contexts[0]) != ROCPROFILER_STATUS_SUCCESS)
         return -1;
@@ -137,6 +145,8 @@ tool_detach(void*)
     const auto* release_path = std::getenv("ROCPROFILER_TEST_DETACH_RELEASE");
     if(entered_path == nullptr || release_path == nullptr) return;
 
+    // Hold tool_detach open while the target dispatches through its startup client. This catches
+    // process-wide detach state that would temporarily suppress unrelated clients.
     if(auto* file = std::fopen(entered_path, "w"))
         std::fclose(file);
     else
@@ -191,6 +201,7 @@ rocprofiler_test_dispatch_count() ROCPROFILER_TEST_PUBLIC_API;
 extern "C" uint64_t
 rocprofiler_test_dispatch_count()
 {
+    // Flush before each phase assertion so exact deltas do not depend on buffer delivery timing.
     if(buffer_id.handle != 0) rocprofiler_flush_buffer(buffer_id);
     return dispatch_count.load();
 }

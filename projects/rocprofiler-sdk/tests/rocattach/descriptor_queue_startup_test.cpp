@@ -20,6 +20,10 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+// Verify the queue-ownership split used when startup profiling and attachment coexist: ROCr
+// retains descriptor creation semantics while the SDK owns inline write-index interposition and
+// retires its queue state before the real queue is destroyed.
+
 #include <hsa/amd_hsa_queue.h>
 #include <hsa/hsa.h>
 #include <hsa/hsa_api_trace_version.h>
@@ -72,6 +76,8 @@ main(int argc, char** argv)
     setenv("ROCP_TOOL_ATTACH", "1", 1);
     setenv("ROCP_TOOL_LIBRARIES", argv[1], 1);
 
+    // Resolve dynamically so older ROCr installations can skip this test instead of failing to
+    // load the executable.
     auto create_descriptor_queue         = decltype(&hsa_amd_queue_create){};
     *(void**) (&create_descriptor_queue) = dlsym(RTLD_DEFAULT, "hsa_amd_queue_create");
     if(create_descriptor_queue == nullptr)
@@ -109,6 +115,8 @@ main(int argc, char** argv)
        descriptor.queue == nullptr)
         return 1;
 
+    // SDK interposition advances its virtual write pointer. The underlying ROCr write_dispatch_id
+    // must not move until a packet is actually submitted to the real queue.
     auto*      amd_queue   = reinterpret_cast<amd_queue_v2_t*>(descriptor.queue);
     const auto real_before = __atomic_load_n(&amd_queue->write_dispatch_id, __ATOMIC_ACQUIRE);
     const auto previous    = hsa_queue_add_write_index_relaxed(descriptor.queue, 1);

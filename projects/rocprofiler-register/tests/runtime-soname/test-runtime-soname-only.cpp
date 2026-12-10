@@ -108,6 +108,9 @@ verify_loaded_library(const char* symbol_name, const fs::path& expected_library)
 bool
 verify_sdk_received_api_table()
 {
+    // Resolving rocprofiler_set_api_table proves only that the SDK was loaded. The
+    // fixture counter proves rocprofiler-register continued far enough to propagate HSA
+    // after helper selection failed.
     using get_call_count_t = uint32_t (*)();
     auto* get_call_count   = reinterpret_cast<get_call_count_t>(
         dlsym(RTLD_DEFAULT, "rocprofiler_test_set_api_table_calls"));
@@ -187,6 +190,8 @@ set_child_environment(const char*     mode,
     }
     else if(std::string_view{ mode } == "sdk-attach-helper-missing")
     {
+        // Model a partial installation: attachment is requested, but startup SDK
+        // profiling must remain available when no compatible helper can be selected.
         status = setenv("ROCPROFILER_REGISTER_FORCE_LOAD", "1", 1);
         if(status == 0) status = setenv("ROCP_TOOL_ATTACH", "1", 1);
     }
@@ -394,6 +399,9 @@ main(int argc, char** argv)
         sdk_expected = runtime_directory / argv[5];
         sdk_mode     = "sdk-attach-helper-missing";
         run_sdk      = true;
+        // Shadow both helper names with a DSO that lacks the required entry point. This
+        // prevents the test host's installed helper from satisfying the lookup and makes
+        // the partial installation deterministic.
         if(!copy_library(argv[4], sdk_expected) ||
            !copy_library(argv[12], runtime_directory / argv[13]) ||
            !copy_library(argv[12], runtime_directory / argv[11]))
