@@ -85,7 +85,8 @@ inline __m256i narrow(__m256i raw, __m256i seed, bool saturate, Fp8NarrowPolicy 
              : unsigned_format ? _mm256_set1_epi32(255)
              : rdna            ? _mm256_set1_epi32(Bf8 ? 0xfe : 0xff)
                                : _mm256_or_si256(sign, _mm256_set1_epi32(127));
-  // MI300X FNUZ returns its NaN for either infinity too, also under FP16_OVFL.
+  // MI300X FNUZ returns its NaN for either infinity too, also under FP16_OVFL,
+  // unlike the MI300 ISA guide's FP16_OVFL table (see fp8_narrow_impl.h).
   return select_greater(magnitude, _mm256_set1_epi32(fnuz ? 0x7f7fffff : 0x7f800000), nan, result);
 }
 
