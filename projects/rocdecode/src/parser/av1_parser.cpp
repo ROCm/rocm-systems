@@ -1070,6 +1070,7 @@ ParserResult Av1VideoParser::ParseUncompressedHeader(uint8_t *p_stream, size_t s
         if (p_frame_header->show_existing_frame == 1) {
             if (obu_header_.obu_type == kObuFrame) {
                 ErrorLog(g_rocdec_logger, "show_existing_frame is 1 when obu_type is equal to OBU_FRAME.");
+                p_frame_header->show_existing_frame = 0;
                 return PARSER_WRONG_STATE;
             }
             p_frame_header->frame_to_show_map_idx = ReadBitsChecked(p_stream, offset, 3);
@@ -1091,6 +1092,7 @@ ParserResult Av1VideoParser::ParseUncompressedHeader(uint8_t *p_stream, size_t s
             }
             if (bitstream_overrun_) {
                 ErrorLog(g_rocdec_logger, "Frame header extends past the OBU size (" + ROCDEC_TOSTR(size) + ").");
+                p_frame_header->show_existing_frame = 0;
                 return PARSER_OUT_OF_RANGE;
             }
             return PARSER_OK;
@@ -1285,13 +1287,6 @@ ParserResult Av1VideoParser::ParseUncompressedHeader(uint8_t *p_stream, size_t s
         }
     }
 
-    // pic_width_ holds the upscaled width: with super-resolution, frame_width is smaller on every frame.
-    if (pic_width_ != p_frame_header->frame_size.upscaled_width || pic_height_ != p_frame_header->frame_size.frame_height) {
-        pic_width_ = p_frame_header->frame_size.upscaled_width;
-        pic_height_ = p_frame_header->frame_size.frame_height;
-        new_seq_activated_ = true;
-    }
-
     if (p_seq_header->reduced_still_picture_header || p_frame_header->disable_cdf_update) {
         p_frame_header->disable_frame_end_update_cdf = 1;
     } else {
@@ -1386,6 +1381,14 @@ ParserResult Av1VideoParser::ParseUncompressedHeader(uint8_t *p_stream, size_t s
         ErrorLog(g_rocdec_logger, "Frame header extends past the OBU size (" + ROCDEC_TOSTR(size) + ").");
         return PARSER_OUT_OF_RANGE;
     }
+
+    // pic_width_ holds the upscaled width: with super-resolution, frame_width is smaller on every frame.
+    if (pic_width_ != p_frame_header->frame_size.upscaled_width || pic_height_ != p_frame_header->frame_size.frame_height) {
+        pic_width_ = p_frame_header->frame_size.upscaled_width;
+        pic_height_ = p_frame_header->frame_size.frame_height;
+        new_seq_activated_ = true;
+    }
+
     *p_bytes_parsed = (offset + 7) >> 3;
     p_frame_header->is_received = 1;
     FunctionExitLog(g_rocdec_logger);
