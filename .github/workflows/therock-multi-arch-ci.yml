@@ -12,7 +12,10 @@
 # - Supports prebuilt stages to skip certain build stages
 # - Better parallelization across GPU architectures
 
-# TheRock ref: pinned to ROCm/TheRock commit 9bbe35c9f61e6200cdf57c34f3dcbb936dc8fdd1.
+# TheRock ref: TEST BRANCH -- points at the unmerged ROCm/TheRock branch
+# users/geomin12/closing-gaps-r-s rather than a commit pin, so this workflow
+# picks up new TheRock commits without re-pinning.
+# DO NOT MERGE: restore a commit pin before this leaves draft.
 # NOTE: update all `@<ref>` refs and `ref:` inputs together when switching
 
 # =============================================================================
@@ -102,7 +105,7 @@ concurrency:
 
 jobs:
   setup:
-    uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@9bbe35c9f61e6200cdf57c34f3dcbb936dc8fdd1 # 2026-12-09
+    uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@users/geomin12/closing-gaps-r-s # TEST: unmerged TheRock branch
     with:
       build_variant: "release"
       # Limit GPU families for rocm-systems CI
@@ -130,7 +133,7 @@ jobs:
       # and determines which stages to rebuild based on changed files
       stage_reuse_mode: reuse-stage
       repository: ROCm/TheRock
-      ref: 9bbe35c9f61e6200cdf57c34f3dcbb936dc8fdd1 # 2026-12-09
+      ref: users/geomin12/closing-gaps-r-s # TEST: unmerged TheRock branch
       # changed_projects is left unset so setup derives the project scope from
       # the external_repo diff below, reports it as an output, and scopes the
       # build stages and the Windows gate to the same derivation.
@@ -165,7 +168,7 @@ jobs:
         needs.setup.outputs.linux_build_config != '' &&
         needs.setup.outputs.enable_build_jobs == 'true'
       }}
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_linux.yml@9bbe35c9f61e6200cdf57c34f3dcbb936dc8fdd1 # 2026-12-09
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_linux.yml@users/geomin12/closing-gaps-r-s # TEST: unmerged TheRock branch
     with:
       build_config: ${{ needs.setup.outputs.linux_build_config }}
       test_labels: ${{ needs.setup.outputs.linux_test_labels }}
@@ -178,7 +181,7 @@ jobs:
       # Empty string triggers a full test run in the downstream workflow.
       changed_projects: ${{ needs.setup.outputs.changed_projects }}
       repository: ROCm/TheRock
-      ref: 9bbe35c9f61e6200cdf57c34f3dcbb936dc8fdd1 # 2026-12-09
+      ref: users/geomin12/closing-gaps-r-s # TEST: unmerged TheRock branch
     permissions:
       contents: read
       id-token: write
@@ -191,7 +194,7 @@ jobs:
         needs.setup.outputs.windows_build_config != '' &&
         needs.setup.outputs.enable_build_jobs == 'true'
       }}
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_windows.yml@9bbe35c9f61e6200cdf57c34f3dcbb936dc8fdd1 # 2026-12-09
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_windows.yml@users/geomin12/closing-gaps-r-s # TEST: unmerged TheRock branch
     with:
       build_config: ${{ needs.setup.outputs.windows_build_config }}
       test_labels: ${{ needs.setup.outputs.windows_test_labels }}
@@ -203,7 +206,7 @@ jobs:
       # Empty string triggers a full test run in the downstream workflow.
       changed_projects: ${{ needs.setup.outputs.changed_projects }}
       repository: ROCm/TheRock
-      ref: 9bbe35c9f61e6200cdf57c34f3dcbb936dc8fdd1 # 2026-12-09
+      ref: users/geomin12/closing-gaps-r-s # TEST: unmerged TheRock branch
     permissions:
       contents: read
       id-token: write
@@ -221,7 +224,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: "ROCm/TheRock"
-          ref: 9bbe35c9f61e6200cdf57c34f3dcbb936dc8fdd1 # 2026-12-09
+          ref: users/geomin12/closing-gaps-r-s # TEST: unmerged TheRock branch
           sparse-checkout: build_tools/github_actions
           sparse-checkout-cone-mode: true
 

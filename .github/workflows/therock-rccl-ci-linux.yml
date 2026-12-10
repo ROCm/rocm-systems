@@ -98,7 +98,7 @@ jobs:
         with:
           repository: "ROCm/TheRock"
           path: "TheRock"
-          ref: 9bbe35c9f61e6200cdf57c34f3dcbb936dc8fdd1 # 2026-12-09
+          ref: users/geomin12/closing-gaps-r-s # TEST: unmerged TheRock branch
 
       - name: Install python deps
         run: |
