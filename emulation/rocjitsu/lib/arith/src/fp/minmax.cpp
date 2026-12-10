@@ -697,84 +697,66 @@ int rj_arith_v_med3_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t 
   return rj_arith_v_med3_f32_w64(flags, exec_mask, mode, d, a, b, c, trapsts);
 }
 
-// Apply CDNA4's inherited OMOD/CLAMP policy to NaN-propagating selection.
+// Apply CDNA4's inherited CLAMP policy to NaN-propagating selection. MI350X ignores OMOD here
+// in every MODE, so it is dropped before the shared selection applies output modifiers.
 int rj_arith_v_minimum3_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                        uint32_t *const *d, const uint32_t *const *a,
                                        const uint32_t *const *b, const uint32_t *const *c,
                                        [[maybe_unused]] uint32_t *trapsts) {
-  // The inherited OMOD policy is not hardware-qualified for this forced-IEEE instruction.
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT &&
-      (rocjitsu::arith::rdna3_output_modifiers(flags, mode) & RJ_ARITH_ALU_OMOD_MASK)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
-
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
     return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
-  return minmax3<rocjitsu::arith::Minmax3::Minimum3, true>(flags, exec_mask, mode, d, a, b, c);
+  return minmax3<rocjitsu::arith::Minmax3::Minimum3, true>(
+      flags, exec_mask, mode & ~uint64_t(RJ_ARITH_ALU_OMOD_MASK), d, a, b, c);
 }
 
-// Apply CDNA4's inherited OMOD/CLAMP policy to NaN-propagating selection.
+// Apply CDNA4's inherited CLAMP policy to NaN-propagating selection. MI350X ignores OMOD here
+// in every MODE, so it is dropped before the shared selection applies output modifiers.
 int rj_arith_v_minimum3_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                        uint32_t *const *d, const uint32_t *const *a,
                                        const uint32_t *const *b, const uint32_t *const *c,
                                        [[maybe_unused]] uint32_t *trapsts) {
-  // The inherited OMOD policy is not hardware-qualified for this forced-IEEE instruction.
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT &&
-      (rocjitsu::arith::rdna3_output_modifiers(flags, mode) & RJ_ARITH_ALU_OMOD_MASK)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
-
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
     return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
-  return minmax3_wave64<rocjitsu::arith::Minmax3::Minimum3, true>(flags, exec_mask, mode, d, a, b,
-                                                                  c);
+  return minmax3_wave64<rocjitsu::arith::Minmax3::Minimum3, true>(
+      flags, exec_mask, mode & ~uint64_t(RJ_ARITH_ALU_OMOD_MASK), d, a, b, c);
 }
 
-// Apply CDNA4's inherited OMOD/CLAMP policy to NaN-propagating selection.
+// Apply CDNA4's inherited CLAMP policy to NaN-propagating selection. MI350X ignores OMOD here
+// in every MODE, so it is dropped before the shared selection applies output modifiers.
 int rj_arith_v_maximum3_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                        uint32_t *const *d, const uint32_t *const *a,
                                        const uint32_t *const *b, const uint32_t *const *c,
                                        [[maybe_unused]] uint32_t *trapsts) {
-  // The inherited OMOD policy is not hardware-qualified for this forced-IEEE instruction.
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT &&
-      (rocjitsu::arith::rdna3_output_modifiers(flags, mode) & RJ_ARITH_ALU_OMOD_MASK)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
-
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
     return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
-  return minmax3<rocjitsu::arith::Minmax3::Maximum3, true>(flags, exec_mask, mode, d, a, b, c);
+  return minmax3<rocjitsu::arith::Minmax3::Maximum3, true>(
+      flags, exec_mask, mode & ~uint64_t(RJ_ARITH_ALU_OMOD_MASK), d, a, b, c);
 }
 
-// Apply CDNA4's inherited OMOD/CLAMP policy to NaN-propagating selection.
+// Apply CDNA4's inherited CLAMP policy to NaN-propagating selection. MI350X ignores OMOD here
+// in every MODE, so it is dropped before the shared selection applies output modifiers.
 int rj_arith_v_maximum3_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                        uint32_t *const *d, const uint32_t *const *a,
                                        const uint32_t *const *b, const uint32_t *const *c,
                                        [[maybe_unused]] uint32_t *trapsts) {
-  // The inherited OMOD policy is not hardware-qualified for this forced-IEEE instruction.
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT &&
-      (rocjitsu::arith::rdna3_output_modifiers(flags, mode) & RJ_ARITH_ALU_OMOD_MASK)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
-
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
     return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
-  return minmax3_wave64<rocjitsu::arith::Minmax3::Maximum3, true>(flags, exec_mask, mode, d, a, b,
-                                                                  c);
+  return minmax3_wave64<rocjitsu::arith::Minmax3::Maximum3, true>(
+      flags, exec_mask, mode & ~uint64_t(RJ_ARITH_ALU_OMOD_MASK), d, a, b, c);
 }

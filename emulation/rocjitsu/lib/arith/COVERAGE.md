@@ -181,9 +181,9 @@ numeric and propagating binary/ternary selection, including packed FP16 forms. L
 respective numerical and output-control policies, with scalar, AVX2 and AVX-512 paths.
 
 FP-status reporting is not implemented for these CDNA selection entry points, so explicit
-`bit_exact_strict_with_fp_status` stops execution. `bit_exact_strict` also rejects effective OMOD
-scaling on gfx950 propagating FP32 ternary selection. Selected NaN inputs are also rejected for
-gfx1250 packed FP16 MINIMUM3/MAXIMUM3 and gfx1250 packed FP16 MINIMUM/MAXIMUM, pending target
+`bit_exact_strict_with_fp_status` stops execution. gfx950 propagating FP32 ternary selection
+ignores OMOD in every MODE and still applies CLAMP, as MI350X does. Selected NaN inputs are rejected
+for gfx1250 packed FP16 MINIMUM3/MAXIMUM3 and gfx1250 packed FP16 MINIMUM/MAXIMUM, pending target
 qualification. Rejection leaves the destination unchanged.
 
 ## CDNA integer operations
