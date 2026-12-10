@@ -69,6 +69,7 @@ if(NOT TARGET rocm_runtime::runtime_headers)
     )
 endif()
 
+set(RJ_HEADER_DEFINITIONS)
 include(rj_log)
 
 # Install directory variables are used by subdirectories that add install rules.
@@ -247,7 +248,8 @@ if(_rj_sanitizer_count GREATER 0)
             list(APPEND RJ_SANITIZER_COMPILE_OPTIONS /fsanitize=address)
             add_compile_options(${RJ_SANITIZER_COMPILE_OPTIONS})
             # /INCREMENTAL:NO is required when using MSVC ASAN.
-            add_link_options(/INCREMENTAL:NO)
+            list(APPEND RJ_SANITIZER_LINK_OPTIONS /INCREMENTAL:NO)
+            add_link_options(${RJ_SANITIZER_LINK_OPTIONS})
         else()
             message(FATAL_ERROR "Only RJ_ENABLE_ASAN is supported by MSVC.")
         endif()
@@ -380,11 +382,13 @@ set(FLATBUFFERS_BUILD_FLATLIB ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest flatbuffers)
 
 if(NOT ROCJITSU_ENABLE_INTERPOSER)
-    add_compile_definitions(RJ_DISABLE_INTERPOSER)
+    list(APPEND RJ_HEADER_DEFINITIONS RJ_DISABLE_INTERPOSER)
 endif()
 if(NOT RJ_ENABLE_HOST_FAULT_RECOVERY)
-    add_compile_definitions(RJ_DISABLE_HOST_FAULT_RECOVERY)
+    list(APPEND RJ_HEADER_DEFINITIONS RJ_DISABLE_HOST_FAULT_RECOVERY)
 endif()
+
+add_compile_definitions(${RJ_HEADER_DEFINITIONS})
 
 include(rj_flatbuffers)
 
@@ -445,6 +449,9 @@ function(rj_configure_shared_interposer target)
             rocjitsu_kmd
             rocjitsu_vm
             rocjitsu_vm_amdgpu
+            # Keep the CU observer API exported under --exclude-libs,ALL.
+            rocjitsu_cu_objects
+            rocjitsu_cu_execution
             # Host-side plugin loader. The logging/race plugins are no longer
             # linked in statically; they are separate librocjitsu_plugin_<name>.so
             # modules discovered and dlopen()ed at runtime.

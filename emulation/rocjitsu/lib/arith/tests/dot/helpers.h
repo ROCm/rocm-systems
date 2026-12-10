@@ -22,7 +22,6 @@
 #include <vector>
 
 namespace rocjitsu::arith::test {
-
 // Enumerate supported dot modifiers, including combined and DPP cases.
 inline std::vector<uint64_t> dot_instruction_flag_cases(uint32_t modifiers) {
   std::vector<uint64_t> instruction_flag_cases{0};
@@ -127,8 +126,7 @@ int invoke_dot(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_f
   }
 }
 
-// Only loose arithmetic uses the mathematical reference. Exact DOT2 uses its
-// architecture's captured goldens separately, including fallback/compatibility.
+// Only loose arithmetic uses the mathematical reference.
 template <int Lanes, bool Accumulate, bool HasStatus, typename Call, typename Check>
 void check_loose_dot(Call call, const Registers<4, Lanes> &input, Check check, uint32_t modifiers,
                      bool has_exact, uint64_t guest_flags = 0) {
@@ -204,5 +202,4 @@ void check_loose_dot(Call call, const Registers<4, Lanes> &input, Check check, u
     }
   }
 }
-
 } // namespace rocjitsu::arith::test

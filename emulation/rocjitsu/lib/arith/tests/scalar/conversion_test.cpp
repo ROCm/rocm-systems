@@ -194,9 +194,7 @@ TEST(ScalarConversionGfx1250, ArithmeticAndPolicy) {
   for (const auto &test : cases) {
     for (auto semantics : semantics_modes()) {
       uint64_t flags = semantics | RJ_ARITH_FP16_OVFL;
-      if (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY) {
-        flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
-      }
+
       uint32_t d = test.input, status = 0x80000040U;
       bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
                     semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
@@ -224,9 +222,7 @@ TEST(ScalarConversionGfx1250, ArithmeticAndPolicy) {
   for (const auto &test : packed) {
     for (auto semantics : semantics_modes()) {
       uint64_t flags = semantics;
-      if (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY) {
-        flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
-      }
+
       uint32_t d = test.a, status = 0x80000040U;
       bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
                     semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;

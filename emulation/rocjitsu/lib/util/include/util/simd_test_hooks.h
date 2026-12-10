@@ -4,7 +4,7 @@
 #ifndef ROCJITSU_UTIL_SIMD_TEST_HOOKS_H_
 #define ROCJITSU_UTIL_SIMD_TEST_HOOKS_H_
 
-#include "util/simd.h"
+#include "util/simd_control.h"
 
 namespace util {
 

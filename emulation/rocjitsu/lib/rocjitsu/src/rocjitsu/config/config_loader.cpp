@@ -15,15 +15,15 @@
 #include "rocjitsu/vm/virtual_machine.h"
 
 #include "rocjitsu/vm/amdgpu/command_processor.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
+#include "rocjitsu/vm/amdgpu/cu/shader_engine.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/hbm_controller.h"
 #include "rocjitsu/vm/amdgpu/iod.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/memory_side_cache.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
-#include "rocjitsu/vm/amdgpu/shader_engine.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/soc.h"
 
@@ -729,7 +729,7 @@ arithmetic_from_config(const CfgMap &cfg, util::DiagnosticEmitter emit_error) {
       return emit_error.emit() << "Unknown per-CU arithmetic key: " << key;
     }
   }
-  return parse_arithmetic_config(value("arithmetic_semantics", "compatibility"), emit_error,
+  return parse_arithmetic_config(value("arithmetic_semantics", "loose"), emit_error,
                                  "arithmetic_semantics");
 }
 
@@ -1529,7 +1529,7 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
       return util::Result::failure();
     }
     cu_overrides["arithmetic_semantics"] =
-        policy->semantics() ? policy->semantics()->str() : "compatibility";
+        policy->semantics() ? policy->semantics()->str() : "loose";
   }
   if (const auto *setting = fb_config->wait_checking()) {
     const auto mode = parse_wait_checking(setting->string_view());

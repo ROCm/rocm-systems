@@ -235,7 +235,8 @@ rdc_status_t RdcGroupSettingsImpl::rdc_group_field_create(uint32_t num_field_ids
   }
 
   std::lock_guard<std::mutex> guard(field_group_mutex_);
-  if (field_group_.size() >= RDC_MAX_NUM_FIELD_GROUPS) {
+  // The field group of job statistics is RDC's own: it takes none of the user's field groups.
+  if (field_group_.size() - field_group_.count(JOB_FIELD_ID) >= RDC_MAX_NUM_FIELD_GROUPS) {
     return RDC_ST_MAX_LIMIT;
   }
   field_group_.emplace(cur_field_group_id_, finfo);
@@ -247,6 +248,10 @@ rdc_status_t RdcGroupSettingsImpl::rdc_group_field_create(uint32_t num_field_ids
 
 rdc_status_t RdcGroupSettingsImpl::rdc_group_field_add_field(rdc_field_grp_t rdc_field_group_id,
                                                              rdc_field_t field_id) {
+  if (rdc_field_group_id == JOB_FIELD_ID) {
+    RDC_LOG(RDC_INFO, "Cannot change system JOB_FIELD_ID field group");
+    return RDC_ST_BAD_PARAMETER;
+  }
   std::lock_guard<std::mutex> guard(field_group_mutex_);
 
   auto ite = field_group_.find(rdc_field_group_id);

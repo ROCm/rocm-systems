@@ -14,7 +14,6 @@
 #include <stdint.h>
 
 namespace {
-
 // Shift integer words for the selected lanes. Reject invalid controls before changing outputs.
 template <int Bits, rocjitsu::arith::Shift Op>
 int shift(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
@@ -125,7 +124,6 @@ int shift_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *co
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Shift B left by A for selected lanes.
@@ -133,7 +131,6 @@ int shift_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *co
 int rj_arith_v_lshlrev_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -145,7 +142,6 @@ int rj_arith_v_lshlrev_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode
 int rj_arith_v_lshrrev_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -157,7 +153,6 @@ int rj_arith_v_lshrrev_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode
 int rj_arith_v_ashrrev_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -169,7 +164,6 @@ int rj_arith_v_ashrrev_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode
 int rj_arith_v_lshlrev_b64_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -184,7 +178,6 @@ int rj_arith_v_lshlrev_b64_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode
 int rj_arith_v_lshrrev_b64_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -199,7 +192,6 @@ int rj_arith_v_lshrrev_b64_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode
 int rj_arith_v_ashrrev_i64_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -214,7 +206,6 @@ int rj_arith_v_ashrrev_i64_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode
 int rj_arith_v_lshlrev_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -226,7 +217,6 @@ int rj_arith_v_lshlrev_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode
 int rj_arith_v_lshrrev_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -238,7 +228,6 @@ int rj_arith_v_lshrrev_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode
 int rj_arith_v_ashrrev_i32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -250,7 +239,6 @@ int rj_arith_v_ashrrev_i32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode
 int rj_arith_v_lshlrev_b64_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -265,7 +253,6 @@ int rj_arith_v_lshlrev_b64_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode
 int rj_arith_v_lshrrev_b64_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -280,7 +267,6 @@ int rj_arith_v_lshrrev_b64_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode
 int rj_arith_v_ashrrev_i64_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

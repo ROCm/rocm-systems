@@ -17,7 +17,9 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "../common/LogCapture.hpp"
@@ -29,6 +31,7 @@
 #include "fakes/nccl_fakes.h"  // g_loadParam, used by param_redirect.h
 #include "fakes/nccl_stubs.h"
 #include "fakes/rccl_wrap_fakes.h"
+#include "fakes/rma_fakes.h"
 
 #include "fakes/param_redirect.h"
 #include "fakes/nvtx_redirect.h"
@@ -514,6 +517,8 @@ TEST_F(CeInitMicrotest, StaleSignalBuffer_ClearsIt) {
 }
 
 constexpr size_t kMiB = 1024 * 1024;
+constexpr size_t kSmall = 64 * 1024;  // below the 4 MiB gate the hierarchical direct paths used to apply
+constexpr int kProvisionedCtx = 4;    // NCCL_NUM_RMA_INT_CTX_DEFAULT, defined in rma_proxy.cc
 constexpr uintptr_t kSendBase = 0x100000000000;
 constexpr uintptr_t kRecvBase = 0x200000000000;
 constexpr uintptr_t kPeerWindowBase = 0x300000000000;
@@ -598,10 +603,28 @@ struct RankRun {
 
 constexpr uintptr_t kCopyStreamBase = 0x6000;
 
+// g_devrGetLsaRankPtr: LSA rank r's window starts at kPeerWindowBase + r * kPeerWindowStride.
+ncclResult_t PeerWindowPtr(ncclComm* comm, ncclDevrWindow*, size_t offset, int lsaRank, void** outPtr) {
+  if (lsaRank < 0 || lsaRank >= comm->devrState.lsaTeamSize) {
+    return ncclInvalidArgument;
+  }
+  *outPtr = reinterpret_cast<void*>(kPeerWindowBase + lsaRank * kPeerWindowStride + offset);
+  return ncclSuccess;
+}
+
+void ResetCeCollFakes() {
+  ResetHipFakes();
+  ResetDevRuntimeFakes();
+  ResetNcclFakes();
+  ResetNcclStubs();
+  ResetEnvFakes();
+  ResetRmaFakes();
+}
+
 class CeAlltoAllvSyncMicrotest : public ::testing::TestWithParam<LaunchPath> {
  protected:
   void SetUp() override {
-    ResetAllFakes();
+    ResetCeCollFakes();
 #ifndef CE_BATCH_ASYNC_SUPPORTED
     if (GetParam() == LaunchPath::kBatchAsync) {
       GTEST_SKIP() << "hip_runtime_api.h has no hipMemcpyBatchAsync, so ce_coll.cc builds without the batch path";
@@ -636,13 +659,7 @@ class CeAlltoAllvSyncMicrotest : public ::testing::TestWithParam<LaunchPath> {
 #endif
     g_hipEventRecord = [](hipEvent_t, hipStream_t) { return hipSuccess; };
     g_hipStreamWaitEvent = [](hipStream_t, hipEvent_t, unsigned int) { return hipSuccess; };
-    g_devrGetLsaRankPtr = [](ncclComm* comm, ncclDevrWindow*, size_t offset, int lsaRank, void** outPtr) {
-      if (lsaRank < 0 || lsaRank >= comm->devrState.lsaTeamSize) {
-        return ncclInvalidArgument;
-      }
-      *outPtr = reinterpret_cast<void*>(kPeerWindowBase + lsaRank * kPeerWindowStride + offset);
-      return ncclSuccess;
-    };
+    g_devrGetLsaRankPtr = PeerWindowPtr;
     const bool batchAsync = GetParam() == LaunchPath::kBatchAsync;
     g_loadParam = [batchAsync](const char* env, int64_t deftVal) -> int64_t {
       if (std::strcmp(env, "RCCL_CE_BATCH_ASYNC_ENABLE") == 0) {
@@ -655,15 +672,7 @@ class CeAlltoAllvSyncMicrotest : public ::testing::TestWithParam<LaunchPath> {
     }
   }
 
-  void TearDown() override { ResetAllFakes(); }
-
-  static void ResetAllFakes() {
-    ResetHipFakes();
-    ResetDevRuntimeFakes();
-    ResetNcclFakes();
-    ResetNcclStubs();
-    ResetEnvFakes();
-  }
+  void TearDown() override { ResetCeCollFakes(); }
 
   void RecordCopy(void* dst, size_t bytes) {
     ++current_.copies;
@@ -1007,6 +1016,715 @@ INSTANTIATE_TEST_SUITE_P(LaunchPaths, CeAlltoAllvSyncMicrotest,
                          ::testing::Values(LaunchPath::kSingleStream, LaunchPath::kMultiStream, LaunchPath::kBatchAsync,
                                            LaunchPath::kLegacyNullStream, LaunchPath::kGraphCapture),
                          LaunchPathName);
+
+// Hierarchical CE rail context helpers: peer cap, opt-in size gate, A2A chunk spread, ring capture and 4 MiB guards.
+class HierCollMultiCtxMicrotest : public ::testing::Test {
+ protected:
+  ncclRmaProxyState state_{};
+  std::function<int64_t(const char*, int64_t)> param_ = ParamOverride({});
+  ScopedHook<int64_t(const char*, int64_t)> params_{
+      g_loadParam, [this](const char* env, int64_t deftVal) { return param_(env, deftVal); }};
+
+  void SetUp() override { state_.numIntCtx = kProvisionedCtx; }
+};
+
+TEST_F(HierCollMultiCtxMicrotest, NumCtx_SmallTransferUsesOneContextPerRailPeerUpToProvisioned) {
+  EXPECT_EQ(3, ncclHierCollNumCtx(&state_, kSmall, /*nPeers=*/3));  // 4-node AllGather
+  EXPECT_EQ(kProvisionedCtx, ncclHierCollNumCtx(&state_, kSmall, /*nPeers=*/12));  // 4x4 AlltoAll
+  EXPECT_EQ(1, ncclHierCollNumCtx(&state_, kSmall, /*nPeers=*/1));
+  // NCCL_RMA_MULTI_CTX_THRESHOLD stays available as an opt-in gate.
+  param_ = ParamOverride({{"RMA_MULTI_CTX_THRESHOLD", kMiB}});
+  EXPECT_EQ(1, ncclHierCollNumCtx(&state_, kSmall, /*nPeers=*/12));
+  EXPECT_EQ(kProvisionedCtx, ncclHierCollNumCtx(&state_, kMiB, /*nPeers=*/12)) << "a transfer at the gate spreads";
+  param_ = ParamOverride({{"HIER_CE_COLL_NUM_CTX", 2}});
+  EXPECT_EQ(2, ncclHierCollNumCtx(&state_, kSmall, /*nPeers=*/1)) << "an explicit count wins over the peer cap";
+}
+
+TEST_F(HierCollMultiCtxMicrotest, A2aChunkCtx_ChunksOfOnePeerLandOnDistinctContexts) {
+  const int kPeerBase = 8;
+  for (int peer : {1, 6}) {
+    std::vector<int> ctxUse(kProvisionedCtx, 0);
+    for (int c = kPeerBase; c < kPeerBase + kProvisionedCtx; ++c) {
+      ++ctxUse[ncclHierCollA2aChunkCtx(/*myRank=*/0, peer, c, kPeerBase, kProvisionedCtx)];
+    }
+    EXPECT_EQ(std::vector<int>(kProvisionedCtx, 1), ctxUse) << "peer " << peer;
+  }
+}
+
+TEST_F(HierCollMultiCtxMicrotest, RingNumCtx_KeepsOneContextUnderCaptureAndBelowFourMiB) {
+  const size_t kGate = 4 * kMiB;
+  EXPECT_EQ(1, ncclHierCollRingNumCtx(&state_, kSmall, /*persistent=*/false));
+  EXPECT_EQ(1, ncclHierCollRingNumCtx(&state_, kGate - 1, /*persistent=*/false));
+  EXPECT_EQ(kProvisionedCtx, ncclHierCollRingNumCtx(&state_, kGate, /*persistent=*/false));
+  EXPECT_EQ(1, ncclHierCollRingNumCtx(&state_, 64 * kMiB, /*persistent=*/true));
+  param_ = ParamOverride({{"RMA_MULTI_CTX_THRESHOLD", kMiB}});
+  EXPECT_EQ(kProvisionedCtx, ncclHierCollRingNumCtx(&state_, 2 * kMiB, /*persistent=*/false))
+      << "an opt-in threshold replaces the 4 MiB default";
+  param_ = ParamOverride({{"HIER_CE_COLL_NUM_CTX", 2}});
+  EXPECT_EQ(2, ncclHierCollRingNumCtx(&state_, kSmall, /*persistent=*/true))
+      << "an explicit count wins over both guards";
+}
+
+// Hierarchical CE AllGather (Direct, Ring), AlltoAll and AlltoAllv launched on every rank of a simulated comm.
+class HierCollLaunchMicrotest : public ::testing::Test {
+ protected:
+  using MemOp = RmaProxyLaunchLog::MemOp;
+  using WaitOp = std::pair<MemOp, int>;  // (memop, wait id)
+  static constexpr int kUserCtx = 1;     // internal contexts follow the user-addressable ones
+
+  struct Put {
+    int ctx;
+    int peer;
+    size_t bytes;
+    int signalIdx;
+  };
+  struct Wait {
+    int ctx;
+    std::vector<int> peers;
+    std::vector<int> signals;
+    std::vector<int> signalIdxs;
+  };
+  // One rank's data rail: rail-sync traffic dropped, contexts counted from the first internal one.
+  struct RankRail {
+    std::vector<Put> puts;  // signalling puts only
+    std::vector<Wait> waits;
+    std::vector<WaitOp> waitMemOps;  // in issue order
+  };
+  using CtxCounts = std::map<std::tuple<int, int, int, int>, int>;  // (sender, receiver, context, signal) -> chunks
+
+  void SetUp() override {
+    ResetCeCollFakes();
+    for (ncclRmaProxyCtx& ctx : ctxs_) {
+      ctxPtrs_.push_back(&ctx);
+    }
+    g_cuStreamBatchMemOp = [this](hipStream_t, unsigned int numOps, hipStreamBatchMemOpParams* params) {
+      for (unsigned int i = 0; i < numOps; ++i) {
+        const bool wait = params[i].operation == hipStreamMemOpWaitValue64;
+        const uint64_t address =
+            reinterpret_cast<uint64_t>(wait ? params[i].waitValue.address : params[i].writeValue.address);
+        if (RmaProxyLaunchLog::IsTag(address)) {
+          issued_.push_back(address);
+        } else {
+          ADD_FAILURE() << "memop " << i << " of a batch was not written by an rma_proxy_launch.cc filler";
+        }
+      }
+      return ncclSuccess;
+    };
+    g_hipStreamBatchMemOp = [](hipStream_t, unsigned int, hipStreamBatchMemOpParams*, unsigned int) {
+      return hipSuccess;
+    };
+    g_hipMemcpyAsync = [](void*, const void*, size_t, hipMemcpyKind, hipStream_t) { return hipSuccess; };
+    g_hipEventRecord = [](hipEvent_t, hipStream_t) { return hipSuccess; };
+    g_hipStreamWaitEvent = [](hipStream_t, hipEvent_t, unsigned int) { return hipSuccess; };
+    g_devrGetLsaRankPtr = PeerWindowPtr;
+    g_loadParam = [this](const char* env, int64_t deftVal) { return param_(env, deftVal); };
+  }
+
+  void TearDown() override { ResetCeCollFakes(); }
+
+  // Launches func on every rank in turn. bytes is per rank for AllGather, per peer for AlltoAll; AlltoAllv uses sizes_.
+  std::vector<RankRail> Run(ncclFunc_t func, int nNodes, int localRanks, size_t bytes, bool persistent) {
+    const int nRanks = nNodes * localRanks;
+    std::vector<std::vector<int>> nodeMembers(nNodes, std::vector<int>(localRanks));
+    std::vector<ncclNodeRanks> nodeRanks(nNodes);
+    for (int n = 0; n < nNodes; ++n) {
+      for (int l = 0; l < localRanks; ++l) {
+        nodeMembers[n][l] = n * localRanks + l;
+      }
+      nodeRanks[n].localRanks = localRanks;
+      nodeRanks[n].localRankToRank = nodeMembers[n].data();
+    }
+    std::vector<uint32_t> syncFlags(2 * nRanks, 0);
+    ncclDevrWindow syncWin = {};
+    syncWin.userPtr = syncFlags.data();
+    ncclDevrWindow sendWin = {};
+    sendWin.userPtr = reinterpret_cast<void*>(kSendBase);
+    ncclDevrWindow recvWin = {};
+    recvWin.userPtr = reinterpret_cast<void*>(kRecvBase);
+
+    std::vector<RankRail> rails;
+    for (int rank = 0; rank < nRanks; ++rank) {
+      auto comm = std::make_unique<ncclComm>();
+      comm->rank = rank;
+      comm->nRanks = nRanks;
+      comm->node = rank / localRanks;
+      comm->nNodes = nNodes;
+      comm->localRank = rank % localRanks;
+      comm->localRanks = localRanks;
+      comm->nodeRanks = nodeRanks.data();
+      comm->devrState.lsaTeamSize = localRanks;
+      comm->devrState.lsaTeamSelf = comm->localRank;
+      comm->devrState.lsaTeamRankList = nodeMembers[comm->node].data();
+      comm->symkState.hasLsaMultimem = false;
+      comm->planner.capturingGraph.graphId = persistent ? kCaptureGraphId : ULLONG_MAX;
+      comm->ceColl.baseUCSymReadyPtr = reinterpret_cast<uint8_t*>(syncFlags.data());
+      comm->ceColl.baseUCSymComplPtr = reinterpret_cast<uint8_t*>(syncFlags.data() + nRanks);
+      comm->ceColl.ceSyncWin = &syncWin;
+      comm->config.numRmaCtx = kUserCtx;
+      comm->rmaState.rmaProxyState.numIntCtx = kProvisionedCtx;
+      comm->rmaState.rmaProxyState.rmaProxyCtxs = ctxPtrs_.data();
+
+      ncclCeCollArgs args = {};
+      args.func = func;
+      args.nElts = bytes;
+      args.eltSize = 1;
+      args.sendBuff = reinterpret_cast<uint8_t*>(kSendBase);
+      args.recvBuff = reinterpret_cast<uint8_t*>(kRecvBase);
+      args.sendWin = &sendWin;
+      args.recvWin = &recvWin;
+      args.sizes = sizes_.empty() ? nullptr : sizes_.data();
+      auto plan = std::make_unique<ncclKernelPlan>();
+      plan->persistent = persistent;
+      plan->ceCollArgs = &args;
+
+      RmaProxyLaunchLog log;
+      g_rmaProxyLaunchLog = &log;
+      issued_.clear();
+      const hipStream_t stream = reinterpret_cast<hipStream_t>(0x5717);
+      const ncclResult_t result = func == ncclFuncAllGather  ? ncclHierCeAllGather(comm.get(), plan.get(), stream)
+                                  : func == ncclFuncAlltoAll ? ncclHierCeAlltoAll(comm.get(), plan.get(), stream)
+                                                             : ncclHierCeAlltoAllv(comm.get(), plan.get(), stream);
+      g_rmaProxyLaunchLog = nullptr;
+      EXPECT_EQ(ncclSuccess, result) << "rank " << rank;
+      EXPECT_EQ(0, log.ctxMismatches) << "rank " << rank << ": a descriptor used off the context it was built on";
+      rails.push_back(DataRail(log, nNodes - 1));
+    }
+    return rails;
+  }
+
+  // Drops the rail sync, which builds the first wait (one signal per remote node on the first internal context).
+  RankRail DataRail(const RmaProxyLaunchLog& log, int nRemoteNodes) {
+    RankRail rail;
+    for (const RmaProxyLaunchLog::Put& put : log.puts) {
+      if (put.bytes > 0 && put.signalMode == NCCL_SIGNAL) {
+        rail.puts.push_back({CtxIndex(put.ctx), put.peer, put.bytes, put.signalIdx});
+      }
+    }
+    if (log.waits.empty() || CtxIndex(log.waits[0].ctx) != 0 ||
+        log.waits[0].signals != std::vector<int>(nRemoteNodes, 1)) {
+      ADD_FAILURE() << "the first wait is not the rail sync";
+      return rail;
+    }
+    for (size_t w = 1; w < log.waits.size(); ++w) {
+      const RmaProxyLaunchLog::Wait& wait = log.waits[w];
+      rail.waits.push_back({CtxIndex(wait.ctx), wait.peers, wait.signals, wait.signalIdxs});
+    }
+    for (uint64_t tag : issued_) {
+      const MemOp op = RmaProxyLaunchLog::Op(tag);
+      const int id = RmaProxyLaunchLog::Id(tag);
+      if ((op == MemOp::kWaitStart || op == MemOp::kWaitDone || op == MemOp::kWaitReset) && id > 0) {
+        rail.waitMemOps.push_back({op, id});
+      }
+    }
+    return rail;
+  }
+
+  int CtxIndex(const ncclRmaProxyCtx* ctx) const { return static_cast<int>(ctx - ctxs_.data()) - kUserCtx; }
+
+  static CtxCounts PutCounts(const std::vector<RankRail>& rails) {
+    CtxCounts counts;
+    for (int sender = 0; sender < static_cast<int>(rails.size()); ++sender) {
+      for (const Put& put : rails[sender].puts) {
+        ++counts[{sender, put.peer, put.ctx, put.signalIdx}];
+      }
+    }
+    return counts;
+  }
+
+  static CtxCounts WaitCounts(const std::vector<RankRail>& rails) {
+    CtxCounts counts;
+    for (int receiver = 0; receiver < static_cast<int>(rails.size()); ++receiver) {
+      for (const Wait& wait : rails[receiver].waits) {
+        for (size_t i = 0; i < wait.peers.size(); ++i) {
+          counts[{wait.peers[i], receiver, wait.ctx, wait.signalIdxs[i]}] += wait.signals[i];
+        }
+      }
+    }
+    return counts;
+  }
+
+  static std::set<int> PutContexts(const RankRail& rail) {
+    std::set<int> contexts;
+    for (const Put& put : rail.puts) {
+      contexts.insert(put.ctx);
+    }
+    return contexts;
+  }
+
+  static std::set<int> AllContexts(int numCtx) {
+    std::set<int> contexts;
+    for (int k = 0; k < numCtx; ++k) {
+      contexts.insert(k);
+    }
+    return contexts;
+  }
+
+  // Per round: every wait's start (persistent only), then each wait's own dones in build order. Data waits are id 1+.
+  static void ExpectWaitMemOps(const RankRail& rail, bool persistent, int rounds = 1) {
+    const int nWaits = static_cast<int>(rail.waits.size());
+    const int perRound = nWaits / rounds;
+    std::vector<WaitOp> expected;
+    for (int first = 1; perRound > 0 && first <= nWaits; first += perRound) {
+      for (int id = first; persistent && id < first + perRound; ++id) {
+        expected.push_back({MemOp::kWaitStart, id});
+      }
+      for (int id = first; id < first + perRound; ++id) {
+        if (persistent) {
+          expected.insert(expected.end(), {{MemOp::kWaitDone, id}, {MemOp::kWaitReset, id}});
+        } else {
+          expected.insert(expected.end(), rail.waits[id - 1].peers.size(), {MemOp::kWaitDone, id});
+        }
+      }
+    }
+    EXPECT_EQ(expected, rail.waitMemOps);
+  }
+
+  std::function<int64_t(const char*, int64_t)> param_ = ParamOverride({});
+  std::vector<size_t> sizes_;  // gathered AlltoAllv size matrix
+  std::vector<ncclRmaProxyCtx> ctxs_ = std::vector<ncclRmaProxyCtx>(kUserCtx + kProvisionedCtx);
+  std::vector<void*> ctxPtrs_;
+  std::vector<uint64_t> issued_;  // RmaProxyLaunchLog tags passed to ncclCuStreamBatchMemOp, in order
+};
+
+TEST_F(HierCollLaunchMicrotest, AlltoAll_SmallTransfer_EveryReceiverWaitsOnTheContextsItsSendersPutOn) {
+  // 2x4: rank 0 sends to 5 in send slot 1, 5 waits for 0 in slot 0. 3x3: 3 local ranks per 4 contexts break slot keys.
+  for (const auto& [nodes, localRanks] : {std::pair{2, 4}, std::pair{3, 3}}) {
+    SCOPED_TRACE(std::to_string(nodes) + " nodes x " + std::to_string(localRanks));
+    const std::vector<RankRail> rails = Run(ncclFuncAlltoAll, nodes, localRanks, kSmall, /*persistent=*/false);
+
+    EXPECT_EQ(PutCounts(rails), WaitCounts(rails));
+    for (size_t rank = 0; rank < rails.size(); ++rank) {
+      SCOPED_TRACE("rank " + std::to_string(rank));
+      ASSERT_EQ(static_cast<size_t>((nodes - 1) * localRanks), rails[rank].puts.size())
+          << "one full-width put per remote peer";
+      for (const Put& put : rails[rank].puts) {
+        EXPECT_EQ(kSmall, put.bytes);
+      }
+      EXPECT_EQ(AllContexts(kProvisionedCtx), PutContexts(rails[rank]));
+      ExpectWaitMemOps(rails[rank], /*persistent=*/false);
+    }
+  }
+}
+
+TEST_F(HierCollLaunchMicrotest, AlltoAll_FourChunkPeers_EachPeersChunksSpreadAcrossEveryContext) {
+  const std::vector<RankRail> rails =
+      Run(ncclFuncAlltoAll, /*nNodes=*/2, /*localRanks=*/4, 4 * HIER_COLL_MAX_CHUNK_SIZE, /*persistent=*/false);
+
+  EXPECT_EQ(PutCounts(rails), WaitCounts(rails));
+  for (size_t rank = 0; rank < rails.size(); ++rank) {
+    std::map<int, std::set<int>> peerContexts;
+    for (const Put& put : rails[rank].puts) {
+      EXPECT_EQ(HIER_COLL_MAX_CHUNK_SIZE, put.bytes) << "rank " << rank;
+      peerContexts[put.peer].insert(put.ctx);
+    }
+    ASSERT_EQ(4u, peerContexts.size()) << "rank " << rank;
+    for (const auto& [peer, contexts] : peerContexts) {
+      EXPECT_EQ(AllContexts(kProvisionedCtx), contexts) << "rank " << rank << " peer " << peer;
+    }
+  }
+}
+
+TEST_F(HierCollLaunchMicrotest, AlltoAll_Persistent_KeepsEveryContextAndStartsEveryWaitBeforeTheFirstDone) {
+  const std::vector<RankRail> rails =
+      Run(ncclFuncAlltoAll, /*nNodes=*/2, /*localRanks=*/4, kSmall, /*persistent=*/true);
+
+  EXPECT_EQ(PutCounts(rails), WaitCounts(rails));
+  for (size_t rank = 0; rank < rails.size(); ++rank) {
+    SCOPED_TRACE("rank " + std::to_string(rank));
+    EXPECT_EQ(AllContexts(kProvisionedCtx), PutContexts(rails[rank]));
+    EXPECT_EQ(static_cast<size_t>(kProvisionedCtx), rails[rank].waits.size());
+    ExpectWaitMemOps(rails[rank], /*persistent=*/true);
+  }
+}
+
+TEST_F(HierCollLaunchMicrotest, AlltoAllv_SparseRows_EveryRankKeepsTheGatheredContextCountAndFullWidth) {
+  const int kNodes = 3;
+  const int kLocalRanks = 3;
+  const int kRanks = kNodes * kLocalRanks;
+  // Only rank 0's row reaches the opt-in gate, so per-row context counts would differ. Each row skips one remote peer.
+  SizeMatrix send(kRanks, std::vector<size_t>(kRanks));
+  for (int src = 0; src < kRanks; ++src) {
+    for (int dst = 0; dst < kRanks; ++dst) {
+      send[src][dst] = dst == (src + 4) % kRanks ? 0 : (src == 0 ? kSmall : kSmall / 4);
+    }
+  }
+  sizes_ = GatherSizes(send);
+  param_ = ParamOverride({{"RMA_MULTI_CTX_THRESHOLD", kSmall / 2}});
+
+  const std::vector<RankRail> rails = Run(ncclFuncAlltoAllv, kNodes, kLocalRanks, 0, /*persistent=*/false);
+
+  EXPECT_EQ(PutCounts(rails), WaitCounts(rails));
+  std::set<int> contexts;
+  for (int rank = 0; rank < kRanks; ++rank) {
+    SCOPED_TRACE("rank " + std::to_string(rank));
+    std::map<int, size_t> expected;
+    for (int peer = 0; peer < kRanks; ++peer) {
+      if (peer / kLocalRanks != rank / kLocalRanks && send[rank][peer] > 0) {
+        expected[peer] = send[rank][peer];
+      }
+    }
+    std::map<int, size_t> sent;
+    for (const Put& put : rails[rank].puts) {
+      sent[put.peer] = put.bytes;
+      contexts.insert(put.ctx);
+    }
+    EXPECT_EQ(expected.size(), rails[rank].puts.size()) << "one full-width put per remote peer";
+    EXPECT_EQ(expected, sent);
+    ExpectWaitMemOps(rails[rank], /*persistent=*/false);
+  }
+  EXPECT_EQ(AllContexts(kProvisionedCtx), contexts) << "capped at the remote rank count, not the node count";
+}
+
+TEST_F(HierCollLaunchMicrotest, AlltoAllv_FourChunkPeers_EachPeersChunksSpreadAcrossEveryContext) {
+  const int kNodes = 2;
+  const int kLocalRanks = 4;
+  const int kRanks = kNodes * kLocalRanks;
+  // Fake windows: only addresses are logged, so no peer buffer of this size is allocated.
+  sizes_ = GatherSizes(SizeMatrix(kRanks, std::vector<size_t>(kRanks, 4 * HIER_COLL_MAX_CHUNK_SIZE)));
+
+  const std::vector<RankRail> rails = Run(ncclFuncAlltoAllv, kNodes, kLocalRanks, 0, /*persistent=*/false);
+
+  EXPECT_EQ(PutCounts(rails), WaitCounts(rails));
+  for (int rank = 0; rank < kRanks; ++rank) {
+    SCOPED_TRACE("rank " + std::to_string(rank));
+    std::map<int, std::set<int>> peerContexts;
+    for (const Put& put : rails[rank].puts) {
+      EXPECT_EQ(HIER_COLL_MAX_CHUNK_SIZE, put.bytes);
+      peerContexts[put.peer].insert(put.ctx);
+    }
+    EXPECT_EQ(static_cast<size_t>(4 * kLocalRanks), rails[rank].puts.size()) << "four chunks per remote peer";
+    ASSERT_EQ(static_cast<size_t>(kLocalRanks), peerContexts.size());
+    for (const auto& [peer, contexts] : peerContexts) {
+      EXPECT_EQ(AllContexts(kProvisionedCtx), contexts) << "peer " << peer;
+    }
+    ExpectWaitMemOps(rails[rank], /*persistent=*/false);
+  }
+}
+
+TEST_F(HierCollLaunchMicrotest, AlltoAllv_Persistent_KeepsOneContextAndStartsTheWaitBeforeItsDone) {
+  const int kNodes = 2;
+  const int kLocalRanks = 4;  // four remote peers would spread over every context without the capture gate
+  const int kRanks = kNodes * kLocalRanks;
+  sizes_ = GatherSizes(SizeMatrix(kRanks, std::vector<size_t>(kRanks, kSmall)));
+
+  const std::vector<RankRail> rails = Run(ncclFuncAlltoAllv, kNodes, kLocalRanks, 0, /*persistent=*/true);
+
+  EXPECT_EQ(PutCounts(rails), WaitCounts(rails));
+  for (int rank = 0; rank < kRanks; ++rank) {
+    SCOPED_TRACE("rank " + std::to_string(rank));
+    EXPECT_EQ(static_cast<size_t>(kLocalRanks), rails[rank].puts.size()) << "one full-width put per remote peer";
+    // One context pins the capture gate in ce_coll.cc (its "waits serially" note is stale); lifting it updates this.
+    EXPECT_EQ(std::set<int>{0}, PutContexts(rails[rank]));
+    EXPECT_EQ(1u, rails[rank].waits.size());
+    ExpectWaitMemOps(rails[rank], /*persistent=*/true);
+  }
+}
+
+TEST_F(HierCollLaunchMicrotest, AllGather_FiveNodes_RailPeersSpreadAcrossContextsAndEveryReceiverWaitsOnThem) {
+  const int kNodes = 5;
+
+  const std::vector<RankRail> rails = Run(ncclFuncAllGather, kNodes, /*localRanks=*/2, kSmall, /*persistent=*/false);
+
+  EXPECT_EQ(PutCounts(rails), WaitCounts(rails));
+  for (size_t rank = 0; rank < rails.size(); ++rank) {
+    SCOPED_TRACE("rank " + std::to_string(rank));
+    ASSERT_EQ(static_cast<size_t>(kNodes - 1), rails[rank].puts.size()) << "one full-width put per rail peer";
+    for (const Put& put : rails[rank].puts) {
+      EXPECT_EQ(kSmall, put.bytes);
+    }
+    EXPECT_EQ(AllContexts(kProvisionedCtx), PutContexts(rails[rank]));
+    ExpectWaitMemOps(rails[rank], /*persistent=*/false);
+  }
+}
+
+TEST_F(HierCollLaunchMicrotest, AllGather_TwoNodes_OneRailPeerKeepsItsChunksOnOneContext) {
+  const std::vector<RankRail> rails =
+      Run(ncclFuncAllGather, /*nNodes=*/2, /*localRanks=*/2, 4 * HIER_COLL_MAX_CHUNK_SIZE, /*persistent=*/false);
+
+  EXPECT_EQ(PutCounts(rails), WaitCounts(rails));
+  for (size_t rank = 0; rank < rails.size(); ++rank) {
+    EXPECT_EQ(4u, rails[rank].puts.size()) << "rank " << rank;
+    EXPECT_EQ(std::set<int>{0}, PutContexts(rails[rank])) << "rank " << rank;
+  }
+}
+
+TEST_F(HierCollLaunchMicrotest, AllGather_Persistent_KeepsEveryContextAndStartsEveryWaitBeforeTheFirstDone) {
+  const int kNodes = 5;
+
+  const std::vector<RankRail> rails = Run(ncclFuncAllGather, kNodes, /*localRanks=*/2, kSmall, /*persistent=*/true);
+
+  EXPECT_EQ(PutCounts(rails), WaitCounts(rails));
+  for (size_t rank = 0; rank < rails.size(); ++rank) {
+    SCOPED_TRACE("rank " + std::to_string(rank));
+    EXPECT_EQ(AllContexts(kProvisionedCtx), PutContexts(rails[rank]));
+    EXPECT_EQ(static_cast<size_t>(kNodes - 1), rails[rank].waits.size()) << "one wait per chunk";
+    ExpectWaitMemOps(rails[rank], /*persistent=*/true);
+  }
+}
+
+TEST_F(HierCollLaunchMicrotest, AllGatherRing_FourMiBPerRank_SpreadsUnlessPersistentAndStartsEveryRoundsWaitsFirst) {
+  const int kNodes = 3;  // two ring rounds
+  param_ = ParamOverride({{"HIER_CE_COLL_AG_RAIL_RING_ENABLE", 1}});
+
+  for (bool persistent : {false, true}) {
+    SCOPED_TRACE(persistent ? "persistent" : "non-persistent");
+    const std::vector<RankRail> rails = Run(ncclFuncAllGather, kNodes, /*localRanks=*/2, 4 * kMiB, persistent);
+
+    EXPECT_EQ(PutCounts(rails), WaitCounts(rails));
+    for (size_t rank = 0; rank < rails.size(); ++rank) {
+      SCOPED_TRACE("rank " + std::to_string(rank));
+      if (persistent) {
+        EXPECT_EQ(std::set<int>{0}, PutContexts(rails[rank])) << "the ring keeps one context under capture";
+      } else {
+        EXPECT_LT(1u, PutContexts(rails[rank]).size()) << "4 MiB per rank is the ring's multi-context gate";
+      }
+      ExpectWaitMemOps(rails[rank], persistent, /*rounds=*/kNodes - 1);
+    }
+  }
+}
+
+// 16 copies at intraBatchSyncFreq 2 form 8 rounds: 7 syncs between rounds, plus 1 under capture to keep the count even.
+constexpr int kSyncedOps = 16;
+constexpr uint32_t kSyncFreq = 2;
+constexpr int kSyncRounds = kSyncedOps / kSyncFreq;
+
+// Captured CE copies batch only with NCCL_CE_BATCH_CAPTURE_ENABLE and a capture-capable driver; else per-op copies.
+class CeBatchCaptureMicrotest : public CeCollDoneEventMicrotest {
+ protected:
+  static constexpr int kMaxOps = 16;
+  static constexpr int kDefaultOps = 3;
+  static_assert(kSyncedOps <= kMaxOps, "the synced launches use more copies than the fixture holds");
+
+  // Every hipMemcpyBatchAsync call in order: its copy count, then the destination and size of each copy.
+  struct BatchCopies {
+    std::vector<size_t> counts;
+    std::vector<void*> dsts;
+    std::vector<size_t> sizes;
+  };
+
+  uint8_t src_[kMaxOps] = {};
+  uint8_t dst_[kMaxOps] = {};
+  void* srcs_[kMaxOps] = {};
+  void* dsts_[kMaxOps] = {};
+  size_t sizes_[kMaxOps] = {};
+  hipStream_t stream_ = launchStream_;  // nullptr is the legacy null stream
+  int64_t captureEnable_ = -1;          // -1 leaves the param at its default
+  int64_t batchAsyncEnable_ = 1;
+  bool toggleBefore_ = false;
+  BatchCopies batches_;
+#ifdef CE_BATCH_ASYNC_SUPPORTED
+  hipMemcpyAttributes attrs_[1] = {};
+  size_t attrIdxs_[1] = {};
+  ScopedHook<hipError_t(void**, void**, size_t*, size_t, hipMemcpyAttributes*, size_t*, size_t, size_t*, hipStream_t)>
+      batchHook_{g_hipMemcpyBatchAsync, [this](void** dsts, void**, size_t* sizes, size_t count, hipMemcpyAttributes*,
+                                               size_t*, size_t, size_t*, hipStream_t) {
+        batches_.counts.push_back(count);
+        for (size_t i = 0; i < count; ++i) {
+          batches_.dsts.push_back(dsts[i]);
+          batches_.sizes.push_back(sizes[i]);
+        }
+        return hipSuccess;
+      }};
+#endif
+  ScopedHook<int64_t(const char*, int64_t)> paramHook_{g_loadParam, [this](const char* env, int64_t deft) -> int64_t {
+    if (std::strcmp(env, "RCCL_CE_BATCH_ASYNC_ENABLE") == 0) {
+      return batchAsyncEnable_;
+    }
+    if (captureEnable_ >= 0 && std::strcmp(env, "CE_BATCH_CAPTURE_ENABLE") == 0) {
+      return captureEnable_;
+    }
+    return deft;
+  }};
+
+  void SetUp() override {
+    CeCollDoneEventMicrotest::SetUp();
+    for (int i = 0; i < kMaxOps; ++i) {
+      srcs_[i] = &src_[i];
+      dsts_[i] = &dst_[i];
+      sizes_[i] = 1;
+    }
+    toggleBefore_ = comm_->ceColl.useCompletePtr;
+  }
+  void TearDown() override {
+    ncclCudaDriverVersionCache = kDefaultCudaDriverVersion;
+    CeCollDoneEventMicrotest::TearDown();
+  }
+
+  ncclResult_t LaunchOps(bool capturing, int driverVersion, int numOps = kDefaultOps, bool intraBatchSync = false) {
+    comm_->planner.capturingGraph.graphId = capturing ? kCaptureGraphId : ULLONG_MAX;
+    ncclCudaDriverVersionCache = driverVersion;
+    ncclCeBatchOpsParams params = {};
+    params.srcs = srcs_;
+    params.dsts = dsts_;
+    params.sizes = sizes_;
+    params.numOps = numOps;
+    params.intraBatchSync = intraBatchSync;
+#ifdef CE_BATCH_ASYNC_SUPPORTED
+    params.attrs = attrs_;
+    params.attrIdxs = attrIdxs_;
+#endif
+    std::string log;
+    return Run([&]() { return ncclCeLaunchBatchOps(comm_.get(), &params, stream_, &args_); }, &log);
+  }
+  ncclResult_t LaunchSyncedOps(bool capturing, int numOps = kSyncedOps) {
+    comm_->ceColl.intraBatchSyncFreq = kSyncFreq;
+    return LaunchOps(capturing, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION, numOps, /*intraBatchSync=*/true);
+  }
+
+  uint32_t Barriers() const { return comm_->ceColl.ceSeqNum; }
+  void ExpectToggleRestored() const {
+    EXPECT_EQ(toggleBefore_, comm_->ceColl.useCompletePtr) << "an odd barrier count desyncs the next graph replay";
+  }
+};
+
+// Cases that expect hipMemcpyBatchAsync calls, skipped where ce_coll.cc builds without the batch path.
+class CeBatchCaptureBatchedMicrotest : public CeBatchCaptureMicrotest {
+ protected:
+  void SetUp() override {
+    CeBatchCaptureMicrotest::SetUp();
+#ifndef CE_BATCH_ASYNC_SUPPORTED
+    GTEST_SKIP() << "hip_runtime_api.h has no hipMemcpyBatchAsync, so ce_coll.cc builds without the batch path";
+#endif
+  }
+};
+
+TEST_F(CeBatchCaptureMicrotest, Capturing_DefaultOff_FallsBackToPerOpCopies) {
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION));
+  EXPECT_TRUE(batches_.counts.empty());
+  EXPECT_EQ(kDefaultOps, copies_);
+}
+
+TEST_F(CeBatchCaptureMicrotest, Capturing_OptedInOnBatchAsyncMinimumDriver_FallsBackToPerOpCopies) {
+  captureEnable_ = 1;
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, kBatchAsyncDriverVersion));
+  EXPECT_TRUE(batches_.counts.empty());
+  EXPECT_EQ(kDefaultOps, copies_);
+}
+
+TEST_F(CeBatchCaptureMicrotest, Capturing_OptedInOneBelowTheCaptureMinimum_FallsBackToPerOpCopies) {
+  captureEnable_ = 1;
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION - 1));
+  EXPECT_TRUE(batches_.counts.empty());
+  EXPECT_EQ(kDefaultOps, copies_);
+}
+
+// No HIP driver captures batch copies yet, which CeBatchCaptureRma also expects; update both when one does.
+TEST_F(CeBatchCaptureMicrotest, Capturing_OptedInBelowIntMax_FallsBackToPerOpCopies) {
+  captureEnable_ = 1;
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, INT_MAX - 1));
+  EXPECT_TRUE(batches_.counts.empty());
+  EXPECT_EQ(kDefaultOps, copies_);
+}
+
+TEST_F(CeBatchCaptureMicrotest, NotCapturing_LegacyNullStream_FallsBackToPerOpCopies) {
+  stream_ = nullptr;
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/false, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION));
+  EXPECT_TRUE(batches_.counts.empty());
+  EXPECT_EQ(kDefaultOps, copies_);
+}
+
+TEST_F(CeBatchCaptureMicrotest, Capturing_OptedInOnLegacyNullStream_FallsBackToPerOpCopies) {
+  stream_ = nullptr;
+  captureEnable_ = 1;
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION));
+  EXPECT_TRUE(batches_.counts.empty());
+  EXPECT_EQ(kDefaultOps, copies_);
+}
+
+TEST_F(CeBatchCaptureMicrotest, Capturing_OptedInWithBatchCopiesDisabled_FallsBackToPerOpCopiesWithEvenSyncs) {
+  captureEnable_ = 1;
+  batchAsyncEnable_ = 0;
+
+  ASSERT_EQ(ncclSuccess, LaunchSyncedOps(/*capturing=*/true));
+
+  EXPECT_TRUE(batches_.counts.empty());
+  EXPECT_EQ(kSyncedOps, copies_);
+  EXPECT_EQ(static_cast<uint32_t>(kSyncRounds), Barriers());
+  ExpectToggleRestored();
+}
+
+TEST_F(CeBatchCaptureMicrotest, Capturing_IntraBatchSyncOddRounds_PerOpPathAddsNoEvenSync) {
+  const int kOps = kSyncedOps - kSyncFreq;
+  const uint32_t kRounds = kOps / kSyncFreq;  // odd, so the syncs between rounds are already even
+
+  ASSERT_EQ(ncclSuccess, LaunchSyncedOps(/*capturing=*/true, kOps));
+
+  EXPECT_TRUE(batches_.counts.empty());
+  EXPECT_EQ(kOps, copies_);
+  EXPECT_EQ(kRounds - 1, Barriers());
+  ExpectToggleRestored();
+}
+
+TEST_F(CeBatchCaptureBatchedMicrotest, NotCapturing_UsesBatchCopy) {
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/false, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION));
+  EXPECT_EQ(std::vector<size_t>{kDefaultOps}, batches_.counts);
+  EXPECT_EQ(0, copies_);
+}
+
+TEST_F(CeBatchCaptureBatchedMicrotest, Capturing_OptedInOnCapableDriver_BatchesEveryCopyOnce) {
+  captureEnable_ = 1;
+
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION));
+
+  EXPECT_EQ(std::vector<size_t>{kDefaultOps}, batches_.counts) << "NCCL_CE_BATCH_CAPTURE_ENABLE=1 must batch copies";
+  EXPECT_EQ(std::vector<void*>(dsts_, dsts_ + kDefaultOps), batches_.dsts);
+  EXPECT_EQ(0, copies_);
+}
+
+TEST_F(CeBatchCaptureBatchedMicrotest, Capturing_OptedInWithIntraBatchSync_IssuesThePerOpPathsEvenSyncCount) {
+  ASSERT_EQ(ncclSuccess, LaunchSyncedOps(/*capturing=*/true));
+  ASSERT_EQ(kSyncedOps, copies_);
+  EXPECT_EQ(static_cast<uint32_t>(kSyncRounds), Barriers());
+  ExpectToggleRestored();
+  copies_ = 0;
+  captureEnable_ = 1;
+
+  ASSERT_EQ(ncclSuccess, LaunchSyncedOps(/*capturing=*/true));
+
+  EXPECT_EQ(static_cast<size_t>(kSyncRounds), batches_.counts.size());
+  EXPECT_EQ(0, copies_);
+  EXPECT_EQ(static_cast<uint32_t>(2 * kSyncRounds), Barriers()) << "the batch path must match the per-op count";
+  ExpectToggleRestored();
+}
+
+TEST_F(CeBatchCaptureBatchedMicrotest, Capturing_OptedInIntraBatchSyncOddRounds_BatchPathAddsNoEvenSync) {
+  captureEnable_ = 1;
+  const int kOps = kSyncedOps - kSyncFreq;
+  const uint32_t kRounds = kOps / kSyncFreq;  // odd, so the syncs between rounds are already even
+
+  ASSERT_EQ(ncclSuccess, LaunchSyncedOps(/*capturing=*/true, kOps));
+
+  EXPECT_EQ(kRounds, batches_.counts.size());
+  EXPECT_EQ(0, copies_);
+  EXPECT_EQ(kRounds - 1, Barriers());
+  ExpectToggleRestored();
+}
+
+TEST_F(CeBatchCaptureBatchedMicrotest, Capturing_OptedInPartialLastRound_BatchesEveryCopyOnceInOrder) {
+  const int kOps = kSyncedOps - 1;  // 8 rounds, the last one a single copy
+  for (int i = 0; i < kOps; ++i) {
+    sizes_[i] = i + 1;
+  }
+  captureEnable_ = 1;
+
+  ASSERT_EQ(ncclSuccess, LaunchSyncedOps(/*capturing=*/true, kOps));
+
+  EXPECT_EQ((std::vector<size_t>{2, 2, 2, 2, 2, 2, 2, 1}), batches_.counts);
+  EXPECT_EQ(std::vector<void*>(dsts_, dsts_ + kOps), batches_.dsts);
+  EXPECT_EQ(std::vector<size_t>(sizes_, sizes_ + kOps), batches_.sizes);
+  EXPECT_EQ(static_cast<uint32_t>(kSyncRounds), Barriers());
+  ExpectToggleRestored();
+}
+
+TEST_F(CeBatchCaptureBatchedMicrotest, NotCapturing_OptedInWithIntraBatchSync_SyncsOnlyBetweenBatches) {
+  captureEnable_ = 1;
+
+  ASSERT_EQ(ncclSuccess, LaunchSyncedOps(/*capturing=*/false));
+
+  EXPECT_EQ(static_cast<size_t>(kSyncRounds), batches_.counts.size());
+  EXPECT_EQ(0, copies_);
+  EXPECT_EQ(static_cast<uint32_t>(kSyncRounds - 1), Barriers());
+}
 
 // Hierarchical CE AllGather rail algorithm selection (ncclHierCeAllGatherUseRing). Sizes are per rank; the
 // rccl-tests size is that times nRanks, so 2 MiB per rank is 64/128/256 MiB total on 4/8/16 nodes of 8 GPUs.

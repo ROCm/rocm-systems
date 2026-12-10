@@ -52,6 +52,12 @@ a value shown for the wrong GPU or the wrong field fails the comparison.
 | `RDC_FAKE_EVENT_WAIT_MS=ms` | upper bound for the event-notification wait (default 100), so `rdcd` stops promptly |
 | `RDC_FAKE_LOG=path` | append `api gpu` for every call (`-1` for calls without a GPU), plus ` !` when a rule failed the call, except a call rejected for its processor handle (the source handle, in calls that take two) or because the library is not initialized; `amdsmi_init`, `amdsmi_get_lib_version` and `amdsmi_shut_down` are always logged |
 
+`RDC_FAKE_SENTINEL` also sets `vram_max_bandwidth` of `amdsmi_get_gpu_vram_info` and
+`pcie_metric.pcie_replay_count` of `amdsmi_get_pcie_info` to `UINT64_MAX`; in
+`amdsmi_get_gpu_metrics_info`, `gfx_activity_acc`, `mem_activity_acc`, `accumulation_counter`,
+`pcie_nak_sent_count_acc`, `pcie_nak_rcvd_count_acc` and `pcie_lc_perf_other_end_recovery` are
+`UINT32_MAX`, as amd-smi copies them from the driver's 32-bit fields.
+
 `amdsmi_init` honors the `FAIL`, `FAIL_ONCE` and `DELAY_MS` rules without
 `@gpu`, `amdsmi_get_lib_version` (valid before `amdsmi_init`) honors the
 `FAIL`, `FAIL_ONCE`, `UNFILLED` and `DELAY_MS` rules without `@gpu`, and

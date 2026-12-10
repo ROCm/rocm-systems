@@ -58,7 +58,6 @@ add_library(
     fp/fma.cpp
     fp/separately_rounded_mad.cpp
     fp/binary.cpp
-    fp/gfx1150_fp32.cpp
     fp/gfx908_fp32.cpp
     fp/div_fixup.cpp
     fp/div_fmas.cpp
