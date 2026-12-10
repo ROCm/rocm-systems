@@ -84,23 +84,31 @@ inline constexpr size_t kOtherWaveTraceContext = 16;
 /// instructions before consecutive identical unmarked s_nops are compacted.
 /// Disassemble only printed rows. Returns failure when `disassemble` fails.
 /// The callback must not throw.
+/// A nonzero `code_base` prints each PC relative to the code object's load
+/// address, matching the addresses llvm-objdump shows for that code object.
 /// @pre A same-wave conflict must not follow the current access in the trace.
 /// @pre context_instructions is between 2 and kTraceHistorySize, inclusive.
 util::FailureOr<std::string> formatTrace(
     const RingBuffer<InstructionSnapshot, kTraceHistorySize> &trace,
     const std::function<util::FailureOr<std::string>(const InstructionSnapshot &)> &disassemble,
     std::optional<MarkedInstruction> conflict, MarkedInstruction access,
-    size_t context_instructions = kDefaultTraceContext);
+    size_t context_instructions = kDefaultTraceContext, uint64_t code_base = 0);
+
+/// @brief Format `pc`, followed by its code object address when `code_base` is
+/// known, for example "0x7f00000a3cc (code object 0xa3cc)".
+std::string formatCodePc(uint64_t pc, uint64_t code_base);
 
 /// @brief Describe a violation: the hazard direction, the current access at
 /// `access_pc`, the conflicting event, and that event's completion and
 /// synchronization observed by the detector, with counter names for `arch`.
+/// PCs include their code object address when `code_base` is nonzero.
 /// Returns failure with a diagnostic for unavailable or retired events, unknown
 /// memory operations, or an architecture without a wait-counter model.
 util::FailureOr<std::string> formatRaceDescription(const RaceViolation &violation,
                                                    const EventRegistry &events, uint64_t access_pc,
                                                    rocjitsu::IsaFamily arch,
-                                                   util::DiagnosticEmitter diagnostic = {});
+                                                   util::DiagnosticEmitter diagnostic = {},
+                                                   uint64_t code_base = 0);
 
 struct RaceWavefrontState : WavefrontState {
   /// The wave's most recently issued instructions, oldest first. Each entry owns
