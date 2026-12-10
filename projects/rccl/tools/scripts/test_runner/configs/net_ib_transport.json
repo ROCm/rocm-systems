@@ -68,7 +68,7 @@
       "tests": [
         {
           "name": "UBR_MultiSegment_Symmetric_Elastic_Lsa_ReuseSysmemHandles",
-          "description": "Hybrid device+host symmetric window with NCCL_SYM_REUSE_SYSMEM_HANDLES=1: each host owner exports its POSIX fd, every rank joins the owner-fd allgather, and the LSA AllReduce stays correct",
+          "description": "Smoke run of the elastic device+host symmetric window with NCCL_SYM_REUSE_SYSMEM_HANDLES=1: the owner-fd export path runs and the LSA AllReduce stays correct. Handle reuse itself is asserted by the DeepEP HandleReuse tests.",
           "test_filter": "UBR_MultiSegment.Symmetric_Elastic_Lsa"
         }
       ]
@@ -2327,6 +2327,57 @@
           "test_filter": "RmaMultiSegmentPostMPITest.*:-RmaMultiSegmentPostMPITest.IPutSignalSendQueueOversubscribe"
         }
       ]
+    },
+    "net_ib_multisegment_stress_nightly": {
+      "extends": "net_ib_base",
+      "timeout": 900,
+      "description": "Queue oversubscribe and boundary stress. RCCL_MSEG_SQ_STRESS=1 opts into the send-queue cases.",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "ib",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DEBUG": "INFO",
+        "NCCL_DEBUG_SUBSYS": "ALL",
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "UT_NET_IB_MSEG_REQUIRE_DMABUF": "1",
+        "RCCL_TEST_RMA_MSEG_REQUIRE": "1",
+        "RCCL_MSEG_SQ_STRESS": "1",
+        "NCCL_IB_QPS_PER_CONNECTION": "1"
+      },
+      "tests": [
+        {
+          "name": "NetIB_MultiSeg_Stress_Nightly",
+          "description": "NET and RMA boundary stress plus opt-in send-queue oversubscribe",
+          "test_filter": "NetIbMultiSegmentMPITest.SendQueueFatChainOversubscribe:NetIbMultiSegmentMPITest.DeepEP_MultiNodeAsymmetricCrossBoundaryStress:RmaMultiSegmentPostMPITest.IPutSignalSendQueueOversubscribe:RmaMultiSegmentMPITest.BoundaryStressNoCorruption:RmaMultiSegmentMPITest.MultiNodeAsymmetricIGetBoundaryStress:RmaMultiSegmentMPITest.DeepEP_MultiNodeEngramMixedWindowIGetStress"
+        }
+      ]
+    },
+    "net_ib_multisegment_hybrid_stress_nightly": {
+      "extends": "net_ib_base",
+      "num_ranks": 8,
+      "num_nodes": 2,
+      "num_gpus": 4,
+      "timeout": 900,
+      "description": "Hybrid imported-CPU IGet stress. Needs 4 local ranks.",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "ib",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_ELASTIC_BUFFER_REGISTER": "1",
+        "NCCL_SYM_REUSE_SYSMEM_HANDLES": "1",
+        "RCCL_TEST_RMA_MSEG_REQUIRE": "1",
+        "RCCL_TEST_HYBRID_VMM_REQUIRE": "1",
+        "NCCL_DEBUG": "INFO",
+        "NCCL_DEBUG_SUBSYS": "ALL",
+        "RCCL_MPI_LOG_ALL_RANKS": "1"
+      },
+      "tests": [
+        {
+          "name": "NetIB_RMA_MultiSeg_DeepEP_HybridMultiNodeIGetStress",
+          "description": "32 iterations alternating the remote node's imported CPU-owner segment",
+          "test_filter": "RmaMultiSegmentMPITest.DeepEP_HybridMultiNodeIGetStress"
+        }
+      ]
     }
   },
   "test_suites": [
@@ -2904,6 +2955,18 @@
       "name": "NET IB - RMA Multi-Segment Post Path (2 nodes x 4 ranks)",
       "description": "Multi-segment RMA post-path tests on 8 ranks across 2 nodes",
       "config": "net_ib_rma_multisegment_scale_2x4",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Multi-Segment stress (nightly)",
+      "description": "Boundary and queue stress",
+      "config": "net_ib_multisegment_stress_nightly",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Hybrid RMA stress (nightly)",
+      "description": "8-rank hybrid IGet stress",
+      "config": "net_ib_multisegment_hybrid_stress_nightly",
       "enabled": true
     }
   ]
