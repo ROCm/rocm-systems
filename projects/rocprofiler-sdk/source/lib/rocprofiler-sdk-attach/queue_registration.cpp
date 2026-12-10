@@ -220,17 +220,58 @@ create_queue(hsa_agent_t        agent,
 }
 
 #if defined(HSA_AMD_EXT_API_TABLE_STEP_VERSION) && HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x10
-// Descriptor-created queues cannot carry the ROCr packet interceptor used by this helper. Forward
-// the complete batch so the runtime preserves descriptor validation and queue placement. When the
-// SDK is already active, its descriptor wrapper remains responsible for profiling these queues.
+// Descriptor-created queues cannot accept a ROCr packet interceptor after creation. Build the
+// InterceptQueue now so a later attachment client can profile queues that already exist.
+//
+// This retains the existing limitation that descriptor validation, device-memory placement,
+// priority, CU-mask, and partial-batch semantics are not preserved for compute descriptors.
 hsa_status_t
 create_amd_queue(hsa_agent_t agent, hsa_amd_queue_create_desc_t* descs, uint32_t num_descs)
 {
     auto* registration = CHECK_NOTNULL(get_queue_registration());
 
-    if(registration->hsa_amd_queue_create_fn == nullptr) return HSA_STATUS_ERROR_NOT_INITIALIZED;
+    ROCP_FATAL_IF(!registration->hsa_amd_queue_intercept_create_fn ||
+                  !registration->hsa_amd_profiling_set_profiler_enabled_fn ||
+                  !registration->hsa_amd_queue_intercept_register_fn ||
+                  !registration->hsa_amd_queue_create_fn || !registration->hsa_status_string_fn)
+        << "Queue registration was not initialized before create queue was called!";
 
-    return registration->hsa_amd_queue_create_fn(agent, descs, num_descs);
+    for(uint32_t desc_idx = 0; desc_idx < num_descs; ++desc_idx)
+    {
+        if(descs[desc_idx].engine_type != HSA_AMD_QUEUE_ENGINE_COMPUTE)
+        {
+            ROCP_ATTACH_HSA_TABLE_CALL(
+                FATAL, registration->hsa_amd_queue_create_fn(agent, &descs[desc_idx], 1))
+                << "Could not create non-compute amd queue";
+            continue;
+        }
+
+        const auto&    compute_params = descs[desc_idx].engine.compute;
+        const uint32_t ring_packets   = static_cast<uint32_t>(descs[desc_idx].queue_size_bytes /
+                                                            sizeof(hsa_kernel_dispatch_packet_t));
+
+        auto* new_queue = static_cast<hsa_queue_t*>(nullptr);
+        ROCP_ATTACH_HSA_TABLE_CALL(
+            FATAL,
+            registration->hsa_amd_queue_intercept_create_fn(
+                agent,
+                ring_packets,
+                compute_params.type,
+                descs[desc_idx].callback,
+                descs[desc_idx].callback_data,
+                compute_params.private_segment_size,
+                // Descriptor v1 has no group-segment field; request the runtime default.
+                UINT32_MAX,
+                &new_queue))
+            << "Could not create intercept queue";
+
+        auto status = finalize_intercept_queue(agent, new_queue);
+        if(status != HSA_STATUS_SUCCESS) return status;
+
+        descs[desc_idx].queue = new_queue;
+    }
+
+    return HSA_STATUS_SUCCESS;
 }
 #endif
 
@@ -251,8 +292,8 @@ destroy_queue(hsa_queue_t* hsa_queue)
             }
             else
             {
-                // Descriptor queues are owned by the SDK rather than this helper, but their
-                // destruction still has to retire SDK queue state before ROCr frees the queue.
+                // A queue transferred from earlier SDK ownership may not be in the helper map.
+                // Still notify subscribers so SDK queue state is retired before ROCr frees it.
                 snapshot = std::vector<queue_cb_entry_t>{registration->cb_list};
             }
         }

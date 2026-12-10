@@ -701,12 +701,8 @@ QueueController::init(CoreApiTable& core_table, AmdExtTable& ext_table)
         {
             // Attach table was previously registered, so we need to
             // - Load and instrument queues that the attach library captured
-            // - Leave classic queue creation to the attachment helper
-            // - Keep descriptor queue creation under the SDK because the helper forwards it
+            // - Leave queue creation to the attachment helper
             queue_controller_load_attach_queues();
-#if defined(HSA_AMD_EXT_API_TABLE_STEP_VERSION) && HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x10
-            ext_table.hsa_amd_queue_create_fn = hsa::create_amd_queue;
-#endif
         }
         else
         {
