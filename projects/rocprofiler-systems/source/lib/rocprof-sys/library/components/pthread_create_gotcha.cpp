@@ -93,7 +93,7 @@ pthread_create_gotcha::wrapper::operator()() const
 {
     // First thing in the child: the creator holds the creation gate until this signal.
     auto internal_thread = std::optional<services::threads::scoped_internal_thread>{};
-    if(m_config.exclude)
+    if(m_config.internal)
     {
         internal_thread.emplace(services::threads::get_internal_thread_list());
     }
@@ -103,9 +103,13 @@ pthread_create_gotcha::wrapper::operator()() const
     }
 
     auto const own_tid = backends::posix::backend::current_tid();
-    if(m_config.exclude)
+    if(m_config.internal)
     {
-        LOG_DEBUG("Thread {} excluded: {}", own_tid, m_config.origin);
+        LOG_DEBUG("Thread {} internal: {}", own_tid, m_config.origin);
+    }
+    else if(m_config.offset)
+    {
+        LOG_DEBUG("Thread {} application thread, not profiled", own_tid);
     }
     else
     {
@@ -504,8 +508,13 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
     auto const use_sampling       = config::get_use_sampling();
     auto const use_causal         = config::get_use_causal();
     auto const offset             = (!enabled || !active || info->is_offset);
-    auto const exclude            = (offset || (use_sampling && !sample_child));
-    auto const record_region      = (active && !coverage && !offset && !is_paused());
+    // Only a thread created by the profiler is internal. A workload thread that is
+    // excluded from profiling (disabled child, sampling of children off) stays an
+    // application thread.
+    auto const internal      = (thr_state == state::thread::Internal ||
+                           services::threads::get_internal_thread_list().contains(
+                               backends::posix::backend::current_tid()));
+    auto const record_region = (active && !coverage && !offset && !is_paused());
     auto const enable_sampling =
         (use_sampling && sample_child && active && !coverage && !offset);
     auto const enable_causal =
@@ -554,17 +563,17 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
     auto const blocked = get_sampling_signals();
     auto const promise = active ? std::make_shared<std::promise<void>>() : promise_t{};
     auto const registered =
-        exclude ? std::make_shared<std::promise<void>>() : promise_t{};
+        internal ? std::make_shared<std::promise<void>>() : promise_t{};
     auto origin = std::string{};
-    if(exclude)
+    if(internal)
     {
-        origin = std::string{ offset ? "started by rocprof-sys" : "child sampling off" } +
-                 ", " + describe_start_routine(reinterpret_cast<void*>(func));
+        origin = "started by rocprof-sys, " +
+                 describe_start_routine(reinterpret_cast<void*>(func));
     }
     auto const config = wrapper_config{ .enable_causal   = enable_causal,
                                         .enable_sampling = enable_sampling,
                                         .offset          = offset,
-                                        .exclude         = exclude,
+                                        .internal        = internal,
                                         .parent_tid      = tid,
                                         .promise         = promise,
                                         .registered      = registered,
@@ -589,7 +598,7 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
     // threads must process their delays before creating a new thread
     causal::delay::process();
 
-    // create the thread; an excluded child is in the internal list before the creator
+    // create the thread; an internal child is in the internal list before the creator
     // releases the creation gate
     auto const create_thread = [&]() {
         auto const created =
@@ -602,7 +611,7 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
         return created;
     };
     auto ret = 0;
-    if(exclude)
+    if(internal)
     {
         auto const creation =
             services::threads::get_internal_thread_list().begin_creation();
@@ -632,6 +641,9 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
         LOG_DEBUG("Unblocking signals...");
         tim::signals::unblock_signals(blocked, tim::signals::sigmask_scope::process);
     }
+
+    // The guard above is a no-op on a Disabled creator, so the raw sets must be undone.
+    state::thread::set(thr_state);
 
     LOG_DEBUG("Returning success...");
     return ret;
