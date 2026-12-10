@@ -370,8 +370,8 @@ require their own qualification. Exact
 conditions are defined by [compiler qualification](../lib/rocjitsu/src/rocjitsu/code/patch/consan/lds_race.cpp)
 and [runtime admission](../lib/rocjitsu/src/rocjitsu/hooks/consan/hsa_plugin.cpp).
 
-On gfx1250 wave32 and gfx1201 wave32 and wave64, the device-publication profile admits one returning
-`global_atomic_add_u32` of one at device scope in the entry block, within
+On gfx942 and gfx950 wave64, gfx1201 wave32 and wave64, and gfx1250 wave32, the device-publication profile admits one returning
+global U32 add of one at device scope in the entry block, within
 the original release, return-ready wait and acquire invalidate sequence. On
 gfx1201 the release uses a store wait and combined load/LDS drain. A single
 workgroup of two full waves runs in one dispatch. Each
@@ -384,6 +384,10 @@ can order the pair when every possible modifier is accounted for. An
 acquire-only gfx1250 control replaces the three-dword device writeback and one-dword
 LDS drain with four NOPs. Its load, store and XNACK waits remain in place.
 On gfx1201 the acquire-only control replaces the combined load/LDS drain with a NOP.
+On gfx942 and gfx950 the returning `global_atomic_add ... sc0` overwrites its zero vector offset.
+The probe takes the token address from the unchanged scalar base after `s_waitcnt vmcnt(0)`.
+The acquire-only control removes both `buffer_wbl2 sc1` and the combined VM/LDS
+wait. It retains the return-ready wait and `buffer_inv sc1`.
 With complete evidence the overlapping pair remains a confirmed conflict
 when no earlier guest wait could have drained the LDS write. An earlier
 standalone or combined DS wait can participate in a workgroup release with

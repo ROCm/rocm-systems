@@ -857,7 +857,8 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
   for (BasicBlock *block : blocks) {
     for (const Instruction &instruction : block->instructions()) {
       const amdgpu::Operation operation = instruction.amdgpu_operation();
-      if (program.publication && operation == amdgpu::Operation::GLOBAL_ATOMIC_ADD_U32) {
+      if (program.publication && (operation == amdgpu::Operation::GLOBAL_ATOMIC_ADD_U32 ||
+                                  operation == amdgpu::Operation::GLOBAL_ATOMIC_ADD)) {
         ++returning_adds;
         if (instruction.src_loc() != program.publication->atomic_offset ||
             static_cast<uint64_t>(instruction.size()) !=

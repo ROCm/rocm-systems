@@ -238,8 +238,9 @@ void add_program_points(Instrumentor &instrumentor, const InputProgram &program,
   }
   if (program.publication) {
     auto args = context_args;
-    args.push_back(probe_arg_vgpr(program.publication_address));
-    args.push_back(probe_arg_vgpr(program.publication_address + 1));
+    const auto address_arg = program.publication_scalar_base ? probe_arg_sgpr : probe_arg_vgpr;
+    args.push_back(address_arg(program.publication_address));
+    args.push_back(address_arg(program.publication_address + 1));
     args.push_back(probe_arg_vgpr(program.publication_result));
     args.push_back({ProbeArgSource::AnchorExecLo});
     args.push_back(program.wave_size == 64 ? ProbeArgValue{ProbeArgSource::AnchorExecHi}

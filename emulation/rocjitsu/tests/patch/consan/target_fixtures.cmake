@@ -103,7 +103,7 @@ foreach(
             list(APPEND _target_recording_cases recording_full_wave)
         endif()
         set(_publication_cases)
-        if(_gfx12)
+        if(_gfx12 OR _legacy)
             set(_publication_cases
                 publication
                 publication_no_release

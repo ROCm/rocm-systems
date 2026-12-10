@@ -330,7 +330,7 @@ rj_consan_transpose(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workg
                       mask_low, mask_high, width, access_flags);
 }
 
-#if defined(__gfx1201__) || defined(__gfx1250__)
+#if defined(__gfx942__) || defined(__gfx950__) || defined(__gfx1201__) || defined(__gfx1250__)
 extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
 rj_consan_publication(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup,
                       u32 address_lo, u32 address_hi, u32 old, u32 exec_low, u32 exec_high) {
