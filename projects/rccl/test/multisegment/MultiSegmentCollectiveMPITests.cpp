@@ -39,14 +39,14 @@ TEST_F(UBR_MultiSegment, Symmetric_Lsa)
     auto winCleanup = makeScopeGuard([&]() {
         if (win) HIP_EXPECT(ncclCommWindowDeregister(getActiveCommunicator(), win));
     });
-    if (::testing::Test::IsSkipped() || ::testing::Test::HasFatalFailure()) return;
+    if (rcclTestSkipRecorded() || ::testing::Test::HasFatalFailure()) return;
 
     if (symKernelOptional()) {
         const std::string why = mpiCoordinatedSkipReason(
             !symmetricKernelExpected("AllReduce"),
             "single-node symmetric AllReduce kernel is not available");
         if (!why.empty()) GTEST_SKIP() << why;
-        if (::testing::Test::IsSkipped()) return;
+        if (rcclTestSkipRecorded()) return;
     }
     ASSERT_MPI_HELPER(expectSymmetricSelected(ncclFuncAllReduce, count, sendBuf, recvBuf));
 

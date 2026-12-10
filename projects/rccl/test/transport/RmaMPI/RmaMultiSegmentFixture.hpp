@@ -31,6 +31,7 @@ namespace RCCLRmaTests
 {
 
 using RCCLTestHelpers::BoundaryStress;
+using RCCLTestHelpers::kSegPatternSentinel;
 using RCCLTestHelpers::MsegPrereq;
 using RCCLTestHelpers::MultiSegmentVmmBuffer;
 using RCCLTestHelpers::OwnedVmmPool;
@@ -107,7 +108,8 @@ struct SignalWord
     uint64_t off, value;
 };
 
-// Returns on a failure and skips on the reason a Prepare* helper gives.
+// Returns on a failure and skips on the reason a Prepare* helper gives. A helper that stops on a failure agrees on it
+// across ranks and gives every rank a reason, so the ranks that did not fail skip here.
 #define RMA_MSEG_PREPARE_OR_SKIP(expr)                    \
     do                                                    \
     {                                                     \
@@ -234,7 +236,7 @@ protected:
         if (!AllocSymPair(src, dst, nSegments)) return "Multi-segment VMM allocation unavailable on this host";
         EXPECT_EQ(ncclSuccess, RegMr((*src)->ptr, (*src)->totalSize, srcMh));
         EXPECT_EQ(ncclSuccess, RegMr((*dst)->ptr, (*dst)->totalSize, dstMh));
-        if (HasFailure()) return "registration failed";
+        if (AnyRankFailed(HasFailure())) return "registration failed";
         if (requirePath && !MultiSegmentPathAvailable()) return "multi-segment path not exercised on this host";
         return "";
     }
@@ -263,7 +265,7 @@ protected:
     std::string PrepareHybrid(RCCLHybridVmmTests::HybridVmmBuffer* window, void** mh, bool requirePath = true)
     {
         EXPECT_EQ(ncclSuccess, RegMr(window->ptr, window->totalSize, mh));
-        if (HasFailure()) return "registration failed";
+        if (AnyRankFailed(HasFailure())) return "registration failed";
         if (requirePath && !MultiSegmentPathAvailable()) return "hybrid window did not take the multi-segment RMA path";
         return "";
     }
@@ -356,8 +358,8 @@ protected:
         if (worldRank_ == target) FillSentinel(dst->ptr, checked, sentinel);
         const rcclIbSegStats before = worldRank_ == 0 ? SegStats(0, 1) : rcclIbSegStats{};
         ASSERT_NO_FATAL_FAILURE(Rank0Xfer(get, srcOff, srcMh, size, dstOff, dstMh));
-        if (worldRank_ == 0 && size > 0 &&
-            (rcclRmaMrSegmentCount(srcMh) > 1 || rcclRmaMrSegmentCount(dstMh) > 1))
+        // Gated on the windows' layouts: a registration that fell back to one MR must fail here, not pass unchecked.
+        if (worldRank_ == 0 && size > 0 && (src->nSegments > 1 || dst->nSegments > 1))
             ExpectSegmentedPosts(0, 1, before, 1, RCCLTestHelpers::ReachesLaterSegment(*src, srcOff, *dst, dstOff, size));
         if (flushOff) *flushOff = Rank1Flush(dstMh);
         if (worldRank_ == target) ExpectPayloadIsolated(dst->ptr, checked, dstOff, size, seed, sentinel, context);

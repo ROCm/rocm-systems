@@ -25,7 +25,7 @@ TEST_F(UBR_MultiSegment, CE_RecvOffset)
     auto winCleanup = makeScopeGuard([&]() {
         if (win) HIP_EXPECT(ncclCommWindowDeregister(getActiveCommunicator(), win));
     });
-    if (::testing::Test::IsSkipped() || ::testing::Test::HasFatalFailure()) return;
+    if (rcclTestSkipRecorded() || ::testing::Test::HasFatalFailure()) return;
 
     ASSERT_MPI_TRUE(ceAllReduceSelected(sendBuf, recvBuf, count));
     ASSERT_MPI_HELPER(expectCeRecvRangeInWindow(recvBuf, totalBytes, /*contained=*/true));
@@ -54,7 +54,7 @@ TEST_F(UBR_MultiSegment, CE_RecvOffset_BeforeLegacyCorruptsResult)
     auto winCleanup = makeScopeGuard([&]() {
         if (win) HIP_EXPECT(ncclCommWindowDeregister(getActiveCommunicator(), win));
     });
-    if (::testing::Test::IsSkipped() || ::testing::Test::HasFatalFailure()) return;
+    if (rcclTestSkipRecorded() || ::testing::Test::HasFatalFailure()) return;
 
     ASSERT_MPI_TRUE(ceAllReduceSelected(sendBuf, recvBuf, count));
 

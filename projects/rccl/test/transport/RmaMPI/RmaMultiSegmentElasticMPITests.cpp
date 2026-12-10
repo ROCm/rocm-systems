@@ -28,8 +28,8 @@ TEST_F(RmaMultiSegmentMPITest, DeepEP_EngramMixedWindowIGet)
     MultiSegmentVmmBuffer* window = nullptr;
     void* mh = nullptr;
     RMA_MSEG_PREPARE_OR_SKIP(PrepareElastic(kGpuBytes, kCpuBytes, &window, &mh));
-    Rank0Round(true, window, mh, kRemoteOff, kPayload, window, mh, kLocalOff, /*seed=*/0x4D, /*sentinel=*/0xD7,
-               "DeepEP CPU-to-GPU IGet", /*dstChecked=*/kGpuBytes);
+    Rank0Round(true, window, mh, kRemoteOff, kPayload, window, mh, kLocalOff, /*seed=*/0x4D,
+               /*sentinel=*/kSegPatternSentinel, "DeepEP CPU-to-GPU IGet", /*dstChecked=*/kGpuBytes);
 }
 
 
@@ -53,7 +53,7 @@ TEST_F(RmaMultiSegmentMPITest, DeepEP_MultiNodeEngramMixedWindowIGetStress)
     {
         const StressStep s = StressOffsets(i, kGpuBytes, kCpuBytes);
         ASSERT_NO_FATAL_FAILURE(Rank0Round(true, window, mh, kGpuBytes + s.cpuOff, s.len, window, mh, s.gpuOff,
-                                           static_cast<uint8_t>(0x40 + i), /*sentinel=*/0xD9,
+                                           static_cast<uint8_t>(0x40 + i), /*sentinel=*/kSegPatternSentinel,
                                            "DeepEP Engram iteration " + std::to_string(i), kGpuBytes));
     }
 }
@@ -72,7 +72,7 @@ TEST_F(RmaMultiSegmentMPITest, DeepEP_HybridImportedCpuSegmentIGet)
 
     constexpr size_t kPayload = 128 * 1024;
     constexpr size_t kLocalOff = 64 * 1024;
-    constexpr uint8_t kSentinel = 0xB7;
+    constexpr uint8_t kSentinel = kSegPatternSentinel;
 
     const size_t remoteOff = kHybridGpuBytes + static_cast<size_t>(window->localRank) * kHybridCpuBytes + 4096;
     const int peer = MPIHelpers::findRemotePeerForLocalRank(window->localRank);
@@ -107,7 +107,7 @@ TEST_F(RmaMultiSegmentMPITest, DeepEP_HybridMultiNodeIGetStress)
     RMA_MSEG_PREPARE_OR_SKIP(PrepareHybrid(window, &mh));
 
     constexpr int kIterations = 32;
-    constexpr uint8_t kSentinel = 0xBC;
+    constexpr uint8_t kSentinel = kSegPatternSentinel;
 
     for (int i = 0; i < kIterations; ++i)
     {
@@ -153,7 +153,7 @@ TEST_F(RmaMultiSegmentMPITest, DeepEP_HybridOutOfRangeIGetRejected)
     void* mh = nullptr;
     RMA_MSEG_PREPARE_OR_SKIP(PrepareHybrid(window, &mh, /*requirePath=*/false));
 
-    constexpr uint8_t kSentinel = 0xC7;
+    constexpr uint8_t kSentinel = kSegPatternSentinel;
     FillSentinel(window->ptr, kHybridGpuBytes, kSentinel);
     Barrier();
 

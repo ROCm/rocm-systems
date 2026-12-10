@@ -482,19 +482,22 @@ hipError_t copyDeviceBuffer(void* dst, const void* src, size_t num_elements)
 template<typename T>
 std::pair<hipError_t, std::vector<T>> downloadBuffer(const void* device_buffer, size_t num_elements)
 {
-    std::vector<T> host_data(num_elements);
-
     if(!device_buffer || num_elements == 0)
     {
         return {hipErrorInvalidValue, {}};
     }
 
-    hipError_t err = hipMemcpy(host_data.data(),
+    PinnedHostStaging<T> staging(num_elements);
+    if(!staging.data())
+    {
+        return {hipErrorOutOfMemory, {}};
+    }
+    hipError_t err = hipMemcpy(staging.data(),
                                device_buffer,
                                num_elements * sizeof(T),
                                hipMemcpyDeviceToHost);
 
-    return {err, std::move(host_data)};
+    return {err, std::vector<T>(staging.data(), staging.data() + num_elements)};
 }
 
 } // namespace RCCLTestHelpers

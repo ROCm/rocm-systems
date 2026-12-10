@@ -1714,6 +1714,9 @@ protected:
         ASSERT_EQ(ncclSuccess, createTestCommunicator());
         if(!scaleOutPrerequisitesMet(putsToEveryRank))
         {
+            // The topology fits, so this skip would hide the whole job; RCCL_TEST_NET_MSEG_REQUIRE=1 fails it.
+            RCCLTestHelpers::MsegPrereq{"RCCL_TEST_NET_MSEG_REQUIRE"}.FailIfRequired(
+                "hierarchical CE is not available on a scale-out job");
             GTEST_SKIP() << "Hierarchical CE requires multiple nodes, an LSA team covering each node, "
                             "symmetric memory, and the internal RMA context";
             return;
@@ -1770,7 +1773,7 @@ protected:
             skipUnlessHierarchical(coll == Coll::AlltoAll || coll == Coll::AlltoAllv);
         else
             skipUnlessSingleNode();
-        if(::testing::Test::IsSkipped() || ::testing::Test::HasFatalFailure())
+        if(rcclTestSkipRecorded() || ::testing::Test::HasFatalFailure())
             return;
 
         int rank = 0, nRanks = 0;
@@ -1845,9 +1848,9 @@ protected:
             if(sendWin) ncclCommWindowDeregister(getActiveCommunicator(), sendWin);
             if(recvWin) ncclCommWindowDeregister(getActiveCommunicator(), recvWin);
         });
-        ASSERT_EQ(ncclSuccess, ncclCommWindowRegister(
+        ASSERT_MPI_EQ(ncclSuccess, ncclCommWindowRegister(
             getActiveCommunicator(), send.ptr, send.totalSize, &sendWin, NCCL_WIN_COLL_SYMMETRIC));
-        ASSERT_EQ(ncclSuccess, ncclCommWindowRegister(
+        ASSERT_MPI_EQ(ncclSuccess, ncclCommWindowRegister(
             getActiveCommunicator(), recv.ptr, recv.totalSize, &recvWin, NCCL_WIN_COLL_SYMMETRIC));
         ASSERT_MPI_HELPER(expectDevrWindowSegments(
             getActiveCommunicator(), send.ptr, kNumSegments, /*hasSysmem=*/false));
@@ -1859,8 +1862,8 @@ protected:
             auto* comm = static_cast<ncclComm*>(getActiveCommunicator());
             ncclDevrWindow* sendDevr = nullptr;
             ncclDevrWindow* recvDevr = nullptr;
-            ASSERT_EQ(ncclSuccess, ncclDevrFindWindow(comm, send.ptr, &sendDevr));
-            ASSERT_EQ(ncclSuccess, ncclDevrFindWindow(comm, recv.ptr, &recvDevr));
+            ASSERT_MPI_EQ(ncclSuccess, ncclDevrFindWindow(comm, send.ptr, &sendDevr));
+            ASSERT_MPI_EQ(ncclSuccess, ncclDevrFindWindow(comm, recv.ptr, &recvDevr));
             const RCCLTestHelpers::MsegPrereq netPrereq{"RCCL_TEST_NET_MSEG_REQUIRE"};
             if(netPrereq.Skip(ncclDevrGetRmaWin(sendDevr, 0) == nullptr || ncclDevrGetRmaWin(recvDevr, 0) == nullptr,
                               "A window has no RMA registration"))

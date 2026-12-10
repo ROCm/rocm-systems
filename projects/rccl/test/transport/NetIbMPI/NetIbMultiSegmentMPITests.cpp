@@ -927,12 +927,12 @@ TEST_F(NetIbMultiSegmentMPITest, ConcurrentPairsMoveEverySegmentBoundary) {
         int sz = 0;
         // No ASSERTs here: a rank returning early would hang the final allRanksTrue.
         if (receiver) {
-            FillSentinel(buf->ptr, buf->totalSize, 0xEE);
+            FillSentinel(buf->ptr, buf->totalSize, kSegPatternSentinel);
             PostSingleRecv(pair.recvComm, p, chunk, 700 + s, mh, &req);
             EXPECT_EQ(WaitForCompletion(req, &sz, kLargeTransferTimeoutMs), ncclSuccess);
             EXPECT_EQ(sz, static_cast<int>(chunk)) << "reported size at boundary " << s;
             EXPECT_TRUE(VerifySegPattern(p, chunk, seed)) << "boundary " << s << " from rank " << peer;
-            EXPECT_TRUE(AllSentinel(buf->ptr, off, 0xEE)) << "bytes before boundary " << s;
+            EXPECT_TRUE(AllSentinel(buf->ptr, off, kSegPatternSentinel)) << "bytes before boundary " << s;
         } else {
             FillSegPattern(p, chunk, seed);
             PostSendWithRetry(pair.sendComm, p, chunk, 700 + s, mh, &req);

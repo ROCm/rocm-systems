@@ -30,7 +30,7 @@ TEST_F(RmaMultiSegmentMPITest, Reproducer_MultiSegmentRegistrationAndTransfer)
     // A registration failure here is the AIRUNTIME-2351 bug.
     RMA_MSEG_PREPARE_OR_SKIP(PreparePair(&sb, &rb, &sendMh, &recvMh));
 
-    Rank0Round(false, sb, sendMh, 0, sb->totalSize, rb, recvMh, 0, /*seed=*/0xA0, /*sentinel=*/0x00,
+    Rank0Round(false, sb, sendMh, 0, sb->totalSize, rb, recvMh, 0, /*seed=*/0xA0, /*sentinel=*/kSegPatternSentinel,
                "data corrupted across segment boundaries");
 }
 
@@ -57,7 +57,7 @@ TEST_F(RmaMultiSegmentMPITest, PartialFinalSegmentRegistrationAndTransfer)
         GTEST_SKIP() << "multi-segment path not exercised on this host";
 
     Rank0Round(false, sb, sendMh, transferOffset, transferBytes, rb, recvMh, transferOffset, /*seed=*/0x71,
-               /*sentinel=*/0xB7, "partial final physical segment");
+               /*sentinel=*/kSegPatternSentinel, "partial final physical segment");
 }
 
 
@@ -73,7 +73,7 @@ TEST_F(RmaMultiSegmentMPITest, SubPageBoundsRegistrationAndTransfer)
     }
 
     constexpr size_t kHeadSkip   = 512;
-    constexpr uint8_t kSentinel  = 0xC3;
+    constexpr uint8_t kSentinel  = kSegPatternSentinel;
     const size_t registeredBytes = 2 * sb->segSize + sb->segSize / 2 + 100 - kHeadSkip;
     uint8_t* sendBase = static_cast<uint8_t*>(sb->ptr) + kHeadSkip;
     uint8_t* recvBase = static_cast<uint8_t*>(rb->ptr) + kHeadSkip;
@@ -105,7 +105,7 @@ TEST_F(RmaMultiSegmentMPITest, SubPageBoundsRegistrationAndTransfer)
 TEST_F(RmaMultiSegmentMPITest, IPutCrossSegmentBoundaryAtOffset)
 {
     if (!SetUpFixture(2, 2)) return;
-    RunMidSegmentTransfer(MidSegmentOp::Put, /*seed=*/0x5A, /*sentinel=*/0xCC);
+    RunMidSegmentTransfer(MidSegmentOp::Put, /*seed=*/0x5A, /*sentinel=*/kSegPatternSentinel);
 }
 
 // IGet of a whole multi-segment remote buffer — read opcode through the split.
@@ -121,7 +121,7 @@ TEST_F(RmaMultiSegmentMPITest, IGetMultiSegment)
     if (!MultiSegmentPathAvailable())
         GTEST_SKIP() << "multi-segment path not exercised on this host";
 
-    Rank0Round(true, bb, mh, 0, bb->totalSize, bb, mh, 0, /*seed=*/0xC3, /*sentinel=*/0x00,
+    Rank0Round(true, bb, mh, 0, bb->totalSize, bb, mh, 0, /*seed=*/0xC3, /*sentinel=*/kSegPatternSentinel,
                "iget data corrupted across segment boundaries");
 }
 
@@ -129,7 +129,7 @@ TEST_F(RmaMultiSegmentMPITest, IGetMultiSegment)
 TEST_F(RmaMultiSegmentMPITest, IGetCrossSegmentBoundaryAtOffset)
 {
     if (!SetUpFixture(2, 2)) return;
-    RunMidSegmentTransfer(MidSegmentOp::Get, /*seed=*/0x6E, /*sentinel=*/0xD4);
+    RunMidSegmentTransfer(MidSegmentOp::Get, /*seed=*/0x6E, /*sentinel=*/kSegPatternSentinel);
 }
 
 
@@ -158,8 +158,8 @@ TEST_F(RmaMultiSegmentMPITest, IFlushMultiSegment)
 
     bool flushOff = false;
     ASSERT_NO_FATAL_FAILURE(Rank0Round(false, sb, sendMh, 0, sb->totalSize, rb, recvMh, 0, /*seed=*/0x3C,
-                                       /*sentinel=*/0x00, "data corrupted across segment boundaries after flush",
-                                       0, &flushOff));
+                                       /*sentinel=*/kSegPatternSentinel,
+                                       "data corrupted across segment boundaries after flush", 0, &flushOff));
     if (MPIHelpers::anyRankTrue(flushOff)) GTEST_SKIP() << "GDR flush is disabled; iflush built no flush WR";
 }
 
@@ -168,7 +168,7 @@ TEST_F(RmaMultiSegmentMPITest, IFlushMultiSegment)
 TEST_F(RmaMultiSegmentMPITest, IFlushAfterPartialMultiSegmentPut)
 {
     if (!SetUpFixture(2, 2)) return;
-    RunMidSegmentTransfer(MidSegmentOp::PutThenFlush, /*seed=*/0x4F, /*sentinel=*/0x71);
+    RunMidSegmentTransfer(MidSegmentOp::PutThenFlush, /*seed=*/0x4F, /*sentinel=*/kSegPatternSentinel);
 }
 
 // iflush on an ordinary single-allocation buffer still fences; no other test flushes an nSeg == 1 handle.
@@ -253,7 +253,7 @@ TEST_F(RmaMultiSegmentMPITest, IPutSignalInLaterSegment)
     const size_t      kSize     = sb->totalSize;
     const size_t      seg       = sw->segSize;
     const size_t      sigTotal  = sw->totalSize;
-    constexpr uint8_t kSentinel = 0x6E;
+    constexpr uint8_t kSentinel = kSegPatternSentinel;
 
     if (worldRank_ == 0)
         RCCLTestHelpers::FillSegPattern(sb->ptr, kSize, /*seed=*/0x4C);
@@ -326,7 +326,7 @@ TEST_F(RmaMultiSegmentMPITest, IPutSizeSweepFromZero)
     void *sendMh = nullptr, *recvMh = nullptr;
     RMA_MSEG_PREPARE_OR_SKIP(PreparePair(&sb, &rb, &sendMh, &recvMh));
 
-    constexpr uint8_t kSentinel = 0xBD;
+    constexpr uint8_t kSentinel = kSegPatternSentinel;
 
     RunIPutSizeSweep(sb, rb, sendMh, recvMh, /*offset=*/0,
                      /*seedBase=*/0x40, kSentinel);
@@ -342,7 +342,7 @@ TEST_F(RmaMultiSegmentMPITest, IPutSizeSweepAtBoundaryOffset)
     RMA_MSEG_PREPARE_OR_SKIP(PreparePair(&sb, &rb, &sendMh, &recvMh));
 
     const size_t off = (sb->segSize >= 64) ? sb->segSize - 64 : 0;
-    constexpr uint8_t kSentinel = 0x9C;
+    constexpr uint8_t kSentinel = kSegPatternSentinel;
 
     RunIPutSizeSweep(sb, rb, sendMh, recvMh, off,
                      /*seedBase=*/0x80, kSentinel);
@@ -444,7 +444,7 @@ TEST_F(RmaMultiSegmentMPITest, RegisterEqualCountDifferentBoundariesTransfer)
                                              : PrepareElastic(2 * kMiB, 4 * kMiB, &bb, &mh));
 
     constexpr size_t kTotal = 6 * kMiB;
-    Rank0Round(false, bb, mh, 0, kTotal, bb, mh, 0, /*seed=*/0x5A, /*sentinel=*/0xC3,
+    Rank0Round(false, bb, mh, 0, kTotal, bb, mh, 0, /*seed=*/0x5A, /*sentinel=*/kSegPatternSentinel,
                "equal counts, different boundaries", /*dstChecked=*/kTotal);
 }
 
@@ -480,7 +480,7 @@ TEST_F(RmaMultiSegmentMPITest, RegistrationAfterCollectiveRejectionTransfers)
     ASSERT_EQ(ncclInvalidUsage, RegMr(bad->ptr, bad->totalSize, &badMh));
     ASSERT_EQ(badMh, nullptr);
 
-    constexpr uint8_t kSentinel = 0xA5;
+    constexpr uint8_t kSentinel = kSegPatternSentinel;
     const int nSegs[] = {4, 2, 3};
     for (int i = 0; i < (int)(sizeof(nSegs) / sizeof(nSegs[0])); i++)
     {
@@ -508,7 +508,7 @@ TEST_F(RmaMultiSegmentMPITest, IPutOutOfRangeRejectedNoCorruption)
     RMA_MSEG_PREPARE_OR_SKIP(PreparePair(&sb, &rb, &sendMh, &recvMh, kNumSegments, /*requirePath=*/false));
 
     const size_t      total     = sb->totalSize;
-    constexpr uint8_t kSentinel = 0xE7;
+    constexpr uint8_t kSentinel = kSegPatternSentinel;
 
     if (worldRank_ == 1)
         FillSentinel(rb->ptr, total, kSentinel);
@@ -546,7 +546,7 @@ TEST_F(RmaMultiSegmentMPITest, IPutSignalOutOfRangeRejectedNoCorruption)
     RMA_MSEG_PREPARE_OR_SKIP(PreparePair(&sb, &rb, &sendMh, &recvMh, kNumSegments, /*requirePath=*/false));
 
     const size_t      total     = sb->totalSize;
-    constexpr uint8_t kSentinel = 0x3B;
+    constexpr uint8_t kSentinel = kSegPatternSentinel;
 
     void* sigBuf = AllocBuf(kSignalSize);
     ASSERT_NE(sigBuf, nullptr);
@@ -600,7 +600,7 @@ TEST_F(RmaMultiSegmentMPITest, BoundaryStressNoCorruption)
     const size_t      total     = sb->totalSize;
     const size_t      seg       = sb->segSize;
     const int         nSeg      = sb->nSegments;
-    constexpr uint8_t kSentinel = 0x6F;
+    constexpr uint8_t kSentinel = kSegPatternSentinel;
 
     // Straddle each interior boundary k*seg with a chunk that lands in both the
     // preceding and following segment, so a WR split happens at every boundary.
@@ -635,7 +635,7 @@ TEST_F(RmaMultiSegmentMPITest, MultiNodeAsymmetricIGetBoundaryStress)
         // The remote window is the stress source and the local one its destination.
         const auto c = BoundaryStress(i, kWideSegments, sb->segSize, /*dstMul=*/3, /*dstAdd=*/2, /*rightShift=*/3);
         ASSERT_NO_FATAL_FAILURE(Rank0Round(true, sb, srcMh, c.srcOff, c.size, rb, dstMh, c.dstOff,
-                                           static_cast<uint8_t>(0x30 + i), /*sentinel=*/0xA7,
+                                           static_cast<uint8_t>(0x30 + i), /*sentinel=*/kSegPatternSentinel,
                                            "asymmetric IGet iteration " + std::to_string(i)));
     }
 }
@@ -689,7 +689,7 @@ protected:
         int                 seed   = 0;
     };
 
-    static constexpr uint8_t kSentinel       = 0xD3;
+    static constexpr uint8_t kSentinel       = kSegPatternSentinel;
     static constexpr int     kIbRequestSlots = RCCL_RMA_MAX_REQUESTS;
     // Send-queue depth of an RMA queue pair: the plugin's 2 * NET_IB_MAX_REQUESTS.
     static constexpr int     kSendQueueWrs   = 2 * RCCL_RMA_MAX_REQUESTS;
@@ -727,10 +727,10 @@ protected:
         sig_ = AllocBuf(kSignalSize);
         if (prereq_.Skip(sig_ == nullptr, "signal buffer allocation failed")) return "signal buffer allocation failed";
         RCCLTestHelpers::FillSegPattern(src_->ptr, src_->totalSize, SeedOf(worldRank_));
-        EXPECT_EQ(ncclSuccess, RegMr(src_->ptr, src_->totalSize, &srcMh_));
-        EXPECT_EQ(ncclSuccess, RegMr(dst_->ptr, dst_->totalSize, &dstMh_));
+        EXPECT_EQ(ncclSuccess, RegWindow(src_, &srcMh_));
+        EXPECT_EQ(ncclSuccess, RegWindow(dst_, &dstMh_));
         EXPECT_EQ(ncclSuccess, RegMr(sig_, kSignalSize, &sigMh_));
-        if (HasFailure()) return "registration failed";
+        if (AnyRankFailed(HasFailure())) return "registration failed";
         if (!MultiSegmentPathAvailable()) return "multi-segment path not exercised on this host";
         return "";
     }
@@ -881,13 +881,16 @@ protected:
     {
         auto it = std::find(registeredMhandles_.begin(), registeredMhandles_.end(), mh);
         if (it != registeredMhandles_.end()) registeredMhandles_.erase(it);
+        mhBuffers_.erase(mh);
         return rma_->deregMrSym(collComm_, mh);
     }
 
     // One D2H copy; reports the first byte that differs from the expectation.
     void ExpectRegions(const Expect& e)
     {
-        std::vector<uint8_t> want(e.total, kSentinel), got(e.total);
+        std::vector<uint8_t> want(e.total, kSentinel);
+        RCCLTestHelpers::PinnedHostStaging<uint8_t> got(e.total);
+        ASSERT_NE(got.data(), nullptr) << "pinned staging allocation failed";
         for (const Region& r : e.regions)
         {
             const int seed = r.seed < 0 ? e.seed : r.seed;
@@ -895,46 +898,56 @@ protected:
                 want[r.dstOff + i] = RCCLTestHelpers::SegPatternByte(seed, r.srcOff + i);
         }
         ASSERT_EQ(hipSuccess, hipMemcpy(got.data(), e.window, e.total, hipMemcpyDeviceToHost));
-        const auto diff = std::mismatch(want.begin(), want.end(), got.begin());
+        const auto diff = std::mismatch(want.begin(), want.end(), got.data());
         EXPECT_TRUE(diff.first == want.end())
             << "first mismatch at offset " << (diff.first - want.begin()) << ": want 0x" << std::hex
             << int(*diff.first) << " got 0x" << int(*diff.second);
     }
 
-    // Multi-segment ops posted on one (context, peer) send comm; `known` is false when an op uses a handle other
-    // than srcMh_ or dstMh_, whose layout the fixture cannot map.
+    // Multi-segment ops posted on one (context, peer) send comm.
     struct SegPostPlan
     {
         rcclIbSegStats before = {};
         int            nOps   = 0;
         bool           later  = false;
-        bool           known  = true;
     };
+
+    // Window behind each handle from RegWindow; any other handle is a plain one-segment buffer.
+    std::map<void*, const MultiSegmentVmmBuffer*> mhBuffers_;
+
+    // Registers a whole window and records its layout for the segmented-post check.
+    ncclResult_t RegWindow(const MultiSegmentVmmBuffer* b, void** mh)
+    {
+        const ncclResult_t r = RegMr(b->ptr, b->totalSize, mh);
+        if (r == ncclSuccess) mhBuffers_[*mh] = b;
+        return r;
+    }
 
     const MultiSegmentVmmBuffer* BufferOf(void* mh) const
     {
-        return mh == srcMh_ ? src_ : mh == dstMh_ ? dst_ : nullptr;
+        const auto it = mhBuffers_.find(mh);
+        return it == mhBuffers_.end() ? nullptr : it->second;
     }
 
+    // Counts an op by its windows' layouts, not by the handles' segment counts, so a registration that fell back
+    // to one MR still has to show segmented posts.
     std::map<std::pair<int, int>, SegPostPlan> PlanSegmentedPosts(const std::vector<Op>& ops) const
     {
         std::map<std::pair<int, int>, SegPostPlan> plans;
         for (const Op& op : ops)
         {
-            if (op.chain.size == 0 ||
-                (rcclRmaMrSegmentCount(op.localMh) <= 1 && rcclRmaMrSegmentCount(op.remoteMh) <= 1))
-                continue;
-            SegPostPlan& plan = plans[{op.ctx, op.peer < 0 ? SendPeer() : op.peer}];
-            plan.nOps++;
             const MultiSegmentVmmBuffer* local = BufferOf(op.localMh);
             const MultiSegmentVmmBuffer* remote = BufferOf(op.remoteMh);
-            if (local == nullptr || remote == nullptr)
-            {
-                plan.known = false;
-                continue;
-            }
-            plan.later = plan.later || RCCLTestHelpers::ReachesLaterSegment(*local, op.chain.localOff, *remote,
-                                                                            op.chain.remoteOff, op.chain.size);
+            EXPECT_TRUE(local != nullptr || rcclRmaMrSegmentCount(op.localMh) <= 1) << "untracked local handle";
+            EXPECT_TRUE(remote != nullptr || rcclRmaMrSegmentCount(op.remoteMh) <= 1) << "untracked remote handle";
+            const bool multiSeg = (local && local->nSegments > 1) || (remote && remote->nSegments > 1);
+            if (op.chain.size == 0 || !multiSeg) continue;
+            SegPostPlan& plan = plans[{op.ctx, op.peer < 0 ? SendPeer() : op.peer}];
+            plan.nOps++;
+            const size_t last = op.chain.size - 1;
+            plan.later = plan.later ||
+                         (local && RCCLTestHelpers::SegmentIndexOf(*local, op.chain.localOff + last) > 0) ||
+                         (remote && RCCLTestHelpers::SegmentIndexOf(*remote, op.chain.remoteOff + last) > 0);
         }
         return plans;
     }
@@ -981,7 +994,7 @@ protected:
         }
         for (const auto& [key, plan] : plans)
         {
-            if (plan.known) ExpectSegmentedPosts(key.first, key.second, plan.before, plan.nOps, plan.later);
+            ExpectSegmentedPosts(key.first, key.second, plan.before, plan.nOps, plan.later);
         }
         Barrier();
         for (const Expect& e : expects) ExpectRegions(e);
@@ -1070,7 +1083,7 @@ TEST_F(RmaMultiSegmentPostMPITest, InterleavedSingleAndMultiSegmentOps)
     void *plainSrcMh = nullptr, *plainDstMh = nullptr, *getMh = nullptr;
     ASSERT_EQ(ncclSuccess, RegMr(plainSrc, kPlain, &plainSrcMh));
     ASSERT_EQ(ncclSuccess, RegMr(plainDst, kPlain, &plainDstMh));
-    ASSERT_EQ(ncclSuccess, RegMr(getBuf->ptr, getBuf->totalSize, &getMh));
+    ASSERT_EQ(ncclSuccess, RegWindow(getBuf, &getMh));
 
     const std::vector<Chain> puts = PlanChains(*src_, {3, 5, 2});
     const std::vector<Chain> gets = PlanChains(*getBuf, {4, 1});
@@ -1121,9 +1134,9 @@ TEST_F(RmaMultiSegmentPostMPITest, OpsWiderThanOneRoundLandIntact)
     }
     RCCLTestHelpers::FillSegPattern(src->ptr, src->totalSize, SeedOf(worldRank_));
     void *srcMh = nullptr, *dstMh = nullptr, *getMh = nullptr;
-    ASSERT_EQ(ncclSuccess, RegMr(src->ptr, src->totalSize, &srcMh));
-    ASSERT_EQ(ncclSuccess, RegMr(dst->ptr, dst->totalSize, &dstMh));
-    ASSERT_EQ(ncclSuccess, RegMr(getWin->ptr, getWin->totalSize, &getMh));
+    ASSERT_EQ(ncclSuccess, RegWindow(src, &srcMh));
+    ASSERT_EQ(ncclSuccess, RegWindow(dst, &dstMh));
+    ASSERT_EQ(ncclSuccess, RegWindow(getWin, &getMh));
 
     const std::vector<Chain> puts = PlanChains(*src, {kWideWrs, 3});
     const std::vector<Chain> gets = PlanChains(*getWin, {kWideWrs});
@@ -1353,8 +1366,8 @@ TEST_F(RmaMultiSegmentPostMPITest, RegistrationChurnKeepsTransfersIntact)
         const Layout& l = layouts[i % layouts.size()];
         SCOPED_TRACE(::testing::Message() << "cycle " << i << " nSeg " << l.src->nSegments);
         void *srcMh = nullptr, *dstMh = nullptr;
-        ASSERT_EQ(ncclSuccess, RegMr(l.src->ptr, l.src->totalSize, &srcMh));
-        ASSERT_EQ(ncclSuccess, RegMr(l.dst->ptr, l.dst->totalSize, &dstMh));
+        ASSERT_EQ(ncclSuccess, RegWindow(l.src, &srcMh));
+        ASSERT_EQ(ncclSuccess, RegWindow(l.dst, &dstMh));
         const Chain c{0, 0, l.src->totalSize};
         RunAndVerify({MakeOp(OpKind::Put, srcMh, dstMh, c, 0, /*aggregate=*/i % 2 == 1)}, {0},
                      {{l.dst->ptr, l.dst->totalSize, {PutRegion(c)}, SeedOf(RecvPeer())}}, 0);
@@ -1477,7 +1490,7 @@ TEST_F(RmaMultiSegmentPostMPITest, AllPairsPutAndGetLandInOwnSlots)
     MultiSegmentVmmBuffer* getBuf = nullptr;
     RMA_MSEG_PREPARE_OR_SKIP(AllocWindow(kWideSegments, &getBuf, "get window allocation unavailable"));
     void* getMh = nullptr;
-    ASSERT_EQ(ncclSuccess, RegMr(getBuf->ptr, getBuf->totalSize, &getMh));
+    ASSERT_EQ(ncclSuccess, RegWindow(getBuf, &getMh));
 
     const size_t slot = src_->totalSize / worldSize_ / 8 * 8;
     auto slotOf = [&](int r) { return Chain{r * slot, r * slot, slot}; };

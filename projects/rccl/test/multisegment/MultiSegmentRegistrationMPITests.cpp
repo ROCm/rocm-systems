@@ -119,7 +119,7 @@ TEST_F(UBR_MultiSegment, Generic_Reuse_BeforeCePlanBypassesRegistrationCache)
     ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
     ASSERT_TRUE(isCuMemEnabled()) << "NCCL_CUMEM_ENABLE must be set to 1";
     ASSERT_TRUE(isMultiSegmentRegisterEnabled())
-        << "NCCL_MULTI_SEGMENT_REGISTER must not be 0";
+        << "NCCL_MULTI_SEGMENT_REGISTER must be set to 1";
     ASSERT_TRUE(isPerRankLoggingEnabled()) << "RCCL_MPI_LOG_ALL_RANKS must be set to 1";
 
     int dev = 0;
@@ -297,7 +297,7 @@ TEST_F(UBR_MultiSegment, Generic_Reuse)
      ASSERT_TRUE(isCuMemEnabled())
          << "NCCL_CUMEM_ENABLE must be set to 1 (gates the multi-segment IPC branch in p2p.cc:1071)";
      ASSERT_TRUE(isMultiSegmentRegisterEnabled())
-         << "NCCL_MULTI_SEGMENT_REGISTER must not be 0 (gates the multi-segment IPC branch in p2p.cc:1071)";
+         << "NCCL_MULTI_SEGMENT_REGISTER must be set to 1 (gates the multi-segment IPC branch in p2p.cc:1071)";
      ASSERT_TRUE(isPerRankLoggingEnabled()) << "RCCL_MPI_LOG_ALL_RANKS must be set to 1";
  
      int dev = 0;
@@ -843,7 +843,7 @@ TEST_F(UBR_MultiSegment, NetSegmentCountOddSizedHipMalloc)
     }
     ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
     ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
-    ASSERT_TRUE(isMultiSegmentRegisterEnabled()) << "NCCL_MULTI_SEGMENT_REGISTER must not be 0";
+    ASSERT_TRUE(isMultiSegmentRegisterEnabled()) << "NCCL_MULTI_SEGMENT_REGISTER must be set to 1";
 
     auto* comm = reinterpret_cast<struct ncclComm*>(getActiveCommunicator());
     for (const size_t size : {size_t{1000001}, size_t{2 * 1024 * 1024 + 1}}) {
