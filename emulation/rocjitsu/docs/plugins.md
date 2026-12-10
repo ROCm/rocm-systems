@@ -480,6 +480,12 @@ Plugins can opt out of individual high-frequency hooks by overriding
 `observes_lds_barrier_arrival()`. The group samples these stable flags when the plugin is added and avoids both
 fanout and upstream observation work when no contained plugin consumes a hook.
 
+An after-execute observer can also return an instruction flag mask from
+`after_execute_instruction_flags()`. Matching is per plugin, and the default
+keeps all after-execute callbacks, including instructions without flags.
+`Wavefront::request_plugin_after_execute()` bypasses the flag masks for the
+current instruction, without bypassing the plugin or wave subscriptions.
+
 For finer-grained selection, `observes_hot_hooks_for_wavefront(wf)` controls
 all high-frequency callbacks for one wavefront. After every plugin's
 `onAmdgpuWavefrontDispatched()` callback completes, the group samples and caches

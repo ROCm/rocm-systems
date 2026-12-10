@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "rocjitsu/isa/arch/amdgpu/generated/shared/operations.h"
 #include "rocjitsu/isa/instruction.h"
 
 #include <algorithm>

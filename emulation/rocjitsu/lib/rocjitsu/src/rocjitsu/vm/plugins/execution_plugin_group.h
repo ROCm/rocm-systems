@@ -363,7 +363,6 @@ public:
   struct MemoryRoutingSubscriptions {
     bool issue = false;
     bool traffic = false;
-    bool any() const { return issue || traffic; }
   };
 
   MemoryRoutingSubscriptions memory_routing_subscriptions(const amdgpu::Wavefront &wf) const {
