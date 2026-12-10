@@ -1246,11 +1246,13 @@ TEST_F(SymWin_AllGather, BothWindows)
 
         ASSERT_MPI_EQ(ncclSuccess,
             ncclAllGather(sendBuf, recvBuf, countPerRank, ncclFloat, comm, stream));
-        ASSERT_EQ(hipSuccess, hipStreamSynchronize(stream));
+        ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
 
-        ASSERT_TRUE(verifyBufferData<T>(recvBuf, countPerRank * nRanks, [&](size_t i) {
+        // Collective, so a bad slice on one rank fails every rank instead of
+        // leaving the others waiting in the next count's checks.
+        ASSERT_MPI_TRUE(verifyBufferData<T>(recvBuf, countPerRank * nRanks, [&](size_t i) {
             return value(static_cast<int>(i / countPerRank), i % countPerRank);
-        })) << "AllGather of " << countPerRank << " floats per rank";
+        }));
     }
     TEST_INFO("Rank %d: AllGather BothWindows passed", rank);
 }
