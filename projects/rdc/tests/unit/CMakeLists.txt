@@ -857,7 +857,9 @@ endif()
 
 # rdc_rocp_tests: the ROCp module (RdcRocpBase, its counter sampler and the module API of
 # RdcTelemetryLib.cc) against a link-time fake of the rocprofiler-sdk and HSA functions it calls
-# (fake_rocprofiler.cc), with the fake AMD SMI for the GPU table. It compiles the module's
+# (fake_rocprofiler.cc), with the fake AMD SMI for the GPU table, and RdcRocpLib, which loads the
+# module for each RDC handle: the test exports the module's functions (ENABLE_EXPORTS) and fakes
+# the loader to open the test itself. It compiles the module's
 # sources, so it needs neither the profiler nor a GPU and links neither rocprofiler-sdk nor
 # hsa-runtime64; librdc_bootstrap provides the logger and the entity codec. It needs the SDK's
 # headers and HSA's, which are looked for under ROCM_DIR whatever BUILD_PROFILER says: without
@@ -883,6 +885,7 @@ if(
         ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc
         ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocp/RdcRocpCounterSampler.cc
         ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocp/RdcTelemetryLib.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcRocpLib.cc
         ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/SmiUtils.cc
     )
     target_include_directories(
@@ -908,7 +911,9 @@ if(
     )
     set_target_properties(
         rdc_rocp_tests
-        PROPERTIES INSTALL_RPATH "\$ORIGIN:\$ORIGIN/fake_gpu:\$ORIGIN/../../../lib"
+        PROPERTIES
+            ENABLE_EXPORTS ON
+            INSTALL_RPATH "\$ORIGIN:\$ORIGIN/fake_gpu:\$ORIGIN/../../../lib"
     )
     add_test(NAME rdc_rocp_tests COMMAND rdc_rocp_tests)
     install(

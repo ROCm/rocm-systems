@@ -21,7 +21,8 @@ THE SOFTWARE.
 */
 
 // A link-time fake of the rocprofiler-sdk and HSA functions the ROCp module calls (controls
-// in fake_rocprofiler.h). Single-threaded, as the tests that use it.
+// in fake_rocprofiler.h). Not thread-safe. The tests with threads go through the module's API,
+// which makes every call into it under one lock (rocp_read_mutex).
 #include "fake_rocprofiler.h"
 
 #include <hsa/hsa.h>
