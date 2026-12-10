@@ -6,7 +6,6 @@
 #include "backends/posix/backend.hpp"
 #include "common/static_object.hpp"
 #include "core/state.hpp"
-#include "logger/debug.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -50,29 +49,15 @@ rescan_scope::owns_lock() const noexcept
 void
 internal_thread_list::add(pid_type tid)
 {
-    bool inserted = false;
-    {
-        const std::lock_guard lock{ m_mutex };
-        inserted = m_tids.insert(tid).second;
-    }
-    if(inserted)
-    {
-        LOG_DEBUG("Thread {} excluded from sampling", tid);
-    }
+    const std::lock_guard lock{ m_mutex };
+    m_tids.insert(tid);
 }
 
 void
 internal_thread_list::remove(pid_type tid)
 {
-    bool removed = false;
-    {
-        const std::lock_guard lock{ m_mutex };
-        removed = m_tids.erase(tid) > 0;
-    }
-    if(removed)
-    {
-        LOG_DEBUG("Thread {} included in sampling again", tid);
-    }
+    const std::lock_guard lock{ m_mutex };
+    m_tids.erase(tid);
 }
 
 bool
