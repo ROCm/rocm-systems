@@ -12,6 +12,7 @@ This document outlines coding conventions and best practices for Python developm
 - [File I/O Encoding](#file-io-encoding)
 - [Caching Loaded Data](#caching-loaded-data)
 - [Nested Functions](#nested-functions)
+- [Binding Arguments with functools.partial](#binding-arguments-with-functoolspartial)
 - [When to Use Helper Functions](#when-to-use-helper-functions)
 - [When NOT to Extract Helper Functions](#when-not-to-extract-helper-functions)
 - [Single Responsibility Principle](#single-responsibility-principle)
@@ -327,6 +328,7 @@ Defining a function inside another function (a closure or nested `def`) hides it
 
 - Do not produce nested functions unless the inner function is genuinely private to the outer scope and not reusable elsewhere.
 - Always write module-level private helpers (prefixed `_`) over nested functions.
+- A wrapper factory may define its wrapper inside it (see [Binding Arguments with functools.partial](#binding-arguments-with-functoolspartial)).
 
 ### Example
 
@@ -354,6 +356,43 @@ def render_kernel_table(kernels: list[Kernel], max_length: int) -> str:
 
     rows = [format_name(k.name) for k in kernels]
     return "\n".join(rows)
+```
+
+## Binding Arguments with functools.partial
+
+`functools.partial` hides where a callable's arguments come from. A reader sees a call with some arguments and has to find the `partial` that supplied the rest. A `partial` object also has no `__name__`, so logs and tracebacks show `functools.partial(...)` instead of a function name.
+
+### Rules
+
+- Do not use `functools.partial` or `functools.partialmethod` when a plainer form works:
+  - Call the function with all its arguments.
+  - To wrap a callable, write a small wrapper factory: a function that defines the wrapper, decorates it with `functools.wraps`, and returns it.
+  - When `partial` would hand a callback to another module, change that module so it calls what it needs.
+- Use `partial` only when an API needs a callable with fewer parameters and none of these fits.
+
+### Example
+
+**Good:** A wrapper factory names the wrapper and its arguments
+
+```python
+def _wrap_in_range(call: Callable[..., Any], marker: str) -> Callable[..., Any]:
+    @functools.wraps(call)
+    def call_in_range(*args: Any, **kwargs: Any) -> Any:
+        return _run_in_range(marker, call, args, kwargs)
+
+    return call_in_range
+```
+
+**Bad:** `partial` binds the marker and the callable out of sight
+
+```python
+def _call_in_range(
+    marker: str, call: Callable[..., Any], *args: Any, **kwargs: Any
+) -> Any:
+    return _run_in_range(marker, call, args, kwargs)
+
+
+wrapper = functools.partial(_call_in_range, marker, call)
 ```
 
 ## When to Use Helper Functions
@@ -523,7 +562,6 @@ def create_df_pmc(
     df = pd.read_csv(Path(raw_data_dir) / "pmc_perf.csv")
     if {"Counter_Name", "Counter_Value"}.issubset(df.columns):
         df = utils_analysis.process_rocpd_csv(df)
-    utils_analysis.add_unit_counter(df)
     return df
 ```
 

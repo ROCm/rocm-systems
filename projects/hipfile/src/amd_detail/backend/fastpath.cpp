@@ -208,16 +208,16 @@ Fastpath::_io_impl(IoType type, shared_ptr<IFile> file, shared_ptr<IBuffer> buff
         throw std::logic_error("Fastpath IO requires an unbuffered file descriptor");
     }
 
+    if (!paramsValid(buffer, size, file_offset, buffer_offset)) {
+        throw std::invalid_argument("The selected file or buffer region is invalid");
+    }
+
     void              *devptr{reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(buffer->getBuffer()) +
                                                        static_cast<uintptr_t>(buffer_offset))};
     hipAmdFileHandle_t handle{};
     size_t             nbytes{};
 
     handle.fd = *unbuffered_fd;
-
-    if (!paramsValid(buffer, size, file_offset, buffer_offset)) {
-        throw std::invalid_argument("The selected file or buffer region is invalid");
-    }
 
     // Currently, when IO sizes > MAX_RW_COUNT are submitted to amdgpu/kfd an
     // Illegal Seek error is returned. To avoid this, hipFile limits IO size to

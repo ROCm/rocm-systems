@@ -10,15 +10,22 @@ from pathlib import Path
 from typing import (
     Any,
     Dict,
-    Iterator,
     List,
-    NamedTuple,
     Optional,
     Set,
     Tuple,
 )
 
 import config
+from rocprof_compute_soc.metric_library import loader
+from rocprof_compute_soc.metric_library.loader import Collectables
+from rocprof_compute_soc.metric_views.loader import (
+    check_block_args,
+    load_views,
+    selected_library_ids,
+    selects_roofline,
+    view_metric_ids,
+)
 from roofline.run_benchmark import BENCHMARKING_SUPPORTED, run_roofline_benchmark
 from utils import amdsmi_interface, rocprofv3_avail_interface
 from utils.counters.allocator import (
@@ -36,38 +43,14 @@ from utils.logger import (
 from utils.mi_gpu_spec import mi_gpu_specs
 from utils.specs import MachineSpecs
 from utils.utils_common import (
-    INVALID_BLOCK_HINT,
     MEMBW_ANALYSIS_PANEL_ID,
-    METRIC_ID_RE,
     add_counter_extra_config_input_yaml,
-    canonical_config_arch,
-    convert_metric_id_to_panel_info,
     create_temp_rocprofiler_metrics_path,
-    get_arch_alias_to_panel_id,
     is_only_pc_sampling,
     is_tcc_channel_counter,
-    parse_sets_yaml,
-    selects_roofline,
     validate_roofline_csv,
 )
-from utils.utils_counter_defs import (
-    Collectables,
-    extract_counters_and_variables,
-    metric_expressions,
-)
 from vendored import yaml
-
-
-class AnalysisConfigMetric(NamedTuple):
-    """One metric of an analysis config metric_table."""
-
-    stem_id: str  # file id, e.g. "0200" from "0200_system_speed_of_light.yaml"
-    table_id: int
-    metric_idx: int  # zero-based position of the metric in its table
-    metric_name: str
-    expressions: List[str]  # metric_expressions of the metric
-    table: Dict[str, Any]
-    metric: Dict[str, Any]
 
 
 class OmniSoC_Base:
@@ -76,6 +59,9 @@ class OmniSoC_Base:
         console_debug("[omnisoc init]")
         self.__args = args
         self.__arch: Optional[str] = None
+        # The arch's views and metric library, read on first use
+        self.__views: Optional[Dict[int, Dict[str, Any]]] = None
+        self.__library: Optional[loader.MetricLibrary] = None
         self._mspec = mspec
         # Per IP block, max number of simultaneous counters. GFX IP Blocks.
         self.__perfmon_config: Dict[str, int] = {}
@@ -94,6 +80,8 @@ class OmniSoC_Base:
 
     def set_arch(self, arch: str) -> None:
         self.__arch = arch
+        self.__views = None
+        self.__library = None
 
     def get_arch(self) -> Optional[str]:
         return self.__arch
@@ -228,112 +216,44 @@ class OmniSoC_Base:
 
         return gpu_model
 
-    def _append_expressions_for_filter_token(
-        self,
-        raw_token: str,
-        config_filename_dict: Dict[str, str],
-        config_root_dir: str,
-        expressions: List[str],
-    ) -> None:
-        block_id = raw_token
-        if METRIC_ID_RE.match(block_id):
-            pass
-        else:
-            alias = block_id
-            panel_alias_dict = get_arch_alias_to_panel_id(self._mspec.gpu_arch)
-            if alias not in panel_alias_dict:
-                console_error(f"Invalid --block value {alias!r}.{INVALID_BLOCK_HINT}")
-            block_id = str(panel_alias_dict[alias])
-            console_log(f"alias: {alias}, block id: {block_id}")
-
-        file_id, panel_id, metric_id = convert_metric_id_to_panel_info(block_id)
-
-        if file_id not in config_filename_dict:
-            console_warning(
-                f"Skipping {block_id}: file id {file_id} not found in {config_root_dir}"
-            )
-            return
-
-        with open(config_filename_dict[file_id], encoding="utf-8") as stream:
-            file_config = yaml.safe_load(stream)
-        if panel_id is None:
-            for section in file_config["Panel Config"]["data source"]:
-                if "metric_table" in section:
-                    expressions.extend(_table_expressions(section["metric_table"]))
-            return
-
-        panel_dict = {
-            section["metric_table"]["id"]: section["metric_table"]
-            for section in file_config["Panel Config"]["data source"]
-            if "metric_table" in section
-        }
-        if panel_id not in panel_dict:
-            console_warning(
-                f"Skipping {block_id}: metric table {panel_id} not found in "
-                f"{config_filename_dict[file_id]}"
-            )
-            return
-        if metric_id is None:
-            expressions.extend(_table_expressions(panel_dict[panel_id]))
-            return
-
-        metric_dict = {
-            idx: panel_dict[panel_id]["metric"][metric]
-            for idx, metric in enumerate(panel_dict[panel_id]["metric"].keys())
-        }
-        if metric_id not in metric_dict:
-            console_warning(
-                f"Skipping {block_id}: metric id {metric_id} not found in "
-                f"panel id {panel_id}"
-            )
-            return
-        expressions.extend(
-            metric_expressions(panel_dict[panel_id], metric_dict[metric_id])
+    def roofline_selected(self) -> bool:
+        """Return True if the profile runs the roofline benchmark. It runs when -b
+        selects nothing or selects the roofline block, and never with --set."""
+        args = self.get_args()
+        return not getattr(args, "set_selected", None) and selects_roofline(
+            args.filter_blocks, self.__arch
         )
 
     @demarcate
     def detect_counters(self) -> Tuple[Set[str], List[str]]:
-        """
-        Create a set of counters required for the selected report sections,
-        from the metric expressions of those sections.
-        """
+        """Return the counters of the metrics that the selected blocks show, from
+        the metric library, and the selected blocks."""
         args = self.get_args()
 
-        # File id dict
-        config_arch = canonical_config_arch(self.__arch) or self.__arch
-        config_root_dir = str(config.analysis_configs_dir / config_arch)
-        config_filename_dict = {
-            filename.name.split("_")[0]: str(filename)
-            for filename in Path(config_root_dir).glob("*.yaml")
-        }
-
         filter_blocks = args.filter_blocks
+        if filter_blocks and self.__arch:
+            check_block_args(filter_blocks, self.__arch)
         if args.set_selected and self.__arch:
-            sets_info = parse_sets_yaml(self.__arch)
-            if args.set_selected not in sets_info:
+            sets = self._profile_library().sets
+            if args.set_selected not in sets:
                 console_error(
                     f'argument --set: invalid choice: "{args.set_selected}" '
-                    f"(choose from {', '.join(sets_info)})"
+                    f"(choose from {', '.join(sets)})"
                 )
-            filter_blocks = [
-                next(iter(metric.keys()))
-                for metric in sets_info[args.set_selected]["metric"]
-            ]
+            filter_blocks = list(sets[args.set_selected]["metrics"])
 
-        expressions: List[str] = []
-        if not filter_blocks:
-            # Select all sections by default; block 30 only with --membw-analysis
-            for metric in self._iter_arch_analysis_yaml_metrics():
-                expressions.extend(metric.expressions)
+        if filter_blocks:
+            metric_ids = selected_library_ids(filter_blocks, self.__arch)
+        else:
+            metric_ids = self._default_metric_ids()
 
-        for block_id in filter_blocks:
-            self._append_expressions_for_filter_token(
-                block_id, config_filename_dict, config_root_dir, expressions
-            )
-
-        counters, _ = extract_counters_and_variables(
-            "\n".join(expressions), Collectables.of_arch(self._mspec.gpu_arch)
+        counters = self._profile_library().get_counters_for_metrics(
+            list(dict.fromkeys(metric_ids))
         )
+        if not counters:
+            # Top Stats reads the dispatches of a counter pass, so a profile
+            # whose metric filter blocks read no counter still collects one.
+            counters = {"GRBM_GUI_ACTIVE"}
         counters = self._expand_tcc_template_counters(counters)
 
         return counters, filter_blocks
@@ -359,7 +279,9 @@ class OmniSoC_Base:
         """Filter default performance counter set based on user arguments"""
         counters, filter_blocks = self.detect_counters()
 
-        if is_only_pc_sampling(filter_blocks):
+        if is_only_pc_sampling(
+            getattr(self.get_args(), "pc_sampling", False), filter_blocks
+        ):
             console_log(
                 "profiling",
                 "PC sampling only mode -- skipping counter collection setup",
@@ -376,13 +298,14 @@ class OmniSoC_Base:
         one pass reads them all from one pass."""
         gpu_arch = self._mspec.gpu_arch
         collectables = Collectables.of_arch(gpu_arch)
+        library = self._profile_library()
         return allocate_single_pass_metrics(
             counters,
             metric_counter_sets(
                 [
                     *(
-                        metric.expressions
-                        for metric in self._iter_arch_analysis_yaml_metrics()
+                        library.counter_expressions(metric_id)
+                        for metric_id in self._default_metric_ids()
                     ),
                     # Each collectable gets a pass that holds all its counters
                     *([formula] for formula in collectables.values()),
@@ -394,22 +317,32 @@ class OmniSoC_Base:
             gpu_arch,
         )
 
-    def _iter_arch_analysis_yaml_metrics(self) -> Iterator[AnalysisConfigMetric]:
-        """Iterate the metrics of this arch's analysis configs.
+    def _profile_views(self) -> Dict[int, Dict[str, Any]]:
+        """Return the arch's metric views, which name the metrics that profile
+        collects."""
+        if self.__views is None:
+            self.__views = load_views(self.__arch)
+        return self.__views
 
-        Block 30 is skipped unless --membw-analysis is set. See
-        iter_analysis_config_metrics for what each item holds.
-        """
-        args = self.get_args()
-        arch = self.__arch
-        if not arch:
-            return
-        exclude: Set[str] = set()
-        if not args.membw_analysis:
-            exclude.add(str(MEMBW_ANALYSIS_PANEL_ID))
-        yield from iter_analysis_config_metrics(
-            config.analysis_configs_dir / (canonical_config_arch(arch) or arch), exclude
-        )
+    def _profile_library(self) -> loader.MetricLibrary:
+        """Return the arch's metric library, which gives each metric's counters."""
+        if self.__library is None:
+            self.__library = loader.MetricLibrary.load(
+                loader.default_metric_library_dir(), self.__arch
+            )
+        return self.__library
+
+    def _default_metric_ids(self) -> List[str]:
+        """Return the metric ids that profile collects by default: those of every
+        view, except block 30 without --membw-analysis."""
+        views = self._profile_views()
+        if not self.get_args().membw_analysis:
+            views = {
+                panel_id: view
+                for panel_id, view in views.items()
+                if panel_id != MEMBW_ANALYSIS_PANEL_ID
+            }
+        return view_metric_ids(views)
 
     def get_rocprof_supported_counters(self) -> Set[str]:
         args = self.get_args()
@@ -417,35 +350,42 @@ class OmniSoC_Base:
 
         # Point to counter definition
         old_rocprofiler_metrics_path = os.environ.get("ROCPROFILER_METRICS_PATH")
-        with open(
-            config.rocprof_compute_home
-            / "rocprof_compute_soc"
-            / "profile_configs"
-            / "sdk_config.yaml",
-            encoding="utf-8",
-        ) as filename:
-            sdk_config = yaml.safe_load(filename)
-        os.environ["ROCPROFILER_METRICS_PATH"] = create_temp_rocprofiler_metrics_path(
-            sdk_config, self.__arch
-        )
+        if not mi_gpu_specs.uses_sdk_counter_definitions(self.__arch):
+            with open(
+                config.rocprof_compute_home
+                / "rocprof_compute_soc"
+                / "profile_configs"
+                / "sdk_config.yaml",
+                encoding="utf-8",
+            ) as filename:
+                sdk_config = yaml.safe_load(filename)
+            os.environ["ROCPROFILER_METRICS_PATH"] = (
+                create_temp_rocprofiler_metrics_path(sdk_config, self.__arch)
+            )
 
-        counters = rocprofv3_avail_interface.get_counters(
-            args.rocprofiler_sdk_tool_path
-        )
+        try:
+            counters = rocprofv3_avail_interface.get_counters(
+                args.rocprofiler_sdk_tool_path
+            )
+        finally:
+            if not mi_gpu_specs.uses_sdk_counter_definitions(self.__arch):
+                # Delete counter definition temporary directory
+                shutil.rmtree(
+                    os.environ["ROCPROFILER_METRICS_PATH"], ignore_errors=True
+                )
+                # Reset env. var.
+                if old_rocprofiler_metrics_path is None:
+                    del os.environ["ROCPROFILER_METRICS_PATH"]
+                else:
+                    os.environ["ROCPROFILER_METRICS_PATH"] = (
+                        old_rocprofiler_metrics_path
+                    )
+
         rocprof_counters = {
             counter.name
             for counter in counters[list(counters.keys())[0]]
             if hasattr(counter, "block") or hasattr(counter, "expression")
         }
-        # Delete counter definition temporary directory
-        if os.environ.get("ROCPROFILER_METRICS_PATH"):
-            shutil.rmtree(os.environ["ROCPROFILER_METRICS_PATH"], ignore_errors=True)
-        # Reset env. var.
-        if old_rocprofiler_metrics_path is None:
-            del os.environ["ROCPROFILER_METRICS_PATH"]
-        else:
-            os.environ["ROCPROFILER_METRICS_PATH"] = old_rocprofiler_metrics_path
-
         return rocprof_counters
 
     @demarcate
@@ -541,11 +481,10 @@ class OmniSoC_Base:
         console_debug("profiling", f"perform SoC post processing for {self.__arch}")
         # Roofline can be skipped via the deprecated --no-roof
         # Roofline not supported on MI 100
-        # If -b or --set selected blocks, roofline (block 4) must be one of them
         if (
             self.get_args().no_roof
             or self.__arch not in BENCHMARKING_SUPPORTED
-            or not selects_roofline(self.get_args().filter_blocks)
+            or not self.roofline_selected()
         ):
             console_log("roofline", "Skipping roofline")
         else:
@@ -589,40 +528,3 @@ class OmniSoC_Base:
                 f"{self.get_args().output_directory}' "
                 "for charts",
             )
-
-
-def _table_expressions(table: Dict[str, Any]) -> List[str]:
-    """Expressions of every metric in one metric_table."""
-    return [
-        expression
-        for metric in (table["metric"] or {}).values()
-        for expression in metric_expressions(table, metric)
-    ]
-
-
-def iter_analysis_config_metrics(
-    config_root: Path, exclude_file_ids: Set[str]
-) -> Iterator[AnalysisConfigMetric]:
-    """Iterate the metrics of the analysis config files in config_root, skipping files
-    whose id is in exclude_file_ids."""
-    for config_path in sorted(config_root.glob("*.yaml")):
-        stem_id = config_path.name.split("_")[0]
-        if stem_id in exclude_file_ids:
-            continue
-        with open(config_path, encoding="utf-8") as stream:
-            panel_config = yaml.safe_load(stream)["Panel Config"]
-        for section in panel_config["data source"]:
-            table = section.get("metric_table")
-            if table is None:
-                continue
-            metrics = table["metric"] or {}
-            for idx, (metric_name, metric) in enumerate(metrics.items()):
-                yield AnalysisConfigMetric(
-                    stem_id,
-                    table["id"],
-                    idx,
-                    metric_name,
-                    metric_expressions(table, metric),
-                    table,
-                    metric,
-                )

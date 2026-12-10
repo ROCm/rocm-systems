@@ -78,12 +78,13 @@ constexpr FakeValueDef kFakeValues[] = {
 #undef FAKE_VALUE
 };
 
-// Reading `id` of GPU `gpu`, see fake_values.inc.
-int64_t V(FakeValueId id, uint32_t gpu) {
-  const FakeValueDef& d = kFakeValues[id];
-  const int64_t v = d.base + d.step * static_cast<int64_t>(gpu);
-  return d.modulo != 0 ? v % d.modulo : v;
-}
+constexpr const char* kFakeValueNames[] = {
+#define FAKE_VALUE(name, base, step, modulo) #name,
+#include "fake_values.inc"
+#undef FAKE_VALUE
+};
+
+constexpr size_t kNumFakeValues = sizeof(kFakeValues) / sizeof(kFakeValues[0]);
 
 struct FakeProc {
   uint32_t gpu;   // socket (physical GPU) index
@@ -105,6 +106,7 @@ struct Rule {
 struct GpuState {
   uint64_t power_cap_uw = 750ULL * 1000 * 1000;
   uint64_t gfx_clk_limit[2] = {500, 2100};
+  uint64_t mem_clk_limit[2] = {900, 1300};
   amdsmi_dev_perf_level_t perf_level = AMDSMI_DEV_PERF_LEVEL_AUTO;
 };
 
@@ -124,6 +126,7 @@ struct EventSpec {
 struct Config {
   uint32_t gpus = 4;
   uint32_t parts = 1;
+  uint32_t listed = 1;  // processors amdsmi_get_processor_handles() lists per socket
   bool partitionable = false;
   uint32_t hives = 1;
   bool poison = false;
@@ -149,6 +152,7 @@ struct Config {
   bool long_strings = false;        // ASIC info names fill their buffers, no NUL
   uint32_t gfxclk_holes = 0;        // leading current_gfxclks[] entries not available
   std::vector<uint16_t> gfxclks;    // current_gfxclks[] from the first, if not empty
+  std::vector<bool> shifted;        // DMESYNC_FAKE_SHIFT: readings that report another value
 };
 
 std::mutex g_mutex;  // guards everything below that is not atomic
@@ -175,6 +179,17 @@ bool g_events_count_reported = false;      // RDC_FAKE_EVENTS count: reported on
 std::atomic<uint32_t> g_process_calls{0};  // RDC_FAKE_PROCS_GROW: process-list calls so far
 std::atomic<uint64_t> g_arm_ms{0};  // 1 + now_ms() when RDC_FAKE_ARM first existed, 0 = not yet
 amdsmi_cper_hdr_t g_cper_hdr;       // the header of every simulated CPER entry
+
+// Reading `id` of GPU `gpu`, see fake_values.inc. A reading named in DMESYNC_FAKE_SHIFT reports
+// another value (3 * v + 1, or v moved by half its modulo): the DME sync gates set it to check
+// that a new test notices a changed reading. A test cannot set it (it is not in kKnobs).
+int64_t V(FakeValueId id, uint32_t gpu) {
+  const FakeValueDef& d = kFakeValues[id];
+  const int64_t v = d.base + d.step * static_cast<int64_t>(gpu);
+  const bool shift = static_cast<size_t>(id) < g_cfg.shifted.size() && g_cfg.shifted[id];
+  if (d.modulo != 0) return (shift ? v + d.modulo / 2 + 1 : v) % d.modulo;
+  return shift ? 3 * v + 1 : v;
+}
 
 uint64_t now_ms() {
   return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -341,11 +356,35 @@ void parse_events(const char* v, Config* c) {
   }
 }
 
+// DMESYNC_FAKE_SHIFT=NAME,...: the fake_values.inc readings that report another value.
+std::vector<bool> parse_shifted() {
+  std::vector<bool> shifted(kNumFakeValues, false);
+  const char* v = getenv("DMESYNC_FAKE_SHIFT");
+  if (v == nullptr) return shifted;
+  const std::string all(v);
+  size_t pos = 0;
+  while (pos <= all.size()) {
+    const size_t end = std::min(all.find(',', pos), all.size());
+    const std::string name = all.substr(pos, end - pos);
+    size_t i = 0;
+    while (i < kNumFakeValues && name != kFakeValueNames[i]) ++i;
+    if (i == kNumFakeValues) {
+      fprintf(stderr, "fake amd-smi: DMESYNC_FAKE_SHIFT: '%s' is not a reading\n", name.c_str());
+      abort();
+    }
+    shifted[i] = true;
+    pos = end + 1;
+  }
+  return shifted;
+}
+
 void load_config_locked() {
   Config c;
+  c.shifted = parse_shifted();
   c.gpus = env_u32("RDC_FAKE_GPUS", 4, 1, kMaxGpus);
   c.partitionable = getenv("RDC_FAKE_PARTITIONS") != nullptr;
   c.parts = env_u32("RDC_FAKE_PARTITIONS", 1, 1, kMaxParts);
+  c.listed = env_u32("RDC_FAKE_LISTED", c.parts, 1, c.parts);
   c.hives = env_u32("RDC_FAKE_HIVES", 1, 1, kMaxGpus);
   c.poison = env_u32("RDC_FAKE_POISON", 0, 0, 1) != 0;
   c.event_wait_ms = env_u32("RDC_FAKE_EVENT_WAIT_MS", 100, 0, 60000);
@@ -618,10 +657,10 @@ amdsmi_status_t amdsmi_get_processor_handles(amdsmi_socket_handle socket_handle,
   const FakeSocket* s = nullptr;
   if (auto st = lookup_socket(socket_handle, &s)) return st;
   if (processor_handles == nullptr) {
-    *processor_count = g_cfg.parts;
+    *processor_count = g_cfg.listed;
     return AMDSMI_STATUS_SUCCESS;
   }
-  uint32_t n = std::min(*processor_count, g_cfg.parts);
+  uint32_t n = std::min(*processor_count, g_cfg.listed);
   for (uint32_t i = 0; i < n; ++i)
     processor_handles[i] = make_proc_handle(s->gpu * g_cfg.parts + i);
   *processor_count = n;
@@ -656,10 +695,16 @@ amdsmi_status_t amdsmi_get_gpu_asic_info(amdsmi_processor_handle processor_handl
   info->device_id = 0x74a1;
   info->rev_id = 0;
   info->oam_id = p->gpu;
-  // What amd-smi reports for a GPU without an OAM ID, such as a partition other than the first.
-  if (sentinel(__func__, p)) info->oam_id = UINT32_MAX;
   info->num_of_compute_units = 304 / g_cfg.parts;
   info->target_graphics_version = 90402;
+  // What amd-smi reports for a GPU without an OAM ID, such as a partition other than the first,
+  // and for the values it cannot read.
+  if (sentinel(__func__, p)) {
+    info->oam_id = UINT32_MAX;
+    info->device_id = UINT64_MAX;
+    info->num_of_compute_units = UINT32_MAX;
+    info->target_graphics_version = UINT64_MAX;
+  }
   return AMDSMI_STATUS_SUCCESS;
 }
 
@@ -864,11 +909,16 @@ amdsmi_status_t amdsmi_set_gpu_clk_limit(amdsmi_processor_handle processor_handl
                                          amdsmi_clk_limit_type_t limit_type, uint64_t clk_value) {
   const FakeProc* p;
   if (auto st = enter(__func__, processor_handle, &p)) return done(st);
-  if (clk_type != AMDSMI_CLK_TYPE_GFX || clk_value < 500 || clk_value > 2100) {
+  // The ranges amdsmi_get_clock_info reports.
+  const bool gfx = clk_type == AMDSMI_CLK_TYPE_GFX && clk_value >= 500 && clk_value <= 2100;
+  const bool mem = clk_type == AMDSMI_CLK_TYPE_MEM && clk_value >= 900 && clk_value <= 1300;
+  if (!gfx && !mem) {
     return AMDSMI_STATUS_INVAL;
   }
   std::lock_guard<std::mutex> lock(g_mutex);
-  g_state[p->gpu].gfx_clk_limit[limit_type == AMDSMI_CLK_LIMIT_MIN ? 0 : 1] = clk_value;
+  GpuState& state = g_state[p->gpu];
+  (gfx ? state.gfx_clk_limit : state.mem_clk_limit)[limit_type == AMDSMI_CLK_LIMIT_MIN ? 0 : 1] =
+      clk_value;
   return AMDSMI_STATUS_SUCCESS;
 }
 
@@ -910,7 +960,7 @@ amdsmi_status_t amdsmi_get_gpu_vram_info(amdsmi_processor_handle processor_handl
   snprintf(info->vram_vendor, sizeof(info->vram_vendor), "FAKE");
   info->vram_size = V(kVRAM_TOTAL_GIB, p->gpu) * 1024 / g_cfg.parts;  // MB
   info->vram_bit_width = 8192;
-  info->vram_max_bandwidth = 5300;
+  info->vram_max_bandwidth = sentinel(__func__, p) ? UINT64_MAX : 5300;
   return AMDSMI_STATUS_SUCCESS;
 }
 
@@ -922,7 +972,16 @@ amdsmi_status_t amdsmi_get_gpu_metrics_info(amdsmi_processor_handle processor_ha
   // amd-smi reports every metric the firmware does not provide as all bits set.
   memset(static_cast<void*>(pgpu_metrics), 0xFF, sizeof(*pgpu_metrics));
   pgpu_metrics->apu_metrics = nullptr;  // not an APU
-  if (sentinel(__func__, p)) return AMDSMI_STATUS_SUCCESS;
+  if (sentinel(__func__, p)) {
+    // amd-smi copies these from the driver's 32-bit fields.
+    pgpu_metrics->gfx_activity_acc = UINT32_MAX;
+    pgpu_metrics->mem_activity_acc = UINT32_MAX;
+    pgpu_metrics->accumulation_counter = UINT32_MAX;
+    pgpu_metrics->pcie_nak_sent_count_acc = UINT32_MAX;
+    pgpu_metrics->pcie_nak_rcvd_count_acc = UINT32_MAX;
+    pgpu_metrics->pcie_lc_perf_other_end_recovery = UINT32_MAX;
+    return AMDSMI_STATUS_SUCCESS;
+  }
   amdsmi_gpu_metrics_t& m = *pgpu_metrics;
   const uint64_t t = now_ms();
   const uint64_t acc = counter_ms();
@@ -938,6 +997,7 @@ amdsmi_status_t amdsmi_get_gpu_metrics_info(amdsmi_processor_handle processor_ha
   m.current_uclk = V(kMEM_CLK_MHZ, p->gpu);
   m.gfx_activity_acc = acc * V(kGFX_ACTIVITY_PCT, p->gpu);
   m.mem_activity_acc = acc * V(kUMC_ACTIVITY_PCT, p->gpu);
+  m.accumulation_counter = acc;
   m.firmware_timestamp = t * 100000;  // 10 ns units
   m.system_clock_counter = t * 1000000;
   m.pcie_link_width = 16;
@@ -984,6 +1044,7 @@ amdsmi_status_t amdsmi_get_pcie_info(amdsmi_processor_handle processor_handle,
   info->pcie_metric.pcie_nak_sent_count = p->gpu;
   info->pcie_metric.pcie_nak_received_count = p->gpu;
   info->pcie_metric.pcie_lc_perf_other_end_recovery_count = p->gpu;
+  if (sentinel(__func__, p)) info->pcie_metric.pcie_replay_count = UINT64_MAX;
   return AMDSMI_STATUS_SUCCESS;
 }
 

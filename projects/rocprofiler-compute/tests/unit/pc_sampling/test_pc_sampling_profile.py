@@ -27,10 +27,10 @@ class MockArgs:
             setattr(self, key, value)
 
 
-def _make_pc_sampling_profile(profiler="rocprofiler-sdk", filter_blocks=("21",)):
+def _make_pc_sampling_profile(profiler="rocprofiler-sdk", pc_sampling=True):
     """Build a PCSamplingProfile runner; options are supplied per launch."""
     return PCSamplingProfile(
-        args=MockArgs(filter_blocks=list(filter_blocks)),
+        args=MockArgs(pc_sampling=pc_sampling),
         profiler=profiler,
     )
 
@@ -179,10 +179,10 @@ def test_v3_subprocess_failure_errors(monkeypatch):
 # ---------------------------------------------------------------------------
 # misc
 # ---------------------------------------------------------------------------
-def test_is_requested():
-    for blocks in (["21"], ["pc_sampling"], ["2", "21"]):
-        assert _make_pc_sampling_profile(filter_blocks=blocks).is_requested() is True
-    assert _make_pc_sampling_profile(filter_blocks=["2"]).is_requested() is False
+@pytest.mark.parametrize("pc_sampling", [True, False])
+def test_is_requested(pc_sampling):
+    profile = _make_pc_sampling_profile(pc_sampling=pc_sampling)
+    assert profile.is_requested() is pc_sampling
 
 
 def test_run_launches_and_logs(monkeypatch):

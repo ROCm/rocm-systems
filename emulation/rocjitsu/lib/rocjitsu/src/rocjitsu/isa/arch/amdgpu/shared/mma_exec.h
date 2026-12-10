@@ -24,10 +24,10 @@
 ///   - Input A[row][k]: use input_loc(dim=M, K, B, i=row, k, b, bits).
 ///     Input B[col][k]: use input_loc(dim=N, K, B, i=col, k, b, bits).
 
-#include "rj_arith/detail/rj_arith_mfma.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/accvgpr_layout.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/mfma_lane_permutation.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "util/log.h"
 #include "util/meta_programming.h"
 
@@ -639,49 +639,6 @@ template <uint32_t N, uint32_t K>
   return wmma_packed_input_loc(col + 16u * (dense_k / 8u), dense_k % 8u, elem_bits);
 }
 
-// ---------------------------------------------------------------------------
-// Lane permutation for cbsz/abid (A broadcast) and blgp (B permutation)
-// ---------------------------------------------------------------------------
-
-inline uint32_t permute_a_lane(uint32_t lane, uint32_t cbsz, uint32_t abid,
-                               uint32_t matrix_block_lanes = 0) {
-  return rj_arith_mfma_a_source_lane(lane, cbsz, abid, matrix_block_lanes);
-}
-
-/// @brief Permute the B-matrix lane based on the blgp field.
-///
-/// @details Per AMD ISA Table 29:
-///   0: identity (l_b)
-///   1: broadcast first 32 lanes  (l_b % 32)
-///   2: broadcast second 32 lanes (l_b % 32 + 32)
-///   3: rotate 16 lanes left      ((l_b + 16) % 64)
-///   4: broadcast first 16 lanes  (l_b % 16)
-///   5: broadcast second 16 lanes (l_b % 16 + 16)
-///   6: broadcast third 16 lanes  (l_b % 16 + 32)
-///   7: broadcast fourth 16 lanes (l_b % 16 + 48)
-inline uint32_t permute_b_lane(uint32_t lane, uint32_t blgp) {
-  switch (blgp) {
-  case 0:
-    return lane;
-  case 1:
-    return lane % 32;
-  case 2:
-    return lane % 32 + 32;
-  case 3:
-    return (lane + 16) % 64;
-  case 4:
-    return lane % 16;
-  case 5:
-    return lane % 16 + 16;
-  case 6:
-    return lane % 16 + 32;
-  case 7:
-    return lane % 16 + 48;
-  default:
-    return lane;
-  }
-}
-
 inline uint32_t wmma_scale_lane(uint32_t index, uint32_t scale_select) {
   return index + ((scale_select & 0x1u) ? 16u : 0u);
 }
@@ -755,16 +712,6 @@ inline uint32_t mfma_dense_reg_count(uint64_t element_count, uint32_t element_bi
                                      uint32_t wf_size) {
   uint64_t bits_per_reg = static_cast<uint64_t>(wf_size) * 32u;
   return static_cast<uint32_t>((element_count * element_bits + bits_per_reg - 1) / bits_per_reg);
-}
-
-/// Lanes that an operand read through @p permute uses in each register of a layout that uses
-/// every lane of every register.
-inline uint64_t mfma_permuted_lane_mask(auto permute) {
-  uint64_t lanes = 0;
-  for (uint32_t lane = 0; lane < 64; ++lane) {
-    lanes |= uint64_t{1} << permute(lane);
-  }
-  return lanes;
 }
 
 inline uint8_t mfma_inline_scale_e8m0(uint32_t selector) {

@@ -12,11 +12,16 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * Added GPU metrics, the Memory Chart and the roofline for gfx1200.
   * gfx1200 support is experimental and requires the `--experimental` option.
 
-* Added the arguments of each Triton launch to the operator call tree, for example `args=(x_ptr=float32[64x64], out_ptr=float32[64x64], n=4096, BLOCK_SIZE=1024)`.
+* Added the arguments of each Triton launch to the operator call tree.
 
-* Added JAX to experimental ML API tracing.
-  * Profile with `--experimental --trace-ml-api jax`. With no values, `--trace-ml-api` now traces `torch`, `triton`, and `jax`.
-  * Analyze with `--list-operators jax` / `--operator jax:PATTERN`.
+* Added JAX operator tracing to the `--trace-ml-api` option.
+
+* Metric IDs now come from the metric library, such as `compute.salu_util`. The old positional IDs, such as `11.2.2`, are now called metric view IDs and are deprecated.
+  * `--block` and `--list-metrics` accept metric IDs.
+  * `--list-metrics` and the analyze tables show the metric ID in the `Metric_ID` column and the metric view ID in the `Metric_View_ID` column.
+  * `--set` selects metric IDs, and `--list-sets` lists them.
+
+* The analysis database and its CSV exports include the metric ID of each metric.
 
 ### Changed
 
@@ -32,11 +37,36 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Renamed `hbm_cache_data` to `device_memory_data` in the `compute_kernel_roofline_data` table of the analysis database. The column holds the arithmetic intensity at HBM or VRAM.
 
+* Some metrics have clearer names. Some metrics are replaced by similar metrics, and the sets that held them now hold the new metrics:
+  * On gfx115x and gfx120x, LDS Bank Conflict Rate replaces LDS Bank Conflicts.
+  * On gfx120x, VALU FLOPs and VALU FLOPs (F64) replace VALU Issue Rate and FP64 VALU Issue Rate.
+
+* Analyze shows each bandwidth in the unit that fits its value, such as TB/s or MB/s. When you compare workloads with more than one `-p`, all bandwidths are in GB/s.
+
+* The System Speed-of-Light block has three tables on every architecture: GPU Speed-of-Light, Compute Throughput and Memory Throughput.
+
+* Analyze warns when a workload comes from a different ROCm Compute Profiler version. Analyzing such a workload is not supported.
+
 ### Removed
+
+* Removed the PC Sampling block (`-b 21` and `-b pc_sampling`). `--pc-sampling` alone turns on PC sampling, and analyze shows the PC sampling table after the other blocks.
+
+* Removed the gfx908 `compute_thruput_flops` set. gfx908 has no counters for the metrics in this set.
+
+* Removed Wavefront Occupancy from the System Speed-of-Light block on gfx115x, gfx120x and gfx1250. The Memory Chart still shows Wavefront Occupancy as a percentage of the maximum wavefronts, which is easier to compare.
+
+* Removed Wave Issue Wait on gfx115x, and LDS Bank Conflicts per Access and three latency metrics on gfx1250. Only the old System Speed-of-Light block showed them.
+
+* Removed the analyze option `--normal-unit` (`-n`). Analyze aggregates metrics over dispatches, which was the default. A metric that is normalized, for example per cycle, says so in its formula and description.
+  * Units, table titles and the Memory Chart heading no longer name a normalization unit.
 
 ### Optimized
 
+* Some profiles need fewer application replay passes on gfx908, gfx90a, gfx942, gfx950 and gfx1250.
+
 ### Resolved issues
+
+* Fixed a `num_xcd` warning in analyze with `--output-format csv` or `db` on gfx115x and gfx120x, which have no XCDs.
 
 * Fixed roofline limiter detection misidentifying memory-bound kernels as compute-bound
   when performance exceeded a memory ceiling. Affected kernels now show the correct
@@ -53,17 +83,19 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Fixed MI200 profiling collecting the L2-Fabric write counters twice under two names, which took one extra profiling pass.
 
-* Fixed gfx1201 Wavefront Occupancy, Memory Chart occupancy and Wavefront Life reading far above the real wave count.
+* Fixed gfx1201 Memory Chart occupancy and Wavefront Life reading far above the real wave count.
 
 * Fixed the peak of the `L2 Cache BW` metric in the `System Speed-of-Light` panel on MI200 (gfx90a). The peak was half the intended value, so the metric could exceed its peak.
 
 * Fixed Memory Chart values that did not match the same metrics in the analyze tables.
 
-* Fixed Wavefront Occupancy in the System Speed-of-Light panel on gfx1250, which counted wavefronts per CU but compared them with the peak of all CUs.
-
 * Fixed ML API trace analysis stopping with a `RecursionError` on models with deeply nested operator calls.
 
 ### Upcoming changes
+
+* Metric view IDs, such as `11.2.2`, will be removed in a future release. Use metric IDs instead.
+
+* The `metric_id` column of the analysis database will be removed in a future release. Use `metric_library_id` instead.
 
 ### Known issues
 

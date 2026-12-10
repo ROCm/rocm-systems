@@ -85,7 +85,9 @@ def add_general_group(
             "Add block or metric [ids] or aliases to list their metrics with units\n"
             'and descriptions, or "all" to list every metric. Each id or alias adds\n'
             "to the list: --list-metrics sol 12.1 lists all of block 2 (sol) and\n"
-            "table 12.1.\n"
+            "table 12.1. A metric id such as compute.salu_util lists that metric in\n"
+            "every table that shows it. Metric view ids such as 12.1.1 are\n"
+            "deprecated.\n"
             "With analyze -p <workload>, list the workload's blocks and metrics."
         ),
     )
@@ -358,10 +360,11 @@ Examples:
         default=[],
         help=(
             "Specify metric id(s) from --list-metrics for filtering "
-            "(e.g. 12 12.1 12.1.1).\n"
-            "Alternatively, specify block id(s) for filtering "
-            "(e.g. 12 13 14).\n"
+            "(e.g. compute.salu_util).\n"
+            "Alternatively, specify block or table id(s) for filtering "
+            "(e.g. 12 12.1).\n"
             "Alternatively, specify block alias(es) for filtering.\n"
+            "Metric view ids (e.g. 12.1.1) are deprecated.\n"
             "Aliases are arch-specific; run --list-metrics to see\n"
             "all valid block ids and aliases.\n"
             "Cannot be used with --set or --roofline-bench-only."
@@ -406,8 +409,8 @@ Examples:
         action=DeprecatedAction,
         base_action="store_true",
         advice=(
-            "To skip roofline, select blocks with -b or --set that do not include "
-            "block 4."
+            "This option skips the roofline benchmark. To skip it without this "
+            "option, select blocks with -b or --set that do not include block 4."
         ),
         help="Profile without collecting roofline data.",
     )
@@ -545,7 +548,7 @@ Examples:
         action=ExperimentalAction,
         experimental_enabled=experimental_enabled,
         feature_label="PC Sampling",
-        help="Enable PC sampling (block 21) for profile mode.",
+        help="Enable PC sampling in profile mode. Without -b, collect no counters.",
     )
     profile_group.add_argument(
         "--pc-sampling-method",
@@ -717,7 +720,9 @@ Examples:
         type=block_token_or_alias,
         action="extend",
         help=(
-            "Specify metric id(s) or block alias(es) from --list-metrics for filtering."
+            "Specify metric id(s) (e.g. compute.salu_util), block or table id(s)\n"
+            "(e.g. 12 12.1) or block alias(es) from --list-metrics for filtering.\n"
+            "Metric view ids (e.g. 12.1.1) are deprecated."
         ),
     )
     analyze_group.add_argument(
@@ -799,16 +804,6 @@ Examples:
         default=10,
         help="Specify the maximum number of stats shown in "
         '"Top Stats" tables (Default: 10).',
-    )
-    analyze_advanced_group.add_argument(
-        "-n",
-        "--normal-unit",
-        dest="normal_unit",
-        metavar="<unit>",
-        default="per_kernel",
-        choices=["per_wave", "per_cycle", "per_second", "per_kernel"],
-        help="Specify the normalization unit (Default: per_kernel).\n"
-        "Values: %(choices)s",
     )
     analyze_advanced_group.add_argument(
         "-t",

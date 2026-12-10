@@ -100,6 +100,7 @@ def operator_preprocessing(tmp_path, monkeypatch):
         operator=["torch:*SimpleModel*"],
         list_operators=None,
         gpu_kernel=[],
+        pc_sampling_rows=10,
     )
     workload = schema.Workload(sys_info=pd.DataFrame([{"gpu_arch": "gfx950"}]))
     cli = cli_analysis.__new__(cli_analysis)
@@ -264,6 +265,7 @@ def test_pre_processing_membw_auto_run(membw_collected, expect_called, monkeypat
         time_unit="ns",
         operator=None,
         list_operators=None,
+        pc_sampling_rows=10,
     )
     inst._OmniAnalyze_Base__args = args
 

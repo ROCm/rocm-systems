@@ -9,13 +9,26 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import config
 from argparser import build_parser
 from pc_sampling.pc_sampling_profile import (
     PC_SAMPLING_DEFAULT_INTERVALS,
     pc_sampling_interval_limits,
+)
+from rocprof_compute_soc.metric_library.loader import (
+    METRIC_LIBRARY_PARENT_ARCH,
+    MetricLibrary,
+    default_metric_library_dir,
+)
+from rocprof_compute_soc.metric_views.loader import (
+    MetricIdMap,
+    check_block_args,
+    get_arch_alias_to_panel_id,
+    get_arch_panel_id_to_alias,
+    load_views,
+    metric_details,
 )
 from rocprof_compute_soc.soc_base import OmniSoC_Base
 from roofline.run_benchmark import BENCHMARKING_SUPPORTED, run_roofline_benchmark
@@ -29,7 +42,6 @@ from utils.logger import (
     setup_file_handler,
     setup_logging_priority,
 )
-from utils.metrics.expression import update_normal_unit_string
 from utils.mi_gpu_spec import mi_gpu_specs
 from utils.specs import (
     MachineSpecs,
@@ -37,18 +49,15 @@ from utils.specs import (
     generate_machine_specs,
 )
 from utils.utils_common import (
-    build_metric_details,
+    METRIC_LIBRARY_ID_RE,
     canonical_config_arch,
     detect_rocprof,
     format_block_table,
     format_metric_tables,
-    get_arch_alias_to_panel_id,
-    get_arch_panel_id_to_alias,
+    format_table_ascii,
     get_job_rank_and_size,
     get_version,
     get_version_display,
-    load_panel_configs,
-    parse_sets_yaml,
     reconfigure_stdio_utf8,
     replace_env,
     replace_rank,
@@ -331,7 +340,14 @@ class RocProfCompute:
     ) -> None:
         """Print the --list-metrics output for arch and exit."""
         metric_details = self._build_arch_metric_details(arch, sys_info=None)
-        selection = self.__args.list_metrics
+        library_ids = [
+            arg for arg in self.__args.list_metrics if METRIC_LIBRARY_ID_RE.match(arg)
+        ]
+        check_block_args(library_ids, arch)
+        id_map = MetricIdMap.for_arch(arch)
+        selection: List[str] = []
+        for arg in self.__args.list_metrics:
+            selection.extend(id_map.view_ids(arg) if arg in library_ids else [arg])
         listed_ids = select_listed_ids(
             list(metric_details),
             selection,
@@ -350,6 +366,7 @@ class RocProfCompute:
                     metric_details,
                     listed_ids,
                     block_aliases,
+                    id_map.library_id,
                     shutil.get_terminal_size().columns,
                 )
             )
@@ -387,60 +404,45 @@ class RocProfCompute:
         arch: str,
         sys_info: Optional[Dict[str, Any]],
     ) -> Dict[str, Tuple[str, str, str]]:
-        """Map the ids of arch's panel configs to (name, unit, description)."""
-        config_root = config.analysis_configs_dir / (
-            canonical_config_arch(arch) or arch
-        )
-        if arch not in self.__supported_archs and not config_root.is_dir():
+        """Map the block, table and metric ids of arch's views to (name, unit,
+        description)."""
+        library = self._arch_metric_library(arch)
+        return metric_details(load_views(arch), library.metrics, sys_info)
+
+    def _arch_metric_library(self, arch: str) -> MetricLibrary:
+        """Return the metric library of arch. An arch without one is unsupported."""
+        if canonical_config_arch(arch) not in METRIC_LIBRARY_PARENT_ARCH:
             console_error("Unsupported arch")
-        panel_configs = load_panel_configs([str(config_root)])
-        # Converted here: utils.metrics.expression imports utils_common.
-        return {
-            metric_id: (name, update_normal_unit_string(unit, "per_normUnit"), text)
-            for metric_id, (name, unit, text) in build_metric_details(
-                panel_configs, sys_info
-            ).items()
-        }
+        return MetricLibrary.load(default_metric_library_dir(), arch)
 
     @demarcate
     def list_sets(self) -> None:
-        sets_info = parse_sets_yaml(self.__mspec.gpu_arch)
+        library = self._arch_metric_library(self.__mspec.gpu_arch)
+        sets_info = library.sets
 
         if not sets_info:
             console_error("No sets configuration found.")
 
+        # Show the option and title of each set next to its first metric only.
+        set_metrics = [
+            {
+                "Set Option": set_option if index == 0 else "",
+                "Set Title": set_data["title"] if index == 0 else "",
+                "Metric Name": library.metrics[metric_id]["name"],
+                "Metric ID": metric_id,
+            }
+            for set_option, set_data in sets_info.items()
+            for index, metric_id in enumerate(set_data["metrics"])
+        ]
         print("\nAvailable Sets:")
-        print("=" * 115)
-
-        # Print header
         print(
-            f"{'Set Option':<35} {'Set Title':<35}"
-            f" {'Metric Name':<30} {'Metric ID':<10}"
+            format_table_ascii(
+                set_metrics,
+                ["Set Option", "Set Title", "Metric Name", "Metric ID"],
+                show_index=False,
+            )
         )
-        print("-" * 115)
-
-        # Print data grouped by set
-        for set_option, set_data in sets_info.items():
-            title = set_data.get("title", set_option)
-            metrics = set_data.get("metric", [])
-
-            first_row = True
-            for metric in metrics:
-                if isinstance(metric, dict) and metric:
-                    metric_id = next(iter(metric.keys()))
-                    metric_name = next(iter(metric.values()))
-
-                    # Only show set info on first row of each set
-                    set_display = set_option if first_row else ""
-                    title_display = title if first_row else ""
-
-                    print(
-                        f"{set_display:<35} {title_display:<35}"
-                        f" {metric_name:<30} {metric_id:<10}"
-                    )
-                    first_row = False
-            # Empty line between sets
-            print()
+        print()
 
         print("Usage Examples:")
         if sets_info:
@@ -704,11 +706,11 @@ class RocProfCompute:
         if self.__analyze_mode == "cli":
             from rocprof_compute_analyze.analysis_cli import cli_analysis
 
-            analyzer = cli_analysis(self.__args, self.__supported_archs)
+            analyzer = cli_analysis(self.__args)
         elif self.__analyze_mode == "db":
             from rocprof_compute_analyze.analysis_db import db_analysis
 
-            analyzer = db_analysis(self.__args, self.__supported_archs)
+            analyzer = db_analysis(self.__args)
         else:
             console_error(f"Unsupported analysis mode -> {self.__analyze_mode}")
 

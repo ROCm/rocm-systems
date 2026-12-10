@@ -14,13 +14,14 @@ from ml_api_tracing.analyze.orchestrator import (
 )
 from ml_api_tracing.analyze.output import list_operators, show_matched_operator_report
 from rocprof_compute_analyze.analysis_base import OmniAnalyze_Base
+from rocprof_compute_soc.metric_views.loader import selects_roofline
 from roofline.roofline_main import ROOFLINE_SUPPORTED, Roofline
 from utils import file_io, parser, tty
 from utils.logger import console_log, console_warning, demarcate
 from utils.mi_gpu_spec import mi_gpu_specs
 from utils.roofline_calc import calc_ai_analyze
 from utils.utils_analysis import impute_counters_iteration_multiplex
-from utils.utils_common import selects_roofline, validate_roofline_csv
+from utils.utils_common import validate_roofline_csv
 
 
 class cli_analysis(OmniAnalyze_Base):
@@ -121,7 +122,9 @@ class cli_analysis(OmniAnalyze_Base):
                 dir_path=path_info[0],
                 args=args,
                 dfs_expressions=self._arch_configs[gpu_arch].dfs_expressions,
-                pc_sampling_tool_data=pc_sampling_data,
+            )
+            workload.pc_sampling = parser.load_pc_sampling_data(
+                workload, pc_sampling_data, num_rows=args.pc_sampling_rows
             )
 
             if self.membw_analysis_collected():
@@ -212,7 +215,7 @@ class cli_analysis(OmniAnalyze_Base):
                             "Skipping roofline charting: "
                             f"Invalid roofline.csv: {roofline_error_msg}",
                         )
-                elif selects_roofline(args.filter_metrics):
+                elif selects_roofline(args.filter_metrics, gpu_arch):
                     console_warning(
                         "roofline",
                         f"{gpu_arch} does not support the roofline benchmark, so "

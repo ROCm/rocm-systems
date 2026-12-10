@@ -118,12 +118,6 @@ def gen_vopd_execution(
             args += ', condition'
         if not integer:
             args += ', state'
-        if inherited_arithmetic:
-            lines += [
-                '  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY) {',
-                f'    return {wave_api(api + "_gfx1150", 32)}({args});',
-                '  }',
-            ]
         lines += [f'  return {wave_api(api, 32)}({args});', '}']
         cases.append('\n'.join(lines))
     return (

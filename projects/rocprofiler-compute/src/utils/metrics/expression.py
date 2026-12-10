@@ -3,14 +3,13 @@
 
 """AST transformation and expression-building helpers."""
 
-from __future__ import annotations
-
 import ast
 import re
+from typing import Dict, FrozenSet, Set, Union
 
 from utils.logger import console_warning
 from utils.utils_common import SUPPORTED_FIELD
-from utils.utils_counter_defs import AMMOLITE_VAR_RE, SUPPORTED_DENOM
+from utils.utils_counter_defs import AMMOLITE_VAR_RE
 
 RAW_PMC_COLUMN_RE = re.compile(r"raw_pmc_df\[['\"]([^'\"]+)['\"]\]")
 
@@ -20,7 +19,7 @@ class InvalidExpressionError(ValueError):
 
 
 # ast.Attribute is deliberately omitted — it enables dunder-chain escapes.
-ALLOWED_AST_NODES: frozenset[type] = frozenset({
+ALLOWED_AST_NODES: FrozenSet[type] = frozenset({
     ast.Module,
     ast.Expr,
     ast.Expression,
@@ -68,7 +67,7 @@ ALLOWED_AST_NODES: frozenset[type] = frozenset({
     ast.Or,
 })
 
-SUPPORTED_CALL: dict[str, str] = {
+SUPPORTED_CALL: Dict[str, str] = {
     # If the below has a single arg, like(expr), it is an aggr,
     # in which case it turns into a pandas function.
     # If it has args like a list [], it turns into a Python function.
@@ -137,7 +136,7 @@ class CodeTransformer(ast.NodeTransformer):
     #     in correct way or work around.
     #   - The 'raw_pmc_df' is hack code. For other data sources, like wavefront
     #     data,We need to think about template or pass it as a parameter.
-    def visit_Name(self, node: ast.Name) -> ast.Name | ast.Subscript:
+    def visit_Name(self, node: ast.Name) -> Union[ast.Name, ast.Subscript]:
         self.generic_visit(node)
         if (not node.id.startswith("ammolite__")) and (not node.id in SUPPORTED_CALL):
             return ast.Subscript(
@@ -231,12 +230,12 @@ def build_eval_string(equation: str) -> str:
     return equation_string
 
 
-def columns_read(eval_string: str, build_in_vars: dict[str, str]) -> set[str]:
+def columns_read(eval_string: str, build_in_vars: Dict[str, str]) -> Set[str]:
     """Return the raw_pmc_df columns an eval string reads. Columns that its
     built-in variables read count too."""
     columns = set(RAW_PMC_COLUMN_RE.findall(eval_string))
     pending = set(AMMOLITE_VAR_RE.findall(eval_string))
-    seen: set[str] = set()
+    seen: Set[str] = set()
     while pending:
         name = pending.pop()
         seen.add(name)
@@ -248,65 +247,9 @@ def columns_read(eval_string: str, build_in_vars: dict[str, str]) -> set[str]:
     return columns
 
 
-def update_denominator_string(equation: str, normal_unit: str) -> str:
-    """Update $denom in equation with runtime normalization unit."""
-    if not equation:
-        return ""
-
-    equation_string = str(equation)
-    if normal_unit in SUPPORTED_DENOM.keys():
-        equation_string = re.sub(
-            r"\$denom",
-            SUPPORTED_DENOM[normal_unit],
-            equation_string,
-        )
-    return equation_string
-
-
-def update_normal_unit_string(equation: str, normal_unit: str) -> str:
-    """
-    Update $normUnit in equation with runtime normalization unit.
-    It is string replacement for display only.
-    """
-
-    # TODO: We might want to do it for subtitle contains $normUnit
-    if not equation:
-        return ""
-
-    return re.sub(
-        r"\((?P<PREFIX>\w*)\s+\+\s+(\$normUnit\))",
-        rf"\g<PREFIX> {re.sub('_', ' ', normal_unit)}",
-        str(equation),
-    )
-
-
-def build_metric_value_string(
-    dfs: dict,
-    dfs_type: dict,
-    normal_unit: str,
-) -> None:
+def build_metric_value_string(dfs: dict, dfs_type: dict) -> None:
     """Apply the real eval string to its field in the metric_table df."""
     for table_id, df in dfs.items():
         if dfs_type[table_id] == "metric_table":
-            for expr in df.columns:
-                if expr in SUPPORTED_FIELD:
-                    # NB: apply all build-in before building the whole string
-                    df[expr] = df[expr].apply(
-                        update_denominator_string,
-                        normal_unit=normal_unit,
-                    )
-
-                    # NB: there should be a faster way to do with single apply
-                    if not df.empty:
-                        for i in range(df.shape[0]):
-                            row_idx_label = df.index.to_list()[i]
-                            if expr.lower() != "alias":
-                                df.at[row_idx_label, expr] = build_eval_string(
-                                    df.at[row_idx_label, expr],
-                                )
-
-                elif expr.lower() == "unit" or expr.lower() == "units":
-                    df[expr] = df[expr].apply(
-                        update_normal_unit_string,
-                        normal_unit=normal_unit,
-                    )
+            for expr in df.columns.intersection(SUPPORTED_FIELD):
+                df[expr] = df[expr].map(build_eval_string)

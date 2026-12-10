@@ -1,8 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// FP32 math reuses the models already used by CDNA and older Radeon handlers.
-// Compatibility retains those models and their status policies. Their validation on
+// FP32 math reuses the models already used by CDNA and older Radeon handlers. Their validation on
 // RDNA hardware does not establish empirical bit-exactness on these architectures.
 
 #include "common/sdwa_dispatch.h"
@@ -13,18 +12,14 @@
 #include <stdint.h>
 
 namespace {
-
 // Forward the inherited model without advertising new hardware-validated semantics.
 // Reject strict requests before any destination or FP-status access.
 template <typename Call, typename Mask>
 int inherited_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
                    uint32_t *const *d, const uint32_t *const *a, uint32_t *state) {
   const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
-  // The selected implementation resolves Compatibility to its own numeric/status policy.
-  if (semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
-    if (int error = rocjitsu::arith::validate_semantics(flags)) {
-      return error;
-    }
+  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+    return error;
   }
   if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
       semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
@@ -46,9 +41,8 @@ int sdwa_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_fl
       });
 }
 
-// Forward MI350X-calibrated FP32 SFU entry points. SQRT retains Compatibility INVALID causes
-// while rejecting explicit mode 3; operations without an active-OMOD capture reject effective
-// OMOD in mode 2 and fall back in mode 1.
+// Forward MI350X-calibrated FP32 SFU entry points. Operations without an active-OMOD capture reject
+// effective OMOD in mode 2 and fall back in mode 1.
 template <bool RegisterOmodCaptured, bool SdwaOmodCaptured, bool DenormGatesOmod,
           bool RejectExplicitStatus, typename Call, typename Mask>
 int gfx950_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
@@ -93,7 +87,6 @@ int gfx950_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_
         return call(core_flags, exec_mask, core_mode, d, a, trapsts);
       });
 }
-
 } // namespace
 
 // Evaluate the inherited rcp model for the selected lanes, preserving inactive outputs.

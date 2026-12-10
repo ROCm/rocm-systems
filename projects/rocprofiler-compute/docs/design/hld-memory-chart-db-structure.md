@@ -39,8 +39,8 @@
 
 ### Non-functional
 
-- Readers that don't know about the new column keep working; the change only adds a
-  column.
+- Readers that don't know about the new columns keep working; the change only adds
+  columns.
 - Follow the existing conventions of the database.
 
 ## Design
@@ -49,10 +49,14 @@ The workload table gets one JSON column, `memory_chart_layout_extdata`. It holds
 layout file of the workload's GPU family with its format version added, or null when
 the family has no layout.
 
-- **Metrics are found by id.** Each metric in the layout has its `metric_id` in the
-  workload's panel 3 configuration, such as `3.1.24`. The id finds the metric's
-  definition, values, and unit in the same database. Authors set the ids by hand, and
-  a unit test checks that each layout shows every panel 3 id and no other.
+- **Metrics are found by metric library id.** Each metric in the layout has its
+  metric library id, such as `l2.hit_rate`. The `metric_library_id` column of
+  `metric_definition` finds the metric's definition, values, and unit in the same
+  database. The views `compute_kernel_metric_view` and `compute_workload_metric_view`,
+  and their exports `kernel_metric.csv` and `workload_metric.csv`, show it too.
+  Authors set the ids by hand. The layout format check and a unit test check that the
+  layout and the memory chart metric view of each of its architectures show the same
+  metrics.
 - **Everything is stated in the file.** Each block has its `column`, its `row` (-1 above
   the grid, 0 in it, 1 below it), its `order` in a stack of row 0, and its `parent`.
   Each arrow has its `direction`. Drawing hints are also in the file: a block's `style`
@@ -67,7 +71,7 @@ the family has no layout.
 | Decision | Why | Alternative considered |
 |---|---|---|
 | Store the layout file with its version | One format for the terminal chart, the database, and Optiq. Nothing to convert, and nothing to keep in step. | Converting the layout into a separate format for Optiq, which is a second format to maintain and document. |
-| Metric ids only | An id is unique, and the stored layout comes from the same version as the database's metric definitions, so its ids match them. Ids are to be made stable across versions. | Metric names, which repeat in other panels, such as "LDS Utilization". |
+| Metric library ids only | A metric library id names the metric, not its place in a view, so it stays the same when a view moves a metric. | Metric view ids, such as `3.1.24`, which change when a metric view moves a metric. Metric names, which repeat in other panels, such as "LDS Utilization". |
 | Rows -1, 0, and 1 | One box above the grid and one below covers every shipped layout. More rows can come with a new format version. | `above` or `below` with a host box. |
 | Placement, direction, and drawing hints stated in the file | A reader draws the chart by reading fields, without working anything out from where an entry sits in the file, from units, or from categories. | Deriving them in each reader, which is what the terminal renderer did before. |
 | One JSON column, not new tables | A reader uses the whole layout at once, which is what the JSON columns of the workload table are for. | Tables for blocks, block metrics, and arrows. These add table links the schema doesn't use anywhere else. |
@@ -75,6 +79,7 @@ the family has no layout.
 | Null when a GPU family has no layout | The column also covers a layout file that was skipped as broken. Readers then use their own fallback. | Failing the database output. |
 | A semantic version kept in the loader | The layout format is a contract with readers outside rocprof-compute. One constant in the loader versions it, as `SCHEMA_VERSION` versions the database, and `analyze` adds it to each stored layout. | A version in each layout file, which can drift from the code that reads it. |
 | Schema version 2.4.0 | Adding the column. The layout's `version` tracks changes to the JSON in it. | — |
+| Schema version 2.5.2 | The schema adds the `metric_library_id` column to `metric_definition` and deprecates `metric_id`. Removing `metric_id` bumps the minor version. The layout format stays 1.1.0, because its fields keep their meaning. | — |
 
 ### Out of scope
 
@@ -96,11 +101,9 @@ the family has no layout.
 
 - Unit tests check that the stored column equals the layout file with its version, and
   that a GPU family without a layout stores null.
-- The layout tests check every layout against its panel 3 configuration: the layout
-  shows every panel 3 metric id and no other, and the drawing hints fit each metric's
-  unit.
-- On real gfx908, gfx90a, gfx942, gfx950, and gfx1151 workloads, every `metric_id`
-  finds its definition in the database.
+- The layout tests check every layout against the memory chart metric view of each of
+  its architectures: the layout shows every metric library id of the metric view and
+  no other, and the drawing hints fit each metric's unit.
 
 ## Open questions
 
