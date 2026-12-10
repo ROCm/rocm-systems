@@ -94,6 +94,35 @@ template <int Lanes, bool Bf8A, bool Bf8B, typename Call> void check_fp8_dot(Cal
       }
     }
   }
+  if constexpr (Bf8A && Bf8B) {
+    // BF8 1.0 * +inf with +inf C yields +inf unmodified and the factor NaN
+    // (0xffc00a3d) when NEG_C flips C to -inf. special_word() sets FP32
+    // fraction bits, so random lanes never produce an infinite C for resolve().
+    for (uint64_t cpu : supported_cpu_levels()) {
+      for (uint64_t semantics : semantics_modes()) {
+        if (semantics == RJ_ARITH_SEMANTICS_LOOSE) {
+          continue;
+        }
+        for (uint64_t modifier : {uint64_t(0), uint64_t(RJ_ARITH_DOT_NEG_C)}) {
+          Registers<4, Lanes> r;
+          for (int lane = 0; lane < Lanes; ++lane) {
+            r.v[0][lane] = 0x0000003cU;
+            r.v[1][lane] = 0x0000007cU;
+            r.v[2][lane] = 0x7f800000U;
+            r.v[3][lane] = 0xa5a5a5a5U;
+          }
+          SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << modifier);
+          ASSERT_EQ(
+              call(cpu | semantics, ~WaveMask<Lanes>(0), modifier, r.v + 3, r.v, r.v + 1, r.v + 2),
+              RJ_ARITH_SUCCESS);
+          const uint32_t want = modifier ? 0xffc00a3dU : 0x7f800000U;
+          for (int lane = 0; lane < Lanes; ++lane) {
+            EXPECT_EQ(r.v[3][lane], want) << lane;
+          }
+        }
+      }
+    }
+  }
   // Minimum subnormal times one is exactly representable in FP32. Check bits:
   // the broad DOT4 tolerance below can hide a decoder that flushes this term.
   // All lanes stay finite so this also exercises the ordinary SIMD path.
@@ -189,7 +218,7 @@ constexpr uint32_t fp8_dot_modifiers = RJ_ARITH_DOT_ABS_C | RJ_ARITH_DOT_NEG_C |
 // Differential coverage of the exact SIMD kernels against the unchanged
 // inherited scalar model; the captured witnesses above remain the oracle.
 // Exact DOT4 must agree bit for bit at every CPU level.
-template <int Lanes, typename Call> void check_fp8_dot_simd(Call call) {
+template <int Lanes, typename Call> void check_fp8_dot_exact_simd(Call call) {
   std::minstd_rand random;
   auto word = [&] { return uint32_t(random() >> 7) ^ (uint32_t(random() >> 7) << 16); };
   // Random bytes make NaN and infinity rare, so saturate selected operand
@@ -235,47 +264,47 @@ template <int Lanes, typename Call> void check_fp8_dot_simd(Call call) {
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Fp8Fp8W32, Arithmetic) {
   check_fp8_dot<32, false, false>(rj_arith_v_dot4_f32_fp8_fp8_w32);
-  check_fp8_dot_simd<32>(rj_arith_v_dot4_f32_fp8_fp8_w32);
+  check_fp8_dot_exact_simd<32>(rj_arith_v_dot4_f32_fp8_fp8_w32);
 }
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Fp8Bf8W32, Arithmetic) {
   check_fp8_dot<32, false, true>(rj_arith_v_dot4_f32_fp8_bf8_w32);
-  check_fp8_dot_simd<32>(rj_arith_v_dot4_f32_fp8_bf8_w32);
+  check_fp8_dot_exact_simd<32>(rj_arith_v_dot4_f32_fp8_bf8_w32);
 }
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Bf8Fp8W32, Arithmetic) {
   check_fp8_dot<32, true, false>(rj_arith_v_dot4_f32_bf8_fp8_w32);
-  check_fp8_dot_simd<32>(rj_arith_v_dot4_f32_bf8_fp8_w32);
+  check_fp8_dot_exact_simd<32>(rj_arith_v_dot4_f32_bf8_fp8_w32);
 }
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Bf8Bf8W32, Arithmetic) {
   check_fp8_dot<32, true, true>(rj_arith_v_dot4_f32_bf8_bf8_w32);
-  check_fp8_dot_simd<32>(rj_arith_v_dot4_f32_bf8_bf8_w32);
+  check_fp8_dot_exact_simd<32>(rj_arith_v_dot4_f32_bf8_bf8_w32);
 }
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Fp8Fp8W64, Arithmetic) {
   check_fp8_dot<64, false, false>(rj_arith_v_dot4_f32_fp8_fp8_w64);
-  check_fp8_dot_simd<64>(rj_arith_v_dot4_f32_fp8_fp8_w64);
+  check_fp8_dot_exact_simd<64>(rj_arith_v_dot4_f32_fp8_fp8_w64);
 }
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Fp8Bf8W64, Arithmetic) {
   check_fp8_dot<64, false, true>(rj_arith_v_dot4_f32_fp8_bf8_w64);
-  check_fp8_dot_simd<64>(rj_arith_v_dot4_f32_fp8_bf8_w64);
+  check_fp8_dot_exact_simd<64>(rj_arith_v_dot4_f32_fp8_bf8_w64);
 }
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Bf8Fp8W64, Arithmetic) {
   check_fp8_dot<64, true, false>(rj_arith_v_dot4_f32_bf8_fp8_w64);
-  check_fp8_dot_simd<64>(rj_arith_v_dot4_f32_bf8_fp8_w64);
+  check_fp8_dot_exact_simd<64>(rj_arith_v_dot4_f32_bf8_fp8_w64);
 }
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Bf8Bf8W64, Arithmetic) {
   check_fp8_dot<64, true, true>(rj_arith_v_dot4_f32_bf8_bf8_w64);
-  check_fp8_dot_simd<64>(rj_arith_v_dot4_f32_bf8_bf8_w64);
+  check_fp8_dot_exact_simd<64>(rj_arith_v_dot4_f32_bf8_bf8_w64);
 }
