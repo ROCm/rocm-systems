@@ -143,10 +143,9 @@ jobs:
       - name: Run PyTorch ${{ matrix.suite }} tests
         # Being killed here is worse than a slow run: pytest never writes its
         # JUnit XML, so the summary, email and webhook steps skip and the job
-        # reports a timeout instead of results. Whole-job times of full runs
-        # on MI300X, torch 20261209: c10d_nccl2 58 min, fsdp_dtensor 30-31
-        # min, symmetric_memory 6-21 min and c10d_nccl 9-10 min. Suites
-        # without a smoke tier run in full under either scope.
+        # reports a timeout instead of results. The longest full run
+        # (c10d_nccl2) takes about an hour. Suites without a smoke tier run
+        # in full under either scope.
         timeout-minutes: ${{ (inputs.test_scope == 'all' || !contains(fromJSON('["c10d_nccl","c10d_nccl2"]'), matrix.suite)) && 150 || 60 }}
         env:
           NCCL_DEBUG: INFO
