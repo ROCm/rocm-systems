@@ -21100,6 +21100,47 @@ TEST(ArithBridgeTest, CdnaMathDppStatus) {
   }
 }
 
+// MI210/MI300A/MI350X: a DPP16 source lane outside EXEC suppresses the write with
+// BOUND_CTRL=0 and reads +0 with BOUND_CTRL=1 (v_cvt_f16_f32_dpp row_shl:1).
+TEST(ArithBridgeTest, CdnaDppInactiveSourceFollowsBoundCtrl) {
+  for (auto arch :
+       {rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    for (uint32_t bound_ctrl : {0u, 1u}) {
+      ArithmeticPolicy policy{};
+      // CDNA2 float DPP is not qualified for mode 2; the routing is the same in mode 1.
+      policy.semantics = arch == rocjitsu::IsaFamily::Cdna2
+                             ? ArithmeticSemantics::BitExactBestEffort
+                             : ArithmeticSemantics::BitExactStrict;
+      BridgeFixture f(arch, 64, policy);
+      ASSERT_NE(f.wave, nullptr);
+      // Lanes 13 and 14 active; lane 15 (the row_shl:1 source of lane 14) inactive.
+      f.wave->set_exec((1ULL << 13) | (1ULL << 14));
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        f.cu->write_vgpr(f.base(), lane, 0xa5a55a5aU);
+        f.cu->write_vgpr(f.base() + 1, lane, 0xbf800000U); // -1.0f
+      }
+      f.cu->write_vgpr(f.base() + 1, 14, 0x40000000U); // 2.0f
+      const uint16_t opcode = arch == rocjitsu::IsaFamily::Cdna2   ? cdna2::kVCvtF16F32Vop1
+                              : arch == rocjitsu::IsaFamily::Cdna3 ? cdna3::kVCvtF16F32Vop1
+                                                                   : cdna4::kVCvtF16F32Vop1;
+      const uint32_t first = arch == rocjitsu::IsaFamily::Cdna2
+                                 ? cdna2::build_vop1(opcode, {.src0 = SRC_DPP, .vdst = 0})[0]
+                             : arch == rocjitsu::IsaFamily::Cdna3
+                                 ? cdna3::build_vop1(opcode, {.src0 = SRC_DPP, .vdst = 0})[0]
+                                 : cdna4::build_vop1(opcode, {.src0 = SRC_DPP, .vdst = 0})[0];
+      const std::array<uint32_t, 2> words{first, 1U | (amdgpu::dpp::ROW_SHL1 << 8) |
+                                                     (bound_ctrl << 19) | (0xffU << 24)};
+      auto instruction = f.decoder->decode_window(words);
+      ASSERT_TRUE(instruction.succeeded());
+      ASSERT_TRUE(f.cu->execute_instruction(instruction.value().get(), *f.wave).succeeded());
+      EXPECT_EQ(f.cu->read_vgpr(f.base(), 13), 0x00004000U) << arch << " bc=" << bound_ctrl;
+      EXPECT_EQ(f.cu->read_vgpr(f.base(), 14), bound_ctrl ? 0x00000000U : 0xa5a55a5aU)
+          << arch << " bc=" << bound_ctrl;
+      EXPECT_EQ(f.cu->read_vgpr(f.base(), 15), 0xa5a55a5aU) << arch << " bc=" << bound_ctrl;
+    }
+  }
+}
+
 TEST(ArithBridgeTest, Gfx1251DivisionDppStillPublishesScalarState) {
   for (bool scale : {false, true}) {
     BridgeFixture f(rocjitsu::IsaFamily::Cdna5);
