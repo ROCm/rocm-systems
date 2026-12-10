@@ -102,8 +102,8 @@ private:
     {
         const auto origin =
             m_list->contains(tid) ? thread_origin::internal : thread_origin::application;
-        LOG_DEBUG("Thread {} '{}' {} {}", tid, name, to_string(origin),
-                  started ? "started" : "exited");
+        LOG_WARNING("Thread {} '{}' {} {}", tid, name, to_string(origin),
+                    started ? "started" : "exited");
         m_events.push_back({ .tid     = tid,
                              .origin  = origin,
                              .started = started,
