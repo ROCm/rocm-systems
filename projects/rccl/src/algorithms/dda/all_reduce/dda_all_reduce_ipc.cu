@@ -32,7 +32,6 @@ RCCL_PARAM(DdaArTreeKernelCopyMaxBytes, "DDA_AR_TREE_KERNEL_COPY_MAX_BYTES", kDd
 namespace {
 
 using nccl_dda_detail::DdaIpcBarrierState;
-using nccl_dda_detail::ddaMaxNBlocksForScratch;
 using nccl_dda_detail::kDdaNranks;
 
 /** Flat below this size; tree above (see ddaAllReduceFlatIpc / ddaAllReduceTreeIpc). */
@@ -41,7 +40,7 @@ constexpr size_t kDdaFlatTreeThresholdBytes = 1ULL << 18;
 // Single source of the launch geometry: grid/block for `count` elements of
 // `typeSize` bytes, capped by the scratch-derived block count.
 static inline std::pair<dim3, dim3> ddaAllReduceIpcGeom(size_t count, int typeSize) {
-  return dda::common::getGridAndBlockDims(count, typeSize, ddaMaxNBlocksForScratch());
+  return nccl_dda_detail::ddaIpcSimpleGeom(count, typeSize);
 }
 
 // Largest tree message the kernel copies in: the env var unless unset (other negatives are 0), else the arch table.
@@ -107,10 +106,17 @@ static ncclResult_t ncclAllReduceDdaIpcTyped(const void* sendbuff, void* recvbuf
   } else if (treeOk) {
     CUDACHECK(cudaMemcpyAsync(comm->ddaScratch, sendbuff, count * sizeof(T), cudaMemcpyDeviceToDevice, stream));
     launch(dda::common::ddaAllReduceTreeIpc<T, kDdaNranks, /*hasAcc=*/false>);
-  } else if (inPlace) {
-    launch(dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, /*hasAcc=*/false, /*kInPlace=*/true>);
   } else {
-    launch(dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, /*hasAcc=*/false>);
+    // The flat kernel stages its whole input in the kernel, so it is banked whenever the message fits a bank.
+    bool banked = false;
+    d_ipcbuffs = nccl_dda_detail::ddaIpcStagingTable(barrierState, d_ipcbuffs, sizeBytes, &banked);
+    if (inPlace) {
+      launch(banked ? &dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, false, true, true>
+                    : &dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, false, true>);
+    } else {
+      launch(banked ? &dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, false, false, true>
+                    : &dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, false>);
+    }
   }
 
   CUDACHECK(cudaGetLastError());

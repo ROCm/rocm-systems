@@ -48,6 +48,13 @@ struct InvalidFileType : public std::runtime_error {
     }
 };
 
+/// @brief File was opened with a flag that hipFile doesn't support, such as O_APPEND
+struct InvalidFileOpenFlag : public std::runtime_error {
+    InvalidFileOpenFlag() : std::runtime_error("File was opened with an unsupported flag")
+    {
+    }
+};
+
 class UnregisteredFile {
 public:
     /// @brief Construct an unregistered file
@@ -58,6 +65,7 @@ public:
     /// @param fd A valid file descriptor
     /// @throws InvalidFileType if fd isn't a regular file or a block device,
     ///         or if statx(2) doesn't report its type
+    /// @throws InvalidFileOpenFlag if fd's file status flags include O_APPEND
     UnregisteredFile(int fd);
 
     /// @brief The file descriptor provided by the client

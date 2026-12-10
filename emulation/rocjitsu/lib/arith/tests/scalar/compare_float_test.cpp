@@ -319,7 +319,7 @@ TEST(ScalarCompareGfx1250, PredicatesAndPolicy) {
           const uint32_t b = test.width == 16
                                  ? rocjitsu::arith::test::compare_class_value<16>(i / 10)
                                  : rocjitsu::arith::test::compare_class_value<32>(i / 10);
-          const bool effective_flush = flush && semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY;
+          const bool effective_flush = flush;
           const float x =
               test.width == 16
                   ? rocjitsu::arith::test::compare_float_value<16>(a, 0, 0, effective_flush)

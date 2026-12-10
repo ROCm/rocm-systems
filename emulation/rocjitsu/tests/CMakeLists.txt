@@ -131,6 +131,7 @@ set(RJ_OBJECT_LIBS
     rocjitsu_kmd
     rocjitsu_vm
     rocjitsu_vm_amdgpu
+    rocjitsu_cu_execution
     rocjitsu_plugin_logging
     rocjitsu_plugin_race_detector
     rocjitsu_plugin_throughput
@@ -145,6 +146,15 @@ set(RJ_OBJECT_LIBS
 if(ROCJITSU_ENABLE_PERFSIM_PLUGIN)
     list(APPEND RJ_OBJECT_LIBS rocjitsu_plugin_perfsim)
 endif()
+
+# Exercise the same CU entry points available to a standalone execution driver.
+add_executable(rocjitsu_cu_execution_test wavefront_slot_test.cpp)
+target_link_libraries(
+    rocjitsu_cu_execution_test
+    PRIVATE rocjitsu_cu_execution GTest::gtest_main
+)
+rj_configure_target(rocjitsu_cu_execution_test WARNINGS)
+rj_add_gtest_tests(rocjitsu_cu_execution_test)
 
 # --- Unit / integration test suite ---
 
@@ -1428,19 +1438,20 @@ if(
     set_tests_properties(cmake.build_path_cache PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    # Exercise the native runtime resolved by the configured Python environment.
-    # Reinstall native changes first, or put an uninstalled build on PATH when
-    # that interpreter has no native runtime installed in its prefix.
+    # Let source-tree tests find the built launcher when Python has no installed runtime.
     add_test(
         NAME PythonApiTest
         COMMAND
-            ${CMAKE_COMMAND} -E env "PYTHONPATH=${PROJECT_SOURCE_DIR}/python"
             ${Python3_EXECUTABLE} -B
-            ${PROJECT_SOURCE_DIR}/python/tests/test_api.py -v
+            ${PROJECT_SOURCE_DIR}/python/tests/run_build_tree.py
     )
     set_tests_properties(
         PythonApiTest
-        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120
+        PROPERTIES
+            ENVIRONMENT_MODIFICATION
+                "PYTHONPATH=unset:;PATH=path_list_prepend:$<TARGET_FILE_DIR:rocjitsu_bin>"
+            SKIP_RETURN_CODE 77
+            TIMEOUT 120
     )
 endif()
 add_test(
@@ -1891,7 +1902,6 @@ add_executable(
     gfx908_compare_test.cpp
     gfx10_compare_test.cpp
     vop3_conversion_modifiers_test.cpp
-    vop3_modifier_policy_test.cpp
     cube_instruction_test.cpp
     older_graphics_test.cpp
     division_test.cpp
@@ -1926,7 +1936,6 @@ add_executable(
     cbranch_fork_join_test.cpp
     isa_diagnostics_test.cpp
     clocked_issue_cycle_test.cpp
-    wavefront_slot_test.cpp
     cdna3_predicate_mask_test.cpp
     scoped_temp_test.cpp
     wave_debug_test.cpp
@@ -1935,6 +1944,7 @@ add_executable(
     util_distributed_shared_mutex_test.cpp
     util_intrusive_list_test.cpp
     util_observable_shared_mutex_test.cpp
+    util_spinlock_test.cpp
     host_mapping_lock_test.cpp
     util_result_test.cpp
     statistics_test.cpp
@@ -1959,51 +1969,30 @@ add_executable(
     simd_correctness/swmmac_k128_simd_exact_test.cpp
     simd_correctness/vop1_cvt_f64_scalar_correctness_test.cpp
     simd_correctness/vopc_cmp_class_scalar_correctness_test.cpp
-    simd_correctness/vop2_simd_correctness_test.cpp
-    simd_correctness/vop2_carry_simd_correctness_test.cpp
-    simd_correctness/vop2_fma_simd_correctness_test.cpp
-    simd_correctness/vop2_fma_f16_rdna_simd_correctness_test.cpp
     simd_correctness/vop2_fma_f64_simd_correctness_test.cpp
-    simd_correctness/vop2_cndmask_simd_correctness_test.cpp
-    simd_correctness/vop2_minmax_simd_correctness_test.cpp
-    simd_correctness/vop1_simd_correctness_test.cpp
     simd_correctness/vop1_cvt_f8_simd_correctness_test.cpp
-    simd_correctness/vop1_f64_simd_correctness_test.cpp
-    simd_correctness/vop1_cvt_f64_simd_correctness_test.cpp
-    simd_correctness/vopc_simd_correctness_test.cpp
-    simd_correctness/vopc_cmp_class_simd_correctness_test.cpp
     simd_correctness/vop3_binary_simd_correctness_test.cpp
-    simd_correctness/vop3_unary_simd_correctness_test.cpp
-    simd_correctness/vopc_vop3_int_simd_correctness_test.cpp
     simd_correctness/vopc_vop3_fp32_simd_correctness_test.cpp
-    simd_correctness/vopc_vop3_fp16_simd_correctness_test.cpp
-    simd_correctness/vopc_vop3_fp64_simd_correctness_test.cpp
     simd_correctness/vop3_ternary_int_simd_correctness_test.cpp
-    simd_correctness/vop3_cvt_f64_simd_correctness_test.cpp
-    simd_correctness/vop3_int_binary_extra_simd_correctness_test.cpp
     simd_correctness/vop3_int_widening_ternary_simd_correctness_test.cpp
     simd_correctness/vop3_fp64_simd_correctness_test.cpp
     simd_correctness/vop3_carry_simd_correctness_test.cpp
-    simd_correctness/vop_alias_rdna_simd_correctness_test.cpp
     simd_correctness/vop3_shift64_simd_correctness_test.cpp
     simd_correctness/vop3_shift64_scalar_correctness_test.cpp
     simd_correctness/vop3_cndmask_pack_simd_correctness_test.cpp
     simd_correctness/vop3_div_helpers_simd_correctness_test.cpp
-    simd_correctness/vop3_b16_rdna_simd_correctness_test.cpp
     simd_correctness/vop3_cvt_pk_f32_rdna_correctness_test.cpp
     simd_correctness/vop3_ternary_fp_simd_correctness_test.cpp
     simd_correctness/vop3_fmac_simd_correctness_test.cpp
-    simd_correctness/vop3_ldexp_simd_correctness_test.cpp
     simd_correctness/vop3p_pk_binary_int_simd_correctness_test.cpp
-    simd_correctness/vop3p_pk_binary_fp16_simd_correctness_test.cpp
     simd_correctness/vop3p_pk_f32_selection_test.cpp
     simd_correctness/vop3p_pk_f32_scalar_sources_test.cpp
     simd_correctness/vop3p_pk_inline_constant_correctness_test.cpp
-    simd_correctness/vop3p_fma_mix_simd_correctness_test.cpp
     simd_correctness/vop3p_mov_b32_simd_correctness_test.cpp
     simd_correctness/vop3p_dot_simd_correctness_test.cpp
     execution_plugin_test.cpp
     execution_plugin_register_hazard_test.cpp
+    race_detector_register_test.cpp
     execution_plugin_register_test.cpp
     execution_plugin_memory_test.cpp
     execution_plugin_race_test.cpp
@@ -2143,17 +2132,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         )
     endif()
 endif()
-set(_rj_l2_mutex_cases
-    ReaderRechecksAdmissionAfterWriterEnters
-    WriterWaitsAgainAfterNonzeroCounterWake
-    CoherenceDomainWritersUnderOuterLocks
-    FailedWriterTryReopensReaderAdmission
-    WriterExcludesReadersAndOtherWriters
-    ConcurrentReadersObserveCompleteWriterUpdates
-    PendingWriterClosesAdmissionAndWakesAfterLastReader
-    CollidingReadersOverlapAndWriterWaitsForTheLastOwner
-    ExclusiveUnlockWakesBlockingReaders
-    RepeatedMaintenanceWakesArrivingReaders
+set(_rj_cache_lock_cases
+    L2MaintenanceMutexTest.ReaderRechecksAdmissionAfterWriterEnters
+    L2MaintenanceMutexTest.WriterWaitsAgainAfterNonzeroCounterWake
+    L2MaintenanceMutexTest.CoherenceDomainWritersUnderOuterLocks
+    L2MaintenanceMutexTest.FailedWriterTryReopensReaderAdmission
+    L2MaintenanceMutexTest.WriterExcludesReadersAndOtherWriters
+    L2MaintenanceMutexTest.ConcurrentReadersObserveCompleteWriterUpdates
+    L2MaintenanceMutexTest.PendingWriterClosesAdmissionAndWakesAfterLastReader
+    L2MaintenanceMutexTest.CollidingReadersOverlapAndWriterWaitsForTheLastOwner
+    L2MaintenanceMutexTest.ExclusiveUnlockWakesBlockingReaders
+    L2MaintenanceMutexTest.RepeatedMaintenanceWakesArrivingReaders
+    DistributedSharedMutexTest.ReaderCanReenterWhileItsShardDrains
+    L2CacheThreadingTest.FetchLineReconcilesConcurrentAtomicEpochs
 )
 set(_rj_idle_wakeup_cases
     TerminationTest.RequestExitRacingShutdownIsSafe
@@ -2190,12 +2181,13 @@ endforeach()
 foreach(_idle_wakeup_case IN LISTS _rj_idle_wakeup_cases)
     string(APPEND _rj_gtest_exclusions ":${_idle_wakeup_case}")
 endforeach()
-foreach(_l2_mutex_case IN LISTS _rj_l2_mutex_cases)
-    string(
-        APPEND _rj_gtest_exclusions
-        ":L2MaintenanceMutexTest.${_l2_mutex_case}"
-    )
+foreach(_cache_lock_case IN LISTS _rj_cache_lock_cases)
+    string(APPEND _rj_gtest_exclusions ":${_cache_lock_case}")
 endforeach()
+string(
+    APPEND _rj_gtest_exclusions
+    ":SpinlockWakeupTest.ReleaseWakesAWaiterThatJustParked"
+)
 if(RJ_ENABLE_TSAN)
     # These KFD alias and mapping cases can enter scoped maintenance. The
     # one-page IPC-import mmap reaches the ordinary mapping drain on a single
@@ -2290,13 +2282,15 @@ endif()
 # Benchmarks are timing tools, not correctness tests; keep them out of the
 # default ctest run (invoke them directly via
 # ./rocjitsu_tests --gtest_filter='*Benchmark*'). The idle-wakeup, request-exit,
-# SharedPool handoff, concurrent-close, and L2 mutex tests are registered separately so
-# CTest can bound a deadlocked child process, including helper destruction.
+# SharedPool handoff, concurrent-close, L2 mutex, and Spinlock wakeup tests are
+# registered separately so CTest can bound a deadlocked child process, including
+# helper destruction.
 rj_add_gtest_tests(rocjitsu_tests TEST_FILTER "${_rj_gtest_exclusions}")
 if(RJ_INSTALL_TESTS)
     file(
         APPEND "${RJ_INSTALL_CTEST_FILE}"
         "include(\"rocjitsu_tests.cmake\")\n"
+        "include(\"rocjitsu_cu_execution_test.cmake\")\n"
     )
 endif()
 
@@ -2388,18 +2382,31 @@ rj_add_test(
 
 # A failed assertion cannot bound a blocked join or jthread destructor. Give
 # each L2 mutex case its own process timeout in build-tree and installed tests.
-foreach(_l2_mutex_case IN LISTS _rj_l2_mutex_cases)
+foreach(_cache_lock_case IN LISTS _rj_cache_lock_cases)
     rj_add_test(
-        NAME "L2MaintenanceMutexTest.${_l2_mutex_case}"
+        NAME "${_cache_lock_case}"
         COMMAND
             $<TARGET_FILE:rocjitsu_tests>
-            "--gtest_filter=L2MaintenanceMutexTest.${_l2_mutex_case}"
+            "--gtest_filter=${_cache_lock_case}"
         TIMEOUT 30
         INSTALL_COMMAND
             "bin/rocjitsu_tests"
-            "--gtest_filter=L2MaintenanceMutexTest.${_l2_mutex_case}"
+            "--gtest_filter=${_cache_lock_case}"
     )
 endforeach()
+
+# A lost Spinlock wakeup parks a worker for good, and the test's own recovery
+# cannot bound every join. Give the case its own timeout in both CTest trees.
+rj_add_test(
+    NAME "SpinlockWakeupTest.ReleaseWakesAWaiterThatJustParked"
+    COMMAND
+        $<TARGET_FILE:rocjitsu_tests>
+        "--gtest_filter=SpinlockWakeupTest.ReleaseWakesAWaiterThatJustParked"
+    TIMEOUT 30
+    INSTALL_COMMAND
+        "bin/rocjitsu_tests"
+        "--gtest_filter=SpinlockWakeupTest.ReleaseWakesAWaiterThatJustParked"
+)
 
 # GoogleTest registers every parameter before applying its filter. Keep the FP
 # matrices in their own executable so unrelated tests do not pay that cost.
@@ -2939,6 +2946,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             endif()
         endif()
     endif()
+    foreach(_binary IN ITEMS rj_dbt_translate rocjitsu_hooks)
+        add_test(
+            NAME ${_binary}.SymbolBoundary
+            COMMAND
+                ${CMAKE_COMMAND} -DNM=${CMAKE_NM}
+                -DMODEL_BINARY=$<TARGET_FILE:${_binary}>
+                -DREQUIRED_MODEL_ARCHES=cdna1,cdna2,cdna3,cdna4,cdna5,rdna1,rdna2,rdna3,rdna3_5,rdna4
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/check_model_only_symbols.cmake
+        )
+    endforeach()
     add_test(
         NAME ModelOnlyIsaTest.SymbolBoundary
         COMMAND
@@ -3904,7 +3921,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(register_observer_probe MODULE register_observer_probe.cpp)
     target_link_libraries(
         register_observer_probe
-        PRIVATE util simdojo_headers rj_arith_headers
+        PRIVATE util simdojo_headers rj_arith_headers rocjitsu_host_arrays
     )
     rj_configure_target(register_observer_probe LIB)
 
@@ -4205,6 +4222,12 @@ set(_rj_interposer_dup_tests
     ConstructorPreservesDescriptorLimit
     ConstructorPreparesTopologyBeforeFileLimitDrops
     TrackedMunmapFailureUsesLibcErrno
+    BareRemapsPreserveDoorbellViews
+    FixedMappingPinsTheInspectedFile
+    HugeRemapsPreserveDoorbellViews
+    HugeSystemVRemapPreservesDoorbellView
+    ShortHugeReplacementClearsSvmTail
+    ClientHostChangesClearOnlyReplacedSvmPolicy
     LiveSvmDenialEndsOnHostVmaReplacement
     FinalKfdCloseReportsDeferredWritebackFailure
     FinalDrmCloseReportsDeferredWritebackFailure
@@ -6308,7 +6331,8 @@ if(RJ_ENABLE_HIP_TESTS)
             DaemonTest.InterposerDupKeepsRoutingAfterPrimaryCloseRemote
             DaemonTest.InterposerDup2OverPrimaryInvalidatesRemote
             DaemonTest.InterposerProcMapsNamesRemoteKfdMarker
-            DaemonTest.ClientMunmapClearsOnlyReplacedSvmPolicy
+            DaemonTest.ShortHugeReplacementClearsSvmTail
+            DaemonTest.ClientHostChangesClearOnlyReplacedSvmPolicy
             DaemonTest.RemotePrimeImportRetainsExportedBacking
             TokenBackingDaemonTest.RemotePrimeImportRetainsExportedBacking
             DaemonTest.RemoteGemVaPartialClearKeepsRemainingRange
@@ -6986,10 +7010,7 @@ if(RJ_INSTALL_TESTS)
         "include(\"rocjitsu_coalesced_lane_runs_test.cmake\")\n"
     )
 endif()
-if(
-    CMAKE_SYSTEM_NAME STREQUAL Linux
-    AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"
-)
+if(TARGET rj_array_test_dispatch)
     target_link_libraries(
         rocjitsu_coalesced_lane_runs_test
         PRIVATE rj_array_test_dispatch

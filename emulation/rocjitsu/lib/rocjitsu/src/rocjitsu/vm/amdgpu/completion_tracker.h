@@ -7,7 +7,7 @@
 /// @brief EOP-like completion tracking: per-dispatch WG retirement and
 /// in-order signal firing per queue.
 
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"

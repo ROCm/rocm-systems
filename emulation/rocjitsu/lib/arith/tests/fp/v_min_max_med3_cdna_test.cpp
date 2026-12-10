@@ -16,7 +16,6 @@
 #include <stdint.h>
 
 namespace {
-
 // Exercise modifiers, EXEC, aliases and selected legacy encoding differences.
 template <int Width, int Lanes, bool Gfx950 = false, class Call>
 void check(Call call, int operation) {
@@ -64,7 +63,6 @@ void check(Call call, int operation) {
     check_selection_omod_nan<Width, 3>(call);
   }
 }
-
 } // namespace
 
 TEST(FpCdnaTernarySelection, F16Wave32) {
@@ -116,7 +114,6 @@ TEST(FpCdnaTernarySelection, F32Wave64Gfx950) {
 }
 
 namespace {
-
 // Propagating selection keeps the first NaN; output controls retain CDNA policy.
 template <int Lanes, class Call> void check_propagating(Call call, bool maximum) {
   using namespace rocjitsu::arith::test;
@@ -132,7 +129,7 @@ template <int Lanes, class Call> void check_propagating(Call call, bool maximum)
             r.v[source][0] = 0x3e800000U; // 0.25: OMOD is observable before CLAMP.
             r.v[source][1] = 0x7f800001U + source;
           }
-          uint64_t flags = cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY |
+          uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                            (ieee ? RJ_ARITH_FP_IEEE_MODE : 0) |
                            (flush ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0) |
                            (preserve_nan ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
@@ -145,8 +142,8 @@ template <int Lanes, class Call> void check_propagating(Call call, bool maximum)
       }
     }
   }
-  // Forced IEEE's interaction with OMOD is unqualified: strict numeric mode
-  // rejects effective scaling, while Compatibility retains the inherited policy.
+  // Forced IEEE's interaction with OMOD is unqualified: strict numeric mode rejects effective
+  // scaling.
   for (uint64_t semantics : semantics_modes()) {
     Registers<4, Lanes> r;
     r.v[0][0] = r.v[1][0] = r.v[2][0] = 0x3f800000U;
@@ -164,7 +161,6 @@ template <int Lanes, class Call> void check_propagating(Call call, bool maximum)
     }
   }
 }
-
 } // namespace
 
 TEST(FpCdnaTernarySelection, PropagatingF32Wave32) {

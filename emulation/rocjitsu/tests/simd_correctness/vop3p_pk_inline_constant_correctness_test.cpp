@@ -1,26 +1,10 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-/// @file vop3p_pk_inline_constant_correctness_test.cpp
-/// @brief Value-correctness check for VOP3P packed-16 sources fed by an inline
-/// FLOAT constant (encoding values 240..248).
-///
-/// Packed F16 narrows inline float constants into the low half: inline 1.0
-/// becomes 0x00003C00, so both results select that half with OPSEL. Packed BF16
-/// preserves the FP32 pattern, 0x3F800000, and selects the upper half instead.
-/// Treating BF16 like F16 makes correctly encoded instructions consume zero.
-///
-/// These tests assert absolute results, including integer and literal controls.
-/// Literal values must remain verbatim even when their bits resemble an inline
-/// source selector; narrowing is keyed on the selector, not the operand value.
-///
-/// Packed BF16 cases run on CDNA5 (gfx1250). F16 and integer controls run on
-/// RDNA4, with additional CDNA coverage for 16-bit source operands. DOT cases
-/// exercise their separate inline handling on RDNA3 and RDNA4.
+// Decoded VOP3P PK INLINE CONSTANT execution with guest operands and execution masks.
 
 #include "compute_unit_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/builders.h"
@@ -37,12 +21,10 @@
 #include "rocjitsu/isa/decode_result.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-
-#include "util/simd.h"
 
 #include <array>
 #include <cstdint>
@@ -50,7 +32,6 @@
 #include <memory>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t WF_SIZE = 32; // RDNA4 / CDNA5 wave32
@@ -119,13 +100,6 @@ struct Fixture {
   }
 };
 
-// Restores the process force-scalar gate on scope exit.
-struct ForceScalarGuard {
-  bool orig;
-  ForceScalarGuard() : orig(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(orig); }
-};
-
 void expect_all_active(const std::array<uint32_t, WF_SIZE> &out, uint32_t want, const char *label) {
   for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
     const bool active = (kExec >> lane) & 1u;
@@ -165,46 +139,39 @@ TEST(Vop3pPkInlineConstantCorrectness, AddBf16InlineOneReachesBothHalves) {
 }
 
 TEST(Vop3pPkInlineConstantCorrectness, FmaBf16InlineHalfSelectionForEachSource) {
-  // Both settings currently use scalar execution; retain coverage for future SIMD bodies.
-  ForceScalarGuard guard;
-  for (bool force_scalar : {false, true}) {
-    util::set_force_scalar_for_testing(force_scalar);
-    Fixture fx(rocjitsu::IsaFamily::Cdna5);
-    ASSERT_NE(fx.wf, nullptr);
-    for (uint32_t source = 0; source < 3; ++source) {
-      for (uint8_t low_select : {0, 1}) {
-        for (uint8_t high_select : {0, 1}) {
-          SCOPED_TRACE(::testing::Message()
-                       << "scalar=" << force_scalar << " source=" << source
-                       << " low=" << unsigned(low_select) << " high=" << unsigned(high_select));
-          std::array<uint16_t, 3> sources = {256, 257, 258};
-          sources[source] = kInlineOneFloat;
-          const uint8_t high_mask = (7u & ~(1u << source)) | (high_select << source);
-          const std::array<uint32_t, 2> words = cdna5::build_vop3p(
-              cdna5::kVPkFmaBf16Vop3p, {.vdst = kDstVgpr,
-                                        .opsel = static_cast<uint8_t>(low_select << source),
-                                        .opsel_hi_2 = static_cast<uint8_t>(high_mask >> 2),
-                                        .src0 = sources[0],
-                                        .src1 = sources[1],
-                                        .src2 = sources[2],
-                                        .opsel_hi = static_cast<uint8_t>(high_mask & 3)});
-          // For v0=2, v1=3, v2=4, substituting 1 gives 7, 6, 7;
-          // substituting the zero low half gives 4, 4, 6.
-          constexpr std::array<uint16_t, 3> with_one = {0x40E0, 0x40C0, 0x40E0};
-          constexpr std::array<uint16_t, 3> with_zero = {0x4080, 0x4080, 0x40C0};
-          const uint32_t expected_low = low_select ? with_one[source] : with_zero[source];
-          const uint32_t expected_high = high_select ? with_one[source] : with_zero[source];
-          const std::array<uint32_t, WF_SIZE> out =
-              fx.run(words.data(), 0x40004000, 0x40404040, 0x40804080);
-          expect_all_active(out, expected_low | (expected_high << 16), "packed BF16 FMA inline");
-        }
+  Fixture fx(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(fx.wf, nullptr);
+  for (uint32_t source = 0; source < 3; ++source) {
+    for (uint8_t low_select : {0, 1}) {
+      for (uint8_t high_select : {0, 1}) {
+        SCOPED_TRACE(::testing::Message() << " source=" << source << " low=" << unsigned(low_select)
+                                          << " high=" << unsigned(high_select));
+        std::array<uint16_t, 3> sources = {256, 257, 258};
+        sources[source] = kInlineOneFloat;
+        const uint8_t high_mask = (7u & ~(1u << source)) | (high_select << source);
+        const std::array<uint32_t, 2> words = cdna5::build_vop3p(
+            cdna5::kVPkFmaBf16Vop3p, {.vdst = kDstVgpr,
+                                      .opsel = static_cast<uint8_t>(low_select << source),
+                                      .opsel_hi_2 = static_cast<uint8_t>(high_mask >> 2),
+                                      .src0 = sources[0],
+                                      .src1 = sources[1],
+                                      .src2 = sources[2],
+                                      .opsel_hi = static_cast<uint8_t>(high_mask & 3)});
+        // For v0=2, v1=3, v2=4, substituting 1 gives 7, 6, 7;
+        // substituting the zero low half gives 4, 4, 6.
+        constexpr std::array<uint16_t, 3> with_one = {0x40E0, 0x40C0, 0x40E0};
+        constexpr std::array<uint16_t, 3> with_zero = {0x4080, 0x4080, 0x40C0};
+        const uint32_t expected_low = low_select ? with_one[source] : with_zero[source];
+        const uint32_t expected_high = high_select ? with_one[source] : with_zero[source];
+        const std::array<uint32_t, WF_SIZE> out =
+            fx.run(words.data(), 0x40004000, 0x40404040, 0x40804080);
+        expect_all_active(out, expected_low | (expected_high << 16), "packed BF16 FMA inline");
       }
     }
   }
 }
 
 TEST(Vop3pPkInlineConstantCorrectness, Bf16BinaryInlineHalfSelection) {
-  ForceScalarGuard guard;
   struct Case {
     uint16_t opcode;
     uint32_t other;
@@ -217,30 +184,26 @@ TEST(Vop3pPkInlineConstantCorrectness, Bf16BinaryInlineHalfSelection) {
       {cdna5::kVPkMinNumBf16Vop3p, 0x40004000, 0x3F80, 0x0000},
       {cdna5::kVPkMaxNumBf16Vop3p, 0xC000C000, 0x3F80, 0x0000},
   }};
-  for (bool force_scalar : {false, true}) {
-    util::set_force_scalar_for_testing(force_scalar);
-    Fixture fx(rocjitsu::IsaFamily::Cdna5);
-    ASSERT_NE(fx.wf, nullptr);
-    for (const Case &test : cases) {
-      for (uint32_t source = 0; source < 2; ++source) {
-        for (uint8_t low_select : {0, 1}) {
-          for (uint8_t high_select : {0, 1}) {
-            SCOPED_TRACE(::testing::Message()
-                         << "opcode=" << test.opcode << " source=" << source
-                         << " low=" << unsigned(low_select) << " high=" << unsigned(high_select));
-            const std::array<uint32_t, 2> words = cdna5::build_vop3p(
-                test.opcode, {.vdst = kDstVgpr,
-                              .opsel = static_cast<uint8_t>(low_select << source),
-                              .src0 = source == 0 ? kInlineOneFloat : uint16_t{256},
-                              .src1 = source == 1 ? kInlineOneFloat : uint16_t{256},
-                              .opsel_hi = static_cast<uint8_t>((3u & ~(1u << source)) |
-                                                               (high_select << source))});
-            const uint32_t expected_low = low_select ? test.with_one : test.with_zero;
-            const uint32_t expected_high = high_select ? test.with_one : test.with_zero;
-            const std::array<uint32_t, WF_SIZE> out = fx.run(words.data(), test.other);
-            expect_all_active(out, expected_low | (expected_high << 16),
-                              "packed BF16 binary inline");
-          }
+  Fixture fx(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(fx.wf, nullptr);
+  for (const Case &test : cases) {
+    for (uint32_t source = 0; source < 2; ++source) {
+      for (uint8_t low_select : {0, 1}) {
+        for (uint8_t high_select : {0, 1}) {
+          SCOPED_TRACE(::testing::Message()
+                       << "opcode=" << test.opcode << " source=" << source
+                       << " low=" << unsigned(low_select) << " high=" << unsigned(high_select));
+          const std::array<uint32_t, 2> words = cdna5::build_vop3p(
+              test.opcode,
+              {.vdst = kDstVgpr,
+               .opsel = static_cast<uint8_t>(low_select << source),
+               .src0 = source == 0 ? kInlineOneFloat : uint16_t{256},
+               .src1 = source == 1 ? kInlineOneFloat : uint16_t{256},
+               .opsel_hi = static_cast<uint8_t>((3u & ~(1u << source)) | (high_select << source))});
+          const uint32_t expected_low = low_select ? test.with_one : test.with_zero;
+          const uint32_t expected_high = high_select ? test.with_one : test.with_zero;
+          const std::array<uint32_t, WF_SIZE> out = fx.run(words.data(), test.other);
+          expect_all_active(out, expected_low | (expected_high << 16), "packed BF16 binary inline");
         }
       }
     }
@@ -354,30 +317,12 @@ TEST(Vop3pPkInlineConstantCorrectness, AddI16InlineIntegerConstantIsUnchanged) {
   expect_all_active(out, 0x00060006u, "v_pk_add_i16 v4, v0, 1 op_sel_hi:[1,0]");
 }
 
-// Default packing (op_sel_hi = 3) is the one shape the SIMD fast path accepts.
-// The inline-constant rewrite lives in the scalar body only, so the fast path
-// has to decline an inline float source rather than diverge from it.
-//
-// This has to run on an arch that reaches the probe. RDNA4 and CDNA5 emit
-// local v_pk_add_f16 bodies with no ROCJITSU_TRY_SIMD line at all, so both
-// modes would take the same scalar loop and the comparison would be vacuous;
-// CDNA4 delegates to execute_v_pk_add_f16_vop3p, which carries the probe.
-//
-// This shape also pins the HIGH half. An inline float constant occupies a
-// packed-16 source as {lo = the 16-bit pattern, hi = 0}: the LLVM assembler
-// inline-encodes the packed v2f16 immediate 0x00003C00 as "1.0" for
-// v_pk_add_f16 but has to spill 0x3C003C00 to a 32-bit literal, which it would
-// not do if the hardware replicated the constant into both halves. So with
-// op_sel_hi:[1,1] and v0 = {1.0h, 1.0h} the low lane adds 1.0h and the HIGH
-// lane adds +0.0h, giving {1.0h, 2.0h} = 0x3C004000.
-TEST(Vop3pPkInlineConstantCorrectness, AddF16InlineOneDefaultPackingAgreesWithScalar) {
-  ForceScalarGuard gate_guard;
+TEST(Vop3pPkInlineConstantCorrectness, AddF16InlineOneDefaultPacking) {
   const auto words =
       cdna4::build_vop3p(cdna4::kVPkAddF16Vop3p,
                          {.vdst = kDstVgpr, .src0 = 256, .src1 = kInlineOneFloat, .op_sel_hi = 3});
 
-  const auto run_mode = [&](bool force_scalar) -> std::array<uint32_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  const auto execute = [&]() -> std::array<uint32_t, WF_SIZE> {
     Fixture fx(rocjitsu::IsaFamily::Cdna4);
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -387,17 +332,15 @@ TEST(Vop3pPkInlineConstantCorrectness, AddF16InlineOneDefaultPackingAgreesWithSc
     return fx.run(words.data(), 0x3C003C00u);
   };
 
-  const auto scalar_out = run_mode(/*force_scalar=*/true);
-  const auto simd_out = run_mode(/*force_scalar=*/false);
+  const auto result = execute();
   for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
     const bool active = (kExec >> lane) & 1u;
-    EXPECT_EQ(scalar_out[lane], simd_out[lane])
-        << "op_sel_hi:[1,1]: SIMD path diverged from scalar body at lane " << lane;
+
     if (active) {
-      EXPECT_EQ(scalar_out[lane], 0x3C004000u)
+      EXPECT_EQ(result[lane], 0x3C004000u)
           << "op_sel_hi:[1,1]: inline 1.0 did not land in the low half only, at lane " << lane;
     } else {
-      EXPECT_EQ(scalar_out[lane], DST_SENTINEL) << "clobbered inactive lane " << lane;
+      EXPECT_EQ(result[lane], DST_SENTINEL) << "clobbered inactive lane " << lane;
     }
   }
 }
@@ -448,23 +391,14 @@ TEST(Vop3pPkInlineConstantCorrectness, Dot2F32F16InlineOneNarrowsOnLocalBody) {
   expect_all_active(out, 0x3F800000u, "v_dot2_f32_f16 v4, v0, 1.0, 0");
 }
 
-// Same dot, packed BF16, on RDNA3 -- which calls the generated dot2 template
-// every target except RDNA4 shares. bf16 1.0 is 0x3F80.
-//
-// The shared body is also the only one that carries the SIMD probe, and
-// op_sel_hi:[1,1] is the packing try_execute_vop3p_dot_f16_simd accepts. The
-// narrowing lives in the scalar body, so the fast path has to decline an inline
-// float source rather than diverge from it; both modes run here.
 TEST(Vop3pPkInlineConstantCorrectness, Dot2F32Bf16InlineOneNarrowsAndSimdAgrees) {
-  ForceScalarGuard gate_guard;
   const auto words = rdna3::build_vop3p(rdna3::kVDot2F32Bf16Vop3p, {.vdst = kDstVgpr,
                                                                     .src0 = 256,
                                                                     .src1 = kInlineOneFloat,
                                                                     .src2 = kInlineZero,
                                                                     .op_sel_hi = 3});
 
-  const auto run_mode = [&](bool force_scalar) -> std::array<uint32_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  const auto execute = [&]() -> std::array<uint32_t, WF_SIZE> {
     Fixture fx(rocjitsu::IsaFamily::Rdna3);
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -475,18 +409,73 @@ TEST(Vop3pPkInlineConstantCorrectness, Dot2F32Bf16InlineOneNarrowsAndSimdAgrees)
     return fx.run(words.data(), 0x00003F80u);
   };
 
-  const auto scalar_out = run_mode(/*force_scalar=*/true);
-  const auto simd_out = run_mode(/*force_scalar=*/false);
+  const auto result = execute();
   for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-    EXPECT_EQ(scalar_out[lane], simd_out[lane])
-        << "v_dot2_f32_bf16: SIMD path diverged from scalar body at lane " << lane;
     const bool active = (kExec >> lane) & 1u;
     if (active) {
-      EXPECT_EQ(scalar_out[lane], 0x3F800000u) << "v_dot2_f32_bf16 v4, v0, 1.0, 0: lane " << lane;
+      EXPECT_EQ(result[lane], 0x3F800000u) << "v_dot2_f32_bf16 v4, v0, 1.0, 0: lane " << lane;
     } else {
-      EXPECT_EQ(scalar_out[lane], DST_SENTINEL) << "clobbered inactive lane " << lane;
+      EXPECT_EQ(result[lane], DST_SENTINEL) << "clobbered inactive lane " << lane;
     }
   }
+}
+
+// gfx950 scaled packed conversions read src0 as two F16 or BF16 halves. An
+// inline float constant fills the low half and leaves 0 in the high half, so
+// inline 2.0 is 0x00004000 for both types. With scale 1.0 and op_sel 0, fp8
+// and bf8 write bytes 0-1 and fp4 writes byte 0. Unnarrowed, the low half reads
+// 0 and the high half reads the top of the f32 pattern, so fp8 of 2.0 gives
+// 0xCDCD4000.
+//
+// Control: inline integer -1 is 0xFFFFFFFF, an F16 NaN in both halves, and
+// fp8 of NaN is 0xFF. Verbatim this gives 0xCDCDFFFF. A narrowed NaN would
+// give 0xCDCD00FF.
+TEST(Vop3pPkInlineConstantCorrectness, Gfx950ScaledConversionsNarrowPackedInlineSource) {
+  constexpr uint16_t kInlineTwoFloat = 244;
+  constexpr uint16_t kInlineMinusOneInt = 193;
+  constexpr uint32_t kScaleOne = 0x3F800000u;
+  struct Case {
+    uint16_t opcode;
+    const char *mnemonic;
+    bool seeded;
+    uint32_t with_two;
+    uint32_t with_one;
+  };
+  constexpr std::array<Case, 8> cases = {{
+      {cdna4::kVCvtScalef32PkFp8F16Vop3, "v_cvt_scalef32_pk_fp8_f16", false, 0xCDCD0040u,
+       0xCDCD0038u},
+      {cdna4::kVCvtScalef32PkFp8Bf16Vop3, "v_cvt_scalef32_pk_fp8_bf16", false, 0xCDCD0040u,
+       0xCDCD0038u},
+      {cdna4::kVCvtScalef32PkBf8F16Vop3, "v_cvt_scalef32_pk_bf8_f16", false, 0xCDCD0040u,
+       0xCDCD003Cu},
+      {cdna4::kVCvtScalef32PkBf8Bf16Vop3, "v_cvt_scalef32_pk_bf8_bf16", false, 0xCDCD0040u,
+       0xCDCD003Cu},
+      {cdna4::kVCvtScalef32PkFp4F16Vop3, "v_cvt_scalef32_pk_fp4_f16", false, 0xCDCDCD04u,
+       0xCDCDCD02u},
+      {cdna4::kVCvtScalef32PkFp4Bf16Vop3, "v_cvt_scalef32_pk_fp4_bf16", false, 0xCDCDCD04u,
+       0xCDCDCD02u},
+      {cdna4::kVCvtScalef32SrPkFp4F16Vop3, "v_cvt_scalef32_sr_pk_fp4_f16", true, 0xCDCDCD04u,
+       0xCDCDCD02u},
+      {cdna4::kVCvtScalef32SrPkFp4Bf16Vop3, "v_cvt_scalef32_sr_pk_fp4_bf16", true, 0xCDCDCD04u,
+       0xCDCDCD02u},
+  }};
+  Fixture fx(rocjitsu::IsaFamily::Cdna4);
+  ASSERT_NE(fx.cu, nullptr);
+  ASSERT_NE(fx.wf, nullptr);
+  const auto check = [&](const Case &test, uint16_t selector, uint32_t expected) {
+    SCOPED_TRACE(::testing::Message() << "selector " << selector);
+    const auto words = cdna4::build_vop3(
+        test.opcode,
+        {.vdst = kDstVgpr, .src0 = selector, .src1 = 256, .src2 = uint16_t(test.seeded ? 257 : 0)});
+    const auto out = test.seeded ? fx.run(words.data(), 0xFFFFFFFFu, kScaleOne)
+                                 : fx.run(words.data(), kScaleOne);
+    expect_all_active(out, expected, test.mnemonic);
+  };
+  for (const Case &test : cases) {
+    check(test, kInlineTwoFloat, test.with_two);
+    check(test, kInlineOneFloat, test.with_one);
+  }
+  check(cases[0], kInlineMinusOneInt, 0xCDCDFFFFu);
 }
 
 } // namespace

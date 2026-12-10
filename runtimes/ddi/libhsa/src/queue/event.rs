@@ -171,7 +171,12 @@ fn pending_error_callback(
     key: usize,
     status: Status,
 ) -> Option<QueueCallbacks> {
-    runtime.queue_state.queues.get_mut(&key)?.terminal_error = true;
+    runtime
+        .queue_state
+        .queues
+        .get_mut(&key)?
+        .terminal_error
+        .get_or_insert(status);
     if status == MEMORY_FAULT {
         // Publish the affected queue so a running system event worker can
         // attach the process fault's address and reason.
@@ -433,7 +438,9 @@ fn reclaim_idle_scratch(key: usize, stop: &AtomicBool) -> Result<(), Status> {
         .native
         .progress()
         .map_err(map_error)
-        .inspect_err(|_| queue.terminal_error = true)?;
+        .inspect_err(|&status| {
+            queue.terminal_error.get_or_insert(status);
+        })?;
     if read == 0 {
         return Ok(());
     }
@@ -474,8 +481,9 @@ fn reclaim_idle_scratch(key: usize, stop: &AtomicBool) -> Result<(), Status> {
         || native.check().is_ok(),
         &mut queue.scratch_reclaim_pending,
     )
-    .inspect_err(|_| queue.terminal_error = true)?
-    {
+    .inspect_err(|&status| {
+        queue.terminal_error.get_or_insert(status);
+    })? {
         return Ok(());
     }
     let old = backing.scratch.take();
@@ -608,12 +616,19 @@ pub(super) fn queue_event_worker(
                     return std::ops::ControlFlow::Break(());
                 }
             }
-            thread::sleep(Duration::from_micros(20));
             std::ops::ControlFlow::Continue(())
         })
         .is_break()
         {
             return;
+        }
+        // Sleep outside admission. Checkout wakes a cached queue promptly.
+        // Keep polling even when idle for late errors, observer failure,
+        // shutdown and scratch reclamation independent of the shared mailbox.
+        if signal.cached.load(Ordering::Acquire) {
+            thread::park_timeout(Duration::from_millis(1));
+        } else {
+            thread::sleep(Duration::from_micros(20));
         }
     }
 }
@@ -637,6 +652,58 @@ mod tests {
         probe.status = status;
         probe.queue = queue as usize;
         probe.in_callback = CallbackScope::active();
+    }
+
+    #[test]
+    #[ignore = "requires a qualified GPU and KFD runtime; run in isolation"]
+    fn cached_private_queue_services_late_errors_before_reuse() {
+        assert_eq!(crate::hsa_init(), SUCCESS);
+        let slot = rocddi::memory::storage::RetainOnDrop::new(DispatchQueue::error_slot().unwrap());
+        // SAFETY: Retain the slot through checked retirement, even on panic.
+        let queue = unsafe {
+            DispatchQueue::create(
+                HsaAgent {
+                    handle: GPU_AGENT_BASE,
+                },
+                0,
+                &slot,
+            )
+        }
+        .unwrap();
+        let key = queue.handle().as_ptr() as usize;
+        {
+            let guard = lock().unwrap();
+            let state = &guard.as_ref().unwrap().queue_state;
+            let signal = state.queues[&key].event_signal();
+            assert!(!signal.cached.load(Ordering::Acquire));
+            queue.cache(state).unwrap();
+            assert!(signal.cached.load(Ordering::Acquire));
+            assert!(queue.checkout(state));
+            assert!(!signal.cached.load(Ordering::Acquire));
+            queue.cache(state).unwrap();
+            // SAFETY: The registry retains the idle queue and its mapped
+            // signal. Inject a CP invalid-packet notification atomically.
+            unsafe { &*(signal.inactive_address as *const AmdSignal) }
+                .value
+                .store(32, Ordering::Release);
+            assert!(!queue.checkout(state));
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while slot.load(Ordering::Acquire) == SUCCESS {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing idle queue error"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(slot.load(Ordering::Acquire), INVALID_PACKET_FORMAT);
+        {
+            let guard = lock().unwrap();
+            assert!(queue.checkout(&guard.as_ref().unwrap().queue_state));
+        }
+        queue.retire().unwrap();
+        drop(slot.into_inner());
+        assert_eq!(crate::hsa_shut_down(), SUCCESS);
     }
 
     #[test]
@@ -729,6 +796,35 @@ mod tests {
         assert_eq!(probes[1].status, INVALID_PACKET_FORMAT);
         state.counted_queues.remove(&handles[1]).unwrap().release();
         assert!(QueueCallbacks::counted(&state, key, ERROR).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires a qualified GPU and KFD runtime; run in isolation"]
+    fn private_dispatch_observes_fault_before_callback_delivery() {
+        assert_eq!(crate::hsa_init(), SUCCESS);
+        let slot = rocddi::memory::storage::RetainOnDrop::new(DispatchQueue::error_slot().unwrap());
+        // SAFETY: Retain the slot through checked retirement, even on panic.
+        let queue = unsafe {
+            DispatchQueue::create(
+                HsaAgent {
+                    handle: GPU_AGENT_BASE,
+                },
+                0,
+                &slot,
+            )
+        }
+        .unwrap();
+        assert_eq!(queue.check(), Ok(()));
+        // Keep delivery pending, as when a system handler owns notification.
+        let key = queue.handle().as_ptr() as usize;
+        let outcome = handle_queue_event(key, 16).unwrap();
+        assert!(!outcome.rearm);
+        assert_eq!(slot.load(Ordering::Acquire), SUCCESS);
+        assert_eq!(queue.check(), Err(MEMORY_FAULT));
+        drop(outcome);
+        queue.retire().unwrap();
+        drop(slot.into_inner());
+        assert_eq!(crate::hsa_shut_down(), SUCCESS);
     }
 
     #[test]
@@ -974,3 +1070,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod correlation_tests;

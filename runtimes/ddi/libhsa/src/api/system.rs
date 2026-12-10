@@ -372,6 +372,9 @@ pub unsafe extern "C" fn hsa_system_get_extension_table(
     table: *mut c_void,
 ) -> Status {
     boundary(|| {
+        if !valid_extension(extension) || table.is_null() {
+            return INVALID_ARGUMENT;
+        }
         let table_length = match (extension, version_major, version_minor) {
             (EXTENSION_IMAGES, 1, 0) => 10 * size_of::<usize>(),
             (EXTENSION_AMD_LOADER, 1, 0) => 3 * size_of::<usize>(),
@@ -407,7 +410,7 @@ pub unsafe extern "C" fn hsa_system_get_major_extension_table(
     table: *mut c_void,
 ) -> Status {
     boundary(|| {
-        if table.is_null() || table_length == 0 {
+        if !valid_extension(extension) || table.is_null() || table_length == 0 {
             return INVALID_ARGUMENT;
         }
         let guard = match lock() {

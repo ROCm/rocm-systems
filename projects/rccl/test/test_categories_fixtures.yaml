@@ -106,6 +106,9 @@ test_categories:
       - "DeviceApi.RejectedCreate*"
       - "GinDeviceTest.*"
       - "GinBackendMaskDispatchTest.*"
+      - "NetIbMultiSeg.*"
+      - "NetIbCtsLayout.*"
+      - "NetIbLayoutBlob.*"
     exclude_windows:
       - "*"
     labels:

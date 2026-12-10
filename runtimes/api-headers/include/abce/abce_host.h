@@ -1323,7 +1323,7 @@ static inline uint32_t abce_copy_orchestrator_select_engine(
   const bool participant_cap_reached =
       abce_popcount_engines(*selected_mask) >= max_participants;
   const uint64_t unselected_candidates = candidates & ~*selected_mask;
-  const bool add_participant =
+  bool add_participant =
       can_fanout && !participant_cap_reached && unselected_candidates != 0;
   const uint64_t allowed =
       add_participant ? unselected_candidates
@@ -1335,8 +1335,16 @@ static inline uint32_t abce_copy_orchestrator_select_engine(
         orchestrator, op, candidates, out_ranked_engines, out_has_engine_preference);
   uint32_t allowed_ranked_engines[ABCE_MAX_ENGINE_CHOICES] = {0};
   bool allowed_has_engine_preference = false;
-  const uint8_t num_allowed_ranked_engines = abce_copy_orchestrator_rank_engine_choices(
+  uint8_t num_allowed_ranked_engines = abce_copy_orchestrator_rank_engine_choices(
       orchestrator, op, allowed, allowed_ranked_engines, &allowed_has_engine_preference);
+  // An unused engine may be illegal for this direction. Before rejecting
+  // the copy, try eligible engines already participating in the batch.
+  if (num_allowed_ranked_engines == 0 && add_participant && (candidates & *selected_mask)) {
+    add_participant = false;
+    num_allowed_ranked_engines = abce_copy_orchestrator_rank_engine_choices(
+        orchestrator, op, candidates & *selected_mask, allowed_ranked_engines,
+        &allowed_has_engine_preference);
+  }
   if (num_allowed_ranked_engines == 0) return ABCE_MAX_ENGINES;
   const uint32_t engine =
       (add_participant || !can_fanout)

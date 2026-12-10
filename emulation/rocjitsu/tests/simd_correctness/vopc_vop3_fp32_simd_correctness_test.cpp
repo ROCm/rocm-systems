@@ -1,34 +1,20 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-/// @file vopc_vop3_fp32_simd_correctness_test.cpp
-/// @brief Bit-identity check (SIMD fast path vs scalar body) for the VOP3 form
-/// of the f32 VOPC relational compares on CDNA4. The VOP3 form reads src0/src1
-/// with per-source abs/neg modifiers (std::fabs then unary minus, applied to the
-/// f32 value before comparing) and writes the per-lane compare result into an
-/// arbitrary SGPR-pair dst via inst.vdst.read/write_scalar64 instead of the
-/// fixed VCC. We point the SGPR-pair at VCC (106) so the same harness reads the
-/// result via wf.vcc(). Each (case, abs, neg, rot, vcc_in) runs TWICE in the
-/// same process -- once forcing the scalar body, once the SIMD fast path, with
-/// identical inputs/EXEC/VCC-in -- and the 64-bit compare results are asserted
-/// equal with EXPECT_EQ (util::set_force_scalar_for_testing flips the gate
-/// in-process). In-process inactive SGPR-pair bits must be zeroed.
+// Decoded VOPC VOP3 FP32 execution with guest operands and execution masks.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-
-#include "util/simd.h"
 
 #include <array>
 #include <cstdint>
@@ -37,7 +23,6 @@
 #include <string>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t WF_SIZE = 64;
@@ -142,22 +127,10 @@ struct Fixture {
   }
 };
 
-// Restores the process force-scalar gate on scope exit so flipping it for an
-// in-process A/B comparison cannot leak into later tests in the same process.
-struct ForceScalarGuard {
-  bool orig;
-  ForceScalarGuard() : orig(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(orig); }
-};
-
 void check_case(const Case &c, uint64_t exec) {
-  ForceScalarGuard gate_guard;
-
   // Runs one (case, abs, neg, rot, vcc_in) in the requested execute mode (fresh
   // Fixture + decode per run isolates VGPR/VCC state).
-  auto run_mode = [&](bool force_scalar, uint32_t abs, uint32_t neg, uint32_t rot,
-                      uint64_t vcc_in) -> uint64_t {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto execute = [&](uint32_t abs, uint32_t neg, uint32_t rot, uint64_t vcc_in) -> uint64_t {
     Fixture fx;
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -178,18 +151,10 @@ void check_case(const Case &c, uint64_t exec) {
     for (uint32_t neg = 0; neg < 4; ++neg) {
       for (uint32_t rot = 0; rot < kF32.size(); ++rot) {
         for (uint64_t vcc_in : kVcc) {
-          const uint64_t scalar_vcc = run_mode(/*force_scalar=*/true, abs, neg, rot, vcc_in);
-          const uint64_t simd_vcc = run_mode(/*force_scalar=*/false, abs, neg, rot, vcc_in);
-
-          EXPECT_EQ(scalar_vcc, simd_vcc)
-              << c.name << " abs=" << abs << " neg=" << neg << " rot=" << rot << " vcc_in=0x"
-              << std::hex << vcc_in << ": SIMD result diverged from scalar body";
+          const uint64_t result_vcc = execute(abs, neg, rot, vcc_in);
 
           const uint64_t inactive = ~exec;
-          EXPECT_EQ(simd_vcc & inactive, 0ULL)
-              << c.name << " abs=" << abs << " neg=" << neg << " rot=" << rot
-              << ": inactive-lane dst bit not zeroed";
-          EXPECT_EQ(scalar_vcc & inactive, 0ULL)
+          EXPECT_EQ(result_vcc & inactive, 0ULL)
               << c.name << " abs=" << abs << " neg=" << neg << " rot=" << rot
               << ": inactive-lane dst bit not zeroed";
         }
@@ -199,8 +164,6 @@ void check_case(const Case &c, uint64_t exec) {
 }
 
 TEST(VopcVop3Fp32SimdCorrectness, ScalarCmpxClassWritesExplicitSgprPairAndExec) {
-  ForceScalarGuard guard;
-  util::set_force_scalar_for_testing(true);
   Fixture fx;
   ASSERT_NE(fx.wf, nullptr);
   ASSERT_NE(fx.decoder, nullptr);
@@ -240,5 +203,4 @@ TEST(VopcVop3Fp32SimdCorrectness, PartialExec) {
     check_case(c, /*exec=*/0xA5A5'F0F0'1234'8001ULL);
   }
 }
-
 } // namespace

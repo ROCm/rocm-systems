@@ -715,6 +715,16 @@ mod tests {
         let mut page = ProcessSignalEventPageGuard(TEST_PAGE.lock().unwrap());
         assert!(page.can_create_for(first));
         assert!(page.can_create_for(second));
+        for (host, mappings) in [(0, vec![(first, 0x2000)]), (0x1000, vec![])] {
+            assert_eq!(
+                page.record_offer(host, mappings).unwrap_err().kind(),
+                ErrorKind::InvalidArgument
+            );
+            assert_eq!(page.compatible_mappings([first], false).unwrap(), None);
+        }
+        page.record_offer(0x1000, vec![(first, 0x2000)]).unwrap();
+        assert!(!page.can_create_for(first));
+        // Repeating the same offer is valid while confirmation is pending.
         page.record_offer(0x1000, vec![(first, 0x2000)]).unwrap();
         assert!(!page.can_create_for(first));
         page.confirm();

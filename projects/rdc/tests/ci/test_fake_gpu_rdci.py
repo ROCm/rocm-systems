@@ -37,6 +37,7 @@ from test_fake_gpu import (  # noqa: E402, F401 (rdcd and tools are fixtures)
 CLIENT_NAME = "librdc_fake_client.so"
 # rdc.h's rdc_status_t, which rdci also exits with.
 RDC_ST_OK = 0
+RDC_ST_NOT_SUPPORTED = 1
 RDC_ST_BAD_PARAMETER = 5
 
 
@@ -272,6 +273,12 @@ lib.rdc_group_field_create.argtypes = [ctypes.c_void_p, ctypes.c_uint32,
                                        ctypes.POINTER(ctypes.c_uint32)]
 lib.rdc_policy_set.argtypes = [ctypes.c_void_p, ctypes.c_uint32, Policy]
 lib.rdc_policy_delete.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int]
+lib.rdc_group_field_add_field.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32]
+lib.rdc_field_get_latest_value.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+                                           ctypes.c_void_p]
+lib.rdc_field_get_value_since.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+                                          ctypes.c_uint64, ctypes.POINTER(ctypes.c_uint64),
+                                          ctypes.c_void_p]
 handle = ctypes.c_void_p()
 lib.rdc_init(0)
 if target == "embedded":
@@ -292,6 +299,27 @@ if check == "policy":
     # Last: on a tree without the check, the policy thread reads this far below its table.
     got["most negative type"] = lib.rdc_policy_set(handle, group.value,
                                                    Policy(-2**31, 1, 0))
+elif check == "diag level":
+    response = ctypes.create_string_buffer(1 << 24)  # larger than rdc_diag_response_t
+    for level in (0, 4, 2**32 - 1):
+        # A missing group makes a call reaching the embedded handler distinguishable.
+        got[str(level)] = lib.rdc_diagnostic_run(handle, 4242, ctypes.c_uint32(level), None,
+                                                 ctypes.c_size_t(0), response, None)
+elif check == "fields":
+    # Field IDs that rdc_field_t does not define, as any C caller can pass them.
+    out = ctypes.c_uint32()
+    known = (ctypes.c_uint32 * 1)(100)
+    assert lib.rdc_group_field_create(handle, 1, known, b"known", ctypes.byref(out)) == 0
+    value = ctypes.create_string_buffer(4096)  # an rdc_field_value, with room to spare
+    since = ctypes.c_uint64()
+    for fid in (99999, 2**31, 2**32 - 1):
+        ids = (ctypes.c_uint32 * 2)(100, fid)
+        got[f"create {fid}"] = lib.rdc_group_field_create(handle, 2, ids, b"unknown",
+                                                         ctypes.byref(ctypes.c_uint32()))
+        got[f"add {fid}"] = lib.rdc_group_field_add_field(handle, out.value, fid)
+        got[f"latest {fid}"] = lib.rdc_field_get_latest_value(handle, 0, fid, value)
+        got[f"since {fid}"] = lib.rdc_field_get_value_since(handle, 0, fid, 0,
+                                                           ctypes.byref(since), value)
 else:
     fields = (ctypes.c_uint32 * 1)(100)
     for name in json.loads(sys.argv[5]):
@@ -335,6 +363,50 @@ def test_embedded_rdc_refuses_undefined_policy_values(tools):
     env = dict(os.environ, LD_PRELOAD=tools[2], RDC_FAKE_GPUS="4")
     got = _api_child("embedded", "policy", env)
     assert set(got.values()) == {RDC_ST_BAD_PARAMETER}, got
+
+
+def test_embedded_rdc_refuses_undefined_diagnostic_levels(tools):
+    env = dict(os.environ, LD_PRELOAD=tools[2], RDC_FAKE_GPUS="4")
+    got = _api_child("embedded", "diag level", env)
+    assert set(got.values()) == {RDC_ST_BAD_PARAMETER}, got
+
+
+# ---------------------------------------------------------------------------
+# rdci, rdcd and librdc check a field ID as a number before it becomes an rdc_field_t
+# ---------------------------------------------------------------------------
+def test_dmon_refuses_a_field_id_that_rdc_does_not_know(rdcd):
+    r = _rdci(rdcd, "dmon", "-e", "99999", "-i", "0", "-c", "1", "-d", "100")
+    assert r.returncode == RDC_ST_BAD_PARAMETER, _text(r)
+    assert "Field 99999 is not supported" in _text(r), _text(r)
+
+
+def test_fieldgroup_refuses_a_field_id_past_int_max(rdcd):
+    # std::stoi() threw out of rdci's handlers for these.
+    for fid in ("4294967296", "99999999999999999999999"):
+        r = _rdci(rdcd, "fieldgroup", "-c", "too_big", "-f", fid)
+        assert r.returncode == RDC_ST_BAD_PARAMETER, _text(r)
+        assert f"Field {fid} is not supported" in _text(r), _text(r)
+
+
+def test_fieldgroup_refuses_unknown_field_ids_when_it_creates_or_adds(rdcd):
+    # Both paths that read -f check an ID before they use it: -c creates a group, -g adds to one.
+    for fid in ("2147483648", "4294967295", "4294967296"):
+        for args in (("-c", "unknown", "-f", fid), ("-g", "1", "-f", fid)):
+            r = _rdci(rdcd, "fieldgroup", *args)
+            assert r.returncode == RDC_ST_BAD_PARAMETER, (args, _text(r))
+            assert f"Field {fid} is not supported" in _text(r), (args, _text(r))
+
+
+def test_rdcd_refuses_unknown_field_ids(rdcd):
+    got = _api_child(f"127.0.0.1:{rdcd.port}", "fields", dict(os.environ))
+    rdcd.check_alive("unknown field IDs")
+    assert set(got.values()) == {RDC_ST_NOT_SUPPORTED}, got
+
+
+def test_embedded_rdc_refuses_unknown_field_ids(tools):
+    env = dict(os.environ, LD_PRELOAD=tools[2], RDC_FAKE_GPUS="4")
+    got = _api_child("embedded", "fields", env)
+    assert set(got.values()) == {RDC_ST_NOT_SUPPORTED}, got
 
 
 # ---------------------------------------------------------------------------
@@ -579,29 +651,37 @@ def test_rdcd_refuses_names_with_control_characters(rdcd):
     assert r.returncode == RDC_ST_OK, _text(r)
 
 
-# RDC keeps 255 bytes of a name. A longer name ends before the character that byte 255 is in,
-# so it stays valid UTF-8, which the replies need.
+# RDC keeps a name in 256 bytes with its NUL: it refuses a name longer than 255 bytes and keeps
+# one of 255 bytes whole.
 @pytest.mark.parametrize(
-    "name, kept",
+    "name",
     [
+        # 256 bytes
+        b"e" * 256,
         # Byte 255 is the second byte of a two-byte character.
-        (b"a" * 254 + "\u00e9".encode() + b"b", b"a" * 254),
+        b"a" * 254 + "\u00e9".encode() + b"b",
         # Bytes 254 and 255 are the second and third bytes of a four-byte character.
-        (b"c" * 253 + "\U0001d11e".encode() + b"b", b"c" * 253),
-        # 255 bytes that end with a two-byte character are kept whole.
-        (b"d" * 253 + "\u00e9".encode(), b"d" * 253 + "\u00e9".encode()),
+        b"c" * 253 + "\U0001d11e".encode() + b"b",
     ],
 )
-def test_rdcd_cuts_a_long_name_between_characters(rdcd, name, kept):
+def test_rdcd_refuses_a_name_longer_than_255_bytes(rdcd, name):
+    assert _rdci(rdcd, "group", "-c", name).returncode == RDC_ST_BAD_PARAMETER
+    assert _rdci(rdcd, "fieldgroup", "-c", name, "-f", "100").returncode == RDC_ST_BAD_PARAMETER
+    for command in ("group", "fieldgroup"):
+        r = _rdci(rdcd, command, "-l")
+        assert r.returncode == RDC_ST_OK, _text(r)
+        assert name[:253] not in r.stdout, _text(r)
+
+
+def test_rdcd_keeps_a_name_of_255_bytes_whole(rdcd):
+    name = b"d" * 253 + "\u00e9".encode()  # 255 bytes that end with a two-byte character
     assert _rdci(rdcd, "group", "-c", name).returncode == RDC_ST_OK
     assert _rdci(rdcd, "fieldgroup", "-c", name, "-f", "100").returncode == RDC_ST_OK
     for command in ("group", "fieldgroup"):
         r = _rdci(rdcd, command, "-l")
         assert r.returncode == RDC_ST_OK, _text(r)
-        # The kept name, whole, and no part of the character after it, raw or escaped as \xHH.
-        assert kept in r.stdout and b"\\x" not in r.stdout, _text(r)
-        if kept != name:
-            assert kept + name[len(kept) : len(kept) + 1] not in r.stdout, _text(r)
+        # The name, whole, and nothing escaped as \xHH
+        assert name in r.stdout and b"\\x" not in r.stdout, _text(r)
 
 
 # ---------------------------------------------------------------------------
@@ -666,6 +746,9 @@ def test_rdci_shows_control_characters_in_values_and_results_escaped(rdcd, clien
             assert r.returncode == RDC_ST_OK, (command, _text(r))
             assert b"\x1b" not in r.stdout and b"\xc2\x9b" not in r.stdout, (command, r.stdout)
             assert NAME_IN_TEXT in r.stdout, (command, r.stdout)
+            if command[0] == "diag":
+                # Also the progress line, which rdci's callback prints.
+                assert b"LOG: " + NAME_IN_TEXT + b"\n" in r.stdout, r.stdout
             if not json_too:
                 continue
             r = _rdci(rdcd, *command, "--json", client=client, RDC_FAKE_CLIENT_TEXT=NAME)
@@ -700,6 +783,14 @@ def test_diag_config_option_prints_no_debug_lines(rdcd):
     gid = _all_gpus_group(rdcd, "diag")
     r = rdcd.rdci("diag", "-g", gid, "-r", "1", "-c", "custom", timeout=120)
     assert "config_test_" not in r.stdout + r.stderr, r.stdout + r.stderr
+    assert r.returncode == 1 and "--config-test" in r.stdout + r.stderr
+
+
+def test_diag_rejects_levels_outside_the_supported_range(rdcd):
+    for value in ("0", "4", "999999999999999999999999", "abc"):
+        r = rdcd.rdci("diag", "-g", "4242", "-r", value)
+        assert r.returncode == RDC_ST_BAD_PARAMETER, (value, r.stdout, r.stderr)
+        assert "--run-level must be 1, 2, or 3" in r.stdout + r.stderr
 
 
 def _run_calls(d):
