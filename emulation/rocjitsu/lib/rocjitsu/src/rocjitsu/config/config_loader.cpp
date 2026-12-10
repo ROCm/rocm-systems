@@ -783,6 +783,12 @@ parse_compute_unit_config(const CfgMap &cfg, rocjitsu::IsaFamily arch, rj_code_t
     return util::Result::failure();
   }
   cc.functional_quantum = functional_quantum.value();
+  if (auto it = cfg.find("assume_gfx101x_scalar_invalidations"); it != cfg.end()) {
+    if (it->second != "true" && it->second != "false") {
+      return emit_error.emit() << "assume_gfx101x_scalar_invalidations must be true or false";
+    }
+    cc.assume_gfx101x_scalar_invalidations = it->second == "true";
+  }
   if (auto it = cfg.find("memory_wait_diagnostics"); it != cfg.end()) {
     if (it->second == "off") {
       cc.memory_wait_diagnostics = amdgpu::MemoryWaitDiagnostics::Off;
@@ -1530,6 +1536,9 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
     }
     cu_overrides["arithmetic_semantics"] =
         policy->semantics() ? policy->semantics()->str() : "loose";
+  }
+  if (fb_config->assume_gfx101x_scalar_invalidations()) {
+    cu_overrides["assume_gfx101x_scalar_invalidations"] = "true";
   }
   if (const auto *setting = fb_config->wait_checking()) {
     const auto mode = parse_wait_checking(setting->string_view());

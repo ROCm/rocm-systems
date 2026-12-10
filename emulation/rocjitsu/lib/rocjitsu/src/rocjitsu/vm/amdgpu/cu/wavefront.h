@@ -697,6 +697,7 @@ public:
   /// STATUS.HALT. Bit 13 on every modelled architecture -- see StatusReg::HALT
   /// in each arch's isa.h, which all spell it member<13, 13>.
   static constexpr uint32_t kStatusExportReadyMask = 1u << 8;
+  static constexpr uint32_t kStatusSkipExportMask = 1u << 18;
   static constexpr uint32_t kStatusParamReadyMask = 1u << 25;
   static constexpr uint32_t kStatusInTgMask = 1u << 11;
   static constexpr uint32_t kStatusPrivMask = 1u << 5;
@@ -878,6 +879,7 @@ public:
 
   bool parameters_ready() const { return (status_raw() & kStatusParamReadyMask) != 0; }
   bool export_ready() const { return (status_raw() & kStatusExportReadyMask) != 0; }
+  bool skips_exports() const { return (status_raw() & kStatusSkipExportMask) != 0; }
   bool waits_for_export_grant(uint32_t control) const {
     const bool wait =
         cu().arch() == rocjitsu::IsaFamily::Rdna4 ? (control & 2u) != 0 : (control & 1u) == 0;
@@ -889,6 +891,8 @@ public:
     shader_exports_ = std::move(rows);
   }
   ShaderExportIssue shader_export_issue(const ShaderExportOperands &operands) const;
+  /// True only for shader exports suppressed or waiting for a grant.
+  bool shader_export_blocked(const RegisterModifiers &modifiers) const;
   bool export_shader_data(const ShaderExportOperands &operands);
 
   /// @brief Return the current execution state.

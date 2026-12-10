@@ -423,6 +423,8 @@ table SimulationConfig {
   profile_aliases: [string];
   // Appended to preserve the field IDs shared with checkpoints.
   statistics: StatisticsConfig;
+  // Optional GFX10.1 VM_VSRC qualification for operandless buffer invalidations.
+  assume_gfx101x_scalar_invalidations: bool = false;
 }
 
 root_type SimulationConfig;

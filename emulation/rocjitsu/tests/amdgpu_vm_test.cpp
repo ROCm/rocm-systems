@@ -7706,6 +7706,36 @@ TEST(RdnaDispatchTest, PackedTidAcrossRowsAndInactiveTail) {
   }
 }
 
+TEST(CdnaDispatchTest, KernargPreloadSelectsTheCompatibleFirmwareEntry) {
+  using namespace rocjitsu::amdhsa;
+  for (std::string_view arch : {"cdna2", "cdna3", "cdna4"}) {
+    for (bool enabled : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << arch << " preload=" << enabled);
+      VmFixture f;
+      ASSERT_NO_FATAL_FAILURE(f.initialize(arch));
+      auto *snap = f.capture_halts();
+      std::array<uint32_t, 66> code{};
+      code[0] = 0xbe8c0081; // s_mov_b32 s12, 1
+      code[1] = SOPP_S_ENDPGM;
+      code[64] = 0xbe8c0000; // s_mov_b32 s12, s0
+      code[65] = SOPP_S_ENDPGM;
+      const auto kernel =
+          f.write_kernel(0x1000, code.data(), sizeof(code), 104, 16, 1, 0, false, 0, 0, false);
+      uint16_t preload = 0;
+      RJ_AMDHSA_BITS_SET(preload, KERNARG_PRELOAD_SPEC_LENGTH, enabled ? 1u : 0u);
+      RJ_AMDHSA_BITS_SET(preload, KERNARG_PRELOAD_SPEC_OFFSET, 1);
+      f.mem()->load_image(reinterpret_cast<const uint8_t *>(&preload), sizeof(preload),
+                          kernel + offsetof(kernel_descriptor_t, kernarg_preload));
+      f.mem()->write32(0x2004, 0x12345678u);
+      test::AqlQueue queue(f.mem(), f.cp());
+      queue.dispatch(kernel, 1, 1, 0x2000);
+      step_until_halted(*f.engine, {f.cu()});
+      ASSERT_EQ(snap->snapshots().size(), 1u);
+      EXPECT_EQ(snap->snapshots().front().sgpr(12), enabled ? 0x12345678u : 1u);
+    }
+  }
+}
+
 TEST(CdnaDispatchTest, Wave64PackedTidHonorsRequestedComponents) {
   const uint32_t code[] = {SOPP_S_ENDPGM};
 

@@ -26,6 +26,46 @@ namespace rocjitsu::amdgpu {
          (arch_is_cdna_4_or_lower(arch) && exec != 0);
 }
 
+/// Active generic FLAT issues both VM/VS and LGKM on legacy targets.
+[[nodiscard]] constexpr bool legacy_flat_issues_both_counter_domains(rocjitsu::IsaFamily arch) {
+  return arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna2 ||
+         arch == rocjitsu::IsaFamily::Cdna3 || arch == rocjitsu::IsaFamily::Cdna4 ||
+         arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
+}
+
+/// The empty-EXEC rule has separate target evidence from active FLAT requests.
+[[nodiscard]] constexpr bool legacy_flat_issues_with_empty_exec(rocjitsu::IsaFamily arch) {
+  return arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna2 ||
+         arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
+}
+
+/// GFX11/12 charge both domains for an issued FLAT. Each returned lane
+/// follows the pipeline selected by its address.
+[[nodiscard]] constexpr bool flat_issues_both_routed_domains(rocjitsu::IsaFamily arch) {
+  return arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5 ||
+         arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5;
+}
+
+/// A zero-EXEC FLAT can be skipped only while the target-specific physical
+/// issue queues are idle. GFX11 checks VM/VS; RDNA4 checks VM/VS, DS, and
+/// SAMPLE; CDNA5 checks VM/VS, DS, ASYNC, and TENSOR. The last argument is
+/// SAMPLE on RDNA4 or ASYNC/TENSOR on CDNA5. A modeled BVH result alone does
+/// not establish physical queue occupancy in the simulator.
+[[nodiscard]] constexpr bool flat_issues_with_empty_exec(rocjitsu::IsaFamily arch,
+                                                         bool vmem_pending, bool ds_pending,
+                                                         bool other_issue_queue_pending) {
+  if (legacy_flat_issues_with_empty_exec(arch)) {
+    return true;
+  }
+  if (!flat_issues_both_routed_domains(arch)) {
+    return false;
+  }
+  if (arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5) {
+    return vmem_pending;
+  }
+  return vmem_pending || ds_pending || other_issue_queue_pending;
+}
+
 /// @brief Completion ordering associated with an AMDGPU memory issue.
 /// @details Counter membership and completion ordering are separate: operations
 /// can share a wait counter without completing in one usable FIFO order.
@@ -149,6 +189,18 @@ struct MemoryIssueInfo {
       }
     }
     return result;
+  }
+  /// Select physical issue credits independently of the return route of each lane.
+  [[nodiscard]] MemoryIssueInfo for_flat_issue(rocjitsu::IsaFamily arch, uint64_t requests,
+                                               uint64_t shared, bool empty_exec,
+                                               bool issue_empty = false,
+                                               bool returned_without_request = false) const {
+    if ((legacy_flat_issues_both_counter_domains(arch) && (requests || returned_without_request)) ||
+        (legacy_flat_issues_with_empty_exec(arch) && empty_exec) ||
+        (flat_issues_both_routed_domains(arch) && (requests || (empty_exec && issue_empty)))) {
+      return *this;
+    }
+    return for_flat_memory_domains((requests & ~shared) != 0, (requests & shared) != 0);
   }
 
   /// Select FLAT's VMEM and/or DS obligations for the resolved request domains.

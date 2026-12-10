@@ -38,6 +38,10 @@ namespace rocjitsu::plugins::race_detector {
 /// trimmable prefix is scanned and erased only if it covers at least half
 /// the dense entries, amortizing the O(n) vector shift.
 class EventRegistry {
+  struct FollowingUnits {
+    uint8_t requests = 0;
+    uint8_t waitOnly = 0;
+  };
   struct EventInfo {
     WaveId waveId;
     InstructionSnapshot instruction;
@@ -52,7 +56,7 @@ class EventRegistry {
     EventStatus status;
     IntervalSet ldsIntervals;
     // Younger counter-only units in this FIFO, before its next tracked event.
-    std::array<uint8_t, amdgpu::MemoryIssueInfo::MAX_COUNTER_OBLIGATIONS> followingUnits{};
+    std::array<FollowingUnits, amdgpu::MemoryIssueInfo::MAX_COUNTER_OBLIGATIONS> followingUnits{};
     bool hasLdsSourceReads = false;
     /// The owning wave's barrier epoch when the event's LDS access completed,
     /// or 0 until it has. The wave's next barrier signal or barrier-cell
@@ -73,7 +77,7 @@ public:
   struct Distance {
     EventId id;
     uint8_t slot;
-    uint8_t previous;
+    FollowingUnits previous;
   };
   using RoutedChanges = std::vector<Distance>;
 
@@ -176,8 +180,8 @@ public:
   }
   // No identity is needed for a younger issue that accesses no LDS
   // bytes. Its distance still establishes when a partial wait covers this event.
-  bool appendCounterOnly(EventId id, amdgpu::MemoryCounterObligation issue,
-                         RoutedChanges *changes = nullptr) {
+  bool appendCounterOnly(EventId id, amdgpu::MemoryCounterObligation issue, RoutedChanges *changes,
+                         bool unusedFlat) {
     auto &event = get(id);
     for (uint8_t i = 0; i < event.numCounterObligations; ++i) {
       const auto prior = event.counterObligations[i];
@@ -188,19 +192,26 @@ public:
         if (changes) {
           changes->push_back({id, i, distance});
         }
-        distance = static_cast<uint8_t>(std::min<int>(std::numeric_limits<uint8_t>::max(),
-                                                      distance + issue.counter_increment()));
+        auto &units = unusedFlat ? distance.waitOnly : distance.requests;
+        units = static_cast<uint8_t>(
+            std::min<int>(std::numeric_limits<uint8_t>::max(), units + issue.counter_increment()));
         return true;
       }
     }
     return false;
   }
-  int pendingCounterIncrement(EventId id, amdgpu::WaitCounterType waitType) const {
+  int pendingCounterIncrement(EventId id, amdgpu::WaitCounterType waitType,
+                              CounterConstraint constraint = CounterConstraint::Wait) const {
     const auto &event = get(id);
     for (uint8_t i = 0; i < event.numCounterObligations; ++i) {
       if ((event.satisfiedCounterMask & (uint8_t{1} << i)) == 0 &&
           amdgpu::wait_counter_covers(waitType, event.counterObligations[i].wait_counter_type())) {
-        return event.counterObligations[i].counter_increment() + event.followingUnits[i];
+        const int own = event.counterObligations[i].counter_increment();
+        const auto &following = event.followingUnits[i];
+        if (constraint == CounterConstraint::Admission) {
+          return (event.type == MemoryEventType::UNUSED_FLAT ? 0 : own) + following.requests;
+        }
+        return own + following.requests + following.waitOnly;
       }
     }
     return 0;

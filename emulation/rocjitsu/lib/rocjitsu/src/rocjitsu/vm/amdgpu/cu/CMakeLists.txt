@@ -25,6 +25,7 @@ rj_add_object_library(rocjitsu_cu_objects
     lds_stack.cpp
     memory_pipeline.cpp
     memory_wait_scoreboard.cpp
+    runtime_wait_target.cpp
     shader_engine.cpp
     wavefront.cpp
     wavefront_slot.cpp

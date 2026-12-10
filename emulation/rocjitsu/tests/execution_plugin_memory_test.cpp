@@ -1979,6 +1979,50 @@ TEST(RoutedMemoryObservationTest, PerElementBoundsAndCachePolicyAreCarried) {
   EXPECT_TRUE(access.lds_destination);
 }
 
+TEST(RoutedMemoryObservationTest, Gfx10ClippedPrivateFlatStoreStillReservesBothCounters) {
+  constexpr uint64_t priv = 0x0002'0000'0000'0000;
+  constexpr uint64_t scratch = 0x800000;
+  for (const auto *arch : {"rdna1", "rdna2"}) {
+    for (unsigned width : {32u, 64u}) {
+      SCOPED_TRACE(testing::Message() << arch << '/' << width);
+      PluginFixture fixture;
+      ASSERT_NO_FATAL_FAILURE(fixture.initialize(1, arch, width, 128));
+      auto *observer = fixture.attach_memory_observation_plugin();
+      auto *cu = fixture.cu();
+      cu->set_apertures(0, 0, priv, priv + 0xffff);
+      auto *wave = cu->dispatch_wf(0, 0, 128, 256, width);
+      ASSERT_NE(wave, nullptr);
+      wave->set_exec(1);
+      wave->set_scratch_base(scratch);
+      wave->set_scratch_lane_size(4);
+      const auto vb = wave->vgpr_alloc().base;
+      cu->write_vgpr(vb + 1, 0, priv >> 32);
+      cu->write_vgpr(vb + 4, 0, 17);
+      auto decoder = Decoder::create(cu->arch());
+      const auto store =
+          rdna2::build_flat(rdna2::kFlatStoreDword, {.addr = 0, .data = 4, .saddr = 125});
+      for (uint32_t offset : {0u, 1024u}) {
+        SCOPED_TRACE(offset);
+        cu->write_vgpr(vb, 0, offset);
+        const auto backing = scratch + offset * width;
+        fixture.mem->write32(backing, 9);
+        std::unique_ptr<Instruction> inst(decode_valid(*decoder, store.data()));
+        ASSERT_NE(inst, nullptr);
+        ASSERT_TRUE(cu->execute_instruction(inst.get(), *wave).succeeded());
+        observer->accesses.clear();
+        test::ComputeUnitTestAccess::route_memory_inst(*cu, std::move(inst), *wave);
+        ASSERT_EQ(observer->accesses.size(), 1u);
+        const auto &access = observer->accesses.front();
+        EXPECT_EQ(access.active_lane_mask, 1u);
+        EXPECT_EQ(access.request_lane_mask, offset == 0);
+        EXPECT_EQ(std::ranges::count(access.issued_counters, WaitCounterType::VSCNT), 1);
+        EXPECT_EQ(std::ranges::count(access.issued_counters, WaitCounterType::LGKMCNT), 1);
+        EXPECT_EQ(fixture.mem->read32(backing), offset == 0 ? 17u : 9u);
+      }
+    }
+  }
+}
+
 TEST(RoutedMemoryObservationTest, Rdna2PrivateBoundsMatchEachTransferredDword) {
   constexpr uint64_t private_base = 0x0002'0000'0000'0000;
   constexpr uint64_t scratch = 0x800000;
@@ -2213,6 +2257,7 @@ TEST(ExecutionPluginTest, MemoryPipelineFlatCountersFollowTargetIssuePolicy) {
   for (const std::string_view arch :
        {"cdna1", "cdna2", "cdna3", "cdna4", "rdna1", "rdna2", "rdna4", "cdna5"}) {
     const bool gfx10 = arch == "rdna1" || arch == "rdna2";
+    const bool gfx1250 = arch == "cdna5";
     for (const auto operation :
          {Operation::Load, Operation::Store, Operation::ReturningAtomic, Operation::Atomic}) {
       for (const auto space :
@@ -2225,8 +2270,8 @@ TEST(ExecutionPluginTest, MemoryPipelineFlatCountersFollowTargetIssuePolicy) {
           SCOPED_TRACE(static_cast<int>(operation));
           SCOPED_TRACE(static_cast<int>(space));
           SCOPED_TRACE(exec);
-          const bool cdna_legacy = arch.starts_with("cdna") && arch != "cdna5";
-          const bool split = arch == "rdna4" || arch == "cdna5";
+          const bool cdna_legacy = arch.starts_with("cdna") && !gfx1250;
+          const bool split = arch == "rdna4" || gfx1250;
           const uint32_t wave_size = cdna_legacy ? 64 : 32;
           PluginFixture f;
           ASSERT_NO_FATAL_FAILURE(
@@ -2234,21 +2279,28 @@ TEST(ExecutionPluginTest, MemoryPipelineFlatCountersFollowTargetIssuePolicy) {
           auto *observer = f.attach_memory_observation_plugin();
           auto *cu = f.cu();
           constexpr uint64_t shared = 0x0001'0000'0000'0000ULL;
-          constexpr uint64_t private_base = 0x0002'0000'0000'0000ULL;
+          const uint64_t private_base = gfx1250 ? uint64_t{1} << 60 : uint64_t{2} << 48;
+          const uint64_t private_size = gfx1250 ? uint64_t{1} << 57 : 0x10000;
           constexpr uint64_t global = 0x400000;
           constexpr uint64_t scratch = 0x800000;
-          cu->set_apertures(shared, shared + 0xFFFF, private_base, private_base + 0xFFFF);
+          cu->set_apertures(shared, shared + 0xFFFF, private_base, private_base + private_size - 1);
           auto *wf = cu->dispatch_wf(0, 0x100, cdna_legacy ? 104 : 128, 256, wave_size);
           ASSERT_NE(wf, nullptr);
           wf->set_exec(exec);
           wf->set_scratch_base(scratch);
           wf->set_scratch_lane_size(256);
           const uint32_t vb = wf->vgpr_alloc().base;
+          const uint64_t scratch_lanes = space == Space::Scratch            ? 0b11
+                                         : space == Space::GlobalAndScratch ? 0b10
+                                                                            : 0;
+          const auto scratch_backing = [=](uint32_t lane) {
+            return scratch + 0x20 * wave_size + lane * 4;
+          };
           for (uint32_t lane = 0; lane < 2; ++lane) {
-            const bool private_lane =
-                space == Space::Scratch || (space == Space::GlobalAndScratch && lane == 1);
+            const bool private_lane = scratch_lanes & (uint64_t{1} << lane);
+            // gfx1250 encodes the scratch backing and target lane in the private pointer.
             const uint64_t private_address =
-                arch == "cdna5" ? scratch + (uint64_t{lane} << 52) + 0x20 : private_base + 0x20;
+                private_base + 0x20 + (gfx1250 ? scratch / 32 + (uint64_t{lane} << 52) : 0);
             const uint64_t address = space == Space::Lds ? shared + lane * 4
                                      : private_lane      ? private_address
                                                          : global + lane * 4;
@@ -2257,9 +2309,7 @@ TEST(ExecutionPluginTest, MemoryPipelineFlatCountersFollowTargetIssuePolicy) {
             cu->write_vgpr(vb + 4, lane, 1);
             const uint32_t value = 17;
             cu->lds().write32(wf->lds_base() + lane * 4, value);
-            const uint64_t backing = !private_lane     ? global + lane * 4
-                                     : arch == "rdna4" ? scratch + lane * 256 + 0x20
-                                                       : scratch + 8 * wave_size * 4 + lane * 4;
+            const uint64_t backing = private_lane ? scratch_backing(lane) : global + lane * 4;
             f.mem->load_image(reinterpret_cast<const uint8_t *>(&value), 4, backing);
           }
           auto decoder = Decoder::create(cu->arch());
@@ -2318,15 +2368,23 @@ TEST(ExecutionPluginTest, MemoryPipelineFlatCountersFollowTargetIssuePolicy) {
           ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
           test::ComputeUnitTestAccess::route_memory_inst(*cu, std::move(inst), *wf);
           ASSERT_EQ(observer->accesses.size(), 1u);
-          const auto &counters = observer->accesses.front().issued_counters;
+          const auto &access = observer->accesses.front();
+          ASSERT_EQ(access.scratch_lane_mask, exec & scratch_lanes);
+          for (uint32_t lane = 0; lane < 2; ++lane) {
+            if (access.scratch_lane_mask & (uint64_t{1} << lane)) {
+              ASSERT_EQ(access.addresses.at(lane), scratch_backing(lane));
+            }
+          }
+          const auto &counters = access.issued_counters;
           const bool result = load || returns;
           const auto vm_counter =
               split              ? (result ? WaitCounterType::LOADCNT : WaitCounterType::STORECNT)
               : gfx10 && !result ? WaitCounterType::VSCNT
                                  : WaitCounterType::VMCNT;
           const auto ds_counter = split ? WaitCounterType::DSCNT : WaitCounterType::LGKMCNT;
-          EXPECT_EQ(std::ranges::count(counters, vm_counter), !cdna_legacy || exec ? 1 : 0);
-          EXPECT_EQ(std::ranges::count(counters, ds_counter), !cdna_legacy || exec ? 1 : 0);
+          const int slots = exec || gfx10 || arch == "cdna1" || arch == "cdna2" ? 1 : 0;
+          EXPECT_EQ(std::ranges::count(counters, vm_counter), slots);
+          EXPECT_EQ(std::ranges::count(counters, ds_counter), slots);
           EXPECT_EQ(std::ranges::count(counters, WaitCounterType::EXPCNT), exports);
         }
       }
