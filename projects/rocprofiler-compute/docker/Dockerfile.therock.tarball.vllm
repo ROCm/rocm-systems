@@ -1,5 +1,7 @@
 # ROCm 10.3 vLLM image from the portable nightly tarball.
 # Tarball index: https://rocm.frameworks-nightlies.amd.com/whl-multi-arch-staging/vllm/tarball/
+# Build from the rocm-systems root. COPY paths are relative to that context:
+#   docker build -f projects/rocprofiler-compute/docker/Dockerfile.therock.tarball.vllm .
 FROM ubuntu:24.04
 
 RUN apt-get update && apt-get install -y \

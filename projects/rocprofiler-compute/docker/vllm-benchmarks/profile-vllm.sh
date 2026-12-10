@@ -12,14 +12,18 @@ DEFAULT_MODE=offline
 DEFAULT_PROFILER=rocprof-compute
 DEFAULT_GPUS=1
 DEFAULT_MULTIPROCESSING=0
+DEFAULT_MODEL=Qwen/Qwen3-Coder-30B-A3B-Instruct
+DEFAULT_MODEL_WEIGHTS=
 
 MODE=$DEFAULT_MODE
 PROFILER=$DEFAULT_PROFILER
 GPUS=$DEFAULT_GPUS
 MULTIPROCESSING=$DEFAULT_MULTIPROCESSING
+MODEL=$DEFAULT_MODEL
+MODEL_WEIGHTS=$DEFAULT_MODEL_WEIGHTS
 
 usage() {
-    echo "Usage: $0 [--mode offline|online] [--profiler rocprof-compute|rocprofv3] [--gpus N] [--multiprocessing 0|1]" >&2
+    echo "Usage: $0 [--mode offline|online] [--profiler rocprof-compute|rocprofv3] [--gpus N] [--multiprocessing 0|1] [--model HF_ID] [--model-weights PATH]" >&2
     exit 2
 }
 
@@ -39,6 +43,14 @@ while [[ $# -gt 0 ]]; do
             ;;
         --multiprocessing)
             MULTIPROCESSING=${2:?}
+            shift 2
+            ;;
+        --model)
+            MODEL=${2:?}
+            shift 2
+            ;;
+        --model-weights)
+            MODEL_WEIGHTS=${2:?}
             shift 2
             ;;
         *)
@@ -82,6 +94,10 @@ if [[ "$MODE" == offline ]]; then
 else
     WORKLOAD=(python "$ROOT/vllm_online.py")
 fi
+WORKLOAD+=(--model "$MODEL" --gpus "$GPUS")
+if [[ -n "$MODEL_WEIGHTS" ]]; then
+    WORKLOAD+=(--model-weights "$MODEL_WEIGHTS")
+fi
 
 if [[ "$PROFILER" == rocprof-compute ]]; then
     PROFILING_ARGS="${COMPUTE_ARGS[*]}"
@@ -104,13 +120,14 @@ field() {
 }
 
 export VLLM_ENABLE_V1_MULTIPROCESSING="$MULTIPROCESSING"
-export GPUS
 
 {
     field mode "$MODE" "$DEFAULT_MODE"
     field profiler "$PROFILER" "$DEFAULT_PROFILER"
     field gpus "$GPUS" "$DEFAULT_GPUS"
     field multiprocessing "$MULTIPROCESSING" "$DEFAULT_MULTIPROCESSING"
+    field model "$MODEL" "$DEFAULT_MODEL"
+    field model-weights "$MODEL_WEIGHTS" "$DEFAULT_MODEL_WEIGHTS"
     printf 'profiling: %s\n' "$PROFILING_ARGS"
     printf 'workload: %s\n' "${WORKLOAD[*]}"
     printf 'tensor_parallel_size: %s\n' "$GPUS"
@@ -126,12 +143,12 @@ export GPUS
 set -o pipefail
 if [[ "$PROFILER" == rocprof-compute ]]; then
     rocprof-compute profile \
-        --output-directory "$OUT/profile" \
+        --output-directory "$OUT/profile-output" \
         "${COMPUTE_ARGS[@]}" \
         -- "${WORKLOAD[@]}"
 else
     rocprofv3 \
-        -d "$OUT/profile" \
+        -d "$OUT/profile-output" \
         "${ROCPROFV3_ARGS[@]}" \
         -- "${WORKLOAD[@]}"
 fi 2>&1 | tee -a "$OUT/run.log"
