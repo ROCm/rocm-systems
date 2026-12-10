@@ -12,7 +12,7 @@
 #include <functional>
 
 #include "nccl.h"
-#include "nccl_common.h"  // ncclFunc_t
+#include "nccl_common.h"
 
 struct rcclTuningMask;
 

@@ -207,13 +207,15 @@ def message_sizes(config: RunConfig, collective: str) -> set[int]:
 def direct_allgather_max_bytes(config: RunConfig) -> int | None:
     """Largest per-rank AllGather descriptor size RCCL runs as Direct AllGather.
 
-    Mirrors rcclSelectAllGather (src/rccl_wrap.cc) on gfx950 with no RCCL_DDA_*,
-    RCCL_HIERARCHICAL_* or RCCL_DIRECT_ALLGATHER_* override and no AINIC. Direct
-    needs a rank count that is a multiple of 8 and takes every call whose total
-    buffer is at most nodes * 2 MiB, but only on 2 to 7 nodes: DDA AllGather
-    comes first on one node, and hierarchical AllGather from 8 nodes, and each
-    takes every size Direct would. Returns None when Direct is never taken. The
-    plugin records those calls with coll_algo "P2P".
+    Mirrors rcclUseAllGatherDirect and rcclSelectAllGather (src/rccl_wrap.cc)
+    on gfx950 with no RCCL_DDA_*, RCCL_HIERARCHICAL_* or RCCL_DIRECT_ALLGATHER_*
+    override and no AINIC. The copy is deliberate: if that policy changes, the
+    nightly fails here with a P2P path mismatch. Direct needs a rank count that
+    is a multiple of 8 and takes every call whose total buffer is at most
+    nodes * 2 MiB, but only on 2 to 7 nodes: DDA AllGather comes first on one
+    node, and hierarchical AllGather from 8 nodes, and each takes every size
+    Direct would. Returns None when Direct is never taken. The plugin records
+    those calls with coll_algo "P2P".
     """
     if config.ranks % 8 or not 2 <= config.nodes <= 7:
         return None

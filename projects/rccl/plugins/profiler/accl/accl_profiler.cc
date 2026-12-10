@@ -1077,6 +1077,9 @@ __hidden ncclResult_t acclPluginStartEvent(void* context, void** eHandle,
       }
     }
     if (call) {
+      // If the call's enqueue fails partway, RCCL discards the whole group before launch, so
+      // none of its tasks starts a P2p event. These references then stay, and the call is
+      // freed with its context; it writes no record and takes no pool slot.
       call->nTasks++;
       call->refCount++;  // this task's; released when its P2p event starts
     }

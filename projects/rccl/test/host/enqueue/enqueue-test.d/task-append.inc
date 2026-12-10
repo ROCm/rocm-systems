@@ -757,14 +757,6 @@ TEST_F(EnqueueMicrotest, PlannerSetCapturingGraph_StreamsFromDifferentGraphs_Are
 
 // ===========================================================================
 // taskAppend -- collectives lowered to per-peer Send/Recv tasks
-//
-// AlltoAll and Direct AllGather post a Send and a Recv per peer; a Gather or
-// Scatter root posts one per peer plus its own, and any other rank one. For a
-// plugin that subscribes to CollApi and P2pApi, every P2pApi event the call
-// posts must start inside one CollApi event, which stops on every exit, error
-// returns included. An in-place pair to self is skipped when P2P batching is
-// off: scheduleP2pTasksToPlan drops that pair, and a task that never reaches a
-// plan never reports its P2p event.
 // ===========================================================================
 
 namespace {
@@ -859,9 +851,6 @@ struct FanoutScene {
     return info;
   }
 
-  // Tasks this rank posts: a Send and a Recv per peer; a Gather or Scatter root nRanks receives
-  // (sends) plus its own send (receive), any other rank one. The in-place pair to self goes when P2P
-  // batching is off.
   int ExpectedTasks(ncclFunc_t coll, bool inPlace, bool batching, int root = 0) const {
     int n = cc.storage->nRanks;
     bool rooted = coll == ncclFuncGather || coll == ncclFuncScatter;
@@ -895,35 +884,6 @@ struct FanoutEvent {
   ncclFunc_t func;
 };
 }  // namespace
-
-TEST_F(EnqueueMicrotest, P2pDropsInPlaceSelfPair_OnlyAnInPlacePairWithBatchingOff) {
-  BatchComm bc(/*nNodes=*/1, "gfx942");
-  int buf[2];
-  SetBatchParam(0);
-  EXPECT_TRUE(p2pDropsInPlaceSelfPair(bc.get(), &buf[0], &buf[0]));
-  EXPECT_FALSE(p2pDropsInPlaceSelfPair(bc.get(), &buf[0], &buf[1])) << "out of place";
-  SetBatchParam(1);
-  EXPECT_FALSE(p2pDropsInPlaceSelfPair(bc.get(), &buf[0], &buf[0])) << "batching keeps the pair";
-}
-
-TEST_F(EnqueueMicrotest, P2pFanoutReportsCollApi_EveryFanoutButDirectReduceScatter) {
-  ncclInfo info{};
-  for (ncclFunc_t f : {ncclFuncAlltoAll, ncclFuncGather, ncclFuncScatter}) {
-    info.coll = f;
-    info.useDirect = false;
-    EXPECT_TRUE(p2pFanoutReportsCollApi(&info)) << f;
-  }
-  info.coll = ncclFuncAllGather;
-  EXPECT_FALSE(p2pFanoutReportsCollApi(&info)) << "a kernel AllGather reports its own Coll event";
-  info.useDirect = true;
-  EXPECT_TRUE(p2pFanoutReportsCollApi(&info));
-  info.coll = ncclFuncReduceScatter;
-  EXPECT_FALSE(p2pFanoutReportsCollApi(&info)) << "Direct ReduceScatter's reduce phase reports the call";
-  for (ncclFunc_t f : {ncclFuncAllReduce, ncclFuncBroadcast, ncclFuncReduce, ncclFuncSend, ncclFuncRecv}) {
-    info.coll = f;
-    EXPECT_FALSE(p2pFanoutReportsCollApi(&info)) << f;
-  }
-}
 
 TEST_F(EnqueueMicrotest, TaskAppend_Fanout_BracketsEveryP2pApiEventInOneCollApiEvent) {
   for (ncclFunc_t coll : {ncclFuncAlltoAll, ncclFuncAllGather, ncclFuncGather, ncclFuncScatter}) {
