@@ -8,6 +8,7 @@
 #ifndef OP128_H_
 #define OP128_H_
 
+#include "../include/nccl_device/rccl_arch.h"
 #include <type_traits>
 
 #include "rccl_ptr.h"
@@ -381,7 +382,7 @@ DEFINE_ld_st__size(1, uint8_t, b8, r) DEFINE_ld_st__size(2, uint16_t, b16, h) DE
 
 // gfx1250 waits s_wait_xcnt 0 before each atomic store. reduceCopy's plain data stores use buffer stores instead:
 // a replayed store rewrites the same value.
-#if (defined(__gfx1250__) || defined(__gfx1250_strict__)) && RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS && \
+#if IS_GFX125X && RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS && \
   !defined(RCCL_DISABLE_SIMPLE_BUFFER_STORE) && __has_builtin(__builtin_amdgcn_raw_buffer_store_b128) && \
   __has_builtin(__builtin_amdgcn_make_buffer_rsrc)
 #define RCCL_SIMPLE_BUFFER_STORE 1

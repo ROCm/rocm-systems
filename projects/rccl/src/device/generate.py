@@ -1,9 +1,25 @@
 #!/usr/bin/env python3
 import os
+import re
 import sys
 import subprocess
 from dataclasses import dataclass
 import shutil
+
+# The arch macros IS_GFX125X covers, read from the header that defines it. Guards
+# written here spell them out instead of using IS_GFX125X, because
+# cmake/DeviceLinker.cmake picks each kernel's targets from the __gfx*__ tokens.
+def read_gfx125x_guard():
+  path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                      "..", "include", "nccl_device", "rccl_arch.h")
+  with open(path) as f:
+    m = re.search(r"^#if (.+)\n#define IS_GFX125X 1$", f.read(), re.M)
+  if not m:
+    sys.exit("generate.py: no '#define IS_GFX125X 1' block in %s" % path)
+  macros = re.findall(r"defined\((__\w+__)\)", m.group(1))
+  return "(" + " || ".join("defined(%s)" % mac for mac in macros) + ")"
+
+gfx125x_guard = read_gfx125x_guard()
 
 # Order of colls, redops, tys, protos, algos must match src/include/device.h
 # The empty entries are for collectives like Gather, Scatter, etc.
@@ -455,18 +471,18 @@ def get_arch_guard(fn):
       # LL128 SendRecv kernel. gfx942/gfx950 activate it via ALLOC_P2P_NET_LL_BUFFERS;
       # gfx1250 activates it via NCCL_P2P_LL128_ENABLE. Built for all three so the
       # unroll-32 slot is not a nullptr in the table gfx1250 indexes.
-      cond = "(defined(__gfx942__) || defined(__gfx950__) || (defined(__gfx1250__) || defined(__gfx1250_strict__))) && defined(ENABLE_LL128)"
+      cond = "(defined(__gfx942__) || defined(__gfx950__) || %s) && defined(ENABLE_LL128)" % gfx125x_guard
   elif fn.unroll in unroll_arch_requirement:
       arch = unroll_arch_requirement[fn.unroll]
       cond = "(defined(__%s__) || defined(__%s_strict__))" % (arch, arch)
       if fn.proto == "LL128":
         cond += " && defined(ENABLE_LL128)"
   elif fn.proto == "LL128" and fn.acc == "1":
-      cond = "(defined(__gfx942__) || defined(__gfx950__) || (defined(__gfx1250__) || defined(__gfx1250_strict__))) && defined(ENABLE_LL128)"
+      cond = "(defined(__gfx942__) || defined(__gfx950__) || %s) && defined(ENABLE_LL128)" % gfx125x_guard
   elif fn.proto == "LL128":
-      cond = "(defined(__gfx90a__) || defined(__gfx942__) || defined(__gfx950__) || (defined(__gfx1250__) || defined(__gfx1250_strict__))) && defined(ENABLE_LL128)"
+      cond = "(defined(__gfx90a__) || defined(__gfx942__) || defined(__gfx950__) || %s) && defined(ENABLE_LL128)" % gfx125x_guard
   elif fn.acc == "1":
-      cond = "defined(__gfx942__) || defined(__gfx950__) || (defined(__gfx1250__) || defined(__gfx1250_strict__))"
+      cond = "defined(__gfx942__) || defined(__gfx950__) || %s" % gfx125x_guard
   return cond
 
 # Build the mangled function symbol suffix. The user-buffer registration mode is

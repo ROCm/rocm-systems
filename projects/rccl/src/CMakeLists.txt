@@ -359,6 +359,7 @@ set(SRC_FILES
   include/nccl_device/lsa_flow.h
   include/nccl_device/net_device.h
   include/nccl_device/ptr.h
+  include/nccl_device/rccl_arch.h
   include/nccl_device/rccl_ptr.h
   include/nccl_device/reduce_copy.h
   include/nccl_device/utility.h
@@ -1013,6 +1014,9 @@ if (gen_py_result)
   message(SEND_ERROR "Error: ${gen_py_error}")
   message(FATAL_ERROR "${RCCL_SOURCE_DIR}/src/device/generate.py failed")
 endif()
+# generate.py expands IS_GFX125X from this header into the guards it writes.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+             ${RCCL_SOURCE_DIR}/src/include/nccl_device/rccl_arch.h)
 
 if (GENERATE_SYM_KERNELS)
   # Execute the python script to generate required symmetric memory kernels.

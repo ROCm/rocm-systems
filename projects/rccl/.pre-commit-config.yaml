@@ -63,6 +63,18 @@ repos:
         stages: [manual]
         verbose: true
 
+  # gfx125x arch guards, blocking. gfx125x code is guarded with IS_GFX125X from
+  # src/include/nccl_device/rccl_arch.h, never with a __gfx125*__ macro, and
+  # every file that uses IS_GFX125X includes that header. The tree was made
+  # clean when this hook was added, so it blocks from the start.
+  - repo: local
+    hooks:
+      - id: gfx125x-guards
+        name: gfx125x guards use IS_GFX125X
+        language: script
+        entry: projects/rccl/maint/check-gfx125x-guards.py
+        files: ^projects/rccl/.*\.(c|cc|cpp|cu|cuh|h|hpp|in|py)$
+
   # Python linting, advisory only.
   - repo: local
     hooks:
