@@ -747,7 +747,7 @@ hsa_status_t Runtime::GetPreferredEngine(core::Agent* dst_agent, core::Agent* sr
   const bool src_gpu = (src_agent->device_type() == core::Agent::DeviceType::kAmdGpuDevice);
   core::Agent* copy_agent = (src_gpu) ? src_agent : dst_agent;
 
-  return copy_agent->DmaPreferredEngine(*dst_agent, *src_agent, recommended_ids_mask);
+  return copy_agent->QueryPreferredEngine(*dst_agent, *src_agent, recommended_ids_mask);
 }
 
 hsa_status_t Runtime::FillMemory(void* ptr, uint32_t value, size_t count) {

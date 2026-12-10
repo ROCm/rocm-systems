@@ -688,3 +688,166 @@ TEST(FpLdexpF64, SimdMatchesInheritedScalar) {
     }
   }
 }
+
+TEST(FpLdexpF32, Gfx12ReportsOriginalOperandsOnAliasedWave64) {
+  using namespace rocjitsu::arith::test;
+  for (auto cpu : supported_cpu_levels()) {
+    {
+      const uint64_t policy = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      uint32_t a[64]{}, exponent[64]{};
+      a[0] = 0x7f800001; // Inactive signaling NaN.
+      a[32] = 1;         // Gradual and inexact after halving.
+      a[63] = 0x7f7fffff;
+      exponent[32] = 0xffffffff;
+      exponent[63] = 1;
+      const uint32_t *ap = a, *bp = exponent;
+      uint32_t *d = a, status = 0x80;
+      ASSERT_EQ(rj_arith_v_ldexp_f32_w64_gfx12(cpu | policy, (1ULL << 32) | (1ULL << 63), 0, &d,
+                                               &ap, &bp, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(a[0], 0x7f800001u);
+      EXPECT_EQ(a[32], 0u);
+      EXPECT_EQ(a[63], 0x7f800000u);
+      EXPECT_EQ(status, 0x80u | RJ_ARITH_EXCEPTION_INPUT_DENORM | RJ_ARITH_EXCEPTION_UNDERFLOW |
+                            RJ_ARITH_EXCEPTION_OVERFLOW | RJ_ARITH_EXCEPTION_INEXACT);
+    }
+  }
+}
+
+// Captured on gfx1201. EXEC has only lane 63, FI reads inactive lane 62,
+// and all three half selectors choose the high word. A aliases the destination.
+TEST(FpLdexpDpp, UpperRowReadsOriginalSourceAndReportsOverflow) {
+  for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    {
+      const uint64_t policy = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      uint32_t a[64]{}, b[64]{};
+      a[62] = 0x04000000;
+      a[63] = 0xdeadbeef;
+      b[63] = 0x007fffff;
+      uint32_t *dest = a, status = 0x40;
+      const uint32_t *source = a, *exponent = b;
+      const uint64_t mode = RJ_ARITH_DPP16 | (UINT64_C(0x111) << RJ_ARITH_DPP_CTRL_SHIFT) |
+                            (UINT64_C(8) << RJ_ARITH_DPP_ROW_SHIFT) | RJ_ARITH_DPP_BANK_MASK |
+                            RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B | RJ_ARITH_ALU_HIGH_D;
+      auto call = [&](uint64_t descriptor) {
+        return rj_arith_v_ldexp_f16_w64_gfx12(cpu | policy, UINT64_C(1) << 63, descriptor, &dest,
+                                              &source, &exponent, &status);
+      };
+      ASSERT_EQ(call(mode | (UINT64_C(1) << 63)), RJ_ARITH_ERROR_INVALID_FLAGS);
+      ASSERT_EQ(call(mode), RJ_ARITH_SUCCESS);
+      EXPECT_EQ(a[63], 0xdeadbeefu);
+      EXPECT_EQ(status, 0x40u);
+      ASSERT_EQ(call(mode | RJ_ARITH_DPP_FI), RJ_ARITH_SUCCESS);
+      EXPECT_EQ(a[62], 0x04000000u);
+      EXPECT_EQ(a[63], 0x7c00beefu);
+      EXPECT_EQ(status, 0x68u);
+    }
+  }
+}
+
+// The decoded SDWA adapter supplies the extracted exponent and source prior to LDEXP.
+TEST(FpLdexpSdwa, NormalizedGfx10HalfOperandsRetainRawOmodStatusGate) {
+  for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    {
+      const uint64_t policy = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      uint32_t a[64]{}, b[64]{};
+      a[63] = 0x7bff;
+      b[63] = 2;
+      uint32_t *dest = a, status = 0x40;
+      const uint32_t *source = a, *exponent = b;
+      uint64_t flags = cpu | policy | RJ_ARITH_FP_DX10_CLAMP_OFF;
+      ASSERT_EQ(rj_arith_v_ldexp_f16_w64_gfx10(flags, UINT64_C(1) << 63, RJ_ARITH_ALU_SDWA, &dest,
+                                               &source, &exponent, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(a[63], 0x7c00u);
+      EXPECT_EQ(status, 0x68u);
+      a[63] = 0x7bff;
+      status = 0x40;
+      ASSERT_EQ(rj_arith_v_ldexp_f16_w64_gfx10(flags, UINT64_C(1) << 63,
+                                               RJ_ARITH_ALU_SDWA | RJ_ARITH_ALU_OMOD_HALF, &dest,
+                                               &source, &exponent, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(a[63], 0x7c00u);
+      EXPECT_EQ(status, 0x40u);
+    }
+  }
+}
+
+// With IEEE clear, only Loose takes the _gfx942 LDEXP model, which quiets the signaling NaN.
+// Every bit-exact mode returns the RDNA3 result, including the routed FP16 DPP8 identity form;
+// only mode 3 adds INVALID with DX10_CLAMP clear.
+TEST(FpLdexpGfx10, QuietsSignalingNaNOnlyInLoose) {
+  using Op32 = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
+                       const uint32_t *const *, uint32_t *);
+  using Op64 = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *,
+                       const uint32_t *const *, uint32_t *);
+  struct Case {
+    Op32 w32;
+    Op64 w64;
+    uint64_t modifiers;
+    int words;
+    uint32_t input[2], loose[2], exact[2];
+  };
+  constexpr uint64_t dpp8_identity = RJ_ARITH_DPP8 | (0xfac688ULL << RJ_ARITH_DPP8_SELECT_SHIFT);
+  const Case cases[] = {
+      {rj_arith_v_ldexp_f16_w32_gfx10,
+       rj_arith_v_ldexp_f16_w64_gfx10,
+       0,
+       1,
+       {0x5a5a7c01},
+       {0x5a5a7e01},
+       {0x5a5a7c01}},
+      {rj_arith_v_ldexp_f16_w32_gfx10,
+       rj_arith_v_ldexp_f16_w64_gfx10,
+       dpp8_identity,
+       1,
+       {0x5a5a7c01},
+       {0x5a5a7e01},
+       {0x5a5a7c01}},
+      {rj_arith_v_ldexp_f32_w32_gfx10,
+       rj_arith_v_ldexp_f32_w64_gfx10,
+       0,
+       1,
+       {0x7f800001},
+       {0x7fc00001},
+       {0x7f800001}},
+      {rj_arith_v_ldexp_f64_w32_gfx10,
+       rj_arith_v_ldexp_f64_w64_gfx10,
+       0,
+       2,
+       {0x00000001, 0x7ff00000},
+       {0x00000001, 0x7ff80000},
+       {0x00000001, 0x7ff00000}},
+  };
+  constexpr uint64_t modes[] = {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                                RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS};
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (const Case &c : cases) {
+      for (uint64_t semantics : modes) {
+        for (bool wave64 : {false, true}) {
+          uint32_t x[2][64]{}, e[64]{}, out[2][64]{};
+          const int lane = wave64 ? 63 : 31;
+          for (int w = 0; w < c.words; ++w) {
+            x[w][lane] = c.input[w];
+            out[w][lane] = c.input[w] & 0xffff0000;
+          }
+          e[lane] = 1;
+          const uint32_t *a[] = {x[0], x[1]}, *b[] = {e};
+          uint32_t *d[] = {out[0], out[1]};
+          uint32_t status = 0x100;
+          const uint64_t flags = cpu | semantics | RJ_ARITH_FP_DX10_CLAMP_OFF;
+          const int error = wave64 ? c.w64(flags, uint64_t(1) << 63, c.modifiers, d, a, b, &status)
+                                   : c.w32(flags, uint32_t(1) << 31, c.modifiers, d, a, b, &status);
+          ASSERT_EQ(error, RJ_ARITH_SUCCESS) << semantics << ' ' << wave64;
+          const uint32_t *expected = semantics == RJ_ARITH_SEMANTICS_LOOSE ? c.loose : c.exact;
+          for (int w = 0; w < c.words; ++w) {
+            EXPECT_EQ(out[w][lane], expected[w]) << semantics << ' ' << wave64 << ' ' << w;
+          }
+          const bool report = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+          EXPECT_EQ(status, report ? 0x101u : 0x100u) << semantics << ' ' << wave64;
+        }
+      }
+    }
+  }
+}

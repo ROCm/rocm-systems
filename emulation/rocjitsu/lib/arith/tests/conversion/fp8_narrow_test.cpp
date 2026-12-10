@@ -68,7 +68,11 @@ void check_fp8_narrow(Call call) {
                                      (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS));
       },
       conversion_bits, modifiers, true,
-      Arch == 950 && !Half ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0);
+      Arch == 12 && !Half    ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS
+      : Arch == 950 && !Half ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS
+                             : 0,
+      /*separately_tested_modifiers=*/0, /*status_free=*/true,
+      /*status_noop_exact=*/false, /*reports_status=*/Arch == 12 && !Half);
 }
 
 } // namespace
@@ -239,4 +243,46 @@ TEST(ConversionCvtSrBf8F16W32, Arithmetic) {
 
 TEST(ConversionCvtSrBf8F16W64, Arithmetic) {
   check_fp8_narrow<64, true, true, 1250, true>(rj_arith_v_cvt_sr_bf8_f16_w64);
+}
+
+// gfx1201 hardware-verified status for v_cvt_{pk,sr}_{fp8,bf8}_f32: INV on sNaN, DEN on
+// subnormal when FP32 input denormals are preserved; stochastic rounding ignores seed b.
+TEST(ConversionCvtFp8NarrowGfx12, StatusRules) {
+  using namespace rocjitsu::arith::test;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    const uint64_t semantics = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    Registers<3, 32> r;
+    uint32_t status = 0x80U;
+    // v_cvt_pk_fp8_f32 checks both a and b.
+    r.v[0][0] = 0x00000001U;
+    r.v[1][0] = 0x7f800001U;
+    ASSERT_EQ(rj_arith_v_cvt_pk_fp8_f32_w32(cpu | semantics, 1U, 0, r.v + 2, r.v, r.v + 1, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(status, 0x80U | RJ_ARITH_EXCEPTION_INVALID);
+    // gfx1201 distinguishes signaling NaNs from quiet NaNs and infinities here.
+    for (uint32_t other : {0x7fc00001U, 0x7f800000U}) {
+      status = 0x80U;
+      r.v[1][0] = other;
+      ASSERT_EQ(
+          rj_arith_v_cvt_pk_fp8_f32_w32(cpu | semantics, 1U, 0, r.v + 2, r.v, r.v + 1, &status),
+          RJ_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x80U | RJ_ARITH_EXCEPTION_INPUT_DENORM);
+    }
+    r.v[1][0] = 0x7f800001U;
+
+    // Input flush suppresses DEN but keeps INV.
+    status = 0x80U;
+    ASSERT_EQ(rj_arith_v_cvt_pk_bf8_f32_w32(cpu | semantics | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, 1U,
+                                            0, r.v + 2, r.v, r.v + 1, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(status, 0x80U | RJ_ARITH_EXCEPTION_INVALID);
+
+    // v_cvt_sr_fp8_f32 ignores seed operand b even when its bits look like an sNaN/denormal.
+    status = 0x80U;
+    r.v[0][0] = 0x3f800000U;
+    r.v[1][0] = 0x7f800001U;
+    ASSERT_EQ(rj_arith_v_cvt_sr_fp8_f32_w32(cpu | semantics, 1U, 0, r.v + 2, r.v, r.v + 1, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(status, 0x80U);
+  }
 }

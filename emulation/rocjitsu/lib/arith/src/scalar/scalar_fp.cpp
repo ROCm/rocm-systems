@@ -18,6 +18,7 @@
 #include "fp/half_fma_scalar.h"
 #include "fp/minmax_impl.h"
 #include "rj_arith/detail/rj_arith_scalar.h"
+#include "scalar/fp_status.h"
 #include "scalar/gfx1150_policy.h"
 
 #include <stdint.h>
@@ -135,26 +136,38 @@ int run(uint64_t flags, uint32_t mode, uint32_t *d, uint32_t a, uint32_t b) {
 
 // Explicit reporting modes retain their existing qualification restrictions.
 template <rocjitsu::arith::Binary Op, bool Half, bool Gfx1150 = false>
-int run_policy(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t b, uint32_t *) {
+int run_policy(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t b,
+               uint32_t *status) {
   using namespace rocjitsu::arith;
-
-  if constexpr (Gfx1150) {
-    if (int error = validate_gfx1150_scalar(flags)) {
-      return error;
-    }
+  if (!status && reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-
+  if constexpr (Gfx1150) {
+    flags = gfx1150_scalar_flags(flags);
+  }
   if (int error = validate_semantics(flags)) {
     return error;
   }
-  if (reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
+  const bool report = reports_fp_status(flags);
   if (mode >> 32) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  int error = run<Op, Half, Gfx1150>(flags, uint32_t(mode), d, a, b);
-  return error;
+  const uint64_t numeric_flags = without_fp_status(flags);
+  int error = run<Op, Half, Gfx1150>(numeric_flags, uint32_t(mode), d, a, b);
+  if (error || !report) {
+    return error;
+  }
+  if constexpr (Op == Binary::Add || Op == Binary::Sub || Op == Binary::Mul) {
+    constexpr uint32_t sign = Half ? 0x8000 : 0x80000000;
+    constexpr uint32_t one = Half ? 0x3c00 : 0x3f800000;
+    const uint32_t c = Op == Binary::Mul ? (a ^ b) & sign : Op == Binary::Sub ? b ^ sign : b;
+    *status |= scalar_fma_causes<Half>(numeric_flags, a, Op == Binary::Mul ? b : one, c, *d);
+  } else {
+    *status |= float_compare_exceptions < Half
+                   ? 16
+                   : 32 > (a, b, numeric_flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
+  }
+  return RJ_ARITH_SUCCESS;
 }
 
 // Keep legacy gfx1250 scalar arithmetic gradual, while selection honors input MODE.

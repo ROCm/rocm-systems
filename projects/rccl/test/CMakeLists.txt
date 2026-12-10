@@ -293,6 +293,7 @@ if(BUILD_TESTS)
     AllToAllVTests.cpp
     AsymmetricVisibilityTests.cpp
     BroadcastTests.cpp
+    CeBatchCaptureRmaTests.cpp
     CollImplInfoTests.cpp
     DeviceResourceRequirementTests.cpp
     DiagnosticsTests.cpp
@@ -334,6 +335,7 @@ if(BUILD_TESTS)
     device/DdaAllGatherFabricLL128Tests.cpp
     NetPluginReloadTests.cpp
     GinPluginInitFailTests.cpp
+    GinRmaPluginVersionTests.cpp
     plugin/net_reload_plugin.cpp
     ProfilerV8TimestampTests.cpp
     ProfilerPluginCloseTests.cpp
@@ -347,6 +349,7 @@ if(BUILD_TESTS)
     ProfilerMultiPluginTests.cpp
     InspectorUserTagTests.cpp
     TeardownStressTests.cpp
+    InspectorCollAlgoTests.cpp
     _RecorderTests.cpp
     IbvSymbolsEnvTests.cpp
     DiagnosticsNetBwTests.cpp
@@ -427,6 +430,20 @@ if(BUILD_TESTS)
     LIBRARY DESTINATION ${CMAKE_INSTALL_BINDIR}
     COMPONENT tests)
 
+  # GinRmaPluginVersionTests' plugin: built beside rccl-UnitTests, installed to the library directory.
+  add_library(rccl-test-gin-rma-latest-plugin SHARED plugin/gin_rma_latest_plugin.cpp)
+  target_include_directories(rccl-test-gin-rma-latest-plugin PRIVATE ${RCCL_COMMON_INCLUDE_DIRS})
+  target_link_libraries(rccl-test-gin-rma-latest-plugin PRIVATE hip::host)
+  if(TARGET rccl)
+    add_dependencies(rccl-test-gin-rma-latest-plugin rccl)
+  endif()
+  add_dependencies(rccl-UnitTests rccl-test-gin-rma-latest-plugin)
+  set_source_files_properties(GinRmaPluginVersionTests.cpp PROPERTIES COMPILE_DEFINITIONS
+    "RCCL_TEST_GIN_RMA_LATEST_PLUGIN_NAME=\"$<TARGET_FILE_NAME:rccl-test-gin-rma-latest-plugin>\"")
+  install(TARGETS rccl-test-gin-rma-latest-plugin
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    COMPONENT tests)
+
   # A real shared library, unlike the net plugin above: ProfilerPluginCloseTests checks
   # that RCCL unloads an external profiler plugin, so it needs a separately loadable
   # object. It lands beside rccl-UnitTests in the build tree and is installed beside it
@@ -445,15 +462,16 @@ if(BUILD_TESTS)
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     COMPONENT tests)
 
-  # InspectorRingDropTests and InspectorUserTagTests load the in-tree Inspector plugin; they skip
-  # when there is none. Scoped to those files so the path does not rebuild the rest of
-  # rccl-UnitTests. The plugin ships with the tests for the same reason the stub above does:
-  # the packaged rccl-UnitTests runs with no build tree, and the compiled-in build path is then
-  # gone, so InspectorUserTagTests falls back to RCCL_INSPECTOR_PLUGIN_NAME in the library
-  # directory. Deliberately not rocm_install(), which would also add it to the package export set.
+  # The Inspector tests load the in-tree Inspector plugin; they skip when there is none. Scoped to
+  # those files so the path does not rebuild the rest of rccl-UnitTests. The plugin ships with the
+  # tests for the same reason the stub above does: the packaged rccl-UnitTests runs with no build
+  # tree, and the compiled-in build path is then gone, so the tests fall back to
+  # RCCL_INSPECTOR_PLUGIN_NAME in the library directory. Deliberately not rocm_install(), which
+  # would also add it to the package export set.
   if(TARGET rccl-profiler-inspector)
     add_dependencies(rccl-UnitTests rccl-profiler-inspector)
     set_source_files_properties(InspectorRingDropTests.cpp InspectorUserTagTests.cpp
+      InspectorCollAlgoTests.cpp
       PROPERTIES COMPILE_DEFINITIONS
       "RCCL_INSPECTOR_PLUGIN_SO=\"$<TARGET_FILE:rccl-profiler-inspector>\";RCCL_INSPECTOR_PLUGIN_NAME=\"$<TARGET_FILE_NAME:rccl-profiler-inspector>\"")
     install(TARGETS rccl-profiler-inspector
@@ -1219,6 +1237,7 @@ if(BUILD_TESTS)
       BootstrapTlsMPITests.cpp
       BootstrapStrayPeerMPITests.cpp
       NChannelsPerNetPeerMPITests.cpp
+      A2aNetPeerEnvelopeMPITests.cpp
       MaxP2pPeersMPITests.cpp
       GdrFlushFlagProtoSwitchMPITests.cpp
       RegistrationMPITests.cpp

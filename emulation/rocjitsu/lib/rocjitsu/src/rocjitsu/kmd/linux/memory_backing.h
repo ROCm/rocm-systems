@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <sys/mman.h>
@@ -88,6 +89,14 @@ bool is_memory_backing_token(int fd);
 /// A token whose keeper has exited fails with ESTALE.
 /// Tokens accept only kMemoryBackingMappingFlags; other flags fail with EINVAL.
 void *map_memory_backing(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
+
+struct FixedMappingExtent {
+  size_t length;
+  bool hugetlb;
+};
+
+/// @brief Kernel-rounded replacement size, resolving keeper file tokens first.
+std::optional<FixedMappingExtent> fixed_mapping_extent(size_t length, int flags, int fd);
 
 /// @brief Inspect RAM size and identity, or pass through for ordinary files.
 int stat_memory_backing(int fd, struct stat *result);
