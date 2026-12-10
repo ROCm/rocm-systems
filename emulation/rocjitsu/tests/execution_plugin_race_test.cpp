@@ -636,6 +636,18 @@ TEST_F(TensorDmaRaceTest, SameWaveTensorLoadsReportWawAtTheSecondOverlappingWrit
   EXPECT_NE(report.find("write-after-write (WAW)"), std::string::npos) << report;
 }
 
+TEST_F(TensorDmaRaceTest, TensorWawReportsTheFirstConflictingRangeInIssueOrder) {
+  ASSERT_FALSE(ds_write(0, 0));
+  ASSERT_FALSE(ds_write(0, 8));
+  waves[1]->pc = 0x200;
+
+  const size_t previous = sink->str().size();
+  ASSERT_TRUE(tensor_load(1, {{.address = 8, .bytes = 4}, {.address = 0, .bytes = 4}}));
+  const std::string report = sink->str().substr(previous);
+  EXPECT_NE(report.find("write-after-write (WAW)"), std::string::npos) << report;
+  EXPECT_NE(report.find("reg=8 wave=1 lane=-1"), std::string::npos) << report;
+}
+
 TEST_F(TensorDmaRaceTest, SameWaveLoadOverwritingAPendingStoreSourceRaces) {
   // Transfers from one wave complete in order; the detector conservatively
   // treats their LDS accesses as unordered.

@@ -1502,28 +1502,39 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
 
   // A transfer has no lanes; its violations report lane -1. The core takes
   // its own range type, independent of the observation protocol.
+  const auto clipped_range =
+      [&](const amdgpu::TensorDmaLdsRange &range) -> std::optional<Interval> {
+    const uint64_t bytes = detector->ldsBytesInRange(range.address, range.bytes, kByteGranularity);
+    const uint64_t end = range.address + bytes;
+    if (bytes == 0 || end > std::numeric_limits<int>::max()) {
+      return std::nullopt;
+    }
+    return Interval{static_cast<int>(range.address), static_cast<int>(end)};
+  };
   IntervalSet intervals;
   intervals.reserve(issue.lds_ranges.size());
   for (const auto &range : issue.lds_ranges) {
-    const uint64_t bytes = detector->ldsBytesInRange(range.address, range.bytes, kByteGranularity);
-    if (bytes == 0) {
+    const auto clipped = clipped_range(range);
+    if (!clipped) {
       continue;
     }
-    const int addr = static_cast<int>(range.address);
+    const int bytes = clipped->end - clipped->start;
     if (issue.is_load) {
-      detector->validateWriteAfterRead(addr, waveId, -1, static_cast<int>(bytes), ldsAccessOrder);
+      detector->validateWriteAfterRead(clipped->start, waveId, -1, bytes, ldsAccessOrder);
     } else {
-      detector->validateRead(addr, waveId, -1, static_cast<int>(bytes), ldsAccessOrder);
+      detector->validateRead(clipped->start, waveId, -1, bytes, ldsAccessOrder);
     }
-    if (detector->validLdsRange(range.address, bytes) &&
-        range.address <= static_cast<uint32_t>(std::numeric_limits<int>::max() - bytes)) {
-      intervals.append(addr, addr + static_cast<int>(bytes));
-    }
+    intervals.append(clipped->start, clipped->end);
   }
   intervals.finalize();
   if (issue.is_load && lds_waw_) {
-    for (const Interval &iv : intervals) {
-      detector->validateWriteAfterWrite(iv.start, waveId, -1, iv.end - iv.start, ldsAccessOrder);
+    // The first report for this instruction wins. Check WAW in issue order,
+    // after every range has been checked for WAR.
+    for (const auto &range : issue.lds_ranges) {
+      if (const auto clipped = clipped_range(range)) {
+        detector->validateWriteAfterWrite(clipped->start, waveId, -1, clipped->end - clipped->start,
+                                          ldsAccessOrder);
+      }
     }
   }
 
