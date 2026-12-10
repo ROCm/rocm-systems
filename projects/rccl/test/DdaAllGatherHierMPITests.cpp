@@ -13,9 +13,7 @@
  * scratch without an entry handshake, so a rank that left the hierarchical kernel while a peer still read its chunks
  * would corrupt that peer's receive.
  *
- * The comm must group two or more consecutive ranks per device (DPX) and consecutive devices into equal nodes. The
- * kernel gathers in three levels (rail across nodes, scale-up across the node's devices, scale-in across a device's
- * partitions). A receive of 1.5x the default 512 MiB scratch
+ * The comm must group two or more consecutive ranks per device (DPX). A receive of 1.5x the default 512 MiB scratch
  * is past the 512 MiB window on 4 or more nodes; there, launch with a smaller RCCL_DDA_FABRIC_BUFFER_SIZE.
  */
 
@@ -71,10 +69,8 @@ protected:
         ASSERT_MPI_EQ(ncclSuccess, ncclCommUserRank(getActiveCommunicator(), &rank_));
         ASSERT_MPI_EQ(ncclSuccess, ncclCommCount(getActiveCommunicator(), &nRanks_));
         DDA_FABRIC_SKIP_OR_FAIL(fabricInitSkipReason());
-        const ncclComm* comm = getActiveCommunicator();
-        const std::string skip = mpiCoordinatedSkipReason(
-            comm->ddaHierScaleIn < 2 || comm->ddaHierNodeRanks < comm->ddaHierScaleIn,
-            "ranks are not grouped by device (DPX) into equal nodes of whole devices");
+        const std::string skip = mpiCoordinatedSkipReason(getActiveCommunicator()->ddaHierScaleIn < 2,
+                                                          "ranks are not grouped two or more per device (DPX)");
         if(!skip.empty())
             GTEST_SKIP() << skip;
     }

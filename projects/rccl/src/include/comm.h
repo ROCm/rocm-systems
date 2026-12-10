@@ -741,9 +741,6 @@ struct ncclComm {
   // Consecutive ranks per physical device for the hierarchical fabric AllGather (2 in DPX); 0 when the comm does not
   // split into two or more equal per-device groups.
   int ddaHierScaleIn;
-  // Consecutive ranks per node for the hierarchical fabric AllGather (8 for 4 DPX devices); 0 when ddaHierScaleIn is
-  // 0 or the comm does not split into equal nodes of whole devices.
-  int ddaHierNodeRanks;
   // True when ddaScratch is VMM (cuMem) backed (fabric path); selects the
   // matching deallocator at teardown.
   bool ddaScratchIsVmm;

@@ -72,17 +72,15 @@ ncclResult_t ncclAllGatherDdaFabricLL128(const void* sendbuff, void* recvbuff, s
                                          ncclDataType_t datatype, ncclComm* comm, cudaStream_t stream);
 
 /**
- * Check if the hierarchical DDA allgather is eligible for the fabric/VMM path: the comm splits into nodes of
- * consecutive ranks, each node into physical devices of consecutive ranks (DPX partitions), and every chunk fits a
- * scratch slot.
+ * Check if the hierarchical DDA allgather is eligible for the fabric/VMM path: the comm splits into two or more
+ * physical devices of consecutive ranks (DPX partitions), and every chunk fits a scratch slot.
  */
 bool ncclAllGatherDdaFabricHierEligible(ncclComm* comm, const void* sendbuff, void* recvbuff, size_t sendcount,
                                         ncclDataType_t datatype);
 
 /**
- * Execute the three-level hierarchical DDA allgather using the fabric/VMM path: allgather along the rails (same
- * device and partition on every node), then across the devices of the node (same partition), then across the
- * partitions of each device. All transfers go through the peers' scratch buffers.
+ * Execute the hierarchical DDA allgather (alltoall across the rail, broadcast to the sibling partitions of each
+ * device) using the fabric/VMM path. All transfers go through the peers' scratch buffers.
  */
 ncclResult_t ncclAllGatherDdaFabricHier(const void* sendbuff, void* recvbuff, size_t sendcount,
                                         ncclDataType_t datatype, ncclComm* comm, cudaStream_t stream);

@@ -54,22 +54,6 @@ static int ddaFabricHierScaleIn(const ncclComm* comm) {
   return size;
 }
 
-// Ranks per node when the ranks form equal nodes of consecutive ranks, each node a whole number of devices of
-// scaleIn ranks, else 0. A node is the ranks that share a host hash; one host is one node. The hierarchical AllGather
-// sends a chunk to the rank at the same position on every other node, so the nodes must have the same layout.
-static int ddaFabricHierNodeRanks(const ncclComm* comm, int scaleIn) {
-  const ncclPeerInfo* peerInfo = comm->peerInfo;
-  const int nRanks = comm->nRanks;
-  if (peerInfo == nullptr || scaleIn < 2 || nRanks < 2 * scaleIn) return 0;
-  int size = 1;
-  while (size < nRanks && peerInfo[size].hostHash == peerInfo[0].hostHash) size++;
-  if (size % scaleIn != 0 || nRanks % size != 0) return 0;
-  for (int r = 1; r < nRanks; r++) {
-    if ((peerInfo[r].hostHash == peerInfo[r - 1].hostHash) != (r % size != 0)) return 0;
-  }
-  return size;
-}
-
 bool ncclDdaUseFabricPath(ncclComm* comm) {
   if (comm == nullptr) {
     return false;
@@ -266,7 +250,6 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
   comm->ddaFabricBarrierState = barrierState;
   comm->ddaFabricMaxBlocks = nBlocksMax;
   comm->ddaHierScaleIn = ddaFabricHierScaleIn(comm);
-  comm->ddaHierNodeRanks = ddaFabricHierNodeRanks(comm, comm->ddaHierScaleIn);
   comm->ddaLLEpochDev = epochDev;
   comm->ddaLLEpochLen = (int)epochLen;
   INFO(NCCL_INIT,
@@ -276,9 +259,8 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
        nRanks, bytes, (long long)fabricScratchOverride, (long long)llEnabled, (long long)llThresh,
        (long long)ll128Enabled, (long long)ll128Thresh, (long long)simpleThresh, nBlocksMax);
   INFO(NCCL_INIT,
-       "ncclDdaFabricCommInit: CU count=%d, local max blocks=%d, communicator max blocks=%d, ranks per device=%d, "
-       "ranks per node=%d",
-       comm->cuCount, localBlocksMax, nBlocksMax, comm->ddaHierScaleIn, comm->ddaHierNodeRanks);
+       "ncclDdaFabricCommInit: CU count=%d, local max blocks=%d, communicator max blocks=%d, ranks per device=%d",
+       comm->cuCount, localBlocksMax, nBlocksMax, comm->ddaHierScaleIn);
   return ncclSuccess;
 
 fail:
@@ -317,7 +299,6 @@ ncclResult_t ncclDdaFabricCommFini(ncclComm* comm) {
   comm->ddaLLEpochDev = nullptr;
   comm->ddaLLEpochLen = 0;
   comm->ddaHierScaleIn = 0;
-  comm->ddaHierNodeRanks = 0;
   free(comm->ddaPeerPtrsHost);
   comm->ddaPeerPtrsHost = nullptr;
   // Destroying the fabric handler unmaps/frees the imported peer scratch buffers.
