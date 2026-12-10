@@ -1079,6 +1079,22 @@ file(
     READ "${PROJECT_SOURCE_DIR}/tests/fixtures/dbt_visibility_host.json"
     _rj_dbt_self_contained_host
 )
+# Keep the guest valid so only loading its external simulator can fail.
+set(_rj_unversioned_dir "${CMAKE_CURRENT_BINARY_DIR}/unversioned_simulator")
+file(MAKE_DIRECTORY "${_rj_unversioned_dir}")
+file(READ "${_rj_dbt_visibility_config}" _rj_guest)
+string(JSON _rj_guest SET "${_rj_guest}" dbt_guest host_gpu_id 38144)
+string(JSON _rj_host REMOVE "${_rj_dbt_self_contained_host}" config_version)
+file(WRITE "${_rj_unversioned_dir}/guest.json" "${_rj_guest}")
+file(WRITE "${_rj_unversioned_dir}/dbt_visibility_host.json" "${_rj_host}")
+add_test(
+    NAME RocjitsuLaunchDbtRejectsUnversionedSimulator
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--config;${_rj_unversioned_dir}/guest.json;--;/bin/true"
+        "-DTEST_REGEX=missing required config_version" -P
+        ${_rj_cli_failure_script}
+)
 string(
     REGEX REPLACE
     "^\\{"

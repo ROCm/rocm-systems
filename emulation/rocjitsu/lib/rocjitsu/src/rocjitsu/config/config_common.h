@@ -168,13 +168,16 @@ auto with_parsed_simulation_config_json(const std::string &json, const std::stri
     return emit_error.emit() << "unsupported config_version " << version.value()
                              << " (only integer " << kConfigVersion << " is supported). See "
                              << kConfigVersionGuide;
-  if (!parser.Parse(json.c_str())) {
-    return emit_error.emit() << "Failed to parse JSON config: " << parser.error_;
+  const bool parsed = parser.Parse(json.c_str());
+  if (version.value().empty()) {
+    auto diagnostic = emit_error.emit();
+    if (!parsed)
+      diagnostic << "Failed to parse JSON config: " << parser.error_ << ". ";
+    return diagnostic << "missing required config_version (only integer " << kConfigVersion
+                      << " is supported). See " << kConfigVersionGuide;
   }
-  // Preserve syntax errors for malformed documents with no version.
-  if (version.value().empty())
-    return emit_error.emit() << "missing required config_version (only integer " << kConfigVersion
-                             << " is supported). See " << kConfigVersionGuide;
+  if (!parsed)
+    return emit_error.emit() << "Failed to parse JSON config: " << parser.error_;
   const fb::SimulationConfig *config =
       flatbuffers::GetRoot<fb::SimulationConfig>(parser.builder_.GetBufferPointer());
   return std::forward<Callback>(callback)(config);

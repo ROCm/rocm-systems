@@ -3240,6 +3240,18 @@ TEST(ConfigHelperTest, ParserFailuresDoNotInvokeCallback) {
   }
 }
 
+TEST(ConfigHelperTest, UnversionedSchemaMismatchIncludesMigrationGuide) {
+  util::StringDiagnostic diagnostic;
+  auto result = config::with_parsed_simulation_config_json(
+      R"({"num_threads":"auto"})", kEmbeddedSchema, diagnostic.emitter(),
+      [](const fb::SimulationConfig *) { return util::Result::success(); });
+  EXPECT_TRUE(result.failed());
+  EXPECT_THAT(diagnostic.message(), testing::HasSubstr("Failed to parse JSON config:"));
+  EXPECT_THAT(diagnostic.message(), testing::HasSubstr("missing required config_version"));
+  EXPECT_THAT(diagnostic.message(), testing::HasSubstr("only integer 1 is supported"));
+  EXPECT_THAT(diagnostic.message(), testing::HasSubstr("configuration/#config-version"));
+}
+
 TEST(ConfigHelperTest, ParserReturnsCallbackValue) {
   util::StringDiagnostic diagnostic;
   unsigned calls = 0;
