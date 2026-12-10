@@ -3130,8 +3130,8 @@ hipError_t hipKernelSetAttribute(hipFunction_attribute attrib, int value, hipKer
  * @param [in] value Value to set
  * @param [in] device Device ordinal on which to set the attribute
  *
- * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidDevice,
- * #hipErrorInvalidDeviceFunction
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidHandle,
+ * #hipErrorInvalidDevice, #hipErrorInvalidDeviceFunction
  */
 hipError_t hipKernelSetAttributeForDevice(hipKernel_t kernel, hipFuncAttribute attr, int value,
                                           int device);

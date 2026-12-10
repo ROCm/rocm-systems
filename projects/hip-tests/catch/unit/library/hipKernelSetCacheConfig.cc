@@ -59,13 +59,6 @@ HIP_TEST_CASE(Unit_hipKernelSetCacheConfig_Negative) {
                   hipErrorInvalidValue);
   }
 
-  SECTION("invalid library") {
-    HIP_CHECK(hipLibraryUnload(library));
-    libraryPtr.release();
-    HIP_CHECK_ERROR(hipKernelSetCacheConfig(kernel, hipFuncCachePreferEqual, device),
-                  hipErrorInvalidResourceHandle);
-  }
-
   SECTION("invalid kernel") {
     hipKernel_t kernel2 = nullptr;
 

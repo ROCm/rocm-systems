@@ -1116,6 +1116,10 @@ inline static hipError_t hipCUDAErrorTohipError(cudaError_t cuError) {
       return hipErrorInvalidDeviceFunction;
     case cudaErrorInvalidConfiguration:
       return hipErrorInvalidConfiguration;
+#if CUDA_VERSION >= 11080
+    case cudaErrorInvalidClusterSize:
+      return hipErrorInvalidClusterSize;
+#endif
     case cudaErrorInvalidDevice:
       return hipErrorInvalidDevice;
     case cudaErrorInvalidValue:
@@ -1506,6 +1510,10 @@ inline static cudaError_t hipErrorToCudaError(hipError_t hError) {
       return cudaErrorProfilerAlreadyStopped;
     case hipErrorInvalidConfiguration:
       return cudaErrorInvalidConfiguration;
+#if CUDA_VERSION >= 11080
+    case hipErrorInvalidClusterSize:
+      return cudaErrorInvalidClusterSize;
+#endif
     case hipErrorLaunchOutOfResources:
       return cudaErrorLaunchOutOfResources;
     case hipErrorInvalidValue:

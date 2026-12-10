@@ -497,7 +497,7 @@ hipError_t hipKernelSetAttribute(hipFunction_attribute attrib, int value, hipKer
   HIP_INIT_API(hipKernelSetAttribute, attrib, value, kernel, dev);
 
   if (kernel == nullptr) {
-    HIP_RETURN(hipErrorInvalidValue);
+    HIP_RETURN(hipErrorInvalidHandle);
   }
 
   if (dev < 0 || static_cast<size_t>(dev) >= hip::g_devices.size()) {
@@ -559,7 +559,7 @@ hipError_t hipKernelSetAttributeForDevice(hipKernel_t kernel, hipFuncAttribute a
   HIP_INIT_API(hipKernelSetAttributeForDevice, kernel, attr, value, device);
 
   if (kernel == nullptr) {
-    HIP_RETURN(hipErrorInvalidDeviceFunction);
+    HIP_RETURN(hipErrorInvalidHandle);
   }
   if (device < 0 || static_cast<size_t>(device) >= hip::g_devices.size()) {
     HIP_RETURN(hipErrorInvalidDevice);
@@ -705,8 +705,11 @@ hipError_t hipKernelSetCacheConfig(hipKernel_t kernel, hipFuncCache_t config, hi
 hipError_t hipKernelGetFunction(hipFunction_t* pFunc, hipKernel_t kernel) {
   HIP_INIT_API(hipKernelGetFunction, pFunc, kernel);
 
-  if (pFunc == nullptr || kernel == nullptr) {
+  if (pFunc == nullptr) {
     HIP_RETURN(hipErrorInvalidValue);
+  }
+  if (kernel == nullptr) {
+    HIP_RETURN(hipErrorInvalidHandle);
   }
 
   HIP_RETURN(GetFunctionFromKernel(pFunc, kernel, hip::ihipGetDevice()));

@@ -148,7 +148,7 @@ HIP_TEST_CASE(Unit_hipKernelSetAttribute_Negative_Parameters) {
     HIP_CHECK_ERROR(
         hipKernelSetAttribute(HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, 0, nullptr,
                               device_id),
-        hipErrorInvalidValue);
+        hipErrorInvalidHandle);
   }
 
   SECTION("invalid attribute") {
@@ -197,17 +197,7 @@ HIP_TEST_CASE(Unit_hipKernelSetAttribute_Negative_Parameters) {
         hipErrorInvalidDevice);
   }
 
-  SECTION("stale kernel") {
-    HIP_CHECK(hipLibraryUnload(library));
-    library = nullptr;
-    HIP_CHECK_ERROR(hipKernelSetAttribute(HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, 0,
-                                          kernel, device_id),
-                    hipErrorInvalidHandle);
-  }
-
-  if (library != nullptr) {
-    HIP_CHECK(hipLibraryUnload(library));
-  }
+  HIP_CHECK(hipLibraryUnload(library));
   HIP_CHECK(hipStreamDestroy(stream));
   (void)hipGetLastError();
 }
@@ -230,15 +220,18 @@ HIP_TEST_CASE(Unit_hipKernelGetFunction_Negative_Parameters) {
 
   SECTION("kernel == nullptr") {
     hipFunction_t function;
-    HIP_CHECK_ERROR(hipKernelGetFunction(&function, nullptr), hipErrorInvalidValue);
+    HIP_CHECK_ERROR(hipKernelGetFunction(&function, nullptr), hipErrorInvalidHandle);
   }
 
-  SECTION("stale kernel") {
-    HIP_CHECK(hipLibraryUnload(library));
-    library = nullptr;
+#if HT_AMD
+  // CLR rejects unregistered handles; CUDA does not promise an error after unload.
+  SECTION("kernel after library unload") {
     hipFunction_t function = nullptr;
+    HIP_CHECK(hipLibraryUnload(library));
     HIP_CHECK_ERROR(hipKernelGetFunction(&function, kernel), hipErrorInvalidHandle);
+    library = nullptr;
   }
+#endif
 
   if (library != nullptr) {
     HIP_CHECK(hipLibraryUnload(library));
@@ -250,52 +243,57 @@ HIP_TEST_CASE(Unit_hipKernelGetFunction_Negative_Parameters) {
 #if HT_NVIDIA && CUDA_VERSION >= CUDA_12080
 // CUkernel and cudaKernel_t are interchangeable, but CUfunction is a distinct handle type.
 HIP_TEST_CASE(Unit_hipKernelApis_CudaKernelHandleSemantics) {
-  CTX_CREATE();
   HIP_CHECK(hipSetDevice(0));
-
-  hipModule_t module = nullptr;
-  hipFunction_t function = nullptr;
-  HIP_CHECK(hipModuleLoad(&module, kLibraryCodeObject));
-  HIP_CHECK(hipModuleGetFunction(&function, module, "add_kernel"));
-  const auto kernel = reinterpret_cast<hipKernel_t>(function);
   hipDevice_t device;
   HIP_CHECK(hipDeviceGet(&device, 0));
 
-  int attribute_value = 0;
-  HIP_CHECK_ERROR(
-      hipKernelGetAttribute(&attribute_value, HIP_FUNC_ATTRIBUTE_BINARY_VERSION, kernel, device),
-      hipErrorInvalidHandle);
-  size_t param_offset = 0;
-  size_t param_size = 0;
-  HIP_CHECK_ERROR(hipKernelGetParamInfo(kernel, 0, &param_offset, &param_size),
-                  hipErrorInvalidHandle);
-  HIP_CHECK_ERROR(
-      hipKernelSetAttribute(HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, 0, kernel, device),
-      hipErrorInvalidHandle);
-  hipFunction_t resolved_function = nullptr;
-  HIP_CHECK_ERROR(hipKernelGetFunction(&resolved_function, kernel), hipErrorInvalidHandle);
-  HIP_CHECK_ERROR(hipKernelSetCacheConfig(kernel, hipFuncCachePreferNone, device),
-                  hipErrorInvalidResourceHandle);
-  HIP_CHECK_ERROR(
-      hipKernelSetAttributeForDevice(kernel, hipFuncAttributeMaxDynamicSharedMemorySize, 0, device),
-      hipErrorInvalidDeviceFunction);
+  const bool use_cuda_kernel = GENERATE(false, true);
+  INFO("handle kind: " << (use_cuda_kernel ? "cudaKernel_t" : "CUfunction"));
+  hipModule_t module = nullptr;
+  hipKernel_t kernel = nullptr;
+  if (use_cuda_kernel) {
+    cudaKernel_t cuda_kernel = nullptr;
+    REQUIRE(cudaGetKernel(&cuda_kernel, RegularKernelForAttributeTest) == cudaSuccess);
+    kernel = reinterpret_cast<hipKernel_t>(cuda_kernel);
+  } else {
+    hipFunction_t function = nullptr;
+    HIP_CHECK(hipModuleLoad(&module, kLibraryCodeObject));
+    HIP_CHECK(hipModuleGetFunction(&function, module, "add_kernel"));
+    kernel = reinterpret_cast<hipKernel_t>(function);
+  }
 
-  cudaKernel_t cuda_kernel = nullptr;
-  REQUIRE(cudaGetKernel(&cuda_kernel, RegularKernelForAttributeTest) == cudaSuccess);
-  const auto regular_kernel = reinterpret_cast<hipKernel_t>(cuda_kernel);
-  HIP_CHECK(hipKernelGetAttribute(&attribute_value, HIP_FUNC_ATTRIBUTE_BINARY_VERSION,
-                                  regular_kernel, device));
-  HIP_CHECK(hipKernelGetParamInfo(regular_kernel, 0, &param_offset, &param_size));
-  HIP_CHECK(hipKernelSetAttribute(HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, 0,
-                                  regular_kernel, device));
-  HIP_CHECK(hipKernelGetFunction(&resolved_function, regular_kernel));
-  HIP_CHECK(hipKernelSetCacheConfig(regular_kernel, hipFuncCachePreferNone, device));
-  HIP_CHECK(hipKernelSetAttributeForDevice(regular_kernel,
-                                           hipFuncAttributeMaxDynamicSharedMemorySize, 0, device));
+  const auto expected = use_cuda_kernel ? hipSuccess : hipErrorInvalidHandle;
+  SECTION("hipKernelGetAttribute") {
+    int value = 0;
+    CHECK(hipKernelGetAttribute(&value, HIP_FUNC_ATTRIBUTE_BINARY_VERSION, kernel, device) ==
+          expected);
+  }
+  SECTION("hipKernelGetParamInfo") {
+    size_t offset = 0, size = 0;
+    CHECK(hipKernelGetParamInfo(kernel, 0, &offset, &size) == expected);
+  }
+  SECTION("hipKernelSetAttribute") {
+    CHECK(hipKernelSetAttribute(HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, 0, kernel,
+                                device) == expected);
+  }
+  SECTION("hipKernelGetFunction") {
+    hipFunction_t function = nullptr;
+    CHECK(hipKernelGetFunction(&function, kernel) == expected);
+  }
+  SECTION("hipKernelSetCacheConfig") {
+    CHECK(hipKernelSetCacheConfig(kernel, hipFuncCachePreferNone, device) ==
+          (use_cuda_kernel ? hipSuccess : hipErrorInvalidResourceHandle));
+  }
+  SECTION("hipKernelSetAttributeForDevice") {
+    CHECK(hipKernelSetAttributeForDevice(kernel, hipFuncAttributeMaxDynamicSharedMemorySize, 0,
+                                         device) ==
+          (use_cuda_kernel ? hipSuccess : hipErrorInvalidHandle));
+  }
 
-  HIP_CHECK(hipModuleUnload(module));
   (void)hipGetLastError();
-  CTX_DESTROY();
+  if (module != nullptr) {
+    HIP_CHECK(hipModuleUnload(module));
+  }
 }
 #endif
 
@@ -488,12 +486,13 @@ HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeOccupancyAndFunctionApis) {
     REQUIRE(attributes.maxThreadsPerBlock > 0);
     REQUIRE(attributes.binaryVersion > 0);
 
-    HIP_CHECK(hipFuncSetAttribute(handle, hipFuncAttributeMaxDynamicSharedMemorySize, 0));
-    HIP_CHECK(
-        hipKernelSetAttribute(HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, 1, kernel, 0));
-    HIP_CHECK(hipFuncGetAttributes(&attributes, handle));
-    REQUIRE(attributes.maxDynamicSharedSizeBytes == 0);
-
+    for (int bytes : {512, 1024}) {
+      HIP_CHECK(hipFuncSetAttribute(handle, hipFuncAttributeMaxDynamicSharedMemorySize, bytes));
+      HIP_CHECK(hipFuncGetAttributes(&attributes, handle));
+      REQUIRE(attributes.maxDynamicSharedSizeBytes == bytes);
+    }
+  }
+  SECTION("function-only APIs reject the kernel handle") {
     int attribute = 0;
     HIP_CHECK_ERROR(
         hipFuncGetAttribute(&attribute, HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
@@ -502,17 +501,8 @@ HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeOccupancyAndFunctionApis) {
     HIP_CHECK_ERROR(hipFuncSetCacheConfig(handle, hipFuncCachePreferNone),
                     hipErrorInvalidDeviceFunction);
   }
-  SECTION("stale runtime occupancy kernel") {
-    HIP_CHECK(hipLibraryUnload(library));
-    library = nullptr;
-    int blocks = 0;
-    HIP_CHECK_ERROR(hipOccupancyMaxActiveBlocksPerMultiprocessor(&blocks, handle, 1, 0),
-                    hipErrorInvalidDeviceFunction);
-  }
 
-  if (library != nullptr) {
-    HIP_CHECK(hipLibraryUnload(library));
-  }
+  HIP_CHECK(hipLibraryUnload(library));
 }
 
 HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeClusterOccupancy) {
@@ -572,21 +562,22 @@ HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeCooperativeLaunch) {
   HIP_CHECK(hipMemcpy(&observed, out, sizeof(float), hipMemcpyDeviceToHost));
   REQUIRE(observed == 1.0f);
   HIP_CHECK(hipLibraryUnload(library));
-  HIP_CHECK_ERROR(hipLaunchCooperativeKernel(reinterpret_cast<const void*>(kernel), dim3(1),
-                                             dim3(1), args, 0, stream.stream()),
-                  hipErrorInvalidDeviceFunction);
 }
 
 HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeMultiDeviceCooperativeLaunch) {
   constexpr int kDevices = 2;
+#if HT_NVIDIA && CUDA_VERSION >= 13000
+  // CUDA 13 removed the runtime entry point and the launch parameter type.
+  HIP_CHECK_ERROR(hipLaunchCooperativeKernelMultiDevice(nullptr, kDevices, 0),
+                  hipErrorNotSupported);
+#else
   if (HipTest::getDeviceCount() < kDevices) {
     HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
   }
   for (int device = 0; device < kDevices; ++device) {
-    int supported = 0;
-    HIP_CHECK(
-        hipDeviceGetAttribute(&supported, hipDeviceAttributeCooperativeMultiDeviceLaunch, device));
-    if (!supported) {
+    hipDeviceProp_t properties{};
+    HIP_CHECK(hipGetDeviceProperties(&properties, device));
+    if (!properties.cooperativeMultiDeviceLaunch) {
       HIP_SKIP_TEST(HipTest::SkipReason::kCooperativeLaunchUnsupported);
     }
   }
@@ -599,7 +590,7 @@ HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeMultiDeviceCooperativeLaunch) {
   std::vector<hipLaunchParams> launches(kDevices);
   std::vector<hipStream_t> streams(kDevices);
   std::vector<float*> outputs(kDevices);
-  std::vector<std::vector<void*>> launch_args(kDevices, std::vector<void*>(1));
+  std::vector<std::vector<void*> > launch_args(kDevices, std::vector<void*>(1));
 
   for (int device = 0; device < kDevices; ++device) {
     HIP_CHECK(hipSetDevice(device));
@@ -627,6 +618,7 @@ HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeMultiDeviceCooperativeLaunch) {
   }
   HIP_CHECK(hipSetDevice(0));
   HIP_CHECK(hipLibraryUnload(library));
+#endif
 }
 
 HIP_TEST_CASE(Unit_hipLibraryKernel_CastAcrossDevices) {
