@@ -1131,15 +1131,22 @@ fn imported_vmem_pointer_info_preserves_automatic_copy_routing() {
             SUCCESS
         );
         drop(fd_owner);
-        for (address, handle) in [(&mut source, source_handle), (&mut destination, imported)] {
-            assert_eq!(hsa_amd_vmem_address_reserve(address, size, 0, 0), SUCCESS);
-            assert_eq!(hsa_amd_vmem_map(*address, size, 0, handle, 0), SUCCESS);
+        assert_eq!(
+            hsa_amd_vmem_address_reserve_align(&raw mut source, size, 0, 0, 0),
+            SUCCESS
+        );
+        assert_eq!(
+            hsa_amd_vmem_address_reserve(&raw mut destination, size, 0, 0),
+            SUCCESS
+        );
+        for (address, handle) in [(source, source_handle), (destination, imported)] {
+            assert_eq!(hsa_amd_vmem_map(address, size, 0, handle, 0), SUCCESS);
             let access = HsaAmdMemoryAccessDesc {
                 agent_handle: gpu,
                 permissions: ACCESS_PERMISSION_RW,
             };
             assert_eq!(
-                hsa_amd_vmem_set_access(*address, size, &raw const access, 1),
+                hsa_amd_vmem_set_access(address, size, &raw const access, 1),
                 SUCCESS
             );
         }
