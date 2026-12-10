@@ -21,8 +21,8 @@ use rocddi::memory::storage::TryPush;
 use rocddi::memory::storage::{Allocator, Owned, OwnerVec, Shared, UninitOwned};
 use rocddi::session::{DriverContextLifetime, Session as NativeSession};
 use rocddi::{device as native_device, memory as native_memory, topology};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -51,6 +51,8 @@ pub(crate) struct AmdfSession {
     event_hubs: Mutex<OwnerVec<EventHubRecord>>,
     /// Host page size cached for memory profile queries.
     pub host_page_size: u64,
+    /// Physical capacity at instance creation. Zero means observation is unavailable.
+    pub host_capacity: u64,
     /// Qualified write-back recipe retained for mapping capability queries.
     pub host_write_back_cache: Option<CacheMaintenance>,
     /// Embedded host memory profile namespace.
@@ -101,6 +103,9 @@ pub(crate) struct Endpoint {
     pub native: topology::Endpoint,
     /// Host NUMA locality captured during passive open.
     pub host_numa_node: u32,
+    /// The LOCAL scope outlives individual public devices. Keep its native
+    /// observation route until endpoint close, without reactivating on query.
+    pub local_observer: OnceLock<native_device::Device>,
     /// Number of public devices that borrow this endpoint.
     pub children: AtomicU64,
     /// Embedded endpoint memory profile namespace.
@@ -126,6 +131,8 @@ pub(crate) struct Device {
     pub endpoint: *mut Endpoint,
     /// Activated native device and its retained driver state.
     pub native: native_device::Device,
+    /// Optional native aperture flush, borrowed by local memory and queues.
+    pub host_publisher: Option<native_device::gpu::HostPublisher>,
     /// Public identity assigned at activation.
     pub id: amdf_device_id_t,
     /// Number of public queues that borrow this device.
@@ -210,8 +217,6 @@ struct ObserverState {
     epochs: OwnerVec<Shared<AtomicU64>>,
     /// A connection-wide terminal loss cannot become valid again.
     terminal_loss_observed: bool,
-    /// A queue reported loss before its corresponding exception was polled.
-    operation_reset_pending: bool,
 }
 
 impl ObserverState {
@@ -220,7 +225,6 @@ impl ObserverState {
             generation: INITIAL_RESET_EPOCH,
             epochs: OwnerVec::with_allocator(allocator),
             terminal_loss_observed: false,
-            operation_reset_pending: false,
         }
     }
 
@@ -260,6 +264,8 @@ impl EventObserver {
             .iter()
             .position(|candidate| Shared::ptr_eq(candidate, epoch))
             .ok_or(INTERNAL)?;
+        // Preserve any unpolled resource loss on the surviving handles.
+        state.publish_epoch(epoch.load(Ordering::Acquire));
         let last = state.epochs.len() - 1;
         state.epochs.as_mut_slice().swap(index, last);
         let _ = state.epochs.pop();
@@ -274,7 +280,6 @@ impl EventObserver {
             let generation = state.latest_epoch().max(state.generation.saturating_add(1));
             state.generation = generation;
             state.publish_epoch(generation);
-            state.operation_reset_pending = false;
             if matches!(event, DeviceEvent::GpuHardwareException(exception) if exception.memory_lost)
             {
                 state.terminal_loss_observed = true;
@@ -286,31 +291,21 @@ impl EventObserver {
     /// Counts an operation's loss once. A queue supplies its creation epoch;
     /// device-level terminal loss reads the current epoch under this lock.
     fn record_operation_loss(&self, epoch: &AtomicU64, resource_epoch: Option<u64>) {
-        // Only epoch atomics and scalar state change while this lock is held.
-        // Recovery from poison still invalidates resources on terminal loss.
+        // Status and submit paths cannot take host locks, even on loss.
+        // The resource epoch makes repeated observations idempotent.
+        if let Some(resource_epoch) = resource_epoch {
+            advance_reset_epoch(epoch, resource_epoch);
+            return;
+        }
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.terminal_loss_observed {
-            return;
-        }
-        let terminal = resource_epoch.is_none();
-        if state.operation_reset_pending {
-            if terminal {
-                state.publish_epoch(state.latest_epoch());
-            }
-            state.terminal_loss_observed = terminal;
-            return;
-        }
-        let previous = epoch.load(Ordering::Acquire);
-        advance_reset_epoch(epoch, resource_epoch.unwrap_or(previous));
-        if epoch.load(Ordering::Acquire) != previous {
-            if terminal {
-                state.publish_epoch(epoch.load(Ordering::Acquire));
-            }
-            state.operation_reset_pending = !terminal;
-            state.terminal_loss_observed = terminal;
+        if !state.terminal_loss_observed {
+            // An advanced resource epoch already counts the unpolled reset.
+            let generation = state.latest_epoch().max(state.generation.saturating_add(1));
+            state.publish_epoch(generation);
+            state.terminal_loss_observed = true;
         }
     }
 }
@@ -781,7 +776,7 @@ fn gpu_family(gpu: &topology::GpuInfo, ordinal: u32) -> Result<amdf_queue_family
             1
         },
         format_features: if aql {
-            0
+            AMDF_GPU_AQL_FORMAT_FEATURE_DISPATCH_TIMESTAMPS | crate::queue::scratch_feature(gpu)
         } else if pm4 {
             AMDF_GPU_PM4_FORMAT_FEATURE_ACQUIRE_MEM_GCR
                 | if gpu.target_profile.supports_pm4_dispatch_scratch()
@@ -825,6 +820,11 @@ fn gpu_family(gpu: &topology::GpuInfo, ordinal: u32) -> Result<amdf_queue_family
         },
         user_queue_capabilities: direct.map_or(0, |controls| {
             AMDF_USER_QUEUE_CAPABILITY_HOST_PRODUCER
+                | if aql {
+                    crate::queue::aql_capabilities(gpu)
+                } else {
+                    0
+                }
                 | if controls.device_producer {
                     AMDF_USER_QUEUE_CAPABILITY_DEVICE_PRODUCER
                 } else {
@@ -913,8 +913,8 @@ pub(crate) unsafe extern "C" fn create(
             DriverContextLifetime::Session
         };
         let native = NativeSession::new(lifetime).map_err(|e| crate::support::native(&e))?;
-        let event_service =
-            SignalEventService::new(&native).map_err(|error| crate::support::native(&error))?;
+        let event_service = SignalEventService::with_allocator(&native, host_allocator)
+            .map_err(|error| crate::support::native(&error))?;
         let host_page_size =
             native_memory::host::host_page_size().map_err(|e| crate::support::native(&e))?;
         let host_write_back_cache = CacheMaintenance::qualify(CachePolicy::WriteBack).ok();
@@ -922,6 +922,7 @@ pub(crate) unsafe extern "C" fn create(
             native_session: native,
             host_allocator,
             host_page_size,
+            host_capacity: platform::host_memory_observation().map_or(0, |(total, _)| total),
             host_write_back_cache,
             children: AtomicU64::new(0),
             closing: false,
@@ -1060,6 +1061,7 @@ pub(crate) unsafe extern "C" fn open(
                 instance: pointer.cast(),
                 native,
                 host_numa_node,
+                local_observer: OnceLock::new(),
                 children: AtomicU64::new(0),
                 scope: Scope {
                     instance: pointer.cast(),
@@ -1094,18 +1096,9 @@ pub(crate) unsafe extern "C" fn endpoint_info(
     crate::support::boundary(|| unsafe {
         let endpoint = object(pointer.cast::<Endpoint>())?;
         let out = output_with_next(out, AMDF_STRUCTURE_TYPE_ENDPOINT_INFO)?;
-        let locality = out.next().cast::<amdf_endpoint_host_locality_t>();
-        let locality = if locality.is_null() {
-            None
-        } else {
-            Some(output(
-                locality,
-                AMDF_STRUCTURE_TYPE_ENDPOINT_HOST_LOCALITY,
-            )?)
-        };
         let p = endpoint.native.pci.unwrap_or_default();
         let summary = summary(&endpoint.native);
-        out.publish(amdf_endpoint_info_t {
+        let info = amdf_endpoint_info_t {
             id: endpoint_id(endpoint.native.id),
             engine_kind: summary.engine_kind,
             type_flags: summary.type_flags,
@@ -1120,13 +1113,37 @@ pub(crate) unsafe extern "C" fn endpoint_info(
             queue_family_count: family_count(&endpoint.native),
             native_identity: platform::native_identity(&endpoint.native),
             ..Default::default()
-        });
-        if let Some(locality) = locality {
-            locality.publish(amdf_endpoint_host_locality_t {
-                numa_node: endpoint.host_numa_node,
-                ..Default::default()
-            });
+        };
+        let next = out.next();
+        if !next.is_null() {
+            let kind = *object(next.cast::<u32>())?;
+            match kind {
+                AMDF_STRUCTURE_TYPE_ENDPOINT_HOST_LOCALITY => {
+                    output(next.cast(), kind)?.publish(amdf_endpoint_host_locality_t {
+                        numa_node: endpoint.host_numa_node,
+                        ..Default::default()
+                    });
+                }
+                AMDF_STRUCTURE_TYPE_ENDPOINT_PCI_ADDRESS => {
+                    let pci = endpoint.native.pci.filter(|p| {
+                        p.domain <= 65535 && p.bus <= 255 && p.device <= 31 && p.function <= 7
+                    });
+                    output(next.cast(), kind)?.publish(pci.map_or_else(
+                        amdf_endpoint_pci_address_t::default,
+                        |p| amdf_endpoint_pci_address_t {
+                            available: 1,
+                            domain: p.domain,
+                            bus: p.bus,
+                            device: p.device,
+                            function: p.function,
+                            ..Default::default()
+                        },
+                    ));
+                }
+                _ => return Err(UNSUPPORTED),
+            }
         }
+        out.publish(info);
         Ok(())
     })
 }
@@ -1150,34 +1167,74 @@ pub(crate) unsafe extern "C" fn gpu_endpoint_info(
 ) -> u64 {
     crate::support::boundary(|| unsafe {
         let endpoint = object(pointer.cast::<Endpoint>())?;
-        let out = output(out, AMDF_STRUCTURE_TYPE_GPU_ENDPOINT_INFO)?;
         let g = endpoint.native.gpu().copied().ok_or(UNSUPPORTED)?;
         if g.gfx_major == 0 {
             return Err(UNSUPPORTED);
         }
-        out.publish(amdf_gpu_endpoint_info_t {
-            gfx_ip: amdf_gpu_endpoint_info_t__gfx_ip {
-                major: g.gfx_major,
-                minor: g.gfx_minor,
-                stepping: g.gfx_stepping,
+        publish_gpu_endpoint(
+            out,
+            amdf_gpu_endpoint_info_t {
+                gfx_ip: amdf_gpu_endpoint_info_t__gfx_ip {
+                    major: g.gfx_major,
+                    minor: g.gfx_minor,
+                    stepping: g.gfx_stepping,
+                },
+                asic_revision: g.asic_revision,
+                compute: amdf_gpu_endpoint_info_t__compute {
+                    wavefront_size: g.wavefront_size,
+                    compute_unit_count: g.compute_unit_count,
+                    maximum_wave_count_per_compute_unit: g.maximum_wave_count_per_compute_unit,
+                    maximum_scratch_wave_count_per_compute_unit: g
+                        .maximum_scratch_wave_count_per_compute_unit,
+                    local_data_share_byte_length: g.local_data_share_byte_length,
+                },
+                topology: amdf_gpu_endpoint_info_t__topology {
+                    xcc_count: g.xcc_count,
+                    shader_engine_count_per_xcc: g.shader_engine_count_per_xcc,
+                },
+                unique_id: g.unique_id.unwrap_or(0),
+                execution_resources: crate::queue::execution_resources(&g),
+                ..Default::default()
             },
-            asic_revision: g.asic_revision,
-            compute: amdf_gpu_endpoint_info_t__compute {
-                wavefront_size: g.wavefront_size,
-                compute_unit_count: g.compute_unit_count,
-                maximum_wave_count_per_compute_unit: g.maximum_wave_count_per_compute_unit,
-                maximum_scratch_wave_count_per_compute_unit: g
-                    .maximum_scratch_wave_count_per_compute_unit,
-                local_data_share_byte_length: g.local_data_share_byte_length,
-            },
-            topology: amdf_gpu_endpoint_info_t__topology {
-                xcc_count: g.xcc_count,
-                shader_engine_count_per_xcc: g.shader_engine_count_per_xcc,
-            },
-            ..Default::default()
-        });
-        Ok(())
+        )
     })
+}
+
+/// GPU clients can supply either older complete prefix. Never form a
+/// reference to a full output record or overwrite a partially covered field.
+unsafe fn publish_gpu_endpoint(
+    out: *mut amdf_gpu_endpoint_info_t,
+    info: amdf_gpu_endpoint_info_t,
+) -> Result<(), u64> {
+    const ORIGINAL: usize = std::mem::offset_of!(amdf_gpu_endpoint_info_t, unique_id);
+    const WITH_ID: usize = std::mem::offset_of!(amdf_gpu_endpoint_info_t, execution_resources);
+    let header =
+        unsafe { validate_prefix(out, AMDF_STRUCTURE_TYPE_GPU_ENDPOINT_INFO, ORIGINAL, false)? };
+    let size = header.structure_size as usize;
+    let end = if size >= size_of::<amdf_gpu_endpoint_info_t>() {
+        // Do not expose indeterminate Rust tail padding in the snapshot.
+        let fields = WITH_ID + size_of::<amdf_gpu_execution_resource_geometry_t>();
+        unsafe {
+            out.cast::<u8>()
+                .add(fields)
+                .write_bytes(0, size_of::<amdf_gpu_endpoint_info_t>() - fields);
+        }
+        fields
+    } else if size >= WITH_ID {
+        WITH_ID
+    } else {
+        ORIGINAL
+    };
+    let start = size_of::<amdf_output_structure_t>();
+    // SAFETY: Both records cover this payload, disjoint from the caller header.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            (&raw const info).cast::<u8>().add(start),
+            out.cast::<u8>().add(start),
+            end - start,
+        );
+    }
+    Ok(())
 }
 
 pub(crate) unsafe extern "C" fn device_create(
@@ -1217,6 +1274,13 @@ pub(crate) unsafe extern "C" fn device_create(
         } else {
             false
         };
+        let host_publisher = native
+            .gpu()
+            .and_then(|gpu| gpu.open_host_publisher())
+            .map_err(|error| {
+                unregister(&endpoint.children);
+                crate::support::native(&error)
+            })?;
         let event_observer = match register_event_observer(
             instance,
             &native,
@@ -1229,9 +1293,13 @@ pub(crate) unsafe extern "C" fn device_create(
                 return Err(status);
             }
         };
+        if endpoint.native.local_memory_bytes != 0 {
+            endpoint.local_observer.get_or_init(|| native.clone());
+        }
         let owner = slot.write(Device {
             endpoint: pointer.cast(),
             native,
+            host_publisher,
             id: amdf_device_id_t {
                 words: [endpoint.instance as u64, id],
             },
@@ -1279,6 +1347,13 @@ pub(crate) unsafe extern "C" fn device_destroy(pointer: *mut amdf_device_t) -> u
         if device.queues.load(Ordering::Acquire) != 0 || device.events.load(Ordering::Acquire) != 0
         {
             return Err(BUSY);
+        }
+        // Exclusive destruction follows the caller's memory lifetime join
+        // and our own queue/event preflight. A failed close is retryable.
+        let device = exclusive(pointer.cast::<Device>())?;
+        if let Some(publisher) = device.host_publisher.as_mut() {
+            publisher.close().map_err(|error| native(&error))?;
+            device.host_publisher = None;
         }
         unregister_event_observer(device)?;
         unregister(&(*device.endpoint).children);
@@ -1567,6 +1642,57 @@ mod observer_tests {
 #[cfg(test)]
 mod family_tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn gpu_endpoint_writes_only_complete_known_prefixes() {
+        type Info = amdf_gpu_endpoint_info_t;
+        const ORIGINAL: usize = std::mem::offset_of!(Info, unique_id);
+        const WITH_ID: usize = std::mem::offset_of!(Info, execution_resources);
+        const FULL: usize = size_of::<Info>();
+        #[repr(align(8))]
+        struct Buffer([u8; FULL + 8]);
+
+        for (size, end) in [
+            (ORIGINAL - 1, 0),
+            (ORIGINAL, ORIGINAL),
+            (WITH_ID - 1, ORIGINAL),
+            (WITH_ID, WITH_ID),
+            (FULL - 1, WITH_ID),
+            (FULL, FULL),
+            (FULL + 8, FULL),
+        ] {
+            let mut buffer = Buffer([0xa5; FULL + 8]);
+            let header = amdf_output_structure_t {
+                r#type: AMDF_STRUCTURE_TYPE_GPU_ENDPOINT_INFO,
+                structure_size: u32::try_from(size).expect("small ABI record"),
+                ..Default::default()
+            };
+            let out = (&raw mut buffer).cast::<Info>();
+            // SAFETY: The aligned sentinel buffer covers every tested extent.
+            unsafe { out.cast::<amdf_output_structure_t>().write(header) };
+            let before = buffer.0;
+            let info = Info {
+                unique_id: 17,
+                ..Default::default()
+            };
+            let result = unsafe { publish_gpu_endpoint(out, info) };
+            if end == 0 {
+                assert_eq!(result, Err(INVALID));
+                assert_eq!(buffer.0, before);
+                continue;
+            }
+            assert_eq!(result, Ok(()));
+            let start = size_of::<amdf_output_structure_t>();
+            assert_eq!(buffer.0[..start], before[..start]);
+            assert_eq!(buffer.0[end..], before[end..]);
+            assert!(buffer.0[start..ORIGINAL].iter().all(|&b| b == 0));
+            if end >= WITH_ID {
+                assert_eq!(buffer.0[ORIGINAL..WITH_ID], 17_u64.to_ne_bytes());
+                assert!(buffer.0[WITH_ID..end].iter().all(|&b| b == 0));
+            }
+        }
+    }
 
     #[test]
     #[allow(clippy::unwrap_used)]

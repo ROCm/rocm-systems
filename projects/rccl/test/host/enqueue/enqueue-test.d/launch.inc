@@ -146,7 +146,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_DoneEventOrderingDefault_StreamSwitchWaitsA
   ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipErrorInvalidValue; });
 
   hipEvent_t stopEvent = nullptr;
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
     stopEvent = rcclTakeAddonStopEvent(ac.c());
     return ncclSuccess;
   }));
@@ -170,7 +171,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_DoneEventOrderingDisabled_NeitherWaitsNorRe
   ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipErrorInvalidValue; });
 
   hipEvent_t stopEvent = kAddonDoneEvent;  // poison
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
     stopEvent = rcclTakeAddonStopEvent(ac.c());
     return ncclSuccess;
   }));
@@ -412,7 +414,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_CapturedDoneEventOrderingDisabled_JoinsTheC
     return ncclSuccess;
   });
 
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
     EXPECT_EQ(nullptr, rcclTakeAddonStopEvent(ac.c()));
     calls.push_back("launch");
     return ncclSuccess;
@@ -590,7 +593,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_NotCapturing_JoinsTheLaunchOr
     return ncclSuccess;
   });
 
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
     calls.push_back("launch");
     return ncclSuccess;
   }));
@@ -655,7 +659,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_CapturedWithStreamOrdering_Jo
     return ncclSuccess;
   });
 
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
     calls.push_back("launch");
     return ncclSuccess;
   }));
@@ -698,7 +703,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_CapturedWithoutStreamOrdering
     return ncclSuccess;
   });
 
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [] { return ncclSuccess; }));
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [] { return ncclSuccess; }));
 
   EXPECT_EQ((std::vector<std::string>{"addon<-Serial", "addon<-origin", "origin<-Scratch"}), waits);
   EXPECT_EQ(0, acquire.calls);
@@ -726,7 +732,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_LaunchFailed_StillReleasesThe
     return ncclSuccess;
   });
 
-  EXPECT_EQ(ncclInternalError, rcclAddonLaunch(ac.c(), kAddonStream, [] { return ncclInternalError; }));
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclInternalError, rcclAddonLaunch(info, [] { return ncclInternalError; }));
 
   EXPECT_EQ(1, acquire.calls);
   EXPECT_EQ(1, waitStream.calls);  // only the prologue's wait; a failed launch adds no order edge
@@ -755,7 +762,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_PrologueWaitFailed_SkipsLaunc
   });
 
   int launches = 0;
-  EXPECT_EQ(ncclInternalError, rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclInternalError, rcclAddonLaunch(info, [&] {
     ++launches;
     return ncclSuccess;
   }));
@@ -797,7 +805,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_EpilogueWaitFailed_StillRelea
   });
 
   int launches = 0;
-  EXPECT_NE(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_NE(ncclSuccess, rcclAddonLaunch(info, [&] {
     ++launches;
     return ncclSuccess;
   }));
@@ -823,7 +832,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrderUnset_LeavesTheLaunchOrderAlon
   ScopedHook waitStream(g_ncclStreamWaitStream, [](hipStream_t, hipStream_t, hipEvent_t) { return ncclInternalError; });
   ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipSuccess; });
 
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [] { return ncclSuccess; }));
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [] { return ncclSuccess; }));
 
   EXPECT_EQ(0, acquire.calls);
   EXPECT_EQ(0, release.calls);

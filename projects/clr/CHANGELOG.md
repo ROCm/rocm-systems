@@ -6,30 +6,26 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ### Added
 * New HIP APIs
-    - Graph Management: added graph and graph-node identifier queries.
-      * `hipGraphNodeGetLocalId` returns a node's graph-local ID.
-      * `hipGraphNodeGetToolsId` returns the node ID used by profiling tools.
-      * `hipGraphGetId` returns a graph ID.
-      * `hipGraphExecGetId` returns an executable graph ID.
-    - Memory Management: support for API parity with corresponding CUDA API.
-      * `hipMemcpyWithAttributesAsync` performs a single asynchronous 1D copy with the attributes
-        described by a `hipMemcpyAttributes` structure, without requiring the caller to build the
-        arrays that `hipMemcpyBatchAsync` takes.
-      * `hipMemcpy3DWithAttributesAsync` performs a single asynchronous 3D copy described by a
-        `hipMemcpy3DBatchOp` structure, without requiring the caller to build the operation list
-        that `hipMemcpy3DBatchAsync` takes.
-      * `hipArrayGetSparseProperties` returns the layout properties of a sparse HIP array in a
-        `hipArraySparseProperties` structure. Added for source compatibility: AMD devices do not
-        support sparse arrays, so it zeroes the structure and returns `hipErrorNotSupported`.
-      * `hipArrayGetPlane` returns a single format plane of a multiplanar HIP array. Added for
-        source compatibility: HIP does not implement multiplanar arrays, so no array has planes
-        and it validates its arguments and returns `hipErrorNotSupported`.
-      * `hipArrayGetMemoryRequirements` returns the size and alignment of the memory backing a HIP array.
-    - Execution affinity: support for API parity with corresponding CUDA API.
-      * `hipDeviceGetExecAffinitySupport` reports whether a device supports a given execution-affinity
-        type and the device's CU-masking granularity. `hipExecAffinityTypeCUCount` is always reported
-        as supported. Two HIP-specific extension types, `hipExtExecAffinityTypeGranularityCU` and
-        `hipExtExecAffinityTypeGranularityWGP`, report the granularity the applies to the CU mask.
+    - Graph Management: added graph and graph-node identifier query APIs.
+      * `hipGraphNodeGetLocalId` returns a graph-local identifier for a graph node.
+      * `hipGraphNodeGetToolsId` returns the node identifier used by profiling tools.
+      * `hipGraphGetId` returns a graph identifier.
+      * `hipGraphExecGetId` returns an executable graph identifier.
+      * `hipGraphNodeGetParams` returns a graph node's type and parameters through `hipGraphNodeParams`, for every node type that structure describes. Memcpy nodes that copy to or from a symbol, driver memcpy nodes and batch memory operation nodes return `hipErrorNotSupported`.
+    - Graph Management: added batch memcpy graph nodes, `hipGraphNodeTypeMemcpyBatch`, described by the new `hipMemcpyBatchNodeParams` structure in `hipGraphNodeParams::memcpyBatch`.
+      * The node is added, updated and replaced through `hipGraphAddNode`, `hipGraphNodeSetParams`, `hipGraphExecNodeSetParams` and `hipGraphExecUpdate`. An instantiated node only accepts new pointers and sizes, and a size of 0 disables a copy.
+      * Every copy must run on the device of the stream the graph is launched on, and host-to-host copies are rejected with `hipErrorNotSupported`.
+      * `hipGraphDebugDotFlagsMemcpyBatchNodeParams` adds the node's copies to `hipGraphDebugDotPrint` output.
+    - Memory Management: added APIs for CUDA API parity and source compatibility.
+      * `hipMemcpyWithAttributesAsync` performs a single asynchronous 1D copy using attributes specified in a `hipMemcpyAttributes` structure without requiring the operation arrays used by `hipMemcpyBatchAsync`.
+      * `hipMemcpy3DWithAttributesAsync` performs a single asynchronous 3D copy described by a `hipMemcpy3DBatchOp` structure without requiring the operation list used by `hipMemcpy3DBatchAsync`.
+      * `hipArrayGetMemoryRequirements` returns the size and alignment requirements for the memory backing a HIP array.
+      * HIP array API compatibility: added the following APIs for CUDA source compatibility. Sparse arrays and multiplanar arrays are not supported on AMD GPUs.
+        - `hipArrayGetSparseProperties` zeroes the output `hipArraySparseProperties` structure and returns `hipErrorNotSupported`.
+        - `hipArrayGetPlane` validates its arguments and returns `hipErrorNotSupported` for valid inputs.
+    - Execution affinity: support for execution-affinity queries and CUDA API parity.
+      * `hipDeviceGetExecAffinitySupport` reports whether a device supports a given execution-affinity type and returns the device's CU-masking granularity. `hipExecAffinityTypeCUCount` is always reported as supported. Two HIP-specific extension types, `hipExtExecAffinityTypeGranularityCU` and `hipExtExecAffinityTypeGranularityWGP`, report the granularity applied to CU mask.
+* `hipExtMemcpyBatchAsync` (beta) supports per-entry waits and signals: copy `i` can wait for a masked comparison on a 64-bit value before it starts and write, add or subtract a value after it completes. Entries the device can't run return `hipErrorNotSupported`.
 
 ### Resolved issues
 
@@ -46,6 +42,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ### Changed
 
+* `hipMemcpyBatchAsync` on a capturing stream is now recorded as a single `hipGraphNodeTypeMemcpyBatch` node. Previously the copies ran immediately and the capture did not record them.
 * After `hipFuncSetCacheConfig`, `preferredShmemCarveout` reads back `-1` for `hipFuncCachePreferNone` (was `0`) and `0` for `hipFuncCachePreferL1` (was `1`).
 * `hipCtxDestroy` returns `hipErrorInvalidContext` for a context the caller did not create with `hipCtxCreate` (was `hipSuccess`).
 * On gfx12 and later, pitched allocations use 128-byte alignment instead of 256, matching the hardware's linear pitch granularity. `hipMallocPitch`, `hipMemAllocPitch` and `hipMalloc3D` return a 128-byte-aligned pitch, and `hipDeviceProp_t::texturePitchAlignment` (OpenCL `CL_DEVICE_IMAGE_PITCH_ALIGNMENT`) reports 128. A 260-byte row now yields a 384-byte pitch rather than 512, so the allocation size changes with it. Earlier hardware is unchanged at 256 bytes. Applications that hard-coded the previous pitch, or derived a buffer size from it, will see different values.

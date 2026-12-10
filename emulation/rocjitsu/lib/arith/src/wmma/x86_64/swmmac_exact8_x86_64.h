@@ -80,18 +80,18 @@ inline void prepare_left(Input &in, const uint32_t *const *a, const uint32_t *co
 template <bool Bf8, int Wave> inline void prepare_right(Input &in, const uint32_t *const *b) {
   for (int slice = 0; slice < Slices; ++slice) {
     int col = slice * Columns;
-    Vec largest = constant<Vec>(0);
+    SpecialBytes seen = no_special();
     for (int k = 0; k < 32; k += 4) {
       auto field = swmmac_b_field<8, Wave>(col, k);
       Vec words = load<Vec>(b[field.reg] + field.lane);
       Factor batch[4];
-      decode_word4<Bf8>(words, batch, largest);
+      decode_word4<Bf8>(words, batch, seen);
       RJ_ARITH_UNROLL(4)
       for (int i = 0; i < 4; ++i) {
         in.b[slice][k + i] = batch[i];
       }
     }
-    in.special_b[slice] = special_mask_from_largest16<Bf8>(largest);
+    in.special_b[slice] = special_mask<Bf8>(seen);
   }
 }
 

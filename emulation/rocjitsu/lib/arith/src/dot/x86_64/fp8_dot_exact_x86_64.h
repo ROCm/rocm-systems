@@ -19,10 +19,10 @@ template <bool Bf8A, bool Bf8B>
 void fp8_dot4_exact(uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d, const uint32_t *a,
                     const uint32_t *b, const uint32_t *c) {
   for (int lane = 0; lane < 32; lane += Columns) {
-    Vec largest_a = constant<Vec>(0), largest_b = constant<Vec>(0);
+    SpecialBytes seen_a = no_special(), seen_b = no_special();
     Factor left[4], right[4];
-    decode_word4<Bf8A>(load<Vec>(a + lane), left, largest_a);
-    decode_word4<Bf8B>(load<Vec>(b + lane), right, largest_b);
+    decode_word4<Bf8A>(load<Vec>(a + lane), left, seen_a);
+    decode_word4<Bf8B>(load<Vec>(b + lane), right, seen_b);
 
     Vec products[4], grids[4];
     RJ_ARITH_UNROLL(4)
@@ -42,8 +42,7 @@ void fp8_dot4_exact(uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d,
     Vec result = round_groups(groups, acc);
 
     // Only columns holding a NaN or infinity factor need the exception order.
-    if (special_mask_from_largest16<Bf8A>(largest_a) | special_mask_from_largest16<Bf8B>(largest_b))
-        [[unlikely]] {
+    if (special_mask<Bf8A>(seen_a) | special_mask<Bf8B>(seen_b)) [[unlikely]] {
       Exceptions seen{constant<Vec>(0), constant<Vec>(0), constant<Vec>(0)};
       for (int i = 0; i < 4; ++i) {
         classify(seen, left[i].units, right[i].units);

@@ -126,10 +126,14 @@ void check(Call call) {
         auto actual = input, expected = input;
         int error = invoke(flags, exec_mask, 0, actual.v + destination, actual.v, actual.v + 32,
                            actual.v + 48);
-        bool exact = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                     semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
-        bool rejected = Gfx1250 && exact;
-        ASSERT_EQ(error, rejected ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
+        bool exact = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                     semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        bool status_rejected =
+            !Gfx1250 && Src != 2 && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        bool rejected = (Gfx1250 && exact) || status_rejected;
+        ASSERT_EQ(error, Gfx1250 && exact  ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                         : status_rejected ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                                           : RJ_ARITH_SUCCESS);
         if (!rejected) {
           for (int lane = 0; lane < Lanes; ++lane) {
             int exponent = (input.v[48][lane] >> 23) & 255;

@@ -16,13 +16,17 @@
 #include <gtest/gtest.h>
 #include <gtest/gtest-spi.h>
 
+#include <fcntl.h>
 #include <sched.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <map>
 #include <memory>
 #include <new>
 #include <string>
@@ -45,6 +49,7 @@
 #include "fakes/nccl_device_core_fakes.h"
 #include "fakes/nccl_fakes.h"
 #include "fakes/os_fakes.h"
+#include "fakes/rccl_mseg_fakes.h"
 #include "fakes/topo_stubs.h"
 
 // Link seam for src/nccl_device/gin_barrier.cc, which ncclGinDevCommSetup calls to
@@ -138,7 +143,7 @@ void ResetGinHostGlobals() {
 
 }  // namespace
 
-// The one external with no owning fakes file: NCCL_PARAM(GinType) in
+// An external with no owning fakes file (rcclGinProxySetMultiSeg below is another): NCCL_PARAM(GinType) in
 // src/transport/net_ib/gin.cc, whose only fakes file today (transport_net_ib_fakes.cc)
 // is named for a different TU in that directory. The production declaration IS visible
 // -- gin/gin_host.h:63, included above -- so a signature change upstream makes this
@@ -146,6 +151,11 @@ void ResetGinHostGlobals() {
 // the same guarantee ASSERT_HOOK_MATCHES_PROD gives the std::function seams in fakes/,
 // which is why it does not need one.
 int64_t ncclParamGinType() { return g_paramGinType; }
+
+// src/gin/gin_anvil_reach.cc has its own binary (rccl-UnitTestsMicroGinAnvilReach). gin_host.cc's
+// splitShare check reads it, and GinHostSplitShareTest (gin-host-finalize-test.cc) covers that
+// check, so no rank opts in here.
+bool ginAnvilUseFabricMem(struct ncclComm*) { return false; }
 
 // The os_fakes.cc affinity seams (src/os/linux.cc) do double duty here.
 // ncclOsCpuCount is the first thing every progress thread calls and the progress
@@ -157,6 +167,10 @@ int64_t ncclParamGinType() { return g_paramGinType; }
 #include "fakes/param_redirect.h"
 
 #include GIN_HOST_CC_PATH
+
+// The rcclGinProxySetMultiSeg link seam (src/gin/gin_host_proxy.cc): the flag set on each coll comm.
+static std::map<void*, bool> g_rcclGinProxyMultiSeg;
+void rcclGinProxySetMultiSeg(void* collComm, bool multiSeg) { g_rcclGinProxyMultiSeg[collComm] = multiSeg; }
 
 // The ncclGinBarrierSizeRequirement link seam (defined below, after gin_host.cc).
 ncclResult_t ncclGinBarrierSizeRequirement(struct ncclComm*, struct ncclGinBackendState const* backend,
@@ -203,6 +217,12 @@ struct RegMrCall {
   size_t size;
   int memType;
   uint64_t mrFlags;
+};
+
+struct RegMrDmaBufCall {
+  void* collComm;
+  uint64_t offset;
+  int fd;
 };
 
 struct FakeGin {
@@ -252,11 +272,14 @@ struct FakeGin {
   std::vector<ncclGinConfig_t> createdConfigs;
   // Each config's peerArray, copied: production frees it once setup returns.
   std::vector<std::vector<int>> createdPeerArrays;
+  // The multi-segment RMA flag set on each createContext's coll comm.
+  std::vector<bool> createdMultiSeg;
   // The abortFlag of every connect, in call order.
   std::vector<volatile uint32_t*> connectAbortFlags;
   BadContext badContext = BadContext::None;
 
   std::vector<RegMrCall> regMrCalls;
+  std::vector<RegMrDmaBufCall> regMrDmaBufCalls;  // also counted in regMrCalls
   std::vector<std::pair<void*, void*>> deregMrCalls;  // (collComm, mhandle)
   bool regMrSymReturnsNullWindow = false;
   // Call number (1-based) whose queryLastError reports an error. 0: none.
@@ -385,6 +408,13 @@ struct FakeGin {
     return ncclSuccess;
   }
 
+  // Records the fd and offset, then registers like regMrSym so the handles stay distinct per call.
+  ncclResult_t regMrSymDmaBuf(void* collComm, void* address, size_t size, int memType, uint64_t offset, int fd,
+                              uint64_t mrFlags, void** mhandle, void** ginHandle) {
+    regMrDmaBufCalls.push_back(RegMrDmaBufCall{collComm, offset, fd});
+    return regMrSym(collComm, address, size, memType, mrFlags, mhandle, ginHandle);
+  }
+
   ncclResult_t deregMrSym(void* collComm, void* mhandle) {
     deregMrCalls.emplace_back(collComm, mhandle);
     return failDeregMrSym.at(static_cast<int>(deregMrCalls.size()));
@@ -455,7 +485,10 @@ struct FakeGin {
   }
   static ncclResult_t CreateContext(void* collComm, ncclGinConfig_t* config, void** ginCtx,
                                     ncclNetDeviceHandle_t** devHandle) {
-    return fakeFrom(collComm, FakeHandle::Role::CollComm)->createContext(config, ginCtx, devHandle);
+    FakeGin* fake = fakeFrom(collComm, FakeHandle::Role::CollComm);
+    auto flag = g_rcclGinProxyMultiSeg.find(collComm);
+    fake->createdMultiSeg.push_back(flag != g_rcclGinProxyMultiSeg.end() && flag->second);
+    return fake->createContext(config, ginCtx, devHandle);
   }
   static ncclResult_t DestroyContext(void* ginCtx) {
     return fakeFrom(ginCtx, FakeHandle::Role::GinCtx)->destroyContext(ginCtx);
@@ -464,6 +497,11 @@ struct FakeGin {
                                void** mhandle, void** ginHandle) {
     return fakeFrom(collComm, FakeHandle::Role::CollComm)
         ->regMrSym(collComm, address, size, memType, mrFlags, mhandle, ginHandle);
+  }
+  static ncclResult_t RegMrSymDmaBuf(void* collComm, void* address, size_t size, int memType, uint64_t offset,
+                                     int fd, uint64_t mrFlags, void** mhandle, void** ginHandle) {
+    return fakeFrom(collComm, FakeHandle::Role::CollComm)
+        ->regMrSymDmaBuf(collComm, address, size, memType, offset, fd, mrFlags, mhandle, ginHandle);
   }
   static ncclResult_t DeregMrSym(void* collComm, void* mhandle) {
     return fakeFrom(collComm, FakeHandle::Role::CollComm)->deregMrSym(collComm, mhandle);
@@ -525,6 +563,7 @@ class GinHostFixture : public ::testing::Test {
 
     comm_ = std::make_unique<ncclComm>();
     sr_ = std::make_unique<ncclSharedResources>();
+    sr_->owner = comm_.get();
     comm_->sharedRes = sr_.get();
     comm_->nRanks = 1;
     comm_->rank = 0;
@@ -1639,6 +1678,35 @@ TEST_F(GinHostDevCommSetupMicrotest, DevCommSetup_ExclusiveContextsRequestedTwic
   EXPECT_EQ(ncclSuccess, ncclGinDevCommFree(comm(), &first));
 }
 
+// The GIN proxy keeps the RMA flag on each coll comm, so each setup sets its own comm's flag on every coll comm
+// before creating that coll comm's context.
+TEST_F(GinHostDevCommSetupMicrotest, DevCommSetup_SetsTheCommRmaFlagBeforeEachContext) {
+  gin()->backends[0].ginCommCount = 2;
+  gin()->backends[0].ginComms[1] = fake_.collCommHandle(1);
+  auto reqs = proxyReqs();
+  reqs.ginContextCount = 2;
+  for (bool multiSeg : {true, false, true}) {
+    SCOPED_TRACE(multiSeg);
+    fake_.createdMultiSeg.clear();
+    g_rcclGinProxyMultiSeg = {{fake_.collCommHandle(0), !multiSeg}, {fake_.collCommHandle(1), !multiSeg}};
+    comm_->rcclMultiSegRma = multiSeg;
+    ASSERT_EQ(ncclSuccess, setupAndFree(reqs, NCCL_VERSION_CODE));
+    EXPECT_EQ(std::vector<bool>(2, multiSeg), fake_.createdMultiSeg);
+  }
+  g_rcclGinProxyMultiSeg.clear();
+}
+
+// Only the proxy backend's coll comms carry the flag; another backend's coll comm is not one.
+TEST_F(GinHostDevCommSetupMicrotest, DevCommSetup_NonProxyBackend_DoesNotSetTheRmaFlag) {
+  gin()->backends[0].ginType = NCCL_GIN_TYPE_GDAKI;
+  auto reqs = proxyReqs();
+  reqs.ginType = NCCL_GIN_TYPE_GDAKI;
+  comm_->rcclMultiSegRma = true;
+  g_rcclGinProxyMultiSeg.clear();
+  ASSERT_EQ(ncclSuccess, setupAndFree(reqs, NCCL_VERSION_CODE));
+  EXPECT_TRUE(g_rcclGinProxyMultiSeg.empty());
+}
+
 // The traffic class in the requirements is what the plugin is configured with.
 TEST_F(GinHostDevCommSetupMicrotest, DevCommSetup_TrafficClassInTheRequirements_PassesItToThePlugin) {
   comm_->config.trafficClass = 7;
@@ -2084,6 +2152,33 @@ class GinHostRegisterMicrotest : public GinHostFixture {
     configureBackend(0, 2);
   }
 
+  void TearDown() override {
+    g_hostSegmentFdLookup = [](uintptr_t, size_t, uint64_t*) { return -1; };
+    for (int& fd : ownerPipe_) {
+      if (fd >= 0) close(fd);
+      fd = -1;
+    }
+    GinHostFixture::TearDown();
+  }
+
+  // Publishes an owner fd for buffer_, as the dev runtime does for a host segment. Like the real lookup, each
+  // call hands out a dup that the caller owns; lookedUpFds_ records them.
+  void publishOwnerFd(uint64_t offset) {
+    ASSERT_EQ(0, pipe(ownerPipe_));
+    g_hostSegmentFdLookup = [this, offset](uintptr_t addr, size_t len, uint64_t* off) {
+      if (addr != reinterpret_cast<uintptr_t>(buffer_) || len != sizeof(buffer_)) return -1;
+      *off = offset;
+      int fd = dup(ownerPipe_[0]);
+      lookedUpFds_.push_back(fd);
+      return fd;
+    };
+  }
+
+  static bool fdIsOpen(int fd) { return fcntl(fd, F_GETFD) != -1; }
+
+  int ownerPipe_[2] = {-1, -1};
+  std::vector<int> lookedUpFds_;
+
   // One backend with `ginCommCount` connections, each with its own collComm so a
   // test can tell which connection a registration landed on.
   void configureBackend(int backendIdx, int ginCommCount) {
@@ -2110,6 +2205,14 @@ class GinHostRegisterMicrotest : public GinHostFixture {
   }
 
   ncclResult_t deregisterWindow() { return ncclGinDeregister(comm(), hostWins_, winGenerations_); }
+
+  // One GIN window over several physical segments, with DMA-BUF on every connection.
+  ncclResult_t registerMultiSegWindow() {
+    auto& backend = gin()->backends[0];
+    for (int i = 0; i < backend.ginCommCount; i++) backend.ginProps[i].ptrSupport |= NCCL_PTR_DMABUF;
+    return rcclGinRegisterMultiSeg(comm(), buffer_, sizeof(buffer_), hostWins_, devWins_, winGenerations_,
+                                   /*winFlags=*/0, NCCL_PTR_CUDA);
+  }
 };
 
 // Every connection of every active backend gets its own registration, and the
@@ -2171,6 +2274,103 @@ TEST_F(GinHostRegisterMicrotest, Register_MultiSegmentWithDmabufEverywhere_Regis
 
   EXPECT_EQ(ncclSuccess, registerWindow(/*winFlags=*/0, /*multiSegment=*/true));
   EXPECT_EQ(2u, fake_.regMrCalls.size());
+}
+
+// An owner fd that is published but cannot be duplicated fails the registration with a clear error, instead of
+// taking the plain path, which cannot register an imported host handle.
+TEST_F(GinHostRegisterMicrotest, Register_OwnerFdDupFails_ReturnsSystemErrorWithoutRegistering) {
+  vtable_.regMrSymDmaBuf = &FakeGin::RegMrSymDmaBuf;
+  g_hostSegmentFdLookup = [](uintptr_t, size_t, uint64_t*) { return RCCL_HOST_SEGMENT_FD_DUP_FAILED; };
+
+  EXPECT_EQ(ncclSystemError, registerWindow(/*winFlags=*/0, /*multiSegment=*/false, NCCL_PTR_HOST));
+  EXPECT_TRUE(fake_.regMrCalls.empty());
+  EXPECT_TRUE(fake_.regMrDmaBufCalls.empty());
+}
+
+// A published owner fd goes to regMrSymDmaBuf on every connection, at its offset.
+TEST_F(GinHostRegisterMicrotest, Register_OwnerFdPublished_RegistersEveryConnectionThroughRegMrSymDmaBuf) {
+  vtable_.regMrSymDmaBuf = &FakeGin::RegMrSymDmaBuf;
+  publishOwnerFd(/*offset=*/4096);
+
+  ASSERT_EQ(ncclSuccess, registerWindow(/*winFlags=*/0, /*multiSegment=*/false, NCCL_PTR_HOST));
+  ASSERT_EQ(1u, lookedUpFds_.size());
+  ASSERT_GE(lookedUpFds_[0], 0);
+  ASSERT_EQ(2u, fake_.regMrDmaBufCalls.size());
+  for (int i = 0; i < 2; i++) {
+    EXPECT_EQ(collCommFor(0, i), fake_.regMrDmaBufCalls[i].collComm);
+    EXPECT_EQ(lookedUpFds_[0], fake_.regMrDmaBufCalls[i].fd);
+    EXPECT_EQ(4096u, fake_.regMrDmaBufCalls[i].offset);
+    EXPECT_EQ(NCCL_PTR_HOST, fake_.regMrCalls[i].memType);
+    EXPECT_NE(nullptr, hostWins_[i]);
+  }
+  EXPECT_FALSE(fdIsOpen(lookedUpFds_[0])) << "the looked-up dup is closed once every connection registered";
+}
+
+// The looked-up dup is closed on the failure paths too: a missing window and a multi-segment window without
+// DMA-BUF everywhere.
+TEST_F(GinHostRegisterMicrotest, Register_OwnerFdPublished_ClosesTheLookedUpFdWhenRegistrationFails) {
+  vtable_.regMrSymDmaBuf = &FakeGin::RegMrSymDmaBuf;
+  publishOwnerFd(/*offset=*/0);
+
+  fake_.regMrSymReturnsNullWindow = true;
+  EXPECT_EQ(ncclSystemError, registerWindow(/*winFlags=*/0, /*multiSegment=*/false, NCCL_PTR_HOST));
+  fake_.regMrSymReturnsNullWindow = false;
+  EXPECT_EQ(ncclInvalidArgument, registerWindow(/*winFlags=*/0, /*multiSegment=*/true, NCCL_PTR_HOST));
+
+  ASSERT_EQ(2u, lookedUpFds_.size());
+  for (int fd : lookedUpFds_) {
+    ASSERT_GE(fd, 0);
+    EXPECT_FALSE(fdIsOpen(fd));
+  }
+}
+
+// Without a published fd, or without the DMA-BUF entry point, registration stays on regMrSym.
+TEST_F(GinHostRegisterMicrotest, Register_NoOwnerFdOrNoDmaBufEntryPoint_RegistersThroughRegMrSym) {
+  vtable_.regMrSymDmaBuf = &FakeGin::RegMrSymDmaBuf;
+  ASSERT_EQ(ncclSuccess, registerWindow());
+  EXPECT_EQ(2u, fake_.regMrCalls.size());
+  EXPECT_TRUE(fake_.regMrDmaBufCalls.empty());
+  ASSERT_EQ(ncclSuccess, deregisterWindow());
+
+  vtable_.regMrSymDmaBuf = nullptr;
+  publishOwnerFd(/*offset=*/0);
+  ASSERT_EQ(ncclSuccess, registerWindow(/*winFlags=*/0, /*multiSegment=*/false, NCCL_PTR_HOST));
+  EXPECT_EQ(4u, fake_.regMrCalls.size());
+  EXPECT_TRUE(fake_.regMrDmaBufCalls.empty());
+  ASSERT_EQ(1u, lookedUpFds_.size());
+  EXPECT_FALSE(fdIsOpen(lookedUpFds_[0]));
+}
+
+// With comm->rcclMultiSegRma a GIN proxy gets fd -1 (offset 0, the export flags) on every
+// connection, so its per-segment RMA backend walks the segments instead of one whole-range export.
+TEST_F(GinHostRegisterMicrotest, RegisterMultiSeg_FlagOnProxyBackend_PassesFdMinusOneOnEveryConnection) {
+  vtable_.regMrSymDmaBuf = &FakeGin::RegMrSymDmaBuf;
+  comm()->rcclMultiSegRma = true;
+
+  ASSERT_EQ(ncclSuccess, registerMultiSegWindow());
+  ASSERT_EQ(2u, fake_.regMrDmaBufCalls.size());
+  for (int i = 0; i < 2; i++) {
+    EXPECT_EQ(collCommFor(0, i), fake_.regMrDmaBufCalls[i].collComm);
+    EXPECT_EQ(-1, fake_.regMrDmaBufCalls[i].fd);
+    EXPECT_EQ(0u, fake_.regMrDmaBufCalls[i].offset);
+    EXPECT_EQ(NCCL_PTR_CUDA, fake_.regMrCalls[i].memType);
+    EXPECT_NE(nullptr, hostWins_[i]);
+  }
+}
+
+// Flag off, or a backend that is not the GIN proxy, keeps the plain registration.
+TEST_F(GinHostRegisterMicrotest, RegisterMultiSeg_FlagOffOrNonProxyBackend_RegistersThroughRegMrSym) {
+  vtable_.regMrSymDmaBuf = &FakeGin::RegMrSymDmaBuf;
+  ASSERT_EQ(ncclSuccess, registerMultiSegWindow());
+  EXPECT_EQ(2u, fake_.regMrCalls.size());
+  EXPECT_TRUE(fake_.regMrDmaBufCalls.empty());
+  ASSERT_EQ(ncclSuccess, deregisterWindow());
+
+  comm()->rcclMultiSegRma = true;
+  gin()->backends[0].ginType = NCCL_GIN_TYPE_ANVIL_SDMA;
+  ASSERT_EQ(ncclSuccess, registerMultiSegWindow());
+  EXPECT_EQ(4u, fake_.regMrCalls.size());
+  EXPECT_TRUE(fake_.regMrDmaBufCalls.empty());
 }
 
 // A plugin that reports success but hands back no window is treated as a

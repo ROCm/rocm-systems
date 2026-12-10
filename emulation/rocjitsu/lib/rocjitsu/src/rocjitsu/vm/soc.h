@@ -7,13 +7,14 @@
 #pragma once
 
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/stats/statistics.h"
 #include "rocjitsu/vm/amdgpu/cpu_dispatch_pool.h"
+#include "rocjitsu/vm/amdgpu/cu/gws_device.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
 #include "rocjitsu/vm/amdgpu/gpu_queue_registry.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
-#include "rocjitsu/vm/amdgpu/gws_device.h"
 #include "rocjitsu/vm/amdgpu/hbm_controller.h"
 #include "rocjitsu/vm/amdgpu/iod.h"
 #include "rocjitsu/vm/amdgpu/mes_engine.h"
@@ -30,12 +31,15 @@
 #include <atomic>
 #include <cassert>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace rocjitsu {
+
+class ExecutionStatistics;
 
 namespace test {
 class SoCTestAccess;
@@ -91,6 +95,15 @@ public:
   const simdojo::CompositeComponent &component_root() const { return *component_root_; }
 
   uint32_t gpu_id() const { return gpu_id_; }
+  /// @brief Bind or clear statistics while producers and plugin callbacks are stopped.
+  /// @details Existing wave-local plugin state must no longer be in use.
+  void set_statistics(StatisticsSessionHandle session, uint32_t gpu_index);
+  const StatisticsSessionHandle &statistics() const { return statistics_; }
+  uint32_t statistics_gpu_index() const { return statistics_gpu_index_; }
+
+  /// @brief Preserve incomplete statistics before outstanding work is cancelled.
+  void mark_statistics_incomplete_if_pending(std::optional<uint32_t> process_id = std::nullopt,
+                                             std::optional<uint32_t> queue_id = std::nullopt);
 
   /// @brief Attach an XCD during topology construction, before its CUs can execute.
   /// @details A null pointer returns failure without changes. Failure diagnostics
@@ -312,6 +325,19 @@ public:
   void set_dispatch_threads(uint32_t threads);
   /// @returns The effective functional dispatch width after mode and CU-capacity clamps.
   uint32_t dispatch_threads() const { return dispatch_threads_; }
+  /// @brief The widest dispatch a single command processor can use.
+  ///
+  /// @details A submission runs one command processor's compute units, so this
+  /// is the most threads the pool can employ while submissions never overlap,
+  /// as when one engine partition runs every command processor in turn.
+  /// @returns The largest compute-unit count of any XCD, and at least one.
+  uint32_t max_cp_dispatch_width() const;
+  /// @brief Bound the dispatch width whatever is requested, now or later.
+  ///
+  /// @details Set before the width is requested, it keeps a pool wider than
+  /// @p ceiling from ever being built. A pool already wider is rebuilt.
+  /// @param[in] ceiling The most threads the pool may employ; at least one.
+  void limit_dispatch_threads(uint32_t ceiling);
 
   const std::vector<amdgpu::ComputeUnitCore *> &all_cus();
 
@@ -352,10 +378,15 @@ private:
   std::unique_ptr<amdgpu::HbmController> hbm_standalone_; ///< Used when num_iods == 0.
   std::unique_ptr<amdgpu::CpuDispatchPool> dispatch_pool_;
   uint32_t requested_dispatch_threads_ = 1;
+  uint32_t dispatch_thread_limit_ = std::numeric_limits<uint32_t>::max();
   uint32_t dispatch_threads_ = 1;
   std::shared_ptr<ExecutionPluginGroup> plugin_group_;
   std::vector<amdgpu::ComputeUnitCore *> all_cus_cache_;
   bool vm_resources_released_ = false;
+  StatisticsSessionHandle statistics_;
+  uint32_t statistics_gpu_index_ = 0;
+  // Owned by plugin_group_; finalized before VM statistics export on every GPU.
+  ExecutionStatistics *execution_statistics_ = nullptr;
 };
 
 } // namespace rocjitsu

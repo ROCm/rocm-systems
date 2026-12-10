@@ -15,14 +15,16 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
+#include <bit>
 #include <cassert>
 #include <cstdint>
 #include <optional>
+#include <span>
 
 namespace rocjitsu {
 namespace amdgpu {
@@ -90,6 +92,55 @@ inline uint64_t capture_flat_private_address(Wavefront &wf, VectorMemState &d, u
     add_private_scratch_lanes(d, wf.wf_size(), uint64_t{1} << lane);
   }
   return translated.value;
+}
+
+/// GFX11/GFX12 use a VGPR pair or unsigned offsets from a scalar base.
+/// Generic FLAT selects its segment before applying the instruction offset.
+template <bool Generic>
+inline void capture_vector_addresses(Wavefront &wf, VectorMemState &d,
+                                     const RegisterAccess::VgprReadRegion &region,
+                                     uint64_t scalar_base, int32_t offset, uint64_t lanes) {
+  const auto lo = region.lanes(0).value();
+  const auto hi = region.reg_count() == 1 ? std::span<const uint32_t>{} : region.lanes(1).value();
+  const uint32_t private_hi = wf.private_aperture_base() >> 32;
+  uint32_t may_be_private = 0;
+  const auto store = [&](unsigned lane) {
+    uint64_t address = lo[lane];
+    if (hi.empty()) {
+      address += scalar_base;
+    } else {
+      address |= uint64_t{hi[lane]} << 32;
+    }
+    if constexpr (Generic) {
+      may_be_private |= (address >> 32) == private_hi;
+    }
+    d.per_lane_addr[lane] = address + offset;
+  };
+  // Transpose can request just the lower 32 addresses of a full wave64.
+  if (lanes == UINT32_MAX || lanes == UINT64_MAX) {
+    const unsigned count = lanes == UINT32_MAX ? 32 : 64;
+    for (unsigned lane = 0; lane < count; ++lane) {
+      store(lane);
+    }
+  } else {
+    for (uint64_t pending = lanes; pending; pending &= pending - 1) {
+      store(std::countr_zero(pending));
+    }
+  }
+  if constexpr (Generic) {
+    // An interleaved 64-bit pointer is private only when its high word
+    // matches the nonzero aperture tag. Keep other layouts on the translator.
+    if (!wf.flat_pointer32() &&
+        flat_private_layout(wf.cu().arch()) == FlatPrivateLayout::Interleaved &&
+        (!private_hi || !may_be_private)) {
+      return;
+    }
+    for (uint64_t pending = lanes; pending; pending &= pending - 1) {
+      const auto lane = std::countr_zero(pending);
+      auto &address = d.per_lane_addr[lane];
+      address = capture_flat_private_address(wf, d, address - offset, lane, offset);
+    }
+  }
 }
 
 /// @brief Compute per-lane addresses for FLAT/GLOBAL/SCRATCH encoding.

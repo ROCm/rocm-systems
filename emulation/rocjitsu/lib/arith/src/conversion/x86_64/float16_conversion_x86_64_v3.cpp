@@ -126,13 +126,15 @@ void float16_conversion_x86_64_v3(Float16Format format, Float16Conversion op, ui
                                   const uint32_t *b, const uint32_t *c, bool gfx950) {
   bool saturate = flags & RJ_ARITH_FP16_OVFL;
   bool flush_in = flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
-  const auto output = sdwa_output_policy(flags, uint32_t(rdna3_output_modifiers(flags, mode)));
+  const uint32_t effective_mode = uint32_t(rdna3_output_modifiers(flags, mode));
+  const auto output = sdwa_output_policy(flags, effective_mode);
+  const bool legacy_sdwa_widen = (mode & RJ_ARITH_CVT_SDWA) && !gfx950;
   using V = conversion_simd::Lanes<32>;
   for (int lane = 0; lane < 32; lane += 8) {
     auto av = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane));
     __m256i value;
     if (op == Float16Conversion::Widen) {
-      if (mode & RJ_ARITH_CVT_SDWA) {
+      if (legacy_sdwa_widen) {
         value = mode & RJ_ARITH_ALU_HIGH_A
                     ? _mm256_and_si256(av, _mm256_set1_epi32(int(0xffff0000U)))
                     : _mm256_slli_epi32(av, 16);

@@ -7,12 +7,12 @@
 
 #include "compute_unit_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 
 #include <gtest/gtest.h>
 
@@ -146,6 +146,20 @@ TEST_F(ClockedIssueCycleTest, WaitingWavesProgressWithNothingSelected) {
   EXPECT_EQ(waves[0]->state(), WfState::RUNNING);
   EXPECT_EQ(waves[0]->pc, kProgram);
   EXPECT_TRUE(waves[1]->is_halted());
+}
+
+TEST_F(ClockedIssueCycleTest, WaitsProgressAfterChangingWaitKindAndReusingSlot) {
+  waves[0]->set_state(WfState::WAITCNT);
+  waves[1]->set_state(WfState::WAITCNT);
+  waves[0]->set_state(WfState::ENDING);
+  waves[0]->halt();
+  ASSERT_EQ(cu->dispatch_wf(/*wg_id=*/2, kProgram, kSgprs, kVgprs), waves[0]);
+  EXPECT_EQ(cu->run_issue_cycle(0), 0u);
+  EXPECT_EQ(waves[1]->state(), WfState::RUNNING);
+
+  waves[0]->set_state(WfState::WAITCNT);
+  EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
+  EXPECT_EQ(waves[0]->pc, kProgram + 4);
 }
 
 TEST_F(ClockedIssueCycleTest, RetriedFetchDoesNotIssue) {

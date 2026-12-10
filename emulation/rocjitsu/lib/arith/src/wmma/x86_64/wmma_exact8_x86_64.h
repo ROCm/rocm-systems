@@ -18,19 +18,19 @@ constexpr int Slices = 16 / Columns;
 template <bool Bf8>
 inline uint32_t decode_stage(Factor *factors, const uint32_t *const *operand, int stage,
                              int slice) {
-  Vec largest = constant<Vec>(0);
+  SpecialBytes seen = no_special();
   RJ_ARITH_UNROLL(2)
   for (int k = 0; k < 8; k += 4) {
     int reg = wmma_gfx12_packed_local(8 * stage + k) / 4;
     Vec words = load<Vec>(operand[reg] + 16 * stage + slice * Columns);
     Factor batch[4];
-    decode_word4<Bf8>(words, batch, largest);
+    decode_word4<Bf8>(words, batch, seen);
     RJ_ARITH_UNROLL(4)
     for (int i = 0; i < 4; ++i) {
       factors[k + i] = batch[i];
     }
   }
-  return special_mask_from_largest16<Bf8>(largest);
+  return special_mask<Bf8>(seen);
 }
 
 // Fixed dense K lets each row broadcast its A lane straight from the decoded
