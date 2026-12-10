@@ -2003,7 +2003,7 @@ TEST(FieldlessOperandDecodeTest, SaveexecExposesInertExecAndSccOperands) {
     // VGPR/SIMD behavior from its operand type by accident. The capability
     // flags applied at construction (apply_fieldless_caps) drive this.
     EXPECT_FALSE(op->is_vgpr());
-    EXPECT_FALSE(op->simd_capable());
+    EXPECT_FALSE(op->supports_bulk_access());
     EXPECT_FALSE(op->reads_value());
     EXPECT_FALSE(op->is_writable());
   };
@@ -2027,7 +2027,7 @@ TEST(FieldlessOperandDecodeTest, SaveexecExposesInertExecAndSccOperands) {
 // A fieldless operand must not retain register/SIMD behavior from its operand
 // type by accident. Placeholder/metadata operands (the image `vaddr`, generated
 // as OPR_VGPR with canonical value 0) must be inert across every register/SIMD
-// API -- is_vgpr()/simd_capable()/to_register_ref(), the read/write accessors,
+// API -- is_vgpr()/supports_bulk_access()/to_register_ref(), the read/write accessors,
 // and the SIMD chunk paths -- while value-bearing fieldless operands stay live.
 TEST(FieldlessOperandDecodeTest, PlaceholderVaddrInertButSimm32StaysValueBearing) {
   ScopedIsaExecutionBackend execution_backend_scope{&rdna4::execution_backend()};
@@ -2036,7 +2036,7 @@ TEST(FieldlessOperandDecodeTest, PlaceholderVaddrInertButSimm32StaysValueBearing
   // and is a normal readable/writable operand.
   rdna4::Operand v0(128, rdna4::OperandType::OPR_VGPR, 0);
   EXPECT_TRUE(v0.is_vgpr());
-  EXPECT_TRUE(v0.simd_capable());
+  EXPECT_TRUE(v0.supports_bulk_access());
   EXPECT_TRUE(v0.to_register_ref().has_value());
   EXPECT_TRUE(v0.reads_value());
   EXPECT_TRUE(v0.is_writable());
@@ -2048,7 +2048,7 @@ TEST(FieldlessOperandDecodeTest, PlaceholderVaddrInertButSimm32StaysValueBearing
   vaddr.apply_fieldless_caps(/*reads_value=*/false, /*writable=*/false, /*is_vgpr=*/false);
   EXPECT_TRUE(vaddr.is_fieldless());
   EXPECT_FALSE(vaddr.is_vgpr());
-  EXPECT_FALSE(vaddr.simd_capable());
+  EXPECT_FALSE(vaddr.supports_bulk_access());
   EXPECT_FALSE(vaddr.to_register_ref().has_value());
   EXPECT_FALSE(vaddr.reads_value());
   EXPECT_FALSE(vaddr.is_writable());
@@ -2062,7 +2062,7 @@ TEST(FieldlessOperandDecodeTest, PlaceholderVaddrInertButSimm32StaysValueBearing
   simm.apply_fieldless_caps(/*reads_value=*/true, /*writable=*/false, /*is_vgpr=*/false);
   EXPECT_TRUE(simm.is_fieldless());
   EXPECT_FALSE(simm.is_vgpr());
-  EXPECT_TRUE(simm.simd_capable());
+  EXPECT_TRUE(simm.supports_bulk_access());
   EXPECT_FALSE(simm.to_register_ref().has_value());
   EXPECT_TRUE(simm.reads_value());
   EXPECT_FALSE(simm.is_writable());
@@ -2477,6 +2477,39 @@ TEST(Rdna4LiteralOperandTest, SignedI64SignExtendsWithoutClaimingLiteral64Encodi
     EXPECT_FALSE(scalar_src0->literal64_value().has_value());
     EXPECT_EQ(regs.read_scalar64(*scalar_src0), signed_value);
   }
+}
+
+TEST(Rdna4DecodeTest, SharedScalarOperandsKeepOpcodeAndInstanceIdentity) {
+  rdna4::Sop2InstLiteralMachineInst raw{};
+  raw.sdst = 3;
+  raw.ssrc0 = 255;
+  raw.ssrc1 = 4;
+  raw.simm32 = 42;
+  const auto *inst = reinterpret_cast<const rdna4::MachineInst *>(&raw);
+
+  ScopedIsaExecutionBackend model_scope{nullptr};
+  rdna4::SAddCoU32Sop2 model(inst);
+  EXPECT_EQ(model.execute, nullptr);
+
+  const auto &backend = rdna4::execution_backend();
+  ScopedIsaExecutionBackend exec_scope{&backend};
+  rdna4::SAddCoU32Sop2 add(inst);
+  raw.simm32 = 43;
+  rdna4::SSubCoU32Sop2 sub(inst);
+  EXPECT_EQ(add.mnemonic(), "s_add_co_u32");
+  EXPECT_EQ(sub.mnemonic(), "s_sub_co_u32");
+  EXPECT_EQ(add.amdgpu_operation(), amdgpu::Operation::S_ADD_CO_U32);
+  EXPECT_EQ(sub.amdgpu_operation(), amdgpu::Operation::S_SUB_CO_U32);
+  using Id = rdna4::InstructionExecutionId;
+  EXPECT_EQ(add.execute, backend.instruction_callbacks[static_cast<size_t>(Id::SAddCoU32Sop2)]);
+  EXPECT_EQ(sub.execute, backend.instruction_callbacks[static_cast<size_t>(Id::SSubCoU32Sop2)]);
+  EXPECT_NE(add.execute, sub.execute);
+  EXPECT_EQ(add.dst_operand(0), &add.sdst);
+  EXPECT_EQ(sub.dst_operand(1), &sub.scc);
+  ASSERT_EQ(add.src_operand(0), &add.ssrc0);
+  ASSERT_EQ(sub.src_operand(0), &sub.ssrc0);
+  EXPECT_EQ(add.src_operand(0)->encoding_value(), 42);
+  EXPECT_EQ(sub.src_operand(0)->encoding_value(), 43);
 }
 
 TEST(Rdna3DecodeTest, GlobalFlatAllOnesSaddrIsNull) {

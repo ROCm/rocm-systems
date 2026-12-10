@@ -137,22 +137,25 @@ int rj_arith_v_interp_p2_f32_w64_gfx1010(uint64_t flags, uint64_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          const uint32_t *const *c);
+// Gfx1030 P1/P2 report fused-arithmetic causes of active lanes in
+// bit_exact_strict_with_fp_status, which requires status storage. CLAMP,
+// encoded OMOD and MODE.DX10_CLAMP suppress causes.
 int rj_arith_v_interp_p1_f32_w32_gfx1030(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
-                                         const uint32_t *const *c);
+                                         const uint32_t *const *c, uint32_t *trapsts);
 int rj_arith_v_interp_p1_f32_w64_gfx1030(uint64_t flags, uint64_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
-                                         const uint32_t *const *c);
+                                         const uint32_t *const *c, uint32_t *trapsts);
 int rj_arith_v_interp_p2_f32_w32_gfx1030(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
-                                         const uint32_t *const *c);
+                                         const uint32_t *const *c, uint32_t *trapsts);
 int rj_arith_v_interp_p2_f32_w64_gfx1030(uint64_t flags, uint64_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
-                                         const uint32_t *const *c);
+                                         const uint32_t *const *c, uint32_t *trapsts);
 int rj_arith_v_interp_p1ll_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,

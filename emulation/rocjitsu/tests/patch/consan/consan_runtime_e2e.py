@@ -69,6 +69,14 @@ CASES = (
         for prefix in ('direct_lds', 'async_to_lds', 'async_from_lds')
         for case in ('correct', 'racy', 'overlap', 'adjacent')
     ),
+    'tensor_load_b8_overlap',
+    'tensor_load_b16_overlap',
+    'tensor_load_b32_overlap',
+    'tensor_load_b32_two_writers',
+    'tensor_load_b64_adjacent',
+    'tensor_load_multi',
+    'tensor_load_cell',
+    'tensor_load_b32_rank2',
     'async_to_lds_bounds',
     'async_from_lds_readread',
     *CELL_CASES,
@@ -345,6 +353,7 @@ class Driver:
         binaries = [args.prepare, args.runner, args.inspect, args.plugin]
         fixture_name = {
             **{case: config[0] for case, config in CELL_CASES.items()},
+            'tensor_load_cell': 'tensor_load_multi',
             'repeat': 'disjoint',
             'repeat_race': 'race',
             'barrier_site_none': 'barrier',
@@ -481,7 +490,7 @@ class Driver:
         )
         mode = 'synchronized' if synchronized else ('defined' if defined else 'observe')
         wide = fixture_name.startswith('wide_')
-        if fixture_name.startswith('transpose_'):
+        if fixture_name.startswith(('transpose_', 'tensor_load_')):
             mode = fixture_name
         if fixture_name.startswith('uniform_b'):
             mode = (
@@ -545,6 +554,7 @@ class Driver:
             or fixture_name.startswith(
                 (
                     'transpose_',
+                    'tensor_load_',
                     'atomic_',
                     'flat_',
                     'uniform_',
@@ -615,6 +625,10 @@ class Driver:
                 if positive
                 else ['--sampling-preset=high']
             )
+        elif args.case == 'tensor_load_b32_rank2':
+            command.extend(['--cell-stride=4', '--cell-offset=2'])
+        elif args.case == 'tensor_load_cell':
+            command.extend(['--cell-stride=2', '--cell-offset=1'])
         elif args.case in CELL_CASES:
             _, stride, offset = CELL_CASES[args.case]
             command.extend([f'--cell-stride={stride}', f'--cell-offset={offset}'])
@@ -656,6 +670,19 @@ class Driver:
                 issue = struct.pack('<III', *words)
                 assert guest_image.count(issue + wait) == 1
                 assert prepared_image.count(issue) == 1
+        if fixture_name.startswith('tensor_load_'):
+            issue = struct.pack('<III', 0xD0710001, 0x7C000000, 0x7C7C0800)
+            wait = struct.pack('<I', 0xBFCB0000)
+            guest = original.read_bytes()
+            prepared = (artifact / 'prepared.hsaco').read_bytes()
+            continuation = struct.pack('<I', 0x9807806A)  # s_cselect_b32 s7, vcc_lo, 0
+            assert guest.count(issue + continuation + wait) == 1
+            assert prepared.count(issue) == prepared.count(wait) == 1
+            # The trampoline resumes the scalar instruction before the original wait.
+            branch = prepared.index(issue) + len(issue)
+            displacement, opcode = struct.unpack_from('<hH', prepared, branch)
+            assert opcode == 0xBFA0
+            assert branch + 4 + 4 * displacement == prepared.index(continuation + wait)
         capture = self.directory / 'capture.bin'
         environment = self.environment | {
             'HSA_TOOLS_LIB': str(args.plugin),
@@ -1104,7 +1131,71 @@ class Driver:
             ) == sorted(expected)
             assert all(r['phase'] == int(ordered and wave) for r in row['records'])
 
+    def assert_tensor_observations(self, decoded, fixture):
+        (execution,) = decoded['executions']
+        writer, peer = execution['rows']
+        multi = fixture == 'tensor_load_multi'
+        width = 4 if multi else int(fixture.split('_')[2][1:]) // 8
+        # The multi-element case first initializes its OOB destination.
+        site = int(multi)
+        assert (decoded['sites'][site]['access'], decoded['sites'][site]['width']) == (
+            2,
+            0,
+        )
+        if fixture == 'tensor_load_b32_rank2':
+            # Cell filtering excludes every ordinary access. The tensor layout
+            # qualification still reaches the row-level replay diagnostic.
+            assert all(
+                not row['records'] and row['loss'] == 0 for row in (writer, peer)
+            )
+            return
+        if fixture == 'tensor_load_b32_two_writers':
+            assert len(decoded['sites']) == 1
+            for base, row in zip((128, 132), (writer, peer)):
+                records = row['records']
+                assert row['loss'] == 0
+                assert sum(r['mask'].bit_count() for r in records) == 32
+                assert len({r['offset'] for r in records}) == len(records)
+                assert all(
+                    (r['site'], r['width'], r['flags']) == (site, 4, 8)
+                    and base <= r['offset'] < base + 512
+                    and (r['offset'] - base) % 4 == 0
+                    for r in records
+                )
+            return
+        selected = {}
+        # First dispatch, workgroup X/wave/phase zero.
+        seed = 0x9E3779B9 ^ (site * 0x85EBCA6B)
+        for lane in range(32):
+            # Group samples by first requesting lane, the recorder's quota order.
+            value = ((seed ^ lane) * 0x9E3779B9) & 0xFFFFFFFF
+            index = ((value ^ (value >> 16)) * (8 if multi else 1)) >> 32
+            address = 128 + width * index
+            if self.args.case == 'tensor_load_cell' and (address // 4) % 2 != 1:
+                continue
+            selected[address] = selected.get(address, 0) | (1 << lane)
+        quota = self.args.address_groups_per_site or 4
+        records = [r for r in writer['records'] if r['site'] == site]
+        assert [(r['offset'], r['mask']) for r in records] == list(selected.items())[
+            :quota
+        ]
+        assert all(r['width'] == width and r['flags'] == 8 for r in records)
+        assert writer['loss'] == int(len(selected) > quota)
+        assert not any(r['site'] == site for r in peer['records'])
+        peer_address = 128 + (
+            32 if multi else width - int(fixture.endswith('_overlap'))
+        )
+        expected_peer = (
+            [] if self.args.case == 'tensor_load_cell' else [(peer_address, 1, 1 << 29)]
+        )
+        assert [
+            (r['offset'], r['width'], r['mask']) for r in peer['records']
+        ] == expected_peer
+
     def assert_observations(self, decoded, fixture):
+        if fixture.startswith('tensor_load_'):
+            self.assert_tensor_observations(decoded, fixture)
+            return
         if fixture.startswith(('direct_lds_', 'async_to_lds_', 'async_from_lds_')):
             self.assert_transfer_observations(decoded, fixture)
             return
@@ -1712,7 +1803,14 @@ def parse_target_arguments(parser, argv=None):
     if (args.address_groups_per_site or 4) > args.wave_size:
         parser.error('--address-groups-per-site must not exceed --wave-size')
     two_waves = args.case.startswith(
-        ('atomic_', 'flat_', 'direct_lds_', 'async_to_lds_', 'async_from_lds_')
+        (
+            'atomic_',
+            'flat_',
+            'direct_lds_',
+            'async_to_lds_',
+            'async_from_lds_',
+            'tensor_load_',
+        )
     )
     if args.threads is None:
         args.threads = 2 * args.wave_size if two_waves else 64

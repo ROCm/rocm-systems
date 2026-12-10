@@ -114,7 +114,7 @@ protected:
     for (unsigned source = 0; source < source_count(); ++source) {
       ASSERT_EQ(inst->src_operand(source)->size_bits(), 64);
       if (!force_scalar) {
-        ASSERT_TRUE(inst->src_operand(source)->simd_capable());
+        ASSERT_TRUE(inst->src_operand(source)->supports_bulk_access());
       }
     }
 

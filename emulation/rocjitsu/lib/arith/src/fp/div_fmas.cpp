@@ -88,11 +88,11 @@ template <int Width, bool Rdna3>
 
 // Evaluate division FMA with conditional scaling for the selected lanes. Reject invalid
 // controls before changing outputs.
-template <int Width, bool Rdna3, bool Cdna = false>
+template <int Width, bool Rdna3, bool Cdna = false, bool Gfx950 = false>
 int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
         uint32_t condition, uint32_t *fp_status) {
-  // RDNA3 output scaling is disabled with IEEE or preserved output denormals.
+  // RDNA3/CDNA4 output scaling is disabled with IEEE or preserved output denormals.
   if constexpr (Rdna3) {
     if (!(flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) || (flags & RJ_ARITH_FP_IEEE_MODE)) {
       mode &= ~RJ_ARITH_ALU_OMOD_MASK;
@@ -101,8 +101,13 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
   constexpr uint64_t fp_flags = RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
                                 RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_IEEE_MODE |
                                 RJ_ARITH_FP_ROUND_MASK | (Rdna3 ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
+  const bool unmeasured_round = Gfx950
+                                    ? ((flags & RJ_ARITH_FP_ROUND_MASK) &&
+                                       (flags & RJ_ARITH_FP_ROUND_MASK) != RJ_ARITH_FP_ROUND_ZERO)
+                                    : (flags & RJ_ARITH_FP_ROUND_MASK) != 0;
   if (rocjitsu::arith::reports_fp_status(flags) &&
-      (Rdna3 || (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) || (flags & RJ_ARITH_FP_ROUND_MASK) ||
+      ((Rdna3 && !Gfx950) || (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) || unmeasured_round ||
+       (Gfx950 && ((mode & RJ_ARITH_ALU_CLAMP) || (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS))) ||
        !rocjitsu::arith::is_exact(flags))) {
     return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
@@ -118,7 +123,8 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
-  bool report = rocjitsu::arith::reports_fp_status(flags);
+  bool report = rocjitsu::arith::reports_fp_status(flags) &&
+                (!Gfx950 || (flags & RJ_ARITH_FP_DX10_CLAMP_OFF));
   uint32_t exceptions = 0;
   bool flush_output = flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   const bool quiet_nan = Cdna || !Rdna3 || (flags & RJ_ARITH_FP_IEEE_MODE);
@@ -137,8 +143,9 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if constexpr (Width == 32 && !Cdna) {
     if (!condition && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4) &&
-        rocjitsu::arith::div_fmas_exact_x86_64_v4(flags, exec_mask, d[0], a[0], b[0], c[0],
-                                                  fp_status, mode)) {
+        rocjitsu::arith::div_fmas_exact_x86_64_v4(
+            report ? flags : rocjitsu::arith::without_fp_status(flags), exec_mask, d[0], a[0], b[0],
+            c[0], report ? fp_status : nullptr, mode)) {
       return RJ_ARITH_SUCCESS;
     }
   }
@@ -166,18 +173,19 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
 
 // Evaluate division FMA with conditional scaling for Wave64. Reject invalid controls before
 // changing outputs.
-template <int Width, bool Rdna3, bool Cdna = false>
+template <int Width, bool Rdna3, bool Cdna = false, bool Gfx950 = false>
 int run_wave64(uint64_t flags, uint64_t exec_mask, uint32_t mode, uint32_t *const *d,
                const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
                uint64_t condition, uint32_t *fp_status) {
-  if (int error = run<Width, Rdna3, Cdna>(flags, 0, mode, nullptr, nullptr, nullptr, nullptr, 0,
-                                          fp_status)) {
+  if (int error = run<Width, Rdna3, Cdna, Gfx950>(flags, 0, mode, nullptr, nullptr, nullptr,
+                                                  nullptr, 0, fp_status)) {
     return error;
   }
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
-  bool report = rocjitsu::arith::reports_fp_status(flags);
+  bool report = rocjitsu::arith::reports_fp_status(flags) &&
+                (!Gfx950 || (flags & RJ_ARITH_FP_DX10_CLAMP_OFF));
 
   // Consume both halves before updating a potentially aliased global register.
   uint32_t exceptions = 0;
@@ -190,9 +198,9 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint32_t mode, uint32_t *cons
       bv[reg] = b[reg] + half * 32;
       cv[reg] = c[reg] + half * 32;
     }
-    if (int error = run<Width, Rdna3, Cdna>(flags, uint32_t(exec_mask >> (half * 32)), mode, dest,
-                                            av, bv, cv, uint32_t(condition >> (half * 32)),
-                                            report ? &exceptions : nullptr)) {
+    if (int error = run<Width, Rdna3, Cdna, Gfx950>(
+            flags, uint32_t(exec_mask >> (half * 32)), mode, dest, av, bv, cv,
+            uint32_t(condition >> (half * 32)), report ? &exceptions : nullptr)) {
       return error;
     }
   }
@@ -470,26 +478,29 @@ int run_gfx950(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint3
                                    nullptr, nullptr, 0, nullptr)) {
     return error;
   }
-  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
   const bool active_omod = (instruction_flags & RJ_ARITH_ALU_OMOD_MASK) &&
                            (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
                            !(flags & RJ_ARITH_FP_IEEE_MODE);
   if (active_omod) {
-    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
       return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
     }
     if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
       flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_LOOSE;
     }
   }
+  // Encoded OMOD suppresses TRAPSTS on MI350X even when IEEE or preserved outputs disable scaling.
+  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+      (instruction_flags & RJ_ARITH_ALU_OMOD_MASK)) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
   if constexpr (Lanes == 32) {
-    return run<Width, true>(flags, exec_mask, uint32_t(instruction_flags), d, a, b, c, condition,
-                            trapsts);
+    return run<Width, true, false, true>(flags, exec_mask, uint32_t(instruction_flags), d, a, b, c,
+                                         condition, trapsts);
   } else {
-    return run_wave64<Width, true>(flags, exec_mask, uint32_t(instruction_flags), d, a, b, c,
-                                   condition, trapsts);
+    return run_wave64<Width, true, false, true>(flags, exec_mask, uint32_t(instruction_flags), d, a,
+                                                b, c, condition, trapsts);
   }
 }
 } // namespace

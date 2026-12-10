@@ -2962,8 +2962,7 @@ void ComputeUnitCore::update_waiting_wfs() {
     }
     // A debugger resume can release HALT, but FATAL_HALT blocks issue even in
     // privileged mode until the host clears the architectural cause.
-    if (arch() == rocjitsu::IsaFamily::Rdna3_5 && (wf->status_raw() & (1u << 23)) &&
-        !wf->is_halted() && !wf->debug_halted()) {
+    if (wf->fatal_halt_pending()) {
       wf->set_debug_halted(true);
     }
     if (wf->state() == WfState::EXPORT_WAIT || wf->state() == WfState::PARAM_WAIT) {
@@ -2977,10 +2976,10 @@ void ComputeUnitCore::update_waiting_wfs() {
     }
     if (wf->state() == WfState::MEMORY_TRAP) {
       deliver_memory_trap(*wf);
-    } else if (wf->state() == WfState::WAITCNT && wf->wait_satisfied()) {
+    } else if (wf->waitcnt_satisfied()) {
       wf->set_state(WfState::RUNNING);
       wf->set_ready_cycle(cycle_counter_);
-    } else if (wf->state() == WfState::ENDING && wf->wait_counters().empty()) {
+    } else if (wf->ending_drained()) {
       wf->halt();
     }
   }
@@ -2991,54 +2990,51 @@ void ComputeUnitCore::update_waiting_wfs() {
   }
   for (uint32_t slot = 0; slot < active_slot_limit_; ++slot) {
     auto &wf = wfs_[slot];
-    if (!wf) {
+    if (!wf || !workgroup_barrier_releasable(*wf)) {
       continue;
     }
-    if (wf->state() != WfState::BARRIER || wf->waiting_barrier_bit_ != Wavefront::kNoBarrierWait) {
-      continue;
-    }
-    uint32_t did = wf->dispatch_id();
-    uint32_t wg = wf->wg_id();
-    bool all_at_barrier = true;
+    const uint32_t did = wf->dispatch_id();
+    const uint32_t wg = wf->wg_id();
+    BarrierCompletion completion;
     for (uint32_t other = 0; other < active_slot_limit_; ++other) {
       auto &other_wf = wfs_[other];
       if (other_wf && other_wf->dispatch_id() == did && other_wf->wg_id() == wg &&
-          other_wf->state() != WfState::HALTED &&
-          (other_wf->state() != WfState::BARRIER ||
-           other_wf->waiting_barrier_bit_ != Wavefront::kNoBarrierWait)) {
-        all_at_barrier = false;
-        break;
+          other_wf->at_workgroup_barrier()) {
+        completion.members.push_back(other_wf.get());
       }
     }
-    if (all_at_barrier) {
-      BarrierCompletion completion;
-      for (uint32_t other = 0; other < active_slot_limit_; ++other) {
-        auto &other_wf = wfs_[other];
-        if (other_wf && other_wf->dispatch_id() == did && other_wf->wg_id() == wg &&
-            other_wf->state() == WfState::BARRIER &&
-            other_wf->waiting_barrier_bit_ == Wavefront::kNoBarrierWait) {
-          completion.members.push_back(other_wf.get());
-        }
-      }
-      // A single-instruction barrier is a split barrier whose signal and wait
-      // coincide: every member signals, the round completes, and every member
-      // passes its wait.
-      completion.armed = completion.members;
-      completion.woken = completion.members;
-      auto group = barrier_wgs_.find(wg_key(did, wg));
-      const uint64_t generation =
-          group == barrier_wgs_.end() ? 0 : group->second.workgroup[0].generation++;
-      const BarrierRound round = barrier_round(kWorkgroupBarrierBit, 0, generation);
-      for (auto *bwf : completion.members) {
-        plugin_group_->onAmdgpuBarrierSignaled(*bwf, round);
-      }
-      notify_barrier_complete(*plugin_group_, completion, round);
-      for (auto *bwf : completion.members) {
-        bwf->set_state(WfState::RUNNING);
-        bwf->set_ready_cycle(cycle_counter_);
-      }
+    // A single-instruction barrier is a split barrier whose signal and wait
+    // coincide: every member signals, the round completes, and every member
+    // passes its wait.
+    completion.armed = completion.members;
+    completion.woken = completion.members;
+    auto group = barrier_wgs_.find(wg_key(did, wg));
+    const uint64_t generation =
+        group == barrier_wgs_.end() ? 0 : group->second.workgroup[0].generation++;
+    const BarrierRound round = barrier_round(kWorkgroupBarrierBit, 0, generation);
+    for (auto *bwf : completion.members) {
+      plugin_group_->onAmdgpuBarrierSignaled(*bwf, round);
+    }
+    notify_barrier_complete(*plugin_group_, completion, round);
+    for (auto *bwf : completion.members) {
+      bwf->set_state(WfState::RUNNING);
+      bwf->set_ready_cycle(cycle_counter_);
     }
   }
+}
+
+bool ComputeUnitCore::workgroup_barrier_releasable(const Wavefront &wf) const {
+  if (!wf.at_workgroup_barrier()) {
+    return false;
+  }
+  for (uint32_t slot = 0; slot < active_slot_limit_; ++slot) {
+    const Wavefront *other = wfs_[slot].get();
+    if (other && other->dispatch_id() == wf.dispatch_id() && other->wg_id() == wf.wg_id() &&
+        other->holds_workgroup_barrier()) {
+      return false;
+    }
+  }
+  return true;
 }
 
 void ComputeUnitCore::poll_gws_waits() {
@@ -4487,6 +4483,54 @@ uint64_t ComputeUnitCore::run_issue_cycle(uint64_t selected_slots) {
   uint64_t issued = 0;
   (void)step_impl<false>(nullptr, 0, false, selected_slots, &issued);
   return issued;
+}
+
+bool ComputeUnitCore::issue_cycle_idle() const {
+  // A plain lock rather than WaveStateGuard: this changes no wave, so it has
+  // no CP completion to deliver on release.
+  std::lock_guard<std::recursive_mutex> lock(wave_state_mutex_);
+  // tick_pipelines() retries retained work every cycle.
+  if (!scalar_mem_pipeline_.empty() || !global_mem_pipeline_.empty() ||
+      !local_mem_pipeline_.empty() || !tensor_dma_pipeline_.empty()) {
+    return false;
+  }
+  // GWS waiters are polled and charged their wait budget every cycle, and
+  // issued GWS progress is still to be published.
+  if (gws_device_->any_parked() || !gws_progress_processes_.empty() ||
+      !gws_step_progress_processes_.empty()) {
+    return false;
+  }
+  // Wave statistics sample every wave every cycle.
+  if (statistics_.observes_waves()) {
+    return false;
+  }
+  // What update_wf_states() and step_impl() would change; see the header.
+  for (uint32_t slot = 0; slot < active_slot_limit_; ++slot) {
+    const Wavefront *wf = wfs_[slot].get();
+    if (!wf) {
+      continue;
+    }
+    if (!wf->issue_cycle_idle() || workgroup_barrier_releasable(*wf)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void ComputeUnitCore::skip_idle_issue_cycles(uint64_t cycles) {
+  WaveStateGuard wave_state_lock(*this);
+  assert(issue_cycle_idle() && "skipping issue cycles that would change the CU");
+  // The skipped cycles are cycle_counter_ + 1 through last, each numbered by
+  // cycle_counter_ after that cycle's increment.
+  const uint64_t last = cycle_counter_ + cycles;
+  for (uint32_t slot = 0; slot < active_slot_limit_; ++slot) {
+    if (Wavefront *wf = wfs_[slot].get()) {
+      wf->skip_idle_sleep(cycle_counter_ + 1, last);
+    }
+  }
+  cycle_counter_ = last;
+  step_count_ += cycles;
+  statistics_.step(cycles);
 }
 
 // Clang 17 and 18 do not emit this specialization for the local class in

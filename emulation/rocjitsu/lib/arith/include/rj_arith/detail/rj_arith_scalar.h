@@ -1014,13 +1014,16 @@ int rj_arith_s_ff0_i32_b64(uint64_t flags, uint64_t instruction_flags, uint32_t 
 // zeros d's upper half. Supports ABS_A, NEG_A, OMOD and CLAMP, with ABS before NEG. No half
 // selectors. FP16 EXP/LOG use the VALU EXP/LOG F16 model, which matches the gfx1201
 // V_S_EXP_F16/V_S_LOG_F16 captures (FP16_OVFL saturation, OMOD and CLAMP included).
-// bit_exact_strict_with_fp_status FP status reporting is unsupported. Loose leaves FP status unused
+// bit_exact_strict_with_fp_status requires a writable excp_flag_user and ORs the operation's
+// causes into it. Modes 0 through 2 ignore this pointer. CLAMP suppresses all causes. OMOD
+// suppresses underflow and inexact. Loose leaves FP status unused
 // and may keep native FP32 intermediates through output scaling before narrowing to FP16. FP32
 // always flushes input/output denormals. FP16 follows the guest input/output flush flags and
-// FP16_OVFL. In those modes, a zero created by negative underflow retains its sign; pre-existing
+// FP16_OVFL. In exact modes, a zero created by negative underflow retains its sign; pre-existing
 // zero becomes positive with OMOD. CLAMP maps NaN and negative results to zero. Loose semantics
-// require host nearest-even rounding and enabled denormals; exact paths use integer arithmetic.
-// Host rounding is preserved; ordinary arithmetic exception flags may change.
+// require host nearest-even rounding and enabled denormals. The exact FP16 EXP/LOG models use
+// double intermediates and integer narrowing. Host rounding is preserved; ordinary arithmetic
+// exception flags may change.
 int rj_arith_v_s_exp_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                          uint32_t *excp_flag_user);
 int rj_arith_v_s_exp_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,

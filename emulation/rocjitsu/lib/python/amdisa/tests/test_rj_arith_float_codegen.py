@@ -92,12 +92,25 @@ def test_generated_float_methods_use_policy_and_no_legacy_fast_path(arch):
                 depth += (source[end] == '{') - (source[end] == '}')
                 end += 1
             body = source[match.end() : end - 1]
-            if 'arith::execute_float_unary32' not in body:
+            native_sfu = 'arith::execute_dpp_sfu<32>(' in body
+            native_sqrt = 'arith::execute_dpp_sqrt_f32(' in body
+            if (
+                'arith::execute_float_unary32' not in body
+                and not native_sfu
+                and not native_sqrt
+            ):
                 continue
-            assert 'RJ_SIMD' not in body, match[1]
+
             assert 'try_execute_' not in body, match[1]
             assert 'amdgpu::execute_v_' not in body, match[1]
-            assert 'arithmetic_flags()' in body, match[1]
+            if native_sfu:
+                assert re.fullmatch(
+                    r'V(RcpIflag|Rcp|Rsq|Exp|Log|Sin|Cos)F32Vop[13]', match[1]
+                )
+            elif native_sqrt:
+                assert match[1] in ('VSqrtF32Vop1', 'VSqrtF32Vop3')
+            else:
+                assert 'arithmetic_flags()' in body, match[1]
             checked += 1
     assert checked == 60
 
@@ -122,7 +135,7 @@ def test_generated_binary_float_methods_have_no_legacy_bypass(arch, count):
             body = source[match.end() : end - 1]
             if 'arith::execute_float_binary32' not in body:
                 continue
-            assert 'RJ_SIMD' not in body, match[1]
+
             assert 'try_execute_' not in body, match[1]
             assert 'amdgpu::execute_v_' not in body, match[1]
             checked += 1
@@ -214,7 +227,7 @@ def test_generated_fma_forms_use_rj_arith_without_legacy_arithmetic(arch, count)
             body = source[match.end() : end - 1]
             if 'arith::execute_float_fma32' not in body:
                 continue
-            assert 'RJ_SIMD' not in body, match[1]
+
             assert 'try_execute_' not in body, match[1]
             assert 'amdgpu::execute_v_' not in body, match[1]
             assert 'ScopedEnvironment' not in body, match[1]
@@ -428,7 +441,7 @@ def test_generated_float_dot_methods_replace_all_legacy_paths(arch, count):
                 end += 1
             body = source[match.end() : end - 1]
             assert 'arith::execute_' in body, match[1]
-            assert 'ROCJITSU_TRY_SIMD' not in body, match[1]
+
             assert 'amdgpu::execute_v_dot' not in body, match[1]
             assert 'amdgpu::gfx' not in body, match[1]
             checked += 1
@@ -479,7 +492,7 @@ def test_generated_half_dot_regular_and_dpp_bodies_use_rj_arith(arch):
         body = source[match.end() : end - 1]
         assert 'arith::execute_dot2_f16' in body
         assert 'fp_mode::dot2_' not in body
-        assert 'ROCJITSU_TRY_SIMD' not in body
+
         checked += 1
     assert checked == 4
 
@@ -538,7 +551,7 @@ def test_half_binary_all_encoding_bodies_route_rj_arith(arch):
             body = source[match.end() : end - 1]
             assert 'arith::execute_float_binary16' in body
             assert 'fp_mode::arithmetic_f16' not in body
-            assert 'ROCJITSU_TRY_SIMD' not in body
+
             count += 1
     assert count == 20
 
@@ -595,7 +608,7 @@ def test_half_selection_uses_architecture_specific_names_and_all_bodies(
             body = source[match.end() : end - 1]
             assert 'arith::execute_float_binary16' in body
             assert 'std::fmin' not in body and 'std::fmax' not in body
-            assert 'ROCJITSU_TRY_SIMD' not in body
+
             checked += 1
     assert checked == count
 
@@ -649,7 +662,7 @@ def test_all_half_fma_bodies_route_rj_arith(arch):
                 end += 1
             body = source[match.end() : end - 1]
             assert 'arith::execute_float_ternary16' in body
-            assert 'fp_mode::fma_f16' not in body and 'ROCJITSU_TRY_SIMD' not in body
+            assert 'fp_mode::fma_f16' not in body
             count += 1
     assert count == 8
 
@@ -673,10 +686,13 @@ def test_trig_all_encodings_route_rj_arith_instead_of_shared_legacy_helpers(arch
                 depth += (source[end] == '{') - (source[end] == '}')
                 end += 1
             body = source[match.end() : end - 1]
-            assert 'arith::execute_float_unary' + match[1] in body
-            assert 'arithmetic_flags()' in body
+            if f'arith::execute_dpp_sfu<{match[1]}>(' in body:
+                assert 'execute_modifier_impl' in match[0]
+            else:
+                assert 'arith::execute_float_unary' + match[1] in body
+                assert 'arithmetic_flags()' in body
             assert 'amdgpu::execute_v_' not in body
-            assert 'try_execute_' not in body and 'ROCJITSU_TRY_SIMD' not in body
+            assert 'try_execute_' not in body
             count += 1
     assert count == 16
 
@@ -739,7 +755,7 @@ def test_ternary_selection_routes_all_encodings_and_modifiers(arch, count):
             end += 1
         body = source[match.end() : end - 1]
         assert 'arith::execute_float_ternary' in body
-        assert 'ROCJITSU_TRY_SIMD' not in body
+
         seen += 1
     assert seen == count
 
@@ -907,7 +923,8 @@ def test_fp8_narrow_modes_and_partial_destination(stochastic):
         name = 'V_CVT_' + ('SR_' if stochastic else 'PK_') + kind + '_F32'
         body = gen_fp8_narrow(context('rdna4', name, ['dst'], ['a', 'b'], is_vop3=True))
         assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64')
-        assert 'execute_binary32' in body
+        assert 'execute_float_pack' in body
+        assert 'RJ_ARITH_FP_FLUSH_INPUT_DENORMALS' in body
         assert 'arithmetic_flags()' in body
         assert 'RJ_ARITH_FP16_OVFL' in body
         assert 'RJ_ARITH_ALU_ABS_A' in body and 'RJ_ARITH_ALU_NEG_A' in body
@@ -1161,11 +1178,11 @@ def test_generated_float_pack_methods_have_no_legacy_bypass(arch):
             body = source[match.end() : end - 1]
             if 'arith::execute_float_pack' not in body:
                 continue
-            assert 'RJ_SIMD' not in body, match[1]
+
             assert 'try_execute_' not in body, match[1]
             assert 'amdgpu::execute_v_' not in body, match[1]
             checked += 1
-    assert checked == 14
+    assert checked == (22 if arch == 'rdna4' else 14)
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4', 'cdna3', 'cdna4', 'cdna5'])
@@ -1416,7 +1433,7 @@ def test_integer_dot_dispatch(arch, name):
     suffix = '_gfx1250' if arch == 'cdna5' and 'DOT4' in name else ''
     for wave in (32, 64):
         assert f'rj_arith_{name.lower()}_w{wave}{suffix},' in body
-    assert 'ROCJITSU_TRY_SIMD' not in body
+
     assert 'amdgpu::execute_v_dot' not in body
 
 
@@ -1471,6 +1488,66 @@ def test_unary_status_scope_dispatch(arch, name):
         inst, derive_semantics(name, 'ENC_VOP1'), 'ENC_VOP1'
     )
     assert 'arith::execute_float_unary32' in body
+
+
+@pytest.mark.parametrize('arch', ['rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4'])
+def test_generated_rcp_iflag_f32_dpp_passes_encoded_route_to_arithmetic(arch):
+    generated = (
+        Path(__file__).resolve().parents[3]
+        / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated'
+        / arch
+    )
+    gfx10 = arch in ('rdna1', 'rdna2')
+    suffix = '_gfx10' if gfx10 else '_gfx12' if arch == 'rdna4' else ''
+    for encoding in (['vop1'] if gfx10 else ['vop1', 'vop3']):
+        source = (generated / f'{encoding}_exec.cpp').read_text()
+        method = f'VRcpIflagF32{encoding.capitalize()}::execute_modifier_impl'
+        body = source.split(method, 1)[1].split('\n}', 1)[0]
+        assert 'arith::execute_dpp_sfu<32>(' in body
+        assert 'dpp::apply_dpp' not in body
+        for width in (32, 64):
+            assert f'rj_arith_v_rcp_iflag_f32_w{width}{suffix},' in body
+
+
+@pytest.mark.parametrize('arch', ['rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4'])
+def test_half_sfu_dpp_uses_original_operands_and_preserves_sdwa(arch):
+    generated = (
+        Path(__file__).resolve().parents[3]
+        / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated'
+        / arch
+    )
+    gfx10 = arch in ('rdna1', 'rdna2')
+    suffix = '_gfx10' if gfx10 else '_gfx12' if arch == 'rdna4' else ''
+    for encoding in (['vop1'] if gfx10 else ['vop1', 'vop3']):
+        source = (generated / f'{encoding}_exec.cpp').read_text()
+        for operation in ('sqrt', 'rcp', 'rsq', 'exp', 'log', 'sin', 'cos'):
+            method = f'V{operation.capitalize()}F16{encoding.capitalize()}::execute_modifier_impl'
+            body = source.split(method, 1)[1].split('\n}', 1)[0]
+            assert 'arith::execute_dpp_sfu<16>(' in body
+            assert 'dpp::apply_dpp' not in body
+            assert f'rj_arith_v_{operation}_f16_w32{suffix},' in body
+            assert f'rj_arith_v_{operation}_f16_w64{suffix},' in body
+            if gfx10:
+                assert 'execute_half_unary_sdwa' in body
+
+
+@pytest.mark.parametrize('arch', ['rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4'])
+def test_generated_sqrt_f32_dpp_passes_encoded_route_to_arithmetic(arch):
+    generated = (
+        Path(__file__).resolve().parents[3]
+        / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated'
+        / arch
+    )
+    gfx10 = arch in ('rdna1', 'rdna2')
+    suffix = '_gfx10' if gfx10 else '_gfx12' if arch == 'rdna4' else ''
+    for encoding in (['vop1'] if gfx10 else ['vop1', 'vop3']):
+        source = (generated / f'{encoding}_exec.cpp').read_text()
+        method = f'VSqrtF32{encoding.capitalize()}::execute_modifier_impl'
+        body = source.split(method, 1)[1].split('\n}', 1)[0]
+        assert 'arith::execute_dpp_sqrt_f32(' in body
+        assert 'dpp::apply_dpp' not in body
+        for width in (32, 64):
+            assert f'rj_arith_v_sqrt_f32_w{width}{suffix},' in body
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4', 'cdna5'])
@@ -2991,7 +3068,7 @@ def test_generated_older_native_half_fma_has_no_legacy_bypass(arch):
             body = source[match.end() : end - 1]
             assert 'arith::execute_float_ternary16' in body
             assert 'fp_mode::fma_f16' not in body
-            assert 'ROCJITSU_TRY_SIMD' not in body
+
             assert 'execute_v_' not in body
             found.add(match[1])
     assert found == names
@@ -3019,7 +3096,7 @@ def test_generated_gfx908_half_mad_has_no_legacy_bypass():
             assert 'arith::execute_float_ternary16' in body
             assert 'rj_arith_v_mad_' in body
             assert 'rj_arith_v_fma_' not in body
-            assert 'ROCJITSU_TRY_SIMD' not in body
+
             found.add(match[1])
     assert found == names
 
@@ -3052,7 +3129,7 @@ def test_cdna2_half_mad_has_no_retired_evaluator():
         assert_routes_symbol(text, 'rj_arith_v_mad_f16_w64_gfx90a')
         assert 'execute_cdna2_mad_f16' not in text
         assert 'MadVop2::Accumulate, true' not in text
-    assert 'cdna2_mad_f16' not in (generated / 'shared/simd_glue.h').read_text()
+    assert 'cdna2_mad_f16' not in (generated / 'shared/operand_adapters.h').read_text()
 
 
 @pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna2', 'cdna3', 'cdna4'])
@@ -3078,12 +3155,40 @@ def test_host_model_float_dot_bindings(arch):
                 if arch != 'cdna4' and fmt == 'BF16':
                     assert body is None
                     continue
-                suffix = 'gfx950' if arch == 'cdna4' else 'gfx942'
-                assert f'rj_arith_v_dot2_f32_{fmt.lower()}_w64_{suffix},' in body
+                suffix = (
+                    'gfx950'
+                    if arch == 'cdna4'
+                    else 'gfx1030' if arch == 'rdna2' else 'gfx942'
+                )
+                assert re.search(
+                    rf'\brj_arith_v_dot2_f32_{fmt.lower()}_w32_{suffix}\b', body
+                )
+                assert re.search(
+                    rf'\brj_arith_v_dot2_f32_{fmt.lower()}_w64_{suffix}\b', body
+                )
+                if arch == 'rdna2':
+                    assert not re.search(
+                        r'\brj_arith_v_dot2_f32_f16_w(?:32|64)_gfx942\b', body
+                    )
                 assert 'const unsigned replicate_sources = 0;' in body
                 if accumulate:
-                    assert 'const unsigned narrow_sources = 0;' in body
-                    assert 'const uint64_t modifiers = 0;' in body
+                    if arch == 'rdna2':
+                        assert (
+                            'pk16_src_needs_narrowing(inst_.src0, a.size_bits())'
+                            in body
+                        )
+                        assert 'pk16_src_needs_narrowing(inst_.src1' not in body
+                    else:
+                        assert 'const unsigned narrow_sources = 0;' in body
+                    if arch == 'rdna2' and encoding == 'ENC_VOP2':
+                        assert 'inst_.src0 == amdgpu::SRC_DPP' in body
+                        for index, source in enumerate('AB'):
+                            assert f'dpp_modifiers_.negate & {1 << index}' in body
+                            assert f'dpp_modifiers_.absolute & {1 << index}' in body
+                            assert f'RJ_ARITH_DOT_NEG_LO_{source}' in body
+                            assert f'RJ_ARITH_DOT_NEG_HI_{source}' in body
+                    else:
+                        assert 'const uint64_t modifiers = 0;' in body
                     assert ', d, ' in body
                 else:
                     assert 'pk16_src_needs_narrowing' in body
@@ -3097,6 +3202,7 @@ def test_older_float_dot_generated_routes(arch):
         / arch
     )
     checked = 0
+    suffix = 'gfx1030' if arch == 'rdna2' else 'gfx942'
     for source in root.glob('*_exec.cpp'):
         text = source.read_text()
         for match in re.finditer(
@@ -3108,9 +3214,14 @@ def test_older_float_dot_generated_routes(arch):
                 depth += (text[end] == '{') - (text[end] == '}')
                 end += 1
             body = text[match.end() : end - 1]
-            assert_routes_symbol(body, 'rj_arith_v_dot2_f32_f16_w64_gfx942', match[1])
+            assert_routes_symbol(
+                body, f'rj_arith_v_dot2_f32_f16_w32_{suffix}', match[1]
+            )
+            assert_routes_symbol(
+                body, f'rj_arith_v_dot2_f32_f16_w64_{suffix}', match[1]
+            )
             assert 'arith::execute_dot2_f32' in body, match[1]
-            assert 'ROCJITSU_TRY_SIMD' not in body, match[1]
+
             assert 'amdgpu::execute_v_dot' not in body, match[1]
             assert 'shared/rj_arith_float_exec.h' in text, source
             checked += 1
@@ -3575,9 +3686,7 @@ def test_gfx1150_half_arithmetic_shares_rdna3_exact_entries():
                 end += 1
             body = text[match.end() : end - 1]
             assert 'arith::execute_float_binary16' in body, match[1]
-            assert (
-                'ROCJITSU_TRY_SIMD' not in body and 'amdgpu::execute_v_' not in body
-            ), match[1]
+            assert 'amdgpu::execute_v_' not in body, match[1]
             assert 'shared/rj_arith_float_exec.h' in text, source
             checked += 1
     assert checked == 20
@@ -3628,7 +3737,7 @@ def test_generated_gfx10_half_has_no_legacy_arithmetic_or_status(arch):
             body = source[match.end() : end - 1]
             assert 'arith::execute_float_binary16' in body, match[1]
             assert 'record_gfx10_add' not in body
-            assert 'RJ_SIMD' not in body
+
             assert 'HalfBinaryOperation' not in body
             checked += 1
     assert checked == 15
@@ -3731,7 +3840,7 @@ def test_older_half_selection_model_and_production_routes(arch):
                 'void ', 1
             )[0]
             assert_routes_symbol(production, api)
-            assert 'ROCJITSU_TRY_SIMD_' not in production
+
             if binary and arch in ('rdna1', 'rdna2') and encoding == 'vop3':
                 assert 'const uint32_t opsel = 0;' in body
     # Shared evaluators lose their final production callers on this migration.
@@ -3949,7 +4058,8 @@ def test_older_radeon_fp64_routes_and_policy(arch):
             context(arch, name, ['d'], ['a', 'exponent'], is_vop3=True)
         )
         if name == 'V_TRIG_PREOP_F64':
-            assert '/*preop_rounding=*/true' in body
+            policy = 'legacy_numeric' if arch in ('rdna1', 'rdna2') else 'true'
+            assert f'/*preop_rounding=*/{policy}' in body
         else:
             assert 'RJ_ARITH_ALU_ABS_B' not in body
             assert 'RJ_ARITH_ALU_NEG_B' not in body
@@ -4453,8 +4563,8 @@ def test_rdna1_fp32_mac_mad_routes_to_gfx1010_without_unqualified_guard(
 @pytest.mark.parametrize('vop3', [False, True])
 def test_older_special_math_reuses_existing_policy(arch, name, vop3):
     body = gen_float_unary32(context(arch, name, ['dst'], ['src'], is_vop3=vop3))
-    assert f'rj_arith_{name.lower()}_w32_gfx942,' in body
-    assert f'rj_arith_{name.lower()}_w64_gfx942,' in body
+    suffix = '_gfx10' if arch.startswith('rdna') else '_gfx942'
+    assert_routes_to(body, 'rj_arith_' + name.lower(), suffix)
     assert 'guest_rounding=*/false' in body
     if not vop3:
         assert 'execute_cdna_float_unary(' in body
@@ -4470,7 +4580,11 @@ def test_older_trig_preop_reuses_legacy_table_alongside_ldexp(arch):
         context(arch, 'V_TRIG_PREOP_F64', ['dst'], ['src', 'selector'], is_vop3=True)
     )
     assert_routes_to(body, 'rj_arith_v_trig_preop_f64', '_gfx942')
-    assert '/*preop_rounding=*/true' in body
+    if arch in ('rdna1', 'rdna2'):
+        assert_routes_to(body, 'rj_arith_v_trig_preop_f64')
+        assert '/*preop_rounding=*/legacy_numeric' in body
+    else:
+        assert '/*preop_rounding=*/true' in body
     assert 'true, /*ldexp=*/false' in body
     # Integer-exponent scaling is already supplied by the merged FP64 arithmetic owner.
     assert (
@@ -4500,7 +4614,12 @@ def test_older_native_f64_reuses_raw_host_model(arch):
             body = gen_float_unary64(
                 context(arch, f'V_{operation}_F64', ['dst'], ['src'], is_vop3=vop3)
             )
-            assert_routes_symbol(body, f'rj_arith_v_{operation.lower()}_f64_w32_gfx908')
+            for width in (32, 64):
+                native = f'rj_arith_v_{operation.lower()}_f64_w{width}'
+                assert_routes_symbol(body, native + '_gfx908')
+                if arch.startswith('rdna'):
+                    assert f'legacy_numeric ? {native}_gfx908 : {native}' in body
+                    assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT' in body
             assert 'execute_float_unary64' in body
             if vop3:
                 assert 'inst_.omod' in body and 'inst_.clamp' in body
@@ -4511,10 +4630,10 @@ def test_older_native_f64_reuses_raw_host_model(arch):
     'name', ['V_RCP_F32', 'V_RCP_IFLAG_F32', 'V_RSQ_F32', 'V_SQRT_F32']
 )
 @pytest.mark.parametrize('vop3', [False, True])
-def test_older_roots_reuse_the_inherited_cdna_model(arch, name, vop3):
+def test_older_root_architecture_routes(arch, name, vop3):
     body = gen_float_unary32(context(arch, name, ['dst'], ['src'], is_vop3=vop3))
-    assert f'rj_arith_{name.lower()}_w32_gfx942,' in body
-    assert f'rj_arith_{name.lower()}_w64_gfx942,' in body
+    suffix = '_gfx10' if arch.startswith('rdna') else '_gfx942'
+    assert_routes_to(body, 'rj_arith_' + name.lower(), suffix)
     assert 'guest_rounding=*/false' in body
     if not vop3:
         assert 'execute_cdna_float_unary(' in body
@@ -4550,10 +4669,12 @@ def test_older_half_roots_use_fixed_rounding_and_staged_sdwa(arch, op):
         body = gen_float_unary16(
             context(arch, f'V_{op}_F16', ['d'], ['a'], is_vop3=vop3)
         )
-        assert_routes_symbol(body, f'rj_arith_v_{op.lower()}_f16_w32_gfx908')
+        rdna = arch.startswith('rdna')
+        suffix = '_gfx10' if rdna else '_gfx908'
+        assert_routes_symbol(body, f'rj_arith_v_{op.lower()}_f16_w32{suffix}')
         assert '/*guest_rounding=*/false' in body
         assert ('execute_half_unary_sdwa' in body) == (not vop3)
-        assert re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None
+        assert bool(re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body)) != rdna
 
 
 @pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
@@ -4565,10 +4686,12 @@ def test_older_half_trig_inherits_policy_and_staged_sdwa(arch, op):
         body = gen_float_unary16(
             context(arch, f'V_{op}_F16', ['d'], ['a'], is_vop3=vop3)
         )
-        assert_routes_symbol(body, f'rj_arith_v_{op.lower()}_f16_w32_gfx908')
+        rdna = arch.startswith('rdna')
+        suffix = '_gfx10' if rdna else '_gfx908'
+        assert_routes_symbol(body, f'rj_arith_v_{op.lower()}_f16_w32{suffix}')
         assert '/*guest_rounding=*/false' in body
         assert ('execute_half_unary_sdwa' in body) == (not vop3)
-        assert re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None
+        assert bool(re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body)) != rdna
 
 
 @pytest.mark.parametrize('vop3', [False, True])
@@ -4593,11 +4716,11 @@ def test_gfx1250_half_trig_keeps_qualification_and_true16_layout(vop3, op):
 @pytest.mark.parametrize('arch', ['rdna3_5'])
 @pytest.mark.parametrize('name', ['V_RCP_IFLAG_F32', 'V_SQRT_F32'])
 @pytest.mark.parametrize('vop3', [False, True])
-def test_rdna35_root_mode3_refuses_before_operand_staging(arch, name, vop3):
+def test_rdna35_root_mode3_reaches_arithmetic(arch, name, vop3):
     body = gen_float_unary32(context(arch, name, ['dst'], ['src'], is_vop3=vop3))
     assert_routes_to(body, 'rj_arith_' + name.lower(), '')
     assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT' not in body
-    # Admission belongs to execute_impl, before modifier staging, not this inner body.
+    # Mode 3 reaches the gfx1100 status model; neither body refuses it.
     assert 'UnsupportedOperandValue' not in body
     encoding = 'vop3' if vop3 else 'vop1'
     root = (
@@ -4607,9 +4730,4 @@ def test_rdna35_root_mode3_refuses_before_operand_staging(arch, name, vop3):
     source = (root / arch / f'{encoding}_exec.cpp').read_text()
     cls = ''.join(word.title() for word in (name + '_' + encoding).split('_'))
     execute = source.split(f'void {cls}::execute_impl', 1)[1].split('\n}', 1)[0]
-    assert execute.index('UnsupportedOperandValue') < execute.index(
-        'execute_modifier_impl'
-    )
-    assert execute.index('UnsupportedOperandValue') < execute.index(
-        'amdgpu::arith::execute_'
-    )
+    assert 'UnsupportedOperandValue' not in execute

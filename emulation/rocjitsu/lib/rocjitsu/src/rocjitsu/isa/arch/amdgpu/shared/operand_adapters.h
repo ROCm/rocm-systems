@@ -1,11 +1,10 @@
 // Copyright (c) 2025-2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 //
-// Raw operand selection, lane-mask writes and packed-U64 shifts for instruction
-// adapters. CLAMP helpers remain for gfx10 interpolation.
+// Operand selection, packed modifiers and wave-sized scalar masks for AMDGPU instruction adapters.
 
-#ifndef ROCJITSU_ISA_AMDGPU_SHARED_SIMD_GLUE_H_
-#define ROCJITSU_ISA_AMDGPU_SHARED_SIMD_GLUE_H_
+#ifndef ROCJITSU_ISA_AMDGPU_SHARED_OPERAND_ADAPTERS_H_
+#define ROCJITSU_ISA_AMDGPU_SHARED_OPERAND_ADAPTERS_H_
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_static_resolve.h"
@@ -16,49 +15,10 @@
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/simd_control.h"
 
-#include <bit>
 #include <cstdint>
-#include <limits>
-#include <type_traits>
 
 namespace rocjitsu {
 namespace amdgpu {
-
-// These numerical modifiers remain live in gfx10 interpolation.
-/// @brief Return whether floating CLAMP converts a NaN result to positive zero.
-/// @details GFX12 and gfx1250 always convert NaN. Earlier profiles require MODE.DX10_CLAMP.
-inline bool floating_clamp_nan_to_zero(rocjitsu::IsaFamily arch, bool dx10_clamp) {
-  return arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5 || dx10_clamp;
-}
-
-/// @brief Return the floating NaN CLAMP policy for one wavefront.
-inline bool floating_clamp_nan_to_zero(const Wavefront &wf) {
-  return floating_clamp_nan_to_zero(wf.cu().arch(), wf.dx10_clamp());
-}
-
-/// @brief Clamp one floating result with an explicit NaN conversion policy.
-template <typename T> inline T clamp_floating_result(T value, bool clamp_nan_to_zero) {
-  static_assert(std::is_floating_point_v<T>);
-  using U = std::conditional_t<sizeof(T) == 4, uint32_t, uint64_t>;
-  constexpr U sign = U(1) << (sizeof(T) * 8 - 1);
-  const U bits = std::bit_cast<U>(value);
-  const U magnitude = bits & ~sign;
-  if (magnitude > std::bit_cast<U>(std::numeric_limits<T>::infinity())) {
-    return clamp_nan_to_zero ? T(0) : value;
-  }
-  if ((bits & sign) || magnitude == 0) {
-    return T(0);
-  }
-  if (magnitude > std::bit_cast<U>(T(1))) {
-    return T(1);
-  }
-  return value;
-}
-
-/// @brief Clamp one floating result according to the wave's ISA and MODE state.
-template <typename T> inline T clamp_floating_result(T value, const Wavefront &wf) {
-  return clamp_floating_result(value, floating_clamp_nan_to_zero(wf));
-}
 
 /// Module-local override that disables SIMD fast paths. Initialized from
 /// RJ_FORCE_SCALAR at module load; test hooks may override the local copy.
@@ -80,9 +40,6 @@ inline bool pk16_src_needs_narrowing(uint32_t selector, int src_size_bits) {
 inline bool dot2_src_needs_half_replication(uint32_t selector) {
   return (selector >= 128u && selector <= 208u) || is_inline_float_src(selector);
 }
-
-// Packed-U64 fallback shifts use only the low six count bits.
-inline uint64_t lshl_masked(uint64_t value, uint64_t count) { return value << (count & 63u); }
 
 /// Write an explicit SGPR lane-mask destination. Wave32 targets use the low
 /// dword only; writing a pair would clobber the next SGPR, which codegen may
@@ -158,4 +115,4 @@ inline uint32_t packed_integer_negations(rocjitsu::IsaFamily arch, const Encodin
 } // namespace amdgpu
 } // namespace rocjitsu
 
-#endif // ROCJITSU_ISA_AMDGPU_SHARED_SIMD_GLUE_H_
+#endif // ROCJITSU_ISA_AMDGPU_SHARED_OPERAND_ADAPTERS_H_

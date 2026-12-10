@@ -153,7 +153,7 @@ inline void execute_swap(Wavefront &wave, uint64_t flags, const Operand &destina
   }
   // Packed half operands expose physical storage, but their logical writes also
   // apply the encoded half selector. Raw storage views must not bypass it.
-  if (!destination.simd_capable() || !source.simd_capable()) {
+  if (!destination.supports_bulk_access() || !source.supports_bulk_access()) {
     for (unsigned lane = 0; lane < wave.wf_size(); ++lane) {
       if ((exec_mask >> lane) & 1) {
         registers.write_lane(destination, lane, d_values[lane]);
@@ -389,7 +389,7 @@ inline void execute_permlane16(Wavefront &wave, Wave32 wave32, Wave64 wave64, ui
                  : wave64(flags, exec_mask, modifiers, d, &a.data, lo, hi);
     }
   };
-  // Unobserved ordinary destinations keep rj-arith's direct SIMD masked stores.
+  // Unobserved ordinary destinations keep direct masked writes from rj-arith.
   if ((exec_mask & wave.vgpr_write_mask()) == exec_mask) {
     auto status = registers.try_bulk_write_operand(
         destination, exec_mask, [&](uint32_t *const *d, uint64_t) { return invoke(d); });
