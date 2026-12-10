@@ -5,7 +5,7 @@
 #
 # On-demand host-asan builds for every component. The reusable workflow YAML
 # is called from TheRock 55c9d3c (TheRock main). The source ref is
-# users/raramakr/check-asantest-failures (b630aa16: 55c9d3c plus llvm-project
+# users/raramakr/check-asantest-failures (2fb8d4a7: 55c9d3c plus llvm-project
 # #5405 on the amd-llvm pin and the rocSOLVER #16791 fix on the rocm-libraries
 # pin). Those are different commits because a reusable
 # workflow is only callable from the default branch.
@@ -88,7 +88,7 @@ jobs:
       baseline_run_id: ${{ inputs.baseline_run_id || '' }}
       baseline_repository: ${{ inputs.baseline_repository || (inputs.baseline_run_id != '' && github.repository) || '' }}
       repository: ROCm/TheRock
-      ref: b630aa162e8db2bdf38eb062199d4785e1e28559 # users/raramakr/check-asantest-failures (55c9d3c + llvm #5405 + rocSOLVER #16791 fix)
+      ref: 2fb8d4a7b395618141d13012132150270e19ed92 # users/raramakr/check-asantest-failures (55c9d3c + llvm #5405 + rocSOLVER #16791 fix)
       external_repo: >-
         {
           "repository": "${{ github.repository }}",
@@ -118,7 +118,7 @@ jobs:
       test_type: ${{ needs.setup.outputs.test_type }}
       external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
       repository: ROCm/TheRock
-      ref: b630aa162e8db2bdf38eb062199d4785e1e28559 # users/raramakr/check-asantest-failures (55c9d3c + llvm #5405 + rocSOLVER #16791 fix)
+      ref: 2fb8d4a7b395618141d13012132150270e19ed92 # users/raramakr/check-asantest-failures (55c9d3c + llvm #5405 + rocSOLVER #16791 fix)
     permissions:
       contents: read
       id-token: write
@@ -136,7 +136,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: "ROCm/TheRock"
-          ref: b630aa162e8db2bdf38eb062199d4785e1e28559 # users/raramakr/check-asantest-failures (55c9d3c + llvm #5405 + rocSOLVER #16791 fix)
+          ref: 2fb8d4a7b395618141d13012132150270e19ed92 # users/raramakr/check-asantest-failures (55c9d3c + llvm #5405 + rocSOLVER #16791 fix)
           sparse-checkout: build_tools/github_actions
           sparse-checkout-cone-mode: true
 
