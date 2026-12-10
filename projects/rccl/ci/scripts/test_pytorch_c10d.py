@@ -140,6 +140,9 @@ class Suite:
     smoke_targets: tuple[str, ...] | None = None
     # Extra environment for pytest, as (name, value) pairs.
     env: tuple[tuple[str, str], ...] = ()
+    # Tests left out of the full run, as "file::Class::test" under
+    # test/distributed.
+    deselect: tuple[str, ...] = ()
 
     @property
     def files(self) -> tuple[str, ...]:
@@ -185,6 +188,14 @@ SUITES: dict[str, Suite] = {
             known_failures_file="known_failures_c10d_nccl2.json",
             artifact_stem="pytorch_c10d_nccl2",
             report_subject="RCCL PyTorch c10d_nccl2 Test",
+            # ProcessGroupNCCLLazyTest re-runs every ProcessGroupNCCL2Test
+            # test. test_coalescing_window_future_result hit the 600 s
+            # pytest-timeout in 16 of 16 runs (AICOMRCCL-3665), and in a
+            # MultiProcContinuousTest class one failure skips the rest of
+            # the class. The ProcessGroupNCCL2Test copy still runs, as a
+            # known failure.
+            deselect=("test_c10d_nccl2.py::ProcessGroupNCCLLazyTest::"
+                      "test_coalescing_window_future_result",),
         ),
         # Symmetric-memory allocation, import and teardown. ROCM-33022
         # (AIPYTORCH-1501).
@@ -236,6 +247,12 @@ SUITES: dict[str, Suite] = {
         ),
     )
 }
+
+
+def node_key(node: str) -> tuple[str, str]:
+    """("file", "Class.test") for a "file::Class::test" node ID."""
+    file, cls, name = node.split("::")
+    return file, f"{cls}.{name}"
 
 
 def case_key(case: dict) -> str:
@@ -320,6 +337,12 @@ def judge(suite: Suite, test_scope: str, cases: list[dict], known_set: set[str],
         smoke_ran = len(suite.smoke_tests) - len(missing)
     else:
         errors.extend(short_files(suite.floors(), cases))
+        deselected = set(map(node_key, suite.deselect))
+        leaked = [case_key(c) for c in cases
+                  if (file_of(c, suite.files), case_key(c)) in deselected]
+        if leaked:
+            errors.append(f"deselected test(s) ran, so --deselect did not match: "
+                          f"{', '.join(leaked)}")
         if len(cases) < suite.min_tests:
             errors.append(f"expected at least {suite.min_tests} tests but only "
                           f"{len(cases)} were collected; check test discovery")
@@ -531,6 +554,11 @@ def run_tests(pytorch_src: Path, results_log: Path, suite: Suite,
     ]
     if k_expr:
         cmd += ["-k", k_expr]
+    if not smoke:
+        # Node IDs are relative to pytest's rootdir, the clone's root
+        # (pytest.ini).
+        for node in suite.deselect:
+            cmd += ["--deselect", f"test/distributed/{node}"]
     log.info("Running: %s", " ".join(cmd))
 
     with open(results_log, "w") as log_file:
