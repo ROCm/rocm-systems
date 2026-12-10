@@ -22,6 +22,7 @@
 #include "fakes/nccl_fakes.h"
 #include "fakes/os_fakes.h"
 #include "fakes/socket_fakes.h"
+#include "fakes/utils_fakes.h"
 #include "transport/RmaSocketTest.h"
 
 #undef ncclCalloc
@@ -365,6 +366,16 @@ TEST_F(RmaSocketSetupMicrotest, Connect_HoldsPooledSideStreamUntilCloseColl) {
   ncclRmaSocketProxyHandle handleStorage{};
   void* handles[] = {&handleStorage};
   ScopedConnectHandshake handshake({0}, /*firstMagic=*/0);
+  // The current device is 2, and each device has its own bus id, which is the pool key. Dropping
+  // cudaGetDevice leaves sideStreamDev at 0, and a release on another device misses this stream.
+  ScopedHook getDevice(g_hipGetDevice, [](int* dev) {
+    *dev = 2;
+    return hipSuccess;
+  });
+  ScopedHook busId(g_getBusId, [](int dev, int64_t* id) {
+    *id = dev;
+    return ncclSuccess;
+  });
   ScopedHook create(g_hipStreamCreateWithPriority, [](hipStream_t* stream, unsigned, int) {
     *stream = reinterpret_cast<hipStream_t>(0x7);
     return hipSuccess;
@@ -380,6 +391,7 @@ TEST_F(RmaSocketSetupMicrotest, Connect_HoldsPooledSideStreamUntilCloseColl) {
   ASSERT_NE(comm, nullptr);
   // ncclCudaMemcpy() on the progress thread finds this stream instead of creating one per chunk.
   EXPECT_TRUE(comm->sideStreamHeld);
+  EXPECT_EQ(comm->sideStreamDev, 2);
   EXPECT_EQ(create.calls, 1);
   EXPECT_EQ(destroy.calls, 0);
 
