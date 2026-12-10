@@ -26,9 +26,6 @@ void fp8_conversion_x86_64_v4(uint32_t exec_mask, unsigned shift, uint32_t *cons
     if (policy == Fp8WidenPolicy::Gfx942) {
       return widen_fp8<Bf8, false, true>(value);
     }
-    if (policy == Fp8WidenPolicy::OcpSignedNan) {
-      return widen_fp8<Bf8, false>(value);
-    }
     return widen_fp8<Bf8, true>(value);
   };
   for (int lane = 0; lane < 32; lane += 16) {
@@ -47,6 +44,10 @@ void fp8_conversion_x86_64_v4(uint32_t exec_mask, unsigned shift, uint32_t *cons
           auto overflow = _mm512_cmpeq_epi32_mask(
               _mm512_and_si512(result, _mm512_set1_epi32(0x7fff)), _mm512_set1_epi32(0x7c00));
           result = _mm512_mask_sub_epi32(result, finite & overflow, result, _mm512_set1_epi32(1));
+        }
+        if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+          auto subnormal = _mm512_testn_epi32_mask(result, _mm512_set1_epi32(0x7c00));
+          result = _mm512_mask_and_epi32(result, subnormal, result, _mm512_set1_epi32(0x8000));
         }
         return result;
       };

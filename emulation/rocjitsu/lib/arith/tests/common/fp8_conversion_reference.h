@@ -15,9 +15,8 @@ namespace rocjitsu::arith::test {
 // Independent integer decoding of sign, exponent and significand, including
 // special values. No production conversion helpers are used.
 
-// Decode an FP8/BF8 byte to its FP32 representation.
-inline uint32_t fp8_conversion_reference(bool bf8, uint8_t code, bool fnuz = false,
-                                         bool preserve_nan_sign = false) {
+// Decode an FP8/BF8 byte to its FP32 representation. Every NaN becomes 0xffc00000.
+inline uint32_t fp8_conversion_reference(bool bf8, uint8_t code, bool fnuz = false) {
   if (fnuz && code == 0x80U) {
     return 0xffc00000U;
   }
@@ -28,7 +27,7 @@ inline uint32_t fp8_conversion_reference(bool bf8, uint8_t code, bool fnuz = fal
     return (negative ? 0x80000000u : 0) | 0x7f800000;
   }
   if (!fnuz && ((bf8 && magnitude > 124) || (!bf8 && magnitude == 127))) {
-    return preserve_nan_sign ? (negative ? 0xffc00000U : 0x7fc00000U) : 0xffc00000U;
+    return 0xffc00000U;
   }
   int exponent = magnitude >> fraction_bits;
   unsigned significand = magnitude & ((1u << fraction_bits) - 1);

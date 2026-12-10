@@ -1576,6 +1576,11 @@ def test_fp8_to_f16_migration(arch):
                 continue
             assert 'execute_unary32' in body
             assert 'FP16_OVFL' in body
+            # MI455X flushes FP16 subnormal results when MODE.FP_DENORM disallows FP16 outputs.
+            assert (
+                'if (!(wf.fp_denorm_mode_f16_f64() & 2)) '
+                'flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;' in body
+            )
             assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w32')
             assert ('ALU_HIGH_D' in body) == (not packed)
             assert ('ALU_CLAMP' in body) == (not packed and kind == 'FP8')
@@ -1598,6 +1603,7 @@ def test_fp8_to_f16_vop1_true16_selection():
             assert f'e32_packed_vgpr_operand({"a" if packed else "d"})' in body
             assert 'inst_.opsel' not in body
             assert 'ALU_CLAMP' not in body
+            assert 'RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS' in body
             assert_routes_symbol(generated, 'rj_arith_' + name.lower() + '_w32')
 
 
