@@ -408,14 +408,16 @@ def test_tensile_revision_shell_consumes_declared_pin(tmp_path, matches):
 
 def test_benchmark_pin_and_unfiltered_execution():
     workflow = yaml.safe_load((WORKFLOWS / 'rocjitsu-benchmarks.yml').read_text())
-    assert workflow['env']['CORPUS_SHA'] == '970fb7cb6d94f818a6dd65f9a928eeee26edce7a'
+    assert workflow['env']['CORPUS_SHA'] == 'c9932c00077c7c15fb540e0872e9ea70b0590ae4'
     benchmark = workflow['jobs']['benchmark']
+    build = next(s['run'] for s in benchmark['steps'] if s['name'] == 'Build rocjitsu')
+    assert 'prepare-benchmarks.py" rocjitsu --manifest "${BENCHMARK_MANIFEST}"' in build
     command = next(
         s['run'] for s in benchmark['steps'] if s['name'] == 'Run performance suite'
     )
     assert command.count('-m benchmarks.runner') == 1
     assert (
-        workflow['env']['BENCHMARK_MANIFEST'] == 'benchmarks/suites/performance-v2.toml'
+        workflow['env']['BENCHMARK_MANIFEST'] == 'benchmarks/suites/performance-v3.toml'
     )
     assert '--manifest "${BENCHMARK_MANIFEST}"' in command
     generation = next(
@@ -428,7 +430,7 @@ def test_benchmark_pin_and_unfiltered_execution():
         in generation
     )
     workflow_text = (WORKFLOWS / 'rocjitsu-benchmarks.yml').read_text()
-    assert workflow_text.count('benchmarks/suites/performance-v2.toml') == 1
+    assert workflow_text.count('benchmarks/suites/performance-v3.toml') == 1
     helper = WORKFLOWS.parents[1] / 'emulation/rocjitsu/scripts/prepare-benchmarks.py'
     assert 'benchmarks/suites/performance-v1.toml' not in helper.read_text()
     assert command.count('--target-config ') == 4
