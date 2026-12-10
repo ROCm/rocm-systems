@@ -784,7 +784,7 @@ TEST(Gfx1250ExecutionTest, Vop3PackedTernaryIntegerClampUsesSelectedHalves) {
     bool clamp = true;
   };
   constexpr std::array kCases{
-      // Default selectors exercise the SIMD path when CLAMP is clear.
+      // Use default selectors with CLAMP clear.
       TestCase{cdna5::kVPkMadI16Vop3p, 0x80007fffu, 0x00020002u, 0x00000000u, 0x80007fffu, 0u, 3u,
                1u},
       TestCase{cdna5::kVPkMadU16Vop3p, 0x0001ffffu, 0x00020002u, 0x00000000u, 0x0002ffffu, 0u, 3u,
@@ -2265,7 +2265,7 @@ TEST(Gfx1250LiteralOperandTest, ScalarMaskOperandsRejectLiteralMarkers) {
   }
 }
 
-TEST(Gfx1250LiteralOperandTest, PkF32LiteralReplicatesAndUsesAvailableSimdPath) {
+TEST(Gfx1250LiteralOperandTest, PkF32LiteralReplicatesAcrossLanes) {
   constexpr uint32_t literal = 0x3f800000u;
   constexpr uint64_t replicated =
       (static_cast<uint64_t>(literal) << 32) | static_cast<uint64_t>(literal);

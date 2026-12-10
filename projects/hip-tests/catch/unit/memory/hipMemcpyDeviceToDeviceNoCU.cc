@@ -6,6 +6,8 @@
 
 #include <hip_test_common.hh>
 #include <hip_test_kernels.hh>
+
+#include <vector>
 /**
  * @addtogroup hipMemcpy hipMemcpy
  * @{
@@ -268,3 +270,56 @@ HIP_TEST_CASE(Unit_hipMemcpyDeviceToDeviceNoCU_Memcpy_Kernel_InParallel) {
  * End doxygen group MemoryTest.
  * @}
  */
+
+namespace {
+// `streams` streams each doing `copies` NoCU D2D copies of `bytes`, all in flight together,
+// then checks that every destination holds its stream's data.
+void CopyOnStreams(int streams, int copies, size_t bytes) {
+  std::vector<hipStream_t> s(streams);
+  std::vector<void*> src(streams), dst(streams);
+  for (int i = 0; i < streams; i++) {
+    HIP_CHECK(hipStreamCreate(&s[i]));
+    HIP_CHECK(hipMalloc(&src[i], bytes));
+    HIP_CHECK(hipMalloc(&dst[i], bytes));
+    HIP_CHECK(hipMemset(src[i], i + 1, bytes));
+  }
+  for (int i = 0; i < streams; i++) {
+    HIP_CHECK(hipMemcpyAsync(dst[i], src[i], bytes, hipMemcpyDeviceToDeviceNoCU, s[i]));
+  }
+  HIP_CHECK(hipDeviceSynchronize());
+  for (int c = 0; c < copies; c++) {
+    for (int i = 0; i < streams; i++) {
+      HIP_CHECK(hipMemcpyAsync(dst[i], src[i], bytes, hipMemcpyDeviceToDeviceNoCU, s[i]));
+    }
+  }
+  HIP_CHECK(hipDeviceSynchronize());
+  for (int i = 0; i < streams; i++) {
+    unsigned char probe = 0;
+    HIP_CHECK(hipMemcpy(&probe, static_cast<char*>(dst[i]) + bytes - 1, 1, hipMemcpyDeviceToHost));
+    REQUIRE(probe == static_cast<unsigned char>(i + 1));
+    HIP_CHECK(hipFree(src[i]));
+    HIP_CHECK(hipFree(dst[i]));
+    HIP_CHECK(hipStreamDestroy(s[i]));
+  }
+}
+}  // namespace
+
+/**
+ * Test Description
+ * ------------------------
+ *  - More streams than SDMA engines doing NoCU device-to-device copies at once: every copy
+ *    of all 8 streams completes with the right data.
+ *    Performance_hipMemcpyDeviceToDeviceNoCU_OversubscribedStreamsShareEngines checks that the
+ *    streams share the engines.
+ * Test source
+ * ------------------------
+ *  - unit/memory/hipMemcpyDeviceToDeviceNoCU.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.2
+ */
+HIP_TEST_CASE(Unit_hipMemcpyDeviceToDeviceNoCU_OversubscribedStreams) {
+  constexpr size_t kBytes = 64u << 20;
+  constexpr int kCopies = 8;
+  CopyOnStreams(8, kCopies, kBytes);
+}

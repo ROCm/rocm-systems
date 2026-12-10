@@ -576,3 +576,35 @@ TEST(FpSqrtF64W32Gfx908, Arithmetic) {
 TEST(FpSqrtF64W64Gfx908, Arithmetic) {
   check_legacy_native_f64<64>(rj_arith_v_sqrt_f64_w64_gfx908, 2);
 }
+
+// MODE 0xf0, zero seed on gfx1201. Swapped source and destination words
+// exercise the physical two-VGPR alias in the upper half of Wave64.
+TEST(FpTransF64W64, ReciprocalBoundaryCauses) {
+  struct Case {
+    bool rsq;
+    uint64_t input, result;
+    uint32_t causes;
+  };
+  const Case cases[] = {
+      {false, 1, 0x7ff0000000000000ull, 0x2a},
+      {false, 0x7fefffffffffffffull, 0x0004000000000001ull, 0x30},
+      {true, 1, 0x6180000000000000ull, 0x02},
+      {true, 2, 0x6176a09e60000000ull, 0x22},
+      {true, 0xbff0000000000000ull, 0xfff8000000000000ull, 0x01},
+  };
+  for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    const uint64_t policy = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    for (const auto &c : cases) {
+      uint32_t lo[64]{}, hi[64]{};
+      lo[63] = uint32_t(c.input);
+      hi[63] = uint32_t(c.input >> 32);
+      const uint32_t *a[] = {lo, hi};
+      uint32_t *d[] = {hi, lo};
+      uint32_t status = 0x80;
+      auto call = c.rsq ? rj_arith_v_rsq_f64_w64_gfx12 : rj_arith_v_rcp_f64_w64_gfx12;
+      ASSERT_EQ(call(cpu | policy, 1ull << 63, 0, d, a, &status), RJ_ARITH_SUCCESS);
+      EXPECT_EQ((uint64_t(lo[63]) << 32) | hi[63], c.result);
+      EXPECT_EQ(status, 0x80 | c.causes);
+    }
+  }
+}

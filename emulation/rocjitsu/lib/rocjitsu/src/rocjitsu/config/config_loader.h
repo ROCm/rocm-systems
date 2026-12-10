@@ -225,6 +225,7 @@ struct TopologyBuildResult {
 ///     return; // report diagnostic.message()
 /// @endcode
 struct LoadedConfig {
+  uint64_t host_cpu_flags = 0; ///< Host dispatch word shared by all GPUs in this simulation.
   simdojo::SimulationEngine::Config engine_config;
   StatisticsConfig statistics;
   TopologyBuildResult build_result;
