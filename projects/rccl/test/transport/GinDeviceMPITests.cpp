@@ -2911,6 +2911,88 @@ TEST_F(GinMPIDeviceTests, AnvilStrongSignal_OrdersEarlierSdmaPut_SingleNode) {
                     << (err - 1);
 }
 
+// Rank 0: one SDMA put with a bundled SignalInc and a local CounterInc. As soon as the counter fires the source is
+// reusable, so rank 0 overwrites the TAIL of it (the copy reads it last). Rank 1: waitSignal, then check every byte.
+// Fails if the signal reaches rank 1 before the data, or if the counter fires before the copy has read the source
+// (the overwritten tail would then land). Runs the shader-side completion by default and the engine-side fused one
+// with NCCL_GIN_ANVIL_SDMA_FUSED_SIGNAL=1 (COPY + ATOMIC in one reservation on gfx942/gfx950).
+template <bool kStrong>
+__global__ void anvilPutSignalCounterKernel(
+    ncclWindow_t srcWin, ncclWindow_t dstWin, uint8_t* src, uint8_t* dst, size_t bytes, size_t tailBytes,
+    int* error, struct ncclDevComm devComm) {
+  constexpr ncclGinSignal_t kSigIdx = 0;
+  constexpr ncclGinCounter_t kCtrIdx = 0;
+  int rank = devComm.rank;
+  int peer = (rank + 1) % devComm.nRanks;
+  ncclGin gin{devComm, /*ginContext=*/0};
+  if (rank == 0) {
+    if (threadIdx.x == 0) {
+      if constexpr (kStrong) {
+        gin.put(ncclTeamWorld(devComm), peer, dstWin, 0, srcWin, 0, bytes, ncclGin_StrongSignalInc{kSigIdx},
+                ncclGin_CounterInc{kCtrIdx});
+      } else {
+        gin.put(ncclTeamWorld(devComm), peer, dstWin, 0, srcWin, 0, bytes, ncclGin_WeakSignalInc{kSigIdx},
+                ncclGin_CounterInc{kCtrIdx});
+      }
+      gin.waitCounter(ncclCoopThread(), kCtrIdx, /*least=*/1);
+      for (size_t i = 0; i < tailBytes; ++i) src[bytes - tailBytes + i] = 0x5A;
+      __threadfence_system();
+    }
+    return;
+  }
+  gin.waitSignal(ncclCoopCta(), kSigIdx, /*least=*/1);
+  for (size_t i = threadIdx.x; i < bytes; i += blockDim.x) {
+    uint8_t expected = static_cast<uint8_t>(0x20 + (i & 0x3f));
+    if (dst[i] != expected) atomicCAS(error, 0, static_cast<int>(i + 1));
+  }
+}
+
+static void runAnvilPutSignalCounter(GinMPIDeviceTests* t, bool strong, size_t bytes) {
+  ASSERT_EQ(ncclSuccess, t->createTestCommunicator());
+  ncclComm_t comm = t->getActiveCommunicator();
+  hipStream_t stream = t->getActiveStream();
+  constexpr size_t kTail = 1u << 20;
+  std::vector<uint8_t> hostSrc(bytes);
+  for (size_t i = 0; i < bytes; ++i) hostSrc[i] = static_cast<uint8_t>(0x20 + (i & 0x3f));
+  ncclDevCommRequirements reqs = defaultGinReqs();
+  reqs.ginSignalCount = 1;
+  reqs.ginCounterCount = 1;
+  GinSymmetricBuffers buf;
+  auto setup = prepareGinSymmetricBuffers(&buf, comm, bytes, hostSrc.data(), reqs);
+  ASSERT_GIN_SYMMETRIC_SETUP(setup);
+  MPI_Barrier(MPI_COMM_WORLD);
+  auto* src = static_cast<uint8_t*>(buf.dSrc);
+  auto* dst = static_cast<uint8_t*>(buf.dDst);
+  if (strong)
+    anvilPutSignalCounterKernel<true><<<1, kGinKernelThreads, 0, stream>>>(
+        buf.srcWin, buf.dstWin, src, dst, bytes, kTail, buf.dError, buf.devComm);
+  else
+    anvilPutSignalCounterKernel<false><<<1, kGinKernelThreads, 0, stream>>>(
+        buf.srcWin, buf.dstWin, src, dst, bytes, kTail, buf.dError, buf.devComm);
+  ASSERT_MPI_EQ(hipSuccess, syncStreamWithinTimeout(stream, /*seconds=*/30));
+  MPI_Barrier(MPI_COMM_WORLD);
+  int err = 0;
+  ASSERT_MPI_EQ(hipSuccess, hipMemcpy(&err, buf.dError, sizeof(int), hipMemcpyDeviceToHost));
+  ASSERT_EQ(err, 0) << "signal seen before the data, or the counter fired before the copy read the source; "
+                       "first bad byte " << (err - 1);
+}
+
+TEST_F(GinMPIDeviceTests, AnvilPutSignalCounter_Weak_OrdersAfterData) {
+  if (auto reason = ginProxyTestSkipReason(); !reason.empty()) GTEST_SKIP() << reason;
+  if (auto reason = anvilStrongSignalSkipReason(); !reason.empty()) GTEST_SKIP() << reason;
+  if (auto reason = singleNodeReason(); !reason.empty()) GTEST_SKIP() << reason;
+  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2)) GTEST_SKIP() << "Requires exactly 2 ranks";
+  runAnvilPutSignalCounter(this, /*strong=*/false, kAnvilStrongSignalBytes);
+}
+
+TEST_F(GinMPIDeviceTests, AnvilPutSignalCounter_Strong_OrdersAfterData) {
+  if (auto reason = ginProxyTestSkipReason(); !reason.empty()) GTEST_SKIP() << reason;
+  if (auto reason = anvilStrongSignalSkipReason(); !reason.empty()) GTEST_SKIP() << reason;
+  if (auto reason = singleNodeReason(); !reason.empty()) GTEST_SKIP() << reason;
+  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2)) GTEST_SKIP() << "Requires exactly 2 ranks";
+  runAnvilPutSignalCounter(this, /*strong=*/true, kAnvilStrongSignalBytes);
+}
+
 // Collective kernel: every rank runs the same code. The barrier composes
 // signal + waitSignal over a per-peer signal window (gin_barrier__funcs.h):
 // each sync sends a SignalInc to every other rank -- bumping cell

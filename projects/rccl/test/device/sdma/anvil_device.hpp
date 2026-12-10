@@ -31,7 +31,13 @@ extern __device__ int g_sdmaStubHoldQuiet;
 extern __device__ int g_sdmaStubReleaseQuiet;
 
 // Opt-in call log: with recordOnly set, put/putSignal/quiet append here and put/putSignal skip the copy.
-enum SdmaStubOp : int { kSdmaStubPut = 1, kSdmaStubPutSignal = 2, kSdmaStubQuiet = 3 };
+enum SdmaStubOp : int {
+  kSdmaStubPut = 1,
+  kSdmaStubPutSignal = 2,
+  kSdmaStubQuiet = 3,
+  kSdmaStubPutSignalCounter = 4,
+  kSdmaStubPutCounter = 5
+};
 
 struct SdmaStubCall {
   SdmaStubOp op;
@@ -40,6 +46,7 @@ struct SdmaStubCall {
   size_t size;
   uint64_t* signal;
   int tag;  // SdmaQueueDeviceHandle::tag of the queue the call went to
+  uint64_t* counter;
 };
 
 constexpr int kSdmaStubLogCap = 8;
@@ -55,13 +62,13 @@ extern __device__ SdmaStubLog g_sdmaStubLog;
 
 // Returns true in record-only mode (caller skips the copy); calls past kSdmaStubLogCap only bump count.
 __device__ __forceinline__ bool sdmaStubRecord(SdmaStubOp op, void* dst, void* src, size_t size, uint64_t* signal,
-                                               int tag) {
+                                               int tag, uint64_t* counter = nullptr) {
   if (!g_sdmaStubLog.recordOnly) {
     return false;
   }
   const unsigned int idx = atomicAdd(&g_sdmaStubLog.count, 1U);
   if (idx < static_cast<unsigned int>(kSdmaStubLogCap)) {
-    g_sdmaStubLog.calls[idx] = SdmaStubCall{op, dst, src, size, signal, tag};
+    g_sdmaStubLog.calls[idx] = SdmaStubCall{op, dst, src, size, signal, tag, counter};
   }
   return true;
 }
@@ -97,6 +104,25 @@ __device__ __forceinline__ void put(SdmaQueueDeviceHandle& handle, void* dst, vo
 __device__ __forceinline__ void putSignal(SdmaQueueDeviceHandle& handle, void* dst, void* src, size_t size,
                                           uint64_t* signal) {
   if (sdmaStubRecord(kSdmaStubPutSignal, dst, src, size, signal, handle.tag)) {
+    return;
+  }
+  memcpyDevice(dst, src, size);
+}
+
+// Pre-OSS7 / OSS7 both expose these; the stub only records them (the real ones append ATOMIC packets).
+__device__ __forceinline__ void putSignalCounter(SdmaQueueDeviceHandle& handle, void* dst, void* src, size_t size,
+                                                 uint64_t* signal, uint64_t* counter) {
+  (void)handle;
+  if (sdmaStubRecord(kSdmaStubPutSignalCounter, dst, src, size, signal, handle.tag, counter)) {
+    return;
+  }
+  memcpyDevice(dst, src, size);
+}
+
+__device__ __forceinline__ void putCounter(SdmaQueueDeviceHandle& handle, void* dst, void* src, size_t size,
+                                           uint64_t* counter) {
+  (void)handle;
+  if (sdmaStubRecord(kSdmaStubPutCounter, dst, src, size, nullptr, handle.tag, counter)) {
     return;
   }
   memcpyDevice(dst, src, size);

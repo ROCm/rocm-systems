@@ -1,0 +1,1 @@
+* `NCCL_GIN_ANVIL_SDMA_FUSED_SIGNAL=1` now also applies on gfx942 and gfx950: an Anvil SDMA GIN put's `SignalInc` and local counter are queued as SDMA `ATOMIC` packets behind the copy, in the same reservation, instead of the shader draining the queue and signalling afterwards. On gfx1250, puts with a counter (with or without a signal) now also fuse. The default stays `0`.
