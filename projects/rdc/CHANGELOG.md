@@ -193,6 +193,10 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - `rdci group -l` lists 64 groups, the most RDC holds; it reported `The max limit reached`.
 
+- The REST API's `DELETE /rdc/query_criteria/<query_id>` stops watching that query's fields and deletes its groups. Deleted queries kept their groups, so after 64 queries had been created, creating another failed until the REST API restarted.
+
+- The collectd plugin uses its `max_keep_age` and `max_keep_samples` options. It ignored them and kept up to 3600 seconds and 1000 samples of each field.
+
 - `rdcd` no longer sends uninitialized memory, or memory past a buffer, in its replies when the RDC library returns less than a reply holds: device names, component versions, group and field group information, field values, job statistics, policies, health checks, topology, link status and diagnostic results. It sends counts no larger than the entries it sends, and strings no longer than their buffers.
 
 - `rdc_field_get_latest_value()` and `rdc_field_get_value_since()` set the `status` of the value they return, and `rdc_field_get_value_since()` returns all of a `BLOB` value instead of its first 8 bytes. Through `rdcd`, a string or `BLOB` value since a time is sent without its trailing spaces and without a NUL in place of the first of them.
