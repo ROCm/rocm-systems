@@ -554,6 +554,8 @@ inline ncclResult_t reshardRecordDevCommUse(ReshardDevCommUse* use, cudaStream_t
 void reshardFailNextCompletionEventRecordForTest(bool bFailStreamSynchronize = false);
 void reshardFailNextCacheEventSynchronizeForTest();
 void reshardSplitSetLaneCompletionForTest(int lane, cudaEvent_t event);
+/* Appends a pool entry owned by no real communicator on cudaDev; cacheFinalize drops it. */
+void stagingBufferPoolAddPlaceholderForTest(int cudaDev);
 #endif
 
 ncclWindow_t* findCachedInternalWindowByPtr(ncclComm_t comm, void* buffer, size_t size,

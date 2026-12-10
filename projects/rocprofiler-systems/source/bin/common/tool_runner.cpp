@@ -501,9 +501,9 @@ tool_runner::apply_preset(const std::unordered_set<std::string>& option_writes)
     auto const settings = domain_state.registry.get_settings(preset);
     if(!settings)
     {
-        std::cerr << "[rocprof-sys] WARNING: Could not load preset '" << preset
-                  << "'. Check preset name or file path.\n";
-        return;
+        throw std::runtime_error("Could not load preset '" + preset +
+                                 "'. Check preset name or file path. "
+                                 "Use --list-presets to see available presets.");
     }
 
     for(const auto& [key, val] : *settings)

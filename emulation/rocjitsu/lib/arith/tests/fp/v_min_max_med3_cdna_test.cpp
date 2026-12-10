@@ -16,7 +16,6 @@
 #include <stdint.h>
 
 namespace {
-
 // Exercise modifiers, EXEC, aliases and selected legacy encoding differences.
 template <int Width, int Lanes, bool Gfx950 = false, class Call>
 void check(Call call, int operation) {
@@ -64,7 +63,6 @@ void check(Call call, int operation) {
     check_selection_omod_nan<Width, 3>(call);
   }
 }
-
 } // namespace
 
 TEST(FpCdnaTernarySelection, F16Wave32) {
@@ -116,55 +114,64 @@ TEST(FpCdnaTernarySelection, F32Wave64Gfx950) {
 }
 
 namespace {
-
-// Propagating selection keeps the first NaN; output controls retain CDNA policy.
+// Propagating selection keeps the first NaN and honors CLAMP. MI350X ignores OMOD in every MODE.
 template <int Lanes, class Call> void check_propagating(Call call, bool maximum) {
   using namespace rocjitsu::arith::test;
   check_selection<32, Lanes, 3>(call, [=](double x, double y, double z) {
     return select_fp(select_fp(x, y, maximum, true), z, maximum, true);
   });
+  // MI350X values for every IEEE x DX10_CLAMP x FP32-denormal MODE and every OMOD: minimum3 /
+  // maximum3 of (1, 2, 3) are 1 / 3; CLAMP maps (2, 3, 4) to 1, (-1, -2, -3) to +0, and
+  // (sNaN 0x7f800001, 2, 3) to +0 under DX10_CLAMP or 0x7fc00001 without it.
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (bool ieee : {false, true}) {
-      for (bool flush : {false, true}) {
-        for (bool preserve_nan : {false, true}) {
-          Registers<4, Lanes> r;
-          for (int source = 0; source < 3; ++source) {
-            r.v[source][0] = 0x3e800000U; // 0.25: OMOD is observable before CLAMP.
-            r.v[source][1] = 0x7f800001U + source;
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                               RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+      for (bool ieee : {false, true}) {
+        for (bool flush : {false, true}) {
+          for (bool preserve_nan : {false, true}) {
+            for (uint64_t omod :
+                 {uint64_t(0), uint64_t(RJ_ARITH_ALU_OMOD_2), uint64_t(RJ_ARITH_ALU_OMOD_4),
+                  uint64_t(RJ_ARITH_ALU_OMOD_HALF)}) {
+              uint64_t flags =
+                  cpu | semantics | (ieee ? RJ_ARITH_FP_IEEE_MODE : 0) |
+                  (flush ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS
+                         : 0) |
+                  (preserve_nan ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
+              constexpr uint32_t sources[3][4] = {
+                  {0x3f800000U, 0x40000000U, 0xbf800000U, 0x7f800001U},
+                  {0x40000000U, 0x40400000U, 0xc0000000U, 0x40000000U},
+                  {0x40400000U, 0x40800000U, 0xc0400000U, 0x40400000U}};
+              Registers<4, Lanes> r;
+              for (int source = 0; source < 3; ++source) {
+                for (int lane = 0; lane < 4; ++lane) {
+                  r.v[source][lane] = sources[source][lane];
+                }
+              }
+              ASSERT_EQ(call(flags, 15, omod, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+                        RJ_ARITH_SUCCESS);
+              EXPECT_EQ(r.v[3][0], maximum ? 0x40400000U : 0x3f800000U);
+              EXPECT_EQ(r.v[3][1], maximum ? 0x40800000U : 0x40000000U);
+              EXPECT_EQ(r.v[3][2], maximum ? 0xbf800000U : 0xc0400000U);
+              EXPECT_EQ(r.v[3][3], 0x7fc00001U);
+              ASSERT_EQ(call(flags, 15, omod | RJ_ARITH_ALU_CLAMP, r.v + 3, r.v, r.v + 1, r.v + 2,
+                             nullptr),
+                        RJ_ARITH_SUCCESS);
+              EXPECT_EQ(r.v[3][0], 0x3f800000U);
+              EXPECT_EQ(r.v[3][1], 0x3f800000U);
+              EXPECT_EQ(r.v[3][2], 0U);
+              EXPECT_EQ(r.v[3][3], preserve_nan ? 0x7fc00001U : 0U);
+            }
           }
-          uint64_t flags = cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY |
-                           (ieee ? RJ_ARITH_FP_IEEE_MODE : 0) |
-                           (flush ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0) |
-                           (preserve_nan ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
-          ASSERT_EQ(call(flags, 3, RJ_ARITH_ALU_OMOD_2 | RJ_ARITH_ALU_CLAMP, r.v + 3, r.v, r.v + 1,
-                         r.v + 2, nullptr),
-                    RJ_ARITH_SUCCESS);
-          EXPECT_EQ(r.v[3][0], flush && !ieee ? 0x3f000000U : 0x3e800000U);
-          EXPECT_EQ(r.v[3][1], preserve_nan ? 0x7fc00001U : 0U);
         }
       }
     }
   }
-  // Forced IEEE's interaction with OMOD is unqualified: strict numeric mode
-  // rejects effective scaling, while Compatibility retains the inherited policy.
-  for (uint64_t semantics : semantics_modes()) {
-    Registers<4, Lanes> r;
-    r.v[0][0] = r.v[1][0] = r.v[2][0] = 0x3f800000U;
-    r.v[3][0] = 0xdeadbeefU;
-    const int status = call(semantics | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1, RJ_ARITH_ALU_OMOD_2,
-                            r.v + 3, r.v, r.v + 1, r.v + 2, nullptr);
-    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-      EXPECT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-      EXPECT_EQ(r.v[3][0], 0xdeadbeefU);
-    } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-      EXPECT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-    } else {
-      EXPECT_EQ(status, RJ_ARITH_SUCCESS);
-      EXPECT_EQ(r.v[3][0], 0x40000000U);
-    }
-  }
+  // FP status reporting is not modeled for these instructions.
+  Registers<4, Lanes> r;
+  EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1, RJ_ARITH_ALU_OMOD_2,
+                 r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+            RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
 }
-
 } // namespace
 
 TEST(FpCdnaTernarySelection, PropagatingF32Wave32) {

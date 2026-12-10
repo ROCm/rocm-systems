@@ -493,6 +493,7 @@ void print_backends(bool json, bool long_output) {
     rocjitsu::cli::write_json_string_field(std::cout, "name", name);
     std::cout << "    \"default\": true,\n";
     rocjitsu::cli::write_json_string_field(std::cout, "version", rj_get_version_string());
+    std::cout << "    \"config_version\": " << rocjitsu::config::kConfigVersion << ",\n";
     rocjitsu::cli::write_json_string_field(std::cout, "description", description);
     std::cout << "    \"installed\": " << (installed ? "true" : "false") << ",\n";
     std::cout << "    \"runtime\": {\n";
@@ -533,6 +534,7 @@ void print_backends(bool json, bool long_output) {
     std::cout << "  installed: " << (installed ? "yes" : "no") << "\n";
     std::cout << "  runtime:   " << (installed ? runtime : "not found") << "\n";
     std::cout << "  supported: yes  (" << support_reason << ")\n";
+    std::cout << "  config_version: " << rocjitsu::config::kConfigVersion << "\n";
     std::cout << "  options:   " << name_list(options) << "\n";
     std::cout << "  plugins beside librocjitsu.so: " << name_list(plugins) << "\n";
     return;
@@ -1268,7 +1270,7 @@ void print_usage() {
          "  --thread-budget-table\n"
          "                    Print engine / dispatch allocations without running a VM\n"
          "  --check-vfio-user Report whether this binary includes VFIO-user support\n"
-         "  --version, -v     Print version and exit\n"
+         "  --version, -v     Print build identity and supported config version\n"
          "  --help, -h        Print this help and exit\n"
          "\n"
          "Launch overrides apply only to this invocation and do not rewrite the source config.\n";
@@ -1369,7 +1371,8 @@ int main(int argc, char *argv[]) {
     return 0;
   }
   if (flags.version->value()) {
-    std::cout << rj_get_version_string() << "\n";
+    std::cout << rj_get_version_string() << "\nconfig_version: " << rocjitsu::config::kConfigVersion
+              << "\n";
     return 0;
   }
   if (parsed.value().positionals_before_separator != 0 ||

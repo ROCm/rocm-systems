@@ -8,6 +8,10 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ### Resolved issues
 
+- Fixed `rocprof-sys-run` and `rocprof-sys-sample` printing a warning and profiling with
+  default settings, with exit code 0, when `--preset` named a preset that does not exist
+  or a file that cannot be loaded. The tools now print the error and exit with code 1
+  before the application starts.
 - Fixed wrong values of derived GPU counters that are ratios, such as `MfmaUtil` and
   `GPU_UTIL`, in `ROCPROFSYS_GPU_PERF_COUNTERS`. Each sample is now computed from the
   counter's inputs over that sample interval, and constant counters such as `SIMD_NUM`
@@ -57,6 +61,11 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 - `rocsys` now requires a `--` separator between it's options and the application, even
   when no profiling options are provided. For example, `rocsys profile ./app`is now
   `rocsys profile -- ./app`.
+- `rocprof-sys-instrument` no longer instruments sanitizer runtimes (ASan, TSan, UBSan
+  and LSan from compiler-rt) or the OpenMP and Fortran runtimes (`libomp`, `libgomp`,
+  `libiomp5`, `libomptarget`, `flang-rt`, `libFortranRuntime`). These libraries are not
+  application code, instrumenting them is very slow, and OpenMP and Fortran runtime
+  activity is already traced through OMPT. The exclusions are reported at verbosity 3.
 
 ### Removed
 

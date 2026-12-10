@@ -9,9 +9,8 @@ set(RJ_TOOL_OBJECT_LIBS
     rocjitsu_code_object
     rocjitsu_executable
     rocjitsu_isa
-    rocjitsu_amdgpu_isa_registry
-    simdojo
-    rocjitsu_vm_amdgpu
+    rocjitsu_amdgpu_isa_model_registry
+    simdojo_headers
 )
 
 add_library(rocjitsu_tooling STATIC dbt_translate.cpp)
@@ -217,6 +216,30 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         TARGETS rocjitsu_memory
         RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/rocjitsu
     )
+endif()
+
+if(ROCJITSU_ENABLE_VFIO)
+    install(
+        PROGRAMS ${PROJECT_SOURCE_DIR}/scripts/run-vfio-guest.py
+        DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+    if(BUILD_TESTING)
+        if(RJ_INSTALL_TESTS)
+            install(
+                FILES
+                    ${PROJECT_SOURCE_DIR}/tests/tools/test_vfio_guest_launcher.py
+                DESTINATION ${RJ_INSTALL_TEST_DIR}/tools
+            )
+        endif()
+        rj_add_test(
+            NAME cli.vfio_guest_launcher
+            COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/tools/test_vfio_guest_launcher.py
+                    ${PROJECT_SOURCE_DIR}/scripts/run-vfio-guest.py
+            INSTALL_COMMAND python3 -B tools/test_vfio_guest_launcher.py
+                            \${RJ_INSTALLED_BINDIR}/run-vfio-guest.py
+            TIMEOUT 60
+        )
+    endif()
 endif()
 
 if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")

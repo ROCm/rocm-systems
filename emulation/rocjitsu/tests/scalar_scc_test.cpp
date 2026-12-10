@@ -12,10 +12,10 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/data_types.h"
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/test_encodings.h"
@@ -192,11 +192,13 @@ EncodingWords encode_sopk(const ScalarSccProfile &profile, std::string_view mnem
 class ScalarSccFixture {
 public:
   ScalarSccFixture(const ScalarSccProfile &profile, std::string_view test_name,
-                   uint32_t wave_size = 0, uint32_t num_sgprs = 106)
+                   uint32_t wave_size = 0, uint32_t num_sgprs = 106,
+                   amdgpu::ArithmeticPolicy arithmetic = {})
       : profile(profile),
         gpu_mem(std::string(profile.name) + "_" + std::string(test_name) + "_mem"),
         l2(std::string(profile.name) + "_" + std::string(test_name) + "_l2") {
     config.arch = profile.arch;
+    config.arithmetic = arithmetic;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = num_sgprs;
     config.vgprs_per_wf = 256;
@@ -568,6 +570,70 @@ TEST(ScalarSccTest, Cdna1TrapRetiresImplicitMemoryWaitOnlyOnHandlerEntry) {
     f.cu->step();
     EXPECT_EQ(f.cu->read_sgpr(f.sgpr_base() + 9), 123u);
     EXPECT_EQ(f.cu->memory_wait_diagnostic_count(), install_handler ? 0u : 1u);
+  }
+}
+
+TEST(ScalarSccTest, Gfx10AluTrapRetiresImplicitMemoryWaitOnHandlerEntry) {
+  constexpr uint64_t program = 0x1000, handler = 0x2000, data = 0x3000;
+  enum class Entry { STrap, AluImmediate, AluDeferred, AluWithoutHandler };
+  for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    for (auto entry :
+         {Entry::STrap, Entry::AluImmediate, Entry::AluDeferred, Entry::AluWithoutHandler}) {
+      SCOPED_TRACE(testing::Message()
+                   << static_cast<int>(arch) << " entry " << static_cast<int>(entry));
+      auto profile = std::ranges::find(kScalarSccProfiles, arch, &ScalarSccProfile::arch);
+      // Mode 3 reports the gfx10 CLAMP-signaling INVALID of a NaN compare operand.
+      ScalarSccFixture f(*profile, "alu_trap_wait_check", 0, 106,
+                         {amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
+      ASSERT_TRUE(f.ready());
+      f.cu->set_functional_quantum(1);
+      f.l2.set_backing_memory(&f.gpu_mem);
+      f.gpu_mem.write32(data, 123);
+      f.gpu_mem.write32(program, 0xf4000200u); // s_load_dword s8, s[0:1], 0
+      f.gpu_mem.write32(program + 4, 0xfa000000u);
+      if (entry == Entry::STrap) {
+        f.gpu_mem.write32(program + 8, 0xbf920007u);  // s_trap 7
+        f.gpu_mem.write32(program + 12, 0xbf800000u); // s_nop 0
+      } else {
+        f.gpu_mem.write32(program + 8, 0xd4008004u); // v_cmp_f_f32_e64 s[4:5], v1, v2 clamp
+        f.gpu_mem.write32(program + 12, 0x00020501u);
+      }
+      f.gpu_mem.write32(program + 16, 0xbe890308u); // s_mov_b32 s9, s8
+      f.gpu_mem.write32(handler, 0xbe890308u);
+      if (entry != Entry::AluWithoutHandler) {
+        f.cu->set_trap_handler_resolver([](const amdgpu::Wavefront &) {
+          return amdgpu::ComputeUnitCore::TrapHandlerConfig{handler, 0, false};
+        });
+      }
+      f.wf->set_exec(1);
+      // MODE.EXCP_EN.INVALID; the NaN operand signals INVALID under CLAMP.
+      f.wf->set_mode_raw(1u << 12);
+      f.cu->write_vgpr(f.wf->vgpr_alloc().base + 1, 0, 0x7fc00000);
+      f.cu->write_vgpr(f.wf->vgpr_alloc().base + 2, 0, 0x3f800000);
+      f.cu->write_sgpr(f.sgpr_base(), data);
+      f.cu->write_sgpr(f.sgpr_base() + 1, 0);
+      f.wf->pc = program;
+      f.cu->step();
+      ASSERT_EQ(f.wf->pc, program + 8);
+      ASSERT_NE(f.wf->memory_wait_scoreboard(), nullptr);
+      ASSERT_FALSE(f.wf->memory_wait_scoreboard()->empty());
+      if (entry == Entry::AluDeferred) {
+        f.wf->wait_counters().increment(amdgpu::WaitCounterType::LGKMCNT);
+        f.cu->step();
+        ASSERT_EQ(f.wf->pc, program + 16);
+        ASSERT_TRUE(f.wf->alu_trap_pending());
+        f.cu->step();
+        ASSERT_EQ(f.wf->pc, program + 16);
+        f.wf->release_wait_counter(amdgpu::WaitCounterType::LGKMCNT);
+      }
+      const uint64_t consumer = entry == Entry::AluWithoutHandler ? program + 16 : handler;
+      f.cu->step();
+      ASSERT_EQ(f.wf->pc, consumer);
+      EXPECT_EQ(f.wf->in_trap_handler(), entry != Entry::AluWithoutHandler);
+      f.cu->step();
+      EXPECT_EQ(f.cu->read_sgpr(f.sgpr_base() + 9), 123u);
+      EXPECT_EQ(f.cu->memory_wait_diagnostic_count(), entry == Entry::AluWithoutHandler ? 1u : 0u);
+    }
   }
 }
 
