@@ -3,8 +3,6 @@
 
 #include "rocjitsu/vm/amdgpu/cu/vgpr_writeback.h"
 
-#include "rocjitsu/base/host_cpu.h"
-
 #include <cassert>
 #include <cstring>
 
@@ -12,8 +10,8 @@ namespace rocjitsu {
 namespace amdgpu {
 namespace vgpr_writeback {
 
-void write_back(const DstFormat &f, uint32_t *const *dst, bool sram_ecc, uint32_t wave,
-                uint64_t exec, const uint8_t *lanes) {
+void write_back(uint64_t cpu_flags, const DstFormat &f, uint32_t *const *dst, bool sram_ecc,
+                uint32_t wave, uint64_t exec, const uint8_t *lanes) {
   assert(format_of(f.elem_size, f.num_elems, f.sign_extend, f.d16_hi, f.d16_lo) == f);
   assert((wave == 32 || wave == 64) && (exec & ~prefix(wave)) == 0);
   if (exec == 0)
@@ -25,8 +23,8 @@ void write_back(const DstFormat &f, uint32_t *const *dst, bool sram_ecc, uint32_
     return;
   }
   const uint32_t flags = sram_ecc ? RJ_ARRAY_WB_FLAG_ZERO_OTHER_HALF : RJ_ARRAY_WB_FLAG_NONE;
-  rj_array_writeback_lanes(host_cpu_flags(), array_format(f), dst, lanes, static_cast<int>(wave),
-                           exec, flags);
+  rj_array_writeback_lanes(cpu_flags, array_format(f), dst, lanes, static_cast<int>(wave), exec,
+                           flags);
 }
 
 } // namespace vgpr_writeback

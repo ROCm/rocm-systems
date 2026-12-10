@@ -97,9 +97,10 @@ constexpr uint32_t array_format(const DstFormat &f) {
 /// @brief Write the lanes in @p exec, lane-major, to their destination VGPRs.
 /// @details @p f comes from format_of(). @p dst holds the raw lanes of
 /// regs(@p f) registers, each at least @p wave lanes long; @p lanes holds
-/// @p wave lanes; @p exec has no lanes past the wave.
-void write_back(const DstFormat &f, uint32_t *const *dst, bool sram_ecc, uint32_t wave,
-                uint64_t exec, const uint8_t *lanes);
+/// @p wave lanes; @p exec has no lanes past the wave. @p cpu_flags is the
+/// simulation's host dispatch word (ComputeUnitCore::host_cpu_flags()).
+void write_back(uint64_t cpu_flags, const DstFormat &f, uint32_t *const *dst, bool sram_ecc,
+                uint32_t wave, uint64_t exec, const uint8_t *lanes);
 
 } // namespace vgpr_writeback
 } // namespace amdgpu

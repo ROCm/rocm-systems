@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "rocjitsu/base/host_cpu.h"
 #include "rocjitsu/vm/amdgpu/cu/vgpr_writeback.h"
 
 #include <gtest/gtest.h>
@@ -124,7 +125,8 @@ TEST(VgprWritebackTest, RuntimeFormatsMatchTheRoutedPerLaneLoop) {
             uint32_t *dst[4];
             for (uint32_t r = 0; r < vgpr_count; ++r)
               dst[r] = actual.data() + (r + 1) * 64;
-            wb::write_back(*format, dst, sram_ecc, wave, lanes, response.data());
+            wb::write_back(rocjitsu::resolve_host_cpu_flags(), *format, dst, sram_ecc, wave, lanes,
+                           response.data());
             ASSERT_EQ(actual, expected)
                 << "elem_size " << elem_size << " x" << num_elems << (is_atomic ? " atomic" : "")
                 << " flags " << flags << " wave " << wave << " iteration " << iteration;
@@ -156,7 +158,8 @@ TEST(VgprWritebackTest, FullWaveB32FastPathMatchesPartialAndMultiDwordPaths) {
 
     std::vector<uint32_t> full_fast = before;
     uint32_t *fast_dst[1] = {full_fast.data() + 64};
-    wb::write_back(kB32, fast_dst, false, wave, full, response.data());
+    wb::write_back(rocjitsu::resolve_host_cpu_flags(), kB32, fast_dst, false, wave, full,
+                   response.data());
     ASSERT_EQ(full_fast, expected) << "full-wave b32 fast path wave " << wave;
 
     // Complementary partial masks must assemble to the same register contents
@@ -168,8 +171,10 @@ TEST(VgprWritebackTest, FullWaveB32FastPathMatchesPartialAndMultiDwordPaths) {
       const uint64_t part_b = (~split) & full;
       std::vector<uint32_t> stitched = before;
       uint32_t *stitched_dst[1] = {stitched.data() + 64};
-      wb::write_back(kB32, stitched_dst, false, wave, part_a, response.data());
-      wb::write_back(kB32, stitched_dst, false, wave, part_b, response.data());
+      wb::write_back(rocjitsu::resolve_host_cpu_flags(), kB32, stitched_dst, false, wave, part_a,
+                     response.data());
+      wb::write_back(rocjitsu::resolve_host_cpu_flags(), kB32, stitched_dst, false, wave, part_b,
+                     response.data());
       ASSERT_EQ(stitched, full_fast) << "stitched partial b32 wave " << wave;
     }
 
@@ -190,7 +195,8 @@ TEST(VgprWritebackTest, FullWaveB32FastPathMatchesPartialAndMultiDwordPaths) {
       uint32_t *multi_dst[4];
       for (uint32_t r = 0; r < num_elems; ++r)
         multi_dst[r] = multi_actual.data() + (r + 1) * 64;
-      wb::write_back(fmt, multi_dst, false, wave, full, multi_resp.data());
+      wb::write_back(rocjitsu::resolve_host_cpu_flags(), fmt, multi_dst, false, wave, full,
+                     multi_resp.data());
       ASSERT_EQ(multi_actual, multi_expected) << "full-wave b" << (stride * 8) << " wave " << wave;
     }
   }

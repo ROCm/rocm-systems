@@ -689,7 +689,8 @@ bool write_back_response(const VectorMemState &d, const Wavefront &wf, ComputeUn
   uint32_t *dst[4];
   for (uint32_t r = 0; r < reg_count; ++r)
     dst[r] = reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(dst_reg_base + r));
-  vgpr_writeback::write_back(*format, dst, cu.sram_ecc(), d.wf_size, lanes, response.data());
+  vgpr_writeback::write_back(cu.host_cpu_flags(), *format, dst, cu.sram_ecc(), d.wf_size, lanes,
+                             response.data());
   return true;
 }
 
