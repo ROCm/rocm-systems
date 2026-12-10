@@ -709,6 +709,7 @@ def pytest_runtest_makereport(item, call):
 
     =========================================
     Command: <command>
+    Exit status: <exit code, or the signal that killed the process>
     Environment:
     <environment>
     =========================================
@@ -734,6 +735,9 @@ def pytest_runtest_makereport(item, call):
     if cmd:
         report_output.append(f"{'='*70}")
         report_output.append(f"Command: {cmd}")
+    exit_description = getattr(test_result, "exit_description", None)
+    if exit_description:
+        report_output.append(f"Exit status: {exit_description}")
     test_env = getattr(test_result, "environment", None)
     if isinstance(test_env, environment.TestEnvironment):
         env_lines = test_env.format_layers()
