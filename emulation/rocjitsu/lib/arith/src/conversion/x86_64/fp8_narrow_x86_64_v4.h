@@ -23,7 +23,9 @@ inline __m512i narrow(__m512i raw, __m512i seed, bool saturate, Fp8NarrowPolicy 
   constexpr int fraction_bits = Bf8 ? 2 : 3;
   bool fnuz = policy == Fp8NarrowPolicy::Fnuz;
   bool unsigned_format = policy == Fp8NarrowPolicy::E5M3;
-  bool rdna = policy == Fp8NarrowPolicy::Gfx12 || policy == Fp8NarrowPolicy::Gfx950;
+  // Gfx1250 shares the RDNA rules here; its callers saturate infinities first under FP16_OVFL.
+  bool rdna = policy == Fp8NarrowPolicy::Gfx12 || policy == Fp8NarrowPolicy::Gfx950 ||
+              policy == Fp8NarrowPolicy::Gfx1250;
   int terminal = fnuz ? 128 : unsigned_format ? 255 : Bf8 ? 124 : 127;
   int bias = unsigned_format ? 15 : (Bf8 ? 15 : 7) + int(fnuz);
   auto one = _mm512_set1_epi32(1), zero = _mm512_setzero_si512();
