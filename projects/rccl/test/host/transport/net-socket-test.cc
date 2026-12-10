@@ -1463,11 +1463,20 @@ TEST_F(NetSocketAcceptMicrotest, Accept_AfterFailedStep_StartsNewHandshake) {
     ASSERT_EQ(Accept(&recvComm), ncclSystemError);
   }
   g_sock.acceptIndices = {1, 0};
+  ScopedHook acceptHook(g_ncclSocketAccept, StreamAccept);
+  int retryFd = g_sock.nextFd;
 
   ASSERT_EQ(Accept(&recvComm), ncclSuccess);
 
   ASSERT_NE(recvComm, nullptr);
   Track(recvComm);
+  auto* comm = static_cast<ncclNetSocketComm*>(recvComm);
+  // the retry accepts both sockets itself rather than resuming the one the failed attempt staged
+  EXPECT_EQ(acceptHook.calls, 2);
+  EXPECT_EQ(comm->ctrlSock.state, ncclSocketStateReady);
+  EXPECT_EQ(comm->socks[0].state, ncclSocketStateReady);
+  EXPECT_EQ(comm->ctrlSock.socketDescriptor, retryFd);
+  EXPECT_EQ(comm->socks[0].socketDescriptor, retryFd + 1);
 }
 
 TEST_F(NetSocketAcceptMicrotest, Accept_GetDeviceFails_ReturnsCudaErrorBeforeAccepting) {
