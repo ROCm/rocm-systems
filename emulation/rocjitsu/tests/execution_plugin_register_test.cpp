@@ -173,7 +173,7 @@ TEST(ExecutionPluginTest, Gfx11TfeRequiresTheWholeDestinationBeforeReadingAddres
   }
 }
 
-TEST(ExecutionPluginTest, ValuSimdReadObservationUsesActiveExecMask) {
+TEST(ExecutionPluginTest, ValuBulkReadObservationUsesActiveExecMask) {
   {
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -1111,7 +1111,7 @@ TEST(ExecutionPluginTest, StreamoutDoesNotAcquireDataForUnallocatedReturnTuple) 
   wave->halt();
 }
 
-TEST(ExecutionPluginTest, ValuSimdWriteObservationUsesActiveExecMask) {
+TEST(ExecutionPluginTest, ValuBulkWriteObservationUsesActiveExecMask) {
   {
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -1463,7 +1463,7 @@ TEST(ExecutionPluginTest, Rdna2F16TernaryPreservesDestinationWithoutObservingAnE
   }
 }
 
-TEST(ExecutionPluginTest, Gfx1250Simd64BitWriteReportsBothDestinationRegisters) {
+TEST(ExecutionPluginTest, Gfx125064BitWriteReportsBothDestinationRegisters) {
   {
     Wave32PluginFixture f;
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
@@ -1599,7 +1599,7 @@ TEST(ExecutionPluginTest, Rdna4DppTrue16SourceReportsOpSelHalf) {
   }
 }
 
-TEST(ExecutionPluginTest, Dpp64BitSourceSimdStagesBothPhysicalDwords) {
+TEST(ExecutionPluginTest, Dpp64BitSourceStagesBothPhysicalDwords) {
   ScopedIsaExecutionBackend execution_backend_scope{&cdna4::execution_backend()};
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -2670,7 +2670,7 @@ TEST(ExecutionPluginTest, VopdIntegerPairsPreserveMasksAliasesAndObservation) {
                 expected_writes = {{kDstX, exec}, {kDstY, exec}};
               }
 
-              // SIMD views report once per operand, not once per active lane.
+              // Bulk operand views report once per operand, not once per active lane.
               EXPECT_EQ(vgpr_read_events(*plugin).size(), expected_reads.size());
               EXPECT_EQ(vgpr_write_events(*plugin).size(), expected_writes.size());
 
@@ -3165,40 +3165,37 @@ TEST(ExecutionPluginTest, F64SourceReadObservationReportsBothHalves) {
     delete inst;
 
     const auto reads = vgpr_read_events(*plugin);
-    // rj-arith acquires whole register views independently of stdx SIMD masks.
+    // rj-arith acquires one view per register.
     expect_vgpr_read_set(reads, vb, {0, 1, 2, 3, 4, 5}, kPartialExecMask);
   }
 }
 
-TEST(ExecutionPluginTest, Vop3FmacSimdReadObservationReportsAccumulator) {
-  {
-    rocjitsu::ScopedDefaultFpEnvironment floating_environment;
-    PluginFixture f;
-    ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
-    auto *plugin = f.attach_ordering_plugin();
-    auto *cu = f.cu();
-    auto *wf = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
-    ASSERT_NE(wf, nullptr);
-    wf->set_exec(kPartialExecMask);
-    wf->set_mode_raw(0xf0u);
+TEST(ExecutionPluginTest, Vop3FmacReadObservationReportsAccumulator) {
+  PluginFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
+  auto *plugin = f.attach_ordering_plugin();
+  auto *cu = f.cu();
+  auto *wf = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(kPartialExecMask);
+  wf->set_mode_raw(0xf0u);
 
-    const uint32_t vb = wf->vgpr_alloc().base;
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      cu->write_vgpr(vb + 0, lane, 0x3f80'0000u);
-      cu->write_vgpr(vb + 1, lane, 0x4000'0000u);
-      cu->write_vgpr(vb + 4, lane, 0x0000'0000u);
-    }
-
-    auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
-    uint32_t words[4] = {0u, 0u, 0u, 0u};
-    vop3_encode(/*opcode=*/315, /*vdst=*/4, /*src0=*/256, /*src1=*/257, words);
-    Instruction *inst = decode_valid(*decoder, words);
-    ASSERT_NE(inst, nullptr);
-    EXPECT_TRUE(cu->execute_instruction(inst, *wf).succeeded());
-    delete inst;
-
-    expect_vgpr_read_set(vgpr_read_events(*plugin), vb, {0, 1, 4}, kPartialExecMask);
+  const uint32_t vb = wf->vgpr_alloc().base;
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vb + 0, lane, 0x3f80'0000u);
+    cu->write_vgpr(vb + 1, lane, 0x4000'0000u);
+    cu->write_vgpr(vb + 4, lane, 0x0000'0000u);
   }
+
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
+  uint32_t words[4] = {0u, 0u, 0u, 0u};
+  vop3_encode(/*opcode=*/315, /*vdst=*/4, /*src0=*/256, /*src1=*/257, words);
+  Instruction *inst = decode_valid(*decoder, words);
+  ASSERT_NE(inst, nullptr);
+  EXPECT_TRUE(cu->execute_instruction(inst, *wf).succeeded());
+  delete inst;
+
+  expect_vgpr_read_set(vgpr_read_events(*plugin), vb, {0, 1, 4}, kPartialExecMask);
 }
 
 TEST(ExecutionPluginTest, MfmaReadObservationUsesLaneMasks) {
@@ -3390,7 +3387,8 @@ TEST(ExecutionPluginTest, Cdna4BlockScaleMfmaScaleReadsUseSelectedByteMask) {
     auto *cu = f.cu();
     auto *wf = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
     ASSERT_NE(wf, nullptr);
-    wf->set_exec(~uint64_t{0});
+    // MFMA consumes scale bytes across all 64 lanes even when EXEC is sparse.
+    wf->set_exec(kPartialExecMask);
 
     const uint32_t vb = wf->vgpr_alloc().base;
     for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
@@ -3413,8 +3411,8 @@ TEST(ExecutionPluginTest, Cdna4BlockScaleMfmaScaleReadsUseSelectedByteMask) {
     EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
 
     const uint8_t expected_mask = static_cast<uint8_t>(1u << byte);
-    bool saw_scale_a = false;
-    bool saw_scale_b = false;
+    uint32_t scale_a_events = 0;
+    uint32_t scale_b_events = 0;
     std::map<uint32_t, std::pair<uint64_t, uint8_t>> read_unions;
     const auto reads = vgpr_read_events(*plugin);
     for (const auto &event : reads) {
@@ -3423,14 +3421,16 @@ TEST(ExecutionPluginTest, Cdna4BlockScaleMfmaScaleReadsUseSelectedByteMask) {
       byte_mask |= event.byte_mask;
       if (event.physical_reg == vb + kScaleA) {
         EXPECT_EQ(event.byte_mask, expected_mask) << "A byte=" << byte;
-        saw_scale_a = true;
+        EXPECT_EQ(event.lane_mask, ~uint64_t{0}) << "A byte=" << byte;
+        ++scale_a_events;
       } else if (event.physical_reg == vb + kScaleB) {
         EXPECT_EQ(event.byte_mask, expected_mask) << "B byte=" << byte;
-        saw_scale_b = true;
+        EXPECT_EQ(event.lane_mask, ~uint64_t{0}) << "B byte=" << byte;
+        ++scale_b_events;
       }
     }
-    EXPECT_TRUE(saw_scale_a) << "byte=" << byte;
-    EXPECT_TRUE(saw_scale_b) << "byte=" << byte;
+    EXPECT_EQ(scale_a_events, 1u) << "byte=" << byte;
+    EXPECT_EQ(scale_b_events, 1u) << "byte=" << byte;
 
     std::map<uint32_t, std::pair<uint64_t, uint8_t>> expected_unions;
     for (uint32_t reg :

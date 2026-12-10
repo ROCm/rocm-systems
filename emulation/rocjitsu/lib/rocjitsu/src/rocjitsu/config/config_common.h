@@ -145,6 +145,11 @@ inline util::FailureOr<std::string> read_config_file(const std::string &path,
   return contents.str();
 }
 
+/// The only JSON config version this build accepts, spelled as an integer token.
+inline constexpr std::string_view kConfigVersion = "1";
+inline constexpr std::string_view kConfigVersionGuide =
+    "https://rocm.github.io/rocm-systems/rocjitsu/configuration/#config-version";
+
 /// @brief Parse simulation-config JSON and consume the FlatBuffer while parser storage is alive.
 ///
 /// @details FlatBuffers returns pointers into `Parser::builder_`. Keeping the
@@ -170,9 +175,25 @@ auto with_parsed_simulation_config_json(const std::string &json, const std::stri
   if (!parser.Parse(schema_text.c_str())) {
     return emit_error.emit() << "Failed to parse schema: " << parser.error_;
   }
-  if (!parser.Parse(json.c_str())) {
-    return emit_error.emit() << "Failed to parse JSON config: " << parser.error_;
+  // Check the original token before FlatBuffers can coerce a string or boolean to 1.
+  // The version applies to JSON inputs only, not to binary checkpoint restores.
+  const auto version = json_top_level_field(json, "config_version", emit_error);
+  if (version.failed())
+    return util::Result::failure();
+  if (!version.value().empty() && version.value() != kConfigVersion)
+    return emit_error.emit() << "unsupported config_version " << version.value()
+                             << " (only integer " << kConfigVersion << " is supported). See "
+                             << kConfigVersionGuide;
+  const bool parsed = parser.Parse(json.c_str());
+  if (version.value().empty()) {
+    auto diagnostic = emit_error.emit();
+    if (!parsed)
+      diagnostic << "Failed to parse JSON config: " << parser.error_ << ". ";
+    return diagnostic << "missing required config_version (only integer " << kConfigVersion
+                      << " is supported). See " << kConfigVersionGuide;
   }
+  if (!parsed)
+    return emit_error.emit() << "Failed to parse JSON config: " << parser.error_;
   const fb::SimulationConfig *config =
       flatbuffers::GetRoot<fb::SimulationConfig>(parser.builder_.GetBufferPointer());
   return std::forward<Callback>(callback)(config);

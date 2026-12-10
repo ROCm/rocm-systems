@@ -540,8 +540,6 @@ if(BUILD_TESTS)
       # foreign -I (e.g. an unrelated /opt/rocm rccl) satisfy the include and mask
       # a genuinely non-GIN build.
       list(APPEND TEST_FIXTURE_SOURCE_FILES
-        gin/GinAnvilIpcTableHost_test.cpp
-        ../src/gin/gin_anvil_ipc_table_host.cc
         device/sdma/anvil_stub_quiet_count.cpp
         device/GinAnvilIpcDevice_test.cpp
         device/GinRocshmemGdaTemplate_test.cpp
@@ -607,7 +605,6 @@ if(BUILD_TESTS)
     # device pass cannot see. Compile the hipified copies host-only, as librccl does.
     set(_GIN_ANVIL_PLUGIN_SRCS
       ${PROJECT_BINARY_DIR}/hipify/src/gin/gin_plugin_anvil_sdma.cc
-      ${PROJECT_BINARY_DIR}/hipify/src/gin/gin_anvil_ipc_table_host.cc
     )
     set_source_files_properties(${_GIN_ANVIL_PLUGIN_SRCS} PROPERTIES GENERATED TRUE)
 
