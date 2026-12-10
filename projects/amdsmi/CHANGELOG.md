@@ -175,7 +175,7 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
-- **Fixed `amdsmi_get_temp_metric()` returning an internal error or -273 °C for unsupported queries**.
+- **Fixed `amdsmi_get_temp_metric()` returning an internal error or -273 °C for unsupported queries**.  
   - Undefined sensor types and metrics now return `AMDSMI_STATUS_INVAL`. The shutdown metric, PLX limits and limits the driver does not define return `AMDSMI_STATUS_NOT_SUPPORTED`.
 
 - **Fixed Go bindings build, linking and GPU monitoring**.

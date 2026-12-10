@@ -8637,7 +8637,7 @@ amdsmi_status_t amdsmi_get_gpu_vbios_info(amdsmi_processor_handle processor_hand
  *  supported with the provided arguments.
  *
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success,
- *  ::AMDSMI_STATUS_INVAL if @p sensor_type or @p metric is not a defined value,
+ *  ::AMDSMI_STATUS_INVAL if @p sensor_type or @p metric is outside the ranges its enum declares,
  *  ::AMDSMI_STATUS_NOT_SUPPORTED if the sensor does not report @p metric,
  *  non-zero on other failures
  */

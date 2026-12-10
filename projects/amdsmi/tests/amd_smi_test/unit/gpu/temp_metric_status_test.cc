@@ -142,6 +142,10 @@ TEST(GpuUnit, TempMetricUndefinedLimitIsNotSupported) {
                         static_cast<uint32_t>(AMDSMI_TEMPERATURE_TYPE_VRAM)}) {
     ExpectFailure(fake, type, AMDSMI_TEMP_CRITICAL_HYST, AMDSMI_STATUS_NOT_SUPPORTED);
   }
+  // Anything below absolute zero is not a temperature either.
+  fake.WriteHwmon("temp1_crit_hyst", -273151);
+  ExpectFailure(fake, AMDSMI_TEMPERATURE_TYPE_EDGE, AMDSMI_TEMP_CRITICAL_HYST,
+                AMDSMI_STATUS_NOT_SUPPORTED);
 }
 
 // The shutdown metric is defined, but hwmon has no attribute for it.
@@ -158,6 +162,26 @@ TEST(GpuUnit, TempMetricPlxLimitIsNotSupported) {
        {static_cast<uint32_t>(AMDSMI_TEMP_MAX), static_cast<uint32_t>(AMDSMI_TEMP_CRITICAL),
         static_cast<uint32_t>(AMDSMI_TEMP_SHUTDOWN)}) {
     ExpectFailure(fake, AMDSMI_TEMPERATURE_TYPE_PLX, metric, AMDSMI_STATUS_NOT_SUPPORTED);
+  }
+}
+
+// A bad handle is reported as such, not as an unsupported query.
+TEST(GpuUnit, TempMetricNullHandleIsInvalid) {
+  FakeThermalDevice fake;
+  const struct {
+    amdsmi_temperature_type_t type;
+    amdsmi_temperature_metric_t metric;
+  } queries[] = {
+      {AMDSMI_TEMPERATURE_TYPE_EDGE, AMDSMI_TEMP_CURRENT},
+      {AMDSMI_TEMPERATURE_TYPE_EDGE, AMDSMI_TEMP_SHUTDOWN},
+      {AMDSMI_TEMPERATURE_TYPE_PLX, AMDSMI_TEMP_CRITICAL},
+  };
+  for (const auto& query : queries) {
+    int64_t temperature = kUntouched;
+    EXPECT_EQ(amdsmi_get_temp_metric(nullptr, query.type, query.metric, &temperature),
+              AMDSMI_STATUS_INVAL)
+        << "sensor type " << query.type << ", metric " << query.metric;
+    EXPECT_EQ(temperature, kUntouched);
   }
 }
 

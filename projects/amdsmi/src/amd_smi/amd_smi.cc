@@ -2062,10 +2062,10 @@ amdsmi_status_t amdsmi_get_temp_metric(amdsmi_processor_handle processor_handle,
     return AMDSMI_STATUS_INVAL;
   }
 
-#ifdef ENABLE_WSL_BACKEND
   amd::smi::AMDSmiGPUDevice* gpu_device = nullptr;
   amdsmi_status_t r = get_gpu_device_from_handle(processor_handle, &gpu_device);
   if (r != AMDSMI_STATUS_SUCCESS) return r;
+#ifdef ENABLE_WSL_BACKEND
   if (auto* b = gpu_device->backend()) return b->GetTempMetric(sensor_type, metric, temperature);
 #endif
 
@@ -2073,8 +2073,7 @@ amdsmi_status_t amdsmi_get_temp_metric(amdsmi_processor_handle processor_handle,
     return AMDSMI_STATUS_INVAL;
   }
 
-  // PLX comes from gpu_metrics. The unit tests cover the helper; this
-  // delegation is covered by TempRead on an APU, where the sensor is absent.
+  // PLX comes from gpu_metrics.
   if (sensor_type == AMDSMI_TEMPERATURE_TYPE_PLX) {
     // gpu_metrics carries only the current PLX reading.
     if (metric != AMDSMI_TEMP_CURRENT) return AMDSMI_STATUS_NOT_SUPPORTED;
