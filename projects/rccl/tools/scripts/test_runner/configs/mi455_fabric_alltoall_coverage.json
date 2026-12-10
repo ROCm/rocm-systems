@@ -127,6 +127,22 @@
       "extends": "fabric_2rank",
       "num_ranks": 4,
       "num_gpus": 4
+    },
+    "device_abort": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsFixtures",
+      "num_ranks": 1,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 300,
+      "tests": [
+        {
+          "name": "AllToAllAbort",
+          "test_filter": "DdaAllToAllFabricAbort.*",
+          "env_variables": {}
+        }
+      ]
     }
   },
   "test_suites": [
@@ -138,6 +154,11 @@
     {
       "name": "Fabric AllToAll Coverage (4 ranks)",
       "config": "fabric_4rank",
+      "enabled": true
+    },
+    {
+      "name": "AllToAll abort fixture (simulated peers, not MPI collectives)",
+      "config": "device_abort",
       "enabled": true
     }
   ]

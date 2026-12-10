@@ -10,11 +10,14 @@ class FabricAllToAllCoverageConfigTest(unittest.TestCase):
         config = Path(__file__).resolve().parents[1] / 'configs/mi455_fabric_alltoall_coverage.json'
         cls.processor = TestConfigProcessor(str(config))
         cls.suites = cls.processor.parse_test_suites()
+        cls.mpi_suites = [suite for suite in cls.suites
+                          if suite['tests'][0]['binary'] == 'rccl-UnitTestsMPI']
 
     def test_layouts_and_unique_cases(self):
-        self.assertEqual(len(self.suites), 2)
+        self.assertEqual(len(self.suites), 3)
+        self.assertEqual(len(self.mpi_suites), 2)
         layouts = set()
-        for suite in self.suites:
+        for suite in self.mpi_suites:
             self.assertTrue(suite['suite_details']['enabled'])
             self.assertEqual(len(suite['tests']), 9)
             for test in suite['tests']:
@@ -48,13 +51,28 @@ class FabricAllToAllCoverageConfigTest(unittest.TestCase):
         self.assertIn('"DdaFabricAllPeerBlockCap.*"', categories)
 
     def test_simple_cases_disable_the_explicit_ll128_threshold(self):
-        for suite in self.suites:
+        for suite in self.mpi_suites:
             for test in suite['tests']:
                 environment = (self.processor.get_env_variables() | suite.get('env_variables', {})
                                | test.get('env_variables', {}))
                 simple = test['test_filter'].startswith(('DdaFabricSimple.', 'DdaFabricAllPeerBlockCap.'))
                 self.assertEqual(environment['RCCL_DDA_LL128'], '0' if simple else '1')
                 self.assertEqual(environment['RCCL_DDA_LL128_THRESHOLD'], '0' if simple else '4194304')
+
+    def test_abort_fixture_is_separate_and_bounded(self):
+        fixtures = [test for suite in self.suites for test in suite['tests']
+                    if test['binary'] == 'rccl-UnitTestsFixtures']
+        self.assertEqual(len(fixtures), 1)
+        fixture = fixtures[0]
+        self.assertEqual(fixture['test_filter'], 'DdaAllToAllFabricAbort.*')
+        self.assertEqual(fixture['num_ranks'], 1)
+        self.assertEqual(fixture['num_nodes'], 1)
+        self.assertEqual(fixture['num_gpus'], 2)
+        self.assertEqual(fixture['timeout'], 300)
+        rccl = Path(__file__).resolve().parents[4]
+        self.assertIn('device/DdaAllToAllFabricAbortTests.cpp', (rccl / 'test/CMakeLists.txt').read_text())
+        source = (rccl / 'test/device/DdaAllToAllFabricAbortTests.cpp').read_text()
+        self.assertEqual(source.count('TEST_F(DdaAllToAllFabricAbort,'), 4)
 
 
 if __name__ == '__main__':
