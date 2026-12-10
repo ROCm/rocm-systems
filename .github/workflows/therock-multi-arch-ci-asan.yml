@@ -59,15 +59,9 @@ permissions:
   contents: read
   actions: read
 
-concurrency:
-  # Only allow one run at a time for 'pull_request' events.
-  # Allow multiple runs for 'push' and 'workflow_dispatch'.
-  #
-  # `github.workflow`: each workflow gets its own concurrency group
-  # `github.head_ref`: the branch name (only defined for pull_request events)
-  # `github.run_id`  : fallback, unique for each run
-  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
-  cancel-in-progress: true
+# No concurrency block here: the called workflow declares the same group
+# (`github.workflow` resolves to this workflow's name there), and an identical
+# group on the caller deadlocks the run at startup.
 
 jobs:
   ci:
