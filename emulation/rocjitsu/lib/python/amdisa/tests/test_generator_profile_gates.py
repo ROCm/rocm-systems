@@ -2657,7 +2657,8 @@ def test_generated_sparse_integer_mma_dispatches_cross_lane_helper(
     body = _generated_function_body(source, f'void {class_name}::execute_impl')
     assert 'amdgpu::arith::exec_sparse_matrix<' in body
     assert 'inst_.cbsz | (uint64_t(inst_.abid) << 3)' in body
-    assert ('wf.fp16_ovfl()' in body) == (arch == 'cdna4')
+    # MI300A and MI350X both saturate the I32 sum under MODE.FP16_OVFL.
+    assert '(wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0)' in body
     assert 'inst_.acc_cd' in body
     assert 'InstructionExecutionError::UnimplementedInstruction' not in body
 
@@ -10269,7 +10270,8 @@ def test_older_integer_mfma_keeps_target_controls(arch, target, m, k, batch):
         body, f'rj_arith_v_mfma_i32_{m}x{m}x{k}{batch_suffix}_i8_w64_{target}'
     )
     assert f'exec_dense_fp_matrix<{m*k*batch//256}, {outputs}, 64>' in body
-    assert 'FP16_OVFL' not in body
+    # MI210 saturates the I32 sum under MODE.FP16_OVFL; gfx908 has no capture and wraps.
+    assert ('wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL' in body) == (arch == 'cdna2')
     assert 'mfma_broadcast()' in body
     assert 'std::optional<uint32_t>(const_acc)' in body
 

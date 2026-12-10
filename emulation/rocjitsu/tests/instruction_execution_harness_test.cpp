@@ -12547,6 +12547,64 @@ TEST(SparseMmaExecution, IntegerProductsUseSparseSelectorsAndWrapAccumulators) {
     }
   }
 }
+// MI300A (gfx942) under MODE.FP16_OVFL=1: C = 0x7fffffe0, A = B = 0x7f7f7f7f
+// and any legal 2:4 index give 0x7fffffff. Without FP16_OVFL the sum wraps.
+TEST(SparseMmaExecution, Cdna3IntegerOverflowModeSaturatesHardwareWitness) {
+  struct Case {
+    uint16_t opcode;
+    uint32_t outputs, wrapped;
+  };
+  const std::array cases = {
+      Case{cdna3::kVSmfmacI3216x16x64I8Vop3pMfma, 4, 0x8007e000u},
+      Case{cdna3::kVSmfmacI3232x32x32I8Vop3pMfma, 16, 0x8003eff0u},
+  };
+  amdgpu::GpuMemory memory("sparse_mma_i8_ovfl_mem");
+  amdgpu::L2Cache l2("sparse_mma_i8_ovfl_l2");
+  amdgpu::ComputeUnitCore::Config cfg{};
+  cfg.arch = rocjitsu::IsaFamily::Cdna3;
+  cfg.arithmetic = {amdgpu::ArithmeticSemantics::BitExactStrict};
+  cfg.num_wf_slots = 1;
+  cfg.sgprs_per_wf = 106;
+  cfg.vgprs_per_wf = 256;
+  cfg.lds_size_kb = 64;
+  auto cu = amdgpu::ComputeUnitCore::create("sparse_mma_i8_ovfl", cfg, &memory, &l2);
+  ASSERT_NE(cu, nullptr);
+  auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(~0ULL);
+  const uint32_t vb = wf->vgpr_alloc().base;
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna3);
+  ASSERT_NE(decoder, nullptr);
+  constexpr uint32_t a_base = 0, b_base = 4, index_base = 8, dst_base = 16;
+  for (const auto &test : cases) {
+    for (bool overflow_mode : {false, true}) {
+      SCOPED_TRACE(testing::Message() << test.opcode << " FP16_OVFL=" << overflow_mode);
+      wf->set_mode_raw(overflow_mode ? amdgpu::Wavefront::FP16_OVFL_BIT : 0);
+      for (uint32_t lane = 0; lane < 64; ++lane) {
+        for (uint32_t reg = 0; reg < 8; ++reg) {
+          cu->write_vgpr(vb + a_base + reg, lane, 0x7f7f7f7fu);
+        }
+        cu->write_vgpr(vb + index_base, lane, 0x44444444u);
+        for (uint32_t reg = 0; reg < test.outputs; ++reg) {
+          cu->write_vgpr(vb + dst_base + reg, lane, 0x7fffffe0u);
+        }
+      }
+      const auto words = cdna3::build_vop3p_mfma(
+          test.opcode,
+          {.vdst = dst_base, .src0 = 256 + a_base, .src1 = 256 + b_base, .src2 = 256 + index_base});
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+      const uint32_t expected = overflow_mode ? 0x7fffffffu : test.wrapped;
+      for (uint32_t reg = 0; reg < test.outputs; ++reg) {
+        for (uint32_t lane = 0; lane < 64; ++lane) {
+          ASSERT_EQ(cu->read_vgpr(vb + dst_base + reg, lane), expected)
+              << "reg=" << reg << " lane=" << lane;
+        }
+      }
+    }
+  }
+}
 } // namespace
 
 // FLAT routing is decided per lane against the private aperture, so one wave can

@@ -35,7 +35,8 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
 #if defined(RJ_ARITH_HAVE_AVX512VNNI)
   // K=4 forms have one B word per column. Their row-streaming x86-64-v4
   // reduction is faster than a VNNI tile, so only single-batch forms use VNNI.
-  if constexpr (!Wmma && Batch == 1 && AllowSaturation) {
+  // The VNNI tile assumes the full-wave A mapping, so gfx90a's M-lane A blocks stay off it.
+  if constexpr (!Wmma && Batch == 1 && AllowSaturation && ABlockLanes == 0) {
     const bool use_zen4 = !clamp_per_pass && cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4);
     if (use_zen4) {
       matrix_i8_avx512vnni<M, K, Batch>(effective_controls, clamp, d, a, b, c);
@@ -171,40 +172,40 @@ int rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx908(uint64_t flags, uint64_t controls
   return evaluate<16, 16, 1, false, 0, false>(flags, controls, d, a, b, c);
 }
 
-// Preserve gfx90a's wrapping sum and inherited A broadcast mapping.
+// Saturate gfx90a's final sum under FP16_OVFL and keep its M-lane A broadcast mapping.
 int rj_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx90a(uint64_t flags, uint64_t controls,
                                                  uint32_t *const *d, const uint32_t *const *a,
                                                  const uint32_t *const *b,
                                                  const uint32_t *const *c) {
-  return evaluate<32, 4, 2, false, 32, false>(flags, controls, d, a, b, c);
+  return evaluate<32, 4, 2, false, 32>(flags, controls, d, a, b, c);
 }
 
-// Preserve gfx90a's wrapping sum and inherited A broadcast mapping.
+// Saturate gfx90a's final sum under FP16_OVFL and keep its M-lane A broadcast mapping.
 int rj_arith_v_mfma_i32_16x16x4_4b_i8_w64_gfx90a(uint64_t flags, uint64_t controls,
                                                  uint32_t *const *d, const uint32_t *const *a,
                                                  const uint32_t *const *b,
                                                  const uint32_t *const *c) {
-  return evaluate<16, 4, 4, false, 16, false>(flags, controls, d, a, b, c);
+  return evaluate<16, 4, 4, false, 16>(flags, controls, d, a, b, c);
 }
 
-// Preserve gfx90a's wrapping sum and inherited A broadcast mapping.
+// Saturate gfx90a's final sum under FP16_OVFL and keep its M-lane A broadcast mapping.
 int rj_arith_v_mfma_i32_4x4x4_16b_i8_w64_gfx90a(uint64_t flags, uint64_t controls,
                                                 uint32_t *const *d, const uint32_t *const *a,
                                                 const uint32_t *const *b,
                                                 const uint32_t *const *c) {
-  return evaluate<4, 4, 16, false, 4, false>(flags, controls, d, a, b, c);
+  return evaluate<4, 4, 16, false, 4>(flags, controls, d, a, b, c);
 }
 
-// Preserve gfx90a's wrapping sum and inherited A broadcast mapping.
+// Saturate gfx90a's final sum under FP16_OVFL and keep its M-lane A broadcast mapping.
 int rj_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                               const uint32_t *const *a, const uint32_t *const *b,
                                               const uint32_t *const *c) {
-  return evaluate<32, 8, 1, false, 32, false>(flags, controls, d, a, b, c);
+  return evaluate<32, 8, 1, false, 32>(flags, controls, d, a, b, c);
 }
 
-// Preserve gfx90a's wrapping sum and inherited A broadcast mapping.
+// Saturate gfx90a's final sum under FP16_OVFL and keep its M-lane A broadcast mapping.
 int rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a(uint64_t flags, uint64_t controls,
                                                uint32_t *const *d, const uint32_t *const *a,
                                                const uint32_t *const *b, const uint32_t *const *c) {
-  return evaluate<16, 16, 1, false, 16, false>(flags, controls, d, a, b, c);
+  return evaluate<16, 16, 1, false, 16>(flags, controls, d, a, b, c);
 }

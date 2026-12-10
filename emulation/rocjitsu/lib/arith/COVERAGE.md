@@ -405,11 +405,12 @@ hardware qualification.
 ## gfx908 and gfx90a integer matrix instructions
 
 Each target's five signed-byte MFMA forms have scalar, AVX2 and AVX-512-v4
-implementations. All semantics use wrapping integer arithmetic and ignore FP
-controls. gfx90a retains its adjacent M-lane A broadcasts; gfx908 retains the
-inherited full-wave mapping. The target suffix also distinguishes the ignored
-FP16_OVFL control from the newer MFMA saturation contract. This migration does
-not qualify the older targets' floating-point MFMA models.
+implementations. gfx908 uses wrapping integer arithmetic and ignores FP
+controls. gfx90a wraps under `FP16_OVFL=0` and saturates the signed I32 result
+under `FP16_OVFL=1`, ignoring the other FP controls. MI210 captures cover positive
+overflow to `0x7fffffff` on every form except `32x32x4_2b`, which shares the model. gfx90a retains its adjacent M-lane A broadcasts;
+gfx908 retains the inherited full-wave mapping. This migration does not qualify
+the older targets' floating-point MFMA models.
 
 ## gfx90a FP64 MFMA
 

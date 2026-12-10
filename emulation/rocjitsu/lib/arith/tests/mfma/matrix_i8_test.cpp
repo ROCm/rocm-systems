@@ -200,6 +200,50 @@ TEST(DenseIntegerMatrix, MfmaOverflowModeSaturatesSignedResults) {
   }
 }
 
+// MI210 (gfx90a) under MODE.FP16_OVFL=1: C = 0x7fffffe0 and A = B = 0x7f7f7f7f
+// return 0x7fffffff for every form; with FP16_OVFL=0 the same inputs wrap.
+TEST(DenseIntegerMatrix, Gfx90aOverflowModeSaturatesHardwareWitness) {
+  struct Form {
+    Entry entry;
+    int outputs;
+    uint32_t wrapped;
+  };
+  for (const Form form : {
+           Form{rj_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx90a, 32, 0x8000fbe4u},
+           Form{rj_arith_v_mfma_i32_16x16x4_4b_i8_w64_gfx90a, 16, 0x8000fbe4u},
+           Form{rj_arith_v_mfma_i32_4x4x4_16b_i8_w64_gfx90a, 4, 0x8000fbe4u},
+           Form{rj_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a, 16, 0x8001f7e8u},
+           Form{rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a, 4, 0x8003eff0u},
+       }) {
+    std::array<uint32_t, 64> ab;
+    ab.fill(0x7f7f7f7fu);
+    std::vector<std::array<uint32_t, 64>> acc_storage(form.outputs);
+    const uint32_t *src[] = {ab.data()};
+    std::vector<const uint32_t *> acc(form.outputs);
+    std::vector<uint32_t *> dst(form.outputs);
+    for (int reg = 0; reg < form.outputs; ++reg) {
+      dst[reg] = acc_storage[reg].data();
+      acc[reg] = dst[reg];
+    }
+    for (uint64_t cpu : supported_cpu_levels()) {
+      for (bool saturate : {false, true}) {
+        for (auto &reg : acc_storage) {
+          reg.fill(0x7fffffe0u);
+        }
+        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                               (saturate ? RJ_ARITH_FP16_OVFL : 0);
+        ASSERT_EQ(form.entry(flags, 0, dst.data(), src, src, acc.data()), RJ_ARITH_SUCCESS);
+        const uint32_t expected = saturate ? 0x7fffffffu : form.wrapped;
+        for (const auto &reg : acc_storage) {
+          for (uint32_t value : reg) {
+            ASSERT_EQ(value, expected) << "CPU " << cpu << " saturate " << saturate;
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST(DenseIntegerMatrix, SingleBatchBlgpBroadcastPreservedOnGfx942Only) {
   std::array<uint32_t, 64> a0, a1, b0, b1, c0;
   std::array<std::array<uint32_t, 64>, 4> result;
@@ -366,19 +410,29 @@ TEST(DenseIntegerMatrix, mfma_i32_16x16x16_i8_w64_gfx908) {
   arithmetic<16, 16, 1, false, 0, true>(rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx908);
 }
 TEST(DenseIntegerMatrix, mfma_i32_32x32x4_2b_i8_w64_gfx90a) {
-  arithmetic<32, 4, 2, false, 32, true>(rj_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx90a);
+  arithmetic<32, 4, 2, false, 32>(rj_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx90a);
+  arithmetic<32, 4, 2, false, 32>(rj_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx90a,
+                                  /*saturate_mfma=*/true);
 }
 TEST(DenseIntegerMatrix, mfma_i32_16x16x4_4b_i8_w64_gfx90a) {
-  arithmetic<16, 4, 4, false, 16, true>(rj_arith_v_mfma_i32_16x16x4_4b_i8_w64_gfx90a);
+  arithmetic<16, 4, 4, false, 16>(rj_arith_v_mfma_i32_16x16x4_4b_i8_w64_gfx90a);
+  arithmetic<16, 4, 4, false, 16>(rj_arith_v_mfma_i32_16x16x4_4b_i8_w64_gfx90a,
+                                  /*saturate_mfma=*/true);
 }
 TEST(DenseIntegerMatrix, mfma_i32_4x4x4_16b_i8_w64_gfx90a) {
-  arithmetic<4, 4, 16, false, 4, true>(rj_arith_v_mfma_i32_4x4x4_16b_i8_w64_gfx90a);
+  arithmetic<4, 4, 16, false, 4>(rj_arith_v_mfma_i32_4x4x4_16b_i8_w64_gfx90a);
+  arithmetic<4, 4, 16, false, 4>(rj_arith_v_mfma_i32_4x4x4_16b_i8_w64_gfx90a,
+                                 /*saturate_mfma=*/true);
 }
 TEST(DenseIntegerMatrix, mfma_i32_32x32x8_i8_w64_gfx90a) {
-  arithmetic<32, 8, 1, false, 32, true>(rj_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a);
+  arithmetic<32, 8, 1, false, 32>(rj_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a);
+  arithmetic<32, 8, 1, false, 32>(rj_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a,
+                                  /*saturate_mfma=*/true);
 }
 TEST(DenseIntegerMatrix, mfma_i32_16x16x16_i8_w64_gfx90a) {
-  arithmetic<16, 16, 1, false, 16, true>(rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a);
+  arithmetic<16, 16, 1, false, 16>(rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a);
+  arithmetic<16, 16, 1, false, 16>(rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a,
+                                   /*saturate_mfma=*/true);
 }
 } // namespace
 

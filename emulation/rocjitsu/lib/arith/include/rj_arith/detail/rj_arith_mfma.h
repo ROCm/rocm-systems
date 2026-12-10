@@ -118,8 +118,9 @@ static inline uint32_t rj_arith_mfma_b_source_lane(uint32_t lane, uint32_t blgp)
 // gfx908/gfx90a signed-byte MFMA: A/B use M*K*batch/256 VGPRs each,
 // C/D use M*M*batch/64. CBSZ/ABID/BLGP controls follow the encoded fields above.
 // gfx908 broadcasts across Wave64; gfx90a selects adjacent M-lane block groups.
-// All semantics use wrapping integer arithmetic; FP controls (including FP16_OVFL)
-// and EXEC are ignored. D may overlap any source; errors leave storage unchanged.
+// gfx908 wraps and ignores FP16_OVFL; gfx90a saturates the final I32 sum under
+// RJ_ARITH_FP16_OVFL and wraps otherwise. Other FP controls and EXEC are ignored.
+// D may overlap any source; errors leave storage unchanged.
 int rj_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx908(uint64_t flags, uint64_t controls,
                                                  uint32_t *const *d, const uint32_t *const *a,
                                                  const uint32_t *const *b,
