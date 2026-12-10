@@ -97,8 +97,10 @@ void Wavefront::update_state_counts(WfState previous) {
     assert(cu_.waiting_wfs_ != 0 && "waiting wave count underflow");
     --cu_.waiting_wfs_;
   }
-  if (was_active != !is_halted()) {
-    update_activity_counts(was_active, was_active && !debug_paused());
+  if (was_active != !is_halted() ||
+      (previous == WfState::PRE_LAUNCH) != (state_ == WfState::PRE_LAUNCH)) {
+    update_activity_counts(was_active,
+                           was_active && previous != WfState::PRE_LAUNCH && !debug_paused());
   }
 }
 
@@ -107,7 +109,7 @@ void Wavefront::update_activity_counts(bool was_active, bool was_runnable) {
     return;
   }
   const bool active = !is_halted();
-  const bool runnable = active && !debug_paused();
+  const bool runnable = this->runnable();
   if (active != was_active) {
     if (active) {
       cu_.active_slot_limit_ = std::max(cu_.active_slot_limit_, wf_id_ + 1);
@@ -202,7 +204,7 @@ void Wavefront::set_in_trap_handler(bool value) {
   if (in_trap_handler_ == value) {
     return;
   }
-  const bool was_runnable = !is_halted() && !debug_paused();
+  const bool was_runnable = runnable();
   if (!value && trap_resume_exec_edited_) {
     set_exec(trap_saved_exec_);
   }
@@ -210,7 +212,7 @@ void Wavefront::set_in_trap_handler(bool value) {
   in_trap_handler_ = value;
   status_raw_ = value ? status_raw_ | kStatusPrivMask
                       : (status_raw_ & ~kStatusPrivMask) | (trap_saved_status_ & kStatusPrivMask);
-  if (was_runnable != (!is_halted() && !debug_paused())) {
+  if (was_runnable != runnable()) {
     update_activity_counts(!is_halted(), was_runnable);
   }
 }

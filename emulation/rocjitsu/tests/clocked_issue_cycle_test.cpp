@@ -30,6 +30,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -155,6 +156,115 @@ TEST_F(ClockedIssueCycleTest, IssuesOnlySelectedSlots) {
   EXPECT_EQ(cu->run_issue_cycle(0b11), 0b11u);
   EXPECT_EQ(waves[0]->pc, kProgram + 4);
   EXPECT_EQ(waves[1]->pc, kProgram + 8);
+}
+
+TEST_F(ClockedIssueCycleTest, RecordsOnlyWhatIssuedAndOwnsTheEncoding) {
+  std::array<ComputeUnitCore::IssueRecord, kSlots> records;
+  EXPECT_EQ(cu->run_issue_cycle(1, records), 1u);
+  const auto &first = records[0];
+  EXPECT_EQ(first.pc, kProgram);
+  EXPECT_EQ(first.generation, waves[0]->dispatch_generation());
+  ASSERT_EQ(first.encoding().size(), 1u);
+  EXPECT_EQ(first.encoding()[0], kMovS5);
+  EXPECT_EQ(first.charges.size, 0);
+  EXPECT_EQ(records[1].word_count, 0u);
+  EXPECT_EQ(cu->run_issue_cycle(2, records), 2u);
+  memory.write32(kProgram, kEndpgm);
+  EXPECT_EQ(first.encoding()[0], kMovS5);
+}
+
+TEST_F(ClockedIssueCycleTest, FlatAllocatesBothCountersButOnlyAddressedDomainsRespond) {
+  constexpr uint32_t address = 0x70000;
+  // flat_load_b32 v0, v[2:3] from global memory, then an ordinary ALU instruction.
+  memory.write32(kVectorProgram, 0xec05007c);
+  memory.write32(kVectorProgram + 4, 0);
+  memory.write32(kVectorProgram + 8, 2);
+  memory.write32(kVectorProgram + 12, kMovS5);
+  memory.write32(address, 42);
+  Wavefront &wave = *waves[0];
+  wave.pc = kVectorProgram;
+  wave.set_exec(1);
+  const uint32_t base = wave.vgpr_alloc().base;
+  cu->write_vgpr(base + 2, 0, address);
+  cu->write_vgpr(base + 3, 0, 0);
+  std::array<ComputeUnitCore::IssueRecord, kSlots> records;
+  ASSERT_EQ(cu->run_issue_cycle(1, records), 1u);
+  EXPECT_EQ(cu->read_vgpr(base, 0), 42u);
+  EXPECT_EQ(records[0].charges.size, 2);
+  ASSERT_EQ(records[0].response_tokens().size, 1);
+  EXPECT_EQ(records[0].response_tokens().types[0], WaitCounterType::LOADCNT);
+  ASSERT_EQ(cu->run_issue_cycle(1, records), 1u);
+  EXPECT_EQ(records[0].charges.size, 0);
+  EXPECT_EQ(records[0].response_tokens().size, 0);
+}
+
+TEST_F(ClockedIssueCycleTest, RetirementStaysOnTheProducingThread) {
+  waves[0]->set_dispatch_id(7);
+  cu->begin_workgroup(7, 0, 1);
+  unsigned completed = 0;
+  const auto owner = std::this_thread::get_id();
+  cu->set_retirement_handler([&](std::span<const ComputeUnitCore::RetiredWorkgroup> groups) {
+    EXPECT_EQ(std::this_thread::get_id(), owner);
+    ASSERT_EQ(groups.size(), 1u);
+    EXPECT_EQ(groups.front().dispatch_id, 7u);
+    ++completed;
+  });
+  cu->set_notification_flush_hook_for_testing([&] {
+    // Queue teardown can take a wave guard between unlock and publication.
+    std::thread teardown([&] { cu->with_wave_state_locked([] {}); });
+    teardown.join();
+    EXPECT_EQ(completed, 0u);
+  });
+  cu->with_wave_state_locked([&] { waves[0]->halt(); });
+  EXPECT_EQ(completed, 1u);
+  cu->set_retirement_handler({});
+}
+
+TEST_F(ClockedIssueCycleTest, IdleAdvanceHonorsNopSleepAndReadyWaiters) {
+  waves[0]->delay_nop_issue(3);
+  waves[0]->set_sleep_cycles(5);
+  waves[1]->set_sleep_cycles(Wavefront::kSleepForever);
+  ASSERT_TRUE(cu->issue_cycle_idle());
+  cu->skip_idle_issue_cycles(5);
+  EXPECT_EQ(cu->cycle_count(), 5u);
+  EXPECT_EQ(waves[0]->sleep_cycles(), 3u);
+  EXPECT_EQ(waves[1]->sleep_cycles(), Wavefront::kSleepForever);
+  waves[0]->set_debug_suspended(true);
+  cu->skip_idle_issue_cycles(10);
+  EXPECT_EQ(waves[0]->sleep_cycles(), 3u);
+  waves[0]->set_debug_suspended(false);
+  waves[0]->set_state(WfState::WAITCNT);
+  EXPECT_FALSE(cu->issue_cycle_idle());
+  cu->run_issue_cycle(0);
+  EXPECT_EQ(waves[0]->state(), WfState::RUNNING);
+  waves[1]->set_state(WfState::BARRIER);
+  EXPECT_FALSE(cu->issue_cycle_idle());
+}
+
+TEST_F(ClockedIssueCycleTest, HeldSlotsStayDormantAcrossPausesAndRejectStaleLaunches) {
+  waves[0]->halt();
+  const uint64_t old = waves[1]->dispatch_generation();
+  waves[1]->halt();
+  std::array<Wavefront *, kSlots> held;
+  ASSERT_EQ(cu->dispatch_wfs(held, 0, kProgram, kSgprs, kVgprs, 0, UINT32_MAX,
+                             ComputeUnitCore::Launch::Held),
+            kSlots);
+  auto &wave = *held[1];
+  EXPECT_TRUE(cu->has_active_wfs());
+  EXPECT_FALSE(cu->has_runnable_wfs());
+  wave.set_runtime_suspended(true);
+  EXPECT_FALSE(cu->has_runnable_wfs());
+  wave.set_runtime_suspended(false);
+  wave.set_debug_suspended(true);
+  EXPECT_FALSE(cu->has_runnable_wfs());
+  wave.set_debug_suspended(false);
+  EXPECT_FALSE(cu->has_runnable_wfs());
+  EXPECT_FALSE(cu->launch_wave(wave, old));
+  EXPECT_EQ(cu->run_issue_cycle(3), 0u);
+  EXPECT_TRUE(cu->launch_wave(wave, wave.dispatch_generation()));
+  EXPECT_FALSE(cu->launch_wave(wave, wave.dispatch_generation()));
+  EXPECT_TRUE(cu->has_runnable_wfs());
+  EXPECT_EQ(cu->run_issue_cycle(3), 2u);
 }
 
 TEST_F(ClockedIssueCycleTest, HaltedWaveDoesNotIssueAndLeavesItsSlot) {

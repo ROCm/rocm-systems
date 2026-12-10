@@ -151,7 +151,11 @@ if(ROCJITSU_ENABLE_PERFSIM_PLUGIN)
 endif()
 
 # Exercise the same CU entry points available to a standalone execution driver.
-add_executable(rocjitsu_cu_execution_test wavefront_slot_test.cpp)
+add_executable(
+    rocjitsu_cu_execution_test
+    wavefront_slot_test.cpp
+    cu_admission_test.cpp
+)
 target_link_libraries(
     rocjitsu_cu_execution_test
     PRIVATE rocjitsu_cu_execution GTest::gtest_main

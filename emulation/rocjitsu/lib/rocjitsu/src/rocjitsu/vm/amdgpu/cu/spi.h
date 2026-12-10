@@ -23,6 +23,7 @@
 #include "util/result.h"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstdint>
 #include <deque>
@@ -40,11 +41,7 @@ namespace amdgpu {
 /// @brief Shader Processor Input — queues workgroups and dispatches to CUs.
 class ShaderProcessorInput {
 public:
-  /// Initialize each wave before execution. try_dispatch sets EXEC from the
-  /// grid shape. The callback supplies the kernel ABI's workgroup and work-item
-  /// ID registers, sets MODE with wf->set_mode_raw(entry.initial_mode_raw), and
-  /// loads any gfx11 IB_STS2 launch flags with wf->set_ib_sts2_gfx11(entry.initial_ib_sts2).
-  /// See CommandProcessor::init_wavefront_regs and its caller for the ABI setup.
+  /// Fill launch registers after the common wave state has been initialized.
   using WfInitFn = std::function<void(ComputeUnitCore *, Wavefront *, const DispatchEntry &,
                                       uint32_t wg_id, uint32_t wf_idx)>;
   using WgDispatchFn =
@@ -62,16 +59,33 @@ public:
     ComputeUnitCore *cu = nullptr;
     Lds *lds = nullptr;
     uint32_t lds_base = 0;
+    ShaderProcessorInput *wgp_owner = nullptr;
   };
 
   explicit ShaderProcessorInput(std::vector<ComputeUnitCore *> cus) : cus_(std::move(cus)) {
     cu_to_wgp_.assign(cus_.size(), std::numeric_limits<size_t>::max());
-    for (size_t i = 0; i + 1 < cus_.size(); i += 2) {
+    for (size_t i = 0; i + 1 < cus_.size();) {
+      // Pair consecutive siblings. A CU in a singleton workgroup processor
+      // must never share LDS with a CU in the next processor.
+      if (cus_[i]->parent() != cus_[i + 1]->parent()) {
+        ++i;
+        continue;
+      }
       auto wgp = std::make_unique<WgpResource>(cus_[i], cus_[i + 1]);
       cu_to_wgp_[i] = wgps_.size();
       cu_to_wgp_[i + 1] = wgps_.size();
       wgps_.push_back(std::move(wgp));
+      i += 2;
     }
+  }
+
+  /// @brief Whether a CU selection includes both or neither member of each LDS pair.
+  bool preserves_wgp_pairs(std::span<ComputeUnitCore *const> selection) const {
+    const auto selected = [selection](const ComputeUnitCore *cu) {
+      return std::ranges::find(selection, cu) != selection.end();
+    };
+    return std::ranges::all_of(
+        wgps_, [&](const auto &wgp) { return selected(wgp->cu0) == selected(wgp->cu1); });
   }
 
   void set_apertures(uint64_t shared_base, uint64_t shared_limit, uint64_t private_base,
@@ -156,6 +170,106 @@ public:
     return util::Result::success();
   }
 
+  /// @brief Initialize and publish one workgroup immediately after placement.
+  /// @details The initializer binds the VM snapshot and fills ABI registers.
+  /// Failed setup frees uncommitted waves without firing retirement hooks.
+  /// The commit callback installs any cluster pins and publishes observations
+  /// before the execution driver is notified. The wave span is borrowed.
+  /// @pre Placement and launch run on the CU's partition outside worker
+  /// batches. A standalone caller must likewise serialize launch with issue.
+  template <typename Initialize, typename Commit>
+  static VmAccessOutcome launch_workgroup(const WorkgroupPlacement &placement,
+                                          const DispatchEntry &entry, uint32_t global_wg_id,
+                                          Initialize initialize, Commit commit) {
+    ComputeUnitCore *cu = placement.cu;
+    // Keep the common reservation entirely on the stack.
+    std::array<Wavefront *, 32> local;
+    std::vector<Wavefront *> large;
+    std::span<Wavefront *> waves;
+    if (entry.wfs_per_workgroup <= local.size()) {
+      waves = std::span(local).first(entry.wfs_per_workgroup);
+    } else {
+      large.resize(entry.wfs_per_workgroup);
+      waves = large;
+    }
+    const auto launch = cu->batch_launch_policy();
+    const size_t reserved = cu->dispatch_wfs(
+        waves, global_wg_id, entry.kernel_entry_pc, entry.sgprs_per_wf, entry.vgprs_per_wf,
+        entry.kernel_wave_size, entry.scratch_wave_limit_per_se, launch);
+    auto rollback = [&]() {
+      for (Wavefront *wf : waves.first(reserved)) {
+        cu->free_wavefront_resources(*wf);
+      }
+      // Allocation and launch are serialized. Rewind this placement's LDS
+      // suffix even if an earlier workgroup still occupies the same pool.
+      if (auto *owner = placement.wgp_owner) {
+        owner->rollback_wgp_workgroup(entry.dispatch_id, global_wg_id, placement.lds_base);
+      } else {
+        [[maybe_unused]] const bool restored = cu->restore_lds_cursor(placement.lds_base);
+        assert(restored);
+        cu->maybe_reset_lds_alloc();
+      }
+    };
+    if (waves.empty() || reserved != waves.size()) {
+      rollback();
+      return VmAccessOutcome::Malformed;
+    }
+    // Live queues use the host calibration epoch. An external issue
+    // driver supplies simulated time to AQL waves, including live KFD queues.
+    const bool host_clock = entry.pm4_abi || (entry.uses_kfd_queue_abi && !cu->externally_driven());
+    const auto lds_size = lds_workgroup_window_bytes(cu->arch(), entry.group_segment_fixed_size);
+    const WorkgroupCoord coord = entry.relative_wg_coord(global_wg_id);
+    const uint32_t cluster_size = entry.cluster_size();
+    const uint32_t rank = cluster_size > 1 ? entry.cluster_rank_for_flat_wg_id(global_wg_id) : 0;
+    for (uint32_t w = 0; w < entry.wfs_per_workgroup; ++w) {
+      Wavefront *wf = waves[w];
+      wf->set_accum_vgpr_base(entry.accum_vgpr_base);
+      wf->set_shared_vgpr_count(entry.shared_vgpr_count);
+      wf->set_lds_base(placement.lds_base);
+      wf->set_lds_size(lds_size);
+      wf->set_lds(placement.lds);
+      wf->set_workgroup_dispatch(entry.dispatch_id, entry.wfs_per_workgroup);
+      wf->set_queue_packet_id(entry.queue_packet_id);
+      wf->set_code_load_bias(entry.code_load_bias);
+      wf->set_wave_in_group(w);
+      wf->set_address_space(entry.address_space);
+      wf->set_execution_effect_guard(entry.execution_effect_possible);
+      wf->set_process_id(entry.process_id, entry.process_identity_kind);
+      wf->set_system_clock(host_clock);
+      wf->set_drm_shader_addresses(entry.drm_shader_addresses);
+      wf->set_pm4_failure(entry.pm4_failure);
+      wf->set_mode_raw(entry.initial_mode_raw);
+      wf->set_ib_sts2_gfx11(entry.initial_ib_sts2);
+      wf->set_queue_id(entry.queue_id);
+      wf->set_exec(initial_exec_mask_for_wave(entry, coord, w, wf->wf_size()));
+      wf->set_wg_coord(coord.x, coord.y, coord.z);
+      wf->set_cluster_info(rank, cluster_size);
+      const VmAccessOutcome outcome = initialize(wf, w);
+      if (outcome != VmAccessOutcome::Complete) {
+        rollback();
+        return outcome;
+      }
+    }
+
+    init_ordered_append(*cu, entry, waves);
+    cu->begin_workgroup(entry.dispatch_id, global_wg_id, entry.wfs_per_workgroup,
+                        entry.num_named_barriers);
+    commit(waves);
+    if (launch == ComputeUnitCore::Launch::ScheduleAtCommit) {
+      // Local issue can only start after placement returns. Publish one
+      // wakeup without holding and releasing each wave individually.
+      cu->schedule_work();
+    } else {
+      cu->commit_workgroup({.dispatch_id = entry.dispatch_id,
+                            .workgroup_id = global_wg_id,
+                            .wait_for_predecessors = entry.wait_for_predecessors,
+                            .xcds = entry.shard.stride(),
+                            .shard_workgroups = entry.total_wgs,
+                            .waves = waves});
+    }
+    return VmAccessOutcome::Complete;
+  }
+
   /// @brief Try to dispatch the next ready WG to a CU.
   ///
   /// @details Selects the oldest WG from the least recently used queue
@@ -179,36 +293,20 @@ public:
         continue;
       }
 
-      ComputeUnitCore *cu = placement->cu;
-      uint32_t lds_base = placement->lds_base;
-      cu->begin_workgroup(wg.entry->dispatch_id, wg.global_wg_id, wg.entry->wfs_per_workgroup,
-                          wg.entry->num_named_barriers);
-      std::vector<Wavefront *> wg_wfs;
-      wg_wfs.reserve(wg.entry->wfs_per_workgroup);
-      for (uint32_t w = 0; w < wg.entry->wfs_per_workgroup; ++w) {
-        Wavefront *wf =
-            cu->dispatch_wf(wg.global_wg_id, wg.entry->kernel_entry_pc, wg.entry->sgprs_per_wf,
-                            wg.entry->vgprs_per_wf, wg.entry->kernel_wave_size,
-                            wg.entry->scratch_wave_limit_per_se);
-        assert(wf && "dispatch_wf failed after select_cu returned a CU");
-        wf->set_lds_base(lds_base);
-        wf->set_lds_size(
-            lds_workgroup_window_bytes(cu->arch(), wg.entry->group_segment_fixed_size));
-        wf->set_wave_in_group(w);
-        wf->set_lds(placement->lds);
-        wf->set_workgroup_dispatch(wg.entry->dispatch_id, wg.entry->wfs_per_workgroup);
-        wf->set_accum_vgpr_base(wg.entry->accum_vgpr_base);
-        wf->set_shared_vgpr_count(wg.entry->shared_vgpr_count);
-        wf->set_address_space(wg.entry->address_space);
-        wf->set_process_id(wg.entry->process_id, wg.entry->process_identity_kind);
-        wf->set_queue_id(wg.entry->queue_id);
-        wf->set_exec(initial_exec_mask_for_wave(*wg.entry, wg.global_wg_id, w, wf->wf_size()));
-        init_wf(cu, wf, *wg.entry, wg.global_wg_id, w);
-        wg_wfs.push_back(wf);
-      }
-      init_ordered_append(*cu, *wg.entry, wg_wfs);
-      if (on_wg_dispatch) {
-        on_wg_dispatch(wg.global_wg_id, *wg.entry, std::span<Wavefront *>(wg_wfs));
+      const auto outcome = launch_workgroup(
+          *placement, *wg.entry, wg.global_wg_id,
+          [&](Wavefront *wf, uint32_t index) {
+            wf->set_vm_access(wg.entry->execution_access);
+            init_wf(placement->cu, wf, *wg.entry, wg.global_wg_id, index);
+            return VmAccessOutcome::Complete;
+          },
+          [&](std::span<Wavefront *> waves) {
+            if (on_wg_dispatch) {
+              on_wg_dispatch(wg.global_wg_id, *wg.entry, waves);
+            }
+          });
+      if (outcome != VmAccessOutcome::Complete) {
+        return false;
       }
       q.pop_front();
       next_pipe_ = (idx + 1) % num_pipes;
@@ -221,7 +319,7 @@ public:
   bool step() {
     bool any_runnable = false;
     for (auto *cu : cus_) {
-      if (cu->has_runnable_wfs()) {
+      if (!cu->externally_driven() && cu->has_runnable_wfs()) {
         cu->step();
         any_runnable = true;
       }
@@ -256,17 +354,15 @@ public:
 
   /// @brief Run all CUs to idle (functional mode, for test harness use).
   void run_to_idle() {
-    bool progress = true;
-    while (progress) {
-      progress = false;
-      for (auto *cu : cus_) {
-        if (cu->has_runnable_wfs()) {
-          cu->step();
-          progress = true;
-        }
-      }
+    while (step()) {
     }
   }
+
+  /// Test physical register capacity independently of transient occupancy.
+  static bool eligible(const DispatchEntry &entry, const ComputeUnitCore *cu) {
+    return entry.allows_cu(cu) && cu->fits_registers(entry.sgprs_per_wf, entry.vgprs_per_wf);
+  }
+
   /// @brief Legacy: select a CU with capacity for direct dispatch.
   ///
   /// @details Used by dispatch_workgroups() fallback path when SPIs are not
@@ -278,7 +374,7 @@ public:
     for (size_t attempt = 0; attempt < cus_.size(); ++attempt) {
       size_t idx = (next_cu_ + attempt) % cus_.size();
       auto *cu = cus_[idx];
-      if (!entry.allows_cu(cu)) {
+      if (!eligible(entry, cu)) {
         continue;
       }
       const size_t wgp_index = cu_to_wgp_[idx];
@@ -338,7 +434,8 @@ public:
       ComputeUnitCore *selected = nullptr;
       for (uint32_t half = 0; half < 2; ++half) {
         auto *candidate = ((next_wgp_half_ + half) & 1u) == 0 ? wgp.cu0 : wgp.cu1;
-        if (candidate->can_accept_workgroup(entry.wfs_per_workgroup, 0,
+        if (candidate->fits_registers(entry.sgprs_per_wf, entry.vgprs_per_wf) &&
+            candidate->can_accept_workgroup(entry.wfs_per_workgroup, 0,
                                             entry.scratch_wave_limit_per_se, entry.vgprs_per_wf)) {
           selected = candidate;
           next_wgp_half_ = (next_wgp_half_ + half + 1) & 1u;
@@ -356,7 +453,7 @@ public:
       ++wgp.active_workgroups;
       resident_wgp_workgroups_[wg_key(entry.dispatch_id, global_wg_id)] = WgpReservation{wgp_index};
       next_wgp_ = (wgp_index + 1) % wgps_.size();
-      return WorkgroupPlacement{selected, &wgp.lds, lds_base};
+      return WorkgroupPlacement{selected, &wgp.lds, lds_base, this};
     }
     return std::nullopt;
   }
@@ -412,6 +509,15 @@ private:
   struct WgpReservation {
     size_t wgp_index = 0;
   };
+
+  void rollback_wgp_workgroup(uint32_t dispatch_id, uint32_t global_wg_id, uint32_t lds_base) {
+    auto resident = resident_wgp_workgroups_.find(wg_key(dispatch_id, global_wg_id));
+    assert(resident != resident_wgp_workgroups_.end());
+    auto &wgp = *wgps_[resident->second.wgp_index];
+    wgp.next_lds_alloc = lds_base;
+    release_wgp_reservation(resident->second.wgp_index);
+    resident_wgp_workgroups_.erase(resident);
+  }
 
   void release_wgp_reservation(size_t wgp_index) {
     assert(wgp_index < wgps_.size());

@@ -17,12 +17,40 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace rocjitsu {
 namespace amdgpu {
 
 class L2Cache;
+
+/// Per-processor model observations. The VM may replace its plugin group
+/// independently. Dispatch end is delivered at the journaled publication
+/// phase so retrying a guest write cannot repeat an observation.
+class DispatchObservers {
+public:
+  void add(std::shared_ptr<ExecutionPlugin> plugin) {
+    if (plugin) {
+      plugins_.push_back(std::move(plugin));
+    }
+  }
+
+  void packet_processed(const KernelDispatchInfo &info) const {
+    for (const auto &plugin : plugins_) {
+      plugin->onAmdgpuDispatchPacketProcessed(info);
+    }
+  }
+
+  void execution_end(uint32_t dispatch_id) const {
+    for (const auto &plugin : plugins_) {
+      plugin->onAmdgpuDispatchExecutionEnd(dispatch_id);
+    }
+  }
+
+private:
+  std::vector<std::shared_ptr<ExecutionPlugin>> plugins_;
+};
 
 struct CompletionDrainFault {
   uint32_t queue_id = 0;
@@ -53,9 +81,10 @@ public:
   /// Returns a timestamp in the GPU clock domain of gpu_timestamp() (see hsa_clock.h).
   using TimestampSource = std::function<uint64_t()>;
 
+  /// The processor owns the optional observers and outlives this tracker.
   CompletionTracker(GpuVm &gpu_vm, std::vector<ComputeUnitCore *> &cus,
-                    std::vector<L2Cache *> &l2_caches)
-      : gpu_vm_(gpu_vm), cus_(cus), l2_caches_(l2_caches) {}
+                    std::vector<L2Cache *> &l2_caches, const DispatchObservers *observers = nullptr)
+      : gpu_vm_(gpu_vm), cus_(cus), l2_caches_(l2_caches), observers_(observers) {}
 
   void set_plugin_group(std::shared_ptr<ExecutionPluginGroup> pg) {
     plugin_group_ = pg ? pg : ExecutionPluginGroup::empty_group();
@@ -113,6 +142,7 @@ private:
   GpuVm &gpu_vm_;
   std::vector<ComputeUnitCore *> &cus_;
   std::vector<L2Cache *> &l2_caches_;
+  const DispatchObservers *observers_;
   DispatchRetirementGate dispatch_retirement_gate_;
   DispatchRetiredCallback dispatch_retired_cb_;
   GridRetiredCallback grid_retired_cb_;

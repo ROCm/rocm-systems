@@ -51,8 +51,8 @@ struct VmFixture {
   void initialize(std::string_view arch = "cdna3", uint32_t num_cus = 1, uint32_t num_wf_slots = 10,
                   uint32_t lds_size_kb = 64, uint32_t sgprs_per_wf = 104,
                   uint32_t vgprs_per_wf = 256, uint32_t num_shader_engines = 1,
-                  uint64_t max_ticks = 10000, bool create_engine = true) {
-    util::StringDiagnostic admission_diagnostic;
+                  uint64_t max_ticks = 10000, bool create_engine = true,
+                  std::string_view exec_mode = "functional") {
     std::string cu_range = "cu[0:" + std::to_string(num_cus) + "]";
     std::string shader_engines;
     std::string links;
@@ -93,7 +93,8 @@ struct VmFixture {
     }
 
     std::string json = R"({"config_version":1,"max_ticks":)" + std::to_string(max_ticks) +
-                       R"(,"num_threads":1,"vm":{"arch":")" + std::string(arch) +
+                       R"(,"exec_mode":")" + std::string(exec_mode) +
+                       R"(","num_threads":1,"vm":{"arch":")" + std::string(arch) +
                        R"("},)"
                        R"("topology":{"root":{"name":"soc","type":"soc","children":[)"
                        R"({"name":"vram","type":"gpu_memory"},)"
@@ -101,6 +102,11 @@ struct VmFixture {
                        R"({"name":"l2","type":"l2_cache"},)"
                        R"({"name":"cp","type":"command_processor"},)" +
                        shader_engines + R"(]}]},"links":[)" + links + R"(]}})";
+    initialize_topology(json, create_engine);
+  }
+
+  void initialize_topology(const std::string &json, bool create_engine = true) {
+    util::StringDiagnostic admission_diagnostic;
     config::LoadedConfig loaded;
     ASSERT_TRUE(test::load_valid_config_from_string(json, loaded));
     soc_ptr = loaded.soc();
@@ -110,7 +116,6 @@ struct VmFixture {
     ASSERT_TRUE(loaded.wire_links(engine->topology(), admission_diagnostic.emitter()).succeeded())
         << admission_diagnostic.message();
     if (create_engine) {
-
       ASSERT_TRUE(engine->create(admission_diagnostic.emitter()).succeeded())
           << admission_diagnostic.message();
     }

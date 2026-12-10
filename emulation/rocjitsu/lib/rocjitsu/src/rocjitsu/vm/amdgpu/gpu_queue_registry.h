@@ -61,7 +61,7 @@ enum class QueueReconfigureStatus : uint8_t {
 };
 
 /// Result of changing the compute units eligible for a queue.
-enum class QueueCuSelectionStatus : uint8_t { Applied, Unsupported, Busy, Failed, Stale };
+enum class QueueCuSelectionStatus : uint8_t { Applied, Unsupported, Busy, Failed, Stale, Invalid };
 
 /// @brief Policy used when removing a registered queue.
 enum class QueueCloseMode : uint8_t {

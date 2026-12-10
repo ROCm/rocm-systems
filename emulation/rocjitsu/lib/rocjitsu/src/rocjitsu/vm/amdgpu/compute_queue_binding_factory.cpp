@@ -87,6 +87,17 @@ public:
         }
       }
     }
+    // An explicit WGP may follow a standalone CU. Adjacent logical mask
+    // bits can then straddle two physical LDS pairs.
+    if (mask.paired) {
+      for (auto *xcd : xcds_) {
+        for (auto *se : xcd->shader_engines()) {
+          if (!se->spi().preserves_wgp_pairs(*selected)) {
+            return QueueCuSelectionStatus::Invalid;
+          }
+        }
+      }
+    }
     return command_processor_.set_registered_queue_cu_selection(registration_id_, selected);
   }
 
