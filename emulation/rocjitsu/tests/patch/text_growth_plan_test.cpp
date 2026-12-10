@@ -13,7 +13,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -276,9 +278,11 @@ std::vector<uint8_t> make_storage_elf(uint64_t dynamic_vaddr = kDynamicVaddr) {
 TextGrowthPlan plan_for(const std::vector<uint8_t> &image, uint64_t growth) {
   const AmdGpuCodeObject object(image.data(), image.size());
   EXPECT_TRUE(object.is_valid());
-  TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
+  // The refusal is written only on failure, so a successful plan leaves the caller's value.
+  TextGrowthRefusal refusal = TextGrowthRefusal::Hole;
   FailureOr<TextGrowthPlan> plan = CodeObjectPatcher(object).plan_text_growth(growth, refusal);
   EXPECT_TRUE(plan.succeeded());
+  EXPECT_EQ(refusal, TextGrowthRefusal::Hole);
   return std::move(plan).value();
 }
 
@@ -308,6 +312,11 @@ void expect_place_refused(const TextGrowthPlan &plan, uint64_t vaddr, TextGrowth
   EXPECT_EQ(refusal, expected) << std::hex << vaddr;
 }
 
+std::optional<std::vector<Elf64_Phdr>> program_headers(const std::vector<uint8_t> &image) {
+  const Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+  return read_elf_table<Elf64_Phdr>(image, header.e_phoff, header.e_phnum, header.e_phentsize);
+}
+
 uint64_t symbol_value(const std::vector<uint8_t> &image, size_t index) {
   const AmdGpuCodeObject object(image.data(), image.size());
   const std::vector<Elf64_Shdr> sections = CodeObjectPatcher(object).section_headers();
@@ -321,6 +330,8 @@ uint64_t symbol_value(const std::vector<uint8_t> &image, size_t index) {
 TEST(TextGrowthPlan, MovesStorageAboveTextByOnePaddedDelta) {
   const TextGrowthPlan plan = plan_for(make_storage_elf(), kGrowth);
   EXPECT_EQ(plan.growth(), kGrowth);
+  EXPECT_EQ(plan.text_vaddr(), kTextVaddr);
+  EXPECT_EQ(plan.text_end_vaddr(), kTextEnd);
   EXPECT_EQ(plan.file_delta(), kDelta);
   EXPECT_EQ(plan.vaddr_delta(), kDelta);
   EXPECT_FALSE(plan.section_moves(kTextIndex));
@@ -470,7 +481,7 @@ TEST(TextGrowthPlan, ReplaceTextMovesExactlyWhatThePlanSaid) {
   const TextGrowthPlan &plan = planned.value();
 
   const std::vector<uint8_t> text(kTextSize + kGrowth, 0);
-  ASSERT_TRUE(patcher.replace_text(text));
+  ASSERT_TRUE(patcher.replace_text(text, plan));
   const std::vector<Elf64_Shdr> after = patcher.section_headers();
   ASSERT_EQ(after.size(), before.size());
   for (size_t index = 0; index < before.size(); ++index) {
@@ -482,12 +493,129 @@ TEST(TextGrowthPlan, ReplaceTextMovesExactlyWhatThePlanSaid) {
     }
   }
 
+  const std::vector<uint8_t> patched = std::move(patcher).emit();
+  const std::optional<std::vector<Elf64_Phdr>> segments_before = program_headers(image);
+  const std::optional<std::vector<Elf64_Phdr>> segments_after = program_headers(patched);
+  ASSERT_TRUE(segments_before);
+  ASSERT_TRUE(segments_after);
+  ASSERT_EQ(segments_after->size(), segments_before->size());
+  for (size_t index = 0; index < segments_before->size(); ++index) {
+    SCOPED_TRACE(index);
+    const bool moves = plan.segment_moves(index);
+    EXPECT_EQ((*segments_after)[index].p_vaddr,
+              (*segments_before)[index].p_vaddr + (moves ? plan.vaddr_delta() : 0));
+    EXPECT_EQ((*segments_after)[index].p_offset,
+              (*segments_before)[index].p_offset + (moves ? plan.file_delta() : 0));
+  }
+
   // Symbols move with their section, never by value: an SHN_ABS value above .text and a .text
   // label at its old end both stay.
-  const std::vector<uint8_t> patched = std::move(patcher).emit();
   EXPECT_EQ(symbol_value(patched, 1), kAbsoluteValue);
   EXPECT_EQ(symbol_value(patched, 2), kTextEnd);
   EXPECT_EQ(symbol_value(patched, 3), kDataVaddr + kDelta);
+}
+
+TEST(TextGrowthPlan, ReplaceTextRefusesAPlanForAnotherGrowth) {
+  const std::vector<uint8_t> image = make_storage_elf();
+  const AmdGpuCodeObject object(image.data(), image.size());
+  ASSERT_TRUE(object.is_valid());
+  CodeObjectPatcher patcher(object);
+  TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
+  const FailureOr<TextGrowthPlan> plan = patcher.plan_text_growth(kGrowth, refusal);
+  ASSERT_TRUE(plan.succeeded());
+
+  const std::vector<uint8_t> text(kTextSize + kGrowth + sizeof(uint32_t), 0);
+  EXPECT_FALSE(patcher.replace_text(text, plan.value()));
+  EXPECT_EQ(std::move(patcher).emit(), image);
+}
+
+// A plan carries the section and program headers it was made from, so another patcher accepts it
+// only while both tables are byte-identical.
+TEST(TextGrowthPlan, ReplaceTextRefusesAPlanForOtherHeaders) {
+  const std::vector<uint8_t> image = make_storage_elf();
+  const AmdGpuCodeObject object(image.data(), image.size());
+  ASSERT_TRUE(object.is_valid());
+  TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
+  const FailureOr<TextGrowthPlan> plan =
+      CodeObjectPatcher(object).plan_text_growth(kGrowth, refusal);
+  ASSERT_TRUE(plan.succeeded());
+  const std::vector<uint8_t> text(kTextSize + kGrowth, 0);
+  const auto replace_in = [&](const std::vector<uint8_t> &bytes) {
+    const AmdGpuCodeObject other(bytes.data(), bytes.size());
+    EXPECT_TRUE(other.is_valid());
+    CodeObjectPatcher patcher(other);
+    return patcher.replace_text(text, plan.value());
+  };
+  EXPECT_TRUE(replace_in(image));
+
+  const Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+  std::vector<uint8_t> other_segment = image;
+  const uint64_t data_load_offset = header.e_phoff + 2 * sizeof(Elf64_Phdr);
+  Elf64_Phdr data_load =
+      test_support::read_elf_struct_for_test<Elf64_Phdr>(other_segment, data_load_offset);
+  data_load.p_flags = kRead;
+  test_support::write_elf_struct_for_test(other_segment, data_load_offset, data_load);
+  EXPECT_FALSE(replace_in(other_segment));
+
+  std::vector<uint8_t> other_section = image;
+  const uint64_t data_offset = header.e_shoff + kDataIndex * sizeof(Elf64_Shdr);
+  Elf64_Shdr data = test_support::read_elf_struct_for_test<Elf64_Shdr>(other_section, data_offset);
+  data.sh_entsize = 1;
+  test_support::write_elf_struct_for_test(other_section, data_offset, data);
+  EXPECT_FALSE(replace_in(other_section));
+}
+
+// `.text` is found by name. Swapping the names of `.text` and `.data` leaves both header tables
+// byte-identical, but the plan describes the other section.
+TEST(TextGrowthPlan, ReplaceTextRefusesAPlanForAnotherText) {
+  const std::vector<uint8_t> image = make_storage_elf();
+  const AmdGpuCodeObject object(image.data(), image.size());
+  ASSERT_TRUE(object.is_valid());
+  TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
+  const FailureOr<TextGrowthPlan> plan =
+      CodeObjectPatcher(object).plan_text_growth(kGrowth, refusal);
+  ASSERT_TRUE(plan.succeeded());
+
+  std::vector<uint8_t> swapped = image;
+  const Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+  const Elf64_Shdr names = test_support::read_elf_struct_for_test<Elf64_Shdr>(
+      image, header.e_shoff + header.e_shstrndx * sizeof(Elf64_Shdr));
+  const auto name_offset = [&](std::string_view name) {
+    const std::string_view table(reinterpret_cast<const char *>(image.data() + names.sh_offset),
+                                 names.sh_size);
+    return names.sh_offset + table.find(std::string(name) + '\0');
+  };
+  const uint64_t text_name = name_offset(".text");
+  const uint64_t data_name = name_offset(".data");
+  std::swap_ranges(swapped.begin() + text_name, swapped.begin() + text_name + 5,
+                   swapped.begin() + data_name);
+  const AmdGpuCodeObject other(swapped.data(), swapped.size());
+  ASSERT_TRUE(other.is_valid());
+  ASSERT_EQ(other.text_sections().size(), 1u);
+  ASSERT_EQ(other.text_sections().front()->vaddr(), kDataVaddr);
+
+  CodeObjectPatcher patcher(other);
+  const std::vector<uint8_t> text(patcher.text_size() + kGrowth, 0);
+  EXPECT_FALSE(patcher.replace_text(text, plan.value()));
+  EXPECT_EQ(std::move(patcher).emit(), swapped);
+}
+
+TEST(TextGrowthPlan, ReplaceTextRefusesAPlanMadeBeforeAnotherEdit) {
+  const std::vector<uint8_t> image = make_storage_elf();
+  const AmdGpuCodeObject object(image.data(), image.size());
+  ASSERT_TRUE(object.is_valid());
+  CodeObjectPatcher patcher(object);
+  TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
+  const FailureOr<TextGrowthPlan> stale = patcher.plan_text_growth(kGrowth, refusal);
+  ASSERT_TRUE(stale.succeeded());
+  const std::vector<uint8_t> note = {1, 2, 3, 4};
+  ASSERT_TRUE(patcher.append_nonalloc_section(".note.test", note));
+
+  const std::vector<uint8_t> text(kTextSize + kGrowth, 0);
+  EXPECT_FALSE(patcher.replace_text(text, stale.value()));
+  const FailureOr<TextGrowthPlan> fresh = patcher.plan_text_growth(kGrowth, refusal);
+  ASSERT_TRUE(fresh.succeeded());
+  EXPECT_TRUE(patcher.replace_text(text, fresh.value()));
 }
 
 } // namespace
