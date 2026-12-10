@@ -425,6 +425,27 @@ OLDER_HALF_TRANS_NAMES = {
     'V_LOG_F16',
 }
 OLDER_HALF_TRIG_NAMES = {'V_SIN_F16', 'V_COS_F16'}
+SFU_F32_NAMES = {
+    'V_RCP_IFLAG_F32',
+    'V_RCP_F32',
+    'V_RSQ_F32',
+    'V_EXP_F32',
+    'V_LOG_F32',
+    'V_SIN_F32',
+    'V_COS_F32',
+}
+
+
+def routes_native_dpp(arch: str, mnemonic: str) -> bool:
+    """Return whether DPP16 executes through execute_dpp_sfu.
+
+    The native route applies BOUND_CTRL to inactive sources regardless of the
+    profile, so register footprints must use the same predicate.
+    """
+    return arch.startswith('rdna') and mnemonic in (
+        SFU_F32_NAMES | OLDER_HALF_TRANS_NAMES | OLDER_HALF_TRIG_NAMES
+    )
+
 
 UNARY_F16 = {
     'V_TRUNC_F16',
@@ -531,6 +552,10 @@ FLOAT_NAMES = (
 class RjArithBody(str):
     """An emitted body whose arithmetic belongs to rj-arith."""
 
+    native_dpp: str = ''
+    # Optional routing tried before generic DPP staging; it falls through.
+    dpp_prefix: str = ''
+
 
 def gen_pseudo_scalar(ctx: ExecuteContext) -> str | None:
     arch = ctx.arch_name
@@ -604,6 +629,11 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
             else '_gfx942' if cdna else '_gfx12' if arch == 'rdna4' else ''
         )
     )
+    if (mnemonic in SFU_F32_NAMES or mnemonic == 'V_SQRT_F32') and arch in (
+        'rdna1',
+        'rdna2',
+    ):
+        suffix = '_gfx10'
     if mnemonic == 'V_FREXP_EXP_I32_F32':
         suffix = '_gfx12' if arch in ('rdna4', 'cdna5') else ''
     api = 'rj_arith_' + mnemonic.lower() + suffix
@@ -648,6 +678,7 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         'RNDNE',
         'FRACT',
     }
+    rdna_sqrt = mnemonic == 'V_SQRT_F32' and arch.startswith('rdna')
     helper = 'execute_float_unary32'
     receiver = 'wf'
     if arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2', 'cdna3', 'cdna4') and not is_vop3:
@@ -662,7 +693,18 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         f'      wf.cu().arithmetic_flags(), {modifiers},',
         f'      {dst[0]}, {src[0]}, {str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()}, /*guest_rounding=*/{str(guest_rounding).lower()});',
     ]
-    return '\n'.join(lines)
+    body = RjArithBody('\n'.join(lines))
+    if rdna_sqrt:
+        body.native_dpp = (
+            f'  amdgpu::arith::execute_dpp_sqrt_f32(*this, wf, {wave_api(api, 32)}, {wave64},\n'
+            f'      {dst[0]}, {src[0]}, {str(arch != "rdna4").lower()});\n'
+        )
+    elif routes_native_dpp(arch, mnemonic):
+        body.native_dpp = (
+            f'  amdgpu::arith::execute_dpp_sfu<32>(*this, wf, {wave_api(api, 32)}, {wave64},\n'
+            f'      {dst[0]}, {src[0]}, {str(arch != "rdna4").lower()});\n'
+        )
+    return body
 
 
 def gen_float_unary32_rounding(ctx: ExecuteContext) -> str | None:
@@ -1010,7 +1052,18 @@ def gen_float_unary64_existing(ctx: ExecuteContext) -> str | None:
         if arch == 'cdna5' and mnemonic in CDNA_MATH_F64
         else wave_api(api, 64)
     )
+    wave32 = wave_api(api, 32)
     lines = []
+    if legacy and arch.startswith('rdna') and mnemonic in CDNA_MATH_F64:
+        # Loose and best-effort retain the legacy host model. Strict modes
+        # use the hardware-qualified GFX10 TRANS values.
+        lines += [
+            '  const uint64_t policy = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
+            '  const bool legacy_numeric = policy <= RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;',
+        ]
+        native = 'rj_arith_' + mnemonic.lower()
+        wave32 = f'legacy_numeric ? {wave32} : {wave_api(native, 32)}'
+        wave64 = f'legacy_numeric ? {wave64} : {wave_api(native, 64)}'
     modifiers = '0'
     if is_vop3:
         lines += [
@@ -1030,7 +1083,7 @@ def gen_float_unary64_existing(ctx: ExecuteContext) -> str | None:
         ', /*integer_result=*/true' if mnemonic == 'V_FREXP_EXP_I32_F64' else ''
     )
     lines += [
-        f'  amdgpu::arith::execute_float_unary64(wf, {wave_api(api, 32)}, {wave64},',
+        f'  amdgpu::arith::execute_float_unary64(wf, {wave32}, {wave64},',
         f'      wf.cu().arithmetic_flags(), {modifiers},',
         f'      {dst[0]}, {src[0]}, {str(legacy or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()}{integer_result});',
     ]
@@ -1565,7 +1618,7 @@ def gen_conversion32(ctx: ExecuteContext) -> str | None:
         return None
     to_float = mnemonic in ('V_CVT_F32_I32', 'V_CVT_F32_U32')
     fixed_round = mnemonic in ('V_CVT_NEAREST_I32_F32', 'V_CVT_FLOOR_I32_F32')
-    reports = not to_float and not fixed_round
+    reports = (arch == 'rdna4' and to_float) or (not to_float and not fixed_round)
     # Fixed-rounding forms share one RDNA entry.
     api = 'rj_arith_' + mnemonic.lower()
     if not (fixed_round and arch == 'rdna4'):
@@ -2034,6 +2087,12 @@ def gen_fp8_narrow(ctx: ExecuteContext) -> str | None:
     lines = [
         '  uint64_t flags = wf.cu().arithmetic_flags();',
         '  if (wf.fp16_ovfl()) flags |= RJ_ARITH_FP16_OVFL;',
+    ]
+    if arch == 'rdna4':
+        lines += [
+            '  if (!(wf.fp_denorm_mode_f32() & 1)) flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;'
+        ]
+    lines += [
         '  uint64_t modifiers = ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |',
         '      ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u);',
     ]
@@ -2063,13 +2122,20 @@ def gen_fp8_narrow(ctx: ExecuteContext) -> str | None:
             f'      (({selector} & 8) ? RJ_ARITH_ALU_HIGH_D : 0u);',
             f'  const uint8_t destination_bytes = ({selector} & 8) ? 0xC : 0x3;',
         ]
-    adapter = 'execute_unary32' if half and not stochastic else 'execute_binary32'
-    operands = ', '.join(dst + src)
-    source_bytes = ', 0xF' if half and not stochastic else ''
-    lines += [
-        f'  amdgpu::arith::{adapter}(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
-        f'      {operands}{source_bytes}, destination_bytes);',
-    ]
+    if arch == 'rdna4':
+        operands = ', '.join(dst + src)
+        lines += [
+            f'  amdgpu::arith::execute_float_pack(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
+            f'      {operands}, /*half_sources=*/false, destination_bytes);',
+        ]
+    else:
+        adapter = 'execute_unary32' if half and not stochastic else 'execute_binary32'
+        operands = ', '.join(dst + src)
+        source_bytes = ', 0xF' if half and not stochastic else ''
+        lines += [
+            f'  amdgpu::arith::{adapter}(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
+            f'      {operands}{source_bytes}, destination_bytes);',
+        ]
     return '\n'.join(lines)
 
 
@@ -2445,6 +2511,7 @@ def gen_float64_word(ctx: ExecuteContext) -> str | None:
         )
     )
     api = 'rj_arith_' + mnemonic.lower() + suffix
+    wave32 = wave_api(api, 32)
     wave64 = 'nullptr' if arch == 'cdna5' and legacy_preop else wave_api(api, 64)
     rounding = ', /*preop_rounding=*/true' if legacy_preop else ''
     rdna3_policy = older or arch in ('rdna3', 'rdna3_5', 'cdna3', 'cdna4')
@@ -2453,12 +2520,23 @@ def gen_float64_word(ctx: ExecuteContext) -> str | None:
         if arch == 'cdna4' and ldexp
         else cdna_qualification_guard(arch) if ldexp else []
     )
+    if legacy_preop and arch in ('rdna1', 'rdna2'):
+        # The inherited model scales a different table tail under guest ROUND.
+        # Keep its permissive ABI and use the validated RDNA table for strict policies.
+        guard += [
+            '  const uint64_t policy = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
+            '  const bool legacy_numeric = policy <= RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;',
+        ]
+        native = 'rj_arith_v_trig_preop_f64'
+        wave32 = f'legacy_numeric ? {wave32} : {wave_api(native, 32)}'
+        wave64 = f'legacy_numeric ? {wave64} : {wave_api(native, 64)}'
+        rounding = ', /*preop_rounding=*/legacy_numeric'
     lines = guard + [
         '  const uint64_t modifiers = ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |',
         '      ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |',
         '      (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) |',
         '      (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);',
-        f'  amdgpu::arith::execute_float64_word(wf, {wave_api(api, 32)}, {wave64}, wf.cu().arithmetic_flags(), modifiers,',
+        f'  amdgpu::arith::execute_float64_word(wf, {wave32}, {wave64}, wf.cu().arithmetic_flags(), modifiers,',
         f'      {ctx.dst_ops[0]}, {ctx.src_ops[0]}, {ctx.src_ops[1]}, {str(rdna3_policy).lower()}, /*ldexp=*/{str(ldexp).lower()}{rounding});',
     ]
     return '\n'.join(lines)
@@ -2629,7 +2707,18 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         f'      {dst[0]}, {src[0]}, {src[1]},',
         f'      {controls});',
     ]
-    return '\n'.join(lines)
+    body = RjArithBody('\n'.join(lines))
+    if arch.startswith('rdna') and mnemonic in ordinary:
+        # Both numeric wave widths accept an instruction descriptor directly.
+        # Mode 3 keeps its separate status-reporting path.
+        rdna3 = str(arch != 'rdna4').lower()
+        uniform_rhs = '<true>' if arch == 'rdna3_5' and mnemonic == 'V_ADD_F32' else ''
+        body.dpp_prefix = (
+            f'  if (amdgpu::arith::try_numeric_dpp_float_binary{uniform_rhs}(*this, wf, '
+            f'{wave_api(api, 32)}, {wave_api(api, 64)}, '
+            f'{dst[0]}, {src[0]}, {src[1]}, {rdna3})) return;\n'
+        )
+    return body
 
 
 def gen_float_mad32(ctx: ExecuteContext) -> str | None:
@@ -3621,6 +3710,10 @@ def gen_float_unary16(ctx: ExecuteContext) -> str | None:
         suffix = '_gfx12' if arch in ('rdna4', 'cdna5') else ''
     if older and mnemonic != 'V_FREXP_EXP_I16_F16':
         suffix = '_gfx908'
+    half_sfu = mnemonic in OLDER_HALF_TRANS_NAMES | OLDER_HALF_TRIG_NAMES
+    gfx10_sfu = half_sfu and arch in ('rdna1', 'rdna2')
+    if gfx10_sfu:
+        suffix = '_gfx10'
     api = 'rj_arith_' + mnemonic.lower() + suffix
     wave64 = (
         'nullptr'
@@ -3642,7 +3735,7 @@ def gen_float_unary16(ctx: ExecuteContext) -> str | None:
             )
         )
     )
-    if older:
+    if older and not gfx10_sfu:
         lines += [
             '  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
             '  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||',
@@ -3745,7 +3838,14 @@ def gen_float_unary16(ctx: ExecuteContext) -> str | None:
         f'      wf.cu().arithmetic_flags(), {modifiers},',
         f'      {destination}, {source}, {str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()}, /*guest_rounding=*/{str(guest_rounding).lower()}, /*zero_extend_low=*/{str(old_cdna).lower()}{writer});',
     ]
-    return '\n'.join(lines)
+    body = RjArithBody('\n'.join(lines))
+    if routes_native_dpp(arch, mnemonic):
+        body.native_dpp_complete = True
+        body.native_dpp = (
+            f'  amdgpu::arith::execute_dpp_sfu<16>(*this, wf, {wave_api(api, 32)}, {wave64},\n'
+            f'      {dst[0]}, {src[0]}, {str(arch != "rdna4").lower()});\n'
+        )
+    return body
 
 
 def gen_float_ternary_selection(ctx: ExecuteContext) -> str | None:

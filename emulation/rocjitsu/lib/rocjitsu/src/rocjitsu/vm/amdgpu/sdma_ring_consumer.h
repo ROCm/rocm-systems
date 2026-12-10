@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <stop_token>
 #include <vector>
 
 namespace rocjitsu::amdgpu {
@@ -103,6 +104,7 @@ private:
   CircularRingReader ring_reader_;
   ConsumerCursorJournal cursor_journal_;
   SdmaMemoryIngressHandler ingress_handler_;
+  std::stop_token stop_;
   SdmaPacketProcessor packet_processor_;
   SdmaPacketContinuation continuation_;
   std::optional<GpuVmAccess> access_;

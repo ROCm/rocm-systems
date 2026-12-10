@@ -67,11 +67,13 @@ template <bool Half, bool Gfx1250 = false, typename Call> void check_pseudo(Call
               Gfx1250 && (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
                           semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT)
                   ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
-              : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                  ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                   : RJ_ARITH_SUCCESS;
           ASSERT_EQ(call(cpu | semantics, mode, &d, a, &status), wanted);
-          EXPECT_EQ(status, 0x80000000U);
+          if (!Gfx1250 && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            EXPECT_EQ(status & ~0x3fU, 0x80000000U);
+          } else {
+            EXPECT_EQ(status, 0x80000000U);
+          }
           // Rejected modes must leave both the numeric and FP-status outputs untouched.
           if (wanted) {
             EXPECT_EQ(d, 123U);
@@ -114,6 +116,49 @@ template <bool Half, bool Gfx1250 = false, typename Call> void check_pseudo(Call
       RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_OMOD_HALF | RJ_ARITH_ALU_CLAMP);
 }
 } // namespace
+
+// Direct gfx1201 SGPR and EXCP_FLAG_USER witnesses. The seed detects assignment in
+// place of OR. Paired rows distinguish poles, denormal flushing, saturation and modifiers.
+TEST(PseudoMath, Gfx1201ScalarDestinationExceptionFlags) {
+  using Call = decltype(&rj_arith_v_s_exp_f32);
+  const struct {
+    Call call;
+    uint64_t flags;
+    uint32_t modifiers, input, result, causes;
+  } cases[] = {
+      {rj_arith_v_s_exp_f16, 0, 0, 1, 0x3c00, 0x22},
+      {rj_arith_v_s_exp_f16, 0, 0, 0xcb80, 0x0200, 0},
+      {rj_arith_v_s_exp_f16, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 0, 0xcb80, 0, 0x30},
+      {rj_arith_v_s_exp_f32, 0, 0, 0x43000000, 0x7f800000, 0x28},
+      {rj_arith_v_s_log_f16, 0, 0, 0x8001, 0xfe00, 0x01},
+      {rj_arith_v_s_log_f16, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, 0, 0x8001, 0xfc00, 0x04},
+      {rj_arith_v_s_log_f32, 0, 0, 1, 0xff800000, 0x04},
+      {rj_arith_v_s_rcp_f16, RJ_ARITH_FP16_OVFL, RJ_ARITH_ALU_OMOD_2, 0, 0x7bff, 0x0c},
+      {rj_arith_v_s_rcp_f16, 0, RJ_ARITH_ALU_OMOD_2, 0x101, 0x7c00, 0x0a},
+      {rj_arith_v_s_rcp_f32, 0, 0, 0x7f000000, 0, 0x30},
+      {rj_arith_v_s_rsq_f16, 0, 0, 1, 0x6c00, 0x02},
+      {rj_arith_v_s_rsq_f32, 0, RJ_ARITH_ALU_NEG_A, 0x40800000, 0xffc00000, 0x01},
+      {rj_arith_v_s_sqrt_f16, 0, RJ_ARITH_ALU_ABS_A, 0xc880, 0x4200, 0x20},
+      {rj_arith_v_s_sqrt_f32, 0, 0, 0x41100000, 0x40400000, 0x20},
+      {rj_arith_v_s_sqrt_f32, 0, 0, 0x41800000, 0x40800000, 0},
+      {rj_arith_v_s_sqrt_f32, 0, RJ_ARITH_ALU_CLAMP, 0x7f800001, 0, 0},
+  };
+  for (auto cpu : supported_cpu_levels()) {
+    for (const auto &c : cases) {
+      const uint64_t semantics = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      uint32_t result = 0xdeadbeef, status = 0x80000040;
+      ASSERT_EQ(c.call(cpu | semantics | c.flags, c.modifiers, &result, c.input, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(result, c.result);
+      EXPECT_EQ(status, 0x80000040U | c.causes);
+      uint32_t numeric = 0xdeadbeef;
+      ASSERT_EQ(c.call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | c.flags, c.modifiers, &numeric,
+                       c.input, nullptr),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(numeric, c.result);
+    }
+  }
+}
 
 // Check scalar-result special functions and semantics support.
 TEST(v_s_exp_f32, Arithmetic) { check_pseudo<false>(rj_arith_v_s_exp_f32, 7); }
@@ -289,4 +334,15 @@ TEST(PseudoMath, NaNModifiers) {
       }
     }
   }
+}
+
+TEST(PseudoScalarStatus, RequiresStorageBeforeWritingExplicitStatusResult) {
+  uint32_t result = 0xdeadbeef;
+  EXPECT_EQ(rj_arith_v_s_sqrt_f32(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, &result,
+                                  0x7f800001, nullptr),
+            RJ_ARITH_ERROR_INVALID_FLAGS);
+  EXPECT_EQ(result, 0xdeadbeefu);
+  EXPECT_EQ(rj_arith_v_s_sqrt_f32(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, &result, 0, nullptr),
+            RJ_ARITH_SUCCESS);
+  EXPECT_EQ(result, 0u);
 }

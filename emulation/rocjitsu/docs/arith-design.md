@@ -97,6 +97,11 @@ check. An instruction with no applicable FP status needs no extra pointer in
 mode 3. Comparison masks, SCC, EXEC and explicit register writes remain
 ordinary instruction results in every mode.
 
+RDNA special functions (F16/F32 RCP, RSQ, EXP, LOG, SIN and COS, F16 SQRT,
+FP64 RCP, RSQ and SQRT) and gfx1030 FP32 interpolation report causes in mode 3.
+Unlike the general contract, these entries check for null storage and return
+`RJ_ARITH_ERROR_INVALID_FLAGS` before any write. Their gfx1250 forms do not inherit this reporting.
+
 ## Implementing an instruction
 
 Establish the numerical model before optimizing it. Keep the ISA rule or

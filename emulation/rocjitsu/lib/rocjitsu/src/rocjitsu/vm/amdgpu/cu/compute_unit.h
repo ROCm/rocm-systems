@@ -310,6 +310,41 @@ public:
   /// @returns The selected slots whose wave issued an instruction.
   uint64_t run_issue_cycle(uint64_t selected_slots);
 
+  /// @brief Whether run_issue_cycle(0) would change nothing but the CU's
+  /// cycle count and its sleeping waves' remaining sleep.
+  /// @details So a clocked driver whose own state is idle may skip such
+  /// cycles with skip_idle_issue_cycles() instead of running them. It holds
+  /// when the CU's memory pipelines retain no work, no wave waits on GWS or
+  /// has GWS progress to publish, wave statistics are off, and no wave would
+  /// change state at the cycle's start:
+  ///
+  /// @code
+  ///   WAITCNT, wait satisfied           -> RUNNING          (not idle)
+  ///   ENDING, no counter outstanding    -> halt             (not idle)
+  ///   BARRIER, whole workgroup there    -> released         (not idle)
+  ///   EXPORT_WAIT, PARAM_WAIT           -> polled           (not idle)
+  ///   MEMORY_TRAP                       -> trap delivered   (not idle)
+  ///   GWS_WAIT                          -> polled           (not idle)
+  ///   RUNNING, sleeping, single-step    -> sleep cancelled  (not idle)
+  ///   RDNA3.5 FATAL_HALT set, not held  -> debug-halted     (not idle)
+  ///   anything else                     -> unchanged        (idle)
+  /// @endcode
+  ///
+  /// A wave waiting on a named or cluster barrier counts as idle: only another
+  /// wave's issue or the CP releases it. Nothing that only issuing changes can
+  /// change the result, so it keeps holding through the cycles a driver skips
+  /// until an event from outside the CU or the driver's own issue does. Such
+  /// events are a dispatch, a queue update, a debugger request, a memory
+  /// response or wait-counter decrement that makes a WAITCNT wave runnable, and
+  /// the CP releasing a cluster barrier.
+  bool issue_cycle_idle() const;
+
+  /// @brief Advance the CU as @p cycles calls of run_issue_cycle(0) would,
+  /// while issue_cycle_idle() holds.
+  /// @details Counts the cycles and burns each running wave's sleep over the
+  /// cycles it would have slept in, as those calls would; nothing else changes.
+  void skip_idle_issue_cycles(uint64_t cycles);
+
   /// @brief Free a halted wavefront's register allocations and reset its slot.
   /// @details Called from Wavefront::halt() at s_endpgm so a terminated wave
   /// releases its SGPR/VGPR blocks immediately, exactly as hardware reclaims
@@ -456,6 +491,12 @@ public:
     uint64_t tba = 0;
     uint64_t tma = 0;
     bool debug_enabled = false;
+    // KFD may provide a runtime trap route without a guest trap shader.
+    bool runtime_traps = false;
+    // The queue's TRAP_EN. KFD clears it on GC 11.0.x until a debugger activates traps.
+    bool queue_trap_en = true;
+    /// STATUS.TRAP_EN, which also gates ALU exception delivery.
+    bool enabled() const { return queue_trap_en && (tba != 0 || runtime_traps); }
   };
 
   // KFD's built-in controls look up the wave's process. Other frontends
@@ -569,7 +610,9 @@ public:
   void set_memory_violation_handler(MemoryViolationHandler cb) {
     memory_violation_handler_ = std::move(cb);
   }
-  using AluExceptionHandler = std::function<bool(Wavefront &wf)>;
+  /// Offer a committed ALU exception to the debugger or runtime. A declined
+  /// event enters the guest TBA when guest_handler is true.
+  using AluExceptionHandler = std::function<bool(Wavefront &wf, bool guest_handler)>;
   void set_alu_exception_handler(AluExceptionHandler cb) { alu_exception_handler_ = std::move(cb); }
 
   /// @brief Notify a clocked driver when a dispatch reserves a wave slot.
@@ -1803,6 +1846,9 @@ protected:
   void update_wf_states();
   void update_waiting_wfs();
   void poll_gws_waits();
+  /// @brief Whether @p wf waits at a plain workgroup barrier that every live
+  /// wave of its workgroup has reached, so update_waiting_wfs() releases it.
+  bool workgroup_barrier_releasable(const Wavefront &wf) const;
 
   /// @brief Whether issue_instruction() issued an instruction. One that issues
   /// and then fails, faults or halts the wave still issued.
@@ -2018,6 +2064,10 @@ protected:
 
   bool enter_trap_handler(Wavefront &wave, uint32_t trap_id);
   void deliver_memory_trap(Wavefront &wave);
+  /// @brief Retire the wave's memory-wait obligations at a taken trap entry.
+  /// @details Callers check instruction_execution_failed() afterwards.
+  void retire_trap_entry_waits(Wavefront &wave);
+  bool deliver_rdna_alu_trap(Wavefront &wave, const TrapHandlerConfig &config);
   void enter_trap_handler(Wavefront &wave, const TrapHandlerConfig &config, uint32_t trap_id,
                           uint64_t saved_pc);
   /// @brief Offer an architectural data fault to its owner, otherwise cancel it.
