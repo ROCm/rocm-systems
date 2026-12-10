@@ -2,6 +2,12 @@
 
 Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs.amd.com/projects/HIP/en/latest/index.html)
 
+## HIP 7.19.0 for ROCm 10.4.0
+
+### Resolved issues
+
+* `hipLibrary_t` now resolves kernels, modules, and symbols for the current or explicitly requested device, allowing a library to be reused across multiple devices. `hipKernelSetAttribute` also honors its `dev` argument.
+
 ## HIP 7.18.0 for ROCm 10.3.0
 
 ### Added

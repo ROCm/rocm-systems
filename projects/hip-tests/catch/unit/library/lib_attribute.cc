@@ -491,20 +491,20 @@ HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeOccupancyAndFunctionApis) {
       HIP_CHECK(hipFuncGetAttributes(&attributes, handle));
       REQUIRE(attributes.maxDynamicSharedSizeBytes == bytes);
     }
+    HIP_CHECK(hipFuncSetCacheConfig(handle, hipFuncCachePreferNone));
   }
-  SECTION("function-only APIs reject the kernel handle") {
+  SECTION("driver function API rejects the kernel handle") {
     int attribute = 0;
     HIP_CHECK_ERROR(
         hipFuncGetAttribute(&attribute, HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
                             reinterpret_cast<hipFunction_t>(kernel)),
         hipErrorInvalidResourceHandle);
-    HIP_CHECK_ERROR(hipFuncSetCacheConfig(handle, hipFuncCachePreferNone),
-                    hipErrorInvalidDeviceFunction);
   }
 
   HIP_CHECK(hipLibraryUnload(library));
 }
 
+#if !HT_NVIDIA || CUDA_VERSION >= CUDA_12000
 HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeClusterOccupancy) {
   hipDeviceProp_t properties{};
   HIP_CHECK(hipGetDeviceProperties(&properties, 0));
@@ -536,6 +536,7 @@ HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeClusterOccupancy) {
   REQUIRE(active_clusters > 0);
   HIP_CHECK(hipLibraryUnload(library));
 }
+#endif
 
 HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeCooperativeLaunch) {
   int supported = 0;

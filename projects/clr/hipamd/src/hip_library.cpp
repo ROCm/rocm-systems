@@ -667,6 +667,11 @@ hipError_t hipKernelSetCacheConfig(hipKernel_t kernel, hipFuncCache_t config, hi
     HIP_RETURN(hipErrorInvalidDevice);
   }
 
+  hipLibrary_t library = nullptr;
+  if (!hip::PlatformState::Instance().GetFunctionLibrary(kernel, &library)) {
+    HIP_RETURN(hipErrorInvalidResourceHandle);
+  }
+
   // Load code object for the target device if not already loaded
   hipFunction_t targetKernel = nullptr;
   status = GetFunctionFromKernel(&targetKernel, kernel, device);

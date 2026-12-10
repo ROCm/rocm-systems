@@ -3481,6 +3481,18 @@ inline static hipError_t hipOccupancyAvailableDynamicSMemPerBlock(size_t* dynami
       cudaOccupancyAvailableDynamicSMemPerBlock(dynamicSmemSize, func, numBlocks, blockSize));
 }
 
+#if CUDA_VERSION >= 12000
+inline static hipError_t hipOccupancyMaxActiveClusters(int* numClusters, const void* func,
+                                                       const hipLaunchConfig_t* config) {
+  return hipCUDAErrorTohipError(cudaOccupancyMaxActiveClusters(numClusters, func, config));
+}
+
+inline static hipError_t hipOccupancyMaxPotentialClusterSize(int* clusterSize, const void* func,
+                                                             const hipLaunchConfig_t* config) {
+  return hipCUDAErrorTohipError(cudaOccupancyMaxPotentialClusterSize(clusterSize, func, config));
+}
+#endif
+
 // TODO - Match CUoccupancyB2DSize
 inline static hipError_t hipModuleOccupancyMaxPotentialBlockSizeWithFlags(
     int* gridSize, int* blockSize, hipFunction_t f, size_t dynSharedMemPerBlk, int blockSizeLimit,
@@ -4639,6 +4651,20 @@ inline static hipError_t hipOccupancyAvailableDynamicSMemPerBlock(size_t* dynami
   return hipCUDAErrorTohipError(
       cudaOccupancyAvailableDynamicSMemPerBlock(dynamicSmemSize, func, numBlocks, blockSize));
 }
+
+#if CUDA_VERSION >= 12000
+template <class T>
+inline static hipError_t hipOccupancyMaxActiveClusters(int* numClusters, T func,
+                                                       const hipLaunchConfig_t* config) {
+  return hipCUDAErrorTohipError(cudaOccupancyMaxActiveClusters(numClusters, func, config));
+}
+
+template <class T>
+inline static hipError_t hipOccupancyMaxPotentialClusterSize(int* clusterSize, T func,
+                                                             const hipLaunchConfig_t* config) {
+  return hipCUDAErrorTohipError(cudaOccupancyMaxPotentialClusterSize(clusterSize, func, config));
+}
+#endif
 
 #if CUDA_VERSION < CUDA_12000
 template <class T, int dim, enum cudaTextureReadMode readMode>

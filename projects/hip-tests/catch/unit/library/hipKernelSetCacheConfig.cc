@@ -66,6 +66,16 @@ HIP_TEST_CASE(Unit_hipKernelSetCacheConfig_Negative) {
                   hipErrorInvalidResourceHandle);
   }
 
+  SECTION("module function handle") {
+    hipModule_t module = nullptr;
+    hipFunction_t function = nullptr;
+    HIP_CHECK(hipLibraryGetModule(&module, library));
+    HIP_CHECK(hipModuleGetFunction(&function, module, "add_kernel"));
+    HIP_CHECK_ERROR(hipKernelSetCacheConfig(reinterpret_cast<hipKernel_t>(function),
+                                            hipFuncCachePreferEqual, device),
+                    hipErrorInvalidResourceHandle);
+  }
+
   SECTION("invalid device") {
     hipDevice_t device2 = -1;
 

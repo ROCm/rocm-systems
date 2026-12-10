@@ -277,11 +277,6 @@ hipError_t hipFuncGetAttributes(hipFuncAttributes* attr, const void* func) {
 }
 
 inline hipError_t GetDeviceKernel(const void* func, device::Kernel** d_kernel) {
-  hipLibrary_t library = nullptr;
-  if (PlatformState::Instance().GetFunctionLibrary(
-          reinterpret_cast<hipKernel_t>(const_cast<void*>(func)), &library)) {
-    return hipErrorInvalidDeviceFunction;
-  }
   hipFunction_t h_func = nullptr;
   if (GetFunctionFromHandle(&h_func, func, ihipGetDevice()) != hipSuccess) {
     return hipErrorInvalidDeviceFunction;
