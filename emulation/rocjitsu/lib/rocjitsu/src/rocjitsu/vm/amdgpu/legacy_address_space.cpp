@@ -3,22 +3,7 @@
 
 #include "rocjitsu/vm/amdgpu/legacy_address_space.h"
 
-#include <linux/fs.h>
-#include <sys/ioctl.h>
-
-// Linux 6.11 added this ioctl. Use the published prefix of its UAPI when
-// compiling against older headers; older running kernels use the maps parser.
-#ifndef PROCMAP_QUERY
-struct procmap_query {
-  uint64_t size, query_flags, query_addr;
-  uint64_t vma_start, vma_end, vma_flags, vma_page_size, vma_offset, inode;
-  uint32_t dev_major, dev_minor, vma_name_size, build_id_size;
-  uint64_t vma_name_addr, build_id_addr;
-};
-#define PROCMAP_QUERY _IOWR('f', 17, struct procmap_query)
-constexpr uint64_t PROCMAP_QUERY_VMA_READABLE = 1;
-constexpr uint64_t PROCMAP_QUERY_VMA_WRITABLE = 2;
-#endif
+#include "rocjitsu/base/procmap_query.h"
 
 namespace rocjitsu::amdgpu {
 
@@ -61,7 +46,13 @@ bool LegacyAddressSpace::local_ingress_mapped(
     }
   }
 
-  auto request = acquire_page_table_request(vmid, expected);
+  // L2 can probe coverage with maintenance and set locks held. A request
+  // writer may be waiting for maintenance. Leave a cold probe to ordinary
+  // translation if we cannot pin this registration immediately.
+  if (!expected) {
+    return false;
+  }
+  auto request = borrow_page_table_request(vmid, *expected, /*try_only=*/true);
   if (!request.owns_lock()) {
     return false;
   }
@@ -80,8 +71,7 @@ bool LegacyAddressSpace::local_ingress_mapped(
         break;
       }
       const auto &extent = entry->second.host_extents.front();
-      if (!extent.host_ptr || extent.gpu_page_offset != 0 ||
-          extent.host_backed_bytes != PAGE_SIZE) {
+      if (!backs_full_page(extent)) {
         break;
       }
       const uintptr_t host = reinterpret_cast<uintptr_t>(extent.host_ptr);

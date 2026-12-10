@@ -1,22 +1,13 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-/// @file vop3_ternary_fp_simd_correctness_test.cpp
-/// @brief Compare ternary VOP3 results with SIMD enabled and forced scalar.
-/// @details General F16/F32/F64 cases use CDNA4. F16 output-order boundaries
-/// also cover RDNA2/3, including signed underflow and MODE-dependent overflow.
-/// These are execution-path regressions, not hardware captures.
-/// Each pass uses identical inputs/EXEC; inactive lanes retain the sentinel.
-/// General cases skip NaN results because older paths may select different payloads.
-/// SIMD-enabled execution may fall back to scalar when a fast-path gate rejects it.
-/// Accumulate forms have separate FMAC and GFX1250 execution-policy coverage.
+// Decoded VOP3 TERNARY FP execution with guest operands and execution masks.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/fp_mode.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "scoped_fp_environment.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
@@ -28,12 +19,10 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-
-#include "util/simd.h"
 
 #include <array>
 #include <cstdint>
@@ -44,7 +33,6 @@
 #include <vector>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t WF_SIZE = 64;
@@ -63,17 +51,6 @@ constexpr void vop3_encode(uint32_t op, uint32_t vdst, uint32_t src0, uint32_t s
              ((omod & 0x3) << 27) | ((neg & 0x7) << 29);
 }
 
-bool is_f32_nan(uint32_t bits) {
-  return ((bits >> 23) & 0xFFu) == 0xFFu && (bits & 0x7FFFFFu) != 0;
-}
-bool is_f16_nan(uint32_t bits) {
-  uint16_t h = static_cast<uint16_t>(bits);
-  return ((h >> 10) & 0x1Fu) == 0x1Fu && (h & 0x3FFu) != 0;
-}
-bool is_f64_nan(uint64_t bits) {
-  return ((bits >> 52) & 0x7FFu) == 0x7FFu && (bits & 0xFFFFFFFFFFFFFull) != 0;
-}
-
 enum class Kind { F32, F16, F64 };
 
 struct Case {
@@ -87,7 +64,7 @@ const std::array<Case, 10> kCases = {{
     {"v_fma_f16_vop3", 518, Kind::F16},
     {"v_fma_f64_vop3", 460, Kind::F64},
     {"v_mad_f16_vop3", 515, Kind::F16},
-    // Selection uses raw encodings in both scalar and SIMD execution.
+    // Selection uses the raw operand encodings.
     {"v_max3_f32_vop3", 467, Kind::F32},
     {"v_min3_f32_vop3", 464, Kind::F32},
     {"v_med3_f32_vop3", 470, Kind::F32},
@@ -165,6 +142,8 @@ struct Fixture {
   explicit Fixture(rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna4)
       : gpu_mem("vop3_tern_fp_mem"), l2("vop3_tern_fp_l2") {
     amdgpu::ComputeUnitCore::Config cfg{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     cfg.arch = arch;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = SGPRS_PER_WF;
@@ -221,30 +200,9 @@ struct Fixture {
   }
 };
 
-// Restores the process force-scalar gate on scope exit so flipping it for an
-// in-process A/B comparison cannot leak into later tests in the same process.
-struct ForceScalarGuard {
-  bool orig;
-  ForceScalarGuard() : orig(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(orig); }
-};
-
-bool result_is_nan(Kind k, uint64_t v) {
-  if (k == Kind::F32) {
-    return is_f32_nan(static_cast<uint32_t>(v));
-  }
-  if (k == Kind::F16) {
-    return is_f16_nan(static_cast<uint32_t>(v));
-  }
-  return is_f64_nan(v);
-}
-
 void check_case(const Case &c, uint32_t abs, uint32_t neg, uint32_t omod, uint32_t clamp,
                 uint64_t exec) {
-  ForceScalarGuard gate_guard;
-
-  auto run_mode = [&](bool force_scalar, uint32_t rot) -> std::array<uint64_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto execute = [&](uint32_t rot) -> std::array<uint64_t, WF_SIZE> {
     Fixture fx;
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -268,20 +226,12 @@ void check_case(const Case &c, uint32_t abs, uint32_t neg, uint32_t omod, uint32
 
   const std::size_t rot_max = (c.kind == Kind::F64) ? kF64.size() : kF32.size();
   for (uint32_t rot = 0; rot < rot_max; ++rot) {
-    const auto scalar_out = run_mode(/*force_scalar=*/true, rot);
-    const auto simd_out = run_mode(/*force_scalar=*/false, rot);
-
-    // Core A/B equivalence per active, non-skipped lane. NaN-result lanes carry
-    // an accepted payload divergence and are excluded identically in both runs.
+    const auto result = execute(rot);
     for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-      const bool active = (exec >> lane) & 1ULL;
-      if (active &&
-          (result_is_nan(c.kind, scalar_out[lane]) || result_is_nan(c.kind, simd_out[lane]))) {
-        continue;
+      if (!(exec & (uint64_t{1} << lane))) {
+        EXPECT_EQ(result[lane], c.kind == Kind::F64 ? 0xcdcdcdcdcdcdcdcdULL : DST_SENTINEL32)
+            << c.name << " lane " << lane;
       }
-      EXPECT_EQ(scalar_out[lane], simd_out[lane])
-          << c.name << " a" << abs << "n" << neg << "o" << omod << "c" << clamp << "r" << rot
-          << " lane " << lane << ": SIMD path diverged from scalar body";
     }
   }
 }
@@ -320,40 +270,36 @@ TEST(Vop3TernaryFpSimdCorrectness, PartialExec) {
 }
 
 TEST(Vop3TernaryFpSimdCorrectness, F16DestinationHalfPolicy) {
-  ForceScalarGuard guard;
   auto check_arch = [&](rocjitsu::IsaFamily arch, auto builder, auto check_forms) {
-    for (bool force_scalar : {false, true}) {
-      util::set_force_scalar_for_testing(force_scalar);
-      Fixture fx(arch);
-      ASSERT_NE(fx.wf, nullptr);
-      const uint32_t base = fx.wf->vgpr_alloc().base;
-      fx.wf->set_exec(1);
-      // High halves are 2, 3 and 6. MAD/FMA produce 12 and DIV_FIXUP returns 6/3.
-      fx.cu->write_vgpr(base, 0, 0x40003c00);
-      fx.cu->write_vgpr(base + 1, 0, 0x42003c00);
-      fx.cu->write_vgpr(base + 2, 0, 0x46003c00);
-      auto check = [&](uint16_t opcode, uint32_t result, bool legacy = false) {
-        for (bool high : {false, true}) {
-          SCOPED_TRACE(testing::Message() << "arch=" << arch << " opcode=" << opcode
-                                          << " high=" << high << " scalar=" << force_scalar);
-          fx.cu->write_vgpr(base + kDstVgpr32, 0, 0xabcd5555);
-          const auto words = builder(opcode, {.vdst = kDstVgpr32,
-                                              .op_sel = static_cast<uint8_t>(high ? 15 : 7),
-                                              .src0 = 256,
-                                              .src1 = 257,
-                                              .src2 = 258});
-          std::unique_ptr<Instruction> inst(decode_valid(*fx.decoder, words.data()));
-          ASSERT_NE(inst, nullptr);
-          ASSERT_NE(inst->dst_operand(0), nullptr);
-          EXPECT_EQ(inst->dst_operand(0)->register_byte_mask(), high ? 0xc : legacy ? 0xf : 0x3);
-          ASSERT_TRUE(fx.cu->execute_instruction(inst.get(), *fx.wf).succeeded());
-          const uint32_t expected =
-              high ? (result << 16) | 0x5555u : (legacy ? 0u : 0xabcd0000u) | result;
-          EXPECT_EQ(fx.cu->read_vgpr(base + kDstVgpr32, 0), expected);
-        }
-      };
-      check_forms(check);
-    }
+    Fixture fx(arch);
+    ASSERT_NE(fx.wf, nullptr);
+    const uint32_t base = fx.wf->vgpr_alloc().base;
+    fx.wf->set_exec(1);
+    // High halves are 2, 3 and 6. MAD/FMA produce 12 and DIV_FIXUP returns 6/3.
+    fx.cu->write_vgpr(base, 0, 0x40003c00);
+    fx.cu->write_vgpr(base + 1, 0, 0x42003c00);
+    fx.cu->write_vgpr(base + 2, 0, 0x46003c00);
+    auto check = [&](uint16_t opcode, uint32_t result, bool legacy = false) {
+      for (bool high : {false, true}) {
+        SCOPED_TRACE(testing::Message()
+                     << "arch=" << arch << " opcode=" << opcode << " high=" << high);
+        fx.cu->write_vgpr(base + kDstVgpr32, 0, 0xabcd5555);
+        const auto words = builder(opcode, {.vdst = kDstVgpr32,
+                                            .op_sel = static_cast<uint8_t>(high ? 15 : 7),
+                                            .src0 = 256,
+                                            .src1 = 257,
+                                            .src2 = 258});
+        std::unique_ptr<Instruction> inst(decode_valid(*fx.decoder, words.data()));
+        ASSERT_NE(inst, nullptr);
+        ASSERT_NE(inst->dst_operand(0), nullptr);
+        EXPECT_EQ(inst->dst_operand(0)->register_byte_mask(), high ? 0xc : legacy ? 0xf : 0x3);
+        ASSERT_TRUE(fx.cu->execute_instruction(inst.get(), *fx.wf).succeeded());
+        const uint32_t expected =
+            high ? (result << 16) | 0x5555u : (legacy ? 0u : 0xabcd0000u) | result;
+        EXPECT_EQ(fx.cu->read_vgpr(base + kDstVgpr32, 0), expected);
+      }
+    };
+    check_forms(check);
   };
   for (auto arch : {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
                     rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
@@ -548,8 +494,7 @@ std::array<uint32_t, 2> f16_output_words(const F16OutputCase &test, uint8_t opse
 
 class Vop3F16TernaryOutputOrderTest : public testing::TestWithParam<F16OutputCase> {};
 
-TEST_P(Vop3F16TernaryOutputOrderTest, MatchesScalarOutputContractWithSimdEnabledAndForcedScalar) {
-  ForceScalarGuard guard;
+TEST_P(Vop3F16TernaryOutputOrderTest, MatchesScalarOutputContract) {
   rocjitsu::ScopedDefaultFpEnvironment environment;
   const auto &test = GetParam();
   // The RDNA2 MIN3/MAX3/MED3 cases here use the generic low-half executor.
@@ -557,52 +502,41 @@ TEST_P(Vop3F16TernaryOutputOrderTest, MatchesScalarOutputContractWithSimdEnabled
   for (uint8_t selection = 0; selection < selection_count; ++selection) {
     for (const uint64_t exec : {~0ULL, 0xA5A5'F0F0'1234'8001ULL}) {
       const uint8_t opsel = selection ? 15 : 0;
-      std::array<uint32_t, WF_SIZE> scalar_out{};
-      for (const bool force_scalar : {true, false}) {
-        SCOPED_TRACE(test.name + " opsel=" + std::to_string(opsel) +
-                     (force_scalar ? " forced scalar" : " SIMD enabled"));
-        util::set_force_scalar_for_testing(force_scalar);
-        Fixture fx(test.arch);
-        ASSERT_NE(fx.cu, nullptr);
-        ASSERT_NE(fx.wf, nullptr);
-        auto words = f16_output_words(test, opsel);
-        std::unique_ptr<Instruction> inst(decode_valid(*fx.decoder, words.data()));
-        ASSERT_NE(inst, nullptr);
-        const uint32_t vb = fx.wf->vgpr_alloc().base;
-        const bool high = (opsel & 8u) != 0;
-        for (uint32_t lane = 0; lane < fx.wf->wf_size(); ++lane) {
-          for (uint32_t src = 0; src < test.sources.size(); ++src) {
-            const uint32_t half = test.sources[src];
-            fx.cu->write_vgpr(vb + src, lane, high ? (half << 16) | 0x3555u : 0x35550000u | half);
-          }
-          fx.cu->write_vgpr(vb + kDstVgpr32, lane, DST_SENTINEL32);
+      SCOPED_TRACE(test.name + " opsel=" + std::to_string(opsel) + (" SIMD enabled"));
+      Fixture fx(test.arch);
+      ASSERT_NE(fx.cu, nullptr);
+      ASSERT_NE(fx.wf, nullptr);
+      auto words = f16_output_words(test, opsel);
+      std::unique_ptr<Instruction> inst(decode_valid(*fx.decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      const uint32_t vb = fx.wf->vgpr_alloc().base;
+      const bool high = (opsel & 8u) != 0;
+      for (uint32_t lane = 0; lane < fx.wf->wf_size(); ++lane) {
+        for (uint32_t src = 0; src < test.sources.size(); ++src) {
+          const uint32_t half = test.sources[src];
+          fx.cu->write_vgpr(vb + src, lane, high ? (half << 16) | 0x3555u : 0x35550000u | half);
         }
-        fx.wf->set_exec(exec);
-        fx.wf->set_mode_raw(test.mode);
+        fx.cu->write_vgpr(vb + kDstVgpr32, lane, DST_SENTINEL32);
+      }
+      fx.wf->set_exec(exec);
+      fx.wf->set_mode_raw(test.mode);
 
-        ASSERT_TRUE(fx.cu->execute_instruction(inst.get(), *fx.wf).succeeded());
-        for (uint32_t lane = 0; lane < fx.wf->wf_size(); ++lane) {
-          const uint32_t actual = fx.cu->read_vgpr(vb + kDstVgpr32, lane);
-          if (!(exec & (1ULL << lane))) {
-            EXPECT_EQ(actual, DST_SENTINEL32) << "inactive lane " << lane;
-          } else {
-            EXPECT_EQ(static_cast<uint16_t>(actual >> (high ? 16 : 0)), test.expected)
-                << "active lane " << lane;
-            if (high) {
-              EXPECT_EQ(static_cast<uint16_t>(actual), static_cast<uint16_t>(DST_SENTINEL32));
-            } else if (test.arch == rocjitsu::IsaFamily::Rdna3 ||
-                       (test.arch == rocjitsu::IsaFamily::Cdna4 &&
-                        (test.opcode == cdna4::kVMin3F16Vop3 ||
-                         test.opcode == cdna4::kVMax3F16Vop3 ||
-                         test.opcode == cdna4::kVMed3F16Vop3 ||
-                         test.opcode == cdna4::kVMadF16Vop3))) {
-              EXPECT_EQ(actual >> 16, DST_SENTINEL32 >> 16);
-            }
-          }
-          if (force_scalar) {
-            scalar_out[lane] = actual;
-          } else {
-            EXPECT_EQ(actual, scalar_out[lane]) << "path disagreement in lane " << lane;
+      ASSERT_TRUE(fx.cu->execute_instruction(inst.get(), *fx.wf).succeeded());
+      for (uint32_t lane = 0; lane < fx.wf->wf_size(); ++lane) {
+        const uint32_t actual = fx.cu->read_vgpr(vb + kDstVgpr32, lane);
+        if (!(exec & (1ULL << lane))) {
+          EXPECT_EQ(actual, DST_SENTINEL32) << "inactive lane " << lane;
+        } else {
+          EXPECT_EQ(static_cast<uint16_t>(actual >> (high ? 16 : 0)), test.expected)
+              << "active lane " << lane;
+          if (high) {
+            EXPECT_EQ(static_cast<uint16_t>(actual), static_cast<uint16_t>(DST_SENTINEL32));
+          } else if (test.arch == rocjitsu::IsaFamily::Rdna3 ||
+                     (test.arch == rocjitsu::IsaFamily::Cdna4 &&
+                      (test.opcode == cdna4::kVMin3F16Vop3 || test.opcode == cdna4::kVMax3F16Vop3 ||
+                       test.opcode == cdna4::kVMed3F16Vop3 ||
+                       test.opcode == cdna4::kVMadF16Vop3))) {
+            EXPECT_EQ(actual >> 16, DST_SENTINEL32 >> 16);
           }
         }
       }
@@ -615,5 +549,4 @@ INSTANTIATE_TEST_SUITE_P(OutputOrderBoundaries, Vop3F16TernaryOutputOrderTest,
                          [](const testing::TestParamInfo<F16OutputCase> &info) {
                            return info.param.name;
                          });
-
 } // namespace

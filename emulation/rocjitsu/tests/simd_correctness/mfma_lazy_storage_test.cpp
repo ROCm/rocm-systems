@@ -11,7 +11,6 @@
 #include "simdojo/components/vector_reg.h"
 
 namespace {
-
 using namespace rocjitsu;
 using namespace mma_exact;
 
@@ -20,7 +19,6 @@ using MfmaVgpr = simdojo::VectorReg<WF_SIZE, uint32_t>;
 using MfmaLazyStorage = simdojo::detail::SoftwareLazyRegisterStorage<MfmaVgpr, 1024>;
 
 TEST(MfmaLazyStorageTest, F16SpecInputCrossesChunkBoundary) {
-
   constexpr uint32_t regs_per_chunk = MfmaLazyStorage::registers_per_chunk();
   constexpr uint32_t source_a = regs_per_chunk - 1;
   constexpr uint32_t source_b = 32;
@@ -31,32 +29,26 @@ TEST(MfmaLazyStorageTest, F16SpecInputCrossesChunkBoundary) {
 
   ExactFixture fixture(rocjitsu::IsaFamily::Cdna4, WF_SIZE);
   ASSERT_NE(fixture.wf, nullptr);
-  fixture.seed(source_a, input_regs, Fmt::F16, Mode::RandomInt, 88);
-  fixture.seed(source_b, input_regs, Fmt::F16, Mode::RandomInt, 99);
-  // Overwrite the scalar result so that a missing SIMD store cannot match it.
-  auto reseed = [&] {
-    fixture.seed_words(destination, 32, 777);
+  auto execute = [&](uint32_t a) {
+    fixture.seed(a, input_regs, Fmt::F16, Mode::RandomInt, 88);
+    fixture.seed(source_b, input_regs, Fmt::F16, Mode::RandomInt, 99);
     fixture.seed(accumulator, 32, Fmt::F32, Mode::RandomInt, 111);
-  };
-  auto kernel = [&] {
     rocjitsu::test::execute_mfma_half_shape<false, 32, 32, 16>(
-        *fixture.cu, fixture.vbase + destination, fixture.vbase + source_a,
-        fixture.vbase + source_b, fixture.vbase + accumulator, amdgpu::ACC_FROM_VGPR, 0, 0, 0);
+        *fixture.cu, fixture.vbase + destination, fixture.vbase + a, fixture.vbase + source_b,
+        fixture.vbase + accumulator, amdgpu::ACC_FROM_VGPR, 0, 0, 0);
+    return fixture.snapshot(destination, 32);
   };
-
-  expect_bit_exact("f16 cross-chunk input", Mode::RandomInt, fixture, reseed, kernel, destination,
-                   32);
+  const auto expected = execute(0);
+  EXPECT_EQ(execute(source_a), expected);
 }
 
 TEST(MfmaLazyStorageTest, F16SpecOutputCrossesChunksAndOverlapsInput) {
-
   constexpr uint32_t destination_and_source_a = MfmaLazyStorage::registers_per_chunk() - 1;
   constexpr uint32_t source_b = 64;
   constexpr uint32_t accumulator = 128;
   constexpr uint32_t CONST_ONE = 0x3f800000u;
   ExactFixture fixture(rocjitsu::IsaFamily::Cdna4, WF_SIZE);
   ASSERT_NE(fixture.wf, nullptr);
-  // Overwrite the whole scalar result before restoring the overlapping source.
   auto reseed = [&] {
     fixture.seed_words(destination_and_source_a, 32, 777);
     fixture.seed(destination_and_source_a, 2, Fmt::F16, Mode::RandomInt, 88);
@@ -64,15 +56,15 @@ TEST(MfmaLazyStorageTest, F16SpecOutputCrossesChunksAndOverlapsInput) {
     fixture.seed(accumulator, 32, Fmt::F32, Mode::RandomInt, 111);
   };
   for (uint32_t const_acc : {amdgpu::ACC_FROM_VGPR, CONST_ONE}) {
-    auto kernel = [&] {
+    auto execute = [&](uint32_t dst) {
+      reseed();
       rocjitsu::test::execute_mfma_half_shape<false, 32, 32, 4, 2>(
-          *fixture.cu, fixture.vbase + destination_and_source_a,
-          fixture.vbase + destination_and_source_a, fixture.vbase + source_b,
-          fixture.vbase + accumulator, const_acc, 0, 0, 0);
+          *fixture.cu, fixture.vbase + dst, fixture.vbase + destination_and_source_a,
+          fixture.vbase + source_b, fixture.vbase + accumulator, const_acc, 0, 0, 0);
+      return fixture.snapshot(dst, 32);
     };
-    expect_bit_exact("f16 cross-chunk output and source overlap", Mode::RandomInt, fixture, reseed,
-                     kernel, destination_and_source_a, 32);
+    const auto expected = execute(192);
+    EXPECT_EQ(execute(destination_and_source_a), expected);
   }
 }
-
 } // namespace

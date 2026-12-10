@@ -73,10 +73,17 @@ enum class QueueCloseStatus : uint8_t {
   Stale,
 };
 
+/// @brief Consumer state captured after a preempted binding becomes quiescent.
+struct QueuePreemptionState {
+  std::optional<uint64_t> consumer_cursor = std::nullopt;
+  bool terminal = false;
+};
+
 class QueueCloseResult {
 public:
   bool found = false;
   QueueCloseStatus status = QueueCloseStatus::Stale;
+  QueuePreemptionState preemption{};
 
   /// @brief Whether the queue was removed and its binding was destroyed.
   explicit operator bool() const { return found && status == QueueCloseStatus::Closed; }
@@ -167,7 +174,8 @@ public:
 
   /// @brief Prepare explicit queue preemption without losing committed publication.
   /// @details Bindings without preemption support retain graceful close behavior.
-  [[nodiscard]] virtual QueuePrepareCloseStatus prepare_preempt_close() noexcept {
+  [[nodiscard]] virtual QueuePrepareCloseStatus
+  prepare_preempt_close(QueuePreemptionState &) noexcept {
     return prepare_close();
   }
 
@@ -213,6 +221,8 @@ struct QueueRegistrationRequest {
   /// and native PM4 queues supply zero. Bindings that leave it unset load the
   /// already-published cursor from the consumer pointer address on first service.
   std::optional<uint64_t> initial_consumer_cursor = std::nullopt;
+  /// A preempted SDMA queue may have retired a packet that ended in a fault.
+  bool initially_terminal = false;
   QueueAbi abi = QueueAbi::Generic;
   uint64_t queue_descriptor_address = 0;
   /// GPU virtual address of the runtime queue exception status word.

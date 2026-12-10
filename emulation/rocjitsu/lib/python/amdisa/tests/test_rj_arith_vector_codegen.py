@@ -155,7 +155,7 @@ def test_single_vgpr_integer_bindings_match_public_signatures(name, count, kind)
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4', 'cdna3', 'cdna4', 'cdna5'])
-def test_generated_rj_arith_bodies_cannot_be_bypassed_by_legacy_simd(arch):
+def test_generated_vector_instructions_call_rj_arith(arch):
     root = (
         Path(__file__).resolve().parents[3]
         / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated'
@@ -214,8 +214,7 @@ def test_generated_rj_arith_bodies_cannot_be_bypassed_by_legacy_simd(arch):
                 assert_routes_symbol(
                     body, api + '_' + wave, f'{path.name} {match[1]} {wave}'
                 )
-            assert 'RJ_SIMD' not in body, match[1]
-            # SDWA placement still invokes rj-arith; reject legacy SIMD probes.
+
             assert 'try_execute_' not in body.replace(
                 'arith::try_execute_sdwa_integer32', ''
             ), match[1]
@@ -335,8 +334,7 @@ def test_wide_integer_bindings_and_generated_routing(arch):
                 assert_routes_symbol(
                     body, api + '_' + wave, f'{path.name} {match[1]} {wave}'
                 )
-            assert 'RJ_SIMD' not in body, match[1]
-            # SDWA placement still invokes rj-arith; reject legacy SIMD probes.
+
             assert 'try_execute_' not in body.replace(
                 'arith::try_execute_sdwa_integer32', ''
             ), match[1]
@@ -398,8 +396,7 @@ def test_integer16_bindings_own_arithmetic_but_not_dpp_routing(arch):
             count = re.search(r'arith::execute_integer16<([123])>', body)
             if count is None:
                 continue
-            assert 'RJ_SIMD' not in body, match[1]
-            # SDWA placement still invokes rj-arith; reject legacy SIMD probes.
+
             assert 'try_execute_' not in body.replace(
                 'arith::try_execute_sdwa_integer32', ''
             ), match[1]
@@ -434,7 +431,7 @@ def test_widening_integer_keeps_full_word_accumulator_and_destination(arch):
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4'])
-def test_packed_integer_selector_mapping_and_compatibility(arch):
+def test_packed_integer_selector_mapping_and_arithmetic_flags(arch):
     from amdisa.codegen.execute.rj_arith_vector import (
         PACKED_INTEGER_NAMES,
         CDNA5_PACKED_TERNARY,
