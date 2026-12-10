@@ -48,7 +48,7 @@ CONSAN_KERNEL:
   v_mov_b32 v4, 1
 #if defined(__gfx1201__)
   s_wait_storecnt 0
-#if CONSAN_CASE == 2
+#if CONSAN_CASE == 2 || CONSAN_CASE == 5
   s_nop 0
 #else
   s_wait_loadcnt_dscnt 0

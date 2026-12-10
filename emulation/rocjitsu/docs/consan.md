@@ -633,10 +633,11 @@ For a lane-zero write and peer lane-zero read, replay checks their
 original program order and observed sequences against the two returning
 operations. An aligned four-byte token with unique transitions 0→1 and 1→2
 can order the pair when every possible modifier is accounted for and the
-original addend move is safe from outstanding memory results. Preparation
-requires an original completion wait before the move if an earlier load
-could overwrite the addend. Otherwise, it retains the capture and replay
-leaves the dependent pair unresolved.
+original addend move is safe from outstanding memory results. An earlier load
+that can overwrite the addend needs an original completion wait before the
+move. If preparation cannot prove the addend, it rejects the gfx1201 entry.
+On gfx1250, preparation still allows capture with an unproven addend and
+replay leaves the dependent pair unresolved.
 
 An acquire-only gfx1250 control replaces the three-dword device writeback
 and one-dword LDS drain with four NOPs. Its load, store and XNACK waits remain

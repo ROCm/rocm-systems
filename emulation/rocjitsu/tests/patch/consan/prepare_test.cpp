@@ -119,6 +119,37 @@ TEST(ConSanPublication, EarlierCombinedWaitsCanDrainTheLdsWrite) {
   }
 }
 
+TEST(ConSanPublication, EarlierRdna4CompatibilityWaitLeavesReleaseUnknown) {
+  const TargetProfile &target = *target_profile("gfx1201");
+  const std::vector<uint8_t> bytes =
+      test::read_fixture(test::target_fixture_path({"gfx1201", 64}, "publication_earlier_ds_wait"));
+  InputError error;
+  const FailureOr<InputProgram> original =
+      build_input_program(bytes, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(original.succeeded()) << error.message;
+  ASSERT_TRUE(original.value().publication);
+  const size_t atomic =
+      original.value().text_file_offset + original.value().publication->atomic_offset;
+  const size_t wait = atomic - 16;
+  ASSERT_EQ(wire::read_u32(bytes, wait - 8), 0xd8340000u);   // ds_store_b32
+  ASSERT_EQ(wire::read_u32(bytes, wait), 0xbfc60000u);       // s_wait_dscnt 0
+  ASSERT_EQ(wire::read_u32(bytes, atomic - 4), 0xbf800000u); // s_nop 0 in the release slot
+  constexpr std::array<std::pair<uint32_t, PublicationRelease>, 2> waits = {{
+      {0xbf890000u, PublicationRelease::Unknown}, // s_waitcnt 0 drains all counters on RDNA4
+      {0xbf800000u, PublicationRelease::Absent},  // s_nop 0
+  }};
+  for (const auto &[encoding, release] : waits) {
+    SCOPED_TRACE(encoding);
+    std::vector<uint8_t> changed = bytes;
+    wire::write_u32(changed, wait, encoding);
+    const FailureOr<InputProgram> result =
+        build_input_program(changed, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(result.succeeded()) << error.message;
+    ASSERT_TRUE(result.value().publication);
+    EXPECT_EQ(result.value().publication->release, release);
+  }
+}
+
 TEST(ConSanPublication, OverwrittenVccCannotProveGlobalStoreBounds) {
   for (const test::TargetMode mode :
        std::array{test::TargetMode{.target = "gfx1250", .wave_size = 32},
@@ -177,6 +208,13 @@ TEST(ConSanPublication, EarlierLdsLoadMustCompleteBeforeTheAddendMove) {
     const auto check_addend = [&](std::span<const uint8_t> changed, bool addend_proven) {
       const FailureOr<InputProgram> result =
           build_input_program(changed, target, "lds_producer_consumer", error);
+      if (rdna4 && !addend_proven) {
+        EXPECT_TRUE(result.failed());
+        EXPECT_EQ(error.code, InputErrorCode::UnsupportedSynchronization);
+        EXPECT_EQ(error.text_offset, original.value().publication->atomic_offset);
+        EXPECT_NE(error.message.find("addend"), std::string::npos);
+        return;
+      }
       ASSERT_TRUE(result.succeeded()) << error.message;
       ASSERT_TRUE(result.value().publication);
       EXPECT_EQ(result.value().publication->version, kPublicationProofVersion);

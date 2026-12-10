@@ -120,6 +120,7 @@ foreach(
             set(_publication_cases
                 publication
                 publication_no_release
+                publication_earlier_ds_wait
                 publication_wrong_token
                 publication_vcc_store
                 publication_addend_load
@@ -136,7 +137,6 @@ foreach(
                 direct_lds_adjacent
             )
         elseif(_gpu STREQUAL "gfx1250")
-            list(APPEND _publication_cases publication_earlier_ds_wait)
             set(_pipeline_cases
                 tensor_pipeline_full
                 tensor_pipeline_partial

@@ -648,9 +648,10 @@ Result qualify_publication(const BasicBlock &block, InputProgram &program, Input
     constexpr auto store = build_sopp(kSWaitStorecntSopp);
     constexpr auto ds = build_sopp(kSWaitDscntSopp);
     constexpr auto nop = build_sopp(kSNopSopp);
+    const bool gfx1201 = program.target->id == 1201;
     int start = -3;
     bool release = false;
-    if (program.target->id == 1201) {
+    if (gfx1201) {
       release = matches(-1, build_sopp(rdna4::kSWaitLoadcntDscntSopp));
       if ((!release && !matches(-1, nop)) || !matches(-2, store))
         return fail();
@@ -679,11 +680,15 @@ Result qualify_publication(const BasicBlock &block, InputProgram &program, Input
                                                                .vaddr = address})) ||
         !matches(1, load) || !matches(2, build_vglobal(kGlobalInvVglobal, cache)))
       return fail();
-    program.publication.emplace().atomic_offset = inst.src_loc();
-    program.publication->version = kPublicationProofVersion;
-    program.publication->addend_proven =
+    const bool addend_proven =
         prove_publication_addend(std::span(sequence).first(index - static_cast<size_t>(-start)),
                                  addend, program.target->arch, program.wave_size);
+    if (gfx1201 && !addend_proven)
+      return reject(error, InputErrorCode::UnsupportedSynchronization,
+                    "cannot prove publication addend is one before the atomic", inst.src_loc());
+    program.publication.emplace().atomic_offset = inst.src_loc();
+    program.publication->version = kPublicationProofVersion;
+    program.publication->addend_proven = addend_proven;
     if (!release) {
       // A workgroup release can drain LDS earlier in the entry block and use
       // the retained load/store waits before the device-scope atomic.
