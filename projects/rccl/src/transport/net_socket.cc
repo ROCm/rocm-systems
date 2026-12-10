@@ -701,6 +701,7 @@ ncclResult_t ncclNetSocketIflush(void* recvComm, int n, void** data, int* sizes,
 }
 
 ncclResult_t ncclNetSocketCloseListen(void* opaqueComm) {
+  ncclResult_t ret = ncclSuccess;
   struct ncclNetSocketListenComm* comm = (struct ncclNetSocketListenComm*)opaqueComm;
   if (comm) {
     int ready;
@@ -710,11 +711,12 @@ ncclResult_t ncclNetSocketCloseListen(void* opaqueComm) {
       free(comm->stage.sock);
     }
     ncclNetSocketResetStage(&comm->stage);
-    NCCLCHECK(ncclSocketReady(&comm->sock, &ready));
-    if (ready) NCCLCHECK(ncclSocketClose(&comm->sock));
+    // the listen comm is released whatever the listener's state turns out to be
+    ret = ncclSocketReady(&comm->sock, &ready);
+    if (ret == ncclSuccess && ready) ret = ncclSocketClose(&comm->sock);
     free(comm);
   }
-  return ncclSuccess;
+  return ret;
 }
 
 ncclResult_t ncclNetSocketClose(void* opaqueComm) {

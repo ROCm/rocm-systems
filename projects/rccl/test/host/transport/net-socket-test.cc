@@ -884,7 +884,8 @@ TEST_F(NetSocketListenMicrotest, CloseListen_ReadyCheckFails_PropagatesError) {
 
   EXPECT_EQ(ncclNetSocketCloseListen(lComm), ncclRemoteError);
 
-  free(lComm);
+  // the listen comm is released even when the state check fails
+  EXPECT_NE(std::find(g_freedPointers.begin(), g_freedPointers.end(), lComm), g_freedPointers.end());
 }
 
 class NetSocketConnectMicrotest : public NetSocketMicrotest {
