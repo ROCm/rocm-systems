@@ -67,6 +67,14 @@ uint32_t clamp_count(uint64_t count, const T (&)[N], const char* rpc) {
   return static_cast<uint32_t>(count);
 }
 
+// Puts an RDC status in the reply. rdcd answers every RPC with gRPC's OK and an RDC status, which
+// is RDC_ST_OK (0) until set.
+template <typename Reply>
+::grpc::Status reply_status(Reply* reply, rdc_status_t status) {
+  reply->set_status(status);
+  return ::grpc::Status::OK;
+}
+
 // The status of a request whose job ID does not fit the C API (char[64]) or is
 // not clean text (rdc_valid_job_id()); else RDC_ST_OK.
 rdc_status_t check_job_id(const std::string& job_id) {
@@ -272,9 +280,8 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   uint32_t gpu_index_list[RDC_MAX_NUM_DEVICES] = {};
   uint32_t count = 0;
   rdc_status_t result = rdc_device_get_all(rdc_handle_, gpu_index_list, &count);
-  reply->set_status(result);
   if (result != RDC_ST_OK) {
-    return ::grpc::Status::OK;
+    return reply_status(reply, result);
   }
   count = clamp_count(count, gpu_index_list, __func__);
   for (uint32_t i = 0; i < count; i++) {
@@ -298,9 +305,7 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   attr->set_num_of_compute_units(attribute.num_of_compute_units);
   attr->set_target_graphics_version(attribute.target_graphics_version);
 
-  reply->set_status(result);
-
-  return ::grpc::Status::OK;
+  return reply_status(reply, result);
 }
 
 ::grpc::Status RdcAPIServiceImpl::GetComponentVersion(
@@ -311,8 +316,7 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   rdc_status_t result = rdc_device_get_component_version(rdc_handle_, component, &compv);
 
   reply->set_version(array_string(compv.version));
-  reply->set_status(result);
-  return ::grpc::Status::OK;
+  return reply_status(reply, result);
 }
 
 ::grpc::Status RdcAPIServiceImpl::CreateGpuGroup(::grpc::ServerContext*,
@@ -321,21 +325,18 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   // A client can send any number. Casting one outside rdc_group_type_t to it is undefined.
   const int type = request->type();
   if (type != RDC_GROUP_DEFAULT && type != RDC_GROUP_EMPTY) {
-    reply->set_status(RDC_ST_BAD_PARAMETER);
-    return ::grpc::Status::OK;
+    return reply_status(reply, RDC_ST_BAD_PARAMETER);
   }
   const std::string& group_name = request->group_name();
   if (!rdc_valid_name(group_name.data(), group_name.size())) {
-    reply->set_status(RDC_ST_BAD_PARAMETER);
-    return ::grpc::Status::OK;
+    return reply_status(reply, RDC_ST_BAD_PARAMETER);
   }
 
   rdc_gpu_group_t group_id = 0;
   rdc_status_t result = rdc_group_gpu_create(rdc_handle_, static_cast<rdc_group_type_t>(type),
                                              group_name.c_str(), &group_id);
-  reply->set_status(result);
   if (result != RDC_ST_OK) {
-    return ::grpc::Status::OK;
+    return reply_status(reply, result);
   }
 
   reply->set_group_id(group_id);
@@ -346,10 +347,8 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
 ::grpc::Status RdcAPIServiceImpl::AddToGpuGroup(::grpc::ServerContext*,
                                                 const ::rdc::AddToGpuGroupRequest* request,
                                                 ::rdc::AddToGpuGroupResponse* reply) {
-  rdc_status_t result = rdc_group_gpu_add(rdc_handle_, request->group_id(), request->gpu_index());
-  reply->set_status(result);
-
-  return ::grpc::Status::OK;
+  return reply_status(reply,
+                      rdc_group_gpu_add(rdc_handle_, request->group_id(), request->gpu_index()));
 }
 
 ::grpc::Status RdcAPIServiceImpl::GetGpuGroupInfo(::grpc::ServerContext*,
@@ -357,9 +356,8 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
                                                   ::rdc::GetGpuGroupInfoResponse* reply) {
   rdc_group_info_t group_info = {};
   rdc_status_t result = rdc_group_gpu_get_info(rdc_handle_, request->group_id(), &group_info);
-  reply->set_status(result);
   if (result != RDC_ST_OK) {
-    return ::grpc::Status::OK;
+    return reply_status(reply, result);
   }
 
   reply->set_group_name(array_string(group_info.group_name));
@@ -376,9 +374,8 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   rdc_gpu_group_t group_id_list[RDC_MAX_NUM_GROUPS] = {};
   uint32_t count = 0;
   rdc_status_t result = rdc_group_get_all_ids(rdc_handle_, group_id_list, &count);
-  reply->set_status(result);
   if (result != RDC_ST_OK) {
-    return ::grpc::Status::OK;
+    return reply_status(reply, result);
   }
 
   count = clamp_count(count, group_id_list, __func__);
@@ -394,9 +391,8 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   rdc_field_grp_t field_group_id_list[RDC_MAX_NUM_FIELD_GROUPS] = {};
   uint32_t count = 0;
   rdc_status_t result = rdc_group_field_get_all_ids(rdc_handle_, field_group_id_list, &count);
-  reply->set_status(result);
   if (result != RDC_ST_OK) {
-    return ::grpc::Status::OK;
+    return reply_status(reply, result);
   }
 
   count = clamp_count(count, field_group_id_list, __func__);
@@ -410,10 +406,7 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
 ::grpc::Status RdcAPIServiceImpl::DestroyGpuGroup(::grpc::ServerContext*,
                                                   const ::rdc::DestroyGpuGroupRequest* request,
                                                   ::rdc::DestroyGpuGroupResponse* reply) {
-  rdc_status_t result = rdc_group_gpu_destroy(rdc_handle_, request->group_id());
-  reply->set_status(result);
-
-  return ::grpc::Status::OK;
+  return reply_status(reply, rdc_group_gpu_destroy(rdc_handle_, request->group_id()));
 }
 
 ::grpc::Status RdcAPIServiceImpl::CreateFieldGroup(::grpc::ServerContext*,
@@ -429,8 +422,7 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
 
   const std::string& field_group_name = request->field_group_name();
   if (!rdc_valid_name(field_group_name.data(), field_group_name.size())) {
-    reply->set_status(RDC_ST_BAD_PARAMETER);
-    return ::grpc::Status::OK;
+    return reply_status(reply, RDC_ST_BAD_PARAMETER);
   }
 
   rdc_field_grp_t field_group_id = 0;
@@ -438,16 +430,14 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   for (int i = 0; i < request_count; i++) {
     // Checked as a number: an ID that RDC does not know is not a value of rdc_field_t.
     if (!amd::rdc::is_field_id_valid(request->field_ids(i))) {
-      reply->set_status(RDC_ST_NOT_SUPPORTED);
-      return ::grpc::Status::OK;
+      return reply_status(reply, RDC_ST_NOT_SUPPORTED);
     }
     field_ids[i] = static_cast<rdc_field_t>(request->field_ids(i));
   }
   rdc_status_t result = rdc_group_field_create(rdc_handle_, request_count, &field_ids[0],
                                                field_group_name.c_str(), &field_group_id);
-  reply->set_status(result);
   if (result != RDC_ST_OK) {
-    return ::grpc::Status::OK;
+    return reply_status(reply, result);
   }
 
   reply->set_field_group_id(field_group_id);
@@ -459,14 +449,11 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
     ::grpc::ServerContext*, const ::rdc::AddFieldToFieldGroupRequest* request,
     ::rdc::AddFieldToFieldGroupResponse* reply) {
   if (!amd::rdc::is_field_id_valid(request->field_id())) {
-    reply->set_status(RDC_ST_NOT_SUPPORTED);
-    return ::grpc::Status::OK;
+    return reply_status(reply, RDC_ST_NOT_SUPPORTED);
   }
-  rdc_status_t result = rdc_group_field_add_field(rdc_handle_, request->field_group_id(),
-                                                  static_cast<rdc_field_t>(request->field_id()));
-  reply->set_status(result);
-
-  return ::grpc::Status::OK;
+  return reply_status(reply,
+                      rdc_group_field_add_field(rdc_handle_, request->field_group_id(),
+                                                static_cast<rdc_field_t>(request->field_id())));
 }
 
 ::grpc::Status RdcAPIServiceImpl::GetFieldGroupInfo(::grpc::ServerContext*,
@@ -475,9 +462,8 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   rdc_field_group_info_t field_info = {};
   rdc_status_t result =
       rdc_group_field_get_info(rdc_handle_, request->field_group_id(), &field_info);
-  reply->set_status(result);
   if (result != RDC_ST_OK) {
-    return ::grpc::Status::OK;
+    return reply_status(reply, result);
   }
 
   reply->set_filed_group_name(array_string(field_info.group_name));
@@ -492,29 +478,22 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
 ::grpc::Status RdcAPIServiceImpl::DestroyFieldGroup(::grpc::ServerContext*,
                                                     const ::rdc::DestroyFieldGroupRequest* request,
                                                     ::rdc::DestroyFieldGroupResponse* reply) {
-  rdc_status_t result = rdc_group_field_destroy(rdc_handle_, request->field_group_id());
-  reply->set_status(result);
-
-  return ::grpc::Status::OK;
+  return reply_status(reply, rdc_group_field_destroy(rdc_handle_, request->field_group_id()));
 }
 
 ::grpc::Status RdcAPIServiceImpl::WatchFields(::grpc::ServerContext*,
                                               const ::rdc::WatchFieldsRequest* request,
                                               ::rdc::WatchFieldsResponse* reply) {
-  rdc_status_t result =
-      rdc_field_watch(rdc_handle_, request->group_id(), request->field_group_id(),
-                      request->update_freq(), request->max_keep_age(), request->max_keep_samples());
-  reply->set_status(result);
-
-  return ::grpc::Status::OK;
+  return reply_status(reply, rdc_field_watch(rdc_handle_, request->group_id(),
+                                             request->field_group_id(), request->update_freq(),
+                                             request->max_keep_age(), request->max_keep_samples()));
 }
 
 ::grpc::Status RdcAPIServiceImpl::GetLatestFieldValue(
     ::grpc::ServerContext*, const ::rdc::GetLatestFieldValueRequest* request,
     ::rdc::GetLatestFieldValueResponse* reply) {
   if (!amd::rdc::is_field_id_valid(request->field_id())) {
-    reply->set_status(RDC_ST_NOT_SUPPORTED);
-    return ::grpc::Status::OK;
+    return reply_status(reply, RDC_ST_NOT_SUPPORTED);
   }
   rdc_field_value value = {};
   rdc_status_t result = rdc_field_get_latest_value(
@@ -530,8 +509,7 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
                                                 const ::rdc::GetFieldSinceRequest* request,
                                                 ::rdc::GetFieldSinceResponse* reply) {
   if (!amd::rdc::is_field_id_valid(request->field_id())) {
-    reply->set_status(RDC_ST_NOT_SUPPORTED);
-    return ::grpc::Status::OK;
+    return reply_status(reply, RDC_ST_NOT_SUPPORTED);
   }
   rdc_field_value value = {};
   uint64_t next_timestamp = 0;
@@ -549,20 +527,14 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
 ::grpc::Status RdcAPIServiceImpl::UnWatchFields(::grpc::ServerContext*,
                                                 const ::rdc::UnWatchFieldsRequest* request,
                                                 ::rdc::UnWatchFieldsResponse* reply) {
-  rdc_status_t result =
-      rdc_field_unwatch(rdc_handle_, request->group_id(), request->field_group_id());
-  reply->set_status(result);
-
-  return ::grpc::Status::OK;
+  return reply_status(
+      reply, rdc_field_unwatch(rdc_handle_, request->group_id(), request->field_group_id()));
 }
 
 ::grpc::Status RdcAPIServiceImpl::UpdateAllFields(::grpc::ServerContext*,
                                                   const ::rdc::UpdateAllFieldsRequest* request,
                                                   ::rdc::UpdateAllFieldsResponse* reply) {
-  rdc_status_t result = rdc_field_update_all(rdc_handle_, request->wait_for_update());
-  reply->set_status(result);
-
-  return ::grpc::Status::OK;
+  return reply_status(reply, rdc_field_update_all(rdc_handle_, request->wait_for_update()));
 }
 
 ::grpc::Status RdcAPIServiceImpl::StartJobStats(::grpc::ServerContext*,
@@ -573,9 +545,7 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
     result = rdc_job_start_stats(rdc_handle_, request->group_id(), request->job_id().c_str(),
                                  request->update_freq());
   }
-  reply->set_status(result);
-
-  return ::grpc::Status::OK;
+  return reply_status(reply, result);
 }
 
 ::grpc::Status RdcAPIServiceImpl::GetJobStats(::grpc::ServerContext*,
@@ -587,9 +557,8 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
     result = rdc_job_get_stats(rdc_handle_, request->job_id().c_str(), &job_info);
   }
 
-  reply->set_status(result);
   if (result != RDC_ST_OK) {
-    return ::grpc::Status::OK;
+    return reply_status(reply, result);
   }
 
   const uint32_t num_gpus = clamp_count(job_info.num_gpus, job_info.gpus, __func__);
@@ -622,9 +591,7 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   if (result == RDC_ST_OK) {
     result = rdc_job_stop_stats(rdc_handle_, request->job_id().c_str());
   }
-  reply->set_status(result);
-
-  return ::grpc::Status::OK;
+  return reply_status(reply, result);
 }
 
 ::grpc::Status RdcAPIServiceImpl::RemoveJob(::grpc::ServerContext*,
@@ -634,17 +601,12 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   if (result == RDC_ST_OK) {
     result = rdc_job_remove(rdc_handle_, request->job_id().c_str());
   }
-  reply->set_status(result);
-
-  return ::grpc::Status::OK;
+  return reply_status(reply, result);
 }
 
 ::grpc::Status RdcAPIServiceImpl::RemoveAllJob(::grpc::ServerContext*, const ::rdc::Empty*,
                                                ::rdc::RemoveAllJobResponse* reply) {
-  rdc_status_t result = rdc_job_remove_all(rdc_handle_);
-  reply->set_status(result);
-
-  return ::grpc::Status::OK;
+  return reply_status(reply, rdc_job_remove_all(rdc_handle_));
 }
 
 ::grpc::Status RdcAPIServiceImpl::DiagnosticRun(
@@ -761,8 +723,7 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
 #endif
 
     reply->set_version(rdcdversion);
-    reply->set_status(RDC_ST_OK);
-    return ::grpc::Status::OK;
+    return reply_status(reply, RDC_ST_OK);
   } else {
     return ::grpc::Status(::grpc::StatusCode::INVALID_ARGUMENT,
                           "The provided request parameters are invalid");
@@ -780,8 +741,7 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   // Any client can send any value: check it before casting it to rdc.h's enums
   if (static_cast<uint32_t>(cond.type()) > RDC_POLICY_COND_LAST ||
       static_cast<uint32_t>(p.action()) > RDC_POLICY_ACTION_GPU_RESET) {
-    reply->set_status(RDC_ST_BAD_PARAMETER);
-    return ::grpc::Status::OK;
+    return reply_status(reply, RDC_ST_BAD_PARAMETER);
   }
   policy.condition.type = static_cast<rdc_policy_condition_type_t>(cond.type());
   policy.condition.value = cond.value();
@@ -791,9 +751,7 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   rdc_status_t result = rdc_policy_set(rdc_handle_, request->group_id(), policy);
 
   // set status
-  reply->set_status(result);
-
-  return ::grpc::Status::OK;
+  return reply_status(reply, result);
 }
 
 ::grpc::Status RdcAPIServiceImpl::GetPolicy(::grpc::ServerContext*,
@@ -806,9 +764,8 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   rdc_status_t result = rdc_policy_get(rdc_handle_, request->group_id(), &count, policies);
 
   // set status
-  reply->set_status(result);
   if (result != RDC_ST_OK) {
-    return ::grpc::Status::OK;
+    return reply_status(reply, result);
   }
 
   ::rdc::PolicyResponse* to_response = reply->mutable_response();
@@ -833,8 +790,7 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
                                                ::rdc::DeletePolicyResponse* reply) {
   // Any client can send any value: check it before casting it to rdc.h's enum
   if (static_cast<uint32_t>(request->condition_type()) > RDC_POLICY_COND_LAST) {
-    reply->set_status(RDC_ST_BAD_PARAMETER);
-    return ::grpc::Status::OK;
+    return reply_status(reply, RDC_ST_BAD_PARAMETER);
   }
 
   // call RDC Policy API
@@ -843,9 +799,7 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
                         static_cast<rdc_policy_condition_type_t>(request->condition_type()));
 
   // set status
-  reply->set_status(result);
-
-  return ::grpc::Status::OK;
+  return reply_status(reply, result);
 }
 
 int RdcAPIServiceImpl::PolicyCallback(rdc_policy_callback_response_t* userData) {
@@ -1037,8 +991,7 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
     }
     policy_streams_.erase(group);
   }
-  reply->set_status(result);
-  return ::grpc::Status::OK;
+  return reply_status(reply, result);
 }
 
 ::grpc::Status RdcAPIServiceImpl::SetHealth(::grpc::ServerContext*,
@@ -1046,9 +999,7 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
                                             ::rdc::SetHealthResponse* reply) {
   rdc_status_t result = rdc_health_set(rdc_handle_, request->group_id(), request->components());
 
-  reply->set_status(result);
-
-  return ::grpc::Status::OK;
+  return reply_status(reply, result);
 }
 
 ::grpc::Status RdcAPIServiceImpl::GetHealth(::grpc::ServerContext*,
@@ -1057,9 +1008,8 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
   unsigned int components = 0;
   rdc_status_t result = rdc_health_get(rdc_handle_, request->group_id(), &components);
 
-  reply->set_status(result);
   if (result != RDC_ST_OK) {
-    return ::grpc::Status::OK;
+    return reply_status(reply, result);
   }
 
   reply->set_components(components);
@@ -1107,9 +1057,7 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
                                               ::rdc::ClearHealthResponse* reply) {
   rdc_status_t result = rdc_health_clear(rdc_handle_, request->group_id());
 
-  reply->set_status(result);
-
-  return ::grpc::Status::OK;
+  return reply_status(reply, result);
 }
 
 ::grpc::Status RdcAPIServiceImpl::GetTopology(::grpc::ServerContext*,
@@ -1119,9 +1067,8 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
   // call RDC topology API
   rdc_status_t result =
       rdc_device_topology_get(rdc_handle_, request->gpu_index(), &topology_results);
-  reply->set_status(result);
   if (result != RDC_ST_OK) {
-    return ::grpc::Status::OK;
+    return reply_status(reply, result);
   }
   ::rdc::Topology* topology = reply->mutable_toppology();
   const uint32_t num_of_gpus =
@@ -1185,9 +1132,8 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
   rdc_link_status_t link_status_results = {};
   // call RDC link status API
   rdc_status_t result = rdc_link_status_get(rdc_handle_, &link_status_results);
-  reply->set_status(result);
   if (result != RDC_ST_OK) {
-    return ::grpc::Status::OK;
+    return reply_status(reply, result);
   }
 
   ::rdc::LinkStatus* linkstatus = reply->mutable_linkstatus();

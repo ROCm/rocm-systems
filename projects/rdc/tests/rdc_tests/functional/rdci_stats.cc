@@ -38,22 +38,6 @@ TestRdciStats::TestRdciStats() : TestBase() {
       "statistics running on gpu groups.");
 }
 
-TestRdciStats::~TestRdciStats(void) {}
-
-void TestRdciStats::SetUp(void) {
-  TestBase::SetUp();
-  rdc_status_t result = AllocateRDCChannel();
-  ASSERT_EQ(result, RDC_ST_OK);
-  return;
-}
-
-void TestRdciStats::DisplayTestInfo(void) { TestBase::DisplayTestInfo(); }
-
-void TestRdciStats::DisplayResults(void) const {
-  TestBase::DisplayResults();
-  return;
-}
-
 void TestRdciStats::Close() {
   TestBase::Close();
   Disconnect();

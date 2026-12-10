@@ -38,22 +38,6 @@ TestRdciDiscovery::TestRdciDiscovery() : TestBase() {
       "discovered and identified .");
 }
 
-TestRdciDiscovery::~TestRdciDiscovery(void) {}
-
-void TestRdciDiscovery::SetUp(void) {
-  TestBase::SetUp();
-  rdc_status_t result = AllocateRDCChannel();
-  ASSERT_EQ(result, RDC_ST_OK);
-  return;
-}
-
-void TestRdciDiscovery::DisplayTestInfo(void) { TestBase::DisplayTestInfo(); }
-
-void TestRdciDiscovery::DisplayResults(void) const {
-  TestBase::DisplayResults();
-  return;
-}
-
 void TestRdciDiscovery::Close() {
   TestBase::Close();
   Disconnect();
