@@ -445,7 +445,6 @@ test_categories:
       - "rocrtstPerf.Memory_Async_Copy"
       - "rocrtstPerf.Memory_Async_Copy_Blit"
       - "rocrtstPerf.Memory_Async_Copy_On_Engine"
-      - "rocrtstPerf.Memory_Async_Copy_On_Engine_Blit"
       - "rocrtstPerf.ENQUEUE_LATENCY"
       - "rocrtstPerf.AQL_Dispatch_Time_Single_SpinWait"
       - "rocrtstPerf.AQL_Dispatch_Time_Single_Interrupt"

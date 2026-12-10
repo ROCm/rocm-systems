@@ -1285,12 +1285,15 @@ TEST(rocrtstStress, Queue_LoadStore_Write_Index_ConcurrentTest) {
     RunCustomTestEpilog(&Qw);
 }
 
-// The *_Blit variants repeat the async copy tests with HSA_ENABLE_SDMA=0 so
+// Memory_Async_Copy_Blit repeats Memory_Async_Copy with HSA_ENABLE_SDMA=0 so
 // the copies go through the blit kernels. If the caller already exported
-// HSA_ENABLE_SDMA=0, the plain tests are blit runs too, so a *_Blit test is
-// skipped once its plain counterpart has run in this process.
+// HSA_ENABLE_SDMA=0, the plain test is a blit run too, so the Blit test is
+// skipped once the plain test has run in this process.
+//
+// There is no Blit variant of Memory_Async_Copy_On_Engine: with SDMA disabled
+// the runtime forces every on-engine copy onto the device-to-device blit, so
+// the engine selection that test exercises has no effect.
 static bool sAsyncCopyRan = false;
-static bool sAsyncCopyOnEngineRan = false;
 
 static bool SkipBlitDuplicate(bool plain_test_ran) {
   const char* sdma = rocrtst::GetEnv("HSA_ENABLE_SDMA");
@@ -1322,17 +1325,8 @@ TEST(rocrtstPerf, Memory_Async_Copy_Blit) {
 }
 
 TEST(rocrtstPerf, Memory_Async_Copy_On_Engine) {
-    sAsyncCopyOnEngineRan = true;
     MemoryAsyncCopyOnEngine mac;
     RunGenericTest(&mac);
-}
-
-TEST(rocrtstPerf, Memory_Async_Copy_On_Engine_Blit) {
-  if (SkipBlitDuplicate(sAsyncCopyOnEngineRan)) return;
-  RestoreEnvironmentVariable restore_sdma("HSA_ENABLE_SDMA");
-  rocrtst::SetEnv("HSA_ENABLE_SDMA", "0");
-  MemoryAsyncCopyOnEngine mac;
-  RunGenericTest(&mac);
 }
 
 TEST(rocrtstPerf, ENQUEUE_LATENCY) {

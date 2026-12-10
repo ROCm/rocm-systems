@@ -131,7 +131,6 @@ groups:
 
   Performance:
     - rocrtstPerf.Memory_Async_Copy_On_Engine
-    - rocrtstPerf.Memory_Async_Copy_On_Engine_Blit
     - rocrtstPerf.ENQUEUE_LATENCY
     - rocrtstPerf.AQL_Dispatch_Time_Single_SpinWait
     - rocrtstPerf.AQL_Dispatch_Time_Single_Interrupt
@@ -211,7 +210,6 @@ platforms:
       - rocrtstFunc.GL2_PersistingCache_NegativeInvalidSize
       - rocrtstFunc.GL2_PersistingCache_NegativeCPUAgent
       - rocrtstPerf.Memory_Async_Copy_On_Engine
-      - rocrtstPerf.Memory_Async_Copy_On_Engine_Blit
       - rocrtstNeg.Memory_Negative_Tests
       - rocrtstNeg.Queue_Validation_InvalidDimension
       - rocrtstNeg.Queue_Validation_InvalidGroupMemory
