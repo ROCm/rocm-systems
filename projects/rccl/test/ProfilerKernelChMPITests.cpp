@@ -450,7 +450,7 @@ protected:
         symComm_ = nullptr;
     }
 
-    void runGinAllGatherPhases();
+    void runGinCollectivePhases(bool reduceScatter);
     void checkSymmetricPhases(const std::vector<RcclKchRecord>& recs, const KernelChStats& stats);
 
     ProfilerRecorder recorder_;
@@ -1034,13 +1034,13 @@ void ProfilerKernelChMPITest::checkSymmetricPhases(
     }
 }
 
-void ProfilerKernelChMPITest::runGinAllGatherPhases()
+void ProfilerKernelChMPITest::runGinCollectivePhases(bool reduceScatter)
 {
     RECORDER_REQUIRE(recorder_);
     if(!validateTestPrerequisites(4, 8, /*require_power_of_two=*/false, /*min_nodes=*/2))
         GTEST_SKIP() << "Requires at least four ranks on two or more nodes";
 
-    const char* kernel = "AllGather_RailRing_LsaST";
+    const char* kernel = reduceScatter ? "ReduceScatter_RailA2A_LsaLD" : "AllGather_RailRing_LsaST";
     MPIHelpers::MpiEnvGuard kernelGuard("NCCL_SYM_KERNEL", kernel);
     const int mask = ncclProfileGroup | ncclProfileColl | ncclProfileKernelCh | ncclProfileKernelPhase;
     MPIHelpers::MpiEnvGuard maskGuard("RCCL_TEST_KCH_EVENT_MASK", std::to_string(mask).c_str());
@@ -1066,15 +1066,15 @@ void ProfilerKernelChMPITest::runGinAllGatherPhases()
         kCount * nRanks * sizeof(float), comm->spansTrays);
     KCH_SKIP_IF_NEEDED(mpiCoordinatedSkipReason(!windowReason.empty(), windowReason.c_str()));
     KCH_SKIP_IF_NEEDED(allocSymmetricBuffers(comm, kCount * nRanks));
-    const size_t sendCount = kCount;
-    const size_t recvCount = kCount * nRanks;
+    const size_t sendCount = reduceScatter ? kCount * nRanks : kCount;
+    const size_t recvCount = reduceScatter ? kCount : kCount * nRanks;
     std::vector<float> send(sendCount), recv(recvCount);
     auto pattern = [](int source, int call, size_t i) {
         return static_cast<float>(source * 4 + call + i % 17);
     };
     int algorithm = -1, protocol = -1, channels = 0;
     ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm,
-        ncclFuncAllGather, kCount, ncclFloat32, ncclSum,
+        reduceScatter ? ncclFuncReduceScatter : ncclFuncAllGather, kCount, ncclFloat32, ncclSum,
         symSend_, symRecv_, /*graphCapturing=*/0, &algorithm, &protocol, &channels));
     ASSERT_MPI_EQ(static_cast<int>(RCCL_SYMMETRIC), algorithm);
 
@@ -1085,7 +1085,9 @@ void ProfilerKernelChMPITest::runGinAllGatherPhases()
         ASSERT_MPI_EQ(hipSuccess, hipMemcpy(symSend_, send.data(), sendCount * sizeof(float), hipMemcpyHostToDevice));
         ASSERT_MPI_EQ(hipSuccess, hipMemset(symRecv_, 0xff, recvCount * sizeof(float)));
         MPI_Barrier(MPI_COMM_WORLD);
-        const ncclResult_t result = ncclAllGather(symSend_, symRecv_, kCount, ncclFloat32, comm, stream);
+        const ncclResult_t result = reduceScatter
+            ? ncclReduceScatter(symSend_, symRecv_, kCount, ncclFloat32, ncclSum, comm, stream)
+            : ncclAllGather(symSend_, symRecv_, kCount, ncclFloat32, comm, stream);
         ASSERT_MPI_EQ(ncclSuccess, result);
         ASSERT_MPI_EQ(hipSuccess, hipGetLastError());
         ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
@@ -1093,7 +1095,16 @@ void ProfilerKernelChMPITest::runGinAllGatherPhases()
         size_t firstBad = recvCount;
         for(size_t i = 0; i < recvCount; ++i)
         {
-            const float expected = pattern(i / kCount, call, i % kCount);
+            float expected = 0;
+            if(reduceScatter)
+            {
+                for(int source = 0; source < nRanks; ++source)
+                    expected += pattern(source, call, rank * kCount + i);
+            }
+            else
+            {
+                expected = pattern(i / kCount, call, i % kCount);
+            }
             if(recv[i] != expected) { firstBad = i; break; }
         }
         ASSERT_MPI_EQ(recvCount, firstBad);
@@ -1112,7 +1123,12 @@ void ProfilerKernelChMPITest::runGinAllGatherPhases()
 
 TEST_F(ProfilerKernelChMPITest, GinAllGatherPhases)
 {
-    runGinAllGatherPhases();
+    runGinCollectivePhases(/*reduceScatter=*/false);
+}
+
+TEST_F(ProfilerKernelChMPITest, GinReduceScatterPhases)
+{
+    runGinCollectivePhases(/*reduceScatter=*/true);
 }
 
 #endif  // MPI_TESTS_ENABLED
