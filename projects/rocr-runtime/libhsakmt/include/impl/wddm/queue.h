@@ -265,6 +265,13 @@ private:
   void HandleError(hsa_status_t status);
   bool UpdateScratch(uint32_t private_segment_size, bool wave32);
 
+  // Replaced scratch buffers, still referenced by dispatches the GPU has not
+  // retired. Each entry is {buffer, the sync_point it must outlive}. Stays a
+  // few entries deep: UpdateScratch() only grows, so replacements are rare.
+  // force=true skips the fence check; teardown only.
+  void ReclaimRetiredScratch(bool force = false);
+  std::vector<std::pair<GpuMemoryHandle, uint64_t>> retired_scratch_;
+
   uint32_t UpdateIndexStride(uint32_t srd, bool wave32);
 
   void *ScratchBase() { return scratch_base_; }
