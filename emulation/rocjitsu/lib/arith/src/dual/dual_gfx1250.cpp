@@ -4,6 +4,7 @@
 // gfx1250 dual-slot arithmetic delegates to the ordinary instruction models.
 // The decoder owns pair staging and register-bank constraints.
 
+#include "common/validation.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_dual.h"
 #include "rj_arith/detail/rj_arith_fp.h"
@@ -26,6 +27,18 @@ int execute(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint64_t all
   return Function(flags, exec_mask, modifiers, args...);
 }
 
+// CDNA5 does not inherit RDNA4 FP status, so reject mode 3 after the gfx12 validation order
+// and evaluate the shared numeric body without status storage.
+int add_f64_numeric(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t *const *d,
+                    const uint32_t *const *a, const uint32_t *const *b, uint32_t *) {
+  if (rocjitsu::arith::reports_fp_status(flags)) {
+    const int error = rj_arith_v_add_f64_w32_gfx12(rocjitsu::arith::without_fp_status(flags), 0,
+                                                   modifiers, d, a, b, nullptr);
+    return error ? error : RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
+  return rj_arith_v_add_f64_w32_gfx12(flags, exec_mask, modifiers, d, a, b, nullptr);
+}
+
 } // namespace
 
 // Add A and B for active lanes, preserving inactive destination words.
@@ -33,9 +46,8 @@ int rj_arith_v_dual_add_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         uint32_t *excp_flag_user) {
-  return execute<rj_arith_v_add_f64_w32_gfx12>(flags, exec_mask, instruction_flags,
-                                               RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a, b,
-                                               excp_flag_user);
+  return execute<add_f64_numeric>(flags, exec_mask, instruction_flags,
+                                  RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B, d, a, b, excp_flag_user);
 }
 
 // Multiply A and B for active lanes, preserving inactive destination words.

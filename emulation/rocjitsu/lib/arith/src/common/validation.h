@@ -40,6 +40,12 @@ inline double as_double(uint64_t bits) { return rocjitsu::arith::bit_cast<double
 // Return the FP64 representation without numeric conversion.
 inline uint64_t double_bits(double value) { return rocjitsu::arith::bit_cast<uint64_t>(value); }
 
+// GFX10 routes that were historically backed by CDNA keep that implementation
+// only for Loose; every bit-exact mode selects the qualified RDNA entry.
+inline bool uses_inherited_gfx10_numeric(uint64_t flags) {
+  return (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_LOOSE;
+}
+
 // Test the caller-selected CPU level, ignoring semantics and fine-grained feature bits.
 inline bool cpu_level_at_least(uint64_t flags, uint64_t level) {
   return (flags & RJ_CPU_LEVEL_MASK) >= level;

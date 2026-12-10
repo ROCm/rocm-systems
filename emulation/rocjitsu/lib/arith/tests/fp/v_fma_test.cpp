@@ -196,15 +196,13 @@ TEST(FpFmaF64W64Gfx11, Arithmetic) {
   rocjitsu::arith::test::check_fma<64, 64>(rj_arith_v_fma_f64_w64, /*gfx12=*/false);
 }
 
-// RDNA2 inherits the RDNA3 model but stays loose-only pending gfx10 captures.
+// RDNA2 shares the captured pre-GFX12 value and status model.
 TEST(FpFmaF64W32Gfx10, Arithmetic) {
-  rocjitsu::arith::test::check_fma<64, 32>(rj_arith_v_fma_f64_w32_gfx10, /*gfx12=*/false,
-                                           /*exact=*/false);
+  rocjitsu::arith::test::check_fma<64, 32>(rj_arith_v_fma_f64_w32_gfx10, /*gfx12=*/false);
 }
 
 TEST(FpFmaF64W64Gfx10, Arithmetic) {
-  rocjitsu::arith::test::check_fma<64, 64>(rj_arith_v_fma_f64_w64_gfx10, /*gfx12=*/false,
-                                           /*exact=*/false);
+  rocjitsu::arith::test::check_fma<64, 64>(rj_arith_v_fma_f64_w64_gfx10, /*gfx12=*/false);
 }
 
 // gfx1201 WAVE_EXCP_FLAG_USER observations under MODE=0xf0 (RNE, preserve denormals).
