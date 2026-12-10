@@ -61,6 +61,11 @@ namespace kd = rocjitsu::amdhsa;
   return phdrs;
 }
 
+template <typename Record>
+[[nodiscard]] bool same_records(std::span<const Record> lhs, std::span<const Record> rhs) {
+  return std::ranges::equal(std::as_bytes(lhs), std::as_bytes(rhs));
+}
+
 void write_elf_tables(std::vector<uint8_t> &image, const Elf64_Ehdr &ehdr,
                       std::span<const Elf64_Shdr> shdrs, std::span<const Elf64_Phdr> phdrs) {
   assert(image.size() >= sizeof(Elf64_Ehdr) && "ELF header out of bounds");
@@ -1708,10 +1713,13 @@ FailureOr<uint64_t> TextGrowthPlan::relocated_place(uint64_t vaddr,
 
 FailureOr<TextGrowthPlan> CodeObjectPatcher::plan_text_growth(uint64_t growth,
                                                               TextGrowthRefusal &refusal) const {
-  refusal = TextGrowthRefusal::InvalidLayout;
+  const auto refuse = [&refusal] {
+    refusal = TextGrowthRefusal::InvalidLayout;
+    return Result::failure();
+  };
   if (text_size_ == 0 || image_.size() < sizeof(Elf64_Ehdr) ||
       !image_contains_range(image_.size(), text_offset_, text_size_)) {
-    return Result::failure();
+    return refuse();
   }
   Elf64_Ehdr header{};
   std::memcpy(&header, image_.data(), sizeof(header));
@@ -1721,16 +1729,19 @@ FailureOr<TextGrowthPlan> CodeObjectPatcher::plan_text_growth(uint64_t growth,
       validated_text_section(shdrs, text_section_index_, text_offset_, text_size_);
   if (!text_index ||
       text_size_ > std::numeric_limits<uint64_t>::max() - shdrs[*text_index].sh_addr) {
-    return Result::failure();
+    return refuse();
   }
   const uint64_t text_end_file = text_offset_ + text_size_;
   const uint64_t text_end_vaddr = shdrs[*text_index].sh_addr + text_size_;
 
   TextGrowthPlan plan;
   plan.growth_ = growth;
+  plan.text_vaddr_ = shdrs[*text_index].sh_addr;
   plan.text_end_vaddr_ = text_end_vaddr;
   plan.section_moves_.assign(shdrs.size(), false);
   plan.segment_moves_.assign(phdrs.size(), false);
+  plan.sections_ = shdrs;
+  plan.segments_ = phdrs;
   if (growth == 0) {
     return plan;
   }
@@ -1750,7 +1761,7 @@ FailureOr<TextGrowthPlan> CodeObjectPatcher::plan_text_growth(uint64_t growth,
         segment.p_filesz > segment.p_memsz ||
         segment.p_memsz > std::numeric_limits<uint64_t>::max() - segment.p_vaddr ||
         segment.p_vaddr + insertion_offset != text_end_vaddr) {
-      return Result::failure();
+      return refuse();
     }
   }
 
@@ -1760,7 +1771,7 @@ FailureOr<TextGrowthPlan> CodeObjectPatcher::plan_text_growth(uint64_t growth,
       padded_insertion_size(shdrs, phdrs, text_end_file, text_end_vaddr, *text_index, growth,
                             image_.max_size() - image_.size());
   if (!padded) {
-    return Result::failure();
+    return refuse();
   }
   plan.delta_ = *padded;
 
@@ -1791,7 +1802,7 @@ FailureOr<TextGrowthPlan> CodeObjectPatcher::plan_text_growth(uint64_t growth,
       continue;
     }
     if (segment.p_memsz > std::numeric_limits<uint64_t>::max() - segment.p_vaddr) {
-      return Result::failure();
+      return refuse();
     }
     plan.load_end_ = segment.p_vaddr + segment.p_memsz;
     appends_over_loaded_tail |=
@@ -1807,6 +1818,23 @@ bool CodeObjectPatcher::replace_text(
     std::span<const PcRelativeTextRelocation> code_relocations,
     bool require_every_text_symbol_mapped,
     const std::unordered_map<uint64_t, uint64_t> *canonical_code_pointer_placement) {
+  if (new_text.size() < text_size_) {
+    return false;
+  }
+  TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
+  const FailureOr<TextGrowthPlan> plan = plan_text_growth(new_text.size() - text_size_, refusal);
+  return plan.succeeded() &&
+         replace_text(new_text, plan.value(), text_relocations, data_relocations, code_relocations,
+                      require_every_text_symbol_mapped, canonical_code_pointer_placement);
+}
+
+bool CodeObjectPatcher::replace_text(
+    std::span<const uint8_t> new_text, const TextGrowthPlan &plan,
+    std::span<const TextOffsetRelocation> text_relocations,
+    std::span<const PcRelativeDataRelocation> data_relocations,
+    std::span<const PcRelativeTextRelocation> code_relocations,
+    bool require_every_text_symbol_mapped,
+    const std::unordered_map<uint64_t, uint64_t> *canonical_code_pointer_placement) {
   // Keep fail-closed behavior for callers that assume word-aligned executable
   // sections; accepting a non-word-aligned replacement can break downstream
   // PC-relative patching and branch-distance checks.
@@ -1817,7 +1845,7 @@ bool CodeObjectPatcher::replace_text(
   if (text_size_ == 0) {
     return false;
   }
-  if (new_text.size() < text_size_) {
+  if (new_text.size() < text_size_ || new_text.size() - text_size_ != plan.growth()) {
     return false;
   }
   if (!image_contains_range(image_.size(), text_offset_, text_size_)) {
@@ -1839,6 +1867,11 @@ bool CodeObjectPatcher::replace_text(
   auto header = *ehdr;
   auto shdrs = section_headers();
   auto phdrs = read_program_headers(image_, header);
+  // The plan's masks and delta describe the headers it was made from.
+  if (!same_records<Elf64_Shdr>(shdrs, plan.sections_) ||
+      !same_records<Elf64_Phdr>(phdrs, plan.segments_)) {
+    return false;
+  }
 
   const auto text_index =
       validated_text_section(shdrs, text_section_index_, text_offset_, text_size_);
@@ -1849,6 +1882,11 @@ bool CodeObjectPatcher::replace_text(
 
   const auto text_header = shdrs[*text_index];
   if (new_text.size() > std::numeric_limits<uint64_t>::max() - text_header.sh_addr) {
+    return false;
+  }
+  // `.text` is found by name, so equal header tables do not prove the plan was made for this one.
+  if (plan.text_vaddr() != text_header.sh_addr ||
+      plan.text_end_vaddr() != text_header.sh_addr + text_size_) {
     return false;
   }
   struct ResolvedDataRelocation {
@@ -1878,13 +1916,7 @@ bool CodeObjectPatcher::replace_text(
   }
   const uint64_t old_text_end_file = text_offset_ + text_size_;
   const uint64_t old_text_end_vaddr = text_header.sh_addr + text_size_;
-  const uint64_t growth = new_text.size() - text_size_;
-  TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
-  const FailureOr<TextGrowthPlan> planned = plan_text_growth(growth, refusal);
-  if (planned.failed()) {
-    return false;
-  }
-  const TextGrowthPlan &plan = planned.value();
+  const uint64_t growth = plan.growth();
 
   if (growth != 0) {
     const std::vector<Elf64_Shdr> original_sections = shdrs;
