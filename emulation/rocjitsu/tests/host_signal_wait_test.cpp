@@ -853,13 +853,27 @@ TEST(RocrWatchdogTest, ShutdownRacingInitRecordsTheNewLoad) {
   ASSERT_EQ(FakeRuntime::references, 1u);
   ASSERT_EQ(FakeRuntime::watchdog, true);
   EXPECT_FALSE(waits_may_sleep(watchdog));
+}
 
-  // The new load is tracked like any other: after it unloads, a load without
-  // the watchdog sleeps again.
-  FakeRuntime::shut_down();
-  env.set(nullptr);
+// The same race in the other direction: the call sees the new load begin, so
+// it records that load's disabled watchdog and tracks its unload.
+TEST(RocrWatchdogTest, ShutdownRacingInitTracksTheNewLoad) {
+  FakeRuntime rocr;
+  rocjitsu::RocrWatchdogSetting watchdog;
+  ScopedEnv env(rocjitsu::kHsaSignalWaitAbortTimeoutEnv, "1");
   ASSERT_EQ(init_through_override(watchdog), HSA_STATUS_SUCCESS);
+  ASSERT_FALSE(waits_may_sleep(watchdog));
+
+  env.set(nullptr);
+  FakeRuntime::before_init = [] { std::thread(FakeRuntime::shut_down).join(); };
+  ASSERT_EQ(init_through_override(watchdog), HSA_STATUS_SUCCESS);
+  ASSERT_EQ(FakeRuntime::references, 1u);
+  ASSERT_EQ(FakeRuntime::watchdog, false);
   EXPECT_TRUE(waits_may_sleep(watchdog));
+  EXPECT_EQ(FakeRuntime::handlers.size(), 1u);
+
+  FakeRuntime::shut_down();
+  EXPECT_FALSE(waits_may_sleep(watchdog));
 }
 
 // Two hsa_init() calls through the override that would both find the runtime
