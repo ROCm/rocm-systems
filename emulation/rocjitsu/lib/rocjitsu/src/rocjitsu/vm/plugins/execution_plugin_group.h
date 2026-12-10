@@ -18,6 +18,7 @@
 /// asynchronous plugin writers cannot concurrently enter a configured sink.
 
 #pragma once
+#include "rocjitsu/vm/plugins/named_barrier_observer.h"
 
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
@@ -522,6 +523,29 @@ public:
     });
   }
 
+  bool observes_named_barrier_plans() const {
+    return std::ranges::any_of(plugins_, [](const auto &entry) {
+      return dynamic_cast<NamedBarrierObserver *>(entry.plugin.get()) != nullptr;
+    });
+  }
+
+  void onNamedBarrierPlan(const std::shared_ptr<const NamedBarrierPlan> &plan,
+                          std::span<amdgpu::Wavefront *> waves) {
+    dispatch_with_plugin_lock([&] {
+      for (auto &entry : plugins_)
+        if (auto *observer = dynamic_cast<NamedBarrierObserver *>(entry.plugin.get()))
+          observer->onNamedBarrierPlan(plan, waves);
+    });
+  }
+
+  void onNamedBarrierLeave(const amdgpu::Wavefront &wave, unsigned id) {
+    dispatch_with_optional_plugin_lock([&] {
+      for (auto &entry : plugins_)
+        if (auto *observer = dynamic_cast<NamedBarrierObserver *>(entry.plugin.get()))
+          observer->onNamedBarrierLeave(wave, id);
+    });
+  }
+
   void onAmdgpuDispatchPacketProcessed(const KernelDispatchInfo &info) {
     dispatch_with_plugin_lock([&]() {
       for (auto &entry : plugins_) {
@@ -741,14 +765,22 @@ public:
     });
   }
 
-  // Signal and wait fire for one wave at a time, as often as its barrier
-  // instructions execute, so like the per-instruction hooks they serialize
-  // only for plugins that require serial hot hooks. Unlike those hooks they
-  // are not filtered by a plugin's per-wave subscription.
+  // Signal, state read and wait fire for one wave at a time, as often as its
+  // barrier instructions execute, so like the per-instruction hooks they
+  // serialize only for plugins that require serial hot hooks. Unlike those
+  // hooks they are not filtered by a plugin's per-wave subscription.
   void onAmdgpuBarrierSignaled(const amdgpu::Wavefront &wf, const BarrierRound &round) {
     dispatch_with_optional_plugin_lock([&]() {
       for (auto &entry : plugins_) {
         entry.plugin->onAmdgpuBarrierSignaled(wf, round);
+      }
+    });
+  }
+
+  void onAmdgpuBarrierStateRead(const amdgpu::Wavefront &wf, const BarrierRound &round) {
+    dispatch_with_optional_plugin_lock([&]() {
+      for (auto &entry : plugins_) {
+        entry.plugin->onAmdgpuBarrierStateRead(wf, round);
       }
     });
   }

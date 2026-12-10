@@ -2994,6 +2994,65 @@ TEST_F(TensorDmaRaceTest, HaltDuringOpenRoundReleasesState) {
   EXPECT_EQ(detector().liveLdsWriteEvents(), 0u);
 }
 
+// Both waves join named barrier 1 with member count two, so its round cannot
+// complete until wave 1 signals. A count of one that wave 1 reads before its
+// own signal therefore identifies wave 0's signal. The signals and the reads
+// run through the compute unit, as in a kernel.
+class BarrierStateReadRaceTest : public TensorDmaRaceTest {
+protected:
+  void SetUp() override {
+    ASSERT_NO_FATAL_FAILURE(TensorDmaRaceTest::SetUp());
+    fixture.cu()->begin_workgroup(waves[0]->dispatch_id(), /*wg_id=*/0, /*wf_count=*/2,
+                                  /*num_named_barriers=*/1);
+    waves[0]->barrier_init(1, 2);
+    for (auto *wave : waves) {
+      wave->barrier_join(1);
+    }
+  }
+
+  void signal_named(int wave) { waves[wave]->barrier_signal(1, 0); }
+
+  /// Execute s_get_barrier_state s4, 1 on `wave` and return the signal count
+  /// it read (CDNA5 ISA 5.6, Table 22).
+  uint32_t read_signal_count(int wave) {
+    constexpr std::array<uint32_t, 1> kGetNamedState = {0xBE845081u};
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder, kGetNamedState.data()));
+    EXPECT_NE(inst, nullptr);
+    if (!inst) {
+      return 0;
+    }
+    EXPECT_TRUE(fixture.cu()->execute_instruction(inst.get(), *waves[wave]).succeeded());
+    return (fixture.cu()->read_sgpr(waves[wave]->sgpr_alloc().base + 4) >> 16) & 0x7fu;
+  }
+};
+
+TEST_F(BarrierStateReadRaceTest, CountedSignalOrdersTheStoreCompletedBeforeIt) {
+  EXPECT_FALSE(ds_write(0, 64));
+  wait_dscnt(0);
+  signal_named(0);
+  EXPECT_EQ(read_signal_count(1), 1u);
+  EXPECT_FALSE(ds_read(1, 64));
+}
+
+// The store completes after the signal, so the counted signal did not release
+// it.
+TEST_F(BarrierStateReadRaceTest, SignalBeforeTheStoreCompletesRaces) {
+  EXPECT_FALSE(ds_write(0, 64));
+  signal_named(0);
+  wait_dscnt(0);
+  EXPECT_EQ(read_signal_count(1), 1u);
+  EXPECT_TRUE(ds_read(1, 64));
+}
+
+// A count read before the signal acquires nothing from it.
+TEST_F(BarrierStateReadRaceTest, CountReadBeforeTheSignalRaces) {
+  EXPECT_FALSE(ds_write(0, 64));
+  wait_dscnt(0);
+  EXPECT_EQ(read_signal_count(1), 0u);
+  signal_named(0);
+  EXPECT_TRUE(ds_read(1, 64));
+}
+
 // The ended wave's write is released into the workgroup round, which wave 0
 // acquires only at its wait.
 TEST_F(ExitedWaveRaceTest, WorkgroupRoundOrdersExitedWriteOnlyAfterWait) {
@@ -3791,6 +3850,14 @@ TEST(RaceDetectorPluginTest, CancelledWorkgroupReleasesDetector) {
     const auto *state =
         static_cast<RaceWavefrontState *>(waves[0]->plugin_state(race->slot_index()));
     const std::weak_ptr<WaveRaceState> detector = state->race_state;
+    EXPECT_FALSE(state->race_state->getDetector()->hasNamedBarrierPlan());
+    std::weak_ptr<const NamedBarrierPlan> plan;
+    {
+      auto owned = std::make_shared<NamedBarrierPlan>();
+      plan = owned;
+      f.plugin_group_->onNamedBarrierPlan(owned, waves);
+    }
+    EXPECT_FALSE(plan.expired());
     EXPECT_FALSE(detector.expired());
     EXPECT_TRUE(state->race_state->getWaveMemoryEvents().empty());
 
@@ -3808,6 +3875,7 @@ TEST(RaceDetectorPluginTest, CancelledWorkgroupReleasesDetector) {
       EXPECT_TRUE(wave->is_halted());
       EXPECT_FALSE(wave->has_plugin_state(race->slot_index()));
     }
+    EXPECT_TRUE(plan.expired());
     EXPECT_TRUE(detector.expired());
   }
 }

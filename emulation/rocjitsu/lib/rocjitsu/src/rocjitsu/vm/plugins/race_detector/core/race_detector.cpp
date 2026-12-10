@@ -210,6 +210,42 @@ void RaceDetector::closeRound(BarrierRoundState &state) {
   --openRounds_;
 }
 
+void RaceDetector::setNamedBarrierPlan(std::shared_ptr<const NamedBarrierPlan> plan) {
+  namedProgress_ = std::make_unique<NamedProgress>();
+  namedProgress_->waitClocks.resize(plan->waits.size());
+  namedProgress_->plan = std::move(plan);
+}
+
+void RaceDetector::namedReleaseAt(NamedBarrierSite site) {
+  WaveId wave{static_cast<int>(site.wave)};
+  bool published = false;
+  for (size_t i = 0; i < namedProgress_->plan->waits.size(); ++i) {
+    const auto &releases = namedProgress_->plan->waits[i].releases;
+    if (std::ranges::find(releases, site) == releases.end())
+      continue;
+    auto &clock = namedProgress_->waitClocks[i];
+    if (clock.empty())
+      clock.resize(clockSize());
+    joinReleased(clock, wave);
+    published = true;
+  }
+  if (published) {
+    ++acquired(wave, wave);
+    waveRaceStates[wave.value].forgetLdsOperandReads();
+  }
+}
+
+void RaceDetector::namedWaitAt(NamedBarrierSite site) {
+  refreshStaleCoverage();
+  const auto &waits = namedProgress_->plan->waits;
+  const auto found = std::ranges::find(waits, site, &NamedBarrierPlan::Wait::site);
+  if (found == waits.end())
+    return;
+  auto clock = std::move(namedProgress_->waitClocks[found - waits.begin()]);
+  if (!clock.empty())
+    acquire(WaveId{static_cast<int>(site.wave)}, clock);
+}
+
 void RaceDetector::barrierSignaled(WaveId wave, BarrierRoundId round) {
   BarrierRoundState &state = roundState(round);
   joinReleased(state.clock, wave);
@@ -279,6 +315,15 @@ void RaceDetector::barrierWaitPassed(WaveId wave, BarrierRoundId round) {
   // of this barrier that has already completed: one that completed while the
   // bit was set left the bit unchanged (CDNA5 ISA 5.6.1).
   stopAwaiting(wave, round.barrier);
+}
+
+void RaceDetector::barrierStateRead(WaveId wave, BarrierRoundId round) {
+  BarrierRoundState *state = findRound(round);
+  if (!state || state->completed) {
+    return;
+  }
+  refreshStaleCoverage();
+  acquire(wave, state->clock);
 }
 
 void RaceDetector::waveEnded(WaveId wave) {

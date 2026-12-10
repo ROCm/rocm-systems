@@ -10,6 +10,7 @@
 #include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/hsa_clock.h"
+#include "rocjitsu/vm/amdgpu/named_barrier_plan.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4_packet_processor.h"
 
 #include "rocjitsu/base/rj_compiler.h"
@@ -527,6 +528,49 @@ uint32_t initial_ib_sts2_gfx11(uint32_t rsrc1, rocjitsu::IsaFamily arch) {
   const unsigned ordered_bit = arch == rocjitsu::IsaFamily::Rdna3 ? 9u : 8u;
   return (RJ_AMDHSA_BITS_GET(rsrc1, COMPUTE_PGM_RSRC1_MEM_ORDERED) << ordered_bit) |
          (RJ_AMDHSA_BITS_GET(rsrc1, COMPUTE_PGM_RSRC1_FWD_PROGRESS) << 10);
+}
+
+// The optional read holds the VM lease during each copy. Crossing a page
+// boundary can require a new translation within the same executable segment.
+bool copy_mapped(const GpuVmAccess &access, uint64_t address, std::span<std::byte> out) {
+  while (!out.empty()) {
+    constexpr auto page = IdentityAddressSpaceTranslator::kPageSize;
+    const size_t n =
+        std::min<size_t>({out.size(), page - (address % page), GpuVmAccess::kMaxContiguousBytes});
+    if (!access.try_read_contiguous(address, out.first(n)))
+      return false;
+    address += n;
+    out = out.subspan(n);
+  }
+  return true;
+}
+
+std::shared_ptr<const NamedBarrierPlan>
+dispatch_named_barrier_plan(const GpuVmAccess &access, const DispatchEntry &dp, size_t size) {
+  using namespace rocjitsu::amdhsa;
+  if (size > kMaxNamedBarrierCodeWords * sizeof(uint32_t) || size % sizeof(uint32_t) ||
+      access.query_access(dp.kernel_entry_pc, size, VmAccessKind::Execute) !=
+          VmAccessOutcome::Complete)
+    return {};
+  std::array<uint32_t, kMaxNamedBarrierCodeWords> text;
+  auto code = std::span(text).first(size / sizeof(uint32_t));
+  if (!copy_mapped(access, dp.kernel_entry_pc, std::as_writable_bytes(code)))
+    return {};
+  std::array<std::byte, 256> storage;
+  std::span<const std::byte> args;
+  // Only s[0:1] at entry may identify the immutable AQL argument buffer.
+  const auto props = dp.kernel_code_properties;
+  if (RJ_AMDHSA_BITS_GET(props, KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR) &&
+      !RJ_AMDHSA_BITS_GET(props, KERNEL_CODE_PROPERTY_ENABLE_SGPR_PRIVATE_SEGMENT_BUFFER) &&
+      !RJ_AMDHSA_BITS_GET(props, KERNEL_CODE_PROPERTY_ENABLE_SGPR_DISPATCH_PTR) &&
+      !RJ_AMDHSA_BITS_GET(props, KERNEL_CODE_PROPERTY_ENABLE_SGPR_QUEUE_PTR) && dp.kernarg_size &&
+      dp.kernarg_addr && dp.kernarg_addr % sizeof(uint32_t) == 0) {
+    auto prefix = std::span(storage).first(std::min<size_t>(dp.kernarg_size, storage.size()));
+    if (copy_mapped(access, dp.kernarg_addr, prefix))
+      args = prefix;
+  }
+  return analyze_named_barriers(code, dp.kernel_entry_pc, dp.wfs_per_workgroup,
+                                dp.num_named_barriers, args);
 }
 
 uint32_t initial_mode_from_compute_pgm_rsrc1(uint32_t rsrc1, rocjitsu::IsaFamily arch) {
@@ -2771,6 +2815,7 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     if (entry.execution_access && !entry.execution_access->value.same_root_lineage(*replacement)) {
       return {.dispatched = 0, .outcome = VmAccessOutcome::Revoked};
     }
+    entry.named_barrier_plan.reset();
     entry.execution_translation_epoch = replacement->info().translation_epoch;
     entry.cu_execution_access.clear();
     entry.execution_access =
@@ -2934,6 +2979,8 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     plugin_group_->onAmdgpuWorkgroupDispatched(entry.dispatch_id, global_wg_id,
                                                cu->vgpr_allocation_block_size(),
                                                cu->sgpr_allocation_block_size(), wg_wavefronts);
+    if (entry.named_barrier_plan)
+      plugin_group_->onNamedBarrierPlan(entry.named_barrier_plan, wg_wavefronts);
     for (auto *wf : wg_wavefronts) {
       plugin_group_->onAmdgpuWavefrontDispatched(*wf);
     }
@@ -4970,7 +5017,18 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
         }
         uint64_t elf_accessible =
             host_range_size - static_cast<uint64_t>(elf_base - host_range_begin);
-        kernel_symbol = find_kernel_symbol(kernel_object_host_ptr, elf_base, elf_accessible);
+        const bool analyze =
+            dp.num_named_barriers != 0 && wave_size == 32 && !cus_.empty() &&
+            cus_[0]->config().target == ROCJITSU_CODE_TARGET_GFX1250 && wfs_per_wg >= 2 &&
+            wfs_per_wg <= kMaxNamedBarrierWaves && dp.workgroup_size_x == 32 * wfs_per_wg &&
+            dp.workgroup_size_y == 1 && dp.workgroup_size_z == 1 &&
+            pkt.grid_size_x % dp.workgroup_size_x == 0 && entry_pc >= code_load_bias &&
+            plugin_group_->observes_named_barrier_plans();
+        uint64_t size = 0;
+        kernel_symbol = find_kernel_symbol(kernel_object_host_ptr, elf_base, elf_accessible,
+                                           entry_pc - code_load_bias, analyze ? &size : nullptr);
+        if (size)
+          dp.named_barrier_plan = dispatch_named_barrier_plan(transaction_access, dp, size);
       }
     }
   }

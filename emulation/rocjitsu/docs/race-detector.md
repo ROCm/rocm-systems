@@ -461,25 +461,72 @@ workgroup barrier; ordering between workgroups is not modeled. The simulator
 reports each counted signal, each completed round and each passed wait to
 plugins.
 
-These rules describe the detector's explicit signal/wait model. Other
-protocols, such as polling a publication flag or a necessary reduction of a
-named barrier's threshold by `s_barrier_leave`, can order LDS accesses but are
-not recognized as handoffs by this model.
+For bounded gfx1250 AQL kernels, the race plugin can determine which wave
+steps a named wait requires across wave schedules. For example, A signals
+once, B drains a write and leaves, and the threshold starts at two. C can
+pass its wait only after B has lowered the threshold. The detector releases
+B's completed write at that LEAVE and acquires it at C's wait.
+If A and B can instead each signal a threshold of one, C can pass without
+either particular producer. A read of A's tile then reports in either signal
+order, even when C reads the value A wrote.
 
-The ordering recorded by a counted barrier depends on which signals reached
-its threshold in this execution. For example, A and B each complete a write
-to a different LDS tile and signal a named barrier with member count one. C
-has joined that barrier and waits once, then reads only A's tile. If A's
-signal completed the round C acquires, the read is ordered; if B's signal
-completed it, the detector reports a race with A. Reading both tiles exposes
-an unacquired producer in either order. Member count two orders both writes
-when each producer signals once and completes its write before signalling.
+The analysis follows fixed synchronization paths in full one-dimensional wave32
+workgroups. A full workgroup rendezvous orders earlier releases. A named
+barrier can still carry partial arrivals into the next interval, and each
+joined wave can carry one unread notification. Two earlier completions can
+therefore leave a wave with one notification to consume. A wave that leaves
+before a completion and rejoins afterwards misses that notification.
 
-The detector follows the executed rounds; it does not explore other legal
-signal orders. A clean run of a protocol whose contributing signals depend
-on scheduling therefore does not establish that its other schedules are
-race-free. This limitation can arise with ordinary signal/wait instructions,
-without polling or another unmodeled synchronization mechanism.
+For each named wait the analysis holds one potential source back while its
+peers advance. Counter changes from one wave retain their instruction order.
+Ordinary signals at a fixed threshold can be counted directly. For short
+sequences of competing changes the analysis considers their legal local orders
+using the emulator's counter operations. It bounds longer sequences and keeps
+a dispatch-wide limit on the number of transitions explored. These bounds and
+the possible incoming notifications can leave safe accesses unproved.
+
+The analysis uses bounded executable function bytes, supported scalar
+instructions and immutable kernel argument words. Unknown branches must agree
+on their barrier operations. Function size, workgroup size and analysis steps
+have fixed limits. Loops, unresolved state-dependent barrier paths and waves
+exiting before the closing workgroup rendezvous can prevent a proof. A
+dispatch that reads a named barrier's signal count is not analyzed, because
+the read orders the wave with the signals counted in this run, described below.
+
+For those dispatches the detector follows the signals counted in the executed
+round. A necessary LEAVE can then produce a false report, and a threshold-one
+wait can miss a conflicting write when that writer signals first. Polling a
+publication flag can also order accesses beyond the handoffs modeled here.
+
+A wave can also observe signals without waiting. `s_get_barrier_state` returns
+the number of signals the round in progress has counted (CDNA5 ISA 5.6,
+Table 22). A wave that reads the count acquires what those signals released,
+as passing the wait acquires a completed round. This recognizes a consumer
+that polls for a producer's arrival before supplying its own:
+
+```asm
+; wave 0, producer                ; wave 1, consumer
+ds_store_b32 v0, v1               poll:
+s_wait_dscnt 0                      s_get_barrier_state s0, 1
+s_barrier_signal 1                  s_wait_kmcnt 0
+s_barrier_wait 1                    ; branch to poll until the count is 1
+                                  ds_load_b32 v2, v0  ; ordered
+                                  s_barrier_signal 1
+                                  s_barrier_wait 1
+```
+
+Named barrier 1 has member count two, so the round cannot complete, and the
+count cannot reset, until wave 1 signals after its load. A count of one
+therefore identifies wave 0's signal, which followed its completed store. If
+wave 0 signalled before `s_wait_dscnt 0`, the same count would not order the
+store, and the load is reported.
+
+Only the reading wave acquires, and only the signals counted when it reads.
+A count read before the producer's signal acquires nothing, and a signal
+from another producer counted after the read is not acquired. A read of a
+count that a completion has reset acquires nothing either. Reads of a cluster
+barrier's count do not acquire, because ordering between workgroups is not
+modeled.
 
 A completed LDS event stays in the history, and is still checked, until every
 other live wave of the workgroup has acquired it. A workgroup in which some
@@ -962,6 +1009,12 @@ The original
   mode except unaligned (CDNA5 ISA 3.3.4.1), but the ISA does not say whether
   async copies follow that rule, so neither the emulator nor the detector
   applies it to them.
+
+- **Barrier signal counts**: a wave acquires the counted signals when its
+  `s_get_barrier_state` executes, whether or not it then waits for the result
+  and tests the count. A wave that reads the count, ignores it and uses the
+  data is reported only if the read ran before the producer's signal, which
+  depends on how the simulator interleaves the waves.
 
 - **LDS barrier cells**:
   - A wave acquires a cell's completed phases when it reads the cell, whether

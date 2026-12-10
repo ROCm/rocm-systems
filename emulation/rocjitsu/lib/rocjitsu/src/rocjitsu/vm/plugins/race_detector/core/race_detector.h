@@ -3,6 +3,7 @@
 
 #pragma once
 #include "rocjitsu/vm/amdgpu/cu/lds_allocation.h"
+#include "rocjitsu/vm/amdgpu/named_barrier_plan.h"
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/event_registry.h"
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
@@ -50,6 +51,9 @@ namespace rocjitsu::plugins::race_detector {
 ///     not signalled, which cannot complete until it ends (CDNA5 ISA 5.6). A
 ///     round it had signalled can complete without its end, and orders only
 ///     what that signal released.
+///   - A wave that reads the signal count of a round in progress (with
+///     S_GET_BARRIER_STATE) acquires what the signals counted so far released
+///     into it, as passing the wait acquires a completed round.
 ///   - Another wave's completed event is ordered for a wave that has acquired
 ///     its epoch; it is retired once every live wave has.
 /// A single s_barrier is reported as a round whose signals and waits coincide.
@@ -223,6 +227,11 @@ public:
 
   // -- Barrier ordering --
 
+  void setNamedBarrierPlan(std::shared_ptr<const NamedBarrierPlan> plan);
+  bool hasNamedBarrierPlan() const { return bool(namedProgress_); }
+  void namedReleaseAt(NamedBarrierSite site);
+  void namedWaitAt(NamedBarrierSite site);
+
   /// `wave`'s signal was counted toward `round`: release into the round
   /// everything the wave has completed or acquired.
   void barrierSignaled(WaveId wave, BarrierRoundId round);
@@ -239,6 +248,10 @@ public:
 
   /// `wave` passed its wait for `round`: acquire everything released into it.
   void barrierWaitPassed(WaveId wave, BarrierRoundId round);
+
+  /// `wave` read the signal count of `round`, which has not completed: acquire
+  /// what the signals counted so far released into it.
+  void barrierStateRead(WaveId wave, BarrierRoundId round);
 
   /// `wave` ended. Its implicit end-of-program wait has already been applied.
   void waveEnded(WaveId wave);
@@ -492,6 +505,11 @@ private:
   int liveWaves_ = 0;
   /// The join of the clocks of the waves that ended.
   std::vector<uint32_t> exitClock_;
+  struct NamedProgress {
+    std::shared_ptr<const NamedBarrierPlan> plan;
+    std::vector<std::vector<uint32_t>> waitClocks;
+  };
+  std::unique_ptr<NamedProgress> namedProgress_;
   /// Bit per wave that ended.
   uint64_t endedWaves_ = 0;
   std::vector<bool> ended_;

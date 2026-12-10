@@ -6,6 +6,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vopd.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
+#include "rocjitsu/vm/plugins/named_barrier_observer.h"
 
 #include <algorithm>
 #include <atomic>
@@ -74,22 +75,36 @@ private:
 };
 
 /// Records the barrier hooks in the order they fire.
-class BarrierHookRecorder final : public ExecutionPlugin {
+class BarrierHookRecorder final : public ExecutionPlugin, public NamedBarrierObserver {
 public:
   BarrierHookRecorder() : ExecutionPlugin("barrier_hook_recorder") {}
 
-  enum class Hook { Signaled, Resolved, RoundCompleted, WaitPassed };
+  enum class Hook { Signaled, Resolved, RoundCompleted, WaitPassed, StateRead };
+
+  void onNamedBarrierPlan(const std::shared_ptr<const NamedBarrierPlan> &,
+                          std::span<amdgpu::Wavefront *>) override {}
+
+  void onNamedBarrierLeave(const amdgpu::Wavefront &wave, unsigned id) override {
+    std::lock_guard lock(mutex_);
+    leaves_.emplace_back(&wave, id);
+  }
+
+  auto leaves() const {
+    std::lock_guard lock(mutex_);
+    return leaves_;
+  }
 
   struct Event {
     Hook hook = Hook::Signaled;
-    /// The signalling or waiting wave (Signaled, WaitPassed).
+    /// The signalling, waiting or reading wave (Signaled, WaitPassed,
+    /// StateRead).
     const amdgpu::Wavefront *wave = nullptr;
     /// Sorted: the waves the completion notified (Resolved), or the ones whose
     /// completion bit it set (RoundCompleted).
     std::vector<const amdgpu::Wavefront *> members;
     /// Resolved only.
     BarrierKind kind = BarrierKind::Workgroup;
-    /// Signaled, RoundCompleted and WaitPassed only.
+    /// Every hook except Resolved.
     BarrierRound round;
     /// Workgroup of `wave`, or of each member, captured when the hook fires.
     std::vector<uint32_t> workgroups;
@@ -123,6 +138,15 @@ public:
             .workgroups = {wave->wg_id()}};
   }
 
+  static Event stateRead(const amdgpu::Wavefront *wave, BarrierRound round) {
+    return {.hook = Hook::StateRead,
+            .wave = wave,
+            .members = {},
+            .kind = BarrierKind::Workgroup,
+            .round = round,
+            .workgroups = {wave->wg_id()}};
+  }
+
   void onAmdgpuBarrierSignaled(const amdgpu::Wavefront &wf, const BarrierRound &round) override {
     record(signaled(&wf, round));
   }
@@ -140,6 +164,10 @@ public:
 
   void onAmdgpuBarrierWaitPassed(const amdgpu::Wavefront &wf, const BarrierRound &round) override {
     record(waitPassed(&wf, round));
+  }
+
+  void onAmdgpuBarrierStateRead(const amdgpu::Wavefront &wf, const BarrierRound &round) override {
+    record(stateRead(&wf, round));
   }
 
   std::vector<Event> events() const {
@@ -180,10 +208,12 @@ private:
 
   mutable std::mutex mutex_;
   std::vector<Event> events_;
+  std::vector<std::pair<const amdgpu::Wavefront *, unsigned>> leaves_;
 };
 
 void PrintTo(const BarrierHookRecorder::Event &event, std::ostream *os) {
-  static constexpr const char *kHooks[] = {"Signaled", "Resolved", "RoundCompleted", "WaitPassed"};
+  static constexpr const char *kHooks[] = {"Signaled", "Resolved", "RoundCompleted", "WaitPassed",
+                                           "StateRead"};
   *os << kHooks[static_cast<int>(event.hook)] << "{wave=" << event.wave << " members=[";
   for (const auto *member : event.members) {
     *os << member << ' ';
@@ -992,6 +1022,19 @@ protected:
   static Event waitPassed(const amdgpu::Wavefront *wave, BarrierRound round) {
     return BarrierHookRecorder::waitPassed(wave, round);
   }
+  static Event stateRead(const amdgpu::Wavefront *wave, BarrierRound round) {
+    return BarrierHookRecorder::stateRead(wave, round);
+  }
+
+  /// Execute one encoded instruction on `wf`.
+  void execute(uint32_t word, amdgpu::Wavefront *wf) {
+    auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+    ASSERT_NE(decoder, nullptr);
+    const std::array<uint32_t, 1> words = {word};
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+    ASSERT_NE(inst, nullptr);
+    EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+  }
 
   Gfx1250Sim sim;
   BarrierHookRecorder *recorder = nullptr;
@@ -1140,6 +1183,17 @@ TEST_F(Gfx1250SplitBarrierHookTest, LeaveCompletesNamedRound) {
                                 completed({wf0}, round), waitPassed(wf0, round)}));
 }
 
+TEST_F(Gfx1250SplitBarrierHookTest, EveryJoinedLeavePublishesItsSite) {
+  wf0->barrier_init(1, 1);
+  wf0->barrier_join(1);
+  wf1->barrier_join(1);
+  EXPECT_TRUE(wf0->barrier_leave()); // The threshold is now zero.
+  EXPECT_TRUE(wf1->barrier_leave()); // This wave still leaves barrier 1.
+  EXPECT_TRUE(wf1->barrier_leave()); // Already unjoined.
+  const std::vector<std::pair<const amdgpu::Wavefront *, unsigned>> expected{{wf0, 1}, {wf1, 1}};
+  EXPECT_EQ(recorder->leaves(), expected);
+}
+
 // Both waves signal two rounds without waiting. Round 1 notifies them again,
 // but their completion bits are still set by round 0, so it arms neither.
 TEST_F(Gfx1250SplitBarrierHookTest, RoundThatSetsNoBitArmsNoWave) {
@@ -1180,6 +1234,36 @@ TEST_F(Gfx1250SplitBarrierHookTest, ResolvedHookUnchangedForLeave) {
   wf1->barrier_leave();
   EXPECT_EQ(recorder->events(Hook::Resolved),
             (std::vector<Event>{resolved({wf0}, BarrierKind::Named)}));
+}
+
+// S_GET_BARRIER_STATE reports the round whose signals its count includes. A
+// count of zero is not reported, nor are the state reads made by
+// s_barrier_signal_isfirst and by the simulator itself.
+TEST_F(Gfx1250SplitBarrierHookTest, StateReadReportsTheRoundInProgress) {
+  constexpr uint32_t kNamedState = 0xBE845081u;     // s_get_barrier_state s4, 1
+  constexpr uint32_t kWorkgroupState = 0xBE8450C1u; // s_get_barrier_state s4, -1
+  constexpr uint32_t kNamedIsfirst = 0xBE804F81u;   // s_barrier_signal_isfirst 1
+  // Generation 0 is discarded by the init.
+  const BarrierRound named = namedRound(1, 1);
+  const BarrierRound workgroup = workgroupRound(0);
+  wf0->barrier_init(1, 2);
+  wf0->barrier_join(1);
+  wf1->barrier_join(1);
+  ASSERT_NO_FATAL_FAILURE(execute(kNamedState, wf1));
+  EXPECT_TRUE(recorder->events().empty());
+
+  wf0->barrier_signal(1, 0);
+  ASSERT_NO_FATAL_FAILURE(execute(kNamedState, wf1));
+  EXPECT_EQ((read_wave_sgpr(*cu, *wf1, 4) >> 16) & 0x7fu, 1u);
+  EXPECT_EQ((wf0->barrier_state(1) >> 16) & 0x7fu, 1u);
+  wf0->barrier_signal(-1, 0);
+  ASSERT_NO_FATAL_FAILURE(execute(kWorkgroupState, wf1));
+  ASSERT_NO_FATAL_FAILURE(execute(kNamedIsfirst, wf1));
+  EXPECT_EQ(
+      recorder->events(),
+      (std::vector<Event>{signaled(wf0, named), stateRead(wf1, named), signaled(wf0, workgroup),
+                          stateRead(wf1, workgroup), signaled(wf1, named),
+                          resolved({wf0, wf1}, BarrierKind::Named), completed({wf0, wf1}, named)}));
 }
 
 // A cluster round counts one signal per workgroup (CDNA5 ISA 5.6.6). As the

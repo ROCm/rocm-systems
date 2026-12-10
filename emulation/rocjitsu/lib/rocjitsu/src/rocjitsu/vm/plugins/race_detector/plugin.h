@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #pragma once
+#include "rocjitsu/vm/plugins/named_barrier_observer.h"
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -149,7 +150,8 @@ class RaceDetectorPlugin : public ExecutionPlugin,
                            public AmdgpuImplicitMemoryWaitObserver,
                            public AmdgpuRegisterHazardObserver,
                            public AmdgpuMixedFlatLdsObserver,
-                           public AmdgpuMemoryCancellationObserver {
+                           public AmdgpuMemoryCancellationObserver,
+                           public NamedBarrierObserver {
 public:
   RaceDetectorPlugin();
   /// @param config_json Plugin JSON with an optional integer trace_context in
@@ -207,7 +209,11 @@ public:
   void onAmdgpuTrapEntered(amdgpu::Wavefront &wf) override;
   void onAmdgpuImplicitMemoryWait(amdgpu::Wavefront &wf, const amdgpu::WaitFields &fields) override;
 
+  void onNamedBarrierPlan(const std::shared_ptr<const NamedBarrierPlan> &plan,
+                          std::span<amdgpu::Wavefront *> waves) override;
+  void onNamedBarrierLeave(const amdgpu::Wavefront &wf, unsigned id) override;
   void onAmdgpuBarrierSignaled(const amdgpu::Wavefront &wf, const BarrierRound &round) override;
+  void onAmdgpuBarrierStateRead(const amdgpu::Wavefront &wf, const BarrierRound &round) override;
 
   void onAmdgpuBarrierRoundCompleted(std::span<amdgpu::Wavefront *> notified,
                                      std::span<amdgpu::Wavefront *> armed,
@@ -218,6 +224,7 @@ public:
   std::string getSummary() const;
 
 private:
+  bool publishNamedRelease(const amdgpu::Wavefront &wf, WaveRaceState &race, unsigned id);
   size_t trace_context_ = kDefaultTraceContext;
   bool initialization_failed_ = false;
   bool lds_waw_ = false;

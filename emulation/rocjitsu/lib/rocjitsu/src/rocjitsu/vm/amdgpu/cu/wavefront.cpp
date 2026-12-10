@@ -342,6 +342,10 @@ uint32_t Wavefront::barrier_state(int32_t barrier_id) const {
   return cu_.barrier_state(*this, barrier_id);
 }
 
+uint32_t Wavefront::read_barrier_state(int32_t barrier_id) {
+  return cu_.read_barrier_state(*this, barrier_id);
+}
+
 void Wavefront::restore_rdna4_checkpoint_barriers(uint8_t complete_mask, uint8_t waiting) {
   barrier_complete_[kWorkgroupBarrierBit] = (complete_mask & 1u) != 0;
   barrier_complete_[kWorkgroupTrapBarrierBit] = (complete_mask & 2u) != 0;
