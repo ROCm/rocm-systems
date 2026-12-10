@@ -85,7 +85,8 @@ inline __m512i narrow(__m512i raw, __m512i seed, bool saturate, Fp8NarrowPolicy 
              : unsigned_format ? _mm512_set1_epi32(255)
              : rdna            ? _mm512_set1_epi32(Bf8 ? 0xfe : 0xff)
                                : _mm512_or_si512(sign, _mm512_set1_epi32(127));
-  return select_greater(magnitude, _mm512_set1_epi32(0x7f800000), nan, result);
+  // MI300X FNUZ returns its NaN for either infinity too, also under FP16_OVFL.
+  return select_greater(magnitude, _mm512_set1_epi32(fnuz ? 0x7f7fffff : 0x7f800000), nan, result);
 }
 
 } // namespace rocjitsu::arith::x86_64_v4::fp8_narrow_detail

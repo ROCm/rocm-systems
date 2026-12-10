@@ -32,7 +32,8 @@ inline uint32_t fp8_narrow_reference(bool bf8, bool stochastic, uint32_t raw, ui
     return fnuz ? 128 : e5m3 ? 255 : rdna ? (bf8 ? 0xfe : 0xff) : sign | 127;
   }
   if (magnitude == 0x7f800000) {
-    return encode(rdna ? terminal : limit);
+    // MI300X FNUZ returns its NaN for an infinity even when FP16_OVFL saturates.
+    return encode(rdna || fnuz ? terminal : limit);
   }
   float input = std::bit_cast<float>(magnitude);
   double x = input;

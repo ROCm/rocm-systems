@@ -27,7 +27,9 @@ inline uint32_t narrow_fp8(uint32_t raw, uint32_t seed, bool saturate,
   unsigned terminal = fnuz ? 128 : unsigned_format ? 255 : Bf8 ? 124 : 127;
   uint32_t magnitude = raw & 0x7fffffff;
   uint32_t sign = unsigned_format ? 0 : (raw >> 24) & 128;
-  if (magnitude > 0x7f800000) {
+  // MI300X FNUZ returns its NaN (0x80) for either infinity too, also when FP16_OVFL
+  // saturates finite overflow.
+  if (magnitude > (fnuz ? 0x7f7fffffU : 0x7f800000U)) {
     return fnuz ? 0x80 : unsigned_format ? 0xff : rdna ? (Bf8 ? 0xfe : 0xff) : sign | 0x7f;
   }
   // On both gfx12 and MI350X (gfx950), PK and SR FP8/BF8 narrowing preserve
