@@ -5,11 +5,11 @@
 /// @brief create_compute_unit(): a model's class derived from ExecComputeUnit,
 /// completed with the ISA of the configured architecture.
 
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/compute_unit_isa.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit_isa.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/diagnostic.h"
 
 #include <gmock/gmock.h>

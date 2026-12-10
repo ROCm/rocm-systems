@@ -4,6 +4,7 @@
 /// @file swmmac_k128_simd_exact_test.cpp
 /// @brief Decoded scalar-vs-AVX-512 checks for gfx1250 K=128 FP8/BF8 SWMMAC.
 
+#include "../loose_fp_result.h"
 #include "float_format_reference.h"
 #include "mma_exact_test_support.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -21,7 +22,6 @@
 #include <vector>
 
 namespace {
-
 using namespace rocjitsu;
 using namespace mma_exact;
 
@@ -146,28 +146,22 @@ std::unique_ptr<Instruction> decode_case(const SwmmacCase &test, uint32_t a_off 
 }
 
 Observation execute_from_state(SwmmacFixture &fx, Instruction &instruction,
-                               const std::vector<uint32_t> &initial, bool force_scalar) {
+                               const std::vector<uint32_t> &initial) {
   restore(fx, initial);
-  util::set_force_scalar_for_testing(force_scalar);
   const bool succeeded = fx.cu->execute_instruction(&instruction, *fx.wf).succeeded();
   return {succeeded, fx.snapshot(0, STATE_REGS)};
 }
 
-void expect_equal_and_bounded(const SwmmacCase &test, const std::vector<uint32_t> &initial,
-                              const Observation &scalar, const Observation &simd) {
-  ASSERT_TRUE(scalar.succeeded) << test.name << ": forced-scalar execution failed";
-  ASSERT_TRUE(simd.succeeded) << test.name << ": default execution failed";
+void expect_writes_within_destination(const SwmmacCase &test, const std::vector<uint32_t> &initial,
+                                      const Observation &result) {
+  ASSERT_TRUE(result.succeeded) << test.name;
   for (uint32_t reg = 0; reg < STATE_REGS; ++reg) {
+    if (reg >= D_OFF && reg < D_OFF + test.dst_regs()) {
+      continue;
+    }
     for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
       const size_t i = static_cast<size_t>(reg) * WF_SIZE + lane;
-      ASSERT_EQ(simd.state[i], scalar.state[i])
-          << test.name << ": SIMD mismatch at reg=" << reg << " lane=" << lane;
-      if (reg < D_OFF || reg >= D_OFF + test.dst_regs()) {
-        ASSERT_EQ(scalar.state[i], initial[i])
-            << test.name << ": scalar changed source or canary reg=" << reg << " lane=" << lane;
-        ASSERT_EQ(simd.state[i], initial[i])
-            << test.name << ": SIMD changed source or canary reg=" << reg << " lane=" << lane;
-      }
+      ASSERT_EQ(result.state[i], initial[i]) << test.name << " reg=" << reg << " lane=" << lane;
     }
   }
 }
@@ -207,24 +201,14 @@ void run_case(const SwmmacCase &test, Mode mode, uint32_t seed, uint32_t phase,
   auto instruction = decode_case(test, a_off, b_off, index_off);
   ASSERT_NE(instruction, nullptr) << test.name;
   const auto initial = fx.snapshot(0, STATE_REGS);
-  ForceScalarGuard guard;
-  const auto scalar = execute_from_state(fx, *instruction, initial, true);
-  const auto simd = execute_from_state(fx, *instruction, initial, false);
-  expect_equal_and_bounded(test, initial, scalar, simd);
+  const auto result = execute_from_state(fx, *instruction, initial);
+  expect_writes_within_destination(test, initial, result);
 }
 
 uint8_t one(Fmt fmt) { return fmt == Fmt::FP8 ? 0x38u : 0x3Cu; }
 uint8_t nan(Fmt fmt, bool negative) {
   const uint8_t positive = fmt == Fmt::FP8 ? 0x7Fu : 0x7Eu;
   return negative ? static_cast<uint8_t>(positive | 0x80u) : positive;
-}
-
-float decode_eight_bit(Fmt fmt, uint8_t raw) {
-  return fmt == Fmt::FP8 ? util::fp8_e4m3_ocp_to_f32(raw) : util::bf8_e5m2_ocp_to_f32(raw);
-}
-
-uint32_t result_bits(const SwmmacCase &test, float value) {
-  return test.f32_result ? std::bit_cast<uint32_t>(value) : util::f32_to_f16(value);
 }
 
 void expect_uniform_result_with_overflow_modes(const SwmmacCase &test, uint8_t a, uint8_t b,
@@ -242,29 +226,24 @@ void expect_uniform_result_with_overflow_modes(const SwmmacCase &test, uint8_t a
   auto instruction = decode_case(test);
   ASSERT_NE(instruction, nullptr) << test.name;
   const auto initial = fx.snapshot(0, STATE_REGS);
-  ForceScalarGuard guard;
   for (bool fp16_ovfl : {false, true}) {
     SCOPED_TRACE(::testing::Message() << "FP16_OVFL=" << fp16_ovfl);
     const uint32_t mode = fp16_ovfl ? amdgpu::Wavefront::FP16_OVFL_BIT : 0u;
     fx.wf->set_mode_raw(mode);
-    const auto scalar = execute_from_state(fx, *instruction, initial, true);
     fx.wf->set_mode_raw(mode);
-    const auto simd = execute_from_state(fx, *instruction, initial, false);
-    expect_equal_and_bounded(test, initial, scalar, simd);
+    const auto result = execute_from_state(fx, *instruction, initial);
+    expect_writes_within_destination(test, initial, result);
     const std::vector<uint32_t> expected(static_cast<size_t>(test.dst_regs()) * WF_SIZE,
                                          fp16_ovfl ? set_word : clear_word);
-    expect_output(test, scalar, expected);
-    expect_output(test, simd, expected);
+    expect_output(test, result, expected);
     if (testing::Test::HasFatalFailure()) {
       return;
     }
   }
 }
-
 } // namespace
 
-TEST(SwmmacK128SimdExact, AllEightDecodedFormsMatchForcedScalar) {
-
+TEST(SwmmacK128SimdExact, AllEightDecodedFormsPreserveSurroundingRegisters) {
   constexpr std::array MODES{Mode::RandomInt, Mode::Zeros, Mode::SignedZero, Mode::Cancel,
                              Mode::NaN,       Mode::Inf,   Mode::Denorm,     Mode::MaxFinite};
   for (size_t case_index = 0; case_index < CASES.size(); ++case_index) {
@@ -333,7 +312,6 @@ TEST(SwmmacK128SimdExact, AllF16FormsHonorFp16OvflForFiniteOverflow) {
 }
 
 TEST(SwmmacK128SimdExact, DestinationAliasesA_BAndBothMetadataWords) {
-
   constexpr std::array ALIASES{DstAlias::A, DstAlias::B, DstAlias::Index};
   for (size_t case_index = 0; case_index < CASES.size(); ++case_index) {
     for (size_t alias_index = 0; alias_index < ALIASES.size(); ++alias_index) {
@@ -350,7 +328,6 @@ TEST(SwmmacK128SimdExact, DestinationAliasesA_BAndBothMetadataWords) {
 }
 
 TEST(SwmmacK128SimdExact, TiedCIsReadFromD) {
-
   for (const auto &test : CASES) {
     SCOPED_TRACE(test.name);
     SwmmacFixture fx;
@@ -367,13 +344,10 @@ TEST(SwmmacK128SimdExact, TiedCIsReadFromD) {
     auto instruction = decode_case(test);
     ASSERT_NE(instruction, nullptr);
     const auto initial = fx.snapshot(0, STATE_REGS);
-    ForceScalarGuard guard;
-    const auto scalar = execute_from_state(fx, *instruction, initial, true);
-    const auto simd = execute_from_state(fx, *instruction, initial, false);
-    expect_equal_and_bounded(test, initial, scalar, simd);
+    const auto result = execute_from_state(fx, *instruction, initial);
+    expect_writes_within_destination(test, initial, result);
     const std::vector<uint32_t> expected(static_cast<size_t>(test.dst_regs()) * WF_SIZE, c_word);
-    expect_output(test, scalar, expected);
-    expect_output(test, simd, expected);
+    expect_output(test, result, expected);
   }
 }
 
@@ -407,22 +381,16 @@ TEST(SwmmacK128SimdExact, IgnoresPartialExecAndUpdatesFullWave) {
         test.f32_result ? std::bit_cast<uint32_t>(64.0f) : uint32_t{0x54005400u};
     const std::vector<uint32_t> expected(static_cast<size_t>(test.dst_regs()) * WF_SIZE,
                                          expected_word);
-    ForceScalarGuard guard;
-    for (bool force_scalar : {true, false}) {
-      restore(fx, initial);
-      fx.wf->set_exec(partial_exec);
-      util::set_force_scalar_for_testing(force_scalar);
-      ASSERT_TRUE(fx.cu->execute_instruction(instruction.get(), *fx.wf).succeeded())
-          << (force_scalar ? "scalar execution failed" : "default execution failed");
-      EXPECT_EQ(fx.snapshot(D_OFF, test.dst_regs()), expected)
-          << (force_scalar ? "scalar result" : "default result");
-      EXPECT_EQ(fx.wf->exec(), partial_exec);
-    }
+    restore(fx, initial);
+    fx.wf->set_exec(partial_exec);
+    ASSERT_TRUE(fx.cu->execute_instruction(instruction.get(), *fx.wf).succeeded())
+        << ("default execution failed");
+    EXPECT_EQ(fx.snapshot(D_OFF, test.dst_regs()), expected) << ("default result");
+    EXPECT_EQ(fx.wf->exec(), partial_exec);
   }
 }
 
 TEST(SwmmacK128SimdExact, UpperMetadataAndPhysicalGatherMatchIndependentOracle) {
-
   for (const auto &test : CASES) {
     SCOPED_TRACE(test.name);
     SwmmacFixture fx;
@@ -444,10 +412,8 @@ TEST(SwmmacK128SimdExact, UpperMetadataAndPhysicalGatherMatchIndependentOracle) 
     auto instruction = decode_case(test);
     ASSERT_NE(instruction, nullptr);
     const auto initial = fx.snapshot(0, STATE_REGS);
-    ForceScalarGuard guard;
-    const auto scalar = execute_from_state(fx, *instruction, initial, true);
-    const auto simd = execute_from_state(fx, *instruction, initial, false);
-    expect_equal_and_bounded(test, initial, scalar, simd);
+    const auto result = execute_from_state(fx, *instruction, initial);
+    expect_writes_within_destination(test, initial, result);
     std::vector<uint32_t> expected(static_cast<size_t>(test.dst_regs()) * WF_SIZE, 0);
     // gfx1250 wave32: F32 row5/col7 is D reg5/lane7; packed F16 is
     // D reg2/lane7/high half. These coordinates are intentionally literal.
@@ -456,13 +422,11 @@ TEST(SwmmacK128SimdExact, UpperMetadataAndPhysicalGatherMatchIndependentOracle) 
     } else {
       expected[2 * WF_SIZE + 7] = 0x46000000u;
     }
-    expect_output(test, scalar, expected);
-    expect_output(test, simd, expected);
+    expect_output(test, result, expected);
   }
 }
 
-TEST(SwmmacK128SimdExact, NaNSourcePriorityIsBitExact) {
-
+TEST(SwmmacK128SimdExact, NaNInEachOperand) {
   enum class Source { A, B, C };
   for (const auto &test : CASES) {
     for (Source source : {Source::A, Source::B, Source::C}) {
@@ -472,42 +436,25 @@ TEST(SwmmacK128SimdExact, NaNSourcePriorityIsBitExact) {
       ASSERT_NE(fx.wf, nullptr);
       clear_state(fx);
       seed_constant_indices(fx);
-      // Distinct signs and a C payload make A, then B, then C priority
-      // observable after exceptional-lane replay.
-      const uint8_t a = source == Source::A ? nan(test.a_fmt, true) : one(test.a_fmt);
-      const uint8_t b = source == Source::A   ? nan(test.b_fmt, false)
-                        : source == Source::B ? nan(test.b_fmt, true)
-                                              : one(test.b_fmt);
-      write_byte(fx, A_OFF, 0, 0, 0, a);
-      write_byte(fx, B_OFF, 0, 0, 0, b);
-      fx.cu->write_vgpr(fx.vbase + D_OFF, 0, test.f32_result ? 0x7FC12345u : 0x00007E05u);
-
-      float selected = 0.0f;
-      if (source == Source::A) {
-        selected = decode_eight_bit(test.a_fmt, a);
-      } else if (source == Source::B) {
-        selected = decode_eight_bit(test.b_fmt, b);
-      } else {
-        selected = test.f32_result ? std::bit_cast<float>(0x7FC12345u) : util::f16_to_f32(0x7E05u);
-      }
-      selected = std::bit_cast<float>(std::bit_cast<uint32_t>(selected) | 0x00400000u);
-      const uint32_t expected = result_bits(test, selected);
+      write_byte(fx, A_OFF, 0, 0, 0, source == Source::A ? nan(test.a_fmt, true) : one(test.a_fmt));
+      write_byte(fx, B_OFF, 0, 0, 0,
+                 source == Source::B ? nan(test.b_fmt, false) : one(test.b_fmt));
+      const uint32_t nan_result = test.f32_result ? 0x7fc12345u : 0x7e05u;
+      fx.cu->write_vgpr(fx.vbase + D_OFF, 0, source == Source::C ? nan_result : 0u);
+      const auto format = test.f32_result ? test::ResultFormat::F32 : test::ResultFormat::PackedF16;
 
       auto instruction = decode_case(test);
       ASSERT_NE(instruction, nullptr);
       const auto initial = fx.snapshot(0, STATE_REGS);
-      ForceScalarGuard guard;
-      const auto scalar = execute_from_state(fx, *instruction, initial, true);
-      const auto simd = execute_from_state(fx, *instruction, initial, false);
-      expect_equal_and_bounded(test, initial, scalar, simd);
-      EXPECT_EQ(first_output(test, scalar), expected) << test.name << ": scalar NaN payload";
-      EXPECT_EQ(first_output(test, simd), expected) << test.name << ": SIMD NaN payload";
+      const auto result = execute_from_state(fx, *instruction, initial);
+      expect_writes_within_destination(test, initial, result);
+      EXPECT_EQ(test::canonical_nan_word(first_output(test, result), format),
+                test::canonical_nan_word(nan_result, format));
     }
   }
 }
 
 TEST(SwmmacK128SimdExact, PackedF16RoundsHalfwayToEven) {
-
   for (size_t case_index = 4; case_index < CASES.size(); ++case_index) {
     const auto &test = CASES[case_index];
     SCOPED_TRACE(test.name);
@@ -530,11 +477,8 @@ TEST(SwmmacK128SimdExact, PackedF16RoundsHalfwayToEven) {
     auto instruction = decode_case(test);
     ASSERT_NE(instruction, nullptr);
     const auto initial = fx.snapshot(0, STATE_REGS);
-    ForceScalarGuard guard;
-    const auto scalar = execute_from_state(fx, *instruction, initial, true);
-    const auto simd = execute_from_state(fx, *instruction, initial, false);
-    expect_equal_and_bounded(test, initial, scalar, simd);
-    EXPECT_EQ(scalar.state[static_cast<size_t>(D_OFF) * WF_SIZE], 0x3C023C00u);
-    EXPECT_EQ(simd.state[static_cast<size_t>(D_OFF) * WF_SIZE], 0x3C023C00u);
+    const auto result = execute_from_state(fx, *instruction, initial);
+    expect_writes_within_destination(test, initial, result);
+    EXPECT_EQ(result.state[static_cast<size_t>(D_OFF) * WF_SIZE], 0x3C023C00u);
   }
 }

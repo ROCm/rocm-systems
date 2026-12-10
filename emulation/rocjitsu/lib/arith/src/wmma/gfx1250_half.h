@@ -6,7 +6,6 @@
 #pragma once
 #include "common/float_formats.h"
 #include "common/internal.h"
-#include "mfma/nan_fma.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
 #include "wmma/gfx1250_backends.h"
 
@@ -44,26 +43,11 @@ inline float gfx1250_read_c(const uint32_t *const *c, int row, int col, uint64_t
   }
 }
 
-// Repair only NaN mixed-result elements, before destination stores can
-// overwrite their inputs.
-inline float gfx1250_repair_nan(float value, const float *left, const float *right, int row,
-                                int col, float initial) {
-  if ((as_bits(value) & 0x7fffffffU) <= 0x7f800000U) {
-    return value;
-  }
-  float dot = 0.0f;
-  for (int k = 0; k < 32; ++k) {
-    dot = matrix_nan_fma(left[gfx1250_half_index(row, k)], right[gfx1250_half_index(col, k)], dot);
-  }
-  return matrix_nan_fma(dot, 1.0f, initial);
-}
-
 // Pack once: FP16 rounds to nearest-even; BF16 truncates in both semantics.
 // Every source read, including NaN repair, must precede this publication step.
 template <Wmma1250Form Form>
 inline void gfx1250_write_result(uint64_t flags, uint32_t *const *d, const float result[16][16],
                                  bool saturate_f16 = false) {
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
   constexpr bool packed = Form != Wmma1250Form::F32F16 && Form != Wmma1250Form::F32Bf16;
   for (int reg = 0; reg < (packed ? 4 : 8); ++reg) {
     for (int lane = 0; lane < 32; ++lane) {
@@ -71,8 +55,7 @@ inline void gfx1250_write_result(uint64_t flags, uint32_t *const *d, const float
       if constexpr (packed) {
         auto narrow = [&](float x) {
           if constexpr (Form == Wmma1250Form::F16) {
-            // FP8 output retains its legacy saturation policy in Compatibility.
-            const bool saturate = saturate_f16 || (!compatibility && (flags & RJ_ARITH_FP16_OVFL));
+            const bool saturate = saturate_f16 || ((flags & RJ_ARITH_FP16_OVFL));
             uint16_t value = float_to_f16(x, saturate);
             // The WMMA saturation rule also applies to an infinite accumulator.
             if (saturate && (value & 0x7fffU) == 0x7c00U) {
@@ -80,9 +63,8 @@ inline void gfx1250_write_result(uint64_t flags, uint32_t *const *d, const float
             }
             return value;
           } else {
-            // Loose permits truncation, avoiding a stricter conversion than Compatibility.
             uint16_t value = uint16_t(as_bits(x) >> 16);
-            if (!compatibility && (flags & RJ_ARITH_FP16_OVFL) && (value & 0x7fffU) == 0x7f80U) {
+            if ((flags & RJ_ARITH_FP16_OVFL) && (value & 0x7fffU) == 0x7f80U) {
               value = uint16_t((value & 0x8000U) | 0x7f7fU);
             }
             return value;

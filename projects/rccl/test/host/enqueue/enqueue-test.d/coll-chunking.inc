@@ -110,6 +110,26 @@ TEST_F(EnqueueMicrotest, CalcCollChunking_Broadcast_TreeVsRing_SelectsDistinctPa
   EXPECT_EQ(ncclPatternPipelineFrom, rr.proxyOp.pattern);
 }
 
+// NCCL 2.32.6 gave the collective proxy op the same two-sided peer hint the AlltoAll envelope uses:
+// every pattern that sets nPeers sets minPeers to the same value. RunChunking value-initialises the
+// proxyOp, so a hint the switch never writes reads back as 0 and matches neither arm.
+TEST_F(EnqueueMicrotest, CalcCollChunking_RingAndTree_SetMinPeersAlongsideNPeers) {
+  ChunkComm cc;
+  auto tree = MakeTask(ncclFuncBroadcast, NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE);
+  auto ring = MakeTask(ncclFuncBroadcast, NCCL_ALGO_RING, NCCL_PROTO_SIMPLE);
+  auto rt = RunChunking(cc, tree, 4, 1 << 20);
+  auto rr = RunChunking(cc, ring, 4, 1 << 20);
+  ASSERT_EQ(ncclSuccess, rt.rc);
+  ASSERT_EQ(ncclSuccess, rr.rc);
+  ASSERT_EQ(ncclPatternTreeDown, rt.proxyOp.pattern);
+  ASSERT_EQ(ncclPatternPipelineFrom, rr.proxyOp.pattern);
+
+  EXPECT_EQ(1, rr.proxyOp.nPeers);
+  EXPECT_EQ(rr.proxyOp.nPeers, rr.proxyOp.minPeers) << "the ring arm must set both hints";
+  EXPECT_EQ((NCCL_MAX_TREE_ARITY - 1) * 2, rt.proxyOp.nPeers);
+  EXPECT_EQ(rt.proxyOp.nPeers, rt.proxyOp.minPeers) << "the tree arm must set both hints";
+}
+
 TEST_F(EnqueueMicrotest, CalcCollChunking_Reduce_TreeVsRing_SelectsDistinctPatterns) {
   ChunkComm cc;
   auto tree = MakeTask(ncclFuncReduce, NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE);

@@ -6,7 +6,6 @@
 
 #include "mfma/fp8_formats.h"
 #include "mfma/layout.h"
-#include "mfma/nan_fma.h"
 #include "mfma/sparse_layout.h"
 #if defined(__AVX2__)
 #include "mfma/x86_64/fp8.h"
@@ -14,7 +13,6 @@
 #endif
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
-
 // Decode a packed wave once so sparse gathers operate on widened values.
 template <int Count, int Bits, bool Bf, bool Fnuz, int Lanes = 64>
 void smfmac_decode(const uint32_t *const *input, float *values) {
@@ -46,18 +44,10 @@ void smfmac_decode(const uint32_t *const *input, float *values) {
   }
 }
 
-// Reduce one sparse row; Compatibility additionally preserves inherited NaN payload priority.
+// Reduce one sparse row.
 template <int Columns, int Terms>
 void sparse_float_row(const float *values, const float (*right)[Columns], const int *selected,
-                      float *result, bool preserve_compatibility = true) {
-#if !defined(__AVX512F__)
-  float initial[Columns];
-  for (int col = 0; col < Columns; ++col) {
-    if (preserve_compatibility) {
-      initial[col] = result[col];
-    }
-  }
-#endif
+                      float *result, [[maybe_unused]] bool preserve_nan_payload = true) {
 #if defined(__AVX512F__)
   for (int col = 0; col < Columns; col += 16) {
     auto start = _mm512_load_ps(result + col);
@@ -70,7 +60,7 @@ void sparse_float_row(const float *values, const float (*right)[Columns], const 
     // the payload. Within that term A has priority over B. Without a NaN
     // factor the initial accumulator wins, followed by the invalid-operation NaN.
     auto pending = _mm512_fpclass_ps_mask(acc, 0x81);
-    if (preserve_compatibility && pending) {
+    if (preserve_nan_payload && pending) {
       auto quiet = _mm512_set1_epi32(0x00400000);
       for (int t = Terms - 1; t >= 0 && pending; --t) {
         auto x = as_bits(values[t]);
@@ -104,24 +94,11 @@ void sparse_float_row(const float *values, const float (*right)[Columns], const 
     }
     _mm256_store_ps(result + col, acc);
   }
-#endif
-#if !defined(__AVX512F__)
-#if defined(__AVX2__)
-  if (!preserve_compatibility) {
-    return;
-  }
-#endif
+#else
   for (int col = 0; col < Columns; ++col) {
-#if defined(__AVX2__)
-    // Replay only NaN outputs to preserve A/B/C payload priority across host FMAs.
-    if ((as_bits(result[col]) & 0x7fffffffU) <= 0x7f800000U) {
-      continue;
-    }
-#endif
-    float acc = preserve_compatibility ? initial[col] : result[col];
+    float acc = result[col];
     for (int t = 0; t < Terms; ++t) {
-      acc = preserve_compatibility ? matrix_nan_fma(values[t], right[selected[t]][col], acc)
-                                   : __builtin_fmaf(values[t], right[selected[t]][col], acc);
+      acc = __builtin_fmaf(values[t], right[selected[t]][col], acc);
     }
     result[col] = acc;
   }
@@ -131,8 +108,7 @@ void sparse_float_row(const float *values, const float (*right)[Columns], const 
 // Preserve the inherited q/slot reduction order and stage all results before stores.
 template <int M, int K, int Bits, bool BfA, bool BfB, bool Fnuz>
 void smfmac_float_kernel(uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                         const uint32_t *const *index, bool clamp_overflow,
-                         [[maybe_unused]] bool preserve_compatibility = true) {
+                         const uint32_t *const *index, bool clamp_overflow) {
   constexpr bool wide = M * K * Bits == 16384;
   constexpr auto layout = Bits == 16 ? (wide ? SmfmacLayout::Cdna4F16 : SmfmacLayout::Cdna3F16)
                                      : (wide ? SmfmacLayout::Cdna4Fp8 : SmfmacLayout::Cdna3Fp8);
@@ -164,7 +140,7 @@ void smfmac_float_kernel(uint32_t *const *d, const uint32_t *const *a, const uin
     // V4's cheap payload repair beats a runtime policy branch; share its fixed path.
     sparse_float_row<M, K / 2>(values, right, selected, result[row]);
 #else
-    sparse_float_row<M, K / 2>(values, right, selected, result[row], preserve_compatibility);
+    sparse_float_row<M, K / 2>(values, right, selected, result[row], false);
 #endif
     if (clamp_overflow) {
       for (int col = 0; col < M; ++col) {

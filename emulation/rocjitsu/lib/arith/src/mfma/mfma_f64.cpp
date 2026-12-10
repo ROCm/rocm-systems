@@ -14,7 +14,7 @@ template <int M, int Batch>
 int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
              const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   if (int error =
           validate(flags, controls & ~7ULL, kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
@@ -54,7 +54,6 @@ int rj_arith_v_mfma_f64_4x4x4_4b_f64_w64(uint64_t flags, uint64_t controls, uint
 }
 
 namespace {
-
 uint64_t step_fma64_gfx950(uint64_t a, uint64_t b, uint64_t c) {
   using namespace rocjitsu::arith;
   auto is_nan = [](uint64_t u) {
@@ -97,9 +96,9 @@ uint64_t step_fma64_gfx950(uint64_t a, uint64_t b, uint64_t c) {
 
 // Keep exact and source-abs stack buffers out of the SIMD dispatch prologue.
 template <int M, int Batch>
-[[gnu::noinline]] void evaluate_gfx950_loose_abs(uint64_t flags, uint64_t neg, uint64_t abs_mask,
-                                                 uint32_t *const *d, const uint32_t *const *a,
-                                                 const uint32_t *const *b,
+[[gnu::noinline]] void evaluate_gfx950_loose_abs([[maybe_unused]] uint64_t flags, uint64_t neg,
+                                                 uint64_t abs_mask, uint32_t *const *d,
+                                                 const uint32_t *const *a, const uint32_t *const *b,
                                                  const uint32_t *const *c) {
   using namespace rocjitsu::arith;
   constexpr int Outputs = 2 * M * M * Batch / 64;
@@ -203,7 +202,7 @@ template <int M, int Batch>
 int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
                     const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   if (int error = validate(flags, controls & ~0x3fULL,
                            kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
@@ -240,7 +239,6 @@ int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const
   evaluate_gfx950_exact<M, Batch>(neg, abs_mask, d, a, b, c);
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 int rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(uint64_t flags, uint64_t controls,

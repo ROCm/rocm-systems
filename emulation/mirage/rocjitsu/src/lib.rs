@@ -510,6 +510,11 @@ pub fn describe() -> EmulatorDescription {
             dtype: mirage_core::common::SimpleType::String,
             description: "Memory wait checks on every CU/GPU: on = ordinary, off = disabled, all = ordinary and gfx1250 XCNT. Omit to keep config settings/defaults.".to_owned(),
             default: None,
+        }, OptionDef {
+            name: "arithmetic_semantics".to_owned(),
+            dtype: mirage_core::common::SimpleType::String,
+            description: "CPU arithmetic: loose (default), bit_exact_best_effort (loose fallback), bit_exact_strict (fail if unsupported by rj-arith), bit_exact_strict_with_fp_status (also require FP status).".to_owned(),
+            default: None,
         }])
         .collect(),
     }
@@ -1348,6 +1353,13 @@ fn collect_missing_fields(
     }
 }
 
+const ARITHMETIC_SEMANTICS: &[&str] = &[
+    "loose",
+    "bit_exact_best_effort",
+    "bit_exact_strict",
+    "bit_exact_strict_with_fp_status",
+];
+
 /// Validate launch options once for both profile and supplied-config paths.
 fn launch_overrides(options: &SimpleMap) -> Result<serde_json::Map<String, serde_json::Value>> {
     let mut overrides = serde_json::Map::new();
@@ -1376,6 +1388,19 @@ fn launch_overrides(options: &SimpleMap) -> Result<serde_json::Map<String, serde
             }
         }
     }
+    if let Some(value) = options.get("arithmetic_semantics") {
+        match value {
+            SimpleValue::String(mode) if ARITHMETIC_SEMANTICS.contains(&mode.as_str()) => {
+                overrides.insert("arithmetic".into(), serde_json::json!({"semantics": mode}));
+            }
+            _ => {
+                return Err(MirageError::Other(format!(
+                    "rocjitsu arithmetic_semantics must be one of: {}",
+                    ARITHMETIC_SEMANTICS.join(", ")
+                )));
+            }
+        }
+    }
     Ok(overrides)
 }
 
@@ -1386,21 +1411,40 @@ fn apply_launch_overrides(
     if overrides.is_empty() {
         return Ok(());
     }
+    let backend = dbt_guest_backend(sim)?;
+    if overrides.contains_key("arithmetic") && backend == DbtGuestBackend::Hardware {
+        return Err(MirageError::Other(
+            "arithmetic_semantics applies to CPU arithmetic, not hardware DBT execution".into(),
+        ));
+    }
     // A separate host config is where these settings would have to land.
     // Its relative path also cannot survive moving the guest config to a copy.
-    if sim
-        .pointer(DBT_GUEST_ENABLED_POINTER)
-        .and_then(serde_json::Value::as_bool)
-        == Some(true)
+    if backend != DbtGuestBackend::Disabled
         && let Some(simulator_config) = sim["dbt_guest"]["simulator_config"].as_str()
         && !simulator_config.is_empty()
     {
         let flags = overrides
             .keys()
-            .map(|k| format!("--{}", k.replace('_', "-")))
+            .map(|k| {
+                if k == "arithmetic" {
+                    "arithmetic_semantics".into()
+                } else {
+                    format!("--{}", k.replace('_', "-"))
+                }
+            })
             .collect::<Vec<_>>()
             .join(" and ");
-        let keys = overrides.keys().cloned().collect::<Vec<_>>().join(" and ");
+        let keys = overrides
+            .keys()
+            .map(|k| {
+                if k == "arithmetic" {
+                    "arithmetic.semantics"
+                } else {
+                    k.as_str()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" and ");
         return Err(MirageError::Other(format!(
             "{flags} cannot be combined with a dbt_guest simulator_config; \
              set {keys} in {simulator_config} instead"
@@ -1409,7 +1453,18 @@ fn apply_launch_overrides(
     let map = sim
         .as_object_mut()
         .ok_or_else(|| MirageError::Other("rocjitsu config is not a JSON object".into()))?;
-    map.extend(overrides);
+    for (key, value) in overrides {
+        if key == "arithmetic" {
+            // Keep unrelated fields, including typos for the native loader to reject.
+            let arithmetic = map.entry(key).or_insert_with(|| serde_json::json!({}));
+            let fields = arithmetic.as_object_mut().ok_or_else(|| {
+                MirageError::Other("rocjitsu config arithmetic must be an object".into())
+            })?;
+            fields.insert("semantics".into(), value["semantics"].clone());
+        } else {
+            map.insert(key, value);
+        }
+    }
     Ok(())
 }
 
@@ -1424,7 +1479,7 @@ fn supplied_config_with_overrides(
     let mut sim: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
         MirageError::Other(format!(
             "rocjitsu config {}: {e}. Launch overrides need plain JSON; \
-             set cpu_thread_budget or wait_checking in the file instead.",
+             set cpu_thread_budget, wait_checking or arithmetic.semantics in the file instead.",
             cfg.display()
         ))
     })?;
@@ -1587,19 +1642,6 @@ fn container_unreachable_config_path(
             )));
         }
     };
-    let dbt = parsed.pointer("/dbt_guest");
-    let enabled = dbt
-        .and_then(|dbt| dbt.get("enabled"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    let simulator_backend = dbt
-        .and_then(|dbt| dbt.get("execution_backend"))
-        .is_some_and(|backend| {
-            backend.as_str() == Some("simulator") || backend.as_u64() == Some(1)
-        });
-    if !enabled || !simulator_backend {
-        return Ok(None);
-    }
     let Some(reference) = parsed
         .pointer(SIMULATOR_CONFIG_POINTER)
         .and_then(serde_json::Value::as_str)
@@ -1607,6 +1649,9 @@ fn container_unreachable_config_path(
     else {
         return Ok(None);
     };
+    if dbt_guest_backend(&parsed)? != DbtGuestBackend::Simulator {
+        return Ok(None);
+    }
     let reference = std::path::Path::new(reference);
     let resolved = if reference.is_absolute() {
         reference.to_path_buf()
@@ -1782,9 +1827,62 @@ fn session_config(session_dir: &std::path::Path) -> Result<PathBuf> {
 /// JSON pointer to the device a rocjitsu `SimulationConfig` describes.
 const VM_DEVICE_POINTER: &str = "/vm/gpu/device";
 
-/// JSON pointer to whether a rocjitsu `SimulationConfig` adds a DBT guest
-/// device.
-const DBT_GUEST_ENABLED_POINTER: &str = "/dbt_guest/enabled";
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DbtGuestBackend {
+    Disabled,
+    Hardware,
+    Simulator,
+}
+
+/// FlatBuffers accepts byte-valued integers as JSON numbers or quoted decimal/hex.
+fn dbt_byte(value: &serde_json::Value) -> Option<u8> {
+    if let Some(n) = value.as_u64() {
+        return u8::try_from(n).ok();
+    }
+    let digits = value.as_str()?.trim_matches(' ');
+    if let Some(hex) = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+    {
+        return u8::from_str_radix(hex, 16).ok();
+    }
+    digits.parse().ok()
+}
+
+/// Decode the target before applying CPU overrides or inspecting a guest config.
+/// The schema defaults to a disabled guest and, when enabled, a hardware backend.
+fn dbt_guest_backend(config: &serde_json::Value) -> Result<DbtGuestBackend> {
+    let Some(guest) = config.get("dbt_guest").filter(|v| !v.is_null()) else {
+        return Ok(DbtGuestBackend::Disabled);
+    };
+    let guest = guest
+        .as_object()
+        .ok_or_else(|| MirageError::Other("dbt_guest must be an object".into()))?;
+    let enabled = match guest.get("enabled") {
+        None => false,
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(v) if v.as_str() == Some("true") => true,
+        Some(v) if v.as_str() == Some("false") => false,
+        Some(v) => {
+            dbt_byte(v)
+                .ok_or_else(|| MirageError::Other(format!("invalid dbt_guest.enabled: {v}")))?
+                != 0
+        }
+    };
+    if !enabled {
+        return Ok(DbtGuestBackend::Disabled);
+    }
+    match guest.get("execution_backend") {
+        None => Ok(DbtGuestBackend::Hardware),
+        Some(v) => match (v.as_str(), dbt_byte(v)) {
+            (Some("hardware"), _) | (_, Some(0)) => Ok(DbtGuestBackend::Hardware),
+            (Some("simulator"), _) | (_, Some(1)) => Ok(DbtGuestBackend::Simulator),
+            _ => Err(MirageError::Other(format!(
+                "invalid dbt_guest.execution_backend: {v}"
+            ))),
+        },
+    }
+}
 
 /// The device a supplied `SimulationConfig` describes, as the workload's
 /// ROCm runtime will see it.
@@ -1806,11 +1904,7 @@ const DBT_GUEST_ENABLED_POINTER: &str = "/dbt_guest/enabled";
 /// presents both, and "the workload will see no GPU" would be false.
 fn device_of_bytes(bytes: &[u8]) -> Option<KfdDeviceInfo> {
     let config: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    if config
-        .pointer(DBT_GUEST_ENABLED_POINTER)
-        .and_then(serde_json::Value::as_bool)
-        == Some(true)
-    {
+    if dbt_guest_backend(&config).ok()? != DbtGuestBackend::Disabled {
         return None;
     }
     let serde_json::Value::Object(mut device) = config.pointer(VM_DEVICE_POINTER)?.clone() else {
@@ -1929,6 +2023,60 @@ mod tests {
 
     use super::*;
     use mirage_core::profile::ContainerizedDef;
+
+    #[test]
+    fn arithmetic_override_updates_only_the_semantics_field_in_the_config_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config.json");
+        std::fs::write(
+            &config,
+            r#"{"arithmetic":{"semantics":"bit_exact_strict","typo":1},"future":7}"#,
+        )
+        .unwrap();
+        for mode in [
+            "loose",
+            "bit_exact_best_effort",
+            "bit_exact_strict",
+            "bit_exact_strict_with_fp_status",
+        ] {
+            let mut def = def_with_gpus(1);
+            def.options.insert(
+                "config".into(),
+                SimpleValue::String(config.display().to_string()),
+            );
+            def.options.insert(
+                "arithmetic_semantics".into(),
+                SimpleValue::String(mode.into()),
+            );
+            let bytes =
+                supplied_config_with_overrides(&config, launch_overrides(&def.options).unwrap())
+                    .unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(json["arithmetic"]["semantics"], mode);
+            assert_eq!(json["arithmetic"]["typo"], 1);
+            assert_eq!(json["future"], 7);
+        }
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            r#"{"arithmetic":{"semantics":"bit_exact_strict","typo":1},"future":7}"#
+        );
+        let mut def = def_with_gpus(1);
+        for value in [
+            SimpleValue::String("compatibility".into()),
+            SimpleValue::String("bit_exact_empirical".into()),
+            SimpleValue::Number(2),
+        ] {
+            def.options.insert("arithmetic_semantics".into(), value);
+            let error = launch_overrides(&def.options).unwrap_err().to_string();
+            assert!(
+                error.ends_with(concat!(
+                    "arithmetic_semantics must be one of: loose, bit_exact_best_effort, ",
+                    "bit_exact_strict, bit_exact_strict_with_fp_status"
+                )),
+                "{error}"
+            );
+        }
+    }
 
     #[test]
     fn the_installed_flag_and_the_located_library_are_one_answer() {
@@ -2942,7 +3090,7 @@ mod tests {
             &config,
             serde_json::to_vec(&serde_json::json!({
                 "vm": {"gpu": {"device": {"gfx_target_version": 90402}}},
-                "dbt_guest": {"enabled": true, "guest_device": {"gfx_target_version": 90500}},
+                "dbt_guest": {"enabled": "true", "guest_device": {"gfx_target_version": 90500}},
             }))
             .unwrap(),
         )
@@ -2978,7 +3126,8 @@ mod tests {
             std::fs::write(
                 &config,
                 serde_json::to_vec(&serde_json::json!({
-                    "vm": {"gpu": {"device": {"gfx_target_version": version}}}
+                    "vm": {"gpu": {"device": {"gfx_target_version": version}}},
+                    "arithmetic": {"semantics": if version == 90402 { "bit_exact_strict" } else { "loose" }}
                 }))
                 .unwrap(),
             )
@@ -3002,6 +3151,10 @@ mod tests {
             .unwrap();
 
         let injected = std::fs::read(session_config(&ctx.runtime_dir).unwrap()).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&injected).unwrap()["arithmetic"]["semantics"],
+            "bit_exact_strict"
+        );
         let injected = device_of_bytes(&injected).and_then(|d| d.gfx_target());
         assert_eq!(injected, ctx.profile.emulated_gfx_target());
         assert_eq!(injected.map(|t| t.to_string()).as_deref(), Some("gfx942"));
@@ -3406,8 +3559,8 @@ mod tests {
             let config = user_dir.join(format!("{session}.json"));
             let value = serde_json::json!({
                 "dbt_guest": {
-                    "enabled": true,
-                    "execution_backend": "simulator",
+                    "enabled": 1,
+                    "execution_backend": "1",
                     "simulator_config": reference,
                 }
             });
@@ -3720,6 +3873,67 @@ mod tests {
                     error.contains("wait_checking must be on, off, or all"),
                     "{error}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn arithmetic_override_rejects_hardware_dbt_but_accepts_local_simulation() {
+        use serde_json::json;
+        for (guest, error) in [
+            (json!({"enabled": false}), None),
+            (
+                json!({"enabled": "0", "simulator_config": "host.json"}),
+                None,
+            ),
+            (json!({"enabled": true}), Some("hardware DBT")),
+            (
+                json!({"enabled": 1, "execution_backend": "0"}),
+                Some("hardware DBT"),
+            ),
+            (
+                json!({"enabled": "1", "execution_backend": 0}),
+                Some("hardware DBT"),
+            ),
+            (
+                json!({"enabled": "true", "execution_backend": "hardware"}),
+                Some("hardware DBT"),
+            ),
+            (
+                json!({"enabled": true, "execution_backend": "simulator"}),
+                None,
+            ),
+            (json!({"enabled": 1, "execution_backend": 1}), None),
+            (json!({"enabled": 2, "execution_backend": "0x1"}), None),
+            (json!({"enabled": "true", "execution_backend": "1"}), None),
+            (
+                json!({"enabled": 1, "execution_backend": 1, "simulator_config": "host.json"}),
+                Some("host.json"),
+            ),
+            (
+                json!({"enabled": "true", "execution_backend": "1", "simulator_config": "host.json"}),
+                Some("host.json"),
+            ),
+            (json!({"enabled": "maybe"}), Some("dbt_guest.enabled")),
+            (
+                json!({"enabled": true, "execution_backend": 2}),
+                Some("dbt_guest.execution_backend"),
+            ),
+        ] {
+            // Exercise both the launcher shorthand and an expert profile override.
+            for mode in ["bit_exact_best_effort", "bit_exact_strict"] {
+                let mut sim = json!({"dbt_guest": guest});
+                let overrides =
+                    serde_json::from_value(json!({"arithmetic": {"semantics": mode}})).unwrap();
+                let result = apply_launch_overrides(&mut sim, overrides);
+                if let Some(message) = error {
+                    let err = result.unwrap_err().to_string();
+                    assert!(err.contains(message), "{guest}: {err}");
+                    assert!(sim.get("arithmetic").is_none());
+                } else {
+                    result.unwrap();
+                    assert_eq!(sim["arithmetic"]["semantics"], mode);
+                }
             }
         }
     }

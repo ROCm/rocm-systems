@@ -55,6 +55,14 @@ public:
     return policy && combine_ ? std::optional{effective_mtype(fallback_, *policy)} : policy;
   }
 
+  std::optional<Mtype> cached_at(uint64_t addr) const {
+    if (!access_) {
+      return std::nullopt;
+    }
+    const auto policy = access_->cached_mtype(addr, mtype_cache_);
+    return policy && combine_ ? std::optional{effective_mtype(fallback_, *policy)} : policy;
+  }
+
   Mtype at(uint64_t addr) {
     if (access_ == nullptr) {
       return fallback_;

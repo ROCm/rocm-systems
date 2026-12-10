@@ -420,6 +420,50 @@ TEST_F(SymKernelMaskTest, NeedGinTrue_HasGinTrue_GinKernelSurvivesNonGinKernelCl
   EXPECT_FALSE(KernelBitSet(kmask, ncclSymkKernelId_ReduceScatter_LL));
 }
 
+// The GIN RS kernels narrow the per-node partial to T before the avg scale (AICOMRCCL-4021), so f16/fp8 avg must
+// not reach them. Multimem on and compCap 100 make both LsaLD and LsaLDMC eligible for every type checked, so each
+// LsaLDMC assertion depends on the avg rule rather than on the LDMC gate. Sum, wide types and AllGather keep them.
+TEST_F(SymKernelMaskTest, GinReduceScatterAvgNarrowTypes_RailKernelsCleared) {
+  ScopedHook teamLsa(g_ncclTeamLsa, [](ncclComm_t) {
+    ncclTeam_t t{};
+    t.nRanks = 2;
+    return t;
+  });
+  ScopedHook loadParam(g_loadParam, SymGinKernelsEnable(1));
+  comm_->symkState.hasLsaMultimem = true;
+  comm_->compCap = 100;
+  for (ncclDataType_t ty : {ncclFloat16, ncclFloat8e4m3, ncclFloat8e5m2}) {
+    ncclSymkKernelMask avg = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSumPostDiv, ty, 1024);
+    EXPECT_FALSE(KernelBitSet(avg, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLD)) << ty;
+    EXPECT_FALSE(KernelBitSet(avg, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLDMC)) << ty;
+    ncclSymkKernelMask sum = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, ty, 1024);
+    EXPECT_TRUE(KernelBitSet(sum, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLD)) << ty;
+    EXPECT_TRUE(KernelBitSet(sum, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLDMC)) << ty;
+  }
+  for (ncclDataType_t ty : {ncclFloat32, ncclBfloat16}) {
+    ncclSymkKernelMask avg = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSumPostDiv, ty, 1024);
+    EXPECT_TRUE(KernelBitSet(avg, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLD)) << ty;
+    EXPECT_TRUE(KernelBitSet(avg, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLDMC)) << ty;
+  }
+  ncclSymkKernelMask ag = ncclSymkMask(comm_.get(), ncclFuncAllGather, ncclDevSum, ncclFloat16, 1024);
+  EXPECT_TRUE(KernelBitSet(ag, ncclSymkKernelId_AllGather_RailRing_LsaST));
+}
+
+// With one rank per LSA team the GIN RS kernel posts its input directly and accumulates in AccT, so nothing is
+// narrowed to T and f16/fp8 avg keeps the rail kernel.
+TEST_F(SymKernelMaskTest, GinReduceScatterAvgNarrowTypes_OneRankLsaTeamKeepsRailKernel) {
+  ScopedHook teamLsa(g_ncclTeamLsa, [](ncclComm_t) {
+    ncclTeam_t t{};
+    t.nRanks = 1;  // one GPU per node: four LSA teams of one rank
+    return t;
+  });
+  ScopedHook loadParam(g_loadParam, SymGinKernelsEnable(1));
+  for (ncclDataType_t ty : {ncclFloat16, ncclFloat8e4m3, ncclFloat8e5m2}) {
+    ncclSymkKernelMask avg = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSumPostDiv, ty, 1024);
+    EXPECT_TRUE(KernelBitSet(avg, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLD)) << ty;
+  }
+}
+
 TEST_F(SymKernelMaskTest, NeedGinTrue_HasGinFalse_EverythingCleared) {
   ScopedHook teamLsa(g_ncclTeamLsa, [](ncclComm_t) {
     ncclTeam_t t{};
@@ -577,23 +621,38 @@ TEST_F(SymKernelMaskTest, AllGather_AGKernelSurvives) {
 
 // ---- Hierarchical AllGather: packages found in peerInfo, and the mask gate ----
 
-TEST_F(SymKernelMicrotest, AgHierLimits_UnsetEnvKeepsTheDefaults) {
-  EXPECT_EQ(ncclSymkAgHierMaxBlocksLimit(), ncclSymkAgHierMaxBlocks);
-  EXPECT_EQ(ncclSymkAgHierMaxChunkBytesLimit(), ncclSymkAgHierMaxChunkBytes);
+TEST_F(SymKernelMicrotest, HierLimits_UnsetEnvKeepsEachKernelsCap) {
+  EXPECT_EQ(ncclSymkHierCtas(), 0);
+  EXPECT_EQ(ncclSymkHierChunkBytes(), size_t(0));
+  EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_AllGather_HierLsaST), ncclSymkAgHierMaxBlocks);
+  EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_AllGather_HierLsaTmaST), ncclSymkAgHierTmaMaxBlocks);
+  EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_ReduceScatter_HierLsaLDST), ncclSymkHierMaxBlocks);
+  EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_AllReduce_HierLsaLDST), ncclSymkHierMaxBlocks);
+  EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_AllGather_ST), 0);
+  EXPECT_EQ(ncclSymkHierRows(), ncclSymkHierMaxBlocks);
 }
 
-TEST_F(SymKernelMicrotest, AgHierLimits_EnvOverridesAndClamps) {
-  g_loadParam = ParamOverride({{"SYM_AG_HIER_CTAS", 96}, {"SYM_AG_HIER_CHUNK_BYTES", 64 << 10}});
-  EXPECT_EQ(ncclSymkAgHierMaxBlocksLimit(), 96);
-  EXPECT_EQ(ncclSymkAgHierMaxChunkBytesLimit(), size_t(64 << 10));
+TEST_F(SymKernelMicrotest, HierLimits_EnvOverridesAndClamps) {
+  g_loadParam = ParamOverride({{"SYM_HIER_CTAS", 40}, {"SYM_HIER_CHUNK_BYTES", 64 << 10}});
+  EXPECT_EQ(ncclSymkHierCtas(), 40);
+  EXPECT_EQ(ncclSymkHierChunkBytes(), size_t(64 << 10));
+  EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_AllGather_HierLsaST), 40);
+  EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_AllGather_HierLsaTmaST), 40);
+  EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_AllReduce_HierLsaLDST), 40);
+  EXPECT_EQ(ncclSymkHierRows(), 40);
 
-  g_loadParam = ParamOverride({{"SYM_AG_HIER_CTAS", 10000}, {"SYM_AG_HIER_CHUNK_BYTES", int64_t(1) << 40}});
-  EXPECT_EQ(ncclSymkAgHierMaxBlocksLimit(), MAXCHANNELS);
-  EXPECT_EQ(ncclSymkAgHierMaxChunkBytesLimit(), size_t(1) << 30);
+  // The TDM AllGather never exceeds its own cap.
+  g_loadParam = ParamOverride({{"SYM_HIER_CTAS", 128}});
+  EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_AllGather_HierLsaTmaST), ncclSymkAgHierTmaMaxBlocks);
+  EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_ReduceScatter_HierLsaLDST), 128);
 
-  g_loadParam = ParamOverride({{"SYM_AG_HIER_CTAS", 0}, {"SYM_AG_HIER_CHUNK_BYTES", -1}});
-  EXPECT_EQ(ncclSymkAgHierMaxBlocksLimit(), ncclSymkAgHierMaxBlocks);
-  EXPECT_EQ(ncclSymkAgHierMaxChunkBytesLimit(), ncclSymkAgHierMaxChunkBytes);
+  g_loadParam = ParamOverride({{"SYM_HIER_CTAS", 10000}, {"SYM_HIER_CHUNK_BYTES", int64_t(1) << 40}});
+  EXPECT_EQ(ncclSymkHierCtas(), MAXCHANNELS);
+  EXPECT_EQ(ncclSymkHierChunkBytes(), size_t(1) << 30);
+
+  g_loadParam = ParamOverride({{"SYM_HIER_CTAS", -1}, {"SYM_HIER_CHUNK_BYTES", -1}});
+  EXPECT_EQ(ncclSymkHierCtas(), 0);
+  EXPECT_EQ(ncclSymkHierChunkBytes(), size_t(0));
 }
 
 // A package is a run of consecutive ranks on one physical device, and every package must be the same size.
@@ -647,29 +706,81 @@ TEST_F(SymKernelMaskTest, HierKernels_OnlyOnGfx1250PartitionModeWithTwoOrMorePac
     EXPECT_EQ(KernelBitSet(kmask, ncclSymkKernelId_AllGather_HierLsaTmaST), c.offered && TmaReachableOnThisBuild())
         << c.name;
     EXPECT_TRUE(KernelBitSet(kmask, ncclSymkKernelId_AllGather_ST)) << c.name;
-    // The hierarchical ReduceScatter has the same gate, and is sum only.
+    // The hierarchical ReduceScatter and AllReduce have the same gate, and are sum only.
     ncclSymkKernelMask rsSum = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, kTy, /*nElts=*/1024);
     EXPECT_EQ(KernelBitSet(rsSum, ncclSymkKernelId_ReduceScatter_HierLsaLDST), c.offered) << c.name;
     ncclSymkKernelMask rsAvg = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSumPostDiv, kTy, /*nElts=*/1024);
     EXPECT_FALSE(KernelBitSet(rsAvg, ncclSymkKernelId_ReduceScatter_HierLsaLDST)) << c.name;
+    ncclSymkKernelMask arSum = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024);
+    EXPECT_EQ(KernelBitSet(arSum, ncclSymkKernelId_AllReduce_HierLsaLDST), c.offered) << c.name;
+    ncclSymkKernelMask arAvg = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSumPostDiv, kTy, /*nElts=*/1024);
+    EXPECT_FALSE(KernelBitSet(arAvg, ncclSymkKernelId_AllReduce_HierLsaLDST)) << c.name;
   }
 }
 
 // Blocks step up at 16 and 64 MiB of bus bytes. The chunk drops to the small one below 512 KiB per block, and never
 // exceeds what the slots were sized for.
-TEST_F(SymKernelMicrotest, RsHierLaunch_BlocksAndChunkSize) {
-  EXPECT_EQ(ncclSymkRsHierLaunchBlocks(4, (size_t(4) << 20) - 1), 64);
-  EXPECT_EQ(ncclSymkRsHierLaunchBlocks(4, size_t(4) << 20), 80);
-  EXPECT_EQ(ncclSymkRsHierLaunchBlocks(4, (size_t(16) << 20) - 1), 80);
-  EXPECT_EQ(ncclSymkRsHierLaunchBlocks(4, size_t(16) << 20), ncclSymkRsHierMaxBlocks);
+TEST_F(SymKernelMicrotest, HierLaunch_BlocksAndChunkSize) {
+  comm_->nRanks = 4;
+  auto rsTuning = [&](size_t nBytes, int nBlocks) {
+    struct ncclSymkHierTuning tuned;
+    EXPECT_TRUE(ncclSymkHierLaunchTuning(comm_.get(), ncclSymkKernelId_ReduceScatter_HierLsaLDST, nBytes, nBlocks,
+                                         &tuned));
+    return tuned;
+  };
+  EXPECT_EQ(rsTuning((size_t(4) << 20) - 1, 1).blocks, 64);
+  EXPECT_EQ(rsTuning(size_t(4) << 20, 1).blocks, 80);
+  EXPECT_EQ(rsTuning((size_t(16) << 20) - 1, 1).blocks, 80);
+  EXPECT_EQ(rsTuning(size_t(16) << 20, 1).blocks, ncclSymkHierMaxBlocks);
 
-  comm_->symkState.kcomm.rsHierChunkSize = ncclSymkRsHierMaxChunkBytes;
-  EXPECT_EQ(ncclSymkRsHierLaunchChunkSize(comm_.get(), ncclSymkRsHierChunkSwitchBlockBytes - 1),
-            ncclSymkRsHierMinChunkBytes);
-  EXPECT_EQ(ncclSymkRsHierLaunchChunkSize(comm_.get(), ncclSymkRsHierChunkSwitchBlockBytes),
-            ncclSymkRsHierMaxChunkBytes);
-  comm_->symkState.kcomm.rsHierChunkSize = 16 << 10;  // slots shrunk to fit many packages
-  EXPECT_EQ(ncclSymkRsHierLaunchChunkSize(comm_.get(), 0), 16u << 10);
+  // The chunk follows the bytes each block handles, which is nBytes with one block.
+  comm_->symkState.kcomm.hierChunkSize = ncclSymkHierMaxChunkBytes;
+  EXPECT_EQ(rsTuning(ncclSymkHierChunkSwitchBlockBytes - 1, 1).chunkBytes, ncclSymkHierMinChunkBytes);
+  EXPECT_EQ(rsTuning(ncclSymkHierChunkSwitchBlockBytes, 1).chunkBytes, ncclSymkHierMaxChunkBytes);
+  comm_->symkState.kcomm.hierChunkSize = 16 << 10;  // slots shrunk to fit many packages
+  EXPECT_EQ(rsTuning(0, 1).chunkBytes, 16u << 10);
+
+  comm_->symkState.kcomm.hierChunkSize = ncclSymkHierMaxChunkBytes;
+  g_loadParam = ParamOverride({{"SYM_HIER_CHUNK_BYTES", (32 << 10) + 100}});
+  EXPECT_EQ(rsTuning(ncclSymkHierChunkSwitchBlockBytes, 1).chunkBytes, 32u << 10);
+  g_loadParam = ParamOverride({{"SYM_HIER_CHUNK_BYTES", 100}});
+  EXPECT_EQ(rsTuning(0, 1).chunkBytes, ncclSymkHierSlotsAlign);
+  g_loadParam = ParamOverride({{"SYM_HIER_CHUNK_BYTES", int64_t(1) << 30}});
+  EXPECT_EQ(rsTuning(0, 1).chunkBytes, ncclSymkHierMaxChunkBytes);
+}
+
+// Every setting switches above 64 MiB. The chunk, overridden or not, never exceeds what the slots were sized for.
+TEST_F(SymKernelMicrotest, HierLaunch_AllReduceSettings) {
+  SetTdmCapableArch(comm_.get());
+  comm_->hasMloPart = true;
+  comm_->symkState.kcomm.hierChunkSize = ncclSymkHierMaxChunkBytes;
+  struct ncclSymkHierTuning t;
+  auto arTuning = [&](size_t nBytes) {
+    return ncclSymkHierLaunchTuning(comm_.get(), ncclSymkKernelId_AllReduce_HierLsaLDST, nBytes, /*nBlocks=*/1, &t);
+  };
+  ASSERT_TRUE(arTuning(size_t(64) << 20));
+  EXPECT_EQ(t.blocks, 64);
+  EXPECT_EQ(t.threads, 256);
+  EXPECT_FALSE(t.pipeline);
+  EXPECT_EQ(t.chunkBytes, 128u << 10);
+  ASSERT_TRUE(arTuning((size_t(64) << 20) + 1));
+  EXPECT_EQ(t.blocks, 88);
+  EXPECT_EQ(t.threads, 512);
+  EXPECT_TRUE(t.pipeline);
+  EXPECT_EQ(t.chunkBytes, 32u << 10);
+
+  g_loadParam = ParamOverride({{"SYM_HIER_CHUNK_BYTES", (64 << 10) + 100}, {"SYM_HIER_PIPELINE", 1}});
+  ASSERT_TRUE(arTuning(1 << 20));
+  EXPECT_EQ(t.chunkBytes, 64u << 10);
+  EXPECT_TRUE(t.pipeline);
+  g_loadParam = ParamOverride({{"SYM_HIER_CHUNK_BYTES", int64_t(1) << 30}, {"SYM_HIER_PIPELINE", 0}});
+  ASSERT_TRUE(arTuning(size_t(1) << 30));
+  EXPECT_EQ(t.chunkBytes, ncclSymkHierMaxChunkBytes);
+  EXPECT_FALSE(t.pipeline);
+  EXPECT_EQ(t.threads, 512);
+
+  comm_->hasMloPart = false;
+  EXPECT_FALSE(arTuning(1 << 20));
 }
 
 // The mask drops the hierarchical kernels across LSA teams, so the groups that open their window must be 0 too.
@@ -697,6 +808,31 @@ TEST_F(SymKernelMaskTest, GenkOnlyCollectives_GenkDisabled_EntireMaskZeroed) {
   EXPECT_EQ(ncclParamSymGenkEnable(), 0);
   EXPECT_EQ(ncclSymkMask(comm_.get(), ncclFuncBroadcast, ncclDevSum, kTy, /*nElts=*/1024), 0u);
   EXPECT_EQ(ncclSymkMask(comm_.get(), ncclFuncReduce, ncclDevSum, kTy, /*nElts=*/1024), 0u);
+}
+
+// RCCL never defines SYM_GENK (NCCL_BUILD_SYM_GENK, v2.32.6), so NCCL_SYM_GENK_ENABLE=1 is only a request: the
+// stub reports 0, which keeps the tuner's legacy-kernel re-check (tuning.cc) running for users who set it.
+TEST_F(SymKernelMicrotest, SymGenkEnable_RequestedWithoutSymGenkBuild_ReportsDisabled) {
+  ScopedHook loadParam(g_loadParam, ParamOverride({{"SYM_GENK_ENABLE", 1}}));
+  EXPECT_EQ(ncclParamSymGenkEnable(), 0);
+}
+
+// The one-time warning is spent by whichever test reads the param first, so check it in a re-executed child.
+TEST_F(SymKernelMicrotest, SymGenkEnable_RequestedWithoutSymGenkBuild_WarnsOnce) {
+  ScopedHook loadParam(g_loadParam, ParamOverride({{"SYM_GENK_ENABLE", 1}}));
+  const std::string style = ::testing::GTEST_FLAG(death_test_style);
+  ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
+  EXPECT_EXIT(
+      {
+        int attn = 0;
+        g_ncclDebugLog = [&attn](ncclDebugLogLevel level, unsigned long, const char*, int, const char* msg) {
+          if (level == NCCL_LOG_ATTN && std::strstr(msg, "NCCL_SYM_GENK_ENABLE is set") != nullptr) attn++;
+        };
+        bool const disabled = ncclParamSymGenkEnable() == 0 && ncclParamSymGenkEnable() == 0;
+        _exit(disabled && attn == 1 ? 42 : 1);
+      },
+      ::testing::ExitedWithCode(42), "");
+  ::testing::GTEST_FLAG(death_test_style) = style;
 }
 
 // The direct-NVLink (xGMI) gate moved from ncclSymkAvailable into the mask in v2.32.6; only Genk may survive it.
@@ -923,6 +1059,44 @@ TEST_F(SymKernelMicrotest, SymkInitOnce_OtherInvalidUsagePropagatesWithoutRetry)
   EXPECT_EQ(ncclSymkInitOnce(comm_.get()), ncclInvalidUsage);
   EXPECT_EQ(calls, 1);
   EXPECT_FALSE(comm_->symkState.initialized);
+}
+
+// The hierarchical slots and flags hold a row for every block a launch may use, so NCCL_SYM_HIER_CTAS above the
+// default makes both larger.
+TEST_F(SymKernelMicrotest, SymkInitOnce_HierBuffersCoverEveryRow) {
+  constexpr int kPackages = 2;
+  SetTdmCapableArch(comm_.get());
+  comm_->hasMloPart = true;
+  comm_->nRanks = 4;
+  std::vector<ncclPeerInfo> peers(comm_->nRanks);
+  for (int r = 0; r < comm_->nRanks; ++r) {
+    peers[r].hostHash = 1;
+    peers[r].busId = (int64_t(r / 2 + 1) << 8) | int64_t(r % 16);  // two ranks per physical device
+  }
+  comm_->peerInfo = peers.data();
+  ScopedHook lsaHook(g_ncclTeamLsa, [](ncclComm_t) -> ncclTeam_t { return {4, 0, 1}; });
+
+  size_t slotsBytes = 0, flagsBytes = 0;
+  g_devrCommCreateInternal = [&](struct ncclComm* comm, struct ncclDevCommRequirements* reqs, struct ncclDevComm*,
+                                 bool, uint32_t) -> ncclResult_t {
+    for (auto* p = reqs->resourceRequirementsList; p != nullptr; p = p->next) {
+      if (p->outBufferHandle == &comm->symkState.kcomm.hierSlotsBuf) slotsBytes = p->bufferSize;
+      if (p->outBufferHandle == &comm->symkState.kcomm.hierFlagsBuf) flagsBytes = p->bufferSize;
+    }
+    return ncclSuccess;
+  };
+
+  for (int rows : {ncclSymkHierMaxBlocks, 128}) {
+    ScopedHook loadParam(g_loadParam, ParamOverride({{"SYM_HIER_CTAS", rows == ncclSymkHierMaxBlocks ? 0 : rows}}));
+    comm_->symkState.initialized = false;
+    slotsBytes = flagsBytes = 0;
+    ASSERT_EQ(ncclSymkInitOnce(comm_.get()), ncclSuccess);
+    ASSERT_EQ(ncclSymkHierGroups(comm_.get()), kPackages);
+    EXPECT_EQ(flagsBytes, size_t(rows) * ncclSymkHierFlagsPerBlock(kPackages) * sizeof(uint64_t)) << rows << " rows";
+    EXPECT_EQ(slotsBytes, size_t(rows) * 2 * (kPackages - 1) * comm_->symkState.kcomm.hierChunkSize)
+        << rows << " rows";
+  }
+  comm_->peerInfo = nullptr;
 }
 
 }  // namespace
