@@ -139,8 +139,8 @@ public:
                                OnSatisfied &&onSatisfied) {
     return events_.satisfyWaitCounter(eventId, waitCounter, std::forward<OnSatisfied>(onSatisfied));
   }
-  bool appendCounterOnly(EventId id, amdgpu::MemoryCounterObligation issue,
-                         EventRegistry::RoutedChanges *changes) {
+  std::optional<uint8_t> appendCounterOnly(EventId id, amdgpu::MemoryCounterObligation issue,
+                                           EventRegistry::RoutedChanges *changes) {
     return events_.appendCounterOnly(id, issue, changes);
   }
 
@@ -211,9 +211,6 @@ public:
     return amdgpu::whole_element_bytes_in_range(address, bytes, elementBytes, ldsSizeBytes_);
   }
 
-  void restoreRoutedChanges(const EventRegistry::RoutedChanges &changes) {
-    events_.restoreRoutedChanges(changes);
-  }
   template <typename OnRestored>
   void restoreRoutedChanges(const EventRegistry::RoutedChanges &changes, OnRestored &&onRestored) {
     events_.restoreRoutedChanges(changes, std::forward<OnRestored>(onRestored));

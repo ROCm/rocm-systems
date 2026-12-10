@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <ranges>
 #include <span>
 #include <utility>
 #include <vector>
@@ -40,16 +41,10 @@ void appendLdsInterval(IntervalSet &intervals, uint32_t address, int bytes,
 WaveRaceState::WaveRaceState(WaveId waveId, RaceDetector *detector, CounterCapacities capacities)
     : counterCapacities(capacities), waveId(waveId), detector(detector) {}
 
-void WaveRaceState::addPendingObligation(amdgpu::MemoryCounterObligation obligation, int extra) {
+void WaveRaceState::adjustPendingTokens(amdgpu::MemoryCounterObligation obligation, int delta) {
   const auto c = static_cast<size_t>(obligation.wait_counter_type());
   const auto cls = static_cast<size_t>(obligation.completion_class());
-  pendingTokens_[c][cls] += static_cast<int>(obligation.counter_increment()) + extra;
-}
-
-void WaveRaceState::subPendingObligation(amdgpu::MemoryCounterObligation obligation, int extra) {
-  const auto c = static_cast<size_t>(obligation.wait_counter_type());
-  const auto cls = static_cast<size_t>(obligation.completion_class());
-  pendingTokens_[c][cls] -= static_cast<int>(obligation.counter_increment()) + extra;
+  pendingTokens_[c][cls] += delta;
   assert(pendingTokens_[c][cls] >= 0);
 }
 
@@ -92,18 +87,15 @@ void WaveRaceState::cancelRoutedIssue(const Instruction &inst) {
   if (routedInstruction != &inst) {
     return;
   }
-  detector->restoreRoutedChanges(
-      routedChanges, [&](amdgpu::MemoryCounterObligation obligation, int delta) {
-        const auto c = static_cast<size_t>(obligation.wait_counter_type());
-        const auto cls = static_cast<size_t>(obligation.completion_class());
-        pendingTokens_[c][cls] -= delta;
-        assert(pendingTokens_[c][cls] >= 0);
-      });
+  detector->restoreRoutedChanges(routedChanges,
+                                 [&](amdgpu::MemoryCounterObligation obligation, int delta) {
+                                   adjustPendingTokens(obligation, -delta);
+                                 });
   while (!waveMemoryEvents.empty() && waveMemoryEvents.back().value >= firstRoutedEvent) {
     const EventId event = waveMemoryEvents.back();
     detector->events().forEachUnsatisfiedObligation(
         event, [&](amdgpu::MemoryCounterObligation obligation, uint8_t following) {
-          subPendingObligation(obligation, following);
+          adjustPendingTokens(obligation, -(obligation.counter_increment() + following));
         });
     detector->retireEvent(event);
     waveMemoryEvents.pop_back();
@@ -147,11 +139,9 @@ EventId WaveRaceState::registerEventWithIntervals(
         continue;
       }
       for (auto eventId : waveMemoryEvents | std::views::reverse) {
-        if (detector->appendCounterOnly(eventId, obligation,
-                                        routedInstruction ? &routedChanges : nullptr)) {
-          const auto c = static_cast<size_t>(obligation.wait_counter_type());
-          const auto cls = static_cast<size_t>(obligation.completion_class());
-          pendingTokens_[c][cls] += obligation.counter_increment();
+        if (const auto added = detector->appendCounterOnly(
+                eventId, obligation, routedInstruction ? &routedChanges : nullptr)) {
+          adjustPendingTokens(obligation, *added);
           break;
         }
       }
@@ -161,7 +151,7 @@ EventId WaveRaceState::registerEventWithIntervals(
   auto eventId = detector->allocateEventId(waveId, instruction, type, std::move(ldsIntervals),
                                            counterObligations, memoryOrder, ldsAccess);
   for (const auto obligation : counterObligations) {
-    addPendingObligation(obligation);
+    adjustPendingTokens(obligation, obligation.counter_increment());
   }
   waveMemoryEvents.push_back(eventId);
   return eventId;
@@ -329,7 +319,7 @@ void WaveRaceState::satisfyOldestCounterObligations(int count, amdgpu::WaitCount
       satisfied += events.pendingCounterIncrement(eventId, waitCounter);
       eventComplete = detector->satisfyEventWaitCounter(
           eventId, waitCounter, [&](amdgpu::MemoryCounterObligation obligation, uint8_t following) {
-            subPendingObligation(obligation, following);
+            adjustPendingTokens(obligation, -(obligation.counter_increment() + following));
           });
       if (eventComplete) {
         detector->markEventWaveComplete(eventId);
@@ -380,8 +370,7 @@ void WaveRaceState::applyCounterConstraint(amdgpu::WaitCounterType type, int max
   constexpr std::array orders{MemoryOrderClass::VMEM,        MemoryOrderClass::LDS,
                               MemoryOrderClass::GDS,         MemoryOrderClass::ASYNC_LOAD,
                               MemoryOrderClass::ASYNC_STORE, MemoryOrderClass::TENSOR};
-  for (size_t index = 0; index < orders.size(); ++index) {
-    const MemoryOrderClass order = orders[index];
+  for (const MemoryOrderClass order : orders) {
     const int need = pendingClassForCounter(type, order) - maximumRemaining;
     if (need <= 0) {
       continue;

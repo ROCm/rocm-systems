@@ -77,14 +77,6 @@ public:
   };
   using RoutedChanges = std::vector<Distance>;
 
-  void restoreRoutedChanges(const RoutedChanges &changes) {
-    for (const auto &change : changes | std::views::reverse) {
-      if (contains(change.id) && status(change.id) == EventStatus::ACTIVE) {
-        get(change.id).followingUnits[change.slot] = change.previous;
-      }
-    }
-  }
-
   template <typename OnRestored>
   void restoreRoutedChanges(const RoutedChanges &changes, OnRestored &&onRestored) {
     for (const auto &change : changes | std::views::reverse) {
@@ -198,10 +190,11 @@ public:
     }
     return std::nullopt;
   }
-  // No identity is needed for a younger issue that accesses no LDS
-  // bytes. Its distance still establishes when a partial wait covers this event.
-  bool appendCounterOnly(EventId id, amdgpu::MemoryCounterObligation issue,
-                         RoutedChanges *changes = nullptr) {
+  /// Fold a younger issue that has no LDS bytes into its older FIFO event.
+  /// Return the increase in the stored distance (zero at saturation), or
+  /// nullopt when this event has no matching pending obligation.
+  std::optional<uint8_t> appendCounterOnly(EventId id, amdgpu::MemoryCounterObligation issue,
+                                           RoutedChanges *changes = nullptr) {
     auto &event = get(id);
     for (uint8_t i = 0; i < event.numCounterObligations; ++i) {
       const auto prior = event.counterObligations[i];
@@ -209,15 +202,16 @@ public:
           prior.wait_counter_type() == issue.wait_counter_type() &&
           prior.completion_class() == issue.completion_class()) {
         auto &distance = event.followingUnits[i];
-        if (changes) {
-          changes->push_back({id, i, distance});
-        }
+        const uint8_t previous = distance;
         distance = static_cast<uint8_t>(std::min<int>(std::numeric_limits<uint8_t>::max(),
-                                                      distance + issue.counter_increment()));
-        return true;
+                                                      previous + issue.counter_increment()));
+        if (changes && distance != previous) {
+          changes->push_back({id, i, previous});
+        }
+        return static_cast<uint8_t>(distance - previous);
       }
     }
-    return false;
+    return std::nullopt;
   }
   int pendingCounterIncrement(EventId id, amdgpu::WaitCounterType waitType) const {
     const auto &event = get(id);
