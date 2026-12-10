@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from amdisa.codegen.execute import ExecuteContext
-from amdisa.isa_profile import Rdna1Profile, Rdna2Profile
+from amdisa.isa_profile import Cdna4Profile, CdnaProfile, Rdna1Profile, Rdna2Profile
 from amdisa.codegen.execute.rj_arith_float import (
     FMA_F32,
     CDNA_MATH_F16,
@@ -174,13 +174,14 @@ def context(
     enc_name='',
     opsel_exprs=('', ''),
     op_sel_hi_2_expr='',
+    profile=None,
 ):
     return ExecuteContext(
         inst=SimpleNamespace(name=name),
         sem=None,
         dst_ops=dst,
         src_ops=src,
-        profile=None,
+        profile=profile,
         enc_name=enc_name,
         is_vop3=is_vop3,
         has_abs=is_vop3,
@@ -3765,9 +3766,35 @@ def test_cdna_half_math_binding(arch, name, vop3):
 @pytest.mark.parametrize('name', ['V_EXP_LEGACY_F32', 'V_LOG_LEGACY_F32'])
 @pytest.mark.parametrize('vop3', [False, True])
 def test_cdna_legacy_math_keeps_sdwa_policy(arch, name, vop3):
-    body = gen_float_unary32(context(arch, name, ['dst'], ['src'], is_vop3=vop3))
-    assert_routes_to(body, f'rj_arith_{name.lower()}', '_gfx942')
+    profile = Cdna4Profile() if arch == 'cdna4' else CdnaProfile()
+    body = gen_float_unary32(
+        context(arch, name, ['dst'], ['src'], is_vop3=vop3, profile=profile)
+    )
+    suffix = '_gfx950' if arch == 'cdna4' else '_gfx942'
+    assert_routes_to(body, f'rj_arith_{name.lower()}', suffix)
     assert ('execute_cdna_float_unary' in body) == (not vop3)
+    assert ('amdgpu::dpp::ROW_SHARE_BASE' in body) == (arch == 'cdna4' and not vop3)
+    assert bool(getattr(body, 'dpp_prefix', '')) == (not vop3)
+    if not vop3:
+        assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in body.dpp_prefix
+        assert ('dpp_selects_inactive_source' in body.dpp_prefix) == (
+            not profile.dpp_bound_ctrl_applies_to_inactive_sources
+        )
+        if arch == 'cdna3':
+            no_bc = SimpleNamespace(dpp_bound_ctrl_applies_to_inactive_sources=False)
+            with_bc = SimpleNamespace(dpp_bound_ctrl_applies_to_inactive_sources=True)
+            assert (
+                'dpp_selects_inactive_source'
+                in gen_float_unary32(
+                    context(arch, name, ['dst'], ['src'], profile=no_bc)
+                ).dpp_prefix
+            )
+            assert (
+                'dpp_selects_inactive_source'
+                not in gen_float_unary32(
+                    context(arch, name, ['dst'], ['src'], profile=with_bc)
+                ).dpp_prefix
+            )
     assert (
         gen_float_unary32(context('cdna5', name, ['dst'], ['src'], is_vop3=vop3))
         is None
@@ -4949,7 +4976,7 @@ def test_older_trig_preop_reuses_legacy_table_alongside_ldexp(arch):
 def test_older_legacy_exp_log_reuses_the_ordinary_math_model(arch, name, vop3):
     body = gen_float_unary32(context(arch, name, ['dst'], ['src'], is_vop3=vop3))
     for wave in (32, 64):
-        assert f'rj_arith_{name.lower()}_w{wave}_gfx942,' in body
+        assert f'rj_arith_{name.lower()}_w{wave}_gfx908,' in body
     assert ('execute_cdna_float_unary(' in body) == (not vop3)
 
 

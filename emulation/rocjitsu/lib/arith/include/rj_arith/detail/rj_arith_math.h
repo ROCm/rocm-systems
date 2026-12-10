@@ -14,7 +14,28 @@
 extern "C" {
 #endif
 
-// gfx942/gfx950 legacy EXP/LOG encodings share the ordinary CDNA EXP/LOG contracts.
+// Older CDNA1/CDNA2 (gfx908/gfx90a) legacy EXP/LOG encodings retain the inherited loose-only
+// ordinary CDNA EXP/LOG model pending dedicated captures.
+int rj_arith_v_exp_legacy_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts);
+int rj_arith_v_exp_legacy_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts);
+int rj_arith_v_log_legacy_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts);
+int rj_arith_v_log_legacy_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts);
+
+// CDNA3 (gfx942) and CDNA4 (gfx950) retired the graphics legacy EXP/LOG SFU polynomial (verified
+// across MI300X and MI350X captures): finite and +-Inf inputs return signed zero; NaNs quiet when
+// RJ_ARITH_FP_IEEE_MODE is set (or clamp to +0.0 under CLAMP with DX10_CLAMP enabled); active OMOD
+// (!RJ_ARITH_FP_IEEE_MODE) or CLAMP clears -0.0 to +0.0; and bit_exact_strict_with_fp_status
+// accumulates INVALID (0x01) on sNaN when RJ_ARITH_FP_DX10_CLAMP_OFF is set and neither CLAMP nor
+// active OMOD applies (synthetic DPP returns UNSUPPORTED_FP_STATUS in mode 3, and _gfx950 rejects
+// uncaptured DPP16 row_newbcast controls 0x150..0x15f with UNSUPPORTED_SEMANTICS in mode 2).
 int rj_arith_v_exp_legacy_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, uint32_t *trapsts);
@@ -25,6 +46,18 @@ int rj_arith_v_log_legacy_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, uint32_t *trapsts);
 int rj_arith_v_log_legacy_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts);
+int rj_arith_v_exp_legacy_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts);
+int rj_arith_v_exp_legacy_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts);
+int rj_arith_v_log_legacy_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts);
+int rj_arith_v_log_legacy_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, uint32_t *trapsts);
 

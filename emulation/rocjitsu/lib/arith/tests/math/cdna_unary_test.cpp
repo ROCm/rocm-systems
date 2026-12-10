@@ -193,13 +193,12 @@ TEST(CdnaMath, Cos) {
   check_inherited<32>(rj_arith_v_cos_f32_w32_gfx1250, rj_arith_v_cos_f32_w32_gfx12);
 }
 
-// Legacy spelling preserves the ordinary numeric and API policy.
+// Older CDNA1/CDNA2 legacy spelling preserves the ordinary inherited numeric and API policy.
 TEST(CdnaMath, LegacyExp) {
-  check_inherited<32>(rj_arith_v_exp_legacy_f32_w32_gfx942, rj_arith_v_exp_f32_w32_gfx942);
-  check_inherited<64>(rj_arith_v_exp_legacy_f32_w64_gfx942, rj_arith_v_exp_f32_w64_gfx942);
+  check_inherited<32>(rj_arith_v_exp_legacy_f32_w32_gfx908, rj_arith_v_exp_f32_w32_gfx942);
+  check_inherited<64>(rj_arith_v_exp_legacy_f32_w64_gfx908, rj_arith_v_exp_f32_w64_gfx942);
 }
 
-// Legacy spelling preserves the ordinary numeric and API policy.
 // gfx1250 must not inherit RDNA4 SFU causes (#15150 section 8). Each input below makes the
 // RDNA4 _gfx12 sibling raise INVALID; only lane 0 is active. Explicit mode 3 must fail before
 // writing D or the status word.
@@ -282,8 +281,8 @@ TEST(CdnaMath, Gfx1250SfuRefusesMode3) {
 }
 
 TEST(CdnaMath, LegacyLog) {
-  check_inherited<32>(rj_arith_v_log_legacy_f32_w32_gfx942, rj_arith_v_log_f32_w32_gfx942);
-  check_inherited<64>(rj_arith_v_log_legacy_f32_w64_gfx942, rj_arith_v_log_f32_w64_gfx942);
+  check_inherited<32>(rj_arith_v_log_legacy_f32_w32_gfx908, rj_arith_v_log_f32_w32_gfx942);
+  check_inherited<64>(rj_arith_v_log_legacy_f32_w64_gfx908, rj_arith_v_log_f32_w64_gfx942);
 }
 
 namespace {
@@ -415,8 +414,8 @@ TEST(CdnaUnary, SdwaOutput) {
       {rj_arith_v_log_f32_w32_gfx942, rj_arith_v_log_f32_w64_gfx942, 0x40800000U, 0x40800000U},
       {rj_arith_v_sin_f32_w32_gfx942, rj_arith_v_sin_f32_w64_gfx942, 0x80000000U, 0x80000000U},
       {rj_arith_v_cos_f32_w32_gfx942, rj_arith_v_cos_f32_w64_gfx942, 0, 0x40000000U},
-      {rj_arith_v_exp_legacy_f32_w32_gfx942, rj_arith_v_exp_legacy_f32_w64_gfx942, 0, 0x40000000U},
-      {rj_arith_v_log_legacy_f32_w32_gfx942, rj_arith_v_log_legacy_f32_w64_gfx942, 0x40800000U,
+      {rj_arith_v_exp_legacy_f32_w32_gfx908, rj_arith_v_exp_legacy_f32_w64_gfx908, 0, 0x40000000U},
+      {rj_arith_v_log_legacy_f32_w32_gfx908, rj_arith_v_log_legacy_f32_w64_gfx908, 0x40800000U,
        0x40800000U},
   };
   for (const Case &sample : cases) {
@@ -595,4 +594,180 @@ TEST(HalfUnaryLoose, RoundingAndIntermediateOverflow) {
       }
     }
   }
+}
+
+namespace {
+template <int Lanes, bool Gfx950, typename Call> void check_cdna_retired_legacy_sfu(Call call) {
+  using namespace rocjitsu::arith::test;
+  using Mask = WaveMask<Lanes>;
+  const uint32_t vectors[] = {0x00000000U, 0x80000000U, 0x00000001U, 0x80000001U, 0x3f800000U,
+                              0xbf800000U, 0x7f7fffffU, 0xff7fffffU, 0x7f800000U, 0xff800000U,
+                              0x7f800001U, 0xff800001U, 0x7fc00005U, 0xffc00005U};
+  for (uint64_t cpu : supported_cpu_levels()) {
+    // Explicit mode-3 witness with output flushing, IEEE, DX10_CLAMP and CLAMP all off, plus
+    // RJ_ARITH_ALU_OMOD_2: OMOD stays active without output flushing (unlike SIN/COS), turning
+    // -1 into +0 and suppressing INVALID on sNaN.
+    {
+      Registers<2, Lanes> omod_r;
+      omod_r.v[0][0] = 0xbf800000U;
+      omod_r.v[0][1] = 0x7f800001U;
+      omod_r.v[1][0] = 0xdeadbeefU;
+      omod_r.v[1][1] = 0xdeadbeefU;
+      uint32_t status = 0x20U;
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                         RJ_ARITH_FP_DX10_CLAMP_OFF,
+                     Mask(3), RJ_ARITH_ALU_OMOD_2, omod_r.v + 1, omod_r.v, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(omod_r.v[1][0], 0x00000000U);
+      EXPECT_EQ(omod_r.v[1][1], 0x7f800001U);
+      EXPECT_EQ(status, 0x20U);
+    }
+    if constexpr (Lanes == 64) {
+      // Wave64 identity DPP16 (0xe4) in mode 2 with row mask 0x8 (upper half row 3 only) and
+      // lanes 0 and 48 active: only lane 48 must receive -0.0f.
+      Registers<2, Lanes> w64_dpp;
+      for (int lane = 0; lane < Lanes; ++lane) {
+        w64_dpp.v[0][lane] = 0x3f800000U;
+        w64_dpp.v[1][lane] = 0xdeadbeefU;
+      }
+      w64_dpp.v[0][0] = 0xbf800000U;
+      w64_dpp.v[0][48] = 0xbf800000U;
+      const uint64_t row3_only = RJ_ARITH_DPP16 | (uint64_t(0xe4) << RJ_ARITH_DPP_CTRL_SHIFT) |
+                                 (uint64_t(0x8) << RJ_ARITH_DPP_ROW_SHIFT) | RJ_ARITH_DPP_BANK_MASK;
+      uint32_t status = 0x10U;
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, Mask(1) | (Mask(1) << 48),
+                     row3_only, w64_dpp.v + 1, w64_dpp.v, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(w64_dpp.v[1][0], 0xdeadbeefU);
+      EXPECT_EQ(w64_dpp.v[1][48], 0x80000000U);
+      EXPECT_EQ(status, 0x10U);
+    }
+    if constexpr (Gfx950) {
+      // Uncaptured gfx950 DPP16 row_newbcast (0x150..0x15f) returns UNSUPPORTED_SEMANTICS in mode 2
+      // before modifying outputs.
+      for (uint32_t ctrl = 0x150U; ctrl <= 0x15fU; ++ctrl) {
+        Registers<2, Lanes> rs;
+        rs.v[0][0] = 0xbf800000U;
+        rs.v[1][0] = 0xdeadbeefU;
+        rs.v[1][1] = 0xdeadbeefU;
+        const uint64_t rs_mode = RJ_ARITH_DPP16 | RJ_ARITH_DPP_BOUND_CTRL |
+                                 (uint64_t(ctrl) << RJ_ARITH_DPP_CTRL_SHIFT) |
+                                 RJ_ARITH_DPP_ROW_MASK | RJ_ARITH_DPP_BANK_MASK;
+        uint32_t status = 0x10U;
+        EXPECT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, Mask(2), rs_mode, rs.v + 1, rs.v,
+                       &status),
+                  RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+        EXPECT_EQ(rs.v[1][0], 0xdeadbeefU);
+        EXPECT_EQ(rs.v[1][1], 0xdeadbeefU);
+        EXPECT_EQ(status, 0x10U);
+      }
+    }
+    {
+      // Mode 3 with the only sNaN outside EXEC must leave TRAPSTS and inactive outputs untouched.
+      Registers<2, Lanes> inactive_snan;
+      for (int lane = 0; lane < Lanes; ++lane) {
+        inactive_snan.v[0][lane] = 0x3f800000U;
+        inactive_snan.v[1][lane] = 0xdeadbeefU;
+      }
+      inactive_snan.v[0][1] = 0x7f800001U;
+      uint32_t status = 0x20U;
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                         RJ_ARITH_FP_DX10_CLAMP_OFF,
+                     Mask(1), 0, inactive_snan.v + 1, inactive_snan.v, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(inactive_snan.v[1][0], 0x00000000U);
+      EXPECT_EQ(inactive_snan.v[1][1], 0xdeadbeefU);
+      EXPECT_EQ(status, 0x20U);
+    }
+    for (uint64_t semantics : semantics_modes()) {
+      const bool report = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      for (bool ieee : {false, true}) {
+        for (bool dx10_off : {false, true}) {
+          for (bool flush_out : {false, true}) {
+            for (uint64_t mode :
+                 {uint64_t(0), uint64_t(RJ_ARITH_ALU_ABS_A), uint64_t(RJ_ARITH_ALU_NEG_A),
+                  uint64_t(RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A), uint64_t(RJ_ARITH_ALU_CLAMP),
+                  uint64_t(RJ_ARITH_ALU_OMOD_2),
+                  uint64_t(RJ_ARITH_ALU_SDWA | RJ_ARITH_ALU_OMOD_HALF)}) {
+              for (int alias : {0, 1}) {
+                Registers<2, Lanes> r;
+                for (int lane = 0; lane < Lanes; ++lane) {
+                  r.v[0][lane] = vectors[lane % std::size(vectors)];
+                  r.v[1][lane] = 0xdeadbeefU;
+                }
+                const Mask exec = ~Mask(0) ^ Mask(2); // Lane 1 inactive (holds -0.0 or distractor).
+                r.v[0][1] = 0x7f800001U;              // Inactive sNaN must not raise INVALID.
+                const uint64_t flags = cpu | semantics | (ieee ? RJ_ARITH_FP_IEEE_MODE : 0) |
+                                       (dx10_off ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0) |
+                                       (flush_out ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0);
+                uint32_t status = 0x20U;
+                uint32_t *dst = r.v[alias];
+                ASSERT_EQ(call(flags, exec, mode, &dst, r.v, &status), RJ_ARITH_SUCCESS);
+
+                const bool clamp = (mode & RJ_ARITH_ALU_CLAMP) != 0;
+                const bool omod_active = !ieee && ((mode & RJ_ARITH_ALU_OMOD_MASK) != 0);
+                uint32_t want_exc = 0U;
+                for (int lane = 0; lane < Lanes; ++lane) {
+                  if (!((exec >> lane) & 1U)) {
+                    EXPECT_EQ(dst[lane], alias == 0 ? 0x7f800001U : 0xdeadbeefU);
+                    continue;
+                  }
+                  uint32_t x = vectors[lane % std::size(vectors)];
+                  if (mode & RJ_ARITH_ALU_ABS_A) {
+                    x &= 0x7fffffffU;
+                  }
+                  if (mode & RJ_ARITH_ALU_NEG_A) {
+                    x ^= 0x80000000U;
+                  }
+                  const uint32_t mag = x & 0x7fffffffU;
+                  const bool is_nan = mag > 0x7f800000U;
+                  const bool is_snan = is_nan && !(x & 0x00400000U);
+                  if (report && dx10_off && !clamp && !omod_active && is_snan) {
+                    want_exc |= RJ_ARITH_EXCEPTION_INVALID;
+                  }
+                  const uint32_t want = is_nan ? ((clamp && !dx10_off) ? 0U
+                                                  : ieee               ? (x | 0x00400000U)
+                                                                       : x)
+                                               : ((clamp || omod_active) ? 0U : (x & 0x80000000U));
+                  EXPECT_EQ(dst[lane], want) << "lane=" << lane << " mode=" << mode;
+                }
+                EXPECT_EQ(status, 0x20U | want_exc);
+              }
+            }
+          }
+        }
+      }
+      // DPP16 quad_perm swap (0xb1) succeeds in modes 0..2 and returns UNSUPPORTED_FP_STATUS in 3.
+      Registers<2, Lanes> dpp_r;
+      for (int lane = 0; lane < Lanes; ++lane) {
+        dpp_r.v[0][lane] = (lane & 1) ? 0xbf800000U : 0x3f800000U;
+        dpp_r.v[1][lane] = 0xdeadbeefU;
+      }
+      const uint64_t dpp_mode = RJ_ARITH_DPP16 | (uint64_t(0xb1) << RJ_ARITH_DPP_CTRL_SHIFT) |
+                                RJ_ARITH_DPP_ROW_MASK | RJ_ARITH_DPP_BANK_MASK;
+      uint32_t status = 0x10U;
+      const int err = call(cpu | semantics, ~Mask(0), dpp_mode, dpp_r.v + 1, dpp_r.v, &status);
+      EXPECT_EQ(status, 0x10U);
+      if (report) {
+        EXPECT_EQ(err, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+        EXPECT_EQ(dpp_r.v[1][0], 0xdeadbeefU);
+      } else {
+        ASSERT_EQ(err, RJ_ARITH_SUCCESS);
+        EXPECT_EQ(dpp_r.v[1][0], 0x80000000U);
+        EXPECT_EQ(dpp_r.v[1][1], 0x00000000U);
+      }
+    }
+  }
+}
+} // namespace
+
+TEST(CdnaMath, CalibratedLegacyExpAndLogGfx942AndGfx950) {
+  check_cdna_retired_legacy_sfu<32, false>(rj_arith_v_exp_legacy_f32_w32_gfx942);
+  check_cdna_retired_legacy_sfu<64, false>(rj_arith_v_exp_legacy_f32_w64_gfx942);
+  check_cdna_retired_legacy_sfu<32, false>(rj_arith_v_log_legacy_f32_w32_gfx942);
+  check_cdna_retired_legacy_sfu<64, false>(rj_arith_v_log_legacy_f32_w64_gfx942);
+  check_cdna_retired_legacy_sfu<32, true>(rj_arith_v_exp_legacy_f32_w32_gfx950);
+  check_cdna_retired_legacy_sfu<64, true>(rj_arith_v_exp_legacy_f32_w64_gfx950);
+  check_cdna_retired_legacy_sfu<32, true>(rj_arith_v_log_legacy_f32_w32_gfx950);
+  check_cdna_retired_legacy_sfu<64, true>(rj_arith_v_log_legacy_f32_w64_gfx950);
 }

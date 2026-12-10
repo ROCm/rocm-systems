@@ -229,9 +229,14 @@ preserved input/output denormals and `CLAMP`/`OMOD` clear), and
 while `0x1f0` with `IEEE = 0` follows the same `DX10_CLAMP` gate pending a
 dedicated `0x1f0` capture), while
 unmeasured `bit_exact_strict_with_fp_status` controls return
-`UNSUPPORTED_FP_STATUS` and legacy `V_{EXP,LOG}_LEGACY_F32`, `row_newbcast`
-`DPP16`, and uncaptured effective `OMOD` paths remain rejected in strict exact
-modes.
+`UNSUPPORTED_FP_STATUS`, while `row_newbcast` `DPP16` and uncaptured effective
+`OMOD` paths remain rejected in strict exact modes. CDNA3 and CDNA4
+`V_{EXP,LOG}_LEGACY_F32` (`_gfx942`/`_gfx950`, while CDNA1/2 `_gfx908` retains
+the loose-only base-2 approximation) implement the MI300X/MI350X-captured
+retired signed-zero and `IEEE`/`DX10_CLAMP` `NaN` contract across modes 0–3 on
+register, VOP3, and SDWA forms; DPP16 is qualified through `bit_exact_strict`
+(excluding uncaptured `gfx950` `row_newbcast` `0x150..0x15f`) and rejected in
+`bit_exact_strict_with_fp_status`.
 RDNA1 and RDNA2 DIV_SCALE_F32/F64 use the pre-GFX12 RDNA value and condition
 model for both wave widths. The condition output clears inactive bits. These
 operations preserve guest FP causes. FMAS, FIXUP and LDEXP qualify separately.
