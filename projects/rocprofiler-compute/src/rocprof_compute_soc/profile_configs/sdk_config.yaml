@@ -12693,6 +12693,10 @@ rocprofiler-sdk:
       - gfx1250
       block: GL1C
       event: 21
+    - architectures:
+      - gfx1201
+      block: GL1C
+      event: 29
   - name: GL1C_REQ_ATOMIC_WITH_RET
     description: Number of atomic requests with return
     properties: []
@@ -12741,6 +12745,10 @@ rocprofiler-sdk:
       - gfx1250
       block: GL1C
       event: 29
+    - architectures:
+      - gfx1201
+      block: GL1C
+      event: 37
   - name: GL1C_REQ_READ_128B
     description: Number of read requests with logical size 128B
     properties: []
@@ -12757,6 +12765,10 @@ rocprofiler-sdk:
       - gfx1250
       block: GL1C
       event: 31
+    - architectures:
+      - gfx1201
+      block: GL1C
+      event: 39
   - name: GL1C_REQ_WRITE_0B
     description: Number of write requests with logical size 0B
     properties: []
@@ -12781,6 +12793,10 @@ rocprofiler-sdk:
       - gfx1250
       block: GL1C
       event: 35
+    - architectures:
+      - gfx1201
+      block: GL1C
+      event: 43
   - name: GL1C_REQ_WRITE_128B
     description: Number of write requests with logical size 128B
     properties: []
@@ -12789,6 +12805,10 @@ rocprofiler-sdk:
       - gfx1250
       block: GL1C
       event: 36
+    - architectures:
+      - gfx1201
+      block: GL1C
+      event: 44
   - name: GL1C_REQ_WRITE_256B
     description: Number of write requests with logical size 256B
     properties: []
@@ -12797,6 +12817,10 @@ rocprofiler-sdk:
       - gfx1250
       block: GL1C
       event: 37
+    - architectures:
+      - gfx1201
+      block: GL1C
+      event: 45
   - name: GL1C_REQ_WRITE_32B_DATA_BEATS
     description: Number of physical 32B beats of data going into GL1 (64B counted as 2, 128B counted as 4, 256B counted as
       8)
@@ -12910,6 +12934,10 @@ rocprofiler-sdk:
       - gfx1250
       block: GL1C
       event: 51
+    - architectures:
+      - gfx1201
+      block: GL1C
+      event: 67
   - name: GL1C_GL1_RET_ACK
     description: Number of write acks returned by GL1 to client
     properties: []
@@ -12926,6 +12954,10 @@ rocprofiler-sdk:
       - gfx1250
       block: GL1C
       event: 53
+    - architectures:
+      - gfx1201
+      block: GL1C
+      event: 69
   - name: GL1C_STALL_GL1_GL2_REQ_CREDITS
     description: Number of cycles this GL1 is stalled due to lack of GL2 request credits
     properties: []
@@ -14724,6 +14756,10 @@ rocprofiler-sdk:
       - gfx1250
       block: GL2C
       event: 97
+    - architectures:
+      - gfx1201
+      block: GL2C
+      event: 81
   - name: GL2C_WRITE_32_REQ
     description: Number of 32 byte write requests, includes re-compressed writes. This is measured at the output_fifos block.
     properties: []
@@ -14748,6 +14784,10 @@ rocprofiler-sdk:
       - gfx1250
       block: GL2C
       event: 100
+    - architectures:
+      - gfx1201
+      block: GL2C
+      event: 84
   - name: GL2C_WRITE_256_REQ
     description: Number of 256 byte write requests, includes re-compressed writes. This is measured at the output_fifos block.
     properties: []
@@ -14756,6 +14796,26 @@ rocprofiler-sdk:
       - gfx1250
       block: GL2C
       event: 101
+    - architectures:
+      - gfx1201
+      block: GL2C
+      event: 85
+  - name: GL2C_EA_WRREQ_128B
+    description: Number of 128-byte write transactions on the TC_EA_wrreq interface.
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1201
+      block: GL2C
+      event: 115
+  - name: GL2C_EA_WRREQ_256B
+    description: Number of 256-byte write transactions on the TC_EA_wrreq interface.
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1201
+      block: GL2C
+      event: 116
   - name: GL2C_ATOMIC_32B_REQ
     description: Number of atomic requests. This is measured at output_fifos_block.
     properties: []
@@ -16306,6 +16366,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       block: GCEA_SE
       event: 3
@@ -16314,6 +16375,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       block: GCEA_SE
       event: 4
@@ -16370,6 +16432,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       block: GCEA_SE
       event: 11
@@ -16386,6 +16449,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       block: GCEA_SE
       event: 13
@@ -16402,6 +16466,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       block: GCEA_SE
       event: 15
@@ -16410,6 +16475,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       block: GCEA_SE
       event: 16
@@ -16418,6 +16484,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       block: GCEA_SE
       event: 17
@@ -16434,6 +16501,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       block: GCEA_SE
       event: 19
@@ -16442,6 +16510,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       block: GCEA_SE
       event: 20
@@ -16458,6 +16527,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       block: GCEA_SE
       event: 22
@@ -16466,6 +16536,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       block: GCEA_SE
       event: 23
@@ -16474,6 +16545,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       block: GCEA_SE
       event: 24
@@ -18374,6 +18446,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GC_EA_SE_DRAM_RD_CMD_POP,sum)
   - name: GC_EA_SE_DRAM_WR_CMD_POP_sum
@@ -18381,6 +18454,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GC_EA_SE_DRAM_WR_CMD_POP,sum)
   - name: GC_EA_SE_SARB_OUTSTANDING_DRAM_WR_sum
@@ -18395,6 +18469,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GC_EA_SE_SARB_DRAM_RD_SIZE_REQ,sum)
   - name: GC_EA_SE_SARB_DRAM_WR_SIZE_REQ_sum
@@ -18402,6 +18477,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GC_EA_SE_SARB_DRAM_WR_SIZE_REQ,sum)
   - name: GC_EA_SE_SARB_OUTSTANDING_DRAM_RD_sum
@@ -19333,6 +19409,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GL1C_GL2_REQ_WRITE_32B_DATA_BEATS,sum)
   - name: GL1C_REQ_ATOMIC_WITH_RET_sum
@@ -19375,6 +19452,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GL1C_REQ_READ_64B,sum)
   - name: GL1C_REQ_READ_128B_sum
@@ -19389,6 +19467,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GL1C_REQ_READ_256B,sum)
   - name: GL1C_REQ_WRITE_0B_sum
@@ -19410,6 +19489,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GL1C_REQ_WRITE_64B,sum)
   - name: GL1C_REQ_WRITE_128B_sum
@@ -19417,6 +19497,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GL1C_REQ_WRITE_128B,sum)
   - name: GL1C_REQ_WRITE_256B_sum
@@ -19424,6 +19505,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GL1C_REQ_WRITE_256B,sum)
   - name: GL1C_REQ_WRITE_32B_DATA_BEATS_sum
@@ -19522,6 +19604,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GL1C_GL2_RET_32B,sum)
   - name: GL1C_GL1_RET_ACK_sum
@@ -19536,6 +19619,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GL1C_GL1_RET_32B,sum)
   - name: GL1C_STALL_GL1_GL2_REQ_CREDITS_sum
@@ -21048,6 +21132,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GL2C_READ_256_REQ,sum)
   - name: GL2C_WRITE_32_REQ_sum
@@ -21069,6 +21154,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GL2C_WRITE_128_REQ,sum)
   - name: GL2C_WRITE_256_REQ_sum
@@ -21076,8 +21162,23 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GL2C_WRITE_256_REQ,sum)
+  - name: GL2C_EA_WRREQ_128B_sum
+    description: sum of GL2C EA WRREQ 128B.
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1201
+      expression: reduce(GL2C_EA_WRREQ_128B,sum)
+  - name: GL2C_EA_WRREQ_256B_sum
+    description: sum of GL2C EA WRREQ 256B.
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1201
+      expression: reduce(GL2C_EA_WRREQ_256B,sum)
   - name: GL2C_ATOMIC_32B_REQ_sum
     description: sum of GL2C ATOMIC 32B REQ.
     properties: []
@@ -22445,6 +22546,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GC_EA_SE_CMD_POP,sum)
   - name: GC_EA_SE_SARB_STALLED_sum
@@ -22452,6 +22554,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GC_EA_SE_SARB_STALLED,sum)
   - name: GC_EA_SE_SARB_STARVING_sum
@@ -22459,6 +22562,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GC_EA_SE_SARB_STARVING,sum)
   - name: GC_EA_SE_SARB_IDLE_sum
@@ -22473,6 +22577,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GC_EA_SE_RRET_VLD,sum)
   - name: GC_EA_SE_WRET_VLD_sum
@@ -22480,6 +22585,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GC_EA_SE_WRET_VLD,sum)
   - name: GC_EA_SE_SARB_COHERENT_SIZE_REQ_sum
@@ -22494,6 +22600,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GC_EA_SE_STALL_IO_RD,sum)
   - name: GC_EA_SE_STALL_IO_WR_sum
@@ -22501,6 +22608,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GC_EA_SE_STALL_IO_WR,sum)
   - name: GC_EA_SE_STALL_DRAM_sum
@@ -22508,6 +22616,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1201
       - gfx1250
       expression: reduce(GC_EA_SE_STALL_DRAM,sum)
   - name: GC_EA_SE_STALL_MAM_WR_sum
