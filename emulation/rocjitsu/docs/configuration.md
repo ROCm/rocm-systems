@@ -467,10 +467,12 @@ Loose permits numerical differences, including NaN handling and intermediate
 rounding, and skips FP status reporting. For instructions handled by rj-arith,
 strict modes reject unsupported requests rather than silently weakening their
 contract; FP status is required only for instructions to which it applies.
-For example, on RDNA4, multiplying infinity by zero with `s_mul_f32` used to
-stop the debugger when the guest enabled INVALID under `compatibility`.
-Modes 0–2 write NaN without that stop. Mode 3 reports an unsupported operand
-value because FP status is unavailable for this instruction.
+For example, on RDNA4 with INVALID enabled in `TRAP_CTRL`, multiplying
+infinity by zero with `s_mul_f32` in mode 3 writes NaN, sets the INVALID flag
+and enters the ALU exception handler once. Modes 0–2 write the same NaN without
+raising the exception. Delivery also requires `STATUS.TRAP_EN`: on a queue with
+no guest trap handler or runtime trap route, mode 3 still writes NaN and sets
+INVALID, but the debugger does not stop.
 
 The shared rocjitsu library logs the effective arithmetic policies once per VM
 initialization at info level. This includes per-CU policies, checkpoint restores
