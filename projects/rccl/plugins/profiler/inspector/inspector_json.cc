@@ -58,7 +58,7 @@ static inspectorResult_t inspectorCommInfoHeader(jsonFileOutput* jfo,
  *   inspectorResult_t - success or error code.
  *
  */
-static inspectorResult_t inspectorCommInfoMetaHeader(jsonFileOutput* jfo) {
+static inspectorResult_t inspectorCommInfoMetaHeader(jsonFileOutput* jfo, uint32_t heldCapped) {
   JSON_CHK(jsonStartObject(jfo));
   {
     JSON_CHK(jsonKey(jfo, "inspector_output_format_version")); JSON_CHK(jsonStr(jfo, "v4.4"));
@@ -70,7 +70,7 @@ static inspectorResult_t inspectorCommInfoMetaHeader(jsonFileOutput* jfo) {
     // determined. Carried here rather than only logged: a log message is filtered out unless the
     // run raised its debug level, and these collectives are absent from the records either way.
     JSON_CHK(jsonKey(jfo, "unreported_colls_capped_nchannels"));
-    JSON_CHK(jsonUint64(jfo, inspectorEventPoolHeldCollCount()));
+    JSON_CHK(jsonUint64(jfo, heldCapped));
     char hostname[256];
     gethostname(hostname, 255);
     JSON_CHK(jsonKey(jfo, "hostname")); JSON_CHK(jsonStr(jfo, hostname));
@@ -312,6 +312,8 @@ struct inspectorCommDumpStats {
   uint64_t p2pRecords = 0;
   uint64_t p2pDroppedTotal = 0;
   uint64_t p2pDroppedSinceLastDump = 0;
+  // One snapshot per dump, so the decision to write and the value written cannot disagree.
+  uint32_t heldCapped = 0;
 };
 
 /*
@@ -396,7 +398,7 @@ static inspectorResult_t inspectorCommInfoDumpStats(jsonFileOutput* jfo,
     inspectorCommInfoHeader(jfo, commInfo);
 
     JSON_CHK(jsonKey(jfo, "metadata"));
-    inspectorCommInfoMetaHeader(jfo);
+    inspectorCommInfoMetaHeader(jfo, stats->heldCapped);
 
     JSON_CHK(jsonKey(jfo, "dump_stats"));
     JSON_CHK(jsonStartObject(jfo));
@@ -440,7 +442,8 @@ static inspectorResult_t inspectorCommInfoDump(jsonFileOutput* jfo,
   // their channel count was only a lower bound counts as news: those never become records of
   // their own, so a dump that skipped this would leave them unexplained in the output.
   bool haveDrops = stats.collDroppedSinceLastDump != 0 || stats.p2pDroppedSinceLastDump != 0;
-  bool haveHeldChange = inspectorEventPoolTakeHeldCollChange();
+  stats.heldCapped = inspectorEventPoolHeldCollCount();
+  bool haveHeldChange = inspectorEventPoolHeldCollNeedsReport(stats.heldCapped);
   if (drainedColl.empty() && drainedP2p.empty() && !haveDrops && !haveHeldChange) {
     return inspectorSuccess;
   }
@@ -455,7 +458,7 @@ static inspectorResult_t inspectorCommInfoDump(jsonFileOutput* jfo,
       inspectorCommInfoHeader(jfo, commInfo);
 
       JSON_CHK(jsonKey(jfo, "metadata"));
-      inspectorCommInfoMetaHeader(jfo);
+      inspectorCommInfoMetaHeader(jfo, stats.heldCapped);
 
       JSON_CHK(jsonKey(jfo, "coll_perf"));
       INS_CHK(inspectorCompletedColl(jfo, &drainedColl[i]));
@@ -470,7 +473,7 @@ static inspectorResult_t inspectorCommInfoDump(jsonFileOutput* jfo,
       inspectorCommInfoHeader(jfo, commInfo);
 
       JSON_CHK(jsonKey(jfo, "metadata"));
-      inspectorCommInfoMetaHeader(jfo);
+      inspectorCommInfoMetaHeader(jfo, stats.heldCapped);
 
       JSON_CHK(jsonKey(jfo, "p2p_perf"));
       INS_CHK(inspectorCompletedP2p(jfo, &drainedP2p[i]));
@@ -479,6 +482,8 @@ static inspectorResult_t inspectorCommInfoDump(jsonFileOutput* jfo,
     JSON_CHK(jsonNewline(jfo));
   }
   JSON_CHK(jsonUnlockOutput(jfo));
+  // Only now, with the records written: see inspectorEventPoolAckHeldCollReport().
+  inspectorEventPoolAckHeldCollReport(stats.heldCapped);
   return inspectorSuccess;
 }
 

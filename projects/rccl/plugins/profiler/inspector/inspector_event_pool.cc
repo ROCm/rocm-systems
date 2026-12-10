@@ -510,25 +510,50 @@ uint32_t inspectorEventPoolHeldCollCount() {
 
 /*
  * Description:
- *   Whether the held count has moved since the last dump reported it, and records that this dump
- *   is reporting the current one. A dump with no records and no drops writes nothing, so without
- *   this a run whose only affected collectives are held ones would explain itself nowhere.
+ *   Whether `held`, a count the caller has already snapshotted, differs from what the output last
+ *   reported. A dump with no records and no drops writes nothing, so without this a run whose only
+ *   affected collectives are held ones would explain itself nowhere.
  *
  * Thread Safety:
  *
  *   Thread-safe.
  *
+ * Parameters:
+ *
+ *   held - The count this dump would write.
+ *
  * Return:
  *
- *   bool - true when this dump should write a record for the change.
+ *   bool - true when this dump should write a record for it.
  *
  */
-bool inspectorEventPoolTakeHeldCollChange() {
+bool inspectorEventPoolHeldCollNeedsReport(uint32_t held) {
   pthread_mutex_lock(&g_eventPool.collPoolLock);
-  bool changed = g_eventPool.collHeldLowerBound != g_eventPool.collHeldLastReported;
-  g_eventPool.collHeldLastReported = g_eventPool.collHeldLowerBound;
+  bool changed = held != g_eventPool.collHeldLastReported;
   pthread_mutex_unlock(&g_eventPool.collPoolLock);
   return changed;
+}
+
+/*
+ * Description:
+ *   Records that the output now carries `held`. Takes the value that was written rather than
+ *   today's count, and is called once the record has serialized: acknowledging anything else
+ *   would leave a later count looking already reported, and the output stale for the rest of
+ *   the run.
+ *
+ * Thread Safety:
+ *
+ *   Thread-safe.
+ *
+ * Parameters:
+ *
+ *   held - The count the record carried.
+ *
+ */
+void inspectorEventPoolAckHeldCollReport(uint32_t held) {
+  pthread_mutex_lock(&g_eventPool.collPoolLock);
+  g_eventPool.collHeldLastReported = held;
+  pthread_mutex_unlock(&g_eventPool.collPoolLock);
 }
 
 /*

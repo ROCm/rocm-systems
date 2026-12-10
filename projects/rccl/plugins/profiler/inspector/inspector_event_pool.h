@@ -79,7 +79,8 @@ inspectorResult_t inspectorEventPoolInit(uint32_t collPoolSize,
 inspectorResult_t inspectorEventPoolFinalize();
 void inspectorCollInfoSetChannels(struct inspectorCollInfo* collInfo, uint32_t reported);
 uint32_t inspectorEventPoolHeldCollCount();
-bool inspectorEventPoolTakeHeldCollChange();
+bool inspectorEventPoolHeldCollNeedsReport(uint32_t held);
+void inspectorEventPoolAckHeldCollReport(uint32_t held);
 
 struct inspectorCollInfo* inspectorEventPoolAllocColl();
 struct inspectorP2pInfo* inspectorEventPoolAllocP2p();

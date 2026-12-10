@@ -45,7 +45,8 @@ std::string WriteMetaHeader() {
 
   jsonFileOutput* jfo = nullptr;
   if (jsonInitFileOutput(&jfo, path) != jsonSuccess) return "";
-  if (inspectorCommInfoMetaHeader(jfo) != inspectorSuccess) return "";
+  if (inspectorCommInfoMetaHeader(jfo, inspectorEventPoolHeldCollCount()) != inspectorSuccess)
+    return "";
   jsonFlushOutput(jfo);
   jsonFinalizeFileOutput(jfo);
 
@@ -155,6 +156,34 @@ TEST_F(InspectorDump, DoesNotRepeatAnUnchangedCount) {
   ASSERT_NO_FATAL_FAILURE(HoldOneColl());
   const std::string dump = Dump();
   EXPECT_NE(dump.find("\"unreported_colls_capped_nchannels\":2"), std::string::npos) << dump;
+}
+
+// A held record released after a dump reported it leaves the output stale until the next dump
+// says so, so the drop has to be reported like any other change.
+TEST_F(InspectorDump, ReportsACountThatDropsAfterItWasWritten) {
+  struct inspectorCollInfo* first = inspectorEventPoolAllocColl();
+  ASSERT_NE(first, nullptr);
+  inspectorCollInfoSetChannels(first, DESCR_NCHANNELS_CAP);
+  ASSERT_NO_FATAL_FAILURE(HoldOneColl());
+  ASSERT_NE(Dump().find("\"unreported_colls_capped_nchannels\":2"), std::string::npos);
+
+  inspectorEventPoolReleaseColl(first);
+  const std::string dump = Dump();
+  EXPECT_NE(dump.find("\"unreported_colls_capped_nchannels\":1"), std::string::npos) << dump;
+  EXPECT_EQ(Dump(), "");
+}
+
+// What the record carried is what gets acknowledged. Acknowledging today's count instead would
+// mark a count that moved after the decision as already reported, and the output would keep a
+// value it never wrote for the rest of the run.
+TEST_F(InspectorDump, AcknowledgesTheCountItWroteNotTheCurrentOne) {
+  ASSERT_NO_FATAL_FAILURE(HoldOneColl());
+  const uint32_t written = inspectorEventPoolHeldCollCount();
+  ASSERT_TRUE(inspectorEventPoolHeldCollNeedsReport(written));
+
+  ASSERT_NO_FATAL_FAILURE(HoldOneColl());  // moves on after the decision was made
+  inspectorEventPoolAckHeldCollReport(written);
+  EXPECT_TRUE(inspectorEventPoolHeldCollNeedsReport(inspectorEventPoolHeldCollCount()));
 }
 
 }  // namespace
