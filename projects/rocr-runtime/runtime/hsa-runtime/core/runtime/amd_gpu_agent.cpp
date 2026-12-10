@@ -1688,6 +1688,54 @@ hsa_status_t GpuAgent::DmaPreferredEngine(core::Agent& dst_agent, core::Agent& s
   return HSA_STATUS_SUCCESS;
 }
 
+namespace {
+
+// One engine's share, split into as many sequential same-ring reservations
+// as it takes to fit each one under BlitSdmaBase::kQueueSize. Every chunk but
+// the last is queued with emit_completion=false, so the group's single
+// completion lands on the last chunk only. A later chunk's reservation waits
+// for the engine to drain the earlier ones, so DmaCopyFanOutOp splits only
+// when the call has no dep_signals, and on gfx125+ it queues the prologue that
+// releases the body WAIT before any chunk. Work queued earlier by other calls,
+// on this ring or ahead of the prologue on the coordinator's ring, can still
+// hold a chunk, as for any reservation.
+// Returns false only if a single entry's packets do not fit one reservation.
+bool PlanEngineRingSplit(BlitSdmaBase* blit, hsa_amd_memory_copy_op_type_t op,
+                          void* const* dst_list, const void* const* src_list,
+                          const size_t* size_list, const std::vector<uint32_t>& group_indices,
+                          bool ind_src, bool ind_dst,
+                          const std::vector<core::Signal*>& body_deps, core::Signal& body_out,
+                          const size_t* dst_size_list,
+                          std::vector<std::vector<uint32_t>>* chunks_out) {
+  size_t pos = 0;
+  const size_t n = group_indices.size();
+  while (pos < n) {
+    size_t lo = 1, hi = n - pos;
+    size_t fit_count = 0;
+    while (lo <= hi) {
+      const size_t mid = lo + (hi - lo) / 2;
+      std::vector<uint32_t> probe(group_indices.begin() + pos, group_indices.begin() + pos + mid);
+      uint64_t reserve_bytes = 0;
+      const hsa_status_t stat = blit->SubmitBodies(
+          op, dst_list, src_list, size_list, probe, ind_src, ind_dst, body_deps, body_out,
+          nullptr, dst_size_list, /*size_check_only=*/true, &reserve_bytes);
+      if (stat == HSA_STATUS_SUCCESS) {
+        fit_count = mid;
+        lo = mid + 1;
+      } else {
+        if (mid == 0) break;
+        hi = mid - 1;
+      }
+    }
+    if (fit_count == 0) return false;
+    chunks_out->emplace_back(group_indices.begin() + pos, group_indices.begin() + pos + fit_count);
+    pos += fit_count;
+  }
+  return true;
+}
+
+}  // namespace
+
 hsa_status_t GpuAgent::DmaCopyFanOutOp(
     hsa_amd_memory_copy_op_type_t op,
     core::Signal& out_signal,
@@ -1999,6 +2047,10 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
   std::vector<std::pair<const BlitSdmaBase*, uint64_t>> reservations;
   uint64_t reserve_bytes = 0;
   bool admitted = false;
+  // Populated only for an engine group whose share needed more than one
+  // reservation (see PlanEngineRingSplit); keyed by engine index. Every
+  // sub-vector is a consecutive slice of that engine's original entry order.
+  std::map<uint32_t, std::vector<std::vector<uint32_t>>> split_plans;
   MAKE_SCOPE_GUARD([&]() {
     if (admitted) budget->Settle();
   });
@@ -2039,21 +2091,85 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
     }
 
     // Size every group before the first doorbell, so a ring-capacity failure
-    // fails the op with nothing queued.
+    // fails the op with nothing queued. With no dep_signals a share that
+    // overflows one reservation, the coordinator's included, is split and the
+    // op is queued decomposed: prologue, every group's bodies, then epilogue.
     for (const auto& grp : engine_groups) {
       if (grp.first == coord_idx) continue;
-      stat = engines[grp.second[0]].blit->SubmitBodies(
+      BlitSdmaBase* grp_blit = engines[grp.second[0]].blit;
+      stat = grp_blit->SubmitBodies(
           op, dst_list, src_list, size_list, grp.second, ind_src, ind_dst, body_deps, body_out,
           nullptr, dst_size_list, true, &reserve_bytes);
-      if (stat != HSA_STATUS_SUCCESS) return stat;
-      reservations.emplace_back(engines[grp.second[0]].blit, reserve_bytes);
+      if (stat == HSA_STATUS_SUCCESS) {
+        reservations.emplace_back(grp_blit, reserve_bytes);
+        continue;
+      }
+      if (stat != HSA_STATUS_ERROR_OUT_OF_RESOURCES || !dep_signals.empty() ||
+          !PlanEngineRingSplit(grp_blit, op, dst_list, src_list, size_list, grp.second, ind_src,
+                               ind_dst, body_deps, body_out, dst_size_list,
+                               &split_plans[grp.first]))
+        return stat;
+      for (const auto& chunk : split_plans[grp.first]) {
+        uint64_t chunk_reserve = 0;
+        stat = grp_blit->SubmitBodies(op, dst_list, src_list, size_list, chunk, ind_src, ind_dst,
+                                      body_deps, body_out, nullptr, dst_size_list, true,
+                                      &chunk_reserve);
+        if (stat != HSA_STATUS_SUCCESS) return stat;
+        reservations.emplace_back(grp_blit, chunk_reserve);
+      }
     }
-    stat = coordinator->SubmitFusedCoordinator(
-        dep_signals, out_signal, prologue_signal.get(), use_group_signal ? &body_out : nullptr,
-        op, coord_dsts, coord_srcs, coord_sizes_a, coord_sizes_b, ind_src, ind_dst, body_deps,
-        true, &reserve_bytes);
-    if (stat != HSA_STATUS_SUCCESS) return stat;
-    reservations.emplace_back(coordinator, reserve_bytes);
+    // A profiled call always decomposes: its bodies WAIT on prologue_signal,
+    // so the prologue must be queued before any body on any engine.
+    bool decomposed = !split_plans.empty() || need_prologue;
+    if (!decomposed) {
+      stat = coordinator->SubmitFusedCoordinator(
+          dep_signals, out_signal, prologue_signal.get(), use_group_signal ? &body_out : nullptr,
+          op, coord_dsts, coord_srcs, coord_sizes_a, coord_sizes_b, ind_src, ind_dst, body_deps,
+          true, &reserve_bytes);
+      if (stat == HSA_STATUS_SUCCESS) {
+        reservations.emplace_back(coordinator, reserve_bytes);
+      } else if (stat == HSA_STATUS_ERROR_OUT_OF_RESOURCES && dep_signals.empty()) {
+        decomposed = true;
+      } else {
+        return stat;
+      }
+    }
+    const auto coord_grp = engine_groups.find(coord_idx);
+    if (decomposed) {
+      if (need_prologue) {
+        stat = coordinator->SubmitPrologue(dep_signals, out_signal, *prologue_signal, true, true,
+                                           &reserve_bytes);
+        if (stat != HSA_STATUS_SUCCESS) return stat;
+        reservations.emplace_back(coordinator, reserve_bytes);
+      }
+      if (coord_grp != engine_groups.end()) {
+        stat = coordinator->SubmitBodies(
+            op, dst_list, src_list, size_list, coord_grp->second, ind_src, ind_dst, body_deps,
+            body_out, nullptr, dst_size_list, true, &reserve_bytes);
+        if (stat == HSA_STATUS_SUCCESS) {
+          reservations.emplace_back(coordinator, reserve_bytes);
+        } else {
+          if (stat != HSA_STATUS_ERROR_OUT_OF_RESOURCES || !dep_signals.empty() ||
+              !PlanEngineRingSplit(coordinator, op, dst_list, src_list, size_list,
+                                   coord_grp->second, ind_src, ind_dst, body_deps, body_out,
+                                   dst_size_list, &split_plans[coord_idx]))
+            return stat;
+          for (const auto& chunk : split_plans[coord_idx]) {
+            uint64_t chunk_reserve = 0;
+            stat = coordinator->SubmitBodies(op, dst_list, src_list, size_list, chunk, ind_src,
+                                             ind_dst, body_deps, body_out, nullptr,
+                                             dst_size_list, true, &chunk_reserve);
+            if (stat != HSA_STATUS_SUCCESS) return stat;
+            reservations.emplace_back(coordinator, chunk_reserve);
+          }
+        }
+      }
+      if (use_group_signal) {
+        stat = coordinator->SubmitEpilogue(out_signal, body_signals_raw, true, &reserve_bytes);
+        if (stat != HSA_STATUS_SUCCESS) return stat;
+        reservations.emplace_back(coordinator, reserve_bytes);
+      }
+    }
     stat = admit();
     if (stat != HSA_STATUS_SUCCESS) return stat;
 
@@ -2062,41 +2178,96 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
     if (!use_group_signal && engine_groups.size() > 1)
       out_signal.AddRelaxed(static_cast<uint32_t>(engine_groups.size() - 1));
 
-    // Submit non-coordinator engine bodies first (they start working while
-    // the coordinator's epilogue poll waits for them).
-    for (const auto& grp : engine_groups) {
-      if (grp.first == coord_idx) continue;
-      const std::vector<uint32_t>& idxs = grp.second;
+    // Queues one engine group, as planned chunks when split_plans has it; only
+    // the last chunk of a split group emits that group's completion.
+    auto submit_group = [&](uint32_t eng, const std::vector<uint32_t>& idxs,
+                            BlitSdmaBase* blit) -> hsa_status_t {
+      const auto plan_it = split_plans.find(eng);
+      const size_t num_chunks = plan_it != split_plans.end() ? plan_it->second.size() : 1;
       LogPrint(HSA_AMD_LOG_FLAG_SDMA,
-               "SDMA FanOut(%s) Bodies: engine %02u, entries=%zu, "
+               "SDMA FanOut(%s) Bodies: engine %02u, entries=%zu, chunks=%zu, "
                "completion_signal=0x%zx",
-               op_name, grp.first, idxs.size(),
+               op_name, eng, idxs.size(), num_chunks,
                core::Signal::Convert(&out_signal).handle);
-      stat = engines[idxs[0]].blit->SubmitBodies(
-          op, dst_list, src_list, size_list, idxs,
-          ind_src, ind_dst, body_deps, body_out, nullptr, dst_size_list);
+      if (plan_it == split_plans.end()) {
+        const hsa_status_t s = blit->SubmitBodies(op, dst_list, src_list, size_list, idxs,
+                                                  ind_src, ind_dst, body_deps, body_out, nullptr,
+                                                  dst_size_list);
+        if (s == HSA_STATUS_SUCCESS) in_flight = true;
+        return s;
+      }
+      const std::vector<std::vector<uint32_t>>& chunks = plan_it->second;
+      for (size_t c = 0; c < chunks.size(); ++c) {
+        const bool last_chunk = c + 1 == chunks.size();
+        const hsa_status_t s = blit->SubmitBodies(
+            op, dst_list, src_list, size_list, chunks[c], ind_src, ind_dst, body_deps, body_out,
+            nullptr, dst_size_list, /*size_check_only=*/false, /*reserve_bytes=*/nullptr,
+            /*emit_completion=*/last_chunk);
+        if (s != HSA_STATUS_SUCCESS) return s;
+        in_flight = true;
+      }
+      return HSA_STATUS_SUCCESS;
+    };
+
+    if (decomposed) {
+      // Prologue first, so every body WAIT on prologue_signal is queued behind
+      // the packet that releases it.
+      if (need_prologue) {
+        LogPrint(HSA_AMD_LOG_FLAG_SDMA,
+                 "SDMA FanOut(%s) Prologue: coordinator %02u, completion_signal=0x%zx, "
+                 "prologue_signal=%p",
+                 op_name, coord_idx, core::Signal::Convert(&out_signal).handle,
+                 prologue_signal.get());
+        stat = coordinator->SubmitPrologue(dep_signals, out_signal, *prologue_signal, true);
+        if (stat != HSA_STATUS_SUCCESS) return fail(stat);
+        in_flight = true;
+      }
+      for (const auto& grp : engine_groups) {
+        if (grp.first == coord_idx) continue;
+        stat = submit_group(grp.first, grp.second, engines[grp.second[0]].blit);
+        if (stat != HSA_STATUS_SUCCESS) return fail(stat);
+      }
+      if (coord_grp != engine_groups.end()) {
+        stat = submit_group(coord_idx, coord_grp->second, coordinator);
+        if (stat != HSA_STATUS_SUCCESS) return fail(stat);
+      }
+      if (use_group_signal) {
+        LogPrint(HSA_AMD_LOG_FLAG_SDMA,
+                 "SDMA FanOut(%s) Epilogue: coordinator %02u, completion_signal=0x%zx, "
+                 "group_signal=%p",
+                 op_name, coord_idx, core::Signal::Convert(&out_signal).handle, &body_out);
+        stat = coordinator->SubmitEpilogue(out_signal, body_signals_raw);
+        if (stat != HSA_STATUS_SUCCESS) return fail(stat);
+        in_flight = true;
+      }
+    } else {
+      // Submit non-coordinator engine bodies first (they start working while
+      // the coordinator's epilogue poll waits for them).
+      for (const auto& grp : engine_groups) {
+        if (grp.first == coord_idx) continue;
+        stat = submit_group(grp.first, grp.second, engines[grp.second[0]].blit);
+        if (stat != HSA_STATUS_SUCCESS) return fail(stat);
+      }
+
+      // Coordinator: prologue + coord bodies + epilogue in one doorbell.
+      LogPrint(HSA_AMD_LOG_FLAG_SDMA,
+               "SDMA FanOut(%s) Coordinator: engine %02u, coord_entries=%zu, "
+               "other_groups=%zu, completion_signal=0x%zx, prologue_signal=%p, "
+               "group_signal=%p",
+               op_name, coord_idx, coord_dsts.size(),
+               engine_groups.size() - (engine_groups.count(coord_idx) ? 1 : 0),
+               core::Signal::Convert(&out_signal).handle,
+               prologue_signal ? prologue_signal.get() : nullptr,
+               use_group_signal ? &body_out : nullptr);
+      stat = coordinator->SubmitFusedCoordinator(
+          dep_signals, out_signal,
+          prologue_signal.get(),
+          use_group_signal ? &body_out : nullptr,
+          op, coord_dsts, coord_srcs, coord_sizes_a, coord_sizes_b,
+          ind_src, ind_dst, body_deps);
       if (stat != HSA_STATUS_SUCCESS) return fail(stat);
       in_flight = true;
     }
-
-    // Coordinator: prologue + coord bodies + epilogue in one doorbell.
-    LogPrint(HSA_AMD_LOG_FLAG_SDMA,
-             "SDMA FanOut(%s) Coordinator: engine %02u, coord_entries=%zu, "
-             "other_groups=%zu, completion_signal=0x%zx, prologue_signal=%p, "
-             "group_signal=%p",
-             op_name, coord_idx, coord_dsts.size(),
-             engine_groups.size() - (engine_groups.count(coord_idx) ? 1 : 0),
-             core::Signal::Convert(&out_signal).handle,
-             prologue_signal ? prologue_signal.get() : nullptr,
-             use_group_signal ? &body_out : nullptr);
-    stat = coordinator->SubmitFusedCoordinator(
-        dep_signals, out_signal,
-        prologue_signal.get(),
-        use_group_signal ? &body_out : nullptr,
-        op, coord_dsts, coord_srcs, coord_sizes_a, coord_sizes_b,
-        ind_src, ind_dst, body_deps);
-    if (stat != HSA_STATUS_SUCCESS) return fail(stat);
-    in_flight = true;
 
   } else {
     // === Classic path (gfx942 etc.): separate prologue/bodies/epilogue ===
@@ -2114,11 +2285,27 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
 
     // Size every group before the prologue rings, as on the fused path.
     for (const auto& grp : engine_groups) {
-      stat = engines[grp.second[0]].blit->SubmitBodies(
+      BlitSdmaBase* grp_blit = engines[grp.second[0]].blit;
+      stat = grp_blit->SubmitBodies(
           op, dst_list, src_list, size_list, grp.second, ind_src, ind_dst, body_deps, body_out,
           nullptr, dst_size_list, true, &reserve_bytes);
-      if (stat != HSA_STATUS_SUCCESS) return stat;
-      reservations.emplace_back(engines[grp.second[0]].blit, reserve_bytes);
+      if (stat == HSA_STATUS_SUCCESS) {
+        reservations.emplace_back(grp_blit, reserve_bytes);
+        continue;
+      }
+      if (stat != HSA_STATUS_ERROR_OUT_OF_RESOURCES || !dep_signals.empty() ||
+          !PlanEngineRingSplit(grp_blit, op, dst_list, src_list, size_list, grp.second, ind_src,
+                               ind_dst, body_deps, body_out, dst_size_list,
+                               &split_plans[grp.first]))
+        return stat;
+      for (const auto& chunk : split_plans[grp.first]) {
+        uint64_t chunk_reserve = 0;
+        stat = grp_blit->SubmitBodies(op, dst_list, src_list, size_list, chunk, ind_src, ind_dst,
+                                      body_deps, body_out, nullptr, dst_size_list, true,
+                                      &chunk_reserve);
+        if (stat != HSA_STATUS_SUCCESS) return stat;
+        reservations.emplace_back(grp_blit, chunk_reserve);
+      }
     }
     if (budget != nullptr) {
       if (need_prologue) {
@@ -2148,22 +2335,39 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
       in_flight = true;
     }
 
-    // Bodies: one SubmitBodies call per engine group
+    // Bodies: one SubmitBodies call per engine group, or several sequential
+    // same-ring calls when PlanEngineRingSplit found the group needs it.
     size_t grp_idx = 0;
     for (const auto& grp : engine_groups) {
       const std::vector<uint32_t>& idxs = grp.second;
       core::Signal* body_sig = use_body_signals ? body_signals_raw[grp_idx] : nullptr;
+      auto plan_it = split_plans.find(grp.first);
+      const bool split = plan_it != split_plans.end();
       LogPrint(HSA_AMD_LOG_FLAG_SDMA,
-               "SDMA FanOut(%s) Bodies: engine %02u, entries=%zu, "
+               "SDMA FanOut(%s) Bodies: engine %02u, entries=%zu, chunks=%zu, "
                "completion_signal=0x%zx, body_signal=%p",
-               op_name, grp.first, idxs.size(),
+               op_name, grp.first, idxs.size(), split ? plan_it->second.size() : size_t{1},
                core::Signal::Convert(&out_signal).handle,
                body_sig);
-      stat = engines[idxs[0]].blit->SubmitBodies(
-          op, dst_list, src_list, size_list, idxs,
-          ind_src, ind_dst, body_deps, body_out, body_sig, dst_size_list);
-      if (stat != HSA_STATUS_SUCCESS) return fail(stat);
-      in_flight = true;
+      if (!split) {
+        stat = engines[idxs[0]].blit->SubmitBodies(
+            op, dst_list, src_list, size_list, idxs,
+            ind_src, ind_dst, body_deps, body_out, body_sig, dst_size_list);
+        if (stat != HSA_STATUS_SUCCESS) return fail(stat);
+        in_flight = true;
+        ++grp_idx;
+        continue;
+      }
+      const std::vector<std::vector<uint32_t>>& chunks = plan_it->second;
+      for (size_t c = 0; c < chunks.size(); ++c) {
+        const bool last_chunk = c + 1 == chunks.size();
+        stat = engines[idxs[0]].blit->SubmitBodies(
+            op, dst_list, src_list, size_list, chunks[c],
+            ind_src, ind_dst, body_deps, body_out, body_sig, dst_size_list,
+            /*size_check_only=*/false, /*reserve_bytes=*/nullptr, /*emit_completion=*/last_chunk);
+        if (stat != HSA_STATUS_SUCCESS) return fail(stat);
+        in_flight = true;
+      }
       ++grp_idx;
     }
 

@@ -997,7 +997,9 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitPrologue(
 
   // A size check counts every dependency and the profiling packets, as SubmitFusedCoordinator does.
   const bool profiling_enabled = agent_->profiling_enabled() || size_check_only;
-  const bool emit_deps = !fused_bodies || profiling_enabled;
+  // Every caller's bodies wait only on prologue_signal, so always poll the deps.
+  const bool emit_deps = true;
+  static_cast<void>(fused_bodies);
 
   uint64_t num_poll_command = 0;
   std::vector<uint64_t> dep_signals_value(dep_signals.size());
@@ -1315,7 +1317,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
   if (need_prologue) {
     // A size check counts every dependency and the profiling packets: a
     // dependency can be raised and profiling can be enabled before the submit.
-    const bool emit_deps = profiling_enabled || size_check_only;
+    const bool emit_deps = true;
     if (emit_deps) {
       for (size_t i = 0; i < dep_signals.size(); ++i) {
         dep_signals_value[i] = dep_signals[i]->LoadRelaxed();
@@ -1419,7 +1421,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
 
   // === PROLOGUE SECTION ===
   if (need_prologue) {
-    const bool emit_deps = profiling_enabled;
+    const bool emit_deps = true;
 
     if (emit_deps) {
       for (size_t i = 0; i < dep_signals.size(); ++i) {
@@ -1576,7 +1578,8 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
     const std::vector<core::Signal*>& dep_signals,
     core::Signal& out_signal,
     core::Signal* body_signal,
-    const size_t* dst_size_list, bool size_check_only, uint64_t* reserve_bytes) {
+    const size_t* dst_size_list, bool size_check_only, uint64_t* reserve_bytes,
+    bool emit_completion) {
 
   const size_t num_entries = indices.size();
   if (num_entries == 0) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
@@ -1604,6 +1607,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
     const uint32_t wait_dws = dep_signals.empty() ? 0 : 7;
     constexpr uint32_t kPacketCoreDws = 1 + 6;
     constexpr uint32_t kSignalDws = 5;
+    const uint32_t signal_dws = emit_completion ? kSignalDws : 0;
 
     std::vector<uint32_t> chunks(num_entries);
     uint64_t total_chunks = 0;
@@ -1622,7 +1626,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
     // Accumulate in 64-bit: a large multi-chunk batch can overflow a 32-bit
     // dws/byte count and under-reserve the ring.
     const uint64_t total_copy_dws =
-        total_chunks * kPacketCoreDws + wait_dws + kSignalDws;
+        total_chunks * kPacketCoreDws + wait_dws + signal_dws;
     const uint64_t copy_bytes_64 = total_copy_dws * sizeof(uint32_t);
 
     const uint32_t extra_polls = (dep_signals.size() > 1)
@@ -1675,7 +1679,8 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
       const bool is_last_entry = i + 1 == num_entries;
       const core::Signal* wait_signal =
           is_first_entry ? wait_sig : nullptr;
-      core::Signal* signal_signal = is_last_entry ? &out_signal : nullptr;
+      core::Signal* signal_signal =
+          (is_last_entry && emit_completion) ? &out_signal : nullptr;
 
       if (is_indirect) {
         BuildWaitSignalIndirectCopyCommand(command_addr,
@@ -1695,7 +1700,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
       const uint32_t entry_dws =
           chunks[i] * kPacketCoreDws +
           (is_first_entry ? wait_dws : 0) +
-          (is_last_entry ? kSignalDws : 0);
+          (is_last_entry ? signal_dws : 0);
       const uint32_t entry_bytes = entry_dws * sizeof(uint32_t);
       command_addr += entry_bytes;
       wrapped_index += entry_bytes;
@@ -1748,8 +1753,9 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
       total_bytes += entry_size;
     }
 
-    const uint32_t signal_cmd_size = platform_atomic_support_
-        ? atomic_command_size_ : fence_command_size_;
+    const uint32_t signal_cmd_size = emit_completion
+        ? (platform_atomic_support_ ? atomic_command_size_ : fence_command_size_)
+        : 0;
     // Accumulate in 64-bit: total_copy_bytes_64 alone can overflow a 32-bit
     // reservation for a large batch and under-reserve the ring.
     const uint64_t total_command_size_64 =
@@ -1807,14 +1813,18 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
       wrapped_index += entry_copy_bytes;
     }
 
-    // Signal body completion.
-    if (platform_atomic_support_) {
-      BuildAtomicDecrementCommand(command_addr, out_signal.ValueLocation());
-      command_addr += atomic_command_size_;
-    } else {
-      uint32_t* sig_lo = reinterpret_cast<uint32_t*>(body_signal->ValueLocation());
-      BuildFenceCommand(command_addr, sig_lo, 0);
-      command_addr += fence_command_size_;
+    // Signal body completion. An intermediate chunk of a split engine share
+    // (emit_completion false) carries neither: the group's single decrement
+    // belongs to its last chunk only.
+    if (emit_completion) {
+      if (platform_atomic_support_) {
+        BuildAtomicDecrementCommand(command_addr, out_signal.ValueLocation());
+        command_addr += atomic_command_size_;
+      } else {
+        uint32_t* sig_lo = reinterpret_cast<uint32_t*>(body_signal->ValueLocation());
+        BuildFenceCommand(command_addr, sig_lo, 0);
+        command_addr += fence_command_size_;
+      }
     }
     wrapped_index += signal_cmd_size;
 

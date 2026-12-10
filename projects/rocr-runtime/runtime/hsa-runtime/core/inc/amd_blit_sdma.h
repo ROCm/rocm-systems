@@ -134,13 +134,10 @@ class BlitSdmaBase : public core::Blit {
       core::Signal& out_signal,
       bool fused_notify = true) = 0;
 
-  /// @brief Unified prologue: dep polls, HDP flush, start timestamp, GCR
-  /// invalidate, and prologue_signal decrement — emitted conditionally based on
-  /// @p fused_bodies and the internal profiling_enabled() state.
-  ///   WaitSignal + !profiling: only GCR invalidate + prologue_signal dec
-  ///     (bodies WAIT on deps themselves).
-  ///   Classic packets or profiling: dep polls + HDP flush +
-  ///     [start timestamp] + GCR + dec.
+  /// @brief Unified prologue: dep polls, start timestamp (if profiling), HDP
+  /// flush (where enabled), GCR invalidate (if useGCR), then a fence of
+  /// prologue_signal to 0. Every caller gates its bodies on prologue_signal
+  /// alone, so the deps are always polled. @p fused_bodies is unused.
   /// A size check queues nothing and reports, through @p reserve_bytes, the
   /// largest reservation the submission can take: every dependency polled.
   virtual hsa_status_t SubmitPrologue(
@@ -228,6 +225,11 @@ class BlitSdmaBase : public core::Blit {
   /// @param dst_size_list  Optional per-entry dst-side swap sizes (null = symmetric).
   /// @param size_check_only  Only report whether the submission fits the ring; queue nothing.
   /// @param reserve_bytes  If non-null on a size check, receives the ring bytes it would reserve.
+  /// @param emit_completion  When false, this call's final packet carries neither
+  ///   an atomic decrement nor a fence of @p body_signal / @p out_signal, and its
+  ///   size is excluded from the reservation. Lets an engine's share be queued as
+  ///   several sequential same-ring calls over @p indices sub-ranges, with only
+  ///   the last such call completing the group.
   virtual hsa_status_t SubmitBodies(
       hsa_amd_memory_copy_op_type_t op,
       void* const* dst_list,
@@ -239,7 +241,7 @@ class BlitSdmaBase : public core::Blit {
       core::Signal& out_signal,
       core::Signal* body_signal = nullptr,
       const size_t* dst_size_list = nullptr, bool size_check_only = false,
-      uint64_t* reserve_bytes = nullptr) = 0;
+      uint64_t* reserve_bytes = nullptr, bool emit_completion = true) = 0;
 
   /// @brief Poll user memory until (*addr & mask) <function> value holds, after
   /// @p dep_signals; decrements @p out_signal when satisfied.
@@ -474,7 +476,7 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
       core::Signal& out_signal,
       core::Signal* body_signal = nullptr,
       const size_t* dst_size_list = nullptr, bool size_check_only = false,
-      uint64_t* reserve_bytes = nullptr) override;
+      uint64_t* reserve_bytes = nullptr, bool emit_completion = true) override;
 
   hsa_status_t SubmitMemoryWait(void* addr, uint32_t function, uint64_t value, uint64_t mask,
                                 const std::vector<core::Signal*>& dep_signals,
