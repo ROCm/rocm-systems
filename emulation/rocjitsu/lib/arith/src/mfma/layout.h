@@ -39,17 +39,7 @@ inline int mfma_a_lane(int lane, uint64_t controls, int matrix_block_lanes = 0) 
 
 // Apply the eight encoded B lane permutations, keeping the lane inside Wave64.
 inline int mfma_b_lane(int lane, uint64_t controls) {
-  int blgp = int(controls >> 7 & 7);
-  if (blgp == 0) {
-    return lane;
-  }
-  if (blgp <= 2) {
-    return lane % 32 + (blgp - 1) * 32;
-  }
-  if (blgp == 3) {
-    return (lane + 16) % 64;
-  }
-  return lane % 16 + (blgp - 4) * 16;
+  return int(rj_arith_mfma_b_source_lane(uint32_t(lane), uint32_t(controls >> 7 & 7)));
 }
 
 // Apply lane controls without changing the element position inside its source word.

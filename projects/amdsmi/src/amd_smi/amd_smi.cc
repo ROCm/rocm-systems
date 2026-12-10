@@ -6145,7 +6145,7 @@ amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle processor
   // The loop below only adds to *ec; without this it returns garbage for any
   // caller whose struct wasn't already zeroed (or is being reused).
   *ec = {};
-
+  amdsmi_status_t first_failure = AMDSMI_STATUS_SUCCESS;
   // Iterate through the ecc blocks
   for (auto block = AMDSMI_GPU_BLOCK_FIRST; block <= AMDSMI_GPU_BLOCK_LAST;
        block = (amdsmi_gpu_block_t)(block * 2)) {
@@ -6161,11 +6161,9 @@ amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle processor
       ec->uncorrectable_count += block_ec.uncorrectable_count;
       ec->deferred_count += block_ec.deferred_count;
     } else {
-      // Not propagated to the overall return status: AMDSMI_STATUS_NOT_SUPPORTED
-      // here is ambiguous (covers both "block genuinely unsupported" and "GPU
-      // mid-reset," both benign) and any other status would mean *ec below is a
-      // real undercount with no caller-visible signal -- tracked as a follow-up
-      // to properly distinguish and propagate the latter case.
+      // AMDSMI_STATUS_NOT_SUPPORTED is skipped: it covers both "block genuinely
+      // unsupported" and "GPU mid-reset," both benign. Any other status means
+      // *ec is an undercount, so the first such status is returned.
       std::ostringstream ss;
       ss << __PRETTY_FUNCTION__ << " | block 0x" << std::hex << block << std::dec << " ("
          << get_gpu_block_name(block) << ")"
@@ -6176,11 +6174,13 @@ amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle processor
         LOG_DEBUG(ss);
       } else {
         LOG_ERROR(ss);
+        if (first_failure == AMDSMI_STATUS_SUCCESS) {
+          first_failure = status;
+        }
       }
     }
   }
-
-  return AMDSMI_STATUS_SUCCESS;
+  return first_failure;
 }
 
 amdsmi_status_t amdsmi_get_gpu_cper_entries(amdsmi_processor_handle processor_handle,

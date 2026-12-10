@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Runtime scalar override shared by legacy SIMD and rj-arith dispatch.
+// Module-local scalar override for arithmetic and host-array dispatch.
 // Keep this independent of vector types so flag access can remain inline.
 
 #pragma once

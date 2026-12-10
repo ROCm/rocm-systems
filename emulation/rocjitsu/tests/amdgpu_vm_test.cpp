@@ -34,6 +34,9 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
+#include "rocjitsu/vm/amdgpu/cu/shader_engine.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/wf_scheduler.h"
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
@@ -41,9 +44,6 @@
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/amdgpu/request_mtype_resolver.h"
-#include "rocjitsu/vm/amdgpu/shader_engine.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "rocjitsu/vm/amdgpu/wf_scheduler.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 #include "rocjitsu/vm/rj_vm.h"
@@ -4942,6 +4942,88 @@ public:
                }});
   }
 };
+
+TEST(GpuMemoryTest, MtypeSlotRefillReplacesPrivateHintsAndReadCoverage) {
+  using namespace amdgpu;
+  StridedReadMemory memory;
+  constexpr uint64_t first = StridedReadMemory::kRead;
+  constexpr size_t page = StridedReadMemory::kPage;
+  // A full private page and a partial application mapping share a policy slot.
+  constexpr uint64_t second = first + 488 * page;
+  memory.process.map_pages(first, memory.bytes.data(), page, Mtype::UC,
+                           KfdProcess::HostExtentOwner::DriverSealedRam);
+  memory.process.map_pages(second, memory.bytes.data() + page, 8, Mtype::RW);
+  auto access = memory.vm.snapshot(memory.handle);
+  ASSERT_TRUE(access);
+  VmMtypeCache cache;
+  EXPECT_EQ(access->query_mtype(first, cache), Mtype::UC);
+  EXPECT_TRUE(access->cached_private_uc_hint(first, cache));
+  EXPECT_EQ(access->query_mtype(second, cache), Mtype::RW);
+  EXPECT_FALSE(access->cached_private_uc_hint(second, cache));
+  EXPECT_FALSE(access->cached_private_ram_mtype(second, cache));
+  auto grant = access->local_grant_view(second, page);
+  ASSERT_TRUE(grant);
+  EXPECT_FALSE(access->has_cached_read_coverage(second, 128, cache, grant));
+
+  EXPECT_EQ(access->query_mtype(first, cache), Mtype::UC);
+  memory.process.set_page_mtype(first, page, Mtype::CC);
+  EXPECT_FALSE(access->cached_private_ram_mtype(first, cache));
+  EXPECT_EQ(access->query_mtype(first, cache), Mtype::CC);
+  EXPECT_FALSE(access->cached_private_uc_hint(first, cache));
+  EXPECT_EQ(access->cached_private_ram_mtype(first, cache), Mtype::CC);
+}
+
+TEST(GpuMemoryTest, CachedReadProbeRequiresLiveGrantAndCompletePage) {
+  using namespace amdgpu;
+  StridedReadMemory memory;
+  constexpr uint64_t address = StridedReadMemory::kRead;
+  constexpr size_t page = StridedReadMemory::kPage;
+  memory.process.map_pages(address, memory.bytes.data(), page);
+  auto access = memory.vm.snapshot(memory.handle);
+  ASSERT_TRUE(access);
+  auto grant = access->local_grant_view(address, page);
+  ASSERT_TRUE(grant);
+  VmMtypeCache cache;
+  const auto covered = [&] { return access->has_cached_read_coverage(address, 128, cache, grant); };
+  EXPECT_FALSE(covered());
+  ASSERT_TRUE(access->query_mtype(address, cache));
+#if defined(RJ_AMDGPU_VM_TEST_WITH_ASAN)
+  EXPECT_FALSE(covered());
+#else
+  ASSERT_TRUE(covered());
+  EXPECT_TRUE(access->has_cached_read_coverage(address + page - 128, 128, cache, grant));
+#endif
+  EXPECT_FALSE(access->has_cached_read_coverage(address + page - 127, 128, cache, grant));
+  EXPECT_FALSE(access->has_cached_read_coverage(address, 0, cache, grant));
+  EXPECT_FALSE(access->has_cached_read_coverage(address, SIZE_MAX, cache, grant));
+
+  // The grant, MTYPE epoch and copied PTE generation can retire independently.
+  memory.epoch->fetch_add(1);
+  EXPECT_FALSE(covered());
+  grant = access->local_grant_view(address, page);
+  {
+    std::unique_lock request(*memory.process.page_table_request_mutex());
+    memory.process.page_table_cache_state()->invalidate_and_wait();
+  }
+  EXPECT_FALSE(covered());
+  memory.process.unmap_pages(address, page);
+  memory.process.map_pages(address, memory.bytes.data(), 8);
+  ASSERT_TRUE(access->query_mtype(address, cache));
+  EXPECT_FALSE(covered());
+  EXPECT_EQ(access->query_access(address, 8, VmAccessKind::Read), VmAccessOutcome::Complete);
+  EXPECT_EQ(access->query_access(address, 128, VmAccessKind::Read), VmAccessOutcome::Faulted);
+
+  memory.process.map_pages(address, memory.bytes.data(), page);
+  ASSERT_TRUE(access->query_mtype(address, cache));
+  ASSERT_TRUE(memory.vm.invalidate(memory.handle));
+  EXPECT_FALSE(covered());
+  const auto next = memory.vm.snapshot(memory.handle);
+  ASSERT_TRUE(next);
+  EXPECT_FALSE(
+      next->has_cached_read_coverage(address, 128, cache, next->local_grant_view(address, page)));
+  ASSERT_TRUE(next->query_mtype(address, cache));
+  EXPECT_FALSE(next->has_cached_read_coverage(address, 128, cache, grant));
+}
 
 TEST(GpuMemoryTest, StridedReadStopsAtFirstMissingRowAndRevalidatesOnRetry) {
   using namespace amdgpu;

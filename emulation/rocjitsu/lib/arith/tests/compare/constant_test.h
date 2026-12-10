@@ -20,9 +20,8 @@
 #include <vector>
 
 namespace rocjitsu::arith::test {
-
-// Constant predicates ignore operands but retain EXEC/DPP filtering. Floating
-// forms cannot report FP status; compatibility resolves to no-status exact.
+// Constant predicates ignore operands but retain EXEC/DPP filtering. Floating forms cannot report
+// FP status.
 template <int Width, int Lanes, bool Floating, typename Call>
 void check_constant_compare(Call call, bool value) {
   using Mask = WaveMask<Lanes>;
@@ -100,5 +99,4 @@ void check_constant_compare(Call call, bool value) {
     }
   }
 }
-
 } // namespace rocjitsu::arith::test

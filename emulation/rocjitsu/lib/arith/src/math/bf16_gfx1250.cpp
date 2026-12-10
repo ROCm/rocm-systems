@@ -99,8 +99,6 @@ uint16_t narrow(uint32_t bits, uint32_t mode) {
 template <Bf16MathOp Op>
 int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
         const uint32_t *const *a) {
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
   constexpr uint64_t controls = RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_HIGH_A |
                                 RJ_ARITH_ALU_HIGH_D | RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP;
   constexpr uint64_t fp = RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_IEEE_MODE |
@@ -114,35 +112,27 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
-  // The staged adapter needs the original policy when it selects its FP32 core.
-  if (compatibility) {
-    flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  }
-  // TANH has no strict FP32 core; only Loose can use its native vector approximation.
-  if (Op != Bf16MathOp::Tanh || !compatibility) {
+// The staged adapter needs the original policy when it selects its FP32 core.
+
+// TANH has no strict FP32 core; only Loose can use its native vector approximation.
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
-      if constexpr (Op != Bf16MathOp::Sin && Op != Bf16MathOp::Cos) {
-        if (!compatibility) {
-          bf16_math_loose_x86_64_v4<Op>(exec_mask, uint32_t(mode), d[0], a[0]);
-          return RJ_ARITH_SUCCESS;
-        }
-      }
-      return bf16_math_x86_64_v4(fp32_core<Op>(), flags, exec_mask, uint32_t(mode), d[0], a[0]);
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+    if constexpr (Op != Bf16MathOp::Sin && Op != Bf16MathOp::Cos) {
+      bf16_math_loose_x86_64_v4<Op>(exec_mask, uint32_t(mode), d[0], a[0]);
+      return RJ_ARITH_SUCCESS;
     }
+    return bf16_math_x86_64_v4(fp32_core<Op>(), flags, exec_mask, uint32_t(mode), d[0], a[0]);
+  }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
-      if constexpr (Op != Bf16MathOp::Sin && Op != Bf16MathOp::Cos) {
-        if (!compatibility) {
-          bf16_math_loose_x86_64_v3<Op>(exec_mask, uint32_t(mode), d[0], a[0]);
-          return RJ_ARITH_SUCCESS;
-        }
-      }
-      return bf16_math_x86_64_v3(fp32_core<Op>(), flags, exec_mask, uint32_t(mode), d[0], a[0]);
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+    if constexpr (Op != Bf16MathOp::Sin && Op != Bf16MathOp::Cos) {
+      bf16_math_loose_x86_64_v3<Op>(exec_mask, uint32_t(mode), d[0], a[0]);
+      return RJ_ARITH_SUCCESS;
     }
-#endif
+    return bf16_math_x86_64_v3(fp32_core<Op>(), flags, exec_mask, uint32_t(mode), d[0], a[0]);
   }
+#endif
   const int source_shift = mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0;
   const int destination_shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
   uint16_t result[32]{};
