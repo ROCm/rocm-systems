@@ -1491,6 +1491,13 @@ void ComputeUnitCore::finish_barrier_round(BarrierCounter &barrier, uint32_t dis
   BarrierCompletion completion =
       complete_barrier(dispatch_id, wg_id, completion_bit, round.generation, named_barrier_id);
   notify_barrier_complete(*plugin_group_, completion, round);
+  notify_barrier_released(completion.woken);
+}
+
+void ComputeUnitCore::notify_barrier_released(std::span<Wavefront *> woken) const {
+  if (on_barrier_resolved_ && !woken.empty()) {
+    on_barrier_resolved_(woken);
+  }
 }
 
 uint32_t ComputeUnitCore::barrier_state(const Wavefront &wf, int32_t barrier_id) const {
@@ -3159,6 +3166,7 @@ void ComputeUnitCore::update_waiting_wfs() {
       bwf->set_state(WfState::RUNNING);
       bwf->set_ready_cycle(cycle_counter_);
     }
+    notify_barrier_released(completion.woken);
   }
 }
 

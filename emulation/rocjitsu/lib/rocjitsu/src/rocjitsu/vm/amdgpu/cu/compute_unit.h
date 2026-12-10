@@ -542,6 +542,28 @@ public:
   void wake_sleeping_workgroup(const Wavefront &issuer,
                                std::optional<int32_t> named_barrier = std::nullopt);
 
+  /// @brief Register a callback invoked when a barrier releases waves of this CU.
+  ///
+  /// @details Called once per completed round with the waves of this CU that
+  /// the round released from a barrier wait, after they are RUNNING and after
+  /// plugins are notified, for workgroup, named and cluster barriers alike.
+  /// Members that signalled without waiting are not passed, and a round that
+  /// releases no wave of this CU does not call it. Workgroup and named
+  /// barriers call it during this CU's execution, under its wave-state lock; a
+  /// cluster barrier calls it on the command processor's thread, once for each
+  /// CU of the cluster that released waves, with the released waves of all the
+  /// cluster's workgroups on that CU. It must not block or call into other
+  /// CUs. A timing model can use it to time the released waves' next issue;
+  /// functional execution installs none.
+  ///
+  /// @code
+  ///   last member signals --> waiting members RUNNING --> plugins --> cb(released)
+  /// @endcode
+  /// @param cb Callback, or empty for none. Set it before the CU runs.
+  void set_on_barrier_resolved(std::function<void(std::span<Wavefront *>)> cb) {
+    on_barrier_resolved_ = std::move(cb);
+  }
+
   struct TrapHandlerConfig {
     uint64_t tba = 0;
     uint64_t tma = 0;
@@ -748,6 +770,9 @@ public:
   /// lock, then onAmdgpuBarrierWaitPassed() for each woken member.
   static void notify_barrier_complete(ExecutionPluginGroup &plugins, BarrierCompletion &completion,
                                       const BarrierRound &round);
+  /// Pass the waves a round released, its BarrierCompletion::woken, to the
+  /// set_on_barrier_resolved() callback, if one is set and any was released.
+  void notify_barrier_released(std::span<Wavefront *> woken) const;
 
   struct ClusterOperations {
     std::function<bool(Wavefront &, int32_t)> signal;
@@ -2282,6 +2307,8 @@ protected:
   TensorDmaPipeline tensor_dma_pipeline_;
   std::function<void()> on_idle_;       ///< Callback invoked when CU becomes idle.
   std::function<void()> on_pool_ready_; ///< Callback that wakes the CP-owned pool driver.
+  /// Callback told of the waves each barrier releases; see set_on_barrier_resolved().
+  std::function<void(std::span<Wavefront *>)> on_barrier_resolved_;
   TrapHandlerResolver trap_handler_resolver_;
   TrapAddressUpdater trap_address_updater_;
   DoorbellResolver doorbell_resolver_;
