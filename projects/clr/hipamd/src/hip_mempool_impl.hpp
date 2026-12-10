@@ -264,9 +264,10 @@ class MemoryPool : public amd::ReferenceCountedObject, amd::VmHeapArray {
     if (!busy_heap_.IsEmpty()) {
       LogError("Shouldn't destroy pool with busy allocations!");
     }
-    ReleaseAllMemory();
-    // Remove memory pool from the list of all pool on the current device
+    // Remove memory pool from the list of all pool on the current device first, so a lookup
+    // through the device's pool list can't reach the pool while its heaps are released
     device_->RemoveMemoryPool(this);
+    ReleaseAllMemory();
     if (shared_ != nullptr) {
       // Note: The app supposes to close the handle... Double close in Windows will cause a crash
       amd::Os::CloseIpcMemory(0, shared_, sizeof(SharedMemPool));
