@@ -3320,6 +3320,8 @@ TEST(RcclDdaTierThresholds, TuningPartitionTablePerArch)
     EXPECT_EQ(dpx->ddaLLMax[ncclFuncBroadcast], (size_t)16 * 1024);
     // The LL128 Broadcast ceilings cover the two-shot kernel: 8 MiB on DPX, 32 MiB on SPX.
     EXPECT_EQ(dpx->ddaLL128Max[ncclFuncBroadcast], (size_t)8 * 1024 * 1024);
+    EXPECT_EQ(dpx->ddaLL128Max[ncclFuncAllReduce], (size_t)128 * 1024 * 1024);
+    EXPECT_EQ(spx->ddaLL128Max[ncclFuncAllReduce], (size_t)128 * 1024 * 1024);
     EXPECT_EQ(spx->ddaLLMax[ncclFuncBroadcast], (size_t)16 * 1024);
     EXPECT_EQ(spx->ddaLL128Max[ncclFuncBroadcast], (size_t)32 * 1024 * 1024);
     EXPECT_NE(spx->agRingLL128MaxPerRank, dpx->agRingLL128MaxPerRank);

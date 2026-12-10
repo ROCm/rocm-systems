@@ -13,3 +13,7 @@
 * gfx1250 DDA fabric LL `ncclReduceScatter` sizes its per-rank slot from the LL region, as the other LL tiers do,
   instead of a fixed 1 MiB slot. The fixed per-call caps of the ReduceScatter LL (1 MiB per rank) and AlltoAll LL
   (32 MiB) tiers are removed, so the arch-table thresholds and the region alone bound them.
+* On gfx1250 (SPX and DPX), DDA fabric LL128 `ncclAllReduce` runs to 128 MiB instead of 256 MiB, and Ring takes
+  larger messages. The old shared scratch only fit 256 MiB on 32 or more ranks, so smaller communicators already
+  switched to Ring at 256 MiB; with the fixed LL128 region the 256 MiB cap would apply at every rank count. From 32
+  DPX ranks and 64 SPX ranks, messages from 128 MiB to 256 MiB now run Ring instead of DDA LL128.
