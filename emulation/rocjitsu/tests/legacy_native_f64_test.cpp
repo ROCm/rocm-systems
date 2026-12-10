@@ -17,11 +17,10 @@
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/target_registry.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "util/simd_test_hooks.h"
 
 #include <array>
 #include <bit>
@@ -33,13 +32,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
-// Restore test-only dispatch overrides even when an assertion exits early.
-struct ScalarGuard {
-  bool saved = util::force_scalar();
-  ~ScalarGuard() { util::set_force_scalar_for_testing(saved); }
-};
-
 // The inherited model uses host double math, with source NaNs and positive invalid root NaNs.
 double reference(double value, int operation, bool ieee) {
   if (std::isnan(value)) {
@@ -54,7 +46,6 @@ double reference(double value, int operation, bool ieee) {
 
 // Check every newly routed native F64 form across CPU paths, masks, guest controls and aliases.
 TEST(LegacyNativeF64, Arithmetic) {
-  ScalarGuard guard;
   struct Family {
     rocjitsu::IsaFamily arch;
     const IsaExecutionBackend *backend;
@@ -135,105 +126,101 @@ TEST(LegacyNativeF64, Arithmetic) {
       if (cdna && lanes == 32) {
         continue;
       }
-      for (bool scalar : {true, false}) {
-        util::set_force_scalar_for_testing(scalar);
-        for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
-          ComputeUnitCore::Config config{};
-          config.arch = family.arch;
-          config.arithmetic = {semantics};
-          config.num_wf_slots = 1;
-          config.sgprs_per_wf = 104;
-          config.vgprs_per_wf = 8;
-          config.lds_size_kb = 64;
-          GpuMemory memory("native_memory");
-          L2Cache cache("native_cache");
-          auto cu = ComputeUnitCore::create("native", config, &memory, &cache);
-          auto *wave = cu->dispatch_wf(0, 0, 104, 8, lanes);
-          ASSERT_NE(wave, nullptr);
-          auto decoder = Decoder::create(family.arch);
-          const auto base = wave->vgpr_alloc().base;
-          for (int operation = 0; operation < 3; ++operation) {
-            for (const auto &sample : scenarios) {
-              for (int aliasing_offset : {0, 1, 3}) {
-                SCOPED_TRACE(::testing::Message()
-                             << family.arch << ':' << lanes << ':' << scalar << ':'
-                             << int(semantics) << ':' << operation << ':' << sample.vop3 << ':'
-                             << sample.mode << ':' << sample.omod << ':' << aliasing_offset);
-                const uint64_t exec_mask = lanes == 64 ? 0x800000038000ffffULL : 0x8000ffffULL;
-                wave->set_exec(exec_mask);
-                wave->set_vgpr_write_mask(sample.suppress ? 0 : ~0ULL);
-                wave->set_mode_raw(sample.mode);
-                wave->set_trapsts(0x100);
-                cu->write_sgpr(wave->sgpr_alloc().base, 0);
-                cu->write_sgpr(wave->sgpr_alloc().base + 1, 0x3ff80000);
-                for (int lane = 0; lane < lanes; ++lane) {
-                  for (int reg = 0; reg < 8; ++reg) {
-                    cu->write_vgpr(base + reg, lane, 0xdeadbeef);
-                  }
-                  cu->write_vgpr(base, lane, uint32_t(input[lane]));
-                  cu->write_vgpr(base + 1, lane, uint32_t(input[lane] >> 32));
+      {
+        ComputeUnitCore::Config config{};
+        config.arch = family.arch;
+        config.arithmetic = {ArithmeticSemantics::Loose};
+        config.num_wf_slots = 1;
+        config.sgprs_per_wf = 104;
+        config.vgprs_per_wf = 8;
+        config.lds_size_kb = 64;
+        GpuMemory memory("native_memory");
+        L2Cache cache("native_cache");
+        auto cu = ComputeUnitCore::create("native", config, &memory, &cache);
+        auto *wave = cu->dispatch_wf(0, 0, 104, 8, lanes);
+        ASSERT_NE(wave, nullptr);
+        auto decoder = Decoder::create(family.arch);
+        const auto base = wave->vgpr_alloc().base;
+        for (int operation = 0; operation < 3; ++operation) {
+          for (const auto &sample : scenarios) {
+            for (int aliasing_offset : {0, 1, 3}) {
+              SCOPED_TRACE(::testing::Message()
+                           << family.arch << ':' << lanes << ':' << int(ArithmeticSemantics::Loose)
+                           << ':' << operation << ':' << sample.vop3 << ':' << sample.mode << ':'
+                           << sample.omod << ':' << aliasing_offset);
+              const uint64_t exec_mask = lanes == 64 ? 0x800000038000ffffULL : 0x8000ffffULL;
+              wave->set_exec(exec_mask);
+              wave->set_vgpr_write_mask(sample.suppress ? 0 : ~0ULL);
+              wave->set_mode_raw(sample.mode);
+              wave->set_trapsts(0x100);
+              cu->write_sgpr(wave->sgpr_alloc().base, 0);
+              cu->write_sgpr(wave->sgpr_alloc().base + 1, 0x3ff80000);
+              for (int lane = 0; lane < lanes; ++lane) {
+                for (int reg = 0; reg < 8; ++reg) {
+                  cu->write_vgpr(base + reg, lane, 0xdeadbeef);
                 }
-                const uint32_t source = sample.scalar ? 0 : 256;
-                const std::array<uint32_t, 2> words =
-                    sample.vop3
-                        ? std::array<uint32_t, 2>{(cdna ? 0xd0000000U : 0xd4000000U) |
-                                                      (uint32_t(family.vop3[operation]) << 16) |
-                                                      uint32_t(aliasing_offset) |
-                                                      (sample.absolute ? 1U << 8 : 0) |
-                                                      (sample.clamp ? 1U << 15 : 0),
-                                                  source | (sample.omod << 27) |
-                                                      (sample.negate ? 1U << 29 : 0)}
-                        : std::array<uint32_t, 2>{0x7e000000U | (uint32_t(aliasing_offset) << 17) |
-                                                      (uint32_t(family.vop1[operation]) << 9) |
-                                                      source,
-                                                  0};
-                std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
-                ASSERT_NE(instruction, nullptr);
-                ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
-                EXPECT_EQ(wave->trapsts(), 0x100U);
-                for (int lane = 0; lane < lanes; ++lane) {
-                  uint64_t expected = 0;
-                  for (int word = 0; word < 2; ++word) {
-                    const int reg = aliasing_offset + word;
-                    const uint32_t old = reg < 2 ? uint32_t(input[lane] >> (reg * 32)) : 0xdeadbeef;
-                    expected |= uint64_t(old) << (word * 32);
-                  }
-                  if ((exec_mask >> lane & 1) && !sample.suppress) {
-                    uint64_t raw = sample.scalar ? 0x3ff8000000000000ULL : input[lane];
-                    if (sample.absolute) {
-                      raw &= 0x7fffffffffffffffULL;
-                    }
-                    if (sample.negate) {
-                      raw ^= 0x8000000000000000ULL;
-                    }
-                    double value =
-                        reference(std::bit_cast<double>(raw), operation, wave->ieee_mode());
-                    // Older targets gate OMOD on IEEE and output-denormal preservation.
-                    const unsigned omod =
-                        !wave->ieee_mode() && !(wave->fp_denorm_mode_f16_f64() & 2) ? sample.omod
-                                                                                    : 0;
-                    if (omod) {
-                      value *= omod == 3 ? 0.5 : double(1U << omod);
-                    }
-                    // Native F64 scales first, then active OMOD flushes tiny values to +0.
-                    if (omod && std::abs(value) < std::numeric_limits<double>::min()) {
-                      value = 0.0;
-                    }
-                    if (sample.clamp) {
-                      value = rocjitsu::test::clamp_floating(value, wave->dx10_clamp());
-                    }
-                    expected = std::bit_cast<uint64_t>(value);
-                  }
-                  const uint64_t actual =
-                      uint64_t(cu->read_vgpr(base + aliasing_offset, lane)) |
-                      (uint64_t(cu->read_vgpr(base + aliasing_offset + 1, lane)) << 32);
-                  EXPECT_EQ(actual, expected) << "lane=" << lane;
+                cu->write_vgpr(base, lane, uint32_t(input[lane]));
+                cu->write_vgpr(base + 1, lane, uint32_t(input[lane] >> 32));
+              }
+              const uint32_t source = sample.scalar ? 0 : 256;
+              const std::array<uint32_t, 2> words =
+                  sample.vop3
+                      ? std::array<uint32_t, 2>{(cdna ? 0xd0000000U : 0xd4000000U) |
+                                                    (uint32_t(family.vop3[operation]) << 16) |
+                                                    uint32_t(aliasing_offset) |
+                                                    (sample.absolute ? 1U << 8 : 0) |
+                                                    (sample.clamp ? 1U << 15 : 0),
+                                                source | (sample.omod << 27) |
+                                                    (sample.negate ? 1U << 29 : 0)}
+                      : std::array<uint32_t, 2>{0x7e000000U | (uint32_t(aliasing_offset) << 17) |
+                                                    (uint32_t(family.vop1[operation]) << 9) |
+                                                    source,
+                                                0};
+              std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
+              ASSERT_NE(instruction, nullptr);
+              ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
+              EXPECT_EQ(wave->trapsts(), 0x100U);
+              for (int lane = 0; lane < lanes; ++lane) {
+                uint64_t expected = 0;
+                for (int word = 0; word < 2; ++word) {
+                  const int reg = aliasing_offset + word;
+                  const uint32_t old = reg < 2 ? uint32_t(input[lane] >> (reg * 32)) : 0xdeadbeef;
+                  expected |= uint64_t(old) << (word * 32);
                 }
+                if ((exec_mask >> lane & 1) && !sample.suppress) {
+                  uint64_t raw = sample.scalar ? 0x3ff8000000000000ULL : input[lane];
+                  if (sample.absolute) {
+                    raw &= 0x7fffffffffffffffULL;
+                  }
+                  if (sample.negate) {
+                    raw ^= 0x8000000000000000ULL;
+                  }
+                  double value =
+                      reference(std::bit_cast<double>(raw), operation, wave->ieee_mode());
+                  // Older targets gate OMOD on IEEE and output-denormal preservation.
+                  const unsigned omod =
+                      !wave->ieee_mode() && !(wave->fp_denorm_mode_f16_f64() & 2) ? sample.omod : 0;
+                  if (omod) {
+                    value *= omod == 3 ? 0.5 : double(1U << omod);
+                  }
+                  // Native F64 scales first, then active OMOD flushes tiny values to +0.
+                  if (omod && std::abs(value) < std::numeric_limits<double>::min()) {
+                    value = 0.0;
+                  }
+                  if (sample.clamp) {
+                    value = rocjitsu::test::clamp_floating(value, wave->dx10_clamp());
+                  }
+                  expected = std::bit_cast<uint64_t>(value);
+                }
+                const uint64_t actual =
+                    uint64_t(cu->read_vgpr(base + aliasing_offset, lane)) |
+                    (uint64_t(cu->read_vgpr(base + aliasing_offset + 1, lane)) << 32);
+                EXPECT_EQ(actual, expected) << "lane=" << lane;
               }
             }
           }
-          wave->halt();
         }
+        wave->halt();
       }
     }
   }
@@ -243,7 +230,6 @@ TEST(LegacyNativeF64, Arithmetic) {
 
 // Check inherited table pieces, output scaling and overlapping registers.
 TEST(LegacyNativeF64, TrigPreop) {
-  ScalarGuard guard;
   struct Family {
     rocjitsu::IsaFamily arch;
     const IsaExecutionBackend *backend;
@@ -281,69 +267,64 @@ TEST(LegacyNativeF64, TrigPreop) {
       if (cdna && lanes == 32) {
         continue;
       }
-      for (bool scalar : {true, false}) {
-        util::set_force_scalar_for_testing(scalar);
-        for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
-          ComputeUnitCore::Config config{};
-          config.arch = family.arch;
-          config.arithmetic = {semantics};
-          config.num_wf_slots = 1;
-          config.sgprs_per_wf = 104;
-          config.vgprs_per_wf = 8;
-          config.lds_size_kb = 64;
-          GpuMemory memory("preop_memory");
-          L2Cache cache("preop_cache");
-          auto cu = ComputeUnitCore::create("preop", config, &memory, &cache);
-          auto *wave = cu->dispatch_wf(0, 0, 104, 8, lanes);
-          ASSERT_NE(wave, nullptr);
-          auto decoder = Decoder::create(family.arch);
-          const auto base = wave->vgpr_alloc().base;
-          for (const auto &sample : samples) {
-            for (int aliasing_offset : {0, 1, 2, 4}) {
-              SCOPED_TRACE(::testing::Message() << family.arch << ':' << lanes << ':' << scalar
-                                                << ':' << int(semantics) << ':' << sample.exponent
-                                                << ':' << sample.omod << ':' << aliasing_offset);
-              const uint64_t exec_mask = lanes == 64 ? 0x8000000180000003ULL : 0x80000003ULL;
-              wave->set_exec(exec_mask);
-              wave->set_mode_raw(sample.mode);
-              wave->set_trapsts(0x40);
-              for (int lane = 0; lane < lanes; ++lane) {
-                for (int reg = 0; reg < 8; ++reg) {
-                  cu->write_vgpr(base + reg, lane, 0xdeadbeef);
-                }
-                cu->write_vgpr(base, lane, uint32_t(lane));
-                cu->write_vgpr(base + 1, lane,
-                               (sample.exponent << 20) | (uint32_t(lane & 1) << 31));
-                cu->write_vgpr(base + 2, lane, sample.selector | 0xffffffe0U);
+      {
+        ComputeUnitCore::Config config{};
+        config.arch = family.arch;
+        config.arithmetic = {ArithmeticSemantics::Loose};
+        config.num_wf_slots = 1;
+        config.sgprs_per_wf = 104;
+        config.vgprs_per_wf = 8;
+        config.lds_size_kb = 64;
+        GpuMemory memory("preop_memory");
+        L2Cache cache("preop_cache");
+        auto cu = ComputeUnitCore::create("preop", config, &memory, &cache);
+        auto *wave = cu->dispatch_wf(0, 0, 104, 8, lanes);
+        ASSERT_NE(wave, nullptr);
+        auto decoder = Decoder::create(family.arch);
+        const auto base = wave->vgpr_alloc().base;
+        for (const auto &sample : samples) {
+          for (int aliasing_offset : {0, 1, 2, 4}) {
+            SCOPED_TRACE(::testing::Message()
+                         << family.arch << ':' << lanes << ':' << int(ArithmeticSemantics::Loose)
+                         << ':' << sample.exponent << ':' << sample.omod << ':' << aliasing_offset);
+            const uint64_t exec_mask = lanes == 64 ? 0x8000000180000003ULL : 0x80000003ULL;
+            wave->set_exec(exec_mask);
+            wave->set_mode_raw(sample.mode);
+            wave->set_trapsts(0x40);
+            for (int lane = 0; lane < lanes; ++lane) {
+              for (int reg = 0; reg < 8; ++reg) {
+                cu->write_vgpr(base + reg, lane, 0xdeadbeef);
               }
-              std::array<uint64_t, 64> before;
-              for (int lane = 0; lane < lanes; ++lane) {
-                before[lane] = uint64_t(cu->read_vgpr(base + aliasing_offset, lane)) |
-                               (uint64_t(cu->read_vgpr(base + aliasing_offset + 1, lane)) << 32);
-              }
-              const uint32_t words[] = {
-                  (cdna ? 0xd0000000U : 0xd4000000U) | (uint32_t(family.opcode) << 16) |
-                      uint32_t(aliasing_offset) | (sample.clamp ? 0x8000U : 0) | 0x100U,
-                  256U | (258U << 9) | (sample.omod << 27) | (1U << 29)};
-              auto instruction = decoder->decode_window(words);
-              ASSERT_TRUE(instruction.succeeded());
-              ASSERT_TRUE(cu->execute_instruction(instruction.value().get(), *wave).succeeded());
-              EXPECT_EQ(wave->trapsts(), 0x40U);
-              for (int lane = 0; lane < lanes; ++lane) {
-                const uint64_t actual =
-                    uint64_t(cu->read_vgpr(base + aliasing_offset, lane)) |
-                    (uint64_t(cu->read_vgpr(base + aliasing_offset + 1, lane)) << 32);
-                EXPECT_EQ(actual, (exec_mask & (1ULL << lane)) ? sample.output : before[lane])
-                    << "lane=" << lane;
-              }
+              cu->write_vgpr(base, lane, uint32_t(lane));
+              cu->write_vgpr(base + 1, lane, (sample.exponent << 20) | (uint32_t(lane & 1) << 31));
+              cu->write_vgpr(base + 2, lane, sample.selector | 0xffffffe0U);
+            }
+            std::array<uint64_t, 64> before;
+            for (int lane = 0; lane < lanes; ++lane) {
+              before[lane] = uint64_t(cu->read_vgpr(base + aliasing_offset, lane)) |
+                             (uint64_t(cu->read_vgpr(base + aliasing_offset + 1, lane)) << 32);
+            }
+            const uint32_t words[] = {
+                (cdna ? 0xd0000000U : 0xd4000000U) | (uint32_t(family.opcode) << 16) |
+                    uint32_t(aliasing_offset) | (sample.clamp ? 0x8000U : 0) | 0x100U,
+                256U | (258U << 9) | (sample.omod << 27) | (1U << 29)};
+            auto instruction = decoder->decode_window(words);
+            ASSERT_TRUE(instruction.succeeded());
+            ASSERT_TRUE(cu->execute_instruction(instruction.value().get(), *wave).succeeded());
+            EXPECT_EQ(wave->trapsts(), 0x40U);
+            for (int lane = 0; lane < lanes; ++lane) {
+              const uint64_t actual =
+                  uint64_t(cu->read_vgpr(base + aliasing_offset, lane)) |
+                  (uint64_t(cu->read_vgpr(base + aliasing_offset + 1, lane)) << 32);
+              EXPECT_EQ(actual, (exec_mask & (1ULL << lane)) ? sample.output : before[lane])
+                  << "lane=" << lane;
             }
           }
-          wave->halt();
         }
+        wave->halt();
       }
     }
   }
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu

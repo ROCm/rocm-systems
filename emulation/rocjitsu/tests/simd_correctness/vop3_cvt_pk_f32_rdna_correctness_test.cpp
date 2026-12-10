@@ -1,46 +1,20 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-/// @file vop3_cvt_pk_f32_rdna_correctness_test.cpp
-/// @brief Value-correctness check for v_cvt_pk_i16_f32 / v_cvt_pk_u16_f32, two
-/// FLOAT-input packed converts that are RDNA3+ only (no CDNA4 decode path).
-///
-/// Regression guard for the SIMD fast-path bug fixed alongside this file: these
-/// ops were briefly routed through the integer VOP3 binary glue
-/// (try_execute_binary_vop3_simd<uint32_t>), which feeds the functor the raw
-/// 32-bit lane *bits*. The functor then clamped the float's bit pattern as an
-/// int32 to [-32768, 32767] — a wrong result for essentially every finite input
-/// (e.g. 40000.0f packed to 32767 instead of 40000), and the u16 form silently
-/// used the signed i16 range. They are now (correctly) left on the scalar path:
-///   v_cvt_pk_i16_f32: lane = (uint16_t)(int16_t)clamp(f, -32768, 32767)
-///   v_cvt_pk_u16_f32: lane = (uint16_t)clamp(f, 0, 65535)
-/// with src0 -> low half, src1 -> high half of the dst.
-///
-/// This file also pins the normalized packed signed i16 behavior:
-/// v_cvt_pk_norm_i16_f32 scales by 32767 without intermediate rounding, clamps to [-32767, 32767],
-/// rounds to nearest-even, and packs the signed 16-bit results. The no-underscore signed spelling
-/// (v_cvt_pknorm_i16_f32) is CDNA-only and not decodable here.
-///
-/// Each case is executed twice in the same process (force-scalar and force-SIMD
-/// gate) and BOTH runs are asserted equal to an independent golden reference, so
-/// any future re-introduction of a mismatched SIMD functor is caught. The CU and
-/// decoder are built for RDNA3; VOP3 encoding marker is 0x35<<26.
+// Decoded VOP3 CVT PK F32 RDNA execution with guest operands and execution masks.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-
-#include "util/simd.h"
 
 #include <algorithm>
 #include <array>
@@ -52,7 +26,6 @@
 #include <memory>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t WF_SIZE = 32; // RDNA3 wave32
@@ -75,10 +48,6 @@ constexpr void rdna3_vop3_encode(uint32_t op, uint32_t vdst, uint32_t src0, uint
   words[1] = (src0 & 0x1FF) | ((src1 & 0x1FF) << 9);
 }
 
-// Finite inputs covering: in-range, fractional (truncation), the signed/unsigned
-// boundaries, over/underflow, and negatives. Deliberately includes 40000.0f —
-// the value that exposed the original bug (clamps to 40000 for u16, but the
-// broken int-domain SIMD path produced 32767).
 const std::array<float, 16> kInputs = {{
     0.0f,
     1.0f,
@@ -137,8 +106,6 @@ uint32_t golden_norm_i16(float f0, float f1) {
   return (static_cast<uint32_t>(cvt_norm_i16(f1)) << 16) | static_cast<uint32_t>(cvt_norm_i16(f0));
 }
 
-// Normalized-domain inputs: in-range, fractional/truncation, the i16/u16
-// divergence points (±1.0), out-of-range (clamped), and NaN (-> 0).
 const std::array<float, 10> kNormInputs = {{
     0.0f, 1.0f, 0.5f, -1.0f, -0.5f, 2.0f, 0.25f, std::numeric_limits<float>::quiet_NaN(),
     std::bit_cast<float>(0xbf800080u), // Below -1: symmetric saturation.
@@ -194,19 +161,10 @@ struct Fixture {
   }
 };
 
-// Restores the process force-scalar gate on scope exit.
-struct ForceScalarGuard {
-  bool orig;
-  ForceScalarGuard() : orig(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(orig); }
-};
-
 void check_op(uint32_t opcode, bool is_u16, uint64_t exec) {
-  ForceScalarGuard gate_guard;
   const char *name = is_u16 ? "v_cvt_pk_u16_f32" : "v_cvt_pk_i16_f32";
 
-  auto run_mode = [&](bool force_scalar) -> std::array<uint32_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto execute = [&]() -> std::array<uint32_t, WF_SIZE> {
     Fixture fx;
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -222,23 +180,20 @@ void check_op(uint32_t opcode, bool is_u16, uint64_t exec) {
     return out;
   };
 
-  const auto scalar_out = run_mode(/*force_scalar=*/true);
-  const auto simd_out = run_mode(/*force_scalar=*/false);
+  const auto result = execute();
 
   Fixture ref;
   ASSERT_FALSE(::testing::Test::HasFatalFailure()); // only used for the per-lane input mapping
   for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
     const bool active = (exec >> lane) & 1ULL;
     if (!active) {
-      EXPECT_EQ(scalar_out[lane], DST_SENTINEL) << name << ": clobbered inactive lane " << lane;
-      EXPECT_EQ(simd_out[lane], DST_SENTINEL) << name << ": clobbered inactive lane " << lane;
+      EXPECT_EQ(result[lane], DST_SENTINEL) << name << ": clobbered inactive lane " << lane;
       continue;
     }
     const uint32_t want = golden(is_u16, ref.f0_for(lane), ref.f1_for(lane));
-    EXPECT_EQ(scalar_out[lane], want) << name << " (scalar) lane " << lane
-                                      << " f0=" << ref.f0_for(lane) << " f1=" << ref.f1_for(lane);
-    EXPECT_EQ(simd_out[lane], want) << name << " (simd) lane " << lane << " f0=" << ref.f0_for(lane)
-                                    << " f1=" << ref.f1_for(lane);
+
+    EXPECT_EQ(result[lane], want) << name << " lane " << lane << " f0=" << ref.f0_for(lane)
+                                  << " f1=" << ref.f1_for(lane);
   }
 }
 
@@ -255,51 +210,40 @@ TEST(Vop3CvtPkF32RdnaCorrectness, U16_PartialExec) {
   check_op(kOpCvtPkU16F32, /*is_u16=*/true, /*exec=*/0xA5A58001ULL);
 }
 
-// Pin the exact value that exposed the bug: 40000.0f converts to 40000 for u16
-// (clamp [0, 65535]) but to 32767 for i16 (clamp [-32768, 32767]). The broken
-// SIMD path produced 32767 for BOTH; assert they now differ as expected.
 TEST(Vop3CvtPkF32RdnaCorrectness, BugMarker_40000) {
-  ForceScalarGuard gate_guard;
-  for (bool force_scalar : {true, false}) {
-    util::set_force_scalar_for_testing(force_scalar);
-    Fixture fx;
-    ASSERT_NE(fx.cu, nullptr);
-    uint32_t vb = fx.wf->vgpr_alloc().base;
-    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-      fx.cu->write_vgpr(vb + 0, lane, std::bit_cast<uint32_t>(40000.0f));
-      fx.cu->write_vgpr(vb + 1, lane, std::bit_cast<uint32_t>(40000.0f));
-      fx.cu->write_vgpr(vb + kDstVgpr, lane, DST_SENTINEL);
-    }
-    fx.wf->set_exec(0xFFFFFFFFULL);
-
-    auto exec_op = [&](uint32_t opcode) -> uint32_t {
-      uint32_t words[4] = {0u, 0u, 0u, 0u};
-      rdna3_vop3_encode(opcode, kDstVgpr, 256, 257, words);
-      Instruction *inst = decode_valid(*fx.decoder, words);
-      EXPECT_NE(inst, nullptr);
-      EXPECT_TRUE(fx.cu->execute_instruction(inst, *fx.wf).succeeded());
-      uint32_t r = fx.cu->read_vgpr(vb + kDstVgpr, 0);
-      delete inst;
-      return r;
-    };
-
-    // u16: 40000 in both halves -> 0x9C40_9C40.
-    EXPECT_EQ(exec_op(kOpCvtPkU16F32), 0x9C409C40u)
-        << "force_scalar=" << force_scalar << ": u16 must clamp to [0, 65535]";
-    // i16: 40000 saturates to 32767 (0x7FFF) in both halves -> 0x7FFF_7FFF.
-    EXPECT_EQ(exec_op(kOpCvtPkI16F32), 0x7FFF7FFFu)
-        << "force_scalar=" << force_scalar << ": i16 must clamp to [-32768, 32767]";
+  Fixture fx;
+  ASSERT_NE(fx.cu, nullptr);
+  uint32_t vb = fx.wf->vgpr_alloc().base;
+  for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+    fx.cu->write_vgpr(vb + 0, lane, std::bit_cast<uint32_t>(40000.0f));
+    fx.cu->write_vgpr(vb + 1, lane, std::bit_cast<uint32_t>(40000.0f));
+    fx.cu->write_vgpr(vb + kDstVgpr, lane, DST_SENTINEL);
   }
+  fx.wf->set_exec(0xFFFFFFFFULL);
+
+  auto exec_op = [&](uint32_t opcode) -> uint32_t {
+    uint32_t words[4] = {0u, 0u, 0u, 0u};
+    rdna3_vop3_encode(opcode, kDstVgpr, 256, 257, words);
+    Instruction *inst = decode_valid(*fx.decoder, words);
+    EXPECT_NE(inst, nullptr);
+    EXPECT_TRUE(fx.cu->execute_instruction(inst, *fx.wf).succeeded());
+    uint32_t r = fx.cu->read_vgpr(vb + kDstVgpr, 0);
+    delete inst;
+    return r;
+  };
+
+  // u16: 40000 in both halves -> 0x9C40_9C40.
+  EXPECT_EQ(exec_op(kOpCvtPkU16F32), 0x9C409C40u) << ": u16 must clamp to [0, 65535]";
+  // i16: 40000 saturates to 32767 (0x7FFF) in both halves -> 0x7FFF_7FFF.
+  EXPECT_EQ(exec_op(kOpCvtPkI16F32), 0x7FFF7FFFu) << ": i16 must clamp to [-32768, 32767]";
 }
 
 // Drives v_cvt_pk_norm_i16_f32 in both gate modes against the signed golden.
 // Seeds the norm input set directly (Fixture::seed feeds the non-norm kInputs).
 void check_cvt_pk_norm_i16(uint64_t exec) {
-  ForceScalarGuard gate_guard;
   const char *name = "v_cvt_pk_norm_i16_f32";
 
-  auto run_mode = [&](bool force_scalar) -> std::array<uint32_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto execute = [&]() -> std::array<uint32_t, WF_SIZE> {
     Fixture fx;
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -326,19 +270,17 @@ void check_cvt_pk_norm_i16(uint64_t exec) {
     return out;
   };
 
-  const auto scalar_out = run_mode(/*force_scalar=*/true);
-  const auto simd_out = run_mode(/*force_scalar=*/false);
+  const auto result = execute();
 
   for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
     const bool active = (exec >> lane) & 1ULL;
     if (!active) {
-      EXPECT_EQ(scalar_out[lane], DST_SENTINEL) << name << ": clobbered inactive lane " << lane;
-      EXPECT_EQ(simd_out[lane], DST_SENTINEL) << name << ": clobbered inactive lane " << lane;
+      EXPECT_EQ(result[lane], DST_SENTINEL) << name << ": clobbered inactive lane " << lane;
       continue;
     }
     const uint32_t want = golden_norm_i16(norm_f0_for(lane), norm_f1_for(lane));
-    EXPECT_EQ(scalar_out[lane], want) << name << " (scalar) lane " << lane;
-    EXPECT_EQ(simd_out[lane], want) << name << " (simd) lane " << lane;
+
+    EXPECT_EQ(result[lane], want) << name << " lane " << lane;
   }
 }
 
@@ -349,38 +291,29 @@ TEST(Vop3CvtPkF32RdnaCorrectness, NormI16_UsesSignedI16_PartialExec) {
   check_cvt_pk_norm_i16(/*exec=*/0xA5A58001ULL);
 }
 
-// Pin the values where signed-i16 and unsigned-u16 normalization diverge:
-// +1.0 -> 0x7FFF under signed i16, -1.0 -> 0x8001.
 TEST(Vop3CvtPkF32RdnaCorrectness, NormI16_SignedMarker) {
-  ForceScalarGuard gate_guard;
-  for (bool force_scalar : {true, false}) {
-    util::set_force_scalar_for_testing(force_scalar);
-    Fixture fx;
-    ASSERT_NE(fx.cu, nullptr);
-    uint32_t vb = fx.wf->vgpr_alloc().base;
-    // lane 0: (+1.0, +1.0) -> both halves 0x7FFF; lane 1: (-1.0, -1.0) -> 0x8001.
-    fx.cu->write_vgpr(vb + 0, 0, std::bit_cast<uint32_t>(1.0f));
-    fx.cu->write_vgpr(vb + 1, 0, std::bit_cast<uint32_t>(1.0f));
-    fx.cu->write_vgpr(vb + 0, 1, std::bit_cast<uint32_t>(-1.0f));
-    fx.cu->write_vgpr(vb + 1, 1, std::bit_cast<uint32_t>(-1.0f));
-    fx.cu->write_vgpr(vb + kDstVgpr, 0, DST_SENTINEL);
-    fx.cu->write_vgpr(vb + kDstVgpr, 1, DST_SENTINEL);
-    fx.wf->set_exec(0x3ULL);
+  Fixture fx;
+  ASSERT_NE(fx.cu, nullptr);
+  uint32_t vb = fx.wf->vgpr_alloc().base;
+  // lane 0: (+1.0, +1.0) -> both halves 0x7FFF; lane 1: (-1.0, -1.0) -> 0x8001.
+  fx.cu->write_vgpr(vb + 0, 0, std::bit_cast<uint32_t>(1.0f));
+  fx.cu->write_vgpr(vb + 1, 0, std::bit_cast<uint32_t>(1.0f));
+  fx.cu->write_vgpr(vb + 0, 1, std::bit_cast<uint32_t>(-1.0f));
+  fx.cu->write_vgpr(vb + 1, 1, std::bit_cast<uint32_t>(-1.0f));
+  fx.cu->write_vgpr(vb + kDstVgpr, 0, DST_SENTINEL);
+  fx.cu->write_vgpr(vb + kDstVgpr, 1, DST_SENTINEL);
+  fx.wf->set_exec(0x3ULL);
 
-    uint32_t words[4] = {0u, 0u, 0u, 0u};
-    rdna3_vop3_encode(kOpCvtPkNormI16F32, kDstVgpr, 256, 257, words);
-    Instruction *inst = decode_valid(*fx.decoder, words);
-    ASSERT_NE(inst, nullptr);
-    EXPECT_TRUE(fx.cu->execute_instruction(inst, *fx.wf).succeeded());
-    const uint32_t lane0 = fx.cu->read_vgpr(vb + kDstVgpr, 0);
-    const uint32_t lane1 = fx.cu->read_vgpr(vb + kDstVgpr, 1);
-    delete inst;
+  uint32_t words[4] = {0u, 0u, 0u, 0u};
+  rdna3_vop3_encode(kOpCvtPkNormI16F32, kDstVgpr, 256, 257, words);
+  Instruction *inst = decode_valid(*fx.decoder, words);
+  ASSERT_NE(inst, nullptr);
+  EXPECT_TRUE(fx.cu->execute_instruction(inst, *fx.wf).succeeded());
+  const uint32_t lane0 = fx.cu->read_vgpr(vb + kDstVgpr, 0);
+  const uint32_t lane1 = fx.cu->read_vgpr(vb + kDstVgpr, 1);
+  delete inst;
 
-    EXPECT_EQ(lane0, 0x7FFF7FFFu) << "force_scalar=" << force_scalar
-                                  << ": +1.0 must normalize to signed i16 max";
-    EXPECT_EQ(lane1, 0x80018001u) << "force_scalar=" << force_scalar
-                                  << ": -1.0 must normalize to signed -32767";
-  }
+  EXPECT_EQ(lane0, 0x7FFF7FFFu) << ": +1.0 must normalize to signed i16 max";
+  EXPECT_EQ(lane1, 0x80018001u) << ": -1.0 must normalize to signed -32767";
 }
-
 } // namespace

@@ -102,6 +102,34 @@ TEST(RegisterFileTest, ContiguousStorageClearsReusedBlock) {
   }
 }
 
+TEST(RegisterFileTest, BorrowedTableTracksChunkAllocationAndReclamation) {
+  using Vgpr = simdojo::VectorReg<64, uint32_t>;
+  using File = SoftwareLazyTestFile<Vgpr>;
+  constexpr uint32_t regs = SoftwareLazyTestStorage<Vgpr>::registers_per_chunk();
+  File file("registers");
+  file.init(2 * regs, regs);
+  auto table = file.materialized_registers();
+  const auto &reads = table;
+
+  ASSERT_EQ(file.allocate(regs), 0);
+  ASSERT_EQ(file.allocate(regs), regs);
+  EXPECT_EQ(reads.find(0), nullptr);
+  EXPECT_EQ(table.find(regs), nullptr);
+  EXPECT_EQ(file.materialized_chunk_count(), 0u);
+  file[regs - 1][63] = 1;
+  file[regs][0] = 2;
+  EXPECT_EQ(reads.find(regs - 1), &file[regs - 1]);
+  ASSERT_EQ(table.find(regs), &file[regs]);
+  (*table.find(regs))[0] = 3;
+
+  file.free(0);
+  ASSERT_EQ(file.allocate(regs), 0);
+  EXPECT_EQ(reads.find(regs - 1), nullptr);
+  EXPECT_EQ(file[regs][0], 3u);
+  EXPECT_EQ(file[regs - 1][63], 0u);
+  EXPECT_EQ(reads.find(regs - 1), &file[regs - 1]);
+}
+
 TEST(RegisterFileTest, SoftwareLazyStorageMaterializesOnlyMutableChunks) {
   using Vgpr = simdojo::VectorReg<64, uint32_t>;
   using Storage = SoftwareLazyTestStorage<Vgpr>;

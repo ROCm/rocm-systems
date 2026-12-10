@@ -67,7 +67,7 @@ struct FieldSummaryStats {
 };
 
 struct GpuSummaryStats {
-  uint64_t energy_consumed;
+  double energy_consumed;  // joules
   uint64_t energy_last_time;
   uint64_t ecc_correct_init;                            // Init counter when job starts
   uint64_t ecc_uncorrect_init;                          // Init counter when job starts
@@ -82,9 +82,11 @@ struct RdcJobStatsCacheEntry {
   uint64_t start_time;
   uint64_t end_time;     // 0 while the job runs
   uint64_t start_order;  // counts job starts; orders jobs that stopped in the same second
+  bool started = false;  // rdc_job_get_stats() finds the job once its start has worked
   std::map<uint32_t, GpuSummaryStats> gpu_stats;
 
   uint32_t num_processes = 0;
+  bool processes_dropped = false;  // logged once, when a process does not fit
   std::array<rdc_process_status_info_t, RDC_MAX_NUM_PROCESSES_STATUS> processes{};
   std::map<uint32_t, uint32_t> pid_to_index;
 };
@@ -102,6 +104,10 @@ class RdcCacheManagerImpl : public RdcCacheManager {
   // may hold one job more until evict_jobs() removes the job that stopped first.
   static constexpr size_t kMaxJobs = 256;
 
+  // Above this many field samples, the cache logs an error, at most once a minute.
+  static constexpr uint64_t kWarnSamples = 4000000;
+  explicit RdcCacheManagerImpl(uint64_t warn_samples = kWarnSamples);
+
   rdc_status_t rdc_field_get_latest_value(uint32_t gpu_index, rdc_field_t field,
                                           rdc_field_value* value) override;
   rdc_status_t rdc_field_get_value_since(uint32_t gpu_index, rdc_field_t field,
@@ -117,6 +123,7 @@ class RdcCacheManagerImpl : public RdcCacheManager {
   rdc_status_t rdc_job_start_stats(const char job_id[64], const rdc_group_info_t& group,
                                    const rdc_field_group_info_t& finfo,
                                    const rdc_gpu_gauges_t& gpu_gauges) override;
+  void rdc_job_start_done(const char job_id[64]) override;
   rdc_status_t rdc_job_stop_stats(const char job_id[64],
                                   const rdc_gpu_gauges_t& gpu_gauge) override;
   rdc_status_t rdc_update_job_stats(uint32_t gpu_index, const std::string& job_id,
@@ -150,6 +157,11 @@ class RdcCacheManagerImpl : public RdcCacheManager {
   uint64_t job_starts_ = 0;
   RdcHealthStatsCache cache_health_;
   std::mutex cache_mutex_;
+  // The samples in cache_samples_, the number above which the cache warns, and when it last
+  // did, in milliseconds since 1970. Guarded by cache_mutex_.
+  uint64_t num_samples_ = 0;
+  const uint64_t warn_samples_;
+  uint64_t last_warning_ms_ = 0;
 };
 
 }  // namespace rdc

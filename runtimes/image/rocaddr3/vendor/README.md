@@ -30,9 +30,11 @@ still respects 256-byte blocks. The layout and mapping tests cover these
 distinct pitches, including explicit 128-byte and 384-byte rows. Host tests
 establish calculated layouts and offsets, not GPU execution.
 
-Local patch: `src/gfx12/gfx12addrlib.cpp` accumulates the sanity check's
+The local patch in `src/gfx12/gfx12addrlib.cpp` accumulates the sanity check's
 mip-chain block count in 64 bits so its conversion to bytes does not wrap at
-4 GiB. Both the trimmed-linear and exact-size assertions remain enabled.
+4 GiB. It represents an empty mip tail with `MaxMipLevels`. The final
+iteration accumulates the base level without computing dimensions for mip
+index −1. Both the trimmed-linear and exact-size assertions remain enabled.
 CPU layout tests cover linear and tiled 2-GiB controls, 4-GiB slices, and
-5-GiB mip chains, each with one and two array slices. They allocate no image
-storage and do not establish native GPU behavior.
+5-GiB mip chains, each with one and two array slices. They also exercise
+17-level textures and map the final texel. They allocate no image storage.

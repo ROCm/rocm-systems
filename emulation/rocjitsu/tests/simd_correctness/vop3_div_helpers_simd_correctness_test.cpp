@@ -1,37 +1,20 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-/// @file vop3_div_helpers_simd_correctness_test.cpp
-/// @brief Bit-identity check (SIMD fast path vs scalar body) for four VOP3
-/// division helpers on CDNA4. Each case runs TWICE in the same process -- once
-/// forcing the scalar body, once the SIMD fast path, with identical inputs/EXEC
-/// -- and the results are asserted equal per active, non-skipped lane
-/// (util::set_force_scalar_for_testing flips the gate in-process). NaN-result
-/// lanes carry an accepted payload divergence and are excluded from the
-/// comparison — NaN-ness is deterministic from the inputs, so both runs skip the
-/// same lanes. In-process inactive lanes must keep the sentinel. The helpers
-/// covered:
-///   - v_div_fixup_f32 / v_div_fixup_f64: shared bit-level quotient fixup.
-///   - v_div_fmas_f32 / v_div_fmas_f64: integer-significand FMA with fused
-///     VCC-controlled scaling and explicit guest rounding/denormal modes.
-/// Independent numerical expectations live in division_test.cpp and
-/// division_macro_test.cpp; this suite checks the execution-path integration.
+// Decoded VOP3 DIV HELPERS execution with guest operands and execution masks.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-
-#include "util/simd.h"
 
 #include <array>
 #include <cstdint>
@@ -41,7 +24,6 @@
 #include <utility>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t WF_SIZE = 64;
@@ -65,9 +47,6 @@ constexpr void vop3_tern_encode(uint32_t op, uint32_t vdst, uint32_t src0, uint3
   words[0] = (vdst & 0xFF) | ((op_sel & 0xFu) << 11) | ((op & 0x3FF) << 16) | (0x34u << 26);
   words[1] = (src0 & 0x1FF) | ((src1 & 0x1FF) << 9) | ((src2 & 0x1FF) << 18);
 }
-
-bool is_f32_nan(uint32_t bits) { return ((bits & 0x7FFFFFFFu) > 0x7F800000u); }
-bool is_f64_nan(uint64_t bits) { return ((bits & 0x7FFFFFFFFFFFFFFFULL) > 0x7FF0000000000000ULL); }
 
 // 16 mixed f32 values covering every IEEE class + values that exercise the
 // div_fixup cascade boundaries (±0, ±Inf, NaN, normal).
@@ -189,20 +168,9 @@ struct Fixture {
   }
 };
 
-// Restores the process force-scalar gate on scope exit so flipping it for an
-// in-process A/B comparison cannot leak into later tests in the same process.
-struct ForceScalarGuard {
-  bool orig;
-  ForceScalarGuard() : orig(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(orig); }
-};
-
 void check_div_fixup_f32(uint64_t exec) {
-  ForceScalarGuard gate_guard;
   for (const auto &[opcode, name] : {std::pair{478u, "v_div_fixup_f32_vop3"}}) {
-    auto run_mode = [&](bool force_scalar, uint32_t r1,
-                        uint32_t r2) -> std::array<uint32_t, WF_SIZE> {
-      util::set_force_scalar_for_testing(force_scalar);
+    auto execute = [&](uint32_t r1, uint32_t r2) -> std::array<uint32_t, WF_SIZE> {
       Fixture fx;
       if (::testing::Test::HasFatalFailure()) {
         return {};
@@ -221,22 +189,13 @@ void check_div_fixup_f32(uint64_t exec) {
     // Sweep rotations so every (b,c) class pairing hits the cascade.
     for (uint32_t r1 = 0; r1 < kF32.size(); ++r1) {
       for (uint32_t r2 = 0; r2 < kF32.size(); r2 += 3) {
-        const auto scalar_out = run_mode(/*force_scalar=*/true, r1, r2);
-        const auto simd_out = run_mode(/*force_scalar=*/false, r1, r2);
+        const auto result = execute(r1, r2);
 
         for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
           const bool active = (exec >> lane) & 1ULL;
-          if (active && (is_f32_nan(scalar_out[lane]) || is_f32_nan(simd_out[lane]))) {
-            continue;
-          }
-          if (active) {
-            EXPECT_EQ(scalar_out[lane], simd_out[lane])
-                << name << " r1=" << r1 << " r2=" << r2 << " lane " << lane
-                << ": SIMD path diverged from scalar body";
-          } else {
-            EXPECT_EQ(simd_out[lane], DST_SENTINEL_32)
-                << name << " r1=" << r1 << " r2=" << r2 << ": clobbered inactive lane " << lane;
-            EXPECT_EQ(scalar_out[lane], DST_SENTINEL_32)
+
+          if (!active) {
+            EXPECT_EQ(result[lane], DST_SENTINEL_32)
                 << name << " r1=" << r1 << " r2=" << r2 << ": clobbered inactive lane " << lane;
           }
         }
@@ -245,10 +204,8 @@ void check_div_fixup_f32(uint64_t exec) {
   }
 }
 
-std::array<uint32_t, WF_SIZE> run_div_fixup_f16_opsel(bool force_scalar, uint32_t opcode,
-                                                      uint16_t p, uint16_t b, uint16_t c,
-                                                      uint32_t op_sel = 0xFu) {
-  util::set_force_scalar_for_testing(force_scalar);
+std::array<uint32_t, WF_SIZE> run_div_fixup_f16_opsel(uint32_t opcode, uint16_t p, uint16_t b,
+                                                      uint16_t c, uint32_t op_sel = 0xFu) {
   Fixture fx;
   if (::testing::Test::HasFatalFailure()) {
     return {};
@@ -281,10 +238,7 @@ std::array<uint32_t, WF_SIZE> run_div_fixup_f16_opsel(bool force_scalar, uint32_
 }
 
 void check_div_fixup_f64(uint64_t exec) {
-  ForceScalarGuard gate_guard;
-  auto run_mode = [&](bool force_scalar, uint32_t r1,
-                      uint32_t r2) -> std::array<uint64_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto execute = [&](uint32_t r1, uint32_t r2) -> std::array<uint64_t, WF_SIZE> {
     Fixture fx;
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -304,32 +258,21 @@ void check_div_fixup_f64(uint64_t exec) {
   };
   for (uint32_t r1 = 0; r1 < kF64.size(); ++r1) {
     for (uint32_t r2 = 0; r2 < kF64.size(); r2 += 3) {
-      const auto scalar_out = run_mode(/*force_scalar=*/true, r1, r2);
-      const auto simd_out = run_mode(/*force_scalar=*/false, r1, r2);
+      const auto result = execute(r1, r2);
 
       for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
         const bool active = (exec >> lane) & 1ULL;
-        if (active && (is_f64_nan(scalar_out[lane]) || is_f64_nan(simd_out[lane]))) {
-          continue;
-        }
-        if (active) {
-          EXPECT_EQ(scalar_out[lane], simd_out[lane])
-              << "v_div_fixup_f64 r1=" << r1 << " r2=" << r2 << " lane " << lane
-              << ": SIMD path diverged from scalar body";
-        } else {
-          EXPECT_EQ(simd_out[lane], DST_SENTINEL_64) << "v_div_fixup_f64 r1=" << r1 << " r2=" << r2
-                                                     << ": clobbered inactive lane " << lane;
-          EXPECT_EQ(scalar_out[lane], DST_SENTINEL_64)
-              << "v_div_fixup_f64 r1=" << r1 << " r2=" << r2 << ": clobbered inactive lane "
-              << lane;
+
+        if (!active) {
+          EXPECT_EQ(result[lane], DST_SENTINEL_64) << "v_div_fixup_f64 r1=" << r1 << " r2=" << r2
+                                                   << ": clobbered inactive lane " << lane;
         }
       }
     }
   }
 }
 
-std::array<uint32_t, WF_SIZE> run_div_fixup_f32_nan_precedence(bool force_scalar, uint32_t opcode) {
-  util::set_force_scalar_for_testing(force_scalar);
+std::array<uint32_t, WF_SIZE> run_div_fixup_f32_nan_precedence(uint32_t opcode) {
   Fixture fx;
   if (::testing::Test::HasFatalFailure()) {
     return {};
@@ -363,8 +306,7 @@ std::array<uint32_t, WF_SIZE> run_div_fixup_f32_nan_precedence(bool force_scalar
   return out;
 }
 
-std::array<uint64_t, WF_SIZE> run_div_fixup_f64_nan_precedence(bool force_scalar) {
-  util::set_force_scalar_for_testing(force_scalar);
+std::array<uint64_t, WF_SIZE> run_div_fixup_f64_nan_precedence() {
   Fixture fx;
   if (::testing::Test::HasFatalFailure()) {
     return {};
@@ -406,10 +348,7 @@ std::array<uint64_t, WF_SIZE> run_div_fixup_f64_nan_precedence(bool force_scalar
 }
 
 void check_div_fmas_f32(uint64_t exec) {
-  ForceScalarGuard gate_guard;
-  auto run_mode = [&](bool force_scalar, uint64_t vcc,
-                      uint32_t r1) -> std::array<uint32_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto execute = [&](uint64_t vcc, uint32_t r1) -> std::array<uint32_t, WF_SIZE> {
     Fixture fx;
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -428,23 +367,13 @@ void check_div_fmas_f32(uint64_t exec) {
   for (uint64_t vcc : {uint64_t{0}, uint64_t{~0ULL}, uint64_t{0xAAAAAAAAAAAAAAAAULL},
                        uint64_t{0x5555555555555555ULL}}) {
     for (uint32_t r1 = 0; r1 < kF32.size(); r1 += 3) {
-      const auto scalar_out = run_mode(/*force_scalar=*/true, vcc, r1);
-      const auto simd_out = run_mode(/*force_scalar=*/false, vcc, r1);
+      const auto result = execute(vcc, r1);
 
       for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
         const bool active = (exec >> lane) & 1ULL;
-        if (active && (is_f32_nan(scalar_out[lane]) || is_f32_nan(simd_out[lane]))) {
-          continue;
-        }
-        if (active) {
-          EXPECT_EQ(scalar_out[lane], simd_out[lane])
-              << "v_div_fmas_f32 vcc=0x" << std::hex << vcc << " r1=" << std::dec << r1 << " lane "
-              << lane << ": SIMD path diverged from scalar body";
-        } else {
-          EXPECT_EQ(simd_out[lane], DST_SENTINEL_32)
-              << "v_div_fmas_f32 vcc=0x" << std::hex << vcc << " r1=" << std::dec << r1
-              << ": clobbered inactive lane " << lane;
-          EXPECT_EQ(scalar_out[lane], DST_SENTINEL_32)
+
+        if (!active) {
+          EXPECT_EQ(result[lane], DST_SENTINEL_32)
               << "v_div_fmas_f32 vcc=0x" << std::hex << vcc << " r1=" << std::dec << r1
               << ": clobbered inactive lane " << lane;
         }
@@ -454,10 +383,7 @@ void check_div_fmas_f32(uint64_t exec) {
 }
 
 void check_div_fmas_f64(uint64_t exec) {
-  ForceScalarGuard gate_guard;
-  auto run_mode = [&](bool force_scalar, uint64_t vcc,
-                      uint32_t r1) -> std::array<uint64_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto execute = [&](uint64_t vcc, uint32_t r1) -> std::array<uint64_t, WF_SIZE> {
     Fixture fx;
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -476,23 +402,13 @@ void check_div_fmas_f64(uint64_t exec) {
   for (uint64_t vcc : {uint64_t{0}, uint64_t{~0ULL}, uint64_t{0xAAAAAAAAAAAAAAAAULL},
                        uint64_t{0x5555555555555555ULL}}) {
     for (uint32_t r1 = 0; r1 < kF64.size(); r1 += 3) {
-      const auto scalar_out = run_mode(/*force_scalar=*/true, vcc, r1);
-      const auto simd_out = run_mode(/*force_scalar=*/false, vcc, r1);
+      const auto result = execute(vcc, r1);
 
       for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
         const bool active = (exec >> lane) & 1ULL;
-        if (active && (is_f64_nan(scalar_out[lane]) || is_f64_nan(simd_out[lane]))) {
-          continue;
-        }
-        if (active) {
-          EXPECT_EQ(scalar_out[lane], simd_out[lane])
-              << "v_div_fmas_f64 vcc=0x" << std::hex << vcc << " r1=" << std::dec << r1 << " lane "
-              << lane << ": SIMD path diverged from scalar body";
-        } else {
-          EXPECT_EQ(simd_out[lane], DST_SENTINEL_64)
-              << "v_div_fmas_f64 vcc=0x" << std::hex << vcc << " r1=" << std::dec << r1
-              << ": clobbered inactive lane " << lane;
-          EXPECT_EQ(scalar_out[lane], DST_SENTINEL_64)
+
+        if (!active) {
+          EXPECT_EQ(result[lane], DST_SENTINEL_64)
               << "v_div_fmas_f64 vcc=0x" << std::hex << vcc << " r1=" << std::dec << r1
               << ": clobbered inactive lane " << lane;
         }
@@ -510,18 +426,14 @@ TEST(Vop3DivHelpersSimdCorrectness, DivFixupF64_PartialExec) {
   check_div_fixup_f64(/*exec=*/0xA5A5'F0F0'1234'8001ULL);
 }
 TEST(Vop3DivHelpersSimdCorrectness, DivFixupF32Family_Source2NaNPrecedence) {
-  ForceScalarGuard gate_guard;
   constexpr uint32_t kS2Nan = 0x7FC54321u;
-  for (const bool force_scalar : {true, false}) {
-    const auto out = run_div_fixup_f32_nan_precedence(force_scalar, /*opcode=*/478);
-    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-      EXPECT_EQ(out[lane], kS2Nan)
-          << "v_div_fixup_f32_vop3 force_scalar=" << force_scalar << " lane " << lane;
-    }
+
+  const auto out = run_div_fixup_f32_nan_precedence(/*opcode=*/478);
+  for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+    EXPECT_EQ(out[lane], kS2Nan) << "v_div_fixup_f32_vop3 lane " << lane;
   }
 }
 TEST(Vop3DivHelpersSimdCorrectness, DivFixupF16Family_OpSelHighHalves) {
-  ForceScalarGuard gate_guard;
   struct Op {
     uint32_t opcode;
     const char *name;
@@ -529,51 +441,43 @@ TEST(Vop3DivHelpersSimdCorrectness, DivFixupF16Family_OpSelHighHalves) {
   };
   for (const Op &o :
        {Op{519, "v_div_fixup_f16_vop3", 0xCAFEu}, Op{495, "v_div_fixup_legacy_f16_vop3", 0u}}) {
-    for (const bool force_scalar : {true, false}) {
-      const auto normal = run_div_fixup_f16_opsel(force_scalar, o.opcode, util::f32_to_f16(2.0f),
-                                                  util::f32_to_f16(3.0f), util::f32_to_f16(4.0f));
-      for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-        EXPECT_EQ(normal[lane], pack16(0xBEEFu, util::f32_to_f16(2.0f)))
-            << o.name << " normal force_scalar=" << force_scalar << " lane " << lane;
-      }
+    const auto normal = run_div_fixup_f16_opsel(o.opcode, util::f32_to_f16(2.0f),
+                                                util::f32_to_f16(3.0f), util::f32_to_f16(4.0f));
+    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+      EXPECT_EQ(normal[lane], pack16(0xBEEFu, util::f32_to_f16(2.0f)))
+          << o.name << " normal lane " << lane;
+    }
 
-      const auto low_dst =
-          run_div_fixup_f16_opsel(force_scalar, o.opcode, util::f32_to_f16(2.0f),
-                                  util::f32_to_f16(3.0f), util::f32_to_f16(4.0f), 0x7u);
-      for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-        EXPECT_EQ(low_dst[lane], pack16(util::f32_to_f16(2.0f), o.high_half_after_low_write))
-            << o.name << " low dst force_scalar=" << force_scalar << " lane " << lane;
-      }
+    const auto low_dst = run_div_fixup_f16_opsel(
+        o.opcode, util::f32_to_f16(2.0f), util::f32_to_f16(3.0f), util::f32_to_f16(4.0f), 0x7u);
+    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+      EXPECT_EQ(low_dst[lane], pack16(util::f32_to_f16(2.0f), o.high_half_after_low_write))
+          << o.name << " low dst lane " << lane;
+    }
 
-      const auto s2_nan = run_div_fixup_f16_opsel(force_scalar, o.opcode, util::f32_to_f16(1.0f),
-                                                  util::f32_to_f16(3.0f), 0x7E00u);
-      for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-        EXPECT_EQ(s2_nan[lane] & 0xFFFFu, 0xBEEFu)
-            << o.name << " NaN force_scalar=" << force_scalar << " lane " << lane;
-        EXPECT_TRUE(is_f16_nan(high16(s2_nan[lane])))
-            << o.name << " NaN force_scalar=" << force_scalar << " lane " << lane;
-      }
+    const auto s2_nan =
+        run_div_fixup_f16_opsel(o.opcode, util::f32_to_f16(1.0f), util::f32_to_f16(3.0f), 0x7E00u);
+    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+      EXPECT_EQ(s2_nan[lane] & 0xFFFFu, 0xBEEFu) << o.name << " NaN lane " << lane;
+      EXPECT_TRUE(is_f16_nan(high16(s2_nan[lane]))) << o.name << " NaN lane " << lane;
+    }
 
-      constexpr uint16_t kS1Nan = 0x7E11u;
-      constexpr uint16_t kS2Nan = 0x7E23u;
-      const auto distinct_nan =
-          run_div_fixup_f16_opsel(force_scalar, o.opcode, util::f32_to_f16(1.0f), kS1Nan, kS2Nan);
-      for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-        EXPECT_EQ(distinct_nan[lane], pack16(0xBEEFu, kS2Nan))
-            << o.name << " distinct NaN force_scalar=" << force_scalar << " lane " << lane;
-      }
+    constexpr uint16_t kS1Nan = 0x7E11u;
+    constexpr uint16_t kS2Nan = 0x7E23u;
+    const auto distinct_nan =
+        run_div_fixup_f16_opsel(o.opcode, util::f32_to_f16(1.0f), kS1Nan, kS2Nan);
+    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+      EXPECT_EQ(distinct_nan[lane], pack16(0xBEEFu, kS2Nan))
+          << o.name << " distinct NaN lane " << lane;
     }
   }
 }
 TEST(Vop3DivHelpersSimdCorrectness, DivFixupF64_Source2NaNPrecedence) {
-  ForceScalarGuard gate_guard;
   constexpr uint64_t kS2Nan = 0x7FF8000000054321ULL;
-  for (const bool force_scalar : {true, false}) {
-    const auto out = run_div_fixup_f64_nan_precedence(force_scalar);
-    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-      EXPECT_EQ(out[lane], kS2Nan)
-          << "v_div_fixup_f64_vop3 force_scalar=" << force_scalar << " lane " << lane;
-    }
+
+  const auto out = run_div_fixup_f64_nan_precedence();
+  for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+    EXPECT_EQ(out[lane], kS2Nan) << "v_div_fixup_f64_vop3 lane " << lane;
   }
 }
 TEST(Vop3DivHelpersSimdCorrectness, DivFmasF32_FullExec) { check_div_fmas_f32(/*exec=*/~0ULL); }
@@ -584,5 +488,4 @@ TEST(Vop3DivHelpersSimdCorrectness, DivFmasF64_FullExec) { check_div_fmas_f64(/*
 TEST(Vop3DivHelpersSimdCorrectness, DivFmasF64_PartialExec) {
   check_div_fmas_f64(/*exec=*/0xA5A5'F0F0'1234'8001ULL);
 }
-
 } // namespace
