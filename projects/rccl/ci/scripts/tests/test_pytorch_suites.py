@@ -297,6 +297,87 @@ class Deselect(unittest.TestCase):
         self.assertEqual(tp.judge(self.SUITE, "all", cases, set(), 0)["exit_code"], 0)
 
 
+class TeamsReport(unittest.TestCase):
+    def summary(self, **kw):
+        s = {"suite": "c10d_nccl2", "test_scope": "all", "exit_code": 1,
+             "summary_line": "60 passed, 2 unexpected failures, 7 known failures",
+             "passed": [("test_ok", "1.0")], "known_failed": ["T.test_known"],
+             "unexpected_failed": ["T.test_new_a", "T.test_new_b"],
+             "errors": ["2 unexpected failure(s)"], "expected_tests": None,
+             "tests_run": 69}
+        s.update(kw)
+        return s
+
+    def test_summary_and_unexpected_failures_only(self):
+        text = tp.generate_teams_report(self.summary())
+        self.assertIn("Results:    60 passed, 2 unexpected failures, 7 known failures", text)
+        self.assertIn("  FAIL  T.test_new_a", text)
+        self.assertIn("  FAIL  T.test_new_b", text)
+        self.assertNotIn("test_ok", text)
+        self.assertNotIn("test_known", text)
+
+    def test_smoke_reports_how_many_smoke_tests_ran(self):
+        text = tp.generate_teams_report(self.summary(
+            suite="c10d_nccl", test_scope="smoke", expected_tests=19, tests_run=18))
+        self.assertIn("Collected:  18/19 expected smoke tests", text)
+
+    def test_names_the_branch(self):
+        report = tp.generate_teams_report
+        with mock.patch.dict(os.environ, {"GITHUB_REF_NAME": "develop", "GITHUB_HEAD_REF": ""}):
+            self.assertIn("Branch:     develop", report(self.summary()))
+        # A pull request run: the branch, not "<number>/merge".
+        with mock.patch.dict(os.environ, {"GITHUB_REF_NAME": "15864/merge",
+                                          "GITHUB_HEAD_REF": "users/someone/fix"}):
+            self.assertIn("Branch:     users/someone/fix", report(self.summary()))
+        with mock.patch.dict(os.environ):
+            os.environ.pop("GITHUB_REF_NAME", None)
+            os.environ.pop("GITHUB_HEAD_REF", None)
+            self.assertNotIn("Branch:", report(self.summary()))
+
+    def test_a_long_failure_list_is_cut_short(self):
+        many = [f"T.test_{i}" for i in range(tp.TEAMS_MAX_LISTED + 5)]
+        text = tp.generate_teams_report(self.summary(unexpected_failed=many))
+        self.assertEqual(text.count("  FAIL  "), tp.TEAMS_MAX_LISTED)
+        self.assertIn("... and 5 more in the full report", text)
+
+    def test_main_sends_teams_the_short_report_and_email_the_full_one(self):
+        names = ("find_rccl_library", "find_rocm_lib_dir", "set_github_output",
+                 "find_pip_sdk_lib_dirs", "reconcile_soname_versions",
+                 "quarantine_rocm_sysdeps", "override_bundled_rccl",
+                 "override_bundled_hip_runtime", "override_bundled_hsa_runtime",
+                 "setup_kpack_device_code", "setup_ld_library_path",
+                 "clone_pytorch_test_sources", "patch_missing_torch_modules",
+                 "print_environment_info", "write_github_summary",
+                 "send_email_report", "send_teams_webhook")
+        returns = {"find_rccl_library": Path("/build/lib/librccl.so"),
+                   "find_pip_sdk_lib_dirs": [], "find_rocm_lib_dir": None}
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ), \
+                mock.patch.object(tp.tempfile, "mkdtemp", return_value=d), \
+                mock.patch.object(tp.subprocess, "Popen") as popen, \
+                mock.patch.object(tp, "generate_summary_report",
+                                  return_value="FULL REPORT\n  OK    test_ok"), \
+                mock.patch.object(sys, "argv", [
+                    "test_pytorch_c10d.py", "--artifact-dir", d, "--pytorch-src", d,
+                    "--notify-email", "dev@example.com",
+                    "--notify-webhook", "https://webhook.example"]):
+            patches = {n: mock.patch.object(tp, n, return_value=returns.get(n)) for n in names}
+            mocks = {}
+            for n, patcher in patches.items():
+                mocks[n] = patcher.start()
+                self.addCleanup(patcher.stop)
+            popen.return_value.stdout = iter([])
+            popen.return_value.returncode = 1
+            with self.assertRaises(SystemExit):
+                tp.main()
+        email = mocks["send_email_report"].call_args.args[0]
+        teams = mocks["send_teams_webhook"].call_args.args[0]
+        self.assertIn("  OK    test_ok", email)
+        self.assertNotIn("test_ok", teams)
+        self.assertIn("Results:", teams)
+        self.assertEqual(mocks["send_teams_webhook"].call_args.kwargs,
+                         {"subject_prefix": tp.REPORT_SUBJECT})
+
+
 class JunitCases(unittest.TestCase):
     def test_cases_carry_classname_file_and_outcome(self):
         xml = """<?xml version="1.0"?>

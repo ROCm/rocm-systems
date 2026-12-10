@@ -759,6 +759,40 @@ def generate_summary_report(summary: dict, rccl_lib: Path,
     return "\n".join(lines)
 
 
+# Most unexpected failures listed in the Teams message; the rest are in the
+# full report.
+TEAMS_MAX_LISTED = 20
+
+
+def generate_teams_report(summary: dict) -> str:
+    """The Teams message: the branch, the summary and the unexpected failures.
+
+    The card around it already gives the status and a link to the run. The
+    full report, with every passing and known-failing test, stays in the
+    step summary, the *_summary.txt artifact and the email.
+    """
+    lines = [f"Suite:      {summary['suite']} ({summary['test_scope']})"]
+    # A pull request's GITHUB_REF_NAME is "<number>/merge"; name its branch.
+    branch = os.environ.get("GITHUB_HEAD_REF") or os.environ.get("GITHUB_REF_NAME")
+    if branch:
+        lines.append(f"Branch:     {branch}")
+    lines.append(f"Results:    {summary['summary_line']}")
+    if summary.get("expected_tests") is not None:
+        lines.append(f"Collected:  {summary['tests_run']}/{summary['expected_tests']} expected smoke tests")
+
+    if summary.get("errors"):
+        lines += ["", "Verdict errors:"]
+        lines += [f"  {err}" for err in summary["errors"]]
+
+    unexpected = summary.get("unexpected_failed", [])
+    if unexpected:
+        lines += ["", f"UNEXPECTED failures ({len(unexpected)}):"]
+        lines += [f"  FAIL  {name}" for name in unexpected[:TEAMS_MAX_LISTED]]
+        if len(unexpected) > TEAMS_MAX_LISTED:
+            lines.append(f"  ... and {len(unexpected) - TEAMS_MAX_LISTED} more in the full report")
+    return "\n".join(lines)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -901,7 +935,7 @@ def main() -> None:
         send_email_report(report, args.notify_email, status,
                           subject_prefix=suite.report_subject)
     if args.notify_webhook:
-        send_teams_webhook(report, args.notify_webhook, status,
+        send_teams_webhook(generate_teams_report(summary), args.notify_webhook, status,
                            subject_prefix=suite.report_subject)
 
     sys.exit(exit_code)
