@@ -3665,15 +3665,15 @@ hipError_t hipGraphAddNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,
       auto* childGraph = reinterpret_cast<hip::Graph*>(nodeParams->graph.graph);
       const hipGraphChildGraphNodeOwnership ownership = nodeParams->graph.ownership;
       if (childGraph == nullptr || !hip::Graph::isGraphValid(childGraph) ||
-          childGraph == reinterpret_cast<hip::Graph*>(graph) ||
           childGraph->IsMovedIntoNode() ||
           (ownership != hipGraphChildGraphOwnershipClone &&
            ownership != hipGraphChildGraphOwnershipMove)) {
         HIP_RETURN(hipErrorInvalidValue);
       }
       // MOVE takes the caller's graph object itself, so it is only legal for a standalone
-      // graph that is not already owned by a node, and only when it does not already
-      // contain the destination. CLONE copies instead and stays unrestricted.
+      // graph that is not already owned by a node, and only when it is not the destination
+      // and does not already contain it. CLONE copies the graph before the node is inserted,
+      // so it is unrestricted: cloning a graph into itself embeds a snapshot of it.
       if (ownership == hipGraphChildGraphOwnershipMove &&
           (ihipGraphIsEmbedded(childGraph) ||
            ihipGraphIsSelfOrDescendant(reinterpret_cast<hip::Graph*>(graph), childGraph))) {

@@ -2019,6 +2019,9 @@ graph:
   Unit_hipGraphAddNodeTypeChildGraph_Positive_Basic:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphAddNodeTypeChildGraph_Positive_CloneIntoSelf:
+    <<: *level_default
+    tags: [node]
   Unit_hipGraphAddNodeTypeMemcpy_Positive_Basic:
     <<: *level_default
     tags: [node, image]
