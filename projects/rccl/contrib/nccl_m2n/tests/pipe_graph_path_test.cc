@@ -81,6 +81,49 @@ StagingBufferState makePlannerOnlyStagingState() {
   return state;
 }
 
+/* Plans a cross-dim reshard where each of `shards` sources owns one row and each
+ * of `shards` destinations one column, so every destination reads from every
+ * source, and returns the plan-limit verdict for the first destination rank. */
+static ncclResult_t crossDimStagingPlanLimits(int shards) {
+  int meshDims[2] = {1, shards};
+  int srcPlacements[2] = {NCCL_RESHARD_REPLICATE, NCCL_RESHARD_SHARD(0)};
+  int dstPlacements[2] = {NCCL_RESHARD_REPLICATE, NCCL_RESHARD_SHARD(1)};
+  ncclMesh_t srcMesh = NCCL_M2N_MESH_INITIALIZER;
+  ncclMesh_t dstMesh = NCCL_M2N_MESH_INITIALIZER;
+  srcMesh.ndims = dstMesh.ndims = 2;
+  srcMesh.dims = dstMesh.dims = meshDims;
+  srcMesh.startRank = 0;
+  dstMesh.startRank = shards;
+  size_t srcLocalShape[2] = {1, (size_t)shards};
+  size_t dstLocalShape[2] = {(size_t)shards, 1};
+  ncclDistTensor_t src = NCCL_M2N_DIST_TENSOR_INITIALIZER;
+  ncclDistTensor_t dst = NCCL_M2N_DIST_TENSOR_INITIALIZER;
+  src.ndims = dst.ndims = 2;
+  src.dtype = dst.dtype = ncclUint8;
+  src.localShape = srcLocalShape;
+  dst.localShape = dstLocalShape;
+  src.placements = srcPlacements;
+  dst.placements = dstPlacements;
+  src.mesh = &srcMesh;
+  dst.mesh = &dstMesh;
+  ncclReshardMeshGroupInfo srcInfo{};
+  ncclReshardMeshGroupInfo dstInfo{};
+  computeMeshGroupInfo(&src, srcMesh.startRank, &srcInfo);
+  computeMeshGroupInfo(&dst, dstMesh.startRank, &dstInfo);
+  size_t srcDims[2] = {};
+  size_t dstDims[2] = {};
+  ncclResult_t result = resolveReshardDims(dstMesh.startRank, src.localShape, srcInfo.shardLayout, dst.localShape,
+                                           dstInfo.shardLayout, 2, srcDims, dstDims);
+  if (result != ncclSuccess) return result;
+  return validateStagingPlanLimits(dstMesh.startRank, &src, srcDims, &dst, dstDims, RESHARD_COPY_ALGO_PIPE, 1);
+}
+
+TEST(PipeGraphPathPlannerTest, SourceCountBoundedByMaxSources) {
+  EXPECT_EQ(ncclSuccess, crossDimStagingPlanLimits(24));
+  EXPECT_EQ(ncclSuccess, crossDimStagingPlanLimits(MAX_SOURCES));
+  EXPECT_EQ(ncclInvalidArgument, crossDimStagingPlanLimits(MAX_SOURCES + 1));
+}
+
 TEST(PipeGraphPathPlannerTest, UsesActualRdmaTargetsForSourceLocalFifo) {
   const ReshardCopyAlgorithm savedCopyAlgorithm = gReshardCopyAlgorithm;
   gReshardCopyAlgorithm = RESHARD_COPY_ALGO_PIPE;
