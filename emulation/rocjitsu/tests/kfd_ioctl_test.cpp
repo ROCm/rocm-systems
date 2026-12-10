@@ -18930,7 +18930,8 @@ TEST_P(KfdScratchNotificationFaultTest, DestroyReturnsEioAndReleasesDoorbell) {
   using namespace rocjitsu::amdhsa;
   constexpr uint64_t kKernelAddress = 0x10000;
   constexpr uint64_t kSignalAddress = 0x20000;
-  constexpr uint64_t kUnmappedAddress = 0x30000;
+  // The GPU VM rejects this address before attempting host passthrough.
+  constexpr uint64_t kUnmappedAddress = 0x800000000000ULL;
   constexpr uint32_t kPrivateBytes = 288;
   const uint32_t pid = driver_->local_process_id();
   auto process = driver_->find_process(pid);
