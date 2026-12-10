@@ -101,9 +101,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # No configure job: setup_multi_arch.yml derives the changed projects from the
-  # external_repo diff below and reports them as an output, which the build and
-  # test jobs read. build_stages is left unset, so TheRock builds every stage.
   setup:
     uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@9bbe35c9f61e6200cdf57c34f3dcbb936dc8fdd1 # 2026-12-09
     with:
@@ -111,13 +108,14 @@ jobs:
       # Limit GPU families for rocm-systems CI
       # Note: gfx125X is added for MI455 bringup with limited tests (hip-tests, rocrtst, sanity)
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx94X,gfx950,gfx125X' }}
-      # No Windows gating: compute_build_stages.py used to emit "none" here when
-      # every changed project was Linux-only. TheRock has no equivalent yet, so
-      # Windows always builds.
+      # The families to build when Windows is in play at all. setup drops this
+      # to "none" by itself when nothing in the diff builds on Windows.
       windows_amdgpu_families: ${{ inputs.windows_amdgpu_families || 'gfx110X' }}
       pr_labels: ${{ inputs.pr_labels || '' }}
-      # build_stages is deliberately unset. Nothing on either side derives it
-      # now, and an unset allowlist means "build every stage" -- the fail-safe.
+      # build_stages is deliberately unset: setup derives the allowlist from the
+      # changed projects via TheRock's build topology, which is the only place
+      # that knows the graph. Setting it here would pin the stages and opt out
+      # of that. Nothing derivable means every stage builds, the fail-safe.
       prebuilt_stages: ${{ inputs.prebuilt_stages || '' }}
       baseline_run_id: ${{ inputs.baseline_run_id || '' }}
       build_python_packages: ${{ inputs.build_python_packages || false }}
@@ -134,7 +132,8 @@ jobs:
       repository: ROCm/TheRock
       ref: 9bbe35c9f61e6200cdf57c34f3dcbb936dc8fdd1 # 2026-12-09
       # changed_projects is left unset so setup derives the project scope from
-      # the external_repo diff below and reports it as an output.
+      # the external_repo diff below, reports it as an output, and scopes the
+      # build stages and the Windows gate to the same derivation.
       # TEMPORARY: MI455 bringup - pass family_overrides to configure test runner and limited tests
       # TODO(geomin12): Remove family_overrides once MI455 is in therock-ci-config
       # NOTE: MI455 machine is down - test-runs-on set to "" until back online (was: linux-mi455-gpu-rocm)
