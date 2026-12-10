@@ -16297,6 +16297,38 @@ TEST(ArithBridgeTest, Gfx1250Bf16ConversionsRefuseSourceSignsInStrict) {
   }
 }
 
+// MI455X raises TRAPSTS for packed RNE BF16 narrowing (invalid on sNaN, input denormal) that the
+// gfx950 packed model does not compute, so decoded gfx1250 v_cvt_pk_bf16_f32 refuses
+// bit_exact_strict_with_fp_status and keeps D and TRAPSTS; bit_exact_strict narrows the same sNaN
+// and subnormal to 0x00007fc0.
+TEST(ArithBridgeTest, Gfx1250Bf16PackRefusesFpStatus) {
+  for (auto semantics :
+       {ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+    SCOPED_TRACE(::testing::Message() << "semantics=" << int(semantics));
+    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, {.semantics = semantics});
+    fixture.wave->set_exec(0xfffffffdULL);
+    fixture.wave->set_mode_raw(0x0f0);
+    fixture.wave->set_trapsts(0x80000010U);
+    for (int lane = 0; lane < 32; ++lane) {
+      fixture.cu->write_vgpr(fixture.base(), lane, 0xdeadbeefU);
+      fixture.cu->write_vgpr(fixture.base() + 1, lane, 0x7f800001U);
+      fixture.cu->write_vgpr(fixture.base() + 2, lane, 0x00000001U);
+    }
+    auto inst = fixture.decoder->decode_window(
+        cdna5::build_vop3(cdna5::kVCvtPkBf16F32Vop3, {.vdst = 0, .src0 = 257, .src1 = 258}));
+    ASSERT_TRUE(inst.succeeded());
+    const bool refused = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+    EXPECT_EQ(fixture.cu->execute_instruction(inst.value().get(), *fixture.wave).succeeded(),
+              !refused);
+    for (int lane = 0; lane < 32; ++lane) {
+      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), lane),
+                refused || lane == 1 ? 0xdeadbeefU : 0x00007fc0U)
+          << "lane=" << lane;
+    }
+    EXPECT_EQ(fixture.wave->trapsts(), 0x80000010U);
+  }
+}
+
 TEST(ArithBridgeTest, CdnaHalfConversions) {
   constexpr uint32_t inputs[] = {0xdead0003U, 0xdead0003U, 0xdead3e00U,
                                  0xdead3e00U, 0x477fff00U, 0xdead3e00U};
