@@ -14,8 +14,9 @@ name: RCCL coco PR (fork)
 # the default branch. Only the authorize job mints the token that reads team
 # membership. Never copy that into a job that a fork can edit.
 #
-# On every push it replaces the comment of the bot (request) and cancels the
-# runs approved for an older commit (supersede). Once a member approves, it posts
+# On every push it replaces the comment of the bot (request; none when the
+# pull request changes no RCCL path) and cancels the runs approved for an
+# older commit (supersede). Once a member approves, it posts
 # the check "RCCL coco (approved)" on the authorized sha as in progress, with a
 # link to this run, and re-runs the failed jobs of the fork's own
 # rccl-coco-pr.yml run (start, wake). Its "RCCL PR gate" job then waits for that

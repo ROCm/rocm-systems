@@ -662,29 +662,54 @@ class RequestCommentTest(unittest.TestCase):
         self.assertIn(f"```\n/run-coco {SHA}\n```", body)
         self.assertIn(gate.REQUEST_MARKER, body)
         self.assertIn(f"`{SHA}`", body)
-        self.assertIn("`@ROCm/rccl-leads`", body)
-        self.assertNotIn(" @ROCm/rccl-leads", body.replace("`@ROCm/rccl-leads`", ""))
         self.assertEqual(gate.parse_command(f"/run-coco {SHA}"), SHA)
+
+    def test_the_comment_starts_with_who_acts_and_notifies_the_team(self):
+        lines = gate.request_body(SHA).splitlines()
+        self.assertEqual(lines[0], gate.REQUEST_MARKER)
+        self.assertTrue(lines[1].startswith("**Author:** you do not have to do anything."))
+        self.assertTrue(lines[3].startswith("**@ROCm/rccl-leads:** one of you must start coco"))
+        # A real mention, not code: the team gets a notification.
+        self.assertNotIn("`@ROCm/rccl-leads`", gate.request_body(SHA))
+
+    def test_the_comment_names_the_click_and_links_the_guide(self):
+        body = gate.request_body(SHA)
+        self.assertIn('"Approve workflows to run"', body)
+        self.assertIn(f"[Guide]({gate.GUIDE_URL})", body)
+        self.assertTrue(gate.GUIDE_URL.endswith(gate.GUIDE))
 
     def test_the_line_in_the_comment_is_a_valid_command(self):
         block = gate.request_body(SHA).split("```\n")[1].split("\n```")[0]
         self.assertEqual(gate.parse_command(block), SHA)
 
-    def post(self, existing):
+    RCCL_FILE = {"filename": "projects/rccl/src/init.cc"}
+
+    def post(self, comments, files=(RCCL_FILE,), teams=("rccl-leads",), delete_error=None):
+        """Run post_request against a fake GitHub; *comments* maps a page number to its comments."""
         calls = []
 
         def request(method, url, data):
             calls.append((method, url, data))
+            page = int(url.rsplit("page=", 1)[1]) if "page=" in url else 0
+            if method == "GET" and url.endswith("/pulls/7"):
+                return {"base": {"ref": "develop"}, "requested_teams": [{"slug": t} for t in teams]}
+            if method == "GET" and "/pulls/7/files" in url:
+                return list(files) if page == 1 else []
             if method == "GET":
-                return existing if "page=1" in url else []
+                return comments.get(page, [])
+            if method == "DELETE" and delete_error:
+                raise delete_error
             return None
 
-        gate.post_request("o/r", "7", SHA, request)
-        return calls
+        posted = gate.post_request("o/r", "7", SHA, request)
+        return posted, calls
 
     def bot(self, id, marker=True):
         return {"id": id, "user": {"login": gate.BOT_LOGIN},
                 "body": gate.REQUEST_MARKER if marker else "other"}
+
+    def writes(self, calls):
+        return [(m, u.rsplit("/", 1)[-1]) for m, u, _ in calls if m != "GET"]
 
     def test_the_old_comments_of_the_bot_are_deleted_and_a_new_one_posted(self):
         existing = [
@@ -694,9 +719,11 @@ class RequestCommentTest(unittest.TestCase):
             self.bot(4),
             {"id": 5, "user": {"login": gate.BOT_LOGIN}, "body": gate.held_body("b" * 40)},
         ]
-        calls = self.post(existing)
-        methods = [(m, u.rsplit("/", 1)[-1]) for m, u, _ in calls if m != "GET"]
-        self.assertEqual(methods, [("POST", "comments"), ("DELETE", "1"), ("DELETE", "4"), ("DELETE", "5")])
+        posted, calls = self.post({1: existing})
+        self.assertTrue(posted)
+        self.assertEqual(
+            self.writes(calls), [("POST", "comments"), ("DELETE", "1"), ("DELETE", "4"), ("DELETE", "5")]
+        )
         self.assertIn(SHA, [call for call in calls if call[0] == "POST"][0][2]["body"])
 
     def test_a_request_that_cannot_be_posted_keeps_the_old_comment(self):
@@ -717,27 +744,96 @@ class RequestCommentTest(unittest.TestCase):
         self.assertNotIn("DELETE", calls)
 
     def test_a_comment_that_is_already_gone_is_fine(self):
-        def request(method, url, data):
-            if method == "GET":
-                return [self.bot(1)] if "page=1" in url else []
-            if method == "DELETE":
-                raise http_error(404)
-            return None
-
-        gate.post_request("o/r", "7", SHA, request)
+        posted, _ = self.post({1: [self.bot(1)]}, delete_error=http_error(404))
+        self.assertTrue(posted)
 
     def test_comments_on_a_later_page_are_found(self):
-        pages = {1: [self.bot(9, marker=False)] * 100, 2: [self.bot(5)]}
+        _, calls = self.post({1: [self.bot(9, marker=False)] * 100, 2: [self.bot(5)]})
+        self.assertIn(("DELETE", "comments/5"), [(m, "/".join(u.rsplit("/", 2)[-2:])) for m, u, _ in calls])
+
+    def test_the_team_is_notified_only_when_it_is_a_requested_reviewer(self):
+        _, calls = self.post({}, teams=("rccl-reviewers", "rccl-leads"))
+        body = calls[-1][2]["body"]
+        self.assertIn("**@ROCm/rccl-leads:** one of you", body)
+        self.assertNotIn("no open review request", body)
+
+    def test_a_team_that_is_not_a_reviewer_is_named_in_code_and_asked_for(self):
+        for teams in [(), ("rccl-reviewers",)]:
+            with self.subTest(teams=teams):
+                posted, calls = self.post({}, teams=teams)
+                self.assertTrue(posted)
+                body = calls[-1][2]["body"]
+                self.assertIn("**`@ROCm/rccl-leads`:** one of you", body)
+                self.assertNotIn(" @ROCm/rccl-leads", body)
+                self.assertNotIn("*@ROCm/rccl-leads", body)
+                self.assertIn("has no open review request on this pull request", body)
+                self.assertIn("must request a review from the team, again if the team already reviewed", body)
+
+    def test_a_pull_request_without_rccl_changes_gets_no_comment_and_loses_the_old_one(self):
+        files = ({"filename": "projects/rocminfo/rocminfo.cc"}, {"filename": "projects/rccl/docs/x.md"})
+        posted, calls = self.post({1: [self.bot(1)]}, files=files)
+        self.assertFalse(posted)
+        self.assertEqual(self.writes(calls), [("DELETE", "1")])
+
+    def test_a_file_moved_out_of_rccl_counts_as_an_rccl_change(self):
+        files = ({"filename": "projects/other/x.cc", "previous_filename": "projects/rccl/src/x.cc"},)
+        posted, _ = self.post({}, files=files)
+        self.assertTrue(posted)
+
+    def test_every_page_of_changed_files_is_read(self):
+        many = [{"filename": f"projects/other/{i}.cc"} for i in range(100)]
         calls = []
 
         def request(method, url, data):
             calls.append((method, url))
-            if method == "GET":
-                return pages.get(int(url.rsplit("page=", 1)[1]), [])
-            return None
+            if url.endswith("/pulls/7"):
+                return {"base": {"ref": "develop"}, "requested_teams": []}
+            if method != "GET":
+                return None
+            page = int(url.rsplit("page=", 1)[1])
+            if "/files" in url:
+                return {1: many, 2: [self.RCCL_FILE]}.get(page, [])
+            return []
 
-        gate.post_request("o/r", "7", SHA, request)
-        self.assertIn(("DELETE", "https://api.github.com/repos/o/r/issues/comments/5"), calls)
+        self.assertTrue(gate.post_request("o/r", "7", SHA, request))
+
+    def test_a_full_file_list_counts_as_an_rccl_change(self):
+        # The files API stops at 3000 files, so an RCCL file can be missing from the list.
+        page = [{"filename": f"projects/other/{i}.cc"} for i in range(100)]
+
+        def request(method, url, data):
+            if url.endswith("/pulls/7"):
+                return {"base": {"ref": "develop"}, "requested_teams": []}
+            if method != "GET":
+                return None
+            return page if "/files" in url else []
+
+        self.assertTrue(gate.post_request("o/r", "7", SHA, request))
+
+    def test_a_bad_pull_request_answer_is_a_read_error(self):
+        with self.assertRaises(gate.ReadError):
+            gate.post_request("o/r", "7", SHA, lambda *a: None)
+
+
+class RequestTeamTest(unittest.TestCase):
+    RCCL = ["projects/rccl/src/init.cc"]
+
+    def test_the_three_cases(self):
+        self.assertIsNone(gate.request_team(["projects/clr/x.cc"], ["rccl-leads"], "develop"))
+        self.assertIsNone(gate.request_team([], ["rccl-leads"], "develop"))
+        self.assertIs(gate.request_team(self.RCCL, ["rccl-leads"], "develop"), True)
+        self.assertIs(gate.request_team(self.RCCL, [], "develop"), False)
+
+    def test_an_incomplete_file_list_gets_a_comment(self):
+        self.assertIs(gate.request_team(None, ["rccl-leads"], "develop"), True)
+        self.assertIs(gate.request_team(None, [], "develop"), False)
+
+    def test_it_uses_the_change_filter_of_the_gate(self):
+        # Docs and paths that another workflow covers on this branch do not need coco.
+        self.assertIsNone(gate.request_team(["projects/rccl/docs/a.md"], ["rccl-leads"], "develop"))
+        self.assertIsNone(gate.request_team(["projects/rccl/test/host/a.cc"], ["rccl-leads"], "develop"))
+        self.assertIsNotNone(gate.request_team(["projects/rccl/test/host/a.cc"], ["rccl-leads"], "main"))
+        self.assertIsNotNone(gate.request_team([".github/workflows/rccl-coco-run.yml"], [], "develop"))
 
 
 class SupersedeTest(unittest.TestCase):

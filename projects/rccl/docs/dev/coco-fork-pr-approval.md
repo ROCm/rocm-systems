@@ -11,18 +11,33 @@ use the permanent coco install on Ruby and OCI. See
 
 ## What you see on a fork pull request
 
-- The check "RCCL PR gate" is red until a member approves. Its message says
-  that coco does not run from a fork pull request by itself.
-- A comment of `github-actions[bot]` names the head commit and shows this
-  line in a code block:
+- A comment of `github-actions[bot]` tells the author that they have nothing
+  to do. It names the head commit and shows this line in a code block:
 
   ```text
   /run-coco <the full sha of the head commit>
   ```
 
-- Where the branch rules wait for a check that has not reported, GitHub can
-  show it as "Expected" and "Waiting for status to be reported". That is not
-  an error. It means nobody approved the run yet.
+- The comment mentions `@ROCm/rccl-leads` so that the team gets a
+  notification, but only when the pull request has an open review request
+  for the team. Otherwise it writes the team name in code format and asks
+  someone with write access to request a review from the team. GitHub
+  notifies the team when the request is made. After the team reviews,
+  GitHub closes the request, so a later push needs a new request.
+- A fork pull request that changes no RCCL path gets no comment. Its "RCCL
+  PR gate" passes without coco. The rule for RCCL paths is the change filter
+  of the gate, `rccl_detect_coco_changes.py`. GitHub lists only 3000 changed
+  files, so a pull request with 3000 or more changed files always gets the
+  comment.
+
+- The check "RCCL PR gate" is red until a member posts the line. Its message
+  starts with "coco did not run".
+- A fork pull request can need two different approvals:
+  - "Expected" and "Waiting for status to be reported" on "RCCL PR gate"
+    mean that GitHub holds the workflows of the pull request. Someone with
+    write access must click "Approve workflows to run". The line does not
+    do this.
+  - A red "RCCL PR gate" means that nobody posted the line yet.
 
 ## Steps
 
@@ -40,17 +55,42 @@ use the permanent coco install on Ruby and OCI. See
 6. The check "RCCL PR gate" starts again and waits. It shows as running in
    the checks list, and its log links to the run. A cluster can queue the jobs
    for an hour or more before they start.
-7. When the cluster jobs end, the check "RCCL coco (approved)" gets the result
-   and the comment of the bot shows it. The gate turns green if coco passed,
-   red if it did not.
+7. When the cluster jobs end, the bot posts the coco report of each cluster,
+   as for any other pull request. Then the check "RCCL coco (approved)" gets
+   the result. The bot deletes its comment and posts a new one with the
+   result, so the people on the pull request get a notification.
+8. The result is one of "coco passed", "coco failed", "coco was cancelled"
+   or "coco did not start". For each cluster job that did not pass, the
+   comment gives the cluster and coco job, the step, the errors and a link to
+   the log. An error such as "The test pass (ruby64-rccl-pr-smoke) of coco
+   failed" names the pass. If coco did not start, the comment names the
+   "Setup" or "Show the run on the pull request" job that failed. If the bot
+   could not post the reports, the comment says so.
+9. The gate turns green if coco passed, red if it did not.
 
-If coco did not pass, the comment of the bot offers the line again. Post it
-to run the same commit again. A push needs a new line.
+In the reports of a fork pull request, the bot puts a zero-width space after
+each "@". Text from the fork's code, such as a test message, then cannot
+notify a person or a team. The errors in the result comment are in code
+format for the same reason.
 
-If the gate did not start again (the notice in the "Restart the fork gate" job
-says why), open the fork's "RCCL coco PR" run and click "Re-run failed jobs".
-The gate waits for up to 5 hours. A run that takes more makes the gate fail.
-The workflow then starts the gate again when the run ends.
+If coco failed because of the change, the author pushes a fix. If a cluster
+caused it, or coco did not start, the comment of the bot offers the line
+again. Post it to run the same commit again. A push needs a new line.
+
+If GitHub holds the fork's own workflows, the bot posts a second comment:
+"Someone with write access must click "Approve workflows to run"". Click it.
+Then the gate starts and reads the result. The bot deletes that comment when
+GitHub no longer holds the workflows.
+
+If the gate did not start again for another reason (the notice in the
+"Restart the fork gate" job says why), open the fork's "RCCL coco PR" run and
+click "Re-run failed jobs". The gate waits for up to 5 hours. A run that
+takes more makes the gate fail. The workflow then starts the gate again when
+the run ends.
+
+A manual run of "RCCL coco PR" for a fork pull request cancels the waiting
+gate run, because both use the same concurrency group. The workflow starts a
+cancelled gate run again, as it does a failed one.
 
 A fork pull request whose last push came before this wait existed has an old
 gate job. It does not wait. It turns green after the run ends, when the
@@ -67,21 +107,32 @@ The workflow runs when a comment starts with `/run-coco `. It checks:
 - The person who commented is an active member of `@ROCm/rccl-leads`. This
   holds even for a person with write access or admin rights. If not, the bot
   comments the reason and the run fails.
+- The first line is exactly `/run-coco` and the full 40-character sha. If
+  not, the bot comments the reason and the run fails.
 - The commit has not passed already. If the check "RCCL coco (approved)" is
   green for it, the bot comments the link and the run fails. A commit that
   failed or was cancelled may run again.
+- No approved run of the commit is still queued or running. If one is, the
+  bot comments the link of that run once, and the run fails. Wait for that
+  run to end, or cancel it. A check that stays in progress after its run
+  ended does not block the line.
 - The sha in the line is the head commit now. If the fork pushed after you
   copied the line, the bot comments that the head moved and the run fails.
   Read the new changes and copy the line from the newest comment of the bot.
 
-If the workflow cannot read GitHub, it fails. Re-run the "Authorize" job.
+If the workflow cannot read GitHub, the bot comments that coco did not start,
+and the run fails. Post the line again.
 
 ## Things to know
 
-- Every push to a fork pull request makes the bot delete its old comment and
-  post a new one for the new head. A line for an older commit does nothing.
-  The bot comment does not mention the team, so a push does not send a
-  notification.
+- Every push to a fork pull request that changes RCCL makes the bot delete
+  its old comment and post a new one for the new head. A line for an older
+  commit does nothing. When the team has an open review request, every push
+  sends a notification to the team. The other comments of the bot write the
+  team name in code format, so they do not notify the team.
+- The bot reads the open review requests at the push. If someone requests
+  a review from the team later, the comment does not change until the next
+  push.
 - A push also cancels the runs that were started for the older commit.
 - The check "RCCL coco (approved)" belongs to one commit. A later commit has
   no such check.
@@ -142,7 +193,7 @@ Keep it on "Require approval for all external contributors". The gate does
 not check where the "RCCL coco (approved)" check came from beyond its
 app, because the fork controls its own gate job anyway.
 
-## When the gate is red with "starts it by posting the line"
+## When the gate is red with "coco did not run"
 
 That is the normal state of a fork pull request that nobody approved.
 Review the changes and post the line from the bot comment.
@@ -151,14 +202,16 @@ Review the changes and post the line from the bot comment.
 
 1. Open the Actions tab and the workflow "RCCL coco PR (fork)". Find the run
    "coco fork run for PR #<number>" that started after your comment.
-2. No run: the comment did not start with `/run-coco ` and the full sha, or
-   the workflow file is not on the default branch.
-3. A run with a skipped "Authorize" job: the first line of the comment was not
-   exactly the line of the bot.
+2. No run: the comment did not start with `/run-coco `, or the workflow file
+   is not on the default branch.
+3. A run with a green "Authorize" job and skipped later jobs: the pull
+   request is closed, does not come from a fork, or targets a branch that is
+   not listed.
 4. A red "Authorize" job: read its error. The bot also posted the reason as a
-   comment. The reasons are: not a member of the team, the head moved, the
-   repository is frozen, or GitHub could not be read. For the last one, re-run
-   the job.
+   comment, once for each person or run. The reasons are: not a member of
+   the team, the line is not exact, the head moved, the commit already
+   passed, a run of the commit is still going, the repository is frozen, or
+   GitHub could not be read. For the last one, post the line again.
 5. A green run but a red "RCCL PR gate": the fork's own gate run did not read
    the new check. Open the fork's "RCCL coco PR" run and click "Re-run failed
    jobs".

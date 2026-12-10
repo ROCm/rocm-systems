@@ -12,9 +12,11 @@ anything uses them.
 
 Subcommands, each reading its inputs from the environment:
 
-* ``request``: after a push to a fork pull request, replace the comment of the
-  bot with a new one. It names the head commit and holds the line
-  ``/run-coco <sha>`` for a member of the team @ROCm/rccl-leads to copy.
+* ``request``: after a push to a fork pull request that changes RCCL, replace
+  the comment of the bot with a new one. It tells the author that they have
+  nothing to do, and asks the team @ROCm/rccl-leads to post the line
+  ``/run-coco <sha>``. It notifies the team only when the team is a requested
+  reviewer. A pull request that changes no RCCL path gets no comment.
 * ``supersede``: cancel the cluster runs that were started for an older commit
   of that pull request.
 * ``authorize``: a comment holds ``/run-coco <sha>``, the sha is the head of the
@@ -67,6 +69,7 @@ if str(_SCRIPT_DIR) not in sys.path:
 
 from ci_utils import set_github_output
 from rccl_coco_matrix import PR_CLUSTERS
+from rccl_detect_coco_changes import touches_coco
 
 # The comment that approves a run: this word, a space and the full head sha.
 COMMAND = "/run-coco"
@@ -349,17 +352,37 @@ def command_block(sha: str) -> str:
     return f"```\n{COMMAND} {sha}\n```"
 
 
-def request_body(sha: str) -> str:
-    """The comment of the bot: why coco did not run, and the line to copy."""
+NOT_A_REVIEWER = (
+    f"**The team {TEAM_QUIET} has no open review request on this pull request, "
+    "so this comment did not notify it.** Someone with write access must request "
+    "a review from the team, again if the team already reviewed. GitHub then "
+    "notifies the team.\n\n"
+)
+
+
+def request_body(sha: str, notify: bool = True) -> str:
+    """The comment of the bot: who must act, and the line to copy.
+
+    With *notify*, this is the only comment that mentions the team without
+    backticks, so that the team gets a notification.
+    """
+    team = TEAM_MENTION if notify else TEAM_QUIET
     return (
         f"{REQUEST_MARKER}\n"
-        "coco does not run from a fork pull request by itself.\n\n"
+        "**Author:** you do not have to do anything. Do not post the line "
+        "below. Only a member of the team below can start coco.\n\n"
+        f"**{team}:** one of you must start coco on this pull request. "
+        "Read the changes at this commit. Then post this line as a comment:\n\n"
+        f"{command_block(sha)}\n\n"
+        f"{'' if notify else NOT_A_REVIEWER}"
+        "coco did not run by itself, because this pull request comes from a "
+        "fork. A fork gets no secrets.\n\n"
         f"Commit: `{sha}`\n\n"
-        f"A member of `{TEAM_MENTION}` who has read the changes at this commit "
-        "starts coco on it. Post this line as a comment:\n\n"
-        f"```\n{COMMAND} {sha}\n```\n\n"
+        "If the checks show \"Approve workflows to run\", someone with write "
+        "access must also click it. If nobody clicks it, the check \"RCCL PR "
+        "gate\" cannot start.\n\n"
         "A push replaces this comment. A line for an older commit does nothing. "
-        f"Guide: {GUIDE}\n"
+        f"{GUIDE_LINK}\n"
     )
 
 
@@ -376,10 +399,10 @@ def held_body(sha: str) -> str:
     )
 
 
-def list_pages(request: Request, url: str) -> list:
-    """All items of a paginated list answer, up to COMMENT_PAGES pages."""
+def list_pages(request: Request, url: str, pages: int = COMMENT_PAGES) -> list:
+    """All items of a paginated list answer, up to *pages* pages."""
     items: list = []
-    for page in range(1, COMMENT_PAGES + 1):
+    for page in range(1, pages + 1):
         answer = request("GET", f"{url}{'&' if '?' in url else '?'}per_page=100&page={page}", None)
         if not isinstance(answer, list):
             raise ReadError("unexpected answer")
@@ -421,12 +444,66 @@ def post_comment(request: Request, repo: str, number: str, body: str) -> None:
     request("POST", f"https://api.github.com/repos/{repo}/issues/{number}/comments", {"body": body})
 
 
-def post_request(repo: str, number: str, sha: str, request: Request = api_request) -> None:
-    """Post a new request for *sha* and delete the old comments of the bot."""
+def request_team(
+    changed_files: "list[str] | None", requested_teams: "list[str]", base_branch: str
+) -> "bool | None":
+    """Whether the request comment notifies the team, or None for no request comment.
+
+    A pull request that changes no RCCL path (the same rule as the change
+    filter of the RCCL PR gate) gets no comment: its gate passes without
+    coco. ``changed_files`` is None when the list is not complete; that pull
+    request gets a comment. The comment notifies the team only when the team
+    is already a requested reviewer.
+    """
+    if changed_files is not None and not touches_coco(changed_files, base_branch):
+        return None
+    return TEAM_SLUG in requested_teams
+
+
+# The files API lists at most 3000 files, 100 on a page.
+FILE_PAGES = 30
+
+
+def read_request_inputs(
+    repo: str, number: str, request: Request
+) -> "tuple[list[str] | None, list[str], str]":
+    """The changed paths, the slugs of the requested teams and the base branch of the pull request.
+
+    A renamed file counts at its old path too, as in the change filter of the
+    gate. The paths are None when the files API stops at its limit.
+    """
+    pull = request("GET", f"https://api.github.com/repos/{repo}/pulls/{number}", None)
+    if not isinstance(pull, dict):
+        raise ReadError("unexpected answer")
+    teams = [
+        team.get("slug")
+        for team in pull.get("requested_teams") or []
+        if isinstance(team, dict)
+    ]
+    base = pull.get("base") if isinstance(pull.get("base"), dict) else {}
+    entries = list_pages(request, f"https://api.github.com/repos/{repo}/pulls/{number}/files", FILE_PAGES)
+    paths = [
+        entry[key]
+        for entry in entries
+        for key in ("filename", "previous_filename")
+        if isinstance(entry, dict) and isinstance(entry.get(key), str)
+    ]
+    complete = len(entries) < FILE_PAGES * 100
+    return paths if complete else None, teams, str(base.get("ref") or "")
+
+
+def post_request(repo: str, number: str, sha: str, request: Request = api_request) -> bool:
+    """Post a new request for *sha* and delete the old comments of the bot.
+
+    Return False when the pull request changes no RCCL path, so no request is posted.
+    """
+    notify = request_team(*read_request_inputs(repo, number, request))
     old = bot_comments(request, repo, number, (REQUEST_MARKER, HELD_MARKER))
     # Post first: if the post fails, the old line stays.
-    post_comment(request, repo, number, request_body(sha))
+    if notify is not None:
+        post_comment(request, repo, number, request_body(sha, notify))
     delete_comments(request, repo, old)
+    return notify is not None
 
 
 def check_runs_url(repo: str, sha: str) -> str:
@@ -970,11 +1047,14 @@ def run_request() -> None:
         repo = parse_repo(env.get("REPO", ""))
         number = parse_pr_number(env.get("PR_NUMBER", ""))
         sha = parse_head_sha(env.get("HEAD_SHA", ""))
-        post_request(repo, number, sha)
+        posted = post_request(repo, number, sha)
     except (ValueError, ReadError, urllib.error.URLError, OSError) as exc:
         print(f"::error::Could not post the request comment: {exc}")
         raise SystemExit(1) from exc
-    print(f"Posted the request comment for {sha}.")
+    if posted:
+        print(f"Posted the request comment for {sha}.")
+    else:
+        print("This pull request changes no RCCL path, so coco is not needed and no request comment was posted.")
 
 
 def run_supersede() -> None:
