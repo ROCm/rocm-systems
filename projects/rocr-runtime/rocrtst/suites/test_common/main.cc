@@ -60,6 +60,7 @@
 #include "suites/functional/device_mem_no_host_access.h"
 #include "suites/functional/memory_fill.h"
 #include "suites/functional/memory_copy_engine.h"
+#include "suites/functional/batch_copy_broadcast.h"
 #include "suites/functional/scratch_memory.h"
 #include "suites/functional/deallocation_notifier.h"
 #include "suites/functional/virtual_memory.h"
@@ -232,6 +233,13 @@ TEST(rocrtstFunc, MemoryFillTest) {
   if (!RunCustomTestProlog(&mf)) return;
   mf.MemoryFillTest();
   RunCustomTestEpilog(&mf);
+}
+
+TEST(rocrtstFunc, BatchCopyBroadcast_MisalignedDst) {
+  BatchCopyBroadcastTest bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.MisalignedDstFallsBackTest();
+  RunCustomTestEpilog(&bc);
 }
 
 TEST(rocrtstFunc, Concurrent_Init_Test) {
