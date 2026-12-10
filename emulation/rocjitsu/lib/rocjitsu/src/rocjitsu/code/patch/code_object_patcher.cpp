@@ -1678,6 +1678,21 @@ bool TextGrowthPlan::segment_moves(size_t index) const {
   return index < segment_moves_.size() && segment_moves_[index];
 }
 
+bool TextGrowthPlan::in_load_left_in_place(uint64_t vaddr, bool include_end) const {
+  for (size_t i = 0; i < segments_.size(); ++i) {
+    const Elf64_Phdr &segment = segments_[i];
+    if (segment.p_type != PT_LOAD || segment_moves(i) || segment.p_memsz == 0 ||
+        segment.p_vaddr < text_end_vaddr_ || vaddr < segment.p_vaddr) {
+      continue;
+    }
+    const uint64_t offset = vaddr - segment.p_vaddr;
+    if (offset < segment.p_memsz || (include_end && offset == segment.p_memsz)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 FailureOr<uint64_t> TextGrowthPlan::relocated(uint64_t vaddr, TextGrowthRefusal &refusal) const {
   if (growth_ == 0 || vaddr < text_end_vaddr_) {
     return vaddr;
@@ -1688,7 +1703,8 @@ FailureOr<uint64_t> TextGrowthPlan::relocated(uint64_t vaddr, TextGrowthRefusal 
   }
   // The old end may name the end of .text or the start of what follows it; appended code takes
   // that address over either way.
-  if (vaddr == text_end_vaddr_ || !moved_vaddr_ || vaddr < *moved_vaddr_) {
+  if (vaddr == text_end_vaddr_ || !moved_vaddr_ || vaddr < *moved_vaddr_ ||
+      in_load_left_in_place(vaddr, true)) {
     refusal = TextGrowthRefusal::Hole;
     return Result::failure();
   }
@@ -1704,7 +1720,7 @@ FailureOr<uint64_t> TextGrowthPlan::relocated_place(uint64_t vaddr,
     refusal = TextGrowthRefusal::PastLoadEnd;
     return Result::failure();
   }
-  if (!moved_vaddr_ || vaddr < *moved_vaddr_) {
+  if (!moved_vaddr_ || vaddr < *moved_vaddr_ || in_load_left_in_place(vaddr, false)) {
     refusal = TextGrowthRefusal::Hole;
     return Result::failure();
   }
