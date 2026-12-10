@@ -143,7 +143,7 @@ def test_AllReduceTimerRejectsInvalidMode(timer):
 
 # Diagnostics end to end: every thread's BenchTime calls land in the per-rank CSV with the timer mode used.
 @pytest.mark.skipif(ngpus < 2, reason="needs 2 GPUs")
-@pytest.mark.parametrize("timer", ["0", "2", "3"])
+@pytest.mark.parametrize("timer", ["0", "1", "2", "3"])
 def test_AllReduceTimingDiag(tmp_path, timer):
     env = dict(os.environ, RCCL_TESTS_TIMING_DIAG=str(tmp_path))
     args = [executable, "-t", "2", "-g", "1", "-b", "4K", "-e", "1M", "-f", "16", "-n", "5", "--timer", timer]
@@ -155,11 +155,10 @@ def test_AllReduceTimingDiag(tmp_path, timer):
     # 3 sizes x (out-of-place + in-place) per thread
     assert sorted(r["thread"] for r in rows) == ["0"] * 6 + ["1"] * 6
     assert all(r["timer"] == timer for r in rows)
-    # Only the lead-in modes measure a lead-in; mode 0 records -1.
-    if timer == "0":
-        assert all(float(r["leadinUs"]) == -1 for r in rows)
-    else:
-        assert all(float(r["leadinUs"]) >= 0 for r in rows)
+    # Lead-in modes (2, 3) record a lead-in duration; GPU-event modes (1, 2) record an event time; else -1.
+    lead_in, gpu_events = timer in ("2", "3"), timer in ("1", "2")
+    assert all((float(r["leadinUs"]) >= 0) == lead_in for r in rows)
+    assert all((float(r["gpuPerOpUs"]) > 0) == gpu_events for r in rows)
 
 # Graph mode replays after its own barrier, so diagnostics stay off and write nothing.
 def test_AllReduceTimingDiagOffWithGraph(tmp_path):
@@ -169,3 +168,29 @@ def test_AllReduceTimingDiagOffWithGraph(tmp_path):
                                env=env)
     assert rccl_test.returncode == 0, rccl_test.stdout
     assert not list(tmp_path.iterdir())
+
+# Incompatible flags (-z 3 here) fall back to the host timer, and the CSV records the mode actually used.
+def test_AllReduceTimerFallback(tmp_path):
+    env = dict(os.environ, RCCL_TESTS_TIMING_DIAG=str(tmp_path))
+    args = [executable, "-g", "1", "-b", "4K", "-e", "4K", "-n", "5", "-z", "3", "--timer", "2"]
+    rccl_test = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
+                               env=env)
+    assert rccl_test.returncode == 0, rccl_test.stdout
+    rows = list(csv.DictReader((tmp_path / "rank0000.csv").read_text().splitlines()[1:]))
+    assert rows and all(r["timer"] == "0" for r in rows)
+
+# --timer 3: a rank delayed after the barrier is waited for inside the lead-in, not the measured interval.
+@pytest.mark.skipif(ngpus < 2, reason="needs 2 GPUs")
+def test_AllReduceMPITimer3AbsorbsLateRank(tmp_path):
+    delay_us = 20000
+    args = ["mpirun", "-np", "2",
+            "-x", f"RCCL_TESTS_TIMING_DIAG={tmp_path}", "-x", "RCCL_TESTS_INJECT_RANK=0",
+            "-x", f"RCCL_TESTS_INJECT_DELAY_US={delay_us}",
+            executable, "-g", "1", "-b", "4K", "-e", "4K", "-n", "1", "--timer", "3"]
+    rccl_test = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    assert rccl_test.returncode == 0, rccl_test.stdout
+    rows = list(csv.DictReader((tmp_path / "rank0001.csv").read_text().splitlines()[1:]))
+    assert rows
+    for r in rows:
+        assert float(r["leadinUs"]) >= 0.8 * delay_us  # rank 1 waited for rank 0 in the lead-in
+        assert float(r["reportedUs"]) < 0.1 * delay_us  # and the delay is not in the reported latency

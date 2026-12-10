@@ -8,6 +8,7 @@
 #ifndef RCCL_TESTS_TIMING_DIAG_H_
 #define RCCL_TESTS_TIMING_DIAG_H_
 
+#include <fcntl.h>
 #include <sched.h>
 #include <time.h>
 #include <unistd.h>
@@ -194,7 +195,10 @@ inline void begin() {
 inline FILE* openOut(const char* name) {
   char path[1024];
   int n = snprintf(path, sizeof(path), "%s/%s", st().dir, name);
-  FILE* f = (n > 0 && n < (int)sizeof(path)) ? fopen(path, "w") : nullptr;
+  // O_NOFOLLOW: never write through a symlink planted in a shared directory.
+  int fd = (n > 0 && n < (int)sizeof(path)) ? open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644) : -1;
+  FILE* f = fd >= 0 ? fdopen(fd, "w") : nullptr;
+  if (!f && fd >= 0) close(fd);
   if (!f) fprintf(stderr, "timing_diag: cannot write %s/%s\n", st().dir, name);
   return f;
 }

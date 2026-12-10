@@ -1022,6 +1022,35 @@ testResult_t destroyEvents(struct threadArgs* args, int eventIters) {
   return testSuccess;
 }
 
+// --timer 2/3 lead-in: an untimed 64-float all-reduce on per-thread scratch, released at process exit.
+static thread_local std::vector<float*> leadinBufs;
+static const size_t leadinCount = 64;
+
+static testResult_t enqueueLeadIn(struct threadArgs* args) {
+  if (args->nGpus > 1) NCCLCHECK(ncclGroupStart());
+  for (int i = 0; i < args->nGpus; i++) {
+    NCCLCHECK(ncclAllReduce(leadinBufs[i], leadinBufs[i], leadinCount, ncclFloat, ncclSum, args->comms[i],
+                            args->streams[i]));
+  }
+  if (args->nGpus > 1) NCCLCHECK(ncclGroupEnd());
+  return testSuccess;
+}
+
+// Allocates the scratch and runs one untimed lead-in so its connections exist before any measurement.
+// Called by every thread of every rank in threadRunTests, before the network counters start.
+static testResult_t setupLeadIn(struct threadArgs* args) {
+  for (int i = 0; i < args->nGpus; i++) {
+    float* b;
+    CUDACHECK(cudaSetDevice(args->gpus[i]));
+    CUDACHECK(cudaMalloc(&b, leadinCount*sizeof(float)));
+    CUDACHECK(cudaMemset(b, 0, leadinCount*sizeof(float)));
+    leadinBufs.push_back(b);
+  }
+  TESTCHECK(enqueueLeadIn(args));
+  TESTCHECK(testStreamSynchronize(args->nGpus, args->streams, args->comms));
+  return testSuccess;
+}
+
 testResult_t BenchTime(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t op, int root, int in_place) {
   size_t count = args->nbytes / wordSize(type);
   if (datacheck) {
@@ -1037,30 +1066,7 @@ testResult_t BenchTime(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t
 
   const bool gpuTimer = timer_mode == 1 || timer_mode == 2;
   const bool leadIn = timer_mode == 2 || timer_mode == 3;
-  // --timer 2/3 lead-in scratch: allocated once per thread, released at process exit
-  static thread_local std::vector<float*> leadinBufs;
-  const size_t leadinCount = 64;
-  auto enqueueLeadIn = [&]() -> testResult_t {
-    if (args->nGpus > 1) NCCLCHECK(ncclGroupStart());
-    for (int i = 0; i < args->nGpus; i++) {
-      NCCLCHECK(ncclAllReduce(leadinBufs[i], leadinBufs[i], leadinCount, ncclFloat, ncclSum, args->comms[i],
-                              args->streams[i]));
-    }
-    if (args->nGpus > 1) NCCLCHECK(ncclGroupEnd());
-    return testSuccess;
-  };
-  if (leadIn && leadinBufs.empty()) {
-    for (int i = 0; i < args->nGpus; i++) {
-      float* b;
-      CUDACHECK(cudaSetDevice(args->gpus[i]));
-      CUDACHECK(cudaMalloc(&b, leadinCount*sizeof(float)));
-      CUDACHECK(cudaMemset(b, 0, leadinCount*sizeof(float)));
-      leadinBufs.push_back(b);
-    }
-    // One untimed lead-in so its connections are set up before any measurement (all ranks take this path).
-    TESTCHECK(enqueueLeadIn());
-    TESTCHECK(testStreamSynchronize(args->nGpus, args->streams, args->comms));
-  }
+  if (leadIn && (int)leadinBufs.size() != args->nGpus) return testInternalError;  // setupLeadIn() not run
 
   // --timer 1/2: per-GPU events [pre-lead-in, start, stop] on the measured stream, created before the barrier
   std::vector<cudaEvent_t> tEv(gpuTimer ? 3*args->nGpus : 0);
@@ -1088,7 +1094,7 @@ testResult_t BenchTime(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t
   timing_diag::stamp(leadinStart);
   if (leadIn) {
     if (gpuTimer) TESTCHECK(recordTimerEvent(0));
-    TESTCHECK(enqueueLeadIn());
+    TESTCHECK(enqueueLeadIn(args));
   }
   // --timer 3: the host timer starts only once the lead-in has completed
   if (timer_mode == 3) TESTCHECK(testStreamSynchronize(args->nGpus, args->streams, args->comms));
@@ -1916,6 +1922,9 @@ testResult_t threadRunTests(struct threadArgs* args) {
     CUDACHECK(cudaSetDevice(args->gpus[g]));
     getGPUMemoryInfo(nullptr, &totalGpuFreeMem[g]);
   }
+  // Inside the -M window: the lead-in's connections are shared with the tested collective, so excluding them
+  // would hide part of its footprint. Before the network counters, so setup traffic is not counted.
+  if ((timer_mode == 2 || timer_mode == 3) && leadinBufs.empty()) TESTCHECK(setupLeadIn(args));
 
   // Set device to the first of our GPUs. If we don't do that, some operations
   // will be done on the current GPU (by default : 0) and if the GPUs are in
