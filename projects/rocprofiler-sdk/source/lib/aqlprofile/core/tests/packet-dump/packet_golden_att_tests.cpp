@@ -29,11 +29,19 @@ struct att_case
     std::string                             name{};
     std::vector<aqlprofile_att_parameter_t> parameters{};
     bool                                    buffer_packets = false;
-    // Adds a shader engine 0 call with room for one packet, fewer than any ring returns.
-    bool short_packet_array = false;
+    // Made after one call per shader engine with room for 64 packets.
+    std::vector<att_buffer_packet_call> extra_buffer_packet_calls{};
 };
 
-// get_buffer_packets only succeeds with NUM_BUFFERS > 1, so other cases skip it.
+// get_buffer_packets only succeeds with NUM_BUFFERS > 1, so only these cases call it.
+att_case
+multi_buffer_case(std::string                             name,
+                  std::vector<aqlprofile_att_parameter_t> parameters,
+                  std::vector<att_buffer_packet_call>     extra_buffer_packet_calls = {})
+{
+    return {std::move(name), std::move(parameters), true, std::move(extra_buffer_packet_calls)};
+}
+
 std::vector<att_buffer_packet_call>
 buffer_packet_calls(const std::string& gfx, const att_case& test_case)
 {
@@ -43,7 +51,9 @@ buffer_packet_calls(const std::string& gfx, const att_case& test_case)
     if(!test_case.buffer_packets) return calls;
     for(uint32_t shader_engine = 0; shader_engine < packet_agent_info(gfx).se_num; ++shader_engine)
         calls.push_back({shader_engine, capacity});
-    if(test_case.short_packet_array) calls.push_back({0, 1});
+    calls.insert(calls.end(),
+                 test_case.extra_buffer_packet_calls.begin(),
+                 test_case.extra_buffer_packet_calls.end());
     return calls;
 }
 
@@ -97,29 +107,36 @@ att_cases(const std::string& gfx)
          {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_OCCUPANCY_MODE, 1)}},
         {"buffer_size_64mib",
          {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_ATT_BUFFER_SIZE, 64 * mib)}},
+        // rocprofiler-sdk sends the low half, then the high half only when it is non-zero.
+        {"buffer_size_4gib",
+         {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_ATT_BUFFER_SIZE, 0),
+          att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_BUFFER_SIZE_HIGH, 1)}},
         {"rt_timestamp_disabled",
          {att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_RT_TIMESTAMP,
                         AQLPROFILE_ATT_PARAMETER_RT_TIMESTAMP_DISABLE)}},
-        {"num_buffers_2",
-         {att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 2)},
-         true,
-         true},
-        {"num_buffers_3", {att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 3)}, true},
-        {"se_mask_all_num_buffers_2",
-         {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SE_MASK, ~0u),
-          att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 2)},
-         true},
-        {"se_mask_0x13_num_buffers_2",
-         {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SE_MASK, 0x13),
-          att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 2)},
-         true},
+        // The extra call's packet array is too small for the two-buffer ring.
+        multi_buffer_case("num_buffers_2",
+                          {att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 2)},
+                          {{0, 1}}),
+        multi_buffer_case("num_buffers_3",
+                          {att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 3)}),
+        multi_buffer_case("se_mask_all_num_buffers_2",
+                          {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SE_MASK, ~0u),
+                           att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 2)}),
+        multi_buffer_case("se_mask_0x13_num_buffers_2",
+                          {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SE_MASK, 0x13),
+                           att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 2)}),
         {"sdk_defaults", sdk_parameters(128 * mib)},
         {"rocprofv3_defaults", sdk_parameters(384 * mib)},
     };
 
-    auto no_intercept = sdk_parameters(384 * mib);
+    // rocprofiler-sdk passes room for 6 packets, which NUM_BUFFERS 3 fills exactly on gfx12
+    // because it doubles odd rings.
+    const uint64_t exact_fit    = gfx == "gfx1201" ? 6 : 3;
+    auto           no_intercept = sdk_parameters(384 * mib);
     no_intercept.push_back(att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 3));
-    cases.push_back({"rocprofv3_no_intercept", std::move(no_intercept), true});
+    cases.push_back(
+        multi_buffer_case("rocprofv3_no_intercept", std::move(no_intercept), {{0, exact_fit}}));
 
     // rocprofiler-sdk rejects exec-mask tracing before gfx12, and rocprofv3 offers activity
     // counters on gfx9 only.
@@ -131,13 +148,21 @@ att_cases(const std::string& gfx)
     else if(gfx == "gfx942")
     {
         // rocprofv3 --att-activity 8: its eight SQ counters (gfx942 events from config.yaml),
-        // then PERFCOUNTER_CTRL = 8 - 1.
-        auto activity = sdk_parameters(384 * mib);
-        for(const uint32_t event : {13u, 77u, 104u, 103u, 102u, 108u, 105u, 107u})
-            activity.push_back(att_perfcounter(event, 0xF));
-        activity.push_back(
-            att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_CTRL, 7));
-        cases.push_back({"rocprofv3_att_activity", std::move(activity)});
+        // then PERFCOUNTER_CTRL = 8 - 1. rocprofiler-sdk sends a counter exclude mask as its
+        // complement, right after the buffer size.
+        const auto activity = [&sdk_parameters](std::optional<uint32_t> perfcounter_mask) {
+            auto parameters = sdk_parameters(384 * mib);
+            if(perfcounter_mask)
+                parameters.push_back(att_parameter(
+                    HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_MASK, *perfcounter_mask));
+            for(const uint32_t event : {13u, 77u, 104u, 103u, 102u, 108u, 105u, 107u})
+                parameters.push_back(att_perfcounter(event, 0xF));
+            parameters.push_back(
+                att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_CTRL, 7));
+            return parameters;
+        };
+        cases.push_back({"rocprofv3_att_activity", activity(std::nullopt)});
+        cases.push_back({"rocprofv3_att_activity_perfcounter_mask", activity(~0x1u)});
     }
     return cases;
 }
