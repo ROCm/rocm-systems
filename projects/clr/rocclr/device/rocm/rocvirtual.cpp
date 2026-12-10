@@ -2763,7 +2763,7 @@ bool VirtualGPU::dispatchGraphForkWait(amd::Command* wait_cmd, amd::AccumulateCo
 }
 
 // ================================================================================================
-bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>& flatPacketData,
+bool VirtualGPU::dispatchAqlPacketBatchFlat(amd::AlignedVector64<uint8_t>& flatPacketData,
                                             const std::vector<uint32_t>& validFullHeaders,
                                             amd::AccumulateCommand* vcmd, bool attach_signal,
                                             bool pre_patched, bool blocking,
@@ -3007,8 +3007,9 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
   // __hipUnregisterFatBinary syncs every stream before removing a code object.
   // Format 4 (EXT_KERNEL_DISPATCH_LD) packets point at their launch descriptor inside the
   // metadata packet of the SAME ring slot. Captured packets cannot know that slot, so the
-  // pointer is filled in here, per replay, once the slot is known. Without a metadata ring
-  // the field stays as captured (NULL = no launch descriptor).
+  // pointer is written into the flat buffer per replay, once the chunk's slots are reserved and
+  // before the bodies are copied. Without a metadata ring the field stays as captured (NULL =
+  // no launch descriptor).
   uint8_t* const metaBaseForLd =
       (hasLaunchDescriptors && flatMetadataData != nullptr &&
        metadata_preloader_.HasMetadataQueue())
@@ -3171,6 +3172,17 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
 
     const size_t chunkSlot = chunkFirstIndex & queueMask;
 
+    // Launch-descriptor pointers of format-4 packets (slot-dependent), patched before copying.
+    if (metaBaseForLd != nullptr) {
+      for (size_t i = chunkStart; i < chunkEnd; ++i) {
+        const uint64_t slotIdx = (chunkFirstIndex + (i - chunkStart)) & queueMask;
+        patchLaunchDescriptor(
+            reinterpret_cast<hsa_kernel_dispatch_packet_t*>(flatPacketData.data() +
+                                                            i * kPacketSize),
+            i, slotIdx);
+      }
+    }
+
     // Publish Bodies with invalid headers for NT store only. MOVDIR64B may not need this
     if (!use_movdir64b) {
       // Non-temporal path: copy this chunk's packet bodies to the ring using NT stores.
@@ -3216,16 +3228,6 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
         reinterpret_cast<hsa_amd_ext_kernel_dispatch_packet_t*>(queueBase +
                                                                 chunkSlot * kPacketSize)
             ->dep_signal = fork_dep;
-      }
-
-      // Launch-descriptor pointers of format-4 packets (slot-dependent).
-      if (metaBaseForLd != nullptr) {
-        for (size_t i = chunkStart; i < chunkEnd; ++i) {
-          const uint64_t slotIdx = (chunkFirstIndex + (i - chunkStart)) & queueMask;
-          patchLaunchDescriptor(
-              reinterpret_cast<hsa_kernel_dispatch_packet_t*>(queueBase + slotIdx * kPacketSize),
-              i, slotIdx);
-        }
       }
 
       // Per-packet fixups: profiling signals, kernel-name printing, inline barrier logging.
@@ -3285,7 +3287,6 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
         if ((i == 0) && (fork_dep.handle != 0)) {
           reinterpret_cast<hsa_amd_ext_kernel_dispatch_packet_t*>(&stg)->dep_signal = fork_dep;
         }
-        patchLaunchDescriptor(&stg, i, slotIdx);
         const uint32_t dword = validFullHeaders[i];
         const uint16_t hdr = (i == 0)                 ? firstHeader
                              : (i == numPackets - 1)  ? lastHeader
