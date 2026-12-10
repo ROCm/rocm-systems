@@ -62,7 +62,9 @@ larger shape rather than selecting a subset. The corpus Release checks select
 each MI455X node and run the eight-rank workload in both modes. Use
 `--case four-node` with the corpus pytest entry point to repeat these checks
 locally. Build the QEMU and driver base and the two workload images with the
-[guest build recipe](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/guest/README.md).
+[guest build recipe](https://github.com/ROCm/rocjitsu-test-corpus/blob/3d534eb5b19f7619ab76ad384d489a23109e27eb/corpus/system-cts/guest/README.md).
+At this revision, omit `--ip-discovery "$IP_DISCOVERY"` from the
+`build_images.py` command. The guest discovers IP blocks over PCI.
 The emulated KFD controller accepts the current binaries directly.
 
 ```sh

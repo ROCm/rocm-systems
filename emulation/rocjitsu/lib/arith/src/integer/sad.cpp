@@ -3,8 +3,6 @@
 
 // Scalar and packed sums of absolute differences with integer accumulators.
 // Owns public entry points and their validation/dispatch policy.
-// SAD and saturation rules adapted from rocjitsu shared/simd_glue.h and
-// lib/python/amdisa/codegen/execute/vector_special.py.
 
 #include "common/validation.h"
 #include "common/wave_alignment.h"

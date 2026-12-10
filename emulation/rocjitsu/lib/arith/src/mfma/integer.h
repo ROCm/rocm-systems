@@ -111,8 +111,13 @@ void matrix_i8_dot_row(const uint32_t *row, const uint32_t columns[K][M], uint32
 #endif
 }
 
+// Elements per saturating K pass under FP16_OVFL. MI210 (gfx90a, whose single-batch forms are
+// the ones with M-lane A blocks) saturates after every 4; MI300A and MI350X after every 16.
+template <int Batch, int ABlockLanes>
+inline constexpr int kMatrixI8PassK = Batch == 1 && ABlockLanes != 0 ? 4 : 16;
+
 // Reduce decoded byte matrices and apply optional signed saturation after adding C
-// (or after each 16-element K pass on gfx950).
+// (or after each kMatrixI8PassK-element K pass when clamp_per_pass is set).
 template <int M, int K, int Batch, bool Wmma, int ABlockLanes = 0>
 void matrix_i8_kernel(uint64_t controls, bool clamp, bool clamp_per_pass, uint32_t *const *d,
                       const uint32_t *const *a, const uint32_t *const *b,
@@ -133,15 +138,17 @@ void matrix_i8_kernel(uint64_t controls, bool clamp, bool clamp_per_pass, uint32
       }
     }
     for (int row = 0; row < M; ++row) {
-      if constexpr (!Wmma && K > 16) {
+      constexpr int pass_k = kMatrixI8PassK<Batch, ABlockLanes>;
+      if constexpr (!Wmma && K > pass_k) {
         if (clamp && clamp_per_pass) {
           alignas(64) uint32_t pass_sum[M];
           for (int col = 0; col < M; ++col) {
             auto out = matrix_i8_output<M, Batch, Wmma>(row, col, batch);
             result[batch][row][col] = c[out.reg][out.lane];
           }
-          for (int pass = 0; pass < K / 16; ++pass) {
-            matrix_i8_dot_row<M, 16>(rows[row] + 16 * pass, columns + 16 * pass, pass_sum);
+          for (int pass = 0; pass < K / pass_k; ++pass) {
+            matrix_i8_dot_row<M, pass_k>(rows[row] + pass_k * pass, columns + pass_k * pass,
+                                         pass_sum);
             for (int col = 0; col < M; ++col) {
               int64_t wide = int64_t(bit_cast<int32_t>(result[batch][row][col])) +
                              bit_cast<int32_t>(pass_sum[col]);

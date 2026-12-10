@@ -881,26 +881,53 @@ if(TARGET consan_hsa_runner)
                         endforeach()
                     endforeach()
                 endif()
-                if(_gpu MATCHES "^(gfx942|gfx950|gfx1250)$")
-                    set(_transfer direct_lds)
-                    if(_gpu STREQUAL "gfx1250")
-                        set(_transfer async_to_lds)
-                    endif()
-                    set(_transfer_scenarios correct racy overlap adjacent)
-                    if(_gpu STREQUAL "gfx1250" AND _environment STREQUAL "Sim")
-                        list(APPEND _transfer_scenarios bounds)
-                    endif()
-                    foreach(_scenario IN LISTS _transfer_scenarios)
-                        set(_variant production)
+                if(_gpu STREQUAL "gfx1250")
+                    foreach(_scenario IN LISTS _tensor_cases)
                         if(
-                            _scenario STREQUAL "correct"
-                            OR _scenario STREQUAL "racy"
+                            _scenario STREQUAL "tensor_load_b32_extent"
+                            AND _environment STREQUAL "Physical"
                         )
-                            set(_variant production${_wave_size})
+                            continue()
+                        endif()
+                        set(_variant production)
+                        if(_scenario STREQUAL "tensor_load_b32_two_writers")
+                            set(_variant production32)
                         endif()
                         consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
-                            ${_transfer}_${_scenario} ${_threads} ${_variant} analysis
+                            ${_scenario} ${_threads} ${_variant} analysis
                         )
+                    endforeach()
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                        tensor_load_cell ${_threads} production analysis
+                    )
+                endif()
+                if(_gpu MATCHES "^(gfx942|gfx950|gfx1250)$")
+                    set(_transfers direct_lds)
+                    if(_gpu STREQUAL "gfx1250")
+                        set(_transfers async_to_lds async_from_lds)
+                    endif()
+                    foreach(_transfer IN LISTS _transfers)
+                        set(_transfer_scenarios correct racy overlap adjacent)
+                        if(_transfer STREQUAL "async_from_lds")
+                            list(APPEND _transfer_scenarios readread)
+                        elseif(
+                            _transfer STREQUAL "async_to_lds"
+                            AND _environment STREQUAL "Sim"
+                        )
+                            list(APPEND _transfer_scenarios bounds)
+                        endif()
+                        foreach(_scenario IN LISTS _transfer_scenarios)
+                            set(_variant production)
+                            if(
+                                _scenario STREQUAL "correct"
+                                OR _scenario STREQUAL "racy"
+                            )
+                                set(_variant production${_wave_size})
+                            endif()
+                            consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                                ${_transfer}_${_scenario} ${_threads} ${_variant} analysis
+                            )
+                        endforeach()
                     endforeach()
                 endif()
                 foreach(
