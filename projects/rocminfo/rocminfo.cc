@@ -1419,3 +1419,5 @@ int main() {
 }
 
 #undef RET_IF_HSA_ERR
+
+// CI scope probe: exercises TheRock build-stage derivation. Revert before merge.
