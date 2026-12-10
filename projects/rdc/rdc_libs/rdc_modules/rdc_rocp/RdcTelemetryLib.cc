@@ -93,8 +93,8 @@ bool is_rocprofiler_metrics_path_set() {
 }
 
 rdc_status_t rdc_module_init(uint64_t /*flags*/) {
-  // Before the first getenv(): the first handle's init below adds variables with setenv(), which
-  // can move the environment array that a getenv() on another thread is reading.
+  // Before the getenv() below: the first handle's init adds variables with setenv(), which can
+  // move the environment array that this getenv() would be reading on another thread.
   std::lock_guard<std::mutex> lock(rocp_mutex);
   if (is_rocp_disabled()) {
     // rocprofiler does NOT work in gtest.
