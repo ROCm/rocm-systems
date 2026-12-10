@@ -175,6 +175,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed `amdsmi_get_temp_metric()` status codes and bogus temperature limits**.
+  - Undefined sensor types and metrics now return `AMDSMI_STATUS_INVAL`, the shutdown metric and non-current PLX metrics return `AMDSMI_STATUS_NOT_SUPPORTED`, and limits the driver reports as absolute zero (-273 °C) return `AMDSMI_STATUS_NOT_SUPPORTED` instead of a value.
+
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.
 
