@@ -551,7 +551,7 @@ __device__ inline void copy_aligned_body(uint8_t* dst, uint8_t* src,
 // ==============================================================================
 // LANE, WAVE, AND WG IMPLEMENTATIONS
 // ==============================================================================
-template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
+template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 4>
 [[maybe_unused]] __device__ inline void memcpy_lane(void* dst, void* src, size_t size) {
   if (size == 0) return;
 
