@@ -1615,6 +1615,9 @@ rdc_status_t rdc_field_watch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id
  *  @param[out] value  The field value got from cache.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_NOT_FOUND is returned if the field has no cached sample
+ *  that its max_keep_age allows: none was cached, or the newest is older than
+ *  max_keep_age, as when the field has not been updated for that long.
  *  @retval ::RDC_ST_CLIENT_ERROR On a handle from rdc_connect(): rdcd cannot
  *  be reached, does not answer in time, or sent a value of another field or
  *  of a type that rdc_field_type_t does not have.
@@ -1645,6 +1648,9 @@ rdc_status_t rdc_field_get_latest_value(rdc_handle_t p_rdc_handle, uint32_t gpu_
  *  @param[out] value  The field value got from cache.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_NOT_FOUND is returned if the field has no cached sample at
+ *  or after since_time_stamp that its max_keep_age allows, as when a loop has
+ *  returned every sample.
  *  @retval ::RDC_ST_CLIENT_ERROR On a handle from rdc_connect(): rdcd cannot
  *  be reached, does not answer in time, or sent a value of another field or
  *  of a type that rdc_field_type_t does not have.
