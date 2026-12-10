@@ -36,7 +36,6 @@ THE SOFTWARE.
 namespace amd {
 namespace rdc {
 
-// TODO: Add init and destroy calls support
 RdcRocpLib::RdcRocpLib()
     : telemetry_fields_query_(nullptr),
       telemetry_fields_value_get_(nullptr),
@@ -106,7 +105,14 @@ RdcRocpLib::RdcRocpLib()
   }
 }
 
-RdcRocpLib::~RdcRocpLib() = default;
+// Gives back the reference that the module's init took for this handle: the handles of the
+// process share the module's profiler, and the last one to stop drops it. The destroy function is
+// loaded only after an init that succeeded.
+RdcRocpLib::~RdcRocpLib() {
+  if (rdc_module_destroy_ != nullptr) {
+    rdc_module_destroy_();
+  }
+}
 
 // get support field ids
 rdc_status_t RdcRocpLib::rdc_telemetry_fields_query(uint32_t field_ids[MAX_NUM_FIELDS],

@@ -22,14 +22,17 @@ THE SOFTWARE.
 
 // The ROCp module (RdcRocpBase, its counter sampler and the module API of RdcTelemetryLib.cc)
 // against the link-time fake of rocprofiler-sdk and HSA in fake_rocprofiler.cc, with the fake
-// AMD SMI for the GPU table. The module and both fakes keep process-wide state, and the fake
-// AMD SMI reads its knobs once per process, so each case runs in a child process.
+// AMD SMI for the GPU table, and RdcRocpLib, which loads the module for each RDC handle. The
+// module and both fakes keep process-wide state, and the fake AMD SMI reads its knobs once per
+// process, so each case runs in a child process.
 
+#include <dlfcn.h>
 #include <gtest/gtest.h>
 #include <stdlib.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cmath>
 #include <cstdint>
@@ -37,16 +40,39 @@ THE SOFTWARE.
 #include <cstring>
 #include <exception>
 #include <functional>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "fake_rocprofiler.h"
 #include "rdc/rdc.h"
+#include "rdc_lib/RdcLibraryLoader.h"
 #include "rdc_lib/RdcTelemetryLibInterface.h"
+#include "rdc_lib/impl/RdcRocpLib.h"
 #include "rdc_lib/impl/SmiUtils.h"
 #include "rdc_modules/rdc_rocp/RdcRocpBase.h"
 
 extern char** environ;
+
+namespace amd {
+namespace rdc {
+
+// RdcRocpLib loads librdc_rocp.so. Here the module is this program, which compiles the module's
+// sources and exports them (ENABLE_EXPORTS): this link-time fake of librdc_bootstrap's loader
+// opens the program instead.
+rdc_status_t RdcLibraryLoader::load(const char* filename, int dlopen_flags) {
+  std::lock_guard<std::mutex> guard(library_mutex_);
+  libHandler_ = dlopen(nullptr, dlopen_flags);
+  if (libHandler_ == nullptr) {
+    return RDC_ST_FAIL_LOAD_MODULE;
+  }
+  filename_ = filename;
+  return RDC_ST_OK;
+}
+
+}  // namespace rdc
+}  // namespace amd
 
 namespace {
 
@@ -399,15 +425,130 @@ TEST(Rocp, AProfilerThatMapsNoGpuFailsTheReads) {
   });
 }
 
-// The module keeps its own GPU table, which stays loaded across rdc_shutdown() and rdc_init(),
-// and RDC does not destroy the module: each module init lists the GPUs again.
-TEST(Rocp, EachModuleInitListsTheGpusAgain) {
+// The module keeps its own GPU table, which stays loaded across rdc_shutdown() and rdc_init().
+// The destroy that gives back the last init drops the profiler, and the init after it lists the
+// GPUs again, of the AMD SMI session that is open then.
+TEST(Rocp, AnInitAfterTheLastDestroyListsTheGpusAgain) {
   in_child(1, {}, [] {
     ASSERT_EQ(rdc_module_init(0), RDC_ST_OK);
     const auto first = amd::rdc::get_flat_gpu_table();
+    EXPECT_EQ(rdc_module_destroy(), RDC_ST_OK);
     ASSERT_EQ(rdc_module_init(0), RDC_ST_OK);
     EXPECT_NE(amd::rdc::get_flat_gpu_table(), first);
     EXPECT_EQ(rdc_module_destroy(), RDC_ST_OK);
+  });
+}
+
+// Each RDC handle calls the module's init when it starts and its destroy when it stops. A handle
+// that starts while another runs shares its profiler and its GPU table, and the profiler stays
+// until the last of them stops.
+TEST(Rocp, HandlesThatRunAtTheSameTimeShareOneProfiler) {
+  in_child(1, {}, [] {
+    rdc_gpu_field_t field[] = {{0, RDC_FI_PROF_ELAPSED_CYCLES}};
+    std::vector<rdc_gpu_field_value_t> got;
+    ASSERT_EQ(rdc_module_init(0), RDC_ST_OK);  // the first handle
+    EXPECT_EQ(rdc_telemetry_fields_value_get(field, 1, collect, &got), RDC_ST_OK);
+    const auto table = amd::rdc::get_flat_gpu_table();
+    ASSERT_EQ(rdc_module_init(0), RDC_ST_OK);  // a second handle
+    EXPECT_EQ(amd::rdc::get_flat_gpu_table(), table);
+    EXPECT_EQ(rdc_module_destroy(), RDC_ST_OK);  // the first stops
+    EXPECT_EQ(rdc_telemetry_fields_value_get(field, 1, collect, &got), RDC_ST_OK);
+    EXPECT_EQ(rdc_fake_rocp::hsa_inits(), 1u);  // the profiler the first read started
+    EXPECT_EQ(rdc_fake_rocp::hsa_shut_downs(), 0u);
+    EXPECT_EQ(rdc_module_destroy(), RDC_ST_OK);  // the second stops
+    EXPECT_EQ(rdc_fake_rocp::hsa_shut_downs(), 1u);
+    EXPECT_EQ(rdc_telemetry_fields_value_get(field, 1, collect, &got), RDC_ST_FAIL_LOAD_MODULE);
+    ASSERT_EQ(got.size(), 2u);
+    EXPECT_EQ(got[0].field_value.status, RDC_ST_OK);
+    EXPECT_EQ(got[1].field_value.status, RDC_ST_OK);
+  });
+}
+
+// Threads that each start and stop their own handle over and over, as when each thread of a
+// program opens its own embedded RDC handle. Every call succeeds. With another handle reading
+// the whole time, they share the profiler it started; with none, nothing is left after the last
+// stop.
+void start_and_stop_on_threads(uint32_t threads, uint32_t cycles, std::atomic<uint32_t>* failures,
+                               const std::function<void()>& meanwhile) {
+  std::atomic<uint32_t> running{threads};
+  std::vector<std::thread> pool;
+  for (uint32_t t = 0; t < threads; ++t) {
+    pool.emplace_back([&] {
+      std::vector<uint32_t> ids(MAX_NUM_FIELDS);
+      for (uint32_t i = 0; i < cycles; ++i) {
+        uint32_t count = 0;
+        if (rdc_module_init(0) != RDC_ST_OK) ++*failures;
+        if (rdc_telemetry_fields_query(ids.data(), &count) != RDC_ST_OK || count == 0) ++*failures;
+        if (rdc_module_destroy() != RDC_ST_OK) ++*failures;
+      }
+      --running;
+    });
+  }
+  do {
+    meanwhile();
+  } while (running > 0);
+  for (auto& thread : pool) thread.join();
+}
+
+TEST(Rocp, HandlesThatStartAndStopOnManyThreadsShareTheProfilerOfAReadingHandle) {
+  in_child(1, {}, [] {
+    rdc_gpu_field_t field[] = {{0, RDC_FI_PROF_ELAPSED_CYCLES}};
+    ASSERT_EQ(rdc_module_init(0), RDC_ST_OK);  // the reading handle
+    std::atomic<uint32_t> failures{0};
+    uint32_t reads = 0;
+    start_and_stop_on_threads(8, 500, &failures, [&] {
+      std::vector<rdc_gpu_field_value_t> got;
+      EXPECT_EQ(rdc_telemetry_fields_value_get(field, 1, collect, &got), RDC_ST_OK);
+      ASSERT_EQ(got.size(), 1u);
+      EXPECT_EQ(got[0].field_value.status, RDC_ST_OK);
+      ++reads;
+    });
+    EXPECT_EQ(failures, 0u);
+    EXPECT_GT(reads, 0u);
+    EXPECT_EQ(rdc_fake_rocp::hsa_inits(), 1u);
+    EXPECT_EQ(rdc_fake_rocp::hsa_shut_downs(), 0u);
+    EXPECT_EQ(rdc_module_destroy(), RDC_ST_OK);
+    EXPECT_EQ(rdc_fake_rocp::hsa_shut_downs(), 1u);
+  });
+}
+
+TEST(Rocp, HandlesThatStartAndStopOnManyThreadsLeaveNoProfiler) {
+  in_child(1, {}, [] {
+    std::atomic<uint32_t> failures{0};
+    start_and_stop_on_threads(8, 2000, &failures, [] { std::this_thread::yield(); });
+    EXPECT_EQ(failures, 0u);
+    std::vector<uint32_t> ids(MAX_NUM_FIELDS);
+    uint32_t count = 0;
+    EXPECT_EQ(rdc_telemetry_fields_query(ids.data(), &count), RDC_ST_FAIL_LOAD_MODULE);
+  });
+}
+
+// RdcRocpLib loads the module for a handle and destroys it when the handle stops: it gives back
+// the reference that the module's init took, and none for an init that took none.
+TEST(Rocp, AHandleThatStopsGivesTheModuleBackItsReference) {
+  in_child(1, {}, [] {
+    rdc_gpu_field_t field[] = {{0, RDC_FI_PROF_ELAPSED_CYCLES}};
+    std::vector<rdc_gpu_field_value_t> got;
+    {
+      amd::rdc::RdcRocpLib first;
+      EXPECT_EQ(first.rdc_telemetry_fields_value_get(field, 1, collect, &got), RDC_ST_OK);
+      {
+        setenv("RDC_DISABLE_ROCP", "1", 1);
+        amd::rdc::RdcRocpLib disabled;  // its init takes no reference
+        unsetenv("RDC_DISABLE_ROCP");
+      }
+      {
+        amd::rdc::RdcRocpLib second;
+        EXPECT_EQ(second.rdc_telemetry_fields_value_get(field, 1, collect, &got), RDC_ST_OK);
+      }
+      EXPECT_EQ(first.rdc_telemetry_fields_value_get(field, 1, collect, &got), RDC_ST_OK);
+      EXPECT_EQ(rdc_fake_rocp::hsa_shut_downs(), 0u);
+    }
+    EXPECT_EQ(rdc_fake_rocp::hsa_inits(), 1u);
+    EXPECT_EQ(rdc_fake_rocp::hsa_shut_downs(), 1u);
+    EXPECT_EQ(rdc_telemetry_fields_value_get(field, 1, collect, &got), RDC_ST_FAIL_LOAD_MODULE);
+    ASSERT_EQ(got.size(), 3u);
+    for (const auto& value : got) EXPECT_EQ(value.field_value.status, RDC_ST_OK);
   });
 }
 

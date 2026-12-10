@@ -29,6 +29,7 @@ THE SOFTWARE.
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <vector>
 
@@ -39,7 +40,34 @@ THE SOFTWARE.
 #include "rdc_lib/rdc_common.h"
 #include "rdc_modules/rdc_rocp/RdcRocpBase.h"
 
-std::unique_ptr<amd::rdc::RdcRocpBase> rocp_p;
+// The profiler of the process. Each RDC handle in the process, embedded or rdcd's, calls
+// rdc_module_init() when it starts and rdc_module_destroy() when it stops, from its own thread.
+// The handles share this profiler: the first init makes it and the last destroy drops it, so
+// that an init after that lists the GPUs of the AMD SMI session that is open then.
+std::shared_ptr<amd::rdc::RdcRocpBase> rocp_p;
+
+namespace {
+
+std::mutex rocp_mutex;    // rocp_p and rocp_users
+uint32_t rocp_users = 0;  // inits that no destroy has given back yet
+
+// RdcRocpBase and its counter samplers have no lock of their own: one read of the profiler at a
+// time, and its destruction, which gives back its HSA reference, not during a read.
+std::mutex rocp_read_mutex;
+
+// The profiler, for a read under the read lock: the reference keeps it alive until the read is
+// done, and its release there can destroy it.
+std::shared_ptr<amd::rdc::RdcRocpBase> current_rocp() {
+  std::lock_guard<std::mutex> lock(rocp_mutex);
+  return rocp_p;
+}
+
+bool has_rocp() {
+  std::lock_guard<std::mutex> lock(rocp_mutex);
+  return rocp_p != nullptr;
+}
+
+}  // namespace
 
 bool is_rocp_disabled() {
   const char* value = std::getenv("RDC_DISABLE_ROCP");
@@ -75,6 +103,13 @@ rdc_status_t rdc_module_init(uint64_t /*flags*/) {
     // We cannot rely on GTEST_DECLARE_bool_ variable because RDC is compiled
     // before the tests are. Utilize an env var instead.
     return RDC_ST_DISABLED_MODULE;
+  }
+
+  std::lock_guard<std::mutex> lock(rocp_mutex);
+  if (rocp_users > 0) {
+    // Another handle runs, and the AMD SMI session its profiler listed the GPUs in is open.
+    rocp_users++;
+    return RDC_ST_OK;
   }
 
   if (is_rocprofiler_metrics_path_set() == false) {
@@ -162,21 +197,39 @@ rdc_status_t rdc_module_init(uint64_t /*flags*/) {
   // The module keeps its own GPU table, which stays loaded across rdc_shutdown() and
   // rdc_init(): list the GPUs again in this AMD SMI session.
   amd::rdc::reset_flat_gpu_table();
-  rocp_p = std::make_unique<amd::rdc::RdcRocpBase>();
+  rocp_p = std::make_shared<amd::rdc::RdcRocpBase>();
+  rocp_users = 1;
   return RDC_ST_OK;
 }
 rdc_status_t rdc_module_destroy() {
-  rocp_p.reset();
+  std::shared_ptr<amd::rdc::RdcRocpBase> last;
+  {
+    std::lock_guard<std::mutex> lock(rocp_mutex);
+    if (rocp_users > 0) {
+      rocp_users--;
+    }
+    if (rocp_users == 0) {
+      last = std::move(rocp_p);
+    }
+  }
+  if (last != nullptr) {
+    std::lock_guard<std::mutex> read_lock(rocp_read_mutex);
+    last.reset();
+  }
   return RDC_ST_OK;
 }
 
 // get supported field ids
 rdc_status_t rdc_telemetry_fields_query(uint32_t field_ids[MAX_NUM_FIELDS], uint32_t* field_count) {
   // extract all keys from counter_map
-  if (rocp_p == nullptr) {
-    return RDC_ST_FAIL_LOAD_MODULE;
+  std::vector<rdc_field_t> fields;
+  {
+    std::lock_guard<std::mutex> lock(rocp_mutex);
+    if (rocp_p == nullptr) {
+      return RDC_ST_FAIL_LOAD_MODULE;
+    }
+    fields = rocp_p->get_field_ids();
   }
-  std::vector<rdc_field_t> fields = rocp_p->get_field_ids();
   std::vector<uint32_t> counter_keys(fields.begin(), fields.end());
 
   *field_count = counter_keys.size();
@@ -189,7 +242,7 @@ rdc_status_t rdc_telemetry_fields_query(uint32_t field_ids[MAX_NUM_FIELDS], uint
 // Fetch
 rdc_status_t rdc_telemetry_fields_value_get(rdc_gpu_field_t* fields, const uint32_t fields_count,
                                             rdc_field_value_f callback, void* user_data) {
-  if (rocp_p == nullptr) {
+  if (!has_rocp()) {
     return RDC_ST_FAIL_LOAD_MODULE;
   }
 
@@ -222,7 +275,13 @@ rdc_status_t rdc_telemetry_fields_value_get(rdc_gpu_field_t* fields, const uint3
     std::vector<rdc_field_type_t> bulk_types;
     std::vector<rdc_status_t> bulk_statuses;
 
-    status = rocp_p->rocp_lookup_bulk(gpu_fields, bulk_data, bulk_types, bulk_statuses);
+    {
+      std::lock_guard<std::mutex> read_lock(rocp_read_mutex);
+      const std::shared_ptr<amd::rdc::RdcRocpBase> rocp = current_rocp();
+      status = (rocp == nullptr)
+                   ? RDC_ST_FAIL_LOAD_MODULE
+                   : rocp->rocp_lookup_bulk(gpu_fields, bulk_data, bulk_types, bulk_statuses);
+    }
     if (status != RDC_ST_OK) {
       // The failure itself has been logged; a profiler that cannot start fails every poll.
       RDC_LOG(RDC_DEBUG, "Bulk lookup for GPU " << gpu_index << " failed: " << status);
