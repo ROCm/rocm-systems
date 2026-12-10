@@ -14195,7 +14195,9 @@ TEST(RaceDetectorPluginTest, Gfx11ImageCountersRetireInOrderAcrossWritebackClass
     PluginSinkConfig config;
     auto &sink = config.emplace<StringSink>();
     f.plugin_group_ = std::make_shared<ExecutionPluginGroup>(std::move(config));
-    ASSERT_TRUE(f.plugin_group_->add(std::make_unique<RaceDetectorPlugin>()));
+    auto plugin = std::make_unique<RaceDetectorPlugin>();
+    const auto *observer = plugin.get();
+    ASSERT_TRUE(f.plugin_group_->add(std::move(plugin)));
     f.soc->set_plugin_group(f.plugin_group_);
     f.plugin_group_->onInit();
     auto *cu = f.cu();
@@ -14204,6 +14206,10 @@ TEST(RaceDetectorPluginTest, Gfx11ImageCountersRetireInOrderAcrossWritebackClass
     wf->set_exec(1);
     std::array waves{wf};
     f.plugin_group_->onAmdgpuWorkgroupDispatched(1, 0, 32, 96, waves);
+    const auto *state =
+        static_cast<const RaceWavefrontState *>(wf->plugin_state(observer->slot_index()));
+    ASSERT_NE(state, nullptr);
+    const auto &race = *state->race_state;
     const std::array<uint32_t, 12> descriptor{0x100,
                                               (22u << 20) | (3u << 30) | (3u << 16),
                                               15u | (63u << 14),
@@ -14242,6 +14248,15 @@ TEST(RaceDetectorPluginTest, Gfx11ImageCountersRetireInOrderAcrossWritebackClass
                                       .ssamp = uint8_t(op == rdna3_5::kImageSampleLzMimg ? 2 : 0)});
     };
     const auto query = rdna3_5::kImageGetResinfoMimg;
+    ASSERT_NO_FATAL_FAILURE(issue(image(query, 8)));
+    const auto &events = race.getWaveMemoryEvents();
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(race.getDetector()->events().pendingCounterIncrement(events.front(),
+                                                                   WaitCounterType::VMCNT),
+              1u);
+    ASSERT_NO_FATAL_FAILURE(wait(0));
+    EXPECT_TRUE(events.empty());
+
     for (const auto other : {rdna3_5::kImageLoadMimg, rdna3_5::kImageSampleLzMimg}) {
       for (bool query_first : {false, true}) {
         const auto first = query_first ? query : other, second = query_first ? other : query;
