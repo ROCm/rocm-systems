@@ -142,33 +142,46 @@ protected:
   int savedSlots = 0;
   std::string savedSlotsEnv;
   bool hadSlotsEnv = false;
+  ReshardLogLevel savedLogLevel = RESHARD_LOG_WARN;
+  std::string savedLogLevelEnv;
+  bool hadLogLevelEnv = false;
 
   void SetUp() override {
     DevCommCacheTest::SetUp();
     savedSlots = gReshardPipeControlSlots;
     const char* value = getenv("NCCL_RESHARD_PIPE_CONTROL_SLOTS");
     if (value != nullptr) { hadSlotsEnv = true; savedSlotsEnv = value; }
+    savedLogLevel = reshardGetLogLevel();
+    value = getenv("NCCL_RESHARD_LOG_LEVEL");
+    if (value != nullptr) { hadLogLevelEnv = true; savedLogLevelEnv = value; }
   }
 
   void TearDown() override {
     gReshardPipeControlSlots = savedSlots;
     if (hadSlotsEnv) setenv("NCCL_RESHARD_PIPE_CONTROL_SLOTS", savedSlotsEnv.c_str(), 1);
     else unsetenv("NCCL_RESHARD_PIPE_CONTROL_SLOTS");
+    if (hadLogLevelEnv) setenv("NCCL_RESHARD_LOG_LEVEL", savedLogLevelEnv.c_str(), 1);
+    else unsetenv("NCCL_RESHARD_LOG_LEVEL");
+    reshardSetLogLevel(savedLogLevel);
     DevCommCacheTest::TearDown();
   }
 };
 
 TEST_F(PipeControlSlotsTest, EnvironmentAcceptsMaximumAndIgnoresLargerValues) {
+  gReshardPipeControlSlots = 7;
   ASSERT_EQ(0, setenv("NCCL_RESHARD_PIPE_CONTROL_SLOTS", "256", 1));
   applyReshardEnv();
   EXPECT_EQ(256, gReshardPipeControlSlots);
   EXPECT_EQ(256, STAGING_PIPE_MAX_CONTROL_SLOTS);
 
+  gReshardPipeControlSlots = 7;
   ASSERT_EQ(0, setenv("NCCL_RESHARD_PIPE_CONTROL_SLOTS", "257", 1));
+  // The warning is the only output checked, and applyReshardEnv reapplies NCCL_RESHARD_LOG_LEVEL.
+  ASSERT_EQ(0, setenv("NCCL_RESHARD_LOG_LEVEL", "WARN", 1));
   testing::internal::CaptureStdout();
   applyReshardEnv();
   const std::string out = testing::internal::GetCapturedStdout();
-  EXPECT_EQ(256, gReshardPipeControlSlots);
+  EXPECT_EQ(7, gReshardPipeControlSlots);
   EXPECT_NE(std::string::npos, out.find("ignoring NCCL_RESHARD_PIPE_CONTROL_SLOTS=257"));
 }
 

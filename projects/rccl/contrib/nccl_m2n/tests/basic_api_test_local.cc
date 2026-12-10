@@ -485,6 +485,67 @@ TEST(LocalRankProgressTest, CollectiveSectionsAdmitPeerRanks) {
   EXPECT_EQ(cudaSuccess, cudaResults[1]);
 }
 
+/* Runs reshardCheckRankUniformInt on both local ranks at once with the given
+ * per-rank values and returns each rank's result. */
+static void checkRankUniformOnLocalRanks(const int values[2], ncclResult_t results[2], cudaError_t cudaResults[2]) {
+  std::atomic<int> ready{0};
+  std::atomic<bool> start{false};
+  std::thread threads[2];
+  for (int rank = 0; rank < 2; rank++) {
+    threads[rank] = std::thread([&, rank] {
+      cudaResults[rank] = cudaSetDevice(rank);
+      cudaStream_t stream = nullptr;
+      if (cudaResults[rank] == cudaSuccess) {
+        cudaResults[rank] = cudaStreamCreate(&stream);
+      }
+      ready.fetch_add(1, std::memory_order_release);
+      while (!start.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+      if (cudaResults[rank] == cudaSuccess) {
+        M2nApiLock apiLock;
+        results[rank] = reshardCheckRankUniformInt(gComms[rank], stream, values[rank], rank,
+                                                   "NCCL_RESHARD_PIPE_CONTROL_SLOTS");
+        cudaResults[rank] = cudaStreamDestroy(stream);
+      }
+    });
+  }
+  while (ready.load(std::memory_order_acquire) != 2) {
+    std::this_thread::yield();
+  }
+  start.store(true, std::memory_order_release);
+  for (auto& thread : threads) {
+    thread.join();
+  }
+}
+
+/* A control-slot count that differs between ranks must fail on every rank, so
+ * no rank goes on to build a pool its peers will not match. */
+TEST(LocalRankProgressTest, RankUniformCheckRejectsDifferingValuesOnEveryRank) {
+  if (gCli.filter == nullptr || strcmp(gCli.filter, "local_collective_progress") != 0) {
+    GTEST_SKIP() << "run with --filter local_collective_progress";
+  }
+  if (gWorldSize != 2) {
+    GTEST_SKIP() << "requires exactly two local ranks";
+  }
+
+  ncclResult_t results[2] = {};
+  cudaError_t cudaResults[2] = {};
+  const int differing[2] = {32, 128};
+  checkRankUniformOnLocalRanks(differing, results, cudaResults);
+  EXPECT_EQ(ncclInvalidArgument, results[0]);
+  EXPECT_EQ(ncclInvalidArgument, results[1]);
+  EXPECT_EQ(cudaSuccess, cudaResults[0]);
+  EXPECT_EQ(cudaSuccess, cudaResults[1]);
+
+  const int matching[2] = {128, 128};
+  checkRankUniformOnLocalRanks(matching, results, cudaResults);
+  EXPECT_EQ(ncclSuccess, results[0]);
+  EXPECT_EQ(ncclSuccess, results[1]);
+  EXPECT_EQ(cudaSuccess, cudaResults[0]);
+  EXPECT_EQ(cudaSuccess, cudaResults[1]);
+}
+
 /* A failed record leaves work possibly already enqueued, so the stream is
  * synchronized instead. That still fences the resource, so the call reports the
  * failure without condemning the epoch. */

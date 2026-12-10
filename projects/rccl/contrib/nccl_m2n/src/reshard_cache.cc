@@ -448,6 +448,11 @@ ncclResult_t ensureStagingBufferPool(ncclComm_t comm, uint64_t poolKey, cudaStre
     *outState = entry->state;
     return ncclSuccess;
   }
+  /* The agreement check drops the API lock, so it must finish before the capacity checks that guard the insert. */
+  if (checkControlSlotsAgree) {
+    NCCL_M2N_CHECK(
+      reshardCheckRankUniformInt(comm, stream, controlSlotCount, -1, "NCCL_RESHARD_PIPE_CONTROL_SLOTS"));
+  }
   int cudaDev = -1;
   NCCL_M2N_CHECK(ncclCommCuDevice(comm, &cudaDev));
   int devEntries = 0;
@@ -461,11 +466,6 @@ ncclResult_t ensureStagingBufferPool(ncclComm_t comm, uint64_t poolKey, cudaStre
     NCCL_M2N_FAIL(ncclSystemError, -1,
                   "Staging buffer pool full (%d entries across GPUs); increase MAX_STAGING_BUFFER_GPUS",
                   MAX_STAGING_BUFFER_ENTRIES);
-  }
-
-  if (checkControlSlotsAgree) {
-    NCCL_M2N_CHECK(
-      reshardCheckRankUniformInt(comm, stream, controlSlotCount, -1, "NCCL_RESHARD_PIPE_CONTROL_SLOTS"));
   }
 
   cudaEvent_t event = nullptr;
