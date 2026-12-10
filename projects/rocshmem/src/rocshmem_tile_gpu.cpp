@@ -37,7 +37,7 @@ static __device__ Context* get_internal_ctx(rocshmem_ctx_t ctx) {
  *************************** RMA PUT OPERATIONS ********************************
  *****************************************************************************/
 
-__device__ int rocshmem_ctx_tile_put_internal(
+__device__ __attribute__((always_inline)) int rocshmem_ctx_tile_put_internal(
     rocshmem_ctx_t ctx,
     void* dst_data,
     const void* src_data,
@@ -55,7 +55,7 @@ __device__ int rocshmem_ctx_tile_put_internal(
                                 start_coord, boundary, ndim, element_size, pe, flags);
 }
 
-__device__ int rocshmem_ctx_tile_put_wave_internal(
+__device__ __attribute__((always_inline)) int rocshmem_ctx_tile_put_wave_internal(
     rocshmem_ctx_t ctx,
     void* dst_data,
     const void* src_data,
@@ -73,7 +73,7 @@ __device__ int rocshmem_ctx_tile_put_wave_internal(
                                      start_coord, boundary, ndim, element_size, pe, flags);
 }
 
-__device__ int rocshmem_ctx_tile_put_wg_internal(
+__device__ __attribute__((always_inline)) int rocshmem_ctx_tile_put_wg_internal(
     rocshmem_ctx_t ctx,
     void* dst_data,
     const void* src_data,
@@ -95,7 +95,7 @@ __device__ int rocshmem_ctx_tile_put_wg_internal(
  *************************** RMA GET OPERATIONS ********************************
  *****************************************************************************/
 
-__device__ int rocshmem_ctx_tile_get_internal(
+__device__ __attribute__((always_inline)) int rocshmem_ctx_tile_get_internal(
     rocshmem_ctx_t ctx,
     void* dst_data,
     const void* src_data,
@@ -113,7 +113,7 @@ __device__ int rocshmem_ctx_tile_get_internal(
                                 start_coord, boundary, ndim, element_size, pe, flags);
 }
 
-__device__ int rocshmem_ctx_tile_get_wave_internal(
+__device__ __attribute__((always_inline)) int rocshmem_ctx_tile_get_wave_internal(
     rocshmem_ctx_t ctx,
     void* dst_data,
     const void* src_data,
@@ -131,7 +131,7 @@ __device__ int rocshmem_ctx_tile_get_wave_internal(
                                      start_coord, boundary, ndim, element_size, pe, flags);
 }
 
-__device__ int rocshmem_ctx_tile_get_wg_internal(
+__device__ __attribute__((always_inline)) int rocshmem_ctx_tile_get_wg_internal(
     rocshmem_ctx_t ctx,
     void* dst_data,
     const void* src_data,
@@ -153,7 +153,7 @@ __device__ int rocshmem_ctx_tile_get_wg_internal(
  ************************ COLLECTIVE - ALLGATHER *******************************
  *****************************************************************************/
 
-__device__ int rocshmem_tile_allgather_internal(
+__device__ __attribute__((always_inline)) int rocshmem_tile_allgather_internal(
     rocshmem_ctx_t ctx,
     rocshmem_team_t team,
     void* dst_data,
@@ -171,7 +171,7 @@ __device__ int rocshmem_tile_allgather_internal(
                                       start_coord, boundary, ndim, element_size, flags);
 }
 
-__device__ int rocshmem_tile_allgather_wave_internal(
+__device__ __attribute__((always_inline)) int rocshmem_tile_allgather_wave_internal(
     rocshmem_ctx_t ctx,
     rocshmem_team_t team,
     void* dst_data,
@@ -189,7 +189,7 @@ __device__ int rocshmem_tile_allgather_wave_internal(
                                            start_coord, boundary, ndim, element_size, flags);
 }
 
-__device__ int rocshmem_tile_allgather_wg_internal(
+__device__ __attribute__((always_inline)) int rocshmem_tile_allgather_wg_internal(
     rocshmem_ctx_t ctx,
     rocshmem_team_t team,
     void* dst_data,
@@ -211,7 +211,7 @@ __device__ int rocshmem_tile_allgather_wg_internal(
  ************************ COLLECTIVE - BROADCAST *******************************
  *****************************************************************************/
 
-__device__ int rocshmem_tile_broadcast_internal(
+__device__ __attribute__((always_inline)) int rocshmem_tile_broadcast_internal(
     rocshmem_ctx_t ctx,
     rocshmem_team_t team,
     void* dst_data,
@@ -230,7 +230,7 @@ __device__ int rocshmem_tile_broadcast_internal(
                                       start_coord, boundary, ndim, element_size, pe_root, flags);
 }
 
-__device__ int rocshmem_tile_broadcast_wave_internal(
+__device__ __attribute__((always_inline)) int rocshmem_tile_broadcast_wave_internal(
     rocshmem_ctx_t ctx,
     rocshmem_team_t team,
     void* dst_data,
@@ -249,7 +249,7 @@ __device__ int rocshmem_tile_broadcast_wave_internal(
                                            start_coord, boundary, ndim, element_size, pe_root, flags);
 }
 
-__device__ int rocshmem_tile_broadcast_wg_internal(
+__device__ __attribute__((always_inline)) int rocshmem_tile_broadcast_wg_internal(
     rocshmem_ctx_t ctx,
     rocshmem_team_t team,
     void* dst_data,
@@ -272,7 +272,7 @@ __device__ int rocshmem_tile_broadcast_wg_internal(
  ************************ REDUCTION - SUM **************************************
  *****************************************************************************/
 
-__device__ int rocshmem_tile_sum_reduce_internal(
+__device__ __attribute__((always_inline)) int rocshmem_tile_sum_reduce_internal(
     rocshmem_ctx_t ctx,
     rocshmem_team_t team,
     void* dst_data,
@@ -291,7 +291,7 @@ __device__ int rocshmem_tile_sum_reduce_internal(
                                        start_coord, boundary, ndim, element_size, root, flags);
 }
 
-__device__ int rocshmem_tile_sum_reduce_wave_internal(
+__device__ __attribute__((always_inline)) int rocshmem_tile_sum_reduce_wave_internal(
     rocshmem_ctx_t ctx,
     rocshmem_team_t team,
     void* dst_data,
@@ -310,7 +310,7 @@ __device__ int rocshmem_tile_sum_reduce_wave_internal(
                                             start_coord, boundary, ndim, element_size, root, flags);
 }
 
-__device__ int rocshmem_tile_sum_reduce_wg_internal(
+__device__ __attribute__((always_inline)) int rocshmem_tile_sum_reduce_wg_internal(
     rocshmem_ctx_t ctx,
     rocshmem_team_t team,
     void* dst_data,
@@ -337,7 +337,7 @@ __device__ int rocshmem_tile_sum_reduce_wg_internal(
  ************************ REDUCTION - MAX **************************************
  *****************************************************************************/
 
-__device__ int rocshmem_tile_max_reduce_internal(
+__device__ __attribute__((always_inline)) int rocshmem_tile_max_reduce_internal(
     rocshmem_ctx_t ctx,
     rocshmem_team_t team,
     void* dst_data,
@@ -356,7 +356,7 @@ __device__ int rocshmem_tile_max_reduce_internal(
       start_coord, boundary, ndim, element_size, root, flags);
 }
 
-__device__ int rocshmem_tile_max_reduce_wave_internal(
+__device__ __attribute__((always_inline)) int rocshmem_tile_max_reduce_wave_internal(
     rocshmem_ctx_t ctx,
     rocshmem_team_t team,
     void* dst_data,
@@ -375,7 +375,7 @@ __device__ int rocshmem_tile_max_reduce_wave_internal(
       start_coord, boundary, ndim, element_size, root, flags);
 }
 
-__device__ int rocshmem_tile_max_reduce_wg_internal(
+__device__ __attribute__((always_inline)) int rocshmem_tile_max_reduce_wg_internal(
     rocshmem_ctx_t ctx,
     rocshmem_team_t team,
     void* dst_data,
@@ -398,7 +398,7 @@ __device__ int rocshmem_tile_max_reduce_wg_internal(
  ************************ REDUCTION - MIN **************************************
  *****************************************************************************/
 
-__device__ int rocshmem_tile_min_reduce_internal(
+__device__ __attribute__((always_inline)) int rocshmem_tile_min_reduce_internal(
     rocshmem_ctx_t ctx,
     rocshmem_team_t team,
     void* dst_data,
@@ -417,7 +417,7 @@ __device__ int rocshmem_tile_min_reduce_internal(
       start_coord, boundary, ndim, element_size, root, flags);
 }
 
-__device__ int rocshmem_tile_min_reduce_wave_internal(
+__device__ __attribute__((always_inline)) int rocshmem_tile_min_reduce_wave_internal(
     rocshmem_ctx_t ctx,
     rocshmem_team_t team,
     void* dst_data,
@@ -436,7 +436,7 @@ __device__ int rocshmem_tile_min_reduce_wave_internal(
       start_coord, boundary, ndim, element_size, root, flags);
 }
 
-__device__ int rocshmem_tile_min_reduce_wg_internal(
+__device__ __attribute__((always_inline)) int rocshmem_tile_min_reduce_wg_internal(
     rocshmem_ctx_t ctx,
     rocshmem_team_t team,
     void* dst_data,
@@ -455,7 +455,7 @@ __device__ int rocshmem_tile_min_reduce_wg_internal(
       start_coord, boundary, ndim, element_size, root, flags);
 }
 
-__device__ int rocshmem_tile_collective_wait_internal(
+__device__ __attribute__((always_inline)) int rocshmem_tile_collective_wait_internal(
     rocshmem_ctx_t ctx,
     rocshmem_team_t team,
     uint64_t flags) {
