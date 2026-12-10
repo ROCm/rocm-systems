@@ -598,7 +598,7 @@ public:
   virtual void schedule_work_at(simdojo::Tick tick) = 0;
 
   /// @brief Retire the serial CU driver and return its next due tick.
-  /// @returns TICK_MAX when no serial driver was scheduled.
+  /// @returns kMaxTick when no serial driver was scheduled.
   virtual simdojo::Tick suspend_scheduled_work() = 0;
 
   /// @brief Thread-safe scheduling for debugger resume from an ioctl thread.
@@ -2910,7 +2910,7 @@ public:
 
   simdojo::Tick suspend_scheduled_work() override {
     const simdojo::Tick tick = scheduled_tick_;
-    scheduled_tick_ = simdojo::TICK_MAX;
+    scheduled_tick_ = simdojo::kMaxTick;
     ++driver_generation_;
     executing_ = false;
     return tick;
@@ -2944,7 +2944,7 @@ private:
                                if (!message || message->payload() != driver_generation_) {
                                  return;
                                }
-                               scheduled_tick_ = simdojo::TICK_MAX;
+                               scheduled_tick_ = simdojo::kMaxTick;
                                if (execute_quantum()) {
                                  schedule_next_tick(now +
                                                     std::max<uint64_t>(1, last_quantum_delay_));
@@ -2961,7 +2961,7 @@ private:
                                  }
                                }};
   uint64_t last_quantum_delay_ = 0;
-  simdojo::Tick scheduled_tick_ = simdojo::TICK_MAX;
+  simdojo::Tick scheduled_tick_ = simdojo::kMaxTick;
   uintptr_t driver_generation_ = 0;
   bool executing_ = false;
 };

@@ -629,7 +629,7 @@ void PeerMemoryFabric::send_next(const Route &route, PeerMemoryMessage &message)
   next_message->position = static_cast<size_t>(next);
   // A received packet carries the preceding link's send tick. Every new hop
   // must be stamped at the current owner tick so clocked latency accumulates.
-  next_message->set_timestamp(simdojo::TICK_MAX);
+  next_message->set_timestamp(simdojo::kMaxTick);
   out->send(std::move(next_message));
 }
 

@@ -8,6 +8,7 @@
 #include "simdojo/components/pipe_latch.h"
 #include "simdojo/sim/clock_domain.h"
 #include "simdojo/sim/clocked.h"
+#include "simdojo/sim/sim_types.h"
 #include "simdojo/sim/simulation.h"
 
 #include <gtest/gtest.h>
@@ -146,10 +147,12 @@ public:
 
   bool advance(Tick now) override {
     ticks.push_back(now);
+    cycles.push_back(clock_cycle());
     return --remaining_ > 0;
   }
 
   std::vector<Tick> ticks; ///< The tick of each edge it saw.
+  std::vector<uint64_t> cycles;
 
 private:
   int edges_;     ///< Edges to clock in each engine generation.
@@ -189,7 +192,7 @@ TEST(ClockDomainTest, EdgesAreExact) {
   EXPECT_EQ(domain.edge(2), 666u);
   EXPECT_EQ(domain.edge(3), 1000u);
   EXPECT_EQ(domain.edge(3'000'000'000), TICKS_PER_SECOND);
-  EXPECT_EQ(domain.edge(UINT64_MAX), TICK_MAX) << "saturates";
+  EXPECT_EQ(domain.edge(kMaxCycle), kMaxTick) << "saturates";
 
   for (const uint64_t edge_index : {1ULL, 2ULL, 3ULL, 1'000'003ULL, 3'000'000'000ULL}) {
     const Tick at = domain.edge(edge_index);
@@ -219,7 +222,7 @@ TEST(ClockDomainTest, WholeTickPeriodKeepsItsEdges) {
     EXPECT_EQ(domain.edge(edge_index), 7 + edge_index * domain.period());
   }
   EXPECT_EQ(domain.edge(1), 1007u);
-  EXPECT_EQ(domain.edge(UINT64_MAX), TICK_MAX) << "saturates";
+  EXPECT_EQ(domain.edge(kMaxCycle), kMaxTick) << "saturates";
   EXPECT_EQ(domain.next_edge(2007), 2007u);
   EXPECT_EQ(domain.next_edge(2008), 3007u);
 }
@@ -251,9 +254,9 @@ TEST(ClockedTest, ClocksOnExactEdgesAndNumbersThem) {
   EXPECT_FALSE(resumed->running());
 }
 
-TEST(ClockedTest, ClockResumedAtTickMaxStaysThere) {
-  // At TICKS_PER_SECOND every tick is an edge, so the edge at TICK_MAX is the
-  // last edge index. The clock stays on it rather than wrapping to edge 0.
+TEST(ClockedTest, ClockResumedAtTickMaxFiresOnceAndStops) {
+  // At TICKS_PER_SECOND every tick is an edge, so the edge at kMaxTick is the
+  // last edge index. Processing that edge must stop the clock.
   util::StringDiagnostic diagnostic;
   auto maybe_domain = ClockDomain::create("clk", TICKS_PER_SECOND, 0, diagnostic.emitter());
   ASSERT_TRUE(maybe_domain.succeeded()) << diagnostic.message();
@@ -264,11 +267,12 @@ TEST(ClockedTest, ClockResumedAtTickMaxStaysThere) {
       static_cast<EdgeRecorder *>(root->add_child(std::make_unique<EdgeRecorder>(domain, 2)));
   engine.topology().set_root(std::move(root));
   ASSERT_TRUE(engine.create(diagnostic.emitter()).succeeded()) << diagnostic.message();
-  recorder->resume_clock(TICK_MAX);
-  EXPECT_EQ(recorder->clock_cycle(), UINT64_MAX);
+  recorder->resume_clock(kMaxTick);
+  EXPECT_EQ(recorder->clock_cycle(), kMaxCycle);
   EXPECT_EQ(engine.run().reason, ExitReason::COMPLETED);
-  EXPECT_EQ(recorder->ticks, (std::vector<Tick>{TICK_MAX, TICK_MAX}));
-  EXPECT_EQ(recorder->cycles, (std::vector<uint64_t>{UINT64_MAX, UINT64_MAX}));
+  EXPECT_EQ(recorder->ticks, (std::vector<Tick>{kMaxTick}));
+  EXPECT_EQ(recorder->cycles, (std::vector<uint64_t>{kMaxCycle}));
+  EXPECT_FALSE(recorder->running());
 }
 
 TEST(ClockedTest, ResumedClockRestartsInANewEngineGeneration) {
@@ -292,6 +296,97 @@ TEST(ClockedTest, ResumedClockRestartsInANewEngineGeneration) {
   clocked->resume_clock(0);
   EXPECT_EQ(engine.run().reason, ExitReason::COMPLETED);
   EXPECT_EQ(clocked->ticks.size(), 2u);
+  EXPECT_EQ(clocked->cycles, (std::vector<uint64_t>{1, 2}));
+}
+
+TEST(ClockDomainTest, FractionalEdgesAndTheirInverseAgreeEvenAfterALongRun) {
+  constexpr uint64_t frequency = 3'000'000'000;
+  auto domain = ClockDomain::create("clk", frequency, 7);
+  ASSERT_TRUE(domain.succeeded());
+  const auto &clock = domain.value();
+  EXPECT_EQ(clock.period(), 333u);
+  EXPECT_EQ(clock.edge(1), 340u);
+  EXPECT_EQ(clock.edge(2), 673u);
+  EXPECT_EQ(clock.edge(3), 1007u);
+  EXPECT_EQ(clock.edge(frequency), TICKS_PER_SECOND + 7);
+  EXPECT_EQ(clock.cycle_at_or_after(0), 0u);
+  EXPECT_EQ(clock.cycle_at_or_after(7), 0u);
+  EXPECT_EQ(clock.cycle_at_or_after(8), 1u);
+  EXPECT_EQ(clock.cycle_at_or_after(TICKS_PER_SECOND + 7), frequency);
+  EXPECT_EQ(clock.cycle_at_or_after(TICKS_PER_SECOND + 8), frequency + 1);
+  const uint64_t last = clock.cycle_at_or_after(kMaxTick);
+  EXPECT_LT(clock.edge(last - 1), kMaxTick);
+  EXPECT_EQ(clock.edge(last), kMaxTick);
+  EXPECT_EQ(clock.edge(kMaxCycle), kMaxTick);
+}
+
+TEST(ClockDomainTest, WholeTickEdgesSaturateAndDerivedPhaseCannotWrap) {
+  auto domain = ClockDomain::create("clk", TICKS_PER_SECOND / 2, kMaxTick - 1);
+  ASSERT_TRUE(domain.succeeded());
+  const auto &clock = domain.value();
+  EXPECT_EQ(clock.edge(0), kMaxTick - 1);
+  EXPECT_EQ(clock.edge(1), kMaxTick);
+  EXPECT_EQ(clock.cycle_at_or_after(kMaxTick), 1u);
+  EXPECT_EQ(clock.edge(kMaxCycle), kMaxTick);
+  EXPECT_TRUE(clock.derive("child", 1, 2).failed());
+}
+
+TEST(ClockedTest, FractionalPeriodKeepsPhaseOnResumeAndConsecutiveEdges) {
+  auto domain = ClockDomain::create("clk", 3'000'000'000, 7);
+  ASSERT_TRUE(domain.succeeded());
+  SimulationEngine engine({.num_threads = 1});
+  auto root = std::make_unique<CompositeComponent>("root");
+  auto *clocked = static_cast<ResumeOnlyClocked *>(
+      root->add_child(std::make_unique<ResumeOnlyClocked>(domain.value(), 4)));
+  engine.topology().set_root(std::move(root));
+  ASSERT_TRUE(engine.create().succeeded());
+  clocked->resume_clock(1007);
+  clocked->resume_clock(1008);
+  EXPECT_EQ(clocked->clock_cycle(), 3u);
+  EXPECT_EQ(engine.run().reason, ExitReason::COMPLETED);
+  EXPECT_EQ(clocked->ticks, (std::vector<Tick>{1007, 1340, 1673, 2007}));
+  EXPECT_EQ(clocked->cycles, (std::vector<uint64_t>{3, 4, 5, 6}));
+  EXPECT_FALSE(clocked->running());
+  EXPECT_EQ(clocked->clock_cycle(), 6u);
+}
+
+TEST(ClockedTest, StartupPreservesAnEdgeAlreadyScheduledByTheParent) {
+  class RecordingClock : public Clocked<Component> {
+  public:
+    using Clocked::Clocked;
+    bool advance(Tick now) override {
+      ticks.push_back(now);
+      return false;
+    }
+    std::vector<Tick> ticks;
+  };
+  auto domain = ClockDomain::create("clk", 3'000'000'000, 7);
+  ASSERT_TRUE(domain.succeeded());
+  SimulationEngine engine({.num_threads = 1});
+  auto root = std::make_unique<CompositeComponent>("root");
+  auto *clocked = static_cast<RecordingClock *>(
+      root->add_child(std::make_unique<RecordingClock>("child", domain.value())));
+  engine.topology().set_root(std::move(root));
+  ASSERT_TRUE(engine.create().succeeded());
+  clocked->resume_clock(1008);
+  EXPECT_EQ(engine.run().reason, ExitReason::COMPLETED);
+  EXPECT_EQ(clocked->ticks, (std::vector<Tick>{1340}));
+  EXPECT_EQ(clocked->clock_cycle(), 4u);
+}
+
+TEST(ClockedTest, TheLastRepresentableEdgeDoesNotRepeat) {
+  auto domain = ClockDomain::create("clk", TICKS_PER_SECOND);
+  ASSERT_TRUE(domain.succeeded());
+  SimulationEngine engine({.num_threads = 1});
+  auto root = std::make_unique<CompositeComponent>("root");
+  auto *clocked = static_cast<ResumeOnlyClocked *>(
+      root->add_child(std::make_unique<ResumeOnlyClocked>(domain.value(), 3)));
+  engine.topology().set_root(std::move(root));
+  ASSERT_TRUE(engine.create().succeeded());
+  clocked->resume_clock(kMaxTick - 1);
+  EXPECT_EQ(engine.run().reason, ExitReason::COMPLETED);
+  EXPECT_EQ(clocked->ticks, (std::vector<Tick>{kMaxTick - 1, kMaxTick}));
+  EXPECT_EQ(clocked->clock_cycle(), kMaxCycle);
 }
 
 TEST(PipeLatchTest, ClockedPipelineMovesOneStagePerCycleInEitherOrder) {

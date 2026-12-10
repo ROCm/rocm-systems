@@ -98,7 +98,7 @@ CommandProcessor::CommandProcessor(std::string name, simdojo::ExecMode exec_mode
       return;
     }
     stall_recheck_pending_ = false;
-    stall_recheck_tick_ = simdojo::TICK_MAX;
+    stall_recheck_tick_ = simdojo::kMaxTick;
     handle_doorbell(ts);
   });
   dispatch_continuation_event_.set_handler([this](simdojo::Tick ts, simdojo::Message *message) {
@@ -106,7 +106,7 @@ CommandProcessor::CommandProcessor(std::string name, simdojo::ExecMode exec_mode
       return;
     }
     dispatch_continuation_pending_ = false;
-    dispatch_continuation_tick_ = simdojo::TICK_MAX;
+    dispatch_continuation_tick_ = simdojo::kMaxTick;
     handle_doorbell_sync(ts);
   });
 }
@@ -606,7 +606,7 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
       const simdojo::Tick serial_due = cu->suspend_scheduled_work();
       cu->set_dispatch_driver(true, doorbell_event_);
       if (cu->has_runnable_wfs()) {
-        simdojo::Tick tick = serial_due == simdojo::TICK_MAX ? now + 1 : serial_due;
+        simdojo::Tick tick = serial_due == simdojo::kMaxTick ? now + 1 : serial_due;
         if (tick < now) {
           tick = now + 1;
         }
@@ -614,7 +614,7 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
       }
     }
     const simdojo::Tick next = next_pooled_due_tick();
-    if (next != simdojo::TICK_MAX) {
+    if (next != simdojo::kMaxTick) {
       arm_dispatch_continuation(next);
     }
     return;
@@ -653,7 +653,7 @@ void CommandProcessor::arm_dispatch_continuation(simdojo::Tick tick) {
 
 void CommandProcessor::cancel_dispatch_continuation() {
   dispatch_continuation_pending_ = false;
-  dispatch_continuation_tick_ = simdojo::TICK_MAX;
+  dispatch_continuation_tick_ = simdojo::kMaxTick;
   ++dispatch_continuation_generation_;
 }
 
@@ -1139,7 +1139,7 @@ void CommandProcessor::shutdown() {
   }
   retry_event_pending_.store(false, std::memory_order_release);
   stall_recheck_pending_ = false;
-  stall_recheck_tick_ = simdojo::TICK_MAX;
+  stall_recheck_tick_ = simdojo::kMaxTick;
   ++stall_recheck_generation_;
   if (is_primary_ && engine()) {
     engine()->primary_release();
@@ -3510,7 +3510,7 @@ void CommandProcessor::prune_pooled_due_ticks() {
 
 simdojo::Tick CommandProcessor::next_pooled_due_tick() {
   prune_pooled_due_ticks();
-  simdojo::Tick next = simdojo::TICK_MAX;
+  simdojo::Tick next = simdojo::kMaxTick;
   for (const auto &[_, tick] : pooled_due_ticks_) {
     next = std::min(next, tick);
   }
@@ -5208,7 +5208,7 @@ void CommandProcessor::arm_grid_wait_recheck() {
   // The XCD that retires the grid does call wake_all_xcds(), but that wake
   // travels the engine's cross-thread async queue, which neither contributes to
   // LBTS nor counts as outstanding work when the engine tests for termination.
-  // With one partition per XCD, every partition can publish TICK_MAX in the same
+  // With one partition per XCD, every partition can publish kMaxTick in the same
   // epoch the wake is deposited, and the run ends on that before the next epoch
   // drains it -- so the XCD holding the completion signal never re-drains and
   // never writes it. Keeping a re-check on this CP's own event queue holds its
@@ -5840,7 +5840,7 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
 
   if (dispatch_threads_ > 1) {
     const simdojo::Tick next = next_pooled_due_tick();
-    if (next != simdojo::TICK_MAX) {
+    if (next != simdojo::kMaxTick) {
       arm_dispatch_continuation(next);
     } else {
       cancel_dispatch_continuation();
