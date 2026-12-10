@@ -157,7 +157,7 @@ Output for the ``vcopy`` sample on gfx950:
 
 .. code-block:: text
 
-   3. Memory Chart (Normalization: per_kernel)
+   3. Memory Chart
                                                                                                                                              ╭────────────────────╮
                                                                                                                                              │ xGMI (to Peer GPU) │
                                                                                                                                              ╰────────────────────╯

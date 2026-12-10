@@ -8,15 +8,15 @@ l2.atomic_bw:
     The number of bytes per second looked up in the L2 cache for atomic requests.
 l2.bypass_req:
   name: L2 Bypass Requests
-  formula: SUM(TCC_BYPASS_REQ_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(TCC_BYPASS_REQ_sum)
+  unit: Requests
   description: >-
     Number of L2 cache bypass requests measured at the tag block. These requests skip
     normal cache lookup and go directly to memory, typically for uncacheable or
     write-combined memory accesses.
 l2.chan_fabric_rd_stall_hbm:
   name: L2-Fabric Read Stall (HBM) per Channel
-  formula: SUM(TO_INT(TCC_EA0_RDREQ_DRAM_CREDIT_STALL[::_1])) / SUM($denom)
+  formula: AVG(TO_INT(TCC_EA0_RDREQ_DRAM_CREDIT_STALL[::_1]))
   unit: ''
   description: >-
     The number of cycles the L2 channel could not send read requests to Infinity
@@ -24,7 +24,7 @@ l2.chan_fabric_rd_stall_hbm:
     read request is waiting.
 l2.chan_fabric_rd_stall_infinity_fabric:
   name: L2-Fabric Read Stall (Infinity Fabric) per Channel
-  formula: SUM(TO_INT(TCC_EA0_RDREQ_GMI_CREDIT_STALL[::_1])) / SUM($denom)
+  formula: AVG(TO_INT(TCC_EA0_RDREQ_GMI_CREDIT_STALL[::_1]))
   unit: ''
   description: >-
     The number of cycles the L2 channel could not send read requests to Infinity
@@ -32,7 +32,7 @@ l2.chan_fabric_rd_stall_infinity_fabric:
     these cycles even when no read request is waiting.
 l2.chan_fabric_rd_stall_pcie:
   name: L2-Fabric Read Stall (PCIe) per Channel
-  formula: SUM(TO_INT(TCC_EA0_RDREQ_IO_CREDIT_STALL[::_1])) / SUM($denom)
+  formula: AVG(TO_INT(TCC_EA0_RDREQ_IO_CREDIT_STALL[::_1]))
   unit: ''
   description: >-
     The number of cycles the L2 channel could not send read requests to Infinity
@@ -40,14 +40,14 @@ l2.chan_fabric_rd_stall_pcie:
     read request is waiting.
 l2.chan_fabric_wr_stall_hbm:
   name: L2-Fabric Write Stall (HBM) per Channel
-  formula: SUM(TO_INT(TCC_EA0_WRREQ_DRAM_CREDIT_STALL[::_1])) / SUM($denom)
+  formula: AVG(TO_INT(TCC_EA0_WRREQ_DRAM_CREDIT_STALL[::_1]))
   unit: ''
   description: >-
     The number of cycles a write or atomic request from the L2 channel to Infinity
     Fabric stalled because the channel was out of HBM credits.
 l2.chan_fabric_wr_stall_infinity_fabric:
   name: L2-Fabric Write Stall (Infinity Fabric) per Channel
-  formula: SUM(TO_INT(TCC_EA0_WRREQ_GMI_CREDIT_STALL[::_1])) / SUM($denom)
+  formula: AVG(TO_INT(TCC_EA0_WRREQ_GMI_CREDIT_STALL[::_1]))
   unit: ''
   description: >-
     The number of cycles a write or atomic request from the L2 channel to Infinity
@@ -55,15 +55,15 @@ l2.chan_fabric_wr_stall_infinity_fabric:
     CPUs.
 l2.chan_fabric_wr_stall_pcie:
   name: L2-Fabric Write Stall (PCIe) per Channel
-  formula: SUM(TO_INT(TCC_EA0_WRREQ_IO_CREDIT_STALL[::_1])) / SUM($denom)
+  formula: AVG(TO_INT(TCC_EA0_WRREQ_IO_CREDIT_STALL[::_1]))
   unit: ''
   description: >-
     The number of cycles a write or atomic request from the L2 channel to Infinity
     Fabric stalled because the channel was out of PCIe credits.
 l2.input_buffer_req:
   name: L2 Input Buffer Requests
-  formula: SUM(TCC_IB_REQ_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(TCC_IB_REQ_sum)
+  unit: Requests
   description: >-
     Number of raw memory requests received through the L2 cache Input Buffer (IB) from
     compute units and other hardware clients. This counts all incoming requests before
@@ -77,8 +77,8 @@ l2.input_buffer_stall_rate:
     is backpressuring L1 (GL1/GL2 potential bottleneck).
 l2.input_buffer_stalled_on_l2:
   name: L2 Input Buffer Stalled on L2
-  formula: SUM(TCC_IB_STALL_sum) / SUM($denom)
-  unit: (Cycles + $normUnit)
+  formula: AVG(TCC_IB_STALL_sum)
+  unit: Cycles
   description: ''
 l2.lat_fifo_full_rate:
   name: L2 Latency FIFO Full Rate
@@ -96,13 +96,13 @@ l2.rd_bw:
     The number of bytes per second looked up in the L2 cache for read requests.
 l2.stalled_on_lat_fifo:
   name: L2 Stalled on Latency FIFO
-  formula: SUM(TCC_LATENCY_FIFO_FULL_sum) / SUM($denom)
-  unit: (Cycles + $normUnit)
+  formula: AVG(TCC_LATENCY_FIFO_FULL_sum)
+  unit: Cycles
   description: ''
 l2.stalled_on_wr_data_fifo:
   name: L2 Stalled on Write Data FIFO
-  formula: SUM(TCC_SRC_FIFO_FULL_sum) / SUM($denom)
-  unit: (Cycles + $normUnit)
+  formula: AVG(TCC_SRC_FIFO_FULL_sum)
+  unit: Cycles
   description: ''
 l2.wr_bw:
   name: L2 Write Bandwidth

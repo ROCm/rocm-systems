@@ -9,7 +9,6 @@ edited by hand, and a sync keeps it. The docs file
 (docs/data/metrics/<arch>_metrics.yaml) gets only rst and unit.
 """
 
-import re
 from pathlib import Path
 from typing import Any, Dict, Tuple
 
@@ -24,8 +23,6 @@ from rocprof_compute_soc.metric_views.loader import load_views, metric_details
 
 STAGING_DIR = Path(__file__).resolve().parent / "metric_descriptions"
 DOCS_DIR = Path(__file__).resolve().parents[2] / "docs" / "data" / "metrics"
-# A unit such as "(Requests + $normUnit)" reads "Requests per Normalization Unit".
-NORM_UNIT = re.compile(r"\((.+) \+ \$normUnit\)")
 # Writes the description files with their quotes and without wrapping long lines.
 ROUND_TRIP_YAML = YAML(typ="rt")
 ROUND_TRIP_YAML.preserve_quotes = True
@@ -310,7 +307,7 @@ def describe_metrics(
         if previous and previous["rst"] != previous["plain"]:
             entry["rst"] = previous["rst"]
         if unit:
-            entry["unit"] = NORM_UNIT.sub(r"\1 per Normalization Unit", unit)
+            entry["unit"] = unit
         metrics[name] = entry
     return descriptions
 

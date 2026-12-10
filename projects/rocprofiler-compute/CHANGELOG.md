@@ -57,11 +57,16 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Removed Wave Issue Wait on gfx115x, and LDS Bank Conflicts per Access and three latency metrics on gfx1250. Only the old System Speed-of-Light block showed them.
 
+* Removed the analyze option `--normal-unit` (`-n`). Analyze aggregates metrics over dispatches, which was the default. A metric that is normalized, for example per cycle, says so in its formula and description.
+  * Units, table titles and the Memory Chart heading no longer name a normalization unit.
+
 ### Optimized
 
 * Some profiles need fewer application replay passes on gfx908, gfx90a, gfx942, gfx950 and gfx1250.
 
 ### Resolved issues
+
+* Fixed a `num_xcd` warning in analyze with `--output-format csv` or `db` on gfx115x and gfx120x, which have no XCDs.
 
 * Fixed vL1D cache bandwidth on gfx942 and gfx950, which showed twice the actual
   value.

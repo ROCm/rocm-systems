@@ -22,6 +22,7 @@ from rocprof_compute_soc.metric_library.loader import (
     default_metric_library_dir,
 )
 from rocprof_compute_soc.metric_views.loader import (
+    BUILT_IN_VIEWS,
     iter_view_metrics,
     load_views,
 )
@@ -451,9 +452,12 @@ def test_detect_counters_reads_only_metric_expressions(
 @pytest.mark.parametrize("gpu_arch", CONFIG_ARCHS)
 def test_panel_counters_add_up_to_full_profile(gpu_arch: str) -> None:
     """On the shipped views, the counters of each panel (-b <panel>) add up to
-    the default profile, and with panel 30 to --membw-analysis."""
+    the default profile, and with panel 30 to --membw-analysis. Top Stats and
+    System Info show no metrics, so they are left out."""
     counters_by_file: dict[str, set[str]] = {}
     for panel_id in load_views(gpu_arch):
+        if panel_id in BUILT_IN_VIEWS:
+            continue
         soc = offline_soc(gpu_arch, [str(panel_id // 100)], membw_analysis=True)
         counters_by_file[f"{panel_id:04d}"], _ = soc.detect_counters()
     membw_file = str(MEMBW_ANALYSIS_PANEL_ID)

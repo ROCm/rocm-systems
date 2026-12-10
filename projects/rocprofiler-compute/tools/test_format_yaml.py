@@ -150,7 +150,7 @@ class TestRealWorldEquations:
 
     def test_channel_templates_left_as_written(self):
         """A per-channel template such as TCC_ATOMIC[::_1] stays as written."""
-        equation = "SUM(TO_INT(TCC_ATOMIC[::_1])) / SUM($denom)"
+        equation = "AVG(TO_INT(TCC_ATOMIC[::_1]))"
         assert normalize_equation(equation) == equation
 
 

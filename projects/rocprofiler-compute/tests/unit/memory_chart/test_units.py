@@ -20,8 +20,8 @@ from rocprof_compute_soc.metric_views.loader import MetricIdMap
         ("Bytes per Workgroup", 32768, "32768 B"),
         ("Cycles", 68.24, "68.2 cycles"),
         ("Registers", 63.7, "64"),
-        ("(Requests + $normUnit)", 119, "119 req"),
-        ("(Instructions + $normUnit)", 12345, "1.23e+04 instr"),
+        ("Requests", 119, "119 req"),
+        ("Instructions", 12345, "1.23e+04 instr"),
         (None, 3, "3.0"),
     ],
 )
@@ -29,7 +29,7 @@ def test_value_is_formatted_by_its_unit(unit, value, expected):
     assert format_value(value, display_unit(unit) or PLAIN) == expected
 
 
-@pytest.mark.parametrize("unit", ["Percent", "(Requests + $normUnit)"])
+@pytest.mark.parametrize("unit", ["Percent", "Requests"])
 @pytest.mark.parametrize("value", [None, float("nan"), "N/A"])
 def test_missing_value_shows_na(unit, value):
     assert format_value(value, display_unit(unit)) == "N/A"
@@ -39,8 +39,8 @@ def test_missing_value_shows_na(unit, value):
     ("unit", "has_rule"),
     [
         ("Percent", True),
-        ("(Requests + $normUnit)", True),
-        ("(Wavefronts + $normUnit)", False),
+        ("Requests", True),
+        ("Wavefronts", False),
         ("Furlongs", False),
         (None, False),
     ],

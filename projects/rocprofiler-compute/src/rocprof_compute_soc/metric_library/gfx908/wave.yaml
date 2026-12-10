@@ -1,7 +1,7 @@
 wave.active_cycles:
   name: Wavefront Active Cycles
-  formula: 4 * SUM(SQ_ACTIVE_INST_ANY) / SUM($denom)
-  unit: (Cycles + $normUnit)
+  formula: 4 * AVG(SQ_ACTIVE_INST_ANY)
+  unit: Cycles
   description: >-
     The number of cycles wavefronts in the kernel dispatch were actively executing
     instructions, counted per wavefront, so it can include cycles another wavefront was
@@ -9,22 +9,22 @@ wave.active_cycles:
     limiter.
 wave.cycles:
   name: Wavefront Cycles
-  formula: 4 * SUM(SQ_WAVE_CYCLES) / SUM($denom)
-  unit: (Cycles + $normUnit)
+  formula: 4 * AVG(SQ_WAVE_CYCLES)
+  unit: Cycles
   description: >-
     The number of cycles a wavefront in the kernel dispatch spent resident on a compute
     unit. This is averaged over all wavefronts in a kernel dispatch.
 wave.dep_wait_cycles:
   name: Wavefront Dependency Wait Cycles
-  formula: 4 * SUM(SQ_WAIT_ANY) / SUM($denom)
-  unit: (Cycles + $normUnit)
+  formula: 4 * AVG(SQ_WAIT_ANY)
+  unit: Cycles
   description: >-
     The number of cycles a wavefront in the kernel dispatch spent resident on a compute
     unit. This is averaged over all wavefronts in a kernel dispatch.
 wave.issue_wait_cycles:
   name: Wavefront Issue Wait Cycles
-  formula: 4 * SUM(SQ_WAIT_INST_ANY) / SUM($denom)
-  unit: (Cycles + $normUnit)
+  formula: 4 * AVG(SQ_WAIT_INST_ANY)
+  unit: Cycles
   description: >-
     The number of cycles wavefronts in the kernel dispatch could not issue an
     instruction for any reason, for example execution pipe back-pressure or arbitration

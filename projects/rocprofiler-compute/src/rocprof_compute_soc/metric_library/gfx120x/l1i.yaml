@@ -5,6 +5,6 @@ l1i.hits_per_req:
   description: Percentage of instruction cache requests that hit.
 l1i.req:
   name: L1I Requests
-  formula: SUM(SQC_ICACHE_REQ_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(SQC_ICACHE_REQ_sum)
+  unit: Requests
   description: Instruction cache requests from the Sequencer.

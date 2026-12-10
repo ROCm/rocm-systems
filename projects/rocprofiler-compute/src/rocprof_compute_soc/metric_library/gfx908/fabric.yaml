@@ -1,7 +1,7 @@
 fabric.atomic:
   name: L2-Fabric Atomic Requests
-  formula: SUM(TCC_EA_ATOMIC_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(TCC_EA_ATOMIC_sum)
+  unit: Requests
   description: >-
     The total number of L2 requests to Infinity Fabric to atomically update 32B or 64B
     of data in any memory location. On MI2XX, Infinity Fabric treats only requests to
@@ -33,8 +33,8 @@ fabric.hbm_peak_bw:
     the HBM channel width multiplied by the HBM clock frequency.
 fabric.hbm_rd:
   name: HBM Read
-  formula: SUM(TCC_EA_RDREQ_DRAM_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(TCC_EA_RDREQ_DRAM_sum)
+  unit: Requests
   description: >-
     The total number of L2 requests to Infinity Fabric to read 32B or 64B of data from
     the accelerator's local HBM.
@@ -48,8 +48,8 @@ fabric.hbm_rd_traffic:
     share of the L2-Fabric read bandwidth directed to the local HBM.
 fabric.hbm_wr_atomic:
   name: HBM Write and Atomic
-  formula: SUM(TCC_EA_WRREQ_DRAM_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(TCC_EA_WRREQ_DRAM_sum)
+  unit: Requests
   description: >-
     The total number of L2 requests to Infinity Fabric to write or atomically update 32B
     or 64B of data in the accelerator's local HBM.
@@ -64,15 +64,15 @@ fabric.hbm_wr_atomic_traffic:
     uncached memory as atomic.
 fabric.rd_32b:
   name: L2-Fabric Read Requests (32B)
-  formula: SUM(TCC_EA_RDREQ_32B_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(TCC_EA_RDREQ_32B_sum)
+  unit: Requests
   description: >-
     The total number of L2 requests to Infinity Fabric to read 32B of data from any
     memory location.
 fabric.rd_64b:
   name: L2-Fabric Read Requests (64B)
-  formula: SUM(TCC_EA_RDREQ_sum - TCC_EA_RDREQ_32B_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(TCC_EA_RDREQ_sum - TCC_EA_RDREQ_32B_sum)
+  unit: Requests
   description: >-
     The total number of L2 requests to Infinity Fabric to read 64B of data from any
     memory location.
@@ -85,8 +85,8 @@ fabric.rd_bw:
   peak: $hbmBandwidth
 fabric.rd_bw_norm:
   name: L2-Fabric Read Bytes
-  formula: SUM(TCC_EA_RDREQ_32B_sum * 32 + (TCC_EA_RDREQ_sum - TCC_EA_RDREQ_32B_sum) * 64) / SUM($denom)
-  unit: (Bytes + $normUnit)
+  formula: AVG(TCC_EA_RDREQ_32B_sum * 32 + (TCC_EA_RDREQ_sum - TCC_EA_RDREQ_32B_sum) * 64)
+  unit: Bytes
   description: The total number of bytes read by the L2 cache from Infinity Fabric.
 fabric.rd_lat:
   name: L2-Fabric Read Latency
@@ -97,16 +97,16 @@ fabric.rd_lat:
     data was returned to the L2.
 fabric.rd_uncached:
   name: L2-Fabric Read Requests (Uncached)
-  formula: SUM(TCC_EA_RD_UNCACHED_32B_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(TCC_EA_RD_UNCACHED_32B_sum)
+  unit: Requests
   description: >-
     The total number of L2 requests to Infinity Fabric to read uncached data from any
     memory location. 64B requests for uncached data are counted as two 32B uncached data
     requests.
 fabric.remote_rd:
   name: L2-Fabric Remote Read Requests
-  formula: SUM(TCC_EA_RDREQ_sum - TCC_EA_RDREQ_DRAM_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(TCC_EA_RDREQ_sum - TCC_EA_RDREQ_DRAM_sum)
+  unit: Requests
   description: >-
     The total number of L2 requests to Infinity Fabric to read 32B or 64B of data from
     any source other than the accelerator's local HBM.
@@ -121,8 +121,8 @@ fabric.remote_rd_traffic:
     directed to remote memory.
 fabric.remote_wr_atomic:
   name: L2-Fabric Remote Write and Atomic Requests
-  formula: SUM(TCC_EA_WRREQ_sum - TCC_EA_WRREQ_DRAM_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(TCC_EA_WRREQ_sum - TCC_EA_WRREQ_DRAM_sum)
+  unit: Requests
   description: >-
     The total number of L2 requests to Infinity Fabric to write or atomically update 32B
     or 64B of data in any memory location other than the accelerator's local HBM.
@@ -150,15 +150,15 @@ fabric.uncached_wr_atomic_traffic:
     requests, so this metric can reach 200% of the write and atomic requests.
 fabric.wr_atomic_32b:
   name: L2-Fabric Write and Atomic Requests (32B)
-  formula: AVG((TCC_EA_WRREQ_sum - TCC_EA_WRREQ_64B_sum) / $denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(TCC_EA_WRREQ_sum - TCC_EA_WRREQ_64B_sum)
+  unit: Requests
   description: >-
     The total number of L2 requests to Infinity Fabric to write or atomically update 32B
     of data to any memory location.
 fabric.wr_atomic_64b:
   name: L2-Fabric Write and Atomic Requests (64B)
-  formula: SUM(TCC_EA_WRREQ_64B_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(TCC_EA_WRREQ_64B_sum)
+  unit: Requests
   description: >-
     The total number of L2 requests to Infinity Fabric to write or atomically update 64B
     of data in any memory location.
@@ -174,16 +174,16 @@ fabric.wr_atomic_bw:
   peak: $hbmBandwidth
 fabric.wr_atomic_bw_norm:
   name: L2-Fabric Write and Atomic Bytes
-  formula: SUM(TCC_EA_WRREQ_64B_sum * 64 + (TCC_EA_WRREQ_sum - TCC_EA_WRREQ_64B_sum) * 32) / SUM($denom)
-  unit: (Bytes + $normUnit)
+  formula: AVG(TCC_EA_WRREQ_64B_sum * 64 + (TCC_EA_WRREQ_sum - TCC_EA_WRREQ_64B_sum) * 32)
+  unit: Bytes
   description: >-
     The total number of bytes written by the L2 over Infinity Fabric by write and atomic
     operations. On MI2XX, Infinity Fabric treats only requests to fine-grained or
     uncached memory as atomic.
 fabric.wr_atomic_uncached:
   name: L2-Fabric Write and Atomic Requests (Uncached)
-  formula: SUM(TCC_EA_WR_UNCACHED_32B_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(TCC_EA_WR_UNCACHED_32B_sum)
+  unit: Requests
   description: >-
     The total number of L2 requests to Infinity Fabric to write or atomically update 32B
     or 64B of uncached data.

@@ -35,13 +35,6 @@ class TestExtractCountersAndVariables:
         assert "numActiveCUs" in vars_
         assert "GRBM_GUI_ACTIVE_PER_XCD" in vars_
 
-    def test_gfx1250_requests_only_explicit_gui_active_sum(self):
-        hw, vars_ = extract_counters_and_variables("SQ_WAVES", GFX1250_COLLECTABLES)
-
-        assert "GRBM_GUI_ACTIVE_sum" in hw
-        assert "GRBM_GUI_ACTIVE" not in hw
-        assert "GRBM_GUI_ACTIVE_PER_XCD" in vars_
-
     def test_gfx1250_resolves_num_active_cus_to_gui_active_sum(self):
         hw, vars_ = extract_counters_and_variables(
             "$numActiveCUs", GFX1250_COLLECTABLES
@@ -51,15 +44,6 @@ class TestExtractCountersAndVariables:
         assert "GRBM_GUI_ACTIVE" not in hw
         assert "numActiveCUs" in vars_
         assert "GRBM_GUI_ACTIVE_PER_XCD" in vars_
-
-    def test_unreferenced_builtin_vars_are_not_returned(self):
-        # SUPPORTED_DENOM["per_cycle"] pulls in $GRBM_GUI_ACTIVE_PER_XCD
-        # unconditionally; unrelated built-in vars must not appear.
-        text = "SQ_WAVES"
-        _, vars_ = extract_counters_and_variables(text, MI200_COLLECTABLES)
-        assert "GRBM_COUNT_PER_XCD" not in vars_
-        assert "GRBM_SPI_BUSY_PER_XCD" not in vars_
-        assert "numActiveCUs" not in vars_
 
     def test_non_builtin_vars_dropped_from_variables_set(self):
         # $num_xcd is a sys var, not a built-in var; should not appear in vars_
@@ -79,19 +63,6 @@ class TestExtractCountersAndVariables:
             "ammolite__cu_per_gpu", MI200_COLLECTABLES
         )
         assert "cu_per_gpu" not in vars_
-
-    def test_excluding_supported_denom_omits_spill_counters(self):
-        text = (
-            "avg: 100 * SUM(GRBM_CP_BUSY_sum) / SUM(GRBM_GUI_ACTIVE_sum)\n"
-            "min: 100 * MIN(GRBM_CP_BUSY_sum / GRBM_GUI_ACTIVE_sum)\n"
-        )
-        with_denom, _ = extract_counters_and_variables(text, MI200_COLLECTABLES)
-        formula_only, _ = extract_counters_and_variables(
-            text, MI200_COLLECTABLES, include_supported_denom=False
-        )
-        assert formula_only == {"GRBM_CP_BUSY_sum", "GRBM_GUI_ACTIVE_sum"}
-        assert "SQ_WAVES" in with_denom
-        assert "SQ_WAVES" not in formula_only
 
 
 # =============================================================================
