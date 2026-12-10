@@ -185,8 +185,8 @@ rocprofiler_add_integration_execute_test(
         "Attachment test observed ROCPROFILER_TEST_FORWARDING=preserved"
     FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}")
 
-# The test needs two hard links to the same DSO. Stage a test-owned inode
-# under its SONAME so the dynamic loader and the test use the same file.
+# The test needs two hard links to the same DSO. Stage a test-owned inode under its SONAME
+# so the dynamic loader and the test use the same file.
 set(alias_fixture_dir "${CMAKE_CURRENT_BINARY_DIR}/register-library-fixture")
 set(alias_sdk rocprofiler-sdk::rocprofiler-sdk-shared-library)
 set(alias_fixture "${alias_fixture_dir}/$<TARGET_SONAME_FILE_NAME:${alias_sdk}>")
