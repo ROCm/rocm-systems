@@ -638,6 +638,19 @@ TERNARY16 = {
 
 INTEGER16_NAMES = UNARY16 | BINARY16 | TERNARY16 | BYTE_SHIFT_NAMES
 
+# VOP3-only CDNA 16-bit forms keep VDST[31:16]; promoted VOP2 forms and legacy
+# MAD clear it. MI210, MI300A and MI350X agree on every listed form.
+CDNA_VOP3_INTEGER16_PRESERVE_HIGH = {
+    'V_ADD_I16',
+    'V_SUB_I16',
+    'V_MIN3_I16',
+    'V_MIN3_U16',
+    'V_MAX3_I16',
+    'V_MAX3_U16',
+    'V_MED3_I16',
+    'V_MED3_U16',
+}
+
 
 def gen_integer16(ctx: ExecuteContext) -> str | None:
     arch = ctx.arch_name
@@ -726,10 +739,17 @@ def gen_integer16(ctx: ExecuteContext) -> str | None:
     inputs = ', '.join([src[0]] + ['&' + operand for operand in src[1:]])
     # Older word-valued half arithmetic clears the unused high half. Ordinary
     # true16 MAD preserves it; CDNA legacy MAD and other CDNA half results clear it.
-    zero_high = arch in ('cdna3', 'cdna4') or (
-        arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2')
-        and not gfx10_native
-        and (not is_vop3 or ctx.inst.name not in ('V_MAD_U16', 'V_MAD_I16'))
+    preserve_high = (
+        arch in ('cdna2', 'cdna3', 'cdna4')
+        and ctx.inst.name in CDNA_VOP3_INTEGER16_PRESERVE_HIGH
+    )
+    zero_high = not preserve_high and (
+        arch in ('cdna3', 'cdna4')
+        or (
+            arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2')
+            and not gfx10_native
+            and (not is_vop3 or ctx.inst.name not in ('V_MAD_U16', 'V_MAD_I16'))
+        )
     )
     shape = f'{count}, true' if zero_high else str(count)
     if full_sources:

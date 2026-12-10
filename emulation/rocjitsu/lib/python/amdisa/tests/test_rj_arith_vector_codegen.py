@@ -997,6 +997,33 @@ def test_native_half_metadata_keeps_cdna_word_valued_result(arch):
     assert 'execute_integer16<2, true>' in gen_integer16(ctx)
 
 
+@pytest.mark.parametrize('arch', ['cdna2', 'cdna3', 'cdna4'])
+def test_cdna_vop3_only_integer16_preserves_destination_high_half(arch):
+    from amdisa.codegen.execute.rj_arith_vector import gen_integer16
+
+    # MI210/MI300A/MI350X keep VDST[31:16] = 0xa5a5 for these VOP3-only forms.
+    for name, count in [
+        ('V_ADD_I16', 2),
+        ('V_SUB_I16', 2),
+        ('V_MIN3_I16', 3),
+        ('V_MIN3_U16', 3),
+        ('V_MAX3_I16', 3),
+        ('V_MAX3_U16', 3),
+        ('V_MED3_I16', 3),
+        ('V_MED3_U16', 3),
+    ]:
+        sources = ['a', 'b', 'c'][:count]
+        body = gen_integer16(context(arch, name, ['d'], sources, is_vop3=True))
+        assert f'execute_integer16<{count}>' in body, name
+    # Promoted VOP2 forms and legacy MAD still clear the high half.
+    body = gen_integer16(context(arch, 'V_ADD_U16', ['d'], ['a', 'b'], is_vop3=True))
+    assert 'execute_integer16<2, true>' in body
+    body = gen_integer16(
+        context(arch, 'V_MAD_LEGACY_U16', ['d'], ['a', 'b', 'c'], is_vop3=True)
+    )
+    assert 'execute_integer16<3, true>' in body
+
+
 @pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna2', 'rdna3_5'])
 def test_older_integer_dot_routes_preserve_modifiers(arch):
     from amdisa.codegen.execute.rj_arith_vector import gen_integer_dot
