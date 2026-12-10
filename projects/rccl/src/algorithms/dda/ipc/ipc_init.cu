@@ -225,10 +225,6 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   // Simple staging and CE copies stop below the staging banks (ddaIpcPayloadBytes).
   comm->ddaScratchBytes = nccl_dda_detail::ddaIpcPayloadBytes(bytes, banked);
   comm->ddaPeerPtrsDev = peerDev;
-  // The IPC path has one scratch for every protocol: DDA Broadcast LL reads it through this alias
-  // (not owned; freed with ddaScratch). There is no IPC LL128 tier.
-  comm->ddaRegionLL = {scratch, bytes, peerDev, comm->ddaPeerPtrsHost};
-  comm->ddaRegionLL128 = {};
   comm->ddaIpcBarrierState = barrierState;
   INFO(NCCL_INIT, "ncclDdaIpcCommInit: scratch %zu bytes, IpcGpuBarrier nBlocks=%d banked=%d, peer table on device",
        bytes, nBlocksMax, banked);
@@ -326,9 +322,6 @@ ncclResult_t ncclDdaIpcCommFini(ncclComm* comm) {
     delete comm->ddaIpcBarrierState;
     comm->ddaIpcBarrierState = nullptr;
   }
-  // The LL region aliases ddaScratch and its peer tables; drop it before those are freed.
-  comm->ddaRegionLL = {};
-  comm->ddaRegionLL128 = {};
   CUDACHECKIGNORE(cudaFree(comm->ddaPeerPtrsDev));
   comm->ddaPeerPtrsDev = nullptr;
   free(comm->ddaPeerPtrsHost);
