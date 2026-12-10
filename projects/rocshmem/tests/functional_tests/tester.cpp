@@ -460,12 +460,24 @@ std::vector<Tester*> Tester::create(TesterArguments args) {
       break;
     case HostAmoFAddTestType:
       test_name = "Host_Amo_FAdd";
-      if (BackendType::IPC_BACKEND == backend_type)
+      if (BackendType::IPC_BACKEND == backend_type ||
+          BackendType::GDA_BACKEND == backend_type)
         testers.push_back(new HostRmaTester(args));
       break;
     case HostAmoFCswapTestType:
       test_name = "Host_Amo_FCswap";
-      if (BackendType::IPC_BACKEND == backend_type)
+      if (BackendType::IPC_BACKEND == backend_type ||
+          BackendType::GDA_BACKEND == backend_type)
+        testers.push_back(new HostRmaTester(args));
+      break;
+    case HostPutmemSignalTestType:
+      test_name = "Host_Putmem_Signal";
+      if (BackendType::GDA_BACKEND == backend_type)
+        testers.push_back(new HostRmaTester(args));
+      break;
+    case HostPutmemSignalAddTestType:
+      test_name = "Host_Putmem_Signal_Add";
+      if (BackendType::GDA_BACKEND == backend_type)
         testers.push_back(new HostRmaTester(args));
       break;
     case HostCtxPutmemTestType:
@@ -1423,6 +1435,11 @@ bool Tester::peLaunchesKernel() {
     case TileReduceWGTestType:
     case QpPingPongTestType:
     case SdmaPingPongTestType:
+    // Host put-with-signal: PE 1 must run launchKernel too, to spin in
+    // signal_wait_until concurrently with PE 0's put_signal (genuine race, no
+    // barrier masking the arrival).
+    case HostPutmemSignalTestType:
+    case HostPutmemSignalAddTestType:
       is_launcher = true;
       break;
     case HostPutmemTestType:

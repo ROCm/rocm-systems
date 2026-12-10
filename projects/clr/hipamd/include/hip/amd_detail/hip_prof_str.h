@@ -519,7 +519,11 @@ enum hip_api_id_t {
   HIP_API_ID_hipGraphGetId = 497,
   HIP_API_ID_hipGraphNodeGetLocalId = 498,
   HIP_API_ID_hipGraphNodeGetToolsId = 499,
-  HIP_API_ID_LAST = 499,
+  HIP_API_ID_hipDeviceGetExecAffinitySupport = 500,
+  HIP_API_ID_hipArrayGetPlane = 501,
+  HIP_API_ID_hipArrayGetMemoryRequirements = 502,
+  HIP_API_ID_hipGraphNodeGetParams = 503,
+  HIP_API_ID_LAST = 503,
 
 
   HIP_API_ID_hipBindTexture = HIP_API_ID_NONE,
@@ -560,6 +564,8 @@ static inline const char* hip_api_name(const uint32_t id) {
     case HIP_API_ID_hipArrayDestroy: return "hipArrayDestroy";
     case HIP_API_ID_hipArrayGetDescriptor: return "hipArrayGetDescriptor";
     case HIP_API_ID_hipArrayGetInfo: return "hipArrayGetInfo";
+    case HIP_API_ID_hipArrayGetMemoryRequirements: return "hipArrayGetMemoryRequirements";
+    case HIP_API_ID_hipArrayGetPlane: return "hipArrayGetPlane";
     case HIP_API_ID_hipArrayGetSparseProperties: return "hipArrayGetSparseProperties";
     case HIP_API_ID_hipChooseDeviceR0000: return "hipChooseDeviceR0000";
     case HIP_API_ID_hipChooseDeviceR0600: return "hipChooseDeviceR0600";
@@ -598,6 +604,7 @@ static inline const char* hip_api_name(const uint32_t id) {
     case HIP_API_ID_hipDeviceGetCacheConfig: return "hipDeviceGetCacheConfig";
     case HIP_API_ID_hipDeviceGetDefaultMemPool: return "hipDeviceGetDefaultMemPool";
     case HIP_API_ID_hipDeviceGetDevResource: return "hipDeviceGetDevResource";
+    case HIP_API_ID_hipDeviceGetExecAffinitySupport: return "hipDeviceGetExecAffinitySupport";
     case HIP_API_ID_hipDeviceGetExecutionCtx: return "hipDeviceGetExecutionCtx";
     case HIP_API_ID_hipDeviceGetGraphMemAttribute: return "hipDeviceGetGraphMemAttribute";
     case HIP_API_ID_hipDeviceGetLimit: return "hipDeviceGetLimit";
@@ -776,6 +783,7 @@ static inline const char* hip_api_name(const uint32_t id) {
     case HIP_API_ID_hipGraphNodeGetToolsId: return "hipGraphNodeGetToolsId";
     case HIP_API_ID_hipGraphNodeGetType: return "hipGraphNodeGetType";
     case HIP_API_ID_hipGraphNodeSetEnabled: return "hipGraphNodeSetEnabled";
+    case HIP_API_ID_hipGraphNodeGetParams: return "hipGraphNodeGetParams";
     case HIP_API_ID_hipGraphNodeSetParams: return "hipGraphNodeSetParams";
     case HIP_API_ID_hipGraphReleaseUserObject: return "hipGraphReleaseUserObject";
     case HIP_API_ID_hipGraphRemoveDependencies: return "hipGraphRemoveDependencies";
@@ -1053,6 +1061,8 @@ static inline uint32_t hipApiIdByName(const char* name) {
   if (strcmp("hipArrayDestroy", name) == 0) return HIP_API_ID_hipArrayDestroy;
   if (strcmp("hipArrayGetDescriptor", name) == 0) return HIP_API_ID_hipArrayGetDescriptor;
   if (strcmp("hipArrayGetInfo", name) == 0) return HIP_API_ID_hipArrayGetInfo;
+  if (strcmp("hipArrayGetMemoryRequirements", name) == 0) return HIP_API_ID_hipArrayGetMemoryRequirements;
+  if (strcmp("hipArrayGetPlane", name) == 0) return HIP_API_ID_hipArrayGetPlane;
   if (strcmp("hipArrayGetSparseProperties", name) == 0) return HIP_API_ID_hipArrayGetSparseProperties;
   if (strcmp("hipChooseDeviceR0000", name) == 0) return HIP_API_ID_hipChooseDeviceR0000;
   if (strcmp("hipChooseDeviceR0600", name) == 0) return HIP_API_ID_hipChooseDeviceR0600;
@@ -1091,6 +1101,7 @@ static inline uint32_t hipApiIdByName(const char* name) {
   if (strcmp("hipDeviceGetCacheConfig", name) == 0) return HIP_API_ID_hipDeviceGetCacheConfig;
   if (strcmp("hipDeviceGetDefaultMemPool", name) == 0) return HIP_API_ID_hipDeviceGetDefaultMemPool;
   if (strcmp("hipDeviceGetDevResource", name) == 0) return HIP_API_ID_hipDeviceGetDevResource;
+  if (strcmp("hipDeviceGetExecAffinitySupport", name) == 0) return HIP_API_ID_hipDeviceGetExecAffinitySupport;
   if (strcmp("hipDeviceGetExecutionCtx", name) == 0) return HIP_API_ID_hipDeviceGetExecutionCtx;
   if (strcmp("hipDeviceGetGraphMemAttribute", name) == 0) return HIP_API_ID_hipDeviceGetGraphMemAttribute;
   if (strcmp("hipDeviceGetLimit", name) == 0) return HIP_API_ID_hipDeviceGetLimit;
@@ -1269,6 +1280,7 @@ static inline uint32_t hipApiIdByName(const char* name) {
   if (strcmp("hipGraphNodeGetToolsId", name) == 0) return HIP_API_ID_hipGraphNodeGetToolsId;
   if (strcmp("hipGraphNodeGetType", name) == 0) return HIP_API_ID_hipGraphNodeGetType;
   if (strcmp("hipGraphNodeSetEnabled", name) == 0) return HIP_API_ID_hipGraphNodeSetEnabled;
+  if (strcmp("hipGraphNodeGetParams", name) == 0) return HIP_API_ID_hipGraphNodeGetParams;
   if (strcmp("hipGraphNodeSetParams", name) == 0) return HIP_API_ID_hipGraphNodeSetParams;
   if (strcmp("hipGraphReleaseUserObject", name) == 0) return HIP_API_ID_hipGraphReleaseUserObject;
   if (strcmp("hipGraphRemoveDependencies", name) == 0) return HIP_API_ID_hipGraphRemoveDependencies;
@@ -1590,6 +1602,18 @@ typedef struct hip_api_data_s {
       hipArray_t array;
     } hipArrayGetInfo;
     struct {
+      hipArrayMemoryRequirements* memoryRequirements;
+      hipArrayMemoryRequirements memoryRequirements__val;
+      hipArray_t array;
+      hipDevice_t device;
+    } hipArrayGetMemoryRequirements;
+    struct {
+      hipArray_t* pPlaneArray;
+      hipArray_t pPlaneArray__val;
+      hipArray_t hArray;
+      unsigned int planeIdx;
+    } hipArrayGetPlane;
+    struct {
       hipArraySparseProperties* sparseProperties;
       hipArraySparseProperties sparseProperties__val;
       hipArray_t array;
@@ -1771,6 +1795,12 @@ typedef struct hip_api_data_s {
       hipDevResource resource__val;
       hipDevResourceType type;
     } hipDeviceGetDevResource;
+    struct {
+      int* pi;
+      int pi__val;
+      hipExecAffinityType type;
+      hipDevice_t dev;
+    } hipDeviceGetExecAffinitySupport;
     struct {
       hipExecutionCtx_t* ctx;
       hipExecutionCtx_t ctx__val;
@@ -2835,6 +2865,11 @@ typedef struct hip_api_data_s {
       hipGraphNode_t hNode;
       unsigned int isEnabled;
     } hipGraphNodeSetEnabled;
+    struct {
+      hipGraphNode_t node;
+      hipGraphNodeParams* nodeParams;
+      hipGraphNodeParams nodeParams__val;
+    } hipGraphNodeGetParams;
     struct {
       hipGraphNode_t node;
       hipGraphNodeParams* nodeParams;
@@ -4581,6 +4616,18 @@ typedef struct hip_api_data_s {
   cb_data.args.hipArrayGetInfo.flags = (unsigned int*)flags; \
   cb_data.args.hipArrayGetInfo.array = (hipArray_t)array; \
 };
+// hipArrayGetMemoryRequirements[('hipArrayMemoryRequirements*', 'memoryRequirements'), ('hipArray_t', 'array'), ('hipDevice_t', 'device')]
+#define INIT_hipArrayGetMemoryRequirements_CB_ARGS_DATA(cb_data) { \
+  cb_data.args.hipArrayGetMemoryRequirements.memoryRequirements = (hipArrayMemoryRequirements*)memoryRequirements; \
+  cb_data.args.hipArrayGetMemoryRequirements.array = (hipArray_t)array; \
+  cb_data.args.hipArrayGetMemoryRequirements.device = (hipDevice_t)device; \
+};
+// hipArrayGetPlane[('hipArray_t*', 'pPlaneArray'), ('hipArray_t', 'hArray'), ('unsigned int', 'planeIdx')]
+#define INIT_hipArrayGetPlane_CB_ARGS_DATA(cb_data) { \
+  cb_data.args.hipArrayGetPlane.pPlaneArray = (hipArray_t*)pPlaneArray; \
+  cb_data.args.hipArrayGetPlane.hArray = (hipArray_t)hArray; \
+  cb_data.args.hipArrayGetPlane.planeIdx = (unsigned int)planeIdx; \
+};
 // hipArrayGetSparseProperties[('hipArraySparseProperties*', 'sparseProperties'), ('hipArray_t', 'array')]
 #define INIT_hipArrayGetSparseProperties_CB_ARGS_DATA(cb_data) { \
   cb_data.args.hipArrayGetSparseProperties.sparseProperties = (hipArraySparseProperties*)sparseProperties; \
@@ -4767,6 +4814,12 @@ typedef struct hip_api_data_s {
   cb_data.args.hipDeviceGetDevResource.device = (hipDevice_t)device; \
   cb_data.args.hipDeviceGetDevResource.resource = (hipDevResource*)resource; \
   cb_data.args.hipDeviceGetDevResource.type = (hipDevResourceType)type; \
+};
+// hipDeviceGetExecAffinitySupport[('int*', 'pi'), ('hipExecAffinityType', 'type'), ('hipDevice_t', 'dev')]
+#define INIT_hipDeviceGetExecAffinitySupport_CB_ARGS_DATA(cb_data) { \
+  cb_data.args.hipDeviceGetExecAffinitySupport.pi = (int*)pi; \
+  cb_data.args.hipDeviceGetExecAffinitySupport.type = (hipExecAffinityType)type; \
+  cb_data.args.hipDeviceGetExecAffinitySupport.dev = (hipDevice_t)dev; \
 };
 // hipDeviceGetExecutionCtx[('hipExecutionCtx_t*', 'ctx'), ('int', 'device')]
 #define INIT_hipDeviceGetExecutionCtx_CB_ARGS_DATA(cb_data) { \
@@ -5826,6 +5879,11 @@ typedef struct hip_api_data_s {
   cb_data.args.hipGraphNodeSetEnabled.hGraphExec = (hipGraphExec_t)hGraphExec; \
   cb_data.args.hipGraphNodeSetEnabled.hNode = (hipGraphNode_t)hNode; \
   cb_data.args.hipGraphNodeSetEnabled.isEnabled = (unsigned int)isEnabled; \
+};
+// hipGraphNodeGetParams[('hipGraphNode_t', 'node'), ('hipGraphNodeParams*', 'nodeParams')]
+#define INIT_hipGraphNodeGetParams_CB_ARGS_DATA(cb_data) { \
+  cb_data.args.hipGraphNodeGetParams.node = (hipGraphNode_t)node; \
+  cb_data.args.hipGraphNodeGetParams.nodeParams = (hipGraphNodeParams*)nodeParams; \
 };
 // hipGraphNodeSetParams[('hipGraphNode_t', 'node'), ('hipGraphNodeParams*', 'nodeParams')]
 #define INIT_hipGraphNodeSetParams_CB_ARGS_DATA(cb_data) { \
@@ -7637,6 +7695,14 @@ static inline void hipApiArgsInit(hip_api_id_t id, hip_api_data_t* data) {
       if (data->args.hipArrayGetInfo.extent) data->args.hipArrayGetInfo.extent__val = *(data->args.hipArrayGetInfo.extent);
       if (data->args.hipArrayGetInfo.flags) data->args.hipArrayGetInfo.flags__val = *(data->args.hipArrayGetInfo.flags);
       break;
+// hipArrayGetMemoryRequirements[('hipArrayMemoryRequirements*', 'memoryRequirements'), ('hipArray_t', 'array'), ('hipDevice_t', 'device')]
+    case HIP_API_ID_hipArrayGetMemoryRequirements:
+      if (data->args.hipArrayGetMemoryRequirements.memoryRequirements) data->args.hipArrayGetMemoryRequirements.memoryRequirements__val = *(data->args.hipArrayGetMemoryRequirements.memoryRequirements);
+      break;
+// hipArrayGetPlane[('hipArray_t*', 'pPlaneArray'), ('hipArray_t', 'hArray'), ('unsigned int', 'planeIdx')]
+    case HIP_API_ID_hipArrayGetPlane:
+      if (data->args.hipArrayGetPlane.pPlaneArray) data->args.hipArrayGetPlane.pPlaneArray__val = *(data->args.hipArrayGetPlane.pPlaneArray);
+      break;
 // hipArrayGetSparseProperties[('hipArraySparseProperties*', 'sparseProperties'), ('hipArray_t', 'array')]
     case HIP_API_ID_hipArrayGetSparseProperties:
       if (data->args.hipArrayGetSparseProperties.sparseProperties) data->args.hipArrayGetSparseProperties.sparseProperties__val = *(data->args.hipArrayGetSparseProperties.sparseProperties);
@@ -7785,6 +7851,10 @@ static inline void hipApiArgsInit(hip_api_id_t id, hip_api_data_t* data) {
 // hipDeviceGetDevResource[('hipDevice_t', 'device'), ('hipDevResource*', 'resource'), ('hipDevResourceType', 'type')]
     case HIP_API_ID_hipDeviceGetDevResource:
       if (data->args.hipDeviceGetDevResource.resource) data->args.hipDeviceGetDevResource.resource__val = *(data->args.hipDeviceGetDevResource.resource);
+      break;
+// hipDeviceGetExecAffinitySupport[('int*', 'pi'), ('hipExecAffinityType', 'type'), ('hipDevice_t', 'dev')]
+    case HIP_API_ID_hipDeviceGetExecAffinitySupport:
+      if (data->args.hipDeviceGetExecAffinitySupport.pi) data->args.hipDeviceGetExecAffinitySupport.pi__val = *(data->args.hipDeviceGetExecAffinitySupport.pi);
       break;
 // hipDeviceGetExecutionCtx[('hipExecutionCtx_t*', 'ctx'), ('int', 'device')]
     case HIP_API_ID_hipDeviceGetExecutionCtx:
@@ -8514,6 +8584,10 @@ static inline void hipApiArgsInit(hip_api_id_t id, hip_api_data_t* data) {
       break;
 // hipGraphNodeSetEnabled[('hipGraphExec_t', 'hGraphExec'), ('hipGraphNode_t', 'hNode'), ('unsigned int', 'isEnabled')]
     case HIP_API_ID_hipGraphNodeSetEnabled:
+      break;
+// hipGraphNodeGetParams[('hipGraphNode_t', 'node'), ('hipGraphNodeParams*', 'nodeParams')]
+    case HIP_API_ID_hipGraphNodeGetParams:
+      if (data->args.hipGraphNodeGetParams.nodeParams) data->args.hipGraphNodeGetParams.nodeParams__val = *(data->args.hipGraphNodeGetParams.nodeParams);
       break;
 // hipGraphNodeSetParams[('hipGraphNode_t', 'node'), ('hipGraphNodeParams*', 'nodeParams')]
     case HIP_API_ID_hipGraphNodeSetParams:
@@ -9628,6 +9702,22 @@ static inline const char* hipApiString(hip_api_id_t id, const hip_api_data_t* da
       oss << ", array="; roctracer::hip_support::detail::operator<<(oss, data->args.hipArrayGetInfo.array);
       oss << ")";
     break;
+    case HIP_API_ID_hipArrayGetMemoryRequirements:
+      oss << "hipArrayGetMemoryRequirements(";
+      if (data->args.hipArrayGetMemoryRequirements.memoryRequirements == NULL) oss << "memoryRequirements=NULL";
+      else { oss << "memoryRequirements="; roctracer::hip_support::detail::operator<<(oss, data->args.hipArrayGetMemoryRequirements.memoryRequirements__val); }
+      oss << ", array="; roctracer::hip_support::detail::operator<<(oss, data->args.hipArrayGetMemoryRequirements.array);
+      oss << ", device="; roctracer::hip_support::detail::operator<<(oss, data->args.hipArrayGetMemoryRequirements.device);
+      oss << ")";
+    break;
+    case HIP_API_ID_hipArrayGetPlane:
+      oss << "hipArrayGetPlane(";
+      if (data->args.hipArrayGetPlane.pPlaneArray == NULL) oss << "pPlaneArray=NULL";
+      else { oss << "pPlaneArray="; roctracer::hip_support::detail::operator<<(oss, data->args.hipArrayGetPlane.pPlaneArray__val); }
+      oss << ", hArray="; roctracer::hip_support::detail::operator<<(oss, data->args.hipArrayGetPlane.hArray);
+      oss << ", planeIdx="; roctracer::hip_support::detail::operator<<(oss, data->args.hipArrayGetPlane.planeIdx);
+      oss << ")";
+    break;
     case HIP_API_ID_hipArrayGetSparseProperties:
       oss << "hipArrayGetSparseProperties(";
       if (data->args.hipArrayGetSparseProperties.sparseProperties == NULL) oss << "sparseProperties=NULL";
@@ -9886,6 +9976,14 @@ static inline const char* hipApiString(hip_api_id_t id, const hip_api_data_t* da
       if (data->args.hipDeviceGetDevResource.resource == NULL) oss << ", resource=NULL";
       else { oss << ", resource="; roctracer::hip_support::detail::operator<<(oss, data->args.hipDeviceGetDevResource.resource__val); }
       oss << ", type="; roctracer::hip_support::detail::operator<<(oss, data->args.hipDeviceGetDevResource.type);
+      oss << ")";
+    break;
+    case HIP_API_ID_hipDeviceGetExecAffinitySupport:
+      oss << "hipDeviceGetExecAffinitySupport(";
+      if (data->args.hipDeviceGetExecAffinitySupport.pi == NULL) oss << "pi=NULL";
+      else { oss << "pi="; roctracer::hip_support::detail::operator<<(oss, data->args.hipDeviceGetExecAffinitySupport.pi__val); }
+      oss << ", type="; roctracer::hip_support::detail::operator<<(oss, data->args.hipDeviceGetExecAffinitySupport.type);
+      oss << ", dev="; roctracer::hip_support::detail::operator<<(oss, data->args.hipDeviceGetExecAffinitySupport.dev);
       oss << ")";
     break;
     case HIP_API_ID_hipDeviceGetExecutionCtx:
@@ -11318,6 +11416,13 @@ static inline const char* hipApiString(hip_api_id_t id, const hip_api_data_t* da
       oss << "hGraphExec="; roctracer::hip_support::detail::operator<<(oss, data->args.hipGraphNodeSetEnabled.hGraphExec);
       oss << ", hNode="; roctracer::hip_support::detail::operator<<(oss, data->args.hipGraphNodeSetEnabled.hNode);
       oss << ", isEnabled="; roctracer::hip_support::detail::operator<<(oss, data->args.hipGraphNodeSetEnabled.isEnabled);
+      oss << ")";
+    break;
+    case HIP_API_ID_hipGraphNodeGetParams:
+      oss << "hipGraphNodeGetParams(";
+      oss << "node="; roctracer::hip_support::detail::operator<<(oss, data->args.hipGraphNodeGetParams.node);
+      if (data->args.hipGraphNodeGetParams.nodeParams == NULL) oss << ", nodeParams=NULL";
+      else { oss << ", nodeParams="; roctracer::hip_support::detail::operator<<(oss, data->args.hipGraphNodeGetParams.nodeParams__val); }
       oss << ")";
     break;
     case HIP_API_ID_hipGraphNodeSetParams:

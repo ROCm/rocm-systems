@@ -16,6 +16,10 @@
 #include <utility>
 #include <vector>
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 #include <hip_test_common.hh>
 #include <hip_test_defgroups.hh>
 #include <resource_guards.hh>
@@ -460,6 +464,72 @@ HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_H2D_Functional) {
   VerifyDeviceBuffers(dst_ptrs, copy_size);
 }
 
+namespace {
+__global__ void CopyIntsKernel(int* out, const int* in, size_t n) {
+  for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += gridDim.x * blockDim.x) {
+    out[i] = in[i];
+  }
+}
+}  // namespace
+
+/**
+ * Test Description
+ * ------------------------
+ * - A single-op batch (one SDMA completion signal) must still order later work on the stream:
+ *   a kernel reading the H2D destination, an event recorded after a D2H batch, and stream sync.
+ *   Work is queued behind a delay kernel so the copies are still pending when it is issued.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemcpyBatchAsync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.1
+ */
+HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_SingleOp_OrdersLaterWork) {
+  constexpr size_t kCount = (4u << 20) / sizeof(int);
+  constexpr size_t kBytes = kCount * sizeof(int);
+  // The launch checks below read the sticky last error; drop one left by an earlier test
+  static_cast<void>(hipGetLastError());
+  StreamGuard stream_guard(Streams::created);
+  const hipStream_t stream = stream_guard.stream();
+  LinearAllocGuard<int> host_src(LinearAllocs::hipHostMalloc, kBytes);
+  LinearAllocGuard<int> host_dst(LinearAllocs::hipHostMalloc, kBytes);
+  LinearAllocGuard<int> dev_a(LinearAllocs::hipMalloc, kBytes);
+  LinearAllocGuard<int> dev_b(LinearAllocs::hipMalloc, kBytes);
+  for (size_t i = 0; i < kCount; i++) host_src.host_ptr()[i] = static_cast<int>(i * 7 + 1);
+  std::fill_n(host_dst.host_ptr(), kCount, 0);
+  HIP_CHECK(hipMemset(dev_b.ptr(), 0, kBytes));
+
+  hipEvent_t done;
+  HIP_CHECK(hipEventCreate(&done));
+  for (int iter = 0; iter < 3; iter++) {
+    LaunchDelayKernel(std::chrono::milliseconds(50), stream);
+    void* h2d_dst[] = {dev_a.ptr()};
+    void* h2d_src[] = {host_src.host_ptr()};
+    size_t sizes[] = {kBytes};
+    HIP_CHECK(hipMemcpyBatchAsync(h2d_dst, h2d_src, sizes, 1, nullptr, nullptr, 0, nullptr,
+                                  stream));
+    CopyIntsKernel<<<256, 256, 0, stream>>>(dev_b.ptr(), dev_a.ptr(), kCount);
+    HIP_CHECK(hipGetLastError());
+    void* d2h_dst[] = {host_dst.host_ptr()};
+    void* d2h_src[] = {dev_b.ptr()};
+    HIP_CHECK(hipMemcpyBatchAsync(d2h_dst, d2h_src, sizes, 1, nullptr, nullptr, 0, nullptr,
+                                  stream));
+    HIP_CHECK(hipEventRecord(done, stream));
+    HIP_CHECK(hipEventSynchronize(done));
+    for (size_t i = 0; i < kCount; i++) {
+      if (host_dst.host_ptr()[i] != static_cast<int>(i * 7 + 1)) {
+        INFO("iter " << iter << " index " << i);
+        REQUIRE(host_dst.host_ptr()[i] == static_cast<int>(i * 7 + 1));
+      }
+    }
+    std::fill_n(host_dst.host_ptr(), kCount, 0);
+    HIP_CHECK(hipMemsetAsync(dev_b.ptr(), 0, kBytes, stream));
+    HIP_CHECK(hipStreamSynchronize(stream));
+  }
+  HIP_CHECK(hipEventDestroy(done));
+}
+
 /**
  * Test Description
  * ------------------------
@@ -570,6 +640,154 @@ HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_D2H_Functional) {
   HIP_CHECK(hipStreamSynchronize(stream_guard.stream()));
 
   VerifyHostBuffers(dst, copy_size);
+}
+
+/**
+ * Test Description
+ * ------------------------
+ * - A batch of 64 pageable (malloc) entries, H2D and D2H interleaved, with mixed and odd sizes
+ *   from 1 KB to 64 KB plus a few larger ones. The small entries go through the stream's staging
+ *   buffer and fill more than one staging chunk; the larger ones take the per-entry path. The
+ *   stream is created after five others, so it shares a pooled HW queue. The batch is queued
+ *   behind a delay kernel and a memset of the D2H sources, so the D2H entries must wait for
+ *   earlier stream work.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemcpyBatchAsync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.1
+ */
+HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_Pageable_MixedChunks) {
+  constexpr size_t kEntries = 64;
+  constexpr size_t kSizes[] = {kOneKiB + 3,        4 * kOneKiB,       12 * kOneKiB + 5,
+                               32 * kOneKiB,       48 * kOneKiB + 17, 64 * kOneKiB,
+                               40 * kOneKiB + 1,   200 * kOneKiB + 9};
+  std::vector<StreamGuard> other_streams;
+  for (int i = 0; i < 5; i++) other_streams.emplace_back(Streams::created);
+  StreamGuard stream_guard(Streams::created);
+  const hipStream_t stream = stream_guard.stream();
+
+  std::vector<size_t> sizes(kEntries);
+  std::vector<std::vector<uint8_t>> host(kEntries);
+  std::vector<void*> dev(kEntries);
+  std::vector<void*> dsts(kEntries);
+  std::vector<void*> srcs(kEntries);
+  auto is_h2d = [](size_t i) { return (i % 3) != 1; };
+  auto h2d_byte = [](size_t i, size_t j) { return static_cast<uint8_t>(i * 31 + j * 7 + 1); };
+  auto d2h_byte = [](size_t i, int iter) { return static_cast<uint8_t>(0x80 + i + iter); };
+  for (size_t i = 0; i < kEntries; i++) {
+    sizes[i] = kSizes[(i * 5) % std::size(kSizes)];
+    host[i].resize(sizes[i]);
+    HIP_CHECK(hipMalloc(&dev[i], sizes[i]));
+    dsts[i] = is_h2d(i) ? dev[i] : host[i].data();
+    srcs[i] = is_h2d(i) ? static_cast<void*>(host[i].data()) : dev[i];
+  }
+
+  for (int iter = 0; iter < 3; iter++) {
+    for (size_t i = 0; i < kEntries; i++) {
+      if (is_h2d(i)) {
+        for (size_t j = 0; j < sizes[i]; j++) host[i][j] = h2d_byte(i, j + iter);
+        HIP_CHECK(hipMemset(dev[i], 0, sizes[i]));
+      } else {
+        std::fill(host[i].begin(), host[i].end(), 0);
+      }
+    }
+    LaunchDelayKernel(std::chrono::milliseconds(20), stream);
+    for (size_t i = 0; i < kEntries; i++) {
+      if (!is_h2d(i)) HIP_CHECK(hipMemsetAsync(dev[i], d2h_byte(i, iter), sizes[i], stream));
+    }
+    HIP_CHECK(hipMemcpyBatchAsync(dsts.data(), srcs.data(), sizes.data(), kEntries, nullptr,
+                                  nullptr, 0, nullptr, stream));
+    HIP_CHECK(hipStreamSynchronize(stream));
+
+    for (size_t i = 0; i < kEntries; i++) {
+      INFO("iter " << iter << " entry " << i << " size " << sizes[i]);
+      if (is_h2d(i)) {
+        std::vector<uint8_t> back(sizes[i]);
+        HIP_CHECK(hipMemcpy(back.data(), dev[i], sizes[i], hipMemcpyDeviceToHost));
+        for (size_t j = 0; j < sizes[i]; j++) {
+          if (back[j] != h2d_byte(i, j + iter)) REQUIRE(back[j] == h2d_byte(i, j + iter));
+        }
+      } else {
+        for (size_t j = 0; j < sizes[i]; j++) {
+          if (host[i][j] != d2h_byte(i, iter)) REQUIRE(host[i][j] == d2h_byte(i, iter));
+        }
+      }
+    }
+  }
+  for (void* p : dev) HIP_CHECK(hipFree(p));
+}
+
+/**
+ * Test Description
+ * ------------------------
+ * - Batch entries between hipMalloc memory and a hipMemMap'd (VMM) range on the same device,
+ *   both directions, at sizes the staged pageable path would take. VMM memory has no host
+ *   mapping, so it must not be mistaken for pageable host memory.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemcpyBatchAsync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.1
+ */
+HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_Vmm_DeviceMemory) {
+  int device = 0;
+  HIP_CHECK(hipGetDevice(&device));
+  int vmm = 0;
+  HIP_CHECK(
+      hipDeviceGetAttribute(&vmm, hipDeviceAttributeVirtualMemoryManagementSupported, device));
+  if (vmm == 0) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kVmmUnsupported);
+  }
+
+  hipMemAllocationProp prop{};
+  prop.type = hipMemAllocationTypePinned;
+  prop.location.type = hipMemLocationTypeDevice;
+  prop.location.id = device;
+  size_t granularity = 0;
+  HIP_CHECK(hipMemGetAllocationGranularity(&granularity, &prop,
+                                           hipMemAllocationGranularityRecommended));
+  const size_t vmm_size = std::max(granularity, 256 * kOneKiB);
+  void* vmm_ptr = nullptr;
+  HIP_CHECK(hipMemAddressReserve(&vmm_ptr, vmm_size, 0, nullptr, 0));
+  hipMemGenericAllocationHandle_t handle{};
+  HIP_CHECK(hipMemCreate(&handle, vmm_size, &prop, 0));
+  HIP_CHECK(hipMemMap(vmm_ptr, vmm_size, 0, handle, 0));
+  hipMemAccessDesc desc{};
+  desc.location.type = hipMemLocationTypeDevice;
+  desc.location.id = device;
+  desc.flags = hipMemAccessFlagsProtReadWrite;
+  HIP_CHECK(hipMemSetAccess(vmm_ptr, vmm_size, &desc, 1));
+
+  const size_t copy_size = GENERATE(4 * kOneKiB, 64 * kOneKiB);
+  StreamGuard stream_guard(Streams::created);
+  LinearAllocGuard<uint8_t> dev_a(LinearAllocs::hipMalloc, copy_size);
+  LinearAllocGuard<uint8_t> dev_b(LinearAllocs::hipMalloc, copy_size);
+  uint8_t* vmm_bytes = static_cast<uint8_t*>(vmm_ptr);
+  HIP_CHECK(hipMemset(dev_a.ptr(), 0x5a, copy_size));
+  HIP_CHECK(hipMemset(vmm_bytes + copy_size, 0xa5, copy_size));
+  HIP_CHECK(hipMemset(vmm_bytes, 0, copy_size));
+  HIP_CHECK(hipMemset(dev_b.ptr(), 0, copy_size));
+
+  // hipMalloc -> VMM and VMM -> hipMalloc in one batch
+  void* dsts[] = {vmm_bytes, dev_b.ptr()};
+  void* srcs[] = {dev_a.ptr(), vmm_bytes + copy_size};
+  size_t sizes[] = {copy_size, copy_size};
+  HIP_CHECK(hipMemcpyBatchAsync(dsts, srcs, sizes, 2, nullptr, nullptr, 0, nullptr,
+                                stream_guard.stream()));
+  HIP_CHECK(hipStreamSynchronize(stream_guard.stream()));
+
+  std::vector<uint8_t> back(copy_size);
+  HIP_CHECK(hipMemcpy(back.data(), vmm_bytes, copy_size, hipMemcpyDeviceToHost));
+  REQUIRE(std::all_of(back.begin(), back.end(), [](uint8_t b) { return b == 0x5a; }));
+  HIP_CHECK(hipMemcpy(back.data(), dev_b.ptr(), copy_size, hipMemcpyDeviceToHost));
+  REQUIRE(std::all_of(back.begin(), back.end(), [](uint8_t b) { return b == 0xa5; }));
+
+  HIP_CHECK(hipMemUnmap(vmm_ptr, vmm_size));
+  HIP_CHECK(hipMemRelease(handle));
+  HIP_CHECK(hipMemAddressFree(vmm_ptr, vmm_size));
 }
 
 /**
@@ -1846,7 +2064,383 @@ HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_D2D_LargeBatch) {
                             kPatternValue + static_cast<int>(i), i);
   }
 }
+
+/**
+ * Test Description
+ * ------------------------
+ * - Verifies a batch that becomes more SDMA operations than the device-memory signal ring holds
+ *   (16 x ROC_SIGNAL_POOL_SIZE). Each source is copied to two destinations, so every source is
+ *   its own broadcast operation.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemcpyBatchAsync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.1
+ */
+HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_D2D_ManyBroadcasts) {
+  // Eight times the ring's 16 x ROC_SIGNAL_POOL_SIZE signals (RetiringSignalTracker::max_signals_):
+  // 16384 copies with the default pool of 64.
+  const char* poolEnv = std::getenv("ROC_SIGNAL_POOL_SIZE");
+  const size_t pool =
+      poolEnv != nullptr ? std::clamp<size_t>(std::strtoul(poolEnv, nullptr, 10), 1, 1024) : 64;
+  const size_t kSources = 8 * 16 * pool;
+  constexpr size_t kDstsPerSource = 2;
+  const size_t kCopyCount = kSources * kDstsPerSource;
+  constexpr size_t kCopySize = 64;
+
+  StreamGuard stream_guard(Streams::created);
+  std::vector<unsigned char> srcValues(kSources * kCopySize);
+  std::vector<unsigned char> dstValues(kCopyCount * kCopySize);
+  for (size_t i = 0; i < kSources; ++i) {
+    std::fill_n(srcValues.begin() + i * kCopySize, kCopySize,
+                static_cast<unsigned char>(i % 251 + 1));
+  }
+  for (size_t i = 0; i < kCopyCount; ++i) {
+    std::copy_n(srcValues.begin() + i / kDstsPerSource * kCopySize, kCopySize,
+                dstValues.begin() + i * kCopySize);
+  }
+  std::vector<LinearAllocGuard<unsigned char>> allocations;
+  char* src = static_cast<char*>(addBuffer(allocations, srcValues, LinearAllocs::hipMalloc));
+  char* dst = static_cast<char*>(addBuffer(
+      allocations, std::vector<unsigned char>(dstValues.size(), 0), LinearAllocs::hipMalloc));
+
+  std::vector<void*> srcPtrs(kCopyCount);
+  std::vector<void*> dstPtrs(kCopyCount);
+  std::vector<size_t> sizes(kCopyCount, kCopySize);
+  for (size_t i = 0; i < kCopyCount; ++i) {
+    srcPtrs[i] = src + i / kDstsPerSource * kCopySize;
+    dstPtrs[i] = dst + i * kCopySize;
+  }
+  // PreferCE keeps the same-device copies on SDMA, where equal sources become broadcasts.
+  hipMemcpyAttributes attr{hipMemcpySrcAccessOrderStream, {}, {}, hipMemcpyFlagExtPreferCE};
+  size_t attrsIdx = 0;
+
+  HIP_CHECK(hipMemcpyBatchAsync(dstPtrs.data(), srcPtrs.data(), sizes.data(), kCopyCount, &attr,
+                                &attrsIdx, 1, nullptr, stream_guard.stream()));
+  HIP_CHECK(hipStreamSynchronize(stream_guard.stream()));
+
+  requireBufferEquals(dst, dstValues, LinearAllocs::hipMalloc);
+}
+
+/**
+ * Test Description
+ * ------------------------
+ * - Verifies batches that are the first operation on their stream and mix a shader copy with
+ *   SDMA broadcast operations. Every count below ROC_SIGNAL_POOL_SIZE runs, so one of them makes
+ *   the device-memory signal ring rearm signals past the stream's prior signal.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemcpyBatchAsync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.1
+ */
+HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_D2D_BroadcastsWithShaderCopy) {
+  const char* poolEnv = std::getenv("ROC_SIGNAL_POOL_SIZE");
+  const size_t pool =
+      poolEnv != nullptr ? std::clamp<size_t>(std::strtoul(poolEnv, nullptr, 10), 1, 1024) : 64;
+  if (pool < 2) {
+    HIP_SKIP_TEST("ROC_SIGNAL_POOL_SIZE is too small for this test");
+  }
+  const size_t kMaxSources = pool - 1;
+  constexpr size_t kDstsPerSource = 2;
+  constexpr size_t kCopySize = 64;
+
+  std::vector<unsigned char> srcValues(kMaxSources * kCopySize);
+  std::vector<unsigned char> dstValues(kMaxSources * kDstsPerSource * kCopySize);
+  for (size_t i = 0; i < kMaxSources; ++i) {
+    std::fill_n(srcValues.begin() + i * kCopySize, kCopySize,
+                static_cast<unsigned char>(i % 251 + 1));
+  }
+  for (size_t i = 0; i < kMaxSources * kDstsPerSource; ++i) {
+    std::copy_n(srcValues.begin() + i / kDstsPerSource * kCopySize, kCopySize,
+                dstValues.begin() + i * kCopySize);
+  }
+  const std::vector<unsigned char> shaderValues(kCopySize, 0xa5);
+  std::vector<LinearAllocGuard<unsigned char>> allocations;
+  char* src = static_cast<char*>(addBuffer(allocations, srcValues, LinearAllocs::hipMalloc));
+  char* dst = static_cast<char*>(addBuffer(
+      allocations, std::vector<unsigned char>(dstValues.size(), 0), LinearAllocs::hipMalloc));
+  void* shaderSrc = addBuffer(allocations, shaderValues, LinearAllocs::hipMalloc);
+  void* shaderDst = addBuffer(allocations, std::vector<unsigned char>(kCopySize, 0),
+                              LinearAllocs::hipMalloc);
+
+  // PreferCE keeps the broadcasts on SDMA; the last copy has no preference and uses a shader.
+  hipMemcpyAttributes attrs[2] = {
+      {hipMemcpySrcAccessOrderStream, {}, {}, hipMemcpyFlagExtPreferCE},
+      {hipMemcpySrcAccessOrderStream, {}, {}, 0}};
+
+  for (size_t sources = 1; sources <= kMaxSources; ++sources) {
+    CAPTURE(sources);
+    const size_t broadcastCopies = sources * kDstsPerSource;
+    HIP_CHECK(hipMemset(dst, 0, dstValues.size()));
+    HIP_CHECK(hipMemset(shaderDst, 0, kCopySize));
+    // Pending work on the default stream would give the new stream a prior operation.
+    HIP_CHECK(hipDeviceSynchronize());
+
+    std::vector<void*> srcPtrs(broadcastCopies + 1);
+    std::vector<void*> dstPtrs(broadcastCopies + 1);
+    std::vector<size_t> sizes(broadcastCopies + 1, kCopySize);
+    for (size_t i = 0; i < broadcastCopies; ++i) {
+      srcPtrs[i] = src + i / kDstsPerSource * kCopySize;
+      dstPtrs[i] = dst + i * kCopySize;
+    }
+    srcPtrs[broadcastCopies] = shaderSrc;
+    dstPtrs[broadcastCopies] = shaderDst;
+    size_t attrsIdxs[2] = {0, broadcastCopies};
+
+    // The batch must be the stream's first operation.
+    StreamGuard stream_guard(Streams::created);
+    HIP_CHECK(hipMemcpyBatchAsync(dstPtrs.data(), srcPtrs.data(), sizes.data(), srcPtrs.size(),
+                                  attrs, attrsIdxs, 2, nullptr, stream_guard.stream()));
+    HIP_CHECK(hipStreamSynchronize(stream_guard.stream()));
+
+    const std::vector<unsigned char> expected(dstValues.begin(),
+                                              dstValues.begin() + broadcastCopies * kCopySize);
+    requireBufferEquals(dst, expected, LinearAllocs::hipMalloc);
+    requireBufferEquals(shaderDst, shaderValues, LinearAllocs::hipMalloc);
+  }
+}
 #endif
+
+#if HT_AMD && !defined(_WIN32)
+
+namespace {
+
+constexpr size_t kKiB = 1024;
+constexpr size_t kExternalBytes = 64 * kKiB;
+
+// Buffer views of one external allocation: the inner view sits inside the outer view.
+constexpr size_t kOuterOffset = 0;
+constexpr size_t kOuterSize = 32 * kKiB;
+constexpr size_t kInnerOffset = 8 * kKiB;
+constexpr size_t kInnerSize = 8 * kKiB;
+
+uint8_t PatternByte(size_t i) { return static_cast<uint8_t>(i * 7 + 3); }
+
+// Imports a dmabuf of a device allocation as external memory and creates the nested buffer views.
+// The views are separate memory objects that overlap in the runtime's global memory-object map.
+class NestedViews {
+ public:
+  NestedViews() = default;
+  NestedViews(const NestedViews&) = delete;
+  NestedViews& operator=(const NestedViews&) = delete;
+  ~NestedViews() {
+    static_cast<void>(Release());
+  }
+
+  // Frees the views, destroys the external memory, then closes the exported dmabuf descriptor.
+  // hipDestroyExternalMemory does not release the mapped buffers (each view has its own global-map
+  // entry and is freed with hipFree), and the runtime does not take ownership of the descriptor.
+  // Safe to call more than once and after a partly completed Create.
+  hipError_t Release() {
+    hipError_t result = hipSuccess;
+    const auto keep_first_error = [&result](hipError_t err) {
+      if (result == hipSuccess) {
+        result = err;
+      }
+    };
+    if (inner_ != nullptr) {
+      keep_first_error(hipFree(inner_));
+      inner_ = nullptr;
+    }
+    if (outer_ != nullptr) {
+      keep_first_error(hipFree(outer_));
+      outer_ = nullptr;
+    }
+    if (ext_mem_ != nullptr) {
+      keep_first_error(hipDestroyExternalMemory(ext_mem_));
+      ext_mem_ = nullptr;
+    }
+    if (fd_ >= 0) {
+      static_cast<void>(close(fd_));
+      fd_ = -1;
+    }
+    return result;
+  }
+
+  // Returns false if the device cannot export or import the allocation.
+  bool Create(void* device_alloc) {
+    int fd = -1;
+    hipError_t err = hipMemGetHandleForAddressRange(&fd, reinterpret_cast<hipDeviceptr_t>(device_alloc),
+                                                    kExternalBytes, hipMemRangeHandleTypeDmaBufFd, 0);
+    if (err == hipErrorNotSupported) {
+      consumeLastError();
+      return false;
+    }
+    HIP_CHECK(err);
+    fd_ = fd;
+
+    hipExternalMemoryHandleDesc handle_desc{};
+    handle_desc.type = hipExternalMemoryHandleTypeOpaqueFd;
+    handle_desc.handle.fd = fd;
+    handle_desc.size = kExternalBytes;
+    err = hipImportExternalMemory(&ext_mem_, &handle_desc);
+    if (err == hipErrorNotSupported) {
+      consumeLastError();
+      return false;
+    }
+    HIP_CHECK(err);
+
+    hipExternalMemoryBufferDesc outer_desc{};
+    outer_desc.offset = kOuterOffset;
+    outer_desc.size = kOuterSize;
+    HIP_CHECK(hipExternalMemoryGetMappedBuffer(&outer_, ext_mem_, &outer_desc));
+    hipExternalMemoryBufferDesc inner_desc{};
+    inner_desc.offset = kInnerOffset;
+    inner_desc.size = kInnerSize;
+    HIP_CHECK(hipExternalMemoryGetMappedBuffer(&inner_, ext_mem_, &inner_desc));
+    return true;
+  }
+
+  uint8_t* outer() const { return static_cast<uint8_t*>(outer_); }
+  uint8_t* inner() const { return static_cast<uint8_t*>(inner_); }
+
+ private:
+  int fd_ = -1;
+  hipExternalMemory_t ext_mem_ = nullptr;
+  void* outer_ = nullptr;
+  void* inner_ = nullptr;
+};
+
+struct Copy {
+  void* src;
+  size_t dst_offset;
+  size_t size;
+};
+
+}  // namespace
+
+/**
+ * Test Description
+ * ------------------------
+ * - The global memory-object map can hold nested entries: buffer views created by
+ * hipExternalMemoryGetMappedBuffer of one external allocation. A pointer inside the inner view
+ * belongs to the inner view, so a copy that starts there and runs past the inner view's end is out
+ * of bounds, even though it still lies inside the outer view.
+ * - Verifies that hipMemcpyBatchAsync reports that error whichever order the entries are in, and
+ * that valid copies from both views succeed and move the right data. The result must not depend on
+ * whether an earlier entry of the batch resolved to the outer view.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemcpyBatchAsync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.1
+ *  - Linux, with dmabuf export and external memory import support
+ */
+HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_NestedBufferViews) {
+  HIP_CHECK(hipSetDevice(0));
+
+  LinearAllocGuard<uint8_t> external(LinearAllocs::hipMalloc, kExternalBytes);
+  std::vector<uint8_t> pattern(kExternalBytes);
+  for (size_t i = 0; i < pattern.size(); ++i) {
+    pattern[i] = PatternByte(i);
+  }
+  HIP_CHECK(hipMemcpy(external.ptr(), pattern.data(), kExternalBytes, hipMemcpyHostToDevice));
+
+  NestedViews views;
+  if (!views.Create(external.ptr())) {
+    HIP_SKIP_TEST("Skipping because dmabuf export or external memory import is not supported");
+  }
+  REQUIRE(views.inner() == views.outer() + (kInnerOffset - kOuterOffset));
+
+  LinearAllocGuard<uint8_t> dst(LinearAllocs::hipMalloc, kExternalBytes);
+  HIP_CHECK(hipMemset(dst.ptr(), 0, kExternalBytes));
+  StreamGuard stream_guard(Streams::created);
+
+  // Entirely inside the outer view, before the inner view starts.
+  const Copy in_outer{views.outer() + kOuterOffset, 0, 4 * kKiB};
+  // Entirely inside the inner view.
+  const Copy in_inner{views.inner() + 1 * kKiB, 8 * kKiB, 2 * kKiB};
+  // Starts inside the inner view and runs 2 KiB past its end, still inside the outer view.
+  const Copy past_inner{views.inner() + 6 * kKiB, 16 * kKiB, 4 * kKiB};
+
+  const auto run = [&](const std::vector<Copy>& copies, size_t* fail_idx) {
+    std::vector<void*> dsts;
+    std::vector<void*> srcs;
+    std::vector<size_t> sizes;
+    for (const Copy& c : copies) {
+      srcs.push_back(c.src);
+      dsts.push_back(dst.ptr() + c.dst_offset);
+      sizes.push_back(c.size);
+    }
+    *fail_idx = ~size_t{0};
+    return hipMemcpyBatchAsync(dsts.data(), srcs.data(), sizes.data(), copies.size(), nullptr,
+                               nullptr, 0, fail_idx, stream_guard.stream());
+  };
+
+  // The expected content of the destination for a copy: the bytes of the external allocation that
+  // the source pointer addresses.
+  const auto expect_copied = [&](const Copy& c) {
+    const size_t ext_offset = static_cast<size_t>(static_cast<uint8_t*>(c.src) - views.outer()) +
+                              kOuterOffset;
+    std::vector<uint8_t> got(c.size);
+    HIP_CHECK(hipMemcpy(got.data(), dst.ptr() + c.dst_offset, c.size, hipMemcpyDeviceToHost));
+    for (size_t i = 0; i < c.size; ++i) {
+      INFO("dst offset " << c.dst_offset << " byte " << i);
+      REQUIRE(got[i] == PatternByte(ext_offset + i));
+    }
+  };
+
+  SECTION("Copy past the inner view alone is rejected") {
+    size_t fail_idx = 0;
+    HIP_CHECK_ERROR(run({past_inner}, &fail_idx), hipErrorInvalidValue);
+    consumeLastError();
+    REQUIRE(fail_idx == 0);
+  }
+
+  SECTION("Copies inside each view succeed, in either order") {
+    const bool outer_first = GENERATE(true, false);
+    const std::vector<Copy> copies = outer_first ? std::vector<Copy>{in_outer, in_inner}
+                                                 : std::vector<Copy>{in_inner, in_outer};
+    size_t fail_idx = 0;
+    HIP_CHECK(run(copies, &fail_idx));
+    HIP_CHECK(hipStreamSynchronize(stream_guard.stream()));
+    expect_copied(in_outer);
+    expect_copied(in_inner);
+  }
+
+  SECTION("Copy past the inner view is rejected after an entry in the outer view") {
+    size_t fail_idx = 0;
+    HIP_CHECK_ERROR(run({in_outer, past_inner}, &fail_idx), hipErrorInvalidValue);
+    consumeLastError();
+    REQUIRE(fail_idx == 1);
+  }
+
+  SECTION("Copy past the inner view is rejected before an entry in the outer view") {
+    size_t fail_idx = 0;
+    HIP_CHECK_ERROR(run({past_inner, in_outer}, &fail_idx), hipErrorInvalidValue);
+    consumeLastError();
+    REQUIRE(fail_idx == 0);
+  }
+
+  SECTION("Copy past the inner view is rejected after an entry in the inner view") {
+    size_t fail_idx = 0;
+    HIP_CHECK_ERROR(run({in_inner, past_inner}, &fail_idx), hipErrorInvalidValue);
+    consumeLastError();
+    REQUIRE(fail_idx == 1);
+  }
+
+  // Release the views and the external memory, and check that the views are really gone: before,
+  // both pointers are registered device memory; after, the runtime no longer knows them.
+  const void* outer_ptr = views.outer();
+  const void* inner_ptr = views.inner();
+  const auto memory_type_of = [](const void* ptr) {
+    hipPointerAttribute_t attributes{};
+    HIP_CHECK(hipPointerGetAttributes(&attributes, ptr));
+    return attributes.type;
+  };
+  REQUIRE(memory_type_of(outer_ptr) == hipMemoryTypeDevice);
+  REQUIRE(memory_type_of(inner_ptr) == hipMemoryTypeDevice);
+  HIP_CHECK(views.Release());
+  REQUIRE(memory_type_of(outer_ptr) == hipMemoryTypeUnregistered);
+  REQUIRE(memory_type_of(inner_ptr) == hipMemoryTypeUnregistered);
+}
+
+#endif  // HT_AMD && !defined(_WIN32)
+
 /**
  * End doxygen group MemoryTest.
  * @}

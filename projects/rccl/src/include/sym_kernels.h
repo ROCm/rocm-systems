@@ -245,9 +245,23 @@ constexpr __host__ __device__ int ncclSymkAlltoAllLLRemotePeer(int worldRank, in
 
 // Max blocks for the hierarchical LSA AllGather kernel.
 constexpr int ncclSymkAgHierMaxBlocks = 72;
+// Largest chunk a block of the hierarchical LSA AllGather pushes.
+constexpr size_t ncclSymkAgHierMaxChunkBytes = 256 << 10;
+
+// AllGather_HierLsaST block count. nBytes is per rank.
+constexpr int ncclSymkAgHierBlocksForSize(int nRanks, size_t nBytes) {
+  if (size_t(nRanks) * nBytes >= (size_t(1) << 30)) return ncclSymkAgHierMaxBlocks;
+  return 64;
+}
 
 // Max blocks for the hierarchical TDM AllGather kernel.
 constexpr int ncclSymkAgHierTmaMaxBlocks = 48;
+
+// Max blocks for the hierarchical LSA ReduceScatter and AllReduce kernels.
+constexpr int ncclSymkHierMaxBlocks = 96;
+
+// Widest hierarchical AllReduce launch; also its __launch_bounds__.
+constexpr int ncclSymkHierArMaxThreads = 512;
 
 // How the hierarchical LSA AllGather kernel splits nBlocks over nGroups packages. Group 0 copies with
 // whole blocks where a pushing group forwards with half of each, so it gets about half as many blocks
@@ -259,6 +273,44 @@ constexpr __host__ __device__ int ncclSymkAgHierG0Blocks(int nBlocks, int nGroup
 constexpr __host__ __device__ int ncclSymkAgHierGroupBlocks(int nBlocks, int nGroups) {
   int n = (nBlocks - ncclSymkAgHierG0Blocks(nBlocks, nGroups)) / (nGroups - 1);
   return n > 1 ? n : 1;
+}
+// Chunk size: the bytes a block pushes to each other package per round. Small launches use this one, since a
+// bigger chunk would leave their blocks too few rounds to overlap.
+constexpr size_t ncclSymkHierMinChunkBytes = 64 << 10;
+// Chunk size of big launches. Twice the small one, so a launch does half as many flag handshakes.
+constexpr size_t ncclSymkHierMaxChunkBytes = 2 * ncclSymkHierMinChunkBytes;
+// Bytes per block at which a launch switches from the min to the max chunk size, so that a block always gets
+// several rounds of the max chunk to overlap.
+constexpr size_t ncclSymkHierChunkSwitchBlockBytes = 4 * ncclSymkHierMaxChunkBytes;
+// Alignment of the landing slots. Every slot is a whole number of chunks past the first, so with chunks that
+// are multiples of it, no slot, warp tile or store crosses a 4 KiB page.
+constexpr size_t ncclSymkHierSlotsAlign = 4 << 10;
+// Per-rank budget for the landing slots, which grow with the package count: ncclSymkHierRows() blocks
+// times two rounds in flight times one slot per other package. Within it the chunk is
+// ncclSymkHierMaxChunkBytes, which at the default 96 rows holds up to 11 packages; beyond that the chunk
+// shrinks to fit.
+constexpr size_t ncclSymkHierSlotsMaxBytes = 256 << 20;
+// Flags a block of it keeps: a ready count from each other package, the block's round count, a credit
+// count from each other package, then an allgather ready count (AllReduce only) from each other package.
+constexpr __host__ __device__ int ncclSymkHierFlagsPerBlock(int nGroups) {
+  return 3 * nGroups;
+}
+
+// One block's row of hierPushFlags. Words [0, nGroups) are the push flags; group 0 raises none, so its
+// word keeps the block's chunk count across launches. The rest count launches: the close word those
+// whose local copy and forwards this block has finished, the arrive word those this rank has entered,
+// and target word g those entered by the rank this block pushes to for group g.
+constexpr __host__ __device__ int ncclSymkAgHierCloseWord(int nGroups) {
+  return nGroups;
+}
+constexpr __host__ __device__ int ncclSymkAgHierArriveWord(int nGroups) {
+  return nGroups + 1;
+}
+constexpr __host__ __device__ int ncclSymkAgHierTargetWord(int nGroups, int group) {
+  return nGroups + 2 + group;
+}
+constexpr __host__ __device__ int ncclSymkAgHierFlagStride(int nGroups) {
+  return 2 * nGroups + 2;
 }
 
 // [RCCL] Launch width for the GIN and Tma symmetric kernels. The rest default to ncclSymkMaxThreads.
@@ -288,10 +340,7 @@ enum ncclSymkKernelId {
   ncclSymkKernelId_AllGather_ST,
   ncclSymkKernelId_AllGather_TmaSTMC,
   ncclSymkKernelId_AllGather_STMC,
-  ncclSymkKernelId_AllGather_RailRing_LsaST,
   ncclSymkKernelId_AllGather_RailRing_LsaSTMC,
-  ncclSymkKernelId_AllGather_HierLsaST,
-  ncclSymkKernelId_AllGather_HierLsaTmaST,
 
   ncclSymkKernelId_ReduceScatter_LL,
   ncclSymkKernelId_ReduceScatter_TmaLD,
@@ -326,6 +375,14 @@ enum ncclSymkKernelId {
   // Append new kernels so existing tuning IDs remain stable.
   ncclSymkKernelId_AlltoAll_LL,
 
+  // RCCL's own kernels follow NCCL's, so NCCL's kernels have the same ids, tuning ids and algorithm-registry bits as
+  // upstream NCCL. Add RCCL kernels at the end of this list.
+  ncclSymkKernelId_AllGather_RailRing_LsaST,
+  ncclSymkKernelId_AllGather_HierLsaST,
+  ncclSymkKernelId_AllGather_HierLsaTmaST,
+  ncclSymkKernelId_ReduceScatter_HierLsaLDST,
+  ncclSymkKernelId_AllReduce_HierLsaLDST,
+
   ncclSymkKernelId_Count
 };
 
@@ -336,14 +393,16 @@ constexpr char const* ncclSymKernelStr[] = {
   // Must align with enum ncclSymkKernelId definition in src/include/sym_kernels.h
   "AllReduce_AGxLL_R", "AllReduce_AGxLLMC_R", "AllReduce_RSxTmaLD_AGxTmaST", "AllReduce_RSxLD_AGxST",
   "AllReduce_RSxLDMC_AGxSTMC", "AllGather_LL", "AllGather_LLMC", "AllGather_TmaST", "AllGather_ST", "AllGather_TmaSTMC",
-  "AllGather_STMC", "AllGather_RailRing_LsaST", "AllGather_RailRing_LsaSTMC", "AllGather_HierLsaST",
-  "AllGather_HierLsaTmaST", "ReduceScatter_LL", "ReduceScatter_TmaLD", "ReduceScatter_LD", "ReduceScatter_LDMC",
-  "ReduceScatter_RailA2A_LsaLD", "ReduceScatter_RailA2A_LsaLDMC",
+  "AllGather_STMC", "AllGather_RailRing_LsaSTMC", "ReduceScatter_LL", "ReduceScatter_TmaLD", "ReduceScatter_LD",
+  "ReduceScatter_LDMC", "ReduceScatter_RailA2A_LsaLD", "ReduceScatter_RailA2A_LsaLDMC",
   // Genk kernels
   "AllReduce_Ring_Simple", "AllReduce_Tree_Simple", "AllGather_Ring_Simple", "ReduceScatter_Ring_Simple",
   "Broadcast_Ring_Simple", "Reduce_Ring_Simple", "AllReduce_Ring_LL", "AllReduce_Tree_LL", "AllGather_Ring_LL",
   "ReduceScatter_Ring_LL", "Broadcast_Ring_LL", "Reduce_Ring_LL", "AllReduce_Ring_LL128", "AllReduce_Tree_LL128",
-  "AllGather_Ring_LL128", "ReduceScatter_Ring_LL128", "Broadcast_Ring_LL128", "Reduce_Ring_LL128", "AlltoAll_LL"
+  "AllGather_Ring_LL128", "ReduceScatter_Ring_LL128", "Broadcast_Ring_LL128", "Reduce_Ring_LL128", "AlltoAll_LL",
+  // RCCL kernels, which follow NCCL's
+  "AllGather_RailRing_LsaST", "AllGather_HierLsaST", "AllGather_HierLsaTmaST", "ReduceScatter_HierLsaLDST",
+  "AllReduce_HierLsaLDST"
 };
 
 // Per-channel view of the finalized topology ring for this rank. index is this rank's position in the ring when rank
@@ -419,6 +478,19 @@ struct ncclSymkDevComm {
   // Per block of the hierarchical AllGather, a row of flags, one per package group, that the pushing
   // block on another rank raises after each chunk.
   ncclDevResourceHandle hierPushFlags;
+  // 0 selects ncclSymkAgHierMaxChunkBytes.
+  uint32_t hierMaxChunkBytes;
+  // Per block of the hierarchical ReduceScatter and AllReduce, two rounds of landing slots, one for each
+  // other package, that the same block on that package's counterpart rank stores partial sums into.
+  ncclDevResourceHandle hierSlotsBuf;
+  // Per block of the hierarchical ReduceScatter and AllReduce, the flags that pace those slots: counterparts
+  // raise a ready count when a round's sums land, and owners raise a credit count once they have read them.
+  ncclDevResourceHandle hierFlagsBuf;
+  // Chunk size: bytes of partial sums a block sends each other package per round.
+  uint32_t hierChunkSize;
+  // Whether the hierarchical kernels split their warps into concurrent roles, or run every role on all
+  // warps in turn.
+  bool hierPipeline;
   // Profiler counters (host-pinned), indexed by channel id and per-channel entry.
   // workPhases holds per-phase timestamps published behind a fence.
   struct ncclDevProfiler* workStarted;
@@ -434,6 +506,8 @@ struct ncclSymkState {
   bool ginBackendUnsupported;
   int maxGinInboxBlocks;
   int alltoAllLLMaxResidentCtas;
+  // ncclSymkHierRows() at init, so the most blocks any hierarchical launch may use.
+  int hierMaxBlocks;
 #if !defined(NCCL_OS_WINDOWS)
   struct {
     ncclDevResourceHandle bufHandle;
@@ -559,9 +633,49 @@ bool ncclSymkAvailable(struct ncclComm* comm, ncclFunc_t coll, int /*ncclDevRedO
                        size_t nElts);
 bool ncclSymkAlltoAllLLForced(struct ncclComm* comm);
 ncclSymkKernelMask ncclSymkMask(struct ncclComm* comm, ncclFunc_t coll, int /*ncclDevRedOp_t*/ red, ncclDataType_t ty,
-                                size_t nElts, bool symAligned16B = true);
-// How many of nBlocks the hierarchical LSA AllGather kernel puts to work; the rest would sit out.
-int ncclSymkAgHierLaunchBlocks(struct ncclComm* comm, int nBlocks);
+                                size_t nElts, bool symAligned16B = true, bool ginWindowsUnregistered = false);
+// Whether the hierarchical LSA kernels can run on this arch and partition mode.
+bool ncclSymkHierAvailable(struct ncclComm* comm);
+// Packages the hierarchical LSA kernels span on this comm, or 0 where they can't run.
+int ncclSymkHierGroups(struct ncclComm* comm);
+// NCCL_SYM_HIER_CTAS clamped to MAXCHANNELS, or 0 where unset.
+int ncclSymkHierCtas();
+// NCCL_SYM_HIER_CHUNK_BYTES clamped to 1 GiB, or 0 where unset.
+size_t ncclSymkHierChunkBytes();
+int64_t ncclParamSymHierPipeline();
+// The most blocks a launch of a hierarchical kernel may use: NCCL_SYM_HIER_CTAS where set, else the kernel's own
+// cap. The TDM AllGather never exceeds its cap. 0 for kernels that are not hierarchical.
+inline int ncclSymkHierMaxBlocksLimit(enum ncclSymkKernelId kernelId) {
+  int ctas = ncclSymkHierCtas();
+  switch (kernelId) {
+  case ncclSymkKernelId_AllGather_HierLsaST:
+    return ctas > 0 ? ctas : ncclSymkAgHierMaxBlocks;
+  case ncclSymkKernelId_AllGather_HierLsaTmaST:
+    return ctas > 0 && ctas < ncclSymkAgHierTmaMaxBlocks ? ctas : ncclSymkAgHierTmaMaxBlocks;
+  case ncclSymkKernelId_ReduceScatter_HierLsaLDST:
+  case ncclSymkKernelId_AllReduce_HierLsaLDST:
+    return ctas > 0 ? ctas : ncclSymkHierMaxBlocks;
+  default:
+    return 0;
+  }
+}
+// Rows of the hierarchical kernels' per-block flags and slots: the most blocks any of their launches may use.
+inline int ncclSymkHierRows() {
+  static_assert(ncclSymkHierMaxBlocks >= ncclSymkAgHierMaxBlocks && ncclSymkHierMaxBlocks >= ncclSymkAgHierTmaMaxBlocks,
+                "the ReduceScatter and AllReduce cap bounds every hierarchical kernel");
+  return ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_ReduceScatter_HierLsaLDST);
+}
+// Launch settings of a hierarchical kernel that moves nBytes in total over nBlocks blocks (0 if not yet known).
+// Fields a kernel does not tune keep the communicator's defaults, except threads, which is 0 for those. False when
+// the kernel does not apply: not hierarchical, or outside gfx1250 partition mode where it needs that.
+struct ncclSymkHierTuning {
+  int blocks; // Before the caller clamps it to its bounds. AllGather returns the blocks its groups can use.
+  int threads; // 0 = keep the default width.
+  bool pipeline;
+  uint32_t chunkBytes; // Capped by what the communicator's slots hold.
+};
+bool ncclSymkHierLaunchTuning(struct ncclComm* comm, enum ncclSymkKernelId kernelId, size_t nBytes, int nBlocks,
+                              struct ncclSymkHierTuning* tuning);
 
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
 bool ncclSymkIsGfx950(struct ncclComm* comm);
@@ -580,6 +694,8 @@ bool ncclSymkGfx1250AllGatherPrefersStore(int nRanks, size_t nBytes);
 // Whether AllGather should take the hierarchical kernel over the store kernel on gfx1250 in partition
 // mode, which the shared cost model never does.
 bool ncclSymkGfx1250AllGatherPrefersHier(int nRanks, size_t nBytes);
+// On gfx1250 in partition mode ReduceScatter prefers the hierarchical kernel over LL above this many bus bytes.
+constexpr size_t ncclSymkGfx1250RsLLMaxBytes = 1 << 20;
 #endif
 
 ncclResult_t ncclSymkMakeDevWork(struct ncclComm* comm, struct ncclTaskColl* task, struct ncclSymkDevWork* outDevWork);

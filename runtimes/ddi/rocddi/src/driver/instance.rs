@@ -316,6 +316,25 @@ pub(crate) enum DeviceDriverState {
 }
 
 impl DeviceDriverState {
+    pub(crate) fn populated_endpoint(&self, original: &Endpoint) -> Result<Endpoint, Error> {
+        let mut endpoint = original.clone();
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never) => match *never {},
+            #[cfg(target_os = "linux")]
+            Self::LinuxKfd { state, .. } => state.populate_endpoint(&mut endpoint),
+            #[cfg(test)]
+            Self::Test { driver, .. } => driver.populate_endpoint(&mut endpoint)?,
+        }
+        if !original.matches_discovery(&endpoint) {
+            return Err(Error::Operation {
+                kind: crate::ErrorKind::InvalidData,
+                detail: "driver changed discovered endpoint facts during population",
+            });
+        }
+        Ok(endpoint)
+    }
+
     pub(crate) fn admission(&self) -> &crate::session::SessionAdmission {
         match self {
             #[cfg(not(target_os = "linux"))]
@@ -626,6 +645,19 @@ pub(crate) fn unsupported_test_gpu() -> Error {
 
 /// Routes GPU-only operations through a checked GPU driver projection.
 impl GpuDriverRef<'_> {
+    pub(crate) fn core_snapshot(
+        &self,
+    ) -> Result<crate::device::gpu::diagnostic::CoreDeviceSnapshot, Error> {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never, ..) => match *never {},
+            #[cfg(target_os = "linux")]
+            Self::LinuxKfd { state, .. } => state.core_snapshot(),
+            #[cfg(test)]
+            Self::Test { .. } => Err(unsupported_test_gpu()),
+        }
+    }
+
     pub(crate) fn admit(&self) -> Result<crate::session::SessionOperation, Error> {
         match self {
             #[cfg(not(target_os = "linux"))]

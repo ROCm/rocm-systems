@@ -12,6 +12,7 @@ add_executable(
     dot.cpp
     fp.cpp
     math.cpp
+    graphics.cpp
 )
 target_include_directories(
     rj_arith_benchmark
@@ -75,7 +76,11 @@ if(RJ_INSTALL_TESTS)
         FILES check_benchmark_output.cmake
         DESTINATION ${RJ_INSTALL_TEST_DIR}/arith
     )
-    foreach(category IN ITEMS wmma dot fp math)
+    foreach(
+        category
+        IN
+        ITEMS wmma dot fp math graphics
+    )
         install(
             FILES
                 ${rj_arith_source_dir}/include/rj_arith/detail/rj_arith_${category}.h

@@ -25,14 +25,18 @@
 #include <cstring>
 #include <iterator>
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "nccl.h"
 #include "comm.h"
 #include "graph/topo.h"
 #include "nccl_gin.h"
 #include "plugin.h"
+#include "gin/gin_anvil_reach.h"
 
 #include "../common/ScopedEnv.hpp"
+#include "fakes/bootstrap_stubs.h"
 #include "fakes/nccl_fakes.h"
 
 #ifdef ENABLE_ROCSHMEM_GIN
@@ -50,21 +54,58 @@ void ncclGinAnvilSetInitContext(void*, struct ncclComm*) {}
 ncclGin_t IbCastGinIbGdaki{};
 #endif
 
-// File-scope getNcclGin_v13/v14 pointers in gin.cc take these addresses
+// File-scope getNcclGin_v13/v14/v15 pointers in gin.cc take these addresses
 // even if the load path is --gc-sections'd away. Coverage instrumentation
 // can also keep the rest of gin.cc live, so stub every remaining extern.
-ncclGin_t* getNcclGin_v13(void*) { return nullptr; }
-ncclGin_t* getNcclGin_v14(void*) { return nullptr; }
+
+// GinPluginLoadTest sets g_ginV13..V15 to model a library that exports that version's symbol.
+static ncclGin_t* g_ginV13 = nullptr;
+static ncclGin_t* g_ginV14 = nullptr;
+static ncclGin_t* g_ginV15 = nullptr;
+static std::vector<int> g_ginProbes;
+ncclGin_t* getNcclGin_v13(void*) {
+  g_ginProbes.push_back(13);
+  return g_ginV13;
+}
+ncclGin_t* getNcclGin_v14(void*) {
+  g_ginProbes.push_back(14);
+  return g_ginV14;
+}
+ncclGin_t* getNcclGin_v15(void*) {
+  g_ginProbes.push_back(15);
+  return g_ginV15;
+}
 
 int64_t ncclParamGinEnable() { return 1; }
 int64_t ncclParamGinType() { return -1; }
+
+// ncclGinSetDefaultBackend asks how far Anvil SDMA reaches. The comm readers
+// live in gin_anvil_reach.cc, which this binary does not compile, so fabric
+// state and the pod opt-in come from the test while the reach policy stays
+// real.
+static bool g_anvilFabricMem = false;
+static bool g_anvilCrossNic = true;
+static bool g_anvilPodOptIn = false;
+bool ginAnvilFabricMemCapable(struct ncclComm*) { return g_anvilFabricMem; }
+bool ginAnvilCrossNic(struct ncclComm*) { return g_anvilCrossNic; }
+GinAnvilSdmaReach ginAnvilSdmaReachCapable(struct ncclComm* comm) {
+  return ginAnvilSdmaReachPredicate(comm->topo->nHosts, comm->nRanks, g_anvilFabricMem, g_anvilCrossNic);
+}
+bool ginAnvilUseFabricPod(struct ncclComm* comm) {
+  return ginAnvilSdmaReachCapable(comm) == GinAnvilSdmaReach::FabricPod && g_anvilPodOptIn;
+}
 
 ncclGin_t ncclGinProxy{};
 int ncclGinProxyVersion = 14;
 
 char* ncclPluginLibPaths[6] = {};
-void* ncclOpenGinPluginLib(const char*) { return nullptr; }
-ncclResult_t ncclClosePluginLib(void*, ncclPluginType) { return ncclSuccess; }
+static void* g_ginLib = nullptr;
+static int g_ginLibCloses = 0;
+void* ncclOpenGinPluginLib(const char*) { return g_ginLib; }
+ncclResult_t ncclClosePluginLib(void*, ncclPluginType) {
+  ++g_ginLibCloses;
+  return ncclSuccess;
+}
 void* ncclGetNetPluginLib(ncclPluginType) { return nullptr; }
 const char* ncclGetPluginLibName(ncclPluginType) { return ""; }
 
@@ -180,9 +221,28 @@ class GinFinalizeTest : public GinPluginInitTest {
     comm_.sharedRes = sharedRes_.get();
     topo_->nHosts = 1;
     comm_.topo = topo_.get();
+    g_anvilFabricMem = false;
+    g_anvilCrossNic = true;
+    g_anvilPodOptIn = false;
+    peerPodOptIn_ = true;
+    podVotes_ = 0;
+    // Peers vote peerPodOptIn_ in the pod opt-in allgather.
+    g_bootstrapAllGather = [this](void*, void* buf, int bytes) {
+      if (bytes != static_cast<int>(sizeof(int))) return ncclInternalError;
+      ++podVotes_;
+      int* votes = static_cast<int*>(buf);
+      for (int r = 0; r < comm_.nRanks; r++) {
+        if (r != comm_.rank) votes[r] = peerPodOptIn_ ? 1 : 0;
+      }
+      return ncclSuccess;
+    };
   }
 
   void TearDown() override {
+    g_anvilFabricMem = false;
+    g_anvilCrossNic = true;
+    g_anvilPodOptIn = false;
+    ResetBootstrapStubs();
     std::memset(pluginLibs, 0, sizeof(pluginLibs));
     GinPluginInitTest::TearDown();
   }
@@ -197,6 +257,8 @@ class GinFinalizeTest : public GinPluginInitTest {
   }
 
   static constexpr int kInitialRefCount = 3;
+  bool peerPodOptIn_ = true;
+  int podVotes_ = 0;
 };
 
 TEST_F(GinFinalizeTest, ConnectedBackend_FinalizesContextAndDropsRefCount) {
@@ -216,6 +278,40 @@ TEST_F(GinFinalizeTest, NeverConnected_NoBackendsIsANoOp) {
   EXPECT_EQ(ncclGinFinalize(&comm_), ncclSuccess);
   EXPECT_EQ(fake_.finalizeCalls, 0);
   EXPECT_EQ(pluginLibs[0].refCount, kInitialRefCount);
+}
+
+// NCCL 2.32.6 (b3314a2d): a splitShare child gets its parent's backends, plugin context included, but none of
+// the parent's connections, so it connects its own team.
+TEST_F(GinFinalizeTest, InitFromParent_CopiesBackendsWithoutConnections) {
+  void* const ctx = reinterpret_cast<void*>(0x1111);
+  void* const parentComms[2] = {reinterpret_cast<void*>(0x2222), reinterpret_cast<void*>(0x2223)};
+  addActiveBackend(ctx);
+  struct ncclGinState* parent = &comm_.ginState;
+  parent->supported = true;
+  parent->connected = true;
+  parent->backends[0].ginType = NCCL_GIN_TYPE_PROXY;
+  parent->backends[0].ginCommCount = 2;
+  parent->backends[0].ginComms[0] = parentComms[0];
+  parent->backends[0].ginComms[1] = parentComms[1];
+  auto child = std::make_unique<ncclComm>();
+  child->sharedRes = comm_.sharedRes;  // splitShare=1
+
+  ASSERT_EQ(ncclGinInitFromParent(child.get(), &comm_), ncclSuccess);
+
+  const struct ncclGinState* gs = &child->ginState;
+  EXPECT_TRUE(gs->supported);
+  EXPECT_FALSE(gs->connected);
+  ASSERT_EQ(gs->numActiveBackends, 1);
+  EXPECT_EQ(gs->backends[0].ncclGin, &gin_);
+  EXPECT_EQ(gs->backends[0].ginInstance, ctx);
+  EXPECT_EQ(gs->backends[0].ginType, NCCL_GIN_TYPE_PROXY);
+  EXPECT_EQ(gs->backends[0].ginCommCount, 0);
+  EXPECT_EQ(gs->backends[0].ginComms[0], nullptr);
+  EXPECT_EQ(gs->backends[0].ginComms[1], nullptr);
+  EXPECT_TRUE(parent->connected);
+  EXPECT_EQ(parent->backends[0].ginCommCount, 2);
+  EXPECT_EQ(parent->backends[0].ginComms[0], parentComms[0]);
+  EXPECT_EQ(parent->backends[0].ginComms[1], parentComms[1]);
 }
 
 // A new shared split after a sibling's host finalize must not re-arm supported
@@ -381,8 +477,28 @@ TEST(GinTypeListTest, EmptyGinTypeCountsAsUnset) {
   }
 }
 
-// AICOMRCCL-3417: Anvil SDMA stays on a single physical host alongside PROXY.
-TEST_F(GinFinalizeTest, AnvilSdma_KeptWithProxyOnSingleHost) {
+// Which communicators keep Anvil SDMA next to PROXY (gin_anvil_reach.h): every
+// single-host communicator, and across hosts only a fabric pod of at most
+// kGinAnvilMaxRanks ranks that all opted in. MI300X and MI350 never form a pod:
+// ginAnvilFabricMemCapable needs gfx1250 with MNNVL. MNNVL is set per rank, so
+// a rank outside the pod (fabricMem false) still takes the vote its peers take
+// and votes no; otherwise they would wait for it in the allgather.
+struct AnvilReachCase {
+  const char* name;
+  int nHosts;
+  int nRanks;
+  bool fabricMem;      // ginAnvilFabricMemCapable
+  bool localPodOptIn;  // this rank
+  bool peerPodOptIn;   // every other rank
+  bool kept;
+  int podVotes;
+  bool crossNic = true;  // false: NCCL_CROSS_NIC=0 somewhere, GIN connects RAIL
+};
+
+class GinAnvilReachTest : public GinFinalizeTest, public ::testing::WithParamInterface<AnvilReachCase> {};
+
+TEST_P(GinAnvilReachTest, AnvilKeptOnlyWithinSdmaReach) {
+  const AnvilReachCase& c = GetParam();
   void* anvil = std::malloc(8);
   void* proxy = std::malloc(8);
   fake_.lastCtx = anvil;
@@ -391,22 +507,52 @@ TEST_F(GinFinalizeTest, AnvilSdma_KeptWithProxyOnSingleHost) {
   struct ncclGinState* ginState = &comm_.ginState;
   ginState->backends[0].ginType = NCCL_GIN_TYPE_ANVIL_SDMA;
   ginState->backends[1].ginType = NCCL_GIN_TYPE_PROXY;
-  topo_->nHosts = 1;
+  topo_->nHosts = c.nHosts;
+  comm_.nRanks = c.nRanks;
+  g_anvilFabricMem = c.fabricMem;
+  g_anvilCrossNic = c.crossNic;
+  g_anvilPodOptIn = c.localPodOptIn;
+  peerPodOptIn_ = c.peerPodOptIn;
 
   EXPECT_EQ(ncclGinSetDefaultBackend(&comm_,
                                      BIT(NCCL_GIN_TYPE_ANVIL_SDMA) | BIT(NCCL_GIN_TYPE_PROXY)),
             ncclSuccess);
+  EXPECT_EQ(podVotes_, c.podVotes);
   EXPECT_TRUE(ginState->supported);
-  EXPECT_EQ(ginState->numActiveBackends, 2);
-  EXPECT_EQ(fake_.finalizeCalls, 0);
-  std::free(anvil);
+  // Priority order depends on ENABLE_ROCSHMEM_GIN, so only membership is checked.
+  bool kept = false;
+  for (int i = 0; i < ginState->numActiveBackends; i++) {
+    kept |= ginState->backends[i].ginType == NCCL_GIN_TYPE_ANVIL_SDMA;
+  }
+  EXPECT_EQ(kept, c.kept);
+  EXPECT_EQ(ginState->numActiveBackends, c.kept ? 2 : 1);
+  EXPECT_EQ(fake_.finalizeCalls, c.kept ? 0 : 1);
+  if (c.kept) std::free(anvil);
   std::free(proxy);
   fake_.lastCtx = nullptr;
 }
 
-// AICOMRCCL-3417: Anvil SDMA is dropped when topo reports more than one host,
-// including MNNVL pods that fold nNodes to 1. PROXY remains the default.
-TEST_F(GinFinalizeTest, AnvilSdma_DroppedOnMultiHostKeepsProxy) {
+INSTANTIATE_TEST_SUITE_P(
+    PerSystem, GinAnvilReachTest,
+    ::testing::Values(
+        AnvilReachCase{"SingleHost", 1, 8, false, false, false, true, 0},
+        AnvilReachCase{"SingleHostWithFabricMem", 1, 4, true, true, true, true, 0},
+        AnvilReachCase{"MultiHostOutsidePod", 2, 16, false, true, true, false, 1},
+        AnvilReachCase{"FabricPodWithoutThisRank", 2, 8, false, true, true, false, 1},
+        AnvilReachCase{"FabricPodWithoutOptIn", 2, 8, true, false, false, false, 1},
+        AnvilReachCase{"FabricPod", 2, 8, true, true, true, true, 1},
+        AnvilReachCase{"FabricPodOnlyPeersOptIn", 2, 8, true, false, true, false, 1},
+        AnvilReachCase{"FabricPodOnlyThisRankOptIn", 2, 8, true, true, false, false, 1},
+        AnvilReachCase{"FabricPod8P32G", 8, 32, true, true, true, true, 1},
+        AnvilReachCase{"FabricPodAtRankCap", 4, kGinAnvilMaxRanks, true, true, true, true, 1},
+        AnvilReachCase{"FabricPodAboveRankCap", 4, kGinAnvilMaxRanks + 1, true, true, true, false, 0},
+        AnvilReachCase{"FabricPodRailConnected", 2, 8, true, true, true, false, 0, false},
+        AnvilReachCase{"SingleHostRailConnected", 1, 4, true, true, true, true, 0, false}),
+    [](const ::testing::TestParamInfo<AnvilReachCase>& info) { return std::string(info.param.name); });
+
+// The pod exception does not override the all-ranks mask: a rank without Anvil
+// still removes it everywhere.
+TEST_F(GinFinalizeTest, AnvilSdma_FabricPodStillHonorsGlobalMask) {
   void* anvil = std::malloc(8);
   void* proxy = std::malloc(8);
   fake_.lastCtx = anvil;
@@ -416,19 +562,70 @@ TEST_F(GinFinalizeTest, AnvilSdma_DroppedOnMultiHostKeepsProxy) {
   ginState->backends[0].ginType = NCCL_GIN_TYPE_ANVIL_SDMA;
   ginState->backends[1].ginType = NCCL_GIN_TYPE_PROXY;
   topo_->nHosts = 2;
+  comm_.nRanks = 8;
+  g_anvilFabricMem = true;
+  g_anvilPodOptIn = true;
 
-  EXPECT_EQ(ncclGinSetDefaultBackend(&comm_,
-                                     BIT(NCCL_GIN_TYPE_ANVIL_SDMA) | BIT(NCCL_GIN_TYPE_PROXY)),
+  EXPECT_EQ(ncclGinSetDefaultBackend(&comm_, BIT(NCCL_GIN_TYPE_PROXY)), ncclSuccess);
+  ASSERT_EQ(ginState->numActiveBackends, 1);
+  EXPECT_EQ(ginState->backends[0].ginType, NCCL_GIN_TYPE_PROXY);
+  EXPECT_EQ(fake_.finalizeCalls, 1);
+  // Without Anvil in the all-ranks mask no rank takes the pod vote.
+  EXPECT_EQ(podVotes_, 0);
+  std::free(proxy);
+  fake_.lastCtx = nullptr;
+}
+
+// The opt-in is agreed: one peer without it keeps Anvil off across hosts on
+// every rank, including those that opted in.
+TEST_F(GinFinalizeTest, AnvilSdma_FabricPodNeedsEveryRankOptIn) {
+  void* anvil = std::malloc(8);
+  void* proxy = std::malloc(8);
+  fake_.lastCtx = anvil;
+  addActiveBackend(anvil);
+  addActiveBackend(proxy);
+  struct ncclGinState* ginState = &comm_.ginState;
+  ginState->backends[0].ginType = NCCL_GIN_TYPE_ANVIL_SDMA;
+  ginState->backends[1].ginType = NCCL_GIN_TYPE_PROXY;
+  topo_->nHosts = 2;
+  comm_.nRanks = 8;
+  comm_.rank = 3;
+  g_anvilFabricMem = true;
+  g_anvilPodOptIn = true;
+  peerPodOptIn_ = false;
+
+  EXPECT_EQ(ncclGinSetDefaultBackend(&comm_, BIT(NCCL_GIN_TYPE_ANVIL_SDMA) | BIT(NCCL_GIN_TYPE_PROXY)),
             ncclSuccess);
-  EXPECT_TRUE(ginState->supported);
-  EXPECT_EQ(ginState->numActiveBackends, 1);
+  EXPECT_EQ(podVotes_, 1);
+  ASSERT_EQ(ginState->numActiveBackends, 1);
   EXPECT_EQ(ginState->backends[0].ginType, NCCL_GIN_TYPE_PROXY);
   EXPECT_EQ(fake_.finalizeCalls, 1);
   std::free(proxy);
   fake_.lastCtx = nullptr;
 }
 
-// AICOMRCCL-3417: Anvil-only on multi-host leaves zero backends and clears supported
+// A failed vote fails backend selection rather than guessing, since peers
+// that did finish the allgather act on its result.
+TEST_F(GinFinalizeTest, AnvilSdma_FabricPodVoteFailurePropagates) {
+  void* anvil = std::malloc(8);
+  fake_.lastCtx = anvil;
+  addActiveBackend(anvil);
+  struct ncclGinState* ginState = &comm_.ginState;
+  ginState->backends[0].ginType = NCCL_GIN_TYPE_ANVIL_SDMA;
+  topo_->nHosts = 2;
+  comm_.nRanks = 8;
+  g_anvilFabricMem = true;
+  g_anvilPodOptIn = true;
+  g_bootstrapAllGather = [](void*, void*, int) { return ncclSystemError; };
+
+  EXPECT_EQ(ncclGinSetDefaultBackend(&comm_, BIT(NCCL_GIN_TYPE_ANVIL_SDMA)), ncclSystemError);
+  EXPECT_EQ(ginState->numActiveBackends, 1);
+  EXPECT_EQ(fake_.finalizeCalls, 0);
+  EXPECT_EQ(ncclGinFinalize(&comm_), ncclSuccess);
+  fake_.lastCtx = nullptr;
+}
+
+// AICOMRCCL-3417: Anvil-only on a multi-host MI300 leaves zero backends and clears supported
 // so init.cc keeps globalGinSupport NONE.
 TEST_F(GinFinalizeTest, AnvilSdmaOnly_MultiHostClearsSupported) {
   void* anvil = std::malloc(8);
@@ -437,11 +634,14 @@ TEST_F(GinFinalizeTest, AnvilSdmaOnly_MultiHostClearsSupported) {
   struct ncclGinState* ginState = &comm_.ginState;
   ginState->backends[0].ginType = NCCL_GIN_TYPE_ANVIL_SDMA;
   topo_->nHosts = 2;
+  comm_.nRanks = 16;
 
   EXPECT_EQ(ncclGinSetDefaultBackend(&comm_, BIT(NCCL_GIN_TYPE_ANVIL_SDMA)), ncclSuccess);
   EXPECT_FALSE(ginState->supported);
   EXPECT_EQ(ginState->numActiveBackends, 0);
   EXPECT_EQ(fake_.finalizeCalls, 1);
+  // Not in a pod, this rank still takes the vote and votes no.
+  EXPECT_EQ(podVotes_, 1);
 }
 
 // Success path: keep the context, mark the plugin enabled, do not finalize.
@@ -456,6 +656,70 @@ TEST_F(GinPluginInitTest, KeepsContextWhenDevicesSucceed) {
   EXPECT_EQ(fake_.finalizeCalls, 0);
   ASSERT_NE(ctx_, nullptr);
   EXPECT_EQ(ctx_, fake_.lastCtx);
+}
+
+// ncclGinPluginLoad probes the GIN API versions newest first and keeps the first symbol the library exports.
+class GinPluginLoadTest : public ::testing::Test {
+ protected:
+  ncclGin_t v13_{}, v14_{}, v15_{};
+  ginPluginLib_t lib_{};
+
+  void SetUp() override {
+    ResetLoaderSeams();
+    g_ginLib = reinterpret_cast<void*>(0x6e1);
+    std::strncpy(lib_.name, "libfake-gin.so", MAX_STR_LEN - 1);
+    lib_.state = ncclGinPluginStateLoadReady;
+  }
+  void TearDown() override { ResetLoaderSeams(); }
+
+  static void ResetLoaderSeams() {
+    g_ginV13 = g_ginV14 = g_ginV15 = nullptr;
+    g_ginProbes.clear();
+    g_ginLib = nullptr;
+    g_ginLibCloses = 0;
+  }
+
+  ncclResult_t Load() { return ncclGinPluginLoad(&lib_); }
+};
+
+TEST_F(GinPluginLoadTest, PrefersV15WhenEveryVersionIsExported) {
+  g_ginV13 = &v13_;
+  g_ginV14 = &v14_;
+  g_ginV15 = &v15_;
+  ASSERT_EQ(ncclSuccess, Load());
+  EXPECT_EQ(&v15_, lib_.ncclGin);
+  EXPECT_EQ(15, lib_.version);
+  EXPECT_EQ(ncclGinPluginStateInitReady, lib_.state);
+  EXPECT_EQ(g_ginProbes, std::vector<int>{15});
+}
+
+TEST_F(GinPluginLoadTest, FallsBackToV14) {
+  g_ginV13 = &v13_;
+  g_ginV14 = &v14_;
+  ASSERT_EQ(ncclSuccess, Load());
+  EXPECT_EQ(&v14_, lib_.ncclGin);
+  EXPECT_EQ(14, lib_.version);
+  EXPECT_EQ(ncclGinPluginStateInitReady, lib_.state);
+  EXPECT_EQ(g_ginProbes, (std::vector<int>{15, 14}));
+}
+
+TEST_F(GinPluginLoadTest, FallsBackToV13) {
+  g_ginV13 = &v13_;
+  ASSERT_EQ(ncclSuccess, Load());
+  EXPECT_EQ(&v13_, lib_.ncclGin);
+  EXPECT_EQ(13, lib_.version);
+  EXPECT_EQ(ncclGinPluginStateInitReady, lib_.state);
+  EXPECT_EQ(g_ginProbes, (std::vector<int>{15, 14, 13}));
+}
+
+TEST_F(GinPluginLoadTest, FailsAndClosesTheLibraryWhenNoVersionIsExported) {
+  ASSERT_EQ(ncclSuccess, Load());
+  EXPECT_EQ(nullptr, lib_.ncclGin);
+  EXPECT_EQ(nullptr, lib_.dlHandle);
+  EXPECT_EQ(0, lib_.version);
+  EXPECT_EQ(ncclGinPluginStateLoadFailed, lib_.state);
+  EXPECT_EQ(1, g_ginLibCloses);
+  EXPECT_EQ(g_ginProbes, (std::vector<int>{15, 14, 13}));
 }
 
 }  // namespace

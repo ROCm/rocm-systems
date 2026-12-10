@@ -57,6 +57,8 @@ HIP, libva, libdrm_amdgpu, pthreads. Optional: FFmpeg (>= 4.0.4) for samples, ex
 - `rocdec_Decode-HEVC` — low-level C API decode (rocdecDecode sample)
 - `rocDecode_Negative_API_Tests` — invalid parameter tests for all public API functions
 - `video_decodeCaps` — query hardware decoder capabilities (videoDecodeCaps sample)
+- `rocDecode_Destroy_At_Exit_Test` — destroys a decoder from a static object's destructor at process exit, after rocDecode's internal VA context is gone
+- `rocDecode_Device_Context_Test` — decoder on device N used from a thread on device 0: frames imported and freed, caller's device restored (skipped with fewer than two GPUs)
 
 
 **Extended tests (require FFmpeg + `ENABLE_EXTENDED_TESTS=ON`):**
@@ -66,6 +68,8 @@ HIP, libva, libdrm_amdgpu, pthreads. Optional: FFmpeg (>= 4.0.4) for samples, ex
 - `video_decodeRGB-HEVC` — decode + YUV-to-RGB color conversion
 - `video_decodeMem-HEVC` — memory chunk-based decode
 - `video_decodeRGB-Resize` — decode + RGB + resize
+- `video_decodeAsync-sync-copy-{HEVC,AVC,AV1,VP9}` — producer-consumer decode that copies each frame in the display callback (videoDecodeAsync sample)
+- `video_decodeAsync-no-copy-control` — videoDecodeAsync control run that passes surfaces on without copying and must detect the resulting corruption
 - `video_decode-Host-Backend` — FFmpeg software decode (not built under TheRock)
 
 **ASAN support:** The test CMakeLists auto-detects AddressSanitizer and sets `LD_PRELOAD` for `libclang_rt.asan` on each test.
@@ -100,7 +104,7 @@ Input (video file)
 - **`src/amd_detail/`** — rocprofiler API tracing/dispatch
 - **`src/commons.h`** — Singleton logger, exception class, RAII function-scope logging macros
 - **`utils/`** — High-level utility classes shared by samples (see below)
-- **`samples/`** — 10 sample applications demonstrating different decode scenarios
+- **`samples/`** — 12 sample applications demonstrating different decode scenarios
 - **`test/`** — CTest definitions, negative API tests, Python conformance/benchmark scripts
 
 ### Key Internal Classes

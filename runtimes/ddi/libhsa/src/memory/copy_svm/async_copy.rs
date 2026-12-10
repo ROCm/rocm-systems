@@ -4,7 +4,7 @@
 //! Async copy submission, batches, rectangles, and engine queries.
 
 use super::*;
-use crate::runtime::{ApiLeaseScope, InFlightToken, InFlightTracker};
+use crate::admission::{ApiLeaseScope, InFlightToken, InFlightTracker};
 
 /// Keeps nested native retirement admitted through the worker's cleanup tail.
 /// The body must release retained resources even if ordinary admission closed.
@@ -13,10 +13,10 @@ fn with_copy_worker_lease(
     cleanup: Option<InFlightToken>,
     body: impl FnOnce(bool),
 ) {
-    let lease = cleanup
-        .or_else(|| inflight.enter())
-        .map(ApiLeaseScope::enter);
-    body(lease.is_some());
+    match cleanup.or_else(|| inflight.enter()) {
+        Some(token) => ApiLeaseScope::run(token, || body(true)),
+        None => body(false),
+    }
 }
 
 /// Enqueued copy with its operands retained until completion signaling.
@@ -33,7 +33,7 @@ pub(crate) struct AsyncCopyTask {
 
 /// Queues a resolved copy job for execution by a memory worker.
 pub(crate) fn enqueue_copy_job(
-    runtime: &mut HsaState,
+    runtime: &mut HsaSession,
     tasks: Vec<AsyncCopyTask>,
     dependency_slice: &[HsaSignal],
 ) -> Status {
@@ -50,19 +50,17 @@ pub(crate) fn enqueue_copy_job(
     let Some(handle_count) = dependency_slice.len().checked_add(tasks.len()) else {
         return OUT_OF_RESOURCES;
     };
-    if handles.try_reserve_exact(handle_count).is_err()
-        || runtime.memory_state.workers.try_reserve(1).is_err()
-    {
+    if handles.try_reserve_exact(handle_count).is_err() {
         return OUT_OF_RESOURCES;
     }
     handles.extend_from_slice(dependency_slice);
     handles.extend(tasks.iter().map(|task| task.completion));
-    let stop = runtime.operation_stop();
-    let cleanup = match runtime.inherit_cleanup() {
+    let stop = runtime.control.operation_stop();
+    let cleanup = match runtime.control.inherit_cleanup() {
         Ok(cleanup) => cleanup,
         Err(status) => return status,
     };
-    let inflight = runtime.inflight.clone();
+    let inflight = runtime.control.inflight.clone();
     let mut pending = match PendingAsyncRetention::new(
         &mut runtime.signal_state,
         &mut runtime.memory_state,
@@ -87,57 +85,57 @@ pub(crate) fn enqueue_copy_job(
     let worker_handles = pending.handles.clone();
     let health = pending.memory.health.clone();
     let dependency_len = dependency_slice.len();
-    let worker = match thread::Builder::new()
-        .name("rocddi-hsa-copy".into())
-        .spawn(move || {
-            with_copy_worker_lease(&inflight, cleanup, |admitted| {
-                let mut execute = admitted
-                    && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        wait_async_dependencies(&worker_handles[..dependency_len], &stop)
+    let job = Box::new(move || {
+        with_copy_worker_lease(&inflight, cleanup, |admitted| {
+            let mut execute = admitted
+                && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    wait_async_dependencies(&worker_handles[..dependency_len], &stop)
+                }))
+                .unwrap_or(false);
+            for task in tasks {
+                let result = if execute {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        execute_copy_route(task.route, task.sdma_engine, profile_enabled, &stop)
                     }))
-                    .unwrap_or(false);
-                for task in tasks {
-                    let result = if execute {
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            execute_copy_route(task.route, task.sdma_engine, profile_enabled, &stop)
-                        }))
-                        .unwrap_or(Err(CopyRouteFailure {
-                            status: ERROR,
-                            operands_may_be_live: true,
-                        }))
-                    } else {
-                        Err(CopyRouteFailure::retired(ERROR))
-                    };
-                    let (success, may_be_live, profile) = match result {
-                        Ok(profile) => (true, false, profile),
-                        Err(failure) => (false, failure.operands_may_be_live, None),
-                    };
-                    if may_be_live {
-                        health.quarantine();
-                    }
-                    // Release only this operation's backing before publishing its
-                    // completion. Later operations keep their own borrows.
-                    release_async_resources(&[], &task.borrowed_memory, may_be_live);
-                    finish_async_copy_signal(task.completion, success, profile);
-                    execute = success;
+                    .unwrap_or(Err(CopyRouteFailure {
+                        status: ERROR,
+                        operands_may_be_live: true,
+                    }))
+                } else {
+                    Err(CopyRouteFailure::retired(ERROR))
+                };
+                let (success, may_be_live, profile) = match result {
+                    Ok(profile) => (true, false, profile),
+                    Err(failure) => (false, failure.operands_may_be_live, None),
+                };
+                if may_be_live {
+                    health.quarantine();
                 }
-                release_async_resources(&worker_handles, &[], false);
-            });
-        }) {
-        Ok(worker) => worker,
-        Err(_) => return OUT_OF_RESOURCES,
-    };
+                // Release only this operation's backing before publishing its
+                // completion. Later operations keep their own borrows.
+                release_async_resources(&[], &task.borrowed_memory, may_be_live);
+                finish_async_copy_signal(task.completion, success, profile);
+                execute = success;
+            }
+            release_async_resources(&worker_handles, &[], false);
+        });
+    });
+    if let Err(status) = pending
+        .memory
+        .submit_copy(job, &runtime.control.stop_workers)
+    {
+        return status;
+    }
     for completion in pending.handles.iter().skip(dependency_len) {
         pending.signals.set_copy_profile(*completion, None);
     }
     pending.transfer_to_worker();
-    pending.memory.workers.push(worker);
     SUCCESS
 }
 
 /// Resolves and queues an asynchronous copy with retained operands.
 pub(crate) fn enqueue_async_copy(
-    runtime: &mut HsaState,
+    runtime: &mut HsaSession,
     resolved: ResolvedAsyncCopy,
     dependency_slice: &[HsaSignal],
     completion: HsaSignal,
@@ -204,19 +202,6 @@ pub(crate) unsafe fn submit_async_copy(
         {
             return INVALID_SIGNAL;
         }
-        if size == 0 {
-            if !runtime.is_agent(dst_agent) || !runtime.is_agent(src_agent) {
-                return INVALID_AGENT;
-            }
-            if let Some(mask) = engine {
-                match copy_engine_mask(runtime, dst_agent, src_agent) {
-                    Ok(available) if available & mask != 0 => {}
-                    Ok(_) => return INVALID_ARGUMENT,
-                    Err(status) => return status,
-                }
-            }
-            return SUCCESS;
-        }
         let resolved = match resolve_async_copy(
             runtime,
             dst as usize,
@@ -235,6 +220,18 @@ pub(crate) unsafe fn submit_async_copy(
             Err(status) => return status,
         };
         let sdma_engine = match (engine, &resolved.route) {
+            (None, AsyncCopyRoute::Noop) => return SUCCESS,
+            (Some(mask), AsyncCopyRoute::Noop) => {
+                return match empty_copy_engine_mask(
+                    runtime,
+                    (dst_agent, dst as usize),
+                    (src_agent, src as usize),
+                ) {
+                    Ok(available) if available & mask != 0 => SUCCESS,
+                    Ok(_) => INVALID_ARGUMENT,
+                    Err(status) => status,
+                };
+            }
             (Some(_), AsyncCopyRoute::Gpu { compute: true, .. }) => None,
             (Some(mask), AsyncCopyRoute::Gpu { index, .. }) => {
                 let available = match copy_engine_mask_for_gpu(runtime, *index) {
@@ -251,6 +248,23 @@ pub(crate) unsafe fn submit_async_copy(
         };
         enqueue_async_copy(runtime, resolved, dependency_slice, completion, sdma_engine)
     })
+}
+
+/// Discovers omitted agents only when an empty copy must validate an engine.
+fn empty_copy_engine_mask(
+    runtime: &HsaSession,
+    dst: (HsaAgent, usize),
+    src: (HsaAgent, usize),
+) -> Result<u32, Status> {
+    let agent = |(requested, address): (HsaAgent, usize)| {
+        // The no-op route has already validated explicit agent handles.
+        if requested.handle != 0 {
+            return Ok(requested);
+        }
+        let description = copy_pointer_description(runtime, address, 0)?;
+        copy_agent(runtime, requested, description.as_ref())
+    };
+    copy_engine_mask(runtime, agent(dst)?, agent(src)?)
 }
 
 /// One validated input operation in an HSA async copy batch.
@@ -430,7 +444,7 @@ unsafe fn batch_copy_entries(op: HsaAmdMemoryCopyOp) -> Result<Vec<BatchCopyEntr
 
 /// Resolves indirect batch entry to a validated runtime resource.
 fn resolve_indirect_batch_entry(
-    runtime: &HsaState,
+    runtime: &HsaSession,
     entry: &BatchCopyEntry,
     indirect_source: bool,
     indirect_destination: bool,
@@ -451,12 +465,12 @@ fn resolve_indirect_batch_entry(
         destination_description.as_ref(),
     )?;
     let index = selected
-        .or(runtime.gpu_index(source_agent))
-        .or(runtime.gpu_index(destination_agent))
+        .or(runtime.agents.gpu_index(source_agent))
+        .or(runtime.agents.gpu_index(destination_agent))
         .ok_or(INVALID_AGENT)?;
     if (
-        runtime.gpus[index].info().gfx_major,
-        runtime.gpus[index].info().gfx_minor,
+        runtime.agents.gpus[index].info().gfx_major,
+        runtime.agents.gpus[index].info().gfx_minor,
     ) != (12, 5)
     {
         return Err(NOT_SUPPORTED);
@@ -497,7 +511,7 @@ fn resolve_indirect_batch_entry(
     Ok(ResolvedAsyncCopy {
         route: AsyncCopyRoute::Gpu {
             compute: false,
-            device: Box::new(runtime.gpus[index].device.clone()),
+            device: Box::new(runtime.agents.gpus[index].device.clone()),
             index,
             entry: GpuCopyEntry::Indirect {
                 destination,
@@ -513,7 +527,7 @@ fn resolve_indirect_batch_entry(
 
 /// Resolves batch copy entries to a validated runtime resource.
 fn resolve_batch_copy_entries(
-    runtime: &HsaState,
+    runtime: &HsaSession,
     entries: &[BatchCopyEntry],
 ) -> Result<(AsyncCopyRoute, Vec<Option<usize>>), Status> {
     let mut prepared_entries = Vec::new();
@@ -533,8 +547,8 @@ fn resolve_batch_copy_entries(
     let mut selected: Option<(usize, Box<Device>)> = None;
     for entry in entries {
         if entry.size != 0
-            && runtime.gpu_index(entry.source_agent).is_none()
-            && runtime.gpu_index(entry.destination_agent).is_none()
+            && runtime.agents.gpu_index(entry.source_agent).is_none()
+            && runtime.agents.gpu_index(entry.destination_agent).is_none()
         {
             return Err(INVALID_AGENT);
         }
@@ -576,7 +590,7 @@ fn resolve_batch_copy_entries(
             else {
                 return Err(NOT_SUPPORTED);
             };
-            let info = runtime.gpus[index].info();
+            let info = runtime.agents.gpus[index].info();
             let alignment = match (info.gfx_major, info.gfx_minor) {
                 (9, 4 | 5) => 64,
                 (12, 5) => 32,
@@ -646,7 +660,7 @@ pub(crate) struct PreparedBatchCopy {
 
 /// Resolves the address used by a batch wait or signal operation.
 fn batch_control_address(
-    runtime: &HsaState,
+    runtime: &HsaSession,
     pointer: usize,
     gpu: HsaAgent,
     permission: u32,
@@ -724,7 +738,7 @@ unsafe fn rect_batch_entries(op: HsaAmdMemoryCopyOp) -> Result<Vec<RectBatchEntr
 /// Copies and resolves every box before an asynchronous batch is accepted.
 #[allow(unsafe_code)]
 unsafe fn resolve_rect_batch(
-    runtime: &HsaState,
+    runtime: &HsaSession,
     op: HsaAmdMemoryCopyOp,
 ) -> Result<(AsyncCopyRoute, Vec<Option<usize>>), Status> {
     // SAFETY: The caller supplies all descriptor arrays until this call returns.
@@ -737,7 +751,7 @@ unsafe fn resolve_rect_batch(
     bases
         .try_reserve_exact(decoded.len() * 2)
         .map_err(|_| OUT_OF_RESOURCES)?;
-    let mut selected = runtime.gpu_index(op.source_agent);
+    let mut selected = runtime.agents.gpu_index(op.source_agent);
     for entry in decoded {
         let source_address = entry.rect.source as usize;
         let destination_address = entry.rect.destination as usize;
@@ -752,15 +766,16 @@ unsafe fn resolve_rect_batch(
             entry.destination_agent,
             destination_description.as_ref(),
         )?;
-        if runtime.gpu_index(source_agent).is_none()
-            && runtime.gpu_index(destination_agent).is_none()
+        if runtime.agents.gpu_index(source_agent).is_none()
+            && runtime.agents.gpu_index(destination_agent).is_none()
         {
             return Err(INVALID_AGENT);
         }
         let gpu_index = *selected.get_or_insert(
             runtime
+                .agents
                 .gpu_index(source_agent)
-                .or(runtime.gpu_index(destination_agent))
+                .or(runtime.agents.gpu_index(destination_agent))
                 .ok_or(INVALID_AGENT)?,
         );
         copy_uses_compute(
@@ -799,7 +814,7 @@ unsafe fn resolve_rect_batch(
     let index = selected.ok_or(INVALID_AGENT)?;
     Ok((
         AsyncCopyRoute::GpuBatch {
-            device: Box::new(runtime.gpus[index].device.clone()),
+            device: Box::new(runtime.agents.gpus[index].device.clone()),
             index,
             entries,
             controls: BatchCopyControls::default(),
@@ -808,10 +823,25 @@ unsafe fn resolve_rect_batch(
     ))
 }
 
+/// Linear broadcast fans out through SDMA. Its destination count is limited
+/// by the descriptor's 16-bit entry count whenever the source supports SDMA.
+pub(crate) fn broadcast_limit(runtime: &HsaSession, index: usize) -> u32 {
+    if runtime.config.sdma_enabled
+        && runtime.agents.gpus[index]
+            .device
+            .gpu()
+            .is_ok_and(|gpu| gpu.supports_linear_copy())
+    {
+        u32::from(u16::MAX)
+    } else {
+        0
+    }
+}
+
 #[allow(unsafe_code)]
 /// Prepares batch copy before publication or execution.
 pub(crate) unsafe fn prepare_batch_copy(
-    runtime: &HsaState,
+    runtime: &HsaSession,
     operations: &[HsaAmdMemoryCopyOp],
 ) -> Result<PreparedBatchCopy, Status> {
     let completion = batch_completion(operations)?;
@@ -850,8 +880,14 @@ pub(crate) unsafe fn prepare_batch_copy(
         {
             return Err(INVALID_ARGUMENT);
         }
-        if op.operation == 1 && runtime.gpu_index(op.source_agent).is_none() {
-            return Err(INVALID_AGENT);
+        if op.operation == 1 {
+            let index = runtime
+                .agents
+                .gpu_index(op.source_agent)
+                .ok_or(INVALID_AGENT)?;
+            if broadcast_limit(runtime, index) == 0 {
+                return Err(INVALID_ARGUMENT);
+            }
         }
         // SAFETY: Each operation selects the documented scalar or array union
         // members. All array values are copied before the caller returns.
@@ -870,8 +906,8 @@ pub(crate) unsafe fn prepare_batch_copy(
         {
             if (op.wait.function != 0 || op.signal.operation != 0)
                 && ((
-                    runtime.gpus[*index].info().gfx_major,
-                    runtime.gpus[*index].info().gfx_minor,
+                    runtime.agents.gpus[*index].info().gfx_major,
+                    runtime.agents.gpus[*index].info().gfx_minor,
                 ) != (12, 5)
                     || entries.iter().any(|entry| {
                         !matches!(
@@ -981,11 +1017,11 @@ pub(crate) fn pitched_copy_range(
 }
 
 /// Copies engine mask for GPU after validating its source and destination.
-fn copy_engine_mask_for_gpu(runtime: &HsaState, index: usize) -> Result<u32, Status> {
-    if !runtime.sdma_enabled {
+fn copy_engine_mask_for_gpu(runtime: &HsaSession, index: usize) -> Result<u32, Status> {
+    if !runtime.config.sdma_enabled {
         return Ok(0);
     }
-    let gpu = runtime.gpus[index].device.gpu().map_err(map_error)?;
+    let gpu = runtime.agents.gpus[index].device.gpu().map_err(map_error)?;
     if !gpu.supports_linear_copy() {
         return Ok(0);
     }
@@ -996,18 +1032,22 @@ fn copy_engine_mask_for_gpu(runtime: &HsaState, index: usize) -> Result<u32, Sta
 
 /// Copies engine mask after validating its source and destination.
 pub(crate) fn copy_engine_mask(
-    runtime: &HsaState,
+    runtime: &HsaSession,
     dst: HsaAgent,
     src: HsaAgent,
 ) -> Result<u32, Status> {
-    if !runtime.peer_sdma_enabled
+    if !runtime.config.peer_sdma_enabled
         && dst != src
-        && runtime.gpu_index(dst).is_some()
-        && runtime.gpu_index(src).is_some()
+        && runtime.agents.gpu_index(dst).is_some()
+        && runtime.agents.gpu_index(src).is_some()
     {
         return Ok(0);
     }
-    let Some(index) = runtime.gpu_index(src).or_else(|| runtime.gpu_index(dst)) else {
+    let Some(index) = runtime
+        .agents
+        .gpu_index(src)
+        .or_else(|| runtime.agents.gpu_index(dst))
+    else {
         return Ok(0);
     };
     copy_engine_mask_for_gpu(runtime, index)

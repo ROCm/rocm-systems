@@ -6,16 +6,21 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 
-use rocddi::memory::device::{
-    MemoryKind, VirtualAddress, VirtualMemoryOptions, VirtualMemoryPlacement,
-};
+use rocddi::memory::device::{MemoryKind, VirtualAddress, VirtualMemoryPlacement};
 
 use crate::ffi::*;
+use crate::lifecycle::{initialized_mut, lock};
 use crate::memory::pool::*;
 use crate::memory::virtual_memory::*;
 use crate::memory::*;
 use crate::platform::memory as native_memory;
-use crate::runtime::{HsaState, boundary, initialized_mut, lock, map_error};
+use crate::status::{boundary, map_error};
+
+/// Resolves the HSA default to one host page and validates explicit alignments.
+fn reservation_alignment(requested: u64, page: u64) -> Option<u64> {
+    let alignment = if requested == 0 { page } else { requested };
+    (alignment >= page && alignment.is_power_of_two()).then_some(alignment)
+}
 
 #[cfg_attr(
     all(hsa_tool_dispatch, not(test)),
@@ -29,14 +34,8 @@ pub unsafe extern "C" fn hsa_amd_vmem_address_reserve(
     requested: u64,
     flags: u64,
 ) -> Status {
-    boundary(|| {
-        // SAFETY: This entry point is the default-alignment form of the same ABI.
-        let page = match current_host_page() {
-            Ok(page) => page,
-            Err(status) => return status,
-        };
-        unsafe { hsa_amd_vmem_address_reserve_align(address, size, requested, page as u64, flags) }
-    })
+    // SAFETY: Both entry points require the same writable output storage.
+    unsafe { hsa_amd_vmem_address_reserve_align(address, size, requested, 0, flags) }
 }
 
 #[cfg_attr(
@@ -57,11 +56,12 @@ pub unsafe extern "C" fn hsa_amd_vmem_address_reserve_align(
             Ok(page) => page,
             Err(status) => return status,
         };
+        let Some(alignment) = reservation_alignment(alignment, page as u64) else {
+            return INVALID_ARGUMENT;
+        };
         if address.is_null()
             || size == 0
             || size % page != 0
-            || alignment < page as u64
-            || !alignment.is_power_of_two()
             || flags & !VMEM_ADDRESS_NO_REGISTER != 0
         {
             return INVALID_ARGUMENT;
@@ -75,6 +75,7 @@ pub unsafe extern "C" fn hsa_amd_vmem_address_reserve_align(
             Err(status) => return status,
         };
         let devices = runtime
+            .agents
             .gpus
             .iter()
             .map(|gpu| &gpu.device)
@@ -180,14 +181,13 @@ pub unsafe extern "C" fn hsa_amd_vmem_handle_create(
             Ok(page) => page,
             Err(status) => return status,
         };
-        if size == 0
-            || size % page != 0
-            || !matches!(memory_type, MEMORY_TYPE_NONE | MEMORY_TYPE_PINNED)
-            || flags & !u64::from(ALLOC_UNCACHED) != 0
-            || memory_handle.is_null()
-        {
+        if size == 0 || size % page != 0 || memory_handle.is_null() {
             return INVALID_ARGUMENT;
         }
+        let (flags, options) = match vmem_options(memory_type, flags) {
+            Ok(validated) => validated,
+            Err(status) => return status,
+        };
         let mut guard = match lock() {
             Ok(guard) => guard,
             Err(status) => return status,
@@ -196,37 +196,28 @@ pub unsafe extern "C" fn hsa_amd_vmem_handle_create(
             Ok(runtime) => runtime,
             Err(status) => return status,
         };
-        let uncached = flags & u64::from(ALLOC_UNCACHED) != 0;
-        let (device_index, kind) = if let Some((cpu_index, _)) = runtime.decode_cpu_pool(pool) {
-            (runtime.gpu_for_cpu(cpu_index), MemoryKind::System)
-        } else if let Some((index, pool_kind)) = runtime.decode_gpu_pool(pool) {
-            if pool_kind == GpuPoolKind::Group {
-                return INVALID_ALLOCATION;
-            }
-            (
-                index,
-                MemoryKind::DeviceLocal {
-                    host_visible: false,
-                    coherent: gpu_pool_coherent(pool_kind, uncached, false),
-                    extended_coherent: pool_kind == GpuPoolKind::ExtendedFine && !uncached,
-                    uncached,
-                    contiguous: false,
-                },
-            )
-        } else {
-            return INVALID_ARGUMENT;
-        };
+        let (device_index, kind) =
+            if let Some((cpu_index, _)) = runtime.agents.decode_cpu_pool(pool) {
+                // System backing already uses coherent GTT for PCIe access.
+                let Some(index) = runtime.agents.gpu_for_cpu(cpu_index) else {
+                    return INVALID_ALLOCATION;
+                };
+                (index, MemoryKind::System)
+            } else if let Some((index, pool_kind)) = runtime.agents.decode_gpu_pool(pool) {
+                if pool_kind == GpuPoolKind::Group {
+                    return INVALID_ALLOCATION;
+                }
+                (index, gpu_pool_memory_kind(pool_kind, false, flags))
+            } else {
+                return INVALID_ARGUMENT;
+            };
         if runtime.memory_state.vmem_handles.try_reserve(1).is_err() {
             return OUT_OF_RESOURCES;
         }
-        let memory = match runtime.gpus[device_index].device.create_virtual_memory(
-            kind,
-            size as u64,
-            VirtualMemoryOptions {
-                pinned: memory_type == MEMORY_TYPE_PINNED,
-                uncached,
-            },
-        ) {
+        let memory = match runtime.agents.gpus[device_index]
+            .device
+            .create_virtual_memory(kind, size as u64, options)
+        {
             Ok(memory) => memory,
             Err(error) => return map_error(error),
         };
@@ -236,7 +227,7 @@ pub unsafe extern "C" fn hsa_amd_vmem_handle_create(
         };
         runtime.memory_state.vmem_handles.insert(
             handle,
-            VmemHandle::new(VmemBacking::Owned(memory), pool, memory_type),
+            VmemHandle::new(VmemBacking::Owned { memory, flags }, pool, memory_type),
         );
         // SAFETY: The caller supplied writable output storage.
         unsafe { memory_handle.write(HsaAmdVmemAllocHandle { handle }) };
@@ -304,7 +295,7 @@ pub extern "C" fn hsa_amd_vmem_map(
     size: usize,
     offset: usize,
     memory_handle: HsaAmdVmemAllocHandle,
-    flags: u64,
+    _flags: u64,
 ) -> Status {
     boundary(|| {
         let page = match current_host_page() {
@@ -316,7 +307,6 @@ pub extern "C" fn hsa_amd_vmem_map(
             || size == 0
             || size % page != 0
             || offset % page != 0
-            || flags != 0
         {
             return INVALID_ARGUMENT;
         }
@@ -549,10 +539,13 @@ pub unsafe extern "C" fn hsa_amd_vmem_set_access(
             std::slice::from_raw_parts(descriptors, descriptor_count)
         });
         for descriptor in &requested {
-            if !runtime.is_agent(descriptor.agent_handle) {
+            if !runtime.agents.is_agent(descriptor.agent_handle) {
                 return INVALID_AGENT;
             }
-            if !valid_access_permissions(descriptor.permissions) {
+            if !valid_access_permissions(descriptor.permissions)
+                || (runtime.agents.is_cpu_agent(descriptor.agent_handle)
+                    && descriptor.permissions & ACCESS_PERMISSION_EX != 0)
+            {
                 return INVALID_ARGUMENT;
             }
         }
@@ -600,7 +593,7 @@ pub unsafe extern "C" fn hsa_amd_vmem_get_access(
         let Some(runtime) = guard.as_ref() else {
             return NOT_INITIALIZED;
         };
-        if !runtime.is_agent(agent) {
+        if !runtime.agents.is_agent(agent) {
             return INVALID_AGENT;
         }
         let Some((_, mapping)) = runtime
@@ -612,10 +605,13 @@ pub unsafe extern "C" fn hsa_amd_vmem_get_access(
         else {
             return INVALID_ALLOCATION;
         };
-        let value = mapping
-            .access
-            .get(&agent.handle)
-            .map_or(ACCESS_PERMISSION_NONE, |access| access.permissions);
+        let Some(access) = mapping.access.get(&agent.handle) else {
+            return INVALID_ALLOCATION;
+        };
+        let value = match access.reported_permissions() {
+            Ok(value) => value,
+            Err(status) => return status,
+        };
         // SAFETY: The caller supplied writable output storage.
         unsafe { permissions.write(value) };
         SUCCESS
@@ -653,9 +649,12 @@ pub unsafe extern "C" fn hsa_amd_vmem_export_shareable_handle(
         let Some(memory) = handle.owned_memory() else {
             return ERROR;
         };
-        let index = if let Some((cpu_index, _)) = runtime.decode_cpu_pool(handle.pool) {
-            runtime.gpu_for_cpu(cpu_index)
-        } else if let Some((index, _)) = runtime.decode_gpu_pool(handle.pool) {
+        let index = if let Some((cpu_index, _)) = runtime.agents.decode_cpu_pool(handle.pool) {
+            let Some(index) = runtime.agents.gpu_for_cpu(cpu_index) else {
+                return INVALID_ALLOCATION;
+            };
+            index
+        } else if let Some((index, _)) = runtime.agents.decode_gpu_pool(handle.pool) {
             index
         } else {
             return INVALID_ALLOCATION;
@@ -703,7 +702,7 @@ pub unsafe extern "C" fn hsa_amd_vmem_import_shareable_handle(
             Ok(descriptor) => descriptor,
             Err(error) => return map_error(error),
         };
-        let Some(session) = runtime.session() else {
+        let Some(session) = runtime.native_session() else {
             return ERROR;
         };
         let memory = match native_memory::import_virtual_memory(session, &descriptor) {
@@ -711,13 +710,16 @@ pub unsafe extern "C" fn hsa_amd_vmem_import_shareable_handle(
             Err(error) => return map_error(error),
         };
         let pool = match memory.info().placement {
-            Some(VirtualMemoryPlacement::System) => HsaState::cpu_pool(0, CpuPoolKind::Fine),
+            Some(VirtualMemoryPlacement::System) => {
+                crate::agent::Agents::cpu_pool(0, CpuPoolKind::Fine)
+            }
             Some(VirtualMemoryPlacement::Device(id)) => runtime
+                .agents
                 .gpus
                 .iter()
                 .position(|gpu| gpu.endpoint.id == id)
                 .map_or(HsaMemoryPool { handle: 0 }, |index| {
-                    HsaState::gpu_pool(index, GpuPoolKind::Coarse)
+                    crate::agent::Agents::gpu_pool(index, GpuPoolKind::Coarse)
                 }),
             None => HsaMemoryPool { handle: 0 },
         };
@@ -757,7 +759,13 @@ pub unsafe extern "C" fn hsa_amd_vmem_retain_alloc_handle(
             Ok(runtime) => runtime,
             Err(status) => return status,
         };
-        let Some(mapping) = runtime.memory_state.vmem_mappings.get(&(address as usize)) else {
+        let Some((_, mapping)) = runtime
+            .memory_state
+            .vmem_mappings
+            .range(..=address as usize)
+            .next_back()
+            .filter(|(_, mapping)| mapping.contains(address as usize))
+        else {
             return INVALID_ALLOCATION;
         };
         let handle_id = mapping.handle;
@@ -838,12 +846,12 @@ pub unsafe extern "C" fn hsa_amd_vmem_get_vmem_info(
             return INVALID_ALLOCATION;
         };
         let (size, agent) = match &handle.backing {
-            VmemBacking::Owned(memory) => {
-                let agent = if let Some((index, _)) = runtime.decode_cpu_pool(handle.pool) {
+            VmemBacking::Owned { memory, .. } => {
+                let agent = if let Some((index, _)) = runtime.agents.decode_cpu_pool(handle.pool) {
                     HsaAgent {
                         handle: CPU_AGENT + index as u64,
                     }
-                } else if let Some((index, _)) = runtime.decode_gpu_pool(handle.pool) {
+                } else if let Some((index, _)) = runtime.agents.decode_gpu_pool(handle.pool) {
                     HsaAgent {
                         handle: GPU_AGENT_BASE + index as u64,
                     }
@@ -856,7 +864,11 @@ pub unsafe extern "C" fn hsa_amd_vmem_get_vmem_info(
                 let agent = match memory.info().placement {
                     Some(VirtualMemoryPlacement::System) => HsaAgent { handle: CPU_AGENT },
                     Some(VirtualMemoryPlacement::Device(id)) => {
-                        let Some(index) = runtime.gpus.iter().position(|gpu| gpu.endpoint.id == id)
+                        let Some(index) = runtime
+                            .agents
+                            .gpus
+                            .iter()
+                            .position(|gpu| gpu.endpoint.id == id)
                         else {
                             return INVALID_ALLOCATION;
                         };
@@ -907,10 +919,10 @@ pub unsafe extern "C" fn hsa_amd_vmem_export_fabric_handle(
         if handle.imported() {
             return INCOMPATIBLE_ARGUMENTS;
         }
-        let Some((index, _)) = runtime.decode_gpu_pool(handle.pool) else {
+        let Some((index, _)) = runtime.agents.decode_gpu_pool(handle.pool) else {
             return INVALID_ARGUMENT;
         };
-        if !runtime.gpus[index].info().fabric_handles_supported {
+        if !runtime.agents.gpus[index].info().fabric_handles_supported {
             return NOT_SUPPORTED;
         }
         let Some(memory) = handle.owned_memory() else {
@@ -976,4 +988,20 @@ pub unsafe extern "C" fn hsa_amd_vmem_import_fabric_handle(
         unsafe { memory_handle.write(HsaAmdVmemAllocHandle { handle }) };
         SUCCESS
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reservation_alignment;
+
+    #[test]
+    fn default_and_explicit_reservation_alignments_follow_the_host_page_size() {
+        for page in [4096, 65536] {
+            assert_eq!(reservation_alignment(0, page), Some(page));
+            assert_eq!(reservation_alignment(page, page), Some(page));
+            assert_eq!(reservation_alignment(2 * page, page), Some(2 * page));
+            assert_eq!(reservation_alignment(page / 2, page), None);
+            assert_eq!(reservation_alignment(3 * page, page), None);
+        }
+    }
 }

@@ -8,6 +8,7 @@
 #include "benchmark/sampling.h"
 #include "common/cpu.h"
 #include "rj_arith/detail/rj_arith_common.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <atomic>
 #include <chrono>
@@ -114,10 +115,9 @@ void add(std::vector<Benchmark> &cases, const char *category, const char *instru
     if (one_nan_lane && !operands->floating_point) {
       break;
     }
-    const uint64_t modes[] = {RJ_ARITH_SEMANTICS_LOOSE,
-                              RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                              RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL};
-    const char *names[] = {"loose", "bit_exact_empirical_no_fp_status", "bit_exact_empirical"};
+    const uint64_t modes[] = {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                              RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS};
+    const char *names[] = {"loose", "bit_exact_strict", "bit_exact_strict_with_fp_status"};
     for (int mode = 0; mode < 3; ++mode) {
       for (uint64_t cpu : cpu_levels()) {
         Benchmark row;
@@ -132,7 +132,7 @@ void add(std::vector<Benchmark> &cases, const char *category, const char *instru
           row.variants.push_back("accumulator reset");
         }
         row.semantics = names[mode];
-        row.cpu = rj_arith_cpu_name(cpu);
+        row.cpu = rj_cpu_name(cpu);
         uint64_t flags = modes[mode] | cpu;
         operands->reset();
         row.api_status = operands->valid ? call(*operands, flags) : RJ_ARITH_ERROR_INVALID_FLAGS;
@@ -170,6 +170,7 @@ void add_dot(std::vector<Benchmark> &cases);
 void add_fp(std::vector<Benchmark> &cases);
 
 // Append MATH instruction workloads and supported CPU/semantics variants.
+void add_graphics(std::vector<Benchmark> &cases);
 void add_math(std::vector<Benchmark> &cases);
 
 } // namespace rocjitsu::arith::test

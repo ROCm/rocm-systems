@@ -27,6 +27,7 @@ THE SOFTWARE.
 // exercising the codec directly locks down the contract that dispatch depends on.
 
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include <cstdint>
 
@@ -86,6 +87,34 @@ TEST(EntityCodec, BareIndexIsPhysicalInstanceZero) {
   }
 }
 
+// rdc.h draws 11 bits for the device and 11 for the instance: bit 10 is device 1024 and
+// bit 21 instance 1024, not device 0 and instance 0. Bits 26 to 22 belong to no field, so
+// they do not survive a round trip; that is how RDC tells such an index from a GPU index.
+TEST(EntityCodec, DeviceAndInstanceHaveElevenBits) {
+  rdc_entity_info_t in{};
+  in.device_index = 2047;
+  in.instance_index = 2047;
+  in.entity_role = RDC_DEVICE_ROLE_PARTITION_INSTANCE;
+  in.device_type = RDC_DEVICE_TYPE_GPU;
+  EXPECT_EQ(rdc_get_entity_index_from_info(in), (1u << 27) | (2047u << 11) | 2047u);
+  const rdc_entity_info_t out = rdc_get_info_from_entity_index(rdc_get_entity_index_from_info(in));
+  EXPECT_EQ(out.device_index, 2047u);
+  EXPECT_EQ(out.instance_index, 2047u);
+
+  rdc_entity_info_t device = rdc_get_info_from_entity_index(1u << 10);
+  EXPECT_EQ(device.device_index, 1024u);
+  EXPECT_EQ(device.instance_index, 0u);
+  rdc_entity_info_t instance = rdc_get_info_from_entity_index(1u << 21);
+  EXPECT_EQ(instance.device_index, 0u);
+  EXPECT_EQ(instance.instance_index, 1024u);
+
+  for (uint32_t bit = 22; bit <= 26; bit++) {
+    const uint32_t index = 1u << bit;
+    EXPECT_NE(rdc_get_entity_index_from_info(rdc_get_info_from_entity_index(index)), index)
+        << "bit " << bit;
+  }
+}
+
 // The bitfield layout must not let a large field bleed into an adjacent one.
 TEST(EntityCodec, FieldsDoNotOverlap) {
   rdc_entity_info_t in{};
@@ -120,6 +149,42 @@ TEST(EntityCodec, PartitionStringParsing) {
 
   // Out-of-range partition index (>= RDC_MAX_NUM_PARTITIONS) must be rejected.
   EXPECT_FALSE(rdc_is_partition_string("g0.99"));
+}
+
+// A number too large for an int made std::stoi() throw, which ended the calling process;
+// both helpers now reject any index out of range, however many digits it has, and bytes
+// that are not ASCII digits. A rejected string leaves the outputs as they were.
+TEST(EntityCodec, PartitionStringIndexesOutOfRange) {
+  for (const char* s : {"g99999999999.0", "g0.99999999999", "g4294967296.1", "c0.2147483648",
+                        "g128.0", "g0.8", "g\xd9.1", "g1.\xb2", "g1.2.3", "g.1", "g1."}) {
+    uint32_t socket = 11;
+    uint32_t partition = 22;
+    EXPECT_FALSE(rdc_is_partition_string(s)) << s;
+    EXPECT_FALSE(rdc_parse_partition_string(s, &socket, &partition)) << s;
+    EXPECT_EQ(socket, 11u) << s;
+    EXPECT_EQ(partition, 22u) << s;
+  }
+
+  uint32_t socket = 0;
+  uint32_t partition = 0;
+  EXPECT_TRUE(rdc_parse_partition_string("g127.7", &socket, &partition));
+  EXPECT_EQ(socket, 127u);
+  EXPECT_EQ(partition, 7u);
+  EXPECT_TRUE(rdc_parse_partition_string("c007.0", &socket, &partition));  // leading zeros
+  EXPECT_EQ(socket, 7u);
+  EXPECT_EQ(partition, 0u);
+}
+
+// A NULL output made the parse write through it. Each call runs in a child process, so a
+// crash ends the child, not the test.
+TEST(EntityCodec, PartitionStringNullOutputs) {
+  uint32_t index = 0;
+  EXPECT_EXIT(_exit(rdc_parse_partition_string("g1.2", nullptr, &index) ? 1 : 0),
+              ::testing::ExitedWithCode(0), "");
+  EXPECT_EXIT(_exit(rdc_parse_partition_string("g1.2", &index, nullptr) ? 1 : 0),
+              ::testing::ExitedWithCode(0), "");
+  EXPECT_EXIT(_exit(rdc_parse_partition_string("g1.2", nullptr, nullptr) ? 1 : 0),
+              ::testing::ExitedWithCode(0), "");
 }
 
 }  // namespace
