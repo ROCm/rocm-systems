@@ -23,8 +23,9 @@ THE SOFTWARE.
 
 #include "rocdecode_api_negative_tests.h"
 #include <cstdint>
-#include <filesystem>
+#include <cstdio>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -619,25 +620,26 @@ int RocDecodeApiNegativeTests::TestMalformedBitstreamFiles() {
     };
 
     int result = EXIT_SUCCESS;
-    std::error_code ec;
     for (const auto &file : files) {
-        std::filesystem::path path = std::filesystem::temp_directory_path(ec) / (std::string("rocdecode_negative_test_") + file.name + ".ivf");
+        // Written to the working directory. std::filesystem is avoided: with it, the MinGW-built test failed to
+        // start on the Windows CI with STATUS_ENTRYPOINT_NOT_FOUND.
+        std::string path = std::string("rocdecode_negative_test_") + file.name + ".ivf";
         {
             std::ofstream out(path, std::ios::binary);
             out.write(reinterpret_cast<const char *>(file.bytes.data()), file.bytes.size());
             if (!out) {
-                std::cerr << "Failed to write " << path.string() << std::endl;
+                std::cerr << "Failed to write " << path << std::endl;
                 return EXIT_FAILURE;
             }
         }
         RocdecBitstreamReader bs_reader_handle = nullptr;
         rocDecVideoCodec codec = rocDecVideoCodec_NumCodecs;
-        rocDecStatus rocdecode_status = rocDecCreateBitstreamReader(&bs_reader_handle, path.string().c_str());
+        rocDecStatus rocdecode_status = rocDecCreateBitstreamReader(&bs_reader_handle, path.c_str());
         if (rocdecode_status == ROCDEC_SUCCESS) {
             rocdecode_status = rocDecGetBitstreamCodecType(bs_reader_handle, &codec);
             rocDecDestroyBitstreamReader(bs_reader_handle);
         }
-        std::filesystem::remove(path, ec);
+        std::remove(path.c_str());
         if (rocdecode_status != ROCDEC_SUCCESS) {
             std::cerr << file.name << ": expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
             result = EXIT_FAILURE;
