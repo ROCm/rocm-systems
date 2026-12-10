@@ -269,7 +269,7 @@ public:
                             uint32_t num_vgprs, uint32_t wave_size,
                             std::optional<uint32_t> register_block);
 
-  /// @brief Whether dispatch_wf() leaves the waves it places in PRE_LAUNCH.
+  /// @brief Whether dispatch_wf() and dispatch_wfs() leave the waves they place in PRE_LAUNCH.
   /// @details A timing model that decides when each placed wave starts returns
   /// true and calls launch_wave() for each wave of a workgroup it has been told
   /// of through workgroup_placed(). When false, placed waves start RUNNING.
