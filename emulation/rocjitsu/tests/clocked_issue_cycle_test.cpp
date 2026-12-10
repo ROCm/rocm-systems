@@ -18,6 +18,8 @@
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/plugins/memory_access_observation.h"
+#include "simdojo/sim/clock_domain.h"
+#include "simdojo/sim/simulation.h"
 #include "util/statistics.h"
 
 #include <gtest/gtest.h>
@@ -54,7 +56,8 @@ constexpr uint32_t kVgprs = 256;
 /// Initialize the two-slot CU in @p cu over @p memory.
 void make_cu(std::unique_ptr<ComputeUnitCore> &cu, GpuMemory &memory, L2Cache &l2,
              rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna4,
-             MemoryWaitDiagnostics wait_diagnostics = MemoryWaitDiagnostics::Warn) {
+             MemoryWaitDiagnostics wait_diagnostics = MemoryWaitDiagnostics::Warn,
+             simdojo::ExecMode mode = simdojo::ExecMode::FUNCTIONAL) {
   l2.set_backing_memory(&memory);
   ComputeUnitCore::Config config{};
   config.arch = arch;
@@ -64,7 +67,7 @@ void make_cu(std::unique_ptr<ComputeUnitCore> &cu, GpuMemory &memory, L2Cache &l
   config.vgprs_per_wf = kVgprs;
   config.lds_size_kb = 64;
   ASSERT_NO_FATAL_FAILURE(
-      rocjitsu::test::initialize_compute_unit(cu, "clocked_cu", config, &memory, &l2));
+      rocjitsu::test::initialize_compute_unit(cu, "clocked_cu", config, &memory, &l2, mode));
 }
 
 /// A statistics scope that records only the metrics named in @p include.
@@ -142,6 +145,61 @@ protected:
   std::unique_ptr<ComputeUnitCore> cu;
   std::array<Wavefront *, kSlots> waves{};
 };
+
+TEST(ClockedShaderTimeTest, SamplesTheIssuePartitionAndPreservesRelativeNopDelays) {
+  const auto domain = simdojo::ClockDomain::create("shader", 3'000'000'000, 1700);
+  ASSERT_TRUE(domain.succeeded());
+  const auto &clock = domain.value();
+  for (uint32_t threads : {1u, 2u}) {
+    SCOPED_TRACE(threads);
+    GpuMemory memory{"memory"};
+    L2Cache l2{"l2"};
+    std::unique_ptr<ComputeUnitCore> unit;
+    ASSERT_NO_FATAL_FAILURE(make_cu(unit, memory, l2, IsaFamily::Cdna3, MemoryWaitDiagnostics::Warn,
+                                    simdojo::ExecMode::CLOCKED));
+    auto *cu = unit.get();
+    ASSERT_TRUE(cu->bind_issue_driver(clock, [] {}).succeeded());
+    cu->restore_model_realtime(2 * simdojo::TICKS_PER_SECOND);
+    cu->restore_cycle_count(41);
+    memory.write32(kProgram, 0xC0900000u); // s_memtime s[0:1]
+    memory.write32(kProgram + 4, 0);
+
+    simdojo::SimulationEngine engine({.num_threads = threads});
+    auto root = std::make_unique<simdojo::CompositeComponent>("root");
+    root->add_child(std::move(unit));
+    engine.topology().set_root(std::move(root));
+    ASSERT_TRUE(engine.topology()
+                    .partition_manual(
+                        threads, [&](simdojo::Component *c) { return c == cu ? threads - 1 : 0; })
+                    .succeeded());
+    ASSERT_TRUE(engine.create().succeeded());
+    Wavefront *wave = cu->dispatch_wf(0, kProgram, kSgprs, kVgprs);
+    ASSERT_NE(wave, nullptr);
+
+    simdojo::Event issue(cu, simdojo::EventType::TIMER_CALLBACK,
+                         [&](simdojo::Tick, simdojo::Message *) {
+                           wave->delay_nop_issue(1);
+                           cu->skip_idle_issue_cycles(1);
+                           EXPECT_EQ(cu->run_issue_cycle(1), 1u);
+                           EXPECT_EQ(wave->cu().shader_cycles(), 6'000'000'301u);
+                           EXPECT_EQ(wave->realtime_timestamp(), 2'000'000'102u);
+                         });
+    simdojo::Event later(engine.topology().root(), simdojo::EventType::TIMER_CALLBACK);
+    engine.schedule_event(&issue, clock.edge(301));
+    engine.schedule_event(&later, clock.edge(999));
+    ASSERT_EQ(engine.run().reason, simdojo::ExitReason::COMPLETED);
+
+    EXPECT_EQ(cu->cycle_count(), 43u);
+    EXPECT_EQ(wave->debug_read_sgpr(0) | (uint64_t{wave->debug_read_sgpr(1)} << 32),
+              6'000'000'301u);
+    if (threads > 1) {
+      // Only partition zero advanced past the shader's last edge.
+      EXPECT_EQ(engine.global_time(), clock.edge(999));
+      EXPECT_EQ(cu->model_realtime_timestamp(), 2 * simdojo::TICKS_PER_SECOND + clock.edge(301));
+    }
+    wave->halt();
+  }
+}
 
 TEST_F(ClockedIssueCycleTest, IssuesOnlySelectedSlots) {
   EXPECT_EQ(cu->run_issue_cycle(0b10), 0b10u);
