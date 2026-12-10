@@ -242,7 +242,9 @@ class RocVideoESParser {
         * \param [in] p_stream Bit stream pointer
         * \param [in] bit_offset Starting bit offset
         * \param [out] bit_offset Updated bit offset
-        * \return The unsigned value
+        * \param [in] end_bit Bit offset of the end of the data; nothing at or past it is read
+        * \param [out] value The unsigned value
+        * \return true if success, false if the code is truncated by end_bit
         */
-        uint32_t ReadUVLC(const uint8_t *p_stream, size_t &bit_offset);
+        bool ReadUVLC(const uint8_t *p_stream, size_t &bit_offset, size_t end_bit, uint32_t &value);
 };

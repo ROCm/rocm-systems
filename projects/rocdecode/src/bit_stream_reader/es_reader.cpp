@@ -882,17 +882,28 @@ int RocVideoESParser::EbspToRbsp(uint8_t *streamBuffer, int begin_bytepos, int e
     return end_bytepos - begin_bytepos + reduce_count;
 }
 
-uint32_t RocVideoESParser::ReadUVLC(const uint8_t *p_stream, size_t &bit_offset) {
-    int leading_zeros = 0;
-    // Maximum 32 bits. Stop scanning there so a run of zero bytes cannot walk off the buffer.
-    while (!Parser::GetBit(p_stream, bit_offset)) {
-        if (++leading_zeros >= 32) {
-            return 0xFFFFFFFF;
+bool RocVideoESParser::ReadUVLC(const uint8_t *p_stream, size_t &bit_offset, size_t end_bit, uint32_t &value) {
+    size_t leading_zeros = 0;
+    while (true) {
+        if (bit_offset >= end_bit) {
+            return false;  // no terminating 1 bit before the end of the data
         }
+        if (Parser::GetBit(p_stream, bit_offset)) {
+            break;
+        }
+        ++leading_zeros;
+    }
+    // Maximum 32 bits.
+    if (leading_zeros >= 32) {
+        value = 0xFFFFFFFF;
+        return true;
+    }
+    if (bit_offset + leading_zeros > end_bit) {
+        return false;
     }
     uint32_t base = (1u << leading_zeros) - 1;
-    uint32_t value = Parser::ReadBits(p_stream, bit_offset, leading_zeros);
-    return base + value;
+    value = base + Parser::ReadBits(p_stream, bit_offset, leading_zeros);
+    return true;
 }
 
 int RocVideoESParser::CheckAv1EStream(uint8_t *p_stream, int stream_size) {
@@ -975,9 +986,13 @@ int RocVideoESParser::CheckAv1EStream(uint8_t *p_stream, int stream_size) {
                     break;  // truncated by the probe window
                 }
                 // Parse from a zero-padded copy so that an OBU whose syntax runs past its declared size cannot
-                // read past the probe buffer. The syntax read below takes fewer than 400 bytes.
-                uint8_t seq_header_buf[512] = {0};
-                memcpy(seq_header_buf, obu_stream, std::min<uint64_t>(obu_size, sizeof(seq_header_buf)));
+                // read past the probe buffer. The syntax read below takes fewer than 400 bytes besides uvlc(),
+                // which stops at the end of the copied bytes, so zero padding as large as the copy keeps every
+                // read inside the buffer.
+                static const size_t kMaxSeqHeaderBytes = 512;
+                uint8_t seq_header_buf[2 * kMaxSeqHeaderBytes] = {0};
+                size_t seq_header_bytes = std::min<uint64_t>(obu_size, kMaxSeqHeaderBytes);
+                memcpy(seq_header_buf, obu_stream, seq_header_bytes);
                 obu_stream = seq_header_buf;
                 Av1SequenceHeader seq_header = {0};
                 offset = 0;
@@ -1003,7 +1018,9 @@ int RocVideoESParser::CheckAv1EStream(uint8_t *p_stream, int stream_size) {
                         seq_header.timing_info.time_scale = Parser::ReadBits(obu_stream, offset, 32);
                         seq_header.timing_info.equal_picture_interval = Parser::GetBit(obu_stream, offset);
                         if (seq_header.timing_info.equal_picture_interval) {
-                            seq_header.timing_info.num_ticks_per_picture_minus_1 = ReadUVLC(obu_stream, offset);
+                            if (!ReadUVLC(obu_stream, offset, seq_header_bytes * 8, seq_header.timing_info.num_ticks_per_picture_minus_1)) {
+                                break;  // truncated sequence header, not counted as present
+                            }
                         }
                         seq_header.decoder_model_info_present_flag = Parser::GetBit(obu_stream, offset);
                         if (seq_header.decoder_model_info_present_flag) {
