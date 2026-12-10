@@ -175,6 +175,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed per-process metrics being attributed to the wrong GPU when polled rapidly**.  
+  - `amdsmi_get_gpu_process_list()` and `amd-smi monitor --process` held each process's metrics in a cache shared by every GPU and keyed only by the process ID, so a GPU whose cache had not yet expired reported another GPU's `GTT_MEM`, `VRAM_MEM`, `MEM_USAGE` and `CU%`. Each GPU now keeps its own cache, so a process that is busy on one GPU and idle on another no longer shows identical figures on both.
+
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.
 
