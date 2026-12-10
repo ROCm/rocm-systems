@@ -2199,3 +2199,5 @@ ncclResult_t bootstrapClose(void* commState) {
   delete state;
   return ncclSuccess;
 }
+
+// CI scope probe: exercises TheRock build-stage derivation. Revert before merge.
