@@ -17973,6 +17973,77 @@ TEST(ArithBridgeTest, CdnaHalfMad) {
   }
 }
 
+// MI100/MI210/MI300A/MI350X with VDST = 0xa5a51234 and OPSEL[3] = 0: v_mad_f16 and v_fma_f16
+// keep VDST[31:16]; v_mad_legacy_f16, v_fma_legacy_f16, v_mac_f16 and v_madak_f16 clear it.
+TEST(ArithBridgeTest, CdnaHalfMadAndFmaLowWritesKeepOnlyOrdinaryHighHalf) {
+  enum Form { Mad, Fma, MadLegacy, FmaLegacy, Mac, Madak, kForms };
+  const auto encode = [](auto vop2, auto vop3, const uint16_t(&opcodes)[kForms], int form) {
+    std::array<uint32_t, 2> words{};
+    if (form == Mac || form == Madak) {
+      words[0] = vop2(opcodes[form], {.src0 = 257, .vsrc1 = 2, .vdst = 0})[0];
+      words[1] = 0; // v_madak_f16 literal K = +0.
+    } else {
+      words = vop3(opcodes[form], {.vdst = 0, .src0 = 257, .src1 = 258, .src2 = 259});
+    }
+    return words;
+  };
+  for (auto arch : {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
+                    rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    for (int form = 0; form < kForms; ++form) {
+      SCOPED_TRACE(::testing::Message() << arch << " form=" << form);
+      // CDNA1-3 half MAD/FMA are not qualified for mode 2; the write width does not depend on it.
+      ArithmeticPolicy policy{};
+      policy.semantics = arch == rocjitsu::IsaFamily::Cdna4
+                             ? ArithmeticSemantics::BitExactStrict
+                             : ArithmeticSemantics::BitExactBestEffort;
+      BridgeFixture fixture(arch, 64, policy);
+      ASSERT_NE(fixture.wave, nullptr);
+      fixture.wave->set_mode_raw(0x3f0);
+      const uint64_t exec_mask = 1ULL | (1ULL << 63);
+      fixture.wave->set_exec(exec_mask);
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        fixture.cu->write_vgpr(fixture.base(), lane, 0xa5a51234U);
+        fixture.cu->write_vgpr(fixture.base() + 1, lane, 0x00003c00U); // 1.0
+        fixture.cu->write_vgpr(fixture.base() + 2, lane, 0x00004000U); // 2.0
+        fixture.cu->write_vgpr(fixture.base() + 3, lane, 0x00000000U); // +0
+      }
+      std::array<uint32_t, 2> words{};
+      if (arch == rocjitsu::IsaFamily::Cdna1) {
+        const uint16_t opcodes[kForms] = {cdna1::kVMadF16Vop3,       cdna1::kVFmaF16Vop3,
+                                          cdna1::kVMadLegacyF16Vop3, cdna1::kVFmaLegacyF16Vop3,
+                                          cdna1::kVMacF16Vop2,       cdna1::kVMadakF16Vop2};
+        words = encode(cdna1::build_vop2, cdna1::build_vop3, opcodes, form);
+      } else if (arch == rocjitsu::IsaFamily::Cdna2) {
+        const uint16_t opcodes[kForms] = {cdna2::kVMadF16Vop3,       cdna2::kVFmaF16Vop3,
+                                          cdna2::kVMadLegacyF16Vop3, cdna2::kVFmaLegacyF16Vop3,
+                                          cdna2::kVMacF16Vop2,       cdna2::kVMadakF16Vop2};
+        words = encode(cdna2::build_vop2, cdna2::build_vop3, opcodes, form);
+      } else if (arch == rocjitsu::IsaFamily::Cdna3) {
+        const uint16_t opcodes[kForms] = {cdna3::kVMadF16Vop3,       cdna3::kVFmaF16Vop3,
+                                          cdna3::kVMadLegacyF16Vop3, cdna3::kVFmaLegacyF16Vop3,
+                                          cdna3::kVMacF16Vop2,       cdna3::kVMadakF16Vop2};
+        words = encode(cdna3::build_vop2, cdna3::build_vop3, opcodes, form);
+      } else {
+        const uint16_t opcodes[kForms] = {cdna4::kVMadF16Vop3,       cdna4::kVFmaF16Vop3,
+                                          cdna4::kVMadLegacyF16Vop3, cdna4::kVFmaLegacyF16Vop3,
+                                          cdna4::kVMacF16Vop2,       cdna4::kVMadakF16Vop2};
+        words = encode(cdna4::build_vop2, cdna4::build_vop3, opcodes, form);
+      }
+      auto instruction = fixture.decoder->decode_window(words);
+      ASSERT_TRUE(instruction.succeeded());
+      ASSERT_TRUE(
+          fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+      // 1.0 * 2.0 + 0 = 0x4000; v_mac_f16 adds VDST[15:0] = 0x1234, below half an ulp of 2.0.
+      const uint32_t active = form == Mad || form == Fma ? 0xa5a54000U : 0x00004000U;
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), lane),
+                  (exec_mask >> lane) & 1 ? active : 0xa5a51234U)
+            << "lane=" << lane;
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, CdnaLiteralHalfMad) {
   struct Case {
     uint16_t a, b, c, expected, saturated;
@@ -18420,7 +18491,9 @@ TEST(ArithBridgeTest, CdnaHalfBinaryVop2AndDppZeroExtend) {
 }
 
 TEST(ArithBridgeTest, CdnaHalfMacVop2AndDpp) {
-  for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+  static_assert(cdna1::kVMacF16Vop2 == cdna3::kVMacF16Vop2);
+  for (auto arch :
+       {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     for (bool dpp : {false, true}) {
       BridgeFixture fixture(arch, 64);
       ASSERT_NE(fixture.wave, nullptr);
@@ -18433,7 +18506,9 @@ TEST(ArithBridgeTest, CdnaHalfMacVop2AndDpp) {
       }
       const uint16_t source = dpp ? amdgpu::SRC_DPP : 256;
       const auto first =
-          arch == rocjitsu::IsaFamily::Cdna3
+          arch == rocjitsu::IsaFamily::Cdna1
+              ? cdna1::build_vop2(cdna1::kVMacF16Vop2, {.src0 = source, .vsrc1 = 1, .vdst = 2})
+          : arch == rocjitsu::IsaFamily::Cdna3
               ? cdna3::build_vop2(cdna3::kVMacF16Vop2, {.src0 = source, .vsrc1 = 1, .vdst = 2})
               : cdna4::build_vop2(cdna4::kVMacF16Vop2, {.src0 = source, .vsrc1 = 1, .vdst = 2});
       // Row mirror, all row/bank enables; source VGPR 0.
@@ -18445,9 +18520,8 @@ TEST(ArithBridgeTest, CdnaHalfMacVop2AndDpp) {
       for (unsigned lane = 0; lane < 64; ++lane) {
         const bool active = dpp || lane == 0 || lane == 63;
         const bool source_is_two = bool(lane & 1) != dpp;
-        const uint32_t high_half = arch == rocjitsu::IsaFamily::Cdna4 ? 0U : 0xdead0000U;
-        const uint32_t expected =
-            active ? high_half | (source_is_two ? 0x4200U : 0x4000U) : 0xdead3c00U;
+        // MI100, MI300A and MI350X v_mac_f16 (e32 and DPP) clear VDST[31:16].
+        const uint32_t expected = active ? (source_is_two ? 0x4200U : 0x4000U) : 0xdead3c00U;
         EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, lane), expected) << lane;
       }
     }

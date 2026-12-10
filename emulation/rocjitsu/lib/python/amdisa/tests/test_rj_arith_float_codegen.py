@@ -2525,11 +2525,7 @@ def test_cdna_half_fma_policy_and_destination(arch):
     suffix = '_gfx1250' if arch == 'cdna5' else ''
     for lanes in (32, 64):
         assert f'rj_arith_v_fma_f16_w{lanes}{suffix},' in body
-    assert (
-        'd, a, b, c, false);'
-        if arch == 'cdna5'
-        else 'd, a, b, c, true);' if arch == 'cdna4' else 'd, a, b, c, true, true);'
-    ) in body
+    assert ('d, a, b, c, false);' if arch == 'cdna5' else 'd, a, b, c, true);') in body
     assert 'RJ_ARITH_ALU_HIGH_C' in body
     # Legacy MAD has a different intermediate rounding contract.
     assert gen_float_fma16(context(arch, 'V_MAD_F16', ['d'], ['a', 'b', 'c'])) is None
@@ -2557,7 +2553,7 @@ def test_cdna_legacy_half_fma_reuses_architectural_model(arch, name):
     assert body.index('if (!wf.exec())') < body.index('const uint64_t semantics')
     if name == 'V_MAC_F16':
         body = gen_float_fma16(context(arch, name, ['d'], inputs, enc_name='ENC_VOP2'))
-        assert 'd, a, b, d' in body
+        assert 'd, a, b, d, true, true' in body
         assert body.index('if (!wf.exec())') < body.index('const uint64_t semantics')
 
 
@@ -2573,10 +2569,42 @@ def test_cdna_half_mad_preserves_its_distinct_intermediate(arch, name):
     assert 'RJ_ARITH_ALU_HIGH_D' in body and 'RJ_ARITH_ALU_ABS_C' in body
     assert 'RJ_ARITH_ALU_OMOD_2' in body
     assert (
-        'd, a, b, c, true);'
-        if arch == 'cdna4' and name == 'V_MAD_F16'
-        else 'd, a, b, c, true, true);'
+        'd, a, b, c, true);' if name == 'V_MAD_F16' else 'd, a, b, c, true, true);'
     ) in body
+
+
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4'])
+def test_cdna_half_mad_and_fma_keep_destination_high_half(arch):
+    # MI100, MI210, MI300A and MI350X: with VDST = 0xa5a51234 and OPSEL[3] = 0, v_mad_f16 and
+    # v_fma_f16 return 0xa5a5xxxx; the legacy, MAC and literal forms return 0x0000xxxx.
+    from amdisa.codegen.execute.rj_arith_float import gen_float_fma16
+
+    forms = [
+        ('V_MAD_F16', ['a', 'b', 'c'], True, False),
+        ('V_FMA_F16', ['a', 'b', 'c'], True, False),
+        ('V_MAD_LEGACY_F16', ['a', 'b', 'c'], True, True),
+        ('V_FMA_LEGACY_F16', ['a', 'b', 'c'], True, True),
+        ('V_MAC_F16', ['a', 'b'], True, True),
+        ('V_MAC_F16', ['a', 'b'], False, True),
+        ('V_MADMK_F16', ['a', 'literal', 'b'], False, True),
+        ('V_MADAK_F16', ['a', 'b', 'literal'], False, True),
+    ]
+    for name, sources, is_vop3, zero_extend in forms:
+        body = gen_float_fma16(
+            context(
+                arch,
+                name,
+                ['d'],
+                sources,
+                is_vop3=is_vop3,
+                enc_name='' if is_vop3 else 'ENC_VOP2',
+            )
+        )
+        operands = 'd, ' + ', '.join(sources + (['d'] if name == 'V_MAC_F16' else []))
+        assert f'{operands}, true{", true" if zero_extend else ""});' in body, (
+            name,
+            is_vop3,
+        )
 
 
 @pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4'])
