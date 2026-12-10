@@ -12,10 +12,12 @@
 
 #pragma once
 
+#include "rj_array/rj_array.h"
+#include "rocjitsu/base/host_cpu.h"
+#include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/cdna_isa_base.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rdna_isa_base.h"
-#include "util/host_target.h"
 
 #include <algorithm>
 #include <bit>
@@ -23,10 +25,8 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
-
-#if RJ_HOST_HAS_AVX2
-#include <immintrin.h>
-#endif
+#include <optional>
+#include <span>
 
 namespace rocjitsu {
 
@@ -126,13 +126,8 @@ struct RegisterRef {
   constexpr bool operator==(const RegisterRef &) const = default;
 };
 
-/// @brief Storage implementation used by a register set.
-enum class RegisterSetWordType { StandardUint64, Avx2M256 };
-
 namespace register_set_detail {
-template <RegisterSetWordType wordType> struct WordOps {};
-
-template <> struct WordOps<RegisterSetWordType::StandardUint64> {
+struct WordOps {
   using Word = uint64_t;
   static constexpr size_t kWordBits = std::numeric_limits<Word>::digits;
   static Word word_all_bits() { return std::numeric_limits<Word>::max(); }
@@ -146,85 +141,20 @@ template <> struct WordOps<RegisterSetWordType::StandardUint64> {
   static Word word_prefix(unsigned end) {
     return end == kWordBits ? word_all_bits() : (Word{1} << end) - 1;
   }
-  template <size_t NumWords> static size_t count_bits(const Word (&words)[NumWords]) {
-    size_t count = 0;
-    for (Word word : words) {
-      count += std::popcount(word);
-    }
-    return count;
-  }
 };
 
-#if RJ_HOST_HAS_AVX2
-template <> struct WordOps<RegisterSetWordType::Avx2M256> {
-  using Word = __m256i;
-  static constexpr size_t kWordBits = 256;
-  static Word word_all_bits() { return _mm256_set1_epi64x(-1); }
-  static unsigned nonempty_lanes(Word word) {
-    const Word empty = _mm256_cmpeq_epi64(word, _mm256_setzero_si256());
-    return ~static_cast<unsigned>(_mm256_movemask_pd(_mm256_castsi256_pd(empty))) & 15u;
-  }
-  static Word word_or(Word a, Word b) { return _mm256_or_si256(a, b); }
-  static Word word_and(Word a, Word b) { return _mm256_and_si256(a, b); }
-  static Word word_and_not(Word a, Word b) {
-    // Computes a & ~b; the intrinsic complements its first operand.
-    return _mm256_andnot_si256(b, a);
-  }
-  static bool word_none(Word a) { return _mm256_testz_si256(a, a) != 0; }
-  static bool word_equal(Word a, Word b) {
-    return _mm256_movemask_epi8(_mm256_cmpeq_epi8(a, b)) == -1;
-  }
-  static Word word_bit_mask(unsigned bitIndex) {
-    // XOR selects one lane. All other shifts are >= 64 and produce zero.
-    const Word shiftBits =
-        _mm256_xor_si256(_mm256_set1_epi64x(bitIndex), _mm256_setr_epi64x(0, 64, 128, 192));
-    return _mm256_sllv_epi64(_mm256_set1_epi64x(1), shiftBits);
-  }
-  static Word word_prefix(unsigned end) {
-    const Word counts =
-        _mm256_sub_epi64(_mm256_set1_epi64x(end), _mm256_set_epi64x(192, 128, 64, 0));
-    const Word positive = _mm256_cmpgt_epi64(counts, _mm256_setzero_si256());
-    const Word high = _mm256_sllv_epi64(word_all_bits(), counts);
-    return _mm256_andnot_si256(high, positive);
-  }
-  static Word word_count_lanes(Word bits) {
-    const Word table = _mm256_setr_epi8(0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4, 0, 1, 1, 2,
-                                        1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4);
-    const Word low_mask = _mm256_set1_epi8(15);
-    const Word low = _mm256_shuffle_epi8(table, _mm256_and_si256(bits, low_mask));
-    const Word high =
-        _mm256_shuffle_epi8(table, _mm256_and_si256(_mm256_srli_epi16(bits, 4), low_mask));
-    return _mm256_sad_epu8(_mm256_add_epi8(low, high), _mm256_setzero_si256());
-  }
-  static size_t sum_count_lanes(Word sums) {
-    const __m128i halves =
-        _mm_add_epi64(_mm256_castsi256_si128(sums), _mm256_extracti128_si256(sums, 1));
-    const __m128i total = _mm_add_epi64(halves, _mm_unpackhi_epi64(halves, halves));
-    return static_cast<size_t>(_mm_cvtsi128_si64(total));
-  }
-  template <size_t NumWords> static size_t count_bits(const Word (&words)[NumWords]) {
-    // Keep counts in SIMD lanes across words, reducing to a scalar only once.
-    Word numBitsPerLane = _mm256_setzero_si256();
-    for (Word word : words) {
-      numBitsPerLane = _mm256_add_epi64(numBitsPerLane, word_count_lanes(word));
-    }
-    return sum_count_lanes(numBitsPerLane);
-  }
-};
-#endif
-
-// Range and set operations shared by scalar and SIMD words.
-template <RegisterSetWordType wordType> struct WordArrayOps final : WordOps<wordType> {
-  using Word = typename WordOps<wordType>::Word;
-  using WordOps<wordType>::kWordBits;
-  using WordOps<wordType>::word_all_bits;
-  using WordOps<wordType>::word_or;
-  using WordOps<wordType>::word_and;
-  using WordOps<wordType>::word_and_not;
-  using WordOps<wordType>::word_none;
-  using WordOps<wordType>::word_equal;
-  using WordOps<wordType>::word_bit_mask;
-  using WordOps<wordType>::word_prefix;
+// Inline range operations on the compact scalar-word representation.
+struct WordArrayOps final : WordOps {
+  using Word = WordOps::Word;
+  using WordOps::kWordBits;
+  using WordOps::word_all_bits;
+  using WordOps::word_and;
+  using WordOps::word_and_not;
+  using WordOps::word_bit_mask;
+  using WordOps::word_equal;
+  using WordOps::word_none;
+  using WordOps::word_or;
+  using WordOps::word_prefix;
   // Single-bit helpers require bitIndex < kWordBits.
   static void word_set_bit(Word &word, unsigned bitIndex) {
     word = word_or(word, word_bit_mask(bitIndex));
@@ -239,20 +169,13 @@ template <RegisterSetWordType wordType> struct WordArrayOps final : WordOps<word
     return word_and_not(word_prefix(end), word_prefix(begin));
   }
 
-  template <size_t Words> static bool words_equal(const Word (&a)[Words], const Word (&b)[Words]) {
-    for (size_t i = 0; i < Words; ++i) {
-      if (!word_equal(a[i], b[i])) {
-        return false;
-      }
-    }
-    return true;
-  }
   // Visit a nonempty, in-bounds bit range. Stop when an operation returns a
   // value other than kContinue; otherwise return kContinue after the last word.
   // Full words need no range mask. Inline to retain the caller's capacity bounds.
   template <typename WordType, size_t NumWords, typename Operation>
-  [[gnu::always_inline]] static inline bool
-  visit_range(WordType (&words)[NumWords], size_t startBit, size_t endBit, Operation operation) {
+  [[gnu::always_inline]] static inline bool visit_range(std::span<WordType, NumWords> words,
+                                                        size_t startBit, size_t endBit,
+                                                        Operation operation) {
     // Prologue: initial partial word.
     size_t word = startBit / kWordBits;
     const size_t firstBitInWord = startBit % kWordBits;
@@ -314,7 +237,7 @@ template <RegisterSetWordType wordType> struct WordArrayOps final : WordOps<word
   };
 
   template <size_t CapacityBits, size_t NumWords, typename Update>
-  static void update_range(Word (&words)[NumWords], size_t startBit, size_t numBits,
+  static void update_range(std::span<Word, NumWords> words, size_t startBit, size_t numBits,
                            Update update) {
     if (numBits == 0) {
       return;
@@ -326,7 +249,7 @@ template <RegisterSetWordType wordType> struct WordArrayOps final : WordOps<word
     visit_range(words, startBit, endBit, UpdateWords<Update>{update});
   }
   template <size_t CapacityBits, size_t NumWords>
-  static void set_range(Word (&words)[NumWords], size_t startBit, size_t numBits) {
+  static void set_range(std::span<Word, NumWords> words, size_t startBit, size_t numBits) {
     if (numBits == 1) {
       if (startBit < CapacityBits) {
         word_set_bit(words[startBit / kWordBits], startBit % kWordBits);
@@ -336,7 +259,7 @@ template <RegisterSetWordType wordType> struct WordArrayOps final : WordOps<word
     update_range<CapacityBits>(words, startBit, numBits, word_or);
   }
   template <size_t CapacityBits, size_t NumWords>
-  static void reset_range(Word (&words)[NumWords], size_t startBit, size_t numBits) {
+  static void reset_range(std::span<Word, NumWords> words, size_t startBit, size_t numBits) {
     if (numBits == 1) {
       if (startBit < CapacityBits) {
         word_reset_bit(words[startBit / kWordBits], startBit % kWordBits);
@@ -346,7 +269,8 @@ template <RegisterSetWordType wordType> struct WordArrayOps final : WordOps<word
     update_range<CapacityBits>(words, startBit, numBits, word_and_not);
   }
   template <size_t CapacityBits, size_t NumWords>
-  static bool contains_range(const Word (&words)[NumWords], size_t startBit, size_t numBits) {
+  static bool contains_range(std::span<const Word, NumWords> words, size_t startBit,
+                             size_t numBits) {
     if (startBit >= CapacityBits || numBits > CapacityBits - startBit) {
       return false;
     }
@@ -361,7 +285,8 @@ template <RegisterSetWordType wordType> struct WordArrayOps final : WordOps<word
     return visit_range(words, startBit, endBit, ContainsWords{});
   }
   template <size_t CapacityBits, size_t NumWords>
-  static bool intersects_range(const Word (&words)[NumWords], size_t startBit, size_t numBits) {
+  static bool intersects_range(std::span<const Word, NumWords> words, size_t startBit,
+                               size_t numBits) {
     if (numBits == 1) {
       return startBit < CapacityBits &&
              word_test_bit(words[startBit / kWordBits], startBit % kWordBits);
@@ -372,29 +297,6 @@ template <RegisterSetWordType wordType> struct WordArrayOps final : WordOps<word
     const size_t endBit = startBit + std::min(numBits, CapacityBits - startBit);
 
     return visit_range(words, startBit, endBit, IntersectsWords{});
-  }
-  template <size_t NumWords, typename Operation>
-  static void combine(Word (&lhs)[NumWords], const Word (&rhs)[NumWords], Operation operation) {
-    for (size_t word = 0; word < NumWords; ++word) {
-      lhs[word] = operation(lhs[word], rhs[word]);
-    }
-  }
-  template <size_t NumWords> static bool bits_none(const Word (&words)[NumWords]) {
-    for (const Word word : words) {
-      if (!word_none(word)) {
-        return false;
-      }
-    }
-    return true;
-  }
-  template <size_t NumWords>
-  static bool intersects_bits(const Word (&lhs)[NumWords], const Word (&rhs)[NumWords]) {
-    for (size_t word = 0; word < NumWords; ++word) {
-      if (!word_none(word_and(lhs[word], rhs[word]))) {
-        return true;
-      }
-    }
-    return false;
   }
 };
 } // namespace register_set_detail
@@ -415,15 +317,56 @@ template <RegisterSetWordType wordType> struct WordArrayOps final : WordOps<word
 /// describe the full set; consumers that reason only about allocatable/indexed
 /// registers use the ordinary views (`ordinary_size`, `for_each_ordinary`,
 /// `ordinary_only`) so singleton special state never looks spillable or indexed.
-/// @tparam wordType The storage implementation. Scalar instantiations remain
-/// available in AVX2 builds for testing.
-template <RegisterSetWordType wordType> class RegisterSetT {
-  using Ops = register_set_detail::WordArrayOps<wordType>;
-  using Word = typename Ops::Word;
+class RegisterSet {
+  using Ops = register_set_detail::WordArrayOps;
+  using Word = Ops::Word;
+  static constexpr int kSgprWords = (REGISTER_SET_MAX_SGPRS + 63) / 64;
+  static constexpr int kVgprWords = (REGISTER_SET_MAX_VGPRS + 63) / 64;
+  static constexpr int kAccWords = (REGISTER_SET_MAX_ACC_VGPRS + 63) / 64;
+  static constexpr int kWords = kSgprWords + kVgprWords + kAccWords;
+  std::span<Word, kSgprWords> sgprs() {
+    return std::span<Word, kSgprWords>(words_ + 0, kSgprWords);
+  }
+  std::span<const Word, kSgprWords> sgprs() const {
+    return std::span<const Word, kSgprWords>(words_ + 0, kSgprWords);
+  }
+  std::span<Word, kVgprWords> vgprs() {
+    return std::span<Word, kVgprWords>(words_ + kSgprWords, kVgprWords);
+  }
+  std::span<const Word, kVgprWords> vgprs() const {
+    return std::span<const Word, kVgprWords>(words_ + kSgprWords, kVgprWords);
+  }
+  std::span<Word, kAccWords> acc_vgprs() {
+    return std::span<Word, kAccWords>(words_ + kSgprWords + kVgprWords, kAccWords);
+  }
+  std::span<const Word, kAccWords> acc_vgprs() const {
+    return std::span<const Word, kAccWords>(words_ + kSgprWords + kVgprWords, kAccWords);
+  }
 
 public:
-  using WordType = Word;
-  static constexpr RegisterSetWordType kWordType = wordType;
+  // Flat storage for whole-set algorithms; bits outside valid register ranges
+  // must stay zero. The final word holds the special singletons, not padding.
+  std::span<uint64_t, kWords + 1> bit_words() { return words_; }
+  std::span<const uint64_t, kWords + 1> bit_words() const { return words_; }
+
+  // Consecutive VGPR and accumulator words for vector-only state updates.
+  auto vector_words() { return bit_words().subspan<kSgprWords, kVgprWords + kAccWords>(); }
+  auto vector_words() const { return bit_words().subspan<kSgprWords, kVgprWords + kAccWords>(); }
+
+  // Read-only logical class storage for bounded allocation searches; untracked
+  // classes have no words. Padding bits remain zero and are not real registers.
+  std::span<const uint64_t> class_words(RegClass cls) const {
+    switch (cls) {
+    case RegClass::SGPR:
+      return sgprs();
+    case RegClass::VGPR:
+      return vgprs();
+    case RegClass::ACC_VGPR:
+      return acc_vgprs();
+    default:
+      return {};
+    }
+  }
 
   /// @brief Add `ref`. For ordinary classes this marks every 32-bit lane it
   /// covers; for special classes it marks the singleton (index/width ignored).
@@ -447,9 +390,11 @@ public:
   ///
   /// @details The any-of counterpart to contains(). Register allocation asks
   /// this to reject a candidate tuple: a run is usable only when none of its
-  /// lanes is in the unavailable set. Classes RegisterSetT does not track answer
+  /// lanes is in the unavailable set. Classes RegisterSet does not track answer
   /// false, matching contains().
-  [[nodiscard]] bool intersects(RegisterRef ref) const;
+  // Keep the class/range dispatch visible, as for contains(): outlining it adds
+  // aggregate-argument packing and saved-register costs to allocation queries.
+  [[nodiscard, gnu::pure, gnu::always_inline]] inline bool intersects(RegisterRef ref) const;
 
   /// @brief Return true when neither the ordinary bitsets nor the special mask
   /// hold any member.
@@ -464,39 +409,128 @@ public:
   [[nodiscard]] size_t ordinary_size() const;
 
   /// @brief True if any special singleton is present.
-  [[nodiscard]] bool has_specials() const { return special_regs_ != 0; }
+  [[nodiscard]] bool has_specials() const { return special_regs() != 0; }
 
   /// @brief Return true if any member is present in both sets (ordinary or special).
-  [[nodiscard]] bool intersects(const RegisterSetT &rhs) const;
+  [[nodiscard]] bool intersects(const RegisterSet &rhs) const;
 
-  RegisterSetT &operator|=(const RegisterSetT &rhs);
-  RegisterSetT &operator&=(const RegisterSetT &rhs);
-  RegisterSetT &operator-=(const RegisterSetT &rhs);
+  // Keep adjacent set operations visible for fusion. Clang otherwise outlines
+  // these short scalar loops before it can optimize their constant extents.
+  [[gnu::always_inline]] RegisterSet &operator|=(const RegisterSet &rhs);
+  [[gnu::always_inline]] RegisterSet &operator&=(const RegisterSet &rhs);
+  [[gnu::always_inline]] RegisterSet &operator-=(const RegisterSet &rhs);
 
-  friend RegisterSetT operator|(RegisterSetT lhs, const RegisterSetT &rhs) {
+  friend RegisterSet operator|(RegisterSet lhs, const RegisterSet &rhs) {
     lhs |= rhs;
     return lhs;
   }
-  friend RegisterSetT operator&(RegisterSetT lhs, const RegisterSetT &rhs) {
+  friend RegisterSet operator&(RegisterSet lhs, const RegisterSet &rhs) {
     lhs &= rhs;
     return lhs;
   }
-  friend RegisterSetT operator-(RegisterSetT lhs, const RegisterSetT &rhs) {
+  friend RegisterSet operator-(RegisterSet lhs, const RegisterSet &rhs) {
     lhs -= rhs;
     return lhs;
   }
 
-  friend bool operator==(const RegisterSetT &a, const RegisterSetT &b) {
-    return Ops::words_equal(a.sgprs_, b.sgprs_) && Ops::words_equal(a.vgprs_, b.vgprs_) &&
-           Ops::words_equal(a.acc_vgprs_, b.acc_vgprs_) && a.special_regs_ == b.special_regs_;
+  friend bool operator==(const RegisterSet &a, const RegisterSet &b) {
+    if (a.special_regs() != b.special_regs()) {
+      return false;
+    }
+    // Check the small scalar prefix before scanning the vector classes.
+    uint64_t different = 0;
+    for (int i = 0; i < kSgprWords; ++i) {
+      different |= a.words_[i] ^ b.words_[i];
+    }
+    if (different != 0) {
+      return false;
+    }
+    uint64_t different_vector = 0;
+    for (int i = kSgprWords; i < kWords; ++i) {
+      different_vector |= a.words_[i] ^ b.words_[i];
+    }
+    return different_vector == 0;
   }
 
   /// @brief Return a copy holding only the ordinary members; special singletons
   /// are dropped. This is the projection scratch/liveness/spill consumers use.
-  [[nodiscard]] RegisterSetT ordinary_only() const {
-    RegisterSetT copy = *this;
-    copy.special_regs_ = 0;
+  [[nodiscard]] RegisterSet ordinary_only() const {
+    RegisterSet copy = *this;
+    copy.special_regs() = 0;
     return copy;
+  }
+
+  // Return only vector registers without enumerating and rebuilding their members.
+  [[nodiscard, gnu::always_inline]] RegisterSet vector_only() const {
+    RegisterSet copy;
+    for (int i = kSgprWords; i < kWords; ++i) {
+      copy.words_[i] = words_[i];
+    }
+    return copy;
+  }
+
+  // Return the first shared member in for_each order, optionally excluding a set.
+  // No temporary intersection or per-member callbacks are needed.
+  [[nodiscard]] std::optional<RegisterRef>
+  first_intersection(const RegisterSet &rhs, const RegisterSet *excluded = nullptr) const {
+    const int64_t bit = rj_array_first_intersection_u64(
+        host_cpu_flags(), words_, rhs.words_, excluded ? excluded->words_ : nullptr, kWords + 1);
+    if (bit < 0) {
+      return std::nullopt;
+    }
+    if (bit < kSgprWords * 64) {
+      return RegisterRef{RegClass::SGPR, static_cast<uint16_t>(bit), 1};
+    }
+    if (bit < (kSgprWords + kVgprWords) * 64) {
+      return RegisterRef{RegClass::VGPR, static_cast<uint16_t>(bit - kSgprWords * 64), 1};
+    }
+    if (bit < kWords * 64) {
+      return RegisterRef{RegClass::ACC_VGPR,
+                         static_cast<uint16_t>(bit - (kSgprWords + kVgprWords) * 64), 1};
+    }
+    return RegisterRef{static_cast<RegClass>(bit - kWords * 64), 0, 1};
+  }
+
+  // Compare the sequences emitted by for_each, including the proper-prefix rule.
+  // The missing side at the first differing bit may already be exhausted.
+  [[nodiscard]] bool lexicographically_less(const RegisterSet &rhs) const {
+    if (*this == rhs) {
+      return false;
+    }
+    const int64_t bit =
+        rj_array_first_difference_u64(host_cpu_flags(), words_, rhs.words_, kWords + 1);
+    if (bit < 0) {
+      return false;
+    }
+    const int word = static_cast<int>(bit / 64);
+    const int offset = static_cast<int>(bit % 64);
+    const bool left_has = ((words_[word] >> offset) & 1) != 0;
+    const RegisterSet &missing = left_has ? rhs : *this;
+    if ((missing.words_[word] >> offset) != 0) {
+      return left_has;
+    }
+    uint64_t remaining = 0;
+    for (int i = word + 1; i <= kWords; ++i) {
+      remaining |= missing.words_[i];
+    }
+    return remaining ? left_has : !left_has;
+  }
+
+  // Liveness updates indexable registers only; singleton effects are tracked separately.
+  [[gnu::always_inline]] void apply_ordinary_transfer(const RegisterSet &kill,
+                                                      const RegisterSet &gen) {
+    transfer_words<0, kWords>(*this, kill, gen);
+  }
+
+  enum class Portion { All, Ordinary, Vector };
+
+  // Include members of value outside excluded, restricted to the selected classes.
+  template <Portion portion = Portion::All>
+  [[gnu::always_inline]] void add_difference(const RegisterSet &value,
+                                             const RegisterSet &excluded) {
+    constexpr int begin = portion == Portion::Vector ? kSgprWords : 0;
+    constexpr int end = portion == Portion::All ? kWords + 1 : kWords;
+    transfer_words<begin, end>(value, excluded, *this);
   }
 
   /// @brief Invoke @p f with each member of the full set.
@@ -512,15 +546,15 @@ public:
   /// @brief Invoke @p f with each ordinary single-lane register (SGPR, VGPR,
   /// AccVGPR) in ascending index order. Special singletons are not visited.
   template <typename F> void for_each_ordinary(F &&f) const {
-    for_each_bits<RegClass::SGPR>(sgprs_, f);
-    for_each_bits<RegClass::VGPR>(vgprs_, f);
-    for_each_bits<RegClass::ACC_VGPR>(acc_vgprs_, f);
+    for_each_bits<RegClass::SGPR>(sgprs(), f);
+    for_each_bits<RegClass::VGPR>(vgprs(), f);
+    for_each_bits<RegClass::ACC_VGPR>(acc_vgprs(), f);
   }
 
   /// @brief Invoke @p f with each present special class, in ascending
   /// `RegClass` value order.
   template <typename F> void for_each_special(F &&f) const {
-    uint16_t bits = special_regs_;
+    uint16_t bits = static_cast<uint16_t>(special_regs());
     while (bits != 0) {
       const auto i = static_cast<uint8_t>(std::countr_zero(bits));
       f(static_cast<RegClass>(i));
@@ -534,18 +568,10 @@ private:
     return static_cast<uint16_t>(1u << static_cast<uint8_t>(cls));
   }
 
-  // The special mask indexes bits by raw RegClass value, so every special class
-  // must fit in `special_regs_`. If a special class ever grows past the mask
-  // width, widen it (and the shift base in `special_bit`) rather than
-  // truncating membership.
+  // Special-class helpers use a 16-bit logical mask within the final word.
+  // Widen those helpers too if more RegClass bits become necessary.
   static_assert(widest_special_reg_class() < 16,
-                "special_regs_ must hold a bit for every special RegClass");
-
-  // SIMD words support set algebra and lane-occupancy scans on AVX2;
-  // other targets use scalar words. expand() clips to the class capacity, so
-  // the unused tail bits stay zero under every set operation.
-  template <size_t Capacity>
-  using RegisterBits = Word[(Capacity + Ops::kWordBits - 1) / Ops::kWordBits];
+                "the logical special mask must hold a bit for every special RegClass");
 
   // Keep construction and the callback together so the class stays constant.
   // Clang needs a call-site hint for larger callbacks, such as string formatting.
@@ -559,100 +585,82 @@ private:
   }
 
   // Keep the class constant even when this helper is not inlined.
+  // Reload after callbacks so forward membership edits remain observable.
   template <RegClass cls, size_t Words, typename F>
-  static void for_each_bits(const Word (&words)[Words], F &f) {
-#if RJ_HOST_HAS_AVX2
-    if constexpr (wordType == RegisterSetWordType::Avx2M256) {
-      for (size_t word = 0; word < Words; ++word) {
-        unsigned lanes = Ops::nonempty_lanes(words[word]);
-        while (lanes) {
-          unsigned lane = std::countr_zero(lanes);
-          // Scalar membership cursors avoid carrying a SIMD snapshot across
-          // callbacks. memcpy reads the vector's representation without aliasing
-          // violations and lowers to a scalar load for this fixed-size copy.
-          const auto *address = reinterpret_cast<const unsigned char *>(&words[word]) + lane * 8;
-          const auto load = [&] {
-            uint64_t value;
-            std::memcpy(&value, address, sizeof(value));
-            return value;
-          };
-          uint64_t members = load(), remaining = members;
-          // Full lanes emit consecutive indices. After an edit, resume set-bit
-          // iteration strictly after the last emitted index, including at bit 63.
-          unsigned cursor = 0;
-          if (members == ~uint64_t{0}) {
-#pragma GCC unroll 8
-            for (; cursor < 64; ++cursor) {
-              emit_register<cls>(f, static_cast<uint16_t>(word * 256 + lane * 64 + cursor));
-              members = load();
-              if (members != ~uint64_t{0}) {
-                remaining = members & (~uint64_t{1} << cursor);
-                break;
-              }
-            }
-            if (cursor == 64) {
-              remaining = 0;
-            }
-          }
-          while (remaining) {
-            unsigned bit = std::countr_zero(remaining);
-            emit_register<cls>(f, static_cast<uint16_t>(word * 256 + lane * 64 + bit));
-            // Keep edit recovery on a cold path. In particular, this prevents Clang
-            // from putting its shift and mask on the cursor's dependency chain.
-            const uint64_t updated = load();
-            if (updated != members) [[unlikely]] {
-              remaining = updated & (~uint64_t{1} << bit);
-              members = updated;
-            } else {
-              remaining &= remaining - 1;
-            }
-          }
-          // Observe additions to later, previously empty lanes as well as removals.
-          lanes = Ops::nonempty_lanes(words[word]) & (~1u << lane);
+  static void for_each_bits(std::span<const Word, Words> words, F &f) {
+    constexpr size_t group = Words >= 4 ? 4 : 1;
+    static_assert(Words % group == 0);
+    for (size_t base = 0; base < Words; base += group) {
+      // Skip empty groups only before callbacks. Reload each subsequent word so
+      // forward membership edits remain visible even within a group.
+      if constexpr (group == 4) {
+        if ((words[base] | words[base + 1] | words[base + 2] | words[base + 3]) == 0) {
+          continue;
         }
       }
-    } else
-#endif
-    {
-      for (size_t word = 0; word < Words; ++word) {
-        Word members = words[word];
-        Word remaining = members;
-        while (remaining) {
-          unsigned bit = std::countr_zero(remaining);
-          emit_register<cls>(f, static_cast<uint16_t>(word * Ops::kWordBits + bit));
-          Word updated = words[word];
-          if (updated == members) {
-            remaining &= remaining - 1;
-          } else {
-            remaining =
-                bit == Ops::kWordBits - 1 ? 0 : updated & (Ops::word_all_bits() << (bit + 1));
+      for (size_t word = base; word < base + group; ++word) {
+        uint64_t members = words[word], remaining = members;
+        unsigned cursor = 0;
+        if (members == UINT64_MAX) {
+          RJ_UNROLL(8)
+          for (; cursor < 64; ++cursor) {
+            emit_register<cls>(f, static_cast<uint16_t>(word * 64 + cursor));
+            members = words[word];
+            if (members != UINT64_MAX) {
+              // This excludes the visited bit and naturally becomes zero at bit 63.
+              remaining = members & (~uint64_t{1} << cursor);
+              break;
+            }
           }
-          members = updated;
+          if (cursor == 64) {
+            remaining = 0;
+          }
+        }
+        while (remaining) {
+          const unsigned bit = std::countr_zero(remaining);
+          emit_register<cls>(f, static_cast<uint16_t>(word * 64 + bit));
+          const uint64_t updated = words[word];
+          if (updated != members) [[unlikely]] {
+            remaining = updated & (~uint64_t{1} << bit);
+            members = updated;
+          } else {
+            remaining &= remaining - 1;
+          }
         }
       }
     }
   }
 
-  RegisterBits<REGISTER_SET_MAX_SGPRS> sgprs_{};
-  RegisterBits<REGISTER_SET_MAX_VGPRS> vgprs_{};
-  RegisterBits<REGISTER_SET_MAX_ACC_VGPRS> acc_vgprs_{};
+  // Exact aliases are safe because each word depends only on that index.
+  template <int begin, int end>
+  [[gnu::always_inline]] void transfer_words(const RegisterSet &value, const RegisterSet &kill,
+                                             const RegisterSet &gen) {
+    for (int i = begin; i < end; ++i) {
+      words_[i] = (value.words_[i] & ~kill.words_[i]) | gen.words_[i];
+    }
+  }
+
+  // One actual array permits bulk calls across classes without pointer arithmetic
+  // crossing separate member arrays. Unused class-tail bits remain zero.
+  Word words_[kWords + 1]{};
 
   /// @brief Bit `static_cast<uint8_t>(cls)` set iff special class `cls` is
   /// present. Only special-class bits are ever set (see `expand`).
-  uint16_t special_regs_ = 0;
+  Word &special_regs() { return words_[kWords]; }
+  Word special_regs() const { return words_[kWords]; }
 };
 
-template <RegisterSetWordType wordType> void RegisterSetT<wordType>::expand(RegisterRef ref) {
+inline void RegisterSet::expand(RegisterRef ref) {
   const size_t numBits = std::max<size_t>(1, ref.width);
   switch (ref.cls) {
   case RegClass::SGPR:
-    Ops::template set_range<REGISTER_SET_MAX_SGPRS>(sgprs_, ref.index, numBits);
+    Ops::set_range<REGISTER_SET_MAX_SGPRS>(sgprs(), ref.index, numBits);
     break;
   case RegClass::VGPR:
-    Ops::template set_range<REGISTER_SET_MAX_VGPRS>(vgprs_, ref.index, numBits);
+    Ops::set_range<REGISTER_SET_MAX_VGPRS>(vgprs(), ref.index, numBits);
     break;
   case RegClass::ACC_VGPR:
-    Ops::template set_range<REGISTER_SET_MAX_ACC_VGPRS>(acc_vgprs_, ref.index, numBits);
+    Ops::set_range<REGISTER_SET_MAX_ACC_VGPRS>(acc_vgprs(), ref.index, numBits);
     break;
   case RegClass::TTMP:
     // Trap temporaries are known to the ISA but not tracked by this set: no
@@ -666,22 +674,22 @@ template <RegisterSetWordType wordType> void RegisterSetT<wordType>::expand(Regi
   case RegClass::FLAT_SCRATCH:
   case RegClass::PC:
     // Special singleton: index/width are meaningless, so just set its bit.
-    special_regs_ |= special_bit(ref.cls);
+    special_regs() |= special_bit(ref.cls);
     break;
   }
 }
 
-template <RegisterSetWordType wordType> void RegisterSetT<wordType>::erase(RegisterRef ref) {
+inline void RegisterSet::erase(RegisterRef ref) {
   const size_t numBits = std::max<size_t>(1, ref.width);
   switch (ref.cls) {
   case RegClass::SGPR:
-    Ops::template reset_range<REGISTER_SET_MAX_SGPRS>(sgprs_, ref.index, numBits);
+    Ops::reset_range<REGISTER_SET_MAX_SGPRS>(sgprs(), ref.index, numBits);
     break;
   case RegClass::VGPR:
-    Ops::template reset_range<REGISTER_SET_MAX_VGPRS>(vgprs_, ref.index, numBits);
+    Ops::reset_range<REGISTER_SET_MAX_VGPRS>(vgprs(), ref.index, numBits);
     break;
   case RegClass::ACC_VGPR:
-    Ops::template reset_range<REGISTER_SET_MAX_ACC_VGPRS>(acc_vgprs_, ref.index, numBits);
+    Ops::reset_range<REGISTER_SET_MAX_ACC_VGPRS>(acc_vgprs(), ref.index, numBits);
     break;
   case RegClass::TTMP: // untracked: nothing to clear
     break;
@@ -691,21 +699,21 @@ template <RegisterSetWordType wordType> void RegisterSetT<wordType>::erase(Regis
   case RegClass::M0:
   case RegClass::FLAT_SCRATCH:
   case RegClass::PC:
-    special_regs_ &= static_cast<uint16_t>(~special_bit(ref.cls));
+    special_regs() &= static_cast<uint16_t>(~special_bit(ref.cls));
     break;
   }
 }
 
-template <RegisterSetWordType wordType> void RegisterSetT<wordType>::clear_class(RegClass cls) {
+inline void RegisterSet::clear_class(RegClass cls) {
   switch (cls) {
   case RegClass::SGPR:
-    std::fill(std::begin(sgprs_), std::end(sgprs_), Word{});
+    std::fill(std::begin(sgprs()), std::end(sgprs()), Word{});
     break;
   case RegClass::VGPR:
-    std::fill(std::begin(vgprs_), std::end(vgprs_), Word{});
+    std::fill(std::begin(vgprs()), std::end(vgprs()), Word{});
     break;
   case RegClass::ACC_VGPR:
-    std::fill(std::begin(acc_vgprs_), std::end(acc_vgprs_), Word{});
+    std::fill(std::begin(acc_vgprs()), std::end(acc_vgprs()), Word{});
     break;
   case RegClass::TTMP: // untracked: nothing to clear
     break;
@@ -715,21 +723,20 @@ template <RegisterSetWordType wordType> void RegisterSetT<wordType>::clear_class
   case RegClass::M0:
   case RegClass::FLAT_SCRATCH:
   case RegClass::PC:
-    special_regs_ &= static_cast<uint16_t>(~special_bit(cls));
+    special_regs() &= static_cast<uint16_t>(~special_bit(cls));
     break;
   }
 }
 
-template <RegisterSetWordType wordType>
-bool RegisterSetT<wordType>::contains(RegisterRef ref) const {
+inline bool RegisterSet::contains(RegisterRef ref) const {
   const size_t numBits = std::max<size_t>(1, ref.width);
   switch (ref.cls) {
   case RegClass::SGPR:
-    return Ops::template contains_range<REGISTER_SET_MAX_SGPRS>(sgprs_, ref.index, numBits);
+    return Ops::contains_range<REGISTER_SET_MAX_SGPRS>(sgprs(), ref.index, numBits);
   case RegClass::VGPR:
-    return Ops::template contains_range<REGISTER_SET_MAX_VGPRS>(vgprs_, ref.index, numBits);
+    return Ops::contains_range<REGISTER_SET_MAX_VGPRS>(vgprs(), ref.index, numBits);
   case RegClass::ACC_VGPR:
-    return Ops::template contains_range<REGISTER_SET_MAX_ACC_VGPRS>(acc_vgprs_, ref.index, numBits);
+    return Ops::contains_range<REGISTER_SET_MAX_ACC_VGPRS>(acc_vgprs(), ref.index, numBits);
   case RegClass::TTMP: // untracked: never present
     return false;
   case RegClass::EXEC:
@@ -738,78 +745,91 @@ bool RegisterSetT<wordType>::contains(RegisterRef ref) const {
   case RegClass::M0:
   case RegClass::FLAT_SCRATCH:
   case RegClass::PC:
-    return (special_regs_ & special_bit(ref.cls)) != 0;
+    return (special_regs() & special_bit(ref.cls)) != 0;
   }
   return false; // unreachable for a valid RegClass; a new class trips -Wswitch first
 }
 
-template <RegisterSetWordType wordType> bool RegisterSetT<wordType>::none() const {
-  return Ops::bits_none(sgprs_) && Ops::bits_none(vgprs_) && Ops::bits_none(acc_vgprs_) &&
-         special_regs_ == 0;
+inline bool RegisterSet::none() const {
+  if (special_regs() != 0) {
+    return false;
+  }
+  uint64_t present = 0;
+  for (int i = 0; i < kSgprWords; ++i) {
+    present |= words_[i];
+  }
+  if (present != 0) {
+    return false;
+  }
+  uint64_t vector_bits = 0;
+  for (int i = kSgprWords; i < kWords; ++i) {
+    vector_bits |= words_[i];
+  }
+  return vector_bits == 0;
 }
 
-template <RegisterSetWordType wordType> size_t RegisterSetT<wordType>::size() const {
-  return ordinary_size() + static_cast<size_t>(std::popcount(special_regs_));
+inline size_t RegisterSet::size() const {
+  return rj_array_count_bits_u64(host_cpu_flags(), words_, kWords + 1);
 }
 
-template <RegisterSetWordType wordType> size_t RegisterSetT<wordType>::ordinary_size() const {
-  return Ops::count_bits(sgprs_) + Ops::count_bits(vgprs_) + Ops::count_bits(acc_vgprs_);
+inline size_t RegisterSet::ordinary_size() const {
+  return rj_array_count_bits_u64(host_cpu_flags(), words_, kWords);
 }
 
-template <RegisterSetWordType wordType>
-bool RegisterSetT<wordType>::intersects(RegisterRef ref) const {
+inline bool RegisterSet::intersects(RegisterRef ref) const {
   const size_t numBits = std::max<size_t>(1, ref.width);
   switch (ref.cls) {
   case RegClass::SGPR:
-    return Ops::template intersects_range<REGISTER_SET_MAX_SGPRS>(sgprs_, ref.index, numBits);
+    return Ops::intersects_range<REGISTER_SET_MAX_SGPRS>(sgprs(), ref.index, numBits);
   case RegClass::VGPR:
-    return Ops::template intersects_range<REGISTER_SET_MAX_VGPRS>(vgprs_, ref.index, numBits);
+    return Ops::intersects_range<REGISTER_SET_MAX_VGPRS>(vgprs(), ref.index, numBits);
   case RegClass::ACC_VGPR:
-    return Ops::template intersects_range<REGISTER_SET_MAX_ACC_VGPRS>(acc_vgprs_, ref.index,
-                                                                      numBits);
+    return Ops::intersects_range<REGISTER_SET_MAX_ACC_VGPRS>(acc_vgprs(), ref.index, numBits);
   default:
     return false;
   }
 }
 
-template <RegisterSetWordType wordType>
-bool RegisterSetT<wordType>::intersects(const RegisterSetT &rhs) const {
-  return Ops::intersects_bits(sgprs_, rhs.sgprs_) || Ops::intersects_bits(vgprs_, rhs.vgprs_) ||
-         Ops::intersects_bits(acc_vgprs_, rhs.acc_vgprs_) ||
-         (special_regs_ & rhs.special_regs_) != 0;
+inline bool RegisterSet::intersects(const RegisterSet &rhs) const {
+  if ((special_regs() & rhs.special_regs()) != 0) {
+    return true;
+  }
+  uint64_t common = 0;
+  for (int i = 0; i < kSgprWords; ++i) {
+    common |= words_[i] & rhs.words_[i];
+  }
+  if (common != 0) {
+    return true;
+  }
+  uint64_t vector_bits = 0;
+  for (int i = kSgprWords; i < kWords; ++i) {
+    vector_bits |= words_[i] & rhs.words_[i];
+  }
+  return vector_bits != 0;
 }
 
-template <RegisterSetWordType wordType>
-RegisterSetT<wordType> &RegisterSetT<wordType>::operator|=(const RegisterSetT &rhs) {
-  Ops::combine(sgprs_, rhs.sgprs_, Ops::word_or);
-  Ops::combine(vgprs_, rhs.vgprs_, Ops::word_or);
-  Ops::combine(acc_vgprs_, rhs.acc_vgprs_, Ops::word_or);
-  special_regs_ |= rhs.special_regs_;
+inline RegisterSet &RegisterSet::operator|=(const RegisterSet &rhs) {
+  for (int i = 0; i < kWords; ++i) {
+    words_[i] |= rhs.words_[i];
+  }
+  special_regs() |= rhs.special_regs();
   return *this;
 }
 
-template <RegisterSetWordType wordType>
-RegisterSetT<wordType> &RegisterSetT<wordType>::operator&=(const RegisterSetT &rhs) {
-  Ops::combine(sgprs_, rhs.sgprs_, Ops::word_and);
-  Ops::combine(vgprs_, rhs.vgprs_, Ops::word_and);
-  Ops::combine(acc_vgprs_, rhs.acc_vgprs_, Ops::word_and);
-  special_regs_ &= rhs.special_regs_;
+inline RegisterSet &RegisterSet::operator&=(const RegisterSet &rhs) {
+  for (int i = 0; i < kWords; ++i) {
+    words_[i] &= rhs.words_[i];
+  }
+  special_regs() &= rhs.special_regs();
   return *this;
 }
 
-template <RegisterSetWordType wordType>
-RegisterSetT<wordType> &RegisterSetT<wordType>::operator-=(const RegisterSetT &rhs) {
-  Ops::combine(sgprs_, rhs.sgprs_, Ops::word_and_not);
-  Ops::combine(vgprs_, rhs.vgprs_, Ops::word_and_not);
-  Ops::combine(acc_vgprs_, rhs.acc_vgprs_, Ops::word_and_not);
-  special_regs_ &= static_cast<uint16_t>(~rhs.special_regs_);
+inline RegisterSet &RegisterSet::operator-=(const RegisterSet &rhs) {
+  for (int i = 0; i < kWords; ++i) {
+    words_[i] &= ~rhs.words_[i];
+  }
+  special_regs() &= static_cast<uint16_t>(~rhs.special_regs());
   return *this;
 }
-
-#if RJ_HOST_HAS_AVX2
-using RegisterSet = RegisterSetT<RegisterSetWordType::Avx2M256>;
-#else
-using RegisterSet = RegisterSetT<RegisterSetWordType::StandardUint64>;
-#endif
 
 } // namespace rocjitsu

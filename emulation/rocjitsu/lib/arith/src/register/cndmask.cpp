@@ -15,7 +15,6 @@
 #include <stdint.h>
 
 namespace {
-
 // Select between two sources by lane condition for the selected lanes. Reject invalid controls
 // before changing outputs.
 template <bool Half>
@@ -126,12 +125,10 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *cons
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Replace the selected lanes with all ones, preserving the existing values elsewhere.
 int rj_arith_v_cndmask_b32_inplace_ones_w32(uint64_t flags, uint32_t lanes, uint32_t *d) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate(flags, 0)) {
     return error;
   }
@@ -163,7 +160,6 @@ int rj_arith_v_cndmask_b32_inplace_ones_w32(uint64_t flags, uint32_t lanes, uint
 int rj_arith_v_cndmask_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t condition) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -175,7 +171,6 @@ int rj_arith_v_cndmask_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t inst
 int rj_arith_v_cndmask_b16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t condition) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -187,7 +182,6 @@ int rj_arith_v_cndmask_b16_w32(uint64_t flags, uint32_t exec_mask, uint64_t inst
 int rj_arith_v_cndmask_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint64_t condition) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -199,7 +193,6 @@ int rj_arith_v_cndmask_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t inst
 int rj_arith_v_cndmask_b16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint64_t condition) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

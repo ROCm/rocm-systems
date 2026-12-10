@@ -1660,7 +1660,7 @@ class _AmdgpuProfileBase(IsaProfile):
 
     @property
     def float_dot_accumulation(self) -> FloatDotAccumulation:
-        """Select the scalar/SIMD arithmetic contract for the floating DOTs."""
+        """Select the arithmetic contract for the floating DOTs."""
         return FloatDotAccumulation.HOST_F32
 
     @property

@@ -16,16 +16,14 @@
 #include <stdint.h>
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
-
-// The one V_MUL_F32 status classifier, shared by Compatibility and explicit reporting.
-// Fitted to gfx1201 EXCP_FLAG_USER captures (R9700, Nov 18 2026) of V_MUL_F32 with and
-// without ABS/NEG, OMOD and CLAMP across all 84 MODE settings (2.9M results, 0 mismatches):
-// CLAMP suppresses every cause. NaN operands suppress input-denormal reporting; signaling
-// NaNs and infinity times zero raise INVALID. Input denormals report only when preserved.
-// Overflow and tininess follow the unbounded-exponent rule of rounding_causes. An output
-// modifier suppresses only UNDERFLOW and INEXACT, and OVERFLOW is then raised when the
-// product overflows before or after scaling; INVALID and INPUT_DENORM describe the operands
-// and survive it. Finite FP32 products fit exactly in the FP64 intermediate.
+// Fitted to gfx1201 EXCP_FLAG_USER captures (R9700, Nov 18 2026) of V_MUL_F32 with and without
+// ABS/NEG, OMOD and CLAMP across all 84 MODE settings (2.9M results, 0 mismatches): CLAMP
+// suppresses every cause. NaN operands suppress input-denormal reporting; signaling NaNs and
+// infinity times zero raise INVALID. Input denormals report only when preserved. Overflow and
+// tininess follow the unbounded-exponent rule of rounding_causes. An output modifier suppresses
+// only UNDERFLOW and INEXACT, and OVERFLOW is then raised when the product overflows before or
+// after scaling; INVALID and INPUT_DENORM describe the operands and survive it. Finite FP32
+// products fit exactly in the FP64 intermediate.
 inline uint32_t mul_exceptions_f32(uint32_t a, uint32_t b, uint64_t flags, uint32_t modifiers) {
   if (modifiers & RJ_ARITH_ALU_CLAMP) {
     return 0;
@@ -83,5 +81,4 @@ inline uint32_t mul_exceptions_f32(uint32_t a, uint32_t b, uint64_t flags, uint3
   }
   return causes | status;
 }
-
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

@@ -40,7 +40,6 @@ uint32_t rocjitsu::arith::legacy_mul_value(uint64_t flags, uint32_t mode, uint32
 }
 
 namespace {
-
 // Validate one wave block before access, then execute the inherited arithmetic.
 template <bool Older>
 int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
@@ -53,7 +52,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
           [&](uint64_t core_mode) { return run<Older>(flags, exec_mask, core_mode, d, a, b); });
     }
   }
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   const uint32_t known = RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_A |
                          RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP;
   if (int error = rocjitsu::arith::validate(flags, uint32_t(mode) & ~known,
@@ -129,7 +128,7 @@ int run_gfx950(Entry entry, uint64_t flags, Mask exec_mask, uint64_t instruction
                uint32_t *trapsts) {
   const bool requested_mode2 =
       (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -146,7 +145,6 @@ int run_gfx950(Entry entry, uint64_t flags, Mask exec_mask, uint64_t instruction
   }
   return entry(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
-
 } // namespace
 
 // Multiply selected lanes with inherited gfx942 policy; FP status remains unchanged.

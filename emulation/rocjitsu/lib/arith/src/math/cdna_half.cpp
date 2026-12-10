@@ -12,17 +12,13 @@
 #include <stdint.h>
 
 namespace {
-
 // Forward the inherited model while rejecting strict requests before touching storage.
-// Compatibility retains the implementation's numeric and FP-status policy.
 template <bool AllowSdwa = false, typename Call, typename Mask>
 int inherited_half_math(Call call, uint64_t flags, Mask exec_mask, uint64_t mode,
                         uint32_t *const *d, const uint32_t *const *a, uint32_t *state) {
   const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
-  if (semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
-    if (int error = rocjitsu::arith::validate_semantics(flags)) {
-      return error;
-    }
+  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+    return error;
   }
   if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
       semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
@@ -61,7 +57,6 @@ int gfx950_half_math(Call call, uint64_t flags, Mask exec_mask, uint64_t mode, u
         return call(call_flags, exec_mask, core_mode, d, a, trapsts);
       });
 }
-
 } // namespace
 
 // Evaluate the inherited FP16 rcp model for active lanes and preserve other output bits.

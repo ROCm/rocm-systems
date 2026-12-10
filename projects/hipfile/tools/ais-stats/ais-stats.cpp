@@ -7,9 +7,12 @@
 
 #include <charconv>
 #include <cstring>
+#include <exception>
+#include <format>
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <sys/types.h>
 #include <system_error>
@@ -46,7 +49,7 @@ printUsage()
 
 int
 main(int argc, char *argv[])
-{
+try {
     pid_t pid{-1};
     bool  imm{false};
     if (argc < 2) {
@@ -60,7 +63,7 @@ main(int argc, char *argv[])
         }
         std::optional<pid_t> parsed{parsePid(argv[2])};
         if (!parsed) {
-            std::cerr << "Invalid PID: " << argv[2] << '\n';
+            std::cerr << std::format("Invalid PID: {}\n", argv[2]);
             return 1;
         }
         pid = *parsed;
@@ -69,7 +72,7 @@ main(int argc, char *argv[])
     else {
         pid = fork();
         if (pid < 0) {
-            std::cerr << "Failed to launch " << argv[1] << '\n';
+            std::cerr << std::format("Failed to launch {}\n", argv[1]);
             return 1;
         }
         if (pid == 0) {
@@ -77,10 +80,16 @@ main(int argc, char *argv[])
             // purpose, so argv is trusted input by design.
             // NOLINTNEXTLINE(clang-analyzer-optin.taint.GenericTaint)
             execvp(argv[1], &argv[1]);
-            std::cerr << "Failed to launch " << argv[1] << '\n';
             // The child is a copy of this process, so skip the exit handlers
-            // and the flushing of stdio buffers that belong to the parent.
+            // and the flushing of stdio buffers that belong to the parent,
+            // even if the message can't be written.
             // 127 is the shell's exit status for a command that can't be run.
+            try {
+                std::cerr << std::format("Failed to launch {}\n", argv[1]);
+            }
+            catch (...) {
+                _exit(127);
+            }
             _exit(127);
         }
     }
@@ -117,4 +126,8 @@ main(int argc, char *argv[])
     close(fd);
     hipFileStatsCloseContext(context);
     return 0;
+}
+catch (const std::exception &e) {
+    std::cerr << e.what() << '\n';
+    return 1;
 }

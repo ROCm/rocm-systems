@@ -404,43 +404,85 @@ and VOP3 floating-point comparisons.
 
 ```json
 "arithmetic": {
-  "semantics": "compatibility"
+  "semantics": "loose"
 }
 ```
 
 | `semantics` | rj-arith mode | Loose fallback | FP status reporting |
 |---|---:|---|---|
-| `loose` | 0 | Loose arithmetic | No |
+| `loose` (default) | 0 | Loose arithmetic | No |
 | `bit_exact_best_effort` | 1 | Allowed | No |
 | `bit_exact_strict` | 2 | Forbidden | No |
 | `bit_exact_strict_with_fp_status` | 3 | Forbidden | Required |
-| `compatibility` (temporary default) | 7 | Per instruction | Per instruction |
 
 These names map directly to the corresponding `RJ_ARITH_SEMANTICS_*` constants.
-Modes 4–6 are reserved and unavailable. Strict requests fail through the
+Modes 4–7 are reserved and unavailable. For instructions handled by rj-arith, strict requests fail through the
 instruction-execution error mechanism when exact arithmetic or required FP
 status is unavailable for that instruction or guest mode.
 
+For one invocation, both launchers provide the shorthand `--bit-exact`:
+
+```sh
+rocjitsu --config gpu.json --bit-exact -- ./program
+mirage run --profile mi350x --bit-exact -- python3 program.py
+```
+
+This boolean flag selects `bit_exact_best_effort`, overriding the JSON/profile
+policy on every CU and GPU without changing the source file. It prefers exact
+arithmetic where supported by rj-arith, with approximate fallback otherwise; it
+neither guarantees exactness nor requests FP status. Omission (or
+`--bit-exact=false`) leaves the configured policy unchanged. Use the JSON setting
+for the complete expert choice, including strict modes.
+
+The flag composes with `--cpu-thread-budget` and `--wait-checking`. Mirage also
+accepts the persistent profile option `arithmetic_semantics`; `--bit-exact` takes
+precedence over that option and `-o arithmetic_semantics=MODE` when enabled.
+The native launcher rejects it with `--attach`: select the policy when starting
+the daemon. Both launchers reject an explicit CPU policy override with hardware
+DBT execution, which does not execute CPU arithmetic, or an enabled DBT guest
+using an external `dbt_guest.simulator_config`, which requires configuring
+`arithmetic.semantics` in the host simulator's file instead. When DBT uses the CPU simulator, strict
+mode checks the translated instructions that execute on the simulated host.
+For example, one gfx950 BF16 16×16×32 MFMA can lower to two gfx942 16×16×16
+MFMAs. Strict support for those two instructions does not establish exactness
+for the original gfx950 operation.
+
+Loose permits numerical differences, including NaN handling and intermediate
+rounding, and skips FP status reporting. For instructions handled by rj-arith,
+strict modes reject unsupported requests rather than silently weakening their
+contract; FP status is required only for instructions to which it applies.
+For example, on RDNA4, multiplying infinity by zero with `s_mul_f32` used to
+stop the debugger when the guest enabled INVALID under `compatibility`.
+Modes 0–2 write NaN without that stop. Mode 3 reports an unsupported operand
+value because FP status is unavailable for this instruction.
+
+The shared rocjitsu library logs the effective arithmetic policies once per VM
+initialization at info level. This includes per-CU policies, checkpoint restores
+and all GPUs. The log defaults to warn, so no arithmetic message is printed in
+normal launches; use `RJ_LOG=info` to see it. Neither launcher prints its own
+arithmetic-semantics message.
+
 A supplied top-level object overrides every CU's policy; an omitted `semantics`
-field uses mode 7. Without that object, CU topology `config` entries may set
+field uses mode 0. Without that object, CU topology `config` entries may set
 `arithmetic_semantics` individually. Unknown semantics names and per-CU keys starting with `arithmetic_` other than
 `arithmetic_semantics` are rejected, including invalid per-CU policies hidden by a top-level
 override. Unknown fields within `arithmetic` are rejected; `semantics` is its
 only supported field. Unrelated objects retain their existing parsing policy.
 
 The effective per-CU semantics is preserved in checkpoints. Checkpoints without
-an arithmetic policy use mode 7.
+an arithmetic policy use mode 0.
+
+**Upgrading older checkpoints.** When `compatibility` was the default, saving
+a VM with no explicit arithmetic setting recorded `compatibility` in the CU
+template and state. Restoring that checkpoint now returns
+`ROCJITSU_STATUS_INVALID_FILE`, even for an idle VM. Resume it with a build
+that supports its saved policy. Checkpoints saved with explicit `loose`
+remain supported.
+
 CPU capabilities are detected during initialization and cached in each CU,
 without synchronized initialization during instruction execution.
 
 Modes 0–3 are totally ordered: larger values impose stricter requirements.
-Temporary compatibility mode 7 is excluded from that ordering. Handlers forward
-it unchanged to rj-arith, whose entry points choose the mode closest to old rocjitsu
-behavior. Exact arithmetic with/without reporting becomes mode 3/2; loose becomes
-mode 0. Old loose arithmetic with reporting also becomes mode 0, so it remains
-executable but may lose FP status. This mode exists only for the rj-arith transition.
-See [rj-arith's design](arith-design.md#compatibility-mode)
-for the instruction-dependent policy and remaining gaps.
 For migrated instructions with architectural FP status, mode 3 requires faithful reporting.
 Modes 0–2 leave FP status untouched; ordinary results such as comparison masks,
 SCC, EXEC and explicit register writes remain required in every mode. Matrix
@@ -467,8 +509,7 @@ It does not change semantics.
 Scalar F16/F32 add, subtract, multiply, FMAC and the rounding conversions follow the
 MODE rounding field of their destination format (MODE[1:0] for FP32, MODE[3:2] for FP16).
 For example, under guest rounding toward +infinity `S_CVT_F32_I32 0x01000001` produces
-`0x4b800001`, as on gfx1201, both in decoded RDNA4 Compatibility, which also records FP
-causes, and through the rj-arith entry points in the configured semantics.
+`0x4b800001`, as on gfx1201, with strict numerical semantics.
 
 
 ### Memory wait diagnostics
