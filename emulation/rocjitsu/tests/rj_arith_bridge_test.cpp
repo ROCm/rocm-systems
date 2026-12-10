@@ -11810,7 +11810,8 @@ TEST(ArithBridgeTest, CdnaFp8Widening) {
             if (clamp) {
               return 0x7fc00000U;
             } // Selected 0xff is the sole E5M3 NaN.
-            if (arch == rocjitsu::IsaFamily::Cdna4 &&
+            // MI350X and MI455X widen either OCP NaN sign to the negative quiet NaN.
+            if ((arch == rocjitsu::IsaFamily::Cdna4 || arch == rocjitsu::IsaFamily::Cdna5) &&
                 ((op & 1) ? (code & 0x7fU) > 0x7cU : (code & 0x7fU) == 0x7fU)) {
               return 0xffc00000U;
             }
@@ -11889,9 +11890,14 @@ TEST(ArithBridgeTest, Gfx1250Fp8ToF16) {
               int byte = packed ? 2 * (selector & 1) : 2 * (selector & 1) + ((selector >> 1) & 1);
               auto half = [&](int index) {
                 uint8_t code = uint8_t(input >> (8 * index));
-                float value = op & 1             ? util::bf8_e5m2_to_f32(code)
-                              : !packed && clamp ? util::fp8_e5m3_to_f32(code)
-                                                 : util::fp8_e4m3_to_f32(code);
+                const bool e5m3 = !(op & 1) && !packed && clamp;
+                float value = op & 1 ? util::bf8_e5m2_to_f32(code)
+                              : e5m3 ? util::fp8_e5m3_to_f32(code)
+                                     : util::fp8_e4m3_to_f32(code);
+                // MI455X widens either OCP FP8/BF8 NaN sign to the negative quiet NaN.
+                if (!e5m3 && std::isnan(value)) {
+                  return 0xfe00U;
+                }
                 return uint32_t(util::f32_to_f16_mode(value, saturate));
               };
               int shift = selector & 8 ? 16 : 0;

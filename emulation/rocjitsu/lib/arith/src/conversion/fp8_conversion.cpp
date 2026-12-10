@@ -40,6 +40,12 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
                                             Half ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0)) {
     return error;
   }
+  // No capture shows how unsigned E5M3 meets FP16 output flushing; strict modes refuse it.
+  if (Half && policy == Fp8WidenPolicy::Gfx1250 && (mode & RJ_ARITH_ALU_CLAMP) &&
+      (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
+      (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  }
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
@@ -47,7 +53,7 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
     policy = mode & RJ_ARITH_ALU_CLAMP ? Fp8WidenPolicy::E5M3 : Fp8WidenPolicy::Gfx12;
     mode &= ~uint64_t(RJ_ARITH_ALU_CLAMP);
   }
-  // MI455X flushes subnormal FP16 results of OCP BF8; E5M3 under the flush is uncaptured.
+  // MI455X flushes subnormal FP16 results of OCP BF8. Loose and best-effort E5M3 keep them.
   if (policy == Fp8WidenPolicy::E5M3) {
     flags &= ~RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
