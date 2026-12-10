@@ -421,6 +421,56 @@ TEST(TextGrowthPlan, EmptyStorageAtTextEndDoesNotStartTheMovedRange) {
   expect_relocated(plan, kDynamicVaddr, kDynamicVaddr + kDelta);
 }
 
+// A LOAD above .text that maps file bytes from before .text stays where it is while the storage
+// around it moves, so the plan cannot carry an address inside it.
+TEST(TextGrowthPlan, AddressesInALoadLeftInPlaceAreRefused) {
+  constexpr uint64_t kLeftInPlace = 0x2800;
+  std::vector<SegmentSpec> segments = storage_segments();
+  segments.insert(segments.begin() + 1, {.flags = kRead,
+                                         .offset = 0,
+                                         .vaddr = kLeftInPlace,
+                                         .filesz = 0x40,
+                                         .memsz = 0x40,
+                                         .align = 1});
+  const TextGrowthPlan plan =
+      plan_for(make_layout_elf(storage_sections(), segments, storage_symbols()), kGrowth);
+  EXPECT_FALSE(plan.segment_moves(1));
+  expect_value_refused(plan, kLeftInPlace + 0x10, TextGrowthRefusal::Hole);
+  expect_value_refused(plan, kLeftInPlace + 0x40, TextGrowthRefusal::Hole);
+  expect_place_refused(plan, kLeftInPlace + 0x10, TextGrowthRefusal::Hole);
+  expect_place(plan, kLeftInPlace + 0x40, kLeftInPlace + 0x40 + kDelta);
+  expect_relocated(plan, kGapVaddr, kGapVaddr + kDelta);
+}
+
+// Only a LOAD that starts above .text and stays put is left in place. Here `.text`'s own LOAD
+// reaches past V into zero fill that holds `.tail`; it grows with the insertion, so `.tail` moves.
+// A GNU_RELRO segment and an empty LOAD over the same addresses describe no storage of their own.
+TEST(TextGrowthPlan, StorageInTheTailOfTheTextLoadMoves) {
+  const std::vector<SectionSpec> sections = {kText,
+                                             {.name = ".tail",
+                                              .type = SHT_NOBITS,
+                                              .flags = SHF_ALLOC | SHF_WRITE,
+                                              .vaddr = kTextEnd,
+                                              .offset = kTextFileEnd,
+                                              .size = 0x10}};
+  SegmentSpec text_load = kTextLoad;
+  text_load.memsz += 0x10;
+  const std::vector<SegmentSpec> segments = {
+      {.offset = 0, .vaddr = kTextEnd + 8, .align = 1},
+      text_load,
+      {.type = kGnuRelro,
+       .flags = kRead,
+       .offset = 0,
+       .vaddr = kTextEnd + 4,
+       .memsz = 8,
+       .align = 1},
+  };
+  const TextGrowthPlan plan = plan_for(make_layout_elf(sections, segments, {}), kGrowth);
+  EXPECT_TRUE(plan.section_moves(2));
+  expect_relocated(plan, kTextEnd + 8, kTextEnd + 8 + plan.vaddr_delta());
+  expect_place(plan, kTextEnd + 8, kTextEnd + 8 + plan.vaddr_delta());
+}
+
 TEST(TextGrowthPlan, ZeroGrowthMovesNothing) {
   const TextGrowthPlan plan = plan_for(make_storage_elf(), 0);
   EXPECT_EQ(plan.file_delta(), 0u);
