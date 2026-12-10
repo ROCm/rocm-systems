@@ -3804,6 +3804,38 @@ get_filename_component(
 get_filename_component(RJ_HIP_TEST_CONFIG_NAME "${RJ_HIP_TEST_CONFIG}" NAME)
 set(RJ_CLI "$<TARGET_FILE:rocjitsu_bin>")
 
+if(TARGET rocjitsu_test_bin)
+    # Only the test launcher and its preload library link the shutdown probe.
+    target_sources(rocjitsu_test_bin PRIVATE fixtures/shutdown_provider.cpp)
+    target_sources(
+        rocjitsu_test_interposer
+        PRIVATE fixtures/shutdown_provider.cpp
+    )
+    set_property(
+        TEST PythonApiTest
+        APPEND
+        PROPERTY
+            ENVIRONMENT "RJ_SHUTDOWN_LAUNCHER=$<TARGET_FILE:rocjitsu_test_bin>"
+    )
+    set(RJ_PROVIDER_SHUTDOWN_TEST
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_provider_shutdown.py
+        $<TARGET_FILE:rocjitsu_test_bin>
+    )
+    rj_add_test(
+        NAME ProviderShutdownTest.FailedDaemon
+        COMMAND ${RJ_PROVIDER_SHUTDOWN_TEST} ${RJ_CDNA4_KMD_CONFIG} --failed-daemon
+    )
+    if(ROCJITSU_ENABLE_VFIO)
+        rj_add_test(
+            NAME ProviderShutdownTest.Vfio
+            COMMAND
+                ${RJ_PROVIDER_SHUTDOWN_TEST}
+                ${PROJECT_SOURCE_DIR}/configs/gfx1250_mi455x.json --vfio
+        )
+    endif()
+endif()
+
 rj_add_test(
     REQUIRES_INTERPOSER
     NAME "EffectiveConfigTest.ReadsNativeLaunchConfigHandoff"
@@ -6799,6 +6831,15 @@ if(RJ_ENABLE_HIP_TESTS)
 
     if(RJ_HIP_RUNTIME_SUPPORTS_TEST_ARCH)
         rj_add_hip_test(hip_statistics_shutdown ARCH ${RJ_HIP_TEST_ARCH})
+        rj_add_test(
+            REQUIRES_INTERPOSER
+            NAME ProviderShutdownTest.Hip
+            COMMAND
+                ${RJ_PROVIDER_SHUTDOWN_TEST} ${RJ_HIP_TEST_CONFIG}
+                --hip ${CMAKE_CURRENT_BINARY_DIR}/hip_statistics_shutdown
+            ENVIRONMENT ${RJ_HIP_ASAN_ENV} ${RJ_HIP_TSAN_ENV}
+            TIMEOUT 300
+        )
         rj_add_test(
             REQUIRES_INTERPOSER
             NAME StatisticsShutdownTest
