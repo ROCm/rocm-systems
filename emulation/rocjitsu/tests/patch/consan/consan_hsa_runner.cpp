@@ -447,9 +447,8 @@ int run(int argc, char **argv) {
       auto *words = static_cast<uint32_t *>(output);
       words[0] = tensor_store ? 0xaaaaaaaaU : 0xf4c38167u;
       words[1] = tensor_store ? 0xaaaaaaaaU : 0xb598273du;
+      // These workgroups run outside a cluster, so the multicast mask is zero.
       words[2] = (tensor_width == 8 ? 3u : tensor_width / 2) << 16;
-      if (tensor_store)
-        words[2] |= 1; // Store ignores the descriptor multicast mask.
       words[5] = 0xfeedaa55u;
     }
     if (direct_lds || mode.starts_with("async_to_lds_")) {

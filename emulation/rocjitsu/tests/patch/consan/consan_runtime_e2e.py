@@ -1188,7 +1188,7 @@ class Driver:
         selected = {}
         # First dispatch, workgroup X/wave/phase zero.
         seed = 0x9E3779B9 ^ (site * 0x85EBCA6B)
-        tile = 8 if multi else 2 if mixed else 1
+        tile = 8 if multi else 32 if mixed else 1
         for lane in range(32):
             # Group samples by first requesting lane, the recorder's quota order.
             value = ((seed ^ lane) * 0x9E3779B9) & 0xFFFFFFFF

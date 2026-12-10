@@ -1,6 +1,11 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#ifdef CONSAN_TENSOR_MIXED
+// The full tile [136, 264) exceeds LDS, but the store reads only [136, 140).
+#define GROUP_BYTES 256
+#endif
+
 #include "lds_fixture_macros.s"
 
 .amdgcn_target CONSAN_TARGET
@@ -67,8 +72,9 @@ CONSAN_KERNEL:
   s_mov_b32 s9, 0x70000
   s_mov_b32 s11, 0x80000
 #elif defined(CONSAN_TENSOR_MIXED)
+  // The first four sampled addresses are distinct and globally masked.
   s_mov_b32 s9, 0x10000
-  s_mov_b32 s11, 0x20000
+  s_mov_b32 s11, 0x200000
 #elif defined(CONSAN_TENSOR_MASKED) || defined(CONSAN_TENSOR_HIGH_BOUND)
   s_mov_b32 s9, 0
   s_mov_b32 s11, 0x10000
