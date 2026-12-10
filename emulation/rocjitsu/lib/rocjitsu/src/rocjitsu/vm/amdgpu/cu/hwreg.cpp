@@ -5,6 +5,7 @@
 /// @brief Shader-visible AMDGPU hardware register access helpers.
 
 #include "rocjitsu/vm/amdgpu/cu/hwreg.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/alu_exceptions.h"
 #include "rocjitsu/isa/isa_family.h"
 
 #include "rocjitsu/code/rj_code.h"
@@ -534,11 +535,11 @@ HwregAccessResult read_raw_hwreg(Wavefront &wf, HwregState state, uint32_t &raw_
   case HwregState::Gfx11Status:
     // IDLE[28] tells a host reader that a wave has nothing in flight. The wave
     // executing this S_GETREG never is, so it reads 0 (gfx1100 and gfx1201).
-    raw_value = (wf.status_raw() & ~((7u << 9) | (1u << 12) | (1u << 16) | (1u << 28))) |
-                field_value(wf.exec() == 0, 9, 1) | field_value(wf.vcc_mask() == 0, 10, 1) |
-                field_value(wf.cu().in_multiwave_workgroup(), 11, 1) |
-                field_value(wf.state() == WfState::BARRIER, 12, 1) |
-                field_value(!wf.is_halted(), 16, 1);
+    raw_value =
+        (wf.status_raw() & ~((1u << 6) | (7u << 9) | (1u << 12) | (1u << 16) | (1u << 28))) |
+        field_value(wf.exec() == 0, 9, 1) | field_value(wf.vcc_mask() == 0, 10, 1) |
+        field_value(wf.cu().in_multiwave_workgroup(), 11, 1) |
+        field_value(wf.state() == WfState::BARRIER, 12, 1) | field_value(!wf.is_halted(), 16, 1);
     return HwregAccessResult::Success;
   case HwregState::GprAllocGfx11: {
     // The GFX11 CWSR handler interprets VGPR_SIZE+1 in units of four
@@ -597,7 +598,7 @@ HwregAccessResult read_raw_hwreg(Wavefront &wf, HwregState state, uint32_t &raw_
       constexpr uint32_t external_bits =
           (1u << 8) | (1u << 14) | (1u << 18) | (1u << 23) | (0xfu << 24) | (1u << 30);
       raw_value = (raw_value & external_bits) | field_value(wf.in_trap_handler(), 5, 1) |
-                  field_value(wf.cu().trap_message_address(0x85) != 0, 6, 1) |
+                  field_value(wf.cu().trap_message_address(0x85) >> 63, 6, 1) |
                   field_value(wf.exec() == 0, 9, 1) | field_value(wf.vcc_mask() == 0, 10, 1) |
                   field_value(wf.cu().in_multiwave_workgroup(), 11, 1) |
                   field_value(wf.trap_barrier_complete(), 15, 1) |
@@ -610,15 +611,9 @@ HwregAccessResult read_raw_hwreg(Wavefront &wf, HwregState state, uint32_t &raw_
                   ((wf.state() == WfState::BARRIER) << 12) | ((!wf.is_halted()) << 16);
     }
     return HwregAccessResult::Success;
-  case HwregState::StatusGfx10: {
-    constexpr uint32_t live_fields = (1u << 6) | (1u << 8) | (15u << 9) | (1u << 16);
-    raw_value =
-        (wf.status_raw() & ~live_fields) | (uint32_t{wf.cu().trap_addresses().first != 0} << 6) |
-        (uint32_t{wf.cu().shader_export_ready()} << 8) | (uint32_t{wf.exec() == 0} << 9) |
-        (uint32_t{wf.vcc_mask() == 0} << 10) | (uint32_t{wf.cu().in_multiwave_workgroup()} << 11) |
-        (uint32_t{wf.state() == WfState::BARRIER} << 12) | (uint32_t{!wf.is_halted()} << 16);
+  case HwregState::StatusGfx10:
+    raw_value = gfx10_status(wf, wf.cu().trap_message_address(0x85) >> 63);
     return HwregAccessResult::Success;
-  }
   case HwregState::LdsAllocGfx10:
     raw_value = field_value(wf.lds_base() / 256u, 0, 9) | field_value(wf.lds_size() / 256u, 12, 9);
     return HwregAccessResult::Success;
@@ -757,6 +752,10 @@ HwregAccessResult read_raw_hwreg(Wavefront &wf, HwregState state, uint32_t &raw_
 HwregAccessResult write_raw_hwreg(Wavefront &wf, HwregState state, uint32_t raw_value) {
   switch (state) {
   case HwregState::Mode:
+    // RDNA4 has no shader-writable DX10_CLAMP or IEEE mode fields.
+    if (wf.cu().arch() == IsaFamily::Rdna4) {
+      raw_value &= ~(Wavefront::DX10_CLAMP_BIT | Wavefront::IEEE_BIT);
+    }
     wf.set_mode_raw(raw_value);
     return HwregAccessResult::Success;
   case HwregState::WaveSchedMode:
@@ -820,6 +819,11 @@ HwregAccessResult write_raw_hwreg(Wavefront &wf, HwregState state, uint32_t raw_
     return HwregAccessResult::Success;
   case HwregState::ExcpFlagUserGfx12:
     set_gfx12_excp_flag_user_raw(wf, raw_value);
+    // On gfx1201 a shader SETREG tests the complete post-write exception register.
+    // A partial write can therefore request delivery for a previously set bit.
+    if (wf.cu().arch() == IsaFamily::Rdna4) {
+      wf.raise_alu_causes(raw_value & kAluExceptionTrapstsMask);
+    }
     return HwregAccessResult::Success;
   case HwregState::TrapCtrlGfx12:
     set_gfx12_trap_ctrl_raw(wf, raw_value);
@@ -883,6 +887,14 @@ uint32_t insert_hwreg_field(uint32_t raw_value, uint32_t src, const DecodedHwreg
 }
 
 } // namespace
+
+uint32_t gfx10_status(const Wavefront &wf, bool trap_enabled) {
+  constexpr uint32_t live_fields = (1u << 6) | (1u << 8) | (15u << 9) | (1u << 16);
+  return (wf.status_raw() & ~live_fields) | (uint32_t{trap_enabled} << 6) |
+         (uint32_t{wf.cu().shader_export_ready()} << 8) | (uint32_t{wf.exec() == 0} << 9) |
+         (uint32_t{wf.vcc_mask() == 0} << 10) | (uint32_t{wf.cu().in_multiwave_workgroup()} << 11) |
+         (uint32_t{wf.state() == WfState::BARRIER} << 12) | (uint32_t{!wf.is_halted()} << 16);
+}
 
 uint32_t gfx12_state_priv_from_status(const Wavefront &wf, uint32_t status, bool scratch_enabled) {
   uint32_t value = ((status & 1u) << 9) | (((status >> 1) & 0xFu) << 10);
@@ -1051,7 +1063,7 @@ HwregAccessResult read_hwreg_field(Wavefront &wf, uint16_t hwreg, uint32_t &valu
   }
 
   if (desc->state == HwregState::Gfx11Status && field_intersects(decoded, 6, 1) &&
-      wf.cu().trap_addresses().first != 0) {
+      wf.cu().trap_message_address(0x85) >> 63) {
     raw_value |= 1u << 6;
   }
   value = (raw_value >> decoded.offset) & decoded.mask;

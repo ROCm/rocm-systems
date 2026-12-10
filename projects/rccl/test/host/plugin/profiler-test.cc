@@ -1837,6 +1837,47 @@ TEST_F(ProfilerProxyMicrotest, ProxyDiag_RecordsCountersOnlyWhenEnabledAndStarte
   EXPECT_EQ(records[0].args.proxyDiag.flags, 3);
 }
 
+TEST_F(ProfilerProxyMicrotest, NetPluginCallback_WithoutProxyEvents_UsesNullParent) {
+  using StartFn = ncclResult_t (*)(int, ncclProxyArgs*, int);
+  Load(ncclProfileNetPlugin);
+  sub_->eActivationMask = ncclProfileNetPlugin;
+  ASSERT_EQ(ncclSuccess, ncclProfilerStartProxyOpEvent(1, args_.get()));
+  EXPECT_TRUE(fake_.StartsOf(ncclProfileProxyOp).empty());
+
+  for (StartFn start : {&ncclProfilerStartSendProxyStepEvent, &ncclProfilerStartRecvProxyStepEvent}) {
+    fake_.Clear();
+    auto& parent = sub_->pHandles[1];
+    parent.stepEventHandle = R(0xBAD);
+    parent.subArgPtr = nullptr;
+    ASSERT_EQ(ncclSuccess, start(1, args_.get(), 2));
+    EXPECT_TRUE(fake_.StartsOf(ncclProfileProxyStep).empty());
+    EXPECT_EQ(parent.stepEventHandle.h[0], nullptr);
+    ASSERT_EQ(parent.subArgPtr, sub_);
+
+    void* handle = nullptr;
+    ASSERT_EQ(ncclSuccess, ncclProfilerCallback(&handle, ncclProfilerNetEventStart, &parent, 17, H(0xE0)));
+    const auto starts = fake_.StartsOf(ncclProfileNetPlugin);
+    ASSERT_EQ(starts.size(), 1u);
+    EXPECT_EQ(starts[0].ctx, H(0xC1));
+    EXPECT_EQ(starts[0].d.parentObj, nullptr);
+    EXPECT_EQ(starts[0].d.rank, 3);
+    EXPECT_EQ(starts[0].d.netPlugin.id, 17);
+    EXPECT_EQ(starts[0].d.netPlugin.data, H(0xE0));
+    ASSERT_NE(handle, nullptr);
+    EXPECT_EQ(handle, starts[0].handle);
+
+    ASSERT_EQ(ncclSuccess, ncclProfilerCallback(&handle, ncclProfilerNetEventUpdate, nullptr, 0, H(0xE1)));
+    ASSERT_EQ(ncclSuccess, ncclProfilerCallback(&handle, ncclProfilerNetEventStop, nullptr, 0, nullptr));
+    EXPECT_EQ(handle, nullptr);
+    const auto records = fake_.Records();
+    ASSERT_EQ(records.size(), 1u);
+    EXPECT_EQ(records[0].handle, starts[0].handle);
+    EXPECT_EQ(records[0].state, ncclProfilerNetPluginUpdate);
+    EXPECT_EQ(records[0].args.netPlugin.data, H(0xE1));
+    EXPECT_EQ(fake_.Stops(), std::vector<void*>{starts[0].handle});
+  }
+}
+
 TEST_F(ProfilerProxyMicrotest, NetPluginCallback_StartStopUpdate) {
   ncclProxyEventHandle p{R(0x44), sub_};
   void* h = nullptr;

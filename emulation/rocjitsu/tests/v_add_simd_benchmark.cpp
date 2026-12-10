@@ -2,12 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /// @file v_add_simd_benchmark.cpp
-/// @brief Microbenchmark of v_add_f32 / v_add_u32 (CDNA4, VOP2 form). The
-/// execute mode is fixed per process by `RJ_FORCE_SCALAR` (force_scalar() is
-/// immutable), so each run times one mode and reports ns/instruction. Compare
-/// SIMD vs scalar throughput by running twice: `RJ_FORCE_SCALAR=1` (scalar)
-/// then unset (SIMD). Scalar-vs-SIMD bit-equivalence is verified separately by
-/// the *SimdCorrectness* suites (in-process double-run + EXPECT_EQ), not here.
+/// @brief Decoded CDNA4 vector instruction throughput, including register access.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
@@ -76,8 +71,7 @@ constexpr void vop3_tern_encode(uint32_t op, uint32_t vdst, uint32_t src0, uint3
 // CDNA4 VOP3P encoding (matches Vop3pMachineInst bitfields). word0 = vdst[7:0] |
 // neg_hi[10:8] | op_sel[13:11] | op_sel_hi_2[14] | clamp[15] | op[22:16] |
 // 0x1A7<<23; word1 = src0[8:0] | src1[17:9] | src2[26:18] | op_sel_hi[28:27] |
-// neg[31:29]. Default packing for the f32 pk fast path is op_sel = 0,
-// op_sel_hi = 3 (the binary-f32 probe bails to scalar otherwise).
+// neg[31:29]. Packed f32 benchmarks select the low and high elements in order.
 constexpr void vop3p_encode(uint32_t op, uint32_t vdst, uint32_t src0, uint32_t src1, uint32_t src2,
                             uint32_t op_sel, uint32_t op_sel_hi, uint32_t op_sel_hi_2, uint32_t neg,
                             uint32_t neg_hi, uint32_t clamp, uint32_t &w0, uint32_t &w1) {
@@ -111,12 +105,7 @@ struct BenchFixture {
   }
 
   // Fill v0 and v1 with deterministic random uint32 values across all lanes.
-  // If `sanitize_finite` is set, force each lane to a finite normal IEEE-754
-  // binary32 value (no NaN, no Inf, no denormal): clear the sign bit (sign
-  // stays zero — we don't need negatives for the host-SIMD equivalence
-  // check), then remap the exponent field into a finite-normal range.
-  // Mantissa untouched. v_add_f32 over these inputs produces a bit-identical
-  // result on host SIMD vs the scalar generated body.
+  // Floating-point cases can restrict inputs to positive, normal binary32 values.
   void seed_inputs(uint64_t seed, bool sanitize_finite = false) {
     std::mt19937_64 rng(seed);
     uint32_t vbase = wf->vgpr_alloc().base;
@@ -205,21 +194,15 @@ void run_words(const char *label, uint32_t w0, uint32_t w1, bool sanitize_finite
 
   constexpr uint64_t SEED = 0xC0FFEE'1234'5678ULL;
 
-  // This benchmark times whichever execute mode the process starts in (seeded
-  // from RJ_FORCE_SCALAR). Scalar-vs-SIMD bit-equivalence is checked separately
-  // by the *SimdCorrectness* suites (in-process double-run + EXPECT_EQ). To
-  // compare throughput, run the benchmark twice: `RJ_FORCE_SCALAR=1 ...`
-  // (scalar) and unset (SIMD).
-  const char *mode = util::force_scalar() ? "scalar" : "simd";
   ModeStats s = time_mode(fx, inst, SEED, sanitize_finite);
 
-  std::printf("\n  === %s (CDNA4, wave64) [%s] ===\n"
+  std::printf("\n  === %s (CDNA4, wave64) ===\n"
               "  iterations: %d  enc: 0x%08x 0x%08x\n"
-              "  %-6s : %7.1f ns/inst  (%6.2f MIPS)  wall %.1f ms\n",
-              label, mode, ITERATIONS, w0, w1, mode, s.ns_per_inst, s.mips,
+              "  %7.1f ns/inst  (%6.2f MIPS)  wall %.1f ms\n",
+              label, ITERATIONS, w0, w1, s.ns_per_inst, s.mips,
               static_cast<double>(s.total_ns) / 1e6);
 
-  EXPECT_GT(s.mips, 0.01) << label << ": " << mode << " path too slow";
+  EXPECT_GT(s.mips, 0.01) << label;
 
   delete inst;
 }
@@ -256,32 +239,19 @@ TEST(VAddSimdBenchmark, Cdna4_VAddF16_Vop2) {
   run_one("v_add_f16 v2, v0, v1", enc, /*sanitize_finite=*/false);
 }
 
-// v_add_co_u32 v2, v0, v1  (CDNA4 VOP2 opcode 25) — carry-out into VCC. The
-// SIMD path pays a per-chunk VCC pack/merge (and a scalar carry-in expand)
-// on top of the binary add, so this shows the carry-glue overhead vs v_add_u32.
+// v_add_co_u32 v2, v0, v1  (CDNA4 VOP2 opcode 25)
 TEST(VAddSimdBenchmark, Cdna4_VAddCoU32_Vop2) {
   uint32_t enc = vop2_encode(/*opcode=*/25, /*vdst=*/2, /*vsrc1=*/1, /*src0=*/256);
   run_one("v_add_co_u32 v2, v0, v1", enc, /*sanitize_finite=*/false);
 }
 
-// v_fmaak_f32 v2, v0, v1, K  (CDNA4 VOP2 opcode 24) — dst = fma(v0, v1, K). The
-// inline literal K is words[1] (0.0f here), so this exercises the literal-form
-// ternary glue. Inputs sanitized to finite for bit-exact comparison.
-//
-// NOTE: the dst-accumulate forms (v_fmac/v_mac, dst = fma(s0, s1, dst)) are not
-// benchmarked here. Looping the *same* instruction re-creates a loop-carried
-// RAW dependency on the accumulator register, which serializes both the scalar
-// and SIMD runs on store->load latency rather than compute throughput, so the
-// measured "speedup" (~1x) reflects the microbenchmark shape, not the fast path
-// (which does engage — see Vop2FmaSimdCorrectness). The literal form below has
-// no such loop-carried dependency and shows the representative speedup.
+// v_fmaak_f32 v2, v0, v1, K  (CDNA4 VOP2 opcode 24)
 TEST(VAddSimdBenchmark, Cdna4_VFmaakF32_Vop2) {
   uint32_t enc = vop2_encode(/*opcode=*/24, /*vdst=*/2, /*vsrc1=*/1, /*src0=*/256);
   run_one("v_fmaak_f32 v2, v0, v1, 0", enc, /*sanitize_finite=*/true);
 }
 
-// v_cndmask_b32 v2, v0, v1  (CDNA4 VOP2 opcode 0) — VCC-driven per-lane select.
-// VCC defaults to 0 here (all lanes pick src0); still drives the SIMD blend.
+// v_cndmask_b32 v2, v0, v1  (CDNA4 VOP2 opcode 0)
 TEST(VAddSimdBenchmark, Cdna4_VCndmaskB32_Vop2) {
   uint32_t enc = vop2_encode(/*opcode=*/0, /*vdst=*/2, /*vsrc1=*/1, /*src0=*/256);
   run_one("v_cndmask_b32 v2, v0, v1", enc, /*sanitize_finite=*/false);
@@ -315,20 +285,13 @@ TEST(VAddSimdBenchmark, Cdna4_VCeilF16_Vop1) {
 }
 
 // v_cmp_lt_f64 (VOPC64 opcode 97): a real (non-accumulate) 64-bit-lane SIMD op
-// exercising the split lo/hi VGPR-pair read path. src0 = v0:v1, vsrc1 = v2:v3;
-// the compare result lands in VCC (run_one's v2 correctness pre-check is a no-op
-// here, but the timing is what matters). f64 fmac is NOT benched: its dst-
-// accumulate loop-carried RAW serializes both modes into a ~1x artifact.
 TEST(VAddSimdBenchmark, Cdna4_VCmpLtF64_Vopc) {
   // VOPC: [31:25]=0x3E, op[24:17], vsrc1[16:9], src0[8:0].
   uint32_t enc = (0x3Eu << 25) | (97u << 17) | (2u << 9) | 256u;
   run_one("v_cmp_lt_f64 v0:v1, v2:v3", enc, /*sanitize_finite=*/false);
 }
 
-// v_cvt_i32_f64 v2, v0:v1  (CDNA4 VOP1 opcode 3) — f64 src -> 32-bit i32 dst via
-// the mixed-width cvt glue (8-wide f64 chunk, scalar lo/hi gather, clamp/NaN in
-// the double domain). Exact for any input (NaN->0, saturating clamp), so the
-// strict bit-exact pre-check holds on raw random doubles.
+// v_cvt_i32_f64 v2, v0:v1  (CDNA4 VOP1 opcode 3)
 TEST(VAddSimdBenchmark, Cdna4_VCvtI32F64_Vop1) {
   uint32_t enc = vop1_encode(/*opcode=*/3, /*vdst=*/2, /*src0=*/256);
   run_one("v_cvt_i32_f64 v2, v0:v1", enc, /*sanitize_finite=*/false);
@@ -367,9 +330,7 @@ TEST(VAddSimdBenchmark, Cdna4_VCmpClassF32_Vop3) {
 
 // === VOP3-encoded binary twins (src0/src1, abs/neg/omod/clamp modifiers) ===
 
-// v_add_f32_e64 v2, v0, v1  (CDNA4 VOP3 opcode 257) — no modifiers. Baseline
-// VOP3 f32 binary; should match the VOP2 v_add_f32 speedup (same functor, the
-// fp glue's modifier reads are zero-cost when all modifier fields are 0).
+// v_add_f32_e64 v2, v0, v1  (CDNA4 VOP3 opcode 257)
 TEST(VAddSimdBenchmark, Cdna4_VAddF32_Vop3) {
   uint32_t w0, w1;
   vop3_bin_encode(257, /*vdst=*/2, /*src0=*/256, /*src1=*/257, 0, 0, 0, 0, w0, w1);
@@ -445,9 +406,7 @@ TEST(VAddSimdBenchmark, Cdna4_VCmpLtI32_Vop3) {
   run_words("v_cmp_lt_i32_e64 vcc, v0, v1", w0, w1, /*sanitize_finite=*/false);
 }
 
-// v_cmp_lt_i64_e64 vcc, v0:v1, v2:v3  (CDNA4 VOP3 opcode 225) — 64-bit-lane
-// integer; exercises the split lo/hi VGPR-pair gather/scatter path (~half the
-// 32-bit speedup because 8-wide chunks + scalar lo/hi reads).
+// v_cmp_lt_i64_e64 vcc, v0:v1, v2:v3  (CDNA4 VOP3 opcode 225)
 TEST(VAddSimdBenchmark, Cdna4_VCmpLtI64_Vop3) {
   uint32_t w0, w1;
   vop3_bin_encode(225, /*vdst=*/106, /*src0=*/256, /*src1=*/258, 0, 0, 0, 0, w0, w1);
@@ -497,9 +456,7 @@ TEST(VAddSimdBenchmark, Cdna4_VAdd3U32_Vop3) {
   run_words("v_add3_u32_e64 v2, v0, v1, v3", w0, w1, /*sanitize_finite=*/false);
 }
 
-// v_cvt_i32_f64_e64 v2, v0:v1  (CDNA4 VOP3 opcode 323) — VOP3 form of the f64
-// cvt. Routed through the existing SIMD_CVT_F64_TO_B32 glue via a _vop3->_vop1
-// fallback (the scalar body drops the abs/neg/omod/clamp modifier reads).
+// v_cvt_i32_f64_e64 v2, v0:v1  (CDNA4 VOP3 opcode 323)
 TEST(VAddSimdBenchmark, Cdna4_VCvtI32F64_Vop3) {
   uint32_t w0, w1;
   vop3_bin_encode(323, /*vdst=*/2, /*src0=*/256, /*src1=*/0, 0, 0, 0, 0, w0, w1);
@@ -529,18 +486,14 @@ TEST(VAddSimdBenchmark, Cdna4_VCeilF16_Vop3) {
   run_words("v_ceil_f16_e64 v2, v0", w0, w1, /*sanitize_finite=*/false);
 }
 
-// v_div_fmas_f32_e64 v6, v0, v1, v2  (CDNA4 VOP3 opcode 482) — fma(s0,s1,s2)
-// followed by a VCC-bit-gated ldexp(result, 32); no omod/clamp. Tests the
-// new try_execute_div_fmas_f32_simd glue and its VCC input-mask path.
+// v_div_fmas_f32_e64 v6, v0, v1, v2  (CDNA4 VOP3 opcode 482)
 TEST(VAddSimdBenchmark, Cdna4_VDivFmasF32_Vop3) {
   uint32_t w0 = (6u) | ((482u & 0x3FF) << 16) | (0x34u << 26);
   uint32_t w1 = 256u | (257u << 9) | (258u << 18); // src0=v0 src1=v1 src2=v2
   run_words("v_div_fmas_f32_e64 v6, v0, v1, v2", w0, w1, /*sanitize_finite=*/true);
 }
 
-// v_cndmask_b32_e64 v2, v0, v1, vcc  (CDNA4 VOP3 opcode 256) — VOP3 form of
-// the VCC-driven select; selector is an SGPR-pair operand (src2=VCC=106), so
-// the path is bit-identical to the VOP2 form. No modifiers applied by scalar.
+// v_cndmask_b32_e64 v2, v0, v1, vcc  (CDNA4 VOP3 opcode 256)
 TEST(VAddSimdBenchmark, Cdna4_VCndmaskB32_Vop3) {
   // VOP3 ternary encoding: word0 = vdst|op<<16|0x34<<26; word1 = src0|src1<<9|
   // src2<<18. src2=VCC=106. Selector pattern is set by seed_inputs (vcc init).
@@ -549,20 +502,14 @@ TEST(VAddSimdBenchmark, Cdna4_VCndmaskB32_Vop3) {
   run_words("v_cndmask_b32_e64 v2, v0, v1, vcc", w0, w1, /*sanitize_finite=*/false);
 }
 
-// v_rcp_f16_e64 v2, v0  (CDNA4 VOP3 opcode 381) — f16 transcendental; widen
-// f16->f32, FTZ-flush input, IEEE 1/x, FTZ-flush output, narrow f32->f16. Pays
-// the f16<->f32 round-trip on top of the rcp helper. Same NaN-passthrough
-// (input NaN bits preserved) in both scalar and SIMD paths, so the bit-exact
-// pre-check holds on raw random inputs (no `sanitize_finite` needed).
+// v_rcp_f16_e64 v2, v0  (CDNA4 VOP3 opcode 381)
 TEST(VAddSimdBenchmark, Cdna4_VRcpF16_Vop3) {
   uint32_t w0, w1;
   vop3_bin_encode(381, /*vdst=*/2, /*src0=*/256, /*src1=*/0, 0, 0, 0, 0, w0, w1);
   run_words("v_rcp_f16_e64 v2, v0", w0, w1, /*sanitize_finite=*/false);
 }
 
-// v_fma_f32_e64 v6, v0, v1, v2  (CDNA4 VOP3 opcode 459) — f32 ternary FMA via
-// the new try_execute_ternary_vop3_fp_simd glue. Encoded with src2=v2 (NOT
-// dst-accumulate; the v_fmac form is deferred to a separate slice).
+// v_fma_f32_e64 v6, v0, v1, v2  (CDNA4 VOP3 opcode 459)
 TEST(VAddSimdBenchmark, Cdna4_VFmaF32_Vop3) {
   // VOP3 ternary: word0 vdst|op<<16|0x34<<26; word1 src0|src1<<9|src2<<18.
   uint32_t w0 = (6u) | ((459u & 0x3FF) << 16) | (0x34u << 26);
@@ -570,18 +517,7 @@ TEST(VAddSimdBenchmark, Cdna4_VFmaF32_Vop3) {
   run_words("v_fma_f32_e64 v6, v0, v1, v2", w0, w1, /*sanitize_finite=*/true);
 }
 
-// === SIMD gap-family representatives (this session) ===
-//
-// One TEST per representative op from the newly-SIMD'd families, timed in
-// whichever mode the process runs (RJ_FORCE_SCALAR). All CDNA4-decodable;
-// opcodes verified against cdna4/decoder.cpp's sub_decode_vop3 / sub_decode_vop3p
-// tables (and cdna4/test_encodings.h). NOTE: v_cvt_pk_i16_f32 was DROPPED — it
-// does not exist on CDNA4 (only v_cvt_pk_i16_i32 / v_cvt_pknorm_i16_f32 are
-// present), so it is not decodable by this fixture.
-
-// v_cvt_pknorm_u16_f32_e64 v2, v0, v1  (CDNA4 VOP3 opcode 661) — binary f32 ->
-// packed normalized u16 (two clamped/scaled lanes into one 32-bit dst). Inputs
-// sanitized to finite normals for the SIMD fast path.
+// v_cvt_pknorm_u16_f32_e64 v2, v0, v1  (CDNA4 VOP3 opcode 661)
 TEST(VAddSimdBenchmark, Cdna4_VCvtPknormU16F32_Vop3) {
   uint32_t w0, w1;
   vop3_bin_encode(661, /*vdst=*/2, /*src0=*/256, /*src1=*/257, 0, 0, 0, 0, w0, w1);
@@ -596,12 +532,7 @@ TEST(VAddSimdBenchmark, Cdna4_VCubemaF32_Vop3) {
   run_words("v_cubema_f32_e64 v3, v0, v1, v2", w0, w1, /*sanitize_finite=*/true);
 }
 
-// v_dot4c_i32_i8_e64 v2, v0, v1  (CDNA4 VOP3 opcode 313) — dst-accumulate 4xi8
-// dot: vdst += sum(i8(v0)*i8(v1)). The accumulator is vdst (v2), so looping the
-// SAME instruction creates a loop-carried RAW dependency on v2 in BOTH modes —
-// the measured ratio reflects store->load latency, not the dot fast path (which
-// does engage; bit-equivalence is checked by Vop3pDotSimdCorrectness's "c"
-// forms). Reported for family coverage; read the speedup as a lower bound.
+// v_dot4c_i32_i8_e64 v2, v0, v1  (CDNA4 VOP3 opcode 313)
 TEST(VAddSimdBenchmark, Cdna4_VDot4cI32I8_Vop3) {
   uint32_t w0, w1;
   vop3_bin_encode(313, /*vdst=*/2, /*src0=*/256, /*src1=*/257, 0, 0, 0, 0, w0, w1);
@@ -618,10 +549,7 @@ TEST(VAddSimdBenchmark, Cdna4_VAddF64Pair_Vop3) {
   run_words("v_add_f64_e64 v2:v3, v0:v1, v4:v5", w0, w1, /*sanitize_finite=*/false);
 }
 
-// v_pk_add_f32 v2:v3, v0:v1, v4:v5  (CDNA4 VOP3P opcode 50) — packed f32 add on
-// 64-bit VGPR pairs (two f32 lanes per pair). Default packing op_sel = 0,
-// op_sel_hi = 3 (required for the f32 pk fast path; non-default bails to
-// scalar). src0 = v0:v1, src1 = v4:v5, dst = v2:v3; finite-sanitized.
+// v_pk_add_f32 v2:v3, v0:v1, v4:v5  (CDNA4 VOP3P opcode 50)
 TEST(VAddSimdBenchmark, Cdna4_VPkAddF32_Vop3p) {
   uint32_t w0, w1;
   vop3p_encode(/*op=*/50, /*vdst=*/2, /*src0=*/256, /*src1=*/260, /*src2=*/0, /*op_sel=*/0,

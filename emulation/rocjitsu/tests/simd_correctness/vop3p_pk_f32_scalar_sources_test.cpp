@@ -4,8 +4,6 @@
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "util/simd_control.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
@@ -28,7 +26,7 @@ namespace {
 using namespace rocjitsu;
 
 enum class SourceKind { Sgpr, Ttmp, Vcc, Literal, Inline, M0, Scc, Null };
-using Parameters = std::tuple<unsigned, SourceKind, bool>;
+using Parameters = std::tuple<unsigned, SourceKind>;
 
 constexpr std::array<uint16_t, 3> kOpcodes = {cdna5::kVPkAddF32Vop3p, cdna5::kVPkMulF32Vop3p,
                                               cdna5::kVPkFmaF32Vop3p};
@@ -58,7 +56,6 @@ class Cdna5PackedF32ScalarSources : public testing::TestWithParam<Parameters> {
 protected:
   void SetUp() override {
     ASSERT_EQ(std::fegetenv(&saved_environment_), 0);
-    saved_force_scalar_ = util::force_scalar();
     // Reference computations include SCC=1, the smallest positive FP32 subnormal.
     ASSERT_EQ(std::fesetenv(FE_DFL_ENV), 0);
 
@@ -80,7 +77,6 @@ protected:
     if (wave_) {
       wave_->halt();
     }
-    util::set_force_scalar_for_testing(saved_force_scalar_);
     std::fesetenv(&saved_environment_);
   }
 
@@ -88,7 +84,7 @@ protected:
 
   void check(unsigned scalar_position, uint8_t lo, uint8_t hi, uint8_t neg, uint8_t neg_hi,
              uint8_t dst = 6, uint64_t exec = ~uint64_t{0}) {
-    const auto [operation, source_kind, force_scalar] = GetParam();
+    const auto [operation, source_kind] = GetParam();
     const auto kind = static_cast<unsigned>(source_kind);
     SCOPED_TRACE(testing::Message()
                  << "source_position=" << scalar_position << " lo=" << unsigned(lo)
@@ -113,9 +109,7 @@ protected:
     ASSERT_EQ(inst->dst_operand(0)->size_bits(), 64);
     for (unsigned source = 0; source < source_count(); ++source) {
       ASSERT_EQ(inst->src_operand(source)->size_bits(), 64);
-      if (!force_scalar) {
-        ASSERT_TRUE(inst->src_operand(source)->simd_capable());
-      }
+      ASSERT_TRUE(inst->src_operand(source)->supports_bulk_access());
     }
 
     const uint32_t base = wave_->vgpr_alloc().base;
@@ -133,7 +127,6 @@ protected:
     wave_->write_scc(true);
     wave_->set_mode_raw(0xf0); // Round to nearest; preserve input/output denormals.
     wave_->set_exec(exec);
-    util::set_force_scalar_for_testing(force_scalar);
     ASSERT_TRUE(cu_->execute_instruction(inst.get(), *wave_).succeeded());
 
     for (uint32_t lane = 0; lane < wave_->wf_size(); ++lane) {
@@ -168,7 +161,6 @@ protected:
 
 private:
   std::fenv_t saved_environment_{};
-  bool saved_force_scalar_ = false;
   amdgpu::GpuMemory memory_{"packed_f32_scalar_sources_memory"};
   amdgpu::L2Cache cache_{"packed_f32_scalar_sources_cache"};
   std::unique_ptr<amdgpu::ComputeUnitCore> cu_;
@@ -204,9 +196,8 @@ TEST_P(Cdna5PackedF32ScalarSources, PerHalfNegationAliasingAndExec) {
 }
 
 std::string parameter_name(const testing::TestParamInfo<Parameters> &info) {
-  const auto [operation, source, force_scalar] = info.param;
-  return std::string(kOperationNames[operation]) + kSourceNames[static_cast<unsigned>(source)] +
-         (force_scalar ? "Scalar" : "Simd");
+  const auto [operation, source] = info.param;
+  return std::string(kOperationNames[operation]) + kSourceNames[static_cast<unsigned>(source)];
 }
 
 INSTANTIATE_TEST_SUITE_P(Cdna5, Cdna5PackedF32ScalarSources,
@@ -214,7 +205,6 @@ INSTANTIATE_TEST_SUITE_P(Cdna5, Cdna5PackedF32ScalarSources,
                                           testing::Values(SourceKind::Sgpr, SourceKind::Ttmp,
                                                           SourceKind::Vcc, SourceKind::Literal,
                                                           SourceKind::Inline, SourceKind::M0,
-                                                          SourceKind::Scc, SourceKind::Null),
-                                          testing::Bool()),
+                                                          SourceKind::Scc, SourceKind::Null)),
                          parameter_name);
 } // namespace

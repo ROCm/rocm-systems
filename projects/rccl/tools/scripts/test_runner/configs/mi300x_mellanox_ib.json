@@ -1604,6 +1604,7 @@
         {"name": "CollImplInfo.ReduceScatterMatchesDispatchLog", "description": "rcclGetCollImplInfo reports the ReduceScatter algo/proto/channels the dispatch log recorded, at every size", "test_filter": "CollImplInfo.ReduceScatterMatchesDispatchLog"},
         {"name": "CollImplInfo.ReduceScatterSymmetricMatchesDispatchLog", "description": "Same for ReduceScatter with buffers registered as symmetric windows (-R 2 path)", "test_filter": "CollImplInfo.ReduceScatterSymmetricMatchesDispatchLog"},
         {"name": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled", "description": "With cuMem disabled, rcclSymKGetInfo falls back to the real ReduceScatter backend and never claims SYM", "test_filter": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled"},
+        {"name": "ProfilerNetPluginEvents.NetPluginMaskStartsNoProxyEvents", "description": "Verify a NetPlugin-only profiler mask starts no ProxyOp/ProxyStep events (NCCL 2.32.6 decoupling)", "test_filter": "ProfilerNetPluginEvents.NetPluginMaskStartsNoProxyEvents"},
         {"name": "IbTypedParam", "description": "NCCL_IB_* connection settings are typed params: AUTO/-1 named values, out-of-range rejection, boolean spellings", "test_filter": "IbTypedParam.*"},
         {"name": "ProfilerMultiPlugin", "description": "Verify independent plugin masks, contexts and parent handles with each plugin receiving child events", "test_filter": "ProfilerMultiPlugin.*"},
         {"name": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost", "description": "NCCL 71ef2f4: init peer checks run for every rank after hosts turn out nonuniform", "test_filter": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost"},
@@ -1730,7 +1731,10 @@
       "tests": [
         {"name": "GinPluginInitFail.FinalizesWhenDevicesFailsAfterInit", "description": "NCCL 2.30.7 / NVIDIA/nccl#2179: ncclGinPluginInit() must finalize() the context when devices() fails after a successful init()", "test_filter": "GinPluginInitFail.FinalizesWhenDevicesFailsAfterInit"},
         {"name": "GinPluginInitFail.FinalizesWhenDevicesReportsZero", "description": "NCCL 2.30.7 / NVIDIA/nccl#2179: ncclGinPluginInit() must finalize() the context when devices() reports ndev <= 0 after a successful init()", "test_filter": "GinPluginInitFail.FinalizesWhenDevicesReportsZero"},
-        {"name": "GinPluginInitFail.DoesNotFinalizeAfterFailedInit", "description": "NCCL 2.30.7 / NVIDIA/nccl#2179: finalize() must not run for a GIN plugin whose init() failed", "test_filter": "GinPluginInitFail.DoesNotFinalizeAfterFailedInit"}
+        {"name": "GinPluginInitFail.DoesNotFinalizeAfterFailedInit", "description": "NCCL 2.30.7 / NVIDIA/nccl#2179: finalize() must not run for a GIN plugin whose init() failed", "test_filter": "GinPluginInitFail.DoesNotFinalizeAfterFailedInit"},
+        {"name": "GinRmaPluginVersion.LoadsGinPluginV15", "description": "NCCL 2.32.6 GIN plugin API v15: an external GIN plugin exporting only ncclGinPlugin_v15 is loaded and initialized", "test_filter": "GinRmaPluginVersion.LoadsGinPluginV15"},
+        {"name": "GinRmaPluginVersion.LoadsRmaPluginV17", "description": "NCCL 2.32.6 RMA plugin API v17: an external RMA plugin exporting only ncclRmaPlugin_v17 is loaded and initialized", "test_filter": "GinRmaPluginVersion.LoadsRmaPluginV17"},
+        {"name": "GinRmaPluginVersion.LoadsLegacyRmaPluginV13", "description": "An external RMA plugin exporting only the v13 symbol still loads through the compatibility path", "test_filter": "GinRmaPluginVersion.LoadsLegacyRmaPluginV13"}
       ]
     },
     "debug_tests": {
@@ -5815,6 +5819,14 @@
           "name": "SymmetricKernel_ReduceScatterLL_PositionDependentData",
           "description": "Forced ReduceScatter_LL symmetric kernel with per-(rank, index) unique data; skips when the kernel is ineligible",
           "test_filter": "SymmetricKernelCorruptionTest.ReduceScatterLL_PositionDependentData"
+        },
+        {
+          "name": "SymmetricKernel_LLA2A_EpochWraparound",
+          "description": "LL A2A header seeded to -4u on one block: two forced ReduceScatter_LL calls cross the -2u/-1u wrap; checks data, header 0 and cleared slots",
+          "test_filter": "SymmetricKernelCorruptionTest.LLA2A_EpochWraparound",
+          "env_variables": {
+            "NCCL_SYM_CTAS": "1"
+          }
         }
       ]
     },
@@ -7451,7 +7463,7 @@
     
     {
       "name": "Device API MPI - LSA Reduce/Copy",
-      "description": "DeviceApiMPITests memory/LSA pointer, barrier, reduce/copy, and custom RedOp coverage, plus the ReduceScatter_LL placement test, on 2 co-located ranks (NCCL_CUMEM_ENABLE=1)",
+      "description": "DeviceApiMPITests memory/LSA pointer, barrier, reduce/copy, and custom RedOp coverage, plus the ReduceScatter_LL placement and LL A2A epoch-wrap tests, on 2 co-located ranks (NCCL_CUMEM_ENABLE=1)",
       "config": "device_api_mpi_lsa",
       "enabled": true
     },

@@ -537,7 +537,38 @@ Result classify_lds_race_instruction(const Instruction &instruction, rocjitsu::I
                         .origin = AccessOrigin::DirectToLds});
     return Result::success();
   }
-  if (arch == IsaFamily::Cdna5 && operation == amdgpu::Operation::S_WAIT_ASYNCCNT)
+  if (arch == IsaFamily::Cdna5 && operation == amdgpu::Operation::TENSOR_LOAD_TO_LDS) {
+    if (instruction.size() != sizeof(cdna5::VimageMachineInst))
+      return reject_instruction(error, InputErrorCode::UnsupportedAccess,
+                                "tensor load requires a three-dword VIMAGE", offset);
+    const uint32_t *words = instruction.raw_encoding();
+    // The bounded VIMAGE form uses D0 and D1 and two null optional groups.
+    const uint8_t d0 = instruction.src_operand(0)->encoding_value();
+    const uint8_t d1 = instruction.src_operand(1)->encoding_value();
+    constexpr uint8_t null = amdgpu::kModernNullSelector;
+    const std::array<uint32_t, 3> expected =
+        cdna5::build_vimage(cdna5::kTensorLoadToLdsVimage, {.dim = 1,
+                                                            .dmask = 1,
+                                                            .vaddr4 = null,
+                                                            .vaddr0 = d0,
+                                                            .vaddr1 = d1,
+                                                            .vaddr2 = null,
+                                                            .vaddr3 = null});
+    if (std::memcmp(words, expected.data(), sizeof(cdna5::VimageMachineInst)) != 0 ||
+        d0 + 4u > allocated_sgprs || d1 + 8u > allocated_sgprs)
+      return reject_instruction(error, InputErrorCode::UnsupportedAccess,
+                                "tensor load requires ordinary D0/D1 and null D2/D3", offset);
+    accesses.push_back({.site = static_cast<uint32_t>(accesses.size()),
+                        .original_offset = offset,
+                        .kind = AccessKind::Write,
+                        .guest_size = 12,
+                        .tensor_d0 = d0,
+                        .tensor_d1 = d1,
+                        .origin = AccessOrigin::TensorToLds});
+    return Result::success();
+  }
+  if (arch == IsaFamily::Cdna5 && (operation == amdgpu::Operation::S_WAIT_ASYNCCNT ||
+                                   operation == amdgpu::Operation::S_WAIT_TENSORCNT))
     return Result::success();
   if (const uint32_t width = async_transfer_width(instruction)) {
     cdna5::VglobalMachineInst form{};
@@ -920,7 +951,7 @@ FailureOr<uint32_t> lds_race_row_stride(size_t sites, InputError &error, bool ha
 Result validate_lds_race_accesses(const InputProgram &program, const Manifest &manifest,
                                   std::span<BasicBlock *const> blocks,
                                   std::span<const uint8_t> prepared_text, InputError &error) {
-  std::set<uint64_t> transfer_drains;
+  std::unordered_map<uint64_t, uint32_t> transfer_drains;
   std::set<uint64_t> barrier_offsets;
   std::unordered_map<uint64_t, size_t> access_offsets;
   size_t terminal_bundles = 0;
@@ -948,12 +979,14 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
           operation == amdgpu::Operation::S_BARRIER_WAIT) {
         barrier_offsets.insert(instruction.src_loc());
       }
-      if (instruction.size() == 4 &&
-          is_transfer_drain(program.target->arch, instruction.raw_encoding()[0]))
-        transfer_drains.insert(instruction.src_loc());
+      if (instruction.size() == 4 && (operation == amdgpu::Operation::S_WAITCNT ||
+                                      operation == amdgpu::Operation::S_WAIT_TENSORCNT ||
+                                      operation == amdgpu::Operation::S_WAIT_ASYNCCNT))
+        transfer_drains.emplace(instruction.src_loc(), instruction.raw_encoding()[0]);
       if (native_lds_form(instruction).width != 0 || group_flat_width(instruction) != 0 ||
           direct_lds_width(instruction, program.target->arch) != 0 ||
-          async_transfer_width(instruction) != 0) {
+          async_transfer_width(instruction) != 0 ||
+          operation == amdgpu::Operation::TENSOR_LOAD_TO_LDS) {
         access_offsets.emplace(instruction.src_loc(), instruction.size());
       }
     }
@@ -984,6 +1017,8 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
     // the original PC, even though the issue itself moved into a trampoline.
     if (requires_transfer_wait(site.origin) &&
         (!transfer_drains.contains(site.original_completion_wait) ||
+         !is_transfer_drain(program.target->arch, transfer_drains.at(site.original_completion_wait),
+                            site.origin) ||
          std::memcmp(program.image.data() + program.text_file_offset +
                          site.original_completion_wait,
                      prepared_text.data() + site.original_completion_wait, 4) != 0))

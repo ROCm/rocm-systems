@@ -11,6 +11,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/test_encodings.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/test_encodings.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/alu_exceptions.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_encoding.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
@@ -720,11 +721,13 @@ constexpr auto kSpecialParameters = make_special_parameters();
 
 class PseudoScalarFixture {
 public:
-  explicit PseudoScalarFixture(const PseudoScalarProfile &profile, uint32_t wave_size = 0)
+  explicit PseudoScalarFixture(
+      const PseudoScalarProfile &profile, uint32_t wave_size = 0,
+      amdgpu::ArithmeticSemantics semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort)
       : profile(profile), gpu_memory(std::string(profile.name) + "_pseudo_scalar_memory"),
         l2(std::string(profile.name) + "_pseudo_scalar_l2") {
     // Keep bitwise and FP-status checks independent of the application default.
-    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
+    config.arithmetic.semantics = semantics;
     config.arch = profile.arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
@@ -773,6 +776,73 @@ std::string pseudo_scalar_param_name(const ::testing::TestParamInfo<PseudoScalar
 std::string
 pseudo_scalar_special_param_name(const ::testing::TestParamInfo<PseudoScalarSpecialParam> &info) {
   return std::string(info.param.profile->name) + "_" + std::string(info.param.test_case->name);
+}
+
+// A gfx1201 empty-EXEC capture of all ten V_S_* opcodes confirmed that both the
+// full scalar destination and the sticky causes are written even when no lane executes.
+TEST(PseudoScalarStatusTest, RaisesCausesAndWritesTheAliasedScalarDestinationAtEmptyExec) {
+  const struct {
+    const char *mnemonic;
+    uint32_t input, output, causes;
+  } cases[] = {
+      {"v_s_exp_f16", 1, 0x3c00, 0x22},           {"v_s_exp_f32", 0x43000000, 0x7f800000, 0x28},
+      {"v_s_log_f16", 0x8001, 0xfe00, 0x01},      {"v_s_log_f32", 1, 0xff800000, 0x04},
+      {"v_s_rcp_f16", 1, 0x7c00, 0x2a},           {"v_s_rcp_f32", 0x7f000000, 0, 0x30},
+      {"v_s_rsq_f16", 1, 0x6c00, 0x02},           {"v_s_rsq_f32", 0x40000000, 0x3f3504f3, 0x20},
+      {"v_s_sqrt_f16", 0xcafe4880, 0x4200, 0x20}, {"v_s_sqrt_f32", 0x41100000, 0x40400000, 0x20}};
+  const auto semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
+  for (unsigned width : {32U, 64U}) {
+    PseudoScalarFixture fixture(kProfiles[0], width, semantics);
+    ASSERT_TRUE(fixture.ready());
+    fixture.wavefront->set_exec(0);
+    fixture.wavefront->set_mode_raw(0xf0);
+    for (const auto &c : cases) {
+      SCOPED_TRACE(c.mnemonic);
+      const auto words = encode_vop3(kProfiles[0], c.mnemonic, 4, 4);
+      std::unique_ptr<Instruction> instruction(decode_valid(*fixture.decoder, words.data()));
+      ASSERT_NE(instruction, nullptr);
+      fixture.wavefront->set_trapsts(0x40);
+      fixture.wavefront->clear_pending_alu_causes();
+      fixture.compute_unit->write_sgpr(fixture.sgpr_base() + 4, c.input);
+      ASSERT_TRUE(fixture.compute_unit->execute_instruction(instruction.get(), *fixture.wavefront)
+                      .succeeded());
+      EXPECT_EQ(fixture.compute_unit->read_sgpr(fixture.sgpr_base() + 4), c.output);
+      EXPECT_EQ(fixture.wavefront->trapsts(), 0x40U | c.causes);
+      EXPECT_EQ(fixture.wavefront->pending_alu_causes(), c.causes);
+      EXPECT_EQ(fixture.wavefront->exec(), 0U);
+    }
+  }
+}
+
+// gfx1201, MODE=0xf0, EXEC=0: v_s_sqrt_f32(9.0) twice with INEXACT enabled only for the
+// second. TRAPSTS stays 0x60, so only the fresh pending cause can request the trap.
+TEST(PseudoScalarStatusTest, RepeatedCauseAtEmptyExecIsPendingAgainWhenAlreadySticky) {
+  const auto semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
+  for (unsigned width : {32U, 64U}) {
+    SCOPED_TRACE(width);
+    PseudoScalarFixture fixture(kProfiles[0], width, semantics);
+    ASSERT_TRUE(fixture.ready());
+    const auto words = encode_vop3(kProfiles[0], "v_s_sqrt_f32", 4, 4);
+    std::unique_ptr<Instruction> instruction(decode_valid(*fixture.decoder, words.data()));
+    ASSERT_NE(instruction, nullptr);
+    fixture.wavefront->set_exec(0);
+    fixture.wavefront->set_mode_raw(0xf0);
+    fixture.wavefront->set_trapsts(0x40);
+    for (uint32_t enabled : {0x00U, 0x20U}) {
+      SCOPED_TRACE(enabled);
+      fixture.wavefront->set_gfx12_trap_ctrl_raw(enabled);
+      fixture.wavefront->clear_pending_alu_causes();
+      fixture.compute_unit->write_sgpr(fixture.sgpr_base() + 4, 0x41100000);
+      ASSERT_TRUE(fixture.compute_unit->execute_instruction(instruction.get(), *fixture.wavefront)
+                      .succeeded());
+      EXPECT_EQ(fixture.compute_unit->read_sgpr(fixture.sgpr_base() + 4), 0x40400000U);
+      EXPECT_EQ(fixture.wavefront->trapsts(), 0x60U);
+      EXPECT_EQ(fixture.wavefront->pending_alu_causes(), 0x20U);
+      EXPECT_EQ(fixture.wavefront->pending_alu_causes() &
+                    amdgpu::alu_exception_trap_enables(*fixture.wavefront),
+                enabled);
+    }
+  }
 }
 
 TEST_P(PseudoScalarExecTest, ExecutesAtExecZeroWithDestinationOpselZeroAndUsesLowF16Half) {
