@@ -54,6 +54,10 @@ inline uint32_t narrow_fp8(uint32_t raw, uint32_t seed, bool saturate,
     if constexpr (Stochastic) {
       if (rdna || fnuz) {
         // gfx12/gfx950/MI300X truncate alignment bits before adding a fixed-width seed.
+        // The MI300 ISA guide (August 2025, opcodes 676/677) instead adds the seed bits to
+        // the FP32 mantissa before narrowing; for v_cvt_sr_fp8_f32(0x384b85fd, 0xffffffff)
+        // with MODE[7] set that order gives 0x00, but MI300A returns 0x01, and only this
+        // order fits the MI300X SR corpus.
         significand = alignment < 32 ? significand >> alignment : 0;
         result = (significand + (seed >> (9 + fraction_bits))) >> (23 - fraction_bits);
       } else {

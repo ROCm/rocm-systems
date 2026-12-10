@@ -13213,9 +13213,11 @@ TEST(ArithBridgeTest, CdnaFp8Narrowing) {
               if (saturate && (raw & 0x7fffffffU) == 0x7f800000U) {
                 return 0x80U;
               }
-              // MI300X SR truncates alignment bits before adding the seed, so -2^-16 with an
-              // all-ones seed rounds to one FP8 or two BF8 subnormal units (MI300X corpus, MI300A).
-              if (sr && seed && input_index == 9) {
+              // MI300X SR truncates alignment bits before adding the seed, so inputs[9] after
+              // ABS and NEG (0xb7800001) with an all-ones seed rounds to one FP8 (0x81) or two
+              // BF8 (0x82) subnormal units (MI300X corpus, MI300A). The inherited model returns
+              // BF8 0x83 here; exactly -2^-16 (0xb7800000) gives 0x82 under both models.
+              if (sr && raw == 0xb7800001U && seed == UINT32_MAX) {
                 return bf8 ? 0x82U : 0x81U;
               }
               if (bf8) {
