@@ -62,9 +62,9 @@ RdcRocpLib::RdcRocpLib()
     return;
   }
 
-  status = lib_loader_.load_symbol(&rdc_module_init_, "rdc_module_init");
-  if (status != RDC_ST_OK) {
-    rdc_module_init_ = nullptr;
+  // A symbol that does not load stays nullptr, and the calls that need it return
+  // RDC_ST_FAIL_LOAD_MODULE; load_symbol() logs why.
+  if (lib_loader_.load_symbol(&rdc_module_init_, "rdc_module_init") != RDC_ST_OK) {
     return;
   }
 
@@ -80,30 +80,11 @@ RdcRocpLib::RdcRocpLib()
     return;
   }
 
-  status = lib_loader_.load_symbol(&rdc_module_destroy_, "rdc_module_destroy");
-  if (status != RDC_ST_OK) {
-    rdc_module_destroy_ = nullptr;
-  }
-
-  status = lib_loader_.load_symbol(&telemetry_fields_query_, "rdc_telemetry_fields_query");
-  if (status != RDC_ST_OK) {
-    telemetry_fields_query_ = nullptr;
-  }
-
-  status = lib_loader_.load_symbol(&telemetry_fields_value_get_, "rdc_telemetry_fields_value_get");
-  if (status != RDC_ST_OK) {
-    telemetry_fields_value_get_ = nullptr;
-  }
-
-  status = lib_loader_.load_symbol(&telemetry_fields_watch_, "rdc_telemetry_fields_watch");
-  if (status != RDC_ST_OK) {
-    telemetry_fields_watch_ = nullptr;
-  }
-
-  status = lib_loader_.load_symbol(&telemetry_fields_unwatch_, "rdc_telemetry_fields_unwatch");
-  if (status != RDC_ST_OK) {
-    telemetry_fields_unwatch_ = nullptr;
-  }
+  lib_loader_.load_symbol(&rdc_module_destroy_, "rdc_module_destroy");
+  lib_loader_.load_symbol(&telemetry_fields_query_, "rdc_telemetry_fields_query");
+  lib_loader_.load_symbol(&telemetry_fields_value_get_, "rdc_telemetry_fields_value_get");
+  lib_loader_.load_symbol(&telemetry_fields_watch_, "rdc_telemetry_fields_watch");
+  lib_loader_.load_symbol(&telemetry_fields_unwatch_, "rdc_telemetry_fields_unwatch");
 }
 
 RdcRocpLib::~RdcRocpLib() = default;

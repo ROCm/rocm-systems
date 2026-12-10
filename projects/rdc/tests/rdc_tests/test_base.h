@@ -34,8 +34,7 @@ class TestBase {
 
   enum VerboseLevel { VERBOSE_MIN = 0, VERBOSE_STANDARD, VERBOSE_PROGRESS };
 
-  // @Brief: Before run the core measure codes, do something to set up
-  // i.e. init runtime, prepare packet...
+  // @Brief: Initializes RDC, before Run()
   virtual void SetUp(void);
 
   // @Brief: Core measurement codes executing here

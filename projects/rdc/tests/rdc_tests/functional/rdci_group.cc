@@ -36,22 +36,6 @@ TestRdciGroup::TestRdciGroup() : TestBase() {
   set_description("\tThe Group tests verifies creation/deletion of GPU groups");
 }
 
-TestRdciGroup::~TestRdciGroup(void) {}
-
-void TestRdciGroup::SetUp(void) {
-  TestBase::SetUp();
-  rdc_status_t result = AllocateRDCChannel();
-  ASSERT_EQ(result, RDC_ST_OK);
-  return;
-}
-
-void TestRdciGroup::DisplayTestInfo(void) { TestBase::DisplayTestInfo(); }
-
-void TestRdciGroup::DisplayResults(void) const {
-  TestBase::DisplayResults();
-  return;
-}
-
 void TestRdciGroup::Close() {
   TestBase::Close();
   Disconnect();

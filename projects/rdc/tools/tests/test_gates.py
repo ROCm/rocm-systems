@@ -1022,7 +1022,7 @@ BAD = [
         "energy",
         FETCHER,
         "after",
-        "      value->status = amdsmi_get_cpu_cclk_limit(processor_handle, &cclk);\n",
+        "      set_int(value, amdsmi_get_cpu_cclk_limit(processor_handle, &cclk), cclk);\n",
         "      (void)cclk;\n",
         "G1b",
     ),

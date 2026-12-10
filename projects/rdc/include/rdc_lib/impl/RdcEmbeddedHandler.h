@@ -26,17 +26,17 @@ THE SOFTWARE.
 #include <mutex>   // NOLINT(build/c++11)
 
 #include "rdc_lib/RdcCacheManager.h"
-#include "rdc_lib/RdcConfigSettings.h"
 #include "rdc_lib/RdcGroupSettings.h"
 #include "rdc_lib/RdcHandler.h"
 #include "rdc_lib/RdcMetricFetcher.h"
-#include "rdc_lib/RdcMetricsUpdater.h"
 #include "rdc_lib/RdcModuleMgr.h"
 #include "rdc_lib/RdcNotification.h"
 #include "rdc_lib/RdcPartition.h"
-#include "rdc_lib/RdcPolicy.h"
-#include "rdc_lib/RdcTopologyLink.h"
 #include "rdc_lib/RdcWatchTable.h"
+#include "rdc_lib/impl/RdcConfigSettingsImpl.h"
+#include "rdc_lib/impl/RdcMetricsUpdaterImpl.h"
+#include "rdc_lib/impl/RdcPolicyImpl.h"
+#include "rdc_lib/impl/RdcTopologyLinkImpl.h"
 #include "rdc_lib/impl/SmiUtils.h"
 
 namespace amd {
@@ -160,10 +160,10 @@ class RdcEmbeddedHandler final : public RdcHandler {
   RdcModuleMgrPtr rdc_module_mgr_;
   RdcNotificationPtr rdc_notif_;
   RdcWatchTablePtr watch_table_;
-  RdcMetricsUpdaterPtr metrics_updater_;
-  RdcPolicyPtr policy_;
-  RdcTopologyLinkPtr topologylink_;
-  RdcConfigSettingsPtr config_handler_;
+  std::shared_ptr<RdcMetricsUpdaterImpl> metrics_updater_;
+  std::shared_ptr<RdcPolicyImpl> policy_;
+  std::shared_ptr<RdcTopologyLinkImpl> topologylink_;
+  std::shared_ptr<RdcConfigSettingsImpl> config_handler_;
   std::mutex updater_mutex_;  // rdc_field_update_all() runs one update at a time
   std::future<void> updater_;
 };

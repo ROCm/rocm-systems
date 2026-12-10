@@ -241,9 +241,8 @@ class EccLookupTest : public ::testing::Test {
 };
 
 TEST_F(EccLookupTest, AGpuThatIsNoLongerListedReadsNotFound) {
-  // RDC_FI_ECC_UMC_CE goes through get_ecc(), RDC_FI_ECC_UMC_DE through get_ecc_deferred(),
-  // RDC_FI_ECC_CORRECT_TOTAL through get_ecc_total() and RDC_FI_ECC_DEFERRED_TOTAL through
-  // get_ecc_deferred_total().
+  // RDC_FI_ECC_UMC_CE and RDC_FI_ECC_UMC_DE go through get_ecc(), RDC_FI_ECC_CORRECT_TOTAL and
+  // RDC_FI_ECC_DEFERRED_TOTAL through get_ecc_total().
   for (rdc_field_t field : {RDC_FI_ECC_UMC_CE, RDC_FI_ECC_UMC_DE, RDC_FI_ECC_CORRECT_TOTAL,
                             RDC_FI_ECC_DEFERRED_TOTAL}) {
     g_gpu_listed_until = INT_MAX;
@@ -263,4 +262,193 @@ TEST_F(MemoryBandwidthTest, NotAvailableWhenSamplesAreMoreThanAMinuteApart) {
   rdc_field_value value;
   EXPECT_EQ(fetch_second(1000 + 61000, 1000 + 61000 * 10, &value), RDC_ST_SMI_ERROR);
   EXPECT_EQ(value.status, RDC_ST_NOT_SUPPORTED);
+}
+
+// Each ECC field reads its own block's count of its own kind, and the totals add up the blocks
+// that report a status. The fake GPU's block with bit b counts 3b + 1 correctable, 3b + 2
+// uncorrectable and 3b + 3 deferred errors; g_ecc_without_status reports no status. The GPU
+// memory fields keep AMD SMI's value when the read succeeds, and its status when it fails.
+namespace {
+amdsmi_gpu_block_t g_ecc_without_status = AMDSMI_GPU_BLOCK_INVALID;
+amdsmi_status_t g_memory_status = AMDSMI_STATUS_SUCCESS;
+amdsmi_event_group_t g_counter_group = AMDSMI_EVNT_GRP_INVALID;  // of the last counter asked for
+// The event of the last counter created; none is UINT32_MAX.
+amdsmi_event_type_t g_counter_type = static_cast<amdsmi_event_type_t>(UINT32_MAX);
+
+int64_t ecc_base(uint64_t block) {
+  int64_t bit = 0;
+  while (((block >> bit) & 1) == 0) {
+    bit++;
+  }
+  return 3 * bit;
+}
+}  // namespace
+
+amdsmi_status_t amdsmi_get_gpu_ecc_status(amdsmi_processor_handle, amdsmi_gpu_block_t block,
+                                          amdsmi_ras_err_state_t* state) {
+  if (block == g_ecc_without_status) {
+    return AMDSMI_STATUS_NOT_SUPPORTED;
+  }
+  *state = AMDSMI_RAS_ERR_STATE_ENABLED;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_get_gpu_ecc_count(amdsmi_processor_handle, amdsmi_gpu_block_t block,
+                                         amdsmi_error_count_t* ec) {
+  ec->correctable_count = ecc_base(block) + 1;
+  ec->uncorrectable_count = ecc_base(block) + 2;
+  ec->deferred_count = ecc_base(block) + 3;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_get_gpu_memory_usage(amdsmi_processor_handle, amdsmi_memory_type_t,
+                                            uint64_t* used) {
+  *used = 1000;
+  return g_memory_status;
+}
+
+amdsmi_status_t amdsmi_get_gpu_memory_total(amdsmi_processor_handle, amdsmi_memory_type_t,
+                                            uint64_t* total) {
+  *total = 2000;
+  return g_memory_status;
+}
+
+amdsmi_status_t amdsmi_gpu_counter_group_supported(amdsmi_processor_handle,
+                                                   amdsmi_event_group_t group) {
+  g_counter_group = group;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_get_gpu_available_counters(amdsmi_processor_handle, amdsmi_event_group_t,
+                                                  uint32_t* available) {
+  *available = 1;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_gpu_create_counter(amdsmi_processor_handle, amdsmi_event_type_t type,
+                                          amdsmi_event_handle_t* handle) {
+  g_counter_type = type;
+  *handle = 1;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_gpu_control_counter(amdsmi_event_handle_t, amdsmi_counter_command_t, void*) {
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_gpu_destroy_counter(amdsmi_event_handle_t) { return AMDSMI_STATUS_SUCCESS; }
+
+namespace {
+class FieldReadTest : public ::testing::Test {
+ protected:
+  void SetUp() override { amd::rdc::reset_flat_gpu_table(); }
+  void TearDown() override {
+    g_ecc_without_status = AMDSMI_GPU_BLOCK_INVALID;
+    g_memory_status = AMDSMI_STATUS_SUCCESS;
+  }
+  rdc_field_value fetch(rdc_field_t field) {
+    rdc_field_value value = {};
+    fetcher_.fetch_smi_field(0, field, &value);
+    return value;
+  }
+  amd::rdc::RdcMetricFetcherImpl fetcher_;
+};
+}  // namespace
+
+TEST_F(FieldReadTest, EachEccFieldReadsItsOwnBlockAndKind) {
+  const struct {
+    rdc_field_t ce, ue, de;
+    amdsmi_gpu_block_t block;
+  } kBlocks[] = {
+      {RDC_FI_ECC_SDMA_CE, RDC_FI_ECC_SDMA_UE, RDC_FI_ECC_SDMA_DE, AMDSMI_GPU_BLOCK_SDMA},
+      {RDC_FI_ECC_GFX_CE, RDC_FI_ECC_GFX_UE, RDC_FI_ECC_GFX_DE, AMDSMI_GPU_BLOCK_GFX},
+      {RDC_FI_ECC_MMHUB_CE, RDC_FI_ECC_MMHUB_UE, RDC_FI_ECC_MMHUB_DE, AMDSMI_GPU_BLOCK_MMHUB},
+      {RDC_FI_ECC_ATHUB_CE, RDC_FI_ECC_ATHUB_UE, RDC_FI_ECC_ATHUB_DE, AMDSMI_GPU_BLOCK_ATHUB},
+      {RDC_FI_ECC_PCIE_BIF_CE, RDC_FI_ECC_PCIE_BIF_UE, RDC_FI_ECC_PCIE_BIF_DE,
+       AMDSMI_GPU_BLOCK_PCIE_BIF},
+      {RDC_FI_ECC_HDP_CE, RDC_FI_ECC_HDP_UE, RDC_FI_ECC_HDP_DE, AMDSMI_GPU_BLOCK_HDP},
+      {RDC_FI_ECC_XGMI_WAFL_CE, RDC_FI_ECC_XGMI_WAFL_UE, RDC_FI_ECC_XGMI_WAFL_DE,
+       AMDSMI_GPU_BLOCK_XGMI_WAFL},
+      {RDC_FI_ECC_DF_CE, RDC_FI_ECC_DF_UE, RDC_FI_ECC_DF_DE, AMDSMI_GPU_BLOCK_DF},
+      {RDC_FI_ECC_SMN_CE, RDC_FI_ECC_SMN_UE, RDC_FI_ECC_SMN_DE, AMDSMI_GPU_BLOCK_SMN},
+      {RDC_FI_ECC_SEM_CE, RDC_FI_ECC_SEM_UE, RDC_FI_ECC_SEM_DE, AMDSMI_GPU_BLOCK_SEM},
+      {RDC_FI_ECC_MP0_CE, RDC_FI_ECC_MP0_UE, RDC_FI_ECC_MP0_DE, AMDSMI_GPU_BLOCK_MP0},
+      {RDC_FI_ECC_MP1_CE, RDC_FI_ECC_MP1_UE, RDC_FI_ECC_MP1_DE, AMDSMI_GPU_BLOCK_MP1},
+      {RDC_FI_ECC_FUSE_CE, RDC_FI_ECC_FUSE_UE, RDC_FI_ECC_FUSE_DE, AMDSMI_GPU_BLOCK_FUSE},
+      {RDC_FI_ECC_UMC_CE, RDC_FI_ECC_UMC_UE, RDC_FI_ECC_UMC_DE, AMDSMI_GPU_BLOCK_UMC},
+      {RDC_FI_ECC_MCA_CE, RDC_FI_ECC_MCA_UE, RDC_FI_ECC_MCA_DE, AMDSMI_GPU_BLOCK_MCA},
+      {RDC_FI_ECC_VCN_CE, RDC_FI_ECC_VCN_UE, RDC_FI_ECC_VCN_DE, AMDSMI_GPU_BLOCK_VCN},
+      {RDC_FI_ECC_JPEG_CE, RDC_FI_ECC_JPEG_UE, RDC_FI_ECC_JPEG_DE, AMDSMI_GPU_BLOCK_JPEG},
+      {RDC_FI_ECC_IH_CE, RDC_FI_ECC_IH_UE, RDC_FI_ECC_IH_DE, AMDSMI_GPU_BLOCK_IH},
+      {RDC_FI_ECC_MPIO_CE, RDC_FI_ECC_MPIO_UE, RDC_FI_ECC_MPIO_DE, AMDSMI_GPU_BLOCK_MPIO},
+  };
+  for (const auto& b : kBlocks) {
+    for (const auto& [field, count] :
+         {std::pair{b.ce, 1}, std::pair{b.ue, 2}, std::pair{b.de, 3}}) {
+      const rdc_field_value value = fetch(field);
+      EXPECT_EQ(value.status, RDC_ST_OK) << "field " << field;
+      EXPECT_EQ(value.value.l_int, ecc_base(b.block) + count) << "field " << field;
+    }
+  }
+}
+
+TEST_F(FieldReadTest, EccTotalsAddUpTheBlocksWithAStatus) {
+  g_ecc_without_status = AMDSMI_GPU_BLOCK_UMC;
+  int64_t totals[3] = {};
+  for (uint64_t b = AMDSMI_GPU_BLOCK_FIRST; b <= AMDSMI_GPU_BLOCK_LAST; b *= 2) {
+    for (int k = 0; k < 3 && b != AMDSMI_GPU_BLOCK_UMC; k++) {
+      totals[k] += ecc_base(b) + k + 1;
+    }
+  }
+  EXPECT_EQ(fetch(RDC_FI_ECC_CORRECT_TOTAL).value.l_int, totals[0]);
+  EXPECT_EQ(fetch(RDC_FI_ECC_UNCORRECT_TOTAL).value.l_int, totals[1]);
+  EXPECT_EQ(fetch(RDC_FI_ECC_DEFERRED_TOTAL).value.l_int, totals[2]);
+  // The block without a status reads as its error.
+  EXPECT_EQ(fetch(RDC_FI_ECC_UMC_CE).status, RDC_ST_NOT_SUPPORTED);
+  EXPECT_EQ(fetch(RDC_FI_ECC_UMC_DE).status, RDC_ST_NOT_SUPPORTED);
+}
+
+TEST_F(FieldReadTest, MemoryFieldsKeepTheStatusOfTheirRead) {
+  EXPECT_EQ(fetch(RDC_FI_GPU_MEMORY_USAGE).value.l_int, 1000);
+  EXPECT_EQ(fetch(RDC_FI_GPU_MEMORY_TOTAL).value.l_int, 2000);
+  g_memory_status = AMDSMI_STATUS_NOT_SUPPORTED;
+  EXPECT_EQ(fetch(RDC_FI_GPU_MEMORY_USAGE).status, RDC_ST_NOT_SUPPORTED);
+  EXPECT_EQ(fetch(RDC_FI_GPU_MEMORY_TOTAL).status, RDC_ST_NOT_SUPPORTED);
+}
+
+// Each XGMI event field counts its own AMD SMI event, in that event's group.
+TEST_F(FieldReadTest, EachXgmiEventFieldCountsItsOwnEvent) {
+  const struct {
+    rdc_field_t field;
+    amdsmi_event_type_t type;
+    amdsmi_event_group_t group;
+  } kEvents[] = {
+      {RDC_EVNT_XGMI_0_NOP_TX, AMDSMI_EVNT_XGMI_0_NOP_TX, AMDSMI_EVNT_GRP_XGMI},
+      {RDC_EVNT_XGMI_0_REQ_TX, AMDSMI_EVNT_XGMI_0_REQUEST_TX, AMDSMI_EVNT_GRP_XGMI},
+      {RDC_EVNT_XGMI_0_RESP_TX, AMDSMI_EVNT_XGMI_0_RESPONSE_TX, AMDSMI_EVNT_GRP_XGMI},
+      {RDC_EVNT_XGMI_0_BEATS_TX, AMDSMI_EVNT_XGMI_0_BEATS_TX, AMDSMI_EVNT_GRP_XGMI},
+      {RDC_EVNT_XGMI_1_NOP_TX, AMDSMI_EVNT_XGMI_1_NOP_TX, AMDSMI_EVNT_GRP_XGMI},
+      {RDC_EVNT_XGMI_1_REQ_TX, AMDSMI_EVNT_XGMI_1_REQUEST_TX, AMDSMI_EVNT_GRP_XGMI},
+      {RDC_EVNT_XGMI_1_RESP_TX, AMDSMI_EVNT_XGMI_1_RESPONSE_TX, AMDSMI_EVNT_GRP_XGMI},
+      {RDC_EVNT_XGMI_1_BEATS_TX, AMDSMI_EVNT_XGMI_1_BEATS_TX, AMDSMI_EVNT_GRP_XGMI},
+      {RDC_EVNT_XGMI_0_THRPUT, AMDSMI_EVNT_XGMI_DATA_OUT_0, AMDSMI_EVNT_GRP_XGMI_DATA_OUT},
+      {RDC_EVNT_XGMI_1_THRPUT, AMDSMI_EVNT_XGMI_DATA_OUT_1, AMDSMI_EVNT_GRP_XGMI_DATA_OUT},
+      {RDC_EVNT_XGMI_2_THRPUT, AMDSMI_EVNT_XGMI_DATA_OUT_2, AMDSMI_EVNT_GRP_XGMI_DATA_OUT},
+      {RDC_EVNT_XGMI_3_THRPUT, AMDSMI_EVNT_XGMI_DATA_OUT_3, AMDSMI_EVNT_GRP_XGMI_DATA_OUT},
+      {RDC_EVNT_XGMI_4_THRPUT, AMDSMI_EVNT_XGMI_DATA_OUT_4, AMDSMI_EVNT_GRP_XGMI_DATA_OUT},
+      {RDC_EVNT_XGMI_5_THRPUT, AMDSMI_EVNT_XGMI_DATA_OUT_5, AMDSMI_EVNT_GRP_XGMI_DATA_OUT},
+  };
+  for (const auto& e : kEvents) {
+    g_counter_group = AMDSMI_EVNT_GRP_INVALID;
+    g_counter_type = static_cast<amdsmi_event_type_t>(UINT32_MAX);
+    const rdc_status_t result = fetcher_.acquire_smi_handle({0, e.field});
+    EXPECT_EQ(g_counter_group, e.group) << "field " << e.field;
+    // Creating a counter needs CAP_DAC_OVERRIDE, which an unprivileged run cannot raise.
+    if (result == RDC_ST_PERM_ERROR) {
+      continue;
+    }
+    EXPECT_EQ(result, RDC_ST_OK) << "field " << e.field;
+    EXPECT_EQ(g_counter_type, e.type) << "field " << e.field;
+    EXPECT_EQ(fetcher_.delete_smi_handle({0, e.field}), RDC_ST_OK) << "field " << e.field;
+  }
 }

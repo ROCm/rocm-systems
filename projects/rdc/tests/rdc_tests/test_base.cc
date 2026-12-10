@@ -59,7 +59,7 @@ void TestBase::SetUp(void) {
 
   MakeHeaderStr(kSetupLabel, &label);
   printf("\n\t%s\n", label.c_str());
-  return;
+  ASSERT_EQ(AllocateRDCChannel(), RDC_ST_OK);
 }
 
 void TestBase::PrintDeviceHeader(uint32_t dv_ind) {

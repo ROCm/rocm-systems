@@ -42,7 +42,6 @@ set(RDC_LIB_INC_LIST
     "${INC_DIR}/RdcDiagnosticLibInterface.h"
     "${INC_DIR}/RdcGroupSettings.h"
     "${INC_DIR}/RdcMetricFetcher.h"
-    "${INC_DIR}/RdcMetricsUpdater.h"
     "${INC_DIR}/RdcModuleMgr.h"
     "${INC_DIR}/RdcNotification.h"
     "${INC_DIR}/RdcTelemetry.h"

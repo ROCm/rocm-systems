@@ -36,22 +36,6 @@ TestRdciFieldgroup::TestRdciFieldgroup() : TestBase() {
   set_description("\tThe Fieldgroup tests verifies the creation/deletion of fieldgroups.");
 }
 
-TestRdciFieldgroup::~TestRdciFieldgroup(void) {}
-
-void TestRdciFieldgroup::SetUp(void) {
-  TestBase::SetUp();
-  rdc_status_t result = AllocateRDCChannel();
-  ASSERT_EQ(result, RDC_ST_OK);
-  return;
-}
-
-void TestRdciFieldgroup::DisplayTestInfo(void) { TestBase::DisplayTestInfo(); }
-
-void TestRdciFieldgroup::DisplayResults(void) const {
-  TestBase::DisplayResults();
-  return;
-}
-
 void TestRdciFieldgroup::Close() {
   TestBase::Close();
   Disconnect();
