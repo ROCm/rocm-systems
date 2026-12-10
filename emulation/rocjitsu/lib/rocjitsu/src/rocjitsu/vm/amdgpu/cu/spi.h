@@ -17,6 +17,7 @@
 #include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cu/workgroup_key.h"
+#include "rocjitsu/vm/amdgpu/cu/workgroup_processor.h"
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
 #include "util/bit.h"
 #include "util/diagnostic.h"
@@ -62,30 +63,57 @@ public:
     ShaderProcessorInput *wgp_owner = nullptr;
   };
 
-  explicit ShaderProcessorInput(std::vector<ComputeUnitCore *> cus) : cus_(std::move(cus)) {
+  explicit ShaderProcessorInput(std::vector<ComputeUnitCore *> cus,
+                                uint32_t cus_per_shader_array = 0)
+      : cus_(std::move(cus)) {
     cu_to_wgp_.assign(cus_.size(), std::numeric_limits<size_t>::max());
-    for (size_t i = 0; i + 1 < cus_.size();) {
+    for_each_wgp_pair(cus_, cus_per_shader_array, [&](size_t i) {
+      cu_to_wgp_[i] = wgps_.size();
+      cu_to_wgp_[i + 1] = wgps_.size();
+      wgps_.push_back(std::make_unique<WgpResource>(cus_[i], cus_[i + 1]));
+    });
+  }
+
+  /// Visit the first CU of each pair in the order used for WGP placement.
+  template <typename Fn>
+  static void for_each_wgp_pair(std::span<ComputeUnitCore *const> cus,
+                                uint32_t cus_per_shader_array, Fn &&visit) {
+    for (size_t i = 0; i + 1 < cus.size();) {
       // Pair consecutive siblings. A CU in a singleton workgroup processor
       // must never share LDS with a CU in the next processor.
-      if (cus_[i]->parent() != cus_[i + 1]->parent()) {
+      // Inferred pairs also restart at each advertised shader-array boundary.
+      const bool array_end = cus_per_shader_array && (i + 1) % cus_per_shader_array == 0;
+      if (cus[i]->parent() != cus[i + 1]->parent() ||
+          (array_end && !dynamic_cast<const WorkgroupProcessor *>(cus[i]->parent()))) {
         ++i;
         continue;
       }
-      auto wgp = std::make_unique<WgpResource>(cus_[i], cus_[i + 1]);
-      cu_to_wgp_[i] = wgps_.size();
-      cu_to_wgp_[i + 1] = wgps_.size();
-      wgps_.push_back(std::move(wgp));
+      visit(i);
       i += 2;
     }
   }
 
-  /// @brief Whether a CU selection includes both or neither member of each LDS pair.
-  bool preserves_wgp_pairs(std::span<ComputeUnitCore *const> selection) const {
+  struct WgpSelection {
+    bool has_pairs = false;
+    bool selects_pair = false;
+    bool splits_pair = false;
+  };
+
+  /// @brief Check physical pairs, which can differ from adjacent mask bits.
+  WgpSelection wgp_selection(std::span<ComputeUnitCore *const> selection) const {
     const auto selected = [selection](const ComputeUnitCore *cu) {
       return std::ranges::find(selection, cu) != selection.end();
     };
-    return std::ranges::all_of(
-        wgps_, [&](const auto &wgp) { return selected(wgp->cu0) == selected(wgp->cu1); });
+    WgpSelection result{.has_pairs = !wgps_.empty()};
+    for (const auto &wgp : wgps_) {
+      const bool first = selected(wgp->cu0);
+      if (first != selected(wgp->cu1)) {
+        result.splits_pair = true;
+        break;
+      }
+      result.selects_pair |= first;
+    }
+    return result;
   }
 
   void set_apertures(uint64_t shared_base, uint64_t shared_limit, uint64_t private_base,

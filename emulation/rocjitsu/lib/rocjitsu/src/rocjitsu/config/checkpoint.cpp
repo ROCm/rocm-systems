@@ -13,6 +13,7 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/cu/workgroup_key.h"
+#include "rocjitsu/vm/amdgpu/cu/workgroup_processor.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/virtual_machine.h"
 
@@ -469,19 +470,39 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
                              uint32_t cpu_thread_budget,
                              std::span<const ExecutionThreadChoice> thread_allocations,
                              bool legacy_auto_dispatch, int32_t async_helper_threads) {
+  if (soc.uses_linked_topology()) {
+    return emit_error.emit() << "Cannot checkpoint a topology using a linked provider";
+  }
   // The format stores one topology template, not each engine's CU membership.
   // Equal total CU counts are insufficient: restoring would move per-CU state.
   if (soc.num_xcds() > 0) {
     const auto *first_xcd = soc.xcd(0);
     const auto num_ses = first_xcd->num_shader_engines();
     const auto num_cus = num_ses ? first_xcd->shader_engine(0)->num_compute_units() : 0;
+    // The checkpoint stores the first CU's HW_ID width. A custom topology can
+    // have an unknown HW_ID width while its SPI still pairs within advertised arrays.
+    const uint32_t saved_width =
+        num_cus ? first_xcd->shader_engine(0)->compute_unit(0)->cus_per_shader_array() : 0;
     for (const auto *xcd : soc.xcds()) {
       if (xcd->num_shader_engines() != num_ses) {
         return emit_error.emit() << "Cannot checkpoint nonuniform shader-engine topology";
       }
       for (const auto *se : xcd->shader_engines()) {
+        // The format restores flat CU arrays. Dropping a declared WGP
+        // would lose its LDS pairing and any execution state it owns.
+        for (const auto *cu : se->compute_units()) {
+          if (auto *group = dynamic_cast<const amdgpu::WorkgroupProcessor *>(cu->parent())) {
+            return emit_error.emit()
+                   << "Cannot checkpoint a topology that declares WGPs: " << group->full_path();
+          }
+        }
         if (se->num_compute_units() != num_cus) {
           return emit_error.emit() << "Cannot checkpoint nonuniform compute-unit topology";
+        }
+        if (isa_properties(soc.arch()).supports_wgp_mode && !se->preserves_wgp_pairs(saved_width)) {
+          return emit_error.emit()
+                 << "Cannot checkpoint a topology whose WGP pairs restore would change: "
+                 << se->full_path();
         }
       }
     }

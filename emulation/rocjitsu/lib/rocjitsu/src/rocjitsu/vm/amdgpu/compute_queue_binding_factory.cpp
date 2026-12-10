@@ -68,11 +68,14 @@ public:
     }
     QueueCuSelection selected(std::in_place);
     const size_t count = std::min<size_t>(mask.words.size() * 32, mask.active_cus);
+    const auto enabled = [&mask](size_t index) {
+      return (mask.words[index / 32] & (1u << (index % 32))) != 0;
+    };
     const uint32_t step = mask.paired ? 2 : 1;
     size_t bit = 0;
     // KFD interleaves XCC, SE and SH before advancing the CU index.
     // On RDNA the two sibling CUs of a WGP stay adjacent.
-    for (uint32_t cu = 0; cu < mask.cus_per_array && bit < count; cu += step) {
+    for (uint32_t cu = 0; uint64_t{cu} + step <= mask.cus_per_array && bit < count; cu += step) {
       for (uint32_t sh = 0; sh < mask.arrays_per_engine; ++sh) {
         for (uint32_t se = 0; se < mask.shader_engines; ++se) {
           for (auto *xcd : xcds_) {
@@ -84,7 +87,7 @@ public:
             if (local + step > shader->num_compute_units()) {
               continue;
             }
-            if (bit < count && ((mask.words[bit / 32] >> (bit % 32)) & 1u)) {
+            if (bit < count && enabled(bit)) {
               for (uint32_t half = 0; half < step; ++half) {
                 selected->push_back(shader->compute_unit(local + half));
               }
@@ -97,11 +100,23 @@ public:
     // An explicit WGP may follow a standalone CU. Adjacent logical mask
     // bits can then straddle two physical LDS pairs.
     if (mask.paired) {
+      bool has_pairs = false;
+      bool selects_pair = false;
       for (auto *xcd : xcds_) {
         for (auto *se : xcd->shader_engines()) {
-          if (!se->spi().preserves_wgp_pairs(*selected)) {
+          const auto pairs = se->spi().wgp_selection(*selected);
+          if (pairs.splits_pair) {
             return QueueCuSelectionStatus::Invalid;
           }
+          has_pairs |= pairs.has_pairs;
+          selects_pair |= pairs.selects_pair;
+        }
+      }
+      // Only an all-zero active mask may pause the queue. Even with a
+      // selected pair, reject bits for trailing CUs skipped by the traversal.
+      for (size_t i = has_pairs && !selects_pair ? 0 : bit; i < count; ++i) {
+        if (enabled(i)) {
+          return QueueCuSelectionStatus::Invalid;
         }
       }
     }
