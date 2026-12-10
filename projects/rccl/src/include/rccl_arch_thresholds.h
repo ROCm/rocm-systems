@@ -57,9 +57,9 @@ struct rcclArchThresholds {
   // CE-Scratch fires when ceNonRegMin[func] <= totalBytes <= ceNonRegMax[func].
   // ceNonRegMin[func] = 0 means no lower bound (fires immediately above DDA exit).
   // ceNonRegMax[func] = 0 means CE-Scratch / CE 2-shot disabled for that collective.
-  // AllReduce 2-shot: this is a selector cap only. ceARTmpBuf is allocated at
-  // NCCL_CE_AR_TMPBUF_DEFAULT_BYTES and grown only when this entry (or
-  // RCCL_CE_AR_2SHOT_MAX_BYTES) is larger.
+  // AllReduce 2-shot: this is a selector cap only. ceARTmpBuf is sized from the
+  // staging bytes (RCCL_CE_AR_STAGING_BYTES), not from this entry; messages
+  // larger than a staging slot are pipelined.
   size_t ceNonRegMin[RCCL_DDA_FUNC_COUNT];
   size_t ceNonRegMax[RCCL_DDA_FUNC_COUNT];
 

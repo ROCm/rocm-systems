@@ -20,14 +20,6 @@ and their thread dependency, including the statistics registry and JSONL exporte
 | `data_types.h` | Basic FP16/BF16 conversions for graphics, memory formats and inline operands. |
 | `convert.h` | Type-erasing conversion between opaque C API handles and internal object pointers. |
 
-### SIMD test support
-
-Guest register views use [lib/array](../array/README.md) for raw transfers.
-
-| File | Description |
-|------|-------------|
-| `simd_test_hooks.h` | Test-only seam for forcing scalar execution to compare against SIMD paths. |
-
 ### Memory and Concurrency
 
 | File | Description |

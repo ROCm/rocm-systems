@@ -3597,9 +3597,9 @@ void VCmpClassF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t modifiers = ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |
                        ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
                        (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_compare<32, 32>(wf, rj_arith_v_cmp_class_f32_w32,
-                                         rj_arith_v_cmp_class_f32_w64, wf.cu().arithmetic_flags(),
-                                         modifiers, src0, src1, false, commit_result);
+  amdgpu::arith::execute_compare<32, 32>(
+      wf, rj_arith_v_cmp_class_f32_w32_gfx12, rj_arith_v_cmp_class_f32_w64_gfx12,
+      wf.cu().arithmetic_flags(), modifiers, src0, src1, false, commit_result);
 }
 
 void VCmpLtI16Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -3682,9 +3682,9 @@ void VCmpClassF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t modifiers = ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |
                        ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
                        (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_compare<16, 16>(wf, rj_arith_v_cmp_class_f16_w32,
-                                         rj_arith_v_cmp_class_f16_w64, wf.cu().arithmetic_flags(),
-                                         modifiers, src0, src1, false, commit_result);
+  amdgpu::arith::execute_compare<16, 16>(
+      wf, rj_arith_v_cmp_class_f16_w32_gfx12, rj_arith_v_cmp_class_f16_w64_gfx12,
+      wf.cu().arithmetic_flags(), modifiers, src0, src1, false, commit_result);
 }
 
 void VCmpxFI32Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -3775,9 +3775,9 @@ void VCmpxClassF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t modifiers = ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |
                        ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
                        (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_compare<32, 32>(wf, rj_arith_v_cmpx_class_f32_w32,
-                                         rj_arith_v_cmpx_class_f32_w64, wf.cu().arithmetic_flags(),
-                                         modifiers, src0, src1, false, commit_result);
+  amdgpu::arith::execute_compare<32, 32>(
+      wf, rj_arith_v_cmpx_class_f32_w32_gfx12, rj_arith_v_cmpx_class_f32_w64_gfx12,
+      wf.cu().arithmetic_flags(), modifiers, src0, src1, false, commit_result);
 }
 
 void VCmpxLtI16Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -3860,9 +3860,9 @@ void VCmpxClassF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t modifiers = ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |
                        ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
                        (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_compare<16, 16>(wf, rj_arith_v_cmpx_class_f16_w32,
-                                         rj_arith_v_cmpx_class_f16_w64, wf.cu().arithmetic_flags(),
-                                         modifiers, src0, src1, false, commit_result);
+  amdgpu::arith::execute_compare<16, 16>(
+      wf, rj_arith_v_cmpx_class_f16_w32_gfx12, rj_arith_v_cmpx_class_f16_w64_gfx12,
+      wf.cu().arithmetic_flags(), modifiers, src0, src1, false, commit_result);
 }
 
 void VCmpFI64Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -3953,9 +3953,9 @@ void VCmpClassF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t modifiers = ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |
                        ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
                        (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_compare<64, 32>(wf, rj_arith_v_cmp_class_f64_w32,
-                                         rj_arith_v_cmp_class_f64_w64, wf.cu().arithmetic_flags(),
-                                         modifiers, src0, src1, false, commit_result);
+  amdgpu::arith::execute_compare<64, 32>(
+      wf, rj_arith_v_cmp_class_f64_w32_gfx12, rj_arith_v_cmp_class_f64_w64_gfx12,
+      wf.cu().arithmetic_flags(), modifiers, src0, src1, false, commit_result);
 }
 
 void VCmpLtU16Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -4118,9 +4118,9 @@ void VCmpxClassF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t modifiers = ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |
                        ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
                        (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_compare<64, 32>(wf, rj_arith_v_cmpx_class_f64_w32,
-                                         rj_arith_v_cmpx_class_f64_w64, wf.cu().arithmetic_flags(),
-                                         modifiers, src0, src1, false, commit_result);
+  amdgpu::arith::execute_compare<64, 32>(
+      wf, rj_arith_v_cmpx_class_f64_w32_gfx12, rj_arith_v_cmpx_class_f64_w64_gfx12,
+      wf.cu().arithmetic_flags(), modifiers, src0, src1, false, commit_result);
 }
 
 void VCmpxLtU16Vop3::execute_impl(amdgpu::Wavefront &wf) {

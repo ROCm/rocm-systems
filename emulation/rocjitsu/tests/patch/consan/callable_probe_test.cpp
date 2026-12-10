@@ -34,6 +34,8 @@ std::vector<std::pair<const char *, uint8_t>> probe_signatures(uint32_t target) 
                                                            {"rj_consan_exit", 5},
                                                            {"rj_consan_barrier", 8}};
   if (target == 1250) {
+    signatures.emplace_back("rj_consan_tensor", 16);
+    signatures.emplace_back("rj_consan_tensor_extended", 24);
     signatures.emplace_back("rj_consan_flat_scalar", 14);
     signatures.emplace_back("rj_consan_sampled_flat_scalar", 16);
   }
@@ -67,6 +69,24 @@ TEST_P(ConSanCallableProbe, CompiledBodiesAreSelfContainedAndUseOnlyTheirArgumen
     EXPECT_FALSE(clobbers->uses_private_segment);
     EXPECT_FALSE(clobbers->touches_flat_scratch);
   }
+}
+
+TEST(ConSanCallableDescriptor, ExtendedTensorProbeReadsItsLastArgument) {
+  const std::span<const uint8_t> image = lds_probe_image(1250, 32);
+  AmdGpuCodeObject object(image.data(), image.size());
+  const std::optional<ResolvedProbeSymbol> symbol =
+      resolve_probe_symbol(object, "rj_consan_tensor_extended");
+  ASSERT_TRUE(symbol);
+  // The last dword contains the high gather/scatter indices. Understating the
+  // arity must leave v23 visible as an unsupplied read of the compiled body.
+  std::string error;
+  const std::optional<ProbeCallable> body =
+      build_probe_callable(object, *symbol, IsaFamily::Cdna5, 23, &error);
+  ASSERT_TRUE(body) << error;
+  const std::optional<RegisterSet> live = analyze_probe_live_ins(
+      object, *symbol, body->arch, body->abi, 32, &error, ProbeEntryState::ZeroVgprBanks);
+  ASSERT_TRUE(live) << error;
+  EXPECT_TRUE(live->contains(RegisterRef{RegClass::VGPR, 23, 1}));
 }
 
 TEST_P(ConSanCallableProbe, IntegerBookkeepingHasNoFloatingPointInstructions) {

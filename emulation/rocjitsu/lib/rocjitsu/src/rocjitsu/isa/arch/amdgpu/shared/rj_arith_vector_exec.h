@@ -17,7 +17,6 @@
 #include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
-#include "util/simd_control.h"
 
 #include <array>
 #include <bit>
@@ -1283,6 +1282,30 @@ inline void execute_ternary32(Wavefront &wave, Ternary32Function wave32, Ternary
                    ? wave32(flags, uint32_t(write_mask), modifiers, d, &a.data, &b.data, &c.data)
                    : wave64(flags, write_mask, modifiers, d, &a.data, &b.data, &c.data);
       });
+}
+
+// CUBE and floating DOT4 read B/C only for lanes where they produce a result. A is
+// acquired at its physical VGPR lanes, and the public API performs the route.
+inline void execute_dpp_ternary32(Wavefront &wave, Ternary32Function wave32,
+                                  Ternary64Function wave64, uint64_t flags, uint64_t modifiers,
+                                  const Operand &destination, const Operand &source_a,
+                                  const Operand &source_b, const Operand &source_c,
+                                  NativeDpp route) {
+  RegisterAccess registers(wave);
+  VectorInput32 a(registers, wave, source_a, route.source_mask);
+  VectorInput32 b(registers, wave, source_b, route.write_mask);
+  VectorInput32 c(registers, wave, source_c, route.write_mask);
+  const uint64_t exec = wave.exec();
+  const uint64_t stores = route.write_mask & wave.vgpr_write_mask();
+  write_vector32_result(
+      wave, registers, destination, stores,
+      [&](uint32_t *const *d, uint64_t) {
+        return wave.wf_size() == 32 ? wave32(flags, uint32_t(exec), modifiers | route.descriptor, d,
+                                             &a.data, &b.data, &c.data)
+                                    : wave64(flags, exec, modifiers | route.descriptor, d, &a.data,
+                                             &b.data, &c.data);
+      },
+      stores == route.write_mask);
 }
 
 // For a VOP3 literal, the decoder replaces the selector field with the appended

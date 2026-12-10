@@ -9,6 +9,7 @@
 #include "common/validation.h"
 #include "dot/dot.h"
 #include "dot/operand_halves.h"
+#include "dot/x86_64/fp8_dot_exact.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_dot.h"
 #include "rj_cpu/rj_cpu.h"
@@ -52,6 +53,20 @@ int dot(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
         });
   }
   if (rocjitsu::arith::is_exact(flags)) {
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+      rocjitsu::arith::fp8_dot_exact_x86_64_v4(Bf8A, Bf8B, exec_mask, uint32_t(instruction_flags),
+                                               d[0], a[0], b[0], c[0]);
+      return RJ_ARITH_SUCCESS;
+    }
+#endif
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+      rocjitsu::arith::fp8_dot_exact_x86_64_v3(Bf8A, Bf8B, exec_mask, uint32_t(instruction_flags),
+                                               d[0], a[0], b[0], c[0]);
+      return RJ_ARITH_SUCCESS;
+    }
+#endif
     using namespace rocjitsu::arith::gfx12_dot_detail;
     constexpr auto fa = Bf8A ? InputFormat::Bf8 : InputFormat::Fp8;
     constexpr auto fb = Bf8B ? InputFormat::Bf8 : InputFormat::Fp8;

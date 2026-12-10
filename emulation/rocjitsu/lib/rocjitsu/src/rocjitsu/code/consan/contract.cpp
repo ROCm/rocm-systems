@@ -448,9 +448,10 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
          (site.origin == AccessOrigin::AsyncFromLds && site.access == AccessKind::Read)) &&
         target->arch == IsaFamily::Cdna5 && manifest.wave_size == 32 &&
         (site.width == 1 || site.width == 4 || site.width == 8 || site.width == 16);
-    const bool tensor = site.origin == AccessOrigin::TensorToLds &&
-                        site.access == AccessKind::Write && target->arch == IsaFamily::Cdna5 &&
-                        manifest.wave_size == 32 && site.width == 0;
+    const bool tensor =
+        ((site.origin == AccessOrigin::TensorToLds && site.access == AccessKind::Write) ||
+         (site.origin == AccessOrigin::TensorFromLds && site.access == AccessKind::Read)) &&
+        target->arch == IsaFamily::Cdna5 && manifest.wave_size == 32 && site.width == 0;
     const bool valid_origin =
         (site.origin == AccessOrigin::Native && !site.original_completion_wait) ||
         ((direct_write || async_transfer || tensor) && ranges.shape == LdsRangeShape::Single &&

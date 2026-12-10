@@ -64,7 +64,8 @@ PeerMemoryFabric::EffectAdmission admit_local_test_effect() {
 }
 
 std::string assembly_config(std::string_view manifest = {}) {
-  std::string json = R"({"num_threads":1,"cpu_dispatch_threads":1,"async_helper_threads":0,
+  std::string json =
+      R"({"config_version":1,"num_threads":1,"cpu_dispatch_threads":1,"async_helper_threads":0,
     "vm":{"arch":"cdna5","gpu":{"device":{
       "gpu_id":101,"unique_id":1001,"num_sdma_engines":0}}},
     "topology":{"root":{"name":"soc","type":"soc","children":[
@@ -94,7 +95,8 @@ constexpr std::string_view kLocalSwitchManifest = R"({
 })";
 
 std::string assembly_coherence_config() {
-  std::string json = R"({"num_threads":1,"cpu_dispatch_threads":1,"async_helper_threads":0,
+  std::string json =
+      R"({"config_version":1,"num_threads":1,"cpu_dispatch_threads":1,"async_helper_threads":0,
     "exec_mode":"clocked",
     "vm":{"arch":"cdna5","gpu":{"device":{
       "gpu_id":101,"unique_id":1001,"num_sdma_engines":0}}},

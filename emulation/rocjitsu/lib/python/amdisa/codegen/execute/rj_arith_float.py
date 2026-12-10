@@ -578,6 +578,7 @@ FLOAT_NAMES = (
 class RjArithBody(str):
     """An emitted body whose arithmetic belongs to rj-arith."""
 
+    native_sdwa: str = ''
     native_dpp: str = ''
     # Optional routing tried before generic DPP staging; it falls through.
     dpp_prefix: str = ''
@@ -3041,7 +3042,13 @@ def gen_mixed_fma(ctx: ExecuteContext) -> str | None:
             else (
                 '_gfx950'
                 if arch == 'cdna4'
-                else '_gfx12' if not bf16 and arch in ('rdna4', 'cdna5') else ''
+                # gfx1250 shares RDNA4's mixed-FMA values but not its qualified exception
+                # status, so it routes through the isolated _gfx1250 entries.
+                else (
+                    '_gfx1250'
+                    if not bf16 and arch == 'cdna5'
+                    else '_gfx12' if not bf16 and arch == 'rdna4' else ''
+                )
             )
         )
     )
@@ -3500,6 +3507,35 @@ def gen_packed_binary16(ctx: ExecuteContext) -> str | None:
     return rdna_ordinary_arithmetic_body(ctx, api, lines)
 
 
+def emit_dot_body(
+    api, setup, ordinary_helper, ordinary_args, dpp_helper, dpp_args, dpp_flags=None
+):
+    """Keep packed source formats and arithmetic controls in both encodings."""
+
+    def body(helper, args, routed):
+        suffix = ', amdgpu::arith::decode_native_dpp(*this, wf)' if routed else ''
+        return '\n'.join(
+            [
+                *setup,
+                f'  amdgpu::arith::{helper}(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+                f'      wf.cu().arithmetic_flags(), {dpp_flags if routed and dpp_flags else "modifiers"}, {args}{suffix});',
+            ]
+        )
+
+    result = RjArithBody(body(ordinary_helper, ordinary_args, False))
+    if dpp_helper:
+        result.native_dpp = body(dpp_helper, dpp_args, True) + '\n'
+    return result
+
+
+def older_rdna_routes_native_dpp(arch: str, mnemonic: str, enc_name: str) -> bool:
+    """Return whether an RDNA1/2 encoding executes DPP through decode_native_dpp.
+
+    Wait prediction must apply BOUND_CTRL to inactive sources for these opcodes.
+    """
+    return arch == 'rdna2' and mnemonic == 'V_DOT2C_F32_F16' and enc_name == 'ENC_VOP2'
+
+
 def gen_float_dot32(ctx: ExecuteContext) -> str | None:
     arch = ctx.arch_name
     mnemonic = ctx.inst.name
@@ -3528,18 +3564,21 @@ def gen_float_dot32(ctx: ExecuteContext) -> str | None:
         # RDNA4 ISA 7.7: only C has sign modifiers; NEG_HI[2] is ABS_C.
         low, high = opsel_exprs
         api = 'rj_arith_' + mnemonic.lower()
-        return '\n'.join(
-            [
-                '  const uint64_t modifiers = ((inst_.neg & 4) ? RJ_ARITH_DOT_NEG_C : 0u) |',
-                '      ((inst_.neg_hi & 4) ? RJ_ARITH_DOT_ABS_C : 0u) |',
-                f'      (({low} & 1) ? RJ_ARITH_DOT_LO_A_HIGH : 0u) |',
-                f'      (({low} & 2) ? RJ_ARITH_DOT_LO_B_HIGH : 0u) |',
-                f'      (({high} & 1) ? 0u : RJ_ARITH_DOT_HI_A_LOW) |',
-                f'      (({high} & 2) ? 0u : RJ_ARITH_DOT_HI_B_LOW);',
-                f'  amdgpu::arith::execute_ternary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
-                '      wf.cu().arithmetic_flags(), modifiers,',
-                f'      {dst[0]}, {", ".join(src)}, 0xF, 0xF, wf.exec() & wf.vgpr_write_mask());',
-            ]
+        setup = [
+            '  const uint64_t modifiers = ((inst_.neg & 4) ? RJ_ARITH_DOT_NEG_C : 0u) |',
+            '      ((inst_.neg_hi & 4) ? RJ_ARITH_DOT_ABS_C : 0u) |',
+            f'      (({low} & 1) ? RJ_ARITH_DOT_LO_A_HIGH : 0u) |',
+            f'      (({low} & 2) ? RJ_ARITH_DOT_LO_B_HIGH : 0u) |',
+            f'      (({high} & 1) ? 0u : RJ_ARITH_DOT_HI_A_LOW) |',
+            f'      (({high} & 2) ? 0u : RJ_ARITH_DOT_HI_B_LOW);',
+        ]
+        return emit_dot_body(
+            api,
+            setup,
+            'execute_ternary32',
+            f'{dst[0]}, {", ".join(src)}, 0xF, 0xF, wf.exec() & wf.vgpr_write_mask()',
+            'execute_dpp_ternary32',
+            f'{dst[0]}, {", ".join(src)}',
         )
     if mnemonic not in DOT2_F32_NAMES:
         return None
@@ -3616,21 +3655,34 @@ def gen_float_dot32(ctx: ExecuteContext) -> str | None:
         )
     )
     addend = dst[0] if accumulate else src[2]
-    return '\n'.join(
-        [
-            '  const uint64_t modifiers = '
-            + (' |\n      '.join(terms) if terms else '0')
-            + ';',
-            '  const unsigned narrow_sources = '
-            + (' | '.join(narrow) if narrow else '0')
-            + ';',
-            '  const unsigned replicate_sources = '
-            + (' | '.join(replicate) if replicate else '0')
-            + ';',
-            f'  amdgpu::arith::execute_dot2_f32(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
-            '      wf.cu().arithmetic_flags(), modifiers,',
-            f'      {dst[0]}, {src[0]}, {src[1]}, {addend}, {str(bf16).lower()}, narrow_sources, replicate_sources);',
-        ]
+    setup = [
+        '  const uint64_t modifiers = '
+        + (' |\n      '.join(terms) if terms else '0')
+        + ';',
+        '  const unsigned narrow_sources = '
+        + (' | '.join(narrow) if narrow else '0')
+        + ';',
+        '  const unsigned replicate_sources = '
+        + (' | '.join(replicate) if replicate else '0')
+        + ';',
+    ]
+    args = f'{dst[0]}, {src[0]}, {src[1]}, {addend}, {str(bf16).lower()}, narrow_sources, replicate_sources'
+    routable = older_rdna_routes_native_dpp(arch, mnemonic, enc_name) or (
+        arch in ('rdna3', 'rdna3_5', 'rdna4')
+    )
+    return emit_dot_body(
+        api,
+        setup,
+        'execute_dot2_f32',
+        args,
+        'execute_dot2_f32<true>' if routable else '',
+        args,
+        # RDNA2 DOT2C already folds its DPP NEG/ABS half negations into modifiers.
+        (
+            'modifiers | amdgpu::arith::dpp_dot2_acc_signs(dpp_modifiers_)'
+            if accumulate and arch != 'rdna2'
+            else None
+        ),
     )
 
 
@@ -3670,11 +3722,11 @@ def gen_half_dot(ctx: ExecuteContext) -> str | None:
     lines += [
         '  const unsigned narrow_sources = ' + ' | '.join(narrow) + ';',
         '  const unsigned replicate_sources = ' + ' | '.join(replicate) + ';',
-        f'  amdgpu::arith::execute_dot2_f16(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
-        '      wf.cu().arithmetic_flags(), modifiers,',
-        f'      {dst[0]}, {", ".join(src)}, {bf16}, narrow_sources, replicate_sources);',
     ]
-    return '\n'.join(lines)
+    args = f'{dst[0]}, {", ".join(src)}, {bf16}, narrow_sources, replicate_sources'
+    return emit_dot_body(
+        api, lines, 'execute_dot2_f16', args, 'execute_dot2_f16<true>', args
+    )
 
 
 def gen_float_binary16(ctx: ExecuteContext) -> str | None:
