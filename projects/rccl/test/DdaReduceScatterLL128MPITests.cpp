@@ -38,6 +38,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <type_traits>
@@ -198,6 +199,13 @@ protected:
             GTEST_SKIP() << "Need at least 2 MPI ranks";
         DDA_FABRIC_SKIP_OR_FAIL(mpiCoordinatedSkipReason(
             !DdaMPITestHelpers::isGfx1250Device(), "DDA fabric ReduceScatter LL128 requires gfx1250"));
+
+        const char* mnnvlSetting = std::getenv("NCCL_MNNVL_ENABLE");
+        const char* cumemSetting = std::getenv("NCCL_CUMEM_ENABLE");
+        const bool fabricDisabled = (mnnvlSetting != nullptr && std::string(mnnvlSetting) == "0")
+                                    || (cumemSetting != nullptr && std::string(cumemSetting) == "0");
+        DDA_FABRIC_SKIP_OR_FAIL(mpiCoordinatedSkipReason(
+            fabricDisabled, "DDA fabric ReduceScatter LL128 is disabled by configuration"));
 
         ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
         ASSERT_MPI_EQ(ncclSuccess, ncclCommUserRank(getActiveCommunicator(), &rank_));
