@@ -334,6 +334,26 @@ TEST(Gfx1250DecodeTest, DisassemblesDpp8Selectors) {
   EXPECT_EQ(inst->disassemble(), "v_fract_f32_dpp v0, v204 dpp8:[0,0,1,0,0,0,0,0] fi:1");
 }
 
+// DPP16 bits 20-23 modify the encoded sources src0 and vsrc1, not the implicit accumulator.
+TEST(DecoderSmokeTest, PackedFmacDpp16PrintsEncodedSourceModifiers) {
+  for (auto arch :
+       {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3,
+        rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
+    auto decoder = Decoder::create(arch);
+    ASSERT_NE(decoder, nullptr);
+    // v_pk_fmac_f16 v4, v2, v1 row_shr:1 fi:1 with one of bits 20-23 set.
+    const char *const sources[] = {"-v2, v1", "|v2|, v1", "v2, -v1", "v2, |v1|"};
+    for (uint32_t bit = 20; bit < 24; ++bit) {
+      const uint32_t words[] = {0x780802FAu, 0xFF051102u | (1u << bit)};
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words));
+      ASSERT_NE(inst, nullptr);
+      EXPECT_EQ(inst->disassemble(), std::string("v_pk_fmac_f16_dpp v4, v4, ") + sources[bit - 20] +
+                                         " row_shr:1 row_mask:0xf bank_mask:0xf fi:1")
+          << int(arch);
+    }
+  }
+}
+
 TEST(DecoderSmokeTest, Gfx1201DisassemblesDpp16Attributes) {
   const uint32_t words[] = {
       0xD6410800u,
@@ -2477,6 +2497,39 @@ TEST(Rdna4LiteralOperandTest, SignedI64SignExtendsWithoutClaimingLiteral64Encodi
     EXPECT_FALSE(scalar_src0->literal64_value().has_value());
     EXPECT_EQ(regs.read_scalar64(*scalar_src0), signed_value);
   }
+}
+
+TEST(Rdna4DecodeTest, SharedScalarOperandsKeepOpcodeAndInstanceIdentity) {
+  rdna4::Sop2InstLiteralMachineInst raw{};
+  raw.sdst = 3;
+  raw.ssrc0 = 255;
+  raw.ssrc1 = 4;
+  raw.simm32 = 42;
+  const auto *inst = reinterpret_cast<const rdna4::MachineInst *>(&raw);
+
+  ScopedIsaExecutionBackend model_scope{nullptr};
+  rdna4::SAddCoU32Sop2 model(inst);
+  EXPECT_EQ(model.execute, nullptr);
+
+  const auto &backend = rdna4::execution_backend();
+  ScopedIsaExecutionBackend exec_scope{&backend};
+  rdna4::SAddCoU32Sop2 add(inst);
+  raw.simm32 = 43;
+  rdna4::SSubCoU32Sop2 sub(inst);
+  EXPECT_EQ(add.mnemonic(), "s_add_co_u32");
+  EXPECT_EQ(sub.mnemonic(), "s_sub_co_u32");
+  EXPECT_EQ(add.amdgpu_operation(), amdgpu::Operation::S_ADD_CO_U32);
+  EXPECT_EQ(sub.amdgpu_operation(), amdgpu::Operation::S_SUB_CO_U32);
+  using Id = rdna4::InstructionExecutionId;
+  EXPECT_EQ(add.execute, backend.instruction_callbacks[static_cast<size_t>(Id::SAddCoU32Sop2)]);
+  EXPECT_EQ(sub.execute, backend.instruction_callbacks[static_cast<size_t>(Id::SSubCoU32Sop2)]);
+  EXPECT_NE(add.execute, sub.execute);
+  EXPECT_EQ(add.dst_operand(0), &add.sdst);
+  EXPECT_EQ(sub.dst_operand(1), &sub.scc);
+  ASSERT_EQ(add.src_operand(0), &add.ssrc0);
+  ASSERT_EQ(sub.src_operand(0), &sub.ssrc0);
+  EXPECT_EQ(add.src_operand(0)->encoding_value(), 42);
+  EXPECT_EQ(sub.src_operand(0)->encoding_value(), 43);
 }
 
 TEST(Rdna3DecodeTest, GlobalFlatAllOnesSaddrIsNull) {

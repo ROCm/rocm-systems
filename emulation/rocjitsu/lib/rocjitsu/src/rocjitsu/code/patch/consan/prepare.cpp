@@ -174,6 +174,20 @@ void add_program_points(Instrumentor &instrumentor, const InputProgram &program,
   for (const NativeLdsAccess &access : program.accesses) {
     std::vector<ProbeArgValue> args = context_args;
     args.push_back(probe_arg_imm(access.site));
+    if (access.origin == AccessOrigin::TensorToLds) {
+      args.push_back(probe_arg_sgpr(access.tensor_d0));
+      args.push_back(probe_arg_sgpr(access.tensor_d0 + 1));
+      args.push_back(probe_arg_sgpr(access.tensor_d1));
+      args.push_back(probe_arg_sgpr(access.tensor_d1 + 3));
+      args.push_back(probe_arg_sgpr(access.tensor_d1 + 4));
+      args.push_back(
+          probe_arg_imm(access_probe_flags(program.address_groups_per_site, program.repeated)));
+      args.push_back(probe_arg_imm(program.cell_selection.stride - 1));
+      args.push_back(probe_arg_imm(program.cell_selection.offset));
+      add(access.original_offset, InstrumentationKind::BeforeInst, "rj_consan_tensor_load",
+          std::move(args));
+      continue;
+    }
     const bool direct = access.origin == AccessOrigin::DirectToLds;
     // Direct transfers share the ordinary callback signature. The device side
     // replaces the MUBUF vector offset with the physical-lane displacement.

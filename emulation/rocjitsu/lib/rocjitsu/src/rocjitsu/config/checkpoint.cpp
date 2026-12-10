@@ -630,6 +630,9 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
             return emit_error.emit()
                    << "Cannot checkpoint pending AMDGPU memory or wait state on " << cu->name();
           }
+          if (w->alu_trap_pending()) {
+            return emit_error.emit() << "Cannot checkpoint a wave awaiting an ALU trap";
+          }
           if (w->memory_trap_pending()) {
             return emit_error.emit() << "Cannot checkpoint a wave awaiting a memory trap";
           }

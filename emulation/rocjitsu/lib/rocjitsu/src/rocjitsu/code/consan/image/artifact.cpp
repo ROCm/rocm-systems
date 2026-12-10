@@ -487,7 +487,7 @@ Result verify_artifact_images(const ImageFacts &facts, std::span<const uint8_t> 
         const uint64_t pc = site.original_completion_wait;
         uint32_t wait = 0;
         std::memcpy(&wait, original.data() + original_image.value().text.sh_offset + pc, 4);
-        if (!is_transfer_drain(target_profile(entry.selected->target)->arch, wait) ||
+        if (!is_transfer_drain(target_profile(entry.selected->target)->arch, wait, site.origin) ||
             std::memcmp(&wait, prepared.data() + prepared_image.value().text.sh_offset + pc, 4) !=
                 0)
           return diagnostic.emit() << "LDS transfer completion does not map to the original drain";
