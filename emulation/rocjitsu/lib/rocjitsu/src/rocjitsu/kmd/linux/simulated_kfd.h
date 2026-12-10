@@ -1183,7 +1183,7 @@ private:
   bool on_wave_illegal_instruction(amdgpu::Wavefront &wf);
   /// @brief Report non-architectural execution failures as queue aborts without a trap.
   bool on_wave_execution_failure(amdgpu::Wavefront &wf);
-  bool on_wave_alu_exception(amdgpu::Wavefront &wf);
+  bool on_wave_alu_exception(amdgpu::Wavefront &wf, bool guest_handler);
 
   /// @brief Retain and report a memory fault to its debugger or runtime owner.
   /// @details Sets TRAPSTS.xnack_error and uses the issuing PC for XNACK mode.

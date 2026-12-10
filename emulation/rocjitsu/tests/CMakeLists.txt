@@ -1803,6 +1803,7 @@ add_executable(
     simdojo_sim_test.cpp
     simdojo_pipe_latch_test.cpp
     simdojo_issue_queue_test.cpp
+    simdojo_bounded_pipe_test.cpp
     pci_bar_address_decoder_test.cpp
     partitioning_test.cpp
     simulated_kfd_test.cpp
@@ -1896,8 +1897,8 @@ add_executable(
     memory_wait_scoreboard_test.cpp
     register_access_test.cpp
     register_file_test.cpp
-    simd_correctness/mfma_lazy_storage_test.cpp
-    simd_correctness/mfma_register_paths_test.cpp
+    mfma_lazy_storage_test.cpp
+    mfma_register_paths_test.cpp
     vgpr_redispatch_test.cpp
     instruction_execution_harness_test.cpp
     gfx908_compare_test.cpp
@@ -1957,40 +1958,38 @@ add_executable(
     util_bit_test.cpp
     util_unique_handle_test.cpp
     util_intrusive_shared_ptr_test.cpp
-    util_simd_test.cpp
-    v_add_simd_benchmark.cpp
-    mfma_simd_benchmark.cpp
-    wmma_simd_benchmark.cpp
-    smfmac_simd_benchmark.cpp
-    swmmac_k64_simd_benchmark.cpp
-    swmmac_k128_simd_benchmark.cpp
-    simd_correctness/simd_coverage_test.cpp
-    simd_correctness/swmmac_k64_simd_exact_test.cpp
-    simd_correctness/smfmac_simd_exact_test.cpp
-    simd_correctness/swmmac_k128_simd_exact_test.cpp
-    simd_correctness/vop1_cvt_f64_scalar_correctness_test.cpp
-    simd_correctness/vopc_cmp_class_scalar_correctness_test.cpp
-    simd_correctness/vop2_fma_f64_simd_correctness_test.cpp
-    simd_correctness/vop1_cvt_f8_simd_correctness_test.cpp
-    simd_correctness/vop3_binary_simd_correctness_test.cpp
-    simd_correctness/vopc_vop3_fp32_simd_correctness_test.cpp
-    simd_correctness/vop3_ternary_int_simd_correctness_test.cpp
-    simd_correctness/vop3_int_widening_ternary_simd_correctness_test.cpp
-    simd_correctness/vop3_fp64_simd_correctness_test.cpp
-    simd_correctness/vop3_carry_simd_correctness_test.cpp
-    simd_correctness/vop3_shift64_simd_correctness_test.cpp
-    simd_correctness/vop3_shift64_scalar_correctness_test.cpp
-    simd_correctness/vop3_cndmask_pack_simd_correctness_test.cpp
-    simd_correctness/vop3_div_helpers_simd_correctness_test.cpp
-    simd_correctness/vop3_cvt_pk_f32_rdna_correctness_test.cpp
-    simd_correctness/vop3_ternary_fp_simd_correctness_test.cpp
-    simd_correctness/vop3_fmac_simd_correctness_test.cpp
-    simd_correctness/vop3p_pk_binary_int_simd_correctness_test.cpp
-    simd_correctness/vop3p_pk_f32_selection_test.cpp
-    simd_correctness/vop3p_pk_f32_scalar_sources_test.cpp
-    simd_correctness/vop3p_pk_inline_constant_correctness_test.cpp
-    simd_correctness/vop3p_mov_b32_simd_correctness_test.cpp
-    simd_correctness/vop3p_dot_simd_correctness_test.cpp
+    v_add_decoded_benchmark.cpp
+    mfma_decoded_benchmark.cpp
+    wmma_decoded_benchmark.cpp
+    smfmac_decoded_benchmark.cpp
+    swmmac_k64_decoded_benchmark.cpp
+    swmmac_k128_decoded_benchmark.cpp
+    decoded_operand_access_test.cpp
+    swmmac_k64_registers_test.cpp
+    smfmac_registers_test.cpp
+    swmmac_k128_registers_test.cpp
+    vop1_conversion_register_width_test.cpp
+    vop2_fmac_f64_operands_test.cpp
+    vop1_fp8_scale_operands_test.cpp
+    vop3_binary_fp_controls_test.cpp
+    vopc_cmpx_mask_registers_test.cpp
+    vop3_ternary_operands_test.cpp
+    vop3_mad_operand_selection_test.cpp
+    vop3_fp64_controls_test.cpp
+    vop3_carry_registers_test.cpp
+    vop3_mad64_mask_register_test.cpp
+    vop3_shift_register_pairs_test.cpp
+    vop3_pack_selectors_test.cpp
+    vop3_div_operand_selection_test.cpp
+    vop3_packed_conversion_opcodes_test.cpp
+    vop3_half_destination_test.cpp
+    vop3_mac_destination_test.cpp
+    vop3p_integer_operand_selection_test.cpp
+    packed_f32_host_controls_test.cpp
+    vop3p_pk_f32_scalar_sources_test.cpp
+    vop3p_inline_constants_test.cpp
+    vop3p_packed_move_operands_test.cpp
+    vop3p_dot_clamp_test.cpp
     execution_plugin_test.cpp
     execution_plugin_register_hazard_test.cpp
     race_detector_register_test.cpp
@@ -2111,10 +2110,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     target_sources(rocjitsu_tests PRIVATE util_shared_memory_test.cpp)
 endif()
 if(RJ_ENABLE_EXPENSIVE_CHECKS)
-    target_sources(
-        rocjitsu_tests
-        PRIVATE simd_correctness/mfma_simd_exact_test.cpp
-    )
+    target_sources(rocjitsu_tests PRIVATE mfma_destructive_overlap_test.cpp)
 endif()
 target_link_libraries(
     rocjitsu_tests
@@ -2129,6 +2125,8 @@ target_link_libraries(
 )
 # Allow the VM config tests to fail creation of the synthetic DRM directory.
 target_link_options(rocjitsu_tests PRIVATE "LINKER:--wrap=mkdtemp")
+# Observe the CPU level used by generated and staged VGPR reads in the config test.
+target_link_options(rocjitsu_tests PRIVATE "LINKER:--wrap=rj_array_copy_u32")
 target_include_directories(rocjitsu_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 rj_configure_target(rocjitsu_tests TEST)
 # GCC 14.3, GCC 15.2, and GCC 16.0.1 (20260322) emit a false-positive
@@ -3874,16 +3872,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         PRIVATE "LINKER:--build-id=0xbbbbbbbbbbbbbbbb"
     )
 endif()
-
-# A separate loadable module is the only way to observe the force-scalar gate's
-# per-module scope: the gate is an inline variable with hidden visibility, so
-# nothing linked into the test executable can see the boundary. The test dlopens
-# this and compares what it reports against its own copy.
-add_library(util_force_scalar_probe MODULE util_force_scalar_probe.cpp)
-target_link_libraries(util_force_scalar_probe PRIVATE util)
-rj_configure_target(util_force_scalar_probe TEST)
-add_dependencies(rocjitsu_tests util_force_scalar_probe)
-rj_add_test_path(rocjitsu_tests RJ_FORCE_SCALAR_PROBE_MODULE "$<TARGET_FILE:util_force_scalar_probe>")
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(operand_delegate_probe MODULE operand_delegate_probe.cpp)

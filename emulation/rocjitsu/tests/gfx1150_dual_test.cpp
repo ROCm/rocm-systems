@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Decoded gfx1150 dual slots: arithmetic, paired reads, masks and inherited FP status.
+// Decoded gfx1150 dual slots: arithmetic, paired reads, masks and FP status.
 #include "compute_unit_test_util.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/execution_backend.h"
 #include "rocjitsu/isa/decoder.h"
@@ -144,16 +144,17 @@ TEST(Gfx1150Dual, ArithmeticAndPairReads) {
   }
 }
 
-// Probe 1D on gfx1100 records tininess before rounding and IEEE-dependent sNaN quieting; the old
-// gfx1150 wrapper differs on both rows.
-TEST(Gfx1150Dual, Dx9SharedNumericPolicy) {
+// The gfx1100 proxy for gfx1150 flushes the tiny product before rounding.
+// Each active signaling NaN contributes INVALID, with IEEE either enabled or disabled.
+TEST(Gfx1150Dual, Dx9RoundingAndActiveLaneCauses) {
   ScopedIsaExecutionBackend backend(&rdna3_5::execution_backend());
-  {
+  for (auto semantics :
+       {ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
     Machine m;
-    ASSERT_NO_FATAL_FAILURE(m.initialize(ArithmeticSemantics::BitExactStrict, 32));
+    ASSERT_NO_FATAL_FAILURE(m.initialize(semantics, 32));
     for (bool ieee : {false, true}) {
       for (uint32_t rounding = 0; rounding < 4; ++rounding) {
-        for (uint32_t exec_mask : {0U, 0x80000001U, UINT32_MAX}) {
+        for (uint32_t exec_mask : {0U, 1U, 0x80000000U, 0x80000001U, UINT32_MAX}) {
           for (int lane = 0; lane < 32; ++lane) {
             m.put(2, lane, lane & 1 ? 0x7f812345U : 0x00800000U);
             m.put(1, lane, lane & 1 ? 0x3f800000U : 0x3f7fffffU);
@@ -170,8 +171,12 @@ TEST(Gfx1150Dual, Dx9SharedNumericPolicy) {
             const uint32_t expected = lane & 1 ? (ieee ? 0x7fc12345U : 0x7f812345U) : 0;
             EXPECT_EQ(m.get(4, lane), (exec_mask & (1U << lane)) ? expected : 0xdeadbeefU);
           }
-          EXPECT_EQ(m.wave->trapsts(), 0x100U);
-          EXPECT_EQ(m.wave->pending_alu_causes(), 0U);
+          const uint32_t active_causes =
+              ((exec_mask & 0x55555555u) ? 0x30u : 0u) | ((exec_mask & 0xaaaaaaaau) ? 0x01u : 0u);
+          const uint32_t causes =
+              semantics == ArithmeticSemantics::BitExactStrict ? 0 : active_causes;
+          EXPECT_EQ(m.wave->trapsts(), 0x100u | causes);
+          EXPECT_EQ(m.wave->pending_alu_causes(), causes);
         }
       }
     }
@@ -181,7 +186,8 @@ TEST(Gfx1150Dual, Dx9SharedNumericPolicy) {
 // Status follows EXEC even when destination stores are suppressed; DX10 disables causes.
 TEST(Gfx1150Dual, StatusWithSuppressedWrites) {
   ScopedIsaExecutionBackend backend(&rdna3_5::execution_backend());
-  for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrict}) {
+  for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrict,
+                         ArithmeticSemantics::BitExactStrictWithFpStatus}) {
     Machine m;
     ASSERT_NO_FATAL_FAILURE(m.initialize(semantics, 32));
     for (int opcode : {0, 4}) { // FMAC and ADD share this INEXACT witness.
@@ -201,7 +207,11 @@ TEST(Gfx1150Dual, StatusWithSuppressedWrites) {
               m.wave->set_trapsts(0x100);
               m.wave->clear_pending_alu_causes();
               ASSERT_NO_FATAL_FAILURE(m.execute(pair(opcode, 8, 4)));
-              const uint32_t causes = 0;
+              const uint32_t causes =
+                  semantics == ArithmeticSemantics::BitExactStrictWithFpStatus && !dx10 &&
+                          (exec_mask & (1U << 31))
+                      ? 32
+                      : 0;
               EXPECT_EQ(m.wave->trapsts(), 0x100U | causes);
               EXPECT_EQ(m.wave->pending_alu_causes(), causes);
               const uint32_t expected =

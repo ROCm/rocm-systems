@@ -269,12 +269,10 @@ Batch debugger launches return ROCgdb's exit status by default. Use
 `--gdb-ex 'quit $_exitcode'` after `--gdb-ex run` when a script should receive
 the debuggee's exit status instead.
 
-Environment variables that configure the simulator daemon itself must be set on
-the `rocjitsu` process, not only with `--env`, when `--gdb` or `--gdb-ex`
-implicitly starts a daemon. For example, set `RJ_FORCE_SCALAR=1 rocjitsu
---profile mi350x --gdb -- ./app` if the daemon must see that variable; `--env
-RJ_FORCE_SCALAR=1` reaches ROCgdb and the inferior, but not the daemon that was
-already forked.
+The daemon reads host execution settings from its own simulation config.
+For example, `"host_cpu_level": "scalar"` in the config passed to
+`rocjitsu --daemon --config machine.json` selects the baseline implementations
+for that daemon and its attached clients.
 
 ## Architecture
 

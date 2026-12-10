@@ -95,6 +95,12 @@ hipError_t capturehipMemcpyBatchAsync(hipStream_t& stream, void**& dsts, void**&
                                       size_t*& sizes, size_t& count, hipMemcpyAttributes*& attrs,
                                       size_t*& attrsIdxs, size_t& numAttrs, size_t*& failIdx);
 
+hipError_t capturehipExtMemcpyBatchAsync(hipStream_t& stream, void**& dsts, void**& srcs,
+                                         size_t*& sizes, size_t*& sizesDst,
+                                         hipExtMemcpyWait*& waits, hipExtMemcpySignal*& signals,
+                                         size_t& count, hipExtMemcpyAttributes*& attrs,
+                                         size_t*& attrsIdxs, size_t& numAttrs);
+
 hipError_t capturehipMemsetAsync(hipStream_t& stream, void*& dst, int& value, size_t& valueSize,
                                  size_t& sizeBytes);
 

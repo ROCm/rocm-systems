@@ -37,16 +37,6 @@ Selects which trace log groups print at runtime.
 | **Allowed values** | `OFF`, `ALL`, a comma-separated list of `VM`, `CP`, `DBT_HOOKS`, `PLUGINS`, `DRIVER` (case-insensitive), or a numeric bitmask such as `0x3` |
 | **Effect** | Enables the listed groups when `RJ_LOG` is `info` or higher. A group prints only if it was also compiled in with the CMake option `-DRJ_LOG_GROUPS=...` (default `OFF`, which compiles every group out). |
 
-## Execution mode
-
-### `RJ_FORCE_SCALAR`
-
-```{note}
-The default value, allowed values, and precise effect of
-`RJ_FORCE_SCALAR` are not yet documented. Documenting this variable
-requires inspection of the simulation engine's scalar execution path.
-```
-
 ## Host signal waits
 
 ### `RJ_HOST_SIGNAL_WAIT`

@@ -173,7 +173,7 @@ TEST(ExecutionPluginTest, Gfx11TfeRequiresTheWholeDestinationBeforeReadingAddres
   }
 }
 
-TEST(ExecutionPluginTest, ValuSimdReadObservationUsesActiveExecMask) {
+TEST(ExecutionPluginTest, ValuBulkReadObservationUsesActiveExecMask) {
   {
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -667,8 +667,11 @@ TEST(ExecutionPluginTest, Gfx115Wave64SkipsBothDualOperationsAndTheirWaits) {
   }
 }
 
-TEST(ExecutionPluginTest, Gfx115UniformDppAddChecksOnlyAnAdmittedLane) {
-  Wave32PluginFixture f(rocjitsu::IsaFamily::Rdna3_5, amdgpu::MemoryWaitDiagnostics::Warn, 32);
+namespace {
+
+void check_gfx115_uniform_dpp_add(amdgpu::ArithmeticSemantics semantics) {
+  Wave32PluginFixture f(rocjitsu::IsaFamily::Rdna3_5, amdgpu::MemoryWaitDiagnostics::Warn, 32,
+                        semantics);
   auto *observer = f.attach_ordering_plugin();
   auto *wave = f.cu->dispatch_wf(0, 0, 104, 16, 32);
   ASSERT_NE(wave, nullptr);
@@ -705,6 +708,16 @@ TEST(ExecutionPluginTest, Gfx115UniformDppAddChecksOnlyAnAdmittedLane) {
     }
   }
   wave->halt();
+}
+
+} // namespace
+
+TEST(ExecutionPluginTest, Gfx115UniformDppAddChecksOnlyAnAdmittedLane) {
+  for (auto semantics :
+       {amdgpu::ArithmeticSemantics::Loose, amdgpu::ArithmeticSemantics::BitExactStrict}) {
+    SCOPED_TRACE(testing::Message() << "semantics=" << int(semantics));
+    check_gfx115_uniform_dpp_add(semantics);
+  }
 }
 
 TEST(ExecutionPluginTest, Gfx115WmmaUsesWholeTwoRegisterIu4Factors) {
@@ -1098,7 +1111,7 @@ TEST(ExecutionPluginTest, StreamoutDoesNotAcquireDataForUnallocatedReturnTuple) 
   wave->halt();
 }
 
-TEST(ExecutionPluginTest, ValuSimdWriteObservationUsesActiveExecMask) {
+TEST(ExecutionPluginTest, ValuBulkWriteObservationUsesActiveExecMask) {
   {
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -1450,7 +1463,7 @@ TEST(ExecutionPluginTest, Rdna2F16TernaryPreservesDestinationWithoutObservingAnE
   }
 }
 
-TEST(ExecutionPluginTest, Gfx1250Simd64BitWriteReportsBothDestinationRegisters) {
+TEST(ExecutionPluginTest, Gfx125064BitWriteReportsBothDestinationRegisters) {
   {
     Wave32PluginFixture f;
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
@@ -1586,7 +1599,7 @@ TEST(ExecutionPluginTest, Rdna4DppTrue16SourceReportsOpSelHalf) {
   }
 }
 
-TEST(ExecutionPluginTest, Dpp64BitSourceSimdStagesBothPhysicalDwords) {
+TEST(ExecutionPluginTest, Dpp64BitSourceStagesBothPhysicalDwords) {
   ScopedIsaExecutionBackend execution_backend_scope{&cdna4::execution_backend()};
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -2657,7 +2670,7 @@ TEST(ExecutionPluginTest, VopdIntegerPairsPreserveMasksAliasesAndObservation) {
                 expected_writes = {{kDstX, exec}, {kDstY, exec}};
               }
 
-              // SIMD views report once per operand, not once per active lane.
+              // Bulk operand views report once per operand, not once per active lane.
               EXPECT_EQ(vgpr_read_events(*plugin).size(), expected_reads.size());
               EXPECT_EQ(vgpr_write_events(*plugin).size(), expected_writes.size());
 
@@ -3152,12 +3165,12 @@ TEST(ExecutionPluginTest, F64SourceReadObservationReportsBothHalves) {
     delete inst;
 
     const auto reads = vgpr_read_events(*plugin);
-    // rj-arith acquires whole register views independently of stdx SIMD masks.
+    // rj-arith acquires one view per register.
     expect_vgpr_read_set(reads, vb, {0, 1, 2, 3, 4, 5}, kPartialExecMask);
   }
 }
 
-TEST(ExecutionPluginTest, Vop3FmacSimdReadObservationReportsAccumulator) {
+TEST(ExecutionPluginTest, Vop3FmacReadObservationReportsAccumulator) {
   {
     rocjitsu::ScopedDefaultFpEnvironment floating_environment;
     PluginFixture f;
