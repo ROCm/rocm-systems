@@ -147,6 +147,15 @@ void MemoryPipeline::release_wait_counters(Wavefront &wf, const WaitCounterToken
   }
 }
 
+void MemoryPipeline::record_issue_charges(Wavefront &wf, const WaitCounterTokens &counters) {
+  if (!wf.recording_issue()) {
+    return;
+  }
+  for (uint8_t i = 0; i < counters.size; ++i) {
+    wf.record_issue_charge(counters.types[i]);
+  }
+}
+
 VmAccessOutcome MemoryPipeline::complete_entry(const PipelineEntry &entry,
                                                std::unique_ptr<Instruction> &inst) {
   assert(inst.get() == entry.inst);
@@ -207,6 +216,8 @@ VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, W
   if (access == VmAccessOutcome::Unavailable)
     statistics_.unavailable();
   if (access == VmAccessOutcome::Unavailable && retain_unavailable) {
+    // The retry keeps its counters until it completes or is cancelled.
+    record_issue_charges(wf, counters);
     issued_.push({.inst = inst.release(),
                   .wf = &wf,
                   .counters = counters,
@@ -242,13 +253,19 @@ VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, W
     inst.reset();
     return access;
   }
-  return complete_entry({.inst = inst.get(),
-                         .wf = &wf,
-                         .counters = counters,
-                         .wave_generation = wf.dispatch_generation(),
-                         .issue_pc = wf.pc,
-                         .routing_observed = routing_observed},
-                        inst);
+  const VmAccessOutcome outcome = complete_entry({.inst = inst.get(),
+                                                  .wf = &wf,
+                                                  .counters = counters,
+                                                  .wave_generation = wf.dispatch_generation(),
+                                                  .issue_pc = wf.pc,
+                                                  .routing_observed = routing_observed},
+                                                 inst);
+  // A faulted access released its counters above, and a rejected writeback
+  // releases them in complete_entry(). Only an accepted access charges them.
+  if (outcome == VmAccessOutcome::Complete) {
+    record_issue_charges(wf, counters);
+  }
+  return outcome;
 }
 
 VmAccessOutcome MemoryPipeline::issue(Instruction *inst, Wavefront &wf) {
@@ -272,6 +289,7 @@ void MemoryPipeline::defer_unavailable(Instruction *inst, Wavefront &wf) {
   statistics_.unavailable();
   const WaitCounterTokens counters = issue_counters(*inst);
   acquire_wait_counters(wf, counters);
+  record_issue_charges(wf, counters);
   issued_.push({.inst = inst,
                 .wf = &wf,
                 .counters = counters,

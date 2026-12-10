@@ -6,10 +6,13 @@
 /// clocked driver that chooses which waves issue.
 
 #include "compute_unit_test_util.h"
+#include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_timing.h"
 #include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront_slot.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
@@ -19,9 +22,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -472,6 +477,517 @@ constexpr uint64_t kSharedAperture = uint64_t{1} << 40;
 constexpr uint64_t kGlobalData = 0x20000;
 constexpr uint32_t kLdsBase = 0x400;
 constexpr uint32_t kLanes = 32;
+
+/// Identity translation whose data accesses at or above kGlobalData end in
+/// @c data_outcome.
+class DataOutcomeTranslator final : public AddressSpaceTranslator {
+public:
+  explicit DataOutcomeTranslator(VmAccessOutcome outcome) : data_outcome(outcome) {}
+
+  VmTranslationResult translate(uint64_t address, std::size_t size,
+                                VmAccessKind access) const override {
+    if (access != VmAccessKind::Execute && address >= kGlobalData &&
+        data_outcome != VmAccessOutcome::Complete) {
+      return {.outcome = data_outcome, .translation = {}};
+    }
+    return identity_.translate(address, size, access);
+  }
+
+  VmAccessOutcome data_outcome;
+
+private:
+  IdentityAddressSpaceTranslator identity_;
+};
+
+/// Load the FLAT load program into @p memory and dispatch it on @p cu, every
+/// lane loading @p address + 4 * lane.
+void dispatch_flat_load(ComputeUnitCore &cu, GpuMemory &memory, uint64_t address,
+                        Wavefront *&wave) {
+  cu.set_apertures(kSharedAperture, kSharedAperture + 0xffffffff, 0, 0);
+  for (size_t i = 0; i < kFlatLoadV2.size(); ++i) {
+    memory.write32(kProgram + i * 4, kFlatLoadV2[i]);
+  }
+  for (size_t i = 0; i < 4; ++i) {
+    memory.write32(kProgram + (kFlatLoadV2.size() + i) * 4, kEndpgm);
+  }
+  wave = cu.dispatch_wf(/*wg_id=*/0, kProgram, kSgprs, kVgprs);
+  ASSERT_NE(wave, nullptr);
+  wave->set_exec(0xffffffffu);
+  for (uint32_t lane = 0; lane < 32; ++lane) {
+    cu.write_vgpr(wave->vgpr_alloc().base + 0, lane, static_cast<uint32_t>(address + lane * 4));
+    cu.write_vgpr(wave->vgpr_alloc().base + 1, lane, static_cast<uint32_t>(address >> 32));
+  }
+}
+
+/// Issue a FLAT load of @p address from every lane; @p charges receives what
+/// it charged. Data accesses end in @p outcome.
+void flat_load_charges(uint64_t address, MemoryPipeline::WaitCounterTokens &charges,
+                       VmAccessOutcome outcome = VmAccessOutcome::Complete) {
+  GpuMemory memory{"flat_memory"};
+  L2Cache l2{"flat_l2"};
+  std::unique_ptr<ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2));
+  GpuVm vm;
+  const AddressSpaceHandle address_space =
+      vm.register_address_space(0, std::make_shared<DataOutcomeTranslator>(outcome),
+                                std::make_shared<GpuMemoryPhysicalAccess>(memory));
+  ASSERT_TRUE(address_space);
+  cu->set_gpu_vm(&vm);
+  Wavefront *wave = nullptr;
+  ASSERT_NO_FATAL_FAILURE(dispatch_flat_load(*cu, memory, address, wave));
+  wave->set_address_space(address_space);
+  EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
+  charges = cu->issue_charges(0);
+  if (!wave->is_halted()) {
+    wave->halt();
+  }
+}
+
+/// The counters in @p tokens, sorted.
+std::vector<WaitCounterType> sorted_counters(const MemoryPipeline::WaitCounterTokens &tokens) {
+  std::vector<WaitCounterType> types(tokens.types.begin(), tokens.types.begin() + tokens.size);
+  std::ranges::sort(types);
+  return types;
+}
+
+/// The counters an RDNA FLAT load charges wherever its addresses route: its
+/// route issues both counter domains.
+std::vector<WaitCounterType> flat_load_counters() {
+  return sorted_counters({.types = {WaitCounterType::LOADCNT, WaitCounterType::DSCNT}, .size = 2});
+}
+
+TEST(ClockedIssueChargesTest, FlatReportsTheCountersItsRouteCharged) {
+  for (const uint64_t address : {kGlobalData, kSharedAperture}) {
+    MemoryPipeline::WaitCounterTokens charges;
+    ASSERT_NO_FATAL_FAILURE(flat_load_charges(address, charges));
+    EXPECT_EQ(sorted_counters(charges), flat_load_counters()) << "address " << address;
+  }
+}
+
+TEST(ClockedIssueChargesTest, ARetriedAccessKeepsItsCharge) {
+  // The pipeline retains an access that cannot proceed yet, with its counters.
+  MemoryPipeline::WaitCounterTokens charges;
+  ASSERT_NO_FATAL_FAILURE(flat_load_charges(kGlobalData, charges, VmAccessOutcome::Unavailable));
+  EXPECT_EQ(sorted_counters(charges), flat_load_counters());
+}
+
+TEST(ClockedIssueChargesTest, AFaultedAccessChargesNothing) {
+  // A faulted access releases the counters it took, so it charged none.
+  MemoryPipeline::WaitCounterTokens charges;
+  ASSERT_NO_FATAL_FAILURE(flat_load_charges(kGlobalData, charges, VmAccessOutcome::Faulted));
+  EXPECT_EQ(charges.size, 0u);
+}
+
+TEST(ClockedIssueChargesTest, EachInstructionStartsAFreshRecord) {
+  // The clocked driver issues instruction after instruction from a slot; the
+  // record holds only the latest one's charges.
+  GpuMemory memory{"fresh_memory"};
+  L2Cache l2{"fresh_l2"};
+  std::unique_ptr<ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2));
+  std::vector<uint32_t> words;
+  for (int i = 0; i < 12; ++i) {
+    words.insert(words.end(), kFlatLoadV2.begin(), kFlatLoadV2.end());
+  }
+  for (size_t i = 0; i < words.size(); ++i) {
+    memory.write32(kProgram + i * 4, words[i]);
+  }
+  for (size_t i = 0; i < 4; ++i) {
+    memory.write32(kProgram + (words.size() + i) * 4, kEndpgm);
+  }
+  Wavefront *wave = cu->dispatch_wf(/*wg_id=*/0, kProgram, kSgprs, kVgprs);
+  ASSERT_NE(wave, nullptr);
+  wave->set_exec(0xffffffffu);
+  for (uint32_t lane = 0; lane < 32; ++lane) {
+    cu->write_vgpr(wave->vgpr_alloc().base + 0, lane, kGlobalData + lane * 4);
+    cu->write_vgpr(wave->vgpr_alloc().base + 1, lane, 0);
+  }
+  for (int i = 0; i < 12; ++i) {
+    EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
+  }
+  EXPECT_EQ(sorted_counters(cu->issue_charges(0)), flat_load_counters());
+  wave->halt();
+}
+
+TEST(ClockedIssueChargesTest, FunctionalExecutionRecordsNothing) {
+  // Only run_issue_cycle() records; step() issues the same load and leaves
+  // the record empty.
+  GpuMemory memory{"functional_memory"};
+  L2Cache l2{"functional_l2"};
+  std::unique_ptr<ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2));
+  Wavefront *wave = nullptr;
+  ASSERT_NO_FATAL_FAILURE(dispatch_flat_load(*cu, memory, kGlobalData, wave));
+  static_cast<void>(cu->step());
+  EXPECT_EQ(wave->pc, kProgram + kFlatLoadV2.size() * 4);
+  EXPECT_EQ(cu->issue_charges(0).size, 0u);
+  EXPECT_TRUE(cu->issued_instruction(0).encoding.empty());
+  if (!wave->is_halted()) {
+    wave->halt();
+  }
+}
+
+TEST_F(ClockedIssueCycleTest, ScalarInstructionChargesNothing) {
+  EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
+  EXPECT_EQ(cu->issue_charges(0).size, 0u);
+  EXPECT_EQ(cu->issue_charges(kSlots).size, 0u) << "a slot the CU lacks";
+}
+
+/// The counters a clocked driver reserves for @p encoding on @p arch, sorted.
+std::vector<WaitCounterType> reserved_counters(rocjitsu::IsaFamily arch,
+                                               std::span<const uint32_t> encoding) {
+  const std::unique_ptr<Decoder> decoder = Decoder::create(arch);
+  EXPECT_NE(decoder, nullptr);
+  if (!decoder) {
+    return {};
+  }
+  std::array<uint32_t, 4> words{};
+  std::ranges::copy(encoding, words.begin());
+  DecodeResult decoded = decoder->decode(words.data());
+  EXPECT_TRUE(decoded.succeeded());
+  if (!decoded.succeeded()) {
+    return {};
+  }
+  const auto timing = InstructionTiming::classify(std::move(decoded.value()), arch, kProgram, 32);
+  EXPECT_TRUE(timing.has_value());
+  return timing ? sorted_counters(timing->counters) : std::vector<WaitCounterType>{};
+}
+
+/// Issue the one instruction @p encoding on an @p arch CU, from a wave whose
+/// EXEC is @p exec in a workgroup of @p waves waves; @p charges receives what
+/// it charged.
+void issue_charges(rocjitsu::IsaFamily arch, std::span<const uint32_t> encoding, uint64_t exec,
+                   MemoryPipeline::WaitCounterTokens &charges, uint32_t waves = 1) {
+  GpuMemory memory{"issue_memory"};
+  L2Cache l2{"issue_l2"};
+  std::unique_ptr<ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2, arch));
+  for (size_t i = 0; i < encoding.size(); ++i) {
+    memory.write32(kProgram + i * 4, encoding[i]);
+  }
+  for (size_t i = 0; i < 4; ++i) {
+    memory.write32(kProgram + (encoding.size() + i) * 4, kEndpgm);
+  }
+  if (waves > 1) {
+    cu->begin_workgroup(0, 0, waves);
+  }
+  std::vector<Wavefront *> members;
+  for (uint32_t i = 0; i < waves; ++i) {
+    members.push_back(cu->dispatch_wf(/*wg_id=*/0, kProgram, kSgprs, kVgprs));
+    ASSERT_NE(members.back(), nullptr);
+    members.back()->set_exec(exec);
+  }
+  Wavefront *wave = members.front();
+  EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
+  // The instruction executed and the wave moved on.
+  EXPECT_EQ(wave->pc, kProgram + encoding.size() * 4);
+  EXPECT_FALSE(wave->is_halted());
+  charges = cu->issue_charges(0);
+  for (Wavefront *member : members) {
+    if (!member->is_halted()) {
+      member->halt();
+    }
+  }
+}
+
+TEST(ClockedIssueChargesTest, InlineInstructionsReportWhatTheyCount) {
+  // These count against wait counters but complete as they execute, outside
+  // the memory pipeline; each reports what a clocked driver reserved for it.
+  struct Case {
+    std::string_view name;
+    std::vector<uint32_t> encoding;
+    std::vector<WaitCounterType> counters;
+  };
+  const std::array cases{
+      // s_sendmsg_rtn_b32 s4, sendmsg(MSG_RTN_GET_DOORBELL): the send and the
+      // returned value.
+      Case{"s_sendmsg_rtn_b32", {0xBE844C80u}, {WaitCounterType::KMCNT, WaitCounterType::KMCNT}},
+      // ds_bpermute_b32 v2, v0, v1.
+      Case{"ds_bpermute_b32", {0xDACC0000u, 0x02000100u}, {WaitCounterType::DSCNT}},
+  };
+  for (const Case &test : cases) {
+    SCOPED_TRACE(test.name);
+    MemoryPipeline::WaitCounterTokens charges;
+    ASSERT_NO_FATAL_FAILURE(
+        issue_charges(rocjitsu::IsaFamily::Rdna4, test.encoding, 0xffffffffu, charges));
+    EXPECT_EQ(sorted_counters(charges), test.counters);
+    EXPECT_EQ(sorted_counters(charges),
+              reserved_counters(rocjitsu::IsaFamily::Rdna4, test.encoding));
+  }
+}
+
+TEST(ClockedIssueChargesTest, InlineInstructionsCountAsTheWaitCheckerDoes) {
+  // Without decoded counter obligations, an inline instruction counts what the
+  // wait checker's per-operation rules say, on its architecture's counters.
+  struct Case {
+    std::string_view name;
+    rocjitsu::IsaFamily arch;
+    std::vector<uint32_t> encoding;
+    std::vector<WaitCounterType> counters;
+    uint32_t waves = 1;
+  };
+  using enum rocjitsu::IsaFamily;
+  constexpr std::array<uint32_t, 3> kGlobalWb{0xEE0B007Cu, 0, 0};
+  constexpr std::array<uint32_t, 3> kGlobalWbinv{0xEE13C07Cu, 0, 0};
+  const std::array cases{
+      Case{"s_barrier_signal_isfirst -1", Rdna4, {0xBE804FC1u}, {WaitCounterType::KMCNT}, 2},
+      Case{"s_get_barrier_state s2, -1", Rdna4, {0xBE8250C1u}, {WaitCounterType::KMCNT}},
+      Case{"s_sendmsg sendmsg(MSG_INTERRUPT)", Rdna4, {0xBFB60001u}, {WaitCounterType::KMCNT}},
+      Case{"s_sendmsg sendmsg(MSG_INTERRUPT)", Cdna3, {0xBF900001u}, {WaitCounterType::LGKMCNT}},
+      Case{"global_wb", Rdna4, {kGlobalWb.begin(), kGlobalWb.end()}, {WaitCounterType::STORECNT}},
+      Case{"global_wbinv",
+           Rdna4,
+           {kGlobalWbinv.begin(), kGlobalWbinv.end()},
+           {WaitCounterType::STORECNT}},
+      Case{"global_wb", Cdna5, {kGlobalWb.begin(), kGlobalWb.end()}, {WaitCounterType::STORECNT}},
+      Case{"global_wbinv",
+           Cdna5,
+           {kGlobalWbinv.begin(), kGlobalWbinv.end()},
+           {WaitCounterType::STORECNT}},
+      Case{"ds_param_load v1, attr0.x", Rdna4, {0xCE000001u}, {WaitCounterType::EXPCNT}},
+      // A prefetch needs no completion wait.
+      Case{"s_prefetch_data s[0:1], 0x0, null, 1", Rdna4, {0xF404C040u, 0xF8000000u}, {}},
+  };
+  for (const Case &test : cases) {
+    SCOPED_TRACE(testing::Message() << test.name << " on " << static_cast<int>(test.arch));
+    MemoryPipeline::WaitCounterTokens charges;
+    ASSERT_NO_FATAL_FAILURE(
+        issue_charges(test.arch, test.encoding, 0xffffffffu, charges, test.waves));
+    EXPECT_EQ(sorted_counters(charges), test.counters);
+    EXPECT_EQ(reserved_counters(test.arch, test.encoding), test.counters);
+  }
+}
+
+TEST(ClockedIssueChargesTest, ASingleWaveFirstSignalChargesNothing) {
+  // RDNA4 treats a barrier signal in a single-wave workgroup as a no-op: it
+  // writes no SCC and counts nothing, though a driver reserved its KMCNT.
+  constexpr std::array<uint32_t, 1> kSignal{0xBE804FC1u}; // s_barrier_signal_isfirst -1
+  MemoryPipeline::WaitCounterTokens charges;
+  ASSERT_NO_FATAL_FAILURE(issue_charges(rocjitsu::IsaFamily::Rdna4, kSignal, 1, charges));
+  EXPECT_EQ(charges.size, 0u);
+  EXPECT_EQ(reserved_counters(rocjitsu::IsaFamily::Rdna4, kSignal),
+            std::vector{WaitCounterType::KMCNT});
+}
+
+TEST(ClockedIssueChargesTest, AFirstSignalHoldsAKmcntWaitUntilItsResponse) {
+  // From a two-wave RDNA4 workgroup:
+  //   s_barrier_signal_isfirst -1
+  //   s_wait_kmcnt 0
+  // The wait holds in the slot until the signal's modeled response returns.
+  constexpr uint32_t kSignal = 0xBE804FC1u;
+  GpuMemory memory{"signal_memory"};
+  L2Cache l2{"signal_l2"};
+  std::unique_ptr<ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2));
+  WavefrontSlots slots(*cu, 0);
+  const std::array<uint32_t, 4> code{kSignal, 0xBFC70000u /* s_wait_kmcnt 0 */, kEndpgm, kEndpgm};
+  for (size_t i = 0; i < code.size(); ++i) {
+    memory.write32(kProgram + i * 4, code[i]);
+  }
+  cu->begin_workgroup(0, 0, 2);
+  Wavefront *wave = cu->dispatch_wf(/*wg_id=*/0, kProgram, kSgprs, kVgprs);
+  ASSERT_NE(wave, nullptr);
+  Wavefront *peer = cu->dispatch_wf(/*wg_id=*/0, kProgram, kSgprs, kVgprs);
+  ASSERT_NE(peer, nullptr);
+  WavefrontSlot &slot = slots[wave->wf_id()];
+  ASSERT_TRUE(slot.active());
+
+  const std::unique_ptr<Decoder> decoder = Decoder::create(rocjitsu::IsaFamily::Rdna4);
+  ASSERT_NE(decoder, nullptr);
+  std::array<uint32_t, 4> words{kSignal};
+  DecodeResult decoded = decoder->decode(words.data());
+  ASSERT_TRUE(decoded.succeeded());
+  const auto signal = InstructionTiming::classify(std::move(decoded.value()),
+                                                  rocjitsu::IsaFamily::Rdna4, kProgram, 32);
+  ASSERT_TRUE(signal.has_value());
+  slot.reserve(*signal, 1);
+  const uint64_t selected = uint64_t{1} << wave->wf_id();
+  EXPECT_EQ(cu->run_issue_cycle(selected), selected);
+  EXPECT_TRUE(wave->read_scc()) << "the first signal of a multiwave workgroup";
+  const MemoryPipeline::WaitCounterTokens charged = cu->issue_charges(wave->wf_id());
+  slot.issued(1);
+  slot.issued_memory(*signal, charged);
+
+  WaitTarget wait;
+  wait.kmcnt = 0;
+  slot.waiting = wait;
+  EXPECT_TRUE(slot.waiting_on_counters());
+  slot.memory_returned(1, charged, 20);
+  EXPECT_FALSE(slot.waiting_on_counters());
+  EXPECT_EQ(slot.memory_tokens, 0u);
+  for (Wavefront *member : {wave, peer}) {
+    if (!member->is_halted()) {
+      member->halt();
+    }
+  }
+}
+
+TEST(ClockedIssueChargesTest, AnEmptyExecCdna4FlatChargesNothing) {
+  // flat_load_dword v2, v[0:1] reserves both FLAT domains, but with EXEC
+  // empty on CDNA4 it routes to neither and executes successfully, charging
+  // nothing.
+  constexpr std::array<uint32_t, 2> kCdnaFlatLoad{0xDC500000u, 0x027F0000u};
+  EXPECT_EQ(reserved_counters(rocjitsu::IsaFamily::Cdna4, kCdnaFlatLoad).size(), 2u);
+  MemoryPipeline::WaitCounterTokens charges;
+  ASSERT_NO_FATAL_FAILURE(issue_charges(rocjitsu::IsaFamily::Cdna4, kCdnaFlatLoad, 0, charges));
+  EXPECT_EQ(charges.size, 0u);
+}
+
+TEST(ClockedIssueChargesTest, TensorTransferReportsTheCounterItCharged) {
+  // A tensor transfer counts TENSORCNT itself, outside the memory pipeline
+  // that records charges; issue reports the charge all the same, and a
+  // clocked driver reserves the same counter. The descriptor in s[0:3] is
+  // disabled, so the transfer moves nothing.
+  // tensor_load_to_lds and tensor_store_from_lds s[0:3], s[12:19], s[20:23], s[24:27].
+  for (const uint32_t opcode : {0xD0710001u, 0xD0714001u}) {
+    SCOPED_TRACE(opcode);
+    const std::array words{opcode, 0x7C000000u, 0x18140C00u};
+    EXPECT_EQ(reserved_counters(rocjitsu::IsaFamily::Cdna5, words),
+              std::vector<WaitCounterType>{WaitCounterType::TENSORCNT});
+    GpuMemory memory{"tensor_memory"};
+    L2Cache l2{"tensor_l2"};
+    std::unique_ptr<ComputeUnitCore> cu;
+    ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2, rocjitsu::IsaFamily::Cdna5));
+    for (size_t i = 0; i < words.size(); ++i) {
+      memory.write32(kProgram + i * 4, words[i]);
+    }
+    for (size_t i = 0; i < 4; ++i) {
+      memory.write32(kProgram + (words.size() + i) * 4, kEndpgm);
+    }
+    Wavefront *wave = cu->dispatch_wf(/*wg_id=*/0, kProgram, kSgprs, kVgprs);
+    ASSERT_NE(wave, nullptr);
+    for (uint32_t reg = 0; reg < 28; ++reg) {
+      cu->write_sgpr(wave->sgpr_alloc().base + reg, 0);
+    }
+    EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
+    EXPECT_EQ(wave->pc, kProgram + words.size() * 4);
+    const MemoryPipeline::WaitCounterTokens charges = cu->issue_charges(0);
+    ASSERT_EQ(charges.size, 1u);
+    EXPECT_EQ(charges.types[0], WaitCounterType::TENSORCNT);
+    wave->halt();
+  }
+}
+
+TEST(ClockedIssueChargesTest, ADeferredTensorTransferKeepsItsCharge) {
+  // A tensor load whose first read cannot proceed yet waits to retry, holding
+  // its TENSORCNT; issue reports that charge.
+  GpuMemory memory{"deferred_tensor_memory"};
+  L2Cache l2{"deferred_tensor_l2"};
+  std::unique_ptr<ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2, rocjitsu::IsaFamily::Cdna5));
+  GpuVm vm;
+  const AddressSpaceHandle address_space = vm.register_address_space(
+      0, std::make_shared<DataOutcomeTranslator>(VmAccessOutcome::Unavailable),
+      std::make_shared<GpuMemoryPhysicalAccess>(memory));
+  ASSERT_TRUE(address_space);
+  cu->set_gpu_vm(&vm);
+  // tensor_load_to_lds s[0:3], s[12:19]: one dword from kGlobalData.
+  const std::array words{0xD0710001u, 0x7C000000u, 0x7C7C0C00u};
+  for (size_t i = 0; i < words.size(); ++i) {
+    memory.write32(kProgram + i * 4, words[i]);
+  }
+  for (size_t i = 0; i < 4; ++i) {
+    memory.write32(kProgram + (words.size() + i) * 4, kEndpgm);
+  }
+  memory.write32(kGlobalData, 0x12345678u);
+  Wavefront *wave = cu->dispatch_wf(/*wg_id=*/0, kProgram, kSgprs, kVgprs);
+  ASSERT_NE(wave, nullptr);
+  wave->set_address_space(address_space);
+  wave->set_lds_base(cu->allocate_lds(256));
+  wave->set_lds_size(256);
+  wave->set_exec(1);
+  const std::array<uint32_t, 4> group0{1, 0, static_cast<uint32_t>(kGlobalData), 0x80000000u};
+  const std::array<uint32_t, 8> group1{2u << 16, 1u << 16, 0, 1u << 16, 0, 0, 0, 0};
+  for (uint32_t reg = 0; reg < group0.size(); ++reg) {
+    cu->write_sgpr(wave->sgpr_alloc().base + reg, group0[reg]);
+  }
+  for (uint32_t reg = 0; reg < group1.size(); ++reg) {
+    cu->write_sgpr(wave->sgpr_alloc().base + 12 + reg, group1[reg]);
+  }
+  EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
+  EXPECT_EQ(wave->state(), WfState::VM_RETRY);
+  const MemoryPipeline::WaitCounterTokens charges = cu->issue_charges(0);
+  ASSERT_EQ(charges.size, 1u);
+  EXPECT_EQ(charges.types[0], WaitCounterType::TENSORCNT);
+  wave->halt();
+}
+
+TEST_F(ClockedIssueCycleTest, ReportsTheCopyOfTheCodeItIssued) {
+  // s_delay_alu and s_wait_alu follow the move; the CU issues these hints
+  // without decoding them, and reports them all the same.
+  constexpr uint32_t kDelayAlu = 0xBF870001u; // s_delay_alu instid0(VALU_DEP_1)
+  constexpr uint32_t kWaitAlu = 0xBF88FFFEu;  // s_wait_alu 0xfffe
+  memory.write32(kProgram + 4, kDelayAlu);
+  memory.write32(kProgram + 8, kWaitAlu);
+  memory.write32(kProgram + 12, kNop);
+  const std::array<std::pair<uint64_t, uint32_t>, 3> expected{
+      {{kProgram, kMovS5}, {kProgram + 4, kDelayAlu}, {kProgram + 8, kWaitAlu}}};
+  ComputeUnitCore::IssuedInstruction issued;
+  for (const auto &[pc, word] : expected) {
+    EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
+    issued = cu->issued_instruction(0);
+    EXPECT_EQ(issued.pc, pc);
+    EXPECT_EQ(std::vector<uint32_t>(issued.encoding.begin(), issued.encoding.end()),
+              std::vector<uint32_t>{word})
+        << "pc " << pc;
+  }
+  // Rewritten in memory without an invalidation, the s_nop the instruction
+  // cache holds is still what the CU issues, and what it reports.
+  memory.write32(kProgram + 12, kEndpgm);
+  EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
+  issued = cu->issued_instruction(0);
+  EXPECT_EQ(issued.pc, kProgram + 12);
+  EXPECT_EQ(std::vector<uint32_t>(issued.encoding.begin(), issued.encoding.end()),
+            std::vector<uint32_t>{kNop});
+  EXPECT_FALSE(waves[0]->is_halted());
+  // Another slot's record is its own; a slot the CU lacks has none.
+  EXPECT_TRUE(cu->issued_instruction(1).encoding.empty());
+  EXPECT_TRUE(cu->issued_instruction(kSlots).encoding.empty());
+}
+
+TEST(ClockedIssueRecordTest, ReportsALiteralWithItsInstruction) {
+  // s_mov_b32 s5, 400 carries its immediate in a second word.
+  constexpr std::array kMovS5Literal{0xBE8500FFu, 400u};
+  GpuMemory memory{"literal_memory"};
+  L2Cache l2{"literal_l2"};
+  std::unique_ptr<ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2));
+  for (size_t i = 0; i < kMovS5Literal.size(); ++i) {
+    memory.write32(kProgram + i * 4, kMovS5Literal[i]);
+  }
+  for (size_t i = 0; i < 4; ++i) {
+    memory.write32(kProgram + (kMovS5Literal.size() + i) * 4, kEndpgm);
+  }
+  Wavefront *wave = cu->dispatch_wf(/*wg_id=*/0, kProgram, kSgprs, kVgprs);
+  ASSERT_NE(wave, nullptr);
+  EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
+  const ComputeUnitCore::IssuedInstruction issued = cu->issued_instruction(0);
+  EXPECT_EQ(std::vector<uint32_t>(issued.encoding.begin(), issued.encoding.end()),
+            std::vector<uint32_t>(kMovS5Literal.begin(), kMovS5Literal.end()));
+  wave->halt();
+}
+
+TEST(ClockedFetchGeometryTest, ReadsAFifthWordOnlyForAnRdna2MimgThatNeedsIt) {
+  constexpr uint32_t kMimgNsa3 = 0xf0000006u;
+  constexpr uint32_t kMimgNsa1 = 0xf0000002u;
+  using rocjitsu::IsaFamily;
+  EXPECT_EQ(ComputeUnitCore::instruction_fetch_bytes(IsaFamily::Rdna2, kMimgNsa3), 20u);
+  EXPECT_EQ(ComputeUnitCore::instruction_fetch_bytes(IsaFamily::Rdna1, kMimgNsa3), 20u);
+  EXPECT_EQ(ComputeUnitCore::instruction_fetch_bytes(IsaFamily::Rdna2, kMimgNsa1), 16u);
+  EXPECT_EQ(ComputeUnitCore::instruction_fetch_bytes(IsaFamily::Rdna4, kMimgNsa3), 16u);
+  EXPECT_EQ(ComputeUnitCore::instruction_fetch_bytes(IsaFamily::Rdna2, kNop), 16u);
+}
+
+TEST_F(ClockedIssueCycleTest, TranslatesASpeculativeHighHalfPc) {
+  // DRM maps the high half sign-extended; a PM4 branch leaves the raw PC.
+  constexpr uint64_t kRaw = 0x0000800012345000ull;
+  waves[0]->set_drm_shader_addresses(true);
+  EXPECT_EQ(waves[0]->vm_instruction_pc(kRaw), 0xffff800012345000ull);
+  EXPECT_EQ(waves[0]->vm_instruction_pc(kProgram), kProgram);
+  EXPECT_EQ(waves[0]->vm_instruction_pc(), waves[0]->vm_instruction_pc(waves[0]->pc));
+  waves[0]->set_drm_shader_addresses(false);
+  EXPECT_EQ(waves[0]->vm_instruction_pc(kRaw), kRaw);
+}
 
 /// What a RoutedMemoryListener saw of each routed access.
 struct RoutedAccess {

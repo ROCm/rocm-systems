@@ -42,6 +42,7 @@
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/target_registry.h"
 #include "rocjitsu/vm/amdgpu/cu/hwreg.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_timing.h"
 #include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
@@ -3638,13 +3639,8 @@ template <bool EnableAsync, bool RetainedSync>
       }
     }
   }
-  // GFX10 MIMG has a two-bit NSA count at bits 2:1. Only NSA=3 needs
-  // a fifth word; shorter instructions must not fetch beyond the normal window.
-  constexpr uint32_t kMimgEncodingAndNsaMask = 0xfc000006u;
-  constexpr uint32_t kMimgWithThreeNsaWords = 0xf0000006u;
   if (fetch_outcome == VmAccessOutcome::Complete &&
-      (arch() == rocjitsu::IsaFamily::Rdna1 || arch() == rocjitsu::IsaFamily::Rdna2) &&
-      (words[0] & kMimgEncodingAndNsaMask) == kMimgWithThreeNsaWords) {
+      instruction_fetch_bytes(arch(), words[0]) > kFirstFetchBytes) {
     fetch_outcome = fetch(fetch_pc + kFirstFetchBytes, &words.back(), sizeof(words.back()));
   }
 
@@ -3702,6 +3698,9 @@ template <bool EnableAsync, bool RetainedSync>
       active->clear_pending_alu_causes();
       active->clear_setreg_vgpr_msb_hazard();
       record_gws_instruction_progress(vmid);
+      if (active->recording_issue()) {
+        active->record_issued_encoding(active->pc, std::span(words).first(1));
+      }
       active->pc += sizeof(words[0]);
       return IssueOutcome::Issued;
     }
@@ -3735,6 +3734,12 @@ template <bool EnableAsync, bool RetainedSync>
   }
   Instruction *const inst = decoded.value().get();
   const uint64_t instruction_pc = active->pc;
+  if (active->recording_issue()) {
+    static_assert(DecodedInstructionCache::kNumWords <= Wavefront::kMaxIssuedEncodingWords);
+    active->record_issued_encoding(
+        instruction_pc,
+        std::span(words).first(static_cast<size_t>(inst->size()) / sizeof(words[0])));
+  }
   // Avoid building a closure of references to the decode key on every issue.
   const auto finish_issue = [&](IssueOutcome outcome) __attribute__((always_inline)) {
     if (reuse_decoded) {
@@ -4233,8 +4238,29 @@ template <bool EnableAsync, bool RetainedSync>
       handle_memory_access_failure(*active, tensor_outcome, issue_pc);
       return IssueOutcome::Issued;
     }
+    // The transfer charged and released TENSORCNT itself, outside the
+    // pipeline that records charges; record it as the pipeline would. A
+    // deferred transfer's charge was recorded when it was deferred.
+    active->record_issue_charge(WaitCounterType::TENSORCNT);
     active->pc += inst_size;
     return IssueOutcome::Issued;
+  }
+  // Only a memory op reaches a memory pipeline, which records what it
+  // charges. Any other instruction that counts, such as s_sendmsg_rtn_b32 or
+  // ds_bpermute_b32, completes as it executes; record what it counts in
+  // hardware, as a clocked driver reserved it. On RDNA4 a single-wave
+  // workgroup has no barrier to signal, and s_barrier_signal_isfirst is a
+  // no-op that counts nothing.
+  const bool signal_no_op = config_.arch == rocjitsu::IsaFamily::Rdna4 &&
+                            inst->amdgpu_operation() == Operation::S_BARRIER_SIGNAL_ISFIRST &&
+                            !active->cu().in_multiwave_workgroup();
+  if (active->recording_issue() && !inst->is_memory_op() && inst->is_memory_wait_producer() &&
+      !signal_no_op) {
+    const MemoryPipeline::WaitCounterTokens counters =
+        InstructionTiming::issue_counters(*inst, config_.arch);
+    for (uint8_t i = 0; i < counters.size; ++i) {
+      active->record_issue_charge(counters.types[i]);
+    }
   }
 
   // Ordinary non-memory instructions have no memory probe or fault to
@@ -4752,6 +4778,36 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
 
 bool ComputeUnitCore::step() { return step_impl<false>(); }
 
+MemoryPipeline::WaitCounterTokens ComputeUnitCore::issue_charges(uint32_t slot) const {
+  MemoryPipeline::WaitCounterTokens tokens;
+  if (slot >= wfs_.size() || !wfs_[slot]) {
+    return tokens;
+  }
+  // The record holds no more than the tokens do; see MemoryPipeline.
+  const std::span<const WaitCounterType> charges = wfs_[slot]->issue_charges();
+  std::ranges::copy(charges, tokens.types.begin());
+  tokens.size = static_cast<uint8_t>(charges.size());
+  return tokens;
+}
+
+ComputeUnitCore::IssuedInstruction ComputeUnitCore::issued_instruction(uint32_t slot) const {
+  if (slot >= wfs_.size() || !wfs_[slot]) {
+    return {};
+  }
+  return {.pc = wfs_[slot]->issued_pc(), .encoding = wfs_[slot]->issued_encoding()};
+}
+
+uint32_t ComputeUnitCore::instruction_fetch_bytes(rocjitsu::IsaFamily arch, uint32_t first_word) {
+  // GFX10 MIMG has a two-bit NSA count at bits 2:1. Only NSA=3 needs a fifth
+  // word; shorter instructions must not fetch beyond the normal window.
+  constexpr uint32_t kMimgEncodingAndNsaMask = 0xfc000006u;
+  constexpr uint32_t kMimgWithThreeNsaWords = 0xf0000006u;
+  const bool fifth_word =
+      (arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2) &&
+      (first_word & kMimgEncodingAndNsaMask) == kMimgWithThreeNsaWords;
+  return InstructionCache::kFetchBytes + (fifth_word ? sizeof(uint32_t) : 0);
+}
+
 uint64_t ComputeUnitCore::run_issue_cycle(uint64_t selected_slots) {
   assert(wfs_.size() <= 64 && "issue-cycle slot masks cover at most 64 wave slots");
   // The ownership a driver can lose without noticing: CommandProcessor's
@@ -4762,10 +4818,22 @@ uint64_t ComputeUnitCore::run_issue_cycle(uint64_t selected_slots) {
   assert(!dispatch_worker_owned_ &&
          "a clocked driver needs a single CP dispatch thread, or the pool runs this CU");
   const InstructionFetchScope fetch_scope(*this);
+  // Only the selected waves record what they issue, and only for this cycle,
+  // so functional execution copies nothing into the record.
+  const auto for_each_selected_wave = [&](auto &&apply) {
+    for (uint64_t pending = selected_slots; pending != 0; pending &= pending - 1) {
+      const auto slot = static_cast<size_t>(std::countr_zero(pending));
+      if (slot < wfs_.size() && wfs_[slot]) {
+        apply(*wfs_[slot]);
+      }
+    }
+  };
+  for_each_selected_wave([](Wavefront &wf) { wf.begin_issue_record(); });
   // The clocked driver times each instruction itself, so it takes the
   // ordinary issue path rather than the batched asynchronous MMA window.
   uint64_t issued = 0;
   (void)step_impl<false>(nullptr, 0, false, selected_slots, &issued);
+  for_each_selected_wave([](Wavefront &wf) { wf.end_issue_record(); });
   return issued;
 }
 
