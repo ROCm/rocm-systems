@@ -691,6 +691,10 @@ TEST(ValuFpGfx950, F64FmaDiv2FlushKeepsSign) {
       {kNegOne, kF64MinNormal, kNegMaxSubnormal, kNegZero, true},
       {kNegOne, kNegMaxSubnormal, kF64MinNormal, 0, true},
       {kNegZero, kF64One, kNegZero, 0, false},
+      // Either side of the -0 range: -1.0 * 2^-1023 + 0 is already subnormal (input denormals
+      // kept) and returns +0; -1.0 * 2^-1021 + 0 halves exactly to the smallest normal.
+      {kNegOne, 0x0008000000000000ULL, 0, 0, true},
+      {kNegOne, 0x0020000000000000ULL, 0, 0x8010000000000000ULL, false},
   };
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (bool wave64 : {false, true}) {
