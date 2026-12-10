@@ -754,3 +754,5 @@ amdcuid_status_t amdcuid_generate_hash_key(uint8_t key[32]) {
   cuid_hmac hmac;
   return hmac.generate_key(key);
 }
+
+// CI scope probe: exercises TheRock build-stage derivation. Revert before merge.
