@@ -1169,9 +1169,132 @@ uint64_t InstructionComputeUnitView::trap_message_address(uint32_t message) cons
   return config->tba | (uint64_t{config->enabled()} << 63);
 }
 
+uint32_t ComputeUnitCore::allocate_lds(uint32_t size_bytes, std::optional<uint64_t> workgroup) {
+  if (size_bytes == 0) {
+    return reserved_lds_bytes();
+  }
+  std::lock_guard lock(wave_state_mutex_);
+  const uint64_t aligned = lds_allocation_bytes(arch(), size_bytes);
+  const uint32_t base = lds_alloc_.reserve(aligned, lds_.size_bytes(), workgroup);
+  // Reusing a region preserves its physical contents.
+  lds_.materialize_range(base, aligned);
+  return base;
+}
+
+bool ComputeUnitCore::can_reserve_lds(uint32_t size_bytes, uint32_t count) const {
+  if (size_bytes == 0) {
+    return true;
+  }
+  std::lock_guard lock(wave_state_mutex_);
+  return lds_alloc_.fits(lds_allocation_bytes(arch(), size_bytes), lds_.size_bytes(), count);
+}
+
+uint32_t ComputeUnitCore::reserved_lds_bytes() const {
+  std::lock_guard lock(wave_state_mutex_);
+  return lds_alloc_.high_water_mark();
+}
+
+bool ComputeUnitCore::restore_lds_cursor(uint32_t saved) {
+  const uint64_t capacity = lds_.size_bytes();
+  if (saved > capacity || saved % 256 != 0) {
+    return false;
+  }
+  // Historical windows can use 256-byte placement on any CU. Reserve the
+  // prefix up to the next native boundary, or the end of the backing store.
+  lds_alloc_.restore({});
+  lds_alloc_.reserve(std::min(capacity, lds_allocation_bytes(arch(), saved)), capacity,
+                     std::nullopt);
+  return true;
+}
+
+bool ComputeUnitCore::valid_lds_regions(std::span<const LdsAllocator::Region> regions) const {
+  const uint32_t granule = lds_allocation_granule(arch());
+  uint32_t end = 0;
+  std::unordered_set<uint64_t> owners;
+  for (const auto &region : regions) {
+    if (region.size == 0 || region.base < end || region.base % granule != 0 ||
+        uint64_t{region.base} + region.size > lds_.size_bytes() ||
+        (region.size % granule != 0 && (region.workgroup || region.end() != lds_.size_bytes()))) {
+      return false;
+    }
+    end = region.end();
+    if (region.workgroup &&
+        (!owners.insert(*region.workgroup).second || !active_wgs_.contains(*region.workgroup))) {
+      return false;
+    }
+  }
+  if (end != reserved_lds_bytes()) {
+    return false;
+  }
+  // A later retirement may recycle an owned region immediately. No other
+  // workgroup or anonymous wave may still be using any part of it.
+  for (const auto &wave : wfs_) {
+    if (!wave || wave->is_halted()) {
+      continue;
+    }
+    const auto key = wg_key(wave->dispatch_id(), wave->wg_id());
+    if (wave->lds_size() == 0 && !owners.contains(key)) {
+      continue;
+    }
+    const auto position =
+        std::ranges::upper_bound(regions, wave->lds_base(), {}, &LdsAllocator::Region::base);
+    if (position == regions.begin()) {
+      return false;
+    }
+    const auto &region = *(position - 1);
+    if (region.workgroup) {
+      if (*region.workgroup != key || region.base != wave->lds_base() ||
+          region.size != lds_allocation_bytes(arch(), wave->lds_size())) {
+        return false;
+      }
+    } else if (owners.contains(key) ||
+               uint64_t{wave->lds_base()} + wave->lds_size() > region.end()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool ComputeUnitCore::restore_lds_regions(std::span<const LdsAllocator::Region> regions) {
+  if (!valid_lds_regions(regions)) {
+    return false;
+  }
+  lds_alloc_.restore(regions);
+  return true;
+}
+
+void ComputeUnitCore::release_lds(uint64_t workgroup) {
+  std::lock_guard lock(wave_state_mutex_);
+  if (!pinned_lds_workgroups_.contains(workgroup)) {
+    lds_alloc_.release(workgroup);
+  }
+}
+
+void ComputeUnitCore::pin_lds_until_cluster_retired(uint64_t workgroup) {
+  std::lock_guard lock(wave_state_mutex_);
+  pinned_lds_workgroups_.insert(workgroup);
+}
+
+void ComputeUnitCore::unpin_lds_for_cluster(uint64_t workgroup) {
+  std::lock_guard lock(wave_state_mutex_);
+  if (pinned_lds_workgroups_.erase(workgroup) && !active_wgs_.contains(workgroup)) {
+    lds_alloc_.release(workgroup);
+  }
+}
+
+bool ComputeUnitCore::lds_allocation_pinned() const {
+  std::lock_guard lock(wave_state_mutex_);
+  return !pinned_lds_workgroups_.empty();
+}
+
 void ComputeUnitCore::maybe_reset_lds_alloc() {
-  if (!has_active_wfs() && !lds_allocation_pinned()) {
-    reset_lds_alloc();
+  if (has_active_wfs()) {
+    return;
+  }
+  std::lock_guard lock(wave_state_mutex_);
+  if (!has_active_wfs() && pinned_lds_workgroups_.empty()) {
+    // An owned reservation may already exist before its first wave launches.
+    lds_alloc_.release(std::nullopt);
   }
 }
 
@@ -1601,6 +1724,7 @@ void ComputeUnitCore::release_wf(uint32_t dispatch_id, uint32_t wg_id,
   if (it != active_wgs_.end() && --it->second == 0) {
     active_wgs_.erase(it);
     barrier_wgs_.erase(key);
+    release_lds(key);
     // Queued rather than sent: notify_wg_complete() takes the CP's
     // hw_queue_mutex_, and this runs under the wave-state lock, which the CP
     // takes in the other order when it dispatches. WaveStateGuard delivers it
@@ -1609,8 +1733,6 @@ void ComputeUnitCore::release_wf(uint32_t dispatch_id, uint32_t wg_id,
       pending_wg_completions_.emplace_back(dispatch_id, wg_id);
     }
   }
-  // The whole workgroup's per-WG LDS region can be reclaimed once the CU has fully
-  // drained and no cluster peer can still multicast into it.
   maybe_reset_lds_alloc();
 }
 
@@ -1620,8 +1742,7 @@ void ComputeUnitCore::abort_workgroup(uint32_t dispatch_id, uint32_t wg_id) {
   // in the same clustered dispatch failed to fully dispatch. Unlike release_wf(),
   // this fires cancellation hooks but no CP completion notify. Free any
   // resident (not-yet-halted) waves belonging to this WG, drop the refcount entry,
-  // and reclaim LDS if the CU is now idle and unpinned. The caller unpins the cluster
-  // LDS separately (the pin is CP-side bookkeeping).
+  // and release the window once the caller removes any cluster pin.
   for (const auto &wavefront : wfs_) {
     if (wavefront && !wavefront->is_halted() && wavefront->dispatch_id() == dispatch_id &&
         wavefront->wg_id() == wg_id) {
@@ -1630,6 +1751,7 @@ void ComputeUnitCore::abort_workgroup(uint32_t dispatch_id, uint32_t wg_id) {
     }
   }
   active_wgs_.erase(wg_key(dispatch_id, wg_id));
+  release_lds(wg_key(dispatch_id, wg_id));
   barrier_wgs_.erase(wg_key(dispatch_id, wg_id));
   maybe_reset_lds_alloc();
 }
@@ -1666,6 +1788,10 @@ void ComputeUnitCore::abort_dispatch(uint32_t dispatch_id) {
     }
   }
 
+  lds_alloc_.release_if([&](const LdsAllocator::Region &region) {
+    return region.workgroup && wg_key_dispatch_id(*region.workgroup) == dispatch_id &&
+           !pinned_lds_workgroups_.contains(*region.workgroup);
+  });
   std::erase_if(active_wgs_, [dispatch_id](const auto &entry) {
     return wg_key_dispatch_id(entry.first) == dispatch_id;
   });
@@ -1723,15 +1849,7 @@ bool ComputeUnitCore::can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes,
     return false;
   }
 
-  if (lds_bytes > 0) {
-    const uint64_t aligned = lds_allocation_bytes(arch(), lds_bytes);
-    uint32_t lds_capacity_bytes = config_.lds_size_kb * 1024u;
-    if (next_lds_alloc_ + aligned > lds_capacity_bytes) {
-      return false;
-    }
-  }
-
-  return true;
+  return can_reserve_lds(lds_bytes);
 }
 
 void ComputeUnitCore::retry_paused_queue_memory(uint32_t process_id, uint32_t queue_id,

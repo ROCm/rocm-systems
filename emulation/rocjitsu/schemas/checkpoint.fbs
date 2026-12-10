@@ -81,6 +81,14 @@ struct LdsWindow {
   size: uint32;
 }
 
+/// Physical allocation including target padding. An absent owner keeps the
+/// region reserved until the CU drains, as in a cursor-only checkpoint.
+table LdsRegion {
+  base: uint32;
+  size: uint32;
+  workgroup: uint64 = null;
+}
+
 /// Serialized state of a single wavefront.
 // LaunchDefaults identifies a standalone writer that did not model frontend grants.
 enum GraphicsWait: ubyte { None, Export, Parameters, LaunchDefaults }
@@ -216,6 +224,8 @@ table ComputeUnitState {
   model_realtime: uint64 = null;
   // Shader performance counters. Older GFX10 checkpoints use gfx10_scheduling.
   shader_perf_levels: [uint32];
+  // In address order. Omission reserves the entire prefix up to the cursor.
+  lds_regions: [LdsRegion];
 }
 
 /// Serialized state of a command processor.

@@ -408,6 +408,10 @@ public:
     return true;
   }
 
+  /// Direct CU or SPI dispatches can have IDs ahead of the saved cursor.
+  /// Reserve them on the XCD that would mint them, including after wrap.
+  void reserve_restored_dispatch_id(uint32_t id) { restored_dispatch_ids_.insert(id); }
+
   /// @brief Number of entries (@p queue_id, @p process_id) accepted on this CP.
   ///
   /// @details Test-only. Acceptance is recorded at the queue's single ordered push
@@ -856,6 +860,10 @@ private:
   /// of this XCD's own class keeps them disjoint for every count. It is ~2^29
   /// dispatches per XCD away in any case.
   uint32_t allocate_dispatch_id() {
+    while (restored_dispatch_ids_.contains(next_dispatch_id_)) {
+      next_dispatch_id_ =
+          step_dispatch_id(next_dispatch_id_, dispatch_id_base_, dispatch_id_stride_);
+    }
     const uint32_t id = next_dispatch_id_;
     next_dispatch_id_ = step_dispatch_id(next_dispatch_id_, dispatch_id_base_, dispatch_id_stride_);
     return id;
@@ -1021,6 +1029,9 @@ private:
   uint32_t workgroup_id_offset_ = 0;
   bool packed_tid_ = false;
   uint32_t next_dispatch_id_ = 1;
+  // Bounded by the resident waves at restore. Rebuilt from live waves at
+  // the next restore so no cross-XCD retirement bookkeeping is required.
+  std::unordered_set<uint32_t> restored_dispatch_ids_;
   // Step between successive dispatch ids from this CP. Set to the XCD count when
   // the SoC wires the topology so no two XCDs ever mint the same id.
   uint32_t dispatch_id_stride_ = 1;
