@@ -22,7 +22,6 @@
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "scoped_fp_environment.h"
 #include "util/host_target.h"
 
 #include <array>

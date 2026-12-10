@@ -3171,34 +3171,31 @@ TEST(ExecutionPluginTest, F64SourceReadObservationReportsBothHalves) {
 }
 
 TEST(ExecutionPluginTest, Vop3FmacReadObservationReportsAccumulator) {
-  {
-    rocjitsu::ScopedDefaultFpEnvironment floating_environment;
-    PluginFixture f;
-    ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
-    auto *plugin = f.attach_ordering_plugin();
-    auto *cu = f.cu();
-    auto *wf = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
-    ASSERT_NE(wf, nullptr);
-    wf->set_exec(kPartialExecMask);
-    wf->set_mode_raw(0xf0u);
+  PluginFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
+  auto *plugin = f.attach_ordering_plugin();
+  auto *cu = f.cu();
+  auto *wf = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(kPartialExecMask);
+  wf->set_mode_raw(0xf0u);
 
-    const uint32_t vb = wf->vgpr_alloc().base;
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      cu->write_vgpr(vb + 0, lane, 0x3f80'0000u);
-      cu->write_vgpr(vb + 1, lane, 0x4000'0000u);
-      cu->write_vgpr(vb + 4, lane, 0x0000'0000u);
-    }
-
-    auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
-    uint32_t words[4] = {0u, 0u, 0u, 0u};
-    vop3_encode(/*opcode=*/315, /*vdst=*/4, /*src0=*/256, /*src1=*/257, words);
-    Instruction *inst = decode_valid(*decoder, words);
-    ASSERT_NE(inst, nullptr);
-    EXPECT_TRUE(cu->execute_instruction(inst, *wf).succeeded());
-    delete inst;
-
-    expect_vgpr_read_set(vgpr_read_events(*plugin), vb, {0, 1, 4}, kPartialExecMask);
+  const uint32_t vb = wf->vgpr_alloc().base;
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vb + 0, lane, 0x3f80'0000u);
+    cu->write_vgpr(vb + 1, lane, 0x4000'0000u);
+    cu->write_vgpr(vb + 4, lane, 0x0000'0000u);
   }
+
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
+  uint32_t words[4] = {0u, 0u, 0u, 0u};
+  vop3_encode(/*opcode=*/315, /*vdst=*/4, /*src0=*/256, /*src1=*/257, words);
+  Instruction *inst = decode_valid(*decoder, words);
+  ASSERT_NE(inst, nullptr);
+  EXPECT_TRUE(cu->execute_instruction(inst, *wf).succeeded());
+  delete inst;
+
+  expect_vgpr_read_set(vgpr_read_events(*plugin), vb, {0, 1, 4}, kPartialExecMask);
 }
 
 TEST(ExecutionPluginTest, MfmaReadObservationUsesLaneMasks) {
