@@ -611,12 +611,14 @@ require their own qualification. Exact
 conditions are defined by [compiler qualification](../lib/rocjitsu/src/rocjitsu/code/patch/consan/lds_race.cpp)
 and [runtime admission](../lib/rocjitsu/src/rocjitsu/hooks/consan/hsa_plugin.cpp).
 
-The device-publication profile supports gfx1250 wave32 and gfx1201 wave32 and
-wave64. It admits one returning `global_atomic_add_u32` of one at device scope
-in the entry block, within the original release, return-ready wait and
-acquire invalidate sequence. The gfx1250 release uses device writeback and
-an LDS drain. The gfx1201 release uses a store wait and a combined load/LDS
-drain. A single workgroup of two full waves runs in one dispatch. Preparation
+The device-publication profile supports gfx942 and gfx950 wave64, gfx1201
+wave32 and wave64, and gfx1250 wave32. It admits one returning global U32 add
+of one at device scope in the entry block, within the original release,
+return-ready wait and acquire invalidate sequence. The gfx1250 release uses
+device writeback and an LDS drain. The gfx1201 release uses a store wait and
+a combined load/LDS drain. The gfx942 and gfx950 release uses device writeback
+and a combined VM/LDS drain. A single workgroup of two full waves runs in one
+dispatch. Preparation
 requires the metadata's maximum workgroup size to permit that group, with the
 required shape either absent or `[64, 1, 1]` on wave32 and `[128, 1, 1]` on
 wave64. This profile records native LDS accesses. Each wave must execute the
@@ -653,10 +655,17 @@ WMMA as proof of spacing for an overlapping move. On gfx1250, preparation
 allows capture with an unproven addend and replay leaves the dependent pair
 unresolved.
 
+On gfx942 and gfx950, preparation rejects an earlier load or atomic that can
+overwrite the scalar base, vector offset or addend.
+
 An acquire-only gfx1250 control replaces the three-dword device writeback
 and one-dword LDS drain with four NOPs. Its load, store and XNACK waits remain
 in place. On gfx1201 the acquire-only control replaces the combined load/LDS
 drain with a NOP.
+On gfx942 and gfx950 the returning `global_atomic_add ... sc0` overwrites its zero vector offset.
+The probe takes the token address from the unchanged scalar base after `s_waitcnt vmcnt(0)`.
+The acquire-only control removes both `buffer_wbl2 sc1` and the combined VM/LDS
+wait. It retains the return-ready wait and `buffer_inv sc1`.
 With complete evidence the overlapping pair remains a confirmed conflict
 when no earlier guest wait could have drained the LDS write. An earlier
 standalone or combined DS wait can participate in a workgroup release with
