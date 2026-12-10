@@ -352,7 +352,12 @@ Each output file contains JSON objects with the following structure. A non-zero
 output because RCCL reported their channel count as the profiler descriptor's cap, which only means
 "that many or more", so the Inspector cannot tell when they completed. It needs a communicator
 running collectives on 255 channels or more; see the `nChannels` section of the
-[profiler plugin documentation](../README.md).
+[profiler plugin documentation](../README.md). The count is reported whenever it changes, in a
+`dump_stats` record of its own if the communicator has nothing else to report in that dump, and the
+teardown dump carries any last change. It rides in this JSON output only: the Prometheus and
+OpenTelemetry paths of `NCCL_INSPECTOR_PROM_DUMP` and `NCCL_INSPECTOR_OTEL_EXPORT` replace the JSON
+dump rather than adding to it, and they export no equivalent, so a run using either sees the count
+only in the teardown log notice, which needs `NCCL_DEBUG=ATTN` or above.
 
 ```json
 {
