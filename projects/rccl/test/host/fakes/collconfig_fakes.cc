@@ -47,7 +47,7 @@ bool ncclCollConfigNeedAggIsolate(const ncclCollConfig_t* config) {
   return false;
 }
 
-// Mirrors src/config/collconfig.cc: pure arithmetic, reproduced for the same reason as the predicate above.
+// Reproduces ncclCollConfigResolveCTAPolicy as pure arithmetic, the same way ncclCollConfigNeedAggIsolate is.
 int ncclCollConfigResolveCTAPolicy(int configVal, int commVal, bool envOverridden) {
   if (envOverridden || configVal == NCCL_CONFIG_UNDEF_INT) return commVal;
   if ((configVal & NCCL_CTA_POLICY_ZERO) && (configVal & NCCL_CTA_POLICY_EFFICIENCY)) {

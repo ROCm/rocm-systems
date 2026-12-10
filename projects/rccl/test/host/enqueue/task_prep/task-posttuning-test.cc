@@ -835,8 +835,8 @@ TEST_F(TaskPostTuningMicrotest, FillCollTaskFromRaw_UnsetPerCallCtaPolicy_Inheri
   EXPECT_FALSE(fill.task()->aggIsolate);
 }
 
-// A plain call hands the planner a zero-filled config (size 0, CTAPolicy 0). That is "no config", not a request
-// for DEFAULT, so it inherits the comm policy instead of differing from it (ROCM-35468).
+// A plain call hands fillCollTaskFromRaw a zero-filled config (size 0, CTAPolicy 0). That is no config, not a
+// request for DEFAULT, so the task inherits the comm policy instead of differing from it.
 TEST_F(TaskPostTuningMicrotest, FillCollTaskFromRaw_PlainCallWithNoConfig_InheritsTheCommPolicyAndDoesNotIsolate) {
   TaskPostTuning_CollFill fill;
   fill.comm()->config.CTAPolicy = NCCL_CTA_POLICY_EFFICIENCY;

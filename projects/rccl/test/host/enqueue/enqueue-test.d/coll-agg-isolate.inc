@@ -4,32 +4,22 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// Aggregation isolation of a collective task: the aggIsolate and CTAPolicy that collTaskAppend writes.
-// Included into enqueue-test.cc's translation unit; see README.md.
-
-// ===========================================================================
-// ROCM-35468: calls that should aggregate in an ncclGroup are isolated, so each launches its own kernel.
+// The aggIsolate and CTAPolicy that collTaskAppend writes onto a collective task.
 //
-// Whether N grouped collectives share one kernel is decided when each is appended: scheduleCollTasksToPlan
-// does not merge a task whose aggIsolate is set. aggIsolate is therefore the cheapest leading indicator of
-// the reported "N kernels instead of 1", and these tests read it straight off the task. No GPU, no group,
-// no scheduling, and no profiler are involved.
+// scheduleCollTasksToPlan does not merge a task whose aggIsolate is set, so that flag decides whether
+// grouped collectives share a kernel. These tests read it off the queued task. They do not run a group,
+// the scheduler, or a profiler.
 //
-// What is expected, from nccl.h.in and the rearch path (task_prep/task_posttuning.cc:77-79):
-//   * a plain call, and a Config call whose CTAPolicy is unset (config == NULL, an untouched
-//     NCCL_COLLCONFIG_INITIALIZER, a profiler-tag-only config), behave identically: they aggregate
-//     whatever the communicator's CTAPolicy is;
-//   * only a per-call value that RESOLVES to something other than the comm policy isolates, as do the
-//     resource caps (minCTAs/maxCTAs/nvlsCTAs) and an algorithm selection.
+// A plain call, and a Config call whose CTAPolicy is unset (a NULL config, an untouched
+// NCCL_COLLCONFIG_INITIALIZER, or only userProfilerTag), aggregate under whatever CTAPolicy the
+// communicator has. Only a per-call value that resolves to something other than the comm policy isolates,
+// as do minCTAs, maxCTAs, nvlsCTAs, and an algorithm selection. fillCollTaskFromRaw applies the same rule.
 //
-// The pitfall: info->collConfig.CTAPolicy is the RAW per-call value. It is INT_MIN when unset (never equal to a
-// valid policy) and 0 for a plain call (a zero-filled config, which differs from a comm policy of 1 or 2).
-// collTaskAppend must resolve it (env > per-call > comm) before comparing it with the comm policy, and must
-// store the resolved value in t->CTAPolicy for the tuning stages.
+// info->collConfig.CTAPolicy is the raw per-call value: unset when the caller did not choose one, and 0 for
+// a plain call. collTaskAppend resolves it (env, then per-call, then comm) before comparing it with the comm
+// policy, and stores the resolved value on the task for the tuning stages.
 //
-// The tests marked "control" would pass even without the resolution; they show that real isolation requests
-// still isolate.
-// ===========================================================================
+// Tests marked "control" pass without that resolution. They show that a real isolation request still isolates.
 
 namespace {
 
@@ -39,8 +29,8 @@ struct AggResult {
   int CTAPolicy;
 };
 
-// What ncclParseCollConfig (config/collconfig.cc:48, faked in this binary) hands collTaskAppend:
-// a NULL config becomes the initializer with size 0 ("no user config"); a user config keeps its own fields.
+// What ncclParseCollConfig hands collTaskAppend. This binary fakes that function, so this helper reproduces
+// its result: a NULL config becomes the initializer with size 0 (no user config); a user config keeps its fields.
 ncclCollConfig_t ParsedCollConfig(const ncclCollConfig_t* user) {
   ncclCollConfig_t parsed = NCCL_COLLCONFIG_INITIALIZER;
   if (user == nullptr) {
@@ -52,13 +42,13 @@ ncclCollConfig_t ParsedCollConfig(const ncclCollConfig_t* user) {
   return parsed;
 }
 
-// Append one AllReduce on a communicator whose CTAPolicy is commPolicy, and return what it queued.
-// The plain API leaves info.collConfig zero-filled (aggregate-initialised ncclInfo); the Config API fills it
-// with ParsedCollConfig. `config` is that raw value (nullptr and the plain API are NOT the same here).
+// Append one AllReduce on a communicator whose CTAPolicy is commPolicy, and return what collTaskAppend queued.
+// A plain call leaves info.collConfig zero-filled. A Config call fills it through ParsedCollConfig. A null
+// config argument here is the plain call, which is not the same as a NULL config passed to the Config API.
 AggResult AppendAllReduce(int commPolicy, const ncclCollConfig_t* config /* nullptr: leave zero-filled */) {
   CollTaskComm cc;
   cc.get()->config.CTAPolicy = commPolicy;
-  // Built here, not with task-append.inc's MakeCollInfo: a test file must not use another file's helper.
+  // Built here rather than by reusing MakeCollInfo: each test file keeps its own helpers.
   ncclInfo info{};
   info.comm = cc.get();
   info.coll = ncclFuncAllReduce;
@@ -83,7 +73,7 @@ constexpr int kCommPolicies[] = {NCCL_CTA_POLICY_DEFAULT, NCCL_CTA_POLICY_EFFICI
 
 }  // namespace
 
-// ---- Baseline and the plain-API half of the report ------------------------
+// ---- Plain API -------------------------------------------------------------
 
 TEST_F(EnqueueMicrotest, CollAggIsolate_PlainCallOnDefaultCommPolicy_Aggregates) {
   // Control: the case that never needed the resolution.
@@ -92,8 +82,8 @@ TEST_F(EnqueueMicrotest, CollAggIsolate_PlainCallOnDefaultCommPolicy_Aggregates)
 }
 
 TEST_F(EnqueueMicrotest, CollAggIsolate_PlainCallOnNonDefaultCommPolicy_AggregatesAndKeepsThePolicy) {
-  // NCCL_CTA_POLICY=1/2 folds into comm->config.CTAPolicy at init. The plain call's zero-filled config is
-  // "no config", so it inherits that policy instead of reading as an explicit DEFAULT that differs from it.
+  // A comm policy set through NCCL_CTA_POLICY is stored on the communicator at init. A plain call's
+  // zero-filled config is no config, so it inherits that policy instead of reading as an explicit DEFAULT.
   for (int commPolicy : kCommPolicies) {
     SCOPED_TRACE(::testing::Message() << "comm CTAPolicy=" << commPolicy);
     AggResult r = AppendAllReduce(commPolicy, nullptr);
@@ -105,7 +95,7 @@ TEST_F(EnqueueMicrotest, CollAggIsolate_PlainCallOnNonDefaultCommPolicy_Aggregat
 // ---- Config API with CTAPolicy unset --------------------------------------
 
 TEST_F(EnqueueMicrotest, CollAggIsolate_ConfigNull_AggregatesLikePlain) {
-  // "config == NULL is equivalent to the plain API" (nccl.h.in).
+  // A NULL config aggregates the same way as the plain API.
   for (int commPolicy : kCommPolicies) {
     SCOPED_TRACE(::testing::Message() << "comm CTAPolicy=" << commPolicy);
     ncclCollConfig_t cfg = ParsedCollConfig(nullptr);
@@ -126,7 +116,7 @@ TEST_F(EnqueueMicrotest, CollAggIsolate_ConfigNothingSet_AggregatesLikePlain) {
 }
 
 TEST_F(EnqueueMicrotest, CollAggIsolate_ConfigProfilerTagOnly_AggregatesLikePlain) {
-  // userProfilerTag "does not affect execution" (nccl.h.in).
+  // userProfilerTag does not change scheduling.
   for (int commPolicy : kCommPolicies) {
     SCOPED_TRACE(::testing::Message() << "comm CTAPolicy=" << commPolicy);
     ncclCollConfig_t init = NCCL_COLLCONFIG_INITIALIZER;
@@ -138,8 +128,7 @@ TEST_F(EnqueueMicrotest, CollAggIsolate_ConfigProfilerTagOnly_AggregatesLikePlai
 }
 
 TEST_F(EnqueueMicrotest, CollAggIsolate_ConfigWithCTAPolicyUnset_TaskCarriesTheCommPolicy) {
-  // "UNDEF == inherit comm-level CTAPolicy" (nccl.h.in), so the task carries the comm policy rather than the
-  // raw UNDEF sentinel.
+  // An unset CTAPolicy inherits the comm policy, so the task carries that policy rather than the raw unset value.
   for (int commPolicy : kCommPolicies) {
     SCOPED_TRACE(::testing::Message() << "comm CTAPolicy=" << commPolicy);
     ncclCollConfig_t init = NCCL_COLLCONFIG_INITIALIZER;
@@ -152,7 +141,7 @@ TEST_F(EnqueueMicrotest, CollAggIsolate_ConfigWithCTAPolicyUnset_TaskCarriesTheC
 // ---- Controls: explicit requests behave as designed -----------------------
 
 TEST_F(EnqueueMicrotest, CollAggIsolate_ConfigCTAPolicyExplicitlyDefaultOnDefaultComm_Aggregates) {
-  // Control, and the reporter's workaround: an explicit DEFAULT equals the comm policy.
+  // Control: an explicit DEFAULT that matches the comm policy aggregates.
   ncclCollConfig_t init = NCCL_COLLCONFIG_INITIALIZER;
   init.CTAPolicy = NCCL_CTA_POLICY_DEFAULT;
   ncclCollConfig_t cfg = ParsedCollConfig(&init);

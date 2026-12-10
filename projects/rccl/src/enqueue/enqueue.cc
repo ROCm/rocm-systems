@@ -4441,7 +4441,7 @@ static ncclResult_t collTaskAppend(struct ncclComm* comm, struct ncclInfo* info,
 
   // Resolve the per-call CTAPolicy (env > per-call > comm) once. info->collConfig holds the raw value: UNDEF
   // when unset, 0 for a plain call. Comparing the raw value with the comm policy would isolate every call
-  // that did not ask for anything (ROCM-35468).
+  // that did not ask for anything.
   const int resolvedCTAPolicy = ncclCollConfigResolveCTAPolicy(
     ncclCollConfigPerCallCTAPolicy(&info->collConfig), comm->config.CTAPolicy,
     ncclGetEnvCtaPolicy() != NCCL_CONFIG_UNDEF_INT);
