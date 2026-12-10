@@ -23751,15 +23751,17 @@ TEST(ArithBridgeTest, Bf16SdwaOutput) {
 
   // MI350X Wave 4B captures (w4b_kuhar_sdwa_dpp_legacy.bin, 81,920 lanes across all 10 MODE
   // presets including 0x000 and 0x0ff) establish that v_cvt_f32_bf16_sdwa ignores OMOD across all
-  // guest MODEs while honoring FP32 input/output denormal flushing, sNaN quieting, and DX10-gated
-  // CLAMP with zero TRAPSTS across all semantics including BitExactStrict and
-  // BitExactStrictWithFpStatus.
+  // guest MODEs while honoring FP32 output denormal flushing, sNaN quieting, and DX10-gated CLAMP
+  // with zero TRAPSTS across all semantics including BitExactStrict and
+  // BitExactStrictWithFpStatus. The FP32 input-denormal control has no effect: the mi355x
+  // FP-status captures widen 0x0001 to 0x00010000 at MODE 0x2a0 (flush input, keep output) and
+  // flush it to zero at 0x250 (keep input, flush output).
   const uint32_t inputs[] = {0x007fU, 0x807fU, 0x7f81U, 0xff81U,
                              0x8000U, 0x0080U, 0x7f7fU, 0xff7fU};
   for (auto semantics :
        {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
         ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
-    for (uint32_t mode : {0U, 3U, 0xf0U, 0x100U, 0x200U, 0x300U, 0x3f0U}) {
+    for (uint32_t mode : {0U, 3U, 0xf0U, 0x100U, 0x200U, 0x250U, 0x2a0U, 0x300U, 0x3f0U}) {
       for (uint32_t omod : {1U, 3U}) {
         for (bool clamped : {false, true}) {
           for (int aliasing_offset : {0, 2}) {
@@ -23787,9 +23789,6 @@ TEST(ArithBridgeTest, Bf16SdwaOutput) {
             for (int lane = 0; lane < 64; ++lane) {
               const int index = lane % 8;
               uint32_t expected = inputs[index] << 16;
-              if (!(mode & 0x10U) && index <= 1) {
-                expected &= 0x80000000U;
-              }
               if (index == 2 || index == 3) {
                 expected |= 0x00400000U;
               }
