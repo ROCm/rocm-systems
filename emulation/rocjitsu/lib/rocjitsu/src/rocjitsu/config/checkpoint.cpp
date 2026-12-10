@@ -491,6 +491,10 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
         // The format restores flat CU arrays. Dropping a declared WGP
         // would lose its LDS pairing and any execution state it owns.
         for (const auto *cu : se->compute_units()) {
+          if (cu->has_issue_clock()) {
+            return emit_error.emit()
+                   << "Cannot checkpoint a CU with a bound issue clock: " << cu->full_path();
+          }
           if (auto *group = dynamic_cast<const amdgpu::WorkgroupProcessor *>(cu->parent())) {
             return emit_error.emit()
                    << "Cannot checkpoint a topology that declares WGPs: " << group->full_path();

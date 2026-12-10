@@ -49,6 +49,7 @@
 #include "rocjitsu/vm/soc.h"
 #include "util/diagnostic.h"
 
+#include "simdojo/sim/clock_domain.h"
 #include "simdojo/sim/simulation.h"
 
 #include <gmock/gmock.h>
@@ -7810,6 +7811,28 @@ TEST(CheckpointTest, RestoresGfx1151ShaderPerformanceCounters) {
   ASSERT_TRUE(test::restore_valid_checkpoint(checkpoint.path(), restored));
   EXPECT_EQ(restored.soc()->xcd(0)->shader_engine(0)->compute_unit(0)->performance_levels(),
             cu->performance_levels());
+}
+
+TEST(CheckpointTest, RejectsABoundShaderClockBeforeOpeningTheFile) {
+  const auto clock = simdojo::ClockDomain::create("shader", 3'000'000'000, 1);
+  ASSERT_TRUE(clock.succeeded());
+  auto json = functional_quantum_checkpoint_config(1, 1);
+  ASSERT_TRUE(replace_exactly_once(json, R"("functional")", R"("clocked")"));
+  config::LoadedConfig source;
+  ASSERT_TRUE(test::load_valid_config_from_string(json, source));
+  auto *soc = source.soc();
+  auto *cu = soc->xcd(0)->shader_engine(0)->compute_unit(1);
+  ASSERT_TRUE(cu->bind_issue_driver(clock.value(), [] {}).succeeded());
+
+  test::ScopedTempFile file;
+  ASSERT_TRUE(file.initialize("rj_bound_clock_"));
+  ASSERT_TRUE(file.write("untouched"));
+  util::StringDiagnostic diagnostic;
+  EXPECT_TRUE(config::save_checkpoint(file.path(), *soc, 0, source.engine_config,
+                                      source.cpu_dispatch_threads, diagnostic.emitter())
+                  .failed());
+  EXPECT_THAT(diagnostic.message(), testing::HasSubstr("bound issue clock"));
+  EXPECT_EQ(std::filesystem::file_size(file.path()), 9u);
 }
 
 TEST(CheckpointTest, RestoresGfx10IssueDelaysAndShaderCounters) {

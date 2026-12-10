@@ -132,7 +132,7 @@ void SBrevB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void SGetShaderCyclesU64Sop1::execute_impl(amdgpu::Wavefront &wf) {
-  amdgpu::RegisterAccess(wf).write_scalar64(sdst, wf.cu().simulation_tick());
+  amdgpu::RegisterAccess(wf).write_scalar64(sdst, wf.shader_cycles_or_global_time());
 }
 
 void SCtzI32B32Sop1::execute_impl(amdgpu::Wavefront &wf) {

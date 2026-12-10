@@ -38,6 +38,7 @@
 #include "util/diagnostic.h"
 #include "util/result.h"
 
+#include "simdojo/sim/clock_domain.h"
 #include "simdojo/sim/component.h"
 #include "simdojo/sim/exec_mode.h"
 
@@ -659,6 +660,12 @@ public:
   /// @brief Bind a single driver before engine attachment. Registration with
   /// a queue scheduler and changes to its worker pool preserve this binding.
   util::Result bind_issue_driver(std::function<void()> wake,
+                                 util::DiagnosticEmitter emit_error = {});
+
+  /// @brief Bind an issue driver that runs on rising edges of @p clock.
+  /// The CU borrows the domain for its lifetime. The driver must run on
+  /// this CU's partition so shaders can sample the tick of the issuing event.
+  util::Result bind_issue_driver(const simdojo::ClockDomain &clock, std::function<void()> wake,
                                  util::DiagnosticEmitter emit_error = {});
 
   /// @brief Execute up to one functional quantum of step() iterations on this CU.
@@ -1602,11 +1609,18 @@ public:
     return false;
   }
 
-  /// @brief CU steps elapsed, also exposed by the shader cycle register.
+  /// @brief CU issue cycles elapsed, including skipped idle issue cycles.
   uint64_t cycle_count() const { return cycle_counter_; }
 
-  /// Shader-visible model time, continuous across a checkpoint restore even
-  /// though the new simulation engine starts its event queue at tick zero.
+  /// @brief Whether a driver supplied a clock domain for shader time.
+  bool has_issue_clock() const { return issue_clock_ != nullptr; }
+
+  /// @brief Shader cycle register at issue. A bound clock continues to
+  /// advance while the CU is idle. Standalone and functional CUs count steps.
+  uint64_t shader_cycles() const;
+
+  /// @brief Shader-visible simulation ticks, including the restored epoch.
+  /// With an issue clock, sample from the owning partition or while quiescent.
   uint64_t model_realtime_timestamp() const;
 
   /// Restore before dispatching recorded waves so their ready cycles share this epoch.
@@ -2642,6 +2656,7 @@ protected:
   std::unique_ptr<WavefrontScheduler> scheduler_ = std::make_unique<OldestFirstScheduler>();
   uint64_t cycle_counter_ = 0;
   uint64_t model_realtime_origin_ = 0;
+  const simdojo::ClockDomain *issue_clock_ = nullptr;
 
   L2Cache *l2_;
   L1ScalarCache l1_scalar_;
@@ -2982,7 +2997,7 @@ inline void InstructionComputeUnitView::request_functional_yield() {
   raw_cu().request_functional_yield();
 }
 inline uint64_t InstructionComputeUnitView::shader_cycles() const {
-  return raw_cu().cycle_counter_;
+  return raw_cu().shader_cycles();
 }
 
 inline void

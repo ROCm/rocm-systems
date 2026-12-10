@@ -7921,7 +7921,7 @@ class CodeGenerator:
 
         if cls == 'scalar_shader_cycles':
             L.append(
-                f'  amdgpu::RegisterAccess(wf).write_scalar64({dst_ops[0]}, wf.cu().simulation_tick());'
+                f'  amdgpu::RegisterAccess(wf).write_scalar64({dst_ops[0]}, wf.shader_cycles_or_global_time());'
             )
             return '\n'.join(L)
 
