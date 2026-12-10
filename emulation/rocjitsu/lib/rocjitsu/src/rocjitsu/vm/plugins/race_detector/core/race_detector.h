@@ -132,8 +132,8 @@ public:
   /// Returns true once every obligation for the event has been satisfied.
   bool satisfyEventWaitCounter(EventId, amdgpu::WaitCounterType);
   bool appendCounterOnly(EventId id, amdgpu::MemoryCounterObligation issue,
-                         EventRegistry::RoutedChanges *changes) {
-    return events_.appendCounterOnly(id, issue, changes);
+                         EventRegistry::RoutedChanges *changes, bool unusedFlat) {
+    return events_.appendCounterOnly(id, issue, changes, unusedFlat);
   }
 
   /// Retire an event. For LDS-touching events, removes from live lists

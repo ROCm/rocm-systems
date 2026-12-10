@@ -282,9 +282,10 @@ private:
   void queueForBarrier(EventId);
 
   template <typename Pred>
-  void satisfyOldestCounterObligations(int count, amdgpu::WaitCounterType, Pred matches);
+  void satisfyOldestCounterObligations(int count, amdgpu::WaitCounterType,
+                                       CounterConstraint constraint, Pred matches);
   void applyCounterConstraint(amdgpu::WaitCounterType type, int maximumRemaining,
-                              bool includeUnordered);
+                              CounterConstraint constraint);
   void applyWaitCounter(amdgpu::WaitCounterType type, int threshold);
   amdgpu::WaitCounterType architecturalCounter(amdgpu::WaitCounterType type) const;
   int doNotWaitValue(amdgpu::WaitCounterType type) const;

@@ -47,6 +47,17 @@ Without a global override, memory-result diagnostics default to
 This is a core simulator feature and requires no plugin. XCNT replay-source
 diagnostics remain independently disabled by default, as described below.
 
+### Export grants
+
+GFX11 and RDNA4 exports read their enabled VGPR channels and EXEC when the export
+is granted. The checker protects these registers against overwrites until their
+export completes. A second read of an exported VGPR can proceed. Disabled export
+channels and inactive VGPR lanes add no source lock. Changing EXEC can still
+affect a pending DONE or POS0 export issued with an empty mask. Other GFX11/12
+exports skip when EXEC is zero. Typed EXP counters preserve
+the issue order within each target group. RDNA3 ISA §14.3 and RDNA4 ISA §5.7.1
+describe the grant timing and source lifetime.
+
 ## XCNT replay-source diagnostics
 
 On gfx1250, the core also warns when a memory instruction's source register is
@@ -70,10 +81,23 @@ hardware XNACK support. A global `wait_checking` override takes precedence over
 both per-CU keys. Without one, setting `memory_wait_diagnostics=off` leaves an
 explicitly enabled XCNT check active. Use `--wait-checking=off` to disable both.
 
-VMEM coverage is qualified for `MODE.REPLAY_MODE=1` (bit 25), the multi-group mode
-selected by LLVM at kernel entry. VMEM replay sources in single-group mode are
-not checked; scalar replay sources are checked in either mode. This is an explicit
-coverage boundary, not a claim that single-group kernels are replay-safe.
+The simulator checks VMEM replay sources when `MODE.REPLAY_MODE=1` (bit 25).
+LLVM's gfx1250 wait-insertion pass emits a mode write at kernel entry specifically
+to select this multi-group behavior. The ISA describes bit 25 as selecting single
+or multiple VMEM groups. It gives no exemption for overwriting an outstanding
+source in single-group mode. The simulator checks scalar replay sources in both
+modes. Its VMEM diagnostics cover multi-group execution.
+[LLVM mode setup](https://github.com/llvm/llvm-project/blob/254f05a4807997ae410e157f1673c8c26020a88c/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp#L3742-L3752)
+
+CDNA5 ISA §8.5 requires a full XCNT drain before an enabled scalar instruction
+or data prefetch. Bit 24 (`MODE.SCALAR_PREFETCH_EN`) clear makes the instruction
+a NOP. A prefetch adds no KM completion credit. Global/cluster asynchronous LDS
+transfers complete on ASYNCcnt. CDNA5 ISA §10.8 gives them global address
+operands and separate load and store completion ordering. LLVM omits them from
+its VMEM translation group. Their physical replay participation is unqualified.
+The checker protects their address operands and EXEC until the transfer completes
+or XCNT drains. An async transfer supplies no guaranteed younger X credit for
+another VMEM operation. An X wait alone leaves the LDS transfer outstanding. [LLVM async transfer definitions](https://github.com/llvm/llvm-project/blob/254f05a4807997ae410e157f1673c8c26020a88c/llvm/lib/Target/AMDGPU/FLATInstructions.td#L393-L441)
 
 Within the qualified model, X waits retire an ordered VMEM queue prefix. SMEM
 translation is unordered and requires a zero wait. A zero KM wait also releases
@@ -100,51 +124,78 @@ accesses, and private address uses of FLAT_SCRATCH are checked too. Preserved sc
 halves and inactive vector lanes are not treated as consumed inputs. EXEC is consumed
 even when its eagerly computed value disables all vector lanes.
 
-MFMA wait checks use the lanes that the emulator reads from each source register.
-For example, `blgp:4` broadcasts B from lanes 0–15 on a batched FP32 MFMA.
-A pending load into B in lane 8 requires a wait. A load in lane 40 can still be
-outstanding when the MFMA issues.
-
-On gfx908, the emulator splits the wave into 2^CBSZ equal lane ranges and
-broadcasts A from range ABID. AMD's matrix calculator instead groups adjacent
-blocks of the instruction's M lanes. The two mappings differ for batched 4×4
-and 16×16 forms when the group contains more than one block but fewer than the
-instruction's block count. The checker follows the emulator, so a pending A
-load in a lane that only the calculator selects passes without a warning. The
-A grouping still needs verification on MI100 hardware.
-
-For example, `v_mfma_f32_16x16x1f32` with `cbsz:1 abid:0` reads A lanes 0–31
-in the emulator, while the calculator selects lanes 0–15 and 32–47. A pending
-load in lane 40 therefore gets no warning. With `cbsz:2 abid:1`,
-`v_mfma_f32_4x4x1f32` and packed `v_mfma_f32_4x4x4f16` read lanes 16–31 of
-every A register. A pending load in lane 20 warns, while loads in lanes 4, 36
-and 52, which the calculator also selects, do not.
-[AMD matrix calculator, CBSZ and ABID](https://github.com/ROCm/amd_matrix_instruction_calculator/blob/2ef91896bcdc4d26624f952e5c905c787cd9bc9e/README.md#L653-L656)
-
 The shared target model handles CDNA1 through CDNA5 and RDNA1 through RDNA4, including
 RDNA3.5. Each ordered completion class retains the suffix requested by a wait.
 Scalar memory results require a zero wait. A mixed counter can prove an ordered
-result ready only using younger operations in that same completion class. On gfx1250,
-`global_inv` shares the ordinary load completion order, including with EXEC zero. The
+result ready only using younger operations in that same completion class. The
 [counter coverage document](memory-wait-counter-coverage.md) details producer families, multi-counter operations,
 instruction units, and exceptions.
 
+On RDNA1, the runtime checker keeps VM_VSRC scalar-source locks for VMEM and DS
+instructions until a source separator or a wait that proves capture. For an
+issued native LDS instruction, the checker records its position in the LDS
+queue. An LGKMCNT wait that retires this position also releases its scalar
+sources. A partial wait uses only younger positions in that queue. LGKMCNT
+alone leaves VMEM, GDS, generic FLAT and skipped DS source locks intact.
+
+For a GLOBAL load, VMCNT zero releases the scalar inputs if the destination
+is allocated and the simulator confirms a request and a result for every
+active lane. A generic FLAT load meeting the same conditions needs both
+VMCNT and LGKMCNT zero after that load. Separate waits can drain the two
+domains in either order. VSCNT zero releases the inputs of
+an issued GLOBAL store, a raw buffer store with a complete payload, or a
+FLAT store routed entirely through VMEM. A counter position alone does not
+prove that an instruction issued with active lanes.
+
+On GFX11 and GFX12, a true16 VALU source selects one half of a VGPR.
+If a pending D16 memory result occupies only the other half, that source
+can proceed. A partial VALU destination also depends on the half it
+preserves. A pending result in the written half conflicts with the write.
+If an explicit source also reads it, the checker reports the read first.
+SRAM ECC can widen a D16 memory result to the entire register.
+
 Finite counter capacity also proves completion. For example, admitting a 64th
 operation to a six-bit counter forces the oldest of 63 outstanding operations in
-one ordered class to complete. The checker applies capacity constraints before
-reading source operands, including both counter domains for generic FLAT. On
-CDNA1–4 the generic FLAT constraints apply only when EXEC is nonzero.
-Counter-only operations count, but unordered younger operations
+one ordered class to complete. The checker applies capacity constraints before reading source
+operands, including both counter domains for generic FLAT on RDNA1–4 and CDNA5.
+On CDNA1–4 it applies the generic FLAT constraints after resolving the requested
+domains. Counter-only operations count, but unordered younger operations
 cannot establish FIFO completion of an older result. RDNA1 and RDNA2 GDS returns form
 their own ordered LGKM class. Scalar-memory results, GDS results on other
 targets, and legacy CDNA FLAT results require a zero wait.
 
-A gfx1250 buffer load with a mismatched resource TYPE returns no data, but
-retains its ordered LOADcnt position for admission and partial waits. Its
-destination remains unchanged and acquires no new register dependency.
-EXEC-zero vector issues retain the counter positions guaranteed on gfx1250 and
-RDNA. CDNA1–4 also retain ordinary VMEM and LDS positions behind pending
-operations; an empty EXEC mask alone does not remove those positions.
+A modern buffer instruction with a known non-buffer descriptor has no memory
+effect. The ISA does not specify whether such an ignored instruction occupies a
+wait-counter slot. Except for ordinary CDNA5 buffer loads, the runtime checker does not use it
+as a younger completion credit for partial waits or counter capacity. This can
+leave an older result conservatively pending when hardware does count the ignored
+instruction.
+
+On gfx1250, the race detector uses the same rule. Both checkers count an
+ordinary buffer load with a non-buffer descriptor toward LOADcnt even though
+it leaves the destination unchanged. If a GLOBAL load is followed by such a
+buffer load, `s_wait_loadcnt 1` suffices to prove the GLOBAL result ready.
+
+On RDNA3 (gfx110x), the checker models LLVM's `VALUTransUseHazard` workaround.
+A VALU reading a transcendental result needs `s_waitcnt_depctr depctr_va_vdst(0)`
+when at most five VALUs and at most one transcendental intervene. The diagnostic
+requires overlapping lanes and register bytes. A VMEM, native DS or export
+instruction also ends the hazard window. Scalar instructions leave it open.
+RDNA3.5 is outside this workaround.
+
+On CDNA5 (gfx125x), the checker also models LLVM's
+`TransF16ToPartialVGPRWriteHazard` workaround. After an FP16 or BF16
+transcendental writes one half of a VGPR, a VALU write to the opposite
+half needs four intervening VALUs or `s_wait_alu depctr_va_vdst(0)`.
+This applies in normal and expert scheduling modes. The simulator checks
+physical destinations and overlapping lanes. The separate expert-mode
+co-execution rules still apply.
+
+In GFX12 expert scheduling, a plain VALU with EXEC zero may be skipped and does
+not supply a younger VA_VDST completion credit. Scalar or VCC writers, WMMA,
+SWMMAC, and control VALUs that the ISA says must issue still supply their credit.
+On RDNA3/3.5/4 wave64, V_CMPX cannot skip both passes and also supplies a
+credit with EXEC zero. Wave32 V_CMPX has no such guaranteed issue.
 
 Completion dependencies survive ordinary branches and CU scheduling; branches
 implicitly drain XCNT. State is reset when a wave slot is freed and is not serialized
@@ -201,7 +252,14 @@ publication. Only the issuing thread accesses the scoreboard: register accessors
 MMA workers, observer snapshots and memory writeback do not check it.
 
 Lane masks distinguish divergent consumers and pending results across waterfall
-iterations. Qualified sub-dword forms also distinguish consumed and written bytes,
+iterations. On RDNA3 and RDNA3.5 a VALU access to a VGPR with a pending
+VMEM or DS result can require a wait even when the load and the access use
+different lanes. The checker follows [Mesa's GFX11 workaround](https://gitlab.freedesktop.org/mesa/mesa/-/commit/88f6d7f4bdf90bcfdb17e4aadddec3c855a12b13)
+for data returned by the load. Conditional buffer and image status writes
+retain their exact lane mask. An empty operand mask still means there is
+no access.
+
+Qualified sub-dword forms also distinguish consumed and written bytes,
 without treating preservation of the other bytes as a read. Other sub-dword forms
 can conservatively check a whole register. Encoded memory address/data sources keep
 their dependencies even when an invalid descriptor or an out-of-bounds address

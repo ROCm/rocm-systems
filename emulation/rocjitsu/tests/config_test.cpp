@@ -3683,6 +3683,31 @@ TEST(SystemGraphTest, RejectsUnsupportedLegacyGpuReplication) {
               testing::HasSubstr("supports at most 128 GPU replicas"));
 }
 
+TEST(ConfigLoaderTest, Gfx101xScalarInvalidationsAreOptIn) {
+  util::StringDiagnostic diagnostics;
+  auto source =
+      config::read_config_file(test::config_path("gfx1010_rx5700xt.json"), diagnostics.emitter());
+  ASSERT_TRUE(source.succeeded()) << diagnostics.message();
+  for (bool enabled : {false, true}) {
+    auto json = source.value();
+    if (enabled) {
+      json.insert(json.find('{') + 1, R"("assume_gfx101x_scalar_invalidations":true,)");
+    }
+    config::LoadedConfig loaded;
+    ASSERT_TRUE(test::load_valid_config_from_string(json, loaded));
+    std::vector<simdojo::Component *> components;
+    loaded.build_result.root->collect_components(components);
+    unsigned count = 0;
+    for (auto *component : components) {
+      if (const auto *cu = dynamic_cast<amdgpu::ComputeUnitCore *>(component)) {
+        EXPECT_EQ(cu->config().assume_gfx101x_scalar_invalidations, enabled);
+        ++count;
+      }
+    }
+    EXPECT_GT(count, 0u);
+  }
+}
+
 TEST(ConfigLoaderTest, WaitCheckingOverridesEveryCuAndGpu) {
   using amdgpu::MemoryWaitDiagnostics;
   using config::WaitChecking;

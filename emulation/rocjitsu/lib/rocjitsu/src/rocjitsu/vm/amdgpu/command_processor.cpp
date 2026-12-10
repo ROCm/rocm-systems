@@ -655,14 +655,16 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
   // Order: private_segment_buffer(4), dispatch_ptr(2), queue_ptr(2),
   //        kernarg_segment_ptr(2), dispatch_id(2), flat_scratch_init(2),
   //        private_segment_size(1).
-  // When kernel_code_properties is 0 (internal test dispatches), fall back to
-  // the legacy layout: kernarg at s[0:1].
+  // Internal test dispatches without enabled properties or preloads
+  // receive the kernarg pointer in s[0:1].
+  const uint32_t preload_length =
+      RJ_AMDHSA_BITS_GET(pkt.kernarg_preload, KERNARG_PRELOAD_SPEC_LENGTH);
   int flat_scratch_init_sgpr = -1;
   if (pkt.pm4_abi) {
     for (uint32_t i = 0; i < pkt.num_user_sgprs; ++i) {
       cu->write_sgpr(sbase + i, pkt.user_sgprs[i]);
     }
-  } else if (kcp != 0) {
+  } else if (kcp != 0 || preload_length != 0) {
     const DispatchLaunchMetadata *launch_metadata = nullptr;
     if (pkt.queue_ptr != 0) {
       const std::unordered_map<uint32_t, DispatchLaunchMetadata>::const_iterator metadata_entry =
@@ -722,7 +724,6 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
       idx += 1;
     }
 
-    uint32_t preload_length = RJ_AMDHSA_BITS_GET(pkt.kernarg_preload, KERNARG_PRELOAD_SPEC_LENGTH);
     uint32_t preload_offset = RJ_AMDHSA_BITS_GET(pkt.kernarg_preload, KERNARG_PRELOAD_SPEC_OFFSET);
     if (preload_length != 0) {
       if (pkt.kernarg_addr == 0) {
@@ -4555,6 +4556,9 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   // kKernargPreloadSkipBytes past the descriptor entry and skips the code's
   // s_load fallback.
   if (kernarg_preload_length(kd) != 0 && uses_kernarg_preload_firmware_skip(arch)) {
+    if (entry_pc > std::numeric_limits<uint64_t>::max() - kKernargPreloadSkipBytes) {
+      return {.status = AqlAdmissionStatus::Malformed};
+    }
     entry_pc += kKernargPreloadSkipBytes;
   }
   uint64_t code_load_bias = 0;

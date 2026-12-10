@@ -463,6 +463,7 @@ void Vopd::init_operands() {
 
   const auto add_src = [this](Operand *op) {
     if (op) {
+      op->set_vopd_source();
       src_operands_[num_src_++] = op;
     }
   };

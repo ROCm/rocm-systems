@@ -28,9 +28,11 @@ replay diagnostics before installing the group.
 
 For each subscribed wave, `onAmdgpuRegisterHazard` receives the producing and
 consuming PCs, overlapping registers, lane and byte masks, access direction,
-counter and required wait threshold. It identifies a pending memory result or
-a source held by GDS or export. Instruction snapshots own the available
-encodings. Conditional image feedback is reported when the pipeline knows
+counter and required wait threshold. It distinguishes memory and VALU results
+from GDS, export, VM_VSRC and VALU source reads. For `OppositeHalfTrans`, the
+byte mask identifies the half written by the consumer. TRANS wrote the other
+half of the same VGPR. Snapshots own the available encodings. Conditional
+image feedback is reported when the pipeline knows
 which lanes wrote the result, using the original instruction PC. An outstanding
 dependency can produce findings at successive accesses until retired, including
 after the core reaches its stderr warning limit. The bundled race plugin uses

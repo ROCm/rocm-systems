@@ -135,7 +135,7 @@ TEST(WaitcheckStream, ReportsProducerConsumerAndRequiredWait) {
   EXPECT_EQ(diagnostic.reg, (RegisterRef{RegClass::VGPR, 0, 1}));
   EXPECT_EQ(diagnostic.access, WaitcheckAccess::Read);
   EXPECT_EQ(diagnostic.required_count, 0u);
-  EXPECT_EQ(diagnostic.required_wait, "s_wait_loadcnt <= 0");
+  EXPECT_EQ(diagnostic.required_wait, "s_wait_loadcnt 0");
   EXPECT_TRUE(diagnostic.producer.starts_with("global_load_b32"));
   EXPECT_TRUE(diagnostic.consumer.starts_with("v_mov_b32"));
   EXPECT_EQ(report.instructions_analyzed, 2u);
@@ -332,7 +332,7 @@ TEST(WaitcheckStream, Gfx1251PackedArithmeticPreservesSubsequentMemoryChecks) {
       EXPECT_EQ(diagnostic.counter, amdgpu::WaitCounterKind::Load);
       EXPECT_EQ(diagnostic.reg, (RegisterRef{RegClass::VGPR, 0, 1}));
       EXPECT_EQ(diagnostic.access, WaitcheckAccess::Read);
-      EXPECT_EQ(diagnostic.required_wait, "s_wait_loadcnt <= 0");
+      EXPECT_EQ(diagnostic.required_wait, "s_wait_loadcnt 0");
     }
   }
 }
@@ -843,6 +843,24 @@ TEST(WaitcheckStream, ExpertModeProtectsVmemAddressSources) {
   report = analyze(program, rocjitsu::IsaFamily::Rdna4, true);
   EXPECT_FALSE(report.incomplete);
   EXPECT_TRUE(report.diagnostics.empty());
+}
+
+TEST(WaitcheckStream, DependentExpertMovesOnlyConflictWithThePendingDsAddress) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
+    SCOPED_TRACE(arch);
+    Program program;
+    ds_load(program, arch, /*dst=*/0, /*gds=*/false, /*addr=*/8);
+    program.push_back(v_mov(6, 5));
+    program.push_back(v_mov(8, 6));
+    const auto report = analyze(program, arch, /*expert_scheduling=*/true, /*wave_size=*/32);
+    ASSERT_FALSE(report.incomplete);
+    ASSERT_EQ(report.diagnostics.size(), 1u);
+    const auto &diagnostic = report.diagnostics.front();
+    EXPECT_EQ(diagnostic.counter, amdgpu::WaitCounterKind::VmVsrc);
+    EXPECT_EQ(diagnostic.reg, (RegisterRef{RegClass::VGPR, 8, 1}));
+    EXPECT_EQ(diagnostic.access, WaitcheckAccess::Write);
+    EXPECT_EQ(diagnostic.required_count, 0u);
+  }
 }
 
 TEST(WaitcheckStream, MemoryWaitImpliesSourceLifetimeCompletion) {

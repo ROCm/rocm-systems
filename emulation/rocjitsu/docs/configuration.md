@@ -124,6 +124,7 @@ The example above is intentionally minimal.
 | `cpu_thread_budget` | int | Automatic selection ceiling. Omitted/0 uses CPU affinity and the target allocation table; a positive value overrides the budget. |
 | `async_helper_threads` | int | Shared MMA helpers per VM. Omitted/-1 selects the table; 0 disables; explicit values are 0–128. |
 | `arithmetic` | object | CPU arithmetic policy; see [CPU arithmetic policy](#cpu-arithmetic-policy). |
+| `assume_gfx101x_scalar_invalidations` | bool | Assume that GFX10.1 `buffer_gl0_inv` and `buffer_gl1_inv` do not retain EXEC as a VM_VSRC source. The default is `false`. |
 | `wait_checking` | string | Override wait diagnostics on every CU: `on`, `off`, or `all`. Omission preserves per-CU settings and defaults. |
 | `thread_allocations` | array | Preferred `num_threads` / `cpu_dispatch_threads` / `async_helper_threads` triples, selected by total execution-thread cost. |
 | `exec_mode` | string | Execution mode. Use `"clocked"` for clocked execution; `"functional"` is the default/fallback. |

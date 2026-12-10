@@ -47,7 +47,12 @@ enum class MemoryEventType {
   /// A completed GFX10 VALU operand read, visible to peer writes until a barrier.
   LDS_OPERAND_READ,
 
+  /// A FLAT pipeline position without a request. It can affect partial waits
+  /// but cannot establish queue occupancy at a later admission.
+  UNUSED_FLAT,
 };
+
+enum class CounterConstraint { Wait, Admission };
 
 /// Race-detector name for the decoded hardware completion-order classification.
 using MemoryOrderClass = amdgpu::MemoryCompletionClass;
@@ -116,6 +121,7 @@ inline amdgpu::WaitCounterType defaultWaitCounterType(MemoryEventType t) {
   case MemoryEventType::LDS_TO_GLOBAL:
     return amdgpu::WaitCounterType::TENSORCNT;
   case MemoryEventType::LDS_OPERAND_READ:
+  case MemoryEventType::UNUSED_FLAT:
     break;
   }
   assert(false && "invalid memory event type");
@@ -140,6 +146,7 @@ inline MemoryOrderClass defaultMemoryOrder(MemoryEventType t) {
   case MemoryEventType::LDS_TO_GLOBAL:
     return MemoryOrderClass::TENSOR;
   case MemoryEventType::LDS_OPERAND_READ:
+  case MemoryEventType::UNUSED_FLAT:
     break;
   }
   assert(false && "invalid memory event type");
