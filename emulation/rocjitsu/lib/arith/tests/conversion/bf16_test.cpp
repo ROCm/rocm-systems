@@ -160,7 +160,7 @@ template <int Lanes, int Op, bool Gfx950 = false, typename Call> void check(Call
                                  flush_in)
                 << 16);
       },
-      conversion_bits, mode, true, guest_flags, Op == 0 ? RJ_ARITH_CVT_SDWA : 0,
+      conversion_bits, mode, Gfx950 || Op == 2, guest_flags, Op == 0 ? RJ_ARITH_CVT_SDWA : 0,
       !Gfx950 || Op == 0);
 }
 } // namespace
@@ -183,6 +183,59 @@ TEST(ConversionBf16StochasticPackW32, Arithmetic) {
 
 TEST(ConversionBf16StochasticPackW64, Arithmetic) {
   check<64, 3>(rj_arith_v_cvt_sr_pk_bf16_f32_w64);
+}
+
+// The unsuffixed widening, packed RNE and packed SR entries keep the inherited NaN rules, so both
+// strict modes reject them without writing D; Loose and best effort keep the inherited results.
+// MI455X returns 0x7fc10000, 0x7fc0 and 0x7fc0 for these inputs (the _gfx950/_gfx1250 models).
+TEST(ConversionBf16Unsuffixed, StrictModesRejectInheritedNanRules) {
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t semantics : semantics_modes()) {
+      const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      const int expected_error = strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS;
+      const uint64_t flags = cpu | semantics;
+      SCOPED_TRACE(::testing::Message() << "cpu=" << cpu << " semantics=" << semantics);
+      Registers<4, 64> w32{}, w64{};
+      auto reset = [&](uint32_t a, uint32_t b) {
+        for (int lane = 0; lane < 64; ++lane) {
+          for (auto *r : {&w32, &w64}) {
+            r->v[0][lane] = 0xdeadbeefU;
+            r->v[1][lane] = a;
+            r->v[2][lane] = b;
+            r->v[3][lane] = 0;
+          }
+        }
+      };
+      auto expect = [&](uint32_t want) {
+        for (int lane = 0; lane < 64; ++lane) {
+          const uint32_t value = strict ? 0xdeadbeefU : want;
+          if (lane < 32) {
+            EXPECT_EQ(w32.v[0][lane], value) << "w32 lane " << lane;
+          }
+          EXPECT_EQ(w64.v[0][lane], value) << "w64 lane " << lane;
+        }
+      };
+      reset(0x7f81U, 0);
+      EXPECT_EQ(rj_arith_v_cvt_f32_bf16_w32(flags, ~0U, 0, w32.v, w32.v + 1), expected_error);
+      EXPECT_EQ(rj_arith_v_cvt_f32_bf16_w64(flags, ~0ULL, 0, w64.v, w64.v + 1), expected_error);
+      expect(0x7f810000U);
+      reset(0x7f800001U, 0);
+      EXPECT_EQ(rj_arith_v_cvt_pk_bf16_f32_w32(flags, ~0U, 0, w32.v, w32.v + 1, w32.v + 2),
+                expected_error);
+      EXPECT_EQ(rj_arith_v_cvt_pk_bf16_f32_w64(flags, ~0ULL, 0, w64.v, w64.v + 1, w64.v + 2),
+                expected_error);
+      expect(0x7f81U);
+      reset(0x7f800002U, 0);
+      EXPECT_EQ(
+          rj_arith_v_cvt_sr_pk_bf16_f32_w32(flags, ~0U, 0, w32.v, w32.v + 1, w32.v + 2, w32.v + 3),
+          expected_error);
+      EXPECT_EQ(rj_arith_v_cvt_sr_pk_bf16_f32_w64(flags, ~0ULL, 0, w64.v, w64.v + 1, w64.v + 2,
+                                                  w64.v + 3),
+                expected_error);
+      expect(0x7fffU);
+    }
+  }
 }
 
 // SDWA retains its inherited tiny-input normalization; it is not newly hardware-qualified.

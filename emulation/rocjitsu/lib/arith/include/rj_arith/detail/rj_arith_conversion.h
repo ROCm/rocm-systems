@@ -1858,8 +1858,10 @@ int rj_arith_v_cvt_pkaccum_u8_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 // SR supports ABS/NEG on A. Packed SR consumes the low/high 16-bit addends of C independently and
 // ignores source sign modifiers. Other arithmetic modifiers are ignored; inactive lanes remain
 // unchanged. Widening with CVT_SDWA enables inherited floating output controls and their guest FP32
-// policies. Bit_exact_strict and bit_exact_strict_with_fp_status are unsupported for this
-// unqualified SDWA policy. Ordinary widening retains its existing qualification.
+// policies. Widening, packed RNE and packed SR keep inherited NaN and denormal rules that MI350X
+// and MI455X contradict, so they return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS for bit_exact_strict
+// and bit_exact_strict_with_fp_status; use the _gfx950/_gfx1250 entries below. Single-result SR
+// retains its existing qualification.
 int rj_arith_v_cvt_f32_bf16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                 uint32_t *const *d, const uint32_t *const *a);
 int rj_arith_v_cvt_f32_bf16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
