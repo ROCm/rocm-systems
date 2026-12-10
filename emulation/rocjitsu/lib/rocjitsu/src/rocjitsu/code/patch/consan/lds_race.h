@@ -34,6 +34,8 @@ struct NativeLdsAccess {
   uint32_t guest_size = 8;
   uint16_t tensor_d0 = 0;
   uint16_t tensor_d1 = 0;
+  uint16_t tensor_d2 = 0;
+  uint16_t tensor_d3 = 0;
   // Decoded width in bytes. Tensor DMA uses zero for descriptor-derived record widths.
   uint32_t width = 0;
   LdsRangeRecipe lds_ranges{};

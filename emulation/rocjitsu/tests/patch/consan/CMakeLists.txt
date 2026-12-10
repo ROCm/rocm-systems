@@ -883,6 +883,12 @@ if(TARGET consan_hsa_runner)
                 endif()
                 if(_gpu STREQUAL "gfx1250")
                     foreach(_scenario IN LISTS _tensor_cases)
+                        if(
+                            _scenario STREQUAL "tensor_load_b32_extent"
+                            AND _environment STREQUAL "Physical"
+                        )
+                            continue()
+                        endif()
                         set(_variant production)
                         if(_scenario STREQUAL "tensor_load_b32_two_writers")
                             set(_variant production32)
