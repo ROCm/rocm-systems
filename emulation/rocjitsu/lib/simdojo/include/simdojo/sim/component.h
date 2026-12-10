@@ -102,6 +102,13 @@ public:
   /// @returns Pointer to the engine, or nullptr if not yet registered.
   SimulationEngine *engine() const { return engine_; }
 
+  /// @brief Current simulation tick. Call on this component's owning partition.
+  Tick current_tick() const;
+
+  /// @brief Move a single pending local timer to an earlier tick.
+  /// Call only on the owning partition with a timer targeting this component.
+  void bring_forward(Event *timer, Tick timestamp);
+
   /// @brief Associate this component with a simulation engine.
   /// @param[in] e Pointer to the simulation engine.
   void set_engine(SimulationEngine *e) { engine_ = e; }

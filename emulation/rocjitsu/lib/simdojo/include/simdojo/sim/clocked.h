@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /// @file clocked.h
-/// @brief CRTP mixin for clock-driven simulation components.
+/// @brief Clock-driven simulation components.
 
 #ifndef SIMDOJO_SIM_CLOCKED_H_
 #define SIMDOJO_SIM_CLOCKED_H_
@@ -12,95 +12,118 @@
 #include "simdojo/sim/event_queue.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 
 namespace simdojo {
 
-/// @brief CRTP mixin for components that operate on a clock.
-///
-/// @details Derives clock period and phase from a ClockDomain. Subclasses
-/// override advance() which is called on each rising edge. Owns a
-/// reusable Event that is enqueued into the engine at each cycle.
-///
-/// @tparam Base A Component-derived type (i.e., Component, CompositeComponent).
+/// @brief Run consecutive or sparse rising edges on the owning partition.
+/// @tparam Base A Component-derived type constructible from a name.
 template <typename Base> class Clocked : public Base {
 public:
-  /// @brief Construct a clocked component in the given clock domain.
-  /// @param name Human-readable component name.
-  /// @param domain Clock domain that provides period and phase.
+  /// @brief Borrow a shared clock domain that outlives the component.
   Clocked(std::string name, const ClockDomain &domain) : Base(std::move(name)), domain_(domain) {}
 
-  /// @brief Schedule the first clock-edge event when the simulation starts.
+  /// @brief Own a component-local domain constructed during configuration.
+  Clocked(std::string name, ClockDomain &&domain)
+      : Base(std::move(name)), owned_(std::make_unique<ClockDomain>(std::move(domain))),
+        domain_(*owned_) {}
+
   void startup() override {
     assert(this->engine() && "Clocked component must be added to a topology before startup()");
-    // A parent's startup may already have scheduled our first edge.
     resume_clock(0);
   }
 
-  /// @brief Stop clocking when the simulation ends.
-  /// @details An engine's shutdown discards its queued events, the next clock
-  /// edge included, so the clock is no longer running. A component recreated
-  /// in a new engine generation then starts its clock again in startup() or
-  /// resume_clock(). An override must call this.
+  /// @brief Forget pending edges when the engine discards its event queue.
   void shutdown() override {
-    running_ = false;
+    next_cycle_ = 0;
+    cycle_ = 0;
     Base::shutdown();
   }
 
-  /// @brief Resume clocking from the next clock edge at or after the given tick.
-  /// No-op if already running.
-  /// @param after Earliest tick from which to resume clocking.
+  /// @brief Start an idle clock on the first future edge at or after @p after.
   void resume_clock(Tick after) {
-    if (running_) {
-      return;
-    }
-    running_ = true;
-    cycle_ = std::max<uint64_t>(1, domain_.cycle_at_or_after(after));
-    this->schedule_event(&clock_event_, domain_.edge(cycle_));
+    if (!running())
+      wake_on(domain_.cycle_at_or_after(after));
   }
 
-  /// @brief Absolute cycle of the current advance(), or the pending edge
-  /// between callbacks. A halted clock retains its last cycle.
+  /// @brief First future edge that can sample an input ready at @p ready.
+  /// @param setup_ticks Minimum separation from the calling event, in ticks.
+  uint64_t landing_cycle(Tick ready, Tick setup_ticks = 1) const {
+    const Tick earliest = add_ticks(this->current_tick(), std::max<Tick>(1, setup_ticks));
+    return std::max<uint64_t>(1, domain_.cycle_at_or_after(std::max(earliest, ready)));
+  }
+
+  /// @brief Request one edge, keeping the earliest request. Past edges roll
+  /// forward to the first future edge. The caller retains any later work and
+  /// requests its next edge from advance().
+  void wake_on(uint64_t cycle) {
+    cycle = std::max<uint64_t>(1, cycle);
+    if (next_cycle_ && next_cycle_ <= cycle)
+      return;
+    Tick edge = domain_.edge(cycle);
+    const Tick now = this->current_tick();
+    if (edge <= now) {
+      if (now == kMaxTick)
+        return;
+      cycle = std::max<uint64_t>(1, domain_.cycle_after(now, 1));
+      edge = domain_.edge(cycle);
+    }
+    arm(cycle, edge);
+  }
+
+  /// @brief Bring an idle or deferred clock forward to the next edge.
+  /// Work arriving during advance() is observed by the running callback.
+  void wake_next() {
+    if (advancing_ || !this->engine() || (next_cycle_ && next_cycle_ == cycle_ + 1))
+      return;
+    wake_on(1);
+  }
+
+  /// @brief Absolute cycle of the executing or most recently executed edge.
+  /// Zero before the first edge of an engine generation.
   uint64_t clock_cycle() const { return cycle_; }
 
-  /// @brief Return whether the clock is currently running.
-  /// @retval true Clock is active and scheduling events.
-  /// @retval false Clock is stopped.
-  bool running() const { return running_; }
+  /// @brief Whether the clock is executing or has a pending edge.
+  bool running() const { return advancing_ || next_cycle_ != 0; }
 
-  /// @brief Return the clock domain this component belongs to.
-  /// @returns Const reference to the clock domain.
   const ClockDomain &clock_domain() const { return domain_; }
-
-  /// @brief Return clock period in simulation ticks.
-  /// @returns Period in ticks.
   Tick period() const { return domain_.period(); }
-
-  /// @brief Return clock frequency in Hz.
-  /// @returns Frequency in Hz.
   uint64_t frequency() const { return domain_.frequency(); }
 
-  /// @brief Execute one quantum of work on the rising clock edge.
-  /// @param now The simulation tick of this clock edge.
-  /// @retval true Continue clocking.
-  /// @retval false Halt this component's clock.
+  /// @brief Execute one rising edge. Return true to request the adjacent
+  /// edge, or false to fire again only when explicitly scheduled.
   virtual bool advance(Tick now) = 0;
 
 private:
-  const ClockDomain &domain_; ///< Clock source for period/phase.
-  /// @brief Reusable clock edge event. Handler re-enqueues on the next edge
-  /// if advance() returns true and a later tick is representable.
-  Event clock_event_{this, EventType::TIMER_CALLBACK, [this](Tick now, Message *) {
-                       if (advance(now) && now != kMaxTick) {
-                         this->schedule_event(&clock_event_, domain_.edge(++cycle_));
-                       } else {
-                         running_ = false;
-                       }
-                     }};
+  void arm(uint64_t cycle, Tick edge) {
+    if (next_cycle_ && next_cycle_ <= cycle)
+      return;
+    if (std::exchange(next_cycle_, cycle))
+      this->bring_forward(&clock_event_, edge);
+    else
+      this->schedule_event(&clock_event_, edge);
+  }
+
+  void fire(Tick now) {
+    assert(next_cycle_ && domain_.edge(next_cycle_) == now);
+    cycle_ = std::exchange(next_cycle_, 0);
+    advancing_ = true;
+    const bool again = advance(now);
+    advancing_ = false;
+    if (again && now != kMaxTick)
+      arm(cycle_ + 1, domain_.edge(cycle_ + 1));
+  }
+
+  const std::unique_ptr<ClockDomain> owned_;
+  const ClockDomain &domain_;
+  Event clock_event_{this, EventType::TIMER_CALLBACK, [this](Tick now, Message *) { fire(now); }};
   uint64_t cycle_ = 0;
-  bool running_ = false; ///< True while the clock is active.
+  uint64_t next_cycle_ = 0; ///< Zero when no clock event is pending.
+  bool advancing_ = false;
 };
 
 } // namespace simdojo

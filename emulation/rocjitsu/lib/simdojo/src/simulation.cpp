@@ -561,6 +561,11 @@ void SimulationEngine::schedule_event(Event *event, Tick timestamp,
   contexts_[pid]->event_queue.push(EventQueueEntry{timestamp, 0, event, std::move(message)});
 }
 
+void SimulationEngine::bring_forward(Event *timer, Tick timestamp) {
+  auto &queue = context(timer->target()->partition_id()).event_queue;
+  queue.bring_forward(timer, timestamp);
+}
+
 void SimulationEngine::send_cross_partition(PartitionID src_partition, PartitionID dst_partition,
                                             Event *event, Tick timestamp,
                                             std::unique_ptr<Message> message) {

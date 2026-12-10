@@ -360,6 +360,9 @@ public:
   /// @param message Optional message payload (ownership transferred).
   void schedule_event(Event *event, Tick timestamp, std::unique_ptr<Message> message = nullptr);
 
+  /// @brief Preempt a timer with one pending local firing on its owning partition.
+  void bring_forward(Event *timer, Tick timestamp);
+
 private:
   /// @brief Worker loop executed by each partition thread.
   void worker_loop(PartitionID partition_id);
