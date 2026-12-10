@@ -28,6 +28,8 @@
 
 #ifdef _WIN32
 #include <d3d9.h>
+#include <winternl.h>
+#include <d3dkmthk.h>
 #include <d3d10_1.h>
 #include "CL/cl_d3d10.h"
 #include "CL/cl_d3d11.h"
@@ -2033,6 +2035,48 @@ bool Device::unbindExternalDevice(uint flags, void* const pDevice[], void* pCont
   return true;
 }
 
+#if IS_WINDOWS
+static bool getAdapterResidentMemory(int32_t luidHighPart, uint32_t luidLowPart,
+                                     uint64_t* localUsage, uint64_t* sharedUsage) {
+  static const auto query = []() {
+    const auto entry = reinterpret_cast<PFND3DKMT_QUERYSTATISTICS>(GetProcAddress(
+        LoadLibraryExW(L"gdi32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32),
+        "D3DKMTQueryStatistics"));
+    if (entry == nullptr) {
+      ClPrint(amd::LOG_WARNING, amd::LOG_INIT,
+              "D3DKMTQueryStatistics is unavailable, adapter memory usage is not queried");
+    }
+    return entry;
+  }();
+  if (query == nullptr) {
+    return false;
+  }
+  D3DKMT_QUERYSTATISTICS adapter = {};
+  adapter.Type = D3DKMT_QUERYSTATISTICS_ADAPTER;
+  adapter.AdapterLuid.LowPart = luidLowPart;
+  adapter.AdapterLuid.HighPart = luidHighPart;
+  if (query(&adapter) < 0) {
+    return false;
+  }
+  uint64_t localResident = 0;
+  uint64_t sharedResident = 0;
+  for (ULONG id = 0; id < adapter.QueryResult.AdapterInformation.NbSegments; ++id) {
+    D3DKMT_QUERYSTATISTICS segment = {};
+    segment.Type = D3DKMT_QUERYSTATISTICS_SEGMENT;
+    segment.AdapterLuid = adapter.AdapterLuid;
+    segment.QuerySegment.SegmentId = id;
+    if (query(&segment) < 0) {
+      return false;
+    }
+    const auto& info = segment.QueryResult.SegmentInformation;
+    (info.Aperture ? sharedResident : localResident) += info.BytesResident;
+  }
+  *localUsage = localResident;
+  *sharedUsage = sharedResident;
+  return true;
+}
+#endif
+
 bool Device::canAllocateBacking(uint64_t size, bool host) const {
   if (!PAL_ADMISSION_CHECK || !amd::IS_HIP || !settings().apuSystem_ ||
       !settings().alwaysResident_ || !heapInitComplete_) {
@@ -2114,9 +2158,9 @@ bool Device::globalFreeMemory(size_t* freeMemory, uint64_t* sharedUsage) const {
       uint64_t localUsage = 0;
       uint64_t gpuSharedUsage = 0;
       if ((sharedUsage != nullptr || PAL_REPORT_ADAPTER_MEMORY) &&
-          amd::Os::getGpuMemUsage(properties().osProperties.luidHighPart,
-                                  properties().osProperties.luidLowPart, &localUsage,
-                                  &gpuSharedUsage)) {
+          getAdapterResidentMemory(properties().osProperties.luidHighPart,
+                                   properties().osProperties.luidLowPart, &localUsage,
+                                   &gpuSharedUsage)) {
         os_alloced = std::max<Pal::gpusize>(os_alloced, localUsage + gpuSharedUsage);
         if (sharedUsage != nullptr) {
           *sharedUsage = gpuSharedUsage;

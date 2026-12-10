@@ -262,11 +262,6 @@ class Os : AllStatic {
   // return gloabal memory size to be assigned to device info
   static size_t getPhysicalMemSize();
 
-#if defined(_WIN32)
-  static bool getGpuMemUsage(int32_t luidHighPart, uint32_t luidLowPart, uint64_t* localUsage,
-                             uint64_t* sharedUsage);
-#endif
-
   //! get Application file name and path
   static void getAppPathAndFileName(std::string& appName, std::string& appPathAndName);
 
