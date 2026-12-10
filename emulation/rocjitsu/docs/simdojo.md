@@ -153,7 +153,10 @@ rising edge. Return true to continue clocking, false to halt. The mixin
 handles self-scheduling automatically, on the domain's edges.
 `clock_cycle()` is the index of the edge being processed, counted from the
 domain's phase offset, so it stays absolute across a halted clock that
-`resume_clock()` restarts.
+`resume_clock()` restarts. Outside `advance()` it can name an edge that was
+never processed: a shutdown discards the pending edge but `clock_cycle()`
+keeps its index, so a model that reports its last processed cycle records
+it in `advance()`.
 
 ```cpp
 class Pipeline : public Clocked<Component> {

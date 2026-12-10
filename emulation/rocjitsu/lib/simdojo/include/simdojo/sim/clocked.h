@@ -67,15 +67,19 @@ public:
 
   /// @brief Return the index of this component's current clock edge.
   /// @details During advance(), the edge being processed:
-  /// clock_domain().edge(clock_cycle()) is its tick. Otherwise the last edge
-  /// processed or, while the clock runs, the next one scheduled. Edges count
-  /// from the domain's phase offset, not from when this clock started, so
-  /// components of one domain agree on the cycle of a tick. The index
-  /// saturates at UINT64_MAX, an edge at TICK_MAX, so a clock that reaches it
-  /// keeps clocking at TICK_MAX rather than wrapping back to tick zero. Only a
-  /// single-threaded engine delivers edges at TICK_MAX: a multi-threaded
-  /// engine takes TICK_MAX as having no events pending, so it can finish with
-  /// such an edge undelivered and running() still true.
+  /// clock_domain().edge(clock_cycle()) is its tick. Between edges while the
+  /// clock runs, the next edge scheduled. After advance() returns false and
+  /// stops the clock, the edge it processed. After shutdown() stops a running
+  /// clock, the pending edge that shutdown discarded, which advance() never
+  /// processed; a model that reports the last cycle it processed should
+  /// record clock_cycle() in advance(). Edges count from the domain's phase
+  /// offset, not from when this clock started, so components of one domain
+  /// agree on the cycle of a tick. The index saturates at UINT64_MAX, an edge
+  /// at TICK_MAX, so a clock that reaches it keeps clocking at TICK_MAX
+  /// rather than wrapping back to tick zero. Only a single-threaded engine
+  /// delivers edges at TICK_MAX: a multi-threaded engine takes TICK_MAX as
+  /// having no events pending, so it can finish with such an edge undelivered
+  /// and running() still true.
   /// @returns Edge index.
   uint64_t clock_cycle() const { return edge_; }
 
