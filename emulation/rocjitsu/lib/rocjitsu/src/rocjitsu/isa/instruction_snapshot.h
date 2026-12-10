@@ -28,8 +28,6 @@ public:
   /// window, including the optional GFX10 MIMG extension.
   static constexpr size_t kMaxWords = 5;
 
-  constexpr InstructionSnapshot() = default;
-
   /// @brief Copy the complete encoding of the instruction at `pc`.
   /// @param preserve_in_trace Whether reports keep this instruction when eliding a trace.
   /// @param is_nop Whether the decoded instruction is an s_nop.
@@ -118,11 +116,11 @@ public:
   }
 
 private:
-  uint64_t pc_ = 0;
+  uint64_t pc_;
   std::array<uint32_t, kMaxWords> words_{};
-  uint8_t word_count_ = 0;
-  bool preserve_in_trace_ = false;
-  bool is_nop_ = false;
+  uint8_t word_count_;
+  bool preserve_in_trace_;
+  bool is_nop_;
 };
 
 } // namespace rocjitsu
