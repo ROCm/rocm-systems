@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <sys/mman.h>
@@ -60,7 +61,8 @@ int create_memory_backing(size_t size, bool preallocate = false,
 /// @brief Populate a newly created metadata file using the keeper's inherited hard limit.
 /// @details The caller owns this unpublished regular file; its offset is unchanged.
 /// Unlike GPU backing, metadata files must fit the keeper's inherited hard file limit.
-int populate_backing_file(int fd, const void *data, size_t size);
+/// Reserve storage before copying into a snapshot mapping on capacity-limited tmpfs.
+int populate_backing_file(int fd, const void *data, size_t size, bool reserve_space = false);
 
 /// @brief An unpublished metadata file and its individual creation/population error.
 struct BackingFile {
@@ -87,6 +89,14 @@ bool is_memory_backing_token(int fd);
 /// A token whose keeper has exited fails with ESTALE.
 /// Tokens accept only kMemoryBackingMappingFlags; other flags fail with EINVAL.
 void *map_memory_backing(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
+
+struct FixedMappingExtent {
+  size_t length;
+  bool hugetlb;
+};
+
+/// @brief Kernel-rounded replacement size, resolving keeper file tokens first.
+std::optional<FixedMappingExtent> fixed_mapping_extent(size_t length, int flags, int fd);
 
 /// @brief Inspect RAM size and identity, or pass through for ordinary files.
 int stat_memory_backing(int fd, struct stat *result);
@@ -125,6 +135,19 @@ int get_memory_backing_alloc_flags(int fd, uint32_t *flags);
 
 /// @brief Verify that existing backing covers a requested mapping, without growing a file.
 int check_memory_backing_size(int fd, size_t size);
+
+/// @brief Copy the resident host pages of a mapping that is about to be replaced.
+/// @details mincore() reports residency per host page, so the page size comes from
+/// sysconf(_SC_PAGESIZE). Non-resident pages are skipped: reading them would fault
+/// them in and copy zeros. @p source must be host-page aligned.
+/// @returns Zero, or -1 with errno set by mincore(); nothing is copied on failure.
+int copy_resident_host_pages(void *destination, const void *source, size_t length);
+
+/// @brief Copy the pages of @p source that @p resident marks present.
+/// @details @p resident holds one mincore() entry per @p page_size page of
+/// [source, source + length); only bit 0 of each entry is significant.
+void copy_resident_pages(void *destination, const void *source, size_t length, size_t page_size,
+                         std::span<const uint8_t> resident);
 
 } // namespace rocjitsu
 

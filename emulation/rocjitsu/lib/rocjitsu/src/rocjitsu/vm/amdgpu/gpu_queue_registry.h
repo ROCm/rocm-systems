@@ -73,10 +73,17 @@ enum class QueueCloseStatus : uint8_t {
   Stale,
 };
 
+/// @brief Consumer state captured after a preempted binding becomes quiescent.
+struct QueuePreemptionState {
+  std::optional<uint64_t> consumer_cursor = std::nullopt;
+  bool terminal = false;
+};
+
 class QueueCloseResult {
 public:
   bool found = false;
   QueueCloseStatus status = QueueCloseStatus::Stale;
+  QueuePreemptionState preemption{};
 
   /// @brief Whether the queue was removed and its binding was destroyed.
   explicit operator bool() const { return found && status == QueueCloseStatus::Closed; }
@@ -167,7 +174,8 @@ public:
 
   /// @brief Prepare explicit queue preemption without losing committed publication.
   /// @details Bindings without preemption support retain graceful close behavior.
-  [[nodiscard]] virtual QueuePrepareCloseStatus prepare_preempt_close() noexcept {
+  [[nodiscard]] virtual QueuePrepareCloseStatus
+  prepare_preempt_close(QueuePreemptionState &) noexcept {
     return prepare_close();
   }
 
@@ -197,9 +205,7 @@ public:
   virtual ~QueueBindingFactory() = default;
 
   /// @brief Create a fully attached binding or reject without leaving processor state.
-  /// @details A factory that propagates an exception must undo its own attachment:
-  /// the registry cannot destroy a binding it has not received. SDMA worker startup
-  /// failures before publication can propagate to the frontend boundary.
+  /// @details Factories must not throw and must undo partial attachment on rejection.
   [[nodiscard]] virtual QueueBindingCreateResult
   create_binding(const QueueRegistrationRequest &request) = 0;
 };
@@ -215,10 +221,16 @@ struct QueueRegistrationRequest {
   /// and native PM4 queues supply zero. Bindings that leave it unset load the
   /// already-published cursor from the consumer pointer address on first service.
   std::optional<uint64_t> initial_consumer_cursor = std::nullopt;
+  /// A preempted SDMA queue may have retired a packet that ended in a fault.
+  bool initially_terminal = false;
   QueueAbi abi = QueueAbi::Generic;
   uint64_t queue_descriptor_address = 0;
+  /// GPU virtual address of the runtime queue exception status word.
   uint64_t exception_status_address = 0;
+  /// Runtime event ID for software queue exceptions.
   uint32_t exception_event_id = 0;
+  /// Software exception route, independent of packet mailbox interrupts.
+  InterruptSink exception_event_sink{};
   uint32_t engine_id = 0;
   bool xcd_fanout = false;
   QueueType type = QueueType::Compute;

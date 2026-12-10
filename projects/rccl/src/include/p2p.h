@@ -41,6 +41,17 @@ typedef hipMemFabricHandle_t CUmemFabricHandle;
 typedef hipMemFabricHandle_compat_t CUmemFabricHandle;
 #endif
 
+// RCCL: host VMM cannot be exported as FABRIC, so share each allocation with a type it has, preferring the comm's.
+static inline CUmemAllocationHandleType rcclShareableHandleType(const CUmemAllocationProp& prop) {
+  const unsigned types = static_cast<unsigned>(prop.requestedHandleTypes);
+  if (types & static_cast<unsigned>(ncclCuMemHandleType)) return ncclCuMemHandleType;
+  if (types & static_cast<unsigned>(CU_MEM_HANDLE_TYPE_FABRIC)) return CU_MEM_HANDLE_TYPE_FABRIC;
+  if (types & static_cast<unsigned>(CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR)) {
+    return CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR;
+  }
+  return ncclCuMemHandleType;
+}
+
 typedef union {
   uint64_t data; // Needs to hold a CUmemGenericAllocationHandle for UDS fd support
   CUmemFabricHandle handle;
@@ -77,8 +88,10 @@ struct ncclIpcRegInfo {
 
 ncclResult_t ncclP2pAllocateShareableBuffer(size_t size, int directMap, ncclIpcDesc* ipcDesc, void** ptr,
                                             int peerRank = -1, struct ncclMemManager* manager = nullptr,
-                                            ncclMemType_t memtype = ncclMemPersist);
+                                            ncclMemType_t memtype = ncclMemPersist, bool skipLegacyIpcExport = false);
 ncclResult_t ncclP2pFreeShareableBuffer(ncclIpcDesc* ipcDesc);
+// Read one word per cache line of a device buffer on its owning device (src/transport/p2p_prime.cu).
+ncclResult_t ncclP2pPrimeBuffer(const void* buff, size_t size, cudaStream_t stream);
 ncclResult_t ncclP2pImportShareableBuffer(struct ncclComm* comm, int peer, size_t size, ncclIpcDesc* ipcDesc,
                                           void** devMemPtr, void* ownerPtr = nullptr,
                                           ncclMemType_t memType = ncclMemPersist);

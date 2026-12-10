@@ -5,17 +5,17 @@
 
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/config/config_loader.h"
+#include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/kmd/linux/gpu_alias_ingress.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
 #include "rocjitsu/kmd/linux/linux_kfd.h"
 #include "rocjitsu/kmd/linux/sysfs.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_compute_unit_view.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
-#include "rocjitsu/vm/amdgpu/instruction_compute_unit_view.h"
 #include "rocjitsu/vm/amdgpu/interrupt_sink.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4.h"
 #include "rocjitsu/vm/amdgpu/prepared_canonical_writeback.h"
-#include "rocjitsu/vm/canonical_line_freshness.h"
 #include "rocjitsu/vm/soc.h"
 
 #include "simdojo/sim/simulation.h"
@@ -47,12 +47,12 @@ RJ_DIAGNOSTIC_POP
 
 namespace rocjitsu {
 
-class FabricEndpoint;
-class FabricBacking;
+class PeerMemoryFabric;
 class VirtualMachine;
 
 namespace amdgpu {
 class ComputeUnitCore;
+class KfdInterruptTestAccess;
 class KfdPreparedProviderTestAccess;
 class Wavefront;
 } // namespace amdgpu
@@ -66,55 +66,57 @@ enum class TrapInterruptSite { Unknown, Profiling, QueueException };
 
 enum class TrapInterruptAbi { Unsupported, PreGfx12, Gfx12 };
 
-constexpr TrapInterruptAbi trap_interrupt_abi(rj_code_arch_t arch) {
+constexpr TrapInterruptAbi trap_interrupt_abi(rocjitsu::IsaFamily arch) {
   switch (arch) {
-  case ROCJITSU_CODE_ARCH_CDNA1:
-  case ROCJITSU_CODE_ARCH_CDNA2:
-  case ROCJITSU_CODE_ARCH_CDNA3:
-  case ROCJITSU_CODE_ARCH_CDNA4:
-  case ROCJITSU_CODE_ARCH_RDNA1:
-  case ROCJITSU_CODE_ARCH_RDNA2:
-  case ROCJITSU_CODE_ARCH_RDNA3:
-  case ROCJITSU_CODE_ARCH_RDNA3_5:
+  case rocjitsu::IsaFamily::Cdna1:
+  case rocjitsu::IsaFamily::Cdna2:
+  case rocjitsu::IsaFamily::Cdna3:
+  case rocjitsu::IsaFamily::Cdna4:
+  case rocjitsu::IsaFamily::Rdna1:
+  case rocjitsu::IsaFamily::Rdna2:
+  case rocjitsu::IsaFamily::Rdna3:
+  case rocjitsu::IsaFamily::Rdna3_5:
     return TrapInterruptAbi::PreGfx12;
-  case ROCJITSU_CODE_ARCH_RDNA4:
-  case ROCJITSU_CODE_ARCH_CDNA5:
+  case rocjitsu::IsaFamily::Rdna4:
+  case rocjitsu::IsaFamily::Cdna5:
     return TrapInterruptAbi::Gfx12;
-  case ROCJITSU_CODE_ARCH_RV32I:
-  case ROCJITSU_CODE_ARCH_RV64I:
-  case ROCJITSU_CODE_ARCH_INVALID:
+  case rocjitsu::IsaFamily::Rv32i:
+  case rocjitsu::IsaFamily::Rv64i:
+  case rocjitsu::IsaFamily::Invalid:
     return TrapInterruptAbi::Unsupported;
   }
   return TrapInterruptAbi::Unsupported;
 }
 
-constexpr bool uses_pre_gfx12_trap_interrupt_sites(rj_code_arch_t arch) {
+constexpr bool uses_pre_gfx12_trap_interrupt_sites(rocjitsu::IsaFamily arch) {
   return trap_interrupt_abi(arch) == TrapInterruptAbi::PreGfx12;
 }
 
-constexpr TrapInterruptSite
-classify_pre_gfx12_trap_interrupt_site(rj_code_arch_t arch, uint32_t payload_move, uint32_t delay) {
+constexpr TrapInterruptSite classify_pre_gfx12_trap_interrupt_site(rocjitsu::IsaFamily arch,
+                                                                   uint32_t payload_move,
+                                                                   uint32_t delay) {
   constexpr uint32_t kSNop0 = 0xBF800000u;
-  if (delay != kSNop0)
+  if (delay != kSNop0) {
     return TrapInterruptSite::Unknown;
+  }
 
   uint32_t profiling_move = 0;
   uint32_t exception_move = 0;
   switch (arch) {
-  case ROCJITSU_CODE_ARCH_CDNA1:
-  case ROCJITSU_CODE_ARCH_CDNA2:
-  case ROCJITSU_CODE_ARCH_CDNA3:
-  case ROCJITSU_CODE_ARCH_CDNA4:
+  case rocjitsu::IsaFamily::Cdna1:
+  case rocjitsu::IsaFamily::Cdna2:
+  case rocjitsu::IsaFamily::Cdna3:
+  case rocjitsu::IsaFamily::Cdna4:
     profiling_move = 0xBEFC0073u;
     exception_move = 0xBEFC006Fu;
     break;
-  case ROCJITSU_CODE_ARCH_RDNA1:
-  case ROCJITSU_CODE_ARCH_RDNA2:
+  case rocjitsu::IsaFamily::Rdna1:
+  case rocjitsu::IsaFamily::Rdna2:
     profiling_move = 0xBEFC0373u;
     exception_move = 0xBEFC036Fu;
     break;
-  case ROCJITSU_CODE_ARCH_RDNA3:
-  case ROCJITSU_CODE_ARCH_RDNA3_5:
+  case rocjitsu::IsaFamily::Rdna3:
+  case rocjitsu::IsaFamily::Rdna3_5:
     profiling_move = 0xBEFD0073u;
     exception_move = 0xBEFD006Fu;
     break;
@@ -122,10 +124,12 @@ classify_pre_gfx12_trap_interrupt_site(rj_code_arch_t arch, uint32_t payload_mov
     return TrapInterruptSite::Unknown;
   }
 
-  if (payload_move == profiling_move)
+  if (payload_move == profiling_move) {
     return TrapInterruptSite::Profiling;
-  if (payload_move == exception_move)
+  }
+  if (payload_move == exception_move) {
     return TrapInterruptSite::QueueException;
+  }
   return TrapInterruptSite::Unknown;
 }
 
@@ -140,9 +144,10 @@ struct IpcHandleKey {
 struct IpcHandleKeyHash {
   size_t operator()(const IpcHandleKey &key) const {
     size_t hash_value = std::hash<uint32_t>{}(key.words[0]);
-    for (int idx = 1; idx < 4; idx++)
+    for (int idx = 1; idx < 4; idx++) {
       hash_value ^= std::hash<uint32_t>{}(key.words[idx]) + 0x9e3779b9 + (hash_value << 6) +
                     (hash_value >> 2);
+    }
     return hash_value;
   }
 };
@@ -198,7 +203,28 @@ private:
 /// overloads so each client thread identifies itself by connection, not by
 /// shared mutable state.
 class SimulatedKfd : public LinuxKfd {
+  class LocalIngressCache;
+  // Borrowed host-command owner; trivial TLS does not retain the library.
+  inline static thread_local std::unique_ptr<LocalIngressCache> *scoped_ingress_cache_ = nullptr;
+  static LocalIngressCache &thread_ingress_cache();
+
 public:
+  /// @brief Bound host-thread ingress caches to the current command.
+  /// @details Simulation workers retain their caches outside this scope.
+  class ScopedIngressCache {
+  public:
+    ScopedIngressCache();
+    ~ScopedIngressCache();
+    ScopedIngressCache(const ScopedIngressCache &) = delete;
+    ScopedIngressCache &operator=(const ScopedIngressCache &) = delete;
+
+  private:
+    // Allocated only when this command enters the local memory fast path.
+    std::unique_ptr<LocalIngressCache> cache_;
+    // Borrowed enclosing scope, restored before releasing the current cache.
+    std::unique_ptr<LocalIngressCache> *previous_;
+  };
+
   /// Minimum backing descriptor requested when the process limit permits it.
   /// Shared with the interposer so its early table growth covers this range.
   static constexpr int kBackingFdMin = 4096;
@@ -311,6 +337,8 @@ public:
     runtime_exception_result_hook_for_testing_ = std::move(hook);
   }
 
+  void set_process_passthrough_for_testing(uint32_t process_id, bool passthrough);
+
   /// @brief Inject an errno for debugger-notifier duplication.
   void set_debug_notifier_dup_error_for_testing(std::optional<int> error) {
     std::lock_guard<std::mutex> lock(debug_sessions_mutex_);
@@ -378,8 +406,9 @@ public:
 
     void report_memory_fault(uint32_t vmid, uint64_t addr,
                              amdgpu::MemoryFaultCause cause) override {
-      if (process_ != nullptr && process_->process_id() == vmid)
+      if (process_ != nullptr && process_->process_id() == vmid) {
         driver_->report_memory_fault(process_, addr, gpu_id_, cause);
+      }
     }
 
   private:
@@ -438,10 +467,10 @@ public:
   [[nodiscard]] std::optional<int> dup_mmap_memfd(uint32_t process_id, off_t offset) const;
   /// @}
 
-  void setup_topology(const Sysfs::GpuInfo &gpu);
-  void setup_topology(const config::KfdDeviceConfig &dev, uint32_t num_xcc,
+  bool setup_topology(const Sysfs::GpuInfo &gpu);
+  bool setup_topology(const config::KfdDeviceConfig &dev, uint32_t num_xcc,
                       const config::PciDeviceConfig &pci = {});
-  void setup_topology(const std::vector<config::KfdDeviceConfig> &devs, uint32_t num_xcc,
+  bool setup_topology(const std::vector<config::KfdDeviceConfig> &devs, uint32_t num_xcc,
                       bool publish_peer_links = true, bool strict_render_minor = false,
                       const config::PciDeviceConfig &pci = {});
   /// @brief Whether render-node opens must match a configured minor exactly.
@@ -454,8 +483,8 @@ public:
   /// @details The interposer routes non-KFD fixed mappings here so a successful replacement no
   /// longer remains protected or teardown-owned as a doorbell. The canonical backing and private
   /// command-processor alias are retained. A failed mmap restores the retired GPU mappings/views.
-  void *mmap_replacing_client_doorbell_views(void *addr, size_t length, int prot, int flags, int fd,
-                                             off_t offset) override;
+  void *replace_client_views(void *addr, const FixedMappingExtent &extent,
+                             const std::function<void *()> &map) override;
 
   uint32_t gpu_id() const { return gpus_.empty() ? 0 : gpus_[0].gpu_id; }
   uint32_t num_gpus() const { return static_cast<uint32_t>(gpus_.size()); }
@@ -527,6 +556,8 @@ public:
   /// requested allocation flags. mapping_flags_for_handle encodes that policy as
   /// COHERENT for the interposer's GEM_VA path.
   static amdgpu::Mtype pte_mtype_for_flags(uint32_t alloc_flags, bool shared = false);
+  /// Whether the selected render node executes the GFX10 ordered-append reset ABI.
+  [[nodiscard]] bool supports_pm4_gds_wave_id_reset(uint32_t render_minor) const;
   /// @brief Submit compute IBs to the CP assigned to a DRM file/context/ring key.
   int submit_pm4(uint32_t render_minor, uint64_t queue_key, amdgpu::Pm4Submission submission);
   /// Cancel accepted work and release the queue owned by one DRM context/ring.
@@ -555,6 +586,8 @@ public:
 
   private:
     std::shared_ptr<KfdProcess> process_;
+    // Match the lock order of KFD allocation and grant updates.
+    std::unique_lock<std::mutex> alloc_lock_;
     KfdProcess::PageTableTransaction transaction_;
   };
 
@@ -627,12 +660,12 @@ public:
                                    const amdgpu::GpuVmAccess &expected, uint64_t address,
                                    size_t size);
   /// @brief Probe or optionally fill one cacheable peer read under KFD authority.
-  /// @details A null stamp probes only resident bytes. A completed stamp may
-  /// fill after exact ingress, PTE, route, namespace, and version rechecks.
+  /// @details A null fill probes resident bytes. Installation requires current
+  /// ingress, PTE, route, namespace and a live fill in the requester cache domain.
   [[nodiscard]] bool try_gpu_peer_cache_read(uint32_t process_id, uint32_t gpu_id,
                                              const amdgpu::GpuVmAccess &expected, uint64_t address,
                                              std::span<std::byte> bytes,
-                                             const CanonicalLineFreshness::ReadStamp *stamp,
+                                             const amdgpu::PendingCacheFill *pending_fill,
                                              amdgpu::ComputeUnitCore &cu, SoC &soc, bool scalar);
   /// @brief Prepare retained local or canonical dirty writeback before cache locks.
   /// @details The requested range is expanded to 128-byte cache lines. Every
@@ -647,7 +680,7 @@ public:
   /// @brief Close and drain without running maintenance on the releasing thread.
   [[nodiscard]] bool close_gpu_alias_ingress(const KfdProcess::GpuAliasRecord &alias,
                                              GpuAliasIngressGate::OwnerPost owner_post,
-                                             std::function<void()> drained) {
+                                             std::function<int()> drained) {
     return alias_ingress_gate_->close(GpuAliasIngressGate::key(alias), std::move(owner_post),
                                       std::move(drained));
   }
@@ -740,8 +773,12 @@ public:
     uint32_t gpu_id = 0;
     /// Legacy KFD binding factory layered over the frontend-neutral VM service.
     std::unique_ptr<amdgpu::LegacyGpuVmAdapter> legacy_vm;
-    /// One revocable route owned by this frontend and carried only by its queues.
+    /// SDMA and SQ interrupts require a marked event mailbox on every GPU.
     amdgpu::InterruptSubscription interrupt_subscription;
+    /// CP completions follow the GC version's named-event mailbox rule.
+    amdgpu::InterruptSubscription cp_interrupt_subscription;
+    /// Software queue exceptions signal runtime events without GPU mailboxes.
+    amdgpu::InterruptSubscription exception_event_subscription;
     bool cps_initialized = false;
     /// Whether the "no CWSR layout for this architecture" warning has been
     /// logged for this GPU. The check now runs per faulting access rather than
@@ -778,6 +815,7 @@ private:
       const std::shared_ptr<PrivateGttCopySourceGate> &gate) noexcept;
 
   friend class VirtualMachine;
+  friend class amdgpu::KfdInterruptTestAccess;
   friend class amdgpu::KfdPreparedProviderTestAccess;
 
   using CacheWritebackResolver =
@@ -820,9 +858,9 @@ private:
   /// endpoint child can be destroyed.
   struct PeerEndpointAccess {
     std::mutex mutex;
-    FabricEndpoint *endpoint = nullptr;
+    PeerMemoryFabric *endpoint = nullptr;
   };
-  void attach_fabric_endpoint(FabricEndpoint *endpoint) {
+  void attach_peer_memory_fabric(PeerMemoryFabric *endpoint) {
     std::lock_guard lock(peer_endpoint_access_->mutex);
     peer_endpoint_access_->endpoint = endpoint;
   }
@@ -864,10 +902,9 @@ private:
     std::shared_ptr<LivePeerEffectLease> lease;
   };
 
-  [[nodiscard]] std::optional<LivePeerAliasSelection>
-  try_select_live_peer_aliases(const KfdProcess::GpuAliasRecord &requester,
-                               const FabricBacking &backing, amdgpu::MemoryIngressPermit driver_pin,
-                               bool allow_cacheable_aliases, bool &busy);
+  [[nodiscard]] std::optional<LivePeerAliasSelection> try_select_live_peer_aliases(
+      const KfdProcess::GpuAliasRecord &requester, const simdojo::RetainedMemoryRange &backing,
+      amdgpu::MemoryIngressPermit driver_pin, bool allow_cacheable_aliases, bool &busy);
 
   std::shared_ptr<CuIngressAccess> cu_ingress_access_ = std::make_shared<CuIngressAccess>();
   std::shared_ptr<GpuAliasIngressGate> alias_ingress_gate_ =
@@ -917,7 +954,7 @@ private:
   void finish_ordinary_mapping(const KfdProcess &proc, uint64_t handle);
   int run_ordinary_mapping_drain(KfdProcess &proc, uint64_t handle,
                                  const PendingOrdinaryMapping &pending, bool retry,
-                                 const std::function<void()> &work);
+                                 const std::function<int()> &work);
 
   /// Resolve a multi-GPU DRM render minor through published node metadata.
   /// Before topology setup, retain the legacy ordinal fallback used by tests.
@@ -948,7 +985,7 @@ private:
   has_exclusive_canonical_lines(std::span<const KfdProcess::GpuAliasRecord> aliases) const;
 
   /// @brief Select owner GPU domains for local-only retirement, all domains for canonical aliases.
-  [[nodiscard]] std::vector<amdgpu::DeviceCacheDomain>
+  [[nodiscard]] util::FailureOr<std::vector<amdgpu::DeviceCacheDomain>>
   maintenance_domains_for_aliases(std::span<const KfdProcess::GpuAliasRecord> aliases) const;
 
   /// @brief Form an exact UC scope for a current canonical grant and VM.
@@ -964,9 +1001,11 @@ private:
 
   /// @brief Get the ordinal (0-based index) for a gpu_id. Returns 0 if not found.
   uint32_t gpu_ordinal(uint32_t gpu_id) const {
-    for (uint32_t i = 0; i < gpus_.size(); ++i)
-      if (gpus_[i].gpu_id == gpu_id)
+    for (uint32_t i = 0; i < gpus_.size(); ++i) {
+      if (gpus_[i].gpu_id == gpu_id) {
         return i;
+      }
+    }
     return 0;
   }
 
@@ -1128,7 +1167,7 @@ private:
   bool debug_stop_publishable(uint32_t gpu_id);
   int resume_debug_queues(KfdProcess *proc, uint32_t *queue_ids, uint32_t num_queues);
   void apply_cwsr_to_wave(amdgpu::Wavefront &wf, const kmd::CwsrWaveState &state,
-                          rj_code_arch_t arch);
+                          rocjitsu::IsaFamily arch);
 
   /// @brief Address-watchpoint handler installed on every compute unit.
   /// @details Runs on the engine thread for each active-lane global-memory

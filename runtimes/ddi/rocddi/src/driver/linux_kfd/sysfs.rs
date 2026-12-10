@@ -8,8 +8,11 @@
 //! current native identity before publication and again before activation.
 //! Parsers reject incomplete, duplicate, overflowing, or internally inconsistent
 //! properties rather than filling important device facts with defaults.
+
+mod directory;
+
 use super::target::KfdTargetProfile;
-use super::{errno, error, native_error, sys};
+use super::{errno, error, native_error};
 use crate::driver::{DriverInstanceId, KfdAccessTarget};
 use crate::memory::storage::Shared;
 use crate::memory::storage::TryPush;
@@ -29,6 +32,10 @@ use std::path::Path;
 /// Stable KFD and DRM identity and capabilities for one topology node.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct KfdNode {
+    /// A coherent host XGMI route supports atomic access to local controls.
+    pub host_atomics: bool,
+    /// Native debug metadata retained from the same discovery snapshot.
+    pub debug: KfdDebugProperties,
     /// Sysfs topology node number.
     pub node: u32,
     /// Native KFD GPU identifier used by ioctls.
@@ -45,6 +52,35 @@ pub(crate) struct KfdNode {
     pub local_memory_bytes: u64,
     /// Host-visible local memory in bytes.
     pub public_memory_bytes: u64,
+}
+
+/// Debug metadata not already retained by queue and endpoint identity fields.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct KfdDebugProperties {
+    /// Native `location_id` field from KFD or the matching PCI endpoint.
+    pub location_id: u32,
+    /// Native `vendor_id` field from KFD or the matching PCI endpoint.
+    pub vendor_id: u32,
+    /// Native `device_id` field from KFD or the matching PCI endpoint.
+    pub device_id: u32,
+    /// Native `revision_id` field from KFD or the matching PCI endpoint.
+    pub revision_id: u32,
+    /// Native `subsystem_vendor_id` field from KFD or the matching PCI endpoint.
+    pub subsystem_vendor_id: u32,
+    /// Native `subsystem_device_id` field from KFD or the matching PCI endpoint.
+    pub subsystem_device_id: u32,
+    /// Native `fw_version` field from KFD or the matching PCI endpoint.
+    pub fw_version: u32,
+    /// Native `simd_count` field from KFD or the matching PCI endpoint.
+    pub simd_count: u32,
+    /// Native `max_waves_per_simd` field from KFD or the matching PCI endpoint.
+    pub max_waves_per_simd: u32,
+    /// Native `simd_arrays_per_engine` field from KFD or the matching PCI endpoint.
+    pub simd_arrays_per_engine: u32,
+    /// Native `capability` field from KFD or the matching PCI endpoint.
+    pub capability: u32,
+    /// Native `debug_prop` field from KFD or the matching PCI endpoint.
+    pub debug_prop: u32,
 }
 
 /// Queue and shader properties required to qualify KFD transports.
@@ -311,7 +347,7 @@ fn caches(root: &str, node: u32, count: u32) -> Result<DiscoveredCaches, Error> 
         .map_err(|_| error(ErrorKind::ResourceExhausted, "native cache count overflow"))?;
     let mut records = crate::memory::storage::try_vec_with_capacity(capacity)?;
     let path = StackPath::new(format_args!("{root}/nodes/{node}/caches"))?;
-    sys::numeric_directories(path.path(), &mut |ordinal| {
+    directory::numeric_directories(path.path(), &mut |ordinal| {
         if ordinal >= count || records.iter().any(|(seen, _)| *seen == ordinal) {
             return Err(error(
                 ErrorKind::InvalidData,
@@ -406,7 +442,7 @@ fn memory_banks(root: &str, node: u32, count: u32) -> Result<Vec<DiscoveredBank>
     })?;
     let mut records = crate::memory::storage::try_vec_with_capacity(capacity)?;
     let path = StackPath::new(format_args!("{root}/nodes/{node}/mem_banks"))?;
-    sys::numeric_directories(path.path(), &mut |ordinal| {
+    directory::numeric_directories(path.path(), &mut |ordinal| {
         if ordinal >= count || records.iter().any(|(seen, _)| *seen == ordinal) {
             return Err(error(
                 ErrorKind::InvalidData,
@@ -511,7 +547,7 @@ fn read_all(
         };
         let mut records = Vec::new();
         let nodes = StackPath::new(format_args!("{root}/nodes"))?;
-        let result = sys::numeric_directories(nodes.path(), &mut |node| {
+        let result = directory::numeric_directories(nodes.path(), &mut |node| {
             let gpu_id = u32::try_from(scalar(format_args!("{root}/nodes/{node}/gpu_id"))?)
                 .map_err(|_| error(ErrorKind::InvalidData, "GPU ID exceeds u32"))?;
             let record = if gpu_id == 0 && include_host_facts {
@@ -842,7 +878,7 @@ fn node_memory_links(
         }
         let path = StackPath::new(format_args!("{root}/nodes/{node}/{directory}"))?;
         let mut seen = 0u32;
-        sys::numeric_directories(path.path(), &mut |link| {
+        directory::numeric_directories(path.path(), &mut |link| {
             seen = seen
                 .checked_add(1)
                 .ok_or_else(|| error(ErrorKind::ResourceExhausted, "native link count overflow"))?;
@@ -930,6 +966,42 @@ fn memory_links(
     } else {
         Shared::new(links).map(Some).map_err(Into::into)
     }
+}
+
+/// Requires the CPU-to-GPU direction of a coherent XGMI route before exposing
+/// CPU atomic operations on device-local queue controls.
+fn host_local_atomics(
+    root: &str,
+    gpu_node: u32,
+    links: Option<&[KfdReportedLink]>,
+) -> Result<bool, Error> {
+    for link in links
+        .unwrap_or_default()
+        .iter()
+        .filter(|link| link.target_is_host)
+    {
+        let host = link.target.node;
+        let path = StackPath::new(format_args!("{root}/nodes/{host}/properties"))?;
+        let mut bytes = [0; 16384];
+        let properties = Properties::new(read(path.path(), &mut bytes)?)?;
+        let reverse = node_memory_links(
+            root,
+            host,
+            0,
+            properties.optional_u32("io_links_count")?.unwrap_or(0),
+            properties.optional_u32("p2p_links_count")?.unwrap_or(0),
+        )?;
+        if reverse.iter().any(|route| {
+            route.target.node == gpu_node
+                && route.info.kind == MemoryLinkType::Xgmi
+                && route.info.coherent_support
+                && route.info.atomic_support_32bit
+                && route.info.atomic_support_64bit
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[allow(
@@ -1058,7 +1130,8 @@ fn read_node(
             "incomplete native SDMA metadata",
         ));
     }
-    let sdma_ip = sdma_version(drm, render)?;
+    let sdma_ip = ip_version(drm, render, 42)?;
+    let gc_ip = ip_version(drm, render, 11)?;
     // This transport publishes monotonic 64-bit byte indices and 64-bit
     // doorbells across the supported GFX9–GFX12 native targets. GFX9 uses
     // ROCr's SDMA v4 packet path, so its IP version must match that dialect.
@@ -1121,7 +1194,9 @@ fn read_node(
         ));
     }
     name[..text.len()].copy_from_slice(text.as_bytes());
-    let native = KfdNode {
+    let mut native = KfdNode {
+        debug: KfdDebugProperties::default(),
+        host_atomics: host_local_atomics(root, node, memory_links.as_deref().map(Vec::as_slice))?,
         node,
         gpu_id,
         render_minor: Some(render),
@@ -1154,6 +1229,20 @@ fn read_node(
             "render endpoint no longer matches topology",
         ));
     }
+    native.debug = KfdDebugProperties {
+        location_id: location,
+        vendor_id: vendor,
+        device_id: device,
+        revision_id: pci.revision_id,
+        subsystem_vendor_id: pci.subsystem_vendor_id,
+        subsystem_device_id: pci.subsystem_device_id,
+        fw_version: p.optional_u32("fw_version")?.unwrap_or(0),
+        simd_count: simds,
+        max_waves_per_simd: p.u32("max_waves_per_simd")?,
+        simd_arrays_per_engine: arrays_per_engine,
+        capability,
+        debug_prop: p.optional_u32("debug_prop")?.unwrap_or(0),
+    };
     let supports_aql = super::queue::supports_aql(&native);
     let supports_pm4 = super::queue::supports_pm4(&native);
     let endpoint = Endpoint {
@@ -1166,6 +1255,7 @@ fn read_node(
                 gfx_major: gfx / 10000,
                 gfx_minor: (gfx / 100) % 100,
                 gfx_stepping: gfx % 100,
+                gc_ip,
                 target_profile: queues.target_profile,
                 unique_id,
                 hive_id,
@@ -1185,6 +1275,13 @@ fn read_node(
                 xcc_count: xcc,
                 shader_engine_count_per_xcc: arrays / arrays_per_xcc,
                 shader_array_count_per_engine: arrays_per_engine,
+                maximum_compute_units_per_shader_engine: p
+                    .optional_u32("cu_per_simd_array")?
+                    .unwrap_or(0)
+                    .checked_mul(arrays_per_engine)
+                    .ok_or_else(|| {
+                        error(ErrorKind::InvalidData, "shader engine capacity overflows")
+                    })?,
                 sdma_xgmi_engine_count: sdma_xgmi_engines,
                 gws_count,
                 iommu_v2_supported: capability & (1 << 1) != 0,
@@ -1199,12 +1296,25 @@ fn read_node(
                 ))
                 .is_ok_and(|path| File::open(path.path()).is_ok()),
                 queues: GpuQueueCapabilities {
-                    copy: if !cfg!(target_arch = "x86_64") || !sdma_qualified {
+                    copy: if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
+                        || !sdma_qualified
+                    {
                         None
                     } else {
                         match (target_profile.sdma_dialect(), sdma_ip) {
-                            (Some(GpuSdmaDialect::Gfx9), _) => {
-                                Some(crate::topology::GpuCopyTransport::User)
+                            (
+                                Some(
+                                    GpuSdmaDialect::Gfx9
+                                    | GpuSdmaDialect::Gfx10
+                                    | GpuSdmaDialect::Gfx11,
+                                ),
+                                _,
+                            ) => Some(crate::topology::GpuCopyTransport::User),
+                            (Some(GpuSdmaDialect::Gfx1200), Some((7, 0, 1)))
+                                if cfg!(target_arch = "x86_64")
+                                    && target_profile == GpuTargetProfile::Gfx1201 =>
+                            {
+                                Some(crate::topology::GpuCopyTransport::PreferUser)
                             }
                             (Some(GpuSdmaDialect::Gfx1200), Some((7, 0, 1)))
                             | (Some(GpuSdmaDialect::Gfx1250), Some((7, 1, 0))) => {
@@ -1225,8 +1335,10 @@ fn read_node(
                         ring_alignment: 1024,
                     }),
                     // GFX12 shares the AQL system-scope cache protocol.
-                    aql_system_cache_control: cfg!(target_arch = "x86_64")
-                        && supports_aql
+                    aql_system_cache_control: cfg!(any(
+                        target_arch = "x86_64",
+                        target_arch = "aarch64"
+                    )) && supports_aql
                         && target_profile.supports_kernel_submission(),
                     pm4: supports_pm4.then_some(crate::topology::GpuUserQueueCapabilities {
                         dispatch_scratch: target_profile.supports_pm4_dispatch_scratch(),
@@ -1245,7 +1357,7 @@ fn read_node(
                         ring_alignment: 1024,
                         ..crate::topology::GpuUserQueueCapabilities::default()
                     }),
-                    kernel_sdma: cfg!(target_arch = "x86_64")
+                    kernel_sdma: cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
                         && sdma_qualified
                         && matches!(
                             (target_profile.sdma_dialect(), sdma_ip),
@@ -1253,8 +1365,10 @@ fn read_node(
                                 | (Some(GpuSdmaDialect::Gfx1250), Some((7, 1, 0)))
                         ),
                     // USER_GCR requires the matching target-specific SDMA packet format.
-                    sdma_system_cache_control: cfg!(target_arch = "x86_64")
-                        && sdma_qualified
+                    sdma_system_cache_control: cfg!(any(
+                        target_arch = "x86_64",
+                        target_arch = "aarch64"
+                    )) && sdma_qualified
                         && matches!(
                             (target_profile.sdma_dialect(), sdma_ip),
                             (Some(GpuSdmaDialect::Gfx1200), Some((7, 0, 1)))
@@ -1266,7 +1380,7 @@ fn read_node(
         },
         local_memory_bytes: local,
         host_visible_local_memory_bytes: public,
-        host_local_cacheability: (cfg!(target_arch = "x86_64")
+        host_local_cacheability: (cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
             && public != 0
             && matches!(
                 target_profile,
@@ -1320,24 +1434,24 @@ pub(super) fn can_access_local_memory(consumer: &Endpoint, owner: &Endpoint) -> 
             }))
 }
 
-fn sdma_version(drm: &str, render: u32) -> Result<Option<(u32, u32, u32)>, Error> {
+fn ip_version(drm: &str, render: u32, block: u32) -> Result<Option<(u32, u32, u32)>, Error> {
     let path = StackPath::new(format_args!(
-        "{drm}/renderD{render}/device/ip_discovery/die/0/42/0"
+        "{drm}/renderD{render}/device/ip_discovery/die/0/{block}/0"
     ))?;
     match File::open(path.path()) {
         Ok(_) => (),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(native_error("SDMA metadata open", e)),
+        Err(e) => return Err(native_error("GPU IP metadata open", e)),
     }
     let mut version = [0u32; 3];
     for (i, name) in ["major", "minor", "revision"].into_iter().enumerate() {
         let value = scalar(format_args!(
-            "{drm}/renderD{render}/device/ip_discovery/die/0/42/0/{name}"
+            "{drm}/renderD{render}/device/ip_discovery/die/0/{block}/0/{name}"
         ))?;
         version[i] = u32::try_from(value)
             .ok()
             .filter(|v| *v <= 255)
-            .ok_or_else(|| error(ErrorKind::InvalidData, "invalid SDMA IP version"))?;
+            .ok_or_else(|| error(ErrorKind::InvalidData, "invalid GPU IP version"))?;
     }
     Ok(Some((version[0], version[1], version[2])))
 }
@@ -1384,6 +1498,10 @@ fn target_memory(gfx: u32, device: u32) -> Option<(u32, bool)> {
 }
 
 pub(super) fn open_render(minor: u32) -> io::Result<File> {
+    #[cfg(test)]
+    if let Some(result) = super::drm::scripted_render(minor) {
+        return result;
+    }
     let path = StackPath::new(format_args!("/dev/dri/renderD{minor}"))
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     OpenOptions::new().read(true).write(true).open(path.path())
@@ -1474,6 +1592,26 @@ mod tests {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn graphics_core_identity_is_optional_and_independent_of_compiler_target() {
+        let fixture = Fixture::new();
+        let (root, drm) = fixture.roots();
+        let id = [1, 0, 0, 0, 42, 0, 0, 0, 123, 0, 0, 0, 0, 0, 0, 0];
+        let endpoint = open_endpoint(&root, &drm, id).unwrap();
+        assert_eq!(endpoint.gpu().unwrap().gc_ip, None);
+        let gc = fixture
+            .0
+            .join("drm/renderD128/device/ip_discovery/die/0/11/0");
+        std::fs::create_dir_all(&gc).unwrap();
+        for (name, value) in [("major", "12"), ("minor", "1"), ("revision", "0")] {
+            std::fs::write(gc.join(name), value).unwrap();
+        }
+        let endpoint = open_endpoint(&root, &drm, id).unwrap();
+        let gpu = endpoint.gpu().unwrap();
+        assert_eq!(gpu.gc_ip, Some((12, 1, 0)));
+        assert_eq!((gpu.gfx_major, gpu.gfx_minor, gpu.gfx_stepping), (12, 0, 1));
     }
 
     #[test]
@@ -1642,10 +1780,13 @@ mod tests {
             Some(HostCacheability::WriteCombined)
         );
         assert!(gpu.queues.aql.is_some() && gpu.queues.sdma.is_some());
-        assert_eq!(gpu.queues.pm4.is_some(), cfg!(target_arch = "x86_64"));
+        assert_eq!(
+            gpu.queues.pm4.is_some(),
+            cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
+        );
         assert_eq!(
             gpu.queues.aql_system_cache_control,
-            cfg!(target_arch = "x86_64")
+            cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
         );
         std::fs::create_dir(fixture.0.join("topology/nodes/2")).unwrap();
         std::fs::write(fixture.0.join("topology/nodes/2/gpu_id"), "not a number").unwrap();
@@ -1658,6 +1799,44 @@ mod tests {
         assert_eq!(
             open_endpoint(&root, &drm, stale).unwrap_err().kind(),
             ErrorKind::DeviceLost
+        );
+    }
+
+    #[test]
+    fn missing_topology_is_empty_but_malformed_discovery_is_an_error() {
+        let fixture = Fixture::new();
+        let (root, drm) = fixture.roots();
+        let generation = fixture.0.join("topology/generation_id");
+        let id = [1, 0, 0, 0, 42, 0, 0, 0, 123, 0, 0, 0, 0, 0, 0, 0];
+        std::fs::remove_file(&generation).unwrap();
+        let mut visits = 0;
+        enumerate(&root, &drm, &mut |_| {
+            visits += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(visits, 0);
+        assert!(probe_endpoint(&root, &drm, id).unwrap().is_none());
+
+        std::fs::write(&generation, "invalid").unwrap();
+        assert_eq!(
+            enumerate(&root, &drm, &mut |_| Ok(())).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+        assert_eq!(
+            probe_endpoint(&root, &drm, id).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+
+        std::fs::write(&generation, "2").unwrap();
+        let node = fixture.0.join("topology/nodes/1");
+        std::fs::write(node.join("gpu_id"), "53").unwrap();
+        assert!(probe_endpoint(&root, &drm, id).unwrap().is_none());
+        std::fs::remove_dir_all(&node).unwrap();
+        std::fs::write(&node, "1").unwrap();
+        assert_eq!(
+            probe_endpoint(&root, &drm, id).unwrap_err().kind(),
+            ErrorKind::InvalidData
         );
     }
 
@@ -1814,6 +1993,41 @@ mod tests {
             second.activate(&endpoint).err().unwrap().kind(),
             ErrorKind::InvalidArgument
         );
+    }
+
+    #[test]
+    fn host_atomics_require_coherent_xgmi_and_both_widths_from_cpu_to_gpu() {
+        let fixture = Fixture::new();
+        let (root, _) = fixture.roots();
+        let nodes = fixture.0.join("topology/nodes");
+        for node in [0, 1] {
+            std::fs::create_dir_all(nodes.join(format!("{node}/io_links/0"))).unwrap();
+        }
+        std::fs::write(nodes.join("0/gpu_id"), "0").unwrap();
+        std::fs::write(nodes.join("0/properties"), "io_links_count 1").unwrap();
+        std::fs::write(
+            nodes.join("1/io_links/0/properties"),
+            "type 11\nnode_from 1\nnode_to 0\nflags 1\n",
+        )
+        .unwrap();
+        let links = node_memory_links(&root, 1, 42, 1, 0).unwrap();
+        for (kind, flags, expected) in [
+            (11, 1, true),
+            (11, 1 | 2, false), // Noncoherent.
+            (11, 1 | 4, false), // No 32-bit atomics.
+            (11, 1 | 8, false), // No 64-bit atomics.
+            (2, 1, false),      // PCIe, even with both widths.
+        ] {
+            std::fs::write(
+                nodes.join("0/io_links/0/properties"),
+                format!("type {kind}\nnode_from 0\nnode_to 1\nflags {flags}\n"),
+            )
+            .unwrap();
+            assert_eq!(
+                host_local_atomics(&root, 1, Some(&links)).unwrap(),
+                expected
+            );
+        }
     }
 
     #[test]
@@ -2037,7 +2251,7 @@ mod tests {
             (3, 2, 256, 8),
             (1, 1, 32, 10),
             (0, 1, 32, 9),
-            (2, 3, 8192, 5),
+            (2, 3, 8192, 7),
             (4, 2, 128, 13),
         ] {
             let directory = fixture.0.join(format!("topology/nodes/1/caches/{ordinal}"));
@@ -2070,6 +2284,7 @@ mod tests {
         assert!(!crate::device::gpu::is_compute_data_cache(&caches[2]));
         assert!(crate::device::gpu::is_compute_data_cache(&caches[3]));
         assert_eq!(caches[2].associations, CacheAssociations::CPU);
+        assert_eq!(caches[2].kind, CacheKind::Unified);
         assert_eq!(
             caches[4].associations,
             CacheAssociations::CPU | CacheAssociations::GPU_COMPUTE_UNIT
@@ -2177,15 +2392,15 @@ mod tests {
             assert!(queues.aql.is_some());
             assert_eq!(
                 queues.aql_system_cache_control,
-                cfg!(target_arch = "x86_64") && supported
+                cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) && supported
             );
             assert_eq!(
                 queues.pm4_system_cache_control,
-                cfg!(target_arch = "x86_64") && supported
+                cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) && supported
             );
             assert_eq!(
                 queues.pm4.is_some(),
-                cfg!(target_arch = "x86_64") && supported
+                cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) && supported
             );
         }
     }
@@ -2367,6 +2582,82 @@ mod tests {
             ErrorKind::InvalidData
         );
         assert!(!visited);
+    }
+
+    #[test]
+    fn inconsistent_node_and_render_facts_prevent_publication() {
+        let fixture = Fixture::new();
+        let (root, drm) = fixture.roots();
+        let node = fixture.0.join("topology/nodes/1");
+        let render = fixture.0.join("drm/renderD128/device");
+        let reject = |kind| {
+            let mut visits = 0;
+            let error = enumerate(&root, &drm, &mut |_| {
+                visits += 1;
+                Ok(())
+            })
+            .unwrap_err();
+            assert_eq!(error.kind(), kind);
+            assert_eq!(visits, 0);
+        };
+        let path = node.join("properties");
+        let original = std::fs::read_to_string(&path).unwrap();
+        for (key, replacement) in [
+            ("simd_count 64", "simd_count 63"),
+            ("num_xcc 1", "num_xcc 4294967295"),
+            ("array_count 4", "array_count 3"),
+            ("max_waves_per_simd 16", "max_waves_per_simd 2147483648"),
+            ("wave_front_size 32", "wave_front_size 16"),
+            ("location_id 256", "location_id 65536"),
+            ("ctl_stack_size 4096\n", ""),
+            ("num_sdma_engines 2\n", ""),
+        ] {
+            std::fs::write(&path, original.replace(key, replacement)).unwrap();
+            reject(ErrorKind::InvalidData);
+        }
+        std::fs::write(&path, vec![b' '; 16384]).unwrap();
+        reject(ErrorKind::InvalidData);
+        std::fs::write(&path, original).unwrap();
+
+        for (path, replacement, kind) in [
+            (node.join("name"), &b"test\0GPU"[..], ErrorKind::InvalidData),
+            (node.join("name"), &[0xff], ErrorKind::InvalidData),
+            (
+                render.join("mem_info_vram_total"),
+                b"0",
+                ErrorKind::InvalidData,
+            ),
+            (render.join("device"), b"0x7551", ErrorKind::DeviceLost),
+        ] {
+            let saved = std::fs::read(&path).unwrap();
+            std::fs::write(&path, replacement).unwrap();
+            reject(kind);
+            std::fs::write(&path, saved).unwrap();
+        }
+        enumerate(&root, &drm, &mut |_| Ok(())).unwrap();
+    }
+
+    #[test]
+    fn memory_bank_ordinals_must_cover_the_declared_range_once() {
+        let fixture = Fixture::new();
+        let (root, _) = fixture.roots();
+        let banks = fixture.0.join("topology/nodes/1/mem_banks");
+        let bank = banks.join("1");
+        std::fs::create_dir_all(&bank).unwrap();
+        std::fs::write(
+            bank.join("properties"),
+            "heap_type 1\nsize_in_bytes 65536\n",
+        )
+        .unwrap();
+        // Ordinal 1 exceeds a single-bank declaration and leaves a gap for two.
+        for count in [1, 2] {
+            assert_eq!(
+                memory_banks(&root, 1, count).err().unwrap().kind(),
+                ErrorKind::InvalidData
+            );
+        }
+        std::fs::rename(&bank, banks.join("0")).unwrap();
+        assert_eq!(memory_banks(&root, 1, 1).unwrap().len(), 1);
     }
 
     #[test]

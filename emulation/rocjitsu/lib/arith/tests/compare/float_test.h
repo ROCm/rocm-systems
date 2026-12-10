@@ -21,7 +21,6 @@
 #include <vector>
 
 namespace rocjitsu::arith::test {
-
 // Literal gfx12 exception cases from the inherited comparison model.
 // Each cause is checked alone, accumulated, and with the
 // exceptional lane inactive. Literal expectations avoid duplicating the model.
@@ -93,7 +92,7 @@ void check_float_compare(Call call, bool gfx12, bool (*predicate)(double, double
         uint64_t flags = cpu | semantics | RJ_ARITH_FP_IEEE_MODE |
                          RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                          (flush ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
-        bool reporting = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+        bool reporting = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
         int error = reporting && !gfx12 ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS : RJ_ARITH_SUCCESS;
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << scenario);
         Mask expected = comparison_mask<Lanes>(mode, exec_mask, [&](int source, int lane) {
@@ -147,7 +146,7 @@ void check_float_compare(Call call, bool gfx12, bool (*predicate)(double, double
                               Width == 16);
         write_compare_operand(r.v + 2, lane, Width, compare_class_value<Width>(test.b_class),
                               Width == 16);
-        uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL |
+        uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                          (flush ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
         const uint32_t causes[] = {test.preserved, test.flushed, test.signaling_preserved,
                                    test.signaling_flushed};
@@ -185,8 +184,8 @@ void check_float_compare(Call call, bool gfx12, bool (*predicate)(double, double
                 mode, exec_mask, [&](int source, int) { return source == Lanes - 1; });
             uint32_t status = 0x80000040U;
             Mask d = 0;
-            ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, exec_mask, mode, &d, r.v,
-                           r.v + 2, &status),
+            ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec_mask,
+                           mode, &d, r.v, r.v + 2, &status),
                       RJ_ARITH_SUCCESS);
             EXPECT_EQ(status, 0x80000040U | (exceptional ? RJ_ARITH_EXCEPTION_INVALID : 0));
           }
@@ -195,5 +194,4 @@ void check_float_compare(Call call, bool gfx12, bool (*predicate)(double, double
     }
   }
 }
-
 } // namespace rocjitsu::arith::test

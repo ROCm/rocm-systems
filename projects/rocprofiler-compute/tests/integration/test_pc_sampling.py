@@ -71,11 +71,13 @@ def _assert_pc_sampling_files(
     assert remaining == {"sysinfo.csv"}
 
 
-def test_pc_sampling_host_trap(binary_handler_profile_rocprof_compute, monkeypatch):
+def test_pc_sampling_host_trap(
+    binary_handler_profile_rocprof_compute, monkeypatch, soc
+):
     """
     Test that PC sampling works with --block 21 and --pc-sampling-method host_trap.
     """
-    integration_common.require_pc_sampling_gpu()
+    integration_common.require_pc_sampling_gpu(soc)
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
 
     options = [
@@ -109,11 +111,13 @@ def test_pc_sampling_host_trap(binary_handler_profile_rocprof_compute, monkeypat
     common.clean_output_dir(config["cleanup"], workload_dir)
 
 
-def test_pc_sampling_stochastic(binary_handler_profile_rocprof_compute, monkeypatch):
+def test_pc_sampling_stochastic(
+    binary_handler_profile_rocprof_compute, monkeypatch, soc
+):
     """
     Test that PC sampling works with --block 21 and --pc-sampling-method stochastic.
     """
-    integration_common.require_pc_sampling_gpu(is_stochastic=True)
+    integration_common.require_pc_sampling_gpu(soc, is_stochastic=True)
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
 
     options = [
@@ -153,6 +157,7 @@ def test_multiprocess_pc_sampling_distinct_code_objects(
     binary_handler_analyze_rocprof_compute,
     monkeypatch,
     sampling_method,
+    soc,
 ):
     """Assert each process keeps its own code-object ID for the same kernel.
 
@@ -163,7 +168,7 @@ def test_multiprocess_pc_sampling_distinct_code_objects(
     split one kernel and merge two.
     """
     integration_common.require_pc_sampling_gpu(
-        is_stochastic=sampling_method == "stochastic"
+        soc, is_stochastic=sampling_method == "stochastic"
     )
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
 
@@ -212,16 +217,24 @@ def test_multiprocess_pc_sampling_distinct_code_objects(
     assert database_path.is_file()
     connection = sqlite3.connect(str(database_path))
     try:
-        samples = pd.read_sql_query(
-            "SELECT DISTINCT pid, code_object_id, kernel_name "
-            "FROM compute_pc_sampling_summary_view",
-            connection,
+        summary_kernel_names = pd.read_sql_query(
+            "SELECT kernel_name FROM compute_pc_sampling_summary_view", connection
+        )["kernel_name"]
+        isa_rows = integration_common.read_per_kernel_isa_rows(connection)
+        kernels = pd.read_sql_query(
+            "SELECT kernel_uuid, kernel_name FROM compute_kernel_view", connection
         )
     finally:
         connection.close()
 
+    # The summary merges both processes into one row per kernel.
+    assert sorted(
+        name for name in summary_kernel_names if name in CG_KERNEL_NAMES
+    ) == sorted(CG_KERNEL_NAMES)
+
     # The HIP runtime's own code object is sampled too; only the CG kernels are
     # the subject here.
+    samples = isa_rows[isa_rows["count"].notna()].merge(kernels, on="kernel_uuid")
     cg_samples = samples[samples["kernel_name"].isin(CG_KERNEL_NAMES)]
     assert set(cg_samples["kernel_name"]) == CG_KERNEL_NAMES
 
@@ -238,13 +251,13 @@ def test_multiprocess_pc_sampling_distinct_code_objects(
 
 
 def test_multi_rank_pc_sampling_only(
-    binary_handler_profile_rocprof_compute, monkeypatch
+    binary_handler_profile_rocprof_compute, monkeypatch, soc
 ):
     """
     Test that no multi-rank warning is printed when running with only
     --block 21 (PC sampling only mode requires a single pass) with multi-rank.
     """
-    integration_common.require_pc_sampling_gpu()
+    integration_common.require_pc_sampling_gpu(soc)
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
 
     monkeypatch.setenv("OMPI_COMM_WORLD_RANK", "0")
@@ -280,14 +293,14 @@ def test_multi_rank_pc_sampling_only(
 
 
 def test_multi_rank_warning_pc_sampling_with_counters(
-    binary_handler_profile_rocprof_compute, monkeypatch
+    binary_handler_profile_rocprof_compute, monkeypatch, soc
 ):
     """
     Test that a multi-rank warning is printed when running with --block 21
     and another block (PC sampling with counters mode requires multiple passes)
     with multi-rank.
     """
-    integration_common.require_pc_sampling_gpu()
+    integration_common.require_pc_sampling_gpu(soc)
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
 
     monkeypatch.setenv("OMPI_COMM_WORLD_RANK", "0")
@@ -332,12 +345,13 @@ def test_pc_sampling_profile_then_analyze(
     binary_handler_analyze_rocprof_compute,
     capsys,
     monkeypatch,
+    soc,
 ):
     """
     End-to-end: profile with PC sampling (host_trap), then
     run analysis on the profiling output.
     """
-    integration_common.require_pc_sampling_gpu()
+    integration_common.require_pc_sampling_gpu(soc)
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
 
     options = [
@@ -425,12 +439,13 @@ def test_pc_sampling_with_sol_block(
     binary_handler_analyze_rocprof_compute,
     capsys,
     monkeypatch,
+    soc,
 ):
     """
     PC sampling with counter collection (--block 21 2): profiling produces the
     expected artifacts and analyze renders both counter and PC sampling panels.
     """
-    integration_common.require_pc_sampling_gpu()
+    integration_common.require_pc_sampling_gpu(soc)
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
 
     options = [
@@ -480,8 +495,7 @@ def test_pc_sampling_with_sol_block(
     captured = capsys.readouterr()
     assert "2.1 System Speed-of-Light" in captured.out
     assert "21. PC Sampling" in captured.out
-    # The "instruction" column header only renders when the table has rows.
-    assert "instruction" in captured.out
-    assert "instruction_type" in captured.out
+    # A PC sampling column header only renders when the table has rows.
+    assert "active_thread_percent" in captured.out
 
     common.clean_output_dir(config["cleanup"], workload_dir)

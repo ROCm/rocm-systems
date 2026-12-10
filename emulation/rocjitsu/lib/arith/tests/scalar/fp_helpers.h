@@ -20,7 +20,6 @@
 #include <stdint.h>
 
 namespace rocjitsu::arith::test {
-
 // Check numerical results, aliases and separate numerical/FP-status rejection.
 // Loose arithmetic uses wider mathematical references; integral rounding has
 // exactly representable integer or signed-zero results.
@@ -49,12 +48,12 @@ void check_scalar_fp(Call call, Reference reference, bool exact = false, int out
         }
         bool flush = sample % 3 == 0;
         uint64_t flags = cpu | semantics | (flush ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
-        int wanted = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL && !report
+        int wanted = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS && !report
                          ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                      : exact ? RJ_ARITH_SUCCESS
-                     : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+                     : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                          ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                     : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
+                     : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT
                          ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                          : RJ_ARITH_SUCCESS;
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << sample);
@@ -76,7 +75,7 @@ void check_scalar_fp(Call call, Reference reference, bool exact = false, int out
                        exact ? semantics : RJ_ARITH_SEMANTICS_LOOSE,
                        /*atol=*/0x1p-149f, /*rtol=*/1.2e-7f);
           }
-          if (exact && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+          if (exact && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             uint32_t magnitude = a & (sign - 1);
             if (magnitude > inf && !(magnitude & quiet)) {
               expected_status |= RJ_ARITH_EXCEPTION_INVALID;
@@ -90,6 +89,7 @@ void check_scalar_fp(Call call, Reference reference, bool exact = false, int out
           EXPECT_EQ(alias, words[1]);
           EXPECT_EQ(alias_status, status);
         }
+        // This shared numerical reference does not model their status.
         EXPECT_EQ(status, expected_status);
         EXPECT_EQ(words[0], 123U);
         EXPECT_EQ(words[2], 456U);
@@ -107,9 +107,10 @@ void check_scalar_fp(Call call, Reference reference, bool exact = false, int out
       0);
 }
 
-// One gfx1201 SALU capture: MODE, operands (c is the accumulator or literal) and result.
+// One gfx1201 SALU capture: MODE, operands (c is the accumulator or literal), result and
+// the EXCP_FLAG_USER causes the instruction raised (cleared before, read after it).
 struct ScalarCapture {
-  uint32_t mode, a, b, c, d;
+  uint32_t mode, a, b, c, d, causes;
 };
 
 // Translate captured MODE into the flags rocjitsu passes for one instruction. Input
@@ -133,24 +134,22 @@ inline uint64_t scalar_capture_flags(uint32_t mode, int input_bits, int output_b
   return flags;
 }
 
-// Check captured results in every semantics mode that resolves to exact arithmetic;
-// mode 3 FP status is rejected before outputs change. call(flags, d, a, b, c, status)
-// receives d preloaded with c.
+// Mode 3 FP status is rejected before outputs change. call(flags, d, a, b, c, status) receives d
+// preloaded with c.
 template <size_t N, typename Call>
 void check_scalar_captures(Call call, const ScalarCapture (&captures)[N], int input_bits,
                            int output_bits, bool rounded = true) {
   for (auto cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-          RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-          RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+         {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+          RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       for (const auto &test : captures) {
         SCOPED_TRACE(::testing::Message()
                      << std::hex << cpu << '/' << semantics << " mode 0x" << test.mode << ": 0x"
                      << test.a << ", 0x" << test.b << ", 0x" << test.c);
         const uint64_t flags =
             cpu | semantics | scalar_capture_flags(test.mode, input_bits, output_bits, rounded);
-        const bool status = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+        const bool status = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
         uint32_t d = test.c, fp_status = 0x80000000U;
         ASSERT_EQ(call(flags, &d, test.a, test.b, test.c, &fp_status),
                   status ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS : RJ_ARITH_SUCCESS);
@@ -174,5 +173,4 @@ template <bool Half> double scalar_fp_value(uint32_t bits, bool flush) {
 template <bool Half> uint32_t scalar_fp_bits(double value) {
   return Half ? half_bits(value) : std::bit_cast<uint32_t>(float(value));
 }
-
 } // namespace rocjitsu::arith::test

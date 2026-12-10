@@ -10,10 +10,11 @@
     )
 )]
 
-//! Private interface implemented by each concrete device driver.
+//! Backend-specific interfaces and private device-driver contracts.
 //!
-//! [`Driver`] owns discovery, activation, and shutdown. GPU capabilities are
-//! separate traits so each backend implements only the services it provides.
+//! Backend modules expose native operations to runtime frontends. The private
+//! driver contract owns discovery, activation, and shutdown. GPU capabilities
+//! are separate traits so each backend implements only the services it provides.
 //! Allocation and virtual-memory operations remain separate because their
 //! owners can be shared with other device families. Queue creation belongs to
 //! the matching GPU capability; queue operations belong to the returned owner.
@@ -23,12 +24,31 @@ mod instance;
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-mod linux_kfd;
+pub mod linux_kfd;
 mod resources;
 #[cfg(test)]
 pub(crate) mod test_driver;
 #[cfg(test)]
 mod tests;
+
+// Keep native driver and registry types out of the public configuration bound.
+mod configuration {
+    /// Routes crate-defined configuration through the session's checked helper.
+    pub trait Apply: Sized {
+        /// Selects a backend using `Session::configure_driver`.
+        fn apply(self, session: &mut crate::session::Session) -> Result<(), crate::Error>;
+    }
+}
+
+/// Typed options accepted by [`crate::session::Session::configure`].
+///
+/// Each configuration type selects its owning backend without exposing native
+/// driver types. This trait is sealed; implementations are supplied by the
+/// compiled driver backends. The backend defines its options and activation
+/// constraints, while the session enforces exclusive access to the driver.
+pub trait DriverConfiguration: configuration::Apply {}
+
+impl<C: configuration::Apply> DriverConfiguration for C {}
 
 pub(crate) use instance::{
     DeviceDriverState, DriverInstance, DriverInstanceId, EndpointSelector, EventSubscription,
@@ -43,7 +63,8 @@ pub(crate) use linux_kfd::{KfdEventSubscription, notification as kfd_notificatio
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 pub(crate) use linux_kfd::{
-    KfdKernelQueue, KfdPcSampling, KfdQueue, KfdSignalEvent, LinuxKfdDriver as KfdDriver,
+    KfdKernelQueue, KfdPcSampling, KfdProcessTrap, KfdQueue, KfdSignalEvent,
+    LinuxKfdDriver as KfdDriver,
 };
 pub(crate) use resources::{
     AllocationState, KernelQueueState, PcSamplingState, QueueState, VirtualAddressState,
@@ -69,8 +90,11 @@ use crate::{Error, ErrorKind};
 
 /// Inert constructors for the driver backends compiled into this target.
 /// Each session constructs fresh instances from this immutable catalog.
-pub(crate) type DriverFactory =
-    fn(DriverContextLifetime, crate::os::ProcessIdentity) -> Result<DriverInstance, Error>;
+pub(crate) type DriverFactory = fn(
+    DriverContextLifetime,
+    crate::os::ProcessIdentity,
+    crate::session::SessionAdmission,
+) -> Result<DriverInstance, Error>;
 
 pub(crate) const BUILTIN_DRIVER_FACTORIES: &[DriverFactory] = &[
     #[cfg(all(
@@ -87,9 +111,10 @@ pub(crate) const BUILTIN_DRIVER_FACTORIES: &[DriverFactory] = &[
 fn new_linux_kfd(
     lifetime: DriverContextLifetime,
     process: crate::os::ProcessIdentity,
+    admission: crate::session::SessionAdmission,
 ) -> Result<DriverInstance, Error> {
     Ok(DriverInstance::LinuxKfd(Shared::new(
-        KfdDriver::with_context_lifetime(lifetime, process),
+        KfdDriver::with_admission(lifetime, process, admission),
     )?))
 }
 
@@ -134,6 +159,8 @@ pub(crate) trait CachedInfo {
 pub(crate) trait Driver: Send + Sync {
     /// State retained for one endpoint activated through this driver instance.
     type DeviceState: Clone + Send + Sync;
+    /// Session admission shared by every native owner derived from this driver.
+    fn admission(&self) -> &crate::session::SessionAdmission;
     /// Returns the identity stamped into this driver's passive endpoints.
     fn driver_instance(&self) -> DriverInstanceId;
     /// Returns the context policy fixed when this driver was constructed.
@@ -184,6 +211,17 @@ pub(crate) trait Driver: Send + Sync {
     }
     /// Revalidates an endpoint and acquires its device state.
     fn activate(&self, endpoint: &Endpoint) -> Result<Self::DeviceState, Error>;
+}
+
+/// Driver-owned passive configuration, separate from common lifecycle services.
+pub(crate) trait ConfigurableDriver: Driver {
+    /// Complete set of configuration options understood by this backend.
+    type Configuration;
+
+    /// Replaces pending configuration before activation without native effects.
+    /// Rejects invalid lifecycle state before modifying the stored options.
+    /// Preserves the installed driver's identity and context lifetime.
+    fn configure(&mut self, configuration: Self::Configuration) -> Result<(), Error>;
 }
 
 /// Allocation, registration, and access operations on activated devices.
@@ -342,6 +380,15 @@ pub(crate) trait VirtualMemoryOperations: Driver {
         permissions: DeviceAccess,
     ) -> Result<(), Error>;
     /// Unmaps one host range, retaining its owner if cleanup fails.
+    /// Borrows a still-mapped CPU interval independently of device health.
+    fn diagnostic_virtual_host_mapping(
+        _mapping: &Self::VirtualHostMapping,
+    ) -> Result<crate::device::gpu::diagnostic::DiagnosticMemory<'_>, Error> {
+        Err(Error::Operation {
+            kind: crate::ErrorKind::Unsupported,
+            detail: "virtual host diagnostics unavailable",
+        })
+    }
     fn free_virtual_host_mapping(mapping: &mut Self::VirtualHostMapping) -> Result<(), Error>;
 }
 
@@ -357,8 +404,57 @@ pub(crate) trait UserQueueResource: CachedInfo<Info = QueueTransport> {
     fn check(&self) -> Result<(), Error>;
     /// Samples the native read and write positions without retiring work.
     fn progress(&self) -> Result<(u64, u64), Error>;
+    /// Checks for equal indices without requiring a usable queue identifier.
+    /// An unreadable transport cannot establish consumption.
+    fn publication_consumed(&self) -> bool {
+        self.progress().is_ok_and(|(read, write)| read == write)
+    }
+    /// Inspects any native error payloads the queue itself owns.
+    fn execution_status(&self) -> Result<(), Error> {
+        self.check()
+    }
+    /// Queries driver-reported faults for the VM owning the queue.
+    fn query_vm_fault(&self) -> Result<bool, Error> {
+        Err(Error::Operation {
+            kind: crate::ErrorKind::Unsupported,
+            detail: "native VM fault query unavailable",
+        })
+    }
+    /// Permanently stops and captures native compute diagnostic state.
+    fn core_snapshot(
+        &mut self,
+    ) -> Result<crate::device::gpu::diagnostic::CoreQueueSnapshot<'_>, Error> {
+        Err(Error::Operation {
+            kind: crate::ErrorKind::Unsupported,
+            detail: "native core capture unavailable",
+        })
+    }
     /// Stops native execution while retaining the queue's backing.
     fn inactivate(&mut self) -> Result<(), Error>;
+    /// Removes the native queue and retires its memory accesses, retaining
+    /// transport and mappings until explicit destruction.
+    ///
+    /// # Safety
+    /// The caller permanently stopped all producers.
+    #[allow(unsafe_code)]
+    unsafe fn retire_execution(&mut self) -> Result<(), Error> {
+        Err(Error::Operation {
+            kind: crate::ErrorKind::Unsupported,
+            detail: "native queue removal with retained transport is unavailable",
+        })
+    }
+    /// Changes dispatch timestamp collection on an idle AQL queue.
+    ///
+    /// # Safety
+    /// Execution must be joined and reconfiguration serialized with other
+    /// writers. The caller must stop publication after a native failure.
+    #[allow(unsafe_code)]
+    unsafe fn set_dispatch_timestamps(&self, _enabled: bool) -> Result<(), Error> {
+        Err(Error::Operation {
+            kind: crate::ErrorKind::Unsupported,
+            detail: "native AQL dispatch timestamps are unavailable",
+        })
+    }
     /// Changes the native scheduling priority when supported.
     fn set_priority(
         &mut self,
@@ -373,7 +469,48 @@ pub(crate) trait UserQueueResource: CachedInfo<Info = QueueTransport> {
     /// scratch backing until a later successful replacement or driver
     /// destruction.
     #[allow(unsafe_code)]
-    unsafe fn set_scratch(&mut self, scratch: QueueScratch) -> Result<(), Error>;
+    unsafe fn set_scratch(&mut self, scratch: Option<QueueScratch>) -> Result<(), Error>;
+    /// Prepares a queue-owned inactive signal for caller-serviced AQL.
+    ///
+    /// # Safety
+    /// No producer has observed the queue. The mailbox remains live through
+    /// queue destruction.
+    #[allow(unsafe_code)]
+    unsafe fn enable_scratch_service(
+        &mut self,
+        _event: Option<(u64, u32)>,
+    ) -> Result<usize, Error> {
+        Err(Error::Operation {
+            kind: crate::ErrorKind::Unsupported,
+            detail: "caller-serviced AQL scratch is unavailable",
+        })
+    }
+    /// Resumes a paused queue or trims idle scratch.
+    ///
+    /// # Safety
+    /// Serialize descriptor writes, retain supplied backing and exclude all
+    /// publication and execution during a trim.
+    #[allow(unsafe_code)]
+    unsafe fn update_serviced_scratch(&self, _scratch: Option<QueueScratch>) -> Result<(), Error> {
+        Err(Error::Operation {
+            kind: crate::ErrorKind::Unsupported,
+            detail: "caller-serviced AQL scratch is unavailable",
+        })
+    }
+    /// Enables V2 scratch bookkeeping before any producer is admitted.
+    fn enable_async_scratch(&mut self) -> Result<(), Error> {
+        Err(Error::Operation {
+            kind: crate::ErrorKind::Unsupported,
+            detail: "asynchronous scratch bookkeeping is unavailable",
+        })
+    }
+    /// Proves the current scratch allocation cannot be used by later packets.
+    fn reclaim_scratch(&mut self, _cancel: &std::sync::atomic::AtomicBool) -> Result<(), Error> {
+        Err(Error::Operation {
+            kind: crate::ErrorKind::Unsupported,
+            detail: "asynchronous scratch reclamation is unavailable",
+        })
+    }
     /// Destroys the native queue and releases its transport.
     ///
     /// # Safety
@@ -440,7 +577,7 @@ pub(crate) trait PcSamplingResource {
 
 /// Native fault-mode query, independent of allocation or queue services.
 pub(crate) trait GpuFaultModeOperations: Driver {
-    /// Queries the process-wide XNACK mode without changing it.
+    /// Queries the device's effective XNACK mode without changing it.
     fn xnack_enabled(&self, device: &Self::DeviceState) -> Result<bool, Error>;
 }
 

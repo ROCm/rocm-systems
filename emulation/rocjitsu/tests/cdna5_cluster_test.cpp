@@ -27,8 +27,9 @@ public:
 
 protected:
   amdgpu::VmAccessOutcome initiate_access(Instruction &, amdgpu::Wavefront &) override {
-    if (std::exchange(unavailable_once, false))
+    if (std::exchange(unavailable_once, false)) {
       return amdgpu::VmAccessOutcome::Unavailable;
+    }
     return amdgpu::VmAccessOutcome::Complete;
   }
 };
@@ -51,8 +52,9 @@ std::string make_single_se_gfx1250_config(uint32_t num_cus) {
   std::string cu_range = "cu[0:" + std::to_string(num_cus) + "]";
   std::string links;
   for (uint32_t i = 0; i < num_cus; ++i) {
-    if (i > 0)
+    if (i > 0) {
       links += ",";
+    }
     links += R"({"src":"xcd0.cp.req_)" + std::to_string(i) + R"(","dst":"xcd0.se0.cu)" +
              std::to_string(i) + R"(.cpl","latency":1,"weight":2})";
     links += R"(,{"src":"xcd0.se0.cu)" + std::to_string(i) + R"(.req","dst":"xcd0.l2.cpl_)" +
@@ -119,10 +121,11 @@ TEST(Gfx1250ExecutionTest, ClusterLoadsDecodeAndPopulateVectorMemState) {
   };
 
   for (const LoadCase &tc : load_cases) {
-    if (tc.scale_offset)
+    if (tc.scale_offset) {
       write_vgpr_lane_indices(0);
-    else
+    } else {
       write_vgpr_lane_offsets(tc.words[2] & 0xffu, 16);
+    }
 
     auto inst = decode_gfx1250(tc.words, tc.mnemonic);
     ASSERT_NE(inst, nullptr);
@@ -590,13 +593,15 @@ TEST(Gfx1250ExecutionTest, DecodedAsyncLdsLoadsHonorEveryAccessWidthAtAllocation
       cu->write_vgpr(vgpr_base + 1, 0, relative_addr);
       auto inst = decode_gfx1250(words, tc.mnemonic);
       EXPECT_NE(inst, nullptr);
-      if (!inst)
+      if (!inst) {
         return amdgpu::kInvalidLdsAddress;
+      }
       inst->execute(*inst, wf);
       auto *state = inst->data_as<amdgpu::VectorMemState>();
       EXPECT_NE(state, nullptr);
-      if (!state)
+      if (!state) {
         return amdgpu::kInvalidLdsAddress;
+      }
       EXPECT_EQ(state->elem_size * state->num_elems, tc.access_size);
       return state->per_lane_lds_addr[0];
     };
@@ -656,7 +661,7 @@ TEST(Gfx1250SimulationTest, GlobalLoadAsyncToLdsWrapsBeforeAddingAllocationBase)
   ASSERT_NE(wf->lds_base(), 0u);
   const uint32_t lds_base = wf->lds_base();
   sim.cu()->lds().write32(lds_base, 0xa5a5a5a5u);
-  EXPECT_NO_THROW(sim.engine->run());
+  sim.engine->run();
   EXPECT_EQ(sim.cu()->lds().read32(lds_base), expected);
 }
 
@@ -710,7 +715,7 @@ TEST(Gfx1250SimulationTest, GlobalStoreAsyncFromLdsWrapsBeforeAddingAllocationBa
   ASSERT_NE(wf->lds_base(), 0u);
   const uint32_t lds_base = wf->lds_base();
   sim.cu()->lds().write32(lds_base, expected);
-  EXPECT_NO_THROW(sim.engine->run());
+  sim.engine->run();
   EXPECT_EQ(sim.memory->read32(output_addr), expected);
 }
 
@@ -1136,7 +1141,7 @@ TEST(Gfx1250ExecutionTest, LdsWritebackRejectsMalformedFirstLaneWithoutCompletio
     };
     TestMemoryInstruction instruction(make_state());
     uint32_t callbacks = 0;
-    EXPECT_EQ(pipeline.complete_access(instruction, *wf, [&]() { ++callbacks; }),
+    EXPECT_EQ(pipeline.complete_access(instruction, *wf, [&] { return [&] { ++callbacks; }; }),
               amdgpu::MemoryAccessCompletion::Failed);
     EXPECT_EQ(callbacks, 0u);
     EXPECT_STREQ(wf->instruction_execution_error_detail(), test.diagnostic);
@@ -1162,7 +1167,7 @@ TEST(Gfx1250ExecutionTest, LdsWritebackRejectsMalformedFirstLaneWithoutCompletio
       wf->clear_instruction_execution_error();
       uint32_t faults = 0;
       pipeline.set_fault_handler({});
-      if (with_fault_handler)
+      if (with_fault_handler) {
         pipeline.set_fault_handler(
             [&](amdgpu::Wavefront &failed_wave, amdgpu::VmAccessOutcome outcome, uint64_t) {
               EXPECT_EQ(&failed_wave, wf);
@@ -1170,6 +1175,7 @@ TEST(Gfx1250ExecutionTest, LdsWritebackRejectsMalformedFirstLaneWithoutCompletio
               EXPECT_EQ(failed_wave.state(), amdgpu::WfState::RUNNING);
               ++faults;
             });
+      }
       pipeline.unavailable_once = true;
       EXPECT_EQ(pipeline.issue_deferred(new TestMemoryInstruction(make_state()), *wf),
                 amdgpu::VmAccessOutcome::Complete);
@@ -1445,7 +1451,19 @@ TEST(Gfx1250ExecutionTest, ClusterLdsFallbackSkipsSelfWhenMaskExcludesSource) {
   ASSERT_TRUE(static_cast<bool>(deferred_engine.completion));
   EXPECT_TRUE(deferred_engine.txn.targets.empty());
 
+  cu->begin_workgroup(17, 3, 1);
+  unsigned retirements = 0;
+  cu->set_retirement_handler([&](auto groups) {
+    ASSERT_EQ(groups.size(), 1u);
+    EXPECT_EQ(groups.front().dispatch_id, 17u);
+    EXPECT_EQ(groups.front().workgroup_id, 3u);
+    ++retirements;
+  });
+  wf->end();
+  EXPECT_EQ(wf->state(), amdgpu::WfState::ENDING);
+  EXPECT_EQ(retirements, 0u);
   deferred_engine.completion();
+  EXPECT_EQ(retirements, 1u);
   EXPECT_EQ(wf->wait_counters().asynccnt, 0u);
   cu->set_cluster_lds_multicast_engine(nullptr);
 }
@@ -1606,8 +1624,9 @@ TEST(Gfx1250SimulationTest, ClusterLdsDoesNotRemapIntoNonParticipatingPeerLdsBas
     auto targets = sim.cp()->cluster_lds_targets(/*dispatch_id=*/1, wg_id,
                                                  /*mcast_mask=*/(1u << cluster_size) - 1);
     for (const auto &target : targets) {
-      if (target.wg_id == wg_id)
+      if (target.wg_id == wg_id) {
         continue;
+      }
       if (target.cu == source[0].cu && target.lds_base != source[0].lds_base) {
         remap_case = RemapCase{source[0], target};
         break;
@@ -1656,7 +1675,7 @@ TEST(Gfx1250SimulationTest, RejectsUnsupportedClusterSize) {
                            /*cluster_size_x=*/amdgpu::kClusterMulticastMaskBits + 1,
                            /*workgroup_size_x=*/32);
 
-  EXPECT_NO_THROW((void)sim.engine->step());
+  (void)sim.engine->step();
   EXPECT_TRUE(sim.cp()->queue_faulted_for_test(1, 0));
   EXPECT_EQ(sim.memory->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 0u);
   EXPECT_EQ(sim.cp()->dispatched_count(), 0u);
@@ -1674,7 +1693,7 @@ TEST(Gfx1250SimulationTest, RejectsMisalignedClusteredWorkgroupIdOffset) {
   queue.dispatch_clustered(kernel_object, /*cluster_count_x=*/1, /*cluster_size_x=*/2,
                            /*workgroup_size_x=*/32);
 
-  EXPECT_NO_THROW((void)sim.engine->step());
+  (void)sim.engine->step();
   EXPECT_TRUE(sim.cp()->queue_faulted_for_test(1, 0));
   EXPECT_EQ(sim.memory->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 0u);
   EXPECT_EQ(sim.cp()->dispatched_count(), 0u);
@@ -1691,115 +1710,78 @@ TEST(Gfx1250SimulationTest, RejectsIncompleteClusterGrid) {
   queue.dispatch_clustered(kernel_object, /*cluster_count_x=*/1, /*cluster_size_x=*/2,
                            /*workgroup_size_x=*/0);
 
-  EXPECT_NO_THROW((void)sim.engine->step());
+  (void)sim.engine->step();
   EXPECT_TRUE(sim.cp()->queue_faulted_for_test(1, 0));
   EXPECT_EQ(sim.memory->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 0u);
   EXPECT_EQ(sim.cp()->dispatched_count(), 0u);
 }
 
-TEST(Gfx1250SimulationTest, ClusterLoadAsyncToLdsDoesNotWriteMaskExcludedParticipant) {
+TEST(Gfx1250SimulationTest, ClusterLoadAsyncToLdsWritesOnlySelectedParticipants) {
   constexpr uint64_t kernel_addr = 0x10000;
   constexpr uint64_t input_addr = 0x2000;
   constexpr uint32_t lds_bytes_per_wg = 256;
+  constexpr uint32_t lanes = 32;
+  constexpr uint32_t canary = 0xa5c39e71u;
 
-  const uint32_t code[] = {
-      0xBE8000FFu,    static_cast<uint32_t>(input_addr), // s_mov_b32 s0, input_addr
-      0xBE810080u,                                       // s_mov_b32 s1, 0
-      0xBEFD0081u,                                       // s_mov_b32 m0, 0x1
-      0x30000082u,                                       // v_lshlrev_b32_e32 v0, 2, v0
-      0xEE1AC000u,    0x00000000u,
-      0x00000000u, // cluster_load_async_to_lds_b32 v0, v0, s[0:1]
-      0xBFCA0000u, // s_wait_asynccnt 0
-      S_ENDPGM_GFX12,
-  };
+  for (uint32_t mask : {0u, 1u, 2u, 3u}) {
+    SCOPED_TRACE(mask);
+    const auto set_mask =
+        cdna5::build_sop1(cdna5::kSMovB32Sop1, {.ssrc0 = uint8_t(128 + mask), .sdst = 125});
+    // With mask zero, have only rank 1 issue the local load. The branch
+    // skips the three-word load and the wait for rank 0.
+    const auto skip_load =
+        cdna5::build_sopp(cdna5::kSCbranchScc0Sopp, {.simm16 = uint16_t(mask == 0 ? 4 : 0)});
+    const uint32_t code[] = {
+        0xBE8000FFu,    static_cast<uint32_t>(input_addr), // s_mov_b32 s0, input_addr
+        0xBE810080u,                                       // s_mov_b32 s1, 0
+        set_mask[0],                                       // s_mov_b32 m0, mask
+        0x30000082u,                                       // v_lshlrev_b32_e32 v0, 2, v0
+        0xB8821D5Cu,                                       // s_getreg_b32 s2, hwreg(IB_STS2, 21, 4)
+        0xBF068102u,                                       // s_cmp_eq_u32 s2, 1
+        skip_load[0],   0xEE1AC000u,
+        0x00000000u,    0x00000000u, // cluster_load_async_to_lds_b32 v0, v0, s[0:1]
+        0xBFCA0000u,                 // s_wait_asynccnt 0
+        S_ENDPGM_GFX12,
+    };
 
-  Gfx1250Sim sim;
-  ASSERT_NO_FATAL_FAILURE(sim.initialize());
-  uint64_t kernel_object = sim.write_kernel(kernel_addr, code, std::size(code), 128);
-  for (uint32_t byte = 0; byte < 256; ++byte)
-    sim.memory->write8(input_addr + byte, static_cast<uint8_t>(0x40u + byte));
+    Gfx1250Sim sim;
+    ASSERT_NO_FATAL_FAILURE(sim.initialize());
+    const auto kernel = sim.write_kernel(kernel_addr, code, std::size(code), 128);
+    std::array<uint32_t, lanes> input{};
+    for (uint32_t lane = 0; lane < lanes; ++lane) {
+      input[lane] = 0x41000000u ^ (lane * 0x00010101u);
+      sim.memory->write32(input_addr + lane * sizeof(uint32_t), input[lane]);
+    }
 
-  test::AqlQueue queue(sim.memory, sim.cp());
-  queue.dispatch_clustered(kernel_object, /*cluster_count_x=*/1, /*cluster_size_x=*/2,
-                           /*workgroup_size_x=*/32, /*kernarg_addr=*/0, lds_bytes_per_wg);
-  ASSERT_TRUE(sim.engine->step());
+    test::AqlQueue queue(sim.memory, sim.cp());
+    queue.dispatch_clustered(kernel, /*cluster_count_x=*/1, /*cluster_size_x=*/2, lanes,
+                             /*kernarg_addr=*/0, lds_bytes_per_wg);
+    ASSERT_TRUE(sim.engine->step());
+    auto targets =
+        sim.cp()->cluster_lds_targets(/*dispatch_id=*/1, /*wg_id=*/0, /*mcast_mask=*/0x3);
+    ASSERT_EQ(targets.size(), 2u);
+    ASSERT_NE(targets[0].cu, nullptr);
+    ASSERT_NE(targets[1].cu, nullptr);
+    EXPECT_NE(targets[0].cu, targets[1].cu);
+    ASSERT_EQ(targets[0].cluster_rank, 0u);
+    ASSERT_EQ(targets[1].cluster_rank, 1u);
+    for (const auto &target : targets) {
+      for (uint32_t lane = 0; lane < lanes; ++lane) {
+        target.cu->lds().write32(target.lds_base + lane * sizeof(uint32_t), canary);
+      }
+    }
+    sim.engine->run();
+    EXPECT_TRUE(sim.cp()->cluster_lds_targets(1, 0, 0x3).empty());
 
-  auto targets = sim.cp()->cluster_lds_targets(/*dispatch_id=*/1, /*wg_id=*/0, /*mcast_mask=*/0x3);
-  ASSERT_EQ(targets.size(), 2u);
-  ASSERT_NE(targets[0].cu, nullptr);
-  ASSERT_NE(targets[1].cu, nullptr);
-  EXPECT_NE(targets[0].cu, targets[1].cu);
-  sim.engine->run();
-  EXPECT_TRUE(sim.cp()
-                  ->cluster_lds_targets(/*dispatch_id=*/1, /*wg_id=*/0,
-                                        /*mcast_mask=*/0x3)
-                  .empty());
-
-  auto read_unaligned_input = [&](uint32_t byte_offset) {
-    uint32_t value = 0;
-    for (uint32_t byte = 0; byte < 4; ++byte)
-      value |= static_cast<uint32_t>(sim.memory->read8(input_addr + byte_offset + byte))
-               << (byte * 8);
-    return value;
-  };
-
-  for (uint32_t lane = 0; lane < 32; ++lane) {
-    uint32_t value0 = targets[0].cu->lds().read32(targets[0].lds_base + lane * 4);
-    uint32_t value1 = targets[1].cu->lds().read32(targets[1].lds_base + lane * 4);
-    uint32_t wg0_value = read_unaligned_input(lane * 4);
-    EXPECT_EQ(value0, wg0_value) << "lane " << lane;
-    EXPECT_EQ(value1, 0u) << "lane " << lane;
-  }
-}
-
-TEST(Gfx1250SimulationTest, ClusterLoadAsyncToLdsWritesEachIssuingParticipant) {
-  constexpr uint64_t kernel_addr = 0x10000;
-  constexpr uint64_t input_addr = 0x2400;
-  constexpr uint32_t lds_bytes_per_wg = 256;
-
-  const uint32_t code[] = {
-      0xBE8000FFu,    static_cast<uint32_t>(input_addr), // s_mov_b32 s0, input_addr
-      0xBE810080u,                                       // s_mov_b32 s1, 0
-      0xBEFD0083u,                                       // s_mov_b32 m0, 0x3
-      0x30000082u,                                       // v_lshlrev_b32_e32 v0, 2, v0
-      0xEE1AC000u,    0x00000000u,
-      0x00000000u, // cluster_load_async_to_lds_b32 v0, v0, s[0:1]
-      0xBFCA0000u, // s_wait_asynccnt 0
-      S_ENDPGM_GFX12,
-  };
-
-  Gfx1250Sim sim;
-  ASSERT_NO_FATAL_FAILURE(sim.initialize());
-  uint64_t kernel_object = sim.write_kernel(kernel_addr, code, std::size(code), 128);
-  for (uint32_t byte = 0; byte < 256; ++byte)
-    sim.memory->write8(input_addr + byte, static_cast<uint8_t>(0x80u + byte));
-
-  test::AqlQueue queue(sim.memory, sim.cp());
-  queue.dispatch_clustered(kernel_object, /*cluster_count_x=*/1, /*cluster_size_x=*/2,
-                           /*workgroup_size_x=*/32, /*kernarg_addr=*/0, lds_bytes_per_wg);
-  ASSERT_TRUE(sim.engine->step());
-
-  auto targets = sim.cp()->cluster_lds_targets(/*dispatch_id=*/1, /*wg_id=*/0, /*mcast_mask=*/0x3);
-  ASSERT_EQ(targets.size(), 2u);
-  ASSERT_NE(targets[0].cu, nullptr);
-  ASSERT_NE(targets[1].cu, nullptr);
-  EXPECT_NE(targets[0].cu, targets[1].cu);
-  sim.engine->run();
-
-  auto read_unaligned_input = [&](uint32_t byte_offset) {
-    uint32_t value = 0;
-    for (uint32_t byte = 0; byte < 4; ++byte)
-      value |= static_cast<uint32_t>(sim.memory->read8(input_addr + byte_offset + byte))
-               << (byte * 8);
-    return value;
-  };
-
-  for (uint32_t lane = 0; lane < 32; ++lane) {
-    uint32_t value0 = targets[0].cu->lds().read32(targets[0].lds_base + lane * 4);
-    uint32_t value1 = targets[1].cu->lds().read32(targets[1].lds_base + lane * 4);
-    uint32_t expected_value = read_unaligned_input(lane * 4);
-    EXPECT_EQ(value0, expected_value) << "lane " << lane;
-    EXPECT_EQ(value1, expected_value) << "lane " << lane;
+    const uint32_t selected_ranks = mask == 0 ? 2u : mask;
+    for (const auto &target : targets) {
+      const bool selected = selected_ranks & (1u << target.cluster_rank);
+      for (uint32_t lane = 0; lane < lanes; ++lane) {
+        EXPECT_EQ(target.cu->lds().read32(target.lds_base + lane * sizeof(uint32_t)),
+                  selected ? input[lane] : canary)
+            << "rank " << target.cluster_rank << ", lane " << lane;
+      }
+    }
   }
 }
 
@@ -1843,7 +1825,7 @@ TEST(Gfx1250SimulationTest, GlobalLoadAsyncToLdsDropsNetNegativeDestination) {
   ASSERT_NE(wf, nullptr);
   ASSERT_EQ(wf->lds_size(), lds_bytes_per_wg);
   sim.cu()->lds().write32(wf->lds_base(), kSentinel);
-  EXPECT_NO_THROW(sim.engine->run());
+  sim.engine->run();
   EXPECT_EQ(sim.cu()->lds().read32(wf->lds_base()), kSentinel);
 }
 
@@ -1888,7 +1870,7 @@ TEST(Gfx1250SimulationTest, GlobalLoadAsyncToLdsDropsDestinationPastWorkgroupAll
   ASSERT_EQ(wf->lds_size(), lds_bytes_per_wg);
   const uint32_t outside_allocation = wf->lds_base() + lds_bytes_per_wg;
   sim.cu()->lds().write32(outside_allocation, kSentinel);
-  EXPECT_NO_THROW(sim.engine->run());
+  sim.engine->run();
   EXPECT_EQ(sim.cu()->lds().read32(outside_allocation), kSentinel);
 }
 
@@ -1922,11 +1904,13 @@ TEST(Gfx1250SimulationTest, ClusterLoadAsyncToLdsDropsNetNegativeDestination) {
   auto targets = sim.cp()->cluster_lds_targets(/*dispatch_id=*/1, /*wg_id=*/0,
                                                /*mcast_mask=*/0x3);
   ASSERT_EQ(targets.size(), 2u);
-  for (const auto &target : targets)
+  for (const auto &target : targets) {
     target.cu->lds().write32(target.lds_base, kSentinel);
-  EXPECT_NO_THROW(sim.engine->run());
-  for (const auto &target : targets)
+  }
+  sim.engine->run();
+  for (const auto &target : targets) {
     EXPECT_EQ(target.cu->lds().read32(target.lds_base), kSentinel);
+  }
 }
 
 TEST(Gfx1250SimulationTest, ClusterLoadAsyncToLdsAppliesIoffsetToGlobalAndLds) {
@@ -1949,8 +1933,9 @@ TEST(Gfx1250SimulationTest, ClusterLoadAsyncToLdsAppliesIoffsetToGlobalAndLds) {
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
   uint64_t kernel_object = sim.write_kernel(kernel_addr, code, std::size(code), 128);
-  for (uint32_t byte = 0; byte < 256; ++byte)
+  for (uint32_t byte = 0; byte < 256; ++byte) {
     sim.memory->write8(input_addr + byte, static_cast<uint8_t>(0xc0u + byte));
+  }
 
   test::AqlQueue queue(sim.memory, sim.cp());
   queue.dispatch_clustered(kernel_object, /*cluster_count_x=*/1, /*cluster_size_x=*/2,
@@ -1967,9 +1952,10 @@ TEST(Gfx1250SimulationTest, ClusterLoadAsyncToLdsAppliesIoffsetToGlobalAndLds) {
 
   auto read_unaligned_input = [&](uint32_t byte_offset) {
     uint32_t value = 0;
-    for (uint32_t byte = 0; byte < 4; ++byte)
+    for (uint32_t byte = 0; byte < 4; ++byte) {
       value |= static_cast<uint32_t>(sim.memory->read8(input_addr + byte_offset + byte))
                << (byte * 8);
+    }
     return value;
   };
 
@@ -2021,11 +2007,13 @@ TEST(Gfx1250SimulationTest, Ttmp7ClusterGridYDoesNotBleedIntoZAt16BitBoundary) {
           break;
         }
       }
-      if (target)
+      if (target) {
         break;
+      }
     }
-    if (target)
+    if (target) {
       break;
+    }
   }
 
   ASSERT_NE(target, nullptr);
@@ -2120,9 +2108,10 @@ TEST(Gfx1250SimulationTest, DynamicClusterLaunchStateMatchesCompilerAbiWithAlign
     uint32_t cluster_id;
   };
   std::vector<LaunchState> states;
-  for (const auto &wf : sim.snapshot->snapshots())
+  for (const auto &wf : sim.snapshot->snapshots()) {
     states.push_back({wf.wg_id, wf.ttmp(6), wf.ttmp(7), wf.ttmp(9), wf.sgpr(2), wf.sgpr(3),
                       wf.sgpr(6), wf.sgpr(10), wf.sgpr(13)});
+  }
   std::ranges::sort(states, [](const LaunchState &lhs, const LaunchState &rhs) {
     return lhs.workgroup_id < rhs.workgroup_id;
   });

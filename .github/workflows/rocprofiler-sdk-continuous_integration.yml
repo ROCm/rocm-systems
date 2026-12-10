@@ -140,8 +140,10 @@ jobs:
       env:
         DEBIAN_FRONTEND: noninteractive
       # --env-file /etc/podinfo/gha-gpu-isolation-settings - Required for GPU isolation on OSSCI MIXXX runners
+      # CSP needs explicit devices: --privileged exposes unassigned KFD topology.
+      # Keep attachment (SYS_PTRACE) and device-counter locking (PERFMON) available.
       options:
-        --privileged
+        --device /dev/kfd --device /dev/dri --cap-add SYS_PTRACE --cap-add PERFMON --security-opt seccomp=unconfined
         --env-file /etc/podinfo/gha-gpu-isolation-settings
     env:
       GIT_DISCOVERY_ACROSS_FILESYSTEM: 1
@@ -155,21 +157,9 @@ jobs:
           git_config_dir=$(mktemp -d "${RUNNER_TEMP}/rocprofiler-sdk-git.XXXXXX")
           echo "GIT_CONFIG_GLOBAL=${git_config_dir}/config" >> "$GITHUB_ENV"
 
-      - name: Clone ROCProfiler SDK & AQLProfile & ROCProfiler Register & ROCR-Runtime & Trace Decoder
+      - name: Clone rocm-systems
         uses: actions/checkout@v6
         with:
-          sparse-checkout: |
-            .github/actions/rocprofiler-sdk-util
-            projects/rocprofiler-sdk
-            shared/sha256
-            projects/aqlprofile
-            projects/rocprofiler-register
-            projects/rocprof-trace-decoder
-            projects/rocr-runtime
-            projects/clr
-            projects/hip
-            projects/hrr
-            projects/hipfile
           submodules: false
           set-safe-directory: true
 
@@ -200,22 +190,6 @@ jobs:
         timeout-minutes: 15
         continue-on-error: true
         run: git submodule update --init --recursive --jobs 16 -- ${SUBMODULE_PATHS}
-
-      - name: Clone ROCDecode
-        uses: actions/checkout@v6
-        with:
-          repository: 'ROCm/rocDecode'
-          ref: 'release/rocm-rel-7.0'
-          set-safe-directory: true
-          path: 'rocDecode'
-
-      - name: Clone ROCJPEG
-        uses: actions/checkout@v6
-        with:
-          repository: 'ROCm/rocJPEG'
-          ref: 'release/rocm-rel-7.0'
-          set-safe-directory: true
-          path: 'rocJPEG'
 
       - name: Install requirements
         timeout-minutes: 10
@@ -394,8 +368,10 @@ jobs:
         username: ${{ secrets.ROCPROFILER_AZURE_CI_USER }}
         password: ${{ secrets.ROCPROFILER_AZURE_CI_PASS }}
       # --env-file /etc/podinfo/gha-gpu-isolation-settings - Required for GPU isolation on OSSCI MIXXX runners
+      # Use isolated devices on CSP; preserve other runners (including Navi 4/SLES).
+      # Keep attachment (SYS_PTRACE) and device-counter locking (PERFMON) available.
       options:
-        --privileged
+        --device /dev/kfd --device /dev/dri --cap-add SYS_PTRACE --cap-add PERFMON --security-opt seccomp=unconfined
         --env-file /etc/podinfo/gha-gpu-isolation-settings
     env:
       GIT_DISCOVERY_ACROSS_FILESYSTEM: 1
@@ -409,21 +385,9 @@ jobs:
           git_config_dir=$(mktemp -d "${RUNNER_TEMP}/rocprofiler-sdk-git.XXXXXX")
           echo "GIT_CONFIG_GLOBAL=${git_config_dir}/config" >> "$GITHUB_ENV"
 
-      - name: Clone ROCProfiler SDK & AQLProfile & ROCProfiler Register & ROCR-Runtime & Trace Decoder
+      - name: Clone rocm-systems
         uses: actions/checkout@v6
         with:
-          sparse-checkout: |
-            .github/actions/rocprofiler-sdk-util
-            projects/rocprofiler-sdk
-            shared/sha256
-            projects/aqlprofile
-            projects/rocprofiler-register
-            projects/rocprof-trace-decoder
-            projects/rocr-runtime
-            projects/clr
-            projects/hip
-            projects/hrr
-            projects/hipfile
           submodules: false
           set-safe-directory: true
 
@@ -593,9 +557,16 @@ jobs:
       env:
         DEBIAN_FRONTEND: noninteractive
       # --env-file /etc/podinfo/gha-gpu-isolation-settings - Required for GPU isolation on OSSCI MIXXX runners
+      # Same narrow shape as the core jobs above: explicit devices rather than
+      # --privileged, which exposes unassigned KFD topology and a writable /sys.
+      # seccomp=unconfined is what the sanitizers actually need - it allows
+      # personality(ADDR_NO_RANDOMIZE), which the default profile blocks and no
+      # capability grants. vm.mmap_rnd_bits is host-global and is set on the
+      # runner image; see the Configure, Build, and Test step below.
       options:
-        --privileged
+        --device /dev/kfd --device /dev/dri
         --cap-add SYS_PTRACE
+        --cap-add PERFMON
         --security-opt seccomp=unconfined
         --env-file /etc/podinfo/gha-gpu-isolation-settings
 
@@ -613,21 +584,9 @@ jobs:
         git_config_dir=$(mktemp -d "${RUNNER_TEMP}/rocprofiler-sdk-git.XXXXXX")
         echo "GIT_CONFIG_GLOBAL=${git_config_dir}/config" >> "$GITHUB_ENV"
 
-    - name: Clone ROCProfiler SDK & AQLProfile & ROCProfiler Register & ROCR-Runtime & Trace Decoder
+    - name: Clone rocm-systems
       uses: actions/checkout@v6
       with:
-        sparse-checkout: |
-          .github/actions/rocprofiler-sdk-util
-          projects/rocprofiler-sdk
-          shared/sha256
-          projects/aqlprofile
-          projects/rocprofiler-register
-          projects/rocprof-trace-decoder
-          projects/rocr-runtime
-          projects/clr
-          projects/hip
-          projects/hrr
-          projects/hipfile
         submodules: false
         set-safe-directory: true
 
@@ -705,7 +664,14 @@ jobs:
       shell: bash
       working-directory: projects/rocprofiler-sdk
       run: |
-        sudo sysctl -w vm.mmap_rnd_bits=28
+        # vm.mmap_rnd_bits is not namespaced, so this always wrote to the host's
+        # value, and without --privileged /proc/sys is read-only and the write is
+        # refused (sysctl reports "ignoring: Read-only file system" and still
+        # exits 0, so this never gated the job). The runner image owns the
+        # setting now; ThreadSanitizer otherwise falls back to disabling ASLR
+        # itself, which seccomp=unconfined permits. Left as a no-op probe so the
+        # effective value shows up in the log.
+        sysctl vm.mmap_rnd_bits || true
         source ${GITHUB_WORKSPACE}/${{ env.PYTHON_VENV_PATH }}/bin/activate
         if [[ -n "${HIP_VISIBLE_DEVICES:-}" ]]; then unset GPU_DEVICE_ORDINAL; fi
         python3 ./source/scripts/run-ci.py -B build \

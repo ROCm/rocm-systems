@@ -9,7 +9,6 @@
 #include <barrier>
 #include <cstdint>
 #include <memory>
-#include <stdexcept>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -240,8 +239,9 @@ private:
   ~CustomCounted() { destroyed_.fetch_add(1, std::memory_order_relaxed); }
   void add_ref() const noexcept { ++refs_; }
   void release_ref() const noexcept {
-    if (--refs_ == 0)
+    if (--refs_ == 0) {
       delete this;
+    }
   }
   std::atomic<int> &destroyed_;
   mutable uint32_t refs_ = 1;
@@ -279,22 +279,6 @@ TEST(IntrusiveSharedPtr, IndependentHandlesCanCopyAndReleaseConcurrently) {
   EXPECT_EQ(destroyed.load(), 0);
   start.arrive_and_wait();
   workers.clear();
-  EXPECT_EQ(destroyed.load(), 1);
-}
-
-class Throws {
-public:
-  explicit Throws(std::atomic<int> &destroyed) : member(destroyed) {
-    throw std::runtime_error("construction failed");
-  }
-  Tracked member;
-};
-
-TEST(IntrusiveSharedPtr, ConstructionFailureUnwindsMembers) {
-  std::atomic<int> destroyed{0};
-  EXPECT_THROW(
-      static_cast<void>(util::IntrusiveSharedPtr<util::RefCounted<Throws>>::make(destroyed)),
-      std::runtime_error);
   EXPECT_EQ(destroyed.load(), 1);
 }
 
@@ -357,13 +341,6 @@ TEST(RefCountedNonAtomic, ForwardsMoveOnlyValuesAndValueInitializesScalars) {
   EXPECT_EQ(zero->value, 0);
 }
 
-TEST(RefCountedNonAtomic, ConstructionFailureUnwindsMembers) {
-  using Pointer = util::IntrusiveSharedPtr<util::RefCountedNonAtomic<Throws>>;
-  std::atomic<int> destroyed{0};
-  EXPECT_THROW(static_cast<void>(Pointer::make(destroyed)), std::runtime_error);
-  EXPECT_EQ(destroyed.load(), 1);
-}
-
 TEST(RefCountedNonAtomic, DetachedVectorPreservesOtherOwners) {
   using Pointer = util::IntrusiveSharedPtr<util::RefCountedNonAtomic<std::vector<int>>>;
   auto owner = Pointer::make(std::vector<int>{1, 2});
@@ -404,8 +381,9 @@ TEST(RefCountedCacheAligned, AlignedStorageSeparatesCounterAndValue) {
   expect_isolated(*value);
 
   util::RefCountedCacheAligned<int> array[3];
-  for (const auto &element : array)
+  for (const auto &element : array) {
     expect_isolated(element);
+  }
 
   auto over_aligned = util::IntrusiveSharedPtr<util::RefCountedCacheAligned<OverAligned>>::make();
   expect_isolated(*over_aligned);

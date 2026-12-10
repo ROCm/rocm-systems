@@ -23,15 +23,19 @@ THE SOFTWARE.
 
 #include <sys/time.h>
 
+#include <algorithm>
 #include <cmath>
 #include <ctime>
 #include <sstream>
+#include <tuple>
 
 #include "rdc_lib/RdcLogger.h"
 #include "rdc_lib/rdc_common.h"
 
 namespace amd {
 namespace rdc {
+
+RdcCacheManagerImpl::RdcCacheManagerImpl(uint64_t warn_samples) : warn_samples_(warn_samples) {}
 
 rdc_status_t RdcCacheManagerImpl::rdc_field_get_value_since(uint32_t gpu_index,
                                                             rdc_field_t field_id,
@@ -50,14 +54,18 @@ rdc_status_t RdcCacheManagerImpl::rdc_field_get_value_since(uint32_t gpu_index,
   }
 
   // TODO(bill_liu): Optimize it using the binary search
-  auto cache_values = cache_samples_ite->second;
+  const auto& cache_values = cache_samples_ite->second;
   for (auto cache_value = cache_values.begin(); cache_value != cache_values.end(); cache_value++) {
     if (cache_value->last_time >= since_time_stamp) {
-      // move to next potential timestamp
+      // The next call starts after this sample, so that a loop always advances. Each sample of a
+      // field has a later timestamp than the one before (rdc_update_cache), so none is skipped.
       auto next_iter = std::next(cache_value);
+      while (next_iter != cache_values.end() && next_iter->last_time <= cache_value->last_time) {
+        ++next_iter;
+      }
       if (next_iter != cache_values.end()) {
         *next_since_time_stamp = next_iter->last_time;
-      } else {  // Last item, set it to the future by adding 1us
+      } else {  // Last item, set it to the future by adding 1 ms
         *next_since_time_stamp = cache_value->last_time + 1;
       }
       value->ts = cache_value->last_time;
@@ -66,9 +74,10 @@ rdc_status_t RdcCacheManagerImpl::rdc_field_get_value_since(uint32_t gpu_index,
       if (value->type == STRING) {
         strncpy_with_null(value->value.str, cache_value->value.str, RDC_MAX_STR_LENGTH);
       } else {
-        value->value.l_int = cache_value->value.l_int;
+        value->value = cache_value->value;
       }
       value->field_id = field_id;
+      value->status = RDC_ST_OK;
       return RDC_ST_OK;
     }
   }
@@ -87,11 +96,13 @@ rdc_status_t RdcCacheManagerImpl::evict_cache(uint32_t gpu_index, rdc_field_t fi
     return RDC_ST_NOT_FOUND;
   }
 
-  // Check max_keep_samples
+  // Check max_keep_samples: drop the oldest samples beyond the limit. The limit
+  // is below size() here, so it fits std::ptrdiff_t.
   auto& cache_values = cache_samples_ite->second;
-  int item_remove = cache_values.size() - max_keep_samples;
-  if (item_remove > 0) {
-    cache_values.erase(cache_values.begin(), cache_values.begin() + item_remove);
+  const size_t samples_before = cache_values.size();
+  if (cache_values.size() > max_keep_samples) {
+    cache_values.erase(cache_values.begin(),
+                       cache_values.end() - static_cast<std::ptrdiff_t>(max_keep_samples));
   }
 
   // Check max_keep_age
@@ -108,6 +119,7 @@ rdc_status_t RdcCacheManagerImpl::evict_cache(uint32_t gpu_index, rdc_field_t fi
     }
   }
 
+  num_samples_ -= samples_before - cache_values.size();
   return RDC_ST_OK;
 }
 
@@ -130,6 +142,7 @@ rdc_status_t RdcCacheManagerImpl::rdc_field_get_latest_value(uint32_t gpu_index,
   value->type = cache_value.type;
   value->value = cache_value.value;
   value->field_id = field_id;
+  value->status = RDC_ST_OK;
 
   return RDC_ST_OK;
 }
@@ -169,7 +182,27 @@ rdc_status_t RdcCacheManagerImpl::rdc_update_cache(uint32_t gpu_index,
     ve.push_back(entry);
     cache_samples_.insert({field, ve});
   } else {
-    cache_samples_ite->second.push_back(entry);
+    // Each sample of a field gets a later timestamp than the one before, a millisecond later
+    // where they would share one or a sample came in late: rdc_field_get_value_since() tells the
+    // samples apart, and keeps them in order, by their timestamps.
+    std::vector<RdcCacheEntry>& samples = cache_samples_ite->second;
+    if (!samples.empty()) {
+      entry.last_time = std::max(entry.last_time, samples.back().last_time + 1);
+    }
+    samples.push_back(entry);
+  }
+
+  num_samples_++;
+  if (num_samples_ > warn_samples_) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    const uint64_t now = static_cast<uint64_t>(tv.tv_sec) * 1000 + tv.tv_usec / 1000;
+    if (last_warning_ms_ == 0 || now - last_warning_ms_ >= 60000) {
+      last_warning_ms_ = now;
+      RDC_LOG(RDC_ERROR, "The cache holds more than "
+                             << warn_samples_ << " samples (" << num_samples_
+                             << "); lower max_keep_samples or max_keep_age of the field watches");
+    }
   }
 
   return RDC_ST_OK;
@@ -202,7 +235,11 @@ rdc_status_t RdcCacheManagerImpl::rdc_update_job_stats(uint32_t gpu_index,
   if (value.field_id == RDC_EVNT_NOTIF_PROCESS_START ||
       value.field_id == RDC_EVNT_NOTIF_PROCESS_END) {
     rdc_process_status_info_t info{};
-    sscanf(value.value.str, "PID: %u  task: %255s", &info.pid, info.process_name);
+    // Without a process ID there is no process to record; the task name may be empty.
+    if (sscanf(value.value.str, "PID: %u  task: %255s", &info.pid, info.process_name) < 1) {
+      RDC_LOG(RDC_DEBUG, "Job " << job_id << ": a process event without a process ID");
+      return RDC_ST_BAD_PARAMETER;
+    }
 
     uint64_t ts_us = value.ts * 1000;
     if (value.field_id == RDC_EVNT_NOTIF_PROCESS_START) {
@@ -218,6 +255,11 @@ rdc_status_t RdcCacheManagerImpl::rdc_update_job_stats(uint32_t gpu_index,
         je.processes[slot] = info;
         je.pid_to_index[info.pid] = slot;
         je.num_processes = slot + 1;
+      } else if (!je.processes_dropped) {
+        je.processes_dropped = true;
+        RDC_LOG(RDC_ERROR, "Job " << job_id << " has more than " << RDC_MAX_NUM_PROCESSES_STATUS
+                                  << " processes; its stats list the first "
+                                  << RDC_MAX_NUM_PROCESSES_STATUS);
       }
     } else {
       auto& entry = je.processes[pit->second];
@@ -254,10 +296,12 @@ rdc_status_t RdcCacheManagerImpl::rdc_update_job_stats(uint32_t gpu_index,
     fsummary->second.old_m = fsummary->second.new_m = value.value.l_int;
     return RDC_ST_OK;
   }
-  if (value.field_id == RDC_FI_POWER_USAGE) {
-    uint64_t time_elapsed = value.ts - gpu_iter->second.energy_last_time;
-    // Stored in cache as microseconds and microwats
-    gpu_iter->second.energy_consumed += (time_elapsed * value.value.l_int) / (1000.0 * 1000000);
+  // Energy needs a power reading and a sample newer than the last one; times are in
+  // milliseconds and power in microwatts.
+  if (value.field_id == RDC_FI_POWER_USAGE && value.value.l_int >= 0 &&
+      value.ts > gpu_iter->second.energy_last_time) {
+    const double seconds = (value.ts - gpu_iter->second.energy_last_time) / 1000.0;
+    gpu_iter->second.energy_consumed += seconds * static_cast<double>(value.value.l_int) / 1e6;
     gpu_iter->second.energy_last_time = value.ts;
   }
   fsummary->second.max_value =
@@ -280,12 +324,12 @@ rdc_status_t RdcCacheManagerImpl::rdc_update_job_stats(uint32_t gpu_index,
   return RDC_ST_OK;
 }
 
-void RdcCacheManagerImpl::set_summary(const FieldSummaryStats& stats, rdc_stats_summary_t& gpu,
-                                      rdc_stats_summary_t& summary, unsigned int adjuster) {
+bool RdcCacheManagerImpl::set_summary(const FieldSummaryStats& stats, rdc_stats_summary_t& gpu,
+                                      rdc_stats_summary_t& summary, int64_t adjuster) {
   if (stats.count == 0) {
     gpu.min_value = std::numeric_limits<uint64_t>::max();
     gpu.max_value = gpu.average = 0;
-    return;
+    return false;
   }
 
   gpu.max_value = stats.max_value / adjuster;
@@ -300,6 +344,18 @@ void RdcCacheManagerImpl::set_summary(const FieldSummaryStats& stats, rdc_stats_
   gpu.standard_deviation =
       std::sqrt((stats.count > 1) ? stats.new_s / (stats.count - 1) : 0.0) / adjuster;
   summary.standard_deviation += gpu.standard_deviation;
+  return true;
+}
+
+// Marks every statistic of `info` as without samples (see rdc_stats_summary_t), as
+// set_summary() also leaves a field without samples.
+static void mark_unsampled(rdc_gpu_usage_info_t& info) {
+  const rdc_stats_summary_t no_samples = {0, std::numeric_limits<uint64_t>::max(), 0, 0};
+  for (auto* stats : {&info.power_usage, &info.gpu_clock, &info.memory_clock, &info.gpu_utilization,
+                      &info.memory_utilization, &info.gpu_temperature, &info.pcie_tx, &info.pcie_rx,
+                      &info.pcie_total}) {
+    *stats = no_samples;
+  }
 }
 
 rdc_status_t RdcCacheManagerImpl::rdc_job_get_stats(const char jobId[64],
@@ -308,14 +364,27 @@ rdc_status_t RdcCacheManagerImpl::rdc_job_get_stats(const char jobId[64],
   std::lock_guard<std::mutex> guard(cache_mutex_);
   auto job_stats = cache_jobs_.find(jobId);
 
-  if (job_stats == cache_jobs_.end()) {
+  // A job whose start is still setting up is not there yet: the start can still fail.
+  if (job_stats == cache_jobs_.end() || !job_stats->second.started) {
     return RDC_ST_NOT_FOUND;
   }
+
+  // rdc_job_start_stats() rejects a group larger than gpus[].
+  const auto& gpu_stats = job_stats->second.gpu_stats;
+  if (gpu_stats.size() > RDC_MAX_NUM_GPUS_PER_JOB) {
+    RDC_LOG(RDC_ERROR, "Job " << jobId << " has " << gpu_stats.size()
+                              << " GPUs; a job holds at most " << RDC_MAX_NUM_GPUS_PER_JOB << ".");
+    return RDC_ST_MAX_LIMIT;
+  }
+
+  // A call that fails leaves p_job_info as it was, as through rdcd.
+  *p_job_info = {};
 
   //< Init the summary info
   bool is_job_stopped = (job_stats->second.end_time != 0);
   RDC_LOG(RDC_DEBUG, "rdc_job_get_stats for job " << jobId);
   auto& summary_info = p_job_info->summary;
+  summary_info.gpu_id = GPU_ID_INVALID;
   summary_info.start_time = job_stats->second.start_time;
   if (job_stats->second.end_time == 0) {
     summary_info.end_time = time(nullptr);
@@ -326,30 +395,24 @@ rdc_status_t RdcCacheManagerImpl::rdc_job_get_stats(const char jobId[64],
   summary_info.max_gpu_memory_used = 0;
   summary_info.ecc_correct = 0;
   summary_info.ecc_uncorrect = 0;
-  summary_info.power_usage = {0, std::numeric_limits<uint64_t>::max(), 0, 0};
-  summary_info.pcie_tx = {0, std::numeric_limits<uint64_t>::max(), 0, 0};
-  summary_info.pcie_rx = {0, std::numeric_limits<uint64_t>::max(), 0, 0};
-  summary_info.pcie_total = {0, std::numeric_limits<uint64_t>::max(), 0, 0};
   summary_info.pcie_lc_perf_other_end_recovery_count = 0;
   summary_info.pcie_nak_sent_count_acc = 0;
   summary_info.pcie_nak_rcvd_count_acc = 0;
-  summary_info.gpu_temperature = {0, std::numeric_limits<uint64_t>::max(), 0, 0};
-  summary_info.memory_clock = {0, std::numeric_limits<uint64_t>::max(), 0, 0};
-  summary_info.gpu_clock = {0, std::numeric_limits<uint64_t>::max(), 0, 0};
-  summary_info.gpu_utilization = {0, std::numeric_limits<uint64_t>::max(), 0, 0};
-  summary_info.memory_utilization = {0, std::numeric_limits<uint64_t>::max(), 0, 0};
+  mark_unsampled(summary_info);
 
-  p_job_info->num_gpus = job_stats->second.gpu_stats.size();
-
-  //< Populate information for each GPUs
-
-  auto gpus = job_stats->second.gpu_stats.begin();
-  for (; gpus != job_stats->second.gpu_stats.end(); gpus++) {
-    auto& gpu_info = p_job_info->gpus[gpus->first];
-    gpu_info.gpu_id = gpus->first;  // Explicit assignment
+  //< Populate information for each GPU. gpus[] is packed in GPU ID order;
+  //< gpu_id, not the slot, names the GPU (an entity ID can exceed the array).
+  //< Each summary average is over the GPUs with samples for that field.
+  std::map<uint32_t, uint32_t> gpus_with_samples;
+  p_job_info->num_gpus = 0;
+  auto gpus = gpu_stats.begin();
+  for (; gpus != gpu_stats.end(); gpus++) {
+    auto& gpu_info = p_job_info->gpus[p_job_info->num_gpus++];
+    mark_unsampled(gpu_info);
+    gpu_info.gpu_id = gpus->first;
     gpu_info.start_time = summary_info.start_time;
     gpu_info.end_time = summary_info.end_time;
-    gpu_info.energy_consumed = gpus->second.energy_consumed;
+    gpu_info.energy_consumed = static_cast<uint64_t>(gpus->second.energy_consumed);
     summary_info.energy_consumed += gpu_info.energy_consumed;
 
     if (is_job_stopped) {
@@ -414,60 +477,76 @@ rdc_status_t RdcCacheManagerImpl::rdc_job_get_stats(const char jobId[64],
       gpu_info.pcie_nak_rcvd_count_acc = 0;
     }
 
-    if (gpu_gauges.find({gpus->first, RDC_FI_GPU_MEMORY_TOTAL}) == gpu_gauges.end()) {
-      RDC_LOG(RDC_ERROR, "Cannot find the total memory");
-      return RDC_ST_BAD_PARAMETER;
+    // Total memory is known for the GPUs rdc_device_get_all() lists, not for
+    // partition entities; without it, memory utilization is not available.
+    uint64_t tmemory = 0;
+    auto total = gpu_gauges.find({gpus->first, RDC_FI_GPU_MEMORY_TOTAL});
+    if (total != gpu_gauges.end()) {
+      tmemory = total->second;
     }
-    uint64_t tmemory = gpu_gauges.at({gpus->first, RDC_FI_GPU_MEMORY_TOTAL});
 
     auto ite = gpus->second.field_summaries.begin();
     for (; ite != gpus->second.field_summaries.end(); ite++) {
+      bool sampled = false;
       if (ite->first == RDC_FI_POWER_USAGE) {
-        set_summary(ite->second, gpu_info.power_usage, summary_info.power_usage, 1000000);
+        sampled = set_summary(ite->second, gpu_info.power_usage, summary_info.power_usage, 1000000);
       } else if (ite->first == RDC_FI_GPU_MEMORY_USAGE) {
-        set_summary(ite->second, gpu_info.memory_utilization, summary_info.memory_utilization,
-                    tmemory / 100);
+        // Utilization is in percent of the total memory, which a partition has no reading for.
+        if (tmemory >= 100) {
+          sampled = set_summary(ite->second, gpu_info.memory_utilization,
+                                summary_info.memory_utilization, tmemory / 100);
+        }
         gpu_info.max_gpu_memory_used = ite->second.max_value;
         summary_info.max_gpu_memory_used =
             std::max(summary_info.max_gpu_memory_used, gpu_info.max_gpu_memory_used);
       } else if (ite->first == RDC_FI_GPU_CLOCK) {
-        set_summary(ite->second, gpu_info.gpu_clock, summary_info.gpu_clock, 1000000);
+        sampled = set_summary(ite->second, gpu_info.gpu_clock, summary_info.gpu_clock, 1000000);
       } else if (ite->first == RDC_FI_GPU_UTIL) {
-        set_summary(ite->second, gpu_info.gpu_utilization, summary_info.gpu_utilization, 1);
+        sampled =
+            set_summary(ite->second, gpu_info.gpu_utilization, summary_info.gpu_utilization, 1);
       } else if (ite->first == RDC_FI_GPU_TEMP) {
-        set_summary(ite->second, gpu_info.gpu_temperature, summary_info.gpu_temperature, 1000);
+        sampled =
+            set_summary(ite->second, gpu_info.gpu_temperature, summary_info.gpu_temperature, 1000);
       } else if (ite->first == RDC_FI_MEM_CLOCK) {
-        set_summary(ite->second, gpu_info.memory_clock, summary_info.memory_clock, 1000000);
+        sampled =
+            set_summary(ite->second, gpu_info.memory_clock, summary_info.memory_clock, 1000000);
       } else if (ite->first == RDC_FI_PCIE_TX) {
-        set_summary(ite->second, gpu_info.pcie_tx, summary_info.pcie_tx, 1024 * 1024);
+        sampled = set_summary(ite->second, gpu_info.pcie_tx, summary_info.pcie_tx, 1024 * 1024);
       } else if (ite->first == RDC_FI_PCIE_RX) {
-        set_summary(ite->second, gpu_info.pcie_rx, summary_info.pcie_rx, 1024 * 1024);
+        sampled = set_summary(ite->second, gpu_info.pcie_rx, summary_info.pcie_rx, 1024 * 1024);
       } else if (ite->first == RDC_FI_PCIE_BANDWIDTH) {
-        set_summary(ite->second, gpu_info.pcie_total, summary_info.pcie_total, 1);
+        sampled = set_summary(ite->second, gpu_info.pcie_total, summary_info.pcie_total, 1);
+      }
+      if (sampled) {
+        ++gpus_with_samples[ite->first];
       }
     }
-    // Set the average of the summary
-    set_average_summary(summary_info.power_usage, p_job_info->num_gpus);
-    set_average_summary(summary_info.gpu_clock, p_job_info->num_gpus);
-    set_average_summary(summary_info.gpu_utilization, p_job_info->num_gpus);
-    set_average_summary(summary_info.memory_utilization, p_job_info->num_gpus);
-    set_average_summary(summary_info.pcie_tx, p_job_info->num_gpus);
-    set_average_summary(summary_info.pcie_rx, p_job_info->num_gpus);
-    set_average_summary(summary_info.gpu_temperature, p_job_info->num_gpus);
-    set_average_summary(summary_info.memory_clock, p_job_info->num_gpus);
-
-    // Set process start/stop info
-    auto& je = cache_jobs_[jobId];
-    p_job_info->num_processes = je.num_processes;
-    for (uint32_t i = 0; i < je.num_processes; ++i) {
-      p_job_info->processes[i] = je.processes[i];
-    }
-
-    return RDC_ST_OK;
   }
+
+  set_average_summary(summary_info.power_usage, gpus_with_samples[RDC_FI_POWER_USAGE]);
+  set_average_summary(summary_info.gpu_clock, gpus_with_samples[RDC_FI_GPU_CLOCK]);
+  set_average_summary(summary_info.gpu_utilization, gpus_with_samples[RDC_FI_GPU_UTIL]);
+  set_average_summary(summary_info.memory_utilization, gpus_with_samples[RDC_FI_GPU_MEMORY_USAGE]);
+  set_average_summary(summary_info.pcie_tx, gpus_with_samples[RDC_FI_PCIE_TX]);
+  set_average_summary(summary_info.pcie_rx, gpus_with_samples[RDC_FI_PCIE_RX]);
+  set_average_summary(summary_info.pcie_total, gpus_with_samples[RDC_FI_PCIE_BANDWIDTH]);
+  set_average_summary(summary_info.gpu_temperature, gpus_with_samples[RDC_FI_GPU_TEMP]);
+  set_average_summary(summary_info.memory_clock, gpus_with_samples[RDC_FI_MEM_CLOCK]);
+
+  // Set process start/stop info
+  const auto& je = job_stats->second;
+  p_job_info->num_processes = je.num_processes;
+  for (uint32_t i = 0; i < je.num_processes; ++i) {
+    p_job_info->processes[i] = je.processes[i];
+  }
+
+  return RDC_ST_OK;
 }
 
 void RdcCacheManagerImpl::set_average_summary(rdc_stats_summary_t& summary, uint32_t num_gpus) {
+  if (num_gpus == 0) {
+    return;  // No samples: the average stays 0 and min_value at its maximum (N/A).
+  }
   summary.average = summary.average / num_gpus;
   summary.standard_deviation = summary.standard_deviation / num_gpus;
 }
@@ -528,10 +607,53 @@ rdc_status_t RdcCacheManagerImpl::rdc_job_start_stats(const char job_id[64],
   }
 
   std::lock_guard<std::mutex> guard(cache_mutex_);
-  // Remove the old stats if it exists
-  cache_jobs_.erase(job_id);
-  cache_jobs_.insert({job_id, cacheEntry});
+  auto old_stats = cache_jobs_.find(job_id);
+  if (old_stats != cache_jobs_.end()) {
+    // A job started again replaces its old stats.
+    cache_jobs_.erase(old_stats);
+  } else if (cache_jobs_.size() >= kMaxJobs && oldest_stopped_job() == cache_jobs_.end()) {
+    return RDC_ST_MAX_LIMIT;
+  }
+  cacheEntry.start_order = job_starts_++;
+  cache_jobs_.insert({job_id, std::move(cacheEntry)});
   return RDC_ST_OK;
+}
+
+void RdcCacheManagerImpl::evict_jobs() {
+  std::lock_guard<std::mutex> guard(cache_mutex_);
+  while (cache_jobs_.size() > kMaxJobs) {
+    auto oldest = oldest_stopped_job();
+    if (oldest == cache_jobs_.end()) {
+      return;
+    }
+    RDC_LOG(RDC_INFO,
+            "Removed the stats of job " << oldest->first << ": RDC keeps " << kMaxJobs << " jobs");
+    cache_jobs_.erase(oldest);
+  }
+}
+
+RdcJobStatsCache::iterator RdcCacheManagerImpl::oldest_stopped_job() {
+  auto oldest = cache_jobs_.end();
+  for (auto job = cache_jobs_.begin(); job != cache_jobs_.end(); ++job) {
+    const auto& stats = job->second;
+    if (stats.end_time == 0) {
+      continue;  // running
+    }
+    if (oldest == cache_jobs_.end() ||
+        std::tie(stats.end_time, stats.start_order) <
+            std::tie(oldest->second.end_time, oldest->second.start_order)) {
+      oldest = job;
+    }
+  }
+  return oldest;
+}
+
+void RdcCacheManagerImpl::rdc_job_start_done(const char job_id[64]) {
+  std::lock_guard<std::mutex> guard(cache_mutex_);
+  auto job = cache_jobs_.find(job_id);
+  if (job != cache_jobs_.end()) {
+    job->second.started = true;
+  }
 }
 
 rdc_status_t RdcCacheManagerImpl::rdc_job_stop_stats(const char job_id[64],
@@ -692,11 +814,10 @@ rdc_status_t RdcCacheManagerImpl::rdc_update_health_stats(rdc_gpu_group_t group_
     return RDC_ST_NOT_FOUND;
   }
 
-  // Check HEALTH_MAX_KEEP_SAMPLES
+  // Keep at most HEALTH_MAX_KEEP_SAMPLES, counting the new one.
   auto& cache_values = samples_ite->second;
-  int item_remove = cache_values.size() - HEALTH_MAX_KEEP_SAMPLES + 1;
-  if (item_remove > 0) {
-    cache_values.erase(cache_values.begin(), cache_values.begin() + item_remove);
+  if (cache_values.size() >= HEALTH_MAX_KEEP_SAMPLES) {
+    cache_values.erase(cache_values.begin(), cache_values.end() - (HEALTH_MAX_KEEP_SAMPLES - 1));
   }
 
   RdcCacheEntry entry;

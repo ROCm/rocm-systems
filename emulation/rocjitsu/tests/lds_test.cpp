@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "rocjitsu/vm/amdgpu/lds.h"
+#include "rocjitsu/vm/amdgpu/cu/lds.h"
+#include "rocjitsu/vm/amdgpu/cu/lds_allocation.h"
 
 #include <gtest/gtest.h>
 
@@ -25,8 +26,9 @@ std::vector<uint8_t> reference_load(const std::vector<uint8_t> &memory,
   std::vector<uint8_t> result(64 * stride, 0xCC);
   for (size_t out = 0; out < result.size(); ++out) {
     const size_t lane = out / stride;
-    if (!(mask >> lane & 1))
+    if (!(mask >> lane & 1)) {
       continue;
+    }
     const size_t within_lane = out % stride;
     const uint64_t element =
         uint64_t{static_cast<uint32_t>(addrs[lane])} + (within_lane / elem_size) * elem_size;
@@ -46,11 +48,13 @@ std::vector<uint8_t> reference_store(const std::vector<uint8_t> &memory,
   // This defines the winner directly, independently of the store traversal order.
   for (size_t address = 0; address < result.size(); ++address) {
     for (int lane = 63; lane >= 0; --lane) {
-      if (!(mask >> lane & 1))
+      if (!(mask >> lane & 1)) {
         continue;
+      }
       const uint64_t base = uint64_t{static_cast<uint32_t>(addrs[lane])};
-      if (address < base || address - base >= stride)
+      if (address < base || address - base >= stride) {
         continue;
+      }
       const size_t within_lane = address - base;
       const uint64_t element = base + (within_lane / elem_size) * elem_size;
       if (element + elem_size <= memory.size()) {
@@ -66,6 +70,14 @@ std::vector<uint8_t> contents(const Lds &lds) {
   std::vector<uint8_t> bytes(lds.size_bytes());
   lds.read(0u, bytes.data(), static_cast<uint32_t>(bytes.size()));
   return bytes;
+}
+
+TEST(LdsTest, RetainedRangeContainsOnlyCompleteRequestedElements) {
+  constexpr auto range = rocjitsu::amdgpu::LdsAllocationRange::from_size(64, 16);
+  EXPECT_EQ(range.retained_bytes(64, 3, 4), 0u);
+  EXPECT_EQ(range.retained_bytes(64, 6, 4), 4u);
+  EXPECT_EQ(range.retained_bytes(75, 8, 4), 4u);
+  EXPECT_EQ(range.retained_bytes(75, 8, 1), 5u);
 }
 
 TEST(LdsTest, ConstructionKeepsLogicalCapacityUnmaterialized) {
@@ -105,6 +117,30 @@ TEST(LdsTest, ReadsAcrossBackingBoundaryPreserveImplicitZeros) {
                                      static_cast<uint32_t>(bytes.size()));
   EXPECT_EQ(bytes, (std::array<uint8_t, 4>{0xAB, 0, 0, 0}));
   EXPECT_EQ(lds.materialized_size_bytes(), boundary);
+}
+
+TEST(LdsTest, DenseTransfersRejectAnyLaneOutsideTheWindowOrMaterializedPrefix) {
+  Lds lds(64);
+  lds.materialize_range(0, 128);
+  const uint64_t boundary = lds.materialized_size_bytes();
+  ASSERT_LT(boundary, lds.size_bytes());
+  std::array<uint64_t, 32> addresses;
+  std::array<uint8_t, 64> bytes;
+  bytes.fill(0x5a);
+  const auto original = bytes;
+  for (size_t lane = 0; lane < addresses.size(); ++lane) {
+    addresses[lane] = 64 + lane * 2;
+  }
+  for (uint64_t invalid : {uint64_t{63}, boundary - 1, UINT64_MAX}) {
+    addresses[17] = invalid;
+    EXPECT_FALSE(lds.try_dense_transfer(addresses, 2, 64, lds.size_bytes(), bytes.data(), nullptr));
+    EXPECT_EQ(bytes, original);
+    EXPECT_FALSE(lds.try_dense_transfer(addresses, 2, 64, lds.size_bytes(), nullptr, bytes.data()));
+    EXPECT_EQ(lds.materialized_size_bytes(), boundary);
+    for (uint32_t address = 64; address < 128; address += 2) {
+      EXPECT_EQ(lds.read16(address), 0u);
+    }
+  }
 }
 
 TEST(LdsTest, VectorAccessesCrossBackingBoundaryLazily) {
@@ -202,8 +238,9 @@ TEST(LdsTest, OverlappingVectorStoresKeepTheHighestLane) {
   }
   lds.vector_store(addrs.data(), ~uint64_t{0}, 4, 1,
                    reinterpret_cast<const uint8_t *>(values.data()));
-  for (uint32_t slot = 0; slot < 4; ++slot)
+  for (uint32_t slot = 0; slot < 4; ++slot) {
     EXPECT_EQ(lds.read32(256 + slot * 4), 0x1000u + 60 + slot);
+  }
 }
 
 // Descending lanes are contiguous only out of lane order, and the lane at
@@ -216,8 +253,9 @@ TEST(LdsTest, DescendingLanesAtCapacityKeepPerElementBounds) {
   addrs[1] = cap - 28;
   addrs[2] = cap - 44;
   std::array<uint8_t, 64 * 16> src{};
-  for (size_t i = 0; i < src.size(); ++i)
+  for (size_t i = 0; i < src.size(); ++i) {
     src[i] = static_cast<uint8_t>(i + 1);
+  }
 
   lds.vector_store(addrs.data(), 0b111, 8, 2, src.data());
   std::vector<uint8_t> expected(cap, 0);
@@ -280,8 +318,9 @@ TEST(LdsTest, VectorAccessesMatchPerElementSemantics) {
     // Leave some iterations unmaterialized so block copies cross the lazy backing.
     std::vector<uint8_t> initial(cap, 0);
     if (rng() % 4 != 0) {
-      for (auto &b : initial)
+      for (auto &b : initial) {
         b = static_cast<uint8_t>(rng());
+      }
       lds.write(0u, initial.data(), static_cast<uint32_t>(cap));
     }
 
@@ -292,8 +331,9 @@ TEST(LdsTest, VectorAccessesMatchPerElementSemantics) {
         << "initial load iteration " << iteration;
 
     std::vector<uint8_t> src(64 * stride);
-    for (auto &b : src)
+    for (auto &b : src) {
       b = static_cast<uint8_t>(rng());
+    }
     const auto expected = reference_store(initial, addrs, mask, elem_size, num_elems, src);
     lds.vector_store(addrs.data(), mask, elem_size, num_elems, src.data());
     ASSERT_EQ(contents(lds), expected) << "store iteration " << iteration;

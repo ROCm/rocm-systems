@@ -21,7 +21,6 @@
 #include <stdint.h>
 
 namespace rocjitsu::arith::test {
-
 // VOPD arithmetic is defined to match its ordinary instruction. Those APIs
 // have independent numerical tests; this checks decoding restrictions, old-D
 // accumulation, aliasing and status forwarding without duplicating their oracles.
@@ -93,5 +92,4 @@ void check_dual(Call call, Ordinary ordinary, uint32_t a, uint32_t b, uint32_t c
       },
       0);
 }
-
 } // namespace rocjitsu::arith::test

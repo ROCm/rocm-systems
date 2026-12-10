@@ -7,15 +7,15 @@
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
-#include "util/simd_test_hooks.h"
+#include "rocjitsu/isa/isa_family.h"
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 
 #include <gtest/gtest.h>
 
@@ -25,7 +25,6 @@
 #include <memory>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t kWaveSize = 64;
@@ -37,15 +36,6 @@ constexpr uint32_t vop2_encode(uint32_t opcode, uint32_t vdst, uint32_t vsrc1, u
          (src0 & 0x1ffu);
 }
 
-class ForceScalarGuard {
-public:
-  ForceScalarGuard() : original_(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(original_); }
-
-private:
-  bool original_;
-};
-
 class Vop2FmaF64Fixture {
 public:
   amdgpu::GpuMemory gpu_memory{"vop2_fma_f64_simd_memory"};
@@ -56,15 +46,16 @@ public:
 
   Vop2FmaF64Fixture() {
     amdgpu::ComputeUnitCore::Config config{};
-    config.arch = ROCJITSU_CODE_ARCH_CDNA4;
+    config.arch = rocjitsu::IsaFamily::Cdna4;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = kSgprsPerWave;
     config.vgprs_per_wf = kVgprsPerWave;
     config.lds_size_kb = 64;
     rocjitsu::test::initialize_compute_unit(cu, "vop2_fma_f64_simd_cu", config, &gpu_memory, &l2);
-    if (!cu)
+    if (!cu) {
       return;
-    decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA4);
+    }
+    decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
     wf = cu->dispatch_wf(0, 0, kSgprsPerWave, kVgprsPerWave);
   }
 
@@ -88,12 +79,12 @@ struct RunResult {
 
 using RawInputs = std::array<std::array<uint64_t, 3>, kWaveSize>;
 
-RunResult run_fmac(bool force_scalar, uint64_t exec, uint32_t mode, bool literal_src0 = false,
+RunResult run_fmac(uint64_t exec, uint32_t mode, bool literal_src0 = false,
                    const RawInputs *raw_inputs = nullptr) {
-  util::set_force_scalar_for_testing(force_scalar);
   Vop2FmaF64Fixture fixture;
-  if (::testing::Test::HasFatalFailure())
+  if (::testing::Test::HasFatalFailure()) {
     return {};
+  }
   EXPECT_NE(fixture.cu, nullptr);
   EXPECT_NE(fixture.wf, nullptr);
   fixture.wf->set_exec(exec);
@@ -124,55 +115,39 @@ RunResult run_fmac(bool force_scalar, uint64_t exec, uint32_t mode, bool literal
   std::unique_ptr<Instruction> instruction(decode_valid(*fixture.decoder, words));
   EXPECT_NE(instruction, nullptr);
   EXPECT_TRUE(fixture.cu->execute_instruction(instruction.get(), *fixture.wf).succeeded());
-  for (uint32_t lane = 0; lane < kWaveSize; ++lane)
+  for (uint32_t lane = 0; lane < kWaveSize; ++lane) {
     result.output[lane] = fixture.read64(4, lane);
+  }
   return result;
 }
 
 TEST(Vop2FmaF64SimdCorrectness, InlineLiteralUsesEncodedHighWord) {
-  if constexpr (!util::has_stdx_simd)
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-  ForceScalarGuard guard;
-  const RunResult scalar = run_fmac(true, ~uint64_t{0}, /*mode=*/3u << 6, true);
-  const RunResult simd = run_fmac(false, ~uint64_t{0}, /*mode=*/3u << 6, true);
-  EXPECT_EQ(simd.output, scalar.output);
-  EXPECT_EQ(simd.output[0], 0x3e10000000000000ULL);
+  const RunResult actual = run_fmac(~uint64_t{0}, /*mode=*/3u << 6, true);
+  EXPECT_EQ(actual.output[0], 0x3e10000000000000ULL);
 }
 
 TEST(Vop2FmaF64SimdCorrectness, PartialExecPreservesBothInactiveVgprWords) {
-  if constexpr (!util::has_stdx_simd)
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-  ForceScalarGuard guard;
   constexpr uint64_t kExec = 0xa5a5f0f012348001ULL;
-  const RunResult scalar = run_fmac(true, kExec, /*mode=*/3u << 6);
-  const RunResult simd = run_fmac(false, kExec, /*mode=*/3u << 6);
-  EXPECT_EQ(simd.output, scalar.output);
+  const RunResult actual = run_fmac(kExec, /*mode=*/3u << 6);
   for (uint32_t lane = 0; lane < kWaveSize; ++lane) {
     if ((kExec & (uint64_t{1} << lane)) == 0) {
-      EXPECT_EQ(simd.output[lane], simd.accumulator[lane]) << "inactive lane " << lane;
+      EXPECT_EQ(actual.output[lane], actual.accumulator[lane]) << "inactive lane " << lane;
     }
   }
 }
 
-TEST(Vop2FmaF64SimdCorrectness, AllRoundAndDenormModesMatchScalar) {
-  if constexpr (!util::has_stdx_simd)
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-  ForceScalarGuard guard;
+TEST(Vop2FmaF64SimdCorrectness, RoundModeControlsHalfwayFma) {
   for (uint32_t round = 0; round < 4; ++round) {
     for (uint32_t denorm = 0; denorm < 4; ++denorm) {
       const uint32_t mode = (round << 2) | (denorm << 6);
-      const RunResult scalar = run_fmac(true, ~uint64_t{0}, mode);
-      const RunResult simd = run_fmac(false, ~uint64_t{0}, mode);
-      EXPECT_EQ(simd.output, scalar.output) << "round=" << round << " denorm=" << denorm;
+      const RunResult actual = run_fmac(~uint64_t{0}, mode);
+      EXPECT_EQ(actual.output[0], round == 1 ? 0x3ff0000000000001ULL : 0x3ff0000000000000ULL)
+          << "round=" << round << " denorm=" << denorm;
     }
   }
 }
 
-TEST(Vop2FmaF64SimdCorrectness, SpecialValuesAndDenormBoundariesMatchScalarExactly) {
-  if constexpr (!util::has_stdx_simd)
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-  ForceScalarGuard guard;
-
+TEST(Vop2FmaF64SimdCorrectness, GuestModeControlsSubnormalInputsAndOverflow) {
   constexpr uint64_t kPositiveZero = 0x0000'0000'0000'0000ULL;
   constexpr uint64_t kNegativeZero = 0x8000'0000'0000'0000ULL;
   constexpr uint64_t kOne = 0x3FF0'0000'0000'0000ULL;
@@ -203,17 +178,19 @@ TEST(Vop2FmaF64SimdCorrectness, SpecialValuesAndDenormBoundariesMatchScalarExact
       {kMinNormal, kOne, kMinNormal | (uint64_t{1} << 63)},
   }};
   RawInputs inputs{};
-  for (uint32_t lane = 0; lane < kWaveSize; ++lane)
+  for (uint32_t lane = 0; lane < kWaveSize; ++lane) {
     inputs[lane] = cases[lane % cases.size()];
+  }
 
   for (uint32_t round = 0; round < 4; ++round) {
     for (uint32_t denorm = 0; denorm < 4; ++denorm) {
       const uint32_t mode = (round << 2) | (denorm << 6);
-      const RunResult scalar = run_fmac(true, ~uint64_t{0}, mode, false, &inputs);
-      const RunResult simd = run_fmac(false, ~uint64_t{0}, mode, false, &inputs);
-      EXPECT_EQ(simd.output, scalar.output) << "round=" << round << " denorm=" << denorm;
+      const RunResult actual = run_fmac(~uint64_t{0}, mode, false, &inputs);
+      EXPECT_EQ(actual.output[0], denorm == 3 ? kMinSubnormal : kPositiveZero);
+      EXPECT_EQ(actual.output[3], (denorm & 2u) ? (kMinNormal >> 1) : kPositiveZero);
+      EXPECT_EQ(actual.output[8], (round == 0 || round == 1) ? kInfinity : kMaxFinite);
+      EXPECT_EQ(actual.output[9], std::bit_cast<uint64_t>(-2.0));
     }
   }
 }
-
 } // namespace

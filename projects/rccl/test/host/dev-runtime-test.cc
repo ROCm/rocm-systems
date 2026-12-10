@@ -118,6 +118,7 @@ static inline ncclResult_t RecordCudaFree(T* ptr, struct ncclMemManager* manager
 
 #include <gtest/gtest.h>
 
+#include "ScopeExit.h"
 #include "ScopedHook.h"
 #include "StickyHipLastError.h"
 #include "../common/LogCapture.hpp"  // CaptureLog: assert on WARN text
@@ -136,6 +137,8 @@ static inline ncclResult_t RecordCudaFree(T* ptr, struct ncclMemManager* manager
 #include <initializer_list>
 #include <memory>
 #include <string>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
@@ -224,8 +227,8 @@ TEST(SymIsHostSegment, Invalid_ReturnsFalse) {
 
 
 // ---------------------------------------------------------------------------
-// computeLsaSize returns the LSA team size by one of three paths:
-//   cached    bigSize != 0                             -> devrState.lsaSize
+// computeLsaTeamSize returns the LSA team size by one of three paths:
+//   cached    bigSize != 0                             -> devrState.lsaTeamSize
 //   clique    p2pCrossClique && nvlDomainSize == nRanks -> nRanks
 //   node gcd  otherwise, gcd over runs of equal rankToNode entries
 //
@@ -237,9 +240,8 @@ TEST(SymIsHostSegment, Invalid_ReturnsFalse) {
 // The shared HIP fakes default to fail-loud (hipErrorInvalidValue) so that an
 // unstubbed call surfaces. dev_runtime.cc cannot run a single symmetric-memory
 // path against that, so the working emulator has to be installed per test
-// rather than relied on as a process-wide default -- these tests share a binary
-// with p2p/devcomm/group, and any of those suites' TearDown restores the
-// fail-loud defaults between two of ours.
+// rather than relied on as a process-wide default -- other fixtures in this
+// file reset to the fail-loud defaults between two of ours.
 //
 // SetUp, not just TearDown: a TearDown-only reset leaves whichever test runs
 // first after another suite with no emulator at all.
@@ -257,11 +259,11 @@ protected:
     g_devrCheckRegistrationSupport = RealDevrCheckRegistrationSupport;
   }
 
-  // Move nRanks, not lsaSize: lsaSize indexes the fixture's two-element
-  // lsaRankList, so growing it reads off the end.
+  // Move nRanks, not lsaTeamSize: lsaTeamSize indexes the fixture's two-element
+  // lsaTeamRankList, so growing it reads off the end.
   static void RmaProxyTerms(ncclComm* c, bool enabled) {
     c->nRanks = enabled ? 4 : 2;
-    c->devrState.lsaSize = 2;  // == nRanks when disabled, so one LSA team
+    c->devrState.lsaTeamSize = 2;  // == nRanks when disabled, so one LSA team
     c->config.numRmaCtx = enabled ? 1 : 0;
     c->globalRmaProxySupport = enabled;
   }
@@ -272,10 +274,9 @@ protected:
   }
   void TearDown() override { ResetDevRuntimeMicroFakes(); }
 
-  // Hand the shared fakes back in their pristine state, so the p2p/devcomm
-  // suites that share this binary do not inherit working HIP memory from
-  // whichever of our tests ran before them -- the fail-loud defaults are
-  // precisely what those suites rely on being in place.
+  // Hand the shared fakes back in their pristine state, so a later test that
+  // relies on the fail-loud defaults does not inherit working HIP memory from
+  // whichever of our tests ran before it.
   //
   // The destructor rather than TearDown: most fixtures here override TearDown
   // without chaining to the base, and their cleanup still needs the emulator
@@ -288,7 +289,7 @@ protected:
   }
 };
 
-class ComputeLsaSizeTest : public DevRuntimeMicroTest {
+class ComputeLsaTeamSizeTest : public DevRuntimeMicroTest {
 protected:
   std::unique_ptr<ncclComm> commStorage;
   ncclComm* comm = nullptr;
@@ -308,70 +309,70 @@ protected:
   }
 };
 
-// Branch: cached early return. lsaSize differs from nRanks so a recomputing
+// Branch: cached early return. lsaTeamSize differs from nRanks so a recomputing
 // path cannot pass; rankToNode is left null so a regression faults.
-TEST_F(ComputeLsaSizeTest, Cached_ReturnsStoredLsaSize) {
+TEST_F(ComputeLsaTeamSizeTest, Cached_ReturnsStoredLsaSize) {
   comm->nRanks = 8;
   comm->devrState.bigSize = 1 << 20;
-  comm->devrState.lsaSize = 4;
-  EXPECT_EQ(computeLsaSize(comm), 4);
+  comm->devrState.lsaTeamSize = 4;
+  EXPECT_EQ(computeLsaTeamSize(comm), 4);
 }
 
 // Branch: both && arms hold. The topology would give 2, so this pins the override.
-TEST_F(ComputeLsaSizeTest, CrossCliqueFullNvlDomain_ReturnsNRanks) {
+TEST_F(ComputeLsaTeamSizeTest, CrossCliqueFullNvlDomain_ReturnsNRanks) {
   SetTopology({0, 0, 1, 1});
   comm->p2pCrossClique = true;
   comm->nvlDomainSize = comm->nRanks;
-  EXPECT_EQ(computeLsaSize(comm), 4);
+  EXPECT_EQ(computeLsaTeamSize(comm), 4);
 }
 
 // Branch: second && arm fails, falling through to the gcd path.
-TEST_F(ComputeLsaSizeTest, CrossCliquePartialNvlDomain_FallsBackToNodeGcd) {
+TEST_F(ComputeLsaTeamSizeTest, CrossCliquePartialNvlDomain_FallsBackToNodeGcd) {
   SetTopology({0, 0, 1, 1});
   comm->p2pCrossClique = true;
   comm->nvlDomainSize = 2;
-  EXPECT_EQ(computeLsaSize(comm), 2);
+  EXPECT_EQ(computeLsaTeamSize(comm), 2);
 }
 
 // Branch: one node, so the run reaches nRanks and gcd(0, 4) == 4.
-TEST_F(ComputeLsaSizeTest, SingleNode_ReturnsNRanks) {
+TEST_F(ComputeLsaTeamSizeTest, SingleNode_ReturnsNRanks) {
   SetTopology({0, 0, 0, 0});
-  EXPECT_EQ(computeLsaSize(comm), 4);
+  EXPECT_EQ(computeLsaTeamSize(comm), 4);
 }
 
 // Branch: node index changes mid-loop; two runs of 2 give gcd(2, 2) == 2.
-TEST_F(ComputeLsaSizeTest, TwoEqualNodes_ReturnsRunLength) {
+TEST_F(ComputeLsaTeamSizeTest, TwoEqualNodes_ReturnsRunLength) {
   SetTopology({0, 0, 1, 1});
-  EXPECT_EQ(computeLsaSize(comm), 2);
+  EXPECT_EQ(computeLsaTeamSize(comm), 2);
 }
 
 // Uneven runs: gcd(2, 1) == 1.
-TEST_F(ComputeLsaSizeTest, UnevenNodes_ReturnsGcdOfRuns) {
+TEST_F(ComputeLsaTeamSizeTest, UnevenNodes_ReturnsGcdOfRuns) {
   SetTopology({0, 0, 1});
-  EXPECT_EQ(computeLsaSize(comm), 1);
+  EXPECT_EQ(computeLsaTeamSize(comm), 1);
 }
 
 // Three runs, so the fold inside the loop has to carry a value forward.
-// With only two runs it cannot be observed: lsaSize starts at 0 and
+// With only two runs it cannot be observed: lsaTeamSize starts at 0 and
 // gcd(0, n) == n, so dropping the mid-loop fold gives the same answer. Here
 // runs of 3, 3 and 2 fold to gcd(gcd(3, 3), 2) == 1, where skipping the
 // in-loop folds would yield 2.
-TEST_F(ComputeLsaSizeTest, ThreeRuns_FoldsEveryRunNotJustTheLast) {
+TEST_F(ComputeLsaTeamSizeTest, ThreeRuns_FoldsEveryRunNotJustTheLast) {
   SetTopology({0, 0, 0, 1, 1, 1, 2, 2});
-  EXPECT_EQ(computeLsaSize(comm), 1);
+  EXPECT_EQ(computeLsaTeamSize(comm), 1);
 }
 
 // Boundary: nRanks == 1 skips the loop; gcd(0, 1) == 1.
-TEST_F(ComputeLsaSizeTest, SingleRank_ReturnsOne) {
+TEST_F(ComputeLsaTeamSizeTest, SingleRank_ReturnsOne) {
   SetTopology({0});
-  EXPECT_EQ(computeLsaSize(comm), 1);
+  EXPECT_EQ(computeLsaTeamSize(comm), 1);
 }
 
 
 // ---------------------------------------------------------------------------
-// ncclDevrIsOneLsaTeam: computeLsaSize(comm) == comm->nRanks. No conditional of
-// its own, and computeLsaSize is covered above, so these pin only the compare.
-// The fixture uses the cached path to hand it a chosen lsaSize.
+// ncclDevrIsOneLsaTeam: computeLsaTeamSize(comm) == comm->nRanks. No conditional of
+// its own, and computeLsaTeamSize is covered above, so these pin only the compare.
+// The fixture uses the cached path to hand it a chosen lsaTeamSize.
 
 class DevrIsOneLsaTeamTest : public DevRuntimeMicroTest {
 protected:
@@ -383,19 +384,19 @@ protected:
     commStorage = std::make_unique<ncclComm>();  // value-initialised: POD members zeroed
     comm = commStorage.get();
     comm->nRanks = 8;
-    comm->devrState.bigSize = 1 << 20;  // take computeLsaSize's cached path
+    comm->devrState.bigSize = 1 << 20;  // take computeLsaTeamSize's cached path
   }
 };
 
-// lsaSize == nRanks: a single team spans the comm.
+// lsaTeamSize == nRanks: a single team spans the comm.
 TEST_F(DevrIsOneLsaTeamTest, LsaSizeEqualsNRanks_ReturnsTrue) {
-  comm->devrState.lsaSize = 8;
+  comm->devrState.lsaTeamSize = 8;
   EXPECT_TRUE(ncclDevrIsOneLsaTeam(comm));
 }
 
-// lsaSize < nRanks: the comm holds more than one team.
+// lsaTeamSize < nRanks: the comm holds more than one team.
 TEST_F(DevrIsOneLsaTeamTest, LsaSizeBelowNRanks_ReturnsFalse) {
-  comm->devrState.lsaSize = 4;
+  comm->devrState.lsaTeamSize = 4;
   EXPECT_FALSE(ncclDevrIsOneLsaTeam(comm));
 }
 
@@ -441,20 +442,32 @@ protected:
   }
 
   void TearDown() override {
-    free(comm->devrState.lsaRankList);
+    // lsaTeamRankList points into lsaDomainRankList, which owns the allocation.
+    free(comm->devrState.lsaDomainRankList);
     ResetDevRuntimeMicroFakes();
   }
 };
 
 // Branch: bigSize != 0 means a previous call already ran, so this one is a
-// no-op. lsaSize stays as set rather than being recomputed from the topology.
+// no-op. lsaTeamSize stays as set rather than being recomputed from the topology.
 TEST_F(DevrInitOnceTest, AlreadyInitialised_ReturnsWithoutTouchingState) {
   comm->devrState.bigSize = 1 << 20;
-  comm->devrState.lsaSize = 99;
+  comm->devrState.lsaTeamSize = 99;
 
   EXPECT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
-  EXPECT_EQ(comm->devrState.lsaSize, 99);
-  EXPECT_EQ(comm->devrState.lsaRankList, nullptr);
+  EXPECT_EQ(comm->devrState.lsaTeamSize, 99);
+  EXPECT_EQ(comm->devrState.lsaTeamRankList, nullptr);
+  EXPECT_EQ(comm->devrState.lsaDomainRankList, nullptr);
+}
+
+// Both counted/uncounted UC LE slots must start invalid, or the counted one looks already created.
+TEST_F(DevrInitOnceTest, BothCftLeSlotsStartInvalid) {
+  comm->symmetricSupport = 1;
+  comm->devrState.le[0].baseId = comm->devrState.le[1].baseId = 12345;  // stale, must be overwritten
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  EXPECT_EQ(comm->devrState.le[0].baseId, NCCL_LE_ID_INVALID);
+  EXPECT_EQ(comm->devrState.le[1].baseId, NCCL_LE_ID_INVALID);
 }
 
 // Branch: symmetric path with WIN_STRIDE unset (-1). bigSize comes from the
@@ -465,11 +478,11 @@ TEST_F(DevrInitOnceTest, SymmetricDefaultStride_SizesFromLargestPeer) {
   ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
   EXPECT_EQ(comm->devrState.granularity, 4096u);
   EXPECT_EQ(comm->devrState.bigSize, size_t(1) << 32);  // 4MB aligned up to 4GB
-  EXPECT_EQ(comm->devrState.lsaSize, 2);
+  EXPECT_EQ(comm->devrState.lsaTeamSize, 2);
   EXPECT_EQ(comm->devrState.nLsaTeams, 1);
 }
 
-// Branch: WIN_STRIDE set positive, so -bigSize > 1 and the peer-scan is skipped
+// Branch: WIN_STRIDE set positive, so bigSize > 0 and the peer-scan is skipped
 // -- the configured stride is used instead of the largest peer's memory.
 TEST_F(DevrInitOnceTest, SymmetricExplicitStride_UsesConfiguredValue) {
   comm->symmetricSupport = 1;
@@ -479,6 +492,32 @@ TEST_F(DevrInitOnceTest, SymmetricExplicitStride_UsesConfiguredValue) {
 
   ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
   EXPECT_EQ(comm->devrState.bigSize, size_t(1) << 33);  // already 4GB-aligned
+}
+
+// Branch: WIN_STRIDE below -1 is non-positive too, so bigSize comes from the largest peer.
+TEST_F(DevrInitOnceTest, SymmetricNegativeStride_SizesFromLargestPeer) {
+  comm->symmetricSupport = 1;
+  ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deftVal) -> int64_t {
+    return std::string(env) == "WIN_STRIDE" ? -2 : deftVal;
+  });
+
+  peers[1].totalGlobalMem = size_t(5) << 30;
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  EXPECT_EQ(comm->devrState.bigSize, size_t(1) << 33);  // 5GB aligned up to 8GB
+}
+
+// Branch: WIN_STRIDE of 0 is non-positive, so bigSize comes from the largest peer, not a 0-byte stride.
+TEST_F(DevrInitOnceTest, SymmetricZeroStride_SizesFromLargestPeer) {
+  comm->symmetricSupport = 1;
+  ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deftVal) -> int64_t {
+    return std::string(env) == "WIN_STRIDE" ? 0 : deftVal;
+  });
+
+  peers[1].totalGlobalMem = size_t(5) << 30;
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  EXPECT_EQ(comm->devrState.bigSize, size_t(1) << 33);  // 5GB aligned up to 8GB
 }
 
 // Branch: the granularity query fails, so CUCHECKGOTO unwinds via
@@ -492,7 +531,9 @@ TEST_F(DevrInitOnceTest, GranularityQueryFails_ReturnsError) {
 
   EXPECT_NE(ncclDevrInitOnce(comm), ncclSuccess);
   EXPECT_EQ(granularity.calls, 1);
-  comm->devrState.lsaRankList = nullptr;  // freed on the failure path already
+  // fail_lsaRankList frees the domain list (which the team list points into) and clears it.
+  EXPECT_EQ(comm->devrState.lsaDomainRankList, nullptr);
+  comm->devrState.lsaTeamRankList = nullptr;  // dangling into the freed domain list
 }
 
 // Branch: proxy-only. bigSize is just an initialised marker, and the LSA team
@@ -504,13 +545,163 @@ TEST_F(DevrInitOnceTest, ProxyOnly_RebuildsTeamFromLocalRanks) {
 
   ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
   EXPECT_EQ(comm->devrState.bigSize, 1u);
-  EXPECT_EQ(comm->devrState.lsaSize, comm->localRanks);
-  EXPECT_EQ(comm->devrState.lsaSelf, comm->localRank);
-  ASSERT_NE(comm->devrState.lsaRankList, nullptr);
-  EXPECT_EQ(comm->devrState.lsaRankList[0], 0);
-  EXPECT_EQ(comm->devrState.lsaRankList[1], 1);
+  EXPECT_EQ(comm->devrState.lsaTeamSize, comm->localRanks);
+  EXPECT_EQ(comm->devrState.lsaTeamSelf, comm->localRank);
+  ASSERT_NE(comm->devrState.lsaTeamRankList, nullptr);
+  EXPECT_EQ(comm->devrState.lsaTeamRankList[0], 0);
+  EXPECT_EQ(comm->devrState.lsaTeamRankList[1], 1);
 }
 
+// Proxy-only under MNNVL (AMD scale-up fabric with HIP_FABRIC_API): the domain starts as the fabric clique, which
+// spans nodes, and is narrowed back to the node-local ranks so the CE/IPC team never covers a remote rank.
+TEST_F(DevrInitOnceTest, ProxyOnly_MnnvlNarrowsTheCliqueToTheLocalRanks) {
+  comm->symmetricSupport = 0;
+  comm->MNNVL = 1;
+  comm->nRanks = 4;
+  comm->rank = 3;
+  comm->localRanks = 2;
+  comm->localRank = 1;
+  rankToNode.assign({0, 0, 1, 1});
+  comm->rankToNode = rankToNode.data();
+  localRankToRank.assign({2, 3});
+  comm->localRankToRank = localRankToRank.data();
+  int cliqueRanks[] = {0, 1, 2, 3};
+  comm->clique.ranks = cliqueRanks;
+  comm->clique.size = 4;
+  comm->cliqueRank = 3;
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  ncclDevrState* devr = &comm->devrState;
+  EXPECT_EQ(devr->lsaDomainSize, 2);
+  EXPECT_EQ(devr->lsaDomainSelf, 1);
+  EXPECT_EQ(devr->lsaTeamSize, 2);
+  EXPECT_EQ(devr->lsaTeamSelf, 1);
+  EXPECT_EQ(devr->nLsaTeams, 2);
+  ASSERT_NE(devr->lsaTeamRankList, nullptr);
+  EXPECT_EQ(devr->lsaTeamRankList, devr->lsaDomainRankList);  // still the single allocation TearDown frees
+  EXPECT_EQ(std::vector<int>(devr->lsaTeamRankList, devr->lsaTeamRankList + 2), (std::vector<int>{2, 3}));
+}
+
+
+// 2.32.6 initLsaDomainData: the LSA domain is the node-local ranks normally, the MNNVL clique when MNNVL is active,
+// and every rank sharing this rank's NVLink fabric clusterUuid under cross-clique P2P. The list is always an owned
+// copy. (src/diagnostics/p2p.cc now takes its P2P rank set from here, so this is also that set's derivation.)
+TEST_F(DevrInitOnceTest, LsaDomain_MnnvlUsesCopyOfCliqueRanks) {
+  comm->symmetricSupport = 1;
+  comm->MNNVL = 1;
+  int cliqueRanks[] = {1, 0};
+  comm->clique.ranks = cliqueRanks;
+  comm->clique.size = 2;
+  comm->cliqueRank = 1;
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  ncclDevrState* devr = &comm->devrState;
+  ASSERT_NE(devr->lsaDomainRankList, nullptr);
+  EXPECT_NE(devr->lsaDomainRankList, cliqueRanks);
+  EXPECT_EQ(std::vector<int>(devr->lsaDomainRankList, devr->lsaDomainRankList + 2), (std::vector<int>{1, 0}));
+  EXPECT_EQ(devr->lsaDomainSelf, 1);
+  EXPECT_EQ(devr->lsaDomainSize, 2);
+}
+
+TEST_F(DevrInitOnceTest, LsaDomain_CrossCliqueCollectsSameClusterUuidInRankOrder) {
+  comm->symmetricSupport = 1;
+  comm->p2pCrossClique = true;
+  comm->MNNVL = 1;  // cross-clique takes precedence over the clique
+  comm->nRanks = 6;
+  comm->rank = 5;
+  comm->nvlDomainSize = 3;
+  // Three two-rank nodes, so the gcd LSA team is 2 (nvlDomainSize != nRanks keeps the gcd path).
+  rankToNode.assign({0, 0, 1, 1, 2, 2});
+  comm->rankToNode = rankToNode.data();
+  peers.assign(comm->nRanks, ncclPeerInfo{});
+  const uint8_t tags[] = {7, 9, 7, 9, 7, 9};
+  for (int r = 0; r < comm->nRanks; r++) {
+    peers[r].totalGlobalMem = 1u << 20;
+    peers[r].fabricInfo.clusterUuid[15] = tags[r];
+  }
+  comm->peerInfo = peers.data();
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  ncclDevrState* devr = &comm->devrState;
+  ASSERT_NE(devr->lsaDomainRankList, nullptr);
+  EXPECT_EQ(std::vector<int>(devr->lsaDomainRankList, devr->lsaDomainRankList + 3), (std::vector<int>{1, 3, 5}));
+  EXPECT_EQ(devr->lsaDomainSelf, 2);
+  EXPECT_EQ(devr->lsaDomainSize, 3);
+  EXPECT_EQ(devr->lsaTeamSize, 2);
+  EXPECT_EQ(devr->lsaTeamSelf, 1);
+  EXPECT_EQ(devr->lsaTeamRankList, devr->lsaDomainRankList + 1);  // domain slot of team rank 0
+}
+
+// Cross-clique with the whole comm in one NVLink domain extends the LSA team to every rank.
+TEST_F(DevrInitOnceTest, LsaDomain_CrossCliqueSingleDomainExtendsTeamToAllRanks) {
+  comm->symmetricSupport = 1;
+  comm->p2pCrossClique = true;
+  comm->nRanks = 2;
+  comm->rank = 1;
+  comm->nvlDomainSize = 2;
+  rankToNode.assign({0, 1});  // two nodes: the gcd path alone would give a team of 1
+  comm->rankToNode = rankToNode.data();
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  ncclDevrState* devr = &comm->devrState;
+  EXPECT_EQ(std::vector<int>(devr->lsaDomainRankList, devr->lsaDomainRankList + 2), (std::vector<int>{0, 1}));
+  EXPECT_EQ(devr->lsaDomainSelf, 1);
+  EXPECT_EQ(devr->lsaTeamSize, 2);
+  EXPECT_EQ(devr->nLsaTeams, 1);
+}
+
+// Neither MNNVL nor cross-clique: the domain is an owned copy of the node-local ranks, self = localRank.
+TEST_F(DevrInitOnceTest, LsaDomain_LocalRanksUsesCopyOfLocalRankToRank) {
+  comm->symmetricSupport = 1;
+  comm->rank = 1;
+  comm->localRank = 1;
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  ncclDevrState* devr = &comm->devrState;
+  ASSERT_NE(devr->lsaDomainRankList, nullptr);
+  EXPECT_NE(devr->lsaDomainRankList, localRankToRank.data());
+  EXPECT_EQ(std::vector<int>(devr->lsaDomainRankList, devr->lsaDomainRankList + 2), (std::vector<int>{0, 1}));
+  EXPECT_EQ(devr->lsaDomainSelf, 1);
+  EXPECT_EQ(devr->lsaDomainSize, 2);
+}
+
+// Interleaved nodes (rank r on node r % 2): the gcd LSA team is 1 rank, but the domain still covers both local ranks.
+TEST_F(DevrInitOnceTest, LsaDomain_InterleavedNodesDomainIsLocalRanksNotLsaTeam) {
+  comm->symmetricSupport = 1;
+  comm->nRanks = 4;
+  comm->rank = 2;
+  comm->localRanks = 2;
+  comm->localRank = 1;
+  rankToNode.assign({0, 1, 0, 1});
+  comm->rankToNode = rankToNode.data();
+  localRankToRank.assign({0, 2});
+  comm->localRankToRank = localRankToRank.data();
+  peers.assign(comm->nRanks, ncclPeerInfo{});
+  for (auto& p : peers) p.totalGlobalMem = 1u << 20;
+  comm->peerInfo = peers.data();
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  ncclDevrState* devr = &comm->devrState;
+  EXPECT_EQ(devr->lsaTeamSize, 1);
+  EXPECT_EQ(devr->lsaTeamSelf, 0);
+  ASSERT_EQ(devr->lsaDomainSize, 2);
+  EXPECT_EQ(devr->lsaDomainSelf, 1);
+  ASSERT_NE(devr->lsaDomainRankList, nullptr);
+  EXPECT_EQ(std::vector<int>(devr->lsaDomainRankList, devr->lsaDomainRankList + 2), (std::vector<int>{0, 2}));
+  EXPECT_EQ(devr->lsaTeamRankList, devr->lsaDomainRankList + 1);
+}
+
+// The cross-clique domain list's ncclCalloc fails: the error propagates and init is not marked done.
+TEST_F(DevrInitOnceTest, LsaDomain_CrossCliqueCallocFailurePropagates) {
+  comm->symmetricSupport = 1;
+  comm->p2pCrossClique = true;
+  comm->nvlDomainSize = 2;
+  ScopedCallocFailure callocFail;  // the domain list is the first ncclCalloc
+
+  EXPECT_EQ(ncclDevrInitOnce(comm), ncclSystemError);
+  EXPECT_EQ(comm->devrState.lsaDomainRankList, nullptr);
+  EXPECT_EQ(comm->devrState.bigSize, 0u);
+}
 
 // ---------------------------------------------------------------------------
 // ncclDevrFinalize tears down everything ncclDevrInitOnce built: the reg-task
@@ -785,10 +976,10 @@ TEST_F(SymMemorySetAccessTest, SetAccessFails_ReturnsError) {
 
 
 // ---------------------------------------------------------------------------
-// symMemoryExportSegmentHandle records a segment's location type and size in
-// the outgoing message, then publishes the handle one of two ways: POSIX-FD
-// handles are passed through as-is, anything else is exported to a shareable
-// handle. Both CUCHECKGOTOs jump to the same trailing label.
+// symMemoryDescribeSegmentHandle records a segment's location type, size and
+// handle type in the outgoing message, passing POSIX-FD handles through as-is.
+// symMemoryExportSegmentHandle adds the export of any other handle type to a
+// shareable handle.
 //
 // ncclCuMemHandleType is a stub global fixed to POSIX-FD; the fixture saves and
 // restores it so the export branch can be reached without leaking the change.
@@ -849,6 +1040,82 @@ TEST_F(SymMemoryExportSegmentHandleTest, NonPosixHandle_ExportsShareableHandle) 
   EXPECT_EQ(msg.segmentSize, 4096u);
 }
 
+// Describing a segment (the GIN-only exchange) never exports a shareable handle, so an export that would fail
+// cannot fail it; the message still carries what the owner-fd logic reads.
+TEST_F(SymMemoryExportSegmentHandleTest, Describe_NonPosixHandle_NeverExports) {
+  ncclCuMemHandleType = kMemHandleTypeNonPosix;
+  ScopedHook exportHandle(g_hipMemExportToShareableHandle,
+                          [](void*, hipMemGenericAllocationHandle_t, hipMemAllocationHandleType,
+                             unsigned long long) { return hipErrorInvalidValue; });
+
+  EXPECT_EQ(symMemoryDescribeSegmentHandle(&msg, {}, 4096), ncclSuccess);
+  EXPECT_EQ(exportHandle.calls, 0) << "no handle leaves this rank";
+  EXPECT_EQ(msg.segmentSize, 4096u);
+  EXPECT_EQ(msg.handleType, kMemHandleTypeNonPosix);
+}
+
+// A POSIX segment's description carries the handle a peer's proxy exports when it fetches the owner fd.
+TEST_F(SymMemoryExportSegmentHandleTest, Describe_PosixHandle_CarriesTheHandleForTheProxy) {
+  ncclCuMemHandleType = hipMemHandleTypePosixFileDescriptor;
+  const hipMemGenericAllocationHandle_t handle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1234);
+
+  EXPECT_EQ(symMemoryDescribeSegmentHandle(&msg, handle, 4096), ncclSuccess);
+  EXPECT_EQ(msg.handleType, hipMemHandleTypePosixFileDescriptor);
+  EXPECT_EQ(msg.memHandle, handle);
+}
+
+// Branch: an allocation created without the comm's type (host VMM under MNNVL) is shared with the POSIX type it
+// has, so the handle is stored for the proxy instead of exported as the comm's type.
+TEST_F(SymMemoryExportSegmentHandleTest, AllocationWithoutTheCommType_SharesItsOwnPosixType) {
+  ncclCuMemHandleType = kMemHandleTypeNonPosix;
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle,
+                   [](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t) {
+                     *prop = hipMemAllocationProp{};
+                     prop->requestedHandleTypes = hipMemHandleTypePosixFileDescriptor;
+                     return hipSuccess;
+                   });
+  ScopedHook exportHandle(g_hipMemExportToShareableHandle,
+                          [](void*, hipMemGenericAllocationHandle_t, hipMemAllocationHandleType,
+                             unsigned long long) { return hipSuccess; });
+  auto handle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x42);
+
+  EXPECT_EQ(symMemoryExportSegmentHandle(comm, &msg, handle, 4096), ncclSuccess);
+  EXPECT_EQ(exportHandle.calls, 0);
+  EXPECT_EQ(msg.handleType, hipMemHandleTypePosixFileDescriptor);
+  EXPECT_EQ(msg.memHandle, handle);
+}
+
+// An allocation with both FABRIC and POSIX is shared with the comm's type, not the first type it lists.
+TEST_F(SymMemoryExportSegmentHandleTest, AllocationWithBothTypes_PrefersTheCommType) {
+  ncclCuMemHandleType = hipMemHandleTypePosixFileDescriptor;
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle,
+                   [](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t) {
+                     *prop = hipMemAllocationProp{};
+                     prop->requestedHandleTypes = static_cast<hipMemAllocationHandleType>(
+                         static_cast<unsigned>(kFabricHandle) | hipMemHandleTypePosixFileDescriptor);
+                     return hipSuccess;
+                   });
+  const hipMemGenericAllocationHandle_t handle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x42);
+
+  EXPECT_EQ(symMemoryDescribeSegmentHandle(&msg, handle, 4096), ncclSuccess);
+  EXPECT_EQ(msg.handleType, hipMemHandleTypePosixFileDescriptor);
+  EXPECT_EQ(msg.memHandle, handle);
+}
+
+// A FABRIC-only allocation on a POSIX comm is shared as FABRIC, the type it has.
+TEST_F(SymMemoryExportSegmentHandleTest, FabricOnlyAllocationOnPosixComm_SharesFabric) {
+  ncclCuMemHandleType = hipMemHandleTypePosixFileDescriptor;
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle,
+                   [](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t) {
+                     *prop = hipMemAllocationProp{};
+                     prop->requestedHandleTypes = kFabricHandle;
+                     return hipSuccess;
+                   });
+
+  EXPECT_EQ(symMemoryDescribeSegmentHandle(&msg, {}, 4096), ncclSuccess);
+  EXPECT_EQ(msg.handleType, kFabricHandle);
+}
+
 // Branch: the export fails, so the second CUCHECKGOTO propagates the error.
 TEST_F(SymMemoryExportSegmentHandleTest, ExportFails_ReturnsError) {
   ncclCuMemHandleType = kMemHandleTypeNonPosix;
@@ -885,6 +1152,7 @@ protected:
   ncclComm* comm = nullptr;
   symLsaMessage msg{};
   std::vector<int> lsaRankList;
+  std::vector<ncclPeerInfo> peers;
   hipMemAllocationHandleType savedHandleType = ncclCuMemHandleType;
 
   // reinterpret_cast is not a constant expression, so these are plain members.
@@ -896,11 +1164,18 @@ protected:
     commStorage = std::make_unique<ncclComm>();  // value-initialised: POD members zeroed
     comm = commStorage.get();
     lsaRankList.assign({0, 1});
-    comm->devrState.lsaRankList = lsaRankList.data();
+    comm->devrState.lsaDomainRankList = lsaRankList.data();
+    peers.assign(2, ncclPeerInfo{});  // same hostHash: both ranks on one host
+    comm->peerInfo = peers.data();
     msg.segmentSize = 4096;
   }
+  // The importer follows the exporter's per-segment type in the message.
+  void UseHandleType(hipMemAllocationHandleType type) {
+    ncclCuMemHandleType = type;
+    msg.handleType = type;
+  }
   void TearDown() override {
-    comm->devrState.lsaRankList = nullptr;  // borrowed from lsaRankList, not malloc'd
+    comm->devrState.lsaDomainRankList = nullptr;  // borrowed from lsaRankList, not malloc'd
     ncclCuMemHandleType = savedHandleType;
     ResetDevRuntimeMicroFakes();
   }
@@ -929,7 +1204,7 @@ TEST_F(SymImportAndMapSegmentTest, ReuseLocal_MapsWithoutImportingOrReleasing) {
 // Branch: POSIX-FD import. The fd comes from the proxy and is closed after the
 // import, so the descriptor must be real for the SYSCHECK on close() to pass.
 TEST_F(SymImportAndMapSegmentTest, PosixFd_ImportsThenReleases) {
-  ncclCuMemHandleType = hipMemHandleTypePosixFileDescriptor;
+  UseHandleType(hipMemHandleTypePosixFileDescriptor);
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, [](ncclComm*, int, void*, int* fd) {
     *fd = open("/dev/null", O_RDONLY);
     return *fd < 0 ? ncclSystemError : ncclSuccess;
@@ -941,10 +1216,31 @@ TEST_F(SymImportAndMapSegmentTest, PosixFd_ImportsThenReleases) {
   EXPECT_EQ(release.calls, 1);
 }
 
+// Branch: the importer follows the exporter's per-segment type, so a POSIX segment in a non-POSIX comm still goes
+// through the proxy and imports as a POSIX fd.
+TEST_F(SymImportAndMapSegmentTest, PosixSegmentInNonPosixComm_ImportsThroughProxy) {
+  ncclCuMemHandleType = kMemHandleTypeNonPosix;
+  msg.handleType = hipMemHandleTypePosixFileDescriptor;
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, [](ncclComm*, int, void*, int* fd) {
+    *fd = open("/dev/null", O_RDONLY);
+    return *fd < 0 ? ncclSystemError : ncclSuccess;
+  });
+  hipMemAllocationHandleType importedAs = kMemHandleTypeNonPosix;
+  ScopedHook import(g_hipMemImportFromShareableHandle,
+                    [&](hipMemGenericAllocationHandle_t*, void*, hipMemAllocationHandleType type) {
+                      importedAs = type;
+                      return hipSuccess;
+                    });
+
+  EXPECT_EQ(symMemoryImportAndMapSegmentHandle(comm, 1, kAddr, &msg, {}, /*reuseLocal=*/false), ncclSuccess);
+  EXPECT_EQ(proxy.calls, 1);
+  EXPECT_EQ(importedAs, hipMemHandleTypePosixFileDescriptor);
+}
+
 // Branch: any other handle type imports the fabric handle directly, with no
 // proxy round trip.
 TEST_F(SymImportAndMapSegmentTest, NonPosixHandle_ImportsWithoutProxy) {
-  ncclCuMemHandleType = kMemHandleTypeNonPosix;
+  UseHandleType(kMemHandleTypeNonPosix);
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking,
                    [](ncclComm*, int, void*, int*) { return ncclSuccess; });
   ScopedHook import(g_hipMemImportFromShareableHandle,
@@ -960,7 +1256,7 @@ TEST_F(SymImportAndMapSegmentTest, NonPosixHandle_ImportsWithoutProxy) {
 
 // Branch: the proxy cannot supply an fd, so the import never runs.
 TEST_F(SymImportAndMapSegmentTest, ProxyFdFails_ReturnsErrorWithoutImporting) {
-  ncclCuMemHandleType = hipMemHandleTypePosixFileDescriptor;
+  UseHandleType(hipMemHandleTypePosixFileDescriptor);
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking,
                    [](ncclComm*, int, void*, int*) { return ncclSystemError; });
   ScopedHook import(g_hipMemImportFromShareableHandle,
@@ -972,7 +1268,7 @@ TEST_F(SymImportAndMapSegmentTest, ProxyFdFails_ReturnsErrorWithoutImporting) {
 
 // Branch: the import itself fails.
 TEST_F(SymImportAndMapSegmentTest, ImportFails_ReturnsErrorWithoutMapping) {
-  ncclCuMemHandleType = kMemHandleTypeNonPosix;
+  UseHandleType(kMemHandleTypeNonPosix);
   ScopedHook import(g_hipMemImportFromShareableHandle,
                     [](hipMemGenericAllocationHandle_t*, void*, hipMemAllocationHandleType) {
                       return hipErrorInvalidValue;
@@ -996,7 +1292,7 @@ TEST_F(SymImportAndMapSegmentTest, ImportFails_ReturnsErrorWithoutMapping) {
 // AICOMRCCL-2180 finding 14. Pinning the current state instead would lock the
 // leak in, so the test just cleans up after it.
 TEST_F(SymImportAndMapSegmentTest, PosixFdImportFails_ReturnsError) {
-  ncclCuMemHandleType = hipMemHandleTypePosixFileDescriptor;
+  UseHandleType(hipMemHandleTypePosixFileDescriptor);
   int handedOut = -1;
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, [&](ncclComm*, int, void*, int* fd) {
     handedOut = open("/dev/null", O_RDONLY);
@@ -1018,7 +1314,7 @@ TEST_F(SymImportAndMapSegmentTest, PosixFdImportFails_ReturnsError) {
 // Branch: the SYSCHECK on close(). A stale descriptor from the proxy fails with
 // EBADF, which the import path treats as fatal rather than ignoring.
 TEST_F(SymImportAndMapSegmentTest, CloseFdFails_ReturnsError) {
-  ncclCuMemHandleType = hipMemHandleTypePosixFileDescriptor;
+  UseHandleType(hipMemHandleTypePosixFileDescriptor);
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, [](ncclComm*, int, void*, int* fd) {
     if (fd) *fd = 999999;  // never a live descriptor in this process
     return ncclSuccess;
@@ -1051,7 +1347,7 @@ TEST_F(SymImportAndMapSegmentTest, SetAccessFails_ReturnsError) {
 
 // Branch: the release of an imported handle fails.
 TEST_F(SymImportAndMapSegmentTest, ReleaseFails_ReturnsError) {
-  ncclCuMemHandleType = kMemHandleTypeNonPosix;
+  UseHandleType(kMemHandleTypeNonPosix);
   ScopedHook release(g_hipMemRelease, [](hipMemGenericAllocationHandle_t) { return hipErrorInvalidValue; });
 
   EXPECT_NE(symMemoryImportAndMapSegmentHandle(comm, 1, kAddr, &msg, {}, /*reuseLocal=*/false), ncclSuccess);
@@ -1086,11 +1382,11 @@ protected:
     comm = commStorage.get();
 
     ncclDevrState* devr = &comm->devrState;
-    devr->lsaSelf = 0;
+    devr->lsaDomainSelf = 0;
     devr->bigSize = kBigSize;
     devr->lsaFlatBase = reinterpret_cast<void*>(kBase);
     lsaRankList.assign({0, 1});
-    devr->lsaRankList = lsaRankList.data();
+    devr->lsaDomainRankList = lsaRankList.data();
 
     // messages is laid out [rank][segment], stride kMaxSegments.
     messages.assign(2 * kMaxSegments, symLsaMessage{});
@@ -1102,7 +1398,7 @@ protected:
   }
 
   void TearDown() override {
-    comm->devrState.lsaRankList = nullptr;  // borrowed, not malloc'd
+    comm->devrState.lsaDomainRankList = nullptr;  // borrowed, not malloc'd
     ResetDevRuntimeMicroFakes();
   }
 
@@ -1114,7 +1410,7 @@ protected:
   }
 };
 
-// Branch: r == lsaSelf, so every segment reuses the caller's handle and nothing
+// Branch: r == lsaDomainSelf, so every segment reuses the caller's handle and nothing
 // is imported.
 TEST_F(SymImportAndMapForRankTest, LocalRank_ReusesCallerHandles) {
   std::vector<hipMemGenericAllocationHandle_t> mapped;
@@ -1246,12 +1542,86 @@ TEST_F(SymImportAndMapForRankTest, SegmentFails_StopsWithoutMappingTheRest) {
 
 
 // ---------------------------------------------------------------------------
-// symMemoryMapLsaTeam publishes this rank's segment handles to its LSA team and
+// symMemoryMapLsa publishes this rank's segment handles to its LSA domain and
 // maps every peer's in return: size the message array from the widest rank,
 // export our own segments into it, all-gather, reserve the flat VA on first
 // use, map each rank's segments, then barrier so nobody unmaps early.
 
-class SymMemoryMapLsaTeamTest : public DevRuntimeMicroTest {
+// g_loadParam hook that sets one parameter and keeps the others at their defaults.
+static std::function<int64_t(const char*, int64_t)> ParamSetTo(const char* name, int64_t value) {
+  return ParamOverride({{name, value}});
+}
+
+// The host fake defaults NCCL_MULTI_SEGMENT_REGISTER to 0 (the HIP default); this turns it on.
+static std::function<int64_t(const char*, int64_t)> MultiSegRegisterOn() {
+  return ParamSetTo("MULTI_SEGMENT_REGISTER", 1);
+}
+
+// g_hipMemGetAllocationPropertiesFromHandle hook that reports every local segment at one location.
+static std::function<hipError_t(hipMemAllocationProp*, hipMemGenericAllocationHandle_t)> PropsAt(
+    hipMemLocationType type) {
+  return [type](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t) {
+    if (prop) {
+      *prop = hipMemAllocationProp{};
+      prop->location.type = type;
+    }
+    return hipSuccess;
+  };
+}
+
+struct PeerSeg {
+  int index;
+  hipMemLocationType type;
+  int hostExportable;  // -1 leaves the gathered value
+};
+
+// The allGather fills each listed peer's message with a 4096-byte segment.
+static std::function<ncclResult_t(void*, int*, int, int, void*, int)> PeerSegments(std::vector<PeerSeg> segs) {
+  return [segs](void*, int*, int, int, void* buf, int) {
+    auto* msgs = static_cast<symLsaMessage*>(buf);
+    for (const PeerSeg& seg : segs) {
+      msgs[seg.index].type = seg.type;
+      msgs[seg.index].handleType = ncclCuMemHandleType;  // an exporter whose allocation has the comm type
+      if (seg.hostExportable >= 0) msgs[seg.index].hostExportable = seg.hostExportable;
+      msgs[seg.index].segmentSize = 4096;
+    }
+    return ncclSuccess;
+  };
+}
+
+static std::function<ncclResult_t(ncclComm*, int, void*, int*)> FdFetchFails() {
+  return [](ncclComm*, int, void*, int*) { return ncclSystemError; };
+}
+
+#if defined(__HIP_PLATFORM_AMD__) && NCCL_CUMEM_HOST_GATE
+using ExportHook =
+    std::function<hipError_t(void*, hipMemGenericAllocationHandle_t, hipMemAllocationHandleType, unsigned long long)>;
+
+// g_hipMemExportToShareableHandle hook that returns `err` without writing an fd.
+static ExportHook ExportReturns(hipError_t err) {
+  return [err](void*, hipMemGenericAllocationHandle_t, hipMemAllocationHandleType, unsigned long long) { return err; };
+}
+
+// g_hipMemExportToShareableHandle hook that succeeds and writes `fd`.
+static ExportHook ExportWrites(int fd) {
+  return [fd](void* shareable, hipMemGenericAllocationHandle_t, hipMemAllocationHandleType, unsigned long long) {
+    if (shareable) *static_cast<int*>(shareable) = fd;
+    return hipSuccess;
+  };
+}
+
+// g_hipMemExportToShareableHandle hook that exports a dup of *srcFd and records it in *exported.
+static ExportHook ExportsDupOf(const int* srcFd, int* exported) {
+  return [srcFd, exported](void* shareable, hipMemGenericAllocationHandle_t, hipMemAllocationHandleType,
+                           unsigned long long) {
+    *exported = dup(*srcFd);
+    if (shareable) *static_cast<int*>(shareable) = *exported;
+    return hipSuccess;
+  };
+}
+#endif
+
+class SymMemoryMapLsaTest : public DevRuntimeMicroTest {
 protected:
   std::unique_ptr<ncclComm> commStorage;
   ncclComm* comm = nullptr;
@@ -1260,20 +1630,23 @@ protected:
   std::vector<int> lsaNumSegments;
   std::vector<size_t> segmentSizes;
   std::vector<hipMemGenericAllocationHandle_t> memHandles;
+  std::vector<ncclPeerInfo> peers;
 
   void SetUp() override {
     DevRuntimeMicroTest::SetUp();
     commStorage = std::make_unique<ncclComm>();  // value-initialised: POD members zeroed
     comm = commStorage.get();
     comm->bootstrap = reinterpret_cast<void*>(0x1);  // opaque; bootstrap* are seams
+    peers.assign(16, ncclPeerInfo{});  // one host; SetTeam grows it to the largest rank it installs
+    comm->peerInfo = peers.data();
 
     ncclDevrState* devr = &comm->devrState;
-    devr->lsaSelf = 0;
-    devr->lsaSize = 2;
+    devr->lsaDomainSelf = 0;
+    devr->lsaDomainSize = 2;
     devr->bigSize = 1u << 20;
     devr->lsaFlatBase = nullptr;  // force the reservation on first use
     lsaRankList.assign({0, 1});
-    devr->lsaRankList = lsaRankList.data();
+    devr->lsaDomainRankList = lsaRankList.data();
 
     lsaNumSegments.assign({1, 1});
     segmentSizes.assign({4096});
@@ -1286,14 +1659,43 @@ protected:
   }
 
   void TearDown() override {
-    comm->devrState.lsaRankList = nullptr;  // borrowed, not malloc'd
+    symMemoryCloseHostOwnerFds(&mem);
+    for (int fd : pipeFds) {
+      if (fd >= 0) close(fd);
+    }
+    comm->devrState.lsaDomainRankList = nullptr;  // borrowed, not malloc'd
     ResetDevRuntimeMicroFakes();
+  }
+
+  // A pipe whose write end stands in for an owner fd. TearDown closes both ends.
+  int pipeFds[2] = {-1, -1};
+
+  // g_ncclProxyClientGetFdBlocking hook that hands out a dup of the pipe and records the rank it asked.
+  std::function<ncclResult_t(ncclComm*, int, void*, int*)> FetchReturnsPipeFd(int* asked = nullptr) {
+    return [this, asked](ncclComm*, int rank, void*, int* fd) {
+      if (asked) *asked = rank;
+      if (fd) *fd = dup(pipeFds[1]);
+      return ncclSuccess;
+    };
+  }
+
+
+  void SetTeam(const int* ranks, int n, int self) {
+    const int maxRank = *std::max_element(ranks, ranks + n);
+    if ((size_t)maxRank >= peers.size()) peers.resize(maxRank + 1);
+    comm->peerInfo = peers.data();
+    lsaRankList.assign(ranks, ranks + n);
+    comm->devrState.lsaDomainRankList = lsaRankList.data();
+    comm->devrState.lsaDomainSize = n;
+    comm->devrState.lsaDomainSelf = self;
+    lsaNumSegments.assign(n, 1);
+    mem.lsaNumSegments = lsaNumSegments.data();
   }
 };
 
-// Branch: lsaFlatBase is null, so the flat VA range is reserved for the whole
-// team -- lsaSize * bigSize, not one rank's worth.
-TEST_F(SymMemoryMapLsaTeamTest, FirstUse_ReservesFlatVaForWholeTeam) {
+// Branch: lsaFlatBase is null, so the flat VA range is reserved for the whole LSA
+// domain -- lsaDomainSize * bigSize, not one rank's worth.
+TEST_F(SymMemoryMapLsaTest, FirstUse_ReservesFlatVaForWholeTeam) {
   size_t reserved = 0;
   ScopedHook reserve(g_hipMemAddressReserve,
                      [&](void** ptr, size_t size, size_t, void*, unsigned long long) {
@@ -1302,28 +1704,94 @@ TEST_F(SymMemoryMapLsaTeamTest, FirstUse_ReservesFlatVaForWholeTeam) {
                        return hipSuccess;
                      });
 
-  EXPECT_EQ(symMemoryMapLsaTeam(comm, &mem), ncclSuccess);
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
   EXPECT_EQ(reserve.calls, 1);
-  EXPECT_EQ(reserved, comm->devrState.lsaSize * comm->devrState.bigSize);
+  EXPECT_EQ(reserved, comm->devrState.lsaDomainSize * comm->devrState.bigSize);
   EXPECT_EQ(comm->devrState.lsaFlatBase, reinterpret_cast<void*>(0x200000));
 }
 
 // Branch: a base is already reserved, so the reservation is skipped and the
 // existing one is left alone.
-TEST_F(SymMemoryMapLsaTeamTest, AlreadyReserved_SkipsReservation) {
+TEST_F(SymMemoryMapLsaTest, AlreadyReserved_SkipsReservation) {
   void* existing = reinterpret_cast<void*>(0x300000);
   comm->devrState.lsaFlatBase = existing;
   ScopedHook reserve(g_hipMemAddressReserve,
                      [](void**, size_t, size_t, void*, unsigned long long) { return hipSuccess; });
 
-  EXPECT_EQ(symMemoryMapLsaTeam(comm, &mem), ncclSuccess);
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
   EXPECT_EQ(reserve.calls, 0);
   EXPECT_EQ(comm->devrState.lsaFlatBase, existing);
 }
 
+// A GIN-only window skips the LSA exchange: nothing is exported, gathered or
+// awaited, and only our own slot is mapped, from the local handle.
+TEST_F(SymMemoryMapLsaTest, GinOnlyWindow_MapsOnlyOwnSlotWithoutExchange) {
+  mem.winFlags = NCCL_WIN_GIN_ONLY;
+  mem.bigOffset = 0x1000;
+  comm->devrState.lsaDomainSelf = 1;
+  comm->devrState.lsaFlatBase = reinterpret_cast<void*>(0x300000);
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle,
+                   [](hipMemAllocationProp*, hipMemGenericAllocationHandle_t) { return hipSuccess; });
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather,
+                    [](void*, int*, int, int, void*, int) { return ncclSuccess; });
+  ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
+  void* mappedAt = nullptr;
+  size_t mappedSize = 0;
+  hipMemGenericAllocationHandle_t mappedHandle = nullptr;
+  ScopedHook map(g_hipMemMap,
+                 [&](void* ptr, size_t size, size_t, hipMemGenericAllocationHandle_t handle, unsigned long long) {
+                   mappedAt = ptr;
+                   mappedSize = size;
+                   mappedHandle = handle;
+                   return hipSuccess;
+                 });
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(props.calls, 0);
+  EXPECT_EQ(gather.calls, 0);
+  EXPECT_EQ(barrier.calls, 0);
+  EXPECT_EQ(map.calls, 1);
+  EXPECT_EQ(mappedAt, reinterpret_cast<void*>(0x300000 + comm->devrState.bigSize + mem.bigOffset));
+  EXPECT_EQ(mappedSize, segmentSizes[0]);
+  EXPECT_EQ(mappedHandle, memHandles[0]);
+}
+
+// symMemoryUnmapLsaTeam: a GIN-only window mapped only our own slot, so only that slot
+// is unmapped; an LSA window unmaps every rank's slot. Run with self=1 so the two
+// branches touch different slots.
+TEST_F(SymMemoryMapLsaTest, UnmapLsaTeam_GinOnlyWindow_UnmapsOnlyOwnSlot) {
+  for (const bool ginOnly : {true, false}) {
+    SCOPED_TRACE(ginOnly ? "GIN-only window" : "LSA window");
+    mem.winFlags = ginOnly ? NCCL_WIN_GIN_ONLY : NCCL_WIN_DEFAULT;
+    mem.bigOffset = 0x1000;
+    comm->devrState.lsaDomainSelf = 1;
+    comm->devrState.lsaFlatBase = reinterpret_cast<void*>(0x300000);
+    const uintptr_t base = 0x300000 + mem.bigOffset;
+    const size_t bigSize = comm->devrState.bigSize;
+    ScopedHook range(g_hipMemGetAddressRange, [&](hipDeviceptr_t* pbase, size_t* psize, hipDeviceptr_t dptr) {
+      *pbase = dptr;
+      *psize = segmentSizes[0];
+      return hipSuccess;
+    });
+    std::vector<uintptr_t> unmapped;
+    ScopedHook unmap(g_hipMemUnmap, [&](void* ptr, size_t size) {
+      EXPECT_EQ(size, segmentSizes[0]);
+      unmapped.push_back(reinterpret_cast<uintptr_t>(ptr));
+      return hipSuccess;
+    });
+
+    symMemoryUnmapLsaTeam(comm, &mem);
+    if (ginOnly) {
+      EXPECT_EQ(unmapped, std::vector<uintptr_t>({base + 1 * bigSize}));
+    } else {
+      EXPECT_EQ(unmapped, std::vector<uintptr_t>({base, base + 1 * bigSize}));
+    }
+  }
+}
+
 // The message array is sized from the widest rank, so a peer with more segments
 // than us still has room. Two ranks x 2 segments each = 4 messages.
-TEST_F(SymMemoryMapLsaTeamTest, SizesMessagesFromWidestRank) {
+TEST_F(SymMemoryMapLsaTest, SizesMessagesFromWidestRank) {
   lsaNumSegments.assign({1, 2});  // the peer has more segments than we do
   mem.lsaNumSegments = lsaNumSegments.data();  // assign() may reallocate; SetUp cached the old data()
   size_t gatherBytes = 0;
@@ -1333,55 +1801,55 @@ TEST_F(SymMemoryMapLsaTeamTest, SizesMessagesFromWidestRank) {
                       return ncclSuccess;
                     });
 
-  EXPECT_EQ(symMemoryMapLsaTeam(comm, &mem), ncclSuccess);
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
   EXPECT_EQ(gather.calls, 1);
   EXPECT_EQ(gatherBytes, sizeof(symLsaMessage) * 2);  // per-rank stride = maxSegments
 }
 
 // Branch: the message allocation fails before anything is exported.
-TEST_F(SymMemoryMapLsaTeamTest, MessageAllocFails_ReturnsError) {
+TEST_F(SymMemoryMapLsaTest, MessageAllocFails_ReturnsError) {
   ScopedCallocFailure callocFail;  // fail the next ncclCalloc
   ScopedHook gather(g_devrBootstrapIntraNodeAllGather,
                     [](void*, int*, int, int, void*, int) { return ncclSuccess; });
 
-  EXPECT_NE(symMemoryMapLsaTeam(comm, &mem), ncclSuccess);
+  EXPECT_NE(symMemoryMapLsa(comm, &mem), ncclSuccess);
   EXPECT_EQ(gather.calls, 0);
 }
 
 // Branch: exporting our own segment fails, so nothing is gathered.
-TEST_F(SymMemoryMapLsaTeamTest, ExportFails_ReturnsErrorWithoutGathering) {
+TEST_F(SymMemoryMapLsaTest, ExportFails_ReturnsErrorWithoutGathering) {
   ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle,
                    [](hipMemAllocationProp*, hipMemGenericAllocationHandle_t) { return hipErrorInvalidValue; });
   ScopedHook gather(g_devrBootstrapIntraNodeAllGather,
                     [](void*, int*, int, int, void*, int) { return ncclSuccess; });
 
-  EXPECT_NE(symMemoryMapLsaTeam(comm, &mem), ncclSuccess);
+  EXPECT_NE(symMemoryMapLsa(comm, &mem), ncclSuccess);
   EXPECT_EQ(gather.calls, 0);
 }
 
 // Branch: the all-gather fails, so no VA is reserved.
-TEST_F(SymMemoryMapLsaTeamTest, AllGatherFails_ReturnsErrorWithoutReserving) {
+TEST_F(SymMemoryMapLsaTest, AllGatherFails_ReturnsErrorWithoutReserving) {
   ScopedHook gather(g_devrBootstrapIntraNodeAllGather,
                     [](void*, int*, int, int, void*, int) { return ncclSystemError; });
   ScopedHook reserve(g_hipMemAddressReserve,
                      [](void**, size_t, size_t, void*, unsigned long long) { return hipSuccess; });
 
-  EXPECT_NE(symMemoryMapLsaTeam(comm, &mem), ncclSuccess);
+  EXPECT_NE(symMemoryMapLsa(comm, &mem), ncclSuccess);
   EXPECT_EQ(reserve.calls, 0);
 }
 
 // Branch: the VA reservation fails.
-TEST_F(SymMemoryMapLsaTeamTest, ReserveFails_ReturnsError) {
+TEST_F(SymMemoryMapLsaTest, ReserveFails_ReturnsError) {
   ScopedHook reserve(g_hipMemAddressReserve,
                      [](void**, size_t, size_t, void*, unsigned long long) { return hipErrorOutOfMemory; });
 
-  EXPECT_NE(symMemoryMapLsaTeam(comm, &mem), ncclSuccess);
+  EXPECT_NE(symMemoryMapLsa(comm, &mem), ncclSuccess);
   EXPECT_EQ(comm->devrState.lsaFlatBase, nullptr);
 }
 
 // Branch: mapping a rank's segments fails, so the closing barrier is skipped --
 // a rank that failed to map must not signal that it is ready.
-TEST_F(SymMemoryMapLsaTeamTest, MapFails_ReturnsErrorWithoutBarrier) {
+TEST_F(SymMemoryMapLsaTest, MapFails_ReturnsErrorWithoutBarrier) {
   ScopedHook reserve(g_hipMemAddressReserve,
                      [](void** ptr, size_t, size_t, void*, unsigned long long) {
                        *ptr = reinterpret_cast<void*>(0x200000);
@@ -1392,12 +1860,12 @@ TEST_F(SymMemoryMapLsaTeamTest, MapFails_ReturnsErrorWithoutBarrier) {
   });
   ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
 
-  EXPECT_NE(symMemoryMapLsaTeam(comm, &mem), ncclSuccess);
+  EXPECT_NE(symMemoryMapLsa(comm, &mem), ncclSuccess);
   EXPECT_EQ(barrier.calls, 0);
 }
 
 // Branch: the closing barrier fails.
-TEST_F(SymMemoryMapLsaTeamTest, BarrierFails_ReturnsError) {
+TEST_F(SymMemoryMapLsaTest, BarrierFails_ReturnsError) {
   ScopedHook reserve(g_hipMemAddressReserve,
                      [](void** ptr, size_t, size_t, void*, unsigned long long) {
                        *ptr = reinterpret_cast<void*>(0x200000);
@@ -1405,15 +1873,127 @@ TEST_F(SymMemoryMapLsaTeamTest, BarrierFails_ReturnsError) {
                      });
   ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSystemError; });
 
-  EXPECT_NE(symMemoryMapLsaTeam(comm, &mem), ncclSuccess);
+  EXPECT_NE(symMemoryMapLsa(comm, &mem), ncclSuccess);
   EXPECT_EQ(barrier.calls, 1);
 }
 
+// Our POSIX segment cannot reach the peer on another host. We import only the peer's non-POSIX segment, yet must
+// still refuse with it before mapping, so neither rank waits at the barrier for the other.
+TEST_F(SymMemoryMapLsaTest, OwnPosixSegmentForPeerOnAnotherHost_EveryRankRefusesBeforeBarrier) {
+  peers[1].hostHash = 1;
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, [](void*, int*, int, int, void* buf, int) {
+    auto* msgs = static_cast<symLsaMessage*>(buf);
+    msgs[1].type = hipMemLocationTypeDevice;
+    msgs[1].handleType = kMemHandleTypeNonPosix;
+    msgs[1].segmentSize = 4096;
+    return ncclSuccess;
+  });
+  ScopedHook import(g_hipMemImportFromShareableHandle,
+                    [](hipMemGenericAllocationHandle_t*, void*, hipMemAllocationHandleType) { return hipSuccess; });
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
+  ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess) << "the refusal is left for symMemoryObtain to share";
+  EXPECT_EQ(mem.hostOwnerFdStatus, ncclInvalidUsage);
+  EXPECT_EQ(import.calls, 0);
+  EXPECT_EQ(proxy.calls, 0);
+  EXPECT_EQ(barrier.calls, 0);
+}
+
+// The lookup hands out a close-on-exec dup of the published fd. True when it does so for `published`; the dup is
+// closed here.
+static bool LookupReturnsDupOf(uintptr_t addr, size_t len, uint64_t* off, int published) {
+  int fd = rcclHostSegmentFdLookup(addr, len, off);
+  if (fd < 0) return false;
+  struct stat got, want;
+  bool same = fd != published && fstat(fd, &got) == 0 && fstat(published, &want) == 0 &&
+              got.st_dev == want.st_dev && got.st_ino == want.st_ino;
+  bool cloexec = (fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0;
+  close(fd);
+  return same && cloexec;
+}
+
+// Publish walks this rank's segment sizes from primaryAddr. A lookup has to
+// land inside one segment: the RMA export rounds to a page but still asks for
+// one segment, and a range that crosses two entries misses.
+TEST_F(SymMemoryMapLsaTest, Publish_IndexesOwnerFdsBySegmentVa) {
+  ASSERT_EQ(pipe(pipeFds), 0);
+  int* fds = static_cast<int*>(calloc(2, sizeof(int)));
+  ASSERT_NE(fds, nullptr);
+  fds[0] = -1;
+  fds[1] = dup(pipeFds[1]);
+  segmentSizes.assign({4096, 8192});
+  mem.segmentSizes = segmentSizes.data();
+  mem.numSegments = 2;
+  mem.primaryAddr = reinterpret_cast<void*>(0x200000);
+  mem.hostOwnerFds = fds;
+  ASSERT_GE(fds[1], 0);
+  ASSERT_EQ(fcntl(fds[1], F_GETFD) & FD_CLOEXEC, 0) << "dup() starts without FD_CLOEXEC";
+
+  symMemoryPublishHostOwnerFds(&mem);
+  EXPECT_NE(fcntl(fds[1], F_GETFD) & FD_CLOEXEC, 0) << "the registered owner fd stays out of exec'd children";
+
+  uint64_t off = 7;
+  EXPECT_EQ(rcclHostSegmentFdLookup(0x200000, 4096, &off), -1);
+  EXPECT_TRUE(LookupReturnsDupOf(0x200000 + 4096, 8192, &off, fds[1]));
+  EXPECT_EQ(off, 0u);
+  EXPECT_TRUE(LookupReturnsDupOf(0x200000 + 4096 + 100, 50, &off, fds[1]));
+  EXPECT_EQ(off, 100u);
+  EXPECT_EQ(rcclHostSegmentFdLookup(0x200000 + 4096 - 16, 32, &off), -1);
+
+  int owned = fds[1];
+  symMemoryCloseHostOwnerFds(&mem);
+  EXPECT_EQ(mem.hostOwnerFds, nullptr);
+  EXPECT_EQ(rcclHostSegmentFdLookup(0x200000 + 4096, 8192, &off), -1);
+  EXPECT_EQ(fcntl(owned, F_GETFD), -1);
+}
+
+// A covered range whose dup fails is reported apart from "no owner fd", so GIN registration fails instead of
+// falling back to the plain path.
+TEST_F(SymMemoryMapLsaTest, Lookup_DupFailureIsNotReportedAsMissing) {
+  ASSERT_EQ(pipe(pipeFds), 0);
+  const int fd = dup(pipeFds[1]);
+  ASSERT_GE(fd, 0);
+  rcclHostSegmentFdRegister(reinterpret_cast<void*>(0x300000), 4096, fd);
+  ScopeExit unpublish([fd] {
+    rcclHostSegmentFdDeregister(fd);
+    close(fd);
+  });
+  struct rlimit old;
+  ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &old), 0);
+  struct rlimit none = {0, old.rlim_max};
+  ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &none), 0);
+  uint64_t off = 7;
+  const int got = rcclHostSegmentFdLookup(0x300000, 4096, &off);
+  ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &old), 0);
+  if (got >= 0) close(got);
+  EXPECT_EQ(got, RCCL_HOST_SEGMENT_FD_DUP_FAILED);
+  EXPECT_EQ(rcclHostSegmentFdLookup(0x400000, 4096, &off), -1);
+}
+
+// Without a host segment, or with SYM_REUSE_SYSMEM_HANDLES off, nothing consumes owner fds, so a GIN-only window
+// keeps skipping the exchange.
+TEST_F(SymMemoryMapLsaTest, GinOnlyWindow_NoHostSegmentOrReuseOff_SkipsExchange) {
+  mem.winFlags = NCCL_WIN_GIN_ONLY;
+  for (const bool hasSysmem : {true, false}) {
+    SCOPED_TRACE(hasSysmem ? "host segment, reuse off" : "no host segment, reuse on");
+    mem.globalHasSysmemSegment = hasSysmem;
+    ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", hasSysmem ? 0 : 1));
+    ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+    ScopedHook gather(g_devrBootstrapIntraNodeAllGather, [](void*, int*, int, int, void*, int) { return ncclSuccess; });
+    ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
+
+    EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+    EXPECT_EQ(props.calls, 0);
+    EXPECT_EQ(gather.calls, 0);
+    EXPECT_EQ(proxy.calls, 0);
+    EXPECT_EQ(mem.hostOwnerFds, nullptr);
+  }
+}
+
 #if defined(__HIP_PLATFORM_AMD__) && NCCL_CUMEM_HOST_GATE
-// ROCM-29810: HIP reports an imported host VMM handle as device, so one host owner
-// beside device peers is the owner's segment imported everywhere else; it maps.
 // Off the host-VMM compile gate ncclSymIsHostSegment(kLocHost) is false.
-TEST_F(SymMemoryMapLsaTeamTest, SingleHostOwnerBesideImportedDevice_Succeeds) {
+TEST_F(SymMemoryMapLsaTest, SingleHostOwnerBesideImportedDevice_Succeeds) {
   ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deftVal) -> int64_t {
     return std::string(env) == "SYM_REUSE_SYSMEM_HANDLES" ? 1 : deftVal;
   });
@@ -1436,7 +2016,7 @@ TEST_F(SymMemoryMapLsaTeamTest, SingleHostOwnerBesideImportedDevice_Succeeds) {
   ScopedHook import(g_hipMemImportFromShareableHandle,
                     [](hipMemGenericAllocationHandle_t*, void*, hipMemAllocationHandleType) { return hipSuccess; });
 
-  EXPECT_EQ(symMemoryMapLsaTeam(comm, &mem), ncclSuccess);
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
   EXPECT_EQ(barrier.calls, 1);
   // The peer now reads as host, so it reuses the local system-memory handle.
   EXPECT_EQ(import.calls, 0);
@@ -1444,11 +2024,12 @@ TEST_F(SymMemoryMapLsaTeamTest, SingleHostOwnerBesideImportedDevice_Succeeds) {
 
 // Two host owners beside a device owner is a genuine mix. The reject must fire on
 // a segment index this rank does not own, otherwise the wider ranks fail while
-// this one waits at the closing barrier.
-TEST_F(SymMemoryMapLsaTeamTest, MixedOwnersOnPeerOnlySegment_ReturnsInvalidUsage) {
+// this one waits at the closing barrier. It is recorded as the window status so
+// symMemoryObtain shares it with other LSA domains.
+TEST_F(SymMemoryMapLsaTest, MixedOwnersOnPeerOnlySegment_RecordsInvalidUsage) {
   lsaRankList.assign({0, 1, 2, 3});
-  comm->devrState.lsaRankList = lsaRankList.data();
-  comm->devrState.lsaSize = 4;
+  comm->devrState.lsaDomainRankList = lsaRankList.data();
+  comm->devrState.lsaDomainSize = 4;
   lsaNumSegments.assign({1, 2, 2, 2});
   mem.lsaNumSegments = lsaNumSegments.data();
   mem.numSegments = 1;
@@ -1470,13 +2051,14 @@ TEST_F(SymMemoryMapLsaTeamTest, MixedOwnersOnPeerOnlySegment_ReturnsInvalidUsage
                     });
   ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
 
-  EXPECT_EQ(symMemoryMapLsaTeam(comm, &mem), ncclInvalidUsage);
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(mem.hostOwnerFdStatus, ncclInvalidUsage);
   EXPECT_EQ(barrier.calls, 0);
 }
 
 // All-host LSA with the reuse param on is accepted; mixed-owner reject must
 // not fire when every exported type is host.
-TEST_F(SymMemoryMapLsaTeamTest, AllHostOwnersWithReuseParam_Succeeds) {
+TEST_F(SymMemoryMapLsaTest, AllHostOwnersWithReuseParam_Succeeds) {
   ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deftVal) -> int64_t {
     return std::string(env) == "SYM_REUSE_SYSMEM_HANDLES" ? 1 : deftVal;
   });
@@ -1497,15 +2079,400 @@ TEST_F(SymMemoryMapLsaTeamTest, AllHostOwnersWithReuseParam_Succeeds) {
                     });
   ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
 
-  EXPECT_EQ(symMemoryMapLsaTeam(comm, &mem), ncclSuccess);
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
   EXPECT_EQ(barrier.calls, 1);
 }
+
+// This rank owns the host segment, but the default export fake hands back no fd, so nothing is kept and no
+// peer's fd is fetched.
+TEST_F(SymMemoryMapLsaTest, HostOwner_DoesNotFetchFd) {
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, hipMemLocationTypeDevice, -1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(proxy.calls, 0);
+  EXPECT_EQ(mem.hostOwnerFds, nullptr);
+}
+
+// Reuse is off, so the peer segment is imported with a POSIX fd and that fd is closed.
+// The owner-fd table stays empty.
+TEST_F(SymMemoryMapLsaTest, ReuseOff_DoesNotFetchOwnerFd) {
+  ASSERT_EQ(pipe(pipeFds), 0);
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(hipMemLocationTypeDevice));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, -1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FetchReturnsPipeFd());
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(proxy.calls, 1);
+  EXPECT_EQ(mem.hostOwnerFds, nullptr);
+}
+
+// Fabric and other shareable handles are not POSIX fds. Nothing is published.
+TEST_F(SymMemoryMapLsaTest, NonPosixHandle_DoesNotFetchOwnerFd) {
+  hipMemAllocationHandleType saved = ncclCuMemHandleType;
+  ncclCuMemHandleType = kMemHandleTypeNonPosix;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(hipMemLocationTypeDevice));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, -1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(proxy.calls, 0);
+  EXPECT_EQ(mem.hostOwnerFds, nullptr);
+  ncclCuMemHandleType = saved;
+}
+
+// The importer cannot re-export the host segment, so the map keeps the owner's
+// POSIX fd and publishes it at this rank's segment VA for RMA registration.
+TEST_F(SymMemoryMapLsaTest, ImportedHostSegment_PublishesOwnerFd) {
+  ASSERT_EQ(pipe(pipeFds), 0);
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(hipMemLocationTypeDevice));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, 1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FetchReturnsPipeFd());
+  ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(proxy.calls, 1);
+  EXPECT_EQ(barrier.calls, 1);
+  ASSERT_NE(mem.hostOwnerFds, nullptr);
+  EXPECT_GE(mem.hostOwnerFds[0], 0);
+
+  mem.primaryAddr = reinterpret_cast<void*>(0x200000);
+  symMemoryPublishHostOwnerFds(&mem);
+  uint64_t off = 1;
+  EXPECT_TRUE(LookupReturnsDupOf(0x200000, mem.segmentSizes[0], &off, mem.hostOwnerFds[0]));
+  EXPECT_EQ(off, 0u);
+
+  int owned = mem.hostOwnerFds[0];
+  symMemoryCloseHostOwnerFds(&mem);
+  EXPECT_EQ(mem.hostOwnerFds, nullptr);
+  EXPECT_EQ(rcclHostSegmentFdLookup(0x200000, 4096, &off), -1);
+  EXPECT_EQ(fcntl(owned, F_GETFD), -1);
+}
+
+// A failed fetch must not leave a live fd. The map still joins the barrier its
+// peers wait in and reports the failure for symMemoryObtain to agree on.
+TEST_F(SymMemoryMapLsaTest, OwnerFdFetchFails_ReportsFailureWithoutKeepingFd) {
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(hipMemLocationTypeDevice));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, 1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
+  ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(mem.hostOwnerFdStatus, ncclSystemError);
+  EXPECT_EQ(proxy.calls, 1);
+  EXPECT_EQ(barrier.calls, 1);
+  ASSERT_NE(mem.hostOwnerFds, nullptr);
+  EXPECT_EQ(mem.hostOwnerFds[0], -1);
+}
+
+// The one exporter is on another host, where its POSIX fd cannot travel. The segment is mapped from our own
+// handle, so it is not refused, and no owner fd is fetched for NIC registration.
+TEST_F(SymMemoryMapLsaTest, HostOwnerOnAnotherHost_MapsWithoutFetchingOwnerFd) {
+  peers[1].hostHash = 1;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(hipMemLocationTypeDevice));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, 1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
+  ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(mem.hostOwnerFdStatus, ncclSuccess);
+  EXPECT_EQ(proxy.calls, 0);
+  EXPECT_EQ(barrier.calls, 1);
+}
+
+// Without SYM_REUSE_SYSMEM_HANDLES the same host segment would be imported over the proxy, so it is refused on
+// every rank.
+TEST_F(SymMemoryMapLsaTest, HostSegmentOnAnotherHostWithoutReuse_Refused) {
+  peers[1].hostHash = 1;
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, -1}}));
+  ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(mem.hostOwnerFdStatus, ncclInvalidUsage);
+  EXPECT_EQ(barrier.calls, 0);
+}
+
+// This rank created the host segment, so the map keeps that fd and does not
+// import anyone else's.
+TEST_F(SymMemoryMapLsaTest, LocalExport_KeepsOwnFd) {
+  ASSERT_EQ(pipe(pipeFds), 0);
+  int exported = -1;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportsDupOf(&pipeFds[1], &exported));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, hipMemLocationTypeDevice, -1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(proxy.calls, 0);
+  ASSERT_NE(mem.hostOwnerFds, nullptr);
+  EXPECT_EQ(mem.hostOwnerFds[0], exported);
+  EXPECT_GE(exported, 0);
+  EXPECT_NE(fcntl(exported, F_GETFD), -1);
+}
+
+// Only SYM_REUSE_SYSMEM_HANDLES consumes the owner's fd, so with it off nothing is exported.
+TEST_F(SymMemoryMapLsaTest, ReuseSysmemOff_DoesNotExportOwnerFd) {
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 0));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportReturns(hipSuccess));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, hipMemLocationTypeDevice, -1}}));
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(exportFd.calls, 0);
+  EXPECT_EQ(mem.hostOwnerFds, nullptr);
+}
+
+// Two ranks each exported. This rank is not the first, so keeping the first
+// exporter's fd would register the wrong buffer and close this rank's fd.
+TEST_F(SymMemoryMapLsaTest, SecondExporter_KeepsOwnFd) {
+  const int ranks[] = {4, 7};
+  SetTeam(ranks, 2, /*self=*/1);
+  ASSERT_EQ(pipe(pipeFds), 0);
+  int exported = -1;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportsDupOf(&pipeFds[1], &exported));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{0, kLocHost, 1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(proxy.calls, 0);
+  ASSERT_NE(mem.hostOwnerFds, nullptr);
+  EXPECT_EQ(mem.hostOwnerFds[0], exported);
+  EXPECT_NE(fcntl(exported, F_GETFD), -1);
+}
+
+// The host owner could not export, so no rank can supply an fd. Its proxy would
+// repeat the failed export and never reply, so the importer must not ask it.
+TEST_F(SymMemoryMapLsaTest, Importer_NoExporterSkipsProxy) {
+  const int ranks[] = {11, 22, 33};
+  SetTeam(ranks, 3, /*self=*/0);
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(hipMemLocationTypeDevice));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather,
+                    PeerSegments({{1, kLocHost, 0}, {2, hipMemLocationTypeDevice, -1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(proxy.calls, 0);
+  EXPECT_EQ(mem.hostOwnerFds, nullptr);
+}
+
+// Export reported success but handed back -1, so this rank is not an exporter. The gathered messages cannot tell
+// that from an imported handle, so it borrows the one exporter's fd and never keeps the -1.
+TEST_F(SymMemoryMapLsaTest, NegativeExportFd_BorrowsTheOneExporter) {
+  const int ranks[] = {8, 9};
+  SetTeam(ranks, 2, /*self=*/0);
+  ASSERT_EQ(pipe(pipeFds), 0);
+  int asked = -1;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportWrites(-1));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, 1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FetchReturnsPipeFd(&asked));
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(exportFd.calls, 1);
+  EXPECT_EQ(proxy.calls, 1);
+  EXPECT_EQ(asked, 9);
+  ASSERT_NE(mem.hostOwnerFds, nullptr);
+  EXPECT_GE(mem.hostOwnerFds[0], 0);
+  symMemoryCloseHostOwnerFds(&mem);
+}
+
+// This rank failed to export its own host allocation. The other two are separate
+// host owners, so importing either fd would register the wrong pages.
+TEST_F(SymMemoryMapLsaTest, ExportFails_SeveralHostOwnersImportNothing) {
+  const int ranks[] = {5, 6, 7};
+  SetTeam(ranks, 3, /*self=*/2);
+  ASSERT_EQ(pipe(pipeFds), 0);
+  int asked = -1;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportReturns(hipErrorInvalidValue));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{0, kLocHost, 1}, {1, kLocHost, 1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FetchReturnsPipeFd(&asked));
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(exportFd.calls, 1);
+  EXPECT_EQ(proxy.calls, 0);
+  EXPECT_EQ(asked, -1);
+  EXPECT_EQ(mem.hostOwnerFds, nullptr);
+}
+
+// DeepEP hybrid: this rank and one peer import the owner's host handle, so neither can export it. Both may read
+// as host, but only the owner exports, so this rank imports the owner's fd.
+TEST_F(SymMemoryMapLsaTest, ExportFails_OneExporterAmongHostImportersImportsItsFd) {
+  const int ranks[] = {5, 6, 7};
+  SetTeam(ranks, 3, /*self=*/2);
+  ASSERT_EQ(pipe(pipeFds), 0);
+  int asked = -1;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportReturns(hipErrorInvalidValue));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{0, kLocHost, 1}, {1, kLocHost, 0}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FetchReturnsPipeFd(&asked));
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(exportFd.calls, 1);
+  EXPECT_EQ(proxy.calls, 1);
+  EXPECT_EQ(asked, 5) << "the fd comes from the one exporter";
+  ASSERT_NE(mem.hostOwnerFds, nullptr);
+  EXPECT_GE(mem.hostOwnerFds[0], 0);
+  symMemoryCloseHostOwnerFds(&mem);
+}
+
+// A GIN-only hybrid window maps only its own slot, but GIN registration of an imported host segment still needs
+// the owner's fd, so the messages are exchanged and the one exporter's fd is fetched; no barrier is needed.
+TEST_F(SymMemoryMapLsaTest, GinOnlyHybrid_ImporterFetchesTheOwnersFd) {
+  mem.winFlags = NCCL_WIN_GIN_ONLY;
+  mem.globalHasSysmemSegment = true;
+  ASSERT_EQ(pipe(pipeFds), 0);
+  int asked = -1;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(hipMemLocationTypeDevice));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, 1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FetchReturnsPipeFd(&asked));
+  ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
+  ScopedHook map(g_hipMemMap, [](void*, size_t, size_t, hipMemGenericAllocationHandle_t, unsigned long long) {
+    return hipSuccess;
+  });
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(gather.calls, 1);
+  EXPECT_EQ(proxy.calls, 1);
+  EXPECT_EQ(asked, 1);
+  EXPECT_EQ(barrier.calls, 0);
+  EXPECT_EQ(map.calls, 1) << "only the own slot is mapped";
+  EXPECT_EQ(mem.hostOwnerFdStatus, ncclSuccess);
+  ASSERT_NE(mem.hostOwnerFds, nullptr);
+  EXPECT_GE(mem.hostOwnerFds[0], 0);
+}
+
+// The GIN-only creator of the host segment keeps its own exported fd and fetches nothing.
+TEST_F(SymMemoryMapLsaTest, GinOnlyHybrid_CreatorKeepsOwnFd) {
+  mem.winFlags = NCCL_WIN_GIN_ONLY;
+  mem.globalHasSysmemSegment = true;
+  ASSERT_EQ(pipe(pipeFds), 0);
+  int exported = -1;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportsDupOf(&pipeFds[1], &exported));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, hipMemLocationTypeDevice, -1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
+  ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(gather.calls, 1);
+  EXPECT_EQ(proxy.calls, 0);
+  EXPECT_EQ(barrier.calls, 0);
+  ASSERT_NE(mem.hostOwnerFds, nullptr);
+  EXPECT_EQ(mem.hostOwnerFds[0], exported);
+  EXPECT_GE(exported, 0);
+}
+
+// A GIN-only window only fetches host owner fds, so its device segment's non-POSIX (e.g. MNNVL FABRIC) handle is
+// never exported; a failing export would otherwise drop this rank out of the exchange.
+TEST_F(SymMemoryMapLsaTest, GinOnlyHybrid_DoesNotExportNonPosixHandle) {
+  mem.winFlags = NCCL_WIN_GIN_ONLY;
+  mem.globalHasSysmemSegment = true;
+  const hipMemAllocationHandleType saved = ncclCuMemHandleType;
+  ncclCuMemHandleType = kMemHandleTypeNonPosix;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(hipMemLocationTypeDevice));
+  ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportReturns(hipErrorInvalidValue));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, 1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
+  ScopedHook map(g_hipMemMap, [](void*, size_t, size_t, hipMemGenericAllocationHandle_t, unsigned long long) {
+    return hipSuccess;
+  });
+
+  const ncclResult_t ret = symMemoryMapLsa(comm, &mem);
+  ncclCuMemHandleType = saved;
+  EXPECT_EQ(ret, ncclSuccess);
+  EXPECT_EQ(exportFd.calls, 0);
+  EXPECT_EQ(gather.calls, 1);
+  EXPECT_EQ(mem.hostOwnerFdStatus, ncclSuccess);
+}
+
+// An LSA peer imports the same hybrid window's device segment, so its handle must be exported; a failed export fails
+// the window rather than publishing a handle no peer can import.
+TEST_F(SymMemoryMapLsaTest, LsaHybrid_FailedNonPosixExportFailsTheWindow) {
+  mem.globalHasSysmemSegment = true;
+  const hipMemAllocationHandleType saved = ncclCuMemHandleType;
+  ncclCuMemHandleType = kMemHandleTypeNonPosix;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(hipMemLocationTypeDevice));
+  ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportReturns(hipErrorInvalidValue));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, 1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
+
+  const ncclResult_t ret = symMemoryMapLsa(comm, &mem);
+  ncclCuMemHandleType = saved;
+  EXPECT_NE(ret, ncclSuccess);
+  EXPECT_EQ(exportFd.calls, 1);
+}
+
+// An MNNVL LSA domain can span hosts with one host owner per host. Only the same-host exporter counts, since a
+// POSIX fd cannot be fetched from another host, so this importer still fetches its own host owner's fd.
+TEST_F(SymMemoryMapLsaTest, ExportFails_OtherHostExporterDoesNotBlockTheSameHostOne) {
+  const int ranks[] = {5, 6, 7};
+  SetTeam(ranks, 3, /*self=*/2);
+  peers[5].hostHash = 1;
+  ASSERT_EQ(pipe(pipeFds), 0);
+  int asked = -1;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportReturns(hipErrorInvalidValue));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{0, kLocHost, 1}, {1, kLocHost, 1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FetchReturnsPipeFd(&asked));
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(proxy.calls, 1);
+  EXPECT_EQ(asked, 6) << "the fd comes from the same-host exporter";
+  ASSERT_NE(mem.hostOwnerFds, nullptr);
+  EXPECT_GE(mem.hostOwnerFds[0], 0);
+  symMemoryCloseHostOwnerFds(&mem);
+}
+
+// A creating rank whose fd table cannot be allocated offers no fd. It must not borrow the one peer exporter's fd,
+// which may be a different allocation; the window fails instead, and symMemoryObtain agrees on that status.
+TEST_F(SymMemoryMapLsaTest, LocalFdTableAllocFails_CreatorFailsTheWindowInsteadOfBorrowing) {
+  mem.globalHasSysmemSegment = true;
+  ASSERT_EQ(pipe(pipeFds), 0);
+  int exported = -1;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportsDupOf(&pipeFds[1], &exported));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, 1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FetchReturnsPipeFd());
+  ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
+
+  {
+    ScopedCallocFailure failFdTable(/*skip=*/1); // the messages buffer, then the fd table
+    EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  }
+  EXPECT_EQ(gather.calls, 1) << "the allgather still runs so peers do not hang";
+  EXPECT_EQ(exported, -1) << "no table, so nothing is exported";
+  EXPECT_EQ(proxy.calls, 0) << "the peer's fd is not borrowed";
+  EXPECT_EQ(mem.hostOwnerFdStatus, ncclSystemError);
+  EXPECT_EQ(mem.hostOwnerFds, nullptr);
+}
+
 #endif
 
 
 // ---------------------------------------------------------------------------
 // symBindTeamMemory binds memory into a team's multicast handle, guarded by
-// `comm->nvlsSupport && tm->mcBasePtr != nullptr`. The body is behind
+// `comm->nvlsSupport && tm->mcPartition.ptr != nullptr`. The body is behind
 // `#if CUDART_VERSION >= 12010`, which no HIP build defines, so on this target
 // the guard wraps nothing and the function always returns ncclSuccess. That
 // leaves the two && arms as the only reachable branches.
@@ -1543,7 +2510,7 @@ TEST_F(SymBindTeamMemoryTest, IsANoOpOnThisBuild) {
   for (int nvls : {0, 1}) {
     for (void* mc : {static_cast<void*>(nullptr), reinterpret_cast<void*>(0x1000)}) {
       comm->nvlsSupport = nvls;
-      team->mcBasePtr = mc;
+      team->mcPartition.ptr = mc;
       EXPECT_EQ(symBindTeamMemory(comm, team, &mem), ncclSuccess) << "nvls=" << nvls << " mc=" << mc;
     }
   }
@@ -1563,7 +2530,7 @@ TEST_F(SymUnbindTeamMemoryTest, IsANoOpOnThisBuild) {
     for (void* mc : {static_cast<void*>(nullptr), reinterpret_cast<void*>(0x1000)}) {
       for (bool sysmem : {false, true}) {
         comm->nvlsSupport = nvls;
-        team->mcBasePtr = mc;
+        team->mcPartition.ptr = mc;
         mem.globalHasSysmemSegment = sysmem;
         EXPECT_EQ(symUnbindTeamMemory(comm, team, &mem), ncclSuccess)
           << "nvls=" << nvls << " mc=" << mc << " sysmem=" << sysmem;
@@ -1627,12 +2594,29 @@ protected:
   // 2.31 added the CFT leader-election arms (cftUc / cftMc) and an optional
   // needBarrier out-param. Both CFT arms delegate to symTeamObtainUcLe /
   // symTeamObtainMcLe, which need the CFT device APIs this binary does not
-  // provide, so this suite drives the non-CFT path only: both flags stay
-  // false, which is also how every non-CFT production call site invokes it.
-  // 2.32 added the CFT `counted` flag ahead of them; it is likewise false.
+  // provide, so Obtain() drives the non-CFT path only: both flags stay false,
+  // which is also how every non-CFT production call site invokes it. 2.32 added
+  // the CFT `counted` flag ahead of them; it is likewise false. The counted-slot
+  // selection is covered through ObtainCft(), with the LE creation hooked.
   static ncclResult_t Obtain(ncclComm* comm, ncclTeam team, bool multimem, ncclDevrTeam** out) {
     return symTeamObtain(comm, team, multimem, /*counted=*/false, /*cftUc=*/false, /*cftMc=*/false, out,
                          /*needBarrier=*/nullptr);
+  }
+
+  static ncclResult_t ObtainCft(ncclComm* comm, ncclTeam team, bool counted, bool cftUc, bool cftMc,
+                                ncclDevrTeam** out) {
+    return symTeamObtain(comm, team, /*multimem=*/false, counted, cftUc, cftMc, out, /*needBarrier=*/nullptr);
+  }
+
+  // Create the team, then pre-set its LE slots as if earlier registrations had made them.
+  ncclDevrTeam* TeamWithLeSlots(ncclCftLeId uc0, ncclCftLeId uc1, ncclCftLeId mc0, ncclCftLeId mc1) {
+    ncclDevrTeam* t = nullptr;
+    EXPECT_EQ(Obtain(comm, MakeTeam(2, 0, 1), /*multimem=*/false, &t), ncclSuccess);
+    t->ucLeId[0] = uc0;
+    t->ucLeId[1] = uc1;
+    t->mcLeId[0] = mc0;
+    t->mcLeId[1] = mc1;
+    return t;
   }
 };
 
@@ -1645,11 +2629,87 @@ TEST_F(SymTeamObtainTest, EmptyList_CreatesAndLinksTeam) {
   ASSERT_EQ(Obtain(comm, team, /*multimem=*/false, &out), ncclSuccess);
   ASSERT_NE(out, nullptr);
   EXPECT_EQ(comm->devrState.teamHead, out);
-  EXPECT_EQ(out->mcBasePtr, nullptr);
+  EXPECT_EQ(out->mcPartition.ptr, nullptr);
+  EXPECT_EQ(out->mcGroup, nullptr);
   // comm->rank + (i - team.rank) * stride, for i in 0..2 with rank 4.
   EXPECT_EQ(out->worldRankList[0], 2);
   EXPECT_EQ(out->worldRankList[1], 4);
   EXPECT_EQ(out->worldRankList[2], 6);
+}
+
+// Counted CFT keeps one UC and one MC logical-endpoint slot per counted bit. A new team
+// must start with both slots of both kinds invalid.
+TEST_F(SymTeamObtainTest, NewTeam_AllFourCftLeSlotsStartInvalid) {
+  ncclDevrTeam* t = nullptr;
+  ASSERT_EQ(Obtain(comm, MakeTeam(2, 0, 1), /*multimem=*/false, &t), ncclSuccess);
+  EXPECT_EQ(t->ucLeId[0], NCCL_LE_ID_INVALID);
+  EXPECT_EQ(t->ucLeId[1], NCCL_LE_ID_INVALID);
+  EXPECT_EQ(t->mcLeId[0], NCCL_LE_ID_INVALID);
+  EXPECT_EQ(t->mcLeId[1], NCCL_LE_ID_INVALID);
+}
+
+// Branch: the team exists and has only the uncounted UC slot. A counted request must
+// look at the counted slot, find it invalid, and create it with counted == true.
+TEST_F(SymTeamObtainTest, CountedUcRequest_UncountedSlotOnly_ObtainsTheCountedSlot) {
+  ncclDevrTeam* t = TeamWithLeSlots(/*uc0=*/10, NCCL_LE_ID_INVALID, NCCL_LE_ID_INVALID, NCCL_LE_ID_INVALID);
+  ScopedHook uc(g_devrSymTeamObtainUcLe, [](ncclComm*, ncclDevrTeam*, ncclDevrState*, bool*, bool counted) {
+    EXPECT_TRUE(counted);
+    return ncclSuccess;
+  });
+  ScopedHook mc(g_devrSymTeamObtainMcLe, [](ncclComm*, ncclDevrTeam*, ncclDevrState*, bool*, bool) {
+    ADD_FAILURE() << "MC LE was not requested";
+    return ncclSuccess;
+  });
+
+  ncclDevrTeam* out = nullptr;
+  ASSERT_EQ(ObtainCft(comm, MakeTeam(2, 0, 1), /*counted=*/true, /*cftUc=*/true, /*cftMc=*/false, &out), ncclSuccess);
+  EXPECT_EQ(out, t);
+  EXPECT_EQ(uc.calls, 1);
+}
+
+// Branch: the mirror case. Only the counted UC slot exists, so an uncounted request
+// still has to create the uncounted one.
+TEST_F(SymTeamObtainTest, UncountedUcRequest_CountedSlotOnly_ObtainsTheUncountedSlot) {
+  ncclDevrTeam* t = TeamWithLeSlots(NCCL_LE_ID_INVALID, /*uc1=*/20, NCCL_LE_ID_INVALID, NCCL_LE_ID_INVALID);
+  ScopedHook uc(g_devrSymTeamObtainUcLe, [](ncclComm*, ncclDevrTeam*, ncclDevrState*, bool*, bool counted) {
+    EXPECT_FALSE(counted);
+    return ncclSuccess;
+  });
+
+  ncclDevrTeam* out = nullptr;
+  ASSERT_EQ(ObtainCft(comm, MakeTeam(2, 0, 1), /*counted=*/false, /*cftUc=*/true, /*cftMc=*/false, &out),
+            ncclSuccess);
+  EXPECT_EQ(out, t);
+  EXPECT_EQ(uc.calls, 1);
+}
+
+// Branch: the requested slot is already valid, so the team is returned as is. The other
+// slot being invalid must not trigger a creation.
+TEST_F(SymTeamObtainTest, CountedUcRequest_CountedSlotPresent_CreatesNothing) {
+  ncclDevrTeam* t = TeamWithLeSlots(NCCL_LE_ID_INVALID, /*uc1=*/20, NCCL_LE_ID_INVALID, NCCL_LE_ID_INVALID);
+  ScopedHook uc(g_devrSymTeamObtainUcLe, [](ncclComm*, ncclDevrTeam*, ncclDevrState*, bool*, bool) {
+    return ncclSuccess;
+  });
+
+  ncclDevrTeam* out = nullptr;
+  ASSERT_EQ(ObtainCft(comm, MakeTeam(2, 0, 1), /*counted=*/true, /*cftUc=*/true, /*cftMc=*/false, &out), ncclSuccess);
+  EXPECT_EQ(out, t);
+  EXPECT_EQ(uc.calls, 0);
+}
+
+// Same selection for the MC slot: only the uncounted one exists, a counted MC request
+// creates the counted one.
+TEST_F(SymTeamObtainTest, CountedMcRequest_UncountedSlotOnly_ObtainsTheCountedSlot) {
+  ncclDevrTeam* t = TeamWithLeSlots(NCCL_LE_ID_INVALID, NCCL_LE_ID_INVALID, /*mc0=*/30, NCCL_LE_ID_INVALID);
+  ScopedHook mc(g_devrSymTeamObtainMcLe, [](ncclComm*, ncclDevrTeam*, ncclDevrState*, bool*, bool counted) {
+    EXPECT_TRUE(counted);
+    return ncclSuccess;
+  });
+
+  ncclDevrTeam* out = nullptr;
+  ASSERT_EQ(ObtainCft(comm, MakeTeam(2, 0, 1), /*counted=*/true, /*cftUc=*/false, /*cftMc=*/true, &out), ncclSuccess);
+  EXPECT_EQ(out, t);
+  EXPECT_EQ(mc.calls, 1);
 }
 
 // Branch: a team with the same shape is already present, so it is returned as
@@ -1685,7 +2745,7 @@ TEST_F(SymTeamObtainTest, MultimemAlreadyBound_ReturnsExisting) {
   ncclTeam team = MakeTeam(2, 0, 1);
   ncclDevrTeam* first = nullptr;
   ASSERT_EQ(Obtain(comm, team, false, &first), ncclSuccess);
-  first->mcBasePtr = reinterpret_cast<void*>(0x1000);  // pretend multicast is bound
+  first->mcPartition.ptr = reinterpret_cast<void*>(0x1000);  // pretend multicast is bound
 
   ncclDevrTeam* second = nullptr;
   EXPECT_EQ(Obtain(comm, team, /*multimem=*/true, &second), ncclSuccess);
@@ -1718,9 +2778,12 @@ TEST_F(SymTeamObtainTest, SingleRankTeam_ListsSelfOnly) {
 
 
 // ---------------------------------------------------------------------------
-// symTeamDestroyAll empties devrState.teamHead, tearing down each team's
-// multicast mapping first if it has one. It returns void, so the assertions are
-// on the resulting state and on which driver calls were made.
+// symTeamDestroyAll empties devrState.teamHead, unbinding every memory from a
+// team that has a multicast partition first. Since 2.32.6 the multicast VA and
+// handle are torn down by ncclMcGroupDestroy (src/multicast.cc), which is behind
+// `#if CUDART_VERSION >= 12010` and so not compiled on HIP: no team here reaches
+// cuMemUnmap/cuMemAddressFree/cuMemRelease directly any more. The assertions
+// are on the resulting state and on which driver calls were (not) made.
 
 class SymTeamDestroyAllTest : public DevRuntimeMicroTest {
 protected:
@@ -1740,7 +2803,7 @@ protected:
   ncclDevrTeam* PushTeam(void* mcBasePtr) {
     auto* t = static_cast<ncclDevrTeam*>(calloc(1, sizeof(ncclDevrTeam) + sizeof(int)));
     t->team.nRanks = 1;
-    t->mcBasePtr = mcBasePtr;
+    t->mcPartition.ptr = mcBasePtr;  // mcGroup stays null, as for a team sharing the NVLS group
     t->next = comm->devrState.teamHead;
     comm->devrState.teamHead = t;
     return t;
@@ -1772,31 +2835,20 @@ TEST_F(SymTeamDestroyAllTest, PlainTeams_FreedWithoutDriverCalls) {
   EXPECT_EQ(release.calls, 0);
 }
 
-// Branch: a team with a multicast mapping is unmapped, its VA freed and its
-// handle released -- in that order, each over the team's full bigSize.
-TEST_F(SymTeamDestroyAllTest, MulticastTeam_UnmapsFreesAndReleases) {
-  void* mcBase = reinterpret_cast<void*>(0x400000);
-  PushTeam(mcBase);
-  size_t unmapSize = 0, freeSize = 0;
-  ScopedHook unmap(g_hipMemUnmap, [&](void* p, size_t size) {
-    EXPECT_EQ(p, mcBase);
-    unmapSize = size;
-    return hipSuccess;
-  });
-  ScopedHook addrFree(g_hipMemAddressFree, [&](void* p, size_t size) {
-    EXPECT_EQ(p, mcBase);
-    freeSize = size;
-    return hipSuccess;
-  });
+// Branch: a team with a multicast partition. Its mapping belongs to the
+// (here null) mcGroup and is released by ncclMcGroupDestroy, compiled out on
+// HIP, so the team is freed without any direct unmap, VA free or handle release.
+TEST_F(SymTeamDestroyAllTest, MulticastTeam_FreedWithoutDirectDriverTeardown) {
+  PushTeam(reinterpret_cast<void*>(0x400000));
+  ScopedHook unmap(g_hipMemUnmap, [](void*, size_t) { return hipSuccess; });
+  ScopedHook addrFree(g_hipMemAddressFree, [](void*, size_t) { return hipSuccess; });
   ScopedHook release(g_hipMemRelease, [](hipMemGenericAllocationHandle_t) { return hipSuccess; });
 
-  symTeamDestroyAll(comm);
+  EXPECT_EQ(symTeamDestroyAll(comm), ncclSuccess);
   EXPECT_EQ(comm->devrState.teamHead, nullptr);
-  EXPECT_EQ(unmap.calls, 1);
-  EXPECT_EQ(addrFree.calls, 1);
-  EXPECT_EQ(release.calls, 1);
-  EXPECT_EQ(unmapSize, comm->devrState.bigSize);
-  EXPECT_EQ(freeSize, comm->devrState.bigSize);
+  EXPECT_EQ(unmap.calls, 0);
+  EXPECT_EQ(addrFree.calls, 0);
+  EXPECT_EQ(release.calls, 0);
 }
 
 // Branch: the per-memory unbind loop. Every live memory is unbound from the
@@ -1810,10 +2862,9 @@ TEST_F(SymTeamDestroyAllTest, MulticastTeam_UnbindsMemoriesWithoutFreeingThem) {
   comm->nvlsSupport = 1;
   PushTeam(reinterpret_cast<void*>(0x400000));
   ScopedHook unmap(g_hipMemUnmap, [](void*, size_t) { return hipSuccess; });
-  // Required, not optional: without it DefaultMemAddressFree munmap()s the
-  // fabricated 0x400000 for real. Harmless only while the binary is PIE and
-  // that address sits below the load base -- test/host links -no-pie, where
-  // 0x400000 is the ELF text base.
+  // Kept as a guard: should a teardown path ever reach it again, the default
+  // DefaultMemAddressFree would munmap() the fabricated 0x400000 for real, and
+  // test/host links -no-pie, where 0x400000 is the ELF text base.
   ScopedHook addrFree(g_hipMemAddressFree, [](void*, size_t) { return hipSuccess; });
 
   symTeamDestroyAll(comm);
@@ -1822,30 +2873,42 @@ TEST_F(SymTeamDestroyAllTest, MulticastTeam_UnbindsMemoriesWithoutFreeingThem) {
   EXPECT_EQ(first.next, &second);
 }
 
-// A mixed list: only the multicast team reaches the driver, and both are freed.
-TEST_F(SymTeamDestroyAllTest, MixedList_TearsDownOnlyMulticastTeams) {
+// A mixed list: the walk frees both teams, and neither reaches the driver.
+TEST_F(SymTeamDestroyAllTest, MixedList_FreesEveryTeamWithoutDriverCalls) {
   PushTeam(nullptr);
   PushTeam(reinterpret_cast<void*>(0x400000));
   ScopedHook unmap(g_hipMemUnmap, [](void*, size_t) { return hipSuccess; });
   ScopedHook addrFree(g_hipMemAddressFree, [](void*, size_t) { return hipSuccess; });
 
-  symTeamDestroyAll(comm);
+  EXPECT_EQ(symTeamDestroyAll(comm), ncclSuccess);
   EXPECT_EQ(comm->devrState.teamHead, nullptr);
-  EXPECT_EQ(unmap.calls, 1);
+  EXPECT_EQ(unmap.calls, 0);
+  EXPECT_EQ(addrFree.calls, 0);
 }
 
-// The driver calls are CUCHECKIGNORE'd, so a failure must not stop the walk --
-// this runs during finalize, where leaving teams linked would leak.
-TEST_F(SymTeamDestroyAllTest, DriverCallsFail_StillEmptiesList) {
-  PushTeam(reinterpret_cast<void*>(0x400000));
-  PushTeam(reinterpret_cast<void*>(0x500000));
-  ScopedHook unmap(g_hipMemUnmap, [](void*, size_t) { return hipErrorInvalidValue; });
-  ScopedHook addrFree(g_hipMemAddressFree, [](void*, size_t) { return hipErrorInvalidValue; });
-  ScopedHook release(g_hipMemRelease, [](hipMemGenericAllocationHandle_t) { return hipErrorInvalidValue; });
 
-  symTeamDestroyAll(comm);
-  EXPECT_EQ(comm->devrState.teamHead, nullptr);
-  EXPECT_EQ(unmap.calls, 2);  // both teams attempted, not abandoned after the first
+// ---------------------------------------------------------------------------
+// ncclDevrWinRegEnabled is what every per-capability gate asks; the CFT and
+// ncclPutSignal suites fake it, so the real mapping is pinned here. GIN_ONLY keeps
+// only GIN, whatever it is combined with; any other flags keep every capability.
+
+TEST(DevrWinRegEnabledTest, GinOnly_EnablesOnlyGin) {
+  const struct {
+    ncclDevrRegisterCapability capability;
+    const char* name;
+  } caps[] = {{ncclDevrRegisterGin, "Gin"},
+              {ncclDevrRegisterLsa, "Lsa"},
+              {ncclDevrRegisterCft, "Cft"},
+              {ncclDevrRegisterRma, "Rma"}};
+  for (const int winFlags : {NCCL_WIN_DEFAULT, NCCL_WIN_COLL_SYMMETRIC, NCCL_WIN_CFT_COUNTED, NCCL_WIN_GIN_ONLY,
+                             NCCL_WIN_GIN_ONLY | NCCL_WIN_CFT_COUNTED}) {
+    const bool ginOnly = (winFlags & NCCL_WIN_GIN_ONLY) != 0;
+    for (const auto& cap : caps) {
+      const bool expected = !ginOnly || cap.capability == ncclDevrRegisterGin;
+      EXPECT_EQ(ncclDevrWinRegEnabled(winFlags, cap.capability), expected)
+          << "winFlags=0x" << std::hex << winFlags << " capability=" << cap.name;
+    }
+  }
 }
 
 
@@ -1857,6 +2920,13 @@ TEST_F(SymTeamDestroyAllTest, DriverCallsFail_StillEmptiesList) {
 // one window per segment.
 //
 // This suite covers the single-window path; the elastic path follows below.
+
+// An RMA backend on the comm, with the comm's flag for whether that backend registers per segment.
+static ncclRma_t g_fakeRma{};
+static void UseRma(ncclComm* comm, bool multiSeg) {
+  comm->rmaState.rmaProxyState.ncclRma = &g_fakeRma;
+  comm->rcclMultiSegRma = multiSeg;
+}
 
 class SymMemoryRegisterGinTest : public DevRuntimeMicroTest {
 protected:
@@ -1891,11 +2961,11 @@ protected:
     ResetDevRuntimeMicroFakes();
   }
 
-  // The host fake defaults NCCL_MULTI_SEGMENT_REGISTER to 0; production defaults to 1.
-  static std::function<int64_t(const char*, int64_t)> MultiSegRegisterOn() {
-    return [](const char* env, int64_t deftVal) -> int64_t {
-      return std::string(env) == "MULTI_SEGMENT_REGISTER" ? 1 : deftVal;
-    };
+  // One active GIN backend of this type, over a multi-segment RMA backend.
+  void UseGinBackend(ncclGinType_t ginType) {
+    comm->ginState.numActiveBackends = 1;
+    comm->ginState.backends[0].ginType = ginType;
+    UseRma(comm, true);
   }
 };
 
@@ -1913,9 +2983,14 @@ TEST_F(SymMemoryRegisterGinTest, NoSysmemSegment_RegistersOneDeviceWindow) {
     registeredMultiSegment = multi;
     return ncclSuccess;
   });
+  ScopedHook multiSeg(g_devrGinRegisterMultiSeg,
+                      [](ncclComm*, void*, size_t, void*[], ncclGinWindow_t[], uint32_t[], int, bool, int) {
+                        return ncclSuccess;
+                      });
 
   ASSERT_EQ(symMemoryRegisterGin(comm, &mem), ncclSuccess);
   EXPECT_EQ(reg.calls, 1);
+  EXPECT_EQ(multiSeg.calls, 0);
   EXPECT_EQ(registeredSize, mem.size);  // the whole allocation, not a segment
   EXPECT_EQ(registeredType, NCCL_PTR_CUDA);
   EXPECT_FALSE(registeredMultiSegment);
@@ -1925,9 +3000,80 @@ TEST_F(SymMemoryRegisterGinTest, NoSysmemSegment_RegistersOneDeviceWindow) {
   EXPECT_EQ(mem.ginSegmentInfos[0].memType, hipMemLocationTypeDevice);
 }
 
-// A device-only multi-segment window is rejected before any GIN registration
-// whatever NCCL_MULTI_SEGMENT_REGISTER says; a single-segment window still registers.
-TEST_F(SymMemoryRegisterGinTest, MultiSegmentDeviceWindow_RejectedBeforeRegistering) {
+// The multiSegment flag passed to GIN comes from the communicator-wide segment
+// count, not this rank's, and the window goes through the per-segment entry.
+TEST_F(SymMemoryRegisterGinTest, MultipleGlobalSegments_FlagsRegistrationMultiSegment) {
+  mem.minGlobalNumSegments = 2;
+  mem.maxGlobalNumSegments = 2;
+  UseGinBackend(NCCL_GIN_TYPE_PROXY);
+  bool registeredMultiSegment = false;
+  ScopedHook plain(g_devrGinRegister,
+                   [](ncclComm*, void*, size_t, void*[], ncclGinWindow_t[], uint32_t[], int, bool, int) {
+                     return ncclSuccess;
+                   });
+  ScopedHook reg(g_devrGinRegisterMultiSeg,
+                 [&](ncclComm*, void*, size_t, void*[], ncclGinWindow_t[], uint32_t[], int, bool multi, int) {
+                   registeredMultiSegment = multi;
+                   return ncclSuccess;
+                 });
+
+  ASSERT_EQ(symMemoryRegisterGin(comm, &mem), ncclSuccess);
+  EXPECT_EQ(reg.calls, 1);
+  EXPECT_EQ(plain.calls, 0);
+  EXPECT_TRUE(registeredMultiSegment);
+}
+
+// The comm's RMA multi-segment flag does not help a GIN backend that registers the window as
+// one MR, so a device-only multi-segment window is left unregistered with GIN.
+TEST_F(SymMemoryRegisterGinTest, MultiSegFlagOn_NonProxyGinBackend_LeavesMultiSegmentWindowUnregistered) {
+  mem.minGlobalNumSegments = 2;
+  mem.maxGlobalNumSegments = 2;
+  UseGinBackend(NCCL_GIN_TYPE_ROCSHMEM_GDA);
+  // RCCL: the register seam includes the generation array.
+  ScopedHook reg(g_devrGinRegister,
+                 [](ncclComm*, void*, size_t, void*[], ncclGinWindow_t[], uint32_t[], int, bool, int) {
+                   return ncclSuccess;
+                 });
+
+  EXPECT_EQ(symMemoryRegisterGin(comm, &mem), ncclSuccess);
+  EXPECT_EQ(mem.numGinSegments, 0);
+  EXPECT_EQ(reg.calls, 0);
+  EXPECT_EQ(mem.ginSegmentInfos, nullptr);
+
+  comm->ginState.backends[0].ginType = NCCL_GIN_TYPE_PROXY;
+  EXPECT_EQ(symMemoryRegisterGin(comm, &mem), ncclSuccess);
+  EXPECT_EQ(reg.calls, 1);
+}
+
+// A flag from rcclMultiSegOn: per-segment registration is DMA-BUF only, so NCCL_DMABUF_ENABLE=0 leaves a
+// device-only multi-segment window unregistered on the proxy backend, and DMA-BUF on registers it.
+TEST_F(SymMemoryRegisterGinTest, MultiSegOnFlag_RegistersOnlyWithDmaBuf) {
+  mem.minGlobalNumSegments = 2;
+  mem.maxGlobalNumSegments = 2;
+  UseGinBackend(NCCL_GIN_TYPE_PROXY);
+  ScopedHook reg(g_devrGinRegister,
+                 [](ncclComm*, void*, size_t, void*[], ncclGinWindow_t[], uint32_t[], int, bool, int) {
+                   return ncclSuccess;
+                 });
+
+  for (int dmaBuf : {0, 1}) {
+    SCOPED_TRACE(dmaBuf);
+    ScopedHook loadParam(g_loadParam, [dmaBuf](const char* env, int64_t deftVal) -> int64_t {
+      std::string key = env;
+      return key == "MULTI_SEGMENT_REGISTER" ? 1 : key == "DMABUF_ENABLE" ? dmaBuf : deftVal;
+    });
+    comm->rcclMultiSegRma = rcclMultiSegOn(true);
+    EXPECT_EQ(symMemoryRegisterGin(comm, &mem), ncclSuccess);
+    EXPECT_EQ(reg.calls, dmaBuf);
+    EXPECT_EQ(mem.ginSegmentInfos != nullptr, dmaBuf == 1);
+  }
+}
+
+// comm->rcclMultiSegRma off (the default): a device-only multi-segment window is left
+// unregistered with GIN, whatever NCCL_MULTI_SEGMENT_REGISTER says, so one such window does
+// not reject every other GIN user. A GIN-only window has no fallback and still fails. A
+// single-segment window still registers.
+TEST_F(SymMemoryRegisterGinTest, MultiSegFlagOff_LeavesMultiSegmentWindowUnregistered) {
   // RCCL: the register seam includes the generation array.
   ScopedHook reg(g_devrGinRegister,
                  [](ncclComm*, void*, size_t, void*[], ncclGinWindow_t[], uint32_t[], int, bool, int) {
@@ -1935,15 +3081,35 @@ TEST_F(SymMemoryRegisterGinTest, MultiSegmentDeviceWindow_RejectedBeforeRegister
                  });
 
   mem.maxGlobalNumSegments = 2;
-  EXPECT_EQ(symMemoryRegisterGin(comm, &mem), ncclInvalidUsage);
+  EXPECT_EQ(symMemoryRegisterGin(comm, &mem), ncclSuccess);
+  EXPECT_EQ(mem.numGinSegments, 0);
+  EXPECT_EQ(mem.ginSegmentInfos, nullptr);
   {
     ScopedHook loadParam(g_loadParam, MultiSegRegisterOn());
-    EXPECT_EQ(symMemoryRegisterGin(comm, &mem), ncclInvalidUsage);
+    EXPECT_EQ(symMemoryRegisterGin(comm, &mem), ncclSuccess);
+    EXPECT_EQ(mem.numGinSegments, 0);
   }
+  EXPECT_EQ(reg.calls, 0);
+
+  mem.winFlags = NCCL_WIN_GIN_ONLY;
+  EXPECT_EQ(symMemoryRegisterGin(comm, &mem), ncclInvalidUsage);
   EXPECT_EQ(reg.calls, 0);
   EXPECT_EQ(mem.ginSegmentInfos, nullptr);
 
+  mem.winFlags = 0;
   mem.maxGlobalNumSegments = 1;
+  EXPECT_EQ(symMemoryRegisterGin(comm, &mem), ncclSuccess);
+  EXPECT_EQ(reg.calls, 1);
+}
+
+// A GIN-only window is still registered with GIN.
+TEST_F(SymMemoryRegisterGinTest, GinOnlyWindow_RegistersWithGin) {
+  ScopedHook reg(g_devrGinRegister,
+                 [](ncclComm*, void*, size_t, void*[], ncclGinWindow_t[], uint32_t[], int, bool, int) {
+                   return ncclSuccess;
+                 });
+
+  mem.winFlags = NCCL_WIN_GIN_ONLY;
   EXPECT_EQ(symMemoryRegisterGin(comm, &mem), ncclSuccess);
   EXPECT_EQ(reg.calls, 1);
 }
@@ -1993,7 +3159,6 @@ protected:
     mem.globalHasSysmemSegment = true;
     mem.numSegments = 2;
     mem.maxGlobalNumSegments = 2;
-    g_loadParam = MultiSegRegisterOn();
     segmentSizes.assign({4096, 8192});
     memHandles.assign(2, reinterpret_cast<hipMemGenericAllocationHandle_t>(0x55));
     mem.segmentSizes = segmentSizes.data();
@@ -2084,6 +3249,45 @@ TEST_F(SymMemoryRegisterGinElasticTest, DeviceSegment_RegistersAsCudaPointer) {
   ASSERT_EQ(types.size(), 2u);
   EXPECT_EQ(types[0], NCCL_PTR_CUDA);
 }
+
+// The hybrid path keeps one window per segment whatever comm->rcclMultiSegRma says.
+TEST_F(SymMemoryRegisterGinElasticTest, MultiSegFlagIgnored_RegistersOneWindowPerSegment) {
+  ScopedHook gather(g_devrBootstrapAllGather, AgreeingAllGather());
+  for (bool multiSeg : {true, false}) {
+    SCOPED_TRACE(multiSeg);
+    UseRma(comm, multiSeg);
+    std::vector<size_t> sizes;
+    // RCCL: the register seam includes the generation array.
+    ScopedHook reg(g_devrGinRegister,
+                   [&](ncclComm*, void*, size_t size, void*[], ncclGinWindow_t[], uint32_t[], int, bool, int) {
+                     sizes.push_back(size);
+                     return ncclSuccess;
+                   });
+
+    ASSERT_EQ(symMemoryRegisterGin(comm, &mem), ncclSuccess);
+    ASSERT_EQ(reg.calls, 2);
+    EXPECT_EQ(sizes[0], 4096u);
+    EXPECT_EQ(sizes[1], 8192u);
+    EXPECT_EQ(mem.numGinSegments, 2);
+    free(mem.ginSegmentInfos);
+    mem.ginSegmentInfos = nullptr;
+  }
+}
+
+#if !defined(__HIP_PLATFORM_AMD__) || NCCL_CUMEM_HOST_GATE
+// An imported host segment reads as device here; with the owner's fd it must still
+// register as HOST_NUMA. ncclGinRegister finds that fd by VA.
+TEST_F(SymMemoryRegisterGinElasticTest, HostOwnerFd_RegistersWithHostNumaType) {
+  ScopedHook gather(g_devrBootstrapAllGather, AgreeingAllGather());
+  int ownerFds[2] = {-1, 42};
+  mem.hostOwnerFds = ownerFds;
+
+  ASSERT_EQ(symMemoryRegisterGin(comm, &mem), ncclSuccess);  // props fake reports device
+  mem.hostOwnerFds = nullptr;
+  EXPECT_EQ(mem.ginSegmentInfos[0].memType, hipMemLocationTypeDevice);
+  EXPECT_EQ(mem.ginSegmentInfos[1].memType, kLocHostNuma);
+}
+#endif
 
 #if defined(__HIP_PLATFORM_AMD__) && NCCL_CUMEM_HOST_GATE
 // One host segment is not maxGlobalNumSegments > 1. needDmabuf still has to
@@ -2293,11 +3497,12 @@ protected:
     DevRuntimeMicroTest::SetUp();
     commStorage = std::make_unique<ncclComm>();  // value-initialised: POD members zeroed
     comm = commStorage.get();
+    comm->nRanks = 2;
     mem.primaryAddr = reinterpret_cast<void*>(0x100000);
     mem.size = 8192;
-    // 2.31 registers with the proxy only for a communicator-wide single-segment
-    // layout, so the register step is unreachable without this.
+    // Without comm->rcclMultiSegRma only a communicator-wide single-segment layout registers with the proxy.
     mem.maxGlobalNumSegments = 1;
+    mem.minGlobalNumSegments = 1;
   }
   void TearDown() override { ResetDevRuntimeMicroFakes(); }
 };
@@ -2320,8 +3525,10 @@ TEST_F(SymMemoryRegisterRmaTest, Succeeds_ConnectsThenRegisters) {
     registeredWins = wins;
     return ncclSuccess;
   });
+  ScopedHook multiSeg(g_devrRmaProxyRegisterMultiSeg, [](ncclComm*, void*, size_t, void*[]) { return ncclSuccess; });
 
   EXPECT_EQ(symMemoryRegisterRma(comm, &mem), ncclSuccess);
+  EXPECT_EQ(multiSeg.calls, 0);  // a single-segment window keeps the plain registration
   EXPECT_EQ(connectOrder, 1);
   EXPECT_EQ(registerOrder, 2);
   EXPECT_EQ(registeredAddr, mem.primaryAddr);
@@ -2329,9 +3536,9 @@ TEST_F(SymMemoryRegisterRmaTest, Succeeds_ConnectsThenRegisters) {
   EXPECT_EQ(registeredWins, mem.rmaHostWins);
 }
 
-// Branch: a multi-segment layout still brings the proxy up -- other windows on
-// this communicator need it -- but has nothing RMA can register.
-TEST_F(SymMemoryRegisterRmaTest, MultiSegment_ConnectsWithoutRegistering) {
+// Branch: with comm->rcclMultiSegRma off (the default) a multi-segment layout
+// still brings the proxy up but registers nothing.
+TEST_F(SymMemoryRegisterRmaTest, MultiSegFlagOff_ConnectsWithoutRegistering) {
   mem.maxGlobalNumSegments = 2;
   ScopedHook connect(g_devrRmaProxyConnectOnce, [](ncclComm*) { return ncclSuccess; });
   ScopedHook reg(g_devrRmaProxyRegister, [](ncclComm*, void*, size_t, void*[]) { return ncclSuccess; });
@@ -2339,6 +3546,193 @@ TEST_F(SymMemoryRegisterRmaTest, MultiSegment_ConnectsWithoutRegistering) {
   EXPECT_EQ(symMemoryRegisterRma(comm, &mem), ncclSuccess);
   EXPECT_EQ(connect.calls, 1);
   EXPECT_EQ(reg.calls, 0);
+}
+
+// Branch: a GIN-only window is not registered for RMA, so the proxy is neither
+// connected nor handed the memory.
+TEST_F(SymMemoryRegisterRmaTest, GinOnlyWindow_SkipsConnectAndRegister) {
+  mem.winFlags = NCCL_WIN_GIN_ONLY;
+  ScopedHook connect(g_devrRmaProxyConnectOnce, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook reg(g_devrRmaProxyRegister, [](ncclComm*, void*, size_t, void*[]) { return ncclSuccess; });
+
+  EXPECT_EQ(symMemoryRegisterRma(comm, &mem), ncclSuccess);
+  EXPECT_EQ(connect.calls, 0);
+  EXPECT_EQ(reg.calls, 0);
+}
+
+// symMemoryUnregister: a GIN-only window took no RMA MR, so even with the proxy up
+// and a non-null rmaHostWins[0] it releases nothing; an ordinary window releases it.
+TEST_F(SymMemoryRegisterRmaTest, Unregister_GinOnlyWindow_SkipsRmaDeregister) {
+  comm->devrState.rmaProxyEnabled = true;
+  for (const bool ginOnly : {true, false}) {
+    SCOPED_TRACE(ginOnly ? "GIN-only window" : "ordinary window");
+    mem.winFlags = ginOnly ? NCCL_WIN_GIN_ONLY : NCCL_WIN_DEFAULT;
+    mem.rmaHostWins[0] = reinterpret_cast<void*>(0x1);
+    ScopedHook rmaDereg(g_devrRmaProxyDeregister, [](ncclComm*, void*[]) { return ncclSuccess; });
+
+    symMemoryUnregister(comm, &mem);
+    EXPECT_EQ(rmaDereg.calls, ginOnly ? 0 : 1);
+  }
+  mem.rmaHostWins[0] = nullptr;
+}
+
+// Branch: with comm->rcclMultiSegRma on a multi-segment window registers its
+// whole range through the per-segment entry, so hierarchical CE puts have an RMA handle.
+TEST_F(SymMemoryRegisterRmaTest, MultiSegFlagOn_RegistersWholeRange) {
+  mem.maxGlobalNumSegments = 2;
+  mem.minGlobalNumSegments = 2;
+  UseRma(comm, true);
+  void* registeredAddr = nullptr;
+  size_t registeredSize = 0;
+  ScopedHook plain(g_devrRmaProxyRegister, [](ncclComm*, void*, size_t, void*[]) { return ncclSuccess; });
+  ScopedHook reg(g_devrRmaProxyRegisterMultiSeg, [&](ncclComm*, void* addr, size_t size, void*[]) {
+    registeredAddr = addr;
+    registeredSize = size;
+    return ncclSuccess;
+  });
+
+  EXPECT_EQ(symMemoryRegisterRma(comm, &mem), ncclSuccess);
+  EXPECT_EQ(reg.calls, 1);
+  EXPECT_EQ(plain.calls, 0);
+  EXPECT_EQ(registeredAddr, mem.primaryAddr);
+  EXPECT_EQ(registeredSize, mem.size);
+}
+
+// Branch: a flag from rcclMultiSegOn with NCCL_MULTI_SEGMENT_REGISTER=1 stays off under NCCL_DMABUF_ENABLE=0,
+// so a multi-segment window connects and skips registration; with DMA-BUF on it registers.
+TEST_F(SymMemoryRegisterRmaTest, MultiSegOnFlag_RegistersOnlyWithDmaBuf) {
+  mem.maxGlobalNumSegments = 2;
+  mem.minGlobalNumSegments = 2;
+  ScopedHook connect(g_devrRmaProxyConnectOnce, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook reg(g_devrRmaProxyRegister, [](ncclComm*, void*, size_t, void*[]) { return ncclSuccess; });
+
+  for (int dmaBuf : {0, 1}) {
+    SCOPED_TRACE(dmaBuf);
+    ScopedHook loadParam(g_loadParam, [dmaBuf](const char* env, int64_t deftVal) -> int64_t {
+      std::string key = env;
+      return key == "MULTI_SEGMENT_REGISTER" ? 1 : key == "DMABUF_ENABLE" ? dmaBuf : deftVal;
+    });
+    UseRma(comm, rcclMultiSegOn(true));
+    EXPECT_EQ(symMemoryRegisterRma(comm, &mem), ncclSuccess);
+    EXPECT_EQ(reg.calls, dmaBuf);
+  }
+  EXPECT_EQ(connect.calls, 2);
+}
+
+// Branch: an RMA backend without per-segment MRs leaves the comm flag off, so a uniform
+// multi-segment window connects and skips registration instead of failing it.
+TEST_F(SymMemoryRegisterRmaTest, BackendWithoutPerSegmentMrs_SkipsRegister) {
+  mem.maxGlobalNumSegments = 2;
+  mem.minGlobalNumSegments = 2;
+  UseRma(comm, false);
+  ScopedHook connect(g_devrRmaProxyConnectOnce, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook reg(g_devrRmaProxyRegister, [](ncclComm*, void*, size_t, void*[]) { return ncclSuccess; });
+
+  EXPECT_EQ(symMemoryRegisterRma(comm, &mem), ncclSuccess);
+  EXPECT_EQ(connect.calls, 1);
+  EXPECT_EQ(reg.calls, 0);
+}
+
+// Branch: layouts the IB proxy would reject (unequal per-rank counts, or more
+// segments than its MR table) skip RMA on every rank instead of failing the window.
+TEST_F(SymMemoryRegisterRmaTest, MultiSegFlagOn_UnsupportedLayout_SkipsRegister) {
+  UseRma(comm, true);
+  ScopedHook connect(g_devrRmaProxyConnectOnce, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook reg(g_devrRmaProxyRegister, [](ncclComm*, void*, size_t, void*[]) { return ncclSuccess; });
+  const int layouts[][2] = {{1, 2}, {2, 3}, {RCCL_IB_REG_SEG_DEFAULT + 1, RCCL_IB_REG_SEG_DEFAULT + 1}};
+  for (const auto& layout : layouts) {
+    mem.minGlobalNumSegments = layout[0];
+    mem.maxGlobalNumSegments = layout[1];
+    EXPECT_EQ(symMemoryRegisterRma(comm, &mem), ncclSuccess) << layout[0] << ".." << layout[1];
+  }
+  EXPECT_EQ(connect.calls, 3);
+  EXPECT_EQ(reg.calls, 0);
+
+  for (int nSeg : {17, RCCL_IB_REG_SEG_DEFAULT}) {
+    mem.minGlobalNumSegments = mem.maxGlobalNumSegments = nSeg;
+    EXPECT_EQ(symMemoryRegisterRma(comm, &mem), ncclSuccess) << nSeg;
+  }
+  EXPECT_EQ(reg.calls, 2) << "past 16 and the cap itself register";
+}
+
+// Branch: every rank holds every rank's segment table, so ranks x segments past the table budget skips RMA.
+TEST_F(SymMemoryRegisterRmaTest, MultiSegFlagOn_TablePastTheBudget_SkipsRegister) {
+  UseRma(comm, true);
+  ScopedHook connect(g_devrRmaProxyConnectOnce, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook reg(g_devrRmaProxyRegister, [](ncclComm*, void*, size_t, void*[]) { return ncclSuccess; });
+  mem.minGlobalNumSegments = mem.maxGlobalNumSegments = RCCL_IB_REG_SEG_DEFAULT;
+
+  comm->nRanks = RCCL_RMA_SEG_TABLE_MAX_ENTRIES / RCCL_IB_REG_SEG_DEFAULT;
+  EXPECT_EQ(symMemoryRegisterRma(comm, &mem), ncclSuccess);
+  EXPECT_EQ(reg.calls, 1) << "a table at the budget registers";
+
+  comm->nRanks += 1;
+  EXPECT_EQ(symMemoryRegisterRma(comm, &mem), ncclSuccess);
+  EXPECT_EQ(reg.calls, 1) << "one rank more skips";
+
+  comm->nRanks = 80000;
+  mem.minGlobalNumSegments = mem.maxGlobalNumSegments = 1;
+  EXPECT_EQ(symMemoryRegisterRma(comm, &mem), ncclSuccess);
+  EXPECT_EQ(reg.calls, 2) << "a single segment always registers";
+}
+
+// Branch: the comm flag needs a plugin that registers per segment, NCCL_MULTI_SEGMENT_REGISTER and DMA-BUF.
+TEST(SymMultiSegOnTest, NeedsPluginSwitchAndDmaBuf) {
+  EXPECT_FALSE(rcclMultiSegOn(true)) << "multi-segment off";
+  {
+    ScopedHook loadParam(g_loadParam, MultiSegRegisterOn());
+    EXPECT_TRUE(rcclMultiSegOn(true));
+    EXPECT_FALSE(rcclMultiSegOn(false)) << "a plugin that registers one MR per buffer";
+  }
+  ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deftVal) -> int64_t {
+    std::string key = env;
+    return key == "MULTI_SEGMENT_REGISTER" ? 1 : key == "DMABUF_ENABLE" ? 0 : deftVal;
+  });
+  EXPECT_FALSE(rcclMultiSegOn(true)) << "DMA-BUF off registers no segments";
+}
+
+// Branch: host segments register with owner fds, which only NCCL_SYM_REUSE_SYSMEM_HANDLES=1 publishes, so a
+// hybrid window skips RMA without it.
+TEST_F(SymMemoryRegisterRmaTest, MultiSegFlagOn_HybridNeedsReuseSysmemHandles) {
+  mem.maxGlobalNumSegments = 2;
+  mem.minGlobalNumSegments = 2;
+  mem.globalHasSysmemSegment = true;
+  UseRma(comm, true);
+  int64_t reuse = 0;
+  ScopedHook loadParam(g_loadParam, [&reuse](const char* env, int64_t deftVal) -> int64_t {
+    return std::string(env) == "SYM_REUSE_SYSMEM_HANDLES" ? reuse : deftVal;
+  });
+  ScopedHook connect(g_devrRmaProxyConnectOnce, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook reg(g_devrRmaProxyRegister, [](ncclComm*, void*, size_t, void*[]) { return ncclSuccess; });
+
+  EXPECT_EQ(symMemoryRegisterRma(comm, &mem), ncclSuccess);
+  EXPECT_EQ(reg.calls, 0);
+  reuse = 1;
+  EXPECT_EQ(symMemoryRegisterRma(comm, &mem), ncclSuccess);
+  EXPECT_EQ(reg.calls, 1);
+}
+
+// Branch: teardown releases a multi-segment window's RMA MR; rmaHostWins[0] is
+// the witness that registration completed.
+TEST_F(SymMemoryRegisterRmaTest, Unregister_MultiSegmentRegistered_DeregistersMr) {
+  mem.maxGlobalNumSegments = 2;
+  mem.rmaHostWins[0] = reinterpret_cast<void*>(0x1);
+  comm->devrState.rmaProxyEnabled = true;
+  ScopedHook dereg(g_devrRmaProxyDeregister, [](ncclComm*, void*[]) { return ncclSuccess; });
+
+  symMemoryUnregister(comm, &mem);
+  EXPECT_EQ(dereg.calls, 1);
+}
+
+// Branch: nothing was registered (=0 skip or a failed register), so teardown
+// does not walk the proxy.
+TEST_F(SymMemoryRegisterRmaTest, Unregister_NotRegistered_SkipsMrDeregister) {
+  mem.maxGlobalNumSegments = 2;
+  comm->devrState.rmaProxyEnabled = true;
+  ScopedHook dereg(g_devrRmaProxyDeregister, [](ncclComm*, void*[]) { return ncclSuccess; });
+
+  symMemoryUnregister(comm, &mem);
+  EXPECT_EQ(dereg.calls, 0);
 }
 
 // Branch: the proxy is unreachable, so nothing is registered against it.
@@ -2376,6 +3770,7 @@ protected:
   ncclComm* comm = nullptr;
   std::vector<int> lsaRankList;
   std::vector<hipMemGenericAllocationHandle_t> memHandles;
+  std::vector<ncclPeerInfo> peers;
   ncclDevrMemory* obtained = nullptr;
 
   // Per-rank values a test chooses; GatherReporting fills in the rest.
@@ -2389,9 +3784,9 @@ protected:
   // hook to populate what the function then reads back. 2.31 appended
   // hostCftMode and 2.32 added registerMask and candidateRegistryId, all of
   // which every rank must agree on (or, for the registry id, which only gates
-  // reuse). They are filled with what this rank itself reports: a
-  // value-initialised comm's hostCftMode, winFlags=0's register mask, and "no
-  // existing registration".
+  // reuse). GatherReporting fills them with this comm's hostCftMode, the
+  // register mask of each rank's winFlags (0 unless the test gives them), and
+  // "no existing registration".
   struct GatheredSegmentInfo {
     int numSegments;
     bool hasSysmemSegment;
@@ -2399,6 +3794,8 @@ protected:
     size_t totalSize;
     int hostCftMode;
     uint64_t candidateRegistryId;
+    ncclResult_t ownerFdStatus;
+    bool hasPosixSegment;
   };
 
   void SetUp() override {
@@ -2408,36 +3805,40 @@ protected:
     comm->rank = 0;
     comm->nRanks = 2;
     comm->bootstrap = reinterpret_cast<void*>(0x1);
+    peers.assign(2, ncclPeerInfo{});  // one host
+    comm->peerInfo = peers.data();
 
     ncclDevrState* devr = &comm->devrState;
-    devr->lsaSelf = 0;
-    devr->lsaSize = 2;
+    devr->lsaDomainSelf = devr->lsaTeamSelf = 0;
+    devr->lsaDomainSize = devr->lsaTeamSize = 2;
     devr->nLsaTeams = 1;
     devr->bigSize = 1u << 20;
     devr->granularity = 4096;
     devr->lsaFlatBase = reinterpret_cast<void*>(0x200000);
     lsaRankList.assign({0, 1});
-    devr->lsaRankList = lsaRankList.data();
+    devr->lsaDomainRankList = devr->lsaTeamRankList = lsaRankList.data();
 
     memHandles.assign(1, reinterpret_cast<hipMemGenericAllocationHandle_t>(0x55));
   }
 
   void TearDown() override {
     if (obtained != nullptr) symMemoryDestroy(comm, obtained);
-    comm->devrState.lsaRankList = nullptr;  // borrowed, not malloc'd
+    comm->devrState.lsaDomainRankList = comm->devrState.lsaTeamRankList = nullptr;  // borrowed, not malloc'd
     ResetDevRuntimeMicroFakes();
   }
 
-  ncclResult_t Obtain(int numSegments = 1, size_t size = 4096, bool hasSysmem = false) {
+  ncclResult_t Obtain(int numSegments = 1, size_t size = 4096, bool hasSysmem = false, int winFlags = 0) {
     return symMemoryObtain(comm, memHandles.data(), numSegments, reinterpret_cast<void*>(0x100000), size,
-                           /*winFlags=*/0, &obtained, hasSysmem);
+                           winFlags, &obtained, hasSysmem);
   }
 
   // Publish per-rank info back through the all-gather, as peers would. The
   // buffer is sized by comm->nRanks, so clamp: a table longer than the comm
   // overflows it and corrupts the heap for whatever runs next.
-  std::function<ncclResult_t(void*, void*, int)> GatherReporting(std::vector<SegmentInfo> perRank) {
-    return [this, perRank](void*, void* buf, int size) {
+  // winFlagsPerRank gives each rank's window flags (default 0 for every rank).
+  std::function<ncclResult_t(void*, void*, int)> GatherReporting(std::vector<SegmentInfo> perRank,
+                                                                 std::vector<int> winFlagsPerRank = {}) {
+    return [this, perRank, winFlagsPerRank](void*, void* buf, int size) {
       EXPECT_EQ(size, static_cast<int>(sizeof(GatheredSegmentInfo))) << "SegmentInfo mirror drifted from dev_runtime.cc";
       auto* info = static_cast<GatheredSegmentInfo*>(buf);
       const int n = std::min(static_cast<int>(perRank.size()), comm->nRanks);
@@ -2445,9 +3846,13 @@ protected:
       // fields are published for every rank, since any disagreement is fatal.
       for (int r = 0; r < comm->nRanks; r++) {
         const SegmentInfo mine = r < n ? perRank[r] : SegmentInfo{};
+        const int winFlags = r < static_cast<int>(winFlagsPerRank.size()) ? winFlagsPerRank[r] : 0;
+        // This rank's POSIX bit comes from its own handles; peers report none.
+        const bool hasPosix = r == comm->rank && info[r].hasPosixSegment;
         info[r] = GatheredSegmentInfo{mine.numSegments, mine.hasSysmemSegment,
-                                      ncclDevrRegisterMaskFromWinFlags(/*winFlags=*/0), mine.totalSize,
-                                      /*hostCftMode=*/0, /*candidateRegistryId=*/UINT64_MAX};
+                                      ncclDevrRegisterMaskFromWinFlags(winFlags), mine.totalSize,
+                                      comm->config.hostCftMode, /*candidateRegistryId=*/UINT64_MAX, ncclSuccess,
+                                      hasPosix};
       }
       return ncclSuccess;
     };
@@ -2461,6 +3866,7 @@ TEST_F(SymMemoryObtainSetupTest, AggregatesMaxSegmentsAcrossRanks) {
 
   ASSERT_EQ(Obtain(/*numSegments=*/1), ncclSuccess);
   EXPECT_EQ(obtained->maxGlobalNumSegments, 3);
+  EXPECT_EQ(obtained->minGlobalNumSegments, 1);
   EXPECT_EQ(obtained->numSegments, 1);  // our own count is unchanged
 }
 
@@ -2502,6 +3908,32 @@ TEST_F(SymMemoryObtainSetupTest, AsymmetricPeerSizes_TrackMinAndMax) {
   win.memory = obtained;
   win.size = 16384;
   EXPECT_EQ(ncclDevrWindowLsaMinSize(&win), 4096u);
+}
+
+// Branch: ranks disagree on the window's register mask. A GIN-only rank would skip the
+// LSA all-gather and barrier its peers enter and hang them, so every rank must refuse
+// before allocating or mapping anything, whichever side is GIN-only.
+TEST_F(SymMemoryObtainSetupTest, MismatchedGinOnlyWinFlags_RejectedBeforeAllocating) {
+  for (const bool selfGinOnly : {true, false}) {
+    SCOPED_TRACE(selfGinOnly ? "self GIN-only, peer default" : "self default, peer GIN-only");
+    const int selfFlags = selfGinOnly ? NCCL_WIN_GIN_ONLY : NCCL_WIN_DEFAULT;
+    const int peerFlags = selfGinOnly ? NCCL_WIN_DEFAULT : NCCL_WIN_GIN_ONLY;
+    ScopedHook gather(g_devrBootstrapAllGather,
+                      GatherReporting({{1, false, 4096}, {1, false, 4096}}, {selfFlags, peerFlags}));
+    ScopedHook alloc(g_devrSpaceAlloc, [](ncclSpace*, int64_t, int64_t, int, int64_t* out) {
+      *out = 0;
+      return ncclSuccess;
+    });
+    ScopedHook lsaGather(g_devrBootstrapIntraNodeAllGather,
+                         [](void*, int*, int, int, void*, int) { return ncclSuccess; });
+
+    EXPECT_EQ(Obtain(/*numSegments=*/1, /*size=*/4096, /*hasSysmem=*/false, selfFlags), ncclInvalidUsage);
+    EXPECT_EQ(gather.calls, 1);
+    EXPECT_EQ(alloc.calls, 0);
+    EXPECT_EQ(lsaGather.calls, 0);
+    EXPECT_EQ(obtained, nullptr);
+    EXPECT_EQ(comm->devrState.memHead, nullptr);
+  }
 }
 
 // Branch: the space allocation fails, so nothing is mapped or linked.
@@ -2576,7 +4008,7 @@ TEST_F(SymMemoryObtainRegisterTest, NullPrimaryAddr_DerivesFromLsaMapping) {
   ASSERT_EQ(symMemoryObtain(comm, memHandles.data(), 1, /*memAddr=*/nullptr, 4096, 0, &obtained, false), ncclSuccess);
   ncclDevrState* devr = &comm->devrState;
   EXPECT_EQ(obtained->primaryAddr,
-            static_cast<char*>(devr->lsaFlatBase) + devr->lsaSelf * devr->bigSize + 8192);
+            static_cast<char*>(devr->lsaFlatBase) + devr->lsaDomainSelf * devr->bigSize + 8192);
 }
 
 // Branch: a caller that supplied a VA keeps it.
@@ -2612,8 +4044,8 @@ TEST_F(SymMemoryObtainRegisterTest, GinDisabled_DefaultsToOneSegment) {
 
 // Branch: the proxy is available and the layout is single segment, so RMA
 // registration runs. 2.31 asks rma.cc's ncclRmaProxyEnabled, which this binary
-// now compiles in (see rma-test.cc), so the test drives that predicate's terms
-// rather than stubbing its answer.
+// compiles real, so the test drives that predicate's terms rather than stubbing
+// its answer.
 TEST_F(SymMemoryObtainRegisterTest, RmaProxyAvailable_RegistersWithRma) {
   RmaProxyTerms(comm, true);
   ScopedHook gather(g_devrBootstrapAllGather, agreeing);
@@ -2649,6 +4081,196 @@ TEST_F(SymMemoryObtainRegisterTest, RmaEnabledButMultiSegment_SkipsRegistration)
   EXPECT_EQ(reg.calls, 0);
 }
 
+// Owner-fd failures are rank-local, so a hybrid window re-gathers them before the
+// collective GIN registration: a peer's failure fails this rank before it registers.
+TEST_F(SymMemoryObtainRegisterTest, PeerOwnerFdFailure_FailsBeforeGinRegistration) {
+  comm->devrState.ginEnabled = true;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  auto hybrid = GatherReporting({{1, true, 4096}, {1, false, 4096}});
+  int gathers = 0;
+  ScopedHook gather(g_devrBootstrapAllGather, [&](void* state, void* buf, int size) {
+    if (gathers++ == 0) return hybrid(state, buf, size);
+    static_cast<GatheredSegmentInfo*>(buf)[1].ownerFdStatus = ncclSystemError;
+    return ncclSuccess;
+  });
+  ScopedHook reg(g_devrGinRegister, [](ncclComm*, void*, size_t, void*[], ncclGinWindow_t[], uint32_t[], int, bool,
+                                       int) { return ncclSuccess; });
+
+  EXPECT_EQ(Obtain(/*numSegments=*/1, /*size=*/4096, /*hasSysmem=*/true), ncclSystemError);
+  EXPECT_EQ(gathers, 2);
+  EXPECT_EQ(reg.calls, 0);
+  EXPECT_EQ(comm->devrState.memHead, nullptr);
+}
+
+// Without GIN or the RMA proxy the next team setup or window is still collective, so a peer's
+// owner-fd failure must fail this rank too rather than leave the peer waiting.
+TEST_F(SymMemoryObtainRegisterTest, HybridWithoutGinOrRma_StillAgreesOnOwnerFdStatus) {
+  RmaProxyTerms(comm, false);
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  auto hybrid = GatherReporting({{1, true, 4096}, {1, false, 4096}});
+  int gathers = 0;
+  ScopedHook gather(g_devrBootstrapAllGather, [&](void* state, void* buf, int size) {
+    if (gathers++ == 0) return hybrid(state, buf, size);
+    static_cast<GatheredSegmentInfo*>(buf)[1].ownerFdStatus = ncclSystemError;
+    return ncclSuccess;
+  });
+
+  EXPECT_EQ(Obtain(/*numSegments=*/1, /*size=*/4096, /*hasSysmem=*/true), ncclSystemError);
+  EXPECT_EQ(gathers, 2);
+  EXPECT_EQ(comm->devrState.memHead, nullptr);
+}
+
+// Reuse off fetches no owner fd, so there is nothing to agree on and no second gather.
+TEST_F(SymMemoryObtainRegisterTest, HybridReuseOff_SkipsOwnerFdGather) {
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 0));
+  ScopedHook gather(g_devrBootstrapAllGather, GatherReporting({{1, true, 4096}, {1, false, 4096}}));
+
+  ASSERT_EQ(Obtain(/*numSegments=*/1, /*size=*/4096, /*hasSysmem=*/true), ncclSuccess);
+  EXPECT_EQ(gather.calls, 1);
+}
+
+// With MNNVL (which cross-clique P2P implies) an LSA domain is a fabric clique, and a cross-host refusal is agreed only
+// inside it. A device-only LSA window with a POSIX-shared segment (the props fake's default) re-gathers the status, so
+// a refusal in another clique fails this rank too.
+TEST_F(SymMemoryObtainRegisterTest, Mnnvl_PeerDomainRefusalFailsThisRank) {
+  comm->MNNVL = 1;
+  auto deviceOnly = GatherReporting({{1, false, 4096}, {1, false, 4096}});
+  int gathers = 0;
+  ScopedHook gather(g_devrBootstrapAllGather, [&](void* state, void* buf, int size) {
+    if (gathers++ == 0) return deviceOnly(state, buf, size);
+    static_cast<GatheredSegmentInfo*>(buf)[1].ownerFdStatus = ncclInvalidUsage;
+    return ncclSuccess;
+  });
+
+  EXPECT_EQ(Obtain(), ncclInvalidUsage);
+  EXPECT_EQ(gathers, 2);
+  EXPECT_EQ(comm->devrState.memHead, nullptr);
+}
+
+// Only a POSIX-shared segment can be refused across hosts, so an all-FABRIC MNNVL LSA window adds no status gather.
+TEST_F(SymMemoryObtainRegisterTest, Mnnvl_FabricOnlyLsaWindowSkipsStatusGather) {
+  comm->MNNVL = 1;
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle,
+                   [](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t) {
+                     *prop = hipMemAllocationProp{};
+                     prop->location.type = hipMemLocationTypeDevice;
+                     prop->requestedHandleTypes = kFabricHandle;
+                     return hipSuccess;
+                   });
+  ScopedHook gather(g_devrBootstrapAllGather, GatherReporting({{1, false, 4096}, {1, false, 4096}}));
+
+  ASSERT_EQ(Obtain(), ncclSuccess);
+  EXPECT_EQ(gather.calls, 1);
+}
+
+// A peer's POSIX segment is enough: its domain may refuse, so this all-FABRIC rank still re-gathers the status.
+TEST_F(SymMemoryObtainRegisterTest, Mnnvl_PeerPosixSegmentKeepsStatusGather) {
+  comm->MNNVL = 1;
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle,
+                   [](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t) {
+                     *prop = hipMemAllocationProp{};
+                     prop->location.type = hipMemLocationTypeDevice;
+                     prop->requestedHandleTypes = kFabricHandle;
+                     return hipSuccess;
+                   });
+  auto deviceOnly = GatherReporting({{1, false, 4096}, {1, false, 4096}});
+  int gathers = 0;
+  ScopedHook gather(g_devrBootstrapAllGather, [&](void* state, void* buf, int size) {
+    auto* info = static_cast<GatheredSegmentInfo*>(buf);
+    if (gathers++ == 0) {
+      EXPECT_FALSE(info[comm->rank].hasPosixSegment);
+      const ncclResult_t ret = deviceOnly(state, buf, size);
+      info[1].hasPosixSegment = true;
+      return ret;
+    }
+    info[1].ownerFdStatus = ncclInvalidUsage;
+    return ncclSuccess;
+  });
+
+  EXPECT_EQ(Obtain(), ncclInvalidUsage);
+  EXPECT_EQ(gathers, 2);
+}
+
+// A window without LSA registration maps nothing and cannot refuse, so MNNVL alone adds no status gather.
+TEST_F(SymMemoryObtainRegisterTest, Mnnvl_GinOnlyDeviceWindowSkipsStatusGather) {
+  comm->MNNVL = 1;
+  ScopedHook gather(g_devrBootstrapAllGather,
+                    GatherReporting({{1, false, 4096}, {1, false, 4096}}, {NCCL_WIN_GIN_ONLY, NCCL_WIN_GIN_ONLY}));
+
+  ASSERT_EQ(Obtain(/*numSegments=*/1, /*size=*/4096, /*hasSysmem=*/false, NCCL_WIN_GIN_ONLY), ncclSuccess);
+  EXPECT_EQ(gather.calls, 1);
+}
+
+// Without MNNVL or cross-clique P2P the LSA domain is the node, so a device-only window adds no gather.
+TEST_F(SymMemoryObtainRegisterTest, NodeLocalLsa_DeviceOnlyWindowSkipsStatusGather) {
+  ScopedHook gather(g_devrBootstrapAllGather, GatherReporting({{1, false, 4096}, {1, false, 4096}}));
+
+  ASSERT_EQ(Obtain(), ncclSuccess);
+  EXPECT_EQ(gather.calls, 1);
+}
+
+#if defined(__HIP_PLATFORM_AMD__) && NCCL_CUMEM_HOST_GATE
+// symMemoryObtain publishes the owner fd at the window VA, and symMemoryDestroy unpublishes and closes it.
+TEST_F(SymMemoryObtainRegisterTest, OwnerFd_PublishedByObtainAndClosedByDestroy) {
+  int pipeFds[2] = {-1, -1};
+  ASSERT_EQ(pipe(pipeFds), 0);
+  int exported = -1;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportsDupOf(&pipeFds[1], &exported));
+  ScopedHook lsaGather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, hipMemLocationTypeDevice, -1}}));
+  ScopedHook gather(g_devrBootstrapAllGather, GatherReporting({{1, true, 4096}, {1, false, 4096}}));
+  ScopedHook sizes(g_devrPopulateSegmentSizes, [](ncclDevrMemory* m, int n) {
+    for (int s = 0; s < n; s++) m->segmentSizes[s] = 4096;
+    return ncclSuccess;
+  });
+
+  ASSERT_EQ(Obtain(/*numSegments=*/1, /*size=*/4096, /*hasSysmem=*/true), ncclSuccess);
+  ASSERT_GE(exported, 0);
+  const uintptr_t va = (uintptr_t)obtained->primaryAddr;
+  uint64_t off = 1;
+  EXPECT_TRUE(LookupReturnsDupOf(va, 4096, &off, exported));
+  EXPECT_EQ(off, 0u);
+
+  symMemoryDestroy(comm, obtained);
+  obtained = nullptr;
+  EXPECT_EQ(rcclHostSegmentFdLookup(va, 4096, &off), -1);
+  EXPECT_EQ(fcntl(exported, F_GETFD), -1);
+  close(pipeFds[0]);
+  close(pipeFds[1]);
+}
+
+// A peer's owner-fd failure unwinds through fail_mem, which closes the fd this rank exported for itself.
+TEST_F(SymMemoryObtainRegisterTest, PeerOwnerFdFailure_ClosesTheLocalOwnerFd) {
+  int pipeFds[2] = {-1, -1};
+  ASSERT_EQ(pipe(pipeFds), 0);
+  int exported = -1;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportsDupOf(&pipeFds[1], &exported));
+  ScopedHook lsaGather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, hipMemLocationTypeDevice, -1}}));
+  auto hybrid = GatherReporting({{1, true, 4096}, {1, false, 4096}});
+  int gathers = 0;
+  ScopedHook gather(g_devrBootstrapAllGather, [&](void* state, void* buf, int size) {
+    if (gathers++ == 0) return hybrid(state, buf, size);
+    static_cast<GatheredSegmentInfo*>(buf)[1].ownerFdStatus = ncclSystemError;
+    return ncclSuccess;
+  });
+  ScopedHook sizes(g_devrPopulateSegmentSizes, [](ncclDevrMemory* m, int n) {
+    for (int s = 0; s < n; s++) m->segmentSizes[s] = 4096;
+    return ncclSuccess;
+  });
+
+  EXPECT_EQ(Obtain(/*numSegments=*/1, /*size=*/4096, /*hasSysmem=*/true), ncclSystemError);
+  EXPECT_EQ(gathers, 2);
+  ASSERT_GE(exported, 0);
+  EXPECT_EQ(fcntl(exported, F_GETFD), -1);
+  EXPECT_EQ(comm->devrState.memHead, nullptr);
+  close(pipeFds[0]);
+  close(pipeFds[1]);
+}
+#endif
+
 // The memory is pushed onto memHead, ahead of anything already there.
 TEST_F(SymMemoryObtainRegisterTest, LinksOntoMemHeadAndReportsOut) {
   ncclDevrMemory existing{};
@@ -2662,6 +4284,73 @@ TEST_F(SymMemoryObtainRegisterTest, LinksOntoMemHeadAndReportsOut) {
   // memHead must keep pointing at `obtained` so TearDown destroys that object;
   // a missing entry is left alone, not dereferenced.
   obtained->next = nullptr;
+}
+
+
+// ---------------------------------------------------------------------------
+// symMemoryObtain, CFT: with GPU CFT support, a window registered for CFT looks up
+// the CFT teams and binds to each team's logical endpoints (the UC one once, every
+// MC one). A GIN-only window is not registered for CFT, so it does neither, also
+// when NCCL_WIN_CFT_COUNTED asks for the counted endpoints. hostCftMode is Disable
+// so team creation is skipped and the lookups and binds are all that is observable.
+
+class SymMemoryObtainCftTest : public SymMemoryObtainSetupTest {
+protected:
+  std::vector<unsigned char> teamStorage;
+
+  void SetUp() override {
+    DevRuntimeMicroTest::SetUp();
+    SymMemoryObtainSetupTest::SetUp();
+    comm->gpuCftSupport = 1;
+    comm->config.hostCftMode = ncclHostCftDisable;
+    // One team with live UC and MC endpoints in both the plain and counted slots.
+    teamStorage.assign(sizeof(ncclDevrTeam) + sizeof(int), 0);
+    auto* t = reinterpret_cast<ncclDevrTeam*>(teamStorage.data());
+    t->team.nRanks = 1;
+    t->team.stride = 1;
+    for (int counted : {0, 1}) {
+      t->ucLeId[counted] = 0x10 + counted;
+      t->mcLeId[counted] = 0x20 + counted;
+    }
+    comm->devrState.teamHead = t;
+  }
+
+  void TearDown() override {
+    comm->devrState.teamHead = nullptr;  // borrowed storage, not malloc'd
+    SymMemoryObtainSetupTest::TearDown();
+  }
+};
+
+TEST_F(SymMemoryObtainCftTest, GinOnlyWindow_SkipsCftTeamsAndEndpointBinds) {
+  for (const int winFlags : {NCCL_WIN_DEFAULT, NCCL_WIN_CFT_COUNTED, NCCL_WIN_GIN_ONLY,
+                             NCCL_WIN_GIN_ONLY | NCCL_WIN_CFT_COUNTED}) {
+    SCOPED_TRACE(::testing::Message() << "winFlags=0x" << std::hex << winFlags);
+    const bool ginOnly = (winFlags & NCCL_WIN_GIN_ONLY) != 0;
+    const int counted = (winFlags & NCCL_WIN_CFT_COUNTED) ? 1 : 0;
+    ScopedHook gather(g_devrBootstrapAllGather,
+                      GatherReporting({{1, false, 4096}, {1, false, 4096}}, {winFlags, winFlags}));
+    ScopedHook ucTeam(g_ncclTeamCft, [](ncclComm_t, ncclCftTeamMode_t) { return ncclTeam_t{}; });
+    ScopedHook mcTeam(g_ncclTeamCftMultimem, [](ncclComm_t) { return ncclTeam_t{}; });
+    std::vector<ncclCftLeId> bound;
+    ScopedHook bind(g_devrSymBindTeamLe, [&](ncclComm*, ncclDevrMemory*, ncclCftLeId le) {
+      bound.push_back(le);
+      return ncclSuccess;
+    });
+
+    ASSERT_EQ(Obtain(/*numSegments=*/1, /*size=*/4096, /*hasSysmem=*/false, winFlags), ncclSuccess);
+    if (ginOnly) {
+      EXPECT_EQ(ucTeam.calls, 0);
+      EXPECT_EQ(mcTeam.calls, 0);
+      EXPECT_TRUE(bound.empty());
+    } else {
+      EXPECT_EQ(ucTeam.calls, 1);
+      EXPECT_EQ(mcTeam.calls, 1);
+      EXPECT_EQ(bound, std::vector<ncclCftLeId>({static_cast<ncclCftLeId>(0x10 + counted),
+                                                 static_cast<ncclCftLeId>(0x20 + counted)}));
+    }
+    symMemoryDestroy(comm, obtained);
+    obtained = nullptr;
+  }
 }
 
 
@@ -2826,10 +4515,10 @@ protected:
     comm->config.numRmaCtx = 0;
 
     ncclDevrState* devr = &comm->devrState;
-    devr->lsaSelf = 0;
-    devr->lsaSize = 1;
+    devr->lsaDomainSelf = devr->lsaTeamSelf = 0;
+    devr->lsaDomainSize = devr->lsaTeamSize = 1;
     devr->nLsaTeams = 1;
-    devr->lsaRankList = &lsaRank0;
+    devr->lsaDomainRankList = devr->lsaTeamRankList = &lsaRank0;
     devr->granularity = 4096;
     devr->bigSize = 1 << 20;
     devr->ginEnabled = false;
@@ -2857,6 +4546,37 @@ TEST_F(SymMemoryObtainTest, DestroyFreesMemory) {
   EXPECT_EQ(comm->devrState.memHead, nullptr);
 }
 
+// A counted CFT window is capped at 256GB. Anything larger is rejected before
+// any memory object is created or linked.
+TEST_F(SymMemoryObtainTest, CountedWindowOver256GB_ReturnsInvalidUsageWithoutLinking) {
+  hipMemGenericAllocationHandle_t memHandle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1);
+  void* userAddr = reinterpret_cast<void*>(0x100000);
+
+  struct ncclDevrMemory* mem = nullptr;
+  EXPECT_EQ(symMemoryObtain(comm, &memHandle, /*numSegments=*/1, userAddr, (256ULL << 30) + 4096,
+                            NCCL_WIN_CFT_COUNTED, &mem),
+            ncclInvalidUsage);
+  EXPECT_EQ(mem, nullptr);
+  EXPECT_EQ(comm->devrState.memHead, nullptr);
+}
+
+// The cap is strictly greater-than: a counted window of exactly 256GB passes the size
+// check and is obtained like any other.
+TEST_F(SymMemoryObtainTest, CountedWindowAt256GB_IsAccepted) {
+  hipMemGenericAllocationHandle_t memHandle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1);
+  void* userAddr = reinterpret_cast<void*>(0x100000);
+
+  struct ncclDevrMemory* mem = nullptr;
+  ASSERT_EQ(symMemoryObtain(comm, &memHandle, /*numSegments=*/1, userAddr, 256ULL << 30, NCCL_WIN_CFT_COUNTED, &mem),
+            ncclSuccess);
+  ASSERT_NE(mem, nullptr);
+  EXPECT_EQ(comm->devrState.memHead, mem);
+  EXPECT_EQ(mem->winFlags, NCCL_WIN_CFT_COUNTED);
+
+  symMemoryDestroy(comm, mem);
+  EXPECT_EQ(comm->devrState.memHead, nullptr);
+}
+
 TEST_F(SymMemoryObtainTest, DestroyIsIdempotent) {
   hipMemGenericAllocationHandle_t memHandle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1);
   void* userAddr = reinterpret_cast<void*>(0x100000);
@@ -2877,13 +4597,37 @@ TEST_F(SymMemoryObtainTest, DestroyIsIdempotent) {
   const int releases = release.calls;
   const int unmaps = unmap.calls;
   EXPECT_EQ(releases, 1);  // one cuMemRelease, numSegments == 1
-  EXPECT_EQ(unmaps, 1);    // lsaSize == 1 and lsaNumSegments[0] == 1
+  EXPECT_EQ(unmaps, 1);    // lsaDomainSize == 1 and lsaNumSegments[0] == 1
 
   // Second destroy must not walk off memHead or repeat unmap/release/free.
   symMemoryDestroy(comm, mem);
   EXPECT_EQ(comm->devrState.memHead, nullptr);
   EXPECT_EQ(release.calls, releases);
   EXPECT_EQ(unmap.calls, unmaps);
+}
+
+// A registration that owns RCCL-created memory gives its allocTracker bytes back exactly once.
+TEST_F(SymMemoryObtainTest, DestroyReleasesOwnedTrackerBytesOnce) {
+  std::memset(allocTracker, 0, sizeof(allocationTracker) * MAX_ALLOC_TRACK_NGPU);
+  hipMemGenericAllocationHandle_t memHandle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1);
+  struct ncclDevrMemory* mem = nullptr;
+  ASSERT_EQ(symMemoryObtain(comm, &memHandle, /*numSegments=*/1, reinterpret_cast<void*>(0x100000),
+                            /*size=*/4096, /*winFlags=*/0, &mem),
+            ncclSuccess);
+  ASSERT_NE(mem, nullptr);
+  EXPECT_EQ(mem->allocTrackedBytes, 0u);  // a user window owns nothing
+  mem->allocTrackedBytes = 4096;
+  allocTracker[comm->cudaDev].totalAlloc = 1;
+  allocTracker[comm->cudaDev].totalAllocSize = 4096;
+
+  ScopedHook release(g_hipMemRelease, [](hipMemGenericAllocationHandle_t) { return hipSuccess; });
+  symMemoryDestroy(comm, mem);
+  EXPECT_EQ(allocTracker[comm->cudaDev].totalAlloc, 0u);
+  EXPECT_EQ(allocTracker[comm->cudaDev].totalAllocSize, 0u);
+
+  symMemoryDestroy(comm, mem);  // stale pointer: no second untrack
+  EXPECT_EQ(allocTracker[comm->cudaDev].totalAlloc, 0u);
+  EXPECT_EQ(allocTracker[comm->cudaDev].totalAllocSize, 0u);
 }
 
 TEST_F(SymMemoryObtainTest, DestroyIsIdempotentWhileAnotherMemoryIsLinked) {
@@ -3030,6 +4774,39 @@ TEST_F(AllocAndPopulateSegmentWindowsTest, GinEnabled_PopulatesEachSegmentPerBac
   }
 }
 
+// Branch: GIN on, so window (b, s) gets backend b's ginDevWins slice of segment s, never ginHostWins.
+TEST_F(AllocAndPopulateSegmentWindowsTest, GinEnabled_CopiesEachBackendsDeviceWindows) {
+  comm->devrState.ginEnabled = true;
+  static_assert(NCCL_GIN_MAX_CONNECTIONS <= 16, "Connection tokens must fit within each backend's stride");
+  static_assert(NCCL_GIN_MAX_ACTIVE_BACKENDS <= 16, "Backend tokens must fit within each segment's stride");
+  auto devToken = [](int seg, int backend, int conn) {
+    return reinterpret_cast<ncclGinWindow_t>(uintptr_t{0x10000} + seg * 0x1000 + backend * 0x100 + conn * 0x10);
+  };
+  auto hostToken = [](int seg, int backend, int conn) {
+    return reinterpret_cast<void*>(uintptr_t{0x900000} + seg * 0x1000 + backend * 0x100 + conn * 0x10);
+  };
+  for (int s = 0; s < mem.numGinSegments; s++) {
+    for (int b = 0; b < NCCL_GIN_MAX_ACTIVE_BACKENDS; b++) {
+      for (int i = 0; i < NCCL_GIN_MAX_CONNECTIONS; i++) {
+        ginInfos[s].ginDevWins[b * NCCL_GIN_MAX_CONNECTIONS + i] = devToken(s, b, i);
+        // Host handles get distinct values so copying the wrong array shows up.
+        ginInfos[s].ginHostWins[b * NCCL_GIN_MAX_CONNECTIONS + i] = hostToken(s, b, i);
+      }
+    }
+  }
+
+  ASSERT_EQ(Alloc(), ncclSuccess);
+  ASSERT_NE(dev, nullptr);
+  for (int b = 0; b < NCCL_GIN_MAX_ACTIVE_BACKENDS; b++) {
+    for (int s = 0; s < mem.numGinSegments; s++) {
+      const ncclSegmentWindow& win = dev[b * mem.numGinSegments + s];
+      for (int i = 0; i < NCCL_GIN_MAX_CONNECTIONS; i++) {
+        EXPECT_EQ(win.ginWins[i], devToken(s, b, i)) << "backend " << b << " segment " << s << " conn " << i;
+      }
+    }
+  }
+}
+
 // Branch: the shadow-pool allocation fails, so no windows are reported back.
 TEST_F(AllocAndPopulateSegmentWindowsTest, AllocFails_ReturnsErrorWithoutOutputs) {
   comm->devrState.ginEnabled = true;
@@ -3057,16 +4834,26 @@ protected:
   std::unique_ptr<ncclComm> commStorage;
   ncclComm* comm = nullptr;
   ncclDevrMemory mem{};
+  std::vector<int> lsaDomainRankList;
 
   void SetUp() override {
     DevRuntimeMicroTest::SetUp();
     commStorage = std::make_unique<ncclComm>();  // value-initialised: POD members zeroed
     comm = commStorage.get();
     comm->rank = 7;
+    comm->nRanks = 8;
 
+    // The LSA domain is world ranks 4..7 (we are its slot 3); the consecutive LSA
+    // team is its last two (we are team rank 1), so the team starts at domain
+    // slot 2. Domain and team positions differ, so each use picks the right one.
     ncclDevrState* devr = &comm->devrState;
-    devr->lsaSelf = 1;
-    devr->lsaSize = 2;
+    lsaDomainRankList.assign({4, 5, 6, 7});
+    devr->lsaDomainSelf = 3;
+    devr->lsaDomainSize = 4;
+    devr->lsaDomainRankList = lsaDomainRankList.data();
+    devr->lsaTeamSelf = 1;
+    devr->lsaTeamSize = 2;
+    devr->lsaTeamRankList = lsaDomainRankList.data() + 2;
     devr->bigSize = size_t(1) << 33;  // 8GB, so stride4G is a non-trivial 2
     devr->lsaFlatBase = reinterpret_cast<void*>(0x40000000);
 
@@ -3121,10 +4908,11 @@ TEST_F(SymWindowCreateTest, PopulatesDeviceDescriptor) {
   EXPECT_EQ(win->size, 8192u);
   EXPECT_EQ(win->memory, &mem);
   // dev == host under the shadow-pool fake, so winDev is readable directly.
-  EXPECT_EQ(winDev->lsaFlatBase, static_cast<char*>(devr->lsaFlatBase) + win->bigOffset);
+  // The device lsaFlatBase is biased to the LSA team's first domain slot (2 here).
+  EXPECT_EQ(winDev->lsaFlatBase, static_cast<char*>(devr->lsaFlatBase) + 2 * devr->bigSize + win->bigOffset);
   EXPECT_EQ(winDev->mcOffset4K, win->bigOffset >> 12);
   EXPECT_EQ(winDev->stride4G, devr->bigSize >> 32);
-  EXPECT_EQ(winDev->lsaRank, devr->lsaSelf);
+  EXPECT_EQ(winDev->lsaRank, devr->lsaTeamSelf);
   EXPECT_EQ(winDev->worldRank, comm->rank);
   EXPECT_EQ(winDev->winHost, static_cast<void*>(win));
   EXPECT_EQ(winDev->ginOffset4K, 8192u >> 12);
@@ -3144,7 +4932,7 @@ TEST_F(SymWindowCreateTest, NullUserPtr_DerivesFromLsaMapping) {
 
   ncclDevrState* devr = &comm->devrState;
   EXPECT_EQ(win->userPtr,
-            static_cast<char*>(devr->lsaFlatBase) + devr->lsaSelf * devr->bigSize + mem.bigOffset);
+            static_cast<char*>(devr->lsaFlatBase) + devr->lsaDomainSelf * devr->bigSize + mem.bigOffset);
 }
 
 // Branch: a caller-supplied VA is kept as is.
@@ -3239,26 +5027,81 @@ TEST_F(SymWindowCreateTest, SegmentWindowsFail_ReturnsErrorWithoutPublishing) {
   EXPECT_EQ(comm->devrState.windowTable, nullptr);
 }
 
-// Branch: the descriptor allocation fails before any of it is filled in.
-TEST_F(SymWindowCreateTest, DescriptorAllocFails_ReturnsError) {
+// 2.32.6: the first window on a comm also builds the world-rank-indexed
+// lsaPeerDelta4G table (symLsaPeerDelta4GInitOnce): signed 4GiB offsets from
+// the window's team-biased lsaFlatBase for every LSA-domain peer, invalid for
+// the rest. It is built once and shared by every window's descriptor.
+TEST_F(SymWindowCreateTest, FirstWindow_BuildsPeerDelta4GTableOnce) {
+  ncclWindow_vidmem* first = nullptr;
+  ASSERT_EQ(Create(reinterpret_cast<void*>(0x100000), 4096, 0, &first), ncclSuccess);
+  ncclDevrState* devr = &comm->devrState;
+  ASSERT_NE(devr->lsaPeerDelta4GDev, nullptr);
+  EXPECT_EQ(first->lsaPeerDelta4G, devr->lsaPeerDelta4GDev);
+
+  // dev == host under the shadow-pool fake. stride4G is 2 and the team starts
+  // at domain slot 2, so domain slots 0..3 (world 4..7) sit at -4, -2, 0, 2.
+  const int* delta = devr->lsaPeerDelta4GDev;
+  for (int r = 0; r < 4; r++) EXPECT_EQ(delta[r], NCCL_LSA_PEER_DELTA4G_INVALID) << "world rank " << r;
+  EXPECT_EQ(delta[4], -4);
+  EXPECT_EQ(delta[5], -2);
+  EXPECT_EQ(delta[6], 0);
+  EXPECT_EQ(delta[7], 2);
+
+  int* table = devr->lsaPeerDelta4GDev;
+  ncclWindow_vidmem* second = nullptr;
+  ASSERT_EQ(Create(reinterpret_cast<void*>(0x200000), 4096, 0, &second), ncclSuccess);
+  EXPECT_EQ(devr->lsaPeerDelta4GDev, table);  // not rebuilt
+  EXPECT_EQ(second->lsaPeerDelta4G, table);
+}
+
+// Branch: the peer-delta table allocation (the function's first shadow-pool
+// allocation) fails, so no descriptor is built and nothing is published.
+TEST_F(SymWindowCreateTest, PeerDeltaTableAllocFails_ReturnsError) {
   ScopedHook alloc(g_devrShadowPoolAlloc,
                    [](ncclShadowPool*, size_t, void**, void**, hipStream_t) { return ncclSystemError; });
   ScopedHook poolFree(g_devrShadowPoolFree, [](ncclShadowPool*, void*, hipStream_t) { return ncclSuccess; });
 
   EXPECT_NE(Create(reinterpret_cast<void*>(0x100000), 4096), ncclSuccess);
+  EXPECT_EQ(alloc.calls, 1);
+  EXPECT_EQ(comm->devrState.lsaPeerDelta4GDev, nullptr);
   EXPECT_EQ(comm->devrState.winSortedCount, 0);
-  EXPECT_EQ(poolFree.calls, 0);  // no descriptor was handed out, so fail: has nothing to return
+  EXPECT_EQ(poolFree.calls, 0);  // returns before fail:, so nothing goes back to the pool
 }
 
-// Branch: the descriptor copy to the device fails. It is the first copy the
-// function makes, so the window table is never reached and the sorted list
-// never grows. fail: hands the descriptor back to the shadow pool.
+// Branch: the descriptor allocation fails before any of it is filled in. The
+// peer-delta table is allocated first, so fail the second allocation.
+TEST_F(SymWindowCreateTest, DescriptorAllocFails_ReturnsError) {
+  auto passThrough = g_devrShadowPoolAlloc;
+  int n = 0;
+  ScopedHook alloc(g_devrShadowPoolAlloc,
+                   [&](ncclShadowPool* pool, size_t size, void** dev, void** host, hipStream_t stream) {
+                     if (++n == 2) return ncclSystemError;
+                     return passThrough(pool, size, dev, host, stream);
+                   });
+  ScopedHook poolFree(g_devrShadowPoolFree, [](ncclShadowPool*, void*, hipStream_t) { return ncclSuccess; });
+
+  EXPECT_NE(Create(reinterpret_cast<void*>(0x100000), 4096), ncclSuccess);
+  EXPECT_EQ(n, 2);
+  EXPECT_EQ(comm->devrState.winSortedCount, 0);
+  // fail: runs with winDev still nullptr; the peer-delta table belongs to devrState, so nothing goes back to the pool.
+  EXPECT_EQ(poolFree.calls, 0);
+}
+
+// Branch: the descriptor copy to the device fails. It is the first copy after
+// the peer-delta table's, so the window table is never reached and the sorted
+// list never grows. fail: hands the descriptor back to the shadow pool.
 TEST_F(SymWindowCreateTest, DescriptorCopyFails_ReturnsErrorWithoutPublishing) {
+  int n = 0;
   void* winDev = nullptr;
-  ScopedHook copy(g_hipMemcpyAsync, [&](void* dst, const void*, size_t, hipMemcpyKind, hipStream_t) {
-    winDev = dst;
-    return hipErrorInvalidValue;
-  });
+  ScopedHook copy(g_hipMemcpyAsync,
+                  [&](void* dst, const void* src, size_t size, hipMemcpyKind, hipStream_t) {
+                    if (++n == 2) {
+                      winDev = dst;
+                      return hipErrorInvalidValue;
+                    }
+                    if (dst != nullptr && src != nullptr && dst != src) memcpy(dst, src, size);
+                    return hipSuccess;
+                  });
   // Records only: the fake's reset reclaims whatever the pool still holds.
   std::vector<void*> freed;
   ScopedHook poolFree(g_devrShadowPoolFree, [&](ncclShadowPool*, void* obj, hipStream_t) {
@@ -3267,7 +5110,7 @@ TEST_F(SymWindowCreateTest, DescriptorCopyFails_ReturnsErrorWithoutPublishing) {
   });
 
   EXPECT_NE(Create(reinterpret_cast<void*>(0x100000), 4096), ncclSuccess);
-  EXPECT_EQ(copy.calls, 1);  // failed on the descriptor, before the table copy
+  EXPECT_EQ(n, 2);  // the peer-delta table copy, then the failed descriptor copy
   EXPECT_EQ(comm->devrState.winSortedCount, 0);
   ASSERT_NE(winDev, nullptr);
   EXPECT_EQ(freed, std::vector<void*>({winDev}));
@@ -3275,15 +5118,15 @@ TEST_F(SymWindowCreateTest, DescriptorCopyFails_ReturnsErrorWithoutPublishing) {
 
 // Branch: the descriptor copy lands but publishing the entry into the window
 // table does not, so the window is still absent from the sorted list. Fails the
-// second copy rather than all of them, which is what separates this arm from
-// DescriptorCopyFails above.
+// third copy (after the peer-delta table and the descriptor), which is what
+// separates this arm from DescriptorCopyFails above.
 TEST_F(SymWindowCreateTest, TablePublishCopyFails_ReturnsErrorWithoutPublishing) {
   int n = 0;
   void* winDev = nullptr;
   ScopedHook copy(g_hipMemcpyAsync,
                   [&](void* dst, const void* src, size_t size, hipMemcpyKind, hipStream_t) {
-                    if (++n == 1) winDev = dst;
-                    if (n == 2) return hipErrorInvalidValue;
+                    if (++n == 2) winDev = dst;
+                    if (n == 3) return hipErrorInvalidValue;
                     // Mirrors the fake's default: the earlier copies must still
                     // land, or the table walk reads uninitialised entries.
                     if (dst != nullptr && src != nullptr && dst != src) memcpy(dst, src, size);
@@ -3296,7 +5139,7 @@ TEST_F(SymWindowCreateTest, TablePublishCopyFails_ReturnsErrorWithoutPublishing)
   });
 
   EXPECT_NE(Create(reinterpret_cast<void*>(0x100000), 4096), ncclSuccess);
-  EXPECT_EQ(n, 2);
+  EXPECT_EQ(n, 3);
   EXPECT_EQ(comm->devrState.winSortedCount, 0);
   ASSERT_NE(winDev, nullptr);
   EXPECT_EQ(freed, std::vector<void*>({winDev}));
@@ -3372,14 +5215,14 @@ protected:
     comm->bootstrap = reinterpret_cast<void*>(0x1);
 
     ncclDevrState* devr = &comm->devrState;
-    devr->lsaSelf = 0;
-    devr->lsaSize = 1;
+    devr->lsaDomainSelf = devr->lsaTeamSelf = 0;
+    devr->lsaDomainSize = devr->lsaTeamSize = 1;
     devr->nLsaTeams = 1;
     devr->bigSize = size_t(1) << 32;
     devr->granularity = 4096;
     devr->lsaFlatBase = reinterpret_cast<void*>(0x40000000);
     lsaRankList.assign({0});
-    devr->lsaRankList = lsaRankList.data();
+    devr->lsaDomainRankList = devr->lsaTeamRankList = lsaRankList.data();
 
     memHandles.assign(1, reinterpret_cast<hipMemGenericAllocationHandle_t>(0x55));
   }
@@ -3392,7 +5235,7 @@ protected:
     // those cases leak a window per run, which the sanitiser build reports.
     ReclaimDevrWindows(comm);
     devr->windowTable = nullptr;  // chain of shadow-pool buffers; the fake's reset owns them
-    devr->lsaRankList = nullptr;  // borrowed, not malloc'd
+    devr->lsaDomainRankList = devr->lsaTeamRankList = nullptr;  // borrowed, not malloc'd
     ResetDevRuntimeMicroFakes();
   }
 
@@ -3572,7 +5415,7 @@ protected:
     DevRuntimeMicroTest::SetUp();
     commStorage = std::make_unique<ncclComm>();  // value-initialised: POD members zeroed
     comm = commStorage.get();
-    comm->devrState.lsaSelf = 1;  // differs from 0 so "skip self" is observable
+    comm->devrState.lsaDomainSelf = comm->devrState.lsaTeamSelf = 1;  // differs from 0 so "skip self" is observable
 
     allocBase = {reinterpret_cast<void*>(0xA000), reinterpret_cast<void*>(0xB000),
                  reinterpret_cast<void*>(0xC000)};
@@ -3602,7 +5445,7 @@ TEST_F(WindowCloseIpcPeersTest, ClosesPeersButNotSelf) {
   windowCloseIpcPeers(comm, &win);
   ASSERT_EQ(closed.size(), 2u);
   EXPECT_EQ(closed[0], allocBase[0]);
-  EXPECT_EQ(closed[1], allocBase[2]);  // index 1 is lsaSelf
+  EXPECT_EQ(closed[1], allocBase[2]);  // index 1 is lsaTeamSelf
 }
 
 // Branch: a peer that never mapped has a null entry and is skipped.
@@ -3650,7 +5493,7 @@ TEST_F(WindowCloseIpcPeersTest, MixedCuMemAndLegacy_TakesMatchingRelease) {
   windowCloseIpcPeers(comm, &win);
   rcclShutdownFlag().store(false, std::memory_order_release);
 
-  // Index 1 is lsaSelf and skipped. Peer 0 is cuMem and peer 2 is legacy, so
+  // Index 1 is lsaTeamSelf and skipped. Peer 0 is cuMem and peer 2 is legacy, so
   // each arm takes its own release and neither takes the other's.
   ASSERT_EQ(ipcClosed.size(), 1u);
   EXPECT_EQ(ipcClosed[0], allocBase[2]);
@@ -3664,7 +5507,7 @@ TEST_F(WindowCloseIpcPeersTest, MixedCuMemAndLegacy_TakesMatchingRelease) {
 // windowRegisterNonSym registers a window that is not backed by the symmetric
 // VMM machinery. Three stages, the first two conditional:
 //
-//   1. intra-node IPC mapping   when lsaSize > 1
+//   1. intra-node IPC mapping   when lsaTeamSize > 1
 //   2. inter-node RMA MR        when hostRmaSupport and the team is not the comm
 //   3. the device-side handle, always
 //
@@ -3688,10 +5531,10 @@ protected:
     comm->bootstrap = reinterpret_cast<void*>(0x1);
 
     ncclDevrState* devr = &comm->devrState;
-    devr->lsaSelf = 0;
-    devr->lsaSize = 1;  // local: no IPC stage
+    devr->lsaDomainSelf = devr->lsaTeamSelf = 0;
+    devr->lsaDomainSize = devr->lsaTeamSize = 1;  // local: no IPC stage
     lsaRankList.assign({0});
-    devr->lsaRankList = lsaRankList.data();
+    devr->lsaDomainRankList = devr->lsaTeamRankList = lsaRankList.data();
 
     peers.assign(4, ncclPeerInfo{});
     comm->peerInfo = peers.data();
@@ -3700,7 +5543,7 @@ protected:
   void TearDown() override {
     ncclDevrState* devr = &comm->devrState;
     ReclaimDevrWindows(comm);
-    devr->lsaRankList = nullptr;  // borrowed, not malloc'd
+    devr->lsaDomainRankList = devr->lsaTeamRankList = nullptr;  // borrowed, not malloc'd
     ResetDevRuntimeMicroFakes();
   }
 
@@ -3734,7 +5577,7 @@ TEST_F(WindowRegisterNonSymTest, LocalOnly_RegistersWithoutIpcOrRma) {
 // back to the host window.
 TEST_F(WindowRegisterNonSymTest, PopulatesDeviceHeader) {
   comm->rank = 5;
-  comm->devrState.lsaSelf = 0;
+  comm->devrState.lsaDomainSelf = comm->devrState.lsaTeamSelf = 0;
 
   ncclWindow_t out = nullptr;
   ASSERT_EQ(Register(&out), ncclSuccess);
@@ -3809,10 +5652,10 @@ protected:
     DevRuntimeMicroTest::SetUp();
     WindowRegisterNonSymTest::SetUp();
     comm->nRanks = 4;
-    comm->devrState.lsaSize = 3;
-    comm->devrState.lsaSelf = 0;
+    comm->devrState.lsaDomainSize = comm->devrState.lsaTeamSize = 3;
+    comm->devrState.lsaDomainSelf = comm->devrState.lsaTeamSelf = 0;
     lsaRankList.assign({0, 1, 2});
-    comm->devrState.lsaRankList = lsaRankList.data();
+    comm->devrState.lsaDomainRankList = comm->devrState.lsaTeamRankList = lsaRankList.data();
     // Distinct host/pid hashes per rank, so no peer looks like our own process.
     for (int r = 0; r < 4; r++) {
       peers[r].hostHash = 100 + r;
@@ -4062,7 +5905,7 @@ TEST_F(WindowRegisterNonSymIpcTest, BarrierFails_RevertsSortedInsert) {
 // Stage 2: a team smaller than the communicator means remote ranks exist, so
 // the inter-node MR is registered.
 TEST_F(WindowRegisterNonSymIpcTest, HostRmaWithRemoteRanks_RegistersMr) {
-  comm->hostRmaSupport = true;  // lsaSize 3 < nRanks 4
+  comm->hostRmaSupport = true;  // lsaTeamSize 3 < nRanks 4
   ScopedHook gather(g_devrBootstrapIntraNodeAllGather, GatherPeers());
   ScopedHook open(g_hipIpcOpenMemHandle, [](void** ptr, hipIpcMemHandle_t, unsigned int) {
     *ptr = reinterpret_cast<void*>(0x900000);
@@ -4081,7 +5924,7 @@ TEST_F(WindowRegisterNonSymIpcTest, HostRmaWithRemoteRanks_RegistersMr) {
 // reach and the MR is skipped even with host RMA available.
 TEST_F(WindowRegisterNonSymIpcTest, HostRmaButTeamSpansComm_SkipsMr) {
   comm->hostRmaSupport = true;
-  comm->nRanks = 3;  // equal to lsaSize
+  comm->nRanks = 3;  // equal to lsaTeamSize
   ScopedHook gather(g_devrBootstrapIntraNodeAllGather, GatherPeers());
   ScopedHook open(g_hipIpcOpenMemHandle, [](void** ptr, hipIpcMemHandle_t, unsigned int) {
     *ptr = reinterpret_cast<void*>(0x900000);
@@ -4098,7 +5941,7 @@ TEST_F(WindowRegisterNonSymIpcTest, HostRmaButTeamSpansComm_SkipsMr) {
 // MR happens even with host RMA and remote ranks -- the same outcome the
 // symmetric path gets from ncclRmaProxyEnabled.
 TEST_F(WindowRegisterNonSymIpcTest, HostRmaButRmaDisabled_SkipsConnectAndMr) {
-  comm->hostRmaSupport = true;  // lsaSize 3 < nRanks 4
+  comm->hostRmaSupport = true;  // lsaTeamSize 3 < nRanks 4
   ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deftVal) -> int64_t {
     return std::string(env) == "RMA_DISABLE" ? 1 : deftVal;
   });
@@ -4595,10 +6438,10 @@ protected:
     comm->symmetricSupport = 0;  // dispatch to the non-symmetric helper
 
     ncclDevrState* devr = &comm->devrState;
-    devr->lsaSelf = 0;
-    devr->lsaSize = 1;
+    devr->lsaDomainSelf = devr->lsaTeamSelf = 0;
+    devr->lsaDomainSize = devr->lsaTeamSize = 1;
     lsaRankList.assign({0});
-    devr->lsaRankList = lsaRankList.data();
+    devr->lsaDomainRankList = devr->lsaTeamRankList = lsaRankList.data();
 
     peers.assign(1, ncclPeerInfo{});
     comm->peerInfo = peers.data();
@@ -4607,7 +6450,7 @@ protected:
   void TearDown() override {
     ncclDevrState* devr = &comm->devrState;
     ReclaimDevrWindows(comm);
-    devr->lsaRankList = nullptr;  // borrowed, not malloc'd
+    devr->lsaDomainRankList = devr->lsaTeamRankList = nullptr;  // borrowed, not malloc'd
     ResetDevRuntimeMicroFakes();
   }
 };
@@ -4623,7 +6466,7 @@ TEST_F(DevrWindowRegisterInGroupTest, NoSymmetricSupport_RoutesToNonSymHelper) {
   EXPECT_EQ(comm->devrState.winSorted[0].win->memory, nullptr);
 }
 
-// Default cuMemSupport is 0. The retain probe faults on ROCm 7.0.2.2, so
+// Default cuMemSupport is 0. The retain probe faults on ROCm 7.0.2.x, so
 // that guard has to keep g_hipMemRetainAllocationHandle from running. The
 // address-range hook only exists so a missing guard fails this assertion
 // instead of spinning on the zero-size default. Local cuMem stays on: a peer
@@ -4694,10 +6537,10 @@ TEST_F(DevrWindowRegisterInGroupTest, NonSymHelperFails_ReleasesLocalRegistratio
 TEST_F(DevrWindowRegisterInGroupTest, HostVmmLsaTeam_AllgathersThenRejects) {
   comm->nRanks = 2;
   comm->localRanks = 2;
-  comm->devrState.lsaSize = 2;
-  comm->devrState.lsaSelf = 0;
+  comm->devrState.lsaDomainSize = comm->devrState.lsaTeamSize = 2;
+  comm->devrState.lsaDomainSelf = comm->devrState.lsaTeamSelf = 0;
   lsaRankList.assign({0, 1});
-  comm->devrState.lsaRankList = lsaRankList.data();
+  comm->devrState.lsaDomainRankList = comm->devrState.lsaTeamRankList = lsaRankList.data();
   peers.assign(2, ncclPeerInfo{});
   comm->peerInfo = peers.data();
 
@@ -4725,10 +6568,10 @@ TEST_F(DevrWindowRegisterInGroupTest, HostVmmLsaTeam_AllgathersThenRejects) {
 TEST_F(DevrWindowRegisterInGroupTest, DevicePeerHostVmm_AllgathersThenRejects) {
   comm->nRanks = 2;
   comm->localRanks = 2;
-  comm->devrState.lsaSize = 2;
-  comm->devrState.lsaSelf = 0;
+  comm->devrState.lsaDomainSize = comm->devrState.lsaTeamSize = 2;
+  comm->devrState.lsaDomainSelf = comm->devrState.lsaTeamSelf = 0;
   lsaRankList.assign({0, 1});
-  comm->devrState.lsaRankList = lsaRankList.data();
+  comm->devrState.lsaDomainRankList = comm->devrState.lsaTeamRankList = lsaRankList.data();
   peers.assign(2, ncclPeerInfo{});
   comm->peerInfo = peers.data();
 
@@ -4764,10 +6607,10 @@ TEST_F(DevrWindowRegisterInGroupTest, DevicePeerHostVmm_AllgathersThenRejects) {
 TEST_F(DevrWindowRegisterInGroupTest, ProbeFailure_AllgathersBeforeReturning) {
   comm->nRanks = 2;
   comm->localRanks = 2;
-  comm->devrState.lsaSize = 2;
-  comm->devrState.lsaSelf = 0;
+  comm->devrState.lsaDomainSize = comm->devrState.lsaTeamSize = 2;
+  comm->devrState.lsaDomainSelf = comm->devrState.lsaTeamSelf = 0;
   lsaRankList.assign({0, 1});
-  comm->devrState.lsaRankList = lsaRankList.data();
+  comm->devrState.lsaDomainRankList = comm->devrState.lsaTeamRankList = lsaRankList.data();
   peers.assign(2, ncclPeerInfo{});
   comm->peerInfo = peers.data();
 
@@ -4786,13 +6629,13 @@ TEST_F(DevrWindowRegisterInGroupTest, ProbeFailure_AllgathersBeforeReturning) {
   EXPECT_EQ(out, nullptr);
 }
 
-#if NCCL_VER_GE(HIP_VERSION, ROCM_VER_7_12_60540)
+#if NCCL_CUMEM_VERSION_SUPPORTED(HIP_VERSION)
 // An address range can report base 0; the IPC-capability query must then use userPtr, not address 0.
 TEST_F(DevrWindowRegisterInGroupTest, ProbeZeroBase_QueriesUserPtr) {
-  comm->devrState.lsaSize = 2;
-  comm->devrState.lsaSelf = 0;
+  comm->devrState.lsaDomainSize = comm->devrState.lsaTeamSize = 2;
+  comm->devrState.lsaDomainSelf = comm->devrState.lsaTeamSelf = 0;
   lsaRankList.assign({0, 1});
-  comm->devrState.lsaRankList = lsaRankList.data();
+  comm->devrState.lsaDomainRankList = comm->devrState.lsaTeamRankList = lsaRankList.data();
   comm->cuMemSupport = 1;
 
   ScopedHook range(g_hipMemGetAddressRange, [](hipDeviceptr_t* pbase, size_t* psize, hipDeviceptr_t) {
@@ -4820,16 +6663,16 @@ TEST_F(DevrWindowRegisterInGroupTest, ProbeZeroBase_QueriesUserPtr) {
 }
 #endif
 
-#if NCCL_VER_GE(HIP_VERSION, ROCM_VER_7_12_60540) && NCCL_CUMEM_HOST_GATE
+#if NCCL_CUMEM_VERSION_SUPPORTED(HIP_VERSION) && NCCL_CUMEM_HOST_GATE
 // The retain walk, not the first page, decides a mixed window. A device page
 // followed by a host page must still reject before cudaIpcGetMemHandle.
 TEST_F(DevrWindowRegisterInGroupTest, DeviceFirstPageHostTail_AllgathersThenRejects) {
   comm->nRanks = 2;
   comm->localRanks = 2;
-  comm->devrState.lsaSize = 2;
-  comm->devrState.lsaSelf = 0;
+  comm->devrState.lsaDomainSize = comm->devrState.lsaTeamSize = 2;
+  comm->devrState.lsaDomainSelf = comm->devrState.lsaTeamSelf = 0;
   lsaRankList.assign({0, 1});
-  comm->devrState.lsaRankList = lsaRankList.data();
+  comm->devrState.lsaDomainRankList = comm->devrState.lsaTeamRankList = lsaRankList.data();
   peers.assign(2, ncclPeerInfo{});
   comm->peerInfo = peers.data();
 
@@ -4871,16 +6714,16 @@ TEST_F(DevrWindowRegisterInGroupTest, DeviceFirstPageHostTail_AllgathersThenReje
   EXPECT_EQ(gather.calls, 1);
   EXPECT_EQ(out, nullptr);
 }
-#elif !NCCL_VER_GE(HIP_VERSION, ROCM_VER_7_12_60540)
-// 7.0.2.x cannot retain. The same mixed window is classified by MEMORY_TYPE
+#elif !NCCL_CUMEM_VERSION_SUPPORTED(HIP_VERSION)
+// HIP without cuMem support cannot retain. The same mixed window is classified by MEMORY_TYPE
 // on each mapping, not by the first page alone.
 TEST_F(DevrWindowRegisterInGroupTest, DeviceFirstPageHostTail_AllgathersThenRejects) {
   comm->nRanks = 2;
   comm->localRanks = 2;
-  comm->devrState.lsaSize = 2;
-  comm->devrState.lsaSelf = 0;
+  comm->devrState.lsaDomainSize = comm->devrState.lsaTeamSize = 2;
+  comm->devrState.lsaDomainSelf = comm->devrState.lsaTeamSelf = 0;
   lsaRankList.assign({0, 1});
-  comm->devrState.lsaRankList = lsaRankList.data();
+  comm->devrState.lsaDomainRankList = comm->devrState.lsaTeamRankList = lsaRankList.data();
   peers.assign(2, ncclPeerInfo{});
   comm->peerInfo = peers.data();
 
@@ -5120,6 +6963,36 @@ TEST_F(DevrWindowRegisterInGroupSymTest, MisalignedWindow_ReturnsInvalidArgument
   EXPECT_EQ(dereg.calls, 1);
   EXPECT_EQ(release.calls, retain.calls) << "every retained handle is released exactly once";
   EXPECT_EQ(comm->devrState.winSortedCount, 0);
+}
+
+// Branch: COUNTED without comm counted-CFT support is rejected before ncclCommRegister.
+TEST_F(DevrWindowRegisterInGroupSymTest, CountedWindowWithoutCommSupport_ReturnsInvalidArgumentBeforeRegistering) {
+  ScopedHook range(g_hipMemGetAddressRange, AddressRangeOf(4096));
+  ScopedHook reg(g_devrNcclCommRegister, [](const ncclComm_t, void*, size_t, void**) { return ncclSuccess; });
+  ScopedHook dereg(g_devrNcclCommDeregister, [](const ncclComm_t, void*) { return ncclSuccess; });
+  comm->gpuCftCountedSupport = 0;
+
+  ncclWindow_t out = nullptr;
+  EXPECT_EQ(ncclDevrWindowRegisterInGroup(comm, kUserPtr, 4096, NCCL_WIN_CFT_COUNTED, &out), ncclInvalidArgument);
+  EXPECT_EQ(out, nullptr);
+  EXPECT_EQ(range.calls, 0) << "rejected before the allocation is even resolved";
+  EXPECT_EQ(reg.calls, 0) << "rejected before ncclCommRegister";
+  EXPECT_EQ(dereg.calls, 0) << "nothing was registered, so nothing is deregistered";
+  EXPECT_EQ(comm->devrState.memHead, nullptr);
+  EXPECT_EQ(comm->devrState.winSortedCount, 0);
+}
+
+// Counterpart: with counted support the same flag gets past the guard and the
+// window is created carrying the flag. gpuCftSupport stays 0, so no LE is built.
+TEST_F(DevrWindowRegisterInGroupSymTest, CountedWindowWithCommSupport_RegistersAndRecordsFlag) {
+  ScopedHook range(g_hipMemGetAddressRange, AddressRangeOf(4096));
+  comm->gpuCftCountedSupport = 1;
+
+  ncclWindow_t out = nullptr;
+  ASSERT_EQ(ncclDevrWindowRegisterInGroup(comm, kUserPtr, 4096, NCCL_WIN_CFT_COUNTED, &out), ncclSuccess);
+  EXPECT_NE(out, nullptr);
+  ASSERT_EQ(comm->devrState.winSortedCount, 1);
+  EXPECT_EQ(comm->devrState.winSorted[0].win->winFlags, NCCL_WIN_CFT_COUNTED);
 }
 
 // CPU-backed segments need the elastic-buffer param. Compiled only inside
@@ -5458,8 +7331,8 @@ protected:
     DevRuntimeMicroTest::SetUp();
     commStorage = std::make_unique<ncclComm>();  // value-initialised: POD members zeroed
     devr = &commStorage->devrState;
-    devr->lsaSelf = 1;
-    devr->lsaSize = 2;
+    devr->lsaDomainSelf = devr->lsaTeamSelf = 1;
+    devr->lsaDomainSize = devr->lsaTeamSize = 2;
     devr->bigSize = 0x10000;
     devr->lsaFlatBase = reinterpret_cast<void*>(0x400000);
 
@@ -5484,7 +7357,7 @@ TEST_F(DevrGetLsaSelfAddrTest, AddressInFlatRange_PassesThrough) {
 TEST_F(DevrGetLsaSelfAddrTest, AddressInRegisteredMemory_TranslatesToOwnSlot) {
   void* out = nullptr;
   ASSERT_EQ(ncclDevrGetLsaSelfAddr(devr, reinterpret_cast<void*>(0x900040), &out), ncclSuccess);
-  EXPECT_EQ(out, static_cast<char*>(devr->lsaFlatBase) + devr->lsaSelf * devr->bigSize + mem.bigOffset + 0x40);
+  EXPECT_EQ(out, static_cast<char*>(devr->lsaFlatBase) + devr->lsaDomainSelf * devr->bigSize + mem.bigOffset + 0x40);
 }
 
 // Branch: an address in neither the flat range nor any memory is "not found",
@@ -5506,7 +7379,7 @@ TEST_F(DevrGetLsaSelfAddrTest, AddressJustPastMemory_ReturnsNull) {
 
 // ---------------------------------------------------------------------------
 // ncclDevrWorldToLsaRank maps a world rank to its index within the LSA team.
-// Without symmetric support the team is the explicit lsaRankList.
+// Without symmetric support the team is the explicit lsaTeamRankList.
 
 class DevrWorldToLsaRankTest : public DevRuntimeMicroTest {
 protected:
@@ -5520,10 +7393,10 @@ protected:
     comm = commStorage.get();
     comm->symmetricSupport = 0;
     lsaRankList.assign({4, 5, 6});
-    comm->devrState.lsaSize = 3;
-    comm->devrState.lsaRankList = lsaRankList.data();
+    comm->devrState.lsaTeamSize = 3;
+    comm->devrState.lsaTeamRankList = lsaRankList.data();
   }
-  void TearDown() override { comm->devrState.lsaRankList = nullptr; }  // borrowed
+  void TearDown() override { comm->devrState.lsaTeamRankList = nullptr; }  // borrowed
 };
 
 // A member's index is its position in the list, not its world rank.
@@ -5546,7 +7419,7 @@ TEST_F(DevrWorldToLsaRankTest, NonMemberRank_ReturnsError) {
   EXPECT_NE(ncclDevrWorldToLsaRank(comm, 9, &lsaRank), ncclSuccess);
 }
 
-// With symmetric support the lsaRankList search is skipped entirely and the
+// With symmetric support the lsaTeamRankList search is skipped entirely and the
 // answer comes from the team descriptors instead. The two arms are separate
 // implementations of the same question, so both need driving.
 class DevrWorldToLsaRankSymTest : public DevrWorldToLsaRankTest {
@@ -5682,8 +7555,8 @@ protected:
     comm->symmetricSupport = 1;
 
     ncclDevrState* devr = &comm->devrState;
-    devr->lsaSelf = 1;
-    devr->lsaSize = 3;
+    devr->lsaDomainSelf = devr->lsaTeamSelf = 1;
+    devr->lsaDomainSize = devr->lsaTeamSize = 3;
     devr->bigSize = 0x10000;
     devr->lsaFlatBase = reinterpret_cast<void*>(0x400000);
 
@@ -5703,6 +7576,23 @@ TEST_F(DevrGetLsaRankPtrTest, SymmetricWindow_UsesFlatVaArithmetic) {
                                          win.bigOffset + 0x40));
 }
 
+// 2.32.6: lsaFlatBase has one slot per LSA-domain rank, and the LSA team is a
+// consecutive subrange of the domain starting at lsaDomainSelf - lsaTeamSelf.
+// A team rank therefore resolves to that base slot plus its team index.
+TEST_F(DevrGetLsaRankPtrTest, SymmetricWindow_TeamWithinLargerDomain_OffsetsByTeamBaseSlot) {
+  ncclDevrState* devr = &comm->devrState;
+  devr->lsaDomainSelf = 3;
+  devr->lsaDomainSize = 4;
+  devr->lsaTeamSelf = 1;
+  devr->lsaTeamSize = 2;  // team = domain slots 2..3
+  void* out = nullptr;
+  ASSERT_EQ(ncclDevrGetLsaRankPtr(comm, &win, /*offset=*/0x40, /*lsaRank=*/0, &out), ncclSuccess);
+  EXPECT_EQ(out, reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(devr->lsaFlatBase) + 2 * devr->bigSize +
+                                         win.bigOffset + 0x40));
+  // The bound is the team size, not the domain size.
+  EXPECT_EQ(ncclDevrGetLsaRankPtr(comm, &win, 0, /*lsaRank=*/2, &out), ncclInvalidArgument);
+}
+
 // Boundary: an offset at the window's size is past its end.
 TEST_F(DevrGetLsaRankPtrTest, OffsetAtWindowSize_ReturnsInvalidArgument) {
   void* out = nullptr;
@@ -5712,7 +7602,7 @@ TEST_F(DevrGetLsaRankPtrTest, OffsetAtWindowSize_ReturnsInvalidArgument) {
 // Boundary: a rank outside the team.
 TEST_F(DevrGetLsaRankPtrTest, RankPastTeam_ReturnsInvalidArgument) {
   void* out = nullptr;
-  EXPECT_EQ(ncclDevrGetLsaRankPtr(comm, &win, 0, comm->devrState.lsaSize, &out), ncclInvalidArgument);
+  EXPECT_EQ(ncclDevrGetLsaRankPtr(comm, &win, 0, comm->devrState.lsaTeamSize, &out), ncclInvalidArgument);
 }
 
 // Boundary: a negative rank; a missing check would resolve below the flat base, outside every rank's slot.
@@ -5727,7 +7617,7 @@ TEST_F(DevrGetLsaRankPtrTest, NegativeRank_ReturnsInvalidArgument) {
 TEST_F(DevrGetLsaRankPtrTest, NonSymmetricSelfTarget_UsesLocalBase) {
   comm->symmetricSupport = 0;
   void* out = nullptr;
-  ASSERT_EQ(ncclDevrGetLsaRankPtr(comm, &win, 0x40, comm->devrState.lsaSelf, &out), ncclSuccess);
+  ASSERT_EQ(ncclDevrGetLsaRankPtr(comm, &win, 0x40, comm->devrState.lsaTeamSelf, &out), ncclSuccess);
   EXPECT_EQ(out, static_cast<char*>(win.userPtr) + 0x40);
 }
 
@@ -5748,8 +7638,8 @@ TEST_F(DevrGetLsaRankPtrTest, IpcWindow_UsesPeerTable) {
 // is an internal error rather than a null dereference downstream.
 TEST_F(DevrGetLsaRankPtrTest, IpcWindowUnmappedPeer_ReturnsInternalError) {
   comm->symmetricSupport = 0;
-  comm->devrState.lsaSelf = 0;  // the unmapped rank must not be us, or the
-                                // self-target branch answers first
+  // The unmapped rank must not be us, or the self-target branch answers first.
+  comm->devrState.lsaDomainSelf = comm->devrState.lsaTeamSelf = 0;
   peerPtrs = {reinterpret_cast<void*>(0xA000), nullptr, reinterpret_cast<void*>(0xC000)};
   win.ipcPeerPtrs = peerPtrs.data();
   win.ipcPeerCount = 3;
@@ -5803,8 +7693,8 @@ protected:
     comm->symmetricSupport = 1;
 
     ncclDevrState* devr = &comm->devrState;
-    devr->lsaSelf = 0;
-    devr->lsaSize = 2;
+    devr->lsaDomainSelf = devr->lsaTeamSelf = 0;
+    devr->lsaDomainSize = devr->lsaTeamSize = 2;
     devr->bigSize = 0x10000;
     devr->lsaFlatBase = reinterpret_cast<void*>(0x400000);
 
@@ -5841,12 +7731,12 @@ TEST_F(DevicePointerAccessorTest, LsaPointer_ResolvesWithinFlatSpace) {
                                          win.bigOffset + 0x40));
 }
 
-// Boundary: a rank at lsaSize is outside the team. This check is the accessor's
-// own, ahead of the one inside ncclDevrGetLsaRankPtr, so it can name lsaSize in
+// Boundary: a rank at lsaTeamSize is outside the team. This check is the accessor's
+// own, ahead of the one inside ncclDevrGetLsaRankPtr, so it can name lsaTeamSize in
 // the diagnostic.
 TEST_F(DevicePointerAccessorTest, LsaPointerRankPastTeam_ReturnsInvalidArgument) {
   void* out = nullptr;
-  EXPECT_EQ(ncclGetLsaDevicePointer(Handle(), 0, comm->devrState.lsaSize, &out), ncclInvalidArgument);
+  EXPECT_EQ(ncclGetLsaDevicePointer(Handle(), 0, comm->devrState.lsaTeamSize, &out), ncclInvalidArgument);
 }
 
 // Boundary: the peer accessor validates against the communicator, not the team,
@@ -5884,6 +7774,53 @@ TEST_F(DevicePointerAccessorTest, MultimemWithNvls_OffsetsFromMulticastBase) {
   void* out = nullptr;
   ASSERT_EQ(ncclGetMultimemDevicePointer(Handle(), 0x40, mm, &out), ncclSuccess);
   EXPECT_EQ(out, reinterpret_cast<void*>(0x700000 + win.bigOffset + 0x40));
+}
+
+// Branch: a GIN-only window has no LSA mapping, so the LSA accessor refuses it,
+// for our own rank too.
+TEST_F(DevicePointerAccessorTest, LsaPointerGinOnlyWindow_ReturnsInvalidUsage) {
+  win.winFlags = NCCL_WIN_GIN_ONLY;
+  for (int lsaRank : {0, 1}) {
+    void* out = reinterpret_cast<void*>(0xdead);  // sentinel: the refusal must not write it
+    EXPECT_EQ(ncclGetLsaDevicePointer(Handle(), 0x40, lsaRank, &out), ncclInvalidUsage) << "lsaRank=" << lsaRank;
+    EXPECT_EQ(out, reinterpret_cast<void*>(0xdead));
+  }
+}
+
+// Branch: with the flat-VA peer-delta table, the peer accessor checks the window's
+// own LSA registration before reading the table. A GIN-only window is refused
+// without a lookup; an ordinary one reads the table (here: peer not LSA-reachable).
+TEST_F(DevicePointerAccessorTest, PeerPointerGinOnlyWindow_ReturnsInvalidUsage) {
+  int deltaTableDev = 0;
+  int deltas[4] = {NCCL_LSA_PEER_DELTA4G_INVALID, NCCL_LSA_PEER_DELTA4G_INVALID, NCCL_LSA_PEER_DELTA4G_INVALID,
+                   NCCL_LSA_PEER_DELTA4G_INVALID};
+  comm->devrState.lsaPeerDelta4GDev = &deltaTableDev;
+  ScopedHook toHost(g_devrShadowPoolToHost, [&](ncclShadowPool*, void* dev, void** host) {
+    EXPECT_EQ(dev, &deltaTableDev);
+    *host = deltas;
+    return ncclSuccess;
+  });
+  for (const bool ginOnly : {true, false}) {
+    SCOPED_TRACE(ginOnly ? "GIN-only window" : "ordinary window");
+    win.winFlags = ginOnly ? NCCL_WIN_GIN_ONLY : NCCL_WIN_DEFAULT;
+    void* out = reinterpret_cast<void*>(0xdead);
+    EXPECT_EQ(ncclGetPeerDevicePointer(Handle(), 0x40, /*peer=*/1, &out), ginOnly ? ncclInvalidUsage : ncclSuccess);
+    EXPECT_EQ(out, ginOnly ? reinterpret_cast<void*>(0xdead) : nullptr);
+  }
+  EXPECT_EQ(toHost.calls, 1);
+  comm->devrState.lsaPeerDelta4GDev = nullptr;
+}
+
+// Branch: a GIN-only window has no LSA mapping, so the multimem accessor refuses it.
+// NVLS is on so the refusal must come from the window flags, which are checked first.
+TEST_F(DevicePointerAccessorTest, MultimemGinOnlyWindow_ReturnsInvalidUsage) {
+  comm->nvlsSupport = 1;
+  win.winFlags = NCCL_WIN_GIN_ONLY;
+  ncclMultimemHandle mm{};
+  mm.mcBasePtr = reinterpret_cast<void*>(0x700000);
+  void* out = reinterpret_cast<void*>(0xdead);  // sentinel: the refusal must not write it
+  EXPECT_EQ(ncclGetMultimemDevicePointer(Handle(), 0x40, mm, &out), ncclInvalidUsage);
+  EXPECT_EQ(out, reinterpret_cast<void*>(0xdead));
 }
 
 
@@ -5953,8 +7890,8 @@ protected:
     DevRuntimeMicroTest::SetUp();
     commStorage = std::make_unique<ncclComm>();  // value-initialised: POD members zeroed
     devr = &commStorage->devrState;
-    devr->lsaSelf = 1;
-    devr->lsaSize = 2;
+    devr->lsaDomainSelf = devr->lsaTeamSelf = 1;
+    devr->lsaDomainSize = devr->lsaTeamSize = 2;
     devr->bigSize = size_t(2) << 32;  // stride4G of 2
     devr->lsaFlatBase = reinterpret_cast<void*>(0x400000);
     mem.primaryAddr = reinterpret_cast<void*>(0x900000);
@@ -5974,7 +7911,8 @@ TEST_F(DevrGetGinAnvilMemLayoutTest, UserAddress_ReportsLayout) {
 
 // Branch: the same memory addressed through our own slot of the flat space.
 TEST_F(DevrGetGinAnvilMemLayoutTest, FlatAddress_ReportsSameLayout) {
-  uintptr_t local = reinterpret_cast<uintptr_t>(devr->lsaFlatBase) + devr->lsaSelf * devr->bigSize + mem.bigOffset;
+  uintptr_t local =
+    reinterpret_cast<uintptr_t>(devr->lsaFlatBase) + devr->lsaDomainSelf * devr->bigSize + mem.bigOffset;
   ASSERT_EQ(ncclDevrGetGinAnvilMemLayout(devr, reinterpret_cast<void*>(local + 8), &base, &stride), ncclSuccess);
   EXPECT_EQ(base, reinterpret_cast<uintptr_t>(devr->lsaFlatBase) + mem.bigOffset);
 }
@@ -6044,7 +7982,7 @@ protected:
     while (!ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue)) {
       free(ncclIntruQueueDequeue(&comm->rmaCeInitTaskQueue));
     }
-    free(comm->devrState.lsaRankList);
+    free(comm->devrState.lsaDomainRankList);
     ResetDevRuntimeMicroFakes();
   }
 };
@@ -6141,6 +8079,25 @@ TEST_F(CommWindowRegisterImplTest, HostRmaOnly_QueuesTask) {
 TEST_F(CommWindowRegisterImplTest, FirstWindow_QueuesRmaCeInit) {
   ASSERT_EQ(ncclCommWindowRegister_impl(comm, kUserPtr, 8192, &out, 0), ncclSuccess);
   EXPECT_FALSE(ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue));
+}
+
+// Branch: a GIN-only window is not registered for RMA, so its registration is
+// queued but the RMA CE init is not.
+TEST_F(CommWindowRegisterImplTest, GinOnlyWindow_SkipsRmaCeInit) {
+  ASSERT_EQ(ncclCommWindowRegister_impl(comm, kUserPtr, 8192, &out, NCCL_WIN_GIN_ONLY), ncclSuccess);
+  EXPECT_FALSE(ncclIntruQueueEmpty(&comm->devrState.regTaskQueue));
+  EXPECT_TRUE(ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue));
+}
+
+// Branch: a symmetric collective window needs every capability, so asking for it
+// together with GIN_ONLY is refused before anything is queued.
+TEST_F(CommWindowRegisterImplTest, CollSymmetricWithGinOnly_ReturnsInvalidArgument) {
+  out = reinterpret_cast<ncclWindow_vidmem*>(0xdead);  // sentinel: cleared on entry, before the refusal
+  EXPECT_EQ(ncclCommWindowRegister_impl(comm, kUserPtr, 8192, &out, NCCL_WIN_COLL_SYMMETRIC | NCCL_WIN_GIN_ONLY),
+            ncclInvalidArgument);
+  EXPECT_EQ(out, nullptr);
+  EXPECT_TRUE(ncclIntruQueueEmpty(&comm->devrState.regTaskQueue));
+  EXPECT_TRUE(ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue));
 }
 
 // Branch: already initialised, so no second init is queued.
@@ -6391,11 +8348,8 @@ TEST_F(DeepCopyDevCommRequirementsTest, FreeNull_IsSafe) {
 // caller compiled against, refusing a caller newer than the library.
 //
 // The compat table is three globals owned by the devcomm shim sources, which
-// this binary now compiles for real (devcomm-test.cc). Each test needs its own
-// version window, so the fixture zeroes them -- but it has to hand the real
-// tables back afterwards, because devcomm-test.cc's CompatTables_* cases assert
-// on the callbacks static initialisation put there. They were throwaway stubs
-// when this suite had a binary to itself; they are production state now.
+// this binary compiles for real. Each test needs its own version window, so the
+// fixture zeroes them and hands the real tables back afterwards.
 
 class NcclVersionCompatTest : public DevRuntimeMicroTest {
 protected:
@@ -6404,22 +8358,29 @@ protected:
     saved22902_ = ncclDevCommCompat_v22902;
     saved22907_ = ncclDevCommCompat_v22907;
     saved23000_ = ncclDevCommCompat_v23000;
+    saved23100_ = ncclDevCommCompat_v23100;
+    saved23204_ = ncclDevCommCompat_v23204;
     Reset();
   }
   void TearDown() override {
     ncclDevCommCompat_v22902 = saved22902_;
     ncclDevCommCompat_v22907 = saved22907_;
     ncclDevCommCompat_v23000 = saved23000_;
+    ncclDevCommCompat_v23100 = saved23100_;
+    ncclDevCommCompat_v23204 = saved23204_;
     DevRuntimeMicroTest::TearDown();
   }
   static void Reset() {
     ncclDevCommCompat_v22902 = ncclDevCommCompat{};
     ncclDevCommCompat_v22907 = ncclDevCommCompat{};
     ncclDevCommCompat_v23000 = ncclDevCommCompat{};
+    ncclDevCommCompat_v23100 = ncclDevCommCompat{};
+    // Real since 2.32.6 (devcomm-test.cc compiles devcomm_v23204.cc); its window reaches NCCL_VERSION_CODE.
+    ncclDevCommCompat_v23204 = ncclDevCommCompat{};
   }
 
 private:
-  ncclDevCommCompat saved22902_{}, saved22907_{}, saved23000_{};
+  ncclDevCommCompat saved22902_{}, saved22907_{}, saved23000_{}, saved23100_{}, saved23204_{};
 };
 
 // A version inside a record's window selects it.
@@ -6507,7 +8468,7 @@ protected:
     comm->localRanks = 1;
     comm->symmetricSupport = 1;
     comm->bootstrap = reinterpret_cast<void*>(0x1);
-    // computeLsaSize walks rankToNode[0..nRanks-1], so it must be that long.
+    // computeLsaTeamSize walks rankToNode[0..nRanks-1], so it must be that long.
     rankToNode.assign(comm->nRanks, 0);
     comm->rankToNode = rankToNode.data();
     localRankToRank.assign({0});
@@ -6520,7 +8481,7 @@ protected:
   }
 
   void TearDown() override {
-    free(comm->devrState.lsaRankList);
+    free(comm->devrState.lsaDomainRankList);
     NcclVersionCompatTest::TearDown();
   }
 };
@@ -6557,26 +8518,23 @@ TEST_F(CommQueryPropertiesTest, SingleClique_ReportsMultimemSupport) {
 
 // ginSupport[] lists the backends this communicator can create a devComm on.
 TEST_F(CommQueryPropertiesTest, LiveGinBackend_ReportsGinSupport) {
-  auto sharedRes = std::make_unique<ncclSharedResources>();
-  comm->sharedRes = sharedRes.get();
+  // 2.32.6 moved ginState from ncclSharedResources onto the comm.
   comm->globalGinSupport = NCCL_GIN_CONNECTION_FULL;
-  sharedRes->ginState.numActiveBackends = 1;
-  sharedRes->ginState.backends[0].ginType = NCCL_GIN_TYPE_PROXY;
+  comm->ginState.numActiveBackends = 1;
+  comm->ginState.backends[0].ginType = NCCL_GIN_TYPE_PROXY;
 
   ASSERT_EQ(ncclCommQueryProperties(comm, &props), ncclSuccess);
   EXPECT_TRUE(props.ginSupport[NCCL_GIN_TYPE_PROXY]);
 }
 
-// AICOMRCCL-2739: after a splitShare sibling's host finalize, the surviving
-// comm keeps globalGinSupport and the backend records, but every GIN devComm
-// create on it fails, so it must not advertise them.
+// AICOMRCCL-2739: after its host GIN finalize the comm keeps globalGinSupport
+// and the backend records (ncclGinFinalize still needs them), but every GIN
+// devComm create on it fails, so it must not advertise them.
 TEST_F(CommQueryPropertiesTest, FinalizedGinBackend_ReportsNoGinSupport) {
-  auto sharedRes = std::make_unique<ncclSharedResources>();
-  comm->sharedRes = sharedRes.get();
   comm->globalGinSupport = NCCL_GIN_CONNECTION_FULL;
-  sharedRes->ginState.numActiveBackends = 1;
-  sharedRes->ginState.backends[0].ginType = NCCL_GIN_TYPE_PROXY;
-  sharedRes->ginState.finalized = true;
+  comm->ginState.numActiveBackends = 1;
+  comm->ginState.backends[0].ginType = NCCL_GIN_TYPE_PROXY;
+  comm->ginState.finalized = true;
 
   ASSERT_EQ(ncclCommQueryProperties(comm, &props), ncclSuccess);
   EXPECT_FALSE(props.ginSupport[NCCL_GIN_TYPE_PROXY]);
@@ -6588,6 +8546,20 @@ TEST_F(CommQueryPropertiesTest, UninitialisedProps_ReturnsInvalidUsage) {
   ncclCommProperties_t raw{};
   raw.magic = 0;
   EXPECT_EQ(ncclCommQueryProperties(comm, &raw), ncclInvalidUsage);
+}
+
+// nLsaTeams comes from the topology, so a property query leaves device-runtime state (bigSize) untouched.
+TEST_F(CommQueryPropertiesTest, NLsaTeams_DoesNotInitialiseDeviceRuntime) {
+  ScopedHook granularity(g_hipMemGetAllocationGranularity,
+                         [](size_t* g, const hipMemAllocationProp*, hipMemAllocationGranularity_flags) {
+                           *g = 4096;
+                           return hipSuccess;
+                         });
+
+  ASSERT_EQ(ncclCommQueryProperties(comm, &props), ncclSuccess);
+  EXPECT_EQ(props.nLsaTeams, 1);  // all 8 ranks on node 0
+  EXPECT_EQ(granularity.calls, 0);
+  EXPECT_EQ(comm->devrState.bigSize, 0u);
 }
 
 // A caller that JIT-compiles its device code must allocate the devComm in the
@@ -6648,7 +8620,7 @@ protected:
     teamStorage.assign(sizeof(ncclDevrTeam) + nRanks * sizeof(int), 0);
     auto* t = reinterpret_cast<ncclDevrTeam*>(teamStorage.data());
     t->team = team;
-    t->mcBasePtr = kMcBase;
+    t->mcPartition.ptr = kMcBase;
     comm->devrState.teamHead = t;
     return team;
   }
@@ -6669,6 +8641,16 @@ TEST_F(DevrGetLsaTeamPtrMCTest, NoNvlsSupport_ReturnsInvalidUsage) {
   comm->nvlsSupport = 0;
   void* out = nullptr;
   EXPECT_EQ(ncclDevrGetLsaTeamPtrMC(comm, &win, 0, team, &out), ncclInvalidUsage);
+}
+
+// Branch: a GIN-only window has no LSA mapping, so even a bound team with NVLS
+// gives it no multicast address.
+TEST_F(DevrGetLsaTeamPtrMCTest, GinOnlyWindow_ReturnsInvalidUsage) {
+  ncclTeam team = SeedBoundTeam(2, 0, 1);
+  win.winFlags = NCCL_WIN_GIN_ONLY;
+  void* out = reinterpret_cast<void*>(0xdead);  // sentinel: the refusal must not write it
+  EXPECT_EQ(ncclDevrGetLsaTeamPtrMC(comm, &win, 0x40, team, &out), ncclInvalidUsage);
+  EXPECT_EQ(out, reinterpret_cast<void*>(0xdead));
 }
 
 // Branch: null arguments are caught before anything is read.
@@ -6892,7 +8874,7 @@ protected:
       freeDevCommRequirements(t->reqs);
       free(t);
     }
-    free(comm->devrState.lsaRankList);
+    free(comm->devrState.lsaDomainRankList);
     FreeMallocdDevrTeams(comm);
     NcclVersionCompatTest::TearDown();
   }
@@ -7203,53 +9185,22 @@ TEST_F(DevCommCreateFailureTest, MultimemWithoutNvls_RearchJobPath_ReleasesCopy)
   ExpectRejectedWithoutLeak(true, "NVLS is disabled or unsupported");
 }
 
-// devrGinContextsTotal sizes the per-context resource regions for the largest
-// ginContextCount any active backend could round nGinContextsRequested up to.
+// RCCL's devrGinContextsTotal (the max over every active backend) is gone: since
+// upstream 37af9bbbf1e ncclGinDevCommSetup runs before the per-context resource
+// regions are sized, so ncclDevrCommCreateInternal sizes them from
+// outDevComm->ginContextCount, which setup sets for the one backend it selected
+// via ncclGinContextCount (gin/gin_host.h).
 
-TEST(DevrGinContextsTotal, NoActiveBackends_ReturnsRequested) {
-  struct ncclGinState ginState{};
-  EXPECT_EQ(devrGinContextsTotal(&ginState, 4), 4);
-}
-
-TEST(DevrGinContextsTotal, SingleBackend_RoundsUpToConnectionCount) {
-  struct ncclGinState ginState{};
-  ginState.numActiveBackends = 1;
-  ginState.backends[0].ginCommCount = 3;
-  EXPECT_EQ(devrGinContextsTotal(&ginState, 8), 9);
-  EXPECT_EQ(devrGinContextsTotal(&ginState, 6), 6);
+TEST(GinContextCount, RoundsUpToConnectionCount) {
+  EXPECT_EQ(ncclGinContextCount(/*nGinContextsRequested=*/8, /*ginCommCount=*/3), 9);
+  EXPECT_EQ(ncclGinContextCount(6, 3), 6);
 }
 
 // AICOMRCCL-3181: a 0 request with an active backend must size the per-context
-// regions to one context per connection, matching ncclGinContextCount's promotion
-// in ginDevCommSetupWithBackend -- the two halves of the fix must not diverge.
-TEST(DevrGinContextsTotal, ZeroRequest_PromotedToConnectionCount) {
-  struct ncclGinState ginState{};
-  ginState.numActiveBackends = 1;
-  ginState.backends[0].ginCommCount = 3;
-  EXPECT_EQ(devrGinContextsTotal(&ginState, 0), 3);
-}
-
-// Branch: the widest backend is not the one that rounds furthest.
-TEST(DevrGinContextsTotal, MixedBackends_TakesLargestRoundedCount) {
-  struct ncclGinState ginState{};
-  ginState.numActiveBackends = 2;
-  ginState.backends[0].ginCommCount = 4;
-  ginState.backends[1].ginCommCount = 3;
-  EXPECT_EQ(devrGinContextsTotal(&ginState, 4), 6);
-
-  // Mirrored order: the further-rounding backend must still win when it is
-  // visited first. Without the max-over-backends accumulator this would return 4.
-  ginState.backends[0].ginCommCount = 3;
-  ginState.backends[1].ginCommCount = 4;
-  EXPECT_EQ(devrGinContextsTotal(&ginState, 4), 6);
-}
-
-// Branch: a backend reporting no connections must not divide by zero.
-TEST(DevrGinContextsTotal, ZeroConnectionBackend_TreatedAsOne) {
-  struct ncclGinState ginState{};
-  ginState.numActiveBackends = 1;
-  ginState.backends[0].ginCommCount = 0;
-  EXPECT_EQ(devrGinContextsTotal(&ginState, 5), 5);
+// regions to one context per connection, so 0 is promoted to 1 before rounding.
+TEST(GinContextCount, ZeroRequest_PromotedToConnectionCount) {
+  EXPECT_EQ(ncclGinContextCount(0, 3), 3);
+  EXPECT_EQ(ncclGinContextCount(-1, 3), 3);
 }
 
 
@@ -7260,9 +9211,8 @@ TEST(DevrGinContextsTotal, ZeroConnectionBackend_TreatedAsOne) {
 // resource-window sizing that follows it, up to the cuMemCreate call. A devcomm
 // that asks for no resources has no window to create, so its build completes.
 //
-// The rest of the devcomm build -- GIN activation, symmetric-memory window
-// creation, GIN window registration, barriers -- is not covered here beyond a
-// failed GIN activation. The capture-mode test below is the one exception: it
+// The rest of the devcomm build is covered only where a late-stage failure must
+// unwind it (the LateStageFailure* tests) and by the capture-mode test, which
 // reaches ncclGinDevCommSetup and stops there.
 
 class DevrCommCreateInternalTest : public NcclVersionCompatTest {
@@ -7276,6 +9226,7 @@ protected:
   hipMemGenericAllocationHandle_t memHandles[2] = {reinterpret_cast<hipMemGenericAllocationHandle_t>(0x55),
                                                    reinterpret_cast<hipMemGenericAllocationHandle_t>(0x56)};
   ncclDevrMemory mems[2] = {};
+  int lsaRank0 = 0;  // the one-rank LSA domain's rank list
 
   void SetUp() override {
     DevRuntimeMicroTest::SetUp();
@@ -7293,9 +9244,12 @@ protected:
     comm = commStorage.get();
     comm->sharedRes = sharedResStorage.get();
     comm->nRanks = 1;
-    comm->devrState.lsaSize = 1;
-    // This fixture skips ncclDevrInitOnce, which sets cftMcSize from
-    // computeCftMcSize. That helper returns at least 1, so production does
+    comm->devrState.lsaDomainSize = comm->devrState.lsaTeamSize = 1;
+    // ncclDevrInitOnce (skipped here) also fills the domain rank list; 2.32.6's resource window build reads it
+    // (symLsaPeerDelta4GInitOnce indexes the world-rank table by it).
+    comm->devrState.lsaDomainRankList = comm->devrState.lsaTeamRankList = &lsaRank0;
+    // This fixture skips ncclDevrInitOnce, which sets cftSize/cftMcSize from
+    // computeCftSizes. That helper returns at least 1, so production does
     // not pass 0 to idivRcp32. A value-initialized comm would.
     comm->devrState.cftSize = 1;
     comm->devrState.cftMcSize = 1;
@@ -7372,6 +9326,62 @@ TEST_F(DevrCommCreateInternalTest, GinForceEnable_BehavesAsFullConnection) {
   EXPECT_EQ(Create(), ncclInvalidArgument);
 }
 
+// Branch: a create that fails after ncclGinDevCommSetup succeeded releases the GIN
+// contexts exactly once, passing the devComm setup filled in, then clears its
+// GIN fields so ncclDevCommDestroy does not free them again.
+TEST_F(DevrCommCreateInternalTest, LateStageFailureFreesGinDevComm) {
+  reqs.ginConnectionType = NCCL_GIN_CONNECTION_FULL;
+  comm->globalGinSupport = NCCL_GIN_CONNECTION_FULL;
+
+  ScopedHook streamCreate(g_hipStreamCreateWithFlags,
+                          [](hipStream_t*, unsigned int) { return hipErrorInvalidValue; });
+  ScopedHook ginFree(g_devrGinDevCommFree,
+                     [](struct ncclComm*, struct ncclDevComm const* dc) {
+                       EXPECT_EQ(dc->ginHandles[0], reinterpret_cast<void*>(0xACE));
+                       return ncclSuccess;
+                     });
+
+  EXPECT_NE(Create(), ncclSuccess);
+  EXPECT_EQ(ginFree.calls, 1);
+  EXPECT_EQ(outDevComm.ginContextCount, 0u);
+  EXPECT_EQ(outDevComm.ginHandles[0], nullptr);
+}
+
+// Control: without GIN, setup never runs and the same failure must not free.
+TEST_F(DevrCommCreateInternalTest, LateStageFailureWithoutGinDoesNotFree) {
+  reqs.ginConnectionType = NCCL_GIN_CONNECTION_NONE;
+
+  ScopedHook streamCreate(g_hipStreamCreateWithFlags,
+                          [](hipStream_t*, unsigned int) { return hipErrorInvalidValue; });
+  ScopedHook ginFree(g_devrGinDevCommFree,
+                     [](struct ncclComm*, struct ncclDevComm const*) { return ncclSuccess; });
+
+  EXPECT_NE(Create(), ncclSuccess);
+  EXPECT_EQ(streamCreate.calls, 1);
+  EXPECT_EQ(ginFree.calls, 0);
+}
+
+// Branch: a setup that records contexts and then fails must not free; the guard
+// is setup success, not ginContextCount.
+TEST_F(DevrCommCreateInternalTest, GinSetupFailsAfterRecordingContexts_DoesNotFree) {
+  reqs.ginConnectionType = NCCL_GIN_CONNECTION_FULL;
+  comm->globalGinSupport = NCCL_GIN_CONNECTION_FULL;
+
+  ScopedHook ginSetup(g_devrGinDevCommSetup,
+                      [](struct ncclComm*, struct ncclDevCommRequirements const*, struct ncclDevResourceRequirements*,
+                         struct ncclGinBarrierReq const*, int, struct ncclDevComm* devComm, uint32_t,
+                         struct ncclDevCommCompat const*) {
+                        devComm->ginContextCount = 1;
+                        devComm->ginHandles[0] = reinterpret_cast<void*>(0xACE);
+                        return ncclSystemError;
+                      });
+  ScopedHook ginFree(g_devrGinDevCommFree,
+                     [](struct ncclComm*, struct ncclDevComm const*) { return ncclSuccess; });
+
+  EXPECT_NE(Create(), ncclSuccess);
+  EXPECT_EQ(ginFree.calls, 0);
+}
+
 // ginSignalCount stays at its initializer value of 0. The barrier fakes also
 // zero their ginSignalCount, so ginSignalTotal stays 0 and the signal-region
 // sizing is not taken. Setup fails before the resource window is created.
@@ -7394,9 +9404,9 @@ TEST_F(DevrCommCreateInternalTest, GinSetupFails_RestoresStreamCaptureMode) {
     return hipSuccess;
   });
   ScopedHook ginSetup(g_devrGinDevCommSetup,
-                      [](struct ncclComm*, struct ncclDevCommRequirements const*, struct ncclDevComm*, uint32_t) {
-                        return ncclInternalError;
-                      });
+                      [](struct ncclComm*, struct ncclDevCommRequirements const*, struct ncclDevResourceRequirements*,
+                         struct ncclGinBarrierReq const*, int, struct ncclDevComm*, uint32_t,
+                         struct ncclDevCommCompat const*) { return ncclInternalError; });
 
   EXPECT_EQ(Create(), ncclInternalError);
   EXPECT_EQ(ginSetup.calls, 1);
@@ -7415,19 +9425,25 @@ TEST_F(DevrCommCreateInternalTest, GinForceEnableClear_PassesGate) {
   EXPECT_EQ(Create(), ncclSuccess);
 }
 
-// Integration point: the resource-window allocation must use the rounded
-// context count, not merely the helper's result in isolation. Stop at
-// cuMemCreate after recording its requested size to avoid constructing the
-// unrelated symmetric-memory window.
-TEST_F(DevrCommCreateInternalTest, GinSignalRegions_UseLargestRoundedContextCount) {
+// Integration point: the resource-window allocation must use the context and
+// signal counts ncclGinDevCommSetup reports for its selected backend (2.32.6;
+// before, RCCL's devrGinContextsTotal took the max over every backend), not the
+// request. Stop at cuMemCreate after recording its requested size to avoid
+// constructing the unrelated symmetric-memory window.
+TEST_F(DevrCommCreateInternalTest, GinSignalRegions_UseSetupsRoundedContextCount) {
+  std::memset(allocTracker, 0, sizeof(allocationTracker) * MAX_ALLOC_TRACK_NGPU);
   reqs.ginConnectionType = NCCL_GIN_CONNECTION_FULL;
-  // 4 discriminates: ROUNDUP(4, 4) = 4 but ROUNDUP(4, 3) = 6.
+  // 4 discriminates: the selected backend (3 connections) rounds it to 6.
   reqs.ginContextCount = 4;
   reqs.ginSignalCount = 1;
   comm->globalGinSupport = NCCL_GIN_CONNECTION_FULL;
-  comm->sharedRes->ginState.numActiveBackends = 2;
-  comm->sharedRes->ginState.backends[0].ginCommCount = 3;
-  comm->sharedRes->ginState.backends[1].ginCommCount = 4;
+  ScopedHook ginSetup(g_devrGinDevCommSetup,
+                      [](ncclComm*, ncclDevCommRequirements const* r, ncclDevResourceRequirements*,
+                         ncclGinBarrierReq const*, int, ncclDevComm* devComm, uint32_t, ncclDevCommCompat const*) {
+                        devComm->ginContextCount = ncclGinContextCount(r->ginContextCount, /*ginCommCount=*/3);
+                        devComm->ginSignalCount = r->ginSignalCount;
+                        return ncclSuccess;
+                      });
 
   size_t allocationSize = 0;
   ScopedHook create(g_hipMemCreate,
@@ -7438,9 +9454,91 @@ TEST_F(DevrCommCreateInternalTest, GinSignalRegions_UseLargestRoundedContextCoun
                     });
 
   EXPECT_NE(Create(), ncclSuccess);
+  EXPECT_EQ(ginSetup.calls, 1);
   EXPECT_EQ(create.calls, 1);
   // ROUNDUP(4, 3) = 6 contexts; shadow and Anvil regions each use 6 * 1 * 8 bytes.
   EXPECT_EQ(allocationSize, 96u);
+  // A failed cuMemCreate is never counted.
+  EXPECT_EQ(allocTracker[comm->cudaDev].totalAlloc, 0u);
+}
+
+// The resource window is counted once cuMemCreate succeeds, and a failure before its
+// registration takes ownership releases both the handle and the count.
+TEST_F(DevrCommCreateInternalTest, ResourceWindow_CountedAtCreateAndReleasedWhenObtainFails) {
+  std::memset(allocTracker, 0, sizeof(allocationTracker) * MAX_ALLOC_TRACK_NGPU);
+  ncclDevResourceRequirements res{};
+  res.bufferSize = 4096;
+  reqs.resourceRequirementsList = &res;
+
+  const auto kHandle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x77);
+  size_t createdSize = 0;
+  ScopedHook create(g_hipMemCreate, [&](hipMemGenericAllocationHandle_t* handle, size_t size,
+                                        const hipMemAllocationProp*, unsigned long long) {
+    *handle = kHandle;
+    createdSize = size;
+    return hipSuccess;
+  });
+  // symMemoryObtain's segment-info exchange is the first gather after the create.
+  auto gatherBeforeCreate = g_devrBootstrapAllGather;
+  uint64_t countedAtObtain = 0;
+  ScopedHook gather(g_devrBootstrapAllGather, [&](void* state, void* data, int size) {
+    if (createdSize == 0) return gatherBeforeCreate(state, data, size);
+    countedAtObtain = allocTracker[comm->cudaDev].totalAllocSize;
+    return ncclSystemError;
+  });
+  int releases = 0;
+  ScopedHook release(g_hipMemRelease, [&](hipMemGenericAllocationHandle_t handle) {
+    if (handle == kHandle) releases++;
+    return hipSuccess;
+  });
+
+  EXPECT_EQ(Create(), ncclSystemError);
+  EXPECT_EQ(create.calls, 1);
+  ASSERT_GT(createdSize, 0u);
+  EXPECT_EQ(countedAtObtain, createdSize);
+  EXPECT_EQ(releases, 1);
+  EXPECT_EQ(allocTracker[comm->cudaDev].totalAlloc, 0u);
+  EXPECT_EQ(allocTracker[comm->cudaDev].totalAllocSize, 0u);
+}
+
+// Once its registration owns the handle, the resource window's count comes back when the
+// registration is dropped: here the window's shadow allocation fails right after the obtain.
+TEST_F(DevrCommCreateInternalTest, ResourceWindow_ReleasedWithItsRegistrationWhenWindowCreateFails) {
+  std::memset(allocTracker, 0, sizeof(allocationTracker) * MAX_ALLOC_TRACK_NGPU);
+  ncclDevResourceRequirements res{};
+  res.bufferSize = 4096;
+  reqs.resourceRequirementsList = &res;
+  comm->devrState.bigSize = 1 << 20;  // room in the big space for symMemoryObtain
+
+  const auto kHandle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x77);
+  size_t createdSize = 0;
+  ScopedHook create(g_hipMemCreate, [&](hipMemGenericAllocationHandle_t* handle, size_t size,
+                                        const hipMemAllocationProp*, unsigned long long) {
+    *handle = kHandle;
+    createdSize = size;
+    return hipSuccess;
+  });
+  auto allocBeforeCreate = g_devrShadowPoolAlloc;
+  uint64_t countedAtWindowCreate = 0;
+  ScopedHook shadowAlloc(g_devrShadowPoolAlloc,
+                         [&](ncclShadowPool* pool, size_t size, void** dev, void** host, hipStream_t stream) {
+                           if (createdSize == 0) return allocBeforeCreate(pool, size, dev, host, stream);
+                           countedAtWindowCreate = allocTracker[comm->cudaDev].totalAllocSize;
+                           return ncclSystemError;
+                         });
+  int releases = 0;
+  ScopedHook release(g_hipMemRelease, [&](hipMemGenericAllocationHandle_t handle) {
+    if (handle == kHandle) releases++;
+    return hipSuccess;
+  });
+
+  EXPECT_EQ(Create(), ncclSystemError);
+  ASSERT_GT(createdSize, 0u);
+  EXPECT_EQ(countedAtWindowCreate, createdSize);
+  EXPECT_EQ(releases, 1);
+  EXPECT_EQ(comm->devrState.memHead, nullptr);
+  EXPECT_EQ(allocTracker[comm->cudaDev].totalAlloc, 0u);
+  EXPECT_EQ(allocTracker[comm->cudaDev].totalAllocSize, 0u);
 }
 
 // Branch: GIN connect fails. GIN must stay unlatched so the next create
@@ -7502,8 +9600,8 @@ TEST_F(DevrCommCreateInternalTest, GinRegisterFailsAfterConnect_RollsBackActivat
 TEST_F(DevrCommCreateInternalTest, StreamCreateFailsAfterGinRegister_RollsBackActivation) {
   reqs.ginConnectionType = NCCL_GIN_CONNECTION_FULL;
   comm->globalGinSupport = NCCL_GIN_CONNECTION_FULL;
-  comm->sharedRes->ginState.numActiveBackends = 1;
-  comm->sharedRes->ginState.backends[0].ginCommCount = 1;
+  comm->ginState.numActiveBackends = 1;
+  comm->ginState.backends[0].ginCommCount = 1;
   LinkPreGinMemories();
 
   int registrations = 0;
@@ -7552,7 +9650,8 @@ TEST_F(DevrCommCreateInternalTest, NoGinRequestedOnGinEnabledComm_SkipsGinDevCom
   comm->globalGinSupport = NCCL_GIN_CONNECTION_FULL;
   comm->devrState.ginEnabled = true;
   ScopedHook setup(g_devrGinDevCommSetup,
-                   [](ncclComm*, ncclDevCommRequirements const*, ncclDevComm*, uint32_t) { return ncclSuccess; });
+                   [](ncclComm*, ncclDevCommRequirements const*, ncclDevResourceRequirements*, ncclGinBarrierReq const*,
+                      int, ncclDevComm*, uint32_t, ncclDevCommCompat const*) { return ncclSuccess; });
 
   EXPECT_EQ(Create(), ncclSuccess);
   EXPECT_EQ(setup.calls, 0);
@@ -7643,7 +9742,9 @@ TEST_F(DevrCommCreateInternalJitTest, DeviceCodeVersion_ReachesGinDevCommSetup) 
   comm->devrState.ginEnabled = true;  // already connected: go straight to setup
   std::vector<uint32_t> seen;
   ScopedHook setup(g_devrGinDevCommSetup,
-                   [&](ncclComm*, ncclDevCommRequirements const*, ncclDevComm*, uint32_t deviceCodeVersion) {
+                   [&](ncclComm*, ncclDevCommRequirements const*, ncclDevResourceRequirements*,
+                       ncclGinBarrierReq const*, int, ncclDevComm*, uint32_t deviceCodeVersion,
+                       ncclDevCommCompat const*) {
                      seen.push_back(deviceCodeVersion);
                      return ncclInternalError;  // stop here; nothing below depends on the version
                    });

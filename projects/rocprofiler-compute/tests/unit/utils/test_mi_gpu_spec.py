@@ -9,7 +9,7 @@ from unittest.mock import patch
 import common
 import pytest
 
-from utils.mi_gpu_spec import MIGPUSpecs
+from utils.mi_gpu_spec import ROOFLINE_DATA_TYPES, MIGPUSpecs
 from utils.specs import _extract_gpu_info
 
 
@@ -34,15 +34,15 @@ class TestMIGPUSpecs:
         soc_dir = Path(common.SRC) / "rocprof_compute_soc"
         soc_archs = {f.stem.removeprefix("soc_") for f in soc_dir.glob("soc_gfx*.py")}
 
-        supported = set(common.SUPPORTED_ARCHS)
+        supported = set(MIGPUSpecs.get_gpu_series_dict())
         missing_from_supported = soc_archs - supported
         missing_soc_file = supported - soc_archs
         assert not missing_from_supported, (
-            f"SoC files exist but missing from SUPPORTED_ARCHS:"
+            f"SoC files exist but missing from mi_gpu_spec.yaml:"
             f" {missing_from_supported}"
         )
         assert not missing_soc_file, (
-            f"SUPPORTED_ARCHS entries have no SoC file: {missing_soc_file}"
+            f"mi_gpu_spec.yaml archs have no SoC file: {missing_soc_file}"
         )
 
     # -- get_gpu_series ------------------------------------------------------
@@ -81,7 +81,7 @@ class TestMIGPUSpecs:
             assert isinstance(result, dict)
 
     def test_every_supported_arch_has_nonempty_perfmon_config(self):
-        for arch in common.SUPPORTED_ARCHS:
+        for arch in MIGPUSpecs.get_gpu_series_dict():
             config = MIGPUSpecs.get_perfmon_config(arch)
             assert config, (
                 f"perfmon_config for {arch} is missing or empty in mi_gpu_spec.yaml"
@@ -91,13 +91,9 @@ class TestMIGPUSpecs:
 
     def test_is_partition_supported_true(self):
         for arch in (
-            "gfx940",
-            "gfx941",
             "gfx942",
             "gfx950",
             "gfx1250",
-            "GFX940",
-            "GFX941",
             "GFX942",
             "GFX950",
             "GFX1250",
@@ -221,6 +217,22 @@ class TestMIGPUSpecs:
         result_lower = MIGPUSpecs.get_memory_levels("mi300x_a1")
         result_upper = MIGPUSpecs.get_memory_levels("MI300X_A1")
         assert result_lower == result_upper
+
+    # -- roofline ------------------------------------------------------------
+
+    def test_roofline_bandwidth_is_a_memory_level_of_every_model(self):
+        for gpu_arch in MIGPUSpecs.get_roofline_archs():
+            bandwidth = MIGPUSpecs.get_roofline_bandwidth(gpu_arch)
+            for gpu_model in MIGPUSpecs._gpu_model_dict[gpu_arch]:
+                levels = MIGPUSpecs.get_memory_levels(gpu_model)
+                assert set(bandwidth) <= set(levels), (gpu_arch, gpu_model)
+
+    def test_roofline_data_types_are_known(self):
+        """An unknown data type would be measured but silently left out of the plot."""
+        for gpu_arch in MIGPUSpecs.get_roofline_archs():
+            valu = MIGPUSpecs._roofline_list(gpu_arch, "valu")
+            matrix = MIGPUSpecs._roofline_list(gpu_arch, "matrix")
+            assert {*valu, *matrix} <= set(ROOFLINE_DATA_TYPES), gpu_arch
 
     # -- extract_gpu_info (gfx1250 partition defaults) -----------------------
 
