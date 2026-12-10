@@ -369,11 +369,16 @@ void check_cdna_float16_conversions(bool bf16) {
                 uint32_t bf = (raw >> (selector ? 16 : 0)) & 0xffffU;
                 expected = (bf & 0x7fffU) > 0x7f80U ? (uint32_t(bf | 0x8040U) << 16) : 0U;
               } else {
+                // gfx1250 VOP3 ignores the encoded ABS/NEG/CLAMP/OMOD and quiets sNaN.
                 expected = (raw >> (selector ? 16 : 0)) << 16;
+                if ((expected & 0x7fffffffU) > 0x7f800000U) {
+                  expected |= 0x00400000U;
+                }
               }
             } else if (op == 1) {
               // These encodings request ABS followed by NEG on both float sources.
-              if (arch == rocjitsu::IsaFamily::Cdna4) {
+              // gfx1250 BF16 packing shares the MI350X model.
+              if (arch == rocjitsu::IsaFamily::Cdna4 || bf16) {
                 auto pk_gfx950 = [&](uint32_t x) -> uint32_t {
                   uint32_t mag = x & 0x7fffffffU;
                   if (bf16) {
@@ -407,6 +412,21 @@ void check_cdna_float16_conversions(bool bf16) {
               }
               int shift = selector ? 16 : 0;
               expected = (raw & ~(0xffffU << shift)) | (lo << shift);
+            } else if (bf16) {
+              // gfx1250 packed SR ignores sign modifiers, uses two independent seed halves,
+              // quiets NaNs keeping the upper payload bits and keeps +-Inf under FP16_OVFL.
+              auto sr_gfx1250 = [&](uint32_t x, uint32_t half_seed) -> uint32_t {
+                uint32_t mag = x & 0x7fffffffU;
+                if (mag > 0x7f800000U) {
+                  return (x >> 16) | 0x0040U;
+                }
+                if (mag == 0x7f800000U) {
+                  return x >> 16;
+                }
+                return stochastic(std::bit_cast<float>(x), half_seed, sat);
+              };
+              expected =
+                  sr_gfx1250(raw, seed << 16) | (sr_gfx1250(other, seed & 0xffff0000U) << 16);
             } else {
               // Packed SR ignores sign modifiers and uses two independent seed halves.
               expected = stochastic(std::bit_cast<float>(raw), seed << 16, sat) |
@@ -16359,6 +16379,160 @@ TEST(ArithBridgeTest, Gfx1250Bf16E32UsesOneBulkHighHalfRead) {
   EXPECT_EQ(fixture.recorder->reads[0].bytes, 0xc);
   EXPECT_EQ(fixture.recorder->reads[0].lanes, 0x5U);
   EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, 0), 0x3f800000U);
+}
+
+// MI455X witnesses from the gfx1250 gpu0 and corpus_8192 captures, decoded and run in
+// bit_exact_strict: widening quiets sNaN and flushes only under FP32 output flushing; packed RNE
+// and SR narrowing flush FP32 input denormals, quiet NaNs keeping the upper payload bits, and
+// saturate finite overflow under FP16_OVFL (packed SR keeps +-Inf).
+TEST(ArithBridgeTest, Gfx1250Bf16ConversionsMatchMi455x) {
+  const struct {
+    int op; // 0 = v_cvt_f32_bf16, 1 = v_cvt_pk_bf16_f32, 2 = v_cvt_sr_pk_bf16_f32
+    uint32_t mode, a, b, c, expected;
+  } cases[] = {
+      {0, 0x0f0, 0x00007f81U, 0, 0, 0x7fc10000U},
+      {0, 0x0f0, 0x0000ff85U, 0, 0, 0xffc50000U},
+      {0, 0x0a0, 0x00000001U, 0, 0, 0x00010000U},
+      {0, 0x050, 0x00008001U, 0, 0, 0x80000000U},
+      {0, 0x000, 0x0000007fU, 0, 0, 0},
+      {1, 0x0f0, 0x7f800001U, 0x3f800000U, 0, 0x3f807fc0U},
+      {1, 0x0f0, 0x3f800000U, 0xffffff81U, 0, 0xffff3f80U},
+      {1, 0x0f0, 0x007fffffU, 0x007fffffU, 0, 0x00800080U},
+      {1, 0x050, 0x007fffffU, 0x007fffffU, 0, 0x00800080U},
+      {1, 0x0a0, 0x007fffffU, 0x007fffffU, 0, 0},
+      {1, 0x0a0, 0x80000001U, 0, 0, 0x00008000U},
+      {1, 0x8000f0, 0x7f7fffffU, 0x3f800001U, 0, 0x3f807f7fU},
+      {2, 0x0f0, 0x7fc00001U, 0x7f800002U, 0, 0x7fc07fc0U},
+      {2, 0x0f0, 0x007fffffU, 0x007fffffU, 0, 0x007f007fU},
+      {2, 0x000, 0x007fffffU, 0x007fffffU, 0, 0},
+      // gpu0 row 21: the FP32 input-denormal bit alone selects flushing (MODE 0x050 keeps the
+      // inputs, 0x0a0 flushes them), as for packed RNE.
+      {2, 0x050, 0x007fffffU, 0x007fffffU, 0, 0x007f007fU},
+      {2, 0x0a0, 0x007fffffU, 0x007fffffU, 0, 0},
+      {2, 0x0f0, 0, 0x7f7fffffU, 0x80000000U, 0x7f800000U},
+      {2, 0x8000f0, 0, 0x7f7fffffU, 0x80000000U, 0x7f7f0000U},
+      {2, 0x8000f0, 0x7f800000U, 0xff800000U, 0, 0xff807f80U},
+  };
+  constexpr uint16_t ops[] = {cdna5::kVCvtF32Bf16Vop3, cdna5::kVCvtPkBf16F32Vop3,
+                              cdna5::kVCvtSrPkBf16F32Vop3};
+  for (const auto &c : cases) {
+    SCOPED_TRACE(::testing::Message() << "op=" << c.op << " mode=0x" << std::hex << c.mode
+                                      << " a=0x" << c.a << " b=0x" << c.b << " c=0x" << c.c);
+    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32,
+                          {.semantics = ArithmeticSemantics::BitExactStrict});
+    fixture.wave->set_exec(0xfffffffdULL);
+    fixture.wave->set_mode_raw(c.mode);
+    for (int lane = 0; lane < 32; ++lane) {
+      fixture.cu->write_vgpr(fixture.base(), lane, 0xdeadbeefU);
+      fixture.cu->write_vgpr(fixture.base() + 1, lane, c.a);
+      fixture.cu->write_vgpr(fixture.base() + 2, lane, c.b);
+      fixture.cu->write_vgpr(fixture.base() + 3, lane, c.c);
+    }
+    const auto words =
+        cdna5::build_vop3(ops[c.op], {.vdst = 0, .src0 = 257, .src1 = 258, .src2 = 259});
+    auto inst = fixture.decoder->decode_window(words);
+    ASSERT_TRUE(inst.succeeded());
+    ASSERT_TRUE(fixture.cu->execute_instruction(inst.value().get(), *fixture.wave).succeeded());
+    for (int lane = 0; lane < 32; ++lane) {
+      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), lane), lane == 1 ? 0xdeadbeefU : c.expected)
+          << "lane=" << lane;
+    }
+  }
+}
+
+// The gfx1250 widening and packed SR BF16 models drop VOP3 ABS/NEG on the floating-point sources
+// and no MI455X capture sets them, so both strict modes refuse those encodings and keep D. LLVM
+// folds fneg/fabs into `v_cvt_sr_pk_bf16_f32 v0, -v0, |v1|, 1`; CDNA5 ISA 7.2.2.1 gives
+// 0x4000bf80 for +1 and -2. ABS/NEG on the integer seed C stays accepted in bit_exact_strict.
+TEST(ArithBridgeTest, Gfx1250Bf16ConversionsRefuseSourceSignsInStrict) {
+  const struct {
+    uint16_t op;
+    rocjitsu::cdna5::Vop3BuilderFields fields;
+    bool refused_in_strict;
+  } cases[] = {
+      {cdna5::kVCvtSrPkBf16F32Vop3,
+       {.vdst = 0, .abs = 2, .src0 = 256, .src1 = 257, .src2 = 129, .neg = 1},
+       true},
+      {cdna5::kVCvtSrPkBf16F32Vop3,
+       {.vdst = 0, .src0 = 256, .src1 = 257, .src2 = 258, .neg = 4},
+       false},
+      {cdna5::kVCvtF32Bf16Vop3, {.vdst = 3, .src0 = 257, .neg = 1}, true},
+      {cdna5::kVCvtF32Bf16Vop3, {.vdst = 3, .abs = 1, .opsel = 1, .src0 = 257}, true},
+  };
+  for (const auto &c : cases) {
+    for (auto semantics :
+         {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+          ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+      for (uint64_t exec : {0ULL, 0xfffffffdULL}) {
+        SCOPED_TRACE(::testing::Message() << "op=" << c.op << " abs=" << int(c.fields.abs)
+                                          << " neg=" << int(c.fields.neg)
+                                          << " semantics=" << int(semantics) << " exec=" << exec);
+        BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, {.semantics = semantics});
+        fixture.wave->set_exec(exec);
+        fixture.wave->set_mode_raw(0x0f0);
+        for (int lane = 0; lane < 32; ++lane) {
+          fixture.cu->write_vgpr(fixture.base(), lane, 0x3f800000U);
+          fixture.cu->write_vgpr(fixture.base() + 1, lane,
+                                 c.op == cdna5::kVCvtF32Bf16Vop3 ? 0xc0003f80U : 0xc0000000U);
+          fixture.cu->write_vgpr(fixture.base() + 2, lane, 1U);
+          fixture.cu->write_vgpr(fixture.base() + 3, lane, 0xdeadbeefU);
+        }
+        auto inst = fixture.decoder->decode_window(cdna5::build_vop3(c.op, c.fields));
+        ASSERT_TRUE(inst.succeeded());
+        const bool strict = semantics == ArithmeticSemantics::BitExactStrict ||
+                            semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+        const bool refused = c.refused_in_strict && strict && exec;
+        // Packed SR rejects BitExactStrictWithFpStatus regardless of modifiers.
+        const bool fp_status_refused = c.op == cdna5::kVCvtSrPkBf16F32Vop3 && exec &&
+                                       semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+        EXPECT_EQ(fixture.cu->execute_instruction(inst.value().get(), *fixture.wave).succeeded(),
+                  !refused && !fp_status_refused);
+        if (refused) {
+          EXPECT_EQ(fixture.wave->instruction_execution_error(),
+                    InstructionExecutionError::UnsupportedOperandValue);
+        }
+        if (refused || fp_status_refused || !exec) {
+          for (int lane = 0; lane < 32; ++lane) {
+            EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + c.fields.vdst, lane),
+                      c.fields.vdst ? 0xdeadbeefU : 0x3f800000U)
+                << lane;
+          }
+        }
+      }
+    }
+  }
+}
+
+// MI455X raises TRAPSTS for packed RNE BF16 narrowing (invalid on sNaN, input denormal) that the
+// gfx950 packed model does not compute, so decoded gfx1250 v_cvt_pk_bf16_f32 refuses
+// bit_exact_strict_with_fp_status and keeps D and TRAPSTS; bit_exact_strict narrows the same sNaN
+// and subnormal to 0x00007fc0.
+TEST(ArithBridgeTest, Gfx1250Bf16PackRefusesFpStatus) {
+  for (auto semantics :
+       {ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+    SCOPED_TRACE(::testing::Message() << "semantics=" << int(semantics));
+    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, {.semantics = semantics});
+    fixture.wave->set_exec(0xfffffffdULL);
+    fixture.wave->set_mode_raw(0x0f0);
+    fixture.wave->set_trapsts(0x80000010U);
+    for (int lane = 0; lane < 32; ++lane) {
+      fixture.cu->write_vgpr(fixture.base(), lane, 0xdeadbeefU);
+      fixture.cu->write_vgpr(fixture.base() + 1, lane, 0x7f800001U);
+      fixture.cu->write_vgpr(fixture.base() + 2, lane, 0x00000001U);
+    }
+    auto inst = fixture.decoder->decode_window(
+        cdna5::build_vop3(cdna5::kVCvtPkBf16F32Vop3, {.vdst = 0, .src0 = 257, .src1 = 258}));
+    ASSERT_TRUE(inst.succeeded());
+    const bool refused = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+    EXPECT_EQ(fixture.cu->execute_instruction(inst.value().get(), *fixture.wave).succeeded(),
+              !refused);
+    for (int lane = 0; lane < 32; ++lane) {
+      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), lane),
+                refused || lane == 1 ? 0xdeadbeefU : 0x00007fc0U)
+          << "lane=" << lane;
+    }
+    EXPECT_EQ(fixture.wave->trapsts(), 0x80000010U);
+  }
 }
 
 TEST(ArithBridgeTest, CdnaHalfConversions) {

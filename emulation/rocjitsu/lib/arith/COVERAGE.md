@@ -175,6 +175,15 @@ FP64 RCP/RSQ/SQRT, the scalar-destination `V_S_*` forms and TRIG_PREOP. Both
 strict modes are rejected; FP64 returns `UNSUPPORTED_FP_STATUS` for mode 3 and
 the others return `UNSUPPORTED_SEMANTICS`.
 
+gfx1250 packed stochastic BF16 narrowing (`v_cvt_sr_pk_bf16_f32_gfx1250`) is calibrated
+against MI455X captures and accepts `bit_exact_strict`, rejecting
+`bit_exact_strict_with_fp_status`; it follows `v_cvt_sr_bf16_f32_gfx950` except that
+`FP16_OVFL` leaves infinities unsaturated. MI455X `v_cvt_f32_bf16` and `v_cvt_pk_bf16_f32`
+match the `_gfx950` entry points, which the `cdna5` bindings call. The unsuffixed
+`v_cvt_f32_bf16`, `v_cvt_pk_bf16_f32` and `v_cvt_sr_pk_bf16_f32` entry points keep the
+inherited NaN and denormal rules for Loose and `bit_exact_best_effort` and reject both
+strict modes with `UNSUPPORTED_SEMANTICS`.
+
 gfx950 unscaled OCP FP8/BF8 widening (`v_cvt_{f32,pk_f32}_{fp8,bf8}_gfx950`),
 narrowing (`v_cvt_{pk,sr}_{fp8,bf8}_f32_gfx950`), and BF16/FP16 conversion
 (`v_cvt_f32_bf16_gfx950`, `v_cvt_{pk,sr}_{bf16,f16}_f32_gfx950`) entry points
@@ -489,7 +498,8 @@ Unsuffixed BF16-to-FP32 widening accepts `CVT_SDWA` for inherited output scaling
 and clamp, including normalization of tiny inputs before scaling. Scalar, AVX2
 and AVX-512 share this model. Loose and `bit_exact_best_effort` support it;
 `bit_exact_strict` and `bit_exact_strict_with_fp_status` reject this unqualified
-encoding policy on the unsuffixed entry points. `_gfx950` BF16 widening
+encoding policy on the unsuffixed entry points (which reject both strict modes for
+every BF16 widening encoding). `_gfx950` BF16 widening
 (`v_cvt_f32_bf16_gfx950`) instead ignores SDWA `OMOD` across all guest `MODE`
 presets while honoring source modifiers, `CLAMP`, output denormal flushing (not
 input flushing), and `sNaN` quieting across scalar, AVX2, and AVX-512, raising no architectural `TRAPSTS`

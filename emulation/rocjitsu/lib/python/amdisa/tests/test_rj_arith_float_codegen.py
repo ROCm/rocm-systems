@@ -1954,15 +1954,25 @@ def test_float16_conversion_architectures_and_layouts(arch):
             if not supported:
                 assert body is None
                 continue
-            suffix = '_gfx950' if arch == 'cdna4' else ''
-            assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64' + suffix)
+            # gfx1250 BF16 widening and packed RNE share the MI350X entries;
+            # gfx1250 packed SR BF16 has its own calibrated entry.
+            if arch == 'cdna4' or name in ('V_CVT_F32_BF16', 'V_CVT_PK_BF16_F32'):
+                suffix = '_gfx950'
+            elif name == 'V_CVT_SR_PK_BF16_F32':
+                suffix = '_gfx1250'
+            else:
+                suffix = ''
+            for lanes in ('_w32', '_w64'):
+                assert_routes_symbol(body, 'rj_arith_' + name.lower() + lanes + suffix)
             assert ('RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS' in body) == (
                 name == 'V_CVT_PK_F16_F32'
             )
             assert ('RJ_ARITH_FP_FLUSH_INPUT_DENORMALS' in body) == (
-                arch == 'cdna4' and name in ('V_CVT_PK_BF16_F32', 'V_CVT_SR_BF16_F32')
+                name
+                in ('V_CVT_PK_BF16_F32', 'V_CVT_SR_BF16_F32', 'V_CVT_SR_PK_BF16_F32')
             )
-            assert ('float32_flags' in body) == (arch == 'cdna4' and widen)
+            # Widening takes the guest FP32 denormal, rounding and clamp controls.
+            assert ('float32_flags' in body) == widen
             assert 'FP16_OVFL' in body
             assert ('execute_bf16_widen_sdwa' in body) == (
                 widen and not vop3 and arch == 'cdna4'
@@ -1980,6 +1990,19 @@ def test_float16_conversion_architectures_and_layouts(arch):
             assert ('inst_.abs & 2' in body) == (
                 not widen and not packed_sr and not single_sr
             )
+            # gfx1250 widening and packed SR BF16 drop ABS/NEG, so strict modes
+            # refuse those encodings (no MI455X capture sets them).
+            refuses_signs = (
+                arch == 'cdna5'
+                and vop3
+                and name in ('V_CVT_F32_BF16', 'V_CVT_SR_PK_BF16_F32')
+            )
+            assert ('(inst_.abs | inst_.neg)' in body) == refuses_signs
+            if refuses_signs:
+                guard = body[: body.index('uint64_t flags')]
+                assert f'(inst_.abs | inst_.neg) & {1 if widen else 3})' in guard
+                assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in guard
+                assert 'UnsupportedOperandValue' in guard
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4', 'cdna5'])
