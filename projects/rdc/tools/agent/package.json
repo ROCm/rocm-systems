@@ -1,0 +1,9 @@
+{
+  "name": "rdc-dme-sync-agent-runtime",
+  "private": true,
+  "description": "Pins the Claude Code CLI that the RDC-DME metric sync workflow runs (npm ci verifies every package hash).",
+  "license": "MIT",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.332"
+  }
+}

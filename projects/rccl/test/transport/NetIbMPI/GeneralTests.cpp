@@ -21,12 +21,15 @@
 // without loading the cast plugin.
 
 TEST(NetPluginSelection, ResolvesNameCaseInsensitively) {
-    EXPECT_EQ(ResolveNetPlugin("IB"), &ncclNetIb);
-    EXPECT_EQ(ResolveNetPlugin("ib"), &ncclNetIb);
-    EXPECT_EQ(ResolveNetPlugin("Ib"), &ncclNetIb);
+    ncclNet_t* const ib = ncclParamMultiSegmentRegister() ? &ncclNetIbMseg : &ncclNetIb;
+    EXPECT_EQ(ResolveNetPlugin("IB"), ib);
+    EXPECT_EQ(ResolveNetPlugin("ib"), ib);
+    EXPECT_EQ(ResolveNetPlugin("Ib"), ib);
     EXPECT_EQ(ResolveNetPlugin("IB-CAST"), &netIbCast);
     EXPECT_EQ(ResolveNetPlugin("ib-cast"), &netIbCast);
     EXPECT_EQ(ResolveNetPlugin("Ib-Cast"), &netIbCast);
+    EXPECT_EQ(ResolveNetPlugin("IB-MSEG"), &ncclNetIbMseg);
+    EXPECT_EQ(ResolveNetPlugin("ib-mseg"), &ncclNetIbMseg);
 }
 
 TEST(NetPluginSelection, RocmIbSelectsTheIbCastPlugin) {
@@ -47,7 +50,7 @@ TEST(NetPluginSelection, LibraryMapperBacksThePluginChoice) {
 }
 
 TEST(NetPluginSelection, UnsetFollowsAinicDefault) {
-    ncclNet_t* expected = rcclUseAinic() ? &netIbCast : &ncclNetIb;
+    ncclNet_t* expected = rcclUseAinic() ? &netIbCast : (ncclParamMultiSegmentRegister() ? &ncclNetIbMseg : &ncclNetIb);
     EXPECT_EQ(ResolveNetPlugin(nullptr), expected);
 }
 
@@ -64,7 +67,7 @@ TEST(NetPluginSelection, NonIbAndUnknownNamesAreDistinguishable) {
     EXPECT_FALSE(IsSocketNetName("NO-SUCH-NET"));
 
     // Guards against a future prefix/substring compare: only whole names match.
-    for (const char* almost : {"IB-CAST-EXTRA", "IB-CAS", "ROCM", "ROCM-IB-2", "SOCK"}) {
+    for (const char* almost : {"IB-CAST-EXTRA", "IB-CAS", "IB-MSE", "IB-MSEG-2", "ROCM", "ROCM-IB-2", "SOCK"}) {
         EXPECT_EQ(ResolveNetPlugin(almost), nullptr) << almost << " must not resolve";
         EXPECT_FALSE(IsSocketNetName(almost)) << almost << " must not resolve to Socket";
     }
@@ -80,7 +83,9 @@ static ncclNet_t* ExpectedPluginFor(const char* env) {
         {"IB", &ncclNetIb},
         {"IB-CAST", &netIbCast},
         {"ROCM-IB", &netIbCast},
+        {"IB-MSEG", &ncclNetIbMseg},
     };
+    if (strcasecmp(env, "IB") == 0 && ncclParamMultiSegmentRegister()) return &ncclNetIbMseg;
     for (const auto& e : kExpected) {
         if (strcasecmp(env, e.env) == 0) return e.plugin;
     }
@@ -105,6 +110,17 @@ TEST_F(NetIbMPITest, DefaultPluginIsIbCastOnAinic) {
     if (getenv("NCCL_NET") != nullptr) GTEST_SKIP() << "NCCL_NET is set; this pins the unset default";
     ASSERT_NE(net_, nullptr);
     EXPECT_EQ(net_, &netIbCast) << "NCCL_NET unset on AINIC but the fixture selected " << net_->name;
+    TEST_INFO("Rank %d: NCCL_NET unset resolved to plugin %s", MPIEnvironment::world_rank, net_->name);
+}
+
+// IB-MSEG configs only: pins the fixture's choice, so the "(IB-MSEG)" suites cannot drive net_ib. The library's
+// own selection is covered by the host plugin tests.
+TEST_F(NetIbMPITest, DefaultPluginIsIbMsegUnderMultiSegmentRegister) {
+    if (getenv("NCCL_NET") != nullptr) GTEST_SKIP() << "NCCL_NET is set; this pins the unset default";
+    if (!ncclParamMultiSegmentRegister()) GTEST_SKIP() << "NCCL_MULTI_SEGMENT_REGISTER is not 1";
+    if (rcclUseAinic()) GTEST_SKIP() << "AINIC keeps IB-CAST under the switch";
+    ASSERT_NE(net_, nullptr);
+    EXPECT_EQ(net_, &ncclNetIbMseg) << "NCCL_MULTI_SEGMENT_REGISTER=1 but the fixture selected " << net_->name;
     TEST_INFO("Rank %d: NCCL_NET unset resolved to plugin %s", MPIEnvironment::world_rank, net_->name);
 }
 
@@ -329,6 +345,13 @@ TEST_F(NetIbMPITest, RegisterGpuMemory) {
 
     int ndev = 0;
     AssertInitAndGetDevices(&ndev);
+
+    // regMr takes a GPU VA only with peermem; a DMA-BUF-only NIC (bng_re) is covered by the DMA-BUF tests.
+    ncclNetProperties_t props;
+    ASSERT_EQ(GetDeviceProperties(0, &props), ncclSuccess);
+    if (SkipAgreedAcrossRanks(!(props.ptrSupport & NCCL_PTR_CUDA))) {
+        GTEST_SKIP() << "GDR via peermem not supported on this NIC, skipping GPU regMr test";
+    }
 
     const int rank = MPIEnvironment::world_rank;
     ConnectionPair pair;
@@ -670,7 +693,7 @@ TEST_F(NetIbMPITest, FlushAfterRecv) {
     ncclNetProperties_t props;
     ASSERT_EQ(GetDeviceProperties(0, &props), ncclSuccess);
 
-    if (!(props.ptrSupport & NCCL_PTR_CUDA)) {
+    if (SkipAgreedAcrossRanks(!(props.ptrSupport & NCCL_PTR_CUDA))) {
         GTEST_SKIP() << "GDR not supported, skipping flush test";
     }
 
@@ -1035,8 +1058,8 @@ TEST_F(NetIbMPITest, ListenCloseListen) {
     ASSERT_EQ(InitNetIb(), ncclSuccess);
 
     int mergedDev = CreateMergedDevice(4);
-    if (mergedDev == -1) {
-        GTEST_SKIP() << mergeSkipReason_;
+    if (SkipAgreedAcrossRanks(mergedDev == -1)) {
+        GTEST_SKIP() << (mergedDev == -1 ? mergeSkipReason_ : "the peer could not create the merged device");
     }
 
     for (int iter = 0; iter < 3; iter++) {
@@ -1181,12 +1204,12 @@ TEST_F(NetIbMPITest, MultipleSimultaneousListens) {
         if (props[d].speed == targetSpeed) compat.push_back(d);
 
     int mergedDevA = CreateMergedDevice(2);
-    if (mergedDevA == -1) {
-        GTEST_SKIP() << mergeSkipReason_;
+    if (SkipAgreedAcrossRanks(mergedDevA == -1)) {
+        GTEST_SKIP() << (mergedDevA == -1 ? mergeSkipReason_ : "the peer could not create the merged device");
     }
     int mergedDevB = CreateMergedDevice(3, /*speedGroupStart=*/2);
-    if (mergedDevB == -1) {
-        GTEST_SKIP() << mergeSkipReason_;
+    if (SkipAgreedAcrossRanks(mergedDevB == -1)) {
+        GTEST_SKIP() << (mergedDevB == -1 ? mergeSkipReason_ : "the peer could not create the merged device");
     }
 
     // Physical device = first NIC from merged A's group
@@ -1421,8 +1444,8 @@ TEST_F(NetIbMPITest, RapidConnectDisconnect) {
     ASSERT_FALSE(physDevs.empty()) << "No physical devices found";
 
     int mergedDev = CreateMergedDevice(3);
-    if (mergedDev == -1) {
-        GTEST_SKIP() << mergeSkipReason_;
+    if (SkipAgreedAcrossRanks(mergedDev == -1)) {
+        GTEST_SKIP() << (mergedDev == -1 ? mergeSkipReason_ : "the peer could not create the merged device");
     }
 
 

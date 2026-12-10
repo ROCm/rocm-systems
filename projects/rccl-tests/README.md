@@ -80,8 +80,14 @@ e.g. build RCCL-Tests using CMake for `gfx90a`, `gfx942` and `gfx1200`. e.g.,
     ```shell
     $ cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="/path/to/mpi;/path/to/rocm" -DUSE_MPI=ON -DBUILD_LOCAL_GPU_TARGET_ONLY=ON ..
     ```
+* `LOCAL_GPU_ONLY=1` is the Makefile equivalent, and `install.sh` exposes it as `-l|--local_gpu_only`. e.g.,
+    ```shell
+    $ make LOCAL_GPU_ONLY=1 MPI=1 MPI_HOME=/path/to/mpi NCCL_HOME=/opt/rocm
+    $ ./install.sh -l -m --mpi_home /path/to/mpi
+    ```
+    An explicitly specified `GPU_TARGETS` takes precedence over `LOCAL_GPU_ONLY=1`.
 
-`-DBUILD_LOCAL_GPU_TARGET_ONLY` will not work with `docker build`-based setups, as the docker build engine is unable to query the local GPU architecture. Please use `-DGPU_TARGETS` for CMake-based builds or `GPU_TARGETS` for Makefile-based builds when building RCCL-Tests using a Dockerfile and `docker build`.
+`-DBUILD_LOCAL_GPU_TARGET_ONLY` and `LOCAL_GPU_ONLY=1` will not work with `docker build`-based setups, as the docker build engine is unable to query the local GPU architecture. Please use `-DGPU_TARGETS` for CMake-based builds or `GPU_TARGETS` for Makefile-based builds when building RCCL-Tests using a Dockerfile and `docker build`.
 
 ## Usage
 
@@ -243,6 +249,20 @@ Note that the reported bandwidth is per group, hence to get the total bandwidth 
 
 ```shell
 mpirun -np 8 -x RCCL_TESTS_A2A_HIER_GROUP_SIZE=4 ./build/alltoall_perf -b 1M -e 1G -f 2 -g 1 -R 2 -D 5 -V 16 -c 1
+```
+
+### LSA lane for device-API alltoall
+
+`alltoall_perf -D 3` sends every peer with `gin.put`. When one LSA team covers every rank (a single node, or an MNNVL clique), it can instead send sizes up to a threshold with a load/store kernel that writes straight into each peer's receive window and signals with LL flags (`ncclLLA2ASession`). Sizes above the threshold stay on `gin.put`. It needs a CMake build with `-DENABLE_DEVICE_API=ON` against RCCL 2.29 or newer.
+
+- `RCCL_TESTS_A2A_LSA_LANE=1` opts in. Default: off.
+- `RCCL_TESTS_A2A_LSA_THRESHOLD=<bytes>` overrides the total-size threshold (ranks × bytes per peer). Default: nRanks² MiB, at most 64 MiB. `0` keeps every size on `gin.put`.
+- `RCCL_TESTS_A2A_LANE_LOG=1` prints `#[a2a-lane] lsa` or `#[a2a-lane] gin-put` once for each lane a run takes.
+
+Every rank must opt in, be in a full LSA team, and set the same threshold; otherwise every rank stays on `gin.put`, because the two lanes do not wait on each other. So that every rank asks `ncclDevCommCreate` for the same resources, a `-D 3` communicator with a full LSA team reserves the lane's flags even without the opt-in: 33 KiB of device-communicator memory at 16 ranks, 129 KiB at most.
+
+```shell
+mpirun -np 4 -x NCCL_GIN_TYPE=7 -x RCCL_TESTS_A2A_LSA_LANE=1 ./build/alltoall_perf -b 64K -e 64M -f 2 -g 1 -R 2 -D 3 -c 1
 ```
 
 ## Unit tests

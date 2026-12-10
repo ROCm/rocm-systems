@@ -58,7 +58,7 @@
 
 
 // devcomm compat tables (defined in devcomm/devcomm_v*.cc in the real build).
-// devcomm-test.cc supplies v22902, v22907 and v23204 by compiling their sources; the
+// Binaries that need v22902, v22907 and v23204 compile their sources for real; the
 // rest only need to exist for getNcclVersionCompat's table to link.
 struct ncclDevCommCompat ncclDevCommCompat_v23000 = {};
 struct ncclDevCommCompat ncclDevCommCompat_v23100 = {};
@@ -150,6 +150,12 @@ ncclResult_t ncclCommWindowDeregister(ncclComm_t comm, ncclWindow_t win) {
 // ---------------------------------------------------------------------------
 // Group state machine.
 // ---------------------------------------------------------------------------
+
+// group.cc's thread-local group state, which group.h's inline helpers read, for binaries without group.cc.
+#ifndef RCCL_DEV_RUNTIME_MICRO_FAKES_OMIT_GROUP_STATE
+thread_local int ncclGroupDepth = 0;
+thread_local ncclResult_t ncclGroupError = ncclSuccess;
+#endif
 
 // Emitted by init.cc, which this binary does not link, so the redirected
 // NCCL_PARAM in dev_runtime.cc does not cover it. Routed through g_loadParam
@@ -308,7 +314,9 @@ ncclResult_t ncclGinConnectOnce(struct ncclComm* comm) { return g_devrGinConnect
 // installs its own so the capture-mode restore can be observed.
 static ncclResult_t DefaultGinDevCommSetup(struct ncclComm*, struct ncclDevCommRequirements const*,
                                            struct ncclDevResourceRequirements*, struct ncclGinBarrierReq const*, int,
-                                           struct ncclDevComm*, uint32_t, struct ncclDevCommCompat const*) {
+                                           struct ncclDevComm* devComm, uint32_t, struct ncclDevCommCompat const*) {
+  devComm->ginContextCount = 1;
+  devComm->ginHandles[0] = reinterpret_cast<void*>(0xACE);
   return ncclSuccess;
 }
 std::function<ncclResult_t(struct ncclComm*, struct ncclDevCommRequirements const*,
@@ -325,8 +333,16 @@ ncclResult_t ncclGinDevCommSetup(struct ncclComm* comm, struct ncclDevCommRequir
   return g_devrGinDevCommSetup(comm, reqs, resReqs, barrierReqs, nBarrierReqs, devComm, deviceCodeVersion,
                                devCompat);
 }
-ncclResult_t ncclGinDevCommFree(struct ncclComm*, struct ncclDevComm const*) { return ncclSuccess; }
-void ncclGinDevCommClearFields(struct ncclDevComm*) {}
+
+static ncclResult_t DefaultGinDevCommFree(struct ncclComm*, struct ncclDevComm const*) { return ncclSuccess; }
+std::function<ncclResult_t(struct ncclComm*, struct ncclDevComm const*)> g_devrGinDevCommFree = DefaultGinDevCommFree;
+ncclResult_t ncclGinDevCommFree(struct ncclComm* comm, struct ncclDevComm const* devComm) {
+  return g_devrGinDevCommFree(comm, devComm);
+}
+void ncclGinDevCommClearFields(struct ncclDevComm* devComm) {
+  devComm->ginContextCount = 0;
+  for (auto& handle : devComm->ginHandles) handle = nullptr;
+}
 #ifdef ENABLE_ROCSHMEM_GIN
 // Only referenced from ncclDevrCommCreateInternal's SDMA signal-binding block,
 // which is itself behind ENABLE_ROCSHMEM_GIN. Copied from develop's
@@ -353,6 +369,26 @@ ncclResult_t ncclGinRegister(struct ncclComm* comm, void* addr, size_t size,
                              uint32_t ginWinGenerations[NCCL_GIN_MAX_ACTIVE_BACKENDS], int winFlags,
                              bool multiSegment, int memType) {
   return g_devrGinRegister(comm, addr, size, hostWins, devWins, ginWinGenerations, winFlags, multiSegment, memType);
+}
+
+static ncclResult_t DefaultGinRegisterMultiSeg(struct ncclComm* comm, void* addr, size_t size,
+                                               void* hostWins[NCCL_GIN_MAX_CONNECTIONS],
+                                               ncclGinWindow_t devWins[NCCL_GIN_MAX_CONNECTIONS],
+                                               uint32_t gens[NCCL_GIN_MAX_ACTIVE_BACKENDS], int winFlags,
+                                               bool multiSegment, int memType) {
+  return g_devrGinRegister(comm, addr, size, hostWins, devWins, gens, winFlags, multiSegment, memType);
+}
+std::function<ncclResult_t(struct ncclComm*, void*, size_t, void*[NCCL_GIN_MAX_CONNECTIONS],
+                           ncclGinWindow_t[NCCL_GIN_MAX_CONNECTIONS], uint32_t[NCCL_GIN_MAX_ACTIVE_BACKENDS], int,
+                           bool, int)>
+    g_devrGinRegisterMultiSeg = DefaultGinRegisterMultiSeg;
+
+ncclResult_t rcclGinRegisterMultiSeg(struct ncclComm* comm, void* addr, size_t size,
+                                     void* hostWins[NCCL_GIN_MAX_CONNECTIONS],
+                                     ncclGinWindow_t devWins[NCCL_GIN_MAX_CONNECTIONS],
+                                     uint32_t ginWinGenerations[NCCL_GIN_MAX_ACTIVE_BACKENDS], int winFlags,
+                                     int memType) {
+  return g_devrGinRegisterMultiSeg(comm, addr, size, hostWins, devWins, ginWinGenerations, winFlags, true, memType);
 }
 
 static ncclResult_t DefaultGinDeregister(struct ncclComm*, void*[NCCL_GIN_MAX_CONNECTIONS],
@@ -386,6 +422,18 @@ std::function<ncclResult_t(struct ncclComm*, void*, size_t, void*[NCCL_GIN_MAX_C
 ncclResult_t ncclRmaProxyRegister(struct ncclComm* comm, void* addr, size_t size,
                                   void* hostWins[NCCL_GIN_MAX_CONNECTIONS]) {
   return g_devrRmaProxyRegister(comm, addr, size, hostWins);
+}
+
+static ncclResult_t DefaultRmaProxyRegisterMultiSeg(struct ncclComm* comm, void* addr, size_t size,
+                                                    void* hostWins[NCCL_GIN_MAX_CONNECTIONS]) {
+  return g_devrRmaProxyRegister(comm, addr, size, hostWins);
+}
+std::function<ncclResult_t(struct ncclComm*, void*, size_t, void*[NCCL_GIN_MAX_CONNECTIONS])>
+    g_devrRmaProxyRegisterMultiSeg = DefaultRmaProxyRegisterMultiSeg;
+
+ncclResult_t rcclRmaProxyRegisterMultiSeg(struct ncclComm* comm, void* addr, size_t size,
+                                          void* hostWins[NCCL_GIN_MAX_CONNECTIONS]) {
+  return g_devrRmaProxyRegisterMultiSeg(comm, addr, size, hostWins);
 }
 
 static ncclResult_t DefaultRmaProxyDeregister(struct ncclComm*, void*[NCCL_GIN_MAX_CONNECTIONS]) {
@@ -423,8 +471,8 @@ ncclResult_t ncclDevrAllocAndPopulateSegmentWindows(struct ncclDevrState* devr, 
 // The segment cross-rank layout check and the GIN segment-info build, both
 // reached from symMemoryRegisterGin and both real in dev_runtime_segments.cc.
 // dev-runtime-test.cc compiles that source and routes these seams to it, so
-// the no-op defaults here only serve the other suites in this binary, which
-// never enable GIN and so never reach either call.
+// the no-op defaults here only serve the other binaries linking this file,
+// which never enable GIN and so never reach either call.
 static ncclResult_t DefaultVerifySegmentLayouts(struct ncclDevrMemory*, struct ncclComm*) { return ncclSuccess; }
 std::function<ncclResult_t(struct ncclDevrMemory*, struct ncclComm*)> g_devrVerifySegmentLayouts =
     DefaultVerifySegmentLayouts;
@@ -472,17 +520,34 @@ ASSERT_HOOK_MATCHES_PROD(g_devrComputeCftSizes, computeCftSizes);
 
 // The bind/obtain half. Every call site is guarded by a live logical-endpoint
 // id or an explicit CFT request, and a zero-initialised comm has neither, so
-// these are link satisfiers on paths no suite in this binary reaches. Success
-// rather than ::abort() so a future CFT test fails on its own assertion
-// instead of taking the whole binary down.
-ncclResult_t symBindTeamLe(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId) { return ncclSuccess; }
+// these are link satisfiers on paths most suites never reach. Success rather
+// than ::abort() so a CFT test fails on its own assertion instead of taking the
+// whole binary down. symBindTeamLe is a seam (g_devrSymBindTeamLe) so
+// SymMemoryObtainCftTest can see which endpoints symMemoryObtain binds.
+static ncclResult_t DefaultSymBindTeamLe(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId) { return ncclSuccess; }
+std::function<ncclResult_t(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId)> g_devrSymBindTeamLe =
+    DefaultSymBindTeamLe;
+ncclResult_t symBindTeamLe(struct ncclComm* comm, struct ncclDevrMemory* mem, ncclCftLeId le) {
+  return g_devrSymBindTeamLe(comm, mem, le);
+}
+ASSERT_HOOK_MATCHES_PROD(g_devrSymBindTeamLe, symBindTeamLe);
 ncclResult_t symUnbindTeamLe(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId) { return ncclSuccess; }
-ncclResult_t symTeamObtainUcLe(struct ncclComm*, struct ncclDevrTeam*, struct ncclDevrState*, bool*, bool) {
+static ncclResult_t DefaultSymTeamObtainLe(struct ncclComm*, struct ncclDevrTeam*, struct ncclDevrState*, bool*,
+                                           bool) {
   return ncclSuccess;
 }
-ncclResult_t symTeamObtainMcLe(struct ncclComm*, struct ncclDevrTeam*, struct ncclDevrState*, bool*, bool) {
-  return ncclSuccess;
+DevrSymTeamObtainLeFn g_devrSymTeamObtainUcLe = DefaultSymTeamObtainLe;
+DevrSymTeamObtainLeFn g_devrSymTeamObtainMcLe = DefaultSymTeamObtainLe;
+ncclResult_t symTeamObtainUcLe(struct ncclComm* comm, struct ncclDevrTeam* t, struct ncclDevrState* devr,
+                               bool* needBarrier, bool counted) {
+  return g_devrSymTeamObtainUcLe(comm, t, devr, needBarrier, counted);
 }
+ncclResult_t symTeamObtainMcLe(struct ncclComm* comm, struct ncclDevrTeam* t, struct ncclDevrState* devr,
+                               bool* needBarrier, bool counted) {
+  return g_devrSymTeamObtainMcLe(comm, t, devr, needBarrier, counted);
+}
+ASSERT_HOOK_MATCHES_PROD(g_devrSymTeamObtainUcLe, symTeamObtainUcLe);
+ASSERT_HOOK_MATCHES_PROD(g_devrSymTeamObtainMcLe, symTeamObtainMcLe);
 
 // ---------------------------------------------------------------------------
 // Barrier requirement builders (host variants).
@@ -510,8 +575,8 @@ extern "C" ncclResult_t ncclCftBarrierCreateRequirement(ncclTeam_t, int, ncclCft
   return ncclSuccess;
 }
 
-// ncclRmaProxyEnabled is no longer faked here: the real predicate is linked into
-// this binary, so a fake would be a duplicate. Tests drive its terms instead of
+// ncclRmaProxyEnabled is not faked here: the binaries that reach it link the real
+// predicate (rma.cc), so a fake would be a duplicate. Tests drive its terms instead of
 // its answer.
 
 #undef ASSERT_HOOK_MATCHES_PROD
@@ -541,11 +606,14 @@ void ResetDevRuntimeMicroFakes() {
   g_devrBootstrapRecv                           = DefaultBootstrapRecv;
   g_devrGinConnectOnce                          = DefaultGinConnectOnce;
   g_devrGinDevCommSetup                         = DefaultGinDevCommSetup;
+  g_devrGinDevCommFree                          = DefaultGinDevCommFree;
   ResetMgmtTaskEnqFakes();
   g_devrGinRegister                             = DefaultGinRegister;
+  g_devrGinRegisterMultiSeg                     = DefaultGinRegisterMultiSeg;
   g_devrGinDeregister                           = DefaultGinDeregister;
   g_devrRmaProxyConnectOnce                     = DefaultRmaProxyConnectOnce;
   g_devrRmaProxyRegister                        = DefaultRmaProxyRegister;
+  g_devrRmaProxyRegisterMultiSeg                = DefaultRmaProxyRegisterMultiSeg;
   g_devrSpaceAlloc                              = DefaultSpaceAlloc;
   g_devrSpaceFree                               = DefaultSpaceFree;
   g_devrPopulateSegmentSizes                = DefaultPopulateSegmentSizes;
@@ -558,6 +626,9 @@ void ResetDevRuntimeMicroFakes() {
   g_devrNcclCommWindowDeregister                = DefaultCommWindowDeregister;
   ResetNcclDeviceCoreFakes();
   g_devrComputeCftSizes                         = DefaultComputeCftSizes;
+  g_devrSymBindTeamLe                           = DefaultSymBindTeamLe;
+  g_devrSymTeamObtainUcLe                       = DefaultSymTeamObtainLe;
+  g_devrSymTeamObtainMcLe                       = DefaultSymTeamObtainLe;
   g_devrNcclCommRegister                        = DefaultCommRegister;
   g_devrNcclCommDeregister                      = DefaultCommDeregister;
   g_devrRmaProxyDeregister                      = DefaultRmaProxyDeregister;

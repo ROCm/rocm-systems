@@ -258,6 +258,34 @@ fn the_builtin_agents_are_unpacked_on_first_use() {
     assert!(shown.is_object(), "{shown}");
 }
 
+#[cfg(feature = "rocjitsu")]
+#[test]
+fn saved_arithmetic_policy_is_rejected_by_hardware_dbt() {
+    let env = Env::new();
+    let mut profile: serde_json::Value =
+        serde_json::from_str(&env.ok(&["profile", "show", "mi350x"])).unwrap();
+    profile["emulator"]["options"]["arithmetic_semantics"] =
+        serde_json::json!({"String": "bit_exact_strict"});
+    for (name, backend, args) in [
+        ("strict-cpu", "rocjitsu", vec!["--emulator", "rocjitsu-dbt"]),
+        ("strict-dbt", "rocjitsu-dbt", vec![]),
+    ] {
+        profile["name"] = name.into();
+        profile["emulator"]["emulator"] = backend.into();
+        let source = env.root().join(format!("{name}.json"));
+        std::fs::write(&source, serde_json::to_vec(&profile).unwrap()).unwrap();
+        env.ok(&["profile", "import", source.to_str().unwrap()]);
+        let mut run = vec!["run", "--profile", name];
+        run.extend(args);
+        run.extend(["--", "/bin/true"]);
+        let error = env.fails(&run);
+        assert!(
+            error.contains("unknown option `arithmetic_semantics` for emulator `rocjitsu-dbt`"),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn profile_extra_fields_reach_the_daemon_config() {
     if skip_without_emulator() {
@@ -427,6 +455,64 @@ fn builtin_agents_without_sdma_queue_counts_are_upgraded() {
                 .is_some_and(|queues| queues > 0)
         );
     }
+}
+
+#[test]
+fn rocjitsu_starts_memory_keeper_without_preloading_mirage() {
+    if skip_without_emulator() {
+        return;
+    }
+    let env = Env::new();
+    env.create_profile("p");
+
+    let out = env
+        .mirage()
+        .env_remove("LD_PRELOAD")
+        .args(["run", "--profile", "p", "--", "/bin/true"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "mirage exited with {}: {stderr}",
+        out.status
+    );
+    assert!(!stderr.contains("Cannot start memory keeper"), "{stderr}");
+}
+
+#[test]
+fn rocjitsu_loads_race_plugin_from_library_directory() {
+    if skip_without_emulator() {
+        return;
+    }
+    let env = Env::new();
+    env.create_profile("p");
+
+    let out = env
+        .mirage()
+        .env_remove("LD_PRELOAD")
+        .env_remove("LD_LIBRARY_PATH")
+        .args([
+            "run",
+            "--profile",
+            "p",
+            "--plugin",
+            "race",
+            "--",
+            "/bin/true",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "mirage exited with {}: {stderr}",
+        out.status
+    );
+    assert!(
+        stderr.contains("ROCJITSU RACE DETECTION SUMMARY"),
+        "{stderr}"
+    );
 }
 
 #[test]

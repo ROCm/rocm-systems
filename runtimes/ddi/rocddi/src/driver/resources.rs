@@ -32,6 +32,7 @@ use crate::Error;
 #[cfg(test)]
 use crate::ErrorKind;
 use crate::device::Device;
+use crate::device::gpu::HostPublisher;
 use crate::device::gpu::kernel_queue::{
     DriverKernelQueue, KernelCommand, KernelQueueFormat, KernelQueueStatus, KernelQueueWait,
 };
@@ -109,6 +110,7 @@ impl DeviceDriverState {
         alignment: u64,
         address: u64,
     ) -> Result<VirtualAddressState, Error> {
+        let _operation = self.admit()?;
         match self {
             #[cfg(not(target_os = "linux"))]
             Self::Unavailable(never, ..) => match *never {},
@@ -223,6 +225,17 @@ pub(crate) enum VirtualHostMappingState {
 }
 
 impl VirtualHostMappingState {
+    pub(crate) fn diagnostic_memory(
+        &self,
+    ) -> Result<crate::device::gpu::diagnostic::DiagnosticMemory<'_>, Error> {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never, ..) => match *never {},
+            #[cfg(target_os = "linux")]
+            Self::LinuxKfd(mapping) => mapping.diagnostic_memory(),
+        }
+    }
+
     pub(crate) fn set_permissions(&mut self, permissions: DeviceAccess) -> Result<(), Error> {
         match self {
             #[cfg(not(target_os = "linux"))]
@@ -255,6 +268,30 @@ pub(crate) enum AllocationState {
 }
 
 impl AllocationState {
+    pub(crate) fn publish_host_writes(&self, kernel_call: bool) -> Result<(), Error> {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never) => match *never {},
+            #[cfg(target_os = "linux")]
+            Self::LinuxKfd(allocation) => {
+                allocation.driver_state().publish_host_writes(kernel_call)
+            }
+            #[cfg(test)]
+            Self::Test(_) => unsupported_memory(),
+        }
+    }
+
+    pub(crate) fn admit(&self) -> Result<crate::session::SessionOperation, Error> {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never, ..) => match *never {},
+            #[cfg(target_os = "linux")]
+            Self::LinuxKfd(allocation) => allocation.admit(),
+            #[cfg(test)]
+            Self::Test(allocation) => allocation.admit(),
+        }
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn from_linux_kfd(driver: &Shared<KfdDriver>, inner: Owned<KfdAllocation>) -> Self {
         Self::LinuxKfd(DriverAllocation::new(driver.clone(), inner))
@@ -314,6 +351,22 @@ impl AllocationState {
         }
     }
 
+    pub(crate) fn diagnostic_memory(
+        &self,
+    ) -> Result<crate::device::gpu::diagnostic::DiagnosticMemory<'_>, Error> {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never, ..) => match *never {},
+            #[cfg(target_os = "linux")]
+            Self::LinuxKfd(allocation) => allocation.driver_state().diagnostic_memory(),
+            #[cfg(test)]
+            Self::Test(_) => Err(Error::Operation {
+                kind: ErrorKind::Unsupported,
+                detail: "test diagnostic memory",
+            }),
+        }
+    }
+
     pub(crate) fn backing_offset(&self) -> Option<u64> {
         match self {
             #[cfg(not(target_os = "linux"))]
@@ -329,6 +382,7 @@ impl AllocationState {
         &self,
         identity: crate::memory::device::LocalBackingIdentity,
     ) -> Result<(), Error> {
+        let _operation = self.admit()?;
         match self {
             #[cfg(not(target_os = "linux"))]
             Self::Unavailable(never, ..) => match *never {},
@@ -469,6 +523,7 @@ impl DeviceDriverState {
         alignment: u64,
         permissions: DeviceAccess,
     ) -> Result<Allocation, Error> {
+        let _operation = self.admit()?;
         match self {
             #[cfg(not(target_os = "linux"))]
             Self::Unavailable(never, ..) => match *never {},
@@ -494,6 +549,7 @@ impl DeviceDriverState {
         &self,
         request: HostRegistration,
     ) -> Result<Allocation, Error> {
+        let _operation = self.admit()?;
         match self {
             #[cfg(not(target_os = "linux"))]
             Self::Unavailable(never, ..) => match *never {},
@@ -520,6 +576,7 @@ impl DeviceDriverState {
         size: u64,
         options: VirtualMemoryOptions,
     ) -> Result<VirtualMemory, Error> {
+        let _operation = self.admit()?;
         match self {
             #[cfg(not(target_os = "linux"))]
             Self::Unavailable(never, ..) => match *never {},
@@ -545,6 +602,7 @@ impl DeviceDriverState {
         reservation: &VirtualAddressState,
         request: VirtualMapRequest,
     ) -> Result<VirtualDeviceMappingState, Error> {
+        let _operation = self.admit()?;
         match (self, memory, reservation) {
             #[cfg(not(target_os = "linux"))]
             (Self::Unavailable(never, ..), ..) => match *never {},
@@ -576,6 +634,7 @@ impl DeviceDriverState {
         alignment: u64,
         permissions: DeviceAccess,
     ) -> Result<Allocation, Error> {
+        let _operation = self.admit()?;
         match self {
             #[cfg(not(target_os = "linux"))]
             Self::Unavailable(never, ..) => match *never {},
@@ -631,6 +690,7 @@ impl DeviceDriverState {
         peers: &[&Device],
         request: HostRegistration,
     ) -> Result<Allocation, Error> {
+        let _operation = self.admit()?;
         match self {
             #[cfg(not(target_os = "linux"))]
             Self::Unavailable(never, ..) => match *never {},
@@ -660,6 +720,7 @@ impl DeviceDriverState {
 
 impl GpuDriverRef<'_> {
     pub(crate) fn allocate_queue_scratch(&self, size: u64) -> Result<Allocation, Error> {
+        let _operation = self.admit()?;
         match self {
             #[cfg(not(target_os = "linux"))]
             Self::Unavailable(never, ..) => match *never {},
@@ -676,6 +737,7 @@ impl GpuDriverRef<'_> {
     }
 
     pub(crate) fn map_mmio_remap(&self) -> Result<Allocation, Error> {
+        let _operation = self.admit()?;
         match self {
             #[cfg(not(target_os = "linux"))]
             Self::Unavailable(never, ..) => match *never {},
@@ -685,6 +747,18 @@ impl GpuDriverRef<'_> {
             )),
             #[cfg(test)]
             Self::Test { .. } => Err(super::instance::unsupported_test_gpu()),
+        }
+    }
+
+    pub(crate) fn open_host_publisher(&self) -> Result<Option<HostPublisher>, Error> {
+        let _operation = self.admit()?;
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never, ..) => match *never {},
+            #[cfg(target_os = "linux")]
+            Self::LinuxKfd { driver, state } => state.open_host_publisher(driver),
+            #[cfg(test)]
+            Self::Test { .. } => Ok(None),
         }
     }
 }
@@ -751,6 +825,52 @@ impl QueueState {
         }
     }
 
+    pub(crate) fn publication_consumed(&self) -> bool {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never, ..) => match *never {},
+            #[cfg(target_os = "linux")]
+            Self::LinuxKfd(queue) => queue.publication_consumed(),
+            #[cfg(test)]
+            Self::Test(queue) => queue.publication_consumed(),
+        }
+    }
+
+    pub(crate) fn execution_status(&self) -> Result<(), Error> {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never, ..) => match *never {},
+            #[cfg(target_os = "linux")]
+            Self::LinuxKfd(queue) => queue.execution_status(),
+            #[cfg(test)]
+            Self::Test(queue) => queue.execution_status(),
+        }
+    }
+
+    pub(crate) fn query_vm_fault(&self) -> Result<bool, Error> {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never, ..) => match *never {},
+            #[cfg(target_os = "linux")]
+            Self::LinuxKfd(queue) => queue.query_vm_fault(),
+            #[cfg(test)]
+            Self::Test(queue) => queue.query_vm_fault(),
+        }
+    }
+
+    pub(crate) fn core_snapshot(
+        &mut self,
+    ) -> Result<crate::device::gpu::diagnostic::CoreQueueSnapshot<'_>, Error> {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never, ..) => match *never {},
+            #[cfg(target_os = "linux")]
+            Self::LinuxKfd(queue) => queue.core_snapshot(),
+            #[cfg(test)]
+            Self::Test(queue) => queue.core_snapshot(),
+        }
+    }
+
     pub(crate) fn inactivate(&mut self) -> Result<(), Error> {
         match self {
             #[cfg(not(target_os = "linux"))]
@@ -759,6 +879,34 @@ impl QueueState {
             Self::LinuxKfd(queue) => queue.inactivate(),
             #[cfg(test)]
             Self::Test(queue) => queue.inactivate(),
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn retire_execution(&mut self) -> Result<(), Error> {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never, ..) => match *never {},
+            #[cfg(target_os = "linux")]
+            // SAFETY: The caller permanently stopped all producers.
+            Self::LinuxKfd(queue) => unsafe { queue.retire_execution() },
+            #[cfg(test)]
+            // SAFETY: The caller permanently stopped all producers.
+            Self::Test(queue) => unsafe { queue.retire_execution() },
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn set_dispatch_timestamps(&self, enabled: bool) -> Result<(), Error> {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never, ..) => match *never {},
+            #[cfg(target_os = "linux")]
+            // SAFETY: The caller joined all work and serialized reconfiguration.
+            Self::LinuxKfd(queue) => unsafe { queue.set_dispatch_timestamps(enabled) },
+            #[cfg(test)]
+            // SAFETY: The caller joined all work and serialized reconfiguration.
+            Self::Test(queue) => unsafe { queue.set_dispatch_timestamps(enabled) },
         }
     }
 
@@ -811,6 +959,40 @@ impl QueueState {
             Self::LinuxKfd(queue) => queue.enable_async_scratch(),
             #[cfg(test)]
             Self::Test(queue) => queue.enable_async_scratch(),
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn enable_scratch_service(
+        &mut self,
+        event: Option<(u64, u32)>,
+    ) -> Result<usize, Error> {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never, ..) => match *never {},
+            #[cfg(target_os = "linux")]
+            // SAFETY: The caller retains the event and excludes publication.
+            Self::LinuxKfd(queue) => unsafe { queue.enable_scratch_service(event) },
+            #[cfg(test)]
+            // SAFETY: The same contract applies to test transports.
+            Self::Test(queue) => unsafe { queue.enable_scratch_service(event) },
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn update_serviced_scratch(
+        &self,
+        scratch: Option<QueueScratch>,
+    ) -> Result<(), Error> {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never, ..) => match *never {},
+            #[cfg(target_os = "linux")]
+            // SAFETY: The caller serializes service and preserves backing.
+            Self::LinuxKfd(queue) => unsafe { queue.update_serviced_scratch(scratch) },
+            #[cfg(test)]
+            // SAFETY: The same contract applies to test transports.
+            Self::Test(queue) => unsafe { queue.update_serviced_scratch(scratch) },
         }
     }
 
@@ -995,6 +1177,7 @@ impl GpuDriverRef<'_> {
     /// Every GPU address in the request remains backed through queue teardown.
     #[allow(unsafe_code)]
     pub(crate) unsafe fn create_queue(&self, desc: QueueRequest) -> Result<QueueState, Error> {
+        let _operation = self.admit()?;
         match self {
             #[cfg(not(target_os = "linux"))]
             Self::Unavailable(never, ..) => match *never {},
@@ -1024,6 +1207,7 @@ impl GpuDriverRef<'_> {
         &self,
         format: KernelQueueFormat,
     ) -> Result<KernelQueueState, Error> {
+        let _operation = self.admit()?;
         match self {
             #[cfg(not(target_os = "linux"))]
             Self::Unavailable(never, ..) => match *never {},
@@ -1044,6 +1228,7 @@ impl GpuDriverRef<'_> {
         &self,
         request: PcSamplingRequest,
     ) -> Result<PcSamplingState, Error> {
+        let _operation = self.admit()?;
         match self {
             #[cfg(not(target_os = "linux"))]
             Self::Unavailable(never, ..) => match *never {},

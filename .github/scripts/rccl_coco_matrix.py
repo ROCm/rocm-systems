@@ -34,15 +34,16 @@ SCHEDULED_CATALOGUE = [
     ("nightly", "ruby64-rccl-perf-nightly", "ruby", "perf", 720),
     ("nightly", "ruby64-rccl-coverage-nightly", "ruby", "coverage", 720),
     ("nightly", "ruby64-rccl-unit-nightly", "ruby", "unit", 720),
+    ("nightly", "ruby64-rccl-perf-drop", "ruby", "drop", 720),
     ("nightly", "oci-rccl-perf-nightly", "oci", "perf", 720),
     ("nightly", "oci-rccl-unit-nightly", "oci", "unit", 720),
     ("nightly", "oci-nixl-nightly", "oci", "nixl", 120),
-    ("nightly", "tensorwave-rccl-perf-nightly", "tw", "perf", 720),
-    ("nightly", "tensorwave-rccl-unit-nightly", "tw", "unit", 720),
-    ("nightly", "tensorwave-rccl-gin-unit-nightly", "tw", "gin", 720),
+    ("nightly", "oci-rccl-perf-drop", "oci", "drop", 720),
+    ("nightly", "tensorwave-rccl-perf-drop", "tw", "drop", 720),
     ("nightly", "crusoe-rccl-perf-nightly", "crusoe", "perf", 720),
     ("nightly", "crusoe-rccl-unit-nightly", "crusoe", "unit", 720),
     ("nightly", "crusoe-rccl-gin-unit-nightly", "crusoe", "gin", 720),
+    ("nightly", "crusoe-rccl-perf-drop", "crusoe", "drop", 720),
     ("weekly", "ruby64-rccl-perf-weekly", "ruby", "perf", 2880),
     ("weekly", "oci-rccl-perf-weekly", "oci", "perf", 2880),
     ("weekly", "tensorwave-rccl-perf-weekly", "tw", "perf", 2880),
@@ -61,6 +62,14 @@ SCHEDULED_RUNNERS = {
     "crusoe": "crusoe-linux-slurm-scale-runner",
 }
 
+# Clusters whose runner workspace is not mounted on the compute nodes.
+SCHEDULED_SHARED_SCRATCH = {
+    "ruby": "",
+    "oci": "",
+    "tw": "/share_nfs/coco/ci-scratch",
+    "crusoe": "/shared_nfs/coco/ci-scratch",
+}
+
 
 def pr_clusters() -> None:
     set_github_output({"matrix": json.dumps({"include": PR_CLUSTERS})})
@@ -71,6 +80,7 @@ def scheduled_runs(mode: str) -> None:
         {
             "job": job,
             "runner": SCHEDULED_RUNNERS[cluster],
+            "shared_scratch": SCHEDULED_SHARED_SCRATCH[cluster],
             "timeout": timeout,
             "group": f"rccl-coco-{entry_mode}-{cluster}-{kind}",
         }

@@ -22,8 +22,10 @@ use crate::device::Device;
 use crate::driver::kfd_notifications;
 use crate::driver::{DeviceDriverState, DriverInstance, DriverInstanceId};
 use crate::error::error;
-use crate::memory::storage::try_vec_with_capacity;
-use crate::session::Session;
+#[cfg(target_os = "linux")]
+use crate::memory::storage::TryPush;
+use crate::memory::storage::{Allocator, OwnerVec, try_vec_with_capacity};
+use crate::session::{Session, SessionAdmission};
 use crate::{Error, ErrorKind};
 
 /// Address relationship required by a frontend's signal representation.
@@ -147,8 +149,9 @@ enum ProviderService {
 
 /// One frontend's services, separately owned for each installed provider.
 pub struct SignalEventService {
+    admission: SessionAdmission,
     process: crate::os::ProcessIdentity,
-    providers: Vec<(DriverInstanceId, ProviderService)>,
+    providers: OwnerVec<(DriverInstanceId, ProviderService)>,
     unresolved: bool,
 }
 
@@ -158,15 +161,26 @@ impl SignalEventService {
     /// # Errors
     /// Reports invalid session ownership or metadata allocation failure.
     pub fn new(session: &Session) -> Result<Self, Error> {
+        Self::with_allocator(session, Allocator::system())
+    }
+
+    /// Retains the frontend's allocator for its private provider catalog.
+    /// Shared native pages and driver connections keep their own allocators.
+    ///
+    /// # Errors
+    /// Reports invalid session ownership or metadata allocation failure.
+    pub fn with_allocator(session: &Session, allocator: Allocator) -> Result<Self, Error> {
+        let admission = session.admission().clone();
+        let _operation = admission.enter()?;
         let drivers = session.installed_drivers()?;
-        let mut providers = try_vec_with_capacity(drivers.len())?;
+        let mut providers = OwnerVec::try_with_allocator(allocator, drivers.len())?;
         for driver in drivers {
             match driver {
                 #[cfg(target_os = "linux")]
-                DriverInstance::LinuxKfd(_) => providers.push((
+                DriverInstance::LinuxKfd(_) => providers.try_push((
                     driver.instance_id(),
                     ProviderService::Kfd(kfd_notifications::SignalEventService::new(session)),
-                )),
+                ))?,
                 #[cfg(test)]
                 DriverInstance::Test(_) => (),
                 #[cfg(not(target_os = "linux"))]
@@ -174,6 +188,7 @@ impl SignalEventService {
             }
         }
         Ok(Self {
+            admission,
             process: session.process_identity(),
             providers,
             unresolved: false,
@@ -217,6 +232,7 @@ impl SignalEventService {
         device: &Device,
         addressing: SignalEventAddressing,
     ) -> Result<(SignalEvent, SignalEventMailbox), Error> {
+        let _operation = self.admission.enter()?;
         self.check()?;
         let id = device.endpoint.driver_instance;
         let (_, provider) = self
@@ -255,6 +271,7 @@ impl SignalEventService {
         device: &Device,
         event: &SignalEvent,
     ) -> Result<SignalEventMailbox, Error> {
+        let _operation = self.admission.enter()?;
         self.check()?;
         if event.provider != device.endpoint.driver_instance {
             return Err(error(
@@ -291,7 +308,7 @@ impl SignalEventService {
     /// Retains unfinished native resources for a later release attempt.
     pub fn release(&mut self) -> Result<bool, Error> {
         self.check()?;
-        for (_, provider) in &mut self.providers {
+        for (_, provider) in self.providers.as_mut_slice() {
             match provider {
                 #[cfg(target_os = "linux")]
                 ProviderService::Kfd(service) => self.unresolved |= service.release()?,
@@ -308,6 +325,7 @@ impl SignalEventService {
 /// # Errors
 /// Reports provider state failure. This is not an event or capacity reservation.
 pub fn signal_event_available(device: &Device) -> Result<bool, Error> {
+    let _operation = device.driver_state.admit()?;
     match &device.driver_state {
         #[cfg(target_os = "linux")]
         DeviceDriverState::LinuxKfd { .. } => {
@@ -396,6 +414,42 @@ mod tests {
         drop(allocations);
         host.free().unwrap();
         session.destroy().unwrap();
+    }
+
+    #[test]
+    fn passive_service_cannot_acquire_after_retirement_and_can_still_release() {
+        let driver = DriverInstance::Test(
+            Shared::new(TestDriver::new(
+                [0x74; 16],
+                EndpointKind::Npu,
+                DriverContextLifetime::Session,
+            ))
+            .unwrap(),
+        );
+        let mut session =
+            Session::from_drivers(vec![driver], DriverContextLifetime::Session).unwrap();
+        let mut service = SignalEventService::new(&session).unwrap();
+        let device = session
+            .activate(&session.open_endpoint([0x74; 16]).unwrap())
+            .unwrap();
+        session.begin_retirement().unwrap();
+        assert!(SignalEventService::new(&session).is_err());
+        let error = service
+            .create(&device, SignalEventAddressing::Mapped)
+            .err()
+            .unwrap();
+        assert!(matches!(
+            error,
+            Error::Operation {
+                kind: ErrorKind::Unsupported,
+                detail: "session cannot admit a new operation",
+            }
+        ));
+        drop(device);
+        assert!(!service.release().unwrap());
+        service.preflight_session_destroy(&mut session).unwrap();
+        session.destroy().unwrap();
+        assert!(!service.release().unwrap());
     }
 
     #[test]

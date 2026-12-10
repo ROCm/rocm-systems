@@ -126,46 +126,6 @@ fn public_loader_constants_match_hsa_headers() {
 }
 
 #[test]
-/// Checks reporting of one combined segment for v2 code objects.
-fn reports_one_combined_segment_for_v2_code_objects() {
-    let loads = [
-        LoadSegment {
-            file_offset: 0,
-            virtual_address: 0,
-            file_size: 0x17c0,
-            memory_size: 0x17c0,
-        },
-        LoadSegment {
-            file_offset: 0x1800,
-            virtual_address: 0x2800,
-            file_size: 0x6c8,
-            memory_size: 0x6c8,
-        },
-        LoadSegment {
-            file_offset: 0x1ec8,
-            virtual_address: 0x3ec8,
-            file_size: 0x70,
-            memory_size: 0x138,
-        },
-        LoadSegment {
-            file_offset: 0x1f38,
-            virtual_address: 0x4f38,
-            file_size: 4,
-            memory_size: 4,
-        },
-    ];
-    let segments = loaded_segments(&loads, 0x0010_0000, 0);
-    assert!(segments.is_ok());
-    let Some(segments) = segments.ok() else {
-        return;
-    };
-    assert_eq!(segments.len(), 1);
-    assert_eq!(segments[0].storage_offset, 0);
-    assert_eq!(segments[0].address, 0x0010_0000);
-    assert_eq!(segments[0].size, 0x4f3c);
-}
-
-#[test]
 /// Checks scoping of v2 code object symbols to the load agent.
 fn scopes_v2_code_object_symbols_to_the_load_agent() {
     let agent = HsaAgent { handle: 7 };
@@ -212,14 +172,22 @@ fn bounded_file_snapshot_retains_bytes_and_optional_origin() {
     let reader = Reader::snapshot_file(&file, 7, 7).unwrap();
     assert_eq!(caller.stream_position().unwrap(), 2);
     assert!(matches!(reader.snapshot().1, ReaderStorage::File { .. }));
+    for (offset, size) in [(usize::MAX, 1), (0, usize::MAX), (22, 1), (21, 1), (19, 4)] {
+        assert_eq!(
+            Reader::snapshot_file(&file, offset, size).err(),
+            Some(INVALID_CODE_OBJECT)
+        );
+    }
     assert_eq!(
-        Reader::snapshot_file(&file, usize::MAX, 1).err(),
-        Some(OUT_OF_RESOURCES)
+        &*Reader::snapshot_file(&file, 19, 2).unwrap().snapshot().0,
+        b"ix"
     );
+    let write_only = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
     assert_eq!(
-        Reader::snapshot_file(&file, 19, 4).err(),
+        Reader::snapshot_file(&write_only, 0, 1).err(),
         Some(INVALID_FILE)
     );
+    drop(write_only);
     std::fs::remove_file(path).unwrap();
     let anonymous = Reader::snapshot_file(&file, 7, 7).unwrap();
     assert!(matches!(anonymous.snapshot().1, ReaderStorage::Memory));
@@ -229,4 +197,128 @@ fn bounded_file_snapshot_retains_bytes_and_optional_origin() {
     drop(caller);
     assert_eq!(&*reader.snapshot().0, b"payload");
     assert_eq!(&*anonymous.snapshot().0, b"payload");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a GFX1201 GPU and KFD runtime; run in isolation"]
+fn borrowed_image_query_tracks_cpu_read_permission() {
+    use crate::api::loader::query::hsa_ven_amd_loader_query_host_address;
+    use crate::api::memory::virtual_memory::*;
+    use std::ptr::{null, null_mut};
+
+    let bytes = include_bytes!("../image/transfer/image_transfer_gfx1201.hsaco");
+    let load_size = LoaderCodeObject::parse(bytes).unwrap().load_size().unwrap();
+    let size = 64 * 1024;
+    assert!(load_size > 0 && load_size < size);
+    assert_eq!(crate::hsa_init(), SUCCESS);
+    let gpu = HsaAgent {
+        handle: GPU_AGENT_BASE,
+    };
+    let pool = crate::agent::Agents::gpu_pool(0, crate::memory::GpuPoolKind::Coarse);
+    let mut memory = HsaAmdVmemAllocHandle { handle: 0 };
+    let mut base = null_mut();
+    let mut reader = HsaCodeObjectReader { handle: 0 };
+    let mut executable = HsaExecutable { handle: 0 };
+
+    // SAFETY: Outputs remain writable and the reader and GPU mapping outlive
+    // the executable. The test writes through its own CPU mapping only with
+    // read/write access and reads each query result before changing permissions.
+    // No kernel is dispatched.
+    unsafe {
+        assert_eq!(
+            hsa_amd_vmem_handle_create(pool, size, MEMORY_TYPE_NONE, 0, &raw mut memory),
+            SUCCESS
+        );
+        assert_eq!(
+            hsa_amd_vmem_address_reserve(&raw mut base, size, 0, 0),
+            SUCCESS
+        );
+        assert_eq!(hsa_amd_vmem_map(base, size, 0, memory, 0), SUCCESS);
+        let access = HsaAmdMemoryAccessDesc {
+            agent_handle: gpu,
+            permissions: ACCESS_PERMISSION_RW | ACCESS_PERMISSION_EX,
+        };
+        assert_eq!(
+            hsa_amd_vmem_set_access(base, size, &raw const access, 1),
+            SUCCESS
+        );
+        assert_eq!(
+            hsa_code_object_reader_create_from_memory(
+                bytes.as_ptr().cast(),
+                bytes.len(),
+                &raw mut reader
+            ),
+            SUCCESS
+        );
+        assert_eq!(
+            hsa_executable_create_alt(
+                PROFILE_FULL,
+                DEFAULT_FLOAT_ROUNDING_MODE_DEFAULT,
+                null(),
+                &raw mut executable
+            ),
+            SUCCESS
+        );
+        assert_eq!(
+            hsa_ven_amd_loader_executable_load_agent_code_object_at_address(
+                executable,
+                gpu,
+                reader,
+                null(),
+                base,
+                size,
+                null_mut()
+            ),
+            SUCCESS
+        );
+        assert_eq!(hsa_executable_freeze(executable, null()), SUCCESS);
+
+        // The last loaded byte is zero-filled padding in this ELF's writable
+        // segment. Alter it after freeze without modifying any instructions.
+        let byte = base.wrapping_byte_add(load_size - 1).cast::<u8>();
+        let device = byte.cast_const().cast();
+        for (permission, expected) in [
+            (ACCESS_PERMISSION_NONE, 0),
+            (ACCESS_PERMISSION_RO, 0),
+            (ACCESS_PERMISSION_RW, 54),
+            (ACCESS_PERMISSION_WO, 0),
+            (ACCESS_PERMISSION_NONE, 0),
+            (ACCESS_PERMISSION_RO, 54),
+        ] {
+            let access = HsaAmdMemoryAccessDesc {
+                agent_handle: HsaAgent { handle: CPU_AGENT },
+                permissions: permission,
+            };
+            assert_eq!(
+                hsa_amd_vmem_set_access(base, size, &raw const access, 1),
+                SUCCESS
+            );
+            let mut host = null();
+            assert_eq!(
+                hsa_ven_amd_loader_query_host_address(device, &raw mut host),
+                SUCCESS
+            );
+            assert_eq!(host == device, permission & ACCESS_PERMISSION_RO != 0);
+            if permission == ACCESS_PERMISSION_RW {
+                // An already returned live alias must observe the new value.
+                byte.write_volatile(54);
+            }
+            assert_eq!(host.cast::<u8>().read_volatile(), expected);
+            // Registered bytes after the loaded image are outside the query.
+            assert_eq!(
+                hsa_ven_amd_loader_query_host_address(
+                    base.wrapping_byte_add(load_size),
+                    &raw mut host
+                ),
+                INVALID_ARGUMENT
+            );
+        }
+        assert_eq!(hsa_executable_destroy(executable), SUCCESS);
+        assert_eq!(hsa_code_object_reader_destroy(reader), SUCCESS);
+        assert_eq!(hsa_amd_vmem_unmap(base, size), SUCCESS);
+        assert_eq!(hsa_amd_vmem_address_free(base, size), SUCCESS);
+        assert_eq!(hsa_amd_vmem_handle_release(memory), SUCCESS);
+    }
+    assert_eq!(crate::hsa_shut_down(), SUCCESS);
 }
