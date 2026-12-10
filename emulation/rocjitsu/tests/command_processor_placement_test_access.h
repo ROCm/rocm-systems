@@ -7,10 +7,10 @@
 #pragma once
 
 #include "rocjitsu/vm/amdgpu/command_processor.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/spi.h"
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4.h"
-#include "rocjitsu/vm/amdgpu/spi.h"
 
 #include <cstdint>
 #include <memory>

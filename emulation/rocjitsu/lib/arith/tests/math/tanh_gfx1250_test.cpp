@@ -97,7 +97,7 @@ template <bool Half> void check() {
                 const uint32_t keep = shift ? 0xffffU : 0xffff0000U;
                 EXPECT_EQ(actual[lane] & keep, before[lane] & keep);
               }
-              if (semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY && lane != 1) {
+              if (lane != 1) {
                 const double got = Half ? half_value(uint16_t(actual[lane] >> shift))
                                         : std::bit_cast<float>(actual[lane]);
                 const double want =

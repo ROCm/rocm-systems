@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Shared flag validation, semantics resolution, FP bit casts, and CPU level checks.
+// Shared flag validation, semantics queries, FP bit casts, and CPU level checks.
 // Internal helpers shared by instruction implementations; not part of the public C API.
 
 #pragma once
@@ -15,7 +15,6 @@
 #include <type_traits>
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
-
 // Guest controls shared by FP16 and FP32 FMA. gfx11 additionally accepts DX10_CLAMP_OFF.
 inline constexpr uint64_t kFmaGuestFpFlags = RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
                                              RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
@@ -41,27 +40,19 @@ inline double as_double(uint64_t bits) { return rocjitsu::arith::bit_cast<double
 // Return the FP64 representation without numeric conversion.
 inline uint64_t double_bits(double value) { return rocjitsu::arith::bit_cast<uint64_t>(value); }
 
-// Resolve only the semantics field for validation; explicit modes are unchanged.
-// Callers preserve any additional Compatibility policy before calling this helper.
-inline uint64_t resolve_compatibility(uint64_t flags, uint64_t semantics) {
-  return (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY
-             ? (flags & ~RJ_ARITH_SEMANTICS_MASK) | semantics
-             : flags;
-}
-
 // Test the caller-selected CPU level, ignoring semantics and fine-grained feature bits.
 inline bool cpu_level_at_least(uint64_t flags, uint64_t level) {
   return (flags & RJ_CPU_LEVEL_MASK) >= level;
 }
 
-// These queries operate on resolved semantics; validation rejects reserved values.
+// These queries inspect the semantics field; validation rejects reserved values.
 inline bool is_exact(uint64_t flags) {
   const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
   return semantics >= RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT &&
          semantics <= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
 }
 
-// Return whether resolved semantics require guest FP status reporting.
+// Return whether the requested semantics require guest FP status reporting.
 inline bool reports_fp_status(uint64_t flags) {
   return (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
 }
@@ -73,20 +64,16 @@ inline uint64_t without_fp_status(uint64_t flags) {
              : flags;
 }
 
-// Accept ordinary semantics modes 0..3; reject reserved or unresolved compatibility modes.
+// Accept ordinary semantics modes 0..3; reject reserved modes.
 inline int validate_semantics(uint64_t flags) {
   return (flags & RJ_ARITH_SEMANTICS_MASK) > RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
              ? RJ_ARITH_ERROR_INVALID_FLAGS
              : RJ_ARITH_SUCCESS;
 }
 
-// Resolve Compatibility to Loose and reject exact requests for an entry point whose numeric
-// model has not been checked against its architecture's hardware. Mode 2 reports the missing
-// exactness evidence; so does mode 3 on an entry without a status operand. Mode 3 on an entry
-// with a status operand passes through, so the shared entry validates the remaining controls
-// and reports the missing status model exactly as its exact-capable sibling does.
-inline int loose_only(uint64_t &flags, bool status_operand) {
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+// Reject strict requests for an unqualified numerical model. When status is an operand,
+// forward strict-with-status so the shared entry point reports the missing status model.
+inline int loose_only(uint64_t flags, bool status_operand) {
   if (int error = validate_semantics(flags)) {
     return error;
   }
@@ -103,8 +90,6 @@ inline int loose_only(uint64_t &flags, bool status_operand) {
 // unsupported_instruction_flags must be zero.
 inline int validate(uint64_t flags, uint64_t unsupported_instruction_flags,
                     uint64_t supported_fp_flags = 0) {
-  // Only advertised guest FP controls are accepted; compatibility must already be resolved by
-  // the entry point.
   constexpr uint64_t known = RJ_CPU_LEVEL_MASK | RJ_ARITH_SEMANTICS_MASK | RJ_ARITH_FP16_OVFL;
   if ((flags & ~(known | supported_fp_flags)) || (flags & RJ_CPU_LEVEL_MASK) > RJ_CPU_X86_64_ZEN4 ||
       unsupported_instruction_flags || validate_semantics(flags)) {
@@ -112,5 +97,4 @@ inline int validate(uint64_t flags, uint64_t unsupported_instruction_flags,
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

@@ -16,7 +16,6 @@
 #include <stdint.h>
 
 namespace {
-
 // Swizzle VGPR lanes for the selected lanes. Reject invalid controls before changing outputs.
 template <int Lanes>
 int swizzle(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
@@ -74,14 +73,12 @@ int swizzle(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Swizzle source VGPR lanes for selected lanes.
 // Return errors before changing outputs.
 int rj_arith_ds_swizzle_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a, uint16_t offset) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -92,7 +89,6 @@ int rj_arith_ds_swizzle_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t ins
 // Return errors before changing outputs.
 int rj_arith_ds_swizzle_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a, uint16_t offset) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

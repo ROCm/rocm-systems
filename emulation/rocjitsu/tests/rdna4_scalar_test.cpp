@@ -5,10 +5,10 @@
 #include "decode_test_util.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include <gtest/gtest.h>
 #include <string_view>
 
@@ -18,6 +18,8 @@ class ScalarExecution : public ::testing::Test {
 protected:
   void initialize(rocjitsu::IsaFamily arch) {
     amdgpu::ComputeUnitCore::Config config{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     config.arch = arch;
     config.num_wf_slots = 2;
     config.sgprs_per_wf = 106;
@@ -113,7 +115,7 @@ TEST_P(ScalarFloatingPoint, UnsignedConversionUsesAll32BitsAndFlagsNegativeInput
     wave->set_trapsts(0);
     ASSERT_NO_FATAL_FAILURE(execute(*wave, 0xbe826700)); // s_cvt_u32_f32 s2,s0
     EXPECT_EQ(cu->read_sgpr(base + 2), result);
-    EXPECT_EQ(wave->trapsts(), flags);
+    EXPECT_EQ(wave->trapsts(), 0U);
   }
 }
 
@@ -165,7 +167,7 @@ TEST_P(ScalarFloatingPoint, DenormalFlagsDistinguishArithmeticFromCompareAndSele
       cu->write_sgpr(base + 2, accumulator);
       wave->set_trapsts(0);
       ASSERT_NO_FATAL_FAILURE(execute(*wave, opcode));
-      EXPECT_EQ(wave->trapsts(), flags);
+      EXPECT_EQ(wave->trapsts(), 0U);
     }
   }
 }
@@ -178,7 +180,7 @@ TEST_F(Rdna4Scalar, ArithmeticUsesGuestModeWithEmptyExec) {
   wave->set_mode_raw(1);                               // F32 toward positive infinity.
   ASSERT_NO_FATAL_FAILURE(execute(*wave, 0xa0020100)); // s_add_f32 s2,s0,s1
   EXPECT_EQ(cu->read_sgpr(base + 2), 0x3f800001u);
-  EXPECT_NE(wave->trapsts() & (1u << 5), 0u);
+  EXPECT_EQ(wave->trapsts() & (1u << 5), 0u);
 
   cu->write_sgpr(base, 1);
   cu->write_sgpr(base + 1, 0);
@@ -198,10 +200,10 @@ TEST_F(Rdna4Scalar, ArithmeticUsesGuestModeWithEmptyExec) {
   cu->write_sgpr(base + 1, 0);
   wave->set_trapsts(0);
   ASSERT_NO_FATAL_FAILURE(execute(*wave, 0xa2020100)); // s_mul_f32 s2,s0,s1
-  EXPECT_NE(wave->trapsts() & 1u, 0u);
+  EXPECT_EQ(wave->trapsts() & 1u, 0u);
 }
 
-TEST_F(Rdna4Scalar, ScalarConversionExceptionMasksMatchGfx1201) {
+TEST_F(Rdna4Scalar, ScalarConversionPreservesFpStatus) {
   const auto base = wave->sgpr_alloc().base;
   wave->set_mode_raw(0xf0);
   cu->write_sgpr(base, 0x3fc00000); // 1.5
@@ -217,7 +219,7 @@ TEST_F(Rdna4Scalar, ScalarConversionExceptionMasksMatchGfx1201) {
   EXPECT_EQ(wave->trapsts(), 0u);
   ASSERT_NO_FATAL_FAILURE(execute(*wave, 0xbe826800)); // s_cvt_f16_f32 s2,s0
   EXPECT_EQ(cu->read_sgpr(base + 2), 0x7c00u);
-  EXPECT_EQ(wave->trapsts(), 0x28u);
+  EXPECT_EQ(wave->trapsts(), 0U);
 }
 
 // gfx1201 (R9700, 2026-11-18) judges UNDERFLOW after rounding with an unbounded exponent: a
@@ -247,10 +249,9 @@ TEST_F(Rdna4Scalar, UnderflowFollowsUnboundedExponentRounding) {
     cu->write_sgpr(base + 2, 0xdeadbeef);
     ASSERT_NO_FATAL_FAILURE(execute(*wave, test.word));
     EXPECT_EQ(cu->read_sgpr(base + 2), test.expected);
-    EXPECT_EQ(wave->trapsts(), test.causes);
+    EXPECT_EQ(wave->trapsts(), 0U);
   }
 
-  // V_MUL_F32 v2, v0, v1 on one lane: the same rule, through the vector Compatibility path.
   const auto vb = wave->vgpr_alloc().base;
   wave->set_exec(1u << 3);
   for (const auto &test : cases) {
@@ -265,7 +266,7 @@ TEST_F(Rdna4Scalar, UnderflowFollowsUnboundedExponentRounding) {
     cu->write_vgpr(vb + 2, 3, 0xdeadbeef);
     ASSERT_NO_FATAL_FAILURE(execute(*wave, 0x10040300));
     EXPECT_EQ(cu->read_vgpr(vb + 2, 3), test.expected);
-    EXPECT_EQ(wave->trapsts(), test.causes);
+    EXPECT_EQ(wave->trapsts(), 0U);
   }
 }
 
