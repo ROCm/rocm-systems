@@ -3,6 +3,7 @@
 
 // Legacy half MAD's FP32 intermediate, output controls, wave masks and aliases.
 
+#include "common/contracts.h"
 #include "common/cpu.h"
 #include "common/registers.h"
 #include "common/semantics.h"
@@ -15,7 +16,6 @@
 #include <type_traits>
 
 namespace {
-
 // Both MAD spellings inherit the same approximation; selected goldens pin its rounding stages.
 template <int Lanes, typename Call> void check_mad(Call call) {
   using namespace rocjitsu::arith::test;
@@ -38,8 +38,8 @@ template <int Lanes, typename Call> void check_mad(Call call) {
       uint32_t status = 0x80000000;
       int result = call(cpu | semantics, Mask(1), 0, actual.v + 3, actual.v, actual.v + 1,
                         actual.v + 2, &status);
-      if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+      if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
         EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
         actual.expect_preserved(input, 0, 0);
       } else {
@@ -49,6 +49,13 @@ template <int Lanes, typename Call> void check_mad(Call call) {
       EXPECT_EQ(status, 0x80000000U);
     }
   }
+  expect_invalid_flags(
+      [&](uint64_t flags, uint64_t mode) {
+        return call(flags, Mask(0), mode, nullptr, nullptr, nullptr, nullptr, nullptr);
+      },
+      RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_ABS_C | RJ_ARITH_ALU_NEG_A |
+          RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C | RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B |
+          RJ_ARITH_ALU_HIGH_C | RJ_ARITH_ALU_HIGH_D | RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP);
   // Independent numeric reference: decode halves, explicitly round the sum to FP32,
   // then use the test-only nearest-half encoder. This is an approximation contract.
   for (auto cpu : cpus) {
@@ -65,7 +72,8 @@ template <int Lanes, typename Call> void check_mad(Call call) {
                 /*atol=*/0x1p-14, /*rtol=*/0x1p-9);
     }
   }
-  for (auto fp : {uint64_t(0), RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+  for (auto fp : {uint64_t(0), RJ_ARITH_FP_ROUND_UP, RJ_ARITH_FP_ROUND_DOWN, RJ_ARITH_FP_IEEE_MODE,
+                  RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
                   RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_ROUND_ZERO,
                   RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP16_OVFL,
                   RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_IEEE_MODE}) {
@@ -76,13 +84,13 @@ template <int Lanes, typename Call> void check_mad(Call call) {
       for (int destination : {0, 1, 2, 3}) {
         const Mask exec_mask = Mask(0xaaaaaaaaaaaaaaaaULL);
         auto expected = input;
-        ASSERT_EQ(call(RJ_ARITH_SEMANTICS_COMPATIBILITY | fp, exec_mask, mode,
+        ASSERT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | fp, exec_mask, mode,
                        expected.v + destination, expected.v, expected.v + 1, expected.v + 2,
                        nullptr),
                   RJ_ARITH_SUCCESS);
         for (auto cpu : cpus) {
           auto actual = input;
-          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | fp, exec_mask, mode,
+          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | fp, exec_mask, mode,
                          actual.v + destination, actual.v, actual.v + 1, actual.v + 2, nullptr),
                     RJ_ARITH_SUCCESS);
           actual.expect_preserved(input, destination, 1);
@@ -96,14 +104,14 @@ template <int Lanes, typename Call> void check_mad(Call call) {
                           (shift ? 0xffffU : 0xffff0000U),
                       0U);
             expect_fp(actual.v[destination][lane] >> shift, expected.v[destination][lane] >> shift,
-                      16, RJ_ARITH_SEMANTICS_LOOSE, /*atol=*/0x1p-14, /*rtol=*/0x1p-9);
+                      16, RJ_ARITH_SEMANTICS_LOOSE,
+                      /*atol=*/0x1p-14, /*rtol=*/0x1p-9);
           }
         }
       }
     }
   }
 }
-
 } // namespace
 
 TEST(FpMadF16W32, Arithmetic) {
@@ -114,4 +122,14 @@ TEST(FpMadF16W32, Arithmetic) {
 TEST(FpMadF16W64, Arithmetic) {
   check_mad<64>(rj_arith_v_mad_f16_w64);
   check_mad<64>(rj_arith_v_mad_legacy_f16_w64);
+}
+
+TEST(FpMadF16W32Gfx90a, Arithmetic) {
+  check_mad<32>(rj_arith_v_mad_f16_w32_gfx90a);
+  check_mad<32>(rj_arith_v_mad_legacy_f16_w32_gfx90a);
+}
+
+TEST(FpMadF16W64Gfx90a, Arithmetic) {
+  check_mad<64>(rj_arith_v_mad_f16_w64_gfx90a);
+  check_mad<64>(rj_arith_v_mad_legacy_f16_w64_gfx90a);
 }

@@ -23,9 +23,10 @@ use rocddi::topology::GpuInfo;
 use super::sampling_error;
 use crate::callback_arg::CallbackArg;
 use crate::debugger::TrapRestore;
+use crate::events::CallbackScope;
 use crate::ffi::*;
-use crate::runtime::{CallbackScope, map_error};
 use crate::signal::AmdSignal;
+use crate::status::map_error;
 
 /// Sample size in bytes.
 const SAMPLE_BYTES: usize = 64;
@@ -182,9 +183,9 @@ pub(super) struct Resources {
     pending: VecDeque<u8>,
     /// Number of samples dropped before the next callback.
     lost: usize,
-    /// Whether sampling is currently started.
-    active: bool,
-    /// Final callback delivery has completed before legacy tool unload.
+    /// The worker drains after both confirmed and uncertain native starts.
+    may_be_active: bool,
+    /// Final delivery has completed for destruction or legacy tool unload.
     callbacks_quiesced: bool,
     /// Keeps backing alive when a handler update may have taken effect.
     trap_may_be_installed: bool,
@@ -196,9 +197,20 @@ pub(super) struct Resources {
 
 /// Rounds a size up to the required alignment, checking overflow.
 fn align_up(value: usize, alignment: usize) -> Option<usize> {
+    if !alignment.is_power_of_two() {
+        return None;
+    }
     value
         .checked_add(alignment - 1)
         .map(|n| n & !(alignment - 1))
+}
+
+/// The native allocation must cover whole pages. Keep trap offsets and
+/// per-XCC strides independent of padding at the end of the allocation.
+fn backing_size(bytes: usize, page: usize) -> Result<u64, Status> {
+    align_up(bytes, page)
+        .and_then(|n| u64::try_from(n).ok())
+        .ok_or(OUT_OF_RESOURCES)
 }
 
 /// Selects the embedded trap code for a supported GPU generation.
@@ -251,7 +263,7 @@ impl Resources {
         let samples = device
             .allocate(
                 MemoryKind::System,
-                u64::try_from(total).map_err(|_| OUT_OF_RESOURCES)?,
+                backing_size(total, page_size)?,
                 page,
                 permissions,
             )
@@ -261,7 +273,7 @@ impl Resources {
         let code_allocation = device
             .allocate(
                 MemoryKind::System,
-                u64::try_from(code.len()).map_err(|_| OUT_OF_RESOURCES)?,
+                backing_size(code.len(), page_size)?,
                 page,
                 permissions | DeviceAccess::EXECUTE,
             )
@@ -271,7 +283,7 @@ impl Resources {
         let tma = device
             .allocate(
                 MemoryKind::System,
-                u64::try_from(size_of::<TrapMemory>()).map_err(|_| OUT_OF_RESOURCES)?,
+                backing_size(size_of::<TrapMemory>(), page_size)?,
                 page,
                 permissions,
             )
@@ -365,7 +377,7 @@ impl Resources {
             threshold: buffer_size,
             pending: VecDeque::new(),
             lost: 0,
-            active: false,
+            may_be_active: false,
             callbacks_quiesced: false,
             trap_may_be_installed: false,
             publication: CodePublication::Pending,
@@ -436,27 +448,30 @@ impl Resources {
 
     /// Starts this session.
     fn start(&mut self) -> Status {
+        if self.callbacks_quiesced {
+            return INVALID_RUNTIME_STATE;
+        }
         let Some(trace) = self.trace.as_mut() else {
             return INVALID_RUNTIME_STATE;
         };
-        if self.active {
-            return SUCCESS;
-        }
-        // A failed start can still leave the native trace active. Continue
-        // draining until a successful stop proves that it is inactive.
-        self.active = true;
+        // Only the native owner can distinguish an idempotent start from
+        // an uncertain start or stop. Both require continued draining.
+        self.may_be_active = true;
         trace.start().map_or_else(sampling_error, |()| SUCCESS)
     }
 
     /// Stops this session.
     fn stop(&mut self) -> Status {
+        if self.callbacks_quiesced {
+            return SUCCESS;
+        }
         let Some(trace) = self.trace.as_mut() else {
             return INVALID_RUNTIME_STATE;
         };
         if let Err(error) = trace.stop() {
             return sampling_error(error);
         }
-        self.active = false;
+        self.may_be_active = false;
         let status = self.drain_remaining();
         if status == SUCCESS {
             self.deliver(true);
@@ -466,6 +481,9 @@ impl Resources {
 
     /// Flushes sampled records and delivers any pending callback batch.
     fn flush(&mut self) -> Status {
+        if self.callbacks_quiesced {
+            return INVALID_RUNTIME_STATE;
+        }
         let status = self.drain_remaining();
         if status == SUCCESS {
             self.deliver(true);
@@ -483,18 +501,17 @@ impl Resources {
             if status != SUCCESS {
                 return status;
             }
+            // A restore or native destroy can fail after changing the trap.
+            // Allow teardown to resume, but never restart or deliver again.
+            self.callbacks_quiesced = true;
         }
         if self.trap_may_be_installed {
-            let address = match self
+            if let Err(status) = self
                 .restore
                 .as_ref()
                 .ok_or(ERROR)
-                .and_then(|restore| restore.address(&self.device))
+                .and_then(|restore| restore.restore(&self.device))
             {
-                Ok(address) => address,
-                Err(status) => return status,
-            };
-            if let Err(status) = self.set_handler(address, 0) {
                 return status;
             }
             self.trap_may_be_installed = false;
@@ -718,10 +735,9 @@ fn deliver_pending(
             break;
         };
         let lost_count = std::mem::take(lost);
-        let _callback_scope = CallbackScope::enter();
         // SAFETY: Pending bytes and the thread-local copy context remain live
         // through this synchronous callback. The token is invalidated below.
-        unsafe {
+        CallbackScope::run(|| unsafe {
             callback(
                 callback_data,
                 available,
@@ -729,7 +745,7 @@ fn deliver_pending(
                 Some(copy_samples),
                 copy.opaque_token(),
             );
-        }
+        });
         let progress = copy.progress();
         drop(copy);
         let Some((consumed, aborted)) = progress else {
@@ -802,7 +818,7 @@ impl SessionHandle {
     pub(super) fn create(
         resources: Resources,
         agent: HsaAgent,
-        quarantine: &crate::runtime::GenerationHealth,
+        quarantine: &crate::session::SessionHealth,
     ) -> Result<Arc<Self>, Status> {
         let session = Arc::new(Self {
             agent,
@@ -822,14 +838,21 @@ impl SessionHandle {
                     if session.stop_worker.load(Ordering::Acquire) {
                         break;
                     }
-                    let Some(_lease) = crate::runtime::enter_runtime_service() else {
+                    let Some(token) = crate::admission::enter_runtime_service() else {
                         continue;
                     };
-                    let Ok(mut resources) = session.resources.lock() else {
+                    if crate::admission::ApiLeaseScope::run(token, || {
+                        let Ok(mut resources) = session.resources.lock() else {
+                            return std::ops::ControlFlow::Break(());
+                        };
+                        if resources.may_be_active && resources.drain_all() == SUCCESS {
+                            resources.deliver(false);
+                        }
+                        std::ops::ControlFlow::Continue(())
+                    })
+                    .is_break()
+                    {
                         break;
-                    };
-                    if resources.active && resources.drain_all() == SUCCESS {
-                        resources.deliver(false);
                     }
                 }
             });
@@ -949,3 +972,23 @@ impl SessionHandle {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sampling_allocations_cover_whole_pages_without_overflow() {
+        for page in [4096, 65536] {
+            for bytes in [size_of::<TrapMemory>(), 1920, page, page + 256] {
+                let expected = bytes.div_ceil(page) * page;
+                assert_eq!(backing_size(bytes, page), Ok(expected as u64));
+            }
+            assert_eq!(backing_size(usize::MAX, page), Err(OUT_OF_RESOURCES));
+        }
+        assert_eq!(backing_size(32, 0), Err(OUT_OF_RESOURCES));
+    }
+}
+
+#[cfg(test)]
+mod delivery_tests;

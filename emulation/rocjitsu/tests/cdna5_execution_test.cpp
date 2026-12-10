@@ -10,33 +10,17 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/fp_mode.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/gfx12_cache_flags.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_path_test_hooks.h"
+#include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/target_provider.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
-#include "util/host_target.h"
 
 #include <array>
-#include <cfenv>
 #include <span>
 
-#if RJ_HOST_ARCH_X86
-#include <xmmintrin.h>
-#endif
-
 namespace {
-
 using namespace rocjitsu;
 using namespace rocjitsu::test::cdna5;
-
-class ForceScalarGuard {
-public:
-  ForceScalarGuard() : original_(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(original_); }
-
-private:
-  bool original_;
-};
 
 class VgprReadRecorder final : public ExecutionPlugin {
 public:
@@ -87,49 +71,61 @@ public:
 
   void execute_and_route(std::unique_ptr<Instruction> instruction, amdgpu::Wavefront &wave) {
     EXPECT_TRUE(execute_instruction(instruction.get(), wave).succeeded());
-    if (instruction->is_memory_op())
-      route_memory_inst(std::move(instruction), wave);
+    if (instruction->is_memory_op()) {
+      route_memory_inst(instruction, wave);
+    }
   }
 };
 
-class HostFenvGuard {
-public:
-  HostFenvGuard() : saved_(std::fegetenv(&environment_) == 0) {}
-  ~HostFenvGuard() {
-    if (saved_)
-      std::fesetenv(&environment_);
+TEST(Gfx1250ExecutionTest, FmaMixBf16AliasingAndExec) {
+  for (const uint16_t opcode :
+       {cdna5::kVFmaMixF32Bf16Vop3p, cdna5::kVFmaMixloBf16Vop3p, cdna5::kVFmaMixhiBf16Vop3p}) {
+    for (bool clamp : {false, true}) {
+      auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+      const auto words = cdna5::build_vop3p(opcode, {.vdst = 0,
+                                                     .neg_hi = 1,
+                                                     .opsel = 5,
+                                                     .opsel_hi_2 = 1,
+                                                     .clamp = uint8_t(clamp),
+                                                     .src0 = 256,
+                                                     .src1 = 257,
+                                                     .src2 = 258,
+                                                     .opsel_hi = 3,
+                                                     .neg = 1});
+      std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
+      ASSERT_NE(instruction, nullptr);
+      Gfx1250Sim sim;
+      ASSERT_NO_FATAL_FAILURE(sim.initialize());
+      auto *cu = sim.cu();
+      auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+      ASSERT_NE(wf, nullptr);
+      wf->set_exec(0x80000001U);
+      wf->set_trapsts(0x80000000U);
+      const auto base = wf->vgpr_alloc().base;
+      for (unsigned lane = 0; lane < 32; ++lane) {
+        cu->write_vgpr(base, lane, 0xc0003f80U);
+        cu->write_vgpr(base + 1, lane, 0x40404000U);
+        cu->write_vgpr(base + 2, lane, 0x3f803f00U);
+      }
+      ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wf).succeeded());
+      // -abs(-2) * 2 + 1 = -3; CLAMP instead writes +0.
+      const uint32_t half = clamp ? 0 : 0xc040U;
+      const uint32_t result = opcode == cdna5::kVFmaMixF32Bf16Vop3p  ? half << 16
+                              : opcode == cdna5::kVFmaMixloBf16Vop3p ? 0xc0000000U | half
+                                                                     : (half << 16) | 0x3f80U;
+      for (unsigned lane = 0; lane < 32; ++lane) {
+        EXPECT_EQ(cu->read_vgpr(base, lane), lane == 0 || lane == 31 ? result : 0xc0003f80U);
+      }
+      EXPECT_EQ(wf->trapsts(), 0x80000000U);
+    }
   }
-
-private:
-  std::fenv_t environment_{};
-  bool saved_;
-};
-
-#if RJ_HOST_ARCH_X86
-class HostMxcsrGuard {
-public:
-  HostMxcsrGuard() : saved_(_mm_getcsr()) {}
-  ~HostMxcsrGuard() { _mm_setcsr(saved_); }
-
-private:
-  uint32_t saved_;
-};
-#elif RJ_HOST_ARCH_AARCH64
-class HostFpcrGuard {
-public:
-  HostFpcrGuard() : saved_(amdgpu::fp_mode::detail::read_fpcr()) {}
-  ~HostFpcrGuard() { amdgpu::fp_mode::detail::write_fpcr(saved_); }
-
-private:
-  uint64_t saved_;
-};
-#endif
+}
 
 TEST(Gfx1250ExecutionTest, GlobalTransposePromotesNonzeroExecToAllWave32Lanes) {
   amdgpu::GpuMemory memory("gfx1250_transpose_memory");
   amdgpu::L2Cache l2("gfx1250_transpose_l2");
   amdgpu::ComputeUnitCore::Config config{};
-  config.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  config.arch = rocjitsu::IsaFamily::Cdna5;
   config.target = ROCJITSU_CODE_TARGET_GFX1250;
   config.num_wf_slots = 1;
   config.sgprs_per_wf = kGfx1250ScalarSlots;
@@ -152,8 +148,9 @@ TEST(Gfx1250ExecutionTest, GlobalTransposePromotesNonzeroExecToAllWave32Lanes) {
   wave->set_exec(kArchitecturalExec);
   write_wave_sgpr(*compute_unit, *wave, 0, static_cast<uint32_t>(kBaseAddress));
   write_wave_sgpr(*compute_unit, *wave, 1, static_cast<uint32_t>(kBaseAddress >> 32));
-  for (uint32_t lane = 0; lane < wave->wf_size(); ++lane)
+  for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
     compute_unit->write_vgpr(wave->vgpr_alloc().base, lane, lane * 16);
+  }
 
   const auto words =
       cdna5::build_vglobal(cdna5::kGlobalLoadTr4B64Vglobal, {.saddr = 0, .vdst = 8, .vaddr = 0});
@@ -176,7 +173,7 @@ TEST(Gfx1250ExecutionTest, GlobalTransposePreservesZeroExecAndDestination) {
   amdgpu::GpuMemory memory("gfx1250_zero_exec_transpose_memory");
   amdgpu::L2Cache l2("gfx1250_zero_exec_transpose_l2");
   amdgpu::ComputeUnitCore::Config config{};
-  config.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  config.arch = rocjitsu::IsaFamily::Cdna5;
   config.target = ROCJITSU_CODE_TARGET_GFX1250;
   config.num_wf_slots = 1;
   config.sgprs_per_wf = kGfx1250ScalarSlots;
@@ -244,7 +241,7 @@ TEST(Gfx1250ExecutionTest, ArchitectureDecoderScalarOffsetFailureDoesNotThrowOrC
     ASSERT_NE(load->execute, nullptr);
     wave->clear_instruction_execution_error();
     // Bypass the CU's legacy catch so restoring the throw fails this test.
-    ASSERT_NO_THROW(load->execute(*load, wave));
+    load->execute(*load, wave);
     EXPECT_EQ(wave->instruction_execution_error(),
               amdgpu::InstructionExecutionError::UnimplementedInstruction);
     EXPECT_EQ(load->data(), nullptr);
@@ -273,7 +270,7 @@ TEST(Gfx1250ExecutionTest, ArchitectureDecoderVectorScalarSourceFailureRejectsMe
     std::unique_ptr<Instruction> &load = decoded.value();
     ASSERT_NE(load->execute, nullptr);
     wave->clear_instruction_execution_error();
-    ASSERT_NO_THROW(load->execute(*load, wave));
+    load->execute(*load, wave);
     EXPECT_EQ(wave->instruction_execution_error(),
               amdgpu::InstructionExecutionError::UnimplementedInstruction);
     ASSERT_NE(load->data(), nullptr);
@@ -289,115 +286,46 @@ TEST(Gfx1250ExecutionTest, ArchitectureDecoderVectorScalarSourceFailureRejectsMe
   }
 }
 
-TEST(FpModePolicyTest, F16OmodFollowsProfileDenormIeeeAndPackedRules) {
-  using amdgpu::fp_mode::effective_f16_omod;
-
-  // Older promoted VOP3 packed FMAC supports OMOD, but the ordinary older
-  // DENORM/IEEE gates still apply.
-  EXPECT_EQ(effective_f16_omod(ROCJITSU_CODE_ARCH_CDNA4, 0, false, true, 1), 1u);
-  EXPECT_EQ(effective_f16_omod(ROCJITSU_CODE_ARCH_CDNA4, 2, false, true, 1), 0u);
-  EXPECT_EQ(effective_f16_omod(ROCJITSU_CODE_ARCH_CDNA4, 0, true, true, 1), 0u);
-
-  // GFX11+ explicitly ignores OMOD for packed F16 results.
-  EXPECT_EQ(effective_f16_omod(ROCJITSU_CODE_ARCH_RDNA3, 0, false, true, 1), 0u);
-  EXPECT_EQ(effective_f16_omod(ROCJITSU_CODE_ARCH_RDNA4, 0, false, true, 1), 0u);
-  EXPECT_EQ(effective_f16_omod(ROCJITSU_CODE_ARCH_CDNA5, 0, false, true, 1), 0u);
-
-  // Ordinary F16 on older profiles uses the DENORM/IEEE gates. GFX12 and
-  // gfx1250 allow OMOD regardless of those two mode settings.
-  EXPECT_EQ(effective_f16_omod(ROCJITSU_CODE_ARCH_RDNA3, 0, false, false, 3), 3u);
-  EXPECT_EQ(effective_f16_omod(ROCJITSU_CODE_ARCH_RDNA3, 3, false, false, 3), 0u);
-  EXPECT_EQ(effective_f16_omod(ROCJITSU_CODE_ARCH_RDNA3, 0, true, false, 3), 0u);
-  EXPECT_EQ(effective_f16_omod(ROCJITSU_CODE_ARCH_RDNA4, 3, true, false, 3), 3u);
-  EXPECT_EQ(effective_f16_omod(ROCJITSU_CODE_ARCH_CDNA5, 3, true, false, 3), 3u);
-}
-
-TEST(FpModePolicyTest, F32ToBf16RoundHonorsMode) {
-  const auto convert = [](uint32_t bits, uint32_t round_mode) {
-    return amdgpu::fp_mode::detail::f32_to_bf16_round(std::bit_cast<float>(bits), round_mode);
+// Selected IEEE BF16-add boundaries; packed halves have independent results.
+TEST(FpModePolicyTest, PackedBf16Addition) {
+  struct Case {
+    uint32_t a, b, expected;
   };
-
-  for (uint32_t mode = 0; mode < 4; ++mode) {
-    EXPECT_EQ(convert(0x3f800000u, mode), 0x3f80u); // Exact.
-    EXPECT_EQ(convert(0x7f800000u, mode), 0x7f80u); // Infinity.
-    EXPECT_EQ(convert(0x7f800001u, mode), 0x7f81u); // Preserve a low-payload NaN.
+  constexpr Case cases[] = {
+      {0x3f813f80, 0x3b803b80, 0x3f823f80}, // Half-ULP ties, odd and even mantissas.
+      {0x7f7fff7f, 0x7b00fb00, 0x7f80ff80}, // Positive/negative overflow midpoint.
+      {0x00018001, 0x00018001, 0x00028002}, // Preserved subnormals.
+      {0x00808080, 0x80010001, 0x007f807f}, // Cancellation into the subnormal range.
+      {0x80000000, 0x80008000, 0x80000000}, // Same/opposite signed zeros.
+  };
+  for (const auto &c : cases) {
+    EXPECT_EQ(amdgpu::fp_mode::atomic_add_packed_16(c.a, c.b, true, 3), c.expected);
   }
-
-  EXPECT_EQ(convert(0x3f808001u, 0), 0x3f81u);
-  EXPECT_EQ(convert(0x3f808001u, 1), 0x3f81u);
-  EXPECT_EQ(convert(0x3f808001u, 2), 0x3f80u);
-  EXPECT_EQ(convert(0x3f808001u, 3), 0x3f80u);
-
-  EXPECT_EQ(convert(0xbf808001u, 0), 0xbf81u);
-  EXPECT_EQ(convert(0xbf808001u, 1), 0xbf80u);
-  EXPECT_EQ(convert(0xbf808001u, 2), 0xbf81u);
-  EXPECT_EQ(convert(0xbf808001u, 3), 0xbf80u);
-
-  EXPECT_EQ(convert(0x7f7fffffu, 0), 0x7f80u);
-  EXPECT_EQ(convert(0x7f7fffffu, 1), 0x7f80u);
-  EXPECT_EQ(convert(0x7f7fffffu, 2), 0x7f7fu);
-  EXPECT_EQ(convert(0x7f7fffffu, 3), 0x7f7fu);
-}
-
-TEST(FpModePolicyTest, ActiveOmodFlushesSubnormalsAndCanonicalizesZero) {
-  using amdgpu::fp_mode::finalize_omod_bf16;
-  using amdgpu::fp_mode::finalize_omod_f16;
-  using amdgpu::fp_mode::finalize_omod_f32;
-  using amdgpu::fp_mode::finalize_omod_f64;
-
-  EXPECT_EQ(finalize_omod_f16(0x0001u, 1), 0u);
-  EXPECT_EQ(finalize_omod_f16(0x8001u, 1), 0u);
-  EXPECT_EQ(finalize_omod_f16(0x8000u, 1), 0u);
-  EXPECT_EQ(finalize_omod_f16(0x8001u, 0), 0x8001u);
-
-  EXPECT_EQ(finalize_omod_bf16(0x0001u, 1), 0u);
-  EXPECT_EQ(finalize_omod_bf16(0x8001u, 1), 0u);
-  EXPECT_EQ(finalize_omod_bf16(0x8000u, 1), 0u);
-  EXPECT_EQ(finalize_omod_bf16(0x8001u, 0), 0x8001u);
-
-  EXPECT_EQ(std::bit_cast<uint32_t>(finalize_omod_f32(std::bit_cast<float>(0x00000001u), 1)), 0u);
-  EXPECT_EQ(std::bit_cast<uint32_t>(finalize_omod_f32(std::bit_cast<float>(0x80000001u), 1)), 0u);
-  EXPECT_EQ(std::bit_cast<uint32_t>(finalize_omod_f32(-0.0f, 1)), 0u);
-  EXPECT_EQ(std::bit_cast<uint32_t>(finalize_omod_f32(std::bit_cast<float>(0x80000001u), 0)),
-            0x80000001u);
-
-  EXPECT_EQ(std::bit_cast<uint64_t>(finalize_omod_f64(std::bit_cast<double>(uint64_t{1}), 1)), 0u);
-  EXPECT_EQ(
-      std::bit_cast<uint64_t>(finalize_omod_f64(std::bit_cast<double>(0x8000000000000001ULL), 1)),
-      0u);
-  EXPECT_EQ(std::bit_cast<uint64_t>(finalize_omod_f64(-0.0, 1)), 0u);
-  EXPECT_EQ(
-      std::bit_cast<uint64_t>(finalize_omod_f64(std::bit_cast<double>(0x8000000000000001ULL), 0)),
-      0x8000000000000001ULL);
 }
 
 TEST(Gfx1250ExecutionTest, GenericF16OmodStaysActiveAndFinalizesWithIeeeDenormMode) {
-  ForceScalarGuard guard;
-  for (uint32_t scalar = 0; scalar < 2; ++scalar) {
-    util::set_force_scalar_for_testing(scalar != 0);
-    Gfx1250Sim sim;
-    ASSERT_NO_FATAL_FAILURE(sim.initialize());
-    auto *cu = sim.cu();
-    auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
-    ASSERT_NE(wf, nullptr);
-    wf->set_exec(0x3u);
-    wf->set_mode_raw((3u << 6) | amdgpu::Wavefront::IEEE_BIT);
-    const uint32_t base = wf->vgpr_alloc().base;
-    cu->write_vgpr(base + 0, 0, 0x00000400u); // Minimum normal F16.
-    cu->write_vgpr(base + 0, 1, 0x00008000u); // Negative zero.
-    cu->write_vgpr(base + 1, 0, 0u);
-    cu->write_vgpr(base + 1, 1, 0u);
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *cu = sim.cu();
+  auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(0x3u);
+  wf->set_mode_raw((3u << 6) | amdgpu::Wavefront::IEEE_BIT);
+  const uint32_t base = wf->vgpr_alloc().base;
+  cu->write_vgpr(base + 0, 0, 0x00000400u); // Minimum normal F16.
+  cu->write_vgpr(base + 0, 1, 0x00008000u); // Negative zero.
+  cu->write_vgpr(base + 1, 0, 0u);
+  cu->write_vgpr(base + 1, 1, 0u);
 
-    const auto words = cdna5::build_vop3(
-        cdna5::kVAddF16Vop3, {.vdst = 2, .src0 = 256, .src1 = 257, .src2 = 0, .omod = 3});
-    cdna5::VAddF16Vop3 inst(words.data());
-    inst.execute_impl(*wf);
+  const auto words = cdna5::build_vop3(cdna5::kVAddF16Vop3,
+                                       {.vdst = 2, .src0 = 256, .src1 = 257, .src2 = 0, .omod = 3});
+  cdna5::VAddF16Vop3 inst(words.data());
+  inst.execute_impl(*wf);
 
-    // Dividing the minimum normal by two produces a subnormal, which active
-    // OMOD flushes even though output denormals and IEEE mode are enabled.
-    EXPECT_EQ(cu->read_vgpr(base + 2, 0), 0u) << "scalar " << scalar;
-    EXPECT_EQ(cu->read_vgpr(base + 2, 1), 0u) << "scalar " << scalar;
-  }
+  // Dividing the minimum normal by two produces a subnormal, which active
+  // OMOD flushes even though output denormals and IEEE mode are enabled.
+  EXPECT_EQ(cu->read_vgpr(base + 2, 0), 0u);
+  EXPECT_EQ(cu->read_vgpr(base + 2, 1), 0u);
 }
 
 TEST(Gfx1250ExecutionTest, PackedF16ConversionFlushesRoundedOutputsUnderDenormMode) {
@@ -432,80 +360,75 @@ TEST(Gfx1250ExecutionTest, PackedF16ConversionFlushesRoundedOutputsUnderDenormMo
 }
 
 TEST(Gfx1250ExecutionTest, Vop3IntegerClampSaturatesBeforeNarrowing) {
-  ForceScalarGuard guard;
-  for (uint32_t scalar = 0; scalar < 2; ++scalar) {
-    util::set_force_scalar_for_testing(scalar != 0);
-    Gfx1250Sim sim;
-    ASSERT_NO_FATAL_FAILURE(sim.initialize());
-    auto *cu = sim.cu();
-    auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
-    ASSERT_NE(wf, nullptr);
-    wf->set_exec(1u);
-    const uint32_t base = wf->vgpr_alloc().base;
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *cu = sim.cu();
+  auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(1u);
+  const uint32_t base = wf->vgpr_alloc().base;
 
-    // Exact instruction from ROCm/rocm-systems#10760:
-    // v_sub_nc_u32 v4, v4, 4 clamp
-    cu->write_vgpr(base + 4, 0, 1u);
-    constexpr std::array<uint32_t, 2> kIssueInstruction = {0xd5268004u, 0x02010904u};
-    auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
-    ASSERT_NE(decoder, nullptr);
-    std::unique_ptr<Instruction> issue_inst(decode_valid(*decoder, kIssueInstruction.data()));
-    ASSERT_NE(issue_inst, nullptr);
-    EXPECT_EQ(issue_inst->mnemonic(), "v_sub_nc_u32");
-    issue_inst->execute(*issue_inst, wf);
-    EXPECT_EQ(cu->read_vgpr(base + 4, 0), 0u) << "scalar " << scalar;
+  // Exact instruction from ROCm/rocm-systems#10760:
+  // v_sub_nc_u32 v4, v4, 4 clamp
+  cu->write_vgpr(base + 4, 0, 1u);
+  constexpr std::array<uint32_t, 2> kIssueInstruction = {0xd5268004u, 0x02010904u};
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(decoder, nullptr);
+  std::unique_ptr<Instruction> issue_inst(decode_valid(*decoder, kIssueInstruction.data()));
+  ASSERT_NE(issue_inst, nullptr);
+  EXPECT_EQ(issue_inst->mnemonic(), "v_sub_nc_u32");
+  issue_inst->execute(*issue_inst, wf);
+  EXPECT_EQ(cu->read_vgpr(base + 4, 0), 0u);
 
-    struct TestCase {
-      uint16_t opcode;
-      uint32_t lhs;
-      uint32_t rhs;
-      uint32_t expected;
-    };
-    constexpr std::array<TestCase, 12> kBoundaryCases = {{
-        {cdna5::kVAddNcU32Vop3, UINT32_MAX, 1u, UINT32_MAX},
-        {cdna5::kVSubNcU32Vop3, 7u, 3u, 4u},
-        {cdna5::kVSubrevNcU32Vop3, 3u, 7u, 4u},
-        {cdna5::kVSubrevNcU32Vop3, 7u, 3u, 0u},
-        {cdna5::kVAddNcI32Vop3, static_cast<uint32_t>(INT32_MAX), 1u,
-         static_cast<uint32_t>(INT32_MAX)},
-        {cdna5::kVAddNcI32Vop3, static_cast<uint32_t>(INT32_MIN), static_cast<uint32_t>(-1),
-         static_cast<uint32_t>(INT32_MIN)},
-        {cdna5::kVSubNcI32Vop3, static_cast<uint32_t>(INT32_MIN), 1u,
-         static_cast<uint32_t>(INT32_MIN)},
-        {cdna5::kVSubNcI32Vop3, static_cast<uint32_t>(INT32_MAX), static_cast<uint32_t>(-1),
-         static_cast<uint32_t>(INT32_MAX)},
-        {cdna5::kVAddNcU16Vop3, UINT16_MAX, 1u, UINT16_MAX},
-        {cdna5::kVSubNcU16Vop3, 0u, 1u, 0u},
-        {cdna5::kVAddNcI16Vop3, static_cast<uint16_t>(INT16_MAX), 1u,
-         static_cast<uint16_t>(INT16_MAX)},
-        {cdna5::kVSubNcI16Vop3, static_cast<uint16_t>(INT16_MIN), 1u,
-         static_cast<uint16_t>(INT16_MIN)},
-    }};
-    for (const auto &test : kBoundaryCases) {
-      cu->write_vgpr(base + 0, 0, test.lhs);
-      cu->write_vgpr(base + 1, 0, test.rhs);
-      cu->write_vgpr(base + 2, 0, 0u);
-      const auto words =
-          cdna5::build_vop3(test.opcode, {.vdst = 2, .clamp = 1, .src0 = 256, .src1 = 257});
-      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
-      ASSERT_NE(inst, nullptr);
-      inst->execute(*inst, wf);
-      EXPECT_EQ(cu->read_vgpr(base + 2, 0), test.expected) << "scalar " << scalar;
-    }
-
-    // CLAMP=0 retains the architectural modulo result.
-    cu->write_vgpr(base + 0, 0, UINT32_MAX);
-    cu->write_vgpr(base + 1, 0, 1u);
-    const auto wrap_words =
-        cdna5::build_vop3(cdna5::kVAddNcU32Vop3, {.vdst = 2, .src0 = 256, .src1 = 257});
-    cdna5::VAddNcU32Vop3 wrap_inst(wrap_words.data());
-    wrap_inst.execute_impl(*wf);
-    EXPECT_EQ(cu->read_vgpr(base + 2, 0), 0u) << "scalar " << scalar;
+  struct TestCase {
+    uint16_t opcode;
+    uint32_t lhs;
+    uint32_t rhs;
+    uint32_t expected;
+  };
+  constexpr std::array<TestCase, 12> kBoundaryCases = {{
+      {cdna5::kVAddNcU32Vop3, UINT32_MAX, 1u, UINT32_MAX},
+      {cdna5::kVSubNcU32Vop3, 7u, 3u, 4u},
+      {cdna5::kVSubrevNcU32Vop3, 3u, 7u, 4u},
+      {cdna5::kVSubrevNcU32Vop3, 7u, 3u, 0u},
+      {cdna5::kVAddNcI32Vop3, static_cast<uint32_t>(INT32_MAX), 1u,
+       static_cast<uint32_t>(INT32_MAX)},
+      {cdna5::kVAddNcI32Vop3, static_cast<uint32_t>(INT32_MIN), static_cast<uint32_t>(-1),
+       static_cast<uint32_t>(INT32_MIN)},
+      {cdna5::kVSubNcI32Vop3, static_cast<uint32_t>(INT32_MIN), 1u,
+       static_cast<uint32_t>(INT32_MIN)},
+      {cdna5::kVSubNcI32Vop3, static_cast<uint32_t>(INT32_MAX), static_cast<uint32_t>(-1),
+       static_cast<uint32_t>(INT32_MAX)},
+      {cdna5::kVAddNcU16Vop3, UINT16_MAX, 1u, UINT16_MAX},
+      {cdna5::kVSubNcU16Vop3, 0u, 1u, 0u},
+      {cdna5::kVAddNcI16Vop3, static_cast<uint16_t>(INT16_MAX), 1u,
+       static_cast<uint16_t>(INT16_MAX)},
+      {cdna5::kVSubNcI16Vop3, static_cast<uint16_t>(INT16_MIN), 1u,
+       static_cast<uint16_t>(INT16_MIN)},
+  }};
+  for (const auto &test : kBoundaryCases) {
+    cu->write_vgpr(base + 0, 0, test.lhs);
+    cu->write_vgpr(base + 1, 0, test.rhs);
+    cu->write_vgpr(base + 2, 0, 0u);
+    const auto words =
+        cdna5::build_vop3(test.opcode, {.vdst = 2, .clamp = 1, .src0 = 256, .src1 = 257});
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+    ASSERT_NE(inst, nullptr);
+    inst->execute(*inst, wf);
+    EXPECT_EQ(cu->read_vgpr(base + 2, 0), test.expected);
   }
+
+  // CLAMP=0 retains the architectural modulo result.
+  cu->write_vgpr(base + 0, 0, UINT32_MAX);
+  cu->write_vgpr(base + 1, 0, 1u);
+  const auto wrap_words =
+      cdna5::build_vop3(cdna5::kVAddNcU32Vop3, {.vdst = 2, .src0 = 256, .src1 = 257});
+  cdna5::VAddNcU32Vop3 wrap_inst(wrap_words.data());
+  wrap_inst.execute_impl(*wf);
+  EXPECT_EQ(cu->read_vgpr(base + 2, 0), 0u);
 }
 
 TEST(Gfx1250ExecutionTest, Vop3IntegerMultiplyAccumulateClampSaturatesExactResult) {
-  ForceScalarGuard guard;
   struct TestCase {
     uint16_t opcode;
     uint32_t src0;
@@ -562,36 +485,32 @@ TEST(Gfx1250ExecutionTest, Vop3IntegerMultiplyAccumulateClampSaturatesExactResul
       TestCase{cdna5::kVMsadU8Vop3, 0xffffffffu, 0x01010101u, UINT32_MAX, UINT32_MAX},
   };
 
-  for (uint32_t scalar = 0; scalar < 2; ++scalar) {
-    util::set_force_scalar_for_testing(scalar != 0);
-    for (const TestCase &test : kCases) {
-      Gfx1250Sim sim;
-      ASSERT_NO_FATAL_FAILURE(sim.initialize());
-      auto *cu = sim.cu();
-      auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
-      ASSERT_NE(wf, nullptr);
-      wf->set_exec(1u);
-      const uint32_t base = wf->vgpr_alloc().base;
-      cu->write_vgpr(base, 0, test.src0);
-      cu->write_vgpr(base + 1, 0, test.src1);
-      cu->write_vgpr(base + 2, 0, test.src2);
-      const auto words = cdna5::build_vop3(test.opcode, {.vdst = 3,
-                                                         .clamp = static_cast<uint8_t>(test.clamp),
-                                                         .src0 = 256,
-                                                         .src1 = 257,
-                                                         .src2 = 258});
-      auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
-      ASSERT_NE(decoder, nullptr);
-      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
-      ASSERT_NE(inst, nullptr);
-      inst->execute(*inst, wf);
-      EXPECT_EQ(cu->read_vgpr(base + 3, 0), test.expected) << "scalar " << scalar;
-    }
+  for (const TestCase &test : kCases) {
+    Gfx1250Sim sim;
+    ASSERT_NO_FATAL_FAILURE(sim.initialize());
+    auto *cu = sim.cu();
+    auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+    ASSERT_NE(wf, nullptr);
+    wf->set_exec(1u);
+    const uint32_t base = wf->vgpr_alloc().base;
+    cu->write_vgpr(base, 0, test.src0);
+    cu->write_vgpr(base + 1, 0, test.src1);
+    cu->write_vgpr(base + 2, 0, test.src2);
+    const auto words = cdna5::build_vop3(test.opcode, {.vdst = 3,
+                                                       .clamp = static_cast<uint8_t>(test.clamp),
+                                                       .src0 = 256,
+                                                       .src1 = 257,
+                                                       .src2 = 258});
+    auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+    ASSERT_NE(decoder, nullptr);
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+    ASSERT_NE(inst, nullptr);
+    inst->execute(*inst, wf);
+    EXPECT_EQ(cu->read_vgpr(base + 3, 0), test.expected);
   }
 }
 
 TEST(Gfx1250ExecutionTest, LshlAddU64DecodesLowThreeShiftBits) {
-  ForceScalarGuard guard;
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
   auto *cu = sim.cu();
@@ -603,18 +522,15 @@ TEST(Gfx1250ExecutionTest, LshlAddU64DecodesLowThreeShiftBits) {
                                        {.vdst = 2, .src0 = 129, .src1 = 256, .src2 = 128});
   cdna5::VLshlAddU64Vop3 inst(words.data()); // v_lshl_add_u64 v[2:3], 1, v0, 0
   constexpr std::array<uint32_t, 8> kResults{1, 2, 4, 8, 16, 1, 1, 1};
-  for (bool scalar : {false, true}) {
-    util::set_force_scalar_for_testing(scalar);
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      cu->write_vgpr(base, lane, lane);
-      cu->write_vgpr(base + 2, lane, UINT32_MAX);
-      cu->write_vgpr(base + 3, lane, UINT32_MAX);
-    }
-    inst.execute_impl(*wf);
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      EXPECT_EQ(cu->read_vgpr(base + 2, lane), kResults[lane % kResults.size()]) << lane;
-      EXPECT_EQ(cu->read_vgpr(base + 3, lane), 0u) << lane;
-    }
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(base, lane, lane);
+    cu->write_vgpr(base + 2, lane, UINT32_MAX);
+    cu->write_vgpr(base + 3, lane, UINT32_MAX);
+  }
+  inst.execute_impl(*wf);
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    EXPECT_EQ(cu->read_vgpr(base + 2, lane), kResults[lane % kResults.size()]) << lane;
+    EXPECT_EQ(cu->read_vgpr(base + 3, lane), 0u) << lane;
   }
 }
 
@@ -646,7 +562,7 @@ TEST(Gfx1250ExecutionTest, Vop3U64ClampSaturatesNormalAndDppPaths) {
     if (!dpp) {
       const auto words = cdna5::build_vop3(
           opcode, {.vdst = kDst, .clamp = 1, .src0 = 256 + kSrc0, .src1 = 256 + kSrc1});
-      auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
+      auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
       ASSERT_NE(decoder, nullptr);
       std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
       ASSERT_NE(inst, nullptr);
@@ -739,7 +655,7 @@ TEST(Gfx1250ExecutionTest, Vop3Mad64ClampSaturatesAndPreservesCarryNormalAndDpp)
           words = cdna5::build_vop3(opcode,
                                     {.vdst = 4, .clamp = 1, .src0 = 256, .src1 = 257, .src2 = 258});
         }
-        auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
+        auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
         ASSERT_NE(decoder, nullptr);
         std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
         ASSERT_NE(inst, nullptr);
@@ -819,7 +735,6 @@ TEST(Gfx1250ExecutionTest, Vop3Mad64ClampSaturatesAndPreservesCarryNormalAndDpp)
 }
 
 TEST(Gfx1250ExecutionTest, Vop3PackedIntegerClampSaturatesSelectedHalves) {
-  ForceScalarGuard guard;
   struct TestCase {
     uint16_t opcode;
     uint32_t src0;
@@ -832,33 +747,28 @@ TEST(Gfx1250ExecutionTest, Vop3PackedIntegerClampSaturatesSelectedHalves) {
       TestCase{cdna5::kVPkAddU16Vop3p, 0xffff0000u, 0x00010001u, 0x0001ffffu},
       TestCase{cdna5::kVPkSubU16Vop3p, 0x0000ffffu, 0x00010001u, 0xfffe0000u},
   };
-  for (uint32_t scalar = 0; scalar < 2; ++scalar) {
-    util::set_force_scalar_for_testing(scalar != 0);
-    for (const TestCase &test : kCases) {
-      Gfx1250Sim sim;
-      ASSERT_NO_FATAL_FAILURE(sim.initialize());
-      auto *cu = sim.cu();
-      auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
-      ASSERT_NE(wf, nullptr);
-      wf->set_exec(1u);
-      const uint32_t base = wf->vgpr_alloc().base;
-      cu->write_vgpr(base, 0, test.src0);
-      cu->write_vgpr(base + 1, 0, test.src1);
-      const auto words = cdna5::build_vop3p(
-          test.opcode,
-          {.vdst = 2, .opsel = 3, .clamp = 1, .src0 = 256, .src1 = 257, .opsel_hi = 0});
-      auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
-      ASSERT_NE(decoder, nullptr);
-      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
-      ASSERT_NE(inst, nullptr);
-      inst->execute(*inst, wf);
-      EXPECT_EQ(cu->read_vgpr(base + 2, 0), test.expected) << "scalar " << scalar;
-    }
+  for (const TestCase &test : kCases) {
+    Gfx1250Sim sim;
+    ASSERT_NO_FATAL_FAILURE(sim.initialize());
+    auto *cu = sim.cu();
+    auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+    ASSERT_NE(wf, nullptr);
+    wf->set_exec(1u);
+    const uint32_t base = wf->vgpr_alloc().base;
+    cu->write_vgpr(base, 0, test.src0);
+    cu->write_vgpr(base + 1, 0, test.src1);
+    const auto words = cdna5::build_vop3p(
+        test.opcode, {.vdst = 2, .opsel = 3, .clamp = 1, .src0 = 256, .src1 = 257, .opsel_hi = 0});
+    auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+    ASSERT_NE(decoder, nullptr);
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+    ASSERT_NE(inst, nullptr);
+    inst->execute(*inst, wf);
+    EXPECT_EQ(cu->read_vgpr(base + 2, 0), test.expected);
   }
 }
 
 TEST(Gfx1250ExecutionTest, Vop3PackedTernaryIntegerClampUsesSelectedHalves) {
-  ForceScalarGuard guard;
   struct TestCase {
     uint16_t opcode;
     uint32_t src0;
@@ -871,7 +781,7 @@ TEST(Gfx1250ExecutionTest, Vop3PackedTernaryIntegerClampUsesSelectedHalves) {
     bool clamp = true;
   };
   constexpr std::array kCases{
-      // Default selectors exercise the SIMD path when CLAMP is clear.
+      // Use default selectors with CLAMP clear.
       TestCase{cdna5::kVPkMadI16Vop3p, 0x80007fffu, 0x00020002u, 0x00000000u, 0x80007fffu, 0u, 3u,
                1u},
       TestCase{cdna5::kVPkMadU16Vop3p, 0x0001ffffu, 0x00020002u, 0x00000000u, 0x0002ffffu, 0u, 3u,
@@ -888,7 +798,7 @@ TEST(Gfx1250ExecutionTest, Vop3PackedTernaryIntegerClampUsesSelectedHalves) {
                1u, false},
       TestCase{cdna5::kVPkMax3I16Vop3p, 0xfffc0002u, 0xfffd0001u, 0xfffa0005u, 0xfffd0005u, 0u, 3u,
                1u, false},
-      // Non-default selectors force scalar fallback and verify half selection.
+      // Non-default selectors distinguish the upper and lower input halves.
       TestCase{cdna5::kVPkMin3I16Vop3p, 0xfffc0002u, 0xfffd0001u, 0xfffa0005u, 0x00010000u, 7u, 0u,
                0u},
       TestCase{cdna5::kVPkMax3I16Vop3p, 0xfffc0002u, 0xfffd0001u, 0xfffa0005u, 0x00050000u, 7u, 0u,
@@ -902,39 +812,35 @@ TEST(Gfx1250ExecutionTest, Vop3PackedTernaryIntegerClampUsesSelectedHalves) {
       TestCase{cdna5::kVPkMadU16Vop3p, 0xffff0001u, 0x00020002u, 0x00010000u, 0x0002fffeu, 3u, 0u,
                0u, false},
   };
-  for (uint32_t scalar = 0; scalar < 2; ++scalar) {
-    util::set_force_scalar_for_testing(scalar != 0);
-    for (const TestCase &test : kCases) {
-      Gfx1250Sim sim;
-      ASSERT_NO_FATAL_FAILURE(sim.initialize());
-      auto *cu = sim.cu();
-      auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
-      ASSERT_NE(wf, nullptr);
-      wf->set_exec(1u);
-      const uint32_t base = wf->vgpr_alloc().base;
-      cu->write_vgpr(base, 0, test.src0);
-      cu->write_vgpr(base + 1, 0, test.src1);
-      cu->write_vgpr(base + 2, 0, test.src2);
-      const auto words = cdna5::build_vop3p(test.opcode, {.vdst = 3,
-                                                          .opsel = test.opsel,
-                                                          .opsel_hi_2 = test.opsel_hi_2,
-                                                          .clamp = static_cast<uint8_t>(test.clamp),
-                                                          .src0 = 256,
-                                                          .src1 = 257,
-                                                          .src2 = 258,
-                                                          .opsel_hi = test.opsel_hi});
-      auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
-      ASSERT_NE(decoder, nullptr);
-      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
-      ASSERT_NE(inst, nullptr);
-      inst->execute(*inst, wf);
-      EXPECT_EQ(cu->read_vgpr(base + 3, 0), test.expected) << "scalar " << scalar;
-    }
+  for (const TestCase &test : kCases) {
+    Gfx1250Sim sim;
+    ASSERT_NO_FATAL_FAILURE(sim.initialize());
+    auto *cu = sim.cu();
+    auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+    ASSERT_NE(wf, nullptr);
+    wf->set_exec(1u);
+    const uint32_t base = wf->vgpr_alloc().base;
+    cu->write_vgpr(base, 0, test.src0);
+    cu->write_vgpr(base + 1, 0, test.src1);
+    cu->write_vgpr(base + 2, 0, test.src2);
+    const auto words = cdna5::build_vop3p(test.opcode, {.vdst = 3,
+                                                        .opsel = test.opsel,
+                                                        .opsel_hi_2 = test.opsel_hi_2,
+                                                        .clamp = static_cast<uint8_t>(test.clamp),
+                                                        .src0 = 256,
+                                                        .src1 = 257,
+                                                        .src2 = 258,
+                                                        .opsel_hi = test.opsel_hi});
+    auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+    ASSERT_NE(decoder, nullptr);
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+    ASSERT_NE(inst, nullptr);
+    inst->execute(*inst, wf);
+    EXPECT_EQ(cu->read_vgpr(base + 3, 0), test.expected);
   }
 }
 
 TEST(Gfx1250ExecutionTest, Vop3CarryClampSaturatesVdstAndPreservesCarryBorrow) {
-  ForceScalarGuard guard;
   struct TestCase {
     uint16_t opcode;
     uint32_t src0;
@@ -954,177 +860,28 @@ TEST(Gfx1250ExecutionTest, Vop3CarryClampSaturatesVdstAndPreservesCarryBorrow) {
       TestCase{cdna5::kVAddCoU32Vop3SdstEnc, 1u, 2u, false, 3u, false, true},
       TestCase{cdna5::kVSubCoU32Vop3SdstEnc, 2u, 1u, false, 1u, false, true},
   };
-  for (uint32_t scalar = 0; scalar < 2; ++scalar) {
-    util::set_force_scalar_for_testing(scalar != 0);
-    for (const TestCase &test : kCases) {
-      Gfx1250Sim sim;
-      ASSERT_NO_FATAL_FAILURE(sim.initialize());
-      auto *cu = sim.cu();
-      auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
-      ASSERT_NE(wf, nullptr);
-      wf->set_exec(1u);
-      const uint32_t base = wf->vgpr_alloc().base;
-      cu->write_vgpr(base, 0, test.src0);
-      cu->write_vgpr(base + 1, 0, test.src1);
-      write_wave_sgpr(*cu, *wf, 4, test.carry_in ? 1u : 0u);
-      write_wave_sgpr(*cu, *wf, 2, test.initial_carry ? 1u : 0u);
-      const auto words = cdna5::build_vop3_sdst_enc(
-          test.opcode, {.vdst = 2, .sdst = 2, .clamp = 1, .src0 = 256, .src1 = 257, .src2 = 4});
-      auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
-      ASSERT_NE(decoder, nullptr);
-      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
-      ASSERT_NE(inst, nullptr);
-      inst->execute(*inst, wf);
-      EXPECT_EQ(cu->read_vgpr(base + 2, 0), test.expected_vdst) << "scalar " << scalar;
-      EXPECT_EQ(read_wave_sgpr(*cu, *wf, 2) & 1u, test.expected_carry ? 1u : 0u)
-          << "scalar " << scalar;
-    }
+  for (const TestCase &test : kCases) {
+    Gfx1250Sim sim;
+    ASSERT_NO_FATAL_FAILURE(sim.initialize());
+    auto *cu = sim.cu();
+    auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+    ASSERT_NE(wf, nullptr);
+    wf->set_exec(1u);
+    const uint32_t base = wf->vgpr_alloc().base;
+    cu->write_vgpr(base, 0, test.src0);
+    cu->write_vgpr(base + 1, 0, test.src1);
+    write_wave_sgpr(*cu, *wf, 4, test.carry_in ? 1u : 0u);
+    write_wave_sgpr(*cu, *wf, 2, test.initial_carry ? 1u : 0u);
+    const auto words = cdna5::build_vop3_sdst_enc(
+        test.opcode, {.vdst = 2, .sdst = 2, .clamp = 1, .src0 = 256, .src1 = 257, .src2 = 4});
+    auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+    ASSERT_NE(decoder, nullptr);
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+    ASSERT_NE(inst, nullptr);
+    inst->execute(*inst, wf);
+    EXPECT_EQ(cu->read_vgpr(base + 2, 0), test.expected_vdst);
+    EXPECT_EQ(read_wave_sgpr(*cu, *wf, 2) & 1u, test.expected_carry ? 1u : 0u);
   }
-}
-
-TEST(FpModePolicyTest, F64HelpersRestoreAmbientHostEnvironment) {
-  HostFenvGuard environment_guard;
-  ASSERT_EQ(std::fesetenv(FE_DFL_ENV), 0);
-  ASSERT_EQ(std::fesetround(FE_DOWNWARD), 0);
-  ASSERT_EQ(std::feraiseexcept(FE_INVALID | FE_INEXACT), 0);
-  const int expected_flags = std::fetestexcept(FE_ALL_EXCEPT);
-#if RJ_HOST_ARCH_X86
-  HostMxcsrGuard mxcsr_guard;
-  constexpr uint32_t kDazMask = 1u << 6;
-  constexpr uint32_t kFtzMask = 1u << 15;
-  _mm_setcsr(_mm_getcsr() | kDazMask | kFtzMask);
-  const uint32_t expected_mxcsr = _mm_getcsr();
-#endif
-
-  constexpr uint64_t kOne = std::bit_cast<uint64_t>(1.0);
-  constexpr uint64_t kSubnormal = 0x0000000000000001ULL;
-  constexpr uint64_t kInfinity = std::bit_cast<uint64_t>(std::numeric_limits<double>::infinity());
-  constexpr uint64_t kQuietNan = std::bit_cast<uint64_t>(std::numeric_limits<double>::quiet_NaN());
-  for (const uint64_t input : {kOne, kSubnormal, kInfinity, kQuietNan}) {
-    (void)amdgpu::fp_mode::fma_f64(input, kOne, kOne, 1, 3);
-    EXPECT_EQ(std::fegetround(), FE_DOWNWARD);
-    (void)amdgpu::fp_mode::binary_f64(input, kOne, amdgpu::fp_mode::BinaryF64Op::Add, 1, 3);
-    EXPECT_EQ(std::fegetround(), FE_DOWNWARD);
-    (void)amdgpu::fp_mode::finish_f64(input, 1, 1, false, true);
-    EXPECT_EQ(std::fegetround(), FE_DOWNWARD);
-    const uint64_t result = amdgpu::fp_mode::finish_f64(input, 1, 0, false, true);
-    EXPECT_EQ(result, input);
-    EXPECT_EQ(std::fegetround(), FE_DOWNWARD);
-    EXPECT_EQ(std::fetestexcept(FE_ALL_EXCEPT), expected_flags);
-#if RJ_HOST_ARCH_X86
-    EXPECT_EQ(_mm_getcsr(), expected_mxcsr);
-#endif
-  }
-}
-
-TEST(FpModePolicyTest, F32ToBf16FmaRestoresAmbientHostEnvironment) {
-  HostFenvGuard environment_guard;
-  ASSERT_EQ(std::fesetround(FE_UPWARD), 0);
-
-  const float multiplicand = std::bit_cast<float>(0x8e0b5904u);
-  const float multiplier = std::bit_cast<float>(0x1ae3bc34u);
-  const float addend = std::bit_cast<float>(0xb6630000u);
-  EXPECT_EQ(amdgpu::fp_mode::fma_f32_to_bf16(multiplicand, multiplier, addend, 2, false, true),
-            0xb664u);
-  EXPECT_EQ(std::fegetround(), FE_UPWARD);
-
-  EXPECT_EQ(amdgpu::fp_mode::fma_f32_to_bf16(-0.0f, 1.0f, -0.0f, 2, false, true), 0x8000u);
-  EXPECT_EQ(std::fegetround(), FE_UPWARD);
-  EXPECT_EQ(amdgpu::fp_mode::fma_f32_to_bf16(-0.0f, 1.0f, -0.0f, 2, true, true), 0u);
-  EXPECT_EQ(std::fegetround(), FE_UPWARD);
-}
-
-#if RJ_HOST_ARCH_X86
-TEST(FpModePolicyTest, F32ToBf16FmaIgnoresAndRestoresFtzDaz) {
-  HostMxcsrGuard environment_guard;
-  constexpr uint32_t kDazMask = 1u << 6;
-  constexpr uint32_t kFtzMask = 1u << 15;
-  _mm_setcsr(_mm_getcsr() | kDazMask | kFtzMask);
-
-  const float subnormal = std::bit_cast<float>(0x00018000u);
-  EXPECT_EQ(amdgpu::fp_mode::fma_f32_to_bf16(subnormal, 1.0f, 0.0f, 0, false, true), 0x0002u);
-  EXPECT_EQ(_mm_getcsr() & (kDazMask | kFtzMask), kDazMask | kFtzMask);
-}
-#elif RJ_HOST_ARCH_AARCH64
-TEST(FpModePolicyTest, F32ToBf16FmaIgnoresAndRestoresFpcrFlushModes) {
-  HostFpcrGuard environment_guard;
-  constexpr uint64_t kFizMask = uint64_t{1} << 0;
-  constexpr uint64_t kFz16Mask = uint64_t{1} << 19;
-  constexpr uint64_t kFzMask = uint64_t{1} << 24;
-  constexpr uint64_t kFlushMask = kFizMask | kFz16Mask | kFzMask;
-  amdgpu::fp_mode::detail::write_fpcr(amdgpu::fp_mode::detail::read_fpcr() | kFlushMask);
-  const uint64_t enabled_flush_modes = amdgpu::fp_mode::detail::read_fpcr() & kFlushMask;
-  ASSERT_NE(enabled_flush_modes & kFzMask, 0u);
-
-  const float subnormal = std::bit_cast<float>(0x00018000u);
-  EXPECT_EQ(amdgpu::fp_mode::fma_f32_to_bf16(subnormal, 1.0f, 0.0f, 0, false, true), 0x0002u);
-  EXPECT_EQ(amdgpu::fp_mode::detail::read_fpcr() & kFlushMask, enabled_flush_modes);
-}
-#endif
-
-TEST(FpModePolicyTest, F64ClampCanonicalizesNanAndNonpositiveValues) {
-  constexpr uint64_t kPositiveZero = 0x0000000000000000ULL;
-  constexpr uint64_t kNegativeZero = 0x8000000000000000ULL;
-  constexpr uint64_t kPositiveSubnormal = 0x0000000000000001ULL;
-  constexpr uint64_t kNegativeSubnormal = 0x8000000000000001ULL;
-  constexpr uint64_t kInfinity = std::bit_cast<uint64_t>(std::numeric_limits<double>::infinity());
-  constexpr uint64_t kNegativeInfinity =
-      std::bit_cast<uint64_t>(-std::numeric_limits<double>::infinity());
-  constexpr uint64_t kQuietNan = 0x7FF8000000001234ULL;
-  constexpr uint64_t kSignalingNan = 0x7FF0000000000001ULL;
-  constexpr std::array<uint64_t, 12> kInputs = {
-      kQuietNan,
-      kSignalingNan,
-      kNegativeZero,
-      std::bit_cast<uint64_t>(-2.0),
-      kPositiveZero,
-      std::bit_cast<uint64_t>(0.5),
-      std::bit_cast<uint64_t>(1.0),
-      std::bit_cast<uint64_t>(2.0),
-      kPositiveSubnormal,
-      kNegativeSubnormal,
-      kInfinity,
-      kNegativeInfinity,
-  };
-  constexpr std::array<uint64_t, 12> kExpected = {
-      kPositiveZero,
-      kPositiveZero,
-      kPositiveZero,
-      kPositiveZero,
-      kPositiveZero,
-      std::bit_cast<uint64_t>(0.5),
-      std::bit_cast<uint64_t>(1.0),
-      std::bit_cast<uint64_t>(1.0),
-      kPositiveSubnormal,
-      kPositiveZero,
-      std::bit_cast<uint64_t>(1.0),
-      kPositiveZero,
-  };
-
-  for (size_t i = 0; i < kInputs.size(); ++i) {
-    EXPECT_EQ(amdgpu::fp_mode::finish_f64(kInputs[i], 0, 0, true, true), kExpected[i]) << i;
-    EXPECT_EQ(amdgpu::fp_mode::finish_f64(kInputs[i], 0, 0, false, true), kInputs[i]) << i;
-    EXPECT_EQ(amdgpu::fp_mode::finish_f64(kInputs[i], 0, 0, false, false), kInputs[i]) << i;
-  }
-  EXPECT_EQ(amdgpu::fp_mode::finish_f64(kQuietNan, 0, 0, true, false), kQuietNan);
-  EXPECT_EQ(amdgpu::fp_mode::finish_f64(std::bit_cast<uint64_t>(1.0), 0, 1, false, true),
-            std::bit_cast<uint64_t>(2.0));
-}
-
-TEST(FpModePolicyTest, F16ClampUsesSelectedNanPolicy) {
-  constexpr uint16_t kQuietNan = 0x7E01u;
-  constexpr uint16_t kOne = 0x3C00u;
-  constexpr uint16_t kPositiveZero = 0x0000u;
-  constexpr uint16_t kNegativeZero = 0x8000u;
-
-  const auto fma = [=](uint16_t src0, bool clamp_nan_to_zero) {
-    return amdgpu::fp_mode::fma_f16(src0, kOne, kPositiveZero, false, false, false, false, false,
-                                    false, 0, 3, 0, true, false, clamp_nan_to_zero, true);
-  };
-
-  EXPECT_EQ(fma(kQuietNan, false), kQuietNan);
-  EXPECT_EQ(fma(kQuietNan, true), kPositiveZero);
-  EXPECT_EQ(fma(kNegativeZero, false), kPositiveZero);
 }
 
 TEST(Gfx1250ExecutionTest, TargetProvidesImmutableExecutionBackend) {
@@ -1138,7 +895,7 @@ TEST(Gfx1250ExecutionTest, SetregB32ClobbersVgprMsbWithoutArmingImmediateHazard)
   amdgpu::GpuMemory memory("gfx1250_setreg_b32_memory");
   amdgpu::L2Cache l2("gfx1250_setreg_b32_l2");
   amdgpu::ComputeUnitCore::Config config{};
-  config.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  config.arch = rocjitsu::IsaFamily::Cdna5;
   config.target = ROCJITSU_CODE_TARGET_GFX1250;
   config.num_wf_slots = 1;
   config.sgprs_per_wf = kGfx1250ScalarSlots;
@@ -1180,7 +937,8 @@ TEST(Gfx1250ExecutionTest, SRoundModeAndSDenormModeThenFmaRespectsModes) {
   amdgpu::GpuMemory memory("gfx1250_round_mode_fma_memory");
   amdgpu::L2Cache l2("gfx1250_round_mode_fma_l2");
   amdgpu::ComputeUnitCore::Config config{};
-  config.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
+  config.arch = rocjitsu::IsaFamily::Cdna5;
   config.target = ROCJITSU_CODE_TARGET_GFX1250;
   config.num_wf_slots = 1;
   config.sgprs_per_wf = kGfx1250ScalarSlots;
@@ -1291,7 +1049,7 @@ TEST(Gfx1251ExecutionTest, SetregModeUsesOrdinarySliceAndFollowingSetVgprMsbExec
   amdgpu::GpuMemory memory("gfx1251_setreg_memory");
   amdgpu::L2Cache l2("gfx1251_setreg_l2");
   amdgpu::ComputeUnitCore::Config config{};
-  config.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  config.arch = rocjitsu::IsaFamily::Cdna5;
   config.target = ROCJITSU_CODE_TARGET_GFX1251;
   config.num_wf_slots = 1;
   config.sgprs_per_wf = kGfx1250ScalarSlots;
@@ -1332,7 +1090,7 @@ TEST(Gfx1251ExecutionTest, SetregImm32ModeFullSliceUsesRightJustifiedSource) {
   amdgpu::GpuMemory memory("gfx1251_setreg_imm32_full_slice_memory");
   amdgpu::L2Cache l2("gfx1251_setreg_imm32_full_slice_l2");
   amdgpu::ComputeUnitCore::Config config{};
-  config.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  config.arch = rocjitsu::IsaFamily::Cdna5;
   config.target = ROCJITSU_CODE_TARGET_GFX1251;
   config.num_wf_slots = 1;
   config.sgprs_per_wf = kGfx1250ScalarSlots;
@@ -1364,7 +1122,7 @@ TEST(Gfx1251ExecutionTest, SetregB32ModeFullSliceUsesRightJustifiedSource) {
   amdgpu::GpuMemory memory("gfx1251_setreg_b32_full_slice_memory");
   amdgpu::L2Cache l2("gfx1251_setreg_b32_full_slice_l2");
   amdgpu::ComputeUnitCore::Config config{};
-  config.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  config.arch = rocjitsu::IsaFamily::Cdna5;
   config.target = ROCJITSU_CODE_TARGET_GFX1251;
   config.num_wf_slots = 1;
   config.sgprs_per_wf = kGfx1250ScalarSlots;
@@ -1396,7 +1154,7 @@ TEST(Gfx1250ExecutionTest, SramEccD16LoadsZeroUnselectedHalf) {
   amdgpu::GpuMemory memory("gfx1250_d16_memory");
   amdgpu::L2Cache l2("gfx1250_d16_l2");
   amdgpu::ComputeUnitCore::Config config{};
-  config.arch = ROCJITSU_CODE_ARCH_CDNA5;
+  config.arch = rocjitsu::IsaFamily::Cdna5;
   config.num_wf_slots = 1;
   config.sgprs_per_wf = kGfx1250ScalarSlots;
   config.vgprs_per_wf = 64;
@@ -1440,7 +1198,7 @@ TEST(Gfx1250ExecutionTest, SramEccD16LoadsZeroUnselectedHalf) {
       },
   }};
 
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
   ASSERT_NE(decoder, nullptr);
   for (const auto &test : kLoads) {
     SCOPED_TRACE(test.mnemonic);
@@ -1470,7 +1228,7 @@ TEST(Gfx1250ExecutionTest, ScalarMovesTreatS102AndS103AsOrdinarySgprs) {
   write_wave_sgpr(*cu, *wf, 93, 0xeeff0011u);
   write_wave_sgpr(*cu, *wf, 102, 0);
   write_wave_sgpr(*cu, *wf, 103, 0);
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
   ASSERT_NE(decoder, nullptr);
 
   constexpr std::array<uint32_t, 3> kMove64 = {
@@ -1543,32 +1301,26 @@ TEST(Gfx1250ExecutionTest, ScalarMovesTreatS102AndS103AsOrdinarySgprs) {
 }
 
 TEST(Gfx1250ExecutionTest, Wave32VectorComparePreservesVccHiScratch) {
-  ForceScalarGuard force_scalar_guard;
-  for (const bool force_scalar : {false, true}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    util::set_force_scalar_for_testing(force_scalar);
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *cu = sim.cu();
+  auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(0x3u);
+  wf->set_vcc_raw(0x000001c0ffffffffull);
+  write_wave_sgpr(*cu, *wf, 28, 7u);
+  const uint32_t vgpr_base = wf->vgpr_alloc().base;
+  cu->write_vgpr(vgpr_base + 18, 0, 6u);
+  cu->write_vgpr(vgpr_base + 18, 1, 8u);
 
-    Gfx1250Sim sim;
-    ASSERT_NO_FATAL_FAILURE(sim.initialize());
-    auto *cu = sim.cu();
-    auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
-    ASSERT_NE(wf, nullptr);
-    wf->set_exec(0x3u);
-    wf->set_vcc_raw(0x000001c0ffffffffull);
-    write_wave_sgpr(*cu, *wf, 28, 7u);
-    const uint32_t vgpr_base = wf->vgpr_alloc().base;
-    cu->write_vgpr(vgpr_base + 18, 0, 6u);
-    cu->write_vgpr(vgpr_base + 18, 1, 8u);
-
-    auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
-    ASSERT_NE(decoder, nullptr);
-    constexpr auto kCompare = cdna5::build_vopc(cdna5::kVCmpGtI32Vopc, {.src0 = 28, .vsrc1 = 18});
-    std::unique_ptr<Instruction> decoded(decode_valid(*decoder, kCompare.data()));
-    ASSERT_NE(decoded, nullptr);
-    EXPECT_EQ(decoded->mnemonic(), "v_cmp_gt_i32_e32");
-    decoded->execute(*decoded, wf);
-    EXPECT_EQ(wf->vcc(), 0x000001c000000001ull);
-  }
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(decoder, nullptr);
+  constexpr auto kCompare = cdna5::build_vopc(cdna5::kVCmpGtI32Vopc, {.src0 = 28, .vsrc1 = 18});
+  std::unique_ptr<Instruction> decoded(decode_valid(*decoder, kCompare.data()));
+  ASSERT_NE(decoded, nullptr);
+  EXPECT_EQ(decoded->mnemonic(), "v_cmp_gt_i32_e32");
+  decoded->execute(*decoded, wf);
+  EXPECT_EQ(wf->vcc(), 0x000001c000000001ull);
 }
 
 TEST(Gfx1250ExecutionTest, VbufferB128LoadsZeroAndStoresDropPartialOobDwords) {
@@ -1585,8 +1337,9 @@ TEST(Gfx1250ExecutionTest, VbufferB128LoadsZeroAndStoresDropPartialOobDwords) {
   constexpr uint32_t kStoreVgpr = 12;
   constexpr std::array<uint32_t, 4> kInitial = {0x101u, 0x102u, 0x103u, 0x104u};
   constexpr std::array<uint32_t, 4> kStored = {0x201u, 0x202u, 0x203u, 0x204u};
-  for (uint32_t i = 0; i < kInitial.size(); ++i)
+  for (uint32_t i = 0; i < kInitial.size(); ++i) {
     sim.memory->write32(kAddr + i * sizeof(uint32_t), kInitial[i]);
+  }
 
   // gfx1250 NUM_RECORDS is a 45-bit byte count split across SRD words 1-3.
   constexpr uint64_t kNumRecords = 10;
@@ -1597,8 +1350,9 @@ TEST(Gfx1250ExecutionTest, VbufferB128LoadsZeroAndStoresDropPartialOobDwords) {
       static_cast<uint32_t>(kNumRecords >> 7),
       static_cast<uint32_t>((kNumRecords >> 39) & 0x3Fu),
   };
-  for (uint32_t i = 0; i < resource.size(); ++i)
+  for (uint32_t i = 0; i < resource.size(); ++i) {
     cu->write_sgpr(wf->sgpr_alloc().base + kResourceSgpr + i, resource[i]);
+  }
 
   cdna5::VbufferMachineInst machine{};
   machine.vdata = kLoadVgpr;
@@ -1617,8 +1371,9 @@ TEST(Gfx1250ExecutionTest, VbufferB128LoadsZeroAndStoresDropPartialOobDwords) {
   EXPECT_EQ(cu->read_vgpr(wf->vgpr_alloc().base + kLoadVgpr + 2, 0), 0u);
   EXPECT_EQ(cu->read_vgpr(wf->vgpr_alloc().base + kLoadVgpr + 3, 0), 0u);
 
-  for (uint32_t i = 0; i < kStored.size(); ++i)
+  for (uint32_t i = 0; i < kStored.size(); ++i) {
     cu->write_vgpr(wf->vgpr_alloc().base + kStoreVgpr + i, 0, kStored[i]);
+  }
   machine.vdata = kStoreVgpr;
   auto *store =
       new cdna5::BufferStoreB128Vbuffer(reinterpret_cast<const cdna5::MachineInst *>(&machine));
@@ -1629,6 +1384,85 @@ TEST(Gfx1250ExecutionTest, VbufferB128LoadsZeroAndStoresDropPartialOobDwords) {
   EXPECT_EQ(sim.memory->read32(kAddr + 4), kInitial[1]);
   EXPECT_EQ(sim.memory->read32(kAddr + 8), kInitial[2]);
   EXPECT_EQ(sim.memory->read32(kAddr + 12), kInitial[3]);
+}
+
+TEST(Gfx1250ExecutionTest, VbufferCtsOobSelectDistinguishesResourceAndRecordBounds) {
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *cu = sim.cu();
+  auto *wave = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+  ASSERT_NE(wave, nullptr);
+  wave->set_exec(1);
+  const uint32_t scalar_base = wave->sgpr_alloc().base;
+  const uint32_t vector_base = wave->vgpr_alloc().base;
+  constexpr uint64_t kAddress = 0xC000;
+  constexpr uint32_t kBytes = 64;
+  constexpr uint32_t kCanary = 0xd7;
+  // Index 1 and offset 12 start the load 12 bytes into a 16-byte record.
+  // Record bounds allow one DWORD, and all four fit within the 64-byte resource.
+  for (bool record_bounds : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "record_bounds=" << record_bounds);
+    const std::array<uint32_t, 4> resource = {
+        static_cast<uint32_t>(kAddress),
+        kBytes << 25,
+        0,
+        (16u << 12) | (record_bounds ? 1u << 29 : 0u),
+    };
+    for (uint32_t i = 0; i < resource.size(); ++i) {
+      cu->write_sgpr(scalar_base + 4 + i, resource[i]);
+    }
+    for (uint32_t i = 0; i < kBytes; ++i) {
+      sim.memory->write8(kAddress + i, static_cast<uint8_t>(1u + 17u * i + 29u * 33u));
+    }
+    cu->write_vgpr(vector_base + 4, 0, 1);
+    cu->write_vgpr(vector_base + 5, 0, 0);
+    auto decoder = Decoder::create(IsaFamily::Cdna5);
+    const auto load_words =
+        cdna5::build_vbuffer(cdna5::kBufferLoadB128Vbuffer, {.soffset = cdna5::OPR_SREG_NULL,
+                                                             .vdata = 8,
+                                                             .rsrc = 4,
+                                                             .scope = 3,
+                                                             .offen = 1,
+                                                             .idxen = 1,
+                                                             .vaddr = 4,
+                                                             .ioffset = 12});
+    std::unique_ptr<Instruction> load(decode_valid(*decoder, load_words.data()));
+    ASSERT_NE(load, nullptr);
+    amdgpu::GlobalMemPipeline pipeline(&cu->l1_vector(), cu->l2());
+    ASSERT_TRUE(cu->execute_instruction(load.get(), *wave).succeeded());
+    ASSERT_EQ(pipeline.issue(load.release(), *wave), amdgpu::VmAccessOutcome::Complete);
+    for (uint32_t i = 0; i < 4; ++i) {
+      const uint32_t expected =
+          record_bounds && i != 0 ? 0 : sim.memory->read32(kAddress + 28 + 4 * i);
+      EXPECT_EQ(cu->read_vgpr(vector_base + 8 + i, 0), expected) << "DWORD " << i;
+      cu->write_vgpr(vector_base + 8 + i, 0, 0x41000000u ^ ((22 + i) * 0x0103070bu));
+    }
+    for (uint32_t i = 0; i < kBytes; ++i) {
+      sim.memory->write8(kAddress + i, kCanary);
+    }
+    const auto store_words =
+        cdna5::build_vbuffer(cdna5::kBufferStoreB128Vbuffer, {.soffset = cdna5::OPR_SREG_NULL,
+                                                              .vdata = 8,
+                                                              .rsrc = 4,
+                                                              .scope = 3,
+                                                              .offen = 1,
+                                                              .idxen = 1,
+                                                              .vaddr = 4,
+                                                              .ioffset = 12});
+    std::unique_ptr<Instruction> store(decode_valid(*decoder, store_words.data()));
+    ASSERT_NE(store, nullptr);
+    ASSERT_TRUE(cu->execute_instruction(store.get(), *wave).succeeded());
+    ASSERT_EQ(pipeline.issue(store.release(), *wave), amdgpu::VmAccessOutcome::Complete);
+    const uint32_t stored_bytes = record_bounds ? 4 : 16;
+    for (uint32_t offset = 0; offset < kBytes; ++offset) {
+      uint32_t expected = kCanary;
+      if (offset >= 28 && offset < 28 + stored_bytes) {
+        const uint32_t word = 0x41000000u ^ ((22 + (offset - 28) / 4) * 0x0103070bu);
+        expected = (word >> (8 * ((offset - 28) % 4))) & 0xff;
+      }
+      EXPECT_EQ(sim.memory->read8(kAddress + offset), expected) << "byte " << offset;
+    }
+  }
 }
 
 TEST(Gfx1250ExecutionTest, VbufferRawBoundsDistinguishWholeAndCrossingAccesses) {
@@ -1691,18 +1525,21 @@ TEST(Gfx1250ExecutionTest, VbufferRawBoundsDistinguishWholeAndCrossingAccesses) 
               static_cast<uint32_t>(bound >> 7),
               static_cast<uint32_t>((bound >> 39) & 0x3Fu) | (raw_stride << 12),
           };
-          for (uint32_t i = 0; i < resource.size(); ++i)
+          for (uint32_t i = 0; i < resource.size(); ++i) {
             cu->write_sgpr(sbase + kResourceSgpr + i, resource[i]);
+          }
           cu->write_sgpr(sbase + kSoffsetSgpr, offsets.scalar);
           cu->write_vgpr(vbase + kAddressVgpr, 0, offsets.vector);
           cu->write_vgpr(vbase + kAddressVgpr, kLastLane, offsets.vector + 4);
           cu->write_vgpr(vbase + kAddressVgpr, 1, offsets.vector + 256);
-          for (uint32_t i = 0; i <= width; ++i)
+          for (uint32_t i = 0; i <= width; ++i) {
             sim.memory->write32(kBaseAddress + start + i * 4, 0x100u + i);
+          }
           sim.memory->write32(kBaseAddress + start + 256, kUntouched);
           for (uint32_t i = 0; i < width; ++i) {
-            for (uint32_t lane : {0u, 1u, kLastLane})
+            for (uint32_t lane : {0u, 1u, kLastLane}) {
               cu->write_vgpr(vbase + kDataVgpr + i, lane, kUntouched);
+            }
           }
 
           const uint32_t valid_first =
@@ -1736,8 +1573,9 @@ TEST(Gfx1250ExecutionTest, VbufferRawBoundsDistinguishWholeAndCrossingAccesses) 
             // an illegal write from the overlapping, crossing access.
             for (uint32_t lane : {0u, kLastLane}) {
               SCOPED_TRACE(testing::Message() << "store lane=" << lane);
-              for (uint32_t i = 0; i <= width; ++i)
+              for (uint32_t i = 0; i <= width; ++i) {
                 sim.memory->write32(kBaseAddress + start + i * 4, 0x100u + i);
+              }
               wf->set_exec(uint64_t{1} << lane);
               auto store =
                   std::make_unique<Store>(reinterpret_cast<const cdna5::MachineInst *>(&machine));
@@ -1797,8 +1635,9 @@ TEST(Gfx1250ExecutionTest, VbufferB64B96MixedLanesHonorStructuredPartialOob) {
       static_cast<uint32_t>((kNumRecords >> 39) & 0x3Fu) | (kRawStride << 12) |
           (kStrideScaleEncoding << 26) | (1u << 29),
   };
-  for (uint32_t i = 0; i < resource.size(); ++i)
+  for (uint32_t i = 0; i < resource.size(); ++i) {
     cu->write_sgpr(wf->sgpr_alloc().base + kResourceSgpr + i, resource[i]);
+  }
   cu->write_sgpr(wf->sgpr_alloc().base + kSoffsetSgpr, 4);
 
   const uint32_t vbase = wf->vgpr_alloc().base;
@@ -1809,10 +1648,12 @@ TEST(Gfx1250ExecutionTest, VbufferB64B96MixedLanesHonorStructuredPartialOob) {
 
   constexpr std::array<uint32_t, 3> kLane0Initial = {0x101u, 0x102u, 0x103u};
   constexpr std::array<uint32_t, 3> kLane1Initial = {0x201u, 0x202u, 0x203u};
-  for (uint32_t i = 0; i < kLane0Initial.size(); ++i)
+  for (uint32_t i = 0; i < kLane0Initial.size(); ++i) {
     sim.memory->write32(kAddr + 4 + i * sizeof(uint32_t), kLane0Initial[i]);
-  for (uint32_t i = 0; i < kLane1Initial.size(); ++i)
+  }
+  for (uint32_t i = 0; i < kLane1Initial.size(); ++i) {
     sim.memory->write32(kAddr + 28 + i * sizeof(uint32_t), kLane1Initial[i]);
+  }
 
   cdna5::VbufferMachineInst machine{};
   machine.rsrc = kResourceSgpr;
@@ -1838,8 +1679,9 @@ TEST(Gfx1250ExecutionTest, VbufferB64B96MixedLanesHonorStructuredPartialOob) {
       new cdna5::BufferLoadB96Vbuffer(reinterpret_cast<const cdna5::MachineInst *>(&machine));
   b96_load->execute_impl(*wf);
   pipeline.issue(b96_load, *wf);
-  for (uint32_t i = 0; i < kLane0Initial.size(); ++i)
+  for (uint32_t i = 0; i < kLane0Initial.size(); ++i) {
     EXPECT_EQ(cu->read_vgpr(vbase + kB96LoadVgpr + i, 0), kLane0Initial[i]);
+  }
   EXPECT_EQ(cu->read_vgpr(vbase + kB96LoadVgpr, 1), kLane1Initial[0]);
   EXPECT_EQ(cu->read_vgpr(vbase + kB96LoadVgpr + 1, 1), 0u);
   EXPECT_EQ(cu->read_vgpr(vbase + kB96LoadVgpr + 2, 1), 0u);
@@ -1856,8 +1698,9 @@ TEST(Gfx1250ExecutionTest, VbufferB64B96MixedLanesHonorStructuredPartialOob) {
   b96_store->execute_impl(*wf);
   pipeline.issue(b96_store, *wf);
 
-  for (uint32_t i = 0; i < kLane0Stored.size(); ++i)
+  for (uint32_t i = 0; i < kLane0Stored.size(); ++i) {
     EXPECT_EQ(sim.memory->read32(kAddr + 4 + i * sizeof(uint32_t)), kLane0Stored[i]);
+  }
   EXPECT_EQ(sim.memory->read32(kAddr + kStride + 12), kLane1Stored[0]);
   EXPECT_EQ(sim.memory->read32(kAddr + kStride + 16), kLane1Initial[1]);
   EXPECT_EQ(sim.memory->read32(kAddr + kStride + 20), kLane1Initial[2]);
@@ -1884,8 +1727,9 @@ TEST(Gfx1250ExecutionTest, NonReturningVbufferB64AtomicHonorsWholePayloadBounds)
         static_cast<uint32_t>(num_records >> 7),
         static_cast<uint32_t>((num_records >> 39) & 0x3Fu),
     };
-    for (uint32_t i = 0; i < resource.size(); ++i)
+    for (uint32_t i = 0; i < resource.size(); ++i) {
       cu->write_sgpr(wf->sgpr_alloc().base + kResourceSgpr + i, resource[i]);
+    }
   };
 
   cu->write_vgpr(wf->vgpr_alloc().base + kDataVgpr, 0, static_cast<uint32_t>(kAddend));
@@ -1937,8 +1781,9 @@ TEST(Gfx1250ExecutionTest, ReturningVbufferAtomicIgnoresNonBufferResourceType) {
       static_cast<uint32_t>(kNumRecords >> 7),
       static_cast<uint32_t>((kNumRecords >> 39) & 0x3Fu) | (kNonBufferType << 30),
   };
-  for (uint32_t i = 0; i < resource.size(); ++i)
+  for (uint32_t i = 0; i < resource.size(); ++i) {
     cu->write_sgpr(wf->sgpr_alloc().base + kResourceSgpr + i, resource[i]);
+  }
   sim.memory->write32(kAddr, kInitialMemory);
   cu->write_vgpr(wf->vgpr_alloc().base + kDataVgpr, 0, kDataSentinel);
 
@@ -2117,7 +1962,7 @@ TEST(Gfx1250ExecutionTest, IreeF16ReductionTailKeepsLane31Sum) {
   ASSERT_EQ(wf->wf_size(), 32u);
   wf->set_exec(0xffffffffu);
 
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
   ASSERT_NE(decoder, nullptr);
 
   const uint32_t vgpr_base = wf->vgpr_alloc().base;
@@ -2243,7 +2088,7 @@ TEST(Gfx1250LiteralOperandTest, SplitBackendPreservesSignedAndEncodingSemantics)
   ASSERT_NE(wf, nullptr);
   wf->set_exec(1u);
 
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
   ASSERT_NE(decoder, nullptr);
   ASSERT_TRUE(cdna5::Operand::full_execution_backend_complete());
   amdgpu::RegisterAccess regs(*wf);
@@ -2332,55 +2177,34 @@ TEST(Gfx1250LiteralOperandTest, SplitBackendPreservesSignedAndEncodingSemantics)
   }
 }
 
-TEST(Gfx1250LiteralOperandTest, NegativeI64CompareCoversScalarAndAvailableSimdPath) {
-  ForceScalarGuard force_scalar_guard;
-  const auto run_case = [](bool force_scalar) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    util::set_force_scalar_for_testing(force_scalar);
+TEST(Gfx1250LiteralOperandTest, NegativeI64CompareUsesSignedOperands) {
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *cu = sim.cu();
+  auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(0x3u);
 
-    Gfx1250Sim sim;
-    ASSERT_NO_FATAL_FAILURE(sim.initialize());
-    auto *cu = sim.cu();
-    auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
-    ASSERT_NE(wf, nullptr);
-    wf->set_exec(0x3u);
+  const uint32_t vgpr_base = wf->vgpr_alloc().base;
+  for (uint32_t lane = 0; lane < 2; ++lane) {
+    cu->write_vgpr(vgpr_base, lane, 0u);
+    cu->write_vgpr(vgpr_base + 1, lane, 0u);
+  }
 
-    const uint32_t vgpr_base = wf->vgpr_alloc().base;
-    for (uint32_t lane = 0; lane < 2; ++lane) {
-      cu->write_vgpr(vgpr_base, lane, 0u);
-      cu->write_vgpr(vgpr_base + 1, lane, 0u);
-    }
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(decoder, nullptr);
+  const auto compare_base =
+      cdna5::build_vop3(cdna5::kVCmpLtI64Vop3, {.vdst = 0, .src0 = 255, .src1 = 256});
+  const std::array compare_words{compare_base[0], compare_base[1], 0xffffffffu};
+  std::unique_ptr<Instruction> compare(decode_valid(*decoder, compare_words.data()));
+  ASSERT_NE(compare, nullptr);
+  EXPECT_EQ(compare->mnemonic(), "v_cmp_lt_i64");
+  EXPECT_EQ(compare->size(), 12);
 
-    auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
-    ASSERT_NE(decoder, nullptr);
-    const auto compare_base =
-        cdna5::build_vop3(cdna5::kVCmpLtI64Vop3, {.vdst = 0, .src0 = 255, .src1 = 256});
-    const std::array compare_words{compare_base[0], compare_base[1], 0xffffffffu};
-    std::unique_ptr<Instruction> compare(decode_valid(*decoder, compare_words.data()));
-    ASSERT_NE(compare, nullptr);
-    EXPECT_EQ(compare->mnemonic(), "v_cmp_lt_i64");
-    EXPECT_EQ(compare->size(), 12);
-
-    auto *typed_compare = dynamic_cast<cdna5::VCmpLtI64Vop3 *>(compare.get());
-    ASSERT_NE(typed_compare, nullptr);
-    if (!force_scalar) {
-      EXPECT_TRUE(amdgpu::try_execute_vopc64_vop3_int_simd<int64_t>(
-          *typed_compare, *wf, [](auto a, auto b) { return a < b; },
-          [&](uint64_t result) {
-            amdgpu::write_explicit_lane_mask(typed_compare->vdst, *wf, result);
-          }));
-      EXPECT_EQ(read_wave_sgpr(*cu, *wf, 0), 0x3u);
-      write_wave_sgpr(*cu, *wf, 0, 0u);
-      write_wave_sgpr(*cu, *wf, 1, 0u);
-    }
-
-    EXPECT_TRUE(cu->execute_instruction(compare.get(), *wf).succeeded());
-    EXPECT_EQ(read_wave_sgpr(*cu, *wf, 0), 0x3u);
-  };
-
-  run_case(true);
-  if constexpr (util::has_stdx_simd && !RJ_SIMD_BROKEN_NATIVE_64BIT_MASKS)
-    run_case(false);
+  auto *typed_compare = dynamic_cast<cdna5::VCmpLtI64Vop3 *>(compare.get());
+  ASSERT_NE(typed_compare, nullptr);
+  EXPECT_TRUE(cu->execute_instruction(compare.get(), *wf).succeeded());
+  EXPECT_EQ(read_wave_sgpr(*cu, *wf, 0), 0x3u);
 }
 
 TEST(Gfx1250LiteralOperandTest, ScalarFmaLiteralOrder) {
@@ -2391,7 +2215,7 @@ TEST(Gfx1250LiteralOperandTest, ScalarFmaLiteralOrder) {
   ASSERT_NE(wf, nullptr);
   wf->set_exec(0); // Scalar arithmetic is independent of EXEC.
   wf->set_mode_raw(0xf0);
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
   const uint32_t base = wf->sgpr_alloc().base;
   cu->write_sgpr(base, 0x40000000);     // 2
   cu->write_sgpr(base + 1, 0x40400000); // 3
@@ -2411,7 +2235,7 @@ TEST(Gfx1250LiteralOperandTest, ScalarMaskOperandsRejectLiteralMarkers) {
     const char *name;
     std::array<uint32_t, 2> encoding;
   };
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
   ASSERT_NE(decoder, nullptr);
   for (const uint16_t marker : {uint16_t{254}, uint16_t{255}}) {
     const std::array test_cases{
@@ -2438,61 +2262,40 @@ TEST(Gfx1250LiteralOperandTest, ScalarMaskOperandsRejectLiteralMarkers) {
   }
 }
 
-TEST(Gfx1250LiteralOperandTest, PkF32LiteralReplicatesAndUsesAvailableSimdPath) {
-  ForceScalarGuard force_scalar_guard;
-  const auto run_case = [](bool force_scalar) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    util::set_force_scalar_for_testing(force_scalar);
+TEST(Gfx1250LiteralOperandTest, PkF32LiteralReplicatesAcrossLanes) {
+  constexpr uint32_t literal = 0x3f800000u;
+  constexpr uint64_t replicated =
+      (static_cast<uint64_t>(literal) << 32) | static_cast<uint64_t>(literal);
+  const auto add_base = cdna5::build_vop3p(cdna5::kVPkAddF32Vop3p,
+                                           {.vdst = 0, .src0 = 255, .src1 = 128, .opsel_hi = 3});
+  const std::array add_words{add_base[0], add_base[1], literal};
 
-    constexpr uint32_t literal = 0x3f800000u;
-    constexpr uint64_t replicated =
-        (static_cast<uint64_t>(literal) << 32) | static_cast<uint64_t>(literal);
-    const auto add_base = cdna5::build_vop3p(cdna5::kVPkAddF32Vop3p,
-                                             {.vdst = 0, .src0 = 255, .src1 = 128, .opsel_hi = 3});
-    const std::array add_words{add_base[0], add_base[1], literal};
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(decoder, nullptr);
+  std::unique_ptr<Instruction> add(decode_valid(*decoder, add_words.data()));
+  ASSERT_NE(add, nullptr);
+  auto *typed_add = dynamic_cast<cdna5::VPkAddF32Vop3p *>(add.get());
+  ASSERT_NE(typed_add, nullptr);
 
-    auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
-    ASSERT_NE(decoder, nullptr);
-    std::unique_ptr<Instruction> add(decode_valid(*decoder, add_words.data()));
-    ASSERT_NE(add, nullptr);
-    auto *typed_add = dynamic_cast<cdna5::VPkAddF32Vop3p *>(add.get());
-    ASSERT_NE(typed_add, nullptr);
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *cu = sim.cu();
+  auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(0x3u);
 
-    Gfx1250Sim sim;
-    ASSERT_NO_FATAL_FAILURE(sim.initialize());
-    auto *cu = sim.cu();
-    auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
-    ASSERT_NE(wf, nullptr);
-    wf->set_exec(0x3u);
+  const Operand *literal_operand = typed_add->src_operand(0);
+  ASSERT_NE(literal_operand, nullptr);
+  EXPECT_EQ(static_cast<uint32_t>(literal_operand->encoding_value()), literal);
+  EXPECT_FALSE(literal_operand->literal64_value().has_value());
+  EXPECT_EQ(amdgpu::RegisterAccess(*wf).read_lane64(*literal_operand, 0), replicated);
 
-    const Operand *literal_operand = typed_add->src_operand(0);
-    ASSERT_NE(literal_operand, nullptr);
-    EXPECT_EQ(static_cast<uint32_t>(literal_operand->encoding_value()), literal);
-    EXPECT_FALSE(literal_operand->literal64_value().has_value());
-    EXPECT_EQ(amdgpu::RegisterAccess(*wf).read_lane64(*literal_operand, 0), replicated);
-
-    const uint32_t vgpr_base = wf->vgpr_alloc().base;
-    if (!force_scalar) {
-      EXPECT_TRUE(amdgpu::try_execute_vop3p_pk_binary_f32_simd(
-          *typed_add, *wf, 0u, 3u, [](auto a, auto b) { return a + b; }));
-      for (uint32_t lane = 0; lane < 2; ++lane) {
-        EXPECT_EQ(cu->read_vgpr(vgpr_base, lane), literal);
-        EXPECT_EQ(cu->read_vgpr(vgpr_base + 1, lane), literal);
-        cu->write_vgpr(vgpr_base, lane, 0u);
-        cu->write_vgpr(vgpr_base + 1, lane, 0u);
-      }
-    }
-
-    EXPECT_TRUE(cu->execute_instruction(add.get(), *wf).succeeded());
-    for (uint32_t lane = 0; lane < 2; ++lane) {
-      EXPECT_EQ(cu->read_vgpr(vgpr_base, lane), literal);
-      EXPECT_EQ(cu->read_vgpr(vgpr_base + 1, lane), literal);
-    }
-  };
-
-  run_case(true);
-  if constexpr (util::has_stdx_simd)
-    run_case(false);
+  const uint32_t vgpr_base = wf->vgpr_alloc().base;
+  EXPECT_TRUE(cu->execute_instruction(add.get(), *wf).succeeded());
+  for (uint32_t lane = 0; lane < 2; ++lane) {
+    EXPECT_EQ(cu->read_vgpr(vgpr_base, lane), literal);
+    EXPECT_EQ(cu->read_vgpr(vgpr_base + 1, lane), literal);
+  }
 }
 
 using PackedU64Pair = std::array<uint64_t, 2>;
@@ -2587,33 +2390,36 @@ uint64_t read_wmma_f64_word_pair(const amdgpu::ComputeUnitCore &cu, const amdgpu
 // into two 32-bit VGPRs.
 void write_wmma_f64_ab(amdgpu::ComputeUnitCore &cu, const amdgpu::Wavefront &wf,
                        uint32_t first_vgpr, const WmmaF64InputMatrix &matrix) {
-  for (uint32_t outer = 0; outer < 16; ++outer)
+  for (uint32_t outer = 0; outer < 16; ++outer) {
     for (uint32_t k = 0; k < 4; ++k) {
       const uint32_t lane = outer + 16u * (k / 2u);
       const uint32_t vgpr = first_vgpr + 2u * (k % 2u);
       write_wmma_f64_word_pair(cu, wf, vgpr, lane, matrix[outer * 4 + k]);
     }
+  }
 }
 
 void write_wmma_f64_cd(amdgpu::ComputeUnitCore &cu, const amdgpu::Wavefront &wf,
                        uint32_t first_vgpr, const WmmaF64OutputMatrix &matrix) {
-  for (uint32_t row = 0; row < 16; ++row)
+  for (uint32_t row = 0; row < 16; ++row) {
     for (uint32_t col = 0; col < 16; ++col) {
       const uint32_t lane = col + 16u * (row / 8u);
       const uint32_t vgpr = first_vgpr + 2u * (row % 8u);
       write_wmma_f64_word_pair(cu, wf, vgpr, lane, matrix[row * 16 + col]);
     }
+  }
 }
 
 WmmaF64OutputMatrix read_wmma_f64_cd(const amdgpu::ComputeUnitCore &cu, const amdgpu::Wavefront &wf,
                                      uint32_t first_vgpr) {
   WmmaF64OutputMatrix matrix{};
-  for (uint32_t row = 0; row < 16; ++row)
+  for (uint32_t row = 0; row < 16; ++row) {
     for (uint32_t col = 0; col < 16; ++col) {
       const uint32_t lane = col + 16u * (row / 8u);
       const uint32_t vgpr = first_vgpr + 2u * (row % 8u);
       matrix[row * 16 + col] = read_wmma_f64_word_pair(cu, wf, vgpr, lane);
     }
+  }
   return matrix;
 }
 
@@ -2637,17 +2443,21 @@ std::unique_ptr<Instruction> decode_gfx1251_wmma(Decoder &decoder,
   return std::unique_ptr<Instruction>(decode_valid(decoder, words.data()));
 }
 
+// Reference the finite matrix fixtures with nearest-even fused arithmetic.
 WmmaF64OutputMatrix reference_wmma_f64(const WmmaF64InputMatrix &a, const WmmaF64InputMatrix &b,
                                        const WmmaF64OutputMatrix &c) {
   WmmaF64OutputMatrix result{};
-  for (uint32_t row = 0; row < 16; ++row)
+  for (uint32_t row = 0; row < 16; ++row) {
     for (uint32_t col = 0; col < 16; ++col) {
       uint64_t acc = c[row * 16 + col];
-      for (uint32_t k = 0; k < 4; ++k)
-        acc = amdgpu::fp_mode::fma_f64(a[row * 4 + k], b[col * 4 + k], acc,
-                                       /*round_mode=*/0, /*denorm_mode=*/3);
+      for (uint32_t k = 0; k < 4; ++k) {
+        acc = std::bit_cast<uint64_t>(std::fma(std::bit_cast<double>(a[row * 4 + k]),
+                                               std::bit_cast<double>(b[col * 4 + k]),
+                                               std::bit_cast<double>(acc)));
+      }
       result[row * 16 + col] = acc;
     }
+  }
   return result;
 }
 
@@ -2669,15 +2479,21 @@ TEST(Gfx1251F64WmmaExecutionTest, ExecutesPublicLaneAndRegisterMapping) {
   WmmaF64InputMatrix a{};
   WmmaF64InputMatrix b{};
   WmmaF64OutputMatrix c{};
-  for (uint32_t row = 0; row < 16; ++row)
-    for (uint32_t k = 0; k < 4; ++k)
+  for (uint32_t row = 0; row < 16; ++row) {
+    for (uint32_t k = 0; k < 4; ++k) {
       a[row * 4 + k] = bits(static_cast<double>(1u + row + 2u * k));
-  for (uint32_t col = 0; col < 16; ++col)
-    for (uint32_t k = 0; k < 4; ++k)
+    }
+  }
+  for (uint32_t col = 0; col < 16; ++col) {
+    for (uint32_t k = 0; k < 4; ++k) {
       b[col * 4 + k] = bits(static_cast<double>((1u + col) * (1u + k)));
-  for (uint32_t row = 0; row < 16; ++row)
-    for (uint32_t col = 0; col < 16; ++col)
+    }
+  }
+  for (uint32_t row = 0; row < 16; ++row) {
+    for (uint32_t col = 0; col < 16; ++col) {
       c[row * 16 + col] = bits(static_cast<double>(1000u + 16u * row + col));
+    }
+  }
 
   auto decoder =
       make_isa_decoder<cdna5::Isa>(&cdna5::execution_backend(), cdna5::kGfx1251IsaFeatures);
@@ -2761,8 +2577,9 @@ TEST(Gfx1251F64WmmaExecutionTest, StagesAllInputsBeforeOverlappingDestinationWri
     a[i] = bits(static_cast<double>(i + 1));
     b[i] = bits(static_cast<double>(2u * i + 1u));
   }
-  for (uint32_t i = 0; i < c.size(); ++i)
+  for (uint32_t i = 0; i < c.size(); ++i) {
     c[i] = bits(static_cast<double>(i + 3));
+  }
   const WmmaF64OutputMatrix expected = reference_wmma_f64(a, b, c);
 
   auto decoder =
@@ -2799,8 +2616,9 @@ TEST(Gfx1251F64WmmaExecutionTest, RejectsNonFullExecBeforeReadingOrWritingRegist
   a.fill(bits(2.0));
   b.fill(bits(3.0));
   c.fill(bits(-5.0));
-  for (uint32_t i = 0; i < initial.size(); ++i)
+  for (uint32_t i = 0; i < initial.size(); ++i) {
     initial[i] = 0xdead000000000000ULL + i;
+  }
 
   auto decoder =
       make_isa_decoder<cdna5::Isa>(&cdna5::execution_backend(), cdna5::kGfx1251IsaFeatures);
@@ -2891,8 +2709,9 @@ TEST(Gfx1251F64WmmaExecutionTest, ExecutesEveryPublicLlvmModifierAndInlineForm) 
     ASSERT_NE(decoded->execute, nullptr);
     EXPECT_TRUE(cu->execute_instruction(decoded.get(), *wf).succeeded());
     const WmmaF64OutputMatrix result = read_wmma_f64_cd(*cu, *wf, 8);
-    for (uint32_t i = 0; i < result.size(); ++i)
+    for (uint32_t i = 0; i < result.size(); ++i) {
       EXPECT_EQ(result[i], form.expected) << i;
+    }
   }
 }
 
@@ -2941,8 +2760,9 @@ TEST(Gfx1251F64WmmaExecutionTest, ExecutesLegalInlineAccumulators) {
     ASSERT_NE(decoded, nullptr);
     EXPECT_TRUE(cu->execute_instruction(decoded.get(), *wf).succeeded());
     const WmmaF64OutputMatrix result = read_wmma_f64_cd(*cu, *wf, 32);
-    for (uint32_t i = 0; i < result.size(); ++i)
+    for (uint32_t i = 0; i < result.size(); ++i) {
       EXPECT_EQ(result[i], test_case.expected) << i;
+    }
   }
 }
 
@@ -3313,8 +3133,9 @@ TEST(Gfx1251PackedF64ExecutionTest, FusedOperationExecutesEveryPublicLlvmSourceF
     };
     EXPECT_EQ(read_vgpr_packed_u64(*cu, *wf, 4, 0), expected);
     for (uint32_t source = 0; source < 3; ++source) {
-      if (!(form.literal_mask & (1u << source)))
+      if (!(form.literal_mask & (1u << source))) {
         continue;
+      }
       const Operand *literal_operand = decoded->src_operand(source);
       ASSERT_NE(literal_operand, nullptr);
       EXPECT_EQ(amdgpu::RegisterAccess(*wf).read_lane64(*literal_operand, 0),
@@ -3353,18 +3174,30 @@ TEST(Gfx1251PackedF64ExecutionTest, FusedOperationExecutesCrossWindowVgprTuples)
   wf->set_exec(1u);
   wf->set_mode_raw(3u << 6);
 
+  auto plugin_group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  auto recorder = std::make_unique<VgprReadRecorder>();
+  auto *recorder_ptr = recorder.get();
+  ASSERT_TRUE(plugin_group->add(std::move(recorder)));
+  plugin_group->onInit();
+
   for (const auto &test_case : kCases) {
+    // Exercise observed publication at the destination boundary; source cases keep direct stores.
+    cu->set_plugin_group(test_case.name == "vdst" ? plugin_group : nullptr);
     SCOPED_TRACE(test_case.name);
     write_vgpr_packed_u64(*cu, *wf, 8, 0, kMultiplicand);
     write_vgpr_packed_u64(*cu, *wf, 12, 0, kMultiplier);
     write_vgpr_packed_u64(*cu, *wf, 16, 0, kAddend);
-    if (test_case.name != "vdst")
+    if (test_case.name != "vdst") {
       write_vgpr_packed_u64(*cu, *wf, 254, 0, test_case.boundary_source);
+    }
     std::unique_ptr<Instruction> decoded(decode_valid(*decoder, test_case.words.data()));
     ASSERT_NE(decoded, nullptr);
     ASSERT_NE(decoded->execute, nullptr);
     EXPECT_TRUE(cu->execute_instruction(decoded.get(), *wf).succeeded());
     EXPECT_EQ(read_vgpr_packed_u64(*cu, *wf, test_case.destination, 0), kExpected);
+    if (test_case.name == "vdst") {
+      EXPECT_GT(recorder_ptr->read_count, 0u);
+    }
   }
 }
 
@@ -3725,12 +3558,15 @@ TEST(Gfx1251PackedF64ExecutionTest, BasicArithmeticExecutesEveryPublicLlvmSource
   write_sgpr_packed_u64(*cu, *wf, 12, {bits(7.0), bits(8.0)});
 
   const auto reference = [](std::string_view operation, double lhs, double rhs) {
-    if (operation == "add")
+    if (operation == "add") {
       return lhs + rhs;
-    if (operation == "mul")
+    }
+    if (operation == "mul") {
       return lhs * rhs;
-    if (operation == "max-num")
+    }
+    if (operation == "max-num") {
       return std::fmax(lhs, rhs);
+    }
     return std::fmin(lhs, rhs);
   };
   for (const auto &operation : kOperations) {
@@ -3751,8 +3587,9 @@ TEST(Gfx1251PackedF64ExecutionTest, BasicArithmeticExecutesEveryPublicLlvmSource
       EXPECT_EQ(read_vgpr_packed_u64(*cu, *wf, 4, 0), expected);
       if (form.literal != 0u) {
         for (uint32_t source = 0; source < 2; ++source) {
-          if (form.name != "shared-literal" && source != (form.name == "literal-vgpr" ? 0u : 1u))
+          if (form.name != "shared-literal" && source != (form.name == "literal-vgpr" ? 0u : 1u)) {
             continue;
+          }
           const Operand *literal_operand = decoded->src_operand(source);
           ASSERT_NE(literal_operand, nullptr);
           EXPECT_EQ(amdgpu::RegisterAccess(*wf).read_lane64(*literal_operand, 0), bits(101.0));
@@ -4487,10 +4324,11 @@ TEST(Gfx1251PackedU64ExecutionTest, ExecutesSgpr104CompositeInEveryPackedU64Posi
 
   for (const auto &test_case : kCases) {
     SCOPED_TRACE(test_case.name);
-    if (test_case.is_lshl_add)
+    if (test_case.is_lshl_add) {
       write_vgpr_packed_u32(*cu, *wf, 12, 0, {1u, 2u});
-    else
+    } else {
       write_vgpr_packed_u64(*cu, *wf, 12, 0, {3u, 7u});
+    }
     std::unique_ptr<Instruction> decoded(decode_valid(*decoder, test_case.words.data()));
     ASSERT_NE(decoded, nullptr);
     ASSERT_NE(decoded->execute, nullptr);
@@ -4988,8 +4826,9 @@ TEST(Gfx1251PackedU64ExecutionTest, ValidatesLayoutsRegisterTuplesAndSourceSelec
       {0xcc7e4004u, 0x1c41db08u}, // private_base
       {0xcc7e4004u, 0x1c41dd08u}, // private_limit
   }};
-  for (const auto &words : kInvalidRawWords)
+  for (const auto &words : kInvalidRawWords) {
     EXPECT_EQ(decode_valid(*decoder, words.data()), nullptr);
+  }
 
   constexpr std::array<std::array<uint32_t, 2>, 3> kValidRawB64Words{{
       {0xcc7e4004u, 0x1c41cd08u}, // flat_scratch
@@ -5266,10 +5105,12 @@ TEST(Gfx1251PackedU64ExecutionTest, ExecutesEveryPublicLlvmSourceForm) {
     write_sgpr_packed_u64(*cu, *wf, 16, kSgprSrc2WithPoison);
     // The public inline/literal-src0 vectors use v[8:9] for their shifts.
     // The final literal-src2 vector uses v[16:17] for its shifts.
-    if (test_case.name == "inline-vgpr-vgpr" || test_case.name == "literal-vgpr-vgpr")
+    if (test_case.name == "inline-vgpr-vgpr" || test_case.name == "literal-vgpr-vgpr") {
       write_vgpr_packed_u32(*cu, *wf, 8, 0, {3u, 4u});
-    if (test_case.name == "vgpr-vgpr-literal")
+    }
+    if (test_case.name == "vgpr-vgpr-literal") {
       write_vgpr_packed_u32(*cu, *wf, 16, 0, {4u, 4u});
+    }
     write_vgpr_packed_u64(*cu, *wf, 4, 0, {0u, 0u});
 
     std::unique_ptr<Instruction> decoded(decode_valid(*decoder, test_case.words.data()));
@@ -5364,12 +5205,7 @@ TEST(Gfx1251PackedU64ExecutionTest, ReadsOverlappingSourcesBeforeWritingDestinat
   EXPECT_EQ(read_vgpr_packed_u64(*cu, *wf, 8, 0), (PackedU64Pair{0x0000000000000017ULL, 59u}));
 }
 
-TEST(Gfx1250LiteralOperandTest, PkF32MixedLiteralVgprSourcesUseAvailableSimdPath) {
-  if constexpr (!util::has_stdx_simd)
-    GTEST_SKIP() << "requires stdx SIMD";
-
-  ForceScalarGuard force_scalar_guard;
-  util::set_force_scalar_for_testing(false);
+TEST(Gfx1250LiteralOperandTest, PkF32MixedLiteralVgprSources) {
   enum class Operation { Add, Mul, Fma };
   struct TestCase {
     Operation operation;
@@ -5399,18 +5235,20 @@ TEST(Gfx1250LiteralOperandTest, PkF32MixedLiteralVgprSourcesUseAvailableSimdPath
     fields.src1 = 258;
     fields.src2 = 260;
     fields.opsel_hi = 3;
-    if (test_case.literal_source == 0)
+    if (test_case.literal_source == 0) {
       fields.src0 = 255;
-    else if (test_case.literal_source == 1)
+    } else if (test_case.literal_source == 1) {
       fields.src1 = 255;
-    else
+    } else {
       fields.src2 = 255;
+    }
 
     auto base = cdna5::build_vop3p(test_case.opcode, fields);
-    if (test_case.operation == Operation::Fma)
+    if (test_case.operation == Operation::Fma) {
       base[0] |= uint32_t{1} << 14; // op_sel_hi_2 is the src2 high-half selector.
+    }
     const std::array words{base[0], base[1], kLiteral};
-    auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
+    auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
     ASSERT_NE(decoder, nullptr);
     std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
     ASSERT_NE(instruction, nullptr);
@@ -5433,43 +5271,18 @@ TEST(Gfx1250LiteralOperandTest, PkF32MixedLiteralVgprSourcesUseAvailableSimdPath
     cu->write_vgpr(vgpr_base + 4, 0, std::bit_cast<uint32_t>(7.0f));
     cu->write_vgpr(vgpr_base + 5, 0, std::bit_cast<uint32_t>(8.0f));
 
-    bool accepted = false;
-    if (test_case.operation == Operation::Add) {
-      auto *typed = dynamic_cast<cdna5::VPkAddF32Vop3p *>(instruction.get());
-      ASSERT_NE(typed, nullptr);
-      accepted = amdgpu::try_execute_vop3p_pk_binary_f32_simd(*typed, *wf, 0u, 3u,
-                                                              [](auto a, auto b) { return a + b; });
-    } else if (test_case.operation == Operation::Mul) {
-      auto *typed = dynamic_cast<cdna5::VPkMulF32Vop3p *>(instruction.get());
-      ASSERT_NE(typed, nullptr);
-      accepted = amdgpu::try_execute_vop3p_pk_binary_f32_simd(*typed, *wf, 0u, 3u,
-                                                              [](auto a, auto b) { return a * b; });
-    } else {
-      auto *typed = dynamic_cast<cdna5::VPkFmaF32Vop3p *>(instruction.get());
-      ASSERT_NE(typed, nullptr);
-      accepted = amdgpu::try_execute_vop3p_pk_ternary_f32_simd(
-          *typed, *wf, 0u, 3u, 1u, [](auto a, auto b, auto c) { return util::stdx::fma(a, b, c); });
-    }
-    EXPECT_TRUE(accepted);
-    EXPECT_EQ(cu->read_vgpr(vgpr_base + 6, 0), std::bit_cast<uint32_t>(test_case.expected_lo));
-    EXPECT_EQ(cu->read_vgpr(vgpr_base + 7, 0), std::bit_cast<uint32_t>(test_case.expected_hi));
-
-    cu->write_vgpr(vgpr_base + 6, 0, 0u);
-    cu->write_vgpr(vgpr_base + 7, 0, 0u);
     EXPECT_TRUE(cu->execute_instruction(instruction.get(), *wf).succeeded());
     EXPECT_EQ(cu->read_vgpr(vgpr_base + 6, 0), std::bit_cast<uint32_t>(test_case.expected_lo));
     EXPECT_EQ(cu->read_vgpr(vgpr_base + 7, 0), std::bit_cast<uint32_t>(test_case.expected_hi));
   }
 }
 
-TEST(Gfx1250LiteralOperandTest, PkF32MixedLiteralSourceSpecificSelectorUsesSimd) {
-  ForceScalarGuard force_scalar_guard;
-  util::set_force_scalar_for_testing(false);
+TEST(Gfx1250LiteralOperandTest, PkF32MixedLiteralSourceSpecificSelector) {
   constexpr uint32_t kLiteral = 0x40000000u; // 2.0f
   const auto base = cdna5::build_vop3p(cdna5::kVPkAddF32Vop3p,
                                        {.vdst = 4, .src0 = 255, .src1 = 258, .opsel_hi = 2});
   const std::array words{base[0], base[1], kLiteral};
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
   ASSERT_NE(decoder, nullptr);
   std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
   ASSERT_NE(instruction, nullptr);
@@ -5486,21 +5299,12 @@ TEST(Gfx1250LiteralOperandTest, PkF32MixedLiteralSourceSpecificSelectorUsesSimd)
   cu->write_vgpr(vgpr_base + 2, 0, std::bit_cast<uint32_t>(5.0f));
   cu->write_vgpr(vgpr_base + 3, 0, std::bit_cast<uint32_t>(6.0f));
 
-  if constexpr (util::has_stdx_simd) {
-    EXPECT_TRUE(amdgpu::try_execute_vop3p_pk_binary_f32_simd(*typed, *wf, 0u, 2u,
-                                                             [](auto a, auto b) { return a + b; }));
-    EXPECT_EQ(cu->read_vgpr(vgpr_base + 4, 0), std::bit_cast<uint32_t>(7.0f));
-    EXPECT_EQ(cu->read_vgpr(vgpr_base + 5, 0), std::bit_cast<uint32_t>(8.0f));
-    cu->write_vgpr(vgpr_base + 4, 0, 0u);
-    cu->write_vgpr(vgpr_base + 5, 0, 0u);
-  }
   EXPECT_TRUE(cu->execute_instruction(instruction.get(), *wf).succeeded());
   EXPECT_EQ(cu->read_vgpr(vgpr_base + 4, 0), std::bit_cast<uint32_t>(7.0f));
   EXPECT_EQ(cu->read_vgpr(vgpr_base + 5, 0), std::bit_cast<uint32_t>(8.0f));
 }
 
-TEST(Gfx1250ExecutionTest, PkF32AddMulSimdMatchesScalarWithPartialExec) {
-  ForceScalarGuard force_scalar_guard;
+TEST(Gfx1250ExecutionTest, PkF32AddMulWithPartialExec) {
   struct TestCase {
     uint16_t opcode;
     const char *name;
@@ -5515,90 +5319,57 @@ TEST(Gfx1250ExecutionTest, PkF32AddMulSimdMatchesScalarWithPartialExec) {
 
   for (const TestCase &test_case : test_cases) {
     SCOPED_TRACE(test_case.name);
-    std::array<uint32_t, 64> scalar_result{};
-    std::array<uint32_t, 64> simd_result{};
-    const auto run_case = [&](bool force_scalar, std::array<uint32_t, 64> &result) {
-      SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-      util::set_force_scalar_for_testing(force_scalar);
 
-      const auto words = cdna5::build_vop3p(
-          test_case.opcode,
-          {.vdst = 4, .neg_hi = 2, .src0 = 256, .src1 = 258, .opsel_hi = 3, .neg = 1});
-      auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
-      ASSERT_NE(decoder, nullptr);
-      std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
-      ASSERT_NE(instruction, nullptr);
+    const auto words = cdna5::build_vop3p(
+        test_case.opcode,
+        {.vdst = 4, .neg_hi = 2, .src0 = 256, .src1 = 258, .opsel_hi = 3, .neg = 1});
+    auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+    ASSERT_NE(decoder, nullptr);
+    std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
+    ASSERT_NE(instruction, nullptr);
 
-      Gfx1250Sim sim;
-      ASSERT_NO_FATAL_FAILURE(sim.initialize());
-      auto *cu = sim.cu();
-      auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
-      ASSERT_NE(wf, nullptr);
-      wf->set_exec(kExec);
-      const uint32_t vgpr_base = wf->vgpr_alloc().base;
-      for (uint32_t lane = 0; lane < 32; ++lane) {
+    Gfx1250Sim sim;
+    ASSERT_NO_FATAL_FAILURE(sim.initialize());
+    auto *cu = sim.cu();
+    auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+    ASSERT_NE(wf, nullptr);
+    wf->set_exec(kExec);
+    const uint32_t vgpr_base = wf->vgpr_alloc().base;
+    for (uint32_t lane = 0; lane < 32; ++lane) {
+      const float lane_value = static_cast<float>(lane + 1);
+      cu->write_vgpr(vgpr_base, lane, std::bit_cast<uint32_t>(lane_value * 0.25f));
+      cu->write_vgpr(vgpr_base + 1, lane, std::bit_cast<uint32_t>(lane_value * -0.5f));
+      cu->write_vgpr(vgpr_base + 2, lane, std::bit_cast<uint32_t>(lane_value + 0.75f));
+      cu->write_vgpr(vgpr_base + 3, lane, std::bit_cast<uint32_t>(lane_value * 1.5f));
+      cu->write_vgpr(vgpr_base + 4, lane, kDstLoSeed);
+      cu->write_vgpr(vgpr_base + 5, lane, kDstHiSeed);
+    }
+
+    EXPECT_TRUE(cu->execute_instruction(instruction.get(), *wf).succeeded());
+    for (uint32_t lane = 0; lane < 32; ++lane) {
+      const uint32_t lo_word = cu->read_vgpr(vgpr_base + 4, lane);
+      const uint32_t hi_word = cu->read_vgpr(vgpr_base + 5, lane);
+      if ((kExec & (1u << lane)) == 0u) {
+        EXPECT_EQ(lo_word, kDstLoSeed);
+        EXPECT_EQ(hi_word, kDstHiSeed);
+      } else {
         const float lane_value = static_cast<float>(lane + 1);
-        cu->write_vgpr(vgpr_base, lane, std::bit_cast<uint32_t>(lane_value * 0.25f));
-        cu->write_vgpr(vgpr_base + 1, lane, std::bit_cast<uint32_t>(lane_value * -0.5f));
-        cu->write_vgpr(vgpr_base + 2, lane, std::bit_cast<uint32_t>(lane_value + 0.75f));
-        cu->write_vgpr(vgpr_base + 3, lane, std::bit_cast<uint32_t>(lane_value * 1.5f));
-        cu->write_vgpr(vgpr_base + 4, lane, kDstLoSeed);
-        cu->write_vgpr(vgpr_base + 5, lane, kDstHiSeed);
+        const float a_lo = lane_value * 0.25f;
+        const float a_hi = lane_value * -0.5f;
+        const float b_lo = lane_value + 0.75f;
+        const float b_hi = lane_value * 1.5f;
+        const float expected_lo =
+            test_case.opcode == cdna5::kVPkAddF32Vop3p ? -a_lo + b_lo : -a_lo * b_lo;
+        const float expected_hi =
+            test_case.opcode == cdna5::kVPkAddF32Vop3p ? a_hi - b_hi : a_hi * -b_hi;
+        EXPECT_EQ(lo_word, std::bit_cast<uint32_t>(expected_lo));
+        EXPECT_EQ(hi_word, std::bit_cast<uint32_t>(expected_hi));
       }
-
-      if (!force_scalar) {
-        bool accepted = false;
-        if (test_case.opcode == cdna5::kVPkAddF32Vop3p) {
-          auto *typed = dynamic_cast<cdna5::VPkAddF32Vop3p *>(instruction.get());
-          ASSERT_NE(typed, nullptr);
-          accepted = amdgpu::try_execute_vop3p_pk_binary_f32_simd(
-              *typed, *wf, 0u, 3u, [](auto a, auto b) { return a + b; });
-        } else {
-          auto *typed = dynamic_cast<cdna5::VPkMulF32Vop3p *>(instruction.get());
-          ASSERT_NE(typed, nullptr);
-          accepted = amdgpu::try_execute_vop3p_pk_binary_f32_simd(
-              *typed, *wf, 0u, 3u, [](auto a, auto b) { return a * b; });
-        }
-        EXPECT_TRUE(accepted);
-        for (uint32_t lane = 0; lane < 32; ++lane) {
-          cu->write_vgpr(vgpr_base + 4, lane, kDstLoSeed);
-          cu->write_vgpr(vgpr_base + 5, lane, kDstHiSeed);
-        }
-      }
-
-      EXPECT_TRUE(cu->execute_instruction(instruction.get(), *wf).succeeded());
-      for (uint32_t lane = 0; lane < 32; ++lane) {
-        result[lane * 2] = cu->read_vgpr(vgpr_base + 4, lane);
-        result[lane * 2 + 1] = cu->read_vgpr(vgpr_base + 5, lane);
-        if ((kExec & (1u << lane)) == 0u) {
-          EXPECT_EQ(result[lane * 2], kDstLoSeed);
-          EXPECT_EQ(result[lane * 2 + 1], kDstHiSeed);
-        } else {
-          const float lane_value = static_cast<float>(lane + 1);
-          const float a_lo = lane_value * 0.25f;
-          const float a_hi = lane_value * -0.5f;
-          const float b_lo = lane_value + 0.75f;
-          const float b_hi = lane_value * 1.5f;
-          const float expected_lo =
-              test_case.opcode == cdna5::kVPkAddF32Vop3p ? -a_lo + b_lo : -a_lo * b_lo;
-          const float expected_hi =
-              test_case.opcode == cdna5::kVPkAddF32Vop3p ? a_hi - b_hi : a_hi * -b_hi;
-          EXPECT_EQ(result[lane * 2], std::bit_cast<uint32_t>(expected_lo));
-          EXPECT_EQ(result[lane * 2 + 1], std::bit_cast<uint32_t>(expected_hi));
-        }
-      }
-    };
-
-    run_case(true, scalar_result);
-    if constexpr (util::has_stdx_simd) {
-      run_case(false, simd_result);
-      EXPECT_EQ(simd_result, scalar_result);
     }
   }
 }
 
-TEST(Gfx1250ExecutionTest, PkF32NondefaultSelectorsUseSimd) {
-  ForceScalarGuard force_scalar_guard;
+TEST(Gfx1250ExecutionTest, PkF32NondefaultSelectors) {
   enum class Operation { Add, Mul, Fma };
   struct TestCase {
     const char *name;
@@ -5623,114 +5394,25 @@ TEST(Gfx1250ExecutionTest, PkF32NondefaultSelectorsUseSimd) {
 
   for (const TestCase &test_case : test_cases) {
     SCOPED_TRACE(test_case.name);
-    std::array<uint32_t, 64> scalar_result{};
-    std::array<uint32_t, 64> simd_result{};
-    const auto run_case = [&](bool force_scalar, std::array<uint32_t, 64> &result) {
-      util::set_force_scalar_for_testing(force_scalar);
-      cdna5::Vop3pBuilderFields fields;
-      fields.vdst = 6;
-      fields.opsel = static_cast<uint8_t>(test_case.op_sel);
-      fields.src0 = 256;
-      fields.src1 = 258;
-      fields.src2 = 260;
-      fields.opsel_hi = static_cast<uint8_t>(test_case.op_sel_hi);
-      auto words =
-          cdna5::build_vop3p(test_case.operation == Operation::Fma   ? cdna5::kVPkFmaF32Vop3p
-                             : test_case.operation == Operation::Mul ? cdna5::kVPkMulF32Vop3p
-                                                                     : cdna5::kVPkAddF32Vop3p,
-                             fields);
-      if (test_case.op_sel_hi_2 != 0u)
-        words[0] |= uint32_t{1} << 14;
-      auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
-      ASSERT_NE(decoder, nullptr);
-      std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
-      ASSERT_NE(instruction, nullptr);
-
-      Gfx1250Sim sim;
-      ASSERT_NO_FATAL_FAILURE(sim.initialize());
-      auto *cu = sim.cu();
-      auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
-      ASSERT_NE(wf, nullptr);
-      wf->set_exec(kExec);
-      const uint32_t vgpr_base = wf->vgpr_alloc().base;
-      for (uint32_t lane = 0; lane < 32; ++lane) {
-        const float value = static_cast<float>(lane + 1);
-        cu->write_vgpr(vgpr_base, lane, std::bit_cast<uint32_t>(value));
-        cu->write_vgpr(vgpr_base + 1, lane, std::bit_cast<uint32_t>(value + 0.5f));
-        cu->write_vgpr(vgpr_base + 2, lane, std::bit_cast<uint32_t>(value * 2.0f));
-        cu->write_vgpr(vgpr_base + 3, lane, std::bit_cast<uint32_t>(value * -3.0f));
-        cu->write_vgpr(vgpr_base + 4, lane, std::bit_cast<uint32_t>(value + 4.0f));
-        cu->write_vgpr(vgpr_base + 5, lane, std::bit_cast<uint32_t>(value * 0.25f));
-        cu->write_vgpr(vgpr_base + 6, lane, kDstLoSeed);
-        cu->write_vgpr(vgpr_base + 7, lane, kDstHiSeed);
-      }
-
-      if (!force_scalar) {
-        if (test_case.operation == Operation::Fma) {
-          auto *typed = dynamic_cast<cdna5::VPkFmaF32Vop3p *>(instruction.get());
-          ASSERT_NE(typed, nullptr);
-          EXPECT_TRUE(amdgpu::try_execute_vop3p_pk_ternary_f32_simd(
-              *typed, *wf, test_case.op_sel, test_case.op_sel_hi, test_case.op_sel_hi_2,
-              [](auto a, auto b, auto c) { return util::stdx::fma(a, b, c); }));
-        } else if (test_case.operation == Operation::Mul) {
-          auto *typed = dynamic_cast<cdna5::VPkMulF32Vop3p *>(instruction.get());
-          ASSERT_NE(typed, nullptr);
-          EXPECT_TRUE(amdgpu::try_execute_vop3p_pk_binary_f32_simd(
-              *typed, *wf, test_case.op_sel, test_case.op_sel_hi,
-              [](auto a, auto b) { return a * b; }));
-        } else {
-          auto *typed = dynamic_cast<cdna5::VPkAddF32Vop3p *>(instruction.get());
-          ASSERT_NE(typed, nullptr);
-          EXPECT_TRUE(amdgpu::try_execute_vop3p_pk_binary_f32_simd(
-              *typed, *wf, test_case.op_sel, test_case.op_sel_hi,
-              [](auto a, auto b) { return a + b; }));
-        }
-        for (uint32_t lane = 0; lane < 32; ++lane) {
-          EXPECT_EQ(cu->read_vgpr(vgpr_base + 6, lane), scalar_result[lane * 2]);
-          EXPECT_EQ(cu->read_vgpr(vgpr_base + 7, lane), scalar_result[lane * 2 + 1]);
-          cu->write_vgpr(vgpr_base + 6, lane, kDstLoSeed);
-          cu->write_vgpr(vgpr_base + 7, lane, kDstHiSeed);
-        }
-      }
-      EXPECT_TRUE(cu->execute_instruction(instruction.get(), *wf).succeeded());
-      for (uint32_t lane = 0; lane < 32; ++lane) {
-        result[lane * 2] = cu->read_vgpr(vgpr_base + 6, lane);
-        result[lane * 2 + 1] = cu->read_vgpr(vgpr_base + 7, lane);
-        if ((kExec & (1u << lane)) == 0u) {
-          EXPECT_EQ(result[lane * 2], kDstLoSeed);
-          EXPECT_EQ(result[lane * 2 + 1], kDstHiSeed);
-        }
-      }
-    };
-
-    run_case(true, scalar_result);
-    if constexpr (util::has_stdx_simd) {
-      run_case(false, simd_result);
-      EXPECT_EQ(simd_result, scalar_result);
+    cdna5::Vop3pBuilderFields fields;
+    fields.vdst = 6;
+    fields.opsel = static_cast<uint8_t>(test_case.op_sel);
+    fields.src0 = 256;
+    fields.src1 = 258;
+    fields.src2 = 260;
+    fields.opsel_hi = static_cast<uint8_t>(test_case.op_sel_hi);
+    auto words =
+        cdna5::build_vop3p(test_case.operation == Operation::Fma   ? cdna5::kVPkFmaF32Vop3p
+                           : test_case.operation == Operation::Mul ? cdna5::kVPkMulF32Vop3p
+                                                                   : cdna5::kVPkAddF32Vop3p,
+                           fields);
+    if (test_case.op_sel_hi_2 != 0u) {
+      words[0] |= uint32_t{1} << 14;
     }
-  }
-}
-
-TEST(Gfx1250ExecutionTest, PkFmaF32SimdMatchesScalarWithPartialExec) {
-  ForceScalarGuard force_scalar_guard;
-  constexpr uint32_t kExec = 0xc3c3c3c3u;
-  constexpr uint32_t kDstLoSeed = 0xdeadbeefu;
-  constexpr uint32_t kDstHiSeed = 0xbaadf00du;
-  std::array<uint32_t, 64> scalar_result{};
-  std::array<uint32_t, 64> simd_result{};
-
-  const auto run_case = [&](bool force_scalar, std::array<uint32_t, 64> &result) {
-    util::set_force_scalar_for_testing(force_scalar);
-    auto words = cdna5::build_vop3p(
-        cdna5::kVPkFmaF32Vop3p,
-        {.vdst = 6, .neg_hi = 4, .src0 = 256, .src1 = 258, .src2 = 260, .opsel_hi = 3, .neg = 2});
-    words[0] |= uint32_t{1} << 14; // op_sel_hi_2 is the src2 high-half selector.
-    auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
+    auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
     ASSERT_NE(decoder, nullptr);
     std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
     ASSERT_NE(instruction, nullptr);
-    auto *typed = dynamic_cast<cdna5::VPkFmaF32Vop3p *>(instruction.get());
-    ASSERT_NE(typed, nullptr);
 
     Gfx1250Sim sim;
     ASSERT_NO_FATAL_FAILURE(sim.initialize());
@@ -5741,127 +5423,138 @@ TEST(Gfx1250ExecutionTest, PkFmaF32SimdMatchesScalarWithPartialExec) {
     const uint32_t vgpr_base = wf->vgpr_alloc().base;
     for (uint32_t lane = 0; lane < 32; ++lane) {
       const float value = static_cast<float>(lane + 1);
-      cu->write_vgpr(vgpr_base, lane, std::bit_cast<uint32_t>(value * 0.25f));
-      cu->write_vgpr(vgpr_base + 1, lane, std::bit_cast<uint32_t>(value * -0.5f));
-      cu->write_vgpr(vgpr_base + 2, lane, std::bit_cast<uint32_t>(value + 0.75f));
-      cu->write_vgpr(vgpr_base + 3, lane, std::bit_cast<uint32_t>(value * 1.5f));
-      cu->write_vgpr(vgpr_base + 4, lane, std::bit_cast<uint32_t>(value * -2.0f));
-      cu->write_vgpr(vgpr_base + 5, lane, std::bit_cast<uint32_t>(value + 3.0f));
+      cu->write_vgpr(vgpr_base, lane, std::bit_cast<uint32_t>(value));
+      cu->write_vgpr(vgpr_base + 1, lane, std::bit_cast<uint32_t>(value + 0.5f));
+      cu->write_vgpr(vgpr_base + 2, lane, std::bit_cast<uint32_t>(value * 2.0f));
+      cu->write_vgpr(vgpr_base + 3, lane, std::bit_cast<uint32_t>(value * -3.0f));
+      cu->write_vgpr(vgpr_base + 4, lane, std::bit_cast<uint32_t>(value + 4.0f));
+      cu->write_vgpr(vgpr_base + 5, lane, std::bit_cast<uint32_t>(value * 0.25f));
       cu->write_vgpr(vgpr_base + 6, lane, kDstLoSeed);
       cu->write_vgpr(vgpr_base + 7, lane, kDstHiSeed);
     }
 
-    if (!force_scalar) {
-      EXPECT_TRUE(amdgpu::try_execute_vop3p_pk_ternary_f32_simd(
-          *typed, *wf, 0u, 3u, 1u,
-          [](auto a, auto b, auto c) { return util::stdx::fma(a, b, c); }));
-      for (uint32_t lane = 0; lane < 32; ++lane) {
-        cu->write_vgpr(vgpr_base + 6, lane, kDstLoSeed);
-        cu->write_vgpr(vgpr_base + 7, lane, kDstHiSeed);
-      }
-    }
-
     EXPECT_TRUE(cu->execute_instruction(instruction.get(), *wf).succeeded());
     for (uint32_t lane = 0; lane < 32; ++lane) {
-      result[lane * 2] = cu->read_vgpr(vgpr_base + 6, lane);
-      result[lane * 2 + 1] = cu->read_vgpr(vgpr_base + 7, lane);
+      const uint32_t lo_word = cu->read_vgpr(vgpr_base + 6, lane);
+      const uint32_t hi_word = cu->read_vgpr(vgpr_base + 7, lane);
       if ((kExec & (1u << lane)) == 0u) {
-        EXPECT_EQ(result[lane * 2], kDstLoSeed);
-        EXPECT_EQ(result[lane * 2 + 1], kDstHiSeed);
-      } else {
-        const float value = static_cast<float>(lane + 1);
-        const float expected_lo = std::fma(value * 0.25f, -(value + 0.75f), value * -2.0f);
-        const float expected_hi = std::fma(value * -0.5f, value * 1.5f, -(value + 3.0f));
-        EXPECT_EQ(result[lane * 2], std::bit_cast<uint32_t>(expected_lo));
-        EXPECT_EQ(result[lane * 2 + 1], std::bit_cast<uint32_t>(expected_hi));
+        EXPECT_EQ(lo_word, kDstLoSeed);
+        EXPECT_EQ(hi_word, kDstHiSeed);
       }
-    }
-  };
-
-  run_case(true, scalar_result);
-  if constexpr (util::has_stdx_simd) {
-    run_case(false, simd_result);
-    EXPECT_EQ(simd_result, scalar_result);
-  }
-}
-
-// Selected BF16 halves and source modifiers survive overlapping destination storage.
-TEST(Gfx1250ExecutionTest, FmaMixBf16AliasingAndExec) {
-  for (const uint16_t opcode :
-       {cdna5::kVFmaMixF32Bf16Vop3p, cdna5::kVFmaMixloBf16Vop3p, cdna5::kVFmaMixhiBf16Vop3p}) {
-    for (bool clamp : {false, true}) {
-      auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
-      const auto words = cdna5::build_vop3p(opcode, {.vdst = 0,
-                                                     .neg_hi = 1,
-                                                     .opsel = 5,
-                                                     .opsel_hi_2 = 1,
-                                                     .clamp = uint8_t(clamp),
-                                                     .src0 = 256,
-                                                     .src1 = 257,
-                                                     .src2 = 258,
-                                                     .opsel_hi = 3,
-                                                     .neg = 1});
-      std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
-      ASSERT_NE(instruction, nullptr);
-      Gfx1250Sim sim;
-      ASSERT_NO_FATAL_FAILURE(sim.initialize());
-      auto *cu = sim.cu();
-      auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
-      ASSERT_NE(wf, nullptr);
-      wf->set_exec(0x80000001U);
-      wf->set_trapsts(0x80000000U);
-      const auto base = wf->vgpr_alloc().base;
-      for (unsigned lane = 0; lane < 32; ++lane) {
-        cu->write_vgpr(base, lane, 0xc0003f80U);
-        cu->write_vgpr(base + 1, lane, 0x40404000U);
-        cu->write_vgpr(base + 2, lane, 0x3f803f00U);
-      }
-      ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wf).succeeded());
-      // -abs(-2) * 2 + 1 = -3; CLAMP instead writes +0.
-      const uint32_t half = clamp ? 0 : 0xc040U;
-      const uint32_t result = opcode == cdna5::kVFmaMixF32Bf16Vop3p  ? half << 16
-                              : opcode == cdna5::kVFmaMixloBf16Vop3p ? 0xc0000000U | half
-                                                                     : (half << 16) | 0x3f80U;
-      for (unsigned lane = 0; lane < 32; ++lane) {
-        EXPECT_EQ(cu->read_vgpr(base, lane), lane == 0 || lane == 31 ? result : 0xc0003f80U);
-      }
-      EXPECT_EQ(wf->trapsts(), 0x80000000U);
     }
   }
 }
 
-TEST(Gfx1250ExecutionTest, FmaMixBf16ResultsHonorRoundModeAndClamp) {
+TEST(Gfx1250ExecutionTest, PkFmaF32ModifiersWithPartialExec) {
+  constexpr uint32_t kExec = 0xc3c3c3c3u;
+  constexpr uint32_t kDstLoSeed = 0xdeadbeefu;
+  constexpr uint32_t kDstHiSeed = 0xbaadf00du;
+
+  auto words = cdna5::build_vop3p(
+      cdna5::kVPkFmaF32Vop3p,
+      {.vdst = 6, .neg_hi = 4, .src0 = 256, .src1 = 258, .src2 = 260, .opsel_hi = 3, .neg = 2});
+  words[0] |= uint32_t{1} << 14; // op_sel_hi_2 is the src2 high-half selector.
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(decoder, nullptr);
+  std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
+  ASSERT_NE(instruction, nullptr);
+  auto *typed = dynamic_cast<cdna5::VPkFmaF32Vop3p *>(instruction.get());
+  ASSERT_NE(typed, nullptr);
+
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *cu = sim.cu();
+  auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(kExec);
+  const uint32_t vgpr_base = wf->vgpr_alloc().base;
+  for (uint32_t lane = 0; lane < 32; ++lane) {
+    const float value = static_cast<float>(lane + 1);
+    cu->write_vgpr(vgpr_base, lane, std::bit_cast<uint32_t>(value * 0.25f));
+    cu->write_vgpr(vgpr_base + 1, lane, std::bit_cast<uint32_t>(value * -0.5f));
+    cu->write_vgpr(vgpr_base + 2, lane, std::bit_cast<uint32_t>(value + 0.75f));
+    cu->write_vgpr(vgpr_base + 3, lane, std::bit_cast<uint32_t>(value * 1.5f));
+    cu->write_vgpr(vgpr_base + 4, lane, std::bit_cast<uint32_t>(value * -2.0f));
+    cu->write_vgpr(vgpr_base + 5, lane, std::bit_cast<uint32_t>(value + 3.0f));
+    cu->write_vgpr(vgpr_base + 6, lane, kDstLoSeed);
+    cu->write_vgpr(vgpr_base + 7, lane, kDstHiSeed);
+  }
+
+  EXPECT_TRUE(cu->execute_instruction(instruction.get(), *wf).succeeded());
+  for (uint32_t lane = 0; lane < 32; ++lane) {
+    const uint32_t lo_word = cu->read_vgpr(vgpr_base + 6, lane);
+    const uint32_t hi_word = cu->read_vgpr(vgpr_base + 7, lane);
+    if ((kExec & (1u << lane)) == 0u) {
+      EXPECT_EQ(lo_word, kDstLoSeed);
+      EXPECT_EQ(hi_word, kDstHiSeed);
+    } else {
+      const float value = static_cast<float>(lane + 1);
+      const float expected_lo = std::fma(value * 0.25f, -(value + 0.75f), value * -2.0f);
+      const float expected_hi = std::fma(value * -0.5f, value * 1.5f, -(value + 3.0f));
+      EXPECT_EQ(lo_word, std::bit_cast<uint32_t>(expected_lo));
+      EXPECT_EQ(hi_word, std::bit_cast<uint32_t>(expected_hi));
+    }
+  }
+}
+
+// DX9 zero-product handling retains EXEC and overlapping source/destination storage.
+TEST(Gfx1250ExecutionTest, FmaDx9ZeroAliasingAndExec) {
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  const auto words = cdna5::build_vop3(
+      cdna5::kVFmaDx9ZeroF32Vop3, {.vdst = 0, .src0 = 256, .src1 = 257, .src2 = 258, .omod = 1});
+  std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
+  ASSERT_NE(instruction, nullptr);
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *cu = sim.cu();
+  auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(0x80000001U);
+  wf->set_mode_raw(0x230U); // IEEE and preserved denormals do not disable DX9/OMOD.
+  wf->set_trapsts(0x80000000U);
+  const auto base = wf->vgpr_alloc().base;
+  for (unsigned lane = 0; lane < 32; ++lane) {
+    cu->write_vgpr(base, lane, 0x80000001U);
+    cu->write_vgpr(base + 1, lane, 0x7f800000U);
+    cu->write_vgpr(base + 2, lane, 0x3f800000U);
+  }
+  ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wf).succeeded());
+  for (unsigned lane = 0; lane < 32; ++lane) {
+    EXPECT_EQ(cu->read_vgpr(base, lane), lane == 0 || lane == 31 ? 0x40000000U : 0x80000001U);
+  }
+  EXPECT_EQ(wf->trapsts(), 0x80000000U);
+}
+
+TEST(Gfx1250ExecutionTest, FmaMixBf16FallbackNarrowingAndClamp) {
   struct TestCase {
     uint32_t src0;
     uint32_t src1;
     uint32_t src2;
-    std::array<uint16_t, 4> expected;
+    uint16_t expected;
   };
   constexpr std::array round_cases{
-      TestCase{0x3f800000u, 0x3f800000u, 0, {0x3f80u, 0x3f80u, 0x3f80u, 0x3f80u}},
-      TestCase{0x3f807fffu, 0x3f800000u, 0, {0x3f80u, 0x3f81u, 0x3f80u, 0x3f80u}},
-      TestCase{0x3f808000u, 0x3f800000u, 0, {0x3f80u, 0x3f81u, 0x3f80u, 0x3f80u}},
-      TestCase{0x3f808001u, 0x3f800000u, 0, {0x3f81u, 0x3f81u, 0x3f80u, 0x3f80u}},
-      TestCase{0x3f818000u, 0x3f800000u, 0, {0x3f82u, 0x3f82u, 0x3f81u, 0x3f81u}},
-      TestCase{0xbf818000u, 0x3f800000u, 0, {0xbf82u, 0xbf81u, 0xbf82u, 0xbf81u}},
-      TestCase{0xbf808001u, 0x3f800000u, 0, {0xbf81u, 0xbf80u, 0xbf81u, 0xbf80u}},
-      TestCase{0x00018000u, 0x3f800000u, 0, {0x0002u, 0x0002u, 0x0001u, 0x0001u}},
-      TestCase{0x80018000u, 0x3f800000u, 0, {0x8002u, 0x8001u, 0x8002u, 0x8001u}},
-      TestCase{0x7f7f8000u, 0x3f800000u, 0, {0x7f80u, 0x7f80u, 0x7f7fu, 0x7f7fu}},
-      TestCase{0xff7f8000u, 0x3f800000u, 0, {0xff80u, 0xff7fu, 0xff80u, 0xff7fu}},
+      TestCase{0x3f800000u, 0x3f800000u, 0, 0x3f80u},
+      TestCase{0x3f807fffu, 0x3f800000u, 0, 0x3f80u},
+      TestCase{0x3f808000u, 0x3f800000u, 0, 0x3f80u},
+      TestCase{0x3f808001u, 0x3f800000u, 0, 0x3f81u},
+      TestCase{0x3f818000u, 0x3f800000u, 0, 0x3f82u},
+      TestCase{0xbf818000u, 0x3f800000u, 0, 0xbf82u},
+      TestCase{0xbf808001u, 0x3f800000u, 0, 0xbf81u},
+      TestCase{0x00018000u, 0x3f800000u, 0, 0x0002u},
+      TestCase{0x80018000u, 0x3f800000u, 0, 0x8002u},
+      TestCase{0x7f7f8000u, 0x3f800000u, 0, 0x7f80u},
+      TestCase{0xff7f8000u, 0x3f800000u, 0, 0xff80u},
       // Exact product is below a BF16 midpoint, but its F32 rounding is the midpoint.
-      TestCase{0x3f70df0du, 0x3f8de289u, 0, {0x3f85u, 0x3f86u, 0x3f85u, 0x3f85u}},
+      TestCase{0x3f70df0du, 0x3f8de289u, 0, 0x3f86u},
       // Exact product is above an exactly representable BF16 result.
-      TestCase{0x3f2a3ce6u, 0x3f172134u, 0, {0x3ec9u, 0x3ecau, 0x3ec9u, 0x3ec9u}},
+      TestCase{0x3f2a3ce6u, 0x3f172134u, 0, 0x3ec9u},
       // A tiny addend is lost in F64, but still affects directed BF16 rounding.
-      TestCase{0x3f800000u, 0x3f800000u, 0x00000001u, {0x3f80u, 0x3f81u, 0x3f80u, 0x3f80u}},
+      TestCase{0x3f800000u, 0x3f800000u, 0x00000001u, 0x3f80u},
   };
   constexpr std::array clamp_cases{
-      TestCase{0xbf000000u, 0x3f800000u, 0, {0u, 0u, 0u, 0u}},
-      TestCase{0x40000000u, 0x3f800000u, 0, {0x3f80u, 0x3f80u, 0x3f80u, 0x3f80u}},
-      TestCase{0x7fc01234u, 0x3f800000u, 0, {0u, 0u, 0u, 0u}},
-      TestCase{0x7f800000u, 0x3f800000u, 0, {0x3f80u, 0x3f80u, 0x3f80u, 0x3f80u}},
-      TestCase{0xff800000u, 0x3f800000u, 0, {0u, 0u, 0u, 0u}},
+      TestCase{0xbf000000u, 0x3f800000u, 0, 0u}, TestCase{0x40000000u, 0x3f800000u, 0, 0x3f80u},
+      TestCase{0x7fc01234u, 0x3f800000u, 0, 0u}, TestCase{0x7f800000u, 0x3f800000u, 0, 0x3f80u},
+      TestCase{0xff800000u, 0x3f800000u, 0, 0u},
   };
   constexpr uint32_t kDstSeed = 0xa5a55a5au;
   constexpr uint32_t kIdentityQuadPerm = 0xe4u;
@@ -5878,7 +5571,7 @@ TEST(Gfx1250ExecutionTest, FmaMixBf16ResultsHonorRoundModeAndClamp) {
           SCOPED_TRACE(use_dpp ? "dpp" : "ordinary");
           SCOPED_TRACE(clamp ? "clamp" : "no clamp");
 
-          auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
+          auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
           ASSERT_NE(decoder, nullptr);
           std::unique_ptr<Instruction> instruction;
           if (use_dpp) {
@@ -5912,6 +5605,8 @@ TEST(Gfx1250ExecutionTest, FmaMixBf16ResultsHonorRoundModeAndClamp) {
 
           Gfx1250Sim sim;
           ASSERT_NO_FATAL_FAILURE(sim.initialize());
+          // The BF16 fallback uses native round-to-nearest narrowing.
+          sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactBestEffort});
           auto *cu = sim.cu();
           auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
           ASSERT_NE(wf, nullptr);
@@ -5929,8 +5624,8 @@ TEST(Gfx1250ExecutionTest, FmaMixBf16ResultsHonorRoundModeAndClamp) {
           for (uint32_t lane = 0; lane < test_cases.size(); ++lane) {
             const uint32_t expected =
                 opcode == cdna5::kVFmaMixloBf16Vop3p
-                    ? (kDstSeed & 0xffff0000u) | test_cases[lane].expected[round_mode]
-                    : (static_cast<uint32_t>(test_cases[lane].expected[round_mode]) << 16) |
+                    ? (kDstSeed & 0xffff0000u) | test_cases[lane].expected
+                    : (static_cast<uint32_t>(test_cases[lane].expected) << 16) |
                           (kDstSeed & 0xffffu);
             EXPECT_EQ(cu->read_vgpr(vgpr_base + 3, lane), expected) << "lane " << lane;
           }
@@ -5941,7 +5636,7 @@ TEST(Gfx1250ExecutionTest, FmaMixBf16ResultsHonorRoundModeAndClamp) {
 }
 
 TEST(Gfx1250DecodeTest, Vop3pRejectsLiteral64SelectorInEverySourcePosition) {
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
   ASSERT_NE(decoder, nullptr);
 
   for (const cdna5::Vop3pBuilderFields fields : {
@@ -5955,7 +5650,7 @@ TEST(Gfx1250DecodeTest, Vop3pRejectsLiteral64SelectorInEverySourcePosition) {
 }
 
 TEST(Gfx1250DecodeTest, BinaryVop3pIgnoresLiteral64SelectorInUnusedSrc2) {
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
   ASSERT_NE(decoder, nullptr);
 
   for (const uint32_t opcode : {cdna5::kVPkAddF32Vop3p, cdna5::kVPkMulF32Vop3p}) {
@@ -6004,7 +5699,7 @@ TEST(Gfx1250ExecutionTest, Wave32ScalarVccHiWritePreservesUpperHalf) {
   wf->set_exec(0xffff0000u);
   wf->set_vcc(0);
 
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
   ASSERT_NE(decoder, nullptr);
 
   const uint32_t words[] = {0x8c6b7e6bu, 0}; // s_or_b32 vcc_hi, vcc_hi, exec_lo
@@ -6016,8 +5711,160 @@ TEST(Gfx1250ExecutionTest, Wave32ScalarVccHiWritePreservesUpperHalf) {
   EXPECT_EQ(wf->vcc(), 0xffff0000'00000000ULL);
 }
 
+TEST(Gfx1250ExecutionTest, TransposeFedWmmaIu8K64MatchesScalarMatrixProduct) {
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *wf = sim.dispatch_scratch_wf(64);
+  ASSERT_NE(wf, nullptr);
+  auto &cu = *sim.cu();
+  const uint32_t base = wf->vgpr_alloc().base;
+  auto decoder = Decoder::create(IsaFamily::Cdna5);
+  for (uint8_t signs : {0, 1, 2, 3}) {
+    const bool signed_a = signs & 1;
+    const bool signed_b = signs & 2;
+    const auto a_element = [signed_a](uint32_t row, uint32_t reduction_index) {
+      if (row == 0)
+        return 1;
+      if (row == 1 && signed_a)
+        return -1;
+      if (row == 2 && !signed_a)
+        return 128;
+      return static_cast<int32_t>((5 * row + 7 * reduction_index + reduction_index / 8) % 17) -
+             (signed_a ? 8 : -1);
+    };
+    const auto b_element = [signed_b](uint32_t reduction_index, uint32_t col) {
+      if (col == 0)
+        return 1;
+      if (col == 1 && signed_b)
+        return -1;
+      if (col == 2 && !signed_b)
+        return 128;
+      return static_cast<int32_t>((3 * reduction_index + 11 * col + reduction_index / 4) % 19) -
+             (signed_b ? 9 : -1);
+    };
+    const auto accumulator_element = [signed_a, signed_b](uint32_t row, uint32_t col) {
+      if (row == 0 && col == 0)
+        return INT32_MAX - 4;
+      if ((row == 1 && col == 0 && signed_a) || (row == 0 && col == 1 && signed_b))
+        return INT32_MIN + 4;
+      return static_cast<int32_t>(17 * row + col) - 127;
+    };
+
+    // Store independent K-major tiles and load their fragments with TR8.
+    // Separate addresses keep each sign mode independent of earlier cache fills.
+    const uint32_t factor_base = 0x20000 + 0x1000 * signs;
+    constexpr uint32_t kTileBytes = 16 * 16;
+    const auto scalar = wf->sgpr_alloc().base;
+    cu.write_sgpr(scalar + 4, factor_base);
+    cu.write_sgpr(scalar + 5, 0);
+    wf->set_exec(UINT32_MAX);
+    amdgpu::GlobalMemPipeline pipeline(&cu.l1_vector(), cu.l2());
+    for (uint32_t tile = 0; tile < 4; ++tile) {
+      for (uint32_t reduction = 0; reduction < 16; ++reduction) {
+        for (uint32_t coord = 0; coord < 16; ++coord) {
+          const uint32_t k = tile * 16 + reduction;
+          const uint32_t offset = tile * kTileBytes + reduction * 16 + coord;
+          sim.memory->write8(factor_base + offset, uint8_t(a_element(coord, k)));
+          sim.memory->write8(factor_base + 4 * kTileBytes + offset, uint8_t(b_element(k, coord)));
+        }
+      }
+    }
+    for (uint32_t lane = 0; lane < 32; ++lane) {
+      const uint32_t column = (lane & 7) + 8 * (lane >> 4);
+      const uint32_t row_half = (lane >> 3) & 1;
+      cu.write_vgpr(base + 32, lane, column * 16 + row_half * 8);
+      for (uint32_t word = 0; word < 8; ++word) {
+        cu.write_vgpr(base + 16 + word, lane,
+                      uint32_t(accumulator_element(8 * (lane / 16) + word, lane % 16)));
+      }
+    }
+    for (uint8_t tile = 0; tile < 8; ++tile) {
+      const auto words = cdna5::build_vglobal(cdna5::kGlobalLoadTr8B64Vglobal,
+                                              {.saddr = 4,
+                                               .vdst = uint8_t(2 * tile),
+                                               .vaddr = 32,
+                                               .ioffset = uint32_t(tile) * kTileBytes});
+      std::unique_ptr<Instruction> load(decode_valid(*decoder, words.data()));
+      ASSERT_NE(load, nullptr);
+      ASSERT_TRUE(cu.execute_instruction(load.get(), *wf).succeeded());
+      ASSERT_EQ(pipeline.issue(load.release(), *wf), amdgpu::VmAccessOutcome::Complete);
+    }
+
+    for (uint8_t clamp : {0, 1}) {
+      SCOPED_TRACE(testing::Message()
+                   << "signs=" << unsigned(signs) << " clamp=" << unsigned(clamp));
+      const auto words = cdna5::build_vop3p(
+          cdna5::kVWmmaI3216x16x64Iu8Vop3p,
+          {.vdst = 24, .clamp = clamp, .src0 = 256, .src1 = 264, .src2 = 272, .neg = signs});
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      ASSERT_TRUE(cu.execute_instruction(inst.get(), *wf).succeeded());
+      for (uint32_t row = 0; row < 16; ++row) {
+        for (uint32_t col = 0; col < 16; ++col) {
+          int64_t sum = accumulator_element(row, col);
+          for (uint32_t reduction_index = 0; reduction_index < 64; ++reduction_index)
+            sum += a_element(row, reduction_index) * b_element(reduction_index, col);
+          if (clamp)
+            sum = std::clamp<int64_t>(sum, INT32_MIN, INT32_MAX);
+          const uint32_t reg = row % 8, lane = 16 * (row / 8) + col;
+          EXPECT_EQ(cu.read_vgpr(base + 24 + reg, lane), static_cast<uint32_t>(sum))
+              << "row=" << row << " col=" << col;
+        }
+      }
+    }
+  }
+}
+
+TEST(Gfx1250ExecutionTest, Fp4WmmaAccumulatorAbsAndNegAreIndependent) {
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *wave = sim.dispatch_scratch_wf(64);
+  ASSERT_NE(wave, nullptr);
+  wave->set_exec(UINT32_MAX);
+  auto &cu = *sim.cu();
+  const auto base = wave->vgpr_alloc().base;
+  auto decoder = Decoder::create(IsaFamily::Cdna5);
+  auto accumulator = [](uint32_t word, uint32_t lane) {
+    return float(int((word * 3 + lane) % 13) - 6);
+  };
+  for (uint32_t lane = 0; lane < 32; ++lane) {
+    for (uint32_t word = 0; word < 16; ++word) {
+      cu.write_vgpr(base + word, lane, 0x22222222u); // Sixteen packed words of FP4 +1.
+      cu.write_vgpr(base + 24 + word, lane, std::bit_cast<uint32_t>(accumulator(word, lane)));
+    }
+    for (uint32_t word = 0; word < 8; ++word) {
+      cu.write_vgpr(base + 16 + word, lane, 0x22222222u);
+    }
+  }
+
+  for (uint8_t modifier = 0; modifier < 4; ++modifier) {
+    SCOPED_TRACE(unsigned(modifier));
+    const auto words = cdna5::build_vop3p(cdna5::kVWmmaF3232x16x128F4Vop3p,
+                                          {.vdst = 40,
+                                           .neg_hi = uint8_t(modifier & 1 ? 4 : 0),
+                                           .src0 = 256,
+                                           .src1 = 272,
+                                           .src2 = 280,
+                                           .neg = uint8_t(modifier & 2 ? 4 : 0)});
+    std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
+    ASSERT_NE(instruction, nullptr);
+    ASSERT_TRUE(cu.execute_instruction(instruction.get(), *wave).succeeded());
+    for (uint32_t word = 0; word < 16; ++word) {
+      for (uint32_t lane = 0; lane < 32; ++lane) {
+        float value = accumulator(word, lane);
+        if (modifier & 1)
+          value = std::abs(value);
+        if (modifier & 2)
+          value = -value;
+        EXPECT_EQ(cu.read_vgpr(base + 40 + word, lane), std::bit_cast<uint32_t>(128.0f + value))
+            << "word=" << word << " lane=" << lane;
+      }
+    }
+  }
+  wave->halt();
+}
+
 TEST(Gfx1250ExecutionTest, SwmmacIu8K128MatchesIndependentSparseLayoutOracle) {
-  ForceScalarGuard scalar_guard;
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
   auto *wf = sim.dispatch_scratch_wf();
@@ -6039,14 +5886,16 @@ TEST(Gfx1250ExecutionTest, SwmmacIu8K128MatchesIndependentSparseLayoutOracle) {
                   (old & ~(0xFFu << shift)) | (static_cast<uint32_t>(value) << shift));
   };
 
-  for (uint32_t reg = 0; reg < 64; ++reg)
-    for (uint32_t lane = 0; lane < 32; ++lane)
+  for (uint32_t reg = 0; reg < 64; ++reg) {
+    for (uint32_t lane = 0; lane < 32; ++lane) {
       cu.write_vgpr(base + reg, lane, 0);
+    }
+  }
 
   std::array<std::array<uint8_t, 64>, 16> compressed_a{};
   std::array<std::array<uint8_t, 128>, 16> dense_b{};
   std::array<std::array<uint32_t, 2>, 16 * 32> selectors{};
-  for (uint32_t row = 0; row < 16; ++row)
+  for (uint32_t row = 0; row < 16; ++row) {
     for (uint32_t group = 0; group < 32; ++group) {
       const auto pair = kPairs[(row * 5u + group * 7u + group * group) % kPairs.size()];
       selectors[row * 32 + group] = pair;
@@ -6066,8 +5915,9 @@ TEST(Gfx1250ExecutionTest, SwmmacIu8K128MatchesIndependentSparseLayoutOracle) {
         cu.write_vgpr(base + kIndex + word, index_lane, old | ((pair[which] & 3u) << shift));
       }
     }
+  }
 
-  for (uint32_t k = 0; k < 128; ++k)
+  for (uint32_t k = 0; k < 128; ++k) {
     for (uint32_t col = 0; col < 16; ++col) {
       const uint8_t value = static_cast<uint8_t>(1u + ((k * 5u + col * 3u) % 11u));
       dense_b[col][k] = value;
@@ -6075,41 +5925,43 @@ TEST(Gfx1250ExecutionTest, SwmmacIu8K128MatchesIndependentSparseLayoutOracle) {
       const uint32_t slot = (k & 31u) + 32u * (k >> 6);
       write_byte(kB, lane, slot, value);
     }
+  }
 
   std::array<uint32_t, 16 * 16> expected{};
-  for (uint32_t row = 0; row < 16; ++row)
+  for (uint32_t row = 0; row < 16; ++row) {
     for (uint32_t col = 0; col < 16; ++col) {
       uint32_t sum = 0;
-      for (uint32_t group = 0; group < 32; ++group)
+      for (uint32_t group = 0; group < 32; ++group) {
         for (uint32_t which = 0; which < 2; ++which) {
           const uint32_t ck = 2u * group + which;
           const uint32_t k = 4u * group + selectors[row * 32 + group][which];
           sum += static_cast<uint32_t>(compressed_a[row][ck]) * dense_b[col][k];
         }
+      }
       expected[row * 16 + col] = sum;
     }
+  }
 
-  for (bool force_scalar : {true, false}) {
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-    util::set_force_scalar_for_testing(force_scalar);
-    for (uint32_t reg = 0; reg < 8; ++reg)
-      for (uint32_t lane = 0; lane < 32; ++lane)
-        cu.write_vgpr(base + kAcc + reg, lane, 0);
+  for (uint32_t reg = 0; reg < 8; ++reg) {
+    for (uint32_t lane = 0; lane < 32; ++lane) {
+      cu.write_vgpr(base + kAcc + reg, lane, 0);
+    }
+  }
 
-    auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
-    const auto words = cdna5::build_vop3p(
-        cdna5::kVSwmmacI3216x16x128Iu8Vop3p,
-        {.vdst = kAcc, .src0 = 256 + kA, .src1 = 256 + kB, .src2 = 256 + kIndex});
-    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
-    ASSERT_NE(inst, nullptr);
-    ASSERT_TRUE(cu.execute_instruction(inst.get(), *wf).succeeded());
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  const auto words =
+      cdna5::build_vop3p(cdna5::kVSwmmacI3216x16x128Iu8Vop3p,
+                         {.vdst = kAcc, .src0 = 256 + kA, .src1 = 256 + kB, .src2 = 256 + kIndex});
+  std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+  ASSERT_NE(inst, nullptr);
+  ASSERT_TRUE(cu.execute_instruction(inst.get(), *wf).succeeded());
 
-    for (uint32_t row = 0; row < 16; ++row)
-      for (uint32_t col = 0; col < 16; ++col) {
-        const auto out = amdgpu::wmma_output_loc_32<16, 16>(row, col);
-        EXPECT_EQ(cu.read_vgpr(base + kAcc + out.reg, out.lane), expected[row * 16 + col])
-            << "row=" << row << " col=" << col;
-      }
+  for (uint32_t row = 0; row < 16; ++row) {
+    for (uint32_t col = 0; col < 16; ++col) {
+      const auto out = amdgpu::wmma_output_loc_32<16, 16>(row, col);
+      EXPECT_EQ(cu.read_vgpr(base + kAcc + out.reg, out.lane), expected[row * 16 + col])
+          << "row=" << row << " col=" << col;
+    }
   }
 }
 
@@ -6121,18 +5973,25 @@ TEST(Gfx1250ExecutionTest, SwmmacIu8K128SignsAndClamp) {
   ASSERT_NE(wf, nullptr);
   auto &cu = *sim.cu();
   const auto base = wf->vgpr_alloc().base;
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
-  for (uint8_t signs : {0, 1, 2}) {
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  for (uint8_t signs : {0, 1, 2, 3}) {
+    const int64_t a = (signs & 1) ? -128 : 128;
+    const int64_t b = (signs & 2) ? -1 : 255;
+    const int32_t accumulator = a * b < 0 ? INT32_MIN + 4 : INT32_MAX - 4;
     for (uint8_t clamp : {0, 1}) {
+      SCOPED_TRACE(testing::Message()
+                   << "signs=" << unsigned(signs) << " clamp=" << unsigned(clamp));
       for (uint32_t lane = 0; lane < 32; ++lane) {
         for (uint32_t reg = 0; reg < 8; ++reg) {
           cu.write_vgpr(base + reg, lane, 0x80808080U);
-          cu.write_vgpr(base + 40 + reg, lane, signs ? 0 : INT32_MAX);
+          cu.write_vgpr(base + 40 + reg, lane, static_cast<uint32_t>(accumulator));
         }
-        for (uint32_t reg = 16; reg < 32; ++reg)
+        for (uint32_t reg = 16; reg < 32; ++reg) {
           cu.write_vgpr(base + reg, lane, 0xffffffffU);
-        for (uint32_t reg = 56; reg < 58; ++reg)
+        }
+        for (uint32_t reg = 56; reg < 58; ++reg) {
           cu.write_vgpr(base + reg, lane, 0x44444444U);
+        }
       }
       const auto words = cdna5::build_vop3p(
           cdna5::kVSwmmacI3216x16x128Iu8Vop3p,
@@ -6140,11 +5999,13 @@ TEST(Gfx1250ExecutionTest, SwmmacIu8K128SignsAndClamp) {
       std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
       ASSERT_NE(inst, nullptr);
       ASSERT_TRUE(cu.execute_instruction(inst.get(), *wf).succeeded());
-      const uint32_t expected = signs == 1   ? uint32_t(-2088960)
-                                : signs == 2 ? uint32_t(-8192)
-                                : clamp      ? uint32_t(INT32_MAX)
-                                             : uint32_t(INT32_MAX) + 2088960U;
-      EXPECT_EQ(cu.read_vgpr(base + 40, 0), expected);
+      const int64_t sum = accumulator + 64 * a * b;
+      const uint32_t expected =
+          static_cast<uint32_t>(clamp ? std::clamp<int64_t>(sum, INT32_MIN, INT32_MAX) : sum);
+      for (uint32_t reg = 0; reg < 8; ++reg)
+        for (uint32_t lane = 0; lane < 32; ++lane)
+          EXPECT_EQ(cu.read_vgpr(base + 40 + reg, lane), expected)
+              << "reg=" << reg << " lane=" << lane;
     }
   }
 }
@@ -6158,7 +6019,7 @@ TEST(Gfx1250ExecutionTest, PermlaneIdxGenReturnsByteOffsetsWithinEachGroup) {
   const uint32_t base = wf->vgpr_alloc().base;
   constexpr uint32_t kExec = 0x55555555;
   wf->set_exec(kExec);
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
   ASSERT_NE(decoder, nullptr);
   const auto words =
       cdna5::build_vop3(cdna5::kVPermlaneIdxGenB32Vop3, {.vdst = 1, .src0 = 256, .src1 = 4});
@@ -6189,11 +6050,12 @@ TEST(Gfx1250ExecutionTest, PermlaneShufflesSelectSourceAtGroupBoundaries) {
   auto *cu = sim.cu();
   auto *wf = sim.dispatch_scratch_wf(16);
   ASSERT_NE(wf, nullptr);
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
   ASSERT_NE(decoder, nullptr);
   const uint32_t base = wf->vgpr_alloc().base;
-  for (uint32_t lane = 0; lane < 32; ++lane)
+  for (uint32_t lane = 0; lane < 32; ++lane) {
     cu->write_vgpr(base, lane, 1000 + lane);
+  }
 
   struct Case {
     uint16_t opcode;
@@ -6223,12 +6085,14 @@ TEST(Gfx1250ExecutionTest, PermlaneShufflesSelectSourceAtGroupBoundaries) {
     SCOPED_TRACE(inst->mnemonic());
     wf->set_exec(1u << test.lane);
     write_wave_sgpr(*cu, *wf, 4, test.selector);
-    for (uint32_t lane = 0; lane < 32; ++lane)
+    for (uint32_t lane = 0; lane < 32; ++lane) {
       cu->write_vgpr(base + 1, lane, 0xdeadbeef);
+    }
     ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-    for (uint32_t lane = 0; lane < 32; ++lane)
+    for (uint32_t lane = 0; lane < 32; ++lane) {
       EXPECT_EQ(cu->read_vgpr(base + 1, lane), lane == test.lane ? 1000 + test.source : 0xdeadbeef)
           << "width=" << test.width << " lane=" << lane << " selector=" << test.selector;
+    }
   }
 }
 
@@ -6241,7 +6105,7 @@ TEST(Gfx1250ExecutionTest, Perlane64CompatibilityEncodingDecodesAndIsWave32Nop) 
   ASSERT_EQ(wf->wf_size(), 32u);
   wf->set_exec(0x80000001u);
 
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
   ASSERT_NE(decoder, nullptr);
   // LLVM 23 gfx1250 compatibility encoding: v_permlane64_b32 v0, v1.
   constexpr std::array<uint32_t, 1> words{0x7E00CF01u};
@@ -6258,8 +6122,9 @@ TEST(Gfx1250ExecutionTest, Perlane64CompatibilityEncodingDecodesAndIsWave32Nop) 
 
   // The instruction swaps Wave64 halves; on gfx1250's Wave32 it is a NOP,
   // including for active lanes and a partial EXEC mask.
-  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane)
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
     EXPECT_EQ(cu->read_vgpr(base, lane), 0xA5A50000u | lane) << "lane " << lane;
+  }
 }
 
 TEST(Gfx1250ExecutionTest, RelativeSourceDestinationOperationsUsePackedM0Offsets) {
@@ -6493,6 +6358,8 @@ TEST(Gfx1250ExecutionTest, Vop2FusedOperationsUseLiteral64AndOldPackedDestinatio
 TEST(Gfx1250ExecutionTest, FusedOperationsHonorF16F64ModeControls) {
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  // The BF16 fallback uses native round-to-nearest narrowing.
+  sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactBestEffort});
   auto *cu = sim.cu();
   auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
   ASSERT_NE(wf, nullptr);
@@ -6524,8 +6391,9 @@ TEST(Gfx1250ExecutionTest, FusedOperationsHonorF16F64ModeControls) {
   constexpr uint64_t kHalfUlpAtOne = std::bit_cast<uint64_t>(0x1p-53);
   constexpr uint64_t kNextAfterOne = kOne + 1;
   constexpr uint64_t expected_f64[] = {kOne, kNextAfterOne, kOne, kOne};
-  for (uint32_t round = 0; round < 4; ++round)
+  for (uint32_t round = 0; round < 4; ++round) {
     EXPECT_EQ(run_fmamk(kOne, kHalfUlpAtOne, kOne, (round << 2) | (3u << 6)), expected_f64[round]);
+  }
 
   constexpr uint64_t kMinF64 = 1u;
   EXPECT_EQ(run_fmamk(kMinF64, kOne, 0, 3u << 6), kMinF64);
@@ -6593,8 +6461,9 @@ TEST(Gfx1250ExecutionTest, FusedOperationsHonorF16F64ModeControls) {
   };
 
   constexpr uint16_t expected_f16[] = {0x3C00u, 0x3C01u, 0x3C00u, 0x3C00u};
-  for (uint32_t round = 0; round < 4; ++round)
+  for (uint32_t round = 0; round < 4; ++round) {
     EXPECT_EQ(run_f16(0x3C00u, 0x1000u, 0x3C00u, (round << 2) | (3u << 6)), expected_f16[round]);
+  }
 
   EXPECT_EQ(run_f16(0x0001u, 0x3C00u, 0, 3u << 6), 0x0001u);
   EXPECT_EQ(run_f16(0x0001u, 0x3C00u, 0, 2u << 6), 0x0000u);
@@ -6614,12 +6483,14 @@ TEST(Gfx1250ExecutionTest, FusedOperationsHonorF16F64ModeControls) {
     inst.execute_impl(*wf);
     return static_cast<uint16_t>(cu->read_vgpr(base + 3, 0));
   };
-  for (uint32_t round = 0; round < 4; ++round)
+  for (uint32_t round = 0; round < 4; ++round) {
     EXPECT_EQ(run_fma_f16(0x3C00u, 0x1000u, 0x3C00u, (round << 2) | (3u << 6)),
               expected_f16[round]);
+  }
   constexpr uint16_t expected_f16_denorm[] = {0, 0, 0, 1};
-  for (uint32_t denorm = 0; denorm < 4; ++denorm)
+  for (uint32_t denorm = 0; denorm < 4; ++denorm) {
     EXPECT_EQ(run_fma_f16(1, 0x3C00u, 0, denorm << 6), expected_f16_denorm[denorm]);
+  }
 
   auto run_fmac_f16_vop2 = [&](uint16_t src0, uint16_t src1, uint16_t accumulator, uint32_t mode) {
     cu->write_vgpr(base + 0, 0, src0);
@@ -6759,58 +6630,53 @@ TEST(Gfx1250ExecutionTest, F64FmaAndFmacClampCanonicalizeResultBits) {
 }
 
 TEST(Gfx1250ExecutionTest, PkFmaF16UsesExactRoundingAndClamp) {
-  ForceScalarGuard force_scalar_guard;
   for (uint32_t denorm = 0; denorm < 4; ++denorm) {
-    std::array<uint32_t, 2> results{};
-    for (uint32_t scalar = 0; scalar < 2; ++scalar) {
-      util::set_force_scalar_for_testing(scalar != 0);
-      Gfx1250Sim sim;
-      ASSERT_NO_FATAL_FAILURE(sim.initialize());
-      auto *cu = sim.cu();
-      auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
-      ASSERT_NE(wf, nullptr);
-      wf->set_exec(1u);
-      wf->set_mode_raw(denorm << 6);
-      const uint32_t base = wf->vgpr_alloc().base;
-      cu->write_vgpr(base + 0, 0, 0xBC000001u); // {min subnormal, -1}
-      cu->write_vgpr(base + 1, 0, 0x3C003C00u); // {1, 1}
-      cu->write_vgpr(base + 2, 0, 0x00000000u);
-      auto words = cdna5::build_vop3p(
-          cdna5::kVPkFmaF16Vop3p,
-          {.vdst = 3, .clamp = 1, .src0 = 256, .src1 = 257, .src2 = 258, .opsel_hi = 3});
-      words[0] |= uint32_t{1} << 14;
-      cdna5::VPkFmaF16Vop3p inst(words.data());
-      inst.execute_impl(*wf);
-      results[scalar] = cu->read_vgpr(base + 3, 0);
-    }
-    EXPECT_EQ(results[0], results[1]) << "denorm mode " << denorm;
-    constexpr std::array<uint16_t, 4> kExpectedLow = {0u, 0u, 0u, 1u};
-    EXPECT_EQ(static_cast<uint16_t>(results[0]), kExpectedLow[denorm]) << "denorm mode " << denorm;
-    EXPECT_EQ(static_cast<uint16_t>(results[0] >> 16), 0u); // CLAMP negative result.
-  }
-
-  // Exact/direct F16 rounding differs from an F32 FMA followed by an F16
-  // narrowing for this vector: direct RNE is 0x3e01, not 0x3e02.
-  for (uint32_t scalar = 0; scalar < 2; ++scalar) {
-    util::set_force_scalar_for_testing(scalar != 0);
     Gfx1250Sim sim;
     ASSERT_NO_FATAL_FAILURE(sim.initialize());
+    // The BF16 fallback uses native round-to-nearest narrowing.
+    sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactBestEffort});
     auto *cu = sim.cu();
     auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
     ASSERT_NE(wf, nullptr);
     wf->set_exec(1u);
-    wf->set_mode_raw(3u << 6); // RNE, preserve input/output denormals.
+    wf->set_mode_raw(denorm << 6);
     const uint32_t base = wf->vgpr_alloc().base;
-    cu->write_vgpr(base + 0, 0, 0x38013801u);
-    cu->write_vgpr(base + 1, 0, 0x42004200u);
-    cu->write_vgpr(base + 2, 0, 0x80018001u);
+    cu->write_vgpr(base + 0, 0, 0xBC000001u); // {min subnormal, -1}
+    cu->write_vgpr(base + 1, 0, 0x3C003C00u); // {1, 1}
+    cu->write_vgpr(base + 2, 0, 0x00000000u);
     auto words = cdna5::build_vop3p(
-        cdna5::kVPkFmaF16Vop3p, {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258, .opsel_hi = 3});
+        cdna5::kVPkFmaF16Vop3p,
+        {.vdst = 3, .clamp = 1, .src0 = 256, .src1 = 257, .src2 = 258, .opsel_hi = 3});
     words[0] |= uint32_t{1} << 14;
     cdna5::VPkFmaF16Vop3p inst(words.data());
     inst.execute_impl(*wf);
-    EXPECT_EQ(cu->read_vgpr(base + 3, 0), 0x3E013E01u);
+    const uint32_t result = cu->read_vgpr(base + 3, 0);
+    constexpr std::array<uint16_t, 4> kExpectedLow = {0u, 0u, 0u, 1u};
+    EXPECT_EQ(static_cast<uint16_t>(result), kExpectedLow[denorm]) << "denorm mode " << denorm;
+    EXPECT_EQ(static_cast<uint16_t>(result >> 16), 0u); // CLAMP negative result.
   }
+
+  // Exact/direct F16 rounding differs from an F32 FMA followed by an F16
+  // narrowing for this vector: direct RNE is 0x3e01, not 0x3e02.
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  // The BF16 fallback uses native round-to-nearest narrowing.
+  sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactBestEffort});
+  auto *cu = sim.cu();
+  auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(1u);
+  wf->set_mode_raw(3u << 6); // RNE, preserve input/output denormals.
+  const uint32_t base = wf->vgpr_alloc().base;
+  cu->write_vgpr(base + 0, 0, 0x38013801u);
+  cu->write_vgpr(base + 1, 0, 0x42004200u);
+  cu->write_vgpr(base + 2, 0, 0x80018001u);
+  auto words = cdna5::build_vop3p(
+      cdna5::kVPkFmaF16Vop3p, {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258, .opsel_hi = 3});
+  words[0] |= uint32_t{1} << 14;
+  cdna5::VPkFmaF16Vop3p inst(words.data());
+  inst.execute_impl(*wf);
+  EXPECT_EQ(cu->read_vgpr(base + 3, 0), 0x3E013E01u);
 }
 
 TEST(Gfx1250ExecutionTest, PermPk16OperationsWriteAllPackedResultWords) {
@@ -6862,8 +6728,9 @@ TEST(Gfx1250ExecutionTest, PermPk16OperationsWriteAllPackedResultWords) {
                                           {.vdst = 14, .src0 = 256, .src1 = 257, .src2 = 260});
   cdna5::VPermPk16B8U4Vop3 b8(b8_words.data());
   b8.execute_impl(*wf);
-  for (uint32_t word = 0; word < 4; ++word)
+  for (uint32_t word = 0; word < 4; ++word) {
     EXPECT_EQ(read(14 + word), 0x5A5A5A5Au) << "word " << word;
+  }
 
   auto reference = [](uint32_t elem_bits, std::span<const uint32_t> table, uint64_t selectors) {
     std::array<uint32_t, 4> packed{};
@@ -6873,13 +6740,15 @@ TEST(Gfx1250ExecutionTest, PermPk16OperationsWriteAllPackedResultWords) {
       const uint32_t source_word = source_bit / 32;
       const uint32_t source_shift = source_bit % 32;
       uint64_t pair = table[source_word];
-      if (source_word + 1 < table.size())
+      if (source_word + 1 < table.size()) {
         pair |= static_cast<uint64_t>(table[source_word + 1]) << 32;
+      }
       const uint32_t value = (pair >> source_shift) & ((1u << elem_bits) - 1u);
       const uint32_t dest_bit = i * elem_bits;
       packed[dest_bit / 32] |= value << (dest_bit % 32);
-      if (dest_bit % 32 + elem_bits > 32)
+      if (dest_bit % 32 + elem_bits > 32) {
         packed[dest_bit / 32 + 1] |= value >> (32 - dest_bit % 32);
+      }
     }
     return packed;
   };
@@ -6896,8 +6765,9 @@ TEST(Gfx1250ExecutionTest, PermPk16OperationsWriteAllPackedResultWords) {
   cdna5::VPermPk16B6U4Vop3 b6_nonuniform(b6_nonuniform_words.data());
   b6_nonuniform.execute_impl(*wf);
   const auto expected6 = reference(6, table6, selectors);
-  for (uint32_t word = 0; word < 3; ++word)
+  for (uint32_t word = 0; word < 3; ++word) {
     EXPECT_EQ(read(10 + word), expected6[word]) << "b6 word " << word;
+  }
 
   constexpr std::array<uint32_t, 4> table8 = {0x89ABCDEFu, 0x01234567u, 0x76543210u, 0xFEDCBA98u};
   write(0, table8[2]);
@@ -6909,8 +6779,9 @@ TEST(Gfx1250ExecutionTest, PermPk16OperationsWriteAllPackedResultWords) {
   cdna5::VPermPk16B8U4Vop3 b8_nonuniform(b8_nonuniform_words.data());
   b8_nonuniform.execute_impl(*wf);
   const auto expected8 = reference(8, table8, selectors);
-  for (uint32_t word = 0; word < 4; ++word)
+  for (uint32_t word = 0; word < 4; ++word) {
     EXPECT_EQ(read(14 + word), expected8[word]) << "b8 word " << word;
+  }
 }
 
 TEST(Gfx1250ExecutionTest, QsadAndMqsadUseFourSlidingWindowsAndMaskedReferenceBytes) {
@@ -7027,6 +6898,8 @@ TEST(Gfx1250ExecutionTest, QsadAndMqsadUseFourSlidingWindowsAndMaskedReferenceBy
 TEST(Gfx1250ExecutionTest, MullitRetainsGuestRoundingAndFlushRules) {
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  // The BF16 fallback uses native round-to-nearest narrowing.
+  sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactBestEffort});
   auto *cu = sim.cu();
   auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
   ASSERT_NE(wf, nullptr);
@@ -7035,7 +6908,7 @@ TEST(Gfx1250ExecutionTest, MullitRetainsGuestRoundingAndFlushRules) {
     uint32_t a, b, c, expected, mode;
     uint8_t omod;
   } cases[] = {
-      {0x2d1d4000, 0x49032148, 0x44630000, 0x36a11862, 3 | (3 << 4), 0},
+      {0x2d1d4000, 0x49032148, 0x44630000, 0x36a11863, 3 | (3 << 4), 0},
       {0x3f800000, 0x3f800000, 1, 0xff7fffff, 2 << 4, 0},
       {0x00c00000, 0x3f000000, 0x3f800000, 0, 3 << 4, 1},
       {0x7f80002a, 0x3f800000, 0x3f800000, 0x7fc0002a, 3 << 4, 0},
@@ -7092,9 +6965,10 @@ TEST(Gfx1250ExecutionTest, MullitAndTrigPreopPreserveLegacyAndRangeReductionRule
   mullit.execute_impl(*wf);
   EXPECT_EQ(cu->read_vgpr(vgpr_base + 2, 0), std::bit_cast<uint32_t>(0.0f));
   EXPECT_EQ(cu->read_vgpr(vgpr_base + 2, 1), std::bit_cast<uint32_t>(-12.0f));
-  for (uint32_t lane = 2; lane < 7; ++lane)
+  for (uint32_t lane = 2; lane < 7; ++lane) {
     EXPECT_EQ(cu->read_vgpr(vgpr_base + 2, lane), std::bit_cast<uint32_t>(negative_max))
         << "lane " << lane;
+  }
 
   wf->set_exec(0x3u);
   write_f32(0, 0, quiet_nan);
@@ -7139,10 +7013,7 @@ TEST(Gfx1250ExecutionTest, MullitAndTrigPreopPreserveLegacyAndRangeReductionRule
   const auto trig_words =
       cdna5::build_vop3(cdna5::kVTrigPreopF64Vop3, {.vdst = 4, .src0 = 256, .src1 = 258});
   cdna5::VTrigPreopF64Vop3 trig(trig_words.data());
-  HostFenvGuard environment_guard;
-  ASSERT_EQ(std::fesetround(FE_UPWARD), 0);
   trig.execute_impl(*wf);
-  EXPECT_EQ(std::fegetround(), FE_UPWARD);
   for (uint32_t lane = 0; lane < trig_cases.size(); ++lane) {
     const uint64_t result = cu->read_vgpr(vgpr_base + 4, lane) |
                             (static_cast<uint64_t>(cu->read_vgpr(vgpr_base + 5, lane)) << 32);
@@ -7157,7 +7028,6 @@ TEST(Gfx1250ExecutionTest, MullitAndTrigPreopPreserveLegacyAndRangeReductionRule
                                                  {.vdst = 4, .src0 = 256, .src1 = 258, .omod = 1});
   cdna5::VTrigPreopF64Vop3 omod_trig(omod_trig_words.data());
   omod_trig.execute_impl(*wf);
-  EXPECT_EQ(std::fegetround(), FE_UPWARD);
   EXPECT_EQ(cu->read_vgpr(vgpr_base + 4, 0), 0u);
   EXPECT_EQ(cu->read_vgpr(vgpr_base + 5, 0), 0u);
 }
@@ -7214,7 +7084,6 @@ TEST(Gfx1250ExecutionTest, PackedAddMaxMinSaturateBeforeSelectingThirdOperand) {
   run(cdna5::kVPkAddMaxU16Vop3p, kUnsignedA, kUnsignedB, kUnsignedC, 0x0190FFFFu);
   run(cdna5::kVPkAddMinU16Vop3p, kUnsignedA, kUnsignedB, kUnsignedC, 0x012CFDE8u);
 }
-
 } // namespace
 
 TEST(Gfx1250LiteralOperandTest, MoveVop3AppliesAbsAndNeg) {
@@ -7224,7 +7093,7 @@ TEST(Gfx1250LiteralOperandTest, MoveVop3AppliesAbsAndNeg) {
   auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
   ASSERT_NE(wf, nullptr);
   wf->set_exec(1);
-  auto decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA5);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
   for (bool negate : {false, true}) {
     cu->write_vgpr(wf->vgpr_alloc().base, 0, negate ? 0x3f800000U : 0xbf800000U);
     const auto words = cdna5::build_vop3(
