@@ -1,0 +1,95 @@
+# Copyright (c) Advanced Micro Devices, Inc.
+# SPDX-License-Identifier:  MIT
+
+import json
+import os
+import subprocess
+import time
+import urllib.error
+import urllib.request
+
+PROMPT = "Explain roofline analysis in one paragraph."
+
+
+def main():
+    model = os.environ.get(
+        "MODEL",
+        "Qwen/Qwen3-Coder-30B-A3B-Instruct",
+    )
+    port = os.environ.get("PORT", "8000")
+    tensor_parallel_size = os.environ.get("GPUS", "1")
+    base = f"http://127.0.0.1:{port}"
+
+    print(f"Loading model: {model}")
+    print(
+        "VLLM_ENABLE_V1_MULTIPROCESSING:",
+        os.environ.get("VLLM_ENABLE_V1_MULTIPROCESSING", "unset"),
+    )
+    print(f"Tensor parallel size: {tensor_parallel_size}")
+
+    server = subprocess.Popen([
+        "vllm",
+        "serve",
+        model,
+        "--host",
+        "127.0.0.1",
+        "--port",
+        port,
+        "--max-model-len",
+        "4096",
+        "--gpu-memory-utilization",
+        "0.9",
+        "--enforce-eager",
+        "--tensor-parallel-size",
+        tensor_parallel_size,
+    ])
+    try:
+        wait_until_ready(f"{base}/health", server)
+        generate(base, model, "warmup")
+        start = time.perf_counter()
+        text = generate(base, model, PROMPT)
+        elapsed = time.perf_counter() - start
+        print(f"Latency: {elapsed:.3f}s")
+        print(text)
+    finally:
+        server.terminate()
+        try:
+            server.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            server.kill()
+            server.wait()
+
+
+def wait_until_ready(url, server):
+    deadline = time.perf_counter() + 1800
+    while time.perf_counter() < deadline:
+        if server.poll() is not None:
+            raise RuntimeError(f"vllm serve exited with status {server.returncode}")
+        try:
+            with urllib.request.urlopen(url, timeout=2) as response:
+                if response.status == 200:
+                    return
+        except (urllib.error.URLError, TimeoutError):
+            time.sleep(2)
+    raise TimeoutError("vllm serve did not become ready")
+
+
+def generate(base, model, prompt):
+    body = json.dumps({
+        "model": model,
+        "prompt": prompt,
+        "temperature": 0,
+        "max_tokens": 128,
+    }).encode()
+    request = urllib.request.Request(
+        f"{base}/v1/completions",
+        data=body,
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=600) as response:
+        payload = json.load(response)
+    return payload["choices"][0]["text"]
+
+
+if __name__ == "__main__":
+    main()
