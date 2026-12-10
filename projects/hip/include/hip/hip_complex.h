@@ -20,3 +20,5 @@
 #endif
 
 #endif
+
+// CI scope probe: exercises TheRock build-stage derivation. Revert before merge.
