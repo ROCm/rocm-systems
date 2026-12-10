@@ -11,7 +11,6 @@
 #include <type_traits>
 
 namespace {
-
 // Compare SIMD against inherited scalar arithmetic using deterministic raw inputs.
 // Selected goldens separately pin the intermediate precision and half rounding.
 template <int Lanes, int Half, typename Call> void check(Call call) {
@@ -20,8 +19,7 @@ template <int Lanes, int Half, typename Call> void check(Call call) {
   std::minstd_rand random;
   uint32_t a[Lanes], b[Lanes], c[Lanes], expected[Lanes], actual[Lanes];
   const uint32_t *ap = a, *bp = b, *cp = c;
-  const uint64_t semantics[] = {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                                RJ_ARITH_SEMANTICS_COMPATIBILITY};
+  const uint64_t semantics[] = {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT};
   for (int batch = 0; batch < 8; ++batch) {
     for (int lane = 0; lane < Lanes; ++lane) {
       a[lane] = uint32_t(random()) << 1;
@@ -54,8 +52,8 @@ template <int Lanes, int Half, typename Call> void check(Call call) {
             expected[lane] = c[lane];
           }
           uint32_t *out = expected;
-          ASSERT_EQ(call(flags | RJ_ARITH_SEMANTICS_COMPATIBILITY, Mask(-1), mode, &out, &ap, &bp,
-                         &cp, nullptr),
+          ASSERT_EQ(call(flags | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, Mask(-1), mode, &out,
+                         &ap, &bp, &cp, nullptr),
                     RJ_ARITH_SUCCESS);
           if (!fp && !mode) {
             if constexpr (Half < 0) {
@@ -79,8 +77,8 @@ template <int Lanes, int Half, typename Call> void check(Call call) {
               out = actual;
               const uint32_t *alias = actual;
               uint32_t status = 0x12345678U;
-              ASSERT_EQ(call(flags | cpu | semantics[batch % 3], exec_mask, mode, &out, &ap, &bp,
-                             &alias, &status),
+              ASSERT_EQ(call(flags | cpu | semantics[batch % std::size(semantics)], exec_mask, mode,
+                             &out, &ap, &bp, &alias, &status),
                         RJ_ARITH_SUCCESS);
               EXPECT_EQ(status, 0x12345678U);
               for (int lane = 0; lane < Lanes; ++lane) {
@@ -99,12 +97,12 @@ template <int Lanes, int Half, typename Call> void check(Call call) {
     c[0] = 0x03e1;
     uint32_t *out = actual;
     const uint32_t mode = RJ_ARITH_MIX_F16_A | RJ_ARITH_MIX_F16_B | RJ_ARITH_MIX_F16_C;
-    ASSERT_EQ(call(RJ_ARITH_SEMANTICS_COMPATIBILITY, Mask(1), mode, &out, &ap, &bp, &cp, nullptr),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(
+        call(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, Mask(1), mode, &out, &ap, &bp, &cp, nullptr),
+        RJ_ARITH_SUCCESS);
     EXPECT_EQ((actual[0] >> (Half * 16)) & 0xffffU, 0xe5a2U);
   }
 }
-
 } // namespace
 
 // FP32 output ignores guest rounding while retaining source selection and modifiers.
@@ -186,22 +184,20 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
         EXPECT_EQ(status, 0x12345678U);
         EXPECT_EQ((d[0] >> (Half * 16)) & 0xffffU, 0x7e05U);
       }
-      // Compatibility and Loose retain the fast FP32-intermediate SIMD path (0xe5a2).
+      // Loose retains the fast FP32-intermediate SIMD path (0xe5a2).
       a[0] = 0x4782U;
       b[0] = 0xda00U;
       c[0] = 0x03e1U;
-      for (uint64_t sem : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE}) {
-        d[0] = 0xa5a55a5aU;
-        ASSERT_EQ(
-            call(cpu | sem | RJ_ARITH_FP_IEEE_MODE, Mask(1), mode, &dp, &ap, &bp, &cp, nullptr),
-            RJ_ARITH_SUCCESS);
-        EXPECT_EQ((d[0] >> (Half * 16)) & 0xffffU, 0xe5a2U);
-      }
+      d[0] = 0xa5a55a5aU;
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_LOOSE | RJ_ARITH_FP_IEEE_MODE, Mask(1), mode, &dp,
+                     &ap, &bp, &cp, nullptr),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ((d[0] >> (Half * 16)) & 0xffffU, 0xe5a2U);
       // DPP flags, reserved semantics, and invalid F16 input-denorm encoding return INVALID_FLAGS
       // without modifying outputs.
       d[0] = 0xdeadbeefU;
-      EXPECT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, Mask(1), mode | (1ULL << 32), &dp, &ap,
-                     &bp, &cp, nullptr),
+      EXPECT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, Mask(1), mode | (1ULL << 32),
+                     &dp, &ap, &bp, &cp, nullptr),
                 RJ_ARITH_ERROR_INVALID_FLAGS);
       EXPECT_EQ(d[0], 0xdeadbeefU);
       EXPECT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, Mask(1),

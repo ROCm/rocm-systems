@@ -351,6 +351,25 @@ TEST(CompletionTrackerTest, CommittedSignalFinishesMailboxOnOriginalRootAfterRep
   EXPECT_EQ(fixture.retired, 1u);
 }
 
+TEST(CompletionTrackerTest, TimestampSourceStampsAPublicationRetryOnce) {
+  CompletionFixture fixture;
+  uint64_t now = 5000;
+  fixture.tracker.set_timestamp_source([&] { return now++; });
+  fixture.memory->fail_next(CompletionRetryMemory::Operation::CompareExchange,
+                            CompletionFixture::kSignal + CompletionFixture::kValueOffset);
+
+  ASSERT_TRUE(fixture.tracker.drain_completions(fixture.queues).retry_pending);
+  ASSERT_FALSE(fixture.tracker.drain_completions(fixture.queues).retry_pending);
+  // The entry had no admission stamp: both come from the source, once each.
+  EXPECT_EQ(
+      fixture.memory->load<uint64_t>(CompletionFixture::kSignal + CompletionFixture::kStartOffset),
+      5000u);
+  EXPECT_EQ(
+      fixture.memory->load<uint64_t>(CompletionFixture::kSignal + CompletionFixture::kEndOffset),
+      5001u);
+  EXPECT_EQ(now, 5002u);
+}
+
 TEST(CompletionTrackerTest, RevokedPublicationSnapshotBecomesTerminal) {
   CompletionFixture fixture;
   fixture.memory->fail_next(CompletionRetryMemory::Operation::CompareExchange,

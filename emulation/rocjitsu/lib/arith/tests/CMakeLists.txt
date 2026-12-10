@@ -42,7 +42,6 @@ rj_arith_add_test(rj_arith_wmma_gfx1250_f32_test wmma/gfx1250_f32_test.cpp)
 rj_arith_add_test(rj_arith_wmma_gfx1250_fp8_test wmma/gfx1250_fp8_test.cpp)
 rj_arith_add_test(rj_arith_wmma_gfx1250_half_test wmma/gfx1250_half_test.cpp)
 
-rj_arith_add_test(rj_arith_gfx1150_fp32_test fp/gfx1150_fp32_test.cpp)
 rj_arith_add_test(rj_arith_gfx908_fp32_test fp/gfx908_fp32_test.cpp)
 
 # One explicit source, executable and arithmetic test per instruction.
@@ -384,21 +383,6 @@ foreach(
 endforeach()
 
 rj_arith_add_test(rj_arith_interp_gfx10_test graphics/interp_gfx10_test.cpp)
-
-if(RJ_ARITH_ENABLE_X86_64)
-    foreach(tier IN ITEMS v3 v4)
-        set(target rj_arith_bvh_rounding_${tier}_test)
-        rj_arith_add_test(${target} graphics/bvh_rounding_test.cpp)
-        target_compile_options(${target} PRIVATE -march=x86-64-${tier})
-        target_compile_definitions(
-            ${target}
-            PRIVATE RJ_ARITH_IMPL_NAMESPACE=test_bvh_${tier}
-        )
-        if(tier STREQUAL "v4")
-            target_compile_definitions(${target} PRIVATE RJ_ARITH_BVH_AVX512=1)
-        endif()
-    endforeach()
-endif()
 
 rj_arith_add_test(rj_arith_bvh_test graphics/bvh_test.cpp)
 

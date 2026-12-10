@@ -2757,6 +2757,12 @@ class GraphMemcpyNode1D : public GraphMemcpyNode {
 
   hipMemcpyKind GetMemcpyKind() const override { return kind_; }
 
+  void GetLinearParams(void** dst, const void** src, size_t* count) const {
+    *dst = dst_;
+    *src = src_;
+    *count = count_;
+  }
+
   GraphMemcpyNodeKind GetMemcpyNodeKind() const override { return GraphMemcpyNodeKind::OneD; }
 
   bool HasSameParams(const GraphNode* node) const override {
@@ -4267,6 +4273,303 @@ class hipGraphBatchMemOpNode : public GraphNode {
   hipError_t SetParams(GraphNode* node) override {
     const hipGraphBatchMemOpNode* other = static_cast<hipGraphBatchMemOpNode const*>(node);
     return SetParams(&other->batchMemOpNodeParam_);
+  }
+};
+
+// A hipMemcpyBatchAsync batch as a single node. The batch is submitted as one or more
+// amd::Batch*MemoryCommand, so the copies within it are unordered with respect to each other.
+class GraphMemcpyBatchNode : public GraphNode {
+  std::vector<void*> dsts_;
+  std::vector<void*> srcs_;
+  std::vector<size_t> sizes_;
+  std::vector<hipMemcpyAttributes> attrs_;
+  std::vector<size_t> attrsIdxs_;
+
+  void copyParams(const hipMemcpyBatchNodeParams* params) {
+    // Deep-copy every array: the caller's storage may be freed before the graph is launched.
+    dsts_.assign(params->dsts, params->dsts + params->count);
+    srcs_.assign(params->srcs, params->srcs + params->count);
+    sizes_.assign(params->sizes, params->sizes + params->count);
+    if (params->numAttrs > 0) {
+      attrs_.assign(params->attrs, params->attrs + params->numAttrs);
+      attrsIdxs_.assign(params->attrsIdxs, params->attrsIdxs + params->numAttrs);
+    } else {
+      attrs_.clear();
+      attrsIdxs_.clear();
+    }
+  }
+
+  // The count and the attributes are fixed once the node is instantiated; only the pointers and
+  // sizes may change. hipMemcpyAttributes carries hint fields, so it is compared bytewise.
+  bool HasSameBatchLayout(size_t count, const hipMemcpyAttributes* attrs, const size_t* attrsIdxs,
+                          size_t numAttrs) const {
+    return count == sizes_.size() && numAttrs == attrs_.size() &&
+           (numAttrs == 0 ||
+            (std::memcmp(attrs, attrs_.data(), numAttrs * sizeof(hipMemcpyAttributes)) == 0 &&
+             std::equal(attrsIdxs, attrsIdxs + numAttrs, attrsIdxs_.begin())));
+  }
+
+ protected:
+  // Copy constructor is needed for cloning the node, but it should not be used for any other
+  // purpose. To prevent accidental misuse, the copy-assignment operator is deleted.
+  GraphMemcpyBatchNode(const GraphMemcpyBatchNode& rhs)
+      : GraphNode(rhs),
+        dsts_(rhs.dsts_),
+        srcs_(rhs.srcs_),
+        sizes_(rhs.sizes_),
+        attrs_(rhs.attrs_),
+        attrsIdxs_(rhs.attrsIdxs_) {}
+
+ public:
+  GraphMemcpyBatchNode(const hipMemcpyBatchNodeParams* params)
+      : GraphNode(hipGraphNodeTypeMemcpyBatch, "solid", "rectangle", "MEMCPY_BATCH_NODE") {
+    copyParams(params);
+  }
+
+  // Delete copy-assignment operator to prevent accidental copies causing unexpected behaviors.
+  GraphMemcpyBatchNode& operator=(const GraphMemcpyBatchNode&) = delete;
+
+  GraphNode* clone() const override { return new GraphMemcpyBatchNode(*this); }
+
+  hipError_t CreateCommand(hip::Stream* stream) override {
+    hipError_t status = GraphNode::CreateCommand(stream);
+    if (status != hipSuccess) {
+      return status;
+    }
+    std::vector<hipExtMemcpyAttributes> extAttrs =
+        ihipToExtMemcpyAttributes(attrs_.empty() ? nullptr : attrs_.data(), attrs_.size());
+    return ihipMemcpyBatchCreateCommands(
+        dsts_.data(), srcs_.data(), sizes_.data(), /*sizesDst=*/nullptr, /*waits=*/nullptr,
+        /*signals=*/nullptr, sizes_.size(), extAttrs.empty() ? nullptr : extAttrs.data(),
+        attrsIdxs_.empty() ? nullptr : attrsIdxs_.data(), attrs_.size(), *stream, commands_);
+  }
+
+  // The returned arrays alias the node's own storage: they stay valid until the node is destroyed
+  // or its parameters are set.
+  void GetParams(hipMemcpyBatchNodeParams* params) {
+    params->count = sizes_.size();
+    params->dsts = dsts_.data();
+    params->srcs = srcs_.data();
+    params->sizes = sizes_.data();
+    params->attrs = attrs_.empty() ? nullptr : attrs_.data();
+    params->attrsIdxs = attrsIdxs_.empty() ? nullptr : attrsIdxs_.data();
+    params->numAttrs = attrs_.size();
+    params->ctx = nullptr;
+  }
+
+  // With exec, the parameters update an instantiated node, which only accepts new pointers and
+  // sizes.
+  hipError_t SetParams(const hipMemcpyBatchNodeParams* params, bool exec) {
+    if (exec &&
+        !HasSameBatchLayout(params->count, params->attrs, params->attrsIdxs, params->numAttrs)) {
+      return hipErrorInvalidValue;
+    }
+    copyParams(params);
+    return hipSuccess;
+  }
+
+  // Used by hipGraphExecUpdate to copy the updated graph node's parameters onto the executable
+  // node, under the same rule as hipGraphExecNodeSetParams.
+  hipError_t SetParams(GraphNode* node) override {
+    const GraphMemcpyBatchNode* batchNode = static_cast<const GraphMemcpyBatchNode*>(node);
+    if (!HasSameBatchLayout(batchNode->sizes_.size(), batchNode->attrs_.data(),
+                            batchNode->attrsIdxs_.data(), batchNode->attrs_.size())) {
+      return hipErrorInvalidValue;
+    }
+    dsts_ = batchNode->dsts_;
+    srcs_ = batchNode->srcs_;
+    sizes_ = batchNode->sizes_;
+    return hipSuccess;
+  }
+
+  bool HasSameParams(const GraphNode* node) const override {
+    const GraphMemcpyBatchNode* batchNode = static_cast<const GraphMemcpyBatchNode*>(node);
+    return dsts_ == batchNode->dsts_ && srcs_ == batchNode->srcs_ &&
+           sizes_ == batchNode->sizes_ &&
+           HasSameBatchLayout(batchNode->sizes_.size(), batchNode->attrs_.data(),
+                              batchNode->attrsIdxs_.data(), batchNode->attrs_.size());
+  }
+
+  virtual std::string GetLabel(hipGraphDebugDotFlags flag) override {
+    size_t total_bytes = 0;
+    for (size_t size : sizes_) {
+      total_bytes += size;
+    }
+    std::string label = std::to_string(GetID()) + "\n" + label_ + "\n" +
+                        std::to_string(sizes_.size()) + " copies, " +
+                        std::to_string(total_bytes) + " bytes";
+    if (flag == hipGraphDebugDotFlagsMemcpyBatchNodeParams ||
+        flag == hipGraphDebugDotFlagsVerbose) {
+      char entry[128];
+      for (size_t copy_idx = 0; copy_idx < sizes_.size(); ++copy_idx) {
+        snprintf(entry, sizeof(entry), "\n[%zu] %p -> %p, %zu bytes", copy_idx, srcs_[copy_idx],
+                 dsts_[copy_idx], sizes_[copy_idx]);
+        label += entry;
+      }
+    }
+    return label;
+  }
+};
+
+// A batch of 1D copies executed as a single node. The batch is submitted as one or more
+// amd::Batch*MemoryCommand, so the copies within it are unordered with respect to each other
+// unless an entry waits, as for hipExtMemcpyBatchAsync.
+class GraphExtMemcpyBatchNode : public GraphNode {
+  std::vector<void*> dsts_;
+  std::vector<void*> srcs_;
+  std::vector<size_t> sizes_;
+  std::vector<size_t> sizesDst_;
+  std::vector<hipExtMemcpyWait> waits_;
+  std::vector<hipExtMemcpySignal> signals_;
+  std::vector<hipExtMemcpyAttributes> attrs_;
+  std::vector<size_t> attrsIdxs_;
+
+  // Optional per-entry arrays are empty when the caller passed NULL.
+  template <typename Entry>
+  static void copyOptional(std::vector<Entry>& storage, const Entry* entries, size_t count) {
+    if (entries != nullptr) {
+      storage.assign(entries, entries + count);
+    } else {
+      storage.clear();
+    }
+  }
+
+  template <typename Entry>
+  static Entry* dataOrNull(std::vector<Entry>& storage) {
+    return storage.empty() ? nullptr : storage.data();
+  }
+
+  // The structs carry reserved fields, so compare them bytewise.
+  template <typename Entry>
+  static bool sameBytes(const std::vector<Entry>& lhs, const std::vector<Entry>& rhs) {
+    return lhs.size() == rhs.size() &&
+           (lhs.empty() || std::memcmp(lhs.data(), rhs.data(), lhs.size() * sizeof(Entry)) == 0);
+  }
+
+  void copyParams(const hipExtMemcpyBatchNodeParams* params) {
+    // Deep-copy every array: the caller's storage may be freed before the graph is launched.
+    dsts_.assign(params->dsts, params->dsts + params->count);
+    srcs_.assign(params->srcs, params->srcs + params->count);
+    sizes_.assign(params->sizes, params->sizes + params->count);
+    copyOptional(sizesDst_, params->sizesDst, params->count);
+    copyOptional(waits_, params->waits, params->count);
+    copyOptional(signals_, params->signals, params->count);
+    if (params->numAttrs > 0) {
+      attrs_.assign(params->attrs, params->attrs + params->numAttrs);
+      attrsIdxs_.assign(params->attrsIdxs, params->attrsIdxs + params->numAttrs);
+    } else {
+      attrs_.clear();
+      attrsIdxs_.clear();
+    }
+  }
+
+ protected:
+  // Copy constructor is needed for cloning the node, but it should not be used for any other
+  // purpose. To prevent accidental misuse, the copy-assignment operator is deleted.
+  GraphExtMemcpyBatchNode(const GraphExtMemcpyBatchNode& rhs)
+      : GraphNode(rhs),
+        dsts_(rhs.dsts_),
+        srcs_(rhs.srcs_),
+        sizes_(rhs.sizes_),
+        sizesDst_(rhs.sizesDst_),
+        waits_(rhs.waits_),
+        signals_(rhs.signals_),
+        attrs_(rhs.attrs_),
+        attrsIdxs_(rhs.attrsIdxs_) {}
+
+ public:
+  GraphExtMemcpyBatchNode(const hipExtMemcpyBatchNodeParams* params)
+      : GraphNode(hipGraphNodeTypeExtMemcpyBatch, "solid", "rectangle", "EXT_MEMCPY_BATCH_NODE") {
+    copyParams(params);
+  }
+
+  // Delete copy-assignment operator to prevent accidental copies causing unexpected behaviors.
+  GraphExtMemcpyBatchNode& operator=(const GraphExtMemcpyBatchNode&) = delete;
+
+  GraphNode* clone() const override { return new GraphExtMemcpyBatchNode(*this); }
+
+  hipError_t CreateCommand(hip::Stream* stream) override {
+    hipError_t status = GraphNode::CreateCommand(stream);
+    if (status != hipSuccess) {
+      return status;
+    }
+    return ihipMemcpyBatchCreateCommands(dsts_.data(), srcs_.data(), sizes_.data(),
+                                         dataOrNull(sizesDst_), dataOrNull(waits_),
+                                         dataOrNull(signals_), sizes_.size(), dataOrNull(attrs_),
+                                         dataOrNull(attrsIdxs_), attrs_.size(), *stream,
+                                         commands_);
+  }
+
+  // The returned arrays alias the node's own storage, matching the documented contract that they
+  // are owned by the node and valid until it is destroyed or its parameters change.
+  void GetParams(hipExtMemcpyBatchNodeParams* params) {
+    params->dsts = dsts_.data();
+    params->srcs = srcs_.data();
+    params->sizes = sizes_.data();
+    params->sizesDst = dataOrNull(sizesDst_);
+    params->waits = dataOrNull(waits_);
+    params->signals = dataOrNull(signals_);
+    params->count = sizes_.size();
+    params->attrs = dataOrNull(attrs_);
+    params->attrsIdxs = dataOrNull(attrsIdxs_);
+    params->numAttrs = attrs_.size();
+  }
+
+  // With exec, the parameters update an instantiated node. The batch size is part of the work the
+  // node was instantiated with, so only the contents of the batch may change.
+  hipError_t SetParams(const hipExtMemcpyBatchNodeParams* params, bool exec) {
+    if (exec && params->count != sizes_.size()) {
+      return hipErrorInvalidValue;
+    }
+    copyParams(params);
+    return hipSuccess;
+  }
+
+  // Used by hipGraphExecUpdate to copy the updated graph node's parameters onto the executable
+  // node. The batch size is part of the work the executable node was built for, so a batch that
+  // grew or shrank is reported as a parameter change rather than silently applied.
+  hipError_t SetParams(GraphNode* node) override {
+    const GraphExtMemcpyBatchNode* batchNode = static_cast<GraphExtMemcpyBatchNode const*>(node);
+    if (batchNode->sizes_.size() != sizes_.size()) {
+      return hipErrorInvalidValue;
+    }
+    dsts_ = batchNode->dsts_;
+    srcs_ = batchNode->srcs_;
+    sizes_ = batchNode->sizes_;
+    sizesDst_ = batchNode->sizesDst_;
+    waits_ = batchNode->waits_;
+    signals_ = batchNode->signals_;
+    attrs_ = batchNode->attrs_;
+    attrsIdxs_ = batchNode->attrsIdxs_;
+    return hipSuccess;
+  }
+
+  bool HasSameParams(const GraphNode* node) const override {
+    const GraphExtMemcpyBatchNode* batchNode = static_cast<const GraphExtMemcpyBatchNode*>(node);
+    return dsts_ == batchNode->dsts_ && srcs_ == batchNode->srcs_ &&
+           sizes_ == batchNode->sizes_ && sizesDst_ == batchNode->sizesDst_ &&
+           attrsIdxs_ == batchNode->attrsIdxs_ && sameBytes(waits_, batchNode->waits_) &&
+           sameBytes(signals_, batchNode->signals_) && sameBytes(attrs_, batchNode->attrs_);
+  }
+
+  virtual std::string GetLabel(hipGraphDebugDotFlags flag) override {
+    size_t total_bytes = 0;
+    for (size_t size : sizes_) {
+      total_bytes += size;
+    }
+    std::string label = std::to_string(GetID()) + "\n" + label_ + "\n" +
+                        std::to_string(sizes_.size()) + " copies, " +
+                        std::to_string(total_bytes) + " bytes";
+    if (flag == hipGraphDebugDotFlagsMemcpyBatchNodeParams ||
+        flag == hipGraphDebugDotFlagsVerbose) {
+      char entry[128];
+      for (size_t copy_idx = 0; copy_idx < sizes_.size(); ++copy_idx) {
+        snprintf(entry, sizeof(entry), "\n[%zu] %p -> %p, %zu bytes", copy_idx, srcs_[copy_idx],
+                 dsts_[copy_idx], sizes_[copy_idx]);
+        label += entry;
+      }
+    }
+    return label;
   }
 };
 

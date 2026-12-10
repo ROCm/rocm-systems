@@ -33,7 +33,7 @@ bool rcclWindowFits(size_t totalBytes, size_t minBytes, size_t maxBytes);
 
 struct rcclArchThresholds {
   // DDA tier upper bounds, per collective.  gfx1250 uses fabric LL/LL128/VMM;
-  // gfx942/gfx950 use ddaVmmMax as the DDA-IPC cap (LL/LL128 unused, stay 0).
+  // gfx942/gfx950 use ddaVmmMax as the DDA-IPC cap (LL128 unused; LL: IPC LL one-shots).
   // All arrays are indexed by ncclFunc_t; 0 disables that tier for that coll.
   // All collectives compare total message bytes against the table values.
   size_t ddaLLMax[RCCL_DDA_FUNC_COUNT];     // DDA LL tier:    0 .. ddaLLMax[func]
@@ -57,9 +57,9 @@ struct rcclArchThresholds {
   // CE-Scratch fires when ceNonRegMin[func] <= totalBytes <= ceNonRegMax[func].
   // ceNonRegMin[func] = 0 means no lower bound (fires immediately above DDA exit).
   // ceNonRegMax[func] = 0 means CE-Scratch / CE 2-shot disabled for that collective.
-  // AllReduce 2-shot: this is a selector cap only. ceARTmpBuf is allocated at
-  // NCCL_CE_AR_TMPBUF_DEFAULT_BYTES and grown only when this entry (or
-  // RCCL_CE_AR_2SHOT_MAX_BYTES) is larger.
+  // AllReduce 2-shot: this is a selector cap only. ceARTmpBuf is sized from the
+  // staging bytes (RCCL_CE_AR_STAGING_BYTES), not from this entry; messages
+  // larger than a staging slot are pipelined.
   size_t ceNonRegMin[RCCL_DDA_FUNC_COUNT];
   size_t ceNonRegMax[RCCL_DDA_FUNC_COUNT];
 
@@ -102,6 +102,10 @@ struct rcclArchThresholds {
   // these replace symMinR2 / symMaxR2 / symMaxR2Graph for AllGather. 0 = no hierarchical window.
   size_t agHierSymMinR2;
   size_t agHierSymMaxR2;
+  // The same for the hierarchical AllReduce. MultiNode applies when nHosts > 1; 0 = same as arHierSymMinR2.
+  size_t arHierSymMinR2;
+  size_t arHierSymMinR2MultiNode;
+  size_t arHierSymMaxR2;
   // AllReduce only, eager R2, in elements per rank: symk runs up to
   // max(symMaxR2[AllReduce], min(nRanks x this x the type size, arSymMaxR2MaxBytes)) on comms of at least
   // arSymMaxR2MinRanks ranks, since the symk / Ring crossover grows with the comm and follows the element count.
@@ -262,6 +266,10 @@ struct rcclArchThresholds {
   unsigned int bcSingleNodeRingLLChannelPowHalves;
   unsigned int bcSingleNodeRingLLHopPowHalves;
   size_t bcSingleNodeRingLLCapBytes;
+
+  // DDA IPC: in-kernel staged calls alternate between two scratch banks and skip the trailing barrier.
+  // RCCL_DDA_IPC_BANKED_SCRATCH overrides it.
+  bool ddaIpcBankedScratch;
   // DDA IPC AllReduce tree: largest message whose kernel copies sendbuff into scratch.
   // 0 always copies before the launch.
   size_t ddaArTreeKernelCopyMaxBytes;
@@ -284,6 +292,13 @@ inline bool rcclRsSmallComm(const rcclArchThresholds* t, int nRanks) {
 inline bool rcclDdaLargeComm(const rcclArchThresholds* t, int nRanks) {
   return t != nullptr && t->ddaLargeCommMinRanks > 0 && t->rankScaledMinRanks > 0 &&
          nRanks >= t->rankScaledMinRanks && nRanks >= t->ddaLargeCommMinRanks && nRanks <= t->ddaLargeCommMaxRanks;
+}
+
+// Smallest AllReduce the hierarchical kernel takes over from the flat symmetric kernels, or 0 where the table
+// has no such window.
+inline size_t rcclArHierSymMinR2(const rcclArchThresholds* t, bool multiHost) {
+  if (t == nullptr) return 0;
+  return multiHost && t->arHierSymMinR2MultiNode != 0 ? t->arHierSymMinR2MultiNode : t->arHierSymMinR2;
 }
 
 const rcclArchThresholds* rcclGetArchThresholds(const char* gcn,

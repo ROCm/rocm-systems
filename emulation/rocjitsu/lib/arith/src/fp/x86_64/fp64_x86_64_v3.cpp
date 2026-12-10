@@ -18,7 +18,6 @@
 
 namespace rocjitsu::arith {
 namespace {
-
 // Load source values in the vector layout expected by this kernel.
 __m256d load(const uint32_t *const *v, int lane, __m256i keep, __m256i flip) {
   auto low = _mm256_cvtepu32_epi64(_mm_loadu_si128(reinterpret_cast<const __m128i *>(v[0] + lane)));
@@ -241,6 +240,20 @@ bool evaluate(uint64_t flags, uint32_t mode, const uint32_t *const *a, const uin
                       Op == Fp64::FrexpMant || Op == Fp64::Rcp || Op == Fp64::Rsq ||
                       Op == Fp64::Sqrt) {
           value = selection_omod_round(value, _mm256_mul_pd(value, scale), flags);
+          if constexpr (Op == Fp64::MinLegacy || Op == Fp64::MaxLegacy) {
+            if (!(flags & RJ_ARITH_FP_IEEE_MODE)) {
+              auto both_nan = _mm256_and_pd(_mm256_cmp_pd(x, x, _CMP_UNORD_Q),
+                                            _mm256_cmp_pd(y, y, _CMP_UNORD_Q));
+              value = _mm256_blendv_pd(value, x, both_nan);
+            }
+          }
+          if constexpr (Op == Fp64::Trunc || Op == Fp64::Ceil || Op == Fp64::Rndne ||
+                        Op == Fp64::Floor || Op == Fp64::Fract || Op == Fp64::FrexpMant) {
+            // The host multiply quiets sNaNs even when GFX10/11 keeps the payload signaling.
+            if (!quiet_snan) {
+              value = _mm256_blendv_pd(value, x, _mm256_cmp_pd(x, x, _CMP_UNORD_Q));
+            }
+          }
         } else {
           auto scaled = _mm256_mul_pd(value, scale);
           // Scaling keeps the selected NaN encoding, as in the scalar path.
@@ -279,9 +292,7 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
          const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
          bool quiet_snan, bool cdna) {
   uint32_t result[2][32];
-  // A NaN source or an invalid operation always yields a NaN. Such results are rare, so
-  // Strict/Compatibility ADD/MUL/FMA repair priority only when the host produced NaNs;
-  // Loose keeps the native first pass.
+  // A NaN source or an invalid operation always yields a NaN. Loose keeps the native first pass.
   if (evaluate<Op, false, NativeMath>(flags, mode, a, b, c, result, quiet_snan, cdna)) {
     if constexpr (is_arithmetic(Op)) {
       if ((flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_LOOSE) {
@@ -300,7 +311,6 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
     }
   }
 }
-
 } // namespace
 
 // Evaluate FP64 arithmetic or selection. Preserve destination lanes outside exec_mask.
@@ -360,5 +370,4 @@ void fp64_x86_64_v3(Fp64 op, uint64_t flags, uint32_t exec_mask, uint32_t mode, 
     return run<Fp64::Fma>(flags, exec_mask, mode, d, a, b, c, quiet_snan, cdna);
   }
 }
-
 } // namespace rocjitsu::arith

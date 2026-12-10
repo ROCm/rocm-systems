@@ -121,7 +121,7 @@ extern int64_t g_rcclParamHierarchicalReduceScatter;
 extern int64_t g_rcclParamCeAllReduce;
 extern int64_t g_rcclParamCeReduceScatter;
 extern int64_t g_rcclParamCeArStagingBytes;
-// rcclCeArNonRegCap, which ncclCeInit and taskAppend call. Fails loud until a test installs it.
+// rcclCeArNonRegCap, which taskAppend calls. Fails loud until a test installs it.
 extern std::function<size_t(const struct ncclComm*)> g_rcclCeArNonRegCap;
 
 // checkHsaEnvSetting's HSA_* scratch validation (rccl_wrap.cc). g_lastHsaScratchEnv records the
@@ -173,6 +173,7 @@ extern std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaLLThre
 extern std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaLL128Threshold;  // 0
 extern std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaVmmThreshold;  // kDdaVmmBaseDefault, UNDRIVEN
 extern std::function<size_t(const struct ncclComm*)> g_rcclDdaScratchPayloadCap;
+extern std::function<bool(const struct ncclComm*)> g_rcclDdaIpcLLWanted;
 
 void ResetRcclWrapFakes();
 

@@ -105,8 +105,7 @@ void arithmetic(Entry entry, uint32_t factor_mask = UINT32_MAX, Entry gfx942 = n
       for (uint64_t cpu : levels) {
         for (uint64_t semantics : semantics_modes()) {
           // Qualified gfx942 exact outputs have captured expectations in gfx942_exact_test.
-          if (target == gfx942 && !controls && semantics != RJ_ARITH_SEMANTICS_LOOSE &&
-              semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+          if (target == gfx942 && !controls && semantics != RJ_ARITH_SEMANTICS_LOOSE) {
             continue;
           }
           for (int aliasing_offset : {0, InputRegs, 2 * InputRegs, 2 * InputRegs + OutputRegs}) {
@@ -174,14 +173,14 @@ TEST(MfmaFloating, OlderFusedCancellation) {
       d[reg] = result[reg].data();
     }
     for (uint64_t cpu : supported_cpu_levels()) {
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+      {
         for (auto &reg : result) {
           reg.fill(expected | 0x80000000U);
         }
-        ASSERT_EQ(test.entry(cpu | semantics, 0, d, a, b, c), RJ_ARITH_SUCCESS);
+        ASSERT_EQ(test.entry(cpu | RJ_ARITH_SEMANTICS_LOOSE, 0, d, a, b, c), RJ_ARITH_SUCCESS);
         for (const auto &reg : result) {
           for (uint32_t value : reg) {
-            if (test.bf16 && semantics == RJ_ARITH_SEMANTICS_LOOSE) {
+            if (test.bf16) {
               // Native BF16 may overflow a product before accumulator cancellation.
               EXPECT_TRUE(value == expected || value == 0x7f800000U);
             } else {
@@ -320,8 +319,8 @@ TEST(MfmaHalf, Gfx950BatchedBf16ClampsSelectedFiniteOperands) {
 }
 
 TEST(MfmaHalf, Bf16SpecialValuesAndFallbacks) {
-  // Compatibility preserves fallback results; Loose permits native BF16 flushing
-  // and signed-zero selection, while still honoring overflow saturation.
+  // Loose permits native BF16 flushing and signed-zero selection. Still honoring overflow
+  // saturation.
   struct Case {
     uint16_t a, b;
     uint32_t c;
@@ -370,7 +369,7 @@ TEST(MfmaHalf, Bf16SpecialValuesAndFallbacks) {
         b_ptrs[i] = b_buf[i].data();
       }
       const float expected_f = std::bit_cast<float>(tc.expected_bits);
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE}) {
+      {
         for (uint64_t cpu : supported_cpu_levels()) {
           for (bool in_place : {false, true}) {
             std::array<std::array<uint32_t, 64>, OutputRegs> c_buf, d_buf{};
@@ -383,18 +382,15 @@ TEST(MfmaHalf, Bf16SpecialValuesAndFallbacks) {
               c_ptrs[i] = c_buf[i].data();
               d_ptrs[i] = in_place ? c_buf[i].data() : d_buf[i].data();
             }
-            const uint64_t flags = cpu | semantics | (tc.clamp ? RJ_ARITH_FP16_OVFL : 0);
+            const uint64_t flags =
+                cpu | RJ_ARITH_SEMANTICS_LOOSE | (tc.clamp ? RJ_ARITH_FP16_OVFL : 0);
             ASSERT_EQ(entry(flags, 0, d_ptrs.data(), a_ptrs.data(), b_ptrs.data(), c_ptrs.data()),
                       RJ_ARITH_SUCCESS);
             const std::array<std::array<uint32_t, 64>, OutputRegs> &got = in_place ? c_buf : d_buf;
             for (int r = 0; r < OutputRegs; ++r) {
               for (int lane = 0; lane < 64; ++lane) {
-                if (tc.exact_bits && semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY) {
-                  EXPECT_EQ(got[r][lane], tc.expected_bits);
-                } else {
-                  expect_f32(got[r][lane], expected_f, RJ_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-36f,
-                             /*rtol=*/1e-5f);
-                }
+                expect_f32(got[r][lane], expected_f, RJ_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-36f,
+                           /*rtol=*/1e-5f);
               }
             }
           }
@@ -741,6 +737,96 @@ TEST(MfmaF32, Gfx950ExactModesControlsAndGuards) {
     }
   }
 }
+
+TEST(MfmaF32, Gfx950FlushOutputUsesTininessAfterRounding) {
+  // Under FP32 output flushing, MI350X flushes a step result when a * b + c, rounded to 24 bits
+  // with an unbounded exponent range, is below 2^-126 (uniform lanes, C = 0):
+  // - 0x3f7fffff * 0x00800000 = 2^-126 - 2^-150 is a 24-bit value below 2^-126, so each step
+  //   flushes and K steps accumulate zeros; without flushing the steps sum to 0x00800000 (K=1),
+  //   0x01000000 (K=2) or 0x01800000 (K=4).
+  // - 0x00800001 * 0x3f7ffffe and 0x00800002 * 0x3f7ffffc lie below 2^-126 but round to 2^-126
+  //   at 24 bits, so they are not tiny and stay 0x00800000 in every MODE (checked on K=1 shapes).
+  // - 0x21118e00 * 0x1ee12000 = 2^-126 - 2^-151 is the 24-bit tie between 2^-126 - 2^-150 and
+  //   2^-126. It rounds to even, 2^-126, so it is not tiny and is not flushed; tininess before
+  //   rounding (or at 25 bits) would flush it.
+  // - 0x21118e4b * 0x1ee11f8c = 2^-126 - 1.0016 * 2^-151 lies just past the tie, rounds to
+  //   2^-126 - 2^-150 at 24 bits and is flushed, though it rounds to 0x00800000 on the subnormal
+  //   grid.
+  // Hardware captures: 4x4x1 for every row with positive A, 0x80800001 * 0x3f7ffffe, the tie and
+  // past-tie rows with every sign of A and B, and 16x16x4 for the first row. The other sign and
+  // shapes follow from the same rule.
+  struct Case {
+    uint32_t a, b;
+    uint32_t kept[5];
+    uint32_t flushed;
+    int shapes;
+  };
+  const Case cases[] = {
+      {0x3f7fffffU,
+       0x00800000U,
+       {0x00800000U, 0x00800000U, 0x00800000U, 0x01000000U, 0x01800000U},
+       0x00000000U,
+       5},
+      {0xbf7fffffU,
+       0x00800000U,
+       {0x80800000U, 0x80800000U, 0x80800000U, 0x81000000U, 0x81800000U},
+       0x80000000U,
+       5},
+      {0x00800001U, 0x3f7ffffeU, {0x00800000U, 0x00800000U, 0x00800000U}, 0x00800000U, 3},
+      {0x80800001U, 0x3f7ffffeU, {0x80800000U, 0x80800000U, 0x80800000U}, 0x80800000U, 3},
+      {0x00800002U, 0x3f7ffffcU, {0x00800000U, 0x00800000U, 0x00800000U}, 0x00800000U, 3},
+      {0x80800002U, 0x3f7ffffcU, {0x80800000U, 0x80800000U, 0x80800000U}, 0x80800000U, 3},
+      {0x21118e00U, 0x1ee12000U, {0x00800000U, 0x00800000U, 0x00800000U}, 0x00800000U, 3},
+      {0xa1118e00U, 0x1ee12000U, {0x80800000U, 0x80800000U, 0x80800000U}, 0x80800000U, 3},
+      {0x21118e4bU, 0x1ee11f8cU, {0x00800000U, 0x00800000U, 0x00800000U}, 0x00000000U, 3},
+      {0xa1118e4bU, 0x1ee11f8cU, {0x80800000U, 0x80800000U, 0x80800000U}, 0x80000000U, 3},
+  };
+  // K=1 shapes first.
+  const Entry entries[] = {
+      rj_arith_v_mfma_f32_32x32x1_2b_f32_w64_gfx950, rj_arith_v_mfma_f32_16x16x1_4b_f32_w64_gfx950,
+      rj_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950,  rj_arith_v_mfma_f32_32x32x2_f32_w64_gfx950,
+      rj_arith_v_mfma_f32_16x16x4_f32_w64_gfx950,
+  };
+  const int out_counts[] = {32, 16, 4, 16, 4};
+  std::array<uint32_t, 64> a{}, b{};
+  std::array<std::array<uint32_t, 64>, 32> c{}, d{};
+  const uint32_t *ap[] = {a.data()};
+  const uint32_t *bp[] = {b.data()};
+  const uint32_t *cp[32];
+  uint32_t *dp[32];
+  for (int r = 0; r < 32; ++r) {
+    cp[r] = c[r].data();
+    dp[r] = d[r].data();
+  }
+  for (const Case &test : cases) {
+    a.fill(test.a);
+    b.fill(test.b);
+    for (int idx = 0; idx < test.shapes; ++idx) {
+      for (uint64_t cpu : supported_cpu_levels()) {
+        for (uint64_t sem :
+             {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+              RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+          for (uint64_t denorm :
+               {uint64_t{0}, uint64_t{RJ_ARITH_FP_FLUSH_INPUT_DENORMALS},
+                uint64_t{RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS},
+                uint64_t{RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS}}) {
+            const uint32_t expected =
+                (denorm & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) ? test.flushed : test.kept[idx];
+            ASSERT_EQ(entries[idx](cpu | sem | denorm, 0, dp, ap, bp, cp), RJ_ARITH_SUCCESS);
+            for (int r = 0; r < out_counts[idx]; ++r) {
+              for (int lane = 0; lane < 64; ++lane) {
+                ASSERT_EQ(d[r][lane], expected)
+                    << std::hex << "a=" << test.a << " b=" << test.b << std::dec << " shape=" << idx
+                    << " cpu=" << cpu << " sem=" << sem << " denorm=" << denorm << " reg=" << r
+                    << " lane=" << lane;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
 } // namespace
 
 TEST(MfmaF32, mfma_f32_32x32x1_2b_f32_w64_gfx908) {
@@ -942,7 +1028,7 @@ TEST(MfmaHalf, OlderFixedDenormalPolicies) {
             ASSERT_EQ(status, RJ_ARITH_SUCCESS);
             for (const auto &reg : output) {
               for (uint32_t word : reg) {
-                if (test.bf16 && !gfx90a && semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+                if (test.bf16 && !gfx90a) {
                   // Loose/fallback may use native BF16 input and accumulator flushing.
                   EXPECT_TRUE(word == 0 || word == test.preserved);
                 } else {
@@ -978,7 +1064,11 @@ TEST(MfmaBroadcast, F32HardwareCapture) {
 
 TEST(MfmaBroadcast, F16HardwareCapture) {
   const auto encode = [](int value) {
+#if defined(__FLT16_MANT_DIG__)
     return uint32_t(std::bit_cast<uint16_t>(_Float16(value))) * 0x10001u;
+#else
+    return uint32_t(half_bits(double(value))) * 0x10001u;
+#endif
   };
   expect_hardware_broadcast<4, 4, 16>(rj_arith_v_mfma_f32_4x4x4_16b_f16_w64, encode);
   expect_hardware_broadcast<4, 4, 16>(rj_arith_v_mfma_f32_4x4x4_16b_f16_w64_gfx950, encode);

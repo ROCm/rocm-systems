@@ -430,7 +430,7 @@ TEST(RegisterSetTest, FlatStoragePreservesAllRegisterClassesInLivenessUpdate) {
   gen.expand({RegClass::VCC, 0, 1});
   const RegisterSet expected = (source - kill) | gen;
   const uint64_t *sources[] = {source.bit_words().data()};
-  for (uint64_t cpu : {RJ_CPU_BASELINE, host_cpu_flags()}) {
+  for (uint64_t cpu : {RJ_CPU_BASELINE, resolve_host_cpu_flags()}) {
     RegisterSet in, out;
     EXPECT_TRUE(rj_array_update_liveness_u64(cpu, in.bit_words().data(), out.bit_words().data(),
                                              kill.bit_words().data(), gen.bit_words().data(),
@@ -1049,6 +1049,55 @@ TEST(GeneratedInstDefUse, Gfx1250K64SwmmacUsesCAndReportsTrueResultWidth) {
     EXPECT_EQ(def_use.defs.contains({RegClass::VGPR, 24, 8}), test.def_width == 8);
     EXPECT_TRUE(def_use.uses.contains({RegClass::VGPR, 24, test.tied_use_width}));
     EXPECT_EQ(def_use.uses.contains({RegClass::VGPR, 24, 8}), test.tied_use_width == 8);
+  }
+}
+
+TEST(GeneratedInstDefUse, Gfx1250ExplicitBanksPlaceExplicitAndPreserveReadOperands) {
+  // v_mov_b16 v1, v1 writes 16 bits of its destination, so it also
+  // preserve-reads the destination through implicit_use_operands() with the
+  // Dst role. Banks in S_SET_VGPR_MSB order: src0 bank 1, dst bank 2.
+  constexpr auto move = cdna5::build_vop1(cdna5::kVMovB16Vop1, {.src0 = 256 + 1, .vdst = 1});
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(decoder, nullptr);
+  auto inst = decoder->decode_window(std::span(move.data(), 1));
+  ASSERT_TRUE(inst.succeeded());
+  const amdgpu::VgprMsbBanks banks = amdgpu::unpack_vgpr_msb_banks(0x81);
+
+  const InstDefUse placed(*inst.value(), 64, banks);
+  EXPECT_TRUE(placed.defs.contains({RegClass::VGPR, 513, 1}));
+  EXPECT_TRUE(placed.uses.contains({RegClass::VGPR, 257, 1})) << "explicit src0 in bank 1";
+  EXPECT_TRUE(placed.uses.contains({RegClass::VGPR, 513, 1})) << "preserve-read in bank 2";
+  EXPECT_FALSE(placed.uses.contains({RegClass::VGPR, 1, 1}));
+  EXPECT_FALSE(placed.defs.contains({RegClass::VGPR, 1, 1}));
+
+  // With the destination bank unknown, the preserve-read may be any of the
+  // four tuples. The definition follows the unknown-definition policy.
+  amdgpu::VgprMsbBanks unknown_dst = banks;
+  unknown_dst[3].reset();
+  const InstDefUse omitted(*inst.value(), 64, unknown_dst);
+  const InstDefUse expanded(*inst.value(), 64, unknown_dst, UnknownVgprDefPolicy::ExpandAll);
+  for (uint16_t bank = 0; bank < 4; ++bank) {
+    const RegisterRef candidate{RegClass::VGPR, static_cast<uint16_t>(1 + bank * 256), 1};
+    EXPECT_TRUE(omitted.uses.contains(candidate)) << bank;
+    EXPECT_FALSE(omitted.defs.contains(candidate)) << bank;
+    EXPECT_TRUE(expanded.defs.contains(candidate)) << bank;
+  }
+}
+
+TEST(GeneratedInstDefUse, ExplicitBanksLeaveOperandsWithoutARoleInBankZero) {
+  // An operand with VgprMsbRole::None is outside VGPR_MSB addressing, so it
+  // stays in bank 0 whatever banks the roles select.
+  const TestInstruction inst("test_unbanked", {{RegClass::VGPR, 3, 1}}, {{RegClass::VGPR, 4, 1}});
+  const amdgpu::VgprMsbBanks banks = amdgpu::unpack_vgpr_msb_banks(0x55);
+  const InstDefUse def_use(inst, 64, banks, UnknownVgprDefPolicy::ExpandAll);
+  EXPECT_TRUE(def_use.defs.contains({RegClass::VGPR, 3, 1}));
+  EXPECT_TRUE(def_use.uses.contains({RegClass::VGPR, 4, 1}));
+  for (uint16_t bank = 1; bank < 4; ++bank) {
+    const auto offset = static_cast<uint16_t>(bank * 256);
+    EXPECT_FALSE(def_use.defs.contains({RegClass::VGPR, static_cast<uint16_t>(3 + offset), 1}))
+        << bank;
+    EXPECT_FALSE(def_use.uses.contains({RegClass::VGPR, static_cast<uint16_t>(4 + offset), 1}))
+        << bank;
   }
 }
 
@@ -8747,6 +8796,41 @@ TEST(GeneratedInstDefUse, Vop2DppFullRowMaskDoesNotReadDestination) {
   auto cdna4_bc1 = decode_cdna4({kVop2AddWord0Dpp, kDppFullMasks | kDppBoundCtrl | 2u});
   ASSERT_NE(cdna4_bc1, nullptr);
   EXPECT_FALSE(InstDefUse(*cdna4_bc1, 64).uses.contains({RegClass::VGPR, 5, 1}));
+}
+
+// RDNA1/2 DPP16 leaves a lane unwritten when FI=0, BC=0 and the in-range source lane is
+// inactive (gfx1010/gfx1036), so row_ror:1 can preserve vdst. This covers the native
+// arithmetic routes and the generic DPP path (V_MIN_F32 here) alike.
+TEST(GeneratedInstDefUse, Gfx10NativeDppInactiveSourceReadsDestination) {
+  constexpr uint32_t kFi = 1u << 18;
+  constexpr uint32_t kRotate = kDppFullMasks | kDppCtrlRowRor1 | 2u;
+  constexpr auto vop1 = [](uint32_t op) { return (0x3Fu << 25) | (5u << 17) | (op << 9) | 250u; };
+  constexpr auto vop2 = [](uint32_t op) { return (op << 25) | (5u << 17) | (3u << 9) | 250u; };
+  struct Case {
+    uint32_t word0;
+    uint32_t word1;
+    bool reads;
+  };
+  constexpr Case cases[] = {
+      {vop2(3), kRotate, true},                  // v_add_f32
+      {vop1(32), kRotate, true},                 // v_fract_f32
+      {vop2(3), kRotate | kFi, false},           // FI=1 reads the inactive lane.
+      {vop2(3), kRotate | kDppBoundCtrl, false}, // BC=1 writes zero.
+      {vop2(15), kRotate, true},                 // v_min_f32
+  };
+  for (const auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    auto decoder = Decoder::create(arch);
+    ASSERT_NE(decoder, nullptr);
+    for (const auto &test : cases) {
+      const std::array words{test.word0, test.word1};
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      SCOPED_TRACE(std::string(inst->mnemonic()) + " " + std::to_string(test.word1));
+      InstDefUse idu(*inst, 32);
+      EXPECT_TRUE(idu.defs.contains({RegClass::VGPR, 5, 1}));
+      EXPECT_EQ(idu.uses.contains({RegClass::VGPR, 5, 1}), test.reads);
+    }
+  }
 }
 
 TEST(GeneratedInstDefUse, Vop2SdwaPreserveReadsDestination) {
