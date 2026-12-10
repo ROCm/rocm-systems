@@ -517,7 +517,7 @@ ProcessIsolatedTestRunner::TestConfig isolated(const std::string& name, std::fun
                                                const EnvMap& env = {})
 {
     EnvMap full = {{"NCCL_DEBUG", "WARN"}};
-    full.insert(env.begin(), env.end());
+    for(const auto& kv : env) full[kv.first] = kv.second;  // per-test settings override the defaults
     return ProcessIsolatedTestRunner::TestConfig(name, std::move(body))
         .withNumGpus(kRanks)
         .withEnvironment(full)
@@ -593,7 +593,9 @@ TEST_F(GraphCaptureStreamOrdering, InterleavedUserWorkNetTransport)
     RUN_ISOLATED_TESTS_WITH_OPTIONS(
         parallelOptions(),
         isolated("Socket", [] { interleavedUserWork(hipStreamCaptureModeThreadLocal, true, false, true); },
-                 {{"NCCL_P2P_DISABLE", "1"}, {"NCCL_SHM_DISABLE", "1"}, {"NCCL_NET", "Socket"}}));
+                 {{"NCCL_P2P_DISABLE", "1"}, {"NCCL_SHM_DISABLE", "1"}, {"NCCL_NET", "Socket"},
+                  // The child's output is printed even when it hangs; INFO shows where.
+                  {"NCCL_DEBUG", "INFO"}, {"NCCL_DEBUG_SUBSYS", "INIT,BOOTSTRAP,ENV,NET,GRAPH,PROXY"}}));
 }
 
 // The user stream already depends on two branches (fork/join with plain HIP work on a
