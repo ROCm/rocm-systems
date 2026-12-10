@@ -2035,6 +2035,26 @@ void ComputeUnitCore::qualify_gfx11_memory(Instruction &inst, const Wavefront &w
   // so a suppressed read writes zeros even for the second destination of a dual load.
   if (d.tag() == LOCAL_MEM && !d.lds_stack_inputs) {
     const uint32_t bytes = d.elem_size * d.num_elems;
+    // A mask of consecutive low bits lets us check the active addresses
+    // together. Adding one also works for a full wave64 by unsigned wraparound.
+    const bool dense = (d.lane_mask & (d.lane_mask + 1)) == 0;
+    if (dense && d.atomic_op == AtomicOp::NONE && bytes <= wf.lds_size()) {
+      const uint64_t base = wf.lds_base();
+      const uint64_t limit = wf.lds_size() - bytes;
+      const unsigned lanes = std::popcount(d.lane_mask);
+      auto in_bounds = [&](std::span<const uint64_t> addresses) {
+        // Reduce all comparisons so the loop can vectorize. An address below
+        // the workgroup base wraps to an offset above the limit.
+        uint64_t outside = 0;
+        for (uint64_t address : addresses.first(lanes)) {
+          outside |= address - base > limit;
+        }
+        return outside == 0;
+      };
+      if (in_bounds(d.per_lane_addr) && (!d.ds2_active || in_bounds(d.ds2_per_lane_addr))) {
+        return;
+      }
+    }
     for (uint64_t lanes = d.lane_mask; lanes; lanes &= lanes - 1) {
       const unsigned lane = std::countr_zero(lanes);
       if (d.atomic_op != AtomicOp::NONE && d.elem_size != 0 &&

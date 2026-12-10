@@ -329,6 +329,119 @@ TEST(DsMemorySnapshot, CdnaWideDsChecksTheWholeTransferAtTheWorkgroupBoundary) {
   }
 }
 
+TEST(DsMemorySnapshot, Gfx11DualDsChecksBothAddressesAtTheWorkgroupBoundary) {
+  constexpr uint32_t lds_base = 1024;
+  constexpr uint32_t lds_size = 512;
+  constexpr uint32_t guard = 0xfeedface;
+  // Reverse the offsets so the out-of-range address is first for the store
+  // and second for the load. Only the load suppresses both accesses.
+  const auto store =
+      rdna3::build_ds(rdna3::kDsStore2addrB32Ds, {.offset0 = 1, .addr = 0, .data0 = 1, .data1 = 2});
+  const auto load = rdna3::build_ds(rdna3::kDsLoad2addrB32Ds, {.offset1 = 1, .addr = 0, .vdst = 3});
+  for (auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5}) {
+    for (uint32_t size : {32u, 64u}) {
+      SnapshotFixture fx(size, arch, 16);
+      ASSERT_NE(fx.wf, nullptr);
+      fx.wf->set_lds_base(lds_base);
+      fx.wf->set_lds_size(lds_size);
+      fx.wf->set_exec(size == 32 ? UINT32_MAX : UINT64_MAX);
+      const auto base = fx.wf->vgpr_alloc().base;
+      auto &lds = fx.wf->lds();
+      LocalMemPipeline pipe;
+      for (uint32_t last_offset : {lds_size - 8, lds_size - 4}) {
+        SCOPED_TRACE(testing::Message()
+                     << "arch=" << arch << " size=" << size << " last_offset=" << last_offset);
+        fx.seed();
+        for (uint32_t lane = 0; lane < size; ++lane) {
+          fx.cu->write_vgpr(base, lane, lane == size - 1 ? last_offset : lane * 8);
+        }
+        lds.write32(lds_base + lds_size, guard);
+        const uint64_t suppressed = last_offset == lds_size - 4 ? uint64_t{1} << (size - 1) : 0;
+        auto write = fx.issue_encoded(store);
+        ASSERT_NE(write, nullptr);
+        EXPECT_EQ(write->data_as<VectorMemState>()->ds_oob_lane_mask, suppressed);
+        EXPECT_EQ(write->data_as<VectorMemState>()->ds2_oob_lane_mask, 0u);
+        ASSERT_EQ(pipe.issue(write.release(), *fx.wf), VmAccessOutcome::Complete);
+        EXPECT_EQ(lds.read32(lds_base + last_offset), fx.word(2, size - 1));
+        EXPECT_EQ(lds.read32(lds_base + lds_size), guard);
+
+        auto read = fx.issue_encoded(load);
+        ASSERT_NE(read, nullptr);
+        ASSERT_EQ(pipe.issue(read.release(), *fx.wf), VmAccessOutcome::Complete);
+        for (uint32_t lane = 0; lane < size; ++lane) {
+          const bool zero = (suppressed >> lane) & 1;
+          EXPECT_EQ(fx.cu->read_vgpr(base + 3, lane), zero ? 0u : fx.word(2, lane));
+          EXPECT_EQ(fx.cu->read_vgpr(base + 4, lane), zero ? 0u : fx.word(1, lane));
+        }
+      }
+    }
+  }
+}
+
+TEST(DsMemorySnapshot, Gfx11SparseDualLoadChecksTheLastActiveLane) {
+  SnapshotFixture fx(32, rocjitsu::IsaFamily::Rdna3, 16);
+  ASSERT_NE(fx.wf, nullptr);
+  fx.seed();
+  // Inactive lanes have a captured address of zero. With LDS starting at
+  // zero, checking lanes 0 and 1 instead of 0 and 7 would miss the overrun.
+  fx.wf->set_lds_base(0);
+  fx.wf->set_lds_size(512);
+  fx.wf->set_exec(0x81);
+  const auto base = fx.wf->vgpr_alloc().base;
+  fx.cu->write_vgpr(base, 0, 0);
+  fx.cu->write_vgpr(base, 7, 508);
+  auto &lds = fx.wf->lds();
+  lds.write32(0, 11);
+  lds.write32(4, 22);
+  lds.write32(508, 33);
+
+  auto read = fx.issue_encoded(
+      rdna3::build_ds(rdna3::kDsLoad2addrB32Ds, {.offset1 = 1, .addr = 0, .vdst = 3}));
+  ASSERT_NE(read, nullptr);
+  LocalMemPipeline pipe;
+  ASSERT_EQ(pipe.issue(read.release(), *fx.wf), VmAccessOutcome::Complete);
+  EXPECT_EQ(fx.cu->read_vgpr(base + 3, 0), 11u);
+  EXPECT_EQ(fx.cu->read_vgpr(base + 4, 0), 22u);
+  EXPECT_EQ(fx.cu->read_vgpr(base + 3, 1), fx.word(3, 1));
+  EXPECT_EQ(fx.cu->read_vgpr(base + 4, 1), fx.word(4, 1));
+  EXPECT_EQ(fx.cu->read_vgpr(base + 3, 7), 0u);
+  EXPECT_EQ(fx.cu->read_vgpr(base + 4, 7), 0u);
+}
+
+TEST(DsMemorySnapshot, Gfx11DsChecksWholeTransfersAndAtomicAlignment) {
+  SnapshotFixture fx(32, rocjitsu::IsaFamily::Rdna3, 16);
+  ASSERT_NE(fx.wf, nullptr);
+  fx.wf->set_lds_base(1024);
+  fx.wf->set_lds_size(512);
+  const auto base = fx.wf->vgpr_alloc().base;
+  for (uint32_t lane = 0; lane < 32; ++lane) {
+    fx.cu->write_vgpr(base, lane, 16 * lane);
+  }
+  // Lane 7 starts inside the allocation, but its last dword is outside.
+  fx.cu->write_vgpr(base, 7, 500);
+  const auto load = rdna3::build_ds(rdna3::kDsLoadB128Ds, {.addr = 0, .vdst = 4});
+  for (uint32_t exec : {UINT32_MAX, 0xffu, 0x81u, 0x7fu}) {
+    SCOPED_TRACE(exec);
+    fx.wf->set_exec(exec);
+    auto read = fx.issue_encoded(load);
+    ASSERT_NE(read, nullptr);
+    EXPECT_EQ(read->data_as<VectorMemState>()->ds_oob_lane_mask, exec & (1u << 7));
+  }
+
+  // All addresses fit, but the atomic still has to check alignment.
+  fx.wf->set_exec(UINT32_MAX);
+  fx.cu->write_vgpr(base, 7, 2);
+  auto add = fx.issue_encoded(rdna3::build_ds(rdna3::kDsAddU32Ds, {.addr = 0, .data0 = 1}));
+  ASSERT_NE(add, nullptr);
+  EXPECT_TRUE(add->data_as<VectorMemState>()->ds_memviol);
+
+  // A transfer wider than the allocation must not wrap the offset limit.
+  fx.wf->set_lds_size(0);
+  auto read = fx.issue_encoded(load);
+  ASSERT_NE(read, nullptr);
+  EXPECT_EQ(read->data_as<VectorMemState>()->ds_oob_lane_mask, UINT32_MAX);
+}
+
 TEST(DsMemorySnapshot, Cdna1Src2OutOfRangeReadContributesZeroToValidDestination) {
   SnapshotFixture fx(64, rocjitsu::IsaFamily::Cdna1, 32);
   ASSERT_NE(fx.wf, nullptr);
