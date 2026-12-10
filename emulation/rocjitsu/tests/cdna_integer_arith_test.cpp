@@ -395,7 +395,7 @@ TEST(CdnaIntegerArith, DecodedMasksAliasesAndCarry) {
         }
       }
       if (arch != 2) {
-        // Legacy MAD ignores CLAMP: overflow wraps, with normal OP_SEL and destination rules.
+        // Legacy MAD honors CLAMP (MI300A/MI350X), with normal OP_SEL and destination rules.
         for (bool is_signed : {false, true}) {
           const uint32_t a = is_signed ? 0x7fff000bU : 0xffff000bU;
           for (bool high : {false, true}) {
@@ -412,7 +412,8 @@ TEST(CdnaIntegerArith, DecodedMasksAliasesAndCarry) {
             ASSERT_TRUE(inst.succeeded());
             ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wave).succeeded());
             for (unsigned lane = 0; lane < lanes; ++lane) {
-              uint32_t expected = high ? 0xffff000bU : 0x0000ffffU;
+              const uint32_t saturated = is_signed ? 0x7fffU : 0xffffU;
+              uint32_t expected = high ? (saturated << 16) | 0x000bU : saturated;
               EXPECT_EQ(cu->read_vgpr(base, lane), (active >> lane) & 1 ? expected : a);
             }
           }

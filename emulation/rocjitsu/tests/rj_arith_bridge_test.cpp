@@ -4551,6 +4551,63 @@ TEST(ArithBridgeTest, DecodedWideningMadAndIntegerPack) {
   }
 }
 
+// MI210/MI300A/MI350X: clamped v_mad_legacy_{i16,u16} saturate and clear VDST[31:16].
+TEST(ArithBridgeTest, CdnaLegacyInteger16MadClampSaturates) {
+  // Hardware-captured lanes: {a, b, c, expected i16, expected u16}.
+  struct Row {
+    uint32_t a, b, c, expected_signed, expected_unsigned;
+  };
+  const Row rows[] = {
+      {0x0000007fU, 0x00000001U, 0x80007fffU, 0x7fffU, 0x807eU},
+      {0x00007fffU, 0xffffffffU, 0x00008000U, 0x8000U, 0xffffU},
+      {0xffffffffU, 0x00000001U, 0x007fffffU, 0xfffeU, 0xffffU},
+      {0x7fffffffU, 0x00000001U, 0x00010001U, 0x0000U, 0xffffU},
+      {0x00000020U, 0x00000001U, 0x00007fffU, 0x7fffU, 0x801fU},
+  };
+  constexpr unsigned row_count = sizeof(rows) / sizeof(rows[0]);
+  for (auto arch :
+       {rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    ArithmeticPolicy policy{};
+    policy.semantics = ArithmeticSemantics::BitExactStrict;
+    BridgeFixture fixture(arch, 64, policy);
+    ASSERT_NE(fixture.wave, nullptr);
+    const uint64_t exec_mask = (1ULL << row_count) - 1;
+    fixture.wave->set_exec(exec_mask);
+    for (bool is_signed : {true, false}) {
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        const Row &row = rows[lane % row_count];
+        fixture.cu->write_vgpr(fixture.base(), lane, 0xa5a55a5aU);
+        fixture.cu->write_vgpr(fixture.base() + 1, lane, row.a);
+        fixture.cu->write_vgpr(fixture.base() + 2, lane, row.b);
+        fixture.cu->write_vgpr(fixture.base() + 3, lane, row.c);
+      }
+      std::array<uint32_t, 2> words;
+      if (arch == rocjitsu::IsaFamily::Cdna2) {
+        words = cdna2::build_vop3(is_signed ? cdna2::kVMadLegacyI16Vop3 : cdna2::kVMadLegacyU16Vop3,
+                                  {.vdst = 0, .clamp = 1, .src0 = 257, .src1 = 258, .src2 = 259});
+      } else if (arch == rocjitsu::IsaFamily::Cdna3) {
+        words = cdna3::build_vop3(is_signed ? cdna3::kVMadLegacyI16Vop3 : cdna3::kVMadLegacyU16Vop3,
+                                  {.vdst = 0, .clamp = 1, .src0 = 257, .src1 = 258, .src2 = 259});
+      } else {
+        words = cdna4::build_vop3(is_signed ? cdna4::kVMadLegacyI16Vop3 : cdna4::kVMadLegacyU16Vop3,
+                                  {.vdst = 0, .clamp = 1, .src0 = 257, .src1 = 258, .src2 = 259});
+      }
+      auto instruction = fixture.decoder->decode_window(words);
+      ASSERT_TRUE(instruction.succeeded());
+      ASSERT_TRUE(
+          fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        const Row &row = rows[lane % row_count];
+        const uint32_t expected = ((exec_mask >> lane) & 1)
+                                      ? (is_signed ? row.expected_signed : row.expected_unsigned)
+                                      : 0xa5a55a5aU;
+        EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), lane), expected)
+            << arch << " signed=" << is_signed << " lane=" << lane;
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, DecodedInteger16SelectorsClampAliasesAndInactiveHalves) {
   struct Operation {
     uint16_t rdna3_opcode, rdna4_opcode;

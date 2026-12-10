@@ -460,7 +460,7 @@ class IsaProfile(ABC):
 
     paired_special_register_names: frozenset[str] = frozenset()
     # Saturation of V_PK_MUL_LO_U16 is target-specific.
-    # Legacy halfword MAD wraps except on CDNA2, which honors encoded CLAMP.
+    # Whether V_MAD_LEGACY_{I16,U16} honor encoded CLAMP instead of wrapping.
     legacy_integer_mad_clamp = False
     packed_mul_lo_u16_clamp = False
     # The VOP2 form of V_MUL_LO_U16 carries CLAMP in its SDWA extension.
@@ -1961,6 +1961,8 @@ class CdnaProfile(_AmdgpuProfileBase):
         )
 
     packed_mul_lo_u16_clamp = True
+    # MI210, MI300A and MI350X saturate clamped V_MAD_LEGACY_{I16,U16}.
+    legacy_integer_mad_clamp = True
     mul_lo_u16_clamp_encodings = frozenset({'ENC_VOP3', 'ENC_VOP2'})
     buffer_lds_dword_extend = True
     coincident_ds_ignores_data1 = True
@@ -2241,6 +2243,8 @@ class Cdna1Profile(CdnaProfile):
     separately_rounded_mad_opcodes = _SEPARATELY_ROUNDED_F32_MAD
 
     packed_mul_lo_u16_clamp = False
+    # No MI100 capture; keep the wrapping legacy halfword MAD.
+    legacy_integer_mad_clamp = False
     mul_lo_u16_clamp_encodings = frozenset()
 
     legacy_flat_lds = True
@@ -2327,7 +2331,6 @@ class Cdna2Profile(CdnaProfile):
     - Older float-atomic rules; the MI300A/MI350X captures do not cover it.
     """
 
-    legacy_integer_mad_clamp = True
     mul_lo_u16_clamp_encodings = frozenset()
 
     @property

@@ -1700,3 +1700,23 @@ def test_unsplit_operand_retains_write_errors_and_checks_delegates(
 )
 def test_packed_u16_multiply_clamp(profile, clamp):
     assert profile.packed_mul_lo_u16_clamp is clamp
+
+
+@pytest.mark.parametrize(
+    ('profile', 'clamp'),
+    [
+        (Cdna1Profile(), False),
+        (Cdna2Profile(), True),
+        (CdnaProfile(), True),
+        (Cdna4Profile(), True),
+        (Cdna5Profile(), False),
+        (Rdna1Profile(), False),
+        (Rdna2Profile(), False),
+        (Rdna3Profile(), False),
+        (Rdna3_5Profile(), False),
+        (Rdna4Profile(), False),
+    ],
+)
+def test_legacy_integer_mad_clamp(profile, clamp):
+    # MI210, MI300A and MI350X saturate clamped V_MAD_LEGACY_{I16,U16}.
+    assert profile.legacy_integer_mad_clamp is clamp

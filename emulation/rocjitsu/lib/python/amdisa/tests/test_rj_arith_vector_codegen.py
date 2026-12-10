@@ -676,7 +676,8 @@ def test_cdna_integer_aliases_preserve_arithmetic_and_carry_snapshot(arch):
             src = ['a', 'b', 'c'] if name.startswith('V_MAD_') else ['a', 'b']
             body = gen_integer16(context(arch, name, ['d'], src, True))
             if name.startswith('V_MAD_LEGACY_'):
-                assert 'RJ_ARITH_ALU_CLAMP' not in body
+                # MI300A/MI350X saturate clamped legacy MAD; CDNA5 keeps the wrapping default.
+                assert ('RJ_ARITH_ALU_CLAMP' in body) == (arch != 'cdna5')
                 assert 'RJ_ARITH_ALU_HIGH_C' in body
             if name == 'V_SUBREV_U16' and arch != 'cdna5':
                 assert 'modifiers, d, b, &a' in body
