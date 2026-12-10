@@ -2719,10 +2719,8 @@ int rj_arith_v_med3_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t 
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, const uint32_t *const *c,
                                    uint32_t *trapsts);
-// CDNA4 propagating ternary selection uses the inherited IEEE/denormal OMOD gate and DX10 clamp
-// policy. If that gate enables OMOD scaling, bit_exact_strict returns
-// RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS without changing the destination. FP status reporting is
-// currently unsupported.
+// CDNA4 propagating ternary selection ignores OMOD in every MODE and applies CLAMP with the DX10
+// clamp policy, as MI350X does. FP status reporting is currently unsupported.
 int rj_arith_v_minimum3_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,

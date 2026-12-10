@@ -17387,22 +17387,34 @@ TEST(ArithBridgeTest, Gfx1250PackedMinimum3PreservesSelectedDenormal) {
   }
 }
 
-TEST(ArithBridgeTest, Gfx950Maximum3ScaledStrictPolicy) {
-  {
-    BridgeFixture f(rocjitsu::IsaFamily::Cdna4, 64,
-                    ArithmeticPolicy{ArithmeticSemantics::BitExactStrict});
-    f.wave->set_exec(1);
-    f.wave->set_mode_raw(0);
-    f.cu->write_vgpr(f.base(), 0, 0x3f800000U);
-    f.cu->write_vgpr(f.base() + 1, 0, 0x3f000000U);
-    f.cu->write_vgpr(f.base() + 2, 0, 0x3e800000U);
-    const auto words = cdna4::build_vop3(
-        cdna4::kVMaximum3F32Vop3, {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258, .omod = 1});
-    auto instruction = f.decoder->decode_window(words);
-    ASSERT_TRUE(instruction.succeeded());
-
-    EXPECT_EQ(f.cu->execute_instruction(instruction.value().get(), *f.wave).succeeded(), false);
-    EXPECT_EQ(f.cu->read_vgpr(f.base() + 3, 0), 0x3c003c00U);
+// MI350X ignores OMOD on V_MINIMUM3_F32/V_MAXIMUM3_F32 in every MODE and still applies CLAMP.
+TEST(ArithBridgeTest, Gfx950Minimum3Maximum3IgnoreOmod) {
+  for (bool maximum : {false, true}) {
+    for (uint32_t mode : {0x000U, 0x100U, 0x1f0U, 0x200U, 0x3f0U}) {
+      for (uint8_t omod : {1, 2, 3}) {
+        for (uint8_t clamp : {0, 1}) {
+          BridgeFixture f(rocjitsu::IsaFamily::Cdna4, 64,
+                          ArithmeticPolicy{ArithmeticSemantics::BitExactStrict});
+          f.wave->set_exec(3);
+          f.wave->set_mode_raw(mode);
+          f.cu->write_vgpr(f.base(), 0, 0x3f800000U);     // 1.0
+          f.cu->write_vgpr(f.base() + 1, 0, 0x40000000U); // 2.0
+          f.cu->write_vgpr(f.base() + 2, 0, 0x40400000U); // 3.0
+          f.cu->write_vgpr(f.base(), 1, 0x7f800001U);     // sNaN
+          f.cu->write_vgpr(f.base() + 1, 1, 0xbf800000U); // -1.0
+          f.cu->write_vgpr(f.base() + 2, 1, 0x40a00000U); // 5.0
+          const auto words = cdna4::build_vop3(
+              maximum ? cdna4::kVMaximum3F32Vop3 : cdna4::kVMinimum3F32Vop3,
+              {.vdst = 3, .clamp = clamp, .src0 = 256, .src1 = 257, .src2 = 258, .omod = omod});
+          auto instruction = f.decoder->decode_window(words);
+          ASSERT_TRUE(instruction.succeeded());
+          ASSERT_TRUE(f.cu->execute_instruction(instruction.value().get(), *f.wave).succeeded());
+          EXPECT_EQ(f.cu->read_vgpr(f.base() + 3, 0),
+                    clamp || !maximum ? 0x3f800000U : 0x40400000U);
+          EXPECT_EQ(f.cu->read_vgpr(f.base() + 3, 1), clamp && (mode & 0x100U) ? 0U : 0x7fc00001U);
+        }
+      }
+    }
   }
 }
 
@@ -17607,7 +17619,6 @@ TEST(ArithBridgeTest, Cdna4LiteralTernaryFrexp64AndMinmax3Omod) {
   for (auto semantics :
        {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
         ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
-    const bool mode2 = semantics == ArithmeticSemantics::BitExactStrict;
     const bool mode3 = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
 
     // 1. V_MADMK_F16 & V_MADAK_F16: MI350X two-step flushed half MAD + [31:16] zero-extension.
@@ -17772,11 +17783,13 @@ TEST(ArithBridgeTest, Cdna4LiteralTernaryFrexp64AndMinmax3Omod) {
       if (!mode3) {
         EXPECT_EQ(f.cu->read_vgpr(f.base() + 3, 0), 0x7fc00123U);
       }
-      // Uncaptured effective OMOD (IEEE=0 && flush=1 -> mode_raw=0) stays rejected in mode 2.
+      // MI350X ignores OMOD even where legacy selection applies it (IEEE=0, FP32 flush).
       f.wave->set_mode_raw(0U);
       f.cu->write_vgpr(f.base(), 0, 0x3f800000U);
-      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(),
-                !mode2 && !mode3);
+      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
+      if (!mode3) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 3, 0), 0x40400000U);
+      }
     }
   }
 }
