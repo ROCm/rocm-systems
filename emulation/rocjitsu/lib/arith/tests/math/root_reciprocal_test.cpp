@@ -6,6 +6,7 @@
 #include "math/older_half_unary_test.h"
 #include "math/unary_test.h"
 #include "rj_arith/detail/rj_arith_math.h"
+#include <array>
 
 TEST(RdnaSqrtF32, ExplicitStatusRequiresStorageForNonemptyExec) {
   constexpr uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
@@ -188,6 +189,114 @@ TEST(MathOlderHalfRoots, Arithmetic) {
   rocjitsu::arith::test::check_older_half_unary<64>(rj_arith_v_rsq_f16_w64_gfx908, 6);
   rocjitsu::arith::test::check_older_half_unary<32>(rj_arith_v_sqrt_f16_w32_gfx908, 7);
   rocjitsu::arith::test::check_older_half_unary<64>(rj_arith_v_sqrt_f16_w64_gfx908, 7);
+}
+
+// The selected high half participates in SQRT and exception classification even
+// when source and destination alias in the last lane of the wave.
+TEST(MathSqrtF16W64, CapturedSelectedHalfValueAndStatus) {
+  for (auto call :
+       {rj_arith_v_sqrt_f16_w64_gfx10, rj_arith_v_sqrt_f16_w64, rj_arith_v_sqrt_f16_w64_gfx12}) {
+    const bool g12 = call == rj_arith_v_sqrt_f16_w64_gfx12;
+    for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+      uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                       (g12 ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF);
+      for (const auto &[input, value, causes] : {std::array<uint32_t, 3>{0x4880, 0x4200, 0x20},
+                                                 {0x4400, 0x4000, 0},
+                                                 {1, 0x0c00, 2},
+                                                 {0x8001, 0xfe00, 1},
+                                                 {0x7c05, g12 ? 0x7e05u : 0x7c05u, 1}}) {
+        uint32_t data[64]{}, state = 0x10;
+        uint32_t *d = data;
+        const uint32_t *a = data;
+        data[63] = input << 16 | 0x7c01;
+        ASSERT_EQ(
+            call(flags, 1ull << 63, RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D, &d, &a, &state),
+            RJ_ARITH_SUCCESS);
+        EXPECT_EQ(data[63], (value << 16) | 0x7c01);
+        EXPECT_EQ(state, 0x10 | causes);
+      }
+    }
+  }
+}
+
+// Captured MODE 0xf0 on RX 9070. Use one active upper lane, a preserved sticky
+// seed, and aliased A/D to distinguish input classification from result classification.
+TEST(MathSfuW64, CapturedValuesAndLocalCauses) {
+  using Call = decltype(&rj_arith_v_rcp_f32_w64);
+  struct Case {
+    Call call;
+    uint32_t input, result, causes;
+  };
+  const Case cases[] = {
+      {rj_arith_v_rcp_f16_w64_gfx12, 0xdead0001, 0xdead7c00, 0x2a},
+      {rj_arith_v_rsq_f16_w64_gfx12, 0xdead4000, 0xdead39a8, 0x20},
+      {rj_arith_v_exp_f16_w64_gfx12, 0xdead0001, 0xdead3c00, 0x22},
+      {rj_arith_v_log_f16_w64_gfx12, 0xdead0001, 0xdeadce00, 0x02},
+      {rj_arith_v_rcp_f32_w64_gfx12, 1, 0x7f800000, 0x04},
+      {rj_arith_v_rsq_f32_w64_gfx12, 0x40000000, 0x3f3504f3, 0x20},
+      {rj_arith_v_exp_f32_w64_gfx12, 0x7f800001, 0x7fc00001, 0x01},
+      {rj_arith_v_log_f32_w64_gfx12, 1, 0xff800000, 0x04},
+  };
+  for (const auto &c : cases) {
+    for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+      const uint64_t policy = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      uint32_t storage[64]{};
+      storage[63] = c.input;
+      const uint32_t *src = storage;
+      uint32_t *dest = storage;
+      uint32_t status = 0x80;
+      ASSERT_EQ(c.call(cpu | policy, uint64_t(1) << 63, 0, &dest, &src, &status), RJ_ARITH_SUCCESS);
+      EXPECT_EQ(storage[63], c.result);
+      EXPECT_EQ(storage[0], 0u);
+      EXPECT_EQ(status, c.causes | 0x80);
+    }
+  }
+}
+
+TEST(MathSfuW32, MissingStatusCheckedBeforeDppMasksEveryDestination) {
+  const auto mode = rocjitsu::arith::test::dpp16_mode(0x111, true, false, 0, 15);
+  const auto report = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+  for (auto call :
+       {rj_arith_v_sin_f16_w32_gfx10, rj_arith_v_cos_f16_w32_gfx10, rj_arith_v_sin_f16_w32,
+        rj_arith_v_cos_f16_w32, rj_arith_v_sin_f16_w32_gfx12, rj_arith_v_cos_f16_w32_gfx12}) {
+    EXPECT_EQ(call(report, 1, mode, nullptr, nullptr, nullptr), RJ_ARITH_ERROR_INVALID_FLAGS);
+    EXPECT_EQ(call(report, 0, mode, nullptr, nullptr, nullptr), RJ_ARITH_SUCCESS);
+    EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1, mode, nullptr, nullptr, nullptr),
+              RJ_ARITH_SUCCESS);
+  }
+}
+
+// gfx1201 E64-DPP row_shr:1, FI=1, captured at MODE=0xf0. The inactive
+// neighbor's high half supplies the result and cause. A and D alias.
+TEST(MathSfuW64, HalfDppInactiveNeighborSuppliesSelectedHalf) {
+  using Call = decltype(&rj_arith_v_sqrt_f16_w64_gfx12);
+  const struct {
+    Call call;
+    uint16_t result;
+  } cases[] = {
+      {rj_arith_v_sqrt_f16_w64_gfx12, 0x3f4e}, {rj_arith_v_rcp_f16_w64_gfx12, 0x34cd},
+      {rj_arith_v_rsq_f16_w64_gfx12, 0x3862},  {rj_arith_v_exp_f16_w64_gfx12, 0x490b},
+      {rj_arith_v_log_f16_w64_gfx12, 0x3ef3},  {rj_arith_v_sin_f16_w64_gfx12, 0x3ae9},
+      {rj_arith_v_cos_f16_w64_gfx12, 0xb807},
+  };
+  for (auto [call, result] : cases) {
+    for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+      const uint64_t policy = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      const auto mode =
+          rocjitsu::arith::test::dpp16_mode(0x111, true, false, 15, 15) | RJ_ARITH_ALU_HIGH_A;
+      std::array<uint32_t, 64> words;
+      words.fill(0x45008001);
+      words[62] = 0x42ab7c01;
+      auto expected = words;
+      expected[63] = 0x45000000u | result;
+      auto *dest = words.data();
+      const auto *src = words.data();
+      uint32_t state = 0x55;
+      ASSERT_EQ(call(cpu | policy, 1ull << 63, mode, &dest, &src, &state), RJ_ARITH_SUCCESS);
+      EXPECT_EQ(words, expected);
+      EXPECT_EQ(state, 0x75u);
+    }
+  }
 }
 
 // gfx1201 hardware-verified status for v_sqrt_f32: sNaN and negative normal/inf raise INV;

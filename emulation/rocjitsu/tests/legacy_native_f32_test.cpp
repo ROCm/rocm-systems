@@ -116,7 +116,12 @@ TEST(LegacyNativeF32, Arithmetic) {
       if (cdna && lanes == 32) {
         continue;
       }
-      for (auto semantics : {ArithmeticSemantics::Loose}) {
+      for (auto semantics :
+           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+        // Only the GFX10 RCP, RSQ and RCP_IFLAG exports report status.
+        if (cdna && semantics != ArithmeticSemantics::Loose) {
+          continue;
+        }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
         config.arithmetic = {semantics};
@@ -133,7 +138,8 @@ TEST(LegacyNativeF32, Arithmetic) {
         const auto base = wave->vgpr_alloc().base;
         for (int operation = 0; operation < 4; ++operation) {
           for (const auto &sample : scenarios) {
-            if (sample.extension == 1 && semantics == ArithmeticSemantics::Loose) {
+            if ((sample.extension == 1 && semantics == ArithmeticSemantics::Loose) ||
+                (operation == 2 && semantics != ArithmeticSemantics::Loose)) {
               continue;
             }
             for (int aliasing_offset : {0, 1, 3}) {
@@ -183,18 +189,40 @@ TEST(LegacyNativeF32, Arithmetic) {
               ASSERT_NE(instruction, nullptr);
               ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
               uint32_t causes = 0;
+              const bool qualified = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+              const rocjitsu::test::Unary32 gfx10_calls[] = {rj_arith_v_rcp_f32_w32_gfx10,
+                                                             rj_arith_v_rsq_f32_w32_gfx10, nullptr,
+                                                             rj_arith_v_rcp_iflag_f32_w32_gfx10};
+              const uint64_t flags =
+                  RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                  ((sample.mode & 0x10) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) |
+                  ((sample.mode & 0x20) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) |
+                  ((sample.mode & 0x100) ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF) |
+                  ((sample.mode & 0x200) ? RJ_ARITH_FP_IEEE_MODE : 0);
+              const uint64_t modifiers =
+                  (sample.absolute ? RJ_ARITH_ALU_ABS_A : 0) |
+                  (sample.negate ? RJ_ARITH_ALU_NEG_A : 0) |
+                  (sample.clamp ? RJ_ARITH_ALU_CLAMP : 0) |
+                  (sample.extension == 1 ? RJ_ARITH_ALU_SDWA | RJ_ARITH_ALU_OMOD_2
+                                         : sample.omod * RJ_ARITH_ALU_OMOD_2);
               for (int lane = 0; lane < lanes; ++lane) {
                 uint32_t expected = aliasing_offset == 0 ? input[lane] : 0xdeadbeef;
                 uint32_t raw = sample.scalar ? 0x40800000U : input[lane];
-
+                const uint32_t unmodified = raw;
                 if (sample.absolute) {
                   raw &= 0x7fffffffU;
                 }
                 if (sample.negate) {
                   raw ^= 0x80000000U;
                 }
-
-                if (write_mask >> lane & 1) {
+                if (qualified && (write_mask >> lane & 1)) {
+                  expected = uint32_t(rocjitsu::test::evaluate_unary32(
+                      gfx10_calls[operation], flags, modifiers, unmodified, &causes));
+                  if (sample.extension == 1) {
+                    const uint32_t old = aliasing_offset == 0 ? input[lane] : 0xdeadbeef;
+                    expected = (expected << 16) | (old & 0xffffU);
+                  }
+                } else if (write_mask >> lane & 1) {
                   float value = reference(std::bit_cast<float>(raw), operation,
                                           operation == 3 || wave->ieee_mode());
                   // Older targets disable OMOD under IEEE or preserved output denormals.
@@ -231,6 +259,54 @@ TEST(LegacyNativeF32, Arithmetic) {
           }
         }
         wave->halt();
+      }
+    }
+  }
+}
+
+// MODE=0xf0 preserves output denormals, where the gfx942 model drops OMOD. BestEffort must
+// use the RDNA reciprocal: V_RCP_IFLAG_F32(2.0) mul:2 is 1.0 and TRAPSTS stays unchanged.
+TEST(LegacyNativeF32, Gfx10RcpIflagBestEffortUsesRdnaModel) {
+  const struct {
+    rocjitsu::IsaFamily arch;
+    const IsaExecutionBackend *backend;
+    uint16_t vop3;
+  } families[] = {
+      {rocjitsu::IsaFamily::Rdna1, &rdna1::execution_backend(), rdna1::kVRcpIflagF32Vop3},
+      {rocjitsu::IsaFamily::Rdna2, &rdna2::execution_backend(), rdna2::kVRcpIflagF32Vop3},
+  };
+  for (const auto &family : families) {
+    ScopedIsaExecutionBackend backend(family.backend);
+    for (int lanes : {32, 64}) {
+      for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort}) {
+        SCOPED_TRACE(::testing::Message() << family.arch << ':' << lanes << ':' << int(semantics));
+        ComputeUnitCore::Config config{};
+        config.arch = family.arch;
+        config.arithmetic = {semantics};
+        config.num_wf_slots = 1;
+        config.sgprs_per_wf = 104;
+        config.vgprs_per_wf = 8;
+        config.lds_size_kb = 64;
+        GpuMemory memory("rcp_iflag_memory");
+        L2Cache cache("rcp_iflag_cache");
+        auto cu = ComputeUnitCore::create("rcp_iflag", config, &memory, &cache);
+        auto *wave = cu->dispatch_wf(0, 0, 104, 8, lanes);
+        ASSERT_NE(wave, nullptr);
+        auto decoder = Decoder::create(family.arch);
+        const auto base = wave->vgpr_alloc().base;
+        wave->set_exec(1);
+        wave->set_mode_raw(0xf0);
+        wave->set_trapsts(0x100);
+        cu->write_vgpr(base, 0, 0x40000000U);
+        // v_rcp_iflag_f32_e64 v1, v0 mul:2
+        const std::array<uint32_t, 2> words{0xd4000001U | (uint32_t(family.vop3) << 16),
+                                            256U | (1U << 27)};
+        std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
+        ASSERT_NE(instruction, nullptr);
+        ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
+        EXPECT_EQ(cu->read_vgpr(base + 1, 0),
+                  semantics == ArithmeticSemantics::Loose ? 0x3f000000U : 0x3f800000U);
+        EXPECT_EQ(wave->trapsts(), 0x100U);
       }
     }
   }

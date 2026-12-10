@@ -5479,6 +5479,95 @@ def test_generated_dpp_disassembly_uses_encoding_state(
         assert 'append_dpp8_disassembly' in modifiers
 
 
+GFX10_NATIVE_DPP_OPCODES = (
+    'inst_.op == 37 || inst_.op == 39 || (inst_.op >= 42 && inst_.op <= 43) || '
+    'inst_.op == 46 || inst_.op == 51 || (inst_.op >= 53 && inst_.op <= 54) || '
+    '(inst_.op >= 84 && inst_.op <= 88) || (inst_.op >= 96 && inst_.op <= 97)'
+)
+
+
+@pytest.mark.parametrize('arch', ['rdna1', 'rdna2'])
+def test_gfx10_native_dpp_footprint_matches_execute_route(
+    amdgpu_generated_root: Path, arch: str
+) -> None:
+    root = amdgpu_generated_root / _generated_dir_name(arch)
+    opcodes = dict(
+        re.findall(
+            r'inline constexpr uint16_t k(\w+Vop1) = (\d+);',
+            (root / 'opcodes.h').read_text(),
+        )
+    )
+    native = {
+        int(opcodes[name])
+        for name in re.findall(
+            r'void (\w+Vop1)::execute_modifier_impl\(amdgpu::Wavefront &wf\) \{\n'
+            r'  if \(inst_\.src0 != amdgpu::SRC_SDWA\) \{\n'
+            r'    amdgpu::arith::execute_dpp_(?:sfu<|sqrt_f32\()',
+            (root / 'vop1_exec.cpp').read_text(),
+        )
+    }
+    # EXP, LOG, RCP, RCP_IFLAG, RSQ, SQRT, SIN, COS (F32); RCP, SQRT, RSQ, LOG, EXP, SIN, COS (F16).
+    assert native == {37, 39, 42, 43, 46, 51, 53, 54, 84, 85, 86, 87, 88, 96, 97}
+
+    header = (root / 'encodings.h').read_text()
+    vop1 = ' '.join(
+        _generated_inline_method_body(
+            header, 'Vop1', 'void amdgpu_register_modifiers'
+        ).split()
+    )
+    assert f'modifiers.inactive_uses_bound_ctrl = {GFX10_NATIVE_DPP_OPCODES};' in vop1
+    vop2 = ' '.join(
+        _generated_inline_method_body(
+            header, 'Vop2', 'void amdgpu_register_modifiers'
+        ).split()
+    )
+    assert 'modifiers.inactive_uses_bound_ctrl = false;' in vop2
+
+    preserved = ' '.join(
+        _generated_function_body(
+            (root / 'encodings.cpp').read_text(), 'void Vop1::implicit_uses'
+        ).split()
+    )
+    assert (
+        '(amdgpu::dpp::dpp_ctrl_produces_oob(dpp_ctrl_) || '
+        f'(dpp_fi_ == 0 && ({GFX10_NATIVE_DPP_OPCODES})))' in preserved
+    )
+
+
+@pytest.mark.parametrize('profile_applies', [False, True])
+def test_dpp_inactive_bound_ctrl_condition_combines_profile_and_native_route(
+    profile_applies: bool,
+) -> None:
+    generator = SimpleNamespace(
+        isa_spec=SimpleNamespace(
+            arch_name='rdna2',
+            profile=SimpleNamespace(
+                dpp_bound_ctrl_applies_to_inactive_sources=profile_applies
+            ),
+        ),
+        _opcode_set_condition=CodeGenerator._opcode_set_condition,
+    )
+    routed = SimpleNamespace(
+        insts=[
+            SimpleNamespace(name='V_MOV_B32', opcode=1),
+            SimpleNamespace(name='V_RCP_F32', opcode=42),
+            SimpleNamespace(name='V_SQRT_F32', opcode=51),
+            SimpleNamespace(name='V_RCP_F16', opcode=84),
+        ]
+    )
+    plain = SimpleNamespace(insts=[SimpleNamespace(name='V_MOV_B32', opcode=1)])
+    condition = CodeGenerator._dpp_inactive_bound_ctrl_condition
+    if profile_applies:
+        assert condition(generator, routed) == 'true'
+        assert condition(generator, plain) == 'true'
+    else:
+        assert (
+            condition(generator, routed)
+            == 'inst_.op == 42 || inst_.op == 51 || inst_.op == 84'
+        )
+        assert condition(generator, plain) == 'false'
+
+
 @pytest.mark.parametrize(
     'arch',
     [
@@ -10537,7 +10626,7 @@ def test_generated_f16_sdwa_uses_arithmetic_entrypoints(
         suffix = 'gfx1010' if arch == 'rdna1' else 'gfx1030'
     else:
         assert 'execute_half_unary_sdwa' in body
-        suffix = 'gfx908'
+        suffix = 'gfx908' if operation in {'ceil', 'floor'} else 'gfx10'
     assert_routes_symbol(body, f'rj_arith_v_{operation}_f16_w32_{suffix}')
     if operation in {'rcp', 'rsq', 'sqrt', 'sin', 'cos', 'exp', 'log'}:
         assert 'RJ_ARITH_ALU_SDWA' in body

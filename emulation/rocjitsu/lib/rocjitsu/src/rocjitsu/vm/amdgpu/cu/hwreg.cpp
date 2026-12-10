@@ -757,6 +757,10 @@ HwregAccessResult read_raw_hwreg(Wavefront &wf, HwregState state, uint32_t &raw_
 HwregAccessResult write_raw_hwreg(Wavefront &wf, HwregState state, uint32_t raw_value) {
   switch (state) {
   case HwregState::Mode:
+    // RDNA4 has no shader-writable DX10_CLAMP or IEEE mode fields.
+    if (wf.cu().arch() == IsaFamily::Rdna4) {
+      raw_value &= ~(Wavefront::DX10_CLAMP_BIT | Wavefront::IEEE_BIT);
+    }
     wf.set_mode_raw(raw_value);
     return HwregAccessResult::Success;
   case HwregState::WaveSchedMode:

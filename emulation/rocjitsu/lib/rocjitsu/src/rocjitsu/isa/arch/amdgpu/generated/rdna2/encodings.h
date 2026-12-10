@@ -455,7 +455,10 @@ public:
       modifiers.bank_mask = dpp_bank_mask_;
       modifiers.bound_ctrl = dpp_bound_ctrl_;
       modifiers.fi = dpp_fi_;
-      modifiers.inactive_uses_bound_ctrl = inst_.op == 51;
+      modifiers.inactive_uses_bound_ctrl =
+          inst_.op == 37 || inst_.op == 39 || (inst_.op >= 42 && inst_.op <= 43) ||
+          inst_.op == 46 || inst_.op == 51 || (inst_.op >= 53 && inst_.op <= 54) ||
+          (inst_.op >= 84 && inst_.op <= 88) || (inst_.op >= 96 && inst_.op <= 97);
       modifiers.src0 = src_operand(0);
       return;
     }
