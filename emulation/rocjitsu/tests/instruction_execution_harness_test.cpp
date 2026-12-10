@@ -1231,6 +1231,62 @@ TEST(Rdna4MemoryExecutionHarness, SharedFlatMultiwordBoundsPreserveNeighborAlloc
   }
 }
 
+TEST(Rdna4MemoryExecutionHarness, SharedFlatClippedStorePreservesLaneOrder) {
+  // Only lane 1 crosses the workgroup LDS end; lane 0 must not run afterward
+  // and overwrite the overlapping final DWORD that lane 1 wrote.
+  amdgpu::GpuMemory memory("flat_clip_order_memory");
+  amdgpu::L2Cache cache("flat_clip_order_cache");
+  amdgpu::ComputeUnitCore::Config config{};
+  config.arch = rocjitsu::IsaFamily::Rdna4;
+  config.num_wf_slots = 1;
+  config.sgprs_per_wf = 128;
+  config.vgprs_per_wf = 256;
+  config.lds_size_kb = 64;
+  MemoryTestCu<rdna4::Isa> cu("flat_clip_order", config, &memory, &cache);
+  constexpr uint64_t shared_base = uint64_t{1} << 48;
+  cu.set_apertures(shared_base, shared_base + UINT32_MAX, 0, 0);
+  auto *wave = cu.dispatch_wf(0, 0, 128, 256, 32);
+  ASSERT_NE(wave, nullptr);
+  wave->set_exec(0b11);
+  ASSERT_EQ(cu.allocate_lds(256), 0u);
+  ASSERT_EQ(cu.allocate_lds(256), 1024u);
+  ASSERT_EQ(cu.allocate_lds(512), 2048u);
+  constexpr uint32_t kWindowBase = 1024;
+  constexpr uint32_t kWindowSize = 1024;
+  constexpr uint32_t kWindowEnd = kWindowBase + kWindowSize;
+  constexpr uint32_t kCanary = 0x55aa33ccu;
+  wave->set_lds_base(kWindowBase);
+  wave->set_lds_size(kWindowSize);
+  wave->lds().write32(kWindowEnd - 8, 0x11223344u);
+  wave->lds().write32(kWindowEnd - 4, 0x11223344u);
+  wave->lds().write32(kWindowEnd, kCanary);
+
+  const uint32_t vb = wave->vgpr_alloc().base;
+  const std::array<uint64_t, 2> addrs{shared_base + kWindowSize - 8, shared_base + kWindowSize - 4};
+  const std::array<std::array<uint32_t, 2>, 2> payloads{
+      {{0x11110000u, 0x11110001u}, {0x22220000u, 0x22220001u}}};
+  for (uint32_t lane = 0; lane < 2; ++lane) {
+    cu.write_vgpr(vb, lane, static_cast<uint32_t>(addrs[lane]));
+    cu.write_vgpr(vb + 1, lane, static_cast<uint32_t>(addrs[lane] >> 32));
+    cu.write_vgpr(vb + 8, lane, payloads[lane][0]);
+    cu.write_vgpr(vb + 9, lane, payloads[lane][1]);
+  }
+  const auto words = rdna4::build_vflat(rdna4::kFlatStoreB64Vflat,
+                                        {.saddr = 124, .vdst = 0, .vsrc = 8, .vaddr = 0});
+  auto decoder = Decoder::create(config.arch);
+  std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
+  ASSERT_NE(instruction, nullptr);
+  ASSERT_TRUE(cu.execute_instruction(instruction.get(), *wave).succeeded());
+  ASSERT_EQ(cu.route_memory_inst(instruction, *wave), amdgpu::VmAccessOutcome::Complete);
+  cu.flush_all();
+
+  EXPECT_EQ(wave->lds().read32(kWindowEnd - 8), payloads[0][0]);
+  EXPECT_EQ(wave->lds().read32(kWindowEnd - 4), payloads[1][0]);
+  EXPECT_EQ(wave->lds().read32(kWindowEnd), kCanary);
+  EXPECT_EQ(wave->state(), amdgpu::WfState::RUNNING);
+  EXPECT_TRUE(wave->wait_counters().empty());
+}
+
 TEST(Rdna4MemoryExecutionHarness, SharedFlatAtomic64RequiresACompleteAllocationElement) {
   // A 1020-byte logical bound is deliberately synthetic: real allocations are
   // granular, so an aligned atomic cannot partially cross their boundary.
