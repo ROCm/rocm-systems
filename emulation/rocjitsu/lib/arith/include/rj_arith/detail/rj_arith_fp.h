@@ -3089,10 +3089,10 @@ int rj_arith_v_add_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t 
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b,
                                    [[maybe_unused]] uint32_t *excp_flag_user);
-// Inherited CDNA legacy MIN/MAX (gfx908-gfx942 callers) select B when both
+// Inherited CDNA legacy MIN/MAX (gfx908 and gfx90a callers) select B when both
 // sources are NaN, except that IEEE mode prioritizes and quiets signaling NaNs in
-// source order. gfx950 callers use the unsuffixed entries instead: MI350X selects A
-// for two NaNs under the same IEEE signaling-NaN rule. Other controls match the
+// source order. gfx942 and gfx950 callers use the unsuffixed entries instead: MI300A
+// and MI350X select A for two NaNs under the same IEEE signaling-NaN rule. Other controls match the
 // unsuffixed legacy selection APIs. FP status reporting is unsupported.
 int rj_arith_v_min_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
@@ -3126,10 +3126,10 @@ int rj_arith_v_max_f64_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t i
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, uint32_t *trapsts);
 
-// CDNA3 legacy ternary selection (_gfx942) uses second-NaN priority and equates signed zeros
-// when MED3 matches the largest source. CDNA4 (_gfx950) uses first-NaN priority and orders
-// -0.0 < +0.0 in MED3, calibrated against MI350X captures. Other controls follow the binary
-// selections.
+// Inherited CDNA ternary selection (_gfx942; gfx942 MIN3/MAX3) uses second-NaN priority and
+// equates signed zeros when MED3 matches the largest source. CDNA4, and gfx942 MED3, call
+// _gfx950, which uses first-NaN priority and orders -0.0 < +0.0 in MED3, calibrated against
+// MI350X captures. Other controls follow the binary selections.
 int rj_arith_v_min3_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, const uint32_t *const *c,
