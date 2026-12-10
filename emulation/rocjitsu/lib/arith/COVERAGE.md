@@ -271,7 +271,9 @@ return `RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS` in
 CDNA3/4 legacy MIN/MAX and MIN3/MAX3/MED3 support FP16/FP32, with binary FP64 MIN/MAX as well:
 CDNA3 (`_gfx942`) uses second-NaN priority and equates signed zeros in MED3's largest-source
 match, while CDNA4 (`_gfx950`) uses first-NaN priority on F16/packed-F16 MIN/MAX and F16/F32
-MIN3/MAX3/MED3 and orders `-0.0 < +0.0` in MED3, calibrated against MI350X captures. gfx950 also
+MIN3/MAX3/MED3 and orders `-0.0 < +0.0` in MED3, calibrated against MI350X captures. gfx950
+FP32/FP64 MIN/MAX use the unsuffixed entries, which also select the first of two NaNs; with
+`IEEE=1` both models return the first signaling NaN, quieted. gfx950 also
 has propagating FP32 MINIMUM3/MAXIMUM3 and MI350X-calibrated packed FP16 MINIMUM3/MAXIMUM3
 (`_gfx950`, preserving quieted first-NaN payloads and selected denormals). gfx1250 supports
 numeric and propagating binary/ternary selection, including packed FP16 forms. Loose retains its

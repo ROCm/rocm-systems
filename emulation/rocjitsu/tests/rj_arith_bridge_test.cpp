@@ -641,56 +641,77 @@ TEST(ArithBridgeTest, Binary32Dx10Clamp) {
   }
 }
 
-// MI350X: legacy MIN/MAX return the first of two NaNs when IEEE=0. With IEEE=1 the
-// signaling operand still wins, quieted.
+// MI350X legacy MIN/MAX return the first of two NaNs, quiet or signaling, in either order.
+// With IEEE=1 the first signaling operand wins, quieted. VOP2, SDWA (DWORD selectors) and VOP3
+// all agree; SDWA runs through the separate modifier path.
 TEST(ArithBridgeTest, Cdna4LegacySelectionReturnsFirstNan) {
   ArithmeticPolicy policy{};
   policy.semantics = ArithmeticSemantics::BitExactStrict;
-  for (const auto &[op, vop3] :
-       {std::pair{cdna4::kVMinF32Vop2, false}, std::pair{cdna4::kVMaxF32Vop2, false},
-        std::pair{cdna4::kVMinF32Vop3, true}, std::pair{cdna4::kVMaxF32Vop3, true}}) {
-    for (bool ieee : {false, true}) {
-      BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, policy);
-      ASSERT_NE(fixture.wave, nullptr);
-      fixture.wave->set_mode_raw(0xf0u | (ieee ? Wavefront::IEEE_BIT : 0u));
-      fixture.wave->set_exec(1);
-      fixture.cu->write_vgpr(fixture.base(), 0, 0x7fc00001U);
-      fixture.cu->write_vgpr(fixture.base() + 1, 0, 0x7f800002U);
-      fixture.cu->write_vgpr(fixture.base() + 2, 0, 0xa5a55a5aU);
-      std::vector<uint32_t> words;
-      if (vop3) {
-        const auto encoded = cdna4::build_vop3(op, {.vdst = 2, .src0 = 256, .src1 = 257});
-        words.assign(encoded.begin(), encoded.end());
-      } else {
-        const auto encoded = cdna4::build_vop2(op, {.src0 = 256, .vsrc1 = 1, .vdst = 2});
-        words.assign(encoded.begin(), encoded.end());
+  // {a, b, IEEE=0 result, IEEE=1 result}, in FP32 bits; FP64 widens the class and payload.
+  constexpr std::array<std::array<uint32_t, 4>, 6> kPairs{{
+      {0x7fc00001U, 0x7fc00002U, 0x7fc00001U, 0x7fc00001U},
+      {0x7fc00002U, 0x7fc00001U, 0x7fc00002U, 0x7fc00002U},
+      {0x7fc00001U, 0x7f800002U, 0x7fc00001U, 0x7fc00002U},
+      {0x7f800002U, 0x7fc00001U, 0x7f800002U, 0x7fc00002U},
+      {0x7f800001U, 0x7f800002U, 0x7f800001U, 0x7fc00001U},
+      {0x7f800002U, 0x7f800001U, 0x7f800002U, 0x7fc00002U},
+  }};
+  const auto widen = [](uint32_t bits) {
+    return 0x7ff0000000000000ULL | (bits & 0x00400000U ? 0x0008000000000000ULL : 0) |
+           (bits & 0x003fffffU);
+  };
+  enum class Form { Vop2, Sdwa, Vop3, Vop3F64 };
+  for (bool maximum : {false, true}) {
+    for (Form form : {Form::Vop2, Form::Sdwa, Form::Vop3, Form::Vop3F64}) {
+      for (uint32_t mode : {0x0f0u, 0x1f0u, 0x2f0u, 0x3f0u}) {
+        const bool ieee = mode & Wavefront::IEEE_BIT;
+        const bool f64 = form == Form::Vop3F64;
+        BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, policy);
+        ASSERT_NE(fixture.wave, nullptr);
+        fixture.wave->set_mode_raw(mode);
+        fixture.wave->set_exec((1ULL << kPairs.size()) - 1);
+        for (unsigned lane = 0; lane < kPairs.size(); ++lane) {
+          for (int source = 0; source < 2; ++source) {
+            const uint64_t value = f64 ? widen(kPairs[lane][source]) : kPairs[lane][source];
+            fixture.cu->write_vgpr(fixture.base() + 2 * source, lane, uint32_t(value));
+            fixture.cu->write_vgpr(fixture.base() + 2 * source + 1, lane, uint32_t(value >> 32));
+          }
+          fixture.cu->write_vgpr(fixture.base() + 4, lane, 0xa5a55a5aU);
+          fixture.cu->write_vgpr(fixture.base() + 5, lane, 0xa5a55a5aU);
+        }
+        std::vector<uint32_t> words;
+        if (form == Form::Vop3 || f64) {
+          const auto encoded =
+              cdna4::build_vop3(f64 ? (maximum ? cdna4::kVMaxF64Vop3 : cdna4::kVMinF64Vop3)
+                                    : (maximum ? cdna4::kVMaxF32Vop3 : cdna4::kVMinF32Vop3),
+                                {.vdst = 4, .src0 = 256, .src1 = 258});
+          words.assign(encoded.begin(), encoded.end());
+        } else {
+          const auto encoded =
+              cdna4::build_vop2(maximum ? cdna4::kVMaxF32Vop2 : cdna4::kVMinF32Vop2,
+                                {.src0 = uint16_t(form == Form::Sdwa ? amdgpu::SRC_SDWA : 256),
+                                 .vsrc1 = 2,
+                                 .vdst = 4});
+          words.assign(encoded.begin(), encoded.begin() + 1);
+          if (form == Form::Sdwa) {
+            words.push_back(0x06060600U); // src0 = v0; DWORD dst/src0/src1 selectors.
+          }
+        }
+        auto instruction = fixture.decoder->decode_window(words);
+        ASSERT_TRUE(instruction.succeeded());
+        ASSERT_TRUE(
+            fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+        for (unsigned lane = 0; lane < kPairs.size(); ++lane) {
+          const uint32_t selected = kPairs[lane][ieee ? 3 : 2];
+          const uint64_t expected = f64 ? widen(selected) : selected;
+          SCOPED_TRACE(testing::Message() << "max=" << maximum << " form=" << int(form) << std::hex
+                                          << " mode=0x" << mode << " lane=" << lane);
+          EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 4, lane), uint32_t(expected));
+          EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 5, lane),
+                    f64 ? uint32_t(expected >> 32) : 0xa5a55a5aU);
+        }
       }
-      auto instruction = fixture.decoder->decode_window(words);
-      ASSERT_TRUE(instruction.succeeded());
-      ASSERT_TRUE(
-          fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
-      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, 0), ieee ? 0x7fc00002U : 0x7fc00001U)
-          << "op=" << op << " ieee=" << ieee;
     }
-  }
-  for (bool ieee : {false, true}) {
-    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, policy);
-    ASSERT_NE(fixture.wave, nullptr);
-    fixture.wave->set_mode_raw(0xf0u | (ieee ? Wavefront::IEEE_BIT : 0u));
-    fixture.wave->set_exec(1);
-    fixture.cu->write_vgpr(fixture.base(), 0, 0x00000001U);
-    fixture.cu->write_vgpr(fixture.base() + 1, 0, 0x7ff80000U);
-    fixture.cu->write_vgpr(fixture.base() + 2, 0, 0x00000002U);
-    fixture.cu->write_vgpr(fixture.base() + 3, 0, 0x7ff00000U);
-    const auto words =
-        cdna4::build_vop3(cdna4::kVMinF64Vop3, {.vdst = 4, .src0 = 256, .src1 = 258});
-    auto instruction = fixture.decoder->decode_window(words);
-    ASSERT_TRUE(instruction.succeeded());
-    ASSERT_TRUE(
-        fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
-    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 4, 0), ieee ? 0x00000002U : 0x00000001U)
-        << "ieee=" << ieee;
-    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 5, 0), 0x7ff80000U) << "ieee=" << ieee;
   }
 }
 

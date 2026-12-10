@@ -3089,9 +3089,11 @@ int rj_arith_v_add_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t 
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b,
                                    [[maybe_unused]] uint32_t *excp_flag_user);
-// CDNA3/4 legacy MIN/MAX select B when both sources are NaN, except that IEEE
-// mode prioritizes and quiets signaling NaNs in source order. Other controls
-// match the unsuffixed legacy selection APIs. FP status reporting is unsupported.
+// Inherited CDNA legacy MIN/MAX (gfx908-gfx942 callers) select B when both
+// sources are NaN, except that IEEE mode prioritizes and quiets signaling NaNs in
+// source order. gfx950 callers use the unsuffixed entries instead: MI350X selects A
+// for two NaNs under the same IEEE signaling-NaN rule. Other controls match the
+// unsuffixed legacy selection APIs. FP status reporting is unsupported.
 int rj_arith_v_min_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, uint32_t *trapsts);
