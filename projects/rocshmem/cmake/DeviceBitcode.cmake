@@ -16,14 +16,8 @@ find_program(LLVM_LINK llvm-link
                ${ROCM_PATH}/llvm/bin
                ${THEROCK_TOOLCHAIN_ROOT}/lib/llvm/bin
                NO_DEFAULT_PATH QUIET)
-find_program(LLVM_OPT opt
-             PATHS
-               ${ROCM_PATH}/llvm/bin
-               ${THEROCK_TOOLCHAIN_ROOT}/lib/llvm/bin
-             NO_DEFAULT_PATH QUIET)
-
-if(NOT LLVM_CLANG OR NOT LLVM_LINK OR NOT LLVM_OPT)
-  message(WARNING "ROCm LLVM tools (clang++, llvm-link, opt) not found under "
+if(NOT LLVM_CLANG OR NOT LLVM_LINK)
+  message(WARNING "ROCm LLVM tools (clang++, llvm-link) not found under "
                   "${ROCM_PATH}/llvm/bin; skipping device bitcode targets.")
   return()
 endif()
@@ -81,8 +75,10 @@ set(BITCODE_GPU_ARCHS_FULL "${_BITCODE_FULL_LIST}" CACHE STRING
 # -fvisibility=default ensures extern "C" device API symbols remain
 # externally visible after llvm-link and clang backend compilation.
 # -fgpu-rdc mirrors the flag used to build librocshmem.a in src/CMakeLists.txt.
-# -Xclang -disable-llvm-passes (added per-arch below) is what actually stops
-# per-TU DCE of these in-TU-uncalled __device__ functions.
+# It also keeps the per-TU -O3 pipeline from internalizing (and then
+# dead-stripping) __device__ functions that have no caller in their own TU, so
+# every public device API survives; only unreferenced linkonce_odr (implicit
+# template instantiation) copies are dropped, as in any C++ build.
 set(BITCODE_COMPILE_FLAGS_BASE
     -Wall
     -Wextra
@@ -107,12 +103,9 @@ if(${ROCM_MAJOR_VERSION} LESS 7)
 endif()
 
 # This path invokes clang directly and so inherits nothing from
-# CMAKE_CXX_FLAGS. The compile below skips the pass pipeline, so this only
-# marks functions sanitize_address; the asan pass runs in the opt step.
-set(_BITCODE_OPT_PASSES -O3)
+# CMAKE_CXX_FLAGS.
 if(ASAN)
   list(APPEND BITCODE_COMPILE_FLAGS_BASE -fsanitize=address)
-  set(_BITCODE_OPT_PASSES "-passes=default<O3>,asan")
 endif()
 
 # Add MPI include directories — rocshmem_config.h defines HAVE_EXTERNAL_MPI
@@ -176,11 +169,13 @@ endif()
 
 # Build bitcode for each GPU architecture
 #
-# __device__ API functions (rocshmem_quiet, rocshmem_barrier_wg, etc.) have no
-# caller within their own TU -- they are public API for code that doesn't
-# exist yet at build time. -Xclang -disable-llvm-passes skips per-TU DCE so
-# these survive; -O3 optimization actually happens once, via opt -O3 below,
-# after llvm-link merges all per-arch .bc files. Mirrors CMakeDeviceBitcodeTester.cmake.
+# Each source is optimized at -O3 on its own (in parallel), then llvm-link
+# merges them; there is deliberately no whole-module opt pass afterwards.
+# Cross-TU inlining is left to the consumer's own -O3 link (hipcc -fgpu-rdc,
+# comgr, Triton), which internalizes and re-optimizes the merged module anyway.
+# A whole-module opt -O3 here was a long serial step that inlined every
+# backend into every public API function and grew the shipped .bc ~6x, which
+# in turn made consumer links slower without making their kernels better.
 set(ALL_BITCODE_OUTPUTS)
 foreach(gpu_arch ${BITCODE_GPU_ARCHS})
   # Resolve the full arch string (with feature suffixes) for this base arch, so
@@ -203,42 +198,37 @@ foreach(gpu_arch ${BITCODE_GPU_ARCHS})
     endif()
   endif()
 
-  set(_COMPILE_FLAGS ${BITCODE_COMPILE_FLAGS_BASE} --offload-arch=${_FULL_ARCH}
-                     -Xclang -disable-llvm-passes)
+  set(_COMPILE_FLAGS ${BITCODE_COMPILE_FLAGS_BASE} --offload-arch=${_FULL_ARCH})
   set(BITCODE_OBJECTS_${gpu_arch})
   foreach(src_file ${BITCODE_SOURCES})
     get_filename_component(src_name ${src_file} NAME_WE)
     set(bc_file ${CMAKE_CURRENT_BINARY_DIR}/bitcode/${gpu_arch}/${src_name}.bc)
     list(APPEND BITCODE_OBJECTS_${gpu_arch} ${bc_file})
 
+    # DEPFILE makes header edits rebuild the bitcode, not just .cpp edits. The
+    # HIP driver only attaches -MD/-MF to the host job, and --cuda-device-only
+    # has none, so request the dependency file from the device cc1 directly.
     add_custom_command(
       OUTPUT ${bc_file}
       COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/bitcode/${gpu_arch}
-      COMMAND ${LLVM_CLANG} ${_COMPILE_FLAGS} -c ${src_file} -o ${bc_file}
+      COMMAND ${LLVM_CLANG} ${_COMPILE_FLAGS}
+              -Xclang -dependency-file -Xclang ${bc_file}.d -Xclang -MT -Xclang ${bc_file}
+              -c ${src_file} -o ${bc_file}
       DEPENDS ${src_file}
+      DEPFILE ${bc_file}.d
       COMMENT "Compiling ${src_name} to bitcode for ${gpu_arch}"
       VERBATIM
     )
   endforeach()
 
-  set(_UNOPT_BC ${CMAKE_CURRENT_BINARY_DIR}/bitcode/${gpu_arch}/librocshmem_device_${gpu_arch}_unopt.bc)
   set(BITCODE_OUTPUT_${gpu_arch} ${CMAKE_CURRENT_BINARY_DIR}/librocshmem_device_${gpu_arch}.bc)
   list(APPEND ALL_BITCODE_OUTPUTS ${BITCODE_OUTPUT_${gpu_arch}})
 
   add_custom_command(
-    OUTPUT ${_UNOPT_BC}
-    COMMAND ${LLVM_LINK} ${BITCODE_OBJECTS_${gpu_arch}} -o ${_UNOPT_BC}
+    OUTPUT ${BITCODE_OUTPUT_${gpu_arch}}
+    COMMAND ${LLVM_LINK} ${BITCODE_OBJECTS_${gpu_arch}} -o ${BITCODE_OUTPUT_${gpu_arch}}
     DEPENDS ${BITCODE_OBJECTS_${gpu_arch}}
     COMMENT "Linking device bitcode for ${gpu_arch}"
-    VERBATIM
-  )
-
-  add_custom_command(
-    OUTPUT ${BITCODE_OUTPUT_${gpu_arch}}
-    COMMAND ${LLVM_OPT} ${_BITCODE_OPT_PASSES} -mtriple=amdgcn-amd-amdhsa -mcpu=${gpu_arch}
-            ${_UNOPT_BC} -o ${BITCODE_OUTPUT_${gpu_arch}}
-    DEPENDS ${_UNOPT_BC}
-    COMMENT "Optimizing device bitcode for ${gpu_arch}"
     VERBATIM
   )
 
