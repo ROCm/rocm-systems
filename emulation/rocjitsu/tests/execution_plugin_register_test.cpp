@@ -173,7 +173,7 @@ TEST(ExecutionPluginTest, Gfx11TfeRequiresTheWholeDestinationBeforeReadingAddres
   }
 }
 
-TEST(ExecutionPluginTest, ValuSimdReadObservationUsesActiveExecMask) {
+TEST(ExecutionPluginTest, ValuBulkReadObservationUsesActiveExecMask) {
   {
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -1111,7 +1111,7 @@ TEST(ExecutionPluginTest, StreamoutDoesNotAcquireDataForUnallocatedReturnTuple) 
   wave->halt();
 }
 
-TEST(ExecutionPluginTest, ValuSimdWriteObservationUsesActiveExecMask) {
+TEST(ExecutionPluginTest, ValuBulkWriteObservationUsesActiveExecMask) {
   {
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -1463,7 +1463,7 @@ TEST(ExecutionPluginTest, Rdna2F16TernaryPreservesDestinationWithoutObservingAnE
   }
 }
 
-TEST(ExecutionPluginTest, Gfx1250Simd64BitWriteReportsBothDestinationRegisters) {
+TEST(ExecutionPluginTest, Gfx125064BitWriteReportsBothDestinationRegisters) {
   {
     Wave32PluginFixture f;
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
@@ -1599,7 +1599,7 @@ TEST(ExecutionPluginTest, Rdna4DppTrue16SourceReportsOpSelHalf) {
   }
 }
 
-TEST(ExecutionPluginTest, Dpp64BitSourceSimdStagesBothPhysicalDwords) {
+TEST(ExecutionPluginTest, Dpp64BitSourceStagesBothPhysicalDwords) {
   ScopedIsaExecutionBackend execution_backend_scope{&cdna4::execution_backend()};
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -2670,7 +2670,7 @@ TEST(ExecutionPluginTest, VopdIntegerPairsPreserveMasksAliasesAndObservation) {
                 expected_writes = {{kDstX, exec}, {kDstY, exec}};
               }
 
-              // SIMD views report once per operand, not once per active lane.
+              // Bulk operand views report once per operand, not once per active lane.
               EXPECT_EQ(vgpr_read_events(*plugin).size(), expected_reads.size());
               EXPECT_EQ(vgpr_write_events(*plugin).size(), expected_writes.size());
 
@@ -3165,12 +3165,12 @@ TEST(ExecutionPluginTest, F64SourceReadObservationReportsBothHalves) {
     delete inst;
 
     const auto reads = vgpr_read_events(*plugin);
-    // rj-arith acquires whole register views independently of stdx SIMD masks.
+    // rj-arith acquires one view per register.
     expect_vgpr_read_set(reads, vb, {0, 1, 2, 3, 4, 5}, kPartialExecMask);
   }
 }
 
-TEST(ExecutionPluginTest, Vop3FmacSimdReadObservationReportsAccumulator) {
+TEST(ExecutionPluginTest, Vop3FmacReadObservationReportsAccumulator) {
   {
     rocjitsu::ScopedDefaultFpEnvironment floating_environment;
     PluginFixture f;

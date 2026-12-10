@@ -14941,7 +14941,7 @@ TEST(ArithBridgeTest, CdnaMixedMadRoundingAndAliasing) {
   }
 }
 
-// CDNA3 specifies fused arithmetic even where legacy SIMD rounded the product first.
+// CDNA3 specifies a single rounding for the multiply-add.
 TEST(ArithBridgeTest, MixedHalfFusedCancellationAndBf16Payload) {
   for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna5}) {
     for (unsigned half = 0; half < 2; ++half) {

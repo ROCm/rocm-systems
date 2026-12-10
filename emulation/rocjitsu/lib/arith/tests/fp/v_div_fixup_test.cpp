@@ -548,6 +548,8 @@ template <int Width, int Lanes, bool Older, typename Call> static void check_cdn
     Registers<8, Lanes> r;
     write_fp(r.v, 0, Width, one);
     write_fp(r.v + 2, 0, Width, one);
+    // Distinguish the two NaN payloads to check that source 2 takes priority.
+    write_fp(r.v + 2, 0, Width, inf | quiet | 2);
     write_fp(r.v + 4, 0, Width, inf | 1);
     uint32_t status = 0x40;
     ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, Mask(1), 0, r.v + 6, r.v,
