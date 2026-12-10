@@ -15,10 +15,10 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/except.h"
 
 #include <gtest/gtest.h>
@@ -35,7 +35,6 @@
 #include <string_view>
 
 namespace {
-
 using namespace rocjitsu;
 
 using BaseEncodingWords = std::array<uint32_t, 2>;
@@ -172,6 +171,8 @@ struct PseudoScalarSpecialCase {
   std::string_view expected_operand_name;
   Vop3EncodingOptions encoding;
   uint32_t mode = 0;
+  // gfx1250 uses a Loose fallback for these instructions.
+  std::optional<uint32_t> gfx1250_expected = std::nullopt;
 };
 
 constexpr std::array<PseudoScalarSpecialCase, 92> kSpecialCases{{
@@ -199,8 +200,8 @@ constexpr std::array<PseudoScalarSpecialCase, 92> kSpecialCases{{
      {.source_opsel = true},
      amdgpu::Wavefront::FP16_OVFL_BIT},
     // Physical gfx1201 scalar instructions match the vector hardware mappings.
-    {"f32_exp_approximation", "v_s_exp_f32", 0xB6128C18u, 0x3F7FFFE6u, "", {}},
-    {"f32_log_approximation", "v_s_log_f32", 0x266D35EFu, 0xC248709Eu, "", {}},
+    {"f32_exp_approximation", "v_s_exp_f32", 0xB6128C18u, 0x3F7FFFE6u, "", {}, 0, 0x3f7fffe7u},
+    {"f32_log_approximation", "v_s_log_f32", 0x266D35EFu, 0xC248709Eu, "", {}, 0, 0xc248709du},
     {"f32_input_denorm_flush", "v_s_log_f32", 0x00000001u, 0xFF800000u, "", {}},
     {"f32_log_flushes_allowed_input_denorm",
      "v_s_log_f32",
@@ -261,8 +262,22 @@ constexpr std::array<PseudoScalarSpecialCase, 92> kSpecialCases{{
      "",
      {.source_opsel = true},
      3u << 2},
-    {"f32_negative_round_toward_negative", "v_s_rcp_f32", f32_bits(-3.0f), 0xBEAAAAAAu, "", {}, 2u},
-    {"f32_negative_round_toward_zero", "v_s_rcp_f32", f32_bits(-3.0f), 0xBEAAAAAAu, "", {}, 3u},
+    {"f32_negative_round_toward_negative",
+     "v_s_rcp_f32",
+     f32_bits(-3.0f),
+     0xBEAAAAAAu,
+     "",
+     {},
+     2u,
+     0xbeaaaaabu},
+    {"f32_negative_round_toward_zero",
+     "v_s_rcp_f32",
+     f32_bits(-3.0f),
+     0xBEAAAAAAu,
+     "",
+     {},
+     3u,
+     0xbeaaaaabu},
     {"f16_negative_round_toward_negative",
      "v_s_rcp_f16",
      0xCAFEC200u,
@@ -495,27 +510,54 @@ constexpr std::array<PseudoScalarSpecialCase, 92> kSpecialCases{{
     {"f32_true_negative_infinity", "v_s_exp_f32", 0xFF800000u, 0x00000000u, "", {}, 1u | (1u << 5)},
     {"f32_divide_by_zero", "v_s_rcp_f32", 0x00000000u, 0x7F800000u, "", {}},
     {"f32_negative_divide_by_zero", "v_s_rcp_f32", 0x80000000u, 0xFF800000u, "", {}},
-    {"f32_log_negative_domain", "v_s_log_f32", f32_bits(-1.0f), 0xFFC00000u, "", {}},
-    {"f32_rsq_negative_domain", "v_s_rsq_f32", f32_bits(-1.0f), 0xFFC00000u, "", {}},
-    {"f32_sqrt_negative_domain", "v_s_sqrt_f32", f32_bits(-1.0f), 0xFFC00000u, "", {}},
+    {"f32_log_negative_domain",
+     "v_s_log_f32",
+     f32_bits(-1.0f),
+     0xFFC00000u,
+     "",
+     {},
+     0,
+     0x7fc00000u},
+    {"f32_rsq_negative_domain",
+     "v_s_rsq_f32",
+     f32_bits(-1.0f),
+     0xFFC00000u,
+     "",
+     {},
+     0,
+     0x7fc00000u},
+    {"f32_sqrt_negative_domain",
+     "v_s_sqrt_f32",
+     f32_bits(-1.0f),
+     0xFFC00000u,
+     "",
+     {},
+     0,
+     0x7fc00000u},
     {"f16_log_negative_domain",
      "v_s_log_f16",
      0xCAFEBC00u,
      0x0000FE00u,
      "",
-     {.source_opsel = true}},
+     {.source_opsel = true},
+     0,
+     0x7e00u},
     {"f16_rsq_negative_domain",
      "v_s_rsq_f16",
      0xCAFEBC00u,
      0x0000FE00u,
      "",
-     {.source_opsel = true}},
+     {.source_opsel = true},
+     0,
+     0x7e00u},
     {"f16_sqrt_negative_domain",
      "v_s_sqrt_f16",
      0xCAFEBC00u,
      0x0000FE00u,
      "",
-     {.source_opsel = true}},
+     {.source_opsel = true},
+     0,
+     0x7e00u},
     {"f16_finite_overflow_round_toward_zero",
      "v_s_exp_f16",
      0xCAFE7BFFu,
@@ -593,9 +635,16 @@ constexpr std::array<PseudoScalarSpecialCase, 92> kSpecialCases{{
      {.source_opsel = true},
      amdgpu::Wavefront::FP16_OVFL_BIT},
     // Raw gfx1201 captures: half rounding/flush precedes OMOD; guest rounding is ignored.
-    {"f16_exp_round_before_omod", "v_s_exp_f16", 0x4c00u, 0x7c00u, "", {.omod = 3}, 0x30u},
-    {"f16_exp_saturate_before_omod", "v_s_exp_f16", 0x4c00u, 0x77ffu, "", {.omod = 3}, 0x800030u},
-    {"f16_exp_flush_before_omod", "v_s_exp_f16", 0xcb80u, 0x0000u, "", {.omod = 1}, 0xc0u},
+    {"f16_exp_round_before_omod", "v_s_exp_f16", 0x4c00u, 0x7c00u, "", {.omod = 3}, 0x30u, 0x7800u},
+    {"f16_exp_saturate_before_omod",
+     "v_s_exp_f16",
+     0x4c00u,
+     0x77ffu,
+     "",
+     {.omod = 3},
+     0x800030u,
+     0x7800u},
+    {"f16_exp_flush_before_omod", "v_s_exp_f16", 0xcb80u, 0x0000u, "", {.omod = 1}, 0xc0u, 0x0400u},
     {"f16_exp_ignores_guest_rounding", "v_s_exp_f16", 0x0001u, 0x3c00u, "", {}, 0xc4u},
     {"f16_log_zero_saturates", "v_s_log_f16", 0x0000u, 0xfbffu, "", {}, 0x8000c0u},
     {"f32_omod_flushes_output_denorm",
@@ -674,6 +723,8 @@ public:
   explicit PseudoScalarFixture(const PseudoScalarProfile &profile, uint32_t wave_size = 0)
       : profile(profile), gpu_memory(std::string(profile.name) + "_pseudo_scalar_memory"),
         l2(std::string(profile.name) + "_pseudo_scalar_l2") {
+    // Keep bitwise and FP-status checks independent of the application default.
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     config.arch = profile.arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
@@ -876,7 +927,9 @@ TEST_P(PseudoScalarSpecialExecTest, CoversLiteralModifierAndModeBehavior) {
       fixture.compute_unit->execute_instruction(instruction.get(), *fixture.wavefront).succeeded());
 
   EXPECT_EQ(fixture.compute_unit->read_sgpr(fixture.sgpr_base() + kDestinationSgpr),
-            test_case.expected);
+            profile.arch == rocjitsu::IsaFamily::Cdna5
+                ? test_case.gfx1250_expected.value_or(test_case.expected)
+                : test_case.expected);
   EXPECT_EQ(fixture.wavefront->exec(), 0u);
   EXPECT_EQ(fixture.wavefront->mode_raw(), test_case.mode);
 }
@@ -938,5 +991,4 @@ TEST(PseudoScalarModeIntegrationTest, SetregInstructionsUpdateModesConsumedByPse
     EXPECT_EQ(fixture.compute_unit->read_sgpr(fixture.sgpr_base() + kDestinationSgpr), 0x0000CE00u);
   }
 }
-
 } // namespace

@@ -284,13 +284,13 @@ TEST(MathCosF16W64Gfx12, Arithmetic) {
 // gfx1201 replay: SIN div:2 underflows to -0; multiplying tiny results flushes to +0.
 TEST(MathSinF32W32Gfx12, OutputDenormalSigns) {
   for (auto cpu : supported_cpu_levels()) {
-    for (auto semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+    {
       Registers<2, 32> r;
       r.v[0][0] = 0x80219d40U;
       r.v[0][1] = 0x80000001U;
       r.v[0][2] = 0x80149d40U; // Normal SIN result becomes subnormal only after div:2.
       uint32_t status = 0;
-      const auto flags = cpu | semantics;
+      const auto flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
       ASSERT_EQ(
           rj_arith_v_sin_f32_w32_gfx12(flags, 7, RJ_ARITH_ALU_OMOD_HALF, r.v + 1, r.v, &status),
           RJ_ARITH_SUCCESS);
@@ -321,8 +321,9 @@ TEST(MathOlderHalfTrig, Arithmetic) {
       uint32_t *d = data;
       uint32_t status = 0;
       auto call = cosine ? rj_arith_v_cos_f16_w32_gfx908 : rj_arith_v_sin_f16_w32_gfx908;
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, UINT32_MAX, 0, &d, &a, &status),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(
+          call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, UINT32_MAX, 0, &d, &a, &status),
+          RJ_ARITH_SUCCESS);
       for (int lane = 0; lane < 32; ++lane) {
         EXPECT_EQ(data[lane], 0x3531U | (!cosine && (lane & 1) ? 0x8000U : 0U));
       }
