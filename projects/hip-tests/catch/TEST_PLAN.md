@@ -13,8 +13,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 
 | Tier | Cases | Tagged | Missing `@asserts` |
 |---|---:|---:|---:|
-| `contract` | 655 | 655 | 0 |
-| **total** | **655** | **655** | **0** |
+| `contract` | 662 | 662 | 0 |
+| **total** | **662** | **662** | **0** |
 
 ## Tier: `contract`
 
@@ -216,7 +216,7 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_DeviceTextureQuery_HipDeviceGetTexture1DLinearMaxWidth_ReturnsPositiveWidth_ForFloatChannel` | hipDeviceGetTexture1DLinearMaxWidth | a float-channel descriptor yields a positive max 1D linear texture width |
 | `Contract_DeviceTextureQuery_HipDeviceGetTexture1DLinearMaxWidth_ZeroSizedDescriptor_IsRejected` | hipDeviceGetTexture1DLinearMaxWidth | rejects an all-zero (no channel bits) descriptor with a non-success error |
 
-### `driver_array` (7 cases)
+### `driver_array` (9 cases)
 
 | Case | API | Asserts |
 |---|---|---|
@@ -226,6 +226,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_DriverArray_HipArrayCreate_InvalidArgs_AreRejected` | hipArrayCreate | rejects a null array-out pointer or null descriptor with a non-success error |
 | `Contract_DriverArray_HipArrayGetDescriptor_Default_RoundTripsDimsAndFormat` | hipArrayGetDescriptor | reads back the width, height, format, and channel count the array was created with |
 | `Contract_DriverArray_HipArrayGetDescriptor_InvalidArgs_AreRejected` | hipArrayGetDescriptor | rejects a null descriptor-out pointer or null array handle with a non-success error |
+| `Contract_DriverArray_HipArrayGetMemoryRequirements_Default_ReportsSizeAndAlignment` | hipArrayGetMemoryRequirements | reports a power-of-two alignment and a size covering the array's texels, or hipErrorNotSupported |
+| `Contract_DriverArray_HipArrayGetMemoryRequirements_InvalidArgs_AreRejected` | hipArrayGetMemoryRequirements | rejects a null output pointer or null array handle with a non-success error |
 | `Contract_DriverArray_HipArrayGetPlane_InvalidArgs_AreRejected` | hipArrayGetPlane | rejects a null plane-out pointer or null array handle with a non-success error |
 
 ### `driver_copy3d` (5 cases)
@@ -470,12 +472,15 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_GraphExecLifecycle_HipGraphInstantiateWithFlags_ZeroFlag_LaunchSucceeds` | hipGraphInstantiateWithFlags | a graph instantiated with flag 0 launches and executes its nodes to completion |
 | `Contract_GraphExecLifecycle_HipGraphUpload_Default_ThenLaunchSucceeds` | hipGraphUpload | uploading an executable before launch leaves it launchable and produces correct results |
 
-### `graph_generic_node` (3 cases)
+### `graph_generic_node` (6 cases)
 
 | Case | API | Asserts |
 |---|---|---|
+| `Contract_GraphGenericNode_HipGraphAddNode_AddExtMemcpyBatchNode_LaunchesEveryCopy` | hipGraphAddNode | an extended batch memcpy node added via the generic entry point reports its batch and launches every copy |
+| `Contract_GraphGenericNode_HipGraphAddNode_AddMemcpyBatchNode_LaunchesEveryCopy` | hipGraphAddNode | a batch memcpy node added via the generic entry point reports its batch and launches every copy |
 | `Contract_GraphGenericNode_HipGraphAddNode_AddMemsetNode_LaunchesExpectedValue` | hipGraphAddNode | a memset node added via the generic entry point reports its type and launches the requested byte value |
 | `Contract_GraphGenericNode_HipGraphExecNodeSetParams_Default_UpdatesValueAfterInstantiate` | hipGraphExecNodeSetParams | updating an instantiated node's params takes effect on the next launch without re-instantiating |
+| `Contract_GraphGenericNode_HipGraphNodeGetParams_MemsetNode_RoundTripsParams` | hipGraphNodeGetParams | reports the type and parameters a generic-API node was created with |
 | `Contract_GraphGenericNode_HipGraphNodeSetParams_Default_UpdatesValueBeforeInstantiate` | hipGraphNodeSetParams | re-parameterizing a node before instantiation makes the launched graph reflect the updated value |
 
 ### `graph_host` (3 cases)
@@ -813,10 +818,12 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_MemAdviseV2_HipMemAdviseV2_SetReadMostly_IsAcceptedOrUnsupported` | hipMemAdvise_v2 | the location-based set-read-mostly hint on managed memory is accepted or reported unsupported |
 | `Contract_MemAdviseV2_HipMemPrefetchAsyncV2_PrefetchAsync_IsAcceptedOrUnsupported` | hipMemPrefetchAsync_v2 | a location-based prefetch either completes after stream sync or is reported unsupported |
 
-### `mem_batch_copy` (4 cases)
+### `mem_batch_copy` (6 cases)
 
 | Case | API | Asserts |
 |---|---|---|
+| `Contract_MemBatchCopy_HipExtMemcpyBatchAsync_MalformedWaitSignal_ReturnsInvalidValue` | hipExtMemcpyBatchAsync | a malformed wait or signal entry (NULL or misaligned address, unknown op, nonzero reserved field, nonzero fields with op None) returns hipErrorInvalidValue on any device |
+| `Contract_MemBatchCopy_HipExtMemcpyBatchAsync_NoneWaitSignal_RoundTripBytes` | hipExtMemcpyBatchAsync | zero-initialized wait and signal entries (op None) behave like null arrays: the copy runs and delivers the source bytes (or reports unsupported) |
 | `Contract_MemBatchCopy_HipExtMemcpyBatchAsync_TwoOps_RoundTripBytes` | hipExtMemcpyBatchAsync | a two-op batch with all extended parameters null (no asymmetric swap or wait/signal) and default attributes delivers each source to its destination after synchronize (or reports unsupported) |
 | `Contract_MemBatchCopy_HipMemcpyBatchAsync_NullDestination_IsRejected` | hipMemcpyBatchAsync | a batch with a null destination never returns hipSuccess (or reports unsupported) |
 | `Contract_MemBatchCopy_HipMemcpyBatchAsync_TwoOps_RoundTripBytes` | hipMemcpyBatchAsync | a two-op batch delivers each source to its matching destination after synchronize (or reports unsupported) |

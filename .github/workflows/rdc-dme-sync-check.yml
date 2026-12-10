@@ -1,89 +1,569 @@
+# RDC <-> Device Metrics Exporter (DME) metric sync.
+#
+# Weekly (and on dispatch) this compares the DME metrics with the RDC mapping
+# (projects/rdc/tools/dme_rdc_metric_mapping.json). On drift, an AI agent in a
+# sandbox maps, implements or explains each new metric; trusted gates check its
+# change, and a draft PR opens (or a tracking issue says why not). On pull
+# requests that touch the mapping, the RDC field list or this tooling, it fails
+# only on drift the PR introduces and runs the tooling's tests.
+# See projects/rdc/tools/README.md.
 name: RDC-DME Metric Sync Check
 
 on:
   schedule:
-    - cron: '23 9 * * 1'  # Weekly on Monday at 9:23 UTC
+    - cron: '23 9 * * 1'  # Mondays 09:23 UTC
   workflow_dispatch:
+    inputs:
+      metrics:
+        description: 'Comma-separated DME metric names to handle (at most 8; empty = the drift)'
+        type: string
+        default: ''
+      dry_run:
+        description: 'Run the agent and the gates, write nothing to the repository'
+        type: boolean
+        default: false
+      model:
+        description: 'Gateway model'
+        type: choice
+        options: [Claude-Opus-5-5, Claude-Opus-5, Claude-Sonnet-5-5]
+        default: Claude-Opus-5-5
+      force:
+        description: 'Run even if a skip rule applies (a closed PR or a recent tracking issue for this drift)'
+        type: boolean
+        default: false
+      base:
+        description: 'Target branch: develop, or run-ref (only from users/<name>/rdc-dme-sync-sandbox-<slug>)'
+        type: choice
+        options: [develop, run-ref]
+        default: develop
+      publish_run_id:
+        description: 'Publish the patch of this earlier dry or held run instead of running the agent'
+        type: string
+        default: ''
+      publish_patch_sha:
+        description: 'With publish_run_id: the 16 hex characters of the patch sha256 that run printed'
+        type: string
+        default: ''
   pull_request:
+    # The tooling, the files the agent may edit, and the files its gates and tests read or build.
     paths:
-      - 'projects/rdc/include/rdc/rdc.h'
-      - 'projects/rdc/tools/dme_rdc_metric_mapping.json'
-      - 'projects/rdc/tools/dme_rdc_metric_sync_check.py'
+      - 'projects/rdc/include/**'
+      - 'projects/rdc/common/**'
+      - 'projects/rdc/rdc_libs/rdc/src/RdcMetricFetcherImpl.cc'
+      - 'projects/rdc/rdc_libs/rdc/src/RdcPartitionImpl.cc'
+      - 'projects/rdc/rdc_libs/rdc/src/RdcSmiDiagnosticImpl.cc'
+      - 'projects/rdc/rdc_libs/rdc/src/RdcSmiLib.cc'
+      - 'projects/rdc/rdc_libs/rdc/src/RdcTelemetryModule.cc'
+      - 'projects/rdc/rdc_libs/rdc/src/SmiUtils.cc'
+      - 'projects/rdc/rdc_libs/bootstrap/**'
+      - 'projects/rdc/rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc'
+      - 'projects/rdc/python_binding/rdc_bootstrap.py'
+      - 'projects/rdc/tests/fake_amdsmi/**'
+      - 'projects/rdc/tests/unit/CMakeLists.txt'
+      - 'projects/rdc/tests/unit/test_field_values.cc'
+      - 'projects/rdc/tests/ci/fake_gpu_golden.py'
+      - 'projects/rdc/tests/ci/test_fake_gpu_not_available.py'
+      - 'projects/rdc/.clang-format'
+      - 'projects/rdc/.codespellrc'
+      - 'projects/rdc/.pre-commit-config.yaml'
+      - 'projects/rdc/pyproject.toml'
+      - 'projects/amdsmi/include/amd_smi/amdsmi.h'
+      - 'projects/rdc/tools/**'
+      - '.github/workflows/rdc-dme-sync-check.yml'
 
-permissions:
-  contents: read
+permissions: {}
+
+# One scheduled or dispatched run per target branch at a time, so a second run sees the first
+# one's PR instead of running the agent again. Pull requests get their own group.
+concurrency:
+  group: >-
+    rdc-dme-sync-${{ github.event_name == 'pull_request'
+    && format('pr-{0}', github.event.pull_request.number)
+    || (inputs.base == 'run-ref' && github.ref_name || 'develop') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  sync-check:
-    runs-on: ubuntu-latest
+  pr-check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
-      issues: write
+    # The tests take 15 to 30 minutes.
+    timeout-minutes: 45
     steps:
-      - name: Checkout rocm-systems
-        uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          persist-credentials: false
+          fetch-depth: 2
+          filter: blob:none
           sparse-checkout: |
-            projects/rdc/include/rdc/rdc.h
-            projects/rdc/tools/
-          sparse-checkout-cone-mode: false
+            projects/rdc
+            projects/amdsmi/include
+            .github/workflows
 
       - name: Checkout device-metrics-exporter
-        uses: actions/checkout@v4
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: ROCm/device-metrics-exporter
           path: dme-upstream
-          sparse-checkout: |
-            pkg/
-            internal/
-            cmd/
+          persist-credentials: false
+          sparse-checkout: pkg
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Run sync check
-        id: sync-check
+      - name: Install test tools
         run: |
-          python3 projects/rdc/tools/dme_rdc_metric_sync_check.py \
-            --rdc-header projects/rdc/include/rdc/rdc.h \
-            --mapping projects/rdc/tools/dme_rdc_metric_mapping.json \
-            --dme-path dme-upstream \
-            --output sync-report.json
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends python3-pytest python3-yaml libgtest-dev libcap-dev > /dev/null
+          python3 -m venv "$RUNNER_TEMP/fmt"
+          "$RUNNER_TEMP/fmt/bin/pip" install -q --require-hashes --no-deps --only-binary=:all: \
+            -r projects/rdc/tools/agent/requirements-format.txt
 
-      - name: Upload report
+      - name: Sync check (drift this PR introduces)
+        run: |
+          base="$RUNNER_TEMP/base"
+          mkdir -p "$base"
+          git archive HEAD^1 projects/rdc/include/rdc/rdc.h projects/rdc/tools/dme_rdc_metric_mapping.json \
+            | tar -x -C "$base"
+          python3 projects/rdc/tools/dme_rdc_sync_agent.py pr-check --base "$base" --head . \
+            --dme dme-upstream --sync-check projects/rdc/tools/dme_rdc_metric_sync_check.py
+
+      - name: Tests of the sync tooling
+        env:
+          FMT_BIN: ${{ runner.temp }}/fmt/bin
+        run: python3 -m pytest -q -rs -p no:cacheprovider projects/rdc/tools/tests
+
+  check:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      actions: read
+    timeout-minutes: 20
+    outputs:
+      run_agent: ${{ steps.plan.outputs.run_agent }}
+      publish: ${{ steps.plan.outputs.publish }}
+      pr_allowed: ${{ steps.plan.outputs.pr_allowed }}
+      held: ${{ steps.plan.outputs.held }}
+      tidy: ${{ steps.plan.outputs.tidy }}
+      dry_run: ${{ steps.plan.outputs.dry_run }}
+      base_ref: ${{ steps.plan.outputs.base_ref }}
+      base_sha: ${{ steps.plan.outputs.base_sha }}
+      dme_sha: ${{ steps.plan.outputs.dme_sha }}
+      model: ${{ steps.plan.outputs.model }}
+      metrics: ${{ steps.plan.outputs.metrics }}
+      publish_from: ${{ steps.plan.outputs.publish_from }}
+      publish_from_artifact_id: ${{ steps.plan.outputs.publish_from_artifact_id }}
+      plan_artifact_name: ${{ steps.plan.outputs.plan_artifact_name }}
+    env:
+      INPUT_METRICS: ${{ inputs.metrics }}
+      INPUT_DRY_RUN: ${{ inputs.dry_run }}
+      INPUT_MODEL: ${{ inputs.model }}
+      INPUT_FORCE: ${{ inputs.force }}
+      INPUT_BASE: ${{ inputs.base }}
+      INPUT_PUBLISH_RUN_ID: ${{ inputs.publish_run_id }}
+      INPUT_PUBLISH_PATCH_SHA: ${{ inputs.publish_patch_sha }}
+      DEFAULT_MODEL: ${{ vars.RDC_DME_SYNC_MODEL }}
+      AUTO_PUBLISH: ${{ vars.RDC_DME_SYNC_AUTO_PUBLISH }}
+    steps:
+      - name: Checkout the tools (this run's commit)
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          path: tools
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: projects/rdc/tools
+
+      - name: Resolve the inputs
+        id: resolve
+        run: python3 tools/projects/rdc/tools/dme_rdc_sync_agent.py resolve
+
+      # Two fixed targets, so no computed ref reaches checkout: develop, or,
+      # with base run-ref (which resolve allows only on a
+      # users/<name>/rdc-dme-sync-sandbox-<slug> branch), the commit this run
+      # started from. resolve picks which step runs.
+      - name: Checkout the target (develop)
+        if: steps.resolve.outputs.base_ref == 'develop'
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: develop
+          path: target
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            projects/rdc/include
+            projects/rdc/tools
+
+      - name: Checkout the target (this run's commit)
+        if: steps.resolve.outputs.base_ref != 'develop'
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          path: target
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            projects/rdc/include
+            projects/rdc/tools
+
+      - name: Checkout device-metrics-exporter
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: ROCm/device-metrics-exporter
+          path: dme-upstream
+          persist-credentials: false
+          sparse-checkout: pkg
+
+      - name: Sync check
+        run: |
+          mkdir -p "$RUNNER_TEMP/report" "$RUNNER_TEMP/plan"
+          rc=0
+          python3 tools/projects/rdc/tools/dme_rdc_metric_sync_check.py \
+            --rdc-header target/projects/rdc/include/rdc/rdc.h \
+            --mapping target/projects/rdc/tools/dme_rdc_metric_mapping.json \
+            --dme-path dme-upstream --output "$RUNNER_TEMP/report/sync-report.json" || rc=$?
+          echo "sync check exit code $rc (1 = drift)"
+          test -s "$RUNNER_TEMP/report/sync-report.json"
+
+      - name: Upload the report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dme-sync-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/report/sync-report.json
+          retention-days: 7
+
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/projects/rdc/tools/dme_rdc_sync_agent.py plan \
+            --report "$RUNNER_TEMP/report/sync-report.json" --dme dme-upstream --target target \
+            --tools tools --sync-check tools/projects/rdc/tools/dme_rdc_metric_sync_check.py \
+            --base-sha "$(git -C target rev-parse HEAD)" --dme-sha "$(git -C dme-upstream rev-parse HEAD)" \
+            --out "$RUNNER_TEMP/plan/plan.json"
+
+      - name: Upload the plan
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dme-sync-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/plan/plan.json
+          retention-days: 14
+
+  agent:
+    needs: check
+    if: needs.check.outputs.run_agent == 'true'
+    runs-on: ${{ vars.RDC_DME_SYNC_RUNNER || 'lstt-ci-runner' }}
+    container:
+      image: ${{ vars.RDC_DOCKER_IMAGE || 'rocm/dev-ubuntu-22.04:7.2@sha256:05af5f04a06b04676d4c7438997d0deadaeb7478961ad621376e199bf3aeb644' }}
+      # The agent and the gates share a self-hosted runner: cap the job's memory and processes.
+      options: --memory=32g --memory-swap=32g --pids-limit=8192
+    permissions: {}
+    timeout-minutes: 170
+    concurrency:
+      group: rdc-dme-sync-agent-${{ inputs.base == 'run-ref' && github.ref_name || 'develop' }}
+      cancel-in-progress: false
+    env:
+      WS_PREFIX: rdc-dme-sync
+    steps:
+      - name: Prepare the run directory
+        run: |
+          test -f /.dockerenv || { echo "::error::the agent job must run in a job container"; exit 1; }
+          # Self-hosted runners keep the workspace between jobs.
+          rm -rf "$GITHUB_WORKSPACE/$WS_PREFIX"-*
+          run_dir=$(mktemp -d /tmp/rdc-dme-sync.XXXXXX)
+          chmod 0711 "$run_dir"
+          echo "RUN=$run_dir" >> "$GITHUB_ENV"
+          echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Install the toolchain
+        run: |
+          need=""
+          for p in git g++ libgtest-dev libcap-dev python3-venv binutils; do
+            dpkg -s "$p" > /dev/null 2>&1 || need="$need $p"
+          done
+          if [ -n "$need" ]; then
+            # The lab's route to the Ubuntu mirrors drops for minutes at a time: retry.
+            apt-get -o Acquire::Retries=6 update -qq > /dev/null
+            # shellcheck disable=SC2086
+            DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=6 install -y -qq \
+              --no-install-recommends $need > /dev/null
+          fi
+
+      - name: Checkout the target
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ needs.check.outputs.base_sha }}
+          path: rdc-dme-sync-target
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            projects/rdc
+            projects/amdsmi/include
+            projects/amdsmi/src
+
+      - name: Checkout the tools (this run's commit)
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          path: rdc-dme-sync-tools
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: projects/rdc/tools
+
+      - name: Checkout device-metrics-exporter
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: ROCm/device-metrics-exporter
+          ref: ${{ needs.check.outputs.dme_sha }}
+          path: rdc-dme-sync-dme
+          persist-credentials: false
+          sparse-checkout: pkg
+
+      - name: Copy the trees into the run directory
+        run: |
+          for pair in target:base tools:tools dme:dme; do
+            src="$GITHUB_WORKSPACE/$WS_PREFIX-${pair%%:*}" dst="$RUN/${pair##*:}"
+            mkdir -m 0755 "$dst"
+            tar -C "$src" --exclude=./.git -cf - . | tar -C "$dst" --no-same-owner -xf -
+            rm -rf "$src"
+          done
+          find "$RUN/dme" -type l -delete
+          chmod -R go-w "$RUN/base" "$RUN/tools" "$RUN/dme"
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      - name: Install Claude Code and the formatters
+        run: |
+          agent_dir="$RUN/tools/projects/rdc/tools/agent"
+          umask 022
+          npm ci --prefix "$agent_dir" --ignore-scripts --no-fund --no-audit > "$RUN/npm.log" 2>&1 \
+            || { tail -20 "$RUN/npm.log"; exit 1; }
+          # Symlinks (node_modules/.bin) always show mode 777; check the files and directories.
+          bad=$(find "$agent_dir/node_modules" ! -type l \( ! -user root -o -perm /022 \) -print -quit)
+          if [ -n "$bad" ]; then echo "::error::writable by other users: ${bad#"$agent_dir/"}"; exit 1; fi
+          cli="$agent_dir/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
+          echo "claude $("$cli" --version)"
+          python3 -m venv "$RUN/fmt"
+          "$RUN/fmt/bin/pip" install -q --require-hashes --no-deps --only-binary=:all: \
+            -r "$agent_dir/requirements-format.txt"
+          chmod -R go-w "$RUN/fmt"
+
+      - name: Start the gateway proxy
+        env:
+          LSTT_GITHUB_AGENTS: ${{ secrets.LSTT_GITHUB_AGENTS }}
+          MODEL: ${{ needs.check.outputs.model }}
+          GATEWAY_URL: ${{ vars.RDC_DME_SYNC_GATEWAY_URL || 'https://llm-api.amd.com/anthropic' }}
+        run: |
+          install -d -m 0700 "$RUN/proxy"
+          python3 -I "$RUN/tools/projects/rdc/tools/dme_rdc_llm_proxy.py" start --upstream "$GATEWAY_URL" \
+            --model "$MODEL" --model Claude-Haiku-5-5 --state-dir "$RUN/proxy"
+
+      - name: Run the agent
+        id: run
+        env:
+          MODEL: ${{ needs.check.outputs.model }}
+          METRICS: ${{ needs.check.outputs.metrics }}
+          BASE_REF: ${{ needs.check.outputs.base_ref }}
+          BASE_SHA: ${{ needs.check.outputs.base_sha }}
+          DME_SHA: ${{ needs.check.outputs.dme_sha }}
+          DRY_RUN: ${{ needs.check.outputs.dry_run }}
+          HELD: ${{ needs.check.outputs.held }}
+        run: |
+          stop=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
+          echo "::stop-commands::$stop"
+          rc=0
+          python3 -I "$RUN/tools/projects/rdc/tools/dme_rdc_sync_agent.py" run --run "$RUN" \
+            --metrics "$METRICS" --model "$MODEL" --port "$(cat "$RUN/proxy/port")" \
+            --proxy-pid "$(cat "$RUN/proxy/pid")" --base-ref "$BASE_REF" --base-sha "$BASE_SHA" \
+            --dme-sha "$DME_SHA" --dry-run "$DRY_RUN" --held "$HELD" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --job-start "$JOB_START" \
+            2>&1 || rc=$?
+          echo "::$stop::"
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::The agent run failed (exit $rc); the job summary has the details."
+          fi
+          exit "$rc"
+
+      - name: Upload the result
+        if: always() && steps.run.outputs.artifact_name != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.run.outputs.artifact_name }}
+          path: ${{ steps.run.outputs.artifact_dir }}
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Stop the proxy and clean up
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: dme-rdc-sync-report
-          path: sync-report.json
+        run: |
+          if [ -n "${RUN:-}" ] && [ -d "$RUN" ]; then
+            if [ -f "$RUN/proxy/pid" ]; then
+              python3 -I "$RUN/tools/projects/rdc/tools/dme_rdc_llm_proxy.py" stop --state-dir "$RUN/proxy" || true
+            fi
+            pkill -9 -u 61420 || true
+            pkill -9 -u 61421 || true
+            rm -rf "$RUN"
+          fi
+          rm -rf "$GITHUB_WORKSPACE/$WS_PREFIX"-*
 
-      - name: Create issue on failure
-        if: failure() && github.event_name == 'schedule'
-        uses: actions/github-script@v7
+  publish:
+    needs: [check, agent]
+    if: >-
+      !cancelled() && needs.check.result == 'success' && needs.check.outputs.publish == 'true'
+      && needs.agent.result != 'cancelled'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: read
+    timeout-minutes: 20
+    concurrency:
+      group: rdc-dme-sync-publish-${{ inputs.base == 'run-ref' && github.ref_name || 'develop' }}
+      cancel-in-progress: false
+    env:
+      INPUT_METRICS: ${{ inputs.metrics }}
+      INPUT_DRY_RUN: ${{ inputs.dry_run }}
+      INPUT_MODEL: ${{ inputs.model }}
+      INPUT_FORCE: ${{ inputs.force }}
+      INPUT_BASE: ${{ inputs.base }}
+      INPUT_PUBLISH_RUN_ID: ${{ inputs.publish_run_id }}
+      INPUT_PUBLISH_PATCH_SHA: ${{ inputs.publish_patch_sha }}
+      DEFAULT_MODEL: ${{ vars.RDC_DME_SYNC_MODEL }}
+      AUTO_PUBLISH: ${{ vars.RDC_DME_SYNC_AUTO_PUBLISH }}
+    steps:
+      - name: Checkout the tools (this run's commit)
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          script: |
-            const fs = require('fs');
-            const report = JSON.parse(fs.readFileSync('sync-report.json', 'utf8'));
-            const unmapped = report.unmapped_dme_metrics || [];
-            const stale = report.stale_mappings || [];
-            let body = '## DME-RDC Metric Sync Gap Detected\n\n';
-            body += `RDC fields: ${report.rdc_field_count}\n`;
-            body += `Mapped: ${report.mapped}, Skipped: ${report.skipped}\n\n`;
-            if (unmapped.length > 0) {
-              body += '### New Unmapped DME Metrics\n\n';
-              unmapped.forEach(m => { body += `- \`${m}\`\n`; });
-            }
-            if (stale.length > 0) {
-              body += '\n### Stale Mappings\n\n';
-              stale.forEach(s => { body += `- \`${s.dme}\` -> \`${s.rdc}\`: ${s.issue}\n`; });
-            }
-            body += '\n---\nGenerated by RDC-DME Sync Check workflow.';
-            await github.rest.issues.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              title: '[RDC] DME metric sync gap detected',
-              body: body,
-              labels: ['rdc', 'metrics']
-            });
+          path: tools
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: projects/rdc/tools
+
+      - name: Checkout the target
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ needs.check.outputs.base_sha }}
+          path: target
+          # No write token in .git/config while the patch is applied and parsed: the push and the
+          # branch deletion below pass it themselves.
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            projects/rdc
+            projects/amdsmi/include
+
+      - name: Download the plan
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.check.outputs.plan_artifact_name }}
+          path: ${{ runner.temp }}/plan
+
+      - name: Prepare the PR or the tracking issue
+        id: prep
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_FROM: ${{ needs.check.outputs.publish_from }}
+          ARTIFACT_ID: ${{ needs.check.outputs.publish_from_artifact_id }}
+          PR_ALLOWED: ${{ needs.check.outputs.pr_allowed }}
+          AGENT_RESULT: ${{ needs.agent.result }}
+        run: |
+          python3 tools/projects/rdc/tools/dme_rdc_sync_agent.py publish --target target \
+            --work "$RUNNER_TEMP/publish" --plan "$RUNNER_TEMP/plan/plan.json" \
+            --publish-from "$PUBLISH_FROM" --artifact-id "$ARTIFACT_ID" --pr-allowed "$PR_ALLOWED"
+
+      - name: Push the branch
+        if: steps.prep.outputs.pr_ready == 'true'
+        id: push
+        env:
+          BRANCH: ${{ steps.prep.outputs.branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$BRANCH" =~ ^automation/rdc-dme-sync-[0-9]+-[0-9]+$ ]] || { echo "::error::unexpected branch name"; exit 1; }
+          # shellcheck disable=SC2016
+          git -C target -c credential.helper= \
+            -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' \
+            push origin "HEAD:refs/heads/$BRANCH"
+
+      - name: Mint the PR token
+        if: steps.prep.outputs.pr_ready == 'true'
+        id: app
+        uses: actions/create-github-app-token@a8d616148505b5069dccd32f177bb87d7f39123b # v2.1.1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: write
+
+      - name: Open the draft PR
+        if: steps.prep.outputs.pr_ready == 'true'
+        id: pr
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          BASE: ${{ steps.prep.outputs.base }}
+          BRANCH: ${{ steps.prep.outputs.branch }}
+        run: |
+          url=$(gh pr create --repo "$GITHUB_REPOSITORY" --draft --base "$BASE" --head "$BRANCH" \
+            --title "$(cat "$RUNNER_TEMP/publish/pr_title.txt")" --body-file "$RUNNER_TEMP/publish/pr_body.md")
+          number=${url##*/}
+          [[ "$number" =~ ^[0-9]+$ ]] || { echo "::error::could not read the PR number"; exit 1; }
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
+      - name: Check the opened PR
+        if: steps.pr.outputs.number != ''
+        id: check_pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ steps.pr.outputs.number }}
+          BASE: ${{ steps.prep.outputs.base }}
+          BRANCH: ${{ steps.prep.outputs.branch }}
+          HEAD_SHA: ${{ steps.prep.outputs.head_sha }}
+          REVIEWERS: ${{ vars.RDC_DME_SYNC_REVIEWERS }}
+        run: |
+          python3 tools/projects/rdc/tools/dme_rdc_sync_agent.py assert-pr --number "$NUMBER" --base "$BASE" \
+            --branch "$BRANCH" --head-sha "$HEAD_SHA" --files "$RUNNER_TEMP/publish/pr_files.json"
+
+      # Also when the check closed the PR it opened: nothing reviews that branch any more.
+      - name: Delete the branch if no PR stays open
+        if: >-
+          failure() && steps.push.outcome == 'success'
+          && (steps.pr.outputs.number == '' || steps.check_pr.outputs.closed == 'true')
+        env:
+          BRANCH: ${{ steps.prep.outputs.branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$BRANCH" =~ ^automation/rdc-dme-sync-[0-9]+-[0-9]+$ ]] || exit 1
+          # shellcheck disable=SC2016
+          git -C target -c credential.helper= \
+            -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' \
+            push origin --delete "refs/heads/$BRANCH"
+
+  tidy:
+    needs: check
+    if: needs.check.result == 'success' && needs.check.outputs.tidy == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    timeout-minutes: 10
+    steps:
+      - name: Checkout the tools (this run's commit)
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          path: tools
+          persist-credentials: false
+          sparse-checkout: projects/rdc/tools
+
+      - name: Close the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_BASE: ${{ inputs.base }}
+        run: python3 tools/projects/rdc/tools/dme_rdc_sync_agent.py tidy

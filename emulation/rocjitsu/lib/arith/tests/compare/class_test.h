@@ -88,7 +88,7 @@ void check_class_compare(Call call, bool gfx12 = false) {
   const auto cpu_levels = supported_cpu_levels();
   for (uint64_t cpu : cpu_levels) {
     for (uint64_t semantics : semantics_modes()) {
-      if (!gfx12 && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+      if (!gfx12 && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
         Mask output = ~Mask(0);
         EXPECT_EQ(call(cpu | semantics, ~Mask(0), 0, &output, input.v, input.v + 2),
                   RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);

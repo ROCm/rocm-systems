@@ -7,6 +7,7 @@
 
 #include "simdojo/components/cache.h"
 #include "simdojo/sim/pacing_controller.h"
+#include "simdojo/sim/port.h"
 #include "simdojo/sim/simulation.h"
 #include "util/spinlock.h"
 
@@ -48,14 +49,16 @@ public:
     timer_event_.set_handler([this](Tick ts, Message *) {
       ticks_processed.push_back(ts);
       ++count;
-      if (count < num_events_)
+      if (count < num_events_) {
         schedule_event(&timer_event_, ts + 1);
+      }
     });
   }
 
   void startup() override {
-    if (num_events_ > 0)
+    if (num_events_ > 0) {
       schedule_event(&timer_event_, 1);
+    }
   }
 
   std::vector<Tick> ticks_processed;
@@ -128,13 +131,15 @@ public:
       : Component(std::move(name)), late_tick_(late_tick) {
     post_.set_handler([this, callback_tick, release_after_async](Tick tick, Message *) {
       engine()->schedule_event_async(&async_, callback_tick);
-      if (!release_after_async)
+      if (!release_after_async) {
         release(tick);
+      }
     });
     async_.set_handler([this, release_after_async](Tick tick, Message *) {
       async_tick = tick;
-      if (release_after_async)
+      if (release_after_async) {
         schedule_event(&release_, tick + kReleaseDelayTicks);
+      }
     });
     release_.set_handler([this](Tick tick, Message *) { release(tick); });
     late_.set_handler([this](Tick, Message *) { late_ran = true; });
@@ -180,8 +185,9 @@ public:
       recv_ticks.push_back(ts);
       ++recv_count;
       if (recv_count >= target_count_) {
-        if (register_primary_)
+        if (register_primary_) {
           engine()->primary_release();
+        }
         return;
       }
       out_->send(make_test_msg(recv_count));
@@ -189,10 +195,12 @@ public:
   }
 
   void startup() override {
-    if (register_primary_)
+    if (register_primary_) {
       engine()->register_as_primary();
-    if (send_first_)
+    }
+    if (send_first_) {
       out_->send(make_test_msg(0));
+    }
   }
 
   Port *in_port() { return in_; }
@@ -222,16 +230,18 @@ public:
     timer_event_.set_handler([this](Tick ts, Message *) {
       out_->send(make_test_msg(sent_));
       ++sent_;
-      if (sent_ < total_)
+      if (sent_ < total_) {
         schedule_event(&timer_event_, ts + 10);
-      else if (register_primary_)
+      } else if (register_primary_) {
         engine()->primary_release();
+      }
     });
   }
 
   void startup() override {
-    if (register_primary_)
+    if (register_primary_) {
       engine()->register_as_primary();
+    }
     schedule_event(&timer_event_, start_tick_);
   }
 
@@ -287,8 +297,9 @@ public:
     inject_event_.set_handler(
         [this](Tick, Message *) { engine()->schedule_event_now(&async_event_); });
     batch_event_.set_handler([this](Tick, Message *) {
-      if (batch_events_processed_ == 0)
+      if (batch_events_processed_ == 0) {
         async_events_before_first_batch_event_ = async_events_processed_;
+      }
       ++batch_events_processed_;
     });
     async_event_.set_handler([this](Tick tick, Message *) {
@@ -297,15 +308,17 @@ public:
         batch_events_before_first_async_ = batch_events_processed_;
       }
       ++async_events_processed_;
-      if (async_events_processed_ < async_count_)
+      if (async_events_processed_ < async_count_) {
         engine()->schedule_event_now(&async_event_);
+      }
     });
   }
 
   void startup() override {
     schedule_event(&inject_event_, 1);
-    for (uint32_t batch_index = 0; batch_index < batch_size_; ++batch_index)
+    for (uint32_t batch_index = 0; batch_index < batch_size_; ++batch_index) {
       schedule_event(&batch_event_, 1);
+    }
   }
 
   Tick first_async_tick() const { return first_async_tick_; }
@@ -409,8 +422,9 @@ public:
   void startup() override { ++startups; }
   void shutdown() override {
     ++shutdowns;
-    if (shutdown_order_)
+    if (shutdown_order_) {
       shutdown_order_->push_back(name());
+    }
   }
 
   uint32_t initializes = 0;
@@ -427,8 +441,9 @@ public:
 
   util::Result initialize(util::DiagnosticEmitter emit_error = {}) override {
     ++initializes;
-    if (fail)
+    if (fail) {
       return emit_error.emit() << "component initialization rejected";
+    }
     return util::Result::success();
   }
 
@@ -452,11 +467,13 @@ void build_with_manual_partitions(SimulationEngine &engine, uint32_t num_partiti
 /// Helper: partition by component name suffix digit (e.g., "a0" → 0, "b1" → 1).
 PartitionID partition_by_name_suffix(Component *comp) {
   const auto &name = comp->name();
-  if (name.empty())
+  if (name.empty()) {
     return 0;
+  }
   char last = name.back();
-  if (last >= '0' && last <= '9')
+  if (last >= '0' && last <= '9') {
     return static_cast<PartitionID>(last - '0');
+  }
   return 0;
 }
 
@@ -470,11 +487,13 @@ ExitStatus run_with_watchdog(SimulationEngine &engine) {
   const bool started = engine.wait_until_started();
   const std::chrono::steady_clock::time_point deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  while (!finished.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+  while (!finished.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
     std::this_thread::yield();
+  }
   const bool finished_on_its_own = finished.load(std::memory_order_acquire);
-  if (!finished_on_its_own)
+  if (!finished_on_its_own) {
     engine.request_exit("termination regression timeout", 1);
+  }
   runner.join();
   EXPECT_TRUE(started);
   EXPECT_TRUE(finished_on_its_own);
@@ -522,6 +541,60 @@ TEST(TopologyAdmissionTest, InvalidLaterLinkDoesNotCreatePortsOrLinks) {
   EXPECT_FALSE(diagnostic.message().empty());
   EXPECT_TRUE(topology.links().empty());
   EXPECT_EQ(leaf->ports().size(), ports_before);
+}
+
+namespace {
+struct ProbePacket : Message {
+  static constexpr std::string_view protocol_name = "test.probe";
+};
+struct OtherProbePacket : Message {
+  static constexpr std::string_view protocol_name = "test.probe";
+};
+} // namespace
+
+TEST(PortTest, UntypedPortsMatchBuiltInProtocolsOnly) {
+  Component owner("owner");
+  Port untyped("untyped", 0, &owner);
+  Port dispatch("dispatch", 1, &owner, PortDirection::OUT, PortProtocol::DISPATCH);
+  Port memory("memory", 2, &owner, PortDirection::IN, PortProtocol::MEMORY);
+  TypedPort<ProbePacket, PortDirection::OUT> out("out", 3, &owner);
+  TypedPort<ProbePacket, PortDirection::IN> in("in", 4, &owner);
+
+  EXPECT_TRUE(compatible_ports(dispatch, untyped));
+  EXPECT_TRUE(compatible_ports(untyped, memory));
+  EXPECT_FALSE(compatible_ports(dispatch, memory));
+  EXPECT_FALSE(compatible_ports(untyped, in));
+  EXPECT_FALSE(compatible_ports(out, untyped));
+  EXPECT_TRUE(compatible_ports(out, in));
+  EXPECT_FALSE(compatible_ports(in, out));
+}
+
+TEST(TopologyAdmissionTest, SpecializedPortsRejectAnIncompatibleBatchBeforePublishing) {
+  Topology topology;
+  auto root = std::make_unique<CompositeComponent>("root");
+  auto *leaf = root->add_child(std::make_unique<CounterComponent>("leaf", 0));
+  topology.set_root(std::move(root));
+  auto *out =
+      leaf->add_port(std::make_unique<TypedPort<ProbePacket, PortDirection::OUT>>("out", 0, leaf));
+  auto *in =
+      leaf->add_port(std::make_unique<TypedPort<ProbePacket, PortDirection::IN>>("in", 1, leaf));
+  auto *other = leaf->add_port(
+      std::make_unique<TypedPort<OtherProbePacket, PortDirection::IN>>("other", 2, leaf));
+  const auto port_count = leaf->ports().size();
+  EXPECT_TRUE(topology
+                  .wire_links({{"leaf.new_out", "leaf.new_in"}, {"leaf.out", "leaf.other"}},
+                              ExecMode::FUNCTIONAL)
+                  .failed());
+  EXPECT_EQ(leaf->ports().size(), port_count);
+  EXPECT_TRUE(topology.links().empty());
+  EXPECT_FALSE(topology.add_queued_link(out, other, 1, 4));
+  auto [forward, reverse] = topology.add_bidirectional_link(out, in, out, other, 1, 1);
+  EXPECT_FALSE(forward);
+  EXPECT_FALSE(reverse);
+  ASSERT_TRUE(topology.add_link(out, in, 1));
+  EXPECT_TRUE(compatible_ports(*out, *in));
+  EXPECT_FALSE(topology.add_link(out, in, 1));
+  EXPECT_EQ(out->peer(), in);
 }
 
 TEST(TopologyAdmissionTest, EmptyAssignerPreservesPartitions) {
@@ -627,8 +700,9 @@ TEST(TopologyPartitionTest, ManualPartitionRunsExternalProducerOnAssignedPartiti
   EXPECT_EQ(exit.reason, ExitReason::COMPLETED);
   EXPECT_EQ(external.sent_, 3u);
   ASSERT_EQ(consumer->received.size(), 3u);
-  for (size_t i = 0; i < consumer->received.size(); ++i)
+  for (size_t i = 0; i < consumer->received.size(); ++i) {
     EXPECT_EQ(consumer->received[i].second, i);
+  }
 }
 
 TEST(TopologyPartitionTest, BalancedSinglePartitionIncludesExternalLinkOwner) {
@@ -673,8 +747,9 @@ TEST(TopologyPartitionTest, BalancedRepartitionRetainsExternalLinkOwnerOnce) {
     EXPECT_LT(external.partition_id(), 2u);
 
     size_t occurrences = 0;
-    for (const auto &partition : topology.partitions())
+    for (const auto &partition : topology.partitions()) {
       occurrences += std::ranges::count(partition.components, &external);
+    }
     EXPECT_EQ(occurrences, 1u);
   }
 }
@@ -852,17 +927,19 @@ TEST(PacingControllerTest, StateTransitions) {
   EXPECT_EQ(pc.state(), PacingController::State::INIT);
 
   // INIT → TRACKING after init_samples.
-  for (uint32_t i = 0; i < 4; ++i)
+  for (uint32_t i = 0; i < 4; ++i) {
     pc.throttle(pc.sim_tick_now());
+  }
   EXPECT_EQ(pc.state(), PacingController::State::TRACKING);
 
   // TRACKING → STABLE after stable_count low-offset calls.
   // Pass sim_time well ahead of target to guarantee a positive offset even
   // under sanitizer slowdown (TSan can add milliseconds between the caller's
   // sim_tick_now() and the internal re-read in throttle).
-  for (uint32_t i = 0; i < 8; ++i)
+  for (uint32_t i = 0; i < 8; ++i) {
     pc.throttle(pc.sim_tick_now() +
                 100'000'000'000ULL); // +100ms wall-equivalent ensures positive offset under TSan.
+  }
   EXPECT_EQ(pc.state(), PacingController::State::STABLE);
 }
 
@@ -930,8 +1007,9 @@ TEST(PacingControllerTest, SeqlockConcurrentReads) {
   };
 
   std::vector<std::thread> readers_vec;
-  for (int i = 0; i < 4; ++i)
+  for (int i = 0; i < 4; ++i) {
     readers_vec.emplace_back(reader);
+  }
 
   // Writer: pause/resume cycles.
   for (int i = 0; i < 100; ++i) {
@@ -941,8 +1019,9 @@ TEST(PacingControllerTest, SeqlockConcurrentReads) {
   }
 
   done.store(true, std::memory_order_relaxed);
-  for (auto &t : readers_vec)
+  for (auto &t : readers_vec) {
     t.join();
+  }
 
   EXPECT_GT(reads.load(), 0u);
 }
@@ -993,8 +1072,9 @@ TEST(SpinlockTest, ConcurrentIncrement) {
       }
     });
   }
-  for (auto &t : threads)
+  for (auto &t : threads) {
     t.join();
+  }
 
   EXPECT_EQ(counter, static_cast<uint64_t>(THREADS) * ITERS);
 }
@@ -1029,8 +1109,9 @@ TEST(SpinlockTest, CrossPartitionQueueHighContention) {
     drained_total.fetch_add(queue.drain_into(local_queue), std::memory_order_relaxed);
   });
 
-  for (auto &t : writers)
+  for (auto &t : writers) {
     t.join();
+  }
   writers_done.store(true, std::memory_order_relaxed);
   reader.join();
 
@@ -1378,12 +1459,15 @@ TEST(TerminationTest, FiniteMaxTicksStillAwaitsTheFirstPrimary) {
 
     const std::chrono::steady_clock::time_point deadline =
         std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (!finished.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+    while (!finished.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < deadline) {
       std::this_thread::yield();
+    }
     const bool stopped_on_request = finished.load(std::memory_order_acquire);
     Event rescue_event(component0, EventType::TIMER_CALLBACK, [](Tick, Message *) {});
-    if (!stopped_on_request)
+    if (!stopped_on_request) {
       engine.schedule_event_now(&rescue_event);
+    }
     runner.join();
 
     EXPECT_TRUE(started);
@@ -1478,8 +1562,9 @@ TEST(TerminationTest, RequestExitWakesAllPartitions) {
   // Infinite work makes request_exit() the only termination path.
   SimulationEngine engine({.num_threads = 4});
   auto root = std::make_unique<CompositeComponent>("root");
-  for (int i = 0; i < 4; ++i)
+  for (int i = 0; i < 4; ++i) {
     root->add_child(std::make_unique<InfiniteComponent>("inf" + std::to_string(i)));
+  }
   engine.topology().set_root(std::move(root));
   ASSERT_TRUE(engine.topology().partition_balanced(4, admission_diagnostic.emitter()).succeeded())
       << admission_diagnostic.message();
@@ -1548,8 +1633,9 @@ TEST(TerminationTest, IdleExitAndLastPrimaryReleaseWakeEveryWorkerMode) {
                                           << release_primary << " iteration=" << iteration);
         SimulationEngine engine({.num_threads = partitions, .await_primaries = true});
         auto root = std::make_unique<CompositeComponent>("root");
-        if (release_primary)
+        if (release_primary) {
           root->add_child(std::make_unique<AsyncPrimaryComponent>("primary"));
+        }
         engine.topology().set_root(std::move(root));
         if (partitions > 1) {
 
@@ -1569,18 +1655,21 @@ TEST(TerminationTest, IdleExitAndLastPrimaryReleaseWakeEveryWorkerMode) {
         });
         const bool started = engine.wait_until_started();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        if (release_primary)
+        if (release_primary) {
           engine.primary_release();
-        else
+        } else {
           engine.request_exit("idle exit", 7);
+        }
 
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (!finished.load(std::memory_order_acquire) &&
-               std::chrono::steady_clock::now() < deadline)
+               std::chrono::steady_clock::now() < deadline) {
           std::this_thread::yield();
+        }
         const bool finished_on_its_own = finished.load(std::memory_order_acquire);
-        if (!finished_on_its_own)
+        if (!finished_on_its_own) {
           engine.request_exit("idle termination timeout", 1);
+        }
         runner.join();
 
         EXPECT_TRUE(started);
@@ -1694,11 +1783,13 @@ TEST(TerminationTest, QuiescentEpochDoesNotStrandPeersAtTheBarrier) {
   // Bounded wait: a regression deadlocks the engine, and the test has to fail
   // rather than hang the suite. request_exit() unwinds the workers either way.
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-  while (!finished.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+  while (!finished.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
   const bool finished_on_its_own = finished.load(std::memory_order_acquire);
-  if (!finished_on_its_own)
+  if (!finished_on_its_own) {
     engine.request_exit("regression timeout");
+  }
   runner.join();
 
   EXPECT_TRUE(finished_on_its_own) << "engine did not terminate: the waiting partition never "
@@ -1761,19 +1852,22 @@ TEST(TerminationTest, QuiescentEngineDoesNotSpinTheHost) {
         << admission_diagnostic.message();
     ASSERT_TRUE(engine.create(admission_diagnostic.emitter()).succeeded())
         << admission_diagnostic.message();
-    for (uint32_t i = 0; i < partitions; ++i)
+    for (uint32_t i = 0; i < partitions; ++i) {
       ASSERT_EQ(std::ranges::count_if(
                     probes, [i](const IdleCpuProbe *probe) { return probe->partition_id() == i; }),
                 1);
+    }
 
     std::thread runner([&]() { engine.run(); });
     const bool started = engine.wait_until_started();
 
     const auto sample_cpu = [&](uint64_t &total) {
-      for (std::atomic<uint64_t> &sample : samples)
+      for (std::atomic<uint64_t> &sample : samples) {
         sample.store(0, std::memory_order_relaxed);
-      for (IdleCpuProbe *probe : probes)
+      }
+      for (IdleCpuProbe *probe : probes) {
         engine.schedule_event_now(probe->sample_event());
+      }
       const std::chrono::steady_clock::time_point deadline =
           std::chrono::steady_clock::now() + std::chrono::seconds(5);
       while (std::chrono::steady_clock::now() < deadline) {
@@ -1781,21 +1875,24 @@ TEST(TerminationTest, QuiescentEngineDoesNotSpinTheHost) {
         bool ready = true;
         for (const std::atomic<uint64_t> &sample : samples) {
           const uint64_t value = sample.load(std::memory_order_acquire);
-          if (value == UINT64_MAX)
+          if (value == UINT64_MAX) {
             return false;
+          }
           ready &= value != 0;
           total += value;
         }
-        if (ready)
+        if (ready) {
           return true;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
       }
       return false;
     };
     uint64_t cpu_before = 0, cpu_after = 0;
     const bool sampled_before = started && sample_cpu(cpu_before);
-    if (sampled_before)
+    if (sampled_before) {
       std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
     const bool sampled_after = sampled_before && sample_cpu(cpu_after);
 
     engine.request_exit("test stop");
@@ -1822,8 +1919,8 @@ TEST(TerminationTest, StepModeConsistency) {
   ASSERT_TRUE(engine.create(admission_diagnostic.emitter()).succeeded())
       << admission_diagnostic.message();
 
-  while (engine.step())
-    ;
+  while (engine.step()) {
+  }
 
   EXPECT_EQ(static_cast<CounterComponent *>(c)->count, 10u);
   EXPECT_EQ(engine.last_exit().reason, ExitReason::COMPLETED);
@@ -1914,8 +2011,9 @@ TEST(CrossPartitionTest, MessageDelivery) {
   EXPECT_EQ(cons->received.size(), 20u);
 
   // Verify messages arrive in order and at correct ticks.
-  for (size_t i = 1; i < cons->received.size(); ++i)
+  for (size_t i = 1; i < cons->received.size(); ++i) {
     EXPECT_GE(cons->received[i].first, cons->received[i - 1].first);
+  }
 }
 
 TEST(CrossPartitionTest, LinkLatencyAdded) {
@@ -1980,8 +2078,9 @@ TEST(AsyncCausalityTest, ScheduleEventNowProducesReasonableTimestamp) {
       << admission_diagnostic.message();
 
   // Run a few steps to advance time.
-  for (int i = 0; i < 3; ++i)
+  for (int i = 0; i < 3; ++i) {
     engine.step();
+  }
 
   // Inject async event — it should get timestamp >= current_time.
   Tick before = engine.global_time();
@@ -2016,8 +2115,9 @@ TEST(AsyncCausalityTest, StaleWakeDoesNotHideConcurrentPublication) {
                      // Self-posting leaves a stale wake flag after the no-op is
                      // drained, so idle entry can race the next publication.
                      engine.schedule_event_now(&noop);
-                     if (processed.fetch_add(1, std::memory_order_release) + 1 == kEvents)
+                     if (processed.fetch_add(1, std::memory_order_release) + 1 == kEvents) {
                        engine.primary_release();
+                     }
                    }};
   ExitStatus exit_status;
   std::thread runner([&]() { exit_status = engine.run(); });
@@ -2031,13 +2131,15 @@ TEST(AsyncCausalityTest, StaleWakeDoesNotHideConcurrentPublication) {
       engine.schedule_event_now(&test_event);
       ++sent;
       while (processed.load(std::memory_order_acquire) < sent &&
-             std::chrono::steady_clock::now() < deadline)
+             std::chrono::steady_clock::now() < deadline) {
         std::this_thread::yield();
+      }
     }
   }
   const bool completed = processed.load(std::memory_order_acquire) == kEvents;
-  if (!completed)
+  if (!completed) {
     engine.request_exit("async notification timeout", /*code=*/1);
+  }
   runner.join();
   EXPECT_TRUE(started);
   EXPECT_TRUE(completed) << "sent " << sent << ", processed " << processed.load();
@@ -2056,9 +2158,10 @@ TEST(AsyncCausalityTest, QuiescentPublicationsToEveryPartitionMakeProgress) {
     SimulationEngine engine({.num_threads = partitions});
     auto root = std::make_unique<CompositeComponent>("root");
     std::vector<Component *> targets;
-    for (uint32_t i = 0; i < partitions; ++i)
+    for (uint32_t i = 0; i < partitions; ++i) {
       targets.push_back(
           root->add_child(std::make_unique<AsyncPrimaryComponent>("target" + std::to_string(i))));
+    }
     engine.topology().set_root(std::move(root));
     ASSERT_TRUE(
         engine.topology()
@@ -2090,14 +2193,16 @@ TEST(AsyncCausalityTest, QuiescentPublicationsToEveryPartitionMakeProgress) {
         engine.schedule_event_now(events[sent % partitions].get());
         ++sent;
         while (processed.load(std::memory_order_acquire) < sent &&
-               std::chrono::steady_clock::now() < deadline)
+               std::chrono::steady_clock::now() < deadline) {
           std::this_thread::yield();
+        }
       }
     }
     const bool completed = processed.load(std::memory_order_acquire) == kEvents;
     if (completed) {
-      for (uint32_t i = 0; i < partitions; ++i)
+      for (uint32_t i = 0; i < partitions; ++i) {
         engine.primary_release();
+      }
     } else {
       engine.request_exit("multi-partition notification timeout", 1);
     }
@@ -2262,10 +2367,12 @@ TEST(StressTest, LongRunningThousandsOfEvents) {
   EXPECT_GT(pa->recv_count, 0u);
   EXPECT_GT(pb->recv_count, 0u);
   // Verify monotonic ordering for both.
-  for (size_t i = 1; i < pa->recv_ticks.size(); ++i)
+  for (size_t i = 1; i < pa->recv_ticks.size(); ++i) {
     EXPECT_GE(pa->recv_ticks[i], pa->recv_ticks[i - 1]);
-  for (size_t i = 1; i < pb->recv_ticks.size(); ++i)
+  }
+  for (size_t i = 1; i < pb->recv_ticks.size(); ++i) {
     EXPECT_GE(pb->recv_ticks[i], pb->recv_ticks[i - 1]);
+  }
 }
 
 TEST(StressTest, AsyncInjectionDuringActiveSimulation) {
@@ -2289,8 +2396,9 @@ TEST(StressTest, AsyncInjectionDuringActiveSimulation) {
                     }};
 
   // Inject async events before running, so they're available immediately.
-  for (int i = 0; i < 20; ++i)
+  for (int i = 0; i < 20; ++i) {
     engine.schedule_event_async(&async_event, static_cast<Tick>(i + 1));
+  }
 
   auto exit = engine.run();
 
@@ -2311,8 +2419,9 @@ using TestCache = Cache<6, 4, 2>;
 // Fill the whole line for @p addr/@p vmid with a repeating 32-bit pattern.
 void fill_line_word(TestCache &cache, uint64_t addr, uint32_t vmid, uint32_t word) {
   uint8_t line[TestCache::LINE_SIZE];
-  for (uint32_t i = 0; i < TestCache::LINE_SIZE; i += sizeof(word))
+  for (uint32_t i = 0; i < TestCache::LINE_SIZE; i += sizeof(word)) {
     std::memcpy(line + i, &word, sizeof(word));
+  }
   cache.allocate(addr, vmid);
   cache.fill_line(addr, line, vmid);
 }
@@ -2355,8 +2464,9 @@ template <uint32_t LineSizeBits> void check_valid_byte_range_updates() {
   }};
   for (const auto &initial : initial_masks) {
     std::array<bool, 128> initial_bytes{};
-    for (uint32_t byte = 0; byte < initial_bytes.size(); ++byte)
+    for (uint32_t byte = 0; byte < initial_bytes.size(); ++byte) {
       initial_bytes[byte] = (initial[byte / 64] >> (byte % 64)) & 1;
+    }
     for (uint32_t offset = 0; offset <= RangeCache::LINE_SIZE; ++offset) {
       for (uint32_t size = 0; size <= RangeCache::LINE_SIZE - offset; ++size) {
         CacheTag tag;
@@ -2421,8 +2531,9 @@ TEST(CacheStorageTest, InitialBytesAreZeroAndInvalidationRetainsData) {
       TestCache::Allocation allocation = cache.allocate_with_data(addr, /*vmid=*/0, &evicted);
       EXPECT_FALSE(evicted.valid);
       ASSERT_NE(allocation.data, nullptr);
-      for (uint32_t i = 0; i < TestCache::LINE_SIZE; ++i)
+      for (uint32_t i = 0; i < TestCache::LINE_SIZE; ++i) {
         EXPECT_EQ(allocation.data[i], 0);
+      }
       std::ranges::fill_n(allocation.data, TestCache::LINE_SIZE, 0xA5);
     }
   }
@@ -2430,9 +2541,81 @@ TEST(CacheStorageTest, InitialBytesAreZeroAndInvalidationRetainsData) {
   TestCache invalid_copy(cache);
   for (auto *retained : {&cache, &invalid_copy}) {
     TestCache::Allocation allocation = retained->allocate_with_data(0);
-    for (uint32_t i = 0; i < TestCache::LINE_SIZE; ++i)
+    for (uint32_t i = 0; i < TestCache::LINE_SIZE; ++i) {
       EXPECT_EQ(allocation.data[i], 0xA5);
+    }
   }
+}
+
+TEST(CacheStorageTest, IndexedSetLocksSurviveReplacementAndInvalidation) {
+  using Indexed = Cache<7, 2, 16, IndexedLRU16<2, std::atomic_flag>>;
+  Indexed cache;
+  auto &first = cache.set_mutex(0);
+  EXPECT_FALSE(first.test_and_set());
+  for (uint32_t tag = 0; tag < 17; ++tag) {
+    cache.allocate_with_data(tag * 2 * Indexed::LINE_SIZE);
+  }
+  EXPECT_EQ(cache.peek(0), nullptr);
+  cache.invalidate_all();
+  cache.allocate_with_data(0);
+  ASSERT_EQ(&first, &cache.set_mutex(0));
+  EXPECT_TRUE(first.test());
+  EXPECT_FALSE(cache.set_mutex(1).test());
+}
+
+TEST(CacheStorageTest, IndexedLruMatchesIndependentRecencyOrder) {
+  IndexedLRU16<1> policy;
+  std::array<uint32_t, 16> order = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+  // Sweep positions forward and backward, including repeated MRU accesses.
+  for (uint32_t i = 0; i < 128; ++i) {
+    const uint32_t pos = i % 32 < 16 ? i % 16 : 15 - i % 16;
+    policy.access(0, order[pos]);
+    std::rotate(order.begin() + pos, order.begin() + pos + 1, order.end());
+    auto copy = policy;
+    for (uint32_t expected : order) {
+      ASSERT_EQ(copy.victim(0), expected);
+      copy.access(0, expected);
+    }
+  }
+}
+
+TEST(CacheStorageTest, IndexedAllocationReusesHolesBeforeEvictingTheLruWay) {
+  using IndexedCache = Cache<7, 8, 16, IndexedLRU16<8>>;
+  IndexedCache cache;
+  // Fill the last set with distinct owners. Keep a dirty LRU line in way zero.
+  constexpr auto addr = [](unsigned i) { return (i * 8 + 7) * IndexedCache::LINE_SIZE; };
+  std::array<CacheTag *, 16> ways{};
+  for (unsigned i = 0; i < ways.size(); ++i) {
+    ways[i] = cache.allocate(addr(i), i);
+  }
+  ways[0]->dirty = true;
+  ASSERT_EQ(cache.full_set_victim(addr(16)), ways[0]);
+  ASSERT_EQ(cache.allocate_clean_victim_with_data(addr(16)).tag, nullptr);
+
+  // Exercise the different invalidation paths, leaving nonconsecutive holes.
+  cache.invalidate_tag(*ways[3]);
+  cache.invalidate_all(/*vmid=*/11);
+  cache.invalidate_all_vmids(addr(13));
+  cache.invalidate(addr(1), /*vmid=*/1);
+  cache.invalidate_clean_if([](const CacheTag &tag) { return tag.vmid == 7; });
+  cache.for_each_valid_line([&](CacheTag &tag, uint64_t, uint8_t *) {
+    if (tag.vmid == 15) {
+      cache.invalidate_tag(tag);
+    }
+  });
+
+  for (unsigned i : {1u, 3u, 7u, 11u, 13u, 15u}) {
+    ASSERT_EQ(cache.peek(addr(i), i), nullptr);
+    ASSERT_EQ(cache.full_set_victim(addr(i)), nullptr);
+    const auto line = cache.allocate_clean_victim_with_data(addr(i + 16));
+    ASSERT_EQ(line.tag, ways[i]);
+    EXPECT_EQ(cache.peek(addr(i + 16)), ways[i]);
+  }
+  EXPECT_EQ(cache.full_set_victim(addr(16)), ways[0]);
+  EXPECT_EQ(cache.allocate_clean_victim_with_data(addr(16)).tag, nullptr);
+  cache.invalidate_all();
+  EXPECT_EQ(cache.full_set_victim(addr(16)), nullptr);
+  EXPECT_EQ(cache.allocate(addr(16)), ways[0]);
 }
 
 TEST(CacheStorageTest, CopyIsIndependentAndMoveRetainsContents) {
@@ -2458,6 +2641,26 @@ TEST(CacheStorageTest, CopyIsIndependentAndMoveRetainsContents) {
   // Assignment must also restore a moved-from cache to usable storage.
   assigned = original;
   EXPECT_EQ(read_line_word(assigned, 0x4000, 7), 0x12345678u);
+}
+
+TEST(CacheStorageTest, EagerCopiesPreserveEveryLineAcrossSetsAndWays) {
+  using Wide = Cache<7, 4, 16>;
+  constexpr auto kLines = Wide::TOTAL_SIZE / Wide::LINE_SIZE;
+  Wide original;
+  for (unsigned i = 0; i < kLines; ++i) {
+    const auto line = original.allocate_with_data(i * Wide::LINE_SIZE);
+    std::fill_n(line.data, Wide::LINE_SIZE, static_cast<uint8_t>(i + 1));
+  }
+  Wide copy(original), assigned;
+  assigned = original;
+  for (const Wide *cache : {&copy, &assigned}) {
+    for (unsigned i = 0; i < kLines; ++i) {
+      std::array<uint8_t, Wide::LINE_SIZE> expected, actual{};
+      expected.fill(static_cast<uint8_t>(i + 1));
+      cache->read_line(i * Wide::LINE_SIZE, actual.data(), 0, actual.size());
+      EXPECT_EQ(actual, expected);
+    }
+  }
 }
 
 TEST(CacheStorageTest, PartialLineTracksValidBytes) {
@@ -2511,11 +2714,18 @@ TEST(CacheMaintenanceTest, FullInvalidationClearsRetainedMetadataAfterRefill) {
     tag->coherence_epoch = 17;
 
     cache.invalidate_all();
+    // Full invalidation is lazy: the retained storage keeps its old fields,
+    // but no accessor reaches it and the next fill starts from clean metadata.
     EXPECT_FALSE(cache.lookup(addr, nullptr, round + 1));
-    EXPECT_FALSE(tag->valid);
-    EXPECT_FALSE(tag->dirty);
-    EXPECT_EQ(tag->coherence, CoherenceState::INVALID);
-    EXPECT_EQ(tag->coherence_epoch, 0u);
+    EXPECT_EQ(cache.peek(addr, round + 1), nullptr);
+    uint32_t dirty_lines = 0;
+    cache.for_each_dirty([&](CacheTag &, uint64_t, uint8_t *) { ++dirty_lines; });
+    EXPECT_EQ(dirty_lines, 0u);
+    auto *refilled = cache.allocate(addr, round + 1);
+    EXPECT_EQ(refilled, tag);
+    EXPECT_FALSE(refilled->dirty);
+    EXPECT_EQ(refilled->coherence, CoherenceState::INVALID);
+    EXPECT_EQ(refilled->coherence_epoch, 0u);
     cache.invalidate_all();
   }
 }
@@ -2523,7 +2733,6 @@ TEST(CacheMaintenanceTest, FullInvalidationClearsRetainedMetadataAfterRefill) {
 TEST(CacheMaintenanceTest, FullInvalidationVisitsSparseAndBoundarySets) {
   Cache<6, 32, 2> cache;
   constexpr std::array<uint32_t, 5> sets{0, 7, 8, 24, 31};
-  std::array<CacheTag *, sets.size()> retained{};
   for (uint32_t round = 0; round != 3; ++round) {
     for (size_t index = 0; index != sets.size(); ++index) {
       const uint64_t address = uint64_t{sets[index]} * 64;
@@ -2531,20 +2740,57 @@ TEST(CacheMaintenanceTest, FullInvalidationVisitsSparseAndBoundarySets) {
       tag->dirty = true;
       tag->coherence_epoch = 17;
       tag->coherence = CoherenceState::MODIFIED;
-      retained[index] = tag;
-      if (index % 2 == 0)
+      if (index % 2 == 0) {
         cache.invalidate(address, round);
+      }
     }
     cache.invalidate_all();
+    uint32_t dirty_lines = 0, valid_lines = 0;
+    cache.for_each_dirty([&](CacheTag &, uint64_t, uint8_t *) { ++dirty_lines; });
+    cache.for_each_valid_line([&](CacheTag &, uint64_t, uint8_t *) { ++valid_lines; });
+    EXPECT_EQ(dirty_lines, 0u);
+    EXPECT_EQ(valid_lines, 0u);
     for (size_t index = 0; index != sets.size(); ++index) {
-      EXPECT_FALSE(cache.lookup(uint64_t{sets[index]} * 64, nullptr, round));
-      EXPECT_FALSE(retained[index]->valid);
-      EXPECT_FALSE(retained[index]->dirty);
-      EXPECT_EQ(retained[index]->coherence_epoch, 0u);
-      EXPECT_EQ(retained[index]->coherence, CoherenceState::INVALID);
+      const uint64_t address = uint64_t{sets[index]} * 64;
+      EXPECT_FALSE(cache.lookup(address, nullptr, round));
+      EXPECT_EQ(cache.peek(address, round), nullptr);
+      EXPECT_EQ(cache.full_set_victim(address), nullptr);
+      auto *refilled = cache.allocate(address, round);
+      EXPECT_FALSE(refilled->dirty);
+      EXPECT_EQ(refilled->coherence_epoch, 0u);
+      EXPECT_EQ(refilled->coherence, CoherenceState::INVALID);
     }
     cache.invalidate_all();
   }
+}
+
+TEST(CacheMaintenanceTest, RefillingHolesLeavesHigherWaysVisible) {
+  Cache<7, 1, 16> cache;
+  for (uint32_t i = 0; i < 16; ++i) {
+    cache.allocate(i * 128, 5);
+  }
+  constexpr uint64_t last = 15 * 128;
+  cache.for_each_valid_line([&](CacheTag &tag, uint64_t addr, uint8_t *) {
+    if (addr != last) {
+      cache.invalidate_tag(tag);
+    }
+  });
+  const auto *first_tag = cache.allocate(0, 6);
+  const auto *last_tag = cache.peek(last, 5);
+  ASSERT_NE(last_tag, nullptr);
+  EXPECT_EQ(cache.lookup_with_data(last, 5).tag, last_tag);
+  std::vector<uint64_t> visited;
+  cache.for_each_valid_line([&](CacheTag &tag, uint64_t addr, uint8_t *) {
+    visited.push_back(addr);
+    if (addr == last) {
+      cache.invalidate_tag(tag);
+    }
+  });
+  EXPECT_EQ(visited, (std::vector<uint64_t>{0, last}));
+  EXPECT_EQ(cache.peek(0, 6), first_tag);
+  EXPECT_EQ(cache.peek(last, 5), nullptr);
+  const auto *refill = cache.allocate(last, 5);
+  EXPECT_EQ(cache.lookup_with_data(last, 5).tag, refill);
 }
 
 TEST(CacheMaintenanceTest, DirtyWalkPreservesOrderAcrossReplacementAndInvalidation) {
@@ -2708,18 +2954,135 @@ TEST(CacheVmidTest, InvalidateAllVmidsRemovesEveryAliasedLine) {
   EXPECT_FALSE(cache.lookup(kAddr, nullptr, /*vmid=*/2));
 }
 
+TEST(CacheVmidTest, InvalidateAllLazilyReusesStaleWaysWithoutEviction) {
+  TestCache cache;
+  constexpr uint64_t kSetStride = static_cast<uint64_t>(TestCache::LINE_SIZE) * 4;
+  constexpr uint64_t kAddrA = 0x1000;
+  constexpr uint64_t kAddrB = kAddrA + kSetStride;
+  constexpr uint64_t kAddrC = kAddrB + kSetStride;
+
+  cache.allocate(kAddrA, /*vmid=*/1)->dirty = true;
+  cache.allocate(kAddrB, /*vmid=*/2);
+  cache.invalidate_all();
+
+  EXPECT_FALSE(cache.lookup(kAddrA, nullptr, /*vmid=*/1));
+  EXPECT_FALSE(cache.lookup(kAddrB, nullptr, /*vmid=*/2));
+  EXPECT_EQ(cache.peek(kAddrA, /*vmid=*/1), nullptr);
+  EXPECT_EQ(cache.full_set_victim(kAddrC), nullptr);
+
+  // Both ways of the set hold stale lines; the next fill must take one as an
+  // invalid way instead of reporting a (dirty) victim.
+  CacheTag evicted{.valid = 1, .dirty = true};
+  cache.allocate(kAddrC, /*vmid=*/3, &evicted);
+  EXPECT_FALSE(evicted.valid);
+  EXPECT_FALSE(evicted.dirty);
+  EXPECT_TRUE(cache.lookup(kAddrC, nullptr, /*vmid=*/3));
+}
+
+TEST(CacheVmidTest, InvalidateAllHidesStaleLinesFromTraversals) {
+  TestCache cache;
+  constexpr uint64_t kAddr = 0x2000;
+
+  cache.allocate(kAddr, /*vmid=*/1)->dirty = true;
+  cache.invalidate_all();
+  cache.allocate(kAddr + TestCache::LINE_SIZE, /*vmid=*/1);
+
+  uint32_t dirty = 0, valid = 0;
+  cache.for_each_dirty([&](CacheTag &, uint64_t, uint8_t *) { ++dirty; });
+  cache.for_each_valid_line([&](CacheTag &, uint64_t, uint8_t *) { ++valid; });
+  EXPECT_EQ(dirty, 0u);
+  EXPECT_EQ(valid, 1u);
+  EXPECT_FALSE(cache.lookup(kAddr, nullptr, /*vmid=*/1));
+}
+
+TEST(CacheVmidTest, InvalidateAllClearsTokensBeforeGenerationWrap) {
+  TestCache cache;
+  constexpr uint64_t kAddr = 0x14000;
+
+  cache.allocate(kAddr, /*vmid=*/1);
+  for (uint32_t i = 0; i < UINT16_MAX; ++i)
+    cache.invalidate_all();
+  EXPECT_FALSE(cache.lookup(kAddr, nullptr, /*vmid=*/1));
+
+  // One more invalidation lands back on the generation the line was filled in.
+  cache.invalidate_all();
+  EXPECT_FALSE(cache.lookup(kAddr, nullptr, /*vmid=*/1));
+  cache.allocate(kAddr, /*vmid=*/1);
+  EXPECT_TRUE(cache.lookup(kAddr, nullptr, /*vmid=*/1));
+}
+
+TEST(CacheVmidTest, LazyInvalidateAllWrapsBeforeMaterialization) {
+  using LazyCache = Cache<6, 4, 2, LRUPolicy<4, 2>, /*LazyStorage=*/true>;
+  LazyCache cache;
+  constexpr uint64_t kAddr = 0x3000;
+  for (uint32_t i = 0; i <= UINT16_MAX; ++i)
+    cache.invalidate_all();
+  EXPECT_FALSE(cache.lookup(kAddr, nullptr, /*vmid=*/1));
+  cache.allocate(kAddr, /*vmid=*/1);
+  EXPECT_TRUE(cache.lookup(kAddr, nullptr, /*vmid=*/1));
+  cache.invalidate_all();
+  EXPECT_FALSE(cache.lookup(kAddr, nullptr, /*vmid=*/1));
+}
+
+TEST(CacheVmidTest, VmidInvalidateAllKeepsOtherVmidsAcrossLazyInvalidation) {
+  TestCache cache;
+  constexpr uint64_t kAddr = 0x4000;
+
+  cache.allocate(kAddr, /*vmid=*/1);
+  cache.invalidate_all();
+  cache.allocate(kAddr, /*vmid=*/1);
+  cache.allocate(kAddr, /*vmid=*/2);
+  cache.invalidate_all(/*vmid=*/1);
+
+  EXPECT_FALSE(cache.lookup(kAddr, nullptr, /*vmid=*/1));
+  EXPECT_TRUE(cache.lookup(kAddr, nullptr, /*vmid=*/2));
+}
+
+TEST(CacheVmidTest, EvictedDataIsCopiedOnlyForDirtyVictims) {
+  TestCache cache;
+  constexpr uint64_t kSetStride = static_cast<uint64_t>(TestCache::LINE_SIZE) * 4;
+  constexpr uint64_t kAddrA = 0x5000;
+  constexpr uint64_t kAddrB = kAddrA + kSetStride;
+  constexpr uint64_t kAddrC = kAddrB + kSetStride;
+  constexpr uint64_t kAddrD = kAddrC + kSetStride;
+
+  fill_line_word(cache, kAddrA, /*vmid=*/1, 0x11111111u);
+  fill_line_word(cache, kAddrB, /*vmid=*/1, 0x22222222u);
+
+  std::array<uint8_t, TestCache::LINE_SIZE> evicted_data;
+  evicted_data.fill(0xA5);
+  CacheTag evicted;
+  cache.allocate(kAddrC, /*vmid=*/1, &evicted, evicted_data.data());
+  ASSERT_TRUE(evicted.valid);
+  EXPECT_FALSE(evicted.dirty);
+  EXPECT_TRUE(std::ranges::all_of(evicted_data, [](uint8_t b) { return b == 0xA5; }));
+
+  CacheTag *tag = nullptr;
+  ASSERT_TRUE(cache.lookup(kAddrC, &tag, /*vmid=*/1));
+  tag->dirty = true;
+  // The remaining older line is the clean one; touch it so kAddrC is the victim.
+  const uint64_t survivor = cache.lookup(kAddrA, nullptr, 1) ? kAddrA : kAddrB;
+  ASSERT_TRUE(cache.lookup(survivor, nullptr, /*vmid=*/1));
+  cache.allocate(kAddrD, /*vmid=*/1, &evicted, evicted_data.data());
+  ASSERT_TRUE(evicted.valid);
+  EXPECT_TRUE(evicted.dirty);
+  EXPECT_FALSE(std::ranges::all_of(evicted_data, [](uint8_t b) { return b == 0xA5; }));
+}
+
 TEST(CacheVmidTest, LineDataForReadReturnsMatchingVmidData) {
   TestCache cache;
   constexpr uint64_t kAddr = 0x10000;
 
   auto allocation = cache.allocate_with_data(kAddr, /*vmid=*/4);
   ASSERT_NE(allocation.data, nullptr);
-  for (uint32_t i = 0; i < TestCache::LINE_SIZE; ++i)
+  for (uint32_t i = 0; i < TestCache::LINE_SIZE; ++i) {
     allocation.data[i] = static_cast<uint8_t>(i ^ 0x5A);
+  }
 
   const uint8_t *line = cache.line_data_for_read(kAddr, /*vmid=*/4);
   ASSERT_NE(line, nullptr);
-  for (uint32_t i = 0; i < TestCache::LINE_SIZE; ++i)
+  for (uint32_t i = 0; i < TestCache::LINE_SIZE; ++i) {
     EXPECT_EQ(line[i], static_cast<uint8_t>(i ^ 0x5A));
+  }
   EXPECT_EQ(cache.line_data_for_read(kAddr, /*vmid=*/5), nullptr);
 }

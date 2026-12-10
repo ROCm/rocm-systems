@@ -10,8 +10,10 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -118,11 +120,11 @@ TEST(InstructionBuilder, ScalarFrontendsRejectUnsupportedArchitecturesWithoutThr
       };
       const util::DiagnosticEmitter error(record);
       util::FailureOr<uint32_t> encoded = util::Result::failure();
-      ASSERT_NO_THROW(encoded = entry.encode(arch, &error));
+      encoded = entry.encode(arch, &error);
       EXPECT_TRUE(encoded.failed());
       EXPECT_EQ(messages, 1u);
       EXPECT_NE(message.find(entry.name), std::string::npos) << message;
-      ASSERT_NO_THROW(encoded = entry.encode(arch, nullptr));
+      encoded = entry.encode(arch, nullptr);
       EXPECT_TRUE(encoded.failed());
       EXPECT_EQ(messages, 1u);
     }
@@ -153,7 +155,7 @@ TEST(InstructionBuilder, ScalarOperandLookupsRejectUnsupportedArchitecturesWitho
       };
       const util::DiagnosticEmitter error(record);
       util::FailureOr<uint16_t> operand = util::Result::failure();
-      ASSERT_NO_THROW(operand = entry.lookup(arch, &error));
+      operand = entry.lookup(arch, &error);
       EXPECT_TRUE(operand.failed());
       EXPECT_EQ(messages, 1u);
       EXPECT_NE(message.find(entry.name), std::string::npos) << message;
@@ -247,11 +249,12 @@ TEST(InstructionBuilder, PcDeltaBuilderStopsAfterItsFirstDiagnostic) {
       const util::DiagnosticEmitter error(record);
       EXPECT_FALSE(append_pc_delta_builder(words, arch, 128, delta, false, &error));
       EXPECT_EQ(messages, 1u);
-      if (arch == rocjitsu::IsaFamily::Cdna3)
+      if (arch == rocjitsu::IsaFamily::Cdna3) {
         EXPECT_EQ(message, "SOP2 encoding field out of range");
-      else
+      } else {
         EXPECT_EQ(message,
                   "Unimplemented instruction: scalar PC delta builder for target architecture");
+      }
       EXPECT_TRUE(words.empty());
     }
   }
@@ -378,19 +381,67 @@ TEST(InstructionBuilder, UnsupportedPaddingAndIslandPoolLeaveOutputsUnchanged) {
     std::string message;
     auto record = [&](std::string_view text) { message = text; };
     const util::DiagnosticEmitter error(record);
-    ASSERT_NO_THROW(EXPECT_TRUE(append_nop_padding(text, 8, arch, &error).failed()));
+    EXPECT_TRUE(append_nop_padding(text, 8, arch, &error).failed());
     EXPECT_EQ(message, "Unimplemented instruction: s_nop for target architecture");
     message.clear();
     EXPECT_EQ(text, original);
     KernelTextLayout layout;
     layout.branch_island_slots = {42};
-    ASSERT_NO_THROW(
-        EXPECT_TRUE(append_direct_branch_island_pool(text, layout, arch, &error).failed()));
+    EXPECT_TRUE(append_direct_branch_island_pool(text, layout, arch, &error).failed());
     EXPECT_EQ(text, original);
     EXPECT_EQ(layout.branch_island_slots, std::vector<uint64_t>{42});
     EXPECT_EQ(message, "Unimplemented instruction: s_nop for target architecture");
-    ASSERT_NO_THROW(EXPECT_FALSE(append_skipped_kernel_stub(text, {}, arch).ok));
+    EXPECT_FALSE(append_skipped_kernel_stub(text, {}, arch).ok);
     EXPECT_EQ(text, original);
+    message.clear();
+    EXPECT_TRUE(append_code_end_padding(text, arch, &error).failed());
+    EXPECT_EQ(text, original);
+    EXPECT_EQ(message, "Unimplemented code-end padding for target architecture");
+  }
+}
+
+// The padding LLVM ends .text with (AMDGPUTargetStreamer::EmitCodeEnd), as the
+// toolchain emits it after a kernel's last instruction: the pad word up to a
+// line, then a fill. 0x128 bytes of gfx1201 code end at 0x300 in a compiled
+// object.
+TEST(InstructionBuilder, CodeEndPaddingMatchesTheCompiler) {
+  constexpr uint32_t kSCodeEnd = 0xbf9f0000u;
+  constexpr uint32_t kSNop0 = 0xbf800000u;
+  struct Case {
+    rocjitsu::IsaFamily arch;
+    size_t code_bytes;
+    uint32_t pad_word;
+    size_t padded_bytes;
+  };
+  const Case cases[] = {
+      // GFX11 and later: 128-byte lines, then 3 lines.
+      {rocjitsu::IsaFamily::Rdna4, 0x128, kSCodeEnd, 0x300},
+      {rocjitsu::IsaFamily::Rdna4, 0x100, kSCodeEnd, 0x280},
+      {rocjitsu::IsaFamily::Rdna3, 0x128, kSCodeEnd, 0x300},
+      {rocjitsu::IsaFamily::Rdna3_5, 0x128, kSCodeEnd, 0x300},
+      {rocjitsu::IsaFamily::Cdna5, 0x128, kSCodeEnd, 0x300},
+      // GFX10: 64-byte lines, then 3 lines.
+      {rocjitsu::IsaFamily::Rdna1, 0x128, kSCodeEnd, 0x200},
+      {rocjitsu::IsaFamily::Rdna2, 0x128, kSCodeEnd, 0x200},
+      // gfx90a, gfx94x, gfx950: 64-byte lines, then 16 lines.
+      {rocjitsu::IsaFamily::Cdna2, 0x128, kSNop0, 0x540},
+      {rocjitsu::IsaFamily::Cdna3, 0x128, kSNop0, 0x540},
+      {rocjitsu::IsaFamily::Cdna4, 0x128, kSNop0, 0x540},
+      // gfx908: none.
+      {rocjitsu::IsaFamily::Cdna1, 0x128, 0, 0x128},
+  };
+  for (const Case &c : cases) {
+    SCOPED_TRACE(testing::Message() << "arch " << c.arch << ", code bytes " << c.code_bytes);
+    const std::vector<uint8_t> code(c.code_bytes, 0x11);
+    std::vector<uint8_t> text = code;
+    ASSERT_TRUE(append_code_end_padding(text, c.arch).succeeded());
+    ASSERT_EQ(text.size(), c.padded_bytes);
+    EXPECT_TRUE(std::equal(code.begin(), code.end(), text.begin()));
+    for (size_t offset = c.code_bytes; offset < text.size(); offset += sizeof(uint32_t)) {
+      uint32_t word = 0;
+      std::memcpy(&word, text.data() + offset, sizeof(word));
+      ASSERT_EQ(word, c.pad_word) << "at " << offset;
+    }
   }
 }
 
@@ -409,8 +460,9 @@ TEST(InstructionBuilder, SoppEncodingReturnsEncodingOrFailure) {
   for (int value = 0; value < static_cast<int>(rocjitsu::IsaFamily::Count); ++value) {
     const auto arch = static_cast<rocjitsu::IsaFamily>(value);
     SCOPED_TRACE(value);
-    if (arch == rocjitsu::IsaFamily::Rv32i || arch == rocjitsu::IsaFamily::Rv64i)
+    if (arch == rocjitsu::IsaFamily::Rv32i || arch == rocjitsu::IsaFamily::Rv64i) {
       continue;
+    }
     util::FailureOr<uint32_t> maybe_sopp_op_nop = sopp_op_nop(arch);
     ASSERT_TRUE(maybe_sopp_op_nop.succeeded());
     EXPECT_TRUE(build_sopp_encoding(arch, maybe_sopp_op_nop.value(), 0).succeeded());
@@ -454,8 +506,9 @@ TEST(InstructionBuilder, DelayAluReturnsEncodingOrFailure) {
   for (auto arch :
        {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3,
         rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
-        rocjitsu::IsaFamily::Rv32i, rocjitsu::IsaFamily::Rv64i, rocjitsu::IsaFamily::Invalid})
+        rocjitsu::IsaFamily::Rv32i, rocjitsu::IsaFamily::Rv64i, rocjitsu::IsaFamily::Invalid}) {
     EXPECT_TRUE(build_s_delay_alu(0, arch).failed());
+  }
 }
 
 TEST(InstructionBuilder, DelayAluEmitsOnlyRequestedFailureDiagnostic) {
@@ -770,12 +823,12 @@ TEST(InstructionBuilder, SpillBuildersReportFailuresWithoutThrowing) {
   auto check_failure = [](auto build, std::string_view expected) {
     util::StringDiagnostic diagnostic;
     const auto error = diagnostic.emitter();
-    EXPECT_NO_THROW({
+    {
       const auto result = build(&error);
       EXPECT_TRUE(result.failed());
-    });
+    }
     EXPECT_EQ(diagnostic.message(), expected);
-    EXPECT_NO_THROW(EXPECT_TRUE(build(nullptr).failed()));
+    EXPECT_TRUE(build(nullptr).failed());
   };
   constexpr auto invalid = rocjitsu::IsaFamily::Invalid;
   check_failure([&](auto error) { return build_v_writelane_b32(0, 0, 0, invalid, error); },

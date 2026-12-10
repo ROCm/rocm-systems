@@ -47,6 +47,7 @@ class RocDecodeApiNegativeTests {
         int TestInvalidDecodeFrame();
         int TestInvalidGetDecodeStatus();
         int TestInvalidReconfigureDecoder();
+        int TestFailedReconfigureDecoder();
         int TestinvalidGetVideoFrame();
         int TestinvalidGetErrorName();
         int TestinvalidCreateVideoParser();
