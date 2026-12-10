@@ -207,8 +207,10 @@ bool bounded_bookkeeping(const Instruction &instruction) {
       "s_dcache",  "s_icache",   "global_wb",    "global_inv",     "global_wbinv",
       "buffer_wb", "buffer_inv", "buffer_wbinv", "buffer_gl0_inv", "buffer_gl1_inv"};
   const std::string_view form = instruction.mnemonic();
-  return instruction.size() > 0 && (!instruction.is_memory_op() || form.starts_with("s_wait")) &&
-         !instruction.is_barrier() && form.find("barrier") == std::string_view::npos &&
+  // Tensor and image loads can carry a decoded memory kind without the generic flag.
+  return instruction.size() > 0 && instruction.amdgpu_memory_kind() == amdgpu::MemoryKind::None &&
+         (!instruction.is_memory_op() || form.starts_with("s_wait")) && !instruction.is_barrier() &&
+         form.find("barrier") == std::string_view::npos &&
          !std::ranges::any_of(kFencePrefixes,
                               [&](std::string_view prefix) { return form.starts_with(prefix); }) &&
          form != "s_clause" && (instruction.flags() & kControlFlow) == 0 &&
@@ -299,9 +301,9 @@ std::optional<AcquirePathProof> prove_acquire_path(const AcquirePoint &load,
   const uint64_t cache_begin = cache.instruction->src_loc();
   const BasicBlock &source = *load.block;
   const BasicBlock &boundary = *cache.block;
-  if (load_end > cache_begin || cache_begin - load_end > kMaximumBookkeepingBytes ||
-      !source.call_edges().empty() || !boundary.call_edges().empty())
+  if (load_end > cache_begin || cache_begin - load_end > kMaximumBookkeepingBytes)
     return std::nullopt;
+  // The bounded scans and CFG checks reject calls encountered by the proof.
   AcquirePathProof proof;
   if (&source == &boundary) {
     if (!scan_bookkeeping(source, load_end, cache_begin, *load.container, points, proof) ||
@@ -404,10 +406,14 @@ FailureOr<OrdinaryAcquireInventory> discover_ordinary_acquires(const FaultMutati
         std::ranges::count_if(*owner_kernels, [&](const KernelDescriptorInfo &kernel) {
           return kernel.kernel_name == entry;
         });
-    if (matches != 1)
-      return reject_fault_mutation(error,
-                                   matches == 0 ? FaultMutationErrorCode::BadIdentity
-                                                : FaultMutationErrorCode::AmbiguousSelection,
+    if (matches == 0) {
+      std::string message = "entry must match one exact kernel name; descriptor entries:";
+      for (const KernelDescriptorInfo &kernel : *owner_kernels)
+        message += " " + kernel.kernel_name;
+      return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity, std::move(message));
+    }
+    if (matches > 1)
+      return reject_fault_mutation(error, FaultMutationErrorCode::AmbiguousSelection,
                                    "entry must match one exact kernel name");
     const std::span<const KernelDescriptorInfo>::iterator kernel =
         std::ranges::find_if(*owner_kernels, [&](const KernelDescriptorInfo &item) {

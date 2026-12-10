@@ -700,6 +700,139 @@ TEST_P(FaultOrdinaryAcquire, OrdinalsCountOnlyQualifiedLoadsAndExactNeverFallsBa
   EXPECT_EQ(error.code, FaultMutationErrorCode::BadIdentity);
 }
 
+TEST_P(FaultOrdinaryAcquire, InterveningDecodedMemoryLoadDoesNotTakeFirstOrdinal) {
+  const test::OrdinaryTargetCase &fixture = GetParam();
+  const bool cdna5 = fixture.arch == IsaFamily::Cdna5;
+  // TheRock llvm-mc confirms both literal encodings. The model decoder sets
+  // their AMDGPU memory kind even without the legacy is_memory_op() flag.
+  constexpr std::array<uint32_t, 3> tensor_load = {0xd0710001, 0x7c000000, 0x7c7c0c00};
+  constexpr std::array<uint32_t, 3> image_load = {0xe4460006, 0x00001001, 0x00070605};
+  const std::array<uint32_t, 3> &memory = cdna5 ? tensor_load : image_load;
+  const std::string_view mnemonic = cdna5 ? "tensor_load_to_lds" : "image_msaa_load";
+  const std::vector<uint32_t> first = test::ordinary_acquire_words(fixture.arch);
+  const std::vector<uint32_t> second = test::ordinary_acquire_words(fixture.arch, 2, 4);
+  const std::array<uint32_t, 3> nops = {build_s_nop(0, fixture.arch).value(),
+                                        build_s_nop(0, fixture.arch).value(),
+                                        build_s_nop(0, fixture.arch).value()};
+  const uint64_t second_offset = cdna5 ? 44 : 40;
+  for (uint64_t memory_offset : {16u, 28u}) {
+    if (!cdna5 && memory_offset == 28)
+      continue;
+    SCOPED_TRACE(memory_offset);
+    const std::unique_ptr<Decoder> decoder =
+        Decoder::create(default_isa_target_registry(), fixture.target);
+    ASSERT_NE(decoder, nullptr);
+    const DecodeResult decoded = decoder->decode_window(memory, memory_offset);
+    ASSERT_TRUE(decoded.succeeded());
+    ASSERT_EQ(decoded.value()->mnemonic(), mnemonic);
+    EXPECT_EQ(decoded.value()->amdgpu_memory_kind(), amdgpu::MemoryKind::Load);
+    for (bool has_memory : {false, true}) {
+      SCOPED_TRACE(has_memory);
+      const std::array<uint32_t, 3> &middle = has_memory ? memory : nops;
+      std::vector<uint32_t> words = first;
+      words.insert(words.begin() + memory_offset / sizeof(uint32_t), middle.begin(), middle.end());
+      words.insert(words.end(), second.begin(), second.end());
+      const FaultMutationContext context(test::make_ordinary_words_elf(fixture, std::move(words)));
+      if (has_memory) {
+        ASSERT_TRUE(source_instruction_matches(context, memory_offset, middle, mnemonic));
+      } else {
+        for (size_t index = 0; index < nops.size(); ++index) {
+          ASSERT_TRUE(source_instruction_matches(context, memory_offset + index * sizeof(uint32_t),
+                                                 std::span(nops).subspan(index, 1), "s_nop"));
+        }
+      }
+      ASSERT_TRUE(source_instruction_matches(context, second_offset,
+                                             test::ordinary_load_words(2, 4), "global_load_b32"));
+      FaultMutationError error;
+      const FailureOr<OrdinaryAcquireInventory> found =
+          discover_ordinary_acquires(context, "test_kernel", error);
+      ASSERT_TRUE(found.succeeded()) << error.message;
+      EXPECT_EQ(found.value().sites().size(), has_memory ? 1u : 2u);
+      const FailureOr<OrdinaryAcquireSelection> selected =
+          select_ordinary_acquire(found.value(), {}, error);
+      ASSERT_TRUE(selected.succeeded()) << error.message;
+      EXPECT_EQ(selected.value().site().offset, has_memory ? second_offset : 0);
+      EXPECT_EQ(selected.value().site().byte_offset, has_memory ? 4 : 0);
+    }
+  }
+}
+
+TEST_P(FaultOrdinaryAcquire, OnlyCallsInsideTheAcquirePathDisqualifyTheLoad) {
+  const test::OrdinaryTargetCase &fixture = GetParam();
+  const bool cdna5 = fixture.arch == IsaFamily::Cdna5;
+  const uint32_t nop = build_s_nop(0, fixture.arch).value();
+  const uint32_t end = build_s_endpgm(fixture.arch).value();
+  const uint32_t ret = build_s_setpc_b64(30, fixture.arch).value();
+  const std::vector<uint32_t> first = test::ordinary_acquire_words(fixture.arch);
+  const std::vector<uint32_t> second = test::ordinary_acquire_words(fixture.arch, 2, 4);
+  const uint64_t second_offset = cdna5 ? 40 : 36;
+  struct CallPlacement {
+    uint64_t offset;
+    uint32_t preceding_word;
+    bool interrupts_acquire;
+  };
+  const uint64_t after_acquire = cdna5 ? 36 : 32;
+  const std::array<CallPlacement, 4> placements = {{
+      {.offset = after_acquire, .preceding_word = nop, .interrupts_acquire = false},
+      {.offset = after_acquire,
+       .preceding_word = build_s_branch(0, fixture.arch).value(),
+       .interrupts_acquire = false},
+      {.offset = 20, .preceding_word = nop, .interrupts_acquire = true},
+      {.offset = 32, .preceding_word = nop, .interrupts_acquire = true},
+  }};
+  for (size_t index = 0; index < (cdna5 ? placements.size() : 3u); ++index) {
+    SCOPED_TRACE(index);
+    const CallPlacement &placement = placements[index];
+    std::vector<uint32_t> words = first;
+    const size_t call_word = placement.offset / sizeof(uint32_t);
+    words.insert(words.begin() + call_word - 1, {placement.preceding_word, 0});
+    words.insert(words.end(), second.begin(), second.end());
+    words.push_back(end);
+    const uint64_t helper_offset = words.size() * sizeof(uint32_t);
+    const int16_t displacement = static_cast<int16_t>(words.size() - call_word - 1);
+    const uint32_t call = build_s_call_b64(30, displacement, fixture.arch).value();
+    words[call_word] = call;
+    words.push_back(ret);
+    std::vector<uint8_t> image = test::make_amdgpu_kernel_elf(
+        words, 0, 3, fixture.machine, 3, 0, false, false, false, false, fixture.wave == 32);
+    image[EI_DATA] = ELFDATA2LSB;
+    image[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V5;
+    ASSERT_TRUE(test::add_ordinary_function_symbol(image, 0, helper_offset, "test_kernel"));
+    ASSERT_TRUE(test::add_ordinary_function_symbol(image, helper_offset, 4, "returning_helper"));
+    const FaultMutationContext context(image);
+    const std::array<uint32_t, 1> call_words = {call};
+    const std::string_view call_form = cdna5 ? "s_call_i64" : "s_call_b64";
+    ASSERT_TRUE(source_instruction_matches(context, placement.offset, call_words, call_form));
+    ASSERT_TRUE(source_instruction_matches(context, second_offset, test::ordinary_load_words(2, 4),
+                                           "global_load_b32"));
+    FaultMutationError error;
+    const FailureOr<OrdinaryAcquireInventory> found =
+        discover_ordinary_acquires(context, "test_kernel", error);
+    ASSERT_TRUE(found.succeeded()) << error.message;
+    EXPECT_EQ(found.value().sites().size(), placement.interrupts_acquire ? 1u : 2u);
+    const FailureOr<OrdinaryAcquireSelection> selected =
+        select_ordinary_acquire(found.value(), {}, error);
+    ASSERT_TRUE(selected.succeeded()) << error.message;
+    EXPECT_EQ(selected.value().site().offset, placement.interrupts_acquire ? second_offset : 0);
+    EXPECT_EQ(selected.value().site().byte_offset, placement.interrupts_acquire ? 4 : 0);
+  }
+}
+
+TEST_P(FaultOrdinaryAcquire, UnknownSharedKernelReportsDescriptorNames) {
+  const FaultMutationContext context(test::make_shared_ordinary_elf(GetParam()));
+  FaultMutationError error;
+  const FailureOr<OrdinaryAcquireInventory> found =
+      discover_ordinary_acquires(context, "test_kernel0", error);
+  ASSERT_TRUE(found.succeeded()) << error.message;
+  ASSERT_EQ(found.value().sites().size(), 1u);
+  ASSERT_EQ(found.value().sites().front().affected_owners.size(), 2u);
+
+  EXPECT_TRUE(discover_ordinary_acquires(context, "test_kernel", error).failed());
+  EXPECT_EQ(error.code, FaultMutationErrorCode::BadIdentity);
+  EXPECT_NE(error.message.find("test_kernel0"), std::string::npos) << error.message;
+  EXPECT_NE(error.message.find("test_kernel1"), std::string::npos) << error.message;
+}
+
 TEST_P(FaultOrdinaryAcquire, GenuineSharedHelperContainerKeepsBothOwnersAndExactIdentity) {
   const test::OrdinaryTargetCase &fixture = GetParam();
   const uint64_t function_size = fixture.arch == IsaFamily::Cdna5 ? 36 : 32;
