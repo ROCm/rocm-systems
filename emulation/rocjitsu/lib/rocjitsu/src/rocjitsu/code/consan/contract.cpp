@@ -75,9 +75,8 @@ constexpr size_t kSiteWireBytes = 68;
 constexpr size_t kBarrierWireBytes = 60;
 constexpr size_t kBoundaryWireBytes = 36;
 // Manifest prefix (144), entry fields including the name length (92), address
-// quota (4), and site and boundary counts (4 each). Barrier count and variable
-// records are accounted for separately.
-constexpr size_t kFixedPayloadBytes = 144 + 92 + 4 + 4 + 4;
+// quota (4), and site, barrier, and boundary counts (4 each).
+constexpr size_t kFixedPayloadBytes = 144 + 92 + 4 + 4 + 4 + 4;
 
 void encode_site(wire::Encoder &encoder, const SiteFacts &site) {
   encoder.u32(site.id);
@@ -171,6 +170,22 @@ bool decode_boundary(wire::Decoder &decoder, BoundaryFacts &boundary) {
 
 } // namespace
 
+uint64_t wire::manifest_bytes(const Manifest &manifest) {
+  const uint64_t transfers =
+      std::ranges::count_if(manifest.sites, requires_transfer_wait, &SiteFacts::origin);
+  const uint64_t publication_bytes =
+      manifest.publication
+          ? sizeof(uint64_t) + sizeof(uint32_t) +
+                uint64_t{manifest.publication->possible_stores.size()} * sizeof(uint64_t)
+          : 0;
+  return kEnvelopeBytes + kFixedPayloadBytes + manifest.entry.name.size() +
+         uint64_t{manifest.sites.size()} * kSiteWireBytes + transfers * sizeof(uint64_t) +
+         uint64_t{manifest.barriers.size()} * kBarrierWireBytes +
+         uint64_t{manifest.boundaries.size()} * kBoundaryWireBytes +
+         flat_exclusion_table_bytes(manifest.flat_exclusions.size()) + selection_bytes(manifest) +
+         publication_bytes;
+}
+
 bool valid_workgroup_requirement(const std::array<uint32_t, 3> &shape, uint32_t maximum) {
   if (shape == std::array<uint32_t, 3>{})
     return true;
@@ -234,7 +249,6 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
 
   if ((manifest.scope == ScopeKind::DevicePublication) != manifest.publication.has_value())
     return diagnostic.emit() << "publication scope and site disagree";
-  uint64_t publication_bytes = 0;
   if (manifest.publication) {
     const auto &pub = *manifest.publication;
     if (manifest.target != 1250 || manifest.wave_size != 32 ||
@@ -251,18 +265,8 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
         return diagnostic.emit() << "invalid possible token modifier";
       previous = store;
     }
-    publication_bytes = 12 + pub.possible_stores.size() * 8;
   }
-  const auto transfers =
-      std::ranges::count_if(manifest.sites, requires_transfer_wait, &SiteFacts::origin);
-  const uint64_t encoded_bytes = publication_bytes + transfers * sizeof(uint64_t) + kEnvelopeBytes +
-                                 kFixedPayloadBytes + manifest.entry.name.size() +
-                                 uint64_t{manifest.sites.size()} * kSiteWireBytes +
-                                 (4 + manifest.barriers.size() * kBarrierWireBytes) +
-                                 uint64_t{manifest.boundaries.size()} * kBoundaryWireBytes +
-                                 wire::flat_exclusion_table_bytes(manifest.flat_exclusions.size()) +
-                                 wire::selection_bytes(manifest);
-  if (encoded_bytes > limits.metadata_bytes) {
+  if (wire::manifest_bytes(manifest) > limits.metadata_bytes) {
     return diagnostic.emit() << "static facts exceed metadata budget";
   }
 
