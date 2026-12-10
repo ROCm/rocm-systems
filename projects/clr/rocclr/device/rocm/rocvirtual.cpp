@@ -1833,6 +1833,15 @@ void VirtualGPU::RetiringSignalTracker::NoteWaitsSubmitted() { ClosePins(); }
 
 // ================================================================================================
 void VirtualGPU::RetiringSignalTracker::NoteGpuWait(ProfilingSignal* signal, bool aql_waiter) {
+  // An AQL waiter is a BARRIER_AND packet in this queue's ring. The command reaching CL_COMPLETE
+  // does not imply the CP consumed that packet, so the command is not a safe owner for the pin:
+  // releasePinnedHwEvents() can drop the last reference while the barrier is still parked, and
+  // the signal owner then rearms it because referenceCount() is back to 1. Hold AQL waits in the
+  // tracker, which releases only once retirement passes the barrier's AQL slot (close_aql).
+  if (aql_waiter) {
+    HwQueueTracker::NoteGpuWait(signal, aql_waiter);
+    return;
+  }
   // The command whose packets wait holds the pin until it completes, which follows the wait. A
   // queue that only waits, such as a graph side queue, never retires uses of its own to release
   // queue pins
