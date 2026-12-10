@@ -2,7 +2,7 @@
  * Copyright (c) 2026, Advanced Micro Devices, Inc. All rights reserved.
  *
  * Where the DDA LL tiers stage their lines: the fabric accessors serve the fabric launchers (gfx1250), the IPC ones the
- * single-node IPC launchers (gfx942, gfx950).
+ * single-node IPC launchers (AllReduce, ReduceScatter, AllGather and AlltoAll on gfx942/gfx950; Broadcast on any arch).
  *
  * See LICENSE.txt for license information.
  ************************************************************************/
@@ -19,8 +19,8 @@
 
 namespace nccl_dda_detail {
 
-// The comm runs DDA on the single-node IPC handler (gfx942, gfx950), not on the fabric one. For the selectors; each
-// LL launcher serves one transport and takes its region below.
+// The comm runs DDA on the single-node IPC handler, not on the fabric one, which wins when both are set. For the
+// selectors and the dispatch; each LL launcher serves one transport and takes its region below.
 inline bool ddaLLOnIpc(const ncclComm* comm) {
   return comm->ddaFabricMemHandler == nullptr && comm->ddaIpcMemHandler != nullptr;
 }
@@ -30,15 +30,16 @@ inline bool ddaFabricLLRegionReady(const ncclComm* comm) {
   return comm->ddaFabricMemHandler != nullptr && comm->ddaScratch != nullptr && comm->ddaPeerPtrsDev != nullptr;
 }
 
-// What an IPC LL tier needs: scratch, the peer table, the LL epoch cells, the 8-rank single-node comm and
-// gfx942/gfx950, the arches whose selectors key the IPC LL caps (gfx1250 selects by its fabric caps).
+// What an AllReduce, ReduceScatter, AllGather or AlltoAll IPC LL tier needs: the IPC handler and no fabric one
+// (ddaLLOnIpc), scratch, the peer table, the LL epoch cells, the 8-rank single-node comm and gfx942/gfx950, the
+// arches whose selectors key the IPC LL caps (gfx1250 selects by its fabric caps). Broadcast has its own check.
 inline bool ddaIpcLLRegionReady(const ncclComm* comm) {
-  if (comm->ddaScratch == nullptr || comm->ddaPeerPtrsDev == nullptr) {
+  if (!ddaLLOnIpc(comm) || comm->ddaScratch == nullptr || comm->ddaPeerPtrsDev == nullptr) {
     return false;
   }
   const bool ipcArch = IsArchMatch(comm->archName, "gfx942") || IsArchMatch(comm->archName, "gfx950");
-  return ipcArch && comm->ddaIpcMemHandler != nullptr && comm->ddaLLEpochDev != nullptr && comm->ddaLLEpochLen > 0 &&
-         comm->nNodes == 1 && comm->nRanks == kDdaNranks;
+  return ipcArch && comm->ddaLLEpochDev != nullptr && comm->ddaLLEpochLen > 0 && comm->nNodes == 1 &&
+         comm->nRanks == kDdaNranks;
 }
 
 // Rank r's LL lines: two banks of `bank` bytes from peers[r], bank = flag & 1.

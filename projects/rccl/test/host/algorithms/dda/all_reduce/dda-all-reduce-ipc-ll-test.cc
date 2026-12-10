@@ -106,7 +106,7 @@ TEST_F(DdaAllReduceIpcLLMicrotest, Eligible_NeedsTheLLRegionAndEpochCells) {
   // No pointer enters the decision: a 2-byte aligned in-place bf16 buffer qualifies on every rank.
   void* odd = reinterpret_cast<void*>(0x2002);
   EXPECT_TRUE(Eligible(64, ncclBfloat16, ncclSum, odd, odd));
-  for (int missing = 0; missing < 6; ++missing) {
+  for (int missing = 0; missing < 9; ++missing) {
     mock_.setIpcResourcesPresent();
     comm().ddaLLEpochDev = missing == 0 ? nullptr : comm().ddaLLEpochDev;
     comm().ddaLLEpochLen = missing == 1 ? 0 : comm().ddaLLEpochLen;
@@ -114,6 +114,11 @@ TEST_F(DdaAllReduceIpcLLMicrotest, Eligible_NeedsTheLLRegionAndEpochCells) {
     comm().nNodes = missing == 3 ? 2 : comm().nNodes;
     comm().ddaIpcMemHandler = missing == 4 ? nullptr : comm().ddaIpcMemHandler;
     comm().archName = missing == 5 ? const_cast<char*>("gfx1250") : comm().archName;
+    comm().ddaScratch = missing == 6 ? nullptr : comm().ddaScratch;
+    comm().ddaPeerPtrsDev = missing == 7 ? nullptr : comm().ddaPeerPtrsDev;
+    // A fabric handler next to the IPC one: the fabric handler wins.
+    comm().ddaFabricMemHandler =
+        missing == 8 ? reinterpret_cast<ncclFabricMemHandler*>(0x1) : comm().ddaFabricMemHandler;
     EXPECT_FALSE(Eligible(64)) << "missing " << missing;
   }
   mock_.setIpcResourcesPresent();

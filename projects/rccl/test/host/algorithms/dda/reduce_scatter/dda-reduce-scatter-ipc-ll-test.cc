@@ -87,8 +87,8 @@ class DdaReduceScatterIpcLLMicrotest : public ::testing::Test {
   DdaFabricMockComm mock_;
 };
 
-// The shard fits a 4 MiB bank's 256 KiB slot whatever the Simple scratch, reads no pointer, and needs epoch cells and
-// gfx942/gfx950. A fabric comm is never this launcher's, whatever its scratch.
+// The shard fits a 4 MiB bank's 256 KiB slot whatever the Simple scratch, reads no pointer, and needs epoch cells,
+// scratch, the peer table and gfx942/gfx950. A fabric handler makes it the fabric launcher's, whatever its scratch.
 TEST_F(DdaReduceScatterIpcLLMicrotest, Eligible_NeedsTheLLRegionAndFitsItsBank) {
   EXPECT_TRUE(Eligible(4));
   EXPECT_TRUE(Eligible((256u << 10) / 4));
@@ -111,6 +111,15 @@ TEST_F(DdaReduceScatterIpcLLMicrotest, Eligible_NeedsTheLLRegionAndFitsItsBank) 
   EXPECT_TRUE(Eligible(4));
   comm().archName = const_cast<char*>("gfx1250");
   EXPECT_FALSE(Eligible(4));
+  for (int missing = 0; missing < 3; ++missing) {
+    mock_.setIpcResourcesPresent();
+    comm().ddaScratch = missing == 0 ? nullptr : comm().ddaScratch;
+    comm().ddaPeerPtrsDev = missing == 1 ? nullptr : comm().ddaPeerPtrsDev;
+    // A fabric handler next to the IPC one: the fabric handler wins.
+    comm().ddaFabricMemHandler =
+        missing == 2 ? reinterpret_cast<ncclFabricMemHandler*>(0x1) : comm().ddaFabricMemHandler;
+    EXPECT_FALSE(Eligible(4)) << "missing " << missing;
+  }
 }
 
 TEST_F(DdaReduceScatterIpcLLMicrotest, Eligible_OnlySumAndTheDdaDatatypes) {

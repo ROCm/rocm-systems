@@ -92,13 +92,18 @@ TEST_F(DdaAlltoallIpcLLMicrotest, Eligible_NeedsTheLLRegionAndTheWideWindow) {
   EXPECT_TRUE(Eligible((256u << 10) / 4));
   EXPECT_FALSE(Eligible((256u << 10) / 4 + 4)) << "past the 256 KiB peer slot";
   EXPECT_TRUE(ncclAllToAllDdaIpcLLEligible(mock_.get(), kSendbuff, kSendbuff, 128, ncclFloat32)) << "in place";
-  for (int missing = 0; missing < 5; ++missing) {
+  for (int missing = 0; missing < 8; ++missing) {
     mock_.setIpcResourcesPresent();
     comm().ddaLLEpochDev = missing == 0 ? nullptr : comm().ddaLLEpochDev;
     comm().nRanks = missing == 1 ? 4 : comm().nRanks;
     comm().nNodes = missing == 2 ? 2 : comm().nNodes;
     comm().ddaIpcMemHandler = missing == 3 ? nullptr : comm().ddaIpcMemHandler;
     comm().ddaLLEpochLen = missing == 4 ? 0 : comm().ddaLLEpochLen;
+    comm().ddaScratch = missing == 5 ? nullptr : comm().ddaScratch;
+    comm().ddaPeerPtrsDev = missing == 6 ? nullptr : comm().ddaPeerPtrsDev;
+    // A fabric handler next to the IPC one: the fabric handler wins.
+    comm().ddaFabricMemHandler =
+        missing == 7 ? reinterpret_cast<ncclFabricMemHandler*>(0x1) : comm().ddaFabricMemHandler;
     // 4 KiB total at any rank count, so the window stub admits it and only the missing resource can refuse it.
     EXPECT_FALSE(Eligible((4u << 10) / (sizeof(float) * comm().nRanks))) << "missing " << missing;
   }

@@ -1,8 +1,8 @@
 /*************************************************************************
  * Copyright (c) 2026, Advanced Micro Devices, Inc. All rights reserved.
  *
- * Host launcher + eligibility for the LL-protocol DDA broadcast on the single-node IPC handler (gfx942, gfx950). The
- * geometry and the kernel launch are shared with the fabric launcher through dda_ll_launch.h.
+ * Host launcher + eligibility for the LL-protocol DDA broadcast on the single-node IPC handler, on any arch (no arch
+ * gate). The geometry and the kernel launch are shared with the fabric launcher through dda_ll_launch.h.
  * See LICENSE.txt for license information.
  ************************************************************************/
 

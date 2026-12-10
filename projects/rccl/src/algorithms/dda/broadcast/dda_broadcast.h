@@ -17,7 +17,7 @@ struct ncclComm;
 // Rank-uniform inputs only: no buffers (sendbuff is unused on non-roots), no root.
 bool ncclBroadcastDdaFabricLLEligible(ncclComm* comm, size_t count, ncclDataType_t datatype);
 bool ncclBroadcastDdaFabricLL128Eligible(ncclComm* comm, size_t count, ncclDataType_t datatype);
-// The single-node IPC path (gfx942, gfx950), on the IPC LL region.
+// The single-node IPC path, on the IPC LL region. No arch gate: it runs on any comm on the IPC handler.
 bool ncclBroadcastDdaIpcLLEligible(ncclComm* comm, size_t count, ncclDataType_t datatype);
 
 // Upper bound for the DDA Broadcast block-size env overrides.
