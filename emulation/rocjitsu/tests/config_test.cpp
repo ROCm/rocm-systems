@@ -4185,6 +4185,7 @@ TEST(EffectiveConfigTest, ReadsNativeLaunchConfigHandoff) {
   for (auto *component : components) {
     if (auto *cu = dynamic_cast<amdgpu::ComputeUnitCore *>(component)) {
       ++cus;
+      EXPECT_EQ(cu->config().gws_wait_limit, 999u);
       EXPECT_FALSE(cu->config().memory_wait_checks_enabled());
     }
   }
@@ -4675,6 +4676,119 @@ void expect_config_target_failure(const std::string &json, const char *message) 
   EXPECT_TRUE(config::validate_config(file.path(), kEmbeddedSchema, validation_diagnostic.emitter())
                   .failed());
   EXPECT_EQ(validation_diagnostic.message(), message);
+}
+
+std::string grouped_cu_topology(std::string_view children) {
+  return std::string(R"({"config_version":1,"num_threads":1,"vm":{"arch":"rdna4","gpu":{"device":{
+    "gfx_target_version":120001,"num_sdma_engines":0,"num_shader_arrays_per_engine":1,
+    "num_cu_per_sh":4}}},"topology":{"root":{"name":"soc","type":"soc","children":[
+      {"name":"vram","type":"gpu_memory"},
+      {"name":"xcd0","type":"xcd","children":[{"name":"cp","type":"command_processor"},
+        {"name":"l2","type":"l2_cache"},{"name":"se0","type":"shader_engine","children":[)") +
+         std::string(children) + "]}]}]}}}";
+}
+
+TEST(ConfigLoaderTest, WgpGroupingPreservesCuOrderPlacementAndL2) {
+  const std::string json = grouped_cu_topology(R"(
+    {"name":"group[0:2]","type":"wgp","children":[{"name":"cu[0:2]","type":"compute_unit"}]})");
+  config::LoadedConfig loaded;
+  ASSERT_TRUE(test::load_valid_config_from_string(json, loaded));
+  auto *xcd = loaded.soc()->xcd(0);
+  auto *se = xcd->shader_engine(0);
+  ASSERT_EQ(se->num_compute_units(), 4u);
+  EXPECT_EQ(xcd->command_processor()->compute_units(), se->compute_units());
+  EXPECT_EQ(se->spi().compute_units(), se->compute_units());
+  for (uint32_t i = 0; i < se->num_compute_units(); ++i) {
+    auto *cu = se->compute_unit(i);
+    EXPECT_EQ(cu->l2(), xcd->l2_cache());
+    EXPECT_EQ(cu->shader_array_cu_id(), i);
+    EXPECT_EQ(cu->cus_per_shader_array(), 4u);
+    EXPECT_EQ(cu->scratch_scoreboard_base(), i * cu->scratch_slots_per_cu());
+  }
+  EXPECT_EQ(se->compute_unit(2)->full_path(), "soc.xcd0.se0.group1.cu0");
+  test::ScopedTempFile file;
+  ASSERT_TRUE(file.initialize("rj_wgp_"));
+  ASSERT_TRUE(file.write("untouched"));
+  util::StringDiagnostic diagnostic;
+  EXPECT_TRUE(config::save_checkpoint(file.path(), *loaded.soc(), 0, loaded.engine_config, 1,
+                                      diagnostic.emitter())
+                  .failed());
+  EXPECT_EQ(diagnostic.message(),
+            "Cannot checkpoint a topology that declares WGPs: soc.xcd0.se0.group0");
+  EXPECT_EQ(std::filesystem::file_size(file.path()), 9u);
+}
+
+TEST(ConfigLoaderTest, WgpBoundariesWinOverFlatPairing) {
+  const std::string json = grouped_cu_topology(R"(
+    {"name":"single","type":"wgp","children":[{"name":"cu","type":"compute_unit"}]},
+    {"name":"pair","type":"wgp","children":[{"name":"cu[0:2]","type":"compute_unit"}]},
+    {"name":"direct","type":"compute_unit"})");
+  config::LoadedConfig loaded;
+  ASSERT_TRUE(test::load_valid_config_from_string(json, loaded));
+  auto *se = loaded.soc()->xcd(0)->shader_engine(0);
+  ASSERT_EQ(se->num_compute_units(), 4u);
+  auto &spi = se->spi();
+  EXPECT_FALSE(spi.preserves_wgp_pairs(std::array{se->compute_unit(0), se->compute_unit(1)}));
+  EXPECT_TRUE(spi.preserves_wgp_pairs(std::array{se->compute_unit(1), se->compute_unit(2)}));
+  EXPECT_TRUE(spi.preserves_wgp_pairs(std::array{se->compute_unit(0)}));
+  // HW_ID1 cannot describe an unaligned pair.
+  EXPECT_EQ(se->compute_unit(1)->cus_per_shader_array(), 0u);
+}
+
+TEST(ConfigLoaderTest, WgpShapeMustAgreeInValidationAndConstruction) {
+  expect_config_target_failure(grouped_cu_topology(R"({"type":"wgp"})"),
+                               "a wgp holds one or two compute units, not 0");
+  expect_config_target_failure(
+      grouped_cu_topology(
+          R"({"type":"wgp","children":[{"name":"cu[0:3]","type":"compute_unit"}]})"),
+      "a wgp holds one or two compute units, not 3");
+  expect_config_target_failure(
+      grouped_cu_topology(R"({"type":"wgp","children":[{"type":"l2_cache"}]})"),
+      "a wgp holds only compute_unit children");
+  expect_config_target_failure(
+      grouped_cu_topology(R"({"type":"composite","children":[{"type":"wgp"}]})"),
+      "a wgp must be a child of a shader_engine");
+}
+
+TEST(ConfigLoaderTest, ComponentOverridesApplyInOrderBeforeTopLevelPolicies) {
+  const std::string json = grouped_cu_topology(R"(
+    {"name":"cu[0:2]","type":"compute_unit"},
+    {"name":"group","type":"wgp","children":[{"name":"cu[0:2]","type":"compute_unit",
+       "config":[{"key":"gws_wait_limit","value":"10"}]}]})");
+  config::LaunchOverrides overrides;
+  overrides.component_config = {{"compute_unit", "gws_wait_limit", "20"}};
+  util::StringDiagnostic diagnostic;
+  auto first = config::json_with_launch_overrides(json, overrides, diagnostic.emitter());
+  ASSERT_TRUE(first.succeeded()) << diagnostic.message();
+  auto entries = config::parse_component_config(
+      "compute_unit:gws_wait_limit=30,memory_wait_diagnostics=warn", diagnostic.emitter());
+  ASSERT_TRUE(entries.succeeded()) << diagnostic.message();
+  overrides.component_config = std::move(entries).value();
+  overrides.wait_checking = config::WaitChecking::Off;
+  auto result = config::json_with_launch_overrides(first.value(), overrides, diagnostic.emitter());
+  ASSERT_TRUE(result.succeeded()) << diagnostic.message();
+  EXPECT_THAT(result.value(), testing::HasSubstr(R"({"key":"gws_wait_limit","value":"10"})"));
+  config::LoadedConfig loaded;
+  ASSERT_TRUE(test::load_valid_config_from_string(result.value(), loaded));
+  for (const auto *cu : loaded.soc()->xcd(0)->shader_engine(0)->compute_units()) {
+    EXPECT_EQ(cu->config().gws_wait_limit, 30u);
+    EXPECT_EQ(cu->config().memory_wait_diagnostics, amdgpu::MemoryWaitDiagnostics::Off);
+  }
+}
+
+TEST(ConfigLoaderTest, ComponentOverridesRejectUnmatchedTypesAndKeys) {
+  util::StringDiagnostic diagnostic;
+  for (const auto *spec : {"a", ":b=1", "a:=1", "a:b", "a:b=1,"}) {
+    EXPECT_TRUE(config::parse_component_config(spec, diagnostic.emitter()).failed()) << spec;
+  }
+  const auto json = grouped_cu_topology(R"({"type":"compute_unit","name":"cu[0:4]"})");
+  config::LaunchOverrides overrides;
+  overrides.component_config = {{"absent", "key", "1"}};
+  EXPECT_TRUE(config::json_with_launch_overrides(json, overrides, diagnostic.emitter()).failed());
+  EXPECT_EQ(diagnostic.message(), "No topology component of type absent");
+  overrides.component_config = {{"compute_unit", "typo", "1"}};
+  EXPECT_TRUE(config::json_with_launch_overrides(json, overrides, diagnostic.emitter()).failed());
+  EXPECT_EQ(diagnostic.message(), "Unknown compute_unit setting: typo");
 }
 
 TEST(ConfigLoaderTest, RejectsInvalidComponentIntegersWithoutThrowing) {
@@ -9376,6 +9490,11 @@ TEST(CApiTest, ClockedDispatchStaysEventDriven) {
   auto *cu = handle->soc->xcd(0)->shader_engine(0)->compute_unit(0);
   ASSERT_NE(cu->wf(0), nullptr);
   EXPECT_EQ(cu->wf(0)->trace_inst_count_, 0u);
+  // The local clock must make progress even without an external issue driver.
+  for (unsigned event = 0; event < 32 && cu->has_active_wfs(); ++event)
+    ASSERT_EQ(rj_vm_step(handle.get(), &active), ROCJITSU_STATUS_SUCCESS);
+  EXPECT_FALSE(cu->has_active_wfs());
+  EXPECT_GE(handle->engine->global_time(), tick_before_doorbell + 2);
 }
 
 class LocalGfx10CheckpointTest : public testing::TestWithParam<const char *> {

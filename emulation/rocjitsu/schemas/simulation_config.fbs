@@ -260,7 +260,7 @@ table PortDef {
 /// Component definition (recursive for hierarchy).
 table ComponentDef {
   name: string;             // Name or range pattern like "xcd[0:7]".
-  type: string;             // Registry type: "compute_unit", "l2_cache", etc.
+  type: string;             // Built-in or linked component type.
   config: [ConfigEntry];    // Component-specific parameters.
   children: [ComponentDef]; // Child components (recursive).
   ports: [PortDef];         // Optional dynamic ports.
@@ -284,10 +284,18 @@ table LinkDef {
   weight: uint32 = 1;
 }
 
+/// Setting applied to all declared components of the specified type.
+table ComponentOverride {
+  type: string (required);
+  key: string (required);
+  value: string (required);
+}
+
 /// Top-level topology definition.
 table TopologyDef {
   root: ComponentDef;
   links: [LinkDef];
+  overrides: [ComponentOverride]; // Applied in order before top-level CU policies.
 }
 
 // ---------------------------------------------------------------------------

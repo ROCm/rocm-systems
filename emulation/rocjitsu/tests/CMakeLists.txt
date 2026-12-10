@@ -150,6 +150,20 @@ if(ROCJITSU_ENABLE_PERFSIM_PLUGIN)
     list(APPEND RJ_OBJECT_LIBS rocjitsu_plugin_perfsim)
 endif()
 
+# Link a synthetic provider into its own image. Other tests use the default.
+add_executable(topology_provider_test topology_provider_test.cpp)
+target_link_libraries(
+    topology_provider_test
+    PRIVATE
+        ${RJ_OBJECT_LIBS}
+        util
+        flatbuffers
+        Threads::Threads
+        GTest::gtest_main
+)
+rj_configure_target(topology_provider_test PRIVATE_INCLUDES GENERATED SCHEMAS WARNINGS)
+rj_add_gtest_tests(topology_provider_test)
+
 # Exercise the same CU entry points available to a standalone execution driver.
 add_executable(
     rocjitsu_cu_execution_test
@@ -3768,6 +3782,8 @@ rj_add_test(
         --cpu-thread-budget
         4
         --wait-checking=off
+        --component-config compute_unit:gws_wait_limit=1000
+        --component-config=compute_unit:gws_wait_limit=999,memory_wait_diagnostics=warn
         --
         $<TARGET_FILE:rocjitsu_tests>
         --gtest_filter=EffectiveConfigTest.ReadsNativeLaunchConfigHandoff
@@ -3780,6 +3796,8 @@ rj_add_test(
         "--cpu-thread-budget"
         "4"
         "--wait-checking=off"
+        "--component-config" "compute_unit:gws_wait_limit=1000"
+        "--component-config=compute_unit:gws_wait_limit=999,memory_wait_diagnostics=warn"
         "--"
         "bin/rocjitsu_tests"
         "--gtest_filter=EffectiveConfigTest.ReadsNativeLaunchConfigHandoff"
