@@ -489,6 +489,59 @@ TEST(ConversionBf16StochasticPackGfx1250, ControlsMaskAndAlias) {
   EXPECT_EQ(regs.v[2][63], 0x40013f81U);
 }
 
+// No MI455X capture sets ABS/NEG on A or B, so both strict modes refuse them without writing D;
+// loose and best effort keep ignoring them, and ABS/NEG on the seed C stays accepted.
+TEST(ConversionBf16StochasticPackGfx1250, StrictModesRefuseSourceSigns) {
+  constexpr uint64_t abs_a = RJ_ARITH_ALU_ABS_A, abs_b = RJ_ARITH_ALU_ABS_B,
+                     neg_a = RJ_ARITH_ALU_NEG_A, neg_b = RJ_ARITH_ALU_NEG_B;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t semantics : semantics_modes()) {
+      const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      for (uint64_t mode : {neg_a | abs_b, abs_a, neg_a, abs_b, neg_b}) {
+        SCOPED_TRACE(::testing::Message()
+                     << "cpu=" << cpu << " semantics=" << semantics << " mode=" << mode);
+        Registers<4, 64> w32{}, w64{};
+        for (int lane = 0; lane < 64; ++lane) {
+          for (auto *r : {&w32, &w64}) {
+            r->v[0][lane] = 0xdeadbeefU;
+            r->v[1][lane] = 0x3f800000U;
+            r->v[2][lane] = 0xc0000000U;
+            r->v[3][lane] = 1;
+          }
+        }
+        const int expected_error = strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS;
+        EXPECT_EQ(rj_arith_v_cvt_sr_pk_bf16_f32_w32_gfx1250(cpu | semantics, ~0U, mode, w32.v,
+                                                            w32.v + 1, w32.v + 2, w32.v + 3),
+                  expected_error);
+        EXPECT_EQ(rj_arith_v_cvt_sr_pk_bf16_f32_w64_gfx1250(cpu | semantics, ~0ULL, mode, w64.v,
+                                                            w64.v + 1, w64.v + 2, w64.v + 3),
+                  expected_error);
+        const uint32_t expected = strict ? 0xdeadbeefU : 0xc0003f80U;
+        for (int lane = 0; lane < 64; ++lane) {
+          if (lane < 32) {
+            EXPECT_EQ(w32.v[0][lane], expected) << "w32 lane " << lane;
+          }
+          EXPECT_EQ(w64.v[0][lane], expected) << "w64 lane " << lane;
+        }
+      }
+    }
+    Registers<4, 32> seed{};
+    for (int lane = 0; lane < 32; ++lane) {
+      seed.v[1][lane] = 0x3f800000U;
+      seed.v[2][lane] = 0xc0000000U;
+      seed.v[3][lane] = 1;
+    }
+    ASSERT_EQ(rj_arith_v_cvt_sr_pk_bf16_f32_w32_gfx1250(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                                        ~0U,
+                                                        RJ_ARITH_ALU_ABS_C | RJ_ARITH_ALU_NEG_C,
+                                                        seed.v, seed.v + 1, seed.v + 2, seed.v + 3),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(seed.v[0][0], 0xc0003f80U);
+    EXPECT_EQ(seed.v[0][31], 0xc0003f80U);
+  }
+}
+
 // Every CPU level agrees with the per-half reference on special, subnormal and random operands
 // under each FLUSH_INPUT_DENORMALS / FP16_OVFL combination.
 TEST(ConversionBf16StochasticPackGfx1250, CpuLevelsMatchReference) {

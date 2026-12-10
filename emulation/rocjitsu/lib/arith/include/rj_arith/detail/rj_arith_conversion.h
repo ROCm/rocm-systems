@@ -1953,8 +1953,9 @@ int rj_arith_v_cvt_sr_f16_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uin
 // MI455X (gfx1250) packed stochastic BF16 narrowing: the low/high 16-bit addends of C round A and B
 // as in v_cvt_sr_bf16_f32_gfx950 (FLUSH_INPUT_DENORMALS, quieted NaNs keeping the upper payload
 // bits, FP16_OVFL finite saturation), except that +-infinity stays infinite under FP16_OVFL. Source
-// sign modifiers are not modeled (no MI455X capture sets them): they are ignored here, and the
-// cdna5 binding refuses ABS/NEG on A or B in both strict modes. Accepts bit_exact_strict; rejects
+// sign modifiers are not modeled (no MI455X capture sets them): ABS/NEG on A or B returns
+// RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS in both strict modes without writing D and is ignored in
+// loose and best-effort modes; ABS/NEG on the seed C is ignored. Accepts bit_exact_strict; rejects
 // bit_exact_strict_with_fp_status with RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS (MI455X raises TRAPSTS
 // that this entry does not model). gfx1250 v_cvt_f32_bf16 and v_cvt_pk_bf16_f32 match the gfx950
 // entries above.

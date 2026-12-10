@@ -186,13 +186,18 @@ int execute(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   // The unsuffixed BF16 widening, packed RNE and packed SR entries keep the inherited NaN and
   // denormal rules, which MI350X and MI455X contradict (MI455X widens 0x7f81 to 0x7fc10000, the
   // inherited model returns 0x7f810000); the _gfx950/_gfx1250 entries carry the measured models.
+  // No MI455X capture sets ABS/NEG on A or B of the gfx1250 packed SR entry, which ignores them.
   const bool uncaptured_sdwa_widen = (mode & RJ_ARITH_CVT_SDWA) && !Gfx950;
   const bool uncalibrated_bf16 =
       !Gfx950 && !Gfx1250 && Format == Float16Format::Bf16 && Op != Float16Conversion::Stochastic;
+  const bool uncaptured_source_signs =
+      Gfx1250 &&
+      (mode & (RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B));
   const bool qualified =
       (Gfx950 || Gfx1250 || Format != Float16Format::F16 ||
        (Op != Float16Conversion::Pack && Op != Float16Conversion::StochasticPack)) &&
-      (Op != Float16Conversion::Widen || !uncaptured_sdwa_widen) && !uncalibrated_bf16;
+      (Op != Float16Conversion::Widen || !uncaptured_sdwa_widen) && !uncalibrated_bf16 &&
+      !uncaptured_source_signs;
 
   if (!qualified) {
     if (rocjitsu::arith::is_exact(flags) &&
