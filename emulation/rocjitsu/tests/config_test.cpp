@@ -1533,9 +1533,9 @@ struct TwoSpiDispatch {
   TwoCuLayout layout = TwoCuLayout::ShaderEngines;
   std::array<uint32_t, 2> sgprs_per_wf{104, 104}; ///< SGPR block of each CU.
   std::array<uint32_t, 2> vgprs_per_wf{256, 256}; ///< VGPR block of each CU.
-  uint32_t kernel_sgprs = 104;                    ///< SGPRs the kernel descriptor requests.
-  uint32_t kernel_vgprs = 256;                    ///< VGPRs the kernel descriptor requests.
-  uint32_t vgpr_granule = 8;                      ///< Descriptor VGPR count granule.
+  uint32_t kernel_sgprs = 104; ///< SGPRs the kernel descriptor requests; 0 leaves the field 0.
+  uint32_t kernel_vgprs = 256; ///< VGPRs the kernel descriptor requests.
+  uint32_t vgpr_granule = 8;   ///< Descriptor VGPR count granule.
   uint16_t wavefront_size = 64;
   bool wgp_mode = false;
   uint32_t num_workgroups = 2; ///< Single-wave workgroups to dispatch.
@@ -1670,8 +1670,10 @@ void write_two_cu_kernel(const TwoSpiDispatch &params, const std::vector<uint32_
   kd.kernel_code_entry_byte_offset = sizeof(kernel_descriptor_t);
   RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT,
                      ((params.kernel_vgprs / params.vgpr_granule) - 1));
-  RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT,
-                     ((params.kernel_sgprs / 8) - 1));
+  if (params.kernel_sgprs != 0) {
+    RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT,
+                       ((params.kernel_sgprs / 8) - 1));
+  }
   RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE, params.wgp_mode);
   memory->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kd_addr);
   memory->load_image(reinterpret_cast<const uint8_t *>(code.data()), code.size() * sizeof(uint32_t),
@@ -4911,6 +4913,31 @@ TEST(ConfigLoaderTest, FanoutDispatchSkipsXcdsWithNarrowRegisterBlocks) {
       EXPECT_EQ(result.value()[0].cu, 1u);
       EXPECT_EQ(result.value()[1].cu, 1u);
     }
+  }
+}
+
+TEST(ConfigLoaderTest, Gfx1250DispatchWithoutSgprCountNeedsImplicitAllocation) {
+  // A gfx1250 descriptor whose SGPR field is zero gets the fixed 106-SGPR
+  // allocation, so its kernel can use s96 and runs only on the CU wide enough.
+  for (const std::array<uint32_t, 2> sgprs :
+       {std::array<uint32_t, 2>{128, 96}, std::array<uint32_t, 2>{96, 128}}) {
+    SCOPED_TRACE(testing::Message() << "SGPR blocks " << sgprs[0] << "," << sgprs[1]);
+    TwoSpiDispatch params;
+    params.arch = "cdna5";
+    params.sgprs_per_wf = sgprs;
+    params.vgprs_per_wf = {512, 512};
+    params.kernel_sgprs = 0;
+    params.kernel_vgprs = 512;
+    params.vgpr_granule = 16;
+    params.wavefront_size = 32;
+    // s_mov_b32 s96, 1; s_mov_b32 s5, s96; s_endpgm
+    params.code = {0xBEE00081, 0xBE850060, 0xBFB00000};
+
+    util::StringDiagnostic diagnostic;
+    TwoSpiDispatchResult result = run_two_spi_dispatch(params, diagnostic.emitter());
+    ASSERT_TRUE(result.succeeded()) << diagnostic.message();
+    const uint32_t wide = sgprs[0] == 128 ? 0 : 1;
+    EXPECT_EQ(result.value(), (std::vector<TwoSpiWorkgroup>{{wide, 1}, {wide, 1}}));
   }
 }
 

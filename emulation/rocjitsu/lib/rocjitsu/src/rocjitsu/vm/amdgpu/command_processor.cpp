@@ -515,6 +515,22 @@ bool sgpr_count_is_descriptor_encoded(rocjitsu::IsaFamily arch, uint32_t sgpr_gr
   return isa_properties(arch).descriptor_sgpr_count_encoded;
 }
 
+/// SGPRs each wave of a kernel needs, from its COMPUTE_PGM_RSRC1. Where the field
+/// does not encode a count, the hardware allocates a fixed 106 SGPRs (CDNA5 ISA,
+/// Table 4).
+uint32_t kernel_wave_sgprs(rocjitsu::IsaFamily arch, uint32_t rsrc1) {
+  using namespace rocjitsu::amdhsa;
+  const uint32_t gran =
+      RJ_AMDHSA_BITS_GET(rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT);
+  uint32_t sgprs = sgpr_count_is_descriptor_encoded(arch, gran) ? (gran + 1) * 8 : 106;
+  // gfx942 places VCC and FLAT_SCRATCH relative to the descriptor allocation.
+  // A kernel using the stack ABI must itself request s32 and s33.
+  if (arch == rocjitsu::IsaFamily::Cdna4) {
+    sgprs = std::max(sgprs, 34u); // s32 stack pointer, s33 frame pointer
+  }
+  return sgprs;
+}
+
 bool compute_pgm_rsrc1_mode_preserves_dx10_ieee(rocjitsu::IsaFamily arch) {
   /*
    * New ISA families should classify descriptor-to-MODE field initialization
@@ -4579,8 +4595,6 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   const kernel_descriptor_t &kd = descriptor.descriptor;
   uint32_t vgpr_gran =
       RJ_AMDHSA_BITS_GET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT);
-  uint32_t sgpr_gran =
-      RJ_AMDHSA_BITS_GET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT);
   rocjitsu::IsaFamily arch = cus_.empty() ? rocjitsu::IsaFamily::Cdna1 : cus_[0]->config().arch;
   const uint32_t wave_size = kernel_wavefront_size(arch, kd);
   const auto vgpr_granularity = descriptor_vgpr_count_granule_for_wavefront(arch, wave_size);
@@ -4600,7 +4614,7 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
     }
     vgprs += shared_vgprs;
   }
-  uint32_t sgprs = sgpr_count_is_descriptor_encoded(arch, sgpr_gran) ? (sgpr_gran + 1) * 8 : 0;
+  const uint32_t sgprs = kernel_wave_sgprs(arch, kd.compute_pgm_rsrc1);
   uint32_t user_sgprs = kernel_descriptor_user_sgpr_count(arch, kd);
   uint64_t entry_pc = pkt.kernel_object + static_cast<uint64_t>(kd.kernel_code_entry_byte_offset);
   // CDNA3/CDNA4 preload kernargs through the firmware compatibility window:
@@ -4877,9 +4891,8 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   dp.wfs_per_workgroup = wfs_per_wg;
   // Blocks may differ between CUs. A request is capped at the widest block, and
   // placement skips CUs whose blocks are narrower than the capped request. A
-  // kernel whose descriptor carries no SGPR count gets the narrowest block, which
-  // every CU can provide. A fanned-out dispatch may run on any XCD, so its cap is
-  // the widest block on any of them.
+  // fanned-out dispatch may run on any XCD, so its cap is the widest block on any
+  // of them.
   uint32_t sgpr_limit = widest_sgpr_block(cus_, 112);
   uint32_t vgpr_limit = widest_vgpr_block(cus_, 256);
   if (queue.xcd_fanout) {
@@ -4888,13 +4901,7 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
       vgpr_limit = std::max(vgpr_limit, widest_vgpr_block(peer->cus_, 0));
     }
   }
-  uint32_t required_sgprs = sgprs > 0 ? sgprs : narrowest_sgpr_block(cus_, 112);
-  // gfx942 places VCC and FLAT_SCRATCH relative to the descriptor allocation.
-  // A kernel using the stack ABI must itself request s32 and s33.
-  if (arch == rocjitsu::IsaFamily::Cdna4) {
-    required_sgprs = std::max(required_sgprs, 34u); // s32 stack pointer, s33 frame pointer
-  }
-  dp.sgprs_per_wf = std::min(required_sgprs, sgpr_limit);
+  dp.sgprs_per_wf = std::min(sgprs, sgpr_limit);
   dp.shared_vgpr_count = shared_vgprs;
   dp.vgprs_per_wf = std::min(vgprs > 0 ? vgprs : vgpr_limit, vgpr_limit);
   if (arch == rocjitsu::IsaFamily::Cdna2 || arch == rocjitsu::IsaFamily::Cdna3 ||
