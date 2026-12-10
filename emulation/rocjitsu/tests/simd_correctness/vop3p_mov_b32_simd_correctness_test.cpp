@@ -2,20 +2,18 @@
 // SPDX-License-Identifier: MIT
 
 // Packed MOV word selectors with scalar/VGPR sources, raw payloads and inactive lanes.
-// Both scalar and native execution use decoded production handlers.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 
 #include <array>
 #include <cstdint>
@@ -24,7 +22,6 @@
 #include <string>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t WF_SIZE = 64;
@@ -135,14 +132,6 @@ struct Fixture {
   }
 };
 
-// Restores the process force-scalar gate on scope exit so flipping it for an
-// in-process A/B comparison cannot leak into later tests in the same process.
-struct ForceScalarGuard {
-  bool orig;
-  ForceScalarGuard() : orig(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(orig); }
-};
-
 std::array<uint64_t, WF_SIZE> expected(uint32_t rot, uint64_t exec, uint32_t op_sel) {
   std::array<uint64_t, WF_SIZE> out{};
   const uint64_t sentinel = uint64_t{DST_SENTINEL} | (uint64_t{DST_SENTINEL} << 32);
@@ -164,11 +153,8 @@ std::array<uint64_t, WF_SIZE> expected(uint32_t rot, uint64_t exec, uint32_t op_
 }
 
 void check(uint64_t exec) {
-  ForceScalarGuard gate_guard;
-
-  auto run_mode = [&](const ArchCase &arch, bool force_scalar, uint32_t rot,
-                      uint32_t op_sel) -> std::array<uint64_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto execute = [&](const ArchCase &arch, uint32_t rot,
+                     uint32_t op_sel) -> std::array<uint64_t, WF_SIZE> {
     Fixture fx(arch);
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -189,26 +175,18 @@ void check(uint64_t exec) {
     for (uint32_t rot = 0; rot < kVals.size(); ++rot) {
       for (uint32_t op_sel = 0; op_sel < 4; ++op_sel) {
         const auto golden = expected(rot, exec, op_sel);
-        const auto scalar_out = run_mode(arch, /*force_scalar=*/true, rot, op_sel);
-        const auto simd_out = run_mode(arch, /*force_scalar=*/false, rot, op_sel);
+        const auto result = execute(arch, rot, op_sel);
 
-        EXPECT_EQ(scalar_out, golden)
-            << arch.name << " v_pk_mov_b32_vop3p rot=" << rot << " op_sel=" << op_sel
-            << ": scalar path diverged from word-selection reference";
-        EXPECT_EQ(simd_out, golden)
-            << arch.name << " v_pk_mov_b32_vop3p rot=" << rot << " op_sel=" << op_sel
-            << ": SIMD path diverged from word-selection reference";
+        EXPECT_EQ(result, golden) << arch.name << " v_pk_mov_b32_vop3p rot=" << rot
+                                  << " op_sel=" << op_sel
+                                  << ": SIMD path diverged from word-selection reference";
 
         for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
           const bool active = (exec >> lane) & 1ULL;
           if (!active) {
             const uint64_t sentinel = uint64_t{DST_SENTINEL} | (uint64_t{DST_SENTINEL} << 32);
-            EXPECT_EQ(simd_out[lane], sentinel)
-                << arch.name << " rot=" << rot << " op_sel=" << op_sel
-                << ": clobbered inactive lane " << lane;
-            EXPECT_EQ(scalar_out[lane], sentinel)
-                << arch.name << " rot=" << rot << " op_sel=" << op_sel
-                << ": clobbered inactive lane " << lane;
+            EXPECT_EQ(result[lane], sentinel) << arch.name << " rot=" << rot << " op_sel=" << op_sel
+                                              << ": clobbered inactive lane " << lane;
           }
         }
       }
@@ -221,8 +199,6 @@ TEST(Vop3pMovB32SimdCorrectness, FullExec) { check(/*exec=*/~0ULL); }
 TEST(Vop3pMovB32SimdCorrectness, PartialExec) { check(/*exec=*/0xA5A5'F0F0'1234'8001ULL); }
 
 TEST(Vop3pMovB32SimdCorrectness, MixedSgprPairAndVgprPairGolden) {
-
-  ForceScalarGuard gate_guard;
   struct MixedSourceCase {
     const char *name;
     uint32_t src0;
@@ -237,9 +213,8 @@ TEST(Vop3pMovB32SimdCorrectness, MixedSgprPairAndVgprPairGolden) {
        uint64_t{kMixedVgprLo} | (uint64_t{kMixedSgprHi} << 32)},
   }};
 
-  auto run_mode = [&](const ArchCase &arch, const MixedSourceCase &test_case,
-                      bool force_scalar) -> std::array<uint64_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto execute = [&](const ArchCase &arch,
+                     const MixedSourceCase &test_case) -> std::array<uint64_t, WF_SIZE> {
     Fixture fx(arch);
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -258,18 +233,13 @@ TEST(Vop3pMovB32SimdCorrectness, MixedSgprPairAndVgprPairGolden) {
 
   for (const auto &arch : kArchCases) {
     for (const auto &test_case : kCases) {
-      const auto scalar_out = run_mode(arch, test_case, /*force_scalar=*/true);
-      const auto simd_out = run_mode(arch, test_case, /*force_scalar=*/false);
+      const auto result = execute(arch, test_case);
       for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-        EXPECT_EQ(scalar_out[lane], test_case.golden)
-            << arch.name << " " << test_case.name
-            << ": scalar mixed SGPR/VGPR result differs at lane " << lane;
-        EXPECT_EQ(simd_out[lane], test_case.golden)
+        EXPECT_EQ(result[lane], test_case.golden)
             << arch.name << " " << test_case.name
             << ": SIMD mixed SGPR/VGPR result differs at lane " << lane;
       }
     }
   }
 }
-
 } // namespace

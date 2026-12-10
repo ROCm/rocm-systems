@@ -6,14 +6,13 @@
 #include "rj_arith/detail/rj_arith_conversion.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 #include "rj_arith/detail/rj_arith_math.h"
-#include "rj_arith/internal/compatibility.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/alu_exceptions.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dpp_sdwa_ops.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vector_exec.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/operand.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include <algorithm>
 #include <array>
@@ -22,7 +21,6 @@
 #include <optional>
 
 namespace rocjitsu::amdgpu::arith {
-
 // Source observations follow EXEC even when DPP suppresses destination lanes.
 // Evaluation and writes use EXEC intersected with the VGPR write mask.
 
@@ -366,19 +364,15 @@ inline void execute_float_conversion(Wavefront &wave, FloatUnary32Function wave3
   }
 }
 
-// Execute with guest FP modes and routed operands. Compatibility preserves the
-// legacy RCP_IFLAG/SQRT status from all EXEC lanes, including suppressed writes.
+// Execute with guest FP modes and routed operands.
 // Rejected calls commit neither results nor state.
 // Exponent extraction returns an integer and ignores guest arithmetic rounding.
 template <typename Write>
 inline void execute_float_unary32_with_writer(Wavefront &wave, FloatUnary32Function wave32,
                                               FloatUnary64Function wave64, uint64_t flags,
                                               uint64_t modifiers, const Operand &source, bool rdna3,
-                                              bool guest_rounding, bool compatibility_all_exec,
-                                              Write write) {
-  const bool all_exec = compatibility_all_exec &&
-                        (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  const uint64_t exec_mask = all_exec ? wave.exec() : wave.exec() & wave.vgpr_write_mask();
+                                              bool guest_rounding, Write write) {
+  const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
   if (!wave.exec()) {
     return;
   }
@@ -407,15 +401,14 @@ inline void execute_float_unary32_with_writer(Wavefront &wave, FloatUnary32Funct
 inline void execute_float_unary32(Wavefront &wave, FloatUnary32Function wave32,
                                   FloatUnary64Function wave64, uint64_t flags, uint64_t modifiers,
                                   const Operand &destination, const Operand &source, bool rdna3,
-                                  bool guest_rounding = false,
-                                  bool compatibility_all_exec = false) {
-  execute_float_unary32_with_writer(
-      wave, wave32, wave64, flags, modifiers, source, rdna3, guest_rounding, compatibility_all_exec,
-      [&](uint64_t exec_mask, auto invoke) {
-        RegisterAccess registers(wave);
-        return write_vector32_result(wave, registers, destination, exec_mask, invoke,
-                                     (exec_mask & ~wave.vgpr_write_mask()) == 0);
-      });
+                                  bool guest_rounding = false) {
+  execute_float_unary32_with_writer(wave, wave32, wave64, flags, modifiers, source, rdna3,
+                                    guest_rounding, [&](uint64_t exec_mask, auto invoke) {
+                                      RegisterAccess registers(wave);
+                                      return write_vector32_result(
+                                          wave, registers, destination, exec_mask, invoke,
+                                          (exec_mask & ~wave.vgpr_write_mask()) == 0);
+                                    });
 }
 
 // Round and apply output modifiers in rj-arith before SDWA byte placement.
@@ -628,19 +621,14 @@ inline void execute_packed_rtz_sdwa(Inst &inst, Wavefront &wave, FloatBinary32Fu
 }
 
 // Execute binary arithmetic and let the library compute optional FP causes.
-// DPP can suppress vector stores without suppressing Compatibility MUL status;
-// stage only that differing-mask case, preserving the ordinary direct SIMD call.
 template <typename Write>
 inline void execute_float_binary32_with_writer(Wavefront &wave, FloatBinary32Function wave32,
                                                FloatBinary64Function wave64, uint64_t flags,
                                                uint64_t modifiers, const Operand &lhs,
-                                               const Operand &rhs, bool rdna3,
-                                               bool compatibility_mul, Write write) {
+                                               const Operand &rhs, bool rdna3, Write write) {
   if (!wave.exec()) {
     return;
   }
-  const bool status_uses_exec =
-      compatibility_mul && (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
   const uint64_t write_mask = wave.exec() & wave.vgpr_write_mask();
   flags = float32_flags(wave, flags, rdna3);
   RegisterAccess registers(wave);
@@ -656,25 +644,7 @@ inline void execute_float_binary32_with_writer(Wavefront &wave, FloatBinary32Fun
                : wave64(flags, mask, modifiers, d, &a.data, &b.data, &causes);
   };
   bool success;
-  if (status_uses_exec && write_mask != wave.exec()) {
-    uint32_t results[64]{};
-    uint32_t *output = results;
-    if (::rocjitsu::arith::mul_f32_compatibility_staged(
-            flags, wave.exec(), write_mask, wave.wf_size(), rdna3, uint32_t(modifiers), &output,
-            &a.data, &b.data, &causes,
-            wave.cu().arch() == rocjitsu::IsaFamily::Cdna5) != RJ_ARITH_SUCCESS) {
-      wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
-      return;
-    }
-    success = write([&](uint32_t *const *d, uint64_t mask) {
-      for (unsigned lane = 0; lane < wave.wf_size(); ++lane) {
-        if (mask & (1ULL << lane)) {
-          d[0][lane] = results[lane];
-        }
-      }
-      return RJ_ARITH_SUCCESS;
-    });
-  } else if (!write_mask) {
+  if (!write_mask) {
     // Active EXEC still requires semantics validation even when DPP writes nothing.
     success = invoke(nullptr, 0) == RJ_ARITH_SUCCESS;
     if (!success) {
@@ -693,9 +663,9 @@ inline void execute_float_binary32_with_writer(Wavefront &wave, FloatBinary32Fun
 inline void execute_float_binary32(Wavefront &wave, FloatBinary32Function wave32,
                                    FloatBinary64Function wave64, uint64_t flags, uint64_t modifiers,
                                    const Operand &destination, const Operand &lhs,
-                                   const Operand &rhs, bool rdna3, bool compatibility_mul = false) {
+                                   const Operand &rhs, bool rdna3) {
   execute_float_binary32_with_writer(
-      wave, wave32, wave64, flags, modifiers, lhs, rhs, rdna3, compatibility_mul, [&](auto invoke) {
+      wave, wave32, wave64, flags, modifiers, lhs, rhs, rdna3, [&](auto invoke) {
         RegisterAccess registers(wave);
         return write_vector32_result(wave, registers, destination,
                                      wave.exec() & wave.vgpr_write_mask(), invoke);
@@ -761,7 +731,7 @@ inline void execute_mixed_fma(Wavefront &wave, FloatTernaryWave32Function wave32
   }
   const unsigned half_sources = unsigned((modifiers >> 13) & 7);
   const bool half_output = destination_bytes != 0xF;
-  // The inherited gfx10/gfx1150/gfx1250 models preserve half inputs and results.
+  // The inherited gfx10/gfx1250 models preserve half inputs and results.
   // Half outputs also preserve FP32 inputs; FP32 outputs apply their own MODE.
   const unsigned denorm32 = preserve_half_denormals && half_output ? 3u : wave.fp_denorm_mode_f32();
   const unsigned denorm16 = gfx908                    ? denorm32
@@ -1550,5 +1520,4 @@ inline void execute_sdwa_float_binary16(Inst &inst, Wavefront &wave, FloatBinary
   wave.set_trapsts(wave.trapsts() | causes);
   wave.raise_alu_causes(causes);
 }
-
 } // namespace rocjitsu::amdgpu::arith

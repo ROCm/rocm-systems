@@ -1,23 +1,20 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Decoded conditional selection and halfword packing agree across scalar/native dispatch.
+// Decoded conditional selection and halfword packing with conditional masks and inactive lanes.
 // Selected masks preserve inactive destinations; inputs include mixed raw bit patterns.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-
-#include "util/simd.h"
 
 #include <array>
 #include <cstdint>
@@ -26,7 +23,6 @@
 #include <string>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t WF_SIZE = 64;
@@ -155,19 +151,8 @@ struct Fixture {
   }
 };
 
-// Restores the process force-scalar gate on scope exit so flipping it for an
-// in-process A/B comparison cannot leak into later tests in the same process.
-struct ForceScalarGuard {
-  bool orig;
-  ForceScalarGuard() : orig(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(orig); }
-};
-
 void check_cndmask_one(uint64_t exec, uint64_t sel) {
-  ForceScalarGuard gate_guard;
-
-  auto run_mode = [&](bool force_scalar, uint32_t rot) -> std::array<uint32_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto execute = [&](uint32_t rot) -> std::array<uint32_t, WF_SIZE> {
     Fixture fx;
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -187,20 +172,12 @@ void check_cndmask_one(uint64_t exec, uint64_t sel) {
   };
 
   for (uint32_t rot = 0; rot < kSrcA.size(); ++rot) {
-    const auto scalar_out = run_mode(/*force_scalar=*/true, rot);
-    const auto simd_out = run_mode(/*force_scalar=*/false, rot);
-
-    EXPECT_EQ(scalar_out, simd_out)
-        << "v_cndmask_b32_vop3 sel=0x" << std::hex << sel << " rot=" << std::dec << rot
-        << ": SIMD path diverged from scalar body";
+    const auto result = execute(rot);
 
     for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
       const bool active = (exec >> lane) & 1ULL;
       if (!active) {
-        EXPECT_EQ(simd_out[lane], DST_SENTINEL)
-            << "v_cndmask_b32_vop3 sel=0x" << std::hex << sel << " rot=" << std::dec << rot
-            << ": clobbered inactive lane " << lane;
-        EXPECT_EQ(scalar_out[lane], DST_SENTINEL)
+        EXPECT_EQ(result[lane], DST_SENTINEL)
             << "v_cndmask_b32_vop3 sel=0x" << std::hex << sel << " rot=" << std::dec << rot
             << ": clobbered inactive lane " << lane;
       }
@@ -209,10 +186,7 @@ void check_cndmask_one(uint64_t exec, uint64_t sel) {
 }
 
 void check_pack_one(uint64_t exec) {
-  ForceScalarGuard gate_guard;
-
-  auto run_mode = [&](bool force_scalar, uint32_t rot) -> std::array<uint32_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto execute = [&](uint32_t rot) -> std::array<uint32_t, WF_SIZE> {
     Fixture fx;
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -229,18 +203,12 @@ void check_pack_one(uint64_t exec) {
   };
 
   for (uint32_t rot = 0; rot < kSrcA.size(); ++rot) {
-    const auto scalar_out = run_mode(/*force_scalar=*/true, rot);
-    const auto simd_out = run_mode(/*force_scalar=*/false, rot);
-
-    EXPECT_EQ(scalar_out, simd_out)
-        << "v_pack_b32_f16_vop3 rot=" << rot << ": SIMD path diverged from scalar body";
+    const auto result = execute(rot);
 
     for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
       const bool active = (exec >> lane) & 1ULL;
       if (!active) {
-        EXPECT_EQ(simd_out[lane], DST_SENTINEL)
-            << "v_pack_b32_f16_vop3 rot=" << rot << ": clobbered inactive lane " << lane;
-        EXPECT_EQ(scalar_out[lane], DST_SENTINEL)
+        EXPECT_EQ(result[lane], DST_SENTINEL)
             << "v_pack_b32_f16_vop3 rot=" << rot << ": clobbered inactive lane " << lane;
       }
     }
@@ -248,12 +216,10 @@ void check_pack_one(uint64_t exec) {
 }
 
 void check_pack_opsel_high_halves(uint64_t exec) {
-  ForceScalarGuard gate_guard;
   constexpr uint32_t kOpSelSrc0Src1High = 0x3u;
   constexpr uint32_t kRot = 5;
 
-  auto run_mode = [&](bool force_scalar) -> std::array<uint32_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto execute = [&]() -> std::array<uint32_t, WF_SIZE> {
     Fixture fx;
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -270,8 +236,7 @@ void check_pack_opsel_high_halves(uint64_t exec) {
     return out;
   };
 
-  const auto scalar_out = run_mode(/*force_scalar=*/true);
-  const auto simd_out = run_mode(/*force_scalar=*/false);
+  const auto result = execute();
   // Each half is flushed when MODE disables F16 input denormals and a NaN is
   // quieted when the target quiets NaNs, as on gfx1201.
   Fixture defaults;
@@ -292,15 +257,14 @@ void check_pack_opsel_high_halves(uint64_t exec) {
   for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
     const bool active = (exec >> lane) & 1ULL;
     if (!active) {
-      EXPECT_EQ(scalar_out[lane], DST_SENTINEL) << "scalar clobbered inactive lane " << lane;
-      EXPECT_EQ(simd_out[lane], DST_SENTINEL) << "simd clobbered inactive lane " << lane;
+      EXPECT_EQ(result[lane], DST_SENTINEL) << "simd clobbered inactive lane " << lane;
       continue;
     }
     const uint16_t lo = canonical(high16(kSrcA[lane % kSrcA.size()]));
     const uint16_t hi = canonical(high16(kSrcB[(lane + kRot) % kSrcB.size()]));
     const uint32_t want = static_cast<uint32_t>(lo) | (static_cast<uint32_t>(hi) << 16);
-    EXPECT_EQ(scalar_out[lane], want) << "scalar lane " << lane;
-    EXPECT_EQ(simd_out[lane], want) << "simd lane " << lane;
+
+    EXPECT_EQ(result[lane], want) << "simd lane " << lane;
     const uint32_t low_half_result =
         static_cast<uint32_t>(low16(kSrcA[lane % kSrcA.size()])) |
         (static_cast<uint32_t>(low16(kSrcB[(lane + kRot) % kSrcB.size()])) << 16);
@@ -330,5 +294,4 @@ TEST(Vop3CndmaskPackSimdCorrectness, Pack_PartialExec) {
 TEST(Vop3CndmaskPackSimdCorrectness, Pack_OpSelHighHalves) {
   check_pack_opsel_high_halves(/*exec=*/0xA5A5'F0F0'1234'8001ULL);
 }
-
 } // namespace

@@ -9,6 +9,7 @@
 #include "common/cpu.h"
 #include "common/dpp_reference.h"
 #include "common/floating_point.h"
+#include "common/nonuniform.h"
 #include "common/registers.h"
 #include "common/semantics.h"
 #include "common/wave.h"
@@ -21,7 +22,6 @@
 #include <vector>
 
 namespace rocjitsu::arith::test {
-
 // Enumerate supported dot modifiers, including combined and DPP cases.
 inline std::vector<uint64_t> dot_instruction_flag_cases(uint32_t modifiers) {
   std::vector<uint64_t> instruction_flag_cases{0};
@@ -72,6 +72,46 @@ template <int Lanes, bool Bf16, bool HalfOutput> Registers<4, Lanes> dot2_inputs
   return input;
 }
 
+// Build varying DOT operands, then park one rotating special encoding per
+// source. SlotBits selects
+// the factor format: 8 for DOT4/DOT8 byte slots, 16 for packed DOT2 halves.
+// Register 2 is the FP32 accumulator unless HalfAccumulator packs it like a factor.
+template <int SlotBits, bool Alternate, bool HalfAccumulator, int Lanes,
+          bool AlternateB = Alternate>
+Registers<4, Lanes> nonuniform_dot_inputs(int sample) {
+  static_assert(SlotBits == 8 || SlotBits == 16);
+  Registers<4, Lanes> input;
+  for (int reg = 0; reg < 4; ++reg) {
+    for (int lane = 0; lane < Lanes; ++lane) {
+      input.v[reg][lane] = nonuniform_word(sample, reg, lane);
+    }
+  }
+  // Each source holds specials on a lane that moves every sample.
+  for (int reg = 0; reg < 3; ++reg) {
+    uint32_t word = 0;
+    if (reg == 2 && !HalfAccumulator) {
+      word = nonuniform_special(kNonuniformF32Specials, sample, reg);
+    } else if constexpr (SlotBits == 8) {
+      // Four different FP8/BF8 encodings avoid repeating a single byte slot.
+      for (int slot = 0; slot < 4; ++slot) {
+        uint32_t bits = (reg == 1 ? AlternateB : Alternate)
+                            ? nonuniform_special(kNonuniformBf8Specials, sample, reg + slot)
+                            : nonuniform_special(kNonuniformFp8Specials, sample, reg + slot);
+        word |= bits << (8 * slot);
+      }
+    } else {
+      // Different encodings in the low and high halves of the same word.
+      for (int slot = 0; slot < 2; ++slot) {
+        uint32_t bits = Alternate ? nonuniform_special(kNonuniformBf16Specials, sample, reg + slot)
+                                  : nonuniform_special(kNonuniformF16Specials, sample, reg + slot);
+        word |= bits << (16 * slot);
+      }
+    }
+    input.v[reg][nonuniform_special_lane(sample, reg, Lanes)] = word;
+  }
+  return input;
+}
+
 // Invoke the selected dot API shape, accounting for accumulator and FP-status parameters.
 template <bool Accumulate, bool HasStatus, typename Call, typename Mask>
 int invoke_dot(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
@@ -86,8 +126,7 @@ int invoke_dot(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_f
   }
 }
 
-// Only loose arithmetic uses the mathematical reference. Exact DOT2 uses its
-// architecture's captured goldens separately, including fallback/compatibility.
+// Only loose arithmetic uses the mathematical reference.
 template <int Lanes, bool Accumulate, bool HasStatus, typename Call, typename Check>
 void check_loose_dot(Call call, const Registers<4, Lanes> &input, Check check, uint32_t modifiers,
                      bool has_exact, uint64_t guest_flags = 0) {
@@ -163,5 +202,4 @@ void check_loose_dot(Call call, const Registers<4, Lanes> &input, Check check, u
     }
   }
 }
-
 } // namespace rocjitsu::arith::test

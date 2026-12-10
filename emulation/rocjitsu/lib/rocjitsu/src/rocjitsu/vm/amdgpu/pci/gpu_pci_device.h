@@ -35,6 +35,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <utility>
@@ -45,6 +46,7 @@ namespace rocjitsu {
 class SoC;
 class MesBlockModel;
 class SdmaBlockModel;
+class SmuBlockModel;
 class NbifHdpBlockModel;
 namespace amdgpu {
 class SdmaPacketCallbacks;
@@ -61,6 +63,10 @@ public:
   /// @brief Aperture onto that memory. Must be a power of two; derive it with
   /// @ref gpu_pci_spec_from_config rather than leaving it unset.
   uint64_t vram_aperture_bytes = 0;
+  /// @brief How the device reaches the aperture: mapped wherever the host
+  /// supports it, unless a caller asks for file access. A device that goes by
+  /// file offset presents a memory BAR that traps rather than one a VMM maps.
+  VramStore::Access vram_access = VramStore::kDefaultAccess;
   uint64_t doorbell_aperture_bytes = 0; ///< Doorbell aperture size.
   uint64_t register_aperture_bytes = 0; ///< Register aperture size.
   /// @brief The blocks this device publishes to a guest driver.
@@ -198,6 +204,8 @@ public:
 
   [[nodiscard]] int64_t bar_access(int bar, std::span<std::byte> buf, uint64_t offset,
                                    bool write) override;
+  [[nodiscard]] int64_t begin_bar_access(int bar, std::span<std::byte> buf, uint64_t offset,
+                                         bool write, std::function<void()> &completion) override;
   void dma_map(const simdojo::DmaRegion &region) override;
   void dma_unmap(const simdojo::DmaRegion &region) override;
   util::Result reset(simdojo::ResetKind kind, util::DiagnosticEmitter diag = {}) override;
@@ -289,23 +297,26 @@ private:
                                               uint64_t shared_limit, uint64_t private_base,
                                               uint64_t private_limit) override;
 
-  [[nodiscard]] int64_t access_registers(std::span<std::byte> buf, uint64_t offset, bool write);
+  [[nodiscard]] int64_t access_registers(std::span<std::byte> buf, uint64_t offset, bool write,
+                                         std::function<void()> &completion);
   [[nodiscard]] int64_t access_memory(std::span<std::byte> buf, uint64_t offset, bool write,
                                       std::span<std::byte> backing);
 
   class DoorbellNotification {
   public:
     DoorbellNotification(std::weak_ptr<simdojo::PciTransportSession> session, uint64_t generation,
-                         uint64_t reset_epoch, uint64_t byte_offset, uint64_t value,
-                         std::size_t width)
+                         uint64_t reset_epoch, std::array<uint64_t, 2> sdma_generations,
+                         uint64_t byte_offset, uint64_t value, std::size_t width)
         : session_(std::move(session)), generation_(generation), reset_epoch_(reset_epoch),
-          byte_offset_(byte_offset), value_(value), width_(width) {}
+          sdma_generations_(sdma_generations), byte_offset_(byte_offset), value_(value),
+          width_(width) {}
 
   private:
     friend class GpuPciDevice;
     std::weak_ptr<simdojo::PciTransportSession> session_;
     uint64_t generation_ = 0;
     uint64_t reset_epoch_ = 0;
+    std::array<uint64_t, 2> sdma_generations_{};
     uint64_t byte_offset_ = 0;
     uint64_t value_ = 0;
     std::size_t width_ = 0;
@@ -371,6 +382,11 @@ private:
   private:
     friend class GpuPciDevice;
     std::mutex mutex_;
+    // Only the owner and retirement wait here. Worker requests must remain
+    // nonblocking while the owner performs a transport operation.
+    std::mutex dispatch_mutex_;
+    std::stop_source ring_stop_{std::nostopstate};
+    uint64_t ring_generation_ = 0;
     std::optional<SdmaPciEffect> pending_;
     std::optional<SdmaPciEffectResult> result_;
     std::function<bool(const std::shared_ptr<SdmaPciCallbackState> &, const SdmaPciEffect &)>
@@ -399,6 +415,7 @@ private:
     std::weak_ptr<simdojo::PciTransportSession> session;
     uint64_t generation = 0;
     uint64_t reset_epoch = 0;
+    uint64_t ring_generation = 0;
     uint32_t queue_id = 0;
     uint32_t engine_id = 0;
     uint64_t consumer_cursor = 0;
@@ -422,9 +439,11 @@ private:
   void enqueue_doorbell_retry(const DoorbellNotification &notification, IpBlockModel *model,
                               simdojo::Tick now, simdojo::Tick backoff);
   void discard_doorbell_retry(const DoorbellNotification &notification, IpBlockModel *model);
-  [[nodiscard]] static bool same_doorbell_retry_target(const DoorbellRetry &retry,
-                                                       const DoorbellNotification &notification,
-                                                       const IpBlockModel *model);
+  [[nodiscard]] DoorbellDisposition submit_doorbell(const DoorbellNotification &notification,
+                                                    IpBlockModel &model);
+  [[nodiscard]] bool same_doorbell_retry_target(const DoorbellRetry &retry,
+                                                const DoorbellNotification &notification,
+                                                const IpBlockModel *model) const;
   [[nodiscard]] FrontendOperationLease acquire_frontend_operation(uint64_t reset_epoch);
   void finish_frontend_operation();
   void close_doorbell_admission_for_reset();
@@ -438,13 +457,19 @@ private:
   void drain_interrupts();
   void drain_sdma_pci_effects();
   void cancel_sdma_pci_effects();
+  void finish_sdma_disable(uint32_t engine, SdmaPciCallbackState &state);
+  /// @brief Store and observe a register write under register_command_mutex_.
+  [[nodiscard]] bool store_register(uint64_t byte_offset, uint32_t value,
+                                    std::function<void()> &completion);
   [[nodiscard]] bool teardown_frontend_queues();
   [[nodiscard]] amdgpu::SdmaPacketCallbacks
   make_sdma_callbacks(const amdgpu::SdmaQueueContext &context);
   [[nodiscard]] std::function<void(const amdgpu::SdmaQueueProgress &)>
   make_sdma_progress_observer(const amdgpu::SdmaQueueContext &context);
 
-  void reset_registers();
+  void reset_registers(IpBlockModel *preserved = nullptr);
+  void reset_mode2();
+  util::Result reset_asic_state(util::DiagnosticEmitter diag, IpBlockModel *preserved = nullptr);
 
   /// @brief Build a model for every published block whose version is known, and
   ///        check that no two of them answer the same register.
@@ -509,6 +534,8 @@ private:
   /// @details RegisterAperture protects each stored dword, while a bank-select
   /// write and the selected block's update must also be ordered as one command.
   mutable std::mutex register_command_mutex_;
+  /// Register-backed bindings only, protected by register_command_mutex_.
+  std::array<std::weak_ptr<SdmaPciCallbackState>, 2> driver_sdma_states_;
 
   /// @brief Core SDMA queue binding factory shared by every PCI queue adapter.
   /// @details Declared before the block models so it outlives every binding factory
@@ -549,6 +576,7 @@ private:
   /// @brief Queue-owning adapters, borrowed from @ref models_.
   MesBlockModel *mes_ = nullptr;
   SdmaBlockModel *sdma_ = nullptr;
+  SmuBlockModel *smu_ = nullptr;
   NbifHdpBlockModel *hdp_ = nullptr;
 
   /// @brief Video memory and the window onto it, owned as one thing.

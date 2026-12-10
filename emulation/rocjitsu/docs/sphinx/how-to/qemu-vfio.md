@@ -204,6 +204,13 @@ python3 scripts/run-vfio-guest.py \
   --reject-log 'guest: FATAL:'
 ```
 
+To run this example without a checkout, set `PREFIX` to the absolute path of
+your VFIO-enabled installation. With the default install layout, invoke
+`"$PREFIX/bin/run-vfio-guest.py"` with `--rocjitsu "$PREFIX/bin/rocjitsu"` and
+`--config "$PREFIX/share/rocjitsu/configs/gfx1250_mi455x.json"`. Keep the other
+arguments above. The launcher resolves relative paths from the working
+directory and does not search `PATH` for the server.
+
 The 1 GiB VRAM limit leaves enough guest VRAM for ROCr to provision queue
 scratch at the device's advertised occupancy. A smaller limit can be adequate
 for scratch-free kernels but may make a private-segment dispatch wait

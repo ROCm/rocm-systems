@@ -11,6 +11,7 @@
 #include "common/semantics.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
+#include "rj_cpu/rj_cpu.h"
 #include "wmma/helpers.h"
 #include <algorithm>
 
@@ -154,7 +155,7 @@ TEST(SwmmacI32Iu4K64W32, NonAscendingMetadataPairs) {
                                               RJ_ARITH_WMMA_CLAMP}}) {
     Registers expected = input;
     ASSERT_EQ(rj_arith_v_swmmac_i32_16x16x64_iu4_w32(
-                  RJ_ARITH_CPU_BASELINE | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, mode, expected.v + 6,
+                  RJ_CPU_BASELINE | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, mode, expected.v + 6,
                   expected.v, expected.v + 2, expected.v + 14),
               RJ_ARITH_SUCCESS);
     for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {

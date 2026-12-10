@@ -27,6 +27,11 @@
 #include <stdint.h>
 
 namespace rocjitsu::arith::test {
+// Permute the 32-entry golden table within each wave half and offset the upper
+// Wave64 half so corresponding lanes cannot repeat the lower half.
+template <int Lanes> constexpr int unary_golden_index(int scenario, int lane) {
+  return ((lane * (Lanes == 64 ? 15 : 1) + (lane / 32) * 7 + scenario) % 32 + 32) % 32;
+}
 
 // Check unary math results and semantics/status support across CPU levels for the supplied entry
 // point. extra_modifiers lists controls exercised by separate focused tests.
@@ -237,16 +242,23 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
           if (precise) {
             if constexpr (!Half) {
               // Empirical math outputs come from goldens, not a libm oracle.
+              // Offset the golden index per scenario and per 32-lane half so a
+              // Wave64 cannot repeat its lower half, which would let a backend
+              // evaluate 32 lanes and publish them twice.
               for (int lane = 0; lane < Lanes; ++lane) {
-                input.v[0][lane] = unary_inputs[lane % 32];
+                input.v[0][lane] = unary_inputs[unary_golden_index<Lanes>(scenario, lane)];
               }
               mode &= ~(RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_ABS_A);
             } else if (op == 7 || op == 8) {
               // Exactly representable exp/log identities; random noninteger
               // inputs below are only checked with the loose reference.
+              // Pack different identities in the two halves of each word so a
+              // backend that narrowed one half and duplicated it is visible.
               const uint16_t identities[] = {0, 0x3c00, 0x4000, 0x4400};
               for (int lane = 0; lane < Lanes; ++lane) {
-                input.v[0][lane] = uint32_t(identities[lane % 4]) * 0x10001U;
+                input.v[0][lane] =
+                    uint32_t(identities[(lane + lane / 16 + scenario) % 4]) |
+                    (uint32_t(identities[(lane + lane / 16 + scenario + 1) % 4]) << 16);
               }
               mode &= ~(RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_ABS_A);
             }
@@ -271,8 +283,7 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
           }
           // SQRT status gets dedicated literal cases below; other semantics
           // must not access status even when supplied with valid storage.
-          if (semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
-              !(reporting && semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY)) {
+          if (semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             EXPECT_EQ(status, 0x80000040U);
           }
           uint32_t effective = uint32_t(mode);
@@ -302,7 +313,9 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
             } else {
               float expected;
               if (precise) {
-                expected = std::bit_cast<float>(unary_goldens[op][source < 0 ? 0 : source % 32]);
+                expected = std::bit_cast<float>(
+                    unary_goldens[op]
+                                 [source < 0 ? 0 : unary_golden_index<Lanes>(scenario, source)]);
                 expected = omod_f32_reference(expected, effective);
                 if (effective & RJ_ARITH_ALU_CLAMP) {
                   expected = !(expected > 0) ? 0 : std::min(expected, 1.0f);
@@ -401,8 +414,7 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
             ASSERT_EQ(
                 call(cpu | semantics, exec_mask, clamp ? RJ_ARITH_ALU_CLAMP : 0, r.v, r.v, &status),
                 RJ_ARITH_SUCCESS);
-            bool report = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
-                          semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY;
+            bool report = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
             bool exceptional = (exec_mask & 1) || (Gfx12 && ((exec_mask >> (Lanes - 1)) & 1));
             EXPECT_EQ(status,
                       0x80000000U | (report && exceptional && (!Gfx12 || !clamp) ? 0x40U : 0));
@@ -416,12 +428,11 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
 // CDNA's inherited rounding/decomposition quiets signaling NaNs even with
 // IEEE clear. Keep the existing arithmetic/aliasing checks and pin down that delta.
 template <int Lanes, bool Half, typename Call> void check_cdna_integral_unary(Call call, int op) {
-  // Exercise the inherited numeric model through Compatibility, without claiming
-  // empirical qualification. The direct strict rejection is checked below.
+  // The direct strict rejection is checked below.
   auto numeric = [call](uint64_t flags, WaveMask<Lanes> exec_mask, uint64_t mode,
                         uint32_t *const *d, const uint32_t *const *a, uint32_t *status) {
     if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-      flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_COMPATIBILITY;
+      flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
     }
     return call(flags, exec_mask, mode, d, a, status);
   };
@@ -450,5 +461,4 @@ template <int Lanes, bool Half, typename Call> void check_cdna_integral_unary(Ca
     }
   }
 }
-
 } // namespace rocjitsu::arith::test

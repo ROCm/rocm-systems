@@ -7,12 +7,12 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/tensor_dma.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
-#include "rocjitsu/vm/amdgpu/cluster_lds_multicast.h"
+#include "rocjitsu/vm/amdgpu/cu/cluster_lds_multicast.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/image_address.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_pipeline.h"
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
-#include "rocjitsu/vm/amdgpu/memory_pipeline.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4_packet_processor.h"
-#include "rocjitsu/vm/graphics/image_address.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/plugins/plugin_config_resolver.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
@@ -620,10 +620,16 @@ public:
   std::function<void(amdgpu::Wavefront &)> after_instruction;
 };
 
-TEST(GpuVmPipeline, NestedStepPreservesOuterInstructionSnapshot) {
+void check_nested_step_preserves_outer_instruction_snapshot(bool retain) {
   TranslatedPipelineContext context;
   ASSERT_NO_FATAL_FAILURE(context.initialize());
   ASSERT_NE(context.wf, nullptr);
+  if (retain) {
+    auto admitted = context.sim.soc->gpu_vm().snapshot_pinned(context.address_space);
+    ASSERT_TRUE(admitted);
+    context.wf->set_vm_access(
+        util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(std::move(*admitted)));
+  }
   constexpr uint64_t kCode = 0x1000, kData = 0x2000;
   constexpr uint32_t kValue = 0x12345678, kDestination = 1;
   constexpr auto load = cdna5::build_vglobal(
@@ -650,6 +656,11 @@ TEST(GpuVmPipeline, NestedStepPreservesOuterInstructionSnapshot) {
     wf.set_debug_halted(true);
     static_cast<void>(context.cu->step());
     wf.set_debug_halted(false);
+    // The recursive step must not retain its backing in the outer quantum.
+    std::weak_ptr<TestExternalAddressSpace> retired = nested_backing;
+    EXPECT_TRUE(context.sim.soc->gpu_vm().unregister_address_space(nested_handle));
+    nested_backing.reset();
+    EXPECT_TRUE(retired.expired());
   };
   plugin->after_instruction = [&](amdgpu::Wavefront &wf) {
     if (&wf == context.wf) {
@@ -677,6 +688,14 @@ TEST(GpuVmPipeline, NestedStepPreservesOuterInstructionSnapshot) {
   EXPECT_TRUE(entered);
   EXPECT_EQ(faults, 0u);
   EXPECT_EQ(context.cu->read_vgpr_storage(context.wf->vgpr_alloc().base + kDestination, 0), kValue);
+}
+
+TEST(GpuVmPipeline, NestedStepPreservesOuterInstructionSnapshot) {
+  check_nested_step_preserves_outer_instruction_snapshot(false);
+}
+
+TEST(GpuVmPipeline, NestedStepPreservesRetainedInstructionSnapshot) {
+  check_nested_step_preserves_outer_instruction_snapshot(true);
 }
 
 TEST(GpuVmPipeline, QuantumInstructionFetchTracksAddressSpaceChanges) {
@@ -833,6 +852,36 @@ TEST(GpuVmPipeline, WaveUsesAdmissionSnapshotAcrossRootReplacement) {
   uint32_t observed = 0;
   std::memcpy(&observed, bytes.data(), sizeof(observed));
   EXPECT_EQ(observed, kOriginal);
+}
+
+TEST(GpuVmPipeline, RebindingTheActiveSnapshotRetainsTheFirstExecutionRoot) {
+  TranslatedPipelineContext context;
+  ASSERT_NO_FATAL_FAILURE(context.initialize());
+  auto &vm = context.sim.soc->gpu_vm();
+  auto &wave = *context.wf;
+  using Snapshot = util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>;
+
+  auto admitted = vm.snapshot_pinned(context.address_space);
+  ASSERT_TRUE(admitted);
+  wave.set_vm_access(Snapshot::make(std::move(*admitted)));
+  auto replacement = std::make_shared<TestExternalAddressSpace>();
+  ASSERT_TRUE(vm.replace_translated(context.address_space, replacement, replacement));
+  auto next = vm.snapshot_pinned(context.address_space);
+  ASSERT_TRUE(next);
+  EXPECT_FALSE(wave.same_execution_root(*next));
+
+  std::weak_ptr<TestExternalAddressSpace> original = context.external;
+  context.external.reset();
+  wave.set_vm_access(Snapshot::make(*next));
+  EXPECT_FALSE(wave.same_execution_root(*next));
+  wave.set_vm_access({});
+  EXPECT_EQ(wave.vm_access(), nullptr);
+  EXPECT_FALSE(wave.same_execution_root(*next));
+  EXPECT_FALSE(original.expired());
+
+  wave.set_address_space({});
+  EXPECT_TRUE(original.expired());
+  EXPECT_TRUE(wave.same_execution_root(*next));
 }
 
 TEST(GpuVmPipeline, RevokedWaveCannotFetchFromReplacementRoot) {
@@ -1437,8 +1486,10 @@ TEST(GpuVmPipeline, CompletionRetryOnOneQueueDoesNotStarveAnotherQueue) {
 }
 
 TEST(GpuVmPipeline, InfrastructureFailuresDoNotReachTheArchitecturalFaultOwner) {
-  for (const bool missing_vm : {false, true}) {
-    SCOPED_TRACE(missing_vm);
+  enum class Failure { Unregistered, MissingVm, MissingVmWithSnapshot };
+  for (auto failure : {Failure::Unregistered, Failure::MissingVm, Failure::MissingVmWithSnapshot}) {
+    SCOPED_TRACE(static_cast<unsigned>(failure));
+    const bool missing_vm = failure != Failure::Unregistered;
     TranslatedPipelineContext context;
     ASSERT_NO_FATAL_FAILURE(context.initialize());
     ASSERT_NE(context.wf, nullptr);
@@ -1455,6 +1506,12 @@ TEST(GpuVmPipeline, InfrastructureFailuresDoNotReachTheArchitecturalFaultOwner) 
           exceptions.push_back(status);
           return true;
         });
+    if (failure == Failure::MissingVmWithSnapshot) {
+      auto access = context.sim.soc->gpu_vm().snapshot_pinned(context.address_space);
+      ASSERT_TRUE(access);
+      context.wf->set_vm_access(
+          util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(std::move(*access)));
+    }
     if (missing_vm) {
       context.cu->set_gpu_vm(nullptr);
     } else {
@@ -2532,6 +2589,88 @@ TEST(GpuVmPipeline, MaskedScalarPeerStoreRetainsDeferredTransferToken) {
   EXPECT_EQ(memory->load(0x104, sizeof(kValue)), std::vector<std::byte>(sizeof(kValue)));
 }
 
+TEST(GpuVmPipeline, ScalarIngressPreservesWholeAndMaskedLoadSpans) {
+  class Pipeline : public amdgpu::ScalarMemPipeline {
+  public:
+    using ScalarMemPipeline::initiate_access;
+    using ScalarMemPipeline::ScalarMemPipeline;
+  };
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  constexpr uint64_t kAddress = 0x300;
+  constexpr uint32_t kVmid = 77;
+  KfdProcess process(kVmid);
+  amdgpu::LegacyGpuVmAdapter adapter(sim.soc->gpu_vm(), sim.soc->memory());
+  auto epoch = std::make_shared<std::atomic<uint64_t>>(1);
+  const auto binding = adapter.register_address_space(
+      kVmid, {.page_table = &process.page_table_,
+              .page_table_mutex = &process.page_table_mutex_,
+              .page_table_generation = process.page_table_generation(),
+              .request_mutex = process.page_table_request_mutex(),
+              .local_grant_epoch = epoch,
+              .local_grant =
+                  [epoch](uint64_t, size_t) {
+                    const auto generation = epoch->load();
+                    if (generation == 2) {
+                      epoch->store(3);
+                    }
+                    return generation < 3
+                               ? amdgpu::VmLocalGrant{kAddress, kAddress + 64, generation}
+                               : amdgpu::VmLocalGrant{};
+                  },
+              .data_route =
+                  [](uint64_t address, size_t, amdgpu::VmAccessKind) {
+                    return amdgpu::LegacyDataRoute{.route = address == kAddress + 4
+                                                                ? amdgpu::VmDataRoute::Faulted
+                                                                : amdgpu::VmDataRoute::Local};
+                  }});
+  ASSERT_TRUE(binding);
+  auto *cu = sim.cu();
+  cu->set_gpu_vm(&sim.soc->gpu_vm());
+  auto *wave = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+  ASSERT_NE(wave, nullptr);
+  wave->set_process_id(kVmid);
+  wave->set_address_space(binding);
+  Pipeline pipeline(&cu->l1_scalar());
+  std::vector<amdgpu::MemoryIngressSpan> observed;
+  pipeline.set_ingress_handler(
+      [&](uint32_t, const amdgpu::GpuVmAccess &, std::span<const amdgpu::MemoryIngressSpan> spans) {
+        observed.assign(spans.begin(), spans.end());
+        return amdgpu::MemoryIngressAdmission{.outcome = amdgpu::VmAccessOutcome::Unavailable,
+                                              .permit = {}};
+      });
+  auto load = [&](uint16_t mask) {
+    auto state = std::make_unique<amdgpu::ScalarMemState>();
+    state->addr = kAddress;
+    state->num_dwords = 16;
+    state->load_dword_mask = mask;
+    TestMemoryInstruction inst(std::move(state));
+    observed.clear();
+    const auto outcome = pipeline.initiate_access(inst, *wave);
+    for (const auto &span : observed) {
+      EXPECT_EQ(span.access, amdgpu::VmAccessKind::Read);
+    }
+    return outcome;
+  };
+
+  ASSERT_EQ(load(0xffff), amdgpu::VmAccessOutcome::Unavailable);
+  ASSERT_EQ(observed.size(), 1u);
+  EXPECT_EQ(observed[0].address, kAddress);
+  EXPECT_EQ(observed[0].size, 64u);
+  // Retire the next uniform grant during lookup. Word 1 now faults and
+  // must stop the unmasked access before ingress. Masking it permits retry.
+  epoch->store(2);
+  EXPECT_EQ(load(0xffff), amdgpu::VmAccessOutcome::Faulted);
+  ASSERT_EQ(epoch->load(), 3u);
+  EXPECT_TRUE(observed.empty());
+  ASSERT_EQ(load(0x8001), amdgpu::VmAccessOutcome::Unavailable);
+  ASSERT_EQ(observed.size(), 2u);
+  EXPECT_EQ(observed[0].address, kAddress);
+  EXPECT_EQ(observed[1].address, kAddress + 60);
+  EXPECT_EQ(observed[0].size, 4u);
+  EXPECT_EQ(observed[1].size, 4u);
+}
+
 TEST(GpuVmPipeline, MixedScalarPeerDataKeepsLocalCachePath) {
   rocjitsu::test::AsyncVmHarness owner_sim;
   Gfx1250Sim sim;
@@ -2817,6 +2956,53 @@ TEST(GpuVmPipeline, GraphicsSampleRoutesOnlyContributingTapsBeforeLoading) {
     EXPECT_EQ(tap(0), first_value);
     EXPECT_EQ(tap(1), 0u);
     EXPECT_EQ(tap(2), second_value);
+  }
+}
+
+TEST(GpuVmPipeline, LocalRangePermitReleasedAfterStoreOrBeforeExactIngress) {
+  TranslatedPipelineContext context;
+  ASSERT_NO_FATAL_FAILURE(context.initialize(/*legacy_cache_compatible=*/true));
+  constexpr uint64_t address = 0x300;
+  constexpr uint32_t original = 7, replacement = 11;
+  for (bool accepted : {false, true}) {
+    context.external->store(address, original);
+    int releases = 0, exact_calls = 0;
+    amdgpu::GlobalMemPipeline pipeline(&context.cu->l1_vector(), context.cu->l2());
+    pipeline.set_local_range_handler([&](uint32_t, const amdgpu::GpuVmAccess &,
+                                         amdgpu::MemoryIngressSpan span) {
+      EXPECT_EQ(span.address, address);
+      EXPECT_EQ(span.size, sizeof(uint32_t));
+      EXPECT_EQ(span.access, amdgpu::VmAccessKind::Write);
+      return amdgpu::MemoryIngressAdmission{
+          .outcome =
+              accepted ? amdgpu::VmAccessOutcome::Complete : amdgpu::VmAccessOutcome::Unavailable,
+          .permit = amdgpu::MemoryIngressPermit([&] {
+            ++releases;
+            EXPECT_EQ(context.external->load<uint32_t>(address), accepted ? replacement : original);
+          })};
+    });
+    pipeline.set_ingress_handler(
+        [&](uint32_t, const amdgpu::GpuVmAccess &, std::span<const amdgpu::MemoryIngressSpan>) {
+          ++exact_calls;
+          EXPECT_EQ(releases, 1);
+          return amdgpu::MemoryIngressAdmission{};
+        });
+
+    auto store = std::make_unique<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+    store->elem_size = sizeof(uint32_t);
+    store->num_elems = 1;
+    store->is_load = false;
+    store->mtype = amdgpu::Mtype::UC;
+    store->wf_size = context.wf->wf_size();
+    store->exec_mask = store->lane_mask = 1;
+    store->per_lane_addr[0] = address;
+    store->store_data.resize(store->wf_size * sizeof(uint32_t));
+    std::memcpy(store->store_data.data(), &replacement, sizeof(replacement));
+    EXPECT_EQ(pipeline.issue(new TestMemoryInstruction(std::move(store)), *context.wf),
+              amdgpu::VmAccessOutcome::Complete);
+    EXPECT_EQ(releases, 1);
+    EXPECT_EQ(exact_calls, accepted ? 0 : 1);
+    EXPECT_EQ(context.external->load<uint32_t>(address), replacement);
   }
 }
 

@@ -17,7 +17,6 @@
 #include <type_traits>
 
 namespace {
-
 // Check policy forwarding, masks, aliases and statuses without duplicating the model tests.
 template <int Lanes, typename Call> void check_inherited(Call call, Call reference) {
   using namespace rocjitsu::arith::test;
@@ -109,7 +108,6 @@ template <int Lanes, bool Gfx1250, typename Call> void check_rcp_iflag(Call call
               const bool scale = (mode & RJ_ARITH_ALU_OMOD_2) &&
                                  (Gfx1250 || ((fp & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
                                               !(fp & RJ_ARITH_FP_IEEE_MODE)));
-              uint32_t causes = 0;
               for (int lane = 0; lane < Lanes; ++lane) {
                 uint32_t expected = input.v[aliasing_offset][lane];
                 if ((exec_mask >> lane) & 1) {
@@ -126,15 +124,11 @@ template <int Lanes, bool Gfx1250, typename Call> void check_rcp_iflag(Call call
                                : expected > 0x3f800000U ? 0x3f800000U
                                                         : expected;
                   }
-                  if (!(inputs[lane % 8] & 0x7fffffffU)) {
-                    causes |= RJ_ARITH_EXCEPTION_INT_DIV0;
-                  }
                 }
                 EXPECT_EQ(actual.v[aliasing_offset][lane], expected)
                     << cpu << ':' << semantics << ':' << fp << ':' << mode << ':' << lane;
               }
-              EXPECT_EQ(state,
-                        0x80000000U | (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY ? causes : 0));
+              EXPECT_EQ(state, 0x80000000U | (0));
               actual.expect_preserved(input, aliasing_offset, 1);
             }
           }
@@ -143,7 +137,6 @@ template <int Lanes, bool Gfx1250, typename Call> void check_rcp_iflag(Call call
     }
   }
 }
-
 } // namespace
 
 TEST(CdnaMath, Rcp) {
@@ -222,7 +215,7 @@ void check_integral_sdwa(Call call, uint32_t expected) {
       }
       Registers<2, Lanes> data = input;
       const uint64_t flags =
-          cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+          cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
       const uint64_t mode = RJ_ARITH_ALU_SDWA | RJ_ARITH_ALU_OMOD_2 |
                             (Bits == 16 ? RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D : 0U);
       const Mask exec_mask = Mask(1) | (Mask(1) << (Lanes - 1));
@@ -349,7 +342,6 @@ TEST(CdnaUnary, SdwaOutput) {
 }
 
 namespace {
-
 template <int Lanes, bool ActiveOmodCaptured, bool DenormGatesOmod, typename Call>
 void check_gfx950(Call call, Call reference) {
   using namespace rocjitsu::arith::test;
@@ -406,7 +398,6 @@ void check_gfx950(Call call, Call reference) {
     }
   }
 }
-
 } // namespace
 
 TEST(CdnaMath, Gfx950ExactAndQualification) {
@@ -455,7 +446,6 @@ TEST(CdnaMath, Gfx950ExactAndQualification) {
     EXPECT_EQ(r.v[1][0], 0xdeadbeefU);
   }
 
-  // Verify MI350X RCP_IFLAG IEEE-gated sNaN preservation, Compatibility INT_DIV0, and guards.
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (bool ieee : {false, true}) {
       rocjitsu::arith::test::Registers<2, 64> r;
@@ -463,12 +453,13 @@ TEST(CdnaMath, Gfx950ExactAndQualification) {
       r.v[0][1] = 0U;
       uint32_t state = 0x10U;
       const uint64_t flags = cpu | (ieee ? RJ_ARITH_FP_IEEE_MODE : 0);
-      ASSERT_EQ(rj_arith_v_rcp_iflag_f32_w64_gfx950(flags | RJ_ARITH_SEMANTICS_COMPATIBILITY, 3ULL,
-                                                    0, r.v + 1, r.v, &state),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(
+          rj_arith_v_rcp_iflag_f32_w64_gfx950(flags | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                                              3ULL, 0, r.v + 1, r.v, &state),
+          RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[1][0], ieee ? 0x7fc00123U : 0x7f800123U);
       EXPECT_EQ(r.v[1][1], 0x7f800000U);
-      EXPECT_EQ(state, 0x10U | RJ_ARITH_EXCEPTION_INT_DIV0);
+      EXPECT_EQ(state, 0x10U);
 
       uint32_t mode2_state = 0x10U;
       ASSERT_EQ(rj_arith_v_rcp_iflag_f32_w32_gfx950(flags | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 3U,
@@ -483,24 +474,6 @@ TEST(CdnaMath, Gfx950ExactAndQualification) {
   }
 }
 
-// Compatibility retains guest-directed narrowing even though strict modes are unqualified.
-TEST(CdnaIntegral, CompatibilityFractionRounding) {
-  using namespace rocjitsu::arith::test;
-  for (uint64_t cpu : supported_cpu_levels()) {
-    Registers<2, 64> data;
-    // -3*2^-12 gives a fraction halfway between 0x3bfe and 0x3bff: upward selects the latter.
-    data.v[0][0] = data.v[0][63] = 0x9200U;
-    const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | RJ_ARITH_FP_ROUND_UP;
-    uint32_t status = 0x80000000U;
-    ASSERT_EQ(rj_arith_v_fract_f16_w32_gfx942(flags, 1, 0, data.v + 1, data.v, &status), 0);
-    EXPECT_EQ(data.v[1][0] & 0xffffU, 0x3bffU);
-    ASSERT_EQ(rj_arith_v_fract_f16_w64_gfx942(flags, 1ULL << 63, 0, data.v + 1, data.v, &status),
-              0);
-    EXPECT_EQ(data.v[1][63] & 0xffffU, 0x3bffU);
-    EXPECT_EQ(status, 0x80000000U);
-  }
-}
-
 // Distinguish Loose ROUND/intermediate freedom from the inherited staged model.
 TEST(HalfUnaryLoose, RoundingAndIntermediateOverflow) {
   using Call = decltype(&rj_arith_v_ceil_f16_w32_gfx12);
@@ -508,30 +481,27 @@ TEST(HalfUnaryLoose, RoundingAndIntermediateOverflow) {
     Call call;
     uint32_t input;
     uint64_t flags, mode;
-    uint16_t loose, staged, compatibility;
+    uint16_t loose, staged;
   };
   const Case cases[] = {
       {rj_arith_v_ceil_f16_w32_gfx12, 0x7bff, RJ_ARITH_FP_ROUND_DOWN, RJ_ARITH_ALU_OMOD_2, 0x7c00,
-       0x7c00, 0x7bff},
-      {rj_arith_v_fract_f16_w32_gfx942, 0x9200, RJ_ARITH_FP_ROUND_UP, 0, 0x3bfe, 0x3bfe, 0x3bff},
-      {rj_arith_v_exp_f16_w32_gfx12, 0x4c00, 0, RJ_ARITH_ALU_OMOD_HALF, 0x7800, 0x7c00, 0x7c00},
+       0x7c00},
+      {rj_arith_v_fract_f16_w32_gfx942, 0x9200, RJ_ARITH_FP_ROUND_UP, 0, 0x3bfe, 0x3bfe},
+      {rj_arith_v_exp_f16_w32_gfx12, 0x4c00, 0, RJ_ARITH_ALU_OMOD_HALF, 0x7800, 0x7c00},
       {rj_arith_v_exp_f16_w32_gfx12, 0x4c40, RJ_ARITH_FP16_OVFL, RJ_ARITH_ALU_OMOD_HALF, 0x7bff,
-       0x77ff, 0x77ff},
+       0x77ff},
   };
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (const auto &test : cases) {
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+      {
         rocjitsu::arith::test::Registers<2, 32> r;
         r.v[0][0] = test.input;
         uint32_t status = 0x100;
-        ASSERT_EQ(test.call(cpu | semantics | test.flags, 1U, test.mode, r.v + 1, r.v, &status),
+        ASSERT_EQ(test.call(cpu | RJ_ARITH_SEMANTICS_LOOSE | test.flags, 1U, test.mode, r.v + 1,
+                            r.v, &status),
                   RJ_ARITH_SUCCESS);
         const uint16_t value = uint16_t(r.v[1][0]);
-        if (semantics == RJ_ARITH_SEMANTICS_LOOSE) {
-          EXPECT_TRUE(value == test.loose || value == test.staged) << cpu << '/' << test.input;
-        } else {
-          EXPECT_EQ(value, test.compatibility) << cpu << '/' << test.input;
-        }
+        EXPECT_TRUE(value == test.loose || value == test.staged) << cpu << '/' << test.input;
         EXPECT_EQ(r.v[1][0] & 0xffff0000U, 0xdead0000U);
         EXPECT_EQ(r.v[1][1], 0xdeadbeefU);
         EXPECT_EQ(status, 0x100U);

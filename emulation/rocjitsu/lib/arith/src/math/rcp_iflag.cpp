@@ -16,11 +16,11 @@
 #include "math/x86_64/rcp_exact.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_math.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
 namespace {
-
 // Compute reciprocal and optional guest causes for the selected lanes. Reject invalid controls
 // before changing outputs.
 template <bool Rdna3, bool Cdna = false, bool Gfx950 = false>
@@ -82,7 +82,7 @@ int rcp_iflag(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const
     const bool quiet_snan = !Rdna3 || (Cdna && !Gfx950) || (flags & RJ_ARITH_FP_IEEE_MODE);
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       rocjitsu::arith::rcp_exact_x86_64_v4(flags, exec_mask, uint32_t(mode), d[0], a[0],
                                            quiet_snan);
       if (rocjitsu::arith::reports_fp_status(flags)) {
@@ -92,7 +92,7 @@ int rcp_iflag(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       rocjitsu::arith::rcp_exact_x86_64_v3(flags, exec_mask, uint32_t(mode), d[0], a[0],
                                            quiet_snan);
       if (rocjitsu::arith::reports_fp_status(flags)) {
@@ -117,14 +117,14 @@ int rcp_iflag(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::unary_loose_x86_64_v4<rocjitsu::arith::Unary::Rcp>(flags, exec_mask, mode,
                                                                         d[0], a[0]);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::rcp_iflag_x86_64_v3(flags, exec_mask, mode, d[0], a[0]);
     return RJ_ARITH_SUCCESS;
   }
@@ -217,8 +217,8 @@ int rcp_iflag_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t
   return RJ_ARITH_SUCCESS;
 }
 
-// Preserve the legacy CDNA model without claiming empirical validation on CDNA hardware.
-// Strict modes fail before accessing operands or status; Compatibility accumulates causes.
+// Preserve the legacy CDNA model without claiming empirical validation on CDNA hardware. Strict
+// modes fail before accessing operands or status; accumulates causes.
 template <bool Gfx1250, typename Mask>
 int cdna_rcp_iflag(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
                    const uint32_t *const *a, uint32_t *state) {
@@ -227,8 +227,7 @@ int cdna_rcp_iflag(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *cons
       semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
+
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -239,15 +238,12 @@ int cdna_rcp_iflag(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *cons
   }
 }
 
-// MI350X (gfx950) RCP_IFLAG: preserves sNaN when MODE.IEEE is clear, accumulates Compatibility
-// signed-zero INT_DIV0 causes, rejects explicit mode 3, and rejects uncaptured OMOD in mode 2.
 template <typename Mask>
 int gfx950_rcp_iflag(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
                      const uint32_t *const *a, uint32_t *state) {
   const uint64_t core_flags = mode & RJ_ARITH_ALU_SDWA ? flags & ~RJ_ARITH_FP_ROUND_MASK : flags;
   const uint64_t semantics = core_flags & RJ_ARITH_SEMANTICS_MASK;
-  uint64_t resolved = rocjitsu::arith::resolve_compatibility(
-      core_flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
+  uint64_t resolved = core_flags;
   if (int error = rocjitsu::arith::validate_semantics(resolved)) {
     return error;
   }
@@ -285,7 +281,6 @@ int gfx950_rcp_iflag(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *co
         }
       });
 }
-
 } // namespace
 
 // Compute the reciprocal for selected lanes.
@@ -293,8 +288,6 @@ int gfx950_rcp_iflag(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *co
 // require it.
 int rj_arith_v_rcp_iflag_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                  uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -306,8 +299,6 @@ int rj_arith_v_rcp_iflag_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mo
 // require it.
 int rj_arith_v_rcp_iflag_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                  uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -320,8 +311,6 @@ int rj_arith_v_rcp_iflag_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mo
 int rj_arith_v_rcp_iflag_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                        uint32_t *const *d, const uint32_t *const *a,
                                        uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -334,8 +323,6 @@ int rj_arith_v_rcp_iflag_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint6
 int rj_arith_v_rcp_iflag_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                        uint32_t *const *d, const uint32_t *const *a,
                                        uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -371,7 +358,6 @@ int rj_arith_v_rcp_iflag_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uin
   return cdna_rcp_iflag<true>(flags, exec_mask, mode, d, a, state);
 }
 
-// Evaluate MI350X (gfx950) reciprocal with IEEE-gated NaN quieting and Compatibility INT_DIV0.
 int rj_arith_v_rcp_iflag_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                         uint32_t *const *d, const uint32_t *const *a,
                                         uint32_t *state) {

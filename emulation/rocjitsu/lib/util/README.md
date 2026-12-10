@@ -20,11 +20,12 @@ and their thread dependency, including the statistics registry and JSONL exporte
 | `data_types.h` | Basic FP16/BF16 conversions for graphics, memory formats and inline operands. |
 | `convert.h` | Type-erasing conversion between opaque C API handles and internal object pointers. |
 
-### SIMD
+### SIMD test support
+
+Guest register views use [lib/array](../array/README.md) for raw transfers.
 
 | File | Description |
 |------|-------------|
-| `simd.h` | Native-width raw register blocks, broadcasts and masked stores for operand transport. |
 | `simd_test_hooks.h` | Test-only seam for forcing scalar execution to compare against SIMD paths. |
 
 ### Memory and Concurrency
@@ -34,6 +35,7 @@ and their thread dependency, including the statistics registry and JSONL exporte
 | `arena_alloc.h` | Fixed-size block pool allocator with free-list. `ArenaAlloc<BlockSize, NumBlocks, BlockAlign>` provides O(1) alloc/dealloc with global-allocator fallback. |
 | `spinlock.h` | TTAS spinlock optimized for sub-microsecond critical sections. Uses C++20 `atomic::wait()` with ThreadSanitizer annotations. |
 | `conditional_wake_spinlock.h` | Parking lock for many independent, rarely contended critical sections where release cost dominates. A caller-supplied host policy provides timed waits and wakes, keeping native/interposed API selection outside util. Linux uses a store release; a missed wake waits up to the current timeout (capped at 2 ms) plus scheduling delay. Sustained contention may be slower than `Spinlock`. The lock must outlive every in-flight `unlock()` call; other hosts use `Spinlock`. |
+| `shared_memory.h` | Access to memory that other threads and another process access at the same time at widths of their own choosing, such as guest RAM and a device aperture shared by descriptor. `store_once()` and `load_once()` copy in and out as naturally aligned 1-, 2-, 4- and 8-byte relaxed atomic accesses, so each shared byte is stored or loaded exactly once and a concurrent compare-exchange is never undone by the repeated store a libc `memcpy` may make. `shared_load()`, `shared_store()` and `shared_compare_exchange()` act on one aligned word, with `_word` forms for a width known only at run time. Built on the `__atomic` built-ins over `may_alias` word types rather than `std::atomic_ref`. Not ISO C++: indivisibility against overlapping accesses of other widths is a property of the processor, established for x86-64 only; the header states the contract. |
 | `intrusive_list.h` | Bidirectional intrusive linked list with optional parent-pointer tracking. `IntrusiveList<T>` and `IListNode<T>` with O(1) insert/erase. |
 | `unique_handle.h` | Move-only RAII ownership for POSIX file descriptors, Win32 handles, and custom handle traits. |
 | `intrusive_shared_ptr.h` | Strong-only shared ownership with object-provided ownership hooks, plus atomic `RefCounted<T>` and counter-isolated `RefCountedCacheAligned<T>` storage helpers. `RefCountedNonAtomic<T>` supports non-atomic ownership when all ownership operations, destruction, and count inspection stay on one thread or are externally synchronized across all handles sharing the object. |

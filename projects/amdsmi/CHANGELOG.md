@@ -82,6 +82,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Changed
 
+- **Node power management and baseboard temperatures now follow the driver's `pm_dev_attr` capability flags**.  
+  - On ASICs that expose `/sys/class/drm/card*/device/pm_dev_attr`, `amd-smi node` reads node power management and baseboard data from the devices the driver marks as their managers (older ASICs still use the OAM 0 device), and `amd-smi metric -b` / `amd-smi monitor -b` skip baseboard sensor reads on GPUs the driver does not mark as the baseboard manager (shown as `N/A`); behavior on older ASICs is unchanged.
+
 - **The `amdsmi` Python wheel now uses standard SPDX license metadata**.  
   - `pip show amdsmi` reports `License-Expression: MIT`; building the wheel from source now needs setuptools 77 or later (Python 3.9 or later).
 
@@ -155,6 +158,12 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Hardened the `@<path>` file loader shared by `--ampp-configure` and `--power-stabilization-configure`**.  
   - The loader now requires a regular file (rejecting symlinks, so not `/dev/stdin`), enforces a 1 MiB cap against bytes actually read, and guards against `UnicodeDecodeError`/`RecursionError`.
 
+- **`amdsmi_get_ampp_profiles()` and `amd-smi static --ampp` now show the driver's readable profile name instead of `profile_N`**.  
+  - `amdsmi_activate_ampp_profile()`/`amdsmi_configure_ampp_profile()` (and `--ampp-activate`/`--ampp-configure`) accept either name. A missing, duplicate, or unsafe driver name falls back to `profile_N`.
+
+- **`amdsmi_configure_ampp_profile()` / `--ampp-configure` now match field names case-insensitively**.  
+  - `amd-smi static --ampp` displays field names uppercased (e.g. `PPT0_LIMIT`) but the driver's own names are typically lowercase (`ppt0_limit`); either casing is now accepted.
+
 ### Removed
 
 - **Removed the ``FW`` block from ``amd-smi static --nic``** (breaking).  
@@ -191,6 +200,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - It now returns `AMDSMI_STATUS_NOT_SUPPORTED` when `ras/features` can't be opened and `AMDSMI_STATUS_API_FAILED` when it can't be parsed, so the `amd-smi` `UEC` column, `amd-smi monitor --ecc` and `amd-smi metric --ecc` show `N/A`. A GPU with RAS disabled still reports `0`. `amdsmi_get_gpu_ras_block_features_enabled()` also returns `AMDSMI_STATUS_API_FAILED` for an unparsable `ras/features` instead of reporting every block as disabled.
   - The RAS state is read once per call instead of once per RAS block, which avoids host-side RAS request throttling on SR-IOV guests.
 
+- **Fixed `amdsmi_get_gpu_total_ecc_count()` returning `AMDSMI_STATUS_SUCCESS` with a total that is too low when an enabled RAS block can't be read**.  
+  - It now returns `AMDSMI_STATUS_NO_PERM` when a block's error count file can't be opened and `AMDSMI_STATUS_UNEXPECTED_DATA` when the file is empty. Blocks that report `AMDSMI_STATUS_NOT_SUPPORTED` are still skipped. `amdsmi_get_gpu_ecc_count()` also returns these statuses instead of `AMDSMI_STATUS_NOT_SUPPORTED`.
+
 - **Fixed `amd-smi event` hanging when GPU event notifications can't start**.  
   - The command now reports GPUs whose event notifications can't start and keeps listening on the others, or exits with the error when none can, for example on WSL or without access to `/dev/kfd`.
 
@@ -223,6 +235,12 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed `amd-smi set --ampp-configure=@<path>` lowercasing its file path**.  
   - The `=` form of `--ampp-configure` incorrectly lowercased its `@<path>` value, breaking case-sensitive paths. It now preserves case, matching the space-separated form.
+
+- **Fixed `amdsmi_configure_ampp_profile()` and `amd-smi set --ampp-configure` always failing as not supported**.  
+  - Every AMPP profile was reported as not writable, so none could be configured. Writable profiles are now detected, and one with no recipe committed yet reports `is_configured` as false.
+
+- **Fixed `amd-smi static --ampp` and `--power-stabilization` listing the full record of every AI-NIC**.  
+  - Neither flag prints NIC output now, with or without `--nic`, unless `--asic`, `--bus`, `--driver` or `--numa` is also given, which print just those NIC fields.
 
 - **Setting the current memory partition now cancels a pending memory partition change**.  
   - Previously, amd-smi did not send this request to the driver, so the next driver reload still applied a different partition requested earlier. Older amdgpu drivers ignore the request because of a driver bug and still apply the partition requested earlier; update to an amdgpu driver that has the fix. If a read-only `/sys` (for example, in a container) refuses the request, amd-smi now reports an error instead of success.
@@ -261,6 +279,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed board temperatures showing `-1 °C` for sensors the board does not have**.  
   - `amd-smi metric --base-board` and `--gpu-board` now show `N/A` for them, and `amdsmi_get_temp_metric()` returns `AMDSMI_STATUS_NOT_SUPPORTED`.
+
+- **Fixed `amd-smi static` showing 255 as the NUMA node of an AI NIC that has none**.  
+  - An AI NIC NUMA node, maximum PCIe width, or maximum PCIe speed that can't be read now shows `N/A` in `amd-smi` and the Python interface, instead of 255 or 4294967295.
 
 - **Fixed `amdsmi_get_gpu_total_ecc_count()` in the Rust API returning wrong totals**.  
   - The counts were added to uninitialized memory, so the totals could be wrong. The Rust activity, power, clock and per-block ECC queries now also zero their output before the call.

@@ -11,7 +11,6 @@
 #include <stdint.h>
 
 namespace {
-
 using namespace rocjitsu::arith::test;
 
 enum class Conversion64 {
@@ -40,8 +39,8 @@ void check_float64(Call call, Conversion64 operation) {
     input.v[0][0] = 0x6789abcd;
     input.v[1][0] = 0xfff12345;
     for (uint64_t cpu : supported_cpu_levels()) {
-      ASSERT_EQ(invoke_conversion(call, cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, WaveMask<Lanes>(1),
-                                  0, d, nullptr, a),
+      ASSERT_EQ(invoke_conversion(call, cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                                  WaveMask<Lanes>(1), 0, d, nullptr, a),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(input.v[6][0], 0xffc91a2bU);
     }
@@ -97,7 +96,6 @@ void check_float64(Call call, Conversion64 operation) {
           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
       /*separately_tested_modifiers=*/0, /*status_free=*/false);
 }
-
 } // namespace
 
 // Check wide conversions and split-word destination aliases.

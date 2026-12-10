@@ -34,6 +34,9 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
+#include "rocjitsu/vm/amdgpu/cu/shader_engine.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/wf_scheduler.h"
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
@@ -41,9 +44,6 @@
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/amdgpu/request_mtype_resolver.h"
-#include "rocjitsu/vm/amdgpu/shader_engine.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "rocjitsu/vm/amdgpu/wf_scheduler.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 #include "rocjitsu/vm/rj_vm.h"
@@ -2869,10 +2869,19 @@ TEST(AqlDispatchTest, RevokedWaveSetupRecoversOnlyOnTheSameRoot) {
     void onAmdgpuDispatchExecutionBegin(uint32_t) override { before_setup_(); }
 
     void onAmdgpuWavefrontDispatched(amdgpu::Wavefront &wf) override {
+      ASSERT_NE(wf.vm_access(), nullptr);
+      EXPECT_TRUE(wf.vm_access()->is_current());
+      if (preloaded_values.empty()) {
+        identity = wf.vm_access()->cache_identity();
+      }
+      EXPECT_EQ(wf.vm_access()->cache_identity(), identity);
+      cu_ids.push_back(wf.cu().id());
       preloaded_values.push_back(wf.debug_read_sgpr(0));
       scratch_bases.push_back(wf.scratch_base());
     }
 
+    uint64_t identity = 0;
+    std::vector<simdojo::ComponentID> cu_ids;
     std::vector<uint32_t> preloaded_values;
     std::vector<uint64_t> scratch_bases;
 
@@ -2891,7 +2900,14 @@ TEST(AqlDispatchTest, RevokedWaveSetupRecoversOnlyOnTheSameRoot) {
       SCOPED_TRACE(testing::Message()
                    << "scratch=" << scratch << ", root_change=" << static_cast<int>(root_change));
       VmFixture fixture;
-      ASSERT_NO_FATAL_FAILURE(fixture.initialize("cdna5", /*num_cus=*/1, /*num_wf_slots=*/2));
+      // Retry a revoked preload with one wave on each CU to exercise replacement
+      // of CU-local owners captured before the preload failed.
+      const bool parallel_retry = !scratch && root_change == RootChange::Invalidate;
+      ASSERT_NO_FATAL_FAILURE(
+          fixture.initialize("cdna5", parallel_retry ? 2 : 1, parallel_retry ? 1 : 2));
+      if (parallel_retry) {
+        fixture.soc_ptr->set_dispatch_threads(2);
+      }
       auto translator = std::make_shared<amdgpu::IdentityAddressSpaceTranslator>();
       auto physical = std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(*fixture.mem());
       uint32_t snapshot_faults = 0;
@@ -2967,7 +2983,7 @@ TEST(AqlDispatchTest, RevokedWaveSetupRecoversOnlyOnTheSameRoot) {
       queue.exception_event_id = kExceptionEvent;
       queue.exception_event_sink = owner.sink();
       fixture.cp()->register_queue(queue);
-      auto packet = make_dispatch_packet(kernel, kCompletionSignal, 64, 64);
+      auto packet = make_dispatch_packet(kernel, kCompletionSignal, 64, parallel_retry ? 32 : 64);
       packet.kernarg_address = reinterpret_cast<void *>(kKernargAddress);
       fixture.mem()->load_image(reinterpret_cast<const uint8_t *>(&packet), sizeof(packet),
                                 queue.ring_base_va);
@@ -2990,6 +3006,9 @@ TEST(AqlDispatchTest, RevokedWaveSetupRecoversOnlyOnTheSameRoot) {
       }
       if (observed->preloaded_values.size() != 2) {
         continue;
+      }
+      if (parallel_retry) {
+        EXPECT_NE(observed->cu_ids[0], observed->cu_ids[1]);
       }
       if (scratch) {
         EXPECT_GT(allocations, 0u);
@@ -4270,6 +4289,31 @@ TEST(GpuMemoryTest, FullPageUnmapAndRemapRefreshesCachedBacking) {
   }
 }
 
+TEST(GpuMemoryThreadingTest, ExclusiveProbeDrainsContendedBackingReaders) {
+  using Access = amdgpu::LegacyAddressSpaceTestAccess;
+  uint64_t storage = 0;
+  auto &stripe = *Access::backing_atomic_mutex_for(&storage);
+  // Enter the contended reader path without depending on a scheduling race.
+  auto first = Access::lock_contended_reader(stripe);
+  auto *primary = first.mutex();
+  first.unlock();
+  auto reader = stripe.lock_copy(/*write=*/false);
+  ASSERT_NE(reader.mutex(), primary);
+  auto probe = std::async(std::launch::async,
+                          [&] { return std::unique_lock(stripe, std::try_to_lock).owns_lock(); });
+  EXPECT_FALSE(probe.get());
+  reader.unlock();
+
+  // A refused probe must keep reading open on the shards. A successful
+  // writer must close it and return subsequent readers to the primary.
+  EXPECT_NE(stripe.lock_copy(/*write=*/false).mutex(), primary);
+  {
+    std::unique_lock writer(stripe, std::try_to_lock);
+    ASSERT_TRUE(writer.owns_lock());
+  }
+  EXPECT_EQ(stripe.lock_copy(/*write=*/false).mutex(), primary);
+}
+
 TEST(GpuMemoryThreadingTest, SplitMappedAtomicLocksEveryBackingStripe) {
   rocjitsu::test::LegacyGpuMemoryFixture memory("memory");
   constexpr uint32_t kPid = 7;
@@ -4696,6 +4740,39 @@ TEST(GpuMemoryThreadingTest, IndependentL2sReadWholeMappedLinePublications) {
 }
 
 #if !defined(RJ_DISABLE_HOST_FAULT_RECOVERY)
+TEST(GpuMemoryTest, WholePageReadFaultAcrossHostPagesPublishesNoPrefix) {
+  using namespace amdgpu;
+  constexpr uint32_t vmid = 7;
+  constexpr uint64_t page = 0x40000000;
+  constexpr size_t page_size = KfdProcess::kPageSize;
+  constexpr size_t size = kMaxMemoryTransactionBytes;
+  constexpr uint64_t address = page + page_size - size;
+  auto *storage = static_cast<uint8_t *>(
+      mmap(nullptr, 2 * page_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  ASSERT_NE(storage, MAP_FAILED);
+  const auto unmap = [](uint8_t *p) { EXPECT_EQ(munmap(p, 2 * page_size), 0); };
+  std::unique_ptr<uint8_t, decltype(unmap)> pages(storage, unmap);
+  KfdProcess process(vmid);
+  rocjitsu::test::LegacyGpuMemoryFixture memory("memory");
+  process.map_pages(page, storage + size / 2, page_size);
+  memory.register_process(vmid, &process.page_table_, &process.page_table_mutex_,
+                          process.page_table_generation());
+  auto &space = memory.legacy_address_space(vmid);
+  std::array<uint8_t, size> dst;
+  dst.fill(0xa5);
+  const auto original = dst;
+  ASSERT_EQ(mprotect(storage + page_size, page_size, PROT_NONE), 0);
+  const auto refused = space.read_step(address, dst, vmid);
+  EXPECT_EQ(refused.outcome, CopyOutcome::Faulted);
+  EXPECT_EQ(refused.completed_bytes, 0u);
+  EXPECT_EQ(dst, original);
+  ASSERT_EQ(mprotect(storage + page_size, page_size, PROT_READ | PROT_WRITE), 0);
+  const auto retried = space.read_step(address, dst, vmid);
+  EXPECT_EQ(retried.outcome, CopyOutcome::Complete);
+  EXPECT_EQ(retried.completed_bytes, size);
+  EXPECT_EQ(dst, (std::array<uint8_t, size>{}));
+}
+
 TEST(GpuMemoryThreadingTest, GuardedLineCopyReleasesStripesAfterHostFault) {
   constexpr uint32_t kPid = 7;
   constexpr uint64_t kAddress = 0x40000000;
@@ -4785,6 +4862,56 @@ TEST(GpuMemoryTest, IdentityMappedEntryStillEnforcesItsExtent) {
   EXPECT_EQ(memory.resolve_host_ptr(gpu_va + kAllocationSize, kPid), nullptr);
 }
 
+TEST(GpuMemoryTest, RoutedReadRechecksGrantPublicationBeforeAdmission) {
+  using namespace amdgpu;
+  constexpr uint32_t vmid = 7;
+  constexpr uint64_t address = 0x40000000;
+  uint8_t backing = 42;
+  KfdProcess process(vmid);
+  process.map_pages(address, &backing, 1);
+  auto epoch = std::make_shared<std::atomic<uint64_t>>(1);
+  bool retire = false;
+  GpuMemory memory("memory");
+  GpuVm vm;
+  LegacyGpuVmAdapter adapter(vm, &memory);
+  const auto binding = adapter.register_address_space(
+      vmid, {.page_table = &process.page_table_,
+             .page_table_mutex = &process.page_table_mutex_,
+             .page_table_generation = process.page_table_generation(),
+             .request_mutex = process.page_table_request_mutex(),
+             .access_admission =
+                 [](uint64_t, size_t, VmAccessKind) {
+                   return VmAccessAdmission{.outcome = VmAccessOutcome::Faulted};
+                 },
+             .local_grant_epoch = epoch,
+             .local_grant =
+                 [&](uint64_t, size_t) {
+                   if (epoch->load() == 2 && retire) {
+                     epoch->store(3);
+                     return VmLocalGrant{address, address + 1, 2};
+                   }
+                   return epoch->load() == 1 ? VmLocalGrant{address, address + 1, 1}
+                                             : VmLocalGrant{};
+                 },
+             .data_route =
+                 [&](uint64_t, size_t, VmAccessKind) {
+                   // The deferred-route probe sees no grant in epoch 2. Race the
+                   // subsequent synchronous route lookup with retirement.
+                   retire = true;
+                   return LegacyDataRoute{.first_extent_bytes = 1};
+                 }});
+  const auto access = vm.snapshot(binding);
+  ASSERT_TRUE(access);
+  std::array<std::byte, 1> dst{};
+  ASSERT_EQ(access->read(address, dst), VmAccessOutcome::Complete);
+  EXPECT_EQ(dst.front(), std::byte{42});
+  epoch->store(2);
+  dst.front() = std::byte{23};
+  EXPECT_EQ(access->read(address, dst), VmAccessOutcome::Faulted);
+  EXPECT_EQ(epoch->load(), 3u);
+  EXPECT_EQ(dst.front(), std::byte{23});
+}
+
 class StridedReadMemory {
 public:
   static constexpr uint32_t kPid = 7;
@@ -4815,6 +4942,88 @@ public:
                }});
   }
 };
+
+TEST(GpuMemoryTest, MtypeSlotRefillReplacesPrivateHintsAndReadCoverage) {
+  using namespace amdgpu;
+  StridedReadMemory memory;
+  constexpr uint64_t first = StridedReadMemory::kRead;
+  constexpr size_t page = StridedReadMemory::kPage;
+  // A full private page and a partial application mapping share a policy slot.
+  constexpr uint64_t second = first + 488 * page;
+  memory.process.map_pages(first, memory.bytes.data(), page, Mtype::UC,
+                           KfdProcess::HostExtentOwner::DriverSealedRam);
+  memory.process.map_pages(second, memory.bytes.data() + page, 8, Mtype::RW);
+  auto access = memory.vm.snapshot(memory.handle);
+  ASSERT_TRUE(access);
+  VmMtypeCache cache;
+  EXPECT_EQ(access->query_mtype(first, cache), Mtype::UC);
+  EXPECT_TRUE(access->cached_private_uc_hint(first, cache));
+  EXPECT_EQ(access->query_mtype(second, cache), Mtype::RW);
+  EXPECT_FALSE(access->cached_private_uc_hint(second, cache));
+  EXPECT_FALSE(access->cached_private_ram_mtype(second, cache));
+  auto grant = access->local_grant_view(second, page);
+  ASSERT_TRUE(grant);
+  EXPECT_FALSE(access->has_cached_read_coverage(second, 128, cache, grant));
+
+  EXPECT_EQ(access->query_mtype(first, cache), Mtype::UC);
+  memory.process.set_page_mtype(first, page, Mtype::CC);
+  EXPECT_FALSE(access->cached_private_ram_mtype(first, cache));
+  EXPECT_EQ(access->query_mtype(first, cache), Mtype::CC);
+  EXPECT_FALSE(access->cached_private_uc_hint(first, cache));
+  EXPECT_EQ(access->cached_private_ram_mtype(first, cache), Mtype::CC);
+}
+
+TEST(GpuMemoryTest, CachedReadProbeRequiresLiveGrantAndCompletePage) {
+  using namespace amdgpu;
+  StridedReadMemory memory;
+  constexpr uint64_t address = StridedReadMemory::kRead;
+  constexpr size_t page = StridedReadMemory::kPage;
+  memory.process.map_pages(address, memory.bytes.data(), page);
+  auto access = memory.vm.snapshot(memory.handle);
+  ASSERT_TRUE(access);
+  auto grant = access->local_grant_view(address, page);
+  ASSERT_TRUE(grant);
+  VmMtypeCache cache;
+  const auto covered = [&] { return access->has_cached_read_coverage(address, 128, cache, grant); };
+  EXPECT_FALSE(covered());
+  ASSERT_TRUE(access->query_mtype(address, cache));
+#if defined(RJ_AMDGPU_VM_TEST_WITH_ASAN)
+  EXPECT_FALSE(covered());
+#else
+  ASSERT_TRUE(covered());
+  EXPECT_TRUE(access->has_cached_read_coverage(address + page - 128, 128, cache, grant));
+#endif
+  EXPECT_FALSE(access->has_cached_read_coverage(address + page - 127, 128, cache, grant));
+  EXPECT_FALSE(access->has_cached_read_coverage(address, 0, cache, grant));
+  EXPECT_FALSE(access->has_cached_read_coverage(address, SIZE_MAX, cache, grant));
+
+  // The grant, MTYPE epoch and copied PTE generation can retire independently.
+  memory.epoch->fetch_add(1);
+  EXPECT_FALSE(covered());
+  grant = access->local_grant_view(address, page);
+  {
+    std::unique_lock request(*memory.process.page_table_request_mutex());
+    memory.process.page_table_cache_state()->invalidate_and_wait();
+  }
+  EXPECT_FALSE(covered());
+  memory.process.unmap_pages(address, page);
+  memory.process.map_pages(address, memory.bytes.data(), 8);
+  ASSERT_TRUE(access->query_mtype(address, cache));
+  EXPECT_FALSE(covered());
+  EXPECT_EQ(access->query_access(address, 8, VmAccessKind::Read), VmAccessOutcome::Complete);
+  EXPECT_EQ(access->query_access(address, 128, VmAccessKind::Read), VmAccessOutcome::Faulted);
+
+  memory.process.map_pages(address, memory.bytes.data(), page);
+  ASSERT_TRUE(access->query_mtype(address, cache));
+  ASSERT_TRUE(memory.vm.invalidate(memory.handle));
+  EXPECT_FALSE(covered());
+  const auto next = memory.vm.snapshot(memory.handle);
+  ASSERT_TRUE(next);
+  EXPECT_FALSE(
+      next->has_cached_read_coverage(address, 128, cache, next->local_grant_view(address, page)));
+  ASSERT_TRUE(next->query_mtype(address, cache));
+  EXPECT_FALSE(next->has_cached_read_coverage(address, 128, cache, grant));
+}
 
 TEST(GpuMemoryTest, StridedReadStopsAtFirstMissingRowAndRevalidatesOnRetry) {
   using namespace amdgpu;
@@ -4859,6 +5068,50 @@ TEST(GpuMemoryTest, StridedReadStopsAtFirstMissingRowAndRevalidatesOnRetry) {
 }
 
 #if !defined(RJ_AMDGPU_VM_TEST_WITH_ASAN)
+TEST(GpuMemoryTest, LocalUcWordsRequireCurrentPolicyAndStopAtGrantRetirement) {
+  using namespace amdgpu;
+  using Mem = StridedReadMemory;
+  Mem fixture;
+  const std::array<uint32_t, 4> expected{11, 22, 33, 44};
+  std::memcpy(fixture.bytes.data(), expected.data(), sizeof(expected));
+  fixture.process.map_pages(Mem::kRead, fixture.bytes.data(), Mem::kPage, Mtype::UC);
+  const auto access = fixture.vm.snapshot(fixture.handle);
+  ASSERT_TRUE(access);
+  const auto grant = access->local_grant_view(Mem::kRead, sizeof(expected));
+  ASSERT_TRUE(grant);
+  std::array<uint32_t, 4> dst{};
+  uint32_t attempted = 0;
+  const auto count = [&](uint64_t ea) {
+    EXPECT_EQ(ea, Mem::kRead + sizeof(uint32_t) * attempted);
+    ++attempted;
+  };
+  ASSERT_EQ(access->try_read_local_uc_words(grant, Mem::kRead, dst, Mtype::RW, count),
+            VmAccessOutcome::Complete);
+  EXPECT_EQ(dst, expected);
+  EXPECT_EQ(attempted, dst.size());
+
+  // A grant can survive a PTE change. The old PTE's UC policy cannot.
+  fixture.process.map_pages(Mem::kRead, fixture.bytes.data(), Mem::kPage, Mtype::RW);
+  attempted = 0;
+  dst.fill(0);
+  ASSERT_EQ(access->try_read_local_uc_words(grant, Mem::kRead, dst, Mtype::RW, count),
+            VmAccessOutcome::Complete);
+  EXPECT_EQ(attempted, 0u);
+
+  // Instruction UC still applies. Retire the grant after the second word
+  // has been admitted so subsequent words must take the ordinary path.
+  const auto retire = [&](uint64_t ea) {
+    count(ea);
+    if (attempted == 2) {
+      fixture.epoch->fetch_add(1);
+    }
+  };
+  ASSERT_EQ(access->try_read_local_uc_words(grant, Mem::kRead, dst, Mtype::UC, retire),
+            VmAccessOutcome::Complete);
+  EXPECT_EQ(attempted, 2u);
+  EXPECT_EQ(dst, (std::array<uint32_t, 4>{11, 22, 0, 0}));
+}
+
 TEST(GpuMemoryThreadingTest, StridedReadsObserveWholeL2TransactionsThroughMappedAlias) {
   using namespace amdgpu;
   using Mem = StridedReadMemory;
@@ -4877,7 +5130,8 @@ TEST(GpuMemoryThreadingTest, StridedReadsObserveWholeL2TransactionsThroughMapped
       L2Cache writer("writer");
       writer.set_backing_memory(&fixture.memory);
       writer.set_gpu_vm(&fixture.vm);
-      std::barrier start(2);
+      constexpr unsigned num_readers = 4;
+      std::barrier start(num_readers + 1);
       std::atomic<bool> failed{false};
       std::thread producer([&] {
         std::array<uint32_t, kMaxMemoryTransactionBytes / sizeof(uint32_t)> words;
@@ -4895,29 +5149,41 @@ TEST(GpuMemoryThreadingTest, StridedReadsObserveWholeL2TransactionsThroughMapped
           }
         }
       });
-      start.arrive_and_wait();
-      std::array<uint32_t, 2 * width / sizeof(uint32_t)> dst{};
-      for (unsigned i = 0; i < rounds; ++i) {
-        const uint64_t address = Mem::kRead + (i % 2) * sizeof(uint32_t);
-        if (access->try_read_rows(address, stride, width, std::as_writable_bytes(std::span(dst))) !=
-            2) {
-          failed.store(true, std::memory_order_relaxed);
-        }
-        for (size_t row = 0; row < 2; ++row) {
-          for (size_t col = 0; col < width;) {
-            const size_t chunk = policy.chunk_size(address + row * stride + col, width - col);
-            const auto words = std::span(dst).subspan((row * width + col) / sizeof(uint32_t),
-                                                      chunk / sizeof(uint32_t));
-            if (!std::ranges::all_of(words,
-                                     [&](uint32_t value) { return value == words.front(); })) {
-              failed.store(true, std::memory_order_relaxed);
+      const auto read = [&] {
+        start.arrive_and_wait();
+        std::array<uint32_t, 2 * width / sizeof(uint32_t)> dst{};
+        for (unsigned i = 0; i < rounds; ++i) {
+          const uint64_t address = Mem::kRead + (i % 2) * sizeof(uint32_t);
+          if (access->try_read_rows(address, stride, width,
+                                    std::as_writable_bytes(std::span(dst))) != 2) {
+            failed.store(true, std::memory_order_relaxed);
+          }
+          for (size_t row = 0; row < 2; ++row) {
+            for (size_t col = 0; col < width;) {
+              const size_t chunk = policy.chunk_size(address + row * stride + col, width - col);
+              const auto words = std::span(dst).subspan((row * width + col) / sizeof(uint32_t),
+                                                        chunk / sizeof(uint32_t));
+              if (!std::ranges::all_of(words,
+                                       [&](uint32_t value) { return value == words.front(); })) {
+                failed.store(true, std::memory_order_relaxed);
+              }
+              col += chunk;
             }
-            col += chunk;
           }
         }
+      };
+      // Repeated reads contend on both stripes while the alias writes
+      // require exclusive access to each whole transaction.
+      std::array<std::thread, num_readers> readers;
+      for (auto &reader : readers) {
+        reader = std::thread(read);
+      }
+      for (auto &reader : readers) {
+        reader.join();
       }
       producer.join();
       ASSERT_FALSE(failed.load()) << "transaction bytes " << policy.bytes();
+      std::array<uint32_t, 2 * width / sizeof(uint32_t)> dst{};
       ASSERT_EQ(
           access->try_read_rows(Mem::kRead, stride, width, std::as_writable_bytes(std::span(dst))),
           2u);
@@ -7405,6 +7671,37 @@ TEST(RdnaDispatchTest, PackedTidHonorsRequestedComponents) {
       EXPECT_EQ(wf0->vgpr(0, 9), amdgpu::pack_workitem_id({1, 1, 0}, component_count));
       EXPECT_EQ(wf1->vgpr(0, 8), amdgpu::pack_workitem_id({0, 1, 1}, component_count));
       EXPECT_EQ(wf1->vgpr(0, 31), amdgpu::pack_workitem_id({7, 3, 1}, component_count));
+    }
+  }
+}
+
+TEST(RdnaDispatchTest, PackedTidAcrossRowsAndInactiveTail) {
+  VmFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize("rdna4", 1, 10, /*lds_size_kb=*/64, /*sgprs_per_wf=*/128));
+  const auto endpgm = build_s_endpgm(f.cu()->arch());
+  ASSERT_TRUE(endpgm.succeeded());
+  const uint32_t code[] = {endpgm.value()};
+  auto *snap = f.capture_halts();
+  test::AqlQueue queue(f.mem(), f.cp());
+  hsa_kernel_dispatch_packet_t pkt{};
+  pkt.header = HSA_PACKET_TYPE_KERNEL_DISPATCH;
+  pkt.setup = 3;
+  pkt.workgroup_size_x = pkt.grid_size_x = 19;
+  pkt.workgroup_size_y = pkt.grid_size_y = 2;
+  pkt.workgroup_size_z = pkt.grid_size_z = 2;
+  pkt.kernel_object = f.write_kernel(0x1000, code, sizeof(code), 104, 32, 2, 0, false, 2);
+  queue.submit(pkt);
+  step_until_halted(*f.engine, {f.cu()});
+
+  ASSERT_EQ(snap->snapshots().size(), 3u);
+  for (uint32_t w = 0; w < 3; ++w) {
+    const auto *wf = snap->by_wf_id(w);
+    ASSERT_NE(wf, nullptr);
+    EXPECT_EQ(wf->exec, w == 2 ? 0xfffu : UINT32_MAX);
+    for (uint32_t lane = 0; lane < 32; ++lane) {
+      const uint32_t flat = w * 32 + lane;
+      EXPECT_EQ(wf->vgpr(0, lane),
+                amdgpu::pack_workitem_id({flat % 19, flat / 19 % 2, flat / 38}, 2));
     }
   }
 }

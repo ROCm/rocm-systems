@@ -4,10 +4,11 @@
 # libhsa
 
 libhsa implements the HSA C ABI over [rocddi](../rocddi/README.md). It reports
-HSA runtime version 1.21 and AMD extension version 1.39. The frontend
+HSA runtime version 1.21 and AMD extension version 1.41. The frontend
 does not yet provide complete ROCr compatibility. The
-[HSA headers](../../api-headers/include/hsa/) define the public ABI; an
-exported entry point does not imply that every request is supported.
+[HSA headers](../../api-headers/include/hsa/) define the public ABI, with a
+[documented exception for image attribute widths](#image-attributes-and-linear-layouts).
+An exported entry point does not imply that every request is supported.
 
 ## Runtime model
 
@@ -39,7 +40,9 @@ admission and retire HSA objects. A shutdown
 invoked from an admitted callback or runtime worker uses a helper to finish
 teardown after that caller returns. Application code must avoid holding a lock needed by a
 worker callback while calling `hsa_shut_down`, since shutdown joins workers.
-Each admitted-work drain waits up to five seconds. A timeout retains the
+For synchronous shutdown, each admitted-work drain waits up to five seconds.
+A deferred helper keeps responsibility for both drains until admitted work
+finishes, even when a callback takes longer. A synchronous timeout retains the
 session at that checkpoint and reports `HSA_STATUS_ERROR_RESOURCE_BUSY`.
 Public admission stays closed, while already-admitted operations and their
 nested calls retain access to their HSA session. Another `hsa_shut_down` resumes
@@ -92,11 +95,147 @@ receive the HSA display fallback. These projections do not activate CPU devices;
 cache handles, names, callback order and public attributes remain frontend policy.
 Generations with no selected GPU use host pages for ordinary signals and
 system-pool signal batches, including waits and asynchronous callbacks.
+Software queues can still use a global CPU region. General pool, region and
+virtual memory allocations require a native GPU provider. Without one, CPU
+pools and regions report that runtime allocation is unavailable, with a
+maximum allocation size of zero. Allocation requests return
+`HSA_STATUS_ERROR_INVALID_ALLOCATION` and leave the runtime usable.
+
+Each GPU can retain one idle private queue and executable after a compute
+copy or fill. A concurrent operation can create its own queue while that
+queue is busy. Successful completion releases the operation's operands,
+including any host staging allocation. Final shutdown retires the idle
+queue before releasing its executable and callback storage. The queue event
+thread continues to check for late errors while cached, with a nominal 1 ms
+idle interval. Checkout wakes the thread.
+
+A session can retain up to eight asynchronous copy workers after a burst.
+Each worker accepts another job only after its previous job returns. It polls
+for up to 2 µs before sleeping. If all workers are busy, another thread can
+make progress on independent copies and their dependencies.
+
+On GFX1201, a synchronous read of at least 1 KiB from a CPU-visible GPU pool
+can use SDMA to avoid slow CPU reads over PCIe. This applies to disjoint local
+and system pool destinations accessible by the source GPU, and to ordinary
+host buffers through bounded staging. Peer copies, disabled SDMA and stopped
+tool cleanup keep the host path. If resources are unavailable before any
+submission, the validated host mappings remain usable.
+
+When the GPU reports `HSA_AMD_AGENT_INFO_PCIE_STORES_NEED_FLUSH`, host
+copies and fills to known GPU mappings read back the last byte before
+reporting completion. This requires a readable CPU alias. For a write-only
+local mapping, synchronous copies and fills try GPU access. An asynchronous
+copy needs a GPU route or a readable host destination. If neither route is
+available, the operation fails before writing. Caller-owned ordinary host
+pointers and locked host memory receive no extra read. GPU consumers still
+need the acquire operation required by their memory protocol.
+
+Both `HSA_CACHE_INFO_NAME_LENGTH` and `HSA_ISA_INFO_NAME_LENGTH` exclude
+the NUL terminator. Allocate `length + 1` bytes for `HSA_CACHE_INFO_NAME`,
+which writes the terminator. `HSA_ISA_INFO_NAME` writes exactly `length`
+bytes. Reserve an extra byte and append a NUL when using it as a C string.
 
 The CMake build stages `libhsa-runtime64.so.1` with `ROCR_1` symbol versions.
 Its `libamdf.so` alias exports AMDF from the same image. The two ABIs have
 separate frontend lifecycles and rocddi sessions; process-lifetime KFD context
 resources are shared by rocddi. HSA calls do not route through AMDF.
+
+## Pool and virtual memory allocation flags
+
+A session can retain up to eight whole default GPU pool mappings of at most
+2 MiB each. Free removes the public registration immediately. Reuse requires
+the same pool and rounded extent and publishes fresh pointer metadata. Exports,
+access changes, active copy borrows and registered callbacks exclude reuse.
+The available-memory query includes reclaimable mappings for the queried GPU.
+A full cache is drained on an allocation miss. A native capacity failure also
+releases cached storage before retrying. Set `HSA_DISABLE_FRAGMENT_ALLOCATOR=1`
+to disable this reuse.
+
+`hsa_amd_vmem_handle_create` accepts the PCIe, executable and uncached
+directives, including combinations. Local allocations use the same cache
+policy as ordinary pool allocations. System virtual memory already uses
+coherent GTT backing. The runtime retains these properties with the physical
+handle across unmap and remap. Imported handles continue to omit unknown
+allocation properties from public pointer queries.
+
+An executable allocation still needs an explicit per-agent grant through
+`hsa_amd_vmem_set_access`. Setting one agent's permissions preserves the other
+agents' grants. For a mapped address, `hsa_amd_vmem_get_access` returns
+`HSA_STATUS_ERROR_INVALID_ALLOCATION` until permissions have been set for
+that agent. A successful revocation remains queryable as
+`HSA_ACCESS_PERMISSION_NONE` until the next grant or unmap. If native
+cleanup fails, the runtime withdraws the affected grants from copy routing,
+retains the mapping owner for retry and returns `HSA_STATUS_ERROR` for
+those permission queries while cleanup remains pending. CPU agents share
+one process mapping. After a failed native protection change or host unmap,
+all grants on that mapping require reestablishment after cleanup. CPU
+grants support read and write access only.
+
+Linux KFD offers a best-effort contiguous VRAM request and cannot confirm
+physical contiguity here. System backing also lacks this guarantee.
+Both `hsa_amd_memory_pool_allocate` and `hsa_amd_vmem_handle_create` reject
+`HSA_AMD_MEMORY_POOL_CONTIGUOUS_FLAG` with
+`HSA_STATUS_ERROR_INVALID_ALLOCATION` and leave the output unchanged.
+
+## Image attributes and linear layouts
+
+Use the following result types for `hsa_agent_get_info`. The dimension and
+layer queries through `hsa_amd_image_get_info_max_dim` use the same types.
+
+| Image extension attributes | C result type |
+| --- | --- |
+| 1D, 1DA and 1DB element limits (`0x3000`–`0x3002`) | `uint32_t` |
+| 2D, 2DA, 2DDEPTH and 2DADEPTH dimensions (`0x3003`–`0x3006`) | `uint32_t[2]` |
+| 3D dimensions (`0x3007`) | `uint32_t[3]` |
+| Array layers and image or sampler handle limits (`0x3008`–`0x300B`) | `uint32_t` |
+| Linear row pitch alignment (`0x300C`) | `size_t` |
+| Image support (`0x300D`) | `bool` |
+
+The mirrored [image header](../../api-headers/include/hsa/hsa_ext_image.h)
+describes the first four rows as `size_t` elements. The provider preserves
+the deployed ROCr widths because neither query carries a buffer size.
+On a 64-bit host, read dimensions into a `uint32_t` array and widen each
+element separately if needed.
+
+For an explicit linear layout, a zero row pitch requests the packed byte
+width. A zero slice pitch requests one row for 1DA and the row pitch times
+height for 3D, 2DA and 2DADEPTH. Other geometries require zero slice pitch.
+Both the size query and image creation return
+`HSA_EXT_STATUS_ERROR_IMAGE_PITCH_UNSUPPORTED` if the requested strides
+cannot be represented. Supply explicit aligned pitches when padding is
+needed, or use an opaque layout to let the runtime select the strides.
+
+## Loader host-address queries
+
+The [AMD loader extension](../../api-headers/include/hsa/hsa_ven_amd_loader.h)
+lets an application supply the destination of a code object with
+`hsa_ven_amd_loader_executable_load_agent_code_object_at_address`. The
+application keeps the range mapped, writable and executable by the GPU until
+the executable is destroyed. The loader copies the relocated image there at
+freeze. It does not change the mapping's permissions or unmap it on destruction.
+If freeze fails and the runtime cannot confirm that GPU access has stopped,
+the application must keep the mapping until native teardown completes.
+
+`hsa_ven_amd_loader_query_host_address` accepts an address inside a loaded
+image. For a loader-owned image it returns the corresponding CPU address.
+For a caller-owned image it checks the current HSA memory registrations and
+CPU read permissions. If a readable alias is known, the result points to the
+same storage at the requested byte offset. This includes CPU-visible VRAM.
+When the CPU and GPU addresses coincide, the query returns the input address.
+
+If libhsa cannot establish CPU read access, the query succeeds with a pointer
+into the retained, relocated image. This includes device-only VRAM, write-only
+CPU mappings and unregistered ranges, even if an unregistered range happens
+to be readable on the CPU. The snapshot contains the bytes prepared for freeze
+and never reflects later writes. The status code does not distinguish a
+snapshot from a live alias. In these cases libhsa cannot guarantee the address
+or content equivalence specified by the extension.
+
+For live inspection of mutable globals, use a destination with a readable
+mapping known to HSA. For HSA virtual memory, grant a CPU agent read access
+with `hsa_amd_vmem_set_access`. Freeze the executable and synchronize with any
+writers before reading. Keep the executable, mapping and read permission live
+while using the returned pointer. Query again after a permission change.
 
 ## Debugger and trap ownership
 
@@ -118,9 +257,29 @@ debugger registration while another client owns queues.
 PC sampling retains the normal debugger trap while installing its sampling
 handler and restores the normal handler on destruction. Trap code, arguments,
 and executable images remain retained after ambiguous native retirement.
+After an uncertain start or stop, the worker continues draining and the
+native trace owner decides whether a later start can succeed. Once final
+delivery finishes, a failed handler restoration or native destruction can
+be retried without restarting the trace or calling the client again.
 The adjacent [trap sources and license](src/debugger/traps/LICENSE) and
 [regeneration script](src/debugger/traps/regenerate.py) reproduce the embedded
 handler programs without depending on an external ROCr checkout at build time.
+
+**GFX1201 host-trap sampling can stall a dispatch.** On one Linux
+`6.17.0-23-generic` system, KFD advertised HOSTTRAP_V1 with a minimum
+interval of 512 microseconds. An idle session started, stopped, restarted
+and retired. With sampling active at that interval, a test using 65,536
+work-items per dispatch repeatedly timed out with an outstanding completion
+signal. Starting the session before or after queue creation produced the
+same failure. Stopping sampling returned success with no samples or losses
+reported. All 16 dispatches completed with sampling off.
+
+The cause is unresolved. The method remains enabled. Avoid active sampling
+on production queues until the target GPU, firmware and kernel complete a
+representative workload, deliver usable samples and retire cleanly. The
+[idle smoke test](tests/gpu/README.md) checks session lifetime only.
+[AMD's PC sampling guidance](https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/docs-10.2.0/what-is-rocprofiler-sdk.html)
+warns that a hardware freeze can require a cold restart.
 
 `HSA_XNACK=0` and `HSA_XNACK=1` request the corresponding native fault mode before
 activation. Requests are advisory: a rejected change falls back to a confirmed
@@ -132,6 +291,24 @@ initialization error rather than an assumed mode.
 
 - CPU and GPU agents, memory regions and pools, virtual memory, SVM, IPC,
   signals, AQL and SDMA queues, and synchronous and asynchronous copies.
+  `HSA_AMD_SIGNAL_UNCACHED` bypasses GPU caches for device-pool signal
+  batches. System pools ignore the flag. Query
+  `HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS` on the source GPU for
+  its configured SDMA limit. Zero means broadcast is unavailable. A nonzero
+  limit does not reserve DMA resources.
+- Each new queue has a distinct `hsa_queue_t.id` across shutdown and
+  reinitialization in the resident Linux runtime. Counted handles that
+  reference one queue share its ID. The separate 32-bit
+  `HSA_QUEUE_INFO_HW_ID` identifies the backing hardware queue within a
+  runtime generation and may differ from the public ID. Creation can skip
+  IDs and returns `HSA_STATUS_ERROR_OUT_OF_RESOURCES` on exhaustion.
+- Counted queues deliver hardware errors to the explicit callbacks registered
+  on active logical handles. Release waits for pending callbacks on that handle.
+  As with ordinary queue destruction, a release from an asynchronous callback
+  returns `HSA_STATUS_ERROR_INVALID_RUNTIME_STATE`.
+  Terminal errors prevent further counted or cooperative acquisitions on
+  that hardware queue. Failed counted queues retain their slot in the pool
+  until shutdown, so a fully failed pool reports `HSA_STATUS_ERROR_OUT_OF_RESOURCES`.
 - Modern code-object loading on gfx908, gfx90a, gfx942, gfx950, selected
   gfx10.1/gfx10.3/gfx11.0/gfx11.5 targets, gfx1200, gfx1201, and gfx1250.
   Admission requires a matching loader, AQL/scratch implementation, and
@@ -147,7 +324,8 @@ initialization error rather than an assumed mode.
   require a coherent host XGMI route with atomic access. SDMA queues support
   endpoint fault callbacks and normal scheduling priority.
 - AMD PC sampling on gfx1200, gfx1201, or gfx1250 when KFD reports native
-  configurations. Its GPU behavior still needs hardware qualification.
+  configurations. See the [GFX1201 host-trap stall](#debugger-and-trap-ownership)
+  before using this capability.
 - Legacy `HSA_TOOLS_LIB` loading on Linux x86-64 and AArch64.
   Legacy tools must finish table edits before `OnLoad` returns. libhsa
   snapshots those edits into atomic dispatch slots and retains every staging
@@ -219,7 +397,7 @@ identity is independent of the resulting HSA agent order.
 | `HSA_ENABLE_SCRATCH_ASYNC_RECLAIM` | `0` disables asynchronous reclaim on supported firmware. |
 | `HSA_NO_SCRATCH_THREAD_LIMITER` | `1` disables occupancy reduction after scratch allocation pressure. |
 | `HSA_SCRATCH_SINGLE_LIMIT`, `HSA_SCRATCH_SINGLE_LIMIT_ASYNC` | Per-queue byte thresholds, clamped to the device scratch aperture. The asynchronous threshold can also be updated through the AMD agent API. |
-| `HSA_DISABLE_FRAGMENT_ALLOCATOR` | `1` disables allocation fragments. |
+| `HSA_DISABLE_FRAGMENT_ALLOCATOR` | `1` disables allocation fragments and idle GPU pool mapping reuse. |
 | `HSA_ENABLE_YIELDING_POLL` | `1` enables bounded sleep backoff for polling-only scalar signal waits after a 200 microsecond hot window (10 milliseconds for an active hint). |
 | `HSA_ENABLE_QUEUE_FAULT_MESSAGE` | `0` disables default fatal handling for AQL queue errors; explicit application callbacks remain active. |
 | `HSA_DISABLE_COREDUMP_ON_EXCEPTION` | `1` suppresses GPU core output while preserving fatal termination. |

@@ -11,7 +11,7 @@
 #include "rocjitsu/stats/statistics.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/pci/bar_access_trace.h"
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device.h"
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device_spec.h"
@@ -49,6 +49,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -143,6 +144,101 @@ protected:
                                                {&command_processor_, &hidden_command_processor_});
   }
 };
+
+// Physical BAR5 offsets from the selected driver's NBIO 7.11 and MP1 15.0.8 headers.
+constexpr uint64_t kSmuMessage = (0x1ce00 + 0x68) * 4;
+constexpr uint64_t kSmuResponse = kSmuMessage + 4;
+constexpr uint64_t kSmuArg0 = kSmuMessage + 8;
+
+TEST_F(GpuDevice, SmuReportsReadinessAndTheSelectedFirmwareInterface) {
+  write_register_at(0x38, 0x03b10024);
+  EXPECT_EQ(read_register_at(0x3c), 1u);
+  write_register_at(0x38, 0x03b10020);
+  EXPECT_EQ(read_register_at(0x3c), 0u);
+
+  write_register_at(kSmuResponse, 0);
+  write_register_at(kSmuMessage, 4); // GetDriverIfVersion
+  EXPECT_EQ(read_register_at(kSmuResponse), 1u);
+  EXPECT_EQ(read_register_at(kSmuArg0), 0x007d0000u);
+  write_register_at(kSmuMessage, 0xffff);
+  EXPECT_EQ(read_register_at(kSmuResponse), 0xfeu);
+}
+
+TEST_F(GpuDevice, SmuTransfersMetricsToTheSelectedDriverBuffer) {
+  constexpr uint64_t kBuffer = 0x9000;
+  constexpr uint32_t kPoison = 0xfeedbeef;
+  const auto write_dword = [&](uint64_t offset) {
+    auto value = std::bit_cast<std::array<std::byte, 4>>(kPoison);
+    ASSERT_EQ(device_.bar_access(rocjitsu::GpuPciDevice::kVramBar, value, offset, true), 4);
+  };
+  const auto read_dword = [&](uint64_t offset) {
+    std::array<std::byte, 4> value{};
+    EXPECT_EQ(device_.bar_access(rocjitsu::GpuPciDevice::kVramBar, value, offset, false), 4);
+    return std::bit_cast<uint32_t>(value);
+  };
+  for (const auto &[command, bytes] : {std::pair{0x29u, 388u}, std::pair{7u, 1128u}}) {
+    for (const uint64_t offset : {kBuffer - 4, kBuffer, kBuffer + bytes - 4, kBuffer + bytes}) {
+      write_dword(offset);
+    }
+    write_register_at(kSmuArg0, kBuffer);
+    write_register_at(kSmuArg0 + 4, 0);
+    write_register_at(kSmuMessage, 9); // SetDriverDramAddr
+    write_register_at(kSmuMessage, command);
+    EXPECT_EQ(read_register_at(kSmuResponse), 1u);
+    EXPECT_EQ(read_dword(kBuffer - 4), kPoison);
+    EXPECT_EQ(read_dword(kBuffer), 0u);
+    EXPECT_EQ(read_dword(kBuffer + bytes - 4), 0u);
+    EXPECT_EQ(read_dword(kBuffer + bytes), kPoison);
+  }
+  write_register_at(kSmuArg0 + 4, 1);
+  write_register_at(kSmuMessage, 9);
+  write_register_at(kSmuMessage, 0x29);
+  EXPECT_EQ(read_register_at(kSmuResponse), 0xffu);
+}
+
+TEST_F(GpuDevice, SmuMode2StaysBusyUntilTheBarCommandFinishes) {
+  write_register_at(kSmuArg0, 2);
+  auto command = std::bit_cast<std::array<std::byte, 4>>(3u);
+  std::function<void()> completion;
+  ASSERT_EQ(device_.begin_bar_access(rocjitsu::GpuPciDevice::kRegisterBar, command, kSmuMessage,
+                                     true, completion),
+            4);
+  ASSERT_TRUE(completion);
+  EXPECT_EQ(read_register_at(kSmuResponse), 0u);
+  write_register_at(kSmuMessage, 4); // An interleaved query cannot complete the pending reset.
+  EXPECT_EQ(read_register_at(kSmuResponse), 0u);
+  write_register_at(kSmuResponse, 1);
+  EXPECT_EQ(read_register_at(kSmuResponse), 0u);
+  completion();
+  EXPECT_EQ(read_register_at(kSmuResponse), 1u);
+}
+
+TEST_F(GpuDevice, SmuMode2ResetsAsicStateWhilePreservingVramAndMsixProgramming) {
+  const auto msix = device_.interrupts();
+  constexpr uint64_t kVramOffset = 0x1000;
+  auto value = std::bit_cast<std::array<std::byte, 4>>(uint32_t{0xcafef00d});
+  ASSERT_EQ(device_.bar_access(msix.table_bar, value, msix.table_offset, true), 4);
+  ASSERT_EQ(device_.bar_access(rocjitsu::GpuPciDevice::kVramBar, value, kVramOffset, true), 4);
+  write_register_at(0x4498, 0xabcd1000); // IH_RB_WPTR_ADDR_LO
+  ASSERT_TRUE(device_.interrupt_ring().programmed());
+
+  write_register_at(kSmuArg0, 1);
+  write_register_at(kSmuMessage, 3);
+  EXPECT_EQ(read_register_at(kSmuResponse), 0xfdu);
+  ASSERT_TRUE(device_.interrupt_ring().programmed());
+
+  write_register_at(kSmuArg0, 2);
+  write_register_at(kSmuMessage, 3);
+  EXPECT_EQ(read_register_at(kSmuResponse), 1u);
+  EXPECT_FALSE(device_.interrupt_ring().programmed());
+  EXPECT_EQ(read_register_at(0x4498), 0u);
+  std::array<std::byte, 4> readback{};
+  ASSERT_EQ(device_.bar_access(msix.table_bar, readback, msix.table_offset, false), 4);
+  EXPECT_EQ(readback, value);
+  readback = {};
+  ASSERT_EQ(device_.bar_access(rocjitsu::GpuPciDevice::kVramBar, readback, kVramOffset, false), 4);
+  EXPECT_EQ(readback, value);
+}
 
 // A flush is issued and then waited for, and nothing else reports it finishing.
 // An unanswered acknowledge is therefore not a quiet gap in the register model
@@ -247,6 +343,36 @@ TEST(GpuDeviceTopology, AcceptsTheZeroEncodingForOneEngineAndOneBackend) {
                               /*write=*/false),
             static_cast<int64_t>(raw.size()));
   EXPECT_EQ(std::bit_cast<uint32_t>(raw), 0u);
+}
+
+// A host without util/shared_memory.h cannot map the aperture, and the device
+// has to come up there all the same: it publishes its discovery table into
+// memory and serves the memory BAR by file offset.
+TEST(GpuDeviceFileOnlyVram, ComesUpAndServesItsMemoryBarWithoutAMapping) {
+  rocjitsu::GpuPciDeviceSpec spec = configured_spec();
+  spec.vram_access = rocjitsu::VramStore::Access::FileOnly;
+
+  rocjitsu::GpuPciDevice device("file-only-vram", spec, nullptr);
+  ASSERT_TRUE(device.usable());
+
+  // Its atomics are emulated under a mutex that a VMM mapping the aperture
+  // would not take, so the BAR has to trap.
+  const std::vector<simdojo::BarSpec> bars = device.bars();
+  const auto vram =
+      std::ranges::find(bars, rocjitsu::GpuPciDevice::kVramBar, &simdojo::BarSpec::index);
+  ASSERT_NE(vram, bars.end());
+  EXPECT_LT(vram->backing_fd, 0);
+  EXPECT_TRUE(vram->mmap_areas.empty());
+
+  constexpr uint64_t kOffset = 0x1000;
+  constexpr uint32_t kValue = 0x12345678;
+  auto stored = std::bit_cast<std::array<std::byte, sizeof(uint32_t)>>(kValue);
+  ASSERT_EQ(device.bar_access(rocjitsu::GpuPciDevice::kVramBar, stored, kOffset, /*write=*/true),
+            static_cast<int64_t>(stored.size()));
+  std::array<std::byte, sizeof(uint32_t)> loaded{};
+  ASSERT_EQ(device.bar_access(rocjitsu::GpuPciDevice::kVramBar, loaded, kOffset, /*write=*/false),
+            static_cast<int64_t>(loaded.size()));
+  EXPECT_EQ(std::bit_cast<uint32_t>(loaded), kValue);
 }
 
 TEST_F(GpuDevice, CompletesFirmwareFreeComputeCacheInvalidation) {
@@ -1061,12 +1187,10 @@ TEST(VramStore, RejectsInvalidApertureSizesBeforeMapping) {
   const rocjitsu::VramStore zero_aperture("zero-aperture", 0x2000, 0);
   EXPECT_FALSE(zero_aperture.usable());
   EXPECT_EQ(zero_aperture.backing_id(), 0u);
-  EXPECT_TRUE(zero_aperture.aperture().empty());
 
   const rocjitsu::VramStore oversized_aperture("oversized-aperture", 0x1000, 0x2000);
   EXPECT_FALSE(oversized_aperture.usable());
   EXPECT_EQ(oversized_aperture.backing_id(), 0u);
-  EXPECT_TRUE(oversized_aperture.aperture().empty());
 
   const rocjitsu::VramStore zero_backing("zero-backing", 0, 0);
   EXPECT_FALSE(zero_backing.usable());
@@ -1324,6 +1448,10 @@ protected:
   static constexpr uint64_t kSchedulerReadPointerPhysical = 0x260000;
   static constexpr uint64_t kSchedulerApiStatusPhysical = 0x270000;
   static constexpr uint64_t kSchedulerRingFencePhysical = 0x280000;
+  static constexpr uint64_t kSdmaWritePointerMc = kSchedulerRingFenceGpu + 8;
+  static constexpr uint64_t kSdmaWritePointerBacking = kSchedulerRingFencePhysical + 8;
+  static constexpr uint64_t kInterruptRing = 0x300000;
+  static constexpr uint64_t kInterruptWritePointer = 0x301000;
   static constexpr uint64_t kDefaultComputeDoorbell = 0x900;
   static constexpr uint64_t kDefaultComputeRingGpu = 0x10000;
   static constexpr uint64_t kDefaultComputeReadPointerGpu = 0x11ff0;
@@ -1428,6 +1556,19 @@ protected:
     device_.drain_doorbell_inbox_for_test();
   }
 
+  void ring_doorbell(uint64_t offset, uint64_t producer) {
+    auto value = std::bit_cast<std::array<std::byte, sizeof(producer)>>(producer);
+    ring_doorbell(offset, value);
+  }
+
+  template <typename Predicate> bool drain_until(Predicate done) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!done() && std::chrono::steady_clock::now() < deadline) {
+      device_.drain_doorbell_inbox_for_test();
+    }
+    return done();
+  }
+
   void submit_default_compute_queue(bool aql = false, bool second = false) {
     const uint64_t ring_gpu = second ? kSecondComputeRingGpu : kDefaultComputeRingGpu;
     const uint64_t read_pointer_gpu =
@@ -1492,10 +1633,41 @@ protected:
     }
   }
 
+  void enable_interrupt_ring() {
+    write_register_at(0x448c, static_cast<uint32_t>(kInterruptRing >> 8));
+    write_register_at(0x4498, static_cast<uint32_t>(kInterruptWritePointer));
+    write_register_at(0x4480, (10u << 1) | (1u << 0) | (1u << 17) | (2u << 28));
+  }
+
+  void map_sdma_queue_page(uint32_t page, uint64_t physical) {
+    store_vram_qword(kDefaultProcessPageTable, kDefaultProcessPdb2 | 1);
+    store_vram_qword(kDefaultProcessPdb2, kDefaultProcessPdb1 | 1);
+    store_vram_qword(kDefaultProcessPdb1, kDefaultProcessPdb0 | 1);
+    store_vram_qword(kDefaultProcessPdb0, kDefaultProcessPtb | 1);
+    store_vram_qword(kDefaultProcessPtb + (page >> 12) * sizeof(uint64_t),
+                     physical | kGfx12SystemLeafPteFlags);
+  }
+
+  void remove_sdma_queue(uint32_t doorbell, uint32_t frame_index = 1) {
+    const uint64_t frame = kRingPhysical + frame_index * 64 * sizeof(uint32_t);
+    store_dword(frame, 0x00040031);
+    store_dword(frame + sizeof(uint32_t), doorbell / sizeof(uint32_t));
+    store_qword(frame + 6 * sizeof(uint32_t), kRingFenceGpu);
+    store_qword(frame + 8 * sizeof(uint32_t), frame_index + 1);
+    ring_doorbell(0x60, (frame_index + 1) * 64);
+  }
+
+  void restore_sdma_queue() {
+    std::array<std::byte, 64 * sizeof(uint32_t)> add{};
+    ASSERT_TRUE(transport_.read(kRingPhysical, add));
+    transport_.store_value(kRingPhysical + 2 * add.size(), add);
+    ring_doorbell(0x60, 192);
+  }
+
   [[nodiscard]] std::optional<rocjitsu::amdgpu::AddressSpaceHandle>
   submit_sdma_queue(uint32_t process_id, uint64_t doorbell_offset, uint64_t ring_gpu,
-                    uint64_t read_pointer_gpu, uint64_t write_pointer_gpu,
-                    uint64_t page_table_base) {
+                    uint64_t read_pointer_gpu, uint64_t write_pointer_gpu, uint64_t page_table_base,
+                    uint64_t write_pointer_mc = 0) {
     store_qword(kReadPointerPhysical, 0);
     store_dword(kApiStatusPhysical, 0);
     store_dword(kRingPhysical, 0x00040021);
@@ -1504,7 +1676,7 @@ protected:
     store_dword(kRingPhysical + 18 * sizeof(uint32_t),
                 static_cast<uint32_t>(doorbell_offset / sizeof(uint32_t)));
     store_qword(kRingPhysical + 20 * sizeof(uint32_t), kSchedulerMqdGpu);
-    store_qword(kRingPhysical + 22 * sizeof(uint32_t), write_pointer_gpu);
+    store_qword(kRingPhysical + 22 * sizeof(uint32_t), write_pointer_mc);
     store_dword(kRingPhysical + 28 * sizeof(uint32_t), 2);
     store_dword(kRingPhysical + 30 * sizeof(uint32_t), 16);
     store_qword(kRingPhysical + 38 * sizeof(uint32_t), kApiStatusGpu);
@@ -1517,11 +1689,11 @@ protected:
                 static_cast<uint32_t>(read_pointer_gpu));
     store_dword(kSchedulerMqdPhysical + 8 * sizeof(uint32_t),
                 static_cast<uint32_t>(read_pointer_gpu >> 32));
+    store_qword(kSchedulerMqdPhysical + 24 * sizeof(uint32_t), write_pointer_gpu);
     store_dword(kSchedulerMqdPhysical + 126 * sizeof(uint32_t), 1);
     store_dword(kSchedulerMqdPhysical + 127 * sizeof(uint32_t), 7);
 
-    auto mes_doorbell = std::bit_cast<std::array<std::byte, sizeof(uint64_t)>>(uint64_t{64});
-    ring_doorbell(0x60, mes_doorbell);
+    ring_doorbell(0x60, 64);
     return soc_.mes_engine().process_address_space_for_test(process_id);
   }
 };
@@ -1607,6 +1779,29 @@ TEST_F(GpuDeviceMes, DropsADoorbellQueuedByARevokedTransportGeneration) {
   EXPECT_EQ(transport_.dword_at(kApiStatusPhysical), 0u);
   EXPECT_EQ(transport_.dword_at(kReadPointerPhysical), 0u)
       << "work captured for the old peer generation reached its replacement";
+}
+
+TEST_F(GpuDeviceMes, SmuMode2ReportsFailedTeardownAndRetriesOnTheSameTransport) {
+  ASSERT_NO_FATAL_FAILURE(submit_default_compute_queue());
+  ASSERT_EQ(soc_.queue_registry().active_queues(), 1u);
+  const uint64_t generation = device_.transport_session_generation();
+  ASSERT_NE(generation, 0u);
+  const auto gart = soc_.gpu_vm().gart_address_space();
+  auto retained = soc_.gpu_vm().retain_binding(gart);
+  ASSERT_TRUE(retained);
+
+  write_register_at(kSmuArg0, 2);
+  write_register_at(kSmuMessage, 3);
+  EXPECT_EQ(read_register_at(kSmuResponse), 0xffu);
+  EXPECT_EQ(soc_.queue_registry().active_queues(), 0u);
+  EXPECT_EQ(device_.transport_session_generation(), generation);
+
+  retained.reset();
+  write_register_at(kSmuMessage, 3);
+  ASSERT_EQ(read_register_at(kSmuResponse), 1u);
+  EXPECT_EQ(device_.transport_session_generation(), generation);
+  ASSERT_NO_FATAL_FAILURE(configure_gart());
+  ASSERT_NO_FATAL_FAILURE(submit_default_compute_queue());
 }
 
 TEST_F(GpuDeviceMes, ResetReturnsFailureWhileGartBindingIsRetained) {
@@ -2687,6 +2882,267 @@ TEST_F(GpuDeviceMes, ShutdownForceCancelsPm4StateBeforeDetachingFrontendCallback
   EXPECT_TRUE(replacement.detach_transport(&attached_));
 }
 
+TEST_F(GpuDeviceMes, SdmaCopyToUnmappedPageReportsFaultWithoutSignalingCompletion) {
+  constexpr uint32_t kPasid = 0x123;
+  constexpr uint32_t kDoorbell = 0x4808;
+  constexpr uint32_t kQueuePage = 0x20000;
+  constexpr uint32_t kSource = kQueuePage + 0x1000;
+  constexpr uint64_t kQueuePhysical = 0x2b0000;
+  constexpr uint64_t kDestination = 0x7e9f66400000;
+  constexpr uint32_t kReadPointerOffset = 0x80;
+  constexpr uint32_t kWritePointerOffset = 0x88;
+  constexpr uint32_t kSignalOffset = 0x90;
+  constexpr uint32_t kFenceOffset = 0x98;
+
+  // Map the queue metadata and the entire source page in this PASID's VM.
+  map_sdma_queue_page(kQueuePage, kQueuePhysical);
+  store_vram_qword(kDefaultProcessPtb + (kSource >> 12) * sizeof(uint64_t),
+                   (kQueuePhysical + 0x1000) | kGfx12SystemLeafPteFlags);
+  ASSERT_TRUE(submit_sdma_queue(kPasid, kDoorbell, kQueuePage, kQueuePage + kReadPointerOffset,
+                                kQueuePage + kWritePointerOffset, kDefaultProcessPageTable));
+
+  enable_interrupt_ring();
+
+  // GFX1250 COPY_LINEAR with an inline signal decrement, followed by FENCE.
+  const std::array<uint32_t, 12> copy = {0x80000001,
+                                         4095,
+                                         0,
+                                         kSource,
+                                         0,
+                                         static_cast<uint32_t>(kDestination),
+                                         static_cast<uint32_t>(kDestination >> 32),
+                                         0x70,
+                                         kQueuePage + kSignalOffset,
+                                         0,
+                                         1,
+                                         0};
+  const std::array<uint32_t, 4> fence = {5, kQueuePage + kFenceOffset, 0, 0xdeadbeef};
+  transport_.store_value(kQueuePhysical, copy);
+  transport_.store_value(kQueuePhysical + sizeof(copy), fence);
+  store_qword(kQueuePhysical + kSignalOffset, 1);
+  ring_doorbell(kDoorbell, sizeof(copy) + sizeof(fence));
+
+  // The SDMA worker publishes the read pointer and the PCI owner delivers the IRQ.
+  ASSERT_TRUE(drain_until([&] {
+    return transport_.dword_at(kQueuePhysical + kReadPointerOffset) != 0 &&
+           !transport_.triggered().empty();
+  }));
+  EXPECT_EQ(transport_.dword_at(kQueuePhysical + kReadPointerOffset), sizeof(copy));
+  EXPECT_EQ(transport_.dword_at(kQueuePhysical + kSignalOffset), 1u);
+  EXPECT_EQ(transport_.dword_at(kQueuePhysical + kFenceOffset), 0u);
+  EXPECT_EQ(transport_.triggered(), (std::vector<uint32_t>{0}));
+  EXPECT_EQ(transport_.dword_at(kInterruptWritePointer), 32u);
+  EXPECT_EQ(transport_.dword_at(kInterruptRing) & 0xffffu, 0x001bu); // UTCL2 VM fault
+  EXPECT_EQ((transport_.dword_at(kInterruptRing) >> 24) & 0xfu, 3u);
+  EXPECT_EQ(transport_.dword_at(kInterruptRing + 12) & 0xffffu, kPasid);
+  EXPECT_EQ(transport_.dword_at(kInterruptRing + 16), static_cast<uint32_t>(kDestination >> 12));
+  EXPECT_EQ(transport_.dword_at(kInterruptRing + 20), (kDestination >> 44) & 0xf);
+}
+
+TEST_F(GpuDeviceMes, RestoringFaultedSdmaQueueDoesNotReplayCopyOrSignalSuccess) {
+  constexpr uint32_t kDoorbell = 0x4808;
+  constexpr uint32_t kPage = 0x20000;
+  constexpr uint64_t kPhysical = 0x2b0000;
+  constexpr uint32_t kRptr = 0x80;
+  constexpr uint32_t kWptr = 0x88;
+  constexpr uint32_t kSource = 0x90;
+  constexpr uint32_t kDestination = 0x94;
+  constexpr uint32_t kSignal = 0x98;
+  constexpr uint64_t kMqdRptr = kSchedulerMqdPhysical + 3 * sizeof(uint32_t);
+  constexpr uint64_t kMqdStatus = kSchedulerMqdPhysical + 30 * sizeof(uint32_t);
+
+  map_sdma_queue_page(kPage, kPhysical);
+  enable_interrupt_ring();
+  store_dword(kMqdStatus, 1);
+  store_dword(kMqdStatus + sizeof(uint32_t), 0x12345678);
+  const auto add = [&] {
+    return submit_sdma_queue(3, kDoorbell, kPage, kPage + kRptr, kPage + kWptr,
+                             kDefaultProcessPageTable, kSdmaWritePointerMc);
+  };
+  ASSERT_TRUE(add());
+
+  // A profiled ROCr COPY has a separate completion packet. A transport
+  // fault after translation retires the COPY without raising a VM fault.
+  const std::array<uint32_t, 7> copy = {1, 3, 0, kPage + kSource, 0, kPage + kDestination, 0};
+  const std::array<uint32_t, 5> fence64 = {0x205, kPage + kSignal, 0, 0, 0};
+  constexpr uint64_t kProducer = sizeof(copy) + sizeof(fence64);
+  transport_.store_value(kPhysical, copy);
+  transport_.store_value(kPhysical + sizeof(copy), fence64);
+  store_dword(kPhysical + kSource, 42);
+  store_dword(kPhysical + kDestination, 7);
+  store_qword(kPhysical + kSignal, 1);
+  store_qword(kSdmaWritePointerBacking, kProducer);
+  transport_.fail_next_write(kPhysical + kDestination, simdojo::DmaAccessOutcome::Faulted);
+  ring_doorbell(kDoorbell, kProducer);
+  ASSERT_TRUE(drain_until([&] { return transport_.dword_at(kPhysical + kRptr) == sizeof(copy); }));
+
+  // A stalled stop-state write must not expose a resumable cursor.
+  transport_.fail_next_write(kMqdStatus, simdojo::DmaAccessOutcome::Unavailable);
+  remove_sdma_queue(kDoorbell);
+  EXPECT_EQ(transport_.dword_at(kMqdRptr), 0u);
+  EXPECT_EQ(transport_.dword_at(kRingFencePhysical), 0u);
+  device_.drain_doorbell_inbox_for_test();
+  ASSERT_EQ(transport_.dword_at(kRingFencePhysical), 2u);
+  ASSERT_EQ(transport_.dword_at(kMqdRptr), sizeof(copy));
+  EXPECT_EQ(transport_.dword_at(kMqdStatus), 0x21u);
+  EXPECT_EQ(transport_.dword_at(kMqdStatus + sizeof(uint32_t)), 0x12345678u);
+  restore_sdma_queue();
+  ASSERT_EQ(transport_.dword_at(kReadPointerPhysical), 192u);
+
+  // The one-shot fault has cleared. Submit one more NOP and observe the
+  // scheduler's rejection directly so the negative checks cannot race it.
+  store_dword(kPhysical + kProducer, 0);
+  store_qword(kSdmaWritePointerBacking, kProducer + sizeof(uint32_t));
+  EXPECT_EQ(soc_.mes_engine().notify_doorbell(kDoorbell, kProducer + sizeof(uint32_t), std::nullopt,
+                                              {{}, 0, 0}),
+            rocjitsu::amdgpu::MesDoorbellDisposition::Faulted);
+  remove_sdma_queue(kDoorbell, 3);
+  ASSERT_EQ(transport_.dword_at(kRingFencePhysical), 4u);
+  EXPECT_EQ(transport_.dword_at(kMqdRptr), sizeof(copy));
+  EXPECT_EQ(transport_.dword_at(kPhysical + kDestination), 7u);
+  EXPECT_EQ(transport_.dword_at(kPhysical + kSignal), 1u);
+  device_.drain_doorbell_inbox_for_test();
+  EXPECT_EQ(transport_.dword_at(kInterruptWritePointer), 0u);
+  EXPECT_TRUE(transport_.triggered().empty());
+
+  // Reinitialize the same MQD as a fresh queue. Both packets must now run.
+  store_qword(kMqdRptr, 0);
+  store_dword(kMqdStatus, 0);
+  ASSERT_TRUE(add());
+  ASSERT_TRUE(drain_until([&] { return transport_.dword_at(kPhysical + kSignal) == 0; }));
+  EXPECT_EQ(transport_.dword_at(kPhysical + kDestination), 42u);
+}
+
+TEST_F(GpuDeviceMes, RetriesAddQueueCompletionAfterResumedSdmaCopyFaults) {
+  constexpr uint32_t kPasid = 3;
+  constexpr uint32_t kDoorbell = 0x4808;
+  constexpr uint32_t kPage = 0x20000;
+  constexpr uint64_t kPhysical = 0x2b0000;
+  constexpr uint32_t kRptr = 0x80;
+  constexpr uint32_t kWptr = 0x88;
+  constexpr uint32_t kSource = 0x90;
+  constexpr uint32_t kDestination = 0x94;
+
+  map_sdma_queue_page(kPage, kPhysical);
+  ASSERT_TRUE(submit_sdma_queue(kPasid, kDoorbell, kPage, kPage + kRptr, kPage + kWptr,
+                                kDefaultProcessPageTable, kSdmaWritePointerMc));
+  remove_sdma_queue(kDoorbell);
+  ASSERT_EQ(transport_.dword_at(kRingFencePhysical), 2u);
+
+  const std::array<uint32_t, 7> copy = {1, 3, 0, kPage + kSource, 0, kPage + kDestination, 0};
+  transport_.store_value(kPhysical, copy);
+  store_dword(kPhysical + kSource, 42);
+  store_qword(kSdmaWritePointerBacking, sizeof(copy));
+  store_qword(kApiStatusPhysical, 0);
+  transport_.fail_next_read(kPhysical + kSource, simdojo::DmaAccessOutcome::Faulted);
+  transport_.fail_next_write(kApiStatusPhysical, simdojo::DmaAccessOutcome::Unavailable);
+  restore_sdma_queue();
+  ASSERT_EQ(soc_.queue_registry().active_queues(), 1u);
+  ASSERT_EQ(transport_.dword_at(kApiStatusPhysical), 0u);
+  ASSERT_EQ(transport_.dword_at(kReadPointerPhysical), 128u);
+
+  // Wait for the second MES binding to stop before retrying the ADD_QUEUE
+  // fence. Resubmitting its producer would now fail and block REMOVE_QUEUE.
+  constexpr uint32_t kRestoredQueueId = (uint32_t{1} << 31) | 1u;
+  ASSERT_FALSE(soc_.sdma_queue_scheduler().synchronize_queue_for_test(kPasid, kRestoredQueueId));
+  ASSERT_EQ(transport_.dword_at(kPhysical + kRptr), sizeof(copy));
+  device_.drain_doorbell_inbox_for_test();
+  ASSERT_EQ(transport_.dword_at(kApiStatusPhysical), 1u);
+  ASSERT_EQ(transport_.dword_at(kReadPointerPhysical), 192u);
+  remove_sdma_queue(kDoorbell, 3);
+  EXPECT_EQ(transport_.dword_at(kRingFencePhysical), 4u);
+  EXPECT_EQ(soc_.queue_registry().active_queues(), 0u);
+  EXPECT_EQ(transport_.dword_at(kSchedulerMqdPhysical + 30 * sizeof(uint32_t)), 0x20u);
+  EXPECT_EQ(transport_.dword_at(kPhysical + kDestination), 0u);
+}
+
+TEST_F(GpuDeviceMes, SavesSdmaReadPointerBeforeAcknowledgingRemoveAndResumesFromMqd) {
+  constexpr uint32_t kPasid = 3;
+  constexpr uint32_t kDoorbell = 0x4808;
+  constexpr uint32_t kQueuePage = 0x20000;
+  constexpr uint64_t kQueuePhysical = 0x2b0000;
+  constexpr uint32_t kReadPointerOffset = 0x80;
+  constexpr uint32_t kWritePointerOffset = 0x88;
+  constexpr uint32_t kFirstFenceOffset = 0x90;
+  constexpr uint32_t kSecondFenceOffset = 0x94;
+  constexpr uint64_t kMqdReadPointer = kSchedulerMqdPhysical + 3 * sizeof(uint32_t);
+  constexpr uint64_t kStart = 0xfffffff0;
+  constexpr uint64_t kRetired = kStart + 5 * sizeof(uint32_t);
+
+  map_sdma_queue_page(kQueuePage, kQueuePhysical);
+  store_qword(kMqdReadPointer, kStart);
+  store_qword(kSdmaWritePointerBacking, kStart);
+  ASSERT_TRUE(submit_sdma_queue(kPasid, kDoorbell, kQueuePage, kQueuePage + kReadPointerOffset,
+                                kQueuePage + kWritePointerOffset, kDefaultProcessPageTable,
+                                kSdmaWritePointerMc));
+
+  // FENCE occupies the last four dwords of the 64-byte ring. A NOP at its
+  // beginning carries retirement into the high dword of the saved pointer.
+  const std::array<uint32_t, 4> fence = {5, kQueuePage + kFirstFenceOffset, 0, 1};
+  transport_.store_value(kQueuePhysical + 48, fence);
+  store_dword(kQueuePhysical, 0);
+  store_qword(kSdmaWritePointerBacking, kRetired);
+  ring_doorbell(kDoorbell, kRetired);
+  ASSERT_TRUE(
+      drain_until([&] { return transport_.dword_at(kQueuePhysical + kReadPointerOffset) == 4; }));
+  ASSERT_EQ(transport_.dword_at(kQueuePhysical + kFirstFenceOffset), 1u);
+
+  // KFD removes the queue on eviction and later submits the same MQD.
+  // Its user-visible RPTR is only a writeback destination.
+  store_qword(kQueuePhysical + kReadPointerOffset, 0);
+  transport_.fail_next_write(kMqdReadPointer, simdojo::DmaAccessOutcome::Unavailable);
+  remove_sdma_queue(kDoorbell);
+  EXPECT_EQ(transport_.dword_at(kRingFencePhysical), 0u);
+  EXPECT_EQ(transport_.dword_at(kReadPointerPhysical), 64u);
+
+  // A new VMID-0 root redirects the same MQD address while REMOVE is stalled.
+  constexpr uint64_t kOtherRoot = kPageTable + 0x1000;
+  constexpr uint64_t kOtherMqd = 0x2c0000;
+  constexpr uint64_t kOtherCursor = kOtherMqd + 3 * sizeof(uint32_t);
+  store_qword(kOtherCursor, 0x1122334455667788);
+  store_vram_qword(kOtherRoot + 4 * sizeof(uint64_t), kOtherMqd | kGfx12SystemLeafPteFlags);
+  const auto switch_root = [this](uint32_t root) {
+    write_register_at((0x1260 + 0x169f) * 4, root);
+    write_register_at((0x1260 + 0x1657 + 17) * 4, 1);
+  };
+  switch_root(kOtherRoot);
+  const auto translated =
+      soc_.gpu_vm().translate(soc_.gpu_vm().gart_address_space(), kSchedulerMqdGpu,
+                              sizeof(uint32_t), rocjitsu::amdgpu::VmAccessKind::Write);
+  ASSERT_TRUE(translated);
+  ASSERT_EQ(translated.translation.address, kOtherMqd);
+  device_.drain_doorbell_inbox_for_test();
+  ASSERT_EQ(transport_.dword_at(kRingFencePhysical), 2u);
+  ASSERT_EQ(transport_.dword_at(kReadPointerPhysical), 128u);
+  ASSERT_EQ(transport_.dword_at(kMqdReadPointer), 4u);
+  ASSERT_EQ(transport_.dword_at(kMqdReadPointer + sizeof(uint32_t)), 1u);
+  EXPECT_EQ(transport_.dword_at(kOtherCursor), 0x55667788u);
+  EXPECT_EQ(transport_.dword_at(kOtherCursor + sizeof(uint32_t)), 0x11223344u);
+  switch_root(kPageTable);
+
+  // ROCr publishes WPTR and rings once while the queue is evicted. Restore
+  // must find the new work through ADD_QUEUE's VMID-0 WPTR buffer.
+  store_dword(kQueuePhysical + kFirstFenceOffset, 0);
+  const std::array<uint32_t, 4> next_fence = {5, kQueuePage + kSecondFenceOffset, 0, 2};
+  transport_.store_value(kQueuePhysical + sizeof(uint32_t), next_fence);
+  store_qword(kSdmaWritePointerBacking, kRetired + sizeof(next_fence));
+  ring_doorbell(kDoorbell, kRetired + sizeof(next_fence));
+  EXPECT_EQ(transport_.dword_at(kQueuePhysical + kSecondFenceOffset), 0u);
+  transport_.fail_next_read(kSdmaWritePointerBacking, simdojo::DmaAccessOutcome::Unavailable);
+  restore_sdma_queue();
+  EXPECT_EQ(transport_.dword_at(kReadPointerPhysical), 128u);
+  EXPECT_EQ(soc_.queue_registry().active_queues(), 0u);
+  device_.drain_doorbell_inbox_for_test();
+  ASSERT_EQ(transport_.dword_at(kReadPointerPhysical), 192u);
+  ASSERT_TRUE(drain_until([&] {
+    return transport_.dword_at(kQueuePhysical + kReadPointerOffset) ==
+           static_cast<uint32_t>(kRetired + sizeof(next_fence));
+  }));
+  EXPECT_EQ(transport_.dword_at(kQueuePhysical + kSecondFenceOffset), 2u);
+  EXPECT_EQ(transport_.dword_at(kQueuePhysical + kFirstFenceOffset), 0u)
+      << "restoring the queue replayed its retired packet";
+}
+
 TEST_F(GpuDeviceMes, SdmaToComputeSameDoorbellReplacesThePriorBinding) {
   constexpr uint64_t kSdmaDoorbell = 0x4808;
   constexpr uint64_t kSdmaRingGpu = 0x20000;
@@ -2727,7 +3183,6 @@ TEST_F(GpuDeviceMes, SdmaToComputeSameDoorbellReplacesThePriorBinding) {
   store_qword(kRingPhysical + 2 * 4, kProcessPageTable);
   store_dword(kRingPhysical + 18 * 4, kSdmaDoorbell / sizeof(uint32_t));
   store_qword(kRingPhysical + 20 * 4, kSchedulerMqdGpu);
-  store_qword(kRingPhysical + 22 * 4, kSdmaWritePointerGpu);
   store_dword(kRingPhysical + 28 * 4, 2);
   // KFD converts queue_size from bytes to dwords before MES sees it. This
   // five-dword ring wraps after byte offset 20 because SDMA pointers are bytes.
@@ -2739,6 +3194,7 @@ TEST_F(GpuDeviceMes, SdmaToComputeSameDoorbellReplacesThePriorBinding) {
   store_dword(kSchedulerMqdPhysical + 2 * 4, static_cast<uint32_t>(kSdmaRingGpu >> 40));
   store_dword(kSchedulerMqdPhysical + 7 * 4, static_cast<uint32_t>(kSdmaReadPointerGpu));
   store_dword(kSchedulerMqdPhysical + 8 * 4, static_cast<uint32_t>(kSdmaReadPointerGpu >> 32));
+  store_qword(kSchedulerMqdPhysical + 24 * 4, kSdmaWritePointerGpu);
   store_dword(kSchedulerMqdPhysical + 126 * 4, 1);
   store_dword(kSchedulerMqdPhysical + 127 * 4, 7);
 
@@ -2785,7 +3241,6 @@ TEST_F(GpuDeviceMes, SdmaToComputeSameDoorbellReplacesThePriorBinding) {
   store_qword(kRejectedAdd + 2 * 4, kProcessPageTable + 0x1000);
   store_dword(kRejectedAdd + 18 * 4, kSdmaDoorbell / sizeof(uint32_t));
   store_qword(kRejectedAdd + 20 * 4, kSchedulerMqdGpu);
-  store_qword(kRejectedAdd + 22 * 4, kSdmaWritePointerGpu);
   store_dword(kRejectedAdd + 28 * 4, 2);
   store_dword(kRejectedAdd + 30 * 4, 5);
   store_qword(kRejectedAdd + 38 * 4, kApiStatusGpu);
@@ -3042,7 +3497,6 @@ TEST(GpuDeviceLifetime, ReplacementFrontendReusesPasidAndDoorbellAfterDestructio
     store_qword(kMesRingPhysical + 2 * 4, kProcessPageTable);
     store_dword(kMesRingPhysical + 18 * 4, kSdmaDoorbell / sizeof(uint32_t));
     store_qword(kMesRingPhysical + 20 * 4, kSdmaMqdGpu);
-    store_qword(kMesRingPhysical + 22 * 4, kSdmaWritePointerGpu);
     store_dword(kMesRingPhysical + 28 * 4, 2);
     store_dword(kMesRingPhysical + 30 * 4, 16);
     store_qword(kMesRingPhysical + 38 * 4, kApiStatusGpu);
@@ -3051,6 +3505,7 @@ TEST(GpuDeviceLifetime, ReplacementFrontendReusesPasidAndDoorbellAfterDestructio
     store_dword(kSdmaMqdPhysical + 2 * 4, static_cast<uint32_t>(kSdmaRingGpu >> 40));
     store_dword(kSdmaMqdPhysical + 7 * 4, static_cast<uint32_t>(kSdmaReadPointerGpu));
     store_dword(kSdmaMqdPhysical + 8 * 4, static_cast<uint32_t>(kSdmaReadPointerGpu >> 32));
+    store_qword(kSdmaMqdPhysical + 24 * 4, kSdmaWritePointerGpu);
     store_dword(kSdmaMqdPhysical + 126 * 4, 1);
     store_dword(kSdmaMqdPhysical + 127 * 4, 7);
 
@@ -3108,7 +3563,65 @@ TEST(GpuDeviceLifetime, ExplicitShutdownSurvivesCoreOwnerDestruction) {
   device.reset();
 }
 
-class GpuDeviceSdma : public GpuDeviceMes {};
+class GpuDeviceSdma : public GpuDeviceMes {
+protected:
+  static constexpr uint32_t kDriverControl = (10u << 1) | 0x1000u;
+  static constexpr uint32_t driver_reg(uint32_t reg) { return (0x1260u + reg) * 4; }
+
+  void program_driver_ring(uint64_t base, uint32_t cursor) {
+    write_register_at(driver_reg(0x0200), kDriverControl);
+    write_register_at(driver_reg(0x0203), cursor);
+    write_register_at(driver_reg(0x0204), 0);
+    write_register_at(driver_reg(0x0201), static_cast<uint32_t>(base >> 8));
+    write_register_at(driver_reg(0x0202), static_cast<uint32_t>(base >> 40));
+    write_register_at(driver_reg(0x0207), static_cast<uint32_t>(kSchedulerReadPointerGpu));
+    write_register_at(driver_reg(0x0208), static_cast<uint32_t>(kSchedulerReadPointerGpu >> 32));
+    write_register_at(driver_reg(0x020f), 0x10000000);
+    write_register_at(driver_reg(0x0211), 0x800);
+    store_qword(kSchedulerReadPointerPhysical, cursor);
+    write_register_at(driver_reg(0x0200), kDriverControl | 1u);
+  }
+
+  void write_driver_poll(uint64_t physical) {
+    store_dword(physical, 0xb0000008);
+    store_qword(physical + 4, kSchedulerRingFenceGpu);
+    store_dword(physical + 12, 1);
+    store_dword(physical + 16, UINT32_MAX);
+    store_dword(physical + 20, 0);
+  }
+
+  void store_driver_write(uint64_t physical, uint32_t value) {
+    store_dword(physical, 2); // WRITE_LINEAR with one payload dword
+    store_qword(physical + 4, kSchedulerApiStatusGpu);
+    store_dword(physical + 12, 0);
+    store_dword(physical + 16, value);
+  }
+
+  void check_disabling_during_fetch(uint64_t physical, uint32_t producer) {
+    transport_.block_next_read_at(physical);
+    auto owner = std::async(std::launch::async, [&] { ring_doorbell(0x800, producer); });
+    const bool blocked = transport_.wait_for_blocked_read(std::chrono::seconds(2));
+    if (!blocked) {
+      transport_.release_read();
+      FAIL() << "the command buffer was never fetched";
+    }
+
+    auto bytes = std::bit_cast<std::array<std::byte, 4>>(kDriverControl);
+    std::function<void()> finish;
+    EXPECT_EQ(device_.begin_bar_access(rocjitsu::GpuPciDevice::kRegisterBar, bytes,
+                                       driver_reg(0x0200), true, finish),
+              4);
+    // The fetch returns the replacement bytes, but its generation stopped
+    // before those bytes could be decoded.
+    store_driver_write(physical, 1);
+    transport_.release_read();
+    ASSERT_TRUE(finish);
+    finish();
+    owner.get();
+    EXPECT_EQ(transport_.dword_at(kSchedulerApiStatusPhysical), 0u);
+    EXPECT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), 0u);
+  }
+};
 
 class GpuDeviceSdmaWithL2 : public GpuDeviceSdma {
 protected:
@@ -3245,6 +3758,197 @@ TEST_F(GpuDeviceSdma, ExecutesTheFirmwareFreeSdmaRingAfterA32BitDoorbell) {
   EXPECT_EQ(transport_.dword_at(kSchedulerApiStatusPhysical), 0xdeadbeefu);
   EXPECT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), 64u);
   EXPECT_EQ(read_register_at(absolute(0x0203)), 64u);
+}
+
+TEST_F(GpuDeviceSdma, RestartsTheDriverRingAtZeroAfterItWasDisabled) {
+  const auto program = [&](uint64_t ring_gpu, uint64_t ring_physical, uint32_t cursor,
+                           uint32_t value) {
+    program_driver_ring(ring_gpu, cursor);
+    store_driver_write(ring_physical + cursor, value);
+  };
+  const auto notify = [&](uint32_t cursor) {
+    auto doorbell = std::bit_cast<std::array<std::byte, 4>>(cursor);
+    ASSERT_EQ(device_.bar_access(rocjitsu::GpuPciDevice::kDoorbellBar, doorbell, 0x800, true), 4);
+  };
+  const auto check = [&](uint32_t cursor, uint32_t value) {
+    device_.drain_doorbell_inbox_for_test();
+    EXPECT_EQ(transport_.dword_at(kSchedulerApiStatusPhysical), value);
+    EXPECT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), cursor);
+    EXPECT_EQ(read_register_at(driver_reg(0x0203)), cursor);
+  };
+
+  program(kSchedulerRingGpu, kSchedulerRingPhysical, 0, 1);
+  notify(20);
+  check(20, 1);
+
+  // The second notification is queued before disable. The replacement ring
+  // reuses the BAR offset and backing but has not published its first packet.
+  notify(40);
+  program(kSchedulerRingGpu, kSchedulerRingPhysical, 0, 2);
+  check(0, 1);
+  notify(20);
+  check(20, 2);
+
+  // Retire a memory poll on the SDMA worker while the PCI owner is idle.
+  // The old ring has completed its DMA writeback, but its register RPTR
+  // update will only be delivered after the driver has restored the ring.
+  constexpr uint64_t kPoll = kSchedulerRingPhysical + 20;
+  store_dword(kPoll, 0xb0000008);
+  store_qword(kPoll + 4, kSchedulerApiStatusGpu);
+  store_dword(kPoll + 12, 3);
+  store_dword(kPoll + 16, UINT32_MAX);
+  store_dword(kPoll + 20, 0);
+  notify(44);
+  check(20, 2);
+  store_dword(kSchedulerApiStatusPhysical, 3);
+  ASSERT_TRUE(soc_.sdma_queue_scheduler().synchronize_queue_for_test(0, 0xffff0000u));
+  ASSERT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), 44u);
+  ASSERT_EQ(read_register_at(driver_reg(0x0203)), 20u);
+
+  // A driver restore can resume at a nonzero cursor on different backing.
+  notify(80);
+  program(kSchedulerRingFenceGpu, kSchedulerRingFencePhysical, 32, 4);
+  check(32, 3);
+  notify(52);
+  check(52, 4);
+}
+
+TEST_F(GpuDeviceSdma, DisableStopsWrappedPollBeforeRingReuseAndLeavesMesBound) {
+  ASSERT_TRUE(submit_sdma_queue(3, 0x4808, 0x20000, 0x21000, 0x22000, 0x30000));
+  constexpr uint32_t kPoll = 4096 - 24;
+  program_driver_ring(kSchedulerRingGpu, kPoll);
+  write_driver_poll(kSchedulerRingPhysical + kPoll);
+  ring_doorbell(0x800, 4096 + 64);
+  auto &scheduler = soc_.sdma_queue_scheduler();
+  ASSERT_TRUE(scheduler.wait_for_blocked_packet_for_test(0, 0xffff0000u, std::chrono::seconds(1)));
+
+  // Model a posted disable whose transport completion has not run yet.
+  // Even an autonomous retry must not consume the replaced NOPs after wrap.
+  auto disable = std::bit_cast<std::array<std::byte, 4>>(kDriverControl);
+  std::function<void()> finish;
+  ASSERT_EQ(device_.begin_bar_access(rocjitsu::GpuPciDevice::kRegisterBar, disable,
+                                     driver_reg(0x0200), true, finish),
+            4);
+  ASSERT_TRUE(finish);
+  store_driver_write(kSchedulerRingPhysical, 0xdeadbeef);
+  store_dword(kSchedulerRingFencePhysical, 1);
+  EXPECT_FALSE(
+      scheduler.synchronize_queue_for_test(0, 0xffff0000u, {}, std::chrono::milliseconds(20)));
+  finish();
+  ASSERT_EQ(scheduler.active_queues(), 1u);
+  EXPECT_EQ(transport_.dword_at(kSchedulerApiStatusPhysical), 0u);
+  EXPECT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), kPoll);
+
+  program_driver_ring(kSchedulerRingGpu, 0);
+  ring_doorbell(0x800, 20);
+  ASSERT_TRUE(device_.synchronize_sdma_queue_for_test(0));
+  EXPECT_EQ(transport_.dword_at(kSchedulerApiStatusPhysical), 0xdeadbeefu);
+  EXPECT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), 20u);
+}
+
+TEST_F(GpuDeviceSdma, DisableRejectsReplacedBytesFromAnAdmittedRingFetch) {
+  program_driver_ring(kSchedulerRingGpu, 0);
+  check_disabling_during_fetch(kSchedulerRingPhysical, 20);
+}
+
+TEST_F(GpuDeviceSdma, DisableRejectsReplacedBytesFromAnIndirectBufferFetch) {
+  program_driver_ring(kSchedulerRingGpu, 0);
+  store_dword(kSchedulerRingPhysical, 4); // INDIRECT
+  store_qword(kSchedulerRingPhysical + 4, kSchedulerRingFenceGpu);
+  store_dword(kSchedulerRingPhysical + 12, 8);
+  check_disabling_during_fetch(kSchedulerRingFencePhysical, 24);
+}
+
+TEST_F(GpuDeviceSdma, DisableReleasesBindingAfterReadPointerWritebackFails) {
+  program_driver_ring(kSchedulerRingGpu, 0);
+  store_driver_write(kSchedulerRingPhysical, 1);
+  transport_.fail_next_write(kSchedulerReadPointerPhysical, simdojo::DmaAccessOutcome::Faulted);
+  ring_doorbell(0x800, 20);
+  ASSERT_FALSE(device_.synchronize_sdma_queue_for_test(0));
+  ASSERT_EQ(transport_.dword_at(kSchedulerApiStatusPhysical), 1u);
+  ASSERT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), 0u);
+
+  program_driver_ring(kSchedulerRingFenceGpu, 0);
+  store_driver_write(kSchedulerRingFencePhysical, 2);
+  ring_doorbell(0x800, 20);
+  ASSERT_TRUE(device_.synchronize_sdma_queue_for_test(0));
+  EXPECT_EQ(transport_.dword_at(kSchedulerApiStatusPhysical), 2u);
+  EXPECT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), 20u);
+}
+
+TEST_F(GpuDeviceSdma, DisableDiscardsTrapQueuedForThePreviousInterruptRing) {
+  enable_interrupt_ring();
+  program_driver_ring(kSchedulerRingGpu, 0);
+  write_driver_poll(kSchedulerRingPhysical);
+  store_dword(kSchedulerRingPhysical + 24, 6); // TRAP
+  store_dword(kSchedulerRingPhysical + 28, 9);
+  ring_doorbell(0x800, 32);
+
+  // Let the worker reach the trap while the PCI owner is idle. The writeback
+  // distinguishes a blocked trap from the earlier blocked poll.
+  store_dword(kSchedulerRingFencePhysical, 1);
+  const auto timeout = std::chrono::seconds(1);
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (transport_.dword_at(kSchedulerReadPointerPhysical) != 24 &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+  ASSERT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), 24u);
+  ASSERT_TRUE(
+      soc_.sdma_queue_scheduler().wait_for_blocked_packet_for_test(0, 0xffff0000u, timeout));
+  write_register_at(driver_reg(0x0200), kDriverControl);
+  constexpr uint64_t kNewRing = kInterruptRing + 0x2000;
+  write_register_at(0x448c, static_cast<uint32_t>(kNewRing >> 8));
+  device_.drain_doorbell_inbox_for_test();
+  EXPECT_EQ(transport_.dword_at(kNewRing), 0u);
+  EXPECT_EQ(transport_.dword_at(kInterruptWritePointer), 0u);
+  EXPECT_TRUE(transport_.triggered().empty());
+}
+
+TEST_F(GpuDeviceSdma, DisableWaitsForAdmittedTrapOutsideTheRegisterLock) {
+  enable_interrupt_ring();
+  program_driver_ring(kSchedulerRingGpu, 0);
+  store_dword(kSchedulerRingPhysical, 6);
+  store_dword(kSchedulerRingPhysical + 4, 9);
+  std::promise<void> admitted;
+  std::promise<void> release;
+  auto released = release.get_future();
+  device_.set_sdma_pci_effect_admitted_hook_for_test([&] {
+    admitted.set_value();
+    EXPECT_EQ(released.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+  });
+  auto owner = std::async(std::launch::async, [&] { ring_doorbell(0x800, 8); });
+  EXPECT_EQ(admitted.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+  auto bytes = std::bit_cast<std::array<std::byte, 4>>(kDriverControl);
+  std::function<void()> finish;
+  EXPECT_EQ(device_.begin_bar_access(rocjitsu::GpuPciDevice::kRegisterBar, bytes,
+                                     driver_reg(0x0200), true, finish),
+            4);
+  EXPECT_TRUE(finish);
+  if (finish) {
+    auto drain = std::async(std::launch::async, std::move(finish));
+    EXPECT_EQ(drain.wait_for(std::chrono::milliseconds(20)), std::future_status::timeout);
+    EXPECT_EQ(read_register_at(driver_reg(0x0200)), kDriverControl);
+    release.set_value();
+    drain.get();
+  } else {
+    release.set_value();
+  }
+  owner.get();
+  device_.set_sdma_pci_effect_admitted_hook_for_test({});
+  EXPECT_TRUE(transport_.triggered().empty());
+}
+
+TEST_F(GpuDeviceSdma, RegisterPacketCanDisableItsOwnRing) {
+  program_driver_ring(kSchedulerRingGpu, 0);
+  store_dword(kSchedulerRingPhysical, 14); // SRBM_WRITE
+  store_dword(kSchedulerRingPhysical + 4, driver_reg(0x0200));
+  store_dword(kSchedulerRingPhysical + 8, kDriverControl);
+  store_driver_write(kSchedulerRingPhysical + 12, 1);
+  ring_doorbell(0x800, 32);
+  EXPECT_TRUE(drain_until([&] { return soc_.sdma_queue_scheduler().active_queues() == 0; }));
+  EXPECT_EQ(read_register_at(driver_reg(0x0200)), kDriverControl);
+  EXPECT_EQ(transport_.dword_at(kSchedulerApiStatusPhysical), 0u);
 }
 
 TEST_F(GpuDeviceSdma, AppliesRegisterEffectsOnlyOnTheDoorbellOwnerThread) {
@@ -4309,6 +5013,12 @@ TEST_F(GpuDevice, ExposesAMappableVideoMemoryAperture) {
   EXPECT_EQ(vram->size, kVramBytes);
   EXPECT_TRUE(vram->is_64bit);
   EXPECT_TRUE(vram->prefetch);
+  if (!rocjitsu::VramStore::kCanMapAperture) {
+    // This host serves the aperture by file offset, so the BAR traps.
+    EXPECT_LT(vram->backing_fd, 0);
+    EXPECT_TRUE(vram->mmap_areas.empty());
+    return;
+  }
   EXPECT_GE(vram->backing_fd, 0) << "the guest must be able to map video memory";
   ASSERT_EQ(vram->mmap_areas.size(), 1u);
   EXPECT_EQ(vram->mmap_areas[0].length, kVramBytes);
@@ -4530,6 +5240,19 @@ TEST(GpuDeviceShaderApertures, ProgramsGfx1250GuestRegistersByVmid) {
       cu->resolve_shader_apertures(3, rocjitsu::amdgpu::ProcessIdentityKind::Vmid).has_value());
   EXPECT_FALSE(
       cu->resolve_shader_apertures(4, rocjitsu::amdgpu::ProcessIdentityKind::Vmid).has_value());
+
+  auto *reset_wave = cu->dispatch_wf_at(0, 0, 0, 104, 32);
+  ASSERT_NE(reset_wave, nullptr);
+  testing::internal::CaptureStderr();
+  reset_wave->set_process_id(3, rocjitsu::amdgpu::ProcessIdentityKind::Vmid);
+  EXPECT_TRUE(testing::internal::GetCapturedStderr().empty());
+  EXPECT_EQ(reset_wave->shared_aperture_base(), kFallbackShared);
+  write_register(0x0900, 3u << 4);
+  write_register(0x09e4, 0);
+  write_register(0x09e3, kVmid3Bases);
+  reset_wave->set_process_id(3, rocjitsu::amdgpu::ProcessIdentityKind::Vmid);
+  EXPECT_EQ(reset_wave->shared_aperture_base(), kSharedBase);
+  reset_wave->halt();
 }
 
 // Which GPU is presented comes from the config, so a different part is a

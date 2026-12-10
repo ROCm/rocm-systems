@@ -1,37 +1,19 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-/// @file vop3p_pk_binary_int_simd_correctness_test.cpp
-/// @brief Bit-identity check (SIMD fast path vs scalar body) for the VOP3P
-/// packed-16 integer binary family on CDNA4.
-/// Each (case, rot) runs TWICE in the same process -- once forcing the scalar
-/// body, once the SIMD fast path, with identical inputs/EXEC -- and the two
-/// 64-lane result arrays are asserted equal with EXPECT_EQ
-/// (util::set_force_scalar_for_testing flips the gate in-process).
-/// In-process inactive lanes must keep the sentinel. Ops covered:
-///   v_pk_add_u16 / v_pk_add_i16 / v_pk_sub_u16 / v_pk_sub_i16
-///   v_pk_mul_lo_u16
-///   v_pk_lshlrev_b16 / v_pk_lshrrev_b16 / v_pk_ashrrev_i16
-///   v_pk_min_u16 / v_pk_max_u16 / v_pk_min_i16 / v_pk_max_i16
-///
-/// Each 32-bit lane holds two 16-bit values. The CDNA4 sweep uses default
-/// half selectors and 14 rotations under full and partial EXEC. The sign-bit
-/// cases below exercise non-default half selectors on newer architectures.
+// Decoded VOP3P PK BINARY INT execution with guest operands and execution masks.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-
-#include "util/simd.h"
 
 #include <array>
 #include <cstdint>
@@ -40,7 +22,6 @@
 #include <string>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t WF_SIZE = 64;
@@ -152,21 +133,10 @@ struct Fixture {
   }
 };
 
-// Restores the process force-scalar gate on scope exit so flipping it for an
-// in-process A/B comparison cannot leak into later tests in the same process.
-struct ForceScalarGuard {
-  bool orig;
-  ForceScalarGuard() : orig(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(orig); }
-};
-
 void check_case(const Case &c, uint64_t exec) {
-  ForceScalarGuard gate_guard;
-
   // Runs one (case, rot) in the requested execute mode (fresh Fixture + decode
   // per run isolates VGPR state).
-  auto run_mode = [&](bool force_scalar, uint32_t rot) -> std::array<uint32_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto execute = [&](uint32_t rot) -> std::array<uint32_t, WF_SIZE> {
     Fixture fx;
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -188,18 +158,12 @@ void check_case(const Case &c, uint64_t exec) {
   };
 
   for (uint32_t rot = 0; rot < kVals.size(); ++rot) {
-    const auto scalar_out = run_mode(/*force_scalar=*/true, rot);
-    const auto simd_out = run_mode(/*force_scalar=*/false, rot);
-
-    EXPECT_EQ(scalar_out, simd_out) << c.name << " rot=" << rot << " (exec=0x" << std::hex << exec
-                                    << "): SIMD path diverged from scalar body";
+    const auto result = execute(rot);
 
     for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
       const bool active = (exec >> lane) & 1ULL;
       if (!active) {
-        EXPECT_EQ(simd_out[lane], DST_SENTINEL)
-            << c.name << " rot=" << rot << ": clobbered inactive lane " << lane;
-        EXPECT_EQ(scalar_out[lane], DST_SENTINEL)
+        EXPECT_EQ(result[lane], DST_SENTINEL)
             << c.name << " rot=" << rot << ": clobbered inactive lane " << lane;
       }
     }
@@ -219,7 +183,6 @@ TEST(Vop3pPkBinaryIntSimdCorrectness, AppliesSignBitsAfterSelectingSourceHalves)
       {{0xcc0a4106, 0x12020300}, 0x80060007}, // ADD_U16: select low A twice and negate only high A.
       {{0xcc006006, 0x9c0a0300}, 0xfffe800d}, // MAD_I16: select high C twice and negate only low C.
   };
-  ForceScalarGuard guard;
   for (auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
                     rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
     SCOPED_TRACE(arch);
@@ -234,15 +197,11 @@ TEST(Vop3pPkBinaryIntSimdCorrectness, AppliesSignBitsAfterSelectingSourceHalves)
       std::unique_ptr<Instruction> inst(decode_valid(*fx.decoder, test_case.words));
       ASSERT_NE(inst, nullptr);
       SCOPED_TRACE(inst->mnemonic());
-      for (bool force_scalar : {false, true}) {
-        SCOPED_TRACE(force_scalar);
-        util::set_force_scalar_for_testing(force_scalar);
-        fx.cu->write_vgpr(base + kDstVgpr, 0, DST_SENTINEL);
-        fx.cu->write_vgpr(base + kDstVgpr, 1, DST_SENTINEL);
-        ASSERT_TRUE(fx.cu->execute_instruction(inst.get(), *fx.wf).succeeded());
-        EXPECT_EQ(fx.cu->read_vgpr(base + kDstVgpr, 0), test_case.expected);
-        EXPECT_EQ(fx.cu->read_vgpr(base + kDstVgpr, 1), DST_SENTINEL);
-      }
+      fx.cu->write_vgpr(base + kDstVgpr, 0, DST_SENTINEL);
+      fx.cu->write_vgpr(base + kDstVgpr, 1, DST_SENTINEL);
+      ASSERT_TRUE(fx.cu->execute_instruction(inst.get(), *fx.wf).succeeded());
+      EXPECT_EQ(fx.cu->read_vgpr(base + kDstVgpr, 0), test_case.expected);
+      EXPECT_EQ(fx.cu->read_vgpr(base + kDstVgpr, 1), DST_SENTINEL);
     }
   }
 }
@@ -258,5 +217,4 @@ TEST(Vop3pPkBinaryIntSimdCorrectness, PartialExec) {
     check_case(c, /*exec=*/0xA5A5'F0F0'1234'8001ULL);
   }
 }
-
 } // namespace

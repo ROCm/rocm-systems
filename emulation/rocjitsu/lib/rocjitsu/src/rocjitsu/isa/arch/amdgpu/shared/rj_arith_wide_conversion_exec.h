@@ -21,7 +21,8 @@ inline void execute_scaled_conversion(Wavefront &wave, Wave32 wave32, Wave64 wav
                                       uint64_t modifiers, const Operand &destination,
                                       const Operand &source_a, const Operand *source_b,
                                       const Operand &scale_operand, uint8_t source_bytes,
-                                      uint8_t destination_bytes) {
+                                      uint8_t destination_bytes, bool narrow_a = false,
+                                      bool bf16_a = false) {
   const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
   if (!exec_mask) {
     return;
@@ -36,13 +37,14 @@ inline void execute_scaled_conversion(Wavefront &wave, Wave32 wave32, Wave64 wav
   }
   const uint64_t a_mask = SignedSpecialScale ? exec_mask : data_mask;
   const uint64_t b_mask = (SignedSpecialScale && !SeedB) ? exec_mask : data_mask;
-  using Input = std::conditional_t<PairA, VectorInput64, VectorInput32>;
+  using Input = std::conditional_t<PairA, VectorInput64, PackedFloatInput>;
   // Paired input uses all bytes; the single-register form selects its encoded bytes.
   auto read_a = [&]() {
     if constexpr (PairA) {
       return Input(registers, wave, source_a, a_mask);
     } else {
-      return Input(registers, wave, source_a, a_mask, source_bytes);
+      return Input(registers, wave, source_a, a_mask, narrow_a, /*replicate=*/false, bf16_a,
+                   source_bytes);
     }
   };
   Input a = read_a();

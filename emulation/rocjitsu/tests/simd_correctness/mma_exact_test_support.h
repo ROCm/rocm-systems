@@ -2,15 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 /// @file mma_exact_test_support.h
-/// @brief Shared fixture for MFMA/WMMA SIMD-vs-scalar bit-exact tests.
+/// @brief Shared decoded MFMA/WMMA fixture and expected results.
 ///
-/// SIMD and scalar accumulation can only round apart when an intermediate
-/// K-sum actually rounds, so the random generators seed integer-valued elements
-/// that stay exact through every product and partial sum (max |prod| 64, max
-/// K-sum 8192 < 2^24); boundary modes drive the rounding-free corners directly
-/// (NaN, +/-Inf, +/-0, denormals, max-finite overflow, +1/-1 cancellation).
-/// Under those inputs SIMD and scalar must be bit-identical, and the suites
-/// assert word-for-word EXPECT_EQ on the dst.
+/// Integer-valued random inputs keep each product and partial sum exact
+/// (max |product| 64, max |sum| 8192). Separate modes exercise NaNs, infinity,
+/// zero, denormals, overflow and cancellation.
+/// Exact modes compare raw bits. Loose fallbacks can choose a different NaN
+/// encoding for the same output element.
 
 #pragma once
 
@@ -20,12 +18,10 @@
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "util/simd.h"
-#include "util/simd_test_hooks.h"
 
 #include <gtest/gtest.h>
 
@@ -36,7 +32,6 @@
 #include <vector>
 
 namespace mma_exact {
-
 using namespace rocjitsu;
 
 // Input element formats the executors consume.
@@ -54,7 +49,6 @@ enum class Mode {
   Cancel,     // alternating +1 / -1
 };
 
-inline bool fmt_has_nan(Fmt f) { return f != Fmt::RAW4 && f != Fmt::RAW6 && f != Fmt::I8; }
 inline bool fmt_has_inf(Fmt f) {
   return f == Fmt::F16 || f == Fmt::BF16 || f == Fmt::F32 || f == Fmt::F64 || f == Fmt::BF8;
 }
@@ -217,9 +211,12 @@ struct ExactFixture {
   uint32_t vbase = 0;
   uint32_t wf_size;
 
-  explicit ExactFixture(rocjitsu::IsaFamily arch, uint32_t wave_size)
+  explicit ExactFixture(
+      rocjitsu::IsaFamily arch, uint32_t wave_size,
+      amdgpu::ArithmeticSemantics semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort)
       : gpu_mem("mma_exact_mem"), l2("mma_exact_l2"), wf_size(wave_size) {
     amdgpu::ComputeUnitCore::Config cfg{};
+    cfg.arithmetic.semantics = semantics;
     cfg.arch = arch;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = SGPRS;
@@ -281,61 +278,4 @@ struct ExactFixture {
     return out;
   }
 };
-
-// Restore the process force-scalar gate on every exit from an in-process A/B
-// comparison, including assertion failures and exceptions.
-class ForceScalarGuard {
-public:
-  ForceScalarGuard() : original_(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(original_); }
-
-  ForceScalarGuard(const ForceScalarGuard &) = delete;
-  ForceScalarGuard &operator=(const ForceScalarGuard &) = delete;
-
-private:
-  bool original_;
-};
-
-// Run `kernel` forced-scalar then SIMD over identical pre-seeded state and
-// assert the dst window matches bit-for-bit. `reseed_acc` restores the
-// accumulator window between runs (the kernels write dst == acc in-place for
-// the WMMA suites).
-inline void expect_bit_exact(const char *label, Mode mode, ExactFixture &fx,
-                             const std::function<void()> &reseed_acc,
-                             const std::function<void()> &kernel, uint32_t dst_off,
-                             uint32_t dst_regs) {
-  ForceScalarGuard force_scalar_guard;
-  reseed_acc();
-  util::set_force_scalar_for_testing(true);
-  kernel();
-  util::set_force_scalar_for_testing(false);
-  auto scalar = fx.snapshot(dst_off, dst_regs);
-
-  reseed_acc();
-  kernel();
-  auto simd = fx.snapshot(dst_off, dst_regs);
-
-  for (size_t i = 0; i < scalar.size(); ++i) {
-    ASSERT_EQ(scalar[i], simd[i]) << label << " mode=" << static_cast<int>(mode)
-                                  << ": SIMD diverges from scalar at word " << i << " (scalar=0x"
-                                  << std::hex << scalar[i] << " simd=0x" << simd[i] << ")";
-  }
-}
-
-// All modes applicable to `fmt`, plus 4 random seeds.
-inline std::vector<std::pair<Mode, uint32_t>> trials_for(Fmt fmt) {
-  std::vector<std::pair<Mode, uint32_t>> t = {
-      {Mode::RandomInt, 11}, {Mode::RandomInt, 22}, {Mode::RandomInt, 33},
-      {Mode::RandomInt, 44}, {Mode::Zeros, 0},      {Mode::SignedZero, 0},
-      {Mode::Denorm, 0},     {Mode::MaxFinite, 0},  {Mode::Cancel, 0},
-  };
-  if (fmt_has_nan(fmt)) {
-    t.push_back({Mode::NaN, 0});
-  }
-  if (fmt_has_inf(fmt)) {
-    t.push_back({Mode::Inf, 0});
-  }
-  return t;
-}
-
 } // namespace mma_exact

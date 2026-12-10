@@ -13,6 +13,7 @@ from amdisa.codegen.execute.rj_arith_cdna_unary import (
     CDNA_INTEGRAL_UNARY,
     gen_cdna_integral_unary,
 )
+from rj_arith_headers import assert_routes_to
 
 
 def context(arch, name, vop3=False):
@@ -35,8 +36,7 @@ def context(arch, name, vop3=False):
 def test_integral_unary_policy_and_operands(arch, name, vop3):
     body = gen_cdna_integral_unary(context(arch, name, vop3))
     suffix = 'gfx12' if arch == 'cdna5' else 'gfx950' if arch == 'cdna4' else 'gfx942'
-    for wave in (32, 64):
-        assert f'rj_arith_{name.lower()}_w{wave}_{suffix}' in body
+    assert_routes_to(body, f'rj_arith_{name.lower()}', f'_{suffix}')
     # Unqualified strict requests (mode 3, and uncaptured DPP/SDWA mode 2 on CDNA4) reject first.
     guard = body.index('RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT')
     reject = body.index('return;', guard)
