@@ -9706,7 +9706,7 @@ constexpr std::string_view kWgpCuSettings =
 /// An RDNA4 XCD whose second shader engine holds @p se1_children; the first
 /// holds one compute unit.
 std::string wgp_topology(std::string_view se1_children) {
-  return std::string(R"({"num_threads":1,"vm":{"arch":"rdna4"},
+  return std::string(R"({"config_version":1,"num_threads":1,"vm":{"arch":"rdna4"},
     "topology":{"root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},
       {"name":"xcd0","type":"xcd","children":[
@@ -9772,7 +9772,8 @@ TEST(ConfigLoaderTest, WgpComputeUnitsCountTowardTheAdvertisedCwsrCapacity) {
     for (uint32_t index = 0; index < num_wgps; ++index) {
       wgps += (index ? "," : "") + wgp("wgp" + std::to_string(index), "cu" + std::to_string(index));
     }
-    const std::string json = R"({"num_threads":1,"vm":{"arch":"cdna5","gpu":{"device":{
+    const std::string json =
+        R"({"config_version":1,"num_threads":1,"vm":{"arch":"cdna5","gpu":{"device":{
         "gfx_target_version":120500,"num_sdma_engines":0,"simd_count":8,"simd_per_cu":4,
         "num_shader_engines":1,"num_shader_arrays_per_engine":1,"num_cu_per_sh":2}}},
       "topology":{"root":{"name":"soc","type":"soc","children":[
@@ -9781,7 +9782,7 @@ TEST(ConfigLoaderTest, WgpComputeUnitsCountTowardTheAdvertisedCwsrCapacity) {
           {"name":"l2","type":"l2_cache"},
           {"name":"cp","type":"command_processor"},
           {"name":"se0","type":"shader_engine","children":[)" +
-                             wgps + "]}]}]}}}";
+        wgps + "]}]}]}}}";
     util::StringDiagnostic validated;
     const bool valid = validate_json(json, validated).succeeded();
     util::StringDiagnostic loaded;
@@ -9807,7 +9808,8 @@ TEST(ConfigLoaderTest, WgpDeclarationErrorsMatchInValidationAndLoading) {
       {wgp_topology(R"({"name":"group","type":"composite","children":[)" + wgp("wgp0", "cu1") +
                     "]}"),
        "soc.xcd0.se1.group.wgp0: a wgp must be a child of a shader_engine"},
-      {R"({"num_threads":1,"vm":{"arch":"rdna4"},"topology":{"root":)" + wgp("wgp0", "cu0") + "}}",
+      {R"({"config_version":1,"num_threads":1,"vm":{"arch":"rdna4"},"topology":{"root":)" +
+           wgp("wgp0", "cu0") + "}}",
        "wgp0: a wgp must be a child of a shader_engine"},
   };
   for (const auto &[json, expected] : cases) {
@@ -9912,7 +9914,8 @@ TEST(ConfigLoaderTest, WgpComputeUnitsCountTowardDispatchCapacity) {
   // Four CUs, directly in the shader engine or paired in two WGPs, support the
   // same CP dispatch width.
   const auto topology = [](std::string_view se_children) {
-    return std::string(R"({"num_threads":1,"cpu_dispatch_threads":8,"vm":{"arch":"rdna4"},
+    return std::string(R"({"config_version":1,"num_threads":1,"cpu_dispatch_threads":8,
+      "vm":{"arch":"rdna4"},
       "topology":{"root":{"name":"soc","type":"soc","children":[
         {"name":"vram","type":"gpu_memory"},
         {"name":"xcd0","type":"xcd","children":[
@@ -9944,7 +9947,7 @@ TEST(ConfigLoaderTest, WgpsThatContradictHwId1LeaveShaderArrayWidthUnknown) {
   // WGP_ID 1 for CUs 2 and 3. WGPs declared otherwise leave the shader-array
   // width, and so WGP_ID, unknown; the shader engine's numbering is unchanged.
   const auto topology = [](const std::string &se_children) {
-    return std::string(R"({"num_threads":1,"vm":{"arch":"rdna4","gpu":{"device":{
+    return std::string(R"({"config_version":1,"num_threads":1,"vm":{"arch":"rdna4","gpu":{"device":{
         "gfx_target_version":120001,"num_sdma_engines":0,
         "num_cu_per_sh":4,"num_shader_arrays_per_engine":1}}},
       "topology":{"root":{"name":"soc","type":"soc","children":[

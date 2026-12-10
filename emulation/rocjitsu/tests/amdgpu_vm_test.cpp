@@ -2478,6 +2478,7 @@ TEST(RdnaDispatchTest, RootShaderEngineRunsCuAndWgpModeWorkgroups) {
     SCOPED_TRACE(wgp_mode);
     config::LoadedConfig loaded;
     ASSERT_TRUE(test::load_valid_config_from_string(R"({
+      "config_version": 1,
       "max_ticks": 10000, "num_threads": 1, "vm": {"arch": "rdna4"},
       "topology": {"root": {"name": "se", "type": "shader_engine", "children": [
         {"name": "vram", "type": "gpu_memory"},
