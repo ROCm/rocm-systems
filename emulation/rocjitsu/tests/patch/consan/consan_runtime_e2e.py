@@ -762,12 +762,14 @@ class Driver:
             if earlier_ds_wait:
                 # The original LDS drain precedes the addend definition.
                 wait_distance = 16 if args.target == 'gfx1201' else 44
+                if cdna:
+                    wait_distance = 28
                 guest_wait = pc - wait_distance
                 prepared_wait = final - wait_distance
                 assert (
                     guest[guest_wait : guest_wait + 4]
                     == prepared[prepared_wait : prepared_wait + 4]
-                    == struct.pack('<I', ds)
+                    == struct.pack('<I', 0xBF8CC07F if cdna else ds)
                 )
             assert (
                 guest[pc - len(prefix) : pc]

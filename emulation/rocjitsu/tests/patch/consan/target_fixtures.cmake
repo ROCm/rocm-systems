@@ -120,6 +120,7 @@ foreach(
             set(_publication_cases
                 publication
                 publication_no_release
+                publication_earlier_ds_wait
                 publication_wrong_token
                 publication_vcc_store
             )
@@ -127,7 +128,6 @@ foreach(
         if(_gfx12)
             list(
                 APPEND _publication_cases
-                publication_earlier_ds_wait
                 publication_addend_load
                 publication_outcome_load
             )

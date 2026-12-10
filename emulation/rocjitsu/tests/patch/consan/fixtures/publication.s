@@ -66,7 +66,11 @@ CONSAN_KERNEL:
   VECTOR_ADD v8, 10, v0
   DS_STORE_B32 PUBLICATION_LDS_OFFSET, v8
 #if CONSAN_CASE == 5 || CONSAN_CASE == 9
+#if CONSAN_LEGACY
+  s_waitcnt lgkmcnt(0)
+#else
   s_wait_dscnt 0
+#endif
 #endif
 #if CONSAN_CASE == 4
   // The previous kernarg load into VCC does not describe this token store.
@@ -78,7 +82,7 @@ CONSAN_KERNEL:
   v_mov_b32 v0, 0
   s_waitcnt vmcnt(0)
   v_mov_b32 v1, 1
-#if CONSAN_CASE == 2
+#if CONSAN_CASE == 2 || CONSAN_CASE == 5
   .rept 3
     s_nop 0
   .endr
