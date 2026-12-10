@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stop_token>
 
 namespace rocjitsu::amdgpu {
 
@@ -51,6 +52,8 @@ public:
   SdmaPacketContinuation &operator=(SdmaPacketContinuation &&) noexcept;
 
   [[nodiscard]] bool pending() const noexcept;
+  /// Whether the current, unfinished operation has already made a visible change.
+  [[nodiscard]] bool has_partial_effects() const noexcept;
 
   class Impl;
 
@@ -112,6 +115,9 @@ public:
   /// source read consumes this hook; other packets keep caller maintenance.
   std::function<VmPrivateUcGttCopySourceAdmission(const GpuVmAccess &, uint64_t, std::size_t)>
       admit_private_uc_gtt_copy_source;
+  /// A retiring frontend can stop new packets and autonomous retries
+  /// before it is safe to wait for the worker to detach.
+  std::stop_token ring_stop{};
 };
 
 /// @brief Processes the union of SDMA packets used by legacy and PCI queues.

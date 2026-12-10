@@ -26,14 +26,7 @@ Execution semantics are provided by ``SemanticsSpec`` from
 
 import cgen
 
-from amdisa.codegen.execute import input_policy
-from amdisa.codegen.execute.conversion import share_stages
 from amdisa.codegen.execute.required_vgpr import append_required_vgpr_offset
-from amdisa.codegen.execute.floating_policy import (
-    F16_TRANSCENDENTAL_OPS,
-    FLUSH_NEAREST_F32_OPS,
-    SDWA_ROUNDED_F16_OPS,
-)
 import textwrap
 import re
 import os
@@ -62,7 +55,6 @@ from amdisa.fieldless_policy import (
 from amdisa.semantics import (
     F16_INPUT_CONVERSION_DTYPES,
     INTEGER_RESULT_CONVERSIONS,
-    INTEGER_RESULT_OPERATIONS,
     INTEGER_SOURCE_CONVERSIONS,
     TO_FLOAT_CONVERSIONS,
     InstructionSemantics,
@@ -73,11 +65,15 @@ from amdisa.semantics import (
 )
 from amdisa.isa_profile import (
     DppOpcodeRule,
-    FloatDotAccumulation,
     MIMG_BVH_INSTRUCTIONS,
     SwmmacLayout,
 )
 
+from amdisa.codegen.operand_constructors import (
+    OpcodeClass,
+    OperandConstructor,
+    instruction_classes,
+)
 from amdisa.codegen.config import CodegenConfig
 from amdisa.codegen.cpp_file import CppFile
 from amdisa.codegen.instruction_metadata import (
@@ -95,10 +91,8 @@ from amdisa.codegen.shared_baselines import (
     CDNA_BASELINE as _CDNA_BASELINE,
     CDNA_ARCHES as _CDNA_ARCHES,
 )
-from amdisa.codegen.execute.vop3_modifiers import vop3_src_mod
 from amdisa.codegen.execute.vector_special import (
     cvt_scale_layout,
-    gen_vector_cvt_pk,
 )
 
 
@@ -659,8 +653,7 @@ class CodeGenerator:
         self.shared_plan = shared_plan
         # Keyed by (mnemonic, enc_name) to avoid cross-encoding conflicts.
         self._shared_execute_bodies: dict[tuple[str, str], tuple] = {}
-        # Preflight must see scalar candidates even when a local SIMD probe
-        # later replaces the shared call for this ISA.
+        # Preflight collects candidates before selecting ISA-specific bodies.
         self._shared_execute_candidates: dict[tuple[str, str], tuple] = {}
         # Canonical fixed encoding value per fieldless operand type, computed
         # lazily from the spec's selectors on first use (see
@@ -978,13 +971,13 @@ class CodeGenerator:
             stmts.append('flags_ |= ' + ' | '.join(flags) + ';')
         if 'lds' in fields and kind == 'Load':
             if addressing in ('Buffer', 'TypedBuffer'):
-                stmts.append('if (inst_.lds) flags_ |= MEMORY_TO_LDS;')
+                stmts.append('if (inst_.lds) { flags_ |= MEMORY_TO_LDS; }')
             elif sem is not None and self._legacy_flat_lds_load(sem):
                 # The same encoded bit enables scratch VADDR on CDNA3/4.
                 # Reuse the execution predicate for the legacy LDS meaning.
                 stmts.append(
-                    'if (inst_.lds && (inst_.seg == 1 || inst_.seg == 2)) '
-                    'flags_ |= MEMORY_TO_LDS;'
+                    'if (inst_.lds && (inst_.seg == 1 || inst_.seg == 2)) { '
+                    'flags_ |= MEMORY_TO_LDS; }'
                 )
         return stmts
 
@@ -1487,71 +1480,6 @@ class CodeGenerator:
             and opnd.operand_type == 'OPR_SRC_VGPR_OR_INLINE'
         )
 
-    @staticmethod
-    def _sdwa_output_policy(
-        sem: InstructionSemantics | None, *, arithmetic: bool = False
-    ) -> str:
-        if sem and sem.name in FLUSH_NEAREST_F32_OPS:
-            return ', amdgpu::sdwa::OutputPolicy::FLUSH_NEAREST'
-        if (
-            arithmetic
-            and sem
-            and sem.name in ('V_ADD_F16', 'V_SUB_F16', 'V_SUBREV_F16', 'V_MUL_F16')
-        ):
-            return ', amdgpu::sdwa::OutputPolicy::ARITHMETIC'
-        if sem and sem.name in SDWA_ROUNDED_F16_OPS:
-            return ', amdgpu::sdwa::OutputPolicy::ROUNDED'
-        return ''
-
-    @staticmethod
-    def _sdwa_result_format(sem: InstructionSemantics | None) -> str:
-        """Return the C++ result format for numerical SDWA output modifiers.
-
-        Conversion types may describe both source and destination, or omit the
-        type for byte conversions. Their mnemonic explicitly names the result
-        format. Integer-destination conversions can use CLAMP for an exception
-        control, so the floating source type must not enable output modifiers.
-        """
-        # FP8/BF8 expansion uses SDWA only for source register/byte selection.
-        # CDNA3 section 7.2 and CDNA4 section 7.3 ignore the other SDWA fields.
-        if sem and sem.name in ('V_CVT_F32_FP8', 'V_CVT_F32_BF8'):
-            return 'amdgpu::sdwa::ResultFormat::NONE'
-        if sem and (conversion := re.match(r'^V_CVT_(F16|F32)_', sem.name)):
-            return f'amdgpu::sdwa::ResultFormat::{conversion.group(1)}'
-        if sem and sem.operation in INTEGER_RESULT_OPERATIONS:
-            return 'amdgpu::sdwa::ResultFormat::NONE'
-        if sem and (
-            sem.name == 'V_PK_FMAC_F16'
-            or sem.semantic_class == 'vector_cvt_pkrtz_f16_f32'
-        ):
-            return 'amdgpu::sdwa::ResultFormat::PK_F16'
-        suffix = {'f16': 'F16', 'f32': 'F32'}.get(
-            sem.data_type if sem else None, 'NONE'
-        )
-        return f'amdgpu::sdwa::ResultFormat::{suffix}'
-
-    @staticmethod
-    def _apply_sdwa_f16_omod(
-        body: str, instruction: str, *, transcendental: bool = False
-    ) -> str:
-        """Keep the producer's current SDWA F16 OMOD ordering.
-
-        TRANS producers already return rounded halves; ordinary producers scale
-        before narrowing. Arithmetic producers retain their MODE-aware helper.
-        GFX10 arithmetic and SDWA_ROUNDED_F16_OPS scale the rounded half
-        at destination placement.
-        """
-        helper = 'finish_rounded_f16' if transcendental else 'round_f16_result'
-        body = body.replace(
-            'util::f32_to_f16_mode(',
-            f'amdgpu::sdwa::{helper}({instruction}, wf, ',
-        )
-        body = body.replace(
-            'amdgpu::fp_mode::finish_arithmetic_f16(',
-            f'amdgpu::sdwa::finish_arithmetic_f16({instruction}, wf, ',
-        )
-        return body
-
     def _sdwa_source_modifier_format(
         self, sem: InstructionSemantics, source_index: int, opnd: Operand
     ) -> str:
@@ -1651,6 +1579,34 @@ class CodeGenerator:
                 if supports(inst, inst_enc.enc_name)
             )
         )
+
+    def _dpp_inactive_bound_ctrl_condition(self, inst_enc: InstEncoding) -> str:
+        """Return when BOUND_CTRL governs inactive DPP16 sources for this encoding.
+
+        Opcodes executed through the native rj-arith DPP route apply BOUND_CTRL
+        even where the profile does not, so their footprint must follow suit.
+        """
+        from amdisa.codegen.execute.rj_arith_float import (
+            routes_native_arithmetic_dpp,
+            routes_native_division_dpp,
+            routes_native_dpp,
+        )
+
+        profile = self.isa_spec.profile
+        if getattr(profile, 'dpp_bound_ctrl_applies_to_inactive_sources', False):
+            return 'true'
+        arch = getattr(self.isa_spec, 'arch_name', '')
+        is_vop3 = getattr(inst_enc, 'enc_name', '').upper().startswith('ENC_VOP3')
+        # RDNA SQRT_F32 also passes its encoded route to rj-arith.
+        native_ops = [
+            inst.opcode
+            for inst in getattr(inst_enc, 'insts', ())
+            if routes_native_dpp(arch, inst.name)
+            or routes_native_arithmetic_dpp(arch, inst.name)
+            or routes_native_division_dpp(arch, inst.name, is_vop3)
+            or (arch.startswith('rdna') and inst.name == 'V_SQRT_F32')
+        ]
+        return self._opcode_set_condition(native_ops) if native_ops else 'false'
 
     @staticmethod
     def _opcode_set_condition(opcodes: list[int], opcode_max: int | None = None) -> str:
@@ -1808,7 +1764,9 @@ class CodeGenerator:
         """Render an opcode membership predicate for an encoding feature."""
         lines = [f'bool {inst_enc.fmt_enc_name}::{name}() const {{']
         if selector_condition:
-            lines.extend((f'  if (!({selector_condition}))', '    return false;'))
+            lines.extend(
+                (f'  if (!({selector_condition})) {{', '    return false;', '  }')
+            )
         opcode_max = (
             (1 << inst_enc.op_field_bit_cnt) - 1 if inst_enc.op_field_bit_cnt else None
         )
@@ -2183,9 +2141,9 @@ class CodeGenerator:
         if enc_upper != 'ENC_VOPC':
             return True
 
-        # RDNA DPP16 uses shared VOP1/VOPC machine-inst layouts. RDNA1/2 have
-        # VOP1/VOP2 DPP16 encodings but their VOPC XML explicitly forbids DPP,
-        # so VOPC needs an encoding-level availability check.
+        # RDNA1 and RDNA2 use the VOP1 DPP16 layout for a subset of VOPC.
+        if getattr(self.isa_spec, 'arch_name', None) in ('rdna1', 'rdna2'):
+            return True
         has_rdna_dpp16 = any(
             ie.enc_name.startswith('VOP1_VOP_DPP16')
             for ie in self.isa_spec.inst_encodings
@@ -2234,6 +2192,12 @@ class CodeGenerator:
         return False
 
     def _instruction_supports_dpp(self, inst: Instruction, enc_name: str) -> bool:
+        if enc_name.upper() == 'ENC_VOPC' and getattr(
+            self.isa_spec, 'arch_name', None
+        ) in ('rdna1', 'rdna2'):
+            # RADV emits these DPP16 compares. Both match split MOV DPP + CMP
+            # on RDNA1 and RDNA2 hardware in wave32 and wave64 despite the XML omission.
+            return inst.name in ('V_CMP_NE_I16', 'V_CMP_NE_I32')
         return (
             self._supports_dpp_for_encoding(enc_name)
             and self._dpp_opcode_rule(inst, enc_name) is not DppOpcodeRule.FORBID
@@ -2551,7 +2515,7 @@ class CodeGenerator:
             #include "{generated_arch}/execution_backend.h"
             #include "{generated_arch}/insts.h"
             #include "{generated_arch}/operand.h"
-            #include "rocjitsu/vm/amdgpu/wavefront.h"{memory_header}{destination_include}
+            #include "rocjitsu/vm/amdgpu/cu/wavefront.h"{memory_header}{destination_include}
 
             #include <array>{type_traits_header}
 
@@ -2559,27 +2523,33 @@ class CodeGenerator:
             namespace {arch} {{
             namespace {{
 
+            // Keep the delegate checks shared across all instruction callbacks.
+            bool validate_delegated_operands(Instruction &instruction, Isa::Context &wf) {{
+              for (int i = 0; i < instruction.num_src_operands(); ++i) {{
+                if (!instruction.src_operand(i)->execution_backend_available()) {{
+                  wf.report_instruction_execution_error(
+                      amdgpu::InstructionExecutionError::MissingExecutionBackend);
+                  return false;
+                }}
+              }}
+              for (int i = 0; i < instruction.num_dst_operands(); ++i) {{
+                if (!instruction.dst_operand(i)->execution_backend_available()) {{
+                  wf.report_instruction_execution_error(
+                      amdgpu::InstructionExecutionError::MissingExecutionBackend);
+                  return false;
+                }}
+              }}
+              return true;
+            }}
+
             template <typename Derived>
             void execute_with_backend(Instruction &instruction, void *context) {{
               auto &wf = *static_cast<Isa::Context *>(context);
               // Decode captures immutable operands and this callback under the
               // same backend scope. Only scoped delegates installed on this
               // execution thread can introduce a different operand backend.
-              if (ScopedOperandDelegate::active()) {{
-                for (int i = 0; i < instruction.num_src_operands(); ++i) {{
-                  if (!instruction.src_operand(i)->execution_backend_available()) {{
-                    wf.report_instruction_execution_error(
-                        amdgpu::InstructionExecutionError::MissingExecutionBackend);
-                    return;
-                  }}
-                }}
-                for (int i = 0; i < instruction.num_dst_operands(); ++i) {{
-                  if (!instruction.dst_operand(i)->execution_backend_available()) {{
-                    wf.report_instruction_execution_error(
-                        amdgpu::InstructionExecutionError::MissingExecutionBackend);
-                    return;
-                  }}
-                }}
+              if (ScopedOperandDelegate::active() && !validate_delegated_operands(instruction, wf)) {{
+                return;
               }}
               // execute_impl may construct temporary operands (for example,
               // indexed SOP1/VOP1 sources). Re-enter the ISA scope so those
@@ -2622,10 +2592,9 @@ class CodeGenerator:
     def gen_vopd(self) -> None:
         """Generate VOPD dual-issue decoder/executor files.
 
-        VOPD is skipped by the normal XML instruction generation because it
-        uses a dual-slot encoding with bespoke operand packing. Keeping the
-        target-specific C++ body here lets the same regeneration path recreate
-        the VOPD files and generated decoder-table entries together.
+        VOPD uses bespoke dual-slot operand packing outside the ordinary XML
+        instruction path. Generate its decoder, disassembly and register metadata
+        here; rj-arith owns the numerical execution of both slots.
         """
         if not self._supports_generated_vopd():
             return
@@ -2648,12 +2617,8 @@ class CodeGenerator:
         has_vopd3 = vopd3_prefix is not None
         if self.isa_spec.profile.split_execution_sources:
             vopd_exec_fn = self._split_execute_expr('Vopd')
-            vopd_registration_decl = ''
-            vopd_registration_def = ''
         else:
             vopd_exec_fn = 'make_exec_fn<Vopd>()'
-            vopd_registration_decl = ''
-            vopd_registration_def = ''
 
         def cpp_block(text: str) -> str:
             return textwrap.dedent(text).strip('\n')
@@ -2733,266 +2698,7 @@ class CodeGenerator:
               return opcode < 64 && (mask & (1ULL << opcode));
             }
         ''')
-        vopd_src_neg_case_labels = case_labels(
-            (
-                'VopdFmacF32',
-                'VopdFmaakF32',
-                'VopdFmamkF32',
-                'VopdMulF32',
-                'VopdAddF32',
-                'VopdSubF32',
-                'VopdSubrevF32',
-                'VopdMulDx9ZeroF32',
-                'VopdMaxF32',
-                'VopdMinF32',
-                'VopdMaxNumF32',
-                'VopdMinNumF32',
-                'VopdFmaF32',
-                'VopdCndmaskB32',
-            )
-        ).rstrip()
 
-        def arithmetic_case(names: tuple[str, ...], body: str) -> str:
-            # These seven operations share one result/cause calculation on GFX11.5.
-            return '' if logical_arch == 'rdna3_5' else case_block(names, body)
-
-        vopd_execute_slot_cases = join_cases(
-            *(
-                arithmetic_case(
-                    ('VopdFmacF32',),
-                    '''
-                    {
-                      float result = amdgpu::fp_mode::arithmetic<amdgpu::fp_mode::Arithmetic::FMA>(std::bit_cast<float>(src0),
-                                              std::bit_cast<float>(src1),
-                                              std::bit_cast<float>(amdgpu::RegisterAccess(wf).read_lane(*slot.dst, lane)), wf.fp_round_mode_f32(), wf.fp_denorm_mode_f32(), wf.cu().arch(), wf.ieee_mode());
-                      return std::bit_cast<uint32_t>(result);
-                    }
-                    ''',
-                ),
-                arithmetic_case(
-                    ('VopdFmaakF32',),
-                    '''
-                    {
-                      float result = amdgpu::fp_mode::arithmetic<amdgpu::fp_mode::Arithmetic::FMA>(std::bit_cast<float>(src0),
-                                              std::bit_cast<float>(src1),
-                                              std::bit_cast<float>(src2), wf.fp_round_mode_f32(), wf.fp_denorm_mode_f32(), wf.cu().arch(), wf.ieee_mode());
-                      return std::bit_cast<uint32_t>(result);
-                    }
-                    ''',
-                ),
-                arithmetic_case(
-                    ('VopdFmamkF32',),
-                    '''
-                    {
-                      float result = amdgpu::fp_mode::arithmetic<amdgpu::fp_mode::Arithmetic::FMA>(std::bit_cast<float>(src0),
-                                              std::bit_cast<float>(src2),
-                                              std::bit_cast<float>(src1), wf.fp_round_mode_f32(), wf.fp_denorm_mode_f32(), wf.cu().arch(), wf.ieee_mode());
-                      return std::bit_cast<uint32_t>(result);
-                    }
-                    ''',
-                ),
-                arithmetic_case(
-                    ('VopdMulF32',),
-                    '''
-                    {
-                      float result = amdgpu::fp_mode::arithmetic<amdgpu::fp_mode::Arithmetic::MUL>(std::bit_cast<float>(src0), std::bit_cast<float>(src1), 0.0f, wf.fp_round_mode_f32(), wf.fp_denorm_mode_f32(), wf.cu().arch(), wf.ieee_mode());
-                      return std::bit_cast<uint32_t>(result);
-                    }
-                    ''',
-                ),
-                case_block(
-                    ('VopdMulDx9ZeroF32',),
-                    '''
-                    {
-                      float lhs = std::bit_cast<float>(src0);
-                      float rhs = std::bit_cast<float>(src1);
-                      return std::bit_cast<uint32_t>(amdgpu::fp_mode::arithmetic<amdgpu::fp_mode::Arithmetic::MUL_LEGACY>(lhs, rhs, 0.0f, wf.fp_round_mode_f32(), wf.fp_denorm_mode_f32()));
-                    }
-                    ''',
-                ),
-                arithmetic_case(
-                    ('VopdAddF32',),
-                    '''
-                    {
-                      float result = amdgpu::fp_mode::arithmetic<amdgpu::fp_mode::Arithmetic::ADD>(std::bit_cast<float>(src0), std::bit_cast<float>(src1), 0.0f, wf.fp_round_mode_f32(), wf.fp_denorm_mode_f32(), wf.cu().arch(), wf.ieee_mode());
-                      return std::bit_cast<uint32_t>(result);
-                    }
-                    ''',
-                ),
-                arithmetic_case(
-                    ('VopdSubF32',),
-                    '''
-                    {
-                      // The ISA defines VOPD by the VOP2 instructions (16.11): add the
-                      // negated subtrahend, keeping the sources in operand order.
-                      float result = amdgpu::fp_mode::arithmetic<amdgpu::fp_mode::Arithmetic::ADD>(std::bit_cast<float>(src0), std::bit_cast<float>(src1 ^ 0x80000000u), 0.0f, wf.fp_round_mode_f32(), wf.fp_denorm_mode_f32(), wf.cu().arch(), wf.ieee_mode());
-                      return std::bit_cast<uint32_t>(result);
-                    }
-                    ''',
-                ),
-                arithmetic_case(
-                    ('VopdSubrevF32',),
-                    '''
-                    {
-                      float result = amdgpu::fp_mode::arithmetic<amdgpu::fp_mode::Arithmetic::ADD>(std::bit_cast<float>(src0 ^ 0x80000000u), std::bit_cast<float>(src1), 0.0f, wf.fp_round_mode_f32(), wf.fp_denorm_mode_f32(), wf.cu().arch(), wf.ieee_mode());
-                      return std::bit_cast<uint32_t>(result);
-                    }
-                    ''',
-                ),
-                case_block(
-                    ('VopdMovB32',),
-                    '''
-                      return src0;
-                    ''',
-                ),
-                case_block(
-                    ('VopdCndmaskB32',),
-                    '''
-                    {
-                      uint64_t condition = slot.uses_vcc ? wf.vcc_mask() : amdgpu::read_wave_mask_scalar(*slot.src2, wf);
-                      return ((condition >> lane) & 1u) ? src1 : src0;
-                    }
-                    ''',
-                ),
-                case_block(
-                    ('VopdMaxF32',),
-                    '''
-                    {
-                      return amdgpu::minmax::LegacyOperation<amdgpu::fp_format::F32, amdgpu::minmax::LegacyMax>{
-                          amdgpu::input_denormal::Policy::make(wf.fp_denorm_mode_f32()),
-                          amdgpu::fp_mode::legacy_minmax_policy(wf.cu().arch(), wf.ieee_mode())}(src0, src1);
-                    }
-                    ''',
-                ),
-                case_block(
-                    ('VopdMaxNumF32',),
-                    '''
-                    {
-                      return amdgpu::minmax::evaluate<amdgpu::fp_format::F32, amdgpu::minmax::MaxNum>(
-                          '''
-                    + input_policy.policy_expr('f32')
-                    + ''', src0, src1);
-                    }
-                    ''',
-                ),
-                case_block(
-                    ('VopdMinF32',),
-                    '''
-                    {
-                      return amdgpu::minmax::LegacyOperation<amdgpu::fp_format::F32, amdgpu::minmax::LegacyMin>{
-                          amdgpu::input_denormal::Policy::make(wf.fp_denorm_mode_f32()),
-                          amdgpu::fp_mode::legacy_minmax_policy(wf.cu().arch(), wf.ieee_mode())}(src0, src1);
-                    }
-                    ''',
-                ),
-                case_block(
-                    ('VopdMinNumF32',),
-                    '''
-                    {
-                      return amdgpu::minmax::evaluate<amdgpu::fp_format::F32, amdgpu::minmax::MinNum>(
-                          '''
-                    + input_policy.policy_expr('f32')
-                    + ''', src0, src1);
-                    }
-                    ''',
-                ),
-                case_block(
-                    ('VopdAddNcU32',),
-                    '''
-                      return src0 + src1;
-                    ''',
-                ),
-                case_block(
-                    ('VopdLshlrevB32',),
-                    '''
-                      return src1 << (src0 & 31u);
-                    ''',
-                ),
-                case_block(
-                    ('VopdAndB32',),
-                    '''
-                      return src0 & src1;
-                    ''',
-                ),
-                case_block(
-                    ('VopdBitop2B32',),
-                    '''
-                      return bitop2(src0, src1, slot.src2_imm);
-                    ''',
-                ),
-                case_block(
-                    ('VopdFmaF32',),
-                    '''
-                    {
-                      float result = amdgpu::fp_mode::arithmetic<amdgpu::fp_mode::Arithmetic::FMA>(std::bit_cast<float>(src0),
-                                              std::bit_cast<float>(src1),
-                                              std::bit_cast<float>(src2), wf.fp_round_mode_f32(), wf.fp_denorm_mode_f32(), wf.cu().arch(), wf.ieee_mode());
-                      return std::bit_cast<uint32_t>(result);
-                    }
-                    ''',
-                ),
-                case_block(
-                    ('VopdSubNcU32',),
-                    '''
-                      return src0 - src1;
-                    ''',
-                ),
-                case_block(
-                    ('VopdLshrrevB32',),
-                    '''
-                      return src1 >> (src0 & 31u);
-                    ''',
-                ),
-                case_block(
-                    ('VopdAshrrevI32',),
-                    '''
-                      return static_cast<uint32_t>(static_cast<int32_t>(src1) >> (src0 & 31u));
-                    ''',
-                ),
-                case_block(
-                    ('VopdMaxI32',),
-                    '''
-                      return static_cast<uint32_t>(std::max(static_cast<int32_t>(src0),
-                                                            static_cast<int32_t>(src1)));
-                    ''',
-                ),
-                case_block(
-                    ('VopdMinI32',),
-                    '''
-                      return static_cast<uint32_t>(std::min(static_cast<int32_t>(src0),
-                                                            static_cast<int32_t>(src1)));
-                    ''',
-                ),
-            )
-        )
-        dot_accumulation = self.isa_spec.profile.float_dot_accumulation
-        if dot_accumulation is not FloatDotAccumulation.HOST_F32:
-            dot_arch = (
-                'gfx12' if dot_accumulation is FloatDotAccumulation.GFX12 else 'gfx11'
-            )
-            for op, bf16 in (
-                ('VopdDot2AccF32F16', 'false'),
-                ('VopdDot2AccF32Bf16', 'true'),
-            ):
-                vopd_execute_slot_cases = join_cases(
-                    vopd_execute_slot_cases,
-                    case_block(
-                        (op,),
-                        f"""
-                    {{
-                      if (slot.src0->opr_type_ == OperandType::OPR_SRC &&
-                          amdgpu::dot2_src_needs_half_replication(slot.src0->encoding_value())) {{
-                        uint32_t half = src0 & 0xffffu;
-                        if (amdgpu::is_inline_float_src(slot.src0->encoding_value()))
-                          half = {"src0 >> 16" if bf16 == 'true' else "util::f32_to_f16(std::bit_cast<float>(src0))"};
-                        src0 = half * 0x10001u;
-                      }}
-                      const uint32_t acc = amdgpu::RegisterAccess(wf).read_lane(*slot.dst, lane);
-                      return amdgpu::{dot_arch}_dot2_f32<{bf16}>(src0, src1, src0 >> 16, src1 >> 16, acc);
-                    }}
-                    """,
-                    ),
-                )
         vopd_src2_operand_exprs = ['opx_ == kVopdCndmaskB32']
         if has_op('VopdFmaF32'):
             vopd_src2_operand_exprs.append('opx_ == kVopdFmaF32')
@@ -3114,11 +2820,8 @@ class CodeGenerator:
         vopd3_unused_attr = (
             '' if 'vopd3 ?' in vopd_src0_type_expr else '[[maybe_unused]] '
         )
-        # Preserve the visual separator before bitop2 for VOPD profiles that
-        # do not have the VOPD3-only declarations.
         vopd3_header_decls = '\n'
         vopd3_model_helpers = ''
-        vopd3_f64_helpers = ''
         vopd3_constructor_branch = ''
         vopd3_constructor_close = ''
         vopd3_validation_branch = ''
@@ -3128,26 +2831,8 @@ class CodeGenerator:
                 constexpr uint32_t x_bits = 32;
                 constexpr uint32_t y_bits = 32;
             ''')
-        execute_impl_body = cpp_block('''
-              uint64_t exec = wf.exec();
-              for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-                if (!(exec & (1ULL << lane)))
-                  continue;
-                uint32_t x_result = execute_slot(x_, wf, lane);
-                if (wf.instruction_execution_failed()) return;
-                uint32_t y_result = execute_slot(y_, wf, lane);
-                if (wf.instruction_execution_failed()) return;
-                amdgpu::RegisterAccess(wf).write_lane(*x_.dst, lane, x_result);
-                amdgpu::RegisterAccess(wf).write_lane(*y_.dst, lane, y_result);
-              }
-            ''')
         if has_vopd3:
-            vopd3_header_decls = cpp_block('''
-              static bool is_float64_op(uint16_t op);
-              static uint64_t apply_neg64(uint64_t value, uint8_t neg_bits, uint8_t src_idx);
-              static uint64_t execute_slot64(const Slot &slot, amdgpu::Wavefront &wf,
-                                             uint32_t lane);
-            ''') + '\n'
+            vopd3_header_decls = 'static bool is_float64_op(uint16_t op);\n'
             vopd3_model_helpers = cpp_block('''
             bool Vopd::is_float64_op(uint16_t op) {
               switch (op) {
@@ -3161,48 +2846,6 @@ class CodeGenerator:
             vopd3_model_helpers = vopd3_model_helpers.replace(
                 '@VOPD_FLOAT64_CASES@', vopd_float64_case_labels
             )
-            vopd3_f64_helpers = cpp_block('''
-
-            uint64_t Vopd::apply_neg64(uint64_t value, uint8_t neg_bits, uint8_t src_idx) {
-              return (neg_bits & (1u << src_idx)) ? (value ^ 0x8000000000000000ULL) : value;
-            }
-
-            uint64_t Vopd::execute_slot64(const Slot &slot, amdgpu::Wavefront &wf,
-                                          uint32_t lane) {
-              uint64_t src0 = apply_neg64(amdgpu::RegisterAccess(wf).read_lane64(*slot.src0, lane), slot.neg, 0);
-              uint64_t src1 = apply_neg64(amdgpu::RegisterAccess(wf).read_lane64(*slot.src1, lane), slot.neg, 1);
-
-              switch (slot.op) {
-              case kVopdFmaF64: {
-                uint64_t src2 = apply_neg64(amdgpu::RegisterAccess(wf).read_lane64(*slot.src2, lane), slot.neg, 2);
-                double result = amdgpu::fp_mode::arithmetic<amdgpu::fp_mode::Arithmetic::FMA>(std::bit_cast<double>(src0), std::bit_cast<double>(src1), std::bit_cast<double>(src2), wf.fp_round_mode_f16_f64(), wf.fp_denorm_mode_f16_f64());
-                return std::bit_cast<uint64_t>(result);
-              }
-              case kVopdAddF64: {
-                double result = amdgpu::fp_mode::arithmetic<amdgpu::fp_mode::Arithmetic::ADD>(std::bit_cast<double>(src0), std::bit_cast<double>(src1), 0.0, wf.fp_round_mode_f16_f64(), wf.fp_denorm_mode_f16_f64());
-                return std::bit_cast<uint64_t>(result);
-              }
-              case kVopdMulF64: {
-                double result = amdgpu::fp_mode::arithmetic<amdgpu::fp_mode::Arithmetic::MUL>(std::bit_cast<double>(src0), std::bit_cast<double>(src1), 0.0, wf.fp_round_mode_f16_f64(), wf.fp_denorm_mode_f16_f64());
-                return std::bit_cast<uint64_t>(result);
-              }
-              case kVopdMinNumF64: {
-                double result = std::fmin(std::bit_cast<double>(src0),
-                                          std::bit_cast<double>(src1));
-                return std::bit_cast<uint64_t>(result);
-              }
-              case kVopdMaxNumF64: {
-                double result = std::fmax(std::bit_cast<double>(src0),
-                                          std::bit_cast<double>(src1));
-                return std::bit_cast<uint64_t>(result);
-              }
-              default:
-                wf.report_instruction_execution_error(
-                    amdgpu::InstructionExecutionError::UnimplementedInstruction);
-                return 0;
-              }
-            }
-            ''')
             vopd3_constructor_branch = cpp_block('''
               if ((word0 >> @VOPD3_PREFIX_SHIFT@) == @VOPD3_PREFIX@) {
                 format_ = Format::Vopd3;@VOPD3_EXECUTION_BLOCK@
@@ -3305,82 +2948,12 @@ class CodeGenerator:
                 uint32_t x_bits = is_float64_op(opx_) ? 64 : 32;
                 uint32_t y_bits = is_float64_op(opy_) ? 64 : 32;
             ''')
-            execute_impl_body = cpp_block('''
-              uint64_t exec = wf.exec();
-              for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-                if (!(exec & (1ULL << lane)))
-                  continue;
-                bool x64 = is_float64_op(x_.op);
-                bool y64 = is_float64_op(y_.op);
-                uint64_t x_result64 = x64 ? execute_slot64(x_, wf, lane) : 0;
-                if (wf.instruction_execution_failed()) return;
-                uint64_t y_result64 = y64 ? execute_slot64(y_, wf, lane) : 0;
-                if (wf.instruction_execution_failed()) return;
-                uint32_t x_result32 = x64 ? 0 : execute_slot(x_, wf, lane);
-                if (wf.instruction_execution_failed()) return;
-                uint32_t y_result32 = y64 ? 0 : execute_slot(y_, wf, lane);
-                if (wf.instruction_execution_failed()) return;
-                if (x64)
-                  amdgpu::RegisterAccess(wf).write_lane64(*x_.dst, lane, x_result64);
-                else
-                  amdgpu::RegisterAccess(wf).write_lane(*x_.dst, lane, x_result32);
-                if (y64)
-                  amdgpu::RegisterAccess(wf).write_lane64(*y_.dst, lane, y_result64);
-                else
-                  amdgpu::RegisterAccess(wf).write_lane(*y_.dst, lane, y_result32);
-              }
-            ''')
-        status_arg = ''
-        status_param = ''
-        scalar_arithmetic = ''
-        if logical_arch == 'rdna3_5':
-            status_arg = ', true'
-            status_param = ', uint32_t &causes'
-            execute_impl_body = (
-                '  uint32_t causes = 0;\n'
-                + execute_impl_body.replace('_, wf, lane)', '_, wf, lane, causes)')
-                + '\n  rdna3_5::record_alu_causes(wf, causes);'
-            )
-            scalar_arithmetic = cpp_block('''
-              if (slot.op <= kVopdSubrevF32) {
-                if (slot.op == kVopdFmacF32)
-                  src2 = amdgpu::RegisterAccess(wf).read_lane(*slot.dst, lane);
-                const auto in = rdna3_5::dual_fma_inputs(slot.op, src0, src1, src2);
-                const uint32_t result = rdna3_5::evaluate_fma(in, wf);
-                if (!wf.dx10_clamp())
-                  causes |= rdna3_5::fma_flags(in, result, wf);
-                return result;
-              }
-            ''')
-        status_callback = ''
-        status_setup = ''
-        status_before_switch = ''
-        status_after_switch = ''
-        if logical_arch == 'rdna4':
-            status_param = ', uint32_t &causes'
-            status_callback = ', rdna4::vopd_flags'
-            status_setup = 'if (slot.op == kVopdFmacF32) src2 = amdgpu::RegisterAccess(wf).read_lane(*slot.dst, lane);'
-            vopd_execute_slot_cases = vopd_execute_slot_cases.replace(
-                'amdgpu::RegisterAccess(wf).read_lane(*slot.dst, lane)', 'src2', 1
-            )
-            status_before_switch = 'const uint32_t result = [&]() -> uint32_t {'
-            status_after_switch = (
-                '}();\n  causes |= rdna4::vopd_flags(slot.op, src0, src1, src2, result, wf);\n'
-                '  return result;'
-            )
-            execute_impl_body = (
-                '  uint32_t causes = 0;\n'
-                + execute_impl_body.replace('_, wf, lane)', '_, wf, lane, causes)')
-                + '\n  wf.set_trapsts(wf.trapsts() | causes);\n  wf.raise_alu_causes(causes);'
-            )
-        execute_impl_body = (
-            f'  if (amdgpu::try_execute_vopd_simd<{str(has_vopd3).lower()}{status_arg}>(x_, y_, wf{status_callback})) return;\n'
-            + execute_impl_body
-        )
         vopd_impl_includes = textwrap.dedent('''\
             #include "@GENERATED_ARCH@/vopd.h"
-            #include "rocjitsu/vm/amdgpu/wavefront.h"
-            #include "rocjitsu/isa/arch/amdgpu/shared/fp_mode.h"
+            #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
+            #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h"
+            #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vopd_exec.h"
+            #include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
             #include <algorithm>
             #include <bit>
             #include <cmath>
@@ -3454,12 +3027,7 @@ class CodeGenerator:
 
               static const char *op_name(uint16_t op);
               static amdgpu::Operation operation(uint16_t op);
-              static bool uses_src_neg_modifier(uint16_t op);
-              static uint32_t apply_neg(uint32_t value, uint8_t neg_bits, uint8_t src_idx);
-              static uint32_t execute_slot(const Slot &slot, amdgpu::Wavefront &wf,
-                                           uint32_t lane@STATUS_PARAM@);
-            @VOPD3_HEADER_DECLS@  static uint32_t bitop2(uint32_t src0, uint32_t src1, uint32_t truth_table);
-              @VOPD_REGISTRATION_DECL@std::string format_slot(const Slot &slot) const;
+            @VOPD3_HEADER_DECLS@  std::string format_slot(const Slot &slot) const;
               void init_operands();
 
               Format format_ = Format::VopdXy;
@@ -3497,8 +3065,6 @@ class CodeGenerator:
             .replace('@GUARD@', guard)
             .replace('@VOPD3_FORMAT_ENUM@', ', Vopd3' if has_vopd3 else '')
             .replace('@VOPD3_HEADER_DECLS@', vopd3_header_decls)
-            .replace('@STATUS_PARAM@', status_param)
-            .replace('@VOPD_REGISTRATION_DECL@', vopd_registration_decl)
         )
 
         wave64_guard = (
@@ -3512,112 +3078,8 @@ class CodeGenerator:
 
         rj_arith_vopd = gen_vopd_execution(logical_arch, vopd_slot_ops, wave64_guard)
         if rj_arith_vopd is None:
-            execution_helpers = (
-                textwrap.dedent('''\
-                @VOPD_REGISTRATION_DEF@
-                bool Vopd::uses_src_neg_modifier(uint16_t op) {
-                  switch (op) {
-                @VOPD_SRC_NEG_CASES@
-                    return true;
-                  default:
-                    return false;
-                  }
-                }
-
-                uint32_t Vopd::apply_neg(uint32_t value, uint8_t neg_bits, uint8_t src_idx) {
-                  return (neg_bits & (1u << src_idx)) ? (value ^ 0x80000000u) : value;
-                }
-
-                uint32_t Vopd::bitop2(uint32_t src0, uint32_t src1, uint32_t truth_table) {
-                  return amdgpu::bitop3_words(src0, src1, uint32_t{0}, static_cast<uint8_t>(truth_table));
-                }
-                @VOPD3_F64_HELPERS@
-
-                uint32_t Vopd::execute_slot(const Slot &slot, amdgpu::Wavefront &wf,
-                                            uint32_t lane@STATUS_PARAM@) {
-                  uint32_t src0 = amdgpu::RegisterAccess(wf).read_lane(*slot.src0, lane);
-                  if (uses_src_neg_modifier(slot.op))
-                    src0 = apply_neg(src0, slot.neg, 0);
-                  // MOV has no src1: its unused encoding bits may name a pending register.
-                  if (slot.op == kVopdMovB32)
-                    return src0;
-                  uint32_t src1 = amdgpu::RegisterAccess(wf).read_lane(*slot.src1, lane);
-                  uint32_t src2 = slot.has_src2_operand ? amdgpu::RegisterAccess(wf).read_lane(*slot.src2, lane)
-                                                         : slot.src2_imm;
-                  if (uses_src_neg_modifier(slot.op)) {
-                    src1 = apply_neg(src1, slot.neg, 1);
-                    src2 = apply_neg(src2, slot.neg, 2);
-                  }
-
-                  @SCALAR_ARITHMETIC@
-                  @STATUS_SETUP@
-                  @STATUS_BEFORE_SWITCH@
-                  switch (slot.op) {
-                @VOPD_EXECUTE_SLOT_CASES@
-                  default:
-                    wf.report_instruction_execution_error(
-                        amdgpu::InstructionExecutionError::UnimplementedInstruction);
-                    return 0;
-                  }
-                  @STATUS_AFTER_SWITCH@
-                }
-                ''')
-                .replace('@STATUS_PARAM@', status_param)
-                .replace('@STATUS_SETUP@', status_setup)
-                .replace('@STATUS_BEFORE_SWITCH@', status_before_switch)
-                .replace('@STATUS_AFTER_SWITCH@', status_after_switch)
-                .replace('@VOPD_REGISTRATION_DEF@', vopd_registration_def)
-                .replace('@VOPD_SRC_NEG_CASES@', vopd_src_neg_case_labels)
-                .replace('@VOPD3_F64_HELPERS@', vopd3_f64_helpers)
-                .replace('@VOPD_EXECUTE_SLOT_CASES@', vopd_execute_slot_cases)
-                .replace('@SCALAR_ARITHMETIC@', scalar_arithmetic)
-            )
-            vopd_integer_simd_probe = ''
-            if all(
-                has_op(op) for op in ('VopdMovB32', 'VopdAddNcU32', 'VopdLshlrevB32')
-            ):
-                vopd_integer_simd_probe = cpp_block('''\
-                  if (amdgpu::try_execute_vopd_integer_pair_simd<
-                          kVopdMovB32, kVopdAddNcU32, kVopdLshlrevB32>(wf, x_, y_))
-                    return;
-                ''')
-            execution_method = (
-                textwrap.dedent('''\
-                void Vopd::execute_impl(amdgpu::Wavefront &wf) {
-                  if (wf.wf_size() != 32) {
-                @WAVE64_GUARD@
-                  }
-                @VOPD_INTEGER_SIMD_PROBE@
-                @EXECUTE_IMPL_BODY@
-                }
-                ''')
-                .replace('@EXECUTE_IMPL_BODY@', execute_impl_body)
-                .replace('@VOPD_INTEGER_SIMD_PROBE@', vopd_integer_simd_probe)
-                .replace('@WAVE64_GUARD@', textwrap.indent(wave64_guard, '    '))
-            )
-
-        if rj_arith_vopd is not None:
-            execution_helpers = ''
-            execution_method = rj_arith_vopd
-            header = header.replace(
-                '  static bool uses_src_neg_modifier(uint16_t op);\n'
-                '  static uint32_t apply_neg(uint32_t value, uint8_t neg_bits, uint8_t src_idx);\n'
-                '  static uint32_t execute_slot(const Slot &slot, amdgpu::Wavefront &wf,\n'
-                f'                               uint32_t lane{status_param});\n',
-                '',
-            ).replace(
-                '  static uint32_t bitop2(uint32_t src0, uint32_t src1, uint32_t truth_table);\n',
-                '',
-            )
-            if has_vopd3:
-                header = header.replace(
-                    'static uint64_t apply_neg64(uint64_t value, uint8_t neg_bits, uint8_t src_idx);\n',
-                    '',
-                ).replace(
-                    'static uint64_t execute_slot64(const Slot &slot, amdgpu::Wavefront &wf,\n'
-                    '                               uint32_t lane);\n',
-                    '',
-                )
+            raise ValueError(f'{logical_arch} has VOPD without an rj-arith binding')
+        execution_method = rj_arith_vopd
 
         vopd_isa_diagnostics = cpp_block('''
             // Evaluate the qualified operand restrictions once, at decode.
@@ -3774,7 +3236,6 @@ class CodeGenerator:
 
             @VOPD3_MODEL_HELPERS@
 
-            @INLINE_EXECUTION_HELPERS@
 
             Result
             Vopd::validate_encoding(const MachineInst *inst,
@@ -3942,14 +3403,6 @@ class CodeGenerator:
             .replace('@VOPD_EXEC_FN@', vopd_exec_fn)
             .replace('@VOPD_EXECUTION_BLOCK@', _execution_block_flag_stmt('VOPDXY'))
             .replace(
-                '@INLINE_EXECUTION_HELPERS@',
-                (
-                    ''
-                    if self.isa_spec.profile.split_execution_sources
-                    else execution_helpers
-                ),
-            )
-            .replace(
                 '@INLINE_EXECUTION_METHOD@',
                 (
                     ''
@@ -3959,7 +3412,6 @@ class CodeGenerator:
             )
             .replace('@VOPD3_FORMAT_ENUM@', ', Vopd3' if has_vopd3 else '')
             .replace('@VOPD3_HEADER_DECLS@', vopd3_header_decls)
-            .replace('@STATUS_PARAM@', status_param)
             .replace('@VOPD_SLOT_CONSTANTS@', vopd_slot_constants)
             .replace('@VOPD_OPCODE_VALIDATION_HELPERS@', vopd_opcode_validation_helpers)
             .replace('@VOPD_ISA_DIAGNOSTICS@', vopd_isa_diagnostics)
@@ -3985,19 +3437,7 @@ class CodeGenerator:
             .replace('@VOPD_FORMAT_SLOT_CASES@', vopd_format_slot_cases)
             .replace('@VOPDXY_BITS_DECL@', vopdxy_bits_decl)
         )
-        if (
-            rj_arith_vopd is not None
-            and not self.isa_spec.profile.split_execution_sources
-        ):
-            impl = impl.replace(
-                '#include "rocjitsu/isa/arch/amdgpu/shared/fp_mode.h"\n',
-                '#include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h"\n'
-                '#include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vopd_exec.h"\n'
-                '#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"\n',
-            )
-        impl_outputs = _ImplOutputs(
-            model=[impl], execution=[execution_helpers, execution_method]
-        )
+        impl_outputs = _ImplOutputs(model=[impl], execution=[execution_method])
 
         with open(os.path.join(out_dir, 'vopd.h'), 'w') as f:
             f.write(header)
@@ -4012,20 +3452,11 @@ class CodeGenerator:
                 '// AUTO-GENERATED by the amdisa codegen pipeline. DO NOT EDIT.\n'
                 '// See lib/python/amdisa/README.md for regeneration instructions.\n\n'
                 f'#include "{self.config.generated_include(self.generated_dir_name, "vopd.h")}"\n'
-                '#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"\n'
-                '#include "rocjitsu/vm/amdgpu/register_access.h"\n'
-                '#include "rocjitsu/vm/amdgpu/wavefront.h"\n'
-                '#include "rocjitsu/isa/arch/amdgpu/shared/fp_mode.h"\n'
-                + (
-                    f'#include "rocjitsu/isa/arch/amdgpu/shared/{"gfx12_dot.h" if dot_accumulation is FloatDotAccumulation.GFX12 else "gfx11_dot2.h"}"\n'
-                    if dot_accumulation is not FloatDotAccumulation.HOST_F32
-                    else ''
-                )
-                + (
-                    '#include "rocjitsu/isa/arch/amdgpu/rdna4/vopd_flags.h"\n'
-                    if logical_arch == 'rdna4'
-                    else ''
-                )
+                '#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"\n'
+                '#include "rocjitsu/vm/amdgpu/cu/register_access.h"\n'
+                '#include "rocjitsu/vm/amdgpu/cu/wavefront.h"\n'
+                '#include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h"\n'
+                '#include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vopd_exec.h"\n'
                 + '#include <algorithm>\n'
                 '#include <bit>\n'
                 '#include <cmath>\n'
@@ -4040,17 +3471,6 @@ class CodeGenerator:
                 f'}} // namespace {arch}\n'
                 '} // namespace rocjitsu\n'
             )
-            if rj_arith_vopd is not None:
-                execution_file = execution_file.replace(
-                    '#include "rocjitsu/isa/arch/amdgpu/shared/fp_mode.h"\n',
-                    '#include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h"\n'
-                    '#include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vopd_exec.h"\n',
-                )
-                for legacy_header in ('gfx11_dot2.h', 'gfx12_dot.h'):
-                    execution_file = execution_file.replace(
-                        f'#include "rocjitsu/isa/arch/amdgpu/shared/{legacy_header}"\n',
-                        '',
-                    )
             with open(os.path.join(out_dir, 'vopd.cpp'), 'w') as f:
                 f.write(str(impl_outputs.model[0]))
             with open(os.path.join(out_dir, 'vopd_exec.cpp'), 'w') as f:
@@ -4399,9 +3819,7 @@ class CodeGenerator:
             if owns_dpp_extension or supports_sdwa_extension:
                 accesses = []
                 if dpp_opcodes:
-                    inactive = str(
-                        self.isa_spec.profile.dpp_bound_ctrl_applies_to_inactive_sources
-                    ).lower()
+                    inactive = self._dpp_inactive_bound_ctrl_condition(inst_enc)
                     accesses.append(
                         'if (has_encoded_dpp()) {'
                         'modifiers.dpp = true; modifiers.control = dpp_ctrl_; '
@@ -5543,6 +4961,26 @@ class CodeGenerator:
                     )
                 )
 
+            # DPP16 source modifiers apply to the two encoded sources. V_PK_FMAC_F16
+            # lists its implicit accumulator first, so it is skipped when indexing them.
+            prints_dpp_source_modifiers = (
+                self.isa_spec.arch_name
+                in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4')
+                and enc_upper in ('ENC_VOP1', 'ENC_VOP2', 'ENC_VOPC')
+                and bool(dpp_opcodes)
+            )
+            dpp_source_operand = (
+                '  const int dpp_index = int(operand_index) -\n'
+                '      int(num_dst_ != 0 && src_operands_[0] == dst_operands_[0]);\n'
+                '  const bool dpp = has_encoded_dpp() && dpp_index >= 0 && dpp_index < 2;\n'
+                '  const bool absolute = dpp && ((dpp_modifiers_.absolute >> dpp_index) & 1);\n'
+                '  if (dpp && ((dpp_modifiers_.negate >> dpp_index) & 1)) out += "-";\n'
+                '  if (absolute) out += "|";\n'
+                '  Instruction::append_src_operand(out, operand_index);\n'
+                '  if (absolute) out += "|";\n'
+                if prints_dpp_source_modifiers
+                else '  Instruction::append_src_operand(out, operand_index);\n'
+            )
             if supports_sdwa_extension:
                 public_members.append(
                     cgen.Line(
@@ -5559,7 +4997,7 @@ class CodeGenerator:
                         '                                sdwa_src1_sext_, sdwa_src1_neg_, sdwa_src1_abs_);\n'
                         '    return;\n'
                         '  }\n'
-                        '  Instruction::append_src_operand(out, operand_index);\n'
+                        f'{dpp_source_operand}'
                         '}'
                     )
                 )
@@ -5603,20 +5041,12 @@ class CodeGenerator:
                         )
                     )
 
-            if (
-                self.isa_spec.arch_name in ('rdna3', 'rdna3_5', 'rdna4')
-                and enc_upper in ('ENC_VOP1', 'ENC_VOP2', 'ENC_VOPC')
-                and dpp_opcodes
-            ):
+            if prints_dpp_source_modifiers and not supports_sdwa_extension:
                 public_members.append(
                     cgen.Line(
-                        'void append_src_operand(std::string &out, uint8_t index) const override {'
-                        '  const bool dpp = has_encoded_dpp() && index < 2;'
-                        '  const bool absolute = dpp && ((dpp_modifiers_.absolute >> index) & 1);'
-                        '  if (dpp && ((dpp_modifiers_.negate >> index) & 1)) out += "-";'
-                        '  if (absolute) out += "|";'
-                        '  Instruction::append_src_operand(out, index);'
-                        '  if (absolute) out += "|";'
+                        'void append_src_operand(std::string &out, '
+                        'uint8_t operand_index) const override {\n'
+                        f'{dpp_source_operand}'
                         '}'
                     )
                 )
@@ -5783,11 +5213,20 @@ class CodeGenerator:
                 or _dpp8_struct
                 or _enc_upper in ('ENC_VOP1', 'ENC_VOP2', 'ENC_VOPC')
             ):
+                _dpp_has_fi = self._machine_inst_struct_has_field(_dpp_struct, 'fi')
+                _dpp_fi_default = (
+                    0
+                    if not _dpp_has_fi
+                    and self.isa_spec.profile.dpp_bound_ctrl_applies_to_inactive_sources
+                    else 1
+                )
                 class_members.append(cgen.Statement('uint32_t dpp_ctrl_ = 0'))
                 class_members.append(cgen.Statement('uint32_t dpp_row_mask_ = 0xF'))
                 class_members.append(cgen.Statement('uint32_t dpp_bank_mask_ = 0xF'))
                 class_members.append(cgen.Statement('uint32_t dpp_bound_ctrl_ = 0'))
-                class_members.append(cgen.Statement('uint32_t dpp_fi_ = 1'))
+                class_members.append(
+                    cgen.Statement(f'uint32_t dpp_fi_ = {_dpp_fi_default}')
+                )
                 if _dpp8_struct:
                     class_members.append(cgen.Statement('uint32_t dpp8_lane_sel_ = 0'))
             if _enc_upper in ('ENC_VOP1', 'ENC_VOP2', 'ENC_VOPC'):
@@ -6060,14 +5499,16 @@ class CodeGenerator:
             )
             guards.append('sdwa_preserve')
         if has_dpp:
+            inactive = self._dpp_inactive_bound_ctrl_condition(inst_enc)
             invalid_source_partial = (
                 '(amdgpu::dpp::dpp_ctrl_produces_oob(dpp_ctrl_) || dpp_fi_ == 0)'
-                if getattr(
-                    self.isa_spec.profile,
-                    'dpp_bound_ctrl_applies_to_inactive_sources',
-                    False,
+                if inactive == 'true'
+                else (
+                    'amdgpu::dpp::dpp_ctrl_produces_oob(dpp_ctrl_)'
+                    if inactive == 'false'
+                    else '(amdgpu::dpp::dpp_ctrl_produces_oob(dpp_ctrl_) || '
+                    f'(dpp_fi_ == 0 && ({inactive})))'
                 )
-                else 'amdgpu::dpp::dpp_ctrl_produces_oob(dpp_ctrl_)'
             )
             decls += (
                 'bool dpp_partial = inst_.src0 == amdgpu::SRC_DPP && '
@@ -6491,12 +5932,8 @@ class CodeGenerator:
                   !isLegalMfmaScaleF8f6f4Selector(scale_src1))
                 return false;
               auto suffix = *reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode + 2);
-              if (!isLegalMfmaF8f6f4Format(suffix.cbsz) ||
-                  !isLegalMfmaF8f6f4Format(suffix.blgp))
-                return false;
-              auto neg = (opcode[1] >> 29) & 0x7u;
-              auto neg_hi = (opcode[0] >> 8) & 0x7u;
-              return (neg & 0x3u) == 0 && (neg_hi & 0x3u) == 0;
+              return isLegalMfmaF8f6f4Format(suffix.cbsz) &&
+                     isLegalMfmaF8f6f4Format(suffix.blgp);
             }}
 
             }} // namespace
@@ -6615,8 +6052,6 @@ class CodeGenerator:
                           ((raw_words_[0] >> 11) & 1u) | (((raw_words_[1] >> 27) & 1u) << 1);
                       uint32_t scale_b_byte =
                           ((raw_words_[0] >> 12) & 1u) | (((raw_words_[1] >> 28) & 1u) << 1);
-                      uint32_t c_modifier = amdgpu::wmma_c_modifier(
-                          (raw_words_[1] >> 29) & 7u, (raw_words_[0] >> 8) & 7u);
                       if (inst_.cbsz > 4 || inst_.blgp > 4) {{
                         wf.report_instruction_execution_error(
                             amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -6624,12 +6059,9 @@ class CodeGenerator:
                       }}
                       // Normalize selected scale bytes before arithmetic can overwrite aliased VGPRs.
                       uint32_t scales_a[64], scales_b[64];
-                      for (uint32_t lane = 0; lane < 64; ++lane) {{
-                        scales_a[lane] = amdgpu::read_mfma_scale_e8m0(wf, vb, scale_a, lane, scale_a_byte);
-                        scales_b[lane] = amdgpu::read_mfma_scale_e8m0(wf, vb, scale_b, lane, scale_b_byte);
-                      }}
-                      uint64_t controls = inst_.cbsz | (uint64_t(inst_.blgp) << 3) |
-                                          (uint64_t(c_modifier) << 10);
+                      amdgpu::read_mfma_scales_e8m0(wf, vb, scale_a, scale_a_byte, scales_a);
+                      amdgpu::read_mfma_scales_e8m0(wf, vb, scale_b, scale_b_byte, scales_b);
+                      uint64_t controls = inst_.cbsz | (uint64_t(inst_.blgp) << 3);
                       auto invoke = [&](uint64_t flags, uint64_t controls, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         const uint32_t *const *c) {{
@@ -6996,41 +6428,8 @@ class CodeGenerator:
             } // namespace''')
 
     def _emit_cdna5_matrix_fmt_helpers(self) -> _ImplOutputs:
-        """Emit C++ helpers for gfx1250 VOP3P packed and matrix quirks."""
-        execution = textwrap.dedent('''\
-            namespace {
-            struct PkU64Pair {
-              uint64_t lo;
-              uint64_t hi;
-            };
-
-            uint32_t packed_vgpr_physical_base(const Operand &operand,
-                                               const amdgpu::Wavefront &wf) {
-              const auto offset = Isa::resolved_vgpr_offset(
-                  wf, operand.opr_type_, operand.encoding_value_, operand.vgpr_msb_role());
-              assert(offset);
-              return wf.vgpr_alloc().base + *offset;
-            }
-
-            PkU64Pair read_pk_u64_pair(const Operand &operand, const amdgpu::Wavefront &wf,
-                                       uint32_t lane) {
-              const uint64_t lo = amdgpu::RegisterAccess(wf).read_lane64(operand, lane);
-              const auto reg = operand.to_register_ref();
-              if (!reg || reg->cls != RegClass::VGPR)
-                return {lo, lo};
-
-              const uint32_t base = packed_vgpr_physical_base(operand, wf);
-              return {lo, amdgpu::RegisterAccess(wf).read_vgpr64(base + 2, lane)};
-            }
-
-            void write_pk_u64_pair(const Operand &operand, amdgpu::Wavefront &wf, uint32_t lane,
-                                   PkU64Pair value) {
-              amdgpu::RegisterAccess access(wf);
-              access.write_lane64(operand, lane, value.lo);
-              const uint32_t base = packed_vgpr_physical_base(operand, wf);
-              access.write_vgpr64(base + 2, lane, value.hi);
-            }
-            ''')
+        """Emit gfx1250 matrix format names and operand-size helpers."""
+        execution = ''
         model = (
             'namespace {\n\n'
             + (
@@ -7122,7 +6521,6 @@ class CodeGenerator:
             )
             + '\n} // namespace'
         ).replace('@OPSEL_HI_2@', self._op_sel_hi_2_field('ENC_VOP3P'))
-        execution += '\n' + ('} // namespace')
         return _ImplOutputs(model=[model], execution=[execution])
 
     @staticmethod
@@ -7478,7 +6876,10 @@ class CodeGenerator:
     def _vop3_uses_half_selectors(self, inst: Instruction) -> bool:
         if inst.name in _PRESERVING_VOP3_OPSEL:
             return True
-        if getattr(self.isa_spec, 'arch_name', None) == 'rdna2' and inst.name not in (
+        if getattr(self.isa_spec, 'arch_name', None) in (
+            'rdna1',
+            'rdna2',
+        ) and inst.name not in (
             'V_MAD_I16',
             'V_MAD_U16',
         ):
@@ -7552,8 +6953,7 @@ class CodeGenerator:
         # A few VOP3 f16 special bodies must still use true16 OP_SEL selection
         # even though their semantic operand model is not a plain 16-bit
         # value op. Keep that body classification separate from the profile
-        # gate above so the generated scalar body and shared SIMD probe use
-        # the same true16 policy.
+        # gate above when deriving the true16 policy for each body.
         body_uses_true16 = enabled or (
             bool(is_vop3) and (force_div_fixup or force_cmp_class or force_cvt_pk_src)
         )
@@ -7858,6 +7258,7 @@ class CodeGenerator:
             enc_name=enc_name,
             is_vop3=is_vop3,
             has_abs=has_abs,
+            uses_vop3_half_selectors=self._vop3_uses_half_selectors(inst),
             opsel_exprs=self._vop3p_opsel_exprs(),
             op_sel_hi_2_expr=self._op_sel_hi_2_expr(inst.enc_name),
             arch_name=self.isa_spec.arch_name.lower(),
@@ -7882,24 +7283,12 @@ class CodeGenerator:
         )
         if interp := self._gfx10_interp_operation(inst.name):
             return f'  amdgpu::execute_gfx10_interp<amdgpu::Gfx10Interp::{interp}>(*this, wf);'
-        if inst.name in profile.separately_rounded_mad_opcodes:
-            first = 'src0'
-            second = 'src1' if is_vop3 else 'vsrc1'
-            if inst.name.startswith('V_MAC'):
-                third = 'vdst'
-            elif inst.name == 'V_MADMK_F32':
-                second, third = 'simm32', second
-            elif inst.name == 'V_MADAK_F32':
-                third = 'simm32'
-            else:
-                third = 'src2'
-            legacy = str('LEGACY' in inst.name).lower()
-            return (
-                f'  amdgpu::execute_separately_rounded_mad<{legacy}>(*this, wf, vdst, '
-                f'{first}, {second}, {third});'
-            )
+        from amdisa.codegen.execute.rj_arith_float import gen_float_mad32
 
-        from amdisa.codegen.execute.scalar_fp import gen_scalar_fp
+        mad_body = gen_float_mad32(ctx)
+        if mad_body is not None:
+            return mad_body
+
         from amdisa.codegen.execute.rj_arith_scalar import (
             FLOAT_ARITHMETIC,
             FLOAT_COMPARISONS,
@@ -7908,15 +7297,18 @@ class CodeGenerator:
         )
         from amdisa.codegen.execute.rj_arith_float import RjArithBody
 
-        if ctx.arch_name == 'rdna4' and inst.name in (
-            FLOAT_ARITHMETIC.keys() | FLOAT_COMPARISONS.keys() | FLOAT_ROUNDING.keys()
+        if ctx.arch_name == 'rdna3_5' or (
+            ctx.arch_name == 'rdna4'
+            and inst.name
+            in (
+                FLOAT_ARITHMETIC.keys()
+                | FLOAT_COMPARISONS.keys()
+                | FLOAT_ROUNDING.keys()
+            )
         ):
             scalar_body = gen_scalar(ctx)
             if scalar_body is not None:
                 return RjArithBody(scalar_body)
-        scalar_fp_body = gen_scalar_fp(ctx)
-        if scalar_fp_body is not None:
-            return scalar_fp_body
 
         if ctx.arch_name == 'cdna1':
             if inst.name.startswith('V_INTERP_'):
@@ -7926,18 +7318,12 @@ class CodeGenerator:
                 )
 
         if ctx.arch_name == 'cdna2':
-            if is_vop3 and inst.name in ('V_MAD_F32', 'V_MAD_LEGACY_F32', 'V_MAC_F32'):
-                legacy = str(inst.name == 'V_MAD_LEGACY_F32').lower()
-                return f'  amdgpu::execute_cdna2_mad_f32<{legacy}>(*this, wf);'
             family, _, precision = inst.name.rpartition('_')
             mad_vop2 = {
                 'V_MAC': 'Accumulate',
                 'V_MADMK': 'MultiplyLiteral',
                 'V_MADAK': 'AddLiteral',
             }
-            if family in mad_vop2 and precision == 'F32':
-                form = mad_vop2[family]
-                return f'  amdgpu::execute_cdna2_mad_vop2<amdgpu::MadVop2::{form}>(*this, wf);'
         from amdisa.codegen.execute.rj_arith_vector import gen_integer_dot
         from amdisa.codegen.execute.rj_arith_packed_bf16 import gen_packed_bf16
 
@@ -7977,11 +7363,13 @@ class CodeGenerator:
             gen_float_unary32,
             gen_float_unary64,
             gen_float64_word,
+            gen_older_ldexp32,
             gen_float_fma64,
             gen_float_binary64,
             gen_float_unary16,
             gen_float_binary32,
             gen_float_binary16,
+            with_division_dpp,
             gen_float_fma32,
             gen_float_fma16,
             gen_float_ternary_selection,
@@ -7998,7 +7386,11 @@ class CodeGenerator:
 
         rj_arith_ds = gen_ds(ctx)
         if rj_arith_ds is not None:
-            return RjArithBody(rj_arith_ds)
+            # Preserve gfx1150's GDS rejection before any register effects.
+            guard = (
+                self._gen_ds_gds_guard() if self.isa_spec.arch_name == 'rdna3_5' else ''
+            )
+            return RjArithBody(guard + rj_arith_ds)
 
         from amdisa.codegen.execute.rj_arith_lane import gen_lane
 
@@ -8031,6 +7423,7 @@ class CodeGenerator:
         from amdisa.codegen.execute.rj_arith_compare import (
             gen_integer_compare,
             gen_float_compare,
+            with_float_compare_routing,
             gen_class_compare,
         )
 
@@ -8040,15 +7433,19 @@ class CodeGenerator:
 
         rj_arith_compare = gen_float_compare(ctx)
         if rj_arith_compare is not None:
-            return RjArithBody(rj_arith_compare)
+            return with_float_compare_routing(ctx, rj_arith_compare)
 
         rj_arith_compare = gen_class_compare(ctx)
         if rj_arith_compare is not None:
-            return RjArithBody(rj_arith_compare)
+            return rj_arith_compare
 
         rj_arith_carry = gen_carry32(ctx)
         if rj_arith_carry is not None:
-            return RjArithBody(rj_arith_carry)
+            return (
+                rj_arith_carry
+                if isinstance(rj_arith_carry, RjArithBody)
+                else RjArithBody(rj_arith_carry)
+            )
         rj_arith_wide = gen_wide_integer(ctx)
         if rj_arith_wide is not None:
             return RjArithBody(rj_arith_wide)
@@ -8058,7 +7455,7 @@ class CodeGenerator:
 
         rj_arith_division = gen_division(ctx)
         if rj_arith_division is not None:
-            return RjArithBody(rj_arith_division)
+            return with_division_dpp(ctx, rj_arith_division)
 
         if result_writer is None:
             for handler in (
@@ -8097,6 +7494,7 @@ class CodeGenerator:
                 gen_float_binary64,
                 gen_float_fma64,
                 gen_float64_word,
+                gen_older_ldexp32,
                 gen_float_binary16,
                 gen_cube,
                 gen_mullit,
@@ -8107,384 +7505,13 @@ class CodeGenerator:
             ):
                 rj_arith_body = handler(ctx)
                 if rj_arith_body is not None:
-                    return RjArithBody(rj_arith_body)
+                    return with_division_dpp(ctx, rj_arith_body)
 
-        # Try SemaAST pipeline for validated classes.
-        from amdisa.sema_derive import derive_sema_block
-        from amdisa.codegen.execute.sema_lower import (
-            lower_sema_block,
-            LoweringContext,
-            OperandMap,
-            RegClass,
-        )
+        from amdisa.codegen.execute.scalar_state import gen_scalar_state
 
-        def _semantic_reg_class(opnd: Operand) -> RegClass:
-            if opnd.operand_type.startswith('OPR_ACC'):
-                return RegClass.ACC_VGPR
-            if opnd.operand_type.startswith('OPR_SRC_ACC'):
-                return RegClass.ACC_VGPR
-            scalar_operand_types = (
-                'OPR_EXEC',
-                'OPR_PC',
-                'OPR_SDST',
-                'OPR_SGPR',
-                'OPR_SMEM_OFFSET',
-                'OPR_SREG',
-                'OPR_SSRC',
-                'OPR_VCC',
-            )
-            if opnd.operand_type.startswith(scalar_operand_types):
-                return RegClass.SGPR
-            return RegClass.VGPR
-
-        _SEMA_CLASSES = frozenset(
-            {
-                'scalar_mov',
-                'scalar_cmov',
-                'scalar_cselect',
-                'scalar_cmp',
-                'scalar_unary',
-                'scalar_binop',
-                'scalar_bitcmp',
-                'scalar_cvt_pkrtz_f16_f32',
-                'scalar_saveexec',
-                'scalar_wrexec',
-                'scalar_addk',
-                'scalar_bfe',
-                'pseudo_scalar_unary',
-                'vector_swap',
-                'vector_mov',
-                'vector_binop',
-                'vector_ternary',
-                'vector_unary',
-                'vector_cmp',
-                'vector_cndmask',
-                'vector_add_co',
-            }
-        )
-        if cls in _SEMA_CLASSES:
-            sema_block = derive_sema_block(sem)
-            if sema_block is not None and not sema_block.is_empty:
-                profile = self.isa_spec.profile
-                uses_true16_e32 = bool(
-                    getattr(profile, 'uses_packed_16bit_e32_source_selectors', False)
-                )
-                is_true16_mov = (
-                    uses_true16_e32
-                    and inst.name == 'V_MOV_B16'
-                    and cls == 'vector_mov'
-                    and dtype in ('b16', 'u16')
-                )
-                is_float_op = dtype in ('f16', 'f32', 'f64', 'bf16')
-                is_conversion = cls == 'vector_unary' and dtype in (
-                    INTEGER_SOURCE_CONVERSIONS
-                    | INTEGER_RESULT_CONVERSIONS
-                    | TO_FLOAT_CONVERSIONS.keys()
-                    | F16_INPUT_CONVERSION_DTYPES
-                )
-                if (
-                    is_vop3
-                    and (is_float_op or is_conversion)
-                    and not is_true16_mov
-                    and cls != 'pseudo_scalar_unary'
-                ):
-                    from amdisa.sema_enrich import enrich_block
-
-                    allows_source_modifiers = (
-                        not is_conversion or takes_source_modifiers(dtype)
-                    )
-                    ef = {'neg'} if allows_source_modifiers else set()
-                    if has_abs and allows_source_modifiers:
-                        ef.add('abs')
-                    inst_fields = getattr(self, '_current_inst_fields', set())
-                    if takes_output_modifiers(
-                        inst.name, dtype if is_conversion else '', op
-                    ):
-                        ef |= {'clamp', 'omod'} & inst_fields
-                    sema_block = enrich_block(sema_block, enc_field_names=frozenset(ef))
-                elif is_vop3 and cls == 'vector_cndmask':
-                    from amdisa.sema_enrich import enrich_block
-
-                    # The select has source modifiers but no output modifiers.
-                    ef = {'neg', 'abs'} if has_abs else {'neg'}
-                    sema_block = enrich_block(sema_block, enc_field_names=frozenset(ef))
-                # Preserve 6470's scalar_saveexec -> b64 dtype fix. Per-operand
-                # bit widths (op_widths) subsume the old src_width/dst_width name
-                # heuristics: mixed-width instructions (e.g. the f64<->32-bit
-                # conversions, frexp_*_f64) bind each operand to its own declared
-                # lane width via op.size instead of a single instruction-level
-                # dtype width.
-                omap_dtype = 'b64' if cls == 'scalar_saveexec' else dtype
-                op_widths = {op.name: op.size for op in inst.operands}
-                src_reg_classes = {
-                    i: _semantic_reg_class(opnd) for i, opnd in enumerate(src_operands)
-                }
-                dst_reg_classes = {
-                    i: _semantic_reg_class(opnd) for i, opnd in enumerate(dst_operands)
-                }
-                omap = OperandMap.from_operand_names(
-                    src_ops,
-                    dst_ops,
-                    sema_block.pragma,
-                    omap_dtype,
-                    op_widths,
-                    src_reg_classes,
-                    dst_reg_classes,
-                )
-                lctx = LoweringContext(
-                    exec_model=sema_block.pragma,
-                    operand_map=omap,
-                    arch_name=self.isa_spec.arch_name,
-                    # Generic generated scalar F16 arithmetic stays out of
-                    # FP16_OVFL clamping. Explicit scalar F32->F16 converts are
-                    # lowered through sema_lower's mode-aware conversion helper.
-                    mode_sensitive_f16_dst=not cls.startswith('scalar_'),
-                    mask_result_writer=result_writer,
-                    # Pseudo-scalar F16 transcendentals consume the raw FP32
-                    # inline carrier's low half, unlike numeric scalar F16 ALU.
-                    scalar_f16_source_reads_high_half={
-                        i: self._scalar_f16_reads_high_half(inst.name)
-                        for i, opnd in enumerate(src_operands)
-                        if opnd.data_format_name == 'FMT_NUM_F16'
-                        and src_reg_classes[i] == RegClass.SGPR
-                        and not self._pseudo_scalar_f16_uses_raw_inline(sem)
-                    },
-                )
-                inst_fields = getattr(self, '_current_inst_fields', set())
-                if (
-                    inst.name == 'V_MUL_LO_U16'
-                    and enc_name in profile.mul_lo_u16_clamp_encodings
-                ):
-                    lctx.mul_lo_u16_clamp = (
-                        'inst_.clamp'
-                        if is_vop3
-                        else 'inst_.src0 == amdgpu::SRC_SDWA && sdwa_clamp_'
-                    )
-                integer_clamp_dtype = profile.integer_clamp_dtypes.get(inst.name)
-                if is_vop3 and 'clamp' in inst_fields and integer_clamp_dtype:
-                    lctx.integer_saturation_dtype = integer_clamp_dtype
-                if cls == 'vector_cmp':
-                    # V_CMP writes a fresh wave mask initialized to zero, so false
-                    # lanes can remain clear without emitting redundant bit clears.
-                    lctx.clear_false_lane_mask_writes = False
-                if is_vop3 and inst.name in (
-                    'V_CVT_F32_FP8',
-                    'V_CVT_F32_BF8',
-                    'V_CVT_F16_FP8',
-                    'V_CVT_F16_BF8',
-                ):
-                    lctx.fp8_byte_select = (
-                        '((amdgpu::vop3_opsel(inst_) & 0x1u) << 1) | '
-                        '((amdgpu::vop3_opsel(inst_) & 0x2u) >> 1)'
-                    )
-                if is_vop3 and inst.name in (
-                    'V_CVT_F32_FP8',
-                    'V_CVT_F16_FP8',
-                ):
-                    lctx.fp8_decode_e5m3_select = 'amdgpu::vop3_fp8_decode_e5m3(*this)'
-                if (
-                    sema_block.pragma.name == 'VECTOR'
-                    and dst_ops
-                    and all(
-                        binding.reg_class == RegClass.SGPR
-                        for binding in omap.src_bindings.values()
-                    )
-                    and all(
-                        binding.reg_class == RegClass.SGPR
-                        for binding in omap.dst_bindings.values()
-                    )
-                ):
-                    lctx.vector_sgpr_once = True
-                has_true16_src = any(
-                    opnd.is_input and opnd.size == 16 for opnd in src_operands
-                )
-                has_true16_dst = any(
-                    opnd.is_output and opnd.size == 16 for opnd in dst_operands
-                )
-                true16_vop3_info = self._true16_vop3_info(
-                    inst,
-                    sem,
-                    enc_name,
-                    src_operands=src_operands,
-                    dst_operands=dst_operands,
-                    is_vop3=is_vop3,
-                )
-                is_true16_vop3 = true16_vop3_info.enabled
-                if is_true16_vop3:
-                    lctx.body_preamble.append(
-                        '  [[maybe_unused]] uint32_t opsel = amdgpu::vop3_opsel(inst_);'
-                    )
-                    vop3_opsel = 'opsel'
-                    lctx.true16_vop3_opsel = vop3_opsel
-                    for src_idx, opnd in enumerate(src_operands):
-                        if opnd.is_input and (
-                            opnd.size == 16 or true16_vop3_info.force_src
-                        ):
-                            lctx.true16_src_selects[src_idx] = (
-                                f'{vop3_opsel} & 0x{1 << src_idx:x}u'
-                            )
-                    if true16_vop3_info.has_dst:
-                        lctx.true16_dst_select = f'{vop3_opsel} & 0x8u'
-                    if inst.name in ('V_CVT_F16_FP8', 'V_CVT_F16_BF8'):
-                        lctx.fp8_byte_select = f'({vop3_opsel} & 0x2u) >> 1'
-                if cls == 'vector_cndmask' and is_vop3 and len(src_ops) >= 3:
-                    selector_read = f'amdgpu::read_wave_mask_scalar({src_ops[2]}, wf)'
-                    lctx.vcc_read = selector_read
-                    if inst.name == 'V_CNDMASK_B32':
-                        return (
-                            '  uint64_t exec = wf.exec();\n'
-                            '  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {\n'
-                            '    if (!(exec & (1ULL << lane)))\n'
-                            '      continue;\n'
-                            f'    const uint32_t src0_value = amdgpu::apply_vop3_b32_src_mod(amdgpu::RegisterAccess(wf).read_lane({src_ops[0]}, lane), inst_.abs, inst_.neg, 0);\n'
-                            f'    const uint32_t src1_value = amdgpu::apply_vop3_b32_src_mod(amdgpu::RegisterAccess(wf).read_lane({src_ops[1]}, lane), inst_.abs, inst_.neg, 1);\n'
-                            f'    amdgpu::RegisterAccess(wf).write_lane({dst_ops[0]}, lane, (({selector_read} >> lane) & 1) ? src1_value : src0_value);\n'
-                            '  }\n'
-                        )
-                    # ABS/NEG modify the selected half's sign bit, as for F16.
-                    # Measured on gfx1201 and gfx1100; RDNA3.5 and CDNA5 inherit it.
-                    lctx.source_modifier_format = 'F16'
-                true16_special_vop3_ops = {
-                    'V_ASHRREV_I16': (
-                        2,
-                        ('auto v = static_cast<int16_t>(s1);',),
-                        'static_cast<uint32_t>(static_cast<uint16_t>('
-                        'v >> (static_cast<int16_t>(s0) & 15u)))',
-                    ),
-                    'V_LSHLREV_B16': (
-                        2,
-                        (),
-                        '(s1 << (s0 & 15u)) & 0xffffu',
-                    ),
-                    'V_LSHRREV_B16': (
-                        2,
-                        (),
-                        's1 >> (s0 & 15u)',
-                    ),
-                    'V_MAD_I16': (
-                        3,
-                        (),
-                        'amdgpu::vop3_integer_mad<int16_t, 16>(s0, s1, s2, inst_.clamp)',
-                    ),
-                    'V_MAD_U16': (
-                        3,
-                        (),
-                        'amdgpu::vop3_integer_mad<uint16_t, 16>(s0, s1, s2, inst_.clamp)',
-                    ),
-                }
-                if self.isa_spec.arch_name == 'cdna2':
-                    for dtype_name in ('I16', 'U16'):
-                        true16_special_vop3_ops[f'V_MAD_LEGACY_{dtype_name}'] = (
-                            true16_special_vop3_ops[f'V_MAD_{dtype_name}']
-                        )
-                if is_true16_vop3 and inst.name in true16_special_vop3_ops:
-                    src_count, setup, result_expr = true16_special_vop3_ops[inst.name]
-                    zero_high = (
-                        'false' if inst.name in _PRESERVING_VOP3_OPSEL else 'true'
-                    )
-                    src_lines = ''.join(
-                        f'    uint32_t s{i} = ::rocjitsu::amdgpu::read_vop3_true16_src({src_ops[i]}, wf, lane, opsel, {i});\n'
-                        for i in range(src_count)
-                    )
-                    setup_lines = ''.join(f'    {line}\n' for line in setup)
-                    return (
-                        '  uint64_t exec = wf.exec();\n'
-                        '  uint32_t opsel = ::rocjitsu::amdgpu::vop3_opsel(inst_);\n'
-                        '  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {\n'
-                        '    if (!(exec & (1ULL << lane)))\n'
-                        '      continue;\n'
-                        f'{src_lines}'
-                        f'{setup_lines}'
-                        f'    uint32_t result = {result_expr};\n'
-                        f'    ::rocjitsu::amdgpu::write_vop3_true16_dst({dst_ops[0]}, wf, lane, opsel, result, {zero_high});\n'
-                        '  }\n'
-                    )
-                if (
-                    cls == 'vector_ternary'
-                    and op == 'fma'
-                    and dtype == 'f64'
-                    and is_vop3
-                ):
-                    # F64 FMA/FMAC retain finish_f64 OMOD/CLAMP on scalar and
-                    # SIMD paths instead of output_modifier::apply, unlike
-                    # ADD/MUL. output_modifier.h records the V_FMA_F64 captures
-                    # that favor the shared stage.
-                    src_loads = ''.join(
-                        f'    double src{i}_value = std::bit_cast<double>(amdgpu::RegisterAccess(wf).read_lane64({src_ops[i]}, lane));\n'
-                        for i in range(3)
-                    )
-                    src_mods = ''.join(
-                        line + '\n'
-                        for i in range(3)
-                        for line in vop3_src_mod(f'src{i}_value', i, has_abs=True)
-                    )
-                    return (
-                        '  uint64_t exec = wf.exec();\n'
-                        '  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {\n'
-                        '    if (!(exec & (1ULL << lane)))\n'
-                        '      continue;\n'
-                        f'{src_loads}'
-                        f'{src_mods}'
-                        '    uint64_t result = amdgpu::fp_mode::fma_f64(\n'
-                        '        std::bit_cast<uint64_t>(src0_value), std::bit_cast<uint64_t>(src1_value),\n'
-                        '        std::bit_cast<uint64_t>(src2_value), wf.fp_round_mode_f16_f64(),\n'
-                        '        wf.fp_denorm_mode_f16_f64());\n'
-                        '    uint32_t omod = amdgpu::fp_mode::effective_omod(\n'
-                        '        wf.cu().arch(), wf.fp_denorm_mode_f16_f64(), wf.ieee_mode(), inst_.omod);\n'
-                        '    result = amdgpu::fp_mode::finish_f64(\n'
-                        '        result, wf.fp_round_mode_f16_f64(), omod, inst_.clamp,\n'
-                        '        amdgpu::floating_clamp_nan_to_zero(wf));\n'
-                        f'    amdgpu::RegisterAccess(wf).write_lane64({dst_ops[0]}, lane, result);\n'
-                        '  }\n'
-                    )
-                if cls == 'vector_binop' and op == 'fmac' and dtype == 'f64':
-                    # VOP3 retains the same finish_f64 output policy as FMA above.
-                    src_mods = ''
-                    finish = ''
-                    if is_vop3:
-                        src_mods = ''.join(
-                            line + '\n'
-                            for i in range(2)
-                            for line in vop3_src_mod(f'src{i}_value', i, has_abs=True)
-                        )
-                        finish = (
-                            '    uint32_t omod = amdgpu::fp_mode::effective_omod(\n'
-                            '        wf.cu().arch(), wf.fp_denorm_mode_f16_f64(), wf.ieee_mode(), inst_.omod);\n'
-                            '    result = amdgpu::fp_mode::finish_f64(\n'
-                            '        result, wf.fp_round_mode_f16_f64(), omod, inst_.clamp,\n'
-                            '        amdgpu::floating_clamp_nan_to_zero(wf));\n'
-                        )
-                    return (
-                        '  uint64_t exec = wf.exec();\n'
-                        '  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {\n'
-                        '    if (!(exec & (1ULL << lane)))\n'
-                        '      continue;\n'
-                        f'    double src0_value = std::bit_cast<double>(amdgpu::RegisterAccess(wf).read_lane64({src_ops[0]}, lane));\n'
-                        f'    double src1_value = std::bit_cast<double>(amdgpu::RegisterAccess(wf).read_lane64({src_ops[1]}, lane));\n'
-                        f'{src_mods}'
-                        f'    uint64_t accumulator = amdgpu::RegisterAccess(wf).read_lane64({dst_ops[0]}, lane);\n'
-                        '    uint64_t result = amdgpu::fp_mode::fma_f64(\n'
-                        '        std::bit_cast<uint64_t>(src0_value), std::bit_cast<uint64_t>(src1_value),\n'
-                        '        accumulator, wf.fp_round_mode_f16_f64(), wf.fp_denorm_mode_f16_f64());\n'
-                        f'{finish}'
-                        f'    amdgpu::RegisterAccess(wf).write_lane64({dst_ops[0]}, lane, result);\n'
-                        '  }\n'
-                    )
-                if cls == 'vector_add_co':
-                    if is_vop3 and len(src_ops) >= 3:
-                        lctx.vcc_read = (
-                            f'amdgpu::read_wave_mask_scalar({src_ops[2]}, wf)'
-                        )
-                    lctx.vcc_dst = dst_ops[1] if len(dst_ops) > 1 else '__vcc__'
-                body = lower_sema_block(sema_block, lctx)
-                if (
-                    cls == 'scalar_unary'
-                    and op is not None
-                    and op.startswith('cvt_')
-                    and scc == 'none'
-                ):
-                    body = '  // SOP1 scalar conversions preserve SCC.\n' + body
-                return body
+        scalar_state = gen_scalar_state(ctx)
+        if scalar_state is not None:
+            return scalar_state
 
         if ctx.supports_dpp8 and self._semantic_stages_src0(sem):
             # MOVREL builds rel_src from the semantic src[0], which can differ
@@ -8792,8 +7819,6 @@ class CodeGenerator:
             L.append('  }')
             return '\n'.join(L)
 
-        # scalar_mov, scalar_cmov, scalar_cselect now handled by SemaAST.
-
         if cls == 'scalar_movk':
             L.append(
                 f'  amdgpu::RegisterAccess(wf).write_scalar({dst_ops[0]}, static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>({src_ops[0]}.encoding_value_))));'
@@ -8803,18 +7828,6 @@ class CodeGenerator:
         if cls == 'scalar_cmovk':
             L.append(
                 f'  if (wf.read_scc()) amdgpu::RegisterAccess(wf).write_scalar({dst_ops[0]}, static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>({src_ops[0]}.encoding_value_))));'
-            )
-            return '\n'.join(L)
-
-        if cls == 'scalar_mulk':
-            L.append(
-                f'  uint32_t s0 = amdgpu::RegisterAccess(wf).read_scalar({dst_ops[0]});'
-            )
-            L.append(
-                f'  uint32_t imm = static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>({src_ops[0]}.encoding_value_)));'
-            )
-            L.append(
-                f'  amdgpu::RegisterAccess(wf).write_scalar({dst_ops[0]}, s0 * imm);'
             )
             return '\n'.join(L)
 
@@ -8879,21 +7892,6 @@ class CodeGenerator:
             L.append('  wf.pc = target - size_;')
             L.append(
                 f'  amdgpu::RegisterAccess(wf).write_scalar64({dst_ops[0]}, next_pc);'
-            )
-            return '\n'.join(L)
-
-        if cls == 'scalar_bitreplicate':
-            L.append(
-                f'  uint32_t val = amdgpu::RegisterAccess(wf).read_scalar({src_ops[0]});'
-            )
-            L.append('  uint64_t result = 0;')
-            L.append('  for (uint32_t i = 0; i < 32; ++i) {')
-            L.append('    uint64_t bit = (static_cast<uint64_t>(val) >> i) & 1ULL;')
-            L.append('    result |= bit << (2 * i);')
-            L.append('    result |= bit << (2 * i + 1);')
-            L.append('  }')
-            L.append(
-                f'  amdgpu::RegisterAccess(wf).write_scalar64({dst_ops[0]}, result);'
             )
             return '\n'.join(L)
 
@@ -9123,183 +8121,6 @@ class CodeGenerator:
             )
             return '\n'.join(L)
 
-        if cls == 'vector_readfirstlane':
-            L.append('  uint64_t exec = wf.exec();')
-            L.append(
-                '  uint32_t lane = exec ? static_cast<uint32_t>(std::countr_zero(exec)) : 0;'
-            )
-            L.append(
-                f'  uint32_t val = amdgpu::RegisterAccess(wf).read_scalar_selected_lane({src_ops[0]}, lane);'
-            )
-            L.append(f'  amdgpu::RegisterAccess(wf).write_scalar({dst_ops[0]}, val);')
-            return '\n'.join(L)
-
-        if cls == 'vector_readlane':
-            L.append(
-                f'  uint32_t lane = amdgpu::RegisterAccess(wf).read_scalar({src_ops[1]});'
-            )
-            L.append(
-                f'  amdgpu::RegisterAccess(wf).write_scalar({dst_ops[0]}, amdgpu::RegisterAccess(wf).read_scalar_selected_lane({src_ops[0]}, lane));'
-            )
-            return '\n'.join(L)
-
-        if cls == 'vector_writelane':
-            L.append(
-                f'  uint32_t val = amdgpu::RegisterAccess(wf).read_scalar({src_ops[0]});'
-            )
-            L.append(
-                f'  uint32_t lane = amdgpu::RegisterAccess(wf).read_scalar({src_ops[1]});'
-            )
-            L.append(
-                f'  amdgpu::RegisterAccess(wf).write_scalar_selected_lane({dst_ops[0]}, lane, val);'
-            )
-            return '\n'.join(L)
-
-        # vector_swap now handled by SemaAST.
-
-        if cls == 'vector_fmamk':
-            # D = S0 * K + S2, K is inline constant (second src operand)
-            if len(src_ops) < 3:
-                raise ValueError(
-                    f'{inst.name}: expected fieldless simm32 operand for {cls}'
-                )
-            k_expr = f'{src_ops[1]}.encoding_value_'
-            s2_expr = src_ops[2]
-            L.append('  uint64_t exec = wf.exec();')
-            L.append('  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {')
-            L.append('    if (!(exec & (1ULL << lane))) continue;')
-            if dtype == 'f16':
-                L.append(
-                    f'    float s0 = util::f16_to_f32(static_cast<uint16_t>(amdgpu::RegisterAccess(wf).read_lane({src_ops[0]}, lane)));'
-                )
-                L.append(
-                    f'    float k = util::f16_to_f32(static_cast<uint16_t>({k_expr}));'
-                )
-                L.append(
-                    f'    float s2 = util::f16_to_f32(static_cast<uint16_t>(amdgpu::RegisterAccess(wf).read_lane({s2_expr}, lane)));'
-                )
-                L.append(
-                    f'    amdgpu::RegisterAccess(wf).write_lane({dst_ops[0]}, lane, util::f32_to_f16_mode(std::fma(s0, k, s2), wf.fp16_ovfl()));'
-                )
-            elif dtype == 'f64':
-                L.append(
-                    f'    uint64_t s0 = amdgpu::RegisterAccess(wf).read_lane64({src_ops[0]}, lane);'
-                )
-                L.append(
-                    f'    uint64_t k = amdgpu::RegisterAccess(wf).read_lane64({src_ops[1]}, lane);'
-                )
-                L.append(
-                    f'    uint64_t s2 = amdgpu::RegisterAccess(wf).read_lane64({s2_expr}, lane);'
-                )
-                L.append(
-                    f'    amdgpu::RegisterAccess(wf).write_lane64({dst_ops[0]}, lane, amdgpu::fp_mode::fma_f64(s0, k, s2, wf.fp_round_mode_f16_f64(), wf.fp_denorm_mode_f16_f64()));'
-                )
-            else:
-                L.append(
-                    f'    float s0 = std::bit_cast<float>(amdgpu::RegisterAccess(wf).read_lane({src_ops[0]}, lane));'
-                )
-                L.append(f'    float k = std::bit_cast<float>({k_expr});')
-                L.append(
-                    f'    float s2 = std::bit_cast<float>(amdgpu::RegisterAccess(wf).read_lane({s2_expr}, lane));'
-                )
-                L.append(
-                    f'    amdgpu::RegisterAccess(wf).write_lane({dst_ops[0]}, lane, std::bit_cast<uint32_t>(amdgpu::fp_mode::arithmetic<amdgpu::fp_mode::Arithmetic::FMA>(s0, k, s2, wf.fp_round_mode_f32(), wf.fp_denorm_mode_f32(), wf.cu().arch(), wf.ieee_mode())));'
-                )
-            L.append('  }')
-            return '\n'.join(L)
-
-        if cls == 'vector_fmaak':
-            # D = S0 * S1 + K, K is inline constant (third src operand)
-            if len(src_ops) < 3:
-                raise ValueError(
-                    f'{inst.name}: expected fieldless simm32 operand for {cls}'
-                )
-            k_expr = f'{src_ops[2]}.encoding_value_'
-            L.append('  uint64_t exec = wf.exec();')
-            L.append('  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {')
-            L.append('    if (!(exec & (1ULL << lane))) continue;')
-            if dtype == 'f16':
-                L.append(
-                    f'    float s0 = util::f16_to_f32(static_cast<uint16_t>(amdgpu::RegisterAccess(wf).read_lane({src_ops[0]}, lane)));'
-                )
-                L.append(
-                    f'    float s1 = util::f16_to_f32(static_cast<uint16_t>(amdgpu::RegisterAccess(wf).read_lane({src_ops[1]}, lane)));'
-                )
-                L.append(
-                    f'    float k = util::f16_to_f32(static_cast<uint16_t>({k_expr}));'
-                )
-                L.append(
-                    f'    amdgpu::RegisterAccess(wf).write_lane({dst_ops[0]}, lane, util::f32_to_f16_mode(std::fma(s0, s1, k), wf.fp16_ovfl()));'
-                )
-            elif dtype == 'f64':
-                L.append(
-                    f'    uint64_t s0 = amdgpu::RegisterAccess(wf).read_lane64({src_ops[0]}, lane);'
-                )
-                L.append(
-                    f'    uint64_t s1 = amdgpu::RegisterAccess(wf).read_lane64({src_ops[1]}, lane);'
-                )
-                L.append(
-                    f'    uint64_t k = amdgpu::RegisterAccess(wf).read_lane64({src_ops[2]}, lane);'
-                )
-                L.append(
-                    f'    amdgpu::RegisterAccess(wf).write_lane64({dst_ops[0]}, lane, amdgpu::fp_mode::fma_f64(s0, s1, k, wf.fp_round_mode_f16_f64(), wf.fp_denorm_mode_f16_f64()));'
-                )
-            else:
-                L.append(
-                    f'    float s0 = std::bit_cast<float>(amdgpu::RegisterAccess(wf).read_lane({src_ops[0]}, lane));'
-                )
-                L.append(
-                    f'    float s1 = std::bit_cast<float>(amdgpu::RegisterAccess(wf).read_lane({src_ops[1]}, lane));'
-                )
-                L.append(f'    float k = std::bit_cast<float>({k_expr});')
-                L.append(
-                    f'    amdgpu::RegisterAccess(wf).write_lane({dst_ops[0]}, lane, std::bit_cast<uint32_t>(amdgpu::fp_mode::arithmetic<amdgpu::fp_mode::Arithmetic::FMA>(s0, s1, k, wf.fp_round_mode_f32(), wf.fp_denorm_mode_f32(), wf.cu().arch(), wf.ieee_mode())));'
-                )
-            L.append('  }')
-            return '\n'.join(L)
-
-        if cls in (
-            'vector_cvt_pk_u8_f32',
-            'vector_cvt_pknorm',
-            'vector_cvt_pkrtz_f16_f32',
-            'vector_cvt_pk',
-            'vector_cvt_pk_f16_f32',
-            'vector_cvt_pk_bf16_f32',
-            'vector_cvt_sr_pk_f16_f32',
-            'vector_cvt_sr_pk_bf16_f32',
-            'vector_cvt_sr_f16_f32',
-            'vector_cvt_sr_bf16_f32',
-            'vector_cvt_sr_fp8_f16',
-            'vector_cvt_sr_bf8_f16',
-            'vector_pack_b32_f16',
-        ):
-            opsel = '0u'
-            if is_vop3:
-                inst_fields = getattr(self, '_current_inst_fields', set())
-                opsel = 'inst_.opsel' if 'opsel' in inst_fields else 'inst_.op_sel'
-            fp8_format_select = (
-                'inst_.clamp'
-                if (
-                    (cls == 'vector_cvt_pk' and op in ('fp8_f32', 'fp8_f16'))
-                    or cls == 'vector_cvt_sr_fp8_f16'
-                )
-                and is_vop3
-                and self.isa_spec.arch_name.lower() == 'cdna5'
-                else None
-            )
-            return gen_vector_cvt_pk(
-                dst_ops,
-                src_ops,
-                cls,
-                op,
-                opsel=opsel,
-                dtype=dtype,
-                is_vop3=is_vop3,
-                has_abs=has_abs,
-                fp8_format_select=fp8_format_select,
-                arch_name=self.isa_spec.arch_name,
-            )
-
         # ----- VOP3P: packed / mix / MFMA (DOT routes through DISPATCH) -----
         if cls == 'smem_load':
             return self._gen_smem_load(dst_ops, src_ops, sem)
@@ -9449,6 +8270,21 @@ class CodeGenerator:
                     '  if (auto *l2 = wf.cu().l2())\n'
                     '    l2->invalidate_buffer_scope(inst_.sc0);'
                 )
+            # GL0 is the CU vector L1 and GL1 the shader-array L1; neither
+            # instruction reaches L2 (BUFFER_GL2_INV / BUFFER_WBL2 do).
+            if inst.name in ('BUFFER_GL0_INV', 'BUFFER_GL1_INV', 'S_GL1_INV'):
+                return '  wf.cu().l1_vector().invalidate_all();'
+            if inst.name == 'GLOBAL_INV':
+                # RDNA4 Table 16 and CDNA5 Table 13 leave both caches alone
+                # at scope 0. At DEV, separate modeled L2s can retain stale
+                # peer data, so flush the reader's L2 if it has a peer.
+                return (
+                    '  if (inst_.scope == 0) return;\n'
+                    '  wf.cu().l1_vector().invalidate_all();\n'
+                    '  if (inst_.scope < 2) return;\n'
+                    '  if (auto *l2 = wf.cu().l2())\n'
+                    '    l2->invalidate_for_scope(inst_.scope == 3);'
+                )
             return (
                 '  wf.cu().l1_vector().invalidate_all();\n'
                 '  if (auto *l2 = wf.cu().l2())\n'
@@ -9562,48 +8398,6 @@ class CodeGenerator:
             return self._gen_ds_gds_guard(require_gds=True) + self._gen_ds_gws(
                 dst_ops, src_ops, sem
             )
-
-        if cls in ('ds_permute', 'ds_swizzle'):
-            is_swizzle = cls == 'ds_swizzle'
-            is_bpermute = 'BPERMUTE' in sem.name.upper()
-            fetch_inactive = 'BPERMUTE_FI' in sem.name.upper()
-            L.append('  uint64_t exec = wf.exec();')
-            L.append('  uint32_t offset = inst_.offset0 | (inst_.offset1 << 8);')
-            L.append('  ::rocjitsu::amdgpu::RegisterAccess regs(wf);')
-            if not is_swizzle:
-                L.append(
-                    '  const unsigned group_width = amdgpu::ds_permute_group_width(wf.cu().arch(), wf.wf_size());'
-                )
-            # Collect only consumed sources before any write, preserving aliasing.
-            L.append('  uint32_t tmp[64] = {};')
-            L.append('  for (unsigned lane = 0; lane < wf.wf_size(); ++lane) {')
-            L.append('    if (!(exec & (uint64_t{1} << lane))) continue;')
-            if is_swizzle:
-                L.append(
-                    '    const unsigned source = amdgpu::ds_swizzle_lane(lane, offset);'
-                )
-                L.append('    if (exec & (uint64_t{1} << source))')
-                L.append('      tmp[lane] = regs.read_lane(addr, source);')
-            elif is_bpermute:
-                L.append(
-                    '    const unsigned source = amdgpu::ds_permute_lane(lane, regs.read_lane(addr, lane), offset, group_width);'
-                )
-                if not fetch_inactive:
-                    L.append('    if (exec & (uint64_t{1} << source))')
-                L.append('      tmp[lane] = regs.read_lane(data0, source);')
-            else:
-                L.append(
-                    '    const unsigned destination = amdgpu::ds_permute_lane(lane, regs.read_lane(addr, lane), offset, group_width);'
-                )
-                L.append('    tmp[destination] = regs.read_lane(data0, lane);')
-            L.append('  }')
-            L.append('  for (unsigned lane = 0; lane < wf.wf_size(); ++lane)')
-            L.append('    if (exec & (uint64_t{1} << lane))')
-            L.append('      regs.write_lane(vdst, lane, tmp[lane]);')
-            guard = (
-                self._gen_ds_gds_guard() if self.isa_spec.arch_name == 'rdna3_5' else ''
-            )
-            return guard + '\n'.join(L)
 
         if self._uses_lds_parameter_load(inst.name):
             return '  amdgpu::execute_lds_parameter_load(*this, wf, inst_.vdst, inst_.attr, inst_.attr_chan);'
@@ -12368,57 +11162,6 @@ class CodeGenerator:
             (op.is_input or op.is_output) and op.size == 16 for op in inst.operands
         )
 
-    def _true16_vop3_local_simd_probe(
-        self,
-        inst: Instruction | None,
-        sem: InstructionSemantics | None = None,
-        enc_name: str | None = None,
-        result_writer: str | None = None,
-    ) -> str | None:
-        if inst is not None and self._uses_cdna2_mad(inst.name):
-            # The MI200 helper selects its separately rounded SIMD operation.
-            return None
-        if sem is not None and inst is not None:
-            uses_true16_probe = self._true16_vop3_info(
-                inst, sem, enc_name or inst.enc_name
-            ).enabled
-        else:
-            uses_true16_probe = self._uses_true16_vop3_execute(inst, enc_name)
-        if not uses_true16_probe:
-            return None
-
-        from amdisa.codegen.execute.simd_codegen import (
-            simd_probe_line,
-        )
-
-        enc_key = (enc_name or inst.enc_name).lower().replace('enc_', '')
-        return simd_probe_line(
-            f'{inst.mnemonic}_{enc_key}',
-            true16_vop3=True,
-            result_writer=result_writer,
-        )
-
-    def _renamed_vop3p_local_simd_probe(
-        self,
-        inst: Instruction | None,
-        enc_name: str | None = None,
-    ) -> str | None:
-        if inst is None:
-            return None
-        enc_key = (enc_name or inst.enc_name).lower().replace('enc_', '')
-        if enc_key != 'vop3p':
-            return None
-
-        from amdisa.codegen.execute.simd_codegen import (
-            vop3p_local_simd_probe_line,
-        )
-
-        return vop3p_local_simd_probe_line(
-            f'{inst.mnemonic}_{enc_key}',
-            self.isa_spec.profile.vop3p_opsel_fields,
-            self._op_sel_hi_2_expr(enc_name or inst.enc_name),
-        )
-
     def _e32_true16_dst_reg_expr(
         self, inst: Instruction | None, enc_name: str | None = None
     ) -> str:
@@ -12490,24 +11233,6 @@ class CodeGenerator:
                 if arch in info.isa_names and len(info.isa_names) >= 2:
                     return True
         return False
-
-    def _can_force_shared_simd_probe(
-        self, inst: Instruction | None, enc_name: str | None = None
-    ) -> bool:
-        if not self.config.use_shared_execute_helpers:
-            return False
-        if inst is None or self._requires_arch_local_execute(inst, enc_name):
-            return False
-        if self._shared_execute_key_denied(inst.mnemonic, inst, enc_name):
-            return False
-
-        from amdisa.codegen.execute.simd_codegen import simd_probe_arch_portable
-
-        enc_key = (enc_name or inst.enc_name).lower().replace('enc_', '')
-        return simd_probe_arch_portable(
-            f'{inst.mnemonic}_{enc_key}',
-            self.isa_spec.profile.vop3p_opsel_fields,
-        )
 
     @staticmethod
     def _fold_acc_bank_selector(ctx: _OperandCtx, expr: str) -> str:
@@ -12895,7 +11620,7 @@ class CodeGenerator:
                 child_encs.setdefault(parent_name, []).append(enc)
 
         for enc in self.isa_spec.inst_encodings:
-            inst_classes = []
+            opcodes = []
             has_register_modifiers_helper = False
             class_func_impls = _ImplOutputs()
             source_impl_units = _ImplOutputs()
@@ -13038,10 +11763,17 @@ class CodeGenerator:
                         }
                     else:
                         inst_field_names = enc_field_names
-                    class_members = []
                     public_members = [cgen.Line('public:')]
                     private_members = []
-                    opnd_ctor_init = []
+                    opnd_ctor_args: dict[str, str] = {}
+
+                    def add_operand(name: str, args: str) -> None:
+                        if name in opnd_ctor_args:
+                            raise ValueError(
+                                f'{inst.name} ({inst.enc_name}) has duplicate operand {name!r}'
+                            )
+                        opnd_ctor_args[name] = args
+
                     opnd_body = []
                     conditional_src_body = []
                     conditional_dst_body = []
@@ -13325,13 +12057,13 @@ class CodeGenerator:
                             # GPUMEM pseudo-operand remains its sole fieldless
                             # memory source.
                             conditional_src_body.append(
-                                'if (inst_.seg != 2) '
-                                'src_operands_[num_src_++] = &flat_scratch;'
+                                'if (inst_.seg != 2) { '
+                                'src_operands_[num_src_++] = &flat_scratch; }'
                             )
                         elif opnd.is_input and _is_optional_vflat_saddr:
                             conditional_src_body.append(
-                                f'if (inst_.saddr != {self._saddr_null_expr(enc.enc_name)}) '
-                                'src_operands_[num_src_++] = &saddr;'
+                                f'if (inst_.saddr != {self._saddr_null_expr(enc.enc_name)}) {{ '
+                                'src_operands_[num_src_++] = &saddr; }'
                             )
                         elif self._output_operand_is_also_source(inst, opnd):
                             # Read/write outputs (FMAC/dot/swap accumulators,
@@ -13485,12 +12217,11 @@ class CodeGenerator:
                                 vgpr_msb_role_body.append(
                                     f'{opnd.name}.set_vgpr_msb_role(amdgpu::VgprMsbRole::{_role});'
                                 )
-                        private_members.append(cgen.Statement(f'Operand {opnd.name}'))
                         # SADDR member added after the operand loop below
                         if is_smem and opnd.name == 'soffset':
-                            opnd_ctor_init.append(
-                                f'{opnd.name}(make_smem_offset('
-                                f'reinterpret_cast<const OpEncoding*>(inst)))'
+                            add_operand(
+                                opnd.name,
+                                'make_smem_offset(reinterpret_cast<const OpEncoding*>(inst))',
                             )
                         elif opnd.name in inst_field_names:
                             opr_type = self._constructor_operand_type(inst_sem, opnd)
@@ -13550,18 +12281,17 @@ class CodeGenerator:
                                 if packed_16bit_source or packed_16bit_dst
                                 else self._unpacked_operand_type(opr_type)
                             )
-                            opnd_ctor_init.append(
-                                f'{opnd.name}({opnd_size_expr}, '
+                            add_operand(
+                                opnd.name,
+                                f'{opnd_size_expr}, '
                                 f'{constructor_type}, '
-                                f'{operand_value}{packed_16bit_args})'
+                                f'{operand_value}{packed_16bit_args}',
                             )
                             if _needs_tied_destination_result_view:
-                                private_members.append(
-                                    cgen.Statement(f'Operand {opnd.name}_result')
-                                )
-                                opnd_ctor_init.append(
-                                    f'{opnd.name}_result({tied_destination_def_width}, '
-                                    f'{self._unpacked_operand_type(opr_type)}, {operand_value})'
+                                add_operand(
+                                    f'{opnd.name}_result',
+                                    f'{tied_destination_def_width}, '
+                                    f'{self._unpacked_operand_type(opr_type)}, {operand_value}',
                                 )
                                 if _uses_vgpr_msb_roles or _uses_gpr_idx_roles:
                                     vgpr_msb_role_body.append(
@@ -13569,9 +12299,6 @@ class CodeGenerator:
                                         'amdgpu::VgprMsbRole::Dst);'
                                     )
                             if _needs_atomic_return_view:
-                                private_members.append(
-                                    cgen.Statement(f'Operand {atomic_return_operand}')
-                                )
                                 if inst_sem.semantic_class == 'image_atomic':
                                     return_size = f'({opnd_size_expr})'
                                     if 'CMPSWAP' in inst.name:
@@ -13591,9 +12318,10 @@ class CodeGenerator:
                                         and inst_sem.semantic_class == 'buffer_atomic'
                                     ):
                                         return_size += ' + 32u * inst_.tfe'
-                                opnd_ctor_init.append(
-                                    f'{atomic_return_operand}({return_size}, '
-                                    f'{self._unpacked_operand_type(opr_type)}, {operand_value})'
+                                add_operand(
+                                    atomic_return_operand,
+                                    f'{return_size}, '
+                                    f'{self._unpacked_operand_type(opr_type)}, {operand_value}',
                                 )
                                 if _uses_vgpr_msb_roles or _uses_gpr_idx_roles:
                                     vgpr_msb_role_body.append(
@@ -13609,14 +12337,16 @@ class CodeGenerator:
                             canonical = self._fieldless_canonical_value(
                                 opnd.operand_type
                             )
-                            opnd_ctor_init.append(
-                                f'{opnd.name}({opnd_size_expr}, '
-                                f'{self._unpacked_operand_type(opnd.operand_type)}, {canonical})'
+                            add_operand(
+                                opnd.name,
+                                f'{opnd_size_expr}, '
+                                f'{self._unpacked_operand_type(opnd.operand_type)}, {canonical}',
                             )
                         else:
-                            opnd_ctor_init.append(
-                                f'{opnd.name}({opnd.size}, '
-                                f'{self._unpacked_operand_type(opnd.operand_type)}, 0)'
+                            add_operand(
+                                opnd.name,
+                                f'{opnd.size}, '
+                                f'{self._unpacked_operand_type(opnd.operand_type)}, 0',
                             )
                     for opnd_name in readwrite_output_sources:
                         opnd_body.append(f'src_operands_[{src_idx}] = &{opnd_name};')
@@ -13630,8 +12360,7 @@ class CodeGenerator:
                     ).use_flat_mnemonic
                     if _has_flat_saddr and any(o.name == 'addr' for o in inst.operands):
                         saddr_present = self._flat_saddr_present_expr(enc.enc_name)
-                        private_members.append(cgen.Statement('Operand saddr'))
-                        opnd_ctor_init.append('saddr(0, OperandType::OPR_SREG, 0)')
+                        add_operand('saddr', '0, OperandType::OPR_SREG, 0')
 
                     interp_lds_read = bool(self._gfx10_interp_operation(inst.name))
                     if (
@@ -13645,10 +12374,10 @@ class CodeGenerator:
                             and not any(o.name == 'm0' for o in inst.operands)
                         )
                     ):
-                        private_members.append(cgen.Statement('Operand lds_m0'))
                         canonical_m0 = self._fieldless_canonical_value('OPR_SDST_M0')
-                        opnd_ctor_init.append(
-                            f'lds_m0(32, OperandType::OPR_SDST_M0, {canonical_m0})'
+                        add_operand(
+                            'lds_m0',
+                            f'32, OperandType::OPR_SDST_M0, {canonical_m0}',
                         )
                         conditional_src_body.append(
                             'lds_m0.apply_fieldless_caps(false, false, false);'
@@ -13662,9 +12391,9 @@ class CodeGenerator:
                     if enc.enc_name.upper() == 'ENC_VFLAT' and not any(
                         o.name == 'saddr' for o in inst.operands
                     ):
-                        private_members.append(cgen.Statement('Operand saddr'))
-                        opnd_ctor_init.append(
-                            'saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr)'
+                        add_operand(
+                            'saddr',
+                            '64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr',
                         )
                         conditional_src_body.append(
                             'if (inst_.saddr != 124 && inst_.saddr != 127) src_operands_[num_src_++] = &saddr;'
@@ -13679,8 +12408,48 @@ class CodeGenerator:
                         public_members.append(
                             cgen.Statement('void execute_impl(amdgpu::Wavefront &wf)')
                         )
+                    mfma_blocks = 0
                     if inst_sem:
                         access_conditions = []
+                        if inst.name.startswith(('V_MFMA_F32_', 'V_MFMA_I32_')) and (
+                            'F8F6F4' not in inst.name.replace('_', '')
+                        ):
+                            shape = inst.name.split('_')[3]
+                            rows, cols = map(int, shape.split('X')[:2])
+                            mfma_blocks = (
+                                64 * (inst.operands[0].size // 32) // (rows * cols)
+                            )
+                            arch = self.isa_spec.arch_name
+                            gfx950_f32 = arch == 'cdna4' and inst.name.endswith('_F32')
+                            single_batch_gfx950_i8 = (
+                                arch == 'cdna4'
+                                and inst.name.startswith('V_MFMA_I32_')
+                                and mfma_blocks == 1
+                            )
+                            if single_batch_gfx950_i8:
+                                public_members.append(
+                                    cgen.Line(
+                                        'static constexpr amdgpu::MfmaBroadcast mfma_broadcast() { return {}; }'
+                                    )
+                                )
+                            else:
+                                adjacent_blocks = (
+                                    arch == 'cdna2'
+                                    or gfx950_f32
+                                    or (arch in ('cdna3', 'cdna4') and mfma_blocks > 1)
+                                )
+                                public_members.append(
+                                    cgen.Line(
+                                        'amdgpu::MfmaBroadcast mfma_broadcast() const {'
+                                        'return {static_cast<uint8_t>(inst_.cbsz), '
+                                        'static_cast<uint8_t>(inst_.abid), static_cast<uint8_t>(inst_.blgp), '
+                                        f'{rows if adjacent_blocks else 0}, {str(gfx950_f32).lower()}'
+                                        '};}'
+                                    )
+                                )
+                                access_conditions.append(
+                                    'modifiers.mfma = mfma_broadcast();'
+                                )
                         if dpp_routes_src1:
                             source = self._encoded_source_operands(inst)[1].name
                             access_conditions.append(
@@ -13698,19 +12467,46 @@ class CodeGenerator:
                             FLOAT_COMPARISONS,
                         )
 
+                        gfx10_half_sdwa_class = (
+                            self.isa_spec.arch_name in ('rdna1', 'rdna2')
+                            and enc.enc_name == 'ENC_VOPC'
+                            and inst.name in ('V_CMP_CLASS_F16', 'V_CMPX_CLASS_F16')
+                        )
+                        if gfx10_half_sdwa_class:
+                            access_conditions.append(
+                                'if (modifiers.sdwa) {'
+                                'modifiers.src0_selection = amdgpu::sdwa::half_compare_read_selection('
+                                'sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_); '
+                                'modifiers.src1_selection = amdgpu::sdwa::half_compare_read_selection('
+                                'sdwa_src1_sel_, false, false); }'
+                            )
                         pred = FLOAT_COMPARISONS.get(inst.name)
-                        signaling_cmp = self.isa_spec.arch_name == 'rdna3_5'
-                        if signaling_cmp and pred and pred[1]:
+                        if (
+                            self.isa_spec.arch_name
+                            in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5')
+                            and pred
+                            and pred[1]
+                        ):
                             access_conditions.append(
                                 'modifiers.constant_float_compare = true;'
                             )
-                        extended_gfx10_cmp = (
-                            self.isa_spec.arch_name == 'rdna2'
-                            and enc.enc_name == 'ENC_VOP3'
-                        )
+                        if (
+                            self.isa_spec.arch_name in ('rdna1', 'rdna2')
+                            and enc.enc_name == 'ENC_VOPC'
+                            and pred
+                            and pred[0] == 16
+                        ):
+                            access_conditions.append(
+                                'if (modifiers.sdwa) {'
+                                'modifiers.src0_selection = amdgpu::sdwa::half_compare_read_selection('
+                                'sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_); '
+                                'modifiers.src1_selection = amdgpu::sdwa::half_compare_read_selection('
+                                'sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_); }'
+                            )
                         if (
                             pred
-                            and (signaling_cmp or extended_gfx10_cmp)
+                            and self.isa_spec.arch_name
+                            in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5')
                             and enc.enc_name in ('ENC_VOP3', 'ENC_VOPC')
                             and self._supports_dpp_for_instruction(
                                 inst, inst_dpp_enc_name
@@ -13727,6 +12523,24 @@ class CodeGenerator:
                                 access_conditions.append(
                                     'if (modifiers.dpp) modifiers.dpp_masked_compare_rhs = &src1;'
                                 )
+
+                        if (
+                            self.isa_spec.arch_name in ('rdna3', 'rdna3_5', 'rdna4')
+                            and inst.name
+                            in {
+                                'V_CMP_CLASS_F16',
+                                'V_CMPX_CLASS_F16',
+                                'V_CMP_CLASS_F32',
+                                'V_CMPX_CLASS_F32',
+                            }
+                            and self._supports_dpp_for_instruction(
+                                inst, inst_dpp_enc_name
+                            )
+                        ):
+                            rhs = 'vsrc1' if enc.enc_name == 'ENC_VOPC' else 'src1'
+                            access_conditions.append(
+                                f'if (modifiers.dpp) modifiers.dpp_masked_compare_rhs = &{rhs};'
+                            )
 
                         gfx12_image_payload = (
                             self.isa_spec.arch_name == 'rdna4'
@@ -14196,8 +13010,18 @@ class CodeGenerator:
                                 f'if (inst_.d16) modifiers.set_packed_image_result({components});'
                             )
                         if access_conditions:
-                            if self._supports_dpp_for_instruction(
-                                inst, inst_dpp_enc_name
+                            gfx10_sdwa_compare = (
+                                self.isa_spec.arch_name in ('rdna1', 'rdna2')
+                                and enc.enc_name == 'ENC_VOPC'
+                                and pred
+                                and pred[0] < 64
+                            )
+                            if (
+                                gfx10_sdwa_compare
+                                or gfx10_half_sdwa_class
+                                or self._supports_dpp_for_instruction(
+                                    inst, inst_dpp_enc_name
+                                )
                             ):
                                 access_conditions.insert(
                                     0,
@@ -14499,7 +13323,10 @@ class CodeGenerator:
                         if inst.model_only
                         else f'make_exec_fn<{inst.fmt_name}>()'
                     )
-                    if profile.split_execution_sources and not inst.model_only:
+                    has_execution_id = (
+                        profile.split_execution_sources and not inst.model_only
+                    )
+                    if has_execution_id:
                         exec_fn_expr = self._split_execute_expr(inst.fmt_name)
                     (
                         _tracks_instruction_literal_support,
@@ -14534,12 +13361,6 @@ class CodeGenerator:
                             literal_policy_args = f', LiteralSupport::{literal_support}'
                         if len(active_selector_fields) != len(_base_literal_fields):
                             literal_policy_args += f', {len(active_selector_fields)}'
-                    init_list_parts = [
-                        f'{"ImageAddressInstruction" if address_base else inst.fmt_true_enc_name}({mnemonic_expr}, '
-                        f'reinterpret_cast<const OpEncoding*>(inst), '
-                        f'{exec_fn_expr})'
-                    ] + opnd_ctor_init
-                    init_list = ', '.join(init_list_parts)
                     # Check if this is a memory instruction to set MEMORY_OP flag
                     _mem_sem = inst_sem
                     ctor_body_parts = list(opnd_body)
@@ -15413,7 +14234,7 @@ class CodeGenerator:
                                             f'[[unlikely]] return emit_error.emit() << "{inst.name} does not support '
                                             f'{unsupported_dpp_label}";'
                                         )
-                                elif (
+                                if (
                                     _dpp_struct
                                     and _supports_dpp_encoding
                                     and _dpp_opcode_rule
@@ -15429,9 +14250,23 @@ class CodeGenerator:
                                         profile.dpp_supports_row_xmask
                                     ).lower()
                                     _factory_src0 = f'reinterpret_cast<const {factory_op_encoding}*>(inst)->src0'
+                                    # GFX10 VOPC qualification covers unmodified full-mask quad
+                                    # permutations with FI and BOUND_CTRL set.
+                                    gfx10_quad_check = ''
+                                    if self.isa_spec.arch_name in (
+                                        'rdna1',
+                                        'rdna2',
+                                    ) and (_dpp_enc_name.upper() == 'ENC_VOPC'):
+                                        gfx10_quad_check = (
+                                            ' if (dp->dpp_ctrl > 0xff || !dp->fi || !dp->bound_ctrl ||'
+                                            ' dp->row_mask != 0xf || dp->bank_mask != 0xf ||'
+                                            ' dp->src0_neg || dp->src0_abs || dp->src1_neg || dp->src1_abs)'
+                                            f'   [[unlikely]] return emit_error.emit() << "{inst.mnemonic}: unsupported GFX10 DPP compare control";'
+                                        )
                                     factory_validation_parts.append(
                                         f'if ({_factory_src0} == amdgpu::SRC_DPP) {{'
                                         f' auto *dp = reinterpret_cast<const {_dpp_struct}*>(inst);'
+                                        f'{gfx10_quad_check}'
                                         f' if (!amdgpu::dpp::dpp_ctrl_is_valid(dp->dpp_ctrl, '
                                         f'{_allows_wave_controls}, {_allows_row_bcast}, {_allows_row_xmask}))'
                                         f'   [[unlikely]] return emit_error.emit() << "{inst.mnemonic}: reserved DPP control";'
@@ -15624,7 +14459,9 @@ class CodeGenerator:
                         FLOAT_COMPARISONS,
                         INTEGER_COMPARISONS,
                     )
-                    from amdisa.codegen.execute.rj_arith_float import GFX10_BINARY_F16
+                    from amdisa.codegen.execute.rj_arith_float import (
+                        BINARY_ARITHMETIC_F16,
+                    )
 
                     compare = FLOAT_COMPARISONS.get(
                         inst.name
@@ -15636,16 +14473,22 @@ class CodeGenerator:
                         and half_compare
                         and enc.enc_name in ('ENC_VOP3', 'ENC_VOPC')
                     )
-                    low_half_arithmetic = enc.enc_name in ('ENC_VOP2', 'ENC_VOP3') and (
-                        (
-                            self.isa_spec.arch_name == 'rdna2'
-                            and inst.name in GFX10_BINARY_F16
-                        )
-                        or (
-                            self.isa_spec.arch_name == 'rdna1'
-                            and inst.name == 'V_ADD_F16'
-                        )
+                    low_half_arithmetic = (
+                        gfx10
+                        and enc.enc_name in ('ENC_VOP2', 'ENC_VOP3')
+                        and inst.name in BINARY_ARITHMETIC_F16
                     )
+                    if (
+                        gfx10
+                        and enc.enc_name == 'ENC_VOP2'
+                        and inst.name == 'V_FMAC_F16'
+                    ):
+                        # Compact DPP FMAC touches only the low two bytes of all three VGPRs.
+                        ctor_body_parts.append(
+                            'if (has_encoded_dpp() || has_encoded_dpp8()) { '
+                            'src0.set_register_byte_mask(3); vsrc1.set_register_byte_mask(3); '
+                            'vdst.set_register_byte_mask(3); }'
+                        )
                     if low_half_arithmetic or low_half_compare:
                         for operand in inst.operands:
                             if operand.is_input and operand.name in (
@@ -15689,12 +14532,87 @@ class CodeGenerator:
                         self._wave_mask_stmts(inst.operands, profile.wave_size == 32)
                     )
                     ctor_body_parts.extend(vgpr_msb_role_body)
+                    from amdisa.codegen.execute.rj_arith_float import has_selection_dpp
+
+                    if (
+                        inst.name.endswith('_F16')
+                        and has_selection_dpp(self.isa_spec.arch_name, inst.name)
+                        and self._supports_dpp_for_instruction(
+                            inst, enc.enc_name.upper()
+                        )
+                    ):
+                        # The native bridge observes exactly these physical bytes. E32 true16
+                        # selectors live in the register indices, while E64 has a separate OPSEL.
+                        masks = []
+                        for operand in inst.operands:
+                            index = {
+                                'src0': 0,
+                                'vsrc1': 1,
+                                'src1': 1,
+                                'src2': 2,
+                                'vdst': 3,
+                            }.get(operand.name)
+                            if index is None:
+                                continue
+                            name = operand.name
+                            if enc.enc_name.upper() == 'ENC_VOP3':
+                                mask = f'amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), {index})'
+                            elif profile.uses_packed_16bit_e32_source_selectors:
+                                mask = f'amdgpu::true16_source_byte_mask({name}.encoding_value(), 7)'
+                            else:
+                                mask = '0x3'
+                            masks.append(
+                                f'if ({name}.is_vgpr()) {name}.set_register_byte_mask({mask});'
+                            )
+                        if masks:
+                            ctor_body_parts.append(
+                                'if (has_encoded_dpp() || has_encoded_dpp8()) { '
+                                + ' '.join(masks)
+                                + ' }'
+                            )
+                    if (
+                        inst.name in ('V_CMP_CLASS_F16', 'V_CMPX_CLASS_F16')
+                        and self.isa_spec.arch_name in ('rdna3', 'rdna3_5', 'rdna4')
+                        and self._supports_dpp_for_instruction(
+                            inst, enc.enc_name.upper()
+                        )
+                    ):
+                        extended = enc.enc_name == 'ENC_VOP3'
+                        rhs = 'src1' if extended else 'vsrc1'
+                        for index, name in enumerate(('src0', rhs)):
+                            selector, bit = (
+                                ('amdgpu::vop3_opsel(inst_)', index)
+                                if extended
+                                else (f'{name}.encoding_value()', 7)
+                            )
+                            ctor_body_parts.append(
+                                f'if ((has_encoded_dpp() || has_encoded_dpp8()) && {name}.is_vgpr()) '
+                                f'{name}.set_register_byte_mask(amdgpu::true16_source_byte_mask({selector}, {bit}));'
+                            )
+                    if inst.name in (
+                        'V_DOT2_F16_F16',
+                        'V_DOT2_BF16_BF16',
+                    ) and self._supports_dpp_for_instruction(
+                        inst, enc.enc_name.upper()
+                    ):
+                        # Packed A/B occupy full words. Only the selected half of C is consumed.
+                        ctor_body_parts.append(
+                            'if (has_encoded_dpp() || has_encoded_dpp8()) { '
+                            'if (src2.is_vgpr()) src2.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 2)); '
+                            'vdst.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 3)); }'
+                        )
                     # Ordinary OPSEL selects the half written; GFX9 legacy F16
                     # low-half writes also zero the high half. Other GFX10
                     # 16-bit destinations preserve the bytes outside their mask.
                     vop3_opsel_dst = enc.enc_name.upper() == 'ENC_VOP3' and (
                         inst.name in _PRESERVING_VOP3_OPSEL
                         or inst.name in _LEGACY_F16_VOP3_OPSEL
+                        # The legacy GFX10 selection executor writes OPSEL's half
+                        # directly; rj-arith publication uses this operand mask.
+                        or (
+                            self.isa_spec.arch_name in ('rdna1', 'rdna2')
+                            and inst.name in ('V_MIN3_F16', 'V_MAX3_F16', 'V_MED3_F16')
+                        )
                     )
                     if (
                         (
@@ -15726,7 +14644,13 @@ class CodeGenerator:
                                     mask = f'(amdgpu::vop3_opsel(inst_) & 8u) ? 0xc : {low}'
                                 elif interp_half_result or (
                                     enc.enc_name.upper() == 'ENC_VOP3'
-                                    and self._vop3_uses_half_selectors(inst)
+                                    and (
+                                        self._vop3_uses_half_selectors(inst)
+                                        # Normalized GFX10 writes already used OPSEL
+                                        # through the legacy raw-register helper.
+                                        or inst.name
+                                        in ('V_CVT_NORM_I16_F16', 'V_CVT_NORM_U16_F16')
+                                    )
                                 ):
                                     mask = '(amdgpu::vop3_opsel(inst_) & 8) ? 0xc : 0x3'
                                 statement = (
@@ -15834,18 +14758,12 @@ class CodeGenerator:
                         # the instruction block count and an ABID outside the
                         # selected group. CBSZ zero disables broadcasting, so
                         # ABID is deliberately ignored in that case.
-                        broadcast_shape = re.match(
-                            r'V_MFMA_(?:F32|I32)_(\d+)X(\d+)X', inst.name
-                        )
                         if (
                             self.isa_spec.arch_name in ('cdna3', 'cdna4')
-                            and broadcast_shape
-                            and 'F8F6F4' not in inst.name.replace('_', '')
+                            and mfma_blocks
                         ):
-                            rows, cols = map(int, broadcast_shape.groups())
-                            blocks = 64 * (inst.operands[0].size // 32) // (rows * cols)
                             ctor_body_parts.append(
-                                f'if ((1u << inst_.cbsz) > {blocks}u || '
+                                f'if ((1u << inst_.cbsz) > {mfma_blocks}u || '
                                 '(inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) '
                                 'flags_ |= INVALID_MFMA_BROADCAST;'
                             )
@@ -15885,6 +14803,18 @@ class CodeGenerator:
                         'ds_swizzle',
                         'ds_write_addtid',
                     )
+                    # RDNA4 VGLOBAL lists the full address and data tuples
+                    # for ordinary loads and stores, including D16. Block and
+                    # transpose transfers use different register footprints.
+                    if (
+                        self.isa_spec.arch_name == 'rdna4'
+                        and enc.enc_name == 'ENC_VGLOBAL'
+                        and _mem_sem
+                        and _mem_sem.semantic_class in ('flat_load', 'flat_store')
+                        and not _mem_sem.transpose_kind
+                        and _mem_sem.num_elems <= 4
+                    ):
+                        direct_memory = True
                     if (
                         self.isa_spec.arch_name in ('cdna2', 'rdna1', 'rdna2', 'rdna4')
                         and inst_sem
@@ -16286,22 +15216,11 @@ class CodeGenerator:
                     ctor_body_parts.extend(
                         _instruction_class_flag_stmts(inst.name, _mem_sem)
                     )
-                    ctor_body_parts.extend(
+                    metadata = ''.join(
                         self._instruction_metadata_stmts(
                             inst, _mem_sem, inst_field_names
                         )
                     )
-
-                    ctor_body = ''.join(ctor_body_parts)
-                    class_ctor_impl_str = (
-                        f'{inst.fmt_name}::'
-                        f'{inst.fmt_name}(const MachineInst *inst) '
-                        f': {init_list} '
-                        f'{{{ctor_body}}}'
-                    )
-                    class_ctor_impl = cgen.Line(class_ctor_impl_str)
-                    class_members.extend(public_members)
-                    class_members.extend(private_members)
                     # Generate execute_impl — non-static member method with
                     # the actual execute logic.  Called via make_exec_fn<>.
                     modifier_exec_impl = None
@@ -16361,13 +15280,15 @@ class CodeGenerator:
 
                         _constant_float_predicate = FLOAT_COMPARISONS.get(inst.name)
                         _clamped_constant = (
-                            self.isa_spec.arch_name == 'rdna3_5'
+                            self.isa_spec.arch_name
+                            in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5')
                             and _constant_float_predicate is not None
                             and _constant_float_predicate[1]
                         )
                         _constant_compare = (
                             self.isa_spec.arch_name in ('rdna3', 'rdna4')
                             and _is_compare
+                            and not _clamped_constant
                             and sem.operation in ('f', 't')
                         )
                         _is_cmpx = bool(
@@ -16420,6 +15341,11 @@ class CodeGenerator:
                             _modifier_markers.append('inst_.src0 == amdgpu::SRC_SDWA')
                         _modifier_marker_condition = ' || '.join(_modifier_markers)
                         assert bool(_modifier_marker_condition) == _has_dpp_encoding
+                        # The native handler consumes the encoded DPP fields and original
+                        # operands. Only SDWA still needs the generic source staging below.
+                        native_dpp = body.native_dpp if _rj_arith_arithmetic else ''
+                        if native_dpp:
+                            _supports_dpp_encoding = _supports_dpp8 = False
                         _modern_dpp_sources = False
                         _secondary_mask_dst_name = next(
                             (
@@ -16497,11 +15423,8 @@ class CodeGenerator:
                             ), f'{inst.name}: DPP/SDWA permute source is fieldless'
                             _dpp_src0_byte_mask_arg = ''
                             if (
-                                self.isa_spec.arch_name == 'rdna2'
-                                and inst.name in GFX10_BINARY_F16
-                            ) or (
-                                self.isa_spec.arch_name == 'rdna1'
-                                and inst.name == 'V_ADD_F16'
+                                self.isa_spec.arch_name in ('rdna1', 'rdna2')
+                                and inst.name in BINARY_ARITHMETIC_F16
                             ):
                                 _dpp_src0_byte_mask_arg = ', 0x3'
 
@@ -16524,6 +15447,7 @@ class CodeGenerator:
                             _modern_dpp_sources = bool(
                                 _supports_dpp_encoding
                                 and self.isa_spec.profile.dpp_bound_ctrl_applies_to_inactive_sources
+                                and self.isa_spec.arch_name not in ('rdna1', 'rdna2')
                             )
                             _dst_reg_expr = self._e32_true16_dst_reg_expr(
                                 inst, enc.enc_name
@@ -16541,6 +15465,26 @@ class CodeGenerator:
                                 'vdst' if _is_compare and not _is_vopc else None
                             )
                             _dpp_preamble = ''
+                            if (
+                                self.isa_spec.arch_name == 'cdna4'
+                                and _supports_dpp_encoding
+                                and 'amdgpu::dpp::ROW_SHARE_BASE' in body
+                            ):
+                                _dpp_preamble += (
+                                    '  if (inst_.src0 == amdgpu::SRC_DPP && '
+                                    'dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&\n'
+                                    '      dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX && wf.exec()) {\n'
+                                    '    const uint64_t semantics = '
+                                    'wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;\n'
+                                    '    if (semantics == '
+                                    'RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||\n'
+                                    '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {\n'
+                                    '      wf.report_instruction_execution_error(\n'
+                                    '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);\n'
+                                    '      return;\n'
+                                    '    }\n'
+                                    '  }\n'
+                                )
                             stage_src0 = _src0_name and (
                                 not dpp_routes_src1
                                 or _has_sdwa_encoding
@@ -16560,8 +15504,20 @@ class CodeGenerator:
                                     '  std::optional<StagedOperand> dpp_src1_;\n'
                                 )
                             if _supports_dpp_encoding:
+                                # GFX10 FREXP DPP16 preserves a destination when FI=BC=0
+                                # and its otherwise in-range source is inactive.
+                                gfx10_frexp = self.isa_spec.arch_name in (
+                                    'rdna1',
+                                    'rdna2',
+                                ) and inst.name in {
+                                    'V_FREXP_EXP_I16_F16',
+                                    'V_FREXP_MANT_F16',
+                                    'V_FREXP_EXP_I32_F32',
+                                    'V_FREXP_MANT_F32',
+                                }
                                 inactive_uses_bound_ctrl = str(
-                                    self.isa_spec.profile.dpp_bound_ctrl_applies_to_inactive_sources
+                                    gfx10_frexp
+                                    or self.isa_spec.profile.dpp_bound_ctrl_applies_to_inactive_sources
                                 ).lower()
                                 _dpp_preamble += (
                                     '  amdgpu::dpp::DppPlan dpp_plan_;\n'
@@ -16750,14 +15706,6 @@ class CodeGenerator:
                                         + (
                                             ', wf.vcc_mask()'
                                             if inst.name == 'V_CNDMASK_B32'
-                                            and self.isa_spec.arch_name
-                                            in (
-                                                'rdna3',
-                                                'rdna4',
-                                                'cdna3',
-                                                'cdna4',
-                                                'cdna5',
-                                            )
                                             else ''
                                         )
                                         + ');\n'
@@ -16775,8 +15723,6 @@ class CodeGenerator:
                                     + (
                                         ', ~wf.vcc_mask()'
                                         if inst.name == 'V_CNDMASK_B32'
-                                        and self.isa_spec.arch_name
-                                        in ('rdna3', 'rdna4', 'cdna3', 'cdna4', 'cdna5')
                                         else ''
                                     )
                                     + ');\n'
@@ -16800,7 +15746,7 @@ class CodeGenerator:
                                     )
                             if _clamped_constant and _dpp_source_setup:
                                 _dpp_preamble += (
-                                    '  if (amdgpu::gfx1150_constant_compare_reads_inputs(wf.cu().arithmetic_flags(), wf.dx10_clamp())) {\n'
+                                    '  if (amdgpu::rdna_constant_compare_reads_inputs(wf.cu().arithmetic_flags(), wf.dx10_clamp())) {\n'
                                     + textwrap.indent(_dpp_source_setup, '  ')
                                     + '  }\n'
                                 )
@@ -16945,23 +15891,6 @@ class CodeGenerator:
                                 '    wf.set_vcc_mask(raw_result);\n'
                                 '  };\n'
                             )
-                        if (
-                            self.generated_dir_name == 'cdna3'
-                            and enc.enc_name == 'ENC_VOP3'
-                        ):
-                            cmp = re.fullmatch(
-                                r'V_(CMPX?)_(\w+)_(F16|F32|F64)', inst.name
-                            )
-                            if cmp is not None and cmp[2] != 'CLASS':
-                                rel = 'T' if cmp[2] == 'TRU' else cmp[2].title()
-                                cmpx = str(cmp[1] == 'CMPX').lower()
-                                guard = (
-                                    f'  if (inst_.clamp) {{\n'
-                                    f'    cdna3::signaling_compare<amdgpu::fp_format::{cmp[3]}, '
-                                    f'amdgpu::comparison::{rel}>(wf, src0, src1, inst_.op_sel, '
-                                    f'inst_.abs, inst_.neg, vdst, {cmpx});\n    return;\n  }}\n'
-                                )
-                                _result_commit_setup = guard + _result_commit_setup
                         # SDWA postamble: apply dst_sel merge and float clamp after ALU.
                         _sdwa_postamble = ''
                         _dpp_cleanup = ''
@@ -17048,90 +15977,29 @@ class CodeGenerator:
                                 '  if (wf.instruction_execution_failed()) return;\n'
                                 + _dpp_cleanup
                             )
-                        _result_format = self._sdwa_result_format(sem)
-                        _output_policy = self._sdwa_output_policy(
-                            sem, arithmetic=_has_sdwa_encoding
-                        )
+                        # rj-arith has already applied numerical SDWA output controls.
                         _local_body = body
-                        if _result_format == 'amdgpu::sdwa::ResultFormat::F16':
-                            _local_body = self._apply_sdwa_f16_omod(
-                                _local_body,
-                                '*this',
-                                transcendental=sem.name in F16_TRANSCENDENTAL_OPS,
-                            )
-                        _local_body = re.sub(
-                            r'amdgpu::RegisterAccess\(wf\)\.write_lane\(\s*'
-                            r'([A-Za-z_][A-Za-z0-9_]*),\s*lane,\s*',
-                            rf'amdgpu::sdwa::write_lane<{_result_format}{_output_policy}>'
-                            r'(*this, wf, \1, lane, ',
-                            _local_body,
-                        )
-                        _local_body = re.sub(
-                            r'amdgpu::RegisterAccess\(wf\)\.write_lane64\(\s*'
-                            r'([A-Za-z_][A-Za-z0-9_]*),\s*lane,\s*',
-                            rf'amdgpu::sdwa::write_lane64<{_result_format}>'
-                            r'(*this, wf, \1, lane, ',
-                            _local_body,
-                        )
                         # Failure-only stubs need no DPP/SDWA setup or cleanup.
                         # Conditional rejection retains the modifier wrapper.
                         body_unimplemented = self._is_unimplemented_execute_stub(body)
-                        can_share = (
-                            self._can_share_execute(inst.mnemonic, inst, enc.enc_name)
-                            and 'scalar_fp::' not in body
+                        can_share = self._can_share_execute(
+                            inst.mnemonic, inst, enc.enc_name
                         )
-                        # Ops with an arch-portable SIMD fast-path probe must
-                        # route through the shared execute template even when
-                        # _can_share_execute is False for this ISA: the probe
-                        # lives only in the shared kernel (simd_probe_line is
-                        # emitted in _write_shared_execute_templates), and
-                        # delegating keeps the DPP/SDWA cleanup + postamble
-                        # running around the call (an inlined body with the
-                        # probe's early `return` would skip them). Without this,
-                        # the dst-accumulate v_fmac_f64 / v_fmac_f32 / v_mac_*
-                        # family inlines its scalar loop on CDNA4 and the probe
-                        # is dead code. Only *arch-portable* probes qualify: the
-                        # inline-literal FMA forms (v_fmaak/fmamk/madak/madmk)
-                        # read the literal through an ISA-divergent member, so a
-                        # single shared body can't serve every ISA — those are
-                        # left to the genuine shared plan.
-                        _portable_probe = self._can_force_shared_simd_probe(
-                            inst, enc.enc_name
-                        )
-                        # rj-arith owns SIMD selection for migrated instructions. Never
-                        # run a legacy arithmetic probe ahead of the rj-arith body.
+                        # rj-arith owns arithmetic. Keep the
+                        # architecture-specific register/status wrappers local.
                         from amdisa.codegen.execute.rj_arith_compare import (
                             FLOAT_COMPARISONS,
                             INTEGER_COMPARISONS,
                         )
 
-                        if (
-                            self.isa_spec.arch_name in ('rdna1', 'rdna2')
-                            and _enc_upper == 'ENC_VOP3'
-                            and not _rj_arith_arithmetic
-                            and inst.name.replace('_TRU_', '_T_') in FLOAT_COMPARISONS
-                        ):
-                            _, _, predicate, dtype = inst.name.split('_')
-                            relation = 'T' if predicate == 'TRU' else predicate.title()
-                            # On GFX10, VOPC opcodes using VOP3 cannot select halves with OPSEL.
-                            compare = (
-                                f'  if (inst_.clamp) {{\n'
-                                f'    amdgpu::execute_compare_with_exceptions<amdgpu::fp_format::{dtype}, '
-                                f'amdgpu::comparison::{relation}>(wf, src0, src1, 0, '
-                                'inst_.abs, inst_.neg, wf.exec(), true, true, commit_result);\n'
-                                '    return;\n  }\n'
-                            )
-                            _ordinary_result_commit_setup += compare
-                            _result_commit_setup += compare
+                        # Migrated F16 arithmetic snapshots inputs inside rj-arith.
+                        # Retained F32 status classifiers still need the VM capture.
                         if (
                             self.isa_spec.arch_name in ('cdna1', 'rdna3_5')
                             and inst.name == 'V_ADD_F32'
-                        ) or (
-                            self.isa_spec.arch_name == 'rdna1'
-                            and inst.name == 'V_ADD_F16'
                         ):
                             rhs = 'vsrc1' if _enc_upper == 'ENC_VOP2' else 'src1'
-                            byte_mask = '0x3' if inst.name == 'V_ADD_F16' else '0xf'
+                            byte_mask = '0xf'
                             # DPP row and bank masks constrain the write. GFX11.5 ADD
                             # still acquires its RHS on every active EXEC lane.
                             rhs_lanes = (
@@ -17143,16 +16011,6 @@ class CodeGenerator:
                                 f'  CapturedArithmeticSource lhs_input(wf, src0, {byte_mask});\n'
                                 f'  CapturedArithmeticSource rhs_input(wf, {rhs}, {byte_mask}{rhs_lanes});\n'
                             )
-                            if self.isa_spec.arch_name == 'rdna3_5':
-                                shared_add = (
-                                    'execute_v_add_f32_'
-                                    + _enc_upper.removeprefix('ENC_').lower()
-                                )
-                                capture = (
-                                    f'  if (wf.dx10_clamp()) {{\n'
-                                    f'    amdgpu::{shared_add}(*this, wf);\n'
-                                    '    return;\n  }\n' + capture
-                                )
                             _ordinary_result_commit_setup += capture
                             if (
                                 self.isa_spec.arch_name == 'rdna3_5'
@@ -17164,12 +16022,11 @@ class CodeGenerator:
                                     '    return;\n'
                                 )
                             _result_commit_setup += capture
-                        gfx10_half_predicate = FLOAT_COMPARISONS.get(inst.name)
                         integer_half = INTEGER_COMPARISONS.get(inst.name) == (16, False)
                         arch = self.isa_spec.arch_name
                         gfx10_half = (
                             arch in ('rdna1', 'rdna2')
-                            and (integer_half or gfx10_half_predicate == (16, False))
+                            and integer_half
                             and (
                                 _enc_upper == 'ENC_VOPC'
                                 or (
@@ -17197,31 +16054,8 @@ class CodeGenerator:
                             )
                             _ordinary_result_commit_setup += capture
                             _result_commit_setup += capture
-                        if self.isa_spec.arch_name == 'cdna1':
-                            status = ''
-                            # The CDNA1 XML calls the always-true predicate TRU.
-                            float_compare = FLOAT_COMPARISONS.get(
-                                inst.name.replace('_TRU_', '_T_')
-                            )
-                            if inst.name == 'V_ADD_F32':
-                                rhs = (
-                                    'vsrc1'
-                                    if enc.enc_name.upper() == 'ENC_VOP2'
-                                    else 'src1'
-                                )
-                                status = (
-                                    '  ::rocjitsu::cdna1::record_exceptions(wf, '
-                                    f'::rocjitsu::cdna1::classify_binary_f32<false>(*this, wf, {rhs}));\n'
-                                )
-                            elif enc.enc_name.upper() == 'ENC_VOP3' and float_compare:
-                                bits, _ = float_compare
-                                # CLAMP signals on NaNs even when the predicate is constant.
-                                status = f'  if (inst_.clamp) ::rocjitsu::cdna1::record_signaling_compare<amdgpu::fp_format::F{bits}>(*this, wf);\n'
-                            _ordinary_result_commit_setup += status
-                            _result_commit_setup += status
                         if _rj_arith_arithmetic:
                             can_share = False
-                            _portable_probe = False
                             if inst.name in FLOAT_COMPARISONS:
                                 _ordinary_result_commit_setup += (
                                     '  const uint64_t exec_mask = wf.exec();\n'
@@ -17234,129 +16068,18 @@ class CodeGenerator:
                                         '  if (inst_.src0 == amdgpu::SRC_DPP)\n'
                                         '    exec_mask &= dpp_row_bank_mask_ & dpp_source_write_mask_;\n'
                                     )
-                        if not body_unimplemented and (can_share or _portable_probe):
+                        if native_dpp:
+                            can_share = False
+                        if not body_unimplemented and can_share:
                             self._shared_execute_candidates[
                                 (inst.mnemonic, enc.enc_name)
                             ] = (inst, sem, body, enc.enc_name, body_true16_vop3)
-                        _local_true16_probe = self._true16_vop3_local_simd_probe(
-                            inst,
-                            sem,
-                            enc.enc_name,
-                            result_writer=_mask_result_writer,
-                        )
-                        _renamed_vop3p_probe = self._renamed_vop3p_local_simd_probe(
-                            inst, enc.enc_name
-                        )
-                        assert not (_local_true16_probe and _renamed_vop3p_probe)
-                        from amdisa.codegen.execute.simd_codegen import (
-                            local_coverage_probe,
-                        )
-
-                        _coverage_probe = (
-                            local_coverage_probe(
-                                f'{inst.mnemonic}_{enc.enc_name.lower().replace("enc_", "")}',
-                                true16_vop3=self._uses_true16_vop3_execute(
-                                    inst, enc.enc_name
-                                ),
-                                e32=(
-                                    self.isa_spec.profile.uses_packed_16bit_e32_source_selectors
-                                    and enc.enc_name.upper() in ('ENC_VOP1', 'ENC_VOP2')
-                                    and any(op.size == 16 for op in inst.operands)
-                                ),
-                                e32_half_dst=any(
-                                    op.is_output and op.size == 16
-                                    for op in inst.operands
-                                ),
-                                e32_half_inputs=sum(
-                                    1 << i
-                                    for i, name in enumerate(('src0', 'vsrc1'))
-                                    if any(
-                                        op.name == name and op.size == 16
-                                        for op in inst.operands
-                                    )
-                                ),
-                                cmpx_writes_vcc=self.isa_spec.profile.cmpx_writes_vcc,
-                                result_writer=_mask_result_writer,
-                                arch_name=self.generated_dir_name,
-                            )
-                            if self.generated_dir_name in ('cdna5', 'cdna4', 'rdna4')
-                            else None
-                        )
-                        if _coverage_probe:
-                            can_share = False
-                            _portable_probe = False
-                        _local_simd_probe = (
-                            _coverage_probe
-                            or _local_true16_probe
-                            or _renamed_vop3p_probe
-                        )
-                        if _rj_arith_arithmetic:
-                            _local_simd_probe = None
-                        _local_simd_probe_body = ''
-                        _local_simd_probe, _local_scalar_body = share_stages(
-                            _local_simd_probe, _local_body
-                        )
-                        _local_execute_body = _local_scalar_body
-                        if _local_simd_probe:
-                            _local_simd_body = (
-                                f'  auto &inst = *this;\n{_local_simd_probe}\n'
-                            )
-                            if _dpp_cleanup or _sdwa_postamble:
-                                # SIMD probe macros return from their containing
-                                # function on success. Keep architecture-local
-                                # SIMD enabled for DPP/SDWA by containing
-                                # the probe and scalar fallback in a lambda; the
-                                # return then exits only the lambda, so result
-                                # cleanup still runs exactly once afterward.
-                                _local_execute_body = (
-                                    '  [&]() -> void {\n'
-                                    + textwrap.indent(_local_simd_body, '  ')
-                                    + textwrap.indent(_local_scalar_body, '  ')
-                                    + '\n  }();'
-                                )
-                            else:
-                                _local_simd_probe_body = _local_simd_body
-                        _ordinary_local_execute_body = _local_scalar_body
-                        if _local_simd_probe:
-                            _ordinary_local_execute_body = (
-                                _local_simd_body + _local_scalar_body
-                            )
-                        _cdna3_half_status = (
-                            self.generated_dir_name == 'cdna3'
-                            and inst.name
-                            in (
-                                'V_ADD_F16',
-                                'V_SUB_F16',
-                                'V_SUBREV_F16',
-                                'V_MUL_F16',
-                            )
-                        )
-
-                        def _wrap_half_status(code):
-                            op = inst.name.split('_')[1].title()
-                            second, modes = (
-                                ('src1', 'inst_.abs, inst_.neg, inst_.op_sel')
-                                if enc.enc_name == 'ENC_VOP3'
-                                else ('vsrc1', '0, 0, 0')
-                            )
-                            return (
-                                f'  cdna3::execute_half_with_status<cdna3::HalfOp::{op}>('
-                                f'wf, src0, {second}, {modes}, [&] {{\n'
-                                + textwrap.indent(code.rstrip(), '  ')
-                                + '\n  });\n'
-                            )
-
-                        if _cdna3_half_status and not (can_share or _portable_probe):
-                            if _has_dpp_encoding:
-                                _ordinary_local_execute_body = _wrap_half_status(
-                                    _ordinary_local_execute_body
-                                )
-                            _local_execute_body = _wrap_half_status(
-                                _local_simd_probe_body + _local_execute_body
-                            )
-                            _local_simd_probe_body = ''
+                        if _has_dpp_encoding and isinstance(body, RjArithBody):
+                            _dpp_preamble = body.dpp_prefix + _dpp_preamble
+                        _local_execute_body = _local_body
+                        _ordinary_local_execute_body = _local_body
                         if _has_dpp_encoding and not body_unimplemented:
-                            class_members.extend(
+                            private_members.extend(
                                 [
                                     cgen.Line('private:'),
                                     cgen.Statement(
@@ -17386,40 +16109,10 @@ class CodeGenerator:
                                 '      amdgpu::InstructionExecutionError::UnimplementedInstruction);\n'
                                 '}'
                             )
-                        elif can_share or _portable_probe:
+                        elif can_share:
                             enc_key = enc.enc_name.lower().replace('enc_', '')
                             tmpl_name = f'{inst.mnemonic}_{enc_key}'
-                            # Tripwire for the hard-coded inline-literal operand
-                            # name in the shared SIMD ternary table. If this ISA
-                            # reaches the shared SIMD path for an inline-literal
-                            # FMA, its instruction must carry the operand the
-                            # template reads `k` from (today `simm32`). gfx1250
-                            # names its literal `literal` and is kept out of this
-                            # path by the sharing preflight; if that ever changes
-                            # this fails loudly at generation instead of emitting
-                            # `inst.simm32` into a C++ file that will not compile.
-                            from amdisa.codegen.execute.simd_codegen import (
-                                simd_ternary_literal_operand_name,
-                            )
-
-                            _lit_name = simd_ternary_literal_operand_name(tmpl_name)
-                            if _lit_name is not None:
-                                assert any(
-                                    o.name == _lit_name for o in inst.operands
-                                ), (
-                                    f'{inst.name}: shared SIMD ternary template '
-                                    f'{tmpl_name!r} reads its inline literal from '
-                                    f'operand {_lit_name!r}, but this instruction '
-                                    f'has no such operand (operands: '
-                                    f'{[o.name for o in inst.operands]}). An ISA '
-                                    f'whose literal is named differently must stay '
-                                    f'out of this shared SIMD path.'
-                                )
                             _shared_execute_call = f'  amdgpu::execute_{tmpl_name}(*this, wf{_result_shared_arg});\n'
-                            if _cdna3_half_status:
-                                _shared_execute_call = _wrap_half_status(
-                                    _shared_execute_call
-                                )
                             if _has_dpp_encoding:
                                 exec_impl = cgen.Line(
                                     f'void {inst.fmt_name}::execute_impl'
@@ -17450,12 +16143,9 @@ class CodeGenerator:
                                     f'{_shared_execute_call}'
                                     '}'
                                 )
-                            # Store the shared template body. First writer wins:
-                            # for a can_share op that is its plan owner; for a
-                            # force-shared portable probe op (no plan owner on any
-                            # ISA) the body is arch-independent, so whichever ISA
-                            # writes first is correct. That arch-independence is an
-                            # invariant, not a hope: verify it. If a later ISA
+                            # Store one representative body, checking its architecture
+                            # independence rather than assuming the first writer is valid.
+                            # If a later ISA
                             # produces a DIFFERENT body for the same
                             # (mnemonic, enc) key, the "shared" body is silently
                             # arch-dependent and emitting just the first writer's
@@ -17488,7 +16178,7 @@ class CodeGenerator:
                                     'shared execute true16 metadata collision: '
                                     f'mnemonic={inst.mnemonic!r} '
                                     f'enc={enc.enc_name!r} produced the same shared '
-                                    'body with different VOP3 true16 SIMD probe '
+                                    'body with different VOP3 true16 operand selection '
                                     'requirements.'
                                 )
                         else:
@@ -17504,26 +16194,101 @@ class CodeGenerator:
                                     f'{_ordinary_local_execute_body}\n'
                                     '}'
                                 )
-                                modifier_exec_impl = cgen.Line(
-                                    f'RJ_NOINLINE void {inst.fmt_name}::execute_modifier_impl'
-                                    f'(amdgpu::Wavefront &wf) {{\n'
+                                modifier_body = (
                                     f'{_dpp_preamble}'
                                     f'{_result_commit_setup}'
-                                    f'{_local_simd_probe_body}'
                                     f'{_local_execute_body}\n'
                                     f'{_dpp_observation_restore}'
                                     f'{_dpp_cleanup}'
-                                    f'{_sdwa_postamble}}}'
+                                    f'{_sdwa_postamble}'
+                                )
+                                if native_dpp:
+                                    if _has_sdwa_encoding:
+                                        modifier_body = (
+                                            '  if (inst_.src0 != amdgpu::SRC_SDWA) {\n'
+                                            + textwrap.indent(native_dpp, '  ')
+                                            + '    return;\n  }\n'
+                                            + modifier_body
+                                        )
+                                    else:
+                                        modifier_body = native_dpp
+                                modifier_exec_impl = cgen.Line(
+                                    f'RJ_NOINLINE void {inst.fmt_name}::execute_modifier_impl'
+                                    f'(amdgpu::Wavefront &wf) {{\n{modifier_body}}}'
                                 )
                             else:
                                 exec_impl = cgen.Line(
                                     f'void {inst.fmt_name}::execute_impl'
                                     f'(amdgpu::Wavefront &wf) {{\n'
                                     f'{_result_commit_setup}'
-                                    f'{_local_simd_probe_body}'
                                     f'{_local_execute_body}\n'
                                     '}'
                                 )
+                        if (
+                            _has_sdwa_encoding
+                            and _rj_arith_arithmetic
+                            and body.native_sdwa
+                        ):
+                            # A native SDWA-only handler commits its own comparison mask.
+                            assert not _supports_dpp_encoding and not _supports_dpp8
+                            modifier_exec_impl = cgen.Line(
+                                f'RJ_NOINLINE void {inst.fmt_name}::execute_modifier_impl'
+                                f'(amdgpu::Wavefront &wf) {{\n{body.native_sdwa}}}'
+                            )
+                        if (
+                            _has_dpp_encoding
+                            and _rj_arith_arithmetic
+                            and self.isa_spec.arch_name.startswith('rdna')
+                            and inst.name in ('V_MOV_B32', 'V_MOV_B16')
+                        ):
+                            # The SDWA source still uses subword selection. DPP
+                            # supplies its own native routing and source snapshot.
+                            sdwa_move = ''
+                            if _has_sdwa_encoding:
+                                sdwa_move = (
+                                    '  if (inst_.src0 == amdgpu::SRC_SDWA) {\n'
+                                    '    std::optional<StagedOperand> selected;\n'
+                                    '    amdgpu::sdwa::stage_source(src0, sdwa_src0_sel_, sdwa_src0_sext_,\n'
+                                    '        sdwa_src0_neg_, sdwa_src0_abs_, amdgpu::sdwa::SourceModifierFormat::NONE, selected, wf);\n'
+                                    '    ScopedOperandDelegate binding(src0, selected ? &*selected : nullptr);\n'
+                                    '    amdgpu::arith::execute_move32(*this, wf, vdst, src0);\n'
+                                    '    return;\n  }\n'
+                                )
+                            if (
+                                inst.name == 'V_MOV_B16'
+                                and self.isa_spec.arch_name == 'rdna3_5'
+                            ):
+                                # gfx1150's inherited MOV ignores encoded sign modifiers,
+                                # matching gen_integer16's non-DPP binding.
+                                sign_fields = None
+                            elif _enc_upper == 'ENC_VOP3':
+                                sign_fields = 'inst_.abs', 'inst_.neg'
+                            elif any(_dpp_sign_bits[:1]):
+                                sign_fields = (
+                                    'dpp_modifiers_.absolute',
+                                    'dpp_modifiers_.negate',
+                                )
+                            else:
+                                sign_fields = None
+                            modifiers = (
+                                f'(({sign_fields[0]} & 1) ? RJ_ARITH_ALU_ABS_A : 0u) | '
+                                f'(({sign_fields[1]} & 1) ? RJ_ARITH_ALU_NEG_A : 0u)'
+                                if sign_fields
+                                else '0'
+                            )
+                            half = inst.name == 'V_MOV_B16'
+                            if half and _enc_upper == 'ENC_VOP3':
+                                modifiers += (
+                                    ' | ((amdgpu::vop3_opsel(inst_) & 1) ? RJ_ARITH_ALU_HIGH_A : 0u)'
+                                    ' | ((amdgpu::vop3_opsel(inst_) & 8) ? RJ_ARITH_ALU_HIGH_D : 0u)'
+                                    ' | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u)'
+                                )
+                            modifier_exec_impl = cgen.Line(
+                                f'RJ_NOINLINE void {inst.fmt_name}::execute_modifier_impl'
+                                f'(amdgpu::Wavefront &wf) {{\n{sdwa_move}'
+                                f'  amdgpu::arith::execute_dpp_move<{str(half).lower()}>(*this, wf, vdst, src0, {modifiers});\n'
+                                '}'
+                            )
                     else:
                         exec_impl = cgen.Line(
                             f'void {inst.fmt_name}::execute_impl'
@@ -17533,12 +16298,7 @@ class CodeGenerator:
                             '}'
                         )
 
-                    s = cgen.Struct(
-                        f'{inst.fmt_name} : public {address_base or inst.fmt_true_enc_name}',
-                        class_members,
-                    )
-                    inst_classes.append(s)
-                    inst_impls = [class_ctor_impl]
+                    inst_impls = []
                     if _image_address_metadata:
                         address_registers = (
                             image_registers
@@ -17925,7 +16685,6 @@ class CodeGenerator:
                     if not profile.split_execution_sources:
                         inst_impls.extend(execution_impls)
                         execution_impls = []
-                    class_func_impls.model.extend(inst_impls)
                     class_func_impls.execution.extend(execution_impls)
                     file_stem = profile.source_split_file_stem(
                         enc.enc_name, inst.name, inst_sem
@@ -17933,10 +16692,41 @@ class CodeGenerator:
                     source_impl_units.model.append(
                         _SourceImplUnit(file_stem, inst_impls)
                     )
+                    opcodes.append(
+                        OpcodeClass(
+                            name=inst.fmt_name,
+                            operands=OperandConstructor(
+                                base=address_base or inst.fmt_true_enc_name,
+                                base_initializer=(
+                                    'ImageAddressInstruction'
+                                    if address_base
+                                    else inst.fmt_true_enc_name
+                                ),
+                                members=tuple(opnd_ctor_args.items()),
+                                body=''.join(ctor_body_parts),
+                                file_stem=file_stem,
+                            ),
+                            mnemonic=mnemonic_expr,
+                            callback=exec_fn_expr,
+                            has_execution_id=has_execution_id,
+                            metadata=metadata,
+                            public=public_members,
+                            private=private_members,
+                        )
+                    )
                     if execution_impls:
                         source_impl_units.execution.append(
                             _SourceImplUnit(file_stem, execution_impls)
                         )
+
+                inst_classes, constructors, has_shared_operands = instruction_classes(
+                    opcodes
+                )
+                for unit, definitions in zip(
+                    source_impl_units.model, constructors, strict=True
+                ):
+                    unit.impls[:0] = definitions
+                    class_func_impls.model.extend(unit.impls)
 
                 # Build include lists for .cpp files
                 cpp_includes = [
@@ -17947,18 +16737,14 @@ class CodeGenerator:
                         ),
                         False,
                     ),
-                    ('rocjitsu/isa/arch/amdgpu/shared/simd_glue.h', False),
-                    ('rocjitsu/isa/arch/amdgpu/shared/fp_mode.h', False),
-                    ('rocjitsu/isa/arch/amdgpu/shared/gfx11_dot2.h', False),
-                    ('rocjitsu/isa/arch/amdgpu/shared/gfx12_dot.h', False),
-                    ('rocjitsu/isa/arch/amdgpu/shared/division.h', False),
-                    ('rocjitsu/isa/arch/amdgpu/shared/cube.h', False),
+                    ('rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h', False),
+                    ('rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h', False),
                     ('util/except.h', False),
                 ]
                 if self.isa_spec.arch_name == 'cdna1':
                     if enc.enc_name in ('ENC_VOP2', 'ENC_VOP3'):
                         cpp_includes.append(
-                            ('rocjitsu/isa/arch/amdgpu/cdna1/valu.h', False)
+                            ('rocjitsu/isa/arch/amdgpu/cdna1/alu_status.h', False)
                         )
                     if any(i.name == 'V_CLREXCP' for i in all_insts):
                         cpp_includes.append(
@@ -17999,8 +16785,8 @@ class CodeGenerator:
                         cpp_includes.append((cf_inc, False))
                     cpp_includes.extend(
                         [
-                            ('rocjitsu/vm/amdgpu/compute_unit.h', False),
-                            ('rocjitsu/vm/amdgpu/mem_state.h', False),
+                            ('rocjitsu/vm/amdgpu/cu/compute_unit.h', False),
+                            ('rocjitsu/vm/amdgpu/cu/mem_state.h', False),
                             ('cstring', True),
                             ('memory', True),
                         ]
@@ -18010,9 +16796,11 @@ class CodeGenerator:
                     'ENC_MTBUF',
                     'ENC_VBUFFER',
                 ):
-                    cpp_includes.append(('rocjitsu/vm/amdgpu/buffer_format.h', False))
+                    cpp_includes.append(
+                        ('rocjitsu/vm/amdgpu/cu/buffer_format.h', False)
+                    )
                 if any(i.name.upper().startswith('DS_BVH_STACK') for i in all_insts):
-                    cpp_includes.append(('rocjitsu/vm/amdgpu/lds_stack.h', False))
+                    cpp_includes.append(('rocjitsu/vm/amdgpu/cu/lds_stack.h', False))
                 if (
                     self.isa_spec.arch_name == 'rdna4'
                     and enc.enc_name.upper() == 'ENC_VSAMPLE'
@@ -18032,7 +16820,7 @@ class CodeGenerator:
                         ('rocjitsu/isa/arch/amdgpu/shared/image_transfer.h', False)
                     )
                     cpp_includes.append(
-                        ('rocjitsu/vm/graphics/bvh_intersection.h', False)
+                        ('rocjitsu/vm/amdgpu/cu/graphics/bvh_intersection.h', False)
                     )
                 if self.isa_spec.profile.gfx10_buffer_tfe and enc.enc_name in (
                     'ENC_MUBUF',
@@ -18072,12 +16860,21 @@ class CodeGenerator:
                     cpp_includes.append(
                         ('rocjitsu/isa/arch/amdgpu/shared/gfx10_interp.h', False)
                     )
-                if any(
-                    i.name in profile.separately_rounded_mad_opcodes for i in all_insts
+                if self.isa_spec.arch_name in ('cdna1', 'cdna2', 'rdna1') and any(
+                    i.name
+                    in {
+                        'V_MAD_F32',
+                        'V_MAD_LEGACY_F32',
+                        'V_MAC_F32',
+                        'V_MAC_LEGACY_F32',
+                        'V_MADMK_F32',
+                        'V_MADAK_F32',
+                    }
+                    for i in all_insts
                 ):
                     cpp_includes.append(
                         (
-                            'rocjitsu/isa/arch/amdgpu/shared/separately_rounded_mad.h',
+                            'rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h',
                             False,
                         )
                     )
@@ -18085,36 +16882,29 @@ class CodeGenerator:
                 from amdisa.codegen.execute.rj_arith_compare import (
                     COMPARE_NAMES,
                     CLASS_COMPARISONS,
+                    supports_integer_compare,
                 )
-
-                if (
-                    self.isa_spec.arch_name in ('rdna1', 'rdna2')
-                    and enc.enc_name == 'ENC_VOP3'
-                ):
-                    cpp_includes.append(
-                        ('rocjitsu/isa/arch/amdgpu/shared/signaling_compare.h', False)
-                    )
-
-                if self.generated_dir_name == 'cdna3' and enc.enc_name in (
-                    'ENC_VOP3',
-                    'ENC_VOP2',
-                ):
-                    cpp_includes.append(
-                        ('rocjitsu/isa/arch/amdgpu/cdna3/valu_status.h', False)
-                    )
 
                 if (
                     self.isa_spec.arch_name
                     in (
+                        'rdna1',
                         'rdna2',
                         'rdna3',
                         'rdna3_5',
                         'rdna4',
+                        'cdna1',
+                        'cdna2',
                         'cdna3',
                         'cdna4',
                         'cdna5',
                     )
                     and any(i.name in COMPARE_NAMES for i in all_insts)
+                ) or (
+                    any(
+                        supports_integer_compare(self.isa_spec.arch_name, i.name)
+                        for i in all_insts
+                    )
                     or any(i.name in CLASS_COMPARISONS for i in all_insts)
                 ):
                     cpp_includes.append(
@@ -18133,10 +16923,11 @@ class CodeGenerator:
                             False,
                         )
                     )
-                from amdisa.codegen.execute.rj_arith_division import DIVISION_NAMES
+                from amdisa.codegen.execute.rj_arith_division import supports_division
 
-                if self.isa_spec.arch_name in ('rdna3', 'rdna4') and any(
-                    i.name in DIVISION_NAMES for i in all_insts
+                if any(
+                    supports_division(self.isa_spec.arch_name, i.name)
+                    for i in all_insts
                 ):
                     cpp_includes.append(
                         (
@@ -18144,27 +16935,33 @@ class CodeGenerator:
                             False,
                         )
                     )
-                from amdisa.codegen.execute.rj_arith_ds import DS_NAMES
+                from amdisa.codegen.execute.rj_arith_ds import (
+                    DS_ARCHITECTURES,
+                    DS_NAMES,
+                )
 
-                if self.isa_spec.arch_name in (
-                    'rdna3',
-                    'rdna4',
-                    'cdna3',
-                    'cdna4',
-                    'cdna5',
-                ) and any(i.name in DS_NAMES for i in all_insts):
+                if self.isa_spec.arch_name in DS_ARCHITECTURES and any(
+                    i.name in DS_NAMES for i in all_insts
+                ):
                     cpp_includes.append(
                         ('rocjitsu/isa/arch/amdgpu/shared/rj_arith_ds_exec.h', False)
                     )
-                from amdisa.codegen.execute.rj_arith_lane import LANE_HEADER_NAMES
+                from amdisa.codegen.execute.rj_arith_lane import (
+                    LANE_HEADER_NAMES,
+                    LANE_ARCHITECTURES,
+                    RELATIVE_NAMES,
+                )
 
                 from amdisa.codegen.execute.rj_arith_fma64_variants import (
                     FMA64_VARIANTS,
                 )
 
-                if self.isa_spec.arch_name in ('cdna3', 'cdna4', 'cdna5') and any(
-                    i.name in FMA64_VARIANTS for i in all_insts
-                ):
+                if self.isa_spec.arch_name in (
+                    'cdna2',
+                    'cdna3',
+                    'cdna4',
+                    'cdna5',
+                ) and any(i.name in FMA64_VARIANTS for i in all_insts):
                     cpp_includes.append(
                         (
                             'rocjitsu/isa/arch/amdgpu/shared/rj_arith_fma64_variants_exec.h',
@@ -18172,14 +16969,28 @@ class CodeGenerator:
                         )
                     )
 
-                from amdisa.codegen.execute.rj_arith_float import UNARY_F32
+                from amdisa.codegen.execute.rj_arith_float import (
+                    UNARY_F32,
+                    OLDER_SPECIAL_F32,
+                    OLDER_ROOT_F32,
+                    OLDER_MATH_ARCHS,
+                )
 
                 from amdisa.codegen.execute.rj_arith_cdna_unary import (
                     CDNA_INTEGRAL_UNARY,
                 )
 
-                if self.isa_spec.arch_name in ('cdna3', 'cdna4', 'cdna5') and any(
-                    i.name in CDNA_INTEGRAL_UNARY | UNARY_F32 for i in all_insts
+                if (
+                    self.isa_spec.arch_name in ('cdna3', 'cdna4', 'cdna5')
+                    and any(
+                        i.name in CDNA_INTEGRAL_UNARY | UNARY_F32 for i in all_insts
+                    )
+                ) or (
+                    self.isa_spec.arch_name in OLDER_MATH_ARCHS
+                    and any(
+                        i.name in (OLDER_SPECIAL_F32 | OLDER_ROOT_F32)
+                        for i in all_insts
+                    )
                 ):
                     cpp_includes.append(
                         (
@@ -18188,19 +16999,22 @@ class CodeGenerator:
                         )
                     )
 
-                if self.isa_spec.arch_name in (
-                    'rdna3',
-                    'rdna4',
-                    'cdna3',
-                    'cdna4',
-                    'cdna5',
-                ) and any(i.name in LANE_HEADER_NAMES for i in all_insts):
+                if any(i.name in RELATIVE_NAMES for i in all_insts) or (
+                    self.isa_spec.arch_name in LANE_ARCHITECTURES
+                    and any(i.name in LANE_HEADER_NAMES for i in all_insts)
+                ):
                     cpp_includes.append(
                         ('rocjitsu/isa/arch/amdgpu/shared/rj_arith_lane_exec.h', False)
                     )
                 from amdisa.codegen.execute.rj_arith_float import (
                     FLOAT_NAMES,
+                    OLDER_SELECTION_ARCHS,
+                    OLDER_SELECTION_NAMES,
+                    ORDINARY_BINARY_F32,
+                    FMA_F32,
                     GFX10_LEGACY_FMA,
+                    OLDER_LEGACY_MULTIPLY_F32,
+                    DX9_FMA_F32,
                     FP8_NARROW_NAMES,
                     FP8_WIDEN_NAMES,
                     BIT_PACK_NAMES,
@@ -18214,6 +17028,7 @@ class CodeGenerator:
                     PSEUDO_SCALAR_NAMES,
                     CDNA_FP32_ARITHMETIC,
                     CDNA_FP64_ARITHMETIC,
+                    OLDER_LDEXP_F32,
                     UNARY_F32,
                     UNARY_F64,
                     CDNA_BINARY_SELECTION,
@@ -18228,20 +17043,86 @@ class CodeGenerator:
                     MIXED_BF16_NAMES,
                     DOT2_F32_NAMES,
                     HALF_DOT_NAMES,
+                    CDNA_LEGACY_MATH_F32,
+                    GFX1250_BF16_MATH,
+                    CDNA_MATH_F16,
+                    CDNA_MATH_F32,
+                    CDNA_MATH_F64,
+                    OLDER_HALF_ROUNDING_TARGETS,
+                    HALF_ROUNDING_NAMES,
+                    OLDER_HALF_FREXP_NAMES,
                 )
                 from amdisa.codegen.execute.rj_arith_packed_bf16 import (
                     PACKED_BF16_NAMES,
                 )
 
-                if self.isa_spec.arch_name in ('cdna3', 'cdna4') and any(
-                    i.name in CDNA_FP32_ARITHMETIC | {'V_MUL_LEGACY_F32'}
+                if self.isa_spec.arch_name in (
+                    'cdna2',
+                    'cdna3',
+                    'cdna4',
+                    'rdna1',
+                    'rdna2',
+                ) and any(i.name in ORDINARY_BINARY_F32 for i in all_insts):
+                    cpp_includes.append(
+                        (
+                            'rocjitsu/isa/arch/amdgpu/shared/rj_arith_sdwa_binary_exec.h',
+                            False,
+                        )
+                    )
+                if self.isa_spec.arch_name in (
+                    'cdna1',
+                    'cdna2',
+                    'rdna1',
+                    'rdna2',
+                    'rdna3_5',
+                ) and any(
+                    i.name
+                    in {
+                        'V_PK_FMA_F16',
+                        'V_PK_FMAC_F16',
+                        'V_MAD_MIX_F32',
+                        'V_MAD_MIXLO_F16',
+                        'V_MAD_MIXHI_F16',
+                        'V_FMA_MIX_F32',
+                        'V_FMA_MIXLO_F16',
+                        'V_FMA_MIXHI_F16',
+                    }
+                    for i in all_insts
+                ):
+                    cpp_includes.append(
+                        ('rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h', False)
+                    )
+
+                if self.isa_spec.arch_name in (
+                    'cdna2',
+                    'cdna3',
+                    'cdna4',
+                    'rdna1',
+                    'rdna2',
+                ) and any(i.name in ORDINARY_BINARY_F32 for i in all_insts):
+                    cpp_includes.append(
+                        ('rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h', False)
+                    )
+
+                if any(
+                    i.name == OLDER_LEGACY_MULTIPLY_F32.get(self.isa_spec.arch_name)
                     for i in all_insts
                 ):
                     cpp_includes.append(
                         (
-                            'rocjitsu/isa/arch/amdgpu/shared/rj_arith_cdna_binary_exec.h',
+                            'rocjitsu/isa/arch/amdgpu/shared/rj_arith_legacy_mul_exec.h',
                             False,
                         )
+                    )
+                if (
+                    self.isa_spec.arch_name == 'rdna3_5'
+                    and any(i.name in DX9_FMA_F32 for i in all_insts)
+                ) or (
+                    self.isa_spec.arch_name in OLDER_LDEXP_F32
+                    and any(i.name == 'V_LDEXP_F32' for i in all_insts)
+                ):
+                    cpp_includes.append(
+                        ('rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h', False)
                     )
                 float_names = FLOAT_NAMES | GFX10_LEGACY_FMA
                 if self.isa_spec.arch_name.startswith('cdna'):
@@ -18263,6 +17144,12 @@ class CodeGenerator:
                             if self.isa_spec.arch_name == 'cdna5'
                             else {'V_MUL_LEGACY_F32'}
                         )
+                        | CDNA_LEGACY_MATH_F32
+                        | GFX1250_BF16_MATH
+                        | CDNA_MATH_F16
+                        | CDNA_MATH_F32
+                        | CDNA_MATH_F64
+                        | {'V_TRIG_PREOP_F64', 'V_TANH_F32'}
                     )
                     if self.isa_spec.arch_name == 'cdna5':
                         float_names |= (
@@ -18308,46 +17195,115 @@ class CodeGenerator:
                             'V_PK_FMA_F16',
                         }
                     )
-                if self.isa_spec.arch_name == 'cdna1' and any(
-                    i.name in MAD_F16 for i in all_insts
+                if self.isa_spec.arch_name in ('cdna1', 'cdna2', 'rdna1'):
+                    float_names = FMA_F32 | (
+                        ORDINARY_BINARY_F32
+                        if self.isa_spec.arch_name != 'cdna1'
+                        else set()
+                    )
+                if (
+                    self.isa_spec.arch_name in OLDER_SELECTION_ARCHS
+                    and self.isa_spec.arch_name != 'rdna2'
+                ):
+                    float_names |= OLDER_SELECTION_NAMES
+                if any(i.name in float_names for i in all_insts):
+                    cpp_includes.append(
+                        ('rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h', False)
+                    )
+                from amdisa.codegen.execute.rj_arith_float import (
+                    OLDER_HALF_SELECTION_TARGETS,
+                    LEGACY_HALF_BINARY_SELECTION,
+                    LEGACY_HALF_TERNARY_SELECTION,
+                )
+
+                if (
+                    (
+                        self.isa_spec.arch_name in OLDER_HALF_SELECTION_TARGETS
+                        and any(
+                            i.name
+                            in LEGACY_HALF_BINARY_SELECTION
+                            | LEGACY_HALF_TERNARY_SELECTION
+                            for i in all_insts
+                        )
+                    )
+                    or self.isa_spec.arch_name
+                    in (
+                        'cdna1',
+                        'cdna2',
+                        'cdna3',
+                        'cdna4',
+                        'rdna1',
+                        'rdna2',
+                    )
+                    and any(
+                        i.name in {'V_MIN_F16', 'V_MAX_F16', 'V_MIN_F32', 'V_MAX_F32'}
+                        for i in all_insts
+                    )
                 ):
                     cpp_includes.append(
                         ('rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h', False)
                     )
                 if self.isa_spec.arch_name in (
-                    'cdna1',
                     'cdna2',
                     'rdna1',
-                    'rdna2',
                     'rdna3_5',
-                ) and any(i.name in FMA_F16 for i in all_insts):
+                ) and any(i.name in CDNA_FP64_ARITHMETIC for i in all_insts):
                     cpp_includes.append(
                         ('rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h', False)
                     )
                 if self.isa_spec.arch_name in (
+                    'rdna1',
+                    'rdna3_5',
                     'rdna2',
                     'rdna3',
                     'rdna4',
-                    'cdna3',
-                    'cdna4',
-                    'cdna5',
-                ) and any(i.name in float_names for i in all_insts):
-                    cpp_includes.append(
-                        ('rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h', False)
-                    )
-                if self.isa_spec.arch_name in (
                     'cdna1',
                     'cdna2',
+                    'cdna3',
+                    'cdna4',
                     'rdna1',
-                    'rdna3_5',
+                    'rdna2',
                 ) and any(
-                    i.name in {'V_PK_FMA_F16', 'V_PK_FMAC_F16'} for i in all_insts
+                    i.name
+                    in BINARY_ARITHMETIC_F16
+                    | {'V_MIN_F16', 'V_MAX_F16', 'V_MIN_F32', 'V_MAX_F32'}
+                    | {'V_PK_ADD_F16', 'V_PK_MUL_F16', 'V_PK_MIN_F16', 'V_PK_MAX_F16'}
+                    for i in all_insts
                 ):
                     cpp_includes.append(
                         ('rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h', False)
                     )
-                if self.isa_spec.arch_name in ('cdna1', 'cdna2') and any(
-                    i.name in {'V_MAD_MIX_F32', 'V_MAD_MIXLO_F16', 'V_MAD_MIXHI_F16'}
+                if self.isa_spec.arch_name == 'cdna1' and any(
+                    i.name in {'V_ADD_F32', 'V_SUB_F32', 'V_SUBREV_F32', 'V_MUL_F32'}
+                    for i in all_insts
+                ):
+                    cpp_includes.append(
+                        (
+                            'rocjitsu/isa/arch/amdgpu/shared/rj_arith_cdna1_binary_exec.h',
+                            False,
+                        )
+                    )
+                if self.isa_spec.arch_name in (
+                    'cdna1',
+                    'cdna2',
+                    'cdna3',
+                    'cdna4',
+                    'cdna5',
+                    'rdna1',
+                    'rdna2',
+                    'rdna3_5',
+                ) and any(
+                    i.name
+                    in {
+                        'V_PK_FMA_F16',
+                        'V_PK_FMAC_F16',
+                        'V_MAD_MIX_F32',
+                        'V_MAD_MIXLO_F16',
+                        'V_MAD_MIXHI_F16',
+                        'V_FMA_MIX_F32',
+                        'V_FMA_MIXLO_F16',
+                        'V_FMA_MIXHI_F16',
+                    }
                     for i in all_insts
                 ):
                     cpp_includes.append(
@@ -18373,12 +17329,20 @@ class CodeGenerator:
                     cpp_includes.append(
                         ('rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h', False)
                     )
-                if self.isa_spec.arch_name in ('cdna3', 'cdna4') and any(
-                    i.name in {'V_MIN_F16', 'V_MAX_F16'} for i in all_insts
+                if self.isa_spec.arch_name in (
+                    'cdna1',
+                    'cdna2',
+                    'cdna3',
+                    'cdna4',
+                    'rdna1',
+                    'rdna2',
+                ) and any(
+                    i.name in {'V_MIN_F16', 'V_MAX_F16', 'V_MIN_F32', 'V_MAX_F32'}
+                    for i in all_insts
                 ):
                     cpp_includes.append(
                         (
-                            'rocjitsu/isa/arch/amdgpu/shared/rj_arith_cdna_selection_exec.h',
+                            'rocjitsu/isa/arch/amdgpu/shared/rj_arith_sdwa_selection_exec.h',
                             False,
                         )
                     )
@@ -18387,6 +17351,16 @@ class CodeGenerator:
                     CDNA5_PACKED_TERNARY,
                     VECTOR32_NAMES,
                     CDNA_INTEGER_ALIASES,
+                    INTEGER_ARCHITECTURES,
+                    HALF_INTEGER_ARCHITECTURES,
+                    WIDEN16_NAMES,
+                    CARRY_WIDE_ARCHITECTURES,
+                    SCREEN_PARTITION_ARCHITECTURES,
+                    HALF_CONDITIONAL_ARCHITECTURES,
+                    ROUTING_ARCHITECTURES,
+                    WORD_ROUTING_NAMES,
+                    ACCUMULATOR_ARCHITECTURES,
+                    ACCUMULATOR_MOVES,
                     CARRY32_NAMES,
                     WIDE_INTEGER_NAMES,
                     INTEGER16_NAMES,
@@ -18397,6 +17371,11 @@ class CodeGenerator:
                 )
                 from amdisa.codegen.execute.rj_arith_scalar import supports_scalar
                 from amdisa.codegen.execute.rj_arith_graphics import CUBE_NAMES
+
+                if any(i.name in CUBE_NAMES | {'V_MULLIT_F32'} for i in all_insts):
+                    cpp_includes.append(
+                        ('rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h', False)
+                    )
                 from amdisa.codegen.execute.rj_arith_float import (
                     SCALED_FP6_WIDEN_NAMES,
                     WIDE_SCALED_WIDEN_GFX1250_NAMES,
@@ -18455,6 +17434,23 @@ class CodeGenerator:
 
                 if any(
                     i.name
+                    in (
+                        'V_PK_FMA_F64',
+                        'V_PK_MUL_F64',
+                        'V_PK_ADD_F64',
+                        'V_PK_MIN_NUM_F64',
+                        'V_PK_MAX_NUM_F64',
+                    )
+                    for i in all_insts
+                ):
+                    cpp_includes.append(
+                        (
+                            'rocjitsu/isa/arch/amdgpu/shared/rj_arith_packed_f64_exec.h',
+                            False,
+                        )
+                    )
+                if any(
+                    i.name
                     in ('V_PK_ADD_NC_U64', 'V_PK_SUB_NC_U64', 'V_PK_LSHL_ADD_U64')
                     for i in all_insts
                 ):
@@ -18465,7 +17461,12 @@ class CodeGenerator:
                         )
                     )
 
-                if self.isa_spec.arch_name in ('cdna3', 'cdna4', 'cdna5') and any(
+                if self.isa_spec.arch_name in (
+                    'cdna2',
+                    'cdna3',
+                    'cdna4',
+                    'cdna5',
+                ) and any(
                     i.name in ('V_PK_FMA_F32', 'V_PK_ADD_F32', 'V_PK_MUL_F32')
                     for i in all_insts
                 ):
@@ -18491,10 +17492,13 @@ class CodeGenerator:
                             False,
                         )
                     )
-                from amdisa.codegen.execute.rj_arith_pair_move import PAIR_MOVE_NAMES
+                from amdisa.codegen.execute.rj_arith_pair_move import (
+                    PAIR_MOVE_NAMES,
+                    PAIR_MOVE_ARCHITECTURES,
+                )
 
                 uses_vector_arith = (
-                    self.isa_spec.arch_name in INTEGER32_ARCHITECTURES
+                    self.isa_spec.arch_name in CARRY_WIDE_ARCHITECTURES
                     and any(
                         i.name in PAIR_MOVE_NAMES
                         or i.name in CDNA_INTEGER_ALIASES
@@ -18507,6 +17511,37 @@ class CodeGenerator:
                         or i.name in INTEGER_DOT_NAMES
                         for i in all_insts
                     )
+                )
+                uses_vector_arith |= (
+                    self.isa_spec.arch_name in HALF_INTEGER_ARCHITECTURES
+                    and any(
+                        CDNA_INTEGER_ALIASES.get(i.name, i.name)
+                        in INTEGER16_NAMES
+                        | WIDENING_INTEGER_NAMES
+                        | PACKED_INTEGER_NAMES
+                        | WIDEN16_NAMES
+                        for i in all_insts
+                    )
+                )
+                uses_vector_arith |= (
+                    self.isa_spec.arch_name in PAIR_MOVE_ARCHITECTURES
+                    and any(i.name in PAIR_MOVE_NAMES for i in all_insts)
+                )
+                uses_vector_arith |= (
+                    self.isa_spec.arch_name in HALF_CONDITIONAL_ARCHITECTURES
+                    and any(i.name == 'V_CNDMASK_B16' for i in all_insts)
+                )
+                uses_vector_arith |= (
+                    self.isa_spec.arch_name in ROUTING_ARCHITECTURES
+                    and any(i.name in WORD_ROUTING_NAMES for i in all_insts)
+                )
+                uses_vector_arith |= (
+                    self.isa_spec.arch_name in SCREEN_PARTITION_ARCHITECTURES
+                    and any(i.name == 'V_SCREEN_PARTITION_4SE_B32' for i in all_insts)
+                )
+                uses_vector_arith |= (
+                    self.isa_spec.arch_name in ACCUMULATOR_ARCHITECTURES
+                    and any(i.name in ACCUMULATOR_MOVES for i in all_insts)
                 )
                 uses_vector_arith |= self.isa_spec.arch_name in (
                     'cdna1',
@@ -18531,26 +17566,68 @@ class CodeGenerator:
                             False,
                         )
                     )
-                if (
-                    self.isa_spec.arch_name in ('cdna3', 'cdna4', 'cdna5')
-                    and any((i.name in BYTE_NIBBLE_CONVERSION_NAMES for i in all_insts))
+                if any((i.name in BYTE_NIBBLE_CONVERSION_NAMES for i in all_insts)) or (
+                    self.isa_spec.arch_name in ('rdna3', 'rdna4')
+                    and any((i.name in FLOAT_NAMES for i in all_insts))
                     or (
-                        self.isa_spec.arch_name in ('rdna3', 'rdna4')
-                        and any((i.name in FLOAT_NAMES for i in all_insts))
-                        or (
-                            self.isa_spec.arch_name in ('cdna4', 'cdna5')
-                            and any(
-                                (i.name in FLOAT16_CONVERSION_NAMES for i in all_insts)
-                            )
-                        )
+                        self.isa_spec.arch_name in ('cdna4', 'cdna5')
+                        and any((i.name in FLOAT16_CONVERSION_NAMES for i in all_insts))
                     )
                 ):
                     cpp_includes.append(
                         ('rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h', False)
                     )
-                if self.isa_spec.arch_name in ('cdna3', 'cdna4', 'cdna5') and any(
-                    i.name in CONVERSION16_NAMES for i in all_insts
+                if self.isa_spec.arch_name in (
+                    'cdna1',
+                    'cdna2',
+                    'rdna1',
+                    'rdna2',
+                    'rdna3_5',
+                ) and any(
+                    i.name.replace('_PKNORM_', '_PK_NORM_') in NORMALIZED_NAMES
+                    for i in all_insts
                 ):
+                    cpp_includes.append(
+                        ('rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h', False)
+                    )
+                if self.isa_spec.arch_name in (
+                    'cdna1',
+                    'cdna2',
+                    'rdna1',
+                    'rdna2',
+                    'rdna3_5',
+                ):
+                    if any(
+                        i.name in BIT_PACK_NAMES | {'V_CVT_PKACCUM_U8_F32'}
+                        for i in all_insts
+                    ):
+                        cpp_includes.append(
+                            (
+                                'rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h',
+                                False,
+                            )
+                        )
+                    if any(i.name == 'V_SAT_PK_U8_I16' for i in all_insts):
+                        cpp_includes.append(
+                            (
+                                'rocjitsu/isa/arch/amdgpu/shared/rj_arith_vector_exec.h',
+                                False,
+                            )
+                        )
+                if self.isa_spec.arch_name in (
+                    'cdna1',
+                    'cdna2',
+                    'rdna1',
+                    'rdna2',
+                    'rdna3_5',
+                ) and any(
+                    i.name.replace('_PKRTZ_', '_PK_RTZ_') in PACKED_CONVERSION_NAMES
+                    for i in all_insts
+                ):
+                    cpp_includes.append(
+                        ('rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h', False)
+                    )
+                if any(i.name in CONVERSION16_NAMES for i in all_insts):
                     cpp_includes.append(
                         ('rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h', False)
                     )
@@ -18672,7 +17749,7 @@ class CodeGenerator:
                     for i in all_insts
                 )
                 if requires_compute_unit:
-                    cpp_includes.append(('rocjitsu/vm/amdgpu/compute_unit.h', False))
+                    cpp_includes.append(('rocjitsu/vm/amdgpu/cu/compute_unit.h', False))
                 if any(
                     'amdgpu::arith::exec_dense_fp_matrix<' in str(impl)
                     or 'amdgpu::arith::exec_sparse_matrix<' in str(impl)
@@ -18717,13 +17794,6 @@ class CodeGenerator:
                         'ENC_VOPC',
                     }
                 )
-                if enc.enc_name.upper() in _VOP_ENC_NAMES:
-                    cpp_includes.append(
-                        (
-                            'rocjitsu/isa/arch/amdgpu/shared/transcendental.h',
-                            False,
-                        )
-                    )
                 uses_register_access = any(
                     'RegisterAccess' in str(impl)
                     for impl in class_func_impls.model + class_func_impls.execution
@@ -18740,15 +17810,6 @@ class CodeGenerator:
                         )
                     )
                 if any(
-                    'scalar_fp::' in str(impl) for impl in class_func_impls.execution
-                ):
-                    cpp_includes.append(
-                        (
-                            'rocjitsu/isa/arch/amdgpu/shared/scalar_fp.h',
-                            False,
-                        )
-                    )
-                if any(
                     'read_scalar_f16_carrier' in str(impl)
                     for impl in class_func_impls.model + class_func_impls.execution
                 ):
@@ -18758,7 +17819,7 @@ class CodeGenerator:
                 if has_sem:
                     cpp_includes.extend(
                         [
-                            ('rocjitsu/vm/amdgpu/wavefront.h', False),
+                            ('rocjitsu/vm/amdgpu/cu/wavefront.h', False),
                             ('util/data_types.h', False),
                             ('algorithm', True),
                             ('bit', True),
@@ -18781,8 +17842,34 @@ class CodeGenerator:
                         for impl in class_func_impls.execution
                     ):
                         cpp_includes.append(('rocjitsu/base/rj_compiler.h', False))
+                if self.isa_spec.arch_name in (
+                    'cdna1',
+                    'cdna2',
+                    'rdna1',
+                    'rdna2',
+                    'rdna3_5',
+                ) and any(
+                    i.name
+                    in {
+                        'V_MAD_F16',
+                        'V_MAD_LEGACY_F16',
+                        'V_MAC_F16',
+                        'V_MADMK_F16',
+                        'V_MADAK_F16',
+                        'V_FMA_F16',
+                        'V_FMAC_F16',
+                        'V_FMAAK_F16',
+                        'V_FMAMK_F16',
+                    }
+                    for i in all_insts
+                ):
+                    cpp_includes.append(
+                        ('rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h', False)
+                    )
                 if uses_register_access:
-                    cpp_includes.append(('rocjitsu/vm/amdgpu/register_access.h', False))
+                    cpp_includes.append(
+                        ('rocjitsu/vm/amdgpu/cu/register_access.h', False)
+                    )
                 has_tensor_dma = any(
                     self.semantics
                     and (s := self.semantics.instructions.get(i.name))
@@ -18834,7 +17921,7 @@ class CodeGenerator:
                 if has_hwreg_access and not is_mem_enc:
                     cpp_includes.extend(
                         [
-                            ('rocjitsu/vm/amdgpu/hwreg.h', False),
+                            ('rocjitsu/vm/amdgpu/cu/hwreg.h', False),
                             ('util/log.h', False),
                         ]
                     )
@@ -18851,14 +17938,10 @@ class CodeGenerator:
 
                 # Include the unified shared execute template header when
                 # any instruction in this encoding delegates to a template.
-                # Portable SIMD probes can delegate even without a shared
-                # plan, so this cannot be gated solely on shared_plan.
                 def _delegates_to_shared(i: Instruction) -> bool:
                     if not self.semantics or i.name not in self.semantics.instructions:
                         return False
-                    return self._can_share_execute(
-                        i.mnemonic, i, enc.enc_name
-                    ) or self._can_force_shared_simd_probe(i, enc.enc_name)
+                    return self._can_share_execute(i.mnemonic, i, enc.enc_name)
 
                 has_shared = any(_delegates_to_shared(i) for i in all_insts)
                 if has_shared:
@@ -18890,6 +17973,8 @@ class CodeGenerator:
                         False,
                     ),
                 ]
+                if has_shared_operands:
+                    h_includes.append(('utility', True))
                 if any(self._image_address_base(i) for i in all_insts):
                     h_includes.append(
                         (
@@ -19119,6 +18204,28 @@ class CodeGenerator:
                     smem_offset_helper = cgen.Line(smem_body)
                     class_func_impls.model.insert(0, smem_offset_helper)
 
+                if any(
+                    i.name
+                    in {'V_PK_ADD_F32', 'V_PK_MUL_F32', 'V_PK_FMA_F32', 'V_PK_FMAC_F32'}
+                    for i in all_insts
+                ):
+                    cpp_includes.append(
+                        (
+                            'rocjitsu/isa/arch/amdgpu/shared/rj_arith_packed_f32_exec.h',
+                            False,
+                        )
+                    )
+                if any(
+                    i.name in {'V_PK_ADD_F64', 'V_PK_MUL_F64', 'V_PK_FMA_F64'}
+                    for i in all_insts
+                ):
+                    cpp_includes.append(
+                        (
+                            'rocjitsu/isa/arch/amdgpu/shared/rj_arith_packed_f64_exec.h',
+                            False,
+                        )
+                    )
+
                 # Split profiles get a model-only include surface. Unsplit
                 # profiles still emit execution bodies into the model file and
                 # therefore retain the full legacy include set.
@@ -19304,22 +18411,6 @@ class CodeGenerator:
             helper_tokens = {
                 'optional': 'std::optional',
                 'rocjitsu/base/rj_compiler.h': 'RJ_NOINLINE',
-                'rocjitsu/isa/arch/amdgpu/shared/fp_mode.h': 'fp_mode::',
-                'rocjitsu/isa/arch/amdgpu/shared/gfx11_dot2.h': (
-                    'gfx11_dot2_f32',
-                    'gfx11_dot2_packed16',
-                ),
-                'rocjitsu/isa/arch/amdgpu/shared/gfx12_dot.h': (
-                    'gfx12_dot2_f32',
-                    'gfx12_dot2_packed16',
-                    'gfx12_dot4_f32_fp8',
-                ),
-                'rocjitsu/isa/arch/amdgpu/shared/cube.h': 'cube::',
-                'rocjitsu/isa/arch/amdgpu/shared/division.h': (
-                    'div_scale(',
-                    'div_fmas(',
-                    'div_fixup(',
-                ),
                 'rocjitsu/isa/arch/amdgpu/shared/pseudo_scalar.h': 'pseudo_scalar::',
                 'rocjitsu/isa/arch/amdgpu/shared/scalar_f16_source.h': 'read_scalar_f16_carrier',
             }
@@ -19333,9 +18424,9 @@ class CodeGenerator:
                     tokens = (tokens,)
                 if any(token in impl_text for token in tokens):
                     result.append((include, system))
-            if 'amdgpu::gfx1150_constant_compare_reads_inputs(' in impl_text:
+            if 'amdgpu::rdna_constant_compare_reads_inputs(' in impl_text:
                 result.append(
-                    ('rocjitsu/isa/arch/amdgpu/shared/gfx1150_compare_input.h', False)
+                    ('rocjitsu/isa/arch/amdgpu/shared/rdna_compare_input.h', False)
                 )
             scalar_header = ('rj_arith/detail/rj_arith_scalar.h', False)
             if (
@@ -19669,49 +18760,12 @@ class CodeGenerator:
             prefixed_body = _re.sub(
                 r'(?<!\.)(?<!\w)mnemonic\(\)', 'inst.mnemonic()', prefixed_body
             )
-            if self._sdwa_result_format(sem) == 'amdgpu::sdwa::ResultFormat::F16':
-                prefixed_body = self._apply_sdwa_f16_omod(
-                    prefixed_body,
-                    'inst',
-                    transcendental=sem.name in F16_TRANSCENDENTAL_OPS,
-                )
-            if sem.data_type == 'f16':
-                for result_format in ('F16', 'PK_F16'):
-                    helper = (
-                        'amdgpu::sdwa::output_modifier<'
-                        f'amdgpu::sdwa::ResultFormat::{result_format}>'
-                    )
-                    prefixed_body = prefixed_body.replace(
-                        f'{helper}(*this, wf)', f'{helper}(inst, wf)'
-                    )
             prefixed_body = prefixed_body.replace(
                 'amdgpu::vop3_fp8_decode_e5m3(*this)',
                 'amdgpu::vop3_fp8_decode_e5m3(inst)',
             )
             prefixed_body = _re.sub(
-                r'(amdgpu::sdwa_conversion_to_f16<[\w:]+>)\(\*this, wf\)',
-                r'\1(inst, wf)',
-                prefixed_body,
-            )
-            prefixed_body = _re.sub(
                 r'\s*\(void\)wf;\s*(?://[^\n]*)?\n?', '\n', prefixed_body
-            )
-            result_format = self._sdwa_result_format(sem)
-            output_policy = self._sdwa_output_policy(
-                sem, arithmetic=mnemonic.endswith('_vop2')
-            )
-            prefixed_body = _re.sub(
-                r'amdgpu::RegisterAccess\(wf\)\.write_lane\(\s*'
-                r'(inst\.[A-Za-z_][A-Za-z0-9_]*),\s*lane,\s*',
-                rf'sdwa::write_lane<{result_format}{output_policy}>'
-                r'(inst, wf, \1, lane, ',
-                prefixed_body,
-            )
-            prefixed_body = _re.sub(
-                r'amdgpu::RegisterAccess\(wf\)\.write_lane64\(\s*'
-                r'(inst\.[A-Za-z_][A-Za-z0-9_]*),\s*lane,\s*',
-                rf'sdwa::write_lane64<{result_format}>' r'(inst, wf, \1, lane, ',
-                prefixed_body,
             )
             prefixed_body = prefixed_body.replace(
                 '  uint64_t exec = wf.exec();',
@@ -19772,34 +18826,22 @@ class CodeGenerator:
         shared_dir = os.path.join(self.out_path, 'shared')
         os.makedirs(shared_dir, exist_ok=True)
 
-        from amdisa.codegen.execute.simd_codegen import (
-            simd_extra_includes,
-            simd_probe_line,
-        )
-
         guard = 'ROCJITSU_ISA_AMDGPU_SHARED_EXECUTE_SHARED_H_'
         lines = CppFile._prologue_comment().splitlines()
         lines += [
             f'#ifndef {guard}',
             f'#define {guard}',
             '',
-            '#include "rocjitsu/vm/amdgpu/wavefront.h"',
-            '#include "rocjitsu/vm/amdgpu/compute_unit.h"',
-            '#include "rocjitsu/vm/amdgpu/mem_state.h"',
-            '#include "rocjitsu/vm/amdgpu/register_access.h"',
+            '#include "rocjitsu/vm/amdgpu/cu/wavefront.h"',
+            '#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"',
+            '#include "rocjitsu/vm/amdgpu/cu/mem_state.h"',
+            '#include "rocjitsu/vm/amdgpu/cu/register_access.h"',
             '#include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_scalar.h"',
             '#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"',
             '#include "rocjitsu/isa/arch/amdgpu/shared/scalar_f16_source.h"',
             '#include "rocjitsu/isa/arch/amdgpu/shared/alu_exceptions.h"',
-            '#include "rocjitsu/isa/arch/amdgpu/shared/transcendental.h"',
-            '#include "rocjitsu/isa/arch/amdgpu/shared/pseudo_scalar.h"',
-            '#include "rocjitsu/isa/arch/amdgpu/shared/fp_mode.h"',
-            '#include "rocjitsu/isa/arch/amdgpu/shared/gfx11_dot2.h"',
             '#include "rocjitsu/isa/arch/amdgpu/shared/lds_direct.h"',
-            '#include "rocjitsu/isa/arch/amdgpu/shared/gfx12_dot.h"',
-            '#include "rocjitsu/isa/arch/amdgpu/shared/division.h"',
-            '#include "rocjitsu/isa/arch/amdgpu/shared/cube.h"',
-            *simd_extra_includes(),
+            '#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"',
             '#include "util/data_types.h"',
             '#include "util/except.h"',
             '#include "util/log.h"',
@@ -19838,63 +18880,6 @@ class CodeGenerator:
                 f'[[maybe_unused]] Inst &inst, [[maybe_unused]] Wavefront &wf'
                 f'{result_parameter}) {{'
             )
-            probe, prefixed_body = share_stages(
-                simd_probe_line(
-                    mnemonic,
-                    true16_vop3=is_true16_vop3,
-                    result_writer='commit_result' if uses_result_writer else None,
-                ),
-                prefixed_body,
-            )
-            if mnemonic.rsplit('_', 1)[0].upper() in FLUSH_NEAREST_F32_OPS:
-                # These mappings ignore guest rounding. Keep output scaling and clamp
-                # under the saved environment too: OMOD can overflow or touch
-                # signaling NaNs, and SIMD clamp compares NaN results.
-                lines.append('  fp_mode::ScopedEnvironment environment(0);')
-            alu_classifiers = {
-                'v_mul_f32_vop2': 'classify_mul_f32_vop2',
-                'v_mul_f32_vop3': 'classify_mul_f32_vop3',
-                'v_sqrt_f32_vop1': 'classify_sqrt_f32_vop1',
-                'v_sqrt_f32_vop3': 'classify_sqrt_f32_vop3',
-                'v_div_fixup_f32_vop3': 'classify_div_fixup_f32_exceptions',
-                'v_div_fixup_f64_vop3': 'classify_div_fixup_f64_exceptions',
-                'v_rcp_iflag_f32_vop1': 'classify_rcp_iflag_f32_exceptions',
-                'v_rcp_iflag_f32_vop3': 'classify_rcp_iflag_f32_exceptions',
-            }
-            if mnemonic in ('v_add_f16_vop2', 'v_add_f16_vop3'):
-                lines.append(
-                    '  if (wf.cu().arch() == rocjitsu::IsaFamily::Rdna1 || '
-                    'wf.cu().arch() == rocjitsu::IsaFamily::Rdna2)'
-                )
-                lines.append('    record_gfx10_add_f16_exceptions(inst, wf);')
-            operation = {
-                'v_add_f32': 'Add',
-                'v_sub_f32': 'Subtract',
-                'v_subrev_f32': 'ReverseSubtract',
-                'v_fma_f32': 'Fma',
-            }.get(mnemonic.rsplit('_', 1)[0])
-            if operation is not None:
-                rhs = 'vsrc1' if mnemonic.endswith('_vop2') else 'src1'
-                lines.append('  if (wf.cu().arch() == rocjitsu::IsaFamily::Rdna3_5)')
-                lines.append(
-                    '    rdna3_5::record_alu_causes(wf, rdna3_5::arithmetic_flags<'
-                    f'rdna3_5::FmaOperation::{operation}>(inst, wf, inst.{rhs}));'
-                )
-            classifier = alu_classifiers.get(mnemonic)
-            if classifier is not None:
-                lines.append(f'  uint32_t alu_causes = {classifier}(inst, wf);')
-                # SIMD probes return directly after a successful fast-path
-                # execution. Latch the architectural sticky status before any
-                # such return; the classifier separately records the transient
-                # per-instruction causes used for trap delivery.
-                lines.append('  wf.set_trapsts(wf.trapsts() | alu_causes);')
-            if probe is not None:
-                if classifier is None:
-                    lines.append(probe)
-                else:
-                    lines.append('  if (!alu_exception_trap_enables(wf)) {')
-                    lines.append(probe.replace('  ', '    ', 1))
-                    lines.append('  }')
             lines.append(prefixed_body)
             lines.append('}')
             lines.append('')
@@ -20690,15 +19675,15 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
             '  std::optional<uint64_t> literal64_value() const override;\n'
             '  std::optional<uint64_t> const_value() const override;\n'
         )
-        simd_public_decl = ''
-        simd_private_decl = ''
+        bulk_public_decl = ''
+        bulk_private_decl = ''
         execution_backend_public_decl = (
             '  bool execution_backend_available() const override;\n'
         )
         packed_16bit_field = ''
         if uses_packed_16bit_sources or self.isa_spec.profile.split_execution_sources:
-            simd_public_decl = '  bool simd_capable() const override;\n'
-            simd_private_decl = (
+            bulk_public_decl = '  bool supports_bulk_access() const override;\n'
+            bulk_private_decl = (
                 '  void read_lane_chunk(const amdgpu::Wavefront &wf, uint32_t lane_base, uint32_t count,\n'
                 '                       uint32_t *out) const override;\n'
                 '  void write_lane_chunk(amdgpu::Wavefront &wf, uint32_t lane_base, uint32_t count,\n'
@@ -20719,10 +19704,10 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
         # WARNING: final, kStaticRegisterAccess, and this friendship form the typed-access
         # contract. Removing any of these restores vtable dispatch, silently degrading performance.
         execution_decls = (
-            f'{simd_public_decl}'
+            f'{bulk_public_decl}'
             'private:\n'
             '  friend class amdgpu::RegisterAccess;\n'
-            f'{simd_private_decl}'
+            f'{bulk_private_decl}'
             '  uint32_t read_scalar(const amdgpu::Wavefront &wf) const override;\n'
             '  uint32_t read_lane(const amdgpu::Wavefront &wf, uint32_t lane) const override;\n'
             '  void write_scalar(amdgpu::Wavefront &wf, uint32_t val) const override;\n'
@@ -20750,22 +19735,20 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                 '          detail::current_isa_operand_backend_inline()))'
             )
             execution_decls += (
-                '  std::optional<uint32_t> simd_vgpr_base_impl(const amdgpu::Wavefront &wf) const override;\n'
-                '  std::optional<uint32_t> simd_vgpr_base_mut_impl(amdgpu::Wavefront &wf) const override;\n'
-                '  amdgpu::ConstVgprStorage simd_vgpr_storage_impl(const amdgpu::Wavefront &wf) const override;\n'
-                '  amdgpu::VgprStorage simd_vgpr_storage_mut_impl(amdgpu::Wavefront &wf) const override;\n'
-                '  amdgpu::ConstVgprStoragePair64 simd_vgpr_storage64_impl(const amdgpu::Wavefront &wf) const override;\n'
-                '  amdgpu::VgprStoragePair64 simd_vgpr_storage64_mut_impl(amdgpu::Wavefront &wf) const override;\n'
-                '  void simd_notify_read_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask, uint8_t byte_mask) const override;\n'
-                '  void simd_notify_read_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask, uint8_t byte_mask) const override;\n'
-                '  void simd_notify_read64_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask, uint8_t byte_mask) const override;\n'
-                '  void simd_notify_read64_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask, uint8_t byte_mask) const override;\n'
-                '  void simd_notify_write_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask, uint8_t byte_mask) const override;\n'
-                '  void simd_notify_write64_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask, uint8_t byte_mask) const override;\n'
+                '  std::optional<uint32_t> vgpr_base_impl(const amdgpu::Wavefront &wf) const override;\n'
+                '  std::optional<uint32_t> vgpr_base_mut_impl(amdgpu::Wavefront &wf) const override;\n'
+                '  amdgpu::ConstVgprStorage vgpr_storage_impl(const amdgpu::Wavefront &wf) const override;\n'
+                '  amdgpu::VgprStorage vgpr_storage_mut_impl(amdgpu::Wavefront &wf) const override;\n'
+                '  amdgpu::ConstVgprStoragePair64 vgpr_storage64_impl(const amdgpu::Wavefront &wf) const override;\n'
+                '  amdgpu::VgprStoragePair64 vgpr_storage64_mut_impl(amdgpu::Wavefront &wf) const override;\n'
+                '  void notify_vgpr_read_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask, uint8_t byte_mask) const override;\n'
+                '  void notify_vgpr_read64_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask, uint8_t byte_mask) const override;\n'
+                '  void notify_vgpr_write_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask, uint8_t byte_mask) const override;\n'
+                '  void notify_vgpr_write64_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask, uint8_t byte_mask) const override;\n'
                 '  /// Same-image dispatch table populated by the execution TU before decode.\n'
                 '  /// This is not a registration ABI between independently loaded DSOs.\n'
                 '  struct ExecutionBackend {\n'
-                '    bool (Operand::*simd_capable)() const = nullptr;\n'
+                '    bool (Operand::*supports_bulk_access)() const = nullptr;\n'
                 '    void (Operand::*read_lane_chunk)(const amdgpu::Wavefront &, uint32_t, uint32_t, uint32_t *) const = nullptr;\n'
                 '    void (Operand::*write_lane_chunk)(amdgpu::Wavefront &, uint32_t, uint32_t, const uint32_t *, uint64_t) const = nullptr;\n'
                 '    uint32_t (Operand::*read_scalar)(const amdgpu::Wavefront &) const = nullptr;\n'
@@ -20776,21 +19759,19 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                 '    void (Operand::*write_lane64)(amdgpu::Wavefront &, uint32_t, uint64_t) const = nullptr;\n'
                 '    uint64_t (Operand::*read_scalar64)(const amdgpu::Wavefront &) const = nullptr;\n'
                 '    void (Operand::*write_scalar64)(amdgpu::Wavefront &, uint64_t) const = nullptr;\n'
-                '    std::optional<uint32_t> (Operand::*simd_vgpr_base)(const amdgpu::Wavefront &) const = nullptr;\n'
-                '    std::optional<uint32_t> (Operand::*simd_vgpr_base_mut)(amdgpu::Wavefront &) const = nullptr;\n'
-                '    amdgpu::ConstVgprStorage (Operand::*simd_vgpr_storage)(const amdgpu::Wavefront &) const = nullptr;\n'
-                '    amdgpu::VgprStorage (Operand::*simd_vgpr_storage_mut)(amdgpu::Wavefront &) const = nullptr;\n'
-                '    amdgpu::ConstVgprStoragePair64 (Operand::*simd_vgpr_storage64)(const amdgpu::Wavefront &) const = nullptr;\n'
-                '    amdgpu::VgprStoragePair64 (Operand::*simd_vgpr_storage64_mut)(amdgpu::Wavefront &) const = nullptr;\n'
-                '    void (Operand::*simd_notify_read)(const amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;\n'
-                '    void (Operand::*simd_notify_read_mut)(amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;\n'
-                '    void (Operand::*simd_notify_read64)(const amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;\n'
-                '    void (Operand::*simd_notify_read64_mut)(amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;\n'
-                '    void (Operand::*simd_notify_write_mut)(amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;\n'
-                '    void (Operand::*simd_notify_write64_mut)(amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;\n'
+                '    std::optional<uint32_t> (Operand::*vgpr_base)(const amdgpu::Wavefront &) const = nullptr;\n'
+                '    std::optional<uint32_t> (Operand::*vgpr_base_mut)(amdgpu::Wavefront &) const = nullptr;\n'
+                '    amdgpu::ConstVgprStorage (Operand::*vgpr_storage)(const amdgpu::Wavefront &) const = nullptr;\n'
+                '    amdgpu::VgprStorage (Operand::*vgpr_storage_mut)(amdgpu::Wavefront &) const = nullptr;\n'
+                '    amdgpu::ConstVgprStoragePair64 (Operand::*vgpr_storage64)(const amdgpu::Wavefront &) const = nullptr;\n'
+                '    amdgpu::VgprStoragePair64 (Operand::*vgpr_storage64_mut)(amdgpu::Wavefront &) const = nullptr;\n'
+                '    void (Operand::*notify_vgpr_read)(const amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;\n'
+                '    void (Operand::*notify_vgpr_read64)(const amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;\n'
+                '    void (Operand::*notify_vgpr_write_mut)(amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;\n'
+                '    void (Operand::*notify_vgpr_write64_mut)(amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;\n'
                 '  };\n'
                 '  const ExecutionBackend *execution_backend_ = nullptr;\n'
-                '  bool simd_capable_exec() const;\n'
+                '  bool supports_bulk_access_exec() const;\n'
                 '  void read_lane_chunk_exec(const amdgpu::Wavefront &, uint32_t, uint32_t, uint32_t *) const;\n'
                 '  void write_lane_chunk_exec(amdgpu::Wavefront &, uint32_t, uint32_t, const uint32_t *, uint64_t) const;\n'
                 '  uint32_t read_scalar_exec(const amdgpu::Wavefront &) const;\n'
@@ -20801,18 +19782,16 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                 '  void write_lane64_exec(amdgpu::Wavefront &, uint32_t, uint64_t) const;\n'
                 '  uint64_t read_scalar64_exec(const amdgpu::Wavefront &) const;\n'
                 '  void write_scalar64_exec(amdgpu::Wavefront &, uint64_t) const;\n'
-                '  std::optional<uint32_t> simd_vgpr_base_exec(const amdgpu::Wavefront &) const;\n'
-                '  std::optional<uint32_t> simd_vgpr_base_mut_exec(amdgpu::Wavefront &) const;\n'
-                '  amdgpu::ConstVgprStorage simd_vgpr_storage_exec(const amdgpu::Wavefront &) const;\n'
-                '  amdgpu::VgprStorage simd_vgpr_storage_mut_exec(amdgpu::Wavefront &) const;\n'
-                '  amdgpu::ConstVgprStoragePair64 simd_vgpr_storage64_exec(const amdgpu::Wavefront &) const;\n'
-                '  amdgpu::VgprStoragePair64 simd_vgpr_storage64_mut_exec(amdgpu::Wavefront &) const;\n'
-                '  void simd_notify_read_exec(const amdgpu::Wavefront &, uint64_t, uint8_t) const;\n'
-                '  void simd_notify_read_mut_exec(amdgpu::Wavefront &, uint64_t, uint8_t) const;\n'
-                '  void simd_notify_read64_exec(const amdgpu::Wavefront &, uint64_t, uint8_t) const;\n'
-                '  void simd_notify_read64_mut_exec(amdgpu::Wavefront &, uint64_t, uint8_t) const;\n'
-                '  void simd_notify_write_mut_exec(amdgpu::Wavefront &, uint64_t, uint8_t) const;\n'
-                '  void simd_notify_write64_mut_exec(amdgpu::Wavefront &, uint64_t, uint8_t) const;\n'
+                '  std::optional<uint32_t> vgpr_base_exec(const amdgpu::Wavefront &) const;\n'
+                '  std::optional<uint32_t> vgpr_base_mut_exec(amdgpu::Wavefront &) const;\n'
+                '  amdgpu::ConstVgprStorage vgpr_storage_exec(const amdgpu::Wavefront &) const;\n'
+                '  amdgpu::VgprStorage vgpr_storage_mut_exec(amdgpu::Wavefront &) const;\n'
+                '  amdgpu::ConstVgprStoragePair64 vgpr_storage64_exec(const amdgpu::Wavefront &) const;\n'
+                '  amdgpu::VgprStoragePair64 vgpr_storage64_mut_exec(amdgpu::Wavefront &) const;\n'
+                '  void notify_vgpr_read_exec(const amdgpu::Wavefront &, uint64_t, uint8_t) const;\n'
+                '  void notify_vgpr_read64_exec(const amdgpu::Wavefront &, uint64_t, uint8_t) const;\n'
+                '  void notify_vgpr_write_mut_exec(amdgpu::Wavefront &, uint64_t, uint8_t) const;\n'
+                '  void notify_vgpr_write64_mut_exec(amdgpu::Wavefront &, uint64_t, uint8_t) const;\n'
             )
 
         unpacked_tags = {
@@ -20932,8 +19911,8 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                 mask_init = ''
                 if packed:
                     mask_init = (
-                        f'if (size_bits == 16 && ({condition})) '
-                        'set_register_byte_mask((encoding_value & 128) ? 0xc : 0x3);'
+                        f'if (size_bits == 16 && ({condition})) {{ '
+                        'set_register_byte_mask((encoding_value & 128) ? 0xc : 0x3); }'
                     )
                 decoded_vector.append(
                     f'    if (encoding_value >= {opsel_name}::{pattern.min_enum} && '
@@ -20941,8 +19920,9 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                     f'initialize_vgpr_reference({index});{mask_init}}}\n'
                 )
             validation = (
-                f'    if (!({valid_expr}))\n'
+                f'    if (!({valid_expr})) {{\n'
                 f'      defer_encoding_error(EncodingError::{error});\n'
+                '    }\n'
                 if canonical
                 else ''
             )
@@ -20961,6 +19941,14 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
             + '  }\n'
         )
 
+        executable_scalar = (
+            '  if (execution_backend_) {\n'
+            '    initialize_scalar_encoding(is_immediate_type(opr_type), has_register_selector());\n'
+            '  }\n'
+            if self.isa_spec.profile.split_execution_sources
+            else ''
+        )
+
         def selector_ctor(signature, kind='opr_type', fields='', constants=''):
             return cgen.Line(
                 f'Operand::Operand({signature})\n'
@@ -20968,6 +19956,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                 f'{execution_backend_ctor_init}{fields} {{\n'
                 f'{constants}{selector_validation}'
                 '  is_vgpr_ = is_vgpr_operand_type(opr_type);\n'
+                f'{executable_scalar}'
                 '}'
             )
 
@@ -21087,9 +20076,9 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                              (!delegate() || delegate()->execution_backend_available());
                     }
 
-                    bool Operand::simd_capable() const {
-                      decltype(ExecutionBackend::simd_capable) callback =
-                          execution_backend_ ? execution_backend_->simd_capable : nullptr;
+                    bool Operand::supports_bulk_access() const {
+                      decltype(ExecutionBackend::supports_bulk_access) callback =
+                          execution_backend_ ? execution_backend_->supports_bulk_access : nullptr;
                       return callback ? (this->*callback)() : false;
                     }
 
@@ -21200,96 +20189,83 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                     }
 
                     std::optional<uint32_t>
-                    Operand::simd_vgpr_base_impl(const amdgpu::Wavefront &wf) const {
-                      decltype(ExecutionBackend::simd_vgpr_base) callback =
-                          execution_backend_ ? execution_backend_->simd_vgpr_base : nullptr;
+                    Operand::vgpr_base_impl(const amdgpu::Wavefront &wf) const {
+                      decltype(ExecutionBackend::vgpr_base) callback =
+                          execution_backend_ ? execution_backend_->vgpr_base : nullptr;
                       return callback ? (this->*callback)(wf) : std::nullopt;
                     }
 
                     std::optional<uint32_t>
-                    Operand::simd_vgpr_base_mut_impl(amdgpu::Wavefront &wf) const {
-                      decltype(ExecutionBackend::simd_vgpr_base_mut) callback =
-                          execution_backend_ ? execution_backend_->simd_vgpr_base_mut : nullptr;
+                    Operand::vgpr_base_mut_impl(amdgpu::Wavefront &wf) const {
+                      decltype(ExecutionBackend::vgpr_base_mut) callback =
+                          execution_backend_ ? execution_backend_->vgpr_base_mut : nullptr;
                       return callback ? (this->*callback)(wf) : std::nullopt;
                     }
 
                     amdgpu::ConstVgprStorage
-                    Operand::simd_vgpr_storage_impl(const amdgpu::Wavefront &wf) const {
-                      decltype(ExecutionBackend::simd_vgpr_storage) callback =
-                          execution_backend_ ? execution_backend_->simd_vgpr_storage : nullptr;
+                    Operand::vgpr_storage_impl(const amdgpu::Wavefront &wf) const {
+                      decltype(ExecutionBackend::vgpr_storage) callback =
+                          execution_backend_ ? execution_backend_->vgpr_storage : nullptr;
                       return callback ? (this->*callback)(wf) : amdgpu::ConstVgprStorage{};
                     }
 
                     amdgpu::VgprStorage
-                    Operand::simd_vgpr_storage_mut_impl(amdgpu::Wavefront &wf) const {
-                      decltype(ExecutionBackend::simd_vgpr_storage_mut) callback =
-                          execution_backend_ ? execution_backend_->simd_vgpr_storage_mut : nullptr;
+                    Operand::vgpr_storage_mut_impl(amdgpu::Wavefront &wf) const {
+                      decltype(ExecutionBackend::vgpr_storage_mut) callback =
+                          execution_backend_ ? execution_backend_->vgpr_storage_mut : nullptr;
                       return callback ? (this->*callback)(wf) : amdgpu::VgprStorage{};
                     }
 
                     amdgpu::ConstVgprStoragePair64
-                    Operand::simd_vgpr_storage64_impl(const amdgpu::Wavefront &wf) const {
-                      decltype(ExecutionBackend::simd_vgpr_storage64) callback =
-                          execution_backend_ ? execution_backend_->simd_vgpr_storage64 : nullptr;
+                    Operand::vgpr_storage64_impl(const amdgpu::Wavefront &wf) const {
+                      decltype(ExecutionBackend::vgpr_storage64) callback =
+                          execution_backend_ ? execution_backend_->vgpr_storage64 : nullptr;
                       return callback ? (this->*callback)(wf)
                                       : amdgpu::ConstVgprStoragePair64{};
                     }
 
                     amdgpu::VgprStoragePair64
-                    Operand::simd_vgpr_storage64_mut_impl(amdgpu::Wavefront &wf) const {
-                      decltype(ExecutionBackend::simd_vgpr_storage64_mut) callback =
-                          execution_backend_ ? execution_backend_->simd_vgpr_storage64_mut : nullptr;
+                    Operand::vgpr_storage64_mut_impl(amdgpu::Wavefront &wf) const {
+                      decltype(ExecutionBackend::vgpr_storage64_mut) callback =
+                          execution_backend_ ? execution_backend_->vgpr_storage64_mut : nullptr;
                       return callback ? (this->*callback)(wf)
                                       : amdgpu::VgprStoragePair64{};
                     }
 
-                    void Operand::simd_notify_read_impl(const amdgpu::Wavefront &wf,
+                    void Operand::notify_vgpr_read_impl(const amdgpu::Wavefront &wf,
                                                         uint64_t lane_mask,
                                                         uint8_t byte_mask) const {
-                      if (decltype(ExecutionBackend::simd_notify_read) callback =
-                              execution_backend_ ? execution_backend_->simd_notify_read : nullptr)
+                      if (decltype(ExecutionBackend::notify_vgpr_read) callback =
+                              execution_backend_ ? execution_backend_->notify_vgpr_read : nullptr)
                         (this->*callback)(wf, lane_mask, byte_mask);
                     }
 
-                    void Operand::simd_notify_read_mut_impl(amdgpu::Wavefront &wf,
-                                                            uint64_t lane_mask,
-                                                            uint8_t byte_mask) const {
-                      if (decltype(ExecutionBackend::simd_notify_read_mut) callback =
-                              execution_backend_ ? execution_backend_->simd_notify_read_mut : nullptr)
-                        (this->*callback)(wf, lane_mask, byte_mask);
-                    }
 
-                    void Operand::simd_notify_read64_impl(const amdgpu::Wavefront &wf,
+
+                    void Operand::notify_vgpr_read64_impl(const amdgpu::Wavefront &wf,
                                                           uint64_t lane_mask,
                                                           uint8_t byte_mask) const {
-                      if (decltype(ExecutionBackend::simd_notify_read64) callback =
-                              execution_backend_ ? execution_backend_->simd_notify_read64 : nullptr)
+                      if (decltype(ExecutionBackend::notify_vgpr_read64) callback =
+                              execution_backend_ ? execution_backend_->notify_vgpr_read64 : nullptr)
                         (this->*callback)(wf, lane_mask, byte_mask);
                     }
 
-                    void Operand::simd_notify_read64_mut_impl(amdgpu::Wavefront &wf,
-                                                              uint64_t lane_mask,
-                                                              uint8_t byte_mask) const {
-                      if (decltype(ExecutionBackend::simd_notify_read64_mut) callback =
-                              execution_backend_ ? execution_backend_->simd_notify_read64_mut
-                                                 : nullptr)
-                        (this->*callback)(wf, lane_mask, byte_mask);
-                    }
 
-                    void Operand::simd_notify_write_mut_impl(amdgpu::Wavefront &wf,
+
+                    void Operand::notify_vgpr_write_mut_impl(amdgpu::Wavefront &wf,
                                                              uint64_t lane_mask,
                                                              uint8_t byte_mask) const {
-                      if (decltype(ExecutionBackend::simd_notify_write_mut) callback =
-                              execution_backend_ ? execution_backend_->simd_notify_write_mut
+                      if (decltype(ExecutionBackend::notify_vgpr_write_mut) callback =
+                              execution_backend_ ? execution_backend_->notify_vgpr_write_mut
                                                  : nullptr)
                         (this->*callback)(wf, lane_mask, byte_mask);
                     }
 
-                    void Operand::simd_notify_write64_mut_impl(amdgpu::Wavefront &wf,
+                    void Operand::notify_vgpr_write64_mut_impl(amdgpu::Wavefront &wf,
                                                                uint64_t lane_mask,
                                                                uint8_t byte_mask) const {
-                      if (decltype(ExecutionBackend::simd_notify_write64_mut) callback =
-                              execution_backend_ ? execution_backend_->simd_notify_write64_mut
+                      if (decltype(ExecutionBackend::notify_vgpr_write64_mut) callback =
+                              execution_backend_ ? execution_backend_->notify_vgpr_write64_mut
                                                  : nullptr)
                         (this->*callback)(wf, lane_mask, byte_mask);
                     }
@@ -21447,7 +20423,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
         # Single source of truth for "does this operand resolve to per-lane VGPR
         # storage, and if so what's the offset within the wavefront's VGPR
         # allocation?". Used by read_lane/read_lane64/write_lane/write_lane64
-        # and by every SIMD method below. Adding a new VGPR-bearing operand
+        # and by every bulk-access method below. Adding a new VGPR-bearing operand
         # type means editing this helper, not chasing dispatch through ~8
         # callsites.
         _resolved_vgpr_offset_lines = [
@@ -21499,7 +20475,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
         def _inert_guard(ret_expr: str = '', cond: str = _inert_cond) -> str:
             # Benign-inert read/write for placeholder/metadata fieldless
             # operands, gated on construction-time capability flags. Read /
-            # classify / SIMD paths use the default cond (!reads_value()).
+            # classification and bulk-access paths use the default cond (!reads_value()).
             # Write accessors pass cond='!is_writable()'. Pass ret_expr=''
             # for void methods.
             ret_stmt = f'    return {ret_expr};\n' if ret_expr else '    return;\n'
@@ -21591,17 +20567,17 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
             '}'
         )
 
-        simd_methods = ''
+        bulk_methods = ''
         if uses_packed_16bit_sources:
-            simd_methods = textwrap.dedent('''\
-                bool Operand::simd_capable() const {
+            bulk_methods = textwrap.dedent('''\
+                bool Operand::supports_bulk_access() const {
                   if (delegate())
-                    return delegate()->simd_capable();
+                    return delegate()->supports_bulk_access();
                   if (packed_16bit_vgpr_source(packed_16bit_source_, size_bits_, opr_type_, encoding_value_))
                     return false;
                   if (packed_16bit_vgpr_dst(packed_16bit_dst_, size_bits_, opr_type_, encoding_value_))
                     return false;
-                  return AmdgpuIsaOperand<Isa>::simd_capable();
+                  return AmdgpuIsaOperand<Isa>::supports_bulk_access();
                 }
 
                 void Operand::read_lane_chunk(const amdgpu::Wavefront &wf, uint32_t lane_base, uint32_t count,
@@ -21635,17 +20611,17 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
 
                 ''')
             if self.isa_spec.profile.split_execution_sources:
-                simd_methods = textwrap.dedent('''\
-                    bool Operand::simd_capable() const {
+                bulk_methods = textwrap.dedent('''\
+                    bool Operand::supports_bulk_access() const {
                       if (delegate())
-                        return delegate()->simd_capable();
+                        return delegate()->supports_bulk_access();
                       if (!reads_value())
                         return false;
                       if (packed_16bit_vgpr_source(packed_16bit_source_, size_bits_, opr_type_, encoding_value_))
                         return false;
                       if (packed_16bit_vgpr_dst(packed_16bit_dst_, size_bits_, opr_type_, encoding_value_))
                         return false;
-                      return Isa::simd_capable_value(opr_type_, encoding_value_);
+                      return Isa::supports_bulk_access_value(opr_type_, encoding_value_);
                     }
 
                     void Operand::read_lane_chunk(const amdgpu::Wavefront &wf, uint32_t lane_base,
@@ -21709,28 +20685,19 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                       uint32_t reg = wf.vgpr_alloc().base + voff;
                       if (!raw_compute_unit(wf.cu()).owns_vgpr_range(wf, reg, 1))
                         return;
-                      uint64_t full_mask = util::mask<uint64_t>(static_cast<int>(count));
-                      uint8_t *dst = raw_compute_unit(wf.cu()).raw_vgpr_data(reg);
-                      if ((mask & full_mask) == full_mask) {
-                        std::memcpy(dst + lane_base * sizeof(uint32_t), vals,
-                                    count * sizeof(uint32_t));
-                        return;
-                      }
-                      for (uint32_t i = 0; i < count; ++i)
-                        if (mask & (1ULL << i))
-                          std::memcpy(dst + (lane_base + i) * sizeof(uint32_t), &vals[i],
-                                      sizeof(uint32_t));
+                      raw_compute_unit(wf.cu()).writable_vgpr_storage(wf, reg)
+                          .store_chunk(lane_base, count, vals, mask);
                     }
 
                     ''')
         elif self.isa_spec.profile.split_execution_sources:
-            simd_methods = textwrap.dedent('''\
-                bool Operand::simd_capable() const {
+            bulk_methods = textwrap.dedent('''\
+                bool Operand::supports_bulk_access() const {
                   if (delegate())
-                    return delegate()->simd_capable();
+                    return delegate()->supports_bulk_access();
                   if (!reads_value())
                     return false;
-                  return Isa::simd_capable_value(opr_type_, encoding_value_);
+                  return Isa::supports_bulk_access_value(opr_type_, encoding_value_);
                 }
 
                 void Operand::read_lane_chunk(const amdgpu::Wavefront &wf, uint32_t lane_base,
@@ -21783,17 +20750,8 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                   uint32_t reg = wf.vgpr_alloc().base + voff;
                   if (!raw_compute_unit(wf.cu()).owns_vgpr_range(wf, reg, 1))
                     return;
-                  uint64_t full_mask = util::mask<uint64_t>(static_cast<int>(count));
-                  uint8_t *dst = raw_compute_unit(wf.cu()).raw_vgpr_data(reg);
-                  if ((mask & full_mask) == full_mask) {
-                    std::memcpy(dst + lane_base * sizeof(uint32_t), vals,
-                                count * sizeof(uint32_t));
-                    return;
-                  }
-                  for (uint32_t i = 0; i < count; ++i)
-                    if (mask & (1ULL << i))
-                      std::memcpy(dst + (lane_base + i) * sizeof(uint32_t), &vals[i],
-                                  sizeof(uint32_t));
+                  raw_compute_unit(wf.cu()).writable_vgpr_storage(wf, reg)
+                      .store_chunk(lane_base, count, vals, mask);
                 }
 
                 ''')
@@ -21831,17 +20789,17 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
             + '\n'
             '} // namespace\n'
             '\n'
-            '// ISA-scoped SIMD traits are used directly by split execution output.\n'
+            '// ISA-scoped operand traits are used directly by split execution output.\n'
             '// Non-split profiles consume them through AmdgpuIsaOperand<Isa>.\n'
             + _resolved_vgpr_offset_body
             + _resolved_vgpr_offset_with_wf_body
             + '\n\n'
-            'bool Isa::simd_capable_value(OperandType opr_type, int ev) {\n'
+            'bool Isa::supports_bulk_access_value(OperandType opr_type, int ev) {\n'
             '  return resolved_vgpr_offset(opr_type, ev).has_value() ||\n'
             f'         is_immediate_type(opr_type) || amdgpu::can_resolve_src_scalar(ev, rocjitsu::IsaFamily::{self.isa_spec.arch_name.capitalize()});\n'
             '}\n'
             '\n'
-            + simd_methods
+            + bulk_methods
             + 'uint32_t Operand::read_scalar(const amdgpu::Wavefront &wf) const {\n'
             '  if (delegate()) return amdgpu::RegisterAccess(wf).read_scalar(*delegate());\n'
             + _inert_guard('0u')
@@ -21910,7 +20868,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                 f'{resolve_code}'
             )
             for method in (
-                'simd_capable',
+                'supports_bulk_access',
                 'read_lane_chunk',
                 'write_lane_chunk',
                 'read_scalar',
@@ -21927,7 +20885,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                 )
             execution_code += '\n\n' + textwrap.dedent('''\
                 std::optional<uint32_t>
-                Operand::simd_vgpr_base_exec(const amdgpu::Wavefront &wf) const {
+                Operand::vgpr_base_exec(const amdgpu::Wavefront &wf) const {
                   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this))
                     return wf.vgpr_alloc().base +
                            amdgpu::apply_gpr_idx(wf, *off, vgpr_msb_role());
@@ -21935,7 +20893,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                 }
 
                 std::optional<uint32_t>
-                Operand::simd_vgpr_base_mut_exec(amdgpu::Wavefront &wf) const {
+                Operand::vgpr_base_mut_exec(amdgpu::Wavefront &wf) const {
                   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
                     amdgpu::VgprMsbRole role =
                         vgpr_msb_role() == amdgpu::VgprMsbRole::None
@@ -21947,19 +20905,17 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                 }
 
                 amdgpu::ConstVgprStorage
-                Operand::simd_vgpr_storage_exec(const amdgpu::Wavefront &wf) const {
+                Operand::vgpr_storage_exec(const amdgpu::Wavefront &wf) const {
                   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
                     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, vgpr_msb_role());
                     const auto &cu = raw_compute_unit(wf.cu());
-                    return {reinterpret_cast<const uint32_t *>(
-                                cu.raw_vgpr_data(wf.vgpr_alloc().base + voff)),
-                            cu.vgpr_storage_lane_count()};
+                    return cu.readable_vgpr_storage(wf.vgpr_alloc().base + voff);
                   }
                   return {};
                 }
 
                 amdgpu::VgprStorage
-                Operand::simd_vgpr_storage_mut_exec(amdgpu::Wavefront &wf) const {
+                Operand::vgpr_storage_mut_exec(amdgpu::Wavefront &wf) const {
                   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
                     amdgpu::VgprMsbRole role =
                         vgpr_msb_role() == amdgpu::VgprMsbRole::None
@@ -21967,29 +20923,24 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                             : vgpr_msb_role();
                     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, role);
                     auto &cu = raw_compute_unit(wf.cu());
-                    return {reinterpret_cast<uint32_t *>(
-                                cu.raw_vgpr_data(wf.vgpr_alloc().base + voff)),
-                            cu.vgpr_storage_lane_count()};
+                    return cu.writable_vgpr_storage(wf, wf.vgpr_alloc().base + voff);
                   }
                   return {};
                 }
 
                 amdgpu::ConstVgprStoragePair64
-                Operand::simd_vgpr_storage64_exec(const amdgpu::Wavefront &wf) const {
+                Operand::vgpr_storage64_exec(const amdgpu::Wavefront &wf) const {
                   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
                     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, vgpr_msb_role());
                     uint32_t reg = wf.vgpr_alloc().base + voff;
                     const auto &cu = raw_compute_unit(wf.cu());
-                    return {{reinterpret_cast<const uint32_t *>(cu.raw_vgpr_data(reg)),
-                             cu.vgpr_storage_lane_count()},
-                            {reinterpret_cast<const uint32_t *>(cu.raw_vgpr_data(reg + 1)),
-                             cu.vgpr_storage_lane_count()}};
+                    return {cu.readable_vgpr_storage(reg), cu.readable_vgpr_storage(reg + 1)};
                   }
                   return {};
                 }
 
                 amdgpu::VgprStoragePair64
-                Operand::simd_vgpr_storage64_mut_exec(amdgpu::Wavefront &wf) const {
+                Operand::vgpr_storage64_mut_exec(amdgpu::Wavefront &wf) const {
                   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
                     amdgpu::VgprMsbRole role =
                         vgpr_msb_role() == amdgpu::VgprMsbRole::None
@@ -21998,15 +20949,12 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, role);
                     uint32_t reg = wf.vgpr_alloc().base + voff;
                     auto &cu = raw_compute_unit(wf.cu());
-                    return {{reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(reg)),
-                             cu.vgpr_storage_lane_count()},
-                            {reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(reg + 1)),
-                             cu.vgpr_storage_lane_count()}};
+                    return {cu.writable_vgpr_storage(wf, reg), cu.writable_vgpr_storage(wf, reg + 1)};
                   }
                   return {};
                 }
 
-                void Operand::simd_notify_read_exec(const amdgpu::Wavefront &wf,
+                void Operand::notify_vgpr_read_exec(const amdgpu::Wavefront &wf,
                                                     uint64_t lane_mask,
                                                     uint8_t byte_mask) const {
                   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
@@ -22016,17 +20964,9 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                   }
                 }
 
-                void Operand::simd_notify_read_mut_exec(amdgpu::Wavefront &wf,
-                                                        uint64_t lane_mask,
-                                                        uint8_t byte_mask) const {
-                  if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
-                    uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, vgpr_msb_role());
-                    raw_compute_unit(wf.cu()).notify_vgpr_read(
-                        &wf, wf.vgpr_alloc().base + voff, lane_mask, byte_mask);
-                  }
-                }
 
-                void Operand::simd_notify_read64_exec(const amdgpu::Wavefront &wf,
+
+                void Operand::notify_vgpr_read64_exec(const amdgpu::Wavefront &wf,
                                                       uint64_t lane_mask,
                                                       uint8_t byte_mask) const {
                   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
@@ -22037,18 +20977,9 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                   }
                 }
 
-                void Operand::simd_notify_read64_mut_exec(amdgpu::Wavefront &wf,
-                                                          uint64_t lane_mask,
-                                                          uint8_t byte_mask) const {
-                  if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
-                    uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, vgpr_msb_role());
-                    uint32_t reg = wf.vgpr_alloc().base + voff;
-                    raw_compute_unit(wf.cu()).notify_vgpr_read(&wf, reg, lane_mask, byte_mask);
-                    raw_compute_unit(wf.cu()).notify_vgpr_read(&wf, reg + 1, lane_mask, byte_mask);
-                  }
-                }
 
-                void Operand::simd_notify_write_mut_exec(amdgpu::Wavefront &wf,
+
+                void Operand::notify_vgpr_write_mut_exec(amdgpu::Wavefront &wf,
                                                          uint64_t lane_mask,
                                                          uint8_t byte_mask) const {
                   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
@@ -22062,7 +20993,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                   }
                 }
 
-                void Operand::simd_notify_write64_mut_exec(amdgpu::Wavefront &wf,
+                void Operand::notify_vgpr_write64_mut_exec(amdgpu::Wavefront &wf,
                                                            uint64_t lane_mask,
                                                            uint8_t byte_mask) const {
                   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
@@ -22079,7 +21010,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
 
                 const void *Operand::full_execution_backend() {
                   static const ExecutionBackend backend{
-                      &Operand::simd_capable_exec,
+                      &Operand::supports_bulk_access_exec,
                       &Operand::read_lane_chunk_exec,
                       &Operand::write_lane_chunk_exec,
                       &Operand::read_scalar_exec,
@@ -22090,25 +21021,23 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                       &Operand::write_lane64_exec,
                       &Operand::read_scalar64_exec,
                       &Operand::write_scalar64_exec,
-                      &Operand::simd_vgpr_base_exec,
-                      &Operand::simd_vgpr_base_mut_exec,
-                      &Operand::simd_vgpr_storage_exec,
-                      &Operand::simd_vgpr_storage_mut_exec,
-                      &Operand::simd_vgpr_storage64_exec,
-                      &Operand::simd_vgpr_storage64_mut_exec,
-                      &Operand::simd_notify_read_exec,
-                      &Operand::simd_notify_read_mut_exec,
-                      &Operand::simd_notify_read64_exec,
-                      &Operand::simd_notify_read64_mut_exec,
-                      &Operand::simd_notify_write_mut_exec,
-                      &Operand::simd_notify_write64_mut_exec,
+                      &Operand::vgpr_base_exec,
+                      &Operand::vgpr_base_mut_exec,
+                      &Operand::vgpr_storage_exec,
+                      &Operand::vgpr_storage_mut_exec,
+                      &Operand::vgpr_storage64_exec,
+                      &Operand::vgpr_storage64_mut_exec,
+                      &Operand::notify_vgpr_read_exec,
+                      &Operand::notify_vgpr_read64_exec,
+                      &Operand::notify_vgpr_write_mut_exec,
+                      &Operand::notify_vgpr_write64_mut_exec,
                   };
                   return &backend;
                 }
 
                 bool Operand::full_execution_backend_complete() {
                   const auto is_complete = [](const ExecutionBackend &backend) {
-                    return backend.simd_capable != nullptr &&
+                    return backend.supports_bulk_access != nullptr &&
                            backend.read_lane_chunk != nullptr &&
                            backend.write_lane_chunk != nullptr &&
                            backend.read_scalar != nullptr &&
@@ -22119,18 +21048,18 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                            backend.write_lane64 != nullptr &&
                            backend.read_scalar64 != nullptr &&
                            backend.write_scalar64 != nullptr &&
-                           backend.simd_vgpr_base != nullptr &&
-                           backend.simd_vgpr_base_mut != nullptr &&
-                           backend.simd_vgpr_storage != nullptr &&
-                           backend.simd_vgpr_storage_mut != nullptr &&
-                           backend.simd_vgpr_storage64 != nullptr &&
-                           backend.simd_vgpr_storage64_mut != nullptr &&
-                           backend.simd_notify_read != nullptr &&
-                           backend.simd_notify_read_mut != nullptr &&
-                           backend.simd_notify_read64 != nullptr &&
-                           backend.simd_notify_read64_mut != nullptr &&
-                           backend.simd_notify_write_mut != nullptr &&
-                           backend.simd_notify_write64_mut != nullptr;
+                           backend.vgpr_base != nullptr &&
+                           backend.vgpr_base_mut != nullptr &&
+                           backend.vgpr_storage != nullptr &&
+                           backend.vgpr_storage_mut != nullptr &&
+                           backend.vgpr_storage64 != nullptr &&
+                           backend.vgpr_storage64_mut != nullptr &&
+                           backend.notify_vgpr_read != nullptr &&
+
+                           backend.notify_vgpr_read64 != nullptr &&
+
+                           backend.notify_vgpr_write_mut != nullptr &&
+                           backend.notify_vgpr_write64_mut != nullptr;
                   };
                   return is_complete(*static_cast<const ExecutionBackend *>(
                       full_execution_backend()));
@@ -22251,11 +21180,11 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                         if lds_direct_src0
                         else []
                     ),
-                    ('rocjitsu/isa/isa_operand_simd_inl.h', False),
-                    ('rocjitsu/vm/amdgpu/compute_unit.h', False),
-                    ('rocjitsu/vm/amdgpu/operand_execution_access.h', False),
-                    ('rocjitsu/vm/amdgpu/register_access.h', False),
-                    ('rocjitsu/vm/amdgpu/wavefront.h', False),
+                    ('rocjitsu/isa/isa_operand_bulk_inl.h', False),
+                    ('rocjitsu/vm/amdgpu/cu/compute_unit.h', False),
+                    ('rocjitsu/vm/amdgpu/cu/operand_execution_access.h', False),
+                    ('rocjitsu/vm/amdgpu/cu/register_access.h', False),
+                    ('rocjitsu/vm/amdgpu/cu/wavefront.h', False),
                     *(
                         [('rocjitsu/isa/arch/amdgpu/shared/lds_direct.h', False)]
                         if gfx10_lds_direct
@@ -22288,10 +21217,10 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                         ),
                         False,
                     ),
-                    ('rocjitsu/isa/isa_operand_simd_inl.h', False),
-                    ('rocjitsu/vm/amdgpu/compute_unit.h', False),
-                    ('rocjitsu/vm/amdgpu/register_access.h', False),
-                    ('rocjitsu/vm/amdgpu/wavefront.h', False),
+                    ('rocjitsu/isa/isa_operand_bulk_inl.h', False),
+                    ('rocjitsu/vm/amdgpu/cu/compute_unit.h', False),
+                    ('rocjitsu/vm/amdgpu/cu/register_access.h', False),
+                    ('rocjitsu/vm/amdgpu/cu/wavefront.h', False),
                     ('rocjitsu/isa/arch/amdgpu/shared/scalar_operand_resolve.h', False),
                     ('format', True),
                     ('optional', True),
@@ -22481,8 +21410,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                 cgen.Block(
                     [
                         cgen.Statement(
-                            'return emit_error.emit() << "Invalid instruction opcode: " '
-                            '<< std::format("{:X}", *opcode)'
+                            'return invalid_instruction_opcode(*opcode, emit_error)'
                         ),
                     ]
                 ),
@@ -22877,7 +21805,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                     False,
                 )
             )
-        decoder_impl_includes.extend([('bit', True), ('format', True)])
+        decoder_impl_includes.append(('bit', True))
         class_impl_file = CppFile(
             'decoder',
             self.out_path,

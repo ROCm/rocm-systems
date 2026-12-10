@@ -24,6 +24,7 @@ from amdisa.codegen.execute.rj_arith_scalar import (
     supports_scalar,
     gen_scalar,
 )
+from rj_arith_headers import assert_routes_symbol
 
 
 def context(arch, name, dst, src):
@@ -331,3 +332,44 @@ def test_older_wide_count_and_shift_keep_their_mixed_widths(arch):
     assert 'uint64_t input0 = registers.read_scalar64(a)' in body
     assert 'uint32_t result = 0' in body
     assert 'registers.write_scalar(dst, result)' in body
+
+
+@pytest.mark.parametrize(
+    'name',
+    [
+        'S_ADD_F16',
+        'S_MIN_F32',
+        'S_MAX_F16',
+        'S_CVT_HI_F32_F16',
+        'S_FMAC_F32',
+        'S_CVT_PK_RTZ_F16_F32',
+    ],
+)
+def test_gfx1150_scalar_policy_and_commit(name):
+    inputs = 1 if name == 'S_CVT_HI_F32_F16' else 2
+    body = gen_scalar(context('rdna3_5', name, ['dst'], ['a', 'b'][:inputs]))
+    assert_routes_symbol(body, f'rj_arith_{name.lower()}_gfx1150')
+    assert 'RJ_ARITH_FP_IEEE_MODE' in body
+    assert body.index('!wf.dx10_clamp()') < body.index('const int status')
+    assert 'flags |= RJ_ARITH_FP_DX10_CLAMP_OFF' in body
+    assert body.index('registers.write_scalar') < body.index('wf.raise_alu_causes')
+    assert body.index('instruction_execution_failed()') < body.index('const int status')
+    assert body.index('status != RJ_ARITH_SUCCESS') < body.index(
+        'write_scalar(dst, result)'
+    )
+
+
+@pytest.mark.parametrize('name', ('S_CMP_EQ_F16', 'S_CMP_U_F32'))
+def test_gfx1150_scalar_comparisons_forward_dx10_before_committing_scc(name):
+    body = gen_scalar(context('rdna3_5', name, [], ['a', 'b']))
+    assert_routes_symbol(body, f'rj_arith_{name.lower()}_gfx1150')
+    assert body.index('RJ_ARITH_FP_DX10_CLAMP_OFF') < body.index('const int status')
+    assert body.index('status != RJ_ARITH_SUCCESS') < body.index('wf.write_scc')
+    assert body.index('wf.write_scc') < body.index('wf.raise_alu_causes')
+
+
+@pytest.mark.parametrize(
+    'name', ['S_MIN_NUM_F16', 'S_MAX_NUM_F32', 'S_MINIMUM_F16', 'S_MAXIMUM_F32']
+)
+def test_gfx1150_does_not_advertise_newer_selection_forms(name):
+    assert gen_scalar(context('rdna3_5', name, ['dst'], ['a', 'b'])) is None

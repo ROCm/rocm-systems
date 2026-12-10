@@ -7,13 +7,12 @@
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
+#include "rj_cpu/rj_cpu.h"
 namespace {
 // Validate controls before reads; both halves of an aliased source remain available.
 template <int Lanes, bool Signed>
 int run(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
         const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (mode >> 32) {
     if constexpr (Lanes == 32) {
       return rocjitsu::arith::execute_dpp(
@@ -48,13 +47,13 @@ int run(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::nibble_pack_x86_64_v4(Signed, Lanes, exec_mask, uint32_t(mode), d[0], a[0]);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::nibble_pack_x86_64_v3(Signed, Lanes, exec_mask, uint32_t(mode), d[0], a[0]);
     return RJ_ARITH_SUCCESS;
   }

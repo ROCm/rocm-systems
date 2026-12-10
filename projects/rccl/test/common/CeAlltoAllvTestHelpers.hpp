@@ -34,12 +34,17 @@ inline bool isCeRuntimeDriverSupported()
 struct CeAlltoAllvMockComm
 {
     ncclComm comm{};
+    // Non-symmetric windows carry their RMA handle directly; ncclHierCeAvailable requires one on both.
+    ncclDevrWindow sendWinStorage{};
+    ncclDevrWindow recvWinStorage{};
 
     CeAlltoAllvMockComm() { reset(); }
 
     void reset()
     {
         std::memset(&comm, 0, sizeof(comm));
+        sendWinStorage.rmaHostWins[0] = &sendWinStorage;
+        recvWinStorage.rmaHostWins[0] = &recvWinStorage;
         comm.nNodes            = 1;
         comm.nRanks            = 4;
         comm.rank              = 0;
@@ -79,6 +84,8 @@ struct CeAlltoAllvMockComm
     }
 
     ncclComm* get() { return &comm; }
+    ncclDevrWindow* sendWin() { return &sendWinStorage; }
+    ncclDevrWindow* recvWin() { return &recvWinStorage; }
 };
 
 } // namespace RcclUnitTesting
