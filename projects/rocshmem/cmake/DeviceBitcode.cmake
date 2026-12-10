@@ -242,8 +242,14 @@ foreach(gpu_arch ${BITCODE_GPU_ARCHS})
     add_custom_command(
       OUTPUT ${bc_file}
       COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/bitcode/${gpu_arch}
-      COMMAND ${LLVM_CLANG} ${_COMPILE_FLAGS} -c ${src_file} -o ${bc_file}
+      # The driver drops -MD/-MF for --cuda-device-only compiles, so request the
+      # depfile from the device cc1 directly; otherwise header edits never
+      # rebuild the bitcode.
+      COMMAND ${LLVM_CLANG} ${_COMPILE_FLAGS}
+              -Xclang -dependency-file -Xclang ${bc_file}.d -Xclang -MT -Xclang ${bc_file}
+              -c ${src_file} -o ${bc_file}
       DEPENDS ${src_file}
+      DEPFILE ${bc_file}.d
       COMMENT "Compiling ${src_name} to bitcode for ${gpu_arch}"
       VERBATIM
     )
