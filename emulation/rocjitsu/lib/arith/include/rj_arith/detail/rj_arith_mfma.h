@@ -32,9 +32,8 @@ int rj_arith_v_smfmac_i32_16x16x128_i8_w64(uint64_t flags, uint64_t controls, ui
 
 // Sparse signed-byte MFMA: A/B/D use 2/4/16 VGPRs, index one Wave64 VGPR.
 // CBSZ/ABID select metadata; wide forms ignore them. Accumulation wraps by default.
-// All semantics are exact. Under RJ_ARITH_FP16_OVFL, the unsuffixed entry point
-// saturates the final sum while _gfx950 saturates after each 8-group (K=32) pass;
-// other FP controls and EXEC are ignored.
+// All semantics are exact. RJ_ARITH_FP16_OVFL saturates signed accumulation after
+// each 8-group (K=32) hardware pass on both entry points; other FP controls and EXEC are ignored.
 // D is the tied accumulator; D may overlap A, B or index. Errors leave all operands unchanged.
 int rj_arith_v_smfmac_i32_32x32x32_i8_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                           const uint32_t *const *a, const uint32_t *const *b,
@@ -46,9 +45,8 @@ int rj_arith_v_smfmac_i32_32x32x32_i8_w64_gfx950(uint64_t flags, uint64_t contro
 
 // Sparse signed-byte MFMA: A/B/D use 2/4/4 VGPRs, index one Wave64 VGPR.
 // CBSZ/ABID select metadata; wide forms ignore them. Accumulation wraps by default.
-// All semantics are exact. Under RJ_ARITH_FP16_OVFL, the unsuffixed entry point
-// saturates the final sum while _gfx950 saturates after each 8-group (K=32) pass;
-// other FP controls and EXEC are ignored.
+// All semantics are exact. RJ_ARITH_FP16_OVFL saturates signed accumulation after
+// each 8-group (K=32) hardware pass on both entry points; other FP controls and EXEC are ignored.
 // D is the tied accumulator; D may overlap A, B or index. Errors leave all operands unchanged.
 int rj_arith_v_smfmac_i32_16x16x64_i8_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                           const uint32_t *const *a, const uint32_t *const *b,
@@ -118,8 +116,10 @@ static inline uint32_t rj_arith_mfma_b_source_lane(uint32_t lane, uint32_t blgp)
 // gfx908/gfx90a signed-byte MFMA: A/B use M*K*batch/256 VGPRs each,
 // C/D use M*M*batch/64. CBSZ/ABID/BLGP controls follow the encoded fields above.
 // gfx908 broadcasts across Wave64; gfx90a selects adjacent M-lane block groups.
-// All semantics use wrapping integer arithmetic; FP controls (including FP16_OVFL)
-// and EXEC are ignored. D may overlap any source; errors leave storage unchanged.
+// gfx908 wraps and ignores FP16_OVFL; gfx90a saturates the I32 accumulation after
+// each 4-element K pass under RJ_ARITH_FP16_OVFL and wraps otherwise. Other FP
+// controls and EXEC are ignored.
+// D may overlap any source; errors leave storage unchanged.
 int rj_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx908(uint64_t flags, uint64_t controls,
                                                  uint32_t *const *d, const uint32_t *const *a,
                                                  const uint32_t *const *b,
@@ -351,10 +351,10 @@ int rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(uint64_t flags, uint64_t control
 
 // Signed-byte MFMA: A/B use M*K*batch/256 VGPRs, C/D use M*M*batch/64.
 // Accumulation wraps at 32 bits by default. Unsuffixed shared forms preserve the
-// gfx942 rules: CBSZ/ABID/BLGP permute source lanes on all shapes and
-// RJ_ARITH_FP16_OVFL saturates the final sum. On _gfx950 and the gfx950-only
-// 16x16x64/32x32x32 forms, single-batch shapes ignore CBSZ/ABID/BLGP and
-// RJ_ARITH_FP16_OVFL saturates signed accumulation after each K<=16 hardware pass.
+// gfx942 rules: CBSZ/ABID/BLGP permute source lanes on all shapes. On _gfx950 and the
+// gfx950-only 16x16x64/32x32x32 forms, single-batch shapes ignore CBSZ/ABID/BLGP. Every
+// entry point under RJ_ARITH_FP16_OVFL saturates signed accumulation after each K<=16
+// hardware pass.
 // All semantics share exact integer arithmetic.
 // All 64 lanes participate, EXEC is ignored, and operands may overlap D.
 int rj_arith_v_mfma_i32_32x32x4_2b_i8_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,

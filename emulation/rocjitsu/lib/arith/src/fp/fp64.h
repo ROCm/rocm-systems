@@ -34,6 +34,10 @@ enum class Fp64 {
   Rsq
 };
 
+constexpr bool integral_fp64(Fp64 op) {
+  return op == Fp64::Trunc || op == Fp64::Floor || op == Fp64::Ceil || op == Fp64::Rndne;
+}
+
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
 // Evaluate FP64 arithmetic. Preserve destination lanes outside exec_mask.
 // Requires the named CPU features and validated instruction controls. ADD/MUL/FMA select NaNs

@@ -196,13 +196,15 @@ void expect_captured_conversion_gfx11(Call call, uint32_t mode, uint64_t modifie
 // packing. References return one or two words; comparators own numeric rules.
 // Exact entry points without a status parameter accept mode 3 only when status_free;
 // status_noop_exact qualifies non-DPP mode-3 calls whose hardware leaves TRAPSTS unchanged.
-// reports_status marks entry points that accumulate FP status in mode 3.
+// reports_status marks entry points that accumulate FP status in mode 3;
+// reports_silent qualifies status-parameter entry points that accept mode 3 without reporting.
 template <int Lanes, int Operands, int InputWords, int OutputWords, bool Dpp, typename Call,
           typename Reference, typename Compare>
 void check_conversion(Call call, const Registers<8, Lanes> &input, Reference reference,
                       Compare compare, uint64_t modifiers, bool exact, uint64_t guest_flags = 0,
                       uint64_t separately_tested_modifiers = 0, bool status_free = true,
-                      bool status_noop_exact = false, bool reports_status = false) {
+                      bool status_noop_exact = false, bool reports_status = false,
+                      bool reports_silent = false) {
   using Mask = WaveMask<Lanes>;
   using Source = const uint32_t *const *;
   constexpr bool status_parameter =
@@ -262,8 +264,9 @@ void check_conversion(Call call, const Registers<8, Lanes> &input, Reference ref
                                                                                        : 3);
         const bool dpp_mode = (mode & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16)) != 0;
         const bool status_supported =
-            reports_status ||
-            (status_noop_exact ? !dpp_mode : (!status_parameter && (!exact || status_free)));
+            reports_status || (status_noop_exact ? !dpp_mode
+                                                 : ((!status_parameter || reports_silent) &&
+                                                    (!exact || status_free)));
         int error =
             semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS && !status_supported
                 ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS

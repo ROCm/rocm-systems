@@ -485,8 +485,8 @@ void VFmaMixF32Vop3p::execute_impl(amdgpu::Wavefront &wf) {
       ((inst_.opsel_hi & 1) && amdgpu::is_inline_float_src(inst_.src0) ? 1u : 0u) |
       ((inst_.opsel_hi & 2) && amdgpu::is_inline_float_src(inst_.src1) ? 2u : 0u) |
       (inst_.opsel_hi_2 && amdgpu::is_inline_float_src(inst_.src2) ? 4u : 0u);
-  amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_fma_mix_f32_w32_gfx12,
-                                   rj_arith_v_fma_mix_f32_w64_gfx12, wf.cu().arithmetic_flags(),
+  amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_fma_mix_f32_w32_gfx1250,
+                                   rj_arith_v_fma_mix_f32_w64_gfx1250, wf.cu().arithmetic_flags(),
                                    modifiers, vdst, src0, src1, src2, narrow_sources, 0xF, false,
                                    true);
 }
@@ -525,8 +525,8 @@ RJ_NOINLINE void VFmaMixF32Vop3p::execute_modifier_impl(amdgpu::Wavefront &wf) {
       ((inst_.opsel_hi & 1) && amdgpu::is_inline_float_src(inst_.src0) ? 1u : 0u) |
       ((inst_.opsel_hi & 2) && amdgpu::is_inline_float_src(inst_.src1) ? 2u : 0u) |
       (inst_.opsel_hi_2 && amdgpu::is_inline_float_src(inst_.src2) ? 4u : 0u);
-  amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_fma_mix_f32_w32_gfx12,
-                                   rj_arith_v_fma_mix_f32_w64_gfx12, wf.cu().arithmetic_flags(),
+  amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_fma_mix_f32_w32_gfx1250,
+                                   rj_arith_v_fma_mix_f32_w64_gfx1250, wf.cu().arithmetic_flags(),
                                    modifiers, vdst, src0, src1, src2, narrow_sources, 0xF, false,
                                    true);
   dpp_write_mask_scope_.restore();
@@ -551,8 +551,8 @@ void VFmaMixloF16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
       ((inst_.opsel_hi & 1) && amdgpu::is_inline_float_src(inst_.src0) ? 1u : 0u) |
       ((inst_.opsel_hi & 2) && amdgpu::is_inline_float_src(inst_.src1) ? 2u : 0u) |
       (inst_.opsel_hi_2 && amdgpu::is_inline_float_src(inst_.src2) ? 4u : 0u);
-  amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_fma_mixlo_f16_w32_gfx12,
-                                   rj_arith_v_fma_mixlo_f16_w64_gfx12, wf.cu().arithmetic_flags(),
+  amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_fma_mixlo_f16_w32_gfx1250,
+                                   rj_arith_v_fma_mixlo_f16_w64_gfx1250, wf.cu().arithmetic_flags(),
                                    modifiers, vdst, src0, src1, src2, narrow_sources, 0x3, false,
                                    true);
 }
@@ -591,8 +591,8 @@ RJ_NOINLINE void VFmaMixloF16Vop3p::execute_modifier_impl(amdgpu::Wavefront &wf)
       ((inst_.opsel_hi & 1) && amdgpu::is_inline_float_src(inst_.src0) ? 1u : 0u) |
       ((inst_.opsel_hi & 2) && amdgpu::is_inline_float_src(inst_.src1) ? 2u : 0u) |
       (inst_.opsel_hi_2 && amdgpu::is_inline_float_src(inst_.src2) ? 4u : 0u);
-  amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_fma_mixlo_f16_w32_gfx12,
-                                   rj_arith_v_fma_mixlo_f16_w64_gfx12, wf.cu().arithmetic_flags(),
+  amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_fma_mixlo_f16_w32_gfx1250,
+                                   rj_arith_v_fma_mixlo_f16_w64_gfx1250, wf.cu().arithmetic_flags(),
                                    modifiers, vdst, src0, src1, src2, narrow_sources, 0x3, false,
                                    true);
   dpp_write_mask_scope_.restore();
@@ -617,8 +617,8 @@ void VFmaMixhiF16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
       ((inst_.opsel_hi & 1) && amdgpu::is_inline_float_src(inst_.src0) ? 1u : 0u) |
       ((inst_.opsel_hi & 2) && amdgpu::is_inline_float_src(inst_.src1) ? 2u : 0u) |
       (inst_.opsel_hi_2 && amdgpu::is_inline_float_src(inst_.src2) ? 4u : 0u);
-  amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_fma_mixhi_f16_w32_gfx12,
-                                   rj_arith_v_fma_mixhi_f16_w64_gfx12, wf.cu().arithmetic_flags(),
+  amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_fma_mixhi_f16_w32_gfx1250,
+                                   rj_arith_v_fma_mixhi_f16_w64_gfx1250, wf.cu().arithmetic_flags(),
                                    modifiers, vdst, src0, src1, src2, narrow_sources, 0xC, false,
                                    true);
 }
@@ -657,8 +657,8 @@ RJ_NOINLINE void VFmaMixhiF16Vop3p::execute_modifier_impl(amdgpu::Wavefront &wf)
       ((inst_.opsel_hi & 1) && amdgpu::is_inline_float_src(inst_.src0) ? 1u : 0u) |
       ((inst_.opsel_hi & 2) && amdgpu::is_inline_float_src(inst_.src1) ? 2u : 0u) |
       (inst_.opsel_hi_2 && amdgpu::is_inline_float_src(inst_.src2) ? 4u : 0u);
-  amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_fma_mixhi_f16_w32_gfx12,
-                                   rj_arith_v_fma_mixhi_f16_w64_gfx12, wf.cu().arithmetic_flags(),
+  amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_fma_mixhi_f16_w32_gfx1250,
+                                   rj_arith_v_fma_mixhi_f16_w64_gfx1250, wf.cu().arithmetic_flags(),
                                    modifiers, vdst, src0, src1, src2, narrow_sources, 0xC, false,
                                    true);
   dpp_write_mask_scope_.restore();

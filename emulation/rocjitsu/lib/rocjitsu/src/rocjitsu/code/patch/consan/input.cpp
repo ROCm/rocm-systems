@@ -497,7 +497,8 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
     std::vector<size_t> pending_transfers;
     // Only same-block, single-dword definitions establish that the ordinary
     // TENSORcnt is the guest's completion mode. Every other definition kills proof.
-    RegisterSet ordinary_tensor_completion;
+    RegisterSet tensor_counter_completion;
+    RegisterSet tensor_local_load;
     for (const Instruction &instruction : block->instructions()) {
       if (instruction_count++ >= limits.instructions) {
         return reject(error, InputErrorCode::ResourceLimit, "instruction analysis budget exceeded");
@@ -560,13 +561,17 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
       const bool async = program.accesses.size() != previous_accesses &&
                          is_async_transfer(program.accesses.back().origin);
       const bool tensor = program.accesses.size() != previous_accesses &&
-                          program.accesses.back().origin == AccessOrigin::TensorToLds;
-      if (tensor &&
-          !ordinary_tensor_completion.contains({RegClass::SGPR, program.accesses.back().tensor_d1}))
-        return reject(
-            error, InputErrorCode::UnsupportedSynchronization,
-            "tensor descriptor may request atomic-barrier completion or workgroup multicast",
-            offset);
+                          is_tensor_transfer(program.accesses.back().origin);
+      if (tensor) {
+        const NativeLdsAccess &access = program.accesses.back();
+        const RegisterRef control{RegClass::SGPR, access.tensor_d1};
+        if (!tensor_counter_completion.contains(control))
+          return reject(error, InputErrorCode::UnsupportedSynchronization,
+                        "tensor descriptor may request atomic-barrier completion", offset);
+        if (access.origin == AccessOrigin::TensorToLds && !tensor_local_load.contains(control))
+          return reject(error, InputErrorCode::UnsupportedSynchronization,
+                        "tensor load descriptor may request workgroup multicast", offset);
+      }
       if ((async || tensor) && !pending_transfers.empty())
         return reject(
             error, InputErrorCode::UnsupportedSynchronization,
@@ -606,7 +611,8 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
         latest = &instruction;
       }
       const InstDefUse effects(instruction, program.wave_size);
-      ordinary_tensor_completion -= effects.defs;
+      tensor_counter_completion -= effects.defs;
+      tensor_local_load -= effects.defs;
       if ((operation == amdgpu::Operation::S_MOV_B32 ||
            operation == amdgpu::Operation::S_AND_B32) &&
           instruction.num_dst_operands() > 0) {
@@ -616,8 +622,10 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
             const std::optional<uint64_t> literal = instruction.src_operand(i)->const_value();
             // D1[0] bits 15:0 are the multicast workgroup mask; bit 18
             // redirects completion to an LDS atomic barrier.
-            if (literal && (*literal & ((1u << 18) | 0xffffu)) == 0)
-              ordinary_tensor_completion.expand(*dst);
+            if (literal && (*literal & (1u << 18)) == 0)
+              tensor_counter_completion.expand(*dst);
+            if (literal && (*literal & 0xffffu) == 0)
+              tensor_local_load.expand(*dst);
           }
       }
       if (program.accesses.size() != previous_accesses)

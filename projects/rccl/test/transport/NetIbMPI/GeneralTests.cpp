@@ -346,6 +346,13 @@ TEST_F(NetIbMPITest, RegisterGpuMemory) {
     int ndev = 0;
     AssertInitAndGetDevices(&ndev);
 
+    // regMr takes a GPU VA only with peermem; a DMA-BUF-only NIC (bng_re) is covered by the DMA-BUF tests.
+    ncclNetProperties_t props;
+    ASSERT_EQ(GetDeviceProperties(0, &props), ncclSuccess);
+    if (SkipAgreedAcrossRanks(!(props.ptrSupport & NCCL_PTR_CUDA))) {
+        GTEST_SKIP() << "GDR via peermem not supported on this NIC, skipping GPU regMr test";
+    }
+
     const int rank = MPIEnvironment::world_rank;
     ConnectionPair pair;
     NetConnectionGuard connGuard(net_);
@@ -686,7 +693,7 @@ TEST_F(NetIbMPITest, FlushAfterRecv) {
     ncclNetProperties_t props;
     ASSERT_EQ(GetDeviceProperties(0, &props), ncclSuccess);
 
-    if (!(props.ptrSupport & NCCL_PTR_CUDA)) {
+    if (SkipAgreedAcrossRanks(!(props.ptrSupport & NCCL_PTR_CUDA))) {
         GTEST_SKIP() << "GDR not supported, skipping flush test";
     }
 
@@ -1051,8 +1058,8 @@ TEST_F(NetIbMPITest, ListenCloseListen) {
     ASSERT_EQ(InitNetIb(), ncclSuccess);
 
     int mergedDev = CreateMergedDevice(4);
-    if (mergedDev == -1) {
-        GTEST_SKIP() << mergeSkipReason_;
+    if (SkipAgreedAcrossRanks(mergedDev == -1)) {
+        GTEST_SKIP() << (mergedDev == -1 ? mergeSkipReason_ : "the peer could not create the merged device");
     }
 
     for (int iter = 0; iter < 3; iter++) {
@@ -1197,12 +1204,12 @@ TEST_F(NetIbMPITest, MultipleSimultaneousListens) {
         if (props[d].speed == targetSpeed) compat.push_back(d);
 
     int mergedDevA = CreateMergedDevice(2);
-    if (mergedDevA == -1) {
-        GTEST_SKIP() << mergeSkipReason_;
+    if (SkipAgreedAcrossRanks(mergedDevA == -1)) {
+        GTEST_SKIP() << (mergedDevA == -1 ? mergeSkipReason_ : "the peer could not create the merged device");
     }
     int mergedDevB = CreateMergedDevice(3, /*speedGroupStart=*/2);
-    if (mergedDevB == -1) {
-        GTEST_SKIP() << mergeSkipReason_;
+    if (SkipAgreedAcrossRanks(mergedDevB == -1)) {
+        GTEST_SKIP() << (mergedDevB == -1 ? mergeSkipReason_ : "the peer could not create the merged device");
     }
 
     // Physical device = first NIC from merged A's group
@@ -1437,8 +1444,8 @@ TEST_F(NetIbMPITest, RapidConnectDisconnect) {
     ASSERT_FALSE(physDevs.empty()) << "No physical devices found";
 
     int mergedDev = CreateMergedDevice(3);
-    if (mergedDev == -1) {
-        GTEST_SKIP() << mergeSkipReason_;
+    if (SkipAgreedAcrossRanks(mergedDev == -1)) {
+        GTEST_SKIP() << (mergedDev == -1 ? mergeSkipReason_ : "the peer could not create the merged device");
     }
 
 

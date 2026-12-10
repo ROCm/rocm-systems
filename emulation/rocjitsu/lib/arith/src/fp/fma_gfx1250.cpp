@@ -9,6 +9,10 @@ namespace {
 template <auto Operation, typename Mask, typename... Args>
 int gfx1250_fma(uint64_t flags, Mask exec_mask, Args... args) {
   using namespace rocjitsu::arith;
+  // CDNA5 qualification is pending, so strict numerics are not promised (as for gfx1250 MUL).
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  }
   if (reports_fp_status(flags)) {
     int error = Operation(without_fp_status(flags), Mask(0), args..., nullptr);
     return error ? error : RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;

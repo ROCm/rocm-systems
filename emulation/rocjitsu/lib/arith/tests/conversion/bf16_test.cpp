@@ -55,9 +55,6 @@ uint32_t widen_gfx950_reference(uint32_t raw, uint64_t flags, uint32_t mode) {
   if (effective & RJ_ARITH_ALU_NEG_A) {
     x ^= 0x80000000U;
   }
-  if ((flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) && (x & 0x7f800000U) == 0) {
-    x &= 0x80000000U;
-  }
   uint32_t mag = x & 0x7fffffffU;
   if (mag > 0x7f800000U) {
     if ((effective & RJ_ARITH_ALU_CLAMP) && !(flags & RJ_ARITH_FP_DX10_CLAMP_OFF)) {
@@ -243,7 +240,7 @@ TEST(ConversionBf16StochasticW64Gfx950, Arithmetic) {
 
 // MI350X Wave 4B captures (w4b_kuhar_sdwa_dpp_legacy.bin, 81,920 lanes across all 10 MODE presets
 // including MODE=0x000 and 0x0ff) establish that gfx950 v_cvt_f32_bf16_sdwa ignores OMOD across
-// all guest MODEs, honors source modifiers, input/output denormal flushing, sNaN quieting, and
+// all guest MODEs, honors source modifiers, output denormal flushing, sNaN quieting, and
 // CLAMP to [0, 1] (with MODE.DX10_CLAMP NaN handling), and raises no architectural TRAPSTS
 // (qualifying bit_exact_strict_with_fp_status).
 TEST(ConversionBf16WidenGfx950, SdwaOutputIgnoresOmodAndAcceptsFpStatus) {
@@ -314,6 +311,47 @@ TEST(ConversionBf16WidenGfx950, SdwaOutputIgnoresOmodAndAcceptsFpStatus) {
         EXPECT_EQ(w32_src.v[1][1], expected_two);
         EXPECT_EQ(w64_src.v[1][0], expected_inf);
         EXPECT_EQ(w64_src.v[1][63], expected_two);
+      }
+    }
+  }
+}
+
+// MI350X witness (mi355x FP-status captures, `v_cvt_f32_bf16 v230, v220`, rows 14 and 15): BF16
+// subnormals 0x0001 / 0x8001 widen to 0x00010000 / 0x80010000 unless FP32 output denormals are
+// flushed. MODE 0x2a0 (flush input, allow output) and 0x2f0 / 0x230 keep them; MODE 0x250 (allow
+// input, flush output) and 0x200 / 0x2c0 return signed zero.
+TEST(ConversionBf16WidenGfx950, SubnormalInputFlushOnlyFollowsOutputControl) {
+  const uint32_t input[] = {0x0001U, 0x8001U};
+  const struct {
+    uint64_t policy;
+    uint32_t expected[2];
+  } cases[] = {
+      {0, {0x00010000U, 0x80010000U}},
+      {RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, {0x00010000U, 0x80010000U}},
+      {RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, {0, 0x80000000U}},
+      {RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, {0, 0x80000000U}},
+  };
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t semantics : semantics_modes()) {
+      for (const auto &c : cases) {
+        SCOPED_TRACE(::testing::Message()
+                     << "cpu=" << cpu << " semantics=" << semantics << " policy=" << c.policy);
+        Registers<2, 64> w32_vals{}, w64_vals{};
+        for (int lane = 0; lane < 64; ++lane) {
+          w32_vals.v[0][lane] = input[lane % 2];
+          w64_vals.v[0][lane] = input[lane % 2];
+        }
+        const uint64_t flags = cpu | semantics | c.policy;
+        ASSERT_EQ(rj_arith_v_cvt_f32_bf16_w32_gfx950(flags, ~0U, 0, w32_vals.v + 1, w32_vals.v),
+                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(rj_arith_v_cvt_f32_bf16_w64_gfx950(flags, ~0ULL, 0, w64_vals.v + 1, w64_vals.v),
+                  RJ_ARITH_SUCCESS);
+        for (int lane = 0; lane < 64; ++lane) {
+          if (lane < 32) {
+            EXPECT_EQ(w32_vals.v[1][lane], c.expected[lane % 2]) << "w32 lane " << lane;
+          }
+          EXPECT_EQ(w64_vals.v[1][lane], c.expected[lane % 2]) << "w64 lane " << lane;
+        }
       }
     }
   }

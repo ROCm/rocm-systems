@@ -573,9 +573,8 @@ TEST(CdnaVop3pPackedF32Test, SgprSourcesUseArchitectureSpecificWidth) {
   };
 
   for (const auto &arch : arch_cases) {
-    const std::string suffix = "_simd";
-    amdgpu::GpuMemory gpu_mem(std::string(arch.name) + "_pk_f32_sgpr_mem" + suffix);
-    amdgpu::L2Cache l2(std::string(arch.name) + "_pk_f32_sgpr_l2" + suffix);
+    amdgpu::GpuMemory gpu_mem(std::string(arch.name) + "_pk_f32_sgpr_mem");
+    amdgpu::L2Cache l2(std::string(arch.name) + "_pk_f32_sgpr_l2");
 
     amdgpu::ComputeUnitCore::Config cfg{};
     cfg.arch = arch.arch;
@@ -3038,8 +3037,8 @@ TEST(Cdna4Vop3Test, CmpClassF16WritesWave64UpperMaskDword) {
       {63, 0x7C00u, 0x0200u, true},  // upper SGPR dword high bit
   };
 
-  amdgpu::GpuMemory gpu_mem("cdna4_true16_class64_simd_mem");
-  amdgpu::L2Cache l2("cdna4_true16_class64_simd_l2");
+  amdgpu::GpuMemory gpu_mem("cdna4_true16_class64_mem");
+  amdgpu::L2Cache l2("cdna4_true16_class64_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Cdna4;
@@ -3093,8 +3092,8 @@ TEST(Cdna4Vop3Test, CmpClassF16WritesWave64UpperMaskDword) {
 }
 
 TEST(Cdna4Vop3Test, BcntAddsSourceAccumulator) {
-  amdgpu::GpuMemory gpu_mem("cdna4_bcnt_simd_mem");
-  amdgpu::L2Cache l2("cdna4_bcnt_simd_l2");
+  amdgpu::GpuMemory gpu_mem("cdna4_bcnt_mem");
+  amdgpu::L2Cache l2("cdna4_bcnt_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Cdna4;
@@ -3144,9 +3143,8 @@ TEST(CdnaVop3True16Test, B16I16U16OpsUseOpSelAndCdnaDestinationPolicy) {
   };
 
   for (const auto &arch : arch_cases) {
-    const std::string suffix = "_simd";
-    amdgpu::GpuMemory gpu_mem(std::string(arch.name) + "_true16_vop3_mem" + suffix);
-    amdgpu::L2Cache l2(std::string(arch.name) + "_true16_vop3_l2" + suffix);
+    amdgpu::GpuMemory gpu_mem(std::string(arch.name) + "_true16_vop3_mem");
+    amdgpu::L2Cache l2(std::string(arch.name) + "_true16_vop3_l2");
 
     amdgpu::ComputeUnitCore::Config cfg{};
     cfg.arch = arch.arch;
@@ -4355,7 +4353,7 @@ TEST(NewerOmodExecutionTest, MulReportsOnlyPermittedExceptionClasses) {
   constexpr uint32_t kInexact = 1u << 5;
 
   for (const auto &test_case : kCases) {
-    SCOPED_TRACE(std::string(test_case.name) + (" simd"));
+    SCOPED_TRACE(test_case.name);
     amdgpu::GpuMemory gpu_mem(std::string(test_case.name) + "_mul_omod_exceptions_mem");
     amdgpu::L2Cache l2(std::string(test_case.name) + "_mul_omod_exceptions_l2");
 
@@ -4427,7 +4425,7 @@ TEST(NewerOmodExecutionTest, F32AndF64FinalizeExactResults) {
   };
 
   for (const auto &test_case : kCases) {
-    SCOPED_TRACE(std::string(test_case.name) + (" simd"));
+    SCOPED_TRACE(test_case.name);
     amdgpu::GpuMemory gpu_mem(std::string(test_case.name) + "_omod_result_mem");
     amdgpu::L2Cache l2(std::string(test_case.name) + "_omod_result_l2");
 
@@ -5700,8 +5698,8 @@ TEST(Gfx1250True16Vop3Test, CmpLtI16UsesSelectedHighSourceHalf) {
 }
 
 TEST(Gfx1250True16Vop3Test, CmpClassF16UsesSelectedMaskHalf) {
-  amdgpu::GpuMemory gpu_mem("gfx1250_true16_class_simd_mem");
-  amdgpu::L2Cache l2("gfx1250_true16_class_simd_l2");
+  amdgpu::GpuMemory gpu_mem("gfx1250_true16_class_mem");
+  amdgpu::L2Cache l2("gfx1250_true16_class_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Cdna5;
@@ -5744,8 +5742,8 @@ TEST(Gfx1250True16Vop3Test, CmpClassF16UsesSelectedMaskHalf) {
 }
 
 TEST(Gfx1250True16Vop3Test, CmpxClassF16UsesSelectedMaskHalf) {
-  amdgpu::GpuMemory gpu_mem("gfx1250_true16_cmpx_class_simd_mem");
-  amdgpu::L2Cache l2("gfx1250_true16_cmpx_class_simd_l2");
+  amdgpu::GpuMemory gpu_mem("gfx1250_true16_cmpx_class_mem");
+  amdgpu::L2Cache l2("gfx1250_true16_cmpx_class_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Cdna5;
@@ -5786,8 +5784,8 @@ TEST(Gfx1250True16Vop3Test, CmpxClassF16UsesSelectedMaskHalf) {
 }
 
 TEST(Gfx1250True16Vop3Test, SpecialVop3OpsUseSelectedHalves) {
-  amdgpu::GpuMemory gpu_mem("gfx1250_true16_special_simd_mem");
-  amdgpu::L2Cache l2("gfx1250_true16_special_simd_l2");
+  amdgpu::GpuMemory gpu_mem("gfx1250_true16_special_mem");
+  amdgpu::L2Cache l2("gfx1250_true16_special_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Cdna5;
@@ -5906,8 +5904,8 @@ TEST(Gfx1250True16VopcTest, CmpLtI16ReadsPackedHighVsrc1) {
 }
 
 TEST(Rdna4True16Vop3Test, CmpGeF16UsesSelectedHighSourceHalf) {
-  amdgpu::GpuMemory gpu_mem("rdna4_true16_cmp_simd_mem");
-  amdgpu::L2Cache l2("rdna4_true16_cmp_simd_l2");
+  amdgpu::GpuMemory gpu_mem("rdna4_true16_cmp_mem");
+  amdgpu::L2Cache l2("rdna4_true16_cmp_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Rdna4;
@@ -5950,8 +5948,8 @@ TEST(Rdna4True16Vop3Test, CmpGeF16UsesSelectedHighSourceHalf) {
 }
 
 TEST(Rdna4True16Vop3Test, CmpClassF16UsesSelectedMaskHalf) {
-  amdgpu::GpuMemory gpu_mem("rdna4_true16_class_simd_mem");
-  amdgpu::L2Cache l2("rdna4_true16_class_simd_l2");
+  amdgpu::GpuMemory gpu_mem("rdna4_true16_class_mem");
+  amdgpu::L2Cache l2("rdna4_true16_class_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Rdna4;
@@ -5994,8 +5992,8 @@ TEST(Rdna4True16Vop3Test, CmpClassF16UsesSelectedMaskHalf) {
 }
 
 TEST(Rdna4True16Vop3Test, CmpClassF16InlineConstantUsesF16Broadcast) {
-  amdgpu::GpuMemory gpu_mem("rdna4_true16_class_inline_simd_mem");
-  amdgpu::L2Cache l2("rdna4_true16_class_inline_simd_l2");
+  amdgpu::GpuMemory gpu_mem("rdna4_true16_class_inline_mem");
+  amdgpu::L2Cache l2("rdna4_true16_class_inline_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Rdna4;
@@ -6036,8 +6034,8 @@ TEST(Rdna4True16Vop3Test, CmpClassF16InlineConstantUsesF16Broadcast) {
 }
 
 TEST(Rdna4True16Vop3Test, CmpxClassF16UsesSelectedMaskHalf) {
-  amdgpu::GpuMemory gpu_mem("rdna4_true16_cmpx_class_simd_mem");
-  amdgpu::L2Cache l2("rdna4_true16_cmpx_class_simd_l2");
+  amdgpu::GpuMemory gpu_mem("rdna4_true16_cmpx_class_mem");
+  amdgpu::L2Cache l2("rdna4_true16_cmpx_class_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Rdna4;
@@ -6099,8 +6097,8 @@ TEST(Rdna4True16Vop3Test, ClassF16HelperSequenceMovesMaskIntoSelectedHighHalf) {
       {10, 0x7C01u, 0x0002u, false}, // sNaN is not qNaN
   };
 
-  amdgpu::GpuMemory gpu_mem("rdna4_true16_class_seq_simd_mem");
-  amdgpu::L2Cache l2("rdna4_true16_class_seq_simd_l2");
+  amdgpu::GpuMemory gpu_mem("rdna4_true16_class_seq_mem");
+  amdgpu::L2Cache l2("rdna4_true16_class_seq_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Rdna4;
@@ -6174,8 +6172,8 @@ TEST(Rdna4True16Vop3Test, ClassF16HelperSequenceMovesMaskIntoSelectedHighHalf) {
 }
 
 TEST(Rdna4True16Vop3Test, RcpF16WritesSelectedHighDestinationHalf) {
-  amdgpu::GpuMemory gpu_mem("rdna4_true16_rcp_simd_mem");
-  amdgpu::L2Cache l2("rdna4_true16_rcp_simd_l2");
+  amdgpu::GpuMemory gpu_mem("rdna4_true16_rcp_mem");
+  amdgpu::L2Cache l2("rdna4_true16_rcp_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Rdna4;
@@ -6213,8 +6211,8 @@ TEST(Rdna4True16Vop3Test, RcpF16WritesSelectedHighDestinationHalf) {
 }
 
 TEST(Rdna4True16Vop3Test, CvtF32F16AppliesAbsToSelectedSourceHalf) {
-  amdgpu::GpuMemory gpu_mem("rdna4_true16_cvt_simd_mem");
-  amdgpu::L2Cache l2("rdna4_true16_cvt_simd_l2");
+  amdgpu::GpuMemory gpu_mem("rdna4_true16_cvt_mem");
+  amdgpu::L2Cache l2("rdna4_true16_cvt_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Rdna4;
@@ -6252,8 +6250,8 @@ TEST(Rdna4True16Vop3Test, CvtF32F16AppliesAbsToSelectedSourceHalf) {
 }
 
 TEST(Rdna4True16Vop3Test, AddF16UsesSelectedHalvesAndPreservesDestinationHalf) {
-  amdgpu::GpuMemory gpu_mem("rdna4_true16_add_f16_simd_mem");
-  amdgpu::L2Cache l2("rdna4_true16_add_f16_simd_l2");
+  amdgpu::GpuMemory gpu_mem("rdna4_true16_add_f16_mem");
+  amdgpu::L2Cache l2("rdna4_true16_add_f16_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Rdna4;
@@ -6600,8 +6598,8 @@ TEST(Rdna4True16Vop3Test, UnaryDpp8PreservesPermutedLanes) {
 }
 
 TEST(Rdna4True16Vop3Test, FmacF16UsesSelectedAccumulatorHalfAndPreservesDestinationHalf) {
-  amdgpu::GpuMemory gpu_mem("rdna4_true16_fmac_simd_mem");
-  amdgpu::L2Cache l2("rdna4_true16_fmac_simd_l2");
+  amdgpu::GpuMemory gpu_mem("rdna4_true16_fmac_mem");
+  amdgpu::L2Cache l2("rdna4_true16_fmac_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Rdna4;
@@ -6646,8 +6644,8 @@ TEST(Rdna4True16Vop3Test, FmacF16UsesSelectedAccumulatorHalfAndPreservesDestinat
 }
 
 TEST(Rdna4True16Vop3Test, TernaryI16U16UsesSelectedHalvesAndPreservesDestinationHalf) {
-  amdgpu::GpuMemory gpu_mem("rdna4_true16_ternary_simd_mem");
-  amdgpu::L2Cache l2("rdna4_true16_ternary_simd_l2");
+  amdgpu::GpuMemory gpu_mem("rdna4_true16_ternary_mem");
+  amdgpu::L2Cache l2("rdna4_true16_ternary_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Rdna4;
@@ -6703,8 +6701,8 @@ TEST(Rdna4True16Vop3Test, TernaryI16U16UsesSelectedHalvesAndPreservesDestination
 }
 
 TEST(Rdna4True16Vop3Test, SpecialVop3OpsUseSelectedHalves) {
-  amdgpu::GpuMemory gpu_mem("rdna4_true16_special_simd_mem");
-  amdgpu::L2Cache l2("rdna4_true16_special_simd_l2");
+  amdgpu::GpuMemory gpu_mem("rdna4_true16_special_mem");
+  amdgpu::L2Cache l2("rdna4_true16_special_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Rdna4;
@@ -6782,8 +6780,8 @@ TEST(Rdna4True16Vop3Test, SpecialVop3OpsUseSelectedHalves) {
 }
 
 TEST(Rdna4Vop3CndmaskTest, B32AppliesNegModifierBeforeSelect) {
-  amdgpu::GpuMemory gpu_mem("rdna4_cndmask_b32_simd_mem");
-  amdgpu::L2Cache l2("rdna4_cndmask_b32_simd_l2");
+  amdgpu::GpuMemory gpu_mem("rdna4_cndmask_b32_mem");
+  amdgpu::L2Cache l2("rdna4_cndmask_b32_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Rdna4;
@@ -6830,8 +6828,8 @@ TEST(Rdna4Vop3CndmaskTest, B32AppliesNegModifierBeforeSelect) {
 }
 
 TEST(Rdna4Atan2F16Test, SignedHalfCompareFeedsQuadrantSelect) {
-  amdgpu::GpuMemory gpu_mem("rdna4_atan2_f16_simd_mem");
-  amdgpu::L2Cache l2("rdna4_atan2_f16_simd_l2");
+  amdgpu::GpuMemory gpu_mem("rdna4_atan2_f16_mem");
+  amdgpu::L2Cache l2("rdna4_atan2_f16_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Rdna4;
@@ -6995,8 +6993,8 @@ TEST(Rdna4Atan2F16Test, TailSequenceKeepsNegativeXQuadrant) {
 }
 
 TEST(Rdna4Vop3pFmaMixTest, F32AppliesAbsModifiersFromNegHi) {
-  amdgpu::GpuMemory gpu_mem("rdna4_fma_mix_abs_simd_mem");
-  amdgpu::L2Cache l2("rdna4_fma_mix_abs_simd_l2");
+  amdgpu::GpuMemory gpu_mem("rdna4_fma_mix_abs_mem");
+  amdgpu::L2Cache l2("rdna4_fma_mix_abs_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Rdna4;
@@ -7105,8 +7103,8 @@ TEST(Rdna4Vop3pFmaMixTest, F32AppliesAbsModifiersFromNegHi) {
 }
 
 TEST(Rdna4True16Vop3Test, B16BitwiseLiteralPreservesInputSignBit) {
-  amdgpu::GpuMemory gpu_mem("rdna4_b16_bitwise_simd_mem");
-  amdgpu::L2Cache l2("rdna4_b16_bitwise_simd_l2");
+  amdgpu::GpuMemory gpu_mem("rdna4_b16_bitwise_mem");
+  amdgpu::L2Cache l2("rdna4_b16_bitwise_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Rdna4;
@@ -7473,8 +7471,8 @@ TEST(Rdna3DppTest, VAddF32RowShrMatchesWaveReduceSequence) {
       {0x060606FAU, 0xFF011803U}, // v_add_f32_dpp v3, v3, v3 row_shr:8
   };
 
-  amdgpu::GpuMemory gpu_mem("rdna3_dpp_simd_mem");
-  amdgpu::L2Cache l2("rdna3_dpp_simd_l2");
+  amdgpu::GpuMemory gpu_mem("rdna3_dpp_mem");
+  amdgpu::L2Cache l2("rdna3_dpp_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Rdna3;
@@ -8144,8 +8142,8 @@ TEST(Rdna4CvtF16Test, F32OverflowHonorsFp16OvflMode) {
 }
 
 TEST(Rdna4CvtF16Test, U16OverflowHonorsFp16OvflMode) {
-  amdgpu::GpuMemory gpu_mem("rdna4_cvt_f16_u16_ovfl_simd_mem");
-  amdgpu::L2Cache l2("rdna4_cvt_f16_u16_ovfl_simd_l2");
+  amdgpu::GpuMemory gpu_mem("rdna4_cvt_f16_u16_ovfl_mem");
+  amdgpu::L2Cache l2("rdna4_cvt_f16_u16_ovfl_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Rdna4;
@@ -8187,8 +8185,8 @@ TEST(Rdna4CvtF16Test, U16OverflowHonorsFp16OvflMode) {
 }
 
 TEST(Rdna4Fp16ValuTest, AddOverflowHonorsFp16OvflMode) {
-  amdgpu::GpuMemory gpu_mem("rdna4_add_f16_ovfl_simd_mem");
-  amdgpu::L2Cache l2("rdna4_add_f16_ovfl_simd_l2");
+  amdgpu::GpuMemory gpu_mem("rdna4_add_f16_ovfl_mem");
+  amdgpu::L2Cache l2("rdna4_add_f16_ovfl_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Rdna4;
@@ -12551,6 +12549,123 @@ TEST(SparseMmaExecution, IntegerProductsUseSparseSelectorsAndWrapAccumulators) {
                   << "row=" << row << " col=" << col;
             }
           }
+        }
+      }
+    }
+  }
+}
+// MI300A (gfx942) under MODE.FP16_OVFL=1: C = 0x7fffffe0, A = B = 0x7f7f7f7f
+// and any legal 2:4 index give 0x7fffffff. Without FP16_OVFL the sum wraps.
+TEST(SparseMmaExecution, Cdna3IntegerOverflowModeSaturatesHardwareWitness) {
+  struct Case {
+    uint16_t opcode;
+    uint32_t outputs, wrapped;
+  };
+  const std::array cases = {
+      Case{cdna3::kVSmfmacI3216x16x64I8Vop3pMfma, 4, 0x8007e000u},
+      Case{cdna3::kVSmfmacI3232x32x32I8Vop3pMfma, 16, 0x8003eff0u},
+  };
+  amdgpu::GpuMemory memory("sparse_mma_i8_ovfl_mem");
+  amdgpu::L2Cache l2("sparse_mma_i8_ovfl_l2");
+  amdgpu::ComputeUnitCore::Config cfg{};
+  cfg.arch = rocjitsu::IsaFamily::Cdna3;
+  cfg.arithmetic = {amdgpu::ArithmeticSemantics::BitExactStrict};
+  cfg.num_wf_slots = 1;
+  cfg.sgprs_per_wf = 106;
+  cfg.vgprs_per_wf = 256;
+  cfg.lds_size_kb = 64;
+  auto cu = amdgpu::ComputeUnitCore::create("sparse_mma_i8_ovfl", cfg, &memory, &l2);
+  ASSERT_NE(cu, nullptr);
+  auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(~0ULL);
+  const uint32_t vb = wf->vgpr_alloc().base;
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna3);
+  ASSERT_NE(decoder, nullptr);
+  constexpr uint32_t a_base = 0, b_base = 4, index_base = 8, dst_base = 16;
+  for (const auto &test : cases) {
+    for (bool overflow_mode : {false, true}) {
+      SCOPED_TRACE(testing::Message() << test.opcode << " FP16_OVFL=" << overflow_mode);
+      wf->set_mode_raw(overflow_mode ? amdgpu::Wavefront::FP16_OVFL_BIT : 0);
+      for (uint32_t lane = 0; lane < 64; ++lane) {
+        for (uint32_t reg = 0; reg < 8; ++reg) {
+          cu->write_vgpr(vb + a_base + reg, lane, 0x7f7f7f7fu);
+        }
+        cu->write_vgpr(vb + index_base, lane, 0x44444444u);
+        for (uint32_t reg = 0; reg < test.outputs; ++reg) {
+          cu->write_vgpr(vb + dst_base + reg, lane, 0x7fffffe0u);
+        }
+      }
+      const auto words = cdna3::build_vop3p_mfma(
+          test.opcode,
+          {.vdst = dst_base, .src0 = 256 + a_base, .src1 = 256 + b_base, .src2 = 256 + index_base});
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+      const uint32_t expected = overflow_mode ? 0x7fffffffu : test.wrapped;
+      for (uint32_t reg = 0; reg < test.outputs; ++reg) {
+        for (uint32_t lane = 0; lane < 64; ++lane) {
+          ASSERT_EQ(cu->read_vgpr(vb + dst_base + reg, lane), expected)
+              << "reg=" << reg << " lane=" << lane;
+        }
+      }
+    }
+  }
+}
+// MI300A (gfx942) saturates after every 16-product pass under MODE.FP16_OVFL=1, C first.
+// Dense 16x16x32: A = 0x7f7f7f7f, B = 0x7f7f7f7f in lanes 0..31 and 0x81818181 in lanes
+// 32..63. Sparse 16x16x64: A split the same way, B = 0x7f7f7f7f, index 0x44444444. With
+// C = 0x7ffffc17 the exact sum is C; hardware returns 0x7ffc0fef for both.
+TEST(SparseMmaExecution, Cdna3IntegerOverflowModeSaturatesEachPassHardwareWitness) {
+  amdgpu::GpuMemory memory("i8_pass_ovfl_mem");
+  amdgpu::L2Cache l2("i8_pass_ovfl_l2");
+  amdgpu::ComputeUnitCore::Config cfg{};
+  cfg.arch = rocjitsu::IsaFamily::Cdna3;
+  cfg.arithmetic = {amdgpu::ArithmeticSemantics::BitExactStrict};
+  cfg.num_wf_slots = 1;
+  cfg.sgprs_per_wf = 106;
+  cfg.vgprs_per_wf = 256;
+  cfg.lds_size_kb = 64;
+  auto cu = amdgpu::ComputeUnitCore::create("i8_pass_ovfl", cfg, &memory, &l2);
+  ASSERT_NE(cu, nullptr);
+  auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(~0ULL);
+  const uint32_t vb = wf->vgpr_alloc().base;
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna3);
+  ASSERT_NE(decoder, nullptr);
+  constexpr uint32_t a_base = 0, b_base = 4, index_base = 8, dst_base = 16;
+  for (bool sparse : {false, true}) {
+    for (bool overflow_mode : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "sparse=" << sparse << " FP16_OVFL=" << overflow_mode);
+      wf->set_mode_raw(overflow_mode ? amdgpu::Wavefront::FP16_OVFL_BIT : 0);
+      for (uint32_t lane = 0; lane < 64; ++lane) {
+        const uint32_t split = lane < 32 ? 0x7f7f7f7fu : 0x81818181u;
+        for (uint32_t reg = 0; reg < 4; ++reg) {
+          cu->write_vgpr(vb + a_base + reg, lane, sparse ? split : 0x7f7f7f7fu);
+          cu->write_vgpr(vb + b_base + reg, lane, sparse ? 0x7f7f7f7fu : split);
+          cu->write_vgpr(vb + dst_base + reg, lane, 0x7ffffc17u);
+        }
+        cu->write_vgpr(vb + index_base, lane, 0x44444444u);
+      }
+      const auto words = sparse ? cdna3::build_vop3p_mfma(cdna3::kVSmfmacI3216x16x64I8Vop3pMfma,
+                                                          {.vdst = dst_base,
+                                                           .src0 = 256 + a_base,
+                                                           .src1 = 256 + b_base,
+                                                           .src2 = 256 + index_base})
+                                : cdna3::build_vop3p_mfma(cdna3::kVMfmaI3216x16x32I8Vop3pMfma,
+                                                          {.vdst = dst_base,
+                                                           .src0 = 256 + a_base,
+                                                           .src1 = 256 + b_base,
+                                                           .src2 = 256 + dst_base});
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+      const uint32_t expected = overflow_mode ? 0x7ffc0fefu : 0x7ffffc17u;
+      for (uint32_t reg = 0; reg < 4; ++reg) {
+        for (uint32_t lane = 0; lane < 64; ++lane) {
+          ASSERT_EQ(cu->read_vgpr(vb + dst_base + reg, lane), expected)
+              << "reg=" << reg << " lane=" << lane;
         }
       }
     }

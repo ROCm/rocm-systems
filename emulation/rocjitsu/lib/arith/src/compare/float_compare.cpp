@@ -9,11 +9,14 @@
 
 #include "common/validation.h"
 #include "compare/float_compare_impl.h"
+#include "compare/rdna_compare.h"
+#include "compare/sdwa_operand.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_compare.h"
 #include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
+#include <utility>
 
 namespace {
 // Validate floating-point comparison controls without accessing operands or outputs.
@@ -74,16 +77,25 @@ int evaluate_wave32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t 
   }
   bool flush = flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   const bool report = rocjitsu::arith::reports_fp_status(flags);
+#if defined(RJ_ARITH_HAVE_X86_64_V4) || defined(RJ_ARITH_HAVE_X86_64_V3)
+  // Constant predicates and status-reporting comparisons take the scalar path.
+  constexpr bool simd =
+      Predicate != rocjitsu::arith::CompareFalse && Predicate != rocjitsu::arith::CompareTrue;
+#endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (!report && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
-    *d = rocjitsu::arith::float_compare_x86_64_v4<Bits, Predicate>(mode, flush, a, b) & exec_mask;
-    return RJ_ARITH_SUCCESS;
+  if constexpr (simd) {
+    if (!report && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+      *d = rocjitsu::arith::float_compare_x86_64_v4<Bits, Predicate>(mode, flush, a, b) & exec_mask;
+      return RJ_ARITH_SUCCESS;
+    }
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (!report && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
-    *d = rocjitsu::arith::float_compare_x86_64_v3<Bits, Predicate>(mode, flush, a, b) & exec_mask;
-    return RJ_ARITH_SUCCESS;
+  if constexpr (simd) {
+    if (!report && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+      *d = rocjitsu::arith::float_compare_x86_64_v3<Bits, Predicate>(mode, flush, a, b) & exec_mask;
+      return RJ_ARITH_SUCCESS;
+    }
   }
 #endif
   constexpr uint64_t sign = 1ULL << (Bits - 1), magnitude = sign - 1;
@@ -148,6 +160,9 @@ int evaluate_wave32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t 
 template <int Bits, unsigned Predicate>
 int compare_wave32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
                    const uint32_t *const *a, const uint32_t *const *b, uint32_t *excp_flag_user) {
+  if (exec_mask && rocjitsu::arith::reports_fp_status(flags) && !excp_flag_user) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if (int error = validate_compare<Bits>(flags, mode)) {
     return error;
   }
@@ -159,6 +174,9 @@ int compare_wave32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *
 template <int Bits, unsigned Predicate>
 int compare_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint64_t *d,
                    const uint32_t *const *a, const uint32_t *const *b, uint32_t *excp_flag_user) {
+  if (exec_mask && rocjitsu::arith::reports_fp_status(flags) && !excp_flag_user) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   uint32_t masks[2] = {}, exceptions = 0;
 
   // Validate before source accesses or writes. Stage both halves so result or
@@ -167,29 +185,32 @@ int compare_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint64_t *
     return error;
   }
   const bool report = rocjitsu::arith::reports_fp_status(flags);
-  // Numeric-only waves share one dispatch and one set of SIMD control masks.
-  // DPP and status reporting retain their existing staged half-wave handling.
+  // Numeric-only waves share one SIMD dispatch. DPP, constant predicates and status
+  // reporting retain the staged half-wave path.
 #if defined(RJ_ARITH_HAVE_X86_64_V4) || defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (exec_mask && !report && !(mode >> 32)) {
-    const bool flush = flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  if constexpr (Predicate != rocjitsu::arith::CompareFalse &&
+                Predicate != rocjitsu::arith::CompareTrue) {
+    if (exec_mask && !report && !(mode >> 32)) {
+      const bool flush = flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
-      const uint64_t result = rocjitsu::arith::float_compare_x86_64_v4<Bits, Predicate, uint64_t>(
-                                  uint32_t(mode), flush, a, b) &
-                              exec_mask;
-      __builtin_memcpy(static_cast<void *>(d), &result, sizeof result);
-      return RJ_ARITH_SUCCESS;
-    }
+      if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+        const uint64_t result = rocjitsu::arith::float_compare_x86_64_v4<Bits, Predicate, uint64_t>(
+                                    uint32_t(mode), flush, a, b) &
+                                exec_mask;
+        __builtin_memcpy(static_cast<void *>(d), &result, sizeof result);
+        return RJ_ARITH_SUCCESS;
+      }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
-      const uint64_t result = rocjitsu::arith::float_compare_x86_64_v3<Bits, Predicate, uint64_t>(
-                                  uint32_t(mode), flush, a, b) &
-                              exec_mask;
-      __builtin_memcpy(static_cast<void *>(d), &result, sizeof result);
-      return RJ_ARITH_SUCCESS;
-    }
+      if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+        const uint64_t result = rocjitsu::arith::float_compare_x86_64_v3<Bits, Predicate, uint64_t>(
+                                    uint32_t(mode), flush, a, b) &
+                                exec_mask;
+        __builtin_memcpy(static_cast<void *>(d), &result, sizeof result);
+        return RJ_ARITH_SUCCESS;
+      }
 #endif
+    }
   }
 #endif
   if (exec_mask) {
@@ -218,12 +239,154 @@ int compare_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint64_t *
   // The mask may start at an unaligned byte within aliased VGPR storage.
   // Erase the pointer alignment before the byte copy (also for UBSan).
   __builtin_memcpy(static_cast<void *>(d), &result, sizeof result);
-  if (report) {
+  if (report && exec_mask) {
     *excp_flag_user |= exceptions;
   }
   return RJ_ARITH_SUCCESS;
 }
+
+// Reuse each existing wave predicate and its classification of selected bits.
+// C arrays keep Debug builds free of out-of-line std::array accessors.
+template <int Bits, typename Mask, std::size_t... P>
+auto compare_function(unsigned predicate, std::index_sequence<P...>) {
+  if constexpr (sizeof(Mask) == 4) {
+    static constexpr decltype(&compare_wave32<Bits, 0>) functions[]{&compare_wave32<Bits, P>...};
+    return functions[predicate];
+  } else {
+    static constexpr decltype(&compare_wave64<Bits, 0>) functions[]{&compare_wave64<Bits, P>...};
+    return functions[predicate];
+  }
+}
+
+template <int Bits, typename Mask>
+int sdwa_compare(uint64_t flags, Mask exec, uint64_t mode, Mask *result, const uint32_t *const *a,
+                 const uint32_t *const *b, uint32_t *status) {
+  constexpr uint32_t signs =
+      RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B;
+  constexpr uint32_t fields =
+      (15u << RJ_ARITH_CMP_SDWA_PRED_SHIFT) | (7u << RJ_ARITH_CMP_SDWA_SEL_A_SHIFT) |
+      (7u << RJ_ARITH_CMP_SDWA_SEL_B_SHIFT) | RJ_ARITH_CMP_SDWA_SEXT_A | RJ_ARITH_CMP_SDWA_SEXT_B;
+  const unsigned sel_a = (mode >> RJ_ARITH_CMP_SDWA_SEL_A_SHIFT) & 7;
+  const unsigned sel_b = (mode >> RJ_ARITH_CMP_SDWA_SEL_B_SHIFT) & 7;
+  const unsigned pred = (mode >> RJ_ARITH_CMP_SDWA_PRED_SHIFT) & 15;
+  if ((mode & ~uint64_t(signs | fields)) || sel_a == 7 || sel_b == 7 || !result ||
+      (exec && rocjitsu::arith::reports_fp_status(flags) && !status)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  flags = rocjitsu::arith::pre_gfx12_compare_flags(flags, status);
+  if (int err = validate_compare<Bits>(flags, mode & signs)) {
+    return err;
+  }
+  if (!exec || ((pred == 0 || pred == 15) && !rocjitsu::arith::reports_fp_status(flags))) {
+    // Masks may start at any VGPR word, so a Wave64 result is not 8-byte aligned.
+    const Mask value = pred == 15 ? exec : 0;
+    __builtin_memcpy(static_cast<void *>(result), &value, sizeof value);
+    return RJ_ARITH_SUCCESS;
+  }
+  if (!a || !b || !a[0] || !b[0]) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  const auto function = compare_function<Bits, Mask>(pred, std::make_index_sequence<16>{});
+  if constexpr (Bits == 16) {
+    // WORD_0/DWORD and WORD_1 map directly onto the existing half selectors;
+    // sign extension cannot change their low 16 result bits.
+    if (sel_a >= 4 && sel_b >= 4) {
+      const uint32_t halves =
+          (sel_a == 5 ? RJ_ARITH_ALU_HIGH_A : 0u) | (sel_b == 5 ? RJ_ARITH_ALU_HIGH_B : 0u);
+      return function(flags, exec, (mode & signs) | halves, result, a, b, status);
+    }
+  } else if (sel_a == 6 && sel_b == 6) {
+    return function(flags, exec, mode & signs, result, a, b, status);
+  }
+  uint32_t left[sizeof(Mask) * 8]{}, right[sizeof(Mask) * 8]{};
+  for (unsigned lane = 0; lane < sizeof(Mask) * 8; ++lane) {
+    left[lane] =
+        rocjitsu::arith::compare_sdwa_word(a[0][lane], sel_a, mode & RJ_ARITH_CMP_SDWA_SEXT_A);
+    right[lane] =
+        rocjitsu::arith::compare_sdwa_word(b[0][lane], sel_b, mode & RJ_ARITH_CMP_SDWA_SEXT_B);
+  }
+  const uint32_t *pa = left, *pb = right;
+  return function(flags, exec, mode & signs, result, &pa, &pb, status);
+}
+
 } // namespace
+
+int rj_arith_v_cmp_sdwa_f16_w32_gfx10(uint64_t flags, uint32_t exec, uint64_t modifiers,
+                                      uint32_t *result, const uint32_t *const *a,
+                                      const uint32_t *const *b, uint32_t *status) {
+  return sdwa_compare<16>(flags, exec, modifiers, result, a, b, status);
+}
+
+int rj_arith_v_cmp_sdwa_f16_w64_gfx10(uint64_t flags, uint64_t exec, uint64_t modifiers,
+                                      uint64_t *result, const uint32_t *const *a,
+                                      const uint32_t *const *b, uint32_t *status) {
+  return sdwa_compare<16>(flags, exec, modifiers, result, a, b, status);
+}
+
+int rj_arith_v_cmp_sdwa_f32_w32_gfx10(uint64_t flags, uint32_t exec, uint64_t modifiers,
+                                      uint32_t *result, const uint32_t *const *a,
+                                      const uint32_t *const *b, uint32_t *status) {
+  return sdwa_compare<32>(flags, exec, modifiers, result, a, b, status);
+}
+
+int rj_arith_v_cmp_sdwa_f32_w64_gfx10(uint64_t flags, uint64_t exec, uint64_t modifiers,
+                                      uint64_t *result, const uint32_t *const *a,
+                                      const uint32_t *const *b, uint32_t *status) {
+  return sdwa_compare<32>(flags, exec, modifiers, result, a, b, status);
+}
+
+namespace rocjitsu::arith {
+
+template <int Bits, bool Truth, typename Mask>
+int rdna_constant_compare_status(uint64_t flags, Mask exec, uint64_t mode, Mask *result,
+                                 const uint32_t *const *a, const uint32_t *const *b,
+                                 uint32_t *status) {
+  constexpr unsigned predicate = Truth ? CompareTrue : CompareFalse;
+  if constexpr (sizeof(Mask) == 4) {
+    return compare_wave32<Bits, predicate>(flags, exec, mode, result, a, b, status);
+  } else {
+    return compare_wave64<Bits, predicate>(flags, exec, mode, result, a, b, status);
+  }
+}
+
+template int rdna_constant_compare_status<16, false, uint32_t>(uint64_t, uint32_t, uint64_t,
+                                                               uint32_t *, const uint32_t *const *,
+                                                               const uint32_t *const *, uint32_t *);
+template int rdna_constant_compare_status<16, false, uint64_t>(uint64_t, uint64_t, uint64_t,
+                                                               uint64_t *, const uint32_t *const *,
+                                                               const uint32_t *const *, uint32_t *);
+template int rdna_constant_compare_status<16, true, uint32_t>(uint64_t, uint32_t, uint64_t,
+                                                              uint32_t *, const uint32_t *const *,
+                                                              const uint32_t *const *, uint32_t *);
+template int rdna_constant_compare_status<16, true, uint64_t>(uint64_t, uint64_t, uint64_t,
+                                                              uint64_t *, const uint32_t *const *,
+                                                              const uint32_t *const *, uint32_t *);
+template int rdna_constant_compare_status<32, false, uint32_t>(uint64_t, uint32_t, uint64_t,
+                                                               uint32_t *, const uint32_t *const *,
+                                                               const uint32_t *const *, uint32_t *);
+template int rdna_constant_compare_status<32, false, uint64_t>(uint64_t, uint64_t, uint64_t,
+                                                               uint64_t *, const uint32_t *const *,
+                                                               const uint32_t *const *, uint32_t *);
+template int rdna_constant_compare_status<32, true, uint32_t>(uint64_t, uint32_t, uint64_t,
+                                                              uint32_t *, const uint32_t *const *,
+                                                              const uint32_t *const *, uint32_t *);
+template int rdna_constant_compare_status<32, true, uint64_t>(uint64_t, uint64_t, uint64_t,
+                                                              uint64_t *, const uint32_t *const *,
+                                                              const uint32_t *const *, uint32_t *);
+template int rdna_constant_compare_status<64, false, uint32_t>(uint64_t, uint32_t, uint64_t,
+                                                               uint32_t *, const uint32_t *const *,
+                                                               const uint32_t *const *, uint32_t *);
+template int rdna_constant_compare_status<64, false, uint64_t>(uint64_t, uint64_t, uint64_t,
+                                                               uint64_t *, const uint32_t *const *,
+                                                               const uint32_t *const *, uint32_t *);
+template int rdna_constant_compare_status<64, true, uint32_t>(uint64_t, uint32_t, uint64_t,
+                                                              uint32_t *, const uint32_t *const *,
+                                                              const uint32_t *const *, uint32_t *);
+template int rdna_constant_compare_status<64, true, uint64_t>(uint64_t, uint64_t, uint64_t,
+                                                              uint64_t *, const uint32_t *const *,
+                                                              const uint32_t *const *, uint32_t *);
+
+} // namespace rocjitsu::arith
 
 // Write the Wave32 mask for a < b; inactive lane bits are zero.
 // Errors preserve outputs. FP causes accumulate only when resolved semantics request

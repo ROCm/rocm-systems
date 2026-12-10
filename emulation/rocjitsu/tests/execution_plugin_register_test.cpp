@@ -173,7 +173,7 @@ TEST(ExecutionPluginTest, Gfx11TfeRequiresTheWholeDestinationBeforeReadingAddres
   }
 }
 
-TEST(ExecutionPluginTest, ValuSimdReadObservationUsesActiveExecMask) {
+TEST(ExecutionPluginTest, ValuBulkReadObservationUsesActiveExecMask) {
   {
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -355,6 +355,63 @@ TEST(ExecutionPluginTest, SignalingCompareReadsOnlySelectedInputs) {
       EXPECT_EQ(reads[1].physical_reg, vb + 1);
       EXPECT_EQ(reads[1].lane_mask, 1u);
       EXPECT_EQ(reads[1].byte_mask, 3u);
+    }
+    wave->halt();
+  }
+}
+
+TEST(ExecutionPluginTest, Gfx10SdwaFloatCompareKeepsPhysicalSourceBytes) {
+  struct Case {
+    std::array<uint32_t, 2> words;
+    uint8_t src0_bytes, src1_bytes;
+  };
+  const Case cases[] = {
+      {{0x7d942af9, 0x06060014}, 3, 3},  // F16 DWORD/DWORD
+      {{0x7d942af9, 0x06160014}, 15, 3}, // DWORD with NEG A
+      {{0x7d942af9, 0x26060014}, 3, 15}, // DWORD with ABS B
+      {{0x7db42af9, 0x04050014}, 12, 3}, // F16 CMPX WORD_1 / WORD_0
+      {{0x7c042af9, 0x01000014}, 1, 2},  // F32 BYTE_0 / BYTE_1
+  };
+  for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    Wave32PluginFixture f(arch, amdgpu::MemoryWaitDiagnostics::Warn, 256,
+                          amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus);
+    ASSERT_TRUE(f.cu);
+    auto *plugin = f.attach_ordering_plugin();
+    auto *wave = f.cu->dispatch_wf(0, 0, 104, 32, 64);
+    ASSERT_NE(wave, nullptr);
+    auto decoder = Decoder::create(arch);
+    const uint32_t base = wave->vgpr_alloc().base;
+    for (const auto &c : cases) {
+      SCOPED_TRACE(testing::Message() << arch << " control=" << std::hex << c.words[1]);
+      wave->set_exec(uint64_t{1} << 63);
+      auto inst = decoder->decode_window(c.words);
+      ASSERT_TRUE(inst.succeeded());
+      plugin->events.clear();
+      ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
+      const auto reads = vgpr_read_events(*plugin);
+      ASSERT_EQ(reads.size(), 2u);
+      EXPECT_EQ(reads[0].physical_reg, base + 20);
+      EXPECT_EQ(reads[1].physical_reg, base + 21);
+      EXPECT_EQ(reads[0].byte_mask, c.src0_bytes);
+      EXPECT_EQ(reads[1].byte_mask, c.src1_bytes);
+      EXPECT_EQ(reads[0].lane_mask, uint64_t{1} << 63);
+      EXPECT_EQ(reads[1].lane_mask, uint64_t{1} << 63);
+    }
+    // V_CMP_EQ_F32 SDWA BYTE_0/BYTE_1: both selected bytes are 0x01, an equal pair of
+    // subnormals. Classifying all of v20 (a signaling NaN) would raise INVALID instead of DEN.
+    {
+      SCOPED_TRACE(testing::Message() << arch << " selected-byte status");
+      wave->set_exec(uint64_t{1} << 63);
+      wave->set_mode_raw(0xf0);
+      wave->set_trapsts(0x100);
+      wave->set_vcc(0);
+      f.cu->write_vgpr(base + 20, 63, 0x7f800001u);
+      f.cu->write_vgpr(base + 21, 63, 0x102u);
+      auto inst = decoder->decode_window(cases[4].words);
+      ASSERT_TRUE(inst.succeeded());
+      ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
+      EXPECT_EQ(wave->vcc(), uint64_t{1} << 63);
+      EXPECT_EQ(wave->trapsts(), 0x102u);
     }
     wave->halt();
   }
@@ -1111,7 +1168,7 @@ TEST(ExecutionPluginTest, StreamoutDoesNotAcquireDataForUnallocatedReturnTuple) 
   wave->halt();
 }
 
-TEST(ExecutionPluginTest, ValuSimdWriteObservationUsesActiveExecMask) {
+TEST(ExecutionPluginTest, ValuBulkWriteObservationUsesActiveExecMask) {
   {
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -1463,7 +1520,7 @@ TEST(ExecutionPluginTest, Rdna2F16TernaryPreservesDestinationWithoutObservingAnE
   }
 }
 
-TEST(ExecutionPluginTest, Gfx1250Simd64BitWriteReportsBothDestinationRegisters) {
+TEST(ExecutionPluginTest, Gfx125064BitWriteReportsBothDestinationRegisters) {
   {
     Wave32PluginFixture f;
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
@@ -1599,7 +1656,7 @@ TEST(ExecutionPluginTest, Rdna4DppTrue16SourceReportsOpSelHalf) {
   }
 }
 
-TEST(ExecutionPluginTest, Dpp64BitSourceSimdStagesBothPhysicalDwords) {
+TEST(ExecutionPluginTest, Dpp64BitSourceStagesBothPhysicalDwords) {
   ScopedIsaExecutionBackend execution_backend_scope{&cdna4::execution_backend()};
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -1921,6 +1978,53 @@ TEST(ExecutionPluginTest, SdwaVop2Src1SelectorReportsExactBytes) {
   ASSERT_EQ(src1_reads.size(), 1u);
   EXPECT_EQ(src1_reads[0].lane_mask, 1u);
   EXPECT_EQ(src1_reads[0].byte_mask, 0b0100);
+}
+
+TEST(ExecutionPluginTest, Gfx10SdwaClassReadsUniformSourceBeforeAliasedSdst) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    Wave32PluginFixture f(arch);
+    auto *observer = f.attach_ordering_plugin();
+    auto *wave = f.cu->dispatch_wf(0, 0, 104, 8, 32);
+    ASSERT_NE(wave, nullptr);
+    auto decoder = Decoder::create(arch);
+    for (bool scalar_a : {false, true}) {
+      // v_cmp_class_f16_sdwa s4, {s4/v0}, {v1/s4} src0_sel:WORD_1 src1_sel:BYTE_2
+      const std::array<uint32_t, 2> words =
+          scalar_a ? std::array{0x7d1e02f9u, 0x02858404u} : std::array{0x7d1e08f9u, 0x82058400u};
+      auto inst = decoder->decode_window(words);
+      ASSERT_TRUE(inst.succeeded());
+      const unsigned sb = wave->sgpr_alloc().base, vb = wave->vgpr_alloc().base;
+      for (uint32_t exec : {0x80000004u, 0u}) {
+        wave->set_exec(exec);
+        wave->set_vcc_raw(0x1234);
+        f.cu->write_sgpr(sb + 4, scalar_a ? 0xbc000000 : 8u << 16);
+        for (unsigned lane : {2u, 31u}) {
+          f.cu->write_vgpr(vb + scalar_a, lane,
+                           scalar_a ? (lane == 2 ? 8u : 4u) << 16
+                                    : (lane == 2 ? 0xbc000000 : 0x7c000000));
+        }
+        observer->events.clear();
+        ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
+        unsigned scalar_reads = 0;
+        for (const auto &event : observer->events) {
+          if (event.kind == HookEvent::READ_SGPR) {
+            EXPECT_EQ(event.physical_reg, sb + 4);
+            ++scalar_reads;
+          }
+        }
+        EXPECT_EQ(scalar_reads, exec ? 1u : 0u);
+        const auto reads = vgpr_read_events(*observer);
+        ASSERT_EQ(reads.size(), exec ? 1u : 0u);
+        if (exec) {
+          EXPECT_EQ(reads.front().physical_reg, vb + scalar_a);
+          EXPECT_EQ(reads.front().lane_mask, exec);
+          EXPECT_EQ(reads.front().byte_mask, scalar_a ? 4u : 12u);
+        }
+        EXPECT_EQ(f.cu->read_sgpr(sb + 4), exec & 4);
+        EXPECT_EQ(wave->vcc(), 0x1234u);
+      }
+    }
+  }
 }
 
 TEST(ExecutionPluginTest, SdwaVop2ScalarSelectorsUseSgprs) {
@@ -2670,7 +2774,7 @@ TEST(ExecutionPluginTest, VopdIntegerPairsPreserveMasksAliasesAndObservation) {
                 expected_writes = {{kDstX, exec}, {kDstY, exec}};
               }
 
-              // SIMD views report once per operand, not once per active lane.
+              // Bulk operand views report once per operand, not once per active lane.
               EXPECT_EQ(vgpr_read_events(*plugin).size(), expected_reads.size());
               EXPECT_EQ(vgpr_write_events(*plugin).size(), expected_writes.size());
 
@@ -3165,40 +3269,37 @@ TEST(ExecutionPluginTest, F64SourceReadObservationReportsBothHalves) {
     delete inst;
 
     const auto reads = vgpr_read_events(*plugin);
-    // rj-arith acquires whole register views independently of stdx SIMD masks.
+    // rj-arith acquires one view per register.
     expect_vgpr_read_set(reads, vb, {0, 1, 2, 3, 4, 5}, kPartialExecMask);
   }
 }
 
-TEST(ExecutionPluginTest, Vop3FmacSimdReadObservationReportsAccumulator) {
-  {
-    rocjitsu::ScopedDefaultFpEnvironment floating_environment;
-    PluginFixture f;
-    ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
-    auto *plugin = f.attach_ordering_plugin();
-    auto *cu = f.cu();
-    auto *wf = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
-    ASSERT_NE(wf, nullptr);
-    wf->set_exec(kPartialExecMask);
-    wf->set_mode_raw(0xf0u);
+TEST(ExecutionPluginTest, Vop3FmacReadObservationReportsAccumulator) {
+  PluginFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
+  auto *plugin = f.attach_ordering_plugin();
+  auto *cu = f.cu();
+  auto *wf = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(kPartialExecMask);
+  wf->set_mode_raw(0xf0u);
 
-    const uint32_t vb = wf->vgpr_alloc().base;
-    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      cu->write_vgpr(vb + 0, lane, 0x3f80'0000u);
-      cu->write_vgpr(vb + 1, lane, 0x4000'0000u);
-      cu->write_vgpr(vb + 4, lane, 0x0000'0000u);
-    }
-
-    auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
-    uint32_t words[4] = {0u, 0u, 0u, 0u};
-    vop3_encode(/*opcode=*/315, /*vdst=*/4, /*src0=*/256, /*src1=*/257, words);
-    Instruction *inst = decode_valid(*decoder, words);
-    ASSERT_NE(inst, nullptr);
-    EXPECT_TRUE(cu->execute_instruction(inst, *wf).succeeded());
-    delete inst;
-
-    expect_vgpr_read_set(vgpr_read_events(*plugin), vb, {0, 1, 4}, kPartialExecMask);
+  const uint32_t vb = wf->vgpr_alloc().base;
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    cu->write_vgpr(vb + 0, lane, 0x3f80'0000u);
+    cu->write_vgpr(vb + 1, lane, 0x4000'0000u);
+    cu->write_vgpr(vb + 4, lane, 0x0000'0000u);
   }
+
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
+  uint32_t words[4] = {0u, 0u, 0u, 0u};
+  vop3_encode(/*opcode=*/315, /*vdst=*/4, /*src0=*/256, /*src1=*/257, words);
+  Instruction *inst = decode_valid(*decoder, words);
+  ASSERT_NE(inst, nullptr);
+  EXPECT_TRUE(cu->execute_instruction(inst, *wf).succeeded());
+  delete inst;
+
+  expect_vgpr_read_set(vgpr_read_events(*plugin), vb, {0, 1, 4}, kPartialExecMask);
 }
 
 TEST(ExecutionPluginTest, MfmaReadObservationUsesLaneMasks) {
@@ -3390,7 +3491,8 @@ TEST(ExecutionPluginTest, Cdna4BlockScaleMfmaScaleReadsUseSelectedByteMask) {
     auto *cu = f.cu();
     auto *wf = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
     ASSERT_NE(wf, nullptr);
-    wf->set_exec(~uint64_t{0});
+    // MFMA consumes scale bytes across all 64 lanes even when EXEC is sparse.
+    wf->set_exec(kPartialExecMask);
 
     const uint32_t vb = wf->vgpr_alloc().base;
     for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
@@ -3413,8 +3515,8 @@ TEST(ExecutionPluginTest, Cdna4BlockScaleMfmaScaleReadsUseSelectedByteMask) {
     EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
 
     const uint8_t expected_mask = static_cast<uint8_t>(1u << byte);
-    bool saw_scale_a = false;
-    bool saw_scale_b = false;
+    uint32_t scale_a_events = 0;
+    uint32_t scale_b_events = 0;
     std::map<uint32_t, std::pair<uint64_t, uint8_t>> read_unions;
     const auto reads = vgpr_read_events(*plugin);
     for (const auto &event : reads) {
@@ -3423,14 +3525,16 @@ TEST(ExecutionPluginTest, Cdna4BlockScaleMfmaScaleReadsUseSelectedByteMask) {
       byte_mask |= event.byte_mask;
       if (event.physical_reg == vb + kScaleA) {
         EXPECT_EQ(event.byte_mask, expected_mask) << "A byte=" << byte;
-        saw_scale_a = true;
+        EXPECT_EQ(event.lane_mask, ~uint64_t{0}) << "A byte=" << byte;
+        ++scale_a_events;
       } else if (event.physical_reg == vb + kScaleB) {
         EXPECT_EQ(event.byte_mask, expected_mask) << "B byte=" << byte;
-        saw_scale_b = true;
+        EXPECT_EQ(event.lane_mask, ~uint64_t{0}) << "B byte=" << byte;
+        ++scale_b_events;
       }
     }
-    EXPECT_TRUE(saw_scale_a) << "byte=" << byte;
-    EXPECT_TRUE(saw_scale_b) << "byte=" << byte;
+    EXPECT_EQ(scale_a_events, 1u) << "byte=" << byte;
+    EXPECT_EQ(scale_b_events, 1u) << "byte=" << byte;
 
     std::map<uint32_t, std::pair<uint64_t, uint8_t>> expected_unions;
     for (uint32_t reg :

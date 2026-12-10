@@ -29,11 +29,11 @@
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "unary_binding.h"
 #include "util/data_types.h"
-#include "util/simd_control.h"
 #include <array>
 #include <cmath>
 #include <gtest/gtest.h>
 #include <initializer_list>
+#include <utility>
 
 namespace rocjitsu::amdgpu {
 namespace {
@@ -212,7 +212,7 @@ TEST(OlderHalfUnary, Bindings) {
       {Form::Dpp8, 0xf0, 0, false, true, false, false},
       {Form::SuppressedDpp, 0xf0, 0, false, false, false, false},
   };
-  // The four numerical contracts are older profiles, CDNA3, gfx1250, and CDNA4.
+  // The baseline contracts are older profiles, CDNA3, CDNA5, and CDNA4.
   const rocjitsu::test::Unary32 calls[4][14] = {
       {rj_arith_v_trunc_f16_w32_gfx908, rj_arith_v_ceil_f16_w32_gfx908,
        rj_arith_v_rndne_f16_w32_gfx908, rj_arith_v_floor_f16_w32_gfx908,
@@ -226,9 +226,9 @@ TEST(OlderHalfUnary, Bindings) {
        rj_arith_v_rsq_f16_w32_gfx942, rj_arith_v_sqrt_f16_w32_gfx942, rj_arith_v_exp_f16_w32_gfx942,
        rj_arith_v_log_f16_w32_gfx942, rj_arith_v_sin_f16_w32_gfx942, rj_arith_v_cos_f16_w32_gfx942,
        rj_arith_v_fract_f16_w32_gfx942},
-      {rj_arith_v_trunc_f16_w32_gfx12, rj_arith_v_ceil_f16_w32_gfx12,
-       rj_arith_v_rndne_f16_w32_gfx12, rj_arith_v_floor_f16_w32_gfx12,
-       rj_arith_v_frexp_mant_f16_w32_gfx12, nullptr, rj_arith_v_rcp_f16_w32_gfx1250,
+      {rj_arith_v_trunc_f16_w32_gfx1250, rj_arith_v_ceil_f16_w32_gfx1250,
+       rj_arith_v_rndne_f16_w32_gfx1250, rj_arith_v_floor_f16_w32_gfx1250,
+       rj_arith_v_frexp_mant_f16_w32_gfx1250, nullptr, rj_arith_v_rcp_f16_w32_gfx1250,
        rj_arith_v_rsq_f16_w32_gfx1250, rj_arith_v_sqrt_f16_w32_gfx1250,
        rj_arith_v_exp_f16_w32_gfx1250, rj_arith_v_log_f16_w32_gfx1250,
        rj_arith_v_sin_f16_w32_gfx1250, rj_arith_v_cos_f16_w32_gfx1250,
@@ -240,12 +240,18 @@ TEST(OlderHalfUnary, Bindings) {
        rj_arith_v_log_f16_w32_gfx950, rj_arith_v_sin_f16_w32_gfx950, rj_arith_v_cos_f16_w32_gfx950,
        rj_arith_v_fract_f16_w32_gfx950},
   };
+  // RDNA1/2 use separate half integral and FREXP mantissa contracts.
+  const rocjitsu::test::Unary32 gfx10_integral_and_mantissa[] = {
+      rj_arith_v_trunc_f16_w32, rj_arith_v_ceil_f16_w32, rj_arith_v_rndne_f16_w32,
+      rj_arith_v_floor_f16_w32, rj_arith_v_frexp_mant_f16_w32_gfx10};
   for (const auto &family : families) {
     ScopedIsaExecutionBackend backend(family.backend);
     const bool cdna =
         family.arch == rocjitsu::IsaFamily::Cdna1 || family.arch == rocjitsu::IsaFamily::Cdna2 ||
         family.arch == rocjitsu::IsaFamily::Cdna3 || family.arch == rocjitsu::IsaFamily::Cdna4;
     const bool gfx1250 = family.arch == rocjitsu::IsaFamily::Cdna5;
+    const bool gfx10 =
+        family.arch == rocjitsu::IsaFamily::Rdna1 || family.arch == rocjitsu::IsaFamily::Rdna2;
     const bool true16 = cdna || gfx1250;
     for (int lanes : {32, 64}) {
       if ((cdna && lanes == 32) || (gfx1250 && lanes == 64)) {
@@ -367,7 +373,7 @@ TEST(OlderHalfUnary, Bindings) {
                   flags |= wave->fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0;
                   const bool gfx10_fract = op == 13 && (family.arch == rocjitsu::IsaFamily::Rdna1 ||
                                                         family.arch == rocjitsu::IsaFamily::Rdna2);
-                  const uint64_t modifiers =
+                  uint64_t modifiers =
                       uint64_t(omod) * RJ_ARITH_ALU_OMOD_2 | (clamp ? RJ_ARITH_ALU_CLAMP : 0) |
                       (test.abs ? RJ_ARITH_ALU_ABS_A : 0) | (test.neg ? RJ_ARITH_ALU_NEG_A : 0) |
                       (sdwa && (gfx10_fract || family.arch == rocjitsu::IsaFamily::Cdna3 ||
@@ -378,8 +384,17 @@ TEST(OlderHalfUnary, Bindings) {
                                       : gfx1250                                   ? 2
                                       : family.arch == rocjitsu::IsaFamily::Cdna3 ? 1
                                                                                   : 0;
-                  const auto call =
-                      gfx10_fract ? rj_arith_v_fract_f16_w32_gfx10 : calls[profile][op];
+                  auto call = gfx10_fract ? rj_arith_v_fract_f16_w32_gfx10 : calls[profile][op];
+                  if (gfx10 && op < 5) {
+                    const bool integral_sdwa = sdwa && op < 4;
+                    // Loose integral SDWA preserves its prior numeric contract.
+                    if (!integral_sdwa || semantics != ArithmeticSemantics::Loose) {
+                      call = gfx10_integral_and_mantissa[op];
+                      if (integral_sdwa) {
+                        modifiers |= RJ_ARITH_ALU_SDWA;
+                      }
+                    }
+                  }
                   result =
                       uint32_t(rocjitsu::test::evaluate_unary32(call, flags, modifiers, input));
                 }
@@ -408,6 +423,48 @@ TEST(OlderHalfUnary, Bindings) {
         }
       }
     }
+  }
+}
+
+// BitExactBestEffort uses the RDNA model for every encoding, as the strict modes do: with IEEE
+// clear, VOP1 and identity SDWA (7e04baf9 00061600) TRUNC both keep sNaN 0x7c01. The DWORD
+// destination keeps the quiet bit visible.
+TEST(OlderHalfUnary, Gfx10BestEffortSdwaPreservesSignalingNaN) {
+  const std::pair<rocjitsu::IsaFamily, const IsaExecutionBackend *> families[] = {
+      {rocjitsu::IsaFamily::Rdna1, &rdna1::execution_backend()},
+      {rocjitsu::IsaFamily::Rdna2, &rdna2::execution_backend()},
+  };
+  for (const auto &[arch, execution_backend] : families) {
+    SCOPED_TRACE(::testing::Message() << arch);
+    ScopedIsaExecutionBackend backend(execution_backend);
+    ComputeUnitCore::Config config{};
+    config.arch = arch;
+    config.arithmetic = {ArithmeticSemantics::BitExactBestEffort};
+    config.num_wf_slots = 1;
+    config.sgprs_per_wf = 104;
+    config.vgprs_per_wf = 8;
+    config.lds_size_kb = 64;
+    GpuMemory memory("half_snan_memory");
+    L2Cache cache("half_snan_cache");
+    auto cu = ComputeUnitCore::create("half_snan", config, &memory, &cache);
+    auto *wave = cu->dispatch_wf(0, 0, 104, 8, 32);
+    ASSERT_NE(wave, nullptr);
+    auto decoder = Decoder::create(arch);
+    const auto base = wave->vgpr_alloc().base;
+    // v_trunc_f16 v2, v0 as VOP1, then as SDWA with DWORD selects.
+    const std::array<uint32_t, 2> encodings[] = {{0x7e04bb00, 0}, {0x7e04baf9, 0x00061600}};
+    for (const auto &words : encodings) {
+      SCOPED_TRACE(::testing::Message() << std::hex << words[0]);
+      wave->set_exec(1);
+      wave->set_mode_raw(0);
+      cu->write_vgpr(base, 0, 0x00007c01);
+      cu->write_vgpr(base + 2, 0, 0xdeadbeef);
+      auto decoded = decoder->decode_window(words);
+      ASSERT_TRUE(decoded.succeeded());
+      ASSERT_TRUE(cu->execute_instruction(decoded.value().get(), *wave).succeeded());
+      EXPECT_EQ(cu->read_vgpr(base + 2, 0), words[1] ? 0x00007c01U : 0xdead7c01U);
+    }
+    wave->halt();
   }
 }
 } // namespace

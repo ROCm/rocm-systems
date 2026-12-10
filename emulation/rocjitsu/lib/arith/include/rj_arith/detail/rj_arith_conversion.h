@@ -530,10 +530,11 @@ int rj_arith_v_cvt_pk_norm_u16_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 // Packed APIs without _gfx12 use RDNA3 TRAPSTS; _gfx12 APIs use EXCP_FLAG_USER.
 // The FP16 RTZ form honors input and output-denormal flushing; integer forms
 // accept those controls without numerical effect. Guest IEEE has no effect.
-// FP status reporting (bit_exact_strict_with_fp_status) is unsupported except on
-// non-DPP _gfx950 RTZ FP16 packing, where MI350X trap32 captures leave TRAPSTS unchanged
-// across six guest FP MODE presets (0x2f0, 0x200, 0x0f0, 0x2ff, 0x2f0 + FP16_OVFL,
-// 0x3f0; IEEE=0 with denormal flushing is extrapolated from those presets).
+// The unsuffixed and gfx12 FP16 RTZ entries preserve the sticky causes in strict status mode
+// for non-SDWA encodings. Non-DPP _gfx950 RTZ FP16 packing also accepts it: MI350X trap32
+// captures leave TRAPSTS unchanged across six guest FP MODE presets (0x2f0, 0x200, 0x0f0,
+// 0x2ff, 0x2f0 + FP16_OVFL, 0x3f0; IEEE=0 with denormal flushing is extrapolated from those
+// presets). Other packed forms reject FP status reporting.
 
 // Unsuffixed RTZ accepts CVT_SDWA: effective OMOD finalizes tiny/zero halves without
 // multiplying; CLAMP and guest IEEE/DX10 gates apply only to that encoding.
@@ -1014,10 +1015,10 @@ int rj_arith_v_cvt_f32_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
 // nearest-even rounding and enabled denormals are required. Integer outputs truncate, saturate
 // overflow, map NaNs to zero, and accept CLAMP/OMOD without numeric effect; GPU exceptions are not
 // modeled. APIs without _gfx12 select RDNA3 and use TRAPSTS where applicable; _gfx12 APIs use
-// EXCP_FLAG_USER. bit_exact_strict_with_fp_status FP status reporting is unsupported, also for
-// forms without a status operand; other modes leave FP status untouched. RDNA3 ignores OMOD when
-// IEEE is set or output denormals are preserved. RDNA4 applies it independently. Guest IEEE and
-// input/output-denormal and destination rounding flags are accepted. Narrowing quiets NaNs and
+// EXCP_FLAG_USER. In strict status mode the signed and unsigned integer-to-FP64 entries preserve
+// all sticky causes. Other conversions in this family retain their own gates. RDNA3 ignores OMOD
+// when IEEE is set or output denormals are preserved. RDNA4 applies it independently. Guest IEEE
+// and input/output-denormal and destination rounding flags are accepted. Narrowing quiets NaNs and
 // retains leading payload bits; widening quiets on RDNA4 and on RDNA3 with IEEE set. Source
 // denormals flush before conversion; destination tininess is evaluated before subnormal rounding.
 // RJ_ARITH_FP_DX10_CLAMP_OFF preserves NaNs through CLAMP on RDNA3; RDNA4 always clamps NaNs to
@@ -1409,6 +1410,7 @@ int rj_arith_v_cvt_u32_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                        const uint32_t *const *a, uint32_t *excp_flag_user);
 
 // Round to nearest integer, breaking ties toward positive infinity.
+// Unsuffixed FLOOR and NEAREST FP32-to-I32 entries preserve all guest causes in strict status mode.
 int rj_arith_v_cvt_nearest_i32_f32_w32(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a);
@@ -1907,7 +1909,7 @@ int rj_arith_v_cvt_sr_pk_f16_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_
 // MI350X (gfx950) BF16/FP16 conversion entry points:
 // - v_cvt_f32_bf16_gfx950 honors HIGH_A, ABS_A, NEG_A, VOP3 CDNA-gated OMOD (while CVT_SDWA
 //   ignores OMOD across all guest MODE presets), CLAMP to [0, 1] (with MODE.DX10_CLAMP NaN
-//   handling), input/output denormal flushing, and unconditional sNaN quieting, raising no
+//   handling), output (not input) denormal flushing, and unconditional sNaN quieting, raising no
 //   architectural TRAPSTS and accepting bit_exact_strict and bit_exact_strict_with_fp_status.
 // - v_cvt_{pk,sr}_bf16_f32_gfx950 honor FLUSH_INPUT_DENORMALS and quiet sNaNs while preserving
 //   upper payload bits; SR saturates +-infinity to +-max finite under FP16_OVFL.

@@ -2,6 +2,15 @@
 
 Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs.amd.com/projects/HIP/en/latest/index.html)
 
+## HIP 7.19.0 for ROCm 10.4.0
+
+### Resolved issues
+
+* Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
+* Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
+* `hipOccupancyMaxActiveBlocksPerMultiprocessor`, `hipModuleOccupancyMaxActiveBlocksPerMultiprocessor` and their `WithFlags` variants now return 0 blocks when a block's static plus dynamic LDS exceeds `sharedMemPerBlock`. On devices whose multiprocessor (WGP) has more LDS than one block may use, they returned 1 for blocks of 64 to 128 KiB that cannot launch.
+* `hipOccupancyMaxPotentialBlockSize`, `hipModuleOccupancyMaxPotentialBlockSize` and `hipModuleOccupancyMaxPotentialBlockSizeWithFlags` no longer suggest a block size above the kernel's maximum threads per block (`__launch_bounds__`) or above `blockSizeLimit` when that is not a multiple of the wavefront size. They suggested up to the device maximum, which the launch rejects. They now return a grid and block size of 0 when the dynamic LDS leaves no block resident, and the max-active-blocks APIs return 0 for a block size above the kernel's maximum.
+
 ## HIP 7.18.0 for ROCm 10.3.0
 
 ### Added
@@ -16,6 +25,9 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
       * The node is added, updated and replaced through `hipGraphAddNode`, `hipGraphNodeSetParams`, `hipGraphExecNodeSetParams` and `hipGraphExecUpdate`. An instantiated node only accepts new pointers and sizes, and a size of 0 disables a copy.
       * Every copy must run on the device of the stream the graph is launched on, and host-to-host copies are rejected with `hipErrorNotSupported`.
       * `hipGraphDebugDotFlagsMemcpyBatchNodeParams` adds the node's copies to `hipGraphDebugDotPrint` output.
+    - Graph Management: added extended batch memcpy graph nodes, `hipGraphNodeTypeExtMemcpyBatch`, described by the new `hipExtMemcpyBatchNodeParams` structure in `hipGraphNodeParams::extMemcpyBatch`. The structure carries the arguments of `hipExtMemcpyBatchAsync`, including swap destination sizes and per-entry waits and signals.
+      * The node is added, updated and replaced through `hipGraphAddNode`, `hipGraphNodeSetParams`, `hipGraphExecNodeSetParams` and `hipGraphExecUpdate`. An instantiated node keeps its copy count; everything else can be updated.
+      * Every copy must run on the device of the stream the graph is launched on, and host-to-host copies are rejected with `hipErrorNotSupported`.
     - Memory Management: added APIs for CUDA API parity and source compatibility.
       * `hipMemcpyWithAttributesAsync` performs a single asynchronous 1D copy using attributes specified in a `hipMemcpyAttributes` structure without requiring the operation arrays used by `hipMemcpyBatchAsync`.
       * `hipMemcpy3DWithAttributesAsync` performs a single asynchronous 3D copy described by a `hipMemcpy3DBatchOp` structure without requiring the operation list used by `hipMemcpy3DBatchAsync`.
@@ -23,12 +35,26 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
       * HIP array API compatibility: added the following APIs for CUDA source compatibility. Sparse arrays and multiplanar arrays are not supported on AMD GPUs.
         - `hipArrayGetSparseProperties` zeroes the output `hipArraySparseProperties` structure and returns `hipErrorNotSupported`.
         - `hipArrayGetPlane` validates its arguments and returns `hipErrorNotSupported` for valid inputs.
-    - Execution affinity: support for execution-affinity queries and CUDA API parity.
+    - Execution Affinity: support for execution-affinity queries and CUDA API parity.
       * `hipDeviceGetExecAffinitySupport` reports whether a device supports a given execution-affinity type and returns the device's CU-masking granularity. `hipExecAffinityTypeCUCount` is always reported as supported. Two HIP-specific extension types, `hipExtExecAffinityTypeGranularityCU` and `hipExtExecAffinityTypeGranularityWGP`, report the granularity applied to CU mask.
-* `hipExtMemcpyBatchAsync` (beta) supports per-entry waits and signals: copy `i` can wait for a masked comparison on a 64-bit value before it starts and write, add or subtract a value after it completes. Entries the device can't run return `hipErrorNotSupported`.
+    - Library Management API: added `hipKernelSetCacheConfig`, the HIP equivalent of CUDA's `cuKernelSetCacheConfig`. This API allows applications to configure per-kernel L1/shared memory cache preferences without modifying kernel launch code, improving CUDA portability.
+    - hipExtMemcpyBatchAsync` (beta) supports per-entry waits and signals: copy `i` can wait for a masked comparison on a 64-bit value before it starts and write, add or subtract a value after it completes. Entries the device can't run return `hipErrorNotSupported`. This is an AMD only API that supports asymmetric GPU-to-GPU swap operations. It also adds forward-compatible attributes structure with room to grow for optimized scheduling.
+    - Added CUDA-compatible `cooperative_groups::invoke_one` and `cooperative_groups::invoke_one_broadcast` APIs to HIP cooperative groups. This improves CUDA portability and enables workloads and libraries that rely on these cooperative group features.
+* Added support for:
+    - Anisotropic texture filtering via `hipTextureDesc.maxAnisotropy` in `hipCreateTextureObject` is now supported on gfx10+ targets. This improves CUDA compatibility and enables applications and rendering workloads that depend on anisotropic texture filtering.
+    - OpenCL / Direct3D 9 (CL-D3D9) interoperability in the ROCm runtime on Windows, enabling OpenCL applications to share resources with Direct3D 9. This expands compatibility with multimedia workloads and frameworks, including AMF, that rely on CL-D3D9 integration.
 
 ### Resolved issues
 
+* Fixed `hipGetSymbolAddress`, `hipGetSymbolSize`, `hipMemcpyToSymbol`, and `hipMemcpyFromSymbol` incorrectly returning `hipErrorInvalidSymbol` for `__managed__` variables. These APIs now correctly resolve and access managed variables, including triggering deferred allocation when required, enabling full support for `__managed__` variables across HIP symbol APIs.
+* Fixed a use-after-free issue that could cause intermittent hangs, segmentation faults, or other runtime failures when `hipEventQuery` or `hipEventSynchronize` were called on events recorded to a stream that had subsequently been destroyed. The fix removes a stale stream dependency during event state validation, improving the reliability of event query and synchronization operations and aligning behavior with CUDA.
+* Fixed `hip/hip_fp8.h` (OCP `FP8`) compilation failures in host-side `C++17` code caused by narrowing conversion errors in FP8-to-half conversion paths. The updated implementation compiles in standard `C++17` translation units and preserves accurate FP8-to-half conversion results.
+* Fixed `HSA_STATUS_ERROR_INVALID_PACKET_FORMAT` errors on gfx1201 (Navi4x) GPUs by preventing the use of unsupported barrier-value packets on affected hardware.
+* Fixed a CUDA parity issue where HIP `MemPool` APIs incorrectly succeeded when called during global or thread-local stream capture. These APIs now correctly return `hipErrorStreamCaptureUnsupported` during stream capture, matching CUDA behavior.
+* Fixed incorrect `GPUDirect` RDMA capability reporting on devices that lack a mechanism to guarantee visibility of inbound remote writes. The runtime now correctly reports `gpuDirectRDMASupported` as unsupported on these devices, providing accurate RDMA capability detection for applications.
+* Fixed a HIP graph replay ordering issue that could cause GPU hangs in multi-GPU communication workloads. The runtime now correctly enforces dependencies between captured compute work and uncaptured SDMA memcpy operations, ensuring proper execution ordering during graph replay.
+* Fixed a HIP graph capture correctness issue where waits on captured events from the null (legacy) stream were incorrectly permitted during stream capture. Such waits are now rejected, aligning HIP behavior with CUDA and ensuring captured graphs accurately represent execution dependencies.
+* Fixed a stream synchronization deadlock that could occur when `hipStreamSynchronize` and `hipStreamWaitEvent` operated concurrently on the same stream. This change improves reliability for multi-threaded workloads, including frameworks such as PyTorch.
 * Fixed `surf1DLayeredread/write` and `surf2DLayeredread/write` to address array layers rather than treating the layer index as a mip level. Reads and writes now access the requested nonzero layer.
 * Fixed texture-object gather component selection, the `tex2Dgather` and `tex2DLayered` pointer overloads, the horizontal derivative passed by `tex3DGrad`, and explicit mip levels in `tex1DLayeredLod`/`tex2DLayeredLod`.
 * `hipDrvLaunchKernelEx` now validates cluster dimensions before dispatch. Previously, an oversized or overflowing cluster size (e.g. exceeding the device maximum, or a product that overflows `uint32_t`) reached the hardware and caused an `HSA_STATUS_ERROR_INVALID_ARGUMENT` queue abort. Both `hipDrvLaunchKernelEx` and `hipLaunchKernelExC` now return `hipErrorInvalidClusterSize` at the API boundary for invalid cluster dimensions, matching CUDA's `cudaErrorInvalidClusterSize` / `CUDA_ERROR_INVALID_CLUSTER_SIZE` behavior. A cluster size greater than 1 on a device that does not support clusters (`clusterMaxSize == 0`) is also rejected.
@@ -39,12 +65,20 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 * Resolved a segmentation fault on every call to the eight external-semaphore graph node APIs (`hipGraphAddExternalSemaphoresSignalNode`, `hipGraphAddExternalSemaphoresWaitNode`, and their `GetParams`/`SetParams`/`Exec...SetParams` APIs). Their runtime dispatch-table entries were never set; they now route to the implementations, and `hipGraphAddExternalSemaphoresSignalNode` returns `hipErrorInvalidValue` for invalid arguments as the wait variant does.
 * On Windows, `hipMalloc3DArray`, `hipArray3DCreate` and `hipMallocMipmappedArray` no longer reject 3D extents above 2048 or layered arrays with more than 2048 layers. `maxTexture3D`, `maxSurface3D` and the layered limits (`maxTexture1DLayered`, `maxTexture2DLayered` and their surface equivalents) now report the device's limits, matching Linux.
 * `hipCtxDestroy` no longer releases the device context for a context the caller did not create with `hipCtxCreate`, which could free the context while the runtime still referenced it.
-* `hipOccupancyMaxActiveBlocksPerMultiprocessor`, `hipModuleOccupancyMaxActiveBlocksPerMultiprocessor` and their `WithFlags` variants now return 0 blocks when a block's static plus dynamic LDS exceeds `sharedMemPerBlock`. On devices whose multiprocessor (WGP) has more LDS than one block may use, they returned 1 for blocks of 64 to 128 KiB that cannot launch.
-* `hipOccupancyMaxPotentialBlockSize`, `hipModuleOccupancyMaxPotentialBlockSize` and `hipModuleOccupancyMaxPotentialBlockSizeWithFlags` no longer suggest a block size above the kernel's maximum threads per block (`__launch_bounds__`) or above `blockSizeLimit` when that is not a multiple of the wavefront size. They suggested up to the device maximum, which the launch rejects. They now return a grid and block size of 0 when the dynamic LDS leaves no block resident, and the max-active-blocks APIs return 0 for a block size above the kernel's maximum.
+* Fixed an out-of-bounds write in 2D fill operations (`hipMemset2D`, `hipMemset3D`) that could occur for certain pattern sizes.
+
+### Optimized
+
+* Improved `hipMemcpyAsync` device-to-device transfer performance on gfx950, addressing a performance gap where D2D copies were significantly slower than equivalent nontemporal copy kernels. The optimization introduces full-grid nontemporal blit kernels for large D2D transfers and extends similar performance enhancements to rectangular memory set operations (`hipMemset2D`, `hipMemset3D`) and unaligned pitched copies. These changes improve memory transfer throughput and accelerate workloads such as PyTorch `tensor.copy_()` and `clone()`.
+* Improved `hipHostRegister` performance on gfx942 multi-GPU systems by eliminating per-GPU registration overhead. Memory is now registered and mapped across all visible GPUs in a single operation, significantly reducing latency for large host buffer registrations.
+* Reduced host-side overhead for multi-stream `hipGraphLaunch` on gfx9 GPUs by eliminating unnecessary waits between sequential AQL packet submissions. This optimization improves graph launch efficiency and lowers execution latency for multi-stream workloads.
+* Improved `hipGraphExecKernelNodeSetParams` performance for large HIP graphs by eliminating a quadratic-time update path when modifying kernel node parameters. Updates now use in-place packet modifications when possible, reducing per-node update overhead and significantly improving graph update performance for workloads such as JAX/XLA that frequently modify graph parameters.
+* Reduced register pressure in `cooperative_groups::tiled_partition::meta_group_rank()` when the tile size equals the warp size. The implementation now uses a warp-uniform rank calculation for full-warp partitions, reducing register overhead and improving efficiency in register-constrained kernels.
 
 ### Changed
 
 * `hipMemcpyBatchAsync` on a capturing stream is now recorded as a single `hipGraphNodeTypeMemcpyBatch` node. Previously the copies ran immediately and the capture did not record them.
+* `hipExtMemcpyBatchAsync` on a capturing stream is now recorded as a single `hipGraphNodeTypeExtMemcpyBatch` node. Previously it returned `hipErrorStreamCaptureUnsupported` and invalidated the capture.
 * After `hipFuncSetCacheConfig`, `preferredShmemCarveout` reads back `-1` for `hipFuncCachePreferNone` (was `0`) and `0` for `hipFuncCachePreferL1` (was `1`).
 * `hipCtxDestroy` returns `hipErrorInvalidContext` for a context the caller did not create with `hipCtxCreate` (was `hipSuccess`).
 * On gfx12 and later, pitched allocations use 128-byte alignment instead of 256, matching the hardware's linear pitch granularity. `hipMallocPitch`, `hipMemAllocPitch` and `hipMalloc3D` return a 128-byte-aligned pitch, and `hipDeviceProp_t::texturePitchAlignment` (OpenCL `CL_DEVICE_IMAGE_PITCH_ALIGNMENT`) reports 128. A 260-byte row now yields a 384-byte pitch rather than 512, so the allocation size changes with it. Earlier hardware is unchanged at 256 bytes. Applications that hard-coded the previous pitch, or derived a buffer size from it, will see different values.
