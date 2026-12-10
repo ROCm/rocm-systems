@@ -3,8 +3,13 @@
 
 # Multi-Arch CI ASAN for rocm-systems
 #
-# Presubmit and on-demand ASAN builds. This workflow requests host-asan and
-# pins TheRock at the same commit as rocm-systems develop (034bf04, #9964).
+# Presubmit and on-demand host-asan builds. This workflow calls TheRock's
+# Multi-Arch CI ASAN workflow, which owns setup, the Linux build and test, and
+# the results summary. rocm-systems is passed in as the external repo.
+#
+# TheRock is pinned to the head of ROCm/TheRock#10638, which adds the inputs
+# this call uses. Bump both pins to the merge commit once #10638 is merged.
+#
 # The default family is gfx90a, which has no sandbox runner, so it uses its
 # normal runner (linux-gfx90a-1gpu-ossci-rocm). ci:gfx90a forces the gfx90a
 # tests on a pull request.
@@ -65,25 +70,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  setup:
-    uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@7247b7439e10036268e1a5ecd6fe54a52587f98c # 2026-12-08
+  ci:
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@0a7b4040e839e9b4538a7f08e0b99fb27db2627b # ROCm/TheRock#10638 head
     with:
-      build_variant: "host-asan"
-      # From TheRock#10034, same as rocm-systems#15589. 034bf04 does not
-      # declare these inputs, so this workflow fails to parse until develop's
-      # TheRock pin includes #10034.
-      run_rocm_tests: true
-      pull_request_opt_out_label: "ci:no-host-asan"
-      pull_request_opt_in_label: "ci:host-asan"
+      build_variant: host-asan
+      # A string, not a boolean: the called workflow only reads the literals
+      # "true" and "false" as an explicit choice.
+      run_rocm_tests: "true"
+      # Pull requests run only with ci:host-asan. An empty value would fall
+      # back to ci:asan inside the called workflow.
+      pull_request_opt_in_label: ci:host-asan
+      pull_request_opt_out_label: ci:no-host-asan
       # Every stage in BUILD_TOPOLOGY.toml except math-libs, fortran-bindings
       # (wraps the math libraries) and wsl-rocdxg (WSL-only, builds on a
       # Windows runner and has no tests).
       build_stages: "compiler-runtime,emulation,runtime-tests,comm-libs,cv-libs,storage-libs,debug-tools,dctools-core,profiler-apps,media-libs"
-      # Python/PyTorch/JAX builds are not supported with ASAN yet
-      build_python_packages: false
-      build_pytorch: false
-      build_jax: false
-      build_native_linux: false
       # gfx90a is the host-asan pull request test target. An empty value would
       # fall back to the presubmit families, which do not include it.
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx90a' }}
@@ -92,7 +93,7 @@ jobs:
       baseline_run_id: ${{ inputs.baseline_run_id || '' }}
       baseline_repository: ${{ inputs.baseline_repository || (inputs.baseline_run_id != '' && github.repository) || '' }}
       repository: ROCm/TheRock
-      ref: 7247b7439e10036268e1a5ecd6fe54a52587f98c # 2026-12-08
+      ref: 0a7b4040e839e9b4538a7f08e0b99fb27db2627b # ROCm/TheRock#10638 head
       external_repo: >-
         {
           "repository": "${{ github.repository }}",
@@ -103,51 +104,7 @@ jobs:
           "event_name": "${{ github.event_name }}",
           "skip_ci_config": ".github/skip-ci-config.toml"
         }
-
-  linux_build_and_test:
-    name: Linux::${{ fromJSON(needs.setup.outputs.linux_build_config || '{}').build_variant_label || 'skip' }}
-    needs: setup
-    if: >-
-      ${{
-        needs.setup.outputs.linux_build_config != '' &&
-        needs.setup.outputs.enable_build_jobs == 'true'
-      }}
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_linux.yml@7247b7439e10036268e1a5ecd6fe54a52587f98c # 2026-12-08
-    with:
-      build_config: ${{ needs.setup.outputs.linux_build_config }}
-      test_labels: ${{ needs.setup.outputs.linux_test_labels }}
-      rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
-      rocm_deb_package_version: ${{ needs.setup.outputs.rocm_deb_package_version }}
-      rocm_rpm_package_version: ${{ needs.setup.outputs.rocm_rpm_package_version }}
-      test_type: ${{ needs.setup.outputs.test_type }}
-      external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
-      repository: ROCm/TheRock
-      ref: 7247b7439e10036268e1a5ecd6fe54a52587f98c # 2026-12-08
     permissions:
       contents: read
+      actions: read
       id-token: write
-
-  multi_arch_ci_asan_summary:
-    name: Multi-Arch CI ASAN Summary
-    # always() is needed to show the job statuses regardless of failure
-    if: always()
-    needs:
-      - setup
-      - linux_build_and_test
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout TheRock repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          repository: "ROCm/TheRock"
-          ref: 7247b7439e10036268e1a5ecd6fe54a52587f98c # 2026-12-08
-          sparse-checkout: build_tools/github_actions
-          sparse-checkout-cone-mode: true
-
-      - name: Evaluate workflow results
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          NEEDS_JSON: ${{ toJSON(needs) }}
-        run: |
-          python build_tools/github_actions/workflow_summary.py \
-            --needs-json "${NEEDS_JSON}"
