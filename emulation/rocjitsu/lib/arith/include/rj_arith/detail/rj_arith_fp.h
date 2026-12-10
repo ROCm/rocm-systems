@@ -1243,57 +1243,85 @@ int rj_arith_v_fma_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t in
                                  const uint32_t *const *b, const uint32_t *const *c,
                                  uint32_t *excp_flag_user);
 
-// See their declarations below. Guest rounding controls FRACT subtraction and output scaling; the
+// Unary FP64 TRUNC/CEIL/RNDNE/FLOOR/FRACT/FREXP_MANT use the same low/high VGPR layout and
+// host-environment contract as FP64 FMA above. SQRT/RCP/RSQ share the layout and modifiers; see
+// their declarations below. Guest rounding controls FRACT subtraction and output scaling; the
 // integral operation itself has the direction named by its mnemonic. Guest denormal flags control
 // flushing. RDNA3 disables OMOD when IEEE is set or output denormals are preserved; RDNA4 applies
 // OMOD independently. Supports A ABS/NEG, OMOD and CLAMP, with loose semantics. RNDNE rounds ties
 // to even; FRACT computes x - floor(x), capped at 0x3fefffffffffffff before output modifiers. These
 // RDNA3 unary forms accept DX10_CLAMP_OFF to preserve NaNs under CLAMP. RDNA FRACT reports INVALID,
 // INPUT_DENORM, UNDERFLOW and INEXACT in bit_exact_strict_with_fp_status. _gfx1250 FRACT is numeric
-// only and rejects mode 3.
+// only and rejects mode 3. The unsuffixed (RDNA3) and _gfx12 TRUNC/CEIL/RNDNE/FLOOR, and
+// FREXP_MANT (also _gfx10), follow the FP32 rounding and FREXP_MANT reporting contracts in
+// rj_arith_math.h. The CDNA and _gfx1250 rounding entries are numeric-only.
 int rj_arith_v_trunc_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 int rj_arith_v_trunc_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *excp_flag_user);
+int rj_arith_v_trunc_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *excp_flag_user);
 int rj_arith_v_trunc_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 int rj_arith_v_trunc_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *excp_flag_user);
+int rj_arith_v_trunc_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *excp_flag_user);
 
 int rj_arith_v_ceil_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 int rj_arith_v_ceil_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   uint32_t *excp_flag_user);
+int rj_arith_v_ceil_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    uint32_t *excp_flag_user);
 int rj_arith_v_ceil_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 int rj_arith_v_ceil_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   uint32_t *excp_flag_user);
+int rj_arith_v_ceil_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    uint32_t *excp_flag_user);
 
 int rj_arith_v_rndne_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 int rj_arith_v_rndne_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *excp_flag_user);
+int rj_arith_v_rndne_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *excp_flag_user);
 int rj_arith_v_rndne_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 int rj_arith_v_rndne_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *excp_flag_user);
+int rj_arith_v_rndne_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *excp_flag_user);
 
 int rj_arith_v_floor_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 int rj_arith_v_floor_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *excp_flag_user);
+int rj_arith_v_floor_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *excp_flag_user);
 int rj_arith_v_floor_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 int rj_arith_v_floor_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *excp_flag_user);
+int rj_arith_v_floor_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *excp_flag_user);
 
 int rj_arith_v_fract_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
@@ -1367,7 +1395,23 @@ int rj_arith_v_frexp_mant_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, uint32_t *excp_flag_user);
 
+int rj_arith_v_frexp_mant_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, uint32_t *excp_flag_user);
+
+int rj_arith_v_frexp_mant_f64_w32_gfx10(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, uint32_t *excp_flag_user);
+
 int rj_arith_v_frexp_mant_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, uint32_t *excp_flag_user);
+
+int rj_arith_v_frexp_mant_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, uint32_t *excp_flag_user);
+
+int rj_arith_v_frexp_mant_f64_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, uint32_t *excp_flag_user);
 
@@ -1379,7 +1423,8 @@ int rj_arith_v_frexp_mant_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // IEEE and output flushing do not affect the exponent. Supports DPP8/DPP16 on A
 // and both loose and exact semantics.
 // RDNA3 also accepts and ignores RJ_ARITH_FP_DX10_CLAMP_OFF.
-// Exact FP status reporting is not implemented.
+// FP status follows the FP32/FP64 exponent contract below: _gfx10 and _gfx12 report,
+// while the unsuffixed and _gfx1250 entries are numeric-only.
 int rj_arith_v_frexp_exp_i16_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *trapsts);
@@ -1387,6 +1432,13 @@ int rj_arith_v_frexp_exp_i16_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_
 int rj_arith_v_frexp_exp_i16_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a, uint32_t *excp_flag_user);
+
+int rj_arith_v_frexp_exp_i16_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                           uint32_t *const *d, const uint32_t *const *a,
+                                           uint32_t *status);
+int rj_arith_v_frexp_exp_i16_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                             uint32_t *const *d, const uint32_t *const *a,
+                                             uint32_t *status);
 
 // Wave64 follows the corresponding Wave32 exponent contract, with 64-lane operands and EXEC.
 int rj_arith_v_frexp_exp_i16_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
@@ -1397,15 +1449,39 @@ int rj_arith_v_frexp_exp_i16_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a, uint32_t *excp_flag_user);
 
-// Binary exponent extraction into one signed 32-bit VGPR. A uses one FP32 VGPR or an FP64 low/high
-// pair. Returns zero for zeros, infinities and NaNs; preserved finite nonzero inputs satisfy A =
-// FREXP_MANT(A) * 2^D. A ABS/NEG, OMOD and CLAMP are accepted but do not change the integer result.
-// D may alias either whole source VGPR. Output flushing and IEEE mode do not change the integer
-// result. Flushed subnormals return zero. Both RDNA3 widths accept DX10_CLAMP_OFF without changing
-// the integer result. bit_exact_strict_with_fp_status FP status reporting is unsupported on both
-// architectures. FP status pointers are unused in modes 0..2; a null pointer does not enable
-// bit_exact_strict_with_fp_status. The FP32 form supports DPP8/DPP16 on A and preserves the host FP
-// environment.
+int rj_arith_v_frexp_exp_i16_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                           uint32_t *const *d, const uint32_t *const *a,
+                                           uint32_t *status);
+int rj_arith_v_frexp_exp_i16_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                             uint32_t *const *d, const uint32_t *const *a,
+                                             uint32_t *status);
+
+// Binary exponent extraction into one signed 32-bit VGPR. A uses one FP32
+// VGPR or an FP64 low/high pair. Returns zero for zeros, infinities and NaNs;
+// preserved finite nonzero inputs satisfy A = FREXP_MANT(A) * 2^D.
+// A ABS/NEG, OMOD and CLAMP are accepted but do not change the integer result.
+// D may alias either whole source VGPR. Both widths support exact semantics
+// and guest input flushing. Output flushing and IEEE mode do not
+// change the integer result. Flushed subnormals return zero. Both RDNA3 widths accept
+// DX10_CLAMP_OFF without changing the integer result. RDNA F16/F32 support DPP8/DPP16 on A.
+// The reporting RDNA entries, _gfx10 (GFX10/11) and _gfx12, preserve the host FP
+// environment and raise INVALID for infinity and signaling NaNs and INPUT_DENORM for a
+// preserved subnormal. Mode 3 requires status storage when EXEC is nonzero. Encoded CLAMP
+// suppresses causes; GFX10/11 also suppress causes under DX10_CLAMP or an encoded OMOD,
+// including GFX10 SDWA. The unsuffixed (inherited CDNA) and _gfx1250 entries are
+// numeric-only: they reject mode 3.
+int rj_arith_v_frexp_exp_i32_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                           uint32_t *const *d, const uint32_t *const *a,
+                                           uint32_t *status);
+int rj_arith_v_frexp_exp_i32_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                           uint32_t *const *d, const uint32_t *const *a,
+                                           uint32_t *status);
+int rj_arith_v_frexp_exp_i32_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                             uint32_t *const *d, const uint32_t *const *a,
+                                             uint32_t *status);
+int rj_arith_v_frexp_exp_i32_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                             uint32_t *const *d, const uint32_t *const *a,
+                                             uint32_t *status);
 int rj_arith_v_frexp_exp_i32_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *trapsts);
@@ -1422,6 +1498,9 @@ int rj_arith_v_frexp_exp_i32_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a, uint32_t *excp_flag_user);
 
+// Ordinary qualified RDNA FREXP entries of all widths accumulate INV/DEN in mode 3.
+// Active mode 3 requires status storage even when DX10_CLAMP, CLAMP, or OMOD
+// suppresses every cause.
 int rj_arith_v_frexp_exp_i32_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *trapsts);
@@ -1430,6 +1509,13 @@ int rj_arith_v_frexp_exp_i32_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a, uint32_t *excp_flag_user);
 
+int rj_arith_v_frexp_exp_i32_f64_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                           uint32_t *const *d, const uint32_t *const *a,
+                                           uint32_t *status);
+int rj_arith_v_frexp_exp_i32_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                             uint32_t *const *d, const uint32_t *const *a,
+                                             uint32_t *status);
+
 int rj_arith_v_frexp_exp_i32_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *trapsts);
@@ -1437,6 +1523,13 @@ int rj_arith_v_frexp_exp_i32_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_
 int rj_arith_v_frexp_exp_i32_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a, uint32_t *excp_flag_user);
+
+int rj_arith_v_frexp_exp_i32_f64_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                           uint32_t *const *d, const uint32_t *const *a,
+                                           uint32_t *status);
+int rj_arith_v_frexp_exp_i32_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                             uint32_t *const *d, const uint32_t *const *a,
+                                             uint32_t *status);
 
 // FP16 LDEXP: scale the selected half of A by 2 raised to the signed int16_t
 // exponent in the selected half of B. Supports A ABS/NEG, HIGH_A/B/D, OMOD,
@@ -1643,30 +1736,50 @@ int rj_arith_v_fma_mixhi_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
 // Directed Wave32 probes qualify the model on gfx1100 and gfx1201 at baseline
 // and AVX2; other chips, Wave64 and DPP are API scope, not measured coverage.
 
-// RDNA3 FP16/FP32/FP64 MIN/MAX return NaN for a signaling NaN with guest IEEE set; otherwise a lone
-// NaN is ignored. Two NaNs produce NaN. OMOD is ignored when IEEE is set or output denormals are
-// preserved. Input flushing precedes selection; output flushing otherwise has no effect. All widths
-// use SIMD. Selection honors guest rounding for OMOD overflow, including in SIMD paths. RDNA3
-// binary FP16 also accepts RJ_ARITH_FP_DX10_CLAMP_OFF to preserve NaNs under CLAMP. Packed FP16
-// MIN/MAX apply the same NaN and input-denormal selection rules to both halves, with their
-// independent selectors/negations. Packed forms have no OMOD; selection preserves denormal results
-// regardless of output flushing. RDNA3 FP16/FP32 MIN3/MAX3/MINMAX/MAXMIN compose the binary rules
-// above. MED3 uses MIN3 for any NaN, otherwise selects the median numeric value. Input flushing and
-// conditional OMOD apply in both widths, including the eight-lane SIMD path. Ternary selection
-// honors guest rounding for OMOD overflow. RDNA3 accepts RJ_ARITH_FP_DX10_CLAMP_OFF to preserve
-// NaNs under CLAMP, including in SIMD paths. These selection APIs support bit-exact numeric results
-// (bit_exact_strict). Loose does not promise NaN payload, quieting, operand priority or zero-sign
-// ties. The exact selection model preserves guest-rounded output scaling. Propagating forms quiet
-// the first NaN in source order; number forms prefer numbers and otherwise quiet the first NaN.
-// Legacy IEEE mode gives signaling NaNs priority; with IEEE clear, two NaNs preserve A. Median
-// composes those binary choices and orders -0 below +0. FP16 conversions retain the selected
-// payload. Packed MINIMUM/MAXIMUM deliberately preserve first-NaN payloads and denormal results,
-// matching gfx1201 observations rather than the old interpreter's canonicalization/output flushing.
-// This evidence is specific to gfx1201. bit_exact_strict_with_fp_status returns
-// UNSUPPORTED_FP_STATUS. Modes 0–2 leave FP status unchanged. Binary F64 and packed forms reject
-// DPP; the other forms route A with DPP8/DPP16. Unpacked legacy v_min/v_max F16/F32, unsuffixed or
-// gfx942, accept ALU_SDWA: scale the rounded selection with inherited guest controls, then clamp.
-// Byte placement is separate, and SDWA cannot be combined with DPP.
+// RDNA3 FP16/FP32/FP64 MIN/MAX return NaN for a signaling NaN with guest IEEE set;
+// otherwise a lone NaN is ignored. Two NaNs produce NaN. OMOD is ignored
+// when IEEE is set or output denormals are preserved. Input flushing precedes
+// selection; output flushing otherwise has no effect. All widths use SIMD.
+//
+// Selection honors guest rounding for OMOD overflow, including in SIMD paths.
+// RDNA3 binary FP16 also accepts RJ_ARITH_FP_DX10_CLAMP_OFF to preserve NaNs under CLAMP.
+//
+// Packed FP16 MIN/MAX apply the same NaN and input-denormal selection rules to
+// both halves, with their independent selectors/negations. Packed forms have no
+// OMOD; selection preserves denormal results regardless of output flushing.
+//
+// RDNA3 FP16/FP32 MIN3/MAX3/MINMAX/MAXMIN compose the binary rules above. MED3
+// uses MIN3 for any NaN, otherwise selects the median numeric value. Input flushing
+// and conditional OMOD apply in both widths, including the eight-lane SIMD path.
+// Ternary selection honors guest rounding for OMOD overflow.
+// RDNA3 accepts RJ_ARITH_FP_DX10_CLAMP_OFF
+// to preserve NaNs under CLAMP, including in SIMD paths.
+//
+// These selection APIs support bit-exact numeric results (bit_exact_strict). Loose does not
+// promise NaN payload, quieting, operand priority or zero-sign ties. The exact selection model
+// preserves guest-rounded output scaling.
+// Propagating forms quiet the first NaN in source order; number forms prefer numbers and otherwise
+// quiet the first NaN. Legacy IEEE mode gives signaling NaNs priority; with IEEE
+// clear, two NaNs preserve A. Median composes those binary choices and orders -0
+// below +0. FP16 conversions retain the selected payload.
+// Packed MINIMUM/MAXIMUM deliberately preserve first-NaN payloads and denormal
+// results, matching gfx1201 observations rather than the old interpreter's
+// canonicalization/output flushing. This evidence is specific to gfx1201.
+// FP status. Reporting RDNA entries: GFX10/11 MIN/MAX F16/F32/F64 (unsuffixed) with the
+// _gfx10 MIN3/MAX3/MED3/MINMAX/MAXMIN and PK_MIN/PK_MAX, and gfx12 MIN_NUM/MAX_NUM/
+// MINIMUM/MAXIMUM F16/F32/F64 (unsuffixed) with the _gfx12 ternary and packed forms.
+// They raise INVALID for a signaling NaN source. Binary forms raise INPUT_DENORM only
+// when both sources are finite and input denormals are not flushed, so a subnormal beside
+// an infinity or NaN raises none; ternary forms apply that rule per selection stage. gfx12
+// binary forms also raise OVERFLOW when OMOD scales the selection past the largest finite
+// value. Mode 3 requires status storage when EXEC is nonzero. CLAMP suppresses causes;
+// GFX10/11 also suppress them under OMOD or with DX10_CLAMP set.
+// Numeric-only entries: unsuffixed ternary and packed forms, CDNA (_gfx942/_gfx950) and
+// _gfx1250. Mode 3 returns UNSUPPORTED_FP_STATUS. Modes 0–2 leave FP status unchanged.
+// Binary F64 and packed forms reject DPP; the other forms route A with DPP8/DPP16.
+// Unpacked legacy v_min/v_max F16/F32, unsuffixed or gfx942, accept ALU_SDWA:
+// scale the rounded selection with inherited guest controls, then clamp. Byte
+// placement is separate, and SDWA cannot be combined with DPP.
 int rj_arith_v_min_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                            uint32_t *trapsts);
@@ -1678,18 +1791,34 @@ int rj_arith_v_max_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruct
 int rj_arith_v_min_num_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_min_num_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       uint32_t *excp_flag_user);
 
 int rj_arith_v_max_num_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_max_num_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       uint32_t *excp_flag_user);
 
 int rj_arith_v_minimum_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_minimum_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       uint32_t *excp_flag_user);
 
 int rj_arith_v_maximum_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_maximum_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       uint32_t *excp_flag_user);
 
 int rj_arith_v_min_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
@@ -1705,40 +1834,76 @@ int rj_arith_v_max_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruct
 int rj_arith_v_min_num_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_min_num_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       uint32_t *excp_flag_user);
 
 int rj_arith_v_max_num_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_max_num_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       uint32_t *excp_flag_user);
 
 int rj_arith_v_minimum_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_minimum_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       uint32_t *excp_flag_user);
 
 int rj_arith_v_maximum_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_maximum_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       uint32_t *excp_flag_user);
 
 int rj_arith_v_min3_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                             const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_min3_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, const uint32_t *const *c,
+                                  uint32_t *trapsts);
 
 int rj_arith_v_max3_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                             const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_max3_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, const uint32_t *const *c,
+                                  uint32_t *trapsts);
 
 int rj_arith_v_minmax_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, const uint32_t *const *c,
                               uint32_t *trapsts);
+int rj_arith_v_minmax_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, const uint32_t *const *c,
+                                    uint32_t *trapsts);
 
 int rj_arith_v_maxmin_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, const uint32_t *const *c,
                               uint32_t *trapsts);
+int rj_arith_v_maxmin_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, const uint32_t *const *c,
+                                    uint32_t *trapsts);
 
 int rj_arith_v_med3_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                             const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_med3_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, const uint32_t *const *c,
+                                  uint32_t *trapsts);
 
 // Wave64 three-input F16 min/max forms retain Wave32 operand ordering,
 // modifiers, DPP routing, semantics and FP status contracts above.
@@ -1746,68 +1911,124 @@ int rj_arith_v_min3_num_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t ins
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, const uint32_t *const *c,
                                 uint32_t *excp_flag_user);
+int rj_arith_v_min3_num_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_max3_num_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, const uint32_t *const *c,
                                 uint32_t *excp_flag_user);
+int rj_arith_v_max3_num_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_minmax_num_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, const uint32_t *const *c,
                                   uint32_t *excp_flag_user);
+int rj_arith_v_minmax_num_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_maxmin_num_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, const uint32_t *const *c,
                                   uint32_t *excp_flag_user);
+int rj_arith_v_maxmin_num_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_minimum3_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, const uint32_t *const *c,
                                 uint32_t *excp_flag_user);
+int rj_arith_v_minimum3_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_maximum3_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, const uint32_t *const *c,
                                 uint32_t *excp_flag_user);
+int rj_arith_v_maximum3_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_minimummaximum_f16_w64(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       const uint32_t *const *c, uint32_t *excp_flag_user);
+int rj_arith_v_minimummaximum_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_maximumminimum_f16_w64(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       const uint32_t *const *c, uint32_t *excp_flag_user);
+int rj_arith_v_maximumminimum_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_med3_num_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, const uint32_t *const *c,
                                 uint32_t *excp_flag_user);
+int rj_arith_v_med3_num_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_min3_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                             const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_min3_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, const uint32_t *const *c,
+                                  uint32_t *trapsts);
 
 int rj_arith_v_max3_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                             const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_max3_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, const uint32_t *const *c,
+                                  uint32_t *trapsts);
 
 int rj_arith_v_minmax_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, const uint32_t *const *c,
                               uint32_t *trapsts);
+int rj_arith_v_minmax_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, const uint32_t *const *c,
+                                    uint32_t *trapsts);
 
 int rj_arith_v_maxmin_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, const uint32_t *const *c,
                               uint32_t *trapsts);
+int rj_arith_v_maxmin_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, const uint32_t *const *c,
+                                    uint32_t *trapsts);
 
 int rj_arith_v_med3_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                             const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_med3_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, const uint32_t *const *c,
+                                  uint32_t *trapsts);
 
 // Three-input FP16 min/max and median: independently selected halves of A/B/C/D,
 // with all source ABS/NEG, OMOD, CLAMP and RJ_ARITH_FP16_OVFL. Output modifiers apply
@@ -1820,46 +2041,125 @@ int rj_arith_v_min3_num_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t ins
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, const uint32_t *const *c,
                                 uint32_t *excp_flag_user);
+int rj_arith_v_min3_num_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_max3_num_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, const uint32_t *const *c,
                                 uint32_t *excp_flag_user);
+int rj_arith_v_max3_num_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_minmax_num_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, const uint32_t *const *c,
                                   uint32_t *excp_flag_user);
+int rj_arith_v_minmax_num_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_maxmin_num_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, const uint32_t *const *c,
                                   uint32_t *excp_flag_user);
+int rj_arith_v_maxmin_num_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_minimum3_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, const uint32_t *const *c,
                                 uint32_t *excp_flag_user);
+int rj_arith_v_minimum3_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_maximum3_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, const uint32_t *const *c,
                                 uint32_t *excp_flag_user);
+int rj_arith_v_maximum3_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_minimummaximum_f16_w32(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       const uint32_t *const *c, uint32_t *excp_flag_user);
+int rj_arith_v_minimummaximum_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_maximumminimum_f16_w32(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       const uint32_t *const *c, uint32_t *excp_flag_user);
+int rj_arith_v_maximumminimum_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_med3_num_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, const uint32_t *const *c,
                                 uint32_t *excp_flag_user);
+int rj_arith_v_med3_num_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *excp_flag_user);
+
+// RDNA packed binary FP16 selection. Each packed result has independent A/B
+// halfword and sign selectors. Reduce active halves like the corresponding
+// ordinary FP16 selection: signaling NaN raises INVALID; a finite pair with a
+// preserved input subnormal raises INPUT_DENORM. CLAMP suppresses causes;
+// on GFX10/GFX11 DX10_CLAMP does too. DPP and SDWA are unavailable.
+// Active explicit reporting requires status storage.
+int rj_arith_v_pk_min_f16_w32_gfx10(uint64_t flags, uint32_t exec, uint64_t mode,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, uint32_t *status);
+int rj_arith_v_pk_min_f16_w64_gfx10(uint64_t flags, uint64_t exec, uint64_t mode,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, uint32_t *status);
+int rj_arith_v_pk_max_f16_w32_gfx10(uint64_t flags, uint32_t exec, uint64_t mode,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, uint32_t *status);
+int rj_arith_v_pk_max_f16_w64_gfx10(uint64_t flags, uint64_t exec, uint64_t mode,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, uint32_t *status);
+int rj_arith_v_pk_min_num_f16_w32_gfx12(uint64_t flags, uint32_t exec, uint64_t mode,
+                                        uint32_t *const *d, const uint32_t *const *a,
+                                        const uint32_t *const *b, uint32_t *status);
+int rj_arith_v_pk_min_num_f16_w64_gfx12(uint64_t flags, uint64_t exec, uint64_t mode,
+                                        uint32_t *const *d, const uint32_t *const *a,
+                                        const uint32_t *const *b, uint32_t *status);
+int rj_arith_v_pk_max_num_f16_w32_gfx12(uint64_t flags, uint32_t exec, uint64_t mode,
+                                        uint32_t *const *d, const uint32_t *const *a,
+                                        const uint32_t *const *b, uint32_t *status);
+int rj_arith_v_pk_max_num_f16_w64_gfx12(uint64_t flags, uint64_t exec, uint64_t mode,
+                                        uint32_t *const *d, const uint32_t *const *a,
+                                        const uint32_t *const *b, uint32_t *status);
+int rj_arith_v_pk_minimum_f16_w32_gfx12(uint64_t flags, uint32_t exec, uint64_t mode,
+                                        uint32_t *const *d, const uint32_t *const *a,
+                                        const uint32_t *const *b, uint32_t *status);
+int rj_arith_v_pk_minimum_f16_w64_gfx12(uint64_t flags, uint64_t exec, uint64_t mode,
+                                        uint32_t *const *d, const uint32_t *const *a,
+                                        const uint32_t *const *b, uint32_t *status);
+int rj_arith_v_pk_maximum_f16_w32_gfx12(uint64_t flags, uint32_t exec, uint64_t mode,
+                                        uint32_t *const *d, const uint32_t *const *a,
+                                        const uint32_t *const *b, uint32_t *status);
+int rj_arith_v_pk_maximum_f16_w64_gfx12(uint64_t flags, uint64_t exec, uint64_t mode,
+                                        uint32_t *const *d, const uint32_t *const *a,
+                                        const uint32_t *const *b, uint32_t *status);
 
 int rj_arith_v_pk_min_num_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
@@ -1909,13 +2209,17 @@ int rj_arith_v_pk_max_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instr
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, uint32_t *trapsts);
 
-// FP32 min/max: one VGPR per operand; supports A/B ABS/NEG, OMOD and CLAMP. The family semantics
-// contract above applies. Number variants prefer numeric operands over NaNs; minimum/maximum
-// propagate NaNs. Loose semantics do not guarantee NaN operand priority, payload/quieting, or the
-// sign of zero. Guest input flushing applies before selection; output flushing is ignored except
-// as required by OMOD. RJ_ARITH_FP_IEEE_MODE is accepted without changing RDNA4's selection or
-// OMOD rules. Explicit bit_exact_strict_with_fp_status is unsupported. The _gfx1250 variants
-// retain the same numeric selection without reporting causes.
+// FP32 min/max: one VGPR per operand; supports A/B ABS/NEG, OMOD and CLAMP.
+// The family semantics contract above applies. Number variants prefer numeric operands over NaNs;
+// minimum/maximum propagate NaNs. Loose semantics do not guarantee NaN operand
+// priority, payload/quieting, or the sign of zero.
+// Guest input flushing applies before selection;
+// output flushing is ignored except as required by OMOD. RJ_ARITH_FP_IEEE_MODE is
+// accepted without changing RDNA4's selection or OMOD rules. These unsuffixed entries report
+// as gfx12: with nonzero EXEC, mode 3 requires status storage. A preserved subnormal raises
+// INPUT_DENORM only beside a finite source; paired with an infinity or NaN it raises none. The
+// _gfx1250 variants keep the same numeric selection, return UNSUPPORTED_FP_STATUS for mode 3 and
+// never report causes.
 int rj_arith_v_min_num_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t *excp_flag_user);
@@ -1932,6 +2236,9 @@ int rj_arith_v_maximum_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t inst
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t *excp_flag_user);
 
+// RDNA F16/F32 selection classifies the routed A and lane-local B under DPP8/16.
+// GFX10 SDWA accepts selected operands and uses the ordinary RDNA value and
+// exception rules for its encoded OMOD and CLAMP before destination byte placement.
 int rj_arith_v_min_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                            uint32_t *trapsts);
@@ -1964,6 +2271,60 @@ int rj_arith_v_max_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruct
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                            uint32_t *trapsts);
 
+// RDNA floating selection with reported stage-wise INVALID/INPUT_DENORM.
+// GFX10/11 require DX10_CLAMP_OFF for causes. Each min/max stage classifies its two inputs.
+// MED3 instead suppresses DEN when any of the three operands is nonfinite.
+// DPP8/DPP16 permute A before selection. DPP16 row/bank and source-write
+// masks constrain accumulation as well as destination updates.
+int rj_arith_v_min3_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, const uint32_t *const *c,
+                                  uint32_t *status);
+int rj_arith_v_min3_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, const uint32_t *const *c,
+                                  uint32_t *status);
+int rj_arith_v_max3_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, const uint32_t *const *c,
+                                  uint32_t *status);
+int rj_arith_v_max3_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, const uint32_t *const *c,
+                                  uint32_t *status);
+int rj_arith_v_med3_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, const uint32_t *const *c,
+                                  uint32_t *status);
+int rj_arith_v_med3_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, const uint32_t *const *c,
+                                  uint32_t *status);
+int rj_arith_v_min3_num_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                      uint32_t *const *d, const uint32_t *const *a,
+                                      const uint32_t *const *b, const uint32_t *const *c,
+                                      uint32_t *status);
+int rj_arith_v_min3_num_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                      uint32_t *const *d, const uint32_t *const *a,
+                                      const uint32_t *const *b, const uint32_t *const *c,
+                                      uint32_t *status);
+int rj_arith_v_med3_num_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                      uint32_t *const *d, const uint32_t *const *a,
+                                      const uint32_t *const *b, const uint32_t *const *c,
+                                      uint32_t *status);
+int rj_arith_v_med3_num_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                      uint32_t *const *d, const uint32_t *const *a,
+                                      const uint32_t *const *b, const uint32_t *const *c,
+                                      uint32_t *status);
+int rj_arith_v_minimum3_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                      uint32_t *const *d, const uint32_t *const *a,
+                                      const uint32_t *const *b, const uint32_t *const *c,
+                                      uint32_t *status);
+int rj_arith_v_minimum3_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                      uint32_t *const *d, const uint32_t *const *a,
+                                      const uint32_t *const *b, const uint32_t *const *c,
+                                      uint32_t *status);
+
 int rj_arith_v_min3_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                             const uint32_t *const *c, uint32_t *trapsts);
@@ -1976,11 +2337,19 @@ int rj_arith_v_minmax_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instr
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, const uint32_t *const *c,
                               uint32_t *trapsts);
+int rj_arith_v_minmax_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, const uint32_t *const *c,
+                                    uint32_t *trapsts);
 
 int rj_arith_v_maxmin_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, const uint32_t *const *c,
                               uint32_t *trapsts);
+int rj_arith_v_maxmin_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, const uint32_t *const *c,
+                                    uint32_t *trapsts);
 
 int rj_arith_v_med3_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
@@ -1997,16 +2366,28 @@ int rj_arith_v_max3_num_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t ins
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, const uint32_t *const *c,
                                 uint32_t *excp_flag_user);
+int rj_arith_v_max3_num_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_minmax_num_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, const uint32_t *const *c,
                                   uint32_t *excp_flag_user);
+int rj_arith_v_minmax_num_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_maxmin_num_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, const uint32_t *const *c,
                                   uint32_t *excp_flag_user);
+int rj_arith_v_maxmin_num_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_minimum3_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
@@ -2017,16 +2398,28 @@ int rj_arith_v_maximum3_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t ins
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, const uint32_t *const *c,
                                 uint32_t *excp_flag_user);
+int rj_arith_v_maximum3_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_minimummaximum_f32_w64(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       const uint32_t *const *c, uint32_t *excp_flag_user);
+int rj_arith_v_minimummaximum_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_maximumminimum_f32_w64(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       const uint32_t *const *c, uint32_t *excp_flag_user);
+int rj_arith_v_maximumminimum_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_med3_num_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
@@ -2045,11 +2438,19 @@ int rj_arith_v_minmax_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instr
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, const uint32_t *const *c,
                               uint32_t *trapsts);
+int rj_arith_v_minmax_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, const uint32_t *const *c,
+                                    uint32_t *trapsts);
 
 int rj_arith_v_maxmin_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, const uint32_t *const *c,
                               uint32_t *trapsts);
+int rj_arith_v_maxmin_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, const uint32_t *const *c,
+                                    uint32_t *trapsts);
 
 int rj_arith_v_med3_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
@@ -2071,16 +2472,28 @@ int rj_arith_v_max3_num_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t ins
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, const uint32_t *const *c,
                                 uint32_t *excp_flag_user);
+int rj_arith_v_max3_num_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_minmax_num_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, const uint32_t *const *c,
                                   uint32_t *excp_flag_user);
+int rj_arith_v_minmax_num_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_maxmin_num_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, const uint32_t *const *c,
                                   uint32_t *excp_flag_user);
+int rj_arith_v_maxmin_num_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_minimum3_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
@@ -2091,16 +2504,28 @@ int rj_arith_v_maximum3_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t ins
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, const uint32_t *const *c,
                                 uint32_t *excp_flag_user);
+int rj_arith_v_maximum3_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_minimummaximum_f32_w32(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       const uint32_t *const *c, uint32_t *excp_flag_user);
+int rj_arith_v_minimummaximum_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            const uint32_t *const *c, uint32_t *excp_flag_user);
 
 int rj_arith_v_maximumminimum_f32_w32(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       const uint32_t *const *c, uint32_t *excp_flag_user);
+int rj_arith_v_maximumminimum_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            const uint32_t *const *c, uint32_t *excp_flag_user);
 
 // FP32 median: one VGPR per operand; all A/B/C ABS/NEG, OMOD and CLAMP, with the family semantics
 // contract above. Any NaN selects minimumNumber across all three inputs; otherwise select the
@@ -2122,18 +2547,34 @@ int rj_arith_v_max_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruct
 int rj_arith_v_min_num_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_min_num_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       uint32_t *excp_flag_user);
 
 int rj_arith_v_max_num_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_max_num_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       uint32_t *excp_flag_user);
 
 int rj_arith_v_minimum_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_minimum_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       uint32_t *excp_flag_user);
 
 int rj_arith_v_maximum_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_maximum_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       uint32_t *excp_flag_user);
 
 int rj_arith_v_min_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
@@ -2155,18 +2596,34 @@ int rj_arith_v_max_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruct
 int rj_arith_v_min_num_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_min_num_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       uint32_t *excp_flag_user);
 
 int rj_arith_v_max_num_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_max_num_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       uint32_t *excp_flag_user);
 
 int rj_arith_v_minimum_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_minimum_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       uint32_t *excp_flag_user);
 
 int rj_arith_v_maximum_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_maximum_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       uint32_t *excp_flag_user);
 
 // gfx908 MAD MIX uses guest-controlled FP32 FMA before optional FP16 narrowing. Each operand is one
 // VGPR. MIX_F16_A/B/C selects FP16, HIGH_A/B/C its half; otherwise the source is FP32. Half inputs

@@ -360,6 +360,63 @@ TEST(ExecutionPluginTest, SignalingCompareReadsOnlySelectedInputs) {
   }
 }
 
+TEST(ExecutionPluginTest, Gfx10SdwaFloatCompareKeepsPhysicalSourceBytes) {
+  struct Case {
+    std::array<uint32_t, 2> words;
+    uint8_t src0_bytes, src1_bytes;
+  };
+  const Case cases[] = {
+      {{0x7d942af9, 0x06060014}, 3, 3},  // F16 DWORD/DWORD
+      {{0x7d942af9, 0x06160014}, 15, 3}, // DWORD with NEG A
+      {{0x7d942af9, 0x26060014}, 3, 15}, // DWORD with ABS B
+      {{0x7db42af9, 0x04050014}, 12, 3}, // F16 CMPX WORD_1 / WORD_0
+      {{0x7c042af9, 0x01000014}, 1, 2},  // F32 BYTE_0 / BYTE_1
+  };
+  for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    Wave32PluginFixture f(arch, amdgpu::MemoryWaitDiagnostics::Warn, 256,
+                          amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus);
+    ASSERT_TRUE(f.cu);
+    auto *plugin = f.attach_ordering_plugin();
+    auto *wave = f.cu->dispatch_wf(0, 0, 104, 32, 64);
+    ASSERT_NE(wave, nullptr);
+    auto decoder = Decoder::create(arch);
+    const uint32_t base = wave->vgpr_alloc().base;
+    for (const auto &c : cases) {
+      SCOPED_TRACE(testing::Message() << arch << " control=" << std::hex << c.words[1]);
+      wave->set_exec(uint64_t{1} << 63);
+      auto inst = decoder->decode_window(c.words);
+      ASSERT_TRUE(inst.succeeded());
+      plugin->events.clear();
+      ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
+      const auto reads = vgpr_read_events(*plugin);
+      ASSERT_EQ(reads.size(), 2u);
+      EXPECT_EQ(reads[0].physical_reg, base + 20);
+      EXPECT_EQ(reads[1].physical_reg, base + 21);
+      EXPECT_EQ(reads[0].byte_mask, c.src0_bytes);
+      EXPECT_EQ(reads[1].byte_mask, c.src1_bytes);
+      EXPECT_EQ(reads[0].lane_mask, uint64_t{1} << 63);
+      EXPECT_EQ(reads[1].lane_mask, uint64_t{1} << 63);
+    }
+    // V_CMP_EQ_F32 SDWA BYTE_0/BYTE_1: both selected bytes are 0x01, an equal pair of
+    // subnormals. Classifying all of v20 (a signaling NaN) would raise INVALID instead of DEN.
+    {
+      SCOPED_TRACE(testing::Message() << arch << " selected-byte status");
+      wave->set_exec(uint64_t{1} << 63);
+      wave->set_mode_raw(0xf0);
+      wave->set_trapsts(0x100);
+      wave->set_vcc(0);
+      f.cu->write_vgpr(base + 20, 63, 0x7f800001u);
+      f.cu->write_vgpr(base + 21, 63, 0x102u);
+      auto inst = decoder->decode_window(cases[4].words);
+      ASSERT_TRUE(inst.succeeded());
+      ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
+      EXPECT_EQ(wave->vcc(), uint64_t{1} << 63);
+      EXPECT_EQ(wave->trapsts(), 0x102u);
+    }
+    wave->halt();
+  }
+}
+
 TEST(ExecutionPluginTest, Gfx11IndexedGdsUsesOneLaneForInputsAndResults) {
   for (auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5}) {
     Wave32PluginFixture f(arch);
