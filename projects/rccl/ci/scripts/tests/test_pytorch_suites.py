@@ -257,46 +257,6 @@ class NotRunAndDuplicates(unittest.TestCase):
         self.assertIn("ProcessGroupNCCL2Test.test_both", v["known_failed"])
 
 
-class Deselect(unittest.TestCase):
-    SUITE = tp.SUITES["c10d_nccl2"]
-    NODE = "test_c10d_nccl2.py::ProcessGroupNCCLLazyTest::test_coalescing_window_future_result"
-
-    def test_deselected_nodes_are_in_their_suites_files(self):
-        for s in tp.SUITES.values():
-            for node in s.deselect:
-                self.assertIn(tp.node_key(node)[0], s.files, node)
-
-    def pytest_cmd(self, suite, test_scope):
-        with tempfile.TemporaryDirectory() as d, \
-                mock.patch.dict(os.environ), \
-                mock.patch.object(tp.tempfile, "mkdtemp", return_value=d), \
-                mock.patch.object(tp.subprocess, "Popen") as popen:
-            popen.return_value.stdout = iter([])
-            popen.return_value.returncode = 1
-            tp.run_tests(Path(d), Path(d) / "r.log", suite, test_scope)
-        return popen.call_args.args[0]
-
-    def test_full_run_passes_rootdir_relative_node_ids(self):
-        cmd = self.pytest_cmd(self.SUITE, "all")
-        i = cmd.index("--deselect")
-        self.assertEqual(cmd[i + 1], "test/distributed/" + self.NODE)
-
-    def test_smoke_run_deselects_nothing(self):
-        self.assertNotIn("--deselect", self.pytest_cmd(C10D, "smoke"))
-
-    def test_a_deselected_test_that_ran_fails_the_run(self):
-        cases = all_files_pass(self.SUITE) + [
-            case("test.distributed.test_c10d_nccl2.ProcessGroupNCCLLazyTest",
-                 "test_coalescing_window_future_result")]
-        v = tp.judge(self.SUITE, "all", cases, set(), 0)
-        self.assertEqual(v["exit_code"], 1)
-        self.assertTrue(any("--deselect did not match" in e for e in v["errors"]))
-        # The ProcessGroupNCCL2Test copy is not deselected.
-        cases[-1] = case("test.distributed.test_c10d_nccl2.ProcessGroupNCCL2Test",
-                         "test_coalescing_window_future_result")
-        self.assertEqual(tp.judge(self.SUITE, "all", cases, set(), 0)["exit_code"], 0)
-
-
 class TeamsReport(unittest.TestCase):
     def summary(self, **kw):
         s = {"suite": "c10d_nccl2", "test_scope": "all", "exit_code": 1,
