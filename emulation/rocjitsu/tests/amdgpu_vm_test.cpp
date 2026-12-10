@@ -8444,7 +8444,9 @@ TEST(CommandProcessorTest, AqlPublicationWaitsForFirstDoorbell) {
   EXPECT_FALSE(fixture.cp()->queue_faulted_for_test(20, 0));
 }
 
-TEST(CommandProcessorTest, DynamicScratchRequestBlocksRemovalOnlyUntilDelivery) {
+class ScratchRequestCloseTest : public ::testing::TestWithParam<bool> {};
+
+TEST_P(ScratchRequestCloseTest, HandlesBusyInactiveSignal) {
   using namespace rocjitsu::amdhsa;
 
   constexpr uint32_t kProcessId = 7;
@@ -8524,6 +8526,16 @@ TEST(CommandProcessorTest, DynamicScratchRequestBlocksRemovalOnlyUntilDelivery) 
       << "queue removal must wait for the scratch notification to be published";
   EXPECT_EQ(fixture.cp()->registered_queue_count_for_test(), 1u);
 
+  if (GetParam()) {
+    EXPECT_EQ(fixture.cp()->prepare_close_queue_registration(registration,
+                                                             amdgpu::QueueCloseMode::Destroy),
+              amdgpu::QueuePrepareCloseStatus::Ready);
+    EXPECT_EQ(fixture.cp()->registered_queue_count_for_test(), 0u);
+    EXPECT_EQ(fixture.mem()->read64(kQueueSignal + kSignalValueOffset), 1u);
+    EXPECT_EQ(scratch_requests, 0u);
+    return;
+  }
+
   fixture.mem()->write64(kQueueSignal + kSignalValueOffset, 0);
   fixture.cp()->notify_queue_doorbell(registration, 1);
   for (uint32_t step = 0; step < 32 && scratch_requests == 0; ++step) {
@@ -8555,6 +8567,11 @@ TEST(CommandProcessorTest, DynamicScratchRequestBlocksRemovalOnlyUntilDelivery) 
       << "a delivered scratch request is runtime-owned and must not pin queue teardown";
   EXPECT_EQ(fixture.cp()->registered_queue_count_for_test(), 0u);
 }
+
+INSTANTIATE_TEST_SUITE_P(ScratchRequest, ScratchRequestCloseTest, ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool> &test) {
+                           return test.param ? "Destroy" : "Graceful";
+                         });
 
 TEST(CommandProcessorTest, KfdQueueHonorsAsyncScratchCutoffsAndTracksPerXccUse) {
   using namespace rocjitsu::amdhsa;

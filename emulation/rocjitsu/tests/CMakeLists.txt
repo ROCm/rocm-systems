@@ -4789,6 +4789,7 @@ rj_find_rocm_library(HSA_RUNTIME64 hsa-runtime64)
 if(HSA_RUNTIME64)
     get_filename_component(RJ_HSA_LIBRARY_DIR "${HSA_RUNTIME64}" DIRECTORY)
     add_executable(hsa_init_test hsa_init_test.cpp)
+    target_include_directories(hsa_init_test PRIVATE ${ROCJITSU_SRC_DIR})
     target_link_libraries(
         hsa_init_test
         PRIVATE rocm_runtime::runtime_headers ${HSA_RUNTIME64} GTest::gtest
@@ -4808,6 +4809,7 @@ if(HSA_RUNTIME64)
     if(NOT RJ_ENABLE_TSAN)
         list(
             APPEND _rj_hsa_tests
+            InactivateCancelsUseOnceScratchDispatch
             SdmaPublishesCompletePackets
             SdmaSwapExchangesBuffersAndCompletes
         )
@@ -4833,13 +4835,23 @@ if(HSA_RUNTIME64)
         )
     endif()
     foreach(_hsa_test IN LISTS _rj_hsa_tests)
+        set(_hsa_timeout)
+        if(_hsa_test STREQUAL "InactivateCancelsUseOnceScratchDispatch")
+            # A regression could make inactivation wait indefinitely for the host flag.
+            set(_hsa_timeout TIMEOUT 60)
+            set(_hsa_config ${RJ_CDNA3_KMD_CONFIG})
+        else()
+            set(_hsa_config ${RJ_CDNA4_KMD_CONFIG})
+        endif()
+        get_filename_component(_hsa_config_name "${_hsa_config}" NAME)
         rj_add_test(
             REQUIRES_INTERPOSER
             NAME "HsaTest.${_hsa_test}"
+            ${_hsa_timeout}
             COMMAND
                 ${RJ_CLI}
                 --config
-                ${RJ_CDNA4_KMD_CONFIG}
+                ${_hsa_config}
                 --
                 $<TARGET_FILE:hsa_init_test>
                 "--gtest_filter=HsaTest.${_hsa_test}"
@@ -4848,7 +4860,7 @@ if(HSA_RUNTIME64)
             INSTALL_COMMAND
                 "\${RJ_INSTALLED_BINDIR}/rocjitsu"
                 "--config"
-                "\${RJ_INSTALLED_CONFIG_DIR}/${RJ_CDNA4_KMD_CONFIG_NAME}"
+                "\${RJ_INSTALLED_CONFIG_DIR}/${_hsa_config_name}"
                 "--"
                 "bin/hsa_init_test"
                 "--gtest_filter=HsaTest.${_hsa_test}"
