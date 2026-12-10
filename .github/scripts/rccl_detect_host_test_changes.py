@@ -23,11 +23,9 @@ from rccl_change_sets import RCCL_PATTERNS
 # fnmatch patterns: `*` also spans `/`.
 HOST_TEST_PATH_PATTERNS = [
     *RCCL_PATTERNS,
-    # Files that decide whether the tests run.
     ".github/workflows/rccl-host-unit-tests.yml",
-    ".github/scripts/rccl_detect_host_test_changes.py",
-    ".github/scripts/rccl_change_sets.py",
-    ".github/scripts/ci_utils.py",
+    # The detector's own scripts are not listed: the `changes` job runs their
+    # tests on every PR, and the host build does not exercise them.
 ]
 
 

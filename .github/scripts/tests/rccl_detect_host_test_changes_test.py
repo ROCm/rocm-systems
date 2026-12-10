@@ -25,17 +25,12 @@ class TouchesHostTestsTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(detect.touches_host_tests([path]))
 
-    def test_ci_files_governing_the_gate_match(self):
-        # A change to any of these can alter the gate's own verdict, so it has
+    def test_own_workflow_matches(self):
+        # A change to the workflow can alter the gate's own verdict, so it has
         # to be tested by the PR making it.
-        for path in [
-            ".github/workflows/rccl-host-unit-tests.yml",
-            ".github/scripts/rccl_detect_host_test_changes.py",
-            ".github/scripts/rccl_change_sets.py",
-            ".github/scripts/ci_utils.py",
-        ]:
-            with self.subTest(path=path):
-                self.assertTrue(detect.touches_host_tests([path]))
+        self.assertTrue(
+            detect.touches_host_tests([".github/workflows/rccl-host-unit-tests.yml"])
+        )
 
     def test_unrelated_paths_do_not_match(self):
         for path in [
@@ -43,6 +38,10 @@ class TouchesHostTestsTest(unittest.TestCase):
             "projects/rccl",
             "projects/hip/src/hip_memory.cpp",
             ".github/workflows/rccl-coco-pr.yml",
+            # Tested by the `changes` job on every PR instead.
+            ".github/scripts/rccl_detect_host_test_changes.py",
+            ".github/scripts/rccl_change_sets.py",
+            ".github/scripts/ci_utils.py",
             "README.md",
         ]:
             with self.subTest(path=path):

@@ -72,6 +72,9 @@ HOST_TESTS_WORKFLOW = ".github/workflows/rccl-host-unit-tests.yml"
 HOST_TESTS_RUN_IF = "needs.changes.outputs.rccl == 'true'"
 HOST_TESTS_CHANGES_LINES = [
     "rccl: ${{ steps.filter.outputs.rccl }}",
+    # The detector's tests, which no other required check runs.
+    "python3 .github/scripts/tests/rccl_detect_host_test_changes_test.py",
+    "python3 .github/scripts/tests/rccl_change_sets_test.py",
     "id: filter",
     "run: python3 .github/scripts/rccl_detect_host_test_changes.py --base-ref HEAD^",
 ]
@@ -138,13 +141,16 @@ class CoverageWorkflowTest(unittest.TestCase):
                     trigger = pull_request_trigger(REPO_ROOT / rule.workflow)
                     self.assertTrue(trigger.paths, "no paths: and no detector")
                     continue
-                for path in [*rule.patterns, *EXAMPLES[rule.name][0]]:
+                # Not rule.patterns: the catch-all projects/rccl/* matches
+                # each of those literally, so only real paths test the rule.
+                for path in EXAMPLES[rule.name][0]:
                     self.assertTrue(host_detect.touches_host_tests([path]), path)
 
     def test_host_tests_wiring(self):
         workflow = REPO_ROOT / HOST_TESTS_WORKFLOW
-        # A PR retargeted to develop must get a gate.
-        self.assertIn("edited", pull_request_trigger(workflow).types)
+        # With cancel-in-progress, an `edited` run cancels the live run on the
+        # same head commit and its gate posts a failure.
+        self.assertNotIn("edited", pull_request_trigger(workflow).types)
         # Either would turn a failed detection or test into a pass.
         text = workflow.read_text(encoding="utf-8")
         for forbidden in ("continue-on-error", "|| true"):
@@ -288,11 +294,26 @@ class WorkflowFiltersTest(unittest.TestCase):
                 "jobs:\n"
                 "  a:\n    runs-on: x  # note\n    # comment\n\n"
                 "  b-c:\n    needs: [a]\n    steps:\n      - run: y\n"
+                "      - run: |  # note\n"
+                '          echo "see #123"\n\n'
+                "          # kept\n"
+                "        if: x  # note\n"
                 "env:\n  Z: 1\n"
             )
             self.assertEqual(
                 job_lines(wf),
-                {"a": ["runs-on: x"], "b-c": ["needs: [a]", "steps:", "- run: y"]},
+                {
+                    "a": ["runs-on: x"],
+                    "b-c": [
+                        "needs: [a]",
+                        "steps:",
+                        "- run: y",
+                        "- run: |",
+                        'echo "see #123"',
+                        "# kept",
+                        "if: x",
+                    ],
+                },
             )
 
     def test_rejects_what_it_cannot_vouch_for(self):
