@@ -49,7 +49,9 @@
 #include <atomic>
 
 #include "core/inc/amd_gpu_agent.h"
+#include "core/inc/default_signal.h"
 #include "core/inc/hsa_internal.h"
+#include "core/inc/runtime.h"
 #include "core/util/utils.h"
 
 namespace rocr {
@@ -562,16 +564,25 @@ hsa_status_t BlitKernel::Initialize(const core::Agent& agent) {
   // Obtain the number of compute units in the underlying agent.
   num_cus_ = gpuAgent->properties().NumFComputeCores / 4;
 
-  // Assemble shaders to AQL code objects.
-  std::map<KernelType, const char*> kernel_names = {
-      {KernelType::CopyAligned, "CopyAligned"},
-      {KernelType::CopyMisaligned, "CopyMisaligned"},
-      {KernelType::Fill, "Fill"}};
+  // Assemble shaders to AQL code objects; an unbuilt optional shader is left
+  // unregistered rather than failing blit engine init.
+  struct KernelShader {
+    KernelType type;
+    const char* name;
+    bool optional;
+  };
+  static const KernelShader kernel_shaders[] = {
+      {KernelType::CopyAligned, "CopyAligned", false},
+      {KernelType::CopyMisaligned, "CopyMisaligned", false},
+      {KernelType::Fill, "Fill", false},
+      {KernelType::SwapCopy, "SwapCopy", true}};
 
-  for (auto kernel_name : kernel_names) {
-    KernelCode& kernel = kernels_[kernel_name.first];
-    gpuAgent->AssembleShader(kernel_name.second, AMD::GpuAgent::AssembleTarget::AQL, kernel.code_buf_,
-                            kernel.code_buf_size_);
+  for (const KernelShader& kernel_shader : kernel_shaders) {
+    if (kernel_shader.optional && !gpuAgent->IsShaderAvailable(kernel_shader.name)) continue;
+
+    KernelCode& kernel = kernels_[kernel_shader.type];
+    gpuAgent->AssembleShader(kernel_shader.name, AMD::GpuAgent::AssembleTarget::AQL,
+                             kernel.code_buf_, kernel.code_buf_size_);
     // Publish the code object the same way RegionMemory::Freeze() does.
     gpuAgent->PcieWcFlush(kernel.code_buf_, kernel.code_buf_size_);
     const_cast<AMD::GpuAgent*>(gpuAgent)->InvalidateCodeCaches(kernel.code_buf_,
@@ -595,6 +606,26 @@ hsa_status_t BlitKernel::Destroy() {
                            kernel_pair.second.code_buf_size_);
   }
 
+  // Release counters here, while the shared signal pool is still alive; a
+  // counter whose trailing barrier has not retired is left and leaked rather
+  // than force-freed.
+  {
+    std::lock_guard<std::mutex> counters_guard(internal_counters_lock_);
+    const uint64_t read_index = queue_->LoadReadIndexAcquire();
+    for (const InternalCounter& c : internal_counters_) {
+      if (read_index > c.barrier_index) {
+        c.signal->DestroySignal();
+      } else {
+        LogPrint(HSA_AMD_LOG_FLAG_BLIT_KERNEL_PKTS,
+                 "[blit kernel] leaking internal dispatch counter: its trailing "
+                 "barrier (queue index 0x%lx) had not retired at shutdown "
+                 "(read index 0x%lx)",
+                 c.barrier_index, read_index);
+      }
+    }
+    internal_counters_.clear();
+  }
+
   if (kernarg_async_ != NULL) {
     gpuAgent->system_deallocator()(kernarg_async_);
   }
@@ -611,6 +642,8 @@ hsa_status_t BlitKernel::SubmitLinearCopyCommand(void* dst, const void* src,
                                                  size_t size) {
   // Protect completion_signal_.
   std::lock_guard<std::mutex> guard(lock_);
+  // A host-waited copy never takes a batch call's reserved slots.
+  BlitQueueBudget::Pause unbudgeted;
 
   if (core::Runtime::runtime_singleton_->flag().enable_dtif_fast_copy()) {
     LogPrint(HSA_AMD_LOG_FLAG_BLIT_KERNEL_PKTS, "[ROCDTIF blit kernel] src = %p, dst = %p, size = 0x%lx", src, dst, size);
@@ -646,43 +679,51 @@ hsa_status_t BlitKernel::SubmitLinearCopyCommand(void* dst, const void* src,
   return HSA_STATUS_SUCCESS;
 }
 
-hsa_status_t BlitKernel::SubmitLinearCopyCommand(
-    void* dst, const void* src, size_t size,
-    std::vector<core::Signal*>& dep_signals, core::Signal& out_signal,
-    std::vector<core::Signal*>& gang_signals) {
-
-  if (core::Runtime::runtime_singleton_->flag().enable_dtif_fast_copy() && dep_signals.empty()) {
-    LogPrint(HSA_AMD_LOG_FLAG_BLIT_KERNEL_PKTS, "[ROCDTIF blit kernel] src = %p, dst = %p, size = 0x%lx", src, dst, size);
-    memcpy(dst, src, size);
-    LogPrint(HSA_AMD_LOG_FLAG_BLIT_KERNEL_PKTS, "[ROCDTIF blit kernel] Fast copy success");
-
-    hsa_signal_t signal = {(core::Signal::Convert(&out_signal)).handle};
-    if (signal.handle) {
-      LogPrint(HSA_AMD_LOG_FLAG_BLIT_KERNEL_PKTS, "[ROCDTIF blit kernel] completion_signal = 0x%zx", signal.handle);
-      hsa_signal_subtract_relaxed(signal, 1);
-    }
-    return HSA_STATUS_SUCCESS;
-  }
-
-  // Reserve write index for barrier(s) + dispatch packet.
-  const uint32_t num_barrier_packet = uint32_t((dep_signals.size() + 4) / 5);
-  const uint32_t total_num_packet = num_barrier_packet + 1;
-
-  uint64_t write_index;
-  {
-    std::lock_guard<std::mutex> lock(reservation_lock_);
-    write_index = AcquireWriteIndex(total_num_packet);
-    RecordBlitHistory(size, write_index + total_num_packet - 1);
-  }
-
-  uint64_t write_index_temp = write_index;
-
-  // Insert barrier packets to handle dependent signals.
-  // Barrier bit keeps signal checking traffic from competing with a copy.
+void BlitKernel::SubmitDependentSignalBarriers(uint64_t barrier_start_index,
+                                               std::vector<core::Signal*>& dep_signals,
+                                               hsa_signal_t completion_signal) {
   const uint16_t kBarrierPacketHeader = (HSA_PACKET_TYPE_BARRIER_AND << HSA_PACKET_HEADER_TYPE) |
       (HSA_FENCE_SCOPE_NONE << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
       (HSA_FENCE_SCOPE_NONE << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
 
+  if (dep_signals.empty()) {
+    if (completion_signal.handle == 0) return;
+    // Decrement completion_signal via a dependency-free BARRIER_AND.
+
+    hsa_barrier_and_packet_t barrier_packet = {0};
+    barrier_packet.header = HSA_PACKET_TYPE_INVALID;
+    barrier_packet.completion_signal = completion_signal;
+
+    hsa_barrier_and_packet_t* queue_buffer =
+        reinterpret_cast<hsa_barrier_and_packet_t*>(queue_->public_handle()->base_address);
+
+    std::atomic_thread_fence(std::memory_order_acquire);
+    queue_buffer[barrier_start_index & queue_bitmask_] = barrier_packet;
+    std::atomic_thread_fence(std::memory_order_release);
+    if (queue_->IsDeviceMemRingBuf() && queue_->needsPcieOrdering()) {
+      store_fence();
+    }
+#if defined(__linux__)
+    __atomic_store_n(&(queue_buffer[barrier_start_index & queue_bitmask_].header),
+                     kBarrierPacketHeader, __ATOMIC_RELEASE);
+#else
+    std::atomic_ref<uint16_t> atomic_header(
+        queue_buffer[barrier_start_index & queue_bitmask_].header);
+    atomic_header.store(kBarrierPacketHeader, std::memory_order_release);
+#endif
+
+    LogPrint(HSA_AMD_LOG_FLAG_AQL,
+    "HWq=%p, id=%lu, Barrier Header = 0x%x, dep_signal=[none], completion_signal=0x%zx "
+    "rptr=%lu, wptr=%lu",
+    queue_->public_handle()->base_address, queue_->public_handle()->id, kBarrierPacketHeader,
+    barrier_packet.completion_signal.handle, queue_->LoadReadIndexRelaxed(),
+    barrier_start_index);
+
+    return;
+  }
+
+  // Insert barrier packets to handle dependent signals. The barrier bit is
+  // left clear; read-index ordering already enforces it.
   hsa_barrier_and_packet_t barrier_packet = {0};
   barrier_packet.header = HSA_PACKET_TYPE_INVALID;
 
@@ -690,15 +731,29 @@ hsa_status_t BlitKernel::SubmitLinearCopyCommand(
       reinterpret_cast<hsa_barrier_and_packet_t*>(
           queue_->public_handle()->base_address);
 
+  uint64_t barrier_index = barrier_start_index;
   const size_t dep_signal_count = dep_signals.size();
   for (size_t i = 0; i < dep_signal_count; ++i) {
     const size_t idx = i % 5;
     barrier_packet.dep_signal[idx] = core::Signal::Convert(dep_signals[i]);
     if (i == (dep_signal_count - 1) || idx == 4) {
+      // Only the last barrier signals completion, and only when the caller has
+      // no dispatch of its own to carry the signal.
+      if (i == (dep_signal_count - 1)) barrier_packet.completion_signal = completion_signal;
+
       std::atomic_thread_fence(std::memory_order_acquire);
-      queue_buffer[(write_index)&queue_bitmask_] = barrier_packet;
+      queue_buffer[(barrier_index)&queue_bitmask_] = barrier_packet;
       std::atomic_thread_fence(std::memory_order_release);
-      queue_buffer[(write_index)&queue_bitmask_].header = kBarrierPacketHeader;
+      if (queue_->IsDeviceMemRingBuf() && queue_->needsPcieOrdering()) {
+        store_fence();
+      }
+#if defined(__linux__)
+      __atomic_store_n(&(queue_buffer[barrier_index & queue_bitmask_].header),
+                       kBarrierPacketHeader, __ATOMIC_RELEASE);
+#else
+      std::atomic_ref<uint16_t> atomic_header(queue_buffer[barrier_index & queue_bitmask_].header);
+      atomic_header.store(kBarrierPacketHeader, std::memory_order_release);
+#endif
 
       LogPrint(HSA_AMD_LOG_FLAG_AQL,
       "HWq=%p, id=%lu, Barrier Header = "
@@ -721,17 +776,63 @@ hsa_status_t BlitKernel::SubmitLinearCopyCommand(
       barrier_packet.dep_signal[3].handle,
       barrier_packet.dep_signal[4].handle,
       barrier_packet.completion_signal.handle,
-      queue_->LoadReadIndexRelaxed(), write_index);
+      queue_->LoadReadIndexRelaxed(), barrier_index);
 
-      ++write_index;
+      ++barrier_index;
 
       memset(&barrier_packet, 0, sizeof(hsa_barrier_and_packet_t));
       barrier_packet.header = HSA_PACKET_TYPE_INVALID;
     }
   }
+}
+
+hsa_status_t BlitKernel::SubmitLinearCopyCommand(
+    void* dst, const void* src, size_t size,
+    std::vector<core::Signal*>& dep_signals, core::Signal& out_signal,
+    std::vector<core::Signal*>& gang_signals) {
+
+  if (core::Runtime::runtime_singleton_->flag().enable_dtif_fast_copy() && dep_signals.empty()) {
+    LogPrint(HSA_AMD_LOG_FLAG_BLIT_KERNEL_PKTS, "[ROCDTIF blit kernel] src = %p, dst = %p, size = 0x%lx", src, dst, size);
+    memcpy(dst, src, size);
+    LogPrint(HSA_AMD_LOG_FLAG_BLIT_KERNEL_PKTS, "[ROCDTIF blit kernel] Fast copy success");
+
+    hsa_signal_t signal = {(core::Signal::Convert(&out_signal)).handle};
+    if (signal.handle) {
+      LogPrint(HSA_AMD_LOG_FLAG_BLIT_KERNEL_PKTS, "[ROCDTIF blit kernel] completion_signal = 0x%zx", signal.handle);
+      hsa_signal_subtract_relaxed(signal, 1);
+    }
+    return HSA_STATUS_SUCCESS;
+  }
+
+  // Reserve write index for barrier(s) + dispatch packet.
+  const uint32_t num_barrier_packet = uint32_t((dep_signals.size() + 4) / 5);
+  const uint32_t total_num_packet = num_barrier_packet + 1;
+
+  // Enough dependencies to need more barrier packets than the ring holds is a
+  // request the queue cannot express. Report it instead of waiting for room
+  // that will never appear.
+  if (!ReservationFits(total_num_packet)) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+
+  uint64_t write_index;
+  uint32_t kernarg_first;
+  const BlitQueueBudget::TakeResult taken = BlitQueueBudget::TakeFrom(
+      this, total_num_packet, 1, &write_index, &kernarg_first);
+  if (taken == BlitQueueBudget::TakeResult::kMismatch) return HSA_STATUS_ERROR;
+  if (taken == BlitQueueBudget::TakeResult::kUnreserved) {
+    std::unique_lock<std::mutex> lock(reservation_lock_, std::defer_lock);
+    write_index = AcquireWriteIndexUnreserved(total_num_packet, &lock);
+    kernarg_first = ClaimAsyncKernelArgs(1);
+    RecordBlitHistory(size, write_index + total_num_packet - 1);
+  }
+
+  uint64_t write_index_temp = write_index;
+
+  SubmitDependentSignalBarriers(write_index, dep_signals);
+  write_index += num_barrier_packet;
 
   // Insert dispatch packet for copy kernel.
-  KernelArgs* args = ObtainAsyncKernelCopyArg();
+  uint32_t kernarg_index;
+  KernelArgs* args = AsyncKernelArgAt(kernarg_first, 0, kernarg_index);
   KernelCode* kernel_code = nullptr;
   int num_workitems = 0;
 
@@ -826,22 +927,25 @@ hsa_status_t BlitKernel::SubmitLinearFillCommand(void* ptr, uint32_t value,
       num_workitems * sizeof(uint32_t) * kFillUnroll() * kFillVecWidth();
   uint64_t phase1_size = (fill_size / phase1_block) * phase1_block;
 
-  KernelArgs* args = ObtainAsyncKernelCopyArg();
+  // Submit dispatch packet.
+  HSA::hsa_signal_store_relaxed(completion_signal_, 1);
+
+  uint64_t write_index;
+  uint32_t kernarg_first;
+  {
+    std::unique_lock<std::mutex> lock(reservation_lock_, std::defer_lock);
+    write_index = AcquireWriteIndexUnreserved(1, &lock);
+    kernarg_first = ClaimAsyncKernelArgs(1);
+    RecordBlitHistory(fill_size, write_index);
+  }
+
+  uint32_t kernarg_index;
+  KernelArgs* args = AsyncKernelArgAt(kernarg_first, 0, kernarg_index);
   args->fill.phase1_dst_start = dst_start;
   args->fill.phase2_dst_start = dst_start + phase1_size;
   args->fill.phase2_dst_end = dst_start + fill_size;
   args->fill.fill_value = value;
   args->fill.num_workitems = num_workitems;
-
-  // Submit dispatch packet.
-  HSA::hsa_signal_store_relaxed(completion_signal_, 1);
-
-  uint64_t write_index;
-  {
-    std::lock_guard<std::mutex> lock(reservation_lock_);
-    write_index = AcquireWriteIndex(1);
-    RecordBlitHistory(fill_size, write_index);
-  }
 
   PopulateQueue(write_index, uintptr_t(kernels_[KernelType::Fill].code_buf_),
                 args, num_workitems, completion_signal_);
@@ -863,20 +967,261 @@ hsa_status_t BlitKernel::EnableProfiling(bool enable) {
   return HSA_STATUS_SUCCESS;
 }
 
-uint64_t BlitKernel::AcquireWriteIndex(uint32_t num_packet) {
-  assert(queue_->public_handle()->size >= num_packet);
+static thread_local BlitQueueBudget* current_blit_budget = nullptr;
 
-  uint64_t write_index = queue_->AddWriteIndexAcqRel(num_packet);
+BlitQueueBudget::BlitQueueBudget(bool engaged) : prev_(current_blit_budget), engaged_(engaged) {
+  if (engaged_) current_blit_budget = this;
+}
 
-  while (write_index + num_packet - queue_->LoadReadIndexRelaxed() > queue_->public_handle()->size) {
-    os::YieldThread();
+BlitQueueBudget::~BlitQueueBudget() {
+  for (Queue& q : queues_) Seal(q);
+  if (engaged_) current_blit_budget = prev_;
+}
+
+BlitQueueBudget* BlitQueueBudget::Current() { return current_blit_budget; }
+
+BlitQueueBudget::Pause::Pause() : saved_(current_blit_budget) { current_blit_budget = nullptr; }
+
+BlitQueueBudget::Pause::~Pause() { current_blit_budget = saved_; }
+
+hsa_status_t BlitQueueBudget::Plan(BlitKernel* blit, uint64_t num_packet, uint32_t num_kernarg,
+                                   uint64_t bytes, bool gated, bool fallback) {
+  if (num_packet == 0) return HSA_STATUS_SUCCESS;
+  const hsa_queue_t* handle = blit->queue_->public_handle();
+  try {
+    auto q = std::find_if(queues_.begin(), queues_.end(),
+                          [handle](const Queue& entry) { return entry.queue == handle; });
+    if (q == queues_.end()) {
+      queues_.push_back(Queue{handle, {}, 0, 0, false, false, false, 0, 0, false});
+      q = queues_.end() - 1;
+    }
+    auto p = std::find_if(q->participants.begin(), q->participants.end(),
+                          [blit](const Participant& entry) { return entry.blit == blit; });
+    if (p == q->participants.end()) {
+      q->participants.push_back(Participant{blit, 0, 0, 0, 0});
+      p = q->participants.end() - 1;
+    }
+    q->packets += num_packet;
+    q->ops++;
+    // Every shader op of a gated call is reserved, so the call is refused before any
+    // submission if a queue lacks room; only the unreserved fallback marker is exempt.
+    q->gated = q->gated || gated || !fallback;
+    q->fallback = q->fallback || fallback;
+    p->kernargs += num_kernarg;
+    p->bytes += bytes;
+  } catch (const std::bad_alloc&) {
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
+  return HSA_STATUS_SUCCESS;
+}
+
+hsa_status_t BlitQueueBudget::Reserve() {
+  std::vector<Queue*> gated;
+  try {
+    for (Queue& q : queues_) {
+      if (!q.gated) continue;
+      // A fallback op on this queue always writes unreserved, regardless of what this call
+      // reserves: this Reserve() call runs before any op submits, so the fallback op's own
+      // write lands after whatever range is reserved here and can never write it to release it.
+      // Refuse the whole call before reserving anything rather than let that op stall forever.
+      if (q.fallback) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+      BlitKernel* blit = q.participants.front().blit;
+      // One op's own limits were checked by its Plan call; several ops must share one reservation.
+      if (q.ops > 1 && q.packets > blit->MaxReservationPackets())
+        return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+      if (q.packets > UINT32_MAX || !blit->ReservationFits(uint32_t(q.packets)))
+        return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+      gated.push_back(&q);
+    }
+  } catch (const std::bad_alloc&) {
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   }
 
-  return write_index;
+  // Waiting only once the call is known to fit keeps a refused call from blocking first.
+  if (wait_deps_ != nullptr) {
+    for (core::Signal* sig : *wait_deps_)
+      sig->WaitRelaxed(HSA_SIGNAL_CONDITION_EQ, 0, UINT64_MAX, HSA_WAIT_STATE_BLOCKED);
+  }
+
+  // A fixed queue order keeps the reservation and release sequence deterministic across calls.
+  std::sort(gated.begin(), gated.end(), [](const Queue* a, const Queue* b) {
+    return std::less<const hsa_queue_t*>()(a->queue, b->queue);
+  });
+
+  // Every participant across every gated queue of this call is locked up front, in one global
+  // pointer order, before this call reserves anything, and this call never blocks on one lock
+  // while already holding another: a call that reserves on more than one queue must never
+  // acquire a later queue's lock while it is still holding an earlier queue's unwritten
+  // reservation, because that reservation already stalls its queue (nothing has written the
+  // range yet), and an unrelated call waiting on THAT queue to drain can need the very lock
+  // this call blocks on - a cross-call cycle through, not around, the ring. So each lock is
+  // either taken instantly (try_lock) or, when nothing else is held yet, waited on alone; any
+  // try_lock failure releases everything this call holds and restarts from the lock that was
+  // busy, never leaving this call holding one lock while waiting on another.
+  std::vector<BlitKernel*> locks;
+  std::vector<size_t> held;
+  try {
+    for (Queue* q : gated)
+      for (Participant& p : q->participants) locks.push_back(p.blit);
+    std::sort(locks.begin(), locks.end(), std::less<BlitKernel*>());
+    locks.erase(std::unique(locks.begin(), locks.end()), locks.end());
+    held.reserve(locks.size());
+  } catch (const std::bad_alloc&) {
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
+  // Rotate the starting lock through every index (mod locks.size()) instead of only ever moving
+  // forward, so a lock this call could not get on one attempt is retried, not abandoned, once a
+  // later attempt starts from it.
+  for (size_t first = 0; !locks.empty();) {
+    locks[first]->reservation_lock_.lock();
+    held.clear();
+    size_t failed = locks.size();
+    for (size_t step = 1; step < locks.size(); ++step) {
+      const size_t i = (first + step) % locks.size();
+      if (locks[i]->reservation_lock_.try_lock()) {
+        held.push_back(i);
+      } else {
+        failed = i;
+        break;
+      }
+    }
+    if (failed == locks.size()) break;  // every lock in the set is now held
+    for (size_t i : held) locks[i]->reservation_lock_.unlock();
+    locks[first]->reservation_lock_.unlock();
+    first = failed;
+  }
+
+  hsa_status_t status = HSA_STATUS_SUCCESS;
+  size_t admitted = 0;
+  for (; admitted < gated.size(); ++admitted) {
+    Queue* q = gated[admitted];
+    BlitKernel* lead = q->participants.front().blit;
+    const uint32_t packets = uint32_t(q->packets);
+    if (!lead->TryAcquireWriteIndex(packets, &q->start)) {
+      status = HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+      break;
+    }
+    for (Participant& p : q->participants) {
+      p.kernarg_first = p.blit->ClaimAsyncKernelArgs(p.kernargs);
+      p.blit->RecordBlitHistory(p.bytes, q->start + q->packets - 1);
+    }
+    q->cursor = q->start;
+    q->reserved = true;
+  }
+
+  for (auto blit = locks.rbegin(); blit != locks.rend(); ++blit) (*blit)->reservation_lock_.unlock();
+
+  if (status != HSA_STATUS_SUCCESS) {
+    // A call with dependency signals or waits must never wait for ring room: a dependency
+    // barrier already written on one queue stalls that queue until this call's other
+    // submissions release it, so waiting here for another queue to drain can deadlock against
+    // the call's own barriers. Release every range this call already reserved, as no-ops, and
+    // refuse the whole call instead of publishing any of it.
+    for (size_t k = 0; k < admitted; ++k) Seal(*gated[k]);
+    return status;
+  }
+  return HSA_STATUS_SUCCESS;
+}
+
+BlitQueueBudget::TakeResult BlitQueueBudget::Take(BlitKernel* blit, uint64_t num_packet,
+                                                  uint32_t num_kernarg, uint64_t* index,
+                                                  uint32_t* kernarg_first) {
+  const hsa_queue_t* handle = blit->queue_->public_handle();
+  auto q = std::find_if(queues_.begin(), queues_.end(),
+                        [handle](const Queue& entry) { return entry.queue == handle; });
+  if (q == queues_.end()) return TakeResult::kUnreserved;
+  if (q->failed) return TakeResult::kMismatch;
+  if (!q->reserved) return TakeResult::kUnreserved;
+  auto p = std::find_if(q->participants.begin(), q->participants.end(),
+                        [blit](const Participant& entry) { return entry.blit == blit; });
+  if (p == q->participants.end() || q->cursor + num_packet > q->start + q->packets ||
+      uint64_t(p->kernargs_taken) + num_kernarg > p->kernargs) {
+    // The plan missed this submission, which unreserved could wait behind the call's own
+    // barriers. Release the reservation and fail the submission.
+    assert(false && "batch copy plan disagrees with its submissions");
+    Seal(*q);
+    q->failed = true;  // Later submissions on this queue fail too instead of waiting unreserved.
+    return TakeResult::kMismatch;
+  }
+  *index = q->cursor;
+  *kernarg_first = p->kernarg_first + p->kernargs_taken;
+  q->cursor += num_packet;
+  p->kernargs_taken += num_kernarg;
+  return TakeResult::kTaken;
+}
+
+BlitQueueBudget::TakeResult BlitQueueBudget::TakeFrom(BlitKernel* blit, uint64_t num_packet,
+                                                      uint32_t num_kernarg, uint64_t* index,
+                                                      uint32_t* kernarg_first) {
+  BlitQueueBudget* budget = Current();
+  if (budget == nullptr) return TakeResult::kUnreserved;
+  return budget->Take(blit, num_packet, num_kernarg, index, kernarg_first);
+}
+
+void BlitQueueBudget::Seal(Queue& q) noexcept {
+  if (!q.reserved) return;
+  q.reserved = false;
+  const uint64_t end = q.start + q.packets;
+  if (q.cursor == end) return;
+  BlitKernel* blit = q.participants.front().blit;
+  blit->WriteNoOpBarriers(q.cursor, end - q.cursor);
+  blit->ReleaseWriteIndex(q.start, uint32_t(q.packets));
+  q.cursor = end;
+}
+
+bool BlitKernel::ReservationFits(uint32_t num_packet) const {
+  return uint64_t(num_packet) <= uint64_t(queue_->public_handle()->size);
+}
+
+uint32_t BlitKernel::MaxReservationPackets() const {
+  const uint32_t queue_size = queue_bitmask_ + 1;
+
+  // Bound a reservation to half the ring. BlitQueueBudget::Reserve takes one
+  // TryAcquireWriteIndex attempt per queue and refuses the whole call rather than wait for room
+  // (see Reserve), so a reservation sized to the whole ring would only ever be admitted when the
+  // ring happens to be completely empty; the half-ring bound leaves room other traffic on the
+  // same blit is using, so a reservation has a realistic chance of fitting on its one attempt.
+  return std::max(1u, queue_size / kReservationRingDivisor);
+}
+
+uint64_t BlitKernel::AcquireWriteIndexUnreserved(uint32_t num_packet,
+                                                 std::unique_lock<std::mutex>* lock) {
+  // A reservation larger than the ring can never be satisfied. Callers check
+  // this with ReservationFits and fail the submission, because there is no
+  // value this function could return that would be correct.
+  assert(ReservationFits(num_packet));
+
+  while (true) {
+    // Hold the lock only for one CAS attempt while waiting. A BlitQueueBudget::Reserve() call on
+    // another thread takes this same lock blockingly for its first queue and must never be
+    // blocked behind a wait for ring room, so a failed attempt's wait must happen lock-free.
+    *lock = std::unique_lock<std::mutex>(reservation_lock_);
+    uint64_t write_index;
+    if (TryAcquireWriteIndex(num_packet, &write_index)) return write_index;
+    lock->unlock();
+    os::YieldThread();
+  }
+}
+
+bool BlitKernel::TryAcquireWriteIndex(uint32_t num_packet, uint64_t* write_index) {
+  assert(ReservationFits(num_packet));
+  const uint64_t queue_size = queue_->public_handle()->size;
+  // Read index first: it never passes any later-loaded write index, so the room math cannot wrap.
+  const uint64_t read = queue_->LoadReadIndexRelaxed();
+  uint64_t index = queue_->LoadWriteIndexRelaxed();
+  while (index + num_packet - read <= queue_size) {
+    const uint64_t prev = queue_->CasWriteIndexAcqRel(index, index + num_packet);
+    if (prev == index) {
+      *write_index = index;
+      return true;
+    }
+    index = prev;
+  }
+  return false;
 }
 
 void BlitKernel::ReleaseWriteIndex(uint64_t write_index, uint32_t num_packet) {
-  // Update doorbel register with last packet id.
+  // Update doorbell register with last packet id.
   core::Signal* doorbell =
       core::Signal::Convert(queue_->public_handle()->doorbell_signal);
   doorbell->StoreRelease(write_index + num_packet - 1);
@@ -901,9 +1246,9 @@ void BlitKernel::PopulateQueue(uint64_t index, uint64_t code_handle, void* args,
   // Setup working size.
   const int kNumDimension = 1;
   packet.setup = kNumDimension << HSA_KERNEL_DISPATCH_PACKET_SETUP_DIMENSIONS;
-  packet.grid_size_x = AlignUp(static_cast<uint32_t>(grid_size_x), 64);
+  packet.grid_size_x = AlignUp(static_cast<uint32_t>(grid_size_x), kBlitWorkgroupSize);
   packet.grid_size_y = packet.grid_size_z = 1;
-  packet.workgroup_size_x = 64;
+  packet.workgroup_size_x = kBlitWorkgroupSize;
   packet.workgroup_size_y = packet.workgroup_size_z = 1;
 
   packet.completion_signal = completion_signal;
@@ -949,10 +1294,13 @@ void BlitKernel::PopulateQueue(uint64_t index, uint64_t code_handle, void* args,
     completion_signal.handle, queue_->LoadReadIndexRelaxed(), index);
 }
 
-BlitKernel::KernelArgs* BlitKernel::ObtainAsyncKernelCopyArg() {
-  const uint32_t index =
-      atomic::Add(&kernarg_async_counter_, 1U, std::memory_order_acquire) & kernarg_async_mask_;
+uint32_t BlitKernel::ClaimAsyncKernelArgs(uint32_t count) {
+  return atomic::Add(&kernarg_async_counter_, count, std::memory_order_acquire);
+}
 
+BlitKernel::KernelArgs* BlitKernel::AsyncKernelArgAt(uint32_t first, uint32_t offset,
+                                                     uint32_t& index) {
+  index = (first + offset) & kernarg_async_mask_;
   KernelArgs* arg = &kernarg_async_[index];
   assert(IsMultipleOf(arg, 16));
   return arg;
@@ -963,7 +1311,8 @@ void BlitKernel::RecordBlitHistory(uint64_t size, uint64_t index) {
   bytes_queued_ += size;
   bytes_written_[index & queue_bitmask_].bytes = queued;
   bytes_written_[index & queue_bitmask_].index = index;
-  last_queued_ = index;
+  // A batch call's reservation records its end index before its packets are written.
+  last_queued_ = std::max(last_queued_, index);
 }
 
 uint64_t BlitKernel::PendingBytes() {
@@ -993,6 +1342,396 @@ uint64_t BlitKernel::PendingBytes() {
   // Zero is a valid return in this case since the command which was last when the search started is
   // now complete.
   return 0;
+}
+
+core::Signal* BlitKernel::MakeInternalDispatchCounter(uint64_t total_dispatches) {
+  // System-memory counter: the dispatches' decrements are atomics that order after their data
+  // writes, and only this queue's CP decrements it. Allocation failure returns nullptr.
+  try {
+    return new core::DefaultSignal(hsa_signal_value_t(total_dispatches));
+  } catch (const std::bad_alloc&) {
+    return nullptr;
+  }
+}
+
+bool BlitKernel::RegisterInternalDispatchCounter(core::unique_signal_ptr& counter) {
+  std::lock_guard<std::mutex> lock(internal_counters_lock_);
+  try {
+    // UINT64_MAX marks a counter whose trailing barrier is not queued yet; it is never reclaimed.
+    internal_counters_.push_back({counter.get(), UINT64_MAX});
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
+  counter.release();
+  return true;
+}
+
+void BlitKernel::SetInternalCounterBarrier(const core::Signal* counter, uint64_t barrier_index) {
+  std::lock_guard<std::mutex> lock(internal_counters_lock_);
+  for (InternalCounter& c : internal_counters_) {
+    if (c.signal == counter) {
+      c.barrier_index = barrier_index;
+      return;
+    }
+  }
+  assert(false && "internal dispatch counter was not registered");
+}
+
+void BlitKernel::ReclaimRetiredInternalCounters() {
+  std::lock_guard<std::mutex> lock(internal_counters_lock_);
+  // read_index > barrier_index proves the trailing barrier has consumed the
+  // counter, so it is safe to free (UNVERIFIED CP/MEC ordering, relied on
+  // elsewhere for ordinary packet slot reuse).
+  const uint64_t read_index = queue_->LoadReadIndexAcquire();
+  auto it = internal_counters_.begin();
+  while (it != internal_counters_.end()) {
+    if (it->barrier_index != UINT64_MAX && read_index > it->barrier_index &&
+        it->signal->LoadRelaxed() == 0) {
+      it->signal->DestroySignal();
+      it = internal_counters_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+void BlitKernel::WriteNoOpBarriers(uint64_t index, uint64_t count) {
+  hsa_barrier_and_packet_t* buffer =
+      reinterpret_cast<hsa_barrier_and_packet_t*>(queue_->public_handle()->base_address);
+  for (uint64_t i = 0; i < count; ++i) {
+    // One dependency-free BARRIER_AND per slot, published like any other packet.
+    hsa_barrier_and_packet_t packet = {0};
+    packet.header = kInvalidPacketHeader;
+    const uint64_t slot = (index + i) & queue_bitmask_;
+    buffer[slot] = packet;
+    std::atomic_thread_fence(std::memory_order_release);
+    if (queue_->IsDeviceMemRingBuf() && queue_->needsPcieOrdering()) {
+      store_fence();
+    }
+    const uint16_t header = (HSA_PACKET_TYPE_BARRIER_AND << HSA_PACKET_HEADER_TYPE) |
+        (HSA_FENCE_SCOPE_NONE << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
+        (HSA_FENCE_SCOPE_NONE << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
+#if defined(__linux__)
+    __atomic_store_n(&buffer[slot].header, header, __ATOMIC_RELEASE);
+#else
+    std::atomic_ref<uint16_t> atomic_header(buffer[slot].header);
+    atomic_header.store(header, std::memory_order_release);
+#endif
+  }
+}
+
+hsa_status_t BlitKernel::SubmitEmptyCopyCommand(std::vector<core::Signal*>& dep_signals,
+                                                core::Signal& out_signal) {
+  // Unreachable from the public API, which rejects every zero-size swap
+  // entry (hsa_ext_amd.cpp), so total_dispatches == 0 never reaches here.
+  // Kept as a guard for internal callers.
+  if (dep_signals.empty()) {
+    assert(false && "SubmitEmptyCopyCommand reached with no dependencies");
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
+  const uint32_t num_barrier_packet = uint32_t((dep_signals.size() + 4) / 5);
+
+  if (!ReservationFits(num_barrier_packet)) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+
+  uint64_t write_index;
+  uint32_t kernarg_first;
+  const BlitQueueBudget::TakeResult taken = BlitQueueBudget::TakeFrom(
+      this, num_barrier_packet, 0, &write_index, &kernarg_first);
+  if (taken == BlitQueueBudget::TakeResult::kMismatch) return HSA_STATUS_ERROR;
+  if (taken == BlitQueueBudget::TakeResult::kUnreserved) {
+    std::unique_lock<std::mutex> lock(reservation_lock_, std::defer_lock);
+    write_index = AcquireWriteIndexUnreserved(num_barrier_packet, &lock);
+    RecordBlitHistory(0, write_index + num_barrier_packet - 1);
+  }
+
+  SubmitDependentSignalBarriers(write_index, dep_signals, core::Signal::Convert(&out_signal));
+
+  ReleaseWriteIndex(write_index, num_barrier_packet);
+
+  return HSA_STATUS_SUCCESS;
+}
+
+hsa_status_t BlitKernel::SubmitCompletionBarrier(core::Signal& out_signal) {
+  if (!ReservationFits(1)) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+
+  uint64_t write_index;
+  uint32_t kernarg_first;
+  const BlitQueueBudget::TakeResult taken =
+      BlitQueueBudget::TakeFrom(this, 1, 0, &write_index, &kernarg_first);
+  if (taken == BlitQueueBudget::TakeResult::kMismatch) return HSA_STATUS_ERROR;
+  if (taken == BlitQueueBudget::TakeResult::kUnreserved) {
+    std::unique_lock<std::mutex> lock(reservation_lock_, std::defer_lock);
+    write_index = AcquireWriteIndexUnreserved(1, &lock);
+    RecordBlitHistory(0, write_index);
+  }
+
+  std::vector<core::Signal*> no_deps;
+  SubmitDependentSignalBarriers(write_index, no_deps, core::Signal::Convert(&out_signal));
+
+  ReleaseWriteIndex(write_index, 1);
+
+  return HSA_STATUS_SUCCESS;
+}
+
+uint32_t BlitKernel::MaxDispatchesPerReservation(uint32_t num_barrier_packet) const {
+  const uint32_t max_packet = MaxReservationPackets();
+  // Barrier packets cannot split across reservations, so a long dependency
+  // list still gets one reservation with a single dispatch behind it.
+  if (max_packet <= num_barrier_packet) return 1;
+  return max_packet - num_barrier_packet;
+}
+
+hsa_status_t BlitKernel::ShapeSwapCopy(uint32_t num_entries, void* const* addr_a_list,
+                                       void* const* addr_b_list, const size_t* size_list,
+                                       size_t num_dep_signals, const core::Signal& out_signal,
+                                       SwapShape* shape) const {
+  if (!SupportsSwapCopyCommand()) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
+  if (num_entries == 0 || addr_a_list == nullptr || addr_b_list == nullptr ||
+      size_list == nullptr) {
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
+  for (uint32_t e = 0; e < num_entries; ++e) {
+    if (addr_a_list[e] == nullptr || addr_b_list[e] == nullptr) {
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    }
+  }
+
+  // Count the dispatches up front so out_signal can be raised in one step and
+  // so a batch whose entries exceed one dispatch's reach is split rather than
+  // rejected - the native SDMA swap path chunks oversized transfers too.
+  shape->dispatches = 0;
+  shape->bytes = 0;
+  for (uint32_t e = 0; e < num_entries; ++e) {
+    const size_t sz = size_list[e];
+    if (sz == 0) continue;
+    shape->dispatches += (sz + kMaxSwapBytesPerDispatch - 1) / kMaxSwapBytesPerDispatch;
+    // Swap moves 2x the size (read both, write both).
+    shape->bytes += uint64_t(sz) * 2;
+  }
+
+  if (num_dep_signals > uint64_t(UINT32_MAX) * 5) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  shape->barriers = uint32_t((num_dep_signals + 4) / 5);
+
+  if (shape->dispatches == 0) {
+    // Unreachable from the public API (see SubmitEmptyCopyCommand).
+    if (num_dep_signals == 0) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    shape->counter = false;
+    shape->packets = shape->barriers;
+    return ReservationFits(shape->barriers) ? HSA_STATUS_SUCCESS
+                                            : HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
+
+  // Multi-dispatch: complete into a private counter and let a trailing GPU barrier decrement
+  // out_signal, since a host write isn't atomic against a concurrent GPU decrement when
+  // out_signal is device-pool/HDP-backed.
+  shape->counter = shape->dispatches > 1;
+  shape->packets = shape->barriers + shape->dispatches + (shape->counter ? 1 : 0);
+
+  if (num_dep_signals != 0) {
+    // A gated op is written as one reservation; nothing of it may wait for room behind its own
+    // barriers. A single dispatch keeps the old limit of the whole ring.
+    if (shape->dispatches > 1 && shape->packets > MaxReservationPackets())
+      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    if (shape->packets > UINT32_MAX || !ReservationFits(uint32_t(shape->packets)))
+      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
+  return HSA_STATUS_SUCCESS;
+}
+
+hsa_status_t BlitKernel::PlanLinearCopyCommand(size_t num_dep_signals, size_t size) {
+  if (core::Runtime::runtime_singleton_->flag().enable_dtif_fast_copy() && num_dep_signals == 0)
+    return HSA_STATUS_SUCCESS;
+  const uint64_t packets = (uint64_t(num_dep_signals) + 4) / 5 + 1;
+  if (packets > UINT32_MAX || !ReservationFits(uint32_t(packets)))
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  BlitQueueBudget* budget = BlitQueueBudget::Current();
+  if (budget == nullptr) return HSA_STATUS_SUCCESS;
+  return budget->Plan(this, packets, 1, size, num_dep_signals != 0);
+}
+
+hsa_status_t BlitKernel::PlanSwapCopyCommand(uint32_t num_entries, void* const* addr_a_list,
+                                             void* const* addr_b_list, const size_t* size_list,
+                                             size_t num_dep_signals,
+                                             const core::Signal& out_signal) {
+  SwapShape shape;
+  hsa_status_t err = ShapeSwapCopy(num_entries, addr_a_list, addr_b_list, size_list,
+                                   num_dep_signals, out_signal, &shape);
+  if (err != HSA_STATUS_SUCCESS) return err;
+  BlitQueueBudget* budget = BlitQueueBudget::Current();
+  if (budget == nullptr) return HSA_STATUS_SUCCESS;
+  return budget->Plan(this, shape.packets, uint32_t(shape.dispatches), shape.bytes,
+                      num_dep_signals != 0);
+}
+
+hsa_status_t BlitKernel::PlanCompletionBarrier() {
+  BlitQueueBudget* budget = BlitQueueBudget::Current();
+  if (budget == nullptr) return HSA_STATUS_SUCCESS;
+  // Only caller: the SDMA-disabled LINEAR fallback, which submits outside any reservation.
+  // Mark the queue so Reserve() refuses to mix it with a gated op on the same queue.
+  return budget->Plan(this, 1, 0, 0, false, true);
+}
+
+hsa_status_t BlitKernel::SubmitSwapCopyCommand(uint32_t num_entries, void* const* addr_a_list,
+                                               void* const* addr_b_list, const size_t* size_list,
+                                               std::vector<core::Signal*>& dep_signals,
+                                               core::Signal& out_signal) {
+  SwapShape shape;
+  hsa_status_t err = ShapeSwapCopy(num_entries, addr_a_list, addr_b_list, size_list,
+                                   dep_signals.size(), out_signal, &shape);
+  if (err != HSA_STATUS_SUCCESS) return err;
+
+  if (shape.dispatches == 0) return SubmitEmptyCopyCommand(dep_signals, out_signal);
+
+  // Only a dispatch completing out_signal directly reports its timestamps, so profiling is
+  // claimed for that shape alone; always set explicitly so a reused signal reports no stale agent.
+  out_signal.async_copy_agent(!shape.counter && agent_->profiling_enabled()
+                                  ? core::Agent::Convert(agent_->public_handle())
+                                  : nullptr);
+
+  // Dispatches complete into a private counter and a trailing GPU barrier decrements out_signal:
+  // a host write is not atomic against a concurrent GPU decrement of a device-pool signal, and a
+  // device-memory out_signal must not be released ahead of this GPU's data. See ShapeSwapCopy.
+  core::unique_signal_ptr counter;
+  hsa_signal_t dispatch_signal = core::Signal::Convert(&out_signal);
+  // Built before any packet, so a failure never leaves a written but unpublished reservation.
+  std::vector<core::Signal*> counter_dep;
+  if (shape.counter) {
+    ReclaimRetiredInternalCounters();
+    counter.reset(MakeInternalDispatchCounter(shape.dispatches));
+    if (counter == nullptr) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    try {
+      counter_dep.push_back(counter.get());
+    } catch (const std::bad_alloc&) {
+      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    }
+    dispatch_signal = core::Signal::Convert(counter.get());
+  }
+  core::Signal* const counter_signal = counter.get();
+
+  uint64_t slab_index;
+  uint32_t slab_kernarg;
+  const BlitQueueBudget::TakeResult taken = BlitQueueBudget::TakeFrom(
+      this, shape.packets, uint32_t(shape.dispatches), &slab_index, &slab_kernarg);
+  if (taken == BlitQueueBudget::TakeResult::kMismatch) return HSA_STATUS_ERROR;
+  if (shape.counter && !RegisterInternalDispatchCounter(counter)) {
+    // Taken slots are this submission's to fill; no-ops keep the queue moving.
+    if (taken == BlitQueueBudget::TakeResult::kTaken) {
+      WriteNoOpBarriers(slab_index, shape.packets);
+      ReleaseWriteIndex(slab_index, uint32_t(shape.packets));
+    }
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
+
+  // Walk the entries as a flat stream of chunks. entry / offset carry the position across
+  // reservations.
+  uint32_t entry = 0;
+  size_t offset = 0;
+  uint64_t trailer_barrier_index = UINT64_MAX;
+
+  // Writes barriers_now dependency barriers, dispatches_now dispatches and, if requested, the
+  // trailing barrier from write_index on, then rings the doorbell.
+  auto emit = [&](uint64_t write_index, uint32_t kernarg_first, uint32_t barriers_now,
+                  uint32_t dispatches_now, bool trailer) {
+    if (barriers_now != 0) SubmitDependentSignalBarriers(write_index, dep_signals);
+
+    for (uint32_t d = 0; d < dispatches_now; ++d) {
+      // Skip entries that are empty or already fully dispatched. The bound is redundant with the
+      // dispatch count, but keeps a miscount from walking off the caller's arrays.
+      while (entry < num_entries && offset >= size_list[entry]) {
+        ++entry;
+        offset = 0;
+      }
+
+      size_t chunk = 0;
+      uint32_t chunk_entry = num_entries - 1;
+      if (entry < num_entries) {
+        chunk_entry = entry;
+        chunk = std::min(size_list[entry] - offset, kMaxSwapBytesPerDispatch);
+      } else {
+        // Unreachable; emit an empty dispatch rather than an INVALID packet, which would stall
+        // the queue.
+        assert(false && "swap dispatch count disagrees with the entry sizes");
+        offset = 0;
+      }
+
+      // Grid is the sum of the vectorized and trailing-byte phases, which use disjoint thread
+      // ranges.
+      const uint32_t bytes_per_thread = kSwapBytesPerWorkitem;
+      const uint32_t sz = static_cast<uint32_t>(chunk);
+      const uint32_t total_workitems = (sz / bytes_per_thread) + (sz % bytes_per_thread);
+
+      uint32_t kernarg_index;
+      KernelArgs* args = AsyncKernelArgAt(kernarg_first, d, kernarg_index);
+      args->swap.addr_a = reinterpret_cast<uint64_t>(addr_a_list[chunk_entry]) + offset;
+      args->swap.addr_b = reinterpret_cast<uint64_t>(addr_b_list[chunk_entry]) + offset;
+      args->swap.swap_size = sz;
+
+      PopulateQueue(write_index + barriers_now + d,
+                    uintptr_t(kernels_[KernelType::SwapCopy].code_buf_), args, total_workitems,
+                    dispatch_signal);
+
+      offset += chunk;
+    }
+
+    const uint32_t total_num_packet = barriers_now + dispatches_now + (trailer ? 1 : 0);
+    if (trailer) {
+      trailer_barrier_index = write_index + barriers_now + dispatches_now;
+      SubmitDependentSignalBarriers(trailer_barrier_index, counter_dep,
+                                    core::Signal::Convert(&out_signal));
+    }
+    ReleaseWriteIndex(write_index, total_num_packet);
+  };
+
+  if (taken == BlitQueueBudget::TakeResult::kTaken) {
+    // The batch call reserved this op's packets as one contiguous range.
+    emit(slab_index, slab_kernarg, shape.barriers, uint32_t(shape.dispatches), shape.counter);
+  } else if (!dep_signals.empty()) {
+    // ShapeSwapCopy bounded a gated op to one reservation.
+    uint64_t write_index;
+    uint32_t kernarg_first;
+    {
+      std::unique_lock<std::mutex> lock(reservation_lock_, std::defer_lock);
+      write_index = AcquireWriteIndexUnreserved(uint32_t(shape.packets), &lock);
+      kernarg_first = ClaimAsyncKernelArgs(uint32_t(shape.dispatches));
+      RecordBlitHistory(shape.bytes, write_index + shape.packets - 1);
+    }
+    emit(write_index, kernarg_first, shape.barriers, uint32_t(shape.dispatches), shape.counter);
+  } else {
+    uint64_t remaining = shape.dispatches;
+    bool first_reservation = true;
+    while (remaining != 0) {
+      // Keep one slot free in every reservation for the trailing barrier.
+      const uint32_t dispatch_cap = MaxDispatchesPerReservation(shape.counter ? 1u : 0u);
+      const uint32_t dispatches_now = uint32_t(std::min<uint64_t>(remaining, dispatch_cap));
+      const bool trailer = shape.counter && dispatches_now == remaining;
+      const uint32_t total_num_packet = dispatches_now + (trailer ? 1u : 0u);
+
+      uint64_t write_index;
+      uint32_t kernarg_first;
+      {
+        std::unique_lock<std::mutex> lock(reservation_lock_, std::defer_lock);
+        write_index = AcquireWriteIndexUnreserved(total_num_packet, &lock);
+        kernarg_first = ClaimAsyncKernelArgs(dispatches_now);
+        // Attribute the bytes to the first reservation only; later ones extend the packet range
+        // those same bytes are pending behind.
+        RecordBlitHistory(first_reservation ? shape.bytes : 0,
+                          write_index + total_num_packet - 1);
+        first_reservation = false;
+      }
+      emit(write_index, kernarg_first, 0, dispatches_now, trailer);
+      remaining -= dispatches_now;
+    }
+  }
+
+  assert(shape.counter == (trailer_barrier_index != UINT64_MAX) &&
+         "a counter-completed submission must queue exactly one trailing barrier");
+
+  if (counter_signal != nullptr) SetInternalCounterBarrier(counter_signal, trailer_barrier_index);
+
+  return HSA_STATUS_SUCCESS;
 }
 
 }  // namespace amd
