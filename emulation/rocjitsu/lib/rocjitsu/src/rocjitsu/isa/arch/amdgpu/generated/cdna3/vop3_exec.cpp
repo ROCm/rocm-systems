@@ -1631,17 +1631,20 @@ void VDot2cF32F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
 
 void VDot2cI32I16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_ternary32(wf, rj_arith_v_dot2_i32_i16_w32, rj_arith_v_dot2_i32_i16_w64,
-                                   wf.cu().arithmetic_flags(), 0, vdst, src0, src1, vdst);
+                                   wf.cu().arithmetic_flags(),
+                                   (inst_.clamp ? RJ_ARITH_DOT_CLAMP : 0u), vdst, src0, src1, vdst);
 }
 
 void VDot4cI32I8Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_ternary32(wf, rj_arith_v_dot4_i32_i8_w32, rj_arith_v_dot4_i32_i8_w64,
-                                   wf.cu().arithmetic_flags(), 0, vdst, src0, src1, vdst);
+                                   wf.cu().arithmetic_flags(),
+                                   (inst_.clamp ? RJ_ARITH_DOT_CLAMP : 0u), vdst, src0, src1, vdst);
 }
 
 void VDot8cI32I4Vop3::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_ternary32(wf, rj_arith_v_dot8_i32_i4_w32, rj_arith_v_dot8_i32_i4_w64,
-                                   wf.cu().arithmetic_flags(), 0, vdst, src0, src1, vdst);
+                                   wf.cu().arithmetic_flags(),
+                                   (inst_.clamp ? RJ_ARITH_DOT_CLAMP : 0u), vdst, src0, src1, vdst);
 }
 
 void VFmacF32Vop3::execute_impl(amdgpu::Wavefront &wf) {

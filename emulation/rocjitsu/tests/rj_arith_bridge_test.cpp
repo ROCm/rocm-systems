@@ -4191,6 +4191,64 @@ TEST(ArithBridgeTest, CdnaIntegerDotAccumulationAndClamp) {
   }
 }
 
+// MI210/MI300A/MI350X: VOP3 DOTC with CLAMP saturates the final INT32 sum; without it, wraps.
+TEST(ArithBridgeTest, CdnaVop3AccumulatingIntegerDotClampSaturates) {
+  // Lane 0: A=0xfedcba98, B=1, D=0x80000000 sums below INT32_MIN for all three widths.
+  // Lane 63: A=0x7fff8000, B=0x7fffffff, D=0x7f807f80 overflows only for dot2c.
+  // Values are the hardware results, {dot2c, dot4c, dot8c} x {wrap, clamp}.
+  const uint32_t expected_low[3][2] = {
+      {0x7fffba98U, 0x80000000U}, {0x7fffff98U, 0x80000000U}, {0x7ffffff8U, 0x80000000U}};
+  const uint32_t expected_high[3][2] = {
+      {0xbf7fff81U, 0x7fffffffU}, {0x7f80bf02U, 0x7f80bf02U}, {0x7f807fbcU, 0x7f807fbcU}};
+  for (auto arch :
+       {rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    ArithmeticPolicy policy{};
+    policy.semantics = ArithmeticSemantics::BitExactStrict;
+    BridgeFixture fixture(arch, 64, policy);
+    ASSERT_NE(fixture.wave, nullptr);
+    const uint64_t exec_mask = 1ULL | (1ULL << 63);
+    fixture.wave->set_exec(exec_mask);
+    for (unsigned operation = 0; operation < 3; ++operation) {
+      for (uint8_t clamp : {uint8_t(0), uint8_t(1)}) {
+        for (unsigned lane = 0; lane < 64; ++lane) {
+          const bool high = lane == 63;
+          fixture.cu->write_vgpr(fixture.base(), lane, high ? 0x7fff8000U : 0xfedcba98U);
+          fixture.cu->write_vgpr(fixture.base() + 1, lane, high ? 0x7fffffffU : 1U);
+          fixture.cu->write_vgpr(fixture.base() + 2, lane, high ? 0x7f807f80U : 0x80000000U);
+        }
+        std::array<uint32_t, 2> words;
+        if (arch == rocjitsu::IsaFamily::Cdna2) {
+          const uint16_t opcodes[] = {cdna2::kVDot2cI32I16Vop3, cdna2::kVDot4cI32I8Vop3,
+                                      cdna2::kVDot8cI32I4Vop3};
+          words = cdna2::build_vop3(opcodes[operation],
+                                    {.vdst = 2, .clamp = clamp, .src0 = 256, .src1 = 257});
+        } else if (arch == rocjitsu::IsaFamily::Cdna3) {
+          const uint16_t opcodes[] = {cdna3::kVDot2cI32I16Vop3, cdna3::kVDot4cI32I8Vop3,
+                                      cdna3::kVDot8cI32I4Vop3};
+          words = cdna3::build_vop3(opcodes[operation],
+                                    {.vdst = 2, .clamp = clamp, .src0 = 256, .src1 = 257});
+        } else {
+          const uint16_t opcodes[] = {cdna4::kVDot2cI32I16Vop3, cdna4::kVDot4cI32I8Vop3,
+                                      cdna4::kVDot8cI32I4Vop3};
+          words = cdna4::build_vop3(opcodes[operation],
+                                    {.vdst = 2, .clamp = clamp, .src0 = 256, .src1 = 257});
+        }
+        auto instruction = fixture.decoder->decode_window(words);
+        ASSERT_TRUE(instruction.succeeded());
+        ASSERT_TRUE(
+            fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+        for (unsigned lane = 0; lane < 64; ++lane) {
+          const uint32_t expected = lane == 0    ? expected_low[operation][clamp]
+                                    : lane == 63 ? expected_high[operation][clamp]
+                                                 : 0x80000000U;
+          EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, lane), expected)
+              << arch << " operation=" << operation << " clamp=" << int(clamp) << " lane=" << lane;
+        }
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, DecodedIntegerDotSignednessSaturationAndAliases) {
   const uint16_t rdna3_opcodes[] = {rdna3::kVDot4I32Iu8Vop3p, rdna3::kVDot4U32U8Vop3p,
                                     rdna3::kVDot8I32Iu4Vop3p, rdna3::kVDot8U32U4Vop3p};

@@ -1036,7 +1036,38 @@ def test_older_integer_dot_routes_preserve_modifiers(arch):
                 )
             )
             assert_routes_symbol(body, 'rj_arith_v_dot4_i32_i8_w64')
-            assert '0, d, a, b, d' in body
+            clamps = encoding == 'ENC_VOP3' and arch == 'cdna2'
+            assert ('RJ_ARITH_DOT_CLAMP' in body) == clamps
+            if not clamps:
+                assert '0, d, a, b, d' in body
+
+
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4'])
+def test_cdna_vop3_accumulating_integer_dot_forwards_clamp(arch):
+    # MI210/MI300A/MI350X saturate VOP3 DOTC with CLAMP; VOP2 has no clamp bit.
+    # CDNA1 has no capture and keeps wrapping.
+    from amdisa.codegen.execute.rj_arith_vector import gen_integer_dot
+
+    for name in ('V_DOT2C_I32_I16', 'V_DOT4C_I32_I8', 'V_DOT8C_I32_I4'):
+        api = 'rj_arith_' + name.lower().replace('c_i32', '_i32')
+        for encoding in ('ENC_VOP2', 'ENC_VOP3'):
+            body = gen_integer_dot(
+                context(
+                    arch,
+                    name,
+                    ['d'],
+                    ['a', 'b'],
+                    encoding == 'ENC_VOP3',
+                    enc_name=encoding,
+                )
+            )
+            assert_routes_symbol(body, f'{api}_w32')
+            assert_routes_symbol(body, f'{api}_w64')
+            if encoding == 'ENC_VOP3' and arch != 'cdna1':
+                assert '(inst_.clamp ? RJ_ARITH_DOT_CLAMP : 0u), d, a, b, d' in body
+            else:
+                assert 'RJ_ARITH_DOT_CLAMP' not in body
+                assert '0, d, a, b, d' in body
 
 
 @pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna2', 'rdna3_5'])
