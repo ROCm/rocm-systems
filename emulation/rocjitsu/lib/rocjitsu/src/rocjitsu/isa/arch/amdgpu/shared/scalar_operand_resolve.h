@@ -202,7 +202,7 @@ inline uint32_t resolve_src_scalar16(const Wavefront &wf, int ev, int m0_ev,
 
 // Must stay in sync with resolve_src_scalar above. This returns true for exactly
 // the encoding values that resolve without reporting UnsupportedOperandValue.
-// Isa::simd_capable_value() uses it to keep the SIMD fast path off operands whose
+// Isa::supports_bulk_access_value() uses it to keep the bulk access path off operands whose
 // scalar broadcast would report a guest execution failure.
 inline bool can_resolve_src_scalar(int ev, rocjitsu::IsaFamily arch) {
   const int m0_ev = static_cast<int>(scalar_m0_selector(arch));

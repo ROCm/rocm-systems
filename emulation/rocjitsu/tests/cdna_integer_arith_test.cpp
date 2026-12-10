@@ -149,7 +149,7 @@ TEST(CdnaIntegerArith, OlderProfilesMasksAliasesAndSelectors) {
           uint32_t a, b, c, expected;
         };
         const Case cases[] = {
-            {0x7fffffffU, 2, 0, 0x7fffffffU}, // CLAMP saturates the signed sum.
+            {0x7ffffffeU, 2, 0, 0x7fffffffU}, // Saturation changes the aliased destination.
             {0xffffffffU, 0, 0, 0xffffffffU}, // No differing sign bit.
             {0x12345678U, 0x9abcdef0U, 0x08040001U, 0x89abcdefU},
             {0xffffffffU, 3, 0, 3},
@@ -158,7 +158,7 @@ TEST(CdnaIntegerArith, OlderProfilesMasksAliasesAndSelectors) {
           SCOPED_TRACE(operation);
           const auto &test = cases[operation];
           for (unsigned lane = 0; lane < lanes; ++lane) {
-            cu->write_vgpr(base, lane, test.a);
+            cu->write_vgpr(base, lane, operation == 1 && lane == 0 ? 0xffff0000U : test.a);
             cu->write_vgpr(base + 1, lane, test.b);
             cu->write_vgpr(base + 2, lane, test.c);
           }
@@ -191,7 +191,11 @@ TEST(CdnaIntegerArith, OlderProfilesMasksAliasesAndSelectors) {
           ASSERT_TRUE(decoded.succeeded());
           ASSERT_TRUE(cu->execute_instruction(decoded.value().get(), *wave).succeeded());
           for (unsigned lane = 0; lane < lanes; ++lane) {
-            const uint32_t expected = test.expected + (operation == 3 && lane > 32 ? lane - 32 : 0);
+            // Lane 0 has sixteen leading ones. Other lanes retain the all-ones edge case.
+            const uint32_t expected =
+                operation == 1 && lane == 0
+                    ? 16u
+                    : test.expected + (operation == 3 && lane > 32 ? lane - 32 : 0);
             EXPECT_EQ(cu->read_vgpr(base, lane), (wave->exec() >> lane) & 1 ? expected : test.a);
           }
         }

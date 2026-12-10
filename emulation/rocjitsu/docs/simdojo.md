@@ -32,7 +32,7 @@ event loop via the `Functional<Base>` CRTP mixin.
 | `components/sparse_memory.h` | SparseMemory - page-allocated flat address space |
 | `components/retained_memory_range.h` | RetainedMemoryRange - a bounded view that keeps existing storage alive |
 | `components/register_file.h` | RegisterFile - typed register storage with read/write interface |
-| `components/vector_reg.h` | `VectorReg<N, T>` - SIMD-width vector register type |
+| `components/vector_reg.h` | `VectorReg<N, T>` - Simulated vector register with one element per guest lane |
 | *(uses `util/debug_print.h`)* | Conditional debug output (`util::debug` namespace) |
 
 ---
@@ -244,7 +244,7 @@ number and its backing offset so cache maintenance can recognize aliases.
 
 **RegisterFile** (`register_file.h`) provides typed register storage with
 indexed read/write access. **VectorReg** (`vector_reg.h`) models a
-SIMD-width vector register with per-element access.
+guest vector register with one element per lane.
 
 ### Register-file storage
 

@@ -1,15 +1,15 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-/// @file isa_operand_simd_inl.h
-/// @brief Out-of-line definitions for the SIMD fast-path overrides on
+/// @file isa_operand_bulk_inl.h
+/// @brief Out-of-line definitions for the bulk operand access overrides on
 /// `AmdgpuIsaOperand<Isa>`. Pulled into per-arch `operand.cpp` so
 /// vtable emission picks up the bodies; not included from the
 /// lightweight `operand.h` so analysis-only translation units avoid the
 /// heavy Wavefront / ComputeUnit headers.
 
-#ifndef ROCJITSU_ISA_ISA_OPERAND_SIMD_INL_H_
-#define ROCJITSU_ISA_ISA_OPERAND_SIMD_INL_H_
+#ifndef ROCJITSU_ISA_ISA_OPERAND_BULK_INL_H_
+#define ROCJITSU_ISA_ISA_OPERAND_BULK_INL_H_
 
 #include "rocjitsu/isa/operand.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
@@ -46,17 +46,17 @@ template <typename Op> amdgpu::VgprMsbRole write_vgpr_role(const Op &op) {
 }
 } // namespace detail
 
-template <typename Isa> bool AmdgpuIsaOperand<Isa>::simd_capable() const {
+template <typename Isa> bool AmdgpuIsaOperand<Isa>::supports_bulk_access() const {
   if (this->delegate()) {
-    return this->delegate()->simd_capable();
+    return this->delegate()->supports_bulk_access();
   }
   // Operands that do not read a real value (inert placeholder / side-effect
-  // fieldless operands) must not inherit VGPR/immediate SIMD-capability from
+  // fieldless operands) must not inherit VGPR/immediate bulk-access capability from
   // their operand type.
   if (!this->reads_value()) {
     return false;
   }
-  return Isa::simd_capable_value(this->opr_type_, this->encoding_value_);
+  return Isa::supports_bulk_access_value(this->opr_type_, this->encoding_value_);
 }
 
 template <typename Isa>
@@ -128,8 +128,7 @@ void amdgpu_isa_write_lane_chunk_base(const AmdgpuIsaOperand<Isa> &op, amdgpu::W
 } // namespace detail
 
 template <typename Isa>
-std::optional<uint32_t>
-AmdgpuIsaOperand<Isa>::simd_vgpr_base_impl(const amdgpu::Wavefront &wf) const {
+std::optional<uint32_t> AmdgpuIsaOperand<Isa>::vgpr_base_impl(const amdgpu::Wavefront &wf) const {
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
     return wf.vgpr_alloc().base + amdgpu::apply_gpr_idx(wf, *off, this->vgpr_msb_role());
   }
@@ -137,8 +136,7 @@ AmdgpuIsaOperand<Isa>::simd_vgpr_base_impl(const amdgpu::Wavefront &wf) const {
 }
 
 template <typename Isa>
-std::optional<uint32_t>
-AmdgpuIsaOperand<Isa>::simd_vgpr_base_mut_impl(amdgpu::Wavefront &wf) const {
+std::optional<uint32_t> AmdgpuIsaOperand<Isa>::vgpr_base_mut_impl(amdgpu::Wavefront &wf) const {
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
     return wf.vgpr_alloc().base + amdgpu::apply_gpr_idx(wf, *off, detail::write_vgpr_role(*this));
   }
@@ -147,7 +145,7 @@ AmdgpuIsaOperand<Isa>::simd_vgpr_base_mut_impl(amdgpu::Wavefront &wf) const {
 
 template <typename Isa>
 amdgpu::ConstVgprStorage
-AmdgpuIsaOperand<Isa>::simd_vgpr_storage_impl(const amdgpu::Wavefront &wf) const {
+AmdgpuIsaOperand<Isa>::vgpr_storage_impl(const amdgpu::Wavefront &wf) const {
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, this->vgpr_msb_role());
     const auto &cu = wf.cu().raw_cu();
@@ -158,7 +156,7 @@ AmdgpuIsaOperand<Isa>::simd_vgpr_storage_impl(const amdgpu::Wavefront &wf) const
 }
 
 template <typename Isa>
-amdgpu::VgprStorage AmdgpuIsaOperand<Isa>::simd_vgpr_storage_mut_impl(amdgpu::Wavefront &wf) const {
+amdgpu::VgprStorage AmdgpuIsaOperand<Isa>::vgpr_storage_mut_impl(amdgpu::Wavefront &wf) const {
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, detail::write_vgpr_role(*this));
     auto &cu = wf.cu().raw_cu();
@@ -168,7 +166,7 @@ amdgpu::VgprStorage AmdgpuIsaOperand<Isa>::simd_vgpr_storage_mut_impl(amdgpu::Wa
 }
 
 template <typename Isa>
-void AmdgpuIsaOperand<Isa>::simd_notify_read_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask,
+void AmdgpuIsaOperand<Isa>::notify_vgpr_read_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask,
                                                   uint8_t byte_mask) const {
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, this->vgpr_msb_role());
@@ -178,7 +176,7 @@ void AmdgpuIsaOperand<Isa>::simd_notify_read_impl(const amdgpu::Wavefront &wf, u
 }
 
 template <typename Isa>
-void AmdgpuIsaOperand<Isa>::simd_notify_read64_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask,
+void AmdgpuIsaOperand<Isa>::notify_vgpr_read64_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask,
                                                     uint8_t byte_mask) const {
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, this->vgpr_msb_role());
@@ -189,7 +187,7 @@ void AmdgpuIsaOperand<Isa>::simd_notify_read64_impl(const amdgpu::Wavefront &wf,
 }
 
 template <typename Isa>
-void AmdgpuIsaOperand<Isa>::simd_notify_write_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
+void AmdgpuIsaOperand<Isa>::notify_vgpr_write_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
                                                        uint8_t byte_mask) const {
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, detail::write_vgpr_role(*this));
@@ -199,7 +197,7 @@ void AmdgpuIsaOperand<Isa>::simd_notify_write_mut_impl(amdgpu::Wavefront &wf, ui
 }
 
 template <typename Isa>
-void AmdgpuIsaOperand<Isa>::simd_notify_write64_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
+void AmdgpuIsaOperand<Isa>::notify_vgpr_write64_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
                                                          uint8_t byte_mask) const {
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, detail::write_vgpr_role(*this));
@@ -211,7 +209,7 @@ void AmdgpuIsaOperand<Isa>::simd_notify_write64_mut_impl(amdgpu::Wavefront &wf, 
 
 template <typename Isa>
 amdgpu::ConstVgprStoragePair64
-AmdgpuIsaOperand<Isa>::simd_vgpr_storage64_impl(const amdgpu::Wavefront &wf) const {
+AmdgpuIsaOperand<Isa>::vgpr_storage64_impl(const amdgpu::Wavefront &wf) const {
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, this->vgpr_msb_role());
     uint32_t reg = wf.vgpr_alloc().base + voff;
@@ -226,7 +224,7 @@ AmdgpuIsaOperand<Isa>::simd_vgpr_storage64_impl(const amdgpu::Wavefront &wf) con
 
 template <typename Isa>
 amdgpu::VgprStoragePair64
-AmdgpuIsaOperand<Isa>::simd_vgpr_storage64_mut_impl(amdgpu::Wavefront &wf) const {
+AmdgpuIsaOperand<Isa>::vgpr_storage64_mut_impl(amdgpu::Wavefront &wf) const {
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, detail::write_vgpr_role(*this));
     uint32_t reg = wf.vgpr_alloc().base + voff;
@@ -238,4 +236,4 @@ AmdgpuIsaOperand<Isa>::simd_vgpr_storage64_mut_impl(amdgpu::Wavefront &wf) const
 
 } // namespace rocjitsu
 
-#endif // ROCJITSU_ISA_ISA_OPERAND_SIMD_INL_H_
+#endif // ROCJITSU_ISA_ISA_OPERAND_BULK_INL_H_

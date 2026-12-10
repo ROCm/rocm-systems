@@ -1703,7 +1703,7 @@ public:
 
 private:
   // Mutable: plugin state is externally-attached observer state, not part of
-  // the wavefront's GPU simulation contract. The SIMD register-read path is
+  // the wavefront's GPU simulation contract. The register-read path is
   // const (it doesn't alter GPU state), but plugins need to update their own
   // tracking during reads.
   mutable std::vector<std::unique_ptr<WavefrontState>> plugin_states_;
