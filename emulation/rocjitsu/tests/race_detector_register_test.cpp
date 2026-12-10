@@ -710,8 +710,9 @@ TEST(RegisterHazardPluginTest, CompletedDispatchReleasesOnlyItsOwnReportSites) {
   DiagnosticHarness harness;
   ASSERT_NO_FATAL_FAILURE(harness.initialize());
   auto &group = *harness.fixture.plugin_group_;
-  auto *first = harness.fixture.cu()->dispatch_wf(0, 0x200, 104, 256);
-  auto *other = harness.fixture.cu()->dispatch_wf(1, 0x200, 104, 256);
+  // The waves have moved past the consumer at 0x200, so each finding is reported at once.
+  auto *first = harness.fixture.cu()->dispatch_wf(0, 0x300, 104, 256);
+  auto *other = harness.fixture.cu()->dispatch_wf(1, 0x300, 104, 256);
   ASSERT_NE(first, nullptr);
   ASSERT_NE(other, nullptr);
   ASSERT_NE(first, other);
@@ -817,10 +818,45 @@ TEST(RegisterHazardPluginTest, MissingEvidenceKeepsFindingAndLogicalWaveContext)
   EXPECT_NE(output[0].trace.find("0x200  (encoding unavailable)"), std::string::npos);
 }
 
+TEST(RegisterHazardPluginTest, OneInstructionsHazardsFormOneReportNamedByTheStrictestWait) {
+  DiagnosticHarness h;
+  ASSERT_NO_FATAL_FAILURE(h.initialize());
+  auto *wave = h.fixture.cu()->dispatch_wf(0, 0x200, 104, 256);
+  ASSERT_NE(wave, nullptr);
+  std::array<Wavefront *, 1> waves{wave};
+  h.fixture.plugin_group_->onAmdgpuWorkgroupDispatched(0, 0, 256, 104, waves);
+  const auto hazard = [&](uint64_t producer, uint16_t reg, uint32_t required) {
+    h.fixture.plugin_group_->onAmdgpuRegisterHazard(
+        {RegisterHazardObservation::Dependency::MemoryResult, producer, 0x200,
+         RegisterRef{RegClass::VGPR, reg, 2}, 1, 0xf, false, WaitCounterKind::Load, required,
+         std::nullopt, std::nullopt},
+        *wave);
+  };
+  hazard(0x100, 4, 2);
+  hazard(0x108, 6, 0);
+  hazard(0x104, 8, 1);
+  hazard(0x108, 6, 0);
+  // Reports wait until the instruction finishes; halting the wave finishes it.
+  EXPECT_TRUE(reports(h.sink->str()).empty());
+  h.fixture.plugin_group_->onAmdgpuWavefrontHalted(*wave);
+  const auto output = reports(h.sink->str());
+  ASSERT_EQ(output.size(), 1u) << h.sink->str();
+  EXPECT_EQ(output[0].fields.at("reg"), "6");
+  EXPECT_EQ(output[0].fields.at("required_wait"), "0");
+  EXPECT_EQ(output[0].fields.at("producer_pc"), "0x108");
+  EXPECT_EQ(output[0].fields.at("registers"), "v[4:5],v[6:7],v[8:9]");
+  EXPECT_NE(output[0].trace.find("  The same instruction also accesses:\n"
+                                 "    v[4:5]: result at PC 0x100, vmcnt <= 2\n"
+                                 "    v[8:9]: result at PC 0x104, vmcnt <= 1\n"),
+            std::string::npos)
+      << output[0].trace;
+}
+
 TEST(RegisterHazardPluginTest, FailedDisassemblyDoesNotSuppressAnotherObservation) {
   DiagnosticHarness harness;
   ASSERT_NO_FATAL_FAILURE(harness.initialize("cdna5"));
-  auto *wave = harness.fixture.cu()->dispatch_wf(0, 0x200, 128, 256, 32);
+  // The wave has moved past the consumer at 0x200, so each finding is reported at once.
+  auto *wave = harness.fixture.cu()->dispatch_wf(0, 0x300, 128, 256, 32);
   ASSERT_NE(wave, nullptr);
   std::array waves{wave};
   harness.fixture.plugin_group_->onAmdgpuWorkgroupDispatched(0, 0, 256, 128, waves);

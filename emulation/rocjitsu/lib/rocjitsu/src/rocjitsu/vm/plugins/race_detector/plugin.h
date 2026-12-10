@@ -154,6 +154,14 @@ struct RaceWavefrontState : WavefrontState {
 
   // An inline image query takes a counter position only after execution succeeds.
   std::optional<amdgpu::WaitCounterType> image_query_counter;
+
+  /// Register hazards found for the instruction the wave is executing. They are
+  /// reported together after it executes, so one missing wait produces one
+  /// report per instruction rather than one per register. Hazards found after
+  /// the instruction finishes are reported at once.
+  std::vector<amdgpu::RegisterHazardObservation> register_hazards;
+  /// The PC of the instruction the wave last finished, until it starts another.
+  std::optional<uint64_t> finished_pc;
 };
 
 class RaceDetectorPlugin : public ExecutionPlugin,
@@ -234,14 +242,10 @@ private:
   bool initialization_failed_ = false;
   bool lds_waw_ = false;
 
+  /// A register report is made once per instruction and access direction.
   struct RegisterSite {
-    uint64_t producer_pc;
     uint64_t consumer_pc;
-    RegClass reg_class;
-    uint16_t register_index;
     bool write;
-    amdgpu::WaitCounterKind counter;
-    amdgpu::RegisterHazardObservation::Dependency dependency;
 
     auto operator<=>(const RegisterSite &) const = default;
   };
@@ -265,6 +269,8 @@ private:
     return wf.has_plugin_state(slot_index()) ? get_state(wf)->race_state.get() : nullptr;
   }
   void release_wave_state(amdgpu::Wavefront &wf) { wf.clear_plugin_state(slot_index()); }
+  /// Report the register hazards collected for the wave's current instruction.
+  void flushRegisterHazards(const amdgpu::Wavefront &wf);
 
   // The caller holds report_mutex_ while emitting a record and updating the totals.
   void writeReport(uint32_t dispatch, const DispatchReports &reports, std::string_view space,
