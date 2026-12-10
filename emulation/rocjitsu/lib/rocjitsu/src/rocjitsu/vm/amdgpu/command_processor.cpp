@@ -5824,10 +5824,9 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
       }
     });
 
-    if (yield_to_event_loop) {
-      break;
-    }
-
+    // A pooled refill, like the serial driver's continuation, then fetches the
+    // packets it unblocked, such as those behind a barrier it completed, and the
+    // rescan places them at this tick.
     const uint32_t dispatch_id_before_refetch = next_dispatch_id_;
     if (!process_refetched_entries) {
       for (ComputeQueueRecord &queue : compute_queues_) {

@@ -4950,16 +4950,36 @@ TEST(ConfigLoaderTest, DispatchPlacementDoesNotFollowHostThreadCount) {
   EXPECT_EQ(threaded.value(), serial.value());
 }
 
-/// Shader engine that each workgroup of two queues' dispatches read from
-/// HW_ID, keyed by (kernel tag, workgroup id).
-using TwoQueueShaderEngines = std::map<std::pair<uint32_t, uint32_t>, uint32_t>;
+/// Shader engine that each workgroup read from HW_ID, keyed by (kernel tag,
+/// workgroup id).
+using TaggedShaderEngines = std::map<std::pair<uint32_t, uint32_t>, uint32_t>;
+
+/// Write @p count kernels for @p params at @p kd_addr, 0x100 bytes apart.
+/// Kernel t stores HW_ID.SE_ID in s5 and its tag t in s6.
+void write_tagged_shader_engine_kernels(const TwoSpiDispatch &params, amdgpu::GpuMemory *memory,
+                                        uint64_t kd_addr, uint32_t count) {
+  for (uint32_t tag = 0; tag < count; ++tag) {
+    // s_getreg_b32 s5, hwreg(HW_ID, 13, 3); s_mov_b32 s6, tag; s_endpgm
+    write_two_cu_kernel(params, {0xB8851344, 0xBE860080 + tag, 0xBF810000}, memory,
+                        kd_addr + tag * 0x100);
+  }
+}
+
+/// Shader engine of every workgroup that halted on @p two, by (tag, workgroup id).
+TaggedShaderEngines tagged_shader_engines(const TwoCuSoc &two) {
+  TaggedShaderEngines engines;
+  for (const auto &snapshot : two.halts->snapshots()) {
+    engines[{snapshot.sgpr(6), snapshot.wg_id}] = snapshot.sgpr(5);
+  }
+  return engines;
+}
 
 /// On the two-engine CDNA3 topology, queue A dispatches @p first_workgroups
-/// single-wave workgroups and then one more, and queue B dispatches one. Each
-/// kernel stores HW_ID.SE_ID in s5 and its tag (0, 1 or 2, in that order) in s6.
-util::FailureOr<TwoQueueShaderEngines> run_two_queue_dispatch(uint32_t first_workgroups,
-                                                              uint32_t dispatch_threads,
-                                                              util::DiagnosticEmitter emit_error) {
+/// single-wave workgroups and then one more, and queue B dispatches one. The
+/// kernels are tagged 0, 1 and 2, in that order.
+util::FailureOr<TaggedShaderEngines> run_two_queue_dispatch(uint32_t first_workgroups,
+                                                            uint32_t dispatch_threads,
+                                                            util::DiagnosticEmitter emit_error) {
   TwoSpiDispatch params;
   params.dispatch_threads = dispatch_threads;
   TwoCuSoc two;
@@ -4967,12 +4987,7 @@ util::FailureOr<TwoQueueShaderEngines> run_two_queue_dispatch(uint32_t first_wor
     return util::Result::failure();
   }
   constexpr uint64_t KD_ADDR = 0x1000;
-  constexpr uint32_t kTags = 3;
-  for (uint32_t tag = 0; tag < kTags; ++tag) {
-    // s_getreg_b32 s5, hwreg(HW_ID, 13, 3); s_mov_b32 s6, tag; s_endpgm
-    write_two_cu_kernel(params, {0xB8851344, 0xBE860080 + tag, 0xBF810000}, two.soc->memory(),
-                        KD_ADDR + tag * 0x100);
-  }
+  write_tagged_shader_engine_kernels(params, two.soc->memory(), KD_ADDR, 3);
 
   auto *cp = two.soc->xcd(0)->command_processor();
   test::AqlQueue queue_a(two.soc->memory(), cp);
@@ -4985,12 +5000,31 @@ util::FailureOr<TwoQueueShaderEngines> run_two_queue_dispatch(uint32_t first_wor
   queue_b.dispatch(KD_ADDR + 0x200, 64, 64);
 
   two.engine->run();
+  return tagged_shader_engines(two);
+}
 
-  TwoQueueShaderEngines engines;
-  for (const auto &snapshot : two.halts->snapshots()) {
-    engines[{snapshot.sgpr(6), snapshot.wg_id}] = snapshot.sgpr(5);
+/// On the two-engine CDNA3 topology, one queue dispatches @p workgroups
+/// single-wave workgroups, a BarrierAND packet with no dependencies, and
+/// @p workgroups more. The two kernels are tagged 0 and 1.
+util::FailureOr<TaggedShaderEngines>
+run_dispatch_around_barrier(uint32_t workgroups, uint32_t dispatch_threads,
+                            util::DiagnosticEmitter emit_error) {
+  TwoSpiDispatch params;
+  params.dispatch_threads = dispatch_threads;
+  TwoCuSoc two;
+  if (build_two_cu_soc(params, two, emit_error).failed()) {
+    return util::Result::failure();
   }
-  return engines;
+  constexpr uint64_t KD_ADDR = 0x1000;
+  write_tagged_shader_engine_kernels(params, two.soc->memory(), KD_ADDR, 2);
+
+  test::AqlQueue queue(two.soc->memory(), two.soc->xcd(0)->command_processor());
+  queue.dispatch(KD_ADDR, workgroups * 64, 64);
+  queue.barrier_and();
+  queue.dispatch(KD_ADDR + 0x100, workgroups * 64, 64);
+
+  two.engine->run();
+  return tagged_shader_engines(two);
 }
 
 TEST(ConfigLoaderTest, TwoQueueDispatchOrderDoesNotFollowHostThreadCount) {
@@ -5005,6 +5039,23 @@ TEST(ConfigLoaderTest, TwoQueueDispatchOrderDoesNotFollowHostThreadCount) {
     auto threaded = run_two_queue_dispatch(first_workgroups, 2, diagnostic.emitter());
     ASSERT_TRUE(threaded.succeeded()) << diagnostic.message();
     EXPECT_EQ(serial.value().size(), first_workgroups + 2);
+    EXPECT_EQ(threaded.value(), serial.value());
+  }
+}
+
+TEST(ConfigLoaderTest, DispatchAfterBarrierDoesNotFollowHostThreadCount) {
+  // The first grid fills both ten-slot engines. The barrier keeps the second
+  // grid in the ring until it completes, which it does once the rest of the
+  // first grid is placed as workgroups retire. Which engine each workgroup of
+  // either grid lands on must not depend on how many host threads run the CUs.
+  for (uint32_t workgroups = 18; workgroups <= 27; ++workgroups) {
+    SCOPED_TRACE(testing::Message() << workgroups << " workgroups per grid");
+    util::StringDiagnostic diagnostic;
+    auto serial = run_dispatch_around_barrier(workgroups, 1, diagnostic.emitter());
+    ASSERT_TRUE(serial.succeeded()) << diagnostic.message();
+    auto threaded = run_dispatch_around_barrier(workgroups, 2, diagnostic.emitter());
+    ASSERT_TRUE(threaded.succeeded()) << diagnostic.message();
+    EXPECT_EQ(serial.value().size(), 2 * workgroups);
     EXPECT_EQ(threaded.value(), serial.value());
   }
 }
