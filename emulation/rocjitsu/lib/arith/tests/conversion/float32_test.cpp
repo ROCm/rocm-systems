@@ -25,7 +25,7 @@ enum class Conversion32 {
 // Check FP32/integer conversion results, modifiers, and aliasing for the supplied entry point.
 // Exact is false for entry points that stay loose-only until their captures are reviewed.
 template <int Lanes, bool Gfx12, bool Exact = true, typename Call>
-void check_float32(Call call, Conversion32 operation) {
+void check_float32(Call call, Conversion32 operation, bool preserves_status = false) {
   int op = int(operation);
   auto input = conversion_inputs<Lanes>(32);
   if (op < 2) {
@@ -80,7 +80,7 @@ void check_float32(Call call, Conversion32 operation) {
       modifiers, Exact,
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-      /*separately_tested_modifiers=*/0, /*status_free=*/false,
+      /*separately_tested_modifiers=*/0, /*status_free=*/preserves_status,
       /*status_noop_exact=*/false, /*reports_status=*/Gfx12 && Exact && op < 2);
 }
 } // namespace
@@ -127,12 +127,14 @@ TEST(ConversionCvtU32F32W32Gfx12, Arithmetic) {
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
 TEST(ConversionCvtNearestI32F32W32, Arithmetic) {
-  check_float32<32, false>(rj_arith_v_cvt_nearest_i32_f32_w32, Conversion32::Nearest);
+  check_float32<32, false>(rj_arith_v_cvt_nearest_i32_f32_w32, Conversion32::Nearest,
+                           /*preserves_status=*/true);
 }
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
 TEST(ConversionCvtFloorI32F32W32, Arithmetic) {
-  check_float32<32, false>(rj_arith_v_cvt_floor_i32_f32_w32, Conversion32::Floor);
+  check_float32<32, false>(rj_arith_v_cvt_floor_i32_f32_w32, Conversion32::Floor,
+                           /*preserves_status=*/true);
 }
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
@@ -177,12 +179,14 @@ TEST(ConversionCvtU32F32W64Gfx12, Arithmetic) {
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
 TEST(ConversionCvtNearestI32F32W64, Arithmetic) {
-  check_float32<64, false>(rj_arith_v_cvt_nearest_i32_f32_w64, Conversion32::Nearest);
+  check_float32<64, false>(rj_arith_v_cvt_nearest_i32_f32_w64, Conversion32::Nearest,
+                           /*preserves_status=*/true);
 }
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
 TEST(ConversionCvtFloorI32F32W64, Arithmetic) {
-  check_float32<64, false>(rj_arith_v_cvt_floor_i32_f32_w64, Conversion32::Floor);
+  check_float32<64, false>(rj_arith_v_cvt_floor_i32_f32_w64, Conversion32::Floor,
+                           /*preserves_status=*/true);
 }
 
 // gfx1201 captures: guest rounding of wide integers, saturation of infinities and finite

@@ -1923,6 +1923,53 @@ TEST(ExecutionPluginTest, SdwaVop2Src1SelectorReportsExactBytes) {
   EXPECT_EQ(src1_reads[0].byte_mask, 0b0100);
 }
 
+TEST(ExecutionPluginTest, Gfx10SdwaClassReadsUniformSourceBeforeAliasedSdst) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    Wave32PluginFixture f(arch);
+    auto *observer = f.attach_ordering_plugin();
+    auto *wave = f.cu->dispatch_wf(0, 0, 104, 8, 32);
+    ASSERT_NE(wave, nullptr);
+    auto decoder = Decoder::create(arch);
+    for (bool scalar_a : {false, true}) {
+      // v_cmp_class_f16_sdwa s4, {s4/v0}, {v1/s4} src0_sel:WORD_1 src1_sel:BYTE_2
+      const std::array<uint32_t, 2> words =
+          scalar_a ? std::array{0x7d1e02f9u, 0x02858404u} : std::array{0x7d1e08f9u, 0x82058400u};
+      auto inst = decoder->decode_window(words);
+      ASSERT_TRUE(inst.succeeded());
+      const unsigned sb = wave->sgpr_alloc().base, vb = wave->vgpr_alloc().base;
+      for (uint32_t exec : {0x80000004u, 0u}) {
+        wave->set_exec(exec);
+        wave->set_vcc_raw(0x1234);
+        f.cu->write_sgpr(sb + 4, scalar_a ? 0xbc000000 : 8u << 16);
+        for (unsigned lane : {2u, 31u}) {
+          f.cu->write_vgpr(vb + scalar_a, lane,
+                           scalar_a ? (lane == 2 ? 8u : 4u) << 16
+                                    : (lane == 2 ? 0xbc000000 : 0x7c000000));
+        }
+        observer->events.clear();
+        ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
+        unsigned scalar_reads = 0;
+        for (const auto &event : observer->events) {
+          if (event.kind == HookEvent::READ_SGPR) {
+            EXPECT_EQ(event.physical_reg, sb + 4);
+            ++scalar_reads;
+          }
+        }
+        EXPECT_EQ(scalar_reads, exec ? 1u : 0u);
+        const auto reads = vgpr_read_events(*observer);
+        ASSERT_EQ(reads.size(), exec ? 1u : 0u);
+        if (exec) {
+          EXPECT_EQ(reads.front().physical_reg, vb + scalar_a);
+          EXPECT_EQ(reads.front().lane_mask, exec);
+          EXPECT_EQ(reads.front().byte_mask, scalar_a ? 4u : 12u);
+        }
+        EXPECT_EQ(f.cu->read_sgpr(sb + 4), exec & 4);
+        EXPECT_EQ(wave->vcc(), 0x1234u);
+      }
+    }
+  }
+}
+
 TEST(ExecutionPluginTest, SdwaVop2ScalarSelectorsUseSgprs) {
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));

@@ -11,9 +11,9 @@ conversion and graphics operations are not included in these percentages.
 | Instructions | Loose | Bit-exact | FP status |
 |---|---:|---:|---:|
 | Matrix (WMMA) | 100% | 100% | N/A |
-| FP arithmetic | 100% | 92% | 50% |
+| FP arithmetic | 100% | 92% | 60% |
 | Math (RCP, RSQ, SQRT, etc.) | 100% | 93% | 60% |
-| Dot products | 100% | 100% | 0% |
+| Dot products | 100% | 100% | 100% |
 
 ## RDNA4
 
@@ -22,7 +22,7 @@ conversion and graphics operations are not included in these percentages.
 | Matrix (WMMA, SWMMAC) | 100% | 100% | N/A |
 | FP arithmetic | 100% | 94% | 50% |
 | Math (RCP, RSQ, SQRT, etc.) | 100% | 93% | 60% |
-| Dot products | 100% | 100% | 50% |
+| Dot products | 100% | 100% | 100% |
 
 Percentages are rounded to the nearest 10%, or nearest 1% below 10% and above 90%.
 Bit-exact coverage excludes loose fallbacks. FP status measures bit-exact
@@ -39,16 +39,17 @@ controls. FP status counts only APIs with a `trapsts` or `excp_flag_user` output
 
 | Architecture/family | Bit-exact mnemonics | FP-status mnemonics |
 |---|---:|---:|
-| RDNA3 FP | 57/62 | 32/59 |
-| RDNA4 FP | 73/78 | 34/75 |
-| RDNA3 DOT | 8/8 | 0/4 |
-| RDNA4 DOT | 12/12 | 2/4 |
+| RDNA3 FP | 57/62 | 35/59 |
+| RDNA4 FP | 73/78 | 35/75 |
+| RDNA3 DOT | 8/8 | 4/4 |
+| RDNA4 DOT | 12/12 | 4/4 |
 
 The FP-status numerators shared by RDNA3 and RDNA4 are `ADD_F64`, `MUL_F64`,
 `FMA_F64`, `FRACT_F64`, `LDEXP_F16/F32/F64`, `DIV_FIXUP_F16/F32/F64`,
 `DIV_FMAS_F32/F64`, `RCP/RSQ/SQRT_F64`, FP32 `ADD`, `SUB`, `SUBREV`, `MUL`,
 `MUL_DX9_ZERO`, `FMA` and `FRACT`, FP16 `ADD`, `SUB`, `SUBREV`, `MUL`, `FMA` and `FRACT`, and
-`PK_ADD_F16`, `PK_MUL_F16`, `PK_FMA_F16` and `PK_FMAC_F16`. RDNA4 adds `FMA_MIXLO/HI_F16`.
+`PK_ADD_F16`, `PK_MUL_F16`, `PK_FMA_F16` and `PK_FMAC_F16`, plus the three mixed FMA results
+`FMA_MIX_F32` and `FMA_MIXLO/HI_F16`, which accept mode 3 and preserve status.
 `DIV_SCALE_F32/F64` and `FMA_DX9_ZERO_F32` have no FP-status output and are excluded from these
 denominators. RDNA1 and RDNA2 have no rows here, but the same ordinary FP32 and FP16 arithmetic,
 `FRACT`, packed FP16 and DX9-zero (`MUL_LEGACY_F32`) instructions accept
@@ -114,11 +115,30 @@ Flushing a nonzero tiny result raises UNDERFLOW and INEXACT even if gradual
 output would have been exact. Separate routed and CDNA entry points retain
 their encoding-specific contracts.
 
-For DOT, integer instructions and FP8/BF8 DOT4 have no FP-status output and are
-excluded. RDNA4 FP32-output `DOT2_F32_F16/BF16` accepts `bit_exact_strict_with_fp_status` and leaves flags
-unchanged, matching its documented gfx1201 behavior; true16-output DOT2 rejects
-`bit_exact_strict_with_fp_status`. The 50% figure describes these two supported contracts out of four,
-not the ability to raise a flag on half of all DOT mnemonics.
+### Status-preserving RDNA instructions
+
+Seeded hardware captures show that both FP32-output DOT2 formats, true16-output
+FP16/BF16 DOT2, and gfx11 DOT2ACC preserve the seven ALU exception bits. The
+RDNA4 FP8/BF8 DOT4 formats also preserve them. Integer forms and DOT4 have no
+status operand and remain outside the DOT table's denominator. RDNA2 (`_gfx1030`)
+FP32-output DOT2 and DOT2C also accept mode 3 and leave TRAPSTS unchanged.
+
+The decoded raw-bit CLASS and CMPX_CLASS operations use the same six-argument
+ABI across RDNA1–4. The existing `_gfx12` classifier returns the selected mask
+with no status write. CDNA keeps the unsuffixed classifier. Other qualified
+silent operations include the RDNA1 separately rounded FP32 MAD/MAC forms,
+RDNA1/2 MOV and FP16 interpolation, RDNA1/2 MULLIT without DPP, and the
+RDNA3/4 mixed FMA, MULLIT, TRIG_PREOP, floating-point interpolation, integer-to-FP64, floor/nearest
+FP32-to-I32, and non-SDWA packed-RTZ FP16 conversions. The RDNA4 scalar
+packed-RTZ conversion preserves status as well.
+
+Gfx1010, gfx1036, gfx1100 and gfx1201 captures exercised initially clear and
+partially seeded status with an ADD positive control. Separate gfx1010/gfx1030
+LDS interpolation captures cover both wave sizes, three seeds, and source
+and destination modifiers. The gfx1030 FP32 P1/P2 stages raise exceptions and
+report them as described under interpolation. Gfx11/gfx12 dense floating-point WMMA and gfx12
+sparse floating-point WMMA preserve status in both wave sizes on the measured
+formats. Silent status alone does not qualify a loose-only numeric entry.
 
 ## CDNA and gfx1250
 
@@ -128,6 +148,14 @@ returns `UNSUPPORTED_FP_STATUS`, other modes leave status unchanged, and
 `bit_exact_strict` stays available where it was before.
 
 Gfx1250 FP32 ADD/SUB/SUBREV and MUL support Loose and Best Effort without FP status.
+
+The status-preserving RDNA entries above are not shared with CDNA. gfx1250
+mixed FMA uses `_gfx1250` entries with the RDNA4 values: explicit mode 3 returns
+`UNSUPPORTED_FP_STATUS` without a status write. The CDNA and gfx1250 CLASS, MULLIT,
+TRIG_PREOP (except gfx950), packed-RTZ (except non-DPP gfx950), integer-to-FP64, floor/nearest
+conversion and FP16 DOT2 (except gfx950) entries still reject mode 3. `v_trig_preop_f64_*_gfx950`,
+non-DPP `v_cvt_pk_rtz_f16_f32_*_gfx950`, and `v_dot2_f32_f16_*_gfx950`/`v_dot2c_f32_f16_*_gfx950`
+accept mode 3 and leave `TRAPSTS` unchanged.
 
 gfx1250 SFU entries do not inherit the RDNA4 status reporting above. This covers
 F16/F32 RCP, RSQ, SQRT, EXP, LOG, SIN and COS, plus RCP_IFLAG, the BF16 forms,
@@ -280,7 +308,8 @@ accumulates the gfx1201 `EXCP_FLAG_USER` causes and requires a status pointer. T
 unsuffixed entry points have no DX10_CLAMP gate: with DX10_CLAMP set,
 `rj_arith_s_cmp_u_f32` still reports INVALID for a signaling NaN. The VM owns SGPR/SCC
 writes and trap delivery. gfx1150 and gfx1250 use the architecture-specific library
-policies documented below; the gfx1250 entry points reject mode 3.
+policies documented below; the gfx1250 entry points reject mode 3. `S_CVT_PK_RTZ_F16_F32`
+accepts mode 3 and leaves the status register unchanged.
 
 ## Older native FP16 FMA
 
@@ -327,15 +356,15 @@ gfx942, including packed source selectors, modifiers, destination overlap and pa
 uses the existing scalar, AVX2 and AVX-512-v4 implementations; strict bit-exact modes remain
 unsupported. This transfers the inherited software model without new empirical qualification.
 gfx1030 `v_dot2_f32_f16` and `v_dot2c_f32_f16` (`_gfx1030`, Wave32/Wave64) retain the pair-sum host
-model in Loose and use the RX 6800 XT empirical exact model in modes 1 and 2 without FP status
+model in Loose and use the RX 6800 XT empirical exact model in modes 1-3 without FP status
 (infinite-precision single-rounded IEEE-754 RNE with full sticky bit, FP16 subnormals preserved,
-subnormal FP32 `C` flushed to zero, exact zero `+0.0`, NaN priority `a0 > b0 > a1 > b1 > c`
+subnormal FP32 `C` flushed to signed zero, IEEE zero-sum sign, NaN priority `a0 > b0 > a1 > b1 > c`
 widening/quieting payloads ahead of `0*Inf` and `Inf - Inf` -> `0xffc00000`, independent of guest
-`MODE` and `CLAMP`, across scalar, AVX2 and AVX-512-v4); mode 3 returns `UNSUPPORTED_FP_STATUS`.
+`MODE` and `CLAMP`, across scalar, AVX2 and AVX-512-v4); mode 3 leaves TRAPSTS unchanged.
 gfx1150 uses the distinct model described below.
 On RX 6800 XT, decoded gfx1030 DOT2C DPP16 uses each source's encoded `NEG` bit to negate its low
 FP16 half and its encoded `ABS` bit to negate its high FP16 half, rather than taking an absolute
-value. The decoded binding forwards these as packed-half negations in Loose, mode 1 and mode 2.
+value. The decoded binding forwards these as packed-half negations in Loose and modes 1-3.
 Captures from `dot2c-dpp-signs-20261204/probe.hip` cover all 16 modifier combinations, positive and
 negative halves, Wave32/64 and MODE `0`/`0x2f0`; an ordinary FP32 DPP ADD positive control confirms
 that its ABS bit still clears the sign. The superseded HostF32 packed-dot and accumulating emitters
@@ -343,9 +372,11 @@ have no remaining production users and are removed.
 
 ## gfx1150 floating dots
 
-Guest rounding/denormal controls remain ignored; FP16 overflow, inline replication, modifiers,
-selected C/D halves and DPP continue through the shared adapters. Strict FP-status reporting (mode
-3) remains unsupported.
+FP16/BF16 DOT2 with FP32 or true16 output and the FP16 DOT2ACC inherit the unsuffixed gfx1100
+arithmetic in both waves, including Loose, mode 2 and mode 3 (status register unchanged), on the
+basis of ISA identity with gfx1100 captures. Guest rounding/denormal controls remain ignored; FP16
+overflow, inline replication, modifiers, selected C/D halves and DPP continue through the shared
+adapters. Native gfx1150 qualification of these forms is still outstanding.
 
 The old true16-dot emitter loses its last production users and is deleted.
 Its semantic classes now route directly to the shared library binding, along
@@ -742,8 +773,8 @@ IEEE=1, IEEE=0, and SDWA captures across scalar, AVX2, and AVX-512-v4. Mode 2
 flushing with unbounded-exponent tininess (`0x3f7fffff * 0x00800000 -> +0.0` across all rounding
 and denormal modes), guest FP32 directed rounding, legacy `0 * Inf = +0` / `0 * NaN = +0` after
 input flush, IEEE=0 signaling-NaN pass-through vs IEEE=1 quieting, IEEE=0 active `OMOD` regardless
-of guest `MODE.FP_DENORM_F32`, and `CLAMP` / `DX10_CLAMP_OFF`. Mode 3 returns
-`UNSUPPORTED_FP_STATUS`, Loose retains the existing approximate path, and CDNA1/CDNA2 unsuffixed
+of guest `MODE.FP_DENORM_F32`, and `CLAMP` / `DX10_CLAMP_OFF`. Mode 3 preserves TRAPSTS,
+Loose retains the existing approximate path, and CDNA1/CDNA2 unsuffixed
 MAD entries remain unqualified for strict modes.
 
 The 2026-12-03 RX 5700 XT probe (`probe4_rdna1_mad_interp.hip`, Probe 4A) additionally
@@ -776,8 +807,7 @@ numerical captures are separate from the later FP-status probes. The earlier
 
 Mode 2 succeeds across scalar, AVX2, and AVX-512. Gfx1030 FP32 P1/P2 reuse the fused FMA cause
 classifier in mode 3, which requires valid status storage. CLAMP, encoded OMOD and DX10 suppress
-causes. `_gfx1010` FP32 P1/P2 accept mode 3 and preserve status. Other entries return
-`RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS` in mode 3. The retained no-status hardware probe covers
+causes. MOV, the FP16 stages and `_gfx1010` FP32 P1/P2 accept mode 3 and preserve status. The retained no-status hardware probe covers
 Wave32 (64 MODE settings, seven inputs, three status seeds). The Dec 3 `rdna-full-silicon-audit-1203` probe5A adds
 normal-input product underflow, add-only overflow, addend signaling NaN/denormal and Inf
 cancellation, with arithmetic positive controls. Probe6C independently covers Wave64 partial EXEC

@@ -1405,6 +1405,11 @@ def test_mixed_fma_formats_abs_partial_outputs_and_routing(arch):
             '0xF' if name == 'V_FMA_MIX_F32' else '0xC' if 'MIXHI' in name else '0x3'
         )
         assert 'narrow_sources, ' + byte_mask in body
+        # gfx1250 shares RDNA4's values but not its exception-status qualification, so it must
+        # route to the isolated _gfx1250 entries rather than the shared _gfx12 ones.
+        suffix = {'rdna3': '', 'rdna4': '_gfx12', 'cdna5': '_gfx1250'}[arch]
+        assert f'rj_arith_{name.lower()}_w32{suffix},' in body
+        assert f'rj_arith_{name.lower()}_w64{suffix},' in body
         assert (
             gen_mixed_fma(
                 context(

@@ -43,7 +43,10 @@ inline __m128i dot2_gfx1030_4lanes_v3(__m128 a0f, __m128 b0f, __m128 a1f, __m128
   const __m128i res = _mm_castps_si128(_mm256_cvtpd_ps(_mm256_castsi256_pd(rb)));
   const __m128i is_zero =
       _mm_cmpeq_epi32(_mm_and_si128(res, _mm_set1_epi32(0x7fffffff)), _mm_setzero_si128());
-  return _mm_andnot_si128(is_zero, res);
+  // An exact zero implies hi == 0 with the IEEE sum sign; see gfx1030_dot2_f32.
+  const __m128i zero =
+      _mm_and_si128(_mm_castps_si128(_mm256_cvtpd_ps(hi)), _mm_set1_epi32(int32_t(0x80000000U)));
+  return _mm_blendv_epi8(res, zero, is_zero);
 }
 
 inline __m256 widen_f16_v3(__m256i halves) {
@@ -112,9 +115,9 @@ void dot2_gfx1030_exact_x86_64_v3(uint32_t exec_mask, uint32_t instruction_flags
                         _mm256_cmpgt_epi32(_mm256_and_si256(b1, mag_f16), max_fin_f16)));
     bad = _mm256_or_si256(bad, _mm256_cmpgt_epi32(_mm256_and_si256(acc, mag_f32), max_fin_f32));
 
-    // Zero non-finite lanes and subnormal FP32 accumulators before widening to FP64.
-    const __m256i c_sub =
-        _mm256_cmpeq_epi32(_mm256_and_si256(acc, exp_f32), _mm256_setzero_si256());
+    // Zero non-finite lanes and flush subnormal FP32 accumulators to a signed zero.
+    const __m256i c_sub = _mm256_and_si256(
+        _mm256_cmpeq_epi32(_mm256_and_si256(acc, exp_f32), _mm256_setzero_si256()), mag_f32);
     const __m256 a0f = widen_f16_v3(_mm256_andnot_si256(bad, a0));
     const __m256 b0f = widen_f16_v3(_mm256_andnot_si256(bad, b0));
     const __m256 a1f = widen_f16_v3(_mm256_andnot_si256(bad, a1));

@@ -1928,6 +1928,13 @@ void add_fp(std::vector<Benchmark> &cases) {
       },
       OperandLayout::Float32Inputs);
   add(
+      cases, "fp", "v_fma_mix_f32_w32_gfx1250",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_fma_mix_f32_w32_gfx1250(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c,
+                                                  &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
       cases, "fp", "v_fma_mixlo_f16_w32",
       [](Operands &r, uint64_t flags) {
         return rj_arith_v_fma_mixlo_f16_w32(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
@@ -1938,6 +1945,13 @@ void add_fp(std::vector<Benchmark> &cases) {
       [](Operands &r, uint64_t flags) {
         return rj_arith_v_fma_mixlo_f16_w32_gfx12(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c,
                                                   &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_fma_mixlo_f16_w32_gfx1250",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_fma_mixlo_f16_w32_gfx1250(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c,
+                                                    &r.status);
       },
       OperandLayout::Float32Inputs);
   add(
@@ -1954,6 +1968,13 @@ void add_fp(std::vector<Benchmark> &cases) {
       },
       OperandLayout::Float32Inputs);
   add(
+      cases, "fp", "v_fma_mixhi_f16_w32_gfx1250",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_fma_mixhi_f16_w32_gfx1250(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c,
+                                                    &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
       cases, "fp", "v_fma_mix_f32_w64",
       [](Operands &r, uint64_t flags) {
         return rj_arith_v_fma_mix_f32_w64(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
@@ -1964,6 +1985,13 @@ void add_fp(std::vector<Benchmark> &cases) {
       [](Operands &r, uint64_t flags) {
         return rj_arith_v_fma_mix_f32_w64_gfx12(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c,
                                                 &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_fma_mix_f32_w64_gfx1250",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_fma_mix_f32_w64_gfx1250(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c,
+                                                  &r.status);
       },
       OperandLayout::Float32Inputs);
   add(
@@ -1980,6 +2008,13 @@ void add_fp(std::vector<Benchmark> &cases) {
       },
       OperandLayout::Float32Inputs);
   add(
+      cases, "fp", "v_fma_mixlo_f16_w64_gfx1250",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_fma_mixlo_f16_w64_gfx1250(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c,
+                                                    &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
       cases, "fp", "v_fma_mixhi_f16_w64",
       [](Operands &r, uint64_t flags) {
         return rj_arith_v_fma_mixhi_f16_w64(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
@@ -1990,6 +2025,13 @@ void add_fp(std::vector<Benchmark> &cases) {
       [](Operands &r, uint64_t flags) {
         return rj_arith_v_fma_mixhi_f16_w64_gfx12(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c,
                                                   &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_fma_mixhi_f16_w64_gfx1250",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_fma_mixhi_f16_w64_gfx1250(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c,
+                                                    &r.status);
       },
       OperandLayout::Float32Inputs);
   add(cases, "fp", "v_add_f16_w32", [](Operands &r, uint64_t flags) {
