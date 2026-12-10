@@ -70,8 +70,10 @@ add_test(NAME ${RDC_CODEC_TESTS} COMMAND ${RDC_CODEC_TESTS})
 # rdc_diag_kernel_tests: packaging guard for the precompiled diagnostic HSACO
 # kernels. Pure-logic and GPU-less: it reads the committed kernel assets
 # directly, so it links no rdc libraries and no amdsmi and runs on GPU-less CI.
-# RDC_KERNELS_HSACO_DIR points at the in-tree kernel sources; the test skips when
-# that tree is not reachable (for example a packaged test run).
+# It reads both roots that are there: RDC_KERNELS_HSACO_DIR, the build tree's
+# kernel sources, and, for an installed copy, <prefix>/lib/rdc/hsaco, which it
+# finds from its own path by the same step as the INSTALL_RPATH below
+# ($ORIGIN/../../../lib). Where neither root is reachable the checks skip.
 add_executable(rdc_diag_kernel_tests ${SRC_DIR}/test_diag_kernels.cc)
 target_compile_definitions(
     rdc_diag_kernel_tests
@@ -101,6 +103,26 @@ target_link_libraries(rdc_topology_tests PRIVATE rdc_bootstrap GTest::gtest_main
 set_target_properties(rdc_topology_tests PROPERTIES INSTALL_RPATH "\$ORIGIN:\$ORIGIN/../../../lib")
 add_test(NAME rdc_topology_tests COMMAND rdc_topology_tests)
 
+# rdc_api_checks_tests: the C API's argument checks (with a handle it must not
+# use) and the cache's values (RdcCacheManagerImpl.cc compiled in). Needs no GPU.
+add_executable(
+    rdc_api_checks_tests
+    ${SRC_DIR}/test_api_checks.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcCacheManagerImpl.cc
+)
+target_include_directories(rdc_api_checks_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(rdc_api_checks_tests PRIVATE rdc_bootstrap GTest::gtest_main pthread)
+set_target_properties(
+    rdc_api_checks_tests
+    PROPERTIES INSTALL_RPATH "\$ORIGIN:\$ORIGIN/../../../lib"
+)
+add_test(NAME rdc_api_checks_tests COMMAND rdc_api_checks_tests)
+install(
+    TARGETS rdc_api_checks_tests
+    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${RDC}/rdctst_tests
+    COMPONENT ${TESTS_COMPONENT}
+)
+
 # rdc_client_tests: standalone (client) mode as rdci uses it. rdc_connect()
 # dlopens librdc_client.so (gRPC); needs no GPU and no rdcd. Built only when the
 # client library is.
@@ -129,8 +151,9 @@ if(TARGET rdc_client)
     )
 
     # rdc_client_replies_tests: the client against a server whose replies state more
-    # entries than they carry. It links librdc_client for the generated gRPC service and
-    # messages, so that the process has one copy of them.
+    # entries than they carry, or carry more than the C API holds, and the deadlines of
+    # its calls. It links librdc_client for the generated gRPC service and messages, so
+    # that the process has one copy of them.
     add_executable(rdc_client_replies_tests ${SRC_DIR}/test_client_replies.cc)
     target_include_directories(
         rdc_client_replies_tests
@@ -147,6 +170,50 @@ if(TARGET rdc_client)
     add_test(NAME rdc_client_replies_tests COMMAND rdc_client_replies_tests)
     install(
         TARGETS rdc_client_replies_tests
+        DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${RDC}/rdctst_tests
+        COMPONENT ${TESTS_COMPONENT}
+    )
+
+    # rdc_server_replies_tests: rdcd's gRPC service (rdc_api_service.cc) against
+    # link-time fakes of the RDC C API, which replace librdc_bootstrap, so it is
+    # not linked. Links librdc_client for the generated gRPC service and messages,
+    # like rdc_client_replies_tests. The server is built with -fclang-abi-compat=17
+    # under clang 18 and later (server/CMakeLists.txt); so is this test.
+    # common/rdc_fields_supported.cc is compiled in, with the source root on
+    # the include path, so that the service links when it checks field IDs.
+    add_executable(
+        rdc_server_replies_tests
+        ${SRC_DIR}/test_server_replies.cc
+        ${PROJECT_SOURCE_DIR}/server/src/rdc_api_service.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/bootstrap/src/RdcLogger.cc
+        ${PROJECT_SOURCE_DIR}/common/rdc_fields_supported.cc
+    )
+    target_include_directories(
+        rdc_server_replies_tests
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/server/include
+            ${PROTOB_OUT_DIR}
+            ${AMD_SMI_INCLUDE_DIR}
+    )
+    if(
+        CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+        AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 18.0.0
+    )
+        target_compile_options(rdc_server_replies_tests PRIVATE -fclang-abi-compat=17)
+    endif()
+    target_link_libraries(
+        rdc_server_replies_tests
+        PRIVATE rdc_client gRPC::grpc++ GTest::gtest_main pthread
+    )
+    set_target_properties(
+        rdc_server_replies_tests
+        PROPERTIES INSTALL_RPATH "\$ORIGIN:\$ORIGIN/../../../lib:\$ORIGIN/../../../lib/rdc/grpc/lib"
+    )
+    add_test(NAME rdc_server_replies_tests COMMAND rdc_server_replies_tests)
+    install(
+        TARGETS rdc_server_replies_tests
         DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${RDC}/rdctst_tests
         COMPONENT ${TESTS_COMPONENT}
     )
@@ -201,6 +268,29 @@ install(
     COMPONENT ${TESTS_COMPONENT}
 )
 
+# rdc_rdci_helper_tests: the text checks that keep control characters out of rdci's output and
+# out of new names (rdc_lib/rdc_common.h), the partition IDs rdci discovery prints
+# (common/rdc_utils.cc, compiled in), and the field ID checks (rdc_lib/rdc_common.h and
+# common/rdc_fields_supported.cc, compiled in). Needs no GPU and no RDC library.
+add_executable(
+    rdc_rdci_helper_tests
+    ${SRC_DIR}/test_rdci_helpers.cc
+    ${PROJECT_SOURCE_DIR}/common/rdc_utils.cc
+    ${PROJECT_SOURCE_DIR}/common/rdc_fields_supported.cc
+)
+target_include_directories(
+    rdc_rdci_helper_tests
+    PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(rdc_rdci_helper_tests PRIVATE GTest::gtest_main pthread)
+set_target_properties(rdc_rdci_helper_tests PROPERTIES INSTALL_RPATH "\$ORIGIN")
+add_test(NAME rdc_rdci_helper_tests COMMAND rdc_rdci_helper_tests)
+install(
+    TARGETS rdc_rdci_helper_tests
+    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${RDC}/rdctst_tests
+    COMPONENT ${TESTS_COMPONENT}
+)
+
 # rdc_power_usage_tests: RDC_FI_POWER_USAGE against fake amdsmi power and
 # gpu_metrics replies. Compiles the metric fetcher into the test, which defines
 # the amdsmi calls the tests reach, so it runs on GPU-less CI. amd_smi provides
@@ -251,9 +341,9 @@ add_test(NAME rdc_telemetry_tests COMMAND rdc_telemetry_tests)
 # rdc_smi_diag_tests: the AMD SMI checks of rdci diag (compute processes, node
 # topology, GPU parameters) and the diagnostic module that runs them. Compiles
 # RdcSmiDiagnosticImpl.cc and RdcDiagnosticModule.cc into the test, which defines
-# the amdsmi calls they make and the two SmiUtils functions they call
-# (get_processor_handle_from_id, Smi2RdcError), so it links neither librdc nor
-# amd_smi and runs on GPU-less CI. librdc_bootstrap provides the logger.
+# the amdsmi calls they make and the SmiUtils functions they call
+# (get_processor_handle_from_id and get_gpu_slot_from_entity), so it links neither
+# librdc nor amd_smi and runs on GPU-less CI. librdc_bootstrap provides the logger.
 add_executable(
     rdc_smi_diag_tests
     ${SRC_DIR}/test_smi_diag.cc
@@ -411,6 +501,30 @@ install(
     COMPONENT ${TESTS_COMPONENT}
 )
 
+# rdc_health_tests: what the health calls leave behind and report. It compiles
+# RdcWatchTableImpl.cc, RdcGroupSettingsImpl.cc and RdcCacheManagerImpl.cc
+# instead of linking librdc and reads GPU values from a stub, so it needs no GPU;
+# librdc_bootstrap provides the logger.
+add_executable(
+    rdc_health_tests
+    ${SRC_DIR}/test_health.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcWatchTableImpl.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcGroupSettingsImpl.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcCacheManagerImpl.cc
+)
+target_include_directories(
+    rdc_health_tests
+    PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include ${AMD_SMI_INCLUDE_DIR}
+)
+target_link_libraries(rdc_health_tests PRIVATE rdc_bootstrap GTest::gtest_main pthread)
+set_target_properties(rdc_health_tests PROPERTIES INSTALL_RPATH "\$ORIGIN:\$ORIGIN/../../../lib")
+add_test(NAME rdc_health_tests COMMAND rdc_health_tests)
+install(
+    TARGETS rdc_health_tests
+    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${RDC}/rdctst_tests
+    COMPONENT ${TESTS_COMPONENT}
+)
+
 # rdc_partition_count_tests: RDC_FI_GPU_PARTITION_COUNT against fake amdsmi
 # partition profiles. Compiles the metric fetcher into the test, which defines
 # the amdsmi calls the tests reach, so it runs on GPU-less CI. amd_smi provides
@@ -495,12 +609,43 @@ install(
     COMPONENT ${TESTS_COMPONENT}
 )
 
+# rdc_watch_table_tests: watches of destroyed groups, samples for every job and
+# health watch that holds them, job stats from process events and power
+# samples, the events that the cache keeps, rdc_field_get_value_since() and the
+# cache's sample count. It compiles RdcWatchTableImpl.cc, RdcGroupSettingsImpl.cc and
+# RdcCacheManagerImpl.cc instead of linking librdc and reads fields from a
+# recording telemetry module, so it needs no GPU; librdc_bootstrap provides the
+# logger.
+add_executable(
+    rdc_watch_table_tests
+    ${SRC_DIR}/test_watch_table.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcWatchTableImpl.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcGroupSettingsImpl.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcCacheManagerImpl.cc
+)
+target_include_directories(
+    rdc_watch_table_tests
+    PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include ${AMD_SMI_INCLUDE_DIR}
+)
+target_link_libraries(rdc_watch_table_tests PRIVATE rdc_bootstrap GTest::gtest_main pthread)
+set_target_properties(
+    rdc_watch_table_tests
+    PROPERTIES INSTALL_RPATH "\$ORIGIN:\$ORIGIN/../../../lib"
+)
+add_test(NAME rdc_watch_table_tests COMMAND rdc_watch_table_tests)
+install(
+    TARGETS rdc_watch_table_tests
+    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${RDC}/rdctst_tests
+    COMPONENT ${TESTS_COMPONENT}
+)
+
 # rdc_cache_bounds_tests: the retention limits of cached samples. It compiles
 # RdcCacheManagerImpl.cc instead of linking librdc, so it needs no GPU;
 # librdc_bootstrap provides the logger.
 add_executable(
     rdc_cache_bounds_tests
     ${SRC_DIR}/test_cache_bounds.cc
+    ${SRC_DIR}/test_job_cache.cc
     ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcCacheManagerImpl.cc
 )
 target_include_directories(rdc_cache_bounds_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
@@ -516,42 +661,154 @@ install(
     COMPONENT ${TESTS_COMPONENT}
 )
 
-# rdc_rocr_lifetime_tests: the ROCr diagnostic module (librdc_rocr.so) keeps ROCr
-# loaded from its first check until it is destroyed, and its checks release what
-# they create. Compiles the module's sources into the test, which defines the HSA
-# calls they make, so it links no ROCr and runs on GPU-less CI; librdc_bootstrap
-# provides the logger. It needs the HSA headers, so it is built with the module.
-if(BUILD_RUNTIME)
-    find_package(hsa-runtime64 NAMES hsa-runtime64 HINTS ${ROCM_DIR}/lib/cmake CONFIG REQUIRED)
-    set(RDC_ROCR_SRC_DIR ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocr)
+# rdc_rocr_diag_tests: the ROCr checks of rdci diag (compute queue, system memory)
+# against a link-time fake of the HSA functions the module calls (fake_hsa.cc).
+# It compiles the module's own sources, so it needs neither ROCr nor a GPU and
+# links no hsa-runtime64; librdc_bootstrap provides the logger. The module's
+# sources and the fake need the HSA headers, which are looked for under ROCM_DIR
+# and nowhere else: without them the target is not built and a marker is
+# installed in its place, which tests/ci/test_gtest_runner.py skips on.
+find_path(RDC_ROCR_TEST_HSA_H hsa/hsa.h PATHS ${ROCM_DIR}/include NO_DEFAULT_PATH)
+find_path(RDC_ROCR_TEST_HSA_EXT_H hsa/hsa_ext_amd.h PATHS ${ROCM_DIR}/include NO_DEFAULT_PATH)
+message(STATUS "RDC_ROCR_TEST_HSA_H=${RDC_ROCR_TEST_HSA_H}")
+message(STATUS "RDC_ROCR_TEST_HSA_EXT_H=${RDC_ROCR_TEST_HSA_EXT_H}")
+
+# The module defines its two test hooks only where RocrTestHooks.h is, which is
+# F22's tree: in a tree without it the tests that need a hook are skipped.
+if(EXISTS "${PROJECT_SOURCE_DIR}/include/rdc_modules/rdc_rocr/RocrTestHooks.h")
+    set(RDC_ROCR_TEST_HOOKS 1)
+else()
+    set(RDC_ROCR_TEST_HOOKS 0)
+endif()
+message(STATUS "RDC_ROCR_TEST_HOOKS=${RDC_ROCR_TEST_HOOKS}")
+
+# The module's own sources, which is the list of
+# rdc_libs/rdc_modules/rdc_rocr/CMakeLists.txt without its RdcLogger.cc: the targets below link
+# librdc_bootstrap, which carries the logger, so compiling it again here would give each of them
+# a second copy of it.
+set(RDC_ROCR_TEST_MODULE_SRC
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocr/RdcDiagnosticLib.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocr/TestBase.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocr/ComputeQueueTest.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocr/MemoryTest.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocr/MemoryAccess.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocr/base_rocr_utils.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocr/common.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocr/RdcRocrBase.cc
+)
+
+if(RDC_ROCR_TEST_HSA_H AND RDC_ROCR_TEST_HSA_EXT_H)
     add_executable(
-        rdc_rocr_lifetime_tests
-        ${SRC_DIR}/test_rocr_lifetime.cc
-        ${RDC_ROCR_SRC_DIR}/ComputeQueueTest.cc
-        ${RDC_ROCR_SRC_DIR}/MemoryAccess.cc
-        ${RDC_ROCR_SRC_DIR}/MemoryTest.cc
-        ${RDC_ROCR_SRC_DIR}/RdcDiagnosticLib.cc
-        ${RDC_ROCR_SRC_DIR}/RdcRocrBase.cc
-        ${RDC_ROCR_SRC_DIR}/TestBase.cc
-        ${RDC_ROCR_SRC_DIR}/base_rocr_utils.cc
-        ${RDC_ROCR_SRC_DIR}/common.cc
-        ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcPerfTimer.cc
+        rdc_rocr_diag_tests
+        ${SRC_DIR}/test_rocr_diag.cc
+        ${SRC_DIR}/fake_hsa.cc
+        ${RDC_ROCR_TEST_MODULE_SRC}
     )
     target_include_directories(
-        rdc_rocr_lifetime_tests
+        rdc_rocr_diag_tests
         PRIVATE
             ${PROJECT_SOURCE_DIR}
             ${PROJECT_SOURCE_DIR}/include
-            $<TARGET_PROPERTY:hsa-runtime64::hsa-runtime64,INTERFACE_INCLUDE_DIRECTORIES>
+            ${COMMON_DIR}
+            ${AMD_SMI_INCLUDE_DIR}
+            ${RDC_ROCR_TEST_HSA_H}
     )
-    target_link_libraries(rdc_rocr_lifetime_tests PRIVATE rdc_bootstrap GTest::gtest_main pthread)
+    target_compile_definitions(
+        rdc_rocr_diag_tests
+        PRIVATE RDC_ROCR_TEST_HOOKS=${RDC_ROCR_TEST_HOOKS}
+    )
+    target_link_libraries(
+        rdc_rocr_diag_tests
+        PRIVATE rdc_bootstrap GTest::gtest_main pthread ${CMAKE_DL_LIBS}
+    )
     set_target_properties(
-        rdc_rocr_lifetime_tests
+        rdc_rocr_diag_tests
         PROPERTIES INSTALL_RPATH "\$ORIGIN:\$ORIGIN/../../../lib"
     )
-    add_test(NAME rdc_rocr_lifetime_tests COMMAND rdc_rocr_lifetime_tests)
+    add_test(NAME rdc_rocr_diag_tests COMMAND rdc_rocr_diag_tests)
     install(
-        TARGETS rdc_rocr_lifetime_tests
+        TARGETS rdc_rocr_diag_tests
+        DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${RDC}/rdctst_tests
+        COMPONENT ${TESTS_COMPONENT}
+    )
+
+    # rdc_rocr_pin_tests: the module as a shared library, which the test dlopens
+    # and dlcloses as rdcd's loader does, so that the pin that keeps an abandoned
+    # check's code mapped can be seen. Neither library is installed: the fake
+    # exports an absolute rdc_zero_symbol, which only the loader test wants, and
+    # the module library is built to be unmapped by a dlclose without the pin
+    # (-fno-gnu-unique, so that neither library defines a unique symbol).
+    add_library(rdc_rocr_fake_hsa SHARED ${SRC_DIR}/fake_hsa.cc)
+    target_include_directories(
+        rdc_rocr_fake_hsa
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}
+            ${PROJECT_SOURCE_DIR}/include
+            ${COMMON_DIR}
+            ${AMD_SMI_INCLUDE_DIR}
+            ${RDC_ROCR_TEST_HSA_H}
+    )
+    target_compile_definitions(rdc_rocr_fake_hsa PRIVATE RDC_ROCR_TEST_HOOKS=${RDC_ROCR_TEST_HOOKS})
+    target_link_options(rdc_rocr_fake_hsa PRIVATE "LINKER:--defsym=rdc_zero_symbol=0")
+
+    add_library(rdc_rocr_pin_module SHARED ${RDC_ROCR_TEST_MODULE_SRC})
+    target_include_directories(
+        rdc_rocr_pin_module
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}
+            ${PROJECT_SOURCE_DIR}/include
+            ${COMMON_DIR}
+            ${AMD_SMI_INCLUDE_DIR}
+            ${RDC_ROCR_TEST_HSA_H}
+    )
+    target_compile_definitions(
+        rdc_rocr_pin_module
+        PRIVATE RDC_ROCR_TEST_HOOKS=${RDC_ROCR_TEST_HOOKS}
+    )
+    target_link_libraries(
+        rdc_rocr_pin_module
+        PRIVATE rdc_rocr_fake_hsa rdc_bootstrap pthread ${CMAKE_DL_LIBS}
+    )
+
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        target_compile_options(rdc_rocr_fake_hsa PRIVATE -fno-gnu-unique)
+        target_compile_options(rdc_rocr_pin_module PRIVATE -fno-gnu-unique)
+    endif()
+
+    add_executable(rdc_rocr_pin_tests ${SRC_DIR}/test_rocr_pin.cc)
+    target_include_directories(
+        rdc_rocr_pin_tests
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}
+            ${PROJECT_SOURCE_DIR}/include
+            ${COMMON_DIR}
+            ${AMD_SMI_INCLUDE_DIR}
+            ${RDC_ROCR_TEST_HSA_H}
+    )
+    target_compile_definitions(
+        rdc_rocr_pin_tests
+        PRIVATE
+            RDC_ROCR_TEST_HOOKS=${RDC_ROCR_TEST_HOOKS}
+            RDC_ROCR_FAKE_HSA_PATH="$<TARGET_FILE:rdc_rocr_fake_hsa>"
+            RDC_ROCR_PIN_MODULE_PATH="$<TARGET_FILE:rdc_rocr_pin_module>"
+    )
+    target_link_libraries(
+        rdc_rocr_pin_tests
+        PRIVATE rdc_bootstrap GTest::gtest_main pthread ${CMAKE_DL_LIBS}
+    )
+    add_dependencies(rdc_rocr_pin_tests rdc_rocr_fake_hsa rdc_rocr_pin_module)
+    add_test(NAME rdc_rocr_pin_tests COMMAND rdc_rocr_pin_tests)
+else()
+    # The exact negation of the guard above: the runner test skips the binary
+    # only when this marker is installed and the binary is not.
+    set(RDC_ROCR_TEST_MARKER ${CMAKE_CURRENT_BINARY_DIR}/rdc_rocr_diag_tests.absent)
+    file(
+        WRITE ${RDC_ROCR_TEST_MARKER}
+        "rdc_rocr_diag_tests was not built: hsa/hsa.h=${RDC_ROCR_TEST_HSA_H}, "
+        "hsa/hsa_ext_amd.h=${RDC_ROCR_TEST_HSA_EXT_H}, searched ${ROCM_DIR}/include\n"
+    )
+    install(
+        FILES ${RDC_ROCR_TEST_MARKER}
         DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${RDC}/rdctst_tests
         COMPONENT ${TESTS_COMPONENT}
     )
@@ -598,6 +855,84 @@ if(BUILD_PROFILER)
     )
 endif()
 
+# rdc_rocp_tests: the ROCp module (RdcRocpBase, its counter sampler and the module API of
+# RdcTelemetryLib.cc) against a link-time fake of the rocprofiler-sdk and HSA functions it calls
+# (fake_rocprofiler.cc), with the fake AMD SMI for the GPU table. It compiles the module's
+# sources, so it needs neither the profiler nor a GPU and links neither rocprofiler-sdk nor
+# hsa-runtime64; librdc_bootstrap provides the logger and the entity codec. It needs the SDK's
+# headers and HSA's, which are looked for under ROCM_DIR whatever BUILD_PROFILER says: without
+# them the target is not built and a marker is installed in its place, which
+# tests/ci/test_gtest_runner.py skips on. The SDK's headers include HIP's, which need HIP's
+# platform definition: the SDK's no-link target carries the include directories and definitions
+# of HIP, HSA and comgr without linking any of them.
+find_package(rocprofiler-sdk 1.1.0 HINTS ${ROCM_DIR}/lib/cmake CONFIG QUIET)
+find_path(RDC_ROCP_TEST_HSA_H hsa/hsa.h PATHS ${ROCM_DIR}/include NO_DEFAULT_PATH)
+message(STATUS "rocprofiler-sdk_FOUND=${rocprofiler-sdk_FOUND}")
+message(STATUS "RDC_ROCP_TEST_HSA_H=${RDC_ROCP_TEST_HSA_H}")
+
+if(
+    rocprofiler-sdk_FOUND
+    AND TARGET rocprofiler-sdk::rocprofiler-sdk-headers
+    AND TARGET rocprofiler-sdk::rocprofiler-sdk-external-nolink
+    AND RDC_ROCP_TEST_HSA_H
+)
+    add_executable(
+        rdc_rocp_tests
+        ${SRC_DIR}/test_rocp.cc
+        ${SRC_DIR}/fake_rocprofiler.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocp/RdcRocpCounterSampler.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocp/RdcTelemetryLib.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/SmiUtils.cc
+    )
+    target_include_directories(
+        rdc_rocp_tests
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}
+            ${PROJECT_SOURCE_DIR}/include
+            ${COMMON_DIR}
+            ${AMD_SMI_INCLUDE_DIR}
+            ${RDC_ROCP_TEST_HSA_H}
+            ${RDC_ROCP_TEST_HSA_H}/hsa
+    )
+    target_link_libraries(
+        rdc_rocp_tests
+        PRIVATE
+            rocprofiler-sdk::rocprofiler-sdk-headers
+            rocprofiler-sdk::rocprofiler-sdk-external-nolink
+            rdc_bootstrap
+            rdc_fake_amdsmi
+            GTest::gtest_main
+            pthread
+            ${CMAKE_DL_LIBS}
+    )
+    set_target_properties(
+        rdc_rocp_tests
+        PROPERTIES INSTALL_RPATH "\$ORIGIN:\$ORIGIN/fake_gpu:\$ORIGIN/../../../lib"
+    )
+    add_test(NAME rdc_rocp_tests COMMAND rdc_rocp_tests)
+    install(
+        TARGETS rdc_rocp_tests
+        DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${RDC}/rdctst_tests
+        COMPONENT ${TESTS_COMPONENT}
+    )
+else()
+    # The exact negation of the guard above: the runner test skips the binary
+    # only when this marker is installed and the binary is not.
+    set(RDC_ROCP_TEST_MARKER ${CMAKE_CURRENT_BINARY_DIR}/rdc_rocp_tests.absent)
+    file(
+        WRITE ${RDC_ROCP_TEST_MARKER}
+        "rdc_rocp_tests was not built: rocprofiler-sdk_FOUND=${rocprofiler-sdk_FOUND} "
+        "(1.1.0 or later, with its headers and no-link targets), "
+        "hsa/hsa.h=${RDC_ROCP_TEST_HSA_H}, searched ${ROCM_DIR}\n"
+    )
+    install(
+        FILES ${RDC_ROCP_TEST_MARKER}
+        DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${RDC}/rdctst_tests
+        COMPONENT ${TESTS_COMPONENT}
+    )
+endif()
+
 # rdc_field_values_tests: the field values RdcMetricFetcherImpl reads from the fake
 # AMD SMI (tests/fake_amdsmi) and their statuses, the event counters RdcSmiLib starts,
 # the records RdcTelemetryModule makes and RdcPartitionImpl's instance profiles.
@@ -626,6 +961,8 @@ target_link_libraries(
     rdc_field_values_tests
     PRIVATE rdc_bootstrap rdc_fake_amdsmi GTest::gtest_main pthread cap
 )
+# A test fails libcap's cap_set_proc() through its __wrap_cap_set_proc().
+target_link_options(rdc_field_values_tests PRIVATE "LINKER:--wrap=cap_set_proc")
 set_target_properties(
     rdc_field_values_tests
     PROPERTIES INSTALL_RPATH "\$ORIGIN:\$ORIGIN/fake_gpu:\$ORIGIN/../../../lib"

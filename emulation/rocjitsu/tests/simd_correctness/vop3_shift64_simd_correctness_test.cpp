@@ -1,20 +1,12 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-/// @file vop3_shift64_simd_correctness_test.cpp
-/// @brief Compare CDNA4 SIMD and scalar 64-bit shifts and wide multiply-adds.
-///
-/// Shift tests cover reverse shifts and v_lshl_add_u64 with exact comparisons.
-/// Wide MAD tests distinguish unsigned carry-out from signed bit 64, with
-/// clamped and unclamped results. CDNA4 runs both available execution paths;
-/// RDNA4's separate CO executor is scalar-only. Inactive lanes must preserve
-/// destination sentinels, and wave32 SDST writes must preserve the next SGPR.
+// Decoded VOP3 SHIFT64 execution with guest operands and execution masks.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "util/big_int.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
@@ -24,12 +16,10 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-
-#include "util/simd.h"
 
 #include <array>
 #include <bit>
@@ -40,7 +30,6 @@
 #include <string>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t WF_SIZE = 64;
@@ -149,25 +138,13 @@ struct Fixture {
   }
 };
 
-// Restores the process force-scalar gate on scope exit so flipping it for an
-// in-process A/B comparison cannot leak into later tests in the same process.
-struct ForceScalarGuard {
-  bool orig;
-  ForceScalarGuard() : orig(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(orig); }
-};
-
-void compare_and_check_inactive(const char *name, uint64_t exec,
-                                const std::array<uint64_t, WF_SIZE> &scalar_out,
-                                const std::array<uint64_t, WF_SIZE> &simd_out,
-                                const std::string &sub) {
-  EXPECT_EQ(scalar_out, simd_out) << name << " " << sub << ": SIMD path diverged from scalar body";
+void check_inactive(const char *name, uint64_t exec, const std::array<uint64_t, WF_SIZE> &result,
+                    const std::string &sub) {
   for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
     const bool active = (exec >> lane) & 1ULL;
     if (!active) {
-      EXPECT_EQ(simd_out[lane], dst_sentinel(lane)) << name << ": clobbered inactive lane " << lane;
-      EXPECT_EQ(scalar_out[lane], dst_sentinel(lane))
-          << name << ": clobbered inactive lane " << lane;
+      EXPECT_EQ(result[lane], dst_sentinel(lane))
+          << name << " " << sub << ": clobbered inactive lane " << lane;
     }
   }
 }
@@ -175,9 +152,7 @@ void compare_and_check_inactive(const char *name, uint64_t exec,
 // Reverse shifts: src0 = v0 (32-bit count), src1 = v2:v3 (64-bit value),
 // dst = v6:v7.
 void check_revshift(const char *name, uint32_t op, uint64_t exec) {
-  ForceScalarGuard gate_guard;
-  auto run = [&](bool force_scalar, uint32_t srot, uint32_t vrot) -> std::array<uint64_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto run = [&](uint32_t srot, uint32_t vrot) -> std::array<uint64_t, WF_SIZE> {
     Fixture fx;
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -205,10 +180,8 @@ void check_revshift(const char *name, uint32_t op, uint64_t exec) {
   };
   for (uint32_t srot = 0; srot < kShifts.size(); ++srot) {
     for (uint32_t vrot = 0; vrot < kVals64.size(); vrot += 3) {
-      const auto scalar_out = run(/*force_scalar=*/true, srot, vrot);
-      const auto simd_out = run(/*force_scalar=*/false, srot, vrot);
-      compare_and_check_inactive(name, exec, scalar_out, simd_out,
-                                 "s" + std::to_string(srot) + ":v" + std::to_string(vrot));
+      const auto result = run(srot, vrot);
+      check_inactive(name, exec, result, "s" + std::to_string(srot) + ":v" + std::to_string(vrot));
     }
   }
 }
@@ -216,9 +189,7 @@ void check_revshift(const char *name, uint32_t op, uint64_t exec) {
 // v_lshl_add_u64: src0 = v0:v1 (64-bit value), src1 = v2 (32-bit shift),
 // src2 = v4:v5 (64-bit addend), dst = v6:v7.
 void check_lshl_add(uint64_t exec) {
-  ForceScalarGuard gate_guard;
-  auto run = [&](bool force_scalar, uint32_t srot, uint32_t crot) -> std::array<uint64_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto run = [&](uint32_t srot, uint32_t crot) -> std::array<uint64_t, WF_SIZE> {
     Fixture fx;
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -247,10 +218,9 @@ void check_lshl_add(uint64_t exec) {
   };
   for (uint32_t srot = 0; srot < kShifts.size(); ++srot) {
     for (uint32_t crot = 0; crot < kVals64.size(); crot += 3) {
-      const auto scalar_out = run(/*force_scalar=*/true, srot, crot);
-      const auto simd_out = run(/*force_scalar=*/false, srot, crot);
-      compare_and_check_inactive("v_lshl_add_u64", exec, scalar_out, simd_out,
-                                 "s" + std::to_string(srot) + ":c" + std::to_string(crot));
+      const auto result = run(srot, crot);
+      check_inactive("v_lshl_add_u64", exec, result,
+                     "s" + std::to_string(srot) + ":c" + std::to_string(crot));
     }
   }
 }
@@ -308,9 +278,7 @@ struct Mad64Output {
 // v_mad_u64_u32 / v_mad_i64_i32: src0 = v0 (32-bit), src1 = v2 (32-bit),
 // src2 = v4:v5 (64-bit addend), dst = v6:v7.
 void check_mad64(const char *name, uint32_t op, bool is_signed, uint64_t exec) {
-  ForceScalarGuard gate_guard;
-  auto run = [&](bool force_scalar, uint32_t arot, uint32_t crot) -> Mad64Output {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto run = [&](uint32_t arot, uint32_t crot) -> Mad64Output {
     Fixture fx;
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -343,17 +311,13 @@ void check_mad64(const char *name, uint32_t op, bool is_signed, uint64_t exec) {
   };
   for (uint32_t arot = 0; arot < kShifts.size(); ++arot) {
     for (uint32_t crot = 0; crot < kVals64.size(); crot += 3) {
-      const auto scalar_out = run(/*force_scalar=*/true, arot, crot);
-      const auto simd_out = run(/*force_scalar=*/false, arot, crot);
+      const auto result = run(arot, crot);
       const uint64_t expected_sdst = expected_mad64_sdst(is_signed, exec, arot, crot);
-      EXPECT_EQ(scalar_out.sdst, expected_sdst)
-          << name << ": scalar sdst mismatch for a" << arot << ":c" << crot;
-      EXPECT_EQ(simd_out.sdst, expected_sdst)
+
+      EXPECT_EQ(result.sdst, expected_sdst)
           << name << ": SIMD sdst mismatch for a" << arot << ":c" << crot;
-      compare_and_check_inactive(name, exec, scalar_out.dst, simd_out.dst,
-                                 "a" + std::to_string(arot) + ":c" + std::to_string(crot));
-      EXPECT_EQ(scalar_out.sdst, simd_out.sdst)
-          << name << " a" << arot << ":c" << crot << ": SIMD SDST diverged from scalar body";
+      check_inactive(name, exec, result.dst,
+                     "a" + std::to_string(arot) + ":c" + std::to_string(crot));
     }
   }
 }
@@ -383,55 +347,47 @@ TEST(Vop3Shift64SimdCorrectness, SignedMadCarryIsBit64OfTheWidenedResult) {
       Case{-1, 1, 1, 0, 0},
       Case{-1, 1, 0, UINT64_MAX, 1},
   };
-  ForceScalarGuard guard;
   for (auto arch : {rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna4}) {
-    for (bool force_scalar : {false, true}) {
-      if (arch == rocjitsu::IsaFamily::Rdna4 && !force_scalar) {
-        continue; // The CO executor has no SIMD fast path.
-      }
-      SCOPED_TRACE(testing::Message() << "arch=" << arch << " scalar=" << force_scalar);
-      util::set_force_scalar_for_testing(force_scalar);
-      Fixture fx(arch);
-      ASSERT_NE(fx.wf, nullptr);
-      const uint32_t vb = fx.wf->vgpr_alloc().base;
-      const uint32_t sb = fx.wf->sgpr_alloc().base;
-      const auto words = encode_mad64(arch, true, sb);
-      std::unique_ptr<Instruction> inst(decode_valid(*fx.decoder, words.data()));
-      ASSERT_NE(inst, nullptr);
-      for (uint32_t lane = 0; lane < cases.size(); ++lane) {
-        fx.cu->write_vgpr(vb, lane, cases[lane].src0);
-        fx.cu->write_vgpr(vb + 2, lane, cases[lane].src1);
-        fx.write64(vb + 4, lane, cases[lane].src2);
-      }
-      for (uint32_t lane = 0; lane < fx.wf->wf_size(); ++lane) {
-        fx.write64(vb + kDstVgpr, lane, dst_sentinel(lane));
-      }
-      fx.wf->set_exec((1ULL << cases.size()) - 1);
-      fx.write_sgpr64(sb, SDST_SENTINEL);
-      ASSERT_TRUE(fx.cu->execute_instruction(inst.get(), *fx.wf).succeeded());
-      const uint64_t mask = fx.wf->wf_size() == 32 ? fx.cu->read_sgpr(sb) : fx.read_sgpr64(sb);
-      EXPECT_EQ(mask >> cases.size(), 0u);
-      if (fx.wf->wf_size() == 32) {
-        EXPECT_EQ(fx.cu->read_sgpr(sb + 1), SDST_SENTINEL >> 32);
-      }
-      for (uint32_t lane = cases.size(); lane < fx.wf->wf_size(); ++lane) {
-        EXPECT_EQ(fx.read64(vb + kDstVgpr, lane), dst_sentinel(lane));
-      }
-      for (uint32_t lane = 0; lane < cases.size(); ++lane) {
-        SCOPED_TRACE(testing::Message() << "lane=" << lane << " scalar=" << force_scalar);
-        EXPECT_EQ(fx.read64(vb + kDstVgpr, lane), cases[lane].expected);
-        EXPECT_EQ((mask >> lane) & 1, cases[lane].expected_carry);
-        const auto fallback = expected_mad_i64_i32<util::detail::fallback_int128_t>(
-            cases[lane].src0, cases[lane].src1, cases[lane].src2);
-        EXPECT_EQ(fallback.value, cases[lane].expected);
-        EXPECT_EQ(fallback.carry, cases[lane].expected_carry);
-      }
+    SCOPED_TRACE(testing::Message() << "arch=" << arch);
+    Fixture fx(arch);
+    ASSERT_NE(fx.wf, nullptr);
+    const uint32_t vb = fx.wf->vgpr_alloc().base;
+    const uint32_t sb = fx.wf->sgpr_alloc().base;
+    const auto words = encode_mad64(arch, true, sb);
+    std::unique_ptr<Instruction> inst(decode_valid(*fx.decoder, words.data()));
+    ASSERT_NE(inst, nullptr);
+    for (uint32_t lane = 0; lane < cases.size(); ++lane) {
+      fx.cu->write_vgpr(vb, lane, cases[lane].src0);
+      fx.cu->write_vgpr(vb + 2, lane, cases[lane].src1);
+      fx.write64(vb + 4, lane, cases[lane].src2);
+    }
+    for (uint32_t lane = 0; lane < fx.wf->wf_size(); ++lane) {
+      fx.write64(vb + kDstVgpr, lane, dst_sentinel(lane));
+    }
+    fx.wf->set_exec((1ULL << cases.size()) - 1);
+    fx.write_sgpr64(sb, SDST_SENTINEL);
+    ASSERT_TRUE(fx.cu->execute_instruction(inst.get(), *fx.wf).succeeded());
+    const uint64_t mask = fx.wf->wf_size() == 32 ? fx.cu->read_sgpr(sb) : fx.read_sgpr64(sb);
+    EXPECT_EQ(mask >> cases.size(), 0u);
+    if (fx.wf->wf_size() == 32) {
+      EXPECT_EQ(fx.cu->read_sgpr(sb + 1), SDST_SENTINEL >> 32);
+    }
+    for (uint32_t lane = cases.size(); lane < fx.wf->wf_size(); ++lane) {
+      EXPECT_EQ(fx.read64(vb + kDstVgpr, lane), dst_sentinel(lane));
+    }
+    for (uint32_t lane = 0; lane < cases.size(); ++lane) {
+      SCOPED_TRACE(testing::Message() << "lane=" << lane);
+      EXPECT_EQ(fx.read64(vb + kDstVgpr, lane), cases[lane].expected);
+      EXPECT_EQ((mask >> lane) & 1, cases[lane].expected_carry);
+      const auto fallback = expected_mad_i64_i32<util::detail::fallback_int128_t>(
+          cases[lane].src0, cases[lane].src1, cases[lane].src2);
+      EXPECT_EQ(fallback.value, cases[lane].expected);
+      EXPECT_EQ(fallback.carry, cases[lane].expected_carry);
     }
   }
 }
 
 TEST(Vop3Shift64SimdCorrectness, MadWide64ClampSaturatesAndPreservesCarry) {
-  ForceScalarGuard gate_guard;
   struct ClampCase {
     bool is_signed;
     uint32_t src0;
@@ -450,42 +406,34 @@ TEST(Vop3Shift64SimdCorrectness, MadWide64ClampSaturatesAndPreservesCarry) {
   };
   for (const ClampCase &test : kCases) {
     for (auto arch : {rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna4}) {
-      for (bool force_scalar : {false, true}) {
-        if (arch == rocjitsu::IsaFamily::Rdna4 && !force_scalar) {
-          continue; // The CO executor has no SIMD fast path.
-        }
-        SCOPED_TRACE(testing::Message() << "arch=" << arch << " scalar=" << force_scalar);
-        util::set_force_scalar_for_testing(force_scalar);
-        Fixture fx(arch);
-        ASSERT_NE(fx.cu, nullptr);
-        ASSERT_NE(fx.wf, nullptr);
-        const uint32_t sb = fx.wf->sgpr_alloc().base;
-        ASSERT_EQ(sb % 2u, 0u);
-        const auto words = encode_mad64(arch, test.is_signed, sb, 1);
-        std::unique_ptr<Instruction> inst(decode_valid(*fx.decoder, words.data()));
-        ASSERT_NE(inst, nullptr);
-        const uint32_t vb = fx.wf->vgpr_alloc().base;
-        fx.cu->write_vgpr(vb, 0, test.src0);
-        fx.cu->write_vgpr(vb + 2, 0, test.src1);
-        fx.write64(vb + 4, 0, test.src2);
-        for (uint32_t lane = 0; lane < fx.wf->wf_size(); ++lane) {
-          fx.write64(vb + kDstVgpr, lane, dst_sentinel(lane));
-        }
-        fx.write_sgpr64(sb, SDST_SENTINEL);
-        fx.wf->set_exec(1u);
-        EXPECT_TRUE(fx.cu->execute_instruction(inst.get(), *fx.wf).succeeded());
-        EXPECT_EQ(fx.read64(vb + kDstVgpr, 0), test.expected)
-            << "signed " << test.is_signed << " scalar " << force_scalar;
-        const uint64_t mask = fx.wf->wf_size() == 32 ? fx.cu->read_sgpr(sb) : fx.read_sgpr64(sb);
-        for (uint32_t lane = 1; lane < fx.wf->wf_size(); ++lane) {
-          EXPECT_EQ(fx.read64(vb + kDstVgpr, lane), dst_sentinel(lane));
-        }
-        if (fx.wf->wf_size() == 32) {
-          EXPECT_EQ(fx.cu->read_sgpr(sb + 1), SDST_SENTINEL >> 32);
-        }
-        EXPECT_EQ(mask, test.expected_carry)
-            << "signed " << test.is_signed << " scalar " << force_scalar;
+      SCOPED_TRACE(testing::Message() << "arch=" << arch);
+      Fixture fx(arch);
+      ASSERT_NE(fx.cu, nullptr);
+      ASSERT_NE(fx.wf, nullptr);
+      const uint32_t sb = fx.wf->sgpr_alloc().base;
+      ASSERT_EQ(sb % 2u, 0u);
+      const auto words = encode_mad64(arch, test.is_signed, sb, 1);
+      std::unique_ptr<Instruction> inst(decode_valid(*fx.decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      const uint32_t vb = fx.wf->vgpr_alloc().base;
+      fx.cu->write_vgpr(vb, 0, test.src0);
+      fx.cu->write_vgpr(vb + 2, 0, test.src1);
+      fx.write64(vb + 4, 0, test.src2);
+      for (uint32_t lane = 0; lane < fx.wf->wf_size(); ++lane) {
+        fx.write64(vb + kDstVgpr, lane, dst_sentinel(lane));
       }
+      fx.write_sgpr64(sb, SDST_SENTINEL);
+      fx.wf->set_exec(1u);
+      EXPECT_TRUE(fx.cu->execute_instruction(inst.get(), *fx.wf).succeeded());
+      EXPECT_EQ(fx.read64(vb + kDstVgpr, 0), test.expected) << "signed " << test.is_signed;
+      const uint64_t mask = fx.wf->wf_size() == 32 ? fx.cu->read_sgpr(sb) : fx.read_sgpr64(sb);
+      for (uint32_t lane = 1; lane < fx.wf->wf_size(); ++lane) {
+        EXPECT_EQ(fx.read64(vb + kDstVgpr, lane), dst_sentinel(lane));
+      }
+      if (fx.wf->wf_size() == 32) {
+        EXPECT_EQ(fx.cu->read_sgpr(sb + 1), SDST_SENTINEL >> 32);
+      }
+      EXPECT_EQ(mask, test.expected_carry) << "signed " << test.is_signed;
     }
   }
 }
@@ -506,5 +454,4 @@ TEST(Vop3Shift64SimdCorrectness, RevShiftsPartialExec) {
 TEST(Vop3Shift64SimdCorrectness, LshlAddFullExec) { check_lshl_add(~0ULL); }
 
 TEST(Vop3Shift64SimdCorrectness, LshlAddPartialExec) { check_lshl_add(0xA5A5'F0F0'1234'8001ULL); }
-
 } // namespace

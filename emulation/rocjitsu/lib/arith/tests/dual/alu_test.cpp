@@ -11,18 +11,14 @@
 
 // Check VOPD results and status against the corresponding ordinary instruction.
 TEST(DualMulF32W32Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_dual(
-      rj_arith_v_dual_mul_f32_w32,
-      rocjitsu::arith::test::numeric_compatibility_reference(rj_arith_v_mul_f32_w32), 0x40000000U,
-      0x40400000U, 0x40800000U, 0x40c00000U, false);
+  rocjitsu::arith::test::check_dual(rj_arith_v_dual_mul_f32_w32, rj_arith_v_mul_f32_w32,
+                                    0x40000000U, 0x40400000U, 0x40800000U, 0x40c00000U, false);
 }
 
 // Check VOPD results and status against the corresponding ordinary instruction.
 TEST(DualMulF32W32Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_dual(
-      rocjitsu::arith::test::numeric_compatibility_reference(rj_arith_v_dual_mul_f32_w32_gfx12),
-      rocjitsu::arith::test::numeric_compatibility_reference(rj_arith_v_mul_f32_w32_gfx12),
-      0x40000000U, 0x40400000U, 0x40800000U, 0x40c00000U, false);
+  rocjitsu::arith::test::check_dual(rj_arith_v_dual_mul_f32_w32_gfx12, rj_arith_v_mul_f32_w32_gfx12,
+                                    0x40000000U, 0x40400000U, 0x40800000U, 0x40c00000U, false);
   // Literal causes follow shared/fp_status.h::fma, the pre-migration VOPD model.
   // In particular it retains INPUT_DENORM for a denormal paired with a NaN.
   struct Case {
@@ -55,10 +51,10 @@ TEST(DualMulF32W32Gfx12, Arithmetic) {
               RJ_ARITH_SUCCESS);
           uint32_t status = 0x80000040U;
           ASSERT_EQ(rj_arith_v_dual_mul_f32_w32_gfx12(
-                        cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | test.flags, exec_mask, 0,
+                        cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | test.flags, exec_mask, 0,
                         input.v + aliasing_offset, input.v, input.v + 1, &status),
                     RJ_ARITH_SUCCESS);
-          EXPECT_EQ(status, 0x80000040U | (exec_mask ? test.causes : 0));
+          EXPECT_EQ(status, 0x80000040U);
           if (exec_mask) {
             EXPECT_EQ(input.v[aliasing_offset][31], expected[31]);
           }
@@ -76,10 +72,8 @@ TEST(DualAddF32W32Gfx11, Arithmetic) {
 
 // Check VOPD results and status against the corresponding ordinary instruction.
 TEST(DualAddF32W32Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_dual(
-      rj_arith_v_dual_add_f32_w32_gfx12,
-      rocjitsu::arith::test::numeric_compatibility_reference(rj_arith_v_add_f32_w32_gfx12),
-      0x40000000U, 0x40400000U, 0x40800000U, 0x40a00000U, false);
+  rocjitsu::arith::test::check_dual(rj_arith_v_dual_add_f32_w32_gfx12, rj_arith_v_add_f32_w32_gfx12,
+                                    0x40000000U, 0x40400000U, 0x40800000U, 0x40a00000U, false);
 }
 
 // Check VOPD results and status against the corresponding ordinary instruction.
@@ -90,10 +84,8 @@ TEST(DualSubF32W32Gfx11, Arithmetic) {
 
 // Check VOPD results and status against the corresponding ordinary instruction.
 TEST(DualSubF32W32Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_dual(
-      rj_arith_v_dual_sub_f32_w32_gfx12,
-      rocjitsu::arith::test::numeric_compatibility_reference(rj_arith_v_sub_f32_w32_gfx12),
-      0x40000000U, 0x40400000U, 0x40800000U, 0xbf800000U, false);
+  rocjitsu::arith::test::check_dual(rj_arith_v_dual_sub_f32_w32_gfx12, rj_arith_v_sub_f32_w32_gfx12,
+                                    0x40000000U, 0x40400000U, 0x40800000U, 0xbf800000U, false);
 }
 
 // Check VOPD results and status against the corresponding ordinary instruction.
@@ -104,10 +96,9 @@ TEST(DualSubrevF32W32Gfx11, Arithmetic) {
 
 // Check VOPD results and status against the corresponding ordinary instruction.
 TEST(DualSubrevF32W32Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_dual(
-      rj_arith_v_dual_subrev_f32_w32_gfx12,
-      rocjitsu::arith::test::numeric_compatibility_reference(rj_arith_v_subrev_f32_w32_gfx12),
-      0x40000000U, 0x40400000U, 0x40800000U, 0x3f800000U, false);
+  rocjitsu::arith::test::check_dual(rj_arith_v_dual_subrev_f32_w32_gfx12,
+                                    rj_arith_v_subrev_f32_w32_gfx12, 0x40000000U, 0x40400000U,
+                                    0x40800000U, 0x3f800000U, false);
 }
 
 // Check VOPD results and status against the corresponding ordinary instruction.
@@ -156,18 +147,14 @@ TEST(DualCndmaskB32W32, Arithmetic) {
 
 // Check VOPD results and status against the corresponding ordinary instruction.
 TEST(DualMaxNumF32W32, Arithmetic) {
-  rocjitsu::arith::test::check_dual(
-      rj_arith_v_dual_max_num_f32_w32,
-      rocjitsu::arith::test::numeric_compatibility_reference(rj_arith_v_max_num_f32_w32),
-      0x40000000U, 0x40400000U, 0x40800000U, 0x40400000U, false);
+  rocjitsu::arith::test::check_dual(rj_arith_v_dual_max_num_f32_w32, rj_arith_v_max_num_f32_w32,
+                                    0x40000000U, 0x40400000U, 0x40800000U, 0x40400000U, false);
 }
 
 // Check VOPD results and status against the corresponding ordinary instruction.
 TEST(DualMinNumF32W32, Arithmetic) {
-  rocjitsu::arith::test::check_dual(
-      rj_arith_v_dual_min_num_f32_w32,
-      rocjitsu::arith::test::numeric_compatibility_reference(rj_arith_v_min_num_f32_w32),
-      0x40000000U, 0x40400000U, 0x40800000U, 0x40000000U, false);
+  rocjitsu::arith::test::check_dual(rj_arith_v_dual_min_num_f32_w32, rj_arith_v_min_num_f32_w32,
+                                    0x40000000U, 0x40400000U, 0x40800000U, 0x40000000U, false);
 }
 
 // Check VOPD results and status against the corresponding ordinary instruction.

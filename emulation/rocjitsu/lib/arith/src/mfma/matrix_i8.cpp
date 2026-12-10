@@ -17,7 +17,7 @@ template <int M, int K, int Batch, bool Wmma, int ABlockLanes = 0, bool AllowSat
 int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
              const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
+
   constexpr uint64_t allowed =
       Wmma ? RJ_ARITH_WMMA_SIGNED_A | RJ_ARITH_WMMA_SIGNED_B | RJ_ARITH_WMMA_CLAMP : 0x3ffULL;
   if (int error = validate(flags, controls & ~allowed,

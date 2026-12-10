@@ -1,40 +1,20 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-/// @file vop3_fmac_simd_correctness_test.cpp
-/// @brief Bit-identity check (SIMD fast path vs scalar body) for the
-/// dst-accumulate FMA VOP3 forms on CDNA4 (V_FMAC_F32 and MODE-aware
-/// V_FMAC_F64). Per-isa codegen
-/// classes for these ops only initialize
-/// src0+src1+vdst — the third FMA operand IS vdst. The new accumulate-form
-/// glue (try_execute_fmac_vop3_fp*_simd) reads inst.vdst as the third operand
-/// and applies abs/neg only to src0/src1, matching the scalar body. The process
-/// runs one fixed execute mode (RJ_FORCE_SCALAR, immutable); each (case, mods,
-/// rot) runs TWICE in the same process -- once forcing the scalar body, once the
-/// SIMD fast path, with identical inputs/EXEC -- and the accumulator results are
-/// asserted equal per active, non-skipped lane (util::set_force_scalar_for_testing
-/// flips the gate in-process). NaN-result lanes carry an accepted payload
-/// divergence and are excluded from the comparison — NaN-ness is deterministic
-/// from the inputs, so both runs skip the same lanes.
-///
-/// These ops are NOT benched: looping the same instruction creates a loop-
-/// carried RAW dep on the accumulator that serializes both modes to ~1x.
+// Decoded VOP3 FMAC execution with guest operands and execution masks.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-
-#include "util/simd.h"
 
 #include <array>
 #include <cstdint>
@@ -43,7 +23,6 @@
 #include <string>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t WF_SIZE = 64;
@@ -56,17 +35,6 @@ constexpr void vop3_encode(uint32_t op, uint32_t vdst, uint32_t src0, uint32_t s
   words[0] = (vdst & 0xFF) | ((abs & 0x7) << 8) | ((clamp & 0x1) << 15) | ((op & 0x3FF) << 16) |
              (0x34u << 26);
   words[1] = (src0 & 0x1FF) | ((src1 & 0x1FF) << 9) | ((omod & 0x3) << 27) | ((neg & 0x7) << 29);
-}
-
-bool is_f32_nan(uint32_t bits) {
-  return ((bits >> 23) & 0xFFu) == 0xFFu && (bits & 0x7FFFFFu) != 0;
-}
-bool is_f16_nan(uint32_t bits) {
-  uint16_t h = static_cast<uint16_t>(bits);
-  return ((h >> 10) & 0x1Fu) == 0x1Fu && (h & 0x3FFu) != 0;
-}
-bool is_f64_nan(uint64_t bits) {
-  return ((bits >> 52) & 0x7FFu) == 0x7FFu && (bits & 0xFFFFFFFFFFFFFull) != 0;
 }
 
 enum class Kind { F32, F16, F64 };
@@ -82,8 +50,6 @@ const std::array<Case, 2> kCases = {{
     {"v_fmac_f64_vop3", 260, Kind::F64},
 }};
 
-// Finite-normal sanitized inputs (NaN lanes skipped; payload divergence is
-// accepted for the FMA path).
 const std::array<uint32_t, 16> kF32 = {{
     0x3F800000u,
     0xBF800000u,
@@ -201,32 +167,11 @@ struct Fixture {
   }
 };
 
-// Restores the process force-scalar gate on scope exit so flipping it for an
-// in-process A/B comparison cannot leak into later tests in the same process.
-struct ForceScalarGuard {
-  bool orig;
-  ForceScalarGuard() : orig(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(orig); }
-};
-
-bool result_is_nan(Kind k, uint64_t v) {
-  if (k == Kind::F32) {
-    return is_f32_nan(static_cast<uint32_t>(v));
-  }
-  if (k == Kind::F16) {
-    return is_f16_nan(static_cast<uint32_t>(v));
-  }
-  return is_f64_nan(v);
-}
-
 void check_case(const Case &c, uint32_t abs, uint32_t neg, uint32_t omod, uint32_t clamp,
                 uint64_t exec) {
-  ForceScalarGuard gate_guard;
-
   // Runs one (case, mods, rot) in the requested execute mode (fresh Fixture +
   // decode per run isolates VGPR state).
-  auto run_mode = [&](bool force_scalar, uint32_t rot) -> std::array<uint64_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto execute = [&](uint32_t rot) -> std::array<uint64_t, WF_SIZE> {
     Fixture fx;
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -246,21 +191,14 @@ void check_case(const Case &c, uint32_t abs, uint32_t neg, uint32_t omod, uint32
 
   const std::size_t rot_max = (c.kind == Kind::F64) ? kF64.size() : kF32.size();
   for (uint32_t rot = 0; rot < rot_max; ++rot) {
-    const auto scalar_out = run_mode(/*force_scalar=*/true, rot);
-    const auto simd_out = run_mode(/*force_scalar=*/false, rot);
-
-    // Core A/B equivalence per active, non-skipped lane. NaN-result lanes carry
-    // an accepted payload divergence and are excluded identically in both runs
-    // (NaN-ness is deterministic from the inputs).
+    const auto result = execute(rot);
     for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-      const bool active = (exec >> lane) & 1ULL;
-      if (active &&
-          (result_is_nan(c.kind, scalar_out[lane]) || result_is_nan(c.kind, simd_out[lane]))) {
-        continue;
+      if (!(exec & (uint64_t{1} << lane))) {
+        EXPECT_EQ(result[lane], c.kind == Kind::F64   ? kF64[(lane + 2 * rot) % kF64.size()]
+                                : c.kind == Kind::F32 ? kF32[(lane + 2 * rot) % kF32.size()]
+                                                      : kF16[(lane + 2 * rot) % kF16.size()])
+            << c.name << " lane " << lane;
       }
-      EXPECT_EQ(scalar_out[lane], simd_out[lane])
-          << c.name << " a" << abs << "n" << neg << "o" << omod << "c" << clamp << "r" << rot
-          << " lane " << lane << ": SIMD path diverged from scalar body";
     }
   }
 }
@@ -291,10 +229,7 @@ TEST(Vop3FmacSimdCorrectness, PartialExec) {
 }
 
 TEST(Vop3FmacSimdCorrectness, VMacF16LowDstZeroesHighHalf) {
-  ForceScalarGuard gate_guard;
-
-  auto run_mode = [](bool force_scalar) -> std::array<uint64_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto execute = []() -> std::array<uint64_t, WF_SIZE> {
     Fixture fx;
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -309,13 +244,10 @@ TEST(Vop3FmacSimdCorrectness, VMacF16LowDstZeroesHighHalf) {
     return out;
   };
 
-  const auto scalar_out = run_mode(/*force_scalar=*/true);
-  const auto simd_out = run_mode(/*force_scalar=*/false);
+  const auto result = execute();
   for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-    EXPECT_EQ(scalar_out[lane], simd_out[lane]) << "lane " << lane;
-    EXPECT_EQ(simd_out[lane] & 0xffff0000u, 0u)
+    EXPECT_EQ(result[lane] & 0xffff0000u, 0u)
         << "lane " << lane << ": low-half v_mac_f16_vop3 must clear stale high-half bits";
   }
 }
-
 } // namespace

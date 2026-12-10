@@ -57,6 +57,11 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 - `rocsys` now requires a `--` separator between it's options and the application, even
   when no profiling options are provided. For example, `rocsys profile ./app`is now
   `rocsys profile -- ./app`.
+- `rocprof-sys-instrument` no longer instruments sanitizer runtimes (ASan, TSan, UBSan
+  and LSan from compiler-rt) or the OpenMP and Fortran runtimes (`libomp`, `libgomp`,
+  `libiomp5`, `libomptarget`, `flang-rt`, `libFortranRuntime`). These libraries are not
+  application code, instrumenting them is very slow, and OpenMP and Fortran runtime
+  activity is already traced through OMPT. The exclusions are reported at verbosity 3.
 
 ### Removed
 
@@ -105,6 +110,23 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   could lower the state (for example from `Finalized` back to `Active`). The transition is
   now an atomic compare-and-swap. `push()` also no longer changes the state when recording
   the previous state in the history throws (for example `std::bad_alloc`).
+- Fixed `rocprof-sys-instrument` ending the tracing session before the application ran when
+  `main` ends with a tail call (a `jmp` to another function instead of a `ret`), which
+  optimized builds such as `llama-bench` produce. The finalize snippet is no longer
+  inserted at `main` exit points that are tail calls; every other exit point keeps it. Later
+  GPU buffer callbacks no longer throw `Trying to use buffered storage while it is not running`
+  and abort the process. In runtime instrumentation, the finalizer that pops the `main` region
+  no longer touches the destroyed thread-local region cache when it runs at process exit, which
+  could crash with a segmentation fault after the tracing session was finalized. A thread
+  that exits with regions still open now hands them to the region registry, so the finalization
+  flush still writes them. Before, the `main` region was missing from runtime-instrumented traces
+  of a `main` that ends with a tail call.
+- Fixed `rocprof-sys-run` and `rocprof-sys-sample` silently replacing options given together
+  with `--preset` (for example `-C/--cpu-events`, `--cpu`, `-E`, `--flat-profile`, and
+  `--output-format`) with the preset's values. Options now override the preset wherever
+  `--preset` appears on the command line.
+- Fixed `--export-config` omitting settings whose value matches a `ROCPROFSYS_*` variable
+  already set in the calling environment.
 
 ## ROCm Systems Profiler 1.10.0 for ROCm 10.2
 

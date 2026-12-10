@@ -35,7 +35,7 @@ public:
     return status;
   }
 
-  QueuePrepareCloseStatus prepare_preempt_close() noexcept override {
+  QueuePrepareCloseStatus prepare_preempt_close(QueuePreemptionState &) noexcept override {
     if (registration_id_ == 0) {
       return QueuePrepareCloseStatus::Ready;
     }

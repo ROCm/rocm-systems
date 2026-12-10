@@ -7,7 +7,7 @@
 
 #pragma once
 
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "simdojo/sim/component.h"
 #include "simdojo/sim/exec_mode.h"
 #include "util/diagnostic.h"
