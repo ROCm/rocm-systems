@@ -561,12 +561,19 @@ namespace RcclUnitTesting
   // and reports whether each direction logged `protocol` at nChannels=1.
   //
   // The scene fixes every input the extension reads, so one env change at a time isolates one
-  // condition. NCCL_MAX_P2P_NCHANNELS=4 pins the pool and RCCL_SATURATE_P2P_NCHANNELS=0 keeps
-  // p2pnChannelsPerPeer from being recomputed from it -- saturation defaults on for gfx1250
-  // (paths.cc), where two ranks would otherwise reduce the bound to 2 and leave the cap exactly
-  // equal to the payload. Together they make the channel bound 4 on every arch, so the 8 KiB
-  // payload sits strictly inside the cap (4 * 4 KiB) while still failing the per-channel cutoff:
-  // the SIMPLE step is >= 128 KiB, so minPartSize >= 16 KiB and the SIMPLE plan is one channel.
+  // condition. Three knobs are needed because each covers a different way the channel bound
+  // escapes, and paths.cc applies them in that order:
+  //   NCCL_MAX_P2P_NCHANNELS=4      pins the pool.
+  //   NCCL_MAX_CTAS=4               bounds pairChannelsMax, which is min(p2pnChannelsPerPeer,
+  //                                 the round's maxCTAs). Intel hosts without all-XGMI take an
+  //                                 earlier branch that forces both P2P counts to 8 and never
+  //                                 consults NCCL_MAX_P2P_NCHANNELS; maxCTAs is applied after it.
+  //   RCCL_SATURATE_P2P_NCHANNELS=0 stops p2pnChannelsPerPeer being recomputed from the pool.
+  //                                 Saturation defaults on for gfx1250, where two ranks would
+  //                                 reduce the bound to 2 and leave the cap equal to the payload.
+  // Together they make the channel bound 4 on every host, so the 8 KiB payload sits strictly
+  // inside the cap (4 * 4 KiB) while still failing the per-channel cutoff: the SIMPLE step is
+  // >= 128 KiB, so minPartSize >= 16 KiB and the SIMPLE plan is one channel.
   //
   // nChannels=1 is part of the needle on purpose: it is the proof that the per-channel cutoff
   // (bytes <= nChannels * threshold) did not fire, so a reported LL can only have come from the
@@ -582,6 +589,13 @@ namespace RcclUnitTesting
     setenv("NCCL_MAX_P2P_NCHANNELS", "4", 1);        // pin the channel pool the bound comes from
     setenv("RCCL_SATURATE_P2P_NCHANNELS", "0", 1);   // keep gfx1250 from recomputing the per-peer bound
     if (llBuffSize) setenv("NCCL_LL_BUFFSIZE", llBuffSize, 1);
+    // Saved and restored, not unset like the knobs above: NCCL_MAX_CTAS bounds the grid of every
+    // kernel, so a value the surrounding run set has to survive this test. getenv's result is
+    // copied first because setenv may invalidate it.
+    char const* const maxCtasOnEntry = getenv("NCCL_MAX_CTAS");
+    bool const hadMaxCtas = maxCtasOnEntry != nullptr;
+    std::string const savedMaxCtas = hadMaxCtas ? maxCtasOnEntry : "";
+    setenv("NCCL_MAX_CTAS", "4", 1);                 // bounds the bound on hosts that ignore the pool cap
     std::string const debugGlob = "/tmp/rccl_ll_extend_" + std::to_string(getpid()) + ".*";
     RemoveGlobbedFiles(debugGlob);
     setenv("NCCL_DEBUG", "INFO", 1);
@@ -628,6 +642,8 @@ namespace RcclUnitTesting
     unsetenv("NCCL_DEBUG_SUBSYS");
     unsetenv("NCCL_DEBUG");
     if (llBuffSize) unsetenv("NCCL_LL_BUFFSIZE");
+    if (hadMaxCtas) setenv("NCCL_MAX_CTAS", savedMaxCtas.c_str(), 1);
+    else unsetenv("NCCL_MAX_CTAS");
     unsetenv("RCCL_SATURATE_P2P_NCHANNELS");
     unsetenv("NCCL_MAX_P2P_NCHANNELS");
     unsetenv("NCCL_P2P_LL_THRESHOLD");
