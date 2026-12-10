@@ -10,7 +10,11 @@ add_library(
 target_sources(
     rocprofiler-systems-threads-service
     PRIVATE ${CMAKE_CURRENT_LIST_DIR}/internal_thread_list.cpp
-    PUBLIC ${CMAKE_CURRENT_LIST_DIR}/internal_thread_list.hpp
+    PUBLIC
+        ${CMAKE_CURRENT_LIST_DIR}/internal_thread_list.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/thread_monitor.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/thread_observer_interface.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/thread_watcher.hpp
 )
 
 target_include_directories(

@@ -1,0 +1,118 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include "logger/debug.hpp"
+#include "services/threads/internal_thread_list.hpp"
+#include "services/threads/thread_observer_interface.hpp"
+#include "services/threads/thread_watcher.hpp"
+
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace rocprofsys::services::threads
+{
+/// Who created a thread.
+enum class thread_origin
+{
+    internal,
+    application,
+};
+
+/// One reported change of a thread. `name` is empty for exited threads.
+struct thread_event
+{
+    pid_type      tid;
+    thread_origin origin;
+    bool          started;
+    std::string   name;
+};
+
+/**
+ * @brief Observer that classifies thread changes against the internal thread list,
+ *        logs them and prunes the list of exited threads.
+ *
+ * @tparam TaskBackend Provides static `list_tids()`, `read_start_ticks(pid)` and
+ *         `read_comm(pid)`.
+ */
+template <typename TaskBackend>
+class thread_monitor final : public thread_observer_interface
+{
+public:
+    explicit thread_monitor(internal_thread_list& list)
+    : m_list{ &list }
+    {}
+
+    /**
+     * @brief Run one scan while holding the rescan gate for the whole pass.
+     * @return The started and exited threads of this pass; empty when the listing
+     *         failed (logged as a warning once until a listing succeeds again).
+     */
+    [[nodiscard("the events are the result of the pass")]] std::vector<thread_event>
+    run_once()
+    {
+        const auto gate = m_list->begin_rescan();
+        m_events.clear();
+
+        if(!m_watcher.scan(*this))
+        {
+            if(!m_listing_failed)
+            {
+                LOG_WARNING("Listing the threads of this process failed");
+            }
+            m_listing_failed = true;
+            return {};
+        }
+        m_listing_failed = false;
+        return std::move(m_events);
+    }
+
+    void on_thread_started(const thread_entry& entry) override
+    {
+        record(entry.tid, true, TaskBackend::read_comm(entry.tid));
+    }
+
+    void on_thread_exited(const thread_entry& entry) override
+    {
+        record(entry.tid, false, {});
+    }
+
+    void on_scan_complete(std::span<const pid_type> live_tids) override
+    {
+        m_list->prune_exited(live_tids);
+    }
+
+private:
+    static std::string_view to_string(thread_origin origin)
+    {
+        switch(origin)
+        {
+            case thread_origin::internal: return "internal";
+            case thread_origin::application: return "application";
+            default: throw std::logic_error("thread_origin not handled");
+        }
+    }
+
+    void record(pid_type tid, bool started, std::string name)
+    {
+        const auto origin =
+            m_list->contains(tid) ? thread_origin::internal : thread_origin::application;
+        LOG_DEBUG("Thread {} '{}' {} {}", tid, name, to_string(origin),
+                  started ? "started" : "exited");
+        m_events.push_back({ .tid     = tid,
+                             .origin  = origin,
+                             .started = started,
+                             .name    = std::move(name) });
+    }
+
+    internal_thread_list*       m_list;
+    thread_watcher<TaskBackend> m_watcher;
+    std::vector<thread_event>   m_events;
+    bool                        m_listing_failed = false;
+};
+}  // namespace rocprofsys::services::threads
