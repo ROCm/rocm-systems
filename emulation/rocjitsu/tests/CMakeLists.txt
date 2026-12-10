@@ -4098,10 +4098,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             RJ_VM_API_KEEPER_INSTALL_PATH
             "${_rj_embed_keeper_install_path}"
         )
+        rj_add_test_path(
+            vm_embedding_api_test
+            RJ_VM_API_PLUGIN_LIBRARY
+            "$<TARGET_FILE:rocjitsu_plugin_instruction-mix_so>"
+        )
         add_dependencies(
             vm_embedding_api_test
             ${_embedding_library}
             rocjitsu_memory
+            rocjitsu_plugin_instruction-mix_so
         )
         gtest_discover_tests(
             vm_embedding_api_test

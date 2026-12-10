@@ -639,6 +639,110 @@ TEST(VmEmbeddingApi, ResolvesMemoryHelperFromLoadTimeOrigin) {
                       .expected_memory_keeper = memory_helper_path()});
 }
 
+TEST(VmEmbeddingApi, ConcurrentPluginLoadsReleaseWithEmbeddingLibrary) {
+  rocjitsu::test::ScopedTempDirectory load_directory;
+  rocjitsu::test::ScopedTempDirectory changed_directory;
+  ASSERT_TRUE(load_directory.initialize("rj-plugin-load-origin-"));
+  ASSERT_TRUE(changed_directory.initialize("rj-plugin-changed-origin-"));
+
+  const std::filesystem::path relative_library = "module/librocjitsu_embed.so";
+  const std::filesystem::path load_library =
+      std::filesystem::path(load_directory.path()) / relative_library;
+  const std::filesystem::path changed_library =
+      std::filesystem::path(changed_directory.path()) / relative_library;
+  std::error_code error;
+  std::filesystem::create_directories(load_library.parent_path(), error);
+  ASSERT_FALSE(error) << error.message();
+  std::filesystem::create_symlink(std::filesystem::canonical(vm_api_library_path()), load_library,
+                                  error);
+  ASSERT_FALSE(error) << error.message();
+  std::filesystem::create_directories(changed_library.parent_path(), error);
+  ASSERT_FALSE(error) << error.message();
+  std::ofstream(changed_library).put('\0');
+  ASSERT_TRUE(std::filesystem::is_regular_file(changed_library));
+  const std::filesystem::path decoy_plugin =
+      changed_library.parent_path() / std::filesystem::path(RJ_VM_API_PLUGIN_LIBRARY).filename();
+  std::ofstream(decoy_plugin).put('\0');
+  ASSERT_TRUE(std::filesystem::is_regular_file(decoy_plugin));
+
+  ScopedWorkingDirectory working_directory;
+  ASSERT_TRUE(working_directory.initialize());
+  const size_t initial_leases = keeper_lease_count();
+  constexpr size_t kVmCount = 16;
+  constexpr const char *kPluginConfig =
+      R"({"require_all_plugins":true,"plugins":{"instruction-mix":{}}})";
+  for (unsigned cycle = 0; cycle < 2; ++cycle) {
+    SCOPED_TRACE(cycle);
+    ASSERT_TRUE(working_directory.change(load_directory.path()));
+    std::unique_ptr<void, int (*)(void *)> library(
+        dlopen(relative_library.c_str(), RTLD_NOW | RTLD_LOCAL), dlclose);
+    ASSERT_NE(library, nullptr) << dlerror();
+    ASSERT_TRUE(working_directory.change(changed_directory.path()));
+    const auto create = load_function<decltype(&rj_vm_create_from_string)>(
+        library.get(), "rj_vm_create_from_string");
+    const auto load_plugins =
+        load_function<decltype(&rj_vm_load_plugins)>(library.get(), "rj_vm_load_plugins");
+    const auto destroy =
+        load_function<decltype(&rj_vm_destroy_checked)>(library.get(), "rj_vm_destroy_checked");
+    ASSERT_FALSE(::testing::Test::HasFailure());
+
+    using Vm = std::unique_ptr<rj_vm_t, decltype(destroy)>;
+    std::vector<Vm> vms;
+    vms.reserve(kVmCount);
+    for (size_t index = 0; index < kVmCount; ++index) {
+      rj_vm_t *raw = nullptr;
+      ASSERT_EQ(create(kConfig, RJ_VM_MODE_LOCAL, &raw), ROCJITSU_STATUS_SUCCESS);
+      vms.emplace_back(raw, destroy);
+    }
+    std::array<rj_status_t, kVmCount> statuses{};
+    statuses.fill(ROCJITSU_STATUS_ERROR);
+    std::array<std::jthread, kVmCount> loaders;
+    std::barrier start(static_cast<std::ptrdiff_t>(kVmCount + 1));
+    for (size_t index = 0; index < kVmCount; ++index) {
+      loaders[index] = std::jthread([&, index] {
+        start.arrive_and_wait();
+        statuses[index] = load_plugins(vms[index].get(), kPluginConfig, nullptr);
+      });
+    }
+    start.arrive_and_wait();
+    for (auto &loader : loaders) {
+      loader.join();
+    }
+    for (const rj_status_t status : statuses) {
+      EXPECT_EQ(status, ROCJITSU_STATUS_SUCCESS);
+    }
+
+    testing::internal::CaptureStderr();
+    bool destroyed = true;
+    for (auto &vm : vms) {
+      const rj_status_t status = destroy(vm.get());
+      EXPECT_EQ(status, ROCJITSU_STATUS_SUCCESS);
+      if (status == ROCJITSU_STATUS_SUCCESS) {
+        (void)vm.release();
+      } else {
+        destroyed = false;
+      }
+    }
+    const std::string plugin_output = testing::internal::GetCapturedStderr();
+    constexpr std::string_view kSummary = R"("schema":"rocjitsu.instruction_mix.v1")";
+    size_t summaries = 0;
+    for (size_t offset = 0; (offset = plugin_output.find(kSummary, offset)) != std::string::npos;
+         offset += kSummary.size()) {
+      ++summaries;
+    }
+    EXPECT_EQ(summaries, kVmCount) << plugin_output;
+    if (!destroyed) {
+      (void)library.release();
+      return;
+    }
+    EXPECT_EQ(dlclose(library.release()), 0);
+    EXPECT_EQ(keeper_lease_count(), initial_leases);
+    std::unique_ptr<void, int (*)(void *)> retained_plugin(
+        dlopen(RJ_VM_API_PLUGIN_LIBRARY, RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD), dlclose);
+    ASSERT_EQ(retained_plugin, nullptr) << "plugin retained after embedding library unload";
+  }
+}
+
 TEST(VmEmbeddingApi, UnloadsAfterCommandTranslationsOnALiveHostThread) {
   exercise_lifecycle(Lifecycle::CreateQueue);
 }
