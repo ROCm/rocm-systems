@@ -72,8 +72,8 @@ bool IsTargetSizeSupported(int16_t left, int16_t top, int16_t right, int16_t bot
     if (matches(target_width, disp_width) && matches(target_height, disp_height)) {
         return true;
     }
-    ErrorLog(g_rocdec_logger, "Scaling is not supported: target size " + ROCDEC_TOSTR(target_width) + "x" + ROCDEC_TOSTR(target_height) +
-             " differs from the display size " + ROCDEC_TOSTR(disp_width) + "x" + ROCDEC_TOSTR(disp_height) + ".");
+    CriticalLog(g_rocdec_logger, "Scaling is not supported: target size " + ROCDEC_TOSTR(target_width) + "x" + ROCDEC_TOSTR(target_height) +
+                " differs from the display size " + ROCDEC_TOSTR(disp_width) + "x" + ROCDEC_TOSTR(disp_height) + ".");
     return false;
 }
 
