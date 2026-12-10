@@ -15,7 +15,9 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <mutex>
 #include <sstream>
+#include <utility>
 
 #include "rocm_smi/rocm_smi.h"
 #include "rocm_smi/rocm_smi_device.h"
@@ -368,6 +370,58 @@ uint32_t amd::smi::evt::Event::getValue(rsmi_counter_value_t* val) {
   val->time_running = pvalue.run_time;
 
   return 0;
+}
+
+namespace {
+struct EventRegistry {
+  std::mutex mutex;
+  rsmi_event_handle_t next_handle = 1;
+  std::map<rsmi_event_handle_t, std::shared_ptr<Event>> events;
+};
+
+EventRegistry& Registry() {
+  // Never destroyed, so ClearEvents() still works when the final amdsmi_shut_down() runs from an
+  // atexit handler or a static destructor.
+  static EventRegistry& registry = *new EventRegistry();
+  return registry;
+}
+}  // namespace
+
+rsmi_event_handle_t AddEvent(std::shared_ptr<Event> event) {
+  EventRegistry& reg = Registry();
+  std::lock_guard<std::mutex> lock(reg.mutex);
+  rsmi_event_handle_t handle = reg.next_handle++;
+  reg.events.emplace(handle, std::move(event));
+  return handle;
+}
+
+std::shared_ptr<Event> FindEvent(rsmi_event_handle_t handle) {
+  EventRegistry& reg = Registry();
+  std::lock_guard<std::mutex> lock(reg.mutex);
+  auto it = reg.events.find(handle);
+  return it == reg.events.end() ? nullptr : it->second;
+}
+
+std::shared_ptr<Event> RemoveEvent(rsmi_event_handle_t handle) {
+  EventRegistry& reg = Registry();
+  std::lock_guard<std::mutex> lock(reg.mutex);
+  auto it = reg.events.find(handle);
+  if (it == reg.events.end()) {
+    return nullptr;
+  }
+  std::shared_ptr<Event> event = std::move(it->second);
+  reg.events.erase(it);
+  return event;
+}
+
+void ClearEvents() {
+  std::map<rsmi_event_handle_t, std::shared_ptr<Event>> events;
+  {
+    EventRegistry& reg = Registry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+    events.swap(reg.events);
+  }
+  // The Events close their files here, after the lock is released.
 }
 
 }  // namespace amd::smi::evt

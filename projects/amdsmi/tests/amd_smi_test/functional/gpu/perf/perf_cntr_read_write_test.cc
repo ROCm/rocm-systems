@@ -5,13 +5,17 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <string>
+#include <thread>  // NOLINT
 #include <vector>
 
 #include "amd_smi/amdsmi.h"
+#include "rocm_smi/rocm_smi_utils.h"
 #include "test_common.h"
 
 PerfCntrEvtGrp::PerfCntrEvtGrp(amdsmi_event_group_t grp, uint32_t first, uint32_t last,
@@ -288,6 +292,133 @@ void TestPerfCntrReadWrite::testEventsSimultaneously(amdsmi_processor_handle dv_
   }
 }
 
+// A destroyed handle must stay invalid after another counter is created, which
+// may reuse its memory, and must not reach that new counter.
+void TestPerfCntrReadWrite::testDestroyedHandle(amdsmi_processor_handle dv_ind) {
+  amdsmi_event_handle_t old_handle;
+  amdsmi_event_handle_t new_handle;
+  amdsmi_counter_value_t val;
+  amdsmi_status_t ret;
+
+  IF_VERB(STANDARD) {
+    std::cout << "****************************" << std::endl;
+    std::cout << "Test destroyed event handle (device " << dv_ind << ")" << std::endl;
+    std::cout << "****************************" << std::endl;
+  }
+
+  ret = amdsmi_gpu_create_counter(dv_ind, AMDSMI_EVNT_XGMI_0_NOP_TX, &old_handle);
+  ASSERT_EQ(ret, AMDSMI_STATUS_SUCCESS);
+  // Stopping a counter that never started fails, but the counter is freed anyway.
+  ASSERT_NE(amdsmi_gpu_destroy_counter(old_handle), AMDSMI_STATUS_INVAL);
+
+  ret = amdsmi_gpu_create_counter(dv_ind, AMDSMI_EVNT_XGMI_0_NOP_TX, &new_handle);
+  ASSERT_EQ(ret, AMDSMI_STATUS_SUCCESS);
+  EXPECT_NE(old_handle, new_handle);
+
+  EXPECT_EQ(amdsmi_gpu_read_counter(old_handle, &val), AMDSMI_STATUS_INVAL);
+  EXPECT_EQ(amdsmi_gpu_control_counter(old_handle, AMDSMI_CNTR_CMD_START, nullptr),
+            AMDSMI_STATUS_INVAL);
+  EXPECT_EQ(amdsmi_gpu_control_counter(old_handle, AMDSMI_CNTR_CMD_STOP, nullptr),
+            AMDSMI_STATUS_INVAL);
+  EXPECT_EQ(amdsmi_gpu_destroy_counter(old_handle), AMDSMI_STATUS_INVAL);
+
+  // The new counter must have survived the destroy of the old handle.
+  EXPECT_NE(amdsmi_gpu_destroy_counter(new_handle), AMDSMI_STATUS_INVAL);
+  EXPECT_EQ(amdsmi_gpu_read_counter(new_handle, &val), AMDSMI_STATUS_INVAL);
+}
+
+// Two concurrent destroys of one handle: exactly one frees the counter.
+void TestPerfCntrReadWrite::testConcurrentDestroy(amdsmi_processor_handle dv_ind) {
+  for (int i = 0; i < 200; ++i) {
+    amdsmi_event_handle_t handle;
+    ASSERT_EQ(amdsmi_gpu_create_counter(dv_ind, AMDSMI_EVNT_XGMI_0_NOP_TX, &handle),
+              AMDSMI_STATUS_SUCCESS);
+
+    std::atomic<bool> go{false};
+    amdsmi_status_t first;
+    amdsmi_status_t second;
+    std::thread t1([&] {
+      while (!go) {
+      }
+      first = amdsmi_gpu_destroy_counter(handle);
+    });
+    std::thread t2([&] {
+      while (!go) {
+      }
+      second = amdsmi_gpu_destroy_counter(handle);
+    });
+    go = true;
+    t1.join();
+    t2.join();
+    ASSERT_EQ((first == AMDSMI_STATUS_INVAL) + (second == AMDSMI_STATUS_INVAL), 1)
+        << "iteration " << i << ": destroy returned " << first << " and " << second;
+  }
+}
+
+// Reads and controls racing a destroy of the same handle must not crash, and the
+// handle must be dead afterwards.
+void TestPerfCntrReadWrite::testUseRacingDestroy(amdsmi_processor_handle dv_ind) {
+  for (int i = 0; i < 100; ++i) {
+    amdsmi_event_handle_t handle;
+    ASSERT_EQ(amdsmi_gpu_create_counter(dv_ind, AMDSMI_EVNT_XGMI_0_NOP_TX, &handle),
+              AMDSMI_STATUS_SUCCESS);
+
+    std::atomic<bool> go{false};
+    std::thread user([&] {
+      amdsmi_counter_value_t val;
+      while (!go) {
+      }
+      for (int j = 0; j < 8; ++j) {
+        amdsmi_gpu_read_counter(handle, &val);
+        amdsmi_gpu_control_counter(handle, AMDSMI_CNTR_CMD_START, nullptr);
+        amdsmi_gpu_control_counter(handle, AMDSMI_CNTR_CMD_STOP, nullptr);
+      }
+    });
+    std::thread destroyer([&] {
+      while (!go) {
+      }
+      amdsmi_gpu_destroy_counter(handle);
+    });
+    go = true;
+    user.join();
+    destroyer.join();
+
+    amdsmi_counter_value_t val;
+    EXPECT_EQ(amdsmi_gpu_read_counter(handle, &val), AMDSMI_STATUS_INVAL) << "iteration " << i;
+    EXPECT_EQ(amdsmi_gpu_control_counter(handle, AMDSMI_CNTR_CMD_START, nullptr),
+              AMDSMI_STATUS_INVAL)
+        << "iteration " << i;
+    EXPECT_EQ(amdsmi_gpu_destroy_counter(handle), AMDSMI_STATUS_INVAL) << "iteration " << i;
+  }
+}
+
+// INVAL, or NOT_INIT should the counter APIs ever check for initialization first.
+static bool IsInvalOrNotInit(amdsmi_status_t ret) {
+  return ret == AMDSMI_STATUS_INVAL || ret == AMDSMI_STATUS_NOT_INIT;
+}
+
+// The final shutdown frees every counter, so a handle must not outlive it.
+void TestPerfCntrReadWrite::testHandleAfterShutdown(amdsmi_processor_handle dv_ind) {
+  amdsmi_event_handle_t handle;
+  amdsmi_counter_value_t val;
+
+  ASSERT_EQ(amdsmi_gpu_create_counter(dv_ind, AMDSMI_EVNT_XGMI_0_NOP_TX, &handle),
+            AMDSMI_STATUS_SUCCESS);
+  ASSERT_EQ(amdsmi_shut_down(), AMDSMI_STATUS_SUCCESS);
+
+  EXPECT_PRED1(IsInvalOrNotInit, amdsmi_gpu_read_counter(handle, &val));
+  EXPECT_PRED1(IsInvalOrNotInit,
+               amdsmi_gpu_control_counter(handle, AMDSMI_CNTR_CMD_START, nullptr));
+  EXPECT_PRED1(IsInvalOrNotInit, amdsmi_gpu_destroy_counter(handle));
+
+  ASSERT_EQ(amdsmi_init(AMDSMI_INIT_AMD_GPUS), AMDSMI_STATUS_SUCCESS);
+
+  EXPECT_EQ(amdsmi_gpu_read_counter(handle, &val), AMDSMI_STATUS_INVAL);
+  EXPECT_EQ(amdsmi_gpu_control_counter(handle, AMDSMI_CNTR_CMD_START, nullptr),
+            AMDSMI_STATUS_INVAL);
+  EXPECT_EQ(amdsmi_gpu_destroy_counter(handle), AMDSMI_STATUS_INVAL);
+}
+
 void TestPerfCntrReadWrite::Run(void) {
   TestBase::Run();
   PRINT_VERBOSITY();
@@ -299,6 +430,9 @@ void TestPerfCntrReadWrite::Run(void) {
   for (uint32_t dv_ind = 0; dv_ind < num_monitor_devs(); ++dv_ind) {
     amdsmi_processor_handle dev_handle = processor_handles_[dv_ind];
     PrintDeviceHeader(dev_handle);
+    testDestroyedHandle(dev_handle);
+    testConcurrentDestroy(dev_handle);
+    testUseRacingDestroy(dev_handle);
     try {
       testEventsIndividually(dev_handle);
       testEventsSimultaneously(dev_handle);
@@ -319,4 +453,37 @@ void TestPerfCntrReadWrite::Run(void) {
       FAIL() << "Unexpected exception caught";
     }
   }
+  // Last: the re-init inside leaves processor_handles_ stale.
+  if (num_monitor_devs() > 0) {
+    testHandleAfterShutdown(processor_handles_[0]);
+  }
+}
+
+static void ShutDownAtExit() { amdsmi_shut_down(); }
+
+// amdsmi_shut_down() may run from an atexit handler registered before the first counter call,
+// so after the static objects created by that call are destroyed. A counter still open must not
+// crash it.
+TEST(GpuFunctionalReadWrite, PerfCntrShutDownAtExit) {
+  if (std::getenv("AMDSMI_NON_PRIVILEGED")) GTEST_SKIP() << "Skipped in non-privileged mode";
+  if (!amd::smi::is_sudo_user()) GTEST_SKIP() << "Invalid permission - Must run as super user";
+
+  ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
+  EXPECT_EXIT(
+      {
+        if (amdsmi_init(AMDSMI_INIT_AMD_GPUS) != AMDSMI_STATUS_SUCCESS) std::exit(2);
+        std::atexit(ShutDownAtExit);
+        uint32_t count = 1;
+        amdsmi_socket_handle socket;
+        amdsmi_processor_handle processor;
+        amdsmi_event_handle_t handle;
+        if (amdsmi_get_socket_handles(&count, &socket) != AMDSMI_STATUS_SUCCESS ||
+            amdsmi_get_processor_handles(socket, &count, &processor) != AMDSMI_STATUS_SUCCESS ||
+            amdsmi_gpu_create_counter(processor, AMDSMI_EVNT_XGMI_0_NOP_TX, &handle) !=
+                AMDSMI_STATUS_SUCCESS) {
+          std::exit(3);
+        }
+        std::exit(0);
+      },
+      ::testing::ExitedWithCode(0), "");
 }
