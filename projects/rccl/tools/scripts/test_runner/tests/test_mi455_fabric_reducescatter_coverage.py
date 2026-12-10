@@ -12,11 +12,13 @@ class FabricReduceScatterCoverageConfigTest(unittest.TestCase):
         cls.suites = cls.processor.parse_test_suites()
 
     def test_distinct_kernel_and_rank_lanes(self):
-        self.assertEqual(len(self.suites), 6)
+        self.assertEqual(len(self.suites), 7)
         layouts = set()
         for suite in self.suites:
             self.assertTrue(suite['suite_details']['enabled'])
             for test in suite['tests']:
+                if test['binary'] == 'rccl-UnitTestsFixtures':
+                    continue
                 environment = (self.processor.get_env_variables() | suite.get('env_variables', {})
                                | test.get('env_variables', {}))
                 self.assertEqual(test['num_nodes'], 1)
@@ -30,6 +32,20 @@ class FabricReduceScatterCoverageConfigTest(unittest.TestCase):
         self.assertEqual(len(layouts), 50)
         for lane, expected in [('0', 20), ('67108864', 20), ('simple', 10)]:
             self.assertEqual(sum(layout[2] == lane for layout in layouts), expected)
+
+    def test_device_fixtures_are_separate_from_mpi_layouts(self):
+        fixtures = [test for suite in self.suites for test in suite['tests']
+                    if test['binary'] == 'rccl-UnitTestsFixtures']
+        self.assertEqual({test['test_filter'] for test in fixtures}, {
+            'DdaReduceScatterFabricLL128PeerPar.*', 'DdaLL128PollWire.*',
+            'DdaLL128ArchGeometry.*', 'DdaLL128FabricHelpers.*',
+        })
+        self.assertEqual(len(fixtures), 4)
+        for test in fixtures:
+            self.assertEqual(test['num_ranks'], 1)
+            self.assertEqual(test['num_nodes'], 1)
+            self.assertEqual(test['num_gpus'], 2)
+            self.assertEqual(test['timeout'], 300)
 
     def test_strict_prerequisites_and_explicit_thresholds(self):
         for suite in self.suites:
@@ -46,6 +62,9 @@ class FabricReduceScatterCoverageConfigTest(unittest.TestCase):
                 if test['test_filter'].startswith(('DdaFabric', 'DdaFp8MPI_Vmm')):
                     self.assertEqual(environment['RCCL_DDA_LL128'], '0')
                     self.assertEqual(environment['RCCL_DDA_LL128_THRESHOLD'], '0')
+                else:
+                    self.assertEqual(environment['RCCL_DDA_LL128'], '1')
+                    self.assertEqual(environment['RCCL_DDA_LL128_THRESHOLD'], '16777216')
                 if test['test_filter'] == 'DdaFp8MPI_Vmm.ReduceScatter':
                     self.assertEqual(environment['RCCL_DDA_LL'], '0')
                     self.assertEqual(environment['RCCL_DDA_LL_THRESHOLD'], '-1')

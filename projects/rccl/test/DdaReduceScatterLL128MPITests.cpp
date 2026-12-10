@@ -200,10 +200,13 @@ protected:
         DDA_FABRIC_SKIP_OR_FAIL(mpiCoordinatedSkipReason(
             !DdaMPITestHelpers::isGfx1250Device(), "DDA fabric ReduceScatter LL128 requires gfx1250"));
 
-        const char* mnnvlSetting = std::getenv("NCCL_MNNVL_ENABLE");
-        const char* cumemSetting = std::getenv("NCCL_CUMEM_ENABLE");
-        const bool fabricDisabled = (mnnvlSetting != nullptr && std::string(mnnvlSetting) == "0")
-                                    || (cumemSetting != nullptr && std::string(cumemSetting) == "0");
+        bool fabricDisabled = false;
+        for(const char* name : {"NCCL_MNNVL_ENABLE", "NCCL_CUMEM_ENABLE", "RCCL_DDA_ENABLE",
+                                "RCCL_DDA_FABRIC_BUFFER_SIZE"})
+        {
+            const char* value = std::getenv(name);
+            fabricDisabled |= value != nullptr && std::string(value) == "0";
+        }
         DDA_FABRIC_SKIP_OR_FAIL(mpiCoordinatedSkipReason(
             fabricDisabled, "DDA fabric ReduceScatter LL128 is disabled by configuration"));
 
