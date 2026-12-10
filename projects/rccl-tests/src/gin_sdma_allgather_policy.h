@@ -177,12 +177,8 @@ static constexpr size_t kSplitMinBytesDefault = 4u << 20;
 static constexpr const char* kOneWaveEnv = "RCCL_TESTS_AG_SDMA_ONE_WAVE";
 static constexpr int kOneWaveAuto = -1;
 
-// SDMA-tier put layout: true issues every put from CTA 0's lanes, false spreads peers over the
-// CTAs. The backend orders the pieces of a put split over shared SDMA queues only across the
-// lanes of one wave, and splits only when remote peers share queues and the put is at least
-// splitMinBytes. Peers on one host never share queues, but rccl-tests cannot see whether remote
-// ones do, so any multi-host communicator counts. Every rank must get the same answer: the two
-// layouts signal on different indices.
+// SDMA-tier put layout: true issues every put from CTA 0's lanes, for puts the backend may split over
+// shared queues (multi-host, >= splitMinBytes); false spreads peers over the CTAs. Must agree on every rank.
 GIN_SDMA_AG_HD inline bool sdmaPutsFromOneWave(size_t chunkBytes_, bool commSpansHosts,
                                                size_t splitMinBytes, int forced = kOneWaveAuto) {
   if (forced == 0 || forced == 1) return forced == 1;
