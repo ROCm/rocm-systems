@@ -472,6 +472,7 @@ TEST_F(FaultOrdinaryCliSupport,
 TEST_F(FaultOrdinaryCliSupport, HelpAndCapabilitiesMatchEnabledOrdinaryProfiles) {
   ASSERT_EQ(run({"--help"}), 0) << stderr_;
   EXPECT_NE(stdout_.find("OrdinaryWrongAddress"), std::string::npos);
+  EXPECT_NE(stdout_.find("at least Agent scope"), std::string::npos);
   EXPECT_NE(stdout_.find("--address-delta"), std::string::npos);
   ASSERT_EQ(run({"--capabilities"}), 0) << stderr_;
   size_t lines = 0;
@@ -479,7 +480,7 @@ TEST_F(FaultOrdinaryCliSupport, HelpAndCapabilitiesMatchEnabledOrdinaryProfiles)
        (position = stdout_.find("kind=OrdinaryWrongAddress ", position)) != std::string::npos;
        ++position)
     ++lines;
-  EXPECT_EQ(lines, 6u);
+  EXPECT_EQ(lines, 8u);
   for (const test::OrdinaryTargetCase &fixture : test::kOrdinaryTargetCases) {
     const IsaTargetBinding *description = default_isa_target_registry().find_target(fixture.target);
     ASSERT_NE(description, nullptr);

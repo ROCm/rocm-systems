@@ -16,7 +16,8 @@
 
 namespace rocjitsu {
 
-enum class OrdinaryAcquireProfile { Cdna5GlobalB32, Rdna4GlobalB32 };
+/// @brief A family-specific acquire shape proving at least Agent scope.
+enum class OrdinaryAcquireProfile { Cdna5GlobalB32, Rdna4GlobalB32, Cdna34GlobalDword };
 enum class OrdinaryAcquirePath { SameBlock, ExactFallthroughJoin, ExactSelfLoopExit };
 
 /// @brief One exact pristine instruction used by a bounded acquire proof.
@@ -34,9 +35,9 @@ struct OrdinaryAcquireMember {
 /// ordered by source offset. CDNA5 includes the wait that completes the invalidate
 /// and allows SE-scope invalidation on gfx1250/gfx1251, which do not use MTYPE NC.
 /// On RDNA4 the invalidate must cover the load's scope. `raw_scope` describes the
-/// encoded load scope when present. Legacy profiles define an implicit Agent scope
-/// and leave this field absent. This query does not advertise any particular
-/// mutation or execution support.
+/// encoded GFX12 load scope when present. Legacy profiles prove at least Agent
+/// scope with native load controls and leave `raw_scope` absent. This query does
+/// not advertise any particular mutation or execution support.
 struct OrdinaryAcquireSite {
   uint64_t offset = 0;
   uint32_t instruction_size = 0;
@@ -95,7 +96,7 @@ struct OrdinaryAcquireSelector {
   size_t ordinal = 0;
 };
 
-/// @brief Discover bounded CDNA5/RDNA4 acquire-qualified global_load_b32 sites.
+/// @brief Discover supported family-specific acquire-qualified GLOBAL loads.
 /// @details Inventories contain qualified sites only, in pristine source order.
 /// Endpoint owners must be complete and equal; the kernel name only selects a
 /// real affected owner. Shared helper container identity is preserved separately.
