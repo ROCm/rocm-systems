@@ -1523,6 +1523,7 @@ TEST(ConfigLoaderTest, LoadCdna2Config) {
 enum class TwoCuLayout {
   ShaderEngines, ///< One XCD whose two shader engines each hold one CU.
   Wgp,           ///< One shader engine whose two CUs form a WGP.
+  Xcds,          ///< Two XCDs that each hold one CU, fed by a fan-out queue.
 };
 
 /// Register blocks of each CU, and the kernel to run, for run_two_spi_dispatch().
@@ -1538,6 +1539,7 @@ struct TwoSpiDispatch {
   bool wgp_mode = false;
   uint32_t num_workgroups = 2; ///< Single-wave workgroups to dispatch.
   uint32_t dispatch_threads = 1;
+  uint32_t owner_xcd = 0; ///< XCD whose command processor owns the queue.
   std::vector<uint32_t> code;
 };
 
@@ -1586,30 +1588,46 @@ util::Result build_two_cu_soc(const TwoSpiDispatch &params, TwoCuSoc &out,
                 {"key":"lds_size_kb","value":"64"}
               ]})";
   };
-  // Path of each CU below the SoC.
+  auto shader_engine = [](uint32_t se, const std::string &cus) {
+    return R"({"name":"se)" + std::to_string(se) + R"(","type":"shader_engine","children":[)" +
+           cus + "]}";
+  };
+  auto xcd = [](uint32_t index, const std::string &engines) {
+    return R"({"name":"xcd)" + std::to_string(index) + R"(","type":"xcd","children":[
+      {"name":"l2","type":"l2_cache"},{"name":"cp","type":"command_processor"},)" +
+           engines + "]}";
+  };
+  // XCD of each CU, and its path below the SoC.
+  std::array<uint32_t, 2> cu_xcds{0, 0};
   std::array<std::string, 2> paths;
-  std::string engines;
-  if (params.layout == TwoCuLayout::Wgp) {
+  std::string xcds;
+  switch (params.layout) {
+  case TwoCuLayout::Wgp:
     paths = {"xcd0.se0.cu0", "xcd0.se0.cu1"};
-    engines = R"({"name":"se0","type":"shader_engine","children":[)" + cu_config(0) + "," +
-              cu_config(1) + "]}";
-  } else {
+    xcds = xcd(0, shader_engine(0, cu_config(0) + "," + cu_config(1)));
+    break;
+  case TwoCuLayout::ShaderEngines:
     paths = {"xcd0.se0.cu0", "xcd0.se1.cu0"};
-    engines = R"({"name":"se0","type":"shader_engine","children":[)" + cu_config(0) +
-              R"(]},{"name":"se1","type":"shader_engine","children":[)" + cu_config(1) + "]}";
+    xcds = xcd(0, shader_engine(0, cu_config(0)) + "," + shader_engine(1, cu_config(1)));
+    break;
+  case TwoCuLayout::Xcds:
+    cu_xcds = {0, 1};
+    paths = {"xcd0.se0.cu0", "xcd1.se0.cu0"};
+    xcds = xcd(0, shader_engine(0, cu_config(0))) + "," + xcd(1, shader_engine(0, cu_config(1)));
+    break;
   }
   std::string links;
   for (size_t cu = 0; cu < paths.size(); ++cu) {
-    const std::string port = std::to_string(cu);
-    links += (cu ? "," : "") + std::string(R"({"src":"xcd0.cp.req_)") + port + R"(","dst":")" +
-             paths[cu] + R"(.cpl","latency":1,"weight":2},{"src":")" + paths[cu] +
-             R"(.req","dst":"xcd0.l2.cpl_)" + port + R"(","latency":1,"weight":10})";
+    const std::string xcd_path = "xcd" + std::to_string(cu_xcds[cu]);
+    const std::string port = std::to_string(params.layout == TwoCuLayout::Xcds ? 0 : cu);
+    links += (cu ? "," : "") + std::string(R"({"src":")") + xcd_path + ".cp.req_" + port +
+             R"(","dst":")" + paths[cu] + R"(.cpl","latency":1,"weight":2},{"src":")" + paths[cu] +
+             R"(.req","dst":")" + xcd_path + ".l2.cpl_" + port + R"(","latency":1,"weight":10})";
   }
   const std::string json = R"({"max_ticks":100000,"num_threads":1,"vm":{"arch":")" + params.arch +
                            R"("},"topology":{"root":{"name":"soc","type":"soc",
-    "children":[{"name":"vram","type":"gpu_memory"},{"name":"xcd0","type":"xcd","children":[
-      {"name":"l2","type":"l2_cache"},{"name":"cp","type":"command_processor"},)" +
-                           engines + R"(]}]},"links":[)" + links + "]}}";
+    "children":[{"name":"vram","type":"gpu_memory"},)" +
+                           xcds + R"(]},"links":[)" + links + "]}}";
 
   auto loaded_result = config::load_config_from_string(json, rocjitsu::kEmbeddedSchema, emit_error);
   if (loaded_result.failed()) {
@@ -1627,11 +1645,18 @@ util::Result build_two_cu_soc(const TwoSpiDispatch &params, TwoCuSoc &out,
   }
   out.soc->set_plugin_group(rocjitsu::test::make_halt_snapshot_group(&out.halts));
   out.soc->set_dispatch_threads(params.dispatch_threads);
-  auto *xcd = out.soc->xcd(0);
-  if (params.layout == TwoCuLayout::Wgp) {
-    out.cus = {xcd->shader_engine(0)->compute_unit(0), xcd->shader_engine(0)->compute_unit(1)};
-  } else {
-    out.cus = {xcd->shader_engine(0)->compute_unit(0), xcd->shader_engine(1)->compute_unit(0)};
+  auto *xcd0 = out.soc->xcd(0);
+  switch (params.layout) {
+  case TwoCuLayout::Wgp:
+    out.cus = {xcd0->shader_engine(0)->compute_unit(0), xcd0->shader_engine(0)->compute_unit(1)};
+    break;
+  case TwoCuLayout::ShaderEngines:
+    out.cus = {xcd0->shader_engine(0)->compute_unit(0), xcd0->shader_engine(1)->compute_unit(0)};
+    break;
+  case TwoCuLayout::Xcds:
+    out.cus = {xcd0->shader_engine(0)->compute_unit(0),
+               out.soc->xcd(1)->shader_engine(0)->compute_unit(0)};
+    break;
   }
   return util::Result::success();
 }
@@ -1653,7 +1678,8 @@ void write_two_cu_kernel(const TwoSpiDispatch &params, const std::vector<uint32_
 }
 
 /// Run @p params.num_workgroups single-wave workgroups to completion on the
-/// topology build_two_cu_soc() loads.
+/// topology build_two_cu_soc() loads. The queue fans out when the CUs are on
+/// different XCDs.
 TwoSpiDispatchResult run_two_spi_dispatch(const TwoSpiDispatch &params,
                                           util::DiagnosticEmitter emit_error) {
   TwoCuSoc two;
@@ -1663,7 +1689,12 @@ TwoSpiDispatchResult run_two_spi_dispatch(const TwoSpiDispatch &params,
   constexpr uint64_t KD_ADDR = 0x1000;
   write_two_cu_kernel(params, params.code, two.soc->memory(), KD_ADDR);
 
-  test::AqlQueue queue(two.soc->memory(), two.soc->xcd(0)->command_processor());
+  test::AqlQueue queue(two.soc->memory(), two.soc->xcd(params.owner_xcd)->command_processor(),
+                       test::AqlQueue::DEFAULT_RING_ADDR, test::AqlQueue::DEFAULT_RING_SIZE,
+                       test::AqlQueue::DEFAULT_READ_PTR_ADDR,
+                       test::AqlQueue::DEFAULT_WRITE_PTR_ADDR,
+                       test::AqlQueue::DEFAULT_DOORBELL_ADDR,
+                       /*xcd_fanout=*/params.layout == TwoCuLayout::Xcds);
   queue.dispatch(KD_ADDR, params.num_workgroups * params.wavefront_size, params.wavefront_size);
 
   two.engine->run();
@@ -4781,6 +4812,45 @@ TEST(ConfigLoaderTest, DispatchSkipsShaderEnginesWithNarrowSgprBlocks) {
     ASSERT_TRUE(result.succeeded()) << diagnostic.message();
     const uint32_t wide = sgprs[0] == 104 ? 0 : 1;
     EXPECT_EQ(result.value(), (std::vector<TwoSpiWorkgroup>{{wide, 1}, {wide, 1}}));
+  }
+}
+
+TEST(ConfigLoaderTest, FanoutDispatchSkipsXcdsWithNarrowRegisterBlocks) {
+  // A fanned-out dispatch keeps the registers its descriptor requests on every
+  // XCD, whichever XCD owns the queue, so it runs only on the XCD wide enough.
+  for (const uint32_t owner : {0u, 1u}) {
+    SCOPED_TRACE(testing::Message() << "owner XCD " << owner);
+    {
+      TwoSpiDispatch params;
+      params.layout = TwoCuLayout::Xcds;
+      params.owner_xcd = owner;
+      params.sgprs_per_wf = {96, 104};
+      params.code = cdna3_copy_s96_kernel();
+
+      util::StringDiagnostic diagnostic;
+      TwoSpiDispatchResult result = run_two_spi_dispatch(params, diagnostic.emitter());
+      ASSERT_TRUE(result.succeeded()) << diagnostic.message();
+      EXPECT_EQ(result.value(), (std::vector<TwoSpiWorkgroup>{{1, 1}, {1, 1}}));
+    }
+    {
+      TwoSpiDispatch params;
+      params.arch = "cdna5";
+      params.layout = TwoCuLayout::Xcds;
+      params.owner_xcd = owner;
+      params.sgprs_per_wf = {128, 128};
+      params.vgprs_per_wf = {256, 512};
+      params.kernel_vgprs = 512;
+      params.vgpr_granule = 16;
+      params.wavefront_size = 32;
+      params.code = {0xBFB00000}; // s_endpgm
+
+      util::StringDiagnostic diagnostic;
+      TwoSpiDispatchResult result = run_two_spi_dispatch(params, diagnostic.emitter());
+      ASSERT_TRUE(result.succeeded()) << diagnostic.message();
+      ASSERT_EQ(result.value().size(), 2u);
+      EXPECT_EQ(result.value()[0].cu, 1u);
+      EXPECT_EQ(result.value()[1].cu, 1u);
+    }
   }
 }
 

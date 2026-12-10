@@ -4973,9 +4973,16 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   // Blocks may differ between CUs. A request is capped at the widest block, and
   // placement skips CUs whose blocks are narrower than the capped request. A
   // kernel whose descriptor carries no SGPR count gets the narrowest block, which
-  // every CU can provide.
+  // every CU can provide. A fanned-out dispatch may run on any XCD, so its cap is
+  // the widest block on any of them.
   uint32_t sgpr_limit = widest_sgpr_block(cus_, 112);
   uint32_t vgpr_limit = widest_vgpr_block(cus_, 256);
+  if (queue.xcd_fanout) {
+    for (const CommandProcessor *peer : xcd_peers_) {
+      sgpr_limit = std::max(sgpr_limit, widest_sgpr_block(peer->cus_, 0));
+      vgpr_limit = std::max(vgpr_limit, widest_vgpr_block(peer->cus_, 0));
+    }
+  }
   uint32_t required_sgprs = sgprs > 0 ? sgprs : narrowest_sgpr_block(cus_, 112);
   // gfx942 places VCC and FLAT_SCRATCH relative to the descriptor allocation.
   // A kernel using the stack ABI must itself request s32 and s33.
