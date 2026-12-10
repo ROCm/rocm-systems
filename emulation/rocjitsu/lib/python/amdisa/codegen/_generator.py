@@ -20749,9 +20749,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
                     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, vgpr_msb_role());
                     const auto &cu = raw_compute_unit(wf.cu());
-                    return {reinterpret_cast<const uint32_t *>(
-                                cu.raw_vgpr_data(wf.vgpr_alloc().base + voff)),
-                            cu.vgpr_storage_lane_count()};
+                    return cu.readable_vgpr_storage(wf.vgpr_alloc().base + voff);
                   }
                   return {};
                 }
@@ -20776,10 +20774,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, vgpr_msb_role());
                     uint32_t reg = wf.vgpr_alloc().base + voff;
                     const auto &cu = raw_compute_unit(wf.cu());
-                    return {{reinterpret_cast<const uint32_t *>(cu.raw_vgpr_data(reg)),
-                             cu.vgpr_storage_lane_count()},
-                            {reinterpret_cast<const uint32_t *>(cu.raw_vgpr_data(reg + 1)),
-                             cu.vgpr_storage_lane_count()}};
+                    return {cu.readable_vgpr_storage(reg), cu.readable_vgpr_storage(reg + 1)};
                   }
                   return {};
                 }

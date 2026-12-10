@@ -1,9 +1,14 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Detect once at module initialization; arithmetic retains its constructor-safe cache.
 #include "rocjitsu/base/host_cpu.h"
 
 namespace rocjitsu {
-const uint64_t host_cpu_capabilities = rj_cpu_init_flags();
+uint64_t resolve_host_cpu_flags(const char *level) {
+  if (level) {
+    return rj_cpu_init_flags(level);
+  }
+  static const uint64_t native = rj_cpu_init_flags(nullptr);
+  return native;
+}
 } // namespace rocjitsu

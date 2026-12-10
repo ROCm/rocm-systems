@@ -8,7 +8,6 @@
 #define ROCJITSU_ISA_OPERAND_H_
 
 #include "rj_array/rj_array.h"
-#include "rocjitsu/base/host_cpu.h"
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
 #include "rocjitsu/isa/register_set.h"
@@ -44,8 +43,9 @@ class Wavefront;
 class VgprStorage {
 public:
   VgprStorage() = default;
-  VgprStorage(uint32_t *data, uint32_t lane_count, bool shared = false)
-      : data_(data), lane_count_(lane_count), shared_(shared) {}
+  VgprStorage(uint32_t *data, uint32_t lane_count, bool shared, uint64_t cpu_flags)
+      : data_(data), lane_count_(lane_count), cpu_flags_(static_cast<uint16_t>(cpu_flags)),
+        shared_(shared) {}
 
   explicit operator bool() const { return data_ != nullptr; }
   uint32_t lane_count() const { return lane_count_; }
@@ -70,8 +70,7 @@ public:
     if (count == 0) {
       return;
     }
-    rj_array_copy_u32(host_cpu_flags(), values, data_ + lane_base, static_cast<int>(count),
-                      bit_mask);
+    rj_array_copy_u32(cpu_flags_, values, data_ + lane_base, static_cast<int>(count), bit_mask);
   }
 
   // Publish a complete window, retaining shared-register mirroring in this owner.
@@ -92,8 +91,8 @@ public:
         }
         return;
       }
-      rj_array_copy_masked_u32(host_cpu_flags(), data_ + lane_base, values, static_cast<int>(count),
-                               mask, bit_mask);
+      rj_array_copy_masked_u32(cpu_flags_, data_ + lane_base, values, static_cast<int>(count), mask,
+                               bit_mask);
       return;
     }
     assert(lane_count_ == 64);
@@ -118,7 +117,7 @@ public:
     if (count == 64 && bit_mask == UINT32_MAX) {
       mask &= ~(mask >> 32);
     }
-    const auto cpu = host_cpu_flags();
+    const auto cpu = cpu_flags_;
     for (uint32_t offset = 0; offset < count;) {
       const uint32_t lane = lane_base + offset;
       const uint32_t chunk = std::min(count - offset, 32U - lane % 32);
@@ -137,6 +136,7 @@ public:
 private:
   uint32_t *data_ = nullptr;
   uint32_t lane_count_ = 0;
+  uint16_t cpu_flags_ = 0;
   bool shared_ = false;
 };
 
@@ -144,8 +144,8 @@ private:
 class ConstVgprStorage {
 public:
   ConstVgprStorage() = default;
-  ConstVgprStorage(const uint32_t *data, uint32_t lane_count)
-      : data_(data), lane_count_(lane_count) {}
+  ConstVgprStorage(const uint32_t *data, uint32_t lane_count, uint64_t cpu_flags)
+      : data_(data), lane_count_(lane_count), cpu_flags_(static_cast<uint16_t>(cpu_flags)) {}
 
   explicit operator bool() const { return data_ != nullptr; }
   uint32_t lane_count() const { return lane_count_; }
@@ -160,13 +160,13 @@ public:
     if (count == 0) {
       return;
     }
-    rj_array_copy_u32(host_cpu_flags(), values, data_ + lane_base, static_cast<int>(count),
-                      bit_mask);
+    rj_array_copy_u32(cpu_flags_, values, data_ + lane_base, static_cast<int>(count), bit_mask);
   }
 
 private:
   const uint32_t *data_ = nullptr;
   uint32_t lane_count_ = 0;
+  uint16_t cpu_flags_ = 0;
 };
 
 /// @brief A `{lo, hi}` pair of typed per-register VGPR storage views for a
