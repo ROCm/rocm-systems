@@ -7189,6 +7189,48 @@ TEST(MemoryWaitFootprintTest, DppUsesPhysicalSourceLanesAndMaskedDestinations) {
   }
 }
 
+TEST_F(MemoryWaitScoreboardTest, Gfx10DppSqrtDropsSuppressedDestinationHazard) {
+  for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2}) {
+    SCOPED_TRACE(int(arch));
+    GpuMemory memory("sqrt_dpp_memory");
+    L2Cache l2("sqrt_dpp_l2");
+    ComputeUnitCore::Config config{};
+    config.arch = arch;
+    config.num_wf_slots = 1;
+    config.sgprs_per_wf = 128;
+    config.vgprs_per_wf = 16;
+    config.lds_size_kb = 64;
+    std::unique_ptr<ComputeUnitCore> cu;
+    ASSERT_NO_FATAL_FAILURE(
+        rocjitsu::test::initialize_compute_unit(cu, "sqrt_dpp_cu", config, &memory, &l2));
+    auto *wf = cu->dispatch_wf(0, 0x100, 104, 16, 32);
+    ASSERT_NE(wf, nullptr);
+    constexpr uint64_t lane4 = 1ULL << 4;
+    wf->set_exec(lane4); // ROW_SHR1 selects inactive but in-range source lane 3.
+    auto decoder = Decoder::create(arch);
+    for (bool sqrt : {false, true}) {
+      const auto first = arch == IsaFamily::Rdna1
+                             ? rdna1::build_vop1(sqrt ? rdna1::kVSqrtF32Vop1 : rdna1::kVRcpF32Vop1,
+                                                 {.src0 = amdgpu::SRC_DPP, .vdst = 1})
+                             : rdna2::build_vop1(sqrt ? rdna2::kVSqrtF32Vop1 : rdna2::kVRcpF32Vop1,
+                                                 {.src0 = amdgpu::SRC_DPP, .vdst = 1});
+      for (bool bound : {false, true}) {
+        const uint32_t ext =
+            2u | (amdgpu::dpp::ROW_SHR1 << 8) | (uint32_t(bound) << 19) | (0xffu << 24);
+        const std::array words{first[0], ext};
+        auto decoded = decoder->decode_window(words);
+        ASSERT_TRUE(decoded.succeeded());
+        state.clear();
+        hazards.clear();
+        load(1, WaitCounterKind::Load, lane4);
+        state.check_instruction(*decoded.value(), *wf);
+        EXPECT_EQ(!hazards.empty(), !sqrt || bound)
+            << decoded.value()->mnemonic() << " BC=" << bound;
+      }
+    }
+  }
+}
+
 // Keep DOT4 source observations and memory-wait preflight consistent under DPP masks.
 TEST(MemoryWaitFootprintTest, Dot4DppFiltersSourceHazards) {
   rdna4::Vop3pVopDpp16MachineInst raw{};

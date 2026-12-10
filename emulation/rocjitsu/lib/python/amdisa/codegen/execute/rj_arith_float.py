@@ -531,6 +531,8 @@ FLOAT_NAMES = (
 class RjArithBody(str):
     """An emitted body whose arithmetic belongs to rj-arith."""
 
+    native_dpp: str = ''
+
 
 def gen_pseudo_scalar(ctx: ExecuteContext) -> str | None:
     arch = ctx.arch_name
@@ -604,6 +606,8 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
             else '_gfx942' if cdna else '_gfx12' if arch == 'rdna4' else ''
         )
     )
+    if mnemonic == 'V_SQRT_F32' and arch in ('rdna1', 'rdna2'):
+        suffix = '_gfx10'
     if mnemonic == 'V_FREXP_EXP_I32_F32':
         suffix = '_gfx12' if arch in ('rdna4', 'cdna5') else ''
     api = 'rj_arith_' + mnemonic.lower() + suffix
@@ -648,6 +652,7 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         'RNDNE',
         'FRACT',
     }
+    rdna_sqrt = mnemonic == 'V_SQRT_F32' and arch.startswith('rdna')
     helper = 'execute_float_unary32'
     receiver = 'wf'
     if arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2', 'cdna3', 'cdna4') and not is_vop3:
@@ -662,7 +667,13 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         f'      wf.cu().arithmetic_flags(), {modifiers},',
         f'      {dst[0]}, {src[0]}, {str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()}, /*guest_rounding=*/{str(guest_rounding).lower()});',
     ]
-    return '\n'.join(lines)
+    body = RjArithBody('\n'.join(lines))
+    if rdna_sqrt:
+        body.native_dpp = (
+            f'  amdgpu::arith::execute_dpp_sqrt_f32(*this, wf, {wave_api(api, 32)}, {wave64},\n'
+            f'      {dst[0]}, {src[0]}, {str(arch != "rdna4").lower()});\n'
+        )
+    return body
 
 
 def gen_float_unary32_rounding(ctx: ExecuteContext) -> str | None:
@@ -1565,7 +1576,7 @@ def gen_conversion32(ctx: ExecuteContext) -> str | None:
         return None
     to_float = mnemonic in ('V_CVT_F32_I32', 'V_CVT_F32_U32')
     fixed_round = mnemonic in ('V_CVT_NEAREST_I32_F32', 'V_CVT_FLOOR_I32_F32')
-    reports = not to_float and not fixed_round
+    reports = (arch == 'rdna4' and to_float) or (not to_float and not fixed_round)
     # Fixed-rounding forms share one RDNA entry.
     api = 'rj_arith_' + mnemonic.lower()
     if not (fixed_round and arch == 'rdna4'):
@@ -2034,6 +2045,12 @@ def gen_fp8_narrow(ctx: ExecuteContext) -> str | None:
     lines = [
         '  uint64_t flags = wf.cu().arithmetic_flags();',
         '  if (wf.fp16_ovfl()) flags |= RJ_ARITH_FP16_OVFL;',
+    ]
+    if arch == 'rdna4':
+        lines += [
+            '  if (!(wf.fp_denorm_mode_f32() & 1)) flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;'
+        ]
+    lines += [
         '  uint64_t modifiers = ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |',
         '      ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u);',
     ]
@@ -2063,13 +2080,20 @@ def gen_fp8_narrow(ctx: ExecuteContext) -> str | None:
             f'      (({selector} & 8) ? RJ_ARITH_ALU_HIGH_D : 0u);',
             f'  const uint8_t destination_bytes = ({selector} & 8) ? 0xC : 0x3;',
         ]
-    adapter = 'execute_unary32' if half and not stochastic else 'execute_binary32'
-    operands = ', '.join(dst + src)
-    source_bytes = ', 0xF' if half and not stochastic else ''
-    lines += [
-        f'  amdgpu::arith::{adapter}(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
-        f'      {operands}{source_bytes}, destination_bytes);',
-    ]
+    if arch == 'rdna4':
+        operands = ', '.join(dst + src)
+        lines += [
+            f'  amdgpu::arith::execute_float_pack(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
+            f'      {operands}, /*half_sources=*/false, destination_bytes);',
+        ]
+    else:
+        adapter = 'execute_unary32' if half and not stochastic else 'execute_binary32'
+        operands = ', '.join(dst + src)
+        source_bytes = ', 0xF' if half and not stochastic else ''
+        lines += [
+            f'  amdgpu::arith::{adapter}(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
+            f'      {operands}{source_bytes}, destination_bytes);',
+        ]
     return '\n'.join(lines)
 
 

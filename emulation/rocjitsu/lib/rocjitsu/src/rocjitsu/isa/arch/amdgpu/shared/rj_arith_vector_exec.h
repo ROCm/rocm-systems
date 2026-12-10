@@ -1041,6 +1041,34 @@ inline void execute_unary32(Wavefront &wave, Unary32Function wave32, Unary64Func
       /*allow_direct=*/destination_bytes == 0xF, destination_bytes);
 }
 
+// Keep the original EXEC for FI and acquire physical source lanes before the
+// destination can alias them. The arithmetic ABI performs the permutation.
+struct NativeDpp {
+  uint64_t descriptor;
+  uint64_t source_mask;
+  uint64_t write_mask;
+};
+
+template <typename Inst> inline NativeDpp decode_native_dpp(const Inst &inst, Wavefront &wave) {
+  const auto exec = wave.exec();
+  const auto size = wave.wf_size();
+  uint64_t descriptor = inst.dpp_fi_ ? RJ_ARITH_DPP_FI : 0;
+  dpp::DppPlan plan;
+  if (inst.inst_.src0 == SRC_DPP) {
+    descriptor |= RJ_ARITH_DPP16 | (uint64_t{inst.dpp_ctrl_} << RJ_ARITH_DPP_CTRL_SHIFT) |
+                  (uint64_t{inst.dpp_row_mask_} << RJ_ARITH_DPP_ROW_SHIFT) |
+                  (uint64_t{inst.dpp_bank_mask_} << RJ_ARITH_DPP_BANK_SHIFT) |
+                  (inst.dpp_bound_ctrl_ ? RJ_ARITH_DPP_BOUND_CTRL : 0);
+    plan = dpp::make_dpp_plan(size, inst.dpp_ctrl_, inst.dpp_row_mask_, inst.dpp_bank_mask_,
+                              inst.dpp_bound_ctrl_, inst.dpp_fi_, exec, true);
+  } else {
+    descriptor |= RJ_ARITH_DPP8 | (uint64_t{inst.dpp8_lane_sel_} << RJ_ARITH_DPP8_SELECT_SHIFT);
+    plan = dpp::make_dpp8_plan(size, inst.dpp8_lane_sel_, inst.dpp_fi_, exec);
+  }
+  return {descriptor, dpp::dpp_physical_source_mask(plan, exec, size),
+          exec & plan.row_bank_mask & plan.source_write_mask};
+}
+
 // Pack a staged SDWA source before applying integer destination placement.
 // All source lanes are captured before any potentially aliased destination
 // write.

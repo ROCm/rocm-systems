@@ -92,12 +92,16 @@ def test_generated_float_methods_use_policy_and_no_legacy_fast_path(arch):
                 depth += (source[end] == '{') - (source[end] == '}')
                 end += 1
             body = source[match.end() : end - 1]
-            if 'arith::execute_float_unary32' not in body:
+            native_sqrt = 'arith::execute_dpp_sqrt_f32(' in body
+            if 'arith::execute_float_unary32' not in body and not native_sqrt:
                 continue
 
             assert 'try_execute_' not in body, match[1]
             assert 'amdgpu::execute_v_' not in body, match[1]
-            assert 'arithmetic_flags()' in body, match[1]
+            if native_sqrt:
+                assert match[1] in ('VSqrtF32Vop1', 'VSqrtF32Vop3')
+            else:
+                assert 'arithmetic_flags()' in body, match[1]
             checked += 1
     assert checked == 60
 
@@ -907,7 +911,8 @@ def test_fp8_narrow_modes_and_partial_destination(stochastic):
         name = 'V_CVT_' + ('SR_' if stochastic else 'PK_') + kind + '_F32'
         body = gen_fp8_narrow(context('rdna4', name, ['dst'], ['a', 'b'], is_vop3=True))
         assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64')
-        assert 'execute_binary32' in body
+        assert 'execute_float_pack' in body
+        assert 'RJ_ARITH_FP_FLUSH_INPUT_DENORMALS' in body
         assert 'arithmetic_flags()' in body
         assert 'RJ_ARITH_FP16_OVFL' in body
         assert 'RJ_ARITH_ALU_ABS_A' in body and 'RJ_ARITH_ALU_NEG_A' in body
@@ -1165,7 +1170,7 @@ def test_generated_float_pack_methods_have_no_legacy_bypass(arch):
             assert 'try_execute_' not in body, match[1]
             assert 'amdgpu::execute_v_' not in body, match[1]
             checked += 1
-    assert checked == 14
+    assert checked == (22 if arch == 'rdna4' else 14)
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4', 'cdna3', 'cdna4', 'cdna5'])
@@ -1471,6 +1476,25 @@ def test_unary_status_scope_dispatch(arch, name):
         inst, derive_semantics(name, 'ENC_VOP1'), 'ENC_VOP1'
     )
     assert 'arith::execute_float_unary32' in body
+
+
+@pytest.mark.parametrize('arch', ['rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4'])
+def test_generated_sqrt_f32_dpp_passes_encoded_route_to_arithmetic(arch):
+    generated = (
+        Path(__file__).resolve().parents[3]
+        / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated'
+        / arch
+    )
+    gfx10 = arch in ('rdna1', 'rdna2')
+    suffix = '_gfx10' if gfx10 else '_gfx12' if arch == 'rdna4' else ''
+    for encoding in (['vop1'] if gfx10 else ['vop1', 'vop3']):
+        source = (generated / f'{encoding}_exec.cpp').read_text()
+        method = f'VSqrtF32{encoding.capitalize()}::execute_modifier_impl'
+        body = source.split(method, 1)[1].split('\n}', 1)[0]
+        assert 'arith::execute_dpp_sqrt_f32(' in body
+        assert 'dpp::apply_dpp' not in body
+        for width in (32, 64):
+            assert f'rj_arith_v_sqrt_f32_w{width}{suffix},' in body
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4', 'cdna5'])
@@ -4543,10 +4567,12 @@ def test_older_native_f64_reuses_raw_host_model(arch):
     'name', ['V_RCP_F32', 'V_RCP_IFLAG_F32', 'V_RSQ_F32', 'V_SQRT_F32']
 )
 @pytest.mark.parametrize('vop3', [False, True])
-def test_older_roots_reuse_the_inherited_cdna_model(arch, name, vop3):
+def test_older_root_architecture_routes(arch, name, vop3):
     body = gen_float_unary32(context(arch, name, ['dst'], ['src'], is_vop3=vop3))
-    assert f'rj_arith_{name.lower()}_w32_gfx942,' in body
-    assert f'rj_arith_{name.lower()}_w64_gfx942,' in body
+    suffix = (
+        '_gfx10' if arch in ('rdna1', 'rdna2') and name == 'V_SQRT_F32' else '_gfx942'
+    )
+    assert_routes_to(body, 'rj_arith_' + name.lower(), suffix)
     assert 'guest_rounding=*/false' in body
     if not vop3:
         assert 'execute_cdna_float_unary(' in body
@@ -4639,6 +4665,9 @@ def test_rdna35_root_mode3_refuses_before_operand_staging(arch, name, vop3):
     source = (root / arch / f'{encoding}_exec.cpp').read_text()
     cls = ''.join(word.title() for word in (name + '_' + encoding).split('_'))
     execute = source.split(f'void {cls}::execute_impl', 1)[1].split('\n}', 1)[0]
+    if name == 'V_SQRT_F32':
+        assert 'UnsupportedOperandValue' not in execute
+        return
     assert execute.index('UnsupportedOperandValue') < execute.index(
         'execute_modifier_impl'
     )

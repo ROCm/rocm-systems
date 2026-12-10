@@ -306,6 +306,8 @@ int rj_arith_v_floor_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t 
 
 int rj_arith_v_sqrt_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
+int rj_arith_v_sqrt_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 int rj_arith_v_sqrt_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   uint32_t *excp_flag_user);
@@ -565,17 +567,25 @@ int rj_arith_v_floor_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t 
 
 // SQRT/RCP/RSQ/EXP/LOG force input/output flushing regardless of guest flush
 // flags. RDNA3 forms disable OMOD when RJ_ARITH_FP_IEEE_MODE is set;
-// _gfx12 forms apply OMOD independently. Exact SQRT reporting borrows rocjitsu's
-// negative-input classifier: active negative nonzero inputs (including subnormals
-// and infinity) raise INVALID after ABS/NEG, before flushing or CLAMP. NaNs and
-// signed zeros do not contribute. This inherited model is not a claim of complete
-// hardware exception validation. Other four operations do not support exact
-// FP status reporting. Loose calls leave state untouched.
+// _gfx12 forms apply OMOD independently. RDNA SQRT reports INVALID on signaling NaNs
+// and negative normal/infinite inputs after ABS/NEG. Subnormals of both signs flush to zero.
+// Positive normals other than powers of four raise INEXACT, including 9. CLAMP suppresses all
+// causes. Encoded OMOD suppresses all causes on pre-GFX12 RDNA, even with IEEE set; GFX12 OMOD
+// suppresses INEXACT. Pre-GFX12 RDNA requires DX10_CLAMP_OFF to report. The _gfx10 entries accept
+// native SDWA. SQRT DPP8/DPP16 source eligibility uses the incoming EXEC, including lanes outside
+// enabled destination banks. Only lanes that write a result contribute FP causes.
+// ABS then NEG apply after routing, including to an injected +0. Pass the encoding's
+// arithmetic source modifiers (VOP3 fields for VOP3-DPP) and the raw OMOD/CLAMP bits.
+// For every RDNA SQRT entry, mode 3 with a null status pointer and nonzero EXEC returns
+// INVALID_FLAGS without writes.
+// RCP, RSQ, EXP and LOG do not support strict status. Loose calls leave state untouched.
 // All five retain exact numerical results borrowed from rocjitsu.
 // Exact SQRT/RCP/RSQ/EXP/LOG use captured gfx1100/gfx1201 mappings. RDNA3 preserves
 // signaling NaNs with IEEE mode off; RDNA4 always quiets them.
 int rj_arith_v_sqrt_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
+int rj_arith_v_sqrt_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 int rj_arith_v_sqrt_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   uint32_t *excp_flag_user);

@@ -477,9 +477,10 @@ explicit exact modes remain unqualified. gfx1150 shares RDNA 3's unsuffixed FP32
 
 ## Older native math
 
-Gfx908/gfx90a/gfx1010/gfx1030 FP32 RCP, RCP_IFLAG, RSQ and SQRT use rj-arith's inherited scalar
-and SIMD models. FP32 EXP/LOG/SIN/COS also use these models on the same targets, as do CDNA1/2
-EXP_LEGACY/LOG_LEGACY. Explicit empirical semantics remain unqualified. gfx1150 shares RDNA 3's
+Gfx908/gfx90a/gfx1010/gfx1030 FP32 RCP, RCP_IFLAG and RSQ, plus gfx908/gfx90a SQRT, use rj-arith's
+inherited scalar and SIMD models. FP32 EXP/LOG/SIN/COS also use these models on the same targets, as
+do CDNA1/2 EXP_LEGACY/LOG_LEGACY. Explicit empirical semantics remain unqualified. Gfx1010/gfx1030
+FP32 SQRT uses the RDNA status classifier with the GFX10 SDWA output policy. gfx1150 shares RDNA 3's
 unsuffixed exact-capable FP16/FP32/FP64 math and division entry points (mode 2). The VM retains
 operand access, destination placement and trap delivery.
 
@@ -545,13 +546,19 @@ sweep), `DX10_CLAMP_OFF`, `FP16_OVFL`, and `MODE.IEEE=0/1` (preserving `sNaN` on
 FP32 output under `IEEE=0` while quieting `sNaN` on FP16 output), rejecting DPP
 flags.
 
-### RDNA3.5 decoded RCP_IFLAG/SQRT qualification
+### RDNA FP32 SQRT with DPP and RDNA3.5 RCP_IFLAG
 
-The RDNA3.5 `V_RCP_IFLAG_F32` and `V_SQRT_F32` decoded routes use the shared RDNA numeric
-implementations in mode 2. Active mode-3 requests are refused before operand staging or writes:
-the inherited status classifiers do not yet match captured subnormal, signaling-NaN, inexact, and
-modifier-suppression behavior. Empty EXEC remains a no-op. Loose retains its current policy. This
-restriction does not change the shared library APIs used by other targets.
+Decoded `V_SQRT_F32` passes the DPP8 or DPP16 descriptor and original EXEC to the
+Wave32 or Wave64 SQRT entry. In mode 3, only eligible destinations contribute causes.
+A source in a disabled destination bank can still supply an enabled lane. For DPP16, an
+inactive source with FI=0 and BC=0 preserves the old destination. With BC=1 it supplies
++0 before source modifiers. Destination values, sticky flags and MODE were checked on
+gfx1010, gfx1036, gfx1100 and gfx1201, including VOP3-DPP on gfx1100 and gfx1201.
+
+RDNA3.5 uses the gfx1100 numerical and status model for `V_SQRT_F32` under the family
+equivalence assumption. Native gfx115x status was not measured. `V_RCP_IFLAG_F32`
+uses the shared numerical model in mode 2 and refuses active mode-3 requests before
+operand staging.
 
 ## RDNA1 (`gfx1010`) FP32 MAC/MAD
 
