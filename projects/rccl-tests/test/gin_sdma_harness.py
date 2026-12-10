@@ -80,6 +80,27 @@ def detect_ngpus():
     )
 
 
+def detect_gfx_arch():
+    """Return the first GPU agent's gfx name from rocminfo (e.g. "gfx950").
+
+    Raises instead of guessing: a test that keys its expectations off the
+    architecture would otherwise read an unknown one as "not gfx950".
+    """
+    rocminfo = shutil.which("rocminfo")
+    if rocminfo is None:
+        raise RuntimeError("rocminfo not on PATH; cannot detect the GPU architecture.")
+    try:
+        out = subprocess.check_output(
+            [rocminfo], universal_newlines=True, stderr=subprocess.DEVNULL
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError("rocminfo failed; cannot detect the GPU architecture.") from exc
+    m = re.search(r"^\s*Name:\s*(gfx\w+)", out, re.M)
+    if m is None:
+        raise RuntimeError("rocminfo lists no gfx agent; cannot detect the GPU architecture.")
+    return m.group(1)
+
+
 def env_int(name, default):
     """Parse an integer env var; bad values fall back so collection stays usable."""
     raw = os.environ.get(name)

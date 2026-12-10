@@ -31,6 +31,7 @@ import pytest
 from .gin_sdma_harness import (
     GiB,
     MiB,
+    detect_gfx_arch,
     detect_ngpus,
     env_int,
     gin_env_xflags,
@@ -155,7 +156,7 @@ _ag_skip = pytest.mark.skipif(
            "a GIN-SDMA-capable (e.g. 8x MI355X) node to enable.")
 
 
-_AG_DEVTIME_TIER_RE = re.compile(r"#\[ag-devtime\].*tier\s+(LSA|SDMA)", re.I)
+_AG_DEVTIME_TIER_RE = re.compile(r"#\[ag-devtime\].*tier\s+(LSA|SDMA)\s+ctas\s+(\d+)", re.I)
 
 
 def _launch_ag_gin_sdma(request, total_bytes, dtype, force_sdma_tier=True, device_timing=False):
@@ -216,23 +217,28 @@ def test_AllGatherGinSdma4GiBTotalHangGuard(request):
     assert rc == 0, "AllGather 4 GiB-total data check failed (nonzero exit)"
 
 
-# Default-threshold tier crossover (compiled 32 KiB/rank): 16 KiB/rank -> LSA,
-# 64 KiB/rank -> SDMA. Does not force threshold=0 so the compiled default applies.
+# Default-threshold tier selection and launched CTAs. The compiled crossover is
+# 32 KiB/rank, 16 MiB/rank on gfx950: 16 KiB/rank is below every crossover, 32 MiB/rank
+# above, and 1 MiB/rank runs the LSA tier only on gfx950, on the top step of its CTA
+# ladder (48, which a pool without the ladder peak would clamp to 16). Does not force
+# threshold=0 so the compiled default applies.
 @_ag_skip
 def test_AllGatherGinSdmaTierCrossover(request):
+    gfx950 = detect_gfx_arch().startswith("gfx950")
     cases = [
-        (AG_NP * 16 * 1024, "LSA"),   # 16 KiB/rank <= 32 KiB default
-        (AG_NP * 64 * 1024, "SDMA"),  # 64 KiB/rank > 32 KiB default
+        (AG_NP * 16 * 1024, "LSA", 16),
+        (AG_NP * MiB, "LSA", 48) if gfx950 else (AG_NP * MiB, "SDMA", 4),
+        (AG_NP * 32 * MiB, "SDMA", 4),
     ]
-    for total, expect_tier in cases:
+    for total, expect_tier, expect_ctas in cases:
         rc, out = _run_ag_gin_sdma(
             request, total, "int8", force_sdma_tier=False, device_timing=True)
         assert rc == 0, "AllGather tier crossover failed at total={} bytes".format(total)
         m = _AG_DEVTIME_TIER_RE.search(out or "")
         assert m, "missing #[ag-devtime] tier line at total={} bytes".format(total)
-        assert m.group(1).upper() == expect_tier, (
-            "expected tier {} at total={} bytes, got {} in:\n{}".format(
-                expect_tier, total, m.group(1), (out or "")[-1500:]))
+        assert (m.group(1).upper(), int(m.group(2))) == (expect_tier, expect_ctas), (
+            "expected tier {} with {} CTAs at total={} bytes, got {} with {} in:\n{}".format(
+                expect_tier, expect_ctas, total, m.group(1), m.group(2), (out or "")[-1500:]))
 
 
 @pytest.mark.parametrize("nthreads, nprocs, ngpus_mpi, byte_range, op, step_factor, datatype",

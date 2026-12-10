@@ -86,27 +86,64 @@ bool AllGatherGetDevCommRequirements(int deviceImpl, ncclDevCommRequirements* re
 struct AllGatherSdmaColl {
   static constexpr const char* kThresholdEnv = gin_sdma_allgather::kAllGatherSdmaThresholdEnv;
   static constexpr size_t kDefaultThreshold = gin_sdma_allgather::kAllGatherSdmaThresholdDefault;
-  static size_t hostThresholdDefault() { return kDefaultThreshold; }
+  static size_t hostThresholdDefault() {
+    return gin_sdma_allgather::allGatherArchSdmaThreshold(ginSdmaGcnArchName());
+  }
   static constexpr const char* kCtasEnv = gin_sdma_allgather::kAllGatherCtasEnv;
   static constexpr const char* kCtasAlias = gin_sdma_allgather::kAllGatherCtasEnvAlias;
   static constexpr int kSdmaCtas = gin_sdma_allgather::kAllGatherCtasSdma;
-  static int lsaCtas(size_t) { return gin_sdma_allgather::kAllGatherCtasLsa; }
+  static int lsaCtas(size_t chunkBytes) {
+    static const gin_sdma_allgather::ArchLsaCtaLadder* ladder =
+        gin_sdma_allgather::allGatherLsaCtaLadder(ginSdmaGcnArchName());
+    return gin_sdma_allgather::archLsaCtas(ladder, chunkBytes);
+  }
 };
 
 static inline size_t AllGatherResolveSdmaThreshold() {
   return ginSdmaResolveSdmaThreshold<AllGatherSdmaColl>();
 }
 
-template <typename T>
-__device__ void AllGatherLsaDirect(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t count, int rank, int lsaRanks, int tid, int nthreads) {
-  T* src = (T*)ncclGetLocalPointer(sendwin, sendoffset);
-  const size_t dstOff = gin_sdma_allgather::allGatherRecvSliceOffset(rank, count);
-  for (size_t i = tid; i < count; i += nthreads) {
-    T value = src[i];
+// The words travel as double or float, which only moves bits here. An integer or char
+// store may alias the window fields ncclGetLsaPointer() reads, so the compiler reloads
+// them after every store; that made a 4-byte copy up to 2.7x slower on gfx950.
+template <typename W>
+__device__ void AllGatherLsaCopy(const char* src, ncclWindow_t recvwin, size_t recvoffset, size_t dstOff, size_t chunkBytes, int lsaRanks, int tid, int nthreads) {
+  const W* s = (const W*)src;
+  const size_t n = chunkBytes / sizeof(W);
+  for (size_t i = tid; i < n; i += nthreads) {
+    const W v = s[i];
     for (int lp = 0; lp < lsaRanks; lp++) {
-      T* dst = (T*)ncclGetLsaPointer(recvwin, recvoffset, lp) + dstOff;
-      dst[i] = value;
+      ((W*)((char*)ncclGetLsaPointer(recvwin, recvoffset, lp) + dstOff))[i] = v;
     }
+  }
+}
+
+// Each rank stores its chunk into its slice of every LSA peer's recv buffer. AllGather
+// only moves bytes, so the word width follows the architecture and alignment, not the
+// element type, with a byte copy for chunks that are not 4-byte aligned. On gfx1250,
+// 8-byte stores are up to 13% faster at the top of the LSA tier. On gfx942 and gfx950,
+// 4-byte stores beat 8-byte ones (by up to 12% and 7%), and on gfx950 16-byte ones; the
+// gfx950 crossover and CTA ladder were measured with them. In place, the store to this
+// rank's own slice rewrites src with itself.
+__device__ void AllGatherLsaDirect(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t chunkBytes, int rank, int lsaRanks, int tid, int nthreads) {
+  const char* src = (const char*)ncclGetLocalPointer(sendwin, sendoffset);
+  const size_t dstOff = gin_sdma_allgather::allGatherRecvSliceOffset(rank, chunkBytes);
+  // Every peer pointer has this rank's alignment, but checking only its own makes the
+  // gfx950 copy up to 8% slower.
+  uintptr_t align = (uintptr_t)src | chunkBytes;
+  for (int lp = 0; lp < lsaRanks; lp++) {
+    align |= (uintptr_t)ncclGetLsaPointer(recvwin, recvoffset, lp) + dstOff;
+  }
+#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+  if ((align & 7) == 0) {
+    AllGatherLsaCopy<double>(src, recvwin, recvoffset, dstOff, chunkBytes, lsaRanks, tid, nthreads);
+    return;
+  }
+#endif
+  if ((align & 3) == 0) {
+    AllGatherLsaCopy<float>(src, recvwin, recvoffset, dstOff, chunkBytes, lsaRanks, tid, nthreads);
+  } else {
+    AllGatherLsaCopy<char>(src, recvwin, recvoffset, dstOff, chunkBytes, lsaRanks, tid, nthreads);
   }
 }
 
@@ -130,7 +167,7 @@ __device__ void ginAllGatherBody(ncclWindow_t sendwin, size_t sendoffset, ncclWi
 
     ncclLsaBarrierSession<ncclCoopCta> lsaBar { ncclCoopCta(), devComm, lsa, devComm.lsaBarrier, blockIdx.x };
     lsaBar.sync(ncclCoopCta(), cuda::memory_order_relaxed);
-    AllGatherLsaDirect<T>(sendwin, sendoffset, recvwin, recvoffset, count, devComm.rank, lsa.nRanks, tid, nthreads);
+    AllGatherLsaDirect(sendwin, sendoffset, recvwin, recvoffset, chunkBytes, devComm.rank, lsa.nRanks, tid, nthreads);
     lsaBar.sync(ncclCoopCta(), cuda::memory_order_release);
     return;
   }
@@ -213,10 +250,11 @@ testResult_t AllGatherRunColl(void* sendbuff, size_t sendoffset, void* recvbuff,
 #if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,28,7)
       case 3: {
         // Size-adaptive CTA count (decoupled from -V), keyed off the same LSA<->SDMA
-        // tier predicate the kernel evaluates: ~16 CTAs for the direct-store LSA
-        // tier, few (4) for the GIN-put/SDMA tier where only nRanks threads issue
-        // the puts and extra CTAs are pure barrier overhead. NCCL_GIN_ANVIL_SDMA_ALLGATHER_CTAS
-        // pins a fixed count (diagnostic).
+        // tier predicate the kernel evaluates: the architecture's ladder (16 CTAs
+        // without one) for the direct-store LSA tier, few (4) for the GIN-put/SDMA
+        // tier, where only nRanks threads issue the puts and extra CTAs are pure
+        // barrier overhead. NCCL_GIN_ANVIL_SDMA_ALLGATHER_CTAS pins a fixed count
+        // (diagnostic).
         const size_t agSdmaThreshold = AllGatherResolveSdmaThreshold();
         const size_t agChunkBytes = gin_sdma_allgather::chunkBytes(count, (size_t)wordSize(type));
         const int agGridCtas = ginSdmaResolveLaunchCtas<AllGatherSdmaColl>(agChunkBytes, agSdmaThreshold);
