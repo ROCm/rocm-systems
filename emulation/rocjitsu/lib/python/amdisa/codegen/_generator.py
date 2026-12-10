@@ -69,6 +69,11 @@ from amdisa.isa_profile import (
     SwmmacLayout,
 )
 
+from amdisa.codegen.operand_constructors import (
+    OpcodeClass,
+    OperandConstructor,
+    instruction_classes,
+)
 from amdisa.codegen.config import CodegenConfig
 from amdisa.codegen.cpp_file import CppFile
 from amdisa.codegen.instruction_metadata import (
@@ -11571,7 +11576,7 @@ class CodeGenerator:
                 child_encs.setdefault(parent_name, []).append(enc)
 
         for enc in self.isa_spec.inst_encodings:
-            inst_classes = []
+            opcodes = []
             has_register_modifiers_helper = False
             class_func_impls = _ImplOutputs()
             source_impl_units = _ImplOutputs()
@@ -11714,10 +11719,17 @@ class CodeGenerator:
                         }
                     else:
                         inst_field_names = enc_field_names
-                    class_members = []
                     public_members = [cgen.Line('public:')]
                     private_members = []
-                    opnd_ctor_init = []
+                    opnd_ctor_args: dict[str, str] = {}
+
+                    def add_operand(name: str, args: str) -> None:
+                        if name in opnd_ctor_args:
+                            raise ValueError(
+                                f'{inst.name} ({inst.enc_name}) has duplicate operand {name!r}'
+                            )
+                        opnd_ctor_args[name] = args
+
                     opnd_body = []
                     conditional_src_body = []
                     conditional_dst_body = []
@@ -12161,12 +12173,11 @@ class CodeGenerator:
                                 vgpr_msb_role_body.append(
                                     f'{opnd.name}.set_vgpr_msb_role(amdgpu::VgprMsbRole::{_role});'
                                 )
-                        private_members.append(cgen.Statement(f'Operand {opnd.name}'))
                         # SADDR member added after the operand loop below
                         if is_smem and opnd.name == 'soffset':
-                            opnd_ctor_init.append(
-                                f'{opnd.name}(make_smem_offset('
-                                f'reinterpret_cast<const OpEncoding*>(inst)))'
+                            add_operand(
+                                opnd.name,
+                                'make_smem_offset(reinterpret_cast<const OpEncoding*>(inst))',
                             )
                         elif opnd.name in inst_field_names:
                             opr_type = self._constructor_operand_type(inst_sem, opnd)
@@ -12226,18 +12237,17 @@ class CodeGenerator:
                                 if packed_16bit_source or packed_16bit_dst
                                 else self._unpacked_operand_type(opr_type)
                             )
-                            opnd_ctor_init.append(
-                                f'{opnd.name}({opnd_size_expr}, '
+                            add_operand(
+                                opnd.name,
+                                f'{opnd_size_expr}, '
                                 f'{constructor_type}, '
-                                f'{operand_value}{packed_16bit_args})'
+                                f'{operand_value}{packed_16bit_args}',
                             )
                             if _needs_tied_destination_result_view:
-                                private_members.append(
-                                    cgen.Statement(f'Operand {opnd.name}_result')
-                                )
-                                opnd_ctor_init.append(
-                                    f'{opnd.name}_result({tied_destination_def_width}, '
-                                    f'{self._unpacked_operand_type(opr_type)}, {operand_value})'
+                                add_operand(
+                                    f'{opnd.name}_result',
+                                    f'{tied_destination_def_width}, '
+                                    f'{self._unpacked_operand_type(opr_type)}, {operand_value}',
                                 )
                                 if _uses_vgpr_msb_roles or _uses_gpr_idx_roles:
                                     vgpr_msb_role_body.append(
@@ -12245,9 +12255,6 @@ class CodeGenerator:
                                         'amdgpu::VgprMsbRole::Dst);'
                                     )
                             if _needs_atomic_return_view:
-                                private_members.append(
-                                    cgen.Statement(f'Operand {atomic_return_operand}')
-                                )
                                 if inst_sem.semantic_class == 'image_atomic':
                                     return_size = f'({opnd_size_expr})'
                                     if 'CMPSWAP' in inst.name:
@@ -12267,9 +12274,10 @@ class CodeGenerator:
                                         and inst_sem.semantic_class == 'buffer_atomic'
                                     ):
                                         return_size += ' + 32u * inst_.tfe'
-                                opnd_ctor_init.append(
-                                    f'{atomic_return_operand}({return_size}, '
-                                    f'{self._unpacked_operand_type(opr_type)}, {operand_value})'
+                                add_operand(
+                                    atomic_return_operand,
+                                    f'{return_size}, '
+                                    f'{self._unpacked_operand_type(opr_type)}, {operand_value}',
                                 )
                                 if _uses_vgpr_msb_roles or _uses_gpr_idx_roles:
                                     vgpr_msb_role_body.append(
@@ -12285,14 +12293,16 @@ class CodeGenerator:
                             canonical = self._fieldless_canonical_value(
                                 opnd.operand_type
                             )
-                            opnd_ctor_init.append(
-                                f'{opnd.name}({opnd_size_expr}, '
-                                f'{self._unpacked_operand_type(opnd.operand_type)}, {canonical})'
+                            add_operand(
+                                opnd.name,
+                                f'{opnd_size_expr}, '
+                                f'{self._unpacked_operand_type(opnd.operand_type)}, {canonical}',
                             )
                         else:
-                            opnd_ctor_init.append(
-                                f'{opnd.name}({opnd.size}, '
-                                f'{self._unpacked_operand_type(opnd.operand_type)}, 0)'
+                            add_operand(
+                                opnd.name,
+                                f'{opnd.size}, '
+                                f'{self._unpacked_operand_type(opnd.operand_type)}, 0',
                             )
                     for opnd_name in readwrite_output_sources:
                         opnd_body.append(f'src_operands_[{src_idx}] = &{opnd_name};')
@@ -12306,8 +12316,7 @@ class CodeGenerator:
                     ).use_flat_mnemonic
                     if _has_flat_saddr and any(o.name == 'addr' for o in inst.operands):
                         saddr_present = self._flat_saddr_present_expr(enc.enc_name)
-                        private_members.append(cgen.Statement('Operand saddr'))
-                        opnd_ctor_init.append('saddr(0, OperandType::OPR_SREG, 0)')
+                        add_operand('saddr', '0, OperandType::OPR_SREG, 0')
 
                     interp_lds_read = bool(self._gfx10_interp_operation(inst.name))
                     if (
@@ -12321,10 +12330,10 @@ class CodeGenerator:
                             and not any(o.name == 'm0' for o in inst.operands)
                         )
                     ):
-                        private_members.append(cgen.Statement('Operand lds_m0'))
                         canonical_m0 = self._fieldless_canonical_value('OPR_SDST_M0')
-                        opnd_ctor_init.append(
-                            f'lds_m0(32, OperandType::OPR_SDST_M0, {canonical_m0})'
+                        add_operand(
+                            'lds_m0',
+                            f'32, OperandType::OPR_SDST_M0, {canonical_m0}',
                         )
                         conditional_src_body.append(
                             'lds_m0.apply_fieldless_caps(false, false, false);'
@@ -12338,9 +12347,9 @@ class CodeGenerator:
                     if enc.enc_name.upper() == 'ENC_VFLAT' and not any(
                         o.name == 'saddr' for o in inst.operands
                     ):
-                        private_members.append(cgen.Statement('Operand saddr'))
-                        opnd_ctor_init.append(
-                            'saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr)'
+                        add_operand(
+                            'saddr',
+                            '64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr',
                         )
                         conditional_src_body.append(
                             'if (inst_.saddr != 124 && inst_.saddr != 127) src_operands_[num_src_++] = &saddr;'
@@ -13215,7 +13224,10 @@ class CodeGenerator:
                         if inst.model_only
                         else f'make_exec_fn<{inst.fmt_name}>()'
                     )
-                    if profile.split_execution_sources and not inst.model_only:
+                    has_execution_id = (
+                        profile.split_execution_sources and not inst.model_only
+                    )
+                    if has_execution_id:
                         exec_fn_expr = self._split_execute_expr(inst.fmt_name)
                     (
                         _tracks_instruction_literal_support,
@@ -13250,12 +13262,6 @@ class CodeGenerator:
                             literal_policy_args = f', LiteralSupport::{literal_support}'
                         if len(active_selector_fields) != len(_base_literal_fields):
                             literal_policy_args += f', {len(active_selector_fields)}'
-                    init_list_parts = [
-                        f'{"ImageAddressInstruction" if address_base else inst.fmt_true_enc_name}({mnemonic_expr}, '
-                        f'reinterpret_cast<const OpEncoding*>(inst), '
-                        f'{exec_fn_expr})'
-                    ] + opnd_ctor_init
-                    init_list = ', '.join(init_list_parts)
                     # Check if this is a memory instruction to set MEMORY_OP flag
                     _mem_sem = inst_sem
                     ctor_body_parts = list(opnd_body)
@@ -15031,22 +15037,11 @@ class CodeGenerator:
                     ctor_body_parts.extend(
                         _instruction_class_flag_stmts(inst.name, _mem_sem)
                     )
-                    ctor_body_parts.extend(
+                    metadata = ''.join(
                         self._instruction_metadata_stmts(
                             inst, _mem_sem, inst_field_names
                         )
                     )
-
-                    ctor_body = ''.join(ctor_body_parts)
-                    class_ctor_impl_str = (
-                        f'{inst.fmt_name}::'
-                        f'{inst.fmt_name}(const MachineInst *inst) '
-                        f': {init_list} '
-                        f'{{{ctor_body}}}'
-                    )
-                    class_ctor_impl = cgen.Line(class_ctor_impl_str)
-                    class_members.extend(public_members)
-                    class_members.extend(private_members)
                     # Generate execute_impl — non-static member method with
                     # the actual execute logic.  Called via make_exec_fn<>.
                     modifier_exec_impl = None
@@ -15889,7 +15884,7 @@ class CodeGenerator:
                         _local_execute_body = _local_body
                         _ordinary_local_execute_body = _local_body
                         if _has_dpp_encoding and not body_unimplemented:
-                            class_members.extend(
+                            private_members.extend(
                                 [
                                     cgen.Line('private:'),
                                     cgen.Statement(
@@ -16035,12 +16030,7 @@ class CodeGenerator:
                             '}'
                         )
 
-                    s = cgen.Struct(
-                        f'{inst.fmt_name} : public {address_base or inst.fmt_true_enc_name}',
-                        class_members,
-                    )
-                    inst_classes.append(s)
-                    inst_impls = [class_ctor_impl]
+                    inst_impls = []
                     if _image_address_metadata:
                         address_registers = (
                             image_registers
@@ -16427,7 +16417,6 @@ class CodeGenerator:
                     if not profile.split_execution_sources:
                         inst_impls.extend(execution_impls)
                         execution_impls = []
-                    class_func_impls.model.extend(inst_impls)
                     class_func_impls.execution.extend(execution_impls)
                     file_stem = profile.source_split_file_stem(
                         enc.enc_name, inst.name, inst_sem
@@ -16435,10 +16424,41 @@ class CodeGenerator:
                     source_impl_units.model.append(
                         _SourceImplUnit(file_stem, inst_impls)
                     )
+                    opcodes.append(
+                        OpcodeClass(
+                            name=inst.fmt_name,
+                            operands=OperandConstructor(
+                                base=address_base or inst.fmt_true_enc_name,
+                                base_initializer=(
+                                    'ImageAddressInstruction'
+                                    if address_base
+                                    else inst.fmt_true_enc_name
+                                ),
+                                members=tuple(opnd_ctor_args.items()),
+                                body=''.join(ctor_body_parts),
+                                file_stem=file_stem,
+                            ),
+                            mnemonic=mnemonic_expr,
+                            callback=exec_fn_expr,
+                            has_execution_id=has_execution_id,
+                            metadata=metadata,
+                            public=public_members,
+                            private=private_members,
+                        )
+                    )
                     if execution_impls:
                         source_impl_units.execution.append(
                             _SourceImplUnit(file_stem, execution_impls)
                         )
+
+                inst_classes, constructors, has_shared_operands = instruction_classes(
+                    opcodes
+                )
+                for unit, definitions in zip(
+                    source_impl_units.model, constructors, strict=True
+                ):
+                    unit.impls[:0] = definitions
+                    class_func_impls.model.extend(unit.impls)
 
                 # Build include lists for .cpp files
                 cpp_includes = [
@@ -17685,6 +17705,8 @@ class CodeGenerator:
                         False,
                     ),
                 ]
+                if has_shared_operands:
+                    h_includes.append(('utility', True))
                 if any(self._image_address_base(i) for i in all_insts):
                     h_includes.append(
                         (

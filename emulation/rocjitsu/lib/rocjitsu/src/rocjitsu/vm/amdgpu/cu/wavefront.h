@@ -464,6 +464,15 @@ public:
   bool trap_barrier_complete() const;
   void set_workgroup_barrier_complete(bool complete);
 
+  /// @brief Whether this wave waits at a single-instruction workgroup barrier,
+  /// rather than in a split wait on a completion bit.
+  bool at_workgroup_barrier() const {
+    return state_ == WfState::BARRIER && waiting_barrier_bit_ == kNoBarrierWait;
+  }
+  /// @brief Whether this wave keeps its workgroup's single-instruction barrier
+  /// from completing: it is live and not waiting at that barrier.
+  bool holds_workgroup_barrier() const { return !is_halted() && !at_workgroup_barrier(); }
+
   /// @brief Wait on a named, workgroup, trap, or cluster barrier.
   void barrier_wait(int32_t barrier_id);
 
@@ -891,6 +900,14 @@ public:
   /// @retval false One or more counters exceed their targets.
   bool wait_satisfied() const { return wait_target_.satisfied(wait_counters_); }
 
+  /// @brief Whether this wave waits in WAITCNT on counters that have drained,
+  /// so it may run again.
+  bool waitcnt_satisfied() const { return state_ == WfState::WAITCNT && wait_satisfied(); }
+
+  /// @brief Whether this wave is ENDING with no counter outstanding, so it may
+  /// halt.
+  bool ending_drained() const { return state_ == WfState::ENDING && wait_counters_.empty(); }
+
   /// @brief Read the Scalar Condition Code (SCC) from the status register.
   /// @retval true SCC bit is set.
   /// @retval false SCC bit is clear.
@@ -1082,6 +1099,14 @@ public:
       --sleep_cycles_;
     }
   }
+  /// @brief Burn the sleep that the CU's idle issue cycles @p first_cycle
+  /// through @p last_cycle would burn.
+  /// @details A running, unpaused wave burns one cycle of sleep in each of
+  /// those cycles from the one its s_nop delay ends in; an endless sleep never
+  /// burns. Cycles are numbered as the CU's cycle count after each cycle's
+  /// increment.
+  /// @pre issue_cycle_idle().
+  void skip_idle_sleep(uint64_t first_cycle, uint64_t last_cycle);
   bool shader_can_write_ttmp() const {
     return in_trap_handler() || (status_raw() & kStatusPrivMask);
   }
@@ -1268,6 +1293,22 @@ public:
     }
     return (status & kStatusFatalHaltMask) || (!in_trap_handler_ && !(status & kStatusPrivMask));
   }
+
+  /// @brief Whether the CU must debug-halt this wave for an RDNA3.5
+  /// FATAL_HALT that is set and not yet acted on.
+  bool fatal_halt_pending() const {
+    return cu().arch() == rocjitsu::IsaFamily::Rdna3_5 && (status_raw_ & kStatusFatalHaltMask) &&
+           !is_halted() && !debug_halted_;
+  }
+
+  /// @brief Whether a CU issue cycle in which no wave issues leaves this wave
+  /// unchanged, apart from burning its sleep.
+  /// @details False when the wave changes state or is polled at the cycle's
+  /// start, or when a debugger single step cancels its sleep. Whether its
+  /// workgroup's barrier releases it is the CU's to check, since that depends
+  /// on the other waves of the workgroup.
+  bool issue_cycle_idle() const;
+
   bool memory_trap_pending() const { return pending_memory_trap_ != MemoryTrapDelivery::None; }
   bool fatal_exception_pending() const { return fatal_exception_pending_; }
   void set_fatal_exception_pending(bool pending) { fatal_exception_pending_ = pending; }
