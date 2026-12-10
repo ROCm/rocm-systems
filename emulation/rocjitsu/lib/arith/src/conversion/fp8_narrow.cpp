@@ -66,13 +66,20 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
       (Stochastic ? RJ_ARITH_CVT_BYTE_3
                   : RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_HIGH_D) |
       (Half ? RJ_ARITH_ALU_HIGH_A : 0);
+  // FP16 sources reach E5M3 only through the gfx1250 FP8 CLAMP form.
   const bool gfx1250_half = Half && policy == Fp8NarrowPolicy::Gfx1250;
+  const bool e5m3_half = Half && policy == Fp8NarrowPolicy::E5M3;
   const uint64_t supported_fp_flags =
-      policy == Fp8NarrowPolicy::Gfx950 ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS
-      : ReportStatus || gfx1250_half    ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS
-                                        : 0;
+      policy == Fp8NarrowPolicy::Gfx950           ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS
+      : ReportStatus || gfx1250_half || e5m3_half ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS
+                                                  : 0;
   if (int error = rocjitsu::arith::validate(flags, mode & ~known, supported_fp_flags)) {
     return error;
+  }
+  // No MI455X capture combines CLAMP with the FP16 input flush; looser modes ignore the flush.
+  if (e5m3_half && (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) &&
+      (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
@@ -220,14 +227,9 @@ template <bool Stochastic> uint64_t cdna_narrow_mode(uint64_t mode, Fp8NarrowPol
   return mode & ~ignored;
 }
 
-// gfx1250 FP8 CLAMP selects the raw unsigned E5M3 form, which keeps the unsuffixed FP16 entries'
-// MODE-independent model; the FP16 input flush applies only to the OCP form.
-Fp8NarrowPolicy gfx1250_half_fp8_policy(uint64_t mode, uint64_t &flags) {
-  if (mode & RJ_ARITH_ALU_CLAMP) {
-    flags &= ~uint64_t(RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
-    return Fp8NarrowPolicy::E5M3;
-  }
-  return Fp8NarrowPolicy::Gfx1250;
+// gfx1250 FP8 CLAMP selects the raw unsigned E5M3 form, which ignores FP16_OVFL.
+Fp8NarrowPolicy gfx1250_half_fp8_policy(uint64_t mode) {
+  return mode & RJ_ARITH_ALU_CLAMP ? Fp8NarrowPolicy::E5M3 : Fp8NarrowPolicy::Gfx1250;
 }
 } // namespace
 
@@ -638,96 +640,49 @@ int rj_arith_v_cvt_sr_bf8_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask, ui
                                     Fp8NarrowPolicy::Gfx1250);
 }
 
-// Narrow both FP16 halves of A; preserve unselected destination bits and lanes.
+// The unsuffixed FP16 entries predate the _gfx1250 names and use the same MI455X model.
 int rj_arith_v_cvt_pk_fp8_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                   uint32_t *const *d, const uint32_t *const *a) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  auto policy = mode & RJ_ARITH_ALU_CLAMP ? Fp8NarrowPolicy::E5M3 : Fp8NarrowPolicy::Ocp;
-  return convert<false, false, true>(flags, exec_mask, cdna_narrow_mode<false>(mode, policy), d, a,
-                                     nullptr, policy);
+  return rj_arith_v_cvt_pk_fp8_f16_w32_gfx1250(flags, exec_mask, mode, d, a);
 }
 
-// Narrow both FP16 halves of A; preserve unselected destination bits and lanes.
 int rj_arith_v_cvt_pk_fp8_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                   uint32_t *const *d, const uint32_t *const *a) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  auto policy = mode & RJ_ARITH_ALU_CLAMP ? Fp8NarrowPolicy::E5M3 : Fp8NarrowPolicy::Ocp;
-  return convert_wave64<false, false, true>(flags, exec_mask, cdna_narrow_mode<false>(mode, policy),
-                                            d, a, nullptr, policy);
+  return rj_arith_v_cvt_pk_fp8_f16_w64_gfx1250(flags, exec_mask, mode, d, a);
 }
 
-// Narrow the selected FP16 half using seed B; preserve unselected destination bits and lanes.
 int rj_arith_v_cvt_sr_fp8_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  auto policy = mode & RJ_ARITH_ALU_CLAMP ? Fp8NarrowPolicy::E5M3 : Fp8NarrowPolicy::Ocp;
-  return convert<false, true, true>(flags, exec_mask, cdna_narrow_mode<true>(mode, policy), d, a, b,
-                                    policy);
+  return rj_arith_v_cvt_sr_fp8_f16_w32_gfx1250(flags, exec_mask, mode, d, a, b);
 }
 
-// Narrow the selected FP16 half using seed B; preserve unselected destination bits and lanes.
 int rj_arith_v_cvt_sr_fp8_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  auto policy = mode & RJ_ARITH_ALU_CLAMP ? Fp8NarrowPolicy::E5M3 : Fp8NarrowPolicy::Ocp;
-  return convert_wave64<false, true, true>(flags, exec_mask, cdna_narrow_mode<true>(mode, policy),
-                                           d, a, b, policy);
+  return rj_arith_v_cvt_sr_fp8_f16_w64_gfx1250(flags, exec_mask, mode, d, a, b);
 }
 
-// Narrow both FP16 halves of A; preserve unselected destination bits and lanes.
 int rj_arith_v_cvt_pk_bf8_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                   uint32_t *const *d, const uint32_t *const *a) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  auto policy = Fp8NarrowPolicy::Ocp;
-  return convert<true, false, true>(flags, exec_mask, cdna_narrow_mode<false>(mode, policy), d, a,
-                                    nullptr, policy);
+  return rj_arith_v_cvt_pk_bf8_f16_w32_gfx1250(flags, exec_mask, mode, d, a);
 }
 
-// Narrow both FP16 halves of A; preserve unselected destination bits and lanes.
 int rj_arith_v_cvt_pk_bf8_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                   uint32_t *const *d, const uint32_t *const *a) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  auto policy = Fp8NarrowPolicy::Ocp;
-  return convert_wave64<true, false, true>(flags, exec_mask, cdna_narrow_mode<false>(mode, policy),
-                                           d, a, nullptr, policy);
+  return rj_arith_v_cvt_pk_bf8_f16_w64_gfx1250(flags, exec_mask, mode, d, a);
 }
 
-// Narrow the selected FP16 half using seed B; preserve unselected destination bits and lanes.
 int rj_arith_v_cvt_sr_bf8_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  auto policy = Fp8NarrowPolicy::Ocp;
-  return convert<true, true, true>(flags, exec_mask, cdna_narrow_mode<true>(mode, policy), d, a, b,
-                                   policy);
+  return rj_arith_v_cvt_sr_bf8_f16_w32_gfx1250(flags, exec_mask, mode, d, a, b);
 }
 
-// Narrow the selected FP16 half using seed B; preserve unselected destination bits and lanes.
 int rj_arith_v_cvt_sr_bf8_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  auto policy = Fp8NarrowPolicy::Ocp;
-  return convert_wave64<true, true, true>(flags, exec_mask, cdna_narrow_mode<true>(mode, policy), d,
-                                          a, b, policy);
+  return rj_arith_v_cvt_sr_bf8_f16_w64_gfx1250(flags, exec_mask, mode, d, a, b);
 }
 
 // Narrow both FP16 halves of A with gfx1250 rules; preserve unselected bits and lanes.
@@ -736,7 +691,7 @@ int rj_arith_v_cvt_pk_fp8_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, ui
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  auto policy = gfx1250_half_fp8_policy(mode, flags);
+  auto policy = gfx1250_half_fp8_policy(mode);
   return convert<false, false, true>(flags, exec_mask, cdna_narrow_mode<false>(mode, policy), d, a,
                                      nullptr, policy);
 }
@@ -747,7 +702,7 @@ int rj_arith_v_cvt_pk_fp8_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, ui
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  auto policy = gfx1250_half_fp8_policy(mode, flags);
+  auto policy = gfx1250_half_fp8_policy(mode);
   return convert_wave64<false, false, true>(flags, exec_mask, cdna_narrow_mode<false>(mode, policy),
                                             d, a, nullptr, policy);
 }
@@ -760,7 +715,7 @@ int rj_arith_v_cvt_sr_fp8_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, ui
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  auto policy = gfx1250_half_fp8_policy(mode, flags);
+  auto policy = gfx1250_half_fp8_policy(mode);
   return convert<false, true, true>(flags, exec_mask, cdna_narrow_mode<true>(mode, policy), d, a, b,
                                     policy);
 }
@@ -773,7 +728,7 @@ int rj_arith_v_cvt_sr_fp8_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, ui
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  auto policy = gfx1250_half_fp8_policy(mode, flags);
+  auto policy = gfx1250_half_fp8_policy(mode);
   return convert_wave64<false, true, true>(flags, exec_mask, cdna_narrow_mode<true>(mode, policy),
                                            d, a, b, policy);
 }

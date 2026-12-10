@@ -13,10 +13,6 @@
 
 namespace rocjitsu::arith::test {
 
-// Arch code for the unsuffixed FP16 entries, which keep sign-preserving OCP NaNs and the inherited
-// CDNA stochastic rounding. Arch 1250 selects the MI455X rules for FP32 and FP16 sources alike.
-inline constexpr int kFp8NarrowLegacyF16Arch = 0;
-
 // Independent numeric reference: quantize in units of the output spacing.
 inline uint32_t fp8_narrow_reference(bool bf8, bool stochastic, uint32_t raw, uint32_t seed,
                                      bool saturate, int arch = 12, bool e5m3 = false,
@@ -98,8 +94,7 @@ inline uint32_t fp8_narrow_reference(bool bf8, bool stochastic, uint32_t raw, ui
 inline uint32_t fp8_narrow_result(int op, uint32_t a, uint32_t b, uint32_t old, uint32_t mode,
                                   bool saturate, int arch = 12, bool half = false,
                                   bool flush_out = false) {
-  bool e5m3 =
-      (arch == 1250 || arch == kFp8NarrowLegacyF16Arch) && !(op & 1) && (mode & RJ_ARITH_ALU_CLAMP);
+  bool e5m3 = arch == 1250 && !(op & 1) && (mode & RJ_ARITH_ALU_CLAMP);
   int ref_arch = (arch == 950 && !half) ? 12 : arch;
   if (e5m3 || (half && op >= 2)) {
     mode &= ~(RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B);

@@ -1689,8 +1689,8 @@ int rj_arith_v_cvt_sr_bf8_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask, ui
 // Packed RNE converts both A halves to two bytes in low/HIGH_D destination half.
 // SR converts low/HIGH_A using seed B to CVT_BYTE_0..3 of D. Other D bits survive.
 // ABS_A/NEG_A apply to both packed A halves; SR ignores source modifiers.
-// CLAMP selects raw unsigned E5M3 for FP8; OMOD and FP16_OVFL are ignored.
-// Inactive lanes remain unchanged.
+// CLAMP selects raw unsigned E5M3 for FP8; OMOD is ignored. Inactive lanes remain unchanged.
+// These forward to the _gfx1250 entries below, whose comment gives the numeric rules.
 int rj_arith_v_cvt_pk_fp8_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                   uint32_t *const *d, const uint32_t *const *a);
 int rj_arith_v_cvt_pk_fp8_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
@@ -1716,7 +1716,8 @@ int rj_arith_v_cvt_sr_bf8_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t m
 // finite overflow and infinities to the largest finite value (FP8 0x7e, BF8 0x7b); NaNs become
 // 0xff (FP8) / 0xfe (BF8). RJ_ARITH_FP_FLUSH_INPUT_DENORMALS zeroes FP16 subnormal sources, keeping
 // their sign. SR adds only the top 7 (FP8) or 8 (BF8) seed bits, rounding at FP16 width. FP8 CLAMP
-// keeps the unsigned E5M3 model above and ignores FP16_OVFL and the flush.
+// keeps the unsigned E5M3 model above and ignores FP16_OVFL; with the input flush it returns
+// RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS in strict modes and ignores the flush otherwise.
 int rj_arith_v_cvt_pk_fp8_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                           uint32_t *const *d, const uint32_t *const *a);
 int rj_arith_v_cvt_pk_fp8_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t mode,

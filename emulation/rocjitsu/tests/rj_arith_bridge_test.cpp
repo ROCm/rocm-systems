@@ -13319,6 +13319,34 @@ TEST(ArithBridgeTest, Gfx1250F16ToFp8) {
   }
 }
 
+// MI455X gpu0_valu: FP16 subnormal sources of BF8 narrowing follow MODE[6] (FP16/FP64 input
+// denormals), not MODE[7]. 0x03ff gives BF8 0x04 at MODE 0x50/0xc0 and 0 at MODE 0xa0/0x30; SR
+// with seed 0x3c00 gives 0x03 and 0.
+TEST(ArithBridgeTest, Gfx1250F16ToBf8InputFlushFollowsMode6) {
+  for (bool sr : {false, true}) {
+    for (uint32_t mode : {0x40U, 0x80U}) {
+      ArithmeticPolicy policy{};
+      policy.semantics = ArithmeticSemantics::BitExactStrict;
+      BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, policy);
+      fixture.wave->set_exec(1);
+      fixture.wave->set_mode_raw(mode);
+      fixture.cu->write_vgpr(fixture.base(), 0, 0x000003ffU);
+      fixture.cu->write_vgpr(fixture.base() + 1, 0, 0x00003c00U);
+      fixture.cu->write_vgpr(fixture.base() + 2, 0, 0xa5a5a5a5U);
+      auto words = cdna5::build_vop3(sr ? cdna5::kVCvtSrBf8F16Vop3 : cdna5::kVCvtPkBf8F16Vop3,
+                                     {.vdst = 2, .src0 = 256, .src1 = 257});
+      auto instruction = fixture.decoder->decode_window(words);
+      ASSERT_TRUE(instruction.succeeded());
+      ASSERT_TRUE(
+          fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+      const uint32_t keep = mode & 0x40 ? (sr ? 0x03U : 0x0004U) : 0;
+      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, 0),
+                (sr ? 0xa5a5a500U : 0xa5a50000U) | keep)
+          << "sr=" << sr << " mode=" << std::hex << mode;
+    }
+  }
+}
+
 TEST(ArithBridgeTest, DoubleReciprocalFlushesSubnormalInput) {
   for (bool rdna3 : {false, true}) {
     BridgeFixture fixture(rdna3);
