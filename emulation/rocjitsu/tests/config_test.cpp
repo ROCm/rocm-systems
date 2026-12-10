@@ -34,11 +34,11 @@
 #include "rocjitsu/kmd/linux/amdgpu_properties.h"
 #include "rocjitsu/kmd/linux/rpc.h"
 #include "rocjitsu/kmd/linux/simulated_kfd.h"
-#include "rocjitsu/vm/amdgpu/hwreg.h"
-#include "rocjitsu/vm/amdgpu/matrix_coexecution.h"
+#include "rocjitsu/vm/amdgpu/cu/hwreg.h"
+#include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device_spec.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/rj_vm.h"
 #include "rocjitsu/vm/rj_vm_impl.h"
@@ -67,7 +67,6 @@
 #include <vector>
 
 namespace rocjitsu::test {
-
 class SoCTestAccess {
 public:
   static uint32_t dispatch_pool_threads(const SoC &soc) {
@@ -78,11 +77,9 @@ public:
     return soc.dispatch_pool_.get();
   }
 };
-
 } // namespace rocjitsu::test
 
 namespace {
-
 const std::string CONFIG_DIR_PATH = CONFIG_DIR;
 
 class SerializedHotHookPlugin final : public rocjitsu::ExecutionPlugin {
@@ -5799,6 +5796,7 @@ TEST(CheckpointTest, RestoresScalarFloatingPointExceptionsReadByTheShader) {
   for (const std::string_view profile : {"rdna3_5", "rdna4"}) {
     SCOPED_TRACE(profile);
     auto json = functional_quantum_checkpoint_config(1, 1);
+    json.insert(json.find('{') + 1, R"("arithmetic":{"semantics":"bit_exact_best_effort"},)");
     ASSERT_TRUE(replace_exactly_once(json, "cdna3", profile));
     config::LoadedConfig source;
     ASSERT_TRUE(test::load_valid_config_from_string(json, source));
@@ -5818,9 +5816,8 @@ TEST(CheckpointTest, RestoresScalarFloatingPointExceptionsReadByTheShader) {
       wave->set_trapsts(1u << 8); // EXCP_FLAG_PRIV.MEM_VIOL
       wave->set_gfx12_trap_ctrl_raw(1u << 4);
     }
-    cu->write_sgpr(wave->sgpr_alloc().base, 0x7f800000);
-    cu->write_sgpr(wave->sgpr_alloc().base + 1, 0);
-    ASSERT_NO_FATAL_FAILURE(execute(0xa2020100)); // s_mul_f32 s2,s0,s1
+    // Seed sticky status independently of the arithmetic instruction set.
+    wave->set_trapsts(wave->trapsts() | 1U);
     const auto check_register = [&](unsigned id, uint32_t expected) {
       cu->write_sgpr(wave->sgpr_alloc().base + 3, ~0u);
       ASSERT_NO_FATAL_FAILURE(execute(0xb883f800u | id)); // s_getreg_b32 s3,hwreg(id,0,32)
@@ -8614,6 +8611,7 @@ TEST(CheckpointTest, Gfx11PreservesAqlFlagsAndPrefetchDistanceInIbSts2) {
 
 TEST(CheckpointTest, Rdna2AqlRegisterAllocationAndStickyExceptionsSurviveRestore) {
   auto json = functional_quantum_checkpoint_config(1, 1);
+  json.insert(json.find('{') + 1, R"("arithmetic":{"semantics":"bit_exact_best_effort"},)");
   ASSERT_TRUE(replace_exactly_once(json, "cdna3", "rdna2"));
   rj_vm_t *raw = nullptr;
   ASSERT_EQ(rj_vm_create_from_string(json.c_str(), RJ_VM_MODE_DEFAULT, &raw),
@@ -8647,14 +8645,7 @@ TEST(CheckpointTest, Rdna2AqlRegisterAllocationAndStickyExceptionsSurviveRestore
   cu->write_vgpr(wave->vgpr_alloc().base + 40, 5, 0xbeef);
   ASSERT_TRUE(cu->execute_instruction(readlane.value().get(), *wave).succeeded());
   ASSERT_EQ(cu->read_sgpr(wave->sgpr_alloc().base + 4), 0x12345678u);
-  cu->write_vgpr(wave->vgpr_alloc().base, 0, 0x7bff);
-  cu->write_vgpr(wave->vgpr_alloc().base + 1, 0, 0x7bff);
-  wave->set_exec(1);
-  auto add = decoder->decode_window(
-      rdna2::build_vop2(rdna2::kVAddF16Vop2, {.src0 = 256, .vsrc1 = 1, .vdst = 2}));
-  ASSERT_TRUE(add.succeeded());
-  ASSERT_TRUE(cu->execute_instruction(add.value().get(), *wave).succeeded());
-  ASSERT_EQ(wave->trapsts(), 0x28u);
+  wave->set_trapsts(0x28u);
   // A small direct dispatch still has the CU's fixed SGPR storage, including s80.
   auto *second = cu->dispatch_wf(1, address, 16, 16, 32);
   ASSERT_NE(second, nullptr);
@@ -9586,5 +9577,4 @@ TEST(ConfigTestUtilTest, FailurePreservesLoadedOutputAndDiagnostic) {
   EXPECT_EQ(loaded.engine_config.num_threads, engine_threads);
   EXPECT_EQ(loaded.target, target);
 }
-
 } // namespace

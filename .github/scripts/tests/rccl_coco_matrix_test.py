@@ -22,11 +22,13 @@ class ScheduledRunsTest(unittest.TestCase):
         jobs = {entry["job"] for entry in payload}
         self.assertIn("ruby64-rccl-unit-nightly", jobs)
         self.assertIn("oci-nixl-nightly", jobs)
-        self.assertIn("tensorwave-rccl-perf-nightly", jobs)
-        self.assertIn("tensorwave-rccl-unit-nightly", jobs)
+        self.assertIn("tensorwave-rccl-perf-drop", jobs)
+        self.assertIn("oci-rccl-perf-drop", jobs)
+        self.assertIn("ruby64-rccl-perf-drop", jobs)
+        self.assertIn("crusoe-rccl-perf-drop", jobs)
+        self.assertNotIn("tensorwave-rccl-perf-nightly", jobs)
         self.assertIn("crusoe-rccl-perf-nightly", jobs)
         self.assertIn("crusoe-rccl-unit-nightly", jobs)
-        self.assertIn("tensorwave-rccl-gin-unit-nightly", jobs)
         self.assertIn("crusoe-rccl-gin-unit-nightly", jobs)
         self.assertNotIn("ruby64-rccl-perf-weekly", jobs)
 

@@ -15,7 +15,7 @@ int rj_arith_v_wmma_f64_16x16x4_f64_w32(uint64_t flags, uint64_t instruction_fla
                                         uint32_t *const *d, const uint32_t *const *a,
                                         const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   constexpr uint64_t supported =
       RJ_ARITH_WMMA_NEG_LO_A | RJ_ARITH_WMMA_NEG_LO_B | RJ_ARITH_WMMA_NEG_C | RJ_ARITH_WMMA_ABS_C;
   if (int error = validate(flags, instruction_flags & ~supported,
