@@ -351,7 +351,7 @@ private:
 
     void InitSpmSqPolicy()
     {
-        const bool is_gfx12xx = gpu_id_ == GFX12_GPU_ID || gpu_id_ == MI450_GPU_ID;
+        const bool is_gfx12xx = gpu_id_ == GFX12_GPU_ID || gpu_id_ == GFX1251_GPU_ID || gpu_id_ == MI450_GPU_ID;
 
         spm_sq_enable_32bit_     = !is_gfx12xx;
         spm_sq_enable_even_lane_ = !is_gfx12xx;
