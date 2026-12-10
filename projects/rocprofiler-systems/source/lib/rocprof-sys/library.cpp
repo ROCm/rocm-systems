@@ -12,6 +12,7 @@
 //  above should always be included first
 //
 #include "api.hpp"
+#include "backends/procfs/task_backend.hpp"
 #include "backends/rocprofiler_sdk/backend.hpp"
 #include "backends/rocprofiler_sdk/wrapper.hpp"
 #include "common/clocks.hpp"
@@ -69,6 +70,8 @@
 #include "library/thread_data.hpp"
 #include "library/thread_info.hpp"
 #include "library/tracing.hpp"
+#include "services/threads/internal_thread_list.hpp"
+#include "services/threads/thread_monitor.hpp"
 
 #include <timemory/hash/types.hpp>
 #include <timemory/log/logger.hpp>
@@ -88,11 +91,14 @@
 #include <rocprofiler-sdk/registration.h>
 
 #include <nlohmann/json.hpp>
+#include <spdlog/common.h>
 
 #include "logger/debug.hpp"
+#include "logger/logger.hpp"
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -105,7 +111,10 @@
 #include <pthread.h>
 #include <sstream>
 #include <stdexcept>
+#include <stop_token>
 #include <string_view>
+#include <thread>
+#include <tuple>
 #include <unistd.h>
 #include <utility>
 
@@ -132,6 +141,66 @@ get_control_session()
 {
     static auto s_instance = std::make_shared<control::session>();
     return s_instance;
+}
+
+class thread_monitor_runner
+{
+public:
+    void start()
+    {
+        m_pid    = getpid();
+        m_thread = std::jthread{ [this](std::stop_token stop) { run(stop); } };
+    }
+
+    void stop() noexcept
+    {
+        if(!m_thread.joinable())
+        {
+            return;
+        }
+        if(getpid() != m_pid)
+        {
+            m_thread.detach();
+            return;
+        }
+        m_thread.request_stop();
+        m_thread.join();
+    }
+
+private:
+    static constexpr auto k_monitor_period = std::chrono::milliseconds{ 100 };
+    static constexpr auto k_thread_name    = "omni.thread_mon";
+
+    void run(const std::stop_token& stop)
+    {
+        const services::threads::internal_thread_scope internal_thread{
+            services::threads::get_internal_thread_list()
+        };
+        pthread_setname_np(pthread_self(), k_thread_name);
+
+        std::mutex                   wait_mutex;
+        std::condition_variable_any  wait_cv;
+        std::unique_lock<std::mutex> wait_lock{ wait_mutex };
+        while(!stop.stop_requested())
+        {
+            std::ignore = m_monitor.run_once();
+            wait_cv.wait_for(wait_lock, stop, k_monitor_period, [] { return false; });
+        }
+    }
+
+    services::threads::thread_monitor<backends::procfs::task_backend> m_monitor{
+        services::threads::get_internal_thread_list()
+    };
+    std::jthread m_thread;
+    pid_t        m_pid = 0;
+};
+
+thread_monitor_runner&
+get_thread_monitor_runner()
+{
+    static auto*& s_runner =
+        common::static_object<thread_monitor_runner>::construct(common::do_not_destroy{});
+    return *s_runner;
 }
 
 void
@@ -814,6 +883,13 @@ rocprofsys_init_tooling_hidden(void)
             trace_cache::get_buffer_storage().start(getpid());
         }
 
+        if(logger_t::instance().should_log(spdlog::level::debug))
+        {
+            const auto internal_state = state::thread::scoped(state::thread::Internal);
+            ROCPROFSYS_SCOPED_SAMPLING_ON_CHILD_THREADS(false);
+            get_thread_monitor_runner().start();
+        }
+
         rocprofiler_sdk::set_session(get_control_session());
 
         {
@@ -1267,6 +1343,8 @@ finalize_session(rocprofiler_sdk::client_registration registration)
         LOG_DEBUG("Shutting down VA-API tracing...");
         component::vaapi_gotcha::shutdown();
     }
+
+    get_thread_monitor_runner().stop();
 
     if(get_use_process_sampling())
     {
