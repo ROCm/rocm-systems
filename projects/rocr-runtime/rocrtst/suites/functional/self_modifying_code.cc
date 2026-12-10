@@ -89,7 +89,11 @@ bool HostRange(const void* addr, const uint8_t** begin, const uint8_t** end) {
   info.size = sizeof(info);
   hsa_status_t err =
       hsa_amd_pointer_info(const_cast<void*>(addr), &info, nullptr, nullptr, nullptr);
-  if (err != HSA_STATUS_SUCCESS || info.hostBaseAddress == nullptr) return false;
+  // hostBaseAddress is set for every allocation, so also require the allocation's own
+  // host-access flag. A HostAccess=0 buffer is mapped PROT_NONE at that address.
+  if (err != HSA_STATUS_SUCCESS || info.hostBaseAddress == nullptr ||
+      (info.alloc_flags & HSA_AMD_POINTER_INFO_ALLOC_FLAG_HOST_ACCESS) == 0)
+    return false;
   *begin = static_cast<const uint8_t*>(info.hostBaseAddress);
   *end = *begin + info.sizeInBytes;
   return *begin <= addr && addr < *end;
