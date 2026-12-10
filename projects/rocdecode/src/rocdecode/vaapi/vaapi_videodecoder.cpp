@@ -206,6 +206,7 @@ rocDecStatus VaapiVideoDecoder::InitializeDecoder() {
     }
 
     VaContext& va_ctx = VaContext::GetInstance();
+    va_loader_ = va_ctx.GetVaLoader();
     uint32_t va_ctx_id;
     if ((rocdec_status = va_ctx.GetVaContext(decoder_create_info_.device_id, &va_ctx_id)) != ROCDEC_SUCCESS) {
         CriticalLog(g_rocdec_logger, "Failed to get VA context.");
@@ -793,7 +794,13 @@ VaContext::VaContext() {
     // Create the loader before any VA call so the redirect macros are valid.
     // Throws std::runtime_error on failure (propagates to the first caller of
     // VaContext::GetInstance()).
-    va_loader_ = std::make_unique<VaapiLoader>();
+    // The deleter runs when the last owner (VaContext or a decoder) releases the
+    // loader, and nulls the global pointer first so that any accidental later
+    // macro invocation fails visibly rather than calling through a dangling pointer.
+    va_loader_ = std::shared_ptr<VaapiLoader>(new VaapiLoader(), [](VaapiLoader *loader) {
+        g_va_loader = nullptr;
+        delete loader;
+    });
     g_va_loader = va_loader_.get();
 #ifndef _WIN32
     GetGpuUuids();
@@ -813,10 +820,8 @@ VaContext::~VaContext() {
             }
         }
     }
-    // Null the global pointer before destroying the loader so that any
-    // accidental post-destruction macro invocation fails visibly rather than
-    // silently calling through a dangling pointer.
-    g_va_loader = nullptr;
+    // Release this reference only; decoders that outlive VaContext still hold
+    // the loader, and its deleter nulls g_va_loader once the last one is gone.
     va_loader_.reset();
 };
 

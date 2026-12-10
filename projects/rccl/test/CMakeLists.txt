@@ -298,6 +298,7 @@ if(BUILD_TESTS)
     AllToAllVTests.cpp
     AsymmetricVisibilityTests.cpp
     BroadcastTests.cpp
+    CeBatchCaptureRmaTests.cpp
     CollImplInfoTests.cpp
     DeviceResourceRequirementTests.cpp
     DiagnosticsTests.cpp
@@ -335,8 +336,11 @@ if(BUILD_TESTS)
     device/DdaReduceScatterFabricLLTests.cpp
     device/DdaAllReduceFabricLLTests.cpp
     device/DdaAllReduceFabricLL128PeerParTests.cpp
+    # Also in rccl-UnitTestsFixtures; this copy runs the production b128 user-buffer loads and stores.
+    device/DdaAllGatherFabricLL128Tests.cpp
     NetPluginReloadTests.cpp
     GinPluginInitFailTests.cpp
+    GinRmaPluginVersionTests.cpp
     plugin/net_reload_plugin.cpp
     ProfilerPluginCloseTests.cpp
     InspectorRingDropTests.cpp
@@ -346,10 +350,14 @@ if(BUILD_TESTS)
     TransportEncryptionTests.cpp
     ProxyProtocolTests.cpp
     TopoCpuArchTests.cpp
+    ProfilerMultiPluginTests.cpp
+    InspectorUserTagTests.cpp
     TeardownStressTests.cpp
+    InspectorCollAlgoTests.cpp
     _RecorderTests.cpp
     IbvSymbolsEnvTests.cpp
     DiagnosticsNetBwTests.cpp
+    IbTypedParamTests.cpp
     common/main.cpp
     common/CallCollectiveForked.cpp
     common/CollectiveArgs.cpp
@@ -405,6 +413,31 @@ if(BUILD_TESTS)
   target_compile_options(rccl-UnitTests PRIVATE
     -fvisibility=hidden -fvisibility-inlines-hidden)
 
+  # External test profiler, built from standalone plugin headers and installed beside the test.
+  add_library(rccl-test-profiler-multi SHARED plugin/profiler_multi_plugin.cpp)
+  target_include_directories(rccl-test-profiler-multi PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../plugins/profiler/example/nccl)
+  add_dependencies(rccl-UnitTests rccl-test-profiler-multi)
+  set_source_files_properties(ProfilerMultiPluginTests.cpp PROPERTIES COMPILE_DEFINITIONS
+    "RCCL_TEST_PROFILER_MULTI_NAME=\"$<TARGET_FILE_NAME:rccl-test-profiler-multi>\"")
+  install(TARGETS rccl-test-profiler-multi
+    LIBRARY DESTINATION ${CMAKE_INSTALL_BINDIR}
+    COMPONENT tests)
+
+  # GinRmaPluginVersionTests' plugin: built beside rccl-UnitTests, installed to the library directory.
+  add_library(rccl-test-gin-rma-latest-plugin SHARED plugin/gin_rma_latest_plugin.cpp)
+  target_include_directories(rccl-test-gin-rma-latest-plugin PRIVATE ${RCCL_COMMON_INCLUDE_DIRS})
+  target_link_libraries(rccl-test-gin-rma-latest-plugin PRIVATE hip::host)
+  if(TARGET rccl)
+    add_dependencies(rccl-test-gin-rma-latest-plugin rccl)
+  endif()
+  add_dependencies(rccl-UnitTests rccl-test-gin-rma-latest-plugin)
+  set_source_files_properties(GinRmaPluginVersionTests.cpp PROPERTIES COMPILE_DEFINITIONS
+    "RCCL_TEST_GIN_RMA_LATEST_PLUGIN_NAME=\"$<TARGET_FILE_NAME:rccl-test-gin-rma-latest-plugin>\"")
+  install(TARGETS rccl-test-gin-rma-latest-plugin
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    COMPONENT tests)
+
   # A real shared library, unlike the net plugin above: ProfilerPluginCloseTests checks
   # that RCCL unloads an external profiler plugin, so it needs a separately loadable
   # object. It lands beside rccl-UnitTests in the build tree and is installed beside it
@@ -423,12 +456,21 @@ if(BUILD_TESTS)
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     COMPONENT tests)
 
-  # InspectorRingDropTests loads the in-tree Inspector plugin; it skips when there is none.
-  # Scoped to that file so the path does not rebuild the rest of rccl-UnitTests.
+  # The Inspector tests load the in-tree Inspector plugin; they skip when there is none. Scoped to
+  # those files so the path does not rebuild the rest of rccl-UnitTests. The plugin ships with the
+  # tests for the same reason the stub above does: the packaged rccl-UnitTests runs with no build
+  # tree, and the compiled-in build path is then gone, so the tests fall back to
+  # RCCL_INSPECTOR_PLUGIN_NAME in the library directory. Deliberately not rocm_install(), which
+  # would also add it to the package export set.
   if(TARGET rccl-profiler-inspector)
     add_dependencies(rccl-UnitTests rccl-profiler-inspector)
-    set_source_files_properties(InspectorRingDropTests.cpp PROPERTIES COMPILE_DEFINITIONS
-      "RCCL_INSPECTOR_PLUGIN_SO=\"$<TARGET_FILE:rccl-profiler-inspector>\"")
+    set_source_files_properties(InspectorRingDropTests.cpp InspectorUserTagTests.cpp
+      InspectorCollAlgoTests.cpp
+      PROPERTIES COMPILE_DEFINITIONS
+      "RCCL_INSPECTOR_PLUGIN_SO=\"$<TARGET_FILE:rccl-profiler-inspector>\";RCCL_INSPECTOR_PLUGIN_NAME=\"$<TARGET_FILE_NAME:rccl-profiler-inspector>\"")
+    install(TARGETS rccl-profiler-inspector
+      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      COMPONENT tests)
   endif()
 
   # rccl-UnitTestsFixtures: Tests that only use header-only internal dependencies
@@ -891,6 +933,7 @@ if(BUILD_TESTS)
       GinAllGatherEligibilityTests.cpp
       GinAlltoAllEligibilityTests.cpp
       GinAllReduceEligibilityTests.cpp
+      HostHierAllReduceTests.cpp
       EnqueueTests.cpp
       LL128RegVariantKernel_test.cpp
       IpcsocketTests.cpp
@@ -1176,6 +1219,7 @@ if(BUILD_TESTS)
       transport/NetIbMPI/NetIbWqeLatMonUnitTests.cpp
       transport/NetIbMPI/NetIbWqeLatMonTests.cpp
       transport/RmaMPI/RmaMPITests.cpp
+      transport/RmaMPI/RmaMultiSegmentMPITests.cpp
       transport/NetIbMPI/StressTests.cpp
       transport/NetIbMPI/QpSharingTests.cpp
       transport/GinDeviceMPITests.cpp
@@ -1217,9 +1261,11 @@ if(BUILD_TESTS)
       DdaCollOpCountMPI_test.cpp
       DdaFabricSimpleMPITests.cpp
       DdaIpcIndexDataMPITests.cpp
+      DdaIpcBankedScratchMPITests.cpp
       DdaFp8MPITests.cpp
       DdaAlltoAllInPlaceMPITests.cpp
       DdaAlltoAllLLBankMPITests.cpp
+      HostHierAllReduceMPITests.cpp
       SymmetricAbortCheckModeMPITests.cpp
     )
 

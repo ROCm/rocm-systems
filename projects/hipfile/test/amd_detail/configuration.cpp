@@ -20,10 +20,28 @@
 #include <streambuf>
 #include <string>
 #include <system_error>
+#include <thread>
 
 using namespace hipFile;
 using namespace testing;
 using namespace std;
+
+// Calls write() on another thread while this thread calls read(), alternating
+// between true and false and ending with false. ThreadSanitizer reports a data
+// race if the value they share isn't atomic.
+static void
+read_while_writing(auto read, auto write)
+{
+    constexpr int iterations{1000};
+    jthread       writer{[&write] {
+        for (int i = 1; i <= iterations; ++i) {
+            write(i % 2 != 0);
+        }
+    }};
+    for (int i = 0; i < iterations; ++i) {
+        static_cast<void>(read());
+    }
+}
 
 HIPFILE_WARN_NO_GLOBAL_CTOR_OFF
 
@@ -115,6 +133,12 @@ struct HipFileConfiguration : public Test {
     {
         EXPECT_CALL(msys, getenv(StrEq(hipFile::Environment::UNSUPPORTED_FILE_SYSTEMS)))
             .WillOnce(Return(const_cast<char *>(hipfile_unsupported_file_systems)));
+    }
+
+    void expect_configuration_host(const char *hipfile_host)
+    {
+        EXPECT_CALL(msys, getenv(StrEq(hipFile::Environment::HOST)))
+            .WillOnce(Return(const_cast<char *>(hipfile_host)));
     }
 
     void expect_configuration_device_stream_pool_size(const char *hipfile_device_stream_pool_size)
@@ -271,6 +295,18 @@ TEST_F(HipFileConfiguration, FastpathEnabledIfDxgDetectionIsDisabled)
     ASSERT_TRUE(Configuration().fastpath());
 }
 
+TEST_F(HipFileConfiguration, FastpathOverrideCanBeWrittenWhileRead)
+{
+    Configuration config{};
+    expect_configuration_not_wsl();
+    expect_configuration_fastpath(nullptr);
+    ASSERT_TRUE(config.fastpath());
+
+    read_while_writing([&config] { return config.fastpath(); },
+                       [&config](bool enabled) { config.fastpath(enabled); });
+    ASSERT_FALSE(config.fastpath());
+}
+
 TEST_F(HipFileConfiguration, FallbackEnabledIfAllowCompatModeEnvironmentVariableIsNotSet)
 {
     expect_configuration_fallback(nullptr, nullptr);
@@ -339,6 +375,17 @@ TEST_F(HipFileConfiguration, FallbackEnabledWhenForceCompatTrueAndAllowCompatTru
     ASSERT_TRUE(Configuration().fallback());
 }
 
+TEST_F(HipFileConfiguration, FallbackOverrideCanBeWrittenWhileRead)
+{
+    Configuration config{};
+    expect_configuration_fallback(nullptr, nullptr);
+    ASSERT_TRUE(config.fallback());
+
+    read_while_writing([&config] { return config.fallback(); },
+                       [&config](bool enabled) { config.fallback(enabled); });
+    ASSERT_FALSE(config.fallback());
+}
+
 TEST_F(HipFileConfiguration, StatsLevelEnvironmentVariableIsNotSet)
 {
     expect_configuration_statslevel(nullptr);
@@ -379,6 +426,17 @@ TEST_F(HipFileConfiguration, UnsupportedFilesystemsDisabledIfEnvironmentVariable
 {
     expect_configuration_unsupported_file_systems("false");
     ASSERT_FALSE(Configuration().unsupportedFileSystems());
+}
+
+TEST_F(HipFileConfiguration, HostOverrideCanBeWrittenWhileRead)
+{
+    Configuration config{};
+    expect_configuration_host(nullptr);
+    ASSERT_TRUE(config.host());
+
+    read_while_writing([&config] { return config.host(); },
+                       [&config](bool enabled) { config.host(enabled); });
+    ASSERT_FALSE(config.host());
 }
 
 TEST_F(HipFileConfiguration, DeviceStreamPoolSizeEnvironmentVariableIsNotSet)

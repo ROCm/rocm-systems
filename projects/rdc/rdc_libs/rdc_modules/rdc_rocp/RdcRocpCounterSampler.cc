@@ -171,13 +171,39 @@ void CounterSampler::sample_counter_values(const std::vector<std::string>& count
   }
   out.resize(counter_sizes_.at(counter_cached->second.handle));
   counter_ = counter_cached->second;
-  rocprofiler_start_context(ctx_);
+  sample_context(out, duration);
+}
+
+void CounterSampler::sample_context(std::vector<rocprofiler_record_counter_t>& out,
+                                    uint64_t duration) {
+  // A context that a failed stop left counting keeps that read's counters, as rocprofiler-sdk
+  // starts a context that counts without asking for its counters again: stop it first.
+  int active = 0;
+  if (rocprofiler_context_is_active(ctx_, &active) == ROCPROFILER_STATUS_SUCCESS && active != 0) {
+    RocprofilerCall([&]() { return rocprofiler_stop_context(ctx_); },
+                    "stop of a context left counting", __FILE__, __LINE__);
+  }
+  const rocprofiler_status_t started = rocprofiler_start_context(ctx_);
+  if (started != ROCPROFILER_STATUS_SUCCESS) {
+    // rocprofiler-sdk makes a context active before it starts its counting, and a start that
+    // fails there leaves it active: stop it, so that it holds nothing until the next read. The
+    // stop's status is not checked: a context that the failed start left inactive is not found.
+    rocprofiler_stop_context(ctx_);
+  }
+  RocprofilerCall([&]() { return started; }, "start context", __FILE__, __LINE__);
   size_t out_size = out.size();
   // Wait for sampling window to collect metrics
   usleep(duration);
-  rocprofiler_sample_device_counting_service(ctx_, {}, ROCPROFILER_COUNTER_FLAG_NONE, out.data(),
-                                             &out_size);
-  rocprofiler_stop_context(ctx_);
+  const rocprofiler_status_t sampled = rocprofiler_sample_device_counting_service(
+      ctx_, {}, ROCPROFILER_COUNTER_FLAG_NONE, out.data(), &out_size);
+  // Stopped whether the sample worked or not; a failure of either fails the read.
+  const rocprofiler_status_t stopped = rocprofiler_stop_context(ctx_);
+  if (sampled != ROCPROFILER_STATUS_SUCCESS && stopped != ROCPROFILER_STATUS_SUCCESS) {
+    RDC_LOG(RDC_ERROR, "stop context failed after a failed sample: "
+                           << rocprofiler_get_status_string(stopped));
+  }
+  RocprofilerCall([&]() { return sampled; }, "sample device counting service", __FILE__, __LINE__);
+  RocprofilerCall([&]() { return stopped; }, "stop context", __FILE__, __LINE__);
   out.resize(out_size);
 }
 
@@ -214,9 +240,14 @@ void CounterSampler::set_profile(rocprofiler_context_id_t ctx,
 }
 
 size_t CounterSampler::get_counter_size(rocprofiler_counter_id_t counter) {
-  rocprofiler_counter_info_v1_t info;
-  rocprofiler_query_counter_info(counter, ROCPROFILER_COUNTER_INFO_VERSION_1,
-                                 static_cast<void*>(&info));
+  // A failed query fails the read: what it left in info is not the counter's size.
+  rocprofiler_counter_info_v1_t info = {};
+  RocprofilerCall(
+      [&]() {
+        return rocprofiler_query_counter_info(counter, ROCPROFILER_COUNTER_INFO_VERSION_1,
+                                              static_cast<void*>(&info));
+      },
+      "Could not query info for counter", __FILE__, __LINE__);
   return info.dimensions_instances_count;
 }
 
@@ -271,15 +302,34 @@ std::vector<rocprofiler_counter_record_dimension_info_t> CounterSampler::get_cou
 }
 
 int tool_init(rocprofiler_client_finalize_t, void*) {
-  // Get the agents available on the device
-  auto agents = CounterSampler::get_available_agents();
-  if (agents.empty()) {
-    RDC_LOG(RDC_ERROR, "No agents found\n");
-    return -1;
-  }
+  // rocprofiler-sdk calls this from hsa_init(): an exception must not leave it. On a failure,
+  // no sampler is listed, and the profiler's start reports that it has none.
+  //
+  // rocprofiler-sdk keeps the context that each sampler registered, with the sampler as its
+  // user_data, until the process ends, and has no call to drop one. So a sampler that the list
+  // drops, on a failure or on a later registration, which replaces the list, stays alive here.
+  static std::vector<std::shared_ptr<CounterSampler>> dropped;
+  auto& samplers = CounterSampler::get_samplers();
+  try {
+    dropped.insert(dropped.end(), samplers.begin(), samplers.end());
+    samplers.clear();
+    // Get the agents available on the device
+    auto agents = CounterSampler::get_available_agents();
+    if (agents.empty()) {
+      RDC_LOG(RDC_ERROR, "No agents found\n");
+      return -1;
+    }
 
-  for (auto agent : agents) {
-    CounterSampler::get_samplers().push_back(std::make_shared<CounterSampler>(agent.id));
+    // Room for the samplers made below, so that the catch drops them without allocating.
+    dropped.reserve(dropped.size() + agents.size());
+    for (auto agent : agents) {
+      samplers.push_back(std::make_shared<CounterSampler>(agent.id));
+    }
+  } catch (const std::exception& e) {
+    RDC_LOG(RDC_ERROR, "The profiler's samplers could not be made: " << e.what());
+    dropped.insert(dropped.end(), samplers.begin(), samplers.end());
+    samplers.clear();
+    return -1;
   }
 
   // no errors
@@ -454,18 +504,8 @@ void CounterSampler::sample_counters_with_packing(const std::vector<std::string>
     records.resize(profile.expected_size);
 
     counter_ = profile.config;
-
-    rocprofiler_start_context(ctx_);
-    size_t out_size = records.size();
-
-    // Wait for sampling window
-    usleep(duration);
-
-    rocprofiler_sample_device_counting_service(ctx_, {}, ROCPROFILER_COUNTER_FLAG_NONE,
-                                               records.data(), &out_size);
+    sample_context(records, duration);
     total_sample_calls++;
-    rocprofiler_stop_context(ctx_);
-    records.resize(out_size);
 
     // Decode records and aggregate values
     for (const auto& record : records) {

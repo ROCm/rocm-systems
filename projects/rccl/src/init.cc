@@ -24,6 +24,7 @@
 #include "rma.h"
 #include "diagnostics.h"
 #include "enqueue.h"
+#include "hier_host.h"
 #include "graph.h"
 #include "graph/topo.h"
 #include "argcheck.h"
@@ -52,6 +53,7 @@
 #include "param.h"
 #include "nvtx_payload_schemas.h"
 #include "utils.h"
+#include <atomic>
 #include <mutex>
 #include <unordered_map>
 #include "ce_coll.h"
@@ -576,6 +578,7 @@ static ncclResult_t commFree(ncclComm_t comm) {
     comm->hierarchicalInterComm = nullptr;
   }
   comm->hierarchicalCommsInitialized = false;
+  NCCLCHECK(rcclHostHierTeardown(comm));
 
   if (comm->symmetricSupport) {
     ncclResult_t finalizeResult = ncclSymkFinalize(comm);
@@ -874,6 +877,8 @@ static ncclResult_t commAlloc(struct ncclComm* comm, struct ncclComm* parent, in
   comm->hierarchicalLazyCalls = 0;
   comm->hierarchicalCommsInitialized = false;
   comm->hierarchicalTempBuffer = nullptr;
+  comm->hostHier = nullptr;
+  comm->hostHierState = rcclHostHierUnprobed;
   // Enable PAT for interComm hierarchical collectives
   comm->forcePatEnable = (parent != nullptr) ? parent->forcePatEnable : false;
   comm->patSharedQps = rcclParamPatSharedQps() != 0;
@@ -958,6 +963,9 @@ static ncclResult_t commAlloc(struct ncclComm* comm, struct ncclComm* parent, in
   comm->dmaBufSupport = (dmaBufSupported(comm) == ncclSuccess) ? true : false;
   // RCCL: only IB-MSEG registers one MR per segment for fd -1; split comms resolve the same net here.
   comm->rcclMultiSegNet = rcclMultiSegOn(comm->ncclNet == &ncclNetIbMseg);
+  // RCCL: a child comm takes the parent's RMA flag; a non-shared split re-inits RMA later but picks the same backend.
+  comm->rcclMultiSegRma =
+      parent ? parent->rcclMultiSegRma : rcclMultiSegOn(comm->rmaState.rmaProxyState.ncclRma == &IbMsegRmaIbProxy);
 
   // Initialize memory manager
   if (parent && parent->shareResources && parent->memManager) {
@@ -1437,6 +1445,14 @@ static void rcclSetIbGdrFlushFlag(struct ncclComm* comm, struct ncclComm* parent
 static ncclResult_t fillInfo(struct ncclComm* comm, struct ncclPeerInfo* info, uint64_t commHash) {
   cudaDeviceProp prop;
   info->rank = comm->rank;
+  info->rasDiagGeneration = 0;
+  if (comm->rank == 0 && comm->rasRegistered && ncclParamRasDiagnostics()) {
+    // Repeated shrinks can have the same communicator hash while both children are alive.
+    static std::atomic<uint32_t> nextGeneration{1};
+    do {
+      info->rasDiagGeneration = nextGeneration.fetch_add(1, std::memory_order_relaxed);
+    } while (info->rasDiagGeneration == 0);
+  }
   info->cudaDev = comm->cudaDev;
   info->nvmlDev = comm->nvmlDev;
   info->version = NCCL_VERSION_CODE;
@@ -2039,6 +2055,20 @@ static bool willEnableWarpSpeed(struct ncclComm* parent, struct ncclComm* comm, 
 }
 #endif
 
+// [RCCL] Only enter the extra bootstrap collective if rank 0 advertised an init-time report.
+static ncclResult_t startInitRasDiagnostics(struct ncclComm* comm) {
+  if (comm->peerInfo[0].rasDiagGeneration == 0) {
+    if (comm->rank == 0 && ncclParamRasDiagnostics() && ncclParamRasEnable() != 1)
+      (void)ncclRunRasDiagnostics(comm); // Print the usual RAS-disabled message.
+    return ncclSuccess;
+  }
+  bool queued = comm->rank == 0 && ncclRunRasDiagnostics(comm) == ncclSuccess;
+  if (comm->nRanks > 1)
+    NCCLCHECK(bootstrapBroadcast(comm->bootstrap, comm->rank, comm->nRanks, 0, &queued, sizeof(queued)));
+  if (queued && comm->rasRegistered) ncclRasCommExpectDiagnostics(comm);
+  return ncclSuccess;
+}
+
 static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* parent,
                                        uint64_t timers[TIMERS_INIT_COUNT]) {
   // We use 2 AllGathers
@@ -2097,9 +2127,10 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     bool nicFused;
     int minCTAs;
     int maxCTAs;
-    int symAgHierMaxBlocks;
-    int64_t symAgHierMaxChunkBytes;
     int64_t symCtas;
+    int symHierCtas;
+    int64_t symHierChunkBytes;
+    int64_t symHierPipeline;
   };
 
   int nChannelsOrig;
@@ -2704,9 +2735,10 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   allGather3Data[rank].p2pMaxPeers = comm->p2pMaxPeers;
   allGather3Data[rank].minCTAs = comm->config.minCTAs;
   allGather3Data[rank].maxCTAs = comm->config.maxCTAs;
-  allGather3Data[rank].symAgHierMaxBlocks = ncclSymkAgHierMaxBlocksLimit();
-  allGather3Data[rank].symAgHierMaxChunkBytes = int64_t(ncclSymkAgHierMaxChunkBytesLimit());
   allGather3Data[rank].symCtas = ncclParamSymCTAs();
+  allGather3Data[rank].symHierCtas = ncclSymkHierCtas();
+  allGather3Data[rank].symHierChunkBytes = int64_t(ncclSymkHierChunkBytes());
+  allGather3Data[rank].symHierPipeline = ncclParamSymHierPipeline();
 
   allGather3Data[rank].localNetDeviceCount = localNetDeviceCount;
   allGather3Data[rank].localNetCountByBw = localNetCountByBw;
@@ -2749,21 +2781,22 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     }
   }
 
-  // The hierarchical AllGather pairs blocks across ranks by index and chunk, so ranks that size its grid or
-  // chunks differently hang
+  // The hierarchical kernels pair blocks across ranks by index and chunk, so ranks that size their grid,
+  // chunks or pipeline differently hang
   if (ncclSymkHierAvailable(comm)) {
     for (int r = 0; r < nranks; r++) {
       const auto& mine = allGather3Data[rank];
       const auto& peer = allGather3Data[r];
-      if (peer.minCTAs != mine.minCTAs || peer.maxCTAs != mine.maxCTAs ||
-          peer.symAgHierMaxBlocks != mine.symAgHierMaxBlocks ||
-          peer.symAgHierMaxChunkBytes != mine.symAgHierMaxChunkBytes || peer.symCtas != mine.symCtas) {
-        WARN("CTA bounds or NCCL_SYM_CTAS/NCCL_SYM_AG_HIER_CTAS/NCCL_SYM_AG_HIER_CHUNK_BYTES mismatch: rank %d (%s) "
-             "has minCTAs %d maxCTAs %d sym CTAs %lld hier CTAs %d chunk %lld, rank %d (%s) has %d %d %lld %d %lld; "
-             "all ranks must match",
-             rank, mine.hostname, mine.minCTAs, mine.maxCTAs, (long long)mine.symCtas, mine.symAgHierMaxBlocks,
-             (long long)mine.symAgHierMaxChunkBytes, r, peer.hostname, peer.minCTAs, peer.maxCTAs,
-             (long long)peer.symCtas, peer.symAgHierMaxBlocks, (long long)peer.symAgHierMaxChunkBytes);
+      if (peer.minCTAs != mine.minCTAs || peer.maxCTAs != mine.maxCTAs || peer.symCtas != mine.symCtas ||
+          peer.symHierCtas != mine.symHierCtas || peer.symHierChunkBytes != mine.symHierChunkBytes ||
+          peer.symHierPipeline != mine.symHierPipeline) {
+        WARN("CTA bounds or NCCL_SYM_CTAS/NCCL_SYM_HIER_CTAS/NCCL_SYM_HIER_CHUNK_BYTES/NCCL_SYM_HIER_PIPELINE "
+             "mismatch: rank %d (%s) has minCTAs %d maxCTAs %d sym CTAs %lld hier CTAs %d hier chunk %lld "
+             "hier pipeline %lld, rank %d (%s) has %d %d %lld %d %lld %lld; all ranks must match",
+             rank, mine.hostname, mine.minCTAs, mine.maxCTAs, (long long)mine.symCtas, mine.symHierCtas,
+             (long long)mine.symHierChunkBytes, (long long)mine.symHierPipeline, r, peer.hostname, peer.minCTAs,
+             peer.maxCTAs, (long long)peer.symCtas, peer.symHierCtas, (long long)peer.symHierChunkBytes,
+             (long long)peer.symHierPipeline);
         ret = ncclInvalidUsage;
         goto fail;
       }
@@ -3063,7 +3096,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   }
   NCCLCHECKGOTO(ncclCalloc(&comm->gproxyConn, comm->nRanks), ret, fail);
 
-  if (ncclParamRasDiagnostics() && comm->rank == 0) ncclRunRasDiagnostics(comm);
+  NCCLCHECKGOTO(startInitRasDiagnostics(comm), ret, fail);
   if (ncclParamDiagnostics()) NCCLCHECKGOTO(ncclRunDiagnostics(comm), ret, fail);
 
   timers[TIMER_INIT_CONNECT] = clockNano();
@@ -4718,6 +4751,8 @@ static ncclResult_t commDestroySync(struct ncclAsyncJob* job_) {
   ncclResult_t ret = ncclSuccess;
   ncclResult_t proxyStopResult = ncclSuccess;
 
+  // [RCCL] Wait for the init-time RAS diagnostics; an abort skips the wait or ends it.
+  if (!COMPILER_ATOMIC_LOAD(comm->abortFlag, std::memory_order_acquire)) ncclRasCommWaitDiagnostics(comm);
   CUDACHECKGOTO(cudaSetDevice(comm->cudaDev), ret, fail);
 
   NCCLCHECKGOTO(latency_profiler::collTraceDestroy(comm), ret, fail);
@@ -4780,6 +4815,19 @@ static ncclResult_t commDestroySync(struct ncclAsyncJob* job_) {
     ncclResult_t ddaCloseRet = ncclSuccess;
     NCCLCHECKIGNORE(ncclDdaIpcCommClosePeerMappings(comm), ddaCloseRet);
     if (COMPILER_ATOMIC_LOAD(comm->abortFlag, std::memory_order_acquire) == 0) {
+      // [RCCL] Finalize the host-hierarchical child comms with their parent: commFree then destroys them without
+      // entering their host barriers, which ranks destroying finalized comms in different orders would never all reach.
+      // Only this comm's own finalize, destroy or setup releases its children, so they stay valid here.
+      ncclComm_t hierChildren[2];
+      const int nHierChildren = rcclHostHierChildren(comm, hierChildren);
+      for (int i = 0; i < nHierChildren; i++) {
+        if (hierChildren[i]->finalizeCalled) continue;
+        struct ncclCommFinalizeAsyncJob childJob;
+        childJob.comm = hierChildren[i];
+        const ncclResult_t childRet = commDestroySync((struct ncclAsyncJob*)&childJob);
+        hierChildren[i]->finalizeCalled = true;
+        if (childRet != ncclSuccess && ret == ncclSuccess) ret = childRet;
+      }
       int* hostRanks;
       int hostRank = 0;
       int nHostRanks = 0;
@@ -5128,7 +5176,38 @@ static ncclResult_t setCommAbortFlags(ncclComm_t comm, int value) {
   setChildAbortFlags(comm, uval);
   if (comm->abortFlag != nullptr) COMPILER_ATOMIC_STORE(comm->abortFlag, uval, std::memory_order_release);
   if (comm->abortFlagDev != nullptr) COMPILER_ATOMIC_STORE(comm->abortFlagDev, uval, std::memory_order_release);
+  ncclComm_t hierChildren[2];
+  rcclHostHierLock(comm);
+  const int nHierChildren = rcclHostHierChildren(comm, hierChildren);
+  for (int i = 0; i < nHierChildren; i++) (void)setCommAbortFlags(hierChildren[i], value);
+  rcclHostHierUnlock(comm);
   return ncclSuccess;
+}
+
+// The host-hierarchical children run uncaptured on the user stream, which no deviceStream sync waits for. Every such
+// launch records the child's doneEvent, except an addon one with RCCL_ADDON_DONE_EVENT_ORDERING=0, so that case
+// synchronizes the device instead. The children's abort flags must stay raised until this returns.
+static ncclResult_t syncHostHierChildren(ncclComm_t comm) {
+  ncclResult_t ret = ncclSuccess;
+  ncclComm_t hierChildren[2];
+  rcclHostHierLock(comm);
+  const int nHierChildren = rcclHostHierChildren(comm, hierChildren);
+  if (nHierChildren > 0 && rcclParamAddonDoneEventOrdering() == 0) {
+    int savedDev = -1;
+    if (cudaGetDevice(&savedDev) != cudaSuccess || cudaSetDevice(comm->cudaDev) != cudaSuccess ||
+        cudaDeviceSynchronize() != cudaSuccess) {
+      ret = ncclUnhandledCudaError;
+    }
+    if (savedDev >= 0 && savedDev != comm->cudaDev) (void)cudaSetDevice(savedDev);
+  } else {
+    for (int i = 0; i < nHierChildren; i++) {
+      if (hierChildren[i]->doneEvent != nullptr && cudaEventSynchronize(hierChildren[i]->doneEvent) != cudaSuccess) {
+        ret = ncclUnhandledCudaError;
+      }
+    }
+  }
+  rcclHostHierUnlock(comm);
+  return ret;
 }
 
 static ncclResult_t commRevokeAsync(struct ncclAsyncJob* job_) {
@@ -5142,6 +5221,7 @@ static ncclResult_t commRevokeAsync(struct ncclAsyncJob* job_) {
 
   NCCLCHECKGOTO(ncclStrongStreamSynchronize(&comm->sharedRes->hostStream), res, exit);
   NCCLCHECKGOTO(ncclStrongStreamSynchronize(&comm->sharedRes->deviceStream), res, exit);
+  NCCLCHECKGOTO(syncHostHierChildren(comm), res, exit);
 
   NCCLCHECKGOTO(ncclCommPollEventCallbacks(comm, /*waitSome=*/true), res, exit);
   NCCLCHECKGOTO(ncclCommPollCallbacks(comm, /*waitSome=*/false), res, exit);
@@ -5439,8 +5519,13 @@ ncclResult_t ncclCommShrink_impl(ncclComm_t comm, int* excludeRanksList, int exc
   if (shrinkFlags & NCCL_SHRINK_ABORT) {
     // [RCCL] Disable DDA on the parent comm; see ncclComm::ddaDisabledAfterAbort.
     comm->ddaDisabledAfterAbort = true;
+    // The abort below also reaches the host-hierarchical child comms, which pick their own algorithms.
+    ncclComm_t hierChildren[2];
+    const int nHierChildren = rcclHostHierChildren(comm, hierChildren);
+    for (int i = 0; i < nHierChildren; i++) hierChildren[i]->ddaDisabledAfterAbort = true;
     NCCLCHECKGOTO(setCommAbortFlags(comm, 1), res, exit);
     NCCLCHECKGOTO(ncclStrongStreamSynchronize(&comm->sharedRes->deviceStream), res, exit);
+    NCCLCHECKGOTO(syncHostHierChildren(comm), res, exit);
     if (__atomic_load_n(&comm->revokedFlag, __ATOMIC_ACQUIRE) && comm->localPersistentRefs != 0) {
       setChildAbortFlags(comm, 0u);
       COMPILER_ATOMIC_STORE(comm->abortFlag, 0u, std::memory_order_release);

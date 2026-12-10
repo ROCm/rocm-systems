@@ -284,9 +284,10 @@ like any other RDC change.
 - **Changing the app:** update `BOT` in `dme_sync/plan.py`, or the skip rules
   no longer see the bot's PRs.
 - **Changing the unit-test build:** the gates build `rdc_field_values_tests`
-  from the sources `tests/unit/CMakeLists.txt` lists. If the list uses a form
-  `unit_test_sources` in `dme_sync/runner.py` does not read (it reads
-  `${SRC_DIR}/` and `${PROJECT_SOURCE_DIR}/` `.cc` words), update it, or
+  from the sources and link options `tests/unit/CMakeLists.txt` gives it. If
+  they use a form `dme_sync/runner.py` does not read (`unit_test_sources`
+  reads `${SRC_DIR}/` and `${PROJECT_SOURCE_DIR}/` `.cc` words,
+  `unit_test_link_options` reads `LINKER:--wrap=` options), update it, or
   every run stops with `sandbox_error` ("the field-value tests do not build
   on the base"). In `tests/unit/test_field_values.cc`, a test that arms the
   fake's rules through a file (`RDC_FAKE_ARM`) uses `with_armed_fake`, and a

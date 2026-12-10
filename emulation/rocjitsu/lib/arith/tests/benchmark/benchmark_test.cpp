@@ -319,9 +319,9 @@ TEST(BenchmarkOperands, DivisionScalingSetsCondition) {
                OperandLayout::DivisionScaling);
     const auto call =
         wide ? rj_arith_v_div_scale_f64_w32_gfx12 : rj_arith_v_div_scale_f32_w32_gfx12;
-    ASSERT_EQ(
-        call(RJ_ARITH_SEMANTICS_COMPATIBILITY, UINT32_MAX, 0, r.d, &r.condition32, r.a, r.a, r.c),
-        RJ_ARITH_SUCCESS);
+    ASSERT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, UINT32_MAX, 0, r.d, &r.condition32,
+                   r.a, r.a, r.c),
+              RJ_ARITH_SUCCESS);
     EXPECT_EQ(r.condition32, UINT32_MAX);
     EXPECT_NE(r.d[wide ? 1 : 0][0], r.a[wide ? 1 : 0][0]);
   }

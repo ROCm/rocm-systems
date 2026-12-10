@@ -27,15 +27,15 @@
 #include "rocjitsu/kmd/linux/simulated_kfd.h"
 #include "rocjitsu/vm/amdgpu/aql/aql_packet_types.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/hwreg.h"
-#include "rocjitsu/vm/amdgpu/instruction_cache.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/hwreg.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_cache.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/interrupt_sink.h"
 #include "rocjitsu/vm/amdgpu/iod.h"
 #include "rocjitsu/vm/amdgpu/l1_scalar_cache.h"
 #include "rocjitsu/vm/amdgpu/l1_vector_cache.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/memory_side_cache.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/peer_memory_fabric.h"
@@ -10175,6 +10175,7 @@ TEST_F(KfdCdna5PeerBindingTest, ControlledRequesterVectorStoreRefreshesCachedPee
   }
   auto *endpoint = machine_->peer_memory_fabric();
   ASSERT_NE(endpoint, nullptr);
+  // All three payloads are nonzero. Stop on a stale reply too, before issuing another load.
   const auto read_vector = [&](uint32_t expected) {
     reader_wave->pc = code_va;
     units[0]->write_sgpr(reader_wave->sgpr_alloc().base + 4, static_cast<uint32_t>(address));
@@ -10183,7 +10184,7 @@ TEST_F(KfdCdna5PeerBindingTest, ControlledRequesterVectorStoreRefreshesCachedPee
     units[0]->write_vgpr(reader_wave->vgpr_alloc().base + 1, 0, 0);
     units[0]->step();
     for (int attempt = 0;
-         attempt < 32 && units[0]->read_vgpr(reader_wave->vgpr_alloc().base + 1, 0) != expected;
+         attempt < 32 && units[0]->read_vgpr(reader_wave->vgpr_alloc().base + 1, 0) == 0;
          ++attempt) {
       (void)engine_.step();
       units[0]->step();
@@ -10253,6 +10254,18 @@ TEST_F(KfdCdna5PeerBindingTest, ControlledRequesterVectorStoreRefreshesCachedPee
 
   read_vector(kAfter);
   EXPECT_EQ(endpoint->diagnostics().effects, before_store.effects + 2);
+
+  // Model a direct backing write protected by device-wide maintenance.
+  // After V$ and L2 miss, no IOD may return the previous peer value.
+  constexpr uint32_t kExternal = 0x42434445u;
+  {
+    auto lease = machine_->soc(0)->cache_coherence()->acquire_cache_maintenance(
+        rocjitsu::amdgpu::DeviceCacheOperation::WritebackInvalidate);
+    ASSERT_FALSE(lease.failed());
+    std::memcpy(backing.backing.data() + kOffset, &kExternal, sizeof(kExternal));
+  }
+  read_vector(kExternal);
+  EXPECT_EQ(endpoint->diagnostics().effects, before_store.effects + 3);
   process->unmap_pages(code_va, kBytes);
 }
 

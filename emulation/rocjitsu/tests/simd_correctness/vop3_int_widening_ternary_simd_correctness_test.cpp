@@ -1,35 +1,20 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-/// @file vop3_int_widening_ternary_simd_correctness_test.cpp
-/// @brief Bit-identity check (SIMD fast path vs scalar body) for the 32x32->64
-/// widening multiplies (v_mul_lo_u32, v_mul_hi_u32, v_mul_hi_i32) and three more
-/// integer ternary VOP3 ops (v_xad_u32 = (a^b)+c, v_and_or_b32 = (a&b)|c,
-/// v_lshl_or_b32 = (a<<(b&31))|c). The mul_hi forms use the
-/// fixed_size_simd<uint64_t/int64_t> widening pattern already proven for the
-/// 24-bit muls; mul_lo uses the plain `a * b` (uint32 wrap is identical
-/// signed/unsigned for the low half). The lshl_or shift count is masked to
-/// the low 5 bits to match x86 `shl` semantics. Each (case, rot) runs TWICE in
-/// the same process -- once forcing the scalar body, once the SIMD fast path,
-/// with identical inputs/EXEC -- and the two 64-lane result arrays are asserted
-/// equal with EXPECT_EQ (util::set_force_scalar_for_testing flips the gate
-/// in-process). In-process inactive lanes must keep the sentinel.
+// Decoded VOP3 INT WIDENING TERNARY execution with guest operands and execution masks.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-
-#include "util/simd.h"
 
 #include <array>
 #include <cstdint>
@@ -38,7 +23,6 @@
 #include <string>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t WF_SIZE = 64;
@@ -136,21 +120,10 @@ struct Fixture {
   }
 };
 
-// Restores the process force-scalar gate on scope exit so flipping it for an
-// in-process A/B comparison cannot leak into later tests in the same process.
-struct ForceScalarGuard {
-  bool orig;
-  ForceScalarGuard() : orig(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(orig); }
-};
-
 void check_case(const Case &c, uint64_t exec) {
-  ForceScalarGuard gate_guard;
-
   // Runs one (case, rot) in the requested execute mode (fresh Fixture + decode
   // per run isolates VGPR state).
-  auto run_mode = [&](bool force_scalar, uint32_t rot) -> std::array<uint32_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto execute = [&](uint32_t rot) -> std::array<uint32_t, WF_SIZE> {
     Fixture fx;
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -168,18 +141,12 @@ void check_case(const Case &c, uint64_t exec) {
   };
 
   for (uint32_t rot = 0; rot < kVals.size(); ++rot) {
-    const auto scalar_out = run_mode(/*force_scalar=*/true, rot);
-    const auto simd_out = run_mode(/*force_scalar=*/false, rot);
-
-    EXPECT_EQ(scalar_out, simd_out) << c.name << " rot=" << rot << " (exec=0x" << std::hex << exec
-                                    << "): SIMD path diverged from scalar body";
+    const auto result = execute(rot);
 
     for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
       const bool active = (exec >> lane) & 1ULL;
       if (!active) {
-        EXPECT_EQ(simd_out[lane], DST_SENTINEL)
-            << c.name << " rot=" << rot << ": clobbered inactive lane " << lane;
-        EXPECT_EQ(scalar_out[lane], DST_SENTINEL)
+        EXPECT_EQ(result[lane], DST_SENTINEL)
             << c.name << " rot=" << rot << ": clobbered inactive lane " << lane;
       }
     }
@@ -187,11 +154,9 @@ void check_case(const Case &c, uint64_t exec) {
 }
 
 void check_mad_u32_u16_opsel_high_halves(uint64_t exec) {
-  ForceScalarGuard gate_guard;
   constexpr uint32_t kOpSelSrc0Src1High = 0x3u;
 
-  auto run_mode = [&](bool force_scalar) -> std::array<uint32_t, WF_SIZE> {
-    util::set_force_scalar_for_testing(force_scalar);
+  auto execute = [&]() -> std::array<uint32_t, WF_SIZE> {
     Fixture fx;
     if (::testing::Test::HasFatalFailure()) {
       return {};
@@ -224,18 +189,16 @@ void check_mad_u32_u16_opsel_high_halves(uint64_t exec) {
     return out;
   };
 
-  const auto scalar_out = run_mode(/*force_scalar=*/true);
-  const auto simd_out = run_mode(/*force_scalar=*/false);
+  const auto result = execute();
   for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
     const bool active = (exec >> lane) & 1ULL;
     if (!active) {
-      EXPECT_EQ(scalar_out[lane], DST_SENTINEL) << "scalar clobbered inactive lane " << lane;
-      EXPECT_EQ(simd_out[lane], DST_SENTINEL) << "simd clobbered inactive lane " << lane;
+      EXPECT_EQ(result[lane], DST_SENTINEL) << "simd clobbered inactive lane " << lane;
       continue;
     }
     const uint32_t want = (lane + 7u) * (lane + 11u) + 0x12340000u + 1000u + lane;
-    EXPECT_EQ(scalar_out[lane], want) << "scalar lane " << lane;
-    EXPECT_EQ(simd_out[lane], want) << "simd lane " << lane;
+
+    EXPECT_EQ(result[lane], want) << "simd lane " << lane;
   }
 }
 
@@ -254,5 +217,4 @@ TEST(Vop3IntWideningTernarySimdCorrectness, PartialExec) {
 TEST(Vop3IntWideningTernarySimdCorrectness, MadU32U16_OpSelHighHalves) {
   check_mad_u32_u16_opsel_high_halves(/*exec=*/0xA5A5'F0F0'1234'8001ULL);
 }
-
 } // namespace

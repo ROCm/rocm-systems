@@ -1,4 +1,4 @@
-name: hipfile-doxygen
+name: "hipFile Doxygen"
 run-name: Build the hipFile API documentation with Doxygen
 
 env:
@@ -20,7 +20,7 @@ permissions:
 jobs:
   doxygen:
     name: Doxygen
-    runs-on: [ubuntu-24.04]
+    runs-on: [ubuntu-26.04]
     steps:
       - name: Set AIS CI container name
         # On non-pull_request triggering workflows, AIS_PR_NUMBER may be empty.
@@ -67,14 +67,17 @@ jobs:
       - name: Install LaTeX
         # Installed here rather than baked into the CI image because this is the
         # only job that needs it. These are the packages that Doxygen's LaTeX
-        # output needs to build a PDF.
+        # output needs to build a PDF. The image keeps the package lists from
+        # when it was built, and AMD can change a ROCm repo's release info (its
+        # Label, for example) after that, which apt-get update rejects without
+        # --allow-releaseinfo-change.
         run: |
           docker exec \
             -t \
             "${AIS_CONTAINER_NAME}" \
             /bin/bash -c '
               set -e
-              apt-get update
+              apt-get update --allow-releaseinfo-change
               apt-get install -y --no-install-recommends \
                 texlive-fonts-recommended \
                 texlive-latex-base \
