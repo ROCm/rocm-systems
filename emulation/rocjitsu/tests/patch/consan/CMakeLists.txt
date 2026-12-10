@@ -721,6 +721,7 @@ if(TARGET consan_hsa_runner)
                         _scenario
                         publication
                         publication_no_release
+                        publication_earlier_ds_wait
                         publication_wrong_token
                     )
                         consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly

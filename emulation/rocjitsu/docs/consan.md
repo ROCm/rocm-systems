@@ -382,7 +382,12 @@ operations. An aligned four-byte token with unique transitions 0→1 and 1→2
 can order the pair when every possible modifier is accounted for. An
 acquire-only control replaces the three-dword device writeback and one-dword
 LDS drain with four NOPs. Its load, store and XNACK waits remain in place.
-With complete evidence the overlapping pair remains a confirmed conflict.
+With complete evidence the overlapping pair remains a confirmed conflict
+when no earlier guest wait could have drained the LDS write. An earlier
+standalone or combined DS wait can participate in a workgroup release with
+the retained waits. In that case, replay leaves a dependent same-token pair
+unresolved. Replay applies the same rule to older captures whose weakened
+profile did not check for earlier waits.
 A second control uses two distinct four-byte tokens initialized to 0 and 1.
 It reaches the same consumer branch and retains the peer conflict.
 

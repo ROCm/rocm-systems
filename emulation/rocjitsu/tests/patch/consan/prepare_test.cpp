@@ -86,6 +86,37 @@ TEST(ConSanPublication, RequiresPristineReadyWaitReleaseScopeAndLiveAddressPair)
   }
 }
 
+TEST(ConSanPublication, EarlierCombinedWaitsCanDrainTheLdsWrite) {
+  const TargetProfile &target = *target_profile("gfx1250");
+  const std::vector<uint8_t> bytes =
+      test::read_fixture(test::target_fixture_path({"gfx1250", 32}, "publication_earlier_ds_wait"));
+  InputError error;
+  const FailureOr<InputProgram> original =
+      build_input_program(bytes, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(original.succeeded()) << error.message;
+  ASSERT_TRUE(original.value().publication);
+  // Change only the earlier LDS drain, leaving the four release-slot NOPs intact.
+  const size_t wait =
+      original.value().text_file_offset + original.value().publication->atomic_offset - 44;
+  ASSERT_EQ(wire::read_u32(bytes, wait), 0xbfc60000u); // s_wait_dscnt 0
+  constexpr std::array<std::pair<uint32_t, PublicationRelease>, 3> waits = {{
+      {0xbfc80100u, PublicationRelease::Unknown}, // LOADcnt=1, DScnt=0
+      {0xbfc90100u, PublicationRelease::Unknown}, // STOREcnt=1, DScnt=0
+      {0xbfc8003fu, PublicationRelease::Absent},  // LOADcnt=0, DScnt=no wait
+  }};
+  for (const auto &[encoding, release] : waits) {
+    SCOPED_TRACE(encoding);
+    std::vector<uint8_t> changed = bytes;
+    wire::write_u32(changed, wait, encoding);
+    const FailureOr<InputProgram> result =
+        build_input_program(changed, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(result.succeeded()) << error.message;
+    ASSERT_TRUE(result.value().publication);
+    EXPECT_EQ(result.value().publication->release, release);
+    EXPECT_EQ(result.value().publication->store_extent, 31u);
+  }
+}
+
 TEST(ConSanPublication, OverwrittenVccCannotProveGlobalStoreBounds) {
   const TargetProfile &target = *target_profile("gfx1250");
   const std::vector<uint8_t> bytes =

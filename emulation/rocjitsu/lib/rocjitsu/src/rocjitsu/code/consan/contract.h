@@ -410,8 +410,14 @@ struct ExcludedAccessSite {
   bool operator==(const ExcludedAccessSite &) const = default;
 };
 
-/// DevicePublication v1 encodes one aligned, returning U32 atomic addition by one,
-/// with a same-block device-scope release/acquire recipe and its original ready wait.
+enum class PublicationRelease : uint32_t {
+  Device = 1,
+  Unknown = 2,
+  Absent = 3,
+};
+
+/// One returning device-scope U32 add-one, its original acquire, and evidence
+/// about the preceding release.
 struct PublicationFacts {
   uint64_t atomic_offset = 0;
   // Every other admitted instruction that could modify global memory.
@@ -419,7 +425,7 @@ struct PublicationFacts {
   // Version zero is the original capture-only qualification. Version one can
   // bound all other stores to [pointer argument, pointer argument + extent).
   uint32_t version = 0;
-  bool release = true;
+  PublicationRelease release = PublicationRelease::Device;
   uint32_t store_base_argument = 0;
   uint32_t store_extent = 0;
   bool operator==(const PublicationFacts &) const = default;

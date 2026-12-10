@@ -251,7 +251,11 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
         return diagnostic.emit() << "invalid possible token modifier";
       previous = store;
     }
-    if (pub.version > 1 || (!pub.version && (!pub.release || pub.store_extent)) ||
+    if ((pub.release != PublicationRelease::Device && pub.release != PublicationRelease::Unknown &&
+         pub.release != PublicationRelease::Absent) ||
+        (!pub.version && pub.release != PublicationRelease::Device))
+      return diagnostic.emit() << "invalid publication release evidence";
+    if (pub.version > 1 || (!pub.version && pub.store_extent) ||
         (!pub.store_extent && pub.store_base_argument) ||
         (pub.store_extent && (pub.possible_stores.empty() || pub.store_base_argument % 8 ||
                               !util::is_range_in_bounds(pub.store_base_argument, 8,
@@ -683,7 +687,7 @@ FailureOr<std::vector<uint8_t>> encode_manifest(const Manifest &manifest,
     const PublicationFacts &pub = *manifest.publication;
     payload.u32(static_cast<uint32_t>(pub.possible_stores.size()) | (pub.version << 31));
     if (pub.version) {
-      payload.u32(pub.release);
+      payload.u32(static_cast<uint32_t>(pub.release));
       payload.u32(pub.store_base_argument);
       payload.u32(pub.store_extent);
     }
@@ -814,10 +818,12 @@ FailureOr<Manifest> decode_manifest(std::span<const uint8_t> bytes,
     stores &= 0x7fffffff;
     if (publication.version) {
       uint32_t release = 0;
-      if (!decoder.u32(release) || release > 1 || !decoder.u32(publication.store_base_argument) ||
-          !decoder.u32(publication.store_extent))
+      if (!decoder.u32(release) || release > static_cast<uint32_t>(PublicationRelease::Absent) ||
+          !decoder.u32(publication.store_base_argument) || !decoder.u32(publication.store_extent))
         return diagnostic.emit() << "invalid publication proof profile";
-      publication.release = release;
+      // Legacy zero only described the four NOPs. Earlier waits were unchecked.
+      publication.release =
+          release == 0 ? PublicationRelease::Unknown : static_cast<PublicationRelease>(release);
     }
     if (stores > limits.sites || stores > decoder.remaining() / 8)
       return diagnostic.emit() << "invalid publication table";

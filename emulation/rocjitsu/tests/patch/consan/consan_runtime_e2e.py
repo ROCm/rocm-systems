@@ -89,6 +89,7 @@ TENSOR_TILES = {
 CASES = (
     'publication',
     'publication_no_release',
+    'publication_earlier_ds_wait',
     'publication_wrong_token',
     *(
         f'{prefix}_{case}'
@@ -712,7 +713,8 @@ class Driver:
                 0xBFC50000,
             )
             wb = [0xEE0B007C, 0x00080000, 0]
-            weak = fixture_name == 'publication_no_release'
+            earlier_ds_wait = fixture_name == 'publication_earlier_ds_wait'
+            weak = fixture_name == 'publication_no_release' or earlier_ds_wait
             prefix = struct.pack(
                 '<9I',
                 load,
@@ -724,6 +726,13 @@ class Driver:
                 xcnt,
             )
             assert guest[pc - 36 : pc] == prepared[final - 36 : final] == prefix
+            if earlier_ds_wait:
+                # The original LDS drain precedes the addend definition.
+                assert (
+                    guest[pc - 44 : pc - 40]
+                    == prepared[final - 44 : final - 40]
+                    == struct.pack('<I', ds)
+                )
             acquire = struct.pack('<5I', 0xEE0AC07C, 0x00080000, 0, load, ds)
             assert (
                 guest[pc + 16 : pc + 36] == prepared[final + 16 : final + 36] == acquire
