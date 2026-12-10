@@ -495,8 +495,8 @@ private:
 };
 
 // Thread-local flag: set to true inside get_indirect() just before its
-// static-init guard for _instance locks, so rocprofsys_preload() can detect
-// and skip a re-entrant call on the same thread (AIPROFSYST-894).
+// static-init guard for s_instance locks, so rocprofsys_preload() can detect
+// and skip a re-entrant call on the same thread.
 thread_local bool g_get_indirect_in_progress = false;
 
 inline indirect&
@@ -1180,10 +1180,51 @@ extern "C"
     ompt_start_tool_result_t* ompt_start_tool(unsigned int omp_version,
                                               const char*  runtime_version)
     {
+        // rocprofiler_ompt_start_tool() (called via ompt_start_tool_f) checks
+        // rocprofiler::registration::get_init_status() and returns NULL if the
+        // SDK has not been configured yet via rocprofiler_configure().
+        //
+        // ompt_start_tool() is invoked from ompt_libomp_connect() which is called
+        // from the binary's DT_INIT_ARRAY (__tgt_register_lib -> initRuntime ->
+        // connectLibrary).  At this point the first HSA API call (which normally
+        // triggers rocprofiler_configure()) has not happened yet, so the SDK is
+        // unconfigured.  rocprofiler_ompt_start_tool() would return NULL, libomp
+        // would set ompt_enabled=0, and all target_emi/target_submit_emi callbacks
+        // would be permanently lost.
+        //
+        // Fix: call rocprofiler_force_configure(rocprofiler_configure) now to
+        // drive the SDK configuration path before forwarding to the real tool.
+        // rocprofiler_configure (librocprof-sys.so) registers tracing services
+        // with the SDK without calling any OMP functions, so this is safe even
+        // though we are inside libomp's serial-init lock.
+        {
+            // librocprofiler-sdk.so is loaded as a DT_NEEDED dep of librocprof-sys.so
+            // which is opened with RTLD_LOCAL.  Its symbols are therefore NOT visible
+            // via RTLD_DEFAULT.  Obtain the librocprof-sys.so handle via RTLD_NOLOAD
+            // to reach rocprofiler_force_configure inside its deps.
+            const auto& omnilib = get_indirect().get_omni_library();
+            if(!omnilib.empty())
+            {
+                void* handle = dlopen(omnilib.c_str(), RTLD_NOLOAD | RTLD_LAZY);
+                if(handle)
+                {
+                    using configure_func_t  = void* (*)(unsigned int, void*, unsigned int, void*, void*);
+                    using force_configure_t = int (*)(configure_func_t);
+                    auto* configure    = reinterpret_cast<configure_func_t>(
+                        dlsym(handle, "rocprofiler_configure"));
+                    auto* force_config = reinterpret_cast<force_configure_t>(
+                        dlsym(handle, "rocprofiler_force_configure"));
+                    if(force_config && configure)
+                        force_config(configure);
+                    dlclose(handle);
+                }
+            }
+        }
         return ROCPROFSYS_DL_INVOKE(get_indirect().ompt_start_tool_f, omp_version,
                                     runtime_version);
     }
 #endif
+
 }
 
 namespace rocprofsys::dl
@@ -1374,12 +1415,6 @@ rocprofsys_preload()
         // librocprof-sys.so. The linker then calls our .init_array as a NEEDED
         // dependency of librocprof-sys.so -- and calling get_indirect() again here
         // would re-enter its locked C++ static-init guard and throw
-        // recursive_init_error.
-        //
-        // g_get_indirect_in_progress is a thread-local flag set inside get_indirect()
-        // just before the static-init guard for _instance locks. If it is already
-        // true, get_indirect() is in progress on this thread and must not be called
-        // again.
         if(get_env(env_vars::USE_OMPT, false) && !g_get_indirect_in_progress)
         {
             (void) get_indirect();
