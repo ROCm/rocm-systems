@@ -6723,6 +6723,28 @@ def test_generated_legal_64bit_dpp_uses_masked_commit_for_both_dwords(
     assert 'write_operand_storage64' not in add_f64
 
 
+@pytest.mark.parametrize(
+    ('arch', 'inactive_uses_bound_ctrl'),
+    [('cdna1', False), ('cdna2', True), ('cdna3', True), ('cdna4', True)],
+)
+def test_cdna_dpp_inactive_source_follows_bound_ctrl(
+    amdgpu_generated_root: Path, arch: str, inactive_uses_bound_ctrl: bool
+):
+    # MI210, MI300A and MI350X: an inactive DPP16 source suppresses the write
+    # with BOUND_CTRL=0 and reads +0 with BOUND_CTRL=1. No MI100 capture.
+    arch_root = amdgpu_generated_root / arch
+    vop1 = _execution_source_path(
+        arch_root / 'vop1.cpp', _profile_for_arch(arch)
+    ).read_text()
+    body = _generated_method_body(vop1, 'VCvtF16F32Vop1', 'VCvtF32F16Vop1')
+    flag = 'true' if inactive_uses_bound_ctrl else 'false'
+    assert f'dpp_fi_, wf.exec(), {flag});' in body
+    encodings_h = (arch_root / 'encodings.h').read_text()
+    vop1_class = _generated_class_body(encodings_h, 'Vop1')
+    fi_default = 0 if inactive_uses_bound_ctrl else 1
+    assert f'uint32_t dpp_fi_ = {fi_default};' in vop1_class
+
+
 def test_generated_dpp_commit_separates_modern_source_and_destination_masks(
     amdgpu_generated_root: Path,
 ):
