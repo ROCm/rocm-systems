@@ -975,6 +975,9 @@ memory:
   Unit_hipMemcpyBatchAsync_P2P_Functional:
     <<: *level_default
     tags: [transfer, multigpu]
+  Unit_hipMemcpyBatchAsync_EntryCount:
+    <<: *level_default
+    tags: [transfer]
   Unit_hipMemcpyBatchAsync_IndirectCopy:
     <<: *level_default
     tags: [transfer]

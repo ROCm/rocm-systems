@@ -2441,6 +2441,100 @@ HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_NestedBufferViews) {
 
 #endif  // HT_AMD && !defined(_WIN32)
 
+#if HT_AMD
+/**
+ * Test Description
+ * ------------------------
+ * - Verifies that every entry of a batch is copied (or swapped) when the count is around the 65535
+ * entries one SDMA batch op holds (1024 for indirect ops). Before the batch was split, 65537
+ * entries copied only the first one and still returned success.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemcpyBatchAsync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.1
+ */
+HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_EntryCount) {
+  constexpr size_t kEntry = 64;
+  constexpr size_t kStride = 2 * kEntry;  // No two entries are adjacent.
+  constexpr unsigned int kIndirect = hipMemcpyFlagExtOpIndirectSrc | hipMemcpyFlagExtOpIndirectDst;
+  const size_t count = GENERATE(as<size_t>{}, 1025, 65535, 65536, 65537, 70000, 131073);
+  // PreferCE keeps the copies on SDMA; by default they run on the shader.
+  const auto [flags, multicast] = GENERATE(table<unsigned int, bool>(
+      {{hipMemcpyFlagExtPreferCE, false}, {hipMemcpyFlagExtPreferCE, true},
+       {hipMemcpyFlagExtOpSwap, false}, {hipMemcpyFlagExtOpIndirectSrc, false},
+       {hipMemcpyFlagExtOpIndirectDst, false},
+       {hipMemcpyFlagExtOpIndirectSrc | hipMemcpyFlagExtOpIndirectDst, false}}));
+  CAPTURE(count, flags, multicast);
+
+  if ((flags & hipMemcpyFlagExtOpSwap) &&
+      getSwapExpectedReturn(LinearAllocs::hipMalloc, LinearAllocs::hipMalloc) != hipSuccess) {
+    HIP_SKIP_TEST("SDMA swap is not supported on this device.");
+  }
+  if ((flags & kIndirect) &&
+      getIndirectExpectedReturn(LinearAllocs::hipMalloc, LinearAllocs::hipMalloc) != hipSuccess) {
+    HIP_SKIP_TEST("SDMA indirect copies are not supported on this device.");
+  }
+
+  // Buffers start with different non-zero entry bytes between pad bytes that no copy touches, so
+  // each buffer is compared whole.
+  const size_t total = count * kStride;
+  const auto make_pattern = [&](size_t seed) {
+    std::vector<unsigned char> pattern(total, 0xEE);
+    for (size_t i = 0; i < count; ++i) {
+      for (size_t b = 0; b < kEntry; ++b) {
+        pattern[i * kStride + b] = static_cast<unsigned char>(1 + (i * 7 + b + seed) % 250);
+      }
+    }
+    return pattern;
+  };
+  const std::vector<unsigned char> initial_src = make_pattern(0);
+  const std::vector<unsigned char> initial_dst = make_pattern(100);
+  std::vector<unsigned char> expected_dst = initial_src;
+  for (size_t i = 0; multicast && i < count; ++i) {
+    std::copy_n(initial_src.begin(), kEntry, expected_dst.begin() + i * kStride);
+  }
+
+  HIP_CHECK(hipSetDevice(0));
+  LinearAllocGuard<unsigned char> src(LinearAllocs::hipMalloc, total);
+  LinearAllocGuard<unsigned char> dst(LinearAllocs::hipMalloc, total);
+  fillBuffer(src.ptr(), initial_src, LinearAllocs::hipMalloc);
+  fillBuffer(dst.ptr(), initial_dst, LinearAllocs::hipMalloc);
+
+  // An indirect side names a slot holding the real pointer; entry i uses slot i.
+  std::vector<void*> src_ptrs(count);
+  std::vector<void*> dst_ptrs(count);
+  for (size_t i = 0; i < count; ++i) {
+    src_ptrs[i] = src.ptr() + (multicast ? 0 : i * kStride);
+    dst_ptrs[i] = dst.ptr() + i * kStride;
+  }
+  LinearAllocGuard<void*> src_slots(LinearAllocs::hipMalloc, count * sizeof(void*));
+  LinearAllocGuard<void*> dst_slots(LinearAllocs::hipMalloc, count * sizeof(void*));
+  HIP_CHECK(hipMemcpy(src_slots.ptr(), src_ptrs.data(), count * sizeof(void*),
+                      hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemcpy(dst_slots.ptr(), dst_ptrs.data(), count * sizeof(void*),
+                      hipMemcpyHostToDevice));
+  for (size_t i = 0; i < count; ++i) {
+    if (flags & hipMemcpyFlagExtOpIndirectSrc) src_ptrs[i] = src_slots.ptr() + i;
+    if (flags & hipMemcpyFlagExtOpIndirectDst) dst_ptrs[i] = dst_slots.ptr() + i;
+  }
+
+  StreamGuard stream_guard(Streams::created);
+  std::vector<size_t> sizes(count, kEntry);
+  hipMemcpyAttributes attr{hipMemcpySrcAccessOrderStream, {}, {}, flags};
+  size_t attrs_idxs[1] = {0};
+  HIP_CHECK(hipMemcpyBatchAsync(dst_ptrs.data(), src_ptrs.data(), sizes.data(), count, &attr,
+                                attrs_idxs, 1, nullptr, stream_guard.stream()));
+  HIP_CHECK(hipStreamSynchronize(stream_guard.stream()));
+
+  requireBufferEquals(dst.ptr(), expected_dst, LinearAllocs::hipMalloc);
+  if (flags & hipMemcpyFlagExtOpSwap) {
+    requireBufferEquals(src.ptr(), initial_dst, LinearAllocs::hipMalloc);
+  }
+}
+#endif  // HT_AMD
+
 /**
  * End doxygen group MemoryTest.
  * @}
