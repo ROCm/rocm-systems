@@ -9803,27 +9803,32 @@ TEST(CommandProcessorAqlTest, CuIdleDoesNotExecutePm4AfterPeerGridFault) {
       owner.cp()->drain_fanout_inbox_for_test();
       peer.cp()->drain_fanout_inbox_for_test();
 
+      // An idle CU refills through a dispatch continuation at the current tick;
+      // step each engine until that continuation has run.
+      const auto run_idle_refill = [](VmFixture &f, const auto &done) {
+        (void)f.cu()->execute_quantum();
+        for (unsigned step = 0; step < 8 && !done() && f.engine->step(); ++step) {
+        }
+      };
       if (blocked_before_fault) {
-        (void)owner.cu()->execute_quantum();
+        run_idle_refill(owner, [] { return false; });
         EXPECT_EQ(owner.mem()->read32(kOutput), 0u);
         EXPECT_EQ(owner.mem()->read32(kCounter), 0u);
         EXPECT_EQ(owner.cp()->prepare_unregister_queue_registration(owner_registration),
                   amdgpu::QueuePrepareCloseStatus::Busy);
       }
 
-      // Drive the idle callbacks directly so the owner's queued fault notification
-      // cannot run before its CU-idle path observes the shared grid-fault latch.
-      (void)peer.cu()->execute_quantum();
+      run_idle_refill(peer, [&] { return grid->faulted(); });
       ASSERT_TRUE(grid->faulted());
       ASSERT_TRUE(peer.cp()->queue_faulted_for_test(1, 0));
       ASSERT_FALSE(owner.cp()->queue_faulted_for_test(1, 0));
+      EXPECT_TRUE(owner.cp()->has_dispatch_for_test(1, 0, 99));
+      // Opening the gate must not let the owner's refill run the command buffer
+      // of a grid the peer has faulted.
       owner.mem()->write32(kGate, 1);
-      (void)owner.cu()->execute_quantum();
+      run_idle_refill(owner, [&] { return owner.cp()->queue_faulted_for_test(1, 0); });
       EXPECT_EQ(owner.mem()->read32(kOutput), 0u);
       EXPECT_EQ(owner.mem()->read32(kCounter), 0u);
-      EXPECT_EQ(completion_signal_value(owner.mem(), kSignal), 1);
-      EXPECT_TRUE(owner.cp()->has_dispatch_for_test(1, 0, 99));
-      owner.cp()->drain_fanout_inbox_for_test();
       EXPECT_TRUE(owner.cp()->queue_faulted_for_test(1, 0));
       EXPECT_FALSE(owner.cp()->has_dispatch_for_test(1, 0, 99));
       EXPECT_EQ(owner.cp()->prepare_unregister_queue_registration(owner_registration),
