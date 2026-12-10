@@ -18428,7 +18428,9 @@ TEST(ArithBridgeTest, CdnaHalfBinaryVop2AndDppZeroExtend) {
 }
 
 TEST(ArithBridgeTest, CdnaHalfMacVop2AndDpp) {
-  for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+  static_assert(cdna1::kVMacF16Vop2 == cdna3::kVMacF16Vop2);
+  for (auto arch :
+       {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     for (bool dpp : {false, true}) {
       BridgeFixture fixture(arch, 64);
       ASSERT_NE(fixture.wave, nullptr);
@@ -18441,7 +18443,9 @@ TEST(ArithBridgeTest, CdnaHalfMacVop2AndDpp) {
       }
       const uint16_t source = dpp ? amdgpu::SRC_DPP : 256;
       const auto first =
-          arch == rocjitsu::IsaFamily::Cdna3
+          arch == rocjitsu::IsaFamily::Cdna1
+              ? cdna1::build_vop2(cdna1::kVMacF16Vop2, {.src0 = source, .vsrc1 = 1, .vdst = 2})
+          : arch == rocjitsu::IsaFamily::Cdna3
               ? cdna3::build_vop2(cdna3::kVMacF16Vop2, {.src0 = source, .vsrc1 = 1, .vdst = 2})
               : cdna4::build_vop2(cdna4::kVMacF16Vop2, {.src0 = source, .vsrc1 = 1, .vdst = 2});
       // Row mirror, all row/bank enables; source VGPR 0.
@@ -18453,7 +18457,7 @@ TEST(ArithBridgeTest, CdnaHalfMacVop2AndDpp) {
       for (unsigned lane = 0; lane < 64; ++lane) {
         const bool active = dpp || lane == 0 || lane == 63;
         const bool source_is_two = bool(lane & 1) != dpp;
-        // MI300A and MI350X v_mac_f16 (e32 and DPP) clear VDST[31:16].
+        // MI100, MI300A and MI350X v_mac_f16 (e32 and DPP) clear VDST[31:16].
         const uint32_t expected = active ? (source_is_two ? 0x4200U : 0x4000U) : 0xdead3c00U;
         EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, lane), expected) << lane;
       }
