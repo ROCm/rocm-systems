@@ -1338,6 +1338,15 @@ contract:
   Contract_PointerInfo_HipPointerGetAttribute_MemoryType_MatchesGetAttributes:
     <<: *level_0
     tags: [pointer_info, P0]
+  Contract_PointerInfo_HipPointerGetAttribute_MempoolHandleLivePoolAllocation_ReturnsOwningPool:
+    <<: *level_0
+    tags: [pointer_info, P0]
+  Contract_PointerInfo_HipPointerGetAttribute_MempoolHandleNonPoolAllocation_ReturnsNull:
+    <<: *level_0
+    tags: [pointer_info, P0]
+  Contract_PointerInfo_HipPointerGetAttribute_MempoolHandleFreedPoolAllocation_IsRejected:
+    <<: *level_0
+    tags: [pointer_info, P0]
   Contract_PointerInfo_HipMemGetAddressRange_Default_ReturnsBaseAndSize:
     <<: *level_0
     tags: [pointer_info, P0]

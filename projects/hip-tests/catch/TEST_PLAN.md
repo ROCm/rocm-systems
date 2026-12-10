@@ -13,8 +13,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 
 | Tier | Cases | Tagged | Missing `@asserts` |
 |---|---:|---:|---:|
-| `contract` | 662 | 662 | 0 |
-| **total** | **662** | **662** | **0** |
+| `contract` | 665 | 665 | 0 |
+| **total** | **665** | **665** | **0** |
 
 ## Tier: `contract`
 
@@ -1068,13 +1068,16 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_PitchedMemory_HipMemcpy2D_Default_HostDeviceRoundTripsRows` | hipMemcpy2D | a pitched host->device->host 2D round trip preserves every row's bytes |
 | `Contract_PitchedMemory_HipMemcpy2D_Default_SingleRowRoundTripsBytes` | hipMemcpy2D | a single-row pitched 2D round trip preserves all bytes in that row |
 
-### `pointer_info` (7 cases)
+### `pointer_info` (10 cases)
 
 | Case | API | Asserts |
 |---|---|---|
 | `Contract_PointerInfo_HipMemGetAddressRange_Default_ReturnsBaseAndSize` | hipMemGetAddressRange | an interior device pointer resolves to the allocation base and a size spanning the interior offset |
 | `Contract_PointerInfo_HipMemGetInfo_Default_FreeNotGreaterThanTotal` | hipMemGetInfo | reports a positive total and free memory never exceeding total |
 | `Contract_PointerInfo_HipPointerGetAttribute_MemoryType_MatchesGetAttributes` | hipPointerGetAttribute | the single MEMORY_TYPE query agrees with hipPointerGetAttributes for the same device pointer (or is cleanly unsupported) |
+| `Contract_PointerInfo_HipPointerGetAttribute_MempoolHandleFreedPoolAllocation_IsRejected` | hipPointerGetAttribute | MEMPOOL_HANDLE rejects a pool allocation after hipFreeAsync with hipErrorInvalidValue |
+| `Contract_PointerInfo_HipPointerGetAttribute_MempoolHandleLivePoolAllocation_ReturnsOwningPool` | hipPointerGetAttribute | MEMPOOL_HANDLE returns the owning pool for any address in a live hipMallocFromPoolAsync allocation |
+| `Contract_PointerInfo_HipPointerGetAttribute_MempoolHandleNonPoolAllocation_ReturnsNull` | hipPointerGetAttribute | MEMPOOL_HANDLE succeeds and returns nullptr for a hipMalloc allocation, which belongs to no pool |
 | `Contract_PointerInfo_HipPointerGetAttributes_DeviceAllocation_ReportsDeviceType` | hipPointerGetAttributes | a device allocation reports device memory type, its owning device, and matching devicePointer |
 | `Contract_PointerInfo_HipPointerGetAttributes_HostAllocation_ReportsHostType` | hipPointerGetAttributes | a pinned host allocation reports host memory type and a matching hostPointer |
 | `Contract_PointerInfo_HipPointerGetAttributes_ManagedAllocation_ReportsManagedOrUnified` | hipPointerGetAttributes | a managed allocation reports managed/unified memory type and its owning device (or managed memory is skipped) |
