@@ -772,6 +772,11 @@ class GpuAgent : public GpuAgentInt {
 
   double historical_clock_ratio_;
 
+  // @brief os::TimeNanos() time before which TranslateTime does not resample a
+  // GPU clock counter found stalled; 0 if never found stalled.  Protected by
+  // t1_lock_.
+  uint64_t clock_stall_retry_time_;
+
   // @brief Offset (in GPU ticks) between the packet timestamp clock and the
   // GPUClockCounter from GetClockCounters.  Non-zero on Windows and WSL (DXG),
   // where the two GPU clock domains share frequency but differ in epoch (AQL
