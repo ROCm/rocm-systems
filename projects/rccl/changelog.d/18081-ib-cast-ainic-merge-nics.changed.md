@@ -1,0 +1,1 @@
+* On AINIC, the `IB-CAST` transport no longer fuses several NICs into one virtual NIC unless `NCCL_IB_MERGE_NICS=1` is set, as documented. Previously the default of `1` made fusion happen on AINIC without the variable set. Other NICs keep fusing by default.

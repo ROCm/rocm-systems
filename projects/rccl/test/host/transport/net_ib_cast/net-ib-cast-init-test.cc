@@ -463,12 +463,26 @@ TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_AinicWithMergeNicsNotOne_Refus
   EXPECT_EQ(Make({0, 1}, &d), ncclInvalidUsage);
 }
 
-// AINIC is meant to fuse NICs only on an explicit NCCL_IB_MERGE_NICS=1, but 1 is the default.
-// Pins AICOMRCCL-3088; a fix flips this pin.
-TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_KnownBug_AinicFusesNicsByDefault) {
+TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_AinicByDefault_RefusesToFuse) {
   g_rcclUseAinicValue = true;
   int d = -1;
-  EXPECT_EQ(Make({0, 1}, &d), ncclSuccess);
+  EXPECT_EQ(Make({0, 1}, &d), ncclInvalidUsage);
+  EXPECT_EQ(IbCastNMergedDevs, 0);
+  ASSERT_EQ(Make({0}, &d), ncclSuccess);  // a single device is not a fusion
+}
+
+TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_AinicWithMergeNicsSetToOne_Fuses) {
+  g_rcclUseAinicValue = true;
+  params_.Set("IB_MERGE_NICS", 1);
+  int d = -1;
+  ASSERT_EQ(Make({0, 1}, &d), ncclSuccess);
+  EXPECT_EQ(IbCastMergedDevs[d].vProps.ndevs, 2);
+}
+
+TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_NotAinicByDefault_Fuses) {
+  g_rcclUseAinicValue = false;
+  int d = -1;
+  ASSERT_EQ(Make({0, 1}, &d), ncclSuccess);
   EXPECT_EQ(IbCastMergedDevs[d].vProps.ndevs, 2);
 }
 
