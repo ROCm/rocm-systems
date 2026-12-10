@@ -66,7 +66,7 @@ amdsmi_card_form_factor_t PcieInfoSlotType(const char* board_info) {
 
 }  // namespace
 
-// Each board type the driver reports maps to its own value.
+// Each board type the driver reports maps to its own value, and any other type to UNKNOWN.
 TEST(GpuUnit, PcieSlotTypeFollowsBoardInfo) {
   const struct {
     const char* board_info;
@@ -76,6 +76,7 @@ TEST(GpuUnit, PcieSlotTypeFollowsBoardInfo) {
       {"type : cem\n", RSMI_PCIE_SLOT_CEM},
       {"type : eam\n", RSMI_PCIE_SLOT_EAM},
       {"type : unknown\n", RSMI_PCIE_SLOT_UNKNOWN},
+      {"type : not_a_board\n", RSMI_PCIE_SLOT_UNKNOWN},
   };
   for (const auto& c : cases) {
     SCOPED_TRACE(c.board_info);
@@ -96,7 +97,8 @@ TEST(GpuUnit, PcieSlotTypeWithoutBoardInfoIsNotSupported) {
   EXPECT_EQ(rsmi_dev_pcie_slot_type_get(device.index(), &type), RSMI_STATUS_NOT_SUPPORTED);
 }
 
-// The public API reports every board type, and PCIE for a type it does not know or none at all.
+// The public API reports every board type, UNKNOWN for a type it does not know, and PCIE when
+// there is no board_info file.
 TEST(GpuUnit, PcieInfoReportsTheBoardFormFactor) {
   ScopedAmdsmiInit smi_init;
   const struct {
@@ -107,7 +109,7 @@ TEST(GpuUnit, PcieInfoReportsTheBoardFormFactor) {
       {"type : oam\n", AMDSMI_CARD_FORM_FACTOR_OAM},
       {"type : cem\n", AMDSMI_CARD_FORM_FACTOR_CEM},
       {"type : unknown\n", AMDSMI_CARD_FORM_FACTOR_UNKNOWN},
-      {"type : not_a_board\n", AMDSMI_CARD_FORM_FACTOR_PCIE},
+      {"type : not_a_board\n", AMDSMI_CARD_FORM_FACTOR_UNKNOWN},
       {nullptr, AMDSMI_CARD_FORM_FACTOR_PCIE},
   };
   for (const auto& c : cases) {
