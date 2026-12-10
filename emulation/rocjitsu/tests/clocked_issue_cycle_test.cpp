@@ -12,6 +12,7 @@
 #include "rocjitsu/vm/amdgpu/cu/instruction_timing.h"
 #include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront_slot.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
@@ -647,15 +648,16 @@ std::vector<WaitCounterType> reserved_counters(rocjitsu::IsaFamily arch,
   if (!decoded.succeeded()) {
     return {};
   }
-  const auto timing = InstructionTiming::classify(std::move(decoded.value()), kProgram, 32);
+  const auto timing = InstructionTiming::classify(std::move(decoded.value()), arch, kProgram, 32);
   EXPECT_TRUE(timing.has_value());
   return timing ? sorted_counters(timing->counters) : std::vector<WaitCounterType>{};
 }
 
 /// Issue the one instruction @p encoding on an @p arch CU, from a wave whose
-/// EXEC is @p exec; @p charges receives what it charged.
+/// EXEC is @p exec in a workgroup of @p waves waves; @p charges receives what
+/// it charged.
 void issue_charges(rocjitsu::IsaFamily arch, std::span<const uint32_t> encoding, uint64_t exec,
-                   MemoryPipeline::WaitCounterTokens &charges) {
+                   MemoryPipeline::WaitCounterTokens &charges, uint32_t waves = 1) {
   GpuMemory memory{"issue_memory"};
   L2Cache l2{"issue_l2"};
   std::unique_ptr<ComputeUnitCore> cu;
@@ -666,16 +668,25 @@ void issue_charges(rocjitsu::IsaFamily arch, std::span<const uint32_t> encoding,
   for (size_t i = 0; i < 4; ++i) {
     memory.write32(kProgram + (encoding.size() + i) * 4, kEndpgm);
   }
-  Wavefront *wave = cu->dispatch_wf(/*wg_id=*/0, kProgram, kSgprs, kVgprs);
-  ASSERT_NE(wave, nullptr);
-  wave->set_exec(exec);
+  if (waves > 1) {
+    cu->begin_workgroup(0, 0, waves);
+  }
+  std::vector<Wavefront *> members;
+  for (uint32_t i = 0; i < waves; ++i) {
+    members.push_back(cu->dispatch_wf(/*wg_id=*/0, kProgram, kSgprs, kVgprs));
+    ASSERT_NE(members.back(), nullptr);
+    members.back()->set_exec(exec);
+  }
+  Wavefront *wave = members.front();
   EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
   // The instruction executed and the wave moved on.
   EXPECT_EQ(wave->pc, kProgram + encoding.size() * 4);
   EXPECT_FALSE(wave->is_halted());
   charges = cu->issue_charges(0);
-  if (!wave->is_halted()) {
-    wave->halt();
+  for (Wavefront *member : members) {
+    if (!member->is_halted()) {
+      member->halt();
+    }
   }
 }
 
@@ -702,6 +713,112 @@ TEST(ClockedIssueChargesTest, InlineInstructionsReportWhatTheyCount) {
     EXPECT_EQ(sorted_counters(charges), test.counters);
     EXPECT_EQ(sorted_counters(charges),
               reserved_counters(rocjitsu::IsaFamily::Rdna4, test.encoding));
+  }
+}
+
+TEST(ClockedIssueChargesTest, InlineInstructionsCountAsTheWaitCheckerDoes) {
+  // Without decoded counter obligations, an inline instruction counts what the
+  // wait checker's per-operation rules say, on its architecture's counters.
+  struct Case {
+    std::string_view name;
+    rocjitsu::IsaFamily arch;
+    std::vector<uint32_t> encoding;
+    std::vector<WaitCounterType> counters;
+    uint32_t waves = 1;
+  };
+  using enum rocjitsu::IsaFamily;
+  constexpr std::array<uint32_t, 3> kGlobalWb{0xEE0B007Cu, 0, 0};
+  constexpr std::array<uint32_t, 3> kGlobalWbinv{0xEE13C07Cu, 0, 0};
+  const std::array cases{
+      Case{"s_barrier_signal_isfirst -1", Rdna4, {0xBE804FC1u}, {WaitCounterType::KMCNT}, 2},
+      Case{"s_get_barrier_state s2, -1", Rdna4, {0xBE8250C1u}, {WaitCounterType::KMCNT}},
+      Case{"s_sendmsg sendmsg(MSG_INTERRUPT)", Rdna4, {0xBFB60001u}, {WaitCounterType::KMCNT}},
+      Case{"s_sendmsg sendmsg(MSG_INTERRUPT)", Cdna3, {0xBF900001u}, {WaitCounterType::LGKMCNT}},
+      Case{"global_wb", Rdna4, {kGlobalWb.begin(), kGlobalWb.end()}, {WaitCounterType::STORECNT}},
+      Case{"global_wbinv",
+           Rdna4,
+           {kGlobalWbinv.begin(), kGlobalWbinv.end()},
+           {WaitCounterType::STORECNT}},
+      Case{"global_wb", Cdna5, {kGlobalWb.begin(), kGlobalWb.end()}, {WaitCounterType::STORECNT}},
+      Case{"global_wbinv",
+           Cdna5,
+           {kGlobalWbinv.begin(), kGlobalWbinv.end()},
+           {WaitCounterType::STORECNT}},
+      Case{"ds_param_load v1, attr0.x", Rdna4, {0xCE000001u}, {WaitCounterType::EXPCNT}},
+      // A prefetch needs no completion wait.
+      Case{"s_prefetch_data s[0:1], 0x0, null, 1", Rdna4, {0xF404C040u, 0xF8000000u}, {}},
+  };
+  for (const Case &test : cases) {
+    SCOPED_TRACE(testing::Message() << test.name << " on " << static_cast<int>(test.arch));
+    MemoryPipeline::WaitCounterTokens charges;
+    ASSERT_NO_FATAL_FAILURE(
+        issue_charges(test.arch, test.encoding, 0xffffffffu, charges, test.waves));
+    EXPECT_EQ(sorted_counters(charges), test.counters);
+    EXPECT_EQ(reserved_counters(test.arch, test.encoding), test.counters);
+  }
+}
+
+TEST(ClockedIssueChargesTest, ASingleWaveFirstSignalChargesNothing) {
+  // RDNA4 treats a barrier signal in a single-wave workgroup as a no-op: it
+  // writes no SCC and counts nothing, though a driver reserved its KMCNT.
+  constexpr std::array<uint32_t, 1> kSignal{0xBE804FC1u}; // s_barrier_signal_isfirst -1
+  MemoryPipeline::WaitCounterTokens charges;
+  ASSERT_NO_FATAL_FAILURE(issue_charges(rocjitsu::IsaFamily::Rdna4, kSignal, 1, charges));
+  EXPECT_EQ(charges.size, 0u);
+  EXPECT_EQ(reserved_counters(rocjitsu::IsaFamily::Rdna4, kSignal),
+            std::vector{WaitCounterType::KMCNT});
+}
+
+TEST(ClockedIssueChargesTest, AFirstSignalHoldsAKmcntWaitUntilItsResponse) {
+  // From a two-wave RDNA4 workgroup:
+  //   s_barrier_signal_isfirst -1
+  //   s_wait_kmcnt 0
+  // The wait holds in the slot until the signal's modeled response returns.
+  constexpr uint32_t kSignal = 0xBE804FC1u;
+  GpuMemory memory{"signal_memory"};
+  L2Cache l2{"signal_l2"};
+  std::unique_ptr<ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2));
+  WavefrontSlots slots(*cu, 0);
+  const std::array<uint32_t, 4> code{kSignal, 0xBFC70000u /* s_wait_kmcnt 0 */, kEndpgm, kEndpgm};
+  for (size_t i = 0; i < code.size(); ++i) {
+    memory.write32(kProgram + i * 4, code[i]);
+  }
+  cu->begin_workgroup(0, 0, 2);
+  Wavefront *wave = cu->dispatch_wf(/*wg_id=*/0, kProgram, kSgprs, kVgprs);
+  ASSERT_NE(wave, nullptr);
+  Wavefront *peer = cu->dispatch_wf(/*wg_id=*/0, kProgram, kSgprs, kVgprs);
+  ASSERT_NE(peer, nullptr);
+  WavefrontSlot &slot = slots[wave->wf_id()];
+  ASSERT_TRUE(slot.active());
+
+  const std::unique_ptr<Decoder> decoder = Decoder::create(rocjitsu::IsaFamily::Rdna4);
+  ASSERT_NE(decoder, nullptr);
+  std::array<uint32_t, 4> words{kSignal};
+  DecodeResult decoded = decoder->decode(words.data());
+  ASSERT_TRUE(decoded.succeeded());
+  const auto signal = InstructionTiming::classify(std::move(decoded.value()),
+                                                  rocjitsu::IsaFamily::Rdna4, kProgram, 32);
+  ASSERT_TRUE(signal.has_value());
+  slot.reserve(*signal, 1);
+  const uint64_t selected = uint64_t{1} << wave->wf_id();
+  EXPECT_EQ(cu->run_issue_cycle(selected), selected);
+  EXPECT_TRUE(wave->read_scc()) << "the first signal of a multiwave workgroup";
+  const MemoryPipeline::WaitCounterTokens charged = cu->issue_charges(wave->wf_id());
+  slot.issued(1);
+  slot.issued_memory(*signal, charged);
+
+  WaitTarget wait;
+  wait.kmcnt = 0;
+  slot.waiting = wait;
+  EXPECT_TRUE(slot.waiting_on_counters());
+  slot.memory_returned(1, charged, 20);
+  EXPECT_FALSE(slot.waiting_on_counters());
+  EXPECT_EQ(slot.memory_tokens, 0u);
+  for (Wavefront *member : {wave, peer}) {
+    if (!member->is_halted()) {
+      member->halt();
+    }
   }
 }
 

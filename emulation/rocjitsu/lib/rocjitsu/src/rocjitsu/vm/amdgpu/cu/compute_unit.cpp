@@ -4119,9 +4119,16 @@ template <bool EnableAsync, bool RetainedSync>
   // Only a memory op reaches a memory pipeline, which records what it
   // charges. Any other instruction that counts, such as s_sendmsg_rtn_b32 or
   // ds_bpermute_b32, completes as it executes; record what it counts in
-  // hardware, as a clocked driver reserved it.
-  if (active->recording_issue() && !inst->is_memory_op() && inst->is_memory_wait_producer()) {
-    const MemoryPipeline::WaitCounterTokens counters = InstructionTiming::issue_counters(*inst);
+  // hardware, as a clocked driver reserved it. On RDNA4 a single-wave
+  // workgroup has no barrier to signal, and s_barrier_signal_isfirst is a
+  // no-op that counts nothing.
+  const bool signal_no_op = config_.arch == rocjitsu::IsaFamily::Rdna4 &&
+                            inst->amdgpu_operation() == Operation::S_BARRIER_SIGNAL_ISFIRST &&
+                            !active->cu().in_multiwave_workgroup();
+  if (active->recording_issue() && !inst->is_memory_op() && inst->is_memory_wait_producer() &&
+      !signal_no_op) {
+    const MemoryPipeline::WaitCounterTokens counters =
+        InstructionTiming::issue_counters(*inst, config_.arch);
     for (uint8_t i = 0; i < counters.size; ++i) {
       active->record_issue_charge(counters.types[i]);
     }

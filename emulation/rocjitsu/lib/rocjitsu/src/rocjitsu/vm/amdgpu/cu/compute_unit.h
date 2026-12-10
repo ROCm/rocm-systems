@@ -368,8 +368,11 @@ public:
   /// - Any other instruction that counts, such as s_sendmsg_rtn_b32 or
   ///   ds_bpermute_b32, completes as it executes and reports
   ///   InstructionTiming::issue_counters(), all that was reserved for it.
-  /// - An access that faults, or is cancelled rather than retried, charges
-  ///   nothing, as does an instruction that did not issue.
+  ///   The exception is RDNA4 s_barrier_signal_isfirst in a single-wave
+  ///   workgroup, a no-op that charges nothing.
+  /// - An access that faults, is cancelled rather than retried, or whose
+  ///   writeback is rejected charges nothing, as does an instruction that did
+  ///   not issue.
   ///
   /// Only run_issue_cycle() records charges, so functional execution leaves
   /// this empty.
