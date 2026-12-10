@@ -130,6 +130,8 @@ TEST_P(LegacyMinMaxInstruction, DoubleSelectionPreservesEncodings) {
   constexpr uint64_t kOne = 0x3ff0000000000000ull;
   constexpr uint64_t kSignaling = 0x7ff0000000000123ull;
   constexpr uint64_t kQuiet = 0x7ff8000000000123ull;
+  // MI350X returns the first of two NaNs; gfx908-gfx942 return the second.
+  const bool first_nan = GetParam() == rocjitsu::IsaFamily::Cdna4;
   for (bool ieee : {false, true}) {
     for (uint32_t mode = 0; mode != 4; ++mode) {
       wave_->set_mode_raw(((mode ^ 1u) << 4) | (mode << 6) |
@@ -139,8 +141,10 @@ TEST_P(LegacyMinMaxInstruction, DoubleSelectionPreservesEncodings) {
                {0, 1, 0, mode & 1u},
                {kOne, kSignaling, ieee ? kQuiet : kOne, ieee ? kQuiet : kOne},
                {kSignaling, kOne, ieee ? kQuiet : kOne, ieee ? kQuiet : kOne},
-               {kQuiet, kQuiet + 1, kQuiet + 1, kQuiet + 1},
-               {kQuiet + 1, kQuiet, kQuiet, kQuiet},
+               {kQuiet, kQuiet + 1, first_nan ? kQuiet : kQuiet + 1,
+                first_nan ? kQuiet : kQuiet + 1},
+               {kQuiet + 1, kQuiet, first_nan ? kQuiet + 1 : kQuiet,
+                first_nan ? kQuiet + 1 : kQuiet},
            }}) {
         put(0, uint32_t(a));
         put(1, uint32_t(a >> 32));

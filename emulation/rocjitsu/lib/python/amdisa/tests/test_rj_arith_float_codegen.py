@@ -2309,11 +2309,35 @@ def test_cdna_binary_selection_policy_mapping(arch):
     ]:
         for name in names:
             body = emitter(context(arch, name, ['d'], ['a', 'b'], is_vop3=True))
-            suffix = '_gfx1250' if arch == 'cdna5' else '_gfx942'
+            # MI350X returns the first of two NaNs like the unsuffixed entries.
+            suffix = (
+                '_gfx1250'
+                if arch == 'cdna5'
+                else '' if arch == 'cdna4' else '_gfx942'
+            )
             assert_routes_to(body, 'rj_arith_' + name.lower(), suffix)
             assert_routes_to(generated, 'rj_arith_' + name.lower(), suffix)
             assert 'RJ_ARITH_ALU_OMOD_2' in body
             assert 'RJ_ARITH_ALU_CLAMP' in body
+
+
+@pytest.mark.parametrize('arch', ['cdna3', 'cdna4'])
+def test_cdna4_legacy_selection_routes_first_nan_entries(arch):
+    from amdisa.codegen.execute.rj_arith_float import gen_float_binary64
+
+    suffix = '' if arch == 'cdna4' else '_gfx942'
+    for name in ('V_MIN_F32', 'V_MAX_F32'):
+        for vop3 in (False, True):
+            body = gen_float_binary32(
+                context(arch, name, ['d'], ['a', 'b'], is_vop3=vop3)
+            )
+            assert_routes_to(body, 'rj_arith_' + name.lower(), suffix)
+            assert ('execute_sdwa_selection<32>' in body) == (not vop3)
+            assert 'UnsupportedOperandValue' not in body
+    for name in ('V_MIN_F64', 'V_MAX_F64'):
+        body = gen_float_binary64(context(arch, name, ['d'], ['a', 'b'], is_vop3=True))
+        assert_routes_to(body, 'rj_arith_' + name.lower(), suffix)
+        assert 'UnsupportedOperandValue' not in body
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4', 'cdna5'])

@@ -641,6 +641,59 @@ TEST(ArithBridgeTest, Binary32Dx10Clamp) {
   }
 }
 
+// MI350X: legacy MIN/MAX return the first of two NaNs when IEEE=0. With IEEE=1 the
+// signaling operand still wins, quieted.
+TEST(ArithBridgeTest, Cdna4LegacySelectionReturnsFirstNan) {
+  ArithmeticPolicy policy{};
+  policy.semantics = ArithmeticSemantics::BitExactStrict;
+  for (const auto &[op, vop3] :
+       {std::pair{cdna4::kVMinF32Vop2, false}, std::pair{cdna4::kVMaxF32Vop2, false},
+        std::pair{cdna4::kVMinF32Vop3, true}, std::pair{cdna4::kVMaxF32Vop3, true}}) {
+    for (bool ieee : {false, true}) {
+      BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, policy);
+      ASSERT_NE(fixture.wave, nullptr);
+      fixture.wave->set_mode_raw(0xf0u | (ieee ? Wavefront::IEEE_BIT : 0u));
+      fixture.wave->set_exec(1);
+      fixture.cu->write_vgpr(fixture.base(), 0, 0x7fc00001U);
+      fixture.cu->write_vgpr(fixture.base() + 1, 0, 0x7f800002U);
+      fixture.cu->write_vgpr(fixture.base() + 2, 0, 0xa5a55a5aU);
+      std::vector<uint32_t> words;
+      if (vop3) {
+        const auto encoded = cdna4::build_vop3(op, {.vdst = 2, .src0 = 256, .src1 = 257});
+        words.assign(encoded.begin(), encoded.end());
+      } else {
+        const auto encoded = cdna4::build_vop2(op, {.src0 = 256, .vsrc1 = 1, .vdst = 2});
+        words.assign(encoded.begin(), encoded.end());
+      }
+      auto instruction = fixture.decoder->decode_window(words);
+      ASSERT_TRUE(instruction.succeeded());
+      ASSERT_TRUE(
+          fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, 0), ieee ? 0x7fc00002U : 0x7fc00001U)
+          << "op=" << op << " ieee=" << ieee;
+    }
+  }
+  for (bool ieee : {false, true}) {
+    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, policy);
+    ASSERT_NE(fixture.wave, nullptr);
+    fixture.wave->set_mode_raw(0xf0u | (ieee ? Wavefront::IEEE_BIT : 0u));
+    fixture.wave->set_exec(1);
+    fixture.cu->write_vgpr(fixture.base(), 0, 0x00000001U);
+    fixture.cu->write_vgpr(fixture.base() + 1, 0, 0x7ff80000U);
+    fixture.cu->write_vgpr(fixture.base() + 2, 0, 0x00000002U);
+    fixture.cu->write_vgpr(fixture.base() + 3, 0, 0x7ff00000U);
+    const auto words =
+        cdna4::build_vop3(cdna4::kVMinF64Vop3, {.vdst = 4, .src0 = 256, .src1 = 258});
+    auto instruction = fixture.decoder->decode_window(words);
+    ASSERT_TRUE(instruction.succeeded());
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 4, 0), ieee ? 0x00000002U : 0x00000001U)
+        << "ieee=" << ieee;
+    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 5, 0), 0x7ff80000U) << "ieee=" << ieee;
+  }
+}
+
 TEST(ArithBridgeTest, FloatUnaryRespectsGuestDenormOmodAndMaskedWrites) {
   for (bool rdna3 : {false, true}) {
     for (uint32_t lanes : {32u, 64u}) {
@@ -17522,8 +17575,7 @@ TEST(ArithBridgeTest, CdnaBinarySelectionNaNPolicy) {
         for (unsigned lane : {0u, 1u, lanes - 1}) {
           const bool signaling = lane == lanes - 1;
           const bool first = lane == 1 || arch == rocjitsu::IsaFamily::Cdna5 ||
-                             (arch == rocjitsu::IsaFamily::Cdna4 && width == 16) ||
-                             (ieee && signaling);
+                             arch == rocjitsu::IsaFamily::Cdna4 || (ieee && signaling);
           const uint64_t expected =
               infinity | (first ? 1 : 2) |
               (!signaling || ieee || arch == rocjitsu::IsaFamily::Cdna5 ? quiet : 0);

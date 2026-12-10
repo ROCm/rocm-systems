@@ -2555,9 +2555,8 @@ def gen_float_binary64(ctx: ExecuteContext) -> str | None:
         )
     elif arch in ('rdna4', 'cdna5') and mnemonic in {'V_ADD_F64', 'V_MUL_F64'}:
         api += '_gfx12'
-    if (
-        arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4') and mnemonic in SELECTION_F64[arch]
-    ) or (
+    # gfx950 legacy selection returns the first NaN, like the unsuffixed entries.
+    if (arch in ('cdna1', 'cdna2', 'cdna3') and mnemonic in SELECTION_F64[arch]) or (
         mnemonic == 'V_LDEXP_F64'
         and arch in ('cdna1', 'cdna2', 'cdna3', *OLDER_RADEON_F64)
     ):
@@ -2780,7 +2779,8 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         api += '_gfx908'
     if older_legacy_mul:
         api = 'rj_arith_v_mul_legacy_f32'
-    if arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4') and mnemonic in SELECTION_F32[arch]:
+    # gfx950 legacy selection returns the first NaN, like the unsuffixed entries.
+    if arch in ('cdna1', 'cdna2', 'cdna3') and mnemonic in SELECTION_F32[arch]:
         api += '_gfx942'
     if arch == 'cdna5' and mnemonic in SELECTION_F32.get(arch, set()):
         api += '_gfx1250'
