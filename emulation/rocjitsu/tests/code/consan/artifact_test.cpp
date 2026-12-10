@@ -18,6 +18,22 @@
 namespace rocjitsu::consan {
 namespace {
 
+TEST(ConSanNativeInventory, RejectsPreparedWrapperSectionsWithoutAConfiguredIdentity) {
+  std::ifstream original_file(CONSAN_ORIGINAL_FIXTURE, std::ios::binary);
+  const std::vector<uint8_t> original = {std::istreambuf_iterator<char>(original_file),
+                                         std::istreambuf_iterator<char>()};
+  ASSERT_TRUE(inspect_native_image(original, "gfx1100").succeeded());
+  const std::filesystem::path prepared =
+      std::filesystem::path(CONSAN_ARTIFACT_FIXTURE) / "prepared.hsaco";
+  std::ifstream file(prepared, std::ios::binary);
+  const std::vector<uint8_t> bytes = {std::istreambuf_iterator<char>(file),
+                                      std::istreambuf_iterator<char>()};
+  util::StringDiagnostic error;
+  EXPECT_TRUE(inspect_native_image(bytes, "gfx1100", error.emitter()).failed());
+  EXPECT_NE(error.message().find("reserved prepared kernarg wrapper section"), std::string::npos);
+  EXPECT_TRUE(load_native_image(prepared).failed());
+}
+
 // This constructs only structural bindings over a real three-entry ELF. It is
 // deliberately not an AOT result or evidence of probe execution: the verifier
 // has no decoder and cannot certify the producer's instrumentation algorithm.
@@ -85,15 +101,15 @@ protected:
         manifest.original_text_bytes = text_.sh_size;
         manifest.prepared_text_bytes = text_.sh_size;
         manifest.entry = entry.binding;
-        manifest.sites = {{.analysis = AnalysisKind::LdsRaceDetection,
-                           .access = AccessKind::Write,
-                           .width = 4,
-                           .original_offset = kernel.entry_text_offset + 52,
-                           .original_size = 8,
-                           .prepared_guest_offset = kernel.entry_text_offset + 52,
-                           .prepared_guest_size = 8,
-                           .probe_offset = kernel.entry_text_offset + 28,
-                           .probe_size = 4}};
+        manifest.sites.push_back({.analysis = AnalysisKind::LdsRaceDetection,
+                                  .access = AccessKind::Write,
+                                  .width = 4,
+                                  .original_offset = kernel.entry_text_offset + 52,
+                                  .original_size = 8,
+                                  .prepared_guest_offset = kernel.entry_text_offset + 52,
+                                  .prepared_guest_size = 8,
+                                  .probe_offset = kernel.entry_text_offset + 28,
+                                  .probe_size = 4});
         entry.selected = std::move(manifest);
       } else {
         uint64_t end = text_.sh_size;
@@ -102,9 +118,9 @@ protected:
             end = std::min(end, other.entry_text_offset);
           }
         }
-        entry.native_code = {{.original_offset = kernel.entry_text_offset,
-                              .prepared_offset = kernel.entry_text_offset,
-                              .bytes = end - kernel.entry_text_offset}};
+        entry.native_code.push_back({.original_offset = kernel.entry_text_offset,
+                                     .prepared_offset = kernel.entry_text_offset,
+                                     .bytes = end - kernel.entry_text_offset});
       }
       facts_.entries.push_back(std::move(entry));
     }
@@ -145,6 +161,50 @@ TEST_F(ConSanWholeImageStructure, ChecksAllThreeDescriptorsAndDistinctMetadataRo
   EXPECT_EQ(facts_.entries[2].binding.original_kernarg_bytes, 24u);
   EXPECT_EQ(facts_.entries[1].disposition, EntryDisposition::Native);
   EXPECT_EQ(facts_.entries[2].binding.original_group_bytes, 64u);
+}
+
+TEST_F(ConSanWholeImageStructure, NativeInventoryPreservesCompilerAbiWithoutSelectedCoverage) {
+  const std::filesystem::path path =
+      std::filesystem::path(CONSAN_MULTI_ENTRY_FIXTURE).parent_path() / "multi-entry-abi.hsaco";
+  std::ifstream input(path, std::ios::binary);
+  const std::vector<uint8_t> original = {std::istreambuf_iterator<char>(input),
+                                         std::istreambuf_iterator<char>()};
+  ASSERT_FALSE(original.empty());
+  const FailureOr<NativeImageInventory> inventory =
+      inspect_native_image(original, "gfx1250", error_.emitter());
+  ASSERT_TRUE(inventory.succeeded()) << error_.message();
+  EXPECT_EQ(inventory.value().identity.sha256, digest(original));
+  EXPECT_EQ(inventory.value().identity.bytes, original.size());
+  ASSERT_EQ(inventory.value().entries.size(), 3u);
+  for (const ImageEntryFacts &entry : inventory.value().entries) {
+    EXPECT_EQ(entry.disposition, EntryDisposition::Native);
+    EXPECT_FALSE(entry.selected);
+  }
+  const EntryFacts &native = inventory.value().entries.back().binding;
+  EXPECT_EQ(native.kernarg_alignment, 32u);
+  EXPECT_EQ(native.original_private_bytes, 68u);
+  EXPECT_EQ(native.prepared_private_bytes, 68u);
+  EXPECT_EQ(native.required_workgroup_size, (std::array<uint32_t, 3>{32, 2, 1}));
+  EXPECT_TRUE(inspect_native_image(original, "gfx1100", error_.emitter()).failed());
+  KernelDescriptorInfo kernel = {.descriptor_file_offset = native.original_descriptor_offset,
+                                 .kernel_name = native.name,
+                                 .entry_text_offset = native.original_entry_offset,
+                                 .descriptor = {}};
+  std::memcpy(&kernel.descriptor, original.data() + kernel.descriptor_file_offset,
+              sizeof(kernel.descriptor));
+  EXPECT_TRUE(inspect_metadata(original, kernel).failed());
+  EXPECT_TRUE(inspect_metadata(original, kernel, nullptr, MetadataPolicy::Native).succeeded());
+  std::vector<uint8_t> invalid = original;
+  const FailureOr<amdhsa::MetadataDocument> metadata = amdhsa::MetadataDocument::parse(invalid);
+  ASSERT_TRUE(metadata.succeeded());
+  const amdhsa::MetadataValue *entries = metadata.value().root().field("amdhsa.kernels");
+  ASSERT_NE(entries, nullptr);
+  const amdhsa::MetadataValue *vgprs = entries->array.back().field(".vgpr_count");
+  ASSERT_NE(vgprs, nullptr);
+  ASSERT_EQ(vgprs->integer_bytes, 0u);
+  const size_t payload_offset = metadata.value().payload().data() - invalid.data();
+  invalid[payload_offset + vgprs->offset] = 127;
+  EXPECT_TRUE(inspect_native_image(invalid, "gfx1250", error_.emitter()).failed());
 }
 
 TEST_F(ConSanWholeImageStructure, RecomputedHashCannotHideNativeBodyOrDescriptorMutation) {

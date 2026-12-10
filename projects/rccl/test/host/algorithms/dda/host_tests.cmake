@@ -5,6 +5,7 @@ set_source_files_properties(
   ${RCCL_HOST_HIPIFY_DIR}/src/algorithms/dda/device/device_buffer.cc
   ${RCCL_HOST_HIPIFY_DIR}/src/algorithms/dda/fabric/fabric_gpu_barrier.cu.cpp
   ${RCCL_HOST_HIPIFY_DIR}/src/algorithms/dda/fabric/fabric_mem_handler.cc
+  ${RCCL_HOST_HIPIFY_DIR}/src/rccl_arch_thresholds.cc
   ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc
   PROPERTIES GENERATED TRUE)
 set(_MICRO_DDA_DIR ${RCCL_HOST_HIPIFY_DIR}/src/algorithms/dda)
@@ -47,8 +48,7 @@ macro(rccl_add_dda_micro_binary _name _test)
     OBJECT_PREFIX rccl-dda-obj
     # alltoall_dda_fabric_tdm.h includes "tdm/tdmCopy.h".
     COMMON_INCLUDES ${RCCL_HOST_HIPIFY_DIR}/src/device
-    COMMON_DEFS ${_MICRO_DDA_DEFS}
-    CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/../test_categories_micro_dda.yaml")
+    COMMON_DEFS ${_MICRO_DDA_DEFS})
   if(_radmb_KERNELS)
     target_compile_options(${_name} PRIVATE
       "SHELL:-Xclang -fcuda-include-gpubinary -Xclang ${CMAKE_CURRENT_BINARY_DIR}/empty_gpubinary")
@@ -71,7 +71,9 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllGatherFabricLl all_gather/dda
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllGatherFabricLl128 all_gather/dda-all-gather-fabric-ll128-test.cc
   KERNELS
-  SOURCES ${_MICRO_DDA_COLL_SOURCES})
+  SOURCES
+    ${_MICRO_DDA_COLL_SOURCES}
+    ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllGatherIpc all_gather/dda-all-gather-ipc-test.cc
   KERNELS
@@ -93,9 +95,7 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllReduceFabricLl128 all_reduce/
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllReduceIpc all_reduce/dda-all-reduce-ipc-test.cc
   KERNELS
-  SOURCES
-    fakes/hip_fakes.cc
-    fakes/nccl_fakes.cc)
+  SOURCES ${_MICRO_DDA_COLL_SOURCES})
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAlltoallFabric alltoall/dda-alltoall-fabric-test.cc
   KERNELS
@@ -132,7 +132,9 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaReduceScatterFabric reduce_scatt
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaReduceScatterFabricLl
     reduce_scatter/dda-reduce-scatter-fabric-ll-test.cc
   KERNELS
-  SOURCES ${_MICRO_DDA_COLL_SOURCES})
+  SOURCES
+    ${_MICRO_DDA_COLL_SOURCES}
+    ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaReduceScatterFabricLl128
     reduce_scatter/dda-reduce-scatter-fabric-ll128-test.cc
@@ -187,6 +189,7 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaIpcInit ipc/ipc-init-test.cc
     fakes/rccl_wrap_fakes.cc
     fakes/utils_fakes.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/algorithms/dda/device/device_buffer.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/rccl_arch_thresholds.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaIpcLifecycle ipc/dda-ipc-lifecycle-test.cc

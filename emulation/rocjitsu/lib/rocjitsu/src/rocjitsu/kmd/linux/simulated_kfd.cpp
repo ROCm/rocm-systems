@@ -14,19 +14,19 @@
 #include "rocjitsu/kmd/linux/private_gtt_copy_source_gate.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/gws_device.h"
+#include "rocjitsu/vm/amdgpu/cu/hwreg.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
-#include "rocjitsu/vm/amdgpu/gws_device.h"
+#include "rocjitsu/vm/amdgpu/gpu_vm_access.h"
 #include "rocjitsu/vm/amdgpu/hsa_clock.h"
-#include "rocjitsu/vm/amdgpu/hwreg.h"
 #include "rocjitsu/vm/amdgpu/iod.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
+#include "rocjitsu/vm/amdgpu/legacy_address_space.h"
 #include "rocjitsu/vm/amdgpu/memory_side_cache.h"
 #include "rocjitsu/vm/amdgpu/sdma_queue_binding_factory.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "rocjitsu/vm/canonical_backing_id.h"
-#include "rocjitsu/vm/fabric_backing_kfd.h"
-#include "rocjitsu/vm/fabric_endpoint.h"
+#include "rocjitsu/vm/peer_memory_fabric.h"
 
 #include "rocjitsu/base/rj_compiler.h"
 RJ_DIAGNOSTIC_PUSH
@@ -53,7 +53,6 @@ RJ_DIAGNOSTIC_POP
 #include <limits>
 #include <linux/sched.h>
 #include <linux/types.h>
-#include <new>
 #include <poll.h>
 #include <pthread.h>
 #include <shared_mutex>
@@ -473,6 +472,22 @@ bool ranges_overlap(const void *lhs, size_t lhs_size, const void *rhs, size_t rh
   const auto lhs_base = reinterpret_cast<uintptr_t>(lhs);
   const auto rhs_base = reinterpret_cast<uintptr_t>(rhs);
   return lhs_base <= rhs_base ? rhs_base - lhs_base < lhs_size : lhs_base - rhs_base < rhs_size;
+}
+
+// The caller holds alloc_mutex_ so all GPU ordinals' views and monitor aliases
+// remain stable throughout the check.
+bool overlaps_doorbell_locked(const KfdProcess &proc, const void *addr, size_t length) {
+  for (const auto &gs : proc.gpu_state_) {
+    if (ranges_overlap(addr, length, gs.doorbell_monitor_page, gs.doorbell_page_size)) {
+      return true;
+    }
+    for (const auto &view : gs.doorbell_views) {
+      if (ranges_overlap(addr, length, view.page, gs.doorbell_page_size)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 // ROCr reserves a CPU VA and maps the VRAM memfd there. The same bytes
@@ -1329,8 +1344,7 @@ KfdProcess::KfdProcess(uint32_t process_id, uint32_t num_gpus)
       next_gpu_va_(0x1000000000ULL), gpu_state_(num_gpus) {}
 
 KfdProcess::GpuBacking::GpuBacking(size_t size, uint32_t gpu_id, bool controlled_peer_for_testing)
-    : size_(size), gpu_id_(gpu_id), controlled_peer_for_testing_(controlled_peer_for_testing),
-      backing_id_(allocate_canonical_backing_id()) {}
+    : size_(size), gpu_id_(gpu_id), controlled_peer_for_testing_(controlled_peer_for_testing) {}
 
 KfdProcess::GpuBacking::~GpuBacking() {
   if (mapping_) {
@@ -1685,17 +1699,17 @@ SimulatedKfd::scoped_canonical_alias(const KfdProcess &proc,
 }
 
 std::optional<SimulatedKfd::LivePeerAliasSelection> SimulatedKfd::try_select_live_peer_aliases(
-    const KfdProcess::GpuAliasRecord &requester, const FabricBacking &backing,
+    const KfdProcess::GpuAliasRecord &requester, const simdojo::RetainedMemoryRange &backing,
     amdgpu::MemoryIngressPermit driver_pin, bool allow_cacheable_aliases, bool &busy) {
   busy = false;
   constexpr uint64_t kLineBytes = amdgpu::L2Cache::LINE_SIZE;
   static_assert((kLineBytes & (kLineBytes - 1)) == 0);
   if (!driver_pin || !backing || backing.backing_id() == 0 || backing.extent() == 0 ||
-      backing.extent() - 1 > UINT64_MAX - backing.offset()) {
+      backing.extent() - 1 > UINT64_MAX - backing.backing_offset()) {
     return std::nullopt;
   }
-  const uint64_t first_line = backing.offset() & ~(kLineBytes - 1);
-  const uint64_t last_byte = backing.offset() + backing.extent() - 1;
+  const uint64_t first_line = backing.backing_offset() & ~(kLineBytes - 1);
+  const uint64_t last_byte = backing.backing_offset() + backing.extent() - 1;
   const uint64_t last_line = last_byte | (kLineBytes - 1);
   if (last_line == UINT64_MAX) {
     return std::nullopt;
@@ -2488,7 +2502,7 @@ SimulatedKfd::admit_private_uc_gtt_copy_source(uint32_t process_id, uint32_t gpu
 bool SimulatedKfd::try_gpu_peer_cache_read(uint32_t process_id, uint32_t gpu_id,
                                            const amdgpu::GpuVmAccess &expected, uint64_t address,
                                            std::span<std::byte> bytes,
-                                           const CanonicalLineFreshness::ReadStamp *stamp,
+                                           const amdgpu::PendingCacheFill *pending_fill,
                                            amdgpu::ComputeUnitCore &cu, SoC &soc, bool scalar) {
   constexpr uint64_t kLineBytes = amdgpu::L2Cache::LINE_SIZE;
   if (bytes.empty() || bytes.size() > kLineBytes - (address & (kLineBytes - 1)) ||
@@ -2508,9 +2522,7 @@ bool SimulatedKfd::try_gpu_peer_cache_read(uint32_t process_id, uint32_t gpu_id,
       granted.admission.domain != KfdProcess::GpuGrantDomain::Vram ||
       granted.admission.generation == 0 || granted.admission.first_extent_bytes < bytes.size() ||
       !granted.backing || granted.backing.backing_id() == 0 ||
-      granted.backing.owner_gpu_id() != granted.admission.owner_gpu_id ||
-      (stamp &&
-       !stamp->covers(granted.backing.backing_id(), granted.backing.file_offset(), bytes.size()))) {
+      granted.backing.owner_gpu_id() != granted.admission.owner_gpu_id) {
     return false;
   }
 
@@ -2591,9 +2603,9 @@ bool SimulatedKfd::try_gpu_peer_cache_read(uint32_t process_id, uint32_t gpu_id,
 
   std::span<uint8_t> data(reinterpret_cast<uint8_t *>(bytes.data()), bytes.size());
   const uint64_t cache_identity = live->cache_identity();
-  if (stamp) {
-    CanonicalLineFreshness::FillAuthority fill = stamp->try_acquire_fill(
-        granted.backing.backing_id(), granted.backing.file_offset(), bytes.size());
+  if (pending_fill) {
+    auto fill = soc.cache_coherence()->try_begin_peer_fill(
+        *pending_fill, current.backing.backing_id(), current.backing.file_offset(), bytes.size());
     if (!fill) {
       return false;
     }
@@ -2732,9 +2744,9 @@ amdgpu::PreparedCanonicalWriteback SimulatedKfd::prepare_gpu_alias_writeback(
         granted.backing.size() != binding.span.size) {
       return PreparedCanonicalWriteback(VmAccessOutcome::Unavailable);
     }
-    FabricBacking backing = make_fabric_backing(granted.backing);
+    auto backing = granted.backing.retain_backing_range().storage;
     if (!backing || backing.backing_id() != binding.alias.backing_id ||
-        backing.offset() != backing_offset || backing.extent() != binding.span.size) {
+        backing.backing_offset() != backing_offset || backing.extent() != binding.span.size) {
       return PreparedCanonicalWriteback(VmAccessOutcome::Unavailable);
     }
     entries.emplace_back(binding.span.address, binding.span.size, binding.vmid,
@@ -3330,24 +3342,8 @@ bool SimulatedKfd::is_doorbell_range(const void *addr, size_t length) const {
   if (!p || !addr || length == 0) {
     return false;
   }
-  // Check every GPU ordinal's doorbell page: dispatch_mmap/dispatch_munmap install
-  // and tear down a doorbell page per ordinal, so a multi-GPU process has more than
-  // one to guard (checking only ordinal 0 would leave a higher ordinal's page
-  // unprotected against a client mprotect). Snapshot each page/size under
-  // alloc_mutex_ so a concurrent dispatch_mmap/dispatch_munmap (which mutate these
-  // under the same lock) cannot tear the pointer/size read.
   std::lock_guard<std::mutex> lock(p->alloc_mutex_);
-  for (const auto &gs : p->gpu_state_) {
-    if (ranges_overlap(addr, length, gs.doorbell_monitor_page, gs.doorbell_page_size)) {
-      return true;
-    }
-    for (const auto &view : gs.doorbell_views) {
-      if (ranges_overlap(addr, length, view.page, gs.doorbell_page_size)) {
-        return true;
-      }
-    }
-  }
-  return false;
+  return overlaps_doorbell_locked(*p, addr, length);
 }
 
 void SimulatedKfd::clear_host_svm_policy_after_change_locked(
@@ -3366,45 +3362,50 @@ void SimulatedKfd::clear_host_svm_policy_after_change_locked(
   }
 }
 
-void *SimulatedKfd::mmap_replacing_client_doorbell_views(void *addr, size_t length, int prot,
-                                                         int flags, int fd, off_t offset) {
+void *SimulatedKfd::replace_client_views(void *addr, const FixedMappingExtent &extent,
+                                         const std::function<void *()> &map) {
   auto proc = find_process(local_process_id_);
   if (!proc) {
-    return safe_mmap(addr, length, prot, flags, fd, offset);
+    return map();
   }
-
-  const auto mapped_span = rounded_host_mapping_length(length);
+  const size_t mapped_span = extent.length;
   const uintptr_t start = reinterpret_cast<uintptr_t>(addr);
-  if (!mapped_span || start > UINTPTR_MAX - *mapped_span) {
+  if (start > UINTPTR_MAX - mapped_span) {
     errno = EINVAL;
     return MAP_FAILED;
   }
-  const uintptr_t end = start + *mapped_span;
+  const uintptr_t end = start + mapped_span;
 
   // Keep KFD bookkeeping and the CPU replacement ordered with ioctls. Retire
   // every overlapping direct GPU view before MAP_FIXED can reuse its pages.
   std::lock_guard op_lock(proc->op_mutex_);
   std::lock_guard alloc_lock(proc->alloc_mutex_);
+  // A failed huge mapping can remove the old VMA before reporting ENOMEM.
+  // Restoring the bookkeeping alone cannot recover a doorbell in that VMA.
+  if (extent.hugetlb && overlaps_doorbell_locked(*proc, addr, mapped_span)) {
+    errno = EPERM;
+    return MAP_FAILED;
+  }
   for (const auto &gs : proc->gpu_state_) {
-    if (ranges_overlap(addr, *mapped_span, gs.doorbell_monitor_page, gs.doorbell_page_size)) {
+    if (ranges_overlap(addr, mapped_span, gs.doorbell_monitor_page, gs.doorbell_page_size)) {
       errno = EINVAL;
       return MAP_FAILED;
     }
     for (const auto &view : gs.doorbell_views) {
-      if (ranges_overlap(addr, *mapped_span, view.page, gs.doorbell_page_size) &&
-          !range_contains(addr, *mapped_span, view.page, gs.doorbell_page_size)) {
+      if (ranges_overlap(addr, mapped_span, view.page, gs.doorbell_page_size) &&
+          !range_contains(addr, mapped_span, view.page, gs.doorbell_page_size)) {
         errno = EINVAL;
         return MAP_FAILED;
       }
     }
   }
-  if (proc->event_state_.overlaps_page(addr, *mapped_span)) {
+  if (proc->event_state_.overlaps_page(addr, mapped_span)) {
     errno = EINVAL;
     return MAP_FAILED;
   }
   for (const auto &[_, alloc] : proc->allocations_) {
     if (alloc.host_ptr && alloc.host_mapping_kind == HostMappingKind::InternalBacking &&
-        ranges_overlap(addr, *mapped_span, alloc.host_ptr, alloc.host_mapping_size)) {
+        ranges_overlap(addr, mapped_span, alloc.host_ptr, alloc.host_mapping_size)) {
       errno = EINVAL;
       return MAP_FAILED;
     }
@@ -3422,7 +3423,7 @@ void *SimulatedKfd::mmap_replacing_client_doorbell_views(void *addr, size_t leng
   for (size_t ord = 0; ord < proc->gpu_state_.size(); ++ord) {
     const auto &gs = proc->gpu_state_[ord];
     for (const auto &view : gs.doorbell_views) {
-      if (ranges_overlap(addr, *mapped_span, view.page, gs.doorbell_page_size)) {
+      if (ranges_overlap(addr, mapped_span, view.page, gs.doorbell_page_size)) {
         retired_doorbells.push_back(
             {.gpu_ordinal = ord, .page_size = gs.doorbell_page_size, .view = view});
       }
@@ -3482,14 +3483,14 @@ void *SimulatedKfd::mmap_replacing_client_doorbell_views(void *addr, size_t leng
     ++removed_doorbells;
   }
 
-  void *mapped = safe_mmap(addr, length, prot, flags, fd, offset);
+  void *mapped = map();
   if (mapped == MAP_FAILED) {
     const int mmap_errno = errno;
     errno = restore() ? mmap_errno : EIO;
     return MAP_FAILED;
   }
   reconcile_host_mapping_records(proc->allocations_, start, end);
-  clear_host_svm_policy_after_change_locked(*proc, reinterpret_cast<uint64_t>(mapped), length,
+  clear_host_svm_policy_after_change_locked(*proc, reinterpret_cast<uint64_t>(mapped), mapped_span,
                                             &va_transaction);
   for (const auto &entry : retired_doorbells) {
     auto &views = proc->gpu_state_[entry.gpu_ordinal].doorbell_views;
@@ -3680,7 +3681,7 @@ void SimulatedKfd::init_command_processors_locked() {
              soc = gpus_[i].soc](bool scalar) -> amdgpu::MemoryPipeline::PeerCacheReadHandler {
           return [ingress_access, gpu_id, cu, soc, scalar](
                      uint32_t process_id, const amdgpu::GpuVmAccess &expected, uint64_t address,
-                     std::span<std::byte> bytes, const amdgpu::VmCompletedRead *completed) {
+                     std::span<std::byte> bytes, const amdgpu::PendingCacheFill *fill) {
             const std::shared_ptr<CuIngressAccess> access = ingress_access.lock();
             if (!access) {
               return false;
@@ -3701,8 +3702,7 @@ void SimulatedKfd::init_command_processors_locked() {
               driver = access->driver;
             }
             return driver->try_gpu_peer_cache_read(process_id, gpu_id, expected, address, bytes,
-                                                   completed ? &completed->stamp : nullptr, *cu,
-                                                   *soc, scalar);
+                                                   fill, *cu, *soc, scalar);
           };
         };
         cu->set_peer_cache_read_handlers(make_peer_read(true), make_peer_read(false));
@@ -3970,26 +3970,27 @@ bool SimulatedKfd::register_process_address_spaces(const std::shared_ptr<KfdProc
                (!local_write && !endpoint->endpoint->can_route(gpu_id, admission.owner_gpu_id))) {
              return {};
            }
-           FabricEndpoint *const selected_endpoint = endpoint->endpoint;
-           FabricBacking backing = make_fabric_backing(std::move(granted.backing));
+           PeerMemoryFabric *const selected_endpoint = endpoint->endpoint;
+           auto backing = granted.backing.retain_backing_range();
            const bool cacheable_peer = admission.cacheable;
-           FabricEndpoint::EffectAdmission admit_effect =
+           PeerMemoryFabric::EffectAdmission admit_effect =
                [proc, gpu_id, address, size, alias, endpoint_access, selected_endpoint,
                 effect_access, peer_alias_ingress, peer_line_gate,
                 address_space = std::move(address_space), execution = executing_access,
                 cacheable_peer, local_write,
-                gate](const FabricBacking &effect_backing, bool effect_write,
+                gate](const amdgpu::GpuBackingRange &effect_backing, bool effect_write,
                       amdgpu::MemoryIngressPermit &request_reservation)
-               -> FabricEndpoint::EffectAuthority {
-             FabricEndpoint::EffectAuthority result;
+               -> PeerMemoryFabric::EffectAuthority {
+             PeerMemoryFabric::EffectAuthority result;
              result.outcome = amdgpu::VmAccessOutcome::Revoked;
              if (execution.revoked() || execution.cache_identity() == 0 ||
-                 execution.retain_effect_gate() != gate || !effect_backing ||
-                 effect_backing.backing_id() != alias.backing_id ||
-                 (local_write ? effect_backing.owner_gpu_id() != gpu_id
-                              : effect_backing.owner_gpu_id() == gpu_id) ||
-                 effect_backing.offset() != alias.backing_offset + (address - alias.gpu_va) ||
-                 effect_backing.extent() != size || (local_write && !effect_write)) {
+                 execution.retain_effect_gate() != gate || !effect_backing.storage ||
+                 effect_backing.storage.backing_id() != alias.backing_id ||
+                 (local_write ? effect_backing.owner_gpu_id != gpu_id
+                              : effect_backing.owner_gpu_id == gpu_id) ||
+                 effect_backing.storage.backing_offset() !=
+                     alias.backing_offset + (address - alias.gpu_va) ||
+                 effect_backing.storage.extent() != size || (local_write && !effect_write)) {
                return result;
              }
              const auto requester_current = [&] {
@@ -4008,10 +4009,10 @@ bool SimulatedKfd::register_process_address_spaces(const std::shared_ptr<KfdProc
                                  : grant.first_peer_candidate) ||
                    (!local_write && grant.mixed_peer_owners) ||
                    grant.domain != KfdProcess::GpuGrantDomain::Vram ||
-                   grant.owner_gpu_id != effect_backing.owner_gpu_id() ||
+                   grant.owner_gpu_id != effect_backing.owner_gpu_id ||
                    grant.first_extent_bytes < size || grant.cacheable != cacheable_peer ||
                    !current.backing || current.backing.backing_id() != alias.backing_id ||
-                   current.backing.file_offset() != effect_backing.offset() ||
+                   current.backing.file_offset() != effect_backing.storage.backing_offset() ||
                    current.backing.size() != size ||
                    (local_write && (!current.backing.controlled_peer_for_testing() ||
                                     size > amdgpu::L2Cache::LINE_SIZE -
@@ -4030,7 +4031,7 @@ bool SimulatedKfd::register_process_address_spaces(const std::shared_ptr<KfdProc
                std::lock_guard route_lock(live_endpoint->mutex);
                return live_endpoint->endpoint == selected_endpoint &&
                       (local_write ||
-                       selected_endpoint->can_route(gpu_id, effect_backing.owner_gpu_id()));
+                       selected_endpoint->can_route(gpu_id, effect_backing.owner_gpu_id));
              };
 
              const std::shared_ptr<CuIngressAccess> live_access = effect_access.lock();
@@ -4059,7 +4060,8 @@ bool SimulatedKfd::register_process_address_spaces(const std::shared_ptr<KfdProc
                  return result;
                }
                std::optional<amdgpu::MemoryIngressPermit> reservation = peer_line_gate->try_acquire(
-                   effect_backing.backing_id(), effect_backing.offset(), effect_backing.extent());
+                   effect_backing.storage.backing_id(), effect_backing.storage.backing_offset(),
+                   effect_backing.storage.extent());
                if (!reservation) {
                  result.outcome = amdgpu::VmAccessOutcome::Unavailable;
                  return result;
@@ -4069,10 +4071,10 @@ bool SimulatedKfd::register_process_address_spaces(const std::shared_ptr<KfdProc
 
              bool selection_busy = false;
              std::optional<LivePeerAliasSelection> selected = driver->try_select_live_peer_aliases(
-                 alias, effect_backing, std::move(driver_pin), cacheable_peer || effect_write,
-                 selection_busy);
+                 alias, effect_backing.storage, std::move(driver_pin),
+                 cacheable_peer || effect_write, selection_busy);
              if (selected) {
-               const bool requester_scope_current = std::ranges::any_of(
+               const auto requester_scope = std::ranges::find_if(
                    selected->scopes, [&](const amdgpu::DeviceCacheAliasScope &scope) {
                      return scope.domain.gpu_id == gpu_id && scope.vmid == proc->process_id() &&
                             selected->requester_cache_namespace == execution.cache_namespace() &&
@@ -4080,8 +4082,11 @@ bool SimulatedKfd::register_process_address_spaces(const std::shared_ptr<KfdProc
                             scope.address <= address && address - scope.address < scope.size &&
                             size <= scope.size - (address - scope.address);
                    });
-               if (!requester_scope_current || !requester_current()) {
+               if (requester_scope == selected->scopes.end() || !requester_current()) {
                  return result;
+               }
+               if (cacheable_peer && !effect_write) {
+                 result.requester_cache = requester_scope->domain.coherence;
                }
                const std::weak_ptr<LivePeerEffectLease> weak_lease = selected->lease;
                result.resolve_writeback =
@@ -4445,13 +4450,11 @@ int SimulatedKfd::close_all_processes() {
   return first_error;
 }
 
-// Allocation failure must not return through a KFD caller with an open
-// transaction. Other unwinding, including pthread_exit, still passes through.
-int SimulatedKfd::close(uint32_t process_id)
-#if defined(__cpp_exceptions)
-    try
-#endif
-{
+int SimulatedKfd::close(uint32_t process_id) {
+  // Runtime finalizers can close queues after the fallback TLS caches have died.
+  const amdgpu::LegacyAddressSpace::ScopedPteCache translation_cache;
+  const ScopedIngressCache ingress_cache;
+  const amdgpu::GpuVmAccessBatchGuard::ScopedCache execution_cache;
   std::lock_guard close_lock(close_mutex_);
   std::shared_ptr<PendingClose> pending;
   std::shared_ptr<KfdProcess> candidate;
@@ -4546,6 +4549,15 @@ int SimulatedKfd::close(uint32_t process_id)
   // use alloc_mutex_ independently. Keep allocation teardown under that lock.
   std::vector<std::shared_ptr<const KfdProcess::GpuBacking>> retiring_backings;
   std::unique_lock<std::mutex> op_lock(proc.op_mutex_);
+
+  // Preserve evidence of this client's cancelled work while the retained GPU
+  // bindings can still read its ring cursors. Later teardown revokes those
+  // mappings and force-cancels queues, making an incomplete run look drained.
+  if (!pending->started) {
+    for (GpuDevice &gpu : gpus_)
+      if (gpu.soc)
+        gpu.soc->mark_statistics_incomplete_if_pending(process_id);
+  }
 
   // Process-table removal prevents new source admissions. Revoke every
   // surviving GTT source generation and drain its synchronous readers before
@@ -5061,33 +5073,23 @@ int SimulatedKfd::close(uint32_t process_id)
   }
   return 0;
 }
-#if defined(__cpp_exceptions)
-catch (const std::bad_alloc &) {
-  std::terminate();
-}
-#endif
 
 int SimulatedKfd::ioctl(unsigned long request, void *arg) {
   return ioctl(local_process_id_, request, arg);
 }
 
 int SimulatedKfd::ioctl(uint32_t process_id, unsigned long request, void *arg, int *target_mem_fd,
-                        int target_proc_fd)
-#if defined(__cpp_exceptions)
-    try
-#endif
-{
+                        int target_proc_fd) {
+  // Direct interposer calls also need cache owners during late queue teardown.
+  const amdgpu::LegacyAddressSpace::ScopedPteCache translation_cache;
+  const ScopedIngressCache ingress_cache;
+  const amdgpu::GpuVmAccessBatchGuard::ScopedCache execution_cache;
   auto proc = find_process(process_id);
   if (!proc) {
     return -ESRCH;
   }
   return dispatch_ioctl(*proc, request, arg, target_mem_fd, target_proc_fd);
 }
-#if defined(__cpp_exceptions)
-catch (const std::bad_alloc &) {
-  std::terminate();
-}
-#endif
 
 int SimulatedKfd::dispatch_ioctl(KfdProcess &proc, unsigned long request, void *arg,
                                  int *target_mem_fd, int target_proc_fd) {
@@ -5580,11 +5582,7 @@ void *SimulatedKfd::mmap_observing_host_vma_change(void *addr, size_t length, in
 }
 
 void *SimulatedKfd::mmap(uint32_t process_id, void *addr, size_t length, int prot, int flags,
-                         off_t offset, const std::function<void()> &on_host_vma_change)
-#if defined(__cpp_exceptions)
-    try
-#endif
-{
+                         off_t offset, const std::function<void()> &on_host_vma_change) {
   auto p = find_process(process_id);
   if (!p) {
     errno = ESRCH;
@@ -5639,11 +5637,6 @@ void *SimulatedKfd::mmap(uint32_t process_id, void *addr, size_t length, int pro
   }
   return dispatch_mmap(*p, addr, length, prot, flags, offset, on_host_vma_change);
 }
-#if defined(__cpp_exceptions)
-catch (const std::bad_alloc &) {
-  std::terminate();
-}
-#endif
 
 void *SimulatedKfd::dispatch_mmap(KfdProcess &proc, void *addr, size_t length, int prot, int flags,
                                   off_t offset, const std::function<void()> &on_host_vma_change) {
@@ -6266,24 +6259,10 @@ void *SimulatedKfd::dispatch_mmap(KfdProcess &proc, void *addr, size_t length, i
       if (alloc.user_va && (flags & MAP_FIXED) && addr != nullptr) {
         auto prot_rc = safe_mprotect(addr, length, PROT_READ | PROT_WRITE);
         if (prot_rc == 0) {
-          constexpr size_t page_size = 4096;
-          size_t num_pages = (length + page_size - 1) / page_size;
-          std::vector<uint8_t> page_resident(num_pages);
-          auto mc_rc = mincore(addr, length, page_resident.data());
-
           auto *temp_mapping = static_cast<uint8_t *>(
               safe_mmap(nullptr, length, PROT_WRITE, MAP_SHARED, alloc.backing_fd, 0));
           if (temp_mapping != MAP_FAILED) {
-            if (mc_rc == 0) {
-              auto *source = static_cast<uint8_t *>(addr);
-              for (size_t i = 0; i < num_pages; ++i) {
-                if (page_resident[i] & 1) {
-                  size_t off = i * page_size;
-                  size_t copy_len = std::min(page_size, length - off);
-                  std::memcpy(temp_mapping + off, source + off, copy_len);
-                }
-              }
-            }
+            (void)copy_resident_host_pages(temp_mapping, addr, length);
             safe_munmap(temp_mapping, length);
           }
         }
@@ -6468,11 +6447,7 @@ int SimulatedKfd::munmap_observing_host_vma_change(void *addr, size_t length,
 }
 
 int SimulatedKfd::munmap(uint32_t process_id, void *addr, size_t length,
-                         const std::function<void()> &on_host_vma_change)
-#if defined(__cpp_exceptions)
-    try
-#endif
-{
+                         const std::function<void()> &on_host_vma_change) {
   auto p = find_process(process_id);
   if (!p) {
     return -ESRCH;
@@ -6504,11 +6479,6 @@ int SimulatedKfd::munmap(uint32_t process_id, void *addr, size_t length,
   }
   return dispatch_munmap(*p, addr, length, on_host_vma_change);
 }
-#if defined(__cpp_exceptions)
-catch (const std::bad_alloc &) {
-  std::terminate();
-}
-#endif
 
 void SimulatedKfd::run_host_vma_replacement(std::span<const std::pair<uint64_t, uint64_t>> ranges,
                                             const std::function<bool()> &bare_mapping_change) {
@@ -6521,6 +6491,15 @@ void SimulatedKfd::run_host_vma_replacement(std::span<const std::pair<uint64_t, 
   // host_mapping_lock within these locks, then releases it before publication.
   std::lock_guard op_lock(proc->op_mutex_);
   std::lock_guard alloc_lock(proc->alloc_mutex_);
+  // Bare changes have no way to retire a doorbell view. Refuse them before
+  // the syscall, under the same locks that serialize publication and teardown.
+  for (const auto &[address, length] : ranges) {
+    if (length &&
+        overlaps_doorbell_locked(*proc, reinterpret_cast<const void *>(address), length)) {
+      errno = EPERM;
+      return;
+    }
+  }
   if (!bare_mapping_change()) {
     return;
   }
@@ -8871,6 +8850,8 @@ int SimulatedKfd::destroy_queue_ioctl(KfdProcess &proc, void *arg) {
     }
   }
   if (queue && queue->gpu_ordinal < gpus_.size() && gpus_[queue->gpu_ordinal].soc) {
+    gpus_[queue->gpu_ordinal].soc->mark_statistics_incomplete_if_pending(proc.process_id(),
+                                                                         args->queue_id);
     (void)gpus_[queue->gpu_ordinal].soc->queue_registry().unregister_queue(
         queue->queue_handle, amdgpu::QueueCloseMode::ForceCancel);
   }

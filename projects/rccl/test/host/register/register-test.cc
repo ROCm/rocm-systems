@@ -312,8 +312,9 @@ class RegisterSysmemMicrotest : public RegisterMicrotestBase {
 
 TEST_F(RegisterSysmemMicrotest, HostMemory_SkipsRegistration) {
   g_hipPointerGetAttribute = ForceMemoryType(hipMemoryTypeHost);
-  void* handle = nullptr;
+  void* handle = Ptr(0xdead);  // the caller's stale value; the skip must still write NULL (NCCL PR #2433)
   EXPECT_EQ(ncclRegister(comm_.get(), Ptr(0x10000), kPage, false, &handle), ncclSuccess);
+  EXPECT_EQ(handle, nullptr);
   EXPECT_EQ(Population(), 0);
 }
 
@@ -346,8 +347,8 @@ TEST_F(RegisterSysmemMicrotest, CuMemDisabled_RegistersWithoutQueryingMemoryType
   EXPECT_EQ(attrs.calls, 0);
 }
 
-#if HIP_VERSION >= 71260540
-// Newer HIP: a non-legacy-IPC device buffer is walked segment by segment.
+#if NCCL_CUMEM_VERSION_SUPPORTED(HIP_VERSION)
+// cuMem HIP (7.12 and the 7.0.2.x backport): a non-legacy-IPC device buffer is walked segment by segment.
 
 TEST_F(RegisterSysmemMicrotest, LegacyIpcDeviceMemory_RegistersWithoutWalkingSegments) {
   g_hipPointerGetAttribute = ForceLegacyIpcCapable();
@@ -368,6 +369,23 @@ TEST_F(RegisterSysmemMicrotest, LegacyIpcQueryFails_ReturnsCudaErrorWithoutCachi
   void* handle = nullptr;
   EXPECT_EQ(ncclRegister(comm_.get(), Ptr(0x10000), kPage, false, &handle), ncclUnhandledCudaError);
   EXPECT_EQ(Population(), 0);
+}
+
+// Host VMM can report base 0, so the legacy-IPC query must use the buffer address, not address 0.
+TEST_F(RegisterSysmemMicrotest, ZeroBase_QueriesLegacyIpcAtTheBuffer) {
+  g_hipMemGetAddressRange = [](hipDeviceptr_t* base, size_t* size, hipDeviceptr_t) {
+    *base = 0;
+    *size = kPage;
+    return hipSuccess;
+  };
+  auto deviceMemory = ForceLegacyIpcCapable();
+  g_hipPointerGetAttribute = [deviceMemory](void* data, hipPointer_attribute attr, hipDeviceptr_t ptr) {
+    if (attr == HIP_POINTER_ATTRIBUTE_IS_LEGACY_HIP_IPC_CAPABLE && ptr == 0) return hipErrorInvalidValue;
+    return deviceMemory(data, attr, ptr);
+  };
+  void* handle = nullptr;
+  EXPECT_EQ(ncclRegister(comm_.get(), Ptr(0x10000), kPage, false, &handle), ncclSuccess);
+  EXPECT_EQ(Population(), 1);
 }
 
 class RegisterSegmentWalkMicrotest : public RegisterSysmemMicrotest {
@@ -403,17 +421,40 @@ TEST_F(RegisterSegmentWalkMicrotest, SegmentQueryFails_ReturnsCudaErrorWithoutCa
   EXPECT_EQ(Population(), 0);
 }
 
-#if ROCM_VERSION >= 71200
+#if NCCL_CUMEM_HOST_GATE
 TEST_F(RegisterSegmentWalkMicrotest, HostSegment_SkipsRegistration) {
   segmentLocation_ = hipMemLocationTypeHost;
   void* handle = nullptr;
   EXPECT_EQ(ncclRegister(comm_.get(), Ptr(0x10000), kPage, false, &handle), ncclSuccess);
   EXPECT_EQ(Population(), 0);
 }
+
+// Host VMM reports a device memory type; only the segment walk sees the trailing host segment.
+TEST_F(RegisterSegmentWalkMicrotest, DeviceFirstBufferWithHostSegment_SkipsRegistration) {
+  g_hipMemGetAddressRange = [](hipDeviceptr_t* base, size_t* size, hipDeviceptr_t ptr) {
+    const uintptr_t p = reinterpret_cast<uintptr_t>(ptr);
+    *base = reinterpret_cast<hipDeviceptr_t>(p < 0x10000 + kPage ? 0x10000 : 0x10000 + kPage);
+    *size = kPage;
+    return hipSuccess;
+  };
+  ScopedHook retain(g_hipMemRetainAllocationHandle, [](hipMemGenericAllocationHandle_t* h, void* ptr) {
+    *h = reinterpret_cast<hipMemGenericAllocationHandle_t>(reinterpret_cast<uintptr_t>(ptr) < 0x10000 + kPage ? 0x1 : 0x2);
+    return hipSuccess;
+  });
+  g_hipMemGetAllocationPropertiesFromHandle = [](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t h) {
+    *prop = {};
+    prop->location.type = reinterpret_cast<uintptr_t>(h) == 0x2 ? hipMemLocationTypeHost : hipMemLocationTypeDevice;
+    return hipSuccess;
+  };
+  void* handle = nullptr;
+  EXPECT_EQ(ncclRegister(comm_.get(), Ptr(0x10000), 2 * kPage, false, &handle), ncclSuccess);
+  EXPECT_EQ(Population(), 0);
+  EXPECT_EQ(retain.calls, 2);
+}
 #endif
 
 #else
-// Older HIP: only plain device memory is registered.
+// HIP without cuMem support: only plain device memory is registered.
 
 TEST_F(RegisterSysmemMicrotest, DeviceMemory_Registers) {
   g_hipPointerGetAttribute = ForceMemoryType(hipMemoryTypeDevice);
@@ -522,6 +563,12 @@ TEST_F(RegisterCommRegisterMicrotest, GraphRegisterWithMemcpyP2p_ReturnsNullHand
   void* handle = Ptr(0xdead);
   EXPECT_EQ(micro_ncclCommGraphRegister(comm_.get(), Ptr(0x10000), kPage, &handle), ncclSuccess);
   EXPECT_EQ(handle, nullptr);
+  EXPECT_EQ(Population(), 0);
+}
+
+// NCCL v2.32.6-1 (PR #2433): graph registration rejects a NULL handle pointer instead of writing through it.
+TEST_F(RegisterCommRegisterMicrotest, GraphRegisterNullHandlePointer_ReturnsInvalidArgument) {
+  EXPECT_EQ(micro_ncclCommGraphRegister(comm_.get(), Ptr(0x10000), kPage, nullptr), ncclInvalidArgument);
   EXPECT_EQ(Population(), 0);
 }
 
