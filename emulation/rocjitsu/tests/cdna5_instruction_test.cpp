@@ -1300,7 +1300,9 @@ TEST(Gfx1250SimulationTest, ClusterRoundReportsOneSignalPerWorkgroupAndEveryWait
 
 // Only a workgroup's first cluster signal in a round is counted (CDNA5 ISA
 // 5.6.6). Both waves of workgroup 0 signal before workgroup 1's first wave
-// does, so the second wave's signal is ignored and reports nothing.
+// does, so the second wave's signal is ignored and reports nothing. Reading
+// the cluster barrier's count before the wait reports no state read, even
+// when the count is nonzero.
 TEST(Gfx1250SimulationTest, ClusterRoundIgnoresAWorkgroupsSecondSignal) {
   // Long enough for both waves of workgroup 0 to signal first.
   constexpr int16_t kDelay = 16;
@@ -1319,11 +1321,12 @@ TEST(Gfx1250SimulationTest, ClusterRoundIgnoresAWorkgroupsSecondSignal) {
       signal_now[0],          // s_cbranch_scc1 signal
       read_first_workitem[0], // v_readfirstlane_b32 s4, v0
       is_first_wave[0],       // s_cmp_eq_u32 s4, 0
-      skip_signal[0],         // s_cbranch_scc0 wait
+      skip_signal[0],         // s_cbranch_scc0 read
   };
   code.insert(code.end(), kDelay, 0xBF800000u); // s_nop
   code.insert(code.end(), {
                               0xBE804EC3u, // signal: s_barrier_signal -3
+                              0xBE8550C3u, // read: s_get_barrier_state s5, -3
                               0xBF94FFFDu, // wait: s_barrier_wait -3
                               S_ENDPGM_GFX12,
                           });
@@ -1363,6 +1366,12 @@ TEST(Gfx1250SimulationTest, ClusterRoundIgnoresAWorkgroupsSecondSignal) {
   for (const auto &wait : waits) {
     EXPECT_EQ(wait.round, round);
   }
+
+  // A wave of workgroup 0 reads the count after its own signal and before
+  // workgroup 1's, so it sees one signal.
+  const auto read_one_signal = [](const auto &wf) { return ((wf.sgpr(5) >> 16) & 0x7fu) == 1u; };
+  EXPECT_TRUE(std::ranges::any_of(sim.snapshot->snapshots(), read_one_signal));
+  EXPECT_TRUE(recorder->events(Hook::StateRead).empty());
 }
 
 // A workgroup that ends completes the cluster round its peer signalled

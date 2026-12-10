@@ -1474,7 +1474,8 @@ uint32_t ComputeUnitCore::read_barrier_state(Wavefront &wf, int32_t barrier_id) 
   const uint32_t state = barrier_state(wf, barrier_id);
   const uint32_t signal_count = (state >> 16) & 0x7fu;
   // A cluster round counts signals from several workgroups, whose ordering
-  // plugins do not model, so reads of its count are not reported.
+  // plugins do not model, so reads of its count are not reported. The cluster
+  // barriers also have no entry in the group's workgroup barrier array.
   if (signal_count == 0 || barrier_id == kClusterBarrierId || barrier_id == kClusterTrapBarrierId) {
     return state;
   }
