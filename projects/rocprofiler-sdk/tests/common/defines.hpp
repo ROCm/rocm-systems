@@ -22,6 +22,12 @@
 
 #pragma once
 
+#if defined(_WIN32)
+#    define ROCPROFILER_TEST_PUBLIC_API __declspec(dllexport)
+#else
+#    define ROCPROFILER_TEST_PUBLIC_API __attribute__((visibility("default")))
+#endif
+
 #define ROCPROFILER_CALL(result, msg)                                                              \
     {                                                                                              \
         rocprofiler_status_t CHECKSTATUS = result;                                                 \
