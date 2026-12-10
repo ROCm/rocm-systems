@@ -2975,9 +2975,11 @@ int rj_arith_v_fmaak_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_
                                      uint32_t *const *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint64_t literal, uint32_t *state);
 
-// Loose may use native NaNs. MUL uses exponent-step OMOD; FMA/FMAC flush the rounded core, round
-// OMOD, then canonicalize tiny scaled results. gfx942 and gfx950 support bit-exact without FP
-// status; gfx1250 remains Loose-only.
+// Loose may use native NaNs. MUL and the gfx942/gfx950 FMA/FMAC use exponent-step OMOD: a normal
+// result that DIV:2 makes tiny before rounding becomes a zero of its own sign, and a zero or
+// subnormal result becomes +0. gfx1250 FMA/FMAC flush the rounded core, round OMOD, then
+// canonicalize tiny scaled results. gfx942 and gfx950 support bit-exact without FP status; gfx1250
+// remains Loose-only.
 int rj_arith_v_mul_f64_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts);
