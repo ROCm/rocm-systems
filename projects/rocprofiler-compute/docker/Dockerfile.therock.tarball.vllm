@@ -47,14 +47,6 @@ COPY projects/rocprofiler-compute/docker/vllm-benchmarks /opt/vllm-benchmarks
 RUN mkdir -p /results /models && \
     chmod +x /usr/local/bin/setup-rocprofiler-compute-develop.sh /opt/vllm-benchmarks/profile-vllm.sh
 
-# rocprofiler-compute-develop is fetched after the image scripts and /results exist.
-RUN git clone --no-checkout --filter=blob:none https://github.com/ROCm/rocm-systems.git /src/rocm-systems && \
-    git -C /src/rocm-systems sparse-checkout init --cone && \
-    git -C /src/rocm-systems sparse-checkout set projects/rocprofiler-compute && \
-    git -C /src/rocm-systems fetch --depth 1 origin rocprofiler-compute-develop && \
-    git -C /src/rocm-systems checkout FETCH_HEAD && \
-    git -C /src/rocm-systems submodule update --init --recursive projects/rocprofiler-compute/src/vendored/pyyaml
-
 WORKDIR /opt/vllm-benchmarks
 ENTRYPOINT ["/usr/local/bin/setup-rocprofiler-compute-develop.sh"]
 CMD ["/bin/bash"]

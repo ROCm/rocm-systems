@@ -1,23 +1,35 @@
 #!/bin/bash
-# Install rocprofiler-compute from the rocprofiler-compute-develop tree in the image.
+# Fetch rocprofiler-compute-develop at start and install that revision.
 set -euo pipefail
 
-SRC=/src/rocm-systems/projects/rocprofiler-compute
+REPO=/src/rocm-systems
+SRC="${REPO}/projects/rocprofiler-compute"
 INSTALL_DIR=/opt/rocprofiler-compute
 VENV="${ROCPROFILER_COMPUTE_VENV:-/rocm-venv}"
 
 warn_unmounted() {
     local path=$1 flag=$2 what=$3
     if ! mountpoint -q "${path}"; then
-        echo "warning: ${path} is not mounted. ${what} stay in this container and are gone after --rm. Pass ${flag} on docker run. Compose already mounts this path." >&2
+        echo "warning: ${path} is not mounted. ${what} stay in this container and are gone after --rm. Pass ${flag} on docker run, or docker compose using docker-compose.therock.tarball.vllm.yml." >&2
     fi
 }
 warn_unmounted /results "-v <host-dir>:/results" "profile-vllm.sh output (run.log and profile-output/)"
 warn_unmounted /models "-v <host-dir>:/models" "Hugging Face weights and the hub cache"
 warn_unmounted "${INSTALL_DIR}" "-v <host-dir>:/opt/rocprofiler-compute" "the rocprofiler-compute cmake install"
+warn_unmounted "${REPO}" "-v <host-dir>:/src/rocm-systems" "the rocprofiler-compute-develop clone"
 
-# 1. Install analyze dependencies and rocprofiler-compute for this revision.
-rev="$(git -C /src/rocm-systems rev-parse HEAD)"
+# 1. Clone or update origin/rocprofiler-compute-develop, then install that revision.
+if [ ! -e "${REPO}/.git" ]; then
+    mkdir -p "${REPO}"
+    git clone --no-checkout --filter=blob:none https://github.com/ROCm/rocm-systems.git "${REPO}"
+    git -C "${REPO}" sparse-checkout init --cone
+    git -C "${REPO}" sparse-checkout set projects/rocprofiler-compute
+fi
+git -C "${REPO}" fetch --depth 1 origin rocprofiler-compute-develop
+git -C "${REPO}" checkout --force FETCH_HEAD
+git -C "${REPO}" submodule update --init --recursive projects/rocprofiler-compute/src/vendored/pyyaml
+
+rev="$(git -C "${REPO}" rev-parse HEAD)"
 stamp="${INSTALL_DIR}/.source-rev"
 if [ ! -x "${INSTALL_DIR}/bin/rocprof-compute" ] || [ "$(cat "${stamp}" 2>/dev/null || true)" != "${rev}" ]; then
     "${VENV}/bin/pip" install --upgrade pip
