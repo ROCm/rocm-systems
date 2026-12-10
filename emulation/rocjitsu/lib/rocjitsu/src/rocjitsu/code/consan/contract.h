@@ -9,6 +9,7 @@
 #include "util/diagnostic.h"
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -27,24 +28,27 @@ using Digest = std::array<uint8_t, 32>;
 // and internal API changes alone do not require a new token; no negotiation is
 // performed between producers and consumers.
 inline constexpr std::array<uint8_t, 16> kProducerContract = {
-    0x12, 0xcf, 0xd7, 0x9c, 0x4e, 0xc4, 0x46, 0x1f, 0xa6, 0x09, 0x8f, 0xbc, 0xb2, 0x44, 0x85, 0x37};
+    0xc1, 0x7b, 0x97, 0x3e, 0x5c, 0xf0, 0x4e, 0x18, 0x88, 0xd8, 0x5b, 0x1f, 0xd8, 0x35, 0x90, 0x5b};
 // Canonical hash input for the manifest's options identity. Changing any byte
 // changes the identity required by artifact and capture admission.
 inline constexpr std::string_view kMvpOptions =
     "native-lds-widths=1,2,4,8,12,16;native-lds-epoch-workgroup-barriers;single-block-loop;"
-    "loop-lane-bank=ctz-mod4;sync-"
-    "quota=16;workgroup-id=entry-scalar;workgroups-1d=1..16;mask64;address-groups-per-"
-    "site=4;collision=on;relaxed-lds-atomic=single-range-access;group-flat=";
+    "loop-lane-bank=ctz-mod-quota;sync-quota=16;workgroup-id=entry-scalar;workgroups-1d=1..16;"
+    "mask64;collision=on;relaxed-lds-atomic=single-range-access;group-flat=";
 inline constexpr std::string_view kExecutionTraceOptions =
     "execution-trace;entry-exit;complete-workgroups-1d;max-workgroups=512;lds-analysis=not-"
     "performed";
 inline constexpr uint32_t kTraceMaxWorkgroups = 512;
-// Software record slots for distinct effective LDS address groups per wave/site.
-// Acyclic accesses fill sequential slots; lanes beyond four groups cause loss.
+// Default number of software record slots for distinct effective LDS address groups per wave/site.
+// Acyclic accesses fill sequential slots; lanes beyond the quota cause loss.
 // Repeated accesses instead claim immutable lane-based banks, where a collision
 // can lose a representative before every bank is occupied. Neither policy
 // describes the GPU's hardware LDS banks.
 inline constexpr uint32_t kAddressGroupsPerSite = 4;
+inline constexpr uint32_t kMaxAddressGroupsPerSite = 64;
+constexpr bool supported_address_quota(uint32_t quota, uint32_t wave_size) {
+  return std::has_single_bit(quota) && quota <= wave_size;
+}
 inline constexpr uint32_t kReportHeaderBytes = 64;
 inline constexpr uint32_t kRowHeaderBytes = 64;
 inline constexpr uint32_t kAccessRecordBytes = 64;
@@ -54,11 +58,12 @@ inline constexpr uint32_t kSyncCapacity = 16;
 inline constexpr uint32_t kWorkgroupCapacity = 16;
 inline constexpr uint32_t kWorkgroupIdTtmp9Selector = 108 + 9;
 
-constexpr uint64_t sync_offset(uint64_t sites) {
-  return kRowHeaderBytes + sites * kAddressGroupsPerSite * kAccessRecordBytes;
+constexpr uint64_t sync_offset(uint64_t sites, uint32_t quota = kAddressGroupsPerSite) {
+  return kRowHeaderBytes + sites * quota * kAccessRecordBytes;
 }
-constexpr uint64_t report_row_bytes(uint64_t sites, bool has_barriers) {
-  return sync_offset(sites) + (has_barriers ? kSyncCapacity * kSyncRecordBytes : 0);
+constexpr uint64_t report_row_bytes(uint64_t sites, bool has_barriers,
+                                    uint32_t quota = kAddressGroupsPerSite) {
+  return sync_offset(sites, quota) + (has_barriers ? kSyncCapacity * kSyncRecordBytes : 0);
 }
 inline constexpr std::array<KernargExtensionPayloadLayout, 1> kContextPointerPayloads = {
     {{.size = sizeof(uint64_t), .alignment = alignof(uint64_t)}}};
@@ -87,7 +92,21 @@ struct FlatExclusion {
   FlatAssumption assumption = FlatAssumption::None;
   bool operator==(const FlatExclusion &) const = default;
 };
-enum class AccessOrigin : uint32_t { Native = 0, GroupFlat = 1 };
+enum class AccessOrigin : uint32_t {
+  Native = 0,
+  GroupFlat = 1,
+  DirectToLds = 2,
+  AsyncToLds = 3,
+  AsyncFromLds = 4,
+  TensorToLds = 5
+};
+constexpr bool is_async_transfer(AccessOrigin origin) {
+  return origin == AccessOrigin::AsyncToLds || origin == AccessOrigin::AsyncFromLds;
+}
+constexpr bool requires_transfer_wait(AccessOrigin origin) {
+  return origin == AccessOrigin::DirectToLds || is_async_transfer(origin) ||
+         origin == AccessOrigin::TensorToLds;
+}
 enum class AccessKind : uint32_t { Read = 1, Write = 2, Atomic = 3 };
 enum class ScopeKind : uint32_t {
   NativeLdsNoSynchronization = 1,
@@ -128,6 +147,11 @@ inline constexpr uint32_t kRowAddressLoss = 36;
 inline constexpr uint32_t kRowCounterExhausted = 40;
 inline constexpr uint32_t kRowWorkgroupX = 44;
 inline constexpr uint32_t kRowReservedBegin = 48;
+// Tensor entries use a sticky per-wave bitset for descriptor sampling and exclusions.
+inline constexpr uint32_t kRowTensorStatus = kRowReservedBegin;
+inline constexpr uint32_t kTensorSampled = 1;
+inline constexpr uint32_t kTensorUnsupportedLayout = 2;
+inline constexpr uint32_t kTensorOutOfBounds = 4;
 inline constexpr uint32_t kRowEntered = 1;
 inline constexpr uint32_t kRowExited = 2;
 inline constexpr uint32_t kRowExhausted = 4;
@@ -171,6 +195,7 @@ inline constexpr uint32_t kRecordSelectedRequestMask = kRecordAnchorExec + 8;
 inline constexpr uint32_t kAccessCommitted = 0x43534143;
 inline constexpr uint32_t kExactGuestMask = 1;
 inline constexpr uint32_t kExactTransposeRequestMask = 4;
+inline constexpr uint32_t kTensorSampleMask = 8;
 } // namespace wire
 
 /// @brief Initial software budgets, checked before allocating untrusted extents.
@@ -243,7 +268,7 @@ public:
   AnalysisKind analysis = AnalysisKind::Invalid;
   RecordKind record = RecordKind::Access;
   AccessKind access = AccessKind::Read;
-  // Byte width of each range. Zero is unspecified/invalid.
+  // Fixed width in bytes. TensorToLds uses zero for descriptor-derived record widths.
   uint32_t width = 0;
   LdsRangeRecipe lds_ranges{};
   AccessOrigin origin = AccessOrigin::Native;
@@ -256,6 +281,8 @@ public:
   uint32_t probe_size = 0;
   uint32_t first_slot = 0;
   UniformStoreProof uniform_store_proof = UniformStoreProof::None;
+  // Original same-block VM or ASYNC drain for an LDS transfer, zero otherwise.
+  uint64_t original_completion_wait = 0;
   bool operator==(const SiteFacts &) const = default;
 };
 
@@ -391,6 +418,8 @@ public:
   std::vector<FlatExclusion> flat_exclusions;
   std::vector<BarrierFacts> barriers;
   std::vector<BoundaryFacts> boundaries;
+  // The resolved number of access slots per site in each wave row.
+  uint32_t address_groups_per_site = kAddressGroupsPerSite;
   SiteSelection site_selection{};
   WorkgroupSelection workgroup_selection{};
   CellSelection cell_selection{};

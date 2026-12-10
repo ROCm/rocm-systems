@@ -38,13 +38,15 @@ struct Observation {
   LdsRaceParticipant participant;
   bool phase_valid = true;
   bool uniform_store = false;
-  uint32_t lanes() const { return std::popcount(participant.mask); }
+  uint32_t lanes() const {
+    return participant.origin == AccessOrigin::TensorToLds ? 1 : std::popcount(participant.mask);
+  }
 };
 
 struct SiteGroup {
   std::vector<Observation> records;
   uint32_t sequence = 0;
-  uint32_t occupied_slots = 0;
+  uint64_t occupied_slots = 0;
   uint64_t mask = 0;
   std::optional<uint64_t> transpose_exec;
   std::optional<uint64_t> selected_requests;
@@ -138,13 +140,19 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
   const uint32_t status = *wire::read_u32(row, wire::kRowStatus);
   const uint32_t loss = *wire::read_u32(row, wire::kRowLoss);
   const uint32_t final = *wire::read_u32(row, wire::kRowFinalSequence);
+  const uint32_t tensor_status = *wire::read_u32(row, wire::kRowTensorStatus);
+  const bool tensor_entry = std::ranges::any_of(
+      facts.sites, [](const SiteFacts &site) { return site.origin == AccessOrigin::TensorToLds; });
+  const uint32_t reserved = wire::kRowReservedBegin + (tensor_entry ? 4 : 0);
   constexpr uint32_t kCompletedRowStatus = wire::kRowEntered | wire::kRowExited;
   if (wire::read_u64(row, wire::kRowSerial) != execution.serial ||
       wire::read_u32(row, wire::kRowEntry) != facts.entry.id ||
       wire::read_u32(row, wire::kRowWave) != wave ||
       wire::read_u32(row, wire::kRowWorkgroupX) != workgroup ||
       (status != kCompletedRowStatus && status != (kCompletedRowStatus | wire::kRowExhausted)) ||
-      !all_zero(row.subspan(wire::kRowReservedBegin, kRowHeaderBytes - wire::kRowReservedBegin)) ||
+      (tensor_status &
+       ~(wire::kTensorSampled | wire::kTensorUnsupportedLayout | wire::kTensorOutOfBounds)) ||
+      !all_zero(row.subspan(reserved, kRowHeaderBytes - reserved)) ||
       (!repeated && (final > facts.sites.size() || loss > final || address_loss || exhausted)) ||
       exhausted > 1 || address_loss > loss ||
       (((status & wire::kRowExhausted) != 0) != (loss > 0 || sync_loss > 0 || exhausted > 0))) {
@@ -155,11 +163,19 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
   if (!facts.workgroup_selection.selects(execution.serial, workgroup)) {
     // Entry and exit still publish actual wave identities. No access or
     // completion may advance counters or occupy a slot in this workgroup.
-    if (loss || final || final_phase || sync_loss || address_loss || exhausted ||
+    if (tensor_status || loss || final || final_phase || sync_loss || address_loss || exhausted ||
         !all_zero(row.subspan(kRowHeaderBytes)))
       issue(result, wave, UINT32_MAX, "unexpected_unselected_workgroup_evidence", workgroup);
     return;
   }
+  if (tensor_status & wire::kTensorSampled) {
+    result.tensor_element_sampling = true;
+    result.coverage_complete = false;
+  }
+  if (tensor_status & wire::kTensorUnsupportedLayout)
+    issue(result, wave, UINT32_MAX, "tensor_unsupported_descriptor_layout", workgroup, false);
+  if (tensor_status & wire::kTensorOutOfBounds)
+    issue(result, wave, UINT32_MAX, "tensor_lds_extent_out_of_bounds", workgroup, false);
   WaveEvidence &evidence = completions[row_index];
   evidence.final_phase = final_phase;
   // Without counter exhaustion a loop must finish a whole barrier cycle and
@@ -186,8 +202,9 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
   if (!facts.barriers.empty()) {
     uint32_t previous_sequence = 0;
     for (uint32_t slot = 0; slot < kSyncCapacity; ++slot) {
-      const std::span<const uint8_t> record =
-          row.subspan(sync_offset(facts.sites.size()) + slot * kSyncRecordBytes, kSyncRecordBytes);
+      const std::span<const uint8_t> record = row.subspan(
+          sync_offset(facts.sites.size(), facts.address_groups_per_site) + slot * kSyncRecordBytes,
+          kSyncRecordBytes);
       if (slot >= (repeated ? final_phase : facts.barriers.size())) {
         if (!all_zero(record)) {
           evidence.journal_complete = false;
@@ -231,13 +248,15 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
   const uint64_t physical_mask = facts.wave_size == 64 ? UINT64_MAX : UINT32_MAX;
   for (const SiteFacts &site : facts.sites) {
     const bool transpose = is_transpose(site.lds_ranges.shape);
-    const uint64_t request_mask = transpose ? physical_mask : active_mask;
+    const bool tensor = site.origin == AccessOrigin::TensorToLds;
+    const uint64_t request_mask = transpose || tensor ? physical_mask : active_mask;
     const bool sampled_transpose = transpose && facts.cell_selection != CellSelection{};
     const uint32_t reserved_begin = sampled_transpose ? wire::kRecordSelectedRequestMask + 8
                                     : transpose       ? wire::kRecordAnchorExec + 8
                                                       : wire::kRecordReservedBegin;
     bool vacant = false;
-    for (uint32_t address_group = 0; address_group < kAddressGroupsPerSite; ++address_group) {
+    for (uint32_t address_group = 0; address_group < facts.address_groups_per_site;
+         ++address_group) {
       const std::span<const uint8_t> record =
           row.subspan(kRowHeaderBytes + (site.first_slot + address_group) * kAccessRecordBytes,
                       kAccessRecordBytes);
@@ -260,17 +279,21 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
       // A damaged occupied slot still precludes proving a single group. In a
       // loop only a committed identity can assign the damage to one occurrence.
       SiteGroup &group = groups[{site.id, repeated ? sequence : 0}];
-      group.occupied_slots |= 1u << address_group;
+      group.occupied_slots |= uint64_t{1} << address_group;
       if (repeated && !identified)
         sites_with_unattributed_records.insert(site.id);
-      if (!identified || width != site.width || mask == 0 || (mask & ~request_mask) != 0 ||
+      const bool valid_width = tensor ? (tensor_status & wire::kTensorSampled) &&
+                                            (width == 1 || width == 2 || width == 4 || width == 8)
+                                      : width == site.width;
+      if (!identified || !valid_width || mask == 0 || (mask & ~request_mask) != 0 ||
           !all_zero(record.subspan(reserved_begin))) {
         ++result.rejected_records;
         issue(result, wave, site.id, "invalid_record_commit_identity_mask_or_sequence", workgroup);
         continue;
       }
-      const uint32_t mask_kind =
-          transpose ? wire::kExactTransposeRequestMask : wire::kExactGuestMask;
+      const uint32_t mask_kind = tensor      ? wire::kTensorSampleMask
+                                 : transpose ? wire::kExactTransposeRequestMask
+                                             : wire::kExactGuestMask;
       if (flags != mask_kind || offset > execution.group_bytes ||
           width > execution.group_bytes - offset) {
         ++result.rejected_records;
@@ -311,7 +334,7 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
       // The qualified three-dword profile conservatively requires 16-byte alignment.
       // Without the launch alignment mode we can only trust mode-independent addresses.
       const uint32_t alignment = width == 12 ? 16 : width;
-      if ((offset % alignment) != 0) {
+      if (!tensor && (offset % alignment) != 0) {
         ++result.rejected_records;
         issue(result, wave, site.id, "unaligned_lds_alignment_mode_unavailable", workgroup);
         continue;
@@ -319,7 +342,7 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
       if (vacant && !repeated) {
         issue(result, wave, site.id, "record_after_vacant_reservation", workgroup);
       }
-      if (repeated && (std::countr_zero(mask) % kAddressGroupsPerSite) != address_group) {
+      if (repeated && (std::countr_zero(mask) % facts.address_groups_per_site) != address_group) {
         ++result.rejected_records;
         issue(result, wave, site.id, "invalid_first_publisher_lane_bank", workgroup);
         continue;
@@ -398,12 +421,13 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
   for (const auto &[site, group] : groups) {
     if (!group.records.empty() && group.selected_requests &&
         group.mask != *group.selected_requests &&
-        (loss == 0 || (!repeated && group.records.size() < kAddressGroupsPerSite))) {
+        (loss == 0 || (!repeated && group.records.size() < facts.address_groups_per_site))) {
       result.rejected_records += group.records.size();
       issue(result, wave, site.first, "incomplete_transpose_request_mask", workgroup);
     } else if (group.ambiguous ||
                std::ranges::any_of(group.records, [&](const Observation &record) {
-                 return record.participant.phase != group.records.front().participant.phase;
+                 return record.participant.phase != group.records.front().participant.phase ||
+                        record.participant.width != group.records.front().participant.width;
                })) {
       result.rejected_records += group.records.size();
       issue(result, wave, site.first, "ambiguous_instruction_group_ownership", workgroup);

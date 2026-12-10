@@ -48,15 +48,30 @@
 // initPluginLibsOnceFunc, which asks the GIN and NET plugins for RMA support; neither
 // provides it here. As in gin-plugin-init-test.cc, the plugin library registry is
 // defined below instead of taken from the fail-loud fakes/plugin_stubs.cc.
-ncclRma_t* getNcclRma_v17(void*) { return nullptr; }
-ncclRma_t* getNcclRma_v16(void*) { return nullptr; }
-ncclRma_t* getNcclRma_v15(void*) { return nullptr; }
-ncclRma_t* getNcclRma_v14(void*) { return nullptr; }
-ncclRma_t* getNcclRma_v13(void*) { return nullptr; }
-void* ncclOpenRmaPluginLib(const char*) { return nullptr; }
+
+// RmaPluginLoadTest sets g_rmaExports[version] to model a library that exports that version's symbol.
+constexpr int kOldestRmaVersion = 13;
+constexpr int kNewestRmaVersion = 17;
+static ncclRma_t* g_rmaExports[kNewestRmaVersion + 1] = {};
+static std::vector<int> g_rmaProbes;
+static ncclRma_t* ProbeRmaVersion(int version) {
+  g_rmaProbes.push_back(version);
+  return g_rmaExports[version];
+}
+ncclRma_t* getNcclRma_v17(void*) { return ProbeRmaVersion(17); }
+ncclRma_t* getNcclRma_v16(void*) { return ProbeRmaVersion(16); }
+ncclRma_t* getNcclRma_v15(void*) { return ProbeRmaVersion(15); }
+ncclRma_t* getNcclRma_v14(void*) { return ProbeRmaVersion(14); }
+ncclRma_t* getNcclRma_v13(void*) { return ProbeRmaVersion(13); }
+static void* g_rmaLib = nullptr;
+static int g_rmaLibCloses = 0;
+void* ncclOpenRmaPluginLib(const char*) { return g_rmaLib; }
 void* ncclGetGinPluginLib(ncclPluginType) { return nullptr; }
 char* ncclPluginLibPaths[ncclPluginTypeEnv + 1] = {};
-ncclResult_t ncclClosePluginLib(void*, ncclPluginType) { return ncclSuccess; }
+ncclResult_t ncclClosePluginLib(void*, ncclPluginType) {
+  ++g_rmaLibCloses;
+  return ncclSuccess;
+}
 void* ncclGetNetPluginLib(ncclPluginType) { return nullptr; }
 const char* ncclGetPluginLibName(ncclPluginType) { return ""; }
 
@@ -380,6 +395,76 @@ TEST_F(RmaInternalBackendTest, MultiSegmentRegisterKeepsTheIbCastBackend) {
   EXPECT_EQ(Internal("IB-CAST", /*ainic=*/false, nullptr, 1), kCast);
   EXPECT_EQ(Internal("ROCM-IB", /*ainic=*/true, nullptr, 1), kCast);
   EXPECT_EQ(Internal(nullptr, /*ainic=*/true, nullptr, 1), kCast);
+}
+
+// ncclRmaPluginLoad probes the RMA API versions newest first and keeps the first symbol the library exports.
+class RmaPluginLoadTest : public ::testing::Test {
+ protected:
+  ncclRma_t vtables_[kNewestRmaVersion + 1] = {};
+  rmaPluginLib_t lib_{};
+
+  void SetUp() override {
+    ResetLoaderSeams();
+    g_rmaLib = reinterpret_cast<void*>(0x4a1);
+    std::strncpy(lib_.name, "libfake-rma.so", MAX_STR_LEN - 1);
+    lib_.state = ncclRmaPluginStateLoadReady;
+  }
+  void TearDown() override { ResetLoaderSeams(); }
+
+  static void ResetLoaderSeams() {
+    for (ncclRma_t*& e : g_rmaExports) {
+      e = nullptr;
+    }
+    g_rmaProbes.clear();
+    g_rmaLib = nullptr;
+    g_rmaLibCloses = 0;
+  }
+
+  void Export(int version) { g_rmaExports[version] = &vtables_[version]; }
+  ncclResult_t Load() { return ncclRmaPluginLoad(&lib_); }
+};
+
+TEST_F(RmaPluginLoadTest, PrefersV17WhenEveryVersionIsExported) {
+  for (int v = kOldestRmaVersion; v <= kNewestRmaVersion; v++) {
+    Export(v);
+  }
+  ASSERT_EQ(ncclSuccess, Load());
+  EXPECT_EQ(&vtables_[17], lib_.ncclRma);
+  EXPECT_EQ(17, lib_.version);
+  EXPECT_EQ(ncclRmaPluginStateInitReady, lib_.state);
+  EXPECT_EQ(g_rmaProbes, std::vector<int>{17});
+}
+
+TEST_F(RmaPluginLoadTest, FallsBackOneVersionAtATime) {
+  for (int newest = kNewestRmaVersion - 1; newest >= kOldestRmaVersion; newest--) {
+    SCOPED_TRACE(newest);
+    ResetLoaderSeams();
+    g_rmaLib = reinterpret_cast<void*>(0x4a1);
+    lib_.dlHandle = nullptr;
+    lib_.state = ncclRmaPluginStateLoadReady;
+    for (int v = kOldestRmaVersion; v <= newest; v++) {
+      Export(v);
+    }
+    ASSERT_EQ(ncclSuccess, Load());
+    EXPECT_EQ(&vtables_[newest], lib_.ncclRma);
+    EXPECT_EQ(newest, lib_.version);
+    EXPECT_EQ(ncclRmaPluginStateInitReady, lib_.state);
+    std::vector<int> probes;
+    for (int v = kNewestRmaVersion; v >= newest; v--) {
+      probes.push_back(v);
+    }
+    EXPECT_EQ(g_rmaProbes, probes);
+  }
+}
+
+TEST_F(RmaPluginLoadTest, FailsAndClosesTheLibraryWhenNoVersionIsExported) {
+  ASSERT_EQ(ncclSuccess, Load());
+  EXPECT_EQ(nullptr, lib_.ncclRma);
+  EXPECT_EQ(nullptr, lib_.dlHandle);
+  EXPECT_EQ(0, lib_.version);
+  EXPECT_EQ(ncclRmaPluginStateLoadFailed, lib_.state);
+  EXPECT_EQ(1, g_rmaLibCloses);
+  EXPECT_EQ(g_rmaProbes, (std::vector<int>{17, 16, 15, 14, 13}));
 }
 
 }  // namespace

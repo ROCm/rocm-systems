@@ -13,8 +13,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 
 | Tier | Cases | Tagged | Missing `@asserts` |
 |---|---:|---:|---:|
-| `contract` | 657 | 657 | 0 |
-| **total** | **657** | **657** | **0** |
+| `contract` | 661 | 661 | 0 |
+| **total** | **661** | **661** | **0** |
 
 ## Tier: `contract`
 
@@ -216,7 +216,7 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_DeviceTextureQuery_HipDeviceGetTexture1DLinearMaxWidth_ReturnsPositiveWidth_ForFloatChannel` | hipDeviceGetTexture1DLinearMaxWidth | a float-channel descriptor yields a positive max 1D linear texture width |
 | `Contract_DeviceTextureQuery_HipDeviceGetTexture1DLinearMaxWidth_ZeroSizedDescriptor_IsRejected` | hipDeviceGetTexture1DLinearMaxWidth | rejects an all-zero (no channel bits) descriptor with a non-success error |
 
-### `driver_array` (7 cases)
+### `driver_array` (9 cases)
 
 | Case | API | Asserts |
 |---|---|---|
@@ -226,6 +226,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_DriverArray_HipArrayCreate_InvalidArgs_AreRejected` | hipArrayCreate | rejects a null array-out pointer or null descriptor with a non-success error |
 | `Contract_DriverArray_HipArrayGetDescriptor_Default_RoundTripsDimsAndFormat` | hipArrayGetDescriptor | reads back the width, height, format, and channel count the array was created with |
 | `Contract_DriverArray_HipArrayGetDescriptor_InvalidArgs_AreRejected` | hipArrayGetDescriptor | rejects a null descriptor-out pointer or null array handle with a non-success error |
+| `Contract_DriverArray_HipArrayGetMemoryRequirements_Default_ReportsSizeAndAlignment` | hipArrayGetMemoryRequirements | reports a power-of-two alignment and a size covering the array's texels, or hipErrorNotSupported |
+| `Contract_DriverArray_HipArrayGetMemoryRequirements_InvalidArgs_AreRejected` | hipArrayGetMemoryRequirements | rejects a null output pointer or null array handle with a non-success error |
 | `Contract_DriverArray_HipArrayGetPlane_InvalidArgs_AreRejected` | hipArrayGetPlane | rejects a null plane-out pointer or null array handle with a non-success error |
 
 ### `driver_copy3d` (5 cases)
@@ -470,12 +472,14 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_GraphExecLifecycle_HipGraphInstantiateWithFlags_ZeroFlag_LaunchSucceeds` | hipGraphInstantiateWithFlags | a graph instantiated with flag 0 launches and executes its nodes to completion |
 | `Contract_GraphExecLifecycle_HipGraphUpload_Default_ThenLaunchSucceeds` | hipGraphUpload | uploading an executable before launch leaves it launchable and produces correct results |
 
-### `graph_generic_node` (3 cases)
+### `graph_generic_node` (5 cases)
 
 | Case | API | Asserts |
 |---|---|---|
+| `Contract_GraphGenericNode_HipGraphAddNode_AddMemcpyBatchNode_LaunchesEveryCopy` | hipGraphAddNode | a batch memcpy node added via the generic entry point reports its batch and launches every copy |
 | `Contract_GraphGenericNode_HipGraphAddNode_AddMemsetNode_LaunchesExpectedValue` | hipGraphAddNode | a memset node added via the generic entry point reports its type and launches the requested byte value |
 | `Contract_GraphGenericNode_HipGraphExecNodeSetParams_Default_UpdatesValueAfterInstantiate` | hipGraphExecNodeSetParams | updating an instantiated node's params takes effect on the next launch without re-instantiating |
+| `Contract_GraphGenericNode_HipGraphNodeGetParams_MemsetNode_RoundTripsParams` | hipGraphNodeGetParams | reports the type and parameters a generic-API node was created with |
 | `Contract_GraphGenericNode_HipGraphNodeSetParams_Default_UpdatesValueBeforeInstantiate` | hipGraphNodeSetParams | re-parameterizing a node before instantiation makes the launched graph reflect the updated value |
 
 ### `graph_host` (3 cases)

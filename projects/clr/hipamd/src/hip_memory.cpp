@@ -2967,6 +2967,29 @@ static amd::CopyMetadata buildCopyMetadataFromAttrs(hipExtMemcpyAttributes* attr
   return metadata;
 }
 
+// Builds the batch command covering one device's operation list. `operations` is consumed.
+template <typename Command, typename Operation>
+static amd::Command* CreateBatchCommand(std::vector<Operation>& operations,
+                                        cl_command_type command_type, hip::Stream& queue_stream,
+                                        const amd::Command::EventWaitList& wait_list) {
+  if constexpr (std::is_same_v<Operation, amd::BatchWriteMemoryOp>) {
+    std::vector<std::vector<char>> host_snapshots;
+    if (!AMD_DIRECT_DISPATCH) {
+      for (Operation& op : operations) {
+        if (op.metadata.srcAccessOrder_ == amd::CopyMetadata::kSrcAccessOrderDuringApiCall) {
+          host_snapshots.emplace_back(op.size);
+          std::memcpy(host_snapshots.back().data(), op.src_host, op.size);
+          op.src_host = host_snapshots.back().data();
+        }
+      }
+    }
+    return new amd::BatchWriteMemoryCommand(queue_stream, command_type, wait_list,
+                                            std::move(operations), std::move(host_snapshots));
+  } else {
+    return new Command(queue_stream, command_type, wait_list, std::move(operations));
+  }
+}
+
 template <typename Command, typename Operation>
 static hipError_t EnqueueBatchCommands(std::vector<std::vector<Operation>>& operations_by_device,
                                        cl_command_type command_type, hip::Stream& stream,
@@ -2990,23 +3013,8 @@ static hipError_t EnqueueBatchCommands(std::vector<std::vector<Operation>>& oper
       wait_list.insert(wait_list.end(), earlier_cmds->begin(), earlier_cmds->end());
     }
 
-    Command* batch_cmd = nullptr;
-    if constexpr (std::is_same_v<Operation, amd::BatchWriteMemoryOp>) {
-      std::vector<std::vector<char>> host_snapshots;
-      if (!AMD_DIRECT_DISPATCH) {
-        for (Operation& op : operations) {
-          if (op.metadata.srcAccessOrder_ == amd::CopyMetadata::kSrcAccessOrderDuringApiCall) {
-            host_snapshots.emplace_back(op.size);
-            std::memcpy(host_snapshots.back().data(), op.src_host, op.size);
-            op.src_host = host_snapshots.back().data();
-          }
-        }
-      }
-      batch_cmd = new amd::BatchWriteMemoryCommand(
-          *queue_stream, command_type, wait_list, std::move(operations), std::move(host_snapshots));
-    } else {
-      batch_cmd = new Command(*queue_stream, command_type, wait_list, std::move(operations));
-    }
+    amd::Command* batch_cmd =
+        CreateBatchCommand<Command>(operations, command_type, *queue_stream, wait_list);
     if (batch_cmd == nullptr) {
       return hipErrorOutOfMemory;
     }
@@ -3083,11 +3091,11 @@ static bool validateBatchWaitSignal(const hipExtMemcpyWait* wait,
 }
 
 // ================================================================================================
-hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* sizesDst,
-                           hipExtMemcpyWait* waits, hipExtMemcpySignal* signals,
-                           size_t count,
-                           hipExtMemcpyAttributes* attrs, size_t* attrsIdxs, size_t numAttrs,
-                           hip::Stream& stream, bool isAsync, size_t* failIdx) {
+hipError_t ihipValidateMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* sizesDst,
+                                   hipExtMemcpyWait* waits, hipExtMemcpySignal* signals,
+                                   size_t count, hipExtMemcpyAttributes* attrs,
+                                   size_t* attrsIdxs, size_t numAttrs, size_t* failIdx,
+                                   bool allowDisabledCopies) {
   // Reports the entry a per-entry error refers to.
   const auto fail = [failIdx](size_t i, hipError_t error) {
     if (failIdx != nullptr) *failIdx = i;
@@ -3160,6 +3168,9 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
   size_t sizeAttrIdx = 0;
   for (size_t i = 0; i < count; ++i) {
     if (sizes[i] == 0) {
+      if (allowDisabledCopies) {
+        continue;
+      }
       return fail(i, hipErrorInvalidValue);
     }
     // sizesDst applies to swap entries only (0 < sizesDst[i] <= sizes[i]); it must be 0 otherwise.
@@ -3181,18 +3192,51 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
     }
   }
 
+  for (size_t i = 0; i < count; ++i) {
+    if (sizes[i] != 0 && (dsts[i] == nullptr || srcs[i] == nullptr)) {
+      return fail(i, hipErrorInvalidValue);
+    }
+  }
+
+  return hipSuccess;
+}
+
+// One run of a classified batch: per-device operation lists, indexed by device.
+struct BatchCopyRun {
+  std::vector<std::vector<amd::BatchCopyOp>> copy_ops;
+  std::vector<std::vector<amd::BatchWriteMemoryOp>> write_ops;
+  std::vector<std::vector<amd::BatchReadMemoryOp>> read_ops;
+};
+
+// A batch sorted into the operation lists of the devices whose queues will run it. An unordered
+// batch is a single run; an ordered one (any entry waits) is a sequence of runs, each of one kind
+// on one device, that must execute in order.
+struct BatchCopyClassification {
+  std::vector<BatchCopyRun> runs;
+  bool ordered = false;
+  std::vector<size_t> host_to_host_indices;
+};
+
+// Classifies every entry of a batch that passed ihipValidateMemcpyBatch. Shared by the immediate
+// submission path and the graph node path.
+static hipError_t ClassifyMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* sizesDst,
+                                      hipExtMemcpyWait* waits, hipExtMemcpySignal* signals,
+                                      size_t count, hipExtMemcpyAttributes* attrs,
+                                      size_t* attrsIdxs, size_t numAttrs, hip::Stream& stream,
+                                      bool isAsync, size_t* failIdx,
+                                      BatchCopyClassification& classification) {
+  // Reports the entry a per-entry error refers to.
+  const auto fail = [failIdx](size_t i, hipError_t error) {
+    if (failIdx != nullptr) *failIdx = i;
+    return error;
+  };
+
   // Pre-compute memory objects once per copy to avoid repeated expensive
   // getMemoryObject calls later in validation, classification, and submission.
   std::vector<amd::Memory*> srcMemories(count, nullptr);
   std::vector<amd::Memory*> dstMemories(count, nullptr);
   std::vector<size_t> srcOffsets(count, 0);
   std::vector<size_t> dstOffsets(count, 0);
-
-  for (size_t i = 0; i < count; ++i) {
-    if (dsts[i] == nullptr || srcs[i] == nullptr) {
-      return fail(i, hipErrorInvalidValue);
-    }
-  }
 
   // Hoisted device fetch: avoid repeated TLS lookups inside the batched lookup and per-iteration
   // validation below. Do NOT insert hip::setCurrentDevice() between this point and the loop end.
@@ -3208,6 +3252,9 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
 
   size_t validateAttrIdx = 0;
   for (size_t i = 0; i < count; ++i) {
+    if (sizes[i] == 0) {
+      continue;
+    }
     // Indirect copies pass a sizeof(void*) pointer-holder on the indirect side and
     // dereference the real buffer on-device at execution time, so sizes[i] describes
     // the eventual data buffer.
@@ -3271,20 +3318,15 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
   std::vector<std::vector<amd::BatchCopyOp>> copy_ops_by_device(g_devices.size());
   std::vector<std::vector<amd::BatchWriteMemoryOp>> write_ops_by_device(g_devices.size());
   std::vector<std::vector<amd::BatchReadMemoryOp>> read_ops_by_device(g_devices.size());
-  std::vector<size_t> hostToHostIndices;
+  std::vector<size_t>& hostToHostIndices = classification.host_to_host_indices;
 
   // A wait may depend on any lower-index entry, so a batch with waits is submitted as contiguous
   // runs of one kind and executing device, in input order.
   enum class RunKind { kNone, kCopy, kWrite, kRead };
-  struct Run {
-    std::vector<std::vector<amd::BatchCopyOp>> copy_ops;
-    std::vector<std::vector<amd::BatchWriteMemoryOp>> write_ops;
-    std::vector<std::vector<amd::BatchReadMemoryOp>> read_ops;
-  };
-  std::vector<Run> runs;
+  std::vector<BatchCopyRun>& runs = classification.runs;
   RunKind run_kind = RunKind::kNone;
   int run_device = -1;
-  bool ordered = false;
+  bool& ordered = classification.ordered;
   for (size_t i = 0; waits != nullptr && !ordered && i < count; ++i) {
     ordered = waits[i].compareOp != hipExtMemcpyWaitNone;
   }
@@ -3312,6 +3354,9 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
   auto classifyEntries = [&](auto waitSignalTag) -> hipError_t {
     constexpr bool withWaitSignal = decltype(waitSignalTag)::value;
     for (size_t i = 0; i < count; ++i) {
+      if (sizes[i] == 0) {
+        continue;
+      }
       hip::MemcpyType type;
       if (srcMemories[i] == nullptr && dstMemories[i] == nullptr) {
         type = hipHostToHost;
@@ -3498,11 +3543,35 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
   hipError_t status = (waits != nullptr || signals != nullptr) ? classifyEntries(std::true_type{})
                                                                : classifyEntries(std::false_type{});
   if (status != hipSuccess) return status;
+  closeRun();
+  return hipSuccess;
+}
+
+// ================================================================================================
+hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* sizesDst,
+                           hipExtMemcpyWait* waits, hipExtMemcpySignal* signals,
+                           size_t count,
+                           hipExtMemcpyAttributes* attrs, size_t* attrsIdxs, size_t numAttrs,
+                           hip::Stream& stream, bool isAsync, size_t* failIdx) {
+  hipError_t status = ihipValidateMemcpyBatch(dsts, srcs, sizes, sizesDst, waits, signals, count,
+                                              attrs, attrsIdxs, numAttrs, failIdx,
+                                              /*allowDisabledCopies=*/false);
+  if (status != hipSuccess) {
+    return status;
+  }
+
+  BatchCopyClassification classification;
+  status = ClassifyMemcpyBatch(dsts, srcs, sizes, sizesDst, waits, signals, count, attrs,
+                               attrsIdxs, numAttrs, stream, isAsync, failIdx, classification);
+  if (status != hipSuccess) {
+    return status;
+  }
+  const bool ordered = classification.ordered;
 
   // Handle Host-to-Host copies synchronously
-  if (!hostToHostIndices.empty()) {
+  if (!classification.host_to_host_indices.empty()) {
     stream.finish();  // Wait for prior work before CPU copy
-    for (size_t idx : hostToHostIndices) {
+    for (size_t idx : classification.host_to_host_indices) {
       memcpy(dsts[idx], srcs[idx], sizes[idx]);
     }
   }
@@ -3511,21 +3580,21 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
   amd::Command* stream_wait_cmd = stream.getLastQueuedCommand(true);
 
   if (!ordered) {
-    status = EnqueueBatchCommands<amd::BatchCopyMemoryCommand>(copy_ops_by_device, ROCCLR_COMMAND_BATCH_COPY_BUFFER, stream, isAsync, stream_wait_cmd, marker_wait_list);
+    BatchCopyRun& run = classification.runs.front();
+    status = EnqueueBatchCommands<amd::BatchCopyMemoryCommand>(run.copy_ops, ROCCLR_COMMAND_BATCH_COPY_BUFFER, stream, isAsync, stream_wait_cmd, marker_wait_list);
     if (status == hipSuccess)
       status = EnqueueBatchCommands<amd::BatchWriteMemoryCommand>(
-          write_ops_by_device, ROCCLR_COMMAND_BATCH_WRITE_BUFFER, stream, isAsync, stream_wait_cmd,
+          run.write_ops, ROCCLR_COMMAND_BATCH_WRITE_BUFFER, stream, isAsync, stream_wait_cmd,
           marker_wait_list);
     if (status == hipSuccess)
       status = EnqueueBatchCommands<amd::BatchReadMemoryCommand>(
-          read_ops_by_device, ROCCLR_COMMAND_BATCH_READ_BUFFER, stream, isAsync, stream_wait_cmd,
+          run.read_ops, ROCCLR_COMMAND_BATCH_READ_BUFFER, stream, isAsync, stream_wait_cmd,
           marker_wait_list);
     if (stream_wait_cmd != nullptr) stream_wait_cmd->release();
     return EnqueueBatchMarker(status, stream, marker_wait_list);
   }
-  closeRun();
   size_t prev_run_begin = 0;
-  for (Run& run : runs) {
+  for (BatchCopyRun& run : classification.runs) {
     // A run also follows what the previous run queued on other devices' streams. That run
     // followed its own predecessor, so the earlier ones are covered.
     const amd::Command::EventWaitList earlier_cmds(marker_wait_list.begin() + prev_run_begin,
@@ -3561,12 +3630,106 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
 }
 
 // ================================================================================================
+hipError_t ihipMemcpyBatchCreateCommands(void** dsts, void** srcs, size_t* sizes,
+                                         size_t* sizesDst, hipExtMemcpyWait* waits,
+                                         hipExtMemcpySignal* signals, size_t count,
+                                         hipExtMemcpyAttributes* attrs, size_t* attrsIdxs,
+                                         size_t numAttrs, hip::Stream& stream,
+                                         std::vector<amd::Command*>& commands) {
+  BatchCopyClassification classification;
+  hipError_t status = ClassifyMemcpyBatch(dsts, srcs, sizes, sizesDst, waits, signals, count,
+                                          attrs, attrsIdxs, numAttrs, stream, /*isAsync=*/true,
+                                          /*failIdx=*/nullptr, classification);
+  if (status != hipSuccess) {
+    return status;
+  }
+
+  // A graph node is a set of commands on one stream. The two shapes the immediate path handles
+  // outside that model - a CPU memcpy after draining the stream, and submissions to another
+  // device's null stream joined by a marker - have no equivalent here.
+  if (!classification.host_to_host_indices.empty()) {
+    return hipErrorNotSupported;
+  }
+  const size_t stream_device = static_cast<size_t>(stream.DeviceId());
+  for (const BatchCopyRun& run : classification.runs) {
+    for (size_t device_id = 0; device_id < run.copy_ops.size(); ++device_id) {
+      if (device_id != stream_device &&
+          (!run.copy_ops[device_id].empty() || !run.write_ops[device_id].empty() ||
+           !run.read_ops[device_id].empty())) {
+        return hipErrorNotSupported;
+      }
+    }
+  }
+
+  // The node's commands execute in order on one stream, so emitting the runs in order keeps an
+  // ordered batch's waits behind the entries they may depend on.
+  const amd::Command::EventWaitList wait_list;
+  std::vector<amd::Command*> batch_commands;
+  for (BatchCopyRun& run : classification.runs) {
+    auto& copy_ops = run.copy_ops[stream_device];
+    auto& write_ops = run.write_ops[stream_device];
+    auto& read_ops = run.read_ops[stream_device];
+    if (!copy_ops.empty()) {
+      batch_commands.push_back(CreateBatchCommand<amd::BatchCopyMemoryCommand>(
+          copy_ops, ROCCLR_COMMAND_BATCH_COPY_BUFFER, stream, wait_list));
+    }
+    if (!write_ops.empty()) {
+      batch_commands.push_back(CreateBatchCommand<amd::BatchWriteMemoryCommand>(
+          write_ops, ROCCLR_COMMAND_BATCH_WRITE_BUFFER, stream, wait_list));
+    }
+    if (!read_ops.empty()) {
+      batch_commands.push_back(CreateBatchCommand<amd::BatchReadMemoryCommand>(
+          read_ops, ROCCLR_COMMAND_BATCH_READ_BUFFER, stream, wait_list));
+    }
+  }
+
+  for (amd::Command* command : batch_commands) {
+    if (command == nullptr) {
+      for (amd::Command* created : batch_commands) {
+        if (created != nullptr) {
+          created->release();
+        }
+      }
+      return hipErrorOutOfMemory;
+    }
+  }
+
+  commands.insert(commands.end(), batch_commands.begin(), batch_commands.end());
+  return hipSuccess;
+}
+
+// ================================================================================================
+std::vector<hipExtMemcpyAttributes> ihipToExtMemcpyAttributes(const hipMemcpyAttributes* attrs,
+                                                              size_t numAttrs) {
+  std::vector<hipExtMemcpyAttributes> extAttrs;
+  if (attrs == nullptr) {
+    return extAttrs;
+  }
+  // Legacy flag set; other bits are ignored, as before hipExtMemcpyBatchAsync.
+  constexpr unsigned int kLegacyFlagMask =
+      hipMemcpyFlagPreferOverlapWithCompute | hipMemcpyFlagExtPreferCE |
+      hipMemcpyFlagExtOpSwap | hipMemcpyFlagExtOpIndirectSrc | hipMemcpyFlagExtOpIndirectDst;
+
+  // Convert by value; the struct strides differ.
+  extAttrs.resize(numAttrs);
+  for (size_t attr_idx = 0; attr_idx < numAttrs; ++attr_idx) {
+    extAttrs[attr_idx].srcAccessOrder = attrs[attr_idx].srcAccessOrder;
+    extAttrs[attr_idx].srcLocHint = attrs[attr_idx].srcLocHint;
+    extAttrs[attr_idx].dstLocHint = attrs[attr_idx].dstLocHint;
+    extAttrs[attr_idx].flags = attrs[attr_idx].flags & kLegacyFlagMask;
+  }
+  return extAttrs;
+}
+
+// ================================================================================================
 hipError_t hipMemcpyBatchAsync(void** dsts, void** srcs, size_t* sizes, size_t count,
                                hipMemcpyAttributes* attrs, size_t* attrsIdxs, size_t numAttrs,
                                size_t* failIdx, hipStream_t stream) {
   HIP_INIT_API(hipMemcpyBatchAsync, dsts, srcs, sizes, count, attrs, attrsIdxs, numAttrs, failIdx,
                stream);
   if (failIdx != nullptr) *failIdx = SIZE_MAX;
+  STREAM_CAPTURE(hipMemcpyBatchAsync, stream, dsts, srcs, sizes, count, attrs, attrsIdxs, numAttrs,
+                 failIdx);
   if (!hip::isValid(stream)) {
     HIP_RETURN(hipErrorInvalidResourceHandle);
   }
@@ -3576,24 +3739,8 @@ hipError_t hipMemcpyBatchAsync(void** dsts, void** srcs, size_t* sizes, size_t c
     HIP_RETURN(hipErrorInvalidValue);
   }
 
-  // Legacy flag set; other bits are ignored, as before hipExtMemcpyBatchAsync.
-  constexpr unsigned int kLegacyFlagMask =
-      hipMemcpyFlagPreferOverlapWithCompute | hipMemcpyFlagExtPreferCE |
-      hipMemcpyFlagExtOpSwap | hipMemcpyFlagExtOpIndirectSrc | hipMemcpyFlagExtOpIndirectDst;
-
-  // Convert by value; the struct strides differ.
-  std::vector<hipExtMemcpyAttributes> extAttrs;
-  hipExtMemcpyAttributes* extAttrsPtr = nullptr;
-  if (numAttrs > 0) {
-    extAttrs.resize(numAttrs);
-    for (size_t i = 0; i < numAttrs; ++i) {
-      extAttrs[i].srcAccessOrder = attrs[i].srcAccessOrder;
-      extAttrs[i].srcLocHint = attrs[i].srcLocHint;
-      extAttrs[i].dstLocHint = attrs[i].dstLocHint;
-      extAttrs[i].flags = attrs[i].flags & kLegacyFlagMask;
-    }
-    extAttrsPtr = extAttrs.data();
-  }
+  std::vector<hipExtMemcpyAttributes> extAttrs = ihipToExtMemcpyAttributes(attrs, numAttrs);
+  hipExtMemcpyAttributes* extAttrsPtr = extAttrs.empty() ? nullptr : extAttrs.data();
 
   HIP_RETURN(ihipMemcpyBatch(dsts, srcs, sizes, /*sizesDst=*/nullptr,
                              /*waits=*/nullptr, /*signals=*/nullptr, count,

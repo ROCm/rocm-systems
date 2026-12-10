@@ -4,6 +4,7 @@
 set(_target_fixtures)
 set(_recording_cases
     recording_distinct_lanes
+    recording_repeated_lane_four
     recording_repeated_disjoint
     recording_repeated_same_lane
     recording_fourth_address
@@ -110,6 +111,42 @@ foreach(
                 50
             )
         endif()
+        set(_target_recording_cases ${_recording_cases})
+        if(_gpu STREQUAL "gfx942")
+            list(APPEND _target_recording_cases recording_full_wave)
+        endif()
+        set(_tensor_cases)
+        set(_transfer_cases)
+        if(_legacy)
+            set(_transfer_cases
+                direct_lds_correct
+                direct_lds_racy
+                direct_lds_overlap
+                direct_lds_adjacent
+            )
+        elseif(_gpu STREQUAL "gfx1250")
+            set(_tensor_cases
+                tensor_load_b8_overlap
+                tensor_load_b16_overlap
+                tensor_load_b32_overlap
+                tensor_load_b32_two_writers
+                tensor_load_b64_adjacent
+                tensor_load_multi
+                tensor_load_b32_rank2
+            )
+            set(_transfer_cases
+                async_to_lds_correct
+                async_to_lds_racy
+                async_to_lds_overlap
+                async_to_lds_adjacent
+                async_to_lds_bounds
+                async_from_lds_correct
+                async_from_lds_racy
+                async_from_lds_overlap
+                async_from_lds_adjacent
+                async_from_lds_readread
+            )
+        endif()
         foreach(
             _case
             IN
@@ -129,7 +166,9 @@ foreach(
                 dense-sites
                 ${_names}
                 ${_barrier_cases}
-                ${_recording_cases}
+                ${_transfer_cases}
+                ${_tensor_cases}
+                ${_target_recording_cases}
                 ${_uniform_store_cases}
         )
             set(_case_number ${_case})
@@ -157,7 +196,70 @@ foreach(
                     -DCONSAN_METADATA_TARGET="amdgcn-amd-amdhsa-unknown-${_gpu}"
                 )
             endif()
-            if(_case IN_LIST _recording_cases)
+            if(_case IN_LIST _tensor_cases)
+                set(_case_number 1)
+                set(_includes fixtures/lds_fixture_macros.s)
+                set(_fixture_name ${_case})
+                set(_source fixtures/tensor_load.s)
+                if(_case STREQUAL "tensor_load_b32_two_writers")
+                    set(_layout_options -DCONSAN_TENSOR_TWO_WRITERS=1)
+                    set(_exec 0x81000009)
+                elseif(_case STREQUAL "tensor_load_multi")
+                    set(_layout_options
+                        -DCONSAN_TENSOR_MULTI=1
+                        -DCONSAN_TENSOR_PEER=32
+                    )
+                    set(_exec 0)
+                elseif(_case STREQUAL "tensor_load_b32_rank2")
+                    set(_layout_options
+                        -DCONSAN_TENSOR_UNSUPPORTED=1
+                        -DCONSAN_TENSOR_PEER=4
+                    )
+                    set(_exec 0x81000009)
+                elseif(_case STREQUAL "tensor_load_b64_adjacent")
+                    set(_layout_options -DCONSAN_TENSOR_PEER=8)
+                    set(_exec 0)
+                else()
+                    string(REGEX MATCH "b([0-9]+)" _bits "${_case}")
+                    math(EXPR _peer "${CMAKE_MATCH_1} / 8 - 1")
+                    set(_layout_options -DCONSAN_TENSOR_PEER=${_peer})
+                    set(_exec 0x81000009)
+                    if(_peer EQUAL 0)
+                        set(_exec -1)
+                    endif()
+                endif()
+                list(APPEND _layout_options -DCONSAN_TENSOR_EXEC=${_exec})
+            elseif(_case IN_LIST _transfer_cases)
+                set(_case_number 1)
+                set(_includes fixtures/lds_fixture_macros.s)
+                set(_fixture_name ${_case})
+                if(_case MATCHES "^async_from_lds_")
+                    set(_source fixtures/async_from_lds.s)
+                elseif(_gpu STREQUAL "gfx1250")
+                    set(_source fixtures/async_to_lds.s)
+                else()
+                    set(_source fixtures/direct_lds.s)
+                    set(_group_options -DCONSAN_DIRECT_LDS_BYTES=256)
+                endif()
+                if(_gpu STREQUAL "gfx950")
+                    set(_group_options
+                        -DCONSAN_DIRECT_LDS_BYTES=1280
+                        -DCONSAN_DIRECT_B128=1
+                    )
+                endif()
+                if(_case MATCHES "_correct$")
+                    set(_layout_options -DCONSAN_ORDERED=1)
+                elseif(_case MATCHES "_(overlap|adjacent|bounds|readread)$")
+                    set(_layout_options -DCONSAN_SPARSE=1)
+                    if(_case MATCHES "_adjacent$")
+                        list(APPEND _layout_options -DCONSAN_ADJACENT=1)
+                    elseif(_case MATCHES "_readread$")
+                        list(APPEND _layout_options -DCONSAN_READ_PEER=1)
+                    elseif(_case MATCHES "_bounds$")
+                        list(APPEND _layout_options -DCONSAN_ASYNC_BOUNDS=1)
+                    endif()
+                endif()
+            elseif(_case IN_LIST _target_recording_cases)
                 set(_case_number 1)
                 set(_fixture_name ${_case})
                 if(_case MATCHES "^recording_(distinct_lanes|repeated_)")
@@ -167,8 +269,13 @@ foreach(
                 endif()
                 if(_case STREQUAL "recording_repeated_same_lane")
                     list(APPEND _layout_options -DCONSAN_RECORD_SAME_LANE=1)
+                elseif(_case STREQUAL "recording_repeated_lane_four")
+                    list(APPEND _layout_options -DCONSAN_RECORD_LANE_FOUR=1)
                 elseif(_case STREQUAL "recording_fifth_address")
                     list(APPEND _layout_options -DCONSAN_RECORD_FIFTH=1)
+                elseif(_case STREQUAL "recording_full_wave")
+                    list(APPEND _layout_options -DCONSAN_RECORD_FULL_WAVE=1)
+                    set(_group_options -DCONSAN_GROUP_BYTES=256)
                 endif()
                 if(_case MATCHES "_disjoint$")
                     list(APPEND _layout_options -DCONSAN_RECORD_DISJOINT=1)

@@ -89,40 +89,31 @@ division_round(Uint128 significand, int exponent, bool negative, bool omod,
     guard = shift <= 128 && ((significand >> (shift - 1)) & 1) != 0;
     sticky = shift > 128 ? significand != 0 : shift > 1 && (significand << (129 - shift)) != 0;
   }
+  // Below the normal range, only a value one binade under the smallest normal can round up to
+  // it at normal precision: its kept bits are all ones and guest rounding increments them.
+  auto reaches_normal = [&]() {
+    if (highest + exponent != -F::bias || normal_shift <= 0) {
+      return false;
+    }
+    const Uint128 ones = (Uint128(1) << (F::fraction + 1)) - 1;
+    const bool normal_guard = ((significand >> (normal_shift - 1)) & 1) != 0;
+    const bool normal_sticky =
+        normal_shift > 1 && (significand & ((Uint128(1) << (normal_shift - 1)) - 1)) != 0;
+    return (significand >> normal_shift) == ones &&
+           (rounding == 0 ? normal_guard
+                          : (normal_guard || normal_sticky) && rounding == (negative ? 2U : 1U));
+  };
   if (exceptions && !omod && (guard || sticky)) {
     *exceptions |= RJ_ARITH_EXCEPTION_INEXACT;
 
-    // Test tininess after rounding at normal precision, before restricting
-    // the exponent. A value at the midpoint below the smallest normal rounds up.
-    bool tiny = highest + exponent < 1 - F::bias;
-    if (highest + exponent == -F::bias && normal_shift > 0) {
-      Uint128 leading = Uint128(1) << highest;
-      Uint128 midpoint = leading + (leading - (Uint128(1) << (normal_shift - 1)));
-      if (!(midpoint > significand)) {
-        tiny = false;
-      }
-    }
-    if (tiny) {
+    // Test tininess after guest rounding at normal precision, before restricting
+    // the exponent (verified on MI350X across RNE and RTZ).
+    if (highest + exponent < 1 - F::bias && !reaches_normal()) {
       *exceptions |= RJ_ARITH_EXCEPTION_UNDERFLOW;
     }
   }
-  if (flush_output && shift > normal_shift) {
-    // Below the normal range, only a value one binade under the smallest normal can round up to
-    // it at normal precision: its kept bits are all ones and the rounding increments them.
-    bool reaches_normal = false;
-    if (highest + exponent == -F::bias && normal_shift > 0) {
-      const Uint128 ones = (Uint128(1) << (F::fraction + 1)) - 1;
-      const bool normal_guard = ((significand >> (normal_shift - 1)) & 1) != 0;
-      const bool normal_sticky =
-          normal_shift > 1 && (significand & ((Uint128(1) << (normal_shift - 1)) - 1)) != 0;
-      reaches_normal =
-          (significand >> normal_shift) == ones &&
-          (rounding == 0 ? normal_guard
-                         : (normal_guard || normal_sticky) && rounding == (negative ? 2U : 1U));
-    }
-    if (!reaches_normal) {
-      return sign;
-    }
+  if (flush_output && shift > normal_shift && !reaches_normal()) {
+    return sign;
   }
   if ((rounding == 0 && guard && (sticky || (kept & 1) != 0)) ||
       ((guard || sticky) && rounding == (negative ? 2U : 1U))) {

@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/coalesced_lane_runs.h"
-#include "rocjitsu/vm/amdgpu/strided_lane_addresses.h"
 
+#if defined(RJ_COALESCING_TRACE)
+#include "rj_cpu/rj_cpu.h"
+#include "util/simd_test_hooks.h"
+#endif
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -14,6 +17,38 @@
 #include <random>
 #include <span>
 #include <vector>
+
+#if defined(RJ_COALESCING_TRACE)
+namespace {
+int stride_calls;
+uint64_t stride_cpu_flags;
+} // namespace
+extern "C" int __real_rj_array_strided_prefix_u64(uint64_t, const uint64_t *, int, uint32_t);
+extern "C" int __wrap_rj_array_strided_prefix_u64(uint64_t cpu, const uint64_t *p, int n,
+                                                  uint32_t stride) {
+  ++stride_calls;
+  stride_cpu_flags = cpu;
+  return __real_rj_array_strided_prefix_u64(cpu, p, n, stride);
+}
+
+TEST(CoalescedLaneRunsTest, RuntimeDispatchHonorsScalarOverride) {
+  const bool original = util::force_scalar();
+  uint64_t values[32];
+  for (int i = 0; i < 32; ++i) {
+    values[i] = 0x12340000ULL + i * 4;
+  }
+  const uint64_t detected_flags = rj_cpu_init_flags();
+  for (bool scalar : {false, true}) {
+    util::set_force_scalar_for_testing(scalar);
+    stride_calls = 0;
+    EXPECT_TRUE(rocjitsu::amdgpu::for_each_coalesced_lane_run(values, UINT32_MAX, 32, 4, {},
+                                                              [](const auto &) { return true; }));
+    EXPECT_EQ(stride_calls, 1);
+    EXPECT_EQ(stride_cpu_flags, scalar ? RJ_CPU_BASELINE : detected_flags);
+  }
+  util::set_force_scalar_for_testing(original);
+}
+#endif
 
 namespace {
 
@@ -240,47 +275,23 @@ TEST(CoalescedLaneRunsTest, InterleavedRowsRespectTransactionBoundaries) {
   EXPECT_EQ(merged.front().lane_mask, 0x30003u);
 }
 
-TEST(CoalescedLaneRunsTest, DenseStridePredicateHandlesEveryCountAndUnsignedLimit) {
-  for (uint32_t count = 1; count <= 64; ++count) {
-    for (const uint32_t stride : {1u, 16u, 129u, UINT32_MAX}) {
-      const uint64_t extent = uint64_t{count - 1} * stride;
-      for (const uint64_t base : {uint64_t{0}, uint64_t{1} << 63, UINT64_MAX - extent}) {
-        SCOPED_TRACE(::testing::Message() << count << ' ' << stride << ' ' << base);
-        std::vector<uint64_t> addrs(count);
-        for (uint32_t lane = 0; lane < count; ++lane) {
-          addrs[lane] = base + uint64_t{lane} * stride;
-        }
-        ASSERT_TRUE(amdgpu::detail::is_strided_lane_addresses(addrs.data(), count, stride));
-        for (uint32_t lane = 1; lane < count; ++lane) {
-          for (const uint64_t difference : {uint64_t{1}, uint64_t{1} << 32, uint64_t{1} << 63}) {
-            addrs[lane] ^= difference;
-            EXPECT_FALSE(amdgpu::detail::is_strided_lane_addresses(addrs.data(), count, stride));
-            addrs[lane] ^= difference;
-          }
-        }
-        if (count > 1 && base == UINT64_MAX - extent) {
-          for (auto &address : addrs) {
-            ++address;
-          }
-          EXPECT_FALSE(amdgpu::detail::is_strided_lane_addresses(addrs.data(), count, stride));
-        }
-      }
-    }
-  }
-}
+TEST(CoalescedLaneRunsTest, ContiguousPrefixCanStopOrJoinReorderedSuffix) {
+  std::array<uint64_t, 8> addresses{4, 8, 12, 16, 20, 24, 28, 64};
+  bool completed = true;
+  const auto prefix = coalesced_runs(addresses, 0xff, 4, 1, &completed);
+  EXPECT_FALSE(completed);
+  ASSERT_EQ(prefix.size(), 1u);
+  EXPECT_EQ(prefix[0].lane_mask, 0x7fu);
+  EXPECT_EQ(prefix[0].size, 28u);
 
-TEST(CoalescedLaneRunsTest, DenseStridePredicateRespectsUnalignedExactStorage) {
-  for (const uint32_t count : {7u, 33u}) {
-    // A prefix keeps only natural alignment, with no spare element at the end.
-    const auto storage = std::make_unique<uint64_t[]>(count + 1);
-    uint64_t *const addrs = storage.get() + 1;
-    for (uint32_t lane = 0; lane < count; ++lane) {
-      addrs[lane] = 0xfffffff0ULL + uint64_t{lane} * 16;
-    }
-    EXPECT_TRUE(amdgpu::detail::is_strided_lane_addresses(addrs, count, 16));
-    addrs[count - 1] ^= uint64_t{1} << 32;
-    EXPECT_FALSE(amdgpu::detail::is_strided_lane_addresses(addrs, count, 16));
-  }
+  // The last lane now precedes the entire prefix in the same transaction.
+  addresses.back() = 0;
+  const auto reordered = coalesced_runs(addresses, 0xff, 4);
+  ASSERT_EQ(reordered.size(), 1u);
+  EXPECT_EQ(reordered[0].address, 0u);
+  EXPECT_EQ(reordered[0].lane_mask, 0xffu);
+  EXPECT_EQ(reordered[0].size, 32u);
+  EXPECT_FALSE(reordered[0].lane_ordered);
 }
 
 TEST(CoalescedLaneRunsTest, DenseStridedWindowsPreserveRunsAndEarlyStops) {

@@ -24,6 +24,28 @@ ROW_ENTERED = 1
 ROW_EXITED = 2
 ROW_EXHAUSTED = 4
 
+REPEATED_RECORDING_SECOND_LANES = {
+    'recording_distinct_lanes': 1,
+    'recording_repeated_lane_four': 4,
+    'recording_repeated_disjoint': 0,
+    'recording_repeated_same_lane': 0,
+}
+
+
+def recording_group_count(case, wave_size):
+    return wave_size if case == 'recording_full_wave' else 5
+
+
+def recording_peer_offset(case, wave_size):
+    if case == 'recording_full_wave':
+        return 4 * (wave_size - 1)
+    return {
+        'recording_fourth_address': 12,
+        'recording_groups_disjoint': 20,
+        'recording_repeated_disjoint': 32,
+    }.get(case, 16)
+
+
 SITE_SELECTION = {
     'site_dense': (1, 0),
     'site_first': (4, 0),
@@ -42,6 +64,21 @@ WORKGROUP_SELECTION = {
 }
 
 CASES = (
+    *(
+        f'{prefix}_{case}'
+        for prefix in ('direct_lds', 'async_to_lds', 'async_from_lds')
+        for case in ('correct', 'racy', 'overlap', 'adjacent')
+    ),
+    'tensor_load_b8_overlap',
+    'tensor_load_b16_overlap',
+    'tensor_load_b32_overlap',
+    'tensor_load_b32_two_writers',
+    'tensor_load_b64_adjacent',
+    'tensor_load_multi',
+    'tensor_load_cell',
+    'tensor_load_b32_rank2',
+    'async_to_lds_bounds',
+    'async_from_lds_readread',
     *CELL_CASES,
     *WORKGROUP_SELECTION,
     *SITE_SELECTION,
@@ -69,10 +106,12 @@ CASES = (
     'alias',
     'immediate',
     'recording_distinct_lanes',
+    'recording_repeated_lane_four',
     'recording_repeated_disjoint',
     'recording_groups_disjoint',
     'recording_fourth_address',
     'recording_fifth_address',
+    'recording_full_wave',
     'recording_repeated_same_lane',
     'four_ranges',
     'exhausted',
@@ -314,6 +353,7 @@ class Driver:
         binaries = [args.prepare, args.runner, args.inspect, args.plugin]
         fixture_name = {
             **{case: config[0] for case, config in CELL_CASES.items()},
+            'tensor_load_cell': 'tensor_load_multi',
             'repeat': 'disjoint',
             'repeat_race': 'race',
             'barrier_site_none': 'barrier',
@@ -450,7 +490,7 @@ class Driver:
         )
         mode = 'synchronized' if synchronized else ('defined' if defined else 'observe')
         wide = fixture_name.startswith('wide_')
-        if fixture_name.startswith('transpose_'):
+        if fixture_name.startswith(('transpose_', 'tensor_load_')):
             mode = fixture_name
         if fixture_name.startswith('uniform_b'):
             mode = (
@@ -460,6 +500,12 @@ class Driver:
             )
         if fixture_name.startswith(('uniform_store_', 'recording_')):
             mode = 'defined'
+        if fixture_name.startswith(('direct_lds_', 'async_to_lds_', 'async_from_lds_')):
+            mode = (
+                fixture_name
+                if fixture_name.endswith('_correct')
+                else fixture_name.rsplit('_', 1)[0] + '_unordered'
+            )
         if fixture_name.startswith('atomic_'):
             mode = fixture_name if fixture_name.endswith('_count') else 'defined'
         if fixture_name.startswith('flat_'):
@@ -506,7 +552,17 @@ class Driver:
             or synchronized
             or wide
             or fixture_name.startswith(
-                ('transpose_', 'atomic_', 'flat_', 'uniform_', 'recording_')
+                (
+                    'transpose_',
+                    'tensor_load_',
+                    'atomic_',
+                    'flat_',
+                    'uniform_',
+                    'recording_',
+                    'direct_lds_',
+                    'async_to_lds_',
+                    'async_from_lds_',
+                )
             )
             or fixture_name == 'mixed_barrier'
             or (grouped and args.case not in ('grouped_oversized', 'grouped_edge'))
@@ -526,7 +582,12 @@ class Driver:
                 'original-baseline',
                 [args.runner, original, entry, launches, mode, '--baseline'],
             )
-        command = [args.prepare, original, args.target, entry, artifact]
+        quota_options = []
+        if args.address_groups_per_site is not None:
+            quota_options.append(
+                f'--address-groups-per-site={args.address_groups_per_site}'
+            )
+        command = [args.prepare, original, args.target, entry, artifact, *quota_options]
         if args.case not in ('preset_higher', 'preset_high_empty'):
             # Start dense so each control exercises only its intended filters.
             command.append('--sampling-preset=max')
@@ -553,6 +614,7 @@ class Driver:
                     explicit,
                     '--entry',
                     entry,
+                    *quota_options,
                     f'--workgroup-stride={1 if positive else 16}',
                     f'--cell-stride={stride}',
                     f'--cell-offset={offset}',
@@ -563,6 +625,10 @@ class Driver:
                 if positive
                 else ['--sampling-preset=high']
             )
+        elif args.case == 'tensor_load_b32_rank2':
+            command.extend(['--cell-stride=4', '--cell-offset=2'])
+        elif args.case == 'tensor_load_cell':
+            command.extend(['--cell-stride=2', '--cell-offset=1'])
         elif args.case in CELL_CASES:
             _, stride, offset = CELL_CASES[args.case]
             command.extend([f'--cell-stride={stride}', f'--cell-offset={offset}'])
@@ -581,6 +647,42 @@ class Driver:
             self.inputs[name] = identity(artifact / name)
             if args.case in ('preset_higher', 'preset_high_empty'):
                 assert (artifact / name).read_bytes() == (explicit / name).read_bytes()
+        if fixture_name.startswith(('async_to_lds_', 'async_from_lds_')):
+            guest_image = original.read_bytes()
+            prepared_image = (artifact / 'prepared.hsaco').read_bytes()
+            # Each original 12-byte issue is immediately followed by ASYNC=0.
+            wait = struct.pack('<I', 0xBFCA0000)
+            if fixture_name.startswith('async_from_lds_'):
+                # Stores use LDS v2 in VSRC and global v3 + s[4:5].
+                issues = tuple(
+                    (0xEE18C004 + index * 0x4000, 2 << 23, 3) for index in range(4)
+                )
+            else:
+                # Loads use LDS v2 in VDST. B32 uses global v[8:9],
+                # and the other widths use global v3 + s[4:5].
+                issues = (
+                    (0xEE17C004, 2, 3),
+                    (0xEE18007C, 2, 8),
+                    (0xEE184004, 2, 3),
+                    (0xEE188004, 2, 3),
+                )
+            for words in issues:
+                issue = struct.pack('<III', *words)
+                assert guest_image.count(issue + wait) == 1
+                assert prepared_image.count(issue) == 1
+        if fixture_name.startswith('tensor_load_'):
+            issue = struct.pack('<III', 0xD0710001, 0x7C000000, 0x7C7C0800)
+            wait = struct.pack('<I', 0xBFCB0000)
+            guest = original.read_bytes()
+            prepared = (artifact / 'prepared.hsaco').read_bytes()
+            continuation = struct.pack('<I', 0x9807806A)  # s_cselect_b32 s7, vcc_lo, 0
+            assert guest.count(issue + continuation + wait) == 1
+            assert prepared.count(issue) == prepared.count(wait) == 1
+            # The trampoline resumes the scalar instruction before the original wait.
+            branch = prepared.index(issue) + len(issue)
+            displacement, opcode = struct.unpack_from('<hH', prepared, branch)
+            assert opcode == 0xBFA0
+            assert branch + 4 + 4 * displacement == prepared.index(continuation + wait)
         capture = self.directory / 'capture.bin'
         environment = self.environment | {
             'HSA_TOOLS_LIB': str(args.plugin),
@@ -698,7 +800,12 @@ class Driver:
         assert decoded['execution_conditions'] == 15
         assert len(decoded['executions']) == launches
         if args.case in CELL_CASES:
-            check_cell_records(args.case, decoded['executions'][0], args.wave_size)
+            check_cell_records(
+                args.case,
+                decoded['executions'][0],
+                args.wave_size,
+                args.address_groups_per_site or 4,
+            )
         else:
             self.assert_observations(decoded, fixture_name)
         if launches > 1:
@@ -976,27 +1083,147 @@ class Driver:
                 high | (high >> 1) if writer_collision else high,
             )
 
+    def assert_transfer_observations(self, decoded, fixture):
+        sparse = fixture.endswith(('_overlap', '_adjacent', '_bounds', '_readread'))
+        ordered = fixture.endswith('_correct')
+        adjacent = fixture.endswith('_adjacent')
+        from_lds = fixture.startswith('async_from_lds_')
+        async_copy = from_lds or fixture.startswith('async_to_lds_')
+        # Each tuple is the LDS array base, slot stride and transfer width.
+        if async_copy:
+            arrays = [(0, 4, 1), (128, 4, 4), (256, 8, 8), (512, 16, 16)]
+        else:
+            arrays = [(0, 4, 4)]
+            if self.args.target == 'gfx950':
+                arrays.append((256, 16, 16))
+        peer_width = 1 if async_copy else 4
+        high_lane = 29 if async_copy else 37
+        lanes = [high_lane] if sparse else range(self.args.wave_size)
+        transfer = [(1 if from_lds else 2, width) for _, _, width in arrays]
+        peer_kind = 2 if from_lds and not fixture.endswith('_readread') else 1
+        peer = [(peer_kind, peer_width if sparse else width) for _, _, width in arrays]
+        sites = peer + transfer if from_lds else transfer + peer
+        assert [(s['access'], s['width']) for s in decoded['sites']] == sites
+        (execution,) = decoded['executions']
+        writer, reader = execution['rows']
+        for wave, row in enumerate((writer, reader)):
+            assert row['wave'] == wave and row['status'] == ROW_ENTERED | ROW_EXITED
+            assert row['loss'] == 0 and row['final_phase'] == int(ordered)
+            assert len(row['completions']) == int(ordered)
+            if ordered:
+                (barrier,) = row['completions']
+                assert (
+                    barrier['participants'],
+                    barrier['phase'],
+                    barrier['occurrence'],
+                ) == (2, 1, 1)
+            expected = []
+            for lane in lanes:
+                for index, (base, stride, width) in enumerate(arrays):
+                    offset = base + stride * lane
+                    if fixture.endswith('_bounds') and not wave and width == 16:
+                        offset += 0x10000
+                    if wave == int(not from_lds) and sparse:
+                        offset += width if adjacent else width - peer_width
+                    expected.append((index + wave * len(arrays), offset, 1 << lane))
+            assert sorted(
+                (r['site'], r['offset'], r['mask']) for r in row['records']
+            ) == sorted(expected)
+            assert all(r['phase'] == int(ordered and wave) for r in row['records'])
+
+    def assert_tensor_observations(self, decoded, fixture):
+        (execution,) = decoded['executions']
+        writer, peer = execution['rows']
+        multi = fixture == 'tensor_load_multi'
+        width = 4 if multi else int(fixture.split('_')[2][1:]) // 8
+        # The multi-element case first initializes its OOB destination.
+        site = int(multi)
+        assert (decoded['sites'][site]['access'], decoded['sites'][site]['width']) == (
+            2,
+            0,
+        )
+        if fixture == 'tensor_load_b32_rank2':
+            # Cell filtering excludes every ordinary access. The tensor layout
+            # qualification still reaches the row-level replay diagnostic.
+            assert all(
+                not row['records'] and row['loss'] == 0 for row in (writer, peer)
+            )
+            return
+        if fixture == 'tensor_load_b32_two_writers':
+            assert len(decoded['sites']) == 1
+            for base, row in zip((128, 132), (writer, peer)):
+                records = row['records']
+                assert row['loss'] == 0
+                assert sum(r['mask'].bit_count() for r in records) == 32
+                assert len({r['offset'] for r in records}) == len(records)
+                assert all(
+                    (r['site'], r['width'], r['flags']) == (site, 4, 8)
+                    and base <= r['offset'] < base + 512
+                    and (r['offset'] - base) % 4 == 0
+                    for r in records
+                )
+            return
+        selected = {}
+        # First dispatch, workgroup X/wave/phase zero.
+        seed = 0x9E3779B9 ^ (site * 0x85EBCA6B)
+        for lane in range(32):
+            # Group samples by first requesting lane, the recorder's quota order.
+            value = ((seed ^ lane) * 0x9E3779B9) & 0xFFFFFFFF
+            index = ((value ^ (value >> 16)) * (8 if multi else 1)) >> 32
+            address = 128 + width * index
+            if self.args.case == 'tensor_load_cell' and (address // 4) % 2 != 1:
+                continue
+            selected[address] = selected.get(address, 0) | (1 << lane)
+        quota = self.args.address_groups_per_site or 4
+        records = [r for r in writer['records'] if r['site'] == site]
+        assert [(r['offset'], r['mask']) for r in records] == list(selected.items())[
+            :quota
+        ]
+        assert all(r['width'] == width and r['flags'] == 8 for r in records)
+        assert writer['loss'] == int(len(selected) > quota)
+        assert not any(r['site'] == site for r in peer['records'])
+        peer_address = 128 + (
+            32 if multi else width - int(fixture.endswith('_overlap'))
+        )
+        expected_peer = (
+            [] if self.args.case == 'tensor_load_cell' else [(peer_address, 1, 1 << 29)]
+        )
+        assert [
+            (r['offset'], r['width'], r['mask']) for r in peer['records']
+        ] == expected_peer
+
     def assert_observations(self, decoded, fixture):
+        if fixture.startswith('tensor_load_'):
+            self.assert_tensor_observations(decoded, fixture)
+            return
+        if fixture.startswith(('direct_lds_', 'async_to_lds_', 'async_from_lds_')):
+            self.assert_transfer_observations(decoded, fixture)
+            return
         if fixture.startswith('recording_'):
             (execution,) = decoded['executions']
             writer, reader = execution['rows']
-            complete = fixture == 'recording_distinct_lanes'
+            quota = self.args.address_groups_per_site or 4
+            second_lane = REPEATED_RECORDING_SECOND_LANES.get(fixture)
+            repeated = second_lane is not None
+            group_count = recording_group_count(fixture, self.args.wave_size)
+            complete = 0 < second_lane < quota if repeated else quota >= group_count
+            assert execution['address_groups_per_site'] == quota
+            assert execution['report_bytes'] == 64 + 2 * (
+                64 + 2 * quota * 64 + 512 * repeated
+            )
             assert [row['wave'] for row in (writer, reader)] == [0, 1]
             assert [row['loss'] for row in (writer, reader)] == [int(not complete), 0]
-            if fixture == 'recording_repeated_disjoint':
-                expected = [(0, 0, 1, 0, 1), (1, 32, 1, 1, 1)]
-            elif fixture == 'recording_repeated_same_lane':
-                expected = [(0, 0, 1, 0, 1), (1, 16, 1, 1, 1)]
-            elif complete:
-                expected = [(0, 0, 1, 0, 1), (0, 16, 2, 1, 2), (1, 16, 1, 1, 1)]
+            if repeated:
+                expected = [(0, 0, 1, 0, 1)]
+                if complete:
+                    expected.append((0, 16, 1 << second_lane, 1, 2))
             else:
-                peer = {
-                    'recording_fourth_address': 12,
-                    'recording_fifth_address': 16,
-                    'recording_groups_disjoint': 20,
-                }[fixture]
-                expected = [(0, 4 * lane, 1 << lane, 0, 1) for lane in range(4)]
-                expected.append((1, peer, 1, 0, 1))
+                expected = [
+                    (0, 4 * lane, 1 << lane, 0, 1)
+                    for lane in range(min(group_count, quota))
+                ]
+            peer = recording_peer_offset(fixture, self.args.wave_size)
+            expected.append((1, peer, 1, int(repeated), 1))
             assert len(reader['records']) == 1
             assert all(
                 record['width'] == 4
@@ -1546,6 +1773,9 @@ class Driver:
 
 
 def parse_target_arguments(parser, argv=None):
+    parser.add_argument(
+        '--address-groups-per-site', type=int, choices=(1, 2, 4, 8, 16, 32, 64)
+    )
     parser.add_argument('--case', choices=CASES, required=True)
     parser.add_argument('--test-statistics', action='store_true')
     parser.add_argument('--amd-signals', action='store_true')
@@ -1570,7 +1800,18 @@ def parse_target_arguments(parser, argv=None):
     parser.add_argument('--config', type=lambda value: Path(value).resolve())
     parser.add_argument('--require-agent', action='store_true')
     args = parser.parse_args(argv)
-    two_waves = args.case.startswith(('atomic_', 'flat_'))
+    if (args.address_groups_per_site or 4) > args.wave_size:
+        parser.error('--address-groups-per-site must not exceed --wave-size')
+    two_waves = args.case.startswith(
+        (
+            'atomic_',
+            'flat_',
+            'direct_lds_',
+            'async_to_lds_',
+            'async_from_lds_',
+            'tensor_load_',
+        )
+    )
     if args.threads is None:
         args.threads = 2 * args.wave_size if two_waves else 64
     if two_waves and (args.threads != 2 * args.wave_size or args.workgroups != 1):

@@ -55,7 +55,15 @@ void write_participant(std::ostream &out, const LdsRaceParticipant &value) {
   if (value.origin == AccessOrigin::GroupFlat) {
     out << ",\"origin\":\"group_flat\"";
     write_flat_confidence(out, value.assumption);
+  } else if (value.origin == AccessOrigin::DirectToLds) {
+    out << ",\"origin\":\"direct_to_lds\"";
+  } else if (value.origin == AccessOrigin::AsyncToLds) {
+    out << ",\"origin\":\"async_to_lds\"";
+  } else if (value.origin == AccessOrigin::AsyncFromLds) {
+    out << ",\"origin\":\"async_from_lds\"";
   }
+  if (value.origin == AccessOrigin::TensorToLds)
+    out << ",\"origin\":\"tensor_to_lds\",\"mask_role\":\"tensor_samples\"";
   if (value.transpose_exec)
     out << ",\"mask_role\":\"transpose_source_lanes\",\"anchor_exec\":" << *value.transpose_exec;
   out << '}';
@@ -179,6 +187,7 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
     if (entry.disposition == EntryDisposition::Selected) {
       out << ",\"cell_selection\":{\"stride\":" << entry.cell_selection.stride
           << ",\"offset\":" << entry.cell_selection.offset << '}';
+      out << ",\"address_groups_per_site\":" << entry.address_groups_per_site;
       out << ",\"site_selection\":{\"stride\":" << entry.site_selection.stride
           << ",\"offset\":" << entry.site_selection.offset << ",\"eligible_sites\":"
           << entry.selected_offsets.size() + entry.excluded_offsets.size();
@@ -241,6 +250,8 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
     out << ",\"observed_x\":";
     write_numbers(out, execution.observed_workgroups);
     out << '}';
+    if (execution.tensor_element_sampling)
+      out << ",\"tensor_element_sampling\":true";
     out << ",\"workgroup_count\":" << execution.workgroup_count
         << ",\"waves_per_workgroup\":" << execution.waves_per_workgroup
         << ",\"lds_extent_bytes\":" << execution.lds_extent_bytes
