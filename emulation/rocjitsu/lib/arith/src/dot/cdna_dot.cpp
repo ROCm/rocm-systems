@@ -1,8 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// CDNA FP16/BF16 vector dots: host FP32 pair sum followed by accumulation.
-// Inherits rocjitsu's arithmetic order, not the distinct gfx11/gfx12 exact models.
+// CDNA FP16/BF16 vector dots, including the gfx950 fixed-point accumulation model.
 
 #include "common/float_encoding.h"
 #include "common/internal.h"
@@ -11,6 +10,7 @@
 #include "rj_arith/detail/rj_arith_dot.h"
 #include "rj_cpu/rj_cpu.h"
 
+#include <bit>
 #include <stdint.h>
 
 namespace {
@@ -18,20 +18,23 @@ template <typename T> T min_val(T x, T y) { return x < y ? x : y; }
 template <typename T> T max_val(T x, T y) { return x > y ? x : y; }
 template <typename T> T clamp_val(T v, T lo, T hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
-uint32_t dot2_f16_gfx950_exact(uint16_t lo_a, uint16_t lo_b, uint16_t hi_a, uint16_t hi_b,
-                               uint32_t c_bits) {
+template <bool Bf16>
+uint32_t dot2_gfx950_fixed(uint16_t lo_a, uint16_t lo_b, uint16_t hi_a, uint16_t hi_b,
+                           uint32_t c_bits) {
   using namespace rocjitsu::arith;
-  const float a[2] = {f16_to_float(lo_a), f16_to_float(hi_a)};
-  const float b[2] = {f16_to_float(lo_b), f16_to_float(hi_b)};
+  constexpr auto to_float = Bf16 ? bf16_to_float : f16_to_float;
+  const float a[2] = {to_float(lo_a), to_float(hi_a)};
+  const float b[2] = {to_float(lo_b), to_float(hi_b)};
   auto decode = [](float val, int32_t &mant, int32_t &exp, bool &inf_nan) {
     const uint32_t bits = as_bits(val);
     const int32_t ef = int32_t((bits >> 23) & 0xffU);
     const int32_t e = max_val(ef, 1) - 127;
     const uint32_t fm = (bits & 0x7fffffU) | (ef != 0 ? 0x800000U : 0U);
-    const int32_t below = clamp_val(-14 - e, 0, 31);
+    constexpr int32_t min_exponent = Bf16 ? -126 : -14;
+    const int32_t below = clamp_val(min_exponent - e, 0, 31);
     const int32_t mag = int32_t((fm >> below) >> 13);
     mant = (bits >> 31) ? -mag : mag;
-    exp = max_val(e, -14);
+    exp = max_val(e, min_exponent);
     inf_nan = (ef == 0xff);
   };
   int32_t am[2], ae[2], bm[2], be[2];
@@ -90,7 +93,16 @@ uint32_t dot2_f16_gfx950_exact(uint16_t lo_a, uint16_t lo_b, uint16_t hi_a, uint
   const uint64_t sbits = bounded | (fixed < 0 ? 0x80000000ULL : 0ULL);
   uint32_t res = (mag != 0 && bounded != 0) ? uint32_t(sbits) : 0U;
 
-  if (ai0 || ai1 || bi0 || bi1 || cef == 0xff) {
+  bool product_overflow[2] = {};
+  if constexpr (Bf16) {
+    // Each BF16 product has at most 16 significant bits. It overflows FP32
+    // exactly when its leading bit is above the FP32 maximum exponent.
+    for (int i = 0; i < 2; ++i) {
+      const uint32_t magnitude = uint32_t(pm[i] < 0 ? -pm[i] : pm[i]);
+      product_overflow[i] = magnitude != 0 && pe[i] + int(std::bit_width(magnitude)) - 21 >= 128;
+    }
+  }
+  if (ai0 || ai1 || bi0 || bi1 || product_overflow[0] || product_overflow[1] || cef == 0xff) {
     bool nan = false, pos = false, neg = false;
     auto add_inf = [&](bool s) { (s ? neg : pos) = true; };
     for (int i = 0; i < 2; ++i) {
@@ -101,7 +113,7 @@ uint32_t dot2_f16_gfx950_exact(uint16_t lo_a, uint16_t lo_b, uint16_t hi_a, uint
       const bool az = (ab & 0x7fffffffU) == 0, bz = (bb & 0x7fffffffU) == 0;
       if (an || bn || (as && bz) || (bs && az)) {
         nan = true;
-      } else if (as || bs) {
+      } else if (as || bs || product_overflow[i]) {
         add_inf(s);
       }
     }
@@ -224,51 +236,22 @@ int rj_arith_v_dot2c_f32_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
   return dot<false, true>(flags, exec_mask, instruction_flags, d, a, b, nullptr);
 }
 
-// Accumulate two packed products; unsupported requests do not change D or FP status.
-int rj_arith_v_dot2_f32_bf16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c,
-                                        [[maybe_unused]] uint32_t *trapsts) {
-  return dot<true, false>(flags, exec_mask, instruction_flags, d, a, b, c);
-}
-
-// Accumulate two packed products; unsupported requests do not change D or FP status.
-int rj_arith_v_dot2_f32_bf16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c,
-                                        [[maybe_unused]] uint32_t *trapsts) {
-  return dot<true, false>(flags, exec_mask, instruction_flags, d, a, b, c);
-}
-
-// Accumulate two packed products; unsupported requests do not change D or FP status.
-int rj_arith_v_dot2c_f32_bf16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         [[maybe_unused]] uint32_t *trapsts) {
-  return dot<true, true>(flags, exec_mask, instruction_flags, d, a, b, nullptr);
-}
-
-// Accumulate two packed products; unsupported requests do not change D or FP status.
-int rj_arith_v_dot2c_f32_bf16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         [[maybe_unused]] uint32_t *trapsts) {
-  return dot<true, true>(flags, exec_mask, instruction_flags, d, a, b, nullptr);
-}
-
 namespace {
-template <bool Accumulate, typename Mask>
-int dot_f16_gfx950(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
-                   const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+template <bool Bf16, bool Accumulate, typename Mask>
+int dot_gfx950(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
+               const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
 
   if (int error = validate(flags, mode & ~(Accumulate ? 0ULL : 0x7ffULL), kMatrixIgnoredFpFlags)) {
     return error;
   }
+  if constexpr (Bf16) {
+    if ((flags & RJ_ARITH_SEMANTICS_MASK) > RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
+      return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+    }
+  }
   if (!is_exact(flags)) {
-    return dot<false, Accumulate>(flags, exec_mask, mode, d, a, b, c);
+    return dot<Bf16, Accumulate>(flags, exec_mask, mode, d, a, b, c);
   }
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
@@ -293,19 +276,53 @@ int dot_f16_gfx950(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *cons
       const uint16_t hi_b = uint16_t(bw >> b1) ^ (mode & RJ_ARITH_DOT_NEG_HI_B ? 0x8000U : 0U);
       const uint32_t acc = (cw & (mode & RJ_ARITH_DOT_ABS_C ? 0x7fffffffU : ~0U)) ^
                            (mode & RJ_ARITH_DOT_NEG_C ? 0x80000000U : 0U);
-      dv[lane] = dot2_f16_gfx950_exact(lo_a, lo_b, hi_a, hi_b, acc);
+      dv[lane] = dot2_gfx950_fixed<Bf16>(lo_a, lo_b, hi_a, hi_b, acc);
     }
   }
   return RJ_ARITH_SUCCESS;
 }
 } // namespace
 
+// Accumulate two packed products; unsupported requests do not change D or FP status.
+int rj_arith_v_dot2_f32_bf16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c,
+                                        [[maybe_unused]] uint32_t *trapsts) {
+  return dot_gfx950<true, false>(flags, exec_mask, instruction_flags, d, a, b, c);
+}
+
+// Accumulate two packed products; unsupported requests do not change D or FP status.
+int rj_arith_v_dot2_f32_bf16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c,
+                                        [[maybe_unused]] uint32_t *trapsts) {
+  return dot_gfx950<true, false>(flags, exec_mask, instruction_flags, d, a, b, c);
+}
+
+// Accumulate two packed products; unsupported requests do not change D or FP status.
+int rj_arith_v_dot2c_f32_bf16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         [[maybe_unused]] uint32_t *trapsts) {
+  return dot<true, true>(flags, exec_mask, instruction_flags, d, a, b, nullptr);
+}
+
+// Accumulate two packed products; unsupported requests do not change D or FP status.
+int rj_arith_v_dot2c_f32_bf16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         [[maybe_unused]] uint32_t *trapsts) {
+  return dot<true, true>(flags, exec_mask, instruction_flags, d, a, b, nullptr);
+}
+
 int rj_arith_v_dot2_f32_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        const uint32_t *const *c,
                                        [[maybe_unused]] uint32_t *trapsts) {
-  return dot_f16_gfx950<false>(flags, exec_mask, instruction_flags, d, a, b, c);
+  return dot_gfx950<false, false>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
 int rj_arith_v_dot2_f32_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
@@ -313,19 +330,19 @@ int rj_arith_v_dot2_f32_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        const uint32_t *const *c,
                                        [[maybe_unused]] uint32_t *trapsts) {
-  return dot_f16_gfx950<false>(flags, exec_mask, instruction_flags, d, a, b, c);
+  return dot_gfx950<false, false>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
 int rj_arith_v_dot2c_f32_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
-  return dot_f16_gfx950<true>(flags, exec_mask, instruction_flags, d, a, b, nullptr);
+  return dot_gfx950<false, true>(flags, exec_mask, instruction_flags, d, a, b, nullptr);
 }
 
 int rj_arith_v_dot2c_f32_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
-  return dot_f16_gfx950<true>(flags, exec_mask, instruction_flags, d, a, b, nullptr);
+  return dot_gfx950<false, true>(flags, exec_mask, instruction_flags, d, a, b, nullptr);
 }

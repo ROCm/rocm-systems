@@ -315,9 +315,7 @@ void VDot2F32Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
       ((inst_.op_sel_hi & 2) ? 0u : RJ_ARITH_DOT_HI_B_LOW) |
       ((inst_.neg & 2) ? RJ_ARITH_DOT_NEG_LO_B : 0u) |
       ((inst_.neg_hi & 2) ? RJ_ARITH_DOT_NEG_HI_B : 0u);
-  const unsigned narrow_sources =
-      (amdgpu::pk16_src_needs_narrowing(inst_.src0, src0.size_bits()) ? 1u : 0u) |
-      (amdgpu::pk16_src_needs_narrowing(inst_.src1, src1.size_bits()) ? 2u : 0u);
+  const unsigned narrow_sources = 0;
   const unsigned replicate_sources = 0;
   amdgpu::arith::execute_dot2_f32(wf, rj_arith_v_dot2_f32_bf16_w32_gfx950,
                                   rj_arith_v_dot2_f32_bf16_w64_gfx950, wf.cu().arithmetic_flags(),
@@ -660,9 +658,9 @@ void VMfmaF3216x16x32Bf16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<4, 4, 64>(
       wf, rj_arith_v_mfma_f32_16x16x32_bf16_w64,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
@@ -709,9 +707,9 @@ void VMfmaF3232x32x16Bf16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<4, 16, 64>(
       wf, rj_arith_v_mfma_f32_32x32x16_bf16_w64,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
@@ -848,9 +846,9 @@ void VMfmaF3232x32x12bF32Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<1, 32, 64>(
       wf, rj_arith_v_mfma_f32_32x32x1_2b_f32_w64_gfx950,
       cu.arithmetic_flags() |
@@ -876,9 +874,9 @@ void VMfmaF3216x16x14bF32Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<1, 16, 64>(
       wf, rj_arith_v_mfma_f32_16x16x1_4b_f32_w64_gfx950,
       cu.arithmetic_flags() |
@@ -904,9 +902,9 @@ void VMfmaF324x4x116bF32Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<1, 4, 64>(
       wf, rj_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950,
       cu.arithmetic_flags() |
@@ -950,9 +948,9 @@ void VMfmaF3232x32x2F32Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<1, 16, 64>(
       wf, rj_arith_v_mfma_f32_32x32x2_f32_w64_gfx950,
       cu.arithmetic_flags() |
@@ -978,9 +976,9 @@ void VMfmaF3216x16x4F32Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<1, 4, 64>(
       wf, rj_arith_v_mfma_f32_16x16x4_f32_w64_gfx950,
       cu.arithmetic_flags() |
@@ -1042,9 +1040,9 @@ void VMfmaF3232x32x42bF16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<2, 32, 64>(
       wf, rj_arith_v_mfma_f32_32x32x4_2b_f16_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
@@ -1067,9 +1065,9 @@ void VMfmaF3216x16x44bF16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<2, 16, 64>(
       wf, rj_arith_v_mfma_f32_16x16x4_4b_f16_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
@@ -1092,9 +1090,9 @@ void VMfmaF324x4x416bF16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<2, 4, 64>(
       wf, rj_arith_v_mfma_f32_4x4x4_16b_f16_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
@@ -1135,9 +1133,9 @@ void VMfmaF3232x32x8F16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<2, 16, 64>(
       wf, rj_arith_v_mfma_f32_32x32x8_f16_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
@@ -1160,9 +1158,9 @@ void VMfmaF3216x16x16F16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<2, 4, 64>(
       wf, rj_arith_v_mfma_f32_16x16x16_f16_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
@@ -1311,9 +1309,9 @@ void VMfmaF3216x16x32F16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<4, 4, 64>(
       wf, rj_arith_v_mfma_f32_16x16x32_f16_w64, cu.arithmetic_flags(), controls, dst, src0_base,
       src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
@@ -1335,9 +1333,9 @@ void VMfmaF3232x32x16F16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<4, 16, 64>(
       wf, rj_arith_v_mfma_f32_32x32x16_f16_w64, cu.arithmetic_flags(), controls, dst, src0_base,
       src1_base, s2, !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
@@ -1443,9 +1441,9 @@ void VMfmaF3232x32x42bBf16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<2, 32, 64>(
       wf, rj_arith_v_mfma_f32_32x32x4_2b_bf16_w64_gfx950,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
@@ -1468,9 +1466,9 @@ void VMfmaF3216x16x44bBf16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<2, 16, 64>(
       wf, rj_arith_v_mfma_f32_16x16x4_4b_bf16_w64_gfx950,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
@@ -1493,9 +1491,9 @@ void VMfmaF324x4x416bBf16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<2, 4, 64>(
       wf, rj_arith_v_mfma_f32_4x4x4_16b_bf16_w64_gfx950,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
@@ -1518,9 +1516,9 @@ void VMfmaF3232x32x8Bf16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<2, 16, 64>(
       wf, rj_arith_v_mfma_f32_32x32x8_bf16_w64_gfx950,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
@@ -1543,9 +1541,9 @@ void VMfmaF3216x16x16Bf16Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<2, 4, 64>(
       wf, rj_arith_v_mfma_f32_16x16x16_bf16_w64_gfx950,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0), controls, dst, src0_base,
@@ -1724,9 +1722,9 @@ void VMfmaF3216x16x32Bf8Bf8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<2, 4, 64>(
       wf, rj_arith_v_mfma_f32_16x16x32_bf8_bf8_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
@@ -1749,9 +1747,9 @@ void VMfmaF3216x16x32Bf8Fp8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<2, 4, 64>(
       wf, rj_arith_v_mfma_f32_16x16x32_bf8_fp8_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
@@ -1774,9 +1772,9 @@ void VMfmaF3216x16x32Fp8Bf8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<2, 4, 64>(
       wf, rj_arith_v_mfma_f32_16x16x32_fp8_bf8_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
@@ -1799,9 +1797,9 @@ void VMfmaF3216x16x32Fp8Fp8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<2, 4, 64>(
       wf, rj_arith_v_mfma_f32_16x16x32_fp8_fp8_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
@@ -1824,9 +1822,9 @@ void VMfmaF3232x32x16Bf8Bf8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<2, 16, 64>(
       wf, rj_arith_v_mfma_f32_32x32x16_bf8_bf8_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
@@ -1849,9 +1847,9 @@ void VMfmaF3232x32x16Bf8Fp8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<2, 16, 64>(
       wf, rj_arith_v_mfma_f32_32x32x16_bf8_fp8_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
@@ -1874,9 +1872,9 @@ void VMfmaF3232x32x16Fp8Bf8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<2, 16, 64>(
       wf, rj_arith_v_mfma_f32_32x32x16_fp8_bf8_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,
@@ -1899,9 +1897,9 @@ void VMfmaF3232x32x16Fp8Fp8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
   if (src2.decoded_vgpr()) {
     s2 = amdgpu::apply_gpr_idx_to_mma_base(wf, vb, s2, amdgpu::VgprMsbRole::Src2);
   }
-  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
-                      (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   const auto broadcast = mfma_broadcast();
+  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT) |
+                      (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);
   amdgpu::arith::exec_dense_fp_matrix<2, 16, 64>(
       wf, rj_arith_v_mfma_f32_32x32x16_fp8_fp8_w64_gfx950, cu.arithmetic_flags(), controls, dst,
       src0_base, src1_base, s2,

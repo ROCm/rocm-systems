@@ -6,6 +6,7 @@
 
 #include "common/sdwa_dispatch.h"
 #include "common/validation.h"
+#include "fp/float_output.h"
 #include "math/cdna_sfu.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_math.h"
@@ -40,6 +41,52 @@ int sdwa_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_fl
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
         return inherited_math(call, core_flags, exec_mask, core_mode, d, a, state);
       });
+}
+
+// On gfx950, both legacy SFU encodings reduce ordinary inputs to signed
+// zero and quiet NaNs without changing their payload.
+template <typename Mask>
+int legacy_gfx950_numeric(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
+                          const uint32_t *const *a, uint32_t *) {
+  using namespace rocjitsu::arith;
+  constexpr uint64_t controls =
+      RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP;
+  if (int error =
+          validate(flags, mode & ~controls, kFmaGuestFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
+    return error;
+  }
+  if ((flags & RJ_ARITH_FP_IEEE_MODE) || !(flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
+    mode &= ~uint64_t(RJ_ARITH_ALU_OMOD_MASK);
+  }
+  using F = IeeeFormat<32>;
+  for (unsigned lane = 0; lane < sizeof(Mask) * 8; ++lane) {
+    if ((exec_mask >> lane) & 1) {
+      uint32_t bits = a[0][lane];
+      if (mode & RJ_ARITH_ALU_ABS_A) {
+        bits &= ~F::sign;
+      }
+      if (mode & RJ_ARITH_ALU_NEG_A) {
+        bits ^= F::sign;
+      }
+      const bool nan = (bits & ~F::sign) > F::infinity;
+      const uint32_t result = nan ? bits | F::quiet : bits & F::sign;
+      const uint32_t output_mode =
+          uint32_t(mode) & ~(nan && (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) ? RJ_ARITH_ALU_CLAMP : 0u);
+      d[0][lane] = float_output<32>(result, output_mode);
+    }
+  }
+  return RJ_ARITH_SUCCESS;
+}
+
+template <typename Call, typename Mask>
+int legacy_gfx950_math(Call inherited, uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
+                       uint32_t *const *d, const uint32_t *const *a, uint32_t *state) {
+  using namespace rocjitsu::arith;
+  if (!is_exact(flags)) {
+    return inherited(flags, exec_mask, instruction_flags, d, a, state);
+  }
+  return sdwa_math<SdwaOutput::F32Nearest>(legacy_gfx950_numeric<Mask>, flags, exec_mask,
+                                           instruction_flags, d, a, state);
 }
 
 // Forward MI350X-calibrated FP32 SFU entry points. Operations without an active-OMOD capture reject
@@ -284,6 +331,34 @@ int rj_arith_v_log_legacy_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, uint32_t *trapsts) {
   return rj_arith_v_log_f32_w64_gfx942(flags, exec_mask, instruction_flags, d, a, trapsts);
+}
+
+int rj_arith_v_exp_legacy_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts) {
+  return legacy_gfx950_math(rj_arith_v_exp_legacy_f32_w32_gfx942, flags, exec_mask,
+                            instruction_flags, d, a, trapsts);
+}
+
+int rj_arith_v_exp_legacy_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts) {
+  return legacy_gfx950_math(rj_arith_v_exp_legacy_f32_w64_gfx942, flags, exec_mask,
+                            instruction_flags, d, a, trapsts);
+}
+
+int rj_arith_v_log_legacy_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts) {
+  return legacy_gfx950_math(rj_arith_v_log_legacy_f32_w32_gfx942, flags, exec_mask,
+                            instruction_flags, d, a, trapsts);
+}
+
+int rj_arith_v_log_legacy_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts) {
+  return legacy_gfx950_math(rj_arith_v_log_legacy_f32_w64_gfx942, flags, exec_mask,
+                            instruction_flags, d, a, trapsts);
 }
 
 // MI350X (gfx950) calibrated FP32 SFU entry points.

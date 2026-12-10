@@ -20501,7 +20501,7 @@ TEST(ArithBridgeTest, CdnaFp32Math) {
                 rj_arith_v_rsq_f32_w64_gfx950,        rj_arith_v_sqrt_f32_w64_gfx950,
                 rj_arith_v_exp_f32_w64_gfx950,        rj_arith_v_log_f32_w64_gfx950,
                 rj_arith_v_sin_f32_w64_gfx950,        rj_arith_v_cos_f32_w64_gfx950,
-                rj_arith_v_exp_legacy_f32_w64_gfx942, rj_arith_v_log_legacy_f32_w64_gfx942};
+                rj_arith_v_exp_legacy_f32_w64_gfx950, rj_arith_v_log_legacy_f32_w64_gfx950};
             ASSERT_EQ(calls[op](flags, exec_mask, modifiers, &d, &a, &state), RJ_ARITH_SUCCESS);
             if (vop3) {
               words =

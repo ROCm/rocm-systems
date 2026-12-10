@@ -11693,11 +11693,6 @@ class CodeGenerator:
                         if inst_sem and self._uses_image_access_or_sample(inst.name)
                         else None
                     )
-                    masked_dpp_carry = (
-                        inst_sem is not None
-                        and inst_sem.semantic_class == 'vector_add_co'
-                        and self.isa_spec.profile.dpp_masks_carry
-                    )
                     _image_d16_preserves_destination = (
                         inst_sem
                         and inst_sem.semantic_class in ('image_load', 'image_sample')
@@ -11729,6 +11724,20 @@ class CodeGenerator:
                     # their own DPP extension layout.
                     inst_dpp_enc_name = (
                         enc.enc_name if inst.is_implied_literal_enc else inst.enc_name
+                    )
+                    # gfx950 VOP2 carry-in forms clear predicate bits for lanes
+                    # that do not complete the DPP operation.
+                    gfx950_dpp_carry_in = (
+                        self.isa_spec.arch_name == 'cdna4'
+                        and inst_dpp_enc_name.upper() in ('ENC_VOP2', 'VOP2')
+                        and inst.name in ('V_ADDC_CO_U32', 'V_SUBB_CO_U32', 'V_SUBBREV_CO_U32')
+                    )
+                    masked_dpp_carry = inst_sem is not None and (
+                        gfx950_dpp_carry_in
+                        or (
+                            inst_sem.semantic_class == 'vector_add_co'
+                            and profile.dpp_masks_carry
+                        )
                     )
                     # LLVM SIInstrInfo::isSrc1DPPRevOpcode: DPP routes the
                     # minuend for integer SUBREV and, before GFX11, the value
@@ -12427,6 +12436,21 @@ class CodeGenerator:
                                 and inst.name.startswith('V_MFMA_I32_')
                                 and mfma_blocks == 1
                             )
+                            # In single-block reduced-precision floating MFMA,
+                            # gfx950 uses the original B lanes regardless of BLGP.
+                            ignore_blgp = (
+                                arch == 'cdna4'
+                                and mfma_blocks == 1
+                                and inst.name.startswith('V_MFMA_F32_')
+                                and inst.name.endswith(
+                                    ('_F16', '_BF16', '_FP8', '_BF8')
+                                )
+                            )
+                            blgp = (
+                                '0'
+                                if ignore_blgp
+                                else 'static_cast<uint8_t>(inst_.blgp)'
+                            )
                             if single_batch_gfx950_i8:
                                 public_members.append(
                                     cgen.Line(
@@ -12443,7 +12467,7 @@ class CodeGenerator:
                                     cgen.Line(
                                         'amdgpu::MfmaBroadcast mfma_broadcast() const {'
                                         'return {static_cast<uint8_t>(inst_.cbsz), '
-                                        'static_cast<uint8_t>(inst_.abid), static_cast<uint8_t>(inst_.blgp), '
+                                        f'static_cast<uint8_t>(inst_.abid), {blgp}, '
                                         f'{rows if adjacent_blocks else 0}, {str(gfx950_f32).lower()}'
                                         '};}'
                                     )

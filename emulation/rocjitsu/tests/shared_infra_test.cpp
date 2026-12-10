@@ -591,13 +591,13 @@ TEST(TransposeLoadTest, WmmaTrB8Wave64UsesFirst32AddressesAndOneVgpr) {
 
   ASSERT_EQ(state.num_elems, 1u);
   ASSERT_EQ(state.response_data.size(), 64u * 4u);
-  for (uint32_t source_lane = 0; source_lane < 32; ++source_lane) {
-    const uint32_t k = (source_lane & 7u) + 8u * (source_lane >> 4);
-    for (uint32_t byte = 0; byte < 8; ++byte) {
-      const uint32_t row = byte + 8u * ((source_lane >> 3) & 1u);
-      const uint32_t lane = row + 16u * ((k >> 3) & 1u) + 32u * ((k >> 2) & 1u);
-      EXPECT_EQ(state.response_data[lane * 4 + (k & 3u)],
-                static_cast<uint8_t>(source_lane * 8 + byte));
+  // Each eight-lane destination group receives four consecutive source lanes.
+  constexpr uint32_t source_lane_bases[] = {0, 4, 16, 20, 8, 12, 24, 28};
+  for (uint32_t lane = 0; lane < 64; ++lane) {
+    for (uint32_t slot = 0; slot < 4; ++slot) {
+      const uint32_t source_lane = source_lane_bases[lane / 8] + slot;
+      EXPECT_EQ(state.response_data[lane * 4 + slot],
+                static_cast<uint8_t>(source_lane * 8 + lane % 8));
     }
   }
 }

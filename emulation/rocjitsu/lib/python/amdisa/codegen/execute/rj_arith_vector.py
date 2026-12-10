@@ -760,6 +760,12 @@ def gen_integer16(ctx: ExecuteContext) -> str | None:
         and not gfx10_native
         and (not is_vop3 or ctx.inst.name not in ('V_MAD_U16', 'V_MAD_I16'))
     )
+    if (
+        arch == 'cdna4'
+        and is_vop3
+        and mnemonic.startswith(('V_MIN3_', 'V_MAX3_', 'V_MED3_'))
+    ):
+        zero_high = False
     shape = f'{count}, true' if zero_high else str(count)
     if full_sources:
         shape = f'{count}, {str(arch in ("cdna3", "cdna4")).lower()}, true'
@@ -999,7 +1005,7 @@ def gen_bitop3(ctx: ExecuteContext) -> str | None:
         ]
     api = 'rj_arith_' + mnemonic.lower()
     if half:
-        bridge = f'execute_integer16<3, {str(arch == "cdna4").lower()}>'
+        bridge = 'execute_integer16<3, false>'
         inputs = ', '.join([ctx.src_ops[0]] + ['&' + src for src in ctx.src_ops[1:]])
     else:
         bridge = 'execute_ternary32'

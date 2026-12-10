@@ -199,6 +199,33 @@ TEST(CdnaMath, LegacyExp) {
   check_inherited<64>(rj_arith_v_exp_legacy_f32_w64_gfx942, rj_arith_v_exp_f32_w64_gfx942);
 }
 
+TEST(CdnaMath, Gfx950LegacyExpLogSignedZeroAndNan) {
+  constexpr uint64_t best_effort = RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | RJ_ARITH_FP_IEEE_MODE;
+  uint32_t input[64] = {0x7f800001U, 0xff800023U, 0x7f800000U, 0xff800000U,
+                        0x7fc12345U, 0x80000001U, 0xbf800000U, 0x3f800000U};
+  const uint32_t *src[] = {input};
+  const uint32_t expected[] = {0x7fc00001U, 0xffc00023U, 0,           0x80000000U,
+                               0x7fc12345U, 0x80000000U, 0x80000000U, 0};
+  for (auto operation :
+       {rj_arith_v_exp_legacy_f32_w64_gfx950, rj_arith_v_log_legacy_f32_w64_gfx950}) {
+    uint32_t result[64]{};
+    uint32_t *dst[] = {result};
+    ASSERT_EQ(operation(best_effort, 0xff, 0, dst, src, nullptr), RJ_ARITH_SUCCESS);
+    for (unsigned lane = 0; lane < 8; ++lane) {
+      EXPECT_EQ(result[lane], expected[lane]);
+    }
+    ASSERT_EQ(operation(best_effort, 1ULL << 6, RJ_ARITH_ALU_OMOD_HALF, dst, src, nullptr),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(result[6], 0x80000000U);
+    ASSERT_EQ(operation(best_effort, 1ULL << 4, RJ_ARITH_ALU_CLAMP, dst, src, nullptr),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(result[4], 0U);
+    ASSERT_EQ(operation(best_effort, 1ULL << 1, RJ_ARITH_ALU_NEG_A, dst, src, nullptr),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(result[1], 0x7fc00023U);
+  }
+}
+
 // Legacy spelling preserves the ordinary numeric and API policy.
 // gfx1250 must not inherit RDNA4 SFU causes (#15150 section 8). Each input below makes the
 // RDNA4 _gfx12 sibling raise INVALID; only lane 0 is active. Explicit mode 3 must fail before

@@ -26,7 +26,8 @@ namespace rocjitsu::arith::test {
 // RDNA OMOD checks for models whose scaling stages are tested separately.
 template <int Lanes, typename Call, typename Reference>
 void check_loose_unary_f64(Call call, Reference reference, bool gfx12, bool check_omod = true,
-                           bool accepts_exact = true, bool reports_fract = false) {
+                           bool accepts_exact = true, bool reports_fract = false,
+                           double best_effort_rtol = 1e-14) {
   static_assert(Lanes == 32 || Lanes == 64);
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   using Registers = rocjitsu::arith::test::Registers<10, Lanes>;
@@ -102,8 +103,10 @@ void check_loose_unary_f64(Call call, Reference reference, bool gfx12, bool chec
               write_fp(expected_registers.v + aliasing_offset, lane, 64, fp_bits(value, 64));
             }
 
+            const double rtol =
+                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT ? best_effort_rtol : 1e-14;
             expect_fp_result<64>(input, r, expected_registers, exec_mask, aliasing_offset, mode,
-                                 RJ_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-14, /*rtol=*/1e-14);
+                                 RJ_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-14, rtol);
           }
         }
       }

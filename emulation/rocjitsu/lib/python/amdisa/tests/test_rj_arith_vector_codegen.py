@@ -808,7 +808,7 @@ def test_bitop3_truth_table_and_destination_contract(arch, bits):
     assert_routes_to(body, f'rj_arith_v_bitop3_b{bits}')
     assert ('RJ_ARITH_ALU_HIGH_A' in body) == (arch == 'cdna5' and bits == 16)
     if bits == 16:
-        assert f'execute_integer16<3, {str(arch == "cdna4").lower()}>' in body
+        assert 'execute_integer16<3, false>' in body
     else:
         assert 'execute_ternary32' in body
 

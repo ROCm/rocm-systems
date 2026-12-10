@@ -6944,23 +6944,26 @@ def test_generated_vop2_dpp_carry_mask(
     source = _execution_source_path(
         arch_root / 'vop2.cpp', _profile_for_arch(arch)
     ).read_text()
-    clears_masked = arch in ('gfx1250', 'rdna3', 'rdna3_5', 'rdna4')
-    carry_rule = (
-        'final_result &= dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask;'
-        if clears_masked
-        else 'amdgpu::dpp::dpp_source_suppressed_result('
-    )
-    classified = set()
+    mask_rule = 'final_result &= dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask;'
+    merge_rule = 'amdgpu::dpp::dpp_source_suppressed_result('
+    migrated = arch in ('rdna3', 'rdna3_5', 'rdna4')
+    expected_masked = set(class_names) if arch == 'gfx1250' else set()
+    if arch == 'cdna4':
+        expected_masked = {'VAddcCoU32Vop2', 'VSubbCoU32Vop2', 'VSubbrevCoU32Vop2'}
+    expected_merged = set() if migrated else set(class_names) - expected_masked
+    masked, merged = set(), set()
     for class_name in re.findall(
         r'^RJ_NOINLINE void (\w+)::execute_modifier_impl', source, re.MULTILINE
     ):
         body = _generated_function_body(
             source, f'RJ_NOINLINE void {class_name}::execute_modifier_impl'
         )
-        if carry_rule in body:
-            classified.add(class_name)
-    migrated = arch in ('rdna3', 'rdna3_5', 'rdna4')
-    assert classified == (set() if migrated else set(class_names))
+        if mask_rule in body:
+            masked.add(class_name)
+        if class_name in class_names and merge_rule in body:
+            merged.add(class_name)
+    assert masked == expected_masked
+    assert merged == expected_merged
 
     for class_name in class_names:
         ordinary_body = _generated_function_body(
@@ -6980,12 +6983,12 @@ def test_generated_vop2_dpp_carry_mask(
             assert 'dpp_old_vcc_' not in body
             continue
         assert 'uint64_t dpp_old_exec_ = wf.exec();' in body
-        if clears_masked:
+        if class_name in expected_masked:
             assert 'dpp_old_vcc_' not in body
         else:
             assert 'uint64_t dpp_old_vcc_ = wf.vcc();' in body
             assert 'dpp_source_write_mask_ = dpp_plan_.source_write_mask;' in body
-            merge_start = body.index(carry_rule)
+            merge_start = body.index(merge_rule)
             merge_end = body.index('wf.set_vcc_mask(final_result);', merge_start)
             merge = body[merge_start:merge_end]
             assert 'dpp_old_vcc_, dpp_old_exec_, dpp_source_write_mask_' in merge
@@ -9516,10 +9519,24 @@ def test_mfma_broadcast_metadata_excludes_fields_with_other_meanings(
                     or (arch in ('cdna3', 'cdna4') and batched)
                     else 0
                 )
+                native_gfx950_b = (
+                    arch == 'cdna4'
+                    and not batched
+                    and name.startswith('VMfmaF32')
+                    and name.endswith(
+                        (
+                            'F16Vop3pMfma',
+                            'Bf16Vop3pMfma',
+                            'Fp8Vop3pMfma',
+                            'Bf8Vop3pMfma',
+                        )
+                    )
+                )
+                blgp = '0' if native_gfx950_b else 'static_cast<uint8_t>(inst_.blgp)'
                 assert (
                     'return {static_cast<uint8_t>(inst_.cbsz), '
                     'static_cast<uint8_t>(inst_.abid), '
-                    f'static_cast<uint8_t>(inst_.blgp), {block_lanes}, {str(gfx950_f32).lower()}'
+                    f'{blgp}, {block_lanes}, {str(gfx950_f32).lower()}'
                 ) in ' '.join(body.split())
     assert broadcast_forms > 80
 
@@ -10210,7 +10227,11 @@ def test_half_mfma_migration_retains_bank_resolution(arch, format, shape):
     )
     assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64' + target)
     assert 'arithmetic_flags()' in body
-    assert 'inst_.cbsz' in body and 'inst_.abid' in body and 'inst_.blgp' in body
+    controls = 'broadcast' if arch == 'cdna4' else 'inst_'
+    for field in ('cbsz', 'abid', 'blgp'):
+        assert f'{controls}.{field}' in body
+    if arch == 'cdna4':
+        assert 'inst_.blgp' not in body
     assert 'std::optional<uint32_t>(const_acc)' in body
     if arch == 'cdna2':
         assert 'fp_denorm_mode_f32()' not in body

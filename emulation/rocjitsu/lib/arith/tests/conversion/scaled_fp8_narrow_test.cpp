@@ -105,16 +105,30 @@ template <int Lanes, int Src, bool Bf8, bool Stochastic, typename Call> void che
           return scaled_fp8_ref(Bf8, Stochastic, src_fraction, std::bit_cast<uint32_t>(scaled),
                                 Stochastic ? b : 0, flags & RJ_ARITH_FP16_OVFL);
         };
-        uint32_t value = narrow(uint32_t(a));
+        auto signed_element = [mode](uint32_t raw, unsigned operand) {
+          constexpr uint32_t sign = Src == 0 ? 0x80000000U : 0x8000U;
+          if (mode & (RJ_ARITH_ALU_ABS_A << operand)) {
+            raw &= ~sign;
+          }
+          if (mode & (RJ_ARITH_ALU_NEG_A << operand)) {
+            raw ^= sign;
+          }
+          return raw;
+        };
+        uint32_t value = narrow(signed_element(uint32_t(a), 0));
         if constexpr (!Stochastic) {
-          value |= narrow(Src == 0 ? b : uint32_t(a >> 16)) << 8;
+          const uint32_t second = Src == 0 ? b : uint32_t(a >> 16);
+          value |= narrow(signed_element(second, Src == 0 ? 1 : 0)) << 8;
         }
         int shift = Stochastic ? 8 * int((mode >> 16) & 3) : mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
         uint32_t selected = (Stochastic ? 0xffU : 0xffffU) << shift;
         return (old & ~selected) | (value << shift);
       },
-      conversion_bits, Stochastic ? RJ_ARITH_CVT_BYTE_3 : RJ_ARITH_ALU_HIGH_D, true,
-      RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, 0, Src == 2);
+      conversion_bits,
+      (Stochastic ? RJ_ARITH_CVT_BYTE_3 : RJ_ARITH_ALU_HIGH_D) | RJ_ARITH_ALU_ABS_A |
+          RJ_ARITH_ALU_NEG_A |
+          (Src == 0 && !Stochastic ? RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_B : 0),
+      true, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, 0, Src == 2);
 }
 } // namespace
 

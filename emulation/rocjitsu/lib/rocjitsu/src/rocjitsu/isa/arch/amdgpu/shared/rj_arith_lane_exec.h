@@ -292,7 +292,14 @@ inline void execute_permlane_swap(Wavefront &wave, uint64_t flags, const Operand
     return;
   }
   // The write mask excludes lanes beyond the wave width, including Wave32 EXEC_HI.
-  const uint64_t exec_mask = raw_exec & wave.vgpr_write_mask();
+  uint64_t exec_mask = raw_exec & wave.vgpr_write_mask();
+  if (wave.cu().arch() == rocjitsu::IsaFamily::Cdna4) {
+    // gfx950 swaps only pairs whose two lanes are active in EXEC.
+    constexpr uint64_t low_rows = Stride == 16 ? 0x0000ffff0000ffffULL : 0x00000000ffffffffULL;
+    const uint64_t peer_exec =
+        ((raw_exec & low_rows) << Stride) | ((raw_exec & ~low_rows) >> Stride);
+    exec_mask &= peer_exec;
+  }
   if (exec_mask && wave.wf_size() > Stride) {
     execute_active_permlane_swap<Stride>(wave, flags, destination, source, exec_mask);
   }

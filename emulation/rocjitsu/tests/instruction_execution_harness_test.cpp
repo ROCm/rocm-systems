@@ -4764,7 +4764,11 @@ void check_permlane_swap_results(bool observe) {
             EXPECT_EQ(lanes & ~exec, 0u);
           }
           for (uint32_t lane = 0; lane < wave_size; ++lane) {
-            const bool active = (exec & (uint64_t{1} << lane)) != 0;
+            const bool requires_active_peer =
+                observe && test_case.arch == rocjitsu::IsaFamily::Cdna4;
+            const bool active =
+                (exec & (uint64_t{1} << lane)) != 0 &&
+                (!requires_active_peer || (exec & (uint64_t{1} << (lane ^ stride))));
             const bool upper = (lane & stride) != 0;
             const uint32_t expected_dst =
                 active && (same_register || upper)

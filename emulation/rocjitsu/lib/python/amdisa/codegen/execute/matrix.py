@@ -519,11 +519,18 @@ def gen_mfma(ctx: ExecuteContext) -> str:
             and (M, K, B) not in {(16, 32, 1), (32, 16, 1)}
         ):
             api += '_gfx950'
-        L.append(
-            '  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT)'
-        )
-        L.append('      | (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);')
-        L.append('  const auto broadcast = mfma_broadcast();')
+        if arch == 'cdna4':
+            L.append('  const auto broadcast = mfma_broadcast();')
+            L.append(
+                '  uint64_t controls = broadcast.cbsz | (uint64_t(broadcast.abid) << RJ_ARITH_MFMA_ABID_SHIFT)'
+            )
+            L.append('      | (uint64_t(broadcast.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);')
+        else:
+            L.append(
+                '  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT)'
+            )
+            L.append('      | (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);')
+            L.append('  const auto broadcast = mfma_broadcast();')
         L.append(
             f'  amdgpu::arith::exec_dense_fp_matrix<{M * K * B * in_bits // 2048}, {M * N * B // 64}, 64>('
         )
