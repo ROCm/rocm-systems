@@ -54,15 +54,23 @@ separately. A completed round *notifies* waves: `onAmdgpuBarrierResolved`
 lists them. The round *arms* the wait of each notified wave whose
 completion bit it set: `onAmdgpuBarrierRoundCompleted` lists those. A wave
 *passes* its wait: `onAmdgpuBarrierWaitPassed` names the round that
-released it. On gfx1250, where `s_barrier_signal` and `s_barrier_wait` are
-separate instructions, a wave is ordered after a round only from the
-moment it passes its wait, so plugins that track inter-wave
-synchronization update each wave's ordering state there. A target with a
-single `s_barrier` instruction reports all three steps when the barrier
-resolves.
-A wave can also observe signals before the round completes:
-`onAmdgpuBarrierStateRead` reports an `s_get_barrier_state` that reads a
-nonzero signal count, with the round in progress that counted those signals.
+released it. A target with a single `s_barrier` instruction reports all
+three steps when the barrier resolves.
+
+On gfx1250, where `s_barrier_signal` and `s_barrier_wait` are separate
+instructions, plugins that track inter-wave synchronization update a wave's
+ordering at two hooks:
+
+- At `onAmdgpuBarrierWaitPassed`, the wave acquires the completed round:
+  it is ordered after every signal that round counted.
+- At `onAmdgpuBarrierStateRead`, the wave acquires only the signals counted
+  so far. The hook reports an `s_get_barrier_state` that reads a nonzero
+  signal count of a workgroup or named barrier, with the round in progress
+  that counted those signals.
+
+A plugin that updates ordering only at the wait reports a false race when a
+wave polls the count and then reads LDS that a signalling wave wrote before
+its signal.
 
 ### Waitcnt
 
