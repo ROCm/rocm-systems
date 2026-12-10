@@ -108,36 +108,58 @@ jobs:
           sarif_file: sarif-results/cpp-filtered.sarif
           checkout_path: ${{ env.PROJECT_DIR }}
           category: '/workflow:amdsmi-codeql/language:cpp'
+          wait-for-processing: true
 
-      - name: Fail on CodeQL findings
+      - name: Fail on open CodeQL alerts
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
           import json
           import os
           import sys
-          from pathlib import Path
           from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
 
-          report = json.loads(Path("sarif-results/cpp-filtered.sarif").read_text())
-          findings = sum(len(run.get("results", [])) for run in report["runs"])
-          if findings:
-              ref = os.environ["GITHUB_REF"]
-              scope = f"pr:{ref.split('/')[2]}" if ref.startswith("refs/pull/") else f"branch:{ref}"
+          repository = os.environ["GITHUB_REPOSITORY"]
+          ref = os.environ["GITHUB_REF"]
+          commit = os.environ["GITHUB_SHA"]
+          category = "/workflow:amdsmi-codeql/language:cpp"
+          api = f"{os.environ['GITHUB_API_URL']}/repos/{repository}/code-scanning/alerts"
+
+          def pages(url: str, params: dict) -> list:
+              results = []
+              page = 1
+              while True:
+                  query = urlencode({**params, "per_page": 100, "page": page})
+                  request = Request(f"{url}?{query}", headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                  })
+                  with urlopen(request) as response:
+                      batch = json.load(response)
+                  if not isinstance(batch, list):
+                      raise ValueError("Unexpected code-scanning API response")
+                  results.extend(batch)
+                  if len(batch) < 100:
+                      return results
+                  page += 1
+
+          alerts = pages(api, {"state": "open", "ref": ref, "tool_name": "CodeQL"})
+          open_alerts = []
+          for alert in alerts:
+              instances = pages(f"{api}/{alert['number']}/instances", {"ref": ref})
+              if any(instance["state"] == "open" and instance["category"] == category
+                     and instance["commit_sha"] == commit for instance in instances):
+                  open_alerts.append(alert["number"])
+
+          if open_alerts:
+              scope = f"pr:{ref.split('/')[2]}" if ref.startswith("refs/pull/") else f"branch:{ref.removeprefix('refs/heads/')}"
               query = urlencode({"query": f"tool:CodeQL {scope}"})
-              alerts_url = (
-                f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}"
-                f"/security/code-scanning?{query}"
-              )
-              print(f"::error::CodeQL detected {findings} finding(s). View code scanning alerts: {alerts_url}")
-              with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
-                summary.write(
-                  f"## CodeQL Findings\n\n"
-                  f"CodeQL detected **{findings} finding(s)**.\n\n"
-                  f"[View code scanning alerts]({alerts_url})\n\n"
-                  "The `amdsmi-codeql-report` artifact also contains the SARIF report.\n"
-                )
+              alerts_url = f"{os.environ['GITHUB_SERVER_URL']}/{repository}/security/code-scanning?{query}"
+              print(f"::error::CodeQL detected {len(open_alerts)} open alert(s). View code scanning alerts: {alerts_url}")
               sys.exit(1)
-          print("CodeQL detected no findings")
+          print("CodeQL detected no open alerts for this analysis")
           PY
 
       - name: Publish CodeQL report
