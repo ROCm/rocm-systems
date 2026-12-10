@@ -148,10 +148,10 @@ void flat_global_calculate_addresses(const Inst &inst, amdgpu::Wavefront &wf,
     // below the base, it reaches 4 GiB above the allocation, where the access
     // silently reads or drops rather than faulting. lane_addresses_s32 widens
     // the offset as signed before it scales it, which keeps the multiply signed.
-    amdgpu::addr_calc::lane_addresses_s32(vaddr_region.lanes(0).value(), exec, wf.wf_size(), bias,
-                                          scale, d.per_lane_addr.data());
+    amdgpu::addr_calc::lane_addresses_s32(wf.cu().host_cpu_flags(), vaddr_region.lanes(0).value(),
+                                          exec, wf.wf_size(), bias, scale, d.per_lane_addr.data());
   } else {
-    amdgpu::addr_calc::lane_addresses_u64(vaddr_region.lanes(0).value(),
+    amdgpu::addr_calc::lane_addresses_u64(wf.cu().host_cpu_flags(), vaddr_region.lanes(0).value(),
                                           vaddr_region.lanes(1).value(), exec, wf.wf_size(), bias,
                                           d.per_lane_addr.data());
   }
@@ -169,8 +169,9 @@ void flat_global_calculate_addresses(const Inst &inst, amdgpu::Wavefront &wf,
   // those cleared, only addresses in the 4 GiB above the scratch base can be
   // private, so only those lanes need the exact translation.
   const uint64_t lane_bits = uint64_t{wf_size - 1} << (wf_size == 64 ? 51 : 52);
-  const uint64_t private_lanes = amdgpu::addr_calc::lanes_in_window(
-      d.per_lane_addr.data(), exec, wf_size, ~lane_bits, wf.scratch_base() & ~lane_bits);
+  const uint64_t private_lanes =
+      amdgpu::addr_calc::lanes_in_window(wf.cu().host_cpu_flags(), d.per_lane_addr.data(), exec,
+                                         wf_size, ~lane_bits, wf.scratch_base() & ~lane_bits);
   if (!decode_flat_private) {
 #ifndef NDEBUG
     for (uint64_t lanes = private_lanes; lanes; lanes &= lanes - 1) {

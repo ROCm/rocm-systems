@@ -104,12 +104,13 @@ inline void capture_vector_addresses(Wavefront &wf, VectorMemState &d,
   const auto lo = region.lanes(0).value();
   const auto hi = region.reg_count() == 1 ? std::span<const uint32_t>{} : region.lanes(1).value();
   const uint32_t wf_size = wf.wf_size();
+  const uint64_t cpu_flags = wf.cu().host_cpu_flags();
   const auto immediate = static_cast<uint64_t>(int64_t{offset});
   const auto compute_lanes = [&](uint64_t bias) {
     if (hi.empty()) {
-      lane_addresses_u32(lo, lanes, wf_size, bias, d.per_lane_addr.data());
+      lane_addresses_u32(cpu_flags, lo, lanes, wf_size, bias, d.per_lane_addr.data());
     } else {
-      lane_addresses_u64(lo, hi, lanes, wf_size, bias, d.per_lane_addr.data());
+      lane_addresses_u64(cpu_flags, lo, hi, lanes, wf_size, bias, d.per_lane_addr.data());
     }
   };
   if constexpr (!Generic) {
@@ -129,8 +130,8 @@ inline void capture_vector_addresses(Wavefront &wf, VectorMemState &d,
   const uint64_t active = lanes & detail::wave_lanes(wf_size);
   uint64_t private_lanes = active;
   if (interleaved_64) {
-    private_lanes = lanes_in_window(d.per_lane_addr.data(), active, wf_size, ~uint64_t{0},
-                                    uint64_t{private_hi} << 32);
+    private_lanes = lanes_in_window(cpu_flags, d.per_lane_addr.data(), active, wf_size,
+                                    ~uint64_t{0}, uint64_t{private_hi} << 32);
   }
   if (immediate != 0) {
     for (uint64_t pending = active & ~private_lanes; pending; pending &= pending - 1) {
@@ -268,11 +269,12 @@ void flat_calculate_addresses(const FlatInst &inst, amdgpu::Wavefront &wf, Vecto
     auto vaddr_region = regs.read_vgpr_region(vbase, inst.saddr != 0x7F ? 1 : 2, exec);
     const uint64_t bias = saddr_val + static_cast<uint64_t>(offset);
     if (inst.saddr != 0x7F) {
-      lane_addresses_u32(vaddr_region.lanes(0).value(), exec, wf.wf_size(), bias,
-                         d.per_lane_addr.data());
-    } else {
-      lane_addresses_u64(vaddr_region.lanes(0).value(), vaddr_region.lanes(1).value(), exec,
+      lane_addresses_u32(wf.cu().host_cpu_flags(), vaddr_region.lanes(0).value(), exec,
                          wf.wf_size(), bias, d.per_lane_addr.data());
+    } else {
+      lane_addresses_u64(wf.cu().host_cpu_flags(), vaddr_region.lanes(0).value(),
+                         vaddr_region.lanes(1).value(), exec, wf.wf_size(), bias,
+                         d.per_lane_addr.data());
     }
   } else {
     // FLAT: 64-bit VGPR pair + unsigned 12-bit offset.
@@ -286,15 +288,16 @@ void flat_calculate_addresses(const FlatInst &inst, amdgpu::Wavefront &wf, Vecto
     auto vaddr_region = regs.read_vgpr_region(vbase, 2, exec);
     const FlatPrivateLayout layout = flat_private_layout(wf.cu().arch());
     if (layout == FlatPrivateLayout::Interleaved && !wf.flat_pointer32()) {
-      lane_addresses_u64(vaddr_region.lanes(0).value(), vaddr_region.lanes(1).value(), exec,
-                         wf.wf_size(), static_cast<uint64_t>(offset), d.per_lane_addr.data());
+      lane_addresses_u64(wf.cu().host_cpu_flags(), vaddr_region.lanes(0).value(),
+                         vaddr_region.lanes(1).value(), exec, wf.wf_size(),
+                         static_cast<uint64_t>(offset), d.per_lane_addr.data());
       // Only lanes whose upper address word is the private aperture's
       // translate; without an aperture no lane does.
       const uint32_t private_hi = wf.private_aperture_base() >> 32;
       uint64_t private_lanes = 0;
       if (private_hi)
-        private_lanes = lanes_in_window(d.per_lane_addr.data(), exec, wf.wf_size(), ~uint64_t{0},
-                                        uint64_t{private_hi} << 32);
+        private_lanes = lanes_in_window(wf.cu().host_cpu_flags(), d.per_lane_addr.data(), exec,
+                                        wf.wf_size(), ~uint64_t{0}, uint64_t{private_hi} << 32);
       for (; private_lanes; private_lanes &= private_lanes - 1) {
         const uint32_t lane = std::countr_zero(private_lanes);
         d.per_lane_addr[lane] = capture_flat_private_address(wf, d, d.per_lane_addr[lane], lane);

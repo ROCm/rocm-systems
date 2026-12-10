@@ -96,7 +96,7 @@ uint64_t random_u64(std::mt19937_64 &rng) {
 // ---------------------------------------------------------------------------
 
 void check_global_forms(std::mt19937_64 &rng, uint32_t wf_size) {
-  const uint64_t host = rj_cpu_init_flags() & RJ_CPU_LEVEL_MASK;
+  const uint64_t host = rj_cpu_init_flags(nullptr) & RJ_CPU_LEVEL_MASK;
   std::vector<uint64_t> levels;
   for (uint64_t level : {RJ_CPU_BASELINE, RJ_CPU_X86_64_V3, RJ_CPU_X86_64_V4, RJ_CPU_X86_64_ZEN4}) {
     if (level > host) {
@@ -140,20 +140,20 @@ void check_global_forms(std::mt19937_64 &rng, uint32_t wf_size) {
       }
     }
 
-    // Check thin C++ wrappers (which dispatch via host_cpu_flags()).
+    // Check thin C++ wrappers with the automatically detected host level.
     got.fill(0xA5A5);
-    ac::lane_addresses_u32(lo, exec, wf_size, bias, got.data());
+    ac::lane_addresses_u32(host, lo, exec, wf_size, bias, got.data());
     ASSERT_EQ(want_u32, got) << "wrapper u32 exec=" << exec;
 
     got.fill(0xA5A5);
-    ac::lane_addresses_s32(lo, exec, wf_size, bias, scale, got.data());
+    ac::lane_addresses_s32(host, lo, exec, wf_size, bias, scale, got.data());
     ASSERT_EQ(want_s32, got) << "wrapper s32 exec=" << exec << " scale=" << scale;
 
     got.fill(0xA5A5);
-    ac::lane_addresses_u64(lo, hi, exec, wf_size, bias, got.data());
+    ac::lane_addresses_u64(host, lo, hi, exec, wf_size, bias, got.data());
     ASSERT_EQ(want_u64, got) << "wrapper u64 exec=" << exec;
 
-    EXPECT_EQ(want_window, ac::lanes_in_window(want_u64.data(), exec, wf_size, keep, base));
+    EXPECT_EQ(want_window, ac::lanes_in_window(host, want_u64.data(), exec, wf_size, keep, base));
 
     // Check every host-supported rj-array CPU level explicitly.
     for (uint64_t cpu : levels) {
