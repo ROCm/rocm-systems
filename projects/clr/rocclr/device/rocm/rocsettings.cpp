@@ -10,7 +10,9 @@
 #include "rocsettings.hpp"
 #include "device/rocm/rocglinterop.hpp"
 
+#include <algorithm>
 #include <limits>
+#include <mutex>
 
 namespace amd::roc {
 
@@ -62,7 +64,21 @@ Settings::Settings() {
   lcWavefrontSize64_ = true;
   imageBufferWar_ = false;
 
-  sdma_p2p_threshold_ = ROC_P2P_SDMA_SIZE * Ki;
+  // GPU_FORCE_BLIT_COPY_SIZE=0 set explicitly forces SDMA for every copy class. Otherwise the flag is the
+  // host/staging cutoff and raises the P2P/IPC cutoff above its built-in size. OpenCL assigns 0 when the
+  // flag is unset, which is not a request to force SDMA.
+  constexpr size_t kP2pBlitSize = 1024 * Ki;  // built-in P2P/IPC shader cutoff
+  const bool forceSdma = !flagIsDefault(GPU_FORCE_BLIT_COPY_SIZE) && GPU_FORCE_BLIT_COPY_SIZE == 0;
+  sdma_p2p_threshold_ = forceSdma ? 0 : std::max(kP2pBlitSize, sdmaCopyThreshold_);
+
+  if (!flagIsDefault(ROC_P2P_SDMA_SIZE)) {
+    static std::once_flag warned;
+    std::call_once(warned, [] {
+      LogWarning(
+          "ROC_P2P_SDMA_SIZE is deprecated and ignored; use GPU_FORCE_BLIT_COPY_SIZE (0 forces SDMA "
+          "for every copy class)");
+    });
+  }
   hmmFlags_ = (!flagIsDefault(ROC_HMM_FLAGS)) ? ROC_HMM_FLAGS : 0;
 
   rocr_backend_ = true;

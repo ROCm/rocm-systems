@@ -179,7 +179,10 @@ release(uint, HIP_HIDDEN_FREE_MEM, 0,                                         \
         "Reserve free mem reporting in Mb"                                    \
         "0 = Disable")                                                        \
 release(size_t, GPU_FORCE_BLIT_COPY_SIZE, 16,                                 \
-        "Use Blit until this size(in KB) for copies")                         \
+        "Use blit (shader) copies up to this size in KB, SDMA above it. "     \
+        "0 forces SDMA for every copy class, including P2P and IPC. A "       \
+        "non-zero value sets the host/staging cutoff and raises the P2P/IPC " \
+        "cutoff if it is above 1024 KB")                                      \
 release(uint, ROC_ACTIVE_WAIT_TIMEOUT, 0,                                     \
         "Forces active wait of GPU interrup for the timeout(us)")             \
 release(bool, ROC_ENABLE_LARGE_BAR, true,                                     \
@@ -218,7 +221,7 @@ release(bool, DEBUG_CLR_ENABLE_ABCE, false,                                   \
 release(bool, DEBUG_CLR_ABCE_DEVICE_RING, true,                               \
         "Place ABCE SDMA rings in device memory on PCIe-attached GPUs")       \
 release(uint, ROC_P2P_SDMA_SIZE, 1024,                                        \
-        "The minimum size in KB for P2P transfer with SDMA")                  \
+        "Deprecated and ignored: use GPU_FORCE_BLIT_COPY_SIZE")               \
 release(uint, ROC_AQL_QUEUE_SIZE, 16384,                                      \
         "AQL queue size in AQL packets")                                      \
 release(uint, ROC_SIGNAL_POOL_SIZE, 64,                                       \
